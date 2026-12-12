@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/benhook1013/FireController/internal/core"
+	"github.com/benhook1013/FireController/internal/fixturestore"
 	"github.com/benhook1013/FireController/internal/reviews"
 )
 
@@ -33,13 +34,7 @@ func newHTTPFixtureWithPolicy(t *testing.T, configured bool) *httpFixture {
 
 func openHTTPFixtureStore(t *testing.T, dir string) *core.Store {
 	t.Helper()
-	phaseStarted := time.Now()
-	store, err := core.Open(context.Background(), dir)
-	if err != nil {
-		t.Fatalf("fixture store open after %s: %v", time.Since(phaseStarted), err)
-	}
-	t.Cleanup(func() { _ = store.Close() })
-	return store
+	return fixturestore.Open(t, dir, "reviewexec-http", reviews.EnsureSchema, EnsureSchema)
 }
 
 func newHTTPFixtureWithOpener(t *testing.T, configured bool, openStore func(*testing.T, string) *core.Store) *httpFixture {
