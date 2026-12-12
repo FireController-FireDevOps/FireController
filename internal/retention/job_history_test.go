@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -190,6 +191,33 @@ func TestJobHistoryPassDryRunAndIdempotence(t *testing.T) {
 		}
 	}
 
+	// All fixture rows are old. The worker must keep the original revision
+	// and the newest twenty, not just any twenty-one remaining rows.
+	wantSurvivors := []int{1}
+	for revision := rowCount - retainedJobHistoryRevisions + 1; revision <= rowCount; revision++ {
+		wantSurvivors = append(wantSurvivors, revision)
+	}
+	readRevisions := func(spec jobHistoryPolicy) []int {
+		t.Helper()
+		rows, err := store.DB().QueryContext(ctx, "SELECT "+spec.revision+" FROM "+spec.table+" ORDER BY "+spec.revision)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer rows.Close()
+		var revisions []int
+		for rows.Next() {
+			var revision int
+			if err := rows.Scan(&revision); err != nil {
+				t.Fatal(err)
+			}
+			revisions = append(revisions, revision)
+		}
+		if err := rows.Err(); err != nil {
+			t.Fatal(err)
+		}
+		return revisions
+	}
+
 	for _, test := range []struct {
 		dry            bool
 		deleted, alive int
@@ -210,6 +238,11 @@ func TestJobHistoryPassDryRunAndIdempotence(t *testing.T) {
 			if pass.deleted[spec.table] != int64(test.deleted) || n != test.alive {
 				t.Fatalf("dryRun=%t %s: selected/deleted=%d retained=%d; want %d/%d", test.dry,
 					spec.table, pass.deleted[spec.table], n, test.deleted, test.alive)
+			}
+			if !test.dry {
+				if got := readRevisions(spec); !slices.Equal(got, wantSurvivors) {
+					t.Fatalf("%s retained revisions %v; want %v", spec.table, got, wantSurvivors)
+				}
 			}
 		}
 	}

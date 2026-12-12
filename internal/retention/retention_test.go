@@ -329,8 +329,12 @@ DELETE FROM synthetic_free_space`); err != nil {
 	if err = store.EnsureIncrementalVacuum(t.Context()); err != nil || pages() != before {
 		t.Fatal("startup repeated conversion", err)
 	}
-	if err = reclaim(t.Context(), &pass{store: store}, 1); err != nil || pages() == 0 || pages() >= before {
-		t.Fatal("one bounded vacuum batch did not leave remaining work", err)
+	if err = reclaim(t.Context(), &pass{store: store}, 1); err != nil {
+		t.Fatal(err)
+	}
+	after := pages()
+	if removed := before - after; removed < 1 || removed > 2000 || after == 0 {
+		t.Fatalf("one vacuum batch must reclaim 1–2000 pages and leave work: before=%d after=%d", before, after)
 	}
 	if err = reclaim(t.Context(), &pass{store: store}, vacuumBatches); err != nil || pages() != 0 {
 		t.Fatal("not fully reclaimed", err)
@@ -447,7 +451,7 @@ func TestPositiveProjectionDryCountsAndIndexedMembershipPage(t *testing.T) {
 	put(`INSERT INTO review_topology_claims VALUES('p','delivery',0,'old',1,2,1,0),('p','delivery',0,'crossing',1,3,1,0),
     ('p','delivery',0,'current',1,NULL,1,0)`)
 	for _, k := range historyKinds {
-		query := "SELECT rowid,start_revision," + strings.Join(k.keys, ",") + " FROM " + ident(k.members) + " WHERE project_id=? AND start_revision<? ORDER BY start_revision,rowid LIMIT ?"
+		query := historyMembershipShiftSQL(k)
 		rows, err := store.DB().QueryContext(ctx, "EXPLAIN QUERY PLAN "+query, "p", int64(2), BatchRows/3)
 		if err != nil {
 			t.Fatal(err)
@@ -485,6 +489,41 @@ func TestPositiveProjectionDryCountsAndIndexedMembershipPage(t *testing.T) {
 		if err := store.DB().QueryRowContext(ctx, "SELECT count(*) FROM "+ident(table)).Scan(&count); err != nil || count != want {
 			t.Fatalf("%s count=%d want=%d err=%v", table, count, want, err)
 		}
+	}
+}
+
+func TestPositiveProjectionDryCountsActiveQueueLinks(t *testing.T) {
+	ctx := t.Context()
+	store, err := core.Open(ctx, filepath.Join(t.TempDir(), "state"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	if err := reviews.EnsureSchema(ctx, store); err != nil {
+		t.Fatal(err)
+	}
+	put := func(q string, args ...any) {
+		t.Helper()
+		if _, err := store.DB().ExecContext(ctx, q, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	put("INSERT INTO projects(id,name,github_repository_id,repository) VALUES('p','Fixture',1,'test/retention')")
+	first, second := core.NewID("review_snapshot"), core.NewID("review_snapshot")
+	at := stamp(time.Now())
+	put(`INSERT INTO review_snapshots VALUES
+ ('p',?,1,1,'fixture',?,?,printf('%064d',1)),('p',?,2,1,'fixture',?,?,printf('%064d',2))`, first, at, at, second, at, at)
+	put("INSERT INTO review_workspace VALUES('p',2,?)", second)
+	if err := reviews.EnsureActiveQueueProjectionSchema(ctx, store); err != nil {
+		t.Fatal(err)
+	}
+	dry := &pass{store: store, dryRun: true, deleted: map[string]int64{}}
+	if err := pruneReviewProjections(ctx, dry, "p", 2); err != nil || dry.deleted["review_active_queue_projection"] != 1 {
+		t.Fatalf("estimate must count only the below-floor link: counts=%v err=%v", dry.deleted, err)
+	}
+	var links, versions int
+	if err := store.DB().QueryRowContext(ctx, `SELECT count(*),count(DISTINCT version_id) FROM review_active_queue_snapshots WHERE project_id='p'`).Scan(&links, &versions); err != nil || links != 2 || versions != 1 {
+		t.Fatalf("dry run must retain both links and their shared version: links=%d versions=%d err=%v", links, versions, err)
 	}
 }
 

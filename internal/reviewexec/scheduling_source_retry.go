@@ -71,7 +71,17 @@ func (e *Engine) automaticSourceRetryCandidate(ctx context.Context, tx *sql.Tx, 
 		channelBasis = cliBasis
 	}
 	var id string
-	err = tx.QueryRowContext(ctx, `SELECT s.id FROM review_selections s JOIN review_automatic_selections a ON a.selection_id=s.id AND a.project_id=s.project_id WHERE s.project_id=? AND s.channel=? AND s.state='held' AND s.operation_id IS NULL AND s.revision BETWEEN 3 AND 6 AND a.scheduling_revision BETWEEN ? AND ? AND (a.basis_sha256=? OR a.settled_basis_sha256=?) ORDER BY s.created_at DESC,s.id LIMIT 1`, project, channel, channelBasis, current.Revision, basis, basis).Scan(&id)
+	// Nominate in the same durable order as the supersession check. A row
+	// without an acceptance cannot retry, but still fences a proven candidate
+	// through the unchanged conservative supersession check below.
+	err = tx.QueryRowContext(ctx, `SELECT s.id FROM review_selections s
+ JOIN review_automatic_selections a ON a.selection_id=s.id AND a.project_id=s.project_id
+ JOIN events accepted ON accepted.project_id=s.project_id AND accepted.resource_id=s.id
+  AND accepted.event_type='review.selection_requested' AND accepted.revision=1
+ WHERE s.project_id=? AND s.channel=? AND s.state='held' AND s.operation_id IS NULL
+  AND s.revision BETWEEN 3 AND 6 AND a.scheduling_revision BETWEEN ? AND ?
+  AND (a.basis_sha256=? OR a.settled_basis_sha256=?)
+ ORDER BY accepted.sequence DESC LIMIT 1`, project, channel, channelBasis, current.Revision, basis, basis).Scan(&id)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}

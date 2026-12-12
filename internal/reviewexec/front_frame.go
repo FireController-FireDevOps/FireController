@@ -53,6 +53,10 @@ func validFrontFrame(f frontFrame, c Configuration, channel string) bool {
 	}
 	order := c.Queue
 	if len(f.prefix) > 0 && f.prefix[0].SelectionOrder != nil {
+		// Manual order is already witnessed by the retained configuration.
+		if queueSortMode(c) != "auto" {
+			return false
+		}
 		order = f.prefix[0].SelectionOrder
 		if len(order) != len(c.Queue) || slices.Equal(order, c.Queue) {
 			return false

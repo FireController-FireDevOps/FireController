@@ -592,6 +592,16 @@ func rewindExecutionInventoryFixture(t *testing.T, store *core.Store, version in
 		}
 		defer conn.Close()
 		legacy := []string{`PRAGMA foreign_keys=OFF`}
+		// The current execution setup includes domains requiring execution
+		// v10. A genuine older fixture has none of these later ledgers.
+		for _, domain := range []string{"review_hosted_continuations", "review_source_retries", "review_intent_rebindings", "review_selection_decision_history"} {
+			var count int
+			if err := conn.QueryRowContext(t.Context(), "SELECT count(*) FROM "+domain).Scan(&count); err != nil || count != 0 {
+				t.Fatal("predecessor fixture must not discard retained execution history", domain, count, err)
+			}
+			legacy = append(legacy, "DROP TABLE "+domain, "DELETE FROM metadata WHERE key='schema:"+domain+"'")
+		}
+		legacy = append(legacy, `ALTER TABLE review_operations DROP COLUMN intent_predecessor_id`)
 		if version < 9 {
 			legacy = append(legacy,
 				`DROP TABLE review_operation_waits`,

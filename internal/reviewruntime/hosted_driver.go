@@ -203,6 +203,9 @@ func (d *HostedDriver) Prepare(ctx context.Context, operation reviewexec.Operati
 	}
 	actor, err := d.provider.CurrentActor(ctx)
 	if err != nil {
+		if failure := reviewexec.RetainedSourceGatePreparationFailure(err); failure != nil {
+			return preparation, failure
+		}
 		return preparation, reviewHold("provider_actor_unproven")
 	}
 	var observed ObservedHostedAllowance

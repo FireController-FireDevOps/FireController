@@ -83,6 +83,12 @@ func (e *Engine) evaluateFrontPlan(ctx context.Context, q *sql.Tx, r Run, repo i
 		}
 		reason, err := e.automaticPullSuppressionReason(ctx, q, r, plan)
 		if err != nil {
+			var failure *core.Error
+			if errors.As(err, &failure) && failure.Code == "review_held" {
+				if detail, ok := failure.Details.(map[string]string); ok && detail["reason"] == "hosted_continuation_superseded" {
+					return evaluatedFront{state: "held", reason: detail["reason"], plan: plan}, nil
+				}
+			}
 			return evaluatedFront{}, err
 		}
 		if reason != "" {

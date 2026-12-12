@@ -669,7 +669,10 @@ func (e *Engine) finishRunChoice(ctx context.Context, r Run, repo int64, metadat
 					return
 				}
 				if state != "queued" && reason != "selection_changed" {
-					resultErr = e.settleAutomaticBasis(ctx, tx, r, pull, pull == 0 && reason == "repository_changed")
+					// A source failure did not evaluate any newly eligible work.
+					// Keep its hold on the accepted basis without settling a newer one.
+					acceptedOnly := pull == 0 && (reason == "repository_changed" || choice.sourceReason != "")
+					resultErr = e.settleAutomaticBasis(ctx, tx, r, pull, acceptedOnly)
 				}
 			}()
 			if choice.state == "held" {
@@ -696,6 +699,18 @@ func (e *Engine) finishRunChoice(ctx context.Context, r Run, repo int64, metadat
 				for _, plan := range choice.prefix {
 					pin, known := metadataPins[plan.Pull.Number]
 					if !known {
+						// A missing acquisition pin is meaningful only when the
+						// native projection was read. A newly projected predecessor
+						// requires a fresh ordinary selection before publication.
+						if metadataPins != nil && plan.Pull.Number != choice.number {
+							currentPins, err := reviews.PinSourceMetadata(ctx, tx, current.ProjectID, []int64{plan.Pull.Number})
+							if err != nil {
+								return err
+							}
+							if len(currentPins) != 0 {
+								return updateRun(ctx, tx, current, "held", "selection_changed", "")
+							}
+						}
 						continue
 					}
 					_, continuous, sameDisplay, err := reviews.CheckSourceMetadataPin(ctx, tx, pin)
