@@ -234,7 +234,7 @@ function PrivateApp() {
       });
     } catch (error) {
       if (active()) setSwitchNotice(terminal(error)
-        ? 'The target project is unavailable. Your current project is still open.'
+        ? 'Could not switch projects. If your session ended, reconnect and try again.'
         : errorText(error));
     } finally {
       if (current.current?.api !== api) { controller.abort(); api.close(); }
