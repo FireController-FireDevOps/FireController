@@ -167,8 +167,8 @@ func queuedReservationHolder(ctx context.Context, tx *sql.Tx, waiting Operation,
  LEFT JOIN review_execution_attempts a ON a.id=r.attempt_id
  LEFT JOIN review_operations o ON o.id=a.operation_id
  LEFT JOIN projects p ON p.id=o.project_id
- WHERE r.provider=? AND r.action_class=? AND ((r.account=? AND (?='cli' OR r.repository_id=?)) OR (r.repository_id=? AND r.pull_number=?))
- ORDER BY r.attempt_id LIMIT 1`, capability.Provider, waiting.Channel, capability.Account, waiting.Channel, repositoryID, repositoryID, waiting.PullNumber).Scan(&provider, &account, &channel, &repo, &pull, &attemptID, &aOperation, &aProject, &aProvider, &aAccount, &aState, &aRevision, &anchor, &oID, &oProject, &oAttempt, &oChannel, &oState, &oHead, &oPull, &oRepo)
+ WHERE r.provider=? AND r.action_class=? AND ((r.account=? AND ((r.action_class='cli' AND r.execution_ended_at='') OR (r.action_class='hosted' AND r.repository_id=?))) OR (r.repository_id=? AND r.pull_number=?))
+ ORDER BY r.attempt_id LIMIT 1`, capability.Provider, waiting.Channel, capability.Account, repositoryID, repositoryID, waiting.PullNumber).Scan(&provider, &account, &channel, &repo, &pull, &attemptID, &aOperation, &aProject, &aProvider, &aAccount, &aState, &aRevision, &anchor, &oID, &oProject, &oAttempt, &oChannel, &oState, &oHead, &oPull, &oRepo)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
