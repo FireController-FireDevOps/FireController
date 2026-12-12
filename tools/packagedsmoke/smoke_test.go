@@ -578,14 +578,15 @@ func (o *listeningOutput) Write(p []byte) (int, error) {
 }
 
 type daemonProcess struct {
-	command  *exec.Cmd
-	output   *listeningOutput
-	stderr   *boundedOutput
-	done     chan struct{}
-	err      error
-	instance string
-	address  string
-	once     sync.Once
+	command        *exec.Cmd
+	output         *listeningOutput
+	stderr         *boundedOutput
+	expectedStderr string
+	done           chan struct{}
+	err            error
+	instance       string
+	address        string
+	once           sync.Once
 }
 
 func startDaemon(t *testing.T, ctx context.Context, binary, data string, env []string) *daemonProcess {
@@ -655,7 +656,7 @@ func (d *daemonProcess) stop(t *testing.T) {
 			var exit *exec.ExitError
 			validExit = errors.As(d.err, &exit) && exit.ExitCode() == 1
 		}
-		if !validExit || invalid || d.stderr.len() != 0 {
+		if !validExit || invalid || d.stderr.len() != len(d.expectedStderr) || string(d.stderr.bytes()) != d.expectedStderr {
 			t.Error("packaged daemon shutdown failed or emitted non-listening output")
 		}
 	})
