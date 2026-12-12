@@ -28,6 +28,17 @@ type retainedSourceGate struct {
 func (r *retainedSourceGate) Error() string { return r.provider.Error() }
 func (r *retainedSourceGate) Unwrap() error { return r.provider }
 
+// RetainedSourceGatePreparationFailure preserves an engine-retained read gate
+// for the existing unused source-preparation deferral. It does not classify
+// a provider refusal or admit further work.
+func RetainedSourceGatePreparationFailure(err error) error {
+	var gate *retainedSourceGate
+	if !errors.As(err, &gate) {
+		return nil
+	}
+	return PreparationFailureAt("source_resolution", err)
+}
+
 // RFC3339Nano omits trailing zeros; SQLite julianday loses submillisecond
 // precision. Pad the canonical fractional part for exact indexed floor order.
 const sourceRetryOrder = `substr(retry_not_before,1,19) DESC,CASE WHEN substr(retry_not_before,20,1)='.' THEN substr(substr(retry_not_before,21,length(retry_not_before)-21)||'000000000',1,9) ELSE '000000000' END DESC`
