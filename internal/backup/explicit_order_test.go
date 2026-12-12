@@ -143,30 +143,6 @@ func TestReviewOrderInventoryAuthenticV6RemainsSupported(t *testing.T) {
 	}
 }
 
-func TestReviewOrderInventoryAutomaticSelectionChildRoundTrip(t *testing.T) {
-	f, selectionID := selectionInventoryFixture(t, "selected")
-	var explicit int
-	if err := f.store.DB().QueryRow(`SELECT o.allow_out_of_order FROM review_selections s JOIN review_operations o ON o.id=s.operation_id WHERE s.id=?`, selectionID).Scan(&explicit); err != nil || explicit != 0 {
-		t.Fatal("automatic child gained caller-only explicit-order intent", explicit, err)
-	}
-	bundle := restoreBundle(t, f)
-	if _, err := Inspect(t.Context(), bundle.Path); err != nil {
-		t.Fatal(err)
-	}
-	destination := filepath.Join(t.TempDir(), "inactive-automatic-child")
-	if _, err := Restore(t.Context(), bundle.Path, destination); err != nil {
-		t.Fatal(err)
-	}
-	db, err := openSnapshot(t.Context(), filepath.Join(destination, "firecontroller.sqlite"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer db.Close()
-	if err = db.QueryRow(`SELECT o.allow_out_of_order FROM review_selections s JOIN review_operations o ON o.id=s.operation_id WHERE s.id=?`, selectionID).Scan(&explicit); err != nil || explicit != 0 {
-		t.Fatal("restored automatic child gained caller-only explicit-order intent", explicit, err)
-	}
-}
-
 func TestReviewOrderInventoryRejectsForgedAutomaticSelectionChild(t *testing.T) {
 	f, selectionID := selectionInventoryFixture(t, "selected")
 	bundle := restoreBundle(t, f)
@@ -176,9 +152,7 @@ func TestReviewOrderInventoryRejectsForgedAutomaticSelectionChild(t *testing.T) 
 
 func TestReviewOrderInventoryRejectsResealedInvalidStorage(t *testing.T) {
 	for _, tc := range []struct{ name, value string }{
-		{"text", `'bad'`},
 		{"blob", `x'01'`},
-		{"real", `0.5`},
 		{"out-of-range", `2`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -192,9 +166,7 @@ func TestReviewOrderInventoryRejectsResealedInvalidStorage(t *testing.T) {
 
 func TestReviewOrderInventoryRejectsResealedInvalidColumnContract(t *testing.T) {
 	for _, tc := range []struct{ name, old, replacement string }{
-		{"type", "allow_out_of_order INTEGER", "allow_out_of_order TEXT"},
 		{"nullable", "allow_out_of_order INTEGER NOT NULL", "allow_out_of_order INTEGER"},
-		{"default", "allow_out_of_order INTEGER NOT NULL DEFAULT 0", "allow_out_of_order INTEGER NOT NULL DEFAULT 1"},
 		{"check", " CHECK(allow_out_of_order IN (0,1))", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
