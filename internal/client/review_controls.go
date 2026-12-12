@@ -321,8 +321,16 @@ func validHostedControlCapture(capture ReviewEvidenceCapture, anchor ReviewAncho
 		return false
 	}
 	if summary := hosted.StandingSummary; summary != nil {
-		if hosted.SubmittedReview != nil || hosted.PublicationID != "" || hosted.ProviderAttemptID != "" || len(hosted.ReviewIDs) != 0 || len(capture.Findings) != 0 || capture.ReportedFindings != 0 || summary.CommentID <= 0 || summary.CommentID == hosted.TriggerCommentID || !controlUUID(summary.ProviderRunID) || !controlTime(summary.UpdatedAt) {
+		if hosted.SubmittedReview != nil || hosted.PublicationID != "" || hosted.ProviderAttemptID != "" || len(hosted.ReviewIDs) != 0 || summary.CommentID <= 0 || summary.CommentID == hosted.TriggerCommentID || !controlUUID(summary.ProviderRunID) || !controlTime(summary.UpdatedAt) {
 			return false
+		}
+		// Only PR-level architecture findings come from a standing summary.
+		fingerprints := map[string]bool{}
+		for _, finding := range capture.Findings {
+			source := finding.Source
+			if !controlArchitectureFinding(finding, fingerprints) || source.ReviewID != 0 || source.CommentID != summary.CommentID || source.SourceKey != "hosted-summary:"+strconv.FormatInt(summary.CommentID, 10)+":"+source.Fingerprint {
+				return false
+			}
 		}
 		updated, _ := time.Parse(time.RFC3339Nano, summary.UpdatedAt)
 		started, _ := time.Parse(time.RFC3339Nano, capture.StartedAt)
@@ -352,6 +360,12 @@ func validHostedControlCapture(capture ReviewEvidenceCapture, anchor ReviewAncho
 	// and location shape remain required, independent of the display label.
 	for _, finding := range capture.Findings {
 		source := finding.Source
+		if source != nil && source.Kind == "architecture" {
+			if !controlArchitectureFinding(finding, fingerprints) || !reviews[source.ReviewID] || source.CommentID != 0 || source.SourceKey != "hosted-review:"+strconv.FormatInt(source.ReviewID, 10)+":architecture:"+source.Fingerprint {
+				return false
+			}
+			continue
+		}
 		if source == nil || !controlHex(source.Fingerprint, 24) || fingerprints[source.Fingerprint] || !reviews[source.ReviewID] || !validExecutionIdentifier(source.Kind) || !oneReviewOf(source.Side, "", "LEFT", "RIGHT") || finding.Path == "" {
 			return false
 		}
@@ -497,4 +511,15 @@ func (c *Client) reviewControl(ctx context.Context, key, id, suffix, state strin
 		return ReviewControlReceipt{}, unknownMutation("invalid_response", "The service returned an invalid review receipt; its outcome is unknown.", http.StatusOK)
 	}
 	return result, nil
+}
+
+// controlArchitectureFinding checks a PR-level CodeRabbit architecture
+// finding: no file, no lines, a 24-hex text fingerprint seen once.
+func controlArchitectureFinding(finding ReviewEvidenceFinding, fingerprints map[string]bool) bool {
+	source := finding.Source
+	if source == nil || source.Kind != "architecture" || !controlHex(source.Fingerprint, 24) || fingerprints[source.Fingerprint] || source.Side != "" || finding.Path != "" || finding.StartLine != 0 || finding.EndLine != 0 {
+		return false
+	}
+	fingerprints[source.Fingerprint] = true
+	return true
 }

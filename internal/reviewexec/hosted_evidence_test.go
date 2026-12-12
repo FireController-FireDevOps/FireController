@@ -364,3 +364,25 @@ func TestHostedEvidenceMinorSourcesRemainStrict(t *testing.T) {
 		})
 	}
 }
+
+// A review's PR-level architecture finding has no file or line; any location
+// or a key that is not its review's makes the evidence invalid (#170).
+func TestHostedEvidenceMetadataAcceptsReviewArchitectureFinding(t *testing.T) {
+	h, anchor, review := hostedEvidenceMetadataFixture()
+	fp := strings.Repeat("4", 24)
+	h.Sources = append(h.Sources, HostedFindingSource{Fingerprint: fp, Kind: "architecture", ReviewID: 202, SourceKey: "hosted-review:202:architecture:" + fp})
+	review.Findings = append(review.Findings, reviewprovider.ParsedFinding{Title: "Architecture: x", Severity: "high"})
+	review.ReportedFindings = 4
+	if err := validateHostedEvidenceMetadata(h, anchor, review); err != nil {
+		t.Fatal("architecture finding rejected", err)
+	}
+	review.Findings[3].Path = "source.go"
+	if err := validateHostedEvidenceMetadata(h, anchor, review); err == nil {
+		t.Fatal("architecture finding with a file accepted")
+	}
+	review.Findings[3].Path = ""
+	h.Sources[3].SourceKey = "hosted-review:201:architecture:" + fp
+	if err := validateHostedEvidenceMetadata(h, anchor, review); err == nil {
+		t.Fatal("architecture finding keyed to another review accepted")
+	}
+}

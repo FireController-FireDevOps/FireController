@@ -1177,6 +1177,14 @@ func decodeHostedFindings(publication HostedPublication) HostedFindingInventory 
 	if publication.StandingZero != nil {
 		result.Complete = validStandingZero(publication.StandingZero) && len(publication.Batches) == 0 && len(publication.Roots) == 0 && len(publication.EligibleReviews) == 0
 		result.Reason = "standing_zero_inventory_attributed"
+		if result.Complete {
+			// The standing result is zero findings in the diff; architecture
+			// findings are PR-level and listed in its own section.
+			decoder := findingDecoder{inventory: &result, seen: map[string]bool{}}
+			for _, item := range publication.StandingZero.Architecture {
+				decoder.recordArchitecture(item, 0, publication.StandingZero.Summary.ID)
+			}
+		}
 		return result
 	}
 	result.Complete = true
@@ -1198,6 +1206,9 @@ func decodeHostedFindings(publication HostedPublication) HostedFindingInventory 
 			continue
 		}
 		decoder.summary(review, selected[review.ID])
+		if selected[review.ID] {
+			decoder.architecture(review)
+		}
 	}
 	for _, warning := range publication.Warnings {
 		decoder.addCoverageLimit(warning)

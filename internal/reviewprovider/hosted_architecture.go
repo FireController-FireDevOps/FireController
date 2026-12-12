@@ -1,0 +1,178 @@
+package reviewprovider
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"regexp"
+	"strconv"
+	"strings"
+)
+
+// CodeRabbit's Security Architecture Review (seen from 12 Dec 2026) reports
+// PR-level findings that have no file or line. A review body lists them as
+// "### Architecture review (N)" rows; a run that posts no review lists them in
+// the standing summary's architecture section and says so in its status line.
+// They are findings like any other: FireController imports them with kind
+// "architecture", no path and no lines, rather than dropping them (#170).
+
+const architectureFindingKind = "architecture"
+
+// standingArchitectureStatus is the standing status line of a run whose only
+// published result is its architecture findings.
+const standingArchitectureStatus = "Architecture findings still apply to this revision. See Security Architecture Review."
+
+var architectureReviewHeader = regexp.MustCompile(`^### Architecture review \(([1-9][0-9]{0,2})\)$`)
+var architectureRowBadge = regexp.MustCompile(`^<sub><picture>.*alt="(Trivial|Minor|Major|Critical)".*</picture></sub> (.+)$`)
+var architectureStandingItem = regexp.MustCompile(`^- \*\*(Trivial|Minor|Major|Critical) · ([a-z][a-z -]{0,40}) · ([a-z][a-z -]{0,40}):\*\* (.+)$`)
+
+// ArchitectureFinding is one architecture finding as CodeRabbit wrote it.
+type ArchitectureFinding struct {
+	Severity, Text string
+}
+
+func architectureFingerprint(f ArchitectureFinding) string {
+	sum := sha256.Sum256([]byte(architectureFindingKind + "\n" + f.Severity + "\n" + f.Text))
+	return hex.EncodeToString(sum[:])[:24]
+}
+
+// architectureRows reads the architecture rows of a review body. ok is false
+// when a declared count disagrees with its rows or a row cannot be read.
+func architectureRows(body string) (rows []ArchitectureFinding, ok bool) {
+	declared, inRow, fence := -1, false, false
+	var row []string
+	for _, raw := range strings.Split(body, "\n") {
+		line := strings.TrimSuffix(raw, "\r")
+		trimmed := strings.TrimSpace(line)
+		if strings.HasPrefix(trimmed, "```") {
+			fence = !fence
+			continue
+		}
+		if fence {
+			continue
+		}
+		switch {
+		case trimmed == "<!-- actionable-architecture-row:start -->":
+			if inRow {
+				return nil, false
+			}
+			inRow, row = true, nil
+		case trimmed == "<!-- actionable-architecture-row:end -->":
+			if !inRow || len(row) == 0 {
+				return nil, false
+			}
+			m := architectureRowBadge.FindStringSubmatch(row[0])
+			if m == nil {
+				return nil, false
+			}
+			text := strings.TrimSpace(strings.Join(append([]string{m[2]}, row[1:]...), "\n"))
+			if text == "" {
+				return nil, false
+			}
+			rows = append(rows, ArchitectureFinding{Severity: m[1], Text: text})
+			inRow = false
+		case inRow:
+			if trimmed != "" {
+				row = append(row, trimmed)
+			}
+		default:
+			if m := architectureReviewHeader.FindStringSubmatch(trimmed); m != nil {
+				if declared >= 0 {
+					return nil, false
+				}
+				declared, _ = strconv.Atoi(m[1])
+			}
+		}
+	}
+	if inRow || fence || declared < 0 && len(rows) > 0 || declared >= 0 && declared != len(rows) {
+		return nil, false
+	}
+	return rows, true
+}
+
+// standingArchitecture reads the "**Architecture findings**" list inside the
+// standing summary's architecture section. present reports whether the
+// section exists; ok is false when it exists but cannot be read.
+func standingArchitecture(body string) (items []ArchitectureFinding, present, ok bool) {
+	start := strings.Index(body, "<!-- architecture_review_start -->")
+	end := strings.Index(body, "<!-- architecture_review_end -->")
+	if start < 0 && end < 0 {
+		return nil, false, true
+	}
+	if start < 0 || end < start || strings.Count(body, "<!-- architecture_review_start -->") != 1 {
+		return nil, true, false
+	}
+	listed, inList := false, false
+	for _, raw := range strings.Split(body[start:end], "\n") {
+		line := strings.TrimSpace(strings.TrimSuffix(raw, "\r"))
+		switch {
+		case line == "**Architecture findings**":
+			if listed {
+				return nil, true, false
+			}
+			listed, inList = true, true
+		case !inList:
+		case line == "":
+			if len(items) > 0 {
+				inList = false
+			}
+		case strings.HasPrefix(line, "- "):
+			m := architectureStandingItem.FindStringSubmatch(line)
+			if m == nil {
+				return nil, true, false
+			}
+			items = append(items, ArchitectureFinding{Severity: m[1], Text: m[2] + " · " + m[3] + ": " + strings.TrimSpace(m[4])})
+		case len(items) > 0:
+			items[len(items)-1].Text += "\n" + line
+		default:
+			return nil, true, false
+		}
+	}
+	return items, true, true
+}
+
+// architectureFinding turns one architecture finding into an inventory entry.
+func architectureHostedFinding(f ArchitectureFinding, reviewID int64) HostedFinding {
+	title, _, _ := strings.Cut(f.Text, "\n")
+	if runes := []rune(title); len(runes) > 200 {
+		title = string(runes[:200]) + "…"
+	}
+	return HostedFinding{Kind: architectureFindingKind, ReviewID: reviewID, Fingerprint: architectureFingerprint(f), Title: "Architecture: " + title, Severity: findingSeverity(f.Severity)}
+}
+
+// recordArchitecture adds one architecture finding. A finding repeated in two
+// reviews of the same run is one finding.
+func (d *findingDecoder) recordArchitecture(f ArchitectureFinding, reviewID, summaryID int64) {
+	finding := architectureHostedFinding(f, reviewID)
+	if d.seen[finding.Fingerprint] {
+		return
+	}
+	if len(f.Text) > MaxFindingDetailBytes {
+		d.fail("finding_detail_limit")
+		return
+	}
+	if len(d.inventory.Findings) >= 100 {
+		d.fail("finding_inventory_limit")
+		return
+	}
+	d.seen[finding.Fingerprint] = true
+	if summaryID > 0 {
+		finding.CommentID = summaryID
+		finding.SourceKey = "hosted-summary:" + strconv.FormatInt(summaryID, 10) + ":" + finding.Fingerprint
+	} else {
+		finding.SourceKey = "hosted-review:" + strconv.FormatInt(reviewID, 10) + ":" + architectureFindingKind + ":" + finding.Fingerprint
+	}
+	finding.Detail = f.Text
+	d.inventory.Findings = append(d.inventory.Findings, finding)
+}
+
+// architecture adds a review body's architecture rows.
+func (d *findingDecoder) architecture(review HostedReview) {
+	rows, ok := architectureRows(review.Body)
+	if !ok {
+		d.fail("architecture_format_unsupported")
+		return
+	}
+	for _, row := range rows {
+		d.recordArchitecture(row, review.ID, 0)
+	}
+}

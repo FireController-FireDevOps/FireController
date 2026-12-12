@@ -17,6 +17,9 @@ type HostedStandingZero struct {
 	ProviderRunID, HeadSHA, BaseSHA string
 	SelectedFiles, IgnoredFiles     int64
 	selectedPaths                   map[string]bool
+	// Architecture lists the PR-level architecture findings of the run's
+	// Security Architecture Review section; the diff itself has none.
+	Architecture []ArchitectureFinding
 }
 
 var standingRunID = regexp.MustCompile("^- \\*\\*Run ID\\*\\*: `(" + publicationUUID + ")`$")
@@ -308,7 +311,7 @@ func standingSections(body string, historical *standingHistoricalParser) (recent
 		if inStatus {
 			switch {
 			case line == "":
-			case standingZeroClaim(line) && !statusClaim:
+			case (standingZeroClaim(line) || line == standingArchitectureStatus) && !statusClaim:
 				statusClaim = true
 			case line == standingStatusEnd && statusClaim:
 				inStatus, statusZero = false, true
@@ -734,7 +737,18 @@ func parseStandingMetadata(body string, requireZero bool) (zero HostedStandingZe
 		return zero, false
 	}
 	proof := standingCoverage.FindStringSubmatch(coverage)
-	return zero, proof != nil && proof[1] == zero.HeadSHA && proof[2] == zero.HeadSHA && (proof[3] == "" || zero.IgnoredFiles > 0)
+	if proof == nil || proof[1] != zero.HeadSHA || proof[2] != zero.HeadSHA || proof[3] != "" && zero.IgnoredFiles == 0 {
+		return zero, false
+	}
+	// The architecture status line claims findings its section must list;
+	// a readable section with findings is never dropped under a zero claim.
+	architecture, present, readable := standingArchitecture(body)
+	archStatus := strings.Contains(body, "\n"+standingArchitectureStatus+"\n")
+	if !readable || archStatus && (!present || len(architecture) == 0) {
+		return zero, false
+	}
+	zero.Architecture = architecture
+	return zero, true
 }
 
 func standingActionableLayout(line findingLine) bool {
@@ -880,5 +894,5 @@ func validStandingZero(z *HostedStandingZero) bool {
 		return false
 	}
 	parsed, ok := parseStandingZero(z.Summary.Body)
-	return ok && parsed.ProviderRunID == z.ProviderRunID && parsed.HeadSHA == z.HeadSHA && parsed.BaseSHA == z.BaseSHA && parsed.SelectedFiles == z.SelectedFiles && parsed.IgnoredFiles == z.IgnoredFiles
+	return ok && parsed.ProviderRunID == z.ProviderRunID && parsed.HeadSHA == z.HeadSHA && parsed.BaseSHA == z.BaseSHA && parsed.SelectedFiles == z.SelectedFiles && parsed.IgnoredFiles == z.IgnoredFiles && slices.Equal(parsed.Architecture, z.Architecture)
 }

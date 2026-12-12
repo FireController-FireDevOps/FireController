@@ -79,8 +79,15 @@ func validateHostedEvidenceMetadata(h *HostedEvidenceMetadata, anchor Anchor, re
 	}
 	if standing := h.StandingSummary; standing != nil {
 		updated, err := time.Parse(time.RFC3339Nano, standing.UpdatedAt)
-		if h.SubmittedReview != nil || h.PublicationID != "" || h.ProviderAttemptID != "" || h.ReviewIDs == nil || len(h.ReviewIDs) != 0 || len(h.Sources) != 0 || review.Findings == nil || len(review.Findings) != 0 || review.ReviewedFiles == nil || standing.CommentID <= 0 || standing.CommentID == h.TriggerCommentID || !hostedEvidenceUUID.MatchString(standing.ProviderRunID) || err != nil || updated.IsZero() {
+		if h.SubmittedReview != nil || h.PublicationID != "" || h.ProviderAttemptID != "" || h.ReviewIDs == nil || len(h.ReviewIDs) != 0 || review.Findings == nil || review.ReviewedFiles == nil || standing.CommentID <= 0 || standing.CommentID == h.TriggerCommentID || !hostedEvidenceUUID.MatchString(standing.ProviderRunID) || err != nil || updated.IsZero() {
 			return invalid()
+		}
+		// A standing summary carries only PR-level architecture findings.
+		fingerprints := make(map[string]bool, len(h.Sources))
+		for index, source := range h.Sources {
+			if !validHostedArchitectureSource(source, review.Findings[index], fingerprints) || source.ReviewID != 0 || source.CommentID != standing.CommentID || source.SourceKey != "hosted-summary:"+strconv.FormatInt(standing.CommentID, 10)+":"+source.Fingerprint {
+				return invalid()
+			}
 		}
 		return nil
 	}
@@ -104,6 +111,12 @@ func validateHostedEvidenceMetadata(h *HostedEvidenceMetadata, anchor Anchor, re
 	split := h.SubmittedReview != nil && len(h.ReviewIDs) == 2
 	var firstInline, firstOutside, latestOutside bool
 	for index, source := range h.Sources {
+		if source.Kind == hostedArchitectureKind {
+			if !reviews[source.ReviewID] || !validHostedArchitectureSource(source, review.Findings[index], fingerprints) || source.CommentID != 0 || source.SourceKey != "hosted-review:"+strconv.FormatInt(source.ReviewID, 10)+":"+source.Kind+":"+source.Fingerprint {
+				return invalid()
+			}
+			continue
+		}
 		if !reviews[source.ReviewID] || !hostedEvidenceFingerprint.MatchString(source.Fingerprint) || fingerprints[source.Fingerprint] || source.Side != "" && source.Side != "LEFT" && source.Side != "RIGHT" {
 			return invalid()
 		}
@@ -167,4 +180,16 @@ func validateHostedEvidenceIdentity(a Attempt, o Operation, in ReviewEvidenceInp
 		return invalid()
 	}
 	return nil
+}
+
+// hostedArchitectureKind marks a PR-level CodeRabbit architecture finding: it
+// has no file or line, and its fingerprint is its own text (#170, 12 Dec 2026).
+const hostedArchitectureKind = "architecture"
+
+func validHostedArchitectureSource(source HostedFindingSource, finding reviewprovider.ParsedFinding, fingerprints map[string]bool) bool {
+	if source.Kind != hostedArchitectureKind || !hostedEvidenceFingerprint.MatchString(source.Fingerprint) || fingerprints[source.Fingerprint] || source.Side != "" || finding.Path != "" || finding.StartLine != 0 || finding.EndLine != 0 {
+		return false
+	}
+	fingerprints[source.Fingerprint] = true
+	return true
 }
