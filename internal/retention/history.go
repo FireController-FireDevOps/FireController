@@ -455,6 +455,10 @@ func pruneReviewProjections(ctx context.Context, p *pass, project string, floor 
 	}
 }
 
+func historyMembershipShiftSQL(k historyKind) string {
+	return "SELECT rowid,start_revision," + strings.Join(k.keys, ",") + " FROM " + ident(k.members) + " WHERE project_id=? AND start_revision<? ORDER BY start_revision,rowid LIMIT ?"
+}
+
 func shiftHistoryMemberships(ctx context.Context, p *pass, k historyKind, project string, floor int64) error {
 	// Count the membership, current pointer and any installed worker front
 	// against one transaction budget. Move all three atomically.
@@ -474,8 +478,7 @@ func shiftHistoryMemberships(ctx context.Context, p *pass, k historyKind, projec
 			if _, err := tx.ExecContext(ctx, `PRAGMA defer_foreign_keys=ON`); err != nil {
 				return err
 			}
-			keys := strings.Join(k.keys, ",")
-			rows, err := tx.QueryContext(ctx, "SELECT rowid,start_revision,"+keys+" FROM "+ident(k.members)+" WHERE project_id=? AND start_revision<? ORDER BY start_revision,rowid LIMIT ?", project, floor, limit)
+			rows, err := tx.QueryContext(ctx, historyMembershipShiftSQL(k), project, floor, limit)
 			if err != nil {
 				return err
 			}

@@ -329,8 +329,12 @@ DELETE FROM synthetic_free_space`); err != nil {
 	if err = store.EnsureIncrementalVacuum(t.Context()); err != nil || pages() != before {
 		t.Fatal("startup repeated conversion", err)
 	}
-	if err = reclaim(t.Context(), &pass{store: store}, 1); err != nil || pages() == 0 || pages() >= before {
-		t.Fatal("one bounded vacuum batch did not leave remaining work", err)
+	if err = reclaim(t.Context(), &pass{store: store}, 1); err != nil {
+		t.Fatal(err)
+	}
+	after := pages()
+	if removed := before - after; removed < 1 || removed > 2000 || after == 0 {
+		t.Fatalf("one vacuum batch must reclaim 1–2000 pages and leave work: before=%d after=%d", before, after)
 	}
 	if err = reclaim(t.Context(), &pass{store: store}, vacuumBatches); err != nil || pages() != 0 {
 		t.Fatal("not fully reclaimed", err)
@@ -447,7 +451,7 @@ func TestPositiveProjectionDryCountsAndIndexedMembershipPage(t *testing.T) {
 	put(`INSERT INTO review_topology_claims VALUES('p','delivery',0,'old',1,2,1,0),('p','delivery',0,'crossing',1,3,1,0),
     ('p','delivery',0,'current',1,NULL,1,0)`)
 	for _, k := range historyKinds {
-		query := "SELECT rowid,start_revision," + strings.Join(k.keys, ",") + " FROM " + ident(k.members) + " WHERE project_id=? AND start_revision<? ORDER BY start_revision,rowid LIMIT ?"
+		query := historyMembershipShiftSQL(k)
 		rows, err := store.DB().QueryContext(ctx, "EXPLAIN QUERY PLAN "+query, "p", int64(2), BatchRows/3)
 		if err != nil {
 			t.Fatal(err)
