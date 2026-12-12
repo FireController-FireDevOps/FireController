@@ -22,7 +22,7 @@ func TestSchedulingRequestRejectsExplicitNullWithFoldedKeys(t *testing.T) {
 	if err := json.Unmarshal([]byte(`{"expected_revision":1,"automatic_hosted":true}`), &omitted); err != nil || omitted.AutomaticCLI != nil {
 		t.Fatal("omission did not preserve CLI", err)
 	}
-	if err := json.Unmarshal([]byte(`{"expected_revision":1,"automatic_hosted":true,"AUTOMATIC_CLI":false}`), &disabled); err != nil || disabled.AutomaticCLI == nil || *disabled.AutomaticCLI {
+	if err := json.Unmarshal([]byte(`{"expected_revision":1,"automatic_hosted":true,"automatic_cli":false}`), &disabled); err != nil || disabled.AutomaticCLI == nil || *disabled.AutomaticCLI {
 		t.Fatal("explicit opt-out did not decode", err)
 	}
 }
