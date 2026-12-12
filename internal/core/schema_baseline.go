@@ -7,6 +7,12 @@ package core
 // require these statements to produce exactly the sqlite_schema text that the
 // steps leave behind, so copy that text back from an upgraded database.
 // inboxForwardingIndex only indexes redelivery events, which are sparse.
+// instanceHealthIssuesTable and jobCreatorEventIndex are the baseline SQL that
+// instance_health step 6 (job blockers, 3a8fdd6f9) brings a version 5 database to.
+const instanceHealthIssuesTable = `CREATE TABLE instance_health_issues (id TEXT PRIMARY KEY,kind TEXT NOT NULL CHECK(kind IN ('backup_local','backup_offsite','unclean_restart','stuck_review_operation','disk_low','memory_high','restore_proof','wake_failed','wake_stuck','controller_fault','review_blocked','branch_ci_failed','job_blocked')),subject TEXT NOT NULL CHECK(length(CAST(subject AS BLOB))<=160),severity TEXT NOT NULL CHECK(severity IN ('warning','critical')),state TEXT NOT NULL CHECK(state IN ('open','resolved')),first_seen_at TEXT NOT NULL,last_seen_at TEXT NOT NULL,occurrences INTEGER NOT NULL CHECK(occurrences>=1),detail TEXT NOT NULL CHECK(length(CAST(detail AS BLOB))<=400),resolved_at TEXT NOT NULL,resolution_note TEXT NOT NULL CHECK(length(CAST(resolution_note AS BLOB))<=400),notified_at TEXT NOT NULL,reminders INTEGER NOT NULL CHECK(reminders BETWEEN 0 AND 3),last_reminder_at TEXT NOT NULL,last_push_at TEXT NOT NULL,clear_pushed_at TEXT NOT NULL,project_id TEXT NOT NULL DEFAULT '',recipient TEXT NOT NULL DEFAULT '',escalated_at TEXT NOT NULL DEFAULT '',excluded_worker TEXT NOT NULL DEFAULT '',CHECK((state='open')=(resolved_at='')),CHECK((project_id='')=(recipient='')))`
+
+const jobCreatorEventIndex = `CREATE INDEX job_creator_event ON events(project_id,resource_id) WHERE event_type='job.created' AND revision=1`
+
 const inboxForwardingIndex = "CREATE INDEX IF NOT EXISTS inbox_forwarded_delivery ON events(project_id,resource_id,revision) WHERE event_type='message.sent' AND revision>1"
 
 var baselineSchema = []string{
@@ -959,7 +965,7 @@ var baselineSchema = []string{
 	`CREATE TABLE instance_health_settings (id INTEGER PRIMARY KEY CHECK(id=1),operations_home_project_id TEXT NOT NULL REFERENCES projects(id),actor_id TEXT NOT NULL,updated_at TEXT NOT NULL)`,
 	`CREATE TABLE instance_operators (project_id TEXT NOT NULL,worker_id TEXT NOT NULL,PRIMARY KEY(project_id,worker_id),FOREIGN KEY(project_id,worker_id) REFERENCES workers(project_id,id))`,
 	`CREATE TABLE instance_boots (id TEXT PRIMARY KEY,instance_id TEXT NOT NULL,started_at TEXT NOT NULL,clean_shutdown INTEGER NOT NULL CHECK(clean_shutdown IN (0,1)),stopped_at TEXT NOT NULL)`,
-	`CREATE TABLE instance_health_issues (id TEXT PRIMARY KEY,kind TEXT NOT NULL CHECK(kind IN ('backup_local','backup_offsite','unclean_restart','stuck_review_operation','disk_low','memory_high','restore_proof','wake_failed','wake_stuck','controller_fault','review_blocked','branch_ci_failed','job_blocked')),subject TEXT NOT NULL CHECK(length(CAST(subject AS BLOB))<=160),severity TEXT NOT NULL CHECK(severity IN ('warning','critical')),state TEXT NOT NULL CHECK(state IN ('open','resolved')),first_seen_at TEXT NOT NULL,last_seen_at TEXT NOT NULL,occurrences INTEGER NOT NULL CHECK(occurrences>=1),detail TEXT NOT NULL CHECK(length(CAST(detail AS BLOB))<=400),resolved_at TEXT NOT NULL,resolution_note TEXT NOT NULL CHECK(length(CAST(resolution_note AS BLOB))<=400),notified_at TEXT NOT NULL,reminders INTEGER NOT NULL CHECK(reminders BETWEEN 0 AND 3),last_reminder_at TEXT NOT NULL,last_push_at TEXT NOT NULL,clear_pushed_at TEXT NOT NULL,project_id TEXT NOT NULL DEFAULT '',recipient TEXT NOT NULL DEFAULT '',escalated_at TEXT NOT NULL DEFAULT '',excluded_worker TEXT NOT NULL DEFAULT '',CHECK((state='open')=(resolved_at='')),CHECK((project_id='')=(recipient='')))`,
+	instanceHealthIssuesTable,
 	`CREATE TABLE oauth_clients(client_id TEXT PRIMARY KEY,secret_sha256 TEXT NOT NULL,auth_method TEXT NOT NULL CHECK(auth_method IN('none','client_secret_post','client_secret_basic')),client_name TEXT NOT NULL,redirect_uris_json TEXT NOT NULL,created_at TEXT NOT NULL)`,
 	`CREATE TABLE oauth_grants(id TEXT PRIMARY KEY,client_id TEXT NOT NULL REFERENCES oauth_clients(client_id),credential_id TEXT NOT NULL UNIQUE REFERENCES credentials(id),refresh_sha256 TEXT NOT NULL UNIQUE,previous_refresh_sha256 TEXT NOT NULL,rotated_at TEXT NOT NULL,refresh_expires_at TEXT NOT NULL,created_at TEXT NOT NULL,last_used_at TEXT NOT NULL,revoked INTEGER NOT NULL CHECK(revoked IN(0,1)))`,
 	`CREATE TABLE oauth_access_tokens(token_sha256 TEXT PRIMARY KEY,grant_id TEXT NOT NULL REFERENCES oauth_grants(id),expires_at TEXT NOT NULL)`,
@@ -1096,7 +1102,7 @@ var baselineSchema = []string{
 	`CREATE INDEX instance_boots_started ON instance_boots(started_at)`,
 	`CREATE UNIQUE INDEX instance_health_issues_open ON instance_health_issues(kind,subject) WHERE state='open'`,
 	`CREATE INDEX instance_health_issues_recent ON instance_health_issues(state,last_seen_at)`,
-	`CREATE INDEX job_creator_event ON events(project_id,resource_id) WHERE event_type='job.created' AND revision=1`,
+	jobCreatorEventIndex,
 	`CREATE INDEX oauth_grants_previous ON oauth_grants(previous_refresh_sha256)`,
 	`CREATE INDEX oauth_access_expiry ON oauth_access_tokens(expires_at)`,
 	`CREATE INDEX connector_event_subscriptions_credential ON connector_event_subscriptions(credential_id)`,
@@ -1301,4 +1307,18 @@ var baselineDomainVersions = map[string]int{
 	"review_source_retries":             2,
 	"reviews":                           14,
 	"worker_retirements":                1,
+}
+
+// InstanceHealthJobBlockerStep upgrades the live instance_health 5 to 6
+// (3a8fdd6f9): the issue table gains the job_blocked kind and excluded_worker,
+// and job creators get an index. It rebuilds the table under its own name so
+// the stored SQL matches the baseline exactly. Remove it after it is live.
+var InstanceHealthJobBlockerStep = []string{
+	`ALTER TABLE instance_health_issues RENAME TO instance_health_issues_v5`,
+	instanceHealthIssuesTable,
+	`INSERT INTO instance_health_issues(id,kind,subject,severity,state,first_seen_at,last_seen_at,occurrences,detail,resolved_at,resolution_note,notified_at,reminders,last_reminder_at,last_push_at,clear_pushed_at,project_id,recipient,escalated_at) SELECT id,kind,subject,severity,state,first_seen_at,last_seen_at,occurrences,detail,resolved_at,resolution_note,notified_at,reminders,last_reminder_at,last_push_at,clear_pushed_at,project_id,recipient,escalated_at FROM instance_health_issues_v5`,
+	`DROP TABLE instance_health_issues_v5`,
+	`CREATE UNIQUE INDEX instance_health_issues_open ON instance_health_issues(kind,subject) WHERE state='open'`,
+	`CREATE INDEX instance_health_issues_recent ON instance_health_issues(state,last_seen_at)`,
+	jobCreatorEventIndex,
 }

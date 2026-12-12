@@ -22,9 +22,11 @@ func ValidateSchemaMigrationTimeout(timeout time.Duration) error {
 }
 
 // EnsureSchema applies a domain's schema upgrades at exclusive startup, before
-// serving. A new database gets the whole schema from baselineSchema, so a
-// domain starts at its baseline version; steps are upgrades written after that
-// baseline, each advancing one version. Never use client input.
+// serving. baselineSchema is always the current schema and a new database
+// starts at the domain's baseline version. steps bring an existing database
+// up to that version: the last step ends at the baseline version, each step
+// advances one version. Remove a step once every database has run it. Never
+// use client input.
 func (s *Store) EnsureSchema(ctx context.Context, domain string, steps ...[]string) (resultErr error) {
 	base, known := baselineDomainVersions[domain]
 	if !known {
@@ -72,13 +74,14 @@ func (s *Store) EnsureSchema(ctx context.Context, domain string, steps ...[]stri
 	if err != nil || strconv.Itoa(version) != raw {
 		return Fail("schema_invalid", "Domain schema version metadata is invalid.", 500)
 	}
-	if version < base {
+	first := base - len(steps)
+	if version < first {
 		return Fail("schema_unsupported", "A domain schema is older than this service supports.", 500)
 	}
-	if version > base+len(steps) {
+	if version > base {
 		return Fail("schema_unsupported", "A domain schema is newer than this service; use a compatible binary.", 500)
 	}
-	for _, step := range steps[version-base:] {
+	for _, step := range steps[version-first:] {
 		for _, statement := range step {
 			if _, err = conn.ExecContext(ctx, statement); err != nil {
 				return storageError(err)
