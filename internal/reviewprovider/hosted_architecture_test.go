@@ -127,3 +127,38 @@ func TestArchitectureOnlyPublicationImports(t *testing.T) {
 		t.Fatal(err, got.Complete, got.Reason, got.Publication.State, got.Publication.Reason, len(got.Findings))
 	}
 }
+
+// FireController #165 (12 Dec 2026): a full review that found nothing new
+// finished with a standing summary that has no Merge Risk section and no
+// status line, only its architecture section. It settles as a clean run;
+// the same summary mid-run does not.
+func TestArchitectureOnlyStandingSummarySettles(t *testing.T) {
+	trigger := time.Date(2026, 12, 12, 13, 51, 30, 0, time.UTC)
+	finished := time.Date(2026, 12, 12, 13, 58, 57, 0, time.UTC)
+	poster := Author{ID: 5009589, Login: "benhook1013", Kind: "User"}
+	bot := Author{ID: 136622811, Login: "coderabbitai[bot]", Kind: "Bot"}
+	intent := HostedTriggerIntent{OperationID: "review_operation_4fab42e6927e9bbae4b4f4ab1db95297", AttemptID: "review_attempt_a88d1d93414c96a2a391fdd36c3dbf75", HeadSHA: "073c99a85c7d68e6bc2c50394f5b29088e588127"}
+	body, err := HostedTriggerBody(intent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	snapshot := func(summary string, observed time.Time) HostedPublicationSnapshot {
+		return HostedPublicationSnapshot{Complete: true, ObservedAt: observed,
+			IssueComments: []IssueComment{
+				{ID: 7619182799, Body: readArchitectureFixture(t, summary), Author: bot, CreatedAt: time.Date(2026, 12, 11, 11, 39, 20, 0, time.UTC), UpdatedAt: finished},
+				{ID: 7652750091, Body: body, Author: poster, CreatedAt: trigger, UpdatedAt: trigger}},
+			Reviews: []HostedReview{}, ReviewComments: []ReviewComment{}}
+	}
+	got, err := ExtractHostedFindings(snapshot("coderabbit-standing-architecture-only-165.md", finished.Add(standingSettle)), intent, poster, bot, trigger)
+	if err != nil || !got.Complete || got.Publication.State != "attributed" || got.Publication.StandingZero == nil || got.Publication.StandingZero.ProviderRunID != "2285959d-4a77-4023-88a9-16bff1c31bc5" || len(got.Findings) != 0 {
+		t.Fatal(err, got.Complete, got.Reason, got.Publication.State, got.Publication.Reason, len(got.Findings))
+	}
+	if _, ok := parseStandingZero(readArchitectureFixture(t, "coderabbit-standing-in-progress-165.md")); ok {
+		t.Fatal("in-progress summary accepted")
+	}
+	// A wrong head in the architecture label refuses the proof.
+	wrong := strings.Replace(readArchitectureFixture(t, "coderabbit-standing-architecture-only-165.md"), "up to <code>073c9</code>", "up to <code>9b495</code>", 1)
+	if _, ok := parseStandingZero(wrong); ok {
+		t.Fatal("architecture label for another head accepted")
+	}
+}

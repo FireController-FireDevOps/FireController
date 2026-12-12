@@ -432,7 +432,7 @@ func standingSections(body string, historical *standingHistoricalParser) (recent
 			}
 		}
 	}
-	return recent, risk.coverage, statusZero, starts == 1 && ends == 1 && risk.complete && !inRecent && !inStatus && !comment && fence == 0 && len(stack) == 0
+	return recent, risk.coverage, statusZero, starts == 1 && ends == 1 && (risk.complete || !mergeRiskPresent(body)) && !inRecent && !inStatus && !comment && fence == 0 && len(stack) == 0
 }
 
 type standingRecentParser struct {
@@ -629,7 +629,15 @@ func parseStandingMetadata(body string, requireZero bool) (zero HostedStandingZe
 		return zero, false
 	}
 	inlineZero := standingZeroClaim(p.lines[0])
-	if statusZero && inlineZero || requireZero != (statusZero || inlineZero) {
+	// Since 12 Dec 2026 CodeRabbit can finish a run with no Merge Risk section
+	// and no status line, only its architecture section (#165). Its label's
+	// head then stands in for the risk coverage proof, and the missing zero
+	// claim is read as zero: any review, thread or finding claim in the
+	// trigger window still refuses the standing path.
+	archHead, archLabelled := architectureRiskHead(body)
+	architectureOnly := !mergeRiskPresent(body) && archLabelled && !strings.Contains(body, standingStatusStart)
+	claimed := statusZero || inlineZero
+	if statusZero && inlineZero || !requireZero && claimed || requireZero && !claimed && !architectureOnly {
 		return zero, false
 	}
 	if inlineZero {
@@ -736,8 +744,12 @@ func parseStandingMetadata(body string, requireZero bool) (zero HostedStandingZe
 	if !p.close() || heading && !p.take("</h6>") || p.at != len(p.lines) {
 		return zero, false
 	}
-	proof := standingCoverage.FindStringSubmatch(coverage)
-	if proof == nil || proof[1] != zero.HeadSHA || proof[2] != zero.HeadSHA || proof[3] != "" && zero.IgnoredFiles == 0 {
+	if mergeRiskPresent(body) {
+		proof := standingCoverage.FindStringSubmatch(coverage)
+		if proof == nil || proof[1] != zero.HeadSHA || proof[2] != zero.HeadSHA || proof[3] != "" && zero.IgnoredFiles == 0 {
+			return zero, false
+		}
+	} else if !archLabelled || !strings.HasPrefix(zero.HeadSHA, archHead) {
 		return zero, false
 	}
 	// The architecture status line claims findings its section must list;

@@ -25,6 +25,31 @@ var architectureReviewHeader = regexp.MustCompile(`^### Architecture review \(([
 var architectureRowBadge = regexp.MustCompile(`^<sub><picture>.*alt="(Trivial|Minor|Major|Critical)".*</picture></sub> (.+)$`)
 var architectureStandingItem = regexp.MustCompile(`^- \*\*(Trivial|Minor|Major|Critical) · ([a-z][a-z -]{0,40}) · ([a-z][a-z -]{0,40}):\*\* (.+)$`)
 
+var architectureRiskLabel = regexp.MustCompile(`^<summary><strong>Security architecture risk:</strong> <strong>` + standingPicture + ` (?:Minimal|Low|Moderate|High|Critical)</strong> · up to <code>([a-f0-9]{5})</code>(?: · Partial coverage)?</summary>$`)
+
+// architectureRiskHead returns the head prefix of the one architecture risk
+// label in a standing summary.
+func architectureRiskHead(body string) (string, bool) {
+	head, found := "", 0
+	for _, raw := range strings.Split(body, "\n") {
+		line := strings.TrimSuffix(raw, "\r")
+		if strings.Contains(line, "Security architecture risk:</strong>") {
+			m := architectureRiskLabel.FindStringSubmatch(line)
+			if m == nil {
+				return "", false
+			}
+			head, found = m[1], found+1
+		}
+	}
+	return head, found == 1
+}
+
+// mergeRiskPresent reports whether a summary carries any part of CodeRabbit's
+// Merge Risk section, whose coverage proof is then required.
+func mergeRiskPresent(body string) bool {
+	return strings.Contains(body, "Merge Risk") || strings.Contains(body, "final_review_risk")
+}
+
 // ArchitectureFinding is one architecture finding as CodeRabbit wrote it.
 type ArchitectureFinding struct {
 	Severity, Text string
