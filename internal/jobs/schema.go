@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"strings"
 
 	"github.com/benhook1013/FireController/internal/core"
 )
@@ -28,46 +29,28 @@ const workerStatusIndexName = "jobs_project_worker_status_order"
 // EnsureSchema installs the jobs tables during exclusive startup, before the
 // API begins serving requests. Runtime handlers never perform schema changes.
 func EnsureSchema(ctx context.Context, store *core.Store) error {
-	// Conversion belongs only to the migration introducing unified progress (v8).
-	// Capture the retained version inside the same exclusive transaction; later
-	// migrations must not replay legacy archives over already-authored progress.
-	convertLegacy := false
-	if err := store.EnsureSchemaWithCompatibility(ctx, "jobs", schemaMigrations(), func(_ context.Context, _ *sql.Conn, version int) error {
-		convertLegacy = version < 8
-		return nil
-	}, func(ctx context.Context, conn *sql.Conn) error {
-		if !convertLegacy {
-			return nil
-		}
-		return migrateProgress(ctx, conn)
-	}); err != nil {
+	if err := store.EnsureCurrentSchema(ctx, "jobs", SchemaVersion, currentJobsSchema, matchJobsDDL, nil); err != nil {
 		return err
 	}
 	if err := store.EnsureSchema(ctx, ProgressRetentionDomain, []string{ProgressRetentionIndexSQL}); err != nil {
 		return err
 	}
-	return store.EnsureSchemaWithCompatibility(ctx, AssignmentProvenanceDomain, [][]string{AssignmentProvenanceSchemaSQL()},
-		func(ctx context.Context, conn *sql.Conn, version int) error {
-			if version != 0 {
-				return validateAssignmentProvenanceLayout(ctx, conn)
-			}
-			return nil
-		}, func(ctx context.Context, conn *sql.Conn) error {
+	return store.EnsureCurrentSchema(ctx, AssignmentProvenanceDomain, 1, assignmentProvenanceSchema, matchJobsDDL,
+		func(ctx context.Context, conn *sql.Conn) error { return validateAssignmentProvenanceLayout(ctx, conn) },
+		func(ctx context.Context, conn *sql.Conn) error {
 			sequence, err := assignmentEventHighWater(ctx, conn)
 			if err != nil {
 				return err
 			}
-			if _, err := conn.ExecContext(ctx, `INSERT INTO job_assignment_cutover(singleton,legacy_through_sequence) VALUES(1,?)`, sequence); err != nil {
-				return core.NormalizeStorageError(err)
-			}
-			return validateAssignmentProvenanceLayout(ctx, conn)
+			_, err = conn.ExecContext(ctx, `INSERT INTO job_assignment_cutover(singleton,legacy_through_sequence) VALUES(1,?)`, sequence)
+			return err
 		})
 }
 
-func schemaMigrations() [][]string {
-	return [][]string{
-		{
-			`CREATE TABLE IF NOT EXISTS jobs (
+const SchemaVersion = 10
+
+var currentJobsSchema = []core.SchemaObject{
+	{Type: "table", Name: "jobs", Table: "jobs", SQL: `CREATE TABLE jobs (
  project_id TEXT NOT NULL,
  id TEXT NOT NULL,
  title TEXT NOT NULL,
@@ -80,11 +63,8 @@ func schemaMigrations() [][]string {
  PRIMARY KEY (project_id, id),
  FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE,
  FOREIGN KEY (project_id, worker_id) REFERENCES workers(project_id, id)
-);`,
-			`CREATE INDEX IF NOT EXISTS jobs_project_order ON jobs(project_id, id);`,
-			`CREATE INDEX IF NOT EXISTS jobs_project_worker_order ON jobs(project_id, worker_id, id);`,
-			`CREATE INDEX IF NOT EXISTS jobs_project_status_order ON jobs(project_id, status, id);`,
-			`CREATE TABLE IF NOT EXISTS job_history (
+)`},
+	{Type: "table", Name: "job_history", Table: "job_history", SQL: `CREATE TABLE job_history (
  project_id TEXT NOT NULL,
  job_id TEXT NOT NULL,
  revision INTEGER NOT NULL CHECK (revision >= 1),
@@ -93,9 +73,8 @@ func schemaMigrations() [][]string {
  created_at TEXT NOT NULL,
  PRIMARY KEY (project_id, job_id, revision),
  FOREIGN KEY (project_id, job_id) REFERENCES jobs(project_id, id) ON DELETE CASCADE
-);`,
-		}, {
-			`CREATE TABLE IF NOT EXISTS job_checkpoints (
+)`},
+	{Type: "table", Name: "job_checkpoints", Table: "job_checkpoints", SQL: `CREATE TABLE job_checkpoints (
  sequence INTEGER PRIMARY KEY AUTOINCREMENT,
  id TEXT NOT NULL UNIQUE,
  project_id TEXT NOT NULL,
@@ -109,10 +88,8 @@ func schemaMigrations() [][]string {
  evidence_json TEXT NOT NULL,
  created_at TEXT NOT NULL,
  FOREIGN KEY (project_id, job_id) REFERENCES jobs(project_id, id) ON DELETE CASCADE
-);`,
-			`CREATE INDEX IF NOT EXISTS job_checkpoints_project_job_sequence ON job_checkpoints(project_id, job_id, sequence DESC);`,
-		}, {
-			`CREATE TABLE job_updates (
+)`},
+	{Type: "table", Name: "job_updates", Table: "job_updates", SQL: `CREATE TABLE job_updates (
  sequence INTEGER PRIMARY KEY AUTOINCREMENT,
  id TEXT NOT NULL UNIQUE,
  project_id TEXT NOT NULL,
@@ -124,9 +101,8 @@ func schemaMigrations() [][]string {
  evidence_json TEXT NOT NULL,
  created_at TEXT NOT NULL,
  FOREIGN KEY (project_id, job_id) REFERENCES jobs(project_id, id) ON DELETE CASCADE
-);`,
-			`CREATE INDEX job_updates_project_job_sequence ON job_updates(project_id,job_id,sequence DESC);`,
-			`CREATE TABLE job_checklists (
+)`},
+	{Type: "table", Name: "job_checklists", Table: "job_checklists", SQL: `CREATE TABLE job_checklists (
  project_id TEXT NOT NULL,
  job_id TEXT NOT NULL,
  revision INTEGER NOT NULL CHECK (revision >= 1),
@@ -137,8 +113,8 @@ func schemaMigrations() [][]string {
  created_at TEXT NOT NULL,
  PRIMARY KEY (project_id,job_id),
  FOREIGN KEY (project_id, job_id) REFERENCES jobs(project_id, id) ON DELETE CASCADE
-);`,
-			`CREATE TABLE job_checklist_history (
+)`},
+	{Type: "table", Name: "job_checklist_history", Table: "job_checklist_history", SQL: `CREATE TABLE job_checklist_history (
  project_id TEXT NOT NULL,
  job_id TEXT NOT NULL,
  revision INTEGER NOT NULL CHECK (revision >= 1),
@@ -149,9 +125,8 @@ func schemaMigrations() [][]string {
  created_at TEXT NOT NULL,
  PRIMARY KEY (project_id,job_id,revision),
  FOREIGN KEY (project_id, job_id) REFERENCES jobs(project_id, id) ON DELETE CASCADE
-);`,
-		}, {
-			`CREATE TABLE worker_primary_jobs (
+)`},
+	{Type: "table", Name: "worker_primary_jobs", Table: "worker_primary_jobs", SQL: `CREATE TABLE worker_primary_jobs (
  project_id TEXT NOT NULL,
  worker_id TEXT NOT NULL,
  revision INTEGER NOT NULL CHECK (revision >= 1),
@@ -159,8 +134,8 @@ func schemaMigrations() [][]string {
  PRIMARY KEY (project_id,worker_id),
  FOREIGN KEY (project_id,worker_id) REFERENCES workers(project_id,id),
  FOREIGN KEY (project_id,job_id) REFERENCES jobs(project_id,id)
-);`,
-			`CREATE TABLE worker_primary_job_history (
+)`},
+	{Type: "table", Name: "worker_primary_job_history", Table: "worker_primary_job_history", SQL: `CREATE TABLE worker_primary_job_history (
  project_id TEXT NOT NULL,
  worker_id TEXT NOT NULL,
  revision INTEGER NOT NULL CHECK (revision >= 1),
@@ -172,9 +147,8 @@ func schemaMigrations() [][]string {
  PRIMARY KEY (project_id,worker_id,revision),
  FOREIGN KEY (project_id,worker_id) REFERENCES workers(project_id,id),
  FOREIGN KEY (project_id,job_id) REFERENCES jobs(project_id,id)
-);`,
-		}, {
-			`CREATE TABLE worker_pause_state (
+)`},
+	{Type: "table", Name: "worker_pause_state", Table: "worker_pause_state", SQL: `CREATE TABLE worker_pause_state (
  project_id TEXT NOT NULL,
  worker_id TEXT NOT NULL,
  revision INTEGER NOT NULL CHECK (revision >= 1),
@@ -182,8 +156,8 @@ func schemaMigrations() [][]string {
  reason TEXT NOT NULL CHECK (paused = 1 OR reason = ''),
  PRIMARY KEY (project_id,worker_id),
  FOREIGN KEY (project_id,worker_id) REFERENCES workers(project_id,id)
-);`,
-			`CREATE TABLE worker_pause_history (
+)`},
+	{Type: "table", Name: "worker_pause_history", Table: "worker_pause_history", SQL: `CREATE TABLE worker_pause_history (
  project_id TEXT NOT NULL,
  worker_id TEXT NOT NULL,
  revision INTEGER NOT NULL CHECK (revision >= 1),
@@ -194,9 +168,8 @@ func schemaMigrations() [][]string {
  created_at TEXT NOT NULL,
  PRIMARY KEY (project_id,worker_id,revision),
  FOREIGN KEY (project_id,worker_id) REFERENCES workers(project_id,id)
-);`,
-		}, {
-			`CREATE TABLE notes (
+)`},
+	{Type: "table", Name: "notes", Table: "notes", SQL: `CREATE TABLE notes (
  project_id TEXT NOT NULL,
  id TEXT NOT NULL,
  worker_id TEXT,
@@ -213,12 +186,8 @@ func schemaMigrations() [][]string {
  FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE,
  FOREIGN KEY (project_id,worker_id) REFERENCES workers(project_id,id),
  FOREIGN KEY (project_id,job_id) REFERENCES jobs(project_id,id)
-);`,
-			`CREATE INDEX notes_project_created ON notes(project_id,created_at DESC,id DESC);`,
-			`CREATE INDEX notes_project_status_created ON notes(project_id,status,created_at DESC,id DESC);`,
-			`CREATE INDEX notes_project_worker_created ON notes(project_id,worker_id,created_at DESC,id DESC);`,
-			`CREATE INDEX notes_project_job_created ON notes(project_id,job_id,created_at DESC,id DESC);`,
-			`CREATE TABLE note_revisions (
+)`},
+	{Type: "table", Name: "note_revisions", Table: "note_revisions", SQL: `CREATE TABLE note_revisions (
  project_id TEXT NOT NULL,
  note_id TEXT NOT NULL,
  revision INTEGER NOT NULL CHECK (revision >= 1),
@@ -238,9 +207,8 @@ func schemaMigrations() [][]string {
  FOREIGN KEY (project_id,note_id) REFERENCES notes(project_id,id) ON DELETE CASCADE,
  FOREIGN KEY (project_id,worker_id) REFERENCES workers(project_id,id),
  FOREIGN KEY (project_id,job_id) REFERENCES jobs(project_id,id)
-);`,
-		}, {
-			`CREATE TABLE job_summaries (
+)`},
+	{Type: "table", Name: "job_summaries", Table: "job_summaries", SQL: `CREATE TABLE job_summaries (
  project_id TEXT NOT NULL,
  job_id TEXT NOT NULL,
  revision INTEGER NOT NULL CHECK (revision >= 1),
@@ -252,8 +220,8 @@ func schemaMigrations() [][]string {
  created_at TEXT NOT NULL,
  PRIMARY KEY (project_id,job_id),
  FOREIGN KEY (project_id,job_id) REFERENCES jobs(project_id,id) ON DELETE CASCADE
-);`,
-			`CREATE TABLE job_summary_history (
+)`},
+	{Type: "table", Name: "job_summary_history", Table: "job_summary_history", SQL: `CREATE TABLE job_summary_history (
  project_id TEXT NOT NULL,
  job_id TEXT NOT NULL,
  revision INTEGER NOT NULL CHECK (revision >= 1),
@@ -265,9 +233,10 @@ func schemaMigrations() [][]string {
  created_at TEXT NOT NULL,
  PRIMARY KEY (project_id,job_id,revision),
  FOREIGN KEY (project_id,job_id) REFERENCES jobs(project_id,id) ON DELETE CASCADE
-);`,
-		}, ProgressSchemaSQL(), {
-			`CREATE TABLE job_blockers (
+)`},
+	{Type: "table", Name: "job_progress", Table: "job_progress", SQL: `CREATE TABLE job_progress(project_id TEXT NOT NULL,job_id TEXT NOT NULL,job_revision INTEGER NOT NULL CHECK(job_revision>=1),summary TEXT NOT NULL,next TEXT NOT NULL,blocker TEXT NOT NULL,evidence_json TEXT NOT NULL,PRIMARY KEY(project_id,job_id),FOREIGN KEY(project_id,job_id) REFERENCES jobs(project_id,id) ON DELETE CASCADE)`},
+	{Type: "table", Name: "job_progress_history", Table: "job_progress_history", SQL: `CREATE TABLE job_progress_history(sequence INTEGER PRIMARY KEY AUTOINCREMENT,id TEXT NOT NULL UNIQUE,project_id TEXT NOT NULL,job_id TEXT NOT NULL,job_revision INTEGER NOT NULL CHECK(job_revision>=1),actor_id TEXT NOT NULL,worker_id TEXT NOT NULL,summary TEXT NOT NULL,next TEXT NOT NULL,blocker TEXT NOT NULL,evidence_json TEXT NOT NULL,created_at TEXT NOT NULL,FOREIGN KEY(project_id,job_id) REFERENCES jobs(project_id,id) ON DELETE CASCADE)`},
+	{Type: "table", Name: "job_blockers", Table: "job_blockers", SQL: `CREATE TABLE job_blockers (
  project_id TEXT NOT NULL,
  job_id TEXT NOT NULL,
  blocker_job_id TEXT NOT NULL,
@@ -275,18 +244,29 @@ func schemaMigrations() [][]string {
  CHECK (job_id <> blocker_job_id),
  FOREIGN KEY (project_id,job_id) REFERENCES jobs(project_id,id) ON DELETE CASCADE,
  FOREIGN KEY (project_id,blocker_job_id) REFERENCES jobs(project_id,id) ON DELETE CASCADE
-);`,
-			`CREATE INDEX job_blockers_project_blocker ON job_blockers(project_id,blocker_job_id);`,
-		}, {WorkerStatusIndexSQL}}
+)`},
+	{Type: "index", Name: "jobs_project_order", Table: "jobs", SQL: `CREATE INDEX jobs_project_order ON jobs(project_id, id)`},
+	{Type: "index", Name: "jobs_project_worker_order", Table: "jobs", SQL: `CREATE INDEX jobs_project_worker_order ON jobs(project_id, worker_id, id)`},
+	{Type: "index", Name: "jobs_project_status_order", Table: "jobs", SQL: `CREATE INDEX jobs_project_status_order ON jobs(project_id, status, id)`},
+	{Type: "index", Name: "job_checkpoints_project_job_sequence", Table: "job_checkpoints", SQL: `CREATE INDEX job_checkpoints_project_job_sequence ON job_checkpoints(project_id, job_id, sequence DESC)`},
+	{Type: "index", Name: "job_updates_project_job_sequence", Table: "job_updates", SQL: `CREATE INDEX job_updates_project_job_sequence ON job_updates(project_id,job_id,sequence DESC)`},
+	{Type: "index", Name: "notes_project_created", Table: "notes", SQL: `CREATE INDEX notes_project_created ON notes(project_id,created_at DESC,id DESC)`},
+	{Type: "index", Name: "notes_project_status_created", Table: "notes", SQL: `CREATE INDEX notes_project_status_created ON notes(project_id,status,created_at DESC,id DESC)`},
+	{Type: "index", Name: "notes_project_worker_created", Table: "notes", SQL: `CREATE INDEX notes_project_worker_created ON notes(project_id,worker_id,created_at DESC,id DESC)`},
+	{Type: "index", Name: "notes_project_job_created", Table: "notes", SQL: `CREATE INDEX notes_project_job_created ON notes(project_id,job_id,created_at DESC,id DESC)`},
+	{Type: "index", Name: "job_progress_history_project_job_sequence", Table: "job_progress_history", SQL: `CREATE INDEX job_progress_history_project_job_sequence ON job_progress_history(project_id,job_id,sequence DESC)`},
+	{Type: "index", Name: "job_blockers_project_blocker", Table: "job_blockers", SQL: `CREATE INDEX job_blockers_project_blocker ON job_blockers(project_id,blocker_job_id)`},
+	{Type: "index", Name: "jobs_project_worker_status_order", Table: "jobs", SQL: WorkerStatusIndexSQL},
 }
 
-// BackupOwnedMigrationSQL returns the precise additive declarations for
-// backup inventory of the retained Jobs summary and blocker layouts.
-func BackupOwnedMigrationSQL(version int) []string {
-	if version != 7 && version != 9 {
-		return nil
-	}
-	return schemaMigrations()[version-1]
+func matchJobsDDL(actual, expected string) bool {
+	return strings.TrimSpace(actual) == strings.TrimSpace(expected)
+}
+
+func ValidateCurrentJobsSchema(ctx context.Context, q interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}) error {
+	return core.ValidateSchemaObjects(ctx, q, "jobs", currentJobsSchema, matchJobsDDL)
 }
 
 // ValidateAssignmentProvenanceLayoutForBackup checks the writer's exact
@@ -366,8 +346,22 @@ const assignmentProvenanceEventDDL = `CREATE TRIGGER job_assignment_provenance_e
 // proof row is keyed to job_history: those revisions can expire independently
 // of both referenced events. A present row with NULL actor_worker_id means the
 // admitted actor had no worker binding; legacy events do not acquire rows.
+var assignmentProvenanceSchema = []core.SchemaObject{
+	{Type: "table", Name: "job_assignment_cutover", Table: "job_assignment_cutover", SQL: assignmentCutoverDDL},
+	{Type: "table", Name: "job_assignment_provenance", Table: "job_assignment_provenance", SQL: assignmentProvenanceDDL},
+	{Type: "trigger", Name: "job_assignment_cutover_insert", Table: "job_assignment_cutover", SQL: assignmentCutoverInsertDDL},
+	{Type: "trigger", Name: "job_assignment_cutover_update", Table: "job_assignment_cutover", SQL: assignmentCutoverUpdateDDL},
+	{Type: "trigger", Name: "job_assignment_cutover_delete", Table: "job_assignment_cutover", SQL: assignmentCutoverDeleteDDL},
+	{Type: "trigger", Name: "job_assignment_provenance_update", Table: "job_assignment_provenance", SQL: assignmentProvenanceUpdateDDL},
+	{Type: "trigger", Name: "job_assignment_provenance_event", Table: "events", SQL: assignmentProvenanceEventDDL},
+}
+
 func AssignmentProvenanceSchemaSQL() []string {
-	return []string{assignmentCutoverDDL, assignmentProvenanceDDL, assignmentCutoverInsertDDL, assignmentCutoverUpdateDDL, assignmentCutoverDeleteDDL, assignmentProvenanceUpdateDDL, assignmentProvenanceEventDDL}
+	statements := make([]string, 0, len(assignmentProvenanceSchema))
+	for _, object := range assignmentProvenanceSchema {
+		statements = append(statements, object.SQL)
+	}
+	return statements
 }
 
 type assignmentSchemaReader interface {

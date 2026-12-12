@@ -3,7 +3,6 @@ package backup
 import (
 	"database/sql"
 	"errors"
-	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -50,31 +49,6 @@ func TestNotesBackupRoundTripPreservesCurrentAndEveryRevision(t *testing.T) {
 	}
 	if generationRead(t, destination, `SELECT count(*) FROM credentials WHERE revoked=0`)[0][0].(int64) != 0 || !reflect.DeepEqual(immutable, restoreTree(t, bundle.Path)) {
 		t.Fatal("restore revived access or edited bundle")
-	}
-}
-
-func TestNotesBackupOlderJobsOneThroughFiveRemainUnmigrated(t *testing.T) {
-	for version := 1; version <= 5; version++ {
-		t.Run(fmt.Sprint(version), func(t *testing.T) {
-			f := newRestoreFixture(t)
-			if err := restoreFixtureJobsVersion(t.Context(), f.store, version); err != nil {
-				t.Fatal(err)
-			}
-			bundle, err := Create(t.Context(), f.store, f.dir, filepath.Join(t.TempDir(), "bundles"))
-			if err != nil {
-				t.Fatal(err)
-			}
-			if _, err = Inspect(t.Context(), bundle.Path); err != nil {
-				t.Fatal(err)
-			}
-			destination := filepath.Join(t.TempDir(), "restored")
-			if _, err = Restore(t.Context(), bundle.Path, destination); err != nil {
-				t.Fatal(err)
-			}
-			if generationRead(t, destination, `SELECT value FROM metadata WHERE key='schema:jobs'`)[0][0].(string) != fmt.Sprint(version) || len(generationRead(t, destination, `SELECT name FROM sqlite_master WHERE type='table' AND name IN ('notes','note_revisions')`)) != 0 {
-				t.Fatal("older restore migrated notes")
-			}
-		})
 	}
 }
 

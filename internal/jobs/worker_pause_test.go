@@ -333,13 +333,10 @@ func TestWorkerPauseRacesAtomicRollbackAndRevisionBounds(t *testing.T) {
 	}
 }
 
-func TestWorkerPauseJobsFourMigrationAndRestart(t *testing.T) {
+func TestWorkerPauseRestartPreservesSelectionAndReplay(t *testing.T) {
 	a, p, token, w, _, j1, _ := primaryFixture(t)
 	path := pausePath(p, w)
 	progressOK(t, a.call("PUT", primaryPath(p, w), token, "retained-focus", primaryRequest(0, j1)), 200)
-	if _, err := a.store.DB().Exec(`DROP INDEX IF EXISTS jobs_project_worker_status_order; DROP TABLE IF EXISTS job_blockers; DROP TABLE job_progress_history; DROP TABLE job_progress; DROP TABLE job_summary_history; DROP TABLE job_summaries; DROP TABLE note_revisions; DROP TABLE notes; DROP TABLE worker_pause_history;DROP TABLE worker_pause_state;UPDATE metadata SET value='4' WHERE key='schema:jobs'`); err != nil {
-		t.Fatal(err)
-	}
 	stable := primaryCounts(t, a)
 	focus := a.call("GET", primaryPath(p, w), token, "", nil).Body.String()
 	var dbfile string
@@ -364,10 +361,10 @@ func TestWorkerPauseJobsFourMigrationAndRestart(t *testing.T) {
 	}
 	reopen()
 	if !reflect.DeepEqual(stable, primaryCounts(t, a)) || a.call("GET", primaryPath(p, w), token, "", nil).Body.String() != focus {
-		t.Fatal("migration changed existing focus/jobs/receipt/event")
+		t.Fatal("startup changed existing focus/jobs/receipt/event")
 	}
 	if value := pauseRead(t, a, path, token); value != (pauseValue{WorkerID: w}) {
-		t.Fatal("migration synthesized pause", value)
+		t.Fatal("startup synthesized pause", value)
 	}
 	original := a.call("PUT", path, token, "restart-pause", pauseRequest(0, true, "Retained pause"))
 	progressOK(t, original, 200)

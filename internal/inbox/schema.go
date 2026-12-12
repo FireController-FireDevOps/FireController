@@ -559,223 +559,100 @@ func utf16MessageTableSQL(ddl string) string {
 	return strings.Replace(ddl, "BETWEEN 1 AND 16384", "BETWEEN 1 AND 32768", 1)
 }
 
-// Refuse unexpected dependencies rather than silently dropping extensions.
-// Only replay repository-owned DDL in the migration.
-func allowUTF16InboxRebuild(ctx context.Context, conn *sql.Conn, version int) error {
-	allowed := make(map[string]bool)
-	for _, ddl := range SchemaSQL(version)[3:] {
-		allowed[inboxDefinition(ddl)] = true
-	}
-	rows, err := conn.QueryContext(ctx, `SELECT CASE WHEN octet_length(sql)<=16384 THEN sql END FROM sqlite_schema
-WHERE tbl_name='inbox_messages' AND type IN ('index','trigger') AND sql IS NOT NULL LIMIT ?`, len(allowed)+1)
-	if err != nil {
-		return core.NormalizeStorageError(err)
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var ddl sql.NullString
-		if err := rows.Scan(&ddl); err != nil {
-			return core.NormalizeStorageError(err)
-		}
-		if !ddl.Valid || !allowed[inboxDefinition(ddl.String)] {
-			return core.Fail("schema_invalid", "Inbox migration cannot preserve an unexpected message-table dependency.", 500)
-		}
-	}
-	return core.NormalizeStorageError(rows.Err())
-}
-
-// workerCreationMigration rebuilds only UTF-16 message tables, before
-// creation witnesses are installed. UTF-8 needs no rewrite.
-func workerCreationMigration() []string {
-	ddl := strings.Replace(utf16MessageTableSQL(SchemaSQL(WorkerCreationSchemaVersion)[1]), "CREATE TABLE IF NOT EXISTS inbox_messages", "CREATE TABLE inbox_messages_next", 1)
-	statements := []string{
-		"PRAGMA defer_foreign_keys=ON",
-		"CREATE TEMP TABLE inbox_sequence_before AS SELECT seq FROM sqlite_sequence WHERE name='inbox_messages'",
-		ddl,
-		"INSERT INTO inbox_messages_next(sequence,project_id,id,conversation_id,sender_worker_id,recipient_worker_id,reply_to_message_id,body,created_at,origin_kind,outbox_state) SELECT sequence,project_id,id,conversation_id,sender_worker_id,recipient_worker_id,reply_to_message_id,body,created_at,origin_kind,outbox_state FROM inbox_messages",
-		"CREATE INDEX inbox_migration_root_fk ON inbox_conversations(project_id,root_message_id)",
-		"CREATE INDEX inbox_migration_old_reply_fk ON inbox_messages(project_id,reply_to_message_id)",
-		"CREATE INDEX inbox_migration_next_reply_fk ON inbox_messages_next(project_id,reply_to_message_id)",
-		"DROP TRIGGER inbox_outbox_receipt_insert",
-		"DROP TRIGGER inbox_outbox_receipt_update",
-		"DROP TRIGGER inbox_outbox_receipt_delete",
-		"DROP TABLE inbox_messages",
-		"ALTER TABLE inbox_messages_next RENAME TO inbox_messages",
-		"INSERT INTO sqlite_sequence(name,seq) SELECT 'inbox_messages',max(seq) FROM inbox_sequence_before HAVING count(*)>0 AND NOT EXISTS(SELECT 1 FROM sqlite_sequence WHERE name='inbox_messages')",
-		"UPDATE sqlite_sequence SET seq=max(seq,coalesce((SELECT max(seq) FROM inbox_sequence_before),0)) WHERE name='inbox_messages'",
-		"DELETE FROM sqlite_sequence WHERE name='inbox_messages' AND NOT EXISTS(SELECT 1 FROM inbox_sequence_before)",
-		"DROP TABLE inbox_sequence_before",
-		"DROP INDEX inbox_migration_root_fk",
-		"DROP INDEX inbox_migration_next_reply_fk",
-	}
-	return append(statements, SchemaSQL(WorkerCreationSchemaVersion)[3:]...)
+var currentInboxSchema = []core.SchemaObject{
+	{Type: "table", Name: "inbox_conversations", Table: "inbox_conversations", SQL: `CREATE TABLE inbox_conversations (
+ project_id TEXT NOT NULL REFERENCES projects(id),
+ id TEXT NOT NULL,
+ root_message_id TEXT NOT NULL,
+ PRIMARY KEY(project_id,id),
+ FOREIGN KEY(project_id,root_message_id) REFERENCES inbox_messages(project_id,id) DEFERRABLE INITIALLY DEFERRED
+)`},
+	{Type: "table", Name: "inbox_recipient_state", Table: "inbox_recipient_state", SQL: `CREATE TABLE inbox_recipient_state (
+ project_id TEXT NOT NULL,
+ message_id TEXT NOT NULL,
+ worker_id TEXT NOT NULL,
+ seen INTEGER NOT NULL DEFAULT 0 CHECK(seen IN (0,1)),
+ acknowledged INTEGER NOT NULL DEFAULT 0 CHECK(acknowledged IN (0,1) AND acknowledged <= seen),
+ revision INTEGER NOT NULL DEFAULT 1 CHECK(revision >= 1),
+ PRIMARY KEY(project_id,message_id,worker_id),
+ FOREIGN KEY(project_id,message_id) REFERENCES inbox_messages(project_id,id),
+ FOREIGN KEY(project_id,worker_id) REFERENCES workers(project_id,id)
+)`},
+	{Type: "table", Name: "inbox_messages", Table: "inbox_messages", SQL: `CREATE TABLE "inbox_messages" (
+ sequence INTEGER PRIMARY KEY AUTOINCREMENT,
+ project_id TEXT NOT NULL REFERENCES projects(id),
+ id TEXT NOT NULL,
+ conversation_id TEXT NOT NULL,
+ sender_worker_id TEXT,
+ origin_kind TEXT NOT NULL DEFAULT 'worker' CHECK((origin_kind='worker' AND sender_worker_id IS NOT NULL) OR (origin_kind='controller' AND sender_worker_id IS NULL AND reply_to_message_id IS NULL)),
+ recipient_worker_id TEXT NOT NULL,
+ reply_to_message_id TEXT,
+ body TEXT NOT NULL CHECK(length(CAST(body AS BLOB)) BETWEEN 1 AND 16384),
+ created_at TEXT NOT NULL, outbox_state INTEGER NOT NULL DEFAULT 0 CHECK(outbox_state BETWEEN 0 AND 3),
+ UNIQUE(project_id,id),
+ FOREIGN KEY(project_id,conversation_id) REFERENCES inbox_conversations(project_id,id),
+ FOREIGN KEY(project_id,sender_worker_id) REFERENCES workers(project_id,id),
+ FOREIGN KEY(project_id,recipient_worker_id) REFERENCES workers(project_id,id),
+ FOREIGN KEY(project_id,reply_to_message_id) REFERENCES inbox_messages(project_id,id)
+)`},
+	{Type: "table", Name: "inbox_worker_creation", Table: "inbox_worker_creation", SQL: workerCreationTableSQL},
+	{Type: "index", Name: "inbox_recipient_page", Table: "inbox_messages", SQL: `CREATE INDEX inbox_recipient_page ON inbox_messages(project_id,recipient_worker_id,sequence)`},
+	{Type: "index", Name: "inbox_conversation_page", Table: "inbox_messages", SQL: `CREATE INDEX inbox_conversation_page ON inbox_messages(project_id,conversation_id,sequence)`},
+	{Type: "index", Name: "inbox_sender_page", Table: "inbox_messages", SQL: senderPageIndexSQL},
+	{Type: "index", Name: "inbox_sender_unread_page", Table: "inbox_messages", SQL: outboxUnreadIndexSQL},
+	{Type: "index", Name: "inbox_sender_unacknowledged_page", Table: "inbox_messages", SQL: outboxUnacknowledgedIndexSQL},
+	{Type: "index", Name: "inbox_conversation_roots", Table: "inbox_messages", SQL: rootCountIndexSQL},
+	{Type: "index", Name: "inbox_recipient_worker_page", Table: "inbox_messages", SQL: recipientWorkerPageIndexSQL},
+	{Type: "index", Name: "inbox_recipient_unread_page", Table: "inbox_messages", SQL: `CREATE INDEX inbox_recipient_unread_page ON inbox_messages(project_id,recipient_worker_id,sequence) WHERE outbox_state<2`},
+	{Type: "index", Name: "inbox_recipient_pending_page", Table: "inbox_messages", SQL: `CREATE INDEX inbox_recipient_pending_page ON inbox_messages(project_id,recipient_worker_id,sequence) WHERE outbox_state<3`},
+	{Type: "index", Name: "inbox_recipient_worker_unread_page", Table: "inbox_messages", SQL: `CREATE INDEX inbox_recipient_worker_unread_page ON inbox_messages(project_id,recipient_worker_id,sequence) WHERE outbox_state<2 AND origin_kind='worker'`},
+	{Type: "index", Name: "inbox_recipient_worker_pending_page", Table: "inbox_messages", SQL: `CREATE INDEX inbox_recipient_worker_pending_page ON inbox_messages(project_id,recipient_worker_id,sequence) WHERE outbox_state<3 AND origin_kind='worker'`},
+	{Type: "trigger", Name: "inbox_outbox_receipt_insert", Table: "inbox_recipient_state", SQL: outboxInsertTriggerSQL},
+	{Type: "trigger", Name: "inbox_outbox_receipt_update", Table: "inbox_recipient_state", SQL: outboxUpdateTriggerSQL},
+	{Type: "trigger", Name: "inbox_outbox_receipt_delete", Table: "inbox_recipient_state", SQL: outboxDeleteTriggerSQL},
 }
 
 func EnsureSchema(ctx context.Context, store *core.Store) error {
-	ddl := strings.Replace(SchemaSQL(2)[1], "CREATE TABLE IF NOT EXISTS inbox_messages", "CREATE TABLE inbox_messages_next", 1)
-	migration := []string{
-		"PRAGMA defer_foreign_keys=ON",
-		"CREATE TEMP TABLE inbox_sequence_before AS SELECT seq FROM sqlite_sequence WHERE name='inbox_messages'",
-		ddl,
-		"INSERT INTO inbox_messages_next(sequence,project_id,id,conversation_id,sender_worker_id,recipient_worker_id,reply_to_message_id,body,created_at) SELECT sequence,project_id,id,conversation_id,sender_worker_id,recipient_worker_id,reply_to_message_id,body,created_at FROM inbox_messages",
-		// DROP performs an implicit DELETE and checks every incoming FK. Give
-		// those checks complete child-key indexes instead of rescanning each
-		// project's conversations/replies for every retained message. The copy
-		// still references the old table until the rename, so index it too.
-		"CREATE INDEX inbox_migration_root_fk ON inbox_conversations(project_id,root_message_id)",
-		"CREATE INDEX inbox_migration_old_reply_fk ON inbox_messages(project_id,reply_to_message_id)",
-		"CREATE INDEX inbox_migration_next_reply_fk ON inbox_messages_next(project_id,reply_to_message_id)",
-		"DROP TABLE inbox_messages",
-		"ALTER TABLE inbox_messages_next RENAME TO inbox_messages",
-		"INSERT INTO sqlite_sequence(name,seq) SELECT 'inbox_messages',max(seq) FROM inbox_sequence_before HAVING count(*)>0 AND NOT EXISTS(SELECT 1 FROM sqlite_sequence WHERE name='inbox_messages')",
-		"UPDATE sqlite_sequence SET seq=max(seq,coalesce((SELECT max(seq) FROM inbox_sequence_before),0)) WHERE name='inbox_messages'",
-		"DELETE FROM sqlite_sequence WHERE name='inbox_messages' AND NOT EXISTS(SELECT 1 FROM inbox_sequence_before)",
-		"DROP TABLE inbox_sequence_before",
-		SchemaSQL(2)[3], SchemaSQL(2)[4],
-		// The old-table index was dropped with that table. Keep the supported
-		// Inbox2 schema unchanged by removing the other migration-only indexes.
-		"DROP INDEX inbox_migration_root_fk",
-		"DROP INDEX inbox_migration_next_reply_fk",
+	var asciiBytes int
+	if err := store.DB().QueryRowContext(ctx, "SELECT octet_length('a')").Scan(&asciiBytes); err != nil {
+		return core.NormalizeStorageError(err)
 	}
-	rebuilt := false
-	installHandlingCutover := false
-	installCreationCutover := false
-	migrations := [][]string{schemaOne, migration, {senderPageIndexSQL}, {
-		"ALTER TABLE inbox_messages ADD COLUMN " + outboxProjectionColumn,
-		"UPDATE inbox_messages AS m SET outbox_state=" + outboxExpectedFromReceipt,
-		outboxUnreadIndexSQL, outboxUnacknowledgedIndexSQL,
-		outboxInsertTriggerSQL, outboxUpdateTriggerSQL, outboxDeleteTriggerSQL,
-	}, {rootCountIndexSQL}, {recipientWorkerPageIndexSQL}, recipientFilterIndexSQL(), nil, {workerCreationTableSQL}}
-	return store.EnsureSchemaWithCompatibility(ctx, "inbox", migrations, func(ctx context.Context, conn *sql.Conn, version int) error {
-		rebuilt = version < 2
-		if version < WorkerCreationSchemaVersion {
-			var asciiBytes int
-			if err := conn.QueryRowContext(ctx, "SELECT octet_length('a')").Scan(&asciiBytes); err != nil {
-				return err
-			}
-			if asciiBytes == 2 {
-				if version > 0 {
-					if err := allowUTF16InboxRebuild(ctx, conn, version); err != nil {
-						return err
-					}
-				}
-				migrations[WorkerCreationSchemaVersion-1] = workerCreationMigration()
-				rebuilt = true
-			}
+	objects := append([]core.SchemaObject(nil), currentInboxSchema...)
+	for i := range objects {
+		if asciiBytes == 2 && objects[i].Name == "inbox_messages" {
+			objects[i].SQL = utf16MessageTableSQL(objects[i].SQL)
 		}
-		installHandlingCutover = version < NativeWorkerHandlingSchemaVersion
-		installCreationCutover = version < WorkerCreationSchemaVersion
-		if installCreationCutover {
-			if err := ValidateWorkerCreationPredecessor(ctx, conn); err != nil {
+	}
+	match := func(actual, expected string) bool {
+		return inboxDefinition(actual) == inboxDefinition(expected)
+	}
+	return store.EnsureCurrentSchema(ctx, "inbox", WorkerCreationSchemaVersion, objects, match,
+		func(ctx context.Context, conn *sql.Conn) error {
+			if err := ValidateCurrentPhysicalSchema(ctx, conn); err != nil {
 				return err
 			}
-		} else {
-			if err := validateWorkerCreationTable(ctx, conn); err != nil {
+			if _, err := readNativeWorkerHandlingCutover(ctx, conn); err != nil {
 				return err
 			}
 			if _, err := readWorkerCreationCutover(ctx, conn); err != nil {
 				return err
 			}
-		}
-		if err := ValidateNativeWorkerHandlingBoundary(ctx, conn, version); err != nil {
-			return err
-		}
-		if version >= WorkerCreationSchemaVersion {
-			if err := validateConversationTable(ctx, conn); err != nil {
-				return err
-			}
-			if err := validateCurrentInboxBase(ctx, conn); err != nil {
-				return err
-			}
-		}
-		if version >= 1 {
-			if err := validateRecipientStateTable(ctx, conn); err != nil {
-				return err
-			}
-			if err := validateMessageTable(ctx, conn, version); err != nil {
-				return err
-			}
-		}
-		if version >= 3 {
-			if err := validateSenderPageIndex(ctx, conn); err != nil {
-				return err
-			}
-		}
-		if version >= 5 {
-			if err := validateRootCountIndex(ctx, conn); err != nil {
-				return err
-			}
-		}
-		if version >= 6 {
-			if err := validateRecipientWorkerPageIndex(ctx, conn); err != nil {
-				return err
-			}
-		}
-		if version >= 7 {
-			if err := validateRecipientFilterIndexes(ctx, conn); err != nil {
-				return err
-			}
-		}
-		// The partial indexes can hide mismatched rows before any reader sees them.
-		// Validate existing projections in the exclusive startup transaction.
-		if version >= 4 {
 			return validateOutboxProjection(ctx, conn)
-		}
-		return nil
-	}, func(ctx context.Context, conn *sql.Conn) error {
-		// This callback shares the exclusive transaction and the version stamp.
-		// Already-current startup validates the boundary but never advances it.
-		if installHandlingCutover {
-			highWater, err := inboxEventHighWater(ctx, conn)
-			if err != nil {
-				return err
-			}
-			if _, err := conn.ExecContext(ctx, `INSERT INTO metadata(key,value) VALUES(?,?)`,
-				NativeWorkerHandlingCutoverKey, strconv.FormatInt(highWater, 10)); err != nil {
-				return err
-			}
-		}
-		if installCreationCutover {
-			highWater, err := inboxMessageHighWater(ctx, conn)
-			if err != nil {
-				return err
-			}
-			if _, err := conn.ExecContext(ctx, `INSERT INTO metadata(key,value) VALUES(?,?)`,
-				WorkerCreationCutoverKey, strconv.FormatInt(highWater, 10)); err != nil {
-				return err
-			}
-		}
-		if err := validateCurrentInboxBase(ctx, conn); err != nil {
-			return err
-		}
-		if !rebuilt {
-			return nil
-		}
-		// DROP/rebuild can leave SQLite's deferred violation counter pending
-		// even after all same-ID parents have been restored. Check the actual
-		// affected Inbox graph before restoring ordinary FK enforcement and
-		// commit; unrelated tables are not part of this rebuild.
-		for _, query := range []string{
-			"PRAGMA foreign_key_check(inbox_messages)",
-			"PRAGMA foreign_key_check(inbox_conversations)",
-			"PRAGMA foreign_key_check(inbox_recipient_state)",
-			"PRAGMA foreign_key_check(inbox_worker_creation)",
-		} {
-			rows, err := conn.QueryContext(ctx, query)
-			if err != nil {
-				return err
-			}
-			bad := rows.Next()
-			err = rows.Err()
-			_ = rows.Close()
-			if err != nil {
-				return err
-			}
-			if bad {
-				return core.Fail("schema_invalid", "Inbox migration has inconsistent foreign-key references.", 500)
-			}
-		}
-		_, err := conn.ExecContext(ctx, "PRAGMA defer_foreign_keys=OFF")
+		},
+		initializeInboxBoundaries)
+}
+
+func initializeInboxBoundaries(ctx context.Context, conn *sql.Conn) error {
+	events, err := inboxEventHighWater(ctx, conn)
+	if err != nil {
 		return err
-	})
+	}
+	messages, err := inboxMessageHighWater(ctx, conn)
+	if err != nil {
+		return err
+	}
+	_, err = conn.ExecContext(ctx, `INSERT INTO metadata(key,value) VALUES (?,?),(?,?)`,
+		NativeWorkerHandlingCutoverKey, strconv.FormatInt(events, 10),
+		WorkerCreationCutoverKey, strconv.FormatInt(messages, 10))
+	return err
 }

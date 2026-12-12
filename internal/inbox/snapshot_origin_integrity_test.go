@@ -154,10 +154,19 @@ func TestControllerOriginFirstSnapshotCursorSurvivesNewestContinuation(t *testin
 	}
 }
 
+func freezeRetainedInboxBoundaries(t *testing.T, f *fixture) {
+	t.Helper()
+	if _, err := f.store.DB().Exec(`UPDATE metadata
+ SET value=COALESCE((SELECT seq FROM sqlite_sequence WHERE name=CASE key WHEN ?1 THEN 'events' ELSE 'inbox_messages' END),0)
+ WHERE key IN (?1,?2)`, inbox.NativeWorkerHandlingCutoverKey, inbox.WorkerCreationCutoverKey); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestInboxSnapshotRequiresConversationOnReplayableWorkerEvents(t *testing.T) {
 	for _, kind := range []string{"sent", "seen", "acknowledged"} {
 		t.Run(kind, func(t *testing.T) {
-			f := setupWithInboxSchema(t, installInboxSevenForTest)
+			f := setup(t)
 			first := f.seedPredecessorSend("fixture first")
 			second := f.seedPredecessorSend("fixture second")
 			f.seedPredecessorHandling(first, false)
@@ -165,9 +174,7 @@ func TestInboxSnapshotRequiresConversationOnReplayableWorkerEvents(t *testing.T)
 			ctx, db := t.Context(), f.store.DB()
 			// Historical recipient-less audit compatibility applies to
 			// pre-cutover sends, not to newly authored native deliveries.
-			if err := inbox.EnsureSchema(ctx, f.store); err != nil {
-				t.Fatal(err)
-			}
+			freezeRetainedInboxBoundaries(t, f)
 			var version int
 			if err := db.QueryRowContext(ctx, "SELECT value FROM metadata WHERE key='schema:inbox'").Scan(&version); err != nil {
 				t.Fatal(err)
@@ -1158,146 +1165,6 @@ func TestInboxSnapshotValidatesRetainedMessageTimestamp(t *testing.T) {
 	}
 }
 
-func TestInboxNativeHandlingCutoverPreservesSeededV7Rows(t *testing.T) {
-	// Seed retained messages, receipts and ordered events directly in the
-	// canonical v7 layout; no predecessor API request is exercised.
-	f := setupWithInboxSchema(t, installInboxSevenForTest)
-	ctx := t.Context()
-	old := f.seedPredecessorSend("predecessor message")
-	f.seedPredecessorHandling(old, false)
-	f.seedPredecessorHandling(old, true)
-	const workerHistory = `SELECT sequence,resource_id,revision,payload_json
-		FROM events WHERE event_type IN ('message.sent','message.seen','message.acknowledged') ORDER BY sequence`
-	before := controllerRows(t, f.store.DB(), workerHistory)
-	if len(before) != 3 {
-		t.Fatal("seeded predecessor did not retain native send/seen/ACK", before)
-	}
-	if err := inbox.ValidateSnapshot(ctx, f.store.DB(), 7); err != nil {
-		t.Fatal("predecessor worker history is not readable", err)
-	}
-
-	// Exercise the real shared allocator independently of Inbox. The later
-	// history owner can remove a review.observed event, but SQLite preserves
-	// the allocator across that bounded historical deletion.
-	scope := core.Scope{ProjectID: f.a, PrincipalID: "fixture-retention-owner"}
-	reviewSnapshot := "fixture-review-snapshot"
-	if err := f.store.BackgroundWrite(ctx, func(ctx context.Context, tx *sql.Tx) error {
-		return core.AppendEvent(ctx, tx, scope, "review.observed", reviewSnapshot, 1,
-			map[string]any{"snapshot_id": reviewSnapshot, "queue_count": 0})
-	}); err != nil {
-		t.Fatal(err)
-	}
-	var highWater int64
-	if err := f.store.DB().QueryRowContext(ctx, `SELECT seq FROM sqlite_sequence WHERE name='events'`).Scan(&highWater); err != nil {
-		t.Fatal(err)
-	}
-	if result, err := f.store.DB().ExecContext(ctx, `DELETE FROM events
-		WHERE project_id=? AND sequence=? AND event_type='review.observed' AND resource_id=?`, f.a, highWater, reviewSnapshot); err != nil {
-		t.Fatal(err)
-	} else if n, err := result.RowsAffected(); err != nil || n != 1 {
-		t.Fatalf("unrelated retention fixture removed %d rows: %v", n, err)
-	}
-	var retained int64
-	if err := f.store.DB().QueryRowContext(ctx, `SELECT MAX(sequence) FROM events`).Scan(&retained); err != nil || retained >= highWater {
-		t.Fatalf("retention must leave high-water ahead of rows: retained=%d allocator=%d (%v)", retained, highWater, err)
-	}
-
-	// Fail an isolated metadata write to prove the version and witness use one
-	// exclusive migration transaction, then drain/reopen the predecessor.
-	if _, err := f.store.DB().ExecContext(ctx, `CREATE TRIGGER refuse_inbox_cutover BEFORE INSERT ON metadata
-		WHEN NEW.key='`+inbox.NativeWorkerHandlingCutoverKey+`'
-		BEGIN SELECT RAISE(ABORT,'fixture metadata write refused'); END`); err != nil {
-		t.Fatal(err)
-	}
-	if err := inbox.EnsureSchema(ctx, f.store); err == nil {
-		t.Fatal("failed metadata write committed a partial upgrade")
-	}
-	var version string
-	if err := f.store.DB().QueryRowContext(ctx, `SELECT value FROM metadata WHERE key='schema:inbox'`).Scan(&version); err != nil || version != "7" {
-		t.Fatalf("failed upgrade left stamp %q: %v", version, err)
-	}
-	if got := controllerRows(t, f.store.DB(), `SELECT value FROM metadata WHERE key='`+inbox.NativeWorkerHandlingCutoverKey+`'`); len(got) != 0 {
-		t.Fatal("failed upgrade left a cutover", got)
-	}
-	if _, err := f.store.DB().ExecContext(ctx, `DROP TRIGGER refuse_inbox_cutover`); err != nil {
-		t.Fatal(err)
-	}
-	if err := f.store.Close(); err != nil {
-		t.Fatal(err)
-	}
-	f.open()
-	check := func() {
-		t.Helper()
-		var raw string
-		if err := f.store.DB().QueryRowContext(ctx, `SELECT value FROM metadata WHERE key=?`, inbox.NativeWorkerHandlingCutoverKey).Scan(&raw); err != nil || raw != strconv.FormatInt(highWater, 10) {
-			t.Fatalf("cutover must freeze the old allocator %d, got %q (%v)", highWater, raw, err)
-		}
-		if err := inbox.ValidateSnapshot(ctx, f.store.DB(), inbox.NativeWorkerHandlingSchemaVersion); err != nil {
-			t.Fatal("canonical Inbox v8 snapshot was rejected", err)
-		}
-	}
-	check()
-	if after := controllerRows(t, f.store.DB(), workerHistory); !reflect.DeepEqual(after, before) {
-		t.Fatal("upgrade rewrote predecessor events", before, after)
-	}
-	var failure *core.Error
-	if err := installInboxSevenForTest(ctx, f.store); !errors.As(err, &failure) || failure.Code != "schema_unsupported" {
-		t.Fatalf("predecessor migration contract opened the newer schema: %v", err)
-	}
-	direct := f.send(f.a, f.clientA, f.sender, f.recipient, "post-cutover direct ACK", "", "")
-	f.transition(f.a, f.clientA, f.recipient, direct.ID, "ack", "")
-	pair := f.send(f.a, f.clientA, f.sender, f.recipient, "post-cutover seen and ACK", "", "")
-	f.transition(f.a, f.clientA, f.recipient, pair.ID, "seen", "")
-	f.transition(f.a, f.clientA, f.recipient, pair.ID, "ack", "")
-	var first int64
-	var seen, ack int
-	if err := f.store.DB().QueryRowContext(ctx, `SELECT
-		MAX(CASE WHEN event_type='message.sent' THEN sequence END),
-		SUM(event_type='message.seen'), SUM(event_type='message.acknowledged' AND revision=2)
-		FROM events WHERE project_id=? AND resource_id=?`, f.a, direct.ID).Scan(&first, &seen, &ack); err != nil || first <= highWater || seen != 0 || ack != 1 {
-		t.Fatalf("new direct ACK must not create a synthetic seen: send=%d seen=%d ack=%d (%v)", first, seen, ack, err)
-	}
-	check()
-	if err := f.store.Close(); err != nil {
-		t.Fatal(err)
-	}
-	f.open()
-	check()
-
-	// Use a transaction for each coverage case so the actual stored
-	// cutover and all API-created receipts/events are shared, unmodified
-	// between cases.
-	for _, tc := range []struct {
-		name, messageID string
-		wantValid       bool
-	}{
-		{"predecessor seen history may be absent", old.ID, true},
-		{"native seen history is required", pair.ID, false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			ctx := t.Context()
-			tx, err := f.store.DB().BeginTx(ctx, nil)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer tx.Rollback()
-			result, err := tx.ExecContext(ctx, `DELETE FROM events
-				WHERE project_id=? AND resource_id=? AND event_type='message.seen'`, f.a, tc.messageID)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if n, err := result.RowsAffected(); err != nil || n != 1 {
-				t.Fatalf("removed %d seen events, want 1: %v", n, err)
-			}
-			err = inbox.ValidateSnapshot(ctx, tx, inbox.NativeWorkerHandlingSchemaVersion)
-			if (err == nil) != tc.wantValid {
-				t.Fatalf("snapshot validation: %v; want valid=%t", err, tc.wantValid)
-			}
-		})
-	}
-	check()
-}
-
 func TestInboxStartupChecksRetainedOriginDefault(t *testing.T) {
 	for _, defaultValue := range []string{"worker", "controller"} {
 		t.Run(defaultValue, func(t *testing.T) {
@@ -1307,16 +1174,16 @@ func TestInboxStartupChecksRetainedOriginDefault(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer store.Close()
-			ddl := inbox.SchemaSQL(8)
+			ddl := inbox.SchemaSQL(inbox.WorkerCreationSchemaVersion)
 			ddl[1] = strings.Replace(ddl[1], "DEFAULT 'worker'", "DEFAULT '"+defaultValue+"'", 1)
-			ddl = append(ddl, "INSERT INTO metadata(key,value) VALUES('"+inbox.NativeWorkerHandlingCutoverKey+"','0')")
-			if err := store.EnsureSchema(ctx, "inbox", nil, nil, nil, nil, nil, nil, nil, ddl); err != nil {
+			ddl = append(ddl, "INSERT INTO metadata(key,value) VALUES('"+inbox.NativeWorkerHandlingCutoverKey+"','0'),('"+inbox.WorkerCreationCutoverKey+"','0')")
+			if err := store.EnsureSchema(ctx, "inbox", nil, nil, nil, nil, nil, nil, nil, nil, ddl); err != nil {
 				t.Fatal(err)
 			}
 			err = inbox.EnsureSchema(ctx, store)
 			if defaultValue == "worker" {
 				if err != nil {
-					t.Fatal("canonical Inbox v8 was refused:", err)
+					t.Fatal("canonical current Inbox was refused:", err)
 				}
 				return
 			}
@@ -1335,7 +1202,7 @@ func TestInboxSnapshotRequiresRecipientOnPostCutoverNativeEvents(t *testing.T) {
 		{"ack", "message.acknowledged"},
 	} {
 		t.Run(tc.action, func(t *testing.T) {
-			f := setupWithInboxSchema(t, installInboxSevenForTest)
+			f := setup(t)
 			ctx := t.Context()
 			removeRecipient := func(id, event string) {
 				t.Helper()
@@ -1354,9 +1221,7 @@ func TestInboxSnapshotRequiresRecipientOnPostCutoverNativeEvents(t *testing.T) {
 			}
 			removeRecipient(audit.ID, tc.event)
 			toHandle := f.seedPredecessorSend("predecessor for new handling")
-			if err := inbox.EnsureSchema(ctx, f.store); err != nil {
-				t.Fatal(err)
-			}
+			freezeRetainedInboxBoundaries(t, f)
 			if err := inbox.ValidateSnapshot(ctx, f.store.DB(), inbox.WorkerCreationSchemaVersion); err != nil {
 				t.Fatal("predecessor recipient-less audit was refused:", err)
 			}
@@ -1811,16 +1676,14 @@ func TestAssignmentToRetainedOpaqueWorkerPreservesReplay(t *testing.T) {
 func TestSnapshotRequiresAcknowledgmentAfterPostCutoverSeen(t *testing.T) {
 	for _, after := range []bool{false, true} {
 		t.Run(strconv.FormatBool(after), func(t *testing.T) {
-			f := setupWithInboxSchema(t, installInboxSevenForTest)
+			f := setup(t)
 			ctx := t.Context()
 			prior := f.seedPredecessorSend("predecessor send")
 			if !after {
 				f.seedPredecessorHandling(prior, false)
 				f.seedPredecessorHandling(prior, true)
 			}
-			if err := inbox.EnsureSchema(ctx, f.store); err != nil {
-				t.Fatal(err)
-			}
+			freezeRetainedInboxBoundaries(t, f)
 			if after {
 				f.transition(f.a, f.clientA, f.recipient, prior.ID, "seen", "")
 				f.transition(f.a, f.clientA, f.recipient, prior.ID, "ack", "")

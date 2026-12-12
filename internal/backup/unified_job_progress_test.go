@@ -87,28 +87,6 @@ func TestUnifiedJobProgressBackupRefusesResealedCorruption(t *testing.T) {
 	}
 }
 
-func TestUnifiedJobProgressPredecessorBackupStaysUnmodified(t *testing.T) {
-	f := newRestoreFixture(t)
-	if err := restoreFixtureJobsVersion(t.Context(), f.store, 7); err != nil {
-		t.Fatal(err)
-	}
-	bundle := restoreBundle(t, f)
-	immutable := restoreTree(t, bundle.Path)
-	if _, err := Inspect(t.Context(), bundle.Path); err != nil {
-		t.Fatal("supported schema-seven bundle refused", err)
-	}
-	destination := filepath.Join(t.TempDir(), "inactive")
-	if _, err := Restore(t.Context(), bundle.Path, destination); err != nil {
-		t.Fatal(err)
-	}
-	if got := generationRead(t, destination, `SELECT value FROM metadata WHERE key='schema:jobs'`)[0][0]; got != "7" {
-		t.Fatal("inactive inspection migrated historical jobs", got)
-	}
-	if !reflect.DeepEqual(immutable, restoreTree(t, bundle.Path)) {
-		t.Fatal("historical bundle modified")
-	}
-}
-
 func TestRetainedJobSchemaCanceledReadIsUnavailable(t *testing.T) {
 	f := newRestoreFixture(t)
 	for _, check := range []struct {
@@ -130,25 +108,5 @@ func TestRetainedJobSchemaCanceledReadIsUnavailable(t *testing.T) {
 			cancel()
 			backupCode(t, check.validate(ctx), "backup_unavailable")
 		})
-	}
-}
-
-func TestUnifiedJobProgressRetentionIndexPredecessor(t *testing.T) {
-	f := newRestoreFixture(t)
-	seedUnifiedJobProgress(t, f)
-	if err := restoreFixtureJobsVersion(t.Context(), f.store, 9); err != nil {
-		t.Fatal(err)
-	}
-	bundle := restoreBundle(t, f)
-	before := restoreTree(t, bundle.Path)
-	destination := filepath.Join(t.TempDir(), "inactive")
-	if _, err := Restore(t.Context(), bundle.Path, destination); err != nil {
-		t.Fatal(err)
-	}
-	if rows := generationRead(t, destination, `SELECT name FROM sqlite_schema WHERE name='job_progress_history_retention'`); len(rows) != 0 {
-		t.Fatal("inactive restore installed a newer index", rows)
-	}
-	if !reflect.DeepEqual(before, restoreTree(t, bundle.Path)) {
-		t.Fatal("restore modified predecessor bundle")
 	}
 }

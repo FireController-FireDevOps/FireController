@@ -32,9 +32,9 @@ func TestJobsInventoryOperationalReadFailureIsUnavailable(t *testing.T) {
 			t.Fatalf("error %v want %s", err, want)
 		}
 	}
-	requireCode(validateJobsOwnedRows(ctx, tx, map[string]int{"jobs": 7}), "backup_unavailable")
-	requireCode(validateJobsOwnedSchema(ctx, tx, map[string]int{"jobs": 7}), "backup_unavailable")
-	requireCode(validateDomainPhysicalSchemaMode(ctx, tx, true, jobs.BackupOwnedMigrationSQL(9), false, jobsInventoryReadError, "job_blockers"), "backup_unavailable")
+	requireCode(validateJobsOwnedRows(ctx, tx, map[string]int{"jobs": jobs.SchemaVersion, jobs.ProgressRetentionDomain: 1, jobs.AssignmentProvenanceDomain: 1}), "backup_unavailable")
+	requireCode(validateJobsOwnedSchema(ctx, tx, map[string]int{"jobs": jobs.SchemaVersion, jobs.ProgressRetentionDomain: 1, jobs.AssignmentProvenanceDomain: 1}), "backup_unavailable")
+	requireCode(validatedSchemaInventoryError(ctx, jobs.ValidateCurrentJobsSchema(ctx, tx)), "backup_unavailable")
 	requireCode(validateJobAssignmentPhysicalSchema(ctx, tx), "backup_unavailable")
 	layoutErr := jobs.ValidateAssignmentProvenanceLayoutForBackup(ctx, tx)
 	if !errors.Is(layoutErr, sql.ErrTxDone) {

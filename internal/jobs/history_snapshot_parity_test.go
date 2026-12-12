@@ -96,38 +96,30 @@ func TestValidateHistorySnapshotRetainsPreparedMultiProgress(t *testing.T) {
 func TestValidateHistorySnapshotPreservesMigratedMultiProgress(t *testing.T) {
 	a, _, token, _, base := progressFixture(t)
 	progressOK(t, a.call("PATCH", base, token, "legacy-metadata", map[string]any{"expected_revision": 1, "title": "Legacy edit"}), 200)
-	// Reproduce the v7 layout and journal shape. Two legacy checkpoints
-	// at the same job revision can even share its actor and timestamp.
+	// A retained archive can contain two progress records at one historical
+	// revision and share the original job-history actor and timestamp.
 	if _, err := a.store.DB().Exec(`
-		UPDATE job_history SET state_json=json_remove(state_json,'$.progress');
-		DROP TABLE job_progress;
-		DROP TABLE job_progress_history;
-		DROP TABLE job_blockers;
-		DROP INDEX jobs_project_worker_status_order;
-		DELETE FROM metadata WHERE key='schema:job_progress_retention';
-		UPDATE metadata SET value='7' WHERE key='schema:jobs';
-		INSERT INTO job_checkpoints
-			(id,project_id,job_id,job_revision,actor_id,worker_id,done,next,blocker,evidence_json,created_at)
-			SELECT ids.id,h.project_id,h.job_id,h.revision,h.actor_id,'',ids.id,'Next step','','[]',h.created_at
-				FROM job_history h CROSS JOIN (SELECT 'legacy-one' AS id UNION ALL SELECT 'legacy-two') ids
-				WHERE h.revision=2;
-	`); err != nil {
-		t.Fatal(err)
-	}
-	if err := jobs.ValidateHistorySnapshot(t.Context(), a.store.DB()); err != nil {
-		t.Fatalf("v7 snapshot without independent archive: %v", err)
-	}
-	if err := jobs.EnsureSchema(t.Context(), a.store); err != nil {
+ UPDATE job_history SET state_json=json_remove(state_json,'$.progress');
+ INSERT INTO job_checkpoints
+ (id,project_id,job_id,job_revision,actor_id,worker_id,done,next,blocker,evidence_json,created_at)
+ SELECT ids.id,h.project_id,h.job_id,h.revision,h.actor_id,'',ids.id,'Next step','','[]',h.created_at
+ FROM job_history h CROSS JOIN (SELECT 'legacy-one' AS id UNION ALL SELECT 'legacy-two') ids WHERE h.revision=2;
+ INSERT INTO job_progress_history
+ (id,project_id,job_id,job_revision,actor_id,worker_id,summary,next,blocker,evidence_json,created_at)
+ SELECT 'job_progress_'||printf('%032x',sequence),project_id,job_id,job_revision,actor_id,worker_id,
+ done,next,blocker,evidence_json,created_at FROM job_checkpoints ORDER BY sequence;
+ UPDATE job_progress SET summary='legacy-two',next='Next step';
+`); err != nil {
 		t.Fatal(err)
 	}
 	var overlaps int
 	if err := a.store.DB().QueryRow(`SELECT count(*) FROM job_progress_history p
 		JOIN job_history h ON h.project_id=p.project_id AND h.job_id=p.job_id AND h.revision=p.job_revision
 			AND h.actor_id=p.actor_id AND h.created_at=p.created_at`).Scan(&overlaps); err != nil || overlaps != 2 {
-		t.Fatalf("migration did not create both scalar-key overlaps: %d, %v", overlaps, err)
+		t.Fatalf("fixture did not create both scalar-key overlaps: %d, %v", overlaps, err)
 	}
-	progressOK(t, a.call("PATCH", base, token, "post-migration-edit", map[string]any{"expected_revision": 2, "title": "Native edit"}), 200)
+	progressOK(t, a.call("PATCH", base, token, "retained-history-edit", map[string]any{"expected_revision": 2, "title": "Native edit"}), 200)
 	if err := jobs.ValidateHistorySnapshot(t.Context(), a.store.DB()); err != nil {
-		t.Fatalf("migrated archives are not paired to legacy history: %v", err)
+		t.Fatalf("retained archives do not match historical job revisions: %v", err)
 	}
 }

@@ -12,7 +12,6 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -814,18 +813,12 @@ func TestCurrentInboxWireBodyBudgetAcrossEncodings(t *testing.T) {
 		storedBytesPerASCII int
 	}{{"UTF-8", 1}, {"UTF-16LE", 2}, {"UTF-16BE", 2}} {
 		t.Run(tc.encoding, func(t *testing.T) {
-			f := setupInboxEncoding(t, inboxPredecessorForTest(inbox.NativeWorkerHandlingSchemaVersion), tc.encoding)
+			f := setupInboxEncoding(t, inbox.EnsureSchema, tc.encoding)
 			ctx := t.Context()
-			legacy := f.seedPredecessorSend("normal retained root")
-			var priorSequence, fence int64
-			if err := f.store.DB().QueryRowContext(ctx, `SELECT m.sequence,(SELECT max(sequence) FROM events) FROM inbox_messages m WHERE m.project_id=? AND m.id=?`, f.a, legacy.ID).Scan(&priorSequence, &fence); err != nil {
+			legacy := f.send(f.a, f.clientA, f.sender, f.recipient, "normal retained root", "", "")
+			var priorSequence int64
+			if err := f.store.DB().QueryRowContext(ctx, `SELECT m.sequence FROM inbox_messages m WHERE m.project_id=? AND m.id=?`, f.a, legacy.ID).Scan(&priorSequence); err != nil {
 				t.Fatal(err)
-			}
-			if _, err := f.store.DB().ExecContext(ctx, `INSERT INTO metadata(key,value) VALUES(?,?)`, inbox.NativeWorkerHandlingCutoverKey, strconv.FormatInt(fence, 10)); err != nil {
-				t.Fatal(err)
-			}
-			if err := inbox.ValidateSnapshot(ctx, f.store.DB(), inbox.NativeWorkerHandlingSchemaVersion); err != nil {
-				t.Fatal("predecessor was not an exact ordinary graph:", err)
 			}
 			if err := f.store.Close(); err != nil {
 				t.Fatal(err)
@@ -849,7 +842,7 @@ func TestCurrentInboxWireBodyBudgetAcrossEncodings(t *testing.T) {
 				t.Fatalf("wrong exact stored byte size or allocator: %d/%d (%v)", size, sequence, err)
 			}
 			if ack := f.transition(f.a, f.clientA, f.sender, sent.ID, "ack", ""); ack.Outcome != "acknowledged" {
-				t.Fatal("native receipt did not transition after upgrade", ack)
+				t.Fatal("native receipt did not transition after restart", ack)
 			}
 			var projection int
 			if err := f.store.DB().QueryRowContext(ctx, `SELECT outbox_state FROM inbox_messages WHERE project_id=? AND id=?`, f.a, sent.ID).Scan(&projection); err != nil || projection != 3 {
