@@ -6,8 +6,50 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/FireController-FireDevOps/FireController/internal/core"
 	"github.com/FireController-FireDevOps/FireController/internal/settingsmodel"
 )
+
+func TestRoutineWakeIntervalIsBoundToAnActiveWorker(t *testing.T) {
+	f := setup(t)
+	worker, second := core.NewID("worker"), core.NewID("worker")
+	for _, id := range []string{worker, second} {
+		if _, err := f.store.DB().ExecContext(t.Context(), "INSERT INTO workers(project_id,id,name) VALUES(?,?,?)", f.project, id, id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	path := func(project, id string) string {
+		return "/api/v1/projects/" + project + "/settings/" + settingsmodel.RoutineWakeIntervalPrefix + id
+	}
+	read := func(id, want string, rev int64) {
+		t.Helper()
+		w := f.call(http.MethodGet, path(f.project, id), f.reader, nil)
+		expect(t, w, 200)
+		var detail settingsmodel.Detail
+		decode(t, w, &detail)
+		if detail.Value != want || detail.Project.Revision != rev || detail.Descriptor.WorkerID != id {
+			t.Fatal(detail)
+		}
+	}
+	set := func(project, token, scope, value string, rev int, status int) {
+		t.Helper()
+		expect(t, f.call(http.MethodPut, path(project, worker), token, map[string]any{"scope": scope, "value": value, "expected_revision": rev}), status)
+	}
+	read(worker, "900", 0)
+	for _, invalid := range []string{"-1", "86401", "01", "1.5", "off"} {
+		set(f.project, f.manager, "project", invalid, 0, 400)
+	}
+	set(f.project, f.admin, "instance", "600", 0, 400)
+	set(f.project, f.writer, "project", "600", 0, 403)
+	set(f.other, f.admin, "project", "600", 0, 404)
+	set(f.project, f.manager, "project", "86400", 0, 200)
+	set(f.project, f.manager, "project", "0", 0, 409)
+	read(worker, "86400", 1)
+	set(f.project, f.manager, "project", "0", 1, 200)
+	read(worker, "0", 2)
+	read(second, "900", 0)
+	expect(t, f.call(http.MethodGet, path(f.other, worker), f.outside, nil), 404)
+}
 
 func TestAutoRestackSettingScopesValidationAndReplay(t *testing.T) {
 	f := setup(t)

@@ -291,7 +291,7 @@ func followHostWake(ctx context.Context, config *Config, identity profile.Contex
 					return errors.New("host wake worker limit reached")
 				}
 				worker := &Worker{Name: item.WorkerID, key: key}
-				n := newNotifier(config, worker)
+				n := newNotifier(config, worker, nil)
 				n.hostLookup = func(ctx context.Context) (client.WakeLocation, error) {
 					return hostWakeLocation(ctx, service, config.Host, item)
 				}

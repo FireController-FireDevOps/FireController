@@ -5,60 +5,91 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"strconv"
 	"sync"
 	"time"
 
 	"github.com/FireController-FireDevOps/FireController/internal/client"
+	"github.com/FireController-FireDevOps/FireController/internal/settingsmodel"
 )
 
-// notifier coalesces one worker's attention signals into wakes: it waits for a
-// burst to settle, holds wakes through quiet hours, spaces wakes by the minimum
-// interval and skips workers whose coordination pause is on.
+const routineWakeRecheck = 30 * time.Second
+
+type wakeBatch struct {
+	messages, jobs, backlog int
+	capped                  bool
+	cursor                  string
+}
+
+func (b wakeBatch) empty() bool { return b.messages+b.jobs+b.backlog == 0 }
+
+func (b *wakeBatch) add(other wakeBatch) {
+	b.messages += other.messages
+	b.jobs += other.jobs
+	b.backlog = max(b.backlog, other.backlog)
+	b.capped = b.capped || other.capped
+}
+
+// notifier coalesces one worker's attention signals into wakes.
 type notifier struct {
-	// hostLookup is used only by explicitly enrolled project host streams.
+	// hostLookup is used only by enrolled project host streams.
 	// It grants no access to the target worker's inbox or write endpoints.
 	hostLookup func(context.Context) (client.WakeLocation, error)
 
 	config *Config
 	worker *Worker
+	state  *cursorStore
 	now    func() time.Time
+	send   func(context.Context, *Config, client.WakeLocation, string) error
 	kick   chan struct{}
 
-	mu             sync.Mutex
-	messages, jobs int
-	// backlog is the unread count found at start; capped means at least that.
-	backlog int
-	capped  bool
-	// lastBacklog/lastCapped describe the wake being delivered now.
-	lastBacklog int
-	lastCapped  bool
+	mu          sync.Mutex
+	pending     wakeBatch
+	cursor      string
+	inFlight    bool
 	first, last time.Time
 	lastWake    time.Time
 	stuckTimer  *time.Timer
+
+	// Only the notifier goroutine reads and writes routine timing.
+	lastRoutineAttempt time.Time
+	loggedHoldUntil    time.Time
 }
 
-func newNotifier(config *Config, w *Worker) *notifier {
-	return &notifier{config: config, worker: w, now: time.Now, kick: make(chan struct{}, 1)}
+func newNotifier(config *Config, w *Worker, state *cursorStore) *notifier {
+	n := &notifier{config: config, worker: w, state: state, now: time.Now, send: deliver, kick: make(chan struct{}, 1)}
+	if state != nil {
+		n.lastRoutineAttempt, _ = time.Parse(time.RFC3339Nano, state.get(routineWakeKey(w.key)))
+	}
+	return n
 }
 
-// signalBacklog records unread messages found at start, so the one start-up
-// wake says "waiting" rather than counting them as new.
-func (n *notifier) signalBacklog(unread int, capped bool) {
-	n.mu.Lock()
-	n.backlog, n.capped = unread, capped
-	n.mu.Unlock()
-	n.signal(0, 0)
-}
+func routineWakeKey(workerKey string) string { return "routine-wake/" + workerKey }
 
 func (n *notifier) signal(messages, jobs int) {
+	n.observe(wakeBatch{messages: messages, jobs: jobs})
+}
+
+// observe advances the live stream position while keeping the saved position
+// behind pending or in-flight attention until it is handled.
+func (n *notifier) observe(batch wakeBatch) {
 	n.mu.Lock()
+	if batch.cursor != "" {
+		n.cursor = batch.cursor
+	}
+	if batch.empty() {
+		if n.pending.empty() && !n.inFlight {
+			n.saveCursor(n.cursor)
+		}
+		n.mu.Unlock()
+		return
+	}
 	now := n.now()
-	if n.messages+n.jobs+n.backlog == 0 || n.first.IsZero() {
+	if n.pending.empty() {
 		n.first = now
 	}
-	n.messages += messages
-	n.jobs += jobs
 	n.last = now
+	n.pending.add(batch)
 	n.mu.Unlock()
 	select {
 	case n.kick <- struct{}{}:
@@ -66,23 +97,26 @@ func (n *notifier) signal(messages, jobs int) {
 	}
 }
 
-// due reports how long to wait before the pending wake may go out; ok is false
-// when nothing is pending.
-func (n *notifier) due() (wait time.Duration, ok bool) {
+func (n *notifier) saveCursor(cursor string) {
+	if n.state != nil && cursor != "" {
+		n.state.set(n.worker.key, cursor)
+	}
+}
+
+// due reports the time left to settle the burst and wait out quiet hours.
+// For host streams the local interval is already known. Per-worker streams
+// read the current claim after settling because the interval depends on it.
+func (n *notifier) due(host bool) (wait time.Duration, ok bool) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	if n.messages+n.jobs+n.backlog == 0 {
+	if n.pending.empty() {
 		return 0, false
 	}
 	now := n.now()
 	settle := time.Duration(n.config.SettleSeconds) * time.Second
-	// Wait for quiet, but never hold a steady trickle longer than 3x settle.
-	at := n.last.Add(settle)
-	if capAt := n.first.Add(3 * settle); capAt.Before(at) {
-		at = capAt
-	}
-	if next := n.lastWake.Add(time.Duration(n.config.MinIntervalSeconds) * time.Second); next.After(at) {
-		at = next
+	at := minTime(n.last.Add(settle), n.first.Add(3*settle))
+	if host {
+		at = maxTime(at, n.lastWake.Add(n.localInterval()))
 	}
 	if quiet := n.config.quietUntil(maxTime(at, now)); !quiet.IsZero() {
 		at = quiet
@@ -90,80 +124,124 @@ func (n *notifier) due() (wait time.Duration, ok bool) {
 	return max(at.Sub(now), 0), true
 }
 
-// outstanding reports a signal that has not yet been handed to a wake.
+func (n *notifier) localInterval() time.Duration {
+	return time.Duration(n.config.MinIntervalSeconds) * time.Second
+}
+
+// outstanding reports attention still pending or in the middle of a wake.
 func (n *notifier) outstanding() bool {
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	return n.messages+n.jobs+n.backlog != 0
+	return !n.pending.empty() || n.inFlight
 }
 
-func (n *notifier) take() (messages, jobs int) {
+func (n *notifier) take() wakeBatch {
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	messages, jobs = n.messages, n.jobs
-	n.messages, n.jobs = 0, 0
-	n.lastBacklog, n.lastCapped = n.backlog, n.capped
-	n.backlog, n.capped = 0, false
+	batch := n.pending
+	batch.cursor = n.cursor
+	n.pending = wakeBatch{}
+	n.inFlight = true
 	n.lastWake = n.now()
-	return
+	return batch
+}
+
+func (n *notifier) finish(batch wakeBatch, retry bool) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	n.inFlight = false
+	if retry {
+		if n.pending.empty() {
+			now := n.now()
+			n.first, n.last = now, now
+		}
+		n.pending.add(batch)
+		return
+	}
+	if n.pending.empty() {
+		n.saveCursor(n.cursor)
+	} else {
+		n.saveCursor(batch.cursor)
+	}
 }
 
 func (n *notifier) run(ctx context.Context) {
-	for {
-		wait, ok := n.due()
+	for ctx.Err() == nil {
+		wait, ok := n.due(n.hostLookup != nil)
+		kick := n.kick
 		if !ok {
 			select {
 			case <-ctx.Done():
 				return
-			case <-n.kick:
+			case <-kick:
 				continue
 			}
 		}
-		if wait > 0 {
-			timer := time.NewTimer(wait)
-			select {
-			case <-ctx.Done():
-				timer.Stop()
-				return
-			case <-n.kick:
-				timer.Stop()
-				continue
-			case <-timer.C:
+		if wait == 0 {
+			wait = n.fire(ctx)
+			if wait == 0 {
 				continue
 			}
+			// Signals still accumulate. They cannot shorten this hold; after
+			// it ends the settle time and live interval are checked again.
+			kick = nil
 		}
-		n.fire(ctx)
+		timer := time.NewTimer(wait)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return
+		case <-kick:
+			timer.Stop()
+		case <-timer.C:
+		}
 	}
 }
 
-func (n *notifier) fire(ctx context.Context) {
-	w := n.worker
-	messages, jobs := n.take()
+func (n *notifier) fire(ctx context.Context) time.Duration {
 	var location client.WakeLocation
-	var err error
 	if n.hostLookup == nil {
+		w := n.worker
 		c := w.client.Load()
 		if c == nil {
-			log.Printf("worker %s: not connected, wake dropped", w.name())
-			return
+			return routineWakeRecheck
 		}
 		readCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+		defer cancel()
 		pause, pauseErr := c.WorkerPause(readCtx)
-		location, err = c.WakeLocation(readCtx)
-		cancel()
 		if pauseErr == nil && pause.Paused {
 			log.Printf("worker %s: paused, wake skipped", w.name())
-			return
+			n.finish(n.take(), false)
+			return 0
+		}
+		locationResult, err := c.WakeLocation(readCtx)
+		if err != nil {
+			log.Printf("worker %s: wake location unreadable, wake held: %v", w.name(), describe(err))
+			return routineWakeRecheck
+		}
+		location = locationResult
+		if location.Kind == "routine" {
+			if pauseErr != nil {
+				log.Printf("worker %s: pause state unreadable, routine wake held: %v", w.name(), describe(pauseErr))
+				return routineWakeRecheck
+			}
+			setting, err := c.Setting(readCtx, settingsmodel.RoutineWakeIntervalPrefix+c.Identity().WorkerID)
+			if err != nil {
+				log.Printf("worker %s: routine wake interval unreadable, wake held: %v", w.name(), describe(err))
+				return routineWakeRecheck
+			}
+			seconds, _ := strconv.Atoi(setting.Value) // the typed client validates the interval
+			return n.fireRoutine(ctx, location, time.Duration(seconds)*time.Second)
+		}
+		if wait := n.lastWake.Add(n.localInterval()).Sub(n.now()); wait > 0 {
+			return wait
 		}
 	}
-	if err != nil {
-		log.Printf("worker %s: wake location unreadable, wake dropped: %v", w.name(), describe(err))
-		return
-	}
-	n.mu.Lock()
-	backlog, capped := n.lastBacklog, n.lastCapped
-	n.mu.Unlock()
-	text := n.config.wakeText(w, messages, jobs, backlog, capped)
+
+	w := n.worker
+	batch := n.take()
+	message := n.config.wakeText(w, batch.messages, batch.jobs, batch.backlog, batch.capped)
+	var err error
 	for attempt, delay := 1, 5*time.Second; attempt <= 3; attempt, delay = attempt+1, delay*4 {
 		if n.hostLookup != nil {
 			readCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
@@ -174,25 +252,67 @@ func (n *notifier) fire(ctx context.Context) {
 			}
 		}
 		callCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
-		err = deliver(callCtx, n.config, location, text)
+		err = n.send(callCtx, n.config, location, message)
 		cancel()
 		if err == nil || permanent(err) || errors.Is(err, errUnclaimed) || errors.Is(err, errElsewhere) || errors.Is(err, errBusy) {
 			break
 		}
 		select {
 		case <-ctx.Done():
-			return
+			n.finish(batch, true)
+			return 0
 		case <-time.After(delay):
 		}
 	}
+	n.finish(batch, errors.Is(err, errBusy))
+	n.reportDelivery(location, batch, err)
+	return 0
+}
+
+func (n *notifier) fireRoutine(ctx context.Context, location client.WakeLocation, interval time.Duration) time.Duration {
+	due := n.lastRoutineAttempt.Add(interval)
+	if wait := due.Sub(n.now()); wait > 0 {
+		if !n.loggedHoldUntil.Equal(due) {
+			log.Printf("worker %s: routine wake held until %s (minimum interval %s, %s)", n.worker.name(), due.Format(time.RFC3339), interval, n.worker.key)
+			n.loggedHoldUntil = due
+		}
+		return min(wait, routineWakeRecheck)
+	}
+
+	batch := n.take()
+	// Persist before dispatch so even a restart during an ambiguous provider
+	// response cannot immediately fire a second routine. Keep the saved
+	// event cursor behind the batch until the provider accepts it.
+	n.recordRoutineAttempt()
+	message := n.config.wakeText(n.worker, batch.messages, batch.jobs, batch.backlog, batch.capped)
+	callCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
+	err := n.send(callCtx, n.config, location, message)
+	cancel()
+	n.recordRoutineAttempt()
+	retry := err != nil && !errors.Is(err, errElsewhere)
+	n.finish(batch, retry)
+	if ctx.Err() == nil {
+		n.reportDelivery(location, batch, err)
+	}
+	if retry {
+		// At zero interval still back off on provider failures.
+		return routineWakeRecheck
+	}
+	return 0
+}
+
+func (n *notifier) recordRoutineAttempt() {
+	n.lastRoutineAttempt = n.now()
+	if n.state != nil {
+		n.state.set(routineWakeKey(n.worker.key), n.lastRoutineAttempt.Format(time.RFC3339Nano))
+	}
+}
+
+func (n *notifier) reportDelivery(location client.WakeLocation, batch wakeBatch, err error) {
+	w := n.worker
 	switch {
 	case errors.Is(err, errBusy):
-		// Keep the attention; the next attempt comes after the minimum interval.
 		log.Printf("worker %s: wake held: %v", w.name(), err)
-		n.signal(messages, jobs)
-		if backlog > 0 {
-			n.signalBacklog(backlog, capped)
-		}
 		if location.Kind == "codex" && n.hostLookup == nil {
 			n.watchCodex(location.Target)
 		}
@@ -206,7 +326,11 @@ func (n *notifier) fire(ctx context.Context) {
 			openProblems.raise(w, "wake_failed", err.Error())
 		}
 	default:
-		log.Printf("worker %s: woke %s %s (%d messages, %d jobs)", w.name(), location.Kind, location.Target, messages, jobs)
+		if location.Kind == "routine" {
+			log.Printf("worker %s: woke routine (%d messages, %d jobs, %s)", w.name(), batch.messages, batch.jobs, w.key)
+		} else {
+			log.Printf("worker %s: woke %s %s (%d messages, %d jobs)", w.name(), location.Kind, location.Target, batch.messages, batch.jobs)
+		}
 		if n.hostLookup == nil {
 			openProblems.resolve(w, "wake_failed")
 		}
@@ -250,6 +374,13 @@ func (n *notifier) watchCodex(thread string) {
 
 func maxTime(a, b time.Time) time.Time {
 	if a.After(b) {
+		return a
+	}
+	return b
+}
+
+func minTime(a, b time.Time) time.Time {
+	if a.Before(b) {
 		return a
 	}
 	return b

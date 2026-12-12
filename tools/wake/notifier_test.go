@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"context"
 	"crypto/sha1"
 	"encoding/base64"
 	"encoding/json"
@@ -9,11 +10,17 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/http/httptest"
+	"os"
 	"path/filepath"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/FireController-FireDevOps/FireController/internal/client"
+	"github.com/FireController-FireDevOps/FireController/internal/profile"
+	"github.com/FireController-FireDevOps/FireController/internal/settingsmodel"
 )
 
 func TestQuietUntil(t *testing.T) {
@@ -42,29 +49,152 @@ func TestQuietUntil(t *testing.T) {
 func TestNotifierCoalescesAndSpacesWakes(t *testing.T) {
 	now := time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)
 	config := &Config{SettleSeconds: 10, MinIntervalSeconds: 120}
-	n := newNotifier(config, &Worker{Name: "w"})
+	n := newNotifier(config, &Worker{Name: "w"}, nil)
 	n.now = func() time.Time { return now }
 
-	if _, ok := n.due(); ok {
+	if _, ok := n.due(true); ok {
 		t.Fatal("nothing pending yet")
 	}
 	n.signal(1, 0)
 	now = now.Add(8 * time.Second)
 	n.signal(1, 1) // burst extends the settle window
-	if wait, _ := n.due(); wait != 10*time.Second {
+	if wait, _ := n.due(true); wait != 10*time.Second {
 		t.Fatalf("settle wait = %v, want 10s", wait)
 	}
 	now = now.Add(20 * time.Second)
 	n.signal(0, 1) // a steady trickle is capped at 3x settle from the first signal
-	if wait, _ := n.due(); wait != 2*time.Second {
+	if wait, _ := n.due(true); wait != 2*time.Second {
 		t.Fatalf("capped wait = %v, want 2s", wait)
 	}
-	if m, j := n.take(); m != 2 || j != 2 {
-		t.Fatalf("took %d/%d, want 2/2", m, j)
+	batch := n.take()
+	if batch.messages != 2 || batch.jobs != 2 {
+		t.Fatalf("took %d/%d, want 2/2", batch.messages, batch.jobs)
 	}
+	n.finish(batch, false)
 	n.signal(1, 0)
-	if wait, _ := n.due(); wait != 120*time.Second {
+	if wait, _ := n.due(true); wait != 120*time.Second {
 		t.Fatalf("min interval wait = %v, want 120s", wait)
+	}
+}
+
+func TestRoutineWakeCoalescesAndUsesLiveInterval(t *testing.T) {
+	ctx := t.Context()
+	id := "worker_" + strings.Repeat("a", 32)
+	workerPath := "/api/v1/projects/project/workers/" + id
+	key := settingsmodel.RoutineWakeIntervalPrefix + id
+	desc, _ := settingsmodel.Lookup(key)
+	var interval atomic.Value
+	interval.Store(desc.Default)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		var result any
+		switch r.URL.Path {
+		case "/api/v1/instance":
+			result = map[string]string{"instance_id": "instance"}
+		case workerPath + "/wake-location":
+			result = client.WakeLocation{WorkerID: id, Revision: 1, Kind: "routine", Target: "trig_test"}
+		case workerPath + "/pause":
+			result = client.WorkerPause{WorkerID: id}
+		case "/api/v1/projects/project/settings/" + key:
+			result = settingsmodel.Detail{Descriptor: desc, Value: interval.Load().(string), Scope: "project"}
+		case workerPath + "/health-issues/wake_failed":
+			result = client.HealthReport{Outcome: "resolved"}
+		default:
+			t.Errorf("unexpected request: %s", r.URL.Path)
+			http.NotFound(w, r)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(result)
+	}))
+	defer server.Close()
+	token := filepath.Join(t.TempDir(), "token")
+	if err := os.WriteFile(token, []byte("synthetic-wake-test-credential"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c, err := client.New(ctx, profile.Binding{
+		Context:        profile.Context{Profile: "test", ServerURL: server.URL, InstanceID: "instance", ProjectID: "project", WorkerID: id},
+		CredentialFile: token,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	worker := &Worker{Name: "routine", key: "instance/project/" + id}
+	worker.client.Store(c)
+	path := filepath.Join(t.TempDir(), "cursors.json")
+	now := time.Date(2026, 12, 12, 8, 0, 0, 0, time.UTC)
+	var delivered []string
+	start := func() *notifier {
+		n := newNotifier(&Config{SettleSeconds: 20, MinIntervalSeconds: 120}, worker, openCursorStore(path))
+		n.now = func() time.Time { return now }
+		n.send = func(_ context.Context, _ *Config, location client.WakeLocation, message string) error {
+			if location.Kind != "routine" || location.Target != "trig_test" {
+				t.Fatalf("unexpected location: %+v", location)
+			}
+			delivered = append(delivered, message)
+			return nil
+		}
+		return n
+	}
+	n := start()
+	n.observe(wakeBatch{cursor: "c0"})
+	n.observe(wakeBatch{cursor: "c1", messages: 1})
+	n.observe(wakeBatch{cursor: "c2", messages: 2})
+	now = now.Add(20 * time.Second)
+	if wait, _ := n.due(false); wait != 0 || n.fire(ctx) != 0 || len(delivered) != 1 || !strings.Contains(delivered[0], "3 messages") {
+		t.Fatalf("first burst was not delivered as one wake: %v", delivered)
+	}
+	n.observe(wakeBatch{cursor: "c3", messages: 2})
+	n.observe(wakeBatch{cursor: "c4", messages: 1})
+	now = now.Add(time.Minute)
+	if wait := n.fire(ctx); wait != routineWakeRecheck || len(delivered) != 1 || n.state.get(worker.key) != "c2" {
+		t.Fatalf("second burst did not hold: wait=%s cursor=%s delivered=%v", wait, n.state.get(worker.key), delivered)
+	}
+
+	n = start()
+	if n.state.get(worker.key) != "c2" {
+		t.Fatal("restart would skip the held events")
+	}
+	n.observe(wakeBatch{cursor: "c3", messages: 2})
+	n.observe(wakeBatch{cursor: "c4", messages: 1})
+	now = now.Add(13*time.Minute + 59*time.Second) // one second before the default interval expires
+	if wait := n.fire(ctx); wait != time.Second || len(delivered) != 1 {
+		t.Fatalf("restart did not retain the 15-minute floor: wait=%s delivered=%v", wait, delivered)
+	}
+	interval.Store("0")
+	if wait := n.fire(ctx); wait != 0 || len(delivered) != 2 || !strings.Contains(delivered[1], "3 messages") || n.state.get(worker.key) != "c4" {
+		t.Fatalf("live update did not release the coalesced wake: wait=%s cursor=%s delivered=%v", wait, n.state.get(worker.key), delivered)
+	}
+}
+
+func TestRoutineWakeFailureKeepsCursor(t *testing.T) {
+	state := openCursorStore(filepath.Join(t.TempDir(), "cursors.json"))
+	w := &Worker{Name: "failed-routine", key: "instance/project/failed-routine"}
+	n := newNotifier(&Config{}, w, state)
+	now := time.Date(2026, 12, 12, 8, 0, 0, 0, time.UTC)
+	n.now = func() time.Time { return now }
+	n.observe(wakeBatch{cursor: "c0"})
+	n.observe(wakeBatch{cursor: "c1", messages: 1})
+	n.send = func(context.Context, *Config, client.WakeLocation, string) error {
+		if state.get(w.key) != "c0" || !n.outstanding() {
+			t.Fatal("in-flight wake advanced the cursor")
+		}
+		return errors.New("provider response lost")
+	}
+	location := client.WakeLocation{Kind: "routine", Target: "trig_test"}
+	if wait := n.fireRoutine(t.Context(), location, 15*time.Minute); wait <= 0 || state.get(w.key) != "c0" || !n.outstanding() {
+		t.Fatal("failed wake advanced the cursor or discarded the attention")
+	}
+	now = now.Add(15 * time.Minute)
+	n.send = func(_ context.Context, _ *Config, _ client.WakeLocation, message string) error {
+		if !strings.Contains(message, "1 message,") {
+			t.Fatal(message)
+		}
+		n.observe(wakeBatch{cursor: "c2", messages: 1})
+		return nil
+	}
+	if wait := n.fireRoutine(t.Context(), location, 15*time.Minute); wait != 0 || state.get(w.key) != "c1" || !n.outstanding() {
+		t.Fatal("successful retry did not checkpoint exactly the delivered batch")
 	}
 }
 

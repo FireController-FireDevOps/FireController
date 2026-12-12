@@ -41,6 +41,11 @@ func ReadSetting(ctx context.Context, tx *sql.Tx, project, key string) (settings
 	if !ok {
 		return settingsmodel.Detail{}, core.Fail("unknown_setting", "No setting is registered for this key.", 400)
 	}
+	if desc.WorkerID != "" {
+		if err := core.CheckActiveWorker(ctx, tx, project, desc.WorkerID); err != nil {
+			return settingsmodel.Detail{}, err
+		}
+	}
 	if err := settingCollision(ctx, tx, project, key); err != nil {
 		return settingsmodel.Detail{}, err
 	}
@@ -125,6 +130,11 @@ func setSettingHandler(store *core.Store) http.HandlerFunc {
 		target := storageProject(body.Scope, scope.ProjectID)
 		req := writeRequest{key, body.Scope, &body.Value, body.ExpectedRevision}
 		result, err := store.Mutate(r.Context(), scope, core.Mutation{Operation: "operator.setting.set", Target: body.Scope + ":" + key, Key: idempotency, Request: req}, func(ctx context.Context, tx *sql.Tx) (any, error) {
+			if desc.WorkerID != "" {
+				if err := core.CheckActiveWorker(ctx, tx, target, desc.WorkerID); err != nil {
+					return nil, err
+				}
+			}
 			if err := settingCollision(ctx, tx, target, key); err != nil {
 				return nil, err
 			}

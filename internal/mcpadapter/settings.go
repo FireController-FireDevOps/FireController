@@ -40,7 +40,7 @@ func settingArguments(name string, data json.RawMessage) (arguments, error) {
 }
 
 func settingDefinitions() []definition {
-	key := map[string]any{"type": "string", "description": "Registered setting key. This release supports settings.review.auto_restack."}
+	key := map[string]any{"type": "string", "description": "Registered setting key: settings.review.auto_restack or settings.wake.routine_interval_seconds.WORKER_ID."}
 	return []definition{
 		{"setting_read", "Read a typed operator setting's effective value, allowed values and current revisions for both scopes. No provider work.",
 			map[string]any{"type": "object", "additionalProperties": false, "required": []string{"key"}, "properties": map[string]any{"key": key}}},
@@ -48,7 +48,7 @@ func settingDefinitions() []definition {
 			map[string]any{"type": "object", "additionalProperties": false, "required": []string{"key", "scope", "value", "expected_revision", "idempotency_key"}, "properties": map[string]any{
 				"key":               key,
 				"scope":             map[string]any{"type": "string", "enum": []string{"instance", "project"}},
-				"value":             map[string]any{"type": "string", "description": "Use on or off for settings.review.auto_restack. Instance off vetoes project on."},
+				"value":             map[string]any{"type": "string", "description": "Use on or off for auto-restack (instance off vetoes project on), or 0–86400 seconds for a routine wake interval in project scope."},
 				"expected_revision": map[string]any{"type": "integer", "minimum": 0, "description": "Use 0 if this scope has no stored setting."},
 				"idempotency_key":   map[string]any{"type": "string", "minLength": 1, "maxLength": 128, "description": "Reuse this exact key and request after an unknown outcome."},
 			}}},

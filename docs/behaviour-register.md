@@ -163,3 +163,10 @@ Add an entry when Ben decides how something should behave. Keep it to: what the 
 - **Why.** Restore scratch and offsite staging use the same volume. Their overlap can consume the batch's required headroom before any destination receives a backup.
 - **Origin.** 12 Dec 2026 offsite headroom failure.
 - **Pinned by.** `test_proof_waits_for_batch_before_allocating_scratch` and `test_batch_waits_for_proof_but_deploy_can_switch_and_prune` in `tools/restore-proof/test_restore_proof.py`.
+
+### B23 Claude.ai routine wakes coalesce per worker
+
+- **Rule.** Routine workers get one automatic wake for a burst, with a live per-worker minimum interval that defaults to 15 minutes. Events arriving during the hold join the next wake. [Worker wakes](worker-wake.md#routine-wake-interval) owns the contract.
+- **Why.** Each routine wake can spend a Claude turn.
+- **Origin.** Ben, 12 Dec 2026.
+- **Pinned by.** `TestRoutineWakeCoalescesAndUsesLiveInterval` and `TestRoutineWakeFailureKeepsCursor` in `tools/wake/notifier_test.go`.

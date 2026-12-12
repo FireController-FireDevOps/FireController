@@ -63,7 +63,7 @@ func main() {
 	defer stop()
 	var wg sync.WaitGroup
 	for _, w := range config.Workers {
-		n := newNotifier(config, w)
+		n := newNotifier(config, w, cursors)
 		wg.Add(2)
 		go func() { defer wg.Done(); listen(ctx, w, n) }()
 		go func() { defer wg.Done(); n.run(ctx) }()
@@ -260,11 +260,12 @@ func follow(ctx context.Context, w *Worker, c *client.Client, n *notifier, curso
 			return err
 		}
 		*cursor = snap.EventCursor
-		cursors.set(w.key, *cursor)
+		batch := wakeBatch{cursor: *cursor}
 		if unread := len(snap.Inbox.Items); firstStart && unread > 0 {
 			log.Printf("worker %s: %d unread at start (more: %v)", w.name(), unread, snap.Inbox.HasMore)
-			n.signalBacklog(unread, snap.Inbox.HasMore)
+			batch.backlog, batch.capped = unread, snap.Inbox.HasMore
 		}
+		n.observe(batch)
 	}
 	for {
 		page, err := c.WaitForWakeEvents(ctx, *cursor, client.MessageWaitMaxLimit, client.MessageWaitMaxSeconds)
@@ -273,7 +274,6 @@ func follow(ctx context.Context, w *Worker, c *client.Client, n *notifier, curso
 		}
 		healthy()
 		*cursor = page.Cursor
-		cursors.set(w.key, *cursor)
 		messages, jobs := 0, 0
 		for _, item := range page.Items {
 			if item.Payload.RecipientWorkerID != c.Identity().WorkerID {
@@ -290,8 +290,8 @@ func follow(ctx context.Context, w *Worker, c *client.Client, n *notifier, curso
 		}
 		if messages+jobs > 0 {
 			log.Printf("worker %s: %d messages, %d jobs ready", w.name(), messages, jobs)
-			n.signal(messages, jobs)
 		}
+		n.observe(wakeBatch{cursor: *cursor, messages: messages, jobs: jobs})
 	}
 }
 

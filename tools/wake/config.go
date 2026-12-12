@@ -28,7 +28,7 @@ type Config struct {
 	QuietHours *QuietHours `json:"quiet_hours,omitempty"`
 	// SettleSeconds waits for a burst to go quiet before waking (default 20).
 	SettleSeconds int `json:"settle_seconds,omitempty"`
-	// MinIntervalSeconds is the least time between two wakes of one worker (default 120).
+	// MinIntervalSeconds is the least time between two Codex or Claude Code wakes of one worker (default 120).
 	MinIntervalSeconds int `json:"min_interval_seconds,omitempty"`
 	// StuckMinutes is how long a queued Codex wake may wait before it is
 	// reported as stuck (default 30).
