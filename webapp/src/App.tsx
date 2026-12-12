@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, useLayoutEffect } fr
 import type { FormEvent } from 'react';
 import { Link, NavLink, Route, Routes, matchPath, useBlocker, useLocation, useMatch, useNavigate, useParams, useSearchParams } from 'react-router';
 import { useQuery, useQueryClient, type QueryClient, type QueryKey } from '@tanstack/react-query';
-import { Api, ApiError, withBrowserCookieLock, type BrowserCookieLease, type BrowserProjectOption } from './api';
+import { Api, ApiError, operationalProofDate, withBrowserCookieLock, type BrowserCookieLease, type BrowserProjectOption } from './api';
 import { WorkspaceContext, useWorkspace, signalFor, usePaging, Pager, ReadState, errorText } from './workspace';
 import type { Session } from './workspace';
 import { PublicSiteRouter } from './public-site';
@@ -738,7 +738,7 @@ function FindingView({ finding }: { finding: ReviewFinding }) {
   const commit = route?.fix_sha ?? finding.fix_sha;
   const operational = finding.operational_proof;
   const proof = route?.proof_note ?? operational?.note ?? finding.proof_note;
-  const resolved = route?.fixed_at ?? operational?.recorded_at ?? finding.resolved_at;
+  const resolved = route?.fixed_at ?? (operational ? operationalProofDate(operational.recorded_at) : finding.resolved_at);
   return <li className="review-finding">
     <div className="review-finding-heading"><span className={`badge review-severity-${finding.severity}`}>{finding.severity}</span><span className="badge neutral">{finding.disposition}</span></div>
     <h3>{finding.title}</h3><p className="full-text">{finding.detail || 'No additional detail recorded.'}</p>
