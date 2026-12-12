@@ -70,7 +70,7 @@ func readRun(ctx context.Context, q EvidenceQuery, project, id string) (Run, err
 		return r, err
 	}
 	if !validRun(r) {
-		return Run{}, runUnavailable()
+		return Run{}, &automaticProjectStateError{runUnavailable()}
 	}
 	if r.State == "selected" {
 		child, err := readOperation(ctx, q, r.ProjectID, r.OperationID)
