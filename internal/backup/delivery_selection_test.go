@@ -36,8 +36,16 @@ func TestReviewOnlyIdentityBackupRestorePreservesSelectionAndEvidence(t *testing
 			t.Fatal("restore changed retained evidence", table)
 		}
 	}
+	var storedSelection int
+	if err := db.QueryRow(`SELECT count(*) FROM pragma_table_info('review_pull_versions') WHERE name='delivery_selected'`).Scan(&storedSelection); err != nil || storedSelection != 0 {
+		t.Fatalf("stored Delivery selection columns=%d, err=%v", storedSelection, err)
+	}
 	var selected int
-	if err := db.QueryRow(`SELECT delivery_selected FROM review_pull_versions WHERE project_id=? AND number=99`, f.project).Scan(&selected); err != nil || selected != 0 {
+	if err := db.QueryRow(`SELECT delivery_selected FROM review_workspace w JOIN review_pulls p USING(project_id,snapshot_id) WHERE w.project_id=? AND p.number=99`, f.project).Scan(&selected); err != nil || selected != 0 {
 		t.Fatal("restored review was enrolled", selected, err)
 	}
+	if _, err := f.store.DB().Exec(`DELETE FROM review_queue_snapshots WHERE project_id=?`, f.project); err != nil {
+		t.Fatal(err)
+	}
+	backupCode(t, ValidateSource(t.Context(), f.dir), "backup_invalid")
 }

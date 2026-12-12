@@ -504,7 +504,8 @@ func executionMergedAnchors(ctx context.Context, tx *sql.Tx, project string, rep
  JOIN review_pull_memberships m USING(project_id,number,start_revision)
  JOIN review_pull_versions v USING(project_id,number,version_revision)
  JOIN review_snapshots s ON s.project_id=v.project_id AND s.revision=v.version_revision
- WHERE p.project_id=? AND p.number=? AND v.state='merged' AND v.delivery_selected=1 AND s.repository_id=?
+ WHERE p.project_id=? AND p.number=? AND v.state='merged' AND s.repository_id=?
+ AND `+deliverySelectedAtRevisionFor("p.project_id", "p.number", "(SELECT revision FROM review_workspace WHERE project_id=p.project_id)")+`
  AND NOT EXISTS(SELECT 1 FROM review_current_retired r WHERE r.project_id=p.project_id AND r.number=p.number)`,
 			project, number, repository).Scan(&base, &raw)
 		if errors.Is(err, sql.ErrNoRows) {
@@ -541,7 +542,8 @@ func OrderedExecutionQueue(ctx context.Context, tx *sql.Tx, project string, conf
 	LEFT JOIN review_current_pulls p ON p.project_id=project.id AND p.number=q.value
 	AND NOT EXISTS(SELECT 1 FROM review_current_retired r WHERE r.project_id=p.project_id AND r.number=p.number)
 	LEFT JOIN review_pull_memberships m ON m.project_id=p.project_id AND m.number=p.number AND m.start_revision=p.start_revision
-	LEFT JOIN review_pull_versions v ON v.project_id=m.project_id AND v.number=m.number AND v.version_revision=m.version_revision AND v.delivery_selected=1
+	LEFT JOIN review_pull_versions v ON v.project_id=m.project_id AND v.number=m.number AND v.version_revision=m.version_revision
+	AND `+deliverySelectedAtRevisionFor("p.project_id", "p.number", "(SELECT revision FROM review_workspace WHERE project_id=p.project_id)")+`
 	LEFT JOIN review_snapshots s ON s.project_id=v.project_id AND s.revision=v.version_revision
 	WHERE project.id=? ORDER BY q.key`, string(selected), project)
 	if err != nil {

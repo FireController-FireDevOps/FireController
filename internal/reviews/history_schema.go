@@ -5,6 +5,12 @@ import "strings"
 // HistorySchemaSQL returns independent canonical physical definitions for
 // migration and read-only backup inspection.
 func HistorySchemaSQL() []string {
+	out := HistorySchemaSQLWithStoredSelection()
+	out[0] = strings.Replace(out[0], " delivery_selected INTEGER NOT NULL DEFAULT 1 CHECK (delivery_selected IN (0,1)),", "", 1)
+	return out
+}
+
+func HistorySchemaSQLWithStoredSelection() []string {
 	out := HistorySchemaSQLV14()
 	const legacy = " metadata_json TEXT NOT NULL DEFAULT '{}' CHECK (length(CAST(metadata_json AS BLOB)) <= 512),"
 	const delivery = " delivery_selected INTEGER NOT NULL DEFAULT 1 CHECK (delivery_selected IN (0,1)),"

@@ -183,7 +183,7 @@ func QueueWindowCacheSchemaSQL() []string {
 		// selected page; they do not change the cached eligibility or order.
 		fields := "project_id,number,version_revision"
 		if table == "review_pull_versions" {
-			fields += ",state,head_sha,base_ref,base_sha,metadata_json,delivery_selected"
+			fields += ",state,head_sha,base_ref,base_sha,metadata_json"
 		}
 		ddl = append(ddl,
 			"CREATE TRIGGER "+table+"_window_update AFTER UPDATE OF "+fields+" ON "+table+invalidate,

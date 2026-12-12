@@ -258,6 +258,10 @@ func TestActiveQueueProjectionCandidateBackfillAndPinnedSeek(t *testing.T) {
 	  FROM review_snapshots WHERE project_id=? AND snapshot_id=?`, checkpoint, project, factOnly); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := tx.Exec(`INSERT INTO review_queue_snapshots(project_id,snapshot_id,queue_version)
+	  SELECT project_id,?,queue_version FROM review_queue_snapshots WHERE project_id=? AND snapshot_id=?`, checkpoint, project, factOnly); err != nil {
+		t.Fatal(err)
+	}
 	w := newHistorySnapshotWrite(project, 4)
 	w.pending["run-only"] = historyCurrentChange{spec: historyRunRecord}
 	if err := stageActiveQueueProjectionFromWriter(ctx, tx, w, checkpoint, 3); err != nil {

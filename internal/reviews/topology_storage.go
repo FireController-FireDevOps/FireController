@@ -92,7 +92,7 @@ func (c reviewTopologyCounts) plus(delta reviewTopologyCounts) reviewTopologyCou
 	return reviewTopologyCounts{c.claims + delta.claims, c.sum + delta.sum}
 }
 
-const reviewTopologyVisiblePull = `SELECT v.state, v.metadata_json, typeof(v.delivery_selected), v.delivery_selected
+var reviewTopologyVisiblePull = `SELECT v.state,v.metadata_json,` + deliverySelectedAtRevision + `
  FROM (
   SELECT version_revision,end_revision FROM review_pull_memberships
   WHERE project_id=?1 AND number=?2 AND start_revision<=?3 ORDER BY start_revision DESC LIMIT 1
@@ -113,19 +113,19 @@ func readReviewTopologyAuthority(ctx context.Context, q HistoryQuery, project st
 	if pull < 1 || pull > reviewTopologyMaxPull || revision < 1 {
 		return historyInconsistent()
 	}
-	var state, raw, selectedType sql.NullString
-	var selected sql.NullInt64
-	err := q.QueryRowContext(ctx, reviewTopologyVisiblePull, project, pull, revision).Scan(&state, &raw, &selectedType, &selected)
+	var state, raw sql.NullString
+	var selected bool
+	err := q.QueryRowContext(ctx, reviewTopologyVisiblePull, project, pull, revision).Scan(&state, &raw, &selected)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil
 	}
 	if err != nil {
 		return err
 	}
-	if !state.Valid || !raw.Valid || selectedType.String != "integer" || !selected.Valid || (selected.Int64 != 0 && selected.Int64 != 1) {
+	if !state.Valid || !raw.Valid {
 		return historyInconsistent()
 	}
-	if selected.Int64 == 0 {
+	if !selected {
 		return nil
 	}
 	// The old queue reader validated selected, non-retired rows even if
@@ -300,7 +300,7 @@ func ValidateReviewTopologyHistory(ctx context.Context, db HistoryQuery) error {
  JOIN review_pull_versions v
  ON (v.project_id,v.number,v.version_revision)=(m.project_id,m.number,m.version_revision)
  WHERE (m.end_revision IS NULL OR m.end_revision>s.lo)
- AND v.delivery_selected=1
+ AND ` + deliverySelectedAtRevisionFor("s.project_id", "s.number", "s.lo") + `
  AND NOT EXISTS (
  SELECT 1 FROM review_retired_memberships r WHERE (r.project_id,r.number,r.start_revision)=(s.project_id,s.number,(
  SELECT max(prior.start_revision) FROM review_retired_memberships prior

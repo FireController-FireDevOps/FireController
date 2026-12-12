@@ -110,7 +110,7 @@ func sourceMetadataContinuous(ctx context.Context, tx *sql.Tx, pin, current Sour
 	}
 	// Same-project global revisions are deliberately not scanned: unrelated PR
 	// activity cannot invalidate this observation or increase the work here.
-	rows, err := tx.QueryContext(ctx, `SELECT m.start_revision,m.end_revision,v.state,v.head_sha,v.base_ref,v.base_sha,v.metadata_json,v.delivery_selected,v.title,v.ci_state,v.mergeability
+	rows, err := tx.QueryContext(ctx, `SELECT m.start_revision,m.end_revision,v.state,v.head_sha,v.base_ref,v.base_sha,v.metadata_json,`+deliverySelectedAtRevisionFor("m.project_id", "m.number", "m.start_revision")+`,v.title,v.ci_state,v.mergeability
  FROM review_pull_memberships m CROSS JOIN review_pull_versions v
  ON v.project_id=m.project_id AND v.number=m.number AND v.version_revision=m.version_revision
  WHERE m.project_id=? AND m.number=? AND m.start_revision BETWEEN ? AND ?
@@ -189,6 +189,7 @@ func PinSourceMetadata(ctx context.Context, tx *sql.Tx, project string, numbers 
 		columns[i] = "v." + column
 		targets = append(targets, &body[i])
 	}
+	columns[len(columns)-1] = deliverySelectedAtRevisionFor("c.project_id", "c.number", "w.revision")
 	rows, err := tx.QueryContext(ctx, `SELECT c.number,c.start_revision,w.revision,`+strings.Join(columns, ",")+`
  FROM json_each(?2) requested
  CROSS JOIN review_current_pulls c ON c.project_id=?1 AND c.number=requested.value

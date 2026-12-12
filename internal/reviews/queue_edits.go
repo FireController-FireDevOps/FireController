@@ -325,9 +325,7 @@ func publishQueueEdit(ctx context.Context, tx *sql.Tx, scope core.Scope, req Que
 	for _, selected := range req.Retired {
 		var exists, alreadyRetired bool
 		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM review_current_pulls c
- JOIN review_pull_memberships m ON (m.project_id,m.number,m.start_revision)=(c.project_id,c.number,c.start_revision)
- JOIN review_pull_versions v ON (v.project_id,v.number,v.version_revision)=(m.project_id,m.number,m.version_revision)
- WHERE c.project_id=? AND c.number=? AND v.delivery_selected=1)`, scope.ProjectID, selected.Number).Scan(&exists); err != nil {
+ WHERE c.project_id=?1 AND c.number=?2 AND `+deliverySelectedAtRevision+`)`, scope.ProjectID, selected.Number, revision).Scan(&exists); err != nil {
 			return Receipt{}, err
 		}
 		if !exists {

@@ -12,33 +12,31 @@ import (
 )
 
 func (w *historySnapshotWrite) pull(ctx context.Context, tx *sql.Tx, number int64, position int, body []any) error {
-	if w.executionQueueVersion == "" {
-		if !w.configuredMembershipRead {
-			members, err := configuredExecutionMembership(ctx, w.historyRead(tx), w.project)
-			if err != nil {
-				return err
-			}
-			if members != nil {
-				w.configuredMembers = make(map[int64]bool, len(members))
-				for _, member := range members {
-					w.configuredMembers[member] = true
-				}
-			}
-			w.configuredMembershipRead = true
-		}
-		if w.configuredMembers != nil {
-			if w.configuredMembers[number] {
-				body[13] = int64(1)
-			} else {
-				body[13] = int64(0)
-			}
-		}
+	if len(body) != len(historyPullRecord.body) || (body[13] != int64(0) && body[13] != int64(1)) {
+		return historyInconsistent()
 	}
-	version, err := w.version(ctx, tx, historyPullRecord, []any{number}, body, false)
+	if err := w.loadPriorQueue(ctx, tx); err != nil {
+		return err
+	}
+	selected := body[13] == int64(1)
+	if w.executionQueueVersion == "" && w.priorQueueConfigured {
+		selected = w.priorQueueMembers[number]
+	}
+	w.selectedPulls[number] = selected
+	changedSelection := selected != w.priorQueueMembers[number]
+	if selected && !changedSelection {
+		var priorPosition int
+		if err := w.scan(ctx, tx, `SELECT position FROM review_current_pulls WHERE project_id=? AND number=?`, []any{w.project, number}, &priorPosition); err != nil {
+			return err
+		}
+		w.queuePlacementChanged = w.queuePlacementChanged || position != priorPosition
+	}
+	spec := historyPullFactsRecord
+	version, err := w.version(ctx, tx, spec, []any{number}, body[:len(spec.body)], false)
 	if err != nil {
 		return err
 	}
-	return w.membership(ctx, tx, historyPullRecord, []any{number}, version, []any{position})
+	return w.stageMembership(ctx, tx, spec, []any{number}, version, []any{position}, changedSelection)
 }
 func (w *historySnapshotWrite) retired(ctx context.Context, tx *sql.Tx, number int64, position int, reason string) error {
 	version, err := w.version(ctx, tx, historyRetiredRecord, []any{number}, []any{reason}, false)
@@ -356,9 +354,21 @@ func (w *historySnapshotWrite) reviewOnlyOmissions(ctx context.Context, tx *sql.
 	for _, pull := range req.Queue {
 		incoming[pull.Number] = true
 	}
-	query := `SELECT c.number,c.position,v.delivery_selected,rmm.version_revision FROM review_current_pulls c JOIN review_pull_memberships m ON m.project_id=c.project_id AND m.number=c.number AND m.start_revision=c.start_revision JOIN review_pull_versions v ON v.project_id=m.project_id AND v.number=m.number AND v.version_revision=m.version_revision LEFT JOIN review_current_retired rc ON rc.project_id=c.project_id AND rc.number=c.number
+	query := `WITH selected(number) AS MATERIALIZED (
+ SELECT member.value FROM review_workspace w
+ CROSS JOIN ` + deliveryQueueMembers + `
+ WHERE w.project_id=?1 AND (qs.project_id,qs.snapshot_id)=(w.project_id,w.snapshot_id)
+ ),
+ catalog AS (
+ SELECT c.project_id,c.number,c.position,rmm.version_revision,
+ selected.number IS NOT NULL OR (rc.start_revision IS NOT NULL AND ` +
+		deliverySelectedAtRevisionFor("c.project_id", "c.number", "rc.start_revision-1") + `) AS delivered
+ FROM review_current_pulls c
+ LEFT JOIN selected ON selected.number=c.number LEFT JOIN review_current_retired rc ON rc.project_id=c.project_id AND rc.number=c.number
  LEFT JOIN review_retired_memberships rmm ON rmm.project_id=rc.project_id AND rmm.number=rc.number AND rmm.start_revision=rc.start_revision
- WHERE c.project_id=? AND (v.delivery_selected=0 OR EXISTS (`
+ WHERE c.project_id=?1
+ ) SELECT c.number,c.position,c.delivered,c.version_revision FROM catalog c
+ WHERE NOT c.delivered OR EXISTS (`
 	args := []any{w.project}
 	if basisEnabled {
 		query += `SELECT 1 FROM review_worker_run_totals t WHERE (t.project_id,t.pull_number)=(c.project_id,c.number)`
@@ -368,7 +378,7 @@ func (w *historySnapshotWrite) reviewOnlyOmissions(ctx context.Context, tx *sql.
  WHERE r.project_id=c.project_id AND r.pull_number=c.number AND rv.source=?`
 		args = append(args, subagentSource)
 	}
-	rows, err := tx.QueryContext(ctx, query+`)) ORDER BY c.position`, args...)
+	rows, err := tx.QueryContext(ctx, query+`) ORDER BY c.position`, args...)
 	if err != nil {
 		return nil, err
 	}

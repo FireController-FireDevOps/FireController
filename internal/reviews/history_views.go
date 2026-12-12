@@ -11,9 +11,16 @@ var historyPullRecordV4 = historyRecordSpec{
 	body: []string{"title", "state", "head_sha", "base_ref", "base_sha", "ci_state", "mergeability", "complete", "run_count", "attempt_count", "recent_runs_json", "latest_attempts_json"},
 }
 
-var historyPullRecord = func() historyRecordSpec {
+var historyPullFactsRecord = func() historyRecordSpec {
 	spec := historyPullRecordV4
-	spec.body = append(append([]string{}, spec.body...), "metadata_json", "delivery_selected")
+	spec.body = append(append([]string{}, spec.body...), "metadata_json")
+	return spec
+}()
+
+// The last slot of an in-memory pull body carries snapshot membership.
+var historyPullRecord = func() historyRecordSpec {
+	spec := historyPullFactsRecord
+	spec.body = append(append([]string{}, spec.body...), "delivery_selected")
 	return spec
 }()
 
@@ -23,6 +30,19 @@ var historyPullRecord = func() historyRecordSpec {
 const deliveryQueueMembers = `review_queue_snapshots qs
  CROSS JOIN review_queue_versions qv ON (qv.project_id,qv.id)=(qs.project_id,qs.queue_version)
  CROSS JOIN json_each(qv.queue_json) member`
+
+func deliverySelectedAtRevisionFor(project, pull, revision string) string {
+	return `EXISTS(SELECT 1 FROM review_snapshots snapshot
+ CROSS JOIN ` + deliveryQueueMembers + `
+ WHERE (qs.project_id,qs.snapshot_id)=(snapshot.project_id,snapshot.snapshot_id)
+ AND (snapshot.project_id,snapshot.revision)=(` + project + "," + revision + ") AND member.value=" + pull + ")"
+}
+
+var deliverySelectedAtRevision = deliverySelectedAtRevisionFor("?1", "?2", "?3")
+
+const deliverySelectedInView = `EXISTS(
+ SELECT 1 FROM ` + deliveryQueueMembers + `
+ WHERE (qs.project_id,qs.snapshot_id)=(s.project_id,s.snapshot_id) AND member.value=m.number)`
 
 const deliveryQueueFacts = `(SELECT p.* FROM ` + deliveryQueueMembers + `
  CROSS JOIN review_pulls p ON (p.project_id,p.snapshot_id,p.number)=(qs.project_id,qs.snapshot_id,member.value))`
@@ -121,6 +141,12 @@ func historyReadView(name string, spec historyRecordSpec, columns []string) stri
 // HistoryReadViewSQL returns independent canonical definitions for startup and
 // read-only backup inspection. These are read views, never writable adapters.
 func HistoryReadViewSQL() map[string]string {
+	result := HistoryReadViewSQLWithStoredSelection()
+	result["review_pulls"] = strings.ReplaceAll(result["review_pulls"], "v.delivery_selected", deliverySelectedInView)
+	return result
+}
+
+func HistoryReadViewSQLWithStoredSelection() map[string]string {
 	result := HistoryReadViewSQLV13()
 	columns := append([]string{"project_id", "snapshot_id", "position", "number"}, historyPullRecord.body...)
 	result["review_pulls"] = historyReadView("review_pulls", historyPullRecord, columns)

@@ -36,14 +36,18 @@ type historySnapshotWrite struct {
 	replacementTotals map[int64]summaryTotals
 	reads             *historyReads
 	// Initial transfer proves current and historical rows absent in this transaction.
-	pristineTransfer         bool
-	executionQueueVersion    string
-	configuredMembershipRead bool
-	configuredMembers        map[int64]bool
+	pristineTransfer      bool
+	executionQueueVersion string
+	priorQueueLoaded      bool
+	priorQueueVersion     string
+	priorQueueMembers     map[int64]bool
+	priorQueueConfigured  bool
+	selectedPulls         map[int64]bool
+	queuePlacementChanged bool
 }
 
 func newHistorySnapshotWrite(project string, revision int64) *historySnapshotWrite {
-	return &historySnapshotWrite{project: project, revision: revision, pending: map[string]historyCurrentChange{}}
+	return &historySnapshotWrite{project: project, revision: revision, pending: map[string]historyCurrentChange{}, selectedPulls: map[int64]bool{}}
 }
 
 func (w *historySnapshotWrite) historyRead(tx *sql.Tx) HistoryQuery {
@@ -306,6 +310,10 @@ func (w *historySnapshotWrite) versionAgainst(ctx context.Context, tx *sql.Tx, s
 }
 
 func (w *historySnapshotWrite) membership(ctx context.Context, tx *sql.Tx, spec historyRecordSpec, keys []any, version int64, placement []any) error {
+	return w.stageMembership(ctx, tx, spec, keys, version, placement, false)
+}
+
+func (w *historySnapshotWrite) stageMembership(ctx context.Context, tx *sql.Tx, spec historyRecordSpec, keys []any, version int64, placement []any, membershipChanged bool) error {
 	if len(keys) != len(spec.keys) || len(placement) != len(spec.placement) || version < 1 || version > w.revision {
 		return historyInconsistent()
 	}
@@ -335,7 +343,7 @@ func (w *historySnapshotWrite) membership(ctx context.Context, tx *sql.Tx, spec 
 			if previous < 1 || previous > w.revision {
 				return historyInconsistent()
 			}
-			if previousVersion == version && reflect.DeepEqual(stored, placement) {
+			if previousVersion == version && reflect.DeepEqual(stored, placement) && !membershipChanged {
 				return nil
 			}
 			if previous == w.revision {
@@ -428,11 +436,6 @@ func (w *historySnapshotWrite) applyCurrent(ctx context.Context, tx *sql.Tx, sna
 			return err
 		}
 	}
-	if reviewsVersion >= ReviewTopologySchemaVersion {
-		if err := w.stageReviewTopology(ctx, tx, previousRevision, keys); err != nil {
-			return err
-		}
-	}
 	// Delete all touched references before inserting replacements so valid
 	// swaps of queue positions do not collide with the old unique ordering.
 	if !w.pristineTransfer {
@@ -496,6 +499,11 @@ func (w *historySnapshotWrite) applyCurrent(ctx context.Context, tx *sql.Tx, sna
 	}
 	if err := w.linkQueueMembership(ctx, tx, snapshot, previousRevision); err != nil {
 		return err
+	}
+	if reviewsVersion >= ReviewTopologySchemaVersion {
+		if err := w.stageReviewTopology(ctx, tx, previousRevision, keys); err != nil {
+			return err
+		}
 	}
 	enabled, err := activeQueueProjectionEnabled(ctx, tx)
 	if err != nil {

@@ -90,8 +90,12 @@ func historyViewsSeed(t *testing.T, f *apiFixture, count int) string {
 	tx := historyWriterTx(t, f)
 	snapshot := historyWriterSnapshot(t, tx, f.project, 1)
 	w := newHistorySnapshotWrite(f.project, 1)
-	historyViewsStage(t, tx, w, historyPullRecord, []any{123}, historyViewsPullBody("Initial retained PR", count), []any{0}, false)
-	historyViewsStage(t, tx, w, historyPullRecord, []any{124}, historyViewsPullBody("Other retained merged PR", 0), []any{1}, false)
+	if err := w.pull(t.Context(), tx, 123, 0, historyViewsPullBody("Initial retained PR", count)); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.pull(t.Context(), tx, 124, 1, historyViewsPullBody("Other retained merged PR", 0)); err != nil {
+		t.Fatal(err)
+	}
 	for i := 0; i < count; i++ {
 		id, source, external := historyViewsRun(f.project, i)
 		version := historyViewsStage(t, tx, w, historyRunRecord, []any{id}, historyViewsRunBody(source, external, i, 0), []any{123, i}, false)
@@ -154,7 +158,9 @@ func TestHistoryViewsHTTPArchivesAndPinnedPreflight(t *testing.T) {
 	tx := historyWriterTx(t, f)
 	second := historyWriterSnapshot(t, tx, f.project, 2)
 	next := newHistorySnapshotWrite(f.project, 2)
-	historyViewsStage(t, tx, next, historyPullRecord, []any{123}, historyViewsPullBody("Updated current PR", 1), []any{0}, false)
+	if err := next.pull(t.Context(), tx, 123, 0, historyViewsPullBody("Updated current PR", 1)); err != nil {
+		t.Fatal(err)
+	}
 	version := historyViewsStage(t, tx, next, historyRunRecord, []any{id}, historyViewsRunBody(source, external, 0, 1), []any{123, 0}, true)
 	historyViewsFinding(t, tx, f.project, id, version, "New reviewed proof")
 	source, external = historyViewsAttempt(0)
@@ -320,7 +326,9 @@ func TestHistoryViewsHTTPProjectCursorAndReadGuards(t *testing.T) {
 	}
 	foreignSnapshot = "foreign-snapshot"
 	foreign := newHistorySnapshotWrite("history-foreign", 1)
-	historyViewsStage(t, tx, foreign, historyPullRecord, []any{123}, historyViewsPullBody("PRIVATE FOREIGN SENTINEL", 1), []any{0}, false)
+	if err := foreign.pull(t.Context(), tx, 123, 0, historyViewsPullBody("PRIVATE FOREIGN SENTINEL", 1)); err != nil {
+		t.Fatal(err)
+	}
 	foreignID, source, external := historyViewsRun("history-foreign", 0)
 	version := historyViewsStage(t, tx, foreign, historyRunRecord, []any{foreignID}, historyViewsRunBody(source, external, 0, 0), []any{123, 0}, false)
 	historyViewsFinding(t, tx, "history-foreign", foreignID, version, "Foreign proof sentinel")

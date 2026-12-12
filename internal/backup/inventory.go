@@ -2051,6 +2051,11 @@ func validateSnapshotContent(ctx context.Context, dataDir string, m Manifest, al
 			return schemaInventoryError(ctx)
 		}
 	}
+	if versions["reviews"] >= reviews.ReviewTopologySchemaVersion {
+		if err := reviews.ValidateDeliverySnapshotLinks(ctx, tx); err != nil {
+			return schemaInventoryError(ctx)
+		}
+	}
 	if versions[reviews.QueueMembershipDomain] > 0 {
 		if err := reviews.ValidateQueueMembershipSnapshot(ctx, tx, versions["review_execution"] > 0); err != nil {
 			return schemaInventoryError(ctx)
@@ -2654,7 +2659,7 @@ func historyDefinitionSQL(definition string) string {
 
 func historyInventoryHasDeliverySelection(ctx context.Context, db sqlReader, version int) (bool, error) {
 	if version != 11 {
-		return version >= 12, nil
+		return version >= 12 && version < reviews.ReviewTopologySchemaVersion, nil
 	}
 	var definition sql.NullString
 	if err := db.QueryRowContext(ctx, `SELECT CASE WHEN length(CAST(sql AS BLOB))<=16384 THEN sql ELSE NULL END FROM sqlite_schema WHERE name='review_pull_versions' AND type='table'`).Scan(&definition); err != nil {
@@ -2674,7 +2679,7 @@ func historyInventoryHasDeliverySelection(ctx context.Context, db sqlReader, ver
 }
 
 func validateHistoryViews(ctx context.Context, db sqlReader, reviewVersion int) error {
-	return validateHistoryViewsForLayout(ctx, db, reviewVersion, reviewVersion >= 12)
+	return validateHistoryViewsForLayout(ctx, db, reviewVersion, reviewVersion >= 12 && reviewVersion < reviews.ReviewTopologySchemaVersion)
 }
 
 func validateHistoryViewsForLayout(ctx context.Context, db sqlReader, reviewVersion int, delivery bool) error {
@@ -2695,6 +2700,9 @@ func validateHistoryViewsForLayout(ctx context.Context, db sqlReader, reviewVers
 		expected = reviews.HistoryReadViewSQLV13()
 	}
 	if reviewVersion >= 14 {
+		expected = reviews.HistoryReadViewSQLWithStoredSelection()
+	}
+	if reviewVersion >= reviews.ReviewTopologySchemaVersion {
 		expected = reviews.HistoryReadViewSQL()
 	}
 
@@ -2754,6 +2762,9 @@ func validateHistoryPhysicalSchemaForLayout(ctx context.Context, db sqlReader, v
 		definitions = reviews.HistorySchemaSQLV14()
 	}
 	if version >= 15 {
+		definitions = reviews.HistorySchemaSQLWithStoredSelection()
+	}
+	if version >= reviews.ReviewTopologySchemaVersion {
 		definitions = reviews.HistorySchemaSQL()
 	}
 

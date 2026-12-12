@@ -113,10 +113,11 @@ func guardImportOperationalProofOmission(ctx context.Context, tx *sql.Tx, projec
 		// Keep current membership and exact retained proof as the authority.
 		err = tx.QueryRowContext(ctx, `WITH wanted(number) AS (
  SELECT value FROM json_each(?2)
- UNION SELECT c.number FROM review_current_pulls c
- JOIN review_pull_memberships pm ON (pm.project_id,pm.number,pm.start_revision)=(c.project_id,c.number,c.start_revision)
- JOIN review_pull_versions pv ON (pv.project_id,pv.number,pv.version_revision)=(pm.project_id,pm.number,pm.version_revision)
- WHERE ?3 AND c.project_id=?1 AND pv.delivery_selected=1
+ UNION SELECT member.value FROM review_workspace w
+ CROSS JOIN `+deliveryQueueMembers+`
+ WHERE ?3 AND w.project_id=?1 AND (qs.project_id,qs.snapshot_id)=(w.project_id,w.snapshot_id)
+ UNION SELECT r.number FROM review_current_retired r JOIN review_current_pulls c USING(project_id,number)
+ WHERE ?3 AND r.project_id=?1 AND `+deliverySelectedAtRevisionFor("r.project_id", "r.number", "r.start_revision-1")+`
 )
 SELECT EXISTS(
  SELECT 1 FROM wanted w
@@ -136,9 +137,11 @@ SELECT EXISTS(
 		if !stable {
 			scope = "(" + scope + ` OR NOT EXISTS (
   SELECT 1 FROM review_current_pulls c
-  JOIN review_pull_memberships pm ON (pm.project_id,pm.number,pm.start_revision)=(c.project_id,c.number,c.start_revision)
-  JOIN review_pull_versions pv ON (pv.project_id,pv.number,pv.version_revision)=(pm.project_id,pm.number,pm.version_revision)
-  WHERE (c.project_id,c.number)=(m.project_id,m.pull_number) AND pv.delivery_selected=0
+  JOIN review_workspace w ON w.project_id=c.project_id
+  LEFT JOIN review_current_retired r USING(project_id,number)
+  WHERE (c.project_id,c.number)=(m.project_id,m.pull_number) AND NOT (
+  ` + deliverySelectedAtRevisionFor("c.project_id", "c.number", "w.revision") + `
+  OR ` + deliverySelectedAtRevisionFor("r.project_id", "r.number", "r.start_revision-1") + `)
  ))`
 		}
 		err = tx.QueryRowContext(ctx, `SELECT EXISTS(
