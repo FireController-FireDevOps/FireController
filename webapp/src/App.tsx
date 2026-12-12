@@ -257,7 +257,8 @@ function PrivateApp() {
     } catch (error) {
       if (current.current?.api === live.api) {
         setSwitchNotice(error instanceof ApiError && error.code === 'browser_lock_unavailable'
-          ? errorText(error) : 'Sign-out could not be confirmed. Try Disconnect again.');
+          ? 'This browser cannot complete Disconnect. To sign out here, clear FireController site data in this browser profile. This signs out all FireController tabs in the profile but does not revoke your credential.'
+          : 'Sign-out could not be confirmed. Try Disconnect again.');
       }
     } finally {
       disconnecting.current = false;
