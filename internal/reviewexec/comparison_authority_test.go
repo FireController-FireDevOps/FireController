@@ -8,15 +8,10 @@ import (
 	"github.com/benhook1013/FireController/internal/core"
 )
 
-func TestExecutionUpgradeRefusesComparisonAuthorityBeforeMutation(t *testing.T) {
+func TestCurrentExecutionRefusesComparisonAuthorityBeforeMutation(t *testing.T) {
 	for _, version := range []string{"3", "02", "0", "invalid", "absent"} {
 		t.Run(version, func(t *testing.T) {
 			f, _, _, _ := coverageFixture(t, 0, false)
-			restorePreCooldownAttemptSchema(t, f)
-			admissionSQL(t, f, `UPDATE metadata SET value='8' WHERE key='schema:review_execution'`)
-			for _, statement := range comparisonAttemptTriggerRepairSQL() {
-				admissionSQL(t, f, statement)
-			}
 			if version == "absent" {
 				admissionSQL(t, f, `DELETE FROM metadata WHERE key='schema:review_comparison'`)
 			} else {
@@ -40,10 +35,9 @@ func TestExecutionUpgradeRefusesComparisonAuthorityBeforeMutation(t *testing.T) 
 	}
 }
 
-func TestExecutionUpgradeRefusesMissingComparisonTable(t *testing.T) {
+func TestCurrentExecutionRefusesMissingComparisonTable(t *testing.T) {
 	f, _, _, _ := coverageFixture(t, 0, false)
-	comparisonPreDomain(t, f)
-	admissionSQL(t, f, `INSERT INTO metadata(key,value) VALUES('schema:review_comparison','2')`)
+	admissionSQL(t, f, `DROP TABLE review_comparison_proofs`)
 	before := snapshotTable(t, f, "sqlite_master") + snapshotTable(t, f, "metadata")
 	err := EnsureSchema(t.Context(), f.store)
 	var typed *core.Error

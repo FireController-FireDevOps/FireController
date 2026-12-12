@@ -231,7 +231,7 @@ func TestRetainedOperationScannerRequiresNativeSQLiteValues(t *testing.T) {
 }
 
 func TestRetainedOperationReadDoesNotClassifyInfrastructureFailures(t *testing.T) {
-	for _, fault := range []string{"schema-version", "query", "transaction", "cancelled"} {
+	for _, fault := range []string{"query", "transaction", "cancelled"} {
 		t.Run(fault, func(t *testing.T) {
 			f := supervisorFixture(t)
 			op := f.enqueue(t, attemptProject, "infrastructure", "cli", 2, 1)
@@ -243,8 +243,6 @@ func TestRetainedOperationReadDoesNotClassifyInfrastructureFailures(t *testing.T
 			ctx := t.Context()
 			var want error
 			switch fault {
-			case "schema-version":
-				_, err = tx.ExecContext(ctx, `UPDATE metadata SET value='invalid' WHERE key='schema:review_execution'`)
 			case "query":
 				_, err = tx.ExecContext(ctx, `ALTER TABLE review_operations RENAME COLUMN actor_id TO missing_actor_id`)
 			case "transaction":

@@ -123,7 +123,7 @@ func TestHeldAllowanceSQLReadHTTPReplayAndValidation(t *testing.T) {
 			if err != nil {
 				t.Fatal("immutable held replay", err)
 			}
-			if err := ValidateAllowanceSnapshot(t.Context(), f.store.DB(), 6); err != nil {
+			if err := ValidateAllowanceSnapshot(t.Context(), f.store.DB()); err != nil {
 				t.Fatal("typed retained snapshot", err)
 			}
 			cliAllowanceReopen(t, f)
@@ -144,7 +144,7 @@ func TestHeldAllowanceSQLReadHTTPReplayAndValidation(t *testing.T) {
 			if _, err := f.store.DB().Exec(`UPDATE `+table+` SET body_json=body_json||' ' WHERE attempt_id=?`, a.ID); err != nil {
 				t.Fatal(err)
 			}
-			if err := ValidateAllowanceSnapshot(t.Context(), f.store.DB(), 6); err == nil {
+			if err := ValidateAllowanceSnapshot(t.Context(), f.store.DB()); err == nil {
 				t.Fatal("noncanonical retained body accepted")
 			}
 			if _, err := f.e.ReadOperation(t.Context(), f.scope(t, attemptProject, f.writer, false), a.OperationID); err == nil {
@@ -180,7 +180,7 @@ func TestHeldAllowanceLegacyMissingAndPositiveBytes(t *testing.T) {
 	if _, err := f.store.DB().Exec(`UPDATE review_cli_preflight SET body_json=? WHERE attempt_id=?`, encoded(record), a.ID); err != nil {
 		t.Fatal(err)
 	}
-	if err := ValidateAllowanceSnapshot(t.Context(), f.store.DB(), 6); err != nil {
+	if err := ValidateAllowanceSnapshot(t.Context(), f.store.DB()); err != nil {
 		t.Fatal("historical positive observation rejected as stale", err)
 	}
 	f2 := newAttemptFixture(t)
@@ -230,7 +230,7 @@ func TestHeldAllowanceOnlyMissingPreflightIsCompatible(t *testing.T) {
 	} else {
 		attemptCode(t, err, "storage_unavailable")
 	}
-	if err := ValidateAllowanceSnapshot(ctx, f.store.DB(), 10); err == nil {
+	if err := ValidateAllowanceSnapshot(ctx, f.store.DB()); err == nil {
 		t.Fatal("snapshot validation accepted missing related project")
 	} else {
 		attemptCode(t, err, "storage_unavailable")
@@ -256,7 +256,7 @@ func TestHeldHostedAllowanceMissingQueryIsUnavailable(t *testing.T) {
 	} else {
 		attemptCode(t, err, "storage_unavailable")
 	}
-	if err := ValidateAllowanceSnapshot(ctx, f.store.DB(), 10); err == nil {
+	if err := ValidateAllowanceSnapshot(ctx, f.store.DB()); err == nil {
 		t.Fatal("snapshot validation accepted missing hosted query")
 	} else {
 		attemptCode(t, err, "storage_unavailable")
@@ -335,7 +335,7 @@ func TestHeldAllowancePreparingRevisionProvenance(t *testing.T) {
 	if _, err := f.e.ReadOperation(t.Context(), f.scope(t, attemptProject, f.writer, false), a.OperationID); err == nil {
 		t.Fatal("held revision masqueraded as preparing observation")
 	}
-	if err := ValidateAllowanceSnapshot(t.Context(), f.store.DB(), 6); err == nil {
+	if err := ValidateAllowanceSnapshot(t.Context(), f.store.DB()); err == nil {
 		t.Fatal("backup accepted wrong preparing revision")
 	}
 }
@@ -451,7 +451,7 @@ func TestHeldAllowancePositiveObservationRemainsReadable(t *testing.T) {
 				if result.Code != http.StatusOK || !bytes.Equal(result.Body.Bytes(), read.Body.Bytes()) {
 					t.Fatal("exact request replay lost held result", phase, result.Code)
 				}
-				if err := ValidateAllowanceSnapshot(t.Context(), f.store.DB(), 7); err != nil {
+				if err := ValidateAllowanceSnapshot(t.Context(), f.store.DB()); err != nil {
 					t.Fatal("valid retained positive snapshot", err)
 				}
 				var after string
@@ -484,7 +484,7 @@ func TestHeldAllowancePositiveObservationRemainsReadable(t *testing.T) {
 					t.Fatal(err)
 				}
 				read := f.request("GET", path, f.reader, "", "")
-				if read.Code != http.StatusInternalServerError || !bytes.Contains(read.Body.Bytes(), []byte(`"code":"storage_unavailable"`)) || ValidateAllowanceSnapshot(t.Context(), f.store.DB(), 7) == nil {
+				if read.Code != http.StatusInternalServerError || !bytes.Contains(read.Body.Bytes(), []byte(`"code":"storage_unavailable"`)) || ValidateAllowanceSnapshot(t.Context(), f.store.DB()) == nil {
 					t.Fatal("damaged positive observation bypassed validation", damage, read.Code)
 				}
 			}

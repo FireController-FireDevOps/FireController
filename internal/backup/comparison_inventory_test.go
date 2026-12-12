@@ -379,34 +379,3 @@ func TestNativeInventoryVersionOneSchemaDefinitionsPinned(t *testing.T) {
 
 // Version two repairs missing attempt invalidation triggers without changing
 // physical definitions. Both retained versions keep the same pinned inventory.
-func TestComparisonInventoryRepairPreservesVersionOneBundles(t *testing.T) {
-	for _, version := range []string{"1", "2"} {
-		t.Run(version, func(t *testing.T) {
-			f := newRestoreFixture(t)
-			if _, err := f.store.DB().Exec(`UPDATE metadata SET value=? WHERE key='schema:review_comparison'`, version); err != nil {
-				t.Fatal(err)
-			}
-			before := backupRows(t, f.store.DB())
-			bundle := restoreBundle(t, f)
-			if _, err := Inspect(t.Context(), bundle.Path); err != nil {
-				t.Fatal(err)
-			}
-			destination := filepath.Join(t.TempDir(), "inactive")
-			if _, err := Restore(t.Context(), bundle.Path, destination); err != nil {
-				t.Fatal(err)
-			}
-			db, err := openSnapshot(t.Context(), filepath.Join(destination, "firecontroller.sqlite"))
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer db.Close()
-			var retained string
-			if err := db.QueryRow(`SELECT value FROM metadata WHERE key='schema:review_comparison'`).Scan(&retained); err != nil || retained != version {
-				t.Fatal("restore migrated comparison marker", retained, err)
-			}
-			if !reflect.DeepEqual(before, backupRows(t, f.store.DB())) {
-				t.Fatal("inspection mutated source")
-			}
-		})
-	}
-}

@@ -275,15 +275,8 @@ func validateHostedAllowanceSnapshotRecord(ctx context.Context, q EvidenceQuery,
 
 // ValidateAllowanceSnapshot checks retained facts without applying ingestion
 // freshness. It opens no connection, filesystem artifact or provider request.
-func ValidateAllowanceSnapshot(ctx context.Context, q EvidenceQuery, executionVersion int) error {
-	tables := []string{}
-	if executionVersion >= 4 {
-		tables = append(tables, "review_cli_preflight")
-	}
-	if executionVersion >= 6 {
-		tables = append(tables, "review_hosted_preflight")
-	}
-	for _, table := range tables {
+func ValidateAllowanceSnapshot(ctx context.Context, q EvidenceQuery) error {
+	for _, table := range []string{"review_cli_preflight", "review_hosted_preflight"} {
 		rows, err := q.QueryContext(ctx, `SELECT p.project_id,p.attempt_id FROM `+table+` p
 			LEFT JOIN review_execution_attempts a ON a.id=p.attempt_id
 			ORDER BY p.project_id,a.operation_id,p.attempt_id`)

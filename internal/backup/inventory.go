@@ -1178,7 +1178,10 @@ func validateSchema(ctx context.Context, db sqlReader, allowInactive bool) (map[
 	if err = validateExternalHostedEvidenceIndexes(ctx, db, versions["review_evidence"]); err != nil {
 		return nil, err
 	}
-	if versions["review_comparison"] > 0 {
+	if version := versions["review_comparison"]; version > 0 {
+		if version != 2 {
+			return nil, invalid()
+		}
 		if err = validateComparisonPhysicalSchema(ctx, db); err != nil {
 			return nil, err
 		}
@@ -1238,7 +1241,7 @@ func validateSchema(ctx context.Context, db sqlReader, allowInactive bool) (map[
 		definitions []string
 	}{
 		{"review_source_retries", reviewexec.SourceRetrySchemaStatements(versions["review_source_retries"])},
-		{"review_intent_rebindings", reviewexec.IntentRebindingSchemaStatements()[1:]},
+		{"review_intent_rebindings", reviewexec.IntentRebindingSchemaStatements()},
 		{"review_selection_decision_history", reviewexec.DecisionHistorySchemaStatements()},
 		{"review_hosted_continuations", reviewexec.HostedContinuationSchemaStatements()},
 	} {
@@ -1295,51 +1298,12 @@ func validateSchema(ctx context.Context, db sqlReader, allowInactive bool) (map[
 	} else if err := presentation.ValidateActiveWorkerDisplayPredecessor(ctx, db); err != nil {
 		return nil, schemaInventoryError(ctx)
 	}
-	if versions["review_execution_indexes"] < 4 {
-		var count int
-		if err := db.QueryRowContext(ctx, `SELECT count(*) FROM sqlite_schema WHERE name='review_operations_draft_probe'`).Scan(&count); err != nil || count != 0 {
-			if contextErr := checkContext(ctx); contextErr != nil {
-				return nil, contextErr
-			}
+	if execution, indexes, refusals := versions["review_execution"], versions["review_execution_indexes"], versions["review_source_refusals"]; execution != 0 || indexes != 0 || refusals != 0 {
+		if execution != 12 || indexes != 4 || refusals != 4 {
 			return nil, invalid()
 		}
-	}
-	if versions["review_execution_indexes"] >= 4 {
-		var definition string
-		const canonical = `CREATE INDEX review_operations_draft_probe ON review_operations(id) WHERE state='queued' AND channel='cli' AND reason='cli_draft_wait'`
-		if err := db.QueryRowContext(ctx, `SELECT CASE WHEN length(CAST(sql AS BLOB))<=16384 THEN sql ELSE NULL END FROM sqlite_schema WHERE type='index' AND name='review_operations_draft_probe' AND tbl_name='review_operations'`).Scan(&definition); err != nil || historyDefinitionSQL(definition) != canonical {
-			if contextErr := checkContext(ctx); contextErr != nil {
-				return nil, contextErr
-			}
-			return nil, invalid()
-		}
-	}
-	if versions["review_execution_indexes"] >= 3 && versions["review_execution"] < 9 {
-		return nil, invalid()
-	}
-	if versions["review_execution"] >= 9 {
-		// Schema nine owns durable wait identity and paired retry state even
-		// when the bundle has no wait rows to exercise these constraints.
-		const definition = `CREATE TABLE review_operation_waits(operation_id TEXT PRIMARY KEY REFERENCES review_operations(id),baseline_attempt_id TEXT REFERENCES review_execution_attempts(id),retry_not_before TEXT NOT NULL DEFAULT '',paused INTEGER NOT NULL DEFAULT 0 CHECK(paused IN(0,1)),CHECK((baseline_attempt_id IS NULL AND retry_not_before='') OR (baseline_attempt_id IS NOT NULL AND retry_not_before<>'')))`
-		objects := map[string]physicalSchemaObject{"review_operation_waits": {"table", historyDefinitionSQL(definition)}}
-		names := []string{"review_operation_waits"}
-		if versions["review_execution_indexes"] >= 3 {
-			objects["review_waits_live_retry"] = physicalSchemaObject{"index", historyDefinitionSQL(`CREATE INDEX review_waits_live_retry ON review_operation_waits(rtrim(retry_not_before,'Z') DESC,operation_id,baseline_attempt_id) WHERE retry_not_before<>''`)}
-			transitionDefinition := `CREATE TABLE review_execution_transitions(attempt_id TEXT NOT NULL REFERENCES review_execution_attempts(id),revision INTEGER NOT NULL,state TEXT NOT NULL,reason TEXT NOT NULL,external_id TEXT NOT NULL,created_at TEXT NOT NULL,PRIMARY KEY(attempt_id,revision))`
-			if versions["review_source_refusals"] >= 1 {
-				// SQLite ADD COLUMN inserts this column before the table-level primary key.
-				transitionDefinition = `CREATE TABLE review_execution_transitions(attempt_id TEXT NOT NULL REFERENCES review_execution_attempts(id),revision INTEGER NOT NULL,state TEXT NOT NULL,reason TEXT NOT NULL,external_id TEXT NOT NULL,created_at TEXT NOT NULL, source_refusal_json TEXT NOT NULL DEFAULT 'null' CHECK(length(CAST(source_refusal_json AS BLOB))<=512),PRIMARY KEY(attempt_id,revision))`
-			}
-			objects["review_execution_transitions"] = physicalSchemaObject{"table", historyDefinitionSQL(transitionDefinition)}
-			objects["review_transitions_exhaustion_time"] = physicalSchemaObject{"index", historyDefinitionSQL(`CREATE INDEX review_transitions_exhaustion_time ON review_execution_transitions(rtrim(created_at,'Z') DESC,attempt_id,revision) WHERE state='held' AND reason='allowance_exhausted'`)}
-			objects["review_transitions_exhaustion_attempt"] = physicalSchemaObject{"index", historyDefinitionSQL(`CREATE INDEX review_transitions_exhaustion_attempt ON review_execution_transitions(attempt_id,rtrim(created_at,'Z')) WHERE state='held' AND reason='allowance_exhausted'`)}
-			names = append(names, "review_execution_transitions")
-		}
-		if err = validatePhysicalSchemaObjects(ctx, db, objects, names); err != nil {
-			if contextErr := checkContext(ctx); contextErr != nil {
-				return nil, contextErr
-			}
-			return nil, err
+		if err = reviewexec.ValidateExecutionCatalog(ctx, db); err != nil {
+			return nil, validatedSchemaInventoryError(ctx, err)
 		}
 	}
 	for name := range actual {
@@ -2030,15 +1994,15 @@ func validateSnapshotContent(ctx context.Context, dataDir string, m Manifest, al
 		}
 	}
 	diagnostics.next(validationExecutionControls)
-	if versions["review_execution"] >= 4 {
-		if err := reviewexec.ValidateAllowanceSnapshot(ctx, tx, versions["review_execution"]); err != nil {
+	if versions["review_execution"] > 0 {
+		if err := reviewexec.ValidateAllowanceSnapshot(ctx, tx); err != nil {
 			if checkContext(ctx) != nil {
 				return unavailable()
 			}
 			return invalid()
 		}
 	}
-	if versions["review_execution"] >= 9 {
+	if versions["review_execution"] > 0 {
 		if err := reviewexec.ValidateOperationWaitsSnapshot(ctx, tx); err != nil {
 			if checkContext(ctx) != nil {
 				return unavailable()
@@ -2047,8 +2011,8 @@ func validateSnapshotContent(ctx context.Context, dataDir string, m Manifest, al
 		}
 	}
 	diagnostics.next(validationReviewOrder)
-	if versions["review_execution"] >= 7 {
-		if err := validateReviewOrderRows(ctx, tx, versions["review_execution"]); err != nil {
+	if versions["review_execution"] > 0 {
+		if err := validateReviewOrderRows(ctx, tx); err != nil {
 			if checkContext(ctx) != nil {
 				return unavailable()
 			}

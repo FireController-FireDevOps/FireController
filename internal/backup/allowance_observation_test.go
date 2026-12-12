@@ -156,7 +156,7 @@ func testCooldownCanonicalBackupRestore(t *testing.T, chat bool) {
 			t.Fatal("restored allowance facts changed", table)
 		}
 	}
-	if err := reviewexec.ValidateAllowanceSnapshot(t.Context(), db, 7); err != nil {
+	if err := reviewexec.ValidateAllowanceSnapshot(t.Context(), db); err != nil {
 		t.Fatal(err)
 	}
 	for _, statement := range []string{

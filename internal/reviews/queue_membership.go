@@ -75,6 +75,54 @@ func validQueueMembership(numbers []int64) bool {
 	return true
 }
 
+// Link the exact published selection before advancing any dependent projection.
+func (w *historySnapshotWrite) linkQueueMembership(ctx context.Context, tx *sql.Tx, snapshot string, previousRevision int64) error {
+	queueChanged := previousRevision == 0
+	for _, change := range w.pending {
+		if change.spec.current == historyPullRecord.current {
+			queueChanged = true
+			break
+		}
+	}
+	if !queueChanged {
+		result, err := w.exec(ctx, tx, `INSERT INTO review_queue_snapshots(project_id,snapshot_id,queue_version)
+ SELECT s.project_id,?1,q.queue_version FROM review_snapshots s
+ JOIN review_queue_snapshots q USING(project_id,snapshot_id)
+ WHERE s.project_id=?2 AND s.revision=?3`, snapshot, w.project, previousRevision)
+		if err != nil {
+			return err
+		}
+		count, err := result.RowsAffected()
+		if err != nil || count == 1 {
+			return err
+		}
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT number FROM review_pulls
+ WHERE project_id=? AND snapshot_id=? AND delivery_selected=1 ORDER BY position`, w.project, snapshot)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	var numbers []int64
+	for rows.Next() {
+		var number int64
+		if err := rows.Scan(&number); err != nil {
+			return err
+		}
+		numbers = append(numbers, number)
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	version, err := RetainQueueMembership(ctx, tx, w.project, numbers)
+	if err != nil {
+		return err
+	}
+	_, err = w.exec(ctx, tx, `INSERT INTO review_queue_snapshots(project_id,snapshot_id,queue_version)
+ VALUES(?,?,?)`, w.project, snapshot, version)
+	return err
+}
+
 func ValidateQueueMembershipSnapshot(ctx context.Context, q HistoryQuery, configurations bool) error {
 	rows, err := q.QueryContext(ctx, `SELECT id,queue_json FROM review_queue_versions`)
 	if err != nil {

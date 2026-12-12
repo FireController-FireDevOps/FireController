@@ -340,7 +340,7 @@ func TestRestoreInactiveRotatesIdentityRevokesAndPreservesRecords(t *testing.T) 
 		"tracking_items": 2, "tracking_item_history": 4, "tracking_item_links": 2,
 		"tracking_milestones": 1, "tracking_milestone_history": 1,
 		"operator_variable_history": 4, "project_presentations": 1,
-		"project_presentation_history": 2, "job_progress": 1, "job_progress_history": 2, "review_queue_versions": 1,
+		"project_presentation_history": 2, "job_progress": 1, "job_progress_history": 2, "review_queue_versions": 2, "review_queue_snapshots": 2,
 	} {
 		if got := len(original[table]); got != count {
 			t.Fatalf("restore fixture table %s has %d rows, want %d", table, got, count)
@@ -594,7 +594,7 @@ func TestRestoreRejectsRehashedNewerSchemaAndInsideBundleWithoutMutation(t *test
 	for _, tc := range []struct{ name, sql string }{
 		{"future base version", firstUnsupportedFixtureBaseVersion(t, f)},
 		{"supported version with incompatible layout", "DROP INDEX workers_project_name"},
-		{"missing queue membership", "DELETE FROM review_queue_versions"},
+		{"missing execution queue membership", "DELETE FROM review_queue_versions WHERE queue_json='[2]'"},
 		{"queue membership disagrees with its version", "UPDATE review_queue_versions SET queue_json='[4]'"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

@@ -30,14 +30,14 @@ func queuedCooldown(t *testing.T) (*attemptFixture, Attempt, HostedAllowanceInpu
 	return f, a, in, &now
 }
 
-func TestCooldownSchemaRetainsDependentRows(t *testing.T) {
+func TestCurrentExecutionStartupRetainsDependentRows(t *testing.T) {
 	f, a, in := cooldownObservationFixture(t)
 	if err := f.e.RecordHostedCooldown(t.Context(), attemptProject, a.ID, 1, in); err != nil {
 		t.Fatal(err)
 	}
 	// Retain real CLI preflight and final evidence beside the preparing
 	// Hosted query/observation/reservation, exercising every dependent table.
-	cli := f.start(t, attemptProject, f.enqueue(t, attemptProject, "migration-cli", "cli", 4, 1))
+	cli := f.start(t, attemptProject, f.enqueue(t, attemptProject, "startup-cli", "cli", 4, 1))
 	anchor := attemptAnchor(attemptProject, 4)
 	if err := f.e.RecordCLIAllowance(t.Context(), attemptProject, cli.ID, 1, CLIAllowanceObservation{Anchor: anchor, ObservedAt: stamp(), Remaining: 3, Limit: 5, FullCapacityInMS: 12000, RollingWindowMS: 3600000, ChangedFiles: 2}); err != nil {
 		t.Fatal(err)
@@ -57,22 +57,16 @@ func TestCooldownSchemaRetainsDependentRows(t *testing.T) {
 	for _, table := range tables {
 		before[table] = snapshotTable(t, f, table)
 	}
-	restorePreCooldownAttemptSchema(t, f)
-	admissionSQL(t, f, `UPDATE metadata SET value='8' WHERE key='schema:review_execution'`)
 	if err := EnsureSchema(t.Context(), f.store); err != nil {
-		t.Fatal("retained migration", err)
+		t.Fatal("retained startup", err)
 	}
-	assertRetryIndexesRestored(t, f)
 	for _, table := range tables {
 		if after := snapshotTable(t, f, table); after != before[table] {
-			t.Fatalf("migration rewrote %s", table)
+			t.Fatalf("startup rewrote %s", table)
 		}
 	}
 	if err := EnsureSchema(t.Context(), f.store); err != nil {
-		t.Fatal("idempotent migration", err)
-	}
-	if err := validateExecutionForeignKeysTest(t.Context(), f.store.DB()); err != nil {
-		t.Fatal(err)
+		t.Fatal("idempotent startup", err)
 	}
 }
 
@@ -105,15 +99,6 @@ func snapshotTable(t *testing.T, f *attemptFixture, table string) string {
 	b, _ := json.Marshal(result)
 	return string(b)
 }
-func validateExecutionForeignKeysTest(ctx context.Context, db *sql.DB) error {
-	c, err := db.Conn(ctx)
-	if err != nil {
-		return err
-	}
-	defer c.Close()
-	return validateExecutionForeignKeys(ctx, c)
-}
-
 func TestCooldownWaitDueRestartAndOriginalHistory(t *testing.T) {
 	f, a, in, now := queuedCooldown(t)
 	scope := f.scope(t, attemptProject, f.writer, false)
@@ -539,72 +524,6 @@ func TestScheduleHostedCooldownPreservesAllowanceReadErrors(t *testing.T) {
 	}
 }
 
-// Restore the actual schema8 attempt cardinality only in a disposable fixture.
-// Other migration regressions invoke this before replaying older migrations.
-func restorePreCooldownAttemptSchema(t *testing.T, f *attemptFixture) {
-	t.Helper()
-	// Dropping waits removes its retry index. Rewind the entire independent
-	// migration so startup also recreates its companion transition indexes.
-	restorePreRetryIndexSchema(t, f)
-	conn, err := f.store.DB().Conn(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer conn.Close()
-	statements := []string{`PRAGMA foreign_keys=OFF`, `DROP TABLE review_operation_waits`, `DROP INDEX review_attempts_operation`, `DROP INDEX review_attempts_live_operation`, `CREATE TABLE old_attempts(id TEXT PRIMARY KEY,operation_id TEXT NOT NULL UNIQUE REFERENCES review_operations(id),project_id TEXT NOT NULL REFERENCES projects(id),provider TEXT NOT NULL,account TEXT NOT NULL,state TEXT NOT NULL,revision INTEGER NOT NULL,anchor_json TEXT NOT NULL,intent TEXT NOT NULL,external_id TEXT NOT NULL)`, `INSERT INTO old_attempts SELECT * FROM review_execution_attempts`, `DROP TABLE review_execution_attempts`, `ALTER TABLE old_attempts RENAME TO review_execution_attempts`, `PRAGMA foreign_keys=ON`}
-	for _, statement := range statements {
-		if _, err := conn.ExecContext(t.Context(), statement); err != nil {
-			t.Fatal(statement, err)
-		}
-	}
-}
-
-func TestCooldownSchemaRejectsDanglingReferencesAndRollsBackFailures(t *testing.T) {
-	for _, scenario := range []string{"dangling child", "version write failure"} {
-		t.Run(scenario, func(t *testing.T) {
-			f, a, in := cooldownObservationFixture(t)
-			if err := f.e.RecordHostedCooldown(t.Context(), attemptProject, a.ID, 1, in); err != nil {
-				t.Fatal(err)
-			}
-			restorePreCooldownAttemptSchema(t, f)
-			admissionSQL(t, f, `UPDATE metadata SET value='8' WHERE key='schema:review_execution'`)
-			if scenario == "dangling child" {
-				conn, err := f.store.DB().Conn(t.Context())
-				if err != nil {
-					t.Fatal(err)
-				}
-				for _, statement := range []string{`PRAGMA foreign_keys=OFF`, `UPDATE review_hosted_preflight SET attempt_id='missing-retained-attempt'`, `PRAGMA foreign_keys=ON`} {
-					if _, err := conn.ExecContext(t.Context(), statement); err != nil {
-						t.Fatal(err)
-					}
-				}
-				conn.Close()
-			} else {
-				admissionSQL(t, f, `CREATE TRIGGER fail_timer_version BEFORE UPDATE ON metadata WHEN NEW.key='schema:review_execution' AND NEW.value='9' BEGIN SELECT RAISE(ABORT,'injected migration failure'); END`)
-			}
-			before := snapshotTable(t, f, "review_execution_attempts") + snapshotTable(t, f, "review_execution_reservations") + snapshotTable(t, f, "review_execution_transitions") + snapshotTable(t, f, "review_hosted_preflight") + snapshotTable(t, f, "review_hosted_allowance_queries") + snapshotTable(t, f, "review_hosted_observations") + snapshotTable(t, f, "metadata")
-			if err := EnsureSchema(t.Context(), f.store); err == nil {
-				t.Fatal("invalid/injected migration committed")
-			}
-			after := snapshotTable(t, f, "review_execution_attempts") + snapshotTable(t, f, "review_execution_reservations") + snapshotTable(t, f, "review_execution_transitions") + snapshotTable(t, f, "review_hosted_preflight") + snapshotTable(t, f, "review_hosted_allowance_queries") + snapshotTable(t, f, "review_hosted_observations") + snapshotTable(t, f, "metadata")
-			if before != after {
-				t.Fatal("failed migration changed retained bytes")
-			}
-			if attemptCount(t, f.store, `SELECT count(*) FROM sqlite_master WHERE name IN ('review_operation_waits','review_execution_attempts_next','review_attempts_operation','review_attempts_live_operation')`) != 0 {
-				t.Fatal("failed migration left new schema")
-			}
-			var ddl string
-			if err := f.store.DB().QueryRow(`SELECT sql FROM sqlite_master WHERE name='review_execution_attempts'`).Scan(&ddl); err != nil || !strings.Contains(ddl, "UNIQUE") {
-				t.Fatal("failed migration lost old attempt uniqueness", ddl, err)
-			}
-			var enabled int
-			if err := f.store.DB().QueryRow(`PRAGMA foreign_keys`).Scan(&enabled); err != nil || enabled != 1 {
-				t.Fatal("foreign key enforcement changed", enabled, err)
-			}
-		})
-	}
-}
-
 func retainTimerCooldown(t *testing.T, f *attemptFixture, a Attempt, minutes time.Duration) HostedAllowanceInput {
 	t.Helper()
 	anchor := attemptAnchor(attemptProject, 2)
@@ -921,23 +840,6 @@ func TestCooldownDetachedAttemptPublicationRepairsLedgerOnlyHistory(t *testing.T
 	if attemptCount(t, f.store, `SELECT count(*) FROM review_execution_evidence`) != 0 {
 		t.Fatal("historical attempt projection created evidence")
 	}
-}
-
-// restorePreSelectionExecutionSchema reconstructs the physical predecessor in
-// an owned migration fixture, including pre-cooldown attempt cardinality and
-// pre-repository hosted reservation cardinality.
-func restorePreSelectionExecutionSchema(t *testing.T, f *attemptFixture) {
-	t.Helper()
-	restorePreCooldownAttemptSchema(t, f)
-	admissionSQL(t, f, `CREATE TABLE old_reservations(provider TEXT NOT NULL,repository_id INTEGER NOT NULL,pull_number INTEGER NOT NULL,action_class TEXT NOT NULL,account TEXT NOT NULL,attempt_id TEXT NOT NULL UNIQUE REFERENCES review_execution_attempts(id),PRIMARY KEY(provider,repository_id,pull_number,action_class),UNIQUE(provider,account,action_class))`)
-	admissionSQL(t, f, `INSERT INTO old_reservations SELECT provider,repository_id,pull_number,action_class,account,attempt_id FROM review_execution_reservations`)
-	admissionSQL(t, f, `DROP TABLE review_execution_reservations`)
-	admissionSQL(t, f, `ALTER TABLE old_reservations RENAME TO review_execution_reservations`)
-	admissionSQL(t, f, `ALTER TABLE review_operations DROP COLUMN allow_out_of_order`)
-	admissionSQL(t, f, `ALTER TABLE review_operations DROP COLUMN override_file_limit`)
-	// Rebuilding the attempt table removed its derived-proof triggers, as on
-	// deployed predecessors; the independent comparison repair restores them.
-	admissionSQL(t, f, `UPDATE metadata SET value='1' WHERE key='schema:review_comparison'`)
 }
 
 func TestOperationWaitPreservesDependencyLookupErrors(t *testing.T) {

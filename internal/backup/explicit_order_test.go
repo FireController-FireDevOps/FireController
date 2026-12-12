@@ -16,7 +16,7 @@ func TestReviewOrderInventoryCurrentSchema(t *testing.T) {
 	if err := validateReviewOrderPhysicalSchema(t.Context(), f.store.DB(), 8); err != nil {
 		t.Fatal("current review order schema", err)
 	}
-	if err := validateReviewOrderRows(t.Context(), f.store.DB(), 8); err != nil {
+	if err := validateReviewOrderRows(t.Context(), f.store.DB()); err != nil {
 		t.Fatal("current review order rows", err)
 	}
 }
@@ -113,36 +113,6 @@ func TestReviewOrderInventoryRoundTripRetainsExplicitChoice(t *testing.T) {
 	}
 }
 
-func TestReviewOrderInventoryAuthenticV6RemainsSupported(t *testing.T) {
-	f := reviewOrderFixture(t, false)
-	if _, err := f.store.DB().Exec(`DROP INDEX review_operations_draft_probe; DROP TABLE review_operation_waits; DROP INDEX review_transitions_exhaustion_time; DROP INDEX review_transitions_exhaustion_attempt; UPDATE metadata SET value='2' WHERE key='schema:review_execution_indexes'; ALTER TABLE review_operations DROP COLUMN override_file_limit; ALTER TABLE review_operations DROP COLUMN allow_out_of_order; UPDATE metadata SET value='6' WHERE key='schema:review_execution'`); err != nil {
-		t.Fatal(err)
-	}
-	restoreOrderPredecessorAttempts(t, f)
-	before := backupRows(t, f.store.DB())
-	bundle := restoreBundle(t, f)
-	immutable := restoreTree(t, bundle.Path)
-	if _, err := Inspect(t.Context(), bundle.Path); err != nil {
-		t.Fatal("genuine v6 refused", err)
-	}
-	destination := filepath.Join(t.TempDir(), "inactive-v6")
-	if _, err := Restore(t.Context(), bundle.Path, destination); err != nil {
-		t.Fatal(err)
-	}
-	db, err := openSnapshot(t.Context(), filepath.Join(destination, "firecontroller.sqlite"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer db.Close()
-	var count int
-	if err = db.QueryRow(`SELECT count(*) FROM pragma_table_xinfo('review_operations') WHERE name='allow_out_of_order'`).Scan(&count); err != nil || count != 0 {
-		t.Fatal("v6 was migrated during restore", count, err)
-	}
-	if !reflect.DeepEqual(before, backupRows(t, f.store.DB())) || !reflect.DeepEqual(immutable, restoreTree(t, bundle.Path)) {
-		t.Fatal("v6 backup operations changed source or bundle")
-	}
-}
-
 func TestReviewOrderInventoryRejectsForgedAutomaticSelectionChild(t *testing.T) {
 	f, selectionID := selectionInventoryFixture(t, "selected")
 	bundle := restoreBundle(t, f)
@@ -227,17 +197,6 @@ func TestReviewFileLimitOverrideBackupRoundTripAndInvalidFlags(t *testing.T) {
 	}
 	mutateBundleSQL(t, bundle.Path, `PRAGMA ignore_check_constraints=ON;UPDATE review_operations SET override_file_limit=2 WHERE id=?`, explicitID)
 	assertCurrentSummaryInventoryRefused(t, bundle, true)
-}
-func TestReviewFileLimitOverrideAuthenticV7Backup(t *testing.T) {
-	f := reviewOrderFixture(t, true)
-	if _, err := f.store.DB().Exec(`DROP INDEX review_operations_draft_probe; DROP TABLE review_operation_waits; DROP INDEX review_transitions_exhaustion_time; DROP INDEX review_transitions_exhaustion_attempt; UPDATE metadata SET value='2' WHERE key='schema:review_execution_indexes'; ALTER TABLE review_operations DROP COLUMN override_file_limit; UPDATE metadata SET value='7' WHERE key='schema:review_execution'`); err != nil {
-		t.Fatal(err)
-	}
-	restoreOrderPredecessorAttempts(t, f)
-	bundle := restoreBundle(t, f)
-	if _, err := Inspect(t.Context(), bundle.Path); err != nil {
-		t.Fatal("authentic v7 refused", err)
-	}
 }
 func TestReviewFileLimitOverrideRejectsAutomaticSelectionChild(t *testing.T) {
 	f, id := selectionInventoryFixture(t, "selected")

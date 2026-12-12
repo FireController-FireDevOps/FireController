@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
-	"strconv"
 
 	"github.com/benhook1013/FireController/internal/core"
 	"github.com/benhook1013/FireController/internal/reviews"
@@ -355,39 +354,18 @@ func readOperationWithWait(ctx context.Context, tx EvidenceQuery, project, id st
 // Recovery needs the immutable replay binding even when its wait projection is damaged.
 func readOperationIdentity(ctx context.Context, tx EvidenceQuery, project, id string) (Operation, error) {
 	var o Operation
-	orderColumn, limitColumn, err := operationFlagColumns(ctx, tx)
-	if err != nil {
-		return o, err
-	}
-	err = tx.QueryRowContext(ctx, `SELECT id,project_id,actor_id,worker_id,configuration_revision,policy_revision,capability_fingerprint,pull_number,channel,head_sha,state,revision,reason,attempt_id,created_at,updated_at,`+orderColumn+`,`+limitColumn+` FROM review_operations WHERE project_id=? AND id=?`, project, id).Scan(operationValue(&o.ID), operationValue(&o.ProjectID), operationValue(&o.ActorID), operationValue(&o.WorkerID), operationValue(&o.ConfigurationRevision), operationValue(&o.PolicyRevision), operationValue(&o.CapabilityFingerprint), operationValue(&o.PullNumber), operationValue(&o.Channel), operationValue(&o.HeadSHA), operationValue(&o.State), operationValue(&o.Revision), operationValue(&o.Reason), operationValue(&o.AttemptID), operationValue(&o.CreatedAt), operationValue(&o.UpdatedAt), operationValue(&o.AllowOutOfOrder), operationValue(&o.OverrideFileLimit))
+	err := tx.QueryRowContext(ctx, `SELECT id,project_id,actor_id,worker_id,configuration_revision,policy_revision,capability_fingerprint,pull_number,channel,head_sha,state,revision,reason,attempt_id,created_at,updated_at,`+operationOrderColumn+`,`+operationLimitColumn+` FROM review_operations WHERE project_id=? AND id=?`, project, id).Scan(operationValue(&o.ID), operationValue(&o.ProjectID), operationValue(&o.ActorID), operationValue(&o.WorkerID), operationValue(&o.ConfigurationRevision), operationValue(&o.PolicyRevision), operationValue(&o.CapabilityFingerprint), operationValue(&o.PullNumber), operationValue(&o.Channel), operationValue(&o.HeadSHA), operationValue(&o.State), operationValue(&o.Revision), operationValue(&o.Reason), operationValue(&o.AttemptID), operationValue(&o.CreatedAt), operationValue(&o.UpdatedAt), operationValue(&o.AllowOutOfOrder), operationValue(&o.OverrideFileLimit))
 	if errors.Is(err, sql.ErrNoRows) {
 		return o, core.Fail("not_found", "The review operation is unavailable in this project.", 404)
 	}
 	return o, err
 }
 
-// Older retained snapshots supply false only for flags introduced after their
-// declared version. Missing or malformed current columns fail the operation read.
-func operationFlagColumns(ctx context.Context, q EvidenceQuery) (string, string, error) {
-	var version string
-	if err := q.QueryRowContext(ctx, `SELECT value FROM metadata WHERE key='schema:review_execution'`).Scan(&version); err != nil {
-		return "", "", err
-	}
-	const order = `CASE WHEN typeof(allow_out_of_order)='integer' AND allow_out_of_order IN (0,1) THEN allow_out_of_order END`
-	const limit = `CASE WHEN typeof(override_file_limit)='integer' AND override_file_limit IN (0,1) THEN override_file_limit END`
-	schemaVersion, err := strconv.Atoi(version)
-	if err != nil || schemaVersion < 1 || strconv.Itoa(schemaVersion) != version {
-		return "", "", adjudicationStorageError()
-	}
-	switch {
-	case schemaVersion < 7:
-		return "0", "0", nil
-	case schemaVersion == 7:
-		return order, "0", nil
-	default:
-		return order, limit, nil
-	}
-}
+// A malformed flag scans as NULL and is rejected by operationValue.
+const (
+	operationOrderColumn = `CASE WHEN typeof(allow_out_of_order)='integer' AND allow_out_of_order IN (0,1) THEN allow_out_of_order END`
+	operationLimitColumn = `CASE WHEN typeof(override_file_limit)='integer' AND override_file_limit IN (0,1) THEN override_file_limit END`
+)
 
 func (e *Engine) ReadOperation(ctx context.Context, scope core.Scope, id string) (Operation, error) {
 	if !identifier.MatchString(id) {

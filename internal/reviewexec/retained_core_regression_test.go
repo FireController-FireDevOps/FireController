@@ -45,7 +45,7 @@ func TestRetainedCorePositiveAllowanceDraftHistory(t *testing.T) {
 	if _, err := f.e.Advance(t.Context(), attemptProject, a.ID, a.Revision, "held", cliDraftWait, ""); err != nil {
 		t.Fatal(err)
 	}
-	if err := ValidateAllowanceSnapshot(t.Context(), f.store.DB(), 10); err != nil {
+	if err := ValidateAllowanceSnapshot(t.Context(), f.store.DB()); err != nil {
 		t.Fatal(err)
 	}
 	// The permit is history, not reusable execution authority.
@@ -54,7 +54,7 @@ func TestRetainedCorePositiveAllowanceDraftHistory(t *testing.T) {
 		t.Fatal(o)
 	}
 	admissionSQL(t, f, `UPDATE review_cli_preflight SET body_json='{}' WHERE attempt_id=?`, a.ID)
-	if err := ValidateAllowanceSnapshot(t.Context(), f.store.DB(), 10); err == nil {
+	if err := ValidateAllowanceSnapshot(t.Context(), f.store.DB()); err == nil {
 		t.Fatal("corrupt retained permit accepted")
 	}
 }

@@ -232,6 +232,11 @@ func versionDelete(refs historyReferences, table, a, fence string, virtual bool)
 
 func snapshotDelete(refs historyReferences, a, fence string, virtual, projectionEnabled bool) string {
 	return a + ".revision<" + fence + " AND " + noLinks(refs, "review_snapshots", a, func(link inboundLink, child string) string {
+		if link.table == "review_queue_snapshots" {
+			// The immutable membership link is owned by the snapshot and
+			// cascades with it. It cannot keep otherwise expired history alive.
+			return "0"
+		}
 		if !virtual {
 			return ""
 		}
@@ -389,7 +394,40 @@ func pruneHistoryProject(ctx context.Context, p *pass, refs historyReferences, p
 	if err := p.delete(ctx, "review_finding_texts", findingTextOrphan(refs, fence, p.dryRun), project); err != nil {
 		return historyFailure("version_delete", err)
 	}
-	return historyFailure("snapshot_batch", pruneHistorySnapshots(ctx, p, refs, project, fence))
+	if err := pruneHistorySnapshots(ctx, p, refs, project, fence); err != nil {
+		return historyFailure("snapshot_batch", err)
+	}
+	return historyFailure("queue_membership", pruneQueueMembershipVersions(ctx, p, refs, project, fence))
+}
+
+func pruneQueueMembershipVersions(ctx context.Context, p *pass, refs historyReferences, project, fence string) error {
+	var membership, execution bool
+	err := p.store.DB().QueryRowContext(ctx, `SELECT
+ EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='review_queue_versions'),
+ EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='review_execution_config')`).Scan(&membership, &execution)
+	if err != nil || !membership {
+		return err
+	}
+	const sameVersion = `q.project_id=review_queue_versions.project_id AND q.queue_version=review_queue_versions.id`
+	var retainedSnapshot string
+	if p.dryRun {
+		projectionEnabled, err := reviewqueueprojection.Enabled(ctx, p.store.DB())
+		if err != nil {
+			return err
+		}
+		retainedSnapshot = ` AND EXISTS (SELECT 1 FROM review_snapshots s
+ WHERE s.project_id=q.project_id AND s.snapshot_id=q.snapshot_id AND NOT (` +
+			snapshotDelete(refs, "s", fence, true, projectionEnabled) + `))`
+	}
+	where := `review_queue_versions.project_id=? AND NOT EXISTS(
+ SELECT 1 FROM review_queue_snapshots q WHERE ` + sameVersion + retainedSnapshot + ")"
+
+	if execution {
+		where += ` AND NOT EXISTS (SELECT 1 FROM review_execution_config c
+ WHERE c.project_id=review_queue_versions.project_id
+ AND (CASE WHEN json_valid(c.body_json) THEN json_extract(c.body_json,'$.queue') END)=review_queue_versions.id)`
+	}
+	return p.delete(ctx, "review_queue_versions", where, project)
 }
 
 func pruneReviewProjections(ctx context.Context, p *pass, project string, floor int64) error {
