@@ -829,6 +829,9 @@ func (e *Engine) processPendingBatch(ctx context.Context, drivers map[string]Dri
 					}
 					return e.finishPreparation(a, "held", preparationReason(replaceErr))
 				}
+				if refusal != nil && refusal.Code == "review_persistence_failed" {
+					return refusal
+				}
 				return persistenceFailureAt("intent_rebind", replaceErr, o.ID, a.ID)
 			}
 			if ctx.Err() == nil {
@@ -914,6 +917,7 @@ func (e *Engine) processPendingBatch(ctx context.Context, drivers map[string]Dri
 			if errors.As(err, &refusal) && refusal.Code == "review_held" {
 				reason := preparationReason(err)
 				if reason == "source_obligations_pending" || reason == "repository_changed" ||
+					(o.Channel == "cli" && reason == "allowance_unavailable") ||
 					(o.Channel == "hosted" && continuationRefusalReason(err) == "source_changed") {
 					return e.finishPreparation(a, "held", reason)
 				}
