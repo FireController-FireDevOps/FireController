@@ -394,7 +394,7 @@ func pruneHistoryProject(ctx context.Context, p *pass, refs historyReferences, p
 
 func pruneReviewProjections(ctx context.Context, p *pass, project string, floor int64) error {
 	if p.dryRun {
-		// Estimate only closed intervals using the planned floor in one
+		// Estimate link detachments and closed intervals at the planned floor in one
 		// read snapshot. No floor publication or projection GC is authorized.
 		tx, err := p.store.DB().BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 		if err != nil {
@@ -404,6 +404,13 @@ func pruneReviewProjections(ctx context.Context, p *pass, project string, floor 
 		size, topology, err := reviewqueueprojection.CountClosedReviewIntervals(ctx, tx, project, floor)
 		if err != nil {
 			return err
+		}
+		links, err := reviewqueueprojection.CountActiveQueueLinksBelowFloor(ctx, tx, project, floor)
+		if err != nil {
+			return err
+		}
+		if links != 0 {
+			p.deleted["review_active_queue_projection"] += links
 		}
 		if size != 0 {
 			p.deleted["review_size_completions"] += size

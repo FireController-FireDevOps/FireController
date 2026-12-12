@@ -492,6 +492,41 @@ func TestPositiveProjectionDryCountsAndIndexedMembershipPage(t *testing.T) {
 	}
 }
 
+func TestPositiveProjectionDryCountsActiveQueueLinks(t *testing.T) {
+	ctx := t.Context()
+	store, err := core.Open(ctx, filepath.Join(t.TempDir(), "state"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	if err := reviews.EnsureSchema(ctx, store); err != nil {
+		t.Fatal(err)
+	}
+	put := func(q string, args ...any) {
+		t.Helper()
+		if _, err := store.DB().ExecContext(ctx, q, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	put("INSERT INTO projects(id,name,github_repository_id,repository) VALUES('p','Fixture',1,'test/retention')")
+	first, second := core.NewID("review_snapshot"), core.NewID("review_snapshot")
+	at := stamp(time.Now())
+	put(`INSERT INTO review_snapshots VALUES
+ ('p',?,1,1,'fixture',?,?,printf('%064d',1)),('p',?,2,1,'fixture',?,?,printf('%064d',2))`, first, at, at, second, at, at)
+	put("INSERT INTO review_workspace VALUES('p',2,?)", second)
+	if err := reviews.EnsureActiveQueueProjectionSchema(ctx, store); err != nil {
+		t.Fatal(err)
+	}
+	dry := &pass{store: store, dryRun: true, deleted: map[string]int64{}}
+	if err := pruneReviewProjections(ctx, dry, "p", 2); err != nil || dry.deleted["review_active_queue_projection"] != 1 {
+		t.Fatalf("estimate must count only the below-floor link: counts=%v err=%v", dry.deleted, err)
+	}
+	var links, versions int
+	if err := store.DB().QueryRowContext(ctx, `SELECT count(*),count(DISTINCT version_id) FROM review_active_queue_snapshots WHERE project_id='p'`).Scan(&links, &versions); err != nil || links != 2 || versions != 1 {
+		t.Fatalf("dry run must retain both links and their shared version: links=%d versions=%d err=%v", links, versions, err)
+	}
+}
+
 func TestPositiveDiagnosticRetentionPastProtectedPage(t *testing.T) {
 	ctx := t.Context()
 	store, err := core.Open(ctx, filepath.Join(t.TempDir(), "state"))
