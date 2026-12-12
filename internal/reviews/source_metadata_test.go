@@ -95,12 +95,21 @@ func TestSourceMetadataNoopAndConcurrentEditWins(t *testing.T) {
 	edited := p
 	edited.Title = "Newer deliberate edit"
 	f.observe(t, reviewRequest(1, []PullInput{edited}), "source-edit")
+	if titleOnly := sourcePins(t, f, 1)[1]; !pins[1].SameDisplayExceptTitle(titleOnly) {
+		t.Fatal("title-only edit changed readiness")
+	}
 	stale := sourcePull(1, "Stale in-flight provider response")
 	if r, err := sourcePublish(f, pins, stale); err != nil || r.ID != "" {
 		t.Fatal(r, err)
 	}
 	if got := metadataRead(t, f, 1, ""); got.Pull.Title != edited.Title {
 		t.Fatal("concurrent display edit lost")
+	}
+	draft := true
+	edited.IsDraft = &draft
+	f.observe(t, reviewRequest(2, []PullInput{edited}), "source-draft")
+	if changed := sourcePins(t, f, 1)[1]; pins[1].SameDisplayExceptTitle(changed) {
+		t.Fatal("draft edit did not change readiness")
 	}
 }
 

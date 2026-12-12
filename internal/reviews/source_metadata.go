@@ -24,8 +24,15 @@ type SourceMetadataPin struct {
 	project         string
 	number          int64
 	fingerprint     string
+	withoutTitle    string
 	start, revision int64
 	causal          sourceMetadataCausal
+}
+
+// SameDisplayExceptTitle compares retained display facts without the title.
+// Callers must separately prove source metadata continuity before using it.
+func (p SourceMetadataPin) SameDisplayExceptTitle(current SourceMetadataPin) bool {
+	return p.Present() && p.project == current.project && p.number == current.number && p.withoutTitle == current.withoutTitle
 }
 
 // Present reports whether the pin represents a visible retained PR.
@@ -187,7 +194,7 @@ func PinSourceMetadata(ctx context.Context, tx *sql.Tx, project string, numbers 
 		if err := validateSourceMetadataBody(project, n, body); err != nil {
 			return nil, err
 		}
-		pin := SourceMetadataPin{project: project, number: n, fingerprint: sourceMetadataFingerprint(body)}
+		pin := SourceMetadataPin{project: project, number: n, fingerprint: sourceMetadataFingerprint(body), withoutTitle: fingerprintSourceDisplay(body[1:7], body[12])}
 		if err := tx.QueryRowContext(ctx, `SELECT c.start_revision,w.revision FROM review_current_pulls c
  JOIN review_workspace w ON w.project_id=c.project_id WHERE c.project_id=? AND c.number=?`, project, n).Scan(&pin.start, &pin.revision); err != nil {
 			return nil, err
