@@ -86,7 +86,9 @@ export async function refreshProjectMetadata(client: QueryClient, key: QueryKey,
 
   const all = page === undefined;
   const items = page?.items ?? [];
-  if (otherWorkerPages && (all || items.some(({ event_type: type }) => type === 'workers.created' || type === 'workers.retired'))) {
+  const refreshWorkerContinuations = all || items.some(({ event_type }) =>
+    event_type === 'workers.created' || event_type === 'workers.retired' || event_type === 'workers.renamed');
+  if (otherWorkerPages && refreshWorkerContinuations) {
     // An inactive order can become active again without a remount on Next.
     // Stale its cached pages, but never request superseded order cursors.
     await client.cancelQueries(otherWorkerPages);
@@ -145,8 +147,6 @@ export async function refreshProjectMetadata(client: QueryClient, key: QueryKey,
   // reference change); visit each active query only once for the batch.
   const selected = [...prefixes.values()].filter(prefix => ![...prefixes.values()].some(other => other.length < prefix.length && other.every((part, index) => part === prefix[index])));
   const firstWorkerKey = workers && [...workerPrefix, workers.orderKey, ''];
-  const refreshWorkerContinuations = all || items.some(({ event_type }) =>
-    event_type === 'workers.created' || event_type === 'workers.retired' || event_type === 'workers.renamed');
   let refreshFirstWorkerPage = false;
   for (const prefix of selected) {
     if (interrupted()) return;

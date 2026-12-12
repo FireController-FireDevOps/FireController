@@ -1835,7 +1835,7 @@ describe('browser shared cookie admission', () => {
     const failure: unknown = await source.switchBrowserSession('project_two', 'b'.repeat(32)).catch(error => error);
     expect(failure).toMatchObject({ code: 'browser_switch_capacity', status: 409 });
     expect((failure as ApiError).message).not.toContain('private diagnostic');
-    expect(errorText(failure)).toBe('Disconnect from FireController in another tab, then try switching projects again.');
+    expect(errorText(failure)).toBe('Disconnect from FireController in another tab and try again. If those tabs are closed, clear this site’s browser data in this profile, then sign back in.');
     expect(source.browserSession?.session_id).toBe(selected);
     expect(fetch).toHaveBeenCalledTimes(4);
   });

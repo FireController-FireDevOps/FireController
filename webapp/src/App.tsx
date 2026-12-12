@@ -234,7 +234,7 @@ function PrivateApp() {
       });
     } catch (error) {
       if (active()) setSwitchNotice(terminal(error)
-        ? 'The target project is unavailable. Your current project is still open.'
+        ? 'Could not switch projects. If your session ended, reconnect and try again.'
         : errorText(error));
     } finally {
       if (current.current?.api !== api) { controller.abort(); api.close(); }
@@ -258,7 +258,8 @@ function PrivateApp() {
       if (current.current?.api === live.api) {
         setSwitchNotice(error instanceof ApiError && error.code === 'browser_lock_unavailable'
           ? 'This browser cannot complete Disconnect. To sign out here, clear FireController site data in this browser profile. This signs out all FireController tabs in the profile but does not revoke your credential.'
-          : 'Sign-out could not be confirmed. Try Disconnect again.');
+          : error instanceof ApiError && error.code === 'browser_lock_timeout'
+            ? errorText(error) : 'Sign-out could not be confirmed. Try Disconnect again.');
       }
     } finally {
       disconnecting.current = false;

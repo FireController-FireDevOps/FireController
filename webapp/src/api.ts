@@ -91,7 +91,7 @@ export function withBrowserCookieLock<T>(
       if (signal?.aborted && !(error instanceof ApiError))
         throw new ApiError('cancelled', 'The browser session operation was cancelled.');
       if (queued.expired() && !(error instanceof ApiError))
-        throw new ApiError('timeout', 'Another tab is still changing browser sign-in.');
+        throw new ApiError('browser_lock_timeout', 'Another tab is still changing browser sign-in. Wait for it to finish, then try again.');
       throw error;
     })
     .finally(queued.close);
