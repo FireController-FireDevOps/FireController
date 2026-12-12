@@ -344,7 +344,9 @@ func latestHostedContinuationCapture(ctx context.Context, tx *sql.Tx, attempt st
 }
 
 func validateHostedContinuationObservations(ctx context.Context, tx *sql.Tx, a Attempt, o Operation) error {
-	rows, err := tx.QueryContext(ctx, `SELECT id,project_id,attempt_id,operation_id,position,capture_sha256,capture_bytes,body_json FROM review_hosted_observations WHERE attempt_id=? ORDER BY position LIMIT 201`, a.ID)
+	rows, err := tx.QueryContext(ctx, `SELECT id,project_id,attempt_id,operation_id,position,capture_sha256,capture_bytes,
+ CASE WHEN typeof(body_json)='text' AND length(CAST(body_json AS BLOB))<=? THEN body_json END
+ FROM review_hosted_observations WHERE attempt_id=? ORDER BY position LIMIT 201`, hostedObservationInputLimit+2048, a.ID)
 	if err != nil {
 		return err
 	}
@@ -352,7 +354,8 @@ func validateHostedContinuationObservations(ctx context.Context, tx *sql.Tx, a A
 	count := int64(0)
 	ordinary := false
 	for rows.Next() {
-		var id, project, attempt, operation, checksum, body string
+		var id, project, attempt, operation, checksum string
+		var body sql.NullString
 		var position, bytes int64
 		if err := rows.Scan(&id, &project, &attempt, &operation, &position, &checksum, &bytes, &body); err != nil {
 			return err
@@ -361,7 +364,7 @@ func validateHostedContinuationObservations(ctx context.Context, tx *sql.Tx, a A
 		if count > hostedObservationLimit || position != count || project != a.ProjectID || attempt != a.ID || operation != o.ID {
 			return hostedSettlementUnavailable()
 		}
-		record, err := decodeHostedObservation(body, id, project, attempt, operation, position, checksum, bytes, a, o)
+		record, err := decodeHostedObservation(body.String, id, project, attempt, operation, position, checksum, bytes, a, o)
 		if err != nil {
 			return hostedSettlementUnavailable()
 		}

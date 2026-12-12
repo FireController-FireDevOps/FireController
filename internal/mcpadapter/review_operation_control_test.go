@@ -35,7 +35,7 @@ func TestReviewOperationControlSDKBoundWire(t *testing.T) {
 	control := map[string]any{"operation_id": id, "expected_revision": 3, "action": "pause", "idempotency_key": "pause-key"}
 	var receipt client.ReviewOperationControlReceipt
 	decodeResult(t, call(t, session, "review_operation_control", control), &receipt)
-	if receipt.ID != id || !receipt.Paused || receipt.Revision != 4 || requests.Load() != 1 {
+	if receipt.ID != id || receipt.State != "queued" || !receipt.Paused || receipt.Revision != 4 || requests.Load() != 1 {
 		t.Fatal(receipt)
 	}
 }

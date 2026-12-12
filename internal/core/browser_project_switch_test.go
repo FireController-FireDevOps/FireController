@@ -403,29 +403,16 @@ func TestBrowserProjectSwitchBoundedAdminDiscoveryAndCookieAdmission(t *testing.
 				_, extra := browserSwitchLogin(t, s, source, fmt.Sprintf("%032x", i+1), true)
 				r.AddCookie(extra)
 			}
-			switched, next, pruned, err := s.SwitchBrowserSession(r, target, strings.Repeat("b", 32))
-			if err != nil || len(*switched.Projects) != 8 {
-				t.Fatal("bounded switch failed", err)
+			_, next, pruned, err := s.SwitchBrowserSession(r, target, strings.Repeat("b", 32))
+			browserCoreCode(t, err, "browser_switch_capacity")
+			if next != nil || len(pruned) != 0 {
+				t.Fatal("capacity refusal changed the cookie jar")
 			}
-			if err != nil || len(pruned) == 0 {
-				t.Fatal("switch did not enforce cookie budget", err)
-			}
-			removed := map[string]bool{}
-			for _, expired := range pruned {
-				if expired.Name == cookie.Name || expired.Name == next.Name || expired.MaxAge != -1 {
-					t.Fatal("switch pruned its recovery source or target")
-				}
-				removed[expired.Name] = true
-			}
-			count, bytes := 1, len(next.Name)+len(next.Value)+1
-			for _, old := range r.Cookies() {
-				if !removed[old.Name] {
-					count++
-					bytes += len(old.Name) + len(old.Value) + 3
-				}
-			}
-			if count > browserSessionCookieLimit || bytes > browserSessionCookieBudget {
-				t.Fatal("retained switch cookies exceed caps", count, bytes)
+			// A supported switch still preserves the full captured project set
+			// when there is room without removing another tab's signed cookie.
+			switched, next, pruned, err := s.SwitchBrowserSession(browserSwitchRequest(s, source, id, cookie), target, strings.Repeat("b", 32))
+			if err != nil || next == nil || len(pruned) != 0 || switched.Projects == nil || len(*switched.Projects) != 8 {
+				t.Fatal("bounded switch failed with capacity available", err)
 			}
 		})
 	}

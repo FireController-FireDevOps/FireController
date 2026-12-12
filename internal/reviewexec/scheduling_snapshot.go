@@ -32,7 +32,7 @@ func schedulingUnavailable() error {
 // Accept the original Hosted-only domain and the additive CLI setting.
 func ValidateSchedulingSnapshot(ctx context.Context, tx *sql.Tx) error {
 	var version string
-	if err := tx.QueryRowContext(ctx, `SELECT value FROM metadata WHERE key='schema:review_scheduling'`).Scan(&version); err != nil {
+	if err := scanSchedulingSnapshot(tx.QueryRowContext(ctx, `SELECT value FROM metadata WHERE key='schema:review_scheduling'`), &version); err != nil {
 		return err
 	}
 	cli := "0"

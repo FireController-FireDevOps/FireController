@@ -31,7 +31,7 @@ func TestReviewOperationControlCLIBoundWire(t *testing.T) {
 	defer server.Close()
 	code, stdout, stderr := mutationInvoke(t, wireCLIProfile(t, server.URL), "chosen", "reviews", "operation-control", id, "--action", "pause", "--expect-revision", "3", "--key", "pause-key")
 	var receipt client.ReviewOperationControlReceipt
-	if code != 0 || stderr != "" || json.Unmarshal([]byte(stdout), &receipt) != nil || receipt.ID != id || !receipt.Paused || receipt.Revision != 4 || requests.Load() != 1 {
+	if code != 0 || stderr != "" || json.Unmarshal([]byte(stdout), &receipt) != nil || receipt.ID != id || receipt.State != "queued" || !receipt.Paused || receipt.Revision != 4 || requests.Load() != 1 {
 		t.Fatal(code, stdout, stderr)
 	}
 }

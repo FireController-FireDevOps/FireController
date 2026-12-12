@@ -95,7 +95,7 @@ func TestExecutableBootIdentityAndGracefulRestart(t *testing.T) {
 	if err != nil || closeErr != nil || originalMode != 0 {
 		t.Fatalf("expected legacy NONE database: mode=%d, query=%v, close=%v", originalMode, err, closeErr)
 	}
-	for _, listen := range []string{"127.0.0.1:0", "localhost:0"} {
+	for startIndex, listen := range []string{"127.0.0.1:0", "localhost:0"} {
 		ctx, cancel := context.WithCancel(t.Context())
 		stdout := &output{ready: make(chan struct{})}
 		stderr := &output{ready: make(chan struct{})}
@@ -112,13 +112,15 @@ func TestExecutableBootIdentityAndGracefulRestart(t *testing.T) {
 			}
 		})
 		phase, startupLimit := "warm restart", 5*time.Second
-		if instance == "" {
+		if startIndex == 0 {
 			// Cold installation applies every domain migration. Keep that setup
 			// separate from the tighter existing-instance readiness bound.
 			phase, startupLimit = "cold schema installation", 15*time.Second
 		}
 		startedAt := time.Now()
-		go func() { done <- run(ctx, []string{"--data-dir", dir, "--listen", listen}, stdout, stderr) }()
+		go func() {
+			done <- run(ctx, []string{"--data-dir", dir, "--listen", listen, "--convert-incremental-vacuum"}, stdout, stderr)
+		}()
 		select {
 		case <-stdout.ready:
 		case code := <-done:

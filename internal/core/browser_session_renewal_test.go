@@ -76,20 +76,18 @@ func TestBrowserSessionRenewalOriginalCapabilityCeilingAndCurrentGrants(t *testi
 			if err != nil {
 				t.Fatal(err)
 			}
-			before := time.Now().UTC().Truncate(time.Second)
 			response, next, err := s.RenewBrowserSession(renewalCoreRequest(s, id, cookie))
 			if err != nil {
 				t.Fatal(err)
 			}
 			claims := renewalClaims(t, s, next)
-			if response.SessionID != id || response.ProjectID != "project" || response.InstanceID != s.InstanceID() || claims.ExpiresAt < before.Add(24*time.Hour).Unix() || claims.ExpiresAt > time.Now().Add(24*time.Hour).Unix() {
+			if response.SessionID != id || response.ProjectID != "project" || response.InstanceID != s.InstanceID() || claims.ExpiresAt != original.ExpiresAt || next.Expires.Unix() != original.ExpiresAt || response.ExpiresAt != time.Unix(original.ExpiresAt, 0).UTC().Format(time.RFC3339) {
 				t.Fatal("renewal identity/lifetime", response)
 			}
 			minimumAge := browserSwitchMaxAge(time.Until(time.Unix(claims.ExpiresAt, 0)))
 			if next.MaxAge < minimumAge || next.MaxAge > 86400 || next.Name != cookie.Name || next.Secure != cookie.Secure || !next.HttpOnly || next.SameSite != http.SameSiteStrictMode || next.Domain != "" || next.Path != "/" {
 				t.Fatal("renewal weakened selected cookie")
 			}
-			claims.ExpiresAt = original.ExpiresAt
 			if claims != original {
 				t.Fatal("renewal changed original encrypted authority")
 			}
@@ -304,16 +302,13 @@ func TestBrowserRenewalPreservesValidExpiryAcrossClockRollback(t *testing.T) {
 	expiry := time.Unix(renewalClaims(t, s, cookie).ExpiresAt, 0).UTC()
 	for _, offset := range []time.Duration{-3*time.Second + 250*time.Millisecond, 3*time.Second + 250*time.Millisecond} {
 		now := expiry.Add(-browserSessionLifetime + offset)
-		want := now.Truncate(time.Second).Add(browserSessionLifetime)
-		if want.Before(expiry) {
-			want = expiry
-		}
+		want := expiry
 		out, renewed, err := s.renewBrowserSession(renewalCoreRequest(s, id, cookie), func() time.Time { return now })
 		if err != nil || renewed == nil {
 			t.Fatalf("renew with offset %v: %v", offset, err)
 		}
 		if !renewed.Expires.Equal(want) || renewed.MaxAge != int(want.Unix()-now.Unix()) || out.ExpiresAt != want.Format(time.RFC3339) || renewalClaims(t, s, renewed).ExpiresAt != want.Unix() {
-			t.Fatalf("renewal did not preserve/increase expiry for offset %v", offset)
+			t.Fatalf("renewal did not preserve absolute expiry for offset %v", offset)
 		}
 	}
 }
@@ -407,7 +402,7 @@ func TestBrowserRenewalValidatesFreshExpiryAfterEncoding(t *testing.T) {
 				}
 				return
 			}
-			want := fixed.Add(browserSessionLifetime)
+			want := existing.Expires
 			if err != nil || renewed == nil || out.ExpiresAt != want.Format(time.RFC3339) ||
 				!renewed.Expires.Equal(want) || renewalClaims(t, s, renewed).ExpiresAt != want.Unix() {
 				t.Fatalf("renewal did not confirm the same signed expiry after encoding: %v", err)

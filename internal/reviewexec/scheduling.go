@@ -164,16 +164,20 @@ func schedulingBasisRevisions(ctx context.Context, tx *sql.Tx, s schedulingRecor
 		}
 		var event struct {
 			Hosted      *bool           `json:"automatic_hosted"`
-			CLI         *bool           `json:"automatic_cli"`
+			CLI         json.RawMessage `json:"automatic_cli"`
 			HostedBasis json.RawMessage `json:"hosted_basis_revision"`
 			CLIBasis    json.RawMessage `json:"cli_basis_revision"`
 		}
-		if count != 1 || actor != s.actor || !payload.Valid || strictjson.Decode([]byte(payload.String), &event) != nil || event.Hosted == nil || *event.Hosted != s.AutomaticHosted || event.CLI == nil && s.AutomaticCLI || event.CLI != nil && *event.CLI != s.AutomaticCLI {
+		if count != 1 || actor != s.actor || !payload.Valid || strictjson.Decode([]byte(payload.String), &event) != nil || event.Hosted == nil || *event.Hosted != s.AutomaticHosted {
+			return 0, 0, &automaticProjectStateError{schedulingUnavailable()}
+		}
+		// Only omission is a legacy false; a present audit flag must be a JSON boolean.
+		if len(event.CLI) == 0 && s.AutomaticCLI || len(event.CLI) != 0 && string(event.CLI) != strconv.FormatBool(s.AutomaticCLI) {
 			return 0, 0, &automaticProjectStateError{schedulingUnavailable()}
 		}
 		hosted, cli = s.Revision, s.Revision
 		if len(event.HostedBasis) != 0 || len(event.CLIBasis) != 0 {
-			if event.CLI == nil || json.Unmarshal(event.HostedBasis, &hosted) != nil || json.Unmarshal(event.CLIBasis, &cli) != nil || string(event.HostedBasis) == "null" || string(event.CLIBasis) == "null" || hosted < 1 || cli < 1 || hosted > s.Revision || cli > s.Revision {
+			if len(event.CLI) == 0 || json.Unmarshal(event.HostedBasis, &hosted) != nil || json.Unmarshal(event.CLIBasis, &cli) != nil || string(event.HostedBasis) == "null" || string(event.CLIBasis) == "null" || hosted < 1 || cli < 1 || hosted > s.Revision || cli > s.Revision {
 				return 0, 0, &automaticProjectStateError{schedulingUnavailable()}
 			}
 		}
@@ -269,8 +273,12 @@ func (e *Engine) ConfigureScheduling(ctx context.Context, scope core.Scope, key 
 		if input.AutomaticCLI != nil {
 			automaticCLI = *input.AutomaticCLI
 		}
-		credential := ""
+		credential, worker := "", ""
 		if *input.AutomaticHosted || automaticCLI {
+			worker = scope.WorkerID
+			if !identifier.MatchString(worker) {
+				return nil, core.Fail("forbidden", "A project writer with an active bound worker must authorize automatic review scheduling.", 403)
+			}
 			if err := core.CheckActiveWorker(ctx, tx, scope.ProjectID, scope.WorkerID); err != nil {
 				return nil, err
 			}
@@ -290,7 +298,7 @@ func (e *Engine) ConfigureScheduling(ctx context.Context, scope core.Scope, key 
 		if err != nil {
 			return nil, err
 		}
-		authorizerChanged := old.actor != scope.PrincipalID || old.AuthorizingWorkerID != scope.WorkerID || old.credential != credential
+		authorizerChanged := old.actor != scope.PrincipalID || old.AuthorizingWorkerID != worker || old.credential != credential
 		hostedChanged, cliChanged := old.AutomaticHosted != *input.AutomaticHosted, old.AutomaticCLI != automaticCLI
 		// A write changing only the other channel is not a new intent here.
 		// Reasserting unchanged settings remains an intentional rearm of the
@@ -303,7 +311,6 @@ func (e *Engine) ConfigureScheduling(ctx context.Context, scope core.Scope, key 
 			cliBasis = old.Revision + 1
 		}
 		at := stamp()
-		worker := scope.WorkerID
 		_, err = tx.ExecContext(ctx, `INSERT INTO review_scheduling(project_id,revision,automatic_hosted,automatic_cli,actor_id,worker_id,credential_id,updated_at) VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(project_id) DO UPDATE SET revision=excluded.revision,automatic_hosted=excluded.automatic_hosted,automatic_cli=excluded.automatic_cli,actor_id=excluded.actor_id,worker_id=excluded.worker_id,credential_id=excluded.credential_id,updated_at=excluded.updated_at`, scope.ProjectID, old.Revision+1, *input.AutomaticHosted, automaticCLI, scope.PrincipalID, worker, credential, at)
 		if err != nil {
 			return nil, err
@@ -336,11 +343,11 @@ func readPullScheduling(ctx context.Context, tx *sql.Tx, project string, pull in
 	s.ActorID, actorOK = actor.(string)
 	s.UpdatedAt, updatedOK = updated.(string)
 	if !revisionOK || !pausedOK || !reasonOK || !actorOK || !updatedOK || pausedValue < 0 || pausedValue > 1 {
-		return s, schedulingUnavailable()
+		return s, &automaticProjectStateError{schedulingUnavailable()}
 	}
 	s.Paused = pausedValue == 1
 	if s.Revision < 1 || !identifier.MatchString(s.ActorID) || !roundTime(s.UpdatedAt) || !validSchedulingReason(s.Reason) || !s.Paused && s.Reason != "" {
-		return s, schedulingUnavailable()
+		return s, &automaticProjectStateError{schedulingUnavailable()}
 	}
 	return s, nil
 }

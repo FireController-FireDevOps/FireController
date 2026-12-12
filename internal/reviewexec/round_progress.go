@@ -57,16 +57,16 @@ func validRoundProgressNumbers(numbers []int64) bool {
 // ReadRoundProgress reads one bounded, authorized local snapshot. It does not
 // interpret imported history or collect source, captures, CI or provider state.
 func (e *Engine) ReadRoundProgress(ctx context.Context, scope core.Scope, numbers []int64) (RoundProgress, error) {
-	return e.readRoundProgress(ctx, scope, numbers, false, "")
+	return e.readRoundProgress(ctx, scope, numbers, false, "", false)
 }
 
 // ReadRoundProgressStages splits the same occupancy into execution and
 // adjudication without changing reservation or completion accounting.
 func (e *Engine) ReadRoundProgressStages(ctx context.Context, scope core.Scope, numbers []int64) (RoundProgress, error) {
-	return e.readRoundProgress(ctx, scope, numbers, true, "2")
+	return e.readRoundProgress(ctx, scope, numbers, true, "2", false)
 }
 
-func (e *Engine) readRoundProgress(ctx context.Context, scope core.Scope, numbers []int64, stages bool, waitVersion string) (RoundProgress, error) {
+func (e *Engine) readRoundProgress(ctx context.Context, scope core.Scope, numbers []int64, stages bool, waitVersion string, sourceRetry bool) (RoundProgress, error) {
 	if ctx == nil || e == nil || e.store == nil || !identifier.MatchString(scope.ProjectID) || !validRoundProgressNumbers(numbers) {
 		return RoundProgress{}, invalid()
 	}
@@ -97,7 +97,7 @@ func (e *Engine) readRoundProgress(ctx context.Context, scope core.Scope, number
 					progress.PendingExecution, progress.PendingAdjudication = &execution, &adjudication
 				}
 				if stages && (waitVersion == "1" || waitVersion == "2" || waitVersion == "3" || waitVersion == "5") {
-					progress.Wait, err = e.readChannelWait(ctx, tx, scope.ProjectID, number, channel, waitVersion == "5")
+					progress.Wait, err = e.readChannelWait(ctx, tx, scope.ProjectID, number, channel, waitVersion == "5", sourceRetry && waitVersion != "1")
 					if err != nil {
 						return err
 					}
@@ -116,9 +116,20 @@ func (e *Engine) readRoundProgress(ctx context.Context, scope core.Scope, number
 }
 
 // Project only a current queued intent, never infer a timer from a held run.
-func (e *Engine) readChannelWait(ctx context.Context, tx *sql.Tx, project string, number int64, channel string, queuePriority bool) (*OperationWait, error) {
+func (e *Engine) readChannelWait(ctx context.Context, tx *sql.Tx, project string, number int64, channel string, queuePriority, sourceRetry bool) (*OperationWait, error) {
 	var id string
 	err := tx.QueryRowContext(ctx, `SELECT o.id FROM review_operations o JOIN review_operation_waits w ON w.operation_id=o.id WHERE o.project_id=? AND o.pull_number=? AND o.channel=? AND o.state='queued' AND o.attempt_id='' ORDER BY o.created_at,o.id LIMIT 1`, project, number, channel).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) && sourceRetry {
+		// Older compatible snapshots can lack the optional retry domain.
+		// Keep ordinary waits preferred and check only current queued intents.
+		present, checkErr := sourceRetriesPresent(ctx, tx)
+		if checkErr != nil {
+			return nil, checkErr
+		}
+		if present {
+			err = tx.QueryRowContext(ctx, `SELECT o.id FROM review_operations o WHERE o.project_id=? AND o.pull_number=? AND o.channel=? AND o.state='queued' AND o.attempt_id='' AND EXISTS (SELECT 1 FROM review_source_retries r WHERE r.operation_id=o.id) ORDER BY o.created_at,o.id LIMIT 1`, project, number, channel).Scan(&id)
+		}
+	}
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}

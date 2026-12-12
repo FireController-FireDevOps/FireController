@@ -18,6 +18,9 @@ import (
 )
 
 var errAutomaticParentCycle = errors.New("automatic scheduling retained parent cycle")
+var errAutomaticPullHistoryLimit = errors.New("automatic scheduling retained pull history limit")
+
+const automaticPullHistoryLimitReason = "automatic_pull_history_limit"
 
 // Tag only validated project-local retained-data refusals. Public status codes
 // deliberately remain unchanged; storage_unavailable alone is not a safe reason
@@ -185,14 +188,6 @@ func automaticBasisFacts(project string, pull int64, channel string, basisRevisi
 	return facts
 }
 
-// The semantic digest excludes projection revisions, observation timestamps,
-// attempt states and selection/operation transitions. Failed/cancelled requests
-// therefore cannot create their own next automatic request. Only original source
-// facts and deliberate controls, completed results and finding work change it.
-func automaticPullBasis(ctx context.Context, tx *sql.Tx, project string, pull int64) (string, error) {
-	return automaticPullBasisChannel(ctx, tx, project, pull, "hosted")
-}
-
 func automaticChannelBasisRevision(ctx context.Context, tx *sql.Tx, project, channel string) (int64, error) {
 	s, err := readScheduling(ctx, tx, project)
 	if err != nil {
@@ -205,6 +200,10 @@ func automaticChannelBasisRevision(ctx context.Context, tx *sql.Tx, project, cha
 	return hostedRevision, err
 }
 
+// The semantic digest excludes projection revisions, observation timestamps,
+// attempt states and selection/operation transitions. Failed/cancelled requests
+// therefore cannot create their own next automatic request. Only original source
+// facts and deliberate controls, completed results and finding work change it.
 func automaticPullBasisChannel(ctx context.Context, tx *sql.Tx, project string, pull int64, channel string) (string, error) {
 	revision, err := automaticChannelBasisRevision(ctx, tx, project, channel)
 	if err != nil {
@@ -259,7 +258,7 @@ func appendAutomaticBasisFact(ctx context.Context, tx *sql.Tx, h stdhash.Hash, f
 	for rows.Next() {
 		count++
 		if count > 10000 {
-			return automaticProjectStateFailure("overloaded", "Automatic scheduling needs a narrower retained review scope.", 503)
+			return errors.Join(errAutomaticPullHistoryLimit, automaticProjectStateFailure("overloaded", "Automatic scheduling needs a narrower retained review scope.", 503))
 		}
 		values := make([]any, len(cols))
 		ptrs := make([]any, len(cols))
@@ -330,10 +329,6 @@ func automaticDependenciesChannel(ctx context.Context, tx *sql.Tx, project strin
 // Planning can move on to a distinct unattempted PR without treating an
 // operation's state transition as a reason to recreate that operation. A
 // selected PR is suppressed by its own semantic basis, independently of peers.
-func automaticPlanningBasis(ctx context.Context, tx *sql.Tx, project string, c Configuration, ignoreSelection string) (string, bool, error) {
-	return automaticPlanningBasisChannel(ctx, tx, project, c, ignoreSelection, "hosted")
-}
-
 func automaticPlanningBasisChannel(ctx context.Context, tx *sql.Tx, project string, c Configuration, ignoreSelection string, channel string) (string, bool, error) {
 	order, err := orderedConfiguredQueue(ctx, tx, project, c)
 	if err != nil {
@@ -381,6 +376,13 @@ func automaticPlanningBasisChannel(ctx context.Context, tx *sql.Tx, project stri
 			continue
 		}
 		basis, err := automaticPullBasisAtRevision(ctx, tx, project, pull, channel, revision)
+		if errors.Is(err, errAutomaticPullHistoryLimit) {
+			// Only this PR exceeded the bounded digest. No substitute
+			// pull digest or eligible intent is created for that PR.
+			values = append(values, []any{pull, automaticPullHistoryLimitReason})
+			traceDecision(ctx, pull, heads[pull], "held", automaticPullHistoryLimitReason, 0)
+			continue
+		}
 		if err != nil {
 			return "", false, err
 		}
@@ -478,6 +480,9 @@ func (e *Engine) automaticPullSuppressionReason(ctx context.Context, tx *sql.Tx,
 		return "automatic_intent_already_served", nil
 	}
 	basis, err := automaticPullBasisChannel(ctx, tx, r.ProjectID, pull, r.Channel)
+	if errors.Is(err, errAutomaticPullHistoryLimit) {
+		return automaticPullHistoryLimitReason, nil
+	}
 	if err != nil {
 		return "", err
 	}
@@ -538,7 +543,7 @@ func automaticSourceProjectionMatches(ctx context.Context, tx *sql.Tx, project s
 	if err != nil {
 		return false, err
 	}
-	return head == plan.Pull.HeadSHA && baseRef == plan.Pull.BaseRef && base == plan.Pull.BaseSHA &&
+	return state == "open" && head == plan.Pull.HeadSHA && baseRef == plan.Pull.BaseRef && base == plan.Pull.BaseSHA &&
 		(display.IsDraft == nil || !*display.IsDraft), nil
 }
 
@@ -776,10 +781,14 @@ func (e *Engine) planAutomaticProject(ctx context.Context, tx *sql.Tx, project, 
 		traceReason(ctx, "reviews_policy_unconfigured")
 		return nil, nil
 	}
+	if slices.Contains(policy.Policy.PausedChannels, channel) {
+		traceReason(ctx, "reviews_paused")
+		return nil, nil
+	}
 	var busy bool
-	// CLI runs on other PRs proceed in parallel: planning already skips PRs
-	// with live work, and account capacity was checked above.
-	if err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM review_selections WHERE project_id=? AND channel=? AND state IN('queued','selecting')) OR ?<>'cli' AND EXISTS(SELECT 1 FROM review_operations WHERE project_id=? AND channel=? AND state IN('queued','preparing','posting','active','uncertain'))`, project, channel, channel, project, channel).Scan(&busy); err != nil {
+	// A queued operation is only a per-PR intent. The live Hosted lane
+	// and unfinished selection still block planning; CLI capacity is checked above.
+	if err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM review_selections WHERE project_id=? AND channel=? AND state IN('queued','selecting')) OR ?<>'cli' AND EXISTS(SELECT 1 FROM review_operations WHERE project_id=? AND channel=? AND state IN('preparing','posting','active','uncertain'))`, project, channel, channel, project, channel).Scan(&busy); err != nil {
 		return nil, err
 	}
 	if busy {
@@ -958,6 +967,10 @@ func (e *Engine) acceptAutomaticProjectWithEnqueue(ctx context.Context, project,
 		} else if current.retry != nil {
 			if current.retry.ID != candidate.retry.ID || current.retry.Revision != candidate.retry.Revision {
 				return nil
+			}
+			available, capacityErr := reviewSelectionCapacityAvailable(ctx, tx, project)
+			if capacityErr != nil || !available {
+				return capacityErr
 			}
 			err = updateRunAt(ctx, tx, *current.retry, "queued", "", "", time.Now())
 		} else {

@@ -1679,6 +1679,47 @@ func TestMalformedFrontFrameIsProjectLocalButFailedQueryIsNot(t *testing.T) {
 	}
 }
 
+func TestAutomaticHostedPlansIndependentPullBehindQueuedIntent(t *testing.T) {
+	f := selectionFixtureWithQueue(t, []int64{2, 4})
+	zero, enabled := int64(0), true
+	if _, err := f.e.ConfigureScheduling(t.Context(), selectionScope(t, f, attemptProject, f.writer, "write"), "enable-queued-intent-planning", SchedulingRequest{ExpectedRevision: &zero, AutomaticHosted: &enabled}); err != nil {
+		t.Fatal(err)
+	}
+	queued := f.enqueue(t, attemptProject, "queued-hosted-intent", "hosted", 2, 1)
+	readers := map[string]TargetReader{"test-capability": &refreshTestReader{}}
+	plan := func(trace *decisionTrace) *automaticProjectPlan {
+		t.Helper()
+		var next *automaticProjectPlan
+		ctx := context.WithValue(t.Context(), decisionTraceKey{}, trace)
+		if err := f.e.readAdmission(ctx, func(ctx context.Context, tx *sql.Tx) error {
+			var err error
+			next, err = f.e.planAutomaticProject(ctx, tx, attemptProject, "hosted", readers)
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		return next
+	}
+	trace := &decisionTrace{}
+	if next := plan(trace); next == nil {
+		t.Fatalf("queued intent blocked planning an independent pull: %+v", trace)
+	}
+	reasons := make(map[int64]string)
+	for _, candidate := range trace.candidates {
+		reasons[candidate.PullNumber] = candidate.Reason
+	}
+	if reasons[2] != "operation_pending" || reasons[4] != "source_selection_required" {
+		t.Fatalf("planner did not skip only the already-queued pull: %+v", trace)
+	}
+	// Claim the first intent locally, without a driver or provider request.
+	// An actual reservation still serializes the Hosted account/repository.
+	f.start(t, attemptProject, queued)
+	trace = &decisionTrace{}
+	if next := plan(trace); next != nil || trace.reason != "provider_lane_busy" {
+		t.Fatalf("planning must respect the retained Hosted reservation: plan=%+v trace=%+v", next, trace)
+	}
+}
+
 func TestAutomaticWriterDoesNotOverwritePreflightCandidates(t *testing.T) {
 	f := selectionFixtureWithQueue(t, []int64{2, 4})
 	zero, enabled := int64(0), true
@@ -1773,7 +1814,9 @@ func TestAutomaticHostedLanePreservesAcceptedSelection(t *testing.T) {
 				}
 			}
 			var plan *automaticProjectPlan
-			if err := f.e.readAdmission(t.Context(), func(ctx context.Context, tx *sql.Tx) error {
+			trace := &decisionTrace{}
+			ctx := context.WithValue(t.Context(), decisionTraceKey{}, trace)
+			if err := f.e.readAdmission(ctx, func(ctx context.Context, tx *sql.Tx) error {
 				var err error
 				plan, err = f.e.planAutomaticProject(ctx, tx, attemptProject, "hosted", readers)
 				return err
@@ -1781,8 +1824,15 @@ func TestAutomaticHostedLanePreservesAcceptedSelection(t *testing.T) {
 				t.Fatal(err)
 			}
 			if directFirst {
-				if plan != nil {
-					t.Fatal("queued direct request did not occupy the Hosted lane")
+				// Direct intent excludes its own pull without taking the whole lane.
+				// A local live provider claim is covered separately by
+				// TestAutomaticHostedPlansIndependentPullBehindQueuedIntent.
+				reasons := make(map[int64]string)
+				for _, candidate := range trace.candidates {
+					reasons[candidate.PullNumber] = candidate.Reason
+				}
+				if plan == nil || reasons[4] != "operation_pending" || reasons[2] != "source_selection_required" {
+					t.Fatalf("queued direct request must exclude only its own pull: plan=%+v trace=%+v", plan, trace)
 				}
 				return
 			}

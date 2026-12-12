@@ -208,6 +208,8 @@ func TestJobProgressClientBoundRoutesAndExplicitSinglePages(t *testing.T) {
 				t.Error("explicit zero/empty plan lost")
 			}
 			write(w, 200, client.ChecklistReceipt{ID: "job-one", Revision: 0, JobRevision: 2, Outcome: "unchanged"})
+		case "GET /api/v1/projects/project-one/jobs/job-one/progress/history":
+			write(w, 200, client.Page[client.ProgressHistoryEntry]{Items: []client.ProgressHistoryEntry{{ID: "entry-one", ProjectID: "project-one", JobID: "job-one", Sequence: 1, JobRevision: 2, ActorID: "actor-one", WorkerID: "legacy/worker", Progress: client.Progress{Evidence: []string{}}, CreatedAt: "2026-10-15T00:00:00Z"}}})
 		case "GET /api/v1/projects/project-one/jobs/job-one/checklist/history":
 			if r.URL.Query().Get("limit") != "1" || r.URL.Query().Get("cursor") != "chosen-cursor" {
 				t.Error("history query changed")
@@ -236,7 +238,10 @@ func TestJobProgressClientBoundRoutesAndExplicitSinglePages(t *testing.T) {
 	if history, err := c.JobChecklistHistory(t.Context(), "job-one", client.PageOptions{Limit: 1, Cursor: "chosen-cursor"}); err != nil || len(history.Items) != 1 || history.Items[0].WorkerID != "legacy/worker" {
 		t.Fatalf("retained checklist worker lost: %+v, %v", history, err)
 	}
-	if calls.Load() != 5 {
+	if history, err := c.JobProgressHistory(t.Context(), "job-one", client.PageOptions{}); err != nil || len(history.Items) != 1 || history.Items[0].WorkerID != "legacy/worker" {
+		t.Fatalf("retained progress worker lost: %+v, %v", history, err)
+	}
+	if calls.Load() != 6 {
 		t.Fatal("automatic retry/fanout", calls.Load())
 	}
 }
@@ -452,5 +457,23 @@ func TestJobProgressClientDispatchedReceiptAndCancellationAreUnknown(t *testing.
 		}
 	case <-time.After(time.Second):
 		t.Fatal("cancellation was not prompt")
+	}
+}
+
+func TestJobHistoryRetainsTypedProgress(t *testing.T) {
+	good := validCurrentJob()
+	want := client.Progress{Summary: "Prepared the next review", Evidence: []string{}}
+	state := client.JobState{
+		ID: good.ID, ProjectID: good.ProjectID, Title: good.Title, Brief: good.Brief,
+		Status: good.Status, Revision: good.Revision, CreatedAt: good.CreatedAt,
+		UpdatedAt: good.UpdatedAt, Progress: &want,
+	}
+	body := client.Page[client.JobHistoryEntry]{Items: []client.JobHistoryEntry{{
+		Revision: state.Revision, ActorID: "actor-one", State: state, CreatedAt: state.UpdatedAt,
+	}}}
+	c, _ := progressResponseClient(t, progressJSON(t, body))
+	got, err := c.JobHistory(t.Context(), good.ID, client.PageOptions{})
+	if err != nil || len(got.Items) != 1 || !reflect.DeepEqual(got.Items[0].State.Progress, &want) {
+		t.Fatal("retained progress did not round trip", got, err)
 	}
 }

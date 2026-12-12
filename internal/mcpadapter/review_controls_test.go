@@ -365,25 +365,26 @@ func TestReviewControlsArgumentsRejectBeforeCredentialAndHTTP(t *testing.T) {
 	path := profiles(t, map[string]profile.Context{"alpha": c}, "absent-private-credential")
 	session := reviewControlsStdio(t, path, "alpha")
 	id := "review_evidence_" + strings.Repeat("a", 32)
-	base := map[string]map[string]any{
-		"review_evidence_read":     {"evidence_id": id},
-		"review_adjudication_read": {"evidence_id": id},
-		"review_finding_decide":    {"evidence_id": id, "idempotency_key": "explicit", "expected_revision": 0, "finding": 0, "disposition": "accepted", "reason": "source proof"},
-		"review_finding_fix":       {"evidence_id": id, "idempotency_key": "explicit", "expected_revision": 0, "finding": 0, "expected_sha": "", "fix_sha": strings.Repeat("f", 40), "proof_note": "fix proof"},
-		"review_source_finalize":   {"evidence_id": id, "idempotency_key": "explicit", "expected_revision": 0},
+	cases := map[string]struct {
+		field string
+		valid map[string]any
+	}{
+		"review_evidence_read":     {field: "evidence_id", valid: map[string]any{"evidence_id": id}},
+		"review_adjudication_read": {field: "evidence_id", valid: map[string]any{"evidence_id": id}},
+		"review_finding_decide":    {field: "finding", valid: map[string]any{"evidence_id": id, "idempotency_key": "explicit", "expected_revision": 0, "finding": 0, "disposition": "accepted", "reason": "source proof"}},
+		"review_finding_fix":       {field: "expected_sha", valid: map[string]any{"evidence_id": id, "idempotency_key": "explicit", "expected_revision": 0, "finding": 0, "expected_sha": "", "fix_sha": strings.Repeat("f", 40), "proof_note": "fix proof"}},
+		"review_source_finalize":   {field: "expected_revision", valid: map[string]any{"evidence_id": id, "idempotency_key": "explicit", "expected_revision": 0}},
 	}
-	badSelector := map[string]string{
-		"review_evidence_read": "evidence_id", "review_adjudication_read": "evidence_id",
-		"review_finding_decide": "finding", "review_finding_fix": "expected_sha",
-		"review_finding_correct_fix": "reason", "review_source_finalize": "expected_revision",
-	}
-	for name, valid := range base {
+	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
+			valid, field := tc.valid, tc.field
+			if _, present := valid[field]; !present {
+				t.Fatalf("test fixture is missing its selected field %q", field)
+			}
 			check := func(value any) {
 				t.Helper()
 				diagnosticResult(t, call(t, session, name, value), "invalid_arguments", false)
 			}
-			field := badSelector[name]
 			omitted := make(map[string]any, len(valid)-1)
 			for key, value := range valid {
 				if key != field {

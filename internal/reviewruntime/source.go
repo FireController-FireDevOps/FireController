@@ -124,7 +124,7 @@ func (r *sourceReads) ParentPull(ctx context.Context, repository, branch string)
 // resolvePreparationSource can retain the same intent generation's identity
 // when a trusted provider observation establishes a new open comparison. It is
 // intentionally not used by dispatch, which never changes its prepared source.
-func resolvePreparationSource(ctx context.Context, engine *reviewexec.Engine, reads *sourceReads, repositoryID int64, configuration reviewexec.Configuration, operation reviewexec.Operation) (reviewexec.SourcePlan, []reviewexec.SourcePlan, error) {
+func resolvePreparationSource(ctx context.Context, engine *reviewexec.Engine, reads *sourceReads, repositoryID int64, configuration reviewexec.Configuration, operation reviewexec.Operation, automaticLineage func(context.Context, reviewexec.Operation) (bool, error)) (reviewexec.SourcePlan, []reviewexec.SourcePlan, error) {
 	plan, predecessors, err := resolveReviewSource(ctx, engine, reads, repositoryID, configuration, operation)
 	var refusal *core.Error
 	if !errors.As(err, &refusal) || refusal.Code != "review_held" {
@@ -137,6 +137,13 @@ func resolvePreparationSource(ctx context.Context, engine *reviewexec.Engine, re
 	repo := reads.repositories[repositoryID]
 	pull := reads.pulls[sourcePullKey{repo.FullName, operation.PullNumber}]
 	if pull.HeadSHA == "" || pull.HeadSHA == operation.HeadSHA {
+		return plan, predecessors, err
+	}
+	automatic, lineageErr := automaticLineage(ctx, operation)
+	if lineageErr != nil {
+		return plan, predecessors, lineageErr
+	}
+	if !automatic {
 		return plan, predecessors, err
 	}
 	request := operationRequest(operation)

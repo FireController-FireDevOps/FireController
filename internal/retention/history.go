@@ -394,7 +394,7 @@ func pruneHistoryProject(ctx context.Context, p *pass, refs historyReferences, p
 
 func pruneReviewProjections(ctx context.Context, p *pass, project string, floor int64) error {
 	if p.dryRun {
-		// Estimate only closed intervals using the planned floor in one
+		// Estimate link detachments and closed intervals at the planned floor in one
 		// read snapshot. No floor publication or projection GC is authorized.
 		tx, err := p.store.DB().BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 		if err != nil {
@@ -404,6 +404,13 @@ func pruneReviewProjections(ctx context.Context, p *pass, project string, floor 
 		size, topology, err := reviewqueueprojection.CountClosedReviewIntervals(ctx, tx, project, floor)
 		if err != nil {
 			return err
+		}
+		links, err := reviewqueueprojection.CountActiveQueueLinksBelowFloor(ctx, tx, project, floor)
+		if err != nil {
+			return err
+		}
+		if links != 0 {
+			p.deleted["review_active_queue_projection"] += links
 		}
 		if size != 0 {
 			p.deleted["review_size_completions"] += size
@@ -455,27 +462,37 @@ func pruneReviewProjections(ctx context.Context, p *pass, project string, floor 
 	}
 }
 
+func historyMembershipShiftSQL(k historyKind) string {
+	return "SELECT rowid,start_revision," + strings.Join(k.keys, ",") + " FROM " + ident(k.members) + " WHERE project_id=? AND start_revision<? ORDER BY start_revision,rowid LIMIT ?"
+}
+
 func shiftHistoryMemberships(ctx context.Context, p *pass, k historyKind, project string, floor int64) error {
-	// Count the membership, current pointer and any installed worker front
-	// against one transaction budget. Move all three atomically.
+	// Count the membership, current pointer and any installed fronts against
+	// one transaction budget. Move all matching references atomically.
 	for {
 		limit := BatchRows / 2
 		var n int64
 		err := p.store.BackgroundWrite(ctx, func(ctx context.Context, tx *sql.Tx) error {
-			var shiftWorkerFront bool
+			var fronts []string
 			if k.current == "review_current_runs" {
-				if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM metadata WHERE key='schema:'||? AND value='1')`, reviews.RunOrderBasisDomain).Scan(&shiftWorkerFront); err != nil {
-					return err
+				for _, front := range []struct{ domain, table string }{
+					{reviews.RunOrderBasisDomain, "review_worker_run_front"},
+					{reviews.CurrentNonworkerFrontDomain, "review_nonworker_run_front"},
+				} {
+					var installed bool
+					if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM metadata WHERE key='schema:'||? AND value='1')`, front.domain).Scan(&installed); err != nil {
+						return err
+					}
+					if installed {
+						fronts = append(fronts, front.table)
+					}
 				}
-				if shiftWorkerFront {
-					limit = BatchRows / 3
-				}
+				limit = BatchRows / (2 + len(fronts))
 			}
 			if _, err := tx.ExecContext(ctx, `PRAGMA defer_foreign_keys=ON`); err != nil {
 				return err
 			}
-			keys := strings.Join(k.keys, ",")
-			rows, err := tx.QueryContext(ctx, "SELECT rowid,start_revision,"+keys+" FROM "+ident(k.members)+" WHERE project_id=? AND start_revision<? ORDER BY start_revision,rowid LIMIT ?", project, floor, limit)
+			rows, err := tx.QueryContext(ctx, historyMembershipShiftSQL(k), project, floor, limit)
 			if err != nil {
 				return err
 			}
@@ -511,14 +528,16 @@ func shiftHistoryMemberships(ctx context.Context, p *pass, k historyKind, projec
 				if err != nil {
 					return err
 				}
-				if shiftWorkerFront {
+				if len(fronts) != 0 {
 					changed, err := updated.RowsAffected()
 					if err != nil {
 						return err
 					}
 					if changed == 1 {
-						if _, err := tx.ExecContext(ctx, `UPDATE review_worker_run_front SET start_revision=? WHERE project_id=? AND start_revision=? AND id=?`, args...); err != nil {
-							return err
+						for _, front := range fronts {
+							if _, err := tx.ExecContext(ctx, "UPDATE "+ident(front)+" SET start_revision=? WHERE "+condition, args...); err != nil {
+								return err
+							}
 						}
 					}
 				}
@@ -562,11 +581,22 @@ func pruneHistorySnapshots(ctx context.Context, p *pass, refs historyReferences,
 		p.deleted["review_snapshots"] += n
 		return nil
 	}
+	// Seek by the per-project unique revision before checking references.
+	// Advance past every examined row, even if the whole page stays pinned.
+	var after int64
 	for {
-		var snapshots int64
+		var examined, snapshots int64
+		var through sql.NullInt64
 		err := p.store.BackgroundWrite(ctx, func(ctx context.Context, tx *sql.Tx) error {
-			q := "DELETE FROM review_snapshots WHERE rowid IN (SELECT s.rowid FROM review_snapshots s WHERE " + where + " ORDER BY s.rowid LIMIT ?)"
-			result, err := tx.ExecContext(ctx, q, project, BatchRows)
+			page := "SELECT count(*),max(revision) FROM (SELECT revision FROM review_snapshots WHERE project_id=? AND revision>? AND revision<" + fence + " ORDER BY revision LIMIT ?)"
+			if err := tx.QueryRowContext(ctx, page, project, after, BatchRows).Scan(&examined, &through); err != nil {
+				return err
+			}
+			if !through.Valid {
+				return nil
+			}
+			q := "DELETE FROM review_snapshots WHERE rowid IN (SELECT s.rowid FROM review_snapshots s WHERE " + where + " AND s.revision>? AND s.revision<=?)"
+			result, err := tx.ExecContext(ctx, q, project, after, through.Int64)
 			if err != nil {
 				return err
 			}
@@ -577,9 +607,10 @@ func pruneHistorySnapshots(ctx context.Context, p *pass, refs historyReferences,
 			return fmt.Errorf("history snapshot removal: %w", err)
 		}
 		p.deleted["review_snapshots"] += snapshots
-		if snapshots == 0 {
+		if examined < BatchRows {
 			return nil
 		}
+		after = through.Int64
 		if err = wait(ctx, p.yield); err != nil {
 			return err
 		}

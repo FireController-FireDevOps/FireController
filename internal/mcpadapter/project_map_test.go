@@ -127,9 +127,21 @@ func TestProjectMapToolsSectionPositionAndDiscovery(t *testing.T) {
 	if current.Kind != "section" || current.Position != 42 || current.Description != entry["description"] {
 		t.Fatal(current)
 	}
+	var workstream client.ProjectMapReceipt
+	decodeResult(t, call(t, session, "map_entry_create", map[string]any{
+		"idempotency_key": "section-sdk-neighbor",
+		"entry":           map[string]any{"kind": "workstream", "title": "Implementation"},
+	}), &workstream)
+	var all client.Page[client.ProjectMapSummary]
+	decodeResult(t, call(t, session, "map_entry_list", map[string]any{}), &all)
+	if len(all.Items) != 2 || !slices.ContainsFunc(all.Items, func(item client.ProjectMapSummary) bool {
+		return item.ID == workstream.ID && item.Kind == "workstream"
+	}) {
+		t.Fatal("expected the normal workstream alongside the section", all)
+	}
 	var page client.Page[client.ProjectMapSummary]
 	decodeResult(t, call(t, session, "map_entry_list", map[string]any{"kind": "section"}), &page)
-	if len(page.Items) != 1 || page.Items[0].ID != receipt.ID {
+	if len(page.Items) != 1 || page.Items[0].ID != receipt.ID || page.Items[0].Kind != "section" {
 		t.Fatal(page)
 	}
 	entry["title"] = "Upcoming milestones"
@@ -155,12 +167,17 @@ func TestProjectMapToolsSectionPositionAndDiscovery(t *testing.T) {
 			if err := json.Unmarshal(raw, &schema); err != nil {
 				t.Fatal(err)
 			}
+			properties := schema.Properties
 			if tool.Name == "map_entry_create" || tool.Name == "map_entry_replace" {
-				if err := json.Unmarshal(schema.Properties["entry"], &schema); err != nil {
+				var entrySchema struct {
+					Properties map[string]json.RawMessage
+				}
+				if err := json.Unmarshal(schema.Properties["entry"], &entrySchema); err != nil {
 					t.Fatal(err)
 				}
+				properties = entrySchema.Properties
 				var entryKind struct{ Description string }
-				if err := json.Unmarshal(schema.Properties["kind"], &entryKind); err != nil ||
+				if err := json.Unmarshal(properties["kind"], &entryKind); err != nil ||
 					!strings.Contains(entryKind.Description, "A section has empty where, next, trigger and phases") ||
 					!strings.Contains(entryKind.Description, "A return point may use a nonempty trigger") {
 					t.Fatalf("%s entry kind restrictions missing from discovery: %s", tool.Name, raw)
@@ -169,12 +186,12 @@ func TestProjectMapToolsSectionPositionAndDiscovery(t *testing.T) {
 					Type             string
 					Minimum, Maximum *int
 				}
-				if err := json.Unmarshal(schema.Properties["position"], &pos); err != nil || pos.Type != "integer" || pos.Minimum == nil || *pos.Minimum != 0 || pos.Maximum == nil || *pos.Maximum != 1000000 {
+				if err := json.Unmarshal(properties["position"], &pos); err != nil || pos.Type != "integer" || pos.Minimum == nil || *pos.Minimum != 0 || pos.Maximum == nil || *pos.Maximum != 1000000 {
 					t.Fatalf("%s position schema = %s", tool.Name, raw)
 				}
 			}
 			var kind struct{ Enum []string }
-			if err := json.Unmarshal(schema.Properties["kind"], &kind); err != nil || !slices.Contains(kind.Enum, "section") {
+			if err := json.Unmarshal(properties["kind"], &kind); err != nil || !slices.Contains(kind.Enum, "section") {
 				t.Fatalf("%s section schema = %s", tool.Name, raw)
 			}
 			found++

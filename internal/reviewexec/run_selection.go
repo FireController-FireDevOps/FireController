@@ -168,11 +168,11 @@ func (e *Engine) enqueueRunTx(ctx context.Context, tx *sql.Tx, scope core.Scope,
 			Message: "A selection in this channel is already pending. This start was not accepted; read the existing selection with reviews run-read --selection-id " + pending.ID + " (MCP review_selection_read).",
 			Details: map[string]string{"selection_id": pending.ID, "channel": pending.Channel, "state": pending.State}}
 	}
-	var total, local int64
-	if err = tx.QueryRowContext(ctx, `SELECT count(*),COALESCE(sum(project_id=?),0) FROM review_selections WHERE state IN ('queued','selecting')`, scope.ProjectID).Scan(&total, &local); err != nil {
+	available, err := reviewSelectionCapacityAvailable(ctx, tx, scope.ProjectID)
+	if err != nil {
 		return Receipt{}, err
 	}
-	if local >= 32 || total >= 256 {
+	if !available {
 		return Receipt{}, core.Fail("overloaded", "Review selection capacity is occupied.", 503)
 	}
 	expected := int64(0)
@@ -477,4 +477,10 @@ func AbandonReviewRuns(ctx context.Context, tx *sql.Tx, at time.Time) (int64, er
 		}
 	}
 	return int64(len(selected)), nil
+}
+
+func reviewSelectionCapacityAvailable(ctx context.Context, tx *sql.Tx, project string) (bool, error) {
+	var total, local int64
+	err := tx.QueryRowContext(ctx, `SELECT count(*),COALESCE(sum(project_id=?),0) FROM review_selections WHERE state IN ('queued','selecting')`, project).Scan(&total, &local)
+	return err == nil && local < 32 && total < 256, err
 }

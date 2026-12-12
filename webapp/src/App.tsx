@@ -32,7 +32,10 @@ export function leavesActionProject(projectId: string, pathname: string): boolea
 
 export function projectOptionLabels(projects: readonly BrowserProjectOption[]): string[] {
   // Native option labels strip and collapse ASCII whitespace before display.
-  const names = projects.map(project => project.name.replace(/[\t\n\f\r ]+/g, ' ').replace(/^ | $/g, ''));
+  const names = projects.map(project => {
+    const label = project.name.replace(/[\t\n\f\r ]+/g, ' ').replace(/^ | $/g, '');
+    return /^\p{White_Space}*$/u.test(label) ? project.handle : label;
+  });
   const counts = new Map<string, number>();
   for (const name of names) counts.set(name, (counts.get(name) ?? 0) + 1);
   const labels = projects.map((project, index) => counts.get(names[index]!) === 1 ? names[index]! : `${names[index]} (${project.handle})`);
@@ -251,9 +254,11 @@ function PrivateApp() {
         clear('', false);
         navigate('/');
       }
-    } catch {
+    } catch (error) {
       if (current.current?.api === live.api) {
-        setSwitchNotice('Sign-out could not be confirmed. Try Disconnect again.');
+        setSwitchNotice(error instanceof ApiError && error.code === 'browser_lock_unavailable'
+          ? 'This browser cannot complete Disconnect. To sign out here, clear FireController site data in this browser profile. This signs out all FireController tabs in the profile but does not revoke your credential.'
+          : 'Sign-out could not be confirmed. Try Disconnect again.');
       }
     } finally {
       disconnecting.current = false;

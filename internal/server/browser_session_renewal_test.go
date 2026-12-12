@@ -46,17 +46,21 @@ func TestBrowserSessionRenewalPublicCookieIsolationStrictnessAndNoEffects(t *tes
 			before := time.Now().UTC().Truncate(time.Second)
 			w := httptest.NewRecorder()
 			f.handler.ServeHTTP(w, makeRequest(`{}`))
+			after := time.Now().UTC().Truncate(time.Second)
 			v := require(t, w, 200)
 			if len(v) != 6 || v["session_id"] != id || v["project_id"] != project || v["instance_id"] != f.store.InstanceID() || v["allow_writes"] != false || v["can_edit_presentation"] != false {
 				t.Fatal("renewal six-field response")
 			}
 			expires, err := time.Parse(time.RFC3339, v["expires_at"].(string))
-			if err != nil || expires.Before(before.Add(24*time.Hour)) || expires.After(time.Now().Add(24*time.Hour)) {
-				t.Fatal("rolling lifetime", err)
+			if err != nil || !expires.Equal(cookie.Expires) {
+				t.Fatal("renewal changed the original lifetime", err)
 			}
 			cookies := w.Result().Cookies()
-			if len(cookies) != 1 || cookies[0].Name != cookie.Name || cookies[0].Name == second.Name || cookies[0].Secure != cookie.Secure || !cookies[0].HttpOnly || cookies[0].SameSite != http.SameSiteStrictMode || cookies[0].Path != "/" || cookies[0].Domain != "" || cookies[0].MaxAge != 86400 {
+			if len(cookies) != 1 || cookies[0].Name != cookie.Name || cookies[0].Name == second.Name || cookies[0].Secure != cookie.Secure || !cookies[0].HttpOnly || cookies[0].SameSite != http.SameSiteStrictMode || cookies[0].Path != "/" || cookies[0].Domain != "" {
 				t.Fatal("renewal changed another tab or cookie security")
+			}
+			if c := cookies[0]; !c.Expires.Equal(expires) || c.MaxAge <= 0 || c.MaxAge > 86400 || int64(c.MaxAge) < expires.Unix()-after.Unix() || int64(c.MaxAge) > expires.Unix()-before.Unix() {
+				t.Fatal("renewal cookie lifetime does not match expiry and request bounds", c.MaxAge, expires)
 			}
 			if strings.Contains(w.Body.String(), token) || strings.Contains(w.Body.String(), cookies[0].Value) {
 				t.Fatal("renewal exposed credential/cookie")
