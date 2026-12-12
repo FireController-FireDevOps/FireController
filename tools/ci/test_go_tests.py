@@ -21,6 +21,19 @@ SPEC.loader.exec_module(GO)
 
 
 class SelectionTests(unittest.TestCase):
+    def test_changed_local_files_select_reverse_imports_and_fall_back_for_shared_changes(self):
+        leaf = GO.MODULE + "/internal/leaf"
+        importer = GO.MODULE + "/internal/importer"
+        transitive = GO.MODULE + "/cmd/seam"
+        independent = GO.MODULE + "/internal/other"
+        packages = [leaf, importer, transitive, independent]
+        owners = GO.changed_packages(packages, ["internal/leaf/testdata/fixture.json"])
+        self.assertEqual(owners, {leaf})
+        imports = {leaf: set(), importer: {leaf}, transitive: {importer}, independent: set()}
+        self.assertEqual(GO.with_dependents(owners, (imports,)), {leaf, importer, transitive})
+        for path in ("go.mod", ".github/workflows/ci.yml", "internal/deleted/old.go"):
+            self.assertEqual(GO.changed_packages(packages, [path]), set(packages))
+
     def test_every_recorded_and_new_name_has_one_owner(self):
         backup = GO.BACKUP
         ordinary = GO.MODULE + "/internal/whole"

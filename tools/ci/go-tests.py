@@ -155,6 +155,62 @@ def packages_from(go):
     return packages
 
 
+def with_dependents(selected, graphs):
+    """selected plus every package whose code or tests import one of them, transitively."""
+    reverse = {}
+    for graph in graphs:
+        for package, imports in graph.items():
+            for imported in imports:
+                reverse.setdefault(imported, set()).add(package)
+    selected, pending = set(selected), list(selected)
+    while pending:
+        dependents = reverse.get(pending.pop(), set()) - selected
+        selected.update(dependents)
+        pending.extend(dependents)
+    return selected
+
+
+def import_graph(go, packages):
+    """Each package's imports, including its test imports."""
+    template = "{{.ImportPath}}{{range .Imports}} {{.}}{{end}}{{range .TestImports}} {{.}}{{end}}{{range .XTestImports}} {{.}}{{end}}"
+    output = subprocess.run([go, "list", "-f", template, *packages],
+                            cwd=ROOT, check=True, capture_output=True, text=True).stdout
+    return {fields[0]: set(fields[1:]) for fields in map(str.split, output.splitlines()) if fields}
+
+
+def changed_packages(packages, files):
+    """Map local changes to Go packages; unknown shared inputs require a full pass."""
+    by_directory = {relative_package(package): package for package in packages}
+    selected = set()
+    for file in files:
+        relative = Path(file).parent.as_posix()
+        if "/testdata" in relative:
+            relative = relative.split("/testdata", 1)[0]
+        if relative not in by_directory or file in ("go.mod", "go.sum"):
+            return set(packages)
+        selected.add(by_directory[relative])
+    return selected
+
+
+def run_changed(go, base, timeout):
+    def names(*args):
+        output = subprocess.check_output(["git", *args], cwd=ROOT, text=True)
+        return set(output.rstrip("\0").split("\0")) - {""}
+
+    packages = packages_from(go)
+    files = names("diff", "--no-renames", "--name-only", "-z", base, "--")
+    files |= names("ls-files", "--others", "--exclude-standard", "-z")
+    selected = changed_packages(packages, files)
+    if not selected:
+        print("No changed Go packages.")
+        return 0
+    if len(selected) < len(packages):
+        selected = with_dependents(selected, (import_graph(go, packages),))
+    print("Checking " + ", ".join(sorted(selected)), flush=True)
+    cmd = [go, "test", "-p=2", "-timeout=" + timeout, *sorted(selected)]
+    return subprocess.run(cmd, cwd=ROOT).returncode
+
+
 def read_event(line):
     try:
         event = json.loads(line)
@@ -218,6 +274,9 @@ def main():
         shard.add_argument("--shard", type=int, choices=range(SHARDS), required=True)
         if command == "run":
             shard.add_argument("--logs", type=Path, required=True)
+    changed = sub.add_parser("changed", help="run local plain tests for changed and importing packages")
+    changed.add_argument("--base", required=True)
+    changed.add_argument("--timeout", default="20m")
     refresh = sub.add_parser("record")
     refresh.add_argument("directory", type=Path)
     refresh.add_argument("--run-id", type=int, required=True)
@@ -227,6 +286,8 @@ def main():
             record(args.directory, DURATIONS, args.run_id)
             return 0
         go = os.environ.get("GO", "go")
+        if args.command == "changed":
+            return run_changed(go, args.base, args.timeout)
         durations = with_declared(load_durations())
         calls = invocations(pack(units_for(packages_from(go), durations))[args.shard], durations)
         if not calls:
