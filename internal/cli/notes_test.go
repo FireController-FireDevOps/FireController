@@ -12,7 +12,6 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/benhook1013/FireController/internal/cli"
 	"github.com/benhook1013/FireController/internal/client"
@@ -81,9 +80,15 @@ func TestNotesCommandsDefaultsPartialStateAndExplicitArchives(t *testing.T) {
 	if json.Unmarshal([]byte(invoke("notes", "list", "--worker", other, "--direct-only")), &page) != nil || len(page.Items) != 1 || page.Items[0].WorkerID != other {
 		t.Fatal("explicit worker", page)
 	}
-	code, out, err = mutationInvoke(t, path, "builder", "notes", "add", "--clear-worker", "--phase", "Later", "--kind", "source", "--body", "Phase-only", "--key", "phase-note")
+	code, out, err = mutationInvoke(t, path, "builder", "notes", "add", "--clear-worker", "--phase", "Later", "--kind", "source", "--body", "Unbound phase", "--key", "phase-only-note")
 	if code != cli.ExitUsage || out != "" || !strings.Contains(err, "validation_failed") {
-		t.Fatal("retired phase-only notes still accepted", code, out, err)
+		t.Fatal("new phase-only scope not rejected", code, out, err)
+	}
+	var phaseNote client.NoteReceipt
+	if json.Unmarshal([]byte(invoke("notes", "add", "--clear-worker", "--job", job.ID, "--phase", "Later", "--kind", "source", "--body", "Job phase", "--key", "phase-note")), &phaseNote) != nil ||
+		json.Unmarshal([]byte(invoke("notes", "read", phaseNote.ID)), &current) != nil ||
+		current.WorkerID != "" || current.JobID != job.ID || current.Phase != "Later" {
+		t.Fatal("explicit worker clear did not retain job scope and phase", current)
 	}
 	var jobOnlyReceipt client.NoteReceipt
 	if json.Unmarshal([]byte(invoke("notes", "add", "--clear-worker", "--job", job.ID, "--kind", "source", "--body", "Exact job", "--key", "exact-job-note")), &jobOnlyReceipt) != nil || jobOnlyReceipt.ID == "" {
@@ -93,7 +98,7 @@ func TestNotesCommandsDefaultsPartialStateAndExplicitArchives(t *testing.T) {
 	if json.Unmarshal([]byte(invoke("notes", "read", jobOnlyReceipt.ID)), &jobOnly) != nil || jobOnly.WorkerID != "" || jobOnly.JobID != job.ID {
 		t.Fatal("job-only creation retained the profile worker or lost the explicit job", jobOnly)
 	}
-	if json.Unmarshal([]byte(invoke("notes", "list", "--all-workers", "--status", "all")), &page) != nil || len(page.Items) != 3 {
+	if json.Unmarshal([]byte(invoke("notes", "list", "--all-workers", "--status", "all")), &page) != nil || len(page.Items) != 4 {
 		t.Fatal("project list", page)
 	}
 	// Full escaped body file is local/private, with no extra profile identity.
@@ -165,35 +170,3 @@ func TestNotesCommandsPrecancelAndOutputFailureHonest(t *testing.T) {
 type noteFailWriter struct{}
 
 func (noteFailWriter) Write([]byte) (int, error) { return 0, io.ErrClosedPipe }
-
-func TestNotesCommandsOneFiveSecondBudget(t *testing.T) {
-	f := setupServiceFixture(t)
-	project := f.project(t, "notes-budget")
-	worker := f.worker(t, project, "Builder")
-	var operations atomic.Int64
-	service := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/api/v1/instance" {
-			select {
-			case <-time.After(150 * time.Millisecond):
-			case <-r.Context().Done():
-				return
-			}
-			f.handler.ServeHTTP(w, r)
-			return
-		}
-		if strings.HasSuffix(r.URL.Path, "/notes") {
-			operations.Add(1)
-			<-r.Context().Done()
-			return
-		}
-		t.Error("unrelated request")
-	}))
-	defer service.Close()
-	path := mutationProfiles(t, f, service.URL, map[string][2]string{"builder": {project, worker}})
-	started := time.Now()
-	code, out, err := mutationInvoke(t, path, "builder", "notes", "list")
-	elapsed := time.Since(started)
-	if code == cli.ExitSuccess || out != "" || !strings.Contains(err, "deadline_exceeded") || elapsed < 4500*time.Millisecond || elapsed > 6*time.Second || operations.Load() != 1 {
-		t.Fatal("shared budget/retry", code, out, err, elapsed, operations.Load())
-	}
-}

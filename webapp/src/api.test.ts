@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { Api, ApiError, validateMessageEventPage } from './api';
+import { Api, ApiError, validateMessageEventPage, withBrowserCookieLock } from './api';
+import { errorText } from './workspace';
 
 const project = { id: 'project_one', name: 'Test project', github_repository_id: 123, repository: 'owner/repository' };
 const worker = { id: 'worker_one', project_id: 'project_one', name: 'Builder' };
@@ -105,21 +106,104 @@ describe('current Jobs list and detail responses', () => {
     await expect(client.job(job.id)).rejects.toMatchObject({ code: 'invalid_response' });
   });
 
-  it('reads the native compact preview and the context on the job detail', async () => {
+});
+
+describe('project handle wire compatibility', () => {
+  it.each([undefined, 'test-project', 'a'.repeat(63)])('accepts a canonical handle or legacy omission (%s)', async handle => {
+    setupLocation();
+    const body = handle === undefined ? project : { ...project, handle };
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(json({ instance_id: 'instance_one' })).mockResolvedValueOnce(json(body)));
+    await expect(api().connect()).resolves.toEqual(body);
+  });
+
+  it.each([{ ...project, handle: '-test' }, { ...project, handle: 'a'.repeat(64) }, { ...project, handle: null },
+    { ...project, handle: 'test-project', id: 'foreign' }, { ...project, handle: 'test-project', extra: 'bad' }])(
+    'rejects unexpected project identity or metadata', async body => {
+      setupLocation();
+      vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(json({ instance_id: 'instance_one' })).mockResolvedValueOnce(json(body)));
+      await expect(api().connect()).rejects.toMatchObject({code: 'invalid_response'});
+    },
+  );
+});
+
+describe('job summary preview wire compatibility', () => {
+  const summary = { ...jobSummary, progress_summary: '  Progress\n雪', blocker: '', progress_truncated: true, blocker_truncated: false };
+  it('accepts and bounds the current native job list preview group', async () => {
     setupLocation();
     const client = api();
     await connect(client);
-    const summary = { ...jobSummary, progress_summary: 'Working', blocker: '',
-      progress_truncated: false, blocker_truncated: false };
-    const page = { items: [summary], has_more: false };
-    const detail = { ...job, progress: { summary: 'Working', next: '', blocker: '', evidence: [] },
-      checklist: { revision: 0, remaining: [], completed: 0, total: 0 },
-      notes: { items: [], has_more: false }, blocked_by: [] };
-    vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(json(page)).mockResolvedValueOnce(json(detail)));
+    const page = {items: [summary], has_more: false};
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(json(page)));
     expect(await client.jobs()).toEqual(page);
+  });
+
+  it.each([{ ...summary, progress_summary: '雪'.repeat(81) }, { ...summary, blocker_truncated: null }, { ...jobSummary, blocker: '' }])(
+    'rejects malformed bounded native previews', async item => {
+      setupLocation();
+      const client = api();
+      await connect(client);
+      vi.stubGlobal('fetch', vi.fn().mockResolvedValue(json({items: [item], has_more: false})));
+      await expect(client.jobs()).rejects.toMatchObject({code: 'invalid_response'});
+    },
+  );
+});
+
+describe('job detail context wire compatibility', () => {
+  const detail = { ...job, progress: { summary: 'Working', next: '', blocker: '', evidence: [] },
+    checklist: { revision: 0, remaining: [], completed: 0, total: 0 },
+    notes: { items: [], has_more: false }, blocked_by: [] };
+  const note = {
+    id: 'note_2', project_id: job.project_id, revision: 1, worker_id: '',
+    job_id: job.id, phase: '', kind: 'reminder', status: 'pending',
+    created_at: job.created_at, updated_at: job.updated_at,
+    body_preview: 'Pending note', body_truncated: false,
+  };
+  it('accepts a full five-note preview with a continuation accepted by the notes endpoint', async () => {
+    setupLocation();
+    const client = api();
+    await connect(client);
+    const notes = {
+      items: Array.from({length: 5}, (_, i) => ({ ...note, id: `note_${5 - i}` })),
+      has_more: true,
+      cursor: 'signed-next-notes',
+    };
+    const paged = { ...detail, notes };
+    const continued = { items: [{ ...note, id: 'note_0' }], has_more: false };
+    const fetch = vi.fn().mockResolvedValueOnce(json(paged)).mockResolvedValueOnce(json(continued));
+    vi.stubGlobal('fetch', fetch);
+    try {
+      const loaded = await client.job(job.id);
+      expect(loaded).toEqual(paged);
+      await expect(client.notes({job_id: job.id, worker_id: 'worker_one', cursor: (loaded as typeof paged).notes.cursor})).resolves.toEqual(continued);
+      expect(new URL(String(fetch.mock.calls[1][0])).searchParams.get('cursor')).toBe(notes.cursor);
+    } finally { client.close(); }
+  });
+  it.each([
+    { items: [note, note], has_more: false },
+    { items: [{...note, id: 'note_1'}, note], has_more: false },
+    { items: [note, {...note, id: 'note_1', created_at: '2026-10-15T12:00:01.000000001Z'}], has_more: false },
+    { items: [note], has_more: true, cursor: 'signed next' },
+    { items: [note], has_more: false, cursor: 'signed-next' },
+    { items: [{...note, revision: 2, status: 'consumed'}], has_more: false },
+    { items: [{...note, job_id: 'other_job'}], has_more: false },
+  ])('rejects invalid job note previews like standalone pages', async notes => {
+    setupLocation();
+    const client = api();
+    await connect(client);
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(json({ ...detail, notes })).mockResolvedValueOnce(json(notes)));
+    try {
+      await expect(client.job(job.id)).rejects.toMatchObject({code: 'invalid_response'});
+      await expect(client.notes({job_id: job.id})).rejects.toMatchObject({code: 'invalid_response'});
+    } finally { client.close(); }
+  });
+  it('accepts the current native job record', async () => {
+    setupLocation();
+    const client = api();
+    await connect(client);
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(json(detail)));
     expect(await client.job(job.id)).toEqual(detail);
     const opaqueOwner = 'retained /%\u007f ' + '界'.repeat(100);
-    const retainedPage = { ...page, items: [{ ...summary, worker_id: opaqueOwner }] };
+    const retainedPage = { items: [{ ...jobSummary, worker_id: opaqueOwner }], has_more: false };
     const retainedDetail = { ...detail, worker_id: opaqueOwner };
     const retainedFetch = vi.fn().mockResolvedValueOnce(json(retainedPage)).mockResolvedValueOnce(json(retainedDetail))
       .mockResolvedValueOnce(json({ ...detail, worker_id: '<'.repeat(700) }));
@@ -130,6 +214,18 @@ describe('current Jobs list and detail responses', () => {
     expect(retainedFetch).toHaveBeenCalledTimes(2);
     await expect(client.job(job.id)).rejects.toMatchObject({ code: 'invalid_response' });
   });
+  it.each([{ ...detail, notes: {items: [], has_more: true} },
+    { ...detail, checklist: {...detail.checklist, completed: 1} },
+    { ...detail, progress: {...detail.progress, evidence: [' ']} },
+    { ...detail, blocked_by: ['same', 'same'] }, { ...detail, project_id: 'foreign' }])(
+    'rejects malformed or foreign native job context', async body => {
+      setupLocation();
+      const client = api();
+      await connect(client);
+      vi.stubGlobal('fetch', vi.fn().mockResolvedValue(json(body)));
+      await expect(client.job(job.id)).rejects.toMatchObject({code: 'invalid_response'});
+    },
+  );
 });
 
 describe('stored review CI states', () => {
@@ -599,6 +695,21 @@ describe('Api stored review workspace', () => {
     }
   });
 
+  it.each(['2026-10-15T11:15:00.1Z', '2026-10-15T11:15:00,1Z', '2026-10-15T11:15:00+00:60'])('reads retained CLI long titles and Hosted operational fix proof at %s', async recordedAt => {
+    setupLocation();
+    const client = api();
+    await connect(client);
+    const cliFinding = { ...reviewFinding, title: 'é'.repeat(2048) };
+    const hostedFinding = { ...reviewFinding, fix_sha: '', proof_note: '', resolved_at: '',
+      operational_proof: { digest: '749755760614a9ee08184c7597f971d2c1185fb7f78951429f414ba150e4ca8c',
+        note: 'Verified the ordinary controller setting.', actor_id: 'operator-one', recorded_at: recordedAt } };
+    vi.stubGlobal('fetch', vi.fn()
+      .mockResolvedValueOnce(json({ ...reviewDetail, run: { ...reviewRun, channel: 'cli' }, findings: [cliFinding] }))
+      .mockResolvedValueOnce(json({ ...reviewDetail, run: { ...reviewRun, channel: 'hosted' }, findings: [hostedFinding] })));
+    expect((await client.reviewRun(reviewRun.id)).findings).toEqual([cliFinding]);
+    expect((await client.reviewRun(reviewRun.id)).findings).toEqual([hostedFinding]);
+  });
+
   it('rejects a resolved accepted finding without its effective fix SHA', async () => {
     setupLocation();
     const client = api();
@@ -983,9 +1094,11 @@ describe('Api binding and bounded reads', () => {
     for (const [name, projectValid, workerValid] of [
       ['Name\u001b[31mred\u001b[0m\u0000\u007f', true, true],
       ['é'.repeat(100), true, true],
-      ['é'.repeat(101), false, false],
+      ['é'.repeat(101), true, false],
+      ['é'.repeat(2048), true, false],
+      ['é'.repeat(2049), false, false],
       ['🔥'.repeat(50), true, true],
-      ['🔥'.repeat(51), false, false],
+      ['🔥'.repeat(51), true, false],
       ['', false, false],
       [123, false, false],
       [null, false, false],
@@ -1584,5 +1697,160 @@ describe('bounded retained review history', () => {
       vi.stubGlobal('fetch',vi.fn().mockResolvedValueOnce(json({...reviewSnapshot,pull:{...reviewPull,...change}})));
       await expect(client.reviewPull(1)).rejects.toMatchObject({code:'invalid_response'});
     }
+  });
+});
+
+function gate() {
+  let release!: () => void;
+  const waiting = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  return { waiting, release };
+}
+
+function installOriginLock() {
+  let last = Promise.resolve();
+  const request = vi.fn((_name: string, options: LockOptions, callback: () => Promise<unknown>) => {
+    const done = last.then(() => {
+      if (options.signal?.aborted) throw options.signal.reason;
+      return callback();
+    });
+    last = done.then(
+      () => undefined,
+      () => undefined,
+    );
+    return done;
+  });
+  vi.stubGlobal('window', {});
+  vi.stubGlobal('navigator', { locks: { request } });
+  return request;
+}
+
+describe('browser shared cookie admission', () => {
+  it('uses one named exclusive lease through verification and nested cleanup', async () => {
+    const request = installOriginLock();
+    const wait = gate();
+    const entered = gate();
+    const operations: string[] = [];
+    const first = withBrowserCookieLock(undefined, async (lease) => {
+      operations.push('initial-request');
+      entered.release();
+      await wait.waiting;
+      operations.push('verify-target');
+      await withBrowserCookieLock(
+        undefined,
+        async () => {
+          operations.push('retire-source');
+        },
+        lease,
+      );
+    });
+    await entered.waiting;
+    const second = withBrowserCookieLock(undefined, async () => {
+      operations.push('other-tab-request');
+    });
+    expect(operations).toEqual(['initial-request']);
+    wait.release();
+    await Promise.all([first, second]);
+    expect(operations).toEqual(['initial-request', 'verify-target', 'retire-source', 'other-tab-request']);
+    expect(request).toHaveBeenCalledTimes(2);
+    expect(request.mock.calls[0][0]).toBe(request.mock.calls[1][0]);
+    expect(request.mock.calls[0][1].mode).toBe('exclusive');
+  });
+
+  it('holds another tab until the target is verified and the old selected cookie is retired', async () => {
+    const request = installOriginLock();
+    vi.stubGlobal('location', { origin: 'https://service.example' });
+    const selected = 'a'.repeat(32);
+    const next = 'b'.repeat(32);
+    const projects = [{ id: 'project_one', name: 'One', handle: 'one' }, { id: 'project_two', name: 'Two', handle: 'two' }];
+    const service = 'instance_one';
+    const expiry = new Date(Date.now() + 3600000).toISOString();
+    const view = (project_id: string, session_id: string) => ({ project_id, session_id, instance_id: service, expires_at: expiry,
+      allow_writes: false, can_edit_presentation: false, projects });
+    const verifiedTarget = gate(), finishTarget = gate();
+    const events: string[] = [];
+    const json = (value: unknown) => new Response(JSON.stringify(value), { headers: { 'content-type': 'application/json' } });
+    const fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const route = new URL(String(input)).pathname;
+      const project = route.split('/')[4];
+      const selector = new Headers(init?.headers).get('X-FC-Browser-Session');
+      expect(new Headers(init?.headers).has('Authorization')).toBe(false);
+      if (route.endsWith('/instance')) return json({ instance_id: service });
+      if (route.endsWith('/switch')) {
+        expect(selector).toBe(selected);
+        expect(JSON.parse(String(init?.body))).toEqual({ project_id: 'project_two', session_id: next });
+        events.push('switch');
+        return json(view('project_two', next));
+      }
+      if (init?.method === 'DELETE') {
+        expect(selector).toBe(selected);
+        events.push('cleanup');
+        return json({ session_id: selected, logged_out: true });
+      }
+      if (route.endsWith('/browser-session')) {
+        if (project === 'project_two') {
+          expect(selector).toBe(next);
+          verifiedTarget.release();
+          await finishTarget.waiting;
+          events.push('verified');
+        }
+        return json(view(project, selector!));
+      }
+      return json({ id: project, name: 'Project', github_repository_id: 123, repository: 'owner/repository' });
+    });
+    vi.stubGlobal('fetch', fetch);
+    const source = Api.resume('project_one', selected, service), target = Api.resume('project_two', next, service);
+    await source.connect();
+    const first = withBrowserCookieLock(undefined, async lease => {
+      await source.switchBrowserSession('project_two', next, undefined, lease);
+      await target.connect();
+      await source.endBrowserSession(undefined, lease);
+    });
+    await verifiedTarget.waiting;
+    const other = withBrowserCookieLock(undefined, async () => { events.push('other-tab'); });
+    expect(events).toEqual(['switch']);
+    finishTarget.release();
+    await Promise.all([first, other]);
+    expect(events).toEqual(['switch', 'verified', 'cleanup', 'other-tab']);
+    expect(request).toHaveBeenCalledTimes(2);
+    expect(target.browserSession?.session_id).toBe(next);
+    expect(source.browserSession).toBeUndefined();
+  });
+
+  it('shows fixed recovery guidance for a bounded cookie-jar capacity refusal', async () => {
+    setupLocation();
+    const selected = 'a'.repeat(32);
+    const service = 'instance_one';
+    const source = Api.resume(project.id, selected, service);
+    const projects = [{ id: project.id, handle: 'one', name: 'One' }, { id: 'project_two', handle: 'two', name: 'Two' }];
+    const fetch = vi.fn()
+      .mockResolvedValueOnce(json({ instance_id: service }))
+      .mockResolvedValueOnce(json(project))
+      .mockResolvedValueOnce(json({ session_id: selected, project_id: project.id, instance_id: service,
+        expires_at: new Date(Date.now() + 3600000).toISOString(), allow_writes: false, can_edit_presentation: false, projects }))
+      .mockResolvedValueOnce(json({ error: { code: 'browser_switch_capacity', message: 'private diagnostic' } }, 409));
+    vi.stubGlobal('fetch', fetch);
+    await source.connect();
+    const failure: unknown = await source.switchBrowserSession('project_two', 'b'.repeat(32)).catch(error => error);
+    expect(failure).toMatchObject({ code: 'browser_switch_capacity', status: 409 });
+    expect((failure as ApiError).message).not.toContain('private diagnostic');
+    expect(errorText(failure)).toBe('Disconnect from FireController in another tab and try again. If those tabs are closed, clear this site’s browser data in this profile, then sign back in.');
+    expect(source.browserSession?.session_id).toBe(selected);
+    expect(fetch).toHaveBeenCalledTimes(4);
+  });
+
+  it('refuses unavailable browser primitives without dispatch and never reuses a released lease', async () => {
+    vi.stubGlobal('window', {});
+    vi.stubGlobal('navigator', {});
+    const fetch = vi.fn();
+    vi.stubGlobal('fetch', fetch);
+    await expect(Api.resume('project_one', 'a'.repeat(32), 'instance_one').endBrowserSession()).rejects.toMatchObject({ code: 'browser_lock_unavailable' });
+    expect(fetch).not.toHaveBeenCalled();
+
+    const request = installOriginLock();
+    const released = await withBrowserCookieLock(undefined, async (lease) => lease);
+    await withBrowserCookieLock(undefined, async () => {}, released);
+    expect(request).toHaveBeenCalledTimes(2);
   });
 });

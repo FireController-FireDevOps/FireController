@@ -269,13 +269,9 @@ func (s *Store) renewBrowserSessionWithEncoder(r *http.Request, clock func() tim
 	if !browserSessionExpiryValid(claims.ExpiresAt, now) {
 		return BrowserSession{}, nil, Fail("unauthorized", "The browser session has expired; connect again.", 401)
 	}
-	expires := now.Truncate(time.Second).Add(browserSessionLifetime)
-	if expires.Unix() < claims.ExpiresAt {
-		// A small tolerated wall-clock rollback must not shorten the
-		// existing signed lifetime when its cookie is replaced.
-		expires = time.Unix(claims.ExpiresAt, 0).UTC()
-	}
-	claims.ExpiresAt = expires.Unix()
+	// Only a new bearer exchange establishes a lifetime. Renewal replaces the
+	// selected cookie without changing the original signed deadline.
+	expires := time.Unix(claims.ExpiresAt, 0).UTC()
 	cookie := browserSessionCookie(r, claims.SessionID)
 	cookie.Value, err = encodeBrowserSessionThroughExpiry(cookie.Name, claims, encode)
 	// Validate again after the encoder has sampled its own clock.
