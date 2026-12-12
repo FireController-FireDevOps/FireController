@@ -49,14 +49,6 @@ const channelRunCountColumns = "hosted_run_count,cli_run_count,subagent_run_coun
 
 var channelRunCountNames = []string{"hosted_run_count", "cli_run_count", "subagent_run_count", "manual_run_count"}
 
-func channelRunCountsMigrationSQL() []string {
-	var out []string
-	for _, name := range channelRunCountNames {
-		out = append(out, "ALTER TABLE review_current_totals ADD COLUMN "+name+" INTEGER NOT NULL DEFAULT 0 CHECK("+name+">=0)")
-	}
-	return out
-}
-
 // CurrentSummarySchemaSQL defines schema nine. Older bundles retain their exact
 // canonical declarations through CurrentSummarySchemaSQLV8.
 func CurrentSummarySchemaSQL() []string {
@@ -77,10 +69,6 @@ const legacyChannelRunCountAggregate = `SELECT coalesce(sum(v.channel='hosted'),
 
 // Schema twelve changes only derived cache meaning, not retained run records.
 const channelRunCountAggregate = legacyChannelRunCountAggregate + " AND v.outcome='completed'"
-
-func completedChannelRunCountsMigrationSQL() []string {
-	return []string{"UPDATE review_current_totals AS t SET (" + channelRunCountColumns + ")=(" + channelRunCountAggregate + ")"}
-}
 
 // Versions ten and eleven overlap across two released migration lineages.
 // The discovery frontier distinguished integrated v10 from main v10; the
@@ -122,25 +110,6 @@ func completedChannelCountsForSchema(ctx context.Context, q HistoryQuery, versio
 	}
 }
 
-func backfillChannelRunCounts(ctx context.Context, q currentSummarySQL) error {
-	var version int
-	if err := q.QueryRowContext(ctx, `SELECT value FROM metadata WHERE key='schema:reviews'`).Scan(&version); err != nil {
-		return err
-	}
-	if version < 9 {
-		return nil
-	}
-	completedOnly, err := completedChannelCountsForSchema(ctx, q, version)
-	if err != nil {
-		return err
-	}
-	aggregate := legacyChannelRunCountAggregate
-	if completedOnly {
-		aggregate = channelRunCountAggregate
-	}
-	_, err = q.ExecContext(ctx, "UPDATE review_current_totals AS t SET ("+channelRunCountColumns+")=("+aggregate+")")
-	return err
-}
 func validateChannelRunCounts(ctx context.Context, q HistoryQuery, version int) error {
 	completedOnly, err := completedChannelCountsForSchema(ctx, q, version)
 	if err != nil {

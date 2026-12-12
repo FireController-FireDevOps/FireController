@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"net/http"
 	"reflect"
-	"slices"
 	"strings"
 	"testing"
 )
@@ -122,55 +121,6 @@ func TestChannelRunCountsCorruptionAndPublicationRollback(t *testing.T) {
 	}
 }
 
-func TestChannelRunCountsSchemaEightMigrationAndRestart(t *testing.T) {
-	// Exercise both rollback boundaries: damaged totals require a cache rebuild,
-	// while valid totals still receive the channel-count migration UPDATE.
-	for _, scenario := range []struct{ name, failureSQL string }{
-		{"cache rebuild", `UPDATE review_current_totals SET run_count=run_count+1; CREATE TRIGGER reject_counts_backfill BEFORE INSERT ON review_current_totals BEGIN SELECT RAISE(ABORT,'synthetic count backfill failure'); END`},
-		{"channel-count migration", `CREATE TRIGGER reject_counts_backfill BEFORE UPDATE ON review_current_totals BEGIN SELECT RAISE(ABORT,'synthetic count backfill failure'); END`},
-	} {
-		t.Run(scenario.name, func(t *testing.T) {
-			f, snapshots, _, _ := historyMigrationLegacyFixture(t)
-			migrations := append(reviewSchemaMigrations(), historyMigrationSQL(), CurrentSummarySchemaSQLV8(), CurrentRunOrderSchemaSQL(), pullMetadataMigrationSQL(), attemptReasonMigrationSQL())
-			if err := f.store.EnsureSchemaWithBackfill(t.Context(), "reviews", migrations, backfillCurrentReviewIndexes); err != nil {
-				t.Fatal(err)
-			}
-			var version string
-			if err := f.store.DB().QueryRow(`SELECT value FROM metadata WHERE key='schema:reviews'`).Scan(&version); err != nil || version != "8" {
-				t.Fatal("genuine populated v8 required", version, err)
-			}
-			if _, err := f.store.DB().Exec(scenario.failureSQL); err != nil {
-				t.Fatal(err)
-			}
-			before := historyMigrationDatabaseDigest(t, f)
-			if err := EnsureSchema(t.Context(), f.store); err == nil || before != historyMigrationDatabaseDigest(t, f) {
-				t.Fatal("failed upgrade did not roll back metadata, DDL, cache and history", err)
-			}
-			if _, err := f.store.DB().Exec(`DROP TRIGGER reject_counts_backfill`); err != nil {
-				t.Fatal(err)
-			}
-			if err := EnsureSchema(t.Context(), f.store); err != nil {
-				t.Fatal(err)
-			}
-			if err := f.store.DB().QueryRow(`SELECT value FROM metadata WHERE key='schema:reviews'`).Scan(&version); err != nil || version != "17" {
-				t.Fatal("successful retry did not reach current schema", version, err)
-			}
-			var p PullResponse
-			nativeRead(t, f, "/pulls/7?snapshot="+snapshots[0], &p)
-			if !p.Pull.RunCounts.Valid(p.Pull.RunCount) || p.Pull.RunCounts.CLI != p.Pull.RunCount {
-				t.Fatal("v8 historical facts lost", p)
-			}
-			if err := ValidateCurrentSummaries(t.Context(), f.store.DB()); err != nil {
-				t.Fatal(err)
-			}
-			before = historyMigrationDatabaseDigest(t, f)
-			if err := EnsureSchema(t.Context(), f.store); err != nil || before != historyMigrationDatabaseDigest(t, f) {
-				t.Fatal("current startup repeated backfill", err)
-			}
-		})
-	}
-}
-
 func TestChannelRunCountsTransferAndObservationOmissionReturn(t *testing.T) {
 	t.Run("additive", func(t *testing.T) {
 		f := newAPIFixture(t)
@@ -272,9 +222,7 @@ func TestChannelRunCountsFailedCaptureAndCompletedZeroOutcomeUpdates(t *testing.
 	if err := ValidateCurrentSummaries(t.Context(), f.store.DB()); err == nil {
 		t.Fatal("incorrect lower aggregate accepted")
 	}
-	// Existing one-shot derived-cache backfill uses the same outcome predicate;
-	// no schema upgrade or ordinary-read rebuild is introduced.
-	if err := backfillChannelRunCounts(t.Context(), f.store.DB()); err != nil {
+	if _, err := f.store.DB().Exec("UPDATE review_current_totals SET cli_run_count=1 WHERE project_id=? AND pull_number=1", f.project); err != nil {
 		t.Fatal(err)
 	}
 	assertCurrentSummaryReduction(t, f, 1)
@@ -301,79 +249,4 @@ func TestChannelRunCountsBoundedSubtotals(t *testing.T) {
 			t.Fatal(tc)
 		}
 	}
-}
-
-func TestChannelRunCountsLegacyElevenValidationAndAtomicTwelveUpgrade(t *testing.T) {
-	// Seed the copied-history predecessor, then install the real integrated
-	// v11 lineage. A current widened pull table restamped as v11 is invalid.
-	f := newLegacyAPIFixture(t)
-	const snapshot, source = "legacy-counts", "transfer-publisher"
-	pull := completedChannelPull()
-	tx := historyWriterTx(t, f)
-	historyMigrationSnapshot(t, tx, f.project, snapshot, 1)
-	historyMigrationPull(t, tx, f.project, snapshot, 1, int(pull.Number), 0, source, false, false)
-	recent := make([]RunSummary, 0, 3)
-	for i, run := range pull.Runs {
-		if i < 4 {
-			run.Outcome, run.Complete = "failed", false
-		}
-		run.HeadSHA, run.CoverageLimits = strings.Repeat("c", 40), []string{}
-		summary := summarizeRun(f.project, source, pull.Number, run)
-		historyMigrationExec(t, tx, `INSERT INTO review_runs(project_id,snapshot_id,pull_number,run_order,id,source,source_run_id,channel,head_sha,reviewer,scope,outcome,attributable,complete,started_at,finished_at,found,accepted,routed,finalized,fixed,coverage_limits_json,snapshot_revision)
-		 VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,1)`, f.project, snapshot, pull.Number, i, summary.ID, source, run.SourceRunID,
-			run.Channel, run.HeadSHA, run.Reviewer, run.Scope, run.Outcome, run.Attributable, run.Complete, run.StartedAt, run.FinishedAt,
-			run.Found, run.Accepted, run.Routed, run.Finalized, summary.Fixed, mustJSON(run.CoverageLimits))
-		if i >= len(pull.Runs)-3 {
-			recent = append(recent, summary)
-		}
-	}
-	slices.Reverse(recent)
-	historyMigrationExec(t, tx, `UPDATE review_pulls SET run_count=?,recent_runs_json=? WHERE project_id=? AND snapshot_id=? AND number=?`, len(pull.Runs), mustJSON(recent), f.project, snapshot, pull.Number)
-	historyMigrationExec(t, tx, `INSERT INTO review_workspace VALUES(?,1,?)`, f.project, snapshot)
-	if err := tx.Commit(); err != nil {
-		t.Fatal(err)
-	}
-	eleven := append(reviewSchemaMigrations(), historyMigrationSQL(), CurrentSummarySchemaSQLV8(), CurrentRunOrderSchemaSQL(),
-		pullMetadataMigrationSQL(), attemptReasonMigrationSQL(), channelRunCountsMigrationSQL(), ExternalHostedSchemaSQL(), deliverySelectionMigrationSQL())
-	if err := f.store.EnsureSchemaWithBackfill(t.Context(), "reviews", eleven, backfillCurrentReviewIndexes); err != nil {
-		t.Fatal(err)
-	}
-	retained := nativeSnapshotBytes(t, f, snapshot)
-	var version, pullDDL string
-	if err := f.store.DB().QueryRow(`SELECT value,(SELECT sql FROM sqlite_schema WHERE name='review_pull_versions') FROM metadata WHERE key='schema:reviews'`).Scan(&version, &pullDDL); err != nil ||
-		version != "11" || reviewSchemaDefinition(pullDDL) != reviewSchemaDefinition(HistorySchemaSQLV14()[0]) {
-		t.Fatal("fixture did not produce the retained v11 pull layout", version, err)
-	}
-	beforeTotals, err := readSummaryTotals(t.Context(), f.store.DB(), f.project, pull.Number)
-	if err != nil || beforeTotals != (summaryTotals{runs: 24, incomplete: 4, channels: ChannelRunCounts{Hosted: 6, CLI: 6, Subagent: 6, Manual: 6}}) {
-		t.Fatal("legacy cache fixture not populated", beforeTotals, err)
-	}
-	if err := ValidateCurrentSummaries(t.Context(), f.store.DB()); err != nil {
-		t.Fatal("intact eleven cache rejected", err)
-	}
-	if _, err := f.store.DB().Exec("CREATE TRIGGER refuse_completed_counts BEFORE UPDATE ON review_current_totals BEGIN SELECT RAISE(ABORT,'count migration rollback'); END"); err != nil {
-		t.Fatal(err)
-	}
-	before := historyMigrationDatabaseDigest(t, f)
-	if err := EnsureSchema(t.Context(), f.store); err == nil || before != historyMigrationDatabaseDigest(t, f) {
-		t.Fatal("failed count upgrade changed database", err)
-	}
-	if _, err := f.store.DB().Exec("DROP TRIGGER refuse_completed_counts"); err != nil {
-		t.Fatal(err)
-	}
-	if err := EnsureSchema(t.Context(), f.store); err != nil {
-		t.Fatal(err)
-	}
-	if err := f.store.DB().QueryRow("SELECT value FROM metadata WHERE key='schema:reviews'").Scan(&version); err != nil || version != "17" {
-		t.Fatal("semantic version not advanced", version, err)
-	}
-	got := assertCurrentSummaryReduction(t, f, 1)
-	if got.Pull.RunCount != 24 || got.Pull.RunCounts != (ChannelRunCounts{Hosted: 5, CLI: 5, Subagent: 5, Manual: 5}) || nativeSnapshotBytes(t, f, snapshot) != retained {
-		t.Fatal("upgrade changed source history or failed to reduce completed reviews", got)
-	}
-	before = historyMigrationDatabaseDigest(t, f)
-	if err := EnsureSchema(t.Context(), f.store); err != nil || before != historyMigrationDatabaseDigest(t, f) {
-		t.Fatal("current startup rebuilt unchanged caches", err)
-	}
-
 }

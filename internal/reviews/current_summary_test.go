@@ -2,7 +2,6 @@ package reviews
 
 import (
 	"fmt"
-	"net/url"
 	"reflect"
 	"testing"
 )
@@ -196,47 +195,6 @@ func TestCurrentSummaryFailedPublicationPreservesCachesCurrentAndWire(t *testing
 	assertCurrentSummaryReduction(t, f, 1)
 }
 
-func TestCurrentSummaryVersionFourBackfillPreservesHistoricalWireAndCursors(t *testing.T) {
-	f, snapshots, id, _ := historyMigrationLegacyFixture(t)
-	historyMigrationApply(t, f)
-
-	var queue QueueResponse
-	nativeRead(t, f, "/queue?limit=1", &queue)
-	if queue.Cursor == "" {
-		t.Fatal("v4 fixture continuation missing")
-	}
-	routes := []string{"/queue?limit=1", "/queue?limit=1&cursor=" + url.QueryEscape(queue.Cursor), "/pulls/7?snapshot=" + snapshots[0], "/pulls/7?snapshot=" + snapshots[2], "/pulls/7/attempts?snapshot=" + snapshots[0]}
-	before := make([]historyMigrationWire, len(routes))
-	for i, route := range routes {
-		before[i] = historyMigrationRead(t, f, route)
-		if before[i].Status != 200 {
-			t.Fatal("v4 migration fixture read failed", route, before[i])
-		}
-	}
-	if err := EnsureSchema(t.Context(), f.store); err != nil {
-		t.Fatal(err)
-	}
-	var version string
-	if err := f.store.DB().QueryRow(`SELECT value FROM metadata WHERE key='schema:reviews'`).Scan(&version); err != nil || version != "17" {
-		t.Fatal("current-summary schema not installed", version, err)
-	}
-	for i, route := range routes {
-		if got := historyMigrationRead(t, f, route); !reflect.DeepEqual(got, before[i]) {
-			t.Fatal("current-index backfill changed stored historical JSON/cursor/header", route)
-		}
-	}
-	assertCurrentSummaryReduction(t, f, 7)
-	assertCurrentSummaryReduction(t, f, 8)
-	route, wire := historyMigrationCurrentRun(t, f, snapshots[0], id, 7, true)
-	beforeCurrent := historyMigrationDatabaseDigest(t, f)
-	if err := EnsureSchema(t.Context(), f.store); err != nil || historyMigrationDatabaseDigest(t, f) != beforeCurrent {
-		t.Fatal("already-current startup changed derived indexes", err)
-	}
-	if got := historyMigrationRead(t, f, route); !reflect.DeepEqual(got, wire) {
-		t.Fatal("repeat startup changed retained run wire", route, got, wire)
-	}
-}
-
 func TestCurrentSummaryIntegrityRejectsMissingOrIncorrectDerivedRows(t *testing.T) {
 	for _, damage := range []string{
 		`DELETE FROM review_current_totals`,
@@ -306,60 +264,5 @@ func TestCurrentSummaryMaintenanceCoversProjectsAndKeysetBoundary(t *testing.T) 
 	}
 	if err := ValidateCurrentSummaries(t.Context(), f.store.DB()); err != nil || historyMigrationDatabaseDigest(t, f) != before {
 		t.Fatal("fixture restoration lost valid multi-project state", err)
-	}
-}
-
-func TestCurrentSummaryMigrationCompactCorruptionRollsBackAndRetries(t *testing.T) {
-	for _, mode := range []string{"valid", "run-count", "attempt-count", "latest-attempts"} {
-		t.Run(mode, func(t *testing.T) {
-			f, snapshots, _, _ := historyMigrationLegacyFixture(t)
-			historyMigrationApply(t, f) // Genuine v4 tables, no v5 derived schema.
-			historical := historyMigrationRead(t, f, "/pulls/7?snapshot="+snapshots[0])
-			const selected = ` FROM review_current_pulls c JOIN review_pull_memberships m ON m.project_id=c.project_id AND m.number=c.number AND m.start_revision=c.start_revision JOIN review_pull_versions v ON v.project_id=m.project_id AND v.number=m.number AND v.version_revision=m.version_revision WHERE c.project_id=? AND c.number=7`
-			var revision, runs, attempts int64
-			var latest string
-			if err := f.store.DB().QueryRow(`SELECT v.version_revision,v.run_count,v.attempt_count,v.latest_attempts_json`+selected, f.project).Scan(&revision, &runs, &attempts, &latest); err != nil {
-				t.Fatal(err)
-			}
-			switch mode {
-			case "run-count":
-				_, err := f.store.DB().Exec(`UPDATE review_pull_versions SET run_count=run_count+1 WHERE project_id=? AND number=7 AND version_revision=?`, f.project, revision)
-				if err != nil {
-					t.Fatal(err)
-				}
-			case "attempt-count":
-				_, err := f.store.DB().Exec(`UPDATE review_pull_versions SET attempt_count=attempt_count+1 WHERE project_id=? AND number=7 AND version_revision=?`, f.project, revision)
-				if err != nil {
-					t.Fatal(err)
-				}
-			case "latest-attempts":
-				_, err := f.store.DB().Exec(`UPDATE review_pull_versions SET latest_attempts_json='[]' WHERE project_id=? AND number=7 AND version_revision=?`, f.project, revision)
-				if err != nil {
-					t.Fatal(err)
-				}
-			}
-			before := historyMigrationDatabaseDigest(t, f)
-			err := EnsureSchema(t.Context(), f.store)
-			if mode != "valid" {
-				nativeErrorCode(t, err, "storage_unavailable")
-				if historyMigrationDatabaseDigest(t, f) != before {
-					t.Fatal("refused compact-summary migration changed v4 schema, metadata or retained rows")
-				}
-				// Undo only the test's deliberate corruption, then retry the same
-				// migration. Production migration never repairs retained versions.
-				if _, err := f.store.DB().Exec(`UPDATE review_pull_versions SET run_count=?,attempt_count=?,latest_attempts_json=? WHERE project_id=? AND number=7 AND version_revision=?`, runs, attempts, latest, f.project, revision); err != nil {
-					t.Fatal(err)
-				}
-				err = EnsureSchema(t.Context(), f.store)
-			}
-			if err != nil {
-				t.Fatal("valid compact migration or retry failed", err)
-			}
-			a := nativeAttempt("after-compact-migration", "active")
-			mustNativePublish(t, f, NativePublication{Pull: nativePull(7), Attempt: &a})
-			if got := historyMigrationRead(t, f, "/pulls/7?snapshot="+snapshots[0]); !reflect.DeepEqual(got, historical) {
-				t.Fatal("migration or subsequent publication changed original historical response bytes")
-			}
-		})
 	}
 }

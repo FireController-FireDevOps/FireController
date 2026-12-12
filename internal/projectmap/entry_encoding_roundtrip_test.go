@@ -92,12 +92,11 @@ func TestMapLargeEntriesRoundTripAcrossSQLiteEncodings(t *testing.T) {
 			if err := f.validate(); err != nil {
 				t.Fatal("snapshot rejected the large entry", err)
 			}
-			convertImportToLegacyIdentityLayout(t, f.store, "4")
 			if err := projectmap.EnsureSchema(t.Context(), f.store); err != nil {
-				t.Fatal("v4 import backfill rejected the large captured entry", err)
+				t.Fatal("current startup rejected the large captured entry", err)
 			}
 			if err := f.validate(); err != nil {
-				t.Fatal("upgraded snapshot rejected the large entry", err)
+				t.Fatal("reopened snapshot rejected the large entry", err)
 			}
 			readRevision()
 			for _, column := range []string{"actor_id", "created_at"} {

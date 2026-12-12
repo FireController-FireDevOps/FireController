@@ -899,7 +899,10 @@ func validateSchema(ctx context.Context, db sqlReader, allowInactive bool) (map[
 		}
 		return nil, invalid()
 	}
-	if mapVersion >= 12 {
+	if mapVersion == projectmap.CurrentSchemaVersion {
+		if err := projectmap.ValidateCurrentSchema(ctx, db); err != nil {
+			return nil, schemaInventoryError(ctx)
+		}
 		if err := projectmap.ValidateCurrentImportWriteIndexes(ctx, db); err != nil {
 			return nil, schemaInventoryError(ctx)
 		}
@@ -1095,6 +1098,11 @@ func validateSchema(ctx context.Context, db sqlReader, allowInactive bool) (map[
 	if !hasRetentionIndexes && versions["reviews"] >= reviews.ReviewSizeCompletionSchemaVersion {
 		if err = validateDomainPhysicalSchemaPresence(ctx, db, false, reviews.SnapshotReferenceIndexSchemaSQL()); err != nil {
 			return nil, err
+		}
+	}
+	if versions["reviews"] == reviews.ReviewTopologySchemaVersion {
+		if err := reviews.ValidateCurrentSchema(ctx, db); err != nil {
+			return nil, schemaInventoryError(ctx)
 		}
 	}
 	if versions["reviews"] >= 4 {

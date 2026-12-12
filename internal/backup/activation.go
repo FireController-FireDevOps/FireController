@@ -17,6 +17,8 @@ import (
 
 	"github.com/benhook1013/FireController/internal/core"
 	"github.com/benhook1013/FireController/internal/inbox"
+	"github.com/benhook1013/FireController/internal/projectmap"
+	"github.com/benhook1013/FireController/internal/reviews"
 )
 
 type ActivationRequest struct{ ExpectedInstanceID, FencedPredecessorID, AdminTokenFile string }
@@ -242,6 +244,13 @@ func Activate(ctx context.Context, dataDir string, in ActivationRequest) (Activa
 	}
 	if err == nil {
 		err = checkActivationRequest(ctx, tx, status, in, hash)
+	}
+	if err == nil && status.State == "inactive" {
+		mapVersion, reviewVersion := versions["project_map"], versions["reviews"]
+		if mapVersion > 0 && mapVersion != projectmap.CurrentSchemaVersion ||
+			reviewVersion > 0 && reviewVersion != reviews.ReviewTopologySchemaVersion {
+			err = core.Fail("schema_unsupported", "The restored backup requires a Project Map or Reviews schema this service cannot open.", 409)
+		}
 	}
 	// A current Inbox can be schema-valid while its retained notice/event
 	// evidence disagrees. Check the same read-only preflight snapshot before

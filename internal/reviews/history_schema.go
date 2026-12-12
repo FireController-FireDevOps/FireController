@@ -62,41 +62,6 @@ const findingVersionTableSQL = `CREATE TABLE review_finding_versions (
  FOREIGN KEY (project_id,run_id,source_finding_id,text_revision) REFERENCES review_finding_texts(project_id,run_id,source_finding_id,text_revision) ON UPDATE NO ACTION ON DELETE NO ACTION
 );`
 
-// findingTextMigrationSQL splits the copied text out in one exclusive startup
-// transaction. Renaming first keeps the new table's stored DDL canonical; the
-// read view is the only dependent object. The window computes the first exact
-// text revision once per value group, avoiding repeated scans of earlier text
-// variants for each version of a frequently revised finding. Freed pages go to the freelist, which
-// retention's incremental vacuum returns to the filesystem in bounded steps.
-func findingTextMigrationSQL() []string {
-	const assertion = "review_finding_text_migration_assert"
-	return []string{
-		"CREATE TEMP TABLE " + assertion + "(ok INTEGER NOT NULL CHECK(ok=1));",
-		"DROP VIEW review_findings;",
-		"ALTER TABLE review_finding_versions RENAME TO legacy_review_finding_versions;",
-		findingTextTableSQL,
-		findingVersionTableSQL,
-		`INSERT INTO review_finding_texts(project_id,run_id,source_finding_id,text_revision,title,detail,severity)
- SELECT project_id,run_id,source_finding_id,min(run_version_revision),title,detail,severity FROM legacy_review_finding_versions
- GROUP BY project_id,run_id,source_finding_id,title,detail,severity ORDER BY project_id,run_id,source_finding_id,min(run_version_revision);`,
-		`INSERT INTO review_finding_versions(project_id,run_id,run_version_revision,pull_number,position,source_finding_id,text_revision,disposition,decision_reason,actor,decided_at,fix_sha,proof_note,resolved_at,route_json,operational_proof_json)
- SELECT f.project_id,f.run_id,f.run_version_revision,f.pull_number,f.position,f.source_finding_id,
- f.first_text_revision,
- f.disposition,f.decision_reason,f.actor,f.decided_at,f.fix_sha,f.proof_note,f.resolved_at,f.route_json,f.operational_proof_json
- FROM (
-  SELECT legacy.*,legacy.rowid AS legacy_rowid,min(run_version_revision) OVER (
-   PARTITION BY project_id,run_id,source_finding_id,title,detail,severity
-  ) AS first_text_revision
-  FROM legacy_review_finding_versions legacy
- ) f ORDER BY f.legacy_rowid;`,
-		"INSERT INTO temp." + assertion + "(ok) SELECT (SELECT count(*) FROM legacy_review_finding_versions)=(SELECT count(*) FROM review_finding_versions);",
-		"DROP TABLE legacy_review_finding_versions;",
-		HistoryReadViewSQL()["review_findings"],
-		"INSERT INTO temp." + assertion + "(ok) SELECT NOT EXISTS(SELECT 1 FROM pragma_foreign_key_check('review_finding_versions'));",
-		"DROP TABLE temp." + assertion + ";",
-	}
-}
-
 // HistorySchemaSQLV13 preserves the copied-text definitions for old backups.
 func HistorySchemaSQLV13() []string {
 	out := HistorySchemaSQLV12()
@@ -109,14 +74,6 @@ func HistorySchemaSQLV13() []string {
 }
 
 const operationalProofColumn = "operational_proof_json TEXT NOT NULL DEFAULT 'null'"
-
-func operationalProofMigrationSQL() []string {
-	return []string{
-		"ALTER TABLE review_finding_versions ADD COLUMN " + operationalProofColumn,
-		"DROP VIEW review_findings",
-		HistoryReadViewSQLV13()["review_findings"],
-	}
-}
 
 func HistorySchemaSQLV12() []string {
 	out := HistorySchemaSQLV10()
@@ -352,19 +309,6 @@ var historySchemaStatements = func() []string {
 	}
 	return out
 }()
-
-// Add and replace only the metadata column: parent keys and the referencing
-// membership table stay in place with foreign keys enforced throughout.
-func widenPullMetadataMigrationSQL() []string {
-	return []string{
-		`DROP VIEW review_pulls`,
-		`ALTER TABLE review_pull_versions ADD COLUMN metadata_wide_json TEXT NOT NULL DEFAULT '{}' CHECK (length(CAST(metadata_wide_json AS BLOB)) <= 4096)`,
-		`UPDATE review_pull_versions SET metadata_wide_json=metadata_json`,
-		`ALTER TABLE review_pull_versions DROP COLUMN metadata_json`,
-		`ALTER TABLE review_pull_versions RENAME COLUMN metadata_wide_json TO metadata_json`,
-		HistoryReadViewSQL()["review_pulls"],
-	}
-}
 
 // ReviewSizeCompletionSchemaVersion fences older review writers that would
 // advance snapshots without updating the completion witness. No existing

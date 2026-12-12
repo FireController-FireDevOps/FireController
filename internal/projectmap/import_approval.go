@@ -77,35 +77,6 @@ func advanceImportApproval(ctx context.Context, q importApprovalWriter, project,
 	return nil
 }
 
-func verifyImportApprovalBackfill(ctx context.Context, c *sql.Conn) error {
-	// Require exact coincidence with both retained indexes after rebuilding
-	// from history rather than copying potentially stale live bindings.
-	var matches bool
-	err := c.QueryRowContext(ctx, `SELECT NOT EXISTS (
- SELECT 1 FROM project_map_import_sources s
- LEFT JOIN project_map_import_history h ON h.project_id=s.project_id AND h.source_key=s.source_key AND h.revision=s.revision
- WHERE h.record_json IS NOT s.record_json OR EXISTS (
- SELECT 1 FROM project_map_import_history newer WHERE newer.project_id=s.project_id AND newer.source_key=s.source_key AND newer.revision>s.revision
- )
- ) AND NOT EXISTS (
- SELECT 1 FROM project_map_import_items i LEFT JOIN project_map_import_approvals a USING(project_id,source_key,item_key)
- WHERE a.entry_id IS NOT i.entry_id OR a.entry_revision IS NOT i.entry_revision OR a.source_revision IS NOT i.source_revision
- ) AND NOT EXISTS (
- SELECT 1 FROM project_map_import_approvals a LEFT JOIN project_map_import_items i USING(project_id,source_key,item_key)
- WHERE i.item_key IS NULL
- ) AND NOT EXISTS (
- SELECT 1 FROM project_map_import_identities i LEFT JOIN project_map_import_approvals a USING(project_id,source_key,item_key)
- WHERE a.entry_id IS NOT i.entry_id
- )`).Scan(&matches)
-	if err != nil {
-		return err
-	}
-	if !matches {
-		return unavailable()
-	}
-	return nil
-}
-
 const importApprovalRevisionIndexDDL = `CREATE INDEX project_map_approval_source_revision ON project_map_import_approval_history(project_id,source_key,source_revision)`
 
 // ImportApprovalHistorySchemaSQL is the canonical v7 immutable per-item view

@@ -10,6 +10,8 @@ import (
 // ValidateSnapshot checks retained logical bindings during operator backup and
 // inspection. Ordinary map reads never scan archives. The caller owns a single
 // read transaction and schema/foreign-key validation.
+const editorialLegacyIndexDDL = `CREATE INDEX project_map_entries_editorial_order ON project_map_entries(project_id,archived,COALESCE(json_extract(state_json,'$.position'),0),id);`
+
 func ValidateSnapshot(ctx context.Context, tx *sql.Tx) error {
 	if err := validateSectionSchema(ctx, tx); err != nil {
 		return err

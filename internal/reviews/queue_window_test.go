@@ -433,28 +433,22 @@ func TestQueueWindowLargeRetainedQueueAndPageOnlyDetails(t *testing.T) {
 	}
 }
 
-func TestQueueWindowDefaultAllMatchesFrozenReader(t *testing.T) {
+func TestQueueWindowDefaultAllWireAndContinuation(t *testing.T) {
 	f := newAPIFixture(t)
 	queue := []PullInput{samplePull(4, "retained merge"), samplePull(9, "open"), samplePull(2, "closed")}
 	queue[1].State, queue[2].State = "open", "closed"
 	f.observe(t, reviewRequest(0, queue), "all-compatibility")
 	var cursor string
+	var numbers []int64
 	for _, limit := range []int{1, 2} {
 		query := fmt.Sprintf("?limit=%d", limit)
 		if cursor != "" {
 			query += "&cursor=" + url.QueryEscape(cursor)
 		}
 		path := "/api/v1/projects/" + f.project + "/reviews/queue" + query
-		request := httptest.NewRequest("GET", path, nil)
-		request.SetPathValue("project_id", f.project)
-		request.Header.Set("Authorization", "Bearer "+f.readToken)
-		frozen := httptest.NewRecorder()
-		// This predecessor reader is a separate frozen implementation of the
-		// original all-queue ordering, signed cursor and response field set.
-		metadataPre7Queue(f.store).ServeHTTP(frozen, request)
 		current := f.call("GET", path, f.readToken, "", nil)
-		if frozen.Code != 200 || current.Code != 200 || frozen.Body.String() != current.Body.String() {
-			t.Fatalf("omitted view changed old wire bytes or cursor namespace: frozen=%d %s current=%d %s", frozen.Code, frozen.Body.String(), current.Code, current.Body.String())
+		if current.Code != 200 {
+			t.Fatalf("all-queue page %d: %d %s", limit, current.Code, current.Body.String())
 		}
 		var wire struct {
 			Cursor string                       `json:"cursor"`
@@ -489,8 +483,16 @@ func TestQueueWindowDefaultAllMatchesFrozenReader(t *testing.T) {
 		assertKeys(envelope, keys)
 		for _, item := range wire.Items {
 			assertKeys(item, "number title state head_sha base_ref base_sha ci_state mergeability complete run_count run_counts attempt_count recent_runs latest_attempts")
+			var number int64
+			if err := json.Unmarshal(item["number"], &number); err != nil {
+				t.Fatal(err)
+			}
+			numbers = append(numbers, number)
 		}
 		cursor = wire.Cursor
+	}
+	if !slices.Equal(numbers, []int64{4, 9, 2}) || cursor != "" {
+		t.Fatalf("all-queue continuation: numbers=%v cursor=%q", numbers, cursor)
 	}
 }
 

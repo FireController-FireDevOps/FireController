@@ -87,7 +87,7 @@ Merged PRs remain in the queue as completed history. Removing a previously visib
 
 The browser exposes Reviews, PR history and run-finding pages, with source timestamps, incomplete or missing data, head mismatches, historical counts and source coverage limitations visible. It escapes imported text and generates external PR/commit links only from the verified project repository. It does not render imported HTML or accept arbitrary link destinations. “Refresh visible data” rereads the stored snapshot; it neither refreshes GitHub nor starts a review. These pages have no timer-based polling or new live transport. The [browser guide](browser-guide.md) owns connection privacy and packaging.
 
-An initial installation may populate this boundary through a small explicit import. Profile-bound CLI commands `reviews queue`, `reviews pull`, `reviews runs`, `reviews attempts` and `reviews run`, plus the five matching [MCP read tools](mcp.md), inspect these stored projections without provider work. Queue/run/attempt tools default to five entries, while explicit run detail loads full findings. Snapshot selectors retain historical consistency. Startup conversion is limited to the supported retained-review schema. Optional [native executors](review-execution.md) publish retained native evidence through their own trusted path. Direct observation append is not exposed as a worker tool; explicit prepared import and transfer use the project-management CLI/MCP boundary.
+An initial installation may populate this boundary through a small explicit import. Profile-bound CLI commands `reviews queue`, `reviews pull`, `reviews runs`, `reviews attempts` and `reviews run`, plus the five matching [MCP read tools](mcp.md), inspect these stored projections without provider work. Queue/run/attempt tools default to five entries, while explicit run detail loads full findings. Snapshot selectors retain historical consistency. Startup validates the current retained-review schema. Optional [native executors](review-execution.md) publish retained native evidence through their own trusted path. Direct observation append is not exposed as a worker tool; explicit prepared import and transfer use the project-management CLI/MCP boundary.
 
 ## Validation status
 
@@ -129,7 +129,7 @@ Focused regressions grow the workspace through actual native publication beyond 
 
 ## Retained history and bounded archives
 
-The [retained history contract](review-history-growth.md) owns immutable versions, membership, current summaries, migrations and backup validation. PR detail remains compact regardless of archive growth. The browser reads one explicit attempt page at a time, preserving snapshot-bound continuation and original producer identity. Optional observed diff, draft and merge-time metadata remains display evidence, never admission or coverage authority.
+The [retained history contract](review-history-growth.md) owns immutable versions, membership, current summaries, startup validation and backups. PR detail remains compact regardless of archive growth. The browser reads one explicit attempt page at a time, preserving snapshot-bound continuation and original producer identity. Optional observed diff, draft and merge-time metadata remains display evidence, never admission or coverage authority.
 
 ## Agent reads and restored review history
 

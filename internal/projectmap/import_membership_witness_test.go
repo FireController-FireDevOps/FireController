@@ -3,7 +3,7 @@ package projectmap
 import (
 	"database/sql"
 	"errors"
-	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -79,60 +79,32 @@ func TestImportMembershipAloneWitnessesExactRevisionBoundaries(t *testing.T) {
 	}
 }
 
-func TestImportMembershipIndexRepairsOlderV11AndRefusesConflictingName(t *testing.T) {
-	for _, conflicting := range []bool{false, true} {
-		name := "missing"
-		if conflicting {
-			name = "conflicting"
+func TestImportMembershipIndexRefusesMissingOrConflictingDefinition(t *testing.T) {
+	for _, declaration := range []string{
+		"",
+		"CREATE INDEX project_map_import_membership_source_revision ON project_map_import_membership(item_key)",
+	} {
+		store, err := core.Open(t.Context(), filepath.Join(t.TempDir(), "data"))
+		if err != nil {
+			t.Fatal(err)
 		}
-		t.Run(name, func(t *testing.T) {
-			dir := t.TempDir()
-			if err := os.Chmod(dir, 0700); err != nil {
-				t.Fatal(err)
-			}
-			store, err := core.Open(t.Context(), dir)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer store.Close()
-			if err := jobs.EnsureSchema(t.Context(), store); err != nil {
-				t.Fatal(err)
-			}
-			if err := EnsureSchema(t.Context(), store); err != nil {
-				t.Fatal(err)
-			}
-			db := store.DB()
-			if _, err := db.ExecContext(t.Context(), `DROP TABLE project_map_import_latest_occurrences;
- DROP INDEX project_map_import_membership_source_revision;
- UPDATE metadata SET value='11' WHERE key='schema:project_map'`); err != nil {
-				t.Fatal(err)
-			}
-			if conflicting {
-				if _, err := db.ExecContext(t.Context(), strings.Replace(ImportMembershipSourceRevisionIndexSchemaSQL(), "source_revision)", "item_key)", 1)); err != nil {
-					t.Fatal(err)
-				}
-			}
-			err = EnsureSchema(t.Context(), store)
-			wantStamp := "12"
-			if conflicting {
-				var domain *core.Error
-				if !errors.As(err, &domain) || domain.Code != "schema_invalid" {
-					t.Fatalf("accepted incompatible name: %v", err)
-				}
-				wantStamp = "11"
-			} else {
-				if err != nil {
-					t.Fatalf("old v11 without derived index: %v", err)
-				}
-				var ddl string
-				if err := db.QueryRowContext(t.Context(), `SELECT sql FROM sqlite_schema WHERE name='project_map_import_membership_source_revision'`).Scan(&ddl); err != nil || !SchemaDefinitionsMatch(ddl, ImportMembershipSourceRevisionIndexSchemaSQL()) {
-					t.Fatalf("startup installed wrong membership index: %q, %v", ddl, err)
-				}
-			}
-			var stamp string
-			if err := db.QueryRowContext(t.Context(), `SELECT value FROM metadata WHERE key='schema:project_map'`).Scan(&stamp); err != nil || stamp != wantStamp {
-				t.Fatalf("wrong schema version: got %q want %q, %v", stamp, wantStamp, err)
-			}
-		})
+		defer store.Close()
+		if err := jobs.EnsureSchema(t.Context(), store); err != nil {
+			t.Fatal(err)
+		}
+		if err := EnsureSchema(t.Context(), store); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := store.DB().Exec("DROP INDEX project_map_import_membership_source_revision; " + declaration); err != nil {
+			t.Fatal(err)
+		}
+		var failure *core.Error
+		if err := EnsureSchema(t.Context(), store); !errors.As(err, &failure) || failure.Code != "schema_invalid" {
+			t.Fatalf("startup accepted an incompatible membership index: %v", err)
+		}
+		var count int
+		if err := store.DB().QueryRow("SELECT count(*) FROM sqlite_schema WHERE name='project_map_import_membership_source_revision' AND sql=?", declaration).Scan(&count); err != nil || (count == 1) != (declaration != "") {
+			t.Fatalf("startup changed the index: count=%d, err=%v", count, err)
+		}
 	}
 }

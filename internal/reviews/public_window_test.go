@@ -224,22 +224,11 @@ func TestPublicSiteSparseHistoryRefreshUnderOrdinaryWrites(t *testing.T) {
 	}
 	snapshot := publicWindowArchive(t, f, 1, []PullInput{pull})
 	historical := historyMigrationRead(t, f, "/pulls/1?snapshot="+snapshot)
-	// Exercise the real v5-to-v6 backfill across multiple 256-row pages,
-	// retaining the same private snapshot before ordinary writes resume.
-	if _, err := f.store.DB().Exec(`DROP TABLE review_current_run_order`); err != nil {
-		t.Fatal(err)
-	}
-	removeMetadataForPre7Fixture(t, f.store)
-	if _, err := f.store.DB().Exec(`UPDATE metadata SET value='5' WHERE key='schema:reviews'`); err != nil {
-		t.Fatal(err)
-	}
-	migrationStarted := time.Now()
 	if err := EnsureSchema(t.Context(), f.store); err != nil {
-		t.Fatal("multi-page current-run index migration failed", err)
+		t.Fatal("current-run index failed startup validation", err)
 	}
-	t.Logf("schema6 backfill of 4097 current runs: %s", time.Since(migrationStarted))
 	if got := historyMigrationRead(t, f, "/pulls/1?snapshot="+snapshot); !reflect.DeepEqual(got, historical) {
-		t.Fatal("multi-page index migration changed pinned historical response")
+		t.Fatal("startup changed pinned historical response")
 	}
 	if err := publicsite.EnsureSchema(t.Context(), f.store); err != nil {
 		t.Fatal(err)

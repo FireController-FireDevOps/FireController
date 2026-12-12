@@ -951,9 +951,7 @@ func TestMapPositionReplaysActualPredecessorReceipt(t *testing.T) {
 	const rawReceipt = `{"id":"map_entry_09f3c592b6a2610b039645fcf095894c","revision":1,"outcome":"created"}`
 	const fingerprint = "b552418c17c39df45b55dec43f1317a1739c935ff2939d63622adf9524342be8"
 	const createdBy = "principal_85d9437bb99c8b02c43d28426d7d4707"
-	f := setupWithMapSchema(t, func(ctx context.Context, s *core.Store) error {
-		return s.EnsureSchema(ctx, "project_map", preSectionMigrations[:1]...)
-	})
+	f := setup(t)
 	f.project, f.worker = "project_90349bcd873d8ecaef1b4ecd87e90056", "worker_c9b8f5b8f0ea5c9aebbba274836087bb"
 	var entry projectmap.Entry
 	if err := json.Unmarshal([]byte(rawState), &entry); err != nil {
@@ -982,7 +980,7 @@ func TestMapPositionReplaysActualPredecessorReceipt(t *testing.T) {
 	}
 	var live string
 	if err := f.store.DB().QueryRow(`SELECT state_json FROM project_map_entries WHERE project_id=? AND id=?`, f.project, entry.ID).Scan(&live); err != nil || live != rawState {
-		t.Fatalf("migration changed live predecessor state bytes: %v", err)
+		t.Fatalf("startup changed live predecessor state bytes: %v", err)
 	}
 	before := f.importState()
 	for _, body := range []string{rawRequest, strings.TrimSuffix(rawRequest, "}") + `,"position":0}`} {

@@ -11,7 +11,6 @@ import (
 
 	"github.com/benhook1013/FireController/internal/core"
 	"github.com/benhook1013/FireController/internal/jobs"
-	"modernc.org/sqlite"
 )
 
 func TestHistoryContinuationUsesRevisionIndexRange(t *testing.T) {
@@ -212,54 +211,32 @@ func TestEditorialPageUsesPositionIndexWithoutSortingBodies(t *testing.T) {
 }
 
 func TestProjectMapStartupRejectsPreSectionTableWithCanonicalIndex(t *testing.T) {
-	for _, version := range []string{"8", "9", "10", "11", "12"} {
-		t.Run(version, func(t *testing.T) {
-			dir := t.TempDir()
-			if err := os.Chmod(dir, 0700); err != nil {
-				t.Fatal(err)
-			}
-			store, err := core.Open(t.Context(), dir)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer store.Close()
-			if err := jobs.EnsureSchema(t.Context(), store); err != nil {
-				t.Fatal(err)
-			}
-			if err := EnsureSchema(t.Context(), store); err != nil {
-				t.Fatal(err)
-			}
-			db := store.DB()
-			if _, err := db.ExecContext(t.Context(), `DROP TABLE project_map_entries;`+mapEntriesVersionOneDDL+editorialIndexDDL); err != nil {
-				t.Fatal(err)
-			}
-			if version != "12" {
-				if _, err := db.ExecContext(t.Context(), `DROP TABLE project_map_import_latest_occurrences;
- UPDATE metadata SET value=? WHERE key='schema:project_map'`, version); err != nil {
-					t.Fatal(err)
-				}
-			}
-			if version != "11" && version != "12" {
-				drop := "DROP INDEX project_map_import_membership_source_revision; DROP TABLE project_map_import_initial_captures"
-				if version != "10" {
-					drop += "; DROP TABLE project_map_import_first_captures"
-				}
-				if version == "8" {
-					drop += "; DROP TABLE project_map_import_source_proofs"
-				}
-				if _, err := db.ExecContext(t.Context(), drop); err != nil {
-					t.Fatal(err)
-				}
-			}
-			var failure *core.Error
-			if err := EnsureSchema(t.Context(), store); !errors.As(err, &failure) || failure.Code != "schema_invalid" {
-				t.Fatalf("v%s startup accepted the pre-section CHECK: %v", version, err)
-			}
-			var stamp string
-			if err := db.QueryRowContext(t.Context(), `SELECT value FROM metadata WHERE key='schema:project_map'`).Scan(&stamp); err != nil || stamp != version {
-				t.Fatalf("failed startup changed v%s stamp to %q: %v", version, stamp, err)
-			}
-		})
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	store, err := core.Open(t.Context(), dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	if err := jobs.EnsureSchema(t.Context(), store); err != nil {
+		t.Fatal(err)
+	}
+	if err := EnsureSchema(t.Context(), store); err != nil {
+		t.Fatal(err)
+	}
+	db := store.DB()
+	if _, err := db.ExecContext(t.Context(), `DROP TABLE project_map_entries;`+mapEntriesVersionOneDDL+editorialIndexDDL); err != nil {
+		t.Fatal(err)
+	}
+	var failure *core.Error
+	if err := EnsureSchema(t.Context(), store); !errors.As(err, &failure) || failure.Code != "schema_invalid" {
+		t.Fatalf("startup accepted the pre-section CHECK: %v", err)
+	}
+	var stamp string
+	if err := db.QueryRowContext(t.Context(), `SELECT value FROM metadata WHERE key='schema:project_map'`).Scan(&stamp); err != nil || stamp != "12" {
+		t.Fatalf("failed startup changed the stamp to %q: %v", stamp, err)
 	}
 }
 
@@ -480,67 +457,27 @@ var CapturedEntryRevisionRowForTest = capturedEntryRevisionRow
 var ImportRecordRowForTest = importRecordRow
 var DecodeImportRecordForTest = decodeImportRecord
 
-func TestImportBindingDuplicateScanRequiresExactStartupWitness(t *testing.T) {
-	canonical := ImportIdentitySchemaSQL()
-	altered := strings.Replace(canonical, "UNIQUE(project_id,entry_id)", "UNIQUE(project_id,source_key,entry_id)", 1)
-	if altered == canonical {
-		t.Fatal("fixture must change the indexed identity scope")
+func TestImportBindingScanRefusesDuplicateEntryAcrossSources(t *testing.T) {
+	db, err := sql.Open("sqlite", ":memory:")
+	if err != nil {
+		t.Fatal(err)
 	}
-	for _, tc := range []struct {
-		name, ddl          string
-		startup, duplicate bool
-		wantScan           bool
-	}{
-		{"canonical startup", canonical, true, false, false},
-		{"canonical backup", canonical, false, true, true},
-		{"weaker uniqueness at startup", altered, true, true, true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			db, err := sql.Open("sqlite", ":memory:")
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer db.Close()
-			conn, err := db.Conn(t.Context())
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer conn.Close()
-			if _, err := conn.ExecContext(t.Context(), tc.ddl+
-				`CREATE TABLE project_map_import_items(project_id TEXT NOT NULL, source_key TEXT NOT NULL, item_key TEXT NOT NULL, entry_id TEXT NOT NULL, PRIMARY KEY(project_id,source_key,item_key));`); err != nil {
-				t.Fatal(err)
-			}
-			entry := "other"
-			if tc.duplicate {
-				entry = "shared"
-			}
-			if _, err := conn.ExecContext(t.Context(), `INSERT INTO project_map_import_items VALUES('project','source-one','item','shared'),('project','source-two','item',?)`, entry); err != nil {
-				t.Fatal(err)
-			}
-			readCatalog := false
-			if err := conn.Raw(func(driverConn any) error {
-				return driverConn.(sqlite.AuthorizerRegisterer).RegisterAuthorizer(func(action sqlite.AuthorizerActionCode, arg1, _, _, _ string) sqlite.AuthorizerReturnCode {
-					if action == sqlite.AuthRead && arg1 == "project_map_import_items" {
-						readCatalog = true
-					}
-					return sqlite.AuthorizerOK
-				})
-			}); err != nil {
-				t.Fatal(err)
-			}
-			err = validateImportBindingUniqueness(t.Context(), conn, tc.startup)
-			if tc.duplicate {
-				var classified *core.Error
-				if !errors.As(err, &classified) || classified.Code != "storage_unavailable" {
-					t.Fatalf("duplicate binding lost storage refusal: %v", err)
-				}
-			} else if err != nil {
-				t.Fatal(err)
-			}
-			if readCatalog != tc.wantScan {
-				t.Fatalf("catalog read=%t, want %t", readCatalog, tc.wantScan)
-			}
-		})
+	defer db.Close()
+	if _, err := db.ExecContext(t.Context(), `CREATE TABLE project_map_import_items(
+		project_id TEXT NOT NULL, source_key TEXT NOT NULL, item_key TEXT NOT NULL,
+		entry_id TEXT NOT NULL, PRIMARY KEY(project_id,source_key,item_key));
+		INSERT INTO project_map_import_items VALUES('project','source-one','item','shared');`); err != nil {
+		t.Fatal(err)
+	}
+	if err := validateImportBindingUniqueness(t.Context(), db); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(t.Context(), `INSERT INTO project_map_import_items VALUES('project','source-two','item','shared');`); err != nil {
+		t.Fatal(err)
+	}
+	var failure *core.Error
+	if err := validateImportBindingUniqueness(t.Context(), db); !errors.As(err, &failure) || failure.Code != "storage_unavailable" {
+		t.Fatalf("duplicate binding lost storage refusal: %v", err)
 	}
 }
 

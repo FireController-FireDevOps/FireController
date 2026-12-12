@@ -1,31 +1,12 @@
 package reviews
 
 import (
-	"context"
-	"database/sql"
 	"fmt"
 	"reflect"
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/benhook1013/FireController/internal/core"
 )
-
-func topologyRetainedV16(t *testing.T) *apiFixture {
-	t.Helper()
-	// Run the actual v16 migration sequence and the ordinary journal writer
-	// against it. Never manufacture an older image by rewinding a version.
-	return newAPIFixtureWithSchema(t, func(ctx context.Context, store *core.Store) error {
-		migrations := append(reviewMigrationsThroughV15(), ReviewSizeCompletionSchemaSQL())
-		return store.EnsureSchemaWithCompatibility(ctx, "reviews", migrations, reconcileReviewSchemaLineage, func(ctx context.Context, conn *sql.Conn) error {
-			if err := ensureCurrentReviewIndexes(ctx, conn); err != nil {
-				return err
-			}
-			return backfillReviewSizeCompletion(ctx, conn)
-		})
-	})
-}
 
 func topologyOrdinaryTimeline(t *testing.T, f *apiFixture, patch bool) {
 	t.Helper()
@@ -200,42 +181,8 @@ func TestReviewTopologyJournalTracksExactClaimsAndRetirement(t *testing.T) {
 	}
 }
 
-func TestReviewTopologyUpgradePreservesReadableV16WindowAndStartupFence(t *testing.T) {
-	f := topologyRetainedV16(t)
-	topologyOrdinaryTimeline(t, f, false)
-	if err := ReviewTopologyLayout(t.Context(), f.store.DB(), false); err != nil {
-		t.Fatal("v16 unexpectedly has the new layout", err)
-	}
-	if _, err := f.store.DB().ExecContext(t.Context(), `INSERT INTO metadata(key,value) VALUES(?,'3')`, core.ReviewHistoryFloorPrefix+f.project); err != nil {
-		t.Fatal(err)
-	}
-	if err := EnsureSchema(t.Context(), f.store); err != nil {
-		t.Fatal("authentic v16 shape did not upgrade", err)
-	}
-	if err := ReviewTopologyLayout(t.Context(), f.store.DB(), true); err != nil {
-		t.Fatal(err)
-	}
-	topologyCompareLegacy(t, f, 3, 7)
-	var first int64
-	if err := f.store.DB().QueryRowContext(t.Context(), `SELECT min(start_revision) FROM review_topology_claims WHERE project_id=?`, f.project).Scan(&first); err != nil || first != 3 {
-		t.Fatal("migration did not clip crossing proof to the readable floor", first, err)
-	}
-	// The exact earlier migration sequence fails before any compatibility
-	// callback or E/S work can run. This is a startup, not a live-process fence.
-	migrations := append(reviewMigrationsThroughV15(), ReviewSizeCompletionSchemaSQL())
-	if err := f.store.EnsureSchemaWithCompatibility(t.Context(), "reviews", migrations, func(context.Context, *sql.Conn, int) error {
-		t.Fatal("older writer reached compatibility after the newer stamp")
-		return nil
-	}, nil); !strings.Contains(fmt.Sprint(err), "newer than this service") {
-		t.Fatalf("old writer did not refuse the newer database: %v", err)
-	}
-	if err := ValidateReviewSizeCompletion(t.Context(), f.store.DB()); err != nil {
-		t.Fatal("v16 proof was changed by the topology migration", err)
-	}
-}
-
-func TestReviewTopologyMigrationAndJournalSeekAcrossPages(t *testing.T) {
-	f := topologyRetainedV16(t)
+func TestReviewTopologyJournalSeekAcrossPages(t *testing.T) {
+	f := newAPIFixture(t)
 	count := reviewTopologyPage/2 + 3
 	pulls := make([]PullInput, 0, count)
 	numbers := make([]int64, 0, count)
@@ -260,7 +207,7 @@ func TestReviewTopologyMigrationAndJournalSeekAcrossPages(t *testing.T) {
 		t.Fatal("ordinary branch refresh failed", receipt, err)
 	}
 	if err := EnsureSchema(t.Context(), f.store); err != nil {
-		t.Fatal("topology migration exceeded a keyset page", err)
+		t.Fatal("current topology failed to reopen", err)
 	}
 	topologyCompareLegacy(t, f, 1, 3)
 	claims := topologyClaimsAt(t, f, 3)
