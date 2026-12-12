@@ -24,6 +24,8 @@ func sampleRouteDetail() client.ReviewRouteDetail {
 // Controlled response fixtures validate the client, not domain authority.
 func TestReviewRoutesClientExplicitDetailAndPagedRead(t *testing.T) {
 	detail := sampleRouteDetail()
+	detail.SourceFinding.Source = nil
+	detail.SourceFinding.Title = strings.Repeat("é", 2048)
 	var calls atomic.Int64
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
@@ -57,7 +59,7 @@ func TestReviewRoutesClientExplicitDetailAndPagedRead(t *testing.T) {
 	defer server.Close()
 	c := newClient(t, server)
 	got, err := c.ReviewFindingRoute(t.Context(), routeClientID)
-	if err != nil || got.SourceFinding.Detail != detail.SourceFinding.Detail || got.Route.RoutingReason != detail.Route.RoutingReason {
+	if err != nil || got.SourceFinding.Title != detail.SourceFinding.Title || got.SourceFinding.Detail != detail.SourceFinding.Detail || got.Route.RoutingReason != detail.Route.RoutingReason {
 		t.Fatal("explicit original source not preserved", got, err)
 	}
 	first, err := c.ReviewFindingRoutes(t.Context(), 4, client.PageOptions{Limit: 1})

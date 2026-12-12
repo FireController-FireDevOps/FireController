@@ -99,7 +99,7 @@ func TestNotesCommandsDefaultsPartialStateAndExplicitArchives(t *testing.T) {
 	if json.Unmarshal([]byte(invoke("notes", "read", jobOnlyReceipt.ID)), &jobOnly) != nil || jobOnly.WorkerID != "" || jobOnly.JobID != job.ID {
 		t.Fatal("job-only creation retained the profile worker or lost the explicit job", jobOnly)
 	}
-	if json.Unmarshal([]byte(invoke("notes", "list", "--all-workers", "--status", "all")), &page) != nil || len(page.Items) != 3 {
+	if json.Unmarshal([]byte(invoke("notes", "list", "--all-workers", "--status", "all")), &page) != nil || len(page.Items) != 4 {
 		t.Fatal("project list", page)
 	}
 	// Full escaped body file is local/private, with no extra profile identity.

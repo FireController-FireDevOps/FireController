@@ -694,7 +694,7 @@ describe('Api stored review workspace', () => {
     }
   });
 
-  it.each(['2026-10-15T11:15:00.1Z', '2026-10-15T11:15:00,1Z'])('reads retained CLI long titles and Hosted operational fix proof at %s', async recordedAt => {
+  it.each(['2026-10-15T11:15:00.1Z', '2026-10-15T11:15:00,1Z', '2026-10-15T11:15:00+00:60'])('reads retained CLI long titles and Hosted operational fix proof at %s', async recordedAt => {
     setupLocation();
     const client = api();
     await connect(client);
@@ -1093,9 +1093,11 @@ describe('Api binding and bounded reads', () => {
     for (const [name, projectValid, workerValid] of [
       ['Name\u001b[31mred\u001b[0m\u0000\u007f', true, true],
       ['é'.repeat(100), true, true],
-      ['é'.repeat(101), false, false],
+      ['é'.repeat(101), true, false],
+      ['é'.repeat(2048), true, false],
+      ['é'.repeat(2049), false, false],
       ['🔥'.repeat(50), true, true],
-      ['🔥'.repeat(51), false, false],
+      ['🔥'.repeat(51), true, false],
       ['', false, false],
       [123, false, false],
       [null, false, false],

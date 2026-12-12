@@ -122,6 +122,11 @@ func TestBrowserProjectSwitchHTTPOptInLegacyIsolationAndNoEffects(t *testing.T) 
 			if renewed["allow_writes"] != false {
 				t.Fatal("renewal lost selected target ceiling/list")
 			}
+			renewedCookies := w.Result().Cookies()
+			if len(renewedCookies) != 1 || renewedCookies[0].Name != targetCookie.Name {
+				t.Fatalf("expected replacement of the selected cookie, got %v", renewedCookies)
+			}
+			targetCookie = renewedCookies[0]
 			// The former reader can switch back to the original writer without
 			// gaining management, or carrying the source worker to the target.
 			r = makeRequest(other, nextID, `{"project_id":"`+project+`","session_id":"`+strings.Repeat("c", 32)+`"}`, targetCookie)
@@ -185,6 +190,7 @@ func TestBrowserProjectSwitchHTTPStrictBodyOriginAuthenticationAndSelectors(t *t
 				r.Header.Set("Authorization", "Bearer "+f.admin)
 				if kind == "bearer-only" {
 					r.Header.Del("X-FC-Browser-Session")
+					r.Header.Del("Cookie")
 				}
 			case "selector-missing":
 				r.Header.Del("X-FC-Browser-Session")

@@ -273,6 +273,8 @@ func TestJobProgressClientBoundRoutesAndExplicitSinglePages(t *testing.T) {
 				t.Error("explicit zero/empty plan lost")
 			}
 			write(w, 200, client.ChecklistReceipt{ID: "job-one", Revision: 0, JobRevision: 2, Outcome: "unchanged"})
+		case "GET /api/v1/projects/project-one/jobs/job-one/progress/history":
+			write(w, 200, client.Page[client.ProgressHistoryEntry]{Items: []client.ProgressHistoryEntry{{ID: "entry-one", ProjectID: "project-one", JobID: "job-one", Sequence: 1, JobRevision: 2, ActorID: "actor-one", WorkerID: "legacy/worker", Progress: client.Progress{Evidence: []string{}}, CreatedAt: "2026-10-15T00:00:00Z"}}})
 		case "GET /api/v1/projects/project-one/jobs/job-one/checklist/history":
 			if r.URL.Query().Get("limit") != "1" || r.URL.Query().Get("cursor") != "chosen-cursor" {
 				t.Error("history query changed")
@@ -301,7 +303,10 @@ func TestJobProgressClientBoundRoutesAndExplicitSinglePages(t *testing.T) {
 	if history, err := c.JobChecklistHistory(t.Context(), "job-one", client.PageOptions{Limit: 1, Cursor: "chosen-cursor"}); err != nil || len(history.Items) != 1 || history.Items[0].WorkerID != "legacy/worker" {
 		t.Fatalf("retained checklist worker lost: %+v, %v", history, err)
 	}
-	if calls.Load() != 5 {
+	if history, err := c.JobProgressHistory(t.Context(), "job-one", client.PageOptions{}); err != nil || len(history.Items) != 1 || history.Items[0].WorkerID != "legacy/worker" {
+		t.Fatalf("retained progress worker lost: %+v, %v", history, err)
+	}
+	if calls.Load() != 6 {
 		t.Fatal("automatic retry/fanout", calls.Load())
 	}
 }

@@ -15,7 +15,7 @@ const positive = (v: unknown): v is number => Number.isSafeInteger(v) && Number(
 const cursor = (v: unknown): v is string => typeof v === 'string' && v.length > 0 && v.length <= 4096 && !/[\s\p{Cc}]/u.test(v);
 const name = (v: unknown, max: number): v is string => typeof v === 'string' && v.length > 0 && encoder.encode(v).length <= max && !/^\p{White_Space}|\p{White_Space}$/u.test(v) && !/[\p{Cc}\uD800-\uDFFF]/u.test(v);
 // Implicit snapshots preserve the retained project name without repairing it.
-const retainedName = (v: unknown): v is string => typeof v === 'string' && v.length > 0 && encoder.encode(v).length <= 200 && !/[\uD800-\uDFFF]/u.test(v);
+const retainedName = (v: unknown): v is string => typeof v === 'string' && v.length > 0 && encoder.encode(v).length <= 4096 && !/[\uD800-\uDFFF]/u.test(v);
 function stamp(v: unknown): boolean {
   if (typeof v !== 'string' || !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,9})?Z$/u.test(v) || !Number.isFinite(Date.parse(v))) return false;
   const [year, month, day] = v.slice(0, 10).split('-').map(Number);

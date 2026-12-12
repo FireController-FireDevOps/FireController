@@ -429,18 +429,8 @@ func (s *Store) pruneBrowserSwitchSessions(r *http.Request, current *http.Cookie
 	if bytes > browserSessionCookieBudget || count != 2 {
 		return nil, Fail("conflict", "The browser session cookie budget cannot preserve this switch; connect again.", 409)
 	}
-	slices.SortFunc(candidates, func(a, b retained) int {
-		if a.expires > b.expires {
-			return -1
-		}
-		if a.expires < b.expires {
-			return 1
-		}
-		return strings.Compare(a.cookie.Name, b.cookie.Name)
-	})
-	// Use the same post-decode, post-sort clock sample for the target and
-	// the siblings we keep. Per-cookie samples can disagree after a wall-clock
-	// correction and retain cookies outside the target's accounting snapshot.
+	// Use the same post-decode clock sample for the target and siblings.
+	// Per-cookie samples can disagree after a wall-clock correction.
 	finalSample := sampleTime()
 	age := browserSwitchMaxAge(current.Expires.Sub(finalSample))
 	if !browserSessionExpiryValid(current.Expires.Unix(), finalSample) || age < 1 {
@@ -453,12 +443,11 @@ func (s *Store) pruneBrowserSwitchSessions(r *http.Request, current *http.Cookie
 			continue
 		}
 		size := len(candidate.cookie.Name) + len(candidate.cookie.Value) + 3
-		if count < browserSessionCookieLimit && bytes+size <= browserSessionCookieBudget {
-			count++
-			bytes += size
-			continue
+		if count >= browserSessionCookieLimit || bytes+size > browserSessionCookieBudget {
+			return nil, Fail("browser_switch_capacity", "There is no room to switch without signing out another tab. Disconnect another tab and try again.", 409)
 		}
-		expireCookie(candidate.cookie.Name)
+		count++
+		bytes += size
 	}
 	current.MaxAge = age
 	return expired, nil
