@@ -9,6 +9,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -16,6 +17,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -86,8 +88,8 @@ func TestPackagedBrowserSmoke(t *testing.T) {
 	command.Env, command.SysProcAttr, command.WaitDelay = env, &syscall.SysProcAttr{Setpgid: true}, time.Second
 	output, stderr := &browserOutput{}, &boundedOutput{}
 	command.Stdout, command.Stderr = output, stderr
-	if command.Start() != nil {
-		t.Fatal("packaged browser driver could not start")
+	if err := command.Start(); err != nil {
+		t.Fatalf("packaged browser driver could not start: %s", browserDriverExit(err))
 	}
 	done := make(chan error, 1)
 	go func() { done <- command.Wait() }()
@@ -114,18 +116,18 @@ func TestPackagedBrowserSmoke(t *testing.T) {
 		lastProgress := safeBrowserProgress(config["progress_file"], time.Now())
 		_ = syscall.Kill(-command.Process.Pid, syscall.SIGTERM)
 		select {
-		case <-done:
+		case err = <-done:
 			joined = true
 		case <-time.After(stepTimeout):
 		}
-		t.Fatalf("packaged browser workload exceeded %s: last_observed=%s", browserWorkloadBudget, lastProgress)
+		t.Fatalf("packaged browser workload exceeded %s: %s; last_observed=%s", browserWorkloadBudget, output.failureDiagnostic(err, stderr), lastProgress)
 	}
 	if err != nil || stderr.len() != 0 || output.len() > 64<<10 {
 		stage := "before-browser-start"
 		if output.browserPID() > 1 {
 			stage = "after-browser-start"
 		}
-		t.Fatalf("packaged browser failed at phase=%s stage=%s stderr_bytes=%d driver_exit=%t last_observed=%s; raw output withheld to protect fixture credentials", output.safePhase(), stage, stderr.len(), err != nil, safeBrowserProgress(config["progress_file"], time.Now()))
+		t.Fatalf("packaged browser failed: %s; stage=%s last_observed=%s", output.failureDiagnostic(err, stderr), stage, safeBrowserProgress(config["progress_file"], time.Now()))
 	}
 	lines := bytes.Split(bytes.TrimSpace(output.bytes()), []byte("\n"))
 	var result struct {
@@ -183,6 +185,43 @@ func (o *browserOutput) Write(p []byte) (int, error) {
 	return n, err
 }
 func (o *browserOutput) browserPID() int { o.pidMu.Lock(); defer o.pidMu.Unlock(); return o.pid }
+
+// Only fixed codes from Node's error envelope are safe to report. The error
+// message, call log, and other stdout/stderr can contain fixture credentials.
+var browserDriverNodeError = regexp.MustCompile(`(?m)^\s*code: '(ERR_MODULE_NOT_FOUND|MODULE_NOT_FOUND|ERR_UNKNOWN_FILE_EXTENSION|ERR_UNHANDLED_ERROR|EACCES|ENOENT|EADDRINUSE)'[,]?$|^(SyntaxError|TypeError|ReferenceError|RangeError):`)
+
+func (o *browserOutput) failureDiagnostic(err error, stderr *boundedOutput) string {
+	detail := o.safePhase()
+	if detail != "driver-start-or-cleanup" {
+		detail = "phase=" + detail
+	} else if match := browserDriverNodeError.FindSubmatch(stderr.bytes()); match != nil {
+		detail = "node_error=" + string(match[1]) + string(match[2])
+	} else if o.len() > 64<<10 {
+		detail = "driver stdout exceeded 64 KiB"
+	} else if stderr.len() != 0 {
+		detail = "unexpected driver stderr"
+	} else {
+		detail = "driver produced no recognized failure record"
+	}
+	return fmt.Sprintf("%s; process=%s stderr_bytes=%d", detail, browserDriverExit(err), stderr.len())
+}
+
+func browserDriverExit(err error) string {
+	var exit *exec.ExitError
+	var errno syscall.Errno
+	switch {
+	case err == nil:
+		return "exit status 0"
+	case errors.As(err, &exit):
+		return exit.ProcessState.String()
+	case errors.As(err, &errno):
+		return errno.Error()
+	case errors.Is(err, exec.ErrWaitDelay):
+		return "driver output pipes did not close after exit"
+	default:
+		return fmt.Sprintf("driver process error (%T)", err)
+	}
+}
 
 func (o *browserOutput) safePhase() string {
 	for _, line := range bytes.Split(o.bytes(), []byte("\n")) {
@@ -447,6 +486,20 @@ func (o *browserOutput) safePhase() string {
 		}
 	}
 	return "driver-start-or-cleanup"
+}
+
+func TestBrowserDriverFailureDiagnostic(t *testing.T) {
+	const secret = "PRIVATE_SENTINEL"
+	stderr := &boundedOutput{}
+	_, _ = stderr.Write([]byte("Error [ERR_MODULE_NOT_FOUND]: Cannot find package '" + secret + "'\n  code: 'ERR_MODULE_NOT_FOUND'\n"))
+	out := &browserOutput{}
+	if got := out.failureDiagnostic(exec.ErrWaitDelay, stderr); !strings.HasPrefix(got, "node_error=ERR_MODULE_NOT_FOUND; process=driver output pipes did not close after exit") || strings.Contains(got, secret) {
+		t.Fatal("Node startup cause was lost or unsafe", got)
+	}
+	_, _ = out.Write([]byte(`{"state":"FAIL","phase":"configuration","failure_class":"assertion","message":"PRIVATE_SENTINEL"}`))
+	if got := out.failureDiagnostic(nil, stderr); !strings.HasPrefix(got, "phase=configuration;") || strings.Contains(got, secret) {
+		t.Fatal("structured browser cause was lost or unsafe", got)
+	}
 }
 
 // Exercise the same helper as the driver with genuine Playwright failures.
