@@ -230,6 +230,11 @@ func (e *Engine) requireCLIAdmissionCapacity(ctx context.Context, tx *sql.Tx, o 
 	if err != nil {
 		return allowanceUnavailable()
 	}
+	// Recheck the original attempt-bound measurement at final admission.
+	// Forecast freshness and time spent publishing preparation are not proof.
+	if !freshAllowanceObservation(record.Observation.ObservedAt, time.Now()) {
+		return sourceHold("allowance_unavailable")
+	}
 	admitted, err := cliAdmittedSince(ctx, tx, a.Provider, a.Account, a.ID, at)
 	if err != nil {
 		return err
