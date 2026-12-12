@@ -1,6 +1,7 @@
 package reviews
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -68,8 +69,16 @@ func readRunDetail(ctx context.Context, tx *sql.Tx, meta snapshotMeta, runID str
 }
 
 func encodedRunDetailSize(response RunDetailResponse) (int, error) {
-	body, err := json.Marshal(response)
-	return len(body) + 1, err
+	body, err := encodeRunDetailJSON(response, true)
+	return len(body), err
+}
+
+func encodeRunDetailJSON(value any, escapeHTML bool) ([]byte, error) {
+	var body bytes.Buffer
+	encoder := json.NewEncoder(&body)
+	encoder.SetEscapeHTML(escapeHTML)
+	err := encoder.Encode(value)
+	return body.Bytes(), err
 }
 
 // Reject an oversized adjudication before copying a snapshot and updating its

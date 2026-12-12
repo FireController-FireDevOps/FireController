@@ -514,13 +514,16 @@ func runDetail(store *core.Store) http.HandlerFunc {
 		if view == "display" {
 			addFindingDisplaySeverity(&response)
 		}
+		// External Hosted pages need room for both the source finding and its
+		// settlement proof. Optional HTML escapes only inflate this JSON response.
+		escapeHTML := !paged || response.Run.Source != externalHostedSource
 		if paged {
 			if start > 0 && start >= len(response.Findings) {
 				core.WriteError(w, validationError("The cursor position is unavailable in this review run."))
 				return
 			}
 			snapshot := response.SnapshotID
-			response, err = fitRunDetailPage(response, start, func(position int) string {
+			response, err = fitRunDetailPage(response, start, escapeHTML, func(position int) string {
 				return store.Cursor(scope, filter, encodePosition(snapshot, position))
 			})
 			if err != nil {
@@ -528,18 +531,19 @@ func runDetail(store *core.Store) http.HandlerFunc {
 				return
 			}
 		}
-		body, err := json.Marshal(response)
-		if err != nil || len(body)+1 > maxRunDetailBytes {
+		body, err := encodeRunDetailJSON(response, escapeHTML)
+		if err != nil || len(body) > maxRunDetailBytes {
 			core.WriteError(w, runDetailTooLarge())
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("Cache-Control", "no-store")
 		if w.Header().Get("X-Request-ID") == "" {
 			w.Header().Set("X-Request-ID", core.NewID("request"))
 		}
 		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write(append(body, '\n'))
+		_, _ = w.Write(body)
 	}
 }
 

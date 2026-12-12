@@ -190,7 +190,7 @@ func TestExternalHostedSettlementKeepsNearCapEvidenceReadable(t *testing.T) {
 		SourceRunID: "publication:aaaaaaaa-1111-1111-1111-111111111111",
 		HeadSHA:     head, Channel: "hosted", Scope: "external publication", Outcome: "completed",
 		Complete: true, Attributable: true, StartedAt: finished, FinishedAt: finished,
-		Found: 32, Findings: []reviews.Finding{},
+		Found: 64, Findings: []reviews.Finding{},
 	}
 	scope := core.Scope{ProjectID: attemptProject, PrincipalID: "service-lifecycle-sync"}
 	publish := func(run reviews.RunInput) {
@@ -212,12 +212,12 @@ func TestExternalHostedSettlementKeepsNearCapEvidenceReadable(t *testing.T) {
 	for i := range run.Found {
 		finding := reviews.Finding{
 			SourceFindingID: fmt.Sprintf("original-%d", i), Title: "Original finding",
-			Detail: strings.Repeat("<", 20<<10) + fmt.Sprint(i), Severity: "medium", Disposition: "unadjudicated",
+			Detail: strings.Repeat(`"`, 31<<10) + fmt.Sprint(i), Severity: "medium", Disposition: "unadjudicated",
 		}
 		run.Findings = append(run.Findings, finding)
 		selected.Findings = append(selected.Findings, ExternalHostedDecision{
-			FindingID: finding.SourceFindingID, Disposition: "accepted", Reason: strings.Repeat("<", 2048),
-			FixSHA: strings.Repeat("c", 40), ProofNote: strings.Repeat(">", 2048),
+			FindingID: finding.SourceFindingID, Disposition: "accepted", Reason: strings.Repeat(`"`, 2048),
+			FixSHA: strings.Repeat("c", 40), ProofNote: strings.Repeat(`\`, 2048),
 		})
 	}
 	publish(run)

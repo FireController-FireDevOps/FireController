@@ -1,7 +1,6 @@
 package reviews
 
 import (
-	"encoding/json"
 	"math"
 	"net/url"
 	"strings"
@@ -36,22 +35,23 @@ func runDetailPageSelection(store *core.Store, scope core.Scope, query url.Value
 
 // fitRunDetailPage packs whole findings, counting each finding's actual JSON
 // bytes and the envelope, including a continuation cursor and the final newline.
-func fitRunDetailPage(detail RunDetailResponse, start int, cursorAfter func(int) string) (RunDetailResponse, error) {
+func fitRunDetailPage(detail RunDetailResponse, start int, escapeHTML bool, cursorAfter func(int) string) (RunDetailResponse, error) {
 	page := detail
 	page.Findings = detail.Findings[start:start]
-	size, err := encodedRunDetailSize(page)
+	body, err := encodeRunDetailJSON(page, escapeHTML)
 	if err != nil {
 		return page, err
 	}
+	size := len(body)
 	if size > maxRunDetailBytes {
 		return page, runDetailTooLarge()
 	}
 	for i := start; i < len(detail.Findings); i++ {
-		body, err := json.Marshal(detail.Findings[i])
+		body, err := encodeRunDetailJSON(detail.Findings[i], escapeHTML)
 		if err != nil {
 			return page, err
 		}
-		size += len(body)
+		size += len(body) - 1 // No separate newline for an array element.
 		if i > start {
 			size++ // Array comma.
 		}
@@ -105,7 +105,7 @@ func checkRunDetailCapacity(detail RunDetailResponse, paged bool) error {
 		detail.Findings[i].DisplaySeverity = "critical"
 	}
 	for start := 0; ; {
-		page, err := fitRunDetailPage(detail, start, func(int) string { return cursor })
+		page, err := fitRunDetailPage(detail, start, detail.Run.Source != externalHostedSource, func(int) string { return cursor })
 		if denied, ok := err.(*core.Error); ok && denied.Code == "response_too_large" {
 			return runDetailCapacity()
 		}
