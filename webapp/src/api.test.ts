@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Api, ApiError, validateMessageEventPage, withBrowserCookieLock } from './api';
+import { errorText } from './workspace';
 
 const project = { id: 'project_one', name: 'Test project', github_repository_id: 123, repository: 'owner/repository' };
 const worker = { id: 'worker_one', project_id: 'project_one', name: 'Builder' };
@@ -1815,6 +1816,28 @@ describe('browser shared cookie admission', () => {
     expect(request).toHaveBeenCalledTimes(2);
     expect(target.browserSession?.session_id).toBe(next);
     expect(source.browserSession).toBeUndefined();
+  });
+
+  it('shows fixed recovery guidance for a bounded cookie-jar capacity refusal', async () => {
+    setupLocation();
+    const selected = 'a'.repeat(32);
+    const service = 'instance_one';
+    const source = Api.resume(project.id, selected, service);
+    const projects = [{ id: project.id, handle: 'one', name: 'One' }, { id: 'project_two', handle: 'two', name: 'Two' }];
+    const fetch = vi.fn()
+      .mockResolvedValueOnce(json({ instance_id: service }))
+      .mockResolvedValueOnce(json(project))
+      .mockResolvedValueOnce(json({ session_id: selected, project_id: project.id, instance_id: service,
+        expires_at: new Date(Date.now() + 3600000).toISOString(), allow_writes: false, can_edit_presentation: false, projects }))
+      .mockResolvedValueOnce(json({ error: { code: 'browser_switch_capacity', message: 'private diagnostic' } }, 409));
+    vi.stubGlobal('fetch', fetch);
+    await source.connect();
+    const failure: unknown = await source.switchBrowserSession('project_two', 'b'.repeat(32)).catch(error => error);
+    expect(failure).toMatchObject({ code: 'browser_switch_capacity', status: 409 });
+    expect((failure as ApiError).message).not.toContain('private diagnostic');
+    expect(errorText(failure)).toBe('Disconnect from FireController in another tab, then try switching projects again.');
+    expect(source.browserSession?.session_id).toBe(selected);
+    expect(fetch).toHaveBeenCalledTimes(4);
   });
 
   it('refuses unavailable browser primitives without dispatch and never reuses a released lease', async () => {

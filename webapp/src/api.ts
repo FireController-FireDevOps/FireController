@@ -20,7 +20,7 @@ const projectHandle = (v: unknown): v is string => typeof v === 'string' && /^[a
 const idPattern = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/;
 const jobStatuses = new Set(['active', 'parked', 'blocked', 'completed']);
 const serverErrorCodes = new Set([
-  'bootstrap_failed', 'configuration_invalid', 'credential_already_configured', 'empty_edit', 'forbidden',
+  'bootstrap_failed', 'browser_switch_capacity', 'configuration_invalid', 'credential_already_configured', 'empty_edit', 'forbidden',
   'idempotency_conflict', 'idempotency_key_required', 'instance_mismatch', 'internal_error', 'invalid_brief',
   'invalid_cursor', 'invalid_filter', 'invalid_query', 'invalid_revision', 'invalid_status', 'invalid_title',
   'method_not_allowed', 'not_found', 'note_not_found', 'worker_not_found', 'overloaded', 'provider_unavailable', 'response_too_large', 'review_held', 'review_capacity', 'resync_required', 'schema_invalid',
