@@ -48,6 +48,8 @@ The combined `job_update` body supports the API's 384 KiB encoded JSON limit, in
 | `presentation_read` | Explicit bound-project appearance snapshot and project-metadata watermark; no provider work or mutation. |
 | `doctor` | No fields; verified instance/project/worker identity, current worker pause, effective [operator variables](operator-variables.md) as `operator_variables` and running client source revision/state. |
 | `var_read` | Optional key; without it every effective [operator variable](operator-variables.md), with it one key's effective value and its instance and project entries. Read-only. |
+| `setting_read` | Required `key`. Reads a registered typed setting, its effective value and both scope revisions. See [auto-restack](review-source.md#auto-restack). |
+| `setting_set` | Required `key`, `scope`, `value`, `expected_revision` and `idempotency_key`. Replaces one live setting value with administrator permission for the selected scope. |
 | `health_issues_list` | Optional `all` and `limit`; open [instance health](instance-health.md) issues, or recent issues of every state. Read-only. |
 | `health_issue_read` | `issue_id`; one instance health issue. Read-only. |
 | `health_issue_resolve` | `issue_id`, `note`, `idempotency_key`; closes an open issue by hand and supersedes its pending notices. |

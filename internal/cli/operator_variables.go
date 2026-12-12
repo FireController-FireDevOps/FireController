@@ -11,6 +11,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/FireController-FireDevOps/FireController/internal/client"
+	"github.com/FireController-FireDevOps/FireController/internal/settingsmodel"
 )
 
 // varsInvocation is the light operator-variable surface:
@@ -25,12 +26,16 @@ type varsInvocation struct {
 	scope                       string
 	expected                    *int64
 	page                        client.PageOptions
+	setting                     bool
 }
 
 func (in *varsInvocation) write() bool { return in.operation == "set" || in.operation == "unset" }
 
-func parseVars(operation string, args []string) (*varsInvocation, bool) {
-	in := &varsInvocation{operation: operation, scope: "instance"}
+func parseVars(operation string, args []string, setting bool) (*varsInvocation, bool) {
+	if setting && operation != "get" && operation != "set" {
+		return nil, false
+	}
+	in := &varsInvocation{operation: operation, scope: "instance", setting: setting}
 	positions := 1
 	allowed := map[string]bool{}
 	switch operation {
@@ -84,7 +89,7 @@ func parseVars(operation string, args []string) (*varsInvocation, bool) {
 	}
 	if positions > 0 {
 		in.name = positional[0]
-		if !client.ValidOperatorVariableKey(in.name) {
+		if !setting && !client.ValidOperatorVariableKey(in.name) {
 			return nil, false
 		}
 	}
@@ -124,6 +129,12 @@ func parseVars(operation string, args []string) (*varsInvocation, bool) {
 		}
 		in.page.Cursor = v
 	}
+	if setting {
+		desc, ok := settingsmodel.Lookup(in.name)
+		if !ok || in.write() && (in.expected == nil || in.key == "" || !desc.ValidValue(in.value) || !desc.ValidScope(in.scope)) {
+			return nil, false
+		}
+	}
 	return in, true
 }
 
@@ -134,10 +145,18 @@ func executeVars(ctx, parent context.Context, c *client.Client, in *varsInvocati
 	case "list":
 		value, err = c.OperatorVariables(ctx)
 	case "get":
-		value, err = c.OperatorVariable(ctx, in.name)
+		if in.setting {
+			value, err = c.Setting(ctx, in.name)
+		} else {
+			value, err = c.OperatorVariable(ctx, in.name)
+		}
 	case "history":
 		value, err = c.OperatorVariableHistory(ctx, in.name, in.scope, in.page)
 	case "set", "unset":
+		if in.setting {
+			value, err = c.SetSetting(ctx, in.key, in.name, settingsmodel.SetRequest{Scope: in.scope, Value: in.value, ExpectedRevision: in.expected})
+			break
+		}
 		key := in.key
 		if key == "" {
 			if key, err = client.NewOperatorVariableKey(); err != nil {
@@ -167,6 +186,9 @@ func executeVars(ctx, parent context.Context, c *client.Client, in *varsInvocati
 		}
 	}
 	if err != nil {
+		if in.setting {
+			return reportDetails(stderr, ExitConfig, diagnostic{Code: "output_failed", Message: "The setting receipt could not be written.", Action: "Recover by retrying the exact key, request and bound instance.", OutcomeUnknown: true})
+		}
 		return reportDetails(stderr, ExitConfig, diagnostic{Code: "output_failed", Message: "The variable receipt could not be written.", Action: "Read the variable with vars get; writes replace state, so repeating the same set is safe.", OutcomeUnknown: true})
 	}
 	return ExitSuccess

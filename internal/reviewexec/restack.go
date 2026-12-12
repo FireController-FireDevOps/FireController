@@ -8,8 +8,10 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
+
+	"github.com/FireController-FireDevOps/FireController/internal/opvars"
+	"github.com/FireController-FireDevOps/FireController/internal/settingsmodel"
 )
 
 // Auto-restack: when a stacked PR's parent moved or merged and its review is
@@ -26,10 +28,12 @@ type RestackTarget struct {
 	PullNumber   int64
 	Head         string
 	Reason       string
+	// BeforePush checks live admission after the restack is prepared.
+	BeforePush func(context.Context) bool
 }
 
 // RestackOutcome reports what one attempt did. Outcome is pushed, conflict,
-// busy (the owner pushed moments ago) or skipped (nothing to do).
+// busy (the owner pushed moments ago), disabled or skipped (nothing to do).
 type RestackOutcome struct {
 	Outcome    string
 	Parent     int64
@@ -134,33 +138,16 @@ const (
 	restackQuiet = 15 * time.Minute
 )
 
-// restackRunning is set once this process runs restacks with at least one
-// restacker, so the owner notice waits for a restack attempt.
-var restackRunning atomic.Bool
-
-// lastRestack is the latest attempt's outcome for a PR head. A failure counts
-// only after it has kept failing for restackFailingFor, so one GitHub blip
-// does not reach the owner.
-func lastRestack(project string, pull int64, head string, now time.Time) string {
-	restacks.mu.Lock()
-	defer restacks.mu.Unlock()
-	record := restacks.last[restackKey(project, pull, head)]
-	if record.outcome.Outcome == "failed" && now.Sub(record.failingSince) < restackFailingFor {
-		return ""
-	}
-	return record.outcome.Outcome
-}
-
-// RestackConflict returns the owner-facing text for a PR head whose last
-// restack conflicted, or "" when there is none.
-func RestackConflict(project string, pull int64, head string) string {
+// restackConflict returns the owner-facing text for a conflicting head or
+// after a head has failed to restack for long enough to need the owner.
+func restackConflict(project string, pull int64, head string, now time.Time) string {
 	restacks.mu.Lock()
 	record, ok := restacks.last[restackKey(project, pull, head)]
 	restacks.mu.Unlock()
 	if !ok {
 		return ""
 	}
-	if record.outcome.Outcome == "failed" && time.Since(record.failingSince) >= restackFailingFor {
+	if record.outcome.Outcome == "failed" && now.Sub(record.failingSince) >= restackFailingFor {
 		return "Review blocked: FireController could not restack this PR onto its parent (see the controller log). Rebase it onto its parent's current head and push."
 	}
 	if record.outcome.Outcome != "conflict" {
@@ -173,38 +160,55 @@ func RestackConflict(project string, pull int64, head string) string {
 	return fmt.Sprintf("Review blocked by conflict: FireController tried to restack this PR onto %s and it conflicts in %s. Merge the parent in yourself, resolve the conflict and push; nothing was pushed for you.", base, strings.Join(record.outcome.Conflicts, ", "))
 }
 
-// restacksPaused stops every automatic restack push.
-const restacksPaused = true
-
-// RunRestacks attempts restacks for blocked stacked PRs until ctx ends.
+// RunRestacks checks for restacks on each tick until ctx ends. The first
+// pass waits for a tick to keep provider reads out of the startup path.
 func (e *Engine) RunRestacks(ctx context.Context, diagnostics io.Writer) {
-	// Paused 12 Dec 2026: a rebase restack dropped three published commits
-	// from #163. Restacks merge now; they resume once a live off switch
-	// exists, so a safety stop never waits behind a deploy.
-	if restacksPaused {
-		unreadDiagnostic(diagnostics, "Auto-restack is paused; no restack will push.")
-		return
-	}
-	restacks.mu.Lock()
-	restackRunning.Store(len(e.restackers) > 0)
-	restacks.mu.Unlock()
 	ticker := time.NewTicker(restackInterval)
 	defer ticker.Stop()
-	checked := false
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			if !checked {
-				// First tick, not startup: keeps provider reads out of the
-				// start-up path.
-				checked = true
-				e.restackPreflight(ctx, diagnostics)
-			}
 			e.restackPass(ctx, diagnostics)
 		}
 	}
+}
+
+func autoRestackEnabled(ctx context.Context, tx *sql.Tx, project string) (bool, error) {
+	setting, err := opvars.ReadSetting(ctx, tx, project, settingsmodel.AutoRestack)
+	return setting.Value == settingsmodel.On, err
+}
+
+func (e *Engine) reportRestackState(project string, enabled bool, diagnostics io.Writer) {
+	restacks.mu.Lock()
+	previous, seen := e.restackStates[project]
+	if e.restackStates == nil {
+		e.restackStates = make(map[string]bool)
+	}
+	e.restackStates[project] = enabled
+	restacks.mu.Unlock()
+	if !seen || previous != enabled {
+		state := settingsmodel.Off
+		if enabled {
+			state = settingsmodel.On
+		}
+		unreadDiagnostic(diagnostics, "Auto-restack %s for project %s", state, project)
+	}
+}
+
+func (e *Engine) restackStillEnabled(ctx context.Context, project string, diagnostics io.Writer) bool {
+	var enabled bool
+	err := readOnly(ctx, e.store.DB(), func(ctx context.Context, tx *sql.Tx) error {
+		var err error
+		enabled, err = autoRestackEnabled(ctx, tx, project)
+		return err
+	})
+	if err != nil && ctx.Err() == nil {
+		unreadDiagnostic(diagnostics, "Auto-restack could not read the setting for project %s: %v", project, err)
+	}
+	e.reportRestackState(project, enabled && err == nil, diagnostics)
+	return enabled && err == nil
 }
 
 func (e *Engine) restackPass(ctx context.Context, diagnostics io.Writer) {
@@ -218,15 +222,65 @@ func (e *Engine) restackPass(ctx context.Context, diagnostics io.Writer) {
 		target     RestackTarget
 		capability string
 	}
+	type projectState struct {
+		enabled    bool
+		repository int64
+		capability string
+	}
+	projects := make(map[string]projectState)
 	var due []candidate
 	now := time.Now()
 	err := readOnly(ctx, e.store.DB(), func(ctx context.Context, tx *sql.Tx) error {
-		pulls, err := blockedPullsFor(ctx, tx, now.Add(-30*time.Minute), restackHolds, true)
+		rows, err := tx.QueryContext(ctx, `SELECT p.id,p.github_repository_id FROM projects p
+ WHERE EXISTS(SELECT 1 FROM review_execution_config c WHERE c.project_id=p.id)
+ AND NOT EXISTS(SELECT 1 FROM project_archives a WHERE a.project_id=p.id)
+ ORDER BY p.id`)
+		if err != nil {
+			return err
+		}
+		for rows.Next() {
+			var project string
+			var repository int64
+			if err = rows.Scan(&project, &repository); err != nil {
+				rows.Close()
+				return err
+			}
+			projects[project] = projectState{repository: repository}
+		}
+		if err = rows.Close(); err != nil {
+			return err
+		}
+		if err = rows.Err(); err != nil {
+			return err
+		}
+		active := 0
+		for project, state := range projects {
+			enabled, err := autoRestackEnabled(ctx, tx, project)
+			if err != nil {
+				unreadDiagnostic(diagnostics, "Auto-restack could not read the setting for project %s: %v", project, err)
+				continue
+			}
+			state.enabled = enabled
+			if enabled {
+				if config, _, err := readConfiguration(ctx, tx, project); err == nil && config.CapabilityID != "" {
+					state.capability = config.CapabilityID
+					active++
+				}
+			}
+			projects[project] = state
+		}
+		if active == 0 {
+			return nil
+		}
+		pulls, err := blockedPullsFor(ctx, tx, now.Add(-30*time.Minute), restackHolds, func(project string) bool {
+			return projects[project].capability != ""
+		})
 		if err != nil {
 			return err
 		}
 		for _, p := range pulls {
-			if !slices.Contains(restackHolds, p.Reason) {
+			state := projects[p.ProjectID]
+			if state.capability == "" || !slices.Contains(restackHolds, p.Reason) {
 				continue
 			}
 			restacks.mu.Lock()
@@ -243,21 +297,24 @@ func (e *Engine) restackPass(ctx context.Context, diagnostics io.Writer) {
 			if busy {
 				continue
 			}
-			config, _, err := readConfiguration(ctx, tx, p.ProjectID)
-			if err != nil {
-				continue
-			}
-			var repository sql.NullInt64
-			if err = tx.QueryRowContext(ctx, `SELECT github_repository_id FROM projects WHERE id=?`, p.ProjectID).Scan(&repository); err != nil || !repository.Valid {
-				continue
-			}
-			due = append(due, candidate{RestackTarget{ProjectID: p.ProjectID, RepositoryID: repository.Int64, PullNumber: p.PullNumber, Head: p.Head, Reason: p.Reason}, config.CapabilityID})
+			due = append(due, candidate{RestackTarget{ProjectID: p.ProjectID, RepositoryID: state.repository, PullNumber: p.PullNumber, Head: p.Head, Reason: p.Reason}, state.capability})
 		}
 		return nil
 	})
 	if err != nil {
 		unreadDiagnostic(diagnostics, "Auto-restack could not list candidates: %v", err)
 		return
+	}
+	for project, state := range projects {
+		e.reportRestackState(project, state.enabled, diagnostics)
+		restacks.mu.Lock()
+		installed := e.restackers[state.capability] != nil
+		restacks.mu.Unlock()
+		if installed && ctx.Err() == nil {
+			checkCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+			e.restackPushAllowed(checkCtx, state.capability, state.repository, diagnostics)
+			cancel()
+		}
 	}
 	for _, c := range due {
 		restacks.mu.Lock()
@@ -267,9 +324,19 @@ func (e *Engine) restackPass(ctx context.Context, diagnostics io.Writer) {
 			continue
 		}
 		attemptCtx, cancel := context.WithTimeout(ctx, 5*time.Minute)
+		c.target.BeforePush = func(ctx context.Context) bool {
+			return e.restackStillEnabled(ctx, c.target.ProjectID, diagnostics)
+		}
 		outcome, err := restacker(attemptCtx, c.target)
 		cancel()
+		if outcome.Outcome == "disabled" ||
+			(outcome.Outcome == "conflict" && !e.restackStillEnabled(ctx, c.target.ProjectID, diagnostics)) {
+			continue
+		}
 		if err != nil {
+			if outcome.Outcome == "pushed" && outcome.NewHead != c.target.Head {
+				unreadDiagnostic(diagnostics, "Auto-restack pushed PR #%d (%s) as %s before the retarget failed.", c.target.PullNumber, c.target.ProjectID, outcome.NewHead)
+			}
 			unreadDiagnostic(diagnostics, "Auto-restack of PR #%d (%s) failed: %v", c.target.PullNumber, c.target.ProjectID, err)
 			outcome = RestackOutcome{Outcome: "failed"}
 		}
@@ -325,64 +392,4 @@ func restackBusy(ctx context.Context, tx *sql.Tx, project string, pull int64) (b
 		}
 	}
 	return false, nil
-}
-
-// restackPreflight checks push permission at start for every project
-// repository a restacker could touch, so a credential that cannot push shows
-// as a controller fault at once instead of on the first stacked PR.
-func (e *Engine) restackPreflight(ctx context.Context, diagnostics io.Writer) {
-	type target struct {
-		capability string
-		repository int64
-	}
-	var targets []target
-	err := readOnly(ctx, e.store.DB(), func(ctx context.Context, tx *sql.Tx) error {
-		rows, err := tx.QueryContext(ctx, `SELECT id,github_repository_id FROM projects WHERE github_repository_id IS NOT NULL ORDER BY id LIMIT 200`)
-		if err != nil {
-			return err
-		}
-		type project struct {
-			id         string
-			repository int64
-		}
-		var projects []project
-		for rows.Next() {
-			var p project
-			if err = rows.Scan(&p.id, &p.repository); err != nil {
-				rows.Close()
-				return err
-			}
-			projects = append(projects, p)
-		}
-		if err = rows.Close(); err != nil {
-			return err
-		}
-		for _, p := range projects {
-			config, _, err := readConfiguration(ctx, tx, p.id)
-			if err != nil || config.CapabilityID == "" {
-				continue
-			}
-			t := target{config.CapabilityID, p.repository}
-			if !slices.Contains(targets, t) {
-				targets = append(targets, t)
-			}
-		}
-		return nil
-	})
-	if err != nil {
-		if ctx.Err() == nil {
-			unreadDiagnostic(diagnostics, "Auto-restack could not list repositories for the push check: %v", err)
-		}
-		return
-	}
-	for _, t := range targets {
-		restacks.mu.Lock()
-		installed := e.restackers[t.capability] != nil
-		restacks.mu.Unlock()
-		if installed && ctx.Err() == nil {
-			checkCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
-			e.restackPushAllowed(checkCtx, t.capability, t.repository, diagnostics)
-			cancel()
-		}
-	}
 }

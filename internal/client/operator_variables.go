@@ -68,7 +68,7 @@ type SetOperatorVariableRequest struct {
 }
 
 // ValidOperatorVariableKey exposes the shared key bound for local validation.
-func ValidOperatorVariableKey(key string) bool { return opvarsmodel.ValidKey(key) }
+func ValidOperatorVariableKey(key string) bool { return opvarsmodel.ValidOpaqueKey(key) }
 
 // ValidOperatorVariableValue exposes the shared value bound for local validation.
 func ValidOperatorVariableValue(value string) bool { return opvarsmodel.ValidValue(value) }
@@ -97,7 +97,7 @@ func (c *Client) OperatorVariables(ctx context.Context) (OperatorVariables, erro
 		return OperatorVariables{}, invalidResponse()
 	}
 	for i, v := range result.Variables {
-		if !opvarsmodel.ValidKey(v.Key) || !opvarsmodel.ValidValue(v.Value) || !opvarsmodel.ValidScope(v.Scope) || v.Revision < 1 || !validJobProgressTime(v.UpdatedAt) || i > 0 && result.Variables[i-1].Key == v.Key {
+		if !opvarsmodel.ValidOpaqueKey(v.Key) || !opvarsmodel.ValidValue(v.Value) || !opvarsmodel.ValidScope(v.Scope) || v.Revision < 1 || !validJobProgressTime(v.UpdatedAt) || i > 0 && result.Variables[i-1].Key == v.Key {
 			return OperatorVariables{}, invalidResponse()
 		}
 	}
@@ -115,7 +115,7 @@ func (v OperatorVariables) Values() map[string]string {
 
 // OperatorVariable reads one key's effective value and both scopes behind it.
 func (c *Client) OperatorVariable(ctx context.Context, key string) (OperatorVariableDetail, error) {
-	if !opvarsmodel.ValidKey(key) {
+	if !opvarsmodel.ValidOpaqueKey(key) {
 		return OperatorVariableDetail{}, validation()
 	}
 	var result OperatorVariableDetail
@@ -134,7 +134,7 @@ func (c *Client) OperatorVariable(ctx context.Context, key string) (OperatorVari
 
 // SetOperatorVariable writes or unsets one scope's value for key.
 func (c *Client) SetOperatorVariable(ctx context.Context, idempotencyKey, key string, request SetOperatorVariableRequest) (OperatorVariableReceipt, error) {
-	if !validMutationKey(idempotencyKey) || !opvarsmodel.ValidKey(key) || !opvarsmodel.ValidScope(request.Scope) || request.Value != nil && !opvarsmodel.ValidValue(*request.Value) || request.ExpectedRevision != nil && (*request.ExpectedRevision < 0 || *request.ExpectedRevision == math.MaxInt64) {
+	if !validMutationKey(idempotencyKey) || !opvarsmodel.ValidOpaqueKey(key) || !opvarsmodel.ValidScope(request.Scope) || request.Value != nil && !opvarsmodel.ValidValue(*request.Value) || request.ExpectedRevision != nil && (*request.ExpectedRevision < 0 || *request.ExpectedRevision == math.MaxInt64) {
 		return OperatorVariableReceipt{}, mutationValidation()
 	}
 	var result OperatorVariableReceipt
@@ -149,7 +149,7 @@ func (c *Client) SetOperatorVariable(ctx context.Context, idempotencyKey, key st
 
 // OperatorVariableHistory reads one newest-first page of a key in one scope.
 func (c *Client) OperatorVariableHistory(ctx context.Context, key, scope string, options PageOptions) (Page[OperatorVariableRevision], error) {
-	if !opvarsmodel.ValidKey(key) || !opvarsmodel.ValidScope(scope) {
+	if !opvarsmodel.ValidOpaqueKey(key) || !opvarsmodel.ValidScope(scope) {
 		return Page[OperatorVariableRevision]{}, validation()
 	}
 	options, q, err := projectMapPage(options)

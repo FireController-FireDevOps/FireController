@@ -19,6 +19,7 @@ var discoveryGroups = map[string]string{
 	"presentation":              "read history revision replace",
 	"publication":               "read preview prepare apply unpublish",
 	"vars":                      "list get set unset history",
+	"settings":                  "get set",
 	"roles":                     "list set history",
 	"health":                    "list read resolve settings settings-set test-push report",
 	"history":                   "collect collection pages export-page resume cancel",
@@ -198,6 +199,14 @@ func discoveryOperationHelp(operation string) (operationHelpResponse, bool) {
 		case "unpublish":
 			args = "--expect-revision N --key KEY"
 		}
+	case "settings get":
+		args = "SETTING_KEY"
+		semantics = "Read a typed setting's effective value, allowed values and scope revisions."
+		out.Documentation = "docs/review-source.md#auto-restack"
+	case "settings set":
+		args = "SETTING_KEY SETTING_VALUE --expect-revision N --key IDEMPOTENCY_KEY [--project]"
+		semantics = "Set the instance-wide value by default. Pass --project for the bound project. Requires administrator permission for the selected scope."
+		out.Documentation = "docs/review-source.md#auto-restack"
 	case "vars list", "vars get", "vars set", "vars unset", "vars history":
 		out.Documentation = "docs/operator-variables.md"
 		semantics = "Opaque operator strings: project overrides replace instance values; reads use the bound project. Set/unset require administration. Keys are 1-64 lowercase letters/digits/_.- starting with a letter or digit; values are 1-240 UTF-8 bytes."

@@ -481,6 +481,7 @@ func TestCommandCatalogueSupplementalSyntaxReachesParsers(t *testing.T) {
 		"ENTRY_ID", "map_"+strings.Repeat("a", 32),
 		"EVENT_CURSOR", "fixture-cursor",
 		"SOURCE_KEY", "fixture-source",
+		"SETTING_KEY", "settings.review.auto_restack", "SETTING_VALUE", "off",
 		"REVISION", "1", "NUMBER", "42", "N,N", "42,43",
 		"HASH", strings.Repeat("a", 64),
 		"URL", "https://localhost:8443", "PATH", "/not-read/input",

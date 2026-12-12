@@ -160,6 +160,9 @@ func parseArguments(name string, data json.RawMessage) (arguments, error) {
 	if name == "job_status_read" {
 		return jobStatusArguments(data)
 	}
+	if name == "setting_read" || name == "setting_set" {
+		return settingArguments(name, data)
+	}
 	if name == "var_read" {
 		return varReadArguments(data)
 	}

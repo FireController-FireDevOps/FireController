@@ -128,6 +128,7 @@ These rows cover classified Client, Private and Public registrations, including 
 | `GET /api/v1/projects/{project_id}/reviews/watch` | client | read | |
 | `GET /api/v1/projects/{project_id}/roles` | client | read | |
 | `GET /api/v1/projects/{project_id}/roles/{role}/history` | client | read | |
+| `GET /api/v1/projects/{project_id}/settings/{key}` | client | read | |
 | `GET /api/v1/projects/{project_id}/tracking/items` | client | read | |
 | `GET /api/v1/projects/{project_id}/tracking/items/{key}` | client | read | |
 | `GET /api/v1/projects/{project_id}/tracking/items/{key}/history` | client | read | |
@@ -271,6 +272,7 @@ These rows cover classified Client, Private and Public registrations, including 
 | `PUT /api/v1/projects/{project_id}/publication` | private | manager | |
 | `PUT /api/v1/projects/{project_id}/reviews/pulls/{pull_number}/following` | client | write | |
 | `PUT /api/v1/projects/{project_id}/roles/{role}` | client | write | |
+| `PUT /api/v1/projects/{project_id}/settings/{key}` | private | manager | An instance-scope write requires an instance administrator credential in the mutation and during receipt replay. |
 | `PUT /api/v1/projects/{project_id}/tracking/items/{key}` | client | write | |
 | `PUT /api/v1/projects/{project_id}/tracking/milestones/{key}` | client | write | |
 | `PUT /api/v1/projects/{project_id}/vars/{key}` | private | manager | An instance-wide operator variable requires instance administration inside the mutation. |
@@ -471,6 +473,8 @@ Tools that call the service inherit native authorization. The MCP read-only anno
 | `review_subagent_update` | write | |
 | `review_transfer_apply` | write | |
 | `review_transfer_preview` | write | |
+| `setting_read` | read | |
+| `setting_set` | manager | An instance-scope write requires an instance administrator credential in the mutation and during receipt replay. |
 | `tracking_batch` | write | |
 | `tracking_history` | read | |
 | `tracking_revision_read` | read | |

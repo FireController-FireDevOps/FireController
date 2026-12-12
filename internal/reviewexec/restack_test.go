@@ -1,13 +1,19 @@
 package reviewexec
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"fmt"
 	"io"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/FireController-FireDevOps/FireController/internal/opvars"
+	"github.com/FireController-FireDevOps/FireController/internal/settingsmodel"
 )
 
 // A PR held on its moved parent is restacked silently when that is clean;
@@ -25,7 +31,6 @@ func TestRestackOnlyAConflictBlocksTheOwner(t *testing.T) {
 		restacks.mu.Lock()
 		clear(restacks.last)
 		restacks.mu.Unlock()
-		restackRunning.Store(false)
 		clear(restacks.push)
 	})
 	blocked := func() []BlockedPull {
@@ -49,7 +54,21 @@ func TestRestackOnlyAConflictBlocksTheOwner(t *testing.T) {
 		tried = append(tried, target)
 		return result, nil
 	})
-	restackRunning.Store(true)
+	mux := http.NewServeMux()
+	opvars.Register(mux, f.store)
+	set := func(scope, value string, revision int) {
+		t.Helper()
+		body := fmt.Sprintf(`{"scope":%q,"value":%q,"expected_revision":%d}`, scope, value, revision)
+		req := httptest.NewRequest(http.MethodPut, "/api/v1/projects/"+attemptProject+"/settings/"+settingsmodel.AutoRestack, strings.NewReader(body))
+		req.Header.Set("Authorization", "Bearer "+f.admin)
+		req.Header.Set("Idempotency-Key", fmt.Sprintf("restack-switch-%s-%d", scope, revision))
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, req)
+		if w.Code != 200 {
+			t.Fatalf("set %s %s: %d %s", scope, value, w.Code, w.Body.String())
+		}
+	}
+	set("project", "on", 0)
 	if got := blocked(); len(got) != 0 {
 		t.Fatal("the owner was told before a restack was tried", got)
 	}
@@ -67,7 +86,7 @@ func TestRestackOnlyAConflictBlocksTheOwner(t *testing.T) {
 	if len(tried) != 1 || tried[0].PullNumber != 2 || tried[0].Head != head || tried[0].RepositoryID != 1 {
 		t.Fatal("restack target", tried)
 	}
-	if got := blocked(); len(got) != 1 || !strings.Contains(RestackConflict(attemptProject, 2, head), "conflicts in shared.txt") {
+	if got := blocked(); len(got) != 1 || !strings.Contains(got[0].RestackConflict, "conflicts in shared.txt") {
 		t.Fatal("a conflict must reach the owner as a blocked review", got)
 	}
 	f.e.restackPass(t.Context(), io.Discard)
@@ -162,4 +181,36 @@ func TestRestackOnlyAConflictBlocksTheOwner(t *testing.T) {
 	if len(tried) != 2 {
 		t.Fatal("restacked a PR under review")
 	}
+
+	// Seed a fresh held PR and flip instance off after this pass has
+	// selected it and preparation has begun.
+	clear(restacks.last)
+	walk("m", 3)
+	var diagnostics bytes.Buffer
+	var pushed, checkedLive bool
+	f.e.SetRestacker("test-capability", func(ctx context.Context, target RestackTarget) (RestackOutcome, error) {
+		set("instance", "off", 0)
+		checkedLive = true
+		if !target.BeforePush(ctx) {
+			return RestackOutcome{Outcome: "disabled"}, nil
+		}
+		pushed = true
+		return RestackOutcome{Outcome: "pushed"}, nil
+	})
+	f.e.restackPass(t.Context(), &diagnostics)
+	if !checkedLive || pushed || !strings.Contains(diagnostics.String(), "Auto-restack off for project "+attemptProject) {
+		t.Fatalf("live stop: checked=%v pushed=%v log=%q", checkedLive, pushed, diagnostics.String())
+	}
+	// A previously retained conflict is no longer published while off.
+	restacks.last[restackKey(attemptProject, 3, other)] = restackRecord{outcome: RestackOutcome{Outcome: "conflict", Conflicts: []string{"stale.txt"}}, at: time.Now()}
+	if got := blocked(); len(got) != 1 || got[0].PullNumber != 3 || got[0].RestackConflict != "" {
+		t.Fatal("off did not restore the ordinary owner notice", got)
+	}
+	checkedLive = false
+	diagnostics.Reset()
+	f.e.restackPass(t.Context(), &diagnostics)
+	if checkedLive || diagnostics.Len() != 0 {
+		t.Fatalf("off pass attempted a restack or repeated the change log: %q", diagnostics.String())
+	}
+
 }

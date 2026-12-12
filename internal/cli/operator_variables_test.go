@@ -8,6 +8,7 @@ import (
 
 	"github.com/FireController-FireDevOps/FireController/internal/cli"
 	"github.com/FireController-FireDevOps/FireController/internal/client"
+	"github.com/FireController-FireDevOps/FireController/internal/settingsmodel"
 )
 
 func TestVarsCLISetGetOverrideUnsetHistoryAndDoctor(t *testing.T) {
@@ -65,5 +66,37 @@ func TestVarsCLISetGetOverrideUnsetHistoryAndDoctor(t *testing.T) {
 	}
 	if code, out, _ := run([]string{"vars", "help"}, nil); code != cli.ExitSuccess || !strings.Contains(out, "provider_mode") {
 		t.Fatal("help", code, out)
+	}
+}
+
+func TestSettingsCLIRequiresRevisionAndKey(t *testing.T) {
+	f := setupServiceFixture(t)
+	project := f.project(t, "settings-cli")
+	worker := f.worker(t, project, "Operator")
+	service := httptest.NewServer(f.handler)
+	defer service.Close()
+	path := mutationProfiles(t, f, service.URL, map[string][2]string{"chosen": {project, worker}})
+	key := settingsmodel.AutoRestack
+	for _, args := range [][]string{
+		{"settings", "set", key, "off", "--key", "off"},
+		{"settings", "set", key, "off", "--expect-revision", "0"},
+	} {
+		if code, _, _ := mutationInvoke(t, path, "chosen", args...); code != cli.ExitUsage {
+			t.Fatal("accepted incomplete setting write", args, code)
+		}
+	}
+	code, out, stderr := mutationInvoke(t, path, "chosen", "settings", "set", key, "off", "--expect-revision", "0", "--key", "off")
+	var receipt client.OperatorVariableReceipt
+	if code != cli.ExitSuccess || json.Unmarshal([]byte(out), &receipt) != nil || receipt.Scope != "instance" || receipt.Revision != 1 {
+		t.Fatal(code, out, stderr)
+	}
+	code, out, stderr = mutationInvoke(t, path, "chosen", "settings", "get", key)
+	var detail settingsmodel.Detail
+	if code != cli.ExitSuccess || json.Unmarshal([]byte(out), &detail) != nil || detail.Value != "off" || detail.Instance.Revision != 1 {
+		t.Fatal(code, out, stderr)
+	}
+	code, out, stderr = mutationInvoke(t, path, "chosen", "doctor")
+	if code != cli.ExitSuccess || strings.Contains(out, key) {
+		t.Fatal(code, stderr, "doctor returned typed setting")
 	}
 }

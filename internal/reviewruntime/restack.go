@@ -53,7 +53,7 @@ func NewRestacker(provider *reviewprovider.GitHub, manager *reviewworkspace.Mana
 		if outcome.NewBase == pull.BaseSHA && retarget == "" {
 			return reviewexec.RestackOutcome{Outcome: "skipped"}, nil
 		}
-		result, err := manager.Restack(ctx, token, reviewworkspace.RestackRequest{RepositoryID: repo.ID, Repository: repo.FullName, Branch: pull.HeadRef, Head: pull.HeadSHA, NewBase: outcome.NewBase, QuietFor: 15 * time.Minute})
+		result, err := manager.Restack(ctx, token, reviewworkspace.RestackRequest{RepositoryID: repo.ID, Repository: repo.FullName, Branch: pull.HeadRef, Head: pull.HeadSHA, NewBase: outcome.NewBase, QuietFor: 15 * time.Minute, BeforePush: t.BeforePush})
 		if err != nil {
 			return reviewexec.RestackOutcome{}, err
 		}

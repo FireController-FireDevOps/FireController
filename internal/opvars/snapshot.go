@@ -4,6 +4,8 @@ import (
 	"context"
 	"database/sql"
 
+	"github.com/FireController-FireDevOps/FireController/internal/settingsmodel"
+
 	"github.com/FireController-FireDevOps/FireController/internal/opvarsmodel"
 )
 
@@ -24,7 +26,7 @@ func ValidateSnapshot(ctx context.Context, tx *sql.Tx) error {
 	started := false
 	set := map[string]int{}
 	finish := func() {
-		if started && previous.Valid {
+		if started && previous.Valid && opvarsmodel.ValidKey(key) {
 			set[project]++
 		}
 	}
@@ -39,8 +41,17 @@ func ValidateSnapshot(ctx context.Context, tx *sql.Tx) error {
 		if err = rows.Scan(&p, &k, &rev, &value, &unset, &actor, &at); err != nil {
 			return err
 		}
-		if !opvarsmodel.ValidKey(k) || !value.Valid && !unset {
+		if !validStoredKey(k) || !value.Valid && !unset {
 			return unavailable()
+		}
+		if desc, typed := settingsmodel.StoredDescriptor(k); typed {
+			scope := opvarsmodel.ScopeProject
+			if p == "" {
+				scope = opvarsmodel.ScopeInstance
+			}
+			if !desc.ValidScope(scope) || !value.Valid || !desc.ValidValue(value.String) {
+				return unavailable()
+			}
 		}
 		if _, err = scanEntry(value, rev, actor, at); err != nil {
 			return err

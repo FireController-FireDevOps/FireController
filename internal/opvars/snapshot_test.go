@@ -3,11 +3,13 @@ package opvars_test
 import (
 	"database/sql"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
 	"github.com/FireController-FireDevOps/FireController/internal/core"
 	"github.com/FireController-FireDevOps/FireController/internal/opvars"
+	"github.com/FireController-FireDevOps/FireController/internal/settingsmodel"
 )
 
 func TestSnapshotSeparatesUnsetFromInvalidStoredVariable(t *testing.T) {
@@ -41,5 +43,33 @@ func TestSnapshotSeparatesUnsetFromInvalidStoredVariable(t *testing.T) {
 		if err := check(); !errors.As(err, &fail) || fail.Code != "storage_unavailable" {
 			t.Fatalf("damaged snapshot value was not refused: %v", err)
 		}
+	}
+}
+
+func TestSnapshotSeparatesTypedSettingsFromOpaqueCapacity(t *testing.T) {
+	f := setup(t)
+	desc, _ := settingsmodel.Lookup(settingsmodel.AutoRestack)
+	for i := 0; i < 32; i++ {
+		receipt(t, f.set(f.manager, f.project, fmt.Sprintf("opaque.%d", i), "project", "value", nil))
+	}
+	expect(t, f.call("PUT", "/api/v1/projects/"+f.project+"/settings/"+desc.Key, f.manager,
+		map[string]any{"scope": "project", "value": "off", "expected_revision": 0}), 200)
+	check := func() error {
+		t.Helper()
+		tx, err := f.store.DB().BeginTx(t.Context(), &sql.TxOptions{ReadOnly: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback()
+		return opvars.ValidateSnapshot(t.Context(), tx)
+	}
+	if err := check(); err != nil {
+		t.Fatal("typed setting consumed opaque capacity", err)
+	}
+	if _, err := f.store.DB().ExecContext(t.Context(), `UPDATE operator_variable_history SET value='bad' WHERE key=?`, desc.StorageKey()); err != nil {
+		t.Fatal(err)
+	}
+	if err := check(); err == nil {
+		t.Fatal("snapshot accepted an invalid typed setting value")
 	}
 }

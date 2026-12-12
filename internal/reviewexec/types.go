@@ -149,6 +149,7 @@ type Engine struct {
 	hostedUnreadReader       HostedUnreadReader
 	restackers               map[string]Restacker
 	restackPermissions       map[string]RestackPermission
+	restackStates            map[string]bool
 	sourceReadGroups         map[string]string
 	draftProbeCursor         string
 	draftProbePermit         atomic.Bool

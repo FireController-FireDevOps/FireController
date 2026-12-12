@@ -39,6 +39,7 @@ const (
 	HealthVisible
 	HealthSettings
 	InstanceVariable
+	InstanceSetting
 )
 
 type conditionRule struct {
@@ -54,6 +55,7 @@ var conditionRules = []conditionRule{
 	{HealthVisible, InstanceAdmin, "Requires instance administration, or the operations home project with a configured operator worker or a principal with project management there."},
 	{HealthSettings, InstanceAdmin, "Instance administration is checked inside the mutation after project write admission."},
 	{InstanceVariable, InstanceAdmin, "An instance-wide operator variable requires instance administration inside the mutation."},
+	{InstanceSetting, InstanceAdmin, "An instance-scope write requires an instance administrator credential in the mutation and during receipt replay."},
 }
 
 // ReviewConfiguration is used by both configuration routes and by the

@@ -43,6 +43,14 @@ func (s *Store) AuthorizeProjectManager(ctx context.Context, tx *sql.Tx, scope S
 	return s.authorize(ctx, tx, scope, "admin")
 }
 
+// RequireInstanceAdministration pins instance authority to the current
+// credential at transaction and receipt replay boundaries.
+func (scope Scope) RequireInstanceAdministration() Scope {
+	scope.admin = true
+	scope.instanceAdmin = true
+	return scope
+}
+
 // CheckProjectAdministrator rechecks a retained background actor before work.
 // Background records retain principal/project identity rather than a secret.
 // Foreground operations must additionally use authenticated scoped Store calls.
@@ -209,6 +217,9 @@ func (s *Store) authorize(ctx context.Context, q rowsQuerier, scope Scope, permi
 	}
 	if credential.principal != scope.PrincipalID {
 		return invalidBearer()
+	}
+	if scope.instanceAdmin && (!credential.admin || scope.sessionProject != "") {
+		return Fail("forbidden", "Instance administrator permission is required.", 403)
 	}
 	if credential.connector {
 		if scope.sessionProject != "" {

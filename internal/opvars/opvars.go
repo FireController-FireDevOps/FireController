@@ -1,6 +1,6 @@
 // Package opvars owns operator variables: short opaque key/value strings set
 // by an administrator and read by any project credential. The service stores,
-// resolves and returns them; it never interprets a value.
+// resolves and returns them. It also stores typed settings in a separate key namespace.
 package opvars
 
 import (
@@ -131,6 +131,7 @@ func Register(mux apiroutes.Registrar, store *core.Store) {
 	apiroutes.Client(mux).HandleFunc("GET "+base+"/{key}", read(store))
 	apiroutes.Private(mux).HandleFunc("PUT "+base+"/{key}", write(store))
 	apiroutes.Client(mux).HandleFunc("GET "+base+"/{key}/history", history(store))
+	registerSettings(mux, store)
 }
 
 func respond(w http.ResponseWriter, v any, err error) {
@@ -189,6 +190,8 @@ func current(ctx context.Context, tx *sql.Tx, project, key string, setOnly bool)
 	if key != "" {
 		q += ` AND h.key=?`
 		args = append(args, key)
+	} else {
+		q += ` AND h.key NOT GLOB 'settings.*'`
 	}
 	if setOnly {
 		q += ` AND h.value IS NOT NULL`
@@ -207,7 +210,7 @@ func current(ctx context.Context, tx *sql.Tx, project, key string, setOnly bool)
 		if err = rows.Scan(&p, &k, &rev, &value, &unset, &actor, &at); err != nil {
 			return nil, nil, err
 		}
-		if !opvarsmodel.ValidKey(k) || !value.Valid && !unset {
+		if !validStoredKey(k) || !value.Valid && !unset {
 			return nil, nil, unavailable()
 		}
 		e, err := scanEntry(value, rev, actor, at)
@@ -295,7 +298,7 @@ func read(store *core.Store) http.HandlerFunc {
 			return
 		}
 		key := r.PathValue("key")
-		if !opvarsmodel.ValidKey(key) {
+		if !opvarsmodel.ValidOpaqueKey(key) {
 			core.WriteError(w, invalid())
 			return
 		}
@@ -353,7 +356,7 @@ func write(store *core.Store) http.HandlerFunc {
 			}
 			value = &v
 		}
-		if !opvarsmodel.ValidKey(key) || !opvarsmodel.ValidScope(body.Scope) || value != nil && !opvarsmodel.ValidValue(*value) || body.ExpectedRevision != nil && (*body.ExpectedRevision < 0 || *body.ExpectedRevision == math.MaxInt64) {
+		if !opvarsmodel.ValidOpaqueKey(key) || !opvarsmodel.ValidScope(body.Scope) || value != nil && !opvarsmodel.ValidValue(*value) || body.ExpectedRevision != nil && (*body.ExpectedRevision < 0 || *body.ExpectedRevision == math.MaxInt64) {
 			core.WriteError(w, invalid())
 			return
 		}
@@ -374,43 +377,50 @@ func write(store *core.Store) http.HandlerFunc {
 					return nil, instanceAdminRequired()
 				}
 			}
-			var rev int64
-			var value sql.NullString
-			var unset bool
-			err := tx.QueryRowContext(ctx, `SELECT revision,`+storedValue+` FROM operator_variable_history WHERE project_id=? AND key=? ORDER BY revision DESC LIMIT 1`, target, key).Scan(&rev, &value, &unset)
-			if err != nil && !errors.Is(err, sql.ErrNoRows) {
-				return nil, err
-			}
-			if err == nil && ((!value.Valid && !unset) || (value.Valid && !opvarsmodel.ValidValue(value.String))) {
-				return nil, unavailable()
-			}
-			if req.ExpectedRevision != nil && *req.ExpectedRevision != rev {
-				return nil, conflict(rev)
-			}
-			if req.Value == nil && !value.Valid || req.Value != nil && value.Valid && value.String == *req.Value {
-				return Receipt{key, body.Scope, rev, "unchanged"}, nil
-			}
-			if req.Value != nil && !value.Valid {
-				var set int
-				if err = tx.QueryRowContext(ctx, `SELECT count(*) FROM operator_variable_history h WHERE h.project_id=? AND h.value IS NOT NULL AND h.revision=(SELECT max(revision) FROM operator_variable_history m WHERE m.project_id=h.project_id AND m.key=h.key)`, target).Scan(&set); err != nil {
-					return nil, err
-				}
-				if set >= opvarsmodel.MaxKeys {
-					return nil, tooMany()
-				}
-			}
-			at := time.Now().UTC().Format("2006-01-02T15:04:05.000000000Z")
-			var stored any
-			if req.Value != nil {
-				stored = *req.Value
-			}
-			if _, err = tx.ExecContext(ctx, `INSERT INTO operator_variable_history(project_id,key,revision,value,actor_id,created_at) VALUES(?,?,?,?,?,?)`, target, key, rev+1, stored, scope.PrincipalID, at); err != nil {
-				return nil, err
-			}
-			return Receipt{key, body.Scope, rev + 1, "updated"}, nil
+			return writeValue(ctx, tx, target, key, scope.PrincipalID, req)
 		})
 		respond(w, json.RawMessage(result), err)
 	}
+}
+
+func writeValue(ctx context.Context, tx *sql.Tx, target, storageKey, actor string, req writeRequest) (Receipt, error) {
+	var rev int64
+	var value sql.NullString
+	var unset bool
+	err := tx.QueryRowContext(ctx, `SELECT revision,`+storedValue+` FROM operator_variable_history WHERE project_id=? AND key=? ORDER BY revision DESC LIMIT 1`, target, storageKey).Scan(&rev, &value, &unset)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return Receipt{}, err
+	}
+	if err == nil && ((!value.Valid && !unset) || (value.Valid && !opvarsmodel.ValidValue(value.String))) {
+		return Receipt{}, unavailable()
+	}
+	if req.ExpectedRevision != nil && *req.ExpectedRevision != rev {
+		if storageKey != req.Key {
+			return Receipt{}, &core.Error{Code: "setting_revision_conflict", Message: "Reload the setting before replacing it.", Status: 409, Details: map[string]int64{"current_revision": rev}}
+		}
+		return Receipt{}, conflict(rev)
+	}
+	if req.Value == nil && !value.Valid || req.Value != nil && value.Valid && value.String == *req.Value {
+		return Receipt{req.Key, req.Scope, rev, "unchanged"}, nil
+	}
+	if req.Value != nil && !value.Valid && storageKey == req.Key {
+		var set int
+		if err = tx.QueryRowContext(ctx, `SELECT count(*) FROM operator_variable_history h WHERE h.project_id=? AND h.key NOT GLOB 'settings.:*' AND h.value IS NOT NULL AND h.revision=(SELECT max(revision) FROM operator_variable_history m WHERE m.project_id=h.project_id AND m.key=h.key)`, target).Scan(&set); err != nil {
+			return Receipt{}, err
+		}
+		if set >= opvarsmodel.MaxKeys {
+			return Receipt{}, tooMany()
+		}
+	}
+	at := core.ReceiptTimestamp(time.Now())
+	var stored any
+	if req.Value != nil {
+		stored = *req.Value
+	}
+	if _, err = tx.ExecContext(ctx, `INSERT INTO operator_variable_history(project_id,key,revision,value,actor_id,created_at) VALUES(?,?,?,?,?,?)`, target, storageKey, rev+1, stored, actor, at); err != nil {
+		return Receipt{}, err
+	}
+	return Receipt{req.Key, req.Scope, rev + 1, "updated"}, nil
 }
 
 func selectedRevision(v string) (int64, error) {
@@ -432,7 +442,7 @@ func history(store *core.Store) http.HandlerFunc {
 		if !present {
 			selected = opvarsmodel.ScopeInstance
 		}
-		if !opvarsmodel.ValidKey(key) || !opvarsmodel.ValidScope(selected) {
+		if !opvarsmodel.ValidOpaqueKey(key) || !opvarsmodel.ValidScope(selected) {
 			core.WriteError(w, invalid())
 			return
 		}

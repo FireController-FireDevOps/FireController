@@ -564,7 +564,7 @@ func parseInvocation(args []string) (invocation, bool) {
 		call.setup, ok = parseProfileSetup(call.subcommand, remaining[2:])
 		return call, ok && (!call.hasProfile || validSetupText(call.profile)) && (!call.hasProfilesFile || validSetupText(call.profilesFile))
 	}
-	if call.command != "workers" && call.command != "jobs" && call.command != "inbox" && call.command != "reviews" && call.command != "notes" && call.command != "map" && call.command != "presentation" && call.command != "vars" && call.command != "roles" && call.command != "health" && call.command != "publication" && call.command != "history" && call.command != "import" && call.command != "credentials" && call.command != "projects" && !trackingCommand(call.command) || len(remaining) < 2 {
+	if call.command != "workers" && call.command != "jobs" && call.command != "inbox" && call.command != "reviews" && call.command != "notes" && call.command != "map" && call.command != "presentation" && call.command != "vars" && call.command != "settings" && call.command != "roles" && call.command != "health" && call.command != "publication" && call.command != "history" && call.command != "import" && call.command != "credentials" && call.command != "projects" && !trackingCommand(call.command) || len(remaining) < 2 {
 		return call, false
 	}
 	call.subcommand = remaining[1]
@@ -604,7 +604,7 @@ func parseInvocation(args []string) (invocation, bool) {
 	}
 	if call.command == "vars" {
 		var ok bool
-		call.vars, ok = parseVars(call.subcommand, operationArgs)
+		call.vars, ok = parseVars(call.subcommand, operationArgs, false)
 		return call, ok
 	}
 	if call.command == "roles" {
@@ -706,6 +706,10 @@ func parseInvocation(args []string) (invocation, bool) {
 	}
 	allowed := map[string]bool{}
 	switch call.command + " " + call.subcommand {
+	case "settings get", "settings set":
+		var ok bool
+		call.vars, ok = parseVars(call.subcommand, operationArgs, true)
+		return call, ok
 	case "workers pause-history", "jobs primary-history", "workers list", "jobs history", "jobs progress-history", "jobs checklist-history", "inbox thread":
 		allowed["--limit"], allowed["--cursor"] = true, true
 	case "jobs list":

@@ -472,9 +472,9 @@ func blockedReviews(ctx context.Context, tx *sql.Tx, now time.Time) (finding, er
 		if p.Reason == "parent_moved" {
 			detail += " The PR head does not contain its parent PR's current head, or GitHub kept an old base commit the controller's same-base repair could not refresh. Restack this PR onto its parent's current head and push (pushes resolve this), or reapply the same base if the head already contains the parent."
 		}
-		if conflict := reviewexec.RestackConflict(p.ProjectID, p.PullNumber, p.Head); conflict != "" {
+		if p.RestackConflict != "" {
 			// Auto-restack hit a conflict: same condition, reworded in place.
-			detail = fmt.Sprintf("%s PR #%d at %s: %s", p.ProjectName, p.PullNumber, p.Head[:12], conflict)
+			detail = fmt.Sprintf("%s PR #%d at %s: %s", p.ProjectName, p.PullNumber, p.Head[:12], p.RestackConflict)
 		}
 		if p.Reason == "target_changed" {
 			detail = fmt.Sprintf("%s PR #%d: your %s review request was for head %s, but the PR moved to a new head before the review started, so it was not run. If you still want it, ask again for the current head; nothing else will.", p.ProjectName, p.PullNumber, lanes, p.Head[:12])

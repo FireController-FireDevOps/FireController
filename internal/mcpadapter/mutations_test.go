@@ -24,6 +24,7 @@ import (
 	"github.com/FireController-FireDevOps/FireController/internal/opvars"
 	"github.com/FireController-FireDevOps/FireController/internal/profile"
 	"github.com/FireController-FireDevOps/FireController/internal/server"
+	"github.com/FireController-FireDevOps/FireController/internal/settingsmodel"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -367,5 +368,36 @@ func TestWriteIdentityFailureDistinguishesUnsentFromUnknownAcrossClients(t *test
 				t.Fatalf("explicit same-key recovery failed: %s", raw)
 			}
 		})
+	}
+}
+
+func TestSettingsMCPReadsAndSetsBoundScope(t *testing.T) {
+	f := mutationFixture(t)
+	service := httptest.NewServer(f.handler)
+	defer service.Close()
+	binding := profile.Context{Profile: "chosen", ServerURL: service.URL, InstanceID: f.store.InstanceID(), ProjectID: f.project, WorkerID: f.sender}
+	adminFile := filepath.Join(t.TempDir(), "admin.token")
+	if err := os.WriteFile(adminFile, []byte(f.admin), 0600); err != nil {
+		t.Fatal(err)
+	}
+	admin := connect(t, adapter(t, profiles(t, map[string]profile.Context{"chosen": binding}, adminFile), "chosen"), "")
+	ordinary := connect(t, f.adapter(t, service.URL, f.sender), "")
+	key := settingsmodel.AutoRestack
+	args := map[string]any{"key": key, "scope": "instance", "value": "off", "expected_revision": 0, "idempotency_key": "setting-off"}
+	diagnosticResult(t, call(t, ordinary, "setting_set", args), "forbidden", false)
+	var receipt client.OperatorVariableReceipt
+	decodeResult(t, call(t, admin, "setting_set", args), &receipt)
+	if receipt.Key != key || receipt.Scope != "instance" || receipt.Revision != 1 || receipt.Outcome != "updated" {
+		t.Fatal(receipt)
+	}
+	var got settingsmodel.Detail
+	decodeResult(t, call(t, ordinary, "setting_read", map[string]any{"key": key}), &got)
+	if got.Value != "off" || got.Scope != "instance" || got.Instance.Revision != 1 {
+		t.Fatal(got)
+	}
+	var vars client.OperatorVariables
+	decodeResult(t, call(t, ordinary, "var_read", map[string]any{}), &vars)
+	if len(vars.Variables) != 0 {
+		t.Fatal("typed setting leaked through var_read", vars)
 	}
 }

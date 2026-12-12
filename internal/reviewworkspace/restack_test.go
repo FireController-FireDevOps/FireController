@@ -1,6 +1,7 @@
 package reviewworkspace
 
 import (
+	"context"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -75,7 +76,20 @@ func TestRestackMergesTheMovedParentWithALease(t *testing.T) {
 		t.Fatal(err)
 	}
 	req := RestackRequest{Repository: "owner/repo", Branch: "child", Head: child, NewBase: newParent}
+	// Deny at the final admission boundary after the merge is prepared.
+	req.BeforePush = func(context.Context) bool {
+		scratch, err := filepath.Glob(filepath.Join(m.root, ".restack-*"))
+		if err != nil || len(scratch) != 1 || r.git(scratch[0], "log", "-1", "--format=%P", "HEAD") != child+" "+newParent {
+			t.Fatal("live admission did not run after preparation", scratch, err)
+		}
+		return false
+	}
 	got, err := m.restackFrom(t.Context(), "token", r.origin, r.origin, req)
+	if err != nil || got.Outcome != "disabled" || r.git(r.origin, "rev-parse", "refs/heads/child") != child {
+		t.Fatalf("disabled restack touched the remote: %+v %v", got, err)
+	}
+	req.BeforePush = nil
+	got, err = m.restackFrom(t.Context(), "token", r.origin, r.origin, req)
 	if err != nil || got.Outcome != "pushed" || got.NewHead == child {
 		t.Fatalf("restack: %+v %v", got, err)
 	}

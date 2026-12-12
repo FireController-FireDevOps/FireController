@@ -1,0 +1,88 @@
+package opvars_test
+
+import (
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"github.com/FireController-FireDevOps/FireController/internal/settingsmodel"
+)
+
+func TestAutoRestackSettingScopesValidationAndReplay(t *testing.T) {
+	f := setup(t)
+	key := settingsmodel.AutoRestack
+	path := "/api/v1/projects/" + f.project + "/settings/"
+	set := func(token, selected, scope, value string, rev any) *httptest.ResponseRecorder {
+		return f.call(http.MethodPut, path+selected, token, map[string]any{"scope": scope, "value": value, "expected_revision": rev})
+	}
+	read := func(project string) settingsmodel.Detail {
+		w := f.call(http.MethodGet, "/api/v1/projects/"+project+"/settings/"+key, f.admin, nil)
+		expect(t, w, 200)
+		var out settingsmodel.Detail
+		decode(t, w, &out)
+		return out
+	}
+	if got := read(f.project); got.Value != "off" || got.Scope != "default" || got.Instance.Revision != 0 || got.Project.Revision != 0 {
+		t.Fatal(got)
+	}
+	for _, tc := range []struct {
+		name, token, selected, scope, value string
+		rev                                 any
+		code                                int
+		errorCode                           string
+	}{
+		{"unknown", f.admin, "settings.review.unknown", "project", "on", 0, 400, "unknown_setting"},
+		{"value", f.admin, key, "project", "ON", 0, 400, "validation_failed"},
+		{"scope", f.admin, key, "worker", "on", 0, 400, "validation_failed"},
+		{"revision", f.admin, key, "project", "on", nil, 400, "validation_failed"},
+		{"project writer", f.writer, key, "project", "on", 0, 403, "forbidden"},
+		{"project manager instance write", f.manager, key, "instance", "on", 0, 403, "forbidden"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := set(tc.token, tc.selected, tc.scope, tc.value, tc.rev)
+			if got.Code != tc.code || !strings.Contains(got.Body.String(), tc.errorCode) {
+				t.Fatalf("status %d: %s", got.Code, got.Body.String())
+			}
+		})
+	}
+	initial := set(f.manager, key, "project", "on", 0)
+	f.keys--
+	replayed := set(f.manager, key, "project", "on", 0)
+	if initial.Code != 200 || initial.Body.String() != replayed.Body.String() || replayed.Code != 200 || !strings.Contains(initial.Body.String(), `"revision":1`) {
+		t.Fatalf("initial %+v, replay %+v", initial, replayed)
+	}
+	if got := read(f.project); got.Value != "on" || got.Scope != "project" || got.Project.Revision != 1 {
+		t.Fatal(got)
+	}
+	if got := read(f.other); got.Value != "off" || got.Scope != "default" {
+		t.Fatal("project setting crossed project boundary", got)
+	}
+	if got := set(f.admin, key, "instance", "off", 0); got.Code != 200 {
+		t.Fatal(got)
+	}
+	if got := read(f.project); got.Value != "off" || got.Scope != "instance" || !got.Vetoed || got.Project.Value != "on" {
+		t.Fatal("project on overrode the safety stop", got)
+	}
+	if got := set(f.manager, key, "project", "off", 0); got.Code != 409 || !strings.Contains(got.Body.String(), `"current_revision":1`) || !strings.Contains(got.Body.String(), "setting_revision_conflict") {
+		t.Fatal("stale set did not return the current revision", got)
+	}
+	expect(t, f.set(f.admin, f.project, key, "instance", "on", nil), 400)
+	expect(t, f.call(http.MethodGet, f.path(f.project, key), f.reader, nil), 400)
+	expect(t, f.call(http.MethodGet, f.path(f.project, key)+"/history", f.reader, nil), 400)
+	if got := effective(t, f, f.reader, f.project); len(got) != 0 {
+		t.Fatal("typed setting leaked into opaque variables", got)
+	}
+
+	// A pre-existing opaque value that happens to match the public key
+	// must never be interpreted as a typed setting.
+	if _, err := f.store.DB().ExecContext(t.Context(), `INSERT INTO operator_variable_history
+ (project_id,key,revision,value,actor_id,created_at) VALUES(?,?,1,'on','old-operator','2026-12-12T00:00:00Z')`, f.other, key); err != nil {
+		t.Fatal(err)
+	}
+	collision := f.call(http.MethodGet, "/api/v1/projects/"+f.other+"/settings/"+key, f.outside, nil)
+	expect(t, collision, 409)
+	if !strings.Contains(collision.Body.String(), "setting_key_collision") {
+		t.Fatal(collision.Body.String())
+	}
+}

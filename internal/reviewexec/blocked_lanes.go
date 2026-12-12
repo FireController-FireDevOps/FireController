@@ -20,7 +20,8 @@ type BlockedPull struct {
 	Lanes       []string
 	// Recipient, when set, is who must act instead of the PR's review owner:
 	// the worker whose explicit request went stale.
-	Recipient string
+	Recipient       string
+	RestackConflict string
 }
 
 // ownerFixedHolds are lane holds only the PR's owner can clear. A
@@ -35,7 +36,16 @@ var ownerFixedHolds = []string{"parent_moved"}
 // longer reaching the PR) has no recent decision, so its PRs drop out and
 // their conditions clear. Read-only; provider-free.
 func BlockedPulls(ctx context.Context, tx *sql.Tx, since time.Time) ([]BlockedPull, error) {
-	pulls, err := blockedPullsFor(ctx, tx, since, restackHolds, restackRunning.Load())
+	states := make(map[string]bool)
+	enabled := func(project string) bool {
+		if value, seen := states[project]; seen {
+			return value
+		}
+		value, err := autoRestackEnabled(ctx, tx, project)
+		states[project] = value && err == nil
+		return states[project]
+	}
+	pulls, err := blockedPullsFor(ctx, tx, since, restackHolds, enabled)
 	if err != nil {
 		return nil, err
 	}
@@ -49,8 +59,8 @@ func BlockedPulls(ctx context.Context, tx *sql.Tx, since time.Time) ([]BlockedPu
 		switch {
 		case !slices.Contains(restackHolds, p.Reason):
 			out = append(out, p)
-		case restackRunning.Load():
-			if outcome := lastRestack(p.ProjectID, p.PullNumber, p.Head, now); outcome == "conflict" || outcome == "failed" {
+		case enabled(p.ProjectID):
+			if p.RestackConflict = restackConflict(p.ProjectID, p.PullNumber, p.Head, now); p.RestackConflict != "" {
 				out = append(out, p)
 			}
 		case slices.Contains(ownerFixedHolds, p.Reason):
@@ -68,7 +78,7 @@ func BlockedPulls(ctx context.Context, tx *sql.Tx, since time.Time) ([]BlockedPu
 // Every stale queued PR counts, not only the next in line: Ben replaced the
 // next-in-line rule (62bfccee, B10) on 12 Dec 2026 after it stranded #140,
 // #163 and #143.
-func blockedPullsFor(ctx context.Context, tx *sql.Tx, since time.Time, holds []string, withBlockers bool) ([]BlockedPull, error) {
+func blockedPullsFor(ctx context.Context, tx *sql.Tx, since time.Time, holds []string, withBlockers func(string) bool) ([]BlockedPull, error) {
 	rows, err := tx.QueryContext(ctx, `SELECT h.project_id,p.name,p.github_repository_id,h.channel,h.body FROM review_selection_decision_history h JOIN projects p ON p.id=h.project_id
  WHERE h.sequence IN (SELECT max(sequence) FROM review_selection_decision_history WHERE phase='selection' GROUP BY project_id,channel)
  AND h.last_seen_at>=? ORDER BY h.project_id,h.channel LIMIT 200`, since.UTC().Format(time.RFC3339Nano))
@@ -99,7 +109,7 @@ func blockedPullsFor(ctx context.Context, tx *sql.Tx, since time.Time, holds []s
 			if c.Outcome == "held" && slices.Contains(holds, c.Reason) && sha.MatchString(c.HeadSHA) {
 				found = append(found, held{project: project, name: name, channel: channel, repository: repository.Int64, candidate: c})
 			}
-			if withBlockers && c.Outcome == "held" && c.Reason == "predecessor_unfinished" && c.BlockingPullNumber > 0 {
+			if c.Outcome == "held" && c.Reason == "predecessor_unfinished" && c.BlockingPullNumber > 0 && withBlockers(project) {
 				j := slices.IndexFunc(decision.Candidates, func(b SelectionCandidateDecision) bool { return b.PullNumber == c.BlockingPullNumber })
 				if j < 0 || decision.Candidates[j].Outcome != "held" || !slices.Contains(holds, decision.Candidates[j].Reason) || !sha.MatchString(decision.Candidates[j].HeadSHA) {
 					continue

@@ -26,6 +26,15 @@ func HostWake(r *http.Request) bool {
 	return Permission(r).Required(permissions.HostStream) == permissions.Manager && r.URL.Query().Has("host")
 }
 
+// PinInstanceAdmin requires the current credential to be an instance
+// administrator inside the mutation and on exact receipt replay.
+func PinInstanceAdmin(r *http.Request, scope core.Scope, condition permissions.Condition) (core.Scope, error) {
+	if Permission(r).Required(condition) != permissions.InstanceAdmin {
+		return core.Scope{}, missingPermission()
+	}
+	return scope.RequireInstanceAdministration(), nil
+}
+
 // InstanceCondition uses the existing principal-level instance authority
 // check at the operation's transaction boundary.
 func InstanceCondition(ctx context.Context, tx *sql.Tx, scope core.Scope, condition permissions.Condition) (bool, error) {

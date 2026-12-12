@@ -22,12 +22,15 @@ type RestackRequest struct {
 	// QuietFor skips a head committed more recently than this: its owner is
 	// probably still working on it.
 	QuietFor time.Duration
+	// BeforePush checks live admission after preparation and immediately
+	// before the push or an already-aligned branch's provider retarget.
+	BeforePush func(context.Context) bool
 }
 
 // RestackResult is what happened. Conflicts lists the files that did not
 // apply cleanly; nothing was pushed then.
 type RestackResult struct {
-	Outcome   string // pushed, conflict, busy
+	Outcome   string // pushed, conflict, busy, disabled
 	NewHead   string
 	Conflicts []string
 }
@@ -117,12 +120,17 @@ func (m *Manager) restackFrom(ctx context.Context, token, cache, remote string, 
 	if err != nil || !restackSHA.MatchString(head) {
 		return RestackResult{}, errRestack
 	}
+	// The pushed head must keep every commit of the head that was read.
+	if head != r.Head {
+		if _, err = git("", "merge-base", "--is-ancestor", r.Head, head); err != nil {
+			return RestackResult{}, errRestack
+		}
+	}
+	if r.BeforePush != nil && !r.BeforePush(ctx) {
+		return RestackResult{Outcome: "disabled"}, nil
+	}
 	if head == r.Head {
 		return RestackResult{Outcome: "pushed", NewHead: head}, nil
-	}
-	// The pushed head must keep every commit of the head that was read.
-	if _, err = git("", "merge-base", "--is-ancestor", r.Head, head); err != nil {
-		return RestackResult{}, errRestack
 	}
 	if _, err = git(token, "push", "--quiet", "--no-verify", "--force-with-lease=refs/heads/"+r.Branch+":"+r.Head, "--", remote, head+":refs/heads/"+r.Branch); err != nil {
 		return RestackResult{}, errRestack
