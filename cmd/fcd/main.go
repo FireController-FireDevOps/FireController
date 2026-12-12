@@ -20,6 +20,7 @@ import (
 	"github.com/benhook1013/FireController/internal/backup"
 	"github.com/benhook1013/FireController/internal/core"
 	"github.com/benhook1013/FireController/internal/inbox"
+	"github.com/benhook1013/FireController/internal/instancehealth"
 	"github.com/benhook1013/FireController/internal/jobs"
 	"github.com/benhook1013/FireController/internal/presentation"
 	"github.com/benhook1013/FireController/internal/projectmap"
@@ -188,6 +189,10 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) (exitCode
 			diagnosticError(stderr, err)
 			return 3
 		}
+	}
+	if err = instancehealth.EnsureSchema(ctx, store); err != nil {
+		diagnosticError(stderr, err)
+		return 3
 	}
 	if err = backup.EnsureManagedSchema(ctx, store); err != nil {
 		diagnosticError(stderr, err)

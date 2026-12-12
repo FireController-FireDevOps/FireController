@@ -23,6 +23,7 @@ import (
 
 	"github.com/benhook1013/FireController/internal/apiroutes"
 	"github.com/benhook1013/FireController/internal/core"
+	"github.com/benhook1013/FireController/internal/instancehealth"
 	"github.com/benhook1013/FireController/internal/reviewexec"
 	"github.com/benhook1013/FireController/internal/server"
 )
@@ -148,10 +149,13 @@ func TestExecutableBootIdentityAndGracefulRestart(t *testing.T) {
 		}
 		var vacuumMode int
 		err = db.QueryRowContext(ctx, "PRAGMA auto_vacuum").Scan(&vacuumMode)
+		if err == nil {
+			err = instancehealth.ValidateCatalog(ctx, db, true)
+		}
 		closeErr := db.Close()
 		if err != nil || closeErr != nil || vacuumMode != 2 {
 			cancel()
-			t.Fatalf("daemon listened before enabling incremental vacuum: mode=%d, query=%v, close=%v", vacuumMode, err, closeErr)
+			t.Fatalf("daemon listened before completing storage startup: mode=%d, query=%v, close=%v", vacuumMode, err, closeErr)
 		}
 		host, _, err := net.SplitHostPort(started["address"])
 		if err != nil || host != "127.0.0.1" {
