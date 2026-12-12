@@ -12,14 +12,14 @@ import (
 // MaxConnectorProjects bounds the immutable project bindings of one connector.
 const MaxConnectorProjects = 16
 
-// ConnectorCredentialV4SchemaSQL retains the canonical predecessor objects for
-// validating backups produced before multi-project connectors were supported.
-func ConnectorCredentialV4SchemaSQL() []string {
+// ConnectorCredentialSchemaSQL returns the canonical connector binding objects.
+func ConnectorCredentialSchemaSQL() []string {
 	return []string{
 		`CREATE TABLE connector_credentials (
-		credential_id TEXT NOT NULL PRIMARY KEY REFERENCES credentials(id),
+		credential_id TEXT NOT NULL REFERENCES credentials(id),
 		project_id TEXT NOT NULL CHECK(project_id<>''),
 		worker_id TEXT NOT NULL CHECK(worker_id<>''),
+		PRIMARY KEY (credential_id,project_id),
 		FOREIGN KEY (credential_id,project_id) REFERENCES grants(credential_id,project_id),
 		FOREIGN KEY (project_id,worker_id) REFERENCES workers(project_id,id)
 	)`,
@@ -28,51 +28,22 @@ func ConnectorCredentialV4SchemaSQL() []string {
 		`CREATE TRIGGER connector_binding_delete BEFORE DELETE ON connector_credentials
 	BEGIN SELECT RAISE(ABORT, 'immutable connector binding'); END`,
 		`CREATE TRIGGER connector_binding_insert BEFORE INSERT ON connector_credentials
-	WHEN EXISTS (SELECT 1 FROM connector_credentials WHERE credential_id=NEW.credential_id)
+	WHEN EXISTS (SELECT 1 FROM connector_credentials WHERE credential_id=NEW.credential_id AND project_id=NEW.project_id)
+	OR (SELECT count(*) FROM connector_credentials WHERE credential_id=NEW.credential_id)>=` + strconv.Itoa(MaxConnectorProjects) + `
 	OR NOT EXISTS (SELECT 1 FROM credentials WHERE id=NEW.credential_id AND is_admin=0 AND revoked=0)
 	BEGIN SELECT RAISE(ABORT, 'invalid connector binding'); END`,
 	}
 }
 
-// ConnectorCredentialSchemaSQL returns the canonical base schema v5 objects.
-func ConnectorCredentialSchemaSQL() []string {
-	objects := ConnectorCredentialV4SchemaSQL()
-	objects[0] = `CREATE TABLE connector_credentials (
-		credential_id TEXT NOT NULL REFERENCES credentials(id),
-		project_id TEXT NOT NULL CHECK(project_id<>''),
-		worker_id TEXT NOT NULL CHECK(worker_id<>''),
-		PRIMARY KEY (credential_id,project_id),
-		FOREIGN KEY (credential_id,project_id) REFERENCES grants(credential_id,project_id),
-		FOREIGN KEY (project_id,worker_id) REFERENCES workers(project_id,id)
-	)`
-	objects[3] = `CREATE TRIGGER connector_binding_insert BEFORE INSERT ON connector_credentials
-	WHEN EXISTS (SELECT 1 FROM connector_credentials WHERE credential_id=NEW.credential_id AND project_id=NEW.project_id)
-	OR (SELECT count(*) FROM connector_credentials WHERE credential_id=NEW.credential_id)>=` + strconv.Itoa(MaxConnectorProjects) + `
-	OR NOT EXISTS (SELECT 1 FROM credentials WHERE id=NEW.credential_id AND is_admin=0 AND revoked=0)
-	BEGIN SELECT RAISE(ABORT, 'invalid connector binding'); END`
-	return objects
+// ConnectorCredentialTableValid checks the current binding table during startup and backup admission.
+func ConnectorCredentialTableValid(ctx context.Context, q projectHandleReader) (bool, error) {
+	return exactTableWithoutExplicitIndexes(ctx, q, "connector_credentials", ConnectorCredentialSchemaSQL()[0])
 }
 
-// ConnectorCredentialTableValid applies the same physical layout check during
-// store startup and backup inspection, including the supported v4 predecessor.
-func ConnectorCredentialTableValid(ctx context.Context, q projectHandleReader, version int) (bool, error) {
-	if version < 4 || version > schemaVersion {
-		return false, nil
-	}
-	objects := ConnectorCredentialSchemaSQL()
-	if version == 4 {
-		objects = ConnectorCredentialV4SchemaSQL()
-	}
-	return exactTableWithoutExplicitIndexes(ctx, q, "connector_credentials", objects[0])
-}
-
-func validateConnectorCredentialSchema(ctx context.Context, q projectHandleReader, version int) error {
+func validateConnectorCredentialSchema(ctx context.Context, q projectHandleReader) error {
 	const table = "connector_credentials"
 	objects := ConnectorCredentialSchemaSQL()
-	if version == 4 {
-		objects = ConnectorCredentialV4SchemaSQL()
-	}
-	valid, err := ConnectorCredentialTableValid(ctx, q, version)
+	valid, err := ConnectorCredentialTableValid(ctx, q)
 	if err != nil {
 		return storageError(err)
 	}

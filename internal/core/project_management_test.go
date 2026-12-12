@@ -350,7 +350,7 @@ func assertStartupRejectsStampedGrants(t *testing.T, addColumn string) {
 	}
 }
 
-func TestAdministrationStartupRefusalLeavesLegacyBaseUnchanged(t *testing.T) {
+func TestAdministrationStartupRefusalLeavesCurrentBaseUnchanged(t *testing.T) {
 	for _, tc := range []struct {
 		name, change, code string
 	}{
@@ -368,16 +368,9 @@ func TestAdministrationStartupRefusalLeavesLegacyBaseUnchanged(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			for _, statement := range []string{
-				"ALTER TABLE receipts DROP COLUMN created_at",
-				"DROP TABLE connector_credentials",
-				"PRAGMA user_version=2",
-				tc.change,
-			} {
-				if _, err := store.DB().ExecContext(ctx, statement); err != nil {
-					_ = store.Close()
-					t.Fatalf("prepare predecessor: %s: %v", statement, err)
-				}
+			if _, err := store.DB().ExecContext(ctx, tc.change); err != nil {
+				_ = store.Close()
+				t.Fatal(err)
 			}
 			if err := store.Close(); err != nil {
 				t.Fatal(err)
@@ -393,34 +386,32 @@ func TestAdministrationStartupRefusalLeavesLegacyBaseUnchanged(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer db.Close()
-			var version, upgradedObjects int
+			var version, baseObjects int
 			if err := db.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); err != nil {
 				t.Fatal(err)
 			}
 			if err := db.QueryRowContext(ctx, `SELECT
        (SELECT count(*) FROM pragma_table_info('receipts') WHERE name='created_at') +
-       (SELECT count(*) FROM sqlite_schema WHERE type='table' AND name='connector_credentials')`).Scan(&upgradedObjects); err != nil {
+       (SELECT count(*) FROM sqlite_schema WHERE type='table' AND name='connector_credentials')`).Scan(&baseObjects); err != nil {
 				t.Fatal(err)
 			}
-			if version != 2 || upgradedObjects != 0 {
-				t.Fatalf("refused open changed the base schema: version=%d upgrade objects=%d", version, upgradedObjects)
+			if version != BaseSchemaVersion || baseObjects != 2 {
+				t.Fatalf("refused open changed the base schema: version=%d base objects=%d", version, baseObjects)
 			}
 		})
 	}
 }
 
-func TestAdministrationStartupRejectsOversizedLegacyGrantBeforeBaseUpgrade(t *testing.T) {
+func TestAdministrationStartupRefusesOversizedRetainedGrant(t *testing.T) {
 	for _, tc := range []struct {
-		version, bytesPerCharacter int
-		encoding                   string
+		bytesPerCharacter int
+		encoding          string
 	}{
-		{2, 1, "UTF-8"},
-		{5, 1, "UTF-8"},
-		{5, 2, "UTF-16le"},
-		{5, 2, "UTF-16be"},
+		{1, "UTF-8"},
+		{2, "UTF-16le"},
+		{2, "UTF-16be"},
 	} {
-		t.Run(fmt.Sprintf("v%d-%s", tc.version, tc.encoding), func(t *testing.T) {
-			version := tc.version
+		t.Run(tc.encoding, func(t *testing.T) {
 			ctx := t.Context()
 			dir := t.TempDir()
 			if err := os.Chmod(dir, 0700); err != nil {
@@ -445,30 +436,20 @@ func TestAdministrationStartupRejectsOversizedLegacyGrantBeforeBaseUpgrade(t *te
 			}
 			exec("PRAGMA encoding='" + tc.encoding + "'")
 			for _, statement := range schema {
-				switch statement {
-				case workersV6NameIndex:
-					continue
-				case workersV6Table:
-					statement = predecessorWorkerTable
-				case projectLegacyGrantsTable:
+				if statement == projectLegacyGrantsTable {
 					statement = legacy
-				}
-				if version == 2 && strings.HasPrefix(statement, "CREATE TABLE receipts(") {
-					statement = strings.Replace(statement, ",created_at TEXT NOT NULL DEFAULT ''", "", 1)
 				}
 				exec(statement)
 			}
-			if version == 5 {
-				for _, statement := range ConnectorCredentialSchemaSQL() {
-					exec(statement)
-				}
+			for _, statement := range ConnectorCredentialSchemaSQL() {
+				exec(statement)
 			}
 			exec(`INSERT INTO metadata VALUES('instance_id','fixture-instance'),('signing_key',?)`, strings.Repeat("ab", 32))
 			exec(`INSERT INTO projects VALUES('fixture-project','Fixture',1,'owner/fixture')`)
 			exec(`INSERT INTO workers VALUES('fixture-project','fixture-worker','Fixture')`)
 			exec(`INSERT INTO credentials VALUES('fixture-credential','fixture-principal','fixture-token',0,0)`)
 			exec(`INSERT INTO grants VALUES('fixture-credential','fixture-project',1,1)`)
-			exec(fmt.Sprintf("PRAGMA user_version=%d", version))
+			exec(fmt.Sprintf("PRAGMA user_version=%d", BaseSchemaVersion))
 			var before, encoding string
 			var actualBytes int
 			if err := db.QueryRowContext(ctx, `SELECT sql,length(CAST(sql AS BLOB)),(SELECT encoding FROM pragma_encoding)
@@ -499,15 +480,11 @@ func TestAdministrationStartupRejectsOversizedLegacyGrantBeforeBaseUpgrade(t *te
 				Scan(&timestamps, &connectors, &newWorkerIndexes, &domainObjects, &stamps, &grants, &workerSQL, &grantSQL); err != nil {
 				t.Fatal(err)
 			}
-			wantBaseObjects := 0
-			if version == 5 {
-				wantBaseObjects = 1
-			}
-			if afterVersion != version || timestamps != wantBaseObjects || connectors != wantBaseObjects ||
-				newWorkerIndexes != 0 || domainObjects != 0 || stamps != 0 || grants != 1 ||
-				workerSQL != predecessorWorkerTable || grantSQL != before {
-				t.Fatalf("refused startup changed v%d base schema, administration metadata, or grants: version=%d, timestamps=%d, connectors=%d, new worker indexes=%d, domain objects=%d, stamps=%d, grants=%d",
-					version, afterVersion, timestamps, connectors, newWorkerIndexes, domainObjects, stamps, grants)
+			if afterVersion != BaseSchemaVersion || timestamps != 1 || connectors != 1 ||
+				newWorkerIndexes != 1 || domainObjects != 0 || stamps != 0 || grants != 1 ||
+				workerSQL != workersV6Table || grantSQL != before {
+				t.Fatalf("refused startup changed base schema or grants: version=%d, timestamps=%d, connectors=%d, worker indexes=%d, domain objects=%d, stamps=%d, grants=%d",
+					afterVersion, timestamps, connectors, newWorkerIndexes, domainObjects, stamps, grants)
 			}
 		})
 	}
@@ -1207,7 +1184,7 @@ func TestStoredProjectIDsRefuseMalformedUTF16(t *testing.T) {
 	}
 }
 
-func TestConnectorCredentialUpgradeChecksV4Layout(t *testing.T) {
+func TestConnectorCredentialStartupChecksCurrentLayout(t *testing.T) {
 	for _, change := range []string{
 		"",
 		"ALTER TABLE connector_credentials ADD COLUMN retained_value TEXT NOT NULL DEFAULT 'retained'",
@@ -1221,20 +1198,14 @@ func TestConnectorCredentialUpgradeChecksV4Layout(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer s.Close()
-			if _, err = s.DB().ExecContext(ctx, "DROP TABLE connector_credentials;"+frozenConnectorCredentialV4DDL); err != nil {
-				t.Fatal(err)
-			}
-			const revokedToken = "synthetic-v4-revoked-connector"
+			const revokedToken = "synthetic-retained-revoked-connector"
 			if _, err = s.DB().ExecContext(ctx, `INSERT INTO projects VALUES('one','One',1,'owner/one');
 				INSERT INTO project_handles VALUES('one','one');
 				INSERT INTO workers VALUES('one','worker','Worker');
 				INSERT INTO credentials VALUES('connector','principal-connector',?,0,0);
 				INSERT INTO grants(credential_id,project_id,can_read,can_write) VALUES('connector','one',1,1);
 				INSERT INTO connector_credentials VALUES('connector','one','worker');
-				UPDATE credentials SET revoked=1 WHERE id='connector';
-				DROP INDEX workers_project_display_name;
-				DELETE FROM metadata WHERE key='schema:worker_display_order';
-				PRAGMA user_version=4;`+change, tokenHash(revokedToken)); err != nil {
+				UPDATE credentials SET revoked=1 WHERE id='connector';`+change, tokenHash(revokedToken)); err != nil {
 				t.Fatal(err)
 			}
 			if err = s.Close(); err != nil {
@@ -1247,7 +1218,7 @@ func TestConnectorCredentialUpgradeChecksV4Layout(t *testing.T) {
 			wantVersion := schemaVersion
 			if change == "" {
 				if err != nil {
-					t.Fatal("canonical predecessor rejected", err)
+					t.Fatal("canonical current schema rejected", err)
 				}
 				request := httptest.NewRequest("POST", "/mcp", nil)
 				request.Header.Set("Authorization", "Bearer "+revokedToken)
@@ -1255,7 +1226,6 @@ func TestConnectorCredentialUpgradeChecksV4Layout(t *testing.T) {
 				browserCoreCode(t, authErr, "unauthorized")
 			} else {
 				browserCoreCode(t, err, "schema_invalid")
-				wantVersion = 4
 			}
 			db, err := sql.Open("sqlite", filepath.Join(dir, "firecontroller.sqlite"))
 			if err != nil {
@@ -1274,7 +1244,7 @@ func TestConnectorCredentialUpgradeChecksV4Layout(t *testing.T) {
 			if strings.Contains(change, "retained_value") {
 				var retained string
 				if err := db.QueryRowContext(ctx, "SELECT retained_value FROM connector_credentials").Scan(&retained); err != nil || retained != "retained" {
-					t.Fatalf("refused migration discarded data: %q: %v", retained, err)
+					t.Fatalf("refused startup discarded data: %q: %v", retained, err)
 				}
 			}
 		})

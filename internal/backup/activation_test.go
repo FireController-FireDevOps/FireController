@@ -447,52 +447,6 @@ func TestRecoveryStatusStrictMetadataAndRetainedClock(t *testing.T) {
 	}
 }
 
-func TestActivationMigratesV1ReceiptOriginsWithoutRewritingHistory(t *testing.T) {
-	source, db := receiptOriginSource(t, 1)
-	db.Close()
-	bundle, err := CreateFromDirectory(t.Context(), source.dir, filepath.Join(t.TempDir(), "bundles"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	dir := filepath.Join(t.TempDir(), "inactive")
-	restored, err := Restore(t.Context(), bundle.Path, dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	before := activationRows(t, dir)
-	token := filepath.Join(t.TempDir(), "fresh.token")
-	if err := os.WriteFile(token, []byte("synthetic-fresh-activation-token-1234567890"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	started := time.Now()
-	_, err = Activate(t.Context(), dir, ActivationRequest{ExpectedInstanceID: restored.InstanceID, FencedPredecessorID: restored.SourceInstanceID, AdminTokenFile: token})
-	if err != nil {
-		t.Fatal(err)
-	}
-	finished := time.Now()
-	after := activationRows(t, dir)
-	if len(before["receipts"]) < 2 || len(before["receipts"]) != len(after["receipts"]) {
-		t.Fatal("v1 receipts lost")
-	}
-	var migrationStamp string
-	for i, row := range after["receipts"] {
-		if len(row) != len(before["receipts"][i])+2 || row[0] != source.store.InstanceID() ||
-			!reflect.DeepEqual(row[1:len(row)-1], before["receipts"][i]) {
-			t.Fatal("v1 predecessor receipts relabeled or rewritten")
-		}
-		stamp, ok := row[len(row)-1].(string)
-		parsed, err := time.Parse(time.RFC3339Nano, stamp)
-		if !ok || err != nil || stamp != core.ReceiptTimestamp(parsed) || parsed.Before(started) || parsed.After(finished) {
-			t.Fatal("v1 receipt timestamp was not canonical and taken during this migration", stamp, err)
-		}
-		if i == 0 {
-			migrationStamp = stamp
-		} else if stamp != migrationStamp {
-			t.Fatal("v1 receipts did not share the migration timestamp", stamp, migrationStamp)
-		}
-	}
-}
-
 func TestActivationCanceledHistoricalLookupRemainsUnavailable(t *testing.T) {
 	f := activationTestFixture(t)
 	summary, err := Activate(t.Context(), f.dir, f.request)

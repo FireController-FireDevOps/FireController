@@ -80,7 +80,7 @@ func TestCurrentSchemaKeepsInBudgetUTF16CatalogDefinitions(t *testing.T) {
 			if err = ValidateProjectGrantsDefinition(ctx, reopened.DB(), true); err != nil {
 				t.Fatal(err)
 			}
-			if err = ValidateRetainedReceiptSchema(ctx, reopened.DB(), schemaVersion); err != nil {
+			if err = ValidateRetainedReceiptSchema(ctx, reopened.DB()); err != nil {
 				t.Fatal(err)
 			}
 		})

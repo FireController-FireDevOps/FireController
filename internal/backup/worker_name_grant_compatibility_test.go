@@ -10,13 +10,8 @@ import (
 func TestInventoryWorkerNamesFollowDestinationCollation(t *testing.T) {
 	f := newRestoreFixture(t)
 	bundle := restoreBundle(t, f)
-	// A predecessor's name column may default to NOCASE while its declared
-	// uniqueness constraint compares names using the destination's BINARY.
-	mutateBundleSQL(t, bundle.Path, `PRAGMA foreign_keys=OFF; PRAGMA legacy_alter_table=ON;
-		CREATE TABLE predecessor_workers(project_id TEXT NOT NULL REFERENCES projects(id),id TEXT NOT NULL,name TEXT /* retained worker label */ COLLATE NOCASE NOT NULL,PRIMARY KEY(project_id,id),UNIQUE(project_id,name COLLATE BINARY));
-		INSERT INTO predecessor_workers SELECT project_id,id,'Gameplay' FROM workers;
-		INSERT INTO predecessor_workers VALUES(?,'worker-case-variant','gameplay');
-		DROP TABLE workers; ALTER TABLE predecessor_workers RENAME TO "WORKERS"; DELETE FROM metadata WHERE key='schema:worker_display_order'; PRAGMA user_version=5;`, f.project)
+	mutateBundleSQL(t, bundle.Path, `UPDATE workers SET name='Gameplay';
+		INSERT INTO workers VALUES(?,'worker-case-variant','gameplay');`, f.project)
 	if _, err := Inspect(t.Context(), bundle.Path); err != nil {
 		t.Fatal(err)
 	}
