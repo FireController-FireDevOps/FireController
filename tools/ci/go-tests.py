@@ -196,6 +196,29 @@ def changed_packages(go, packages, base):
     return selected
 
 
+def with_dependents(selected, graphs):
+    """selected plus every package whose code or tests import one of them, transitively."""
+    reverse = {}
+    for graph in graphs:
+        for package, imports in graph.items():
+            for imported in imports:
+                reverse.setdefault(imported, set()).add(package)
+    selected, pending = set(selected), list(selected)
+    while pending:
+        dependents = reverse.get(pending.pop(), set()) - selected
+        selected.update(dependents)
+        pending.extend(dependents)
+    return selected
+
+
+def import_graph(go, packages):
+    """Each package's imports, including its test imports."""
+    template = "{{.ImportPath}}{{range .Imports}} {{.}}{{end}}{{range .TestImports}} {{.}}{{end}}{{range .XTestImports}} {{.}}{{end}}"
+    output = subprocess.run([go, "list", "-f", template, *packages],
+                            cwd=ROOT, check=True, capture_output=True, text=True).stdout
+    return {fields[0]: set(fields[1:]) for fields in map(str.split, output.splitlines()) if fields}
+
+
 def race_inventory(go, root):
     """Ordinary packages and their active sources, embeds and imports for Linux CI."""
     fields = ("GoFiles", "CgoFiles", "TestGoFiles", "XTestGoFiles", "EmbedFiles", "TestEmbedFiles", "XTestEmbedFiles")
@@ -238,16 +261,7 @@ def affected_packages(changes, before, after, docs_eligible):
         selected.update(new_owners.get(path, ()))
     if not selected:
         raise ValueError("no affected Go packages")
-    reverse = {}
-    for graph in (old_packages, new_packages):
-        for package, imports in graph.items():
-            for imported in imports:
-                reverse.setdefault(imported, set()).add(package)
-    pending = list(selected)
-    while pending:
-        dependents = reverse.get(pending.pop(), set()) - selected
-        selected.update(dependents)
-        pending.extend(dependents)
+    selected = with_dependents(selected, (old_packages, new_packages))
     if not selected <= new_packages.keys():
         raise ValueError("a selected package was removed")
     return sorted(selected)
@@ -467,7 +481,7 @@ def main():
         p.add_argument("--race", action=argparse.BooleanOptionalAction, default=True)
         p.add_argument("--run", default=".", help="custom -run filter; disables test splitting")
         p.add_argument("--skip", default="", help="exact top-level test names to skip, separated by |")
-        p.add_argument("--changed-since", metavar="REF", help="only packages with changes since REF, including uncommitted work")
+        p.add_argument("--changed-since", metavar="REF", help="only packages with changes since REF (including uncommitted work) and the packages that import them")
         p.add_argument("--durations", type=Path, default=DURATIONS)
         p.add_argument("--predeploy-base", metavar="REF", help="check-predeploy split: with --race, changed packages minus slow tests; with --no-race, unchanged packages plus the slow tests of changed ones")
         p.add_argument("--slow-seconds", type=float, default=10.0, help="recorded race seconds from which --predeploy-base runs a test without race")
@@ -499,7 +513,9 @@ def main():
         parser.error("--predeploy-base excludes --changed-since, --run and sharding")
     packages = go_packages(go, args.packages.split(), race=args.race)
     if args.changed_since:
-        packages = changed_packages(go, packages, args.changed_since)
+        changed = changed_packages(go, packages, args.changed_since)
+        selected = with_dependents(changed, (import_graph(go, packages),)) if changed else set()
+        packages = [p for p in packages if p in selected]
         if not packages:
             print("No Go packages changed since " + args.changed_since)
             return 0

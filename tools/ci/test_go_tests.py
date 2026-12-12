@@ -349,6 +349,10 @@ class RunEndToEndTests(unittest.TestCase):
     def git_fixture(self):
         def git(*args):
             subprocess.run(["git", "-C", str(self.module), *args], check=True, capture_output=True)
+        (self.module / "pass" / "pass.go").write_text("package pass\n")
+        (self.module / "user").mkdir()
+        (self.module / "user" / "fixture_test.go").write_text(FIXTURE_TEST.format(name="user", title="User"))
+        (self.module / "user" / "import_test.go").write_text('package user\n\nimport _ "example.com/fixture/pass"\n')
         git("init", "-q")
         git("config", "user.name", "Fixture")
         git("config", "user.email", "fixture@example.invalid")
@@ -360,13 +364,14 @@ class RunEndToEndTests(unittest.TestCase):
     def test_changed_since_and_predeploy_split_select_packages_from_git(self):
         self.git_fixture()
         code, output = self.main("run", "--no-race", "--jobs", "1", "--changed-since", "HEAD", "--disk-temp")
-        self.assertEqual((code, sorted(p.name for p in self.out.iterdir())), (0, ["pass"]), output)
+        # The changed package and the package whose tests import it, not the unrelated one.
+        self.assertEqual((code, sorted(p.name for p in self.out.iterdir())), (0, ["pass", "user"]), output)
         for path in self.out.iterdir():
             path.unlink()
         # The plain half of check-predeploy runs only unchanged packages here
-        # (the changed one has no recorded slow tests), so only the failing one.
+        # (the changed one has no recorded slow tests).
         code, output = self.main("run", "--no-race", "--jobs", "1", "--predeploy-base", "HEAD", "--disk-temp")
-        self.assertEqual((code, sorted(p.name for p in self.out.iterdir())), (1, ["fail"]), output)
+        self.assertEqual((code, sorted(p.name for p in self.out.iterdir())), (1, ["fail", "user"]), output)
 
     def test_record_command_merges_kept_logs(self):
         logs, durations = self.root / "logs", self.root / "durations.json"
