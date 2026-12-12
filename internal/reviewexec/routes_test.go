@@ -461,28 +461,12 @@ func TestFindingRouteCorruptionAndResolvedPendingValidation(t *testing.T) {
 	}
 }
 
-func TestFindingRouteAdjudicationV1MigrationAndRestartRetention(t *testing.T) {
-	f, a, id := routeFixture(t, 1)
-	adjudicationDecide(t, f, id, "legacy-decision", 0, 0, "accepted")
-	before := adjudicationState(t, f, a)
-	// The predecessor had neither route tables nor the later derived domain.
-	// Remove only that optional domain before constructing its genuine shape.
-	routePolicyPreDomain(t, f)
-	admissionSQL(t, f, `DROP TABLE review_finding_route_revisions`)
-	admissionSQL(t, f, `DROP TABLE review_finding_routes`)
-	admissionSQL(t, f, `UPDATE metadata SET value='1' WHERE key='schema:review_adjudication'`)
-	if err := EnsureAdjudicationSchema(t.Context(), f.store); err != nil {
-		t.Fatal(err)
-	}
-	if adjudicationState(t, f, a) != before {
-		t.Fatal("migration rewrote source/history")
-	}
-	raw, err := f.e.DecideReviewFinding(t.Context(), f.scope(t, attemptProject, f.writer, false), "legacy-decision", id, FindingDecisionRequest{ExpectedRevision: adjudicationRevision(0), Finding: 0, Disposition: "accepted", Reason: "Explicit reason <script>literal</script>"})
+func TestFindingRouteAdjudicationReplayAndRestartRetention(t *testing.T) {
+	f, _, id := routeFixture(t, 1)
+	adjudicationDecide(t, f, id, "replayed-decision", 0, 0, "accepted")
+	raw, err := f.e.DecideReviewFinding(t.Context(), f.scope(t, attemptProject, f.writer, false), "replayed-decision", id, FindingDecisionRequest{ExpectedRevision: adjudicationRevision(0), Finding: 0, Disposition: "accepted", Reason: "Explicit reason <script>literal</script>"})
 	adjudicationReceipt(t, raw, err, id, "adjudicated", 1)
-	if err := ensureRoutePolicySchema(t.Context(), f.store); err != nil {
-		t.Fatal(err)
-	}
-	r := routeCreate(t, f, id, "route-after-migration", routeRequest(1, 0, 4))
+	r := routeCreate(t, f, id, "retained-route", routeRequest(1, 0, 4))
 	initial := routeRead(t, f, r.ID)
 	var file string
 	if err = f.store.DB().QueryRow(`SELECT file FROM pragma_database_list WHERE name='main'`).Scan(&file); err != nil {

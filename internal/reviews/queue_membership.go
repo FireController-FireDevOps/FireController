@@ -79,7 +79,7 @@ func validQueueMembership(numbers []int64) bool {
 func (w *historySnapshotWrite) linkQueueMembership(ctx context.Context, tx *sql.Tx, snapshot string, previousRevision int64) error {
 	queueChanged := previousRevision == 0
 	for _, change := range w.pending {
-		if change.spec.current == historyPullRecord.current {
+		if change.spec.current == historyPullRecord.current || change.spec.current == historyRetiredRecord.current {
 			queueChanged = true
 			break
 		}
@@ -97,8 +97,10 @@ func (w *historySnapshotWrite) linkQueueMembership(ctx context.Context, tx *sql.
 			return err
 		}
 	}
-	rows, err := tx.QueryContext(ctx, `SELECT number FROM review_pulls
- WHERE project_id=? AND snapshot_id=? AND delivery_selected=1 ORDER BY position`, w.project, snapshot)
+	rows, err := tx.QueryContext(ctx, `SELECT p.number FROM review_pulls p
+ WHERE p.project_id=? AND p.snapshot_id=? AND p.delivery_selected=1 AND NOT EXISTS (
+ SELECT 1 FROM review_retired_pulls r WHERE (r.project_id,r.snapshot_id,r.number)=(p.project_id,p.snapshot_id,p.number)
+ ) ORDER BY p.position`, w.project, snapshot)
 	if err != nil {
 		return err
 	}
