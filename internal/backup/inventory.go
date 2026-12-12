@@ -796,7 +796,11 @@ func validateSchema(ctx context.Context, db sqlReader, allowInactive bool) (map[
 	var invalidBindings bool
 	if err := db.QueryRowContext(ctx, `SELECT
 		EXISTS(SELECT 1 FROM connector_credentials b JOIN credentials c ON c.id=b.credential_id WHERE c.is_admin<>0)
-		OR EXISTS(SELECT 1 FROM connector_credentials GROUP BY credential_id HAVING count(*)>?)`, core.MaxConnectorProjects).Scan(&invalidBindings); err != nil || invalidBindings {
+		OR EXISTS(SELECT 1 FROM connector_credentials b WHERE b.worker_id<>'*' AND NOT EXISTS(
+			SELECT 1 FROM workers w WHERE w.project_id=b.project_id AND w.id=b.worker_id))
+		OR EXISTS(SELECT 1 FROM connector_credentials GROUP BY credential_id HAVING count(DISTINCT project_id)>?)
+		OR EXISTS(SELECT 1 FROM connector_credentials GROUP BY credential_id,project_id
+			HAVING count(*)>? OR (count(*)>1 AND max(worker_id='*')=1))`, core.MaxConnectorProjects, core.MaxConnectorWorkers).Scan(&invalidBindings); err != nil || invalidBindings {
 		if contextErr := checkContext(ctx); contextErr != nil {
 			return nil, contextErr
 		}

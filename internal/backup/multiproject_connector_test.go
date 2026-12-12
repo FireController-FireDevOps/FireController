@@ -68,8 +68,23 @@ func connectorBackupFixture(t *testing.T, bindings int) (*restoreFixture, string
 }
 
 func TestConnectorBackupPreservesBindingsAndRevokesInactiveCopy(t *testing.T) {
-	const bindings = core.MaxConnectorProjects
-	f, _ := connectorBackupFixture(t, bindings)
+	f, credential := connectorBackupFixture(t, 2)
+	var otherProject string
+	if err := f.store.DB().QueryRow(`SELECT project_id FROM connector_credentials WHERE credential_id=? AND project_id<>?`, credential, f.project).Scan(&otherProject); err != nil {
+		t.Fatal(err)
+	}
+	for i, project := range []string{f.project, otherProject} {
+		for n := 0; n < 8-i; n++ {
+			worker := fmt.Sprintf("fixture-roster-%02d", n)
+			if _, err := f.store.DB().Exec(`INSERT INTO workers VALUES(?,?,?)`, project, worker, worker); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := f.store.DB().Exec(`INSERT INTO connector_credentials VALUES(?,?,?)`, credential, project, worker); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	const bindings = 9 + 8
 	queries := []string{
 		`SELECT credential_id,project_id,worker_id FROM connector_credentials ORDER BY credential_id,project_id`,
 		`SELECT * FROM grants ORDER BY credential_id,project_id`,
@@ -154,6 +169,11 @@ func TestConnectorBackupRejectsResealedSchemaAndBindingCorruption(t *testing.T) 
 				INSERT INTO connector_credentials(credential_id,project_id,worker_id)
 				SELECT g.credential_id,g.project_id,w.id FROM grants g JOIN workers w ON w.project_id=g.project_id
 				WHERE g.credential_id='` + credential + `' AND NOT EXISTS(SELECT 1 FROM connector_credentials b WHERE b.credential_id=g.credential_id AND b.project_id=g.project_id) LIMIT 1; ` + definition})
+			cases = append(cases, struct{ name, statement string }{"seventeen_workers", `DROP TRIGGER ` + name + `;
+				WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<16)
+				INSERT INTO workers(project_id,id,name) SELECT '` + f.project + `','worker-cap-'||i,'Worker cap '||i FROM n;
+				INSERT INTO connector_credentials SELECT '` + credential + `',project_id,id FROM workers
+				WHERE project_id='` + f.project + `' AND id LIKE 'worker-cap-%'; ` + definition})
 		}
 	}
 

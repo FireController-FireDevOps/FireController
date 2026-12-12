@@ -5,31 +5,36 @@ import (
 	"database/sql"
 	"errors"
 	"net/http"
-	"strconv"
 	"strings"
 )
 
 // MaxConnectorProjects bounds the immutable project bindings of one connector.
 const MaxConnectorProjects = 16
 
-// ConnectorCredentialSchemaSQL returns the canonical connector binding objects.
+const MaxConnectorWorkers = 16
+const maxActingWorkers = 200
+const AllWorkers = "*"
+
+// ConnectorCredentialSchemaSQL returns the binding catalog for the current worker roster.
 func ConnectorCredentialSchemaSQL() []string {
 	return []string{
 		`CREATE TABLE connector_credentials (
 		credential_id TEXT NOT NULL REFERENCES credentials(id),
 		project_id TEXT NOT NULL CHECK(project_id<>''),
 		worker_id TEXT NOT NULL CHECK(worker_id<>''),
-		PRIMARY KEY (credential_id,project_id),
-		FOREIGN KEY (credential_id,project_id) REFERENCES grants(credential_id,project_id),
-		FOREIGN KEY (project_id,worker_id) REFERENCES workers(project_id,id)
+		PRIMARY KEY (credential_id,project_id,worker_id),
+		FOREIGN KEY (credential_id,project_id) REFERENCES grants(credential_id,project_id)
 	)`,
 		`CREATE TRIGGER connector_binding_update BEFORE UPDATE ON connector_credentials
 	BEGIN SELECT RAISE(ABORT, 'immutable connector binding'); END`,
 		`CREATE TRIGGER connector_binding_delete BEFORE DELETE ON connector_credentials
 	BEGIN SELECT RAISE(ABORT, 'immutable connector binding'); END`,
 		`CREATE TRIGGER connector_binding_insert BEFORE INSERT ON connector_credentials
-	WHEN EXISTS (SELECT 1 FROM connector_credentials WHERE credential_id=NEW.credential_id AND project_id=NEW.project_id)
-	OR (SELECT count(*) FROM connector_credentials WHERE credential_id=NEW.credential_id)>=` + strconv.Itoa(MaxConnectorProjects) + `
+	WHEN EXISTS (SELECT 1 FROM connector_credentials WHERE credential_id=NEW.credential_id AND project_id=NEW.project_id AND (worker_id=NEW.worker_id OR worker_id='*' OR NEW.worker_id='*'))
+	OR (SELECT count(*) FROM connector_credentials WHERE credential_id=NEW.credential_id AND project_id=NEW.project_id)>=16
+	OR NOT EXISTS (SELECT 1 FROM connector_credentials WHERE credential_id=NEW.credential_id AND project_id=NEW.project_id)
+	AND (SELECT count(DISTINCT project_id) FROM connector_credentials WHERE credential_id=NEW.credential_id)>=16
+	OR NEW.worker_id<>'*' AND NOT EXISTS (SELECT 1 FROM workers WHERE project_id=NEW.project_id AND id=NEW.worker_id)
 	OR NOT EXISTS (SELECT 1 FROM credentials WHERE id=NEW.credential_id AND is_admin=0 AND revoked=0)
 	BEGIN SELECT RAISE(ABORT, 'invalid connector binding'); END`,
 	}
@@ -68,8 +73,10 @@ func validateConnectorCredentialSchema(ctx context.Context, q projectHandleReade
 // BindConnectorCredential is part of the native grant mutation. The new
 // credential and grant must be inserted in the same write transaction.
 func BindConnectorCredential(ctx context.Context, tx *sql.Tx, id, project, worker string) error {
-	if err := CheckActiveWorker(ctx, tx, project, worker); err != nil {
-		return err
+	if worker != AllWorkers {
+		if err := CheckActiveWorker(ctx, tx, project, worker); err != nil {
+			return err
+		}
 	}
 	_, err := tx.ExecContext(ctx, `INSERT INTO connector_credentials(credential_id,project_id,worker_id) VALUES(?,?,?)`, id, project, worker)
 	return err
@@ -78,6 +85,7 @@ func BindConnectorCredential(ctx context.Context, tx *sql.Tx, id, project, worke
 type ConnectorBinding struct {
 	ProjectID string
 	WorkerID  string
+	Workers   []string
 	write     bool
 	manage    bool
 }
@@ -87,6 +95,7 @@ type ConnectorBinding struct {
 type ConnectorAccess struct {
 	Bindings     []ConnectorBinding
 	MultiProject bool
+	MultiWorker  bool
 }
 
 type bearerCredential struct {
@@ -149,19 +158,19 @@ func currentCredential(ctx context.Context, q querier, hash string) (bearerCrede
 	return c, nil
 }
 
-func currentConnectorAccess(ctx context.Context, q querier, c bearerCredential, project string) (ConnectorBinding, error) {
-	if c.admin || !c.connector {
+func currentConnectorAccess(ctx context.Context, q querier, c bearerCredential, project, worker string) (ConnectorBinding, error) {
+	if c.admin || !c.connector || worker == "" {
 		return ConnectorBinding{}, invalidBearer()
 	}
 	var binding ConnectorBinding
 	var retired bool
-	err := q.QueryRowContext(ctx, `SELECT b.project_id,b.worker_id,g.can_write,g.can_manage,
+	err := q.QueryRowContext(ctx, `SELECT b.project_id,w.id,g.can_write,g.can_manage,
 		EXISTS(SELECT 1 FROM worker_retirements r WHERE r.project_id=w.project_id AND r.worker_id=w.id)
 		FROM connector_credentials b JOIN grants g ON g.credential_id=b.credential_id AND g.project_id=b.project_id
-		JOIN workers w ON w.project_id=b.project_id AND w.id=b.worker_id
+		JOIN workers w ON w.project_id=b.project_id AND w.id=? AND (w.id=b.worker_id OR b.worker_id='*')
 		JOIN credentials c ON c.id=g.credential_id AND c.revoked=0 AND c.is_admin=0
 		WHERE b.credential_id=? AND b.project_id=? AND g.can_read=1`,
-		c.id, project).Scan(&binding.ProjectID, &binding.WorkerID, &binding.write, &binding.manage, &retired)
+		worker, c.id, project).Scan(&binding.ProjectID, &binding.WorkerID, &binding.write, &binding.manage, &retired)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ConnectorBinding{}, invalidBearer()
 	}
@@ -198,7 +207,7 @@ func (s *Store) ReauthorizeConnector(ctx context.Context, token string, binding 
 	if err != nil {
 		return err
 	}
-	current, err := currentConnectorAccess(ctx, s.db, c, binding.ProjectID)
+	current, err := currentConnectorAccess(ctx, s.db, c, binding.ProjectID, binding.WorkerID)
 	if err != nil {
 		return err
 	}
@@ -211,35 +220,54 @@ func (s *Store) ReauthorizeConnector(ctx context.Context, token string, binding 
 }
 
 func (s *Store) connectorAccess(ctx context.Context, token string) (ConnectorAccess, error) {
-	// Mode and active grants share one read snapshot. Counting historical bindings
-	// separately from filtering active grants prevents implicit legacy fallback.
-	rows, err := s.db.QueryContext(ctx, `SELECT b.project_id,b.worker_id,g.can_write,g.can_manage,
-		(SELECT count(*) FROM connector_credentials all_bindings WHERE all_bindings.credential_id=c.id)
+	// Count distinct retained projects before filtering live grants. Retired
+	// workers and revoked project grants cannot change the connector mode.
+	rows, err := s.db.QueryContext(ctx, `WITH available AS (
+		SELECT b.project_id,w.id,g.can_write,g.can_manage,
+		(SELECT count(DISTINCT all_bindings.project_id) FROM connector_credentials all_bindings WHERE all_bindings.credential_id=c.id) AS project_count,
+		row_number() OVER (PARTITION BY b.project_id ORDER BY w.id) AS worker_order
 		FROM credentials c JOIN connector_credentials b ON b.credential_id=c.id
 		JOIN grants g ON g.credential_id=b.credential_id AND g.project_id=b.project_id
-		JOIN workers w ON w.project_id=b.project_id AND w.id=b.worker_id
+		JOIN workers w ON w.project_id=b.project_id AND (w.id=b.worker_id OR b.worker_id='*')
 		WHERE c.token_sha256=? AND c.revoked=0 AND c.is_admin=0 AND g.can_read=1
 		AND NOT EXISTS(SELECT 1 FROM worker_retirements r WHERE r.project_id=w.project_id AND r.worker_id=w.id)
-		ORDER BY b.project_id,b.worker_id LIMIT ?`, tokenHash(token), MaxConnectorProjects)
+	) SELECT project_id,id,can_write,can_manage,project_count FROM available
+	WHERE worker_order<=? ORDER BY project_id,id LIMIT ?`, tokenHash(token), maxActingWorkers, MaxConnectorProjects*maxActingWorkers+1)
 	if err != nil {
 		return ConnectorAccess{}, storageError(err)
 	}
 	defer rows.Close()
 	var access ConnectorAccess
 	for rows.Next() {
-		var binding ConnectorBinding
-		var total int
-		if err := rows.Scan(&binding.ProjectID, &binding.WorkerID, &binding.write, &binding.manage, &total); err != nil {
+		var project, worker string
+		var write, manage bool
+		var totalProjects int
+		if err := rows.Scan(&project, &worker, &write, &manage, &totalProjects); err != nil {
 			return ConnectorAccess{}, storageError(err)
 		}
-		access.Bindings = append(access.Bindings, binding)
-		access.MultiProject = total > 1
+		if n := len(access.Bindings); n == 0 || access.Bindings[n-1].ProjectID != project {
+			if n == MaxConnectorProjects || totalProjects > MaxConnectorProjects {
+				return ConnectorAccess{}, invalidBearer()
+			}
+			access.Bindings = append(access.Bindings, ConnectorBinding{ProjectID: project, write: write, manage: manage})
+		}
+		binding := &access.Bindings[len(access.Bindings)-1]
+		binding.Workers = append(binding.Workers, worker)
+		access.MultiProject = totalProjects > 1
 	}
 	if err := rows.Err(); err != nil {
 		return ConnectorAccess{}, storageError(err)
 	}
 	if len(access.Bindings) == 0 {
 		return ConnectorAccess{}, invalidBearer()
+	}
+	for i := range access.Bindings {
+		binding := &access.Bindings[i]
+		if len(binding.Workers) == 1 {
+			binding.WorkerID = binding.Workers[0]
+		} else {
+			access.MultiWorker = true
+		}
 	}
 	return access, nil
 }
