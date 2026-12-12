@@ -789,6 +789,10 @@ func (e *Engine) planAutomaticProject(ctx context.Context, tx *sql.Tx, project, 
 		traceReason(ctx, "reviews_policy_unconfigured")
 		return nil, nil
 	}
+	if slices.Contains(policy.Policy.PausedChannels, channel) {
+		traceReason(ctx, "reviews_paused")
+		return nil, nil
+	}
 	var busy bool
 	// A queued operation is only a per-PR intent. The live Hosted lane
 	// and unfinished selection still block planning; CLI capacity is checked above.
@@ -971,6 +975,10 @@ func (e *Engine) acceptAutomaticProjectWithEnqueue(ctx context.Context, project,
 		} else if current.retry != nil {
 			if current.retry.ID != candidate.retry.ID || current.retry.Revision != candidate.retry.Revision {
 				return nil
+			}
+			available, capacityErr := reviewSelectionCapacityAvailable(ctx, tx, project)
+			if capacityErr != nil || !available {
+				return capacityErr
 			}
 			err = updateRunAt(ctx, tx, *current.retry, "queued", "", "", time.Now())
 		} else {

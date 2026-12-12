@@ -559,3 +559,47 @@ func TestPositiveDiagnosticRetentionPastProtectedPage(t *testing.T) {
 		}
 	}
 }
+
+func TestRetentionMovesInstalledNonworkerFrontWithRunMembership(t *testing.T) {
+	ctx := t.Context()
+	store, err := core.Open(ctx, filepath.Join(t.TempDir(), "state"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	if err := reviews.EnsureSchema(ctx, store); err != nil {
+		t.Fatal(err)
+	}
+	for _, q := range []string{
+		`INSERT INTO projects(id,name,github_repository_id,repository) VALUES('p','Fixture',1,'example/retention')`,
+		`INSERT INTO review_snapshots VALUES
+ ('p','s1',1,1,'fixture','2026-01-01T00:00:00Z','2026-01-01T00:00:00Z',printf('%064d',1)),
+ ('p','s2',2,1,'fixture','2026-01-02T00:00:00Z','2026-01-02T00:00:00Z',printf('%064d',2))`,
+		`INSERT INTO review_run_versions VALUES
+ ('p','enrolled',1,10,'producer','enrolled','cli','','','','completed',1,1,'','',0,0,0,1,0,'[]'),
+ ('p','unenrolled',1,11,'producer','unenrolled','cli','','','','completed',1,1,'','',0,0,0,1,0,'[]')`,
+		`INSERT INTO review_run_memberships VALUES ('p','enrolled',1,NULL,1,10,0),('p','unenrolled',1,NULL,1,11,0)`,
+		`INSERT INTO review_current_runs VALUES ('p','enrolled',1,10,0),('p','unenrolled',1,11,0)`,
+		`INSERT INTO review_nonworker_front_pulls VALUES('p',10,1)`,
+		`INSERT INTO review_nonworker_run_front VALUES('p',10,'enrolled',1,0,0,0,0)`,
+	} {
+		if _, err := store.DB().ExecContext(ctx, q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := reviews.ValidateCurrentNonworkerFront(ctx, store.DB()); err != nil {
+		t.Fatalf("ordinary initial projection: %v", err)
+	}
+	k := historyKind{"review_run_memberships", "review_current_runs", []string{"id"}}
+	if err := shiftHistoryMemberships(ctx, &pass{store: store}, k, "p", 2); err != nil {
+		t.Fatal(err)
+	}
+	if err := reviews.ValidateCurrentNonworkerFront(ctx, store.DB()); err != nil {
+		t.Fatalf("projection after membership floor moves: %v", err)
+	}
+	var shifted int
+	if err := store.DB().QueryRowContext(ctx, `SELECT count(*) FROM review_run_memberships
+ WHERE project_id='p' AND start_revision=2 AND version_revision=1`).Scan(&shifted); err != nil || shifted != 2 {
+		t.Fatalf("both memberships must move while their retained versions stay: count=%d err=%v", shifted, err)
+	}
+}
