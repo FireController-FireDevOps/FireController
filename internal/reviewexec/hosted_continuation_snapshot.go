@@ -100,6 +100,13 @@ func ValidateHostedContinuationsSnapshot(ctx context.Context, tx *sql.Tx) error 
 		if a.OperationID != o.ID || a.Anchor == nil || encoded(*a.Anchor) != c.AnchorJSON || o.Channel != "hosted" || a.Revision < c.Revision || o.ConfigurationRevision != c.Configuration || o.PolicyRevision != c.Policy {
 			return waitUnavailable()
 		}
+		if err := validateHostedContinuationObservations(ctx, tx, a, o); err != nil {
+			var failure *core.Error
+			if errors.As(err, &failure) && failure.Code == "review_settlement_unavailable" {
+				return waitUnavailable()
+			}
+			return err
+		}
 		capture, err := latestHostedContinuationCapture(ctx, tx, c.Root)
 		if err != nil {
 			return waitDependencyError(err)
