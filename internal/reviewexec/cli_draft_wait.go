@@ -88,15 +88,17 @@ func (e *Engine) checkCLIDraft(ctx context.Context, o Operation, drivers map[str
 		if current.State != "queued" || current.Revision != o.Revision {
 			return conflict()
 		}
-		if err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM review_selections WHERE project_id=? AND operation_id=?)`, o.ProjectID, o.ID).Scan(&selected); err != nil || selected {
+		if err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM review_selections WHERE project_id=? AND operation_id=?)`, o.ProjectID, o.ID).Scan(&selected); err != nil {
 			return err
 		}
-		automatic, err := automaticOperationSelection(ctx, tx, current)
-		if err != nil {
-			return err
+		if !selected {
+			automatic, err := automaticOperationSelection(ctx, tx, current)
+			if err != nil {
+				return err
+			}
+			selected = automatic != ""
 		}
-		selected = automatic != ""
-		if selected {
+		if selected && !waiting {
 			return nil
 		}
 		execution, err = e.currentExecutionContext(ctx, tx, current)
@@ -118,7 +120,7 @@ func (e *Engine) checkCLIDraft(ctx context.Context, o Operation, drivers map[str
 		}
 		return false, false, false, err
 	}
-	if selected {
+	if selected && !waiting {
 		return true, false, false, nil
 	}
 	registered := drivers[execution.Configuration.CapabilityID]
@@ -150,7 +152,7 @@ func (e *Engine) checkCLIDraft(ctx context.Context, o Operation, drivers map[str
 		return true, false, true, nil
 	}
 	if !e.claimDraftProbe(o.ID) {
-		return false, false, true, nil
+		return false, false, !selected, nil
 	}
 	readCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
@@ -159,31 +161,31 @@ func (e *Engine) checkCLIDraft(ctx context.Context, o Operation, drivers map[str
 		// claimDraftProbe bounds these diagnostics to one probe per operation
 		// every 30 seconds. Never log provider bodies or credential details.
 		slog.WarnContext(readCtx, "CLI draft source probe failed", "operation_id", o.ID, "provider_operation", "repository", "reason", lifecycleErrorCode(err))
-		return false, false, true, nil
+		return false, false, !selected, nil
 	}
 	if repo.ID != execution.RepositoryID || !repository.MatchString(repo.FullName) {
-		return false, false, true, e.recordCLIDraftDecision(ctx, o, "repository_changed")
+		return false, false, !selected, e.recordCLIDraftDecision(ctx, o, "repository_changed")
 	}
 	pull, err := reader.Pull(readCtx, repo.FullName, o.PullNumber)
 	if err != nil {
 		slog.WarnContext(readCtx, "CLI draft source probe failed", "operation_id", o.ID, "provider_operation", "pull", "reason", lifecycleErrorCode(err))
-		return false, false, true, nil
+		return false, false, !selected, nil
 	}
 	if !sameTarget(pull, execution.RepositoryID, o.PullNumber) || pull.HeadSHA != o.HeadSHA || pull.State != "open" || pull.Merged {
 		reason := "target_changed"
 		if obsolete := obsoleteTargetReason(pull, execution.RepositoryID, o.PullNumber, o.HeadSHA); obsolete != "" {
 			reason = obsolete
 		}
-		return false, false, true, e.recordCLIDraftDecision(ctx, o, reason)
+		return false, false, !selected, e.recordCLIDraftDecision(ctx, o, reason)
 	}
 	if pull.IsDraft == nil {
 		slog.WarnContext(readCtx, "CLI draft source probe failed", "operation_id", o.ID, "provider_operation", "pull", "reason", "draft_state_unknown")
-		return false, false, true, nil
+		return false, false, !selected, nil
 	}
 	if *pull.IsDraft {
 		return false, false, false, nil
 	}
-	return true, true, true, nil
+	return true, true, !selected, nil
 }
 
 func (e *Engine) recordCLIDraftDecision(ctx context.Context, o Operation, reason string) error {

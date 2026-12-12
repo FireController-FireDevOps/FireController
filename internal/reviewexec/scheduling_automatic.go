@@ -790,9 +790,9 @@ func (e *Engine) planAutomaticProject(ctx context.Context, tx *sql.Tx, project, 
 		return nil, nil
 	}
 	var busy bool
-	// CLI runs on other PRs proceed in parallel: planning already skips PRs
-	// with live work, and account capacity was checked above.
-	if err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM review_selections WHERE project_id=? AND channel=? AND state IN('queued','selecting')) OR ?<>'cli' AND EXISTS(SELECT 1 FROM review_operations WHERE project_id=? AND channel=? AND state IN('queued','preparing','posting','active','uncertain'))`, project, channel, channel, project, channel).Scan(&busy); err != nil {
+	// A queued operation is only a per-PR intent. The live Hosted lane
+	// and unfinished selection still block planning; CLI capacity is checked above.
+	if err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM review_selections WHERE project_id=? AND channel=? AND state IN('queued','selecting')) OR ?<>'cli' AND EXISTS(SELECT 1 FROM review_operations WHERE project_id=? AND channel=? AND state IN('preparing','posting','active','uncertain'))`, project, channel, channel, project, channel).Scan(&busy); err != nil {
 		return nil, err
 	}
 	if busy {
