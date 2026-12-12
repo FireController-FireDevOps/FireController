@@ -276,6 +276,9 @@ func (e *Engine) ConfigureScheduling(ctx context.Context, scope core.Scope, key 
 		credential, worker := "", ""
 		if *input.AutomaticHosted || automaticCLI {
 			worker = scope.WorkerID
+			if !identifier.MatchString(worker) {
+				return nil, core.Fail("forbidden", "A project writer with an active bound worker must authorize automatic review scheduling.", 403)
+			}
 			if err := core.CheckActiveWorker(ctx, tx, scope.ProjectID, scope.WorkerID); err != nil {
 				return nil, err
 			}
