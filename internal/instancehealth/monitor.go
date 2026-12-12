@@ -336,8 +336,12 @@ func (m *Monitor) memory() finding {
 	return f
 }
 
-// cgroupMemory reads the cgroup v2 working set: usage minus inactive file
-// cache, which the kernel reclaims before an OOM kill.
+// cgroupMemory reads the cgroup v2 memory the kernel cannot reclaim: usage
+// minus file cache, active or inactive, except shmem, which has no backing
+// file without swap. The kubelet's working set (usage minus only inactive
+// file) counted SQLite's hot page cache as pressure: on 12 Dec 2026 it showed
+// 1308 of 1536 MiB while the process held about 180 MiB of anonymous memory,
+// and the kernel reclaims active file pages too before any OOM kill.
 func cgroupMemory(dir string) (uint64, uint64, error) {
 	read := func(name string) (string, error) {
 		body, err := os.ReadFile(filepath.Join(dir, name))
@@ -363,16 +367,24 @@ func cgroupMemory(dir string) (uint64, uint64, error) {
 		return 0, 0, err
 	}
 	if stat, err := os.Open(filepath.Join(dir, "memory.stat")); err == nil {
+		var file, shmem uint64
 		scanner := bufio.NewScanner(stat)
 		for lines := 0; scanner.Scan() && lines < 64; lines++ {
-			if value, ok := strings.CutPrefix(scanner.Text(), "inactive_file "); ok {
-				if inactive, err := strconv.ParseUint(value, 10, 64); err == nil && inactive < used {
-					used -= inactive
+			name, value, _ := strings.Cut(scanner.Text(), " ")
+			if name == "file" || name == "shmem" {
+				if n, err := strconv.ParseUint(value, 10, 64); err == nil {
+					if name == "file" {
+						file = n
+					} else {
+						shmem = n
+					}
 				}
-				break
 			}
 		}
 		stat.Close()
+		if file > shmem && file-shmem < used {
+			used -= file - shmem
+		}
 	}
 	return used, limit, nil
 }
