@@ -1,6 +1,6 @@
 # Design and Delivery
 
-**In short:** this is the index of FireController's design and feature documents. For a quick start, read the [README](https://github.com/FireController-FireDevOps/FireController/blob/0eff537f3273f1cdda7c8a3fcbf77bb8e19db5e1/README.md), the [onboarding guide](onboarding.md) and the [browser guide](browser-guide.md) first. The rest of this page is the detailed reference.
+**In short:** this is the index of FireController's design and feature documents. For a quick start, read the [README](https://github.com/FireController-FireDevOps/FireController/blob/e8b0c4a85a446f724840a035dbabc460c130e7f6/README.md), the [onboarding guide](onboarding.md) and the [browser guide](browser-guide.md) first. The rest of this page is the detailed reference.
 
 ## Implementation status
 
@@ -35,7 +35,7 @@ The service implements project-scoped jobs, durable messages and native CLI/host
 - [Development](development.md): implemented profile-bound CLI reads/mutations, build/check commands, and current proof limits.
 - [Database retention](database-retention.md): archived history windows, receipt expiry, bounded local maintenance and dry-run qualification.
 - [Managed backups](backups.md): verified local bundles, managed scheduling/retention and inactive restore, with activation limits.
-- [Operator artifact retention](https://github.com/FireController-FireDevOps/FireController/blob/0eff537f3273f1cdda7c8a3fcbf77bb8e19db5e1/tools/deploy/artifact-retention.md): opt-in bounded cleanup of verified redundant local operation copies, with producer/consumer leases; separate from backup retention and not automatically installed.
+- [Operator artifact retention](https://github.com/FireController-FireDevOps/FireController/blob/e8b0c4a85a446f724840a035dbabc460c130e7f6/tools/deploy/artifact-retention.md): opt-in bounded cleanup of verified redundant local operation copies, with producer/consumer leases; separate from backup retention and not automatically installed.
 - [Offsite backups](offsite-backups.md): optional rclone transfer, independent retention, private connection setup and verified recovery.
 - [Instance health](instance-health.md): detected instance problems, operator inbox notices, critical phone pushes and the weekly restore proof.
 - [Provider resumption](provider-resumption.md): explicit operator reconciliation, retained-work abandonment and release after restore; implementation and proof status are recorded at that owner.
@@ -49,6 +49,7 @@ The service implements project-scoped jobs, durable messages and native CLI/host
 - [Remote MCP](remote-mcp.md): opt-in Streamable HTTP, worker-bound credentials, and Claude.ai qualification.
 - [Project management](local-api.md): explicit project-scoped management grants, bound credential administration and supported operation discovery; [architecture](architecture.md#projects-and-actors) keeps instance administration separate.
 - [Local API](local-api.md): implemented coordination endpoints, bootstrap and limits.
+- [Permission reference](permissions.md): generated authorization requirements for classified HTTP routes and MCP tools.
 - [Retained review history](review-history-growth.md): lifetime growth, original producers, immutable versions and bounded transfer/read requirements.
 - [Project review activity](review-activity.md): one provider-free read of hourly Hosted/CLI totals, ended-attempt diagnostics and retained-history coverage.
 - [Native review workspace](review-workspace.md): stored queue, PR/run history, findings, fix proof and explicit project-management observations.
@@ -68,7 +69,7 @@ The service implements project-scoped jobs, durable messages and native CLI/host
 - [Job state](job-state.md): one current progress record, partial updates, default working-context reads and existing-data conversion.
 - [Job checklists](job-progress.md): optional ordered plans with guarded history.
 - [Project lifecycle](project-lifecycle.md): manager-run project registration, sharing existing logins and connectors, archive, restore and delete with a snapshot.
-- [Worker retirement](worker-retirement.md): guarded retirement after unfinished jobs, notes and messages are settled, with retained history.
+- [Worker retirement](worker-retirement.md): guarded retirement, pending-message forwarding and retained history.
 - [Worker pause state](worker-pause.md): explicit coordination pause independent of job status, focus and execution.
 - [Worker wake-ups](worker-wake.md): where each worker's agent lives, and the local helper that wakes it.
 - [Project roles](project-roles.md): named responsibilities (contact, review-queue-owner, any slug) that each point at one worker; message a role or a job.

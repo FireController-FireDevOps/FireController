@@ -20,6 +20,12 @@ Progress summary and next permit up to 8 KiB each, blocker up to 4 KiB, and evid
 
 The normal CLI is `fc jobs update JOB_ID --expect-revision N --key KEY` with optional `--title`, `--brief`, `--worker`, `--status`, `--progress`, `--next`, `--blocker` and repeated `--evidence` or `--blocked-by`. The progress flag sets `progress.summary`. Supply `--evidence` to replace the reference list and `--blocked-by` to replace dependencies. A sole empty value for the selected flag clears its list. MCP exposes one `job_update` tool with the same partial fields and `progress` object.
 
+## Blocker notices
+
+Adding a nonblank `progress.blocker` to an active or blocked job opens one [owned condition](instance-health.md#owned-conditions). Explicitly setting the status to `blocked` with a nonblank blocker also opens it if one is missing. Dependency-only waits, a bare status change with no blocker text, and parked reasons stay quiet. Existing blocker text is only evaluated when a qualifying transition occurs.
+
+The creator is the worker bound when the job was created. The notice goes to that creator or, if the creator set the blocker, has retired or was never recorded, to the project's active `contact` role. A vacant contact or one who set the blocker receives nothing. Jobs created before creator attribution was recorded and imported jobs use the contact. Each notice identifies the job and asks the recipient to read its current blocker. Repeated edits keep one condition and its original reminder schedule. Clearing the blocker, parking the job or completing it withdraws the pending notice without sending a new one.
+
 ## Default reads
 
 `GET .../jobs/{job_id}`, CLI `jobs read` and MCP `job_read` return the complete current job identity, revision, title, brief, assignment, status and timestamps, plus:

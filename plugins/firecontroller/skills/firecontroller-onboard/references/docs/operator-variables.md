@@ -33,6 +33,8 @@ A revision conflict returns `409 operator_variable_revision_conflict` with `curr
 - MCP: `var_read` with an optional `key`. Without a key it returns the effective list; with one it returns the single-key detail. There is no MCP write.
 - `doctor` (CLI and MCP) includes `operator_variables`, a map of effective key to value, so a session start sees them without another call. The field is absent when the service cannot provide it.
 
+Names beginning with `settings.` are reserved for [typed settings](review-source.md#auto-restack). Their values are available through the settings API.
+
 ## Backups
 
-Variables live in one append-only table, `operator_variable_history`, in schema domain `operator_variables`. Backup inventory validates contiguous revisions, key and value bounds, the per-scope bound and that project rows name an existing project.
+Variables live in one append-only table, `operator_variable_history`, in schema domain `operator_variables`. Backup inventory validates contiguous revisions, key and value bounds, the opaque per-scope bound, registered typed setting values and scopes, and that project rows name an existing project. Use the matching release’s backup validator before the first typed settings write.

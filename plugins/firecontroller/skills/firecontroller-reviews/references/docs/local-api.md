@@ -126,7 +126,7 @@ Controller notifications are one-way root messages with optional wire `origin_ki
 | `GET /conversations/{conversation_id}` | Explicit chronological full-body page with root/reply identities. |
 | `POST /messages/{message_id}/seen` | Strict `{}` body; only the selected actual recipient can mark seen. |
 | `GET /messages/{message_id}` | One full immutable message in the bound project; no older conversation bodies or seen/ack changes. |
-| `POST /messages/{message_id}/ack` | Strict object with optional recipient `worker_id`, defaulting to the acting worker. Acknowledging for another recipient requires current project management and preserves the acting worker. Atomically establishes seen. |
+| `POST /messages/{message_id}/ack` | Strict `{}` body. The bound recipient acknowledges the message and marks it seen in the same transaction. |
 | `POST /messages/seen`, `POST /messages/ack` | Many of the acting worker's own messages in one transaction: `message_ids` (1-500, distinct) or `through_message_id` (every pending message up to and including it, in delivery order, at most 500 per call). Returns `{changed, unchanged, ids, more, outcome}`; `more` means repeat with a new key. Each changed message gets the same event as the single call. |
 
 Sender, recipient and reply references must belong to the selected project. Body is nonblank UTF-8, bounded to 16 KiB. Inbox previews contain at most 160 Unicode runes with explicit `preview_truncated`. Replies preserve conversation identity, and pages use a durable insertion sequence rather than timestamp ordering alone.
@@ -145,7 +145,7 @@ See [development proof](development.md) for executed checks and unproven boundar
 
 ## Domain schema startup
 
-Jobs and inbox schemas have separate ordered migration versions stored in instance metadata. Startup applies only missing migrations under the same exclusive transaction as their version records and refuses a newer domain version before running its DDL. Failed migrations roll back their schema changes and version updates together. The original unversioned domain tables enter this sequence at version zero using their idempotent initial DDL; this does not validate an arbitrarily modified database. Use a compatible binary for a newer schema rather than deleting version records. Migration checks run before serving requests, never during ordinary reads or writes.
+Each storage domain records its schema version in instance metadata. A new database gets every domain at its baseline version in one step. Startup applies only later steps, each domain in one exclusive transaction with its version record, and refuses a database older than the baseline or newer than the binary. Use a matching binary rather than editing version records. Schema checks run before serving requests, never during ordinary reads or writes.
 
 The [native review workspace](review-workspace.md#administrator-observations) owns observation appends for project writers, and project-scoped queue/PR/run read routes. [Prepared review import](review-import.md#selected-sources-and-destination) adds an explicit project-write preview/apply flow against that same observation transaction. Queue/PR/run reads and import preview read indexed stored evidence; observation and apply are guarded writes. None of these handlers performs provider refresh or job/message effects.
 

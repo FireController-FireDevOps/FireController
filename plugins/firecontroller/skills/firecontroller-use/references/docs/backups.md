@@ -2,7 +2,7 @@
 
 ## Recovery reader support floor
 
-The current backup and recovery reader accepts base schema 7 and, for installed domains, the physical layouts present at 00:00 UTC on December 9, 2026, plus recognized later layouts. Jobs schema 12 and instance health schema 3 are the oldest supported layouts for those installed domains. Optional domains may be absent where the owning contract permits it. Backup creation, inspection, and inactive restore check the floor before accepting a database. Use the matching recovery executable retained with an older generation to inspect and restore that bundle. Keep the matching executable available for recovery before retiring a reader.
+Backup creation, inspection and inactive restore accept only a database whose schema is exactly the current baseline: every table, index, view and trigger with the same SQL, every domain at its baseline version, and base schema 7. A restored database may also hold the `restore_history` table its restore created. Use the executable that made an older bundle to inspect and restore it.
 
 ## Implementation status
 
@@ -169,7 +169,7 @@ new pre-creation maintenance policy.
 
 ## Redundant operator copies
 
-Deployment archives and temporary rehearsal inputs are not managed backup bundles. The [opt-in artifact retention workflow](https://github.com/FireController-FireDevOps/FireController/blob/0eff537f3273f1cdda7c8a3fcbf77bb8e19db5e1/tools/deploy/artifact-retention.md) can qualify exact redundant local copies under a shared producer/consumer lease while preserving verified current and rollback releases. It does not collect canonical data, unique snapshots, captures, repositories, persistent service references or managed/offsite stores. Source availability does not enable cleanup: the installation owner must qualify actual enrollment, lease coverage and protected-release custody before enabling its separate timer. Keep that installation work distinct from backup performance or retention-policy changes.
+Deployment archives and temporary rehearsal inputs are not managed backup bundles. The [opt-in artifact retention workflow](https://github.com/FireController-FireDevOps/FireController/blob/e8b0c4a85a446f724840a035dbabc460c130e7f6/tools/deploy/artifact-retention.md) can qualify exact redundant local copies under a shared producer/consumer lease while preserving verified current and rollback releases. It does not collect canonical data, unique snapshots, captures, repositories, persistent service references or managed/offsite stores. Source availability does not enable cleanup: the installation owner must qualify actual enrollment, lease coverage and protected-release custody before enabling its separate timer. Keep that installation work distinct from backup performance or retention-policy changes.
 
 ## Coordinated storage phases
 

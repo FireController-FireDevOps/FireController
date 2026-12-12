@@ -1,33 +1,23 @@
 # Worker retirement
 
-Retirement removes a worker from ordinary active lists, assignment choices and Delivery lanes while preserving its identity and history. Direct worker, completed-job, conversation and historical reads remain available. Worker credentials continue to use the existing project credential controls.
+Retirement removes a worker from active lists, assignment choices and Delivery lanes. Its permanent ID, completed jobs, resolved notes, acknowledged messages, and focus and pause history remain available. Credential access follows the existing project credential controls. An active worker can reuse a retired worker's display name with its own ID and inbox.
 
-Worker IDs are permanent. Active display names are unique within a project. A new or renamed active worker can use a name from a retired worker, even if an older record still displays that name in history. Archived and active records retain separate IDs, inboxes, job attribution and credential bindings. Rename applies to active workers.
+## Clear unfinished work
 
-## Clear unfinished work first
+Assigned jobs in active, blocked or parked state and pending notes attached to the worker or its assigned jobs block retirement. Complete or reassign the jobs, and resolve or reassign the notes. The preview returns exact counts and up to twenty IDs in each blocker group, plus the same information in `messages_to_forward` for unacknowledged messages. Retirement checks the current work again in its write transaction. New assignments, reopened jobs, pending-note targets and message delivery require an active worker.
 
-The retirement preview identifies three kinds of blockers in the selected project:
+## Forward pending messages
 
-- Assigned jobs whose status is active, blocked or parked. Reassign them or complete them first.
-- Pending notes attached directly to the worker or to jobs still assigned to it. Move those notes, consume them or dismiss them with the normal note controls.
-- Received messages that remain unacknowledged. Inspect and explicitly acknowledge them first.
+The retirement transaction moves each unacknowledged incoming message to the acting worker's inbox. If the caller has no worker identity or is retiring itself, the destination is the active project contact addressed as `project`. When forwarding requires a contact, select a different active worker for that role before retiring the worker. A missing destination leaves the worker and its messages in place.
 
-Retirement never clears assignments, resolves notes or acknowledges messages automatically. Completed jobs, resolved notes, acknowledged conversations, focus and pause history remain retained. Review-operation worker IDs record attribution and do not add another retirement prerequisite.
-
-The preview returns exact counts and up to twenty IDs per blocker kind. Refresh the preview after each cleanup batch and repeat until `can_retire` is true. The mutation checks the blockers again in its write transaction, so a concurrent assignment or delivery either prevents retirement or is refused after retirement. New assignments, reopened work, pending-note targets and message delivery cannot target a retired worker. Historical references remain valid.
+Each message keeps its ID, sender, body, conversation, reply link, original time and origin. Moving the recipient on the existing message preserves conversation roots, replies and direct references. The new recipient gets an unread receipt and a normal `message.sent` event for that delivery. Replaying retirement with the same key returns the original receipt. Each forwarding event retains the former recipient and the retiring principal, with the worker identity when present. The inbox, selected message read and conversation show the latest transfer as `forwarded_on_retirement`. Controller notices retain their origin and existing HTTP opt-in. Forwarded notices stay visible in pending views until acknowledged, including notices previously suppressed by the Controller attention rules. Acknowledged messages stay with the retired worker. Original delivery and receipt events remain available through the retained history.
 
 ## Agent and browser operations
 
-`workers retirement WORKER_ID` reads the preview; `workers retire WORKER_ID --key KEY` performs the guarded operation with normal project-write permission. MCP exposes `worker_retirement_read` and `worker_retire`. Ordinary worker lists select active workers; `workers list --include-retired` and the browser archive view explicitly include retired records. Keep the original key after an unknown mutation outcome.
+Use `workers retirement WORKER_ID` to preview and `workers retire WORKER_ID --key KEY` to retire with project-write permission. MCP exposes `worker_retirement_read` and `worker_retire`. In the browser, open the worker's retirement panel to see blocker links and messages to forward. Use `workers list --include-retired` or the browser archive view for retired workers. Keep the original key after an uncertain mutation outcome.
 
-The API uses `GET /api/v1/projects/{project_id}/workers/{worker_id}/retirement` for preview and `POST` to the sibling `/retire` route with an empty JSON object and explicit idempotency key. A successful retirement returns the retained worker ID, revision two and `retired`; another deliberate request for the same retired identity returns `unchanged`. A blocked response uses `worker_retirement_blocked` and includes the current blocker handles. The listed messages can include Controller notices, which default HTTP inbox and by-ID reads omit. Use `X-FC-Inbox-Origin: controller-v1` on those reads and check for `origin_kind: "controller"`; then use the usual acknowledgement operation. Retired target admission returns `worker_retired`.
+The API uses `GET /api/v1/projects/{project_id}/workers/{worker_id}/retirement` for preview and `POST` to the sibling `/retire` route with an empty JSON object and explicit idempotency key. A successful retirement returns the retained worker ID, revision two and `retired`. A separate request for an already retired worker returns `unchanged`. A `worker_retirement_blocked` response includes the current job and note blocker handles. A project reader can inspect an inbox. Only the bound recipient can change a message's seen or acknowledged state.
 
-Any project reader may inspect a selected worker's inbox. Acknowledging a message for another recipient requires project management, using `inbox ack MESSAGE_ID --worker WORKER_ID --key KEY` or MCP `inbox_ack` with `worker_id`. The existing message-acknowledgement API accepts the optional explicit recipient in its JSON body. Selecting another recipient requires project-management authority checked again inside the mutation. The event retains the authenticated principal, actual acting worker and selected recipient; no identity switch is needed. Ordinary recipient acknowledgements retain their existing request shape and permission.
+## Proof
 
-The Workers page shows blockers and links to the relevant jobs, notes and inbox. Acknowledging a selected message and retiring the worker are separate deliberate actions. Cookie mutations keep the existing same-origin requirements.
-
-## Persistence and proof
-
-The separately versioned `worker_retirements` domain references permanent worker IDs. Base schema version 6 preserves these references while replacing the all-history name constraint with an index for active-name checks. Backups, inspection and inactive restore preserve retirement facts and reject malformed records and duplicate active names. Existing bundles without the optional retirement domain retain their original contents. Installed backup helpers must support the selected daemon's schema versions before it begins producing new bundles; the [offsite procedure](offsite-backups.md) owns that deployment requirement.
-
-Focused proof exercises all blocker kinds, cleanup followed by retirement, assignment/delivery races, exact-key replay, retained history, cross-project authorization, owner acknowledgements and browser controls. Installed qualification is reported with the release rather than inferred from source tests.
+The behaviour register links the local scenario proving forwarding with project-write permission, retained acknowledgements and the incoming event. Focused checks cover a workerless caller using the project contact, a missing contact, rollback and replay, and retained snapshot validation. Installed wake delivery is qualified with the deployment.

@@ -48,6 +48,8 @@ The combined `job_update` body supports the API's 384 KiB encoded JSON limit, in
 | `presentation_read` | Explicit bound-project appearance snapshot and project-metadata watermark; no provider work or mutation. |
 | `doctor` | No fields; verified instance/project/worker identity, current worker pause, effective [operator variables](operator-variables.md) as `operator_variables` and running client source revision/state. |
 | `var_read` | Optional key; without it every effective [operator variable](operator-variables.md), with it one key's effective value and its instance and project entries. Read-only. |
+| `setting_read` | Required `key`. Reads a registered typed setting, its effective value and both scope revisions. See [auto-restack](review-source.md#auto-restack). |
+| `setting_set` | Required `key`, `scope`, `value`, `expected_revision` and `idempotency_key`. Replaces one live setting value with administrator permission for the selected scope. |
 | `health_issues_list` | Optional `all` and `limit`; open [instance health](instance-health.md) issues, or recent issues of every state. Read-only. |
 | `health_issue_read` | `issue_id`; one instance health issue. Read-only. |
 | `health_issue_resolve` | `issue_id`, `note`, `idempotency_key`; closes an open issue by hand and supersedes its pending notices. |
@@ -182,7 +184,7 @@ The combined `job_update` body supports the API's 384 KiB encoded JSON limit, in
 | `note_update` | Required idempotency_key/note_id/expected_revision plus selected scope/kind/body/status/status_reason fields; compact changed/unchanged receipt. |
 | `inbox_send` | Required idempotency_key/recipient_worker_id/body; optional reply_to_message_id; compact message receipt. |
 | `inbox_seen` | Required idempotency_key/message_id; explicit recipient seen transition. |
-| `inbox_ack` | Required idempotency_key/message_id; optional worker_id selects a recipient. Acknowledgment also establishes seen; another recipient requires project management. |
+| `inbox_ack` | Required idempotency_key and message_id. The bound recipient acknowledges the message and establishes seen state. |
 | `batch` | calls: 1-25 of {tool, arguments}, optional stop_on_error (default true). Runs other non-waiting tools in order with exactly their own arguments, keys and permissions; returns one result per call. No cross-call transaction. |
 | `inbox_ack_batch` | idempotency_key plus message_ids (1-500) or through_message_id (every pending message up to and including it); acknowledges many of your own messages in one call. `more` means repeat with a new key. |
 | `inbox_seen_batch` | idempotency_key plus message_ids (1-500) or through_message_id; marks many of your own messages seen in one call. `more` means repeat with a new key. |
@@ -229,8 +231,8 @@ The combined `job_update` body supports the API's 384 KiB encoded JSON limit, in
 | `review_hosted_release` | Project writer: release the Hosted lane hold of a finished Hosted review that could not be imported, without recovering it, with a kept reason. Prefer `review_hosted_recover` when the capture decodes. No provider work. |
 | `worker_spawn` | Project writer. Atomically create a worker, set its role and assign an existing or new active job. Queue its first Codex or Claude Code chat on a [configured host](worker-wake.md#spawn-a-worker). Replay the same request and key for the current launch state and chat ID. |
 | `worker_create` | Project writer: create one named worker in this bound project. Returns its ID; does not switch the acting worker, create credentials or start an agent. |
-| `worker_retirement_read` | Required worker_id; [retirement preview](worker-retirement.md) with unfinished-job, pending-note and unacknowledged-message counts and up to 20 IDs each. Does not change work or reserve retirement. |
-| `worker_retire` | Project writer: required worker_id and idempotency_key. Soft-retire only after atomic blocker checks; preserves history and never reassigns work, resolves notes or acknowledges messages automatically. |
+| `worker_retirement_read` | Required worker_id. The [retirement preview](worker-retirement.md) shows counts and up to 20 IDs each for unfinished jobs, pending notes and messages to forward. |
+| `worker_retire` | Project writer. Required worker_id and idempotency_key. Retire after atomic job and note checks, forwarding pending messages to the acting worker or project contact. |
 | `project_credential_grant` | Project manager: grant this project to a distinct non-admin credential using only its lowercase SHA-256 digest. Raw tokens never enter tool arguments/output; generate/store credentials privately through onboarding. manage implies read/write. Explicit key; no other-project or instance authority. |
 | `project_list` | Projects your credential can read; the instance administrator sees all. Archived projects are hidden unless include_archived. |
 | `project_create` | Project manager: register a GitHub repository as a new project with your own credential, which becomes its manager. Optional worker_name creates the first worker. See [project lifecycle](project-lifecycle.md). |
