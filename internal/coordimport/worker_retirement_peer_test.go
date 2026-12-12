@@ -82,7 +82,7 @@ func TestWorkerRetirementPeerExistingObligationMappingsReplayAfterCleanup(t *tes
 	receipt := checked[coordimport.Receipt](t, first, 200)
 	base := "/api/v1/projects/" + f.project
 	checked[map[string]any](t, f.call(http.MethodPatch, base+"/jobs/"+receipt.Mappings[0].JobID, f.admin, f.worker, "reassign", map[string]any{"expected_revision": 1, "worker_id": f.worker}), 200)
-	checked[map[string]any](t, f.call(http.MethodPost, base+"/messages/"+receipt.MessageMappings[0].MessageID+"/ack", f.admin, f.worker, "ack-original", map[string]any{"worker_id": target}), 200)
+	checked[map[string]any](t, f.call(http.MethodPost, base+"/messages/"+receipt.MessageMappings[0].MessageID+"/ack", f.admin, target, "ack-original", struct{}{}), 200)
 	retireImportedWorker(t, f, target)
 	before := f.snapshot(false)
 	replay := f.apply(batch, preview, "original-obligations")

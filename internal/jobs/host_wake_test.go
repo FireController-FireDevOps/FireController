@@ -138,7 +138,7 @@ func TestHostWakeAttention(t *testing.T) {
 	if len(retiringPage.Items) != 1 || retiringPage.Items[0].WorkerID != retiring {
 		t.Fatalf("retiring worker initially missing: %+v", retiringPage)
 	}
-	progressOK(t, a.callWorker("POST", base+"/messages/"+retiringMsg+"/ack", manager, dispatch, "ack-before-retire", map[string]string{"worker_id": retiring}), 200)
+	progressOK(t, a.callWorker("POST", base+"/messages/"+retiringMsg+"/ack", manager, retiring, "ack-before-retire", struct{}{}), 200)
 	progressOK(t, a.callWorker("POST", base+"/workers/"+retiring+"/retire", manager, dispatch, "retire-host", struct{}{}), 200)
 	progressOK(t, a.call("GET", base+"/wake/claims/"+retiring+"?host=BenDesktop&generation="+strconv.FormatInt(retiringPage.Items[0].ClaimGeneration, 10), manager, "", nil), 404)
 	if retired := feed(p, manager, "BenDesktop", reclaimed.NextCursor, 10, 200); len(retired.Items) != 0 {

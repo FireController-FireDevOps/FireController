@@ -493,11 +493,10 @@ func TestStoppedNoticeDurableQueuedQuotaRetriesStayQuiet(t *testing.T) {
 // Success paths retain an explicit real acting worker for management ACKs.
 func stoppedNoticeAcknowledge(t *testing.T, f *attemptFixture, id, key string) *httptest.ResponseRecorder {
 	t.Helper()
-	admissionSQL(t, f, `INSERT INTO workers VALUES(?, 'notice-handler', 'Notice handler')`, attemptProject)
 	call := func() *httptest.ResponseRecorder {
-		req := httptest.NewRequest("POST", "/api/v1/projects/"+attemptProject+"/messages/"+id+"/ack", strings.NewReader(`{"worker_id":"requester"}`))
+		req := httptest.NewRequest("POST", "/api/v1/projects/"+attemptProject+"/messages/"+id+"/ack", strings.NewReader(`{}`))
 		req.Header.Set("Authorization", "Bearer "+f.admin)
-		req.Header.Set("X-FC-Worker", "notice-handler")
+		req.Header.Set("X-FC-Worker", "requester")
 		req.Header.Set("Idempotency-Key", key)
 		response := httptest.NewRecorder()
 		f.handler.ServeHTTP(response, req)
@@ -516,8 +515,8 @@ func stoppedNoticeAcknowledge(t *testing.T, f *attemptFixture, id, key string) *
 		t.Fatal(err)
 	}
 	var payload map[string]string
-	if json.Unmarshal([]byte(payloadJSON), &payload) != nil || actor != f.scope(t, attemptProject, f.admin, true).PrincipalID || payload["recipient_worker_id"] != "requester" || payload["actor_worker_id"] != "notice-handler" || payload["origin_kind"] != "controller" {
-		t.Fatal("ACK lost principal, actor or recipient attribution", actor, payload)
+	if json.Unmarshal([]byte(payloadJSON), &payload) != nil || actor != f.scope(t, attemptProject, f.admin, true).PrincipalID || payload["recipient_worker_id"] != "requester" || payload["origin_kind"] != "controller" {
+		t.Fatal("ACK lost principal or recipient attribution", actor, payload)
 	}
 	events, receipts := attemptCount(t, f.store, `SELECT count(*) FROM events`), attemptCount(t, f.store, `SELECT count(*) FROM receipts`)
 	replay := call()
