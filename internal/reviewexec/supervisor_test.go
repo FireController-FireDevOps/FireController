@@ -1890,7 +1890,7 @@ func TestAutomaticUnusedPreparationRoundTripsAsHistory(t *testing.T) {
 			if err != nil || op.State != "queued" || op.AttemptID != "" {
 				t.Fatalf("requeue did not detach the unused attempt: %+v %v", op, err)
 			}
-			if err = ValidateOperationWaitsSnapshot(t.Context(), tx); err != nil {
+			if err = validateOperationWaitHistory(t.Context(), tx, op); err != nil {
 				t.Fatalf("proven unused retry failed historical validation: %v", err)
 			}
 		})

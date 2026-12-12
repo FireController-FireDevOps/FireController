@@ -804,12 +804,7 @@ func (e *Engine) processPendingBatch(ctx context.Context, drivers map[string]Dri
 			if ctx.Err() == nil && errors.As(err, &sourceChanged) {
 				// Only an automatic selection may authorize another comparison.
 				// Explicit requests and manually selected children stay pinned.
-				var automatic string
-				checkErr := e.readAdmission(ctx, func(ctx context.Context, tx *sql.Tx) error {
-					var err error
-					automatic, err = automaticOperationSelection(ctx, tx, o)
-					return err
-				})
+				automatic, checkErr := e.readAutomaticPreparationSelection(ctx, o)
 				if checkErr != nil {
 					if ctx.Err() != nil {
 						return e.finishPreparation(a, "cancelled", "supervisor_stopping")
@@ -829,6 +824,9 @@ func (e *Engine) processPendingBatch(ctx context.Context, drivers map[string]Dri
 				}
 				var refusal *core.Error
 				if errors.As(replaceErr, &refusal) && refusal.Status >= 400 && refusal.Status < 500 {
+					if continuationRefusalReason(replaceErr) == "hosted_continuation_changed" {
+						return e.finishPreparation(a, "held", "hosted_continuation_changed")
+					}
 					return e.finishPreparation(a, "held", preparationReason(replaceErr))
 				}
 				return persistenceFailureAt("intent_rebind", replaceErr, o.ID, a.ID)
