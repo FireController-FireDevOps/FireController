@@ -26,15 +26,6 @@ func HostWake(r *http.Request) bool {
 	return Permission(r).Required(permissions.HostStream) == permissions.Manager && r.URL.Query().Has("host")
 }
 
-// PinManager carries a request-dependent management requirement into the
-// mutation and into exact receipt replay.
-func PinManager(r *http.Request, scope core.Scope, condition permissions.Condition) (core.Scope, error) {
-	if Permission(r).Required(condition) != permissions.Manager {
-		return core.Scope{}, missingPermission()
-	}
-	return scope.RequireAdministration(), nil
-}
-
 // InstanceCondition uses the existing principal-level instance authority
 // check at the operation's transaction boundary.
 func InstanceCondition(ctx context.Context, tx *sql.Tx, scope core.Scope, condition permissions.Condition) (bool, error) {
