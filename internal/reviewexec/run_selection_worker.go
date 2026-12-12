@@ -713,9 +713,14 @@ func (e *Engine) finishRunChoice(ctx context.Context, r Run, repo int64, metadat
 						}
 						continue
 					}
-					_, continuous, sameDisplay, err := reviews.CheckSourceMetadataPin(ctx, tx, pin)
+					currentPin, continuous, sameDisplay, err := reviews.CheckSourceMetadataPin(ctx, tx, pin)
 					if err != nil {
 						return err
+					}
+					// A title edit cannot make a draft predecessor eligible. Leave the
+					// display publication guard unchanged so it keeps the fresher title.
+					if !sameDisplay && plan.SourceReason == "pull_draft" {
+						sameDisplay = pin.SameDisplayExceptTitle(currentPin)
 					}
 					if !continuous || (plan.Pull.Number != choice.number && plan.SourceReason != "" && !sameDisplay) {
 						return updateRun(ctx, tx, current, "held", "selection_changed", "")
