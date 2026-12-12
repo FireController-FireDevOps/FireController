@@ -923,7 +923,7 @@ func validateSchema(ctx context.Context, db sqlReader, allowInactive bool) (map[
 	}
 	if mapVersion == projectmap.CurrentSchemaVersion {
 		if err := projectmap.ValidateCurrentSchema(ctx, db); err != nil {
-			return nil, schemaInventoryError(ctx)
+			return nil, validatedSchemaInventoryError(ctx, err)
 		}
 		if err := projectmap.ValidateCurrentImportWriteIndexes(ctx, db); err != nil {
 			return nil, schemaInventoryError(ctx)
@@ -1124,7 +1124,7 @@ func validateSchema(ctx context.Context, db sqlReader, allowInactive bool) (map[
 	}
 	if versions["reviews"] == reviews.ReviewTopologySchemaVersion {
 		if err := reviews.ValidateCurrentSchema(ctx, db); err != nil {
-			return nil, schemaInventoryError(ctx)
+			return nil, validatedSchemaInventoryError(ctx, err)
 		}
 	}
 	if versions["reviews"] >= 4 {
