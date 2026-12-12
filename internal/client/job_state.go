@@ -183,7 +183,7 @@ func (c *Client) JobProgressHistory(ctx context.Context, id string, options Page
 	seen := map[string]bool{}
 	var prior int64
 	for _, v := range page.Items {
-		if !validID(v.ID) || seen[v.ID] || v.ProjectID != c.identity.ProjectID || v.JobID != id || v.JobRevision < 1 || v.Sequence < 1 || prior != 0 && v.Sequence >= prior || !validID(v.ActorID) || v.WorkerID != "" && !validID(v.WorkerID) || !validProgress(v.Progress) || !validJobProgressTime(v.CreatedAt) {
+		if !validID(v.ID) || seen[v.ID] || v.ProjectID != c.identity.ProjectID || v.JobID != id || v.JobRevision < 1 || v.Sequence < 1 || prior != 0 && v.Sequence >= prior || !validID(v.ActorID) || !validJobOwner(v.WorkerID) || !validProgress(v.Progress) || !validJobProgressTime(v.CreatedAt) {
 			return Page[ProgressHistoryEntry]{}, invalidResponse()
 		}
 		seen[v.ID] = true

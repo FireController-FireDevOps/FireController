@@ -45,6 +45,10 @@ Queue, run and attempt lists default to 20 items and accept `limit` up to 100 an
 
 Cursors bind the principal, project, route, order and retained snapshot. New imports cannot change a continuation page from an older snapshot. Detail links retain that snapshot for consistent drill-down. Access is checked again on every request, including historical reads and exact mutation retries. Unknown, duplicate and malformed query fields are rejected. PR numbers use canonical positive decimal values through 2147483647.
 
+For `GET /reviews/activity`, omit window selectors for the last 24 elapsed hours, set `hours` to an integer from 1 to 168, or provide both `since` and `until` instead of `hours`. Explicit bounds are RFC3339 timestamps representable to nanosecond precision. `since` must precede `until`, the window may span at most seven days, and `until` may not be more than five seconds after the service's current time. An optional IANA `timezone` changes bucket labels only (default `UTC`); optional `pull_number` restricts the result to one PR.
+
+If either the retained result candidates or the retained attempt candidates exceed 10,000, the endpoint returns HTTP 409 with code `review_activity_limit` rather than truncating the response. Narrow the window or specify `pull_number`.
+
 Review activity counts the original finish instant of each eligible current producer record, not its observation or start time. Windows are half-open; UTC-aligned elapsed buckets receive local time labels. Separate project and per-PR finish indexes seek the selected scope and time range before the candidate limit. Scoped undated counters are independent of the requested window. The signed snapshot retains exactly one derived tuple per eligible current record and the two corresponding count scopes for undated records, checked against canonical history; an inactive restore of an older artifact retains its original layout. Startup backfills the index without changing retained history.
 
 ## Project-managed observations
