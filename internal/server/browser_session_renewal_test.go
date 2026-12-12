@@ -52,8 +52,8 @@ func TestBrowserSessionRenewalPublicCookieIsolationStrictnessAndNoEffects(t *tes
 				t.Fatal("renewal six-field response")
 			}
 			expires, err := time.Parse(time.RFC3339, v["expires_at"].(string))
-			if err != nil || expires.Before(before.Add(24*time.Hour)) || expires.After(after.Add(24*time.Hour)) {
-				t.Fatal("rolling lifetime", err)
+			if err != nil || !expires.Equal(cookie.Expires) {
+				t.Fatal("renewal changed the original lifetime", err)
 			}
 			cookies := w.Result().Cookies()
 			if len(cookies) != 1 || cookies[0].Name != cookie.Name || cookies[0].Name == second.Name || cookies[0].Secure != cookie.Secure || !cookies[0].HttpOnly || cookies[0].SameSite != http.SameSiteStrictMode || cookies[0].Path != "/" || cookies[0].Domain != "" {
