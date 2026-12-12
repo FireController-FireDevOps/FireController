@@ -43,6 +43,15 @@ func EnsureSchema(ctx context.Context, store *core.Store) error {
 }
 
 func validateCurrentReviews(ctx context.Context, conn *sql.Conn) error {
+	// These two witness layouts own all objects attached to their tables.
+	// Keep startup's closed inventory consistent with backup inspection.
+	for _, layout := range []func(context.Context, HistoryQuery, bool) error{
+		ReviewSizeCompletionLayout, ReviewTopologyLayout,
+	} {
+		if err := layout(ctx, conn, true); err != nil {
+			return err
+		}
+	}
 	for _, validate := range []func(context.Context, HistoryQuery) error{
 		ValidateHistoryReferences, ValidateReviewSizeCompletion, ValidateReviewTopologyHistory,
 	} {
