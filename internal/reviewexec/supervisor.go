@@ -829,6 +829,9 @@ func (e *Engine) processPendingBatch(ctx context.Context, drivers map[string]Dri
 				}
 				var refusal *core.Error
 				if errors.As(replaceErr, &refusal) && refusal.Status >= 400 && refusal.Status < 500 {
+					if continuationRefusalReason(replaceErr) == "hosted_continuation_changed" {
+						return e.finishPreparation(a, "held", "hosted_continuation_changed")
+					}
 					return e.finishPreparation(a, "held", preparationReason(replaceErr))
 				}
 				return persistenceFailureAt("intent_rebind", replaceErr, o.ID, a.ID)
