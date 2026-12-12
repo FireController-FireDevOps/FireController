@@ -694,14 +694,14 @@ describe('Api stored review workspace', () => {
     }
   });
 
-  it('reads retained CLI long titles and Hosted operational fix proof', async () => {
+  it.each(['2026-10-15T11:15:00.1Z', '2026-10-15T11:15:00,1Z'])('reads retained CLI long titles and Hosted operational fix proof at %s', async recordedAt => {
     setupLocation();
     const client = api();
     await connect(client);
     const cliFinding = { ...reviewFinding, title: 'é'.repeat(2048) };
     const hostedFinding = { ...reviewFinding, fix_sha: '', proof_note: '', resolved_at: '',
       operational_proof: { digest: '749755760614a9ee08184c7597f971d2c1185fb7f78951429f414ba150e4ca8c',
-        note: 'Verified the ordinary controller setting.', actor_id: 'operator-one', recorded_at: '2026-10-15T11:15:00Z' } };
+        note: 'Verified the ordinary controller setting.', actor_id: 'operator-one', recorded_at: recordedAt } };
     vi.stubGlobal('fetch', vi.fn()
       .mockResolvedValueOnce(json({ ...reviewDetail, run: { ...reviewRun, channel: 'cli' }, findings: [cliFinding] }))
       .mockResolvedValueOnce(json({ ...reviewDetail, run: { ...reviewRun, channel: 'hosted' }, findings: [hostedFinding] })));

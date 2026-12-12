@@ -82,6 +82,11 @@ describe('project choice labels', () => {
   it('uses familiar names and adds a handle only for shared names', () => {
     expect(projectOptionLabels(projects)).toEqual(['Shared project (one)', 'Shared project (two)', 'Other project']);
   });
+  it('distinguishes names that look the same after native whitespace normalization', () => {
+    expect(projectOptionLabels([projects[0]!, { ...projects[1]!, name: ' Shared\t  project\n' }, projects[2]!])).toEqual([
+      'Shared project (one)', 'Shared project (two)', 'Other project',
+    ]);
+  });
   it('keeps every rendered choice distinct if a name looks like a generated label', () => {
     expect(projectOptionLabels([...projects.slice(0, 2), { ...projects[2]!, name: 'Shared project (one)' }])).toEqual([
       'project_one: Shared project', 'project_two: Shared project', 'project_three: Shared project (one)',

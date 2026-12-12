@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, useLayoutEffect } fr
 import type { FormEvent } from 'react';
 import { Link, NavLink, Route, Routes, matchPath, useBlocker, useLocation, useMatch, useNavigate, useParams, useSearchParams } from 'react-router';
 import { useQuery, useQueryClient, type QueryClient, type QueryKey } from '@tanstack/react-query';
-import { Api, ApiError, withBrowserCookieLock, type BrowserCookieLease, type BrowserProjectOption } from './api';
+import { Api, ApiError, operationalProofDate, withBrowserCookieLock, type BrowserCookieLease, type BrowserProjectOption } from './api';
 import { WorkspaceContext, useWorkspace, signalFor, usePaging, Pager, ReadState, errorText } from './workspace';
 import type { Session } from './workspace';
 import { PublicSiteRouter } from './public-site';
@@ -31,12 +31,14 @@ export function leavesActionProject(projectId: string, pathname: string): boolea
 }
 
 export function projectOptionLabels(projects: readonly BrowserProjectOption[]): string[] {
+  // Native option labels strip and collapse ASCII whitespace before display.
+  const names = projects.map(project => project.name.replace(/[\t\n\f\r ]+/g, ' ').replace(/^ | $/g, ''));
   const counts = new Map<string, number>();
-  for (const project of projects) counts.set(project.name, (counts.get(project.name) ?? 0) + 1);
-  const labels = projects.map(project => counts.get(project.name) === 1 ? project.name : `${project.name} (${project.handle})`);
+  for (const name of names) counts.set(name, (counts.get(name) ?? 0) + 1);
+  const labels = projects.map((project, index) => counts.get(names[index]!) === 1 ? names[index]! : `${names[index]} (${project.handle})`);
   // A name can itself look like a disambiguated label. In that case put
   // verified unique IDs first, where display names cannot create a collision.
-  return new Set(labels).size === labels.length ? labels : projects.map(project => `${project.id}: ${project.name}`);
+  return new Set(labels).size === labels.length ? labels : projects.map((project, index) => `${project.id}: ${names[index]}`);
 }
 
 export default function App() {
@@ -736,7 +738,7 @@ function FindingView({ finding }: { finding: ReviewFinding }) {
   const commit = route?.fix_sha ?? finding.fix_sha;
   const operational = finding.operational_proof;
   const proof = route?.proof_note ?? operational?.note ?? finding.proof_note;
-  const resolved = route?.fixed_at ?? operational?.recorded_at ?? finding.resolved_at;
+  const resolved = route?.fixed_at ?? (operational ? operationalProofDate(operational.recorded_at) : finding.resolved_at);
   return <li className="review-finding">
     <div className="review-finding-heading"><span className={`badge review-severity-${finding.severity}`}>{finding.severity}</span><span className="badge neutral">{finding.disposition}</span></div>
     <h3>{finding.title}</h3><p className="full-text">{finding.detail || 'No additional detail recorded.'}</p>

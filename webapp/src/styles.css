@@ -44,6 +44,7 @@
 .review-merged-row .review-pull-heading h3 a{color:var(--fc-merged_text,var(--fc-surface_text,#332d37))}
 .review-merged-row .review-pull-heading h3 a:hover{color:var(--fc-merged_text,var(--fc-accent_background,#a4282c))}
 .review-merged-row .review-pull-facts{color:var(--fc-merged_text,var(--fc-surface_muted,#82727a))}
+.review-merged-row .review-pull-facts>.review-warning{color:var(--fc-merged_text,var(--fc-accent_background,#9d592d))}
 .review-merged-row .review-head{color:var(--fc-merged_text,var(--fc-surface_muted,#96858a))}
 .review-merged-row .review-head code{color:var(--fc-merged_text,var(--fc-surface_muted,#6b5964))}
 .review-merged-row>.detail-link{color:var(--fc-merged_text,var(--fc-accent_background,#a51e28))}
@@ -51,4 +52,5 @@
   background:var(--fc-merged_background,#f2ebf8);color:var(--fc-merged_text,#392451);
   outline:3px solid var(--fc-merged_text,#392451);outline-offset:-3px;
 }
+.review-merged-row .review-round-pill:focus-visible :is(time,.review-pill-age,.review-pill-state){color:inherit}
 .review-group-label{font-size:.75rem;font-weight:650;overflow-wrap:anywhere;min-width:0}

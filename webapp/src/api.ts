@@ -166,6 +166,11 @@ function cursor(value: unknown, optional = false): value is string | undefined {
 function timestamp(value: unknown): value is string {
   return typeof value === 'string' && value.length <= 64 && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)$/u.test(value) && Number.isFinite(Date.parse(value));
 }
+// Go's native proof parser accepts a comma before fractional seconds. Keep
+// the retained string intact and normalize only for browser date handling.
+export function operationalProofDate(value: string): string {
+  return value.replace(/,(?=\d+(?:Z|[+-]\d\d:\d\d)$)/u, '.');
+}
 function pageOptions(options: PageOptions = {}): URLSearchParams {
   if (options.limit !== undefined && (!Number.isInteger(options.limit) || options.limit < 1 || options.limit > maxItems)) throw new ApiError('invalid_request', 'Choose a page limit from 1 to 100.');
   if (options.cursor !== undefined && !cursor(options.cursor)) throw new ApiError('invalid_request', 'The page cursor is invalid.');
@@ -543,7 +548,7 @@ function validReviewFinding(value: unknown, channel: ReviewRunSummary['channel']
   return value.disposition === 'accepted' && value.fix_sha === '' && value.proof_note === '' && value.resolved_at === '' &&
     record(proof) && keys(proof, ['digest', 'note', 'actor_id', 'recorded_at']) && typeof proof.digest === 'string' &&
     /^[a-f0-9]{64}$/u.test(proof.digest) && checkpointText(proof.note, 2048, true) && checkpointText(proof.actor_id, 128, true) &&
-    !/\p{Cc}/u.test((proof.note + proof.actor_id).replace(/[\t\r\n]/gu, '')) && timestamp(proof.recorded_at);
+    !/\p{Cc}/u.test((proof.note + proof.actor_id).replace(/[\t\r\n]/gu, '')) && typeof proof.recorded_at === 'string' && timestamp(operationalProofDate(proof.recorded_at));
 }
 function reviewQuery(snapshot?: string): URLSearchParams {
   if (snapshot !== undefined && !reviewSnapshotID(snapshot)) throw new ApiError('invalid_request', 'The review snapshot identifier is invalid.');
