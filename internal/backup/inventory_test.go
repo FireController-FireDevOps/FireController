@@ -1918,23 +1918,20 @@ func TestProjectMapBackupMatchesStartupDDLCompatibility(t *testing.T) {
 	})
 }
 
-func TestProjectMapBackupFirstCaptureSourceIndexCompatibility(t *testing.T) {
+func TestProjectMapBackupRequiresCurrentFirstCaptureSourceIndex(t *testing.T) {
 	const name = "project_map_first_capture_source_revision"
 	const drop = "DROP INDEX " + name + "; "
 	canonical := projectmap.ImportFirstCaptureSourceRevisionIndexSchemaSQL()
 	for _, scenario := range []struct {
-		name, edit        string
-		version           string
-		invalid, hasIndex bool
+		name, edit string
+		invalid    bool
 	}{
-		{"current v12", "", "12", false, true},
-		{"v12 without v10 derived index", drop, "12", false, false},
-		{"v10 without first-capture index or v11 table", drop + "DROP INDEX project_map_import_item_source_revision; DROP TABLE project_map_import_latest_occurrences; DROP INDEX IF EXISTS project_map_import_membership_source_revision; DROP TABLE project_map_import_initial_captures; UPDATE metadata SET value='10' WHERE key='schema:project_map';", "10", false, false},
-		{"formatting only", drop + strings.Replace(canonical, " ON ", "   \t ON ", 1), "12", false, true},
-		{"wrong owner", drop + "CREATE INDEX " + name + " ON metadata(key)", "12", true, true},
-		{"wrong order", drop + strings.Replace(canonical, "source_key,source_revision", "source_revision,source_key", 1), "12", true, true},
-		{"wrong name casing", drop + strings.Replace(canonical, name, strings.ToUpper(name), 1), "12", true, true},
-		{"name reserved before v10", "DROP INDEX project_map_import_item_source_revision; DROP TABLE project_map_import_latest_occurrences; DROP INDEX IF EXISTS project_map_import_membership_source_revision; DROP TABLE project_map_import_initial_captures; DROP TABLE project_map_import_first_captures; UPDATE metadata SET value='9' WHERE key='schema:project_map'; CREATE INDEX " + strings.ToUpper(name) + " ON metadata(key)", "12", true, true},
+		{"current v12", "", false},
+		{"missing index", drop, true},
+		{"formatting only", drop + strings.Replace(canonical, " ON ", "   \t ON ", 1), false},
+		{"wrong owner", drop + "CREATE INDEX " + name + " ON metadata(key)", true},
+		{"wrong order", drop + strings.Replace(canonical, "source_key,source_revision", "source_revision,source_key", 1), true},
+		{"wrong name casing", drop + strings.Replace(canonical, name, strings.ToUpper(name), 1), true},
 	} {
 		t.Run(scenario.name, func(t *testing.T) {
 			ctx := t.Context()
@@ -1956,37 +1953,17 @@ func TestProjectMapBackupFirstCaptureSourceIndexCompatibility(t *testing.T) {
 				return
 			}
 			if inspectErr != nil || restoreErr != nil {
-				t.Fatalf("compatible v10 index layout refused: inspect=%v restore=%v", inspectErr, restoreErr)
+				t.Fatalf("current index layout refused: inspect=%v restore=%v", inspectErr, restoreErr)
 			}
 			db, err := openSnapshot(ctx, filepath.Join(dest, "firecontroller.sqlite"))
 			if err != nil {
 				t.Fatal(err)
 			}
 			defer db.Close()
-			var version string
-			var indexExists, initialCapturesExist bool
-			if err := db.QueryRowContext(ctx, `SELECT value, EXISTS(SELECT 1 FROM sqlite_schema WHERE name=?),
-				EXISTS(SELECT 1 FROM sqlite_schema WHERE name='project_map_import_initial_captures')
-				FROM metadata WHERE key='schema:project_map'`, name).Scan(&version, &indexExists, &initialCapturesExist); err != nil || version != scenario.version || indexExists != scenario.hasIndex || initialCapturesExist != (scenario.version == "12") {
-				t.Fatalf("restore changed schema stamp or index existence: stamp=%q hasIndex=%v initialCaptures=%v err=%v", version, indexExists, initialCapturesExist, err)
-			}
-			if !scenario.hasIndex {
-				if err := db.Close(); err != nil {
-					t.Fatal(err)
-				}
-				active, err := core.Open(ctx, dest)
-				if err != nil {
-					t.Fatal(err)
-				}
-				defer active.Close()
-				if err := projectmap.EnsureSchema(ctx, active); err != nil {
-					t.Fatal("startup did not activate the restored index-less snapshot", err)
-				}
-				var ddl string
-				err = active.DB().QueryRowContext(ctx, `SELECT sql FROM sqlite_schema WHERE name=? AND tbl_name='project_map_import_first_captures'`, name).Scan(&ddl)
-				if err != nil || !projectmap.SchemaDefinitionsMatch(ddl, canonical) {
-					t.Fatalf("startup failed to install the derived index: %v", err)
-				}
+			var ddl string
+			if err := db.QueryRowContext(ctx, `SELECT sql FROM sqlite_schema WHERE name=? AND tbl_name='project_map_import_first_captures'`, name).Scan(&ddl); err != nil ||
+				!projectmap.SchemaDefinitionsMatch(ddl, canonical) {
+				t.Fatalf("restore changed the current index: %v", err)
 			}
 		})
 	}
@@ -2550,7 +2527,7 @@ func TestProjectMapBackupAcceptsEquivalentMembershipFormat(t *testing.T) {
 	if compatible == canonical {
 		t.Fatal("fixture did not alter table formatting")
 	}
-	if _, err := f.store.DB().ExecContext(ctx, "DROP TABLE project_map_import_membership; "+compatible); err != nil {
+	if _, err := f.store.DB().ExecContext(ctx, "DROP TABLE project_map_import_membership; "+compatible+"; "+projectmap.ImportMembershipSourceRevisionIndexSchemaSQL()); err != nil {
 		t.Fatal(err)
 	}
 	if err := projectmap.EnsureSchema(ctx, f.store); err != nil {
