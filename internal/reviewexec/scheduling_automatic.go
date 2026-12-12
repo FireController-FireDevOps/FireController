@@ -149,7 +149,7 @@ func (e *Engine) requireAutomaticOperationWithCooldownRetention(ctx context.Cont
 // index hints can change without changing any retained digest.
 const automaticCurrentRunsBasisQuery = `SELECT v.id,v.channel,v.head_sha,v.complete,v.finalized,v.found,v.accepted,v.routed,v.fixed FROM review_current_runs c CROSS JOIN review_run_memberships m ON m.project_id=c.project_id AND m.id=c.id AND m.start_revision=c.start_revision CROSS JOIN review_run_versions v ON v.project_id=m.project_id AND v.id=m.id AND v.version_revision=m.version_revision WHERE c.project_id=? AND c.pull_number=? AND v.channel='hosted' AND v.outcome='completed' ORDER BY v.id LIMIT 10001`
 const automaticCurrentFindingsBasisQuery = `SELECT f.run_id,f.source_finding_id,f.disposition,f.fix_sha,f.proof_note,f.route_json FROM review_current_runs c CROSS JOIN review_run_memberships m ON m.project_id=c.project_id AND m.id=c.id AND m.start_revision=c.start_revision CROSS JOIN review_finding_versions f ON f.project_id=m.project_id AND f.run_id=m.id AND f.run_version_revision=m.version_revision WHERE c.project_id=? AND c.pull_number=? ORDER BY f.run_id,f.position LIMIT 10001`
-const automaticAdjudicationBasisQuery = `SELECT a.evidence_id,a.revision FROM review_operations o CROSS JOIN review_execution_evidence e ON e.operation_id=o.id AND e.project_id=o.project_id CROSS JOIN review_adjudication_state a ON a.evidence_id=e.id AND a.project_id=e.project_id WHERE o.project_id=? AND o.pull_number=? AND (o.channel='hosted' OR json_array_length(json_extract(e.body_json,'$.capture.review.Findings'))>0) ORDER BY a.evidence_id LIMIT 10001`
+const automaticAdjudicationBasisQuery = `SELECT a.evidence_id,CASE WHEN o.channel='hosted' THEN a.revision WHEN json_valid(e.body_json) THEN CASE WHEN COALESCE(json_type(e.body_json,'$.capture.review.Findings'),'null') IN ('array','null') THEN a.revision END END FROM review_operations o CROSS JOIN review_execution_evidence e ON e.operation_id=o.id AND e.project_id=o.project_id CROSS JOIN review_adjudication_state a ON a.evidence_id=e.id AND a.project_id=e.project_id WHERE o.project_id=? AND o.pull_number=? AND CASE WHEN o.channel='hosted' THEN 1 WHEN json_valid(e.body_json) THEN CASE COALESCE(json_type(e.body_json,'$.capture.review.Findings'),'null') WHEN 'array' THEN json_array_length(e.body_json,'$.capture.review.Findings')>0 WHEN 'null' THEN 0 ELSE 1 END ELSE 1 END ORDER BY a.evidence_id LIMIT 10001`
 
 // automaticIntentDigestVersion frames every per-PR intent digest. Change it only
 // when the set or meaning of digested facts changes: every retained digest then
@@ -271,6 +271,11 @@ func appendAutomaticBasisFact(ctx context.Context, tx *sql.Tx, h stdhash.Hash, f
 		}
 		if err = rows.Scan(ptrs...); err != nil {
 			return err
+		}
+		// An unclassified other-lane record may still represent shared finding
+		// work. Refuse the plan rather than treating it as a clean review.
+		if fact.label == "adjudication" && values[1] == nil {
+			return &automaticProjectStateError{schedulingUnavailable()}
 		}
 		for i, v := range values {
 			if b, ok := v.([]byte); ok {
