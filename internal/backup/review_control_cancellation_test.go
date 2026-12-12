@@ -12,7 +12,7 @@ import (
 )
 
 func TestReviewControlValidationCancellationIsUnavailableAndReadOnly(t *testing.T) {
-	for _, phase := range []string{"ValidateRoundSnapshot"} {
+	for _, phase := range []string{"ValidateRoundSnapshot", "ValidateSelectionSnapshot", "ValidateFrontSnapshot"} {
 		t.Run(phase, func(t *testing.T) {
 			var f *restoreFixture
 			if phase == "ValidateRoundSnapshot" {
@@ -22,7 +22,13 @@ func TestReviewControlValidationCancellationIsUnavailableAndReadOnly(t *testing.
 			}
 			bundle := restoreBundle(t, f)
 			rows, files := backupRows(t, f.store.DB()), restoreTree(t, bundle.Path)
-			for _, operation := range []string{"inspect", "restore", "create"} {
+			operations := []string{"inspect"}
+			if phase == "ValidateRoundSnapshot" {
+				// Cover each entry point once; the other phases exercise their
+				// distinct validator classification through read-only inspection.
+				operations = append(operations, "restore", "create")
+			}
+			for _, operation := range operations {
 				t.Run(operation, func(t *testing.T) {
 					base, cancel := context.WithCancel(t.Context())
 					defer cancel()
