@@ -9,6 +9,7 @@ import (
 	"strconv"
 
 	"github.com/benhook1013/FireController/internal/core"
+	"github.com/benhook1013/FireController/internal/reviews"
 )
 
 func (e *Engine) validateHostedContinuation(ctx context.Context, tx *sql.Tx, c *hostedContinuation) error {
@@ -153,11 +154,11 @@ func (e *Engine) pendingHostedContinuation(ctx context.Context, tx *sql.Tx, proj
 					continue
 				}
 				if r.Reason == "external_hosted_pending" {
-					pending, err := selectionExternalHostedPending(ctx, tx, project, c.Anchor.RepositoryID, pull)
+					pending, err := reviews.PendingExternalHosted(ctx, tx, project, c.Anchor.RepositoryID, pull, 1)
 					if err != nil {
 						return nil, err
 					}
-					if pending {
+					if len(pending) != 0 {
 						continue
 					}
 				}
