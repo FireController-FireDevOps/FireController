@@ -776,29 +776,14 @@ func validateSchema(ctx context.Context, db sqlReader, allowInactive bool) (map[
 			return nil, schemaInventoryError(ctx)
 		}
 	}
-	if versions["project_handles"] > 0 {
-		if valid, err := core.ProjectHandleTableValid(ctx, db); err != nil || !valid {
-			return nil, schemaInventoryError(ctx)
-		}
-		if err := validateProjectHandleRows(ctx, db, versions["public_site"] > 0); err != nil {
-			return nil, err
-		}
-	} else {
-		var available bool
-		if err := db.QueryRowContext(ctx, `SELECT NOT EXISTS(
-			SELECT 1 FROM sqlite_schema
-			WHERE name='project_handles' COLLATE NOCASE AND type IN ('table','index','view')
-		)`).Scan(&available); err != nil || !available {
-			return nil, schemaInventoryError(ctx)
-		}
-		if valid, err := core.StoredProjectHandlePredecessorValid(ctx, db); err != nil || !valid {
-			return nil, schemaInventoryError(ctx)
-		}
-		if versions["public_site"] > 0 {
-			if valid, err := core.ProjectPublicationIDsAvailable(ctx, db); err != nil || !valid {
-				return nil, schemaInventoryError(ctx)
-			}
-		}
+	if versions["project_handles"] != 1 {
+		return nil, invalid()
+	}
+	if valid, err := core.ProjectHandleTableValid(ctx, db); err != nil || !valid {
+		return nil, schemaInventoryError(ctx)
+	}
+	if err := validateProjectHandleRows(ctx, db, versions["public_site"] > 0); err != nil {
+		return nil, err
 	}
 	connectorDefinitions := core.ConnectorCredentialSchemaSQL()
 	const name = "connector_credentials"

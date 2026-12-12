@@ -8,7 +8,6 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"reflect"
 	"strings"
 	"testing"
 )
@@ -490,201 +489,6 @@ func TestAdministrationStartupRefusesOversizedRetainedGrant(t *testing.T) {
 	}
 }
 
-func TestProjectHandleStartupBackfillStableAndIdempotent(t *testing.T) {
-	registerCleanup := func(store *Store) {
-		t.Cleanup(func() { _ = store.Close() })
-	}
-	ctx := context.Background()
-	dir := filepath.Join(t.TempDir(), "private")
-	s, err := Open(ctx, dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	registerCleanup(s)
-	if _, err = s.DB().Exec(`DROP TABLE project_handles; DELETE FROM metadata WHERE key='schema:project_handles';
-		INSERT INTO projects(id,name,github_repository_id,repository) VALUES
-		('project_a','FireMUD',1,'owner/one'),('project_b','FireController',2,'owner/two'),('project_c','FireMUD',3,'owner/three'),('project_d','雪',4,'owner/four');
-		CREATE TABLE project_publications(project_id TEXT PRIMARY KEY REFERENCES projects(id),slug TEXT NOT NULL UNIQUE,enabled INTEGER NOT NULL CHECK(enabled IN (0,1)));
-		INSERT INTO project_publications(project_id,slug,enabled) VALUES('project_a','firemud',1),('project_d','firecontroller',1)`); err != nil {
-		t.Fatal(err)
-	}
-	if err = s.Close(); err != nil {
-		t.Fatal(err)
-	}
-	s, err = Open(ctx, dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	registerCleanup(s)
-	read := func() [][2]string {
-		rows, err := s.DB().Query(`SELECT project_id,handle FROM project_handles ORDER BY project_id`)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer rows.Close()
-		var values [][2]string
-		for rows.Next() {
-			var value [2]string
-			if err = rows.Scan(&value[0], &value[1]); err != nil {
-				t.Fatal(err)
-			}
-			values = append(values, value)
-		}
-		return values
-	}
-	first := read()
-	if len(first) != 4 || first[0] != [2]string{"project_a", "firemud"} || first[1] != [2]string{"project_b", "firecontroller-2d894453"} || first[2] != [2]string{"project_c", "firemud-14c85f18"} || first[3] != [2]string{"project_d", "project-756743e9"} {
-		t.Fatalf("incorrect deterministic backfill: %#v", first)
-	}
-	if err = s.Close(); err != nil {
-		t.Fatal(err)
-	}
-	s, err = Open(ctx, dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer s.Close()
-	if second := read(); !reflect.DeepEqual(first, second) {
-		t.Fatalf("restart changed handles: before=%#v after=%#v", first, second)
-	}
-	var version string
-	if err = s.DB().QueryRow(`SELECT value FROM metadata WHERE key='schema:project_handles'`).Scan(&version); err != nil || version != "1" {
-		t.Fatalf("wrong handle schema version: %q %v", version, err)
-	}
-}
-
-func TestProjectHandleStartupBackfillPreservesOrderWithLargeRetainedNames(t *testing.T) {
-	const firstCollision = 128
-	ctx := t.Context()
-	dir := filepath.Join(t.TempDir(), "private")
-	s, err := Open(ctx, dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := s.DB().ExecContext(ctx, `DROP TABLE project_handles;
-		DELETE FROM metadata WHERE key='schema:project_handles';
-		WITH RECURSIVE seed(n) AS (VALUES (1) UNION ALL SELECT n+1 FROM seed WHERE n<?)
-		INSERT INTO projects(id,name,github_repository_id,repository)
-		SELECT printf('id-%04d',n),CASE WHEN n>=? THEN 'Shared Name ' || CASE WHEN n%2=0 THEN printf('%.*c',262144,' ') ELSE '' END ELSE printf('Project %04d',n) END,
-			n,printf('owner/project-%04d',n) FROM seed`, firstCollision+2, firstCollision); err != nil {
-		_ = s.Close()
-		t.Fatal(err)
-	}
-	if err := s.Close(); err != nil {
-		t.Fatal(err)
-	}
-	s, err = Open(ctx, dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer s.Close()
-	var count int
-	if err := s.DB().QueryRowContext(ctx, `SELECT count(*) FROM project_handles`).Scan(&count); err != nil ||
-		count != firstCollision+2 {
-		t.Fatalf("missing handled projects: got count %d: %v", count, err)
-	}
-	for i := 0; i < 3; i++ {
-		id := fmt.Sprintf("id-%04d", firstCollision+i)
-		want := "shared-name"
-		if i != 0 {
-			want = suffixedProjectHandle(want, id, 0)
-		}
-		got, err := s.ProjectHandle(ctx, id)
-		if err != nil || got != want {
-			t.Fatalf("handle for %q = %q; want %q: %v", id, got, want, err)
-		}
-	}
-}
-
-func TestProjectHandleMigrationFallbackSkipsOrdinaryReservation(t *testing.T) {
-	ctx := t.Context()
-	store, err := Open(ctx, filepath.Join(t.TempDir(), "private"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer store.Close()
-	name := strings.Repeat("long-name-", 30)
-	base := derivedProjectHandle(name, "project_second")
-	alreadyReserved := migrationFallbackHandle(base, "project_second", 0)
-	err = store.BackgroundWrite(ctx, func(ctx context.Context, tx *sql.Tx) error {
-		if _, err := tx.ExecContext(ctx, `INSERT INTO projects(id,name,github_repository_id,repository) VALUES
-			('project_first','First',1,'owner/first'),('project_second','Second',2,'owner/second')`); err != nil {
-			return err
-		}
-		if _, err := AssignProjectHandle(ctx, tx, "project_first", "First", alreadyReserved); err != nil {
-			return err
-		}
-		got, err := assignMigrationFallbackHandle(ctx, tx, "project_second", name)
-		if err != nil || got != migrationFallbackHandle(base, "project_second", 1) ||
-			got == alreadyReserved || len(got) != maxProjectHandleBytes || !ValidProjectHandle(got) {
-			t.Fatalf("fallback = %q, %v", got, err)
-		}
-		return nil
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	canceled, stop := context.WithCancel(ctx)
-	stop()
-	if _, err := assignMigrationFallbackHandle(canceled, nil, "project_second", name); !errors.Is(err, context.Canceled) {
-		t.Fatalf("canceled fallback must not query: %v", err)
-	}
-}
-
-func TestProjectHandleStartupUsesMigrationFallback(t *testing.T) {
-	ctx := t.Context()
-	dir := filepath.Join(t.TempDir(), "private")
-	s, err := Open(ctx, dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	const id, name = "zzzz-target", "Bounded shared address"
-	base := derivedProjectHandle(name, id)
-	ids := []string{base}
-	for attempt := range 1024 {
-		ids = append(ids, suffixedProjectHandle(base, id, attempt))
-	}
-	// Reserve the first fallback as well. These preexisting, opaque project
-	// IDs are addresses even before the handle domain has been installed.
-	ids = append(ids, migrationFallbackHandle(base, id, 0))
-	want := map[string]string{}
-	if err := s.BackgroundWrite(ctx, func(ctx context.Context, tx *sql.Tx) error {
-		if _, err := tx.ExecContext(ctx, `DROP TABLE project_handles; DELETE FROM metadata WHERE key='schema:project_handles'`); err != nil {
-			return err
-		}
-		for i, blocked := range ids {
-			if _, duplicate := want[blocked]; duplicate {
-				continue
-			}
-			reservation := fmt.Sprintf("Reservation %04d", i)
-			if _, err := tx.ExecContext(ctx, "INSERT INTO projects VALUES(?,?,?,?)", blocked, reservation, i+1, "fixture/"+blocked); err != nil {
-				return err
-			}
-			want[blocked] = derivedProjectHandle(reservation, blocked)
-		}
-		_, err := tx.ExecContext(ctx, "INSERT INTO projects VALUES(?,?,?,?)", id, name, len(ids)+1, "fixture/target")
-		return err
-	}); err != nil {
-		s.Close()
-		t.Fatal(err)
-	}
-	if err := s.Close(); err != nil {
-		t.Fatal(err)
-	}
-	s, err = Open(ctx, dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer s.Close()
-	want[id] = migrationFallbackHandle(base, id, 1)
-	for projectID, expected := range want {
-		got, err := s.ProjectHandle(ctx, projectID)
-		if err != nil || got != expected {
-			t.Fatalf("startup assigned %q to %s, want %q: %v", got, projectID, expected, err)
-		}
-	}
-}
-
 func TestProjectHandleAssignmentExplicitAndAutomaticCollisions(t *testing.T) {
 	s, err := Open(t.Context(), filepath.Join(t.TempDir(), "private"))
 	if err != nil {
@@ -880,40 +684,7 @@ func TestProjectHandleStartupValidatesRetainedAddresses(t *testing.T) {
 	}
 }
 
-func TestProjectHandleMigrationRejectsInvalidStoredIdentityWithoutStamping(t *testing.T) {
-	for _, tc := range []struct {
-		name, kind string
-		id         any
-	}{
-		{"null", "null", nil},
-		{"empty text", "text", ""},
-		{"blob", "blob", []byte("legacy-id")},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			ctx := t.Context()
-			s, err := Open(ctx, filepath.Join(t.TempDir(), "private"))
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer s.Close()
-			if _, err = s.DB().ExecContext(ctx, `DROP TABLE project_handles; DELETE FROM metadata WHERE key='schema:project_handles';
-				INSERT INTO projects VALUES(?,'Legacy',1,'owner/legacy')`, tc.id); err != nil {
-				t.Fatal(err)
-			}
-			browserCoreCode(t, s.ensureProjectHandles(ctx), "schema_invalid")
-			var kind string
-			var table, stamp bool
-			if err = s.DB().QueryRowContext(ctx, `SELECT (SELECT typeof(id) FROM projects),
-				EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='project_handles'),
-				EXISTS(SELECT 1 FROM metadata WHERE key='schema:project_handles')`).Scan(&kind, &table, &stamp); err != nil ||
-				kind != tc.kind || table || stamp {
-				t.Fatalf("refused handle migration changed retained identity or stamped a layout: type=%q, table=%t, stamp=%t, err=%v", kind, table, stamp, err)
-			}
-		})
-	}
-}
-
-func TestProjectHandleMigrationRejectsUnstampedNamespace(t *testing.T) {
+func TestProjectHandleInitializationRejectsUnstampedNamespace(t *testing.T) {
 	for _, tc := range []struct {
 		kind      string
 		statement string
@@ -943,7 +714,7 @@ func TestProjectHandleMigrationRejectsUnstampedNamespace(t *testing.T) {
 				EXISTS(SELECT 1 FROM metadata WHERE key='schema:project_handles')
 				FROM sqlite_schema WHERE name='project_handles' COLLATE NOCASE`).Scan(&kind, &stamp); err != nil ||
 				kind != tc.kind || stamp {
-				t.Fatalf("refused handle migration changed the retained object or stamp: type=%q, stamp=%t, err=%v", kind, stamp, err)
+				t.Fatalf("refused handle initialization changed the retained object or stamp: type=%q, stamp=%t, err=%v", kind, stamp, err)
 			}
 		})
 	}

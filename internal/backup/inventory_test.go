@@ -1373,28 +1373,6 @@ func TestInventoryStoredProjectIDPreservesOrdinaryUnicodeAcrossEncodings(t *test
 	}
 }
 
-func TestUnstampedHandlePredecessorRequiresProjectNameButAcceptsEmpty(t *testing.T) {
-	ctx := t.Context()
-	db, err := sql.Open("sqlite", filepath.Join(t.TempDir(), "private.sqlite"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer db.Close()
-	if _, err := db.ExecContext(ctx, `CREATE TABLE projects(id TEXT PRIMARY KEY NOT NULL, name TEXT);
-		INSERT INTO projects VALUES('retained',NULL)`); err != nil {
-		t.Fatal(err)
-	}
-	if ok, err := core.StoredProjectHandlePredecessorValid(ctx, db); err != nil || ok {
-		t.Fatalf("NULL predecessor name: valid=%v err=%v", ok, err)
-	}
-	if _, err := db.ExecContext(ctx, "UPDATE projects SET name=''"); err != nil {
-		t.Fatal(err)
-	}
-	if ok, err := core.StoredProjectHandlePredecessorValid(ctx, db); err != nil || !ok {
-		t.Fatalf("empty predecessor name: valid=%v err=%v", ok, err)
-	}
-}
-
 func TestInventoryStartupTableChecksAgreeForProjectAdministration(t *testing.T) {
 	ctx := t.Context()
 	dir := filepath.Join(t.TempDir(), "private")

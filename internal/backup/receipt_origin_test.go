@@ -69,17 +69,16 @@ func TestCurrentReceiptOriginsSurviveBackupAndRestore(t *testing.T) {
 	}
 }
 
-func TestProjectHandleBackupPreservesOpaquePredecessorIdentity(t *testing.T) {
+func TestProjectHandleBackupPreservesOpaqueIdentity(t *testing.T) {
 	ctx := t.Context()
 	f, db := currentReceiptSource(t)
 	const projectID = "retained/project name"
 	if core.ValidRetainedProjectID(projectID) {
 		t.Fatal("fixture must differ from accepted browser session identifiers")
 	}
-	if _, err := db.ExecContext(ctx, `DROP TABLE project_handles;
-		DELETE FROM metadata WHERE key='schema:project_handles';
-		INSERT INTO projects VALUES(?,'Retained Opaque',992,'synthetic/opaque');
-		INSERT INTO workers VALUES(?,'retained-worker','Retained Worker')`, projectID, projectID); err != nil {
+	if _, err := db.ExecContext(ctx, `INSERT INTO projects VALUES(?,'Retained Opaque',992,'synthetic/opaque');
+		INSERT INTO workers VALUES(?,'retained-worker','Retained Worker');
+		INSERT INTO project_handles VALUES(?,'retained-opaque')`, projectID, projectID, projectID); err != nil {
 		t.Fatal(err)
 	}
 	if err := db.Close(); err != nil {
@@ -97,12 +96,12 @@ func TestProjectHandleBackupPreservesOpaquePredecessorIdentity(t *testing.T) {
 	destination := filepath.Join(t.TempDir(), "bundles")
 	predecessor, err := CreateFromDirectory(ctx, f.dir, destination)
 	if err != nil {
-		t.Fatal("compatible predecessor source could not be backed up", err)
+		t.Fatal("current source could not be backed up", err)
 	}
 	predecessorBefore := restoreTree(t, predecessor.Path)
-	inactive := filepath.Join(t.TempDir(), "restored-current-base")
+	inactive := filepath.Join(t.TempDir(), "restored")
 	if restored, err := Restore(ctx, predecessor.Path, inactive); err != nil || restored.State != "inactive" {
-		t.Fatal("predecessor bundle could not be restored inactively", err)
+		t.Fatal("source bundle could not be restored inactively", err)
 	}
 	copyDB, err := openSnapshot(ctx, filepath.Join(inactive, "firecontroller.sqlite"))
 	if err != nil {
@@ -110,43 +109,12 @@ func TestProjectHandleBackupPreservesOpaquePredecessorIdentity(t *testing.T) {
 	}
 	defer copyDB.Close()
 	assertIdentity(copyDB)
-	var version, handleObjects int
-	if err = copyDB.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&version); err != nil || version != core.BaseSchemaVersion {
-		t.Fatalf("restore relabeled the predecessor schema: %d %v", version, err)
-	}
-	if err = copyDB.QueryRowContext(ctx, `SELECT count(*) FROM sqlite_schema WHERE name='project_handles'`).Scan(&handleObjects); err != nil || handleObjects != 0 {
-		t.Fatalf("restore silently assigned project handles: %d %v", handleObjects, err)
+	var handle string
+	if err := copyDB.QueryRowContext(ctx, `SELECT handle FROM project_handles WHERE project_id=?`, projectID).Scan(&handle); err != nil || handle != "retained-opaque" {
+		t.Fatalf("restore changed the retained handle: %q: %v", handle, err)
 	}
 	if !reflect.DeepEqual(predecessorBefore, restoreTree(t, predecessor.Path)) {
-		t.Fatal("restore changed the immutable predecessor bundle")
-	}
-
-	upgraded, err := core.Open(ctx, f.dir)
-	if err != nil {
-		t.Fatal("compatible predecessor did not backfill handles", err)
-	}
-	defer upgraded.Close()
-	assertIdentity(upgraded.DB())
-	if handle, err := upgraded.ProjectHandle(ctx, projectID); err != nil || handle != "retained-opaque" {
-		t.Fatalf("retained project did not receive its stable canonical handle: %q %v", handle, err)
-	}
-	current, err := Create(ctx, upgraded, f.dir, destination)
-	if err != nil {
-		t.Fatal("backup rejected opaque retained identity after backfill", err)
-	}
-	inactive = filepath.Join(t.TempDir(), "restored-current")
-	if restored, err := Restore(ctx, current.Path, inactive); err != nil || restored.State != "inactive" {
-		t.Fatal("current bundle could not be restored inactively", err)
-	}
-	currentDB, err := openSnapshot(ctx, filepath.Join(inactive, "firecontroller.sqlite"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer currentDB.Close()
-	assertIdentity(currentDB)
-	var handle string
-	if err = currentDB.QueryRowContext(ctx, `SELECT handle FROM project_handles WHERE project_id=?`, projectID).Scan(&handle); err != nil || handle != "retained-opaque" {
-		t.Fatalf("current restore changed the exact identity handle: %q %v", handle, err)
+		t.Fatal("restore changed the immutable source bundle")
 	}
 }
 
@@ -213,23 +181,6 @@ func TestReceiptOriginInventoryAllowsEquivalentIdentifierCase(t *testing.T) {
 		t.Fatal(err)
 	}
 	checkBundle(f.dir)
-}
-
-func TestProjectHandleBackupRejectsUnstampedNameConflict(t *testing.T) {
-	ctx := t.Context()
-	_, db := currentReceiptSource(t)
-	if _, err := db.ExecContext(ctx, `DROP TABLE project_handles;
-		DELETE FROM metadata WHERE key='schema:project_handles';`); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := validateSchema(ctx, db, false); err != nil {
-		t.Fatal("compatible unstamped layout was rejected", err)
-	}
-	if _, err := db.ExecContext(ctx, `CREATE INDEX Project_Handles ON projects(name)`); err != nil {
-		t.Fatal(err)
-	}
-	_, err := validateSchema(ctx, db, false)
-	backupCode(t, err, "backup_invalid")
 }
 
 func assertResealedSchemaRefused(t *testing.T, path string) {
