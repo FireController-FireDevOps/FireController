@@ -18,7 +18,7 @@ export function errorText(error: unknown): string {
     if (error.status === 401 || error.status === 403 || error.code === 'unauthorized' || error.code === 'forbidden') return 'Access ended. Connect again with a credential that can read this project.';
     if (error.code === 'instance_mismatch') return 'The service identity changed. Connect again to verify this project.';
     if (error.code === 'browser_lock_unavailable' || error.code === 'browser_lock_timeout') return error.message;
-    if (error.status === 409 && error.code === 'browser_switch_capacity') return 'Disconnect from FireController in another tab, then try switching projects again.';
+    if (error.status === 409 && error.code === 'browser_switch_capacity') return 'Disconnect from FireController in another tab and try again. If those tabs are closed, clear this site’s browser data in this profile, then sign back in.';
     if (error.code === 'invalid_binding') return 'Enter a valid project ID and project credential.';
     if (error.code === 'browser_storage_unavailable') return 'Enable session storage for this site to retain this tab’s connection across reloads.';
     if (error.status === 404) return 'This item is unavailable in the connected project.';
