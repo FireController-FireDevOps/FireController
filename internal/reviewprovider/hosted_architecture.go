@@ -202,13 +202,27 @@ func (d *findingDecoder) architecture(review HostedReview) {
 	}
 }
 
-// architectureOnlyReview reports a review body in the actionable layout whose
-// only findings are architecture rows: it declares no inline findings, so its
-// inline count is zero (FireController #166, 12 Dec 2026).
-func architectureOnlyReview(body string) bool {
-	if !strings.Contains(body, hostedActionableLayoutMarker) || strings.Contains(body, "actionable-inline:") || strings.Contains(body, "cr-comment") || strings.Contains(body, "actionable comment") || strings.Contains(body, "Actionable comments posted") {
+// bodyOnlyReview reports a review body in the actionable layout whose only
+// findings sit in the body itself, as architecture rows (FireController #166)
+// or an "Outside the diff" section (#162, 12 Dec 2026): it declares no inline
+// findings, so its inline count is zero. Attached roots still fail the count,
+// and the finding decoder must still read every body finding.
+func bodyOnlyReview(body string) bool {
+	if !strings.Contains(body, hostedActionableLayoutMarker) || strings.Contains(body, "actionable-inline:") || strings.Contains(body, "actionable comment") || strings.Contains(body, "Actionable comments posted") {
 		return false
 	}
 	rows, ok := architectureRows(body)
-	return ok && len(rows) > 0
+	if !ok {
+		return false
+	}
+	outside := 0
+	for _, line := range strings.Split(body, "\n") {
+		if fallbackOutsideTheDiff.MatchString(strings.TrimSuffix(line, "\r")) {
+			outside++
+		}
+	}
+	if outside > 1 || outside == 0 && strings.Contains(body, "cr-comment") {
+		return false
+	}
+	return len(rows) > 0 || outside == 1
 }

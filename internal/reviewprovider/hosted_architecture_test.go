@@ -91,10 +91,10 @@ func TestReviewBodyArchitectureRowsImport(t *testing.T) {
 func TestArchitectureOnlyReviewCountsNoInlineFindings(t *testing.T) {
 	body := readArchitectureFixture(t, "coderabbit-review-architecture-only-166.md")
 	rows, ok := architectureRows(body)
-	if !architectureOnlyReview(body) || !ok || len(rows) != 3 {
+	if !bodyOnlyReview(body) || !ok || len(rows) != 3 {
 		t.Fatal(ok, len(rows))
 	}
-	if architectureOnlyReview(readArchitectureFixture(t, "coderabbit-review-architecture-170.md")) {
+	if bodyOnlyReview(readArchitectureFixture(t, "coderabbit-review-architecture-170.md")) {
 		t.Fatal("a review with inline findings counted as architecture only")
 	}
 	result := HostedFindingInventory{Complete: true, Findings: []HostedFinding{}}
@@ -160,5 +160,45 @@ func TestArchitectureOnlyStandingSummarySettles(t *testing.T) {
 	wrong := strings.Replace(readArchitectureFixture(t, "coderabbit-standing-architecture-only-165.md"), "up to <code>073c9</code>", "up to <code>9b495</code>", 1)
 	if _, ok := parseStandingZero(wrong); ok {
 		t.Fatal("architecture label for another head accepted")
+	}
+}
+
+// FireController #162 (12 Dec 2026): a review whose only findings sit in its
+// "### Outside the diff (2)" section has no inline count line. Each item is a
+// "<details open>" block with its location above its agent prompt; both
+// import as outside-diff findings with their lines.
+func TestOutsideTheDiffOnlyReviewImports(t *testing.T) {
+	trigger := time.Date(2026, 12, 12, 15, 10, 53, 0, time.UTC)
+	submitted := time.Date(2026, 12, 12, 15, 24, 15, 0, time.UTC)
+	poster := Author{ID: 5009589, Login: "benhook1013", Kind: "User"}
+	bot := Author{ID: 136622811, Login: "coderabbitai[bot]", Kind: "Bot"}
+	intent := HostedTriggerIntent{OperationID: "review_operation_d81434926c8541300789bcd2dd327bf0", AttemptID: "review_attempt_1bd721027dbb12912cbaf6d86ef721f6", HeadSHA: "0b524183c81692bf4c2fdb6750769199a5fb29ff"}
+	body, err := HostedTriggerBody(intent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	review := readArchitectureFixture(t, "coderabbit-review-outside-only-162.md")
+	snapshot := HostedPublicationSnapshot{Complete: true, ObservedAt: submitted.Add(time.Hour),
+		IssueComments:  []IssueComment{{ID: 7653982352, Body: body, Author: poster, CreatedAt: trigger, UpdatedAt: trigger}},
+		Reviews:        []HostedReview{{ID: 6313653033, Body: review, State: "commented", HeadSHA: intent.HeadSHA, Author: bot, SubmittedAt: submitted}},
+		ReviewComments: []ReviewComment{}}
+	got, err := ExtractHostedFindings(snapshot, intent, poster, bot, trigger)
+	if err != nil || !got.Complete || got.Publication.State != "attributed" || len(got.Findings) != 2 {
+		t.Fatal(err, got.Complete, got.Reason, got.Publication.State, got.Publication.Reason, len(got.Findings))
+	}
+	want := []struct {
+		path       string
+		start, end int64
+	}{{"cmd/fcd/backup_schedule_test.go", 234, 234}, {"cmd/fcd/main.go", 254, 261}}
+	for i, f := range got.Findings {
+		if f.Kind != "outside_diff" || f.Path != want[i].path || *f.StartLine != want[i].start || *f.EndLine != want[i].end || f.Severity != "high" {
+			t.Fatal(i, f.Kind, f.Path, *f.StartLine, *f.EndLine, f.Severity)
+		}
+	}
+	// A declared count that disagrees with its items fails closed.
+	short := strings.Replace(review, "### Outside the diff (2)", "### Outside the diff (3)", 1)
+	snapshot.Reviews[0].Body = short
+	if got, _ := ExtractHostedFindings(snapshot, intent, poster, bot, trigger); got.Complete {
+		t.Fatal("a wrong outside-the-diff count was accepted")
 	}
 }

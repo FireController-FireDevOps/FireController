@@ -39,6 +39,11 @@ const hostedActionableLayoutMarker = "<!-- actionable-findings-layout:v1 -->"
 
 var fallbackActionableGroup = regexp.MustCompile(`^<summary><sub><picture>.*review-finding-badges-v1/no-dot-v2/.*</picture></sub> ([1-9][0-9]*)</summary>$`)
 var fallbackActionableInline = regexp.MustCompile(`^<li><!-- actionable-inline:[a-f0-9]{64} --><a href="https://github\.com/[^"<>]+">.+</a></li>$`)
+
+// fallbackOutsideTheDiff heads the actionable layout's outside-diff section
+// (FireController #162, 12 Dec 2026). Each item is one "<details open>" block
+// whose location line sits above its agent prompt.
+var fallbackOutsideTheDiff = regexp.MustCompile(`^### Outside the diff \(([1-9][0-9]{0,2})\)$`)
 var fallbackCounts = map[string]*regexp.Regexp{"outside_diff": findingOutsideHeader, "minor": findingMinorHeader, "additional": findingAdditionalHeader, "duplicate": findingDuplicateHeader}
 
 type summaryFallback struct {
@@ -85,7 +90,7 @@ func (d *findingDecoder) markedSummary(review HostedReview) {
 		case strings.HasPrefix(l.text, "<li>") && f.listed < 0:
 			f.listed = i
 			f.actionableItem = l.quote == 0 && f.actionableExpected > 0 && strings.HasPrefix(l.text, "<li><div>")
-		case l.text == "<details>" && f.block < 0:
+		case (l.text == "<details>" || f.actionableLayout && l.quote == 0 && l.text == "<details open>") && f.block < 0:
 			f.block = i
 		case f.path != "" && findingRange.MatchString(l.text):
 			f.flush(i - 1)
@@ -113,6 +118,10 @@ func (f *summaryFallback) closeActionableGroup() {
 // heading applies category, severity and file-group hints from one line.
 func (f *summaryFallback) heading(i int) {
 	text := f.lines[i].text
+	if m := fallbackOutsideTheDiff.FindStringSubmatch(text); m != nil && f.actionableLayout && f.lines[i].quote == 0 {
+		n, _ := strconv.Atoi(m[1])
+		f.declared["outside_diff"] += n
+	}
 	for category, header := range fallbackCounts {
 		if m := header.FindStringSubmatch(text); m != nil {
 			n, _ := strconv.Atoi(m[1])
@@ -126,7 +135,7 @@ func (f *summaryFallback) heading(i int) {
 	label := strings.ToLower(fallbackTag.ReplaceAllString(text, ""))
 	kind := ""
 	switch {
-	case strings.Contains(label, "outside diff") || strings.Contains(text, `alt="Outside diff"`):
+	case strings.Contains(label, "outside diff") || strings.Contains(text, `alt="Outside diff"`) || fallbackOutsideTheDiff.MatchString(text):
 		kind = "outside_diff"
 	case strings.Contains(label, "duplicate comments") || strings.Contains(text, `alt="Duplicate"`):
 		kind = "duplicate"
