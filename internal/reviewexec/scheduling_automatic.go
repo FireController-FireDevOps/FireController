@@ -551,7 +551,7 @@ func automaticSourceProjectionMatches(ctx context.Context, tx *sql.Tx, project s
 	if err != nil {
 		return false, err
 	}
-	return head == plan.Pull.HeadSHA && baseRef == plan.Pull.BaseRef && base == plan.Pull.BaseSHA &&
+	return state == "open" && head == plan.Pull.HeadSHA && baseRef == plan.Pull.BaseRef && base == plan.Pull.BaseSHA &&
 		(display.IsDraft == nil || !*display.IsDraft), nil
 }
 
