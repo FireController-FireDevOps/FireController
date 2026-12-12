@@ -169,7 +169,17 @@ function timestamp(value: unknown): value is string {
 // Go's native proof parser accepts a comma before fractional seconds. Keep
 // the retained string intact and normalize only for browser date handling.
 export function operationalProofDate(value: string): string {
-  return value.replace(/,(?=\d+(?:Z|[+-]\d\d:\d\d)$)/u, '.');
+  const normalized = value.replace(/,(?=\d+(?:Z|[+-]\d\d:\d\d)$)/u, '.');
+  const offset = /([+-])(\d\d):(\d\d)$/u.exec(normalized);
+  if (!offset) return normalized;
+  const hours = Number(offset[2]);
+  const minutes = Number(offset[3]);
+  if (hours > 24 || minutes > 60 || hours < 24 && minutes < 60) return normalized;
+  // The retained Go parser also accepts the inclusive offset edges.
+  const utc = normalized.slice(0, offset.index) + 'Z';
+  if (!timestamp(utc)) return normalized;
+  const direction = offset[1] === '+' ? 1 : -1;
+  return new Date(Date.parse(utc) - direction * (hours * 60 + minutes) * 60_000).toISOString();
 }
 function pageOptions(options: PageOptions = {}): URLSearchParams {
   if (options.limit !== undefined && (!Number.isInteger(options.limit) || options.limit < 1 || options.limit > maxItems)) throw new ApiError('invalid_request', 'Choose a page limit from 1 to 100.');
@@ -232,7 +242,7 @@ async function readFailure(response: Response, signal: AbortSignal): Promise<Api
 }
 
 function validProject(value: unknown): value is Project {
-  return record(value) && keys(value, ['id', 'name', 'github_repository_id', 'repository'], ['handle']) && sessionProjectIdentity(value.id) && (!Object.hasOwn(value, 'handle') || projectHandle(value.handle)) && contentText(value.name, 200) && Number.isSafeInteger(value.github_repository_id) && Number(value.github_repository_id) > 0 && text(value.repository, 300);
+  return record(value) && keys(value, ['id', 'name', 'github_repository_id', 'repository'], ['handle']) && sessionProjectIdentity(value.id) && (!Object.hasOwn(value, 'handle') || projectHandle(value.handle)) && contentText(value.name, 4096) && Number.isSafeInteger(value.github_repository_id) && Number(value.github_repository_id) > 0 && text(value.repository, 300);
 }
 function validWorker(value: unknown, projectId: string, historical = false): value is Worker {
   return record(value) && keys(value, ['id', 'project_id', 'name'], historical ? ['retired'] : []) && workerIdentity(value.id) && value.project_id === projectId && displayName(value.name) && (!Object.hasOwn(value, 'retired') || typeof value.retired === 'boolean');
@@ -587,6 +597,7 @@ export class Api {
   private activeMetadataWatch?: AbortController;
   private browserSessionID?: string;
   private pendingBrowserSessionID?: string;
+  private startingBrowserSessions = 0;
   private expectedInstanceID?: string;
   private currentSession?: BrowserSessionView;
   private switching = false;
@@ -659,7 +670,9 @@ export class Api {
 
   startBrowserSession(signal?: AbortSignal, allowWrites = false, switching = false, lease?: BrowserCookieLease): Promise<BrowserSessionView> {
     const lifetime = signal ? AbortSignal.any([signal, this.session.signal]) : this.session.signal;
-    return withBrowserCookieLock(lifetime, () => this.startBrowserSessionLocked(signal, allowWrites, switching), lease);
+    this.startingBrowserSessions++;
+    return withBrowserCookieLock(lifetime, () => this.startBrowserSessionLocked(signal, allowWrites, switching), lease)
+      .finally(() => { this.startingBrowserSessions--; });
   }
 
   private async startBrowserSessionLocked(signal: AbortSignal | undefined, allowWrites: boolean, switching: boolean): Promise<BrowserSessionView> {
@@ -762,7 +775,7 @@ export class Api {
   }
 
   endBrowserSession(signal?: AbortSignal, lease?: BrowserCookieLease): Promise<void> {
-    if (!this.browserSessionID && !this.pendingBrowserSessionID) return Promise.resolve();
+    if (!this.browserSessionID && !this.pendingBrowserSessionID && this.startingBrowserSessions === 0) return Promise.resolve();
     return withBrowserCookieLock(signal, () => this.endBrowserSessionLocked(signal), lease);
   }
 

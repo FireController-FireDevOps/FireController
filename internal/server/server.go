@@ -161,9 +161,12 @@ func (a *api) createProject(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if request.Handle != "" {
-		var exists int
-		err = a.store.DB().QueryRowContext(r.Context(), `SELECT 1 FROM project_handles WHERE handle=? UNION ALL SELECT 1 FROM projects WHERE id=? LIMIT 1`, request.Handle, request.Handle).Scan(&exists)
-		if err == nil {
+		available, handleErr := a.store.ExplicitProjectHandleAvailable(r.Context(), request.Handle)
+		if handleErr != nil {
+			core.WriteError(w, handleErr)
+			return
+		}
+		if !available {
 			// A concurrent exact request may have created both the handle
 			// and its receipt since the first replay check.
 			if receipt, found, replayErr := a.store.Replay(r.Context(), scope, mutation); replayErr != nil || found {
@@ -171,10 +174,6 @@ func (a *api) createProject(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			core.WriteError(w, core.Fail("project_handle_conflict", "This project handle is already in use.", 409))
-			return
-		}
-		if !errors.Is(err, sql.ErrNoRows) {
-			core.WriteError(w, err)
 			return
 		}
 	}

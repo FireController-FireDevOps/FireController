@@ -5,7 +5,7 @@ import { Api } from './api';
 import { decodePresentationDraft, presentationDraft } from './project-settings';
 import { validPresentation, applyPresentationRoot, heading, presentationDefaults, validMetadataPage, validPresentationSnapshot, validPresentationConfig } from './presentation';
 import { PresentationContext, useProjectHeading } from './presentation-context';
-import { isCurrentProjectView, refreshProjectMetadata } from './project-metadata';
+import { isCurrentProjectView, refreshProjectMetadata, workerOrderKey } from './project-metadata';
 import type { Presentation, PresentationSnapshot, ProjectMetadataPage } from './types';
 
 const project = { id: 'project_one', name: 'Project one', github_repository_id: 1, repository: 'owner/repo' };
@@ -157,12 +157,15 @@ describe('project appearance and metadata boundary', () => {
       expect(validPresentationSnapshot({ presentation: { ...presentation, name }, event_cursor: 'retained_cursor' }, project.id)).toBe(true);
       expect(validPresentationSnapshot({ presentation: { ...presentation, name, revision: 1, updated_at: '2026-10-16T01:00:00Z' }, event_cursor: 'configured_cursor' }, project.id)).toBe(false);
     }
+    const largeName = '🔥'.repeat(1024);
+    expect(validPresentationSnapshot({ presentation: { ...presentation, name: largeName }, event_cursor: 'cursor' }, project.id)).toBe(true);
+    expect(validPresentationSnapshot({ presentation: { ...presentation, name: largeName, revision: 1, updated_at: '2026-10-16T01:00:00Z' }, event_cursor: 'cursor' }, project.id)).toBe(false);
     // A canonical astral name is valid at both revisions; the limit is UTF-8
     // bytes, and valid pairs must not be mistaken for lone surrogates.
     for (const revision of [0, 1]) {
       const state = { ...presentation, revision, updated_at: revision ? '2026-10-16T01:00:00Z' : '' };
       expect(validPresentationSnapshot({ presentation: { ...state, name: '🔥'.repeat(50) }, event_cursor: 'cursor' }, project.id)).toBe(true);
-      for (const name of ['', null, '🔥'.repeat(50) + 'a', '\ud800', '\udfff', 'retained\ud800name']) {
+      for (const name of ['', null, '🔥'.repeat(revision ? 50 : 1024) + 'a', '\ud800', '\udfff', 'retained\ud800name']) {
         expect(validPresentationSnapshot({ presentation: { ...state, name }, event_cursor: 'cursor' }, project.id)).toBe(false);
       }
     }
@@ -328,8 +331,9 @@ describe('project appearance and metadata boundary', () => {
   it('refreshes warmed worker pages after presentation changes without fetching unrelated views', async () => {
     const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } } });
     const key = ['fc', 'session', 'instance', project.id, 'worker'];
-    const workers = [...key, 'workers', ''];
-    const continuation = [...key, 'workers', 'later'];
+    const orderKey = workerOrderKey({ ...presentation, worker_order: ['worker_alpha'] });
+    const workers = [...key, 'workers', orderKey, ''];
+    const continuation = [...key, 'workers', orderKey, 'later'];
     const notes = [...key, 'notes'];
     const cached = ['worker_alpha', 'worker_zulu'];
     const reordered = ['worker_zulu', 'worker_alpha'];
