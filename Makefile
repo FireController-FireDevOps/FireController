@@ -5,9 +5,14 @@ GO_TEST_RUN ?= .
 GO_TEST_TIMEOUT ?= 20m
 ACTIONLINT ?= $(GO) run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
 
-.PHONY: check workflow-check ci-selection-check fmt-check test test-race vet build docs-check browser-check browser-build smoke browser-smoke
+.PHONY: check check-steps workflow-check ci-selection-check fmt-check test test-race vet build docs-check browser-check browser-build smoke browser-smoke
 
-check: workflow-check ci-selection-check browser-check fmt-check test docs-check
+MACHINE_LOCK := python3 tools/ci/machine_lock.py run --
+
+check:
+	$(MACHINE_LOCK) $(MAKE) check-steps
+
+check-steps: workflow-check ci-selection-check browser-check fmt-check test docs-check
 
 # actionlint v1.7.12 lacks GitHub concurrency.queue (upstream #657).
 # CI selection validates workflow supersession and the absence of shared job lanes; every other lint error remains fatal.

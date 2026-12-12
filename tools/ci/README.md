@@ -11,3 +11,8 @@ The initial main weights are estimates based on the observed race-step family to
 Local `make check`, `make test`, build and smoke entry points retain their existing coverage. `GO_TEST_PACKAGES` and `GO_TEST_RUN` select an explicit race/vet slice; their defaults include all packages and tests. The ordinary local race entry point keeps its existing twenty-minute default per-package deadline. [Development](../../docs/development.md#build-and-checks) owns commands and qualification boundaries. Selection performs no provider work and grants no publication or deployment authority.
 
 The [CI scheduling contract](scheduling.md) owns this workflow's job inventory and per-PR and per-branch supersession.
+
+
+## Machine lock
+
+Concurrent local verification runs can starve deadline-bound tests. `make check` takes the user-wide `${XDG_CACHE_HOME:-~/.cache}/firecontroller/heavy-work.lock` before its normal checks. It waits without changing test timeouts. Run `python3 tools/ci/machine_lock.py status` to see the owner. The kernel releases the lock on exit. Hosted CI and focused `go test` calls retain their normal scheduling.
