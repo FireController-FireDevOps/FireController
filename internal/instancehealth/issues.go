@@ -50,16 +50,17 @@ type Issue struct {
 	// ProjectID and is never an operator issue. EscalatedAt is a retired
 	// column (the 24-hour escalation was removed 11 Dec 2026) that the
 	// migration in reconcile clears. Kept off the wire for strict clients.
-	ProjectID   string `json:"-"`
-	Recipient   string `json:"-"`
-	EscalatedAt string `json:"-"`
+	ProjectID      string `json:"-"`
+	Recipient      string `json:"-"`
+	EscalatedAt    string `json:"-"`
+	excludedWorker string
 }
 
-const issueColumns = `id,kind,subject,severity,state,first_seen_at,last_seen_at,occurrences,detail,resolved_at,resolution_note,notified_at,reminders,last_reminder_at,last_push_at,project_id,recipient,escalated_at`
+const issueColumns = `id,kind,subject,severity,state,first_seen_at,last_seen_at,occurrences,detail,resolved_at,resolution_note,notified_at,reminders,last_reminder_at,last_push_at,project_id,recipient,escalated_at,excluded_worker`
 
 func scanIssue(row interface{ Scan(...any) error }) (Issue, error) {
 	var i Issue
-	err := row.Scan(&i.ID, &i.Kind, &i.Subject, &i.Severity, &i.State, &i.FirstSeenAt, &i.LastSeenAt, &i.Occurrences, &i.Detail, &i.ResolvedAt, &i.ResolutionNote, &i.NotifiedAt, &i.Reminders, &i.LastReminderAt, &i.LastPushAt, &i.ProjectID, &i.Recipient, &i.EscalatedAt)
+	err := row.Scan(&i.ID, &i.Kind, &i.Subject, &i.Severity, &i.State, &i.FirstSeenAt, &i.LastSeenAt, &i.Occurrences, &i.Detail, &i.ResolvedAt, &i.ResolutionNote, &i.NotifiedAt, &i.Reminders, &i.LastReminderAt, &i.LastPushAt, &i.ProjectID, &i.Recipient, &i.EscalatedAt, &i.excludedWorker)
 	return i, err
 }
 
@@ -75,7 +76,7 @@ type observation struct {
 	renotify bool
 	// project and recipient make this an owned condition: only the
 	// recipient worker is told, and it never reaches the operators.
-	project, recipient string
+	project, recipient, excludedWorker string
 }
 
 // finding is one detector's complete result for a kind. Open issues of an
@@ -246,13 +247,17 @@ func openIssues(ctx context.Context, tx *sql.Tx, kind string) ([]Issue, error) {
 	return out, rows.Err()
 }
 
+func readOpenIssue(ctx context.Context, tx *sql.Tx, kind, subject string) (Issue, error) {
+	return scanIssue(tx.QueryRowContext(ctx, `SELECT `+issueColumns+` FROM instance_health_issues WHERE kind=? AND subject=? AND state='open'`, kind, subject))
+}
+
 func observe(ctx context.Context, tx *sql.Tx, ops operators, now time.Time, o observation) error {
 	at := stamp(now)
 	o.subject, o.detail = short(o.subject, 160), short(o.detail, 400)
 	if o.project == "" || o.recipient == "" {
 		o.project, o.recipient = "", ""
 	}
-	issue, err := scanIssue(tx.QueryRowContext(ctx, `SELECT `+issueColumns+` FROM instance_health_issues WHERE kind=? AND subject=? AND state='open'`, o.kind, o.subject))
+	issue, err := readOpenIssue(ctx, tx, o.kind, o.subject)
 	if errors.Is(err, sql.ErrNoRows) {
 		id, err := newIssueID()
 		if err != nil {
@@ -264,7 +269,7 @@ func observe(ctx context.Context, tx *sql.Tx, ops operators, now time.Time, o ob
 		} else if sent {
 			issue.NotifiedAt = at
 		}
-		_, err = tx.ExecContext(ctx, `INSERT INTO instance_health_issues(`+issueColumns+`,clear_pushed_at) VALUES(?,?,?,?,?,?,?,?,?,'','',?,0,'','',?,?,'','')`, issue.ID, issue.Kind, issue.Subject, issue.Severity, issue.State, issue.FirstSeenAt, issue.LastSeenAt, issue.Occurrences, issue.Detail, issue.NotifiedAt, issue.ProjectID, issue.Recipient)
+		_, err = tx.ExecContext(ctx, `INSERT INTO instance_health_issues(`+issueColumns+`,clear_pushed_at) VALUES(?,?,?,?,?,?,?,?,?,'','',?,0,'','',?,?,'',?,'')`, issue.ID, issue.Kind, issue.Subject, issue.Severity, issue.State, issue.FirstSeenAt, issue.LastSeenAt, issue.Occurrences, issue.Detail, issue.NotifiedAt, issue.ProjectID, issue.Recipient, o.excludedWorker)
 		return err
 	}
 	if err != nil {
@@ -318,7 +323,7 @@ const (
 // operatorIssue excludes agent work waits from every operator surface: the
 // issue list and banner, operator notices and pushes. review_blocked is the
 // owned-condition kind; an owned row of any kind is excluded as well.
-const operatorIssue = `kind<>'review_blocked' AND recipient=''`
+const operatorIssue = `kind NOT IN ('review_blocked','job_blocked') AND recipient=''`
 
 // retireOwnedEscalations migrates rows from the removed 24-hour escalation
 // (9c903ab6): an escalated owned condition drops back to a warning and its
@@ -375,6 +380,9 @@ func ownerNoticeBody(issue Issue, key string, now time.Time) string {
 	lead := "FireController: blocked."
 	if key != "open" {
 		lead = fmt.Sprintf("FireController reminder: still blocked after %s.", duration(now.Sub(parse(issue.FirstSeenAt))))
+	}
+	if issue.Kind == jobBlockedKind {
+		return fmt.Sprintf("%s %s FireController reminds you after one hour, then every four hours until the condition clears.", lead, issue.Detail)
 	}
 	return short(fmt.Sprintf("%s %s This notice repeats an hour after it opens and then every four hours until the condition clears. It is your work, not an instance fault: it never goes to the operators' health alerts, but if it holds up the front of a queue for many hours the operators see it as stuck work. Condition %s.", lead, issue.Detail, issue.ID), 2000)
 }
@@ -433,6 +441,7 @@ func remindOwners(ctx context.Context, tx *sql.Tx, ops operators, now time.Time,
 	}
 	rows, err := tx.QueryContext(ctx, `SELECT `+issueColumns+` FROM instance_health_issues WHERE state='open' AND recipient<>'' AND (notified_at=''
  OR reminders=0 AND max(notified_at,last_reminder_at)<=? OR reminders>0 AND max(notified_at,last_reminder_at)<=?)
+ AND (kind<>'job_blocked' OR NOT EXISTS(SELECT 1 FROM project_archives a WHERE a.project_id=instance_health_issues.project_id))
  AND (kind<>'review_blocked' OR subject NOT LIKE 'owner-idle PR #%'
  OR subject IN (SELECT value FROM json_each(?))) ORDER BY first_seen_at LIMIT 50`,
 		stamp(now.Add(-ownerFirstReminder)), stamp(now.Add(-ownerReminderEvery)), string(idleKeys))
@@ -445,6 +454,14 @@ func remindOwners(ctx context.Context, tx *sql.Tx, ops operators, now time.Time,
 	}
 	at := stamp(now)
 	for _, issue := range due {
+		if issue.Kind == jobBlockedKind {
+			if err = refreshJobBlockerOwner(ctx, tx, &issue, at); err != nil {
+				return err
+			}
+			if issue.Recipient == "" {
+				continue
+			}
+		}
 		if issue.NotifiedAt == "" {
 			if sent, err := notifyIssue(ctx, tx, ops, issue, "open", now); err != nil {
 				return err

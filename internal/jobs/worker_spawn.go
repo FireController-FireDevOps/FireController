@@ -133,7 +133,7 @@ func provisionWorkerLaunch(ctx context.Context, tx *sql.Tx, instance string, sco
 	if req.JobID == "" {
 		assigned, err = insertJob(ctx, tx, scope, createRequest{Title: req.Title, Brief: req.Brief, WorkerID: worker, Status: "active"})
 	} else {
-		assigned, err = applyJobEdit(ctx, tx, scope, req.JobID, editRequest{ExpectedRevision: req.ExpectedRevision, WorkerID: &worker}, config.publicProjection)
+		assigned, err = applyJobEdit(ctx, tx, scope, req.JobID, editRequest{ExpectedRevision: req.ExpectedRevision, WorkerID: &worker}, config)
 	}
 	if err != nil {
 		return result, err

@@ -20,6 +20,8 @@ Job creation with an assignee and actual reassignment/unassignment append attent
 
 `job.ready` tells the assigned worker that a job is ready to start: it was created active with that assignee, assigned while active, set active from `parked` or `blocked`, or returned to active when its last blocker completed. Job states are `active`, `parked`, `blocked` and `completed`; only `active` counts as ready, so assigning parked, blocked or completed work sends no `job.ready`. The worker who made the change gets none, and the payload matches assignment events. Only readers that pass `include_ready=true` receive it; the [wake helper](worker-wake.md) wakes on `job.ready`, not on `job.assigned`.
 
+A [person-facing job blocker](job-state.md#blocker-notices) produces an ordinary Controller `message.sent` to the job creator or contact. Blocker reminders use the same inbox delivery and wake path. Clearing the condition supersedes its pending notice without generating a new message.
+
 Cursors are signed against instance, principal, project and selected-worker feed. The cursor is a position in shared project history, independent of `include_assignments`: selection applies only to its unseen suffix. Enabling assignment attention after a message-only page advanced past an assignment does not replay or credit that earlier assignment. Use current assigned-job discovery for existing work. Other bindings or malformed/ahead positions fail. A cursor older than the seven-day replay floor returns `resync_required`; obtain a fresh scoped inbox snapshot and explicitly retrieve remaining pages. Durable messages, jobs and receipt state remain available. This slice enforces replay eligibility without physically pruning old event rows.
 
 ## Agent CLI and MCP

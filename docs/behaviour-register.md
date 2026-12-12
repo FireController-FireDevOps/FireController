@@ -135,3 +135,10 @@ Add an entry when Ben decides how something should behave. Keep it to: what the 
 - **Why:** operators should see the size hold before automatic review work is spent.
 - **Origin:** Ben, 12 Dec 2026.
 - **Pinned by:** `internal/reviewexec/file_limit_override_test.go` checks both lanes, zero attempts, selection at the cap, a smaller comparison after a push and the explicit override. `webapp/src/review-fronts.test.ts` checks the label while a later PR is up next.
+
+### B19 A person-facing job blocker alerts the job creator
+
+- **Rule:** a newly recorded blocker on active or blocked work sends one inbox notice to the creator or, if the creator cannot be notified, the project contact. The worker who set the blocker is excluded. Dependency-only waits stay quiet. Repeated edits share the owned-condition schedule in B02. Clearing the blocker, parking or completing the job withdraws its pending notice.
+- **Why:** a worker waiting for a decision can go idle while the person who can unblock it remains unaware.
+- **Origin:** Ben, 12 Dec 2026.
+- **Pinned by:** `internal/instancehealth/job_blocker_test.go`: `TestJobBlockerNotices`.

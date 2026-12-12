@@ -32,6 +32,7 @@ var validStatuses = map[string]bool{
 
 type registration struct {
 	publicProjection func(context.Context, *sql.Tx, string, string) error
+	blockerCondition func(context.Context, *sql.Tx, core.Scope, string, bool) error
 }
 
 type Option func(*registration)
@@ -40,6 +41,11 @@ type Option func(*registration)
 // refresh. Only assignment/status changes can affect approved job cards.
 func WithPublicProjection(refresh func(context.Context, *sql.Tx, string, string) error) Option {
 	return func(r *registration) { r.publicProjection = refresh }
+}
+
+// WithBlockerCondition supplies the owned-condition handler for job blockers.
+func WithBlockerCondition(update func(context.Context, *sql.Tx, core.Scope, string, bool) error) Option {
+	return func(r *registration) { r.blockerCondition = update }
 }
 
 // Register mounts the basic jobs API on the shared project API mux.
@@ -64,7 +70,7 @@ func Register(mux apiroutes.Registrar, store *core.Store, options ...Option) {
 	apiroutes.Client(mux).HandleFunc("PUT /api/v1/projects/{project_id}/jobs/{job_id}/summary", replaceSummary(store))
 	apiroutes.Client(mux).HandleFunc("GET /api/v1/projects/{project_id}/jobs/{job_id}/summary/history", summaryHistory(store))
 	apiroutes.Client(mux).HandleFunc("GET /api/v1/projects/{project_id}/jobs/{job_id}/summary/history/{revision}", getSummaryRevision(store))
-	apiroutes.Client(mux).HandleFunc("PATCH /api/v1/projects/{project_id}/jobs/{job_id}", editJob(store, config.publicProjection))
+	apiroutes.Client(mux).HandleFunc("PATCH /api/v1/projects/{project_id}/jobs/{job_id}", editJob(store, config))
 	apiroutes.Client(mux).HandleFunc("GET /api/v1/projects/{project_id}/jobs/{job_id}/history", jobHistory(store))
 	apiroutes.Client(mux).HandleFunc("GET /api/v1/projects/{project_id}/jobs/{job_id}/history/{revision}", getJobRevision(store))
 	apiroutes.Client(mux).HandleFunc("GET /api/v1/projects/{project_id}/jobs/{job_id}/progress/history", currentProgressHistory(store))
@@ -225,7 +231,7 @@ func insertJob(ctx context.Context, tx *sql.Tx, scope core.Scope, req createRequ
 		return receipt{}, err
 	}
 	if err := core.AppendEvent(ctx, tx, scope, "job.created", created.ID, 1,
-		map[string]string{"status": created.Status, "worker_id": created.WorkerID}); err != nil {
+		map[string]string{"status": created.Status, "worker_id": created.WorkerID, "creator_worker_id": scope.WorkerID}); err != nil {
 		return receipt{}, err
 	}
 	if err := appendAssignmentEvents(ctx, tx, scope, "", created); err != nil {
@@ -405,7 +411,7 @@ func getJob(store *core.Store) http.HandlerFunc {
 	}
 }
 
-func editJob(store *core.Store, projection func(context.Context, *sql.Tx, string, string) error) http.HandlerFunc {
+func editJob(store *core.Store, config registration) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		scope, err := store.Scope(r, "write")
 		if err != nil {
@@ -435,7 +441,7 @@ func editJob(store *core.Store, projection func(context.Context, *sql.Tx, string
 		result, err := store.Mutate(r.Context(), scope, core.Mutation{
 			Operation: "jobs.edit", Target: jobID, Key: key, Request: req,
 		}, func(ctx context.Context, tx *sql.Tx) (any, error) {
-			return applyJobEdit(ctx, tx, scope, jobID, req, projection)
+			return applyJobEdit(ctx, tx, scope, jobID, req, config)
 		})
 		if err != nil {
 			core.WriteError(w, err)
@@ -445,7 +451,7 @@ func editJob(store *core.Store, projection func(context.Context, *sql.Tx, string
 	}
 }
 
-func applyJobEdit(ctx context.Context, tx *sql.Tx, scope core.Scope, jobID string, req editRequest, projection func(context.Context, *sql.Tx, string, string) error) (receipt, error) {
+func applyJobEdit(ctx context.Context, tx *sql.Tx, scope core.Scope, jobID string, req editRequest, config registration) (receipt, error) {
 	// Existing receipts replay before this callback, including historical empty patches.
 	if p := req.Progress; p != nil && p.Summary == nil && p.Next == nil && p.Blocker == nil && p.Evidence == nil {
 		return receipt{}, core.Fail("empty_edit", "progress must include at least one editable field", http.StatusBadRequest)
@@ -560,6 +566,22 @@ func applyJobEdit(ctx context.Context, tx *sql.Tx, scope core.Scope, jobID strin
 	if err := appendReadyEvent(ctx, tx, scope, current.WorkerID, current.Status, next); err != nil {
 		return receipt{}, err
 	}
+	if config.blockerCondition != nil {
+		hadBlocker := hasPersonBlocker(current, previousProgress)
+		hasBlocker := hasPersonBlocker(next, nextProgress)
+		explicitlyBlocked := req.Status != nil && *req.Status == "blocked" && current.Status != "blocked"
+		switch {
+		case hasBlocker && (strings.TrimSpace(previousProgress.Blocker) == "" || explicitlyBlocked):
+			if err := config.blockerCondition(ctx, tx, scope, next.ID, true); err != nil {
+				return receipt{}, err
+			}
+		case hadBlocker && !hasBlocker:
+			if err := config.blockerCondition(ctx, tx, scope, next.ID, false); err != nil {
+				return receipt{}, err
+			}
+		}
+	}
+	projection := config.publicProjection
 	if current.Status != "completed" && next.Status == "completed" {
 		if err := releaseDependents(ctx, tx, scope, next.ID, projection); err != nil {
 			return receipt{}, err
@@ -571,6 +593,11 @@ func applyJobEdit(ctx context.Context, tx *sql.Tx, scope core.Scope, jobID strin
 		}
 	}
 	return receipt{ID: next.ID, Revision: next.Revision, Outcome: "updated"}, nil
+}
+
+// Parked jobs use the blocker field for their deferral reason.
+func hasPersonBlocker(item job, p progress) bool {
+	return (item.Status == "active" || item.Status == "blocked") && strings.TrimSpace(p.Blocker) != ""
 }
 
 func jobHistory(store *core.Store) http.HandlerFunc {

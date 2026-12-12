@@ -543,7 +543,7 @@ func newDaemonRoutes(ctx context.Context, store *core.Store, execution *reviewex
 	apiroutes.RegisterIndex(mux, store)
 	jobs.Register(mux, store, jobs.WithPublicProjection(func(ctx context.Context, tx *sql.Tx, project, job string) error {
 		return publicsite.RefreshForJob(ctx, tx, project, job, reviews.PublicSiteReviewFacts)
-	}))
+	}), jobs.WithBlockerCondition(instancehealth.UpdateJobBlocker))
 	projectmap.Register(mux, store)
 	tracking.Register(mux, store)
 	presentation.Register(mux, store)

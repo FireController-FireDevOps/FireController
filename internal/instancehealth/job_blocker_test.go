@@ -1,0 +1,174 @@
+package instancehealth_test
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"net/http"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/FireController-FireDevOps/FireController/internal/backuphealth"
+	"github.com/FireController-FireDevOps/FireController/internal/instancehealth"
+	"github.com/FireController-FireDevOps/FireController/internal/jobs"
+)
+
+func TestJobBlockerNotices(t *testing.T) {
+	f := setup(t)
+	if err := jobs.EnsureSchema(t.Context(), f.store); err != nil {
+		t.Fatal(err)
+	}
+	jobs.Register(f.mux, f.store, jobs.WithBlockerCondition(instancehealth.UpdateJobBlocker))
+	project := "/api/v1/projects/" + f.other
+	newWorker := func(name string) string {
+		t.Helper()
+		return f.create(project+"/workers", map[string]any{"name": name})
+	}
+	creator, setter, contact := newWorker("Creator"), newWorker("Setter"), newWorker("Contact")
+	if w := f.do(http.MethodPut, project+"/roles/contact", f.admin, "", map[string]any{"expected_revision": 0, "worker_id": contact}); w.Code != http.StatusOK {
+		t.Fatal(w.Code, w.Body.String())
+	}
+	if w := f.do(http.MethodPut, "/api/v1/projects/"+f.home+"/health/settings", f.admin, "", map[string]any{"operations_home_project_id": f.home, "operators": []string{f.operator}}); w.Code != http.StatusOK {
+		t.Fatal(w.Code, w.Body.String())
+	}
+	const token = "synthetic-job-blocker-worker-token"
+	f.grant(f.other, token, "read", "write")
+	newJob := func(creator, status string) string {
+		t.Helper()
+		w := f.do(http.MethodPost, project+"/jobs", token, creator, map[string]any{"title": "Test job", "status": status, "worker_id": setter})
+		var out struct{ ID string }
+		if w.Code != http.StatusCreated || json.Unmarshal(w.Body.Bytes(), &out) != nil || out.ID == "" {
+			t.Fatal(w.Code, w.Body.String())
+		}
+		return out.ID
+	}
+	edit := func(job string, revision int, actor string, fields map[string]any) {
+		t.Helper()
+		fields["expected_revision"] = revision
+		w := f.do(http.MethodPatch, project+"/jobs/"+job, token, actor, fields)
+		if w.Code != http.StatusOK {
+			t.Fatal(w.Code, w.Body.String())
+		}
+	}
+	progress := func(reason string) map[string]string { return map[string]string{"blocker": reason} }
+	notices := func(worker, job string, want int) {
+		t.Helper()
+		got := 0
+		for _, body := range pending(t, f.store, worker) {
+			if strings.Contains(body, "Job "+job+" needs help.") {
+				got++
+			}
+		}
+		if got != want {
+			t.Fatalf("%s has %d pending notices for %s, want %d", worker, got, job, want)
+		}
+	}
+	count := func(worker, job string, want int) {
+		t.Helper()
+		var got int
+		if err := f.store.DB().QueryRow(`SELECT count(*) FROM inbox_messages m JOIN events e ON e.project_id=m.project_id AND e.resource_id=m.id AND e.event_type='message.sent'
+WHERE m.project_id=? AND m.recipient_worker_id=? AND instr(m.body,?)>0`, f.other, worker, "Job "+job+" needs help.").Scan(&got); err != nil || got != want {
+			t.Fatalf("%s got %d message.sent events for %s, want %d (%v)", worker, got, job, want, err)
+		}
+	}
+	retire := func(worker string) {
+		t.Helper()
+		w := f.do(http.MethodPost, project+"/workers/"+worker+"/retire", f.admin, "", struct{}{})
+		if w.Code != http.StatusOK {
+			t.Fatal(w.Code, w.Body.String())
+		}
+	}
+
+	t.Run("open dedupe remind clear and complete", func(t *testing.T) {
+		job := newJob(creator, "active")
+		start := time.Now().UTC()
+		edit(job, 1, setter, map[string]any{"progress": progress("Private blocker text")})
+		notices(creator, job, 1)
+		count(creator, job, 1)
+		count(setter, job, 0)
+		count(contact, job, 0)
+		edit(job, 2, setter, map[string]any{"status": "blocked", "progress": progress("New blocker wording")})
+		count(creator, job, 1)
+		now := start
+		m := instancehealth.New(f.store, instancehealth.Config{DataDir: f.dir, Now: func() time.Time { return now }, LocalBackup: func(context.Context, *sql.Tx) (backuphealth.LocalRecord, error) {
+			return backuphealth.LocalRecord{}, nil
+		}})
+		tick := func(offset time.Duration) {
+			t.Helper()
+			now = start.Add(offset)
+			if err := m.Check(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+		}
+		tick(59 * time.Minute)
+		count(creator, job, 1)
+		tick(61 * time.Minute)
+		count(creator, job, 2)
+		notices(creator, job, 1)
+		tick(5 * time.Hour)
+		count(creator, job, 2)
+		tick(5*time.Hour + 2*time.Minute)
+		count(creator, job, 3)
+		notices(creator, job, 1)
+		edit(job, 3, setter, map[string]any{"progress": progress("")})
+		notices(creator, job, 0)
+		tick(10 * time.Hour)
+		count(creator, job, 3)
+		edit(job, 4, setter, map[string]any{"progress": progress("Another problem")})
+		count(creator, job, 4)
+		notices(creator, job, 1)
+		edit(job, 5, setter, map[string]any{"status": "completed"})
+		notices(creator, job, 0)
+		tick(24 * time.Hour)
+		count(creator, job, 4)
+		notices(f.operator, job, 0)
+		w := f.do(http.MethodGet, "/api/v1/projects/"+f.home+"/health/issues?state=all", f.admin, "", nil)
+		if w.Code != http.StatusOK || strings.Contains(w.Body.String(), "job_blocked") {
+			t.Fatal(w.Code, w.Body.String())
+		}
+	})
+
+	t.Run("dependency only is quiet", func(t *testing.T) {
+		prerequisite, job := newJob(creator, "active"), newJob(creator, "active")
+		edit(job, 1, setter, map[string]any{"blocked_by": []string{prerequisite}})
+		w := f.do(http.MethodGet, project+"/jobs/"+job+"/status", token, setter, nil)
+		if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"status":"blocked"`) {
+			t.Fatal(w.Code, w.Body.String())
+		}
+		count(creator, job, 0)
+		count(contact, job, 0)
+		edit(prerequisite, 1, setter, map[string]any{"status": "completed"})
+		count(creator, job, 0)
+	})
+
+	t.Run("explicit blocked status with a parked reason", func(t *testing.T) {
+		job := newJob(creator, "parked")
+		edit(job, 1, setter, map[string]any{"progress": progress("Wait for a decision")})
+		count(creator, job, 0)
+		edit(job, 2, setter, map[string]any{"status": "blocked"})
+		count(creator, job, 1)
+		edit(job, 3, setter, map[string]any{"status": "completed"})
+	})
+
+	t.Run("fallback routing", func(t *testing.T) {
+		retired := newWorker("Retiring creator")
+		retiredJob := newJob(retired, "active")
+		retire(retired)
+		for _, tc := range []struct{ name, job, actor, recipient string }{
+			{"creator set the blocker", newJob(setter, "active"), setter, contact},
+			{"creator retired", retiredJob, setter, contact},
+			{"no bound creator", newJob("", "active"), setter, contact},
+			{"contact set their own blocker", newJob(contact, "active"), contact, ""},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				edit(tc.job, 1, tc.actor, map[string]any{"status": "blocked", "progress": progress("Need a decision")})
+				count(tc.actor, tc.job, 0)
+				count(retired, tc.job, 0)
+				if tc.recipient != "" {
+					count(tc.recipient, tc.job, 1)
+				}
+			})
+		}
+	})
+}
