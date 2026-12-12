@@ -65,6 +65,15 @@ const control = (channel: 'cli' | 'hosted', closed = false): ReviewRoundProgress
 afterEach(() => vi.unstubAllGlobals());
 
 describe('current review position badges', () => {
+  it.each(['cli', 'hosted'] as const)('shows the %s file cap hold while a later PR is up next', (channel) => {
+    const v = value();
+    v.channels = [{ ...front(channel, 3), queued_priority: priority(2), file_limit_holds: [priority(2)] }];
+    expect(reviewChannelPosition(pull(2), snapshot, channel, v)?.text).toBe('Too many files');
+    expect(reviewChannelPosition(pull(3), snapshot, channel, v)?.text).toBe('Up next');
+    const pushed = { ...pull(2), head_sha: 'c'.repeat(40) };
+    expect(reviewChannelPosition(pushed, snapshot, channel, v)?.text).not.toBe('Too many files');
+  });
+
   it('keeps the PR queue label independent of lane work; incoming findings replace only Review closed', () => {
     const v = value();
     v.channels = v.channels.map((channel) => ({ ...channel, state: 'held', reason: 'review_evidence_pending' }));

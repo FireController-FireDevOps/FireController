@@ -1913,6 +1913,7 @@ function RunningReviewPill({
 const laneAttemptLabels: Partial<Record<string, { tone?: 'active' | 'alert' }>> = {
   'Up next': { tone: 'active' },
   'Not scheduled': { tone: 'alert' },
+  'Too many files': { tone: 'alert' },
   'Source unverified': { tone: 'alert' },
   'Checking rate limit': { tone: 'active' },
   'Checking quota': { tone: 'active' },

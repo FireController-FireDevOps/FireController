@@ -16,6 +16,7 @@ type evaluatedFront struct {
 	plan           *SourcePlan
 	blockingPull   int64
 	blockingReason string
+	fileLimitHolds []*SourcePlan
 }
 
 func (f evaluatedFront) holdsPull(number int64) bool {
@@ -95,6 +96,9 @@ func (e *Engine) evaluateFrontPlanWithObligations(ctx context.Context, q *sql.Tx
 	if scheduling.Paused {
 		return evaluatedFront{state: "held", reason: "pull_scheduling_paused", plan: plan}, nil
 	}
+	if ceiling := policy.MaxReviewFiles; plan.Pull.State == "open" && ceiling > 0 && plan.Pull.ChangedFiles > ceiling {
+		return evaluatedFront{state: "held", reason: "project_file_limit", plan: plan}, nil
+	}
 	suppressed, err := e.automaticPullSuppressed(ctx, q, r, plan)
 	if err != nil {
 		return evaluatedFront{}, err
@@ -168,6 +172,7 @@ func (e *Engine) evaluateFront(ctx context.Context, q *sql.Tx, r Run, repo int64
 		return requireNoSourceObligations(pending, err)
 	}
 	var firstHeld *evaluatedFront
+	var fileLimitHolds []*SourcePlan
 	for i := range prefix {
 		plan := &prefix[i]
 		result, err := evaluateCandidateLocalState(plan, byNumber, func(p *SourcePlan) (evaluatedFront, error) {
@@ -179,6 +184,10 @@ func (e *Engine) evaluateFront(ctx context.Context, q *sql.Tx, r Run, repo int64
 		if err != nil {
 			return evaluatedFront{}, err
 		}
+		if result.reason == "project_file_limit" {
+			fileLimitHolds = append(fileLimitHolds, plan)
+		}
+		result.fileLimitHolds = fileLimitHolds
 		if result.state == "unknown" || globalFrontHold(result.reason) {
 			return result, nil
 		}
@@ -199,6 +208,7 @@ func (e *Engine) evaluateFront(ctx context.Context, q *sql.Tx, r Run, repo int64
 		}
 	}
 	if firstHeld != nil {
+		firstHeld.fileLimitHolds = fileLimitHolds
 		return *firstHeld, nil
 	}
 	if !complete {

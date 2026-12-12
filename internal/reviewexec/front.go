@@ -41,6 +41,7 @@ type FrontQueuePriority struct {
 }
 
 type FrontChannel struct {
+	FileLimitHolds   []FrontQueuePriority   `json:"file_limit_holds,omitempty"`
 	QueuedPriority   *FrontQueuePriority    `json:"queued_priority,omitempty"`
 	SourceProgress   *FrontSourceProgress   `json:"source_progress,omitempty"`
 	ReviewSize       *reviewsize.Assessment `json:"review_size,omitempty"`
@@ -173,6 +174,14 @@ func (e *Engine) ReadFronts(ctx context.Context, scope core.Scope) (FrontSnapsho
 				result, err := e.evaluateFront(ctx, tx, Run{ProjectID: scope.ProjectID, Channel: channel}, out.RepositoryID, frame.plans(), frame.complete)
 				if err != nil {
 					return err
+				}
+				for _, plan := range result.fileLimitHolds {
+					p := plan.Pull
+					if visible[p.Number] {
+						value.FileLimitHolds = append(value.FileLimitHolds, FrontQueuePriority{
+							PullNumber: p.Number, HeadSHA: p.HeadSHA, BaseSHA: p.BaseSHA, BaseRef: p.BaseRef,
+						})
+					}
 				}
 				if result.state == "ready" && !visible[result.plan.Pull.Number] {
 					result = evaluatedFront{state: "unknown", reason: "workspace_unavailable"}

@@ -8,6 +8,7 @@ export interface ReviewQueuePriority {
   base_ref: string;
 }
 export interface ReviewFrontChannel {
+  file_limit_holds?: ReviewQueuePriority[];
   queued_priority?: ReviewQueuePriority;
   source_progress?: { verified_pull_count: number; queue_pull_count: number; next_unverified_pull_number?: number };
   review_size?: import('./review-size').ReviewSize;
@@ -59,6 +60,11 @@ export const reviewFixesPending: ReviewChannelPosition = {
   text: 'Fixes pending',
   description: 'See the accepted findings in Review history.',
 };
+const fileLimitHold: ReviewChannelPosition = {
+  text: 'Too many files',
+  description:
+    'This PR exceeds the project’s Maximum review size. Reduce the file count or explicitly request a review with the file-limit override.',
+};
 const frontHolds = new Map<string, ReviewChannelPosition>([
   [
     'source_obligations_pending',
@@ -86,6 +92,7 @@ const frontHolds = new Map<string, ReviewChannelPosition>([
     { text: 'Results pending', description: 'Check for captured results or decisions in Review history.' },
   ],
   ['review_fixes_pending', reviewFixesPending],
+  ['project_file_limit', fileLimitHold],
   [
     'cli_quota_wait',
     {
@@ -200,6 +207,8 @@ export function reviewChannelPosition(
     progress?.pull_number === pull.number ? progress.channels.find((item) => item.channel === channel) : undefined;
   // A lane with no rounds left waits on nobody; its findings show on its cards.
   if (roundProgressStop(rounds)) return undefined;
+  if (front.file_limit_holds?.some((hold) => matchesPriority(pull, hold)))
+    return front.checked_at ? { ...fileLimitHold, checkedAt: front.checked_at } : fileLimitHold;
   // The shared CLI account's quota wait or full slots stop every CLI start, so
   // every CLI lane still owing reviews names it, as Hosted lanes name theirs.
   if (channel === 'cli' && front.account_wait) return cliAccountPosition(front, now);
