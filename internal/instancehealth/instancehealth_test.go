@@ -391,9 +391,10 @@ func TestFaultStopAlertsOnlyForRealFaults(t *testing.T) {
 		}
 	}
 	insert("op-fault", 1, "held", "hosted_allowance_unproven", at(20*time.Minute))
-	insert("op-normal", 2, "held", "hosted_chat_cooldown", at(20*time.Minute)) // retries once the chat cooldown passes.
-	// A cooldown still held past any timer stalled #3461 with no notice.
-	insert("op-chat-stuck", 9, "held", "hosted_chat_cooldown", at(80*time.Minute))
+	insert("op-normal", 2, "held", "allowance_exhausted", at(20*time.Minute))
+	// A cooldown hold with no timer stalled #3461 with no notice; only an
+	// automatic gate stop that retries at the front is a wait (reviewexec).
+	insert("op-chat-stuck", 9, "held", "hosted_chat_cooldown", at(20*time.Minute))
 	insert("op-untimed", 10, "held", "hosted_allowance_cooldown", at(20*time.Minute))
 	insert("op-fixes", 7, "held", "review_evidence_pending", at(20*time.Minute)) // accepted findings await the owner's fixes.
 	insert("op-closed", 8, "held", "review_round_closed", at(20*time.Minute))    // lane closed on purpose (non-front slice).

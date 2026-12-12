@@ -332,7 +332,7 @@ func agentReviewOperationDiagnostic(channel, state, reason string) *ReviewOperat
 		if channel != "hosted" {
 			return nil
 		}
-		return &ReviewOperationDiagnostic{"An attributed provider chat-message limit blocks this account and posting actor across hosted targets. This is separate from review allowance and CLI quota. No review was started by this stopped request, and it will not automatically retry.", "Respect the known chat cooldown before any new probe or review request. Keep the original stopped intent and evidence unchanged. After expiry, qualify the still-authorized current target and make at most one fresh request with a new key through normal preflight. Expiry is not availability proof; uncertain posted commands must retain their original recovery path."}
+		return &ReviewOperationDiagnostic{"CodeRabbit's chat-message limit blocks Hosted requests on this account across all its repositories. This is separate from review allowance and CLI quota. No review was started by this stopped request. An automatic request retries by itself once the cooldown has passed and it is the front of the Hosted queue.", "Wait: do not post anything in CodeRabbit threads or request another review during the cooldown. A manual request needs one fresh request after the cooldown."}
 	case "hosted_allowance_cooldown":
 		if channel != "hosted" {
 			return nil

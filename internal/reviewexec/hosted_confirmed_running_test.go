@@ -119,6 +119,17 @@ func TestHostedChatCooldownHoldsTheLaneThenRetriesTheStoppedFront(t *testing.T) 
 		t.Fatal(err)
 	}
 
+	// Waiting for the front is not a stuck review, however long it takes.
+	faulted := func() bool {
+		var n int
+		if err := f.store.DB().QueryRow(`SELECT count(*) FROM review_operations o WHERE o.id=? AND `+FaultStopSQL("o"), front.ID).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n > 0
+	}
+	if faulted() {
+		t.Fatal("an automatic chat gate stop was reported as stuck")
+	}
 	now := due.Add(-time.Second)
 	f.e.schedulingNow = func() time.Time { return now }
 	schedulingGenerate(t, f, false)

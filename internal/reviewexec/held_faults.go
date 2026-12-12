@@ -48,10 +48,14 @@ func FaultStopSQL(o string) string {
 	// waits on nobody; the same deliberate close normalStopReasons lists, seen
 	// after the stop (11 Dec 2026, #140 closed while preparing).
 	closedLane := `EXISTS(SELECT 1 FROM review_round_controls rc WHERE rc.project_id=` + o + `.project_id AND rc.pull_number=` + o + `.pull_number AND rc.channel=` + o + `.channel AND rc.closed=1)`
-	// A Hosted cooldown waits on a timer: the allowance cooldown requeues
-	// with one, and a chat cooldown stop retries once the account's chat
-	// cooldown (at most an hour) has passed. One still held past that is a
-	// cooldown with no timer, which stalled #3461 with no notice (12 Dec 2026).
-	cooling := o + `.channel='hosted' AND ` + o + `.reason='` + hostedChatGateHold + `' AND julianday(` + o + `.updated_at)>julianday('now','-75 minutes')`
+	// An automatic request the chat cooldown stopped before posting anything
+	// retries by itself when it is the lane's front again; until then it
+	// waits on the queue like any later PR, however long earlier PRs or a
+	// review allowance cooldown take (#3461 waited behind #3424 on 12 Dec
+	// 2026). Any other chat or allowance cooldown hold has no timer: a fault.
+	cooling := o + `.channel='hosted' AND ` + o + `.state='held' AND ` + o + `.reason='` + hostedChatGateHold + `'
+ AND EXISTS(SELECT 1 FROM review_selections s JOIN review_automatic_selections r ON r.selection_id=s.id AND r.project_id=s.project_id WHERE s.operation_id=` + o + `.id AND s.project_id=` + o + `.project_id)
+ AND EXISTS(SELECT 1 FROM review_execution_attempts ca WHERE ca.id=` + o + `.attempt_id AND ca.state='held' AND ca.revision=2 AND ca.anchor_json='null' AND ca.intent='' AND ca.external_id=''
+  AND NOT EXISTS(SELECT 1 FROM review_hosted_preflight p WHERE p.attempt_id=ca.id) AND NOT EXISTS(SELECT 1 FROM review_hosted_allowance_queries q WHERE q.attempt_id=ca.id))`
 	return `(` + o + `.state IN ('held','failed') AND NOT (` + retrying + `) AND NOT (` + cooling + `) AND NOT ` + closedLane + ` AND ` + o + `.reason NOT IN (` + strings.Join(quoted, ",") + `))`
 }

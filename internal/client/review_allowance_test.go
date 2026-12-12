@@ -219,7 +219,7 @@ func TestHostedChatCooldownAgentGuidanceIsDistinctAndTerminal(t *testing.T) {
 		}
 		output := client.AgentReviewOperationStatus(status)
 		raw, err := json.Marshal(output)
-		if err != nil || !strings.Contains(string(raw), "will not automatically retry") || !strings.Contains(string(raw), "new_request_after_cooldown") || !strings.Contains(string(raw), "CLI quota") {
+		if err != nil || !strings.Contains(string(raw), "retries by itself once the cooldown has passed") || !strings.Contains(string(raw), "new_request_after_cooldown") || !strings.Contains(string(raw), "CLI quota") {
 			t.Fatal("chat guidance lost distinctions", string(raw), err)
 		}
 	}
