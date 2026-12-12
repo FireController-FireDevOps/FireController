@@ -608,7 +608,19 @@ func insertProjectHandle(ctx context.Context, q projectHandleQuerier, projectID,
 	return rows == 1, err
 }
 
-func publicationSlugAvailable(ctx context.Context, q projectHandleQuerier, projectID, handle string) (bool, error) {
+// ExplicitProjectHandleAvailable provides the provider-free preflight for a
+// not-yet-created project. AssignProjectHandle still rechecks inside its write transaction.
+func (s *Store) ExplicitProjectHandleAvailable(ctx context.Context, handle string) (bool, error) {
+	available, err := publicationSlugAvailable(ctx, s.db, "", handle)
+	if err != nil || !available {
+		return available, err
+	}
+	err = s.db.QueryRowContext(ctx, `SELECT NOT EXISTS(SELECT 1 FROM project_handles WHERE handle=?)
+		AND NOT EXISTS(SELECT 1 FROM projects WHERE id=?)`, handle, handle).Scan(&available)
+	return available, err
+}
+
+func publicationSlugAvailable(ctx context.Context, q projectHandleReader, projectID, handle string) (bool, error) {
 	installed, err := projectPublicationTableInstalled(ctx, q)
 	if err != nil {
 		return false, err
