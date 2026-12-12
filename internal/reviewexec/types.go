@@ -171,11 +171,18 @@ type Engine struct {
 	running                    atomic.Bool
 	publishAdjudication        func(context.Context, *sql.Tx, core.Scope, ReviewAdjudication) error
 	publishAttempt             func(context.Context, *sql.Tx, Attempt) error
+	publishQueue               bool
 }
 
 // EngineOption composes trusted application integrations before an engine is
 // exposed to handlers or supervised workers.
 type EngineOption func(*Engine)
+
+// WithExecutionQueuePublication binds execution enrollment to the installed
+// Delivery workspace. Isolated execution journals can omit the workspace.
+func WithExecutionQueuePublication() EngineOption {
+	return func(e *Engine) { e.publishQueue = true }
+}
 
 // WithResultWaitLifetime binds only HTTP result waits to an application
 // lifecycle. It never cancels an accepted operation or its provider work.

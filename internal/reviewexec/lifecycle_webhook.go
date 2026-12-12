@@ -4,7 +4,6 @@ import (
 	"context"
 	"database/sql"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/benhook1013/FireController/internal/core"
@@ -15,6 +14,13 @@ type lifecycleHint struct {
 	wanted, done uint64
 	attemptAt    time.Time
 	head         string
+}
+
+const maxPendingWebhookTargets = 6400
+
+func hasPendingLifecycleHint(due lifecycleDue) bool {
+	return due.hints[lifecycleMetadata].wanted > due.hints[lifecycleMetadata].done ||
+		due.hints[lifecycleEnrichment].wanted > due.hints[lifecycleEnrichment].done
 }
 
 // HintGitHub queues acquisition, never provider facts. Only already enrolled,
@@ -69,13 +75,13 @@ func (e *Engine) HintGitHub(ctx context.Context, hint githubhook.Hint) error {
 			if len(p.c.Queue) == 0 {
 				continue
 			}
-			args := []any{p.id}
-			slots := make([]string, len(p.c.Queue))
-			for i, number := range p.c.Queue {
-				slots[i] = "?"
-				args = append(args, number)
-			}
-			rows, err := tx.QueryContext(ctx, `SELECT p.number,v.head_sha,v.base_sha,v.base_ref FROM review_current_pulls p JOIN review_pull_memberships m ON m.project_id=p.project_id AND m.number=p.number AND m.start_revision=p.start_revision JOIN review_pull_versions v ON v.project_id=m.project_id AND v.number=m.number AND v.version_revision=m.version_revision WHERE p.project_id=? AND p.number IN (`+strings.Join(slots, ",")+`) AND NOT EXISTS(SELECT 1 FROM review_current_retired r WHERE r.project_id=p.project_id AND r.number=p.number) ORDER BY p.position LIMIT 100`, args...)
+			rows, err := tx.QueryContext(ctx, `SELECT p.number,v.head_sha,v.base_sha,v.base_ref
+ FROM json_each(?2) ordered
+ JOIN review_current_pulls p ON (p.project_id,p.number)=(?1,ordered.value)
+ JOIN review_pull_memberships m ON (m.project_id,m.number,m.start_revision,m.position)=(p.project_id,p.number,p.start_revision,p.position)
+ JOIN review_pull_versions v ON (v.project_id,v.number,v.version_revision)=(m.project_id,m.number,m.version_revision)
+ WHERE NOT EXISTS(SELECT 1 FROM review_current_retired r WHERE (r.project_id,r.number)=(p.project_id,p.number))
+ ORDER BY ordered.key`, p.id, encoded(p.c.Queue))
 			if err != nil {
 				return err
 			}
@@ -85,9 +91,6 @@ func (e *Engine) HintGitHub(ctx context.Context, hint githubhook.Hint) error {
 				if err = rows.Scan(&number, &head, &baseSHA, &base); err != nil {
 					rows.Close()
 					return err
-				}
-				if !slices.Contains(p.c.Queue, number) {
-					continue
 				}
 				sameHead := hint.HeadSHA != "" && hint.HeadSHA == head
 				knownCI := false
@@ -103,6 +106,10 @@ func (e *Engine) HintGitHub(ctx context.Context, hint githubhook.Hint) error {
 				// a different head. A base push concerns that PR's current merge.
 				ci := hint.CI && (sameHead || knownCI || basePush)
 				if metadata || ci {
+					if len(matches) >= maxPendingWebhookTargets {
+						rows.Close()
+						return lifecycleHintUnavailable()
+					}
 					matches = append(matches, match{lifecycleKey{p.id, number}, metadata, ci, head, p.c.CapabilityID})
 				}
 			}
@@ -133,14 +140,20 @@ func (e *Engine) HintGitHub(ctx context.Context, hint githubhook.Hint) error {
 		if s.readers[match.capability] == nil {
 			return lifecycleHintUnavailable()
 		}
-		if _, exists := s.due[match.key]; !exists {
+		if !hasPendingLifecycleHint(s.due[match.key]) {
 			extra++
 		}
 	}
-	// Ordinary observations may already occupy more entries. Existing keys
-	// need no new capacity and must still accept their refresh hints.
-	if extra > 0 && len(s.due)+extra > 64*100 {
-		return lifecycleHintUnavailable()
+	// Periodic observation state does not consume the pending webhook budget.
+	if extra > 0 && len(s.due)+extra > maxPendingWebhookTargets {
+		for _, due := range s.due {
+			if hasPendingLifecycleHint(due) {
+				extra++
+				if extra > maxPendingWebhookTargets {
+					return lifecycleHintUnavailable()
+				}
+			}
+		}
 	}
 	// Admission is complete. Mutate both kinds of demand under one lock,
 	// including watches of PRs that are not enrolled in the lifecycle queue.

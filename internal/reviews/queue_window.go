@@ -404,7 +404,7 @@ func queueSortingConfiguration(ctx context.Context, tx *sql.Tx, project string) 
 		Mode  string  `json:"mode"`
 		Queue []int64 `json:"queue"`
 	}
-	if len(raw) > 8192 || strictjson.Validate([]byte(raw)) != nil || json.Unmarshal([]byte(raw), &c) != nil || revision < 1 || c.Queue == nil || len(c.Queue) > 100 {
+	if len(raw) > 256<<10 || strictjson.Validate([]byte(raw)) != nil || json.Unmarshal([]byte(raw), &c) != nil || revision < 1 || c.Queue == nil {
 		return "", 0, nil, core.Fail("storage_unavailable", "Stored queue sorting is unavailable.", 500)
 	}
 	switch c.Mode {

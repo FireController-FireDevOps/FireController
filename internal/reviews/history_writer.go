@@ -36,7 +36,10 @@ type historySnapshotWrite struct {
 	replacementTotals map[int64]summaryTotals
 	reads             *historyReads
 	// Initial transfer proves current and historical rows absent in this transaction.
-	pristineTransfer bool
+	pristineTransfer         bool
+	executionQueueVersion    string
+	configuredMembershipRead bool
+	configuredMembers        map[int64]bool
 }
 
 func newHistorySnapshotWrite(project string, revision int64) *historySnapshotWrite {

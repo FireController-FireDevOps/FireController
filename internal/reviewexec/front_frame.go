@@ -208,7 +208,7 @@ func readFrontFrame(ctx context.Context, q EvidenceQuery, project, channel strin
 		}
 	}
 	var c Configuration
-	if !configBody.Valid || len(configBody.String) > 16384 || strictjson.Decode([]byte(configBody.String), &c) != nil || !validFrontFrame(f, c, channel) {
+	if !configBody.Valid || len(configBody.String) > maxExecutionConfigurationBytes || strictjson.Decode([]byte(configBody.String), &c) != nil || !validFrontFrame(f, c, channel) {
 		return f, false, &automaticProjectStateError{runUnavailable()}
 	}
 	return f, true, nil

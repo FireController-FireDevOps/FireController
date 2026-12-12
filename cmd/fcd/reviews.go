@@ -32,7 +32,7 @@ func buildReviewExecution(store *core.Store, dataDir string, catalog reviewrunti
 	options = append(options, reviewexec.WithCLIExhaustionRecovery(recoveryStore))
 	// Successor PID 1 is not proof about the predecessor's CLI processes.
 	// Retained runner evidence, not the replacement topology, can free capacity.
-	options = append(options, reviewexec.WithNativeProjection(), reviewexec.WithSourceReadGroups(groups))
+	options = append(options, reviewexec.WithNativeProjection(), reviewexec.WithExecutionQueuePublication(), reviewexec.WithSourceReadGroups(groups))
 	engine, err := reviewexec.New(store, capabilities, options...)
 	if err != nil {
 		return nil, nil, err

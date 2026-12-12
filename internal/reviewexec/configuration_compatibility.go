@@ -39,7 +39,7 @@ func compatibleQueuedConfiguration(ctx context.Context, tx *sql.Tx, o Operation,
 				return false, err
 			}
 		}
-		if !revisionOK || !bodyOK || n != expected || len(body) > 8192 || strictjson.Decode([]byte(body), &c) != nil || validateConfigurationShape(c) != nil || c.ExpectedRevision == nil || *c.ExpectedRevision != n-1 {
+		if !revisionOK || !bodyOK || n != expected || len(body) > maxExecutionConfigurationBytes || strictjson.Decode([]byte(body), &c) != nil || validateConfigurationShape(c) != nil || c.ExpectedRevision == nil || *c.ExpectedRevision != n-1 {
 			return false, newStoredUnavailable(storedConfigurationHistory, "Stored source refresh is unavailable.")
 		}
 		expected++

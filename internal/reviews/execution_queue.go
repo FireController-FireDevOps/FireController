@@ -2,146 +2,171 @@ package reviews
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"slices"
-	"sort"
+	"time"
 
 	"github.com/benhook1013/FireController/internal/core"
+	"github.com/benhook1013/FireController/internal/publicsite"
 )
 
-// PublishExecutionQueue makes explicit execution enrollment visible in the same
-// transaction. Metadata remains unknown until the normal observer verifies it.
-// Retained review-only entries keep their identity, metadata and evidence.
-// A nonzero restore explicitly reactivates only that retired PR. Ordinary
-// publication passes zero and cannot clear a retirement.
-// The result reports whether a new queue snapshot was published. Queue may be
-// just the selected relative order for a scoped reorder, not the full schedule.
-func PublishExecutionQueue(ctx context.Context, tx *sql.Tx, scope core.Scope, previous, queue []int64, restore int64) (bool, error) {
-	if queue == nil || len(queue) > maxQueuePulls || len(previous) > maxQueuePulls {
-		return false, validationError("Select a bounded execution queue.")
+// PublishExecutionQueue publishes the full execution order in the caller's
+// transaction. It keeps catalog positions distinct from the saved order so
+// a versioned snapshot can continue to serve its original signed cursors.
+func PublishExecutionQueue(ctx context.Context, tx *sql.Tx, scope core.Scope, _ []int64, queue []int64, restore int64) (bool, error) {
+	return publishExecutionMembership(ctx, tx, scope, queue, restore, nil)
+}
+
+// PublishExecutionRetirement publishes a queue removal and its explicit
+// retirement in the same snapshot as the replacement execution selection.
+func PublishExecutionRetirement(ctx context.Context, tx *sql.Tx, scope core.Scope, queue []int64, retired RetiredPull) (bool, error) {
+	return publishExecutionMembership(ctx, tx, scope, queue, 0, &retired)
+}
+
+func publishExecutionMembership(ctx context.Context, tx *sql.Tx, scope core.Scope, queue []int64, restore int64, retirement *RetiredPull) (bool, error) {
+	if queue == nil || !validQueueMembership(queue) || restore != 0 && !slices.Contains(queue, restore) {
+		return false, validationError("Provide a unique execution queue that includes the restored PR.")
 	}
-	seen := make(map[int64]bool, len(queue))
-	for _, number := range queue {
-		if number < 1 || number > 2147483647 || seen[number] {
-			return false, validationError("Order must contain unique positive 32-bit pull request numbers.")
-		}
-		seen[number] = true
-	}
-	if restore != 0 {
-		if !slices.Contains(queue, restore) {
-			return false, validationError("The restored PR must be enrolled in the execution queue.")
-		}
-		var retired bool
-		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM review_current_retired WHERE project_id=? AND number=?) OR (NOT EXISTS(SELECT 1 FROM review_current_pulls WHERE project_id=? AND number=?) AND EXISTS(SELECT 1 FROM review_retired_versions WHERE project_id=? AND number=?))`, scope.ProjectID, restore, scope.ProjectID, restore, scope.ProjectID, restore).Scan(&retired); err != nil {
-			return false, err
-		}
-		if !retired {
-			return false, core.Fail("review_target_not_retired", "This PR is not currently retired.", 409)
-		}
-	}
-	if len(queue) == 0 {
-		return false, nil
-	}
-	var repository, revision int64
-	if err := tx.QueryRowContext(ctx, `SELECT github_repository_id FROM projects WHERE id=?`, scope.ProjectID).Scan(&repository); err != nil {
-		return false, err
-	}
-	if err := tx.QueryRowContext(ctx, `SELECT revision FROM review_workspace WHERE project_id=?`, scope.ProjectID).Scan(&revision); err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return false, err
-	}
-	req := QueueEditRequest{ExpectedRevision: &revision, RepositoryID: repository, Source: "execution-queue", Queue: []QueuePullInput{}, Retired: []RetiredPull{}}
-	type placed struct {
-		number   int64
-		position int
-	}
-	var ordered []placed
-	var next int
-	if err := tx.QueryRowContext(ctx, `SELECT COALESCE(MAX(position),-1)+1 FROM review_current_pulls WHERE project_id=?`, scope.ProjectID).Scan(&next); err != nil {
-		return false, err
-	}
-	for _, number := range queue {
-		var retired bool
-		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM review_current_retired WHERE project_id=? AND number=?)`, scope.ProjectID, number).Scan(&retired); err != nil {
-			return false, err
-		}
-		if retired && number != restore {
-			if !slices.Contains(previous, number) {
-				return false, core.Fail("review_target_retired", "An explicitly retired PR must be reactivated before execution enrollment.", 409)
-			}
-			continue
-		}
-		body, position, err := retainedTransferPullBody(ctx, tx, scope.ProjectID, number)
-		if errors.Is(err, sql.ErrNoRows) {
-			var historicallyRetired bool
-			if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM review_retired_versions WHERE project_id=? AND number=?)`, scope.ProjectID, number).Scan(&historicallyRetired); err != nil {
-				return false, err
-			}
-			if historicallyRetired && number != restore {
-				if !slices.Contains(previous, number) {
-					return false, core.Fail("review_target_retired", "An explicitly retired PR must be reactivated before execution enrollment.", 409)
-				}
-				continue
-			}
-			req.Queue = append(req.Queue, QueuePullInput{Number: number, Title: fmt.Sprintf("PR #%d", number), State: "unknown", CIState: "unknown", Mergeability: "unknown"})
-			position = next
-			next++
-		} else if err != nil {
-			return false, err
-		} else {
-			if len(body) <= 13 {
-				return false, historyInconsistent()
-			}
-			selected, ok := body[13].(int64)
-			if !ok || (selected != 0 && selected != 1) {
-				return false, historyInconsistent()
-			}
-			if selected == 0 || number == restore {
-				var fields [7]string
-				for i := range fields {
-					if fields[i], ok = body[i].(string); !ok {
-						return false, historyInconsistent()
-					}
-				}
-				raw, ok := body[12].(string)
-				if !ok {
-					return false, historyInconsistent()
-				}
-				m, err := ReadPullMetadata(raw, fields[1])
-				if err != nil {
-					return false, err
-				}
-				req.Queue = append(req.Queue, QueuePullInput{Number: number, Title: fields[0], State: fields[1], HeadSHA: fields[2], BaseRef: fields[3], BaseSHA: fields[4], CIState: fields[5], Mergeability: fields[6], Diff: m.Diff, IsDraft: m.IsDraft, MergedAt: m.MergedAt})
-			}
-		}
-		req.Order = append(req.Order, number)
-		ordered = append(ordered, placed{number, position})
-	}
-	sort.Slice(ordered, func(i, j int) bool { return ordered[i].position < ordered[j].position })
-	changed := len(req.Queue) > 0
-	for i, p := range ordered {
-		if req.Order[i] != p.number {
-			changed = true
-			break
-		}
-	}
-	if !changed {
-		return false, nil
-	}
-	if len(req.Order) == 0 {
-		req.Order = nil
-	}
-	if err := validateQueueEdit(&req); err != nil {
-		return false, err
-	}
-	body, err := json.Marshal(req)
+	var head, observed, priorVersion sql.NullString
+	var previousRevision, repository int64
+	err := tx.QueryRowContext(ctx, `SELECT w.snapshot_id,s.observed_at,q.queue_version,COALESCE(w.revision,0),p.github_repository_id
+ FROM projects p LEFT JOIN review_workspace w ON w.project_id=p.id
+ LEFT JOIN review_snapshots s ON (s.project_id,s.snapshot_id)=(w.project_id,w.snapshot_id)
+ LEFT JOIN review_queue_snapshots q ON (q.project_id,q.snapshot_id)=(w.project_id,w.snapshot_id)
+ WHERE p.id=?`, scope.ProjectID).Scan(&head, &observed, &priorVersion, &previousRevision, &repository)
 	if err != nil {
 		return false, err
 	}
-	_, err = publishQueueEdit(ctx, tx, scope, req, body)
-	return err == nil, err
+	if head.Valid && !priorVersion.Valid {
+		return false, historyInconsistent()
+	}
+	version, err := RetainQueueMembership(ctx, tx, scope.ProjectID, queue)
+	if err != nil {
+		return false, err
+	}
+	if priorVersion.Valid && priorVersion.String == version && restore == 0 && retirement == nil {
+		return false, nil
+	}
+	if previousRevision == math.MaxInt64 {
+		return false, core.Fail("revision_exhausted", "The review workspace revision cannot advance further.", 409)
+	}
+	prior, err := snapshotExecutionMembership(ctx, tx, scope.ProjectID, head.String)
+	if err != nil {
+		return false, err
+	}
+	id, next := core.NewID("review_snapshot"), previousRevision+1
+	recorded := time.Now().UTC().Format(time.RFC3339Nano)
+	if observed.String == "" {
+		observed.String = recorded
+	}
+	digest := sha256.Sum256([]byte(mustJSON([]any{version, restore, retirement})))
+	if _, err := tx.ExecContext(ctx, `INSERT INTO review_snapshots(project_id,snapshot_id,revision,repository_id,source,observed_at,recorded_at,payload_sha256)
+ VALUES(?,?,?,?,?,?,?,?)`, scope.ProjectID, id, next, repository, "execution-queue", observed.String, recorded, hex.EncodeToString(digest[:])); err != nil {
+		return false, err
+	}
+	write := newHistorySnapshotWrite(scope.ProjectID, next)
+	write.executionQueueVersion = version
+	if err := write.stageExecutionMembership(ctx, tx, prior, queue, restore, retirement); err != nil {
+		return false, err
+	}
+	if err := write.applyCurrent(ctx, tx, id, previousRevision); err != nil {
+		return false, err
+	}
+	if err := core.AppendEvent(ctx, tx, scope, "review.observed", id, next, map[string]any{"snapshot_id": id, "source": "execution-queue", "queue_edited": true}); err != nil {
+		return false, err
+	}
+	return true, publicsite.Refresh(ctx, tx, scope.ProjectID, PublicSiteReviewFacts)
+}
+
+func (w *historySnapshotWrite) stageExecutionMembership(ctx context.Context, tx *sql.Tx, prior, queue []int64, restore int64, retirement *RetiredPull) error {
+	type entry struct {
+		position int
+		body     []any
+	}
+	entries := make([]entry, 0, len(queue))
+	positions := make([]int, 0, len(queue))
+	selected := make(map[int64]bool, len(queue))
+	var nextPosition int
+	if err := w.scan(ctx, tx, `SELECT COALESCE(MAX(position),-1)+1 FROM review_current_pulls WHERE project_id=?`, []any{w.project}, &nextPosition); err != nil {
+		return err
+	}
+	for _, number := range queue {
+		body, position, err := retainedTransferPullBody(ctx, w.historyRead(tx), w.project, number)
+		missing := errors.Is(err, sql.ErrNoRows)
+		if err != nil && !missing {
+			return err
+		}
+		var retired bool
+		if err := w.scan(ctx, tx, `SELECT EXISTS(SELECT 1 FROM review_current_retired WHERE project_id=?1 AND number=?2)
+ OR (?3 AND EXISTS(SELECT 1 FROM review_retired_versions WHERE project_id=?1 AND number=?2))`, []any{w.project, number, missing}, &retired); err != nil {
+			return err
+		}
+		switch {
+		case retired && number != restore:
+			return core.Fail("review_target_retired", "An explicitly retired PR must be reactivated before execution enrollment.", 409)
+		case !retired && number == restore:
+			return core.Fail("review_target_not_retired", "This PR is not currently retired.", 409)
+		case retired:
+			if err := w.remove(ctx, tx, historyRetiredRecord, []any{number}); err != nil {
+				return err
+			}
+		}
+		if missing {
+			body = []any{fmt.Sprintf("PR #%d", number), "unknown", "", "", "", "unknown", "unknown", int64(0), int64(0), int64(0), "[]", "[]", "{}", int64(0)}
+			position = nextPosition
+			nextPosition++
+		}
+		selected[number] = true
+		entries = append(entries, entry{position, body})
+		positions = append(positions, position)
+	}
+	slices.Sort(positions)
+	for i, number := range queue {
+		current := entries[i]
+		if current.position == positions[i] && current.body[13] == int64(1) {
+			continue
+		}
+		current.body[13] = int64(1)
+		if err := w.pull(ctx, tx, number, positions[i], current.body); err != nil {
+			return err
+		}
+	}
+	if retirement != nil && (selected[retirement.Number] || !slices.Contains(prior, retirement.Number) || !oneOf(retirement.Reason, "superseded", "defunct")) {
+		return core.Fail("review_queue_target_missing", "Select a visible PR and explicit retirement reason.", 409)
+	}
+	for _, number := range prior {
+		if selected[number] {
+			continue
+		}
+		body, position, err := retainedTransferPullBody(ctx, w.historyRead(tx), w.project, number)
+		if err != nil {
+			return err
+		}
+		if retirement != nil && number == retirement.Number {
+			if body[1] == "merged" && retirement.Reason != "superseded" {
+				return core.Fail("review_queue_merged", "Merged PRs stay in completed queue history unless explicitly superseded.", 409)
+			}
+			var retirementPosition int
+			if err := w.scan(ctx, tx, `SELECT COALESCE(MAX(position),-1)+1 FROM review_current_retired WHERE project_id=?`, []any{w.project}, &retirementPosition); err != nil {
+				return err
+			}
+			if err := w.retired(ctx, tx, number, retirementPosition, retirement.Reason); err != nil {
+				return err
+			}
+			continue
+		}
+		body[13] = int64(0)
+		if err := w.pull(ctx, tx, number, position, body); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // RetireExecutionPull hides a deliberately superseded/defunct scheduling target

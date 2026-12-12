@@ -12,7 +12,7 @@ func ownerManagementHelp(operation string) (operationHelpResponse, bool) {
 		out.Semantics = []string{"Local worker command index; no profile, credential or service access. Use operation --help for permissions and retirement guards."}
 		out.Documentation = "docs/worker-retirement.md"
 	case "reviews help":
-		out.Optional = []string{"reviews policy --help", "reviews policy-configure --help", "reviews execution-configure --help", "reviews start --help", "reviews run-read --help"}
+		out.Optional = []string{"reviews policy --help", "reviews policy-configure --help", "reviews execution-configure --help", "reviews queue-add --help", "reviews queue-move --help", "reviews queue-remove --help", "reviews queue-restore --help", "reviews queue-reorder --help", "reviews start --help", "reviews run-read --help"}
 		out.Semantics = []string{"Local review command index; no profile, credential or service access. Use operation --help for permissions and execution guards."}
 	case "reviews policy":
 		out.Documentation = "docs/review-controls.md"

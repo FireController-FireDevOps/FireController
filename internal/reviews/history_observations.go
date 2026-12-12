@@ -12,6 +12,28 @@ import (
 )
 
 func (w *historySnapshotWrite) pull(ctx context.Context, tx *sql.Tx, number int64, position int, body []any) error {
+	if w.executionQueueVersion == "" {
+		if !w.configuredMembershipRead {
+			members, err := configuredExecutionMembership(ctx, w.historyRead(tx), w.project)
+			if err != nil {
+				return err
+			}
+			if members != nil {
+				w.configuredMembers = make(map[int64]bool, len(members))
+				for _, member := range members {
+					w.configuredMembers[member] = true
+				}
+			}
+			w.configuredMembershipRead = true
+		}
+		if w.configuredMembers != nil {
+			if w.configuredMembers[number] {
+				body[13] = int64(1)
+			} else {
+				body[13] = int64(0)
+			}
+		}
+	}
 	version, err := w.version(ctx, tx, historyPullRecord, []any{number}, body, false)
 	if err != nil {
 		return err
