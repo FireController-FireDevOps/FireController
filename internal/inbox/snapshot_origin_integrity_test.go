@@ -20,27 +20,6 @@ import (
 	"github.com/benhook1013/FireController/internal/jobs"
 )
 
-func TestInboxSnapshotPreservesLiteralDefaults(t *testing.T) {
-	for _, defaultValue := range []string{"worker", "worker rewritten", "IF NOT EXISTS worker"} {
-		t.Run(defaultValue, func(t *testing.T) {
-			ctx := t.Context()
-			store, err := core.Open(ctx, filepath.Join(t.TempDir(), "state"))
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer store.Close()
-			d := inbox.SchemaSQL(2)
-			d[1] = strings.Replace(d[1], "DEFAULT 'worker'", "DEFAULT '"+defaultValue+"'", 1)
-			if err := store.EnsureSchema(ctx, "inbox", inbox.SchemaSQL(1), []string{"DROP TABLE inbox_messages", d[1], d[3], d[4]}); err != nil {
-				t.Fatal(err)
-			}
-			if err := inbox.ValidateSnapshot(ctx, store.DB(), 2); (err == nil) != (defaultValue == "worker") {
-				t.Fatalf("unexpected snapshot decision for %q: %v", defaultValue, err)
-			}
-		})
-	}
-}
-
 func TestInboxSnapshotRequiresConsistentOriginOnRetainedHandling(t *testing.T) {
 	for _, tc := range []struct{ origin, action, stored string }{
 		{"controller", "seen", "{}"},
@@ -66,7 +45,7 @@ func TestInboxSnapshotRequiresConsistentOriginOnRetainedHandling(t *testing.T) {
 			if w.Code != 200 {
 				t.Fatalf("handling: %d %s", w.Code, w.Body)
 			}
-			if err := inbox.ValidateSnapshot(t.Context(), f.store.DB(), inbox.WorkerCreationSchemaVersion); err != nil {
+			if err := inbox.ValidateSnapshot(t.Context(), f.store.DB()); err != nil {
 				t.Fatal("valid snapshot:", err)
 			}
 			event := "message.seen"
@@ -86,7 +65,7 @@ func TestInboxSnapshotRequiresConsistentOriginOnRetainedHandling(t *testing.T) {
 			if count, err := result.RowsAffected(); err != nil || count != 1 {
 				t.Fatalf("handling event fixture count=%d err=%v", count, err)
 			}
-			if err := inbox.ValidateSnapshot(t.Context(), f.store.DB(), inbox.WorkerCreationSchemaVersion); err == nil {
+			if err := inbox.ValidateSnapshot(t.Context(), f.store.DB()); err == nil {
 				t.Fatal("snapshot admitted an inconsistent retained handling origin")
 			}
 		})
@@ -123,7 +102,7 @@ func TestControllerOriginFirstSnapshotCursorSurvivesNewestContinuation(t *testin
 	for _, action := range []string{"seen", "ack"} {
 		decode(t, f.request(http.MethodPost, f.path(f.a, "messages/"+notice+"/"+action), f.clientA, f.recipient, "paging-notice-"+action, map[string]any{}), http.StatusOK, nil)
 	}
-	if err := inbox.ValidateSnapshot(t.Context(), f.store.DB(), 4); err != nil {
+	if err := inbox.ValidateSnapshot(t.Context(), f.store.DB()); err != nil {
 		t.Fatal("valid retained Controller events:", err)
 	}
 	var replay core.EventPage
@@ -179,7 +158,7 @@ func TestInboxSnapshotRequiresConversationOnReplayableWorkerEvents(t *testing.T)
 			if err := db.QueryRowContext(ctx, "SELECT value FROM metadata WHERE key='schema:inbox'").Scan(&version); err != nil {
 				t.Fatal(err)
 			}
-			if err := inbox.ValidateSnapshot(ctx, db, version); err != nil {
+			if err := inbox.ValidateSnapshot(ctx, db); err != nil {
 				t.Fatal("valid worker events:", err)
 			}
 			query := "UPDATE events SET payload_json=json_set(payload_json,'$.conversation_id',?) WHERE project_id=? AND resource_id=? AND event_type=?"
@@ -190,13 +169,13 @@ func TestInboxSnapshotRequiresConversationOnReplayableWorkerEvents(t *testing.T)
 			if rows, err := result.RowsAffected(); err != nil || rows != 1 {
 				t.Fatalf("event fixture: rows=%d, err=%v", rows, err)
 			}
-			if err := inbox.ValidateSnapshot(ctx, db, version); err == nil {
+			if err := inbox.ValidateSnapshot(ctx, db); err == nil {
 				t.Fatal("snapshot accepted wrong replay conversation")
 			}
 			if _, err := db.ExecContext(ctx, "UPDATE events SET payload_json=json_remove(payload_json,'$.recipient_worker_id','$.conversation_id') WHERE project_id=? AND resource_id=? AND event_type=?", f.a, first.ID, "message."+kind); err != nil {
 				t.Fatal(err)
 			}
-			if err := inbox.ValidateSnapshot(ctx, db, version); err != nil {
+			if err := inbox.ValidateSnapshot(ctx, db); err != nil {
 				t.Fatal("non-replayable legacy event was rejected:", err)
 			}
 		})
@@ -213,11 +192,12 @@ func TestInboxSnapshotRequiresReplayableEventMessageAndWorkerSender(t *testing.T
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := setup(t)
-			message := f.send(f.a, f.clientA, f.sender, f.recipient, "fixture", "", "")
-			f.transition(f.a, f.clientA, f.recipient, message.ID, "seen", "")
-			f.transition(f.a, f.clientA, f.recipient, message.ID, "ack", "")
+			message := f.seedPredecessorSend("fixture")
+			f.seedPredecessorHandling(message, false)
+			f.seedPredecessorHandling(message, true)
+			freezeRetainedInboxBoundaries(t, f)
 			ctx, db := t.Context(), f.store.DB()
-			if err := inbox.ValidateSnapshot(ctx, db, 5); err != nil {
+			if err := inbox.ValidateSnapshot(ctx, db); err != nil {
 				t.Fatal("valid history:", err)
 			}
 			if result, err := db.ExecContext(ctx, "UPDATE events SET "+tc.change+" WHERE project_id=? AND resource_id=? AND event_type=?", f.a, message.ID, "message."+tc.kind); err != nil {
@@ -225,117 +205,14 @@ func TestInboxSnapshotRequiresReplayableEventMessageAndWorkerSender(t *testing.T
 			} else if n, err := result.RowsAffected(); err != nil || n != 1 {
 				t.Fatalf("event fixture: rows=%d, err=%v", n, err)
 			}
-			if err := inbox.ValidateSnapshot(ctx, db, 5); err == nil {
+			if err := inbox.ValidateSnapshot(ctx, db); err == nil {
 				t.Fatal("damaged replayable history passed snapshot validation")
 			}
 			if _, err := db.ExecContext(ctx, "UPDATE events SET payload_json=json_remove(payload_json,'$.recipient_worker_id') WHERE project_id=? AND event_type=?", f.a, "message."+tc.kind); err != nil {
 				t.Fatal(err)
 			}
-			if err := inbox.ValidateSnapshot(ctx, db, 5); err != nil {
+			if err := inbox.ValidateSnapshot(ctx, db); err != nil {
 				t.Fatal("non-replayable legacy history was rejected:", err)
-			}
-		})
-	}
-}
-
-func TestInboxVersionOneValidatesWorkerEventProjection(t *testing.T) {
-	ctx := t.Context()
-	store, err := core.Open(ctx, filepath.Join(t.TempDir(), "state"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer store.Close()
-	if err := store.EnsureSchema(ctx, "inbox", inbox.SchemaSQL(1)); err != nil {
-		t.Fatal(err)
-	}
-	db := store.DB()
-	tx, err := db.BeginTx(ctx, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer tx.Rollback()
-	if _, err := tx.ExecContext(ctx, `
-INSERT INTO projects(id,name,github_repository_id,repository) VALUES('p','Project',1,'owner/repo');
-INSERT INTO workers(project_id,id,name) VALUES('p','sender','Sender'),('p','recipient','Recipient');
-INSERT INTO inbox_conversations(project_id,id,root_message_id) VALUES('p','c','m');
-INSERT INTO inbox_messages(project_id,id,conversation_id,sender_worker_id,recipient_worker_id,body,created_at) VALUES('p','m','c','sender','recipient','message','2026-11-02T00:00:00Z');
-INSERT INTO inbox_recipient_state(project_id,message_id,worker_id,seen,acknowledged,revision) VALUES('p','m','recipient',1,1,3)`); err != nil {
-		t.Fatal(err)
-	}
-	kinds := []string{"message.sent", "message.seen", "message.acknowledged"}
-	sent := `{"conversation_id":"c","recipient_worker_id":"recipient","sender_worker_id":"sender"}`
-	handled := `{"conversation_id":"c","recipient_worker_id":"recipient"}`
-	for i, kind := range kinds {
-		actor := "recipient"
-		fields := map[string]string{"conversation_id": "c", "recipient_worker_id": "recipient"}
-		if i == 0 {
-			actor = "sender"
-			fields["sender_worker_id"] = "sender"
-		}
-		if err := core.AppendEvent(ctx, tx, core.Scope{ProjectID: "p", PrincipalID: actor}, kind, "m", int64(i+1), fields); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if err := tx.Commit(); err != nil {
-		t.Fatal(err)
-	}
-	validate := func() error { return inbox.ValidateSnapshot(ctx, db, 1) }
-	if err := validate(); err != nil {
-		t.Fatal("valid v1 projection:", err)
-	}
-	for i, kind := range kinds {
-		t.Run(kind, func(t *testing.T) {
-			original := handled
-			if i == 0 {
-				original = sent
-			}
-			set := func(payload string) {
-				t.Helper()
-				r, err := db.ExecContext(ctx, "UPDATE events SET payload_json=? WHERE project_id='p' AND resource_id='m' AND event_type=?", payload, kind)
-				if err != nil {
-					t.Fatal(err)
-				}
-				if n, err := r.RowsAffected(); err != nil || n != 1 {
-					t.Fatalf("legacy event fixture: rows=%d err=%v", n, err)
-				}
-			}
-			defer set(original)
-			for _, payload := range []string{
-				strings.Replace(original, `"conversation_id":"c",`, "", 1),
-				strings.Replace(original, `"conversation_id":"c"`, `"conversation_id":"different"`, 1),
-				strings.Replace(original, `"recipient_worker_id":"recipient"`, `"recipient_worker_id":"sender"`, 1),
-				strings.TrimSuffix(original, "}") + `,"origin_kind":"controller"}`,
-				strings.TrimSuffix(original, "}") + `,"origin_kind":null}`,
-			} {
-				set(payload)
-				if err := validate(); err == nil {
-					t.Error("v1 accepted inconsistent replayable worker metadata")
-				}
-			}
-			set(original)
-			setRevision := func(revision any) {
-				t.Helper()
-				r, err := db.ExecContext(ctx, "UPDATE events SET revision=? WHERE project_id='p' AND resource_id='m' AND event_type=?", revision, kind)
-				if err != nil {
-					t.Fatal(err)
-				}
-				if n, err := r.RowsAffected(); err != nil || n != 1 {
-					t.Fatalf("legacy event revision fixture: rows=%d err=%v", n, err)
-				}
-			}
-			defer setRevision(int64(i + 1))
-			for _, r := range []any{int64(0), int64(-1), 2.5, "invalid"} {
-				setRevision(r)
-				if err := validate(); err == nil {
-					t.Errorf("v1 accepted replayable worker event revision %v (%T)", r, r)
-				}
-			}
-			// Old events without a recipient are outside the replay feed,
-			// including records without a positive integer revision.
-			set("{}")
-			setRevision(2.5)
-			if err := validate(); err != nil {
-				t.Fatal("recipient-less v1 legacy event rejected:", err)
 			}
 		})
 	}
@@ -355,7 +232,7 @@ func TestInboxSnapshotRequiresRetainedHandlingReceipts(t *testing.T) {
 				w := f.request(http.MethodPost, f.path(f.a, "messages/"+id+"/"+action), f.clientA, f.recipient, "fixture-handle-receipt", map[string]any{})
 				decode(t, w, http.StatusOK, nil)
 				db := f.store.DB()
-				if err := inbox.ValidateSnapshot(t.Context(), db, 4); err != nil {
+				if err := inbox.ValidateSnapshot(t.Context(), db); err != nil {
 					t.Fatal("valid snapshot:", err)
 				}
 				// Simulate a stored receipt that regressed one transition. The
@@ -376,7 +253,7 @@ func TestInboxSnapshotRequiresRetainedHandlingReceipts(t *testing.T) {
 				if count, err := result.RowsAffected(); err != nil || count != 1 {
 					t.Fatalf("handling receipt fixture count=%d err=%v", count, err)
 				}
-				if err := inbox.ValidateSnapshot(t.Context(), db, 4); err == nil {
+				if err := inbox.ValidateSnapshot(t.Context(), db); err == nil {
 					t.Fatal("snapshot admitted a receipt behind retained handling")
 				}
 			})
@@ -395,7 +272,7 @@ func TestInboxSnapshotRequiresSenderlessControllerHandling(t *testing.T) {
 			id := controllerNotice(t, f, "senderless-handling", f.recipient, "Fixture controller notice")
 			decode(t, f.request(http.MethodPost, f.path(f.a, "messages/"+id+"/"+action), f.clientA, f.recipient, "fixture-senderless", map[string]any{}), http.StatusOK, nil)
 			db := f.store.DB()
-			if err := inbox.ValidateSnapshot(t.Context(), db, 4); err != nil {
+			if err := inbox.ValidateSnapshot(t.Context(), db); err != nil {
 				t.Fatal("senderless handling rejected:", err)
 			}
 			event := "message.seen"
@@ -412,13 +289,13 @@ func TestInboxSnapshotRequiresSenderlessControllerHandling(t *testing.T) {
 				if n, err := res.RowsAffected(); err != nil || n != 1 {
 					t.Fatalf("handling sender fixture: rows=%d err=%v", n, err)
 				}
-				if err := inbox.ValidateSnapshot(t.Context(), db, 4); err == nil {
+				if err := inbox.ValidateSnapshot(t.Context(), db); err == nil {
 					t.Errorf("snapshot accepted present Controller handling sender %s", invalid)
 				}
 				if _, err := db.ExecContext(t.Context(), `UPDATE events SET payload_json=json_set(payload_json,'$.sender_worker_id',json('null')) WHERE project_id=? AND resource_id=? AND event_type=?`, f.a, id, event); err != nil {
 					t.Fatal(err)
 				}
-				if err := inbox.ValidateSnapshot(t.Context(), db, 4); err != nil {
+				if err := inbox.ValidateSnapshot(t.Context(), db); err != nil {
 					t.Fatal("null Controller handling sender rejected:", err)
 				}
 				var replay core.EventPage
@@ -445,7 +322,7 @@ func TestControllerHandlingRequiresReachableReceiptAndEventRevisions(t *testing.
 	path := f.path(f.a, "messages/"+id)
 	decode(t, f.request(http.MethodPost, path+"/ack", f.clientA, f.recipient, "valid-direct-ack", map[string]any{}), http.StatusOK, nil)
 	db := f.store.DB()
-	if err := inbox.ValidateSnapshot(t.Context(), db, 7); err != nil {
+	if err := inbox.ValidateSnapshot(t.Context(), db); err != nil {
 		t.Fatal("valid direct acknowledgement:", err)
 	}
 	if _, err := db.Exec(`UPDATE inbox_recipient_state SET revision=1 WHERE project_id=? AND message_id=?`, f.a, id); err != nil {
@@ -453,7 +330,7 @@ func TestControllerHandlingRequiresReachableReceiptAndEventRevisions(t *testing.
 	}
 	errorCode(t, controllerRead(t, f, path+"/delivery", true), http.StatusInternalServerError, "storage_unavailable")
 	errorCode(t, f.request(http.MethodPost, path+"/ack", f.clientA, f.recipient, "fresh-ack-of-damaged-state", map[string]any{}), http.StatusInternalServerError, "storage_unavailable")
-	if err := inbox.ValidateSnapshot(t.Context(), db, 7); err == nil {
+	if err := inbox.ValidateSnapshot(t.Context(), db); err == nil {
 		t.Fatal("snapshot accepted a handled initial receipt")
 	}
 	if _, err := db.Exec(`UPDATE inbox_recipient_state SET revision=2 WHERE project_id=? AND message_id=?`, f.a, id); err != nil {
@@ -462,13 +339,13 @@ func TestControllerHandlingRequiresReachableReceiptAndEventRevisions(t *testing.
 	if _, err := db.Exec(`UPDATE events SET revision=1 WHERE project_id=? AND resource_id=? AND event_type='message.acknowledged'`, f.a, id); err != nil {
 		t.Fatal(err)
 	}
-	if err := inbox.ValidateSnapshot(t.Context(), db, 7); err == nil {
+	if err := inbox.ValidateSnapshot(t.Context(), db); err == nil {
 		t.Fatal("snapshot accepted an acknowledgement at the initial revision")
 	}
 	if _, err := db.Exec(`UPDATE events SET revision=2 WHERE project_id=? AND resource_id=? AND event_type='message.acknowledged'`, f.a, id); err != nil {
 		t.Fatal(err)
 	}
-	if err := inbox.ValidateSnapshot(t.Context(), db, 7); err != nil {
+	if err := inbox.ValidateSnapshot(t.Context(), db); err != nil {
 		t.Fatal("restored canonical acknowledgement:", err)
 	}
 	if _, err := db.Exec(`INSERT INTO events(project_id,event_type,resource_id,revision,actor_id,payload_json,created_at)
@@ -476,7 +353,7 @@ func TestControllerHandlingRequiresReachableReceiptAndEventRevisions(t *testing.
 		WHERE project_id=? AND resource_id=? AND event_type='message.acknowledged'`, f.a, id); err != nil {
 		t.Fatal(err)
 	}
-	if err := inbox.ValidateSnapshot(t.Context(), db, 7); err == nil {
+	if err := inbox.ValidateSnapshot(t.Context(), db); err == nil {
 		t.Fatal("snapshot accepted duplicate replayable acknowledgement history")
 	}
 }
@@ -498,7 +375,7 @@ func TestInboxSnapshotRequiresPositiveNativeReceiptRevision(t *testing.T) {
 			}
 			check := func(want bool) {
 				t.Helper()
-				if err := inbox.ValidateSnapshot(ctx, db, version); (err == nil) != want {
+				if err := inbox.ValidateSnapshot(ctx, db); (err == nil) != want {
 					t.Fatalf("snapshot valid=%t, want %t: %v", err == nil, want, err)
 				}
 			}
@@ -534,7 +411,8 @@ func TestInboxSnapshotRequiresPositiveNativeReceiptRevision(t *testing.T) {
 func TestSnapshotReplayableEventActorAndTimestamp(t *testing.T) {
 	f := setup(t)
 	ctx := t.Context()
-	m := f.send(f.a, f.clientA, f.sender, f.recipient, "message", "", "")
+	m := f.seedPredecessorSend("message")
+	freezeRetainedInboxBoundaries(t, f)
 	db := f.store.DB()
 	var actor, stamp, payload string
 	if err := db.QueryRowContext(ctx, `SELECT actor_id,created_at,payload_json FROM events WHERE project_id=? AND resource_id=? AND event_type='message.sent'`, f.a, m.ID).Scan(&actor, &stamp, &payload); err != nil {
@@ -553,7 +431,7 @@ func TestSnapshotReplayableEventActorAndTimestamp(t *testing.T) {
 		if _, err := db.ExecContext(ctx, `UPDATE events SET actor_id=?,created_at=?,payload_json=? WHERE project_id=? AND resource_id=? AND event_type='message.sent'`, c.actor, c.stamp, c.payload, f.a, m.ID); err != nil {
 			t.Fatal(err)
 		}
-		if err := inbox.ValidateSnapshot(ctx, db, 6); (err == nil) != c.valid {
+		if err := inbox.ValidateSnapshot(ctx, db); (err == nil) != c.valid {
 			t.Fatalf("actor=%q time=%q expected valid=%t: %v", c.actor, c.stamp, c.valid, err)
 		}
 	}
@@ -565,7 +443,7 @@ func TestSnapshotNativeHandlingRequiresSenderlessReplay(t *testing.T) {
 	m := f.send(f.a, f.clientA, f.sender, f.recipient, "Fixture handling", "", "")
 	for _, action := range []struct{ route, event string }{{"seen", "message.seen"}, {"ack", "message.acknowledged"}} {
 		decode(t, f.request(http.MethodPost, f.path(f.a, "messages/"+m.ID+"/"+action.route), f.clientA, f.recipient, "native-handle-"+action.route, map[string]any{}), http.StatusOK, nil)
-		if err := inbox.ValidateSnapshot(ctx, db, 6); err != nil {
+		if err := inbox.ValidateSnapshot(ctx, db); err != nil {
 			t.Fatal("native handling rejected", err)
 		}
 		for _, sender := range []struct {
@@ -579,7 +457,7 @@ func TestSnapshotNativeHandlingRequiresSenderlessReplay(t *testing.T) {
 			if n, err := result.RowsAffected(); err != nil || n != 1 {
 				t.Fatalf("handling fixture: rows=%d err=%v", n, err)
 			}
-			if err := inbox.ValidateSnapshot(ctx, db, 6); (err == nil) != sender.valid {
+			if err := inbox.ValidateSnapshot(ctx, db); (err == nil) != sender.valid {
 				t.Errorf("%s sender %s: snapshot valid=%t, want %t (%v)", action.event, sender.value, err == nil, sender.valid, err)
 			}
 		}
@@ -601,7 +479,7 @@ func TestSnapshotReplayableRecipientIsText(t *testing.T) {
 			} else {
 				id = controllerNotice(t, f, "numeric-recipient", "1", "Fixture numeric recipient")
 			}
-			if err := inbox.ValidateSnapshot(ctx, db, 6); err != nil {
+			if err := inbox.ValidateSnapshot(ctx, db); err != nil {
 				t.Fatal("text recipient rejected", err)
 			}
 			for _, event := range []string{"message.sent", "message.seen"} {
@@ -615,7 +493,7 @@ func TestSnapshotReplayableRecipientIsText(t *testing.T) {
 				if n, err := result.RowsAffected(); err != nil || n != 1 {
 					t.Fatalf("recipient fixture: rows=%d err=%v", n, err)
 				}
-				if err := inbox.ValidateSnapshot(ctx, db, 6); err == nil {
+				if err := inbox.ValidateSnapshot(ctx, db); err == nil {
 					t.Errorf("%s accepted numeric recipient", event)
 				}
 				if _, err := db.ExecContext(ctx, `UPDATE events SET payload_json=json_set(payload_json,'$.recipient_worker_id','1') WHERE project_id=? AND resource_id=? AND event_type=?`, f.a, id, event); err != nil {
@@ -652,7 +530,7 @@ func TestSnapshotReplayableSentIDsUseJSONText(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := inbox.ValidateSnapshot(ctx, db, 6); err != nil {
+	if err := inbox.ValidateSnapshot(ctx, db); err != nil {
 		t.Fatal(err)
 	}
 	for _, tc := range []struct{ change, restore string }{
@@ -670,11 +548,11 @@ func TestSnapshotReplayableSentIDsUseJSONText(t *testing.T) {
 			}
 		}
 		set(tc.change)
-		if err := inbox.ValidateSnapshot(ctx, db, 6); err == nil {
+		if err := inbox.ValidateSnapshot(ctx, db); err == nil {
 			t.Error("numeric replay ID accepted", tc.change)
 		}
 		set(tc.restore)
-		if err := inbox.ValidateSnapshot(ctx, db, 6); err != nil {
+		if err := inbox.ValidateSnapshot(ctx, db); err != nil {
 			t.Fatal("valid restored JSON text rejected", err)
 		}
 	}
@@ -682,7 +560,7 @@ func TestSnapshotReplayableSentIDsUseJSONText(t *testing.T) {
 
 func TestInboxSnapshotAllowsLegacyAuditButRejectsDuplicateReplay(t *testing.T) {
 	f := setup(t)
-	item := f.send(f.a, f.clientA, f.sender, f.recipient, "one delivery", "", "")
+	item := f.seedPredecessorSend("one delivery")
 	db := f.store.DB()
 	const copySent = `INSERT INTO events(project_id,event_type,resource_id,revision,actor_id,payload_json,created_at)
 		SELECT project_id,event_type,resource_id,revision,actor_id,
@@ -691,13 +569,14 @@ func TestInboxSnapshotAllowsLegacyAuditButRejectsDuplicateReplay(t *testing.T) {
 	if _, err := db.Exec(copySent, true, f.a, item.ID); err != nil {
 		t.Fatal(err)
 	}
-	if err := inbox.ValidateSnapshot(t.Context(), db, 7); err != nil {
+	freezeRetainedInboxBoundaries(t, f)
+	if err := inbox.ValidateSnapshot(t.Context(), db); err != nil {
 		t.Fatal("legacy audit must not count as another delivery", err)
 	}
 	if _, err := db.Exec(copySent, false, f.a, item.ID); err != nil {
 		t.Fatal(err)
 	}
-	if err := inbox.ValidateSnapshot(t.Context(), db, 7); err == nil {
+	if err := inbox.ValidateSnapshot(t.Context(), db); err == nil {
 		t.Fatal("duplicate replayable send was accepted")
 	}
 }
@@ -712,14 +591,14 @@ func TestInboxSnapshotRequiresCanonicalResyncMarker(t *testing.T) {
 		t.Fatal(err)
 	}
 	db := f.store.DB()
-	if err := inbox.ValidateSnapshot(ctx, db, 7); err != nil {
+	if err := inbox.ValidateSnapshot(ctx, db); err != nil {
 		t.Fatal("ordinary producer marker did not validate:", err)
 	}
 	if err := jobs.EnsureSchema(ctx, f.store); err != nil {
 		t.Fatal(err)
 	}
 	decode(t, f.request(http.MethodPost, f.path(f.a, "workers/"+f.recipient+"/retire"), f.admin, "", "retire-after-resync", map[string]any{}), http.StatusOK, nil)
-	if err := inbox.ValidateSnapshot(ctx, db, 7); err != nil {
+	if err := inbox.ValidateSnapshot(ctx, db); err != nil {
 		t.Fatal("retirement must preserve the marker's project worker identity:", err)
 	}
 	for _, tc := range []struct{ name, payload string }{
@@ -732,7 +611,7 @@ func TestInboxSnapshotRequiresCanonicalResyncMarker(t *testing.T) {
 			if _, err := db.ExecContext(ctx, `UPDATE events SET payload_json=? WHERE project_id=? AND event_type='inbox.resync'`, tc.payload, f.a); err != nil {
 				t.Fatal(err)
 			}
-			if err := inbox.ValidateSnapshot(ctx, db, 7); err == nil {
+			if err := inbox.ValidateSnapshot(ctx, db); err == nil {
 				t.Fatal("invalid retained resync marker passed backup validation")
 			}
 		})
@@ -747,7 +626,7 @@ func seedCurrentEventlessConversation(t *testing.T, f *fixture, id string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := inbox.ValidateSnapshot(t.Context(), f.store.DB(), inbox.WorkerCreationSchemaVersion); err != nil {
+	if err := inbox.ValidateSnapshot(t.Context(), f.store.DB()); err != nil {
 		t.Fatal("valid imported worker message need not have a send event:", err)
 	}
 }
@@ -773,7 +652,7 @@ func TestInboxSnapshotRejectsUnreadableConversationWithoutEvent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := inbox.ValidateSnapshot(t.Context(), f.store.DB(), inbox.WorkerCreationSchemaVersion); err == nil {
+	if err := inbox.ValidateSnapshot(t.Context(), f.store.DB()); err == nil {
 		t.Fatal("snapshot accepted an unreadable conversation ID without any delivery event")
 	}
 }
@@ -811,13 +690,13 @@ func TestInboxSnapshotBoundsReceiptRevisionsAndAssignmentPayloads(t *testing.T) 
 	for _, action := range []string{"seen", "ack"} {
 		decode(t, f.request(http.MethodPost, f.path(f.a, "messages/"+msg.ID+"/"+action), f.clientA, f.recipient, "bounded-receipt-"+action, map[string]any{}), http.StatusOK, nil)
 	}
-	if err := inbox.ValidateSnapshot(t.Context(), db, 7); err != nil {
+	if err := inbox.ValidateSnapshot(t.Context(), db); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := db.Exec(`UPDATE inbox_recipient_state SET revision=4 WHERE project_id=? AND message_id=?`, f.a, msg.ID); err != nil {
 		t.Fatal(err)
 	}
-	if err := inbox.ValidateSnapshot(t.Context(), db, 7); err == nil {
+	if err := inbox.ValidateSnapshot(t.Context(), db); err == nil {
 		t.Fatal("snapshot accepted impossible receipt revision")
 	}
 	if _, err := db.Exec(`UPDATE inbox_recipient_state SET revision=3 WHERE project_id=? AND message_id=?`, f.a, msg.ID); err != nil {
@@ -850,7 +729,7 @@ func TestInboxSnapshotBoundsReceiptRevisionsAndAssignmentPayloads(t *testing.T) 
  DELETE FROM metadata WHERE key='schema:job_assignment_provenance'`); err != nil {
 		t.Fatal(err)
 	}
-	if err := inbox.ValidateSnapshot(t.Context(), db, 7); err != nil {
+	if err := inbox.ValidateSnapshot(t.Context(), db); err != nil {
 		t.Fatal("valid first assignment still applies after the transfer:", err)
 	}
 	var seq int64
@@ -860,7 +739,7 @@ func TestInboxSnapshotBoundsReceiptRevisionsAndAssignmentPayloads(t *testing.T) 
 	if _, err := db.Exec(`UPDATE events SET payload_json=json_set(payload_json,'$.recipient_worker_id',1) WHERE sequence=?`, seq); err != nil {
 		t.Fatal(err)
 	}
-	if err := inbox.ValidateSnapshot(t.Context(), db, 7); err == nil {
+	if err := inbox.ValidateSnapshot(t.Context(), db); err == nil {
 		t.Fatal("snapshot accepted a non-text assignment recipient")
 	}
 	// The current assignment index parses the stored JSON on write. Cover
@@ -883,14 +762,14 @@ func TestInboxSnapshotBoundsReceiptRevisionsAndAssignmentPayloads(t *testing.T) 
 		if _, err := db.Exec(`UPDATE events SET revision=?,payload_json=? WHERE sequence=?`, fixture.revision, fixture.payload, seq); err != nil {
 			t.Fatal(err)
 		}
-		if err := inbox.ValidateSnapshot(t.Context(), db, 7); err == nil {
+		if err := inbox.ValidateSnapshot(t.Context(), db); err == nil {
 			t.Fatal("snapshot accepted", fixture.name)
 		}
 	}
 	if _, err := db.Exec(`UPDATE events SET revision=1,payload_json=? WHERE sequence=?`, string(payload), seq); err != nil {
 		t.Fatal(err)
 	}
-	if err := inbox.ValidateSnapshot(t.Context(), db, 7); err != nil {
+	if err := inbox.ValidateSnapshot(t.Context(), db); err != nil {
 		t.Fatal("canonical assignment did not validate:", err)
 	}
 	var late int64
@@ -905,13 +784,13 @@ func TestInboxSnapshotBoundsReceiptRevisionsAndAssignmentPayloads(t *testing.T) 
 	if _, err := reordered.Exec(`UPDATE events SET sequence=? WHERE sequence=?`, late, seq); err != nil {
 		t.Fatal(err)
 	}
-	if err := inbox.ValidateSnapshot(t.Context(), reordered, 7); err == nil {
+	if err := inbox.ValidateSnapshot(t.Context(), reordered); err == nil {
 		t.Fatal("snapshot accepted an assignment moved after its later unassignment")
 	}
 	if err := reordered.Rollback(); err != nil {
 		t.Fatal(err)
 	}
-	if err := inbox.ValidateSnapshot(t.Context(), db, 7); err != nil {
+	if err := inbox.ValidateSnapshot(t.Context(), db); err != nil {
 		t.Fatal("ordered real assignment history did not validate:", err)
 	}
 	if _, err := db.Exec(`INSERT INTO events(project_id,event_type,resource_id,revision,actor_id,payload_json,created_at)
@@ -919,7 +798,7 @@ func TestInboxSnapshotBoundsReceiptRevisionsAndAssignmentPayloads(t *testing.T) 
 		FROM events WHERE project_id=? AND event_type=? AND resource_id=? AND revision=2`, f.a, event, job.ID); err != nil {
 		t.Fatal(err)
 	}
-	if err := inbox.ValidateSnapshot(t.Context(), db, 7); err == nil {
+	if err := inbox.ValidateSnapshot(t.Context(), db); err == nil {
 		t.Fatal("snapshot accepted duplicate assignment attention")
 	}
 }
@@ -945,7 +824,7 @@ func TestInboxSnapshotPreservesNativeTransferAttention(t *testing.T) {
 		t.Fatalf("expected two third-party notices and only job.assigned for self-transfer: pair=%d self=%d selfAssigned=%d (%v)",
 			pair, selfTotal, selfAssigned, err)
 	}
-	if err := inbox.ValidateSnapshot(t.Context(), db, inbox.WorkerCreationSchemaVersion); err != nil {
+	if err := inbox.ValidateSnapshot(t.Context(), db); err != nil {
 		t.Fatal("snapshot lost a supported native assignment history:", err)
 	}
 }
@@ -957,7 +836,7 @@ func TestInboxSnapshotRejectsIncompatibleControllerHandlingHistory(t *testing.T)
 		decode(t, f.request(http.MethodPost, f.path(f.a, "messages/"+id+"/"+action), f.clientA, f.recipient, "native-handling-pair-"+action, map[string]any{}), http.StatusOK, nil)
 	}
 	db := f.store.DB()
-	if err := inbox.ValidateSnapshot(t.Context(), db, 7); err != nil {
+	if err := inbox.ValidateSnapshot(t.Context(), db); err != nil {
 		t.Fatal("valid seen/ack pair:", err)
 	}
 	if _, err := db.Exec(`UPDATE events SET revision=2 WHERE project_id=? AND resource_id=? AND event_type='message.acknowledged'`, f.a, id); err != nil {
@@ -968,7 +847,7 @@ func TestInboxSnapshotRejectsIncompatibleControllerHandlingHistory(t *testing.T)
 	if _, err := db.Exec(`UPDATE inbox_recipient_state SET revision=2 WHERE project_id=? AND message_id=?`, f.a, id); err != nil {
 		t.Fatal(err)
 	}
-	if err := inbox.ValidateSnapshot(t.Context(), db, 7); err == nil {
+	if err := inbox.ValidateSnapshot(t.Context(), db); err == nil {
 		t.Fatal("snapshot accepted two distinct handling events at one revision")
 	}
 }
@@ -982,7 +861,7 @@ func TestControllerSnapshotRetainsNativeHandlingOrderAndPresence(t *testing.T) {
 	db := f.store.DB()
 	check := func(want bool) {
 		t.Helper()
-		if err := inbox.ValidateSnapshot(t.Context(), db, 7); (err == nil) != want {
+		if err := inbox.ValidateSnapshot(t.Context(), db); (err == nil) != want {
 			t.Fatalf("snapshot valid=%t want %t: %v", err == nil, want, err)
 		}
 	}
@@ -1013,13 +892,13 @@ func TestControllerSnapshotRejectsUnpageableSequenceAndBlankBody(t *testing.T) {
 		t.Run(change, func(t *testing.T) {
 			f := setup(t)
 			id := controllerNotice(t, f, "valid-pending-body", f.recipient, "Fixture")
-			if err := inbox.ValidateSnapshot(t.Context(), f.store.DB(), 7); err != nil {
+			if err := inbox.ValidateSnapshot(t.Context(), f.store.DB()); err != nil {
 				t.Fatal(err)
 			}
 			if _, err := f.store.DB().Exec(`UPDATE inbox_messages SET `+change+` WHERE project_id=? AND id=?`, f.a, id); err != nil {
 				t.Fatal(err)
 			}
-			if err := inbox.ValidateSnapshot(t.Context(), f.store.DB(), 7); err == nil {
+			if err := inbox.ValidateSnapshot(t.Context(), f.store.DB()); err == nil {
 				t.Fatal("snapshot admitted a retained notice that cannot be read")
 			}
 		})
@@ -1031,7 +910,7 @@ func TestWorkerSnapshotRejectsBlankBodyWithoutChangingValidText(t *testing.T) {
 	const body = "  retained text with spacing  "
 	id := f.send(f.a, f.clientA, f.sender, f.recipient, body, "", "").ID
 	db := f.store.DB()
-	if err := inbox.ValidateSnapshot(t.Context(), db, 7); err != nil {
+	if err := inbox.ValidateSnapshot(t.Context(), db); err != nil {
 		t.Fatal("valid nonblank worker message did not validate:", err)
 	}
 	var stored string
@@ -1041,7 +920,7 @@ func TestWorkerSnapshotRejectsBlankBodyWithoutChangingValidText(t *testing.T) {
 	if _, err := db.Exec(`UPDATE inbox_messages SET body=' ' WHERE project_id=? AND id=?`, f.a, id); err != nil {
 		t.Fatal(err)
 	}
-	if err := inbox.ValidateSnapshot(t.Context(), db, 7); err == nil {
+	if err := inbox.ValidateSnapshot(t.Context(), db); err == nil {
 		t.Fatal("blank worker body was accepted")
 	}
 }
@@ -1050,13 +929,13 @@ func TestWorkerSnapshotChecksInitialReceiptAgainstNativeSend(t *testing.T) {
 	f := setup(t)
 	id := f.send(f.a, f.clientA, f.sender, f.recipient, "Fixture worker initial receipt", "", "").ID
 	db := f.store.DB()
-	if err := inbox.ValidateSnapshot(t.Context(), db, 7); err != nil {
+	if err := inbox.ValidateSnapshot(t.Context(), db); err != nil {
 		t.Fatal("native initial receipt did not validate:", err)
 	}
 	if _, err := db.Exec(`UPDATE inbox_recipient_state SET seen=1 WHERE project_id=? AND message_id=?`, f.a, id); err != nil {
 		t.Fatal(err)
 	}
-	if err := inbox.ValidateSnapshot(t.Context(), db, 7); err == nil {
+	if err := inbox.ValidateSnapshot(t.Context(), db); err == nil {
 		t.Fatal("snapshot accepted a seen initial receipt inconsistent with its native send")
 	}
 	for _, suffix := range []string{"messages/" + id + "/delivery", "inbox/" + f.recipient, "outbox/" + f.sender} {
@@ -1075,13 +954,13 @@ func TestWorkerSnapshotRequiresReachableHandlingRevisions(t *testing.T) {
 	f.transition(f.a, f.clientA, f.recipient, id, "seen", "")
 	f.transition(f.a, f.clientA, f.recipient, id, "ack", "")
 	db := f.store.DB()
-	if err := inbox.ValidateSnapshot(t.Context(), db, 7); err != nil {
+	if err := inbox.ValidateSnapshot(t.Context(), db); err != nil {
 		t.Fatal("native transitions did not validate:", err)
 	}
 	if _, err := db.Exec(`UPDATE events SET revision=1 WHERE project_id=? AND resource_id=? AND event_type='message.seen'`, f.a, id); err != nil {
 		t.Fatal(err)
 	}
-	if err := inbox.ValidateSnapshot(t.Context(), db, 7); err == nil {
+	if err := inbox.ValidateSnapshot(t.Context(), db); err == nil {
 		t.Fatal("retained worker seen event at initial revision was accepted")
 	}
 }
@@ -1110,7 +989,7 @@ func TestInboxSnapshotRejectsIncompatibleWorkerHandlingHistory(t *testing.T) {
 				decode(t, f.request(http.MethodPost, f.path(f.a, "messages/"+id+"/"+action), f.clientA, f.recipient, "worker-handling-"+action, map[string]any{}), http.StatusOK, nil)
 			}
 			db := f.store.DB()
-			if err := inbox.ValidateSnapshot(t.Context(), db, 7); err != nil {
+			if err := inbox.ValidateSnapshot(t.Context(), db); err != nil {
 				t.Fatal("valid seen/ack pair:", err)
 			}
 			if _, err := db.Exec(tc.alter, f.a, id); err != nil {
@@ -1121,7 +1000,7 @@ func TestInboxSnapshotRejectsIncompatibleWorkerHandlingHistory(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			if err := inbox.ValidateSnapshot(t.Context(), db, 7); err == nil {
+			if err := inbox.ValidateSnapshot(t.Context(), db); err == nil {
 				t.Fatal("snapshot accepted an impossible retained handling pair")
 			}
 		})
@@ -1133,13 +1012,13 @@ func TestInboxSnapshotRequiresTerminalWorkerAckRevision(t *testing.T) {
 	id := f.send(f.a, f.clientA, f.sender, f.recipient, "Fixture worker direct acknowledgment", "", "").ID
 	decode(t, f.request(http.MethodPost, f.path(f.a, "messages/"+id+"/ack"), f.clientA, f.recipient, "worker-direct-ack", map[string]any{}), http.StatusOK, nil)
 	db := f.store.DB()
-	if err := inbox.ValidateSnapshot(t.Context(), db, 7); err != nil {
+	if err := inbox.ValidateSnapshot(t.Context(), db); err != nil {
 		t.Fatal("valid direct acknowledgment:", err)
 	}
 	if _, err := db.Exec(`UPDATE inbox_recipient_state SET revision=3 WHERE project_id=? AND message_id=?`, f.a, id); err != nil {
 		t.Fatal(err)
 	}
-	if err := inbox.ValidateSnapshot(t.Context(), db, 7); err == nil {
+	if err := inbox.ValidateSnapshot(t.Context(), db); err == nil {
 		t.Fatal("snapshot accepted a revision advanced past a terminal acknowledgment")
 	}
 }
@@ -1159,7 +1038,7 @@ func TestInboxSnapshotValidatesRetainedMessageTimestamp(t *testing.T) {
 		if _, err := f.store.DB().Exec(`UPDATE inbox_messages SET created_at=? WHERE project_id=? AND id=?`, tc.value, f.a, id); err != nil {
 			t.Fatal(err)
 		}
-		if err := inbox.ValidateSnapshot(t.Context(), f.store.DB(), 7); (err == nil) != tc.allowed {
+		if err := inbox.ValidateSnapshot(t.Context(), f.store.DB()); (err == nil) != tc.allowed {
 			t.Fatalf("retained message time %q: %v, want valid=%t", tc.value, err, tc.allowed)
 		}
 	}
@@ -1174,7 +1053,7 @@ func TestInboxStartupChecksRetainedOriginDefault(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer store.Close()
-			ddl := inbox.SchemaSQL(inbox.WorkerCreationSchemaVersion)
+			ddl := inbox.SchemaSQL()
 			ddl[1] = strings.Replace(ddl[1], "DEFAULT 'worker'", "DEFAULT '"+defaultValue+"'", 1)
 			ddl = append(ddl, "INSERT INTO metadata(key,value) VALUES('"+inbox.NativeWorkerHandlingCutoverKey+"','0'),('"+inbox.WorkerCreationCutoverKey+"','0')")
 			if err := store.EnsureSchema(ctx, "inbox", nil, nil, nil, nil, nil, nil, nil, nil, ddl); err != nil {
@@ -1222,7 +1101,7 @@ func TestInboxSnapshotRequiresRecipientOnPostCutoverNativeEvents(t *testing.T) {
 			removeRecipient(audit.ID, tc.event)
 			toHandle := f.seedPredecessorSend("predecessor for new handling")
 			freezeRetainedInboxBoundaries(t, f)
-			if err := inbox.ValidateSnapshot(ctx, f.store.DB(), inbox.WorkerCreationSchemaVersion); err != nil {
+			if err := inbox.ValidateSnapshot(ctx, f.store.DB()); err != nil {
 				t.Fatal("predecessor recipient-less audit was refused:", err)
 			}
 			current := toHandle
@@ -1231,11 +1110,11 @@ func TestInboxSnapshotRequiresRecipientOnPostCutoverNativeEvents(t *testing.T) {
 			} else {
 				f.transition(f.a, f.clientA, f.recipient, current.ID, tc.action, "")
 			}
-			if err := inbox.ValidateSnapshot(ctx, f.store.DB(), inbox.WorkerCreationSchemaVersion); err != nil {
+			if err := inbox.ValidateSnapshot(ctx, f.store.DB()); err != nil {
 				t.Fatal("current native event was refused:", err)
 			}
 			removeRecipient(current.ID, tc.event)
-			if err := inbox.ValidateSnapshot(ctx, f.store.DB(), inbox.WorkerCreationSchemaVersion); err == nil {
+			if err := inbox.ValidateSnapshot(ctx, f.store.DB()); err == nil {
 				t.Fatal("post-cutover event without retained recipient was accepted")
 			}
 		})
@@ -1252,7 +1131,7 @@ func TestInboxSnapshotSeenRevisionCannotProveImportedAcknowledgment(t *testing.T
 		t.Fatal(err)
 	}
 	f.transition(f.a, f.clientA, f.recipient, id, "seen", "")
-	if err := inbox.ValidateSnapshot(ctx, f.store.DB(), 8); err != nil {
+	if err := inbox.ValidateSnapshot(ctx, f.store.DB()); err != nil {
 		t.Fatal("seen import was refused:", err)
 	}
 	setAck := func(ack int) {
@@ -1262,12 +1141,12 @@ func TestInboxSnapshotSeenRevisionCannotProveImportedAcknowledgment(t *testing.T
 		}
 	}
 	setAck(1)
-	if err := inbox.ValidateSnapshot(ctx, f.store.DB(), 8); err == nil {
+	if err := inbox.ValidateSnapshot(ctx, f.store.DB()); err == nil {
 		t.Fatal("ACK at the independently witnessed seen revision was accepted")
 	}
 	setAck(0)
 	f.transition(f.a, f.clientA, f.recipient, id, "ack", "")
-	if err := inbox.ValidateSnapshot(ctx, f.store.DB(), 8); err != nil {
+	if err := inbox.ValidateSnapshot(ctx, f.store.DB()); err != nil {
 		t.Fatal("valid seen-then-ACK import was refused:", err)
 	}
 }
@@ -1287,7 +1166,7 @@ func TestPreparedImportsNeedOnlyNativeHandlingAfterTheirInitialReceipt(t *testin
 			}); err != nil {
 				t.Fatal(err)
 			}
-			validate := func() error { return inbox.ValidateSnapshot(ctx, db, inbox.WorkerCreationSchemaVersion) }
+			validate := func() error { return inbox.ValidateSnapshot(ctx, db) }
 			if err := validate(); err != nil {
 				t.Fatal("original revision-one prepared receipt refused:", err)
 			}
@@ -1333,7 +1212,7 @@ func TestInboxSnapshotRequiresReadableRecipientWithoutEvents(t *testing.T) {
 			}); err != nil {
 				t.Fatal(err)
 			}
-			err := inbox.ValidateSnapshot(ctx, f.store.DB(), 8)
+			err := inbox.ValidateSnapshot(ctx, f.store.DB())
 			if (err == nil) != (recipient == "_legacy-recipient") {
 				t.Fatalf("unexpected retained recipient decision: %v", err)
 			}
@@ -1413,7 +1292,7 @@ func TestInboxSnapshotRequiresPostCutoverAssignmentWitness(t *testing.T) {
 		map[string]any{"title": "Edited", "expected_revision": 1}), http.StatusOK, nil)
 	decode(t, f.request(http.MethodPatch, path, f.admin, "", "provenance-transfer",
 		map[string]any{"worker_id": f.sender, "expected_revision": 2}), http.StatusOK, nil)
-	if err := inbox.ValidateSnapshot(t.Context(), db, 7); err != nil {
+	if err := inbox.ValidateSnapshot(t.Context(), db); err != nil {
 		t.Fatal("canonical native post-cutover events did not validate:", err)
 	}
 	initial, err := f.store.MessageEvents(t.Context(), initialRecipient, initialCursor, 10, 0, true)
@@ -1436,7 +1315,7 @@ func TestInboxSnapshotRequiresPostCutoverAssignmentWitness(t *testing.T) {
 	if _, err := db.Exec(`UPDATE events SET payload_json=json_set(payload_json,'$.sender_worker_id',?) WHERE sequence=?`, f.recipient, seq); err != nil {
 		t.Fatal(err)
 	}
-	if err := inbox.ValidateSnapshot(t.Context(), db, 7); err == nil {
+	if err := inbox.ValidateSnapshot(t.Context(), db); err == nil {
 		t.Fatal("stored payload attempted to supply the absent authenticated sender")
 	}
 	if _, err := f.store.MessageEvents(t.Context(), transferredRecipient, transferredCursor, 10, 0, true); err == nil {
@@ -1461,7 +1340,7 @@ func TestInboxSnapshotRequiresPostCutoverAssignmentWitness(t *testing.T) {
 		f.sender, f.a, job.ID); err != nil {
 		t.Fatal(err)
 	}
-	if err := inbox.ValidateSnapshot(t.Context(), db, 7); err == nil {
+	if err := inbox.ValidateSnapshot(t.Context(), db); err == nil {
 		t.Fatal("surviving adjacent history contradicted the witnessed transition")
 	}
 	if _, err := f.store.MessageEvents(t.Context(), transferredRecipient, transferredCursor, 10, 0, true); err == nil {
@@ -1473,7 +1352,7 @@ func TestInboxSnapshotRequiresPostCutoverAssignmentWitness(t *testing.T) {
 	if _, err := db.Exec(`DELETE FROM metadata WHERE key='schema:job_assignment_provenance'`); err != nil {
 		t.Fatal(err)
 	}
-	if err := inbox.ValidateSnapshot(t.Context(), db, 7); err == nil {
+	if err := inbox.ValidateSnapshot(t.Context(), db); err == nil {
 		t.Fatal("partially installed provenance was treated as legacy")
 	}
 	if _, err := db.Exec(`INSERT INTO metadata VALUES('schema:job_assignment_provenance','1')`); err != nil {
@@ -1482,7 +1361,7 @@ func TestInboxSnapshotRequiresPostCutoverAssignmentWitness(t *testing.T) {
 	if _, err := db.Exec(`DELETE FROM job_history WHERE project_id=? AND job_id=? AND revision=2`, f.a, job.ID); err != nil {
 		t.Fatal(err)
 	}
-	if err := inbox.ValidateSnapshot(t.Context(), db, 7); err != nil {
+	if err := inbox.ValidateSnapshot(t.Context(), db); err != nil {
 		t.Fatal("independent transition proof with its surviving exact history was refused:", err)
 	}
 	var unchanged string
@@ -1492,7 +1371,7 @@ func TestInboxSnapshotRequiresPostCutoverAssignmentWitness(t *testing.T) {
 	if _, err := db.Exec(`DELETE FROM job_assignment_provenance WHERE project_id=? AND job_id=? AND revision=3`, f.a, job.ID); err != nil {
 		t.Fatal(err)
 	}
-	if err := inbox.ValidateSnapshot(t.Context(), db, 7); err == nil {
+	if err := inbox.ValidateSnapshot(t.Context(), db); err == nil {
 		t.Fatal("post-cutover assignment without witness reused old payload")
 	}
 	if _, err := f.store.MessageEvents(t.Context(), transferredRecipient, transferredCursor, 10, 0, true); err == nil {
@@ -1515,7 +1394,7 @@ func TestInboxSnapshotRequiresPostCutoverAssignmentWitness(t *testing.T) {
  DELETE FROM metadata WHERE key='schema:job_assignment_provenance'`); err != nil {
 		t.Fatal(err)
 	}
-	if err := inbox.ValidateSnapshot(t.Context(), db, 7); err == nil {
+	if err := inbox.ValidateSnapshot(t.Context(), db); err == nil {
 		t.Fatal("legacy validation no longer required the missing adjacent history")
 	}
 }
@@ -1561,7 +1440,7 @@ func TestInboxSnapshotLegacyTransferSenderAgreementAndSelfSuppression(t *testing
 	}
 	check := func(wantValid bool) {
 		t.Helper()
-		if err := inbox.ValidateSnapshot(t.Context(), db, 7); (err == nil) != wantValid {
+		if err := inbox.ValidateSnapshot(t.Context(), db); (err == nil) != wantValid {
 			t.Fatalf("valid=%t: %v", wantValid, err)
 		}
 	}
@@ -1622,7 +1501,7 @@ func TestNativeAssignmentRetainsOpaqueWorkerAttribution(t *testing.T) {
 		WHERE p.project_id=? AND p.job_id=? AND e.event_type='job.assigned'`, f.a, job.ID).Scan(&retainedActor, &rawSender); err != nil || retainedActor != opaque || rawSender != opaque {
 		t.Fatalf("durable attribution was lost: %q, %q, %v", retainedActor, rawSender, err)
 	}
-	if err := inbox.ValidateSnapshot(t.Context(), db, 7); err != nil {
+	if err := inbox.ValidateSnapshot(t.Context(), db); err != nil {
 		t.Fatal("snapshot rejected exact retained worker attribution:", err)
 	}
 	page, err := f.store.MessageEvents(t.Context(), scope, cursor, 10, 0, true)
@@ -1668,7 +1547,7 @@ func TestAssignmentToRetainedOpaqueWorkerPreservesReplay(t *testing.T) {
 	if err := json.Unmarshal(page.Items[0].Payload, &payload); err != nil || payload.Recipient != recipient {
 		t.Fatalf("retained recipient changed in replay: %q %v", payload.Recipient, err)
 	}
-	if err := inbox.ValidateSnapshot(ctx, db, inbox.WorkerCreationSchemaVersion); err != nil {
+	if err := inbox.ValidateSnapshot(ctx, db); err != nil {
 		t.Fatal("native assignment to retained worker did not validate:", err)
 	}
 }
@@ -1689,7 +1568,7 @@ func TestSnapshotRequiresAcknowledgmentAfterPostCutoverSeen(t *testing.T) {
 				f.transition(f.a, f.clientA, f.recipient, prior.ID, "ack", "")
 			}
 			check := func() error {
-				return inbox.ValidateSnapshot(ctx, f.store.DB(), inbox.WorkerCreationSchemaVersion)
+				return inbox.ValidateSnapshot(ctx, f.store.DB())
 			}
 			if err := check(); err != nil {
 				t.Fatalf("complete retained history was refused: %v", err)
@@ -1727,7 +1606,7 @@ func TestSnapshotAcceptsPreparedTimestampInUTF16Store(t *testing.T) {
  FROM inbox_messages WHERE project_id=? AND id=?`, f.a, id).Scan(&retained, &n); err != nil || n != 2*len(p.CreatedAt) || n <= 64 || retained != p.CreatedAt {
 		t.Fatalf("UTF-16 fixture not retained exactly: %q %d (%v)", retained, n, err)
 	}
-	if err := inbox.ValidateSnapshot(ctx, f.store.DB(), inbox.WorkerCreationSchemaVersion); err != nil {
+	if err := inbox.ValidateSnapshot(ctx, f.store.DB()); err != nil {
 		t.Fatalf("snapshot refused a compatible retained timestamp: %v", err)
 	}
 	b, err := backup.Create(ctx, f.store, f.directory, filepath.Join(t.TempDir(), "bundles"))
@@ -1755,7 +1634,7 @@ func TestPreparedUTF16MessageAndConversationIDsSurviveReplyAndBackup(t *testing.
 	}
 	verifyBackup := func() {
 		t.Helper()
-		if err := inbox.ValidateSnapshot(ctx, f.store.DB(), inbox.WorkerCreationSchemaVersion); err != nil {
+		if err := inbox.ValidateSnapshot(ctx, f.store.DB()); err != nil {
 			t.Fatal(err)
 		}
 		b, err := backup.Create(ctx, f.store, f.directory, filepath.Join(t.TempDir(), "bundles"))

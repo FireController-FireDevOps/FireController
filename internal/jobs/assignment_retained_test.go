@@ -86,7 +86,7 @@ func TestJobAssignmentRetainsExactOpaquePredecessorRecipients(t *testing.T) {
 		if !reflect.DeepEqual(got, want) {
 			t.Fatalf("assignment notices differ: got %+v, want %+v", got, want)
 		}
-		if err := inbox.ValidateSnapshot(ctx, a.store.DB(), inbox.WorkerCreationSchemaVersion); err != nil {
+		if err := inbox.ValidateSnapshot(ctx, a.store.DB()); err != nil {
 			t.Fatal("backup inbox validation rejected retained assignment history:", err)
 		}
 	}
@@ -194,7 +194,7 @@ func TestCompletedJobTransferRetainsRetiredPredecessorNotice(t *testing.T) {
 			t.Fatalf("wrong retained recipient: %+v (%v)", payload, err)
 		}
 	}
-	if err := inbox.ValidateSnapshot(t.Context(), a.store.DB(), inbox.WorkerCreationSchemaVersion); err != nil {
+	if err := inbox.ValidateSnapshot(t.Context(), a.store.DB()); err != nil {
 		t.Fatalf("actual retired-owner transfer invalidated the Inbox snapshot: %v", err)
 	}
 }

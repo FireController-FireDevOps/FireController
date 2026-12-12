@@ -66,7 +66,7 @@ func validateMessageSnapshot(ctx context.Context, db SnapshotReader, state map[s
 			if err := inbox.ValidateCurrentPhysicalSchema(ctx, db); err != nil {
 				return err
 			}
-			if err := inbox.ValidateWorkerCreationBoundary(ctx, db, inbox.WorkerCreationSchemaVersion); err != nil {
+			if err := inbox.ValidateWorkerCreationBoundary(ctx, db); err != nil {
 				return err
 			}
 			checkedInboxBoundary = true

@@ -26,12 +26,12 @@ import (
 // remove the later additive objects and their stamps; older writers never
 // created these objects. The original store is never reopened/migrated by
 // backup, inspect, or inactive restore.
-func jobsInventoryFixture(t *testing.T) (*restoreFixture, string) {
+func jobsInventoryFixture(t *testing.T, extraSchemas ...func(context.Context, *core.Store) error) (*restoreFixture, string) {
 	t.Helper()
-	return jobsInventoryFixtureWithEncoding(t, "")
+	return jobsInventoryFixtureWithEncoding(t, "", extraSchemas...)
 }
 
-func jobsInventoryFixtureWithEncoding(t *testing.T, encoding string) (*restoreFixture, string) {
+func jobsInventoryFixtureWithEncoding(t *testing.T, encoding string, extraSchemas ...func(context.Context, *core.Store) error) (*restoreFixture, string) {
 	t.Helper()
 	ctx := t.Context()
 	dir := filepath.Join(t.TempDir(), "source")
@@ -59,6 +59,11 @@ func jobsInventoryFixtureWithEncoding(t *testing.T, encoding string) (*restoreFi
 	t.Cleanup(func() { _ = store.Close() })
 	if err := jobs.EnsureSchema(ctx, store); err != nil {
 		t.Fatal(err)
+	}
+	for _, ensure := range extraSchemas {
+		if err := ensure(ctx, store); err != nil {
+			t.Fatal(err)
+		}
 	}
 	raw, err := os.ReadFile(filepath.Join(dir, "bootstrap-admin.token"))
 	if err != nil {
@@ -154,10 +159,10 @@ func TestJobsInventoryDoesNotAdmitMissingOwnedIndexOrFutureStamp(t *testing.T) {
 }
 
 func TestFullyInitializedCurrentInventoryRoundTrips(t *testing.T) {
-	f, _ := jobsInventoryFixture(t)
+	f, _ := jobsInventoryFixture(t, presentation.EnsureSchema)
 	ctx := t.Context()
 	for _, ensure := range []func(context.Context, *core.Store) error{
-		projectmap.EnsureSchema, presentation.EnsureSchema, inbox.EnsureSchema,
+		projectmap.EnsureSchema, inbox.EnsureSchema,
 		reviews.EnsureSchema, reviews.EnsureActiveQueueProjectionSchema,
 		publicsite.EnsureSchema, reviewexec.EnsureSchema, reviewexec.EnsureEvidenceSchema,
 		reviewexec.EnsureAdjudicationSchema, reviewexec.EnsurePolicySchema,

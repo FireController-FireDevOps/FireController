@@ -392,7 +392,7 @@ func TestAssignmentRetainedWorkerIDSurvivesReplayAndSnapshotValidation(t *testin
 	if err := json.Unmarshal(page.Items[0].Payload, &payload); err != nil || payload["recipient_worker_id"] != legacy {
 		t.Fatalf("changed retained recipient identity: %+v (%v)", payload, err)
 	}
-	if err := inbox.ValidateSnapshot(t.Context(), f.store.DB(), inbox.WorkerCreationSchemaVersion); err != nil {
+	if err := inbox.ValidateSnapshot(t.Context(), f.store.DB()); err != nil {
 		t.Fatalf("assignment made the retained Inbox snapshot invalid: %v", err)
 	}
 }

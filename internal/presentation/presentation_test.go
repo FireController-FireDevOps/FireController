@@ -849,80 +849,51 @@ func TestDefaultWorkerOrderUsesDisplayNameIndexRange(t *testing.T) {
 	}
 }
 
-func TestDefaultWorkerIndexRequiresCanonicalInheritedLayout(t *testing.T) {
-	for _, version := range []string{"2", "3"} {
-		for _, replacement := range []string{"missing", "different"} {
-			t.Run(version+"/"+replacement, func(t *testing.T) {
-				f := setup(t)
-				if version == "2" {
-					for _, stmt := range []string{
-						"DROP TRIGGER active_worker_display_create",
-						"DROP TRIGGER active_worker_display_rename",
-						"DROP TRIGGER active_worker_display_retire",
-						"DROP TRIGGER active_worker_display_unretire",
-						"DROP TABLE active_worker_display",
-						"UPDATE metadata SET value='2' WHERE key='schema:project_presentation'",
-					} {
-						if _, err := f.store.DB().ExecContext(t.Context(), stmt); err != nil {
-							t.Fatal(err)
-						}
-					}
-				}
-				if _, err := f.store.DB().ExecContext(t.Context(), "DROP INDEX workers_project_display_name"); err != nil {
+func TestDefaultWorkerIndexRequiresCanonicalLayout(t *testing.T) {
+	for _, replacement := range []string{"missing", "different"} {
+		t.Run(replacement, func(t *testing.T) {
+			f := setup(t)
+			if _, err := f.store.DB().ExecContext(t.Context(), "DROP INDEX workers_project_display_name"); err != nil {
+				t.Fatal(err)
+			}
+			if replacement == "different" {
+				if _, err := f.store.DB().ExecContext(t.Context(),
+					"CREATE INDEX workers_project_display_name ON workers(project_id,name,id)"); err != nil {
 					t.Fatal(err)
 				}
-				if replacement == "different" {
-					if _, err := f.store.DB().ExecContext(t.Context(),
-						"CREATE INDEX workers_project_display_name ON workers(project_id,name,id)"); err != nil {
-						t.Fatal(err)
-					}
-				}
+			}
 
-				err := presentation.EnsureSchema(t.Context(), f.store)
-				var failure *core.Error
-				if !errors.As(err, &failure) || failure.Code != "schema_invalid" {
-					t.Fatalf("startup accepted %s inherited index: %v", replacement, err)
-				}
-				var current string
-				if err := f.store.DB().QueryRowContext(t.Context(),
-					"SELECT value FROM metadata WHERE key='schema:project_presentation'").Scan(&current); err != nil || current != version {
-					t.Fatalf("startup refusal advanced schema stamp to %q: %v", current, err)
-				}
-				if _, err := f.store.DB().ExecContext(t.Context(), "DROP INDEX IF EXISTS workers_project_display_name"); err != nil {
-					t.Fatal(err)
-				}
-				if _, err := f.store.DB().ExecContext(t.Context(), presentation.WorkerDisplayNameIndexSQL); err != nil {
-					t.Fatal(err)
-				}
-				if err := presentation.EnsureSchema(t.Context(), f.store); err != nil {
-					t.Fatalf("startup rejected canonical inherited index: %v", err)
-				}
-				if err := f.store.DB().QueryRowContext(t.Context(),
-					"SELECT value FROM metadata WHERE key='schema:project_presentation'").Scan(&current); err != nil || current != "3" {
-					t.Fatalf("canonical layout did not reach version 3: stamp=%q err=%v", current, err)
-				}
-			})
-		}
+			err := presentation.EnsureSchema(t.Context(), f.store)
+			var failure *core.Error
+			if !errors.As(err, &failure) || failure.Code != "schema_invalid" {
+				t.Fatalf("startup accepted %s display index: %v", replacement, err)
+			}
+			var current string
+			if err := f.store.DB().QueryRowContext(t.Context(),
+				"SELECT value FROM metadata WHERE key='schema:project_presentation'").Scan(&current); err != nil || current != "3" {
+				t.Fatalf("startup refusal advanced schema stamp to %q: %v", current, err)
+			}
+			if _, err := f.store.DB().ExecContext(t.Context(), "DROP INDEX IF EXISTS workers_project_display_name"); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := f.store.DB().ExecContext(t.Context(), presentation.WorkerDisplayNameIndexSQL); err != nil {
+				t.Fatal(err)
+			}
+			if err := presentation.EnsureSchema(t.Context(), f.store); err != nil {
+				t.Fatalf("startup rejected canonical display index: %v", err)
+			}
+			if err := f.store.DB().QueryRowContext(t.Context(),
+				"SELECT value FROM metadata WHERE key='schema:project_presentation'").Scan(&current); err != nil || current != "3" {
+				t.Fatalf("startup changed the version of the current layout: stamp=%q err=%v", current, err)
+			}
+		})
 	}
 }
 
-func TestDefaultWorkerIndexMigratesFromPresentationV1(t *testing.T) {
+func TestCurrentWorkerDisplayRefusesMissingProjectionRow(t *testing.T) {
 	f := setup(t)
-	for _, stmt := range []string{
-		"DROP TRIGGER active_worker_display_create",
-		"DROP TRIGGER active_worker_display_rename",
-		"DROP TRIGGER active_worker_display_retire",
-		"DROP TRIGGER active_worker_display_unretire",
-		"DROP TABLE active_worker_display",
-		"DROP INDEX workers_project_display_name",
-		"UPDATE metadata SET value='1' WHERE key='schema:project_presentation'",
-	} {
-		if _, err := f.store.DB().ExecContext(t.Context(), stmt); err != nil {
-			t.Fatal(err)
-		}
-	}
 	for _, name := range []string{"Zulu", "Alpha", "Aardvark"} {
-		response := f.call("POST", "/api/v1/projects/"+f.project+"/workers", f.admin, "v1-worker-"+name, map[string]string{"name": name})
+		response := f.call("POST", "/api/v1/projects/"+f.project+"/workers", f.admin, "display-worker-"+name, map[string]string{"name": name})
 		expect(t, response, 200)
 		if name == "Aardvark" {
 			var worker struct{ ID string }
@@ -933,10 +904,6 @@ func TestDefaultWorkerIndexMigratesFromPresentationV1(t *testing.T) {
 			}
 		}
 	}
-	if err := presentation.EnsureSchema(t.Context(), f.store); err != nil {
-		t.Fatal(err)
-	}
-	// Re-enter the already-current startup path after a genuine migration.
 	if err := presentation.EnsureSchema(t.Context(), f.store); err != nil {
 		t.Fatal("current Presentation schema was not accepted:", err)
 	}
@@ -1271,84 +1238,6 @@ func TestCoreOnlyWorkerDisplayIndexSeeksRepresentativeRetainedRange(t *testing.T
 	var stamp string
 	if err := s.DB().QueryRowContext(t.Context(), `SELECT value FROM metadata WHERE key='schema:worker_display_order'`).Scan(&stamp); err != nil || stamp != "1" {
 		t.Fatalf("reopen did not preserve index domain version: %q (%v)", stamp, err)
-	}
-}
-
-func TestCoreDisplayOrderAdoptsExactLegacyPresentationIndexWithoutRebuild(t *testing.T) {
-	// This literal is from Presentation v2's own worker_order.go. V3 left
-	// the index alone. Do not derive the fixture from the current core DDL.
-	const predecessorDDL = `CREATE INDEX workers_project_display_name ON workers(project_id,lower(name),id)`
-	for _, version := range []string{"2", "3"} {
-		t.Run(version, func(t *testing.T) {
-			f := setup(t)
-			if version == "2" {
-				for _, stmt := range []string{
-					"DROP TRIGGER active_worker_display_create",
-					"DROP TRIGGER active_worker_display_rename",
-					"DROP TRIGGER active_worker_display_retire",
-					"DROP TRIGGER active_worker_display_unretire",
-					"DROP TABLE active_worker_display",
-					"UPDATE metadata SET value='2' WHERE key='schema:project_presentation'",
-				} {
-					if _, err := f.store.DB().ExecContext(t.Context(), stmt); err != nil {
-						t.Fatal(err)
-					}
-				}
-			}
-			for _, statement := range []string{
-				"DROP INDEX workers_project_display_name", predecessorDDL,
-				"DELETE FROM metadata WHERE key='schema:worker_display_order'",
-			} {
-				if _, err := f.store.DB().ExecContext(t.Context(), statement); err != nil {
-					t.Fatal(err)
-				}
-			}
-			schemaVersion := func() int {
-				t.Helper()
-				var ddl string
-				if err := f.store.DB().QueryRowContext(t.Context(),
-					"SELECT sql FROM sqlite_schema WHERE name='workers_project_display_name'").Scan(&ddl); err != nil || ddl != predecessorDDL {
-					t.Fatalf("expected canonical legacy index, ddl=%q: %v", ddl, err)
-				}
-				// SQLite advances the schema version on every schema change,
-				// even when a rebuilt index reuses its old root page.
-				var version int
-				if err := f.store.DB().QueryRowContext(t.Context(), "PRAGMA schema_version").Scan(&version); err != nil {
-					t.Fatal(err)
-				}
-				return version
-			}
-			beforeCore := schemaVersion()
-			if err := f.store.Close(); err != nil {
-				t.Fatal(err)
-			}
-			reopened, err := core.Open(t.Context(), f.dir)
-			if err != nil {
-				t.Fatal(err)
-			}
-			f.store = reopened
-			defer reopened.Close()
-			if afterCore := schemaVersion(); afterCore != beforeCore {
-				t.Fatalf("core adoption changed the schema: before=%d after=%d", beforeCore, afterCore)
-			}
-			var coreVersion, presentationVersion string
-			if err := f.store.DB().QueryRowContext(t.Context(), `SELECT
-				(SELECT value FROM metadata WHERE key='schema:worker_display_order'),
-				(SELECT value FROM metadata WHERE key='schema:project_presentation')`).Scan(&coreVersion, &presentationVersion); err != nil || coreVersion != "1" || presentationVersion != version {
-				t.Fatalf("core adoption modified presentation ownership: core=%q presentation=%q (%v)", coreVersion, presentationVersion, err)
-			}
-			if err := presentation.EnsureSchema(t.Context(), f.store); err != nil {
-				t.Fatal(err)
-			}
-			var expectedPresentationDDL int
-			if version == "2" {
-				expectedPresentationDDL = len(presentation.ActiveWorkerDisplaySchemaSQL())
-			}
-			if afterPresentation := schemaVersion(); afterPresentation-beforeCore != expectedPresentationDDL {
-				t.Fatalf("presentation startup made unexpected schema changes: before=%d after=%d want delta=%d",
-					beforeCore, afterPresentation, expectedPresentationDDL)
-			}
-		})
 	}
 }
 

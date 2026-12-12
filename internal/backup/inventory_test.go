@@ -1808,16 +1808,13 @@ func TestProjectMapBackupMatchesStartupApprovalTableDDL(t *testing.T) {
 
 func TestActiveWorkerDisplayBackupValidatesExactProjection(t *testing.T) {
 	ctx := t.Context()
-	f := newRestoreFixture(t)
+	f := newRestoreFixture(t, presentation.EnsureSchema)
 	retired := core.NewID("worker")
 	if _, err := f.store.DB().Exec(`INSERT INTO workers(project_id,id,name) VALUES(?,?,?)`, f.project, retired, "Retired worker"); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := f.store.DB().Exec(`INSERT INTO worker_retirements(project_id,worker_id,retired_at,actor_id) VALUES(?,?,?,?)`,
 		f.project, retired, "2026-11-01T00:00:00Z", f.principal); err != nil {
-		t.Fatal(err)
-	}
-	if err := presentation.EnsureSchema(ctx, f.store); err != nil {
 		t.Fatal(err)
 	}
 	bundle := restoreBundle(t, f)
@@ -1929,76 +1926,6 @@ func TestActiveWorkerDisplayBackupValidatesExactProjection(t *testing.T) {
 				backupCode(t, err, "schema_invalid")
 			}
 		})
-	}
-}
-
-func TestActiveWorkerDisplayBackupPreservesPredecessorPresentation(t *testing.T) {
-	ctx := t.Context()
-	f := newRestoreFixture(t)
-	if err := presentation.EnsureSchema(ctx, f.store); err != nil {
-		t.Fatal(err)
-	}
-	// Reconstruct the exact v2 predecessor in a private working fixture.
-	if _, err := f.store.DB().ExecContext(ctx, `DROP TRIGGER active_worker_display_create;
-		DROP TRIGGER active_worker_display_rename; DROP TRIGGER active_worker_display_retire;
-		DROP TRIGGER active_worker_display_unretire; DROP TABLE active_worker_display;
-		UPDATE metadata SET value='2' WHERE key='schema:project_presentation'`); err != nil {
-		t.Fatal(err)
-	}
-	bundle := restoreBundle(t, f)
-	before := restoreTree(t, bundle.Path)
-	if _, err := Inspect(ctx, bundle.Path); err != nil {
-		t.Fatal("canonical Presentation 2 refused", err)
-	}
-	if after := restoreTree(t, bundle.Path); !reflect.DeepEqual(before, after) {
-		t.Fatal("inspection migrated a Presentation 2 bundle")
-	}
-	t.Run("reserved-projection-name", func(t *testing.T) {
-		candidate := restoreBundle(t, f)
-		mutateBundleSQL(t, candidate.Path, `CREATE INDEX Active_Worker_Display ON projects(name)`)
-		_, err := Inspect(t.Context(), candidate.Path)
-		backupCode(t, err, "backup_invalid")
-	})
-	destination := filepath.Join(t.TempDir(), "inactive")
-	if _, err := Restore(ctx, bundle.Path, destination); err != nil {
-		t.Fatal(err)
-	}
-	db, err := openSnapshot(ctx, filepath.Join(destination, "firecontroller.sqlite"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer db.Close()
-	var version string
-	var hasProjection bool
-	if err := db.QueryRowContext(ctx, `SELECT (SELECT value FROM metadata WHERE key='schema:project_presentation'),
-		EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='active_worker_display')`).Scan(&version, &hasProjection); err != nil || version != "2" || hasProjection {
-		t.Fatalf("restore rewrote predecessor schema: version=%q hasProjection=%t err=%v", version, hasProjection, err)
-	}
-	if err := db.Close(); err != nil {
-		t.Fatal(err)
-	}
-	reopened, err := core.Open(ctx, destination)
-	if err != nil {
-		t.Fatal("startup refused genuine Presentation 2 predecessor", err)
-	}
-	defer reopened.Close()
-	if err := f.store.Close(); err != nil {
-		t.Fatal(err)
-	}
-	source, err := core.Open(ctx, f.dir)
-	if err != nil {
-		t.Fatal("startup refused the active Presentation 2 source", err)
-	}
-	defer source.Close()
-	if err := presentation.EnsureSchema(ctx, source); err != nil {
-		t.Fatal("Presentation 2 could not migrate to its canonical trigger pair", err)
-	}
-	bundle, err = Create(ctx, source, f.dir, filepath.Join(t.TempDir(), "rebundles"))
-	if err != nil {
-		t.Fatal("upgraded predecessor could not be backed up", err)
-	}
-	if _, err = Inspect(ctx, bundle.Path); err != nil {
-		t.Fatal("upgraded predecessor was invalid", err)
 	}
 }
 

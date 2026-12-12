@@ -245,7 +245,7 @@ func TestOutboxProjectionAndCursorSurviveRestart(t *testing.T) {
 	finished := f.send(f.a, f.clientA, f.sender, f.recipient, "handled", "", "")
 	f.transition(f.a, f.clientA, f.recipient, finished.ID, "ack", "")
 	last := f.send(f.a, f.clientA, f.sender, f.recipient, "remaining pending", "", "")
-	if err := inbox.ValidateSnapshot(t.Context(), f.store.DB(), inbox.WorkerCreationSchemaVersion); err != nil {
+	if err := inbox.ValidateSnapshot(t.Context(), f.store.DB()); err != nil {
 		t.Fatal("initial snapshot", err)
 	}
 	path := f.path(f.a, "outbox/"+f.sender)
@@ -269,7 +269,7 @@ func TestOutboxProjectionAndCursorSurviveRestart(t *testing.T) {
 	if err := f.store.DB().QueryRow(`SELECT value FROM metadata WHERE key='schema:inbox'`).Scan(&version); err != nil || version != inbox.WorkerCreationSchemaVersion {
 		t.Fatalf("current inbox stamp=%d, err=%v", version, err)
 	}
-	if err := inbox.ValidateSnapshot(t.Context(), f.store.DB(), version); err != nil {
+	if err := inbox.ValidateSnapshot(t.Context(), f.store.DB()); err != nil {
 		t.Fatal("reopened snapshot", err)
 	}
 	for _, spec := range []struct {
@@ -606,7 +606,7 @@ func TestWorkerOnlyInboxUsesPartialSequenceSeekAfterRestart(t *testing.T) {
 	f := setup(t)
 	oldest := f.send(f.a, f.clientA, f.sender, f.recipient, "ordinary worker message", "", "")
 	f.send(f.a, f.clientA, f.sender, f.recipient, "another ordinary worker message", "", "")
-	if err := inbox.ValidateSnapshot(t.Context(), f.store.DB(), inbox.WorkerCreationSchemaVersion); err != nil {
+	if err := inbox.ValidateSnapshot(t.Context(), f.store.DB()); err != nil {
 		t.Fatal("initial snapshot", err)
 	}
 	if err := f.store.Close(); err != nil {
@@ -617,7 +617,7 @@ func TestWorkerOnlyInboxUsesPartialSequenceSeekAfterRestart(t *testing.T) {
 	if err := f.store.DB().QueryRow(`SELECT value FROM metadata WHERE key='schema:inbox'`).Scan(&version); err != nil || version != inbox.WorkerCreationSchemaVersion {
 		t.Fatalf("current inbox stamp=%d, err=%v", version, err)
 	}
-	if err := inbox.ValidateSnapshot(t.Context(), f.store.DB(), version); err != nil {
+	if err := inbox.ValidateSnapshot(t.Context(), f.store.DB()); err != nil {
 		t.Fatal("reopened snapshot", err)
 	}
 	var sequence int64
@@ -864,7 +864,7 @@ func TestPreparedMessageNativeReadsAndMonotoneReceipts(t *testing.T) {
 	}
 	// A valid short historical ID remains deliverable and can be backed up
 	// even without a native message.sent event.
-	if err := inbox.ValidateSnapshot(t.Context(), f.store.DB(), inbox.WorkerCreationSchemaVersion); err != nil {
+	if err := inbox.ValidateSnapshot(t.Context(), f.store.DB()); err != nil {
 		t.Fatal("snapshot rejected an eventless imported message:", err)
 	}
 	var delivery map[string]any

@@ -11,77 +11,35 @@ import (
 	"github.com/benhook1013/FireController/internal/core"
 )
 
-var schemaOne = []string{`
-CREATE TABLE IF NOT EXISTS inbox_conversations (
- project_id TEXT NOT NULL REFERENCES projects(id),
- id TEXT NOT NULL,
- root_message_id TEXT NOT NULL,
- PRIMARY KEY(project_id,id),
- FOREIGN KEY(project_id,root_message_id) REFERENCES inbox_messages(project_id,id) DEFERRABLE INITIALLY DEFERRED
-);`, `
-CREATE TABLE IF NOT EXISTS inbox_messages (
- sequence INTEGER PRIMARY KEY AUTOINCREMENT,
- project_id TEXT NOT NULL REFERENCES projects(id),
- id TEXT NOT NULL,
- conversation_id TEXT NOT NULL,
- sender_worker_id TEXT NOT NULL,
- recipient_worker_id TEXT NOT NULL,
- reply_to_message_id TEXT,
- body TEXT NOT NULL CHECK(length(CAST(body AS BLOB)) BETWEEN 1 AND 16384),
- created_at TEXT NOT NULL,
- UNIQUE(project_id,id),
- FOREIGN KEY(project_id,conversation_id) REFERENCES inbox_conversations(project_id,id),
- FOREIGN KEY(project_id,sender_worker_id) REFERENCES workers(project_id,id),
- FOREIGN KEY(project_id,recipient_worker_id) REFERENCES workers(project_id,id),
- FOREIGN KEY(project_id,reply_to_message_id) REFERENCES inbox_messages(project_id,id)
-);`, `
-CREATE TABLE IF NOT EXISTS inbox_recipient_state (
- project_id TEXT NOT NULL,
- message_id TEXT NOT NULL,
- worker_id TEXT NOT NULL,
- seen INTEGER NOT NULL DEFAULT 0 CHECK(seen IN (0,1)),
- acknowledged INTEGER NOT NULL DEFAULT 0 CHECK(acknowledged IN (0,1) AND acknowledged <= seen),
- revision INTEGER NOT NULL DEFAULT 1 CHECK(revision >= 1),
- PRIMARY KEY(project_id,message_id,worker_id),
- FOREIGN KEY(project_id,message_id) REFERENCES inbox_messages(project_id,id),
- FOREIGN KEY(project_id,worker_id) REFERENCES workers(project_id,id)
-);`,
-	`CREATE INDEX IF NOT EXISTS inbox_recipient_page ON inbox_messages(project_id,recipient_worker_id,sequence)`,
-	`CREATE INDEX IF NOT EXISTS inbox_conversation_page ON inbox_messages(project_id,conversation_id,sequence)`}
-
 const rootCountIndexSQL = `CREATE INDEX inbox_conversation_roots ON inbox_messages(project_id,conversation_id) WHERE reply_to_message_id IS NULL`
 
-func validateMessageTable(ctx context.Context, q queryer, version int) error {
+func validateMessageTable(ctx context.Context, q queryer) error {
 	var ddl sql.NullString
 	err := q.QueryRowContext(ctx, `SELECT CASE WHEN length(CAST(sql AS BLOB))<=16384 THEN sql END
 		FROM sqlite_schema WHERE type='table' AND name='inbox_messages'`).Scan(&ddl)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return normalizeInboxSchemaReadError(err)
 	}
-	expected := SchemaSQL(version)[1]
-	if version >= WorkerCreationSchemaVersion {
-		var asciiBytes int
-		if err := q.QueryRowContext(ctx, "SELECT octet_length('a')").Scan(&asciiBytes); err != nil {
-			return normalizeInboxSchemaReadError(err)
-		}
-		if asciiBytes == 2 {
-			expected = utf16MessageTableSQL(expected)
-		}
+	expected := inboxMessageTableSQL
+	var asciiBytes int
+	if err := q.QueryRowContext(ctx, "SELECT octet_length('a')").Scan(&asciiBytes); err != nil {
+		return normalizeInboxSchemaReadError(err)
 	}
-	if !ddl.Valid || inboxDefinition(ddl.String) != inboxDefinition(expected) {
+	if asciiBytes == 2 {
+		expected = utf16MessageTableSQL(expected)
+	}
+	if !ddl.Valid || !matchInboxDDL(ddl.String, expected) {
 		return core.Fail("schema_invalid", "Inbox message table is unavailable.", 500)
 	}
-	if version >= WorkerCreationSchemaVersion {
-		var restricted bool
-		err := q.QueryRowContext(ctx, `SELECT EXISTS(
-			SELECT 1 FROM pragma_index_list('inbox_messages') WHERE origin='c' AND "unique"=1
-		)`).Scan(&restricted)
-		if err != nil {
-			return normalizeInboxSchemaReadError(err)
-		}
-		if restricted {
-			return core.Fail("schema_invalid", "Inbox message table is unavailable.", 500)
-		}
+	var restricted bool
+	err = q.QueryRowContext(ctx, `SELECT EXISTS(
+		SELECT 1 FROM pragma_index_list('inbox_messages') WHERE origin='c' AND "unique"=1
+	)`).Scan(&restricted)
+	if err != nil {
+		return normalizeInboxSchemaReadError(err)
+	}
+	if restricted {
+		return core.Fail("schema_invalid", "Inbox message table is unavailable.", 500)
 	}
 	return nil
 }
@@ -95,13 +53,13 @@ func validateConversationTable(ctx context.Context, q queryer) error {
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return normalizeInboxSchemaReadError(err)
 	}
-	if !ddl.Valid || inboxDefinition(ddl.String) != inboxDefinition(schemaOne[0]) {
+	if !ddl.Valid || inboxDefinition(ddl.String) != inboxDefinition(inboxConversationTableSQL) {
 		return core.Fail("schema_invalid", "Inbox conversation table is unavailable.", 500)
 	}
 	return nil
 }
 
-// The receipt table has the same canonical layout in every Inbox version.
+// Receipt writes rely on the stored state and revision constraints.
 func validateRecipientStateTable(ctx context.Context, q queryer) error {
 	var ddl sql.NullString
 	err := q.QueryRowContext(ctx, `SELECT CASE WHEN length(CAST(sql AS BLOB))<=16384 THEN sql END
@@ -109,93 +67,20 @@ func validateRecipientStateTable(ctx context.Context, q queryer) error {
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return normalizeInboxSchemaReadError(err)
 	}
-	if !ddl.Valid || inboxDefinition(ddl.String) != inboxDefinition(schemaOne[2]) {
+	if !ddl.Valid || inboxDefinition(ddl.String) != inboxDefinition(inboxRecipientStateTableSQL) {
 		return core.Fail("schema_invalid", "Inbox recipient state table is unavailable.", 500)
 	}
 	return nil
 }
 
-func validateRootCountIndex(ctx context.Context, q queryer) error {
-	var ddl sql.NullString
-	err := q.QueryRowContext(ctx, `SELECT CASE WHEN length(CAST(sql AS BLOB))<=16384 THEN sql END FROM sqlite_schema WHERE type='index' AND name='inbox_conversation_roots' AND tbl_name='inbox_messages'`).Scan(&ddl)
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return normalizeInboxSchemaReadError(err)
-	}
-	if errors.Is(err, sql.ErrNoRows) || !ddl.Valid || inboxDefinition(ddl.String) != inboxDefinition(rootCountIndexSQL) {
-		return core.Fail("schema_invalid", "Inbox conversation root index is unavailable.", 500)
-	}
-	return nil
-}
-
 const recipientWorkerPageIndexSQL = `CREATE INDEX inbox_recipient_worker_page ON inbox_messages(project_id,recipient_worker_id,sequence) WHERE origin_kind='worker'`
-
-func validateRecipientWorkerPageIndex(ctx context.Context, q queryer) error {
-	var ddl sql.NullString
-	err := q.QueryRowContext(ctx, `SELECT CASE WHEN length(CAST(sql AS BLOB))<=16384 THEN sql END
-		FROM sqlite_schema WHERE type='index' AND name='inbox_recipient_worker_page' AND tbl_name='inbox_messages'`).Scan(&ddl)
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return normalizeInboxSchemaReadError(err)
-	}
-	if errors.Is(err, sql.ErrNoRows) || !ddl.Valid || inboxDefinition(ddl.String) != inboxDefinition(recipientWorkerPageIndexSQL) {
-		return core.Fail("schema_invalid", "The required worker inbox page index is missing or incompatible.", 500)
-	}
-	return nil
-}
+const senderPageIndexSQL = `CREATE INDEX inbox_sender_page ON inbox_messages(project_id,sender_worker_id,sequence)`
 
 const (
 	recipientUnreadWhere     = "outbox_state<2"
 	recipientPendingWhere    = "outbox_state<3"
 	recipientWorkerOnlyWhere = "origin_kind='worker'"
 )
-
-var recipientFilterIndexes = []struct{ name, predicate string }{
-	{"inbox_recipient_unread_page", recipientUnreadWhere},
-	{"inbox_recipient_pending_page", recipientPendingWhere},
-	{"inbox_recipient_worker_unread_page", recipientUnreadWhere + " AND " + recipientWorkerOnlyWhere},
-	{"inbox_recipient_worker_pending_page", recipientPendingWhere + " AND " + recipientWorkerOnlyWhere},
-}
-
-func recipientFilterIndexSQL() []string {
-	ddl := make([]string, 0, len(recipientFilterIndexes))
-	for _, index := range recipientFilterIndexes {
-		ddl = append(ddl, "CREATE INDEX "+index.name+" ON inbox_messages(project_id,recipient_worker_id,sequence) WHERE "+index.predicate)
-	}
-	return ddl
-}
-
-func validateRecipientFilterIndexes(ctx context.Context, q queryer) error {
-	definitions := recipientFilterIndexSQL()
-	for i, index := range recipientFilterIndexes {
-		var ddl sql.NullString
-		err := q.QueryRowContext(ctx, `SELECT CASE WHEN length(CAST(sql AS BLOB))<=16384 THEN sql END
-			FROM sqlite_schema WHERE type='index' AND name=? AND tbl_name='inbox_messages'`, index.name).Scan(&ddl)
-		if err != nil && !errors.Is(err, sql.ErrNoRows) {
-			return err
-		}
-		if errors.Is(err, sql.ErrNoRows) || !ddl.Valid || inboxDefinition(ddl.String) != inboxDefinition(definitions[i]) {
-			return core.Fail("schema_invalid", "A required inbox recipient index is missing or incompatible.", 500)
-		}
-	}
-	return nil
-}
-
-const senderPageIndexSQL = `CREATE INDEX inbox_sender_page ON inbox_messages(project_id,sender_worker_id,sequence)`
-
-func validateSenderPageIndex(ctx context.Context, q queryer) error {
-	var ddl sql.NullString
-	err := q.QueryRowContext(ctx, `SELECT CASE WHEN length(CAST(sql AS BLOB))<=16384 THEN sql END FROM sqlite_schema WHERE type='index' AND name='inbox_sender_page' AND tbl_name='inbox_messages'`).Scan(&ddl)
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return normalizeInboxSchemaReadError(err)
-	}
-	if errors.Is(err, sql.ErrNoRows) || !ddl.Valid || inboxDefinition(ddl.String) != inboxDefinition(senderPageIndexSQL) {
-		return core.Fail("schema_invalid", "Inbox sender page index is missing or incompatible.", 500)
-	}
-	return nil
-}
-
-// The retained value is a routing aid, never an independent receipt. Missing
-// receipt state stays selectable so a filtered page can refuse it.
-const outboxProjectionColumn = "outbox_state INTEGER NOT NULL DEFAULT 0 CHECK(outbox_state BETWEEN 0 AND 3)"
 
 const (
 	outboxUnreadWhere            = "origin_kind='worker' AND outbox_state<2"
@@ -220,49 +105,24 @@ func OutboxProjectionTriggerSQL() map[string]string {
 	}
 }
 
-// SchemaSQL retains the exact supported bundle layouts; reads never upgrade them.
-func SchemaSQL(version int) []string {
-	out := append([]string(nil), schemaOne...)
-	if version >= 2 {
-		out[1] = strings.Replace(out[1], "sender_worker_id TEXT NOT NULL,", "sender_worker_id TEXT,\n origin_kind TEXT NOT NULL DEFAULT 'worker' CHECK((origin_kind='worker' AND sender_worker_id IS NOT NULL) OR (origin_kind='controller' AND sender_worker_id IS NULL AND reply_to_message_id IS NULL)),", 1)
+// SchemaSQL returns the current Inbox definitions for schema fixtures.
+func SchemaSQL() []string {
+	statements := make([]string, 0, len(currentInboxSchema))
+	for _, object := range currentInboxSchema {
+		statements = append(statements, object.SQL)
 	}
-	if version >= 3 {
-		out = append(out, senderPageIndexSQL)
-	}
-	if version >= 4 {
-		// SQLite inserts the appended column before the first table constraint.
-		out[1] = strings.Replace(out[1], "created_at TEXT NOT NULL,", "created_at TEXT NOT NULL, "+outboxProjectionColumn+",", 1)
-		out = append(out, outboxUnreadIndexSQL, outboxUnacknowledgedIndexSQL, outboxInsertTriggerSQL, outboxUpdateTriggerSQL, outboxDeleteTriggerSQL)
-	}
-	if version >= 5 {
-		out = append(out, rootCountIndexSQL)
-	}
-	if version >= 6 {
-		out = append(out, recipientWorkerPageIndexSQL)
-	}
-	if version >= 7 {
-		out = append(out, recipientFilterIndexSQL()...)
-	}
-	if version >= WorkerCreationSchemaVersion {
-		out = append(out, workerCreationTableSQL)
-	}
-	return out
+	return statements
 }
-
-// NativeWorkerHandlingSchemaVersion introduces a durable event allocator
-// boundary. It does not rewrite old receipts/events or expose a wire field.
-const NativeWorkerHandlingSchemaVersion = 8
 
 const NativeWorkerHandlingCutoverKey = "inbox:native_worker_handling_through_sequence"
 
 // ValidateCurrentPhysicalSchema checks the physical Inbox objects required by
 // current readers and writes before a current-schema restore can be activated.
-// It does not evaluate migration namespaces or authorize any older schema.
 func ValidateCurrentPhysicalSchema(ctx context.Context, q queryer) error {
 	if err := validateConversationTable(ctx, q); err != nil {
 		return err
 	}
-	if err := validateMessageTable(ctx, q, WorkerCreationSchemaVersion); err != nil {
+	if err := validateMessageTable(ctx, q); err != nil {
 		return err
 	}
 	if err := validateRecipientStateTable(ctx, q); err != nil {
@@ -271,8 +131,11 @@ func ValidateCurrentPhysicalSchema(ctx context.Context, q queryer) error {
 	if err := validateCurrentInboxBase(ctx, q); err != nil {
 		return err
 	}
-	for _, ddl := range SchemaSQL(WorkerCreationSchemaVersion)[len(schemaOne):] {
-		if err := validateInboxSchemaObject(ctx, q, ddl); err != nil {
+	for _, object := range currentInboxSchema {
+		if object.Type == "table" {
+			continue
+		}
+		if err := validateInboxSchemaObject(ctx, q, object); err != nil {
 			return err
 		}
 	}
@@ -311,11 +174,6 @@ func validateCurrentInboxBase(ctx context.Context, q queryer) error {
 	if restrictedConversation {
 		return core.Fail("schema_invalid", "Inbox conversations table has unsupported uniqueness.", 500)
 	}
-	for _, ddl := range schemaOne[3:] {
-		if err := validateInboxSchemaObject(ctx, q, ddl); err != nil {
-			return err
-		}
-	}
 	return nil
 }
 
@@ -324,9 +182,9 @@ func validateCurrentInboxBase(ctx context.Context, q queryer) error {
 // partial indexes (whose exact DDL is checked separately) may filter rows.
 func validateCurrentInboxIndexKinds(ctx context.Context, q queryer) error {
 	var partialNames []any
-	for _, ddl := range SchemaSQL(WorkerCreationSchemaVersion) {
-		if strings.HasPrefix(ddl, "CREATE INDEX ") && strings.Contains(ddl, " WHERE ") {
-			partialNames = append(partialNames, strings.Fields(ddl)[2])
+	for _, object := range currentInboxSchema {
+		if object.Type == "index" && strings.Contains(object.SQL, " WHERE ") {
+			partialNames = append(partialNames, object.Name)
 		}
 	}
 	placeholders := strings.TrimSuffix(strings.Repeat("?,", len(partialNames)), ",")
@@ -350,20 +208,14 @@ func validateCurrentInboxIndexKinds(ctx context.Context, q queryer) error {
 	return nil
 }
 
-func validateInboxSchemaObject(ctx context.Context, q queryer, ddl string) error {
-	definition := inboxDefinition(ddl)
-	words := strings.Fields(definition)
-	kind, name := strings.ToLower(words[1]), words[2]
-	if kind == "table" { // worker-creation has its own physical contract.
-		return nil
-	}
+func validateInboxSchemaObject(ctx context.Context, q queryer, object core.SchemaObject) error {
 	var raw sql.NullString
 	err := q.QueryRowContext(ctx, `SELECT CASE WHEN length(CAST(sql AS BLOB))<=16384 THEN sql END
-FROM sqlite_schema WHERE name=? AND type=?`, name, kind).Scan(&raw)
+FROM sqlite_schema WHERE name=? AND type=? AND tbl_name=?`, object.Name, object.Type, object.Table).Scan(&raw)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return normalizeInboxSchemaReadError(err)
 	}
-	if !raw.Valid || inboxDefinition(raw.String) != definition {
+	if !raw.Valid || !matchInboxDDL(raw.String, object.SQL) {
 		return core.Fail("schema_invalid", "A required Inbox schema object is unavailable.", 500)
 	}
 	return nil
@@ -418,14 +270,13 @@ func validateWorkerCreationTable(ctx context.Context, q queryer) error {
 	return nil
 }
 
-// ValidateWorkerCreationPredecessor checks the physical namespace of a
-// database stamped before Inbox 9, including an uninstalled Inbox domain.
-func ValidateWorkerCreationPredecessor(ctx context.Context, q queryer) error {
+// ValidateUninstalledSchema rejects an Inbox witness without its schema domain.
+func ValidateUninstalledSchema(ctx context.Context, q queryer) error {
 	var occupied bool
 	err := q.QueryRowContext(ctx, `SELECT EXISTS(
 		SELECT 1 FROM sqlite_schema WHERE type IN ('table','index','view')
 		 AND name COLLATE NOCASE='inbox_worker_creation'
-	) OR EXISTS(SELECT 1 FROM metadata WHERE key=?)`, WorkerCreationCutoverKey).Scan(&occupied)
+	) OR EXISTS(SELECT 1 FROM metadata WHERE key IN (?,?))`, WorkerCreationCutoverKey, NativeWorkerHandlingCutoverKey).Scan(&occupied)
 	if err != nil {
 		return core.NormalizeStorageError(err)
 	}
@@ -454,18 +305,9 @@ func inboxMessageHighWater(ctx context.Context, q queryer) (int64, error) {
 
 // ValidateWorkerCreationBoundary verifies the v9 boundary before activation,
 // or the exact allocator that Inbox 2 through 8 retains across the upgrade.
-func ValidateWorkerCreationBoundary(ctx context.Context, q queryer, version int) error {
-	if version >= WorkerCreationSchemaVersion {
-		_, err := readWorkerCreationCutover(ctx, q)
-		return err
-	}
-	// V1 is rebuilt and normalizes the allocator before the cutover;
-	// the v2+ layouts preserve it as-is.
-	if version >= 2 {
-		_, err := inboxMessageHighWater(ctx, q)
-		return err
-	}
-	return nil
+func ValidateWorkerCreationBoundary(ctx context.Context, q queryer) error {
+	_, err := readWorkerCreationCutover(ctx, q)
+	return err
 }
 
 // A canonical nonnegative int64 fence uses at most 19 decimal digits. The
@@ -515,19 +357,9 @@ func inboxEventHighWater(ctx context.Context, q queryer) (int64, error) {
 
 // ValidateNativeWorkerHandlingBoundary shares startup's exact event fence
 // admission with backup activation, without rewriting any retained records.
-func ValidateNativeWorkerHandlingBoundary(ctx context.Context, q queryer, version int) error {
-	if version >= NativeWorkerHandlingSchemaVersion {
-		_, err := readNativeWorkerHandlingCutover(ctx, q)
-		return err
-	}
-	var premature bool
-	if err := q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM metadata WHERE key=?)`, NativeWorkerHandlingCutoverKey).Scan(&premature); err != nil {
-		return err
-	}
-	if premature {
-		return inboxCutoverInvalid()
-	}
-	return nil
+func ValidateNativeWorkerHandlingBoundary(ctx context.Context, q queryer) error {
+	_, err := readNativeWorkerHandlingCutover(ctx, q)
+	return err
 }
 
 func readNativeWorkerHandlingCutover(ctx context.Context, q queryer) (int64, error) {
@@ -559,26 +391,15 @@ func utf16MessageTableSQL(ddl string) string {
 	return strings.Replace(ddl, "BETWEEN 1 AND 16384", "BETWEEN 1 AND 32768", 1)
 }
 
-var currentInboxSchema = []core.SchemaObject{
-	{Type: "table", Name: "inbox_conversations", Table: "inbox_conversations", SQL: `CREATE TABLE inbox_conversations (
+const inboxConversationTableSQL = `CREATE TABLE inbox_conversations (
  project_id TEXT NOT NULL REFERENCES projects(id),
  id TEXT NOT NULL,
  root_message_id TEXT NOT NULL,
  PRIMARY KEY(project_id,id),
  FOREIGN KEY(project_id,root_message_id) REFERENCES inbox_messages(project_id,id) DEFERRABLE INITIALLY DEFERRED
-)`},
-	{Type: "table", Name: "inbox_recipient_state", Table: "inbox_recipient_state", SQL: `CREATE TABLE inbox_recipient_state (
- project_id TEXT NOT NULL,
- message_id TEXT NOT NULL,
- worker_id TEXT NOT NULL,
- seen INTEGER NOT NULL DEFAULT 0 CHECK(seen IN (0,1)),
- acknowledged INTEGER NOT NULL DEFAULT 0 CHECK(acknowledged IN (0,1) AND acknowledged <= seen),
- revision INTEGER NOT NULL DEFAULT 1 CHECK(revision >= 1),
- PRIMARY KEY(project_id,message_id,worker_id),
- FOREIGN KEY(project_id,message_id) REFERENCES inbox_messages(project_id,id),
- FOREIGN KEY(project_id,worker_id) REFERENCES workers(project_id,id)
-)`},
-	{Type: "table", Name: "inbox_messages", Table: "inbox_messages", SQL: `CREATE TABLE "inbox_messages" (
+)`
+
+const inboxMessageTableSQL = `CREATE TABLE "inbox_messages" (
  sequence INTEGER PRIMARY KEY AUTOINCREMENT,
  project_id TEXT NOT NULL REFERENCES projects(id),
  id TEXT NOT NULL,
@@ -594,7 +415,24 @@ var currentInboxSchema = []core.SchemaObject{
  FOREIGN KEY(project_id,sender_worker_id) REFERENCES workers(project_id,id),
  FOREIGN KEY(project_id,recipient_worker_id) REFERENCES workers(project_id,id),
  FOREIGN KEY(project_id,reply_to_message_id) REFERENCES inbox_messages(project_id,id)
-)`},
+)`
+
+const inboxRecipientStateTableSQL = `CREATE TABLE inbox_recipient_state (
+ project_id TEXT NOT NULL,
+ message_id TEXT NOT NULL,
+ worker_id TEXT NOT NULL,
+ seen INTEGER NOT NULL DEFAULT 0 CHECK(seen IN (0,1)),
+ acknowledged INTEGER NOT NULL DEFAULT 0 CHECK(acknowledged IN (0,1) AND acknowledged <= seen),
+ revision INTEGER NOT NULL DEFAULT 1 CHECK(revision >= 1),
+ PRIMARY KEY(project_id,message_id,worker_id),
+ FOREIGN KEY(project_id,message_id) REFERENCES inbox_messages(project_id,id),
+ FOREIGN KEY(project_id,worker_id) REFERENCES workers(project_id,id)
+)`
+
+var currentInboxSchema = []core.SchemaObject{
+	{Type: "table", Name: "inbox_conversations", Table: "inbox_conversations", SQL: inboxConversationTableSQL},
+	{Type: "table", Name: "inbox_messages", Table: "inbox_messages", SQL: inboxMessageTableSQL},
+	{Type: "table", Name: "inbox_recipient_state", Table: "inbox_recipient_state", SQL: inboxRecipientStateTableSQL},
 	{Type: "table", Name: "inbox_worker_creation", Table: "inbox_worker_creation", SQL: workerCreationTableSQL},
 	{Type: "index", Name: "inbox_recipient_page", Table: "inbox_messages", SQL: `CREATE INDEX inbox_recipient_page ON inbox_messages(project_id,recipient_worker_id,sequence)`},
 	{Type: "index", Name: "inbox_conversation_page", Table: "inbox_messages", SQL: `CREATE INDEX inbox_conversation_page ON inbox_messages(project_id,conversation_id,sequence)`},
@@ -603,10 +441,10 @@ var currentInboxSchema = []core.SchemaObject{
 	{Type: "index", Name: "inbox_sender_unacknowledged_page", Table: "inbox_messages", SQL: outboxUnacknowledgedIndexSQL},
 	{Type: "index", Name: "inbox_conversation_roots", Table: "inbox_messages", SQL: rootCountIndexSQL},
 	{Type: "index", Name: "inbox_recipient_worker_page", Table: "inbox_messages", SQL: recipientWorkerPageIndexSQL},
-	{Type: "index", Name: "inbox_recipient_unread_page", Table: "inbox_messages", SQL: `CREATE INDEX inbox_recipient_unread_page ON inbox_messages(project_id,recipient_worker_id,sequence) WHERE outbox_state<2`},
-	{Type: "index", Name: "inbox_recipient_pending_page", Table: "inbox_messages", SQL: `CREATE INDEX inbox_recipient_pending_page ON inbox_messages(project_id,recipient_worker_id,sequence) WHERE outbox_state<3`},
-	{Type: "index", Name: "inbox_recipient_worker_unread_page", Table: "inbox_messages", SQL: `CREATE INDEX inbox_recipient_worker_unread_page ON inbox_messages(project_id,recipient_worker_id,sequence) WHERE outbox_state<2 AND origin_kind='worker'`},
-	{Type: "index", Name: "inbox_recipient_worker_pending_page", Table: "inbox_messages", SQL: `CREATE INDEX inbox_recipient_worker_pending_page ON inbox_messages(project_id,recipient_worker_id,sequence) WHERE outbox_state<3 AND origin_kind='worker'`},
+	{Type: "index", Name: "inbox_recipient_unread_page", Table: "inbox_messages", SQL: "CREATE INDEX inbox_recipient_unread_page ON inbox_messages(project_id,recipient_worker_id,sequence) WHERE " + recipientUnreadWhere},
+	{Type: "index", Name: "inbox_recipient_pending_page", Table: "inbox_messages", SQL: "CREATE INDEX inbox_recipient_pending_page ON inbox_messages(project_id,recipient_worker_id,sequence) WHERE " + recipientPendingWhere},
+	{Type: "index", Name: "inbox_recipient_worker_unread_page", Table: "inbox_messages", SQL: "CREATE INDEX inbox_recipient_worker_unread_page ON inbox_messages(project_id,recipient_worker_id,sequence) WHERE " + recipientUnreadWhere + " AND " + recipientWorkerOnlyWhere},
+	{Type: "index", Name: "inbox_recipient_worker_pending_page", Table: "inbox_messages", SQL: "CREATE INDEX inbox_recipient_worker_pending_page ON inbox_messages(project_id,recipient_worker_id,sequence) WHERE " + recipientPendingWhere + " AND " + recipientWorkerOnlyWhere},
 	{Type: "trigger", Name: "inbox_outbox_receipt_insert", Table: "inbox_recipient_state", SQL: outboxInsertTriggerSQL},
 	{Type: "trigger", Name: "inbox_outbox_receipt_update", Table: "inbox_recipient_state", SQL: outboxUpdateTriggerSQL},
 	{Type: "trigger", Name: "inbox_outbox_receipt_delete", Table: "inbox_recipient_state", SQL: outboxDeleteTriggerSQL},

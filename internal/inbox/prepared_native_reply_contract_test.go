@@ -52,7 +52,7 @@ WHERE project_id=? AND message_id=? AND worker_id=?`, f.a, rootID, f.recipient).
 	if err := inbox.ValidatePreparedMessageSnapshot(ctx, db, f.a, leafID, conversation, reply.ID, leaf); err != nil {
 		t.Fatal("per-message historical validator rejected a native parent", err)
 	}
-	if err := inbox.ValidateSnapshot(ctx, db, inbox.WorkerCreationSchemaVersion); err != nil {
+	if err := inbox.ValidateSnapshot(ctx, db); err != nil {
 		t.Fatal("valid prepared reply ancestry through a native parent was rejected", err)
 	}
 }

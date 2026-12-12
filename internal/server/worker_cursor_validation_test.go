@@ -11,12 +11,12 @@ import (
 
 func TestWorkerCursorValidationPrecedesAppearanceRead(t *testing.T) {
 	f := setup(t)
-	project := f.project(t, "owner/one")
-	f.worker(t, project, "Alpha")
-	f.worker(t, project, "Beta")
 	if err := presentation.EnsureSchema(t.Context(), f.store); err != nil {
 		t.Fatal(err)
 	}
+	project := f.project(t, "owner/one")
+	f.worker(t, project, "Alpha")
+	f.worker(t, project, "Beta")
 	path := "/api/v1/projects/" + project + "/workers?limit=1"
 	first := require(t, request(f.handler, http.MethodGet, path, f.admin, "", "", ""), http.StatusOK)
 	cursor, ok := first["cursor"].(string)

@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"strconv"
 
 	"github.com/benhook1013/FireController/internal/core"
 )
@@ -15,16 +16,14 @@ func ValidateSnapshot(ctx context.Context, tx *sql.Tx) error {
 	if err := tx.QueryRowContext(ctx, `SELECT value FROM metadata WHERE key='schema:project_presentation'`).Scan(&schema); err != nil {
 		return err
 	}
-	if schema != "1" && schema != "2" && schema != "3" {
+	if schema != strconv.Itoa(SchemaVersion) {
 		return unavailable()
 	}
-	if schema != "1" {
-		if err := core.ValidateWorkerDisplayOrderIndex(ctx, tx, true); err != nil {
-			if contextErr := ctx.Err(); contextErr != nil {
-				return contextErr
-			}
-			return unavailable()
+	if err := core.ValidateWorkerDisplayOrderIndex(ctx, tx, true); err != nil {
+		if contextErr := ctx.Err(); contextErr != nil {
+			return contextErr
 		}
+		return unavailable()
 	}
 	rows, err := tx.QueryContext(ctx, `SELECT project_id FROM project_presentations ORDER BY project_id`)
 	if err != nil {

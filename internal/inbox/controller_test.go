@@ -182,7 +182,7 @@ func TestControllerInboxDurableDedupeOriginProjectionAndOneWay(t *testing.T) {
 	if delivery.Code != 200 || !strings.Contains(delivery.Body.String(), `"acknowledged":true`) {
 		t.Fatal(delivery.Code, delivery.Body.String())
 	}
-	if err := inbox.ValidateSnapshot(t.Context(), f.store.DB(), inbox.WorkerCreationSchemaVersion); err != nil {
+	if err := inbox.ValidateSnapshot(t.Context(), f.store.DB()); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -453,20 +453,20 @@ func TestInboxSenderIndexStartupAndSnapshot(t *testing.T) {
 	if err := store.DB().QueryRow(`EXPLAIN QUERY PLAN SELECT sequence,id FROM inbox_messages WHERE project_id=? AND sender_worker_id=? AND sequence<? ORDER BY sequence DESC LIMIT 20`, "p", "s", 100).Scan(&id, &parent, &unused, &plan); err != nil || !strings.Contains(plan, "USING INDEX inbox_sender_page") {
 		t.Fatalf("outbox lookup misses sender index: %q (%v)", plan, err)
 	}
-	if err := inbox.ValidateSnapshot(t.Context(), store.DB(), inbox.WorkerCreationSchemaVersion); err != nil {
+	if err := inbox.ValidateSnapshot(t.Context(), store.DB()); err != nil {
 		t.Fatal("canonical current snapshot", err)
 	}
 	if _, err := store.DB().Exec("DROP INDEX inbox_recipient_worker_page"); err != nil {
 		t.Fatal(err)
 	}
-	if err := inbox.ValidateSnapshot(t.Context(), store.DB(), inbox.WorkerCreationSchemaVersion); err == nil {
+	if err := inbox.ValidateSnapshot(t.Context(), store.DB()); err == nil {
 		t.Fatal("accepted current snapshot missing worker recipient index")
 	}
 	const workerRecipientIndex = "CREATE INDEX inbox_recipient_worker_page ON inbox_messages(project_id,recipient_worker_id,sequence) WHERE origin_kind='worker'"
 	if _, err := store.DB().Exec(workerRecipientIndex); err != nil {
 		t.Fatal(err)
 	}
-	if err := inbox.ValidateSnapshot(t.Context(), store.DB(), inbox.WorkerCreationSchemaVersion); err != nil {
+	if err := inbox.ValidateSnapshot(t.Context(), store.DB()); err != nil {
 		t.Fatal("snapshot rejected the restored recipient index before sender corruption:", err)
 	}
 	if err := inbox.EnsureSchema(t.Context(), store); err != nil {
@@ -479,7 +479,7 @@ func TestInboxSenderIndexStartupAndSnapshot(t *testing.T) {
 		if _, err := store.DB().Exec(ddl); err != nil {
 			t.Fatal(err)
 		}
-		if err := inbox.ValidateSnapshot(t.Context(), store.DB(), inbox.WorkerCreationSchemaVersion); err == nil {
+		if err := inbox.ValidateSnapshot(t.Context(), store.DB()); err == nil {
 			t.Fatalf("accepted a noncanonical current snapshot after %q", ddl)
 		}
 		var failure *core.Error
@@ -498,7 +498,7 @@ func TestInboxStartupRejectsMalformedRetainedReceiptTable(t *testing.T) {
 				t.Fatal(err)
 			}
 			t.Cleanup(func() { _ = store.Close() })
-			ddl := append([]string(nil), inbox.SchemaSQL(version)...)
+			ddl := append([]string(nil), inbox.SchemaSQL()...)
 			original := ddl[2]
 			ddl[2] = strings.Replace(original, " AND acknowledged <= seen", "", 1)
 			if ddl[2] == original {
@@ -576,7 +576,7 @@ func TestControllerNoticeRejectsActorOutsideReplayContract(t *testing.T) {
 		t.Fatal("invalid actor retained a notice")
 	}
 	controllerNotice(t, f, "test-valid-service-actor", f.recipient, "A notice")
-	if err := inbox.ValidateSnapshot(t.Context(), f.store.DB(), inbox.WorkerCreationSchemaVersion); err != nil {
+	if err := inbox.ValidateSnapshot(t.Context(), f.store.DB()); err != nil {
 		t.Fatal("valid actor must produce a replayable notice", err)
 	}
 }
@@ -708,7 +708,7 @@ func TestControllerInboxEventInsertFailureRollsBackEveryNoticeRow(t *testing.T) 
 	if err := db.QueryRowContext(ctx, "SELECT count(*) FROM events WHERE resource_id=? AND event_type='message.sent'", id).Scan(&events); err != nil || events != 1 {
 		t.Fatalf("successful retry must publish one event: %d (%v)", events, err)
 	}
-	if err := inbox.ValidateSnapshot(ctx, db, inbox.WorkerCreationSchemaVersion); err != nil {
+	if err := inbox.ValidateSnapshot(ctx, db); err != nil {
 		t.Fatal("retry did not commit a complete notice:", err)
 	}
 }
@@ -725,7 +725,7 @@ func TestControllerNoticeRetryAndSnapshotAcrossSQLiteEncodings(t *testing.T) {
 			if replay := controllerNoticeAs(t, f, "service-lifecycle-rebound", "encoding-check", f.recipient, "Ordinary lifecycle status"); replay != id {
 				t.Fatalf("acknowledgment changed replay notice ID: %q, want %q", replay, id)
 			}
-			if err := inbox.ValidateSnapshot(t.Context(), f.store.DB(), inbox.WorkerCreationSchemaVersion); err != nil {
+			if err := inbox.ValidateSnapshot(t.Context(), f.store.DB()); err != nil {
 				t.Fatalf("validate snapshot with an acknowledged Controller notice: %v", err)
 			}
 		})

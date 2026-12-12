@@ -31,7 +31,7 @@ type mutationFixture struct {
 	providerCalls          atomic.Int64
 }
 
-func newMutationFixture(t *testing.T) *mutationFixture {
+func newMutationFixture(t *testing.T, extraSchemas ...func(context.Context, *core.Store) error) *mutationFixture {
 	t.Helper()
 	ctx := context.Background()
 	dir := filepath.Join(t.TempDir(), "private")
@@ -45,6 +45,11 @@ func newMutationFixture(t *testing.T) *mutationFixture {
 	}
 	if err := inbox.EnsureSchema(ctx, store); err != nil {
 		t.Fatal(err)
+	}
+	for _, ensure := range extraSchemas {
+		if err := ensure(t.Context(), store); err != nil {
+			t.Fatal(err)
+		}
 	}
 	adminData, err := os.ReadFile(filepath.Join(dir, "bootstrap-admin.token"))
 	if err != nil {

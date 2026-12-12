@@ -41,18 +41,6 @@ func setup(t *testing.T) *fixture {
 	return setupWithInboxSchema(t, inbox.EnsureSchema)
 }
 
-func inboxPredecessorForTest(version int) func(context.Context, *core.Store) error {
-	return func(ctx context.Context, store *core.Store) error {
-		steps := make([][]string, version)
-		steps[version-1] = inbox.SchemaSQL(version)
-		return store.EnsureSchema(ctx, "inbox", steps...)
-	}
-}
-
-func installInboxSevenForTest(ctx context.Context, store *core.Store) error {
-	return inboxPredecessorForTest(7)(ctx, store)
-}
-
 func setupWithInboxSchema(t *testing.T, initialize func(context.Context, *core.Store) error) *fixture {
 	t.Helper()
 	return setupWithInboxEncoding(t, initialize, false)
@@ -259,8 +247,8 @@ type page struct {
 	RootMessageID string `json:"root_message_id"`
 }
 
-// seedPredecessorSend uses the pre-v9 producer's retained row and event
-// contract against the original layout; the current send handler needs v9.
+// seedPredecessorSend represents retained rows and events from before the
+// worker-creation witness. The test installs them in the current Inbox tables.
 func (f *fixture) seedPredecessorSend(body string) receipt {
 	f.t.Helper()
 	ctx := f.t.Context()
@@ -284,8 +272,7 @@ func (f *fixture) seedPredecessorSend(body string) receipt {
 	return receipt{ID: id, ConversationID: conv, Outcome: "sent"}
 }
 
-// seedPredecessorHandling retains the former write shape for a fixture opened
-// at v7. The deployed handlers always run against the migrated inbox schema.
+// seedPredecessorHandling records historical receipt changes in the current Inbox.
 func (f *fixture) seedPredecessorHandling(prior receipt, ack bool) {
 	f.t.Helper()
 	kind := "message.seen"
@@ -862,7 +849,7 @@ func TestCurrentInboxWireBodyBudgetAcrossEncodings(t *testing.T) {
 			if err := inbox.ValidateCurrentPhysicalSchema(ctx, f.store.DB()); err != nil {
 				t.Fatal("storage rejected its own current physical schema:", err)
 			}
-			if err := inbox.ValidateSnapshot(ctx, f.store.DB(), inbox.WorkerCreationSchemaVersion); err != nil {
+			if err := inbox.ValidateSnapshot(ctx, f.store.DB()); err != nil {
 				t.Fatal("backup validator rejected a valid boundary message:", err)
 			}
 			if err := inbox.EnsureSchema(ctx, f.store); err != nil {
@@ -895,7 +882,7 @@ func TestCurrentInboxMultibyteWireBoundaryWithUTF16Storage(t *testing.T) {
 			if selected.Body != body {
 				t.Fatal("selected read changed the decoded boundary body")
 			}
-			if err := inbox.ValidateSnapshot(t.Context(), f.store.DB(), inbox.WorkerCreationSchemaVersion); err != nil {
+			if err := inbox.ValidateSnapshot(t.Context(), f.store.DB()); err != nil {
 				t.Fatal("current snapshot rejected the valid decoded boundary body:", err)
 			}
 		})

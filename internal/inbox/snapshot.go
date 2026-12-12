@@ -86,93 +86,30 @@ func normalizeInboxSchemaReadError(err error) error {
 }
 
 // ValidateSnapshot checks retained origin/receipt/conversation authority without
-// migrating old bundles or manufacturing delivery events for imported workers.
-func ValidateSnapshot(ctx context.Context, q queryer, version int) error {
+// changing delivery evidence or manufacturing events for imported workers.
+func ValidateSnapshot(ctx context.Context, q queryer) error {
 	invalid := func(cause error) error {
 		if IsSnapshotReadUnavailable(cause) {
 			return ErrSnapshotReadUnavailable
 		}
 		return core.Fail("storage_unavailable", "Stored inbox origins or conversation references are unavailable.", 500)
 	}
-	if version < 1 || version > WorkerCreationSchemaVersion {
-		return invalid(nil)
-	}
-	if err := validateRecipientStateTable(ctx, q); err != nil {
+	if err := ValidateCurrentPhysicalSchema(ctx, q); err != nil {
 		return invalid(err)
 	}
-	if version >= WorkerCreationSchemaVersion {
-		if err := validateConversationTable(ctx, q); err != nil {
-			return invalid(err)
-		}
-	}
-	legacyThrough := int64(math.MaxInt64)
-	if version >= NativeWorkerHandlingSchemaVersion {
-		var err error
-		legacyThrough, err = readNativeWorkerHandlingCutover(ctx, q)
-		if err != nil {
-			return invalid(err)
-		}
-	}
-	if err := validateMessageTable(ctx, q, version); err != nil {
+	if err := validateOutboxProjection(ctx, q); err != nil {
 		return invalid(err)
 	}
-	if version >= 3 {
-		if err := validateSenderPageIndex(ctx, q); err != nil {
-			return invalid(err)
-		}
+	legacyThrough, err := readNativeWorkerHandlingCutover(ctx, q)
+	if err != nil {
+		return invalid(err)
 	}
-	if version >= 4 {
-		if err := validateOutboxProjection(ctx, q); err != nil {
-			return invalid(err)
-		}
+	creationThrough, err := readWorkerCreationCutover(ctx, q)
+	if err != nil {
+		return invalid(err)
 	}
-	if version >= 5 {
-		if err := validateRootCountIndex(ctx, q); err != nil {
-			return invalid(err)
-		}
-	}
-	if version >= 6 {
-		if err := validateRecipientWorkerPageIndex(ctx, q); err != nil {
-			return invalid(err)
-		}
-	}
-
-	if version >= 7 {
-		if err := validateRecipientFilterIndexes(ctx, q); err != nil {
-			return invalid(err)
-		}
-	}
-
-	if version >= WorkerCreationSchemaVersion {
-		if err := validateWorkerCreationTable(ctx, q); err != nil {
-			return invalid(err)
-		}
-		creationThrough, err := readWorkerCreationCutover(ctx, q)
-		if err != nil {
-			return invalid(err)
-		}
-		// The two joins are exact INTEGER PRIMARY KEY probes. Above the
-		// message allocator fence, every worker writer must distinguish
-		// native sends from explicitly imported history. An ACK's own event
-		// sequence cannot make that distinction.
-		var bad bool
-		if err = q.QueryRowContext(ctx, `SELECT EXISTS(
- SELECT 1 FROM inbox_messages m LEFT JOIN inbox_worker_creation c ON c.message_sequence=m.sequence
-  WHERE m.sequence>?1 AND m.origin_kind='worker' AND c.message_sequence IS NULL)
- OR EXISTS(
- SELECT 1 FROM inbox_worker_creation c
- LEFT JOIN inbox_messages m ON m.sequence=c.message_sequence
- LEFT JOIN events e ON e.sequence=c.sent_sequence
-  WHERE c.message_sequence<=?1 OR m.origin_kind IS NOT 'worker'
-   OR typeof(c.sent_sequence)<>'integer' OR c.sent_sequence<0
-   OR (c.sent_sequence>0 AND (c.sent_sequence<=?2 OR e.project_id IS NOT m.project_id
-        OR e.resource_id IS NOT m.id OR e.event_type IS NOT 'message.sent' OR e.revision IS NOT 1)))`,
-			creationThrough, legacyThrough).Scan(&bad); err != nil || bad {
-			return invalid(err)
-		}
-		if err := validatePreparedParticipantAncestry(ctx, q); err != nil {
-			return invalid(err)
-		}
+	if err := validateRetainedWorkerCreation(ctx, q, creationThrough, legacyThrough); err != nil {
+		return invalid(err)
 	}
 
 	// Check canonical JSON before asking SQLite to compare members. The
@@ -191,11 +128,7 @@ func ValidateSnapshot(ctx context.Context, q queryer, version int) error {
 	if err := validateRetainedAssignmentHistory(ctx, q, assignmentBoundary); err != nil {
 		return invalid(err)
 	}
-	origin := "'worker'"
-	if version >= 2 {
-		origin = "m.origin_kind"
-	}
-	// The feed selects events by a retained recipient, even in Inbox 1.
+	// The feed selects events by a retained recipient, on retained messages.
 	// Recipient-less legacy worker events are intentionally not replayable;
 	// native sends and handling after the event cutover must be replayable,
 	// including new handling of a predecessor message.
@@ -204,18 +137,13 @@ func ValidateSnapshot(ctx context.Context, q queryer, version int) error {
 	// Drive the receipt and event-order checks from events. Pin the join
 	// order so each row probes the message and receipt keys, rather than
 	// scanning a project's events for every retained message.
-	creationJoin, importedSend := "", ""
-	if version >= WorkerCreationSchemaVersion {
-		creationJoin = " LEFT JOIN inbox_worker_creation wc ON wc.message_sequence=m.sequence"
-		importedSend = " OR (max(wc.sent_sequence)=0 AND send_seq IS NOT NULL)"
-	}
 	query := `SELECT EXISTS(SELECT 1 FROM inbox_conversations c LEFT JOIN inbox_messages r ON r.project_id=c.project_id AND r.id=c.root_message_id WHERE r.id IS NULL OR r.conversation_id<>c.id OR r.reply_to_message_id IS NOT NULL)
  OR EXISTS(SELECT 1 FROM inbox_recipient_state r WHERE ` + invalidInboxReceiptState + `)
  OR EXISTS(SELECT 1 FROM inbox_messages m LEFT JOIN inbox_conversations c ON c.project_id=m.project_id AND c.id=m.conversation_id WHERE typeof(m.sequence)<>'integer' OR m.sequence<1 OR c.id IS NULL OR NOT EXISTS(SELECT 1 FROM inbox_recipient_state s WHERE s.project_id=m.project_id AND s.message_id=m.id AND s.worker_id=m.recipient_worker_id)
  OR EXISTS(SELECT 1 FROM inbox_recipient_state s WHERE s.project_id=m.project_id AND s.message_id=m.id AND s.worker_id<>m.recipient_worker_id)
- OR (` + origin + `='worker' AND m.sender_worker_id IS NULL)
- OR (` + origin + `='controller' AND (m.sender_worker_id IS NOT NULL OR m.reply_to_message_id IS NOT NULL OR c.root_message_id<>m.id OR EXISTS(SELECT 1 FROM inbox_messages x WHERE x.project_id=m.project_id AND x.conversation_id=m.conversation_id AND x.id<>m.id)))
- OR (` + origin + ` NOT IN ('worker','controller'))
+ OR (m.origin_kind='worker' AND m.sender_worker_id IS NULL)
+ OR (m.origin_kind='controller' AND (m.sender_worker_id IS NOT NULL OR m.reply_to_message_id IS NOT NULL OR c.root_message_id<>m.id OR EXISTS(SELECT 1 FROM inbox_messages x WHERE x.project_id=m.project_id AND x.conversation_id=m.conversation_id AND x.id<>m.id)))
+ OR (m.origin_kind NOT IN ('worker','controller'))
  OR (m.reply_to_message_id IS NULL AND m.id<>c.root_message_id)
  OR (m.reply_to_message_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM inbox_messages p WHERE p.project_id=m.project_id AND p.id=m.reply_to_message_id AND p.conversation_id=m.conversation_id AND p.sequence<m.sequence)))
  OR EXISTS(SELECT 1 FROM events e LEFT JOIN inbox_messages m ON m.project_id=e.project_id AND m.id=e.resource_id
@@ -223,7 +151,7 @@ func ValidateSnapshot(ctx context.Context, q queryer, version int) error {
   AND (json_extract(e.payload_json,'$.recipient_worker_id') IS NOT NULL OR e.sequence > ?1)
   AND (typeof(e.revision)<>'integer' OR e.revision < 1 OR (e.event_type='message.sent' AND e.revision<>1) OR m.id IS NULL
    OR json_type(e.payload_json,'$.recipient_worker_id') IS NOT 'text'
-   OR json_type(e.payload_json,'$.conversation_id') IS NOT 'text' OR (` + origin + `='worker'
+   OR json_type(e.payload_json,'$.conversation_id') IS NOT 'text' OR (m.origin_kind='worker'
    AND (json_extract(e.payload_json,'$.recipient_worker_id') IS NOT m.recipient_worker_id
     OR json_extract(e.payload_json,'$.conversation_id') IS NOT m.conversation_id
     OR json_type(e.payload_json,'$.origin_kind') IS NOT NULL
@@ -231,7 +159,7 @@ func ValidateSnapshot(ctx context.Context, q queryer, version int) error {
     OR (e.event_type<>'message.sent' AND json_extract(e.payload_json,'$.sender_worker_id') IS NOT NULL)))))
  OR EXISTS(SELECT 1 FROM events e JOIN inbox_messages m ON m.project_id=e.project_id AND m.id=e.resource_id
   JOIN inbox_recipient_state r ON r.project_id=m.project_id AND r.message_id=m.id AND r.worker_id=m.recipient_worker_id
-  WHERE e.event_type='message.sent' AND ` + origin + `='worker'
+  WHERE e.event_type='message.sent' AND m.origin_kind='worker'
   AND json_extract(e.payload_json,'$.recipient_worker_id') IS NOT NULL AND r.revision=1 AND r.seen=1)
  OR EXISTS(SELECT 1 FROM events e JOIN inbox_messages m ON m.project_id=e.project_id AND m.id=e.resource_id
   WHERE e.event_type IN ('message.sent','message.seen','message.acknowledged')
@@ -239,7 +167,7 @@ func ValidateSnapshot(ctx context.Context, q queryer, version int) error {
   GROUP BY e.project_id,e.resource_id,e.event_type HAVING count(*)>1)
  OR EXISTS(SELECT 1 FROM events e CROSS JOIN inbox_messages m ON m.project_id=e.project_id AND m.id=e.resource_id
   CROSS JOIN inbox_recipient_state r ON r.project_id=m.project_id AND r.message_id=m.id AND r.worker_id=m.recipient_worker_id
-  WHERE e.event_type IN ('message.seen','message.acknowledged') AND ` + origin + `='worker'
+  WHERE e.event_type IN ('message.seen','message.acknowledged') AND m.origin_kind='worker'
   AND json_extract(e.payload_json,'$.recipient_worker_id') IS NOT NULL
   AND (r.revision<e.revision OR r.seen IS NOT 1 OR (e.event_type='message.seen' AND (e.revision<>2 OR (r.acknowledged=1 AND r.revision<=e.revision)))
    OR (e.event_type='message.acknowledged' AND (r.acknowledged IS NOT 1 OR e.revision NOT IN (2,3) OR e.revision<>r.revision))))
@@ -247,24 +175,24 @@ func ValidateSnapshot(ctx context.Context, q queryer, version int) error {
   max(CASE WHEN e.event_type='message.seen' THEN e.sequence END) AS seen_seq,
   max(CASE WHEN e.event_type='message.acknowledged' THEN e.sequence END) AS ack_seq
   FROM events e CROSS JOIN inbox_messages m ON m.project_id=e.project_id AND m.id=e.resource_id
-  CROSS JOIN inbox_recipient_state r ON r.project_id=m.project_id AND r.message_id=m.id AND r.worker_id=m.recipient_worker_id` + creationJoin + `
-  WHERE e.event_type IN ('message.sent','message.seen','message.acknowledged') AND ` + origin + `='worker'
+  CROSS JOIN inbox_recipient_state r ON r.project_id=m.project_id AND r.message_id=m.id AND r.worker_id=m.recipient_worker_id
+  LEFT JOIN inbox_worker_creation wc ON wc.message_sequence=m.sequence
+  WHERE e.event_type IN ('message.sent','message.seen','message.acknowledged') AND m.origin_kind='worker'
   AND json_extract(e.payload_json,'$.recipient_worker_id') IS NOT NULL
   GROUP BY e.project_id,e.resource_id,r.revision,r.acknowledged
   HAVING send_seq >= min(CASE WHEN e.event_type<>'message.sent' THEN e.sequence END)
       OR seen_seq >= ack_seq
       OR max(CASE WHEN e.event_type='message.seen' THEN e.revision END) >= max(CASE WHEN e.event_type='message.acknowledged' THEN e.revision END)
-      OR (` + missingNativeWorkerHandling + `)` + importedSend + `)`
+      OR (` + missingNativeWorkerHandling + `) OR (max(wc.sent_sequence)=0 AND send_seq IS NOT NULL))`
 	var bad bool
 	if err := q.QueryRowContext(ctx, query, legacyThrough).Scan(&bad); err != nil || bad {
 		return invalid(err)
 	}
-	if version >= WorkerCreationSchemaVersion {
-		// Prepared imports may carry handled flags at revision one. Later
-		// revisions are native actions and need their own replay evidence.
-		// Drive this check from recorded creation and receipt rows so even
-		// an import without any matching events cannot disappear.
-		err := q.QueryRowContext(ctx, `WITH handling AS MATERIALIZED (
+	// Prepared imports may carry handled flags at revision one. Later
+	// revisions are native actions and need their own replay evidence.
+	// Drive this check from recorded creation and receipt rows so even
+	// an import without any matching events cannot disappear.
+	err = q.QueryRowContext(ctx, `WITH handling AS MATERIALIZED (
  SELECT project_id,resource_id,
   max(CASE WHEN event_type='message.seen' THEN sequence END) AS seen_seq,
   max(CASE WHEN event_type='message.acknowledged' THEN sequence END) AS ack_seq
@@ -280,19 +208,16 @@ func ValidateSnapshot(ctx context.Context, q queryer, version int) error {
   WHERE wc.sent_sequence=0 AND r.revision>1 AND
    (((r.revision=2 AND r.acknowledged=0) OR r.revision=3) AND h.seen_seq IS NULL
     OR (r.acknowledged=1 AND h.ack_seq IS NULL)))`, legacyThrough).Scan(&bad)
-		if err != nil || bad {
-			return invalid(err)
-		}
+	if err != nil || bad {
+		return invalid(err)
 	}
 	if err := validateRetainedMessages(ctx, q); err != nil {
 		return invalid(err)
 	}
-	if version >= 2 {
-		// Controller-origin messages and explicit origin markers first
-		// appeared in Inbox 2. Their own proof is additional to worker replay.
-		// Retained handling events imply monotonic receipt flags. Do not
-		// demand new handling history for imported worker receipts.
-		err := q.QueryRowContext(ctx, `WITH sent AS MATERIALIZED (
+	// Controller-origin messages require their own replay proof.
+	// Retained handling events imply monotonic receipt flags. Do not
+	// demand new handling history for imported worker receipts.
+	err = q.QueryRowContext(ctx, `WITH sent AS MATERIALIZED (
  SELECT e.project_id,e.resource_id,count(*) AS total,
  sum(CASE WHEN e.actor_id<>'' AND json_extract(e.payload_json,'$.origin_kind')='controller' AND json_extract(e.payload_json,'$.sender_worker_id')='' AND json_extract(e.payload_json,'$.recipient_worker_id')=m.recipient_worker_id AND json_extract(e.payload_json,'$.conversation_id')=m.conversation_id THEN 1 ELSE 0 END) AS valid,
  max(e.sequence) AS sent_seq
@@ -336,11 +261,36 @@ func ValidateSnapshot(ctx context.Context, q queryer, version int) error {
   WHERE m.origin_kind='controller' AND e.event_type IN ('message.seen','message.acknowledged')
   GROUP BY e.project_id,e.resource_id,e.revision HAVING count(*)>1)
  OR EXISTS(SELECT 1 FROM inbox_messages x JOIN inbox_messages p ON p.project_id=x.project_id AND p.id=x.reply_to_message_id WHERE p.origin_kind='controller')`).Scan(&bad)
-		if err != nil || bad {
-			return invalid(err)
-		}
+	if err != nil || bad {
+		return invalid(err)
 	}
 	return nil
+}
+
+func validateRetainedWorkerCreation(ctx context.Context, q queryer, creationThrough, legacyThrough int64) error {
+	// The two joins are exact INTEGER PRIMARY KEY probes. Above the
+	// message allocator fence, every worker writer must distinguish
+	// native sends from explicitly imported history. An ACK's own event
+	// sequence cannot make that distinction.
+	var bad bool
+	if err := q.QueryRowContext(ctx, `SELECT EXISTS(
+ SELECT 1 FROM inbox_messages m LEFT JOIN inbox_worker_creation c ON c.message_sequence=m.sequence
+  WHERE m.sequence>?1 AND m.origin_kind='worker' AND c.message_sequence IS NULL)
+ OR EXISTS(
+ SELECT 1 FROM inbox_worker_creation c
+ LEFT JOIN inbox_messages m ON m.sequence=c.message_sequence
+ LEFT JOIN events e ON e.sequence=c.sent_sequence
+  WHERE c.message_sequence<=?1 OR m.origin_kind IS NOT 'worker'
+   OR typeof(c.sent_sequence)<>'integer' OR c.sent_sequence<0
+   OR (c.sent_sequence>0 AND (c.sent_sequence<=?2 OR e.project_id IS NOT m.project_id
+        OR e.resource_id IS NOT m.id OR e.event_type IS NOT 'message.sent' OR e.revision IS NOT 1)))`,
+		creationThrough, legacyThrough).Scan(&bad); err != nil {
+		return err
+	}
+	if bad {
+		return workerCreationInvalid()
+	}
+	return validatePreparedParticipantAncestry(ctx, q)
 }
 
 // Only retained prepared replies seed this proof. Follow predecessor edges

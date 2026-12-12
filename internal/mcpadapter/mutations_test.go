@@ -34,7 +34,7 @@ type mutationAPI struct {
 	providers                              atomic.Int64
 }
 
-func mutationFixture(t *testing.T) *mutationAPI {
+func mutationFixture(t *testing.T, extraSchemas ...func(context.Context, *core.Store) error) *mutationAPI {
 	t.Helper()
 	dir := filepath.Join(t.TempDir(), "private")
 	store, err := core.Open(context.Background(), dir)
@@ -47,6 +47,11 @@ func mutationFixture(t *testing.T) *mutationAPI {
 	}
 	if err = inbox.EnsureSchema(context.Background(), store); err != nil {
 		t.Fatal(err)
+	}
+	for _, ensure := range extraSchemas {
+		if err := ensure(t.Context(), store); err != nil {
+			t.Fatal(err)
+		}
 	}
 	f := &mutationAPI{store: store, credential: credential(t)}
 	mux := server.New(store, server.WithRepositoryResolver(func(_ context.Context, repo string) (server.RepositoryIdentity, error) {

@@ -259,7 +259,7 @@ func Activate(ctx context.Context, dataDir string, in ActivationRequest) (Activa
 	// evidence disagrees. Check the same read-only preflight snapshot before
 	// opening the activation store; ordinary and already-active paths are unchanged.
 	if err == nil && status.State == "inactive" && versions["inbox"] == inbox.WorkerCreationSchemaVersion {
-		if snapshotErr := inbox.ValidateSnapshot(ctx, tx, versions["inbox"]); snapshotErr != nil {
+		if snapshotErr := inbox.ValidateSnapshot(ctx, tx); snapshotErr != nil {
 			err = invalid()
 			if checkContext(ctx) != nil || errors.Is(snapshotErr, inbox.ErrSnapshotReadUnavailable) {
 				err = unavailable()

@@ -23,6 +23,7 @@ import (
 	"github.com/benhook1013/FireController/internal/fixturestore"
 	"github.com/benhook1013/FireController/internal/inbox"
 	"github.com/benhook1013/FireController/internal/jobs"
+	"github.com/benhook1013/FireController/internal/presentation"
 	"github.com/benhook1013/FireController/internal/reviewexec"
 	"github.com/benhook1013/FireController/internal/reviewprocess"
 	"github.com/benhook1013/FireController/internal/reviewprovider"
@@ -38,15 +39,16 @@ type restoreFixture struct {
 	handler                           http.Handler
 }
 
-func newRestoreFixture(t *testing.T) *restoreFixture {
-	return newRestoreFixtureWithObservedAttempts(t, nil)
+func newRestoreFixture(t *testing.T, extraSchemas ...fixturestore.Ensure) *restoreFixture {
+	return newRestoreFixtureWithObservedAttempts(t, nil, extraSchemas...)
 }
 
-func newRestoreFixtureWithObservedAttempts(t *testing.T, attempts []reviews.Attempt) *restoreFixture {
+func newRestoreFixtureWithObservedAttempts(t *testing.T, attempts []reviews.Attempt, extraSchemas ...fixturestore.Ensure) *restoreFixture {
 	t.Helper()
 	ctx := t.Context()
 	dir := filepath.Join(t.TempDir(), "source")
-	s := fixturestore.Open(t, dir, "backup-restore", jobs.EnsureSchema, inbox.EnsureSchema, reviews.EnsureSchema, reviewexec.EnsureSchema)
+	schemas := []fixturestore.Ensure{jobs.EnsureSchema, inbox.EnsureSchema, reviews.EnsureSchema, reviewexec.EnsureSchema}
+	s := fixturestore.Open(t, dir, "backup-restore", append(schemas, extraSchemas...)...)
 	f := &restoreFixture{dir: dir, store: s}
 	b, err := os.ReadFile(filepath.Join(dir, "bootstrap-admin.token"))
 	if err != nil {
@@ -321,7 +323,7 @@ func restoreCode(t *testing.T, err error, code string) {
 }
 
 func TestRestoreInactiveRotatesIdentityRevokesAndPreservesRecords(t *testing.T) {
-	f := newRestoreFixture(t)
+	f := newRestoreFixture(t, presentation.EnsureSchema)
 	seedTrackingRestore(t, f)
 	seedOperatorVariableRestore(t, f)
 	seedPresentationRestore(t, f)
