@@ -8,7 +8,7 @@ ROOT = Path(__file__).resolve().parents[2]
 WORKFLOW = ROOT / '.github/workflows/ci.yml'
 WORKFLOW_SUPERSESSION = """concurrency:
   group: firecontroller-ci-${{ github.event_name }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name != 'push' }}
 """
 
 
@@ -106,16 +106,30 @@ def inventory(text):
 
 
 class WorkflowAdmission:
-    """Model GitHub's captured workflow group and latest-arrival replacement."""
+    """Model PR cancellation and one pending successor for each branch push."""
     def __init__(self):
         self.active = {}
+        self.pending = {}
         self.cancelled = []
 
     def submit(self, run, event, ref):
         group = f'firecontroller-ci-{event}-{ref}'.lower()
-        if group in self.active:
+        if group not in self.active:
+            self.active[group] = run
+        elif event == 'push':
+            if group in self.pending:
+                self.cancelled.append(self.pending[group])
+            self.pending[group] = run
+        else:
             self.cancelled.append(self.active[group])
-        self.active[group] = run
+            self.active[group] = run
+
+    def finish(self, run):
+        for group, current in list(self.active.items()):
+            if current == run:
+                del self.active[group]
+                if group in self.pending:
+                    self.active[group] = self.pending.pop(group)
 
 
 class SchedulingTests(unittest.TestCase):
@@ -133,7 +147,8 @@ class SchedulingTests(unittest.TestCase):
             self.text.replace('    runs-on: ubuntu-latest\n', '    concurrency:\n      group: firecontroller-ci-slot-0\n      queue: max\n      cancel-in-progress: false\n    runs-on: ubuntu-latest\n', 1),
             self.text.replace(WORKFLOW_SUPERSESSION, WORKFLOW_SUPERSESSION.replace('github.ref', 'github.run_id'), 1),
             self.text.replace(WORKFLOW_SUPERSESSION, WORKFLOW_SUPERSESSION.replace('github.event_name', 'github.run_id'), 1),
-            self.text.replace(WORKFLOW_SUPERSESSION, WORKFLOW_SUPERSESSION.replace('  cancel-in-progress: true', '  queue: max\n  cancel-in-progress: false'), 1),
+            self.text.replace(WORKFLOW_SUPERSESSION, WORKFLOW_SUPERSESSION.replace("  cancel-in-progress: ${{ github.event_name != 'push' }}", '  queue: max\n  cancel-in-progress: false'), 1),
+            self.text.replace(WORKFLOW_SUPERSESSION, WORKFLOW_SUPERSESSION.replace("${{ github.event_name != 'push' }}", 'true'), 1),
             self.text.replace('      - name: Run fresh race tests\n',
                               '      - name: Run fresh race tests\n        continue-on-error: true\n', 1),
             self.text.replace('      fail-fast: false\n      matrix:', '      fail-fast: false\n      max-parallel: 6\n      matrix:', 1),
@@ -177,8 +192,19 @@ class SchedulingTests(unittest.TestCase):
         ]
         for request in requests:
             admission.submit(*request)
-        self.assertEqual(admission.cancelled, ['pr-45-old', 'develop-old', 'main-old'])
-        self.assertEqual(set(admission.active.values()), {'pr-45-new', 'pr-89', 'develop-new', 'main-new'})
+        self.assertEqual(admission.cancelled, ['pr-45-old'])
+        self.assertEqual(set(admission.active.values()), {'pr-45-new', 'pr-89', 'develop-old', 'main-old'})
+        self.assertEqual(set(admission.pending.values()), {'develop-new', 'main-new'})
+
+    def test_running_push_finishes_and_only_the_latest_pending_push_runs_next(self):
+        admission = WorkflowAdmission()
+        for number in range(5):
+            admission.submit(number, 'push', 'refs/heads/develop')
+        self.assertEqual(list(admission.active.values()), [0])
+        self.assertEqual(admission.cancelled, [1, 2, 3])
+        admission.finish(0)
+        self.assertEqual(list(admission.active.values()), [4])
+        self.assertFalse(admission.pending)
 
     def test_many_revisions_keep_one_run_per_pr(self):
         admission = WorkflowAdmission()

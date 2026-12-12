@@ -10,10 +10,10 @@ on:
 permissions:
   contents: read
 
-# Supersede a PR or branch push independently. The jobs below share the runner budget.
+# New PR revisions cancel superseded work. Let an admitted push finish so each branch gets a verdict.
 concurrency:
   group: firecontroller-ci-${{ github.event_name }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name != 'push' }}
 
 jobs:
   changes:

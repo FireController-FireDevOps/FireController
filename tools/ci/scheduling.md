@@ -1,6 +1,6 @@
 # Shared CI scheduling
 
-CI keeps the latest workflow arrival for each pull request and each push branch. GitHub groups runs by event and full ref. A new pull-request run replaces queued or running CI for that PR. A push to `main` replaces earlier push CI for `main`; `develop` has its own group. The `develop` push and PR #45 can both run because they validate different events. GitHub chooses by concurrency admission order. When recovering CI, trigger a fresh run for the current comparison. Rerunning a historical event can displace newer CI in the same group.
+GitHub groups CI by event and full ref. A new pull-request run replaces queued or running CI for that PR. A push to `main` or `develop` lets the running push finish and replaces any pending push for that branch. A running push can therefore provide a verdict when pushes arrive faster than CI completes. The `develop` push and PR #45 can both run because they validate different events. GitHub chooses by concurrency admission order. When recovering CI, trigger a fresh run for the current comparison. Rerunning a historical event can displace newer queued CI in the same group.
 
 ## Concurrency
 
