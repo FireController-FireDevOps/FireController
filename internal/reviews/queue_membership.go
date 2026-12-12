@@ -79,9 +79,23 @@ func validQueueMembership(numbers []int64) bool {
 func (w *historySnapshotWrite) linkQueueMembership(ctx context.Context, tx *sql.Tx, snapshot string, previousRevision int64) error {
 	queueChanged := previousRevision == 0
 	for _, change := range w.pending {
-		if change.spec.current == historyPullRecord.current || change.spec.current == historyRetiredRecord.current {
-			queueChanged = true
+		if queueChanged {
 			break
+		}
+		switch change.spec.current {
+		case historyRetiredRecord.current:
+			queueChanged = true
+		case historyPullRecord.current:
+			const placementChanged = `WITH revisions(revision) AS (VALUES(?3),(?4))
+ SELECT count(DISTINCT COALESCE((
+ SELECT m.position FROM review_pull_memberships m JOIN review_pull_versions v
+ ON (v.project_id,v.number,v.version_revision)=(m.project_id,m.number,m.version_revision)
+ WHERE m.project_id=?1 AND m.number=?2 AND m.start_revision<=revisions.revision
+ AND (m.end_revision IS NULL OR m.end_revision>revisions.revision) AND v.delivery_selected=1
+ ORDER BY m.start_revision DESC LIMIT 1),-1))>1 FROM revisions`
+			if err := w.scan(ctx, tx, placementChanged, []any{w.project, change.keys[0], previousRevision, w.revision}, &queueChanged); err != nil {
+				return err
+			}
 		}
 	}
 	if !queueChanged {
@@ -97,10 +111,13 @@ func (w *historySnapshotWrite) linkQueueMembership(ctx context.Context, tx *sql.
 			return err
 		}
 	}
-	rows, err := tx.QueryContext(ctx, `SELECT p.number FROM review_pulls p
- WHERE p.project_id=? AND p.snapshot_id=? AND p.delivery_selected=1 AND NOT EXISTS (
- SELECT 1 FROM review_retired_pulls r WHERE (r.project_id,r.snapshot_id,r.number)=(p.project_id,p.snapshot_id,p.number)
- ) ORDER BY p.position`, w.project, snapshot)
+	rows, err := tx.QueryContext(ctx, `SELECT c.number FROM review_current_pulls c
+ JOIN review_pull_memberships m
+ ON (m.project_id,m.number,m.start_revision,m.position)=(c.project_id,c.number,c.start_revision,c.position)
+ JOIN review_pull_versions v ON (v.project_id,v.number,v.version_revision)=(m.project_id,m.number,m.version_revision)
+ WHERE c.project_id=? AND v.delivery_selected=1 AND NOT EXISTS (
+ SELECT 1 FROM review_current_retired r WHERE (r.project_id,r.number)=(c.project_id,c.number)
+ ) ORDER BY c.position`, w.project)
 	if err != nil {
 		return err
 	}
