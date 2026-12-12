@@ -689,14 +689,23 @@ func TestInventoryCanonicalForeignKeysRemainSupportedAcrossOlderSchemas(t *testi
 			case "review_execution":
 				statements = rewindExecutionInventoryFixture(t, store, test.version)
 			case "review_evidence":
-				statements = []string{`DROP INDEX review_evidence_hosted_publication`, `DROP INDEX review_evidence_hosted_run`, `DROP TABLE review_hosted_observations`}
+				for _, table := range []string{"review_cli_evidence_recovery", "review_activity_evidence"} {
+					var count int
+					if err := store.DB().QueryRow(`SELECT count(*) FROM ` + table).Scan(&count); err != nil || count != 0 {
+						t.Fatal("predecessor fixture must not discard retained review evidence", table, count, err)
+					}
+				}
+				statements = []string{
+					`DROP TABLE review_cli_evidence_recovery`, `DROP TABLE review_activity_evidence`,
+					`DROP INDEX review_evidence_hosted_publication`, `DROP INDEX review_evidence_hosted_run`, `DROP TABLE review_hosted_observations`,
+				}
 				if test.version == 1 {
 					statements = append(statements, `DROP INDEX review_evidence_operation`)
 				}
 			case "review_adjudication":
 				// This genuine pre-route predecessor had neither derived extension.
 				// Refuse fixture construction rather than discard retained authority.
-				for _, table := range []string{"review_route_policy_facts", "review_route_policy_invalidations", "review_comparison_proofs"} {
+				for _, table := range []string{"review_route_policy_facts", "review_route_policy_invalidations", "review_comparison_proofs", "review_applicability"} {
 					var count int
 					if err := store.DB().QueryRow(`SELECT count(*) FROM ` + table).Scan(&count); err != nil || count != 0 {
 						t.Fatal("predecessor fixture must not discard derived authority", table, count, err)
@@ -709,7 +718,7 @@ func TestInventoryCanonicalForeignKeysRemainSupportedAcrossOlderSchemas(t *testi
 						statements = append(statements, `DROP TRIGGER `+fields[2])
 					}
 				}
-				statements = append(statements, `DROP TABLE review_route_policy_invalidations`, `DROP TABLE review_route_policy_facts`, `DELETE FROM metadata WHERE key='schema:review_route_policy'`, `DROP TABLE review_comparison_proofs`, `DELETE FROM metadata WHERE key='schema:review_comparison'`, `DROP TABLE review_finding_route_revisions`, `DROP TABLE review_finding_routes`)
+				statements = append(statements, `DROP TABLE review_route_policy_invalidations`, `DROP TABLE review_route_policy_facts`, `DELETE FROM metadata WHERE key='schema:review_route_policy'`, `DROP TABLE review_applicability`, `DELETE FROM metadata WHERE key='schema:review_applicability'`, `DROP TABLE review_comparison_proofs`, `DELETE FROM metadata WHERE key='schema:review_comparison'`, `DROP TABLE review_finding_route_revisions`, `DROP TABLE review_finding_routes`)
 			case "review_source_refresh":
 				rows, e := store.DB().Query(`SELECT name FROM sqlite_schema WHERE type='index' AND tbl_name='review_source_refreshes' AND sql IS NOT NULL`)
 				if e != nil {
