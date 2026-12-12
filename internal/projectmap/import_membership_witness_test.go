@@ -103,8 +103,12 @@ func TestImportMembershipIndexRefusesMissingOrConflictingDefinition(t *testing.T
 			t.Fatalf("startup accepted an incompatible membership index: %v", err)
 		}
 		var count int
-		if err := store.DB().QueryRow("SELECT count(*) FROM sqlite_schema WHERE name='project_map_import_membership_source_revision' AND sql=?", declaration).Scan(&count); err != nil || (count == 1) != (declaration != "") {
-			t.Fatalf("startup changed the index: count=%d, err=%v", count, err)
+		var stored string
+		if err := store.DB().QueryRow(`SELECT count(*),coalesce(max(sql),'') FROM sqlite_schema WHERE name='project_map_import_membership_source_revision' COLLATE NOCASE`).Scan(&count, &stored); err != nil {
+			t.Fatal(err)
+		}
+		if declaration == "" && count != 0 || declaration != "" && (count != 1 || stored != declaration) {
+			t.Fatalf("startup changed the index: count=%d, declaration=%q", count, stored)
 		}
 	}
 }

@@ -439,8 +439,8 @@ func TestQueueWindowDefaultAllWireAndContinuation(t *testing.T) {
 	queue[1].State, queue[2].State = "open", "closed"
 	f.observe(t, reviewRequest(0, queue), "all-compatibility")
 	var cursor string
-	var numbers []int64
-	for _, limit := range []int{1, 2} {
+	for _, want := range [][]int64{{4}, {9, 2}} {
+		limit := len(want)
 		query := fmt.Sprintf("?limit=%d", limit)
 		if cursor != "" {
 			query += "&cursor=" + url.QueryEscape(cursor)
@@ -484,7 +484,11 @@ func TestQueueWindowDefaultAllWireAndContinuation(t *testing.T) {
 		if wire.HasMore != (limit == 1) {
 			t.Fatalf("all-queue page %d has_more=%t", limit, wire.HasMore)
 		}
+		if len(wire.Items) != limit {
+			t.Fatalf("all-queue page with limit %d has %d items", limit, len(wire.Items))
+		}
 		assertKeys(envelope, keys)
+		var numbers []int64
 		for _, item := range wire.Items {
 			assertKeys(item, "number title state head_sha base_ref base_sha ci_state mergeability complete run_count run_counts attempt_count recent_runs latest_attempts")
 			var number int64
@@ -493,10 +497,13 @@ func TestQueueWindowDefaultAllWireAndContinuation(t *testing.T) {
 			}
 			numbers = append(numbers, number)
 		}
+		if !slices.Equal(numbers, want) {
+			t.Fatalf("all-queue page with limit %d has pulls %v, want %v", limit, numbers, want)
+		}
 		cursor = wire.Cursor
 	}
-	if !slices.Equal(numbers, []int64{4, 9, 2}) || cursor != "" {
-		t.Fatalf("all-queue continuation: numbers=%v cursor=%q", numbers, cursor)
+	if cursor != "" {
+		t.Fatalf("last all-queue page returned cursor %q", cursor)
 	}
 }
 
