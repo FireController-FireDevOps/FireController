@@ -188,14 +188,6 @@ func automaticBasisFacts(project string, pull int64, channel string, basisRevisi
 	return facts
 }
 
-// The semantic digest excludes projection revisions, observation timestamps,
-// attempt states and selection/operation transitions. Failed/cancelled requests
-// therefore cannot create their own next automatic request. Only original source
-// facts and deliberate controls, completed results and finding work change it.
-func automaticPullBasis(ctx context.Context, tx *sql.Tx, project string, pull int64) (string, error) {
-	return automaticPullBasisChannel(ctx, tx, project, pull, "hosted")
-}
-
 func automaticChannelBasisRevision(ctx context.Context, tx *sql.Tx, project, channel string) (int64, error) {
 	s, err := readScheduling(ctx, tx, project)
 	if err != nil {
@@ -208,6 +200,10 @@ func automaticChannelBasisRevision(ctx context.Context, tx *sql.Tx, project, cha
 	return hostedRevision, err
 }
 
+// The semantic digest excludes projection revisions, observation timestamps,
+// attempt states and selection/operation transitions. Failed/cancelled requests
+// therefore cannot create their own next automatic request. Only original source
+// facts and deliberate controls, completed results and finding work change it.
 func automaticPullBasisChannel(ctx context.Context, tx *sql.Tx, project string, pull int64, channel string) (string, error) {
 	revision, err := automaticChannelBasisRevision(ctx, tx, project, channel)
 	if err != nil {
@@ -333,10 +329,6 @@ func automaticDependenciesChannel(ctx context.Context, tx *sql.Tx, project strin
 // Planning can move on to a distinct unattempted PR without treating an
 // operation's state transition as a reason to recreate that operation. A
 // selected PR is suppressed by its own semantic basis, independently of peers.
-func automaticPlanningBasis(ctx context.Context, tx *sql.Tx, project string, c Configuration, ignoreSelection string) (string, bool, error) {
-	return automaticPlanningBasisChannel(ctx, tx, project, c, ignoreSelection, "hosted")
-}
-
 func automaticPlanningBasisChannel(ctx context.Context, tx *sql.Tx, project string, c Configuration, ignoreSelection string, channel string) (string, bool, error) {
 	order, err := orderedConfiguredQueue(ctx, tx, project, c)
 	if err != nil {
