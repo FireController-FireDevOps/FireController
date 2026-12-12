@@ -31,12 +31,14 @@ export function leavesActionProject(projectId: string, pathname: string): boolea
 }
 
 export function projectOptionLabels(projects: readonly BrowserProjectOption[]): string[] {
+  // Native option labels strip and collapse ASCII whitespace before display.
+  const names = projects.map(project => project.name.replace(/[\t\n\f\r ]+/g, ' ').replace(/^ | $/g, ''));
   const counts = new Map<string, number>();
-  for (const project of projects) counts.set(project.name, (counts.get(project.name) ?? 0) + 1);
-  const labels = projects.map(project => counts.get(project.name) === 1 ? project.name : `${project.name} (${project.handle})`);
+  for (const name of names) counts.set(name, (counts.get(name) ?? 0) + 1);
+  const labels = projects.map((project, index) => counts.get(names[index]!) === 1 ? names[index]! : `${names[index]} (${project.handle})`);
   // A name can itself look like a disambiguated label. In that case put
   // verified unique IDs first, where display names cannot create a collision.
-  return new Set(labels).size === labels.length ? labels : projects.map(project => `${project.id}: ${project.name}`);
+  return new Set(labels).size === labels.length ? labels : projects.map((project, index) => `${project.id}: ${names[index]}`);
 }
 
 export default function App() {

@@ -148,8 +148,8 @@ async function proveSharedCookieSwitch(browser, daemonOrigin) {
 
     await first.bringToFront();
     const chooser = first.getByRole('combobox', { name: 'Switch project' });
-    await expect(chooser.locator('option[value=project_one]')).toHaveText('Shared project · project_one');
-    await expect(chooser.locator('option[value=project_two]')).toHaveText('Shared project · project_two');
+    await expect(chooser.locator('option[value=project_one]')).toHaveText('Shared project (project_one)');
+    await expect(chooser.locator('option[value=project_two]')).toHaveText('Shared project (project_two)');
     denyTarget = true;
     const sourceSelector = await binding(first);
     await chooser.selectOption('project_three');
