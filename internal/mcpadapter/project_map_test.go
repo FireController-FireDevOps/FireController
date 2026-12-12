@@ -136,8 +136,10 @@ func TestProjectMapToolsSectionPositionAndDiscovery(t *testing.T) {
 	decodeResult(t, call(t, session, "map_entry_list", map[string]any{}), &all)
 	if len(all.Items) != 2 || !slices.ContainsFunc(all.Items, func(item client.ProjectMapSummary) bool {
 		return item.ID == workstream.ID && item.Kind == "workstream"
+	}) || !slices.ContainsFunc(all.Items, func(item client.ProjectMapSummary) bool {
+		return item.ID == receipt.ID && item.Kind == "section"
 	}) {
-		t.Fatal("expected the normal workstream alongside the section", all)
+		t.Fatal("expected the section and workstream with their exact kinds", all)
 	}
 	var page client.Page[client.ProjectMapSummary]
 	decodeResult(t, call(t, session, "map_entry_list", map[string]any{"kind": "section"}), &page)
