@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"regexp"
 	"strings"
 	"time"
@@ -233,11 +234,11 @@ func preparedMessageGraph(ctx context.Context, q PreparedMessageSnapshotReader, 
 	var sequence int64
 	var witnessed string
 	err := q.QueryRowContext(ctx, `WITH RECURSIVE ancestry(id,sequence,parent,conversation,sender,recipient,valid) AS (
- SELECT id,sequence,reply_to_message_id,conversation_id,sender_worker_id,recipient_worker_id,
+ SELECT m.id,m.sequence,m.reply_to_message_id,m.conversation_id,m.sender_worker_id,`+originalRecipientSQL("m")+`,
   typeof(id)='text' AND typeof(sequence)='integer' AND sequence>0 AND typeof(conversation_id)='text' AND typeof(sender_worker_id)='text' AND typeof(recipient_worker_id)='text' AND (reply_to_message_id IS NULL OR typeof(reply_to_message_id)='text')
- FROM inbox_messages WHERE project_id=? AND id=?
+ FROM inbox_messages m WHERE m.project_id=? AND m.id=?
  UNION ALL
- SELECT p.id,p.sequence,p.reply_to_message_id,p.conversation_id,p.sender_worker_id,p.recipient_worker_id,
+ SELECT p.id,p.sequence,p.reply_to_message_id,p.conversation_id,p.sender_worker_id,`+originalRecipientSQL("p")+`,
   typeof(p.id)='text' AND typeof(p.sequence)='integer' AND p.sequence>0 AND p.sequence<a.sequence AND typeof(p.conversation_id)='text' AND typeof(p.sender_worker_id)='text' AND typeof(p.recipient_worker_id)='text' AND (p.reply_to_message_id IS NULL OR typeof(p.reply_to_message_id)='text')
  FROM ancestry a JOIN inbox_messages p ON p.project_id=? AND p.id=a.parent WHERE a.parent IS NOT NULL AND a.valid=1
   AND NOT EXISTS(SELECT 1 FROM cached c WHERE a.id=c.id AND a.sequence=c.sequence)
@@ -365,7 +366,22 @@ func validatePreparedMessageSnapshot(ctx context.Context, q PreparedMessageSnaps
 	if err != nil {
 		return err
 	}
-	if !typed || count != 1 || sequence < 1 || conversation != conversationID || sender != item.SenderWorkerID || recipient != item.RecipientWorkerID || parent != replyID || body != item.Body || created != item.CreatedAt {
+	// A forwarding preserves the original imported recipient and receipt
+	// as audit facts in the first redelivery event.
+	var originalWorker string
+	var originalSeen bool
+	var firstForward int64
+	err = q.QueryRowContext(ctx, `SELECT json_extract(payload_json,'$.forwarded_from_worker_id'),
+	 json_extract(payload_json,'$.previously_seen'),revision FROM events
+	 WHERE project_id=? AND resource_id=? AND `+forwardingEvent+` ORDER BY revision LIMIT 1`, projectID, messageID).Scan(&originalWorker, &originalSeen, &firstForward)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	originalRecipient := recipient
+	if firstForward != 0 {
+		originalRecipient = originalWorker
+	}
+	if !typed || count != 1 || sequence < 1 || conversation != conversationID || sender != item.SenderWorkerID || originalRecipient != item.RecipientWorkerID || parent != replyID || body != item.Body || created != item.CreatedAt {
 		return preparedMessageInvalid()
 	}
 	if _, err = batch.prove(ctx, q, projectID, conversationID, messageID, replyID, sequence, item); err != nil {
@@ -377,8 +393,24 @@ func validatePreparedMessageSnapshot(ctx context.Context, q PreparedMessageSnaps
 	if err != nil {
 		return err
 	}
-	if states != 1 || worker != item.RecipientWorkerID || seen < 0 || seen > 1 || ack < 0 || ack > seen || item.SeenAt != "" && seen != 1 || item.AcknowledgedAt != "" && ack != 1 {
+	if states != 1 || worker != recipient || seen < 0 || seen > 1 || ack < 0 || ack > seen || firstForward == 0 && (item.SeenAt != "" && seen != 1 || item.AcknowledgedAt != "" && ack != 1) {
 		return preparedMessageInvalid()
+	}
+	if firstForward != 0 {
+		if item.AcknowledgedAt != "" || item.SeenAt != "" && !originalSeen {
+			return preparedMessageInvalid()
+		}
+		wantForward := int64(2)
+		if item.SeenAt == "" && originalSeen {
+			wantForward++
+		}
+		if firstForward != wantForward {
+			return preparedMessageInvalid()
+		}
+		if batch != nil {
+			batch.proved[preparedKey(conversationID, messageID, item)] = sequence
+		}
+		return nil
 	}
 	// Native transitions never increment an already-satisfied receipt. Starting
 	// unread can reach ack directly (revision2) or through seen (revision3).

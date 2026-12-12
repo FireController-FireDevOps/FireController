@@ -13,12 +13,12 @@ export function RetirementBlockers({ value, home }: { value: WorkerRetirement; h
         {value.retired
           ? 'Retired. Existing history is retained.'
           : value.can_retire
-            ? 'No unfinished jobs, pending notes or unacknowledged messages block retirement.'
-            : 'Reassign or close unfinished jobs, resolve or reassign pending notes, and acknowledge incoming messages before retiring this worker.'}
+            ? 'No unfinished jobs or pending notes block retirement.'
+            : 'Reassign or close unfinished jobs and resolve or reassign pending notes before retiring this worker.'}
       </p>
       <ul>
         {(['jobs', 'notes', 'messages'] as const).map((kind) => {
-          const group = value.blockers[kind];
+          const group = kind === 'messages' ? value.messages_to_forward : value.blockers[kind];
           const href =
             kind === 'jobs'
               ? `${home}/jobs?worker_id=${selected}&status=open`
@@ -29,7 +29,13 @@ export function RetirementBlockers({ value, home }: { value: WorkerRetirement; h
             <li key={kind}>
               <Link to={href}>
                 {group.count}{' '}
-                {kind === 'jobs' ? 'unfinished jobs' : kind === 'notes' ? 'pending notes' : 'unacknowledged messages'}
+                {kind === 'jobs'
+                  ? 'unfinished jobs'
+                  : kind === 'notes'
+                    ? 'pending notes'
+                    : group.count === 1
+                      ? 'message to forward'
+                      : 'messages to forward'}
               </Link>
               {group.ids.length > 0 && (
                 <ul>
@@ -63,7 +69,14 @@ export async function refreshRetirementViews(
   key: readonly string[],
   workerId: string,
 ) {
-  for (const suffix of [['workers'], ['delivery'], ['worker', workerId], ['worker-retirement', workerId]])
+  for (const suffix of [
+    ['workers'],
+    ['delivery'],
+    ['worker', workerId],
+    ['worker-retirement', workerId],
+    ['inbox'],
+    ['thread'],
+  ])
     await client.invalidateQueries({ queryKey: [...key, ...suffix] });
 }
 export function WorkerRetirementPanel({ worker }: { worker: Worker }) {
@@ -96,10 +109,13 @@ export function WorkerRetirementPanel({ worker }: { worker: Worker }) {
         {preview.data && (
           <>
             <RetirementBlockers value={preview.data} home={home} />
-            <p>
-              Retirement hides this worker from active choices. It does not erase or reassign work, acknowledge
-              messages, or revoke credentials.
-            </p>
+            {!preview.data.retired && preview.data.messages_to_forward.count > 0 && (
+              <p>
+                {session.worker && session.worker.id !== worker.id
+                  ? 'Pending messages will move to your inbox.'
+                  : 'Pending messages will move to the project contact.'}
+              </p>
+            )}
             {canWrite && preview.data.retired && <WorkerRestoreButton worker={worker} />}
             {canWrite && (action.locked || !preview.data.retired) && (
               <button
@@ -113,22 +129,6 @@ export function WorkerRetirementPanel({ worker }: { worker: Worker }) {
             <button type="button" disabled={preview.isFetching} onClick={() => void preview.refetch()}>
               Refresh retirement checks
             </button>
-            {canWrite && preview.data.blockers.messages.ids.length > 0 && (
-              <div>
-                <p>
-                  Project managers may explicitly acknowledge each message on behalf of this worker. This is separate
-                  from retirement.
-                </p>
-                {preview.data.blockers.messages.ids.map((id) => (
-                  <RetirementAcknowledgement
-                    key={id}
-                    workerId={worker.id}
-                    messageId={id}
-                    refresh={() => preview.refetch().then(() => undefined)}
-                  />
-                ))}
-              </div>
-            )}
           </>
         )}
       </ReadState>
@@ -155,46 +155,6 @@ export function WorkerRetirementPanel({ worker }: { worker: Worker }) {
     </section>
   );
 }
-function RetirementAcknowledgement({
-  workerId,
-  messageId,
-  refresh,
-}: {
-  workerId: string;
-  messageId: string;
-  refresh(): Promise<void>;
-}) {
-  const { session, key } = useWorkspace();
-  const client = useQueryClient();
-  const action = useBrowserAction<{ actor: string; worker: string; message: string }, unknown>(
-    JSON.stringify(['retirement-ack', workerId, messageId]),
-    (input, actionKey, signal) =>
-      session.api.acknowledgeWorkerMessage(input.actor, input.worker, input.message, actionKey, signal),
-    async () => {
-      await client.invalidateQueries({ queryKey: [...key, 'inbox'] });
-      await refresh();
-    },
-  );
-  return (
-    <div>
-      <button
-        type="button"
-        disabled={action.busy || action.done}
-        onClick={() => void action.run({ actor: session.worker?.id ?? '', worker: workerId, message: messageId })}
-      >
-        {action.busy
-          ? 'Acknowledging…'
-          : action.locked
-            ? `Retry exact acknowledgement ${messageId}`
-            : `Acknowledge ${messageId} for this worker`}
-      </button>
-      <ActionNotice error={action.error} done={action.done}>
-        Message acknowledged.
-      </ActionNotice>
-    </div>
-  );
-}
-
 function WorkerRestoreButton({ worker }: { worker: Worker }) {
   const { session, key } = useWorkspace();
   const client = useQueryClient();

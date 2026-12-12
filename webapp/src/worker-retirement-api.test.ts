@@ -8,7 +8,8 @@ const preview = {
   worker_id: worker.id,
   retired: false,
   can_retire: true,
-  blockers: { jobs: { count: 0, ids: [] }, notes: { count: 0, ids: [] }, messages: { count: 0, ids: [] } },
+  blockers: { jobs: { count: 0, ids: [] }, notes: { count: 0, ids: [] } },
+  messages_to_forward: { count: 1, ids: ['message_one'] },
 };
 const clients: Api[] = [];
 const json = (value: unknown, status = 200) =>
@@ -102,7 +103,7 @@ describe('worker retirement browser API', () => {
       await expect(api.workerRetirement(worker.id)).rejects.toMatchObject({ code: 'invalid_response' });
     }
   });
-  it('preserves actor, recipient, project and original key for explicit ACK and retirement', async () => {
+  it('preserves the acting worker, project and original key for retirement', async () => {
     const api = await connected();
     const calls: { path: string; body: unknown; key: string | null }[] = [];
     vi.stubGlobal(
@@ -116,19 +117,11 @@ describe('worker retirement browser API', () => {
         expect(init?.credentials).toBe('same-origin');
         expect(init?.method).toBe('POST');
         calls.push({ path, body: JSON.parse(String(init?.body)), key: headers.get('idempotency-key') });
-        return path.endsWith('/retire')
-          ? json({ id: worker.id, revision: 2, outcome: 'retired' })
-          : json({ id: 'message_one', conversation_id: 'conversation_one', outcome: 'acknowledged' });
+        return json({ id: worker.id, revision: 2, outcome: 'retired' });
       }),
     );
-    await api.acknowledgeWorkerMessage('worker_actor', worker.id, 'message_one', 'ack_key');
     await api.retireWorker(worker.id, 'worker_actor', 'retire_key');
     expect(calls).toEqual([
-      {
-        path: `/api/v1/projects/${project.id}/messages/message_one/ack`,
-        body: { worker_id: worker.id },
-        key: 'ack_key',
-      },
       { path: `/api/v1/projects/${project.id}/workers/${worker.id}/retire`, body: {}, key: 'retire_key' },
     ]);
   });

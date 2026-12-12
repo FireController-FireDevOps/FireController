@@ -86,6 +86,7 @@ var roots = []root{
 
 	// Messages and events.
 	{TS: "InboxItemAttention", Pkg: "internal/inbox", Go: "ItemAttention", Fields: map[string]string{"kind": "'pull_terminal'|'automatic_stop'|'stop'|'capture'|'evidence'|'health'|'rounds'"}},
+	{TS: "RetirementForward", Pkg: "internal/inbox", Go: "retirementForward"},
 	{TS: "InboxItem", Pkg: "internal/inbox", Go: "inboxItem", Fields: map[string]string{"origin_kind": "?" + messageOrigin}},
 	{TS: "InboxPage", Pkg: "internal/inbox", Go: "inboxPage"},
 	{TS: "InboxSnapshot", Pkg: "internal/inbox", Go: "inboxSnapshot"},

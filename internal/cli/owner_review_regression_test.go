@@ -24,7 +24,7 @@ func TestOwnerReviewInboxOptionValues(t *testing.T) {
 	}
 	for _, args := range [][]string{
 		{"inbox", "list", "--worker=--unread"},
-		{"inbox", "ack", "message-one", "--key=--key", "--worker=--worker"},
+		{"inbox", "ack", "message-one", "--key=--key"},
 	} {
 		if _, ok := parseInvocation(args); !ok {
 			t.Errorf("rejected explicit value: %v", args)

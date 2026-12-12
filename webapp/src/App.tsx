@@ -2376,6 +2376,28 @@ function InboxPage() {
     </section>
   );
 }
+function ForwardedMessageNotice({
+  message,
+  labels,
+}: {
+  message: Pick<InboxItem, 'forwarded_on_retirement'>;
+  labels: ReadonlyMap<string, string>;
+}) {
+  const forwarding = message.forwarded_on_retirement;
+  if (!forwarding) return null;
+  return (
+    <p className="item-meta">
+      <span>
+        Forwarded when <MessageWorkerLabel id={forwarding.from_worker_id} labels={labels} /> was retired by{' '}
+        {forwarding.actor_worker_id ? (
+          <MessageWorkerLabel id={forwarding.actor_worker_id} labels={labels} />
+        ) : (
+          <code>{forwarding.actor_id}</code>
+        )}
+      </span>
+    </p>
+  );
+}
 function InboxRow({ item, home, labels }: { item: InboxItem; home: string; labels: ReadonlyMap<string, string> }) {
   const name = labels.get(item.sender_worker_id);
   const sender =
@@ -2408,6 +2430,7 @@ function InboxRow({ item, home, labels }: { item: InboxItem; home: string; label
         <span className={`badge ${item.seen ? 'neutral' : 'status-active'}`}>{item.seen ? 'Seen' : 'Unread'}</span>
         <span>{item.acknowledged ? 'Acknowledged' : 'Not acknowledged'}</span>
       </div>
+      <ForwardedMessageNotice message={item} labels={labels} />
       <RecipientActions item={item} />
     </li>
   );
@@ -2464,6 +2487,7 @@ export function ConversationMessages({ id }: { id: string }) {
                 </strong>
                 <time dateTime={message.created_at}>{time(message.created_at)}</time>
               </div>
+              <ForwardedMessageNotice message={message} labels={labels} />
               <EditorialMarkdown>{message.body}</EditorialMarkdown>
               <MessageComposer reply={message} />
             </li>

@@ -193,6 +193,11 @@ func (s *Store) initialize(ctx context.Context, dir string) error {
 	case version != SchemaVersion:
 		return Fail("schema_unsupported", "The database schema is older than this service supports.", 500)
 	}
+	// This additive index also applies to installed databases on the same
+	// baseline. The event payload is the forwarding record.
+	if _, err = conn.ExecContext(ctx, inboxForwardingIndex); err != nil {
+		return storageError(err)
+	}
 	var key string
 	if err = conn.QueryRowContext(ctx, "SELECT value FROM metadata WHERE key='instance_id'").Scan(&s.instanceID); err != nil {
 		return Fail("schema_invalid", "Required instance metadata is unavailable.", 500)

@@ -178,7 +178,12 @@ func (c *Client) validInboxItem(item InboxItem, filter InboxFilter, selectedWork
 	if len(selectedWorker) > 0 {
 		worker = selectedWorker[0]
 	}
-	return validID(item.ID) && validID(item.ConversationID) && validMessageOrigin(item.OriginKind, item.SenderWorkerID) && item.RecipientWorkerID == worker && utf8.RuneCountInString(item.Preview) <= 160 && !(item.Acknowledged && !item.Seen) && cleanText(item.CreatedAt, 64) && (!filter.Unread || !item.Seen) && (!filter.Unacknowledged || !item.Acknowledged) && validInboxAttention(item, filter)
+	return validID(item.ID) && validID(item.ConversationID) && validMessageOrigin(item.OriginKind, item.SenderWorkerID) && item.RecipientWorkerID == worker && utf8.RuneCountInString(item.Preview) <= 160 && !(item.Acknowledged && !item.Seen) && cleanText(item.CreatedAt, 64) && (!filter.Unread || !item.Seen) && (!filter.Unacknowledged || !item.Acknowledged) && validInboxAttention(item, filter) && validRetirementForward(item.Forwarded, item.RecipientWorkerID)
+}
+
+func validRetirementForward(forward *RetirementForward, recipient string) bool {
+	return forward == nil || validID(forward.FromWorkerID) && forward.FromWorkerID != recipient &&
+		validID(forward.ActorID) && (forward.ActorWorkerID == "" || validID(forward.ActorWorkerID))
 }
 
 func validInboxAttention(item InboxItem, filter InboxFilter) bool {
@@ -204,7 +209,7 @@ func (c *Client) Conversation(ctx context.Context, id string, options PageOption
 		if item.OriginKind == "controller" && (len(value.Items) != 1 || value.HasMore || item.ID != value.RootMessageID || item.ReplyToMessageID != "") {
 			return ConversationPage{}, invalidResponse()
 		}
-		if !validID(item.ID) || item.ConversationID != id || !validMessageOrigin(item.OriginKind, item.SenderWorkerID) || !validID(item.RecipientWorkerID) || item.ReplyToMessageID != "" && !validID(item.ReplyToMessageID) || strings.TrimSpace(item.Body) == "" || len(item.Body) > 16<<10 || !cleanText(item.CreatedAt, 64) {
+		if !validRetirementForward(item.Forwarded, item.RecipientWorkerID) || !validID(item.ID) || item.ConversationID != id || !validMessageOrigin(item.OriginKind, item.SenderWorkerID) || !validID(item.RecipientWorkerID) || item.ReplyToMessageID != "" && !validID(item.ReplyToMessageID) || strings.TrimSpace(item.Body) == "" || len(item.Body) > 16<<10 || !cleanText(item.CreatedAt, 64) {
 			return ConversationPage{}, invalidResponse()
 		}
 	}

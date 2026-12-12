@@ -80,6 +80,12 @@ func MatchesBaselineSchema(ctx context.Context, q interface {
 		delete(got, "restore_history")
 		delete(got, "sqlite_autoindex_restore_history_1")
 	}
+	// Snapshots made before retirement forwarding lack this additive index.
+	// Startup builds it when the snapshot is activated.
+	if _, ok := got["inbox_forwarded_delivery"]; !ok {
+		want = maps.Clone(want)
+		delete(want, "inbox_forwarded_delivery")
+	}
 	return maps.Equal(want, got), nil
 }
 

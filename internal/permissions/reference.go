@@ -29,7 +29,7 @@ These rows cover classified Client, Private and Public registrations, including 
 `)
 	for _, pattern := range HTTPPatterns() {
 		route := httpRoutes[pattern]
-		fmt.Fprintf(&out, "| `%s` | %s | %s | %s |\n", pattern, route.Class, route.Level, requirements(route.Rule))
+		fmt.Fprintf(&out, "| `%s` | %s | %s | %s|\n", pattern, route.Class, route.Level, tableRequirements(route.Rule))
 	}
 	out.WriteString(`
 ## MCP tools
@@ -41,9 +41,17 @@ Tools that call the service inherit native authorization. The MCP read-only anno
 `)
 	for _, name := range MCPNames() {
 		tool := mcpTools[name]
-		fmt.Fprintf(&out, "| `%s` | %s | %s |\n", name, tool.Level, requirements(tool.Rule))
+		fmt.Fprintf(&out, "| `%s` | %s | %s|\n", name, tool.Level, tableRequirements(tool.Rule))
 	}
 	return out.String()
+}
+
+// The document uses compact tables, including a single space in empty cells.
+func tableRequirements(rule Rule) string {
+	if detail := requirements(rule); detail != "" {
+		return detail + " "
+	}
+	return ""
 }
 
 func requirements(rule Rule) string {

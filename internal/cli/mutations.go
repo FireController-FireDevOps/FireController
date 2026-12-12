@@ -96,10 +96,7 @@ func parseMutation(command, operation string, args []string) (*mutationInvocatio
 	call := &mutationInvocation{operation: command + " " + operation}
 	allowed := map[string]bool{"--key": true}
 	switch call.operation {
-	case "inbox ack":
-		allowed["--worker"] = true
-		allowed["--through"] = true
-	case "inbox seen":
+	case "inbox ack", "inbox seen":
 		allowed["--through"] = true
 	case "jobs create":
 		for _, flag := range []string{"--title", "--brief", "--brief-file", "--worker", "--status"} {
@@ -173,9 +170,6 @@ func parseMutation(command, operation string, args []string) (*mutationInvocatio
 	if worker, present := values["--worker"]; present {
 		if !validResourceID(worker) {
 			return nil, false
-		}
-		if call.operation == "inbox ack" {
-			call.targetWorker = worker
 		}
 	}
 	if status, present := values["--status"]; present && !validStatus(status) {
@@ -289,6 +283,6 @@ func executeMutation(ctx context.Context, service *client.Client, call *mutation
 		if call.batch {
 			return service.MarkMessages(ctx, call.key, true, call.messageIDs, call.throughID)
 		}
-		return service.Acknowledge(ctx, call.key, call.id, call.targetWorker)
+		return service.Acknowledge(ctx, call.key, call.id)
 	}
 }

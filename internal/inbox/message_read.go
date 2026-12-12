@@ -23,12 +23,13 @@ func (h *handler) readMessage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var value message
+	var forwarded retirementForward
 	var controllerRootValid bool
 	err = h.store.DB().QueryRowContext(r.Context(), `SELECT m.id,m.conversation_id,COALESCE(m.sender_worker_id,''),m.recipient_worker_id,COALESCE(m.reply_to_message_id,''),m.body,m.created_at,m.origin_kind,
 		CASE WHEN m.origin_kind='controller' THEN EXISTS (
 			SELECT 1 FROM inbox_conversations c WHERE c.project_id=m.project_id AND c.id=m.conversation_id AND c.root_message_id=m.id
-		) ELSE 1 END
-		FROM inbox_messages m WHERE m.project_id=? AND m.id=?`+originSQL(r.Context(), "m."), scope.ProjectID, r.PathValue("message_id")).Scan(&value.ID, &value.ConversationID, &value.SenderWorkerID, &value.RecipientWorkerID, &value.ReplyToMessageID, &value.Body, &value.CreatedAt, &value.OriginKind, &controllerRootValid)
+		) ELSE 1 END,`+forwardingProjection+`
+		FROM inbox_messages m`+latestForwardingJoin+` WHERE m.project_id=? AND m.id=?`+originSQL(r.Context(), "m."), scope.ProjectID, r.PathValue("message_id")).Scan(&value.ID, &value.ConversationID, &value.SenderWorkerID, &value.RecipientWorkerID, &value.ReplyToMessageID, &value.Body, &value.CreatedAt, &value.OriginKind, &controllerRootValid, &forwarded.FromWorkerID, &forwarded.ActorWorkerID, &forwarded.ActorID)
 	if err != nil {
 		core.WriteError(w, selectedMessageReadError(err))
 		return
@@ -38,6 +39,7 @@ func (h *handler) readMessage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	value.OriginKind = wireOrigin(value.OriginKind)
+	value.Forwarded = forwarded.marker()
 	if !validMessageOrigin(value.OriginKind, value.SenderWorkerID) {
 		core.WriteError(w, core.Fail("storage_unavailable", "Stored message origin is unavailable.", 500))
 		return

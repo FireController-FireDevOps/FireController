@@ -19,16 +19,19 @@ import (
 	"github.com/FireController-FireDevOps/FireController/internal/jobs"
 )
 
+type retirementItems struct {
+	Count int      `json:"count"`
+	IDs   []string `json:"ids"`
+}
+
 type retirementPreview struct {
 	WorkerID  string `json:"worker_id"`
 	Retired   bool   `json:"retired"`
 	CanRetire bool   `json:"can_retire"`
 	Blockers  struct {
-		Jobs, Notes, Messages struct {
-			Count int      `json:"count"`
-			IDs   []string `json:"ids"`
-		}
+		Jobs, Notes retirementItems
 	} `json:"blockers"`
+	MessagesToForward retirementItems `json:"messages_to_forward"`
 }
 
 func retirementFixture(t *testing.T) (*fixture, string, string, string) {
@@ -72,52 +75,70 @@ func retirementStatus(t *testing.T, f *fixture, path, token string) retirementPr
 	return result
 }
 
-func TestWorkerRetirementExplainsControllerNoticeCleanup(t *testing.T) {
-	f, project, actor, target := retirementFixture(t)
+func TestWorkerRetirementForwardsControllerNoticeToProjectContact(t *testing.T) {
+	f, project, contact, target := retirementFixture(t)
 	base := "/api/v1/projects/" + project
 	retire := base + "/workers/" + target + "/retire"
-	writer := "retirement-notice-writer"
-	f.grant(t, project, writer, true)
 	var notice string
-	err := f.store.BackgroundWrite(t.Context(), func(ctx context.Context, tx *sql.Tx) error {
-		var err error
-		notice, err = inbox.PublishControllerMessage(ctx, tx, core.Scope{ProjectID: project, PrincipalID: "service-lifecycle-sync"}, "retirement-cleanup", target, "A Controller notice")
-		return err
-	})
-	if err != nil {
-		t.Fatal(err)
+	publish := func() {
+		t.Helper()
+		err := f.store.BackgroundWrite(t.Context(), func(ctx context.Context, tx *sql.Tx) error {
+			id, err := inbox.PublishHealthNotice(ctx, tx, core.Scope{ProjectID: project, PrincipalID: "service-lifecycle-sync"}, "retirement-notice", target, "A Controller notice", "health_fixture", false)
+			if notice != "" && id != notice {
+				t.Errorf("producer retry changed notice ID: %q", id)
+			}
+			notice = id
+			return err
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
 	}
-	refused := require(t, request(f.handler, "POST", retire, writer, "retire-notice", actor, `{}`), 409)
-	failure := refused["error"].(map[string]any)
-	if failure["code"] != "worker_retirement_blocked" || !strings.Contains(failure["message"].(string), "X-FC-Inbox-Origin: controller-v1") {
-		t.Fatalf("missing Controller cleanup guidance: %#v", failure)
+	publish()
+	refused := require(t, request(f.handler, "POST", retire, f.admin, "retire-notice", "", `{}`), 409)
+	if refused["error"].(map[string]any)["code"] != "no_role_holder" {
+		t.Fatal("missing contact did not leave retirement retryable", refused)
 	}
-	preview := retirementStatus(t, f, base+"/workers/"+target+"/retirement", writer)
-	if preview.CanRetire || preview.Blockers.Messages.Count != 1 || !slices.Equal(preview.Blockers.Messages.IDs, []string{notice}) {
-		t.Fatalf("Controller blocker missing from preview: %+v", preview)
+	retirementJSON(t, f, "PUT", base+"/roles/contact", f.admin, "", map[string]any{"expected_revision": 0, "worker_id": contact}, 200)
+	preview := retirementStatus(t, f, base+"/workers/"+target+"/retirement", f.admin)
+	if !preview.CanRetire || preview.MessagesToForward.Count != 1 || preview.MessagesToForward.IDs[0] != notice {
+		t.Fatalf("pending Controller notice missing from preview: %+v", preview)
 	}
+	require(t, request(f.handler, "POST", retire, f.admin, "retire-notice", "", `{}`), 200)
+	publish()
 	messagePath := base + "/messages/" + notice
-	require(t, request(f.handler, "GET", messagePath, writer, "", target, ""), 404)
+	require(t, request(f.handler, "GET", messagePath, f.admin, "", contact, ""), 404)
 	optIn := httptest.NewRequest("GET", messagePath, nil)
-	optIn.Header.Set("Authorization", "Bearer "+writer)
-	optIn.Header.Set("X-FC-Worker", target)
+	optIn.Header.Set("Authorization", "Bearer "+f.admin)
+	optIn.Header.Set("X-FC-Worker", contact)
 	optIn.Header.Set(core.InboxOriginHeader, "controller-v1")
 	got := httptest.NewRecorder()
 	f.handler.ServeHTTP(got, optIn)
-	if require(t, got, 200)["origin_kind"] != "controller" {
-		t.Fatalf("selected read did not identify Controller origin: %s", got.Body.String())
+	value := require(t, got, 200)
+	forward := value["forwarded_on_retirement"].(map[string]any)
+	if value["recipient_worker_id"] != contact || value["origin_kind"] != "controller" || forward["from_worker_id"] != target ||
+		forward["actor_id"] == "" || forward["actor_worker_id"] != nil {
+		t.Fatalf("Controller origin or workerless forwarding context lost: %s", got.Body.String())
 	}
-	require(t, request(f.handler, "POST", messagePath+"/ack", writer, "ack-retirement-notice", target, `{}`), 200)
-	require(t, request(f.handler, "POST", retire, writer, "retire-notice", actor, `{}`), 200)
+	list := httptest.NewRequest("GET", base+"/inbox/"+contact+"?unacknowledged=true", nil)
+	list.Header = optIn.Header.Clone()
+	page := httptest.NewRecorder()
+	f.handler.ServeHTTP(page, list)
+	items := require(t, page, 200)["items"].([]any)
+	if len(items) != 1 || items[0].(map[string]any)["id"] != notice {
+		t.Fatal("forwarded notice was hidden from pending inbox", items)
+	}
+	if err := inbox.ValidateSnapshot(t.Context(), f.store.DB()); err != nil {
+		t.Fatal("forwarded Controller notice invalidated snapshot", err)
+	}
 }
 
 func TestWorkerRetirementBlockersCleanupHistoryAndActiveTargets(t *testing.T) {
 	f, project, actor, target := retirementFixture(t)
 	base := "/api/v1/projects/" + project
 	path := base + "/workers/" + target
-	writer, manager := "retirement-writer", "retirement-manager"
+	writer := "retirement-writer"
 	f.grant(t, project, writer, true)
-	projectManagerGrant(t, f, project, manager)
 	replacement := f.worker(t, project, "Replacement")
 	job := retirementJSON(t, f, "POST", base+"/jobs", writer, actor, map[string]any{"title": "Unfinished", "worker_id": target}, 201)["id"].(string)
 	completed := retirementJSON(t, f, "POST", base+"/jobs", writer, actor, map[string]any{"title": "Historical", "worker_id": target, "status": "completed"}, 201)["id"].(string)
@@ -127,7 +148,7 @@ func TestWorkerRetirementBlockersCleanupHistoryAndActiveTargets(t *testing.T) {
 	direct, assigned, historical := createNote(target, ""), createNote("", job), createNote("", completed)
 	message := retirementJSON(t, f, "POST", base+"/messages", writer, actor, map[string]any{"recipient_worker_id": target, "body": "Retained incoming message"}, 201)["id"].(string)
 	preview := retirementStatus(t, f, path+"/retirement", writer)
-	if preview.CanRetire || preview.Retired || preview.WorkerID != target || preview.Blockers.Jobs.Count != 1 || preview.Blockers.Notes.Count != 3 || preview.Blockers.Messages.Count != 1 || preview.Blockers.Jobs.IDs[0] != job || preview.Blockers.Messages.IDs[0] != message {
+	if preview.CanRetire || preview.Retired || preview.WorkerID != target || preview.Blockers.Jobs.Count != 1 || preview.Blockers.Notes.Count != 3 || preview.MessagesToForward.Count != 1 || preview.Blockers.Jobs.IDs[0] != job || preview.MessagesToForward.IDs[0] != message {
 		t.Fatal("unfinished applicable work was omitted", preview, assigned)
 	}
 	before := count(t, f.store, "events")
@@ -143,24 +164,17 @@ func TestWorkerRetirementBlockersCleanupHistoryAndActiveTargets(t *testing.T) {
 	for _, id := range []string{direct, historical} {
 		retirementJSON(t, f, "PATCH", base+"/notes/"+id, writer, actor, map[string]any{"expected_revision": 1, "status": "consumed"}, 200)
 	}
-	ack := base + "/messages/" + message + "/ack"
-	body := `{"worker_id":"` + target + `"}`
-	require(t, request(f.handler, "POST", ack, writer, "not-manager", actor, body), 403)
-	require(t, request(f.handler, "POST", ack, manager, "manager-ack", actor, body), 200)
-	var principal, payload string
-	if err := f.store.DB().QueryRow(`SELECT actor_id,payload_json FROM events WHERE project_id=? AND event_type='message.acknowledged' AND resource_id=?`, project, message).Scan(&principal, &payload); err != nil || principal == "" || !strings.Contains(payload, target) || !strings.Contains(payload, `"actor_worker_id":"`+actor+`"`) {
-		t.Fatal("on-behalf acknowledgement lost actual actor or recipient", principal, payload, err)
-	}
 	preview = retirementStatus(t, f, path+"/retirement", writer)
-	if !preview.CanRetire || preview.Blockers.Messages.Count != 0 || preview.Blockers.Notes.Count != 0 {
-		t.Fatal("explicit cleanup did not permit retirement", preview)
+	if !preview.CanRetire || preview.MessagesToForward.Count != 1 || preview.Blockers.Notes.Count != 0 {
+		t.Fatal("clearing jobs and notes did not permit retirement", preview)
 	}
+	before = count(t, f.store, "events")
 	if _, err := f.store.DB().Exec(`CREATE TRIGGER refuse_retirement_event BEFORE INSERT ON events WHEN NEW.event_type='workers.retired' BEGIN SELECT RAISE(ABORT,'synthetic retirement event failure'); END`); err != nil {
 		t.Fatal(err)
 	}
 	require(t, request(f.handler, "POST", path+"/retire", writer, "retire-target", actor, `{}`), 500)
-	if count(t, f.store, "worker_retirements") != 0 {
-		t.Fatal("failed retirement event left a retired identity")
+	if count(t, f.store, "worker_retirements") != 0 || count(t, f.store, "events") != before || retirementStatus(t, f, path+"/retirement", writer).MessagesToForward.Count != 1 {
+		t.Fatal("failed retirement event left a retired identity or transferred a message")
 	}
 	if _, err := f.store.DB().Exec(`DROP TRIGGER refuse_retirement_event`); err != nil {
 		t.Fatal(err)
@@ -250,37 +264,11 @@ func TestWorkerRetirementAdmissionRaceAndBoundedBlockers(t *testing.T) {
 	}
 }
 
-func TestWorkerRetirementManagementAckReplayReauthorizesAndIsolates(t *testing.T) {
+func TestWorkerRetirementIsolatesProjectsAndRequiresWrite(t *testing.T) {
 	f, project, actor, target := retirementFixture(t)
 	base := "/api/v1/projects/" + project
-	writer, manager := "ack-writer", "ack-manager"
+	writer := "retirement-writer"
 	f.grant(t, project, writer, true)
-	id := projectManagerGrant(t, f, project, manager)
-	message := retirementJSON(t, f, "POST", base+"/messages", writer, actor, map[string]any{"recipient_worker_id": target, "body": "Incoming"}, 201)["id"].(string)
-	path := base + "/messages/" + message + "/ack"
-	body := `{"worker_id":"` + target + `"}`
-	for _, invalid := range []string{`{"worker_id":null}`, `{"worker_id":""}`} {
-		require(t, request(f.handler, "POST", path, writer, core.NewID("invalid-ack"), actor, invalid), 400)
-	}
-	require(t, request(f.handler, "POST", path, writer, "ordinary-other-ack", actor, body), 403)
-	original := request(f.handler, "POST", path, manager, "managed-ack", actor, body)
-	require(t, original, 200)
-	if _, err := f.store.DB().Exec(`UPDATE grants SET can_manage=0 WHERE credential_id=? AND project_id=?`, id, project); err != nil {
-		t.Fatal(err)
-	}
-	require(t, request(f.handler, "POST", path, manager, "managed-ack", actor, body), 403)
-	if _, err := f.store.DB().Exec(`UPDATE grants SET can_manage=1 WHERE credential_id=? AND project_id=?`, id, project); err != nil {
-		t.Fatal(err)
-	}
-	replay := request(f.handler, "POST", path, manager, "managed-ack", actor, body)
-	if replay.Code != 200 || !bytes.Equal(original.Body.Bytes(), replay.Body.Bytes()) {
-		t.Fatal("recovery changed the original explicit acknowledgement", replay.Body.String())
-	}
-	// Default and explicit-own acknowledgement preserve ordinary writer access.
-	for i, ackBody := range []string{`{}`, body} {
-		message := retirementJSON(t, f, "POST", base+"/messages", writer, actor, map[string]any{"recipient_worker_id": target, "body": "Own incoming"}, 201)["id"].(string)
-		require(t, request(f.handler, "POST", base+"/messages/"+message+"/ack", writer, fmt.Sprintf("own-%d", i), target, ackBody), 200)
-	}
 	other := f.project(t, "owner/two")
 	foreign := f.worker(t, other, "Foreign")
 	require(t, request(f.handler, "GET", base+"/workers/"+foreign+"/retirement", writer, "", "", ""), 404)
@@ -322,23 +310,14 @@ func TestWorkerRetirementBrowserOriginAndConcurrentReplay(t *testing.T) {
 }
 
 func TestWorkerRetirementACKRequiresActingWorker(t *testing.T) {
-	for _, tc := range []struct {
-		name              string
-		onBehalf          bool
-		explicitRecipient bool
-	}{
-		{name: "manager", onBehalf: true, explicitRecipient: true},
-		{name: "administrator", onBehalf: true, explicitRecipient: true},
-		{name: "writer-default"},
-		{name: "writer-explicit", explicitRecipient: true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
+	for _, name := range []string{"manager", "administrator", "writer"} {
+		t.Run(name, func(t *testing.T) {
 			f, project, sender, recipient := retirementFixture(t)
 			base := "/api/v1/projects/" + project
 			writer := "synthetic-ack-writer-token"
 			f.grant(t, project, writer, true)
 			token := writer
-			switch tc.name {
+			switch name {
 			case "manager":
 				token = "synthetic-ack-manager-token"
 				projectManagerGrant(t, f, project, token)
@@ -346,13 +325,7 @@ func TestWorkerRetirementACKRequiresActingWorker(t *testing.T) {
 				token = f.admin
 			}
 			actor := recipient
-			if tc.onBehalf {
-				actor = sender
-			}
 			body := `{}`
-			if tc.explicitRecipient {
-				body = `{"worker_id":"` + recipient + `"}`
-			}
 			sent := retirementJSON(t, f, "POST", base+"/messages", writer, sender, map[string]any{"recipient_worker_id": recipient, "body": "Synthetic pending acknowledgement"}, http.StatusCreated)
 			message, conversation := sent["id"].(string), sent["conversation_id"].(string)
 			path := base + "/messages/" + message + "/ack"
@@ -384,11 +357,13 @@ func TestWorkerRetirementACKRequiresActingWorker(t *testing.T) {
 			if got := snapshot(); got != before {
 				t.Fatalf("missing acting worker changed durable state: before=%+v after=%+v", before, got)
 			}
-			if tc.onBehalf {
-				reject(writer, actor, "writer-ack", http.StatusForbidden, "forbidden")
-				if got := snapshot(); got != before {
-					t.Fatalf("ordinary writer changed another recipient's state: %+v", got)
-				}
+			reject(token, sender, "other-worker", http.StatusForbidden, "forbidden")
+			for _, suffix := range []string{"seen", "ack"} {
+				require(t, request(f.handler, "POST", base+"/messages/"+message+"/"+suffix, token, "removed-override",
+					sender, `{"worker_id":"`+recipient+`"}`), http.StatusBadRequest)
+			}
+			if got := snapshot(); got != before {
+				t.Fatalf("another worker changed receipt state: before=%+v after=%+v", before, got)
 			}
 
 			// A rejected request must not reserve its key or poison a corrected retry.
@@ -421,10 +396,6 @@ func TestWorkerRetirementACKRequiresActingWorker(t *testing.T) {
 			}
 			if eventActor != principal || revision != want.revision || payload["recipient_worker_id"] != recipient || payload["conversation_id"] != conversation {
 				t.Fatalf("acknowledgement lost principal or recipient attribution: actor=%q revision=%d payload=%v", eventActor, revision, payload)
-			}
-			actingWorker, hasActingWorker := payload["actor_worker_id"]
-			if tc.onBehalf && (!hasActingWorker || actingWorker != actor) || !tc.onBehalf && hasActingWorker {
-				t.Fatalf("acting-worker audit attribution changed: %v", payload)
 			}
 
 			replay := request(f.handler, "POST", path, token, "ack", actor, body)

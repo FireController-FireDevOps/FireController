@@ -788,11 +788,8 @@ func (c *Client) serviceError(data []byte, status int) (*Error, bool) {
 			result.Message = "This review request is bound to a different round allocation."
 			result.Action = "Read the original review operation and current review_rounds_read controls (CLI: reviews rounds read --pr NUMBER --channel CHANNEL). Preserve the original identity and resolve its actual stop before requesting replacement work; do not duplicate active reviews or reset taper."
 		case "worker_retirement_blocked":
-			result.Message = "The worker still owns unfinished work or unacknowledged messages."
-			result.Action = "Read workers retirement WORKER_ID (MCP worker_retirement_read) for blockers. Reassign or finish jobs, reassign or resolve pending direct/assigned-job notes, and explicitly acknowledge messages before retrying retirement with a new key. Nothing is reassigned or acknowledged automatically."
-			if blockers, ok := result.Details.(WorkerRetirementBlockers); ok && blockers.Messages.Count > 0 {
-				result.Action += " Select Controller notices using X-FC-Inbox-Origin: controller-v1 on HTTP reads and check origin_kind."
-			}
+			result.Message = "The worker still owns unfinished jobs or pending notes."
+			result.Action = "Read workers retirement WORKER_ID (MCP worker_retirement_read). Finish or reassign jobs and resolve or reassign pending notes before retrying retirement."
 		case "subagent_fix_sha_mismatch":
 			result.Message = "A fix's expected_sha does not match that finding's recorded fix SHA; nothing was changed."
 			result.Action = "Set expected_sha to the finding's current fix_sha from review_subagent_read (CLI: reviews subagent-read): empty for its first fix, the earlier fix_sha when replacing one. It is never the new fix_sha. Retry with the current run revision and a new idempotency key."

@@ -95,6 +95,23 @@ describe('Controller notifications in existing message views', () => {
     expect(html).not.toMatch(/<script|<img|<textarea|>Reply</u);
     expect(api.sendMessage).not.toHaveBeenCalled();
   });
+  it('identifies the retired worker and the actor in both message views', () => {
+    const forwarded = {
+      ...controller,
+      forwarded_on_retirement: {
+        from_worker_id: 'worker_retired',
+        actor_worker_id: 'worker_one',
+        actor_id: 'principal_one',
+      },
+    };
+    for (const inbox of [false, true]) {
+      const { html } = render(forwarded, inbox);
+      expect(html).toContain('Forwarded when');
+      expect(html).toContain('worker_retired');
+      expect(html).toContain('was retired by');
+      expect(html).toContain('worker_one');
+    }
+  });
   it('preserves worker author labels and reply controls, and respects read-only sessions', () => {
     const worker = { ...controller, sender_worker_id: 'worker_sender' };
     delete worker.origin_kind;

@@ -68,7 +68,7 @@ func publishControllerMessage(ctx context.Context, tx *sql.Tx, scope core.Scope,
 	id, conversation := controllerMessageIdentifiers(scope.ProjectID, recipientWorkerID, key)
 	var storedBody, storedConversation, storedRecipient, origin string
 	var sender, reply sql.NullString
-	err := tx.QueryRowContext(ctx, `SELECT body,conversation_id,recipient_worker_id,origin_kind,sender_worker_id,reply_to_message_id FROM inbox_messages WHERE project_id=? AND id=?`, scope.ProjectID, id).Scan(&storedBody, &storedConversation, &storedRecipient, &origin, &sender, &reply)
+	err := tx.QueryRowContext(ctx, `SELECT m.body,m.conversation_id,`+originalRecipientSQL("m")+`,m.origin_kind,m.sender_worker_id,m.reply_to_message_id FROM inbox_messages m WHERE m.project_id=? AND m.id=?`, scope.ProjectID, id).Scan(&storedBody, &storedConversation, &storedRecipient, &origin, &sender, &reply)
 	if err == nil {
 		if once && storedConversation == conversation && storedRecipient == recipientWorkerID && origin == "controller" && !sender.Valid && !reply.Valid {
 			return id, nil

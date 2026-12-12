@@ -6,6 +6,9 @@ package core
 // version after the baseline) and make the same change here. Backup checks
 // require these statements to produce exactly the sqlite_schema text that the
 // steps leave behind, so copy that text back from an upgraded database.
+// inboxForwardingIndex only indexes redelivery events, which are sparse.
+const inboxForwardingIndex = "CREATE INDEX IF NOT EXISTS inbox_forwarded_delivery ON events(project_id,resource_id,revision) WHERE event_type='message.sent' AND revision>1"
+
 var baselineSchema = []string{
 	`CREATE TABLE metadata(key TEXT PRIMARY KEY,value TEXT NOT NULL)`,
 	`CREATE TABLE projects(id TEXT PRIMARY KEY,name TEXT NOT NULL,github_repository_id INTEGER NOT NULL UNIQUE CHECK(github_repository_id>0),repository TEXT NOT NULL)`,
@@ -979,6 +982,7 @@ var baselineSchema = []string{
 )`,
 	`CREATE INDEX workers_project_name ON workers(project_id,name)`,
 	`CREATE INDEX events_project_sequence ON events(project_id,sequence)`,
+	inboxForwardingIndex,
 	`CREATE INDEX jobs_project_order ON jobs(project_id, id)`,
 	`CREATE INDEX jobs_project_worker_order ON jobs(project_id, worker_id, id)`,
 	`CREATE INDEX jobs_project_status_order ON jobs(project_id, status, id)`,

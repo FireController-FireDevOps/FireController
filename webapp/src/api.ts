@@ -2266,30 +2266,6 @@ export class Api {
       signal,
     );
   }
-  async acknowledgeWorkerMessage(
-    actingWorker: string,
-    recipient: string,
-    messageId: string,
-    key: string,
-    signal?: AbortSignal,
-  ): Promise<BrowserMessageReceipt> {
-    if ((actingWorker !== '' && !id(actingWorker)) || !id(recipient) || !id(messageId) || !mutationKey(key))
-      throw new ApiError('invalid_request', 'Use the recipient, message and original acknowledgement key.');
-    return this.browserMutation(
-      this.projectRoute(`messages/${encodeURIComponent(messageId)}/ack`),
-      'POST',
-      actingWorker,
-      key,
-      { worker_id: recipient },
-      200,
-      (value): value is BrowserMessageReceipt =>
-        record(value) &&
-        value.id === messageId &&
-        typeof value.conversation_id === 'string' &&
-        (value.outcome === 'acknowledged' || value.outcome === 'unchanged'),
-      signal,
-    );
-  }
   async workerPrimary(workerId: string, signal?: AbortSignal): Promise<WorkerPrimary> {
     if (!id(workerId)) throw new ApiError('invalid_request', 'The worker identifier is invalid.');
     const value = await this.finiteGet(

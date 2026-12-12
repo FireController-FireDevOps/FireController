@@ -589,7 +589,7 @@ func connectorToolServer(stdioBinding profile.Binding, remote *remoteMCP, multiP
 				case "inbox_seen":
 					value, err = service.MarkSeen(ctx, args.key, args.id)
 				case "inbox_ack":
-					value, err = service.Acknowledge(ctx, args.key, args.id, args.worker)
+					value, err = service.Acknowledge(ctx, args.key, args.id)
 				}
 			}
 			if connector != nil {

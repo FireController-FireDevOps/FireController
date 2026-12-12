@@ -253,7 +253,7 @@ func TestProjectOwnerSettlementExplicitAbandonmentArguments(t *testing.T) {
 	}
 }
 
-func TestInboxAcknowledgementExplicitSelfReplaysAcrossAdapters(t *testing.T) {
+func TestInboxAcknowledgementReplaysAcrossAdapters(t *testing.T) {
 	for _, cliFirst := range []bool{false, true} {
 		t.Run(fmt.Sprintf("cli-first=%v", cliFirst), func(t *testing.T) {
 			f := mutationFixture(t)
@@ -268,12 +268,12 @@ func TestInboxAcknowledgementExplicitSelfReplaysAcrossAdapters(t *testing.T) {
 			var message client.MessageReceipt
 			decodeResult(t, call(t, sender, "inbox_send", map[string]any{"idempotency_key": "send", "recipient_worker_id": f.recipient, "body": "cross-adapter ACK"}), &message)
 			mcpAck := func() (got client.MessageReceipt) {
-				decodeResult(t, call(t, recipient, "inbox_ack", map[string]any{"idempotency_key": "ack", "message_id": message.ID, "worker_id": f.recipient}), &got)
+				decodeResult(t, call(t, recipient, "inbox_ack", map[string]any{"idempotency_key": "ack", "message_id": message.ID}), &got)
 				return got
 			}
 			cliAck := func() (got client.MessageReceipt) {
 				var out, diagnostic bytes.Buffer
-				args := []string{"--profiles-file", profilePath, "--profile", "chosen", "inbox", "ack", message.ID, "--worker", f.recipient, "--key", "ack"}
+				args := []string{"--profiles-file", profilePath, "--profile", "chosen", "inbox", "ack", message.ID, "--key", "ack"}
 				if code := cli.RunContext(t.Context(), args, nil, &out, &diagnostic); code != cli.ExitSuccess {
 					t.Fatalf("CLI ACK exited %d: %s", code, diagnostic.String())
 				}

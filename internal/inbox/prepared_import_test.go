@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/FireController-FireDevOps/FireController/internal/core"
 	"github.com/FireController-FireDevOps/FireController/internal/inbox"
 )
 
@@ -181,6 +182,37 @@ func TestPreparedMessageNativeReadsAndMonotoneReceipts(t *testing.T) {
 		t.Fatal("message leaf or reads called provider")
 	}
 }
+func TestPreparedMessageForwardingPreservesSnapshotProvenance(t *testing.T) {
+	f := setup(t)
+	root := preparedMessage(f)
+	reply := root
+	reply.SourceKey, reply.ReplyToSourceKey = "reply", root.SourceKey
+	reply.SeenAt = reply.CreatedAt
+	err := preparedMessageTx(t, f, func(tx *sql.Tx) error {
+		if err := inbox.InsertPreparedMessage(t.Context(), tx, f.a, "root", "thread", "", root); err != nil {
+			return err
+		}
+		return inbox.InsertPreparedMessage(t.Context(), tx, f.a, "reply", "thread", "root", reply)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.transition(f.a, f.clientA, f.recipient, "root", "seen", "")
+	err = preparedMessageTx(t, f, func(tx *sql.Tx) error {
+		return inbox.ForwardOnRetirement(t.Context(), tx, core.Scope{
+			ProjectID: f.a, WorkerID: f.sender, PrincipalID: "retirer",
+		}, f.recipient)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	preparedMessageValidate(t, f, "root", "thread", "", root)
+	preparedMessageValidate(t, f, "reply", "thread", "root", reply)
+	if err := inbox.ValidateSnapshot(t.Context(), f.store.DB()); err != nil {
+		t.Fatal("forwarding invalidated imported conversation", err)
+	}
+}
+
 func TestPreparedMessageRefusesParentAndMappingConflictsWithoutEffects(t *testing.T) {
 	for _, mode := range []string{"missing-parent", "foreign-parent", "wrong-conversation", "third-participant", "self-parent", "unmapped-source-parent", "missing-recipient", "foreign-recipient", "duplicate-root", "cycle"} {
 		t.Run(mode, func(t *testing.T) {

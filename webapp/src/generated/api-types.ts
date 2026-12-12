@@ -27,7 +27,6 @@ export interface WorkerRetirementBlockers {
 export interface WorkerRetirementBlockerGroups {
   jobs: WorkerRetirementBlockers;
   notes: WorkerRetirementBlockers;
-  messages: WorkerRetirementBlockers;
 }
 
 export interface WorkerRetirement {
@@ -35,6 +34,7 @@ export interface WorkerRetirement {
   retired: boolean;
   can_retire: boolean;
   blockers: WorkerRetirementBlockerGroups;
+  messages_to_forward: WorkerRetirementBlockers;
 }
 
 export interface WorkerPrimary {
@@ -406,6 +406,12 @@ export interface InboxItemAttention {
   inactive?: boolean;
 }
 
+export interface RetirementForward {
+  from_worker_id: string;
+  actor_worker_id?: string;
+  actor_id: string;
+}
+
 export interface InboxItem {
   origin_kind?: 'controller';
   id: string;
@@ -418,6 +424,7 @@ export interface InboxItem {
   acknowledged: boolean;
   created_at: string;
   attention?: InboxItemAttention;
+  forwarded_on_retirement?: RetirementForward;
 }
 
 export interface InboxPage {
@@ -440,6 +447,7 @@ export interface Message {
   reply_to_message_id?: string;
   body: string;
   created_at: string;
+  forwarded_on_retirement?: RetirementForward;
 }
 
 export interface ConversationPage {
@@ -1214,7 +1222,7 @@ export const apiShapes = {
   DeliverySnapshot: { workers: '@DeliveryPage<DeliveryWorker>', jobs: '@DeliveryPage<DeliveryJob>' },
   DeliveryWorker: { id: 's', project_id: 's', name: 's', primary_job_id: 's', paused: 'b', pause_reason: 's', pause_reason_truncated: 'b' },
   HostedLaneHold: { pull_number: 'i', attempt: '@ReviewAttemptSummary' },
-  InboxItem: { origin_kind: '?s', id: 's', conversation_id: 's', sender_worker_id: 's', recipient_worker_id: 's', preview: 's', preview_truncated: 'b', seen: 'b', acknowledged: 'b', created_at: 's', attention: '?@InboxItemAttention' },
+  InboxItem: { origin_kind: '?s', id: 's', conversation_id: 's', sender_worker_id: 's', recipient_worker_id: 's', preview: 's', preview_truncated: 'b', seen: 'b', acknowledged: 'b', created_at: 's', attention: '?@InboxItemAttention', forwarded_on_retirement: '?@RetirementForward' },
   InboxItemAttention: { kind: 's', pull_number: '?i', lane: '?s', operation_id: '?s', evidence_id: '?s', inactive: '?b' },
   InboxPage: { items: '[]@InboxItem', cursor: '?s', has_more: 'b' },
   InboxSnapshot: { inbox: '@InboxPage', event_cursor: 's' },
@@ -1229,7 +1237,7 @@ export const apiShapes = {
   JobWorkstream: { job_id: 's', workstream_id: 's', workstream_title: 's', revision: 'i' },
   JobWorkstreamHistoryEntry: { revision: 'i', workstream_id: 's', workstream_title: 's', job_revision: 'i', actor_id: 's', created_at: 's' },
   LatestCheckpoint: { job_id: 's', job_revision: 'i', checkpoint: '~@Checkpoint' },
-  Message: { origin_kind: '?s', id: 's', conversation_id: 's', sender_worker_id: 's', recipient_worker_id: 's', reply_to_message_id: '?s', body: 's', created_at: 's' },
+  Message: { origin_kind: '?s', id: 's', conversation_id: 's', sender_worker_id: 's', recipient_worker_id: 's', reply_to_message_id: '?s', body: 's', created_at: 's', forwarded_on_retirement: '?@RetirementForward' },
   MessageEvent: { sequence: 'i', project_id: 's', type: 's', resource_id: 's', revision: 'i', actor_id: 's', payload: 'u', created_at: 's' },
   MessageEventPage: { items: '[]@MessageEvent', cursor: 's', has_more: 'b', timed_out: 'b' },
   Note: { id: 's', project_id: 's', worker_id: 's', job_id: 's', phase: 's', kind: 's', body: 's', status: 's', status_reason: 's', revision: 'i', created_at: 's', updated_at: 's' },
@@ -1262,6 +1270,7 @@ export const apiShapes = {
   PublicRound: { key: 's', found: 'i', accepted: 'i', routed: 'i', complete: 'b', observed_at: 's', duration_milliseconds: '~i' },
   PublicSnapshot: { slug: 's', generation: 's', revision: 'i', published_at: 's', cursor: 's', content: '@PublicContent' },
   PullScheduling: { project_id: 's', pull_number: 'i', revision: 'i', paused: 'b', reason: 's', actor_id: '?s', updated_at: '?s' },
+  RetirementForward: { from_worker_id: 's', actor_worker_id: '?s', actor_id: 's' },
   ReviewAcceptedSeverity: { critical: 'i', major: 'i', minor: 'i', trivial: 'i', unknown: 'i', complete: 'b' },
   ReviewActivityEvidence: { attempt_id: 's', head_sha: 's', kind: 's', observed_at: 's', process_started_at: '?s', comment_updated_at: '?s', source_comment_id: '?i', provider_run_id: '?s', trigger_id: '?s', check_run_id: '?i', check_started_at: '?s' },
   ReviewAllowanceObservation: { kind: 's', observed_at: 's', remaining: '?i', limit: '?i', full_capacity_in_ms: '?i', rolling_window_ms: '?i', retry_not_before: '?s' },
@@ -1316,8 +1325,8 @@ export const apiShapes = {
   WorkerPresence: { project_id: 's', evaluated_at: 's', observed_since: 's', complete: 'b', items: '[]@WorkerContact' },
   WorkerPrimary: { worker_id: 's', revision: 'i', job_id: 's' },
   WorkerPrimaryHistoryEntry: { worker_id: 's', revision: 'i', job_id: 's', actor_id: 's', actor_worker_id: 's', reason: 's', created_at: 's' },
-  WorkerRetirement: { worker_id: 's', retired: 'b', can_retire: 'b', blockers: '@WorkerRetirementBlockerGroups' },
-  WorkerRetirementBlockerGroups: { jobs: '@WorkerRetirementBlockers', notes: '@WorkerRetirementBlockers', messages: '@WorkerRetirementBlockers' },
+  WorkerRetirement: { worker_id: 's', retired: 'b', can_retire: 'b', blockers: '@WorkerRetirementBlockerGroups', messages_to_forward: '@WorkerRetirementBlockers' },
+  WorkerRetirementBlockerGroups: { jobs: '@WorkerRetirementBlockers', notes: '@WorkerRetirementBlockers' },
   WorkerRetirementBlockers: { count: 'i', ids: '[]s' },
   WorkerRoleBrief: { worker_id: 's', revision: 'i', body: 's', updated_at: '?s' },
 } as const;
@@ -1385,6 +1394,7 @@ export interface ApiShapeTypes {
   PublicRound: PublicRound;
   PublicSnapshot: PublicSnapshot;
   PullScheduling: PullScheduling;
+  RetirementForward: RetirementForward;
   ReviewAcceptedSeverity: ReviewAcceptedSeverity;
   ReviewActivityEvidence: ReviewActivityEvidence;
   ReviewAllowanceObservation: ReviewAllowanceObservation;

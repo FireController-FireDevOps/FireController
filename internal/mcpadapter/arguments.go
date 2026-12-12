@@ -381,19 +381,6 @@ func mutationArguments(name string, data json.RawMessage) (arguments, error) {
 		}
 		args.key = input.Key
 		args.send = client.SendMessageRequest{RecipientWorkerID: input.Recipient, Body: input.Body, ReplyToMessageID: input.Reply}
-	case "inbox_ack":
-		var input struct {
-			Key    string  `json:"idempotency_key"`
-			ID     string  `json:"message_id"`
-			Worker *string `json:"worker_id,omitempty"`
-		}
-		if strictjson.Decode(data, &input) != nil || !validID(input.ID) || input.Worker != nil && !validID(*input.Worker) {
-			return args, invalidArguments()
-		}
-		args.key, args.id = input.Key, input.ID
-		if input.Worker != nil {
-			args.worker = *input.Worker
-		}
 	case "inbox_seen_batch", "inbox_ack_batch":
 		var input struct {
 			Key     string   `json:"idempotency_key"`
@@ -412,7 +399,7 @@ func mutationArguments(name string, data json.RawMessage) (arguments, error) {
 			return args, invalidArguments()
 		}
 		args.key, args.messageIDs, args.id = input.Key, input.IDs, input.Through
-	case "inbox_seen":
+	case "inbox_seen", "inbox_ack":
 		var input struct {
 			Key string `json:"idempotency_key"`
 			ID  string `json:"message_id"`
@@ -482,6 +469,6 @@ func toolDefinitions() []definition {
 		{"inbox_seen", "Explicitly mark a message seen as its bound recipient worker using the supplied key.", schema(map[string]any{"idempotency_key": key, "message_id": id}, "idempotency_key", "message_id")},
 		{"inbox_ack_batch", "Acknowledge many of your own messages at once (also marks them seen): message_ids (1 to 500), or through_message_id to acknowledge every pending message up to and including that one in delivery order. Use it to clear a backlog you have handled. Returns changed/unchanged counts and the changed IDs; more=true means repeat with a new key.", schema(map[string]any{"idempotency_key": key, "message_ids": map[string]any{"type": "array", "maxItems": 500, "items": id}, "through_message_id": id}, "idempotency_key")},
 		{"inbox_seen_batch", "Mark many of your own messages seen at once without acknowledging them: message_ids (1 to 500), or through_message_id for every unseen message up to and including that one. more=true means repeat with a new key.", schema(map[string]any{"idempotency_key": key, "message_ids": map[string]any{"type": "array", "maxItems": 500, "items": id}, "through_message_id": id}, "idempotency_key")},
-		{"inbox_ack", "Explicitly acknowledge a message, also establishing seen, using the supplied key. Default recipient is the bound worker; optional worker_id selects another recipient only with project manager/admin permission. Actual acting identity is preserved; never switches credentials.", schema(map[string]any{"idempotency_key": key, "message_id": id, "worker_id": id}, "idempotency_key", "message_id")},
+		{"inbox_ack", "Explicitly acknowledge a message as its bound recipient worker, also establishing seen, using the supplied key.", schema(map[string]any{"idempotency_key": key, "message_id": id}, "idempotency_key", "message_id")},
 	}, reviewDefinitions()...)
 }

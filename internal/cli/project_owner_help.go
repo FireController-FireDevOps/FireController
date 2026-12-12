@@ -47,13 +47,13 @@ func ownerManagementHelp(operation string) (operationHelpResponse, bool) {
 	case "workers retirement", "workers retire":
 		out.Usage += " WORKER_ID"
 		out.Required = []string{"WORKER_ID"}
-		out.Semantics = []string{"Retirement is one-way and preserves historical worker references. Unfinished assigned jobs, pending direct/assigned-job notes and unacknowledged messages block retirement. Reassign or resolve work and explicitly acknowledge messages first; nothing is moved or acknowledged automatically."}
+		out.Semantics = []string{"Retirement preserves historical worker references. Unfinished assigned jobs and pending direct or assigned-job notes block it. Pending messages move to the acting worker, or to the project contact when there is no acting worker."}
 		if operation == "workers retire" {
 			out.Usage += " --key KEY"
 			out.Required = append(out.Required, "--key KEY")
 			out.Semantics = append(out.Semantics, "Project writer; atomic blocker checks run again at retirement. Retain the exact request/key after an uncertain result; no automatic retry.")
 		} else {
-			out.Semantics = append(out.Semantics, "Read-only preview reports total blocker counts and up to 20 IDs per category. It is not a reservation or a guarantee a later retirement will succeed.")
+			out.Semantics = append(out.Semantics, "Read-only preview reports exact counts and up to 20 IDs each for unfinished jobs, pending notes and messages to forward.")
 		}
 		out.Documentation = "docs/worker-retirement.md"
 	case "workers spawn":

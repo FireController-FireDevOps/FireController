@@ -34,7 +34,6 @@ type Condition uint16
 
 const (
 	HostStream Condition = 1 << iota
-	OnBehalf
 	Capability
 	SelectableCapability
 	HealthVisible
@@ -50,7 +49,6 @@ type conditionRule struct {
 
 var conditionRules = []conditionRule{
 	{HostStream, Manager, "A host query parameter requires a native project-management bearer."},
-	{OnBehalf, Manager, "Changing acknowledgement for another recipient requires an acting worker and project management."},
 	{Capability, InstanceAdmin, "Establishing or changing a capability binding requires instance administration."},
 	{SelectableCapability, Manager, "For an installed capability marked manager-selectable, project management can authorize a new binding."},
 	{HealthVisible, InstanceAdmin, "Requires instance administration, or the operations home project with a configured operator worker or a principal with project management there."},

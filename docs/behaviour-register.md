@@ -149,3 +149,10 @@ Add an entry when Ben decides how something should behave. Keep it to: what the 
 - **Why:** the operator can inspect and hand off a fault when the coordinating agent is unavailable.
 - **Origin:** Ben selected options 1A and 2A on 12 Dec 2026.
 - **Pinned by:** `webapp/src/health-page.test.tsx` checks home-project visibility, URL filters, details, handoff and writer controls.
+
+### B21 Retiring a worker hands pending messages to the retirer
+
+- **Rule.** Retirement transfers pending incoming messages to the acting worker, or to the project contact when the caller has no worker. Unread and seen-but-unacknowledged messages arrive unread and each emits a new incoming event. Acknowledged history stays with the retired worker. Retirement requires project write.
+- **Why.** Pending coordination needs a new owner when a worker retires.
+- **Origin.** Ben selected option B on 12 Dec 2026.
+- **Pinned by.** `TestWorkerRetirementForwardsPendingMessagesAndWakesRetirer` and `TestWorkerRetirementForwardsControllerNoticeToProjectContact`.

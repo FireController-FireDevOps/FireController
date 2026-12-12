@@ -180,7 +180,7 @@ var httpRoutes = map[string]Route{
 	"POST /api/v1/projects/{project_id}/messages":                                           {Class: "client", Rule: Rule{Level: Write}},
 	"POST /api/v1/projects/{project_id}/messages/ack":                                       {Class: "client", Rule: Rule{Level: Write}},
 	"POST /api/v1/projects/{project_id}/messages/seen":                                      {Class: "client", Rule: Rule{Level: Write}},
-	"POST /api/v1/projects/{project_id}/messages/{message_id}/ack":                          {Class: "client", Rule: Rule{Level: Write, Conditions: OnBehalf}},
+	"POST /api/v1/projects/{project_id}/messages/{message_id}/ack":                          {Class: "client", Rule: Rule{Level: Write}},
 	"POST /api/v1/projects/{project_id}/messages/{message_id}/seen":                         {Class: "client", Rule: Rule{Level: Write}},
 	"POST /api/v1/projects/{project_id}/notes":                                              {Class: "client", Rule: Rule{Level: Write}},
 	"POST /api/v1/projects/{project_id}/publication/preview":                                {Class: "private", Rule: Rule{Level: Manager}},

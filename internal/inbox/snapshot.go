@@ -56,48 +56,47 @@ func ValidateSnapshot(ctx context.Context, q queryer) error {
  OR (` + origin + ` NOT IN ('worker','controller'))
  OR (m.reply_to_message_id IS NULL AND m.id<>c.root_message_id)
  OR (m.reply_to_message_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM inbox_messages p WHERE p.project_id=m.project_id AND p.id=m.reply_to_message_id AND p.conversation_id=m.conversation_id AND p.sequence<m.sequence)))
- OR EXISTS(SELECT 1 FROM events e LEFT JOIN inbox_messages m ON m.project_id=e.project_id AND m.id=e.resource_id
- WHERE e.event_type IN ('message.sent','message.seen','message.acknowledged')
-  AND json_extract(e.payload_json,'$.recipient_worker_id') IS NOT NULL
-  AND (typeof(e.revision)<>'integer' OR e.revision < 1 OR m.id IS NULL OR (` + origin + `='worker'
-   AND (json_extract(e.payload_json,'$.recipient_worker_id') IS NOT m.recipient_worker_id
-    OR json_extract(e.payload_json,'$.conversation_id') IS NOT m.conversation_id
-    OR json_type(e.payload_json,'$.origin_kind') IS NOT NULL
-    OR (e.event_type='message.sent' AND json_extract(e.payload_json,'$.sender_worker_id') IS NOT m.sender_worker_id)))))
- OR EXISTS(SELECT 1 FROM events e CROSS JOIN inbox_messages m ON m.project_id=e.project_id AND m.id=e.resource_id
-  JOIN inbox_recipient_state r ON r.project_id=m.project_id AND r.message_id=m.id AND r.worker_id=m.recipient_worker_id
-  WHERE e.event_type IN ('message.seen','message.acknowledged') AND ` + origin + `='worker'
-  AND json_extract(e.payload_json,'$.recipient_worker_id') IS NOT NULL
-  AND (r.revision<e.revision OR r.seen IS NOT 1 OR (e.event_type='message.acknowledged' AND r.acknowledged IS NOT 1)))`
+`
 	var bad bool
 	if err := q.QueryRowContext(ctx, query).Scan(&bad); err != nil || bad {
 		return invalid()
 	}
-	// Controller-origin messages and explicit origin markers first
-	// appeared in Inbox 2. Their own proof is additional to worker replay.
-	// Retained handling events imply monotonic receipt flags. Do not
-	// demand new handling history for imported worker receipts.
-	err := q.QueryRowContext(ctx, `WITH sent AS MATERIALIZED (
- SELECT e.project_id,e.resource_id,count(*) AS total,
- sum(CASE WHEN e.actor_id<>'' AND json_extract(e.payload_json,'$.origin_kind')='controller' AND json_extract(e.payload_json,'$.sender_worker_id')='' AND json_extract(e.payload_json,'$.recipient_worker_id')=m.recipient_worker_id AND json_extract(e.payload_json,'$.conversation_id')=m.conversation_id THEN 1 ELSE 0 END) AS valid
+	// A delivery's recipient is current until the next forwarding. Historic
+	// receipt events apply to the former recipient at that cutover.
+	err := q.QueryRowContext(ctx, `WITH origins AS MATERIALIZED (
+ SELECT e.project_id,e.resource_id,count(*) AS total
  FROM events e CROSS JOIN inbox_messages m ON m.project_id=e.project_id AND m.id=e.resource_id
- WHERE e.event_type='message.sent' AND m.origin_kind='controller' GROUP BY e.project_id,e.resource_id)
- SELECT EXISTS(SELECT 1 FROM inbox_messages m LEFT JOIN sent s ON s.project_id=m.project_id AND s.resource_id=m.id WHERE m.origin_kind='controller' AND (coalesce(s.total,0)<>1 OR coalesce(s.valid,0)<>1))
- OR EXISTS(SELECT 1 FROM events e LEFT JOIN inbox_messages m ON m.project_id=e.project_id AND m.id=e.resource_id
-  WHERE e.event_type IN ('message.sent','message.seen','message.acknowledged') AND json_extract(e.payload_json,'$.origin_kind')='controller' AND m.origin_kind IS NOT 'controller')
- OR EXISTS(SELECT 1 FROM events e CROSS JOIN inbox_messages m ON m.project_id=e.project_id AND m.id=e.resource_id
+ WHERE e.event_type='message.sent' AND e.revision=1 AND m.origin_kind='controller'
+ GROUP BY e.project_id,e.resource_id
+ )
+ SELECT EXISTS(SELECT 1 FROM inbox_messages m LEFT JOIN origins o ON o.project_id=m.project_id AND o.resource_id=m.id
+  WHERE m.origin_kind='controller' AND coalesce(o.total,0)<>1)
+ OR EXISTS(SELECT 1 FROM events e
+  LEFT JOIN inbox_messages m ON m.project_id=e.project_id AND m.id=e.resource_id
+  LEFT JOIN inbox_recipient_state r ON r.project_id=m.project_id AND r.message_id=m.id AND r.worker_id=m.recipient_worker_id
+  LEFT JOIN events f ON f.sequence=(SELECT sequence FROM events WHERE `+forwardingEvent+`
+   AND project_id=e.project_id AND resource_id=e.resource_id AND revision>e.revision ORDER BY revision LIMIT 1)
   WHERE e.event_type IN ('message.sent','message.seen','message.acknowledged')
-  AND m.origin_kind='worker' AND json_type(e.payload_json,'$.origin_kind') IS NOT NULL)
- OR EXISTS(SELECT 1 FROM events e CROSS JOIN inbox_messages m ON m.project_id=e.project_id AND m.id=e.resource_id
-  WHERE e.event_type IN ('message.seen','message.acknowledged') AND m.origin_kind='controller'
-  AND (json_extract(e.payload_json,'$.origin_kind') IS NOT 'controller'
-   OR json_extract(e.payload_json,'$.sender_worker_id') IS NOT NULL
-   OR json_extract(e.payload_json,'$.recipient_worker_id') IS NOT m.recipient_worker_id
-   OR json_extract(e.payload_json,'$.conversation_id') IS NOT m.conversation_id))
- OR EXISTS(SELECT 1 FROM events e CROSS JOIN inbox_messages m ON m.project_id=e.project_id AND m.id=e.resource_id
-  JOIN inbox_recipient_state r ON r.project_id=m.project_id AND r.message_id=m.id AND r.worker_id=m.recipient_worker_id
-  WHERE e.event_type IN ('message.seen','message.acknowledged') AND m.origin_kind='controller'
-  AND (r.revision<e.revision OR r.seen IS NOT 1 OR (e.event_type='message.acknowledged' AND r.acknowledged IS NOT 1)))
+  AND (json_extract(e.payload_json,'$.recipient_worker_id') IS NOT NULL
+   OR m.origin_kind='controller' OR json_type(e.payload_json,'$.origin_kind') IS NOT NULL
+   OR (e.event_type='message.sent' AND e.revision>1))
+  AND (m.id IS NULL OR typeof(e.revision)<>'integer' OR e.revision<1 OR r.revision<e.revision
+   OR json_extract(e.payload_json,'$.recipient_worker_id') IS NOT CASE WHEN f.sequence IS NULL THEN m.recipient_worker_id ELSE json_extract(f.payload_json,'$.forwarded_from_worker_id') END
+   OR json_extract(e.payload_json,'$.conversation_id') IS NOT m.conversation_id
+   OR (m.origin_kind='worker' AND json_type(e.payload_json,'$.origin_kind') IS NOT NULL)
+   OR (m.origin_kind='controller' AND json_extract(e.payload_json,'$.origin_kind') IS NOT 'controller')
+   OR (e.event_type='message.sent' AND json_extract(e.payload_json,'$.sender_worker_id') IS NOT coalesce(m.sender_worker_id,''))
+   OR (e.event_type<>'message.sent' AND m.origin_kind='controller' AND json_extract(e.payload_json,'$.sender_worker_id') IS NOT NULL)
+   OR (e.event_type<>'message.sent' AND f.sequence IS NULL AND (r.seen IS NOT 1 OR (e.event_type='message.acknowledged' AND r.acknowledged IS NOT 1)))
+   OR (e.event_type<>'message.sent' AND f.sequence IS NOT NULL AND (e.event_type='message.acknowledged' OR json_type(f.payload_json,'$.previously_seen') IS NOT 'true'))
+   OR (e.event_type='message.sent' AND e.revision>1 AND (
+       json_type(e.payload_json,'$.previously_seen') IS NULL OR json_type(e.payload_json,'$.previously_seen') NOT IN ('true','false')
+       OR NOT EXISTS(SELECT 1 FROM workers w WHERE w.project_id=e.project_id AND w.id=json_extract(e.payload_json,'$.forwarded_from_worker_id'))
+       OR json_extract(e.payload_json,'$.forwarded_from_worker_id')=json_extract(e.payload_json,'$.recipient_worker_id')
+       OR json_type(e.payload_json,'$.forwarded_by_worker_id') IS NOT 'text'
+       OR (json_extract(e.payload_json,'$.forwarded_by_worker_id')<>'' AND NOT EXISTS(
+        SELECT 1 FROM workers w WHERE w.project_id=e.project_id AND w.id=json_extract(e.payload_json,'$.forwarded_by_worker_id')))))
+  ))
  OR EXISTS(SELECT 1 FROM inbox_messages x CROSS JOIN inbox_messages p ON p.project_id=x.project_id AND p.id=x.reply_to_message_id WHERE p.origin_kind='controller')`).Scan(&bad)
 	if err != nil || bad {
 		return invalid()

@@ -14,7 +14,6 @@ import (
 
 	"github.com/FireController-FireDevOps/FireController/internal/apiroutes"
 	"github.com/FireController-FireDevOps/FireController/internal/core"
-	"github.com/FireController-FireDevOps/FireController/internal/permissions"
 )
 
 const (
@@ -152,7 +151,8 @@ type inboxItem struct {
 	CreatedAt         string `json:"created_at"`
 	// Attention carries a Controller notice's structured subject, so a worker
 	// never has to copy IDs out of a cut preview. Present only on request.
-	Attention *ItemAttention `json:"attention,omitempty"`
+	Attention *ItemAttention     `json:"attention,omitempty"`
+	Forwarded *retirementForward `json:"forwarded_on_retirement,omitempty"`
 	sequence  int64
 }
 
@@ -316,11 +316,11 @@ func messagePageSQL(ctx context.Context, projectID, workerID string, unread, una
 		workerColumn = "m.sender_worker_id"
 	}
 	projected := direction == outgoingMessages && (unread || unacknowledged)
-	query := `SELECT m.sequence,m.id,m.conversation_id,COALESCE(m.sender_worker_id,''),m.recipient_worker_id,m.body,m.created_at,s.seen,s.acknowledged,m.origin_kind`
+	query := `SELECT m.sequence,m.id,m.conversation_id,COALESCE(m.sender_worker_id,''),m.recipient_worker_id,m.body,m.created_at,s.seen,s.acknowledged,m.origin_kind,` + forwardingProjection
 	if projected {
 		query += ",m.outbox_state"
 	}
-	query += ` FROM inbox_messages m LEFT JOIN inbox_recipient_state s ON s.project_id=m.project_id AND s.message_id=m.id AND s.worker_id=m.recipient_worker_id WHERE m.project_id=? AND ` + workerColumn + `=?`
+	query += ` FROM inbox_messages m LEFT JOIN inbox_recipient_state s ON s.project_id=m.project_id AND s.message_id=m.id AND s.worker_id=m.recipient_worker_id` + latestForwardingJoin + ` WHERE m.project_id=? AND ` + workerColumn + `=?`
 	args := []any{projectID, workerID}
 	if projected {
 		// Sender-scoped pages cannot include Controller-origin messages, which
@@ -348,7 +348,7 @@ func messagePageSQL(ctx context.Context, projectID, workerID string, unread, una
 		query += " AND COALESCE(s.acknowledged,0)=0"
 	}
 	if direction == incomingMessages && (unread || unacknowledged) && core.IncludesControllerInbox(ctx) {
-		query += ` AND (m.origin_kind='worker' OR NOT EXISTS (
+		query += ` AND (m.origin_kind='worker' OR f.sequence IS NOT NULL OR NOT EXISTS (
  SELECT 1 FROM inbox_attention a WHERE a.project_id=m.project_id AND a.message_id=m.id AND a.inactive=1))`
 	}
 	if newest {
@@ -371,9 +371,10 @@ func (h *handler) messagePage(ctx context.Context, db queryer, scope core.Scope,
 	page := inboxPage{Items: make([]inboxItem, 0, limit)}
 	for rows.Next() {
 		var item inboxItem
+		var forwarded retirementForward
 		var body string
 		var projection int
-		fields := []any{&item.sequence, &item.ID, &item.ConversationID, &item.SenderWorkerID, &item.RecipientWorkerID, &body, &item.CreatedAt, &item.Seen, &item.Acknowledged, &item.OriginKind}
+		fields := []any{&item.sequence, &item.ID, &item.ConversationID, &item.SenderWorkerID, &item.RecipientWorkerID, &body, &item.CreatedAt, &item.Seen, &item.Acknowledged, &item.OriginKind, &forwarded.FromWorkerID, &forwarded.ActorWorkerID, &forwarded.ActorID}
 		if projected {
 			fields = append(fields, &projection)
 		}
@@ -381,6 +382,7 @@ func (h *handler) messagePage(ctx context.Context, db queryer, scope core.Scope,
 			return inboxPage{}, storedMessagesUnavailable(direction)
 		}
 		item.OriginKind = wireOrigin(item.OriginKind)
+		item.Forwarded = forwarded.marker()
 		valid := validStoredInbox(item, body, workerID)
 		if direction == outgoingMessages {
 			valid = item.SenderWorkerID == workerID && cleanID(item.RecipientWorkerID) && utf8.ValidString(item.RecipientWorkerID) && validStoredInbox(item, body, item.RecipientWorkerID)
@@ -412,14 +414,15 @@ func (h *handler) messagePage(ctx context.Context, db queryer, scope core.Scope,
 }
 
 type message struct {
-	OriginKind        string `json:"origin_kind,omitempty"`
-	ID                string `json:"id"`
-	ConversationID    string `json:"conversation_id"`
-	SenderWorkerID    string `json:"sender_worker_id"`
-	RecipientWorkerID string `json:"recipient_worker_id"`
-	ReplyToMessageID  string `json:"reply_to_message_id,omitempty"`
-	Body              string `json:"body"`
-	CreatedAt         string `json:"created_at"`
+	OriginKind        string             `json:"origin_kind,omitempty"`
+	ID                string             `json:"id"`
+	ConversationID    string             `json:"conversation_id"`
+	SenderWorkerID    string             `json:"sender_worker_id"`
+	RecipientWorkerID string             `json:"recipient_worker_id"`
+	ReplyToMessageID  string             `json:"reply_to_message_id,omitempty"`
+	Body              string             `json:"body"`
+	CreatedAt         string             `json:"created_at"`
+	Forwarded         *retirementForward `json:"forwarded_on_retirement,omitempty"`
 	sequence          int64
 }
 
@@ -453,7 +456,7 @@ func (h *handler) conversation(w http.ResponseWriter, r *http.Request) {
 		core.WriteError(w, missing(err))
 		return
 	}
-	rows, err := h.store.DB().QueryContext(r.Context(), "SELECT sequence,id,conversation_id,COALESCE(sender_worker_id,''),recipient_worker_id,COALESCE(reply_to_message_id,''),body,created_at,origin_kind FROM inbox_messages WHERE project_id=? AND conversation_id=?"+originSQL(r.Context(), "")+" AND sequence>? ORDER BY sequence ASC LIMIT ?", scope.ProjectID, id, after, limit+1)
+	rows, err := h.store.DB().QueryContext(r.Context(), `SELECT m.sequence,m.id,m.conversation_id,COALESCE(m.sender_worker_id,''),m.recipient_worker_id,COALESCE(m.reply_to_message_id,''),m.body,m.created_at,m.origin_kind,`+forwardingProjection+` FROM inbox_messages m`+latestForwardingJoin+` WHERE m.project_id=? AND m.conversation_id=?`+originSQL(r.Context(), "m.")+` AND m.sequence>? ORDER BY m.sequence ASC LIMIT ?`, scope.ProjectID, id, after, limit+1)
 	if err != nil {
 		core.WriteError(w, err)
 		return
@@ -461,11 +464,13 @@ func (h *handler) conversation(w http.ResponseWriter, r *http.Request) {
 	defer rows.Close()
 	for rows.Next() {
 		var item message
-		if err := rows.Scan(&item.sequence, &item.ID, &item.ConversationID, &item.SenderWorkerID, &item.RecipientWorkerID, &item.ReplyToMessageID, &item.Body, &item.CreatedAt, &item.OriginKind); err != nil {
+		var forwarded retirementForward
+		if err := rows.Scan(&item.sequence, &item.ID, &item.ConversationID, &item.SenderWorkerID, &item.RecipientWorkerID, &item.ReplyToMessageID, &item.Body, &item.CreatedAt, &item.OriginKind, &forwarded.FromWorkerID, &forwarded.ActorWorkerID, &forwarded.ActorID); err != nil {
 			core.WriteError(w, err)
 			return
 		}
 		item.OriginKind = wireOrigin(item.OriginKind)
+		item.Forwarded = forwarded.marker()
 		if !validMessageOrigin(item.OriginKind, item.SenderWorkerID) || item.OriginKind == "controller" && (item.ID != page.RootMessageID || item.ReplyToMessageID != "") {
 			core.WriteError(w, core.Fail("storage_unavailable", "Stored conversation origin is unavailable.", 500))
 			return
@@ -497,43 +502,15 @@ func (h *handler) transition(w http.ResponseWriter, r *http.Request, ack bool) {
 		core.WriteError(w, err)
 		return
 	}
-	var request struct {
-		WorkerID string `json:"worker_id,omitempty"`
-	}
-	var input struct {
-		WorkerID json.RawMessage `json:"worker_id,omitempty"`
-	}
-	var body any = &input
-	if !ack {
-		body = &struct{}{}
-	}
-	if err := core.ReadJSON(w, r, body); err != nil {
+	var request struct{}
+	if err := core.ReadJSON(w, r, &request); err != nil {
 		core.WriteError(w, err)
 		return
 	}
-	if input.WorkerID != nil && (json.Unmarshal(input.WorkerID, &request.WorkerID) != nil || !cleanID(request.WorkerID)) {
-		core.WriteError(w, core.Fail("validation_failed", "An explicit worker_id must identify the message recipient.", http.StatusBadRequest))
-		return
-	}
 	recipientWorker := scope.WorkerID
-	if request.WorkerID != "" {
-		recipientWorker = request.WorkerID
-	}
 	if !cleanID(recipientWorker) {
-		core.WriteError(w, core.Fail("validation_failed", "Select the recipient with X-FC-Worker or an explicit worker_id for acknowledgement.", http.StatusBadRequest))
+		core.WriteError(w, core.Fail("validation_failed", "Select the recipient with X-FC-Worker.", http.StatusBadRequest))
 		return
-	}
-	onBehalf := recipientWorker != scope.WorkerID
-	if onBehalf {
-		if scope.WorkerID == "" {
-			core.WriteError(w, core.Fail("validation_failed", "Select the acting worker with X-FC-Worker for acknowledgement on behalf of another recipient.", http.StatusBadRequest))
-			return
-		}
-		scope, err = apiroutes.PinManager(r, scope, permissions.OnBehalf)
-		if err != nil {
-			core.WriteError(w, err)
-			return
-		}
 	}
 	id := r.PathValue("message_id")
 	operation, outcome := "messages.seen", "seen"
@@ -546,11 +523,6 @@ func (h *handler) transition(w http.ResponseWriter, r *http.Request, ack bool) {
 		return
 	}
 	result, err := h.store.Mutate(r.Context(), scope, core.Mutation{Operation: operation, Target: id, Key: key, Request: request}, func(ctx context.Context, tx *sql.Tx) (any, error) {
-		if onBehalf {
-			if err := h.store.AuthorizeProjectManager(ctx, tx, scope); err != nil {
-				return nil, err
-			}
-		}
 		var conversationID, recipient, origin string
 		if err := tx.QueryRowContext(ctx, "SELECT conversation_id,recipient_worker_id,origin_kind FROM inbox_messages WHERE project_id=? AND id=?", scope.ProjectID, id).Scan(&conversationID, &recipient, &origin); err != nil {
 			return nil, missing(err)
@@ -573,9 +545,6 @@ func (h *handler) transition(w http.ResponseWriter, r *http.Request, ack bool) {
 		payload := map[string]string{"conversation_id": conversationID, "recipient_worker_id": recipientWorker}
 		if origin == "controller" {
 			payload["origin_kind"] = "controller"
-		}
-		if onBehalf {
-			payload["actor_worker_id"] = scope.WorkerID
 		}
 		if err := core.AppendEvent(ctx, tx, scope, "message."+outcome, id, revision+1, payload); err != nil {
 			return nil, err

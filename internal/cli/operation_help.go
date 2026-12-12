@@ -637,9 +637,6 @@ func operationHelp(operation string) (operationHelpResponse, bool) {
 		out.Required = []string{"MESSAGE_ID (full message ID returned by inbox list or inbox read); several IDs (up to 500), or --through MESSAGE_ID for every pending message up to and including it, change your own messages in one call", "--key KEY"}
 		out.Semantics = []string{"Only the bound actual recipient can change this message. Reading a message never changes seen or acknowledged state.", recovery}
 		if operation == "inbox ack" {
-			out.Usage += " [--worker WORKER_ID]"
-			out.Optional = []string{"--worker WORKER_ID"}
-			out.Semantics[0] = "Default acknowledgement uses the bound recipient. An explicit different recipient requires project manager/admin access and preserves the actual acting worker; no identity switch. Reading never acknowledges."
 			out.Semantics = append(out.Semantics, "Explicitly acknowledges the message and also establishes seen state. Acknowledgement is available through CLI and MCP inbox_ack.")
 		} else {
 			out.Semantics = append(out.Semantics, "Explicitly marks the message seen without acknowledging it. Seen messages remain pending until acknowledged.")

@@ -16,7 +16,7 @@ import (
 
 func retirementPreview() client.WorkerRetirement {
 	empty := client.WorkerRetirementBlocker{IDs: []string{}}
-	return client.WorkerRetirement{WorkerID: "worker-target", CanRetire: true, Blockers: client.WorkerRetirementBlockers{Jobs: empty, Notes: empty, Messages: empty}}
+	return client.WorkerRetirement{WorkerID: "worker-target", CanRetire: true, Blockers: client.WorkerRetirementBlockers{Jobs: empty, Notes: empty}, MessagesToForward: empty}
 }
 func TestWorkerRetirementStrictBoundTransportAndSingleShotReceipt(t *testing.T) {
 	preview := retirementPreview()
@@ -70,10 +70,10 @@ func TestWorkerRetirementStrictBoundTransportAndSingleShotReceipt(t *testing.T) 
 		},
 		"missing IDs": func(v *client.WorkerRetirement) { v.Blockers.Notes.Count = 1 },
 		"nil IDs":     func(v *client.WorkerRetirement) { v.Blockers.Notes.IDs = nil },
-		"negative":    func(v *client.WorkerRetirement) { v.Blockers.Messages.Count = -1 },
+		"negative":    func(v *client.WorkerRetirement) { v.MessagesToForward.Count = -1 },
 		"duplicate": func(v *client.WorkerRetirement) {
 			v.CanRetire = false
-			v.Blockers.Messages = client.WorkerRetirementBlocker{Count: 2, IDs: []string{"message-one", "message-one"}}
+			v.MessagesToForward = client.WorkerRetirementBlocker{Count: 2, IDs: []string{"message-one", "message-one"}}
 		},
 		"unsafe ID": func(v *client.WorkerRetirement) {
 			v.CanRetire = false
@@ -138,8 +138,6 @@ func TestWorkerArchiveAndSelectedAcknowledgementPreserveDefaultWire(t *testing.T
 		b, _ := io.ReadAll(r.Body)
 		want := "{}"
 		switch r.Header.Get("Idempotency-Key") {
-		case "selected":
-			want = `{"worker_id":"worker-target"}`
 		case "default":
 		default:
 			t.Error("missing or unexpected ACK key")
@@ -160,16 +158,13 @@ func TestWorkerArchiveAndSelectedAcknowledgementPreserveDefaultWire(t *testing.T
 	if _, err := c.Acknowledge(t.Context(), "default", "message-one"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := c.Acknowledge(t.Context(), "selected", "message-one", "worker-target"); err != nil {
-		t.Fatal(err)
-	}
 	before := requests.Load()
 	for _, id := range []string{"", "../escape"} {
 		_, err := c.RetireWorker(t.Context(), "key", id)
 		checkError(t, err, "validation_failed")
 	}
-	if _, err := c.Acknowledge(t.Context(), "selected", "message-one", "../escape"); err == nil {
-		t.Fatal("invalid selected recipient")
+	if _, err := c.Acknowledge(t.Context(), "invalid-path", "../escape"); err == nil {
+		t.Fatal("invalid selected message")
 	}
 	if requests.Load() != before {
 		t.Fatal("malformed operation sent")
@@ -177,14 +172,14 @@ func TestWorkerArchiveAndSelectedAcknowledgementPreserveDefaultWire(t *testing.T
 }
 
 func longRetirementBlockers(fill string) client.WorkerRetirementBlockers {
-	var groups [3]client.WorkerRetirementBlocker
+	var groups [2]client.WorkerRetirementBlocker
 	for i := range groups {
 		groups[i].Count = (1 << 53) - 1
 		for j := 0; j < 20; j++ {
 			groups[i].IDs = append(groups[i].IDs, strings.Repeat(fill, 125/len(fill))+strings.Repeat("x", 125%len(fill))+fmt.Sprintf("%03d", j))
 		}
 	}
-	return client.WorkerRetirementBlockers{Jobs: groups[0], Notes: groups[1], Messages: groups[2]}
+	return client.WorkerRetirementBlockers{Jobs: groups[0], Notes: groups[1]}
 }
 
 func TestWorkerRetirementLongBlockersRemainDefinitive(t *testing.T) {
@@ -224,8 +219,8 @@ func TestWorkerRetirementLongBlockersRemainDefinitive(t *testing.T) {
 				}
 				checkError(t, err, "worker_retirement_blocked")
 				failure := err.(*client.Error)
-				if !strings.Contains(failure.Action, "X-FC-Inbox-Origin: controller-v1") {
-					t.Fatal("typed client lost Controller cleanup guidance", failure)
+				if !strings.Contains(failure.Action, "pending notes") {
+					t.Fatal("typed client lost job and note cleanup guidance", failure)
 				}
 				if failure.Status != http.StatusConflict || failure.OutcomeUnknown || failure.RequestID != "request-long-blockers" || !reflect.DeepEqual(failure.Details, blocks) {
 					t.Fatal("definitive refusal lost bounded blocker handles", failure)

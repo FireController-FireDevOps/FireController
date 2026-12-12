@@ -69,7 +69,7 @@ The service implements project-scoped jobs, durable messages and native CLI/host
 - [Job state](job-state.md): one current progress record, partial updates, default working-context reads and existing-data conversion.
 - [Job checklists](job-progress.md): optional ordered plans with guarded history.
 - [Project lifecycle](project-lifecycle.md): manager-run project registration, sharing existing logins and connectors, archive, restore and delete with a snapshot.
-- [Worker retirement](worker-retirement.md): guarded retirement after unfinished jobs, notes and messages are settled, with retained history.
+- [Worker retirement](worker-retirement.md): guarded retirement, pending-message forwarding and retained history.
 - [Worker pause state](worker-pause.md): explicit coordination pause independent of job status, focus and execution.
 - [Worker wake-ups](worker-wake.md): where each worker's agent lives, and the local helper that wakes it.
 - [Project roles](project-roles.md): named responsibilities (contact, review-queue-owner, any slug) that each point at one worker; message a role or a job.

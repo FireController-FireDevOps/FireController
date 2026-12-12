@@ -16,15 +16,15 @@ type workerRetirementItems struct {
 	IDs   []string `json:"ids"`
 }
 type workerRetirementBlockers struct {
-	Jobs     workerRetirementItems `json:"jobs"`
-	Notes    workerRetirementItems `json:"notes"`
-	Messages workerRetirementItems `json:"messages"`
+	Jobs  workerRetirementItems `json:"jobs"`
+	Notes workerRetirementItems `json:"notes"`
 }
 type workerRetirementStatus struct {
-	WorkerID  string                   `json:"worker_id"`
-	Retired   bool                     `json:"retired"`
-	CanRetire bool                     `json:"can_retire"`
-	Blockers  workerRetirementBlockers `json:"blockers"`
+	WorkerID          string                   `json:"worker_id"`
+	Retired           bool                     `json:"retired"`
+	CanRetire         bool                     `json:"can_retire"`
+	Blockers          workerRetirementBlockers `json:"blockers"`
+	MessagesToForward workerRetirementItems    `json:"messages_to_forward"`
 }
 
 // Drive each arm from the target worker's own index range. The jobs-first
@@ -40,9 +40,8 @@ const workerRetirementPendingNotes = `SELECT id,count(*) OVER() FROM (
  WHERE j.project_id=? AND j.worker_id=? AND n.status='pending'
 )`
 
-func retirementItems(ctx context.Context, tx *sql.Tx, query string, args ...any) (workerRetirementItems, error) {
+func retirementItems(rows *sql.Rows, err error) (workerRetirementItems, error) {
 	items := workerRetirementItems{IDs: []string{}}
-	rows, err := tx.QueryContext(ctx, query+` ORDER BY id LIMIT 20`, args...)
 	if err != nil {
 		return items, err
 	}
@@ -66,17 +65,16 @@ func readWorkerRetirement(ctx context.Context, tx *sql.Tx, project, worker strin
 		return status, err
 	}
 	var err error
-	status.Blockers.Jobs, err = retirementItems(ctx, tx, `SELECT id,count(*) OVER() FROM jobs WHERE project_id=? AND worker_id=? AND status<>'completed'`, project, worker)
+	status.Blockers.Jobs, err = retirementItems(tx.QueryContext(ctx, `SELECT id,count(*) OVER() FROM jobs WHERE project_id=? AND worker_id=? AND status<>'completed' ORDER BY id LIMIT 20`, project, worker))
 	if err != nil {
 		return status, err
 	}
-	status.Blockers.Notes, err = retirementItems(ctx, tx, workerRetirementPendingNotes, project, worker, project, worker)
+	status.Blockers.Notes, err = retirementItems(tx.QueryContext(ctx, workerRetirementPendingNotes+` ORDER BY id LIMIT 20`, project, worker, project, worker))
 	if err != nil {
 		return status, err
 	}
-	status.Blockers.Messages, err = retirementItems(ctx, tx, `SELECT m.id,count(*) OVER() FROM inbox_messages m LEFT JOIN inbox_recipient_state r ON r.project_id=m.project_id AND r.message_id=m.id AND r.worker_id=m.recipient_worker_id WHERE m.project_id=? AND m.recipient_worker_id=? AND COALESCE(r.acknowledged,0)=0`, project, worker)
-	status.CanRetire = !status.Retired && status.Blockers.Jobs.Count == 0 && status.Blockers.Notes.Count == 0 && status.Blockers.Messages.Count == 0
-	return status, err
+	status.CanRetire = !status.Retired && status.Blockers.Jobs.Count == 0 && status.Blockers.Notes.Count == 0
+	return status, nil
 }
 
 func (a *api) workerRetirement(w http.ResponseWriter, r *http.Request) {
@@ -93,6 +91,10 @@ func (a *api) workerRetirement(w http.ResponseWriter, r *http.Request) {
 	err = a.store.Read(r.Context(), scope, func(ctx context.Context, tx *sql.Tx) error {
 		var err error
 		status, err = readWorkerRetirement(ctx, tx, scope.ProjectID, r.PathValue("worker_id"))
+		if err != nil {
+			return err
+		}
+		status.MessagesToForward, err = retirementItems(inbox.RetirementPendingMessages(ctx, tx, scope.ProjectID, status.WorkerID))
 		return err
 	})
 	complete(w, status, err)
@@ -127,11 +129,10 @@ func (a *api) retireWorker(w http.ResponseWriter, r *http.Request) {
 		outcome := "unchanged"
 		if !status.Retired {
 			if !status.CanRetire {
-				message := "Finish, reassign or consume the listed jobs and notes, and explicitly acknowledge incoming messages before retiring this worker."
-				if status.Blockers.Messages.Count > 0 {
-					message += " To identify Controller notices among the listed messages, read them with X-FC-Inbox-Origin: controller-v1 and check origin_kind. Acknowledge them using the usual recipient or project-management authority."
-				}
-				return nil, &core.Error{Code: "worker_retirement_blocked", Message: message, Status: 409, Details: status.Blockers}
+				return nil, &core.Error{Code: "worker_retirement_blocked", Message: "Finish or reassign the listed jobs and resolve or reassign the listed notes before retiring this worker.", Status: 409, Details: status.Blockers}
+			}
+			if err := inbox.ForwardOnRetirement(ctx, tx, scope, id); err != nil {
+				return nil, err
 			}
 			if _, err := tx.ExecContext(ctx, `INSERT INTO worker_retirements(project_id,worker_id,retired_at,actor_id) VALUES(?,?,?,?)`, scope.ProjectID, id, time.Now().UTC().Format(time.RFC3339Nano), scope.PrincipalID); err != nil {
 				return nil, err

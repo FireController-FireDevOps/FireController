@@ -15,7 +15,8 @@ const clear: WorkerRetirement = {
   worker_id: worker.id,
   retired: false,
   can_retire: true,
-  blockers: { jobs: { count: 0, ids: [] }, notes: { count: 0, ids: [] }, messages: { count: 0, ids: [] } },
+  blockers: { jobs: { count: 0, ids: [] }, notes: { count: 0, ids: [] } },
+  messages_to_forward: { count: 0, ids: [] },
 };
 function fixture(writes = true) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -23,7 +24,6 @@ function fixture(writes = true) {
     browserCapabilities: { allow_writes: writes, can_edit_presentation: false },
     workerRetirement: vi.fn(),
     retireWorker: vi.fn(),
-    acknowledgeWorkerMessage: vi.fn(),
   };
   const session = {
     api,
@@ -52,23 +52,22 @@ describe('worker retirement views', () => {
       blockers: {
         jobs: { count: 1, ids: ['job_one'] },
         notes: { count: 2, ids: ['note_one', 'note_two'] },
-        messages: { count: 1, ids: ['message_one'] },
       },
+      messages_to_forward: { count: 1, ids: ['message_one'] },
     };
     f.client.setQueryData([...key, 'worker-retirement', worker.id], blocked);
     try {
       const html = f.render(<WorkerRetirementPanel worker={worker} />);
       expect(html).toContain('1 unfinished jobs');
       expect(html).toContain('2 pending notes');
-      expect(html).toContain('1 unacknowledged messages');
+      expect(html).toContain('1 message to forward');
       expect(html).toContain(`href="${home}/jobs/job_one"`);
       expect(html).toContain(`href="${home}/notes/note_two"`);
       expect(html).toContain(`href="${home}/inbox?worker_id=worker_one"`);
       expect(html).toMatch(/<button[^>]*disabled=""[^>]*>Retire Builder &lt;literal&gt;<\/button>/u);
-      expect(html).toContain('Project managers may explicitly acknowledge');
-      expect(html).toContain('Acknowledge message_one for this worker');
+      expect(html).toContain('Pending messages will move to your inbox');
+      expect(html).not.toContain('Acknowledge message_one');
       expect(f.api.retireWorker).not.toHaveBeenCalled();
-      expect(f.api.acknowledgeWorkerMessage).not.toHaveBeenCalled();
     } finally {
       f.client.clear();
     }
@@ -76,7 +75,10 @@ describe('worker retirement views', () => {
   it('offers retirement only for current clear workers with actual write permission', () => {
     for (const writes of [true, false]) {
       const f = fixture(writes);
-      f.client.setQueryData([...key, 'worker-retirement', worker.id], clear);
+      f.client.setQueryData([...key, 'worker-retirement', worker.id], {
+        ...clear,
+        messages_to_forward: { count: 1, ids: ['message_one'] },
+      });
       try {
         const html = f.render(<WorkerRetirementPanel worker={worker} />);
         expect(html.includes('>Retire Builder &lt;literal&gt;</button>')).toBe(writes);
