@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/benhook1013/FireController/internal/core"
+	"github.com/benhook1013/FireController/internal/fixturestore"
 )
 
 type httpFixture struct {
@@ -29,17 +30,11 @@ func newHTTPFixtureWithPolicy(t *testing.T, configured bool) *httpFixture {
 	t.Helper()
 	dir := filepath.Join(t.TempDir(), "private")
 	phaseStarted := time.Now()
-	store, err := core.Open(context.Background(), dir)
-	if err != nil {
-		t.Fatalf("fixture store open after %s: %v", time.Since(phaseStarted), err)
-	}
-	t.Cleanup(func() { _ = store.Close() })
+	// The schema is built once per test process and copied: replaying every
+	// migration per fixture took about 5 s under race, which pushed this
+	// package past the 20-minute per-call cap on race shards.
+	store := fixturestore.Open(t, dir, "reviewexec-http", EnsureSchema)
 	t.Logf("fixture store open completed in %s", time.Since(phaseStarted))
-	phaseStarted = time.Now()
-	if err := EnsureSchema(context.Background(), store); err != nil {
-		t.Fatalf("fixture execution schema after %s: %v", time.Since(phaseStarted), err)
-	}
-	t.Logf("fixture execution schema completed in %s", time.Since(phaseStarted))
 	phaseStarted = time.Now()
 	adminBytes, err := os.ReadFile(filepath.Join(dir, "bootstrap-admin.token"))
 	if err != nil {
