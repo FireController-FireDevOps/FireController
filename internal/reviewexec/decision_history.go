@@ -128,7 +128,7 @@ func (e *Engine) readSelectionDecisionHistoryAt(ctx context.Context, scope core.
 				return err
 			}
 			d, ok := validatedSelectionDecision(phase, fingerprint, body.String, first, last, count)
-			if !body.Valid || !ok {
+			if seq < 1 || !body.Valid || !ok {
 				return runUnavailable()
 			}
 			d.Sequence = seq
