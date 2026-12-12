@@ -11,6 +11,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/FireController-FireDevOps/FireController/internal/apiroutes"
 	"github.com/FireController-FireDevOps/FireController/internal/core"
 	"github.com/FireController-FireDevOps/FireController/internal/inbox"
 )
@@ -55,7 +56,7 @@ func validSettlementText(value string, multiline bool) bool {
 // explicit local abandonment of a confirmed issued Hosted request.
 // It never fetches the reference, cancels a provider or fabricates completion.
 func (e *Engine) settleAttemptHTTP(w http.ResponseWriter, r *http.Request) {
-	scope, err := e.store.Scope(r, "write")
+	scope, err := apiroutes.Authorize(e.store, r)
 	if err != nil {
 		core.WriteError(w, err)
 		return

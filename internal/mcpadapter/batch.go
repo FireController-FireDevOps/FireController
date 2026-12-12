@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 
+	"github.com/FireController-FireDevOps/FireController/internal/permissions"
 	"github.com/FireController-FireDevOps/FireController/internal/strictjson"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -35,7 +36,11 @@ type batchItem struct {
 // authorization and receipts; there is no cross-call transaction.
 func addBatchTool(s *mcp.Server, handlers map[string]mcp.ToolHandler, known map[string]bool) {
 	known[batchTool] = true
-	readOnly, destructive, openWorld := false, true, true
+	policy, ok := permissions.MCP(batchTool)
+	if !ok {
+		panic("mcpadapter: missing permission for " + batchTool)
+	}
+	destructive, openWorld := true, true
 	schema := map[string]any{
 		"type": "object", "additionalProperties": false, "required": []string{"calls"},
 		"properties": map[string]any{
@@ -50,7 +55,7 @@ func addBatchTool(s *mcp.Server, handlers map[string]mcp.ToolHandler, known map[
 		},
 	}
 	description := "Run up to 25 calls of other FireController tools in order, in one request: for example read several messages (inbox_message_read), close several notes (note_update), add a stack of PRs (review_queue_add), route several findings (review_finding_route) or update several jobs (job_update). Each call is {tool, arguments} with exactly the arguments that tool takes, including its own idempotency_key (and project/as_worker where that tool needs them); validation, permissions and receipts are the tool's own, and there is no cross-call transaction. Returns one result per call in order. Waiting tools are not allowed."
-	s.AddTool(&mcp.Tool{Name: batchTool, Description: description, InputSchema: schema, Annotations: &mcp.ToolAnnotations{ReadOnlyHint: readOnly, IdempotentHint: true, DestructiveHint: &destructive, OpenWorldHint: &openWorld}}, func(ctx context.Context, request *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	s.AddTool(&mcp.Tool{Name: batchTool, Description: description, InputSchema: schema, Annotations: &mcp.ToolAnnotations{ReadOnlyHint: policy.ReadOnly, IdempotentHint: true, DestructiveHint: &destructive, OpenWorldHint: &openWorld}}, func(ctx context.Context, request *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		var in struct {
 			Calls       []batchCall `json:"calls"`
 			StopOnError *bool       `json:"stop_on_error,omitempty"`

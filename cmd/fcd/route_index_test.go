@@ -9,12 +9,15 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/FireController-FireDevOps/FireController/internal/apiroutes"
 	"github.com/FireController-FireDevOps/FireController/internal/core"
 	"github.com/FireController-FireDevOps/FireController/internal/historycollect"
+	"github.com/FireController-FireDevOps/FireController/internal/oauth"
+	"github.com/FireController-FireDevOps/FireController/internal/permissions"
 	"github.com/FireController-FireDevOps/FireController/internal/reviewexec"
 )
 
@@ -62,6 +65,12 @@ func TestDaemonRouteIndex(t *testing.T) {
 				hook = http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(418) })
 			}
 			mux := newDaemonRoutes(ctx, store, execution, collection, hook, nil)
+			if installedHook {
+				oauth.New(store, "https://permission-test.invalid").Register(mux)
+				if got, want := mux.PermissionPatterns(), permissions.HTTPPatterns(); !slices.Equal(got, want) {
+					t.Fatalf("classified route and permission inventories differ: mounted=%v table=%v", got, want)
+				}
+			}
 			request := func(method, path, credential, instance string) *httptest.ResponseRecorder {
 				r := httptest.NewRequest(method, path, nil)
 				if credential != "" {

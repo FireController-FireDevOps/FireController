@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"net/http"
 
+	"github.com/FireController-FireDevOps/FireController/internal/apiroutes"
 	"github.com/FireController-FireDevOps/FireController/internal/core"
 	"github.com/FireController-FireDevOps/FireController/internal/reviewsize"
 )
@@ -33,7 +34,7 @@ type ActiveQueueItem struct {
 
 func activeQueue(store *core.Store) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		scope, err := store.Scope(r, "read")
+		scope, err := apiroutes.Authorize(store, r)
 		if err != nil {
 			core.WriteError(w, err)
 			return

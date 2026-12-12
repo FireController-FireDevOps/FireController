@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/FireController-FireDevOps/FireController/internal/apiroutes"
 	"github.com/FireController-FireDevOps/FireController/internal/core"
 )
 
@@ -171,7 +172,7 @@ func NotifyRolesVacated(ctx context.Context, tx *sql.Tx, scope core.Scope, worke
 }
 
 func (h *handler) listRolesHTTP(w http.ResponseWriter, r *http.Request) {
-	scope, err := h.store.Scope(r, "read")
+	scope, err := apiroutes.Authorize(h.store, r)
 	if err != nil {
 		core.WriteError(w, err)
 		return
@@ -204,7 +205,7 @@ func (h *handler) listRolesHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *handler) setRoleHTTP(w http.ResponseWriter, r *http.Request) {
-	scope, err := h.store.Scope(r, "write")
+	scope, err := apiroutes.Authorize(h.store, r)
 	if err != nil {
 		core.WriteError(w, err)
 		return
@@ -302,7 +303,7 @@ type RoleChange struct {
 }
 
 func (h *handler) roleHistoryHTTP(w http.ResponseWriter, r *http.Request) {
-	scope, err := h.store.Scope(r, "read")
+	scope, err := apiroutes.Authorize(h.store, r)
 	if err != nil {
 		core.WriteError(w, err)
 		return

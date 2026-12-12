@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/FireController-FireDevOps/FireController/internal/apiroutes"
 	"github.com/FireController-FireDevOps/FireController/internal/core"
 )
 
@@ -88,7 +89,7 @@ func createGrantCredential(ctx context.Context, tx *sql.Tx, digest string) (id, 
 }
 
 func (a *api) grant(w http.ResponseWriter, r *http.Request) {
-	scope, err := a.store.AdminScope(r)
+	scope, err := apiroutes.Authorize(a.store, r)
 	if err != nil {
 		core.WriteError(w, err)
 		return
@@ -150,7 +151,7 @@ func (a *api) grant(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *api) replaceGrant(w http.ResponseWriter, r *http.Request) {
-	scope, err := a.store.AdminScope(r)
+	scope, err := apiroutes.Authorize(a.store, r)
 	if err != nil {
 		core.WriteError(w, err)
 		return
@@ -220,7 +221,7 @@ func (a *api) replaceGrant(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *api) revoke(w http.ResponseWriter, r *http.Request) {
-	scope, err := a.store.AdminScope(r)
+	scope, err := apiroutes.Authorize(a.store, r)
 	if err != nil {
 		core.WriteError(w, err)
 		return
@@ -265,7 +266,7 @@ func (a *api) revoke(w http.ResponseWriter, r *http.Request) {
 // list. "*" in expected_worker_ids/worker_ids is all workers, including new
 // ones, and stands alone.
 func (a *api) replaceConnectorWorkers(w http.ResponseWriter, r *http.Request) {
-	scope, err := a.store.AdminScope(r)
+	scope, err := apiroutes.Authorize(a.store, r)
 	if err != nil {
 		core.WriteError(w, err)
 		return

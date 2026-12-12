@@ -39,7 +39,7 @@ func (s *Service) Register(mux apiroutes.Registrar, shutdown context.Context) {
 }
 
 func (s *Service) admin(w http.ResponseWriter, r *http.Request, write bool) (core.Scope, bool) {
-	scope, err := s.store.AdminScope(r)
+	scope, err := apiroutes.Authorize(s.store, r)
 	if err == nil {
 		_, err = core.QueryKeys(r, "validation_failed")
 	}

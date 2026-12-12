@@ -56,7 +56,7 @@ func spawnWorker(store *core.Store, config registration) http.HandlerFunc {
 		// Write, like worker creation and job assignment: a launch only runs
 		// on a host whose operator opted the project in with spawn_roots, and
 		// the host's own claim/finish routes stay manager-only.
-		scope, err := store.Scope(r, "write")
+		scope, err := apiroutes.Authorize(store, r)
 		if err != nil {
 			core.WriteError(w, err)
 			return
@@ -196,7 +196,7 @@ func readWorkerLaunchResult(ctx context.Context, tx *sql.Tx, project, instance s
 
 func nextWorkerLaunch(store *core.Store) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		scope, err := store.WakeManagerScope(r)
+		scope, err := apiroutes.Authorize(store, r)
 		if err != nil {
 			core.WriteError(w, err)
 			return
@@ -339,7 +339,7 @@ func finishWorkerLaunch(store *core.Store) http.HandlerFunc {
 }
 
 func workerLaunchRequest(w http.ResponseWriter, r *http.Request, store *core.Store, dst any) (core.Scope, string, string, error) {
-	scope, err := store.WakeManagerScope(r)
+	scope, err := apiroutes.Authorize(store, r)
 	if err != nil {
 		return scope, "", "", err
 	}

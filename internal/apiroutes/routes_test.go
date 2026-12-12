@@ -17,7 +17,7 @@ func TestRegistrationParity(t *testing.T) {
 	Client(r).Handle("POST /api/v1/projects/{project_id}/jobs", h)
 	Public(r).HandleFunc("GET /api/v1/public/projects/{slug}", h)
 	Client(r).Handle("GET /api/v1/projects/{project_id}/jobs/{job_id}", h)
-	Private(r).Handle("DELETE /api/v1/private/{job_id}", h)
+	Private(r).Handle("DELETE /api/v1/projects/{project_id}/credentials/{credential_id}", h)
 	r.Handle("GET /healthz", h)
 	// The catalogue order is path then method, independently of registration order.
 	want := []Route{{"POST", "/api/v1/projects/{project_id}/jobs"}, {"GET", "/api/v1/projects/{project_id}/jobs/{job_id}"}, {"GET", "/api/v1/public/projects/{slug}"}}
@@ -44,7 +44,7 @@ func TestRegistrationParity(t *testing.T) {
 		method, path string
 		status       int
 	}{
-		{"DELETE", "/api/v1/private/job", 204},
+		{"DELETE", "/api/v1/projects/project/credentials/credential", 204},
 		{"GET", "/healthz", 204},
 		{"PUT", "/api/v1/projects/project/jobs", 405},
 		{"GET", "/api/v1/projects/project/jobs/job/extra", 404},
@@ -77,7 +77,7 @@ func TestClassificationFailsClosed(t *testing.T) {
 			r.HandleFunc(pattern, func(http.ResponseWriter, *http.Request) {})
 		})
 	}
-	for _, pattern := range []string{"/api/v1/new", "GET /healthz", "GET /api/v1/new/", "GET /api/v1/new/{broken"} {
+	for _, pattern := range []string{"/api/v1/new", "GET /api/v1/new", "GET /healthz", "GET /api/v1/new/", "GET /api/v1/new/{broken"} {
 		t.Run("invalid "+pattern, func(t *testing.T) {
 			r := New()
 			defer func() {
@@ -92,14 +92,14 @@ func TestClassificationFailsClosed(t *testing.T) {
 		})
 	}
 	r := New()
-	Client(r).HandleFunc("GET /api/v1/new", func(http.ResponseWriter, *http.Request) {})
+	Client(r).HandleFunc("GET /api/v1", func(http.ResponseWriter, *http.Request) {})
 	func() {
 		defer func() {
 			if recover() == nil {
 				t.Fatal("duplicate accepted")
 			}
 		}()
-		Client(r).HandleFunc("GET /api/v1/new", func(http.ResponseWriter, *http.Request) {})
+		Client(r).HandleFunc("GET /api/v1", func(http.ResponseWriter, *http.Request) {})
 	}()
 	if len(r.Index().Routes) != 1 {
 		t.Fatal("duplicate left stale advertisement")

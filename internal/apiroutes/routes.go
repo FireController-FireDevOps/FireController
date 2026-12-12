@@ -1,14 +1,16 @@
 // Package apiroutes records discovery metadata at the point a route is mounted.
-// Classification affects metadata only, never routing or handler authorization.
+// Classification controls discovery, and a registered policy controls authorization.
 package apiroutes
 
 import (
 	"net/http"
 	"net/url"
+	"slices"
 	"sort"
 	"strings"
 
 	"github.com/FireController-FireDevOps/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/permissions"
 )
 
 // Registrar is implemented by both ServeMux and the production Recorder.
@@ -40,6 +42,11 @@ type classified struct {
 }
 
 func (c classified) Handle(pattern string, handler http.Handler) {
+	route, ok := permissions.HTTP(pattern)
+	if !ok || route.Class != string(c.kind) {
+		panic("apiroutes: missing permission for " + string(c.kind) + " registration: " + pattern)
+	}
+	handler = withPermission(route.Rule, handler)
 	if recorder, ok := c.mux.(*Recorder); ok {
 		recorder.register(pattern, handler, c.kind)
 		return
@@ -69,8 +76,9 @@ type Index struct {
 // Recorder owns its mux so production registrations cannot silently bypass it.
 // Compose routes before serving; as with ServeMux, duplicate patterns panic.
 type Recorder struct {
-	mux    *http.ServeMux
-	routes []Route
+	mux        *http.ServeMux
+	routes     []Route
+	classified []string
 }
 
 func New() *Recorder { return &Recorder{mux: http.NewServeMux()} }
@@ -112,9 +120,19 @@ func (r *Recorder) register(pattern string, handler http.Handler, kind classific
 	}
 	// Mount first: invalid/conflicting registrations cannot leave stale metadata.
 	r.mux.Handle(pattern, handler)
+	if kind != "" {
+		r.classified = append(r.classified, pattern)
+	}
 	if advertise {
 		r.routes = append(r.routes, Route{method, path})
 	}
+}
+
+// PermissionPatterns includes private routes and optional registrations when mounted.
+func (r *Recorder) PermissionPatterns() []string {
+	patterns := slices.Clone(r.classified)
+	slices.Sort(patterns)
+	return patterns
 }
 
 func (r *Recorder) Index() Index {
@@ -131,7 +149,7 @@ func (r *Recorder) Index() Index {
 // RegisterIndex uses the same authentication entry point as GET /api/v1/instance.
 func RegisterIndex(r *Recorder, store *core.Store) {
 	Client(r).HandleFunc("GET /api/v1", func(w http.ResponseWriter, req *http.Request) {
-		if _, err := store.Authenticate(req); err != nil {
+		if _, err := Authorize(store, req); err != nil {
 			core.WriteError(w, err)
 			return
 		}

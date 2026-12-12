@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 
+	"github.com/FireController-FireDevOps/FireController/internal/apiroutes"
 	"github.com/FireController-FireDevOps/FireController/internal/core"
 	"github.com/FireController-FireDevOps/FireController/internal/roundadoptionmodel"
 	"github.com/FireController-FireDevOps/FireController/internal/strictjson"
@@ -55,7 +56,7 @@ func decodeRoundAdoption(raw json.RawMessage) (roundadoptionmodel.Prepared, erro
 	return p, nil
 }
 func (e *Engine) previewRoundAdoptionHTTP(w http.ResponseWriter, r *http.Request) {
-	scope, err := e.store.Scope(r, "write")
+	scope, err := apiroutes.Authorize(e.store, r)
 	if err != nil {
 		core.WriteError(w, err)
 		return
@@ -82,7 +83,7 @@ func (e *Engine) previewRoundAdoptionHTTP(w http.ResponseWriter, r *http.Request
 	core.WriteJSON(w, 200, value)
 }
 func (e *Engine) applyRoundAdoptionHTTP(w http.ResponseWriter, r *http.Request) {
-	scope, err := e.store.Scope(r, "write")
+	scope, err := apiroutes.Authorize(e.store, r)
 	if err != nil {
 		core.WriteError(w, err)
 		return

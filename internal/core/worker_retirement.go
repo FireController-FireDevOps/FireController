@@ -29,12 +29,6 @@ func checkWorkerNotRetired(ctx context.Context, q querier, projectID, workerID s
 	return nil
 }
 
-// RequireProjectManagementTx rechecks the actual authenticated management grant
-// inside a mutation. Callers also pin the stronger scope before receipt replay.
-func (s *Store) RequireProjectManagementTx(ctx context.Context, tx *sql.Tx, scope Scope) error {
-	return s.authorize(ctx, tx, scope, "admin")
-}
-
 func ValidateWorkerRetirementsSnapshot(ctx context.Context, tx interface {
 	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
 }) error {

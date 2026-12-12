@@ -185,7 +185,7 @@ func fingerprint(store *core.Store, scope core.Scope, batch Batch, body []byte, 
 }
 
 func selectedScope(store *core.Store, r *http.Request) (core.Scope, error) {
-	scope, err := store.AdminScope(r)
+	scope, err := apiroutes.Authorize(store, r)
 	if err != nil {
 		return scope, err
 	}

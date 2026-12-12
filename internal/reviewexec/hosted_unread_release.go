@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/FireController-FireDevOps/FireController/internal/apiroutes"
 	"github.com/FireController-FireDevOps/FireController/internal/core"
 )
 
@@ -75,7 +76,7 @@ func validUnreadReleaseReason(reason string) bool {
 }
 
 func (e *Engine) releaseUnreadHostedHTTP(w http.ResponseWriter, r *http.Request) {
-	scope, err := e.store.Scope(r, "write")
+	scope, err := apiroutes.Authorize(e.store, r)
 	if err != nil {
 		core.WriteError(w, err)
 		return

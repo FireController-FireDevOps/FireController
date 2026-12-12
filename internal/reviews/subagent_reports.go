@@ -29,8 +29,8 @@ func registerSubagentReports(mux apiroutes.Registrar, store *core.Store) {
 	apiroutes.Client(mux).HandleFunc("POST "+base+"/{run_id}/updates", updateSubagentReportHTTP(store))
 }
 
-func subagentScope(w http.ResponseWriter, r *http.Request, store *core.Store, permission string) (core.Scope, bool) {
-	scope, err := store.Scope(r, permission)
+func subagentScope(w http.ResponseWriter, r *http.Request, store *core.Store) (core.Scope, bool) {
+	scope, err := apiroutes.Authorize(store, r)
 	if err == nil {
 		_, err = core.QueryKeys(r, "validation_failed")
 	}
@@ -184,7 +184,7 @@ func subagentRun(in SubagentRecordRequest, sourceID, actor, at string) (RunInput
 
 func recordSubagentReport(store *core.Store) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		scope, ok := subagentScope(w, r, store, "write")
+		scope, ok := subagentScope(w, r, store)
 		if !ok {
 			return
 		}
@@ -313,7 +313,7 @@ func readSubagentReport(ctx context.Context, tx *sql.Tx, project, id string) (Su
 }
 func readSubagentReportHTTP(store *core.Store) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		scope, ok := subagentScope(w, r, store, "read")
+		scope, ok := subagentScope(w, r, store)
 		if !ok {
 			return
 		}
@@ -361,7 +361,7 @@ func validateSubagentUpdate(in SubagentUpdateRequest) error {
 }
 func updateSubagentReportHTTP(store *core.Store) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		scope, ok := subagentScope(w, r, store, "write")
+		scope, ok := subagentScope(w, r, store)
 		if !ok {
 			return
 		}

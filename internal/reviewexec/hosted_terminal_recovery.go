@@ -12,6 +12,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/FireController-FireDevOps/FireController/internal/apiroutes"
 	"github.com/FireController-FireDevOps/FireController/internal/core"
 	"github.com/FireController-FireDevOps/FireController/internal/reviews"
 )
@@ -75,7 +76,7 @@ func retainedRecoveryUnavailable() error {
 }
 
 func (e *Engine) recoverHostedRetainedHTTP(w http.ResponseWriter, r *http.Request) {
-	scope, err := e.store.Scope(r, "write")
+	scope, err := apiroutes.Authorize(e.store, r)
 	if err != nil {
 		core.WriteError(w, err)
 		return

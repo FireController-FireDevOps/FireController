@@ -18,11 +18,7 @@ func (e *Engine) registerSchedulingHTTP(mux apiroutes.Registrar) {
 	apiroutes.Client(mux).HandleFunc("POST /api/v1/projects/{project_id}/reviews/pulls/{pull_number}/scheduling", e.pullSchedulingHTTP)
 }
 func (e *Engine) schedulingHTTP(w http.ResponseWriter, r *http.Request) {
-	permission := "read"
-	if r.Method == "POST" {
-		permission = "write"
-	}
-	scope, err := e.store.Scope(r, permission)
+	scope, err := apiroutes.Authorize(e.store, r)
 	if err != nil {
 		core.WriteError(w, err)
 		return
@@ -58,11 +54,7 @@ func (e *Engine) schedulingHTTP(w http.ResponseWriter, r *http.Request) {
 	core.WriteJSON(w, 200, out)
 }
 func (e *Engine) pullSchedulingHTTP(w http.ResponseWriter, r *http.Request) {
-	permission := "read"
-	if r.Method == "POST" {
-		permission = "write"
-	}
-	scope, err := e.store.Scope(r, permission)
+	scope, err := apiroutes.Authorize(e.store, r)
 	if err != nil {
 		core.WriteError(w, err)
 		return

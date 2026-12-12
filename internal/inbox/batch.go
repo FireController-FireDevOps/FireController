@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net/http"
 
+	"github.com/FireController-FireDevOps/FireController/internal/apiroutes"
 	"github.com/FireController-FireDevOps/FireController/internal/core"
 )
 
@@ -30,7 +31,7 @@ func (h *handler) ackBatch(w http.ResponseWriter, r *http.Request)  { h.transiti
 // acknowledged in one transaction: an explicit list of message IDs, or every
 // pending message up to and including through_message_id in delivery order.
 func (h *handler) transitionBatch(w http.ResponseWriter, r *http.Request, ack bool) {
-	scope, err := h.store.Scope(r, "write")
+	scope, err := apiroutes.Authorize(h.store, r)
 	if err != nil {
 		core.WriteError(w, err)
 		return

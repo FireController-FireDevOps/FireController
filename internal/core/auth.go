@@ -37,6 +37,12 @@ func (scope Scope) RequireAdministration() Scope {
 	return scope
 }
 
+// AuthorizeProjectManager checks, inside a transaction, that the scope's
+// credential manages its project (or is the instance administrator).
+func (s *Store) AuthorizeProjectManager(ctx context.Context, tx *sql.Tx, scope Scope) error {
+	return s.authorize(ctx, tx, scope, "admin")
+}
+
 // CheckProjectAdministrator rechecks a retained background actor before work.
 // Background records retain principal/project identity rather than a secret.
 // Foreground operations must additionally use authenticated scoped Store calls.

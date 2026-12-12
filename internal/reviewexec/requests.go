@@ -9,6 +9,7 @@ import (
 	"slices"
 
 	"github.com/FireController-FireDevOps/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/permissions"
 	"github.com/FireController-FireDevOps/FireController/internal/reviews"
 	"github.com/FireController-FireDevOps/FireController/internal/strictjson"
 )
@@ -83,13 +84,16 @@ func (e *Engine) Configure(ctx context.Context, scope core.Scope, key string, c 
 			c.QueueSortMode = previous.QueueSortMode
 		}
 		if revision == 0 || c.CapabilityID != previous.CapabilityID {
-			operator, err := core.IsInstanceAdministrator(ctx, tx, scope.PrincipalID)
-			if err != nil {
-				return nil, err
+			rule := permissions.ReviewConfiguration()
+			var operator bool
+			if rule.Required(permissions.Capability) == permissions.InstanceAdmin {
+				var err error
+				operator, err = core.IsInstanceAdministrator(ctx, tx, scope.PrincipalID)
+				if err != nil {
+					return nil, err
+				}
 			}
-			if !operator && e.managerSelectable[c.CapabilityID] {
-				// A project manager may bind a capability the operator
-				// marked manager_selectable; other bindings stay operator-only.
+			if !operator && e.managerSelectable[c.CapabilityID] && rule.Required(permissions.SelectableCapability) == permissions.Manager {
 				operator = e.store.AuthorizeProjectManager(ctx, tx, scope) == nil
 			}
 			if !operator {

@@ -36,8 +36,8 @@ func Register(mux apiroutes.Registrar, store *core.Store) {
 	apiroutes.Client(mux).HandleFunc("GET "+base+"/milestones/{key}/history/{revision}", milestoneRevision(store))
 }
 
-func scopeFor(store *core.Store, w http.ResponseWriter, r *http.Request, permission string, keys ...string) (core.Scope, bool) {
-	scope, err := store.Scope(r, permission)
+func scopeFor(store *core.Store, w http.ResponseWriter, r *http.Request, keys ...string) (core.Scope, bool) {
+	scope, err := apiroutes.Authorize(store, r)
 	if err == nil {
 		_, err = core.QueryKeys(r, "invalid_query", keys...)
 	}
@@ -194,7 +194,7 @@ func mutate(store *core.Store, w http.ResponseWriter, r *http.Request, scope cor
 
 func putItem(store *core.Store) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		scope, ok := scopeFor(store, w, r, "write")
+		scope, ok := scopeFor(store, w, r)
 		if !ok {
 			return
 		}
@@ -284,7 +284,7 @@ func (c itemChanges) apply(f ItemFields) (ItemFields, error) {
 
 func patchItem(store *core.Store) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		scope, ok := scopeFor(store, w, r, "write")
+		scope, ok := scopeFor(store, w, r)
 		if !ok {
 			return
 		}
@@ -382,7 +382,7 @@ func (c linkChange) apply(links []Link, repository string) ([]Link, error) {
 
 func changeLinks(store *core.Store) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		scope, ok := scopeFor(store, w, r, "write")
+		scope, ok := scopeFor(store, w, r)
 		if !ok {
 			return
 		}
@@ -426,7 +426,7 @@ func changeLinks(store *core.Store) http.HandlerFunc {
 
 func putMilestone(store *core.Store) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		scope, ok := scopeFor(store, w, r, "write")
+		scope, ok := scopeFor(store, w, r)
 		if !ok {
 			return
 		}
@@ -457,7 +457,7 @@ type milestonePatch struct {
 
 func patchMilestone(store *core.Store) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		scope, ok := scopeFor(store, w, r, "write")
+		scope, ok := scopeFor(store, w, r)
 		if !ok {
 			return
 		}
@@ -536,7 +536,7 @@ type batchRequest struct {
 // A positive revision guard must still match on a fresh key.
 func batch(store *core.Store) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		scope, ok := scopeFor(store, w, r, "write")
+		scope, ok := scopeFor(store, w, r)
 		if !ok {
 			return
 		}
@@ -700,7 +700,7 @@ const recordColumn = `CASE WHEN length(CAST(record_json AS BLOB))<=` + "32768" +
 
 func listItems(store *core.Store) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		scope, ok := scopeFor(store, w, r, "read", "milestone", "parent", "status", "label", "link", "limit", "cursor")
+		scope, ok := scopeFor(store, w, r, "milestone", "parent", "status", "label", "link", "limit", "cursor")
 		if !ok {
 			return
 		}
@@ -787,7 +787,7 @@ func listItems(store *core.Store) http.HandlerFunc {
 
 func getItem(store *core.Store) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		scope, ok := scopeFor(store, w, r, "read")
+		scope, ok := scopeFor(store, w, r)
 		if !ok {
 			return
 		}
@@ -814,7 +814,7 @@ func getItem(store *core.Store) http.HandlerFunc {
 
 func listMilestones(store *core.Store) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		scope, ok := scopeFor(store, w, r, "read", "state", "cursor")
+		scope, ok := scopeFor(store, w, r, "state", "cursor")
 		if !ok {
 			return
 		}
@@ -886,7 +886,7 @@ func listMilestones(store *core.Store) http.HandlerFunc {
 
 func getMilestone(store *core.Store) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		scope, ok := scopeFor(store, w, r, "read")
+		scope, ok := scopeFor(store, w, r)
 		if !ok {
 			return
 		}
@@ -932,7 +932,7 @@ func parseRevision(w http.ResponseWriter, r *http.Request) (int64, bool) {
 // record in table (keyed by column), after checking the record exists.
 func history(store *core.Store, table, column, current string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		scope, ok := scopeFor(store, w, r, "read", "limit", "cursor")
+		scope, ok := scopeFor(store, w, r, "limit", "cursor")
 		if !ok {
 			return
 		}
@@ -1026,7 +1026,7 @@ func readHistoryRow(ctx context.Context, tx *sql.Tx, table, column, project, key
 
 func itemRevision(store *core.Store) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		scope, ok := scopeFor(store, w, r, "read")
+		scope, ok := scopeFor(store, w, r)
 		if !ok {
 			return
 		}
@@ -1060,7 +1060,7 @@ func itemRevision(store *core.Store) http.HandlerFunc {
 
 func milestoneRevision(store *core.Store) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		scope, ok := scopeFor(store, w, r, "read")
+		scope, ok := scopeFor(store, w, r)
 		if !ok {
 			return
 		}

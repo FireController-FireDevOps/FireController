@@ -49,6 +49,7 @@ The service implements project-scoped jobs, durable messages and native CLI/host
 - [Remote MCP](remote-mcp.md): opt-in Streamable HTTP, worker-bound credentials, and Claude.ai qualification.
 - [Project management](local-api.md): explicit project-scoped management grants, bound credential administration and supported operation discovery; [architecture](architecture.md#projects-and-actors) keeps instance administration separate.
 - [Local API](local-api.md): implemented coordination endpoints, bootstrap and limits.
+- [Permission reference](permissions.md): generated authorization requirements for classified HTTP routes and MCP tools.
 - [Retained review history](review-history-growth.md): lifetime growth, original producers, immutable versions and bounded transfer/read requirements.
 - [Project review activity](review-activity.md): one provider-free read of hourly Hosted/CLI totals, ended-attempt diagnostics and retained-history coverage.
 - [Native review workspace](review-workspace.md): stored queue, PR/run history, findings, fix proof and explicit project-management observations.

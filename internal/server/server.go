@@ -63,7 +63,7 @@ func Register(mux apiroutes.Registrar, store *core.Store, options ...Option) {
 		core.WriteJSON(w, 200, map[string]string{"status": "ready"})
 	})
 	apiroutes.Client(mux).HandleFunc("GET /api/v1/instance", func(w http.ResponseWriter, r *http.Request) {
-		if _, err := store.Authenticate(r); err != nil {
+		if _, err := apiroutes.Authorize(store, r); err != nil {
 			core.WriteError(w, err)
 			return
 		}
@@ -151,7 +151,7 @@ type workerValue struct {
 }
 
 func (a *api) createProject(w http.ResponseWriter, r *http.Request) {
-	scope, err := a.store.ProjectCreatorScope(r)
+	scope, err := apiroutes.Authorize(a.store, r)
 	if err != nil {
 		core.WriteError(w, err)
 		return
@@ -271,7 +271,7 @@ func (a *api) createProject(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *api) project(w http.ResponseWriter, r *http.Request) {
-	scope, err := a.store.Scope(r, "read")
+	scope, err := apiroutes.Authorize(a.store, r)
 	if err != nil {
 		core.WriteError(w, err)
 		return
@@ -282,7 +282,7 @@ func (a *api) project(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *api) listProjects(w http.ResponseWriter, r *http.Request) {
-	scope, credential, err := a.store.ProjectListScope(r)
+	scope, credential, err := apiroutes.AuthorizeProjectList(a.store, r)
 	if err != nil {
 		core.WriteError(w, err)
 		return
@@ -347,7 +347,7 @@ func (a *api) listProjects(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *api) createWorker(w http.ResponseWriter, r *http.Request) {
-	scope, err := a.store.Scope(r, "write")
+	scope, err := apiroutes.Authorize(a.store, r)
 	if err != nil {
 		core.WriteError(w, err)
 		return
@@ -381,7 +381,7 @@ func (a *api) createWorker(w http.ResponseWriter, r *http.Request) {
 func validWorkerName(name string) bool { return boundedText(name, 200) }
 
 func (a *api) listWorkers(w http.ResponseWriter, r *http.Request) {
-	scope, err := a.store.Scope(r, "read")
+	scope, err := apiroutes.Authorize(a.store, r)
 	if err != nil {
 		core.WriteError(w, err)
 		return
@@ -465,7 +465,7 @@ func (a *api) listWorkers(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *api) worker(w http.ResponseWriter, r *http.Request) {
-	scope, err := a.store.Scope(r, "read")
+	scope, err := apiroutes.Authorize(a.store, r)
 	if err != nil {
 		core.WriteError(w, err)
 		return

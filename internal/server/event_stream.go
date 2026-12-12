@@ -60,15 +60,9 @@ func (a *api) eventStream(w http.ResponseWriter, r *http.Request, project bool) 
 	}
 	// A host wake helper reads enrolled Codex attention for its machine through
 	// this same stream with a project manager's bearer (docs/worker-wake.md).
-	hostWake := !project && r.URL.Query().Has("host")
+	hostWake := apiroutes.HostWake(r)
 	authCtx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
-	var scope core.Scope
-	var err error
-	if hostWake {
-		scope, err = a.store.WakeManagerScope(r.WithContext(authCtx))
-	} else {
-		scope, err = a.store.ScopeWithLifetime(r.WithContext(authCtx), "read", r.Context())
-	}
+	scope, err := apiroutes.AuthorizeWithLifetime(a.store, r.WithContext(authCtx), r.Context())
 	cancel()
 	if err != nil {
 		core.WriteError(w, err)

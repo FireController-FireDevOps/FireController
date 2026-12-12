@@ -13,6 +13,7 @@ import (
 
 	"github.com/FireController-FireDevOps/FireController/internal/apiroutes"
 	"github.com/FireController-FireDevOps/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/permissions"
 )
 
 var issueIDPattern = regexp.MustCompile(`^health_issue_[0-9a-f]{32}$`)
@@ -129,7 +130,7 @@ func reportIssue(store *core.Store) http.HandlerFunc {
 			core.WriteError(w, err)
 			return
 		}
-		scope, err := store.Scope(r, "write")
+		scope, err := apiroutes.Authorize(store, r)
 		if err != nil {
 			core.WriteError(w, err)
 			return
@@ -224,7 +225,7 @@ func visible(ctx context.Context, tx *sql.Tx, scope core.Scope) (string, error) 
 			return "", err
 		}
 	}
-	admin, err := core.IsInstanceAdministrator(ctx, tx, scope.PrincipalID)
+	admin, err := apiroutes.InstanceCondition(ctx, tx, scope, permissions.HealthVisible)
 	if err != nil {
 		return "", err
 	}
@@ -265,7 +266,7 @@ func listIssues(store *core.Store) http.HandlerFunc {
 			}
 			withStuck = true
 		}
-		scope, err := store.Scope(r, "read")
+		scope, err := apiroutes.Authorize(store, r)
 		if err != nil {
 			core.WriteError(w, err)
 			return
@@ -335,7 +336,7 @@ func readIssue(store *core.Store) http.HandlerFunc {
 			core.WriteError(w, core.Fail("validation_failed", "Use triage=true or omit it.", 400))
 			return
 		}
-		scope, err := store.Scope(r, "read")
+		scope, err := apiroutes.Authorize(store, r)
 		if err != nil {
 			core.WriteError(w, err)
 			return
@@ -377,7 +378,7 @@ func resolveIssue(store *core.Store) http.HandlerFunc {
 			core.WriteError(w, err)
 			return
 		}
-		scope, err := store.Scope(r, "write")
+		scope, err := apiroutes.Authorize(store, r)
 		if err != nil {
 			core.WriteError(w, err)
 			return
@@ -437,7 +438,7 @@ func readSettings(store *core.Store, monitor *Monitor) http.HandlerFunc {
 			core.WriteError(w, err)
 			return
 		}
-		scope, err := store.Scope(r, "read")
+		scope, err := apiroutes.Authorize(store, r)
 		if err != nil {
 			core.WriteError(w, err)
 			return
@@ -477,13 +478,13 @@ func writeSettings(store *core.Store, monitor *Monitor) http.HandlerFunc {
 			core.WriteError(w, err)
 			return
 		}
-		scope, err := store.Scope(r, "write")
+		scope, err := apiroutes.Authorize(store, r)
 		if err != nil {
 			core.WriteError(w, err)
 			return
 		}
 		raw, err := store.Mutate(r.Context(), scope, core.Mutation{Operation: "instance.health.settings", Target: "instance", Key: key, Request: body}, func(ctx context.Context, tx *sql.Tx) (any, error) {
-			admin, err := core.IsInstanceAdministrator(ctx, tx, scope.PrincipalID)
+			admin, err := apiroutes.InstanceCondition(ctx, tx, scope, permissions.HealthSettings)
 			if err != nil {
 				return nil, err
 			}
@@ -523,7 +524,7 @@ func writeSettings(store *core.Store, monitor *Monitor) http.HandlerFunc {
 
 func testPush(store *core.Store, monitor *Monitor) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		scope, err := store.Scope(r, "write")
+		scope, err := apiroutes.Authorize(store, r)
 		if err != nil {
 			core.WriteError(w, err)
 			return

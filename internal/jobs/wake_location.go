@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/FireController-FireDevOps/FireController/internal/apiroutes"
 	"github.com/FireController-FireDevOps/FireController/internal/core"
 )
 
@@ -100,7 +101,7 @@ func wakeLocationWorker(w http.ResponseWriter, r *http.Request) (string, bool) {
 
 func getWakeLocation(store *core.Store) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		scope, err := store.Scope(r, "read")
+		scope, err := apiroutes.Authorize(store, r)
 		if err != nil {
 			core.WriteError(w, err)
 			return
@@ -129,7 +130,7 @@ func getWakeLocation(store *core.Store) http.HandlerFunc {
 // revision guard: the newest claim wins, and an identical claim is unchanged.
 func claimWakeLocation(store *core.Store) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		scope, err := store.Scope(r, "write")
+		scope, err := apiroutes.Authorize(store, r)
 		if err != nil {
 			core.WriteError(w, err)
 			return
@@ -214,7 +215,7 @@ func claimWakeLocation(store *core.Store) http.HandlerFunc {
 // until the next claim. Clearing an unclaimed worker is unchanged.
 func clearWakeLocation(store *core.Store) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		scope, err := store.Scope(r, "write")
+		scope, err := apiroutes.Authorize(store, r)
 		if err != nil {
 			core.WriteError(w, err)
 			return

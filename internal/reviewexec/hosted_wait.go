@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/FireController-FireDevOps/FireController/internal/apiroutes"
 	"github.com/FireController-FireDevOps/FireController/internal/core"
 )
 
@@ -499,7 +500,7 @@ func (e *Engine) applyQueuedOperationControl(ctx context.Context, tx *sql.Tx, sc
 }
 
 func (e *Engine) controlOperationHTTP(w http.ResponseWriter, r *http.Request) {
-	scope, err := e.store.Scope(r, "write")
+	scope, err := apiroutes.Authorize(e.store, r)
 	if err != nil {
 		core.WriteError(w, err)
 		return

@@ -20,6 +20,7 @@ import (
 	"github.com/FireController-FireDevOps/FireController/internal/apiroutes"
 	"github.com/FireController-FireDevOps/FireController/internal/core"
 	"github.com/FireController-FireDevOps/FireController/internal/opvarsmodel"
+	"github.com/FireController-FireDevOps/FireController/internal/permissions"
 )
 
 // EnsureSchema creates the single append-only history table. The current
@@ -141,7 +142,7 @@ func respond(w http.ResponseWriter, v any, err error) {
 }
 
 func readScope(store *core.Store, w http.ResponseWriter, r *http.Request, keys ...string) (core.Scope, queryValues, bool) {
-	scope, err := store.Scope(r, "read")
+	scope, err := apiroutes.Authorize(store, r)
 	var q queryValues
 	if err == nil {
 		q.values, err = core.QueryKeys(r, "invalid_query", keys...)
@@ -325,7 +326,7 @@ type writeRequest struct {
 
 func write(store *core.Store) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		scope, err := store.AdminScope(r)
+		scope, err := apiroutes.Authorize(store, r)
 		if err == nil {
 			_, err = core.QueryKeys(r, "invalid_query")
 		}
@@ -365,7 +366,7 @@ func write(store *core.Store) http.HandlerFunc {
 		target := storageProject(body.Scope, scope.ProjectID)
 		result, err := store.Mutate(r.Context(), scope, core.Mutation{Operation: "operator.variable.write", Target: body.Scope + ":" + key, Key: idempotency, Request: req}, func(ctx context.Context, tx *sql.Tx) (any, error) {
 			if body.Scope == opvarsmodel.ScopeInstance {
-				admin, err := core.IsInstanceAdministrator(ctx, tx, scope.PrincipalID)
+				admin, err := apiroutes.InstanceCondition(ctx, tx, scope, permissions.InstanceVariable)
 				if err != nil {
 					return nil, err
 				}

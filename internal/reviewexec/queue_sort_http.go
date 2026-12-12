@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 
+	"github.com/FireController-FireDevOps/FireController/internal/apiroutes"
 	"github.com/FireController-FireDevOps/FireController/internal/core"
 )
 
@@ -18,11 +19,7 @@ type queueSortingView struct {
 }
 
 func (e *Engine) queueSortingHTTP(w http.ResponseWriter, r *http.Request) {
-	permission := "read"
-	if r.Method == http.MethodPost {
-		permission = "write"
-	}
-	scope, err := e.store.Scope(r, permission)
+	scope, err := apiroutes.Authorize(e.store, r)
 	if err != nil {
 		core.WriteError(w, err)
 		return

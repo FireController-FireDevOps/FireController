@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"net/http"
 
+	"github.com/FireController-FireDevOps/FireController/internal/apiroutes"
 	"github.com/FireController-FireDevOps/FireController/internal/core"
 )
 
@@ -43,7 +44,7 @@ func (e *Engine) deploymentDrain(action string) DeploymentDrain {
 
 func (e *Engine) deploymentDrainHTTP(action string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		scope, err := e.store.AdminScope(r)
+		scope, err := apiroutes.Authorize(e.store, r)
 		if err != nil {
 			core.WriteError(w, err)
 			return

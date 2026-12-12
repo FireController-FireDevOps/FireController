@@ -92,11 +92,7 @@ func (e *Engine) ConfigureFollowing(ctx context.Context, scope core.Scope, key s
 func (e *Engine) registerFollowingHTTP(mux apiroutes.Registrar) {
 	for _, method := range []string{http.MethodGet, http.MethodPut} {
 		apiroutes.Client(mux).HandleFunc(method+" /api/v1/projects/{project_id}/reviews/pulls/{pull_number}/following", func(w http.ResponseWriter, r *http.Request) {
-			permission := "read"
-			if r.Method == http.MethodPut {
-				permission = "write"
-			}
-			scope, err := e.store.Scope(r, permission)
+			scope, err := apiroutes.Authorize(e.store, r)
 			if err != nil {
 				core.WriteError(w, err)
 				return

@@ -3,6 +3,7 @@ package reviewexec
 import (
 	"net/http"
 
+	"github.com/FireController-FireDevOps/FireController/internal/apiroutes"
 	"github.com/FireController-FireDevOps/FireController/internal/core"
 )
 
@@ -15,7 +16,7 @@ type policyHTTPRequest struct {
 }
 
 func (e *Engine) readPolicyHTTP(w http.ResponseWriter, r *http.Request) {
-	scope, err := e.store.Scope(r, "read")
+	scope, err := apiroutes.Authorize(e.store, r)
 	if err != nil {
 		core.WriteError(w, err)
 		return
@@ -33,7 +34,7 @@ func (e *Engine) readPolicyHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func (e *Engine) configurePolicyHTTP(w http.ResponseWriter, r *http.Request) {
-	scope, err := e.store.Scope(r, "write")
+	scope, err := apiroutes.Authorize(e.store, r)
 	if err != nil {
 		core.WriteError(w, err)
 		return

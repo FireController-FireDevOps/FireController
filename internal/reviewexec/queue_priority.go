@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"slices"
 
+	"github.com/FireController-FireDevOps/FireController/internal/apiroutes"
 	"github.com/FireController-FireDevOps/FireController/internal/core"
 	"github.com/FireController-FireDevOps/FireController/internal/reviews"
 )
@@ -18,11 +19,7 @@ type queuePriorityChange struct {
 }
 
 func (e *Engine) queuePriorityHTTP(w http.ResponseWriter, r *http.Request) {
-	permission := "read"
-	if r.Method == http.MethodPost {
-		permission = "write"
-	}
-	scope, err := e.store.Scope(r, permission)
+	scope, err := apiroutes.Authorize(e.store, r)
 	if err != nil {
 		core.WriteError(w, err)
 		return

@@ -28,8 +28,8 @@ func Register(mux apiroutes.Registrar, store *core.Store) {
 	apiroutes.Client(mux).HandleFunc("PUT "+base+"/jobs/{job_id}/workstream", replaceJobWorkstream(store))
 	apiroutes.Client(mux).HandleFunc("GET "+base+"/jobs/{job_id}/workstream/history", jobWorkstreamHistory(store))
 }
-func scopeFor(store *core.Store, w http.ResponseWriter, r *http.Request, permission string, keys ...string) (core.Scope, bool) {
-	scope, err := store.Scope(r, permission)
+func scopeFor(store *core.Store, w http.ResponseWriter, r *http.Request, keys ...string) (core.Scope, bool) {
+	scope, err := apiroutes.Authorize(store, r)
 	if err == nil {
 		_, err = core.QueryKeys(r, "invalid_query", keys...)
 	}
@@ -129,7 +129,7 @@ func writeEntry(ctx context.Context, tx *sql.Tx, scope core.Scope, e Entry, crea
 }
 func createEntry(store *core.Store) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		scope, ok := scopeFor(store, w, r, "write")
+		scope, ok := scopeFor(store, w, r)
 		if !ok {
 			return
 		}
@@ -156,7 +156,7 @@ func createEntry(store *core.Store) http.HandlerFunc {
 }
 func replaceEntry(store *core.Store) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		scope, ok := scopeFor(store, w, r, "write")
+		scope, ok := scopeFor(store, w, r)
 		if !ok {
 			return
 		}
@@ -192,7 +192,7 @@ func replaceEntry(store *core.Store) http.HandlerFunc {
 }
 func getEntry(store *core.Store) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		scope, ok := scopeFor(store, w, r, "read")
+		scope, ok := scopeFor(store, w, r)
 		if !ok {
 			return
 		}
@@ -211,7 +211,7 @@ func getEntry(store *core.Store) http.HandlerFunc {
 }
 func listEntries(store *core.Store) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		scope, ok := scopeFor(store, w, r, "read", "kind", "archived", "cursor", "limit")
+		scope, ok := scopeFor(store, w, r, "kind", "archived", "cursor", "limit")
 		if !ok {
 			return
 		}
@@ -286,7 +286,7 @@ func listEntries(store *core.Store) http.HandlerFunc {
 }
 func entryHistory(store *core.Store) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		scope, ok := scopeFor(store, w, r, "read", "limit", "cursor")
+		scope, ok := scopeFor(store, w, r, "limit", "cursor")
 		if !ok {
 			return
 		}
@@ -382,7 +382,7 @@ func ReadRevision(ctx context.Context, tx *sql.Tx, project, id string, rev int64
 
 func getRevision(store *core.Store) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		scope, ok := scopeFor(store, w, r, "read")
+		scope, ok := scopeFor(store, w, r)
 		if !ok {
 			return
 		}

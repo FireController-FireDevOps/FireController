@@ -10,6 +10,7 @@ import (
 	"time"
 
 	m "github.com/FireController-FireDevOps/FireController/internal/adoptionholdsmodel"
+	"github.com/FireController-FireDevOps/FireController/internal/apiroutes"
 	"github.com/FireController-FireDevOps/FireController/internal/core"
 )
 
@@ -143,7 +144,7 @@ func (s *Service) Retarget(ctx context.Context, scope core.Scope, id, key string
 }
 
 func (s *Service) retargetHTTP(w http.ResponseWriter, r *http.Request) {
-	scope, err := s.store.Scope(r, "write")
+	scope, err := apiroutes.Authorize(s.store, r)
 	if err == nil {
 		_, err = core.QueryKeys(r, "validation_failed")
 	}

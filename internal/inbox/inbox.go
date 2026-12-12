@@ -14,6 +14,7 @@ import (
 
 	"github.com/FireController-FireDevOps/FireController/internal/apiroutes"
 	"github.com/FireController-FireDevOps/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/permissions"
 )
 
 const (
@@ -58,7 +59,7 @@ type receipt struct {
 }
 
 func (h *handler) send(w http.ResponseWriter, r *http.Request) {
-	scope, err := h.store.Scope(r, "write")
+	scope, err := apiroutes.Authorize(h.store, r)
 	if err != nil {
 		core.WriteError(w, err)
 		return
@@ -166,7 +167,7 @@ func (h *handler) list(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *handler) listMessages(w http.ResponseWriter, r *http.Request, direction messageDirection) {
-	scope, err := h.store.Scope(r, "read")
+	scope, err := apiroutes.Authorize(h.store, r)
 	if err != nil {
 		core.WriteError(w, err)
 		return
@@ -234,7 +235,7 @@ type inboxSnapshot struct {
 }
 
 func (h *handler) snapshot(w http.ResponseWriter, r *http.Request) {
-	scope, err := h.store.Scope(r, "read")
+	scope, err := apiroutes.Authorize(h.store, r)
 	if err != nil {
 		core.WriteError(w, err)
 		return
@@ -431,7 +432,7 @@ type conversationPage struct {
 }
 
 func (h *handler) conversation(w http.ResponseWriter, r *http.Request) {
-	scope, err := h.store.Scope(r, "read")
+	scope, err := apiroutes.Authorize(h.store, r)
 	if err != nil {
 		core.WriteError(w, err)
 		return
@@ -487,7 +488,7 @@ func (h *handler) seen(w http.ResponseWriter, r *http.Request) { h.transition(w,
 func (h *handler) ack(w http.ResponseWriter, r *http.Request)  { h.transition(w, r, true) }
 
 func (h *handler) transition(w http.ResponseWriter, r *http.Request, ack bool) {
-	scope, err := h.store.Scope(r, "write")
+	scope, err := apiroutes.Authorize(h.store, r)
 	if err != nil {
 		core.WriteError(w, err)
 		return
@@ -528,7 +529,11 @@ func (h *handler) transition(w http.ResponseWriter, r *http.Request, ack bool) {
 			core.WriteError(w, core.Fail("validation_failed", "Select the acting worker with X-FC-Worker for acknowledgement on behalf of another recipient.", http.StatusBadRequest))
 			return
 		}
-		scope = scope.RequireAdministration()
+		scope, err = apiroutes.PinManager(r, scope, permissions.OnBehalf)
+		if err != nil {
+			core.WriteError(w, err)
+			return
+		}
 	}
 	id := r.PathValue("message_id")
 	operation, outcome := "messages.seen", "seen"
@@ -542,7 +547,7 @@ func (h *handler) transition(w http.ResponseWriter, r *http.Request, ack bool) {
 	}
 	result, err := h.store.Mutate(r.Context(), scope, core.Mutation{Operation: operation, Target: id, Key: key, Request: request}, func(ctx context.Context, tx *sql.Tx) (any, error) {
 		if onBehalf {
-			if err := h.store.RequireProjectManagementTx(ctx, tx, scope); err != nil {
+			if err := h.store.AuthorizeProjectManager(ctx, tx, scope); err != nil {
 				return nil, err
 			}
 		}

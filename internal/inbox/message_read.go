@@ -6,13 +6,14 @@ import (
 	"net/http"
 	"unicode/utf8"
 
+	"github.com/FireController-FireDevOps/FireController/internal/apiroutes"
 	"github.com/FireController-FireDevOps/FireController/internal/core"
 )
 
 // readMessage reads one immutable body without loading a conversation or changing
 // recipient receipt state. Project read authority matches conversation reads.
 func (h *handler) readMessage(w http.ResponseWriter, r *http.Request) {
-	scope, err := h.store.Scope(r, "read")
+	scope, err := apiroutes.Authorize(h.store, r)
 	if err != nil {
 		core.WriteError(w, err)
 		return
@@ -64,7 +65,7 @@ type messageDelivery struct {
 // Delivery is an explicit project read, independent of the reading worker. A
 // missing receipt is inconsistent storage, never evidence of an unread message.
 func (h *handler) readDelivery(w http.ResponseWriter, r *http.Request) {
-	scope, err := h.store.Scope(r, "read")
+	scope, err := apiroutes.Authorize(h.store, r)
 	if err != nil {
 		core.WriteError(w, err)
 		return

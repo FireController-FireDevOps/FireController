@@ -71,7 +71,7 @@ func normalizeChanges(data []byte) (map[string]json.RawMessage, error) {
 
 func updateEntry(store *core.Store) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		scope, ok := scopeFor(store, w, r, "write")
+		scope, ok := scopeFor(store, w, r)
 		if !ok {
 			return
 		}

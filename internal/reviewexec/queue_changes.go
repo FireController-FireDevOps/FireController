@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"slices"
 
+	"github.com/FireController-FireDevOps/FireController/internal/apiroutes"
 	"github.com/FireController-FireDevOps/FireController/internal/core"
 	"github.com/FireController-FireDevOps/FireController/internal/reviews"
 	"github.com/FireController-FireDevOps/FireController/internal/strictjson"
@@ -308,7 +309,7 @@ func queueOperationPending(operation string) *core.Error {
 
 func (e *Engine) changeQueueHTTP(action string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		scope, err := e.store.Scope(r, "write")
+		scope, err := apiroutes.Authorize(e.store, r)
 		if err != nil {
 			core.WriteError(w, err)
 			return

@@ -148,7 +148,7 @@ func (e *Engine) RecordFindingFixes(ctx context.Context, scope core.Scope, key, 
 }
 
 func (e *Engine) decideEvidenceBatchHTTP(w http.ResponseWriter, r *http.Request) {
-	scope, id, ok := e.evidenceHTTPScope(w, r, "write")
+	scope, id, ok := e.evidenceHTTPScope(w, r)
 	if !ok {
 		return
 	}
@@ -170,7 +170,7 @@ func (e *Engine) decideEvidenceBatchHTTP(w http.ResponseWriter, r *http.Request)
 	core.WriteJSON(w, http.StatusOK, result)
 }
 func (e *Engine) fixEvidenceBatchHTTP(w http.ResponseWriter, r *http.Request) {
-	scope, id, ok := e.evidenceHTTPScope(w, r, "write")
+	scope, id, ok := e.evidenceHTTPScope(w, r)
 	if !ok {
 		return
 	}

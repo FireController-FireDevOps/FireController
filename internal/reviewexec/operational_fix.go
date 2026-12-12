@@ -87,7 +87,7 @@ func validOperationalDigest(value string) bool {
 }
 
 func (e *Engine) operationalFixEvidenceHTTP(w http.ResponseWriter, r *http.Request) {
-	scope, id, ok := e.evidenceHTTPScope(w, r, "write")
+	scope, id, ok := e.evidenceHTTPScope(w, r)
 	if !ok {
 		return
 	}

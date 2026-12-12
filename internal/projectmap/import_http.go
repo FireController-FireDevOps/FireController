@@ -21,7 +21,7 @@ func registerImport(mux apiroutes.Registrar, store *core.Store) {
 	apiroutes.Private(mux).HandleFunc("GET "+base+"/imports/{source_key}/history/{revision}", readImportHTTP(store, true))
 }
 func importScope(store *core.Store, w http.ResponseWriter, r *http.Request, write bool, keys ...string) (core.Scope, bool) {
-	scope, err := store.AdminScope(r)
+	scope, err := apiroutes.Authorize(store, r)
 	if err == nil {
 		_, err = core.QueryKeys(r, "validation_failed", keys...)
 	}

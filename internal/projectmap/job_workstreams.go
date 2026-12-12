@@ -71,7 +71,7 @@ func readAssociation(ctx context.Context, tx *sql.Tx, project, job string) (JobW
 }
 func getJobWorkstream(store *core.Store) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		scope, ok := scopeFor(store, w, r, "read")
+		scope, ok := scopeFor(store, w, r)
 		if !ok {
 			return
 		}
@@ -93,7 +93,7 @@ func getJobWorkstream(store *core.Store) http.HandlerFunc {
 }
 func replaceJobWorkstream(store *core.Store) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		scope, ok := scopeFor(store, w, r, "write")
+		scope, ok := scopeFor(store, w, r)
 		if !ok {
 			return
 		}
@@ -162,7 +162,7 @@ func replaceJobWorkstream(store *core.Store) http.HandlerFunc {
 }
 func jobWorkstreamHistory(store *core.Store) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		scope, ok := scopeFor(store, w, r, "read", "limit", "cursor")
+		scope, ok := scopeFor(store, w, r, "limit", "cursor")
 		if !ok {
 			return
 		}

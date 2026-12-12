@@ -5,13 +5,14 @@ import (
 	"regexp"
 	"strconv"
 
+	"github.com/FireController-FireDevOps/FireController/internal/apiroutes"
 	"github.com/FireController-FireDevOps/FireController/internal/core"
 )
 
 var routeHTTPID = regexp.MustCompile(`^review_route_[0-9a-f]{32}$`)
 
 func (e *Engine) createFindingRouteHTTP(w http.ResponseWriter, r *http.Request) {
-	scope, id, ok := e.evidenceHTTPScope(w, r, "write")
+	scope, id, ok := e.evidenceHTTPScope(w, r)
 	if !ok {
 		return
 	}
@@ -44,8 +45,8 @@ func (e *Engine) createFindingRouteHTTP(w http.ResponseWriter, r *http.Request) 
 	core.WriteJSON(w, http.StatusOK, value)
 }
 
-func (e *Engine) routeHTTPScope(w http.ResponseWriter, r *http.Request, permission string) (core.Scope, string, bool) {
-	scope, err := e.store.Scope(r, permission)
+func (e *Engine) routeHTTPScope(w http.ResponseWriter, r *http.Request) (core.Scope, string, bool) {
+	scope, err := apiroutes.Authorize(e.store, r)
 	if err != nil {
 		core.WriteError(w, err)
 		return core.Scope{}, "", false
@@ -63,7 +64,7 @@ func (e *Engine) routeHTTPScope(w http.ResponseWriter, r *http.Request, permissi
 }
 
 func (e *Engine) readFindingRouteHTTP(w http.ResponseWriter, r *http.Request) {
-	scope, id, ok := e.routeHTTPScope(w, r, "read")
+	scope, id, ok := e.routeHTTPScope(w, r)
 	if !ok {
 		return
 	}
@@ -81,7 +82,7 @@ func (e *Engine) readFindingRouteHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func (e *Engine) listFindingRoutesHTTP(w http.ResponseWriter, r *http.Request) {
-	scope, err := e.store.Scope(r, "read")
+	scope, err := apiroutes.Authorize(e.store, r)
 	if err != nil {
 		core.WriteError(w, err)
 		return
@@ -114,7 +115,7 @@ func (e *Engine) listFindingRoutesHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func (e *Engine) decideFindingRouteHTTP(w http.ResponseWriter, r *http.Request) {
-	scope, id, ok := e.routeHTTPScope(w, r, "write")
+	scope, id, ok := e.routeHTTPScope(w, r)
 	if !ok {
 		return
 	}
@@ -145,7 +146,7 @@ func (e *Engine) decideFindingRouteHTTP(w http.ResponseWriter, r *http.Request) 
 }
 
 func (e *Engine) fixFindingRouteHTTP(w http.ResponseWriter, r *http.Request) {
-	scope, id, ok := e.routeHTTPScope(w, r, "write")
+	scope, id, ok := e.routeHTTPScope(w, r)
 	if !ok {
 		return
 	}

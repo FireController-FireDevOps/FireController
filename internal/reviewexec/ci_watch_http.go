@@ -48,7 +48,7 @@ func (e *Engine) ciWatchHTTP(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithDeadline(waitCtx, started.Add(time.Duration(wait+5)*time.Second))
 	defer cancel()
 	r = r.WithContext(ctx)
-	scope, err := e.store.Scope(r, "read")
+	scope, err := apiroutes.Authorize(e.store, r)
 	if err != nil {
 		var failure *core.Error
 		if errors.Is(context.Cause(ctx), errResultWaitLifetime) && errors.As(err, &failure) && failure.Code == "overloaded" {

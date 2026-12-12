@@ -10,6 +10,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/FireController-FireDevOps/FireController/internal/apiroutes"
 	"github.com/FireController-FireDevOps/FireController/internal/core"
 )
 
@@ -26,7 +27,7 @@ func (a *api) restoreProject(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *api) changeProjectArchive(w http.ResponseWriter, r *http.Request, archive bool) {
-	scope, err := a.store.ProjectLifecycleScope(r)
+	scope, err := apiroutes.Authorize(a.store, r)
 	if err != nil {
 		core.WriteError(w, err)
 		return
@@ -115,7 +116,7 @@ func (a *api) deleteProject(w http.ResponseWriter, r *http.Request) {
 		complete(w, receipt, err)
 		return
 	}
-	scope, err := a.store.ProjectLifecycleScope(r)
+	scope, err := apiroutes.Authorize(a.store, r)
 	if err != nil {
 		core.WriteError(w, err)
 		return
@@ -177,7 +178,7 @@ type projectCredential struct {
 // listCredentials shows a project manager every active credential grant in
 // the project, so one can be revoked, changed or added to another project.
 func (a *api) listCredentials(w http.ResponseWriter, r *http.Request) {
-	scope, err := a.store.AdminScope(r)
+	scope, err := apiroutes.Authorize(a.store, r)
 	if err != nil {
 		core.WriteError(w, err)
 		return
@@ -281,7 +282,7 @@ func queryStrings(ctx context.Context, tx *sql.Tx, query string, args ...any) ([
 // addCredential gives an existing credential (a login or a connector,
 // including an OAuth app) access to this project without a new token.
 func (a *api) addCredential(w http.ResponseWriter, r *http.Request) {
-	scope, err := a.store.AdminScope(r)
+	scope, err := apiroutes.Authorize(a.store, r)
 	if err != nil {
 		core.WriteError(w, err)
 		return
@@ -374,7 +375,7 @@ func (a *api) addCredential(w http.ResponseWriter, r *http.Request) {
 
 // restoreWorker undoes a worker retirement when its name is still free.
 func (a *api) restoreWorker(w http.ResponseWriter, r *http.Request) {
-	scope, err := a.store.Scope(r, "write")
+	scope, err := apiroutes.Authorize(a.store, r)
 	if err != nil {
 		core.WriteError(w, err)
 		return
@@ -424,7 +425,7 @@ func (a *api) restoreWorker(w http.ResponseWriter, r *http.Request) {
 // labelCredential sets or clears the display label of a credential that has
 // access to this project. The label is instance-wide and grants nothing.
 func (a *api) labelCredential(w http.ResponseWriter, r *http.Request) {
-	scope, err := a.store.AdminScope(r)
+	scope, err := apiroutes.Authorize(a.store, r)
 	if err != nil {
 		core.WriteError(w, err)
 		return
@@ -486,7 +487,7 @@ func (a *api) labelCredential(w http.ResponseWriter, r *http.Request) {
 // that compare full names otherwise fail closed until this runs. Nothing else
 // about the project changes.
 func (a *api) followProjectRepository(w http.ResponseWriter, r *http.Request) {
-	scope, err := a.store.ProjectLifecycleScope(r)
+	scope, err := apiroutes.Authorize(a.store, r)
 	if err != nil {
 		core.WriteError(w, err)
 		return
