@@ -467,20 +467,27 @@ func historyMembershipShiftSQL(k historyKind) string {
 }
 
 func shiftHistoryMemberships(ctx context.Context, p *pass, k historyKind, project string, floor int64) error {
-	// Count the membership, current pointer and any installed worker front
-	// against one transaction budget. Move all three atomically.
+	// Count the membership, current pointer and any installed fronts against
+	// one transaction budget. Move all matching references atomically.
 	for {
 		limit := BatchRows / 2
 		var n int64
 		err := p.store.BackgroundWrite(ctx, func(ctx context.Context, tx *sql.Tx) error {
-			var shiftWorkerFront bool
+			var fronts []string
 			if k.current == "review_current_runs" {
-				if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM metadata WHERE key='schema:'||? AND value='1')`, reviews.RunOrderBasisDomain).Scan(&shiftWorkerFront); err != nil {
-					return err
+				for _, front := range []struct{ domain, table string }{
+					{reviews.RunOrderBasisDomain, "review_worker_run_front"},
+					{reviews.CurrentNonworkerFrontDomain, "review_nonworker_run_front"},
+				} {
+					var installed bool
+					if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM metadata WHERE key='schema:'||? AND value='1')`, front.domain).Scan(&installed); err != nil {
+						return err
+					}
+					if installed {
+						fronts = append(fronts, front.table)
+					}
 				}
-				if shiftWorkerFront {
-					limit = BatchRows / 3
-				}
+				limit = BatchRows / (2 + len(fronts))
 			}
 			if _, err := tx.ExecContext(ctx, `PRAGMA defer_foreign_keys=ON`); err != nil {
 				return err
@@ -521,14 +528,16 @@ func shiftHistoryMemberships(ctx context.Context, p *pass, k historyKind, projec
 				if err != nil {
 					return err
 				}
-				if shiftWorkerFront {
+				if len(fronts) != 0 {
 					changed, err := updated.RowsAffected()
 					if err != nil {
 						return err
 					}
 					if changed == 1 {
-						if _, err := tx.ExecContext(ctx, `UPDATE review_worker_run_front SET start_revision=? WHERE project_id=? AND start_revision=? AND id=?`, args...); err != nil {
-							return err
+						for _, front := range fronts {
+							if _, err := tx.ExecContext(ctx, "UPDATE "+ident(front)+" SET start_revision=? WHERE "+condition, args...); err != nil {
+								return err
+							}
 						}
 					}
 				}
