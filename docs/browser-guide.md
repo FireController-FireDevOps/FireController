@@ -1,5 +1,7 @@
 # Embedded Browser Guide
 
+The operations home project can show an [instance health banner and Health tab](instance-health.md#operators) to authorized operators and project managers.
+
 ## Implemented boundary
 
 `fcd` serves an authenticated workspace with default read-only sessions and a separately published [public project website](public-site.md) from the same origin as its API. It displays project identity, paginated workers and basic jobs, explicit full job briefs and checkpoint details, worker inboxes and explicit conversation pages, plus the [native review workspace](review-workspace.md) for stored queue, PR/run history, findings and fix proof. Incoming messages update through the persistent [message stream](message-events.md). Reads never mark messages seen or acknowledged, edit jobs or contact GitHub. The existing development dashboard remains separate until replacement and migration proof are complete.

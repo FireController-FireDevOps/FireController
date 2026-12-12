@@ -586,6 +586,35 @@ export function validateMessageEventPage(value: unknown, project: string, worker
   return true;
 }
 
+export type HealthIssue = {
+  id: string; kind: string; subject?: string; severity: 'warning' | 'critical'; state: 'open' | 'resolved';
+  first_seen_at: string; last_seen_at: string; occurrences: number; detail: string;
+  resolved_at?: string; resolution_note?: string; notified_at?: string; reminders: number;
+  last_reminder_at?: string; last_push_at?: string;
+};
+
+export type HealthIssueList = {
+  visible: boolean; operations_home_project_id?: string; operators_configured: boolean; issues: HealthIssue[];
+};
+
+const healthIssueID = /^health_issue_[0-9a-f]{32}$/u;
+
+function validHealthIssue(value: unknown): value is HealthIssue {
+  return record(value)
+    && keys(value, ['id', 'kind', 'severity', 'state', 'first_seen_at', 'last_seen_at', 'occurrences', 'detail', 'reminders'],
+      ['subject', 'resolved_at', 'resolution_note', 'notified_at', 'last_reminder_at', 'last_push_at'])
+    && typeof value.id === 'string' && healthIssueID.test(value.id)
+    && typeof value.kind === 'string' && value.kind.length > 0
+    && (value.severity === 'warning' || value.severity === 'critical')
+    && (value.state === 'open' || value.state === 'resolved')
+    && assessmentTime(value.first_seen_at) && assessmentTime(value.last_seen_at)
+    && positive(value.occurrences) && nonnegative(value.reminders) && typeof value.detail === 'string'
+    && (value.subject === undefined || typeof value.subject === 'string')
+    && (value.state === 'resolved' ? assessmentTime(value.resolved_at) : value.resolved_at === undefined)
+    && (value.resolution_note === undefined || typeof value.resolution_note === 'string')
+    && [value.notified_at, value.last_reminder_at, value.last_push_at].every(time => time === undefined || assessmentTime(time));
+}
+
 export class Api {
   private readonly projectAddress: string;
   private canonicalProjectId?: string;
@@ -1085,6 +1114,32 @@ export class Api {
     const value = await this.finiteGet(this.projectRoute(`reviews/evidence/${evidenceId}/policy`), signal, undefined, 16 << 10, assessmentJSON);
     if (!validPolicyAssessment(value, this.projectId, evidenceId)) throw new ApiError('invalid_response', 'The service returned an invalid captured comparison assessment.');
     return value;
+  }
+  async healthIssues(signal?: AbortSignal, worker?: string, all = false): Promise<HealthIssueList> {
+    const query = new URLSearchParams({ limit: '100' });
+    if (all) query.set('state', 'all');
+    const value = await this.finiteGet(withQuery(this.projectRoute('health/issues'), query), signal, worker);
+    if (!record(value) || !keys(value, ['visible', 'operators_configured', 'issues'], ['operations_home_project_id'])
+      || typeof value.visible !== 'boolean' || typeof value.operators_configured !== 'boolean'
+      || value.operations_home_project_id !== undefined && !id(value.operations_home_project_id)
+      || !Array.isArray(value.issues) || value.issues.length > 100 || !value.issues.every(validHealthIssue)
+      || !value.visible && (value.issues.length > 0 || value.operators_configured || value.operations_home_project_id !== undefined)) {
+      throw new ApiError('invalid_response', 'The service returned invalid instance health issues.');
+    }
+    return value as HealthIssueList;
+  }
+  async healthIssue(issueID: string, signal?: AbortSignal, worker?: string): Promise<HealthIssue> {
+    if (!healthIssueID.test(issueID)) throw new ApiError('invalid_request', 'The health issue identifier is invalid.');
+    const value = await this.finiteGet(this.projectRoute(`health/issues/${issueID}`), signal, worker);
+    if (!validHealthIssue(value) || value.id !== issueID) throw new ApiError('invalid_response', 'The service returned an invalid health issue.');
+    return value;
+  }
+  async resolveHealthIssue(issueID: string, note: string, worker: string, key: string, signal?: AbortSignal): Promise<HealthIssue> {
+    if (!healthIssueID.test(issueID) || !workerIdentity(worker) || !mutationKey(key) || note.trim() !== note || !note || !contentText(note, 300) || /\p{Cc}/u.test(note)) {
+      throw new ApiError('invalid_request', 'Use a health issue, a short resolution note, the selected worker and the original action key.');
+    }
+    return this.browserMutation(this.projectRoute(`health/issues/${issueID}/resolve`), 'POST', worker, key, { note }, 200,
+      (value): value is HealthIssue => validHealthIssue(value) && value.id === issueID && value.state === 'resolved', signal);
   }
   async inbox(worker: string, options: InboxOptions = {}, signal?: AbortSignal): Promise<Page<InboxItem>> {
     if (!workerIdentity(worker)) throw new ApiError('invalid_request', 'The inbox worker is invalid.');

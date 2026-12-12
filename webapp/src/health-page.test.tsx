@@ -1,0 +1,117 @@
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { MemoryRouter, Route, Routes } from 'react-router';
+import { describe, expect, it, vi } from 'vitest';
+import type { HealthIssue, HealthIssueList } from './api';
+import { BrowserActionMemory } from './browser-actions';
+import { healthQueryKey } from './health-banner';
+import { HealthPage } from './health-page';
+import { WorkspaceContext, type Session } from './workspace';
+
+const open: HealthIssue = {
+  id: 'health_issue_0123456789abcdef0123456789abcdef',
+  kind: 'restore_proof',
+  severity: 'critical',
+  state: 'open',
+  first_seen_at: '2026-12-12T08:00:00Z',
+  last_seen_at: '2026-12-12T09:00:00Z',
+  occurrences: 3,
+  reminders: 1,
+  notified_at: '2026-12-12T08:01:00Z',
+  last_push_at: '2026-12-12T08:02:00Z',
+  detail: 'The last restore proof failed.',
+};
+const resolved: HealthIssue = {
+  ...open,
+  id: 'health_issue_abcdef0123456789abcdef0123456789',
+  kind: 'backup_offsite',
+  subject: 'Backblaze',
+  severity: 'warning',
+  state: 'resolved',
+  resolved_at: '2026-12-12T10:00:00Z',
+  resolution_note: 'The next upload finished.',
+};
+
+function render(path: string, writes = true, issues = [open, resolved], project = 'project_home') {
+  const client = new QueryClient();
+  const session = {
+    api: { browserCapabilities: { allow_writes: writes } },
+    project: { id: project },
+    worker: { id: 'worker_operator' },
+    actions: new BrowserActionMemory(),
+  } as unknown as Session;
+  const home = `/projects/${project}`;
+  const key = healthQueryKey(session);
+  const list: HealthIssueList = {
+    visible: true,
+    operations_home_project_id: 'project_home',
+    operators_configured: true,
+    issues: [...issues],
+  };
+  client.setQueryData([...key, 'banner'], { ...list, issues: issues.filter((issue) => issue.state === 'open') });
+  client.setQueryData([...key, 'recent'], list);
+  client.setQueryData([...key, 'issue', resolved.id], resolved);
+  client.setQueryData([...key, 'issue', open.id], open);
+  try {
+    return renderToStaticMarkup(
+      <QueryClientProvider client={client}>
+        <WorkspaceContext.Provider value={{ session, key, home, ready: true, fail: vi.fn(), selectWorker: vi.fn() }}>
+          <MemoryRouter initialEntries={[`${home}/health${path}`]}>
+            <Routes>
+              <Route path="/projects/:projectId/health/:issueId?" element={<HealthPage />} />
+            </Routes>
+          </MemoryRouter>
+        </WorkspaceContext.Provider>
+      </QueryClientProvider>,
+    );
+  } finally {
+    client.clear();
+  }
+}
+
+describe('Health page', () => {
+  it.each([
+    ['', true, false],
+    ['?status=all', true, true],
+    ['?status=resolved', false, true],
+    ['?status=unknown', true, false],
+  ])('filters issue states from the URL (%s)', (path, showOpen, showResolved) => {
+    const html = render(path);
+    expect(html.includes('Restore proof')).toBe(showOpen);
+    expect(html.includes('Offsite backup (Backblaze)')).toBe(showResolved);
+    expect(html).not.toContain('restore_proof');
+    expect(html).not.toContain('backup_offsite');
+  });
+
+  it('shows the status, times and detail link in the list', () => {
+    const html = render('?status=all', false);
+    expect(html).toContain('badge status-blocked">Critical');
+    expect(html).toContain('Operator told <time');
+    expect(html).toContain('Phone push <time');
+    expect(html).toContain('1 reminder');
+    expect(html).toContain(`href="/projects/project_home/health/${open.id}?status=all"`);
+    expect(html).not.toContain('Resolve issue');
+  });
+
+  it('offers a copyable handoff and gates the resolve control on write access', () => {
+    const href = `/${open.id}`;
+    expect(render(href)).toContain(`FireController health issue ${open.id}: Restore proof (critical), open.`);
+    expect(render(href)).toContain('Resolve issue');
+    expect(render(href, false)).not.toContain('Resolve issue');
+  });
+
+  it('opens the selected issue with its resolution and a link back to its filter', () => {
+    const html = render(`/${resolved.id}?status=resolved`);
+    expect(html).toContain('href="/projects/project_home/health?status=resolved"');
+    expect(html).toContain('<strong>Resolved</strong> <time');
+    expect(html).toContain('The next upload finished.');
+    expect(html).not.toContain('Restore proof');
+  });
+
+  it('shows an empty state and keeps the page scoped to the operations home project', () => {
+    expect(render('', true, [resolved])).toContain('Nothing here yet.');
+    const foreignProject = render('?status=all', true, [open], 'project_other');
+    expect(foreignProject).toContain('Health issues are unavailable in this project.');
+    expect(foreignProject).not.toContain('The last restore proof failed.');
+  });
+});

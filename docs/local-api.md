@@ -6,6 +6,8 @@
 
 The [architecture](architecture.md) owns target behavior. This page describes the current implementation and its limits.
 
+The [instance health API](instance-health.md#api-and-clients) covers issue reads, reports and resolution, plus operator settings and a test notification.
+
 ## Start and connect
 
 Build with `make build`, then run:

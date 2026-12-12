@@ -1,0 +1,31 @@
+package instancehealth
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+// Hot SQLite page cache is reclaimable and must not read as pressure
+// (12 Dec 2026: 1308 of 1536 MiB working set, about 180 MiB anonymous).
+func TestCgroupMemoryLeavesOutReclaimableFileCache(t *testing.T) {
+	for _, c := range []struct {
+		stat string
+		want uint64
+	}{
+		{"anon 179\nfile 1305\nactive_file 1105\ninactive_file 200\nshmem 0\n", 282},
+		{"anon 100\nfile 700\nshmem 300\n", 1187},
+		{"anon 800\n", 1587},
+	} {
+		dir := t.TempDir()
+		for name, value := range map[string]string{"memory.max": "1610", "memory.current": "1587", "memory.stat": c.stat} {
+			if err := os.WriteFile(filepath.Join(dir, name), []byte(value), 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		used, limit, err := cgroupMemory(dir)
+		if err != nil || used != c.want || limit != 1610 {
+			t.Fatal(c.stat, used, limit, err)
+		}
+	}
+}

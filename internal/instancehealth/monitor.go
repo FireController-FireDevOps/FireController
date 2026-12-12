@@ -1,0 +1,452 @@
+package instancehealth
+
+import (
+	"bufio"
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/benhook1013/FireController/internal/backuphealth"
+	"github.com/benhook1013/FireController/internal/core"
+)
+
+const (
+	Tick                = 5 * time.Minute
+	unknownGrace        = time.Hour
+	backupEscalate      = 24 * time.Hour
+	stuckAfter          = 2 * time.Hour
+	stuckLimit          = 50
+	diskWarnPercent     = 15
+	diskCriticalPercent = 5
+	memoryWarnPercent   = 85
+	memoryWarnTicks     = 3
+	restoreProofMaxAge  = 8 * 24 * time.Hour
+	reportEscalate      = 24 * time.Hour
+)
+
+// Config selects the facts the monitor reads. Paths are operator files; the
+// monitor never lists directories or contacts storage providers.
+type Config struct {
+	DataDir          string
+	OffsiteFiles     []string
+	RestoreProofFile string
+	CgroupDir        string
+	LocalBackup      func(context.Context, *sql.Tx) (backuphealth.LocalRecord, error)
+	Pusher           *Pusher
+	Report           func(error)
+	Now              func() time.Time
+}
+
+// Monitor runs the periodic health detectors on one goroutine.
+type Monitor struct {
+	store  *core.Store
+	config Config
+
+	mu           sync.Mutex
+	unknownSince map[string]time.Time
+	memoryHigh   int
+	lastTestPush time.Time
+}
+
+func New(store *core.Store, config Config) *Monitor {
+	if config.Now == nil {
+		config.Now = time.Now
+	}
+	if config.CgroupDir == "" {
+		config.CgroupDir = "/sys/fs/cgroup"
+	}
+	if config.Report == nil {
+		config.Report = func(error) {}
+	}
+	return &Monitor{store: store, config: config, unknownSince: map[string]time.Time{}}
+}
+
+// Run checks once at start and then every Tick until ctx ends.
+func (m *Monitor) Run(ctx context.Context) <-chan struct{} {
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		timer := time.NewTimer(30 * time.Second)
+		defer timer.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-timer.C:
+			}
+			if err := m.Check(ctx); err != nil && ctx.Err() == nil {
+				m.config.Report(err)
+			}
+			timer.Reset(Tick)
+		}
+	}()
+	return done
+}
+
+// Check runs every detector once, records the result and sends due pushes.
+func (m *Monitor) Check(ctx context.Context) error {
+	now := m.config.Now().UTC()
+	findings := []finding{m.offsite(now), m.disk(), m.memory()}
+	if m.config.RestoreProofFile != "" {
+		findings = append(findings, m.restoreProof(now))
+	}
+	err := m.store.BackgroundWrite(ctx, func(ctx context.Context, tx *sql.Tx) error {
+		local, err := m.local(ctx, tx, now)
+		if err != nil {
+			return err
+		}
+		stuck, err := stuckOperations(ctx, tx, now)
+		if err != nil {
+			return err
+		}
+		all := append([]finding{local, stuck, {kind: "unclean_restart", ok: true, resolveAfter: uncleanResolveAfter}}, findings...)
+		if err = reconcile(ctx, tx, now, all); err != nil {
+			return err
+		}
+		// Reported issues are not re-observed here; escalate them by age.
+		if _, err = tx.ExecContext(ctx, `UPDATE instance_health_issues SET severity='critical' WHERE state='open' AND severity='warning' AND kind IN ('wake_failed','wake_stuck','controller_fault') AND first_seen_at<=?`, stamp(now.Add(-reportEscalate))); err != nil {
+			return err
+		}
+		return pruneResolved(ctx, tx, now)
+	})
+	if err != nil {
+		return err
+	}
+	return m.push(ctx, now)
+}
+
+// backupFinding turns a backuphealth row into a finding. Unknown waits an
+// hour before alerting so a stale reporter itself becomes an issue.
+func (m *Monitor) backupFinding(f *finding, kind, subject string, row backuphealth.Row, now time.Time) {
+	key := kind + ":" + subject
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if row.State != "unknown" {
+		delete(m.unknownSince, key)
+	}
+	switch row.State {
+	case "healthy", "running", "unconfigured":
+	case "failed", "overdue":
+		f.problems = append(f.problems, observation{kind: kind, subject: subject, severity: "warning", escalate: backupEscalate, detail: backupDetail(row, now)})
+	default:
+		since, seen := m.unknownSince[key]
+		if !seen {
+			m.unknownSince[key], since = now, now
+		}
+		if now.Sub(since) > unknownGrace {
+			f.problems = append(f.problems, observation{kind: kind, subject: subject, severity: "warning", escalate: backupEscalate, detail: backupDetail(row, now) + " Status has been unavailable for " + duration(now.Sub(since)) + "."})
+		} else {
+			f.keep[subject] = true
+		}
+	}
+}
+
+func backupDetail(row backuphealth.Row, now time.Time) string {
+	detail := "State " + row.State
+	if row.Reason != "" {
+		detail += " (" + row.Reason + ")"
+	}
+	detail += "."
+	if row.LastSuccessAt != "" {
+		detail += " Last good copy " + ago(now, row.LastSuccessAt) + "."
+	} else {
+		detail += " No good copy recorded."
+	}
+	if row.LastAttemptAt != "" {
+		detail += " Last attempt " + ago(now, row.LastAttemptAt) + "."
+	}
+	return detail
+}
+
+func (m *Monitor) local(ctx context.Context, tx *sql.Tx, now time.Time) (finding, error) {
+	f := finding{kind: "backup_local", ok: true, keep: map[string]bool{}}
+	row := backuphealth.Row{State: "unknown", Reason: "status_unavailable"}
+	if m.config.LocalBackup != nil {
+		record, err := m.config.LocalBackup(ctx, tx)
+		if err == nil {
+			row = backuphealth.Local(record, m.store.InstanceID(), now)
+		} else if ctx.Err() != nil {
+			return f, err
+		}
+	}
+	m.backupFinding(&f, "backup_local", "", row, now)
+	return f, nil
+}
+
+func (m *Monitor) offsite(now time.Time) finding {
+	f := finding{kind: "backup_offsite", ok: true, keep: map[string]bool{}}
+	if backuphealth.ValidateFiles(m.config.OffsiteFiles) != nil {
+		return finding{kind: "backup_offsite"}
+	}
+	for i, path := range m.config.OffsiteFiles {
+		row := backuphealth.Unknown()
+		subject := "report " + strconv.Itoa(i+1)
+		if mirror, err := backuphealth.ReadMirror(path); err == nil {
+			row = backuphealth.Offsite(mirror, m.store.InstanceID(), now)
+			subject = mirror.Label
+		}
+		m.backupFinding(&f, "backup_offsite", subject, row, now)
+	}
+	return f
+}
+
+func (m *Monitor) restoreProof(now time.Time) finding {
+	f := finding{kind: "restore_proof", ok: true, keep: map[string]bool{}}
+	proof, err := backuphealth.ReadRestoreProof(m.config.RestoreProofFile)
+	if err != nil || proof.InstanceID != m.store.InstanceID() {
+		f.problems = append(f.problems, observation{kind: "restore_proof", severity: "warning", detail: "No restore proof result is available for this instance; run firecontroller-restore-proof.service on the host."})
+		return f
+	}
+	if proof.State == "failed" {
+		f.problems = append(f.problems, observation{kind: "restore_proof", severity: "critical", detail: fmt.Sprintf("The last restore proof, %s, failed (%s). Last success %s.", ago(now, proof.LastAttemptAt), proof.Reason, ago(now, proof.LastSuccessAt))})
+		return f
+	}
+	if success := parse(proof.LastSuccessAt); success.IsZero() || now.Sub(success) > restoreProofMaxAge {
+		f.problems = append(f.problems, observation{kind: "restore_proof", severity: "warning", detail: fmt.Sprintf("Restore proof is overdue: no success for more than 8 days (last success %s).", ago(now, proof.LastSuccessAt))})
+	}
+	return f
+}
+
+// ago and duration give coarse plain wording, so a stored detail changes
+// at most hourly and never shows a raw timestamp.
+func ago(now time.Time, value string) string {
+	if value == "" {
+		return "never"
+	}
+	at := parse(value)
+	if at.IsZero() {
+		return "at an unknown time"
+	}
+	return duration(now.Sub(at)) + " ago"
+}
+
+func duration(d time.Duration) string {
+	switch {
+	case d < time.Hour:
+		return "less than an hour"
+	case d < 2*time.Hour:
+		return "about an hour"
+	case d < 48*time.Hour:
+		return fmt.Sprintf("about %d hours", int(d/time.Hour))
+	default:
+		return fmt.Sprintf("%d days", int(d/(24*time.Hour)))
+	}
+}
+
+func channelName(channel string) string {
+	if channel == "cli" {
+		return "CLI"
+	}
+	return "Hosted"
+}
+
+func (m *Monitor) disk() finding {
+	f := finding{kind: "disk_low"}
+	free, total, err := diskSpace(m.config.DataDir)
+	if err != nil || total == 0 {
+		return f
+	}
+	f.ok = true
+	percent := float64(free) * 100 / float64(total)
+	if percent < diskWarnPercent {
+		severity := "warning"
+		if percent < diskCriticalPercent {
+			severity = "critical"
+		}
+		f.problems = append(f.problems, observation{kind: "disk_low", severity: severity, detail: fmt.Sprintf("Data volume has %.1f%% free (%d MiB of %d MiB).", percent, free>>20, total>>20)})
+	}
+	return f
+}
+
+func (m *Monitor) memory() finding {
+	f := finding{kind: "memory_high", keep: map[string]bool{}}
+	used, limit, err := cgroupMemory(m.config.CgroupDir)
+	if err != nil || limit == 0 {
+		return f
+	}
+	f.ok = true
+	percent := float64(used) * 100 / float64(limit)
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if percent <= memoryWarnPercent {
+		m.memoryHigh = 0
+		return f
+	}
+	m.memoryHigh++
+	if m.memoryHigh >= memoryWarnTicks {
+		f.problems = append(f.problems, observation{kind: "memory_high", severity: "warning", detail: fmt.Sprintf("Controller memory working set is %.0f%% of its limit (%d of %d MiB) for %d checks.", percent, used>>20, limit>>20, m.memoryHigh)})
+	} else {
+		f.keep[""] = true
+	}
+	return f
+}
+
+// cgroupMemory reads the cgroup v2 memory the kernel cannot reclaim: usage
+// minus file cache, active or inactive, except shmem, which has no backing
+// file without swap. The kubelet's working set (usage minus only inactive
+// file) counted SQLite's hot page cache as pressure: on 12 Dec 2026 it showed
+// 1308 of 1536 MiB while the process held about 180 MiB of anonymous memory,
+// and the kernel reclaims active file pages too before any OOM kill.
+func cgroupMemory(dir string) (uint64, uint64, error) {
+	read := func(name string) (string, error) {
+		body, err := os.ReadFile(filepath.Join(dir, name))
+		if err != nil || len(body) > 64 {
+			return "", errors.New("unavailable")
+		}
+		return strings.TrimSpace(string(body)), nil
+	}
+	maximum, err := read("memory.max")
+	if err != nil || maximum == "max" {
+		return 0, 0, errors.New("unlimited")
+	}
+	limit, err := strconv.ParseUint(maximum, 10, 64)
+	if err != nil {
+		return 0, 0, err
+	}
+	current, err := read("memory.current")
+	if err != nil {
+		return 0, 0, err
+	}
+	used, err := strconv.ParseUint(current, 10, 64)
+	if err != nil {
+		return 0, 0, err
+	}
+	if stat, err := os.Open(filepath.Join(dir, "memory.stat")); err == nil {
+		var file, shmem uint64
+		scanner := bufio.NewScanner(stat)
+		for lines := 0; scanner.Scan() && lines < 64; lines++ {
+			name, value, _ := strings.Cut(scanner.Text(), " ")
+			if name == "file" || name == "shmem" {
+				if n, err := strconv.ParseUint(value, 10, 64); err == nil {
+					if name == "file" {
+						file = n
+					} else {
+						shmem = n
+					}
+				}
+			}
+		}
+		stat.Close()
+		if file > shmem && file-shmem < used {
+			used -= file - shmem
+		}
+	}
+	return used, limit, nil
+}
+
+// stuckOperations reads only the pending-state index and per-operation keys.
+func stuckOperations(ctx context.Context, tx *sql.Tx, now time.Time) (finding, error) {
+	f := finding{kind: "stuck_review_operation", ok: true}
+	cutoff := now.Add(-stuckAfter)
+	rows, err := tx.QueryContext(ctx, `SELECT o.id,o.pull_number,o.channel,o.state,o.updated_at FROM review_operations o INDEXED BY review_operations_pending
+ WHERE o.state IN ('preparing','posting','active','uncertain') AND o.updated_at<?
+ AND NOT EXISTS(SELECT 1 FROM review_execution_transitions t WHERE t.attempt_id=o.attempt_id AND t.created_at>=?)
+ ORDER BY o.state,o.created_at LIMIT ?`, stamp(cutoff), stamp(cutoff), stuckLimit)
+	if err != nil {
+		return f, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id, channel, state, updated string
+		var pull int64
+		if err = rows.Scan(&id, &pull, &channel, &state, &updated); err != nil {
+			return f, err
+		}
+		f.problems = append(f.problems, observation{kind: "stuck_review_operation", subject: id, severity: "warning", detail: fmt.Sprintf("Review operation for PR #%d (%s) has been %s with no change since %s and no live observer activity.", pull, channel, state, updated)})
+	}
+	// A capped read cannot prove that an omitted open operation recovered.
+	if len(f.problems) == stuckLimit {
+		if err := rows.Close(); err != nil {
+			return f, err
+		}
+		f.keep = map[string]bool{}
+		open, err := openIssues(ctx, tx, f.kind)
+		if err != nil {
+			return f, err
+		}
+		for _, issue := range open {
+			f.keep[issue.Subject] = true
+		}
+	}
+	return f, rows.Err()
+}
+
+// push sends due critical pushes and clear notices. A failed push leaves
+// last_push_at unchanged so the next tick retries.
+func (m *Monitor) push(ctx context.Context, now time.Time) error {
+	if m.config.Pusher == nil {
+		return nil
+	}
+	type due struct {
+		issue Issue
+		clear bool
+	}
+	var pending []due
+	err := m.store.BackgroundWrite(ctx, func(ctx context.Context, tx *sql.Tx) error {
+		rows, err := tx.QueryContext(ctx, `SELECT `+issueColumns+`,clear_pushed_at FROM instance_health_issues
+ WHERE `+operatorIssue+` AND (state='open' AND severity='critical' AND (last_push_at='' OR last_push_at<=?)
+ OR state='resolved' AND last_push_at<>'' AND clear_pushed_at='' AND resolved_at>=?) LIMIT 20`, stamp(now.Add(-pushRepeatAfter)), stamp(now.Add(-7*24*time.Hour)))
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var i Issue
+			var cleared string
+			if err = rows.Scan(&i.ID, &i.Kind, &i.Subject, &i.Severity, &i.State, &i.FirstSeenAt, &i.LastSeenAt, &i.Occurrences, &i.Detail, &i.ResolvedAt, &i.ResolutionNote, &i.NotifiedAt, &i.Reminders, &i.LastReminderAt, &i.LastPushAt, &cleared); err != nil {
+				return err
+			}
+			pending = append(pending, due{i, i.State == "resolved"})
+		}
+		return rows.Err()
+	})
+	if err != nil || len(pending) == 0 {
+		return err
+	}
+	var failed error
+	for _, item := range pending {
+		title, priority, body := "FireController critical: "+item.issue.Name(), "urgent", item.issue.Detail+" Issue "+item.issue.ID+" opened "+item.issue.FirstSeenAt+"."
+		column := "last_push_at"
+		if item.clear {
+			title, priority, body, column = "FireController cleared: "+item.issue.Name(), "default", "Resolved "+item.issue.ResolvedAt+" ("+item.issue.ResolutionNote+"). Issue "+item.issue.ID+".", "clear_pushed_at"
+		}
+		if err := m.config.Pusher.Send(ctx, title, priority, body); err != nil {
+			failed = err
+			continue
+		}
+		at := stamp(m.config.Now())
+		if err := m.store.BackgroundWrite(ctx, func(ctx context.Context, tx *sql.Tx) error {
+			_, err := tx.ExecContext(ctx, `UPDATE instance_health_issues SET `+column+`=? WHERE id=?`, at, item.issue.ID)
+			return err
+		}); err != nil {
+			return err
+		}
+	}
+	return failed
+}
+
+// TestPush sends one test notice, at most once a minute.
+func (m *Monitor) TestPush(ctx context.Context) error {
+	if m == nil || m.config.Pusher == nil {
+		return core.Fail("health_push_unconfigured", "No health push topic is configured on this instance.", 409)
+	}
+	m.mu.Lock()
+	if now := time.Now(); now.Sub(m.lastTestPush) < time.Minute {
+		m.mu.Unlock()
+		return core.Fail("rate_limited", "A test push was sent within the last minute.", 429)
+	} else {
+		m.lastTestPush = now
+	}
+	m.mu.Unlock()
+	if err := m.config.Pusher.Send(ctx, "FireController test alert", "default", "Test push from FireController instance health. No action needed."); err != nil {
+		return core.Fail("health_push_failed", "The test push could not be delivered.", 502)
+	}
+	return nil
+}

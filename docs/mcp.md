@@ -1,5 +1,7 @@
 # Local MCP Tools
 
+The [instance health tools](instance-health.md#api-and-clients) expose scoped issue reads, reports, settings and operator actions.
+
 ## Implemented boundary
 
 `fcmcp` exposes the tools listed below over local stdio using the official [Go MCP SDK](https://github.com/modelcontextprotocol/go-sdk), pinned to v1.8.0. Tools call the shared typed HTTP client. The service owns authentication, project scope, permission checks, cursors and storage; the adapter never shells out to `fc`; explicit review requests authorize service-owned background provider work. Both CLI and MCP job/message and review-evidence mutations use the same typed client and API. Use `job_read` for current job progress, `job_progress_history` for a bounded history page, and `job_update` with its `progress` object to write progress. [Legacy checkpoint reads and receipt recovery](job-checkpoints.md) remain explicit HTTP operations. The [quiet message wait](message-wait.md) owns a persistent incoming stream for one bounded call. Remote MCP and automatic chat wakeups remain unimplemented.
@@ -84,6 +86,13 @@ Startup validates configuration without opening the credential or contacting the
 | `note_list` | Optional worker_id/all_workers/direct_only/job_id/phase/kind/status/limit/cursor; compact notes for the bound worker and its currently assigned jobs by default. An explicit `job_id` selects that exact job instead of the worker or assignment default. |
 | `note_history` | Required note_id and optional limit/cursor; one compact revision page. |
 | `note_revision_read` | Required note_id/revision; one full immutable note revision. |
+| `health_issues_list` | Bounded open or recent instance health issues for instance administrators and authorized operators or managers in the operations home. |
+| `health_issue_read` | Read one visible issue by ID. |
+| `health_issue_resolve` | Resolve one visible issue with a note and key. |
+| `health_settings_read` | Read the operations home, selected operators and push configuration status. |
+| `health_settings_replace` | Instance administrator replaces the operations home and its operators. |
+| `health_test_push` | Send a real test notification to the configured topic, at most once a minute. |
+| `health_issue_report` | Open or resolve a worker wake problem or a controller fault in the bound project. |
 | `inbox_list` | Optional unread/unacknowledged/limit/cursor/worker_id; selected recipient compact preview page without changing acting identity. |
 | `inbox_thread` | Required conversation_id and optional limit/cursor; explicit full-body conversation page. |
 | `inbox_snapshot` | Optional unread/unacknowledged/limit/cursor; one inbox page plus its atomic incoming-event watermark. |

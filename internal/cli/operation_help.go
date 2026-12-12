@@ -24,6 +24,14 @@ func emitOperationHelp(operation string, stdout, stderr io.Writer) int {
 	if help, ok := ownerManagementHelp(operation); ok {
 		return emit(stdout, stderr, help)
 	}
+	if operation == "health help" {
+		return emit(stdout, stderr, operationHelpResponse{
+			Usage:         "<bound launcher> health list|read|resolve|settings|settings-set|test-push|report",
+			Semantics:     []string{"Read instance issues or report a worker health problem. Write operations require --key."},
+			Example:       "<bound launcher> health list --all --limit 20",
+			Documentation: "docs/instance-health.md",
+		})
+	}
 	usage := "<bound launcher> reviews operations [--pr NUMBER] [--channel cli|hosted] [--all] [--limit N] [--cursor CURSOR]"
 	semantics := "Read one compact newest-first page of retained project operations. Default five pending; --all includes held and terminal history. Reuse the same filters with a cursor. No provider reads, automatic pagination, execution or retry."
 	documentation := "docs/review-operations.md"

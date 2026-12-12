@@ -1,0 +1,47 @@
+# Instance health
+
+The controller records instance faults and sends notices to the operators of one operations home project. It can also send critical alerts to a private ntfy topic. External monitoring of `/readyz` covers a controller that cannot send its own alerts.
+
+## Checks
+
+The daemon checks after 30 seconds and then every five minutes. It records a boot after opening the guarded database and before daemon schema and managed backup setup. A clean shutdown marks the boot after the daemon workers have joined. A failed startup keeps the last recorded phase. Previous-instance boots and restore proof results do not count after a restore.
+
+| Issue | Opens | Clears |
+| --- | --- | --- |
+| Local or offsite backup | Failed, overdue, or unknown for more than an hour. Critical after 24 hours open. | Backup health recovers. |
+| Unclean restart | The previous start ended without a clean shutdown. Three unclean starts in one hour are critical. | 24 hours without a new unclean start. |
+| Stuck review operation | An operation stays preparing, posting, active or uncertain for two hours with no operation update or attempt transition in that window. Each scan examines at most 50 matching operations. | The operation leaves the checked states or shows recent activity. |
+| Low disk space | The data filesystem has less than 15% free. Less than 5% is critical. | Free space reaches 15%. |
+| High memory use | Cgroup v2 usage, less reclaimable file cache, exceeds 85% of the limit for three checks. | Usage falls to 85% or less. |
+| Restore proof | The optional mirror has no result for this instance, the last success is more than eight days old, or the latest proof failed. Failures are critical. | A recent successful proof. |
+| Worker wake or controller fault | A project writer reports `wake_failed`, `wake_stuck` or `controller_fault`. A report is critical after 24 hours open. | The reporter clears the issue or an operator resolves it. |
+
+A local backup becomes overdue after its interval, its attempt timeout, 40 minutes of shared phase lease allowance and five minutes of reporter grace.
+
+An open issue is unique by kind and subject. Ordinary checks update its last observation on a change or at most once an hour. Resolved issues are retained for 90 days. The `instance_health` domain is included in [backups](backups.md).
+
+## Operators
+
+The instance administrator selects an operations home project and up to 16 distinct active workers in that project. Instance administrators can read and resolve from any accessible project. Operators and project managers can do so in the operations home project with the corresponding project read or write grant.
+
+The **Health** tab appears in the operations home project for callers with access. It defaults to open issues, keeps the All issues and Resolved filters in the URL, and links to issue details with copyable handoff text. Users with browser write access can resolve an issue by selecting a worker and entering a note.
+
+Operators get one inbox notice on open and up to three reminders, at least 24 hours apart. Older notices stay pending until acknowledged. Resolution updates the issue without sending another inbox message. On each wake, operators review their inbox and the open issue list, then acknowledge the notices they have handled.
+
+When configured, critical issues push at urgent priority on open and at most daily thereafter. A resolved issue that was pushed gets one clear notification. A failed delivery is retried on the next check. The daemon accepts these optional flags:
+
+- `--health-push-url-file` reads one HTTPS ntfy topic URL from an owner-private file. The service never returns or logs the URL.
+- `--backup-offsite-health-file` reads one redacted offsite status file. Repeat it for up to eight mirrors.
+- `--restore-proof-health-file` reads the redacted result from a separately run restore proof.
+
+## API and clients
+
+The project health API below `/api/v1/projects/{project_id}/health` exposes `issues`, `issues/{issue_id}`, `issues/{issue_id}/resolve`, `settings` and `test-push`. The issue list returns `visible: false` with an empty list to an authenticated project reader without health access. A test push is an external delivery limited to once a minute. Reusing a request key after that interval can send another test notification.
+
+Project writers can report a worker fault with `PUT /api/v1/projects/{project_id}/workers/{worker_id}/health-issues/{kind}` and an idempotency key. The body takes `state` (`open` or `resolved`) and optional short `detail`. A `controller_fault` may include a FireController ID as `reference` to track separate faults. URL and token-like values are redacted before storage and notification.
+
+Use `fc health --help` to find the list, read, resolve, settings, test and report commands. The bound MCP server exposes `health_issues_list`, `health_issue_read`, `health_issue_resolve`, `health_settings_read`, `health_settings_replace`, `health_test_push` and `health_issue_report`.
+
+## Remaining delivery
+
+Host-side restore and heartbeat automation, inbox notice supersession, owned work conditions, watched-branch CI and controller fault triage are later slices. The current monitor reads existing facts and reports faults. It has no host scheduler or provider execution role.
