@@ -15,6 +15,9 @@ func EnsureSchema(ctx context.Context, store *core.Store) error {
 	if _, err := retainedComparisonSchema(ctx, store.DB()); err != nil {
 		return err
 	}
+	if err := reviews.EnsureQueueMembershipSchema(ctx, store); err != nil {
+		return err
+	}
 	if err := EnsurePolicySchema(ctx, store); err != nil {
 		return err
 	}

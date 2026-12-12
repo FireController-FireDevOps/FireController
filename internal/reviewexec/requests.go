@@ -9,6 +9,7 @@ import (
 	"strconv"
 
 	"github.com/benhook1013/FireController/internal/core"
+	"github.com/benhook1013/FireController/internal/reviews"
 	"github.com/benhook1013/FireController/internal/strictjson"
 )
 
@@ -117,7 +118,7 @@ func (e *Engine) Configure(ctx context.Context, scope core.Scope, key string, c 
 			}
 		}
 		revision++
-		if _, err := tx.ExecContext(ctx, `INSERT INTO review_execution_config(project_id,revision,body_json) VALUES(?,?,?)`, scope.ProjectID, revision, encoded(c)); err != nil {
+		if err := insertExecutionConfiguration(ctx, tx, scope.ProjectID, revision, c); err != nil {
 			return nil, err
 		}
 		if err := core.AppendEvent(ctx, tx, scope, "reviews.configured", scope.ProjectID, revision, map[string]any{"revision": revision, "paused": c.Paused}); err != nil {
@@ -125,6 +126,24 @@ func (e *Engine) Configure(ctx context.Context, scope core.Scope, key string, c 
 		}
 		return Receipt{ID: scope.ProjectID, State: "configured", Revision: revision}, nil
 	})
+}
+
+func insertExecutionConfiguration(ctx context.Context, tx *sql.Tx, project string, revision int64, c Configuration) error {
+	body, err := reviews.StoredQueueConfiguration(ctx, tx, project, encoded(c), c.Queue)
+	if err != nil {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, `INSERT INTO review_execution_config(project_id,revision,body_json) VALUES(?,?,?)`, project, revision, body)
+	return err
+}
+
+func resolveConfigurationQueue(ctx context.Context, q reviews.HistoryQuery, project string, body string) (string, error) {
+	resolved, err := reviews.ResolveQueueConfiguration(ctx, q, project, body)
+	var storage *core.Error
+	if errors.As(err, &storage) && storage.Code == "storage_unavailable" {
+		return "", newStoredUnavailable(storedConfigurationHistory, "Stored review configuration is unavailable.")
+	}
+	return resolved, err
 }
 
 func readConfiguration(ctx context.Context, tx *sql.Tx, project string) (Configuration, int64, error) {
@@ -139,6 +158,12 @@ func readConfiguration(ctx context.Context, tx *sql.Tx, project string) (Configu
 	}
 	revision, revisionOK := rawRevision.(int64)
 	body, bodyOK := rawBody.(string)
+	if bodyOK && len(body) <= 8192 {
+		body, err = resolveConfigurationQueue(ctx, tx, project, body)
+		if err != nil {
+			return c, 0, err
+		}
+	}
 	if !revisionOK || revision < 1 || !bodyOK || len(body) > 8192 || strictjson.Decode([]byte(body), &c) != nil || validateConfigurationShape(c) != nil {
 		return c, 0, newStoredUnavailable(storedConfigurationHistory, "Stored review configuration is unavailable.")
 	}

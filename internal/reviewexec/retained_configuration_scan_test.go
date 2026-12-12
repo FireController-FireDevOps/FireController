@@ -19,7 +19,7 @@ import (
 
 func TestCurrentConfigurationCorruptionIsCandidateLocal(t *testing.T) {
 	for _, channel := range []string{"cli", "hosted"} {
-		for _, damage := range []string{"malformed", "unknown", "blob", "shape"} {
+		for _, damage := range []string{"malformed", "unknown", "blob", "shape", "missing queue version"} {
 			t.Run(channel+"/"+damage, func(t *testing.T) {
 				f := supervisorFixture(t)
 				f.configure(t, otherAttemptProject, "other-account", 0, false)
@@ -34,6 +34,8 @@ func TestCurrentConfigurationCorruptionIsCandidateLocal(t *testing.T) {
 					admissionSQL(t, f, `UPDATE review_execution_config SET body_json=CAST(body_json AS BLOB) WHERE project_id=?`, attemptProject)
 				case "shape":
 					admissionSQL(t, f, `UPDATE review_execution_config SET body_json=json_set(body_json,'$.queue',json('[]')) WHERE project_id=?`, attemptProject)
+				case "missing queue version":
+					admissionSQL(t, f, `DELETE FROM review_queue_versions WHERE project_id=?`, attemptProject)
 				}
 				before, err := readOperation(t.Context(), f.store.DB(), attemptProject, bad.ID)
 				if err != nil {

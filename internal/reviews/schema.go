@@ -39,6 +39,9 @@ func EnsureSchema(ctx context.Context, store *core.Store) error {
 	if err := ensureExternalHostedIdentitySchema(ctx, store); err != nil {
 		return err
 	}
+	if err := EnsureQueueMembershipSchema(ctx, store); err != nil {
+		return err
+	}
 	return EnsureNotificationSchema(ctx, store)
 }
 

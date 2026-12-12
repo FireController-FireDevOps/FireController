@@ -33,6 +33,12 @@ func compatibleQueuedConfiguration(ctx context.Context, tx *sql.Tx, o Operation,
 		}
 		n, revisionOK := rawRevision.(int64)
 		body, bodyOK := rawBody.(string)
+		if bodyOK && len(body) <= 8192 {
+			body, err = resolveConfigurationQueue(ctx, tx, o.ProjectID, body)
+			if err != nil {
+				return false, err
+			}
+		}
 		if !revisionOK || !bodyOK || n != expected || len(body) > 8192 || strictjson.Decode([]byte(body), &c) != nil || validateConfigurationShape(c) != nil || c.ExpectedRevision == nil || *c.ExpectedRevision != n-1 {
 			return false, newStoredUnavailable(storedConfigurationHistory, "Stored source refresh is unavailable.")
 		}

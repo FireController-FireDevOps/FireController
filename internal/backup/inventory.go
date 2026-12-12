@@ -240,8 +240,10 @@ type tableVersion struct {
 
 // Fixed application schema bounds are intentionally independent of migration
 // execution. Inspection never opens a Store or installs/rewrites a schema.
-var supportedDomains = map[string]int{instancehealth.Domain: instancehealth.SchemaVersion, "event_assignment_index": core.EventAssignmentIndexSchemaVersion, "event_assignment_expiry_index": core.EventAssignmentExpiryIndexSchemaVersion, "event_message_send_index": core.EventMessageSendIndexSchemaVersion, "event_review_observed_index": core.EventReviewObservedIndexSchemaVersion, reviewexec.ReviewObservedEventIndexDomain: 1, "review_queue_priority": 1, "review_scheduling": 2, "review_intent_rebindings": 1, "review_selection_decision_history": 1, "review_hosted_continuations": 1, "review_source_retries": 2, reviews.ExternalHostedIdentityDomain: 1, "coordination_import": 2, opvars.Domain: 1, tracking.Domain: 1, reviews.ActiveQueueProjectionDomain: 3, reviews.ActivityIndexDomain: 1, reviews.RunOrderBasisDomain: 1, reviews.CurrentNonworkerFrontDomain: 1, reviews.QueueWindowCacheDomain: 1, "review_retention_indexes": 1, "review_hosted_request_times": 1, "review_notifications": 1, "project_handles": 1, "worker_display_order": 1, "review_fronts": 1, "project_management": 1, "worker_retirements": 1, "review_selection": 1, "review_adoption_obligations": 2, "review_round_adoption": 1, "review_rounds": 6, "review_comparison": 2, "review_route_policy": 2, "review_applicability": 1, "public_site": 1, "project_presentation": 3, "project_map": 12, "jobs": 10, jobs.ProgressRetentionDomain: 1, jobs.AssignmentProvenanceDomain: 1, "inbox": inbox.WorkerCreationSchemaVersion, "reviews": reviews.ReviewTopologySchemaVersion, "review_policy": 1, "review_execution": 12, "review_source_refusals": 4, "review_execution_indexes": 4, "review_evidence": 6, "review_hosted_submission_evidence": 1, "review_adjudication": 2, "review_source_refresh": 3, "review_checkpoint_publication": 1, "managed_backups": 1, "managed_backup_publications": 1, "recovery_history": 1, managedRetentionDomain: 1, managedUnusableDomain: 1}
+var supportedDomains = map[string]int{reviews.QueueMembershipDomain: 2, instancehealth.Domain: instancehealth.SchemaVersion, "event_assignment_index": core.EventAssignmentIndexSchemaVersion, "event_assignment_expiry_index": core.EventAssignmentExpiryIndexSchemaVersion, "event_message_send_index": core.EventMessageSendIndexSchemaVersion, "event_review_observed_index": core.EventReviewObservedIndexSchemaVersion, reviewexec.ReviewObservedEventIndexDomain: 1, "review_queue_priority": 1, "review_scheduling": 2, "review_intent_rebindings": 1, "review_selection_decision_history": 1, "review_hosted_continuations": 1, "review_source_retries": 2, reviews.ExternalHostedIdentityDomain: 1, "coordination_import": 2, opvars.Domain: 1, tracking.Domain: 1, reviews.ActiveQueueProjectionDomain: 3, reviews.ActivityIndexDomain: 1, reviews.RunOrderBasisDomain: 1, reviews.CurrentNonworkerFrontDomain: 1, reviews.QueueWindowCacheDomain: 1, "review_retention_indexes": 1, "review_hosted_request_times": 1, "review_notifications": 1, "project_handles": 1, "worker_display_order": 1, "review_fronts": 1, "project_management": 1, "worker_retirements": 1, "review_selection": 1, "review_adoption_obligations": 2, "review_round_adoption": 1, "review_rounds": 6, "review_comparison": 2, "review_route_policy": 2, "review_applicability": 1, "public_site": 1, "project_presentation": 3, "project_map": 12, "jobs": 10, jobs.ProgressRetentionDomain: 1, jobs.AssignmentProvenanceDomain: 1, "inbox": inbox.WorkerCreationSchemaVersion, "reviews": reviews.ReviewTopologySchemaVersion, "review_policy": 1, "review_execution": 12, "review_source_refusals": 4, "review_execution_indexes": 4, "review_evidence": 6, "review_hosted_submission_evidence": 1, "review_adjudication": 2, "review_source_refresh": 3, "review_checkpoint_publication": 1, "managed_backups": 1, "managed_backup_publications": 1, "recovery_history": 1, managedRetentionDomain: 1, managedUnusableDomain: 1}
 var tables = map[string]tableVersion{
+	"review_queue_versions":             {reviews.QueueMembershipDomain, 2, "project_id id queue_json"},
+	"review_queue_snapshots":            {reviews.QueueMembershipDomain, 2, "project_id snapshot_id queue_version"},
 	"instance_health_settings":          {instancehealth.Domain, instancehealth.SchemaVersion, "id operations_home_project_id actor_id updated_at"},
 	"instance_operators":                {instancehealth.Domain, instancehealth.SchemaVersion, "project_id worker_id"},
 	"instance_boots":                    {instancehealth.Domain, instancehealth.SchemaVersion, "id instance_id started_at clean_shutdown stopped_at"},
@@ -724,6 +726,14 @@ func validateSchema(ctx context.Context, db sqlReader, allowInactive bool) (map[
 	}
 	if err := instancehealth.ValidateCatalog(ctx, db, healthVersion != 0); err != nil {
 		return nil, validatedSchemaInventoryError(ctx, err)
+	}
+	if version := versions[reviews.QueueMembershipDomain]; version != 0 {
+		if version != 2 {
+			return nil, invalid()
+		}
+		if err := reviews.ValidateQueueMembershipSchema(ctx, db); err != nil {
+			return nil, validatedSchemaInventoryError(ctx, err)
+		}
 	}
 	if err := core.ValidateEventAssignmentIndex(ctx, db, versions["event_assignment_index"] > 0); err != nil {
 		return nil, validatedSchemaInventoryError(ctx, err)
@@ -2125,6 +2135,11 @@ func validateSnapshotContent(ctx context.Context, dataDir string, m Manifest, al
 			return schemaInventoryError(ctx)
 		}
 	}
+	if versions[reviews.QueueMembershipDomain] > 0 {
+		if err := reviews.ValidateQueueMembershipSnapshot(ctx, tx, versions["review_execution"] > 0); err != nil {
+			return schemaInventoryError(ctx)
+		}
+	}
 	// Even a database without this optional ledger must not claim a
 	// retry in its existing execution history.
 	if versions["review_execution"] > 0 || versions["review_source_retries"] > 0 {
@@ -2444,6 +2459,8 @@ func canonicalFK(table, from, to, onDelete string) foreignKey {
 var canonicalForeignKeys = map[string][]foreignKey{
 	"instance_health_settings":          {canonicalFK("projects", "operations_home_project_id", "id", "NO ACTION")},
 	"instance_operators":                {canonicalFK("workers", "project_id,worker_id", "project_id,id", "NO ACTION")},
+	"review_queue_versions":             {canonicalFK("projects", "project_id", "id", "NO ACTION")},
+	"review_queue_snapshots":            {canonicalFK("review_snapshots", "project_id,snapshot_id", "project_id,snapshot_id", "CASCADE"), canonicalFK("review_queue_versions", "project_id,queue_version", "project_id,id", "NO ACTION")},
 	"review_queue_priority":             {canonicalFK("projects", "project_id", "id", "NO ACTION")},
 	"review_scheduling":                 {canonicalFK("projects", "project_id", "id", "NO ACTION")},
 	"review_pull_scheduling":            {canonicalFK("projects", "project_id", "id", "NO ACTION")},

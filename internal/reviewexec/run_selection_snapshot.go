@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/benhook1013/FireController/internal/reviews"
 	"github.com/benhook1013/FireController/internal/strictjson"
 )
 
@@ -74,8 +75,12 @@ func ValidateSelectionSnapshot(ctx context.Context, q EvidenceQuery) error {
 			if err = q.QueryRowContext(ctx, `SELECT CASE WHEN typeof(body_json)='text' AND length(CAST(body_json AS BLOB))<=16384 THEN body_json END FROM review_execution_config WHERE project_id=? AND revision=?`, r.ProjectID, r.ConfigurationRevision).Scan(&configurationBody); err != nil {
 				return runUnavailable()
 			}
+			configurationBody, err = reviews.ResolveQueueConfiguration(ctx, q, r.ProjectID, configurationBody)
+			if err != nil {
+				return runUnavailable()
+			}
 			var c Configuration
-			if strictjson.Decode([]byte(configurationBody), &c) != nil || validateConfigurationShape(c) != nil || *c.ExpectedRevision != r.ConfigurationRevision-1 || c.Paused || !slices.Contains(c.Channels, r.Channel) {
+			if len(configurationBody) > 16384 || strictjson.Decode([]byte(configurationBody), &c) != nil || validateConfigurationShape(c) != nil || *c.ExpectedRevision != r.ConfigurationRevision-1 || c.Paused || !slices.Contains(c.Channels, r.Channel) {
 				return runUnavailable()
 			}
 			if err = q.QueryRowContext(ctx, `SELECT CASE WHEN typeof(body_json)='text' AND length(CAST(body_json AS BLOB))<=1024 THEN body_json END FROM review_policy_config WHERE project_id=? AND revision=?`, r.ProjectID, r.PolicyRevision).Scan(&policyBody); err != nil {

@@ -9,7 +9,6 @@ import (
 
 	"github.com/benhook1013/FireController/internal/core"
 	"github.com/benhook1013/FireController/internal/githubhook"
-	"github.com/benhook1013/FireController/internal/strictjson"
 )
 
 type lifecycleHint struct {
@@ -54,7 +53,8 @@ func (e *Engine) HintGitHub(ctx context.Context, hint githubhook.Hint) error {
 				rows.Close()
 				return err
 			}
-			if len(projects) == 64 || len(body) > 8192 || strictjson.Decode([]byte(body), &p.c) != nil || validateConfigurationShape(p.c) != nil {
+			p.c, err = decodeLifecycleConfiguration(ctx, tx, p.id, body)
+			if len(projects) == 64 || err != nil {
 				rows.Close()
 				return lifecycleHintUnavailable()
 			}

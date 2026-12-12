@@ -62,6 +62,8 @@ The corresponding MCP tools are `review_execution_read` with no fields, `review_
 
 `GET /api/v1/projects/{project_id}/reviews/execution/configuration` returns stored `project_id`, `revision`, `capability_id`, `mode`, `queue`, `channels` and `paused`. It is a project-scoped read with instance/authorization checks, including when no runnable capability is installed. It exposes no account credentials or private paths and makes no sufficiency or CI assertion.
 
+Execution configurations reference immutable, project-scoped versions of their ordered queue. Configurations with the same order share one version. The service restores the order before checking retained configuration or returning it to a client. A missing or changed version makes the stored configuration unavailable.
+
 ### Packaged agent-tool proof
 
 The built `fc`, `fcmcp` and `fcd` binaries passed a controlled end-to-end execution check in 7.917 seconds. Actual SDK stdio discovery exposed 31 tools. Execution configuration and operation reads made no provider calls; CLI-created requests replayed through MCP, and MCP-created requests replayed through CLI, preserving the original queued receipt and one operation. Requests took 13–24 ms, and ordinary coordination calls stayed below 6 ms during blocked execution. Fresh SDK connections, including initialization, took 9–51 ms locally.

@@ -1,0 +1,157 @@
+package reviews
+
+import (
+	"context"
+	"crypto/sha256"
+	"database/sql"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+
+	"github.com/benhook1013/FireController/internal/core"
+)
+
+const QueueMembershipDomain = "review_queue_membership"
+
+var queueMembershipSchema = []core.SchemaObject{
+	{Type: "table", Name: "review_queue_versions", Table: "review_queue_versions", SQL: `CREATE TABLE review_queue_versions (
+ project_id TEXT NOT NULL REFERENCES projects(id),
+ id TEXT NOT NULL CHECK(length(id)=64),
+ queue_json TEXT NOT NULL CHECK(json_valid(queue_json) AND json_type(queue_json)='array'),
+ PRIMARY KEY(project_id,id)
+)`},
+	{Type: "table", Name: "review_queue_snapshots", Table: "review_queue_snapshots", SQL: `CREATE TABLE review_queue_snapshots (
+ project_id TEXT NOT NULL,
+ snapshot_id TEXT NOT NULL,
+ queue_version TEXT NOT NULL,
+ PRIMARY KEY(project_id,snapshot_id),
+ FOREIGN KEY(project_id,snapshot_id) REFERENCES review_snapshots(project_id,snapshot_id) ON DELETE CASCADE,
+ FOREIGN KEY(project_id,queue_version) REFERENCES review_queue_versions(project_id,id)
+)`},
+	{Type: "index", Name: "review_queue_snapshot_versions", Table: "review_queue_snapshots", SQL: `CREATE INDEX review_queue_snapshot_versions ON review_queue_snapshots(project_id,queue_version,snapshot_id)`},
+}
+
+func ValidateQueueMembershipSchema(ctx context.Context, q HistoryQuery) error {
+	return core.ValidateSchemaObjects(ctx, q, QueueMembershipDomain, queueMembershipSchema, sameDDL)
+}
+
+func EnsureQueueMembershipSchema(ctx context.Context, store *core.Store) error {
+	return store.EnsureCurrentSchema(ctx, QueueMembershipDomain, 2, queueMembershipSchema, sameDDL, nil)
+}
+
+// RetainQueueMembership deduplicates immutable orders within a project.
+func RetainQueueMembership(ctx context.Context, q queueMembershipWriter, project string, numbers []int64) (string, error) {
+	if numbers == nil {
+		numbers = []int64{}
+	}
+	if !validQueueMembership(numbers) {
+		return "", validationError("Queue membership must contain unique positive pull request numbers.")
+	}
+	body, err := json.Marshal(numbers)
+	if err != nil {
+		return "", err
+	}
+	id := queueMembershipVersion(body)
+	if _, err = q.ExecContext(ctx, `INSERT INTO review_queue_versions(project_id,id,queue_json) VALUES(?,?,?)
+ ON CONFLICT(project_id,id) DO NOTHING`, project, id, string(body)); err != nil {
+		return "", err
+	}
+	return id, nil
+}
+
+func queueMembershipVersion(body []byte) string {
+	hash := sha256.Sum256(body)
+	return hex.EncodeToString(hash[:])
+}
+
+func validQueueMembership(numbers []int64) bool {
+	seen := make(map[int64]bool, len(numbers))
+	for _, number := range numbers {
+		if number < 1 || number > 2147483647 || seen[number] {
+			return false
+		}
+		seen[number] = true
+	}
+	return true
+}
+
+func ValidateQueueMembershipSnapshot(ctx context.Context, q HistoryQuery, configurations bool) error {
+	rows, err := q.QueryContext(ctx, `SELECT id,queue_json FROM review_queue_versions`)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var version string
+		var body []byte
+		if err := rows.Scan(&version, &body); err != nil {
+			return err
+		}
+		var members []int64
+		if json.Unmarshal(body, &members) != nil || members == nil ||
+			!validQueueMembership(members) || queueMembershipVersion(body) != version {
+			return historyInconsistent()
+		}
+	}
+	if err := rows.Err(); err != nil || !configurations {
+		return err
+	}
+	var missing bool
+	err = q.QueryRowContext(ctx, `SELECT EXISTS(
+ SELECT 1 FROM review_execution_config c
+ WHERE (CASE WHEN json_valid(c.body_json) THEN json_type(c.body_json,'$.queue') END)='text'
+ AND NOT EXISTS(SELECT 1 FROM review_queue_versions v WHERE v.project_id=c.project_id
+ AND v.id=(CASE WHEN json_valid(c.body_json) THEN json_extract(c.body_json,'$.queue') END))
+)`).Scan(&missing)
+	if err == nil && missing {
+		return historyInconsistent()
+	}
+	return err
+}
+
+type queueMembershipWriter interface {
+	ExecContext(context.Context, string, ...any) (sql.Result, error)
+}
+
+type queueMembershipQueryWriter interface {
+	HistoryQuery
+	queueMembershipWriter
+}
+
+// StoredQueueConfiguration replaces the wire queue array with its version
+// reference. JSON field order stays stable for the historic config decoders.
+func StoredQueueConfiguration(ctx context.Context, q queueMembershipQueryWriter, project, wire string, numbers []int64) (string, error) {
+	version, err := RetainQueueMembership(ctx, q, project, numbers)
+	if err != nil {
+		return "", err
+	}
+	var stored string
+	err = q.QueryRowContext(ctx, "SELECT json_set(?, '$.queue', ?)", wire, version).Scan(&stored)
+	return stored, err
+}
+
+// ResolveQueueConfiguration accepts pre-migration arrays and hydrates new
+// references from the single membership store before existing validation.
+func ResolveQueueConfiguration(ctx context.Context, q HistoryQuery, project, body string) (string, error) {
+	var fields struct {
+		Queue json.RawMessage `json:"queue"`
+	}
+	if json.Unmarshal([]byte(body), &fields) != nil || len(fields.Queue) == 0 || fields.Queue[0] != '"' {
+		return body, nil
+	}
+	var version string
+	if json.Unmarshal(fields.Queue, &version) != nil || len(version) != sha256.Size*2 {
+		return body, nil
+	}
+	if _, err := hex.DecodeString(version); err != nil {
+		return body, nil
+	}
+	var restored string
+	var members []byte
+	err := q.QueryRowContext(ctx, `SELECT queue_json, CASE WHEN json(?1)=?1 THEN json_set(?1, '$.queue', json(queue_json)) ELSE ?1 END FROM review_queue_versions
+ WHERE project_id=? AND id=?`, body, project, version).Scan(&members, &restored)
+	if errors.Is(err, sql.ErrNoRows) || err == nil && queueMembershipVersion(members) != version {
+		return "", historyInconsistent()
+	}
+	return restored, err
+}

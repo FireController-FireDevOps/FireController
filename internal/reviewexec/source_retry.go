@@ -12,6 +12,7 @@ import (
 
 	"github.com/benhook1013/FireController/internal/core"
 	"github.com/benhook1013/FireController/internal/reviewprovider"
+	"github.com/benhook1013/FireController/internal/reviews"
 )
 
 const sourceRetryReason = "source_rate_limit_wait"
@@ -334,6 +335,10 @@ func (e *Engine) deferRetainedSourceGate(ctx context.Context, a Attempt, failure
 		if err := tx.QueryRowContext(ctx, `SELECT body_json FROM review_execution_config WHERE project_id=? AND revision=?`, o.ProjectID, o.ConfigurationRevision).Scan(&body); err != nil {
 			return err
 		}
+		body, err := reviews.ResolveQueueConfiguration(ctx, tx, o.ProjectID, body)
+		if err != nil {
+			return err
+		}
 		if err := json.Unmarshal([]byte(body), &c); err != nil {
 			return err
 		}
@@ -471,6 +476,10 @@ func (e *Engine) scheduleSourceRetryWithWrite(ctx context.Context, project, atte
 		var c Configuration
 		var body string
 		if err := tx.QueryRowContext(ctx, `SELECT body_json FROM review_execution_config WHERE project_id=? AND revision=?`, o.ProjectID, o.ConfigurationRevision).Scan(&body); err != nil {
+			return err
+		}
+		body, err = reviews.ResolveQueueConfiguration(ctx, tx, o.ProjectID, body)
+		if err != nil {
 			return err
 		}
 		if err := json.Unmarshal([]byte(body), &c); err != nil {

@@ -278,7 +278,7 @@ func (e *Engine) claimLifecycleLane(ctx context.Context, readers map[string]Targ
 			if err = rows.Scan(&p.id, &p.revision, &body, &p.repository); err != nil {
 				return err
 			}
-			p.config, err = decodeLifecycleConfiguration(p.id, body)
+			p.config, err = decodeLifecycleConfiguration(ctx, tx, p.id, body)
 			p.invalid = err != nil
 			projects = append(projects, p)
 		}
