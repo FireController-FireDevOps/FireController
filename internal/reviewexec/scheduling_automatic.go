@@ -357,12 +357,13 @@ func automaticPlanningBasisChannel(ctx context.Context, tx *sql.Tx, project stri
 	// This does not perform source IO or claim admission freshness.
 	heads := map[int64]string{}
 	frame, found, readErr := readFrontFrame(ctx, tx, project, channel)
+	if readErr != nil {
+		return "", false, readErr
+	}
 	// This context never escapes this plan or its transaction. Writer admission
 	// constructs and validates a new frame when it repeats the plan.
-	if readErr == nil {
-		ctx = context.WithValue(ctx, automaticFrameKey{}, automaticFrameSnapshot{project, channel, indexAutomaticDependencyFrame(frame), found, nil})
-	}
-	if readErr == nil && found {
+	ctx = context.WithValue(ctx, automaticFrameKey{}, automaticFrameSnapshot{project, channel, indexAutomaticDependencyFrame(frame), found, nil})
+	if found {
 		for _, p := range frame.plans() {
 			heads[p.Pull.Number] = p.Pull.HeadSHA
 		}
