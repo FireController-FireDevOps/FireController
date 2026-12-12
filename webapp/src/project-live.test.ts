@@ -15,10 +15,14 @@ function fixture() {
   const counts = new Map<string, number>(), subscriptions: (() => void)[] = [];
   const add = (suffix: QueryKey, active = true, prefix: QueryKey = key) => {
     const queryKey = [...prefix, ...suffix], id = JSON.stringify(queryKey);
-    client.setQueryData(queryKey, 'old'); counts.set(id, 0);
-    if (active) subscriptions.push(new QueryObserver(client, { queryKey, queryFn: async () => {
+    const queryFn = async () => {
       counts.set(id, counts.get(id)! + 1); return 'committed';
-    } }).subscribe(() => {}));
+    };
+    counts.set(id, 0);
+    // Inactive entries must still be fetchable so a read would reach the counter.
+    client.setQueryDefaults(queryKey, { queryFn });
+    client.setQueryData(queryKey, 'old');
+    if (active) subscriptions.push(new QueryObserver(client, { queryKey, queryFn }).subscribe(() => {}));
     return { reads: () => counts.get(id), state: () => client.getQueryState(queryKey) };
   };
   return { client, add, close: () => { subscriptions.forEach(stop => stop()); client.clear(); } };
