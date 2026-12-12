@@ -14,4 +14,4 @@ Keep independently consumed waits in separate background calls. A host can deliv
 
 Bootstrap a new worker with pasteable text containing its bound connection, matching instructions, first reads and reply destination. Once it understands the tool, its actual app reply can prove identity and context checks. An unread app message cannot teach an unonboarded worker how to access its inbox. Report mismatches honestly rather than requiring a positive acceptance reply.
 
-For worker retirement, load `workers retirement --help` and `workers retire --help` only when needed. The preview supplies current blocker handles; use the existing job, note and inbox controls to settle them explicitly before retiring the worker. Selected-recipient acknowledgements are described by `inbox ack --help`.
+For worker retirement, load `workers retirement --help` and `workers retire --help` only when needed. The preview lists unfinished jobs and pending notes to resolve or reassign. It also lists pending messages that will move to the acting worker’s inbox or to the project contact when there is no acting worker.
