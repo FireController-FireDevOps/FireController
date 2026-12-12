@@ -306,8 +306,19 @@ func activationStart(t *testing.T, f activationCommandFixture, options ...string
 		cancel()
 		select {
 		case code := <-done:
-			if code != 0 || diagnostics.String() != "" {
-				t.Fatalf("held shutdown: %d %s", code, diagnostics.String())
+			diagnosticText := diagnostics.String()
+			if code != 0 {
+				t.Fatalf("held shutdown: %d %s", code, diagnosticText)
+			}
+			if diagnosticText != "" {
+				var advisory struct {
+					Error struct {
+						Code string `json:"code"`
+					} `json:"error"`
+				}
+				if err := json.Unmarshal([]byte(diagnosticText), &advisory); err != nil || advisory.Error.Code != "incremental_vacuum_not_enabled" {
+					t.Fatalf("unexpected held daemon diagnostic: %s", diagnosticText)
+				}
 			}
 		case <-time.After(8 * time.Second):
 			t.Fatal("held shutdown deadline")
