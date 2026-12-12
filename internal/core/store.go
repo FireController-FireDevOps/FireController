@@ -174,6 +174,17 @@ func (s *Store) initialize(ctx context.Context, dir string) error {
 		return storageError(err)
 	}
 	defer conn.Close()
+	// Configure pointer maps before the fresh database creates its first table.
+	// The setting takes effect outside a transaction.
+	var fresh bool
+	if err = conn.QueryRowContext(ctx, "SELECT user_version=0 AND NOT EXISTS(SELECT 1 FROM sqlite_schema) FROM pragma_user_version").Scan(&fresh); err != nil {
+		return storageError(err)
+	}
+	if fresh {
+		if _, err = conn.ExecContext(ctx, "PRAGMA auto_vacuum=INCREMENTAL"); err != nil {
+			return storageError(err)
+		}
+	}
 	if _, err = conn.ExecContext(ctx, "BEGIN EXCLUSIVE"); err != nil {
 		return storageError(err)
 	}

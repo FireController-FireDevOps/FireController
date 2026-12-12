@@ -55,6 +55,8 @@ Local [operator backup, inspection, inactive restore and managed scheduling](bac
 
 ## Startup schema migrations
 
+A new database enables SQLite incremental reclamation before creating its first table. Startup preserves the reclamation setting of an existing database.
+
 `fcd --schema-migration-timeout DURATION` selects a positive startup budget of at most `24h`, defaulting to `30s`. The value is validated before filesystem work or operator credential loading. It applies separately to each versioned domain schema installation or upgrade, including that domain's migration statements, metadata update and backfill. Each domain receives a fresh budget; this is not a total daemon startup deadline or a change to base database initialization, live writes, HTTP requests, provider work or backup-command deadlines. The option is process-local and does not change stored configuration. Parent cancellation or an earlier parent deadline still stops the work.
 
 Every domain migration remains one exclusive transaction, with complete retained-authority validation and no intermediate commits. A failed domain rolls back its new schema, derived rows and version metadata together; domains completed earlier in startup may already be committed. Each administration migration checks both administration schema versions under its own exclusive writer transaction before changing its domain; this does not support concurrent service replicas. The daemon does not listen until all required schemas complete. A timeout after exclusive work begins reports `schema_migration_timeout`; admission or lock contention retains `overloaded`. Preserve the installation and diagnostics for investigation, especially if rollback cannot be confirmed. The timeout alone does not establish corruption.

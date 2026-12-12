@@ -83,16 +83,8 @@ func TestPackagedProjectManagementSmoke(t *testing.T) {
 		bootstrap.stop(t)
 		project, worker, _, _ = seedAccess(t, ctx, data, bootstrap.instance, strings.TrimSpace(string(admin)), private)
 	}
-	// The genuine predecessor has SQLite auto_vacuum=NONE. Its supported
-	// startup does not rebuild the database implicitly; both boots must
-	// report exactly the maintenance advisory and no other diagnostics.
-	const vacuumAdvisory = `{"error":{"code":"incremental_vacuum_not_enabled","message":"The existing database is not configured for incremental reclamation. With a verified backup and temporary disk space, use --convert-incremental-vacuum during maintenance."}}` + "\n"
 	startProjectDaemon := func() *daemonProcess {
-		d := startDaemon(t, ctx, filepath.Join(bin, "fcd"), data, env)
-		if parent != "" {
-			d.expectedStderr = vacuumAdvisory
-		}
-		return d
+		return startDaemon(t, ctx, filepath.Join(bin, "fcd"), data, env)
 	}
 	daemon := startProjectDaemon()
 	health(t, ctx, daemon.address)
