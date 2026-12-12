@@ -174,7 +174,7 @@ func (d *HostedDriver) Prepare(ctx context.Context, operation reviewexec.Operati
 		return preparation, err
 	}
 	reads := newSourceReads(d.provider)
-	plan, _, err := resolvePreparationSource(ctx, d.engine, reads, current.RepositoryID, current.Configuration, current.Operation)
+	plan, _, err := resolvePreparationSource(ctx, d.engine, reads, current.RepositoryID, current.Configuration, current.Operation, d.engine.HasAutomaticPreparationLineage)
 	if err != nil {
 		var provider *reviewprovider.Error
 		if errors.As(err, &provider) && provider.Code == "provider_rate_limited" && !provider.OutcomeUnknown {

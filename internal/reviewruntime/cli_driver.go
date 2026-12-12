@@ -132,7 +132,7 @@ func (d *CLIDriver) Prepare(ctx context.Context, operation reviewexec.Operation,
 		}
 	}()
 	reads := newSourceReads(d.reader)
-	plan, _, err := resolvePreparationSource(ctx, d.engine, reads, current.RepositoryID, current.Configuration, current.Operation)
+	plan, _, err := resolvePreparationSource(ctx, d.engine, reads, current.RepositoryID, current.Configuration, current.Operation, d.engine.HasAutomaticPreparationLineage)
 	if err != nil {
 		return preparation, cliSourceResolutionError(err)
 	}
