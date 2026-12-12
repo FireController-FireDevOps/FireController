@@ -1146,6 +1146,7 @@ func TestHostedContinuationSupersessionUsesAcceptedEventFloor(t *testing.T) {
 					t.Fatal("expected a selected same-target operation", run)
 				}
 				timerControl(t, f, run.OperationID, "cancel", "cancel-before-floor")
+				check(accepted, false)
 			}
 			var floor int64
 			if err := f.store.DB().QueryRow("SELECT max(sequence) FROM events").Scan(&floor); err != nil || floor < accepted {
