@@ -407,19 +407,19 @@ describe('project metadata recovery owner', () => {
     } finally { first(); next(); client.clear(); }
   });
 
-  it('refreshes an inactive order only when its worker page is visited again', async () => {
+  it.each(['workers.retired', 'workers.renamed'] as const)('refreshes an inactive order only when its worker page is visited again (%s)', async event_type => {
     const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
     const key = ['fc', 'worker_scope', 'instance_one', project.id, 'worker_one'];
     const orderA = '["worker_one","worker_two"]', orderB = '["worker_two","worker_one"]';
     const pageA = [...key, 'workers', orderA, 'page_two'];
     const oldPage: Page<Worker> = { items: [{ id: 'worker_one', project_id: project.id, name: 'Worker One' }], has_more: false };
-    const freshPage: Page<Worker> = { items: [], has_more: false };
+    const freshPage: Page<Worker> = { items: event_type === 'workers.renamed' ? [{ ...oldPage.items[0], name: 'Renamed Worker' }] : [], has_more: false };
     const readA = vi.fn(async () => freshPage);
     client.setQueryData(pageA, oldPage);
     const unsubscribe = new QueryObserver(client, { queryKey: pageA, queryFn: readA }).subscribe(() => {});
     unsubscribe();
     await refreshProjectMetadata(client, key, {
-      items: [{ event_type: 'workers.retired', resource_id: 'worker_one', revision: 2, event_cursor: 'next' }],
+      items: [{ event_type, resource_id: 'worker_one', revision: 2, event_cursor: 'next' }],
       event_cursor: 'next', has_more: false,
     }, new AbortController().signal, { orderKey: orderB, firstPage: vi.fn() });
     expect(client.getQueryState(pageA)?.isInvalidated).toBe(true);
