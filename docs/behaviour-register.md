@@ -142,3 +142,10 @@ Add an entry when Ben decides how something should behave. Keep it to: what the 
 - **Why:** a worker waiting for a decision can go idle while the person who can unblock it remains unaware.
 - **Origin:** Ben, 12 Dec 2026.
 - **Pinned by:** `internal/instancehealth/job_blocker_test.go`: `TestJobBlockerNotices`.
+
+### B20 Health has its own tab in the operations home project
+
+- **Rule:** the [Health tab](instance-health.md#access) defaults to open issues and keeps All issues and Resolved in the URL. An issue has a copyable agent handoff. Resolution needs write access and a note.
+- **Why:** the operator can inspect and hand off a fault when the coordinating agent is unavailable.
+- **Origin:** Ben selected options 1A and 2A on 12 Dec 2026.
+- **Pinned by:** `webapp/src/health-page.test.tsx` checks home-project visibility, URL filters, details, handoff and writer controls.

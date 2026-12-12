@@ -89,6 +89,8 @@ API routes live under `/api/v1/projects/{project_id}/health/`: `issues`, `issues
 
 The issue list answers `visible: false` with no issues (not 403) to a caller without access, so browsers in other projects get no error. The browser shows a banner on signed-in pages of the home project while a warning or critical issue is open, expanding to a plain list.
 
+The operations home project's **Health** tab follows the issue list's visibility. It defaults to open issues and keeps the All issues and Resolved filters in the URL. It shows the recent retained issues, links to individual details, and offers copyable handoff text. A browser session with write access may use the existing resolve endpoint with a note, subject to the same operator or manager check as other clients.
+
 ## Restore proof
 
 A weekly host timer (`tools/restore-proof/`, installed by every `tools/deploy/deploy.py` run) fetches the newest offsite bundle with `fcd backup-fetch`, runs `fcd backup-inspect`, restores it inactive into a scratch directory with `fcd restore`, runs SQLite `integrity_check` and `foreign_key_check` and a few representative reads (jobs, grants, a review), then deletes the scratch copy. It writes a redacted mirror (`version`, `instance_id`, `observed_at`, `state`, `last_success_at`, `last_attempt_at`, `reason`, `bundle_bytes`) that the daemon reads through `--restore-proof-health-file`, the same pattern as offsite health mirrors. It runs as a host unit outside the controller container's CPU and memory limits, at `Nice=19`, idle I/O priority, with its own memory and CPU caps.

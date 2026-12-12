@@ -62,6 +62,11 @@ func TestBrowserSessionMutationAllowlistDoesNotGrowWithOtherHandlers(t *testing.
 		{"POST", "messages/msg_123/delete", false}, {"DELETE", "messages/msg_123", false},
 		{"POST", "messages/msg_123/ack/extra", false}, {"PUT", "presentation/history", false},
 		{"PATCH", "presentation", false}, {"POST", "browser-session", false},
+		{"POST", "health/issues/health_issue_0123456789abcdef0123456789abcdef/resolve", true},
+		{"POST", "health/issues/health_issue_invalid/resolve", false},
+		{"POST", "health/issues/health_issue_0123456789abcdef0123456789abcdef/resolve/extra", false},
+		{"PUT", "health/issues/health_issue_0123456789abcdef0123456789abcdef/resolve", false},
+		{"POST", "health/test-push", false}, {"PUT", "health/settings", false},
 	} {
 		r := httptest.NewRequest(test.method, "http://localhost/api/v1/projects/project/"+test.tail, nil)
 		if browserMutationAllowed(r, "project") != test.allowed || browserMutationAllowed(r, "other") {

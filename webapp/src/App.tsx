@@ -68,7 +68,8 @@ import type { Presentation } from './types';
 import flameEmber from './flame-ember.svg?no-inline';
 import { ConnectedApps, OAuthConsent } from './oauth';
 import { BackupHealthIndicator } from './backup-health';
-import { HealthBanner } from './health-banner';
+import { HealthBanner, healthVisible, useHealthBannerIssues } from './health-banner';
+import { HealthPage } from './health-page';
 import type {
   ChecklistItem,
   JobIdentity,
@@ -1420,6 +1421,7 @@ export function Workspace({
     [session],
   );
   const home = projectHome(session.project);
+  const health = useHealthBannerIssues(session);
   const location = useLocation();
   const pathname = location.pathname;
   const readingRoot = useRef<HTMLElement>(null);
@@ -1565,6 +1567,7 @@ export function Workspace({
             <NavLink to={`${home}/jobs`}>{jobsHeading}</NavLink>
             <NavLink to={`${home}/workers`}>{workersHeading}</NavLink>
             <NavLink to={`${home}/inbox`}>{inboxHeading}</NavLink>
+            {healthVisible(health.data, session.project.id) && <NavLink to={`${home}/health`}>Health</NavLink>}
             {session.api.browserCapabilities.allow_writes && <NavLink to={`${home}/settings`}>Settings</NavLink>}
           </nav>
           <ProjectUpdateNotice status={metadataStatus} reconnect={reconnectProjectUpdates} />
@@ -1606,6 +1609,7 @@ export function Workspace({
                 <Route path="/projects/:projectId/project" element={<ProjectPage />} />
                 <Route path="/projects/:projectId/published/history/:revision" element={<ProjectPublishedHistory />} />
                 <Route path="/projects/:projectId/jobs" element={<Jobs />} />
+                <Route path="/projects/:projectId/health/:issueId?" element={<HealthPage />} />
                 <Route path="/projects/:projectId/settings" element={<ProjectSettings />} />
                 <Route path="/projects/:projectId/workers" element={<Workers />} />
                 <Route path="/projects/:projectId/workers/:workerId" element={<WorkerCoordinationView />} />

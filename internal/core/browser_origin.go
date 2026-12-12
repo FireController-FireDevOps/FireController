@@ -3,9 +3,12 @@ package core
 import (
 	"net/http"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 )
+
+var browserHealthIssueID = regexp.MustCompile(`^health_issue_[0-9a-f]{32}$`)
 
 // BrowserSessionOrigin checks the actual serving origin, without trusting
 // forwarding headers. Connection/logout allow non-browser clients to omit
@@ -51,6 +54,9 @@ func browserMutationAllowed(r *http.Request, project string) bool {
 		return true
 	}
 	parts := strings.Split(strings.TrimPrefix(r.URL.Path, base), "/")
+	if strings.HasPrefix(r.URL.Path, base) && len(parts) == 4 && parts[0] == "health" && parts[1] == "issues" && parts[3] == "resolve" {
+		return browserHealthIssueID.MatchString(parts[2])
+	}
 	if strings.HasPrefix(r.URL.Path, base) && len(parts) == 4 && parts[0] == "reviews" && parts[1] == "pulls" && parts[3] == "scheduling" {
 		pull, err := strconv.ParseInt(parts[2], 10, 32)
 		return err == nil && pull > 0 && strconv.FormatInt(pull, 10) == parts[2]

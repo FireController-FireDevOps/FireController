@@ -25,6 +25,14 @@ export function healthIssueLabel(issue: Pick<HealthIssue, 'kind' | 'subject'>): 
   return issue.kind === 'backup_offsite' && issue.subject ? `${label} (${issue.subject})` : label;
 }
 
+export function healthVisible(list: HealthIssueList | undefined, projectID: string): boolean {
+  return list?.visible === true && list.operations_home_project_id === projectID;
+}
+
+export function healthQueryKey(session: Session) {
+  return ['fc', session.nonce, session.instanceId, session.project.id, session.worker?.id ?? '', 'health'] as const;
+}
+
 // Minimal instance health banner: shown only in the operations home project
 // while a real fault is open. Agent work waits are never health issues; the
 // ones holding up the front of a queue after several owner reminders get their
@@ -112,19 +120,23 @@ export function HealthTriageView({ triage }: { triage: HealthTriage }) {
   );
 }
 
-function IssueTriage({ session, id }: { session: Session; id: string }) {
-  const query = useQuery({
-    queryKey: ['fc', session.nonce, session.instanceId, session.project.id, 'health-issue', id],
-    queryFn: ({ signal }) => session.api.healthIssue(id, signal),
+export function useHealthIssue(session: Session, id: string) {
+  return useQuery({
+    queryKey: [...healthQueryKey(session), 'issue', id],
+    queryFn: ({ signal }) => session.api.healthIssue(id, signal, session.worker?.id),
     staleTime: 60000,
     retry: false,
   });
+}
+
+function IssueTriage({ session, id }: { session: Session; id: string }) {
+  const query = useHealthIssue(session, id);
   if (query.error) return <p className="health-banner-meta">Triage could not be loaded.</p>;
   if (!query.data) return <p className="health-banner-meta">Loading triage…</p>;
   return query.data.triage ? <HealthTriageView triage={query.data.triage} /> : null;
 }
 
-function FaultTriage({ session, id }: { session: Session; id: string }) {
+export function FaultTriage({ session, id }: { session: Session; id: string }) {
   const [open, setOpen] = useState(false);
   return (
     <details onToggle={(event) => setOpen((event.target as HTMLDetailsElement).open)}>
@@ -162,13 +174,17 @@ function HealthIssues({ list, open, session }: { list: HealthIssueList; open: He
   );
 }
 
-export function HealthBanner({ session }: { session: Session }) {
-  const query = useQuery({
-    queryKey: ['fc', session.nonce, session.instanceId, session.project.id, 'health-issues'],
-    queryFn: ({ signal }) => session.api.healthIssues(signal),
+export function useHealthBannerIssues(session: Session, poll = false) {
+  return useQuery({
+    queryKey: [...healthQueryKey(session), 'banner'],
+    queryFn: ({ signal }) => session.api.healthIssues(signal, session.worker?.id),
     staleTime: 60000,
-    refetchInterval: 120000,
+    refetchInterval: poll ? 120000 : false,
     retry: false,
   });
+}
+
+export function HealthBanner({ session }: { session: Session }) {
+  const query = useHealthBannerIssues(session, true);
   return <HealthBannerView list={query.data} projectID={session.project.id} session={session} />;
 }

@@ -730,8 +730,6 @@ function validMapHistory(value: unknown): value is ProjectMapHistorySummary {
 function reviewEvidenceID(value: unknown): value is string {
   return typeof value === 'string' && /^review_evidence_[a-f0-9]{32}$/u.test(value);
 }
-// JSON.parse alone loses duplicate keys. This bounded response additionally
-// checks the original tokens, including escaped aliases, before accepting it.
 export interface HealthIssue {
   id: string;
   kind: string;
@@ -740,7 +738,13 @@ export interface HealthIssue {
   state: 'open' | 'resolved';
   first_seen_at: string;
   last_seen_at: string;
+  occurrences: number;
   detail: string;
+  notified_at?: string;
+  reminders: number;
+  last_push_at?: string;
+  resolved_at?: string;
+  resolution_note?: string;
 }
 export interface HealthTriage {
   reference?: string;
@@ -776,6 +780,29 @@ export interface StuckWork {
   // No review owner: nobody is reminded, so it is listed at once.
   unowned?: boolean;
 }
+function healthIssueID(value: unknown): value is string {
+  return typeof value === 'string' && /^health_issue_[a-f0-9]{32}$/u.test(value);
+}
+function validHealthIssue(value: unknown): value is HealthIssue {
+  return (
+    record(value) &&
+    healthIssueID(value.id) &&
+    typeof value.kind === 'string' &&
+    (value.subject === undefined || typeof value.subject === 'string') &&
+    (value.severity === 'warning' || value.severity === 'critical') &&
+    (value.state === 'open' || value.state === 'resolved') &&
+    typeof value.first_seen_at === 'string' &&
+    typeof value.last_seen_at === 'string' &&
+    nonnegative(value.occurrences) &&
+    Number(value.occurrences) > 0 &&
+    typeof value.detail === 'string' &&
+    nonnegative(value.reminders) &&
+    (value.notified_at === undefined || typeof value.notified_at === 'string') &&
+    (value.last_push_at === undefined || typeof value.last_push_at === 'string') &&
+    (value.resolved_at === undefined || typeof value.resolved_at === 'string') &&
+    (value.resolution_note === undefined || typeof value.resolution_note === 'string')
+  );
+}
 function validHealthIssueList(value: unknown): value is HealthIssueList {
   if (!value || typeof value !== 'object') return false;
   const list = value as Record<string, unknown>;
@@ -799,19 +826,7 @@ function validHealthIssueList(value: unknown): value is HealthIssueList {
           );
         }))) &&
     Array.isArray(list.issues) &&
-    list.issues.every((item) => {
-      const issue = item as Record<string, unknown>;
-      return (
-        Boolean(item) &&
-        typeof issue.id === 'string' &&
-        typeof issue.kind === 'string' &&
-        (issue.subject === undefined || typeof issue.subject === 'string') &&
-        (issue.severity === 'warning' || issue.severity === 'critical') &&
-        (issue.state === 'open' || issue.state === 'resolved') &&
-        typeof issue.first_seen_at === 'string' &&
-        typeof issue.detail === 'string'
-      );
-    })
+    list.issues.every(validHealthIssue)
   );
 }
 
@@ -1897,34 +1912,34 @@ export class Api {
     }
   }
 
-  async healthIssues(signal?: AbortSignal): Promise<HealthIssueList> {
+  async healthIssues(signal?: AbortSignal, worker?: string, all = false): Promise<HealthIssueList> {
     const value = await this.finiteGet(
-      this.projectRoute('health/issues') + '?stuck_work=true',
+      this.projectRoute('health/issues') + (all ? '?state=all&limit=100' : '?stuck_work=true'),
       signal,
-      undefined,
+      worker,
       262144,
     );
     if (!validHealthIssueList(value)) throw new ApiError('invalid_response', 'Instance health is unavailable.');
     return value;
   }
 
-  async healthIssue(id: string, signal?: AbortSignal): Promise<HealthIssueDetail> {
-    if (!/^health_issue_[a-f0-9]{32}$/u.test(id)) throw new ApiError('invalid_request', 'Select a health issue.');
+  async healthIssue(id: string, signal?: AbortSignal, worker?: string): Promise<HealthIssueDetail> {
+    if (!healthIssueID(id)) throw new ApiError('invalid_request', 'Select a health issue.');
     const value = await this.finiteGet(
       this.projectRoute(`health/issues/${encodeURIComponent(id)}`) + '?triage=true',
       signal,
-      undefined,
+      worker,
       262144,
     );
     const strings = (items: unknown) => Array.isArray(items) && items.every((item) => typeof item === 'string');
     const issue = value as Record<string, unknown> | null;
-    const triage = issue?.triage as Record<string, unknown> | undefined;
+    const triage = issue?.triage;
     if (
-      !issue ||
+      !validHealthIssue(issue) ||
       issue.id !== id ||
-      typeof issue.detail !== 'string' ||
       (triage !== undefined &&
-        (typeof triage.likely_cause !== 'string' ||
+        (!record(triage) ||
+          typeof triage.likely_cause !== 'string' ||
           !strings(triage.github_answers) ||
           !strings(triage.review_answers) ||
           !strings(triage.deploys) ||
@@ -1933,6 +1948,27 @@ export class Api {
     )
       throw new ApiError('invalid_response', 'The health issue is unavailable.');
     return value as HealthIssueDetail;
+  }
+
+  async resolveHealthIssue(
+    issueID: string,
+    note: string,
+    worker: string,
+    key: string,
+    signal?: AbortSignal,
+  ): Promise<HealthIssue> {
+    if (!healthIssueID(issueID) || !boundedContentText(note, 300) || /\p{Cc}/u.test(note) || !mutationKey(key))
+      throw new ApiError('invalid_request', 'Enter a short resolution note on one line.');
+    return this.browserMutation(
+      this.projectRoute(`health/issues/${issueID}/resolve`),
+      'POST',
+      worker,
+      key,
+      { note },
+      200,
+      (value): value is HealthIssue => validHealthIssue(value) && value.id === issueID && value.state === 'resolved',
+      signal,
+    );
   }
 
   async backupHealth(signal?: AbortSignal): Promise<BackupHealth> {
