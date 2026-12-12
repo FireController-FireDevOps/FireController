@@ -811,6 +811,9 @@ func (e *Engine) processPendingBatch(ctx context.Context, drivers map[string]Dri
 					return err
 				})
 				if checkErr != nil {
+					if ctx.Err() != nil {
+						return e.finishPreparation(a, "cancelled", "supervisor_stopping")
+					}
 					return persistenceFailureAt("intent_rebind_origin", checkErr, o.ID, a.ID)
 				}
 				if automatic == "" {

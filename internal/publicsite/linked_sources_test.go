@@ -5,12 +5,14 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"reflect"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/benhook1013/FireController/internal/core"
 	"github.com/benhook1013/FireController/internal/jobs"
 	"github.com/benhook1013/FireController/internal/projectmap"
 	"github.com/benhook1013/FireController/internal/publicsitemodel"
@@ -151,8 +153,9 @@ func TestResolveLinkedSourcesRejectsUnavailableSources(t *testing.T) {
 	}
 	for name, manifest := range cases {
 		t.Run(name, func(t *testing.T) {
-			if _, err := resolveFixture(t, f, manifest()); err == nil {
-				t.Fatal("unavailable source accepted")
+			var problem *core.Error
+			if _, err := resolveFixture(t, f, manifest()); !errors.As(err, &problem) || problem.Code != "publication_source_unavailable" || problem.Status != http.StatusConflict {
+				t.Fatalf("want scoped source conflict, got %v", err)
 			}
 		})
 	}

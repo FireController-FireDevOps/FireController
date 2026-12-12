@@ -118,7 +118,9 @@ func TestExecutableBootIdentityAndGracefulRestart(t *testing.T) {
 			phase, startupLimit = "cold schema installation", 15*time.Second
 		}
 		startedAt := time.Now()
-		go func() { done <- run(ctx, []string{"--data-dir", dir, "--listen", listen}, stdout, stderr) }()
+		go func() {
+			done <- run(ctx, []string{"--data-dir", dir, "--listen", listen, "--convert-incremental-vacuum"}, stdout, stderr)
+		}()
 		select {
 		case <-stdout.ready:
 		case code := <-done:
