@@ -47,5 +47,6 @@ func TestReviewOnlyIdentityBackupRestorePreservesSelectionAndEvidence(t *testing
 	if _, err := f.store.DB().Exec(`DELETE FROM review_queue_snapshots WHERE project_id=?`, f.project); err != nil {
 		t.Fatal(err)
 	}
-	backupCode(t, ValidateSource(t.Context(), f.dir), "backup_invalid")
+	_, err = Create(t.Context(), f.store, f.dir, filepath.Join(t.TempDir(), "refused"))
+	backupCode(t, err, "backup_invalid")
 }
