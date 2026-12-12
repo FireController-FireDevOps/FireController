@@ -2,7 +2,7 @@ import { ApiError } from './api';
 import { runEventWatch, type EventWatchCallbacks } from './events';
 import { presentationDefaults, type HeadingKey, type ThemeToken } from './presentation';
 
-export interface PublicPresentation { name: string; brand_name: string; tagline: string; headings: Partial<Record<HeadingKey, string>>; theme: Partial<Record<ThemeToken, string>> }
+export interface PublicPresentation { name: string; brand_name: string; tagline: string; headings: Partial<Record<HeadingKey, string>>; theme: Partial<Record<ThemeToken, string>>; suggested_max_pr_files?: number }
 export interface PublicLink { key: string; label: string; url: string }
 export interface PublicCard { key: string; title: string; description: string; phase: string; status: string; links: PublicLink[] }
 export interface PublicLane { key: string; label: string; headline: string; status: string; milestones: string[] }
@@ -39,7 +39,8 @@ function links(v: unknown): v is PublicLink[] {
   return v.every(item => object(item) && exact(item, ['key', 'label', 'url']) && key(item.key) && !seen.has(item.key) && !!seen.add(item.key) && text(item.label, 120, true) && publicURL(item.url));
 }
 function presentation(v: unknown): v is PublicPresentation {
-  return object(v) && exact(v, ['name', 'brand_name', 'tagline', 'headings', 'theme']) && text(v.name, 200, true) && text(v.brand_name, 120, true) && text(v.tagline, 120, true) && object(v.headings) && object(v.theme)
+  return object(v) && exact(v, ['name', 'brand_name', 'tagline', 'headings', 'theme'], ['suggested_max_pr_files']) && text(v.name, 200, true) && text(v.brand_name, 120, true) && text(v.tagline, 120, true) && object(v.headings) && object(v.theme)
+    && (!Object.hasOwn(v, 'suggested_max_pr_files') || nonnegative(v.suggested_max_pr_files) && v.suggested_max_pr_files <= 100000)
     && Object.entries(v.headings).every(([k, value]) => Object.hasOwn(presentationDefaults.headings, k) && text(value, 240, true))
     && Object.entries(v.theme).every(([k, value]) => Object.hasOwn(presentationDefaults.theme, k) && typeof value === 'string' && /^#[0-9a-f]{6}$/u.test(value));
 }
