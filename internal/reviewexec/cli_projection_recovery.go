@@ -176,6 +176,11 @@ func (e *Engine) RecoverInvalidCLIProjection(ctx context.Context, project, attem
 // ValidateCLIProjectionArchive verifies the bounded original fallback and
 // ensures recovery changed only its parser projection and recovery descriptor.
 func ValidateCLIProjectionArchive(body, fingerprint string, current ReviewEvidence) error {
+	// Only a complete, successful reparse may have an archived fallback.
+	// Ordinary incomplete captures have no recovery record.
+	if !current.Capture.Review.Complete || current.Capture.Review.Outcome != "completed" {
+		return conflict()
+	}
 	var original ReviewEvidence
 	if len(body) > evidenceInputLimit+(8<<10) || json.Unmarshal([]byte(body), &original) != nil ||
 		encoded(original) != body || original.Recovery != nil || original.Capture.Hosted != nil ||
