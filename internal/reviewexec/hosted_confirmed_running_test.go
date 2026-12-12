@@ -3,6 +3,7 @@ package reviewexec
 import (
 	"context"
 	"database/sql"
+	"strings"
 	"testing"
 	"time"
 
@@ -154,5 +155,44 @@ func TestHostedChatCooldownHoldsTheLaneThenRetriesTheStoppedFront(t *testing.T) 
 		return ValidateOperationWaitsSnapshot(ctx, tx)
 	}); err != nil {
 		t.Fatal("retried chat hold failed backup validation", err)
+	}
+}
+
+// FireMUD #3461 (12 Dec 2026): the PR moved while its automatic request sat
+// stopped by the chat gate. The retry only fires for the head it names, so
+// the stop is closed as target_superseded when the PR read shows the move.
+func TestHostedChatGateStopOnMovedHeadIsRetired(t *testing.T) {
+	f := schedulingFixtureWithQueue(t, []int64{2})
+	schedulingEnable(t, f, 0, true)
+	schedulingGenerate(t, f, true)
+	selectionNext(t, f, &refreshTestReader{})
+	front := cliWaitRead(t, f, schedulingLatest(t, f).OperationID)
+	holdAutomaticCLISource(t, f, front, hostedChatGateHold)
+	stopped := cliWaitRead(t, f, front.ID)
+	retire := func(head string) int {
+		var n int
+		if err := f.store.BackgroundWrite(t.Context(), func(ctx context.Context, tx *sql.Tx) error {
+			var err error
+			n, err = f.e.retireMovedAutomatic(ctx, tx, attemptProject, 2, head, time.Now().Add(time.Hour).UTC().Format(time.RFC3339Nano))
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	if retire(stopped.HeadSHA) != 0 || cliWaitRead(t, f, front.ID).State != "held" {
+		t.Fatal("a stop on the current head was retired")
+	}
+	if retire(strings.Repeat("e", 40)) != 1 {
+		t.Fatal("stop on the old head was not retired")
+	}
+	closed := cliWaitRead(t, f, front.ID)
+	if closed.State != "cancelled" || closed.Reason != "target_superseded" || closed.Revision != stopped.Revision+2 {
+		t.Fatal(closed)
+	}
+	if err := f.e.readAdmission(t.Context(), func(ctx context.Context, tx *sql.Tx) error {
+		return ValidateOperationWaitsSnapshot(ctx, tx)
+	}); err != nil {
+		t.Fatal("retired chat stop failed backup validation", err)
 	}
 }
