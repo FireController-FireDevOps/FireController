@@ -143,7 +143,7 @@ func TestJobsInventoryDoesNotAdmitMissingOwnedIndexOrFutureStamp(t *testing.T) {
 	for _, statement := range []string{
 		"DROP INDEX job_progress_history_retention",
 		"DROP INDEX jobs_project_worker_status_order",
-		"UPDATE metadata SET value='11' WHERE key='schema:jobs'",
+		"UPDATE metadata SET value='99' WHERE key='schema:jobs'",
 	} {
 		t.Run(statement, func(t *testing.T) {
 			selected := restoreModifiedBundle(t, bundle, statement)

@@ -3,14 +3,13 @@ package coordimport
 import (
 	"context"
 	"database/sql"
-	"strconv"
 	"time"
 
 	"github.com/benhook1013/FireController/internal/inbox"
 )
 
 func validateMessageSnapshot(ctx context.Context, db SnapshotReader, state map[string]int64, snapshotTx *sql.Tx) error {
-	var inboxVersion int
+	var checkedInboxBoundary bool
 	type ref struct {
 		project, source, key, hash, at string
 		revision                       int64
@@ -63,31 +62,21 @@ func validateMessageSnapshot(ctx context.Context, db SnapshotReader, state map[s
 		if err != nil {
 			return err
 		}
-		if len(refs) != 0 && inboxVersion == 0 {
-			var rawVersion string
-			if err := db.QueryRowContext(ctx, `SELECT value FROM metadata WHERE key='schema:inbox' AND typeof(value)='text' AND value GLOB '[1-9]'`).Scan(&rawVersion); err != nil {
+		if len(refs) != 0 && !checkedInboxBoundary {
+			if err := inbox.ValidateCurrentPhysicalSchema(ctx, db); err != nil {
 				return err
 			}
-			inboxVersion, err = strconv.Atoi(rawVersion)
-			if err != nil || inboxVersion < 1 || inboxVersion > inbox.WorkerCreationSchemaVersion {
-				return conflict()
-			}
-			// The backup inventory already validates this namespace. Bind
-			// standalone snapshot callers to a real predecessor as well.
-			if inboxVersion < inbox.WorkerCreationSchemaVersion {
-				if err := inbox.ValidateWorkerCreationPredecessor(ctx, db); err != nil {
-					return err
-				}
-			} else if err := inbox.ValidateWorkerCreationBoundary(ctx, db, inboxVersion); err != nil {
+			if err := inbox.ValidateWorkerCreationBoundary(ctx, db, inbox.WorkerCreationSchemaVersion); err != nil {
 				return err
 			}
+			checkedInboxBoundary = true
 		}
 		for _, r := range refs {
 			at, e := time.Parse(time.RFC3339Nano, r.at)
 			if len(r.project) > 128 || len(r.source) > 200 || len(r.key) > 200 || len(r.at) > 64 || state[r.project] < r.revision || r.revision < 1 || !validHash(r.hash) || e != nil || at.IsZero() {
 				return conflict()
 			}
-			v, err := readSnapshotMessage(ctx, db, r.project, r.source, r.key, snapshotTx, inboxVersion)
+			v, err := readSnapshotMessage(ctx, db, r.project, r.source, r.key, snapshotTx, inbox.WorkerCreationSchemaVersion)
 			if err != nil {
 				return err
 			}
@@ -124,26 +113,14 @@ func validateMessageSnapshot(ctx context.Context, db SnapshotReader, state map[s
 	return ctx.Err()
 }
 
-// Native writers mint msg_; prepared coordination imports alone mint
-// deterministic message_ identifiers. A v1 jobs-only archive may predate the
-// Inbox domain, but it cannot account for a native row in the import namespace.
-func validateImportedMessageCoverage(ctx context.Context, db SnapshotReader, version int) error {
-	if version == 1 {
-		var hasInbox bool
-		if err := db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='inbox_messages' COLLATE NOCASE AND type='table')`).Scan(&hasInbox); err != nil {
-			return err
-		}
-		if !hasInbox {
-			return nil
-		}
-	}
-	query := `SELECT EXISTS(SELECT 1 FROM inbox_messages n
- WHERE n.id GLOB 'message_*' AND length(n.id)=40 AND substr(n.id,9) NOT GLOB '*[^0-9a-f]*'`
-	if version == 2 {
-		query += ` AND NOT EXISTS(SELECT 1 FROM coordination_import_messages m WHERE m.project_id COLLATE BINARY=n.project_id AND m.message_id COLLATE BINARY=n.id)`
-	}
+// Prepared imports mint deterministic message_ identifiers. Each retained
+// imported message must still have its exact source mapping.
+func validateImportedMessageCoverage(ctx context.Context, db SnapshotReader) error {
+	const query = `SELECT EXISTS(SELECT 1 FROM inbox_messages n
+ WHERE n.id GLOB 'message_*' AND length(n.id)=40 AND substr(n.id,9) NOT GLOB '*[^0-9a-f]*'
+ AND NOT EXISTS(SELECT 1 FROM coordination_import_messages m WHERE m.project_id COLLATE BINARY=n.project_id AND m.message_id COLLATE BINARY=n.id))`
 	var missing bool
-	if err := db.QueryRowContext(ctx, query+`)`).Scan(&missing); err != nil {
+	if err := db.QueryRowContext(ctx, query).Scan(&missing); err != nil {
 		return err
 	}
 	if missing {

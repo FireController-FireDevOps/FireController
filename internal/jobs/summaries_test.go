@@ -203,8 +203,8 @@ func TestSummarySchemaStartupPreservesPrivateRows(t *testing.T) {
 	if s := summaryRead(t, a, base, token); s.Revision != 0 || s.Title != "" || s.Body != "" {
 		t.Fatal(s)
 	}
-	var version string
-	if err := a.store.DB().QueryRow(`SELECT value FROM metadata WHERE key='schema:jobs'`).Scan(&version); err != nil || version != "10" {
+	var version int
+	if err := a.store.DB().QueryRow(`SELECT value FROM metadata WHERE key='schema:jobs'`).Scan(&version); err != nil || version != jobs.SchemaVersion {
 		t.Fatal(version, err)
 	}
 	var retentionDDL string

@@ -721,17 +721,16 @@ func TestPreparedSnapshotRefusesImpossibleBatchTotals(t *testing.T) {
 	}
 }
 
-func TestPreparedImportPhysicalSchemaRefusesGeneratedColumnsAndNonbinaryDefaults(t *testing.T) {
+func TestPreparedImportPhysicalSchemaRequiresCurrentDefinitions(t *testing.T) {
 	for _, tc := range []struct {
-		name    string
-		ddl     string
-		wantErr bool
+		name string
+		ddl  string
 	}{
-		{"generated column", `ALTER TABLE coordination_import_records ADD COLUMN extra TEXT GENERATED ALWAYS AS (NULL) VIRTUAL NOT NULL;`, true},
+		{"generated column", `ALTER TABLE coordination_import_records ADD COLUMN extra TEXT GENERATED ALWAYS AS (NULL) VIRTUAL NOT NULL;`},
 		{"nonbinary column with binary key", `DROP TABLE coordination_import_batches;
-			CREATE TABLE coordination_import_batches(project_id TEXT COLLATE NOCASE NOT NULL, revision INTEGER NOT NULL CHECK(revision>=1), source TEXT NOT NULL, source_sha256 TEXT NOT NULL, payload_sha256 TEXT NOT NULL, actor_id TEXT NOT NULL, worker_id TEXT NOT NULL, created_at TEXT NOT NULL, PRIMARY KEY(project_id COLLATE BINARY,revision), FOREIGN KEY(project_id) REFERENCES projects(id));`, true},
+			CREATE TABLE coordination_import_batches(project_id TEXT COLLATE NOCASE NOT NULL, revision INTEGER NOT NULL CHECK(revision>=1), source TEXT NOT NULL, source_sha256 TEXT NOT NULL, payload_sha256 TEXT NOT NULL, actor_id TEXT NOT NULL, worker_id TEXT NOT NULL, created_at TEXT NOT NULL, PRIMARY KEY(project_id COLLATE BINARY,revision), FOREIGN KEY(project_id) REFERENCES projects(id));`},
 		{"explicit binary and comment", `DROP TABLE coordination_import_batches;
-			CREATE TABLE coordination_import_batches(project_id TEXT COLLATE /* COLLATE NOCASE */ [BINARY] NOT NULL, revision INTEGER NOT NULL CHECK(revision>=1), source TEXT NOT NULL, source_sha256 TEXT NOT NULL, payload_sha256 TEXT NOT NULL, actor_id TEXT NOT NULL, worker_id TEXT NOT NULL, created_at TEXT NOT NULL, PRIMARY KEY(project_id COLLATE BINARY,revision), FOREIGN KEY(project_id) REFERENCES projects(id));`, false},
+			CREATE TABLE coordination_import_batches(project_id TEXT COLLATE /* COLLATE NOCASE */ [BINARY] NOT NULL, revision INTEGER NOT NULL CHECK(revision>=1), source TEXT NOT NULL, source_sha256 TEXT NOT NULL, payload_sha256 TEXT NOT NULL, actor_id TEXT NOT NULL, worker_id TEXT NOT NULL, created_at TEXT NOT NULL, PRIMARY KEY(project_id COLLATE BINARY,revision), FOREIGN KEY(project_id) REFERENCES projects(id));`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newImportFixture(t)
@@ -743,11 +742,8 @@ func TestPreparedImportPhysicalSchemaRefusesGeneratedColumnsAndNonbinaryDefaults
 			}
 			err := coordimport.ValidatePhysicalSchema(t.Context(), f.store.DB())
 			var failure *core.Error
-			if tc.wantErr && (!errors.As(err, &failure) || failure.Code != "coordination_import_conflict") {
-				t.Fatalf("noncanonical schema did not produce a conflict: %v", err)
-			}
-			if !tc.wantErr && err != nil {
-				t.Fatalf("explicit BINARY schema rejected: %v", err)
+			if !errors.As(err, &failure) || failure.Code != "schema_invalid" {
+				t.Fatalf("noncanonical definition did not produce a schema error: %v", err)
 			}
 		})
 	}

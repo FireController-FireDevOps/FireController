@@ -24,15 +24,20 @@ const ProgressRetentionSeconds = "COALESCE(" + ProgressTimestampSeconds + ",2534
 const ProgressRetentionDomain = "job_progress_retention"
 const ProgressRetentionIndexSQL = "CREATE INDEX job_progress_history_retention ON job_progress_history(project_id,job_id,job_revision," + ProgressRetentionSeconds + " DESC," + ProgressTimestampNanos + " DESC)"
 
+var progressRetentionSchema = []core.SchemaObject{
+	{Type: "index", Name: "job_progress_history_retention", Table: "job_progress_history", SQL: ProgressRetentionIndexSQL},
+}
+
 const workerStatusIndexName = "jobs_project_worker_status_order"
 
 // EnsureSchema installs the jobs tables during exclusive startup, before the
 // API begins serving requests. Runtime handlers never perform schema changes.
 func EnsureSchema(ctx context.Context, store *core.Store) error {
-	if err := store.EnsureCurrentSchema(ctx, "jobs", SchemaVersion, currentJobsSchema, matchJobsDDL, nil); err != nil {
+	if err := store.EnsureCurrentSchema(ctx, "jobs", SchemaVersion, currentJobsSchema, matchJobsDDL,
+		func(ctx context.Context, conn *sql.Conn) error { return validateJobsAuxiliaryObjects(ctx, conn) }); err != nil {
 		return err
 	}
-	if err := store.EnsureSchema(ctx, ProgressRetentionDomain, []string{ProgressRetentionIndexSQL}); err != nil {
+	if err := store.EnsureCurrentSchema(ctx, ProgressRetentionDomain, 1, progressRetentionSchema, matchJobsDDL, nil); err != nil {
 		return err
 	}
 	return store.EnsureCurrentSchema(ctx, AssignmentProvenanceDomain, 1, assignmentProvenanceSchema, matchJobsDDL,
@@ -47,7 +52,7 @@ func EnsureSchema(ctx context.Context, store *core.Store) error {
 		})
 }
 
-const SchemaVersion = 10
+const SchemaVersion = 14
 
 var currentJobsSchema = []core.SchemaObject{
 	{Type: "table", Name: "jobs", Table: "jobs", SQL: `CREATE TABLE jobs (
@@ -257,16 +262,83 @@ var currentJobsSchema = []core.SchemaObject{
 	{Type: "index", Name: "job_progress_history_project_job_sequence", Table: "job_progress_history", SQL: `CREATE INDEX job_progress_history_project_job_sequence ON job_progress_history(project_id,job_id,sequence DESC)`},
 	{Type: "index", Name: "job_blockers_project_blocker", Table: "job_blockers", SQL: `CREATE INDEX job_blockers_project_blocker ON job_blockers(project_id,blocker_job_id)`},
 	{Type: "index", Name: "jobs_project_worker_status_order", Table: "jobs", SQL: WorkerStatusIndexSQL},
+	{Type: "table", Name: "worker_wake_locations", Table: "worker_wake_locations", SQL: `CREATE TABLE worker_wake_locations (
+ project_id TEXT NOT NULL,
+ worker_id TEXT NOT NULL,
+ revision INTEGER NOT NULL CHECK (revision >= 1),
+ kind TEXT NOT NULL CHECK (kind IN ('codex','claude','routine')),
+ host TEXT NOT NULL,
+ target TEXT NOT NULL,
+ actor_id TEXT NOT NULL,
+ actor_worker_id TEXT NOT NULL,
+ claimed_at TEXT NOT NULL,
+ PRIMARY KEY (project_id,worker_id),
+ FOREIGN KEY (project_id,worker_id) REFERENCES workers(project_id,id)
+)`},
+	{Type: "table", Name: "worker_role_briefs", Table: "worker_role_briefs", SQL: `CREATE TABLE worker_role_briefs (
+ project_id TEXT NOT NULL,
+ worker_id TEXT NOT NULL,
+ revision INTEGER NOT NULL CHECK (revision >= 1),
+ body TEXT NOT NULL,
+ actor_id TEXT NOT NULL,
+ actor_worker_id TEXT NOT NULL,
+ updated_at TEXT NOT NULL,
+ PRIMARY KEY (project_id,worker_id),
+ FOREIGN KEY (project_id,worker_id) REFERENCES workers(project_id,id)
+)`},
+	{Type: "table", Name: "worker_host_wake_claims", Table: "worker_host_wake_claims", SQL: `CREATE TABLE worker_host_wake_claims (
+ project_id TEXT NOT NULL,
+ worker_id TEXT NOT NULL,
+ generation INTEGER NOT NULL CHECK (generation >= 1),
+ PRIMARY KEY (project_id,worker_id),
+ FOREIGN KEY (project_id,worker_id) REFERENCES worker_wake_locations(project_id,worker_id) ON DELETE CASCADE
+)`},
+	{Type: "table", Name: "worker_launches", Table: "worker_launches", SQL: `CREATE TABLE worker_launches (
+ project_id TEXT NOT NULL,
+ id TEXT NOT NULL,
+ instance_id TEXT NOT NULL,
+ worker_id TEXT NOT NULL,
+ job_id TEXT NOT NULL,
+ host TEXT NOT NULL,
+ kind TEXT NOT NULL CHECK(kind IN ('codex','claude')),
+ state TEXT NOT NULL CHECK(state IN ('pending','claimed','started','failed','unknown')),
+ reason TEXT NOT NULL DEFAULT '',
+ chat_id TEXT NOT NULL DEFAULT '',
+ launch_json TEXT NOT NULL,
+ claim_key TEXT NOT NULL DEFAULT '',
+ created_unix INTEGER NOT NULL,
+ claimed_unix INTEGER NOT NULL DEFAULT 0,
+ PRIMARY KEY(project_id,id),
+ UNIQUE(project_id,worker_id),
+ FOREIGN KEY(project_id,job_id) REFERENCES jobs(project_id,id) ON DELETE CASCADE
+)`},
+	{Type: "index", Name: "worker_launch_queue", Table: "worker_launches", SQL: `CREATE INDEX worker_launch_queue ON worker_launches(project_id,instance_id,host,created_unix,id) WHERE state='pending'`},
 }
 
 func matchJobsDDL(actual, expected string) bool {
 	return strings.TrimSpace(actual) == strings.TrimSpace(expected)
 }
 
-func ValidateCurrentJobsSchema(ctx context.Context, q interface {
-	QueryRowContext(context.Context, string, ...any) *sql.Row
-}) error {
-	return core.ValidateSchemaObjects(ctx, q, "jobs", currentJobsSchema, matchJobsDDL)
+func ValidateCurrentJobsSchema(ctx context.Context, q assignmentSchemaReader) error {
+	if err := core.ValidateSchemaObjects(ctx, q, "jobs", currentJobsSchema, matchJobsDDL); err != nil {
+		return err
+	}
+	return validateJobsAuxiliaryObjects(ctx, q)
+}
+
+func validateJobsAuxiliaryObjects(ctx context.Context, q assignmentSchemaReader) error {
+	var unexpected bool
+	err := q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE
+		tbl_name COLLATE NOCASE IN ('job_summaries','job_summary_history','job_blockers')
+		AND type IN ('index','trigger') AND sql IS NOT NULL
+		AND name<>'job_blockers_project_blocker')`).Scan(&unexpected)
+	if err != nil {
+		return err
+	}
+	if unexpected {
+		return core.Fail("schema_invalid", "The Jobs summary or blocker tables have an unexpected schema object.", 500)
+	}
+	return nil
 }
 
 // ValidateAssignmentProvenanceLayoutForBackup checks the writer's exact

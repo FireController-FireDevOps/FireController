@@ -410,45 +410,6 @@ func TestPreparedMessagesSnapshotCorruptionAndV1Upgrade(t *testing.T) {
 		})
 	}
 	assertImportSnapshot(t, f)
-	// Genuine predecessor domain fixture: preserve exact v1 tables and records,
-	// remove only additive v2 table/metadata before exercising actual startup upgrade.
-	t.Run("predecessor-v1", func(t *testing.T) {
-		old := newImportFixture(t)
-		jobs := preparedBatch(old.worker, 0)
-		original := checked[coordimport.Receipt](t, old.apply(jobs, old.preview(jobs), "jobs"), 200)
-		if original.Revision != 1 {
-			t.Fatal("v1 source fixture")
-		}
-		if _, err := old.store.DB().Exec(`DROP TABLE coordination_import_messages`); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := old.store.DB().Exec(`UPDATE metadata SET value='1' WHERE key='schema:coordination_import'`); err != nil {
-			t.Fatal(err)
-		}
-		assertImportSnapshot(t, old)
-		var before string
-		if err := old.store.DB().QueryRow(`SELECT item_json FROM coordination_import_records`).Scan(&before); err != nil {
-			t.Fatal(err)
-		}
-		if err := coordimport.EnsureSchema(context.Background(), old.store); err != nil {
-			t.Fatal(err)
-		}
-		var version, after string
-		var hasMessages bool
-		if err := old.store.DB().QueryRow(`SELECT value, EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='coordination_import_messages') FROM metadata WHERE key='schema:coordination_import'`).Scan(&version, &hasMessages); err != nil {
-			t.Fatal(err)
-		}
-		if version != "2" || !hasMessages {
-			t.Fatalf("v1 upgrade did not install v2 message provenance: version=%s table=%t", version, hasMessages)
-		}
-		if err := old.store.DB().QueryRow(`SELECT item_json FROM coordination_import_records`).Scan(&after); err != nil {
-			t.Fatal(err)
-		}
-		if before != after {
-			t.Fatal("v2 upgrade changed v1 original")
-		}
-		assertImportSnapshot(t, old)
-	})
 }
 
 func maximumMixedMessageBatch(worker, recipient string) coordimport.Batch {
@@ -628,49 +589,9 @@ func TestPreparedSnapshotRefusesLaterRevisionParent(t *testing.T) {
 
 // Keep the native names, columns, indexes and foreign-key bindings. Only the
 // relevant schema declaration differs in each disposable compatibility fixture.
-func redeclareMapping(t *testing.T, f *importFixture, table string, change func(string) string) {
-	t.Helper()
-	tx, err := f.store.DB().BeginTx(t.Context(), nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer tx.Rollback()
-	var ddl string
-	if err := tx.QueryRowContext(t.Context(), "SELECT sql FROM sqlite_schema WHERE type='table' AND name=?", table).Scan(&ddl); err != nil {
-		t.Fatal(err)
-	}
-	next := change(ddl)
-	if next == ddl {
-		t.Fatal("fixture did not change its schema declaration")
-	}
-	for _, query := range []string{
-		"ALTER TABLE " + table + " RENAME TO saved_mapping",
-		next,
-		"INSERT INTO " + table + " SELECT * FROM saved_mapping",
-		"DROP TABLE saved_mapping",
-	} {
-		if _, err := tx.ExecContext(t.Context(), query); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if err := tx.Commit(); err != nil {
-		t.Fatal(err)
-	}
-}
-
-func TestPreparedImportUsesExplicitBinaryMappingIdentity(t *testing.T) {
+func TestPreparedImportPreservesCaseSensitiveMappingIdentity(t *testing.T) {
 	f := newImportFixture(t)
 	recipient := f.workerFor(f.project, "Recipient")
-	for _, table := range []string{"coordination_import_records", "coordination_import_messages"} {
-		redeclareMapping(t, f, table, func(ddl string) string {
-			ddl = strings.Replace(ddl, "source_key TEXT NOT NULL", "source_key TEXT NOT NULL COLLATE NOCASE", 1)
-			return strings.Replace(ddl, "PRIMARY KEY(project_id,source,source_key)", "PRIMARY KEY(project_id,source,source_key COLLATE BINARY)", 1)
-		})
-		// A lookup-only index must not tighten the writer's key contract.
-		if _, err := f.store.DB().ExecContext(t.Context(), "CREATE INDEX "+table+"_lookup ON "+table+"(created_at)"); err != nil {
-			t.Fatal(err)
-		}
-	}
 	for i, key := range []string{"Root", "root"} {
 		b := messageBatch(f.worker, recipient, int64(i))
 		b.Messages[0].SourceKey = key
@@ -680,23 +601,6 @@ func TestPreparedImportUsesExplicitBinaryMappingIdentity(t *testing.T) {
 		if got.Counts.NewJobs != 1 || got.Counts.NewMessages != 1 {
 			t.Fatalf("case-distinct mapping identity collapsed: %+v", got.Counts)
 		}
-	}
-	assertImportSnapshot(t, f)
-}
-
-func TestPreparedImportSupportsImmediateBatchForeignKey(t *testing.T) {
-	f := newImportFixture(t)
-	recipient := f.workerFor(f.project, "Recipient")
-	for _, table := range []string{"coordination_import_records", "coordination_import_messages"} {
-		redeclareMapping(t, f, table, func(ddl string) string {
-			return strings.Replace(ddl, " DEFERRABLE INITIALLY DEFERRED", "", 1)
-		})
-	}
-	b := messageBatch(f.worker, recipient, 0)
-	b.Jobs = preparedBatch(f.worker, 0).Jobs
-	got := checked[coordimport.Receipt](t, f.apply(b, f.preview(b), "immediate-batch"), 200)
-	if got.Counts.NewJobs != 1 || got.Counts.NewMessages != 1 {
-		t.Fatalf("new mappings did not commit: %+v", got.Counts)
 	}
 	assertImportSnapshot(t, f)
 }

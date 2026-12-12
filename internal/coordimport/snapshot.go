@@ -44,7 +44,7 @@ func init() {
 // fragments. Keep the text out of the grouping sorter by passing only lengths.
 const snapshotItemByteCostSQL = `CASE WHEN ?1 THEN octet_length(item.item_json) ELSE fc_coordimport_utf8_bytes(item.item_json) END`
 
-func validateSnapshotBatchBytes(ctx context.Context, db SnapshotReader, version int) error {
+func validateSnapshotBatchBytes(ctx context.Context, db SnapshotReader) error {
 	var encoding string
 	if err := db.QueryRowContext(ctx, `PRAGMA encoding`).Scan(&encoding); err != nil {
 		return err
@@ -53,26 +53,6 @@ func validateSnapshotBatchBytes(ctx context.Context, db SnapshotReader, version 
 	case "UTF-8", "UTF-16le", "UTF-16be":
 	default:
 		return conflict()
-	}
-	if version == 1 {
-		// Preserve the predecessor's existing coarse backup check, not a new
-		// wire contract for its historical job-only batches.
-		scale := 1
-		if encoding != "UTF-8" {
-			scale = 2
-		}
-		var oversized bool
-		if err := db.QueryRowContext(ctx, `WITH item_costs(project_id,import_revision,cost) AS MATERIALIZED (
- SELECT project_id,import_revision,octet_length(item_json)/?1 FROM coordination_import_records
- )
- SELECT EXISTS(SELECT 1 FROM item_costs GROUP BY project_id COLLATE BINARY,import_revision HAVING sum(cost)>?2)`,
-			scale, snapshotApplyRequestBytes).Scan(&oversized); err != nil {
-			return err
-		}
-		if oversized {
-			return conflict()
-		}
-		return nil
 	}
 	items := `SELECT project_id,import_revision,0,` + snapshotItemByteCostSQL + ` FROM coordination_import_records item
  UNION ALL SELECT project_id,import_revision,1,` + snapshotItemByteCostSQL + ` FROM coordination_import_messages item`
@@ -289,25 +269,15 @@ func ValidateSnapshot(ctx context.Context, db SnapshotReader) error {
 	if missingJobMapping {
 		return conflict()
 	}
-	version, err := importVersion(ctx, db)
-	if err != nil {
+	if err = validateImportedMessageCoverage(ctx, db); err != nil {
 		return err
 	}
-	if err = validateImportedMessageCoverage(ctx, db, version); err != nil {
+	if err = validateMessageSnapshot(ctx, db, state, tx); err != nil {
 		return err
 	}
-	if version == 2 {
-		if err = validateMessageSnapshot(ctx, db, state, tx); err != nil {
-			return err
-		}
-	}
-	// Every retained mapping has already been matched to its exact batch.
-	// Count occupied groups once instead of scanning a project's mappings
-	// from the beginning for each of its revisions.
-	query := `SELECT project_id COLLATE BINARY,import_revision FROM coordination_import_records GROUP BY project_id COLLATE BINARY,import_revision`
-	if version == 2 {
-		query += ` UNION SELECT project_id COLLATE BINARY,import_revision FROM coordination_import_messages GROUP BY project_id COLLATE BINARY,import_revision`
-	}
+	// Count occupied groups once after matching each mapping to its batch.
+	query := `SELECT project_id COLLATE BINARY,import_revision FROM coordination_import_records GROUP BY project_id COLLATE BINARY,import_revision
+		UNION SELECT project_id COLLATE BINARY,import_revision FROM coordination_import_messages GROUP BY project_id COLLATE BINARY,import_revision`
 	var incomplete bool
 	if err = db.QueryRowContext(ctx, `SELECT (SELECT count(*) FROM coordination_import_batches)<>(SELECT count(*) FROM (`+query+`))`).Scan(&incomplete); err != nil {
 		return err
@@ -323,5 +293,5 @@ func ValidateSnapshot(ctx context.Context, db SnapshotReader) error {
 	if incomplete {
 		return conflict()
 	}
-	return validateSnapshotBatchBytes(ctx, db, version)
+	return validateSnapshotBatchBytes(ctx, db)
 }
