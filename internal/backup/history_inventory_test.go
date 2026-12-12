@@ -208,6 +208,13 @@ func historyInventorySeedPull(t *testing.T, store *core.Store) {
  INSERT INTO review_current_totals(project_id,pull_number,run_count,attempt_count,incomplete_run_count) VALUES('history-private',7,0,0,0)`); err != nil {
 		t.Fatal(err)
 	}
+	version, err := reviews.RetainQueueMembership(t.Context(), store.DB(), "history-private", []int64{7})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.DB().Exec(`INSERT INTO review_queue_snapshots VALUES('history-private','review_snapshot_11111111111111111111111111111111',?)`, version); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func TestHistoryInventoryV6RehashedReferenceGraphRefused(t *testing.T) {
