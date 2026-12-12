@@ -155,6 +155,9 @@ func (e *Engine) startAttempt(ctx context.Context, project, id string, draftRead
 			if errors.As(err, &refusal) && refusal.Code == "automation_authorization_changed" {
 				return holdOperation(ctx, tx, o, refusal.Code, at)
 			}
+			if o.Channel == "hosted" && continuationRefusalReason(err) == "configuration_changed" {
+				return holdOperation(ctx, tx, o, "configuration_changed", at)
+			}
 			return err
 		}
 		if err := requireExternalHostedSettled(ctx, tx, project, o.PullNumber, o.Channel); err != nil {
