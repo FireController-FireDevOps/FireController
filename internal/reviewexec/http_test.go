@@ -29,13 +29,28 @@ func newHTTPFixture(t *testing.T) *httpFixture { return newHTTPFixtureWithPolicy
 
 func newHTTPFixtureWithPolicy(t *testing.T, configured bool) *httpFixture {
 	t.Helper()
+	return newHTTPFixtureWithOpener(t, configured, openHTTPFixtureStore)
+}
+
+func openHTTPFixtureStore(t *testing.T, dir string) *core.Store {
+	t.Helper()
+	return fixturestore.Open(t, dir, "reviewexec-http", reviews.EnsureSchema, EnsureSchema)
+}
+
+func newHTTPFixtureWithOpener(t *testing.T, configured bool, openStore func(*testing.T, string) *core.Store) *httpFixture {
+	t.Helper()
 	dir := filepath.Join(t.TempDir(), "private")
 	phaseStarted := time.Now()
-	// The schema is built once per test process and copied: replaying every
-	// migration per fixture took about 5 s under race, which pushed this
-	// package past the 20-minute per-call cap on race shards.
-	store := fixturestore.Open(t, dir, "reviewexec-http", reviews.EnsureSchema, EnsureSchema)
+	store := openStore(t, dir)
 	t.Logf("fixture store open completed in %s", time.Since(phaseStarted))
+	phaseStarted = time.Now()
+	if err := reviews.EnsureSchema(context.Background(), store); err != nil {
+		t.Fatal(err)
+	}
+	if err := EnsureSchema(context.Background(), store); err != nil {
+		t.Fatalf("fixture execution schema after %s: %v", time.Since(phaseStarted), err)
+	}
+	t.Logf("fixture execution schema completed in %s", time.Since(phaseStarted))
 	phaseStarted = time.Now()
 	adminBytes, err := os.ReadFile(filepath.Join(dir, "bootstrap-admin.token"))
 	if err != nil {
