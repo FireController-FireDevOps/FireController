@@ -18,6 +18,9 @@ import (
 )
 
 var errAutomaticParentCycle = errors.New("automatic scheduling retained parent cycle")
+var errAutomaticPullHistoryLimit = errors.New("automatic scheduling retained pull history limit")
+
+const automaticPullHistoryLimitReason = "automatic_pull_history_limit"
 
 // Tag only validated project-local retained-data refusals. Public status codes
 // deliberately remain unchanged; storage_unavailable alone is not a safe reason
@@ -259,7 +262,7 @@ func appendAutomaticBasisFact(ctx context.Context, tx *sql.Tx, h stdhash.Hash, f
 	for rows.Next() {
 		count++
 		if count > 10000 {
-			return automaticProjectStateFailure("overloaded", "Automatic scheduling needs a narrower retained review scope.", 503)
+			return errors.Join(errAutomaticPullHistoryLimit, automaticProjectStateFailure("overloaded", "Automatic scheduling needs a narrower retained review scope.", 503))
 		}
 		values := make([]any, len(cols))
 		ptrs := make([]any, len(cols))
@@ -381,6 +384,13 @@ func automaticPlanningBasisChannel(ctx context.Context, tx *sql.Tx, project stri
 			continue
 		}
 		basis, err := automaticPullBasisAtRevision(ctx, tx, project, pull, channel, revision)
+		if errors.Is(err, errAutomaticPullHistoryLimit) {
+			// Only this PR exceeded the bounded digest. No substitute
+			// pull digest or eligible intent is created for that PR.
+			values = append(values, []any{pull, automaticPullHistoryLimitReason})
+			traceDecision(ctx, pull, heads[pull], "held", automaticPullHistoryLimitReason, 0)
+			continue
+		}
 		if err != nil {
 			return "", false, err
 		}
@@ -478,6 +488,9 @@ func (e *Engine) automaticPullSuppressionReason(ctx context.Context, tx *sql.Tx,
 		return "automatic_intent_already_served", nil
 	}
 	basis, err := automaticPullBasisChannel(ctx, tx, r.ProjectID, pull, r.Channel)
+	if errors.Is(err, errAutomaticPullHistoryLimit) {
+		return automaticPullHistoryLimitReason, nil
+	}
 	if err != nil {
 		return "", err
 	}
@@ -538,7 +551,7 @@ func automaticSourceProjectionMatches(ctx context.Context, tx *sql.Tx, project s
 	if err != nil {
 		return false, err
 	}
-	return head == plan.Pull.HeadSHA && baseRef == plan.Pull.BaseRef && base == plan.Pull.BaseSHA &&
+	return state == "open" && head == plan.Pull.HeadSHA && baseRef == plan.Pull.BaseRef && base == plan.Pull.BaseSHA &&
 		(display.IsDraft == nil || !*display.IsDraft), nil
 }
 
