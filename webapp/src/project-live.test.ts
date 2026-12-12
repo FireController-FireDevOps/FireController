@@ -15,10 +15,14 @@ function fixture() {
   const counts = new Map<string, number>(), subscriptions: (() => void)[] = [];
   const add = (suffix: QueryKey, active = true, prefix: QueryKey = key) => {
     const queryKey = [...prefix, ...suffix], id = JSON.stringify(queryKey);
-    client.setQueryData(queryKey, 'old'); counts.set(id, 0);
-    if (active) subscriptions.push(new QueryObserver(client, { queryKey, queryFn: async () => {
+    const queryFn = async () => {
       counts.set(id, counts.get(id)! + 1); return 'committed';
-    } }).subscribe(() => {}));
+    };
+    counts.set(id, 0);
+    // Inactive entries must still be fetchable so a read would reach the counter.
+    client.setQueryDefaults(queryKey, { queryFn });
+    client.setQueryData(queryKey, 'old');
+    if (active) subscriptions.push(new QueryObserver(client, { queryKey, queryFn }).subscribe(() => {}));
     return { reads: () => counts.get(id), state: () => client.getQueryState(queryKey) };
   };
   return { client, add, close: () => { subscriptions.forEach(stop => stop()); client.clear(); } };
@@ -97,6 +101,27 @@ describe('live private project views', () => {
       ]), new AbortController().signal);
       for (const query of [workers, pause, focus, notes, note, current, assessment]) expect(query.reads()).toBe(1);
       for (const query of [captured, inbox]) { expect(query.reads()).toBe(0); expect(query.state()?.isInvalidated).toBe(false); }
+    } finally { f.close(); }
+  });
+
+  it('refreshes active imported job views without crossing into message delivery', async () => {
+    const f = fixture();
+    const jobs = f.add(['jobs', '']);
+    const progress = f.add(['checkpoints', 'job_one', '']);
+    const closed = f.add(['job', 'job_closed'], false);
+    const inbox = f.add(['inbox', '']);
+    const worker = f.add(['worker', 'worker_one']);
+    try {
+      await refreshProjectMetadata(f.client, key, page([
+        { event_type: 'coordination.imported', resource_id: 'project' },
+      ]), new AbortController().signal);
+      for (const query of [jobs, progress]) expect(query.reads()).toBe(1);
+      expect(closed.reads()).toBe(0);
+      expect(closed.state()?.isInvalidated).toBe(true);
+      for (const query of [inbox, worker]) {
+        expect(query.reads()).toBe(0);
+        expect(query.state()?.isInvalidated).toBe(false);
+      }
     } finally { f.close(); }
   });
 

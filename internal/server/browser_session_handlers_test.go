@@ -24,7 +24,7 @@ func TestBrowserSessionRenewalAndSwitchResponseCookies(t *testing.T) {
 			testBrowserSessionResponseCookies(t, true)
 		})
 	})
-	t.Run("switch expires only overflow sibling", func(t *testing.T) {
+	t.Run("switch preserves all live siblings at capacity", func(t *testing.T) {
 		testBrowserSessionResponseCookies(t, false)
 	})
 }
@@ -104,11 +104,9 @@ func testBrowserSessionResponseCookies(t *testing.T, renew bool) {
 	targetID := strings.Repeat("e", 32)
 	source := login(t, sourceID, true)
 	cookies := []*http.Cookie{source}
-	siblingNames := make(map[string]bool)
 	for i := range 7 {
 		c := login(t, fmt.Sprintf("%032x", i+1), false)
 		cookies = append(cookies, c)
-		siblingNames[c.Name] = true
 	}
 	if renew {
 		// Advance past the login cookie's whole-second expiry resolution.
@@ -133,43 +131,39 @@ func testBrowserSessionResponseCookies(t *testing.T, renew bool) {
 		if got := len(jar.Cookies(r.URL)); got != len(cookies) {
 			t.Fatalf("switch started with %d cookies in jar; want %d", got, len(cookies))
 		}
+		refusal := httptest.NewRecorder()
+		a.switchBrowserSession(refusal, r)
+		if refusal.Code != http.StatusConflict {
+			t.Fatalf("capacity returned %d, want conflict", refusal.Code)
+		}
+		if len(refusal.Header().Values("Set-Cookie")) != 0 {
+			t.Fatal("capacity refusal changed the cookie jar")
+		}
+		// Model a sibling disconnect, then switch without evicting any
+		// remaining tab. The resulting target must be usable.
+		remaining := cookies[:len(cookies)-1]
+		r = request(http.MethodPost, "source", "/switch", sourceID, body, remaining...)
+		jar, err = cookiejar.New(nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		jar.SetCookies(r.URL, remaining)
 		w, out := serve(t, a.switchBrowserSession, r)
 		got := w.Result().Cookies()
-		if len(w.Header().Values("Set-Cookie")) != 2 || len(got) != 2 {
-			t.Fatal("switch did not emit exactly one cleanup cookie and one target cookie")
+		if len(got) != 1 || len(w.Header().Values("Set-Cookie")) != 1 {
+			t.Fatal("switch with capacity did not emit exactly one target cookie")
 		}
-		targetName := "fc-local-browser-" + targetID
-		var expiredSibling string
-		targetCookies := 0
-		for _, c := range got {
-			if c.Name == targetName {
-				targetCookies++
-				checkCookie(t, c, out, targetID, "target")
-			} else if !siblingNames[c.Name] || c.MaxAge != -1 || c.Value != "" || !c.Expires.Before(time.Now()) {
-				t.Fatal("switch cleanup did not expire a sibling while preserving the source")
-			} else {
-				expiredSibling = c.Name
-			}
-		}
-		if targetCookies != 1 {
-			t.Fatal("switch did not emit one target cookie")
-		}
+		checkCookie(t, got[0], out, targetID, "target")
 		jar.SetCookies(r.URL, got)
 		retained := make(map[string]string, len(cookies))
 		for _, c := range jar.Cookies(r.URL) {
 			retained[c.Name] = c.Value
 		}
-		if len(retained) != len(cookies) || len(jar.Cookies(r.URL)) != len(cookies) ||
-			retained[source.Name] != source.Value || retained[targetName] == "" {
-			t.Fatal("switch did not preserve the source and retain the target within the cookie limit")
+		if len(retained) != len(cookies) || retained[got[0].Name] != got[0].Value {
+			t.Fatal("switch did not retain the target within the cookie limit")
 		}
-		for _, previous := range cookies {
-			value, present := retained[previous.Name]
-			if previous.Name == expiredSibling {
-				if present {
-					t.Fatal("switch cleanup did not remove the overflow sibling from the cookie jar")
-				}
-			} else if !present || value != previous.Value {
+		for _, previous := range remaining {
+			if retained[previous.Name] != previous.Value {
 				t.Fatalf("switch changed a retained cookie: %s", previous.Name)
 			}
 		}

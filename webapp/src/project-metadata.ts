@@ -86,7 +86,9 @@ export async function refreshProjectMetadata(client: QueryClient, key: QueryKey,
 
   const all = page === undefined;
   const items = page?.items ?? [];
-  if (otherWorkerPages && (all || items.some(({ event_type: type }) => type === 'workers.created' || type === 'workers.retired'))) {
+  const refreshWorkerContinuations = all || items.some(({ event_type }) =>
+    event_type === 'workers.created' || event_type === 'workers.retired' || event_type === 'workers.renamed');
+  if (otherWorkerPages && refreshWorkerContinuations) {
     // An inactive order can become active again without a remount on Next.
     // Stale its cached pages, but never request superseded order cursors.
     await client.cancelQueries(otherWorkerPages);
@@ -104,19 +106,21 @@ export async function refreshProjectMetadata(client: QueryClient, key: QueryKey,
     add('reviews', 'current'); add('reviews', 'policy-assessment');
   }
   for (const { event_type: type, resource_id: id } of items) {
-    if (type.startsWith('map.')) {
+    if (type === 'project.presentation_changed') {
+      add('workers');
+    } else if (type === 'coordination.imported') {
+      // Import emits a single project notification, not one event per retained record.
+      for (const domain of ['jobs', 'job', 'checklist-current', 'checklist-history', 'checkpoint-latest', 'checkpoints', 'job-updates', 'thread']) add(domain);
+    } else if (type.startsWith('map.')) {
       add('map'); add('map-entry', id); add('map-history', id);
       // An entry rename/archive affects recorded references in current views.
       add('job-workstream');
-    } else if (type === 'job.created' || type === 'job.updated') {
+    } else if (type === 'job.created' || type === 'job.updated' || type === 'job.summary_replaced') {
       add('jobs'); add('job', id);
       // Captured revision labels must be compared with the new job revision.
       add('checklist-current', id); add('checkpoint-latest', id);
       // Assigned-job note lists depend on the job's current worker.
       add('notes');
-    } else if (type === 'coordination.imported') {
-      // Acknowledged imports do not emit recipient inbox resync events.
-      add('jobs'); add('thread');
     } else if (type === 'job.workstream_changed') {
       add('job-workstream', id); add('job-workstream-history', id);
     } else if (type === 'job.checkpointed') {
@@ -127,7 +131,7 @@ export async function refreshProjectMetadata(client: QueryClient, key: QueryKey,
       add('job-updates');
     } else if (type === 'job.checklist_replaced') {
       add('checklist-current', id); add('checklist-history', id);
-    } else if (type === 'workers.created' || type === 'workers.retired') {
+    } else if (type === 'workers.created' || type === 'workers.retired' || type === 'workers.renamed') {
       add('workers'); add('worker', id);
     } else if (type === 'worker.pause_changed') {
       add('worker-pause', id); add('worker-pause-history', id);
@@ -158,7 +162,11 @@ export async function refreshProjectMetadata(client: QueryClient, key: QueryKey,
         if (interrupted()) return;
         await client.invalidateQueries({ ...exact, refetchType: 'none' });
       }
-      await refreshEventQueries(client, prefix, viewLifetime, workerFirst !== undefined, found => { failures = found; });
+      // A presentation-only refresh replaces the revision-fenced first page.
+      // Its same-order continuation cursors remain pinned and valid.
+      if (!workerFirst || refreshWorkerContinuations) {
+        await refreshEventQueries(client, prefix, viewLifetime, workerFirst !== undefined, found => { failures = found; });
+      }
     } catch (error) {
       // Cache entries can disappear when the selected worker changes; only
       // classify reads that actually failed in this batch, not cached errors.
