@@ -669,7 +669,10 @@ func (e *Engine) finishRunChoice(ctx context.Context, r Run, repo int64, metadat
 					return
 				}
 				if state != "queued" && reason != "selection_changed" {
-					resultErr = e.settleAutomaticBasis(ctx, tx, r, pull, pull == 0 && reason == "repository_changed")
+					// A source failure did not evaluate any newly eligible work.
+					// Keep its hold on the accepted basis without settling a newer one.
+					acceptedOnly := pull == 0 && (reason == "repository_changed" || choice.sourceReason != "")
+					resultErr = e.settleAutomaticBasis(ctx, tx, r, pull, acceptedOnly)
 				}
 			}()
 			if choice.state == "held" {
