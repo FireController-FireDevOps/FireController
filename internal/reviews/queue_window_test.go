@@ -451,8 +451,9 @@ func TestQueueWindowDefaultAllWireAndContinuation(t *testing.T) {
 			t.Fatalf("all-queue page %d: %d %s", limit, current.Code, current.Body.String())
 		}
 		var wire struct {
-			Cursor string                       `json:"cursor"`
-			Items  []map[string]json.RawMessage `json:"items"`
+			Cursor  string                       `json:"cursor"`
+			HasMore bool                         `json:"has_more"`
+			Items   []map[string]json.RawMessage `json:"items"`
 		}
 		var envelope map[string]json.RawMessage
 		if err := json.Unmarshal(current.Body.Bytes(), &wire); err != nil {
@@ -479,6 +480,9 @@ func TestQueueWindowDefaultAllWireAndContinuation(t *testing.T) {
 			if wire.Cursor == "" {
 				t.Fatal("first page must issue a legacy cursor")
 			}
+		}
+		if wire.HasMore != (limit == 1) {
+			t.Fatalf("all-queue page %d has_more=%t", limit, wire.HasMore)
 		}
 		assertKeys(envelope, keys)
 		for _, item := range wire.Items {
