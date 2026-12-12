@@ -731,6 +731,10 @@ func (e *Engine) planAutomaticProject(ctx context.Context, tx *sql.Tx, project, 
 	// floor or an actually occupied provider lane prevents any start. A PR's
 	// own Hosted cooldown is not evidence that unrelated PRs must wait.
 	if ready, err := e.sourceCandidateDue(ctx, tx, Operation{}, c); err != nil {
+		if ctx.Err() == nil && isWaitUnavailable(err) {
+			traceReason(ctx, "source_credential_wait_unavailable")
+			return nil, nil
+		}
 		return nil, err
 	} else if !ready {
 		traceReason(ctx, "source_credential_wait")
@@ -740,6 +744,10 @@ func (e *Engine) planAutomaticProject(ctx context.Context, tx *sql.Tx, project, 
 	if channel == "cli" {
 		due, err := cliAccountRetryDeadline(ctx, tx, capability, e.sampleExecutionTime())
 		if err != nil {
+			if ctx.Err() == nil && isWaitUnavailable(err) {
+				traceReason(ctx, "provider_account_wait_unavailable")
+				return nil, nil
+			}
 			return nil, err
 		}
 		if e.sampleExecutionTime().Before(due) {
