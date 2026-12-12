@@ -224,6 +224,9 @@ func TestPublicSiteSparseHistoryRefreshUnderOrdinaryWrites(t *testing.T) {
 	}
 	snapshot := publicWindowArchive(t, f, 1, []PullInput{pull})
 	historical := historyMigrationRead(t, f, "/pulls/1?snapshot="+snapshot)
+	if historical.Status != http.StatusOK {
+		t.Fatalf("initial pinned historical read returned HTTP %d", historical.Status)
+	}
 	if err := EnsureSchema(t.Context(), f.store); err != nil {
 		t.Fatal("current-run index failed startup validation", err)
 	}
