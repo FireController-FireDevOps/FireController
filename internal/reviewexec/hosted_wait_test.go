@@ -1124,21 +1124,21 @@ func TestHostedContinuationSupersessionUsesAcceptedEventFloor(t *testing.T) {
 				AND event_type IN('review.requested','review.selection_requested')`, attemptProject, prior).Scan(&accepted); err != nil || accepted <= 0 {
 				t.Fatalf("fixture did not identify the accepted event: %d %v", accepted, err)
 			}
-			check := func(floor int64, want bool) {
+			check := func(floor int64, child string, want bool) {
 				t.Helper()
 				tx, err := f.store.DB().BeginTx(t.Context(), nil)
 				if err != nil {
 					t.Fatal(err)
 				}
 				defer tx.Rollback()
-				got, err := hostedContinuationSuperseded(t.Context(), tx, &hostedContinuation{Project: attemptProject, Event: floor}, front)
+				got, err := hostedContinuationSuperseded(t.Context(), tx, &hostedContinuation{Project: attemptProject, Event: floor, Child: child}, front)
 				if err != nil || got != want {
 					t.Fatalf("event floor %d: superseded=%t, want %t, err=%v", floor, got, want, err)
 				}
 			}
 			// At the exact acceptance boundary an explicit selection has
 			// not created a separate, legitimately newer child request.
-			check(accepted, false)
+			check(accepted, "", false)
 			if kind == "explicit selection" {
 				selectionNext(t, f, &refreshTestReader{})
 				run := selectionRead(t, f, prior)
@@ -1146,15 +1146,19 @@ func TestHostedContinuationSupersessionUsesAcceptedEventFloor(t *testing.T) {
 					t.Fatal("expected a selected same-target operation", run)
 				}
 				timerControl(t, f, run.OperationID, "cancel", "cancel-before-floor")
+				// The owned child is not newer independent work; its own
+				// event would count if this were another continuation.
+				check(accepted, run.OperationID, false)
+				check(accepted, "", true)
 			}
 			var floor int64
 			if err := f.store.DB().QueryRow("SELECT max(sequence) FROM events").Scan(&floor); err != nil || floor < accepted {
 				t.Fatalf("missing archived cutoff: %d %v", floor, err)
 			}
-			check(floor, false)
-			check(floor+1, false)
+			check(floor, "", false)
+			check(floor+1, "", false)
 			request("same-target-after")
-			check(floor, true)
+			check(floor, "", true)
 		})
 	}
 }

@@ -428,7 +428,7 @@ func (*IntentSourceChanged) Error() string {
 	return "review intent comparison changed before external action"
 }
 
-func (e *Engine) replacePreparingIntentOnce(ctx context.Context, operation Operation, attempt Attempt, source SourceObservation, retryableRollback *bool) (Operation, error) {
+func (e *Engine) replacePreparingIntentOnce(ctx context.Context, operation Operation, attempt Attempt, source SourceObservation, retryableRollback, transactionEntered *bool) (Operation, error) {
 	var result Operation
 	observed, valid := attemptRecordedTime(source.ObservedAt)
 	now := e.sampleExecutionTime()
@@ -438,6 +438,7 @@ func (e *Engine) replacePreparingIntentOnce(ctx context.Context, operation Opera
 	entered, callbackFailed := false, false
 	err := e.store.BackgroundWrite(ctx, func(ctx context.Context, tx *sql.Tx) (writeErr error) {
 		entered = true
+		*transactionEntered = true
 		defer func() { callbackFailed = writeErr != nil }()
 		o, err := readOperation(ctx, tx, operation.ProjectID, operation.ID)
 		if err != nil {
@@ -566,11 +567,10 @@ func (e *Engine) replacePreparingIntent(ctx context.Context, operation Operation
 	local, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	var result Operation
-	attempted := false
+	transactionEntered := false
 	err := retryRunSelectionLocal(local, func() error {
-		attempted = true
 		safeRetry := false
-		next, err := e.replacePreparingIntentOnce(local, operation, attempt, source, &safeRetry)
+		next, err := e.replacePreparingIntentOnce(local, operation, attempt, source, &safeRetry, &transactionEntered)
 		if err == nil {
 			result = next
 			return nil
@@ -579,6 +579,8 @@ func (e *Engine) replacePreparingIntent(ctx context.Context, operation Operation
 		// Recover only the exact durable source/attempt handoff with a fresh read.
 		if recorded, ok := e.recordedIntentReplacement(local, operation, attempt, source); ok {
 			result = recorded
+			e.notifyOperation(operation.ID)
+			e.notifyOperation(result.ID)
 			return nil
 		}
 		var failure *core.Error
@@ -590,7 +592,7 @@ func (e *Engine) replacePreparingIntent(ctx context.Context, operation Operation
 		}
 		return err
 	})
-	if err != nil && !attempted && ctx.Err() != nil {
+	if err != nil && !transactionEntered && ctx.Err() != nil {
 		return Operation{}, &unusedSourceRetryShutdown{ctx.Err()}
 	}
 	return result, err
@@ -634,6 +636,18 @@ func (e *Engine) recordedIntentReplacement(ctx context.Context, operation Operat
 		return err
 	})
 	return result, err == nil
+}
+
+// HasAutomaticPreparationLineage is a read-only early source-lookup check.
+// Replacement still requires the supervisor and transaction admission checks.
+func (e *Engine) HasAutomaticPreparationLineage(ctx context.Context, operation Operation) (bool, error) {
+	var selected string
+	err := e.readAdmission(ctx, func(ctx context.Context, tx *sql.Tx) error {
+		var err error
+		selected, err = automaticOperationSelection(ctx, tx, operation)
+		return err
+	})
+	return err == nil && selected != "", err
 }
 
 func automaticOperationSelection(ctx context.Context, tx *sql.Tx, o Operation) (string, error) {
