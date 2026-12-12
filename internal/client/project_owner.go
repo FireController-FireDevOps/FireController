@@ -95,6 +95,10 @@ func ValidateConfigureReviewExecution(r ConfigureReviewExecutionRequest) error {
 	if r.ExpectedRevision < 0 || r.ExpectedRevision == math.MaxInt64 || !validExecutionIdentifier(r.CapabilityID) || !oneReviewOf(r.Mode, "independent", "stacked") || r.QueueSortMode != "" && !oneReviewOf(r.QueueSortMode, "auto", "manual") || r.Queue == nil || !ownerChannels(r.Channels) {
 		return mutationValidation()
 	}
+	if body, err := json.Marshal(r); err != nil || len(body) > 256<<10 {
+		return mutationValidation()
+	}
+
 	seen := map[int64]bool{}
 	for _, n := range r.Queue {
 		if !validPullNumber(n) || seen[n] {

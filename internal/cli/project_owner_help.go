@@ -27,7 +27,7 @@ func ownerManagementHelp(operation string) (operationHelpResponse, bool) {
 		out.Usage += " --file CONFIG_JSON --key KEY"
 		out.Required = []string{"--file (owner-private absolute JSON path)", "--key KEY"}
 		out.FileExample = map[string]any{"expected_revision": 1, "capability_id": "configured-capability", "mode": "stacked", "queue": []int{42}, "channels": []string{"cli", "hosted"}, "paused": false}
-		out.Semantics = append(out.Semantics, "Project manager; full execution replacement. Read reviews execution and preserve unrelated fields. queue must retain at least one PR. Preserve the current capability_id; capability installation and initial binding are instance-owned. Existing limits/history remain; this requests no review.")
+		out.Semantics = append(out.Semantics, "Project managers can replace execution configuration and its Delivery membership. Read reviews execution for the current revision and preserve the current capability_id. An empty queue is valid. The operation preserves retained history and review controls.")
 	case "workers retirement", "workers retire":
 		out.Usage += " WORKER_ID"
 		out.Required = []string{"WORKER_ID"}

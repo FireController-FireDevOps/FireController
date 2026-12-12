@@ -33,10 +33,14 @@ func ownerManagementDestructive(name string) bool {
 	return ownerManagementWrite(name) && name != "worker_create" && name != "project_credential_grant"
 }
 func ownerDecode(raw json.RawMessage, out any, required ...string) bool {
+	return ownerDecodeBounded(32<<10, raw, out, required...)
+}
+
+func ownerDecodeBounded(bound int, raw json.RawMessage, out any, required ...string) bool {
 	if len(raw) == 0 {
 		raw = []byte("{}")
 	}
-	if len(raw) > 32<<10 || strictjson.Decode(raw, out) != nil {
+	if len(raw) > bound || strictjson.Decode(raw, out) != nil {
 		return false
 	}
 	var fields map[string]json.RawMessage
@@ -110,7 +114,7 @@ func ownerManagementArguments(name string, raw json.RawMessage) (arguments, erro
 	case "review_policy_configure":
 		valid = ownerDecode(body, &in.policy, "expected_revision", "required_channels", "max_review_files", "paused_channels") && client.ValidateConfigureReviewPolicy(in.policy) == nil
 	case "review_execution_configure":
-		valid = ownerDecode(body, &in.execution, "expected_revision", "capability_id", "mode", "queue", "channels", "paused") && client.ValidateConfigureReviewExecution(in.execution) == nil
+		valid = ownerDecodeBounded(256<<10, body, &in.execution, "expected_revision", "capability_id", "mode", "queue", "channels", "paused") && client.ValidateConfigureReviewExecution(in.execution) == nil
 	case "worker_create":
 		valid = ownerDecode(body, &in.worker, "name") && client.ValidateCreateWorker(in.worker) == nil
 	case "project_credential_grant":

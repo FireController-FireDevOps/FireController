@@ -16,7 +16,7 @@ import (
 const maxExecutionConfigurationBytes = 256 << 10
 
 func validateConfigurationShape(c Configuration) error {
-	if !identifier.MatchString(c.CapabilityID) || c.ExpectedRevision == nil || *c.ExpectedRevision < 0 || c.Mode != "independent" && c.Mode != "stacked" || c.Queue == nil || len(encoded(c)) > maxExecutionConfigurationBytes || len(c.Channels) == 0 || len(c.Channels) > 2 {
+	if !identifier.MatchString(c.CapabilityID) || c.ExpectedRevision == nil || *c.ExpectedRevision < 0 || c.Mode != "independent" && c.Mode != "stacked" || c.Queue == nil || len(c.Channels) == 0 || len(c.Channels) > 2 {
 		return invalid()
 	}
 	if c.QueueSortMode != "" && c.QueueSortMode != "manual" && c.QueueSortMode != "auto" {
@@ -62,6 +62,9 @@ func (e *Engine) Configure(ctx context.Context, scope core.Scope, key string, c 
 	if err := validateConfigurationShape(c); err != nil {
 		return nil, err
 	}
+	if len(encoded(c)) > maxExecutionConfigurationBytes {
+		return nil, invalid()
+	}
 	return e.store.Mutate(ctx, scope, core.Mutation{Operation: "reviews.configure", Target: "configuration", Key: key, Request: c}, func(ctx context.Context, tx *sql.Tx) (any, error) {
 		var revision int64
 		if err := tx.QueryRowContext(ctx, `SELECT COALESCE(MAX(revision),0) FROM review_execution_config WHERE project_id=?`, scope.ProjectID).Scan(&revision); err != nil {
@@ -104,6 +107,9 @@ func (e *Engine) Configure(ctx context.Context, scope core.Scope, key string, c 
 // persistConfiguration records the configuration and its Delivery projection
 // under the same revision guard and transaction as default round enrollment.
 func (e *Engine) persistConfiguration(ctx context.Context, tx *sql.Tx, scope core.Scope, previous, c Configuration, revision, restore int64, retired *reviews.RetiredPull) (Receipt, error) {
+	if len(encoded(c)) > maxExecutionConfigurationBytes {
+		return Receipt{}, invalid()
+	}
 	if revision == math.MaxInt64 {
 		return Receipt{}, core.Fail("revision_exhausted", "The execution configuration revision cannot advance further.", 409)
 	}
