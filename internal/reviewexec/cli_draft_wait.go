@@ -91,6 +91,14 @@ func (e *Engine) checkCLIDraft(ctx context.Context, o Operation, drivers map[str
 		if err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM review_selections WHERE project_id=? AND operation_id=?)`, o.ProjectID, o.ID).Scan(&selected); err != nil || selected {
 			return err
 		}
+		automatic, err := automaticOperationSelection(ctx, tx, current)
+		if err != nil {
+			return err
+		}
+		selected = automatic != ""
+		if selected {
+			return nil
+		}
 		execution, err = e.currentExecutionContext(ctx, tx, current)
 		return err
 	})
