@@ -562,11 +562,22 @@ func pruneHistorySnapshots(ctx context.Context, p *pass, refs historyReferences,
 		p.deleted["review_snapshots"] += n
 		return nil
 	}
+	// Seek by the per-project unique revision before checking references.
+	// Advance past every examined row, even if the whole page stays pinned.
+	var after int64
 	for {
-		var snapshots int64
+		var examined, snapshots int64
+		var through sql.NullInt64
 		err := p.store.BackgroundWrite(ctx, func(ctx context.Context, tx *sql.Tx) error {
-			q := "DELETE FROM review_snapshots WHERE rowid IN (SELECT s.rowid FROM review_snapshots s WHERE " + where + " ORDER BY s.rowid LIMIT ?)"
-			result, err := tx.ExecContext(ctx, q, project, BatchRows)
+			page := "SELECT count(*),max(revision) FROM (SELECT revision FROM review_snapshots WHERE project_id=? AND revision>? AND revision<" + fence + " ORDER BY revision LIMIT ?)"
+			if err := tx.QueryRowContext(ctx, page, project, after, BatchRows).Scan(&examined, &through); err != nil {
+				return err
+			}
+			if !through.Valid {
+				return nil
+			}
+			q := "DELETE FROM review_snapshots WHERE rowid IN (SELECT s.rowid FROM review_snapshots s WHERE " + where + " AND s.revision>? AND s.revision<=?)"
+			result, err := tx.ExecContext(ctx, q, project, after, through.Int64)
 			if err != nil {
 				return err
 			}
@@ -577,9 +588,10 @@ func pruneHistorySnapshots(ctx context.Context, p *pass, refs historyReferences,
 			return fmt.Errorf("history snapshot removal: %w", err)
 		}
 		p.deleted["review_snapshots"] += snapshots
-		if snapshots == 0 {
+		if examined < BatchRows {
 			return nil
 		}
+		after = through.Int64
 		if err = wait(ctx, p.yield); err != nil {
 			return err
 		}

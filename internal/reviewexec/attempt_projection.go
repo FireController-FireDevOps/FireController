@@ -76,6 +76,9 @@ func publishJournalAttempt(ctx context.Context, tx *sql.Tx, attempt Attempt, met
 		if err == nil && !unused {
 			original, unused, err = historicalUnusedPreparationOperation(ctx, tx, operation, attempt)
 		}
+		if err == nil && !unused {
+			original, unused, err = historicalSourceRetryOperation(ctx, tx, operation, attempt)
+		}
 		if err != nil {
 			if errors.Is(err, sql.ErrNoRows) || isWaitUnavailable(err) {
 				return reviews.Receipt{}, publicationConflict()
