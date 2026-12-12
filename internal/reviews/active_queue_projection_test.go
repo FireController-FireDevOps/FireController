@@ -6,7 +6,6 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/url"
 	"reflect"
@@ -439,12 +438,12 @@ func TestActiveQueueProjectionCandidateBackfillAndPinnedSeek(t *testing.T) {
 	}
 }
 
-func TestActiveQueueProjectionMigratesAndPaginatesThroughWriter(t *testing.T) {
+func TestActiveQueueProjectionBuildsAndPaginatesThroughWriter(t *testing.T) {
 	f := newAPIFixture(t)
-	exerciseActiveQueueProjectionMigration(t, f, nil)
+	exerciseActiveQueueProjectionPublication(t, f, nil)
 }
 
-func exerciseActiveQueueProjectionMigration(t *testing.T, f *apiFixture, beforeMigration func()) {
+func exerciseActiveQueueProjectionPublication(t *testing.T, f *apiFixture, beforeInstall func()) {
 	t.Helper()
 	ctx := t.Context()
 	base := importBase(f) + "/queue/active"
@@ -464,18 +463,18 @@ func exerciseActiveQueueProjectionMigration(t *testing.T, f *apiFixture, beforeM
 	if len(first.Items) != 1 || first.Items[0].Number != 1 || !first.HasMore || first.Cursor == "" {
 		t.Fatalf("unqualified predecessor page: %+v", first)
 	}
-	if beforeMigration != nil {
-		beforeMigration()
+	if beforeInstall != nil {
+		beforeInstall()
 	}
 	if err := EnsureActiveQueueProjectionSchema(ctx, f.store); err != nil {
 		t.Fatal(err)
 	}
 	if err := EnsureActiveQueueProjectionSchema(ctx, f.store); err != nil {
-		t.Fatal("restart compatibility", err)
+		t.Fatal("restart validation", err)
 	}
 	continuation := base + "?limit=1&cursor=" + url.QueryEscape(first.Cursor)
 	if r := read(continuation); r.SnapshotID != first.SnapshotID || len(r.Items) != 1 || r.Items[0].Number != 3 || r.HasMore {
-		t.Fatalf("predecessor cursor did not survive migration: %+v", r)
+		t.Fatalf("pinned cursor changed on projection initialization: %+v", r)
 	}
 	update := queueEditRequest(first.Revision, []QueuePullInput{{Number: 2, Title: "now open", State: "open", CIState: "unknown", Mergeability: "unknown"}}, []RetiredPull{{Number: 1, Reason: "defunct"}})
 	if w := queueEditHTTP(f, update, "active-domain-real-write"); w.Code != 201 {
@@ -587,14 +586,11 @@ func testActiveQueueProjectionReactivation(t *testing.T, inertNumber int64) {
 	}
 }
 
-func TestMigrateInstalledActiveQueueProjectionDoesNotInstallAbsentDomain(t *testing.T) {
+func TestValidateInstalledActiveQueueProjectionLeavesOptionalCatalogAbsent(t *testing.T) {
 	ctx := t.Context()
 	f := newAPIFixture(t)
 	db := f.store.DB()
-	if err := ensureActiveQueueProjectionSchema(ctx, f.store, true); !errors.Is(err, errActiveQueueProjectionAbsent) {
-		t.Fatalf("schema normalization erased the optional-absence signal: %v", err)
-	}
-	if err := MigrateInstalledActiveQueueProjectionSchema(ctx, f.store); err != nil {
+	if err := ValidateInstalledActiveQueueProjectionSchema(ctx, f.store); err != nil {
 		t.Fatalf("absent projection must not block startup: %v", err)
 	}
 	state := func() (stamp, objects int) {
@@ -612,100 +608,12 @@ func TestMigrateInstalledActiveQueueProjectionDoesNotInstallAbsentDomain(t *test
 	if _, err := db.Exec(`CREATE TABLE review_active_queue_versions(id TEXT)`); err != nil {
 		t.Fatal(err)
 	}
-	err := MigrateInstalledActiveQueueProjectionSchema(ctx, f.store)
-	if err == nil || errors.Is(err, errActiveQueueProjectionAbsent) {
+	err := ValidateInstalledActiveQueueProjectionSchema(ctx, f.store)
+	if err == nil {
 		t.Fatalf("partial projection was treated as ordinary absence: %v", err)
 	}
 	if stamp, objects := state(); stamp != 0 || objects != 1 {
 		t.Fatalf("refused partial projection was changed: %d/%d", stamp, objects)
-	}
-}
-
-func TestActiveQueueProjectionV1UpgradeRetainsExactLinks(t *testing.T) {
-	f := newAPIFixture(t)
-	p := samplePull(1, "one")
-	p.State = "open"
-	q := samplePull(2, "two")
-	q.State = "open"
-	f.observe(t, reviewRequest(0, []PullInput{p, q}), "projection-v1-authority")
-	base := importBase(f) + "/queue/active"
-	first := f.call("GET", base+"?limit=1", f.readToken, "", nil)
-	var before ActiveQueueResponse
-	if first.Code != 200 || json.Unmarshal(first.Body.Bytes(), &before) != nil || before.Cursor == "" || len(before.Items) != 1 || before.Items[0].Number != 1 {
-		t.Fatalf("old-layout page: %d %s", first.Code, first.Body)
-	}
-	ctx := t.Context()
-	if err := f.store.EnsureSchema(ctx, ActiveQueueProjectionDomain, activeQueueProjectionDDL); err != nil {
-		t.Fatal(err)
-	}
-	var snapshot string
-	if err := f.store.DB().QueryRow(`SELECT snapshot_id FROM review_workspace WHERE project_id=?`, f.project).Scan(&snapshot); err != nil {
-		t.Fatal(err)
-	}
-	wire, err := json.Marshal([]activeQueuePair{{Position: 0, Number: 1}, {Position: 1, Number: 2}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	sum := sha256.Sum256(wire)
-	version := hex.EncodeToString(sum[:])
-	for _, row := range []struct {
-		query string
-		args  []any
-	}{
-		{`INSERT INTO review_active_queue_versions(project_id,id,member_count) VALUES(?,?,2)`, []any{f.project, version}},
-		{`INSERT INTO review_active_queue_positions VALUES(?,?,0,1),(?,?,1,2)`, []any{f.project, version, f.project, version}},
-		{`INSERT INTO review_active_queue_snapshots VALUES(?,?,?)`, []any{f.project, snapshot, version}},
-	} {
-		if _, err := f.store.DB().Exec(row.query, row.args...); err != nil {
-			t.Fatal(err)
-		}
-	}
-
-	if _, err := f.store.DB().Exec(`CREATE INDEX unexpected_v1_projection_index ON review_active_queue_versions(member_count)`); err != nil {
-		t.Fatal(err)
-	}
-	if err := MigrateInstalledActiveQueueProjectionSchema(ctx, f.store); err == nil {
-		t.Fatal("accepted unexpected v1 projection schema object")
-	}
-	if _, err := f.store.DB().Exec(`DROP INDEX unexpected_v1_projection_index; UPDATE review_active_queue_versions SET member_count=3`); err != nil {
-		t.Fatal(err)
-	}
-	if err := MigrateInstalledActiveQueueProjectionSchema(ctx, f.store); err == nil {
-		t.Fatal("accepted invalid retained v1 facts")
-	}
-	var stamp string
-	var columns int
-	if err := f.store.DB().QueryRow(`SELECT value FROM metadata WHERE key='schema:review_active_queue_projection'`).Scan(&stamp); err != nil || stamp != "1" {
-		t.Fatal("failed upgrade altered predecessor stamp", stamp, err)
-	}
-	if err := f.store.DB().QueryRow(`SELECT count(*) FROM pragma_table_info('review_active_queue_snapshots') WHERE name='snapshot_revision'`).Scan(&columns); err != nil || columns != 0 {
-		t.Fatal("failed upgrade retained pending DDL", columns, err)
-	}
-	if _, err := f.store.DB().Exec(`UPDATE review_active_queue_versions SET member_count=2`); err != nil {
-		t.Fatal(err)
-	}
-	if err := MigrateInstalledActiveQueueProjectionSchema(ctx, f.store); err != nil {
-		t.Fatal(err)
-	}
-	if err := MigrateInstalledActiveQueueProjectionSchema(ctx, f.store); err != nil {
-		t.Fatal("v2 restart", err)
-	}
-	next := f.call("GET", base+"?limit=1&cursor="+url.QueryEscape(before.Cursor), f.readToken, "", nil)
-	var continuation ActiveQueueResponse
-	if next.Code != 200 || json.Unmarshal(next.Body.Bytes(), &continuation) != nil ||
-		continuation.SnapshotID != snapshot || len(continuation.Items) != 1 || continuation.Items[0].Number != 2 || continuation.HasMore {
-		t.Fatalf("valid old-snapshot signed continuation failed: %d %s", next.Code, next.Body)
-	}
-	var linked string
-	var revision int
-	if err := f.store.DB().QueryRow(`SELECT version_id,snapshot_revision FROM review_active_queue_snapshots WHERE project_id=? AND snapshot_id=?`, f.project, snapshot).Scan(&linked, &revision); err != nil || linked != version || revision != 1 {
-		t.Fatal(linked, revision, err)
-	}
-	if _, err := f.store.DB().Exec(`UPDATE review_active_queue_snapshots SET snapshot_revision=2 WHERE project_id=? AND snapshot_id=?`, f.project, snapshot); err != nil {
-		t.Fatal(err)
-	}
-	if err := ValidateActiveQueueProjectionImage(ctx, f.store.DB(), false); err == nil {
-		t.Fatal("signed projection image accepted a copied revision not bound to its source")
 	}
 }
 
@@ -993,10 +901,10 @@ func TestReviewTopologyPruneUsesSharedExactCommittedFloorBudget(t *testing.T) {
 	}
 }
 
-func TestActiveQueueTreeMigratesExactV2CursorAndBoundsRealWrite(t *testing.T) {
+func TestActiveQueueTreePreservesPinnedCursorAndBoundsRealWrite(t *testing.T) {
 	f := newAPIFixture(t)
 	ctx := t.Context()
-	if err := f.store.EnsureSchema(ctx, ActiveQueueProjectionDomain, activeQueueProjectionDDL, activeQueueProjectionRevisionMigration()); err != nil {
+	if err := EnsureActiveQueueProjectionSchema(ctx, f.store); err != nil {
 		t.Fatal(err)
 	}
 	// Seed valid accumulated state directly at the history-writer boundary,
@@ -1017,7 +925,7 @@ func TestActiveQueueTreeMigratesExactV2CursorAndBoundsRealWrite(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer tx.Rollback()
-		const snapshot = "projection-v2-large-fixture"
+		const snapshot = "projection-large-fixture"
 		digest := sha256.Sum256([]byte(snapshot))
 		if _, err := tx.ExecContext(ctx, `INSERT INTO review_snapshots
 			(project_id,snapshot_id,revision,repository_id,source,observed_at,recorded_at,payload_sha256)
@@ -1050,17 +958,17 @@ func TestActiveQueueTreeMigratesExactV2CursorAndBoundsRealWrite(t *testing.T) {
 	continuation := base + "?limit=2&cursor=" + url.QueryEscape(old.Cursor)
 	oldTail := read(continuation)
 	if len(oldTail.Items) != 2 || oldTail.Items[0].Number != 3 || oldTail.Items[0].Position != 2 {
-		t.Fatalf("not a sparse V2 fixture %+v", oldTail)
+		t.Fatalf("not a sparse active queue %+v", oldTail)
 	}
 	var n int
-	if err := db.QueryRow(`SELECT count(*) FROM review_active_queue_positions`).Scan(&n); err != nil || n != 10000 {
-		t.Fatalf("V2 physical rows=%d, %v", n, err)
+	if err := db.QueryRow(`SELECT count(*) FROM review_active_queue_positions`).Scan(&n); err != nil || n != 0 {
+		t.Fatalf("unexpected flat position rows=%d, %v", n, err)
 	}
-	if err := MigrateInstalledActiveQueueProjectionSchema(ctx, f.store); err != nil {
+	if err := ValidateInstalledActiveQueueProjectionSchema(ctx, f.store); err != nil {
 		t.Fatal(err)
 	}
 	if got := read(continuation); !reflect.DeepEqual(oldTail, got) {
-		t.Fatalf("V2 cursor changed on migration: old=%+v new=%+v", oldTail, got)
+		t.Fatalf("pinned cursor changed after startup validation: old=%+v new=%+v", oldTail, got)
 	}
 	conn, err := db.Conn(ctx)
 	if err != nil {

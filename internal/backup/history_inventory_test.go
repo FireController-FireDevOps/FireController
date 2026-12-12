@@ -1343,62 +1343,25 @@ func TestSignedReviewBackupRequiresIndexedProjectionRevision(t *testing.T) {
 	}
 }
 
-func TestSignedReviewBackupRefusesNonIntegerPendingProjectionPositions(t *testing.T) {
+func TestSignedReviewBackupRefusesFlatRowsInCurrentProjection(t *testing.T) {
 	f := historyInventoryRunOrderFixture(t)
 	ctx := t.Context()
 	if err := reviews.EnsureActiveQueueProjectionSchema(ctx, f.store); err != nil {
 		t.Fatal(err)
 	}
-	// Recreate the exact supported predecessor shape, with valid V2 position
-	// rows independently projected from retained historical facts.
-	for _, ddl := range []string{
-		`INSERT OR IGNORE INTO review_active_queue_positions(project_id,version_id,position,number)
-		SELECT a.project_id,a.version_id,p.position,p.number FROM review_active_queue_snapshots a
-		JOIN review_pulls p USING(project_id,snapshot_id)
-		WHERE p.state='open' AND p.delivery_selected=1 AND NOT EXISTS (
-		 SELECT 1 FROM review_retired_pulls r WHERE (r.project_id,r.snapshot_id,r.number)=(p.project_id,p.snapshot_id,p.number))`,
-		`DROP TABLE review_active_queue_node_gc`,
-		`DROP TABLE review_active_queue_roots`,
-		`DELETE FROM review_active_queue_nodes`,
-		`DROP TABLE review_active_queue_nodes`,
-		`UPDATE metadata SET value='2' WHERE key='schema:review_active_queue_projection'`,
-	} {
-		if _, err := f.store.DB().Exec(ddl); err != nil {
-			t.Fatal(err)
-		}
-	}
-
-	id := strings.Repeat("9", 64)
-	if err := f.store.BackgroundWrite(ctx, func(ctx context.Context, tx *sql.Tx) error {
-		if _, err := tx.ExecContext(ctx, `INSERT INTO review_active_queue_versions(project_id,id,member_count,gc_pending) VALUES(?,?,2,1)`, f.project, id); err != nil {
-			return err
-		}
-		_, err := tx.ExecContext(ctx, `INSERT INTO review_active_queue_positions(project_id,version_id,position,number) VALUES(?,?,0,3)`, f.project, id)
-		return err
-	}); err != nil {
+	bundle := restoreBundle(t, f)
+	if _, err := Inspect(ctx, bundle.Path); err != nil {
 		t.Fatal(err)
 	}
-	control := restoreBundle(t, f)
-	if _, err := Inspect(ctx, control.Path); err != nil {
-		t.Fatal("legitimate unlinked pending survivor refused", err)
-	}
-	if _, err := Restore(ctx, control.Path, filepath.Join(t.TempDir(), "valid")); err != nil {
-		t.Fatal("legitimate unlinked pending survivor could not restore", err)
-	}
-	for _, column := range []string{"position", "number"} {
-		t.Run(column, func(t *testing.T) {
-			bundle := restoreBundle(t, f)
-			// INTEGER affinity alone doesn't reject a fractional REAL satisfying the CHECK.
-			mutateBundleSQL(t, bundle.Path, "UPDATE review_active_queue_positions SET "+column+"=1.5 WHERE project_id=? AND version_id=?", f.project, id)
-			_, err := Inspect(ctx, bundle.Path)
-			backupCode(t, err, "backup_invalid")
-			dest := filepath.Join(t.TempDir(), "must-not-create")
-			_, err = Restore(ctx, bundle.Path, dest)
-			backupCode(t, err, "backup_invalid")
-			if _, err := os.Stat(dest); !os.IsNotExist(err) {
-				t.Fatal("invalid pending position created a restore destination", err)
-			}
-		})
+	mutateBundleSQL(t, bundle.Path, `INSERT INTO review_active_queue_positions(project_id,version_id,position,number)
+ SELECT project_id,id,0,3 FROM review_active_queue_versions LIMIT 1`)
+	_, err := Inspect(ctx, bundle.Path)
+	backupCode(t, err, "backup_invalid")
+	dest := filepath.Join(t.TempDir(), "must-not-create")
+	_, err = Restore(ctx, bundle.Path, dest)
+	backupCode(t, err, "backup_invalid")
+	if _, err := os.Stat(dest); !os.IsNotExist(err) {
+		t.Fatal("unexpected flat position created a restore destination", err)
 	}
 }
 

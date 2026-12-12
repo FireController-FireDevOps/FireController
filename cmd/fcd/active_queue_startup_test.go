@@ -20,7 +20,7 @@ import (
 	"github.com/benhook1013/FireController/internal/reviews"
 )
 
-func TestDaemonMigratesOnlyInstalledActiveQueueProjection(t *testing.T) {
+func TestDaemonValidatesCurrentActiveQueueProjectionDuringRestore(t *testing.T) {
 	ctx := t.Context()
 	dir := filepath.Join(t.TempDir(), "source")
 	occupied, err := net.Listen("tcp", "127.0.0.1:0")
@@ -68,13 +68,7 @@ func TestDaemonMigratesOnlyInstalledActiveQueueProjection(t *testing.T) {
 	if err := reviews.EnsureActiveQueueProjectionSchema(ctx, store); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := store.DB().Exec(`DROP TABLE review_active_queue_node_gc;
- DROP TABLE review_active_queue_roots;
- DROP TABLE review_active_queue_nodes;
- UPDATE metadata SET value='2' WHERE key='schema:review_active_queue_projection'`); err != nil {
-		t.Fatal(err)
-	}
-	stamp(store, "2")
+	stamp(store, "3")
 	const project = "project-review-test"
 	const queuePath = "/api/v1/projects/" + project + "/reviews/queue/active?limit=1"
 	if _, err := store.DB().Exec(`INSERT INTO projects(id,name,github_repository_id,repository) VALUES('project-review-test','Review test',701,'owner/reviews'); INSERT INTO project_handles VALUES('project-review-test','project-review-test')`); err != nil {
@@ -106,28 +100,22 @@ func TestDaemonMigratesOnlyInstalledActiveQueueProjection(t *testing.T) {
 	recorded := httptest.NewRecorder()
 	mux.ServeHTTP(recorded, req)
 	if recorded.Code != http.StatusCreated {
-		t.Fatalf("record ordinary flat restore observation: %d %s", recorded.Code, recorded.Body)
+		t.Fatalf("record active queue restore observation: %d %s", recorded.Code, recorded.Body)
 	}
 	var wantSnapshot string
 	var wantRevision int64
 	if err := store.DB().QueryRow("SELECT snapshot_id,revision FROM review_workspace WHERE project_id=?", project).Scan(&wantSnapshot, &wantRevision); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := store.DB().Exec(`DROP INDEX review_active_queue_snapshot_revision;
- ALTER TABLE review_active_queue_snapshots DROP COLUMN snapshot_revision;
- UPDATE metadata SET value='1' WHERE key='schema:review_active_queue_projection'`); err != nil {
-		t.Fatal(err)
-	}
-	stamp(store, "1")
 	if err := store.Close(); err != nil {
 		t.Fatal(err)
 	}
 	bundle, err := backup.CreateFromDirectory(ctx, dir, filepath.Join(t.TempDir(), "bundles"))
 	if err != nil {
-		t.Fatal("create genuine v1 backup", err)
+		t.Fatal("create current active queue backup", err)
 	}
 	if _, err := backup.Inspect(ctx, bundle.Path); err != nil {
-		t.Fatal("inspect genuine v1 backup", err)
+		t.Fatal("inspect current active queue backup", err)
 	}
 	targetParent := filepath.Join(t.TempDir(), "private")
 	if err := os.Mkdir(targetParent, 0700); err != nil {
@@ -136,7 +124,7 @@ func TestDaemonMigratesOnlyInstalledActiveQueueProjection(t *testing.T) {
 	target := filepath.Join(targetParent, "restored")
 	restored, err := backup.Restore(ctx, bundle.Path, target)
 	if err != nil {
-		t.Fatal("restore genuine v1 backup", err)
+		t.Fatal("restore current active queue backup", err)
 	}
 	if restored.State != "inactive" {
 		t.Fatalf("expected inactive restore, got %q", restored.State)

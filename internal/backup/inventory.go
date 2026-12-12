@@ -1286,7 +1286,7 @@ func validateSchema(ctx context.Context, db sqlReader, allowInactive bool) (map[
 		}
 	}
 	projectionVersion := versions[reviews.ActiveQueueProjectionDomain]
-	if projectionVersion > 0 && versions["reviews"] < 14 {
+	if projectionVersion > 0 && (projectionVersion != 3 || versions["reviews"] != reviews.ReviewTopologySchemaVersion) {
 		return nil, invalid()
 	}
 	if err := reviews.ValidateActiveQueueProjectionLayout(ctx, db, projectionVersion > 0); err != nil {
