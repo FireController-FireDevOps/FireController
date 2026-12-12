@@ -172,7 +172,7 @@ Rederivation can exceed the configured deadline even on a valid installation and
 
 ## Administration domains
 
-`project_management:1` adds explicit default-zero management to existing grants; `worker_retirements:1` retains scoped worker retirement facts without deleting worker identities. Inventory inspection validates these optional versions, physical schema, foreign keys and semantic records. Old bundles without either domain remain readable and restore without an inspection-time migration. Inactive restore preserves grant/retirement history while revoking all copied credentials, so retained management never automatically restores access. Unknown newer administration formats are refused before either core administration migration runs.
+The current base catalog includes project management grants and worker retirements. Backup inspection validates their physical definitions, foreign keys and retained records. Inactive restore preserves grant and retirement history and revokes every copied credential.
 
 Focused compatibility proof includes a genuine predecessor-binary bundle, unchanged predecessor rows through startup upgrade, exact predecessor empty-body acknowledgement replay, and resealed authority/retirement corruption rejection before target creation. This does not imply compatibility with unrelated newer integrated domain versions or replace the existing provider-resumption hold.
 

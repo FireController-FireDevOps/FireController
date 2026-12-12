@@ -1389,16 +1389,12 @@ func TestInventoryStartupTableChecksAgreeForProjectAdministration(t *testing.T) 
 		valid        bool
 	}{
 		{name: "canonical", valid: true},
-		{name: "unstamped opaque text ID", change: `DROP TABLE project_handles;
-			DELETE FROM metadata WHERE key='schema:project_handles';
-			INSERT INTO projects VALUES(?,'Legacy',1,'owner/legacy')`, args: []any{"retained/project name"}, valid: true},
-		{name: "unstamped Unicode text ID", change: `DROP TABLE project_handles;
-			DELETE FROM metadata WHERE key='schema:project_handles';
-			INSERT INTO projects VALUES(?,'Legacy',1,'owner/legacy')`,
-			args: []any{"retained/雪 name"}, valid: true},
-		{name: "unstamped non-text ID", change: `DROP TABLE project_handles;
-			DELETE FROM metadata WHERE key='schema:project_handles';
-			INSERT INTO projects VALUES(?,'Legacy',1,'owner/legacy')`, args: []any{[]byte("retained/project name")}},
+		{name: "opaque text ID", change: `INSERT INTO projects VALUES(?,'Retained',1,'owner/retained');
+			INSERT INTO project_handles SELECT id,'retained-handle' FROM projects`, args: []any{"retained/project name"}, valid: true},
+		{name: "Unicode text ID", change: `INSERT INTO projects VALUES(?,'Retained',1,'owner/retained');
+			INSERT INTO project_handles SELECT id,'retained-handle' FROM projects`, args: []any{"retained/雪 name"}, valid: true},
+		{name: "non-text ID", change: `INSERT INTO projects VALUES(?,'Retained',1,'owner/retained');
+			INSERT INTO project_handles SELECT id,'retained-handle' FROM projects`, args: []any{[]byte("retained/project name")}},
 		{name: "handle table SQL with trailing space", change: `PRAGMA writable_schema=ON;
 			UPDATE sqlite_schema SET sql=sql || ' ' WHERE name='project_handles';
 			PRAGMA writable_schema=OFF`},
@@ -1431,9 +1427,9 @@ func TestInventoryStartupTableChecksAgreeForProjectAdministration(t *testing.T) 
 					t.Fatal("startup refused supported layout", err)
 				}
 				defer started.Close()
-				if strings.HasPrefix(tc.name, "unstamped") {
-					if _, err := started.ProjectHandle(ctx, tc.args[0].(string)); err != nil {
-						t.Fatal("startup did not backfill the original opaque identity", err)
+				if len(tc.args) != 0 {
+					if handle, err := started.ProjectHandle(ctx, tc.args[0].(string)); err != nil || handle != "retained-handle" {
+						t.Fatalf("startup changed the handle of a retained identity: %q %v", handle, err)
 					}
 				}
 			} else {
@@ -2214,29 +2210,6 @@ func TestReceiptBackupRejectsUnexpectedUniqueness(t *testing.T) {
 
 // triggerInventoryReader cancels the validation at its trigger inventory query.
 // A retained base-version snapshot must not be pronounced restorable if one of
-// its unrelated schema objects occupies a name required by a later migration.
-func TestInventoryWorkerRetirementUnstampedNamespace(t *testing.T) {
-	f := newRestoreFixture(t)
-	bundle := restoreBundle(t, f)
-	mutateBundleSQL(t, bundle.Path, `DROP TABLE worker_retirements;
- DELETE FROM metadata WHERE key='schema:worker_retirements';`)
-	if _, err := Inspect(t.Context(), bundle.Path); err != nil {
-		t.Fatal("clean unstamped retirement predecessor refused", err)
-	}
-	if _, err := Restore(t.Context(), bundle.Path, filepath.Join(t.TempDir(), "accepted")); err != nil {
-		t.Fatal(err)
-	}
-	mutateBundleSQL(t, bundle.Path, `CREATE INDEX WoRkEr_ReTiReMeNtS ON projects(name)`)
-	_, err := Inspect(t.Context(), bundle.Path)
-	backupCode(t, err, "backup_invalid")
-	target := filepath.Join(t.TempDir(), "refused")
-	_, err = Restore(t.Context(), bundle.Path, target)
-	backupCode(t, err, "backup_invalid")
-	if _, err := os.Stat(target); !os.IsNotExist(err) {
-		t.Fatal("refused namespace created restore destination", err)
-	}
-}
-
 func TestInventoryVersionReadDistinguishesCancellation(t *testing.T) {
 	db, err := sql.Open("sqlite", ":memory:")
 	if err != nil {

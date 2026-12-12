@@ -354,7 +354,7 @@ var tables = map[string]tableVersion{
 	"coordination_import_state":    {"coordination_import", 1, "project_id revision"},
 	"coordination_import_records":  {"coordination_import", 1, "project_id source source_key job_id import_revision item_sha256 source_sha256 item_json created_at"},
 	"coordination_import_batches":  {"coordination_import", 1, "project_id revision source source_sha256 payload_sha256 actor_id worker_id created_at"}, "project_handles": {"project_handles", 1, "project_id handle"},
-	"metadata": {"", 1, "key value"}, "projects": {"", 1, "id name github_repository_id repository"}, "workers": {"", 1, "project_id id name"}, "credentials": {"", 1, "id principal_id token_sha256 is_admin revoked"}, "grants": {"", 1, "credential_id project_id can_read can_write"}, "receipts": {"", 1, "instance_id principal_id project_id operation target key fingerprint response_json created_at"}, "events": {"", 1, "sequence project_id event_type resource_id revision actor_id payload_json created_at"},
+	"metadata": {"", 1, "key value"}, "projects": {"", 1, "id name github_repository_id repository"}, "workers": {"", 1, "project_id id name"}, "credentials": {"", 1, "id principal_id token_sha256 is_admin revoked"}, "grants": {"", 1, "credential_id project_id can_read can_write can_manage"}, "receipts": {"", 1, "instance_id principal_id project_id operation target key fingerprint response_json created_at"}, "events": {"", 1, "sequence project_id event_type resource_id revision actor_id payload_json created_at"},
 	"jobs": {"jobs", 1, "project_id id title brief worker_id status revision created_at updated_at"}, "job_history": {"jobs", 1, "project_id job_id revision actor_id state_json created_at"}, "job_checkpoints": {"jobs", 2, "sequence id project_id job_id job_revision actor_id worker_id done next blocker evidence_json created_at"},
 	"inbox_conversations": {"inbox", 1, "project_id id root_message_id"}, "inbox_messages": {"inbox", 1, "sequence project_id id conversation_id sender_worker_id recipient_worker_id reply_to_message_id body created_at origin_kind outbox_state"}, "inbox_recipient_state": {"inbox", 1, "project_id message_id worker_id seen acknowledged revision"},
 	"inbox_worker_creation": {"inbox", inbox.WorkerCreationSchemaVersion, "message_sequence sent_sequence"},
@@ -1253,23 +1253,17 @@ func validateSchema(ctx context.Context, db sqlReader, allowInactive bool) (map[
 			return nil, err
 		}
 	}
-	if err := core.ValidateProjectGrantsDefinition(ctx, db, versions["project_management"] > 0); err != nil {
+	if versions["project_management"] != 1 || versions["worker_retirements"] != 1 {
+		return nil, invalid()
+	}
+	if err := core.ValidateProjectGrantsDefinition(ctx, db); err != nil {
 		return nil, schemaInventoryError(ctx)
 	}
-	if versions["worker_retirements"] > 0 {
-		if valid, err := core.WorkerRetirementTableValid(ctx, db); err != nil || !valid {
-			return nil, schemaInventoryError(ctx)
-		}
-	} else {
-		// Match startup: the unstamped retirement domain must not have any
-		// case-insensitive namespace occupant, including a foreign index.
-		var occupied bool
-		if err := db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE lower(name)='worker_retirements')`).Scan(&occupied); err != nil || occupied {
-			return nil, schemaInventoryError(ctx)
-		}
+	if valid, err := core.WorkerRetirementTableValid(ctx, db); err != nil || !valid {
+		return nil, schemaInventoryError(ctx)
 	}
 	if version := versions[presentation.Domain]; version != 0 {
-		if version != presentation.SchemaVersion || versions["worker_retirements"] != 1 {
+		if version != presentation.SchemaVersion {
 			return nil, invalid()
 		}
 		if err := presentation.ValidateCurrentSchema(ctx, db); err != nil {
@@ -1375,9 +1369,6 @@ func validateSchema(ctx context.Context, db sqlReader, allowInactive bool) (map[
 			continue
 		}
 		columns := spec.columns
-		if name == "grants" && versions["project_management"] > 0 {
-			columns += " can_manage"
-		}
 		if name == "review_current_totals" && versions["reviews"] >= 9 {
 			columns += " hosted_run_count cli_run_count subagent_run_count manual_run_count"
 		}

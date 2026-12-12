@@ -138,14 +138,6 @@ func Open(ctx context.Context, dataDir string, options ...OpenOption) (*Store, e
 		_ = s.Close()
 		return nil, err
 	}
-	if err = s.ensureProjectManagement(ctx); err != nil {
-		_ = s.Close()
-		return nil, err
-	}
-	if err = s.ensureWorkerRetirements(ctx); err != nil {
-		_ = s.Close()
-		return nil, err
-	}
 	if err = s.ensureWorkerDisplayOrder(ctx); err != nil {
 		_ = s.Close()
 		return nil, err
@@ -199,9 +191,6 @@ func (s *Store) initialize(ctx context.Context, dir string) error {
 		return Fail("schema_unsupported", "The database uses an unsupported FireController base schema.", 500)
 	}
 	if version == BaseSchemaVersion {
-		if err = checkAdministrationVersions(ctx, conn, version); err != nil {
-			return err
-		}
 		if err = validateRetainedPublicationNamespace(ctx, conn); err != nil {
 			return err
 		}
@@ -235,12 +224,15 @@ func (s *Store) initialize(ctx context.Context, dir string) error {
 				return storageError(err)
 			}
 		}
-		if _, err = conn.ExecContext(ctx, "INSERT INTO metadata(key,value) VALUES('instance_id',?),('signing_key',?)", NewID("instance"), hex.EncodeToString(key)); err != nil {
+		if _, err = conn.ExecContext(ctx, "INSERT INTO metadata(key,value) VALUES('instance_id',?),('signing_key',?),('schema:project_management','1'),('schema:worker_retirements','1')", NewID("instance"), hex.EncodeToString(key)); err != nil {
 			return storageError(err)
 		}
 		if _, err = conn.ExecContext(ctx, "INSERT INTO credentials(id,principal_id,token_sha256,is_admin,revoked) VALUES(?,?,?,1,0)", NewID("credential"), NewID("principal"), tokenHash(token)); err != nil {
 			return storageError(err)
 		}
+	}
+	if err = validateAdministrationSchema(ctx, conn); err != nil {
+		return err
 	}
 	var key string
 	if err = conn.QueryRowContext(ctx, "SELECT value FROM metadata WHERE key='instance_id'").Scan(&s.instanceID); err != nil {
@@ -397,7 +389,8 @@ var schema = []string{
 	workersV6Table,
 	workersV6NameIndex,
 	`CREATE TABLE credentials(id TEXT PRIMARY KEY,principal_id TEXT NOT NULL UNIQUE,token_sha256 TEXT NOT NULL UNIQUE,is_admin INTEGER NOT NULL CHECK(is_admin IN(0,1)),revoked INTEGER NOT NULL CHECK(revoked IN(0,1)))`,
-	projectLegacyGrantsTable,
+	projectManageGrantsTableV1,
+	workerRetirementsV1Table,
 	receiptCurrentTable,
 	`CREATE TABLE events(sequence INTEGER PRIMARY KEY AUTOINCREMENT,project_id TEXT NOT NULL REFERENCES projects(id),event_type TEXT NOT NULL,resource_id TEXT NOT NULL,revision INTEGER NOT NULL,actor_id TEXT NOT NULL,payload_json TEXT NOT NULL,created_at TEXT NOT NULL)`,
 	`CREATE INDEX events_project_sequence ON events(project_id,sequence)`,

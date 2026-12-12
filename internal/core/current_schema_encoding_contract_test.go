@@ -77,7 +77,7 @@ func TestCurrentSchemaKeepsInBudgetUTF16CatalogDefinitions(t *testing.T) {
 					t.Fatalf("startup did not preserve the exact definition of %s: %v", name, err)
 				}
 			}
-			if err = ValidateProjectGrantsDefinition(ctx, reopened.DB(), true); err != nil {
+			if err = ValidateProjectGrantsDefinition(ctx, reopened.DB()); err != nil {
 				t.Fatal(err)
 			}
 			if err = ValidateRetainedReceiptSchema(ctx, reopened.DB()); err != nil {
