@@ -39,21 +39,24 @@ func TestPredecessorRefusalRetainedAndNegotiatedAcrossResponses(t *testing.T) {
 					method, token = "POST", f.writer
 					body = encoded(Request{ExpectedConfigurationRevision: 1, PullNumber: 2, Channel: "cli", HeadSHA: strings.Repeat("a", 40)})
 				}
-				r := httptest.NewRequest(method, "/api/v1/projects/"+attemptProject+"/reviews/operations/"+receipt.ID, strings.NewReader(body))
-				r.SetPathValue("project_id", attemptProject)
-				r.SetPathValue("operation_id", receipt.ID)
+				path := "/api/v1/projects/" + attemptProject + "/reviews/"
+				switch view {
+				case "collected":
+					path += "requests"
+				case "compact":
+					path += "operations/" + receipt.ID + "/status"
+				default:
+					path += "operations/" + receipt.ID
+				}
+				r := httptest.NewRequest(method, path, strings.NewReader(body))
 				r.Header.Set("Authorization", "Bearer "+token)
 				r.Header.Set("X-FC-Source-Refusal", header)
-				w := httptest.NewRecorder()
-				if view == "compact" {
-					f.e.readOperationStatusHTTP(w, r)
-				} else if view == "full" {
-					f.e.readOperationHTTP(w, r)
-				} else {
+				if view == "collected" {
 					r.Header.Set("Prefer", "wait=1")
 					r.Header.Set("Idempotency-Key", key)
-					f.e.enqueueHTTP(w, r)
 				}
+				w := httptest.NewRecorder()
+				f.serveReview(w, r)
 				var got struct {
 					SourceRefusal *SourceRefusal `json:"source_refusal"`
 				}

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"net/http/httptest"
 	"path/filepath"
 	"reflect"
@@ -51,6 +52,14 @@ func attemptFixtureFromHTTP(t *testing.T, httpFixture *httpFixture, options ...E
 	}
 	t.Logf("fixture attempt engine construction completed in %s", time.Since(phaseStarted))
 	return f
+}
+
+// serveReview mounts the fixture's current engine, including after tests
+// replace it to model a restart.
+func (f *attemptFixture) serveReview(w http.ResponseWriter, r *http.Request) {
+	mux := http.NewServeMux()
+	f.e.Register(mux)
+	mux.ServeHTTP(w, r)
 }
 
 func (f *attemptFixture) scope(t *testing.T, project, token string, admin bool) core.Scope {

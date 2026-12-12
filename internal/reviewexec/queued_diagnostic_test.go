@@ -195,13 +195,11 @@ func TestQueuedDiagnosticRequestReceiptFullAndSelectedRun(t *testing.T) {
 	selectionNext(t, f, reader)
 	selected := selectionRead(t, f, receipt.ID)
 	sourceCalls := reader.calls.Load()
-	r := httptest.NewRequest(http.MethodGet, "/", nil)
-	r.SetPathValue("project_id", attemptProject)
-	r.SetPathValue("selection_id", receipt.ID)
+	r := httptest.NewRequest(http.MethodGet, "/api/v1/projects/"+attemptProject+"/reviews/selections/"+receipt.ID, nil)
 	r.Header.Set("Prefer", "wait=0")
 	r.Header.Set("Authorization", "Bearer "+f.reader)
 	w := httptest.NewRecorder()
-	f.e.readRunHTTP(w, r)
+	f.serveReview(w, r)
 	if w.Code != 200 || w.Header().Get(queuedDiagnosticHeader) != "awaiting_scheduler" {
 		t.Fatal("selected child cause missing", w.Code, w.Header())
 	}
@@ -209,26 +207,23 @@ func TestQueuedDiagnosticRequestReceiptFullAndSelectedRun(t *testing.T) {
 	if json.Unmarshal(w.Body.Bytes(), &state) != nil || state.Operation == nil || state.Operation.ID != selected.OperationID || state.Operation.State != "queued" {
 		t.Fatal("selection child changed")
 	}
-	full := httptest.NewRequest(http.MethodGet, "/", nil)
-	full.SetPathValue("project_id", attemptProject)
-	full.SetPathValue("operation_id", selected.OperationID)
+	full := httptest.NewRequest(http.MethodGet, "/api/v1/projects/"+attemptProject+"/reviews/operations/"+selected.OperationID, nil)
 	full.Header.Set("Prefer", "wait=0")
 	full.Header.Set("Authorization", "Bearer "+f.reader)
 	before := selectionCounts(t, f)
 	out := httptest.NewRecorder()
-	f.e.readOperationHTTP(out, full)
+	f.serveReview(out, full)
 	if out.Code != 200 || out.Header().Get(queuedDiagnosticHeader) != "awaiting_scheduler" || selectionCounts(t, f) != before || reader.calls.Load() != sourceCalls {
 		t.Fatal("full read changed work or lost hint")
 	}
 	input := Request{ExpectedConfigurationRevision: 1, PullNumber: 4, Channel: "hosted", HeadSHA: strings.Repeat("a", 40)}
 	call := func() *httptest.ResponseRecorder {
-		r := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(encoded(input)))
-		r.SetPathValue("project_id", attemptProject)
+		r := httptest.NewRequest(http.MethodPost, "/api/v1/projects/"+attemptProject+"/reviews/requests", strings.NewReader(encoded(input)))
 		r.Header.Set("Authorization", "Bearer "+f.writer)
 		r.Header.Set("Idempotency-Key", "queued-diag-original")
 		r.Header.Set("Prefer", "wait=0")
 		w := httptest.NewRecorder()
-		f.e.enqueueHTTP(w, r)
+		f.serveReview(w, r)
 		return w
 	}
 	first := call()

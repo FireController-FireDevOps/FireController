@@ -33,14 +33,12 @@ func TestFullOperationEvidenceProjectionMatchesCompactWithoutChangingJournal(t *
 			}
 			for _, expand := range []bool{false, true} {
 				r := httptest.NewRequest("GET", "/api/v1/projects/"+attemptProject+"/reviews/operations/"+a.OperationID, nil)
-				r.SetPathValue("project_id", attemptProject)
-				r.SetPathValue("operation_id", a.OperationID)
 				r.Header.Set("Authorization", "Bearer "+f.reader)
 				if expand {
 					r.Header.Set("X-FC-Operation-Evidence", "true")
 				}
 				w := httptest.NewRecorder()
-				f.e.readOperationHTTP(w, r)
+				f.serveReview(w, r)
 				var got Operation
 				if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &got) != nil {
 					t.Fatal(w.Code, w.Body.String())
@@ -60,13 +58,12 @@ func TestFullOperationEvidenceProjectionMatchesCompactWithoutChangingJournal(t *
 				// Collect the existing completed request with its original key.
 				// This must expose the same handle without creating another review.
 				r := httptest.NewRequest("POST", "/api/v1/projects/"+attemptProject+"/reviews/requests", strings.NewReader(encoded(Request{ExpectedConfigurationRevision: 1, PullNumber: 2, Channel: "cli", HeadSHA: strings.Repeat("a", 40)})))
-				r.SetPathValue("project_id", attemptProject)
 				r.Header.Set("Authorization", "Bearer "+f.writer)
 				r.Header.Set("X-FC-Instance", f.store.InstanceID())
 				r.Header.Set("Idempotency-Key", "capture-operation")
 				r.Header.Set("X-FC-Operation-Evidence", "true")
 				w := httptest.NewRecorder()
-				f.e.enqueueHTTP(w, r)
+				f.serveReview(w, r)
 				var got Operation
 				if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &got) != nil || got.ID != a.OperationID || got.EvidenceID != captured.ID {
 					t.Fatal("completed request lost its original evidence", w.Code, w.Body.String())

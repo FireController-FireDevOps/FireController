@@ -58,22 +58,24 @@ func TestSelectedParentRefusalResolveSupervisorAndResponses(t *testing.T) {
 					if view == "collected" {
 						method, token, body = "POST", f.writer, encoded(Request{ExpectedConfigurationRevision: 2, PullNumber: 2, Channel: channel, HeadSHA: strings.Repeat("a", 40)})
 					}
-					r := httptest.NewRequest(method, "/", strings.NewReader(body))
-					r.SetPathValue("project_id", attemptProject)
-					r.SetPathValue("operation_id", receipt.ID)
+					path := "/api/v1/projects/" + attemptProject + "/reviews/"
+					switch view {
+					case "collected":
+						path += "requests"
+					case "compact":
+						path += "operations/" + receipt.ID + "/status"
+					default:
+						path += "operations/" + receipt.ID
+					}
+					r := httptest.NewRequest(method, path, strings.NewReader(body))
 					r.Header.Set("Authorization", "Bearer "+token)
 					r.Header.Set("X-FC-Source-Refusal", header)
-					w := httptest.NewRecorder()
-					switch view {
-					case "compact":
-						f.e.readOperationStatusHTTP(w, r)
-					case "full":
-						f.e.readOperationHTTP(w, r)
-					default:
+					if view == "collected" {
 						r.Header.Set("Prefer", "wait=1")
 						r.Header.Set("Idempotency-Key", "selected-parent-refusal")
-						f.e.enqueueHTTP(w, r)
 					}
+					w := httptest.NewRecorder()
+					f.serveReview(w, r)
 					var got struct {
 						SourceRefusal *SourceRefusal `json:"source_refusal"`
 					}

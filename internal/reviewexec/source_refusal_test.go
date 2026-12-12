@@ -36,15 +36,13 @@ func TestSourceRefusalSupervisorRetainsOriginalComparisonAndReadCompatibility(t 
 			before := attemptState(t, f, a)
 			for _, expand := range []bool{false, true} {
 				r := httptest.NewRequest("GET", "/api/v1/projects/"+attemptProject+"/reviews/operations/"+queued.ID, nil)
-				r.SetPathValue("project_id", attemptProject)
-				r.SetPathValue("operation_id", queued.ID)
 				r.Header.Set("Authorization", "Bearer "+f.reader)
 				r.Header.Set("X-FC-Operation-Evidence", "true")
 				if expand {
 					r.Header.Set("X-FC-Source-Refusal", "true")
 				}
 				w := httptest.NewRecorder()
-				f.e.readOperationHTTP(w, r)
+				f.serveReview(w, r)
 				var got Operation
 				if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &got) != nil || got.State != status.State || got.Revision != status.Revision || got.AttemptID != status.AttemptID {
 					t.Fatal(w.Code, w.Body.String())

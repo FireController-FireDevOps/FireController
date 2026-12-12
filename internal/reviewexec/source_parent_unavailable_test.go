@@ -50,17 +50,15 @@ func TestParentUnavailableOriginalFactsSurviveSupervisorAndNegotiatedReads(t *te
 			before := attemptState(t, f, a)
 			for _, compact := range []bool{false, true} {
 				for _, header := range []string{"", "true", "v2", "v3", "unknown"} {
-					r := httptest.NewRequest("GET", "/api/v1/projects/"+attemptProject+"/reviews/operations/"+queued.ID, nil)
-					r.SetPathValue("project_id", attemptProject)
-					r.SetPathValue("operation_id", queued.ID)
+					path := "/api/v1/projects/" + attemptProject + "/reviews/operations/" + queued.ID
+					if compact {
+						path += "/status"
+					}
+					r := httptest.NewRequest("GET", path, nil)
 					r.Header.Set("Authorization", "Bearer "+f.reader)
 					r.Header.Set("X-FC-Source-Refusal", header)
 					w := httptest.NewRecorder()
-					if compact {
-						f.e.readOperationStatusHTTP(w, r)
-					} else {
-						f.e.readOperationHTTP(w, r)
-					}
+					f.serveReview(w, r)
 					var body struct {
 						SourceRefusal *SourceRefusal `json:"source_refusal"`
 					}

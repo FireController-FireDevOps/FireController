@@ -17,14 +17,12 @@ import (
 func statusHTTP(t *testing.T, f *attemptFixture, id, query, prefer string) *httptest.ResponseRecorder {
 	t.Helper()
 	r := httptest.NewRequest("GET", "/api/v1/projects/"+attemptProject+"/reviews/operations/"+id+"/status"+query, nil)
-	r.SetPathValue("project_id", attemptProject)
-	r.SetPathValue("operation_id", id)
 	r.Header.Set("Authorization", "Bearer "+f.reader)
 	if prefer != "" {
 		r.Header.Set("Prefer", prefer)
 	}
 	w := httptest.NewRecorder()
-	f.e.readOperationStatusHTTP(w, r)
+	f.serveReview(w, r)
 	return w
 }
 func TestOperationStatusEvidenceIdentityAndCompactHTTP(t *testing.T) {
