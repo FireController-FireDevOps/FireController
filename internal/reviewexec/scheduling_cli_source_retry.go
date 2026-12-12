@@ -124,6 +124,9 @@ func (e *Engine) automaticUnusedPreparationRetry(ctx context.Context, tx *sql.Tx
 			}
 		}
 		basis, err := automaticPullBasisChannel(ctx, tx, project, o.PullNumber, o.Channel)
+		if errors.Is(err, errAutomaticPullHistoryLimit) {
+			continue // The history bound holds this pull, not the other candidates.
+		}
 		if err != nil {
 			return nil, err
 		}
