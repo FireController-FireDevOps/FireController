@@ -766,7 +766,7 @@ func (e *Engine) processPendingBatch(ctx context.Context, drivers map[string]Dri
 			if ctx.Err() != nil {
 				return nil
 			}
-			if e.skipUnavailableConfiguration(ctx, o, err) || e.skipUnavailableWait(ctx, o, err) || e.skipUnavailableOperation(ctx, o, err) {
+			if automaticProjectRefused(err) || e.skipUnavailableConfiguration(ctx, o, err) || e.skipUnavailableWait(ctx, o, err) || e.skipUnavailableOperation(ctx, o, err) {
 				continue
 			}
 			var failure *core.Error
@@ -804,12 +804,7 @@ func (e *Engine) processPendingBatch(ctx context.Context, drivers map[string]Dri
 			if ctx.Err() == nil && errors.As(err, &sourceChanged) {
 				// Only an automatic selection may authorize another comparison.
 				// Explicit requests and manually selected children stay pinned.
-				var automatic string
-				checkErr := e.readAdmission(ctx, func(ctx context.Context, tx *sql.Tx) error {
-					var err error
-					automatic, err = automaticOperationSelection(ctx, tx, o)
-					return err
-				})
+				automatic, checkErr := e.readAutomaticPreparationSelection(ctx, o)
 				if checkErr != nil {
 					if ctx.Err() != nil {
 						return e.finishPreparation(a, "cancelled", "supervisor_stopping")
@@ -829,7 +824,13 @@ func (e *Engine) processPendingBatch(ctx context.Context, drivers map[string]Dri
 				}
 				var refusal *core.Error
 				if errors.As(replaceErr, &refusal) && refusal.Status >= 400 && refusal.Status < 500 {
+					if continuationRefusalReason(replaceErr) == "hosted_continuation_changed" {
+						return e.finishPreparation(a, "held", "hosted_continuation_changed")
+					}
 					return e.finishPreparation(a, "held", preparationReason(replaceErr))
+				}
+				if refusal != nil && refusal.Code == "review_persistence_failed" {
+					return refusal
 				}
 				return persistenceFailureAt("intent_rebind", replaceErr, o.ID, a.ID)
 			}
@@ -915,7 +916,9 @@ func (e *Engine) processPendingBatch(ctx context.Context, drivers map[string]Dri
 			}
 			if errors.As(err, &refusal) && refusal.Code == "review_held" {
 				reason := preparationReason(err)
-				if reason == "source_obligations_pending" || reason == "repository_changed" {
+				if reason == "source_obligations_pending" || reason == "repository_changed" ||
+					(o.Channel == "cli" && reason == "allowance_unavailable") ||
+					(o.Channel == "hosted" && continuationRefusalReason(err) == "source_changed") {
 					return e.finishPreparation(a, "held", reason)
 				}
 			}

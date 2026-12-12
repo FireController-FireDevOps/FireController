@@ -85,7 +85,7 @@ func (e *Engine) evaluateFrontPlan(ctx context.Context, q *sql.Tx, r Run, repo i
 		if err != nil {
 			var failure *core.Error
 			if errors.As(err, &failure) && failure.Code == "review_held" {
-				if detail, ok := failure.Details.(map[string]string); ok && detail["reason"] == "hosted_continuation_superseded" {
+				if detail, ok := failure.Details.(map[string]string); ok && (detail["reason"] == "hosted_continuation_superseded" || detail["reason"] == "policy_changed") {
 					return evaluatedFront{state: "held", reason: detail["reason"], plan: plan}, nil
 				}
 			}
@@ -159,7 +159,7 @@ func (e *Engine) evaluateFront(ctx context.Context, q *sql.Tx, r Run, repo int64
 
 func globalFrontHold(reason string) bool {
 	switch reason {
-	case "repository_changed", "source_obligations_unavailable", "routed_findings_unavailable", "review_evidence_unavailable":
+	case "repository_changed", "source_obligations_unavailable", "routed_findings_unavailable", "review_evidence_unavailable", "policy_changed":
 		return true
 	}
 	return false

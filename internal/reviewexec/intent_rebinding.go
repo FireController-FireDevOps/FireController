@@ -645,13 +645,31 @@ func (e *Engine) recordedIntentReplacement(ctx context.Context, operation Operat
 // HasAutomaticPreparationLineage is a read-only early source-lookup check.
 // Replacement still requires the supervisor and transaction admission checks.
 func (e *Engine) HasAutomaticPreparationLineage(ctx context.Context, operation Operation) (bool, error) {
-	var selected string
-	err := e.readAdmission(ctx, func(ctx context.Context, tx *sql.Tx) error {
-		var err error
-		selected, err = automaticOperationSelection(ctx, tx, operation)
-		return err
-	})
+	selected, err := e.readAutomaticPreparationSelection(ctx, operation)
 	return err == nil && selected != "", err
+}
+
+func (e *Engine) readAutomaticPreparationSelection(ctx context.Context, operation Operation) (string, error) {
+	var selected string
+	var readErr error
+	err := retryRunSelectionRead(ctx, func() error {
+		readErr = e.readAdmission(ctx, func(ctx context.Context, tx *sql.Tx) error {
+			var err error
+			selected, err = automaticOperationSelection(ctx, tx, operation)
+			return err
+		})
+		return readErr
+	})
+	if err != nil {
+		var retryFailure, original *core.Error
+		if errors.As(err, &retryFailure) && retryFailure.Code == "local_read_unavailable" &&
+			errors.As(readErr, &original) && original.Code == "overloaded" {
+			// Keep this preparation check's existing persistence/error contract.
+			err = readErr
+		}
+		return "", err
+	}
+	return selected, nil
 }
 
 func automaticOperationSelection(ctx context.Context, tx *sql.Tx, o Operation) (string, error) {

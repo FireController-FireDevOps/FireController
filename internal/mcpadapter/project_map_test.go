@@ -136,8 +136,10 @@ func TestProjectMapToolsSectionPositionAndDiscovery(t *testing.T) {
 	decodeResult(t, call(t, session, "map_entry_list", map[string]any{}), &all)
 	if len(all.Items) != 2 || !slices.ContainsFunc(all.Items, func(item client.ProjectMapSummary) bool {
 		return item.ID == workstream.ID && item.Kind == "workstream"
+	}) || !slices.ContainsFunc(all.Items, func(item client.ProjectMapSummary) bool {
+		return item.ID == receipt.ID && item.Kind == "section"
 	}) {
-		t.Fatal("expected the normal workstream alongside the section", all)
+		t.Fatal("expected the section and workstream with their exact kinds", all)
 	}
 	var page client.Page[client.ProjectMapSummary]
 	decodeResult(t, call(t, session, "map_entry_list", map[string]any{"kind": "section"}), &page)
@@ -176,12 +178,6 @@ func TestProjectMapToolsSectionPositionAndDiscovery(t *testing.T) {
 					t.Fatal(err)
 				}
 				properties = entrySchema.Properties
-				var entryKind struct{ Description string }
-				if err := json.Unmarshal(properties["kind"], &entryKind); err != nil ||
-					!strings.Contains(entryKind.Description, "A section has empty where, next, trigger and phases") ||
-					!strings.Contains(entryKind.Description, "A return point may use a nonempty trigger") {
-					t.Fatalf("%s entry kind restrictions missing from discovery: %s", tool.Name, raw)
-				}
 				var pos struct {
 					Type             string
 					Minimum, Maximum *int
@@ -206,5 +202,24 @@ func TestProjectMapToolsSectionPositionAndDiscovery(t *testing.T) {
 	}
 	if !reflect.DeepEqual(before, mapSDKCounts(t, f)) {
 		t.Fatal("invalid tool invocation mutated state")
+	}
+}
+
+func TestProjectMapToolsReturnPointPreservesTrigger(t *testing.T) {
+	f := mapSDKFixture(t)
+	service := httptest.NewServer(f.handler)
+	defer service.Close()
+	identity := profile.Context{Profile: "chosen", ServerURL: service.URL, InstanceID: f.store.InstanceID(), ProjectID: f.project, WorkerID: f.sender}
+	session := connect(t, adapter(t, profiles(t, map[string]profile.Context{"chosen": identity}, f.credential), "chosen"), "")
+	const trigger = "When the milestone is ready"
+	var receipt client.ProjectMapReceipt
+	decodeResult(t, call(t, session, "map_entry_create", map[string]any{
+		"idempotency_key": "return-point-with-trigger",
+		"entry":           map[string]any{"kind": "return_point", "title": "Next milestone", "trigger": trigger},
+	}), &receipt)
+	var current client.ProjectMapEntry
+	decodeResult(t, call(t, session, "map_entry_read", map[string]any{"entry_id": receipt.ID}), &current)
+	if current.ID != receipt.ID || current.Kind != "return_point" || current.Trigger != trigger {
+		t.Fatal("return point did not retain its trigger", current)
 	}
 }

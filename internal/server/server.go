@@ -233,6 +233,9 @@ func (a *api) project(w http.ResponseWriter, r *http.Request) {
 	err = a.store.Read(r.Context(), scope, func(ctx context.Context, tx *sql.Tx) error {
 		return tx.QueryRowContext(ctx, "SELECT p.id,h.handle,p.name,p.github_repository_id,p.repository FROM projects p JOIN project_handles h ON h.project_id=p.id WHERE p.id=?", scope.ProjectID).Scan(&value.ID, &value.Handle, &value.Name, &value.RepositoryID, &value.Repository)
 	})
+	if err == nil && value.Name == "" {
+		value.Name = value.Handle
+	}
 	complete(w, value, err)
 }
 

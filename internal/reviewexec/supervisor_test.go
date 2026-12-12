@@ -1789,11 +1789,28 @@ func TestPendingCLIQuotaBudgetsIsolateSlowAccounts(t *testing.T) {
 
 func TestAutomaticPlanningDoesNotWaitForExistingPlanner(t *testing.T) {
 	f := newAttemptFixture(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	type outcome struct {
+		worked bool
+		err    error
+	}
+	done := make(chan outcome, 1)
 	f.e.automaticMu.Lock()
-	defer f.e.automaticMu.Unlock()
-	worked, err := f.e.coordinateAutomaticHosted(t.Context(), nil)
-	if worked || err != nil {
-		t.Fatalf("second selection worker started planning: worked=%v err=%v", worked, err)
+	go func() {
+		worked, err := f.e.coordinateAutomaticHosted(ctx, nil)
+		done <- outcome{worked, err}
+	}()
+	select {
+	case result := <-done:
+		f.e.automaticMu.Unlock()
+		if result.worked || result.err != nil {
+			t.Fatalf("second selection worker started planning: worked=%v err=%v", result.worked, result.err)
+		}
+	case <-ctx.Done():
+		f.e.automaticMu.Unlock()
+		<-done
+		t.Fatal("second selection worker waited for the existing planner")
 	}
 }
 
@@ -1904,7 +1921,7 @@ func TestAutomaticUnusedPreparationRoundTripsAsHistory(t *testing.T) {
 			if err != nil || op.State != "queued" || op.AttemptID != "" {
 				t.Fatalf("requeue did not detach the unused attempt: %+v %v", op, err)
 			}
-			if err = ValidateOperationWaitsSnapshot(t.Context(), tx); err != nil {
+			if err = validateOperationWaitHistory(t.Context(), tx, op); err != nil {
 				t.Fatalf("proven unused retry failed historical validation: %v", err)
 			}
 		})

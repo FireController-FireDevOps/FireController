@@ -7,12 +7,14 @@ import (
 // An interruption or orderly shutdown may cancel an unused Hosted retry while preserving its
 // original cooldown intent. This is not a cooldown or a new baseline: accept
 // only its exact two-row journal and absence of every retained provider effect.
+// An automatic unused stop strictly preceding the first cooldown is also
+// valid history: it was never a retry of that cooldown.
 func validateUnqueriedRetryHistory(ctx context.Context, q EvidenceQuery, o Operation, id, baseline string) error {
 	a, err := readAttempt(ctx, q, o.ProjectID, id)
 	if err != nil {
 		return waitDependencyError(err)
 	}
-	if o.Channel != "hosted" || baseline == "" || id == baseline || id == o.AttemptID || a.OperationID != o.ID || a.ProjectID != o.ProjectID || a.State != "cancelled" || a.Revision != 2 || a.Anchor != nil || a.Intent != "" || a.ExternalID != "" {
+	if (o.Channel != "hosted" && o.Channel != "cli") || baseline == "" || id == baseline || id == o.AttemptID || a.OperationID != o.ID || a.ProjectID != o.ProjectID || a.State != "cancelled" || a.Revision != 2 || a.Anchor != nil || a.Intent != "" || a.ExternalID != "" {
 		return waitUnavailable()
 	}
 	first, err := readAttempt(ctx, q, o.ProjectID, baseline)
@@ -51,7 +53,11 @@ func validateUnqueriedRetryHistory(ctx context.Context, q EvidenceQuery, o Opera
 			return waitUnavailable()
 		}
 	}
-	err = q.QueryRowContext(ctx, `SELECT created_at FROM review_execution_transitions WHERE attempt_id=? AND revision=? AND state='held' AND reason='hosted_allowance_cooldown'`, baseline, first.Revision).Scan(&baselineEnded)
+	cooldownReason := "hosted_allowance_cooldown"
+	if o.Channel == "cli" {
+		cooldownReason = "allowance_exhausted"
+	}
+	err = q.QueryRowContext(ctx, `SELECT created_at FROM review_execution_transitions WHERE attempt_id=? AND revision=? AND state='held' AND reason=?`, baseline, first.Revision, cooldownReason).Scan(&baselineEnded)
 	if err != nil {
 		return waitDependencyError(err)
 	}
@@ -60,7 +66,21 @@ func validateUnqueriedRetryHistory(ctx context.Context, q EvidenceQuery, o Opera
 	base, baseOK := attemptRecordedTime(baselineEnded)
 	created, createdOK := attemptRecordedTime(o.CreatedAt)
 	updated, updatedOK := attemptRecordedTime(o.UpdatedAt)
-	if count != 2 || !startOK || !endOK || !baseOK || !createdOK || !updatedOK || base.Before(created) || start.Before(base) || end.Before(start) || end.After(updated) {
+	if count != 2 || !startOK || !endOK || !baseOK || !createdOK || !updatedOK || base.Before(created) || end.Before(start) || end.After(updated) {
+		return waitUnavailable()
+	}
+	if reason == "supervisor_stopping" && start.Before(base) {
+		var baselineStarted string
+		err := q.QueryRowContext(ctx, `SELECT created_at FROM review_execution_transitions WHERE attempt_id=? AND revision=1 AND state='preparing' AND reason='preparing' AND external_id=''`, baseline).Scan(&baselineStarted)
+		if err != nil {
+			return waitDependencyError(err)
+		}
+		firstStart, ok := attemptRecordedTime(baselineStarted)
+		if ok && !start.Before(created) && end.Before(firstStart) && !base.Before(firstStart) && !base.After(updated) {
+			return nil
+		}
+	}
+	if o.Channel != "hosted" || start.Before(base) {
 		return waitUnavailable()
 	}
 	return nil
