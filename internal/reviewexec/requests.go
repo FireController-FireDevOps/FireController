@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"math"
 	"slices"
 
 	"github.com/benhook1013/FireController/internal/core"
@@ -12,8 +13,10 @@ import (
 	"github.com/benhook1013/FireController/internal/strictjson"
 )
 
+const maxExecutionConfigurationBytes = 256 << 10
+
 func validateConfigurationShape(c Configuration) error {
-	if !identifier.MatchString(c.CapabilityID) || c.ExpectedRevision == nil || *c.ExpectedRevision < 0 || c.Mode != "independent" && c.Mode != "stacked" || len(c.Queue) == 0 || len(c.Queue) > 100 || len(c.Channels) == 0 || len(c.Channels) > 2 {
+	if !identifier.MatchString(c.CapabilityID) || c.ExpectedRevision == nil || *c.ExpectedRevision < 0 || c.Mode != "independent" && c.Mode != "stacked" || c.Queue == nil || len(c.Channels) == 0 || len(c.Channels) > 2 {
 		return invalid()
 	}
 	if c.QueueSortMode != "" && c.QueueSortMode != "manual" && c.QueueSortMode != "auto" {
@@ -59,6 +62,9 @@ func (e *Engine) Configure(ctx context.Context, scope core.Scope, key string, c 
 	if err := validateConfigurationShape(c); err != nil {
 		return nil, err
 	}
+	if len(encoded(c)) > maxExecutionConfigurationBytes {
+		return nil, invalid()
+	}
 	return e.store.Mutate(ctx, scope, core.Mutation{Operation: "reviews.configure", Target: "configuration", Key: key, Request: c}, func(ctx context.Context, tx *sql.Tx) (any, error) {
 		var revision int64
 		if err := tx.QueryRowContext(ctx, `SELECT COALESCE(MAX(revision),0) FROM review_execution_config WHERE project_id=?`, scope.ProjectID).Scan(&revision); err != nil {
@@ -89,42 +95,89 @@ func (e *Engine) Configure(ctx context.Context, scope core.Scope, key string, c 
 		if err := e.validateConfiguration(c); err != nil {
 			return nil, err
 		}
-		defaults, err := enrollmentRoundDefaults(ctx, tx, scope.ProjectID)
-		if err != nil {
-			return nil, err
-		}
-		for _, pull := range c.Queue {
-			for _, channel := range c.Channels {
-				if slices.Contains(previous.Queue, pull) && slices.Contains(previous.Channels, channel) {
-					continue
-				}
-				// Removing and re-adding a legacy pair must not grant new rounds
-				// over retained native work that was accepted without a control.
-				var retained bool
-				if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM review_operations WHERE project_id=? AND pull_number=? AND channel=?)`, scope.ProjectID, pull, channel).Scan(&retained); err != nil {
-					return nil, err
-				}
-				if retained {
-					continue
-				}
-				bounds := defaults.CLI
-				if channel == "hosted" {
-					bounds = defaults.Hosted
-				}
-				if err := initializeRoundControl(ctx, tx, scope, pull, channel, bounds.Minimum, bounds.Maximum); err != nil {
-					return nil, err
-				}
+		if e.publishQueue && !slices.Equal(previous.Queue, c.Queue) {
+			if err := checkExecutionRemoval(ctx, tx, scope.ProjectID, previous.Queue, c.Queue); err != nil {
+				return nil, err
 			}
 		}
-		revision++
-		if err := insertExecutionConfiguration(ctx, tx, scope.ProjectID, revision, c); err != nil {
-			return nil, err
-		}
-		if err := core.AppendEvent(ctx, tx, scope, "reviews.configured", scope.ProjectID, revision, map[string]any{"revision": revision, "paused": c.Paused}); err != nil {
-			return nil, err
-		}
-		return Receipt{ID: scope.ProjectID, State: "configured", Revision: revision}, nil
+		return e.persistConfiguration(ctx, tx, scope, previous, c, revision, 0, nil)
 	})
+}
+
+// persistConfiguration records the configuration and its Delivery projection
+// under the same revision guard and transaction as default round enrollment.
+func (e *Engine) persistConfiguration(ctx context.Context, tx *sql.Tx, scope core.Scope, previous, c Configuration, revision, restore int64, retired *reviews.RetiredPull) (Receipt, error) {
+	if len(encoded(c)) > maxExecutionConfigurationBytes {
+		return Receipt{}, invalid()
+	}
+	if revision == math.MaxInt64 {
+		return Receipt{}, core.Fail("revision_exhausted", "The execution configuration revision cannot advance further.", 409)
+	}
+	defaults, err := enrollmentRoundDefaults(ctx, tx, scope.ProjectID)
+	if err != nil {
+		return Receipt{}, err
+	}
+	enrolled := make(map[int64]bool, len(previous.Queue))
+	for _, pull := range previous.Queue {
+		enrolled[pull] = true
+	}
+	for _, pull := range c.Queue {
+		for _, channel := range c.Channels {
+			if enrolled[pull] && slices.Contains(previous.Channels, channel) {
+				continue
+			}
+			// Removing and re-adding a legacy pair must not grant new rounds
+			// over retained native work that was accepted without a control.
+			var retained bool
+			if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM review_operations WHERE project_id=? AND pull_number=? AND channel=?)`, scope.ProjectID, pull, channel).Scan(&retained); err != nil {
+				return Receipt{}, err
+			}
+			if retained {
+				continue
+			}
+			bounds := defaults.CLI
+			if channel == "hosted" {
+				bounds = defaults.Hosted
+			}
+			if err := initializeRoundControl(ctx, tx, scope, pull, channel, bounds.Minimum, bounds.Maximum); err != nil {
+				return Receipt{}, err
+			}
+		}
+	}
+	revision++
+	if err := insertExecutionConfiguration(ctx, tx, scope.ProjectID, revision, c); err != nil {
+		return Receipt{}, err
+	}
+	if e.publishQueue {
+		var err error
+		if retired != nil {
+			_, err = reviews.PublishExecutionRetirement(ctx, tx, scope, c.Queue, *retired)
+		} else {
+			_, err = reviews.PublishExecutionQueue(ctx, tx, scope, previous.Queue, c.Queue, restore)
+		}
+		if err != nil {
+			return Receipt{}, err
+		}
+	}
+	if err := core.AppendEvent(ctx, tx, scope, "reviews.configured", scope.ProjectID, revision, map[string]any{"revision": revision, "paused": c.Paused}); err != nil {
+		return Receipt{}, err
+	}
+	return Receipt{ID: scope.ProjectID, State: "configured", Revision: revision}, nil
+}
+
+func checkExecutionRemoval(ctx context.Context, tx *sql.Tx, project string, previous, next []int64) error {
+	var operation string
+	err := tx.QueryRowContext(ctx, `SELECT o.id FROM json_each(?2) old
+ JOIN review_operations o ON o.project_id=?1 AND o.pull_number=old.value
+ WHERE o.state NOT IN ('completed','held','failed','cancelled','rate_limited')
+ AND old.value NOT IN (SELECT value FROM json_each(?3)) ORDER BY o.created_at,o.id LIMIT 1`, project, encoded(previous), encoded(next)).Scan(&operation)
+	if err == nil {
+		return &core.Error{Code: "review_queue_operation_pending", Message: "This PR has a pending review operation; removal does not cancel it.", Status: 409, Details: map[string]string{"operation_id": operation}}
+	}
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	return err
 }
 
 func insertExecutionConfiguration(ctx context.Context, tx *sql.Tx, project string, revision int64, c Configuration) error {
@@ -157,13 +210,13 @@ func readConfiguration(ctx context.Context, tx *sql.Tx, project string) (Configu
 	}
 	revision, revisionOK := rawRevision.(int64)
 	body, bodyOK := rawBody.(string)
-	if bodyOK && len(body) <= 8192 {
+	if bodyOK && len(body) <= maxExecutionConfigurationBytes {
 		body, err = resolveConfigurationQueue(ctx, tx, project, body)
 		if err != nil {
 			return c, 0, err
 		}
 	}
-	if !revisionOK || revision < 1 || !bodyOK || len(body) > 8192 || strictjson.Decode([]byte(body), &c) != nil || validateConfigurationShape(c) != nil {
+	if !revisionOK || revision < 1 || !bodyOK || len(body) > maxExecutionConfigurationBytes || strictjson.Decode([]byte(body), &c) != nil || validateConfigurationShape(c) != nil {
 		return c, 0, newStoredUnavailable(storedConfigurationHistory, "Stored review configuration is unavailable.")
 	}
 	return c, revision, nil

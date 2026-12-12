@@ -77,6 +77,11 @@ func validQueueMembership(numbers []int64) bool {
 
 // Link the exact published selection before advancing any dependent projection.
 func (w *historySnapshotWrite) linkQueueMembership(ctx context.Context, tx *sql.Tx, snapshot string, previousRevision int64) error {
+	if w.executionQueueVersion != "" {
+		_, err := w.exec(ctx, tx, `INSERT INTO review_queue_snapshots(project_id,snapshot_id,queue_version) VALUES(?,?,?)`,
+			w.project, snapshot, w.executionQueueVersion)
+		return err
+	}
 	queueChanged := previousRevision == 0
 	for _, change := range w.pending {
 		if queueChanged {
@@ -142,6 +147,62 @@ func (w *historySnapshotWrite) linkQueueMembership(ctx context.Context, tx *sql.
 	return err
 }
 
+func snapshotExecutionMembership(ctx context.Context, q HistoryQuery, project, snapshot string) ([]int64, error) {
+	if snapshot == "" {
+		return []int64{}, nil
+	}
+	var version string
+	var raw []byte
+	err := q.QueryRowContext(ctx, `SELECT qs.queue_version,qv.queue_json FROM review_queue_snapshots qs
+ JOIN review_queue_versions qv ON (qv.project_id,qv.id)=(qs.project_id,qs.queue_version)
+ WHERE (qs.project_id,qs.snapshot_id)=(?,?)`, project, snapshot).Scan(&version, &raw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, historyInconsistent()
+	}
+	if err != nil {
+		return nil, err
+	}
+	return decodeQueueMembership(version, raw)
+}
+
+func decodeQueueMembership(version string, raw []byte) ([]int64, error) {
+	var members []int64
+	if json.Unmarshal(raw, &members) != nil || members == nil || !validQueueMembership(members) || queueMembershipVersion(raw) != version {
+		return nil, historyInconsistent()
+	}
+	return members, nil
+}
+
+// configuredExecutionMembership reads the shared configuration/snapshot
+// reference. Execution journals without a published Delivery workspace and
+// standalone workspaces have no shared membership to enforce.
+func configuredExecutionMembership(ctx context.Context, q HistoryQuery, project string) ([]int64, error) {
+	var hasExecution bool
+	if err := q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='review_execution_config' AND type='table')`).Scan(&hasExecution); err != nil || !hasExecution {
+		return nil, err
+	}
+	var version string
+	var raw []byte
+	err := q.QueryRowContext(ctx, `SELECT qs.queue_version,qv.queue_json
+ FROM review_workspace w
+ JOIN review_queue_snapshots qs ON (qs.project_id,qs.snapshot_id)=(w.project_id,w.snapshot_id)
+ JOIN review_queue_versions qv ON (qv.project_id,qv.id)=(qs.project_id,qs.queue_version)
+ JOIN review_execution_config c ON c.project_id=w.project_id
+  AND c.revision=(SELECT max(latest.revision) FROM review_execution_config latest WHERE latest.project_id=w.project_id)
+ WHERE w.project_id=? AND qs.queue_version=(CASE WHEN json_valid(c.body_json) THEN json_extract(c.body_json,'$.queue') END)`, project).Scan(&version, &raw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return decodeQueueMembership(version, raw)
+}
+
+func executionOwnsQueue() error {
+	return core.Fail("execution_queue_membership_required", "Use execution queue operations to change this project's enrolled PRs or their order.", 409)
+}
+
 func ValidateQueueMembershipSnapshot(ctx context.Context, q HistoryQuery, configurations bool) error {
 	rows, err := q.QueryContext(ctx, `SELECT id,queue_json FROM review_queue_versions`)
 	if err != nil {
@@ -154,16 +215,25 @@ func ValidateQueueMembershipSnapshot(ctx context.Context, q HistoryQuery, config
 		if err := rows.Scan(&version, &body); err != nil {
 			return err
 		}
-		var members []int64
-		if json.Unmarshal(body, &members) != nil || members == nil ||
-			!validQueueMembership(members) || queueMembershipVersion(body) != version {
-			return historyInconsistent()
+		if _, err := decodeQueueMembership(version, body); err != nil {
+			return err
 		}
 	}
-	if err := rows.Err(); err != nil || !configurations {
+	if err := rows.Err(); err != nil {
 		return err
 	}
 	var missing bool
+	err = q.QueryRowContext(ctx, `SELECT EXISTS(
+ SELECT 1 FROM review_snapshots s WHERE s.source='execution-queue'
+ AND NOT EXISTS(SELECT 1 FROM review_queue_snapshots qs
+ WHERE (qs.project_id,qs.snapshot_id)=(s.project_id,s.snapshot_id)))`).Scan(&missing)
+	if err == nil && missing {
+		return historyInconsistent()
+	}
+	if err != nil || !configurations {
+		return err
+	}
+
 	err = q.QueryRowContext(ctx, `SELECT EXISTS(
  SELECT 1 FROM review_execution_config c
  WHERE (CASE WHEN json_valid(c.body_json) THEN json_type(c.body_json,'$.queue') END)='text'

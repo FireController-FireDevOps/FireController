@@ -109,8 +109,10 @@ func TestLifecycleWebhookAdmissionPrecedesWatchDemand(t *testing.T) {
 				ctx, cancel = context.WithCancel(ctx)
 				cancel()
 			} else {
-				for n := range 64 * 100 {
-					s.due[lifecycleKey{"other", int64(n + 1)}] = lifecycleDue{}
+				for n := range maxPendingWebhookTargets {
+					due := lifecycleDue{}
+					due.hints[lifecycleMetadata].wanted = 1
+					s.due[lifecycleKey{"other", int64(n + 1)}] = due
 				}
 			}
 			if err = f.e.HintGitHub(ctx, hint); !lifecycleHintOverloaded(err) {
@@ -120,7 +122,9 @@ func TestLifecycleWebhookAdmissionPrecedesWatchDemand(t *testing.T) {
 				t.Fatal("rejected delivery created watch demand")
 			}
 			if failure == "capacity" {
-				clear(s.due)
+				for key := range s.due {
+					s.due[key] = lifecycleDue{}
+				}
 			}
 			if err = f.e.HintGitHub(t.Context(), hint); err != nil {
 				t.Fatal(err)

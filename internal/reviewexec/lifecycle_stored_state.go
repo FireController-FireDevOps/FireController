@@ -31,7 +31,7 @@ func decodeLifecycleConfiguration(ctx context.Context, q reviews.HistoryQuery, p
 			return c, &lifecycleConfigurationError{project, err}
 		}
 	}
-	if !ok || len(raw) > 8192 || strictjson.Decode([]byte(raw), &c) != nil || validateConfigurationShape(c) != nil {
+	if !ok || len(raw) > maxExecutionConfigurationBytes || strictjson.Decode([]byte(raw), &c) != nil || validateConfigurationShape(c) != nil {
 		return c, &lifecycleConfigurationError{project, refreshStorageError()}
 	}
 	return c, nil

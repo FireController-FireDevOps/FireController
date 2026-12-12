@@ -33,10 +33,14 @@ func ownerManagementDestructive(name string) bool {
 	return ownerManagementWrite(name) && name != "worker_create" && name != "project_credential_grant"
 }
 func ownerDecode(raw json.RawMessage, out any, required ...string) bool {
+	return ownerDecodeBounded(32<<10, raw, out, required...)
+}
+
+func ownerDecodeBounded(bound int, raw json.RawMessage, out any, required ...string) bool {
 	if len(raw) == 0 {
 		raw = []byte("{}")
 	}
-	if len(raw) > 32<<10 || strictjson.Decode(raw, out) != nil {
+	if len(raw) > bound || strictjson.Decode(raw, out) != nil {
 		return false
 	}
 	var fields map[string]json.RawMessage
@@ -76,7 +80,11 @@ func ownerManagementArguments(name string, raw json.RawMessage) (arguments, erro
 		args.ownerManagement = in
 		return args, nil
 	}
-	if len(raw) > 32<<10 || strictjson.Validate(raw) != nil {
+	bound := 32 << 10
+	if name == "review_execution_configure" {
+		bound = (256 << 10) + 1024
+	}
+	if len(raw) > bound || strictjson.Validate(raw) != nil {
 		return args, invalidArguments()
 	}
 	var fields map[string]json.RawMessage
@@ -106,7 +114,7 @@ func ownerManagementArguments(name string, raw json.RawMessage) (arguments, erro
 	case "review_policy_configure":
 		valid = ownerDecode(body, &in.policy, "expected_revision", "required_channels", "max_review_files", "paused_channels") && client.ValidateConfigureReviewPolicy(in.policy) == nil
 	case "review_execution_configure":
-		valid = ownerDecode(body, &in.execution, "expected_revision", "capability_id", "mode", "queue", "channels", "paused") && client.ValidateConfigureReviewExecution(in.execution) == nil
+		valid = ownerDecodeBounded(256<<10, body, &in.execution, "expected_revision", "capability_id", "mode", "queue", "channels", "paused") && client.ValidateConfigureReviewExecution(in.execution) == nil
 	case "worker_create":
 		valid = ownerDecode(body, &in.worker, "name") && client.ValidateCreateWorker(in.worker) == nil
 	case "project_credential_grant":
@@ -168,7 +176,7 @@ func ownerManagementDefinitions() []definition {
 	roundBounds := map[string]any{"type": "object", "additionalProperties": false, "properties": map[string]any{"minimum": integer(0, 1000), "maximum": integer(1, 1000)}, "required": []string{"minimum", "maximum"}}
 	roundDefaults := map[string]any{"type": "object", "additionalProperties": false, "properties": map[string]any{"hosted": roundBounds, "cli": roundBounds}, "required": []string{"hosted", "cli"}}
 	add("review_policy_configure", "Project manager: replace current review requirements with exact expected_revision and explicit key. max_review_files zero means no project ceiling; provider limits remain separate. Optional round_defaults sets hosted/cli minimum and maximum for newly initialized PR controls only; omission uses product defaults. Existing controls and taper are unchanged; no review request. See docs/review-round-controls.md.", map[string]any{"idempotency_key": key, "expected_revision": revision, "required_channels": channels, "paused_channels": map[string]any{"type": "array", "maxItems": 2, "uniqueItems": true, "items": strEnum("cli", "hosted")}, "max_review_files": integer(0, 100000), "round_defaults": roundDefaults}, "idempotency_key", "expected_revision", "required_channels", "max_review_files", "paused_channels")
-	add("review_execution_configure", "Project manager: full guarded replacement of existing capability selection, mode, ordered scheduling queue, channels and pause. Read current configuration and preserve fields outside the intended change. Preserve the current capability_id; capability installation and initial binding are instance-owned. Existing controls/history remain; this requests no review.", map[string]any{"idempotency_key": key, "expected_revision": revision, "capability_id": text(128), "mode": strEnum("independent", "stacked"), "queue_sort_mode": strEnum("auto", "manual"), "queue": map[string]any{"type": "array", "minItems": 1, "maxItems": 100, "uniqueItems": true, "items": integer(1, 2147483647)}, "channels": channels, "paused": map[string]any{"type": "boolean"}}, "idempotency_key", "expected_revision", "capability_id", "mode", "queue", "channels", "paused")
+	add("review_execution_configure", "Project manager: full guarded replacement of existing capability selection, mode, ordered scheduling queue, channels and pause. Read current configuration and preserve fields outside the intended change. Preserve the current capability_id; capability installation and initial binding are instance-owned. Existing controls/history remain; this requests no review.", map[string]any{"idempotency_key": key, "expected_revision": revision, "capability_id": text(128), "mode": strEnum("independent", "stacked"), "queue_sort_mode": strEnum("auto", "manual"), "queue": map[string]any{"type": "array", "uniqueItems": true, "items": integer(1, 2147483647)}, "channels": channels, "paused": map[string]any{"type": "boolean"}}, "idempotency_key", "expected_revision", "capability_id", "mode", "queue", "channels", "paused")
 	add("worker_retirement_read", "Read a worker retirement preview: unfinished assigned jobs, pending direct/assigned-job notes and unacknowledged messages, with total counts and up to 20 IDs each. Reassign/finish jobs, reassign/resolve notes and explicitly acknowledge messages first; no automatic changes. Preview is not a reservation.", map[string]any{"worker_id": text(128)}, "worker_id")
 	add("worker_retire", "Project writer: retire one worker after atomic unfinished-job, pending-note and unacknowledged-message checks. One-way, preserves historical references; never reassigns work, acknowledges messages, deletes credentials or changes acting identity. Use retirement preview first. Exact-key replay is retained; no automatic mutation retry.", map[string]any{"worker_id": text(128), "idempotency_key": key}, "worker_id", "idempotency_key")
 	add("worker_create", "Project writer: create one named worker in this bound project. Returns its ID; does not switch the acting worker, create credentials or start an agent.", map[string]any{"idempotency_key": key, "name": text(200)}, "idempotency_key", "name")

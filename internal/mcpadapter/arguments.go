@@ -100,6 +100,9 @@ func parseArguments(name string, data json.RawMessage) (arguments, error) {
 	if name == "review_queue_edit" {
 		return queueEditArguments(data)
 	}
+	if queueChangeTool(name) {
+		return queueChangeArguments(name, data)
+	}
 	if name == "review_start" || name == "review_selection_read" {
 		return reviewRunArguments(name, data)
 	}

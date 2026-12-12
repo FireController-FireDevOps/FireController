@@ -9,6 +9,7 @@ import (
 	"errors"
 	"net/http"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -419,6 +420,19 @@ func admitObservationWithRepeat(ctx context.Context, tx *sql.Tx, projectID strin
 	}
 	if currentRevision == int64(^uint64(0)>>1) {
 		return 0, false, false, core.Fail("revision_exhausted", "The review workspace revision cannot advance further.", http.StatusConflict)
+	}
+	configured, err := configuredExecutionMembership(ctx, tx, projectID)
+	if err != nil {
+		return 0, false, false, err
+	}
+	if configured != nil {
+		order := make([]int64, 0, len(req.Queue))
+		for _, pull := range req.Queue {
+			order = append(order, pull.Number)
+		}
+		if !slices.Equal(order, configured) {
+			return 0, false, false, executionOwnsQueue()
+		}
 	}
 	observed, _ := parseTimestamp(req.ObservedAt, true)
 	if currentObserved != "" {

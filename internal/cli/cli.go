@@ -78,9 +78,10 @@ type invocation struct {
 	presentation *presentationInvocation
 	publication  *publicationInvocation
 
-	reviewImport    *reviewImportInvocation
-	reviewTransfer  *reviewTransferInvocation
-	reviewQueueEdit *reviewQueueEditInvocation
+	reviewImport      *reviewImportInvocation
+	reviewTransfer    *reviewTransferInvocation
+	reviewQueueEdit   *reviewQueueEditInvocation
+	reviewQueueChange *reviewQueueChangeInvocation
 
 	waitSeconds int
 }
@@ -225,6 +226,9 @@ func RunContext(ctx context.Context, args []string, env map[string]string, stdou
 	defer service.Close()
 	if call.reviewRun != nil {
 		return executeReviewRun(requestCtx, ctx, service, call.reviewRun, stdout, stderr)
+	}
+	if call.reviewQueueChange != nil {
+		return executeReviewQueueChange(requestCtx, ctx, service, call.reviewQueueChange, stdout, stderr)
 	}
 	if call.adoptionObligations != nil {
 		return executeAdoptionObligations(requestCtx, ctx, service, call.adoptionObligations, stdout, stderr)
@@ -419,6 +423,10 @@ func parseInvocation(args []string) (invocation, bool) {
 		call.operationHelp = remaining[1] + " " + remaining[2]
 		return call, true
 	}
+	if len(remaining) == 3 && remaining[0] == "help" && remaining[1] == "reviews" && isReviewQueueChangeCommand(remaining[2]) {
+		call.operationHelp = "reviews " + remaining[2]
+		return call, true
+	}
 	if len(remaining) == 3 && remaining[0] == "help" && remaining[1] == "reviews" && (remaining[2] == "operations" || remaining[2] == "operation-control" || remaining[2] == "operation") {
 		call.operationHelp = remaining[2]
 		return call, true
@@ -478,6 +486,13 @@ func parseInvocation(args []string) (invocation, bool) {
 	}
 	if call.command == "reviews" && call.subcommand == "queue-edit" {
 		return parseReviewQueueEdit(call, operationArgs)
+	}
+	if call.command == "reviews" && isReviewQueueChangeCommand(call.subcommand) {
+		if len(operationArgs) == 1 && operationArgs[0] == "--help" {
+			call.operationHelp = "reviews " + call.subcommand
+			return call, true
+		}
+		return parseReviewQueueChange(call, operationArgs)
 	}
 	if call.command == "reviews" && (call.subcommand == "transfer-preview" || call.subcommand == "transfer-apply") {
 		return parseReviewTransfer(call, operationArgs)
