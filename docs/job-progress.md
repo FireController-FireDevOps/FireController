@@ -2,7 +2,7 @@
 
 ## Current compatibility
 
-Current clients record progress with `PATCH /jobs/{job_id}`, `fc jobs update` or MCP `job_update`. A single explicit key and job revision guard apply to selected job metadata and progress. Omitted progress fields remain unchanged. Empty summary, next or blocker values clear that field; CLI `--evidence=` and MCP `evidence: []` clear evidence. Read current progress with `fc jobs read` or MCP `job_read`. Explicit older progress is available through scoped `GET /jobs/{job_id}/progress/history`, `fc jobs progress-history` or MCP `job_progress_history`. The legacy `POST /checkpoints` and `POST /updates` routes are available only to recover an original successful HTTP receipt with its same request body, key, authorized project/worker binding and authenticated principal. Invalid payloads fail before lookup; a different valid normalized request under the same receipt scope returns `idempotency_conflict` (HTTP 409). A matching receipt returns the original response; a valid request with no retained matching key returns `job_append_retired` (HTTP 410), without writing to an archive. Do not generate a new key to recover an uncertain append.
+Current clients record progress with `PATCH /jobs/{job_id}`, `fc jobs update` or MCP `job_update`. A single explicit key and job revision guard apply to selected job metadata and progress. Omitted progress fields remain unchanged. Empty summary, next or blocker values clear that field; CLI `--evidence=` and MCP `evidence: []` clear evidence. Read current progress with `fc jobs read` or MCP `job_read`. Explicit older progress is available through scoped `GET /jobs/{job_id}/progress/history`, `fc jobs progress-history` or MCP `job_progress_history`. The legacy `POST /checkpoints` and `POST /updates` routes have been removed, including old receipt replay. Scoped archive reads and idempotency for supported mutations remain available. Historical receipts are retained, but cannot be recovered through the retired routes.
 
 The narrative archive below describes the original retained record format, not a current append feature. The independently guarded checklist remains available.
 
@@ -24,14 +24,13 @@ Routes are relative to `/api/v1/projects/{project_id}/jobs/{job_id}`.
 
 | Endpoint | Request or result |
 | --- | --- |
-| `POST /updates` | Exact retained-receipt replay only. Required `expected_job_revision`, `body`; optional `evidence`. Returns HTTP 201 with `{id, sequence, job_revision, outcome:"created"}`. |
 | `GET /updates` | Explicit newest-first page `{items, cursor?, has_more}` using `limit` and `cursor`. |
 
 Each retained update contains `id`, `project_id`, `job_id`, `job_revision`, `sequence`, `actor_id`, `worker_id`, `body`, `evidence` and `created_at`. The service captures attribution and the current job revision. An operator may have an empty worker ID. Evidence is always an array. Update sequences, rather than wall-clock ordering, define archive continuation. A later append does not duplicate or skip older entries behind a cursor.
 
 Body must be nonblank UTF-8 of at most 8 KiB. Evidence permits at most ten nonblank references of at most 1,024 bytes each. Combined body and evidence are limited to 16 KiB. Accepted text and evidence order are preserved. C0 controls except tab, carriage return and newline, and DEL, are rejected. Omitted or null evidence normalizes to `[]` at the HTTP boundary; agent adapters reject explicitly null arguments before service work.
 
-Legacy receipt recovery uses the original job revision, not the current one. See [current compatibility](#current-compatibility) for replay, conflict and retirement outcomes. Historical appends committed the update, compact event and receipt atomically; the event contains job ID and sequence, never narrative text or evidence.
+Historical appends committed the update, compact event and receipt atomically; the event contains job ID and sequence, never narrative text or evidence.
 
 ## Checklist replacement and history
 
