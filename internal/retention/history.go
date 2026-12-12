@@ -394,7 +394,7 @@ func pruneHistoryProject(ctx context.Context, p *pass, refs historyReferences, p
 
 func pruneReviewProjections(ctx context.Context, p *pass, project string, floor int64) error {
 	if p.dryRun {
-		// Estimate only closed intervals using the planned floor in one
+		// Estimate link detachments and closed intervals at the planned floor in one
 		// read snapshot. No floor publication or projection GC is authorized.
 		tx, err := p.store.DB().BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 		if err != nil {
@@ -404,6 +404,13 @@ func pruneReviewProjections(ctx context.Context, p *pass, project string, floor 
 		size, topology, err := reviewqueueprojection.CountClosedReviewIntervals(ctx, tx, project, floor)
 		if err != nil {
 			return err
+		}
+		links, err := reviewqueueprojection.CountActiveQueueLinksBelowFloor(ctx, tx, project, floor)
+		if err != nil {
+			return err
+		}
+		if links != 0 {
+			p.deleted["review_active_queue_projection"] += links
 		}
 		if size != 0 {
 			p.deleted["review_size_completions"] += size
@@ -455,6 +462,10 @@ func pruneReviewProjections(ctx context.Context, p *pass, project string, floor 
 	}
 }
 
+func historyMembershipShiftSQL(k historyKind) string {
+	return "SELECT rowid,start_revision," + strings.Join(k.keys, ",") + " FROM " + ident(k.members) + " WHERE project_id=? AND start_revision<? ORDER BY start_revision,rowid LIMIT ?"
+}
+
 func shiftHistoryMemberships(ctx context.Context, p *pass, k historyKind, project string, floor int64) error {
 	// Count the membership, current pointer and any installed worker front
 	// against one transaction budget. Move all three atomically.
@@ -474,8 +485,7 @@ func shiftHistoryMemberships(ctx context.Context, p *pass, k historyKind, projec
 			if _, err := tx.ExecContext(ctx, `PRAGMA defer_foreign_keys=ON`); err != nil {
 				return err
 			}
-			keys := strings.Join(k.keys, ",")
-			rows, err := tx.QueryContext(ctx, "SELECT rowid,start_revision,"+keys+" FROM "+ident(k.members)+" WHERE project_id=? AND start_revision<? ORDER BY start_revision,rowid LIMIT ?", project, floor, limit)
+			rows, err := tx.QueryContext(ctx, historyMembershipShiftSQL(k), project, floor, limit)
 			if err != nil {
 				return err
 			}
