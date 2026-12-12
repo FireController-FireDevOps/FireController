@@ -18,13 +18,15 @@ const CLICaptureReleaseDomain = "review_cli_capture_releases"
 // same attempts whose Hosted captures HostedCaptureRetention releases.
 const agedFinishedAttempts = `SELECT a.id FROM review_execution_attempts a
 WHERE a.id IN (SELECT value FROM json_each(?)) AND a.state IN ` + hostedTerminalAttemptStates + `
-AND (SELECT max(julianday(t.created_at)) FROM review_execution_transitions t WHERE t.attempt_id=a.id)<julianday(?)
-ORDER BY a.id`
+AND (SELECT max(julianday(t.created_at)) FROM review_execution_transitions t WHERE t.attempt_id=a.id)<julianday(?)`
+
+const cliCapturePrunable = `NOT EXISTS(SELECT 1 FROM review_execution_transitions t WHERE t.attempt_id=a.id AND t.revision=a.revision AND t.reason='` + cliUnreadableSettlementReason + `')`
 
 // CLICaptureReleaseValidSQL is true for a CLI release row r of attempt a that
 // retention allows: a finished attempt released at least the retention period
 // after its last transition.
-const CLICaptureReleaseValidSQL = `(a.state IN ` + hostedTerminalAttemptStates + ` AND julianday(r.released_at)-(SELECT max(julianday(t.created_at)) FROM review_execution_transitions t WHERE t.attempt_id=r.attempt_id)>=30)`
+const CLICaptureReleaseValidSQL = `(a.state IN ` + hostedTerminalAttemptStates + ` AND julianday(r.released_at)-(SELECT max(julianday(t.created_at)) FROM review_execution_transitions t WHERE t.attempt_id=r.attempt_id)>=30
+AND ` + cliCapturePrunable + `)`
 
 // AgedFinishedAttempts returns which of ids are finished attempts past the
 // capture retention period. Unknown IDs are not returned.
@@ -36,7 +38,7 @@ func AgedFinishedAttempts(ctx context.Context, db *sql.DB, ids []string, now tim
 	if err != nil {
 		return nil, err
 	}
-	rows, err := db.QueryContext(ctx, agedFinishedAttempts, string(list), now.Add(-HostedCaptureRetention).UTC().Format(time.RFC3339Nano))
+	rows, err := db.QueryContext(ctx, agedFinishedAttempts+` ORDER BY a.id`, string(list), now.Add(-HostedCaptureRetention).UTC().Format(time.RFC3339Nano))
 	if err != nil {
 		return nil, err
 	}
@@ -71,7 +73,7 @@ func ReleaseCLICaptures(ctx context.Context, store *core.Store, ids []string, no
 	var released []string
 	err = store.BackgroundWrite(ctx, func(ctx context.Context, tx *sql.Tx) error {
 		released = released[:0]
-		rows, err := tx.QueryContext(ctx, agedFinishedAttempts, string(list), cutoff)
+		rows, err := tx.QueryContext(ctx, agedFinishedAttempts+` AND `+cliCapturePrunable+` ORDER BY a.id`, string(list), cutoff)
 		if err != nil {
 			return err
 		}

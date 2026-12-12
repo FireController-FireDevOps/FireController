@@ -439,6 +439,9 @@ func (e *Engine) advanceGuarded(ctx context.Context, project, id string, expecte
 	if reason == HostedFinishedIncompleteReason && (state != "failed" || guard == nil) || reason == CLIUsablePartialReason && state != "failed" {
 		return Attempt{}, invalid()
 	}
+	if reason == cliUnreadableSettlementReason && (state != "failed" || guard == nil || externalID != "") {
+		return Attempt{}, invalid()
+	}
 	if !identifier.MatchString(reason) || externalID != "" && !identifier.MatchString(externalID) || reason == sourceGateReason && (guard == nil || state != "held" || externalID != "") {
 		return Attempt{}, invalid()
 	}

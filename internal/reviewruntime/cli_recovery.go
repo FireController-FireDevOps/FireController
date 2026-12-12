@@ -2,12 +2,14 @@ package reviewruntime
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"log/slog"
 	"time"
 
 	"github.com/FireController-FireDevOps/FireController/internal/core"
 	"github.com/FireController-FireDevOps/FireController/internal/reviewexec"
+	"github.com/FireController-FireDevOps/FireController/internal/strictjson"
 )
 
 // StartCLIRecovery owns local verification, publication and settlement of
@@ -107,8 +109,23 @@ func (d *CLIDriver) recoverOneRawCLI(ctx context.Context, a reviewexec.Attempt) 
 	if !exists {
 		return nil
 	}
-	record, _, err := d.captures.Read(ctx, a.ID)
+	data, err := d.captures.readCaptureBytes(ctx, a.ID)
 	if err != nil {
+		return err
+	}
+	record, err := decodeCaptureArtifact(a.ID, data, false)
+	if err != nil {
+		disposition := unreadableCLICapture(a.ID, data)
+		if disposition == "" || ctx.Err() != nil || d.engine == nil {
+			return err
+		}
+		// The original writer synced the bytes before linking the file. Ensure
+		// its directory entry is durable even if the writer's sync failed.
+		if syncErr := syncCaptureDirectory(d.captures.root); syncErr != nil {
+			return captureStorageFailure(syncErr)
+		}
+		ref := captureReference(data)
+		_, err = d.engine.SettleUnreadableCLI(ctx, d.capability.ID, a, ref.SHA256, ref.Bytes, disposition)
 		return err
 	}
 	if record.Capture.Started && record.Capture.Exited {
@@ -123,6 +140,34 @@ func (d *CLIDriver) recoverOneRawCLI(ctx context.Context, a reviewexec.Attempt) 
 	}
 	_, err = RetainCLI(ctx, d.captures, d.engine, d.manager, a, w, record.Capture, record.StartedAt, record.FinishedAt)
 	return err
+}
+
+// The caller has read stable, bounded bytes and the ordinary decoder refused
+// them. Unknown formats and positively foreign envelopes stay unresolved.
+func unreadableCLICapture(attemptID string, data []byte) reviewexec.CLICaptureRefusal {
+	if len(data) == 0 {
+		return ""
+	}
+	if !json.Valid(data) {
+		return reviewexec.CLICaptureInvalidJSON
+	}
+	// Decode the identity independently of envelope fields that may be invalid.
+	var fields map[string]json.RawMessage
+	var owner string
+	var version int
+	if strictjson.Decode(data, &fields) != nil ||
+		json.Unmarshal(fields["attempt_id"], &owner) != nil || owner != attemptID ||
+		json.Unmarshal(fields["version"], &version) != nil {
+		return ""
+	}
+	switch version {
+	case 1:
+		return reviewexec.CLICaptureLegacyVersion
+	case 2, 3:
+		return reviewexec.CLICaptureInvalidEnvelope
+	default:
+		return ""
+	}
 }
 
 // A restart ended the process of these attempts. Settle each one whose raw

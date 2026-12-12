@@ -1,6 +1,8 @@
 package reviewexec
 
 import (
+	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 )
@@ -143,4 +145,77 @@ func recordedExit(t *testing.T, f *attemptFixture, a Attempt) time.Time {
 	ended := admitted.Add(time.Second)
 	f.e.attemptNow = func() time.Time { return ended }
 	return ended
+}
+
+func TestUnreadableCLISettlementRequiresExitAndPreservesCustody(t *testing.T) {
+	for _, mode := range []string{"restart", "retention", "unknown-exit", "stale", "retained-evidence", "audit-failure"} {
+		t.Run(mode, func(t *testing.T) {
+			f, a, input := evidenceFixture(t, "cli", true)
+			if mode == "retained-evidence" {
+				if _, err := f.e.RecordReviewEvidence(t.Context(), a.ProjectID, a.ID, input); err != nil {
+					t.Fatal(err)
+				}
+			}
+			at := recordedExit(t, f, a)
+			if mode != "unknown-exit" {
+				if err := f.e.RecordCLIProcessExit(t.Context(), a.ProjectID, a.ID, at); err != nil {
+					t.Fatal(err)
+				}
+			}
+			reason := "supervisor_interrupted"
+			if mode == "retention" {
+				reason = "capture_retention_failed"
+			}
+			a, err := f.e.Advance(t.Context(), a.ProjectID, a.ID, a.Revision, "uncertain", reason, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			expected := a
+			if mode == "stale" {
+				expected.Revision--
+			}
+			if mode == "audit-failure" {
+				admissionSQL(t, f, `CREATE TRIGGER unreadable_audit_failure BEFORE INSERT ON events WHEN NEW.event_type='review.cli_capture_unreadable' BEGIN SELECT RAISE(ABORT,'fixture event failure'); END`)
+			}
+			if _, err := f.e.Advance(t.Context(), a.ProjectID, a.ID, a.Revision, "failed", cliUnreadableSettlementReason, ""); err == nil {
+				t.Fatal("unguarded advance manufactured a settlement")
+			}
+			before := evidenceState(t, f, a)
+			digest := strings.Repeat("a", 64)
+			got, err := f.e.SettleUnreadableCLI(t.Context(), "test-capability", expected, digest, 12, CLICaptureInvalidJSON)
+			if mode != "restart" && mode != "retention" {
+				if err == nil || evidenceState(t, f, a) != before || attemptCount(t, f.store, `SELECT count(*) FROM events WHERE event_type='review.cli_capture_unreadable'`) != 0 {
+					t.Fatal("unproven settlement changed retained state", got, err)
+				}
+				return
+			}
+			if err != nil || got.State != "failed" || got.Revision != a.Revision+1 || *got.Anchor != *a.Anchor ||
+				attemptCount(t, f.store, `SELECT count(*) FROM review_execution_reservations WHERE attempt_id=?`, a.ID) != 0 ||
+				attemptCount(t, f.store, `SELECT count(*) FROM review_execution_evidence WHERE attempt_id=?`, a.ID) != 0 ||
+				attemptCount(t, f.store, `SELECT count(*) FROM review_round_completions`) != 0 {
+				t.Fatal("settlement did not release only the original hold", got, err)
+			}
+			var payload string
+			var audit struct {
+				OperationID string `json:"operation_id"`
+				Anchor      Anchor `json:"anchor"`
+				EndedAt     string `json:"execution_ended_at"`
+				SHA256      string `json:"capture_sha256"`
+				Bytes       int64  `json:"capture_bytes"`
+				Refusal     string `json:"refusal"`
+			}
+			if err := f.store.DB().QueryRow(`SELECT payload_json FROM events WHERE event_type='review.cli_capture_unreadable' AND project_id=? AND resource_id=? AND revision=?`, a.ProjectID, a.ID, got.Revision).Scan(&payload); err != nil ||
+				json.Unmarshal([]byte(payload), &audit) != nil || audit.OperationID != a.OperationID || audit.Anchor != *a.Anchor ||
+				audit.EndedAt != at.Format(time.RFC3339Nano) || audit.SHA256 != digest || audit.Bytes != 12 || audit.Refusal != string(CLICaptureInvalidJSON) {
+				t.Fatal("missing exact custody audit", payload, err)
+			}
+			if released, err := ReleaseCLICaptures(t.Context(), f.store, []string{a.ID}, at.Add(32*24*time.Hour)); err != nil || len(released) != 0 {
+				t.Fatal("aged capture became eligible for deletion", released, err)
+			}
+			if _, err := f.e.SettleUnreadableCLI(t.Context(), "test-capability", expected, digest, 12, CLICaptureInvalidJSON); err == nil ||
+				attemptCount(t, f.store, `SELECT count(*) FROM events WHERE event_type='review.cli_capture_unreadable'`) != 1 {
+				t.Fatal("stale replay duplicated settlement", err)
+			}
+		})
+	}
 }

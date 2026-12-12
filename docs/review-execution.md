@@ -557,8 +557,7 @@ processes ended, especially when a data directory moves between runtimes.
 Production startup does not infer exit or settle interrupted CLI work from that
 topology alone. Valid retained process-exit evidence and complete captured
 results still follow their ordinary recovery paths. Unproven exits retain
-account capacity and the PR reservation; an unreadable capture stays held for
-inspection, without credit or redispatch.
+account capacity and the PR reservation.
 
 When the daemon cancels its own CLI dispatch (shutdown, or a fatal review
 worker taking the supervisor down) and the runner proves the owned process
@@ -568,6 +567,14 @@ as `failed` / `cli_restart_settled` from that recorded exit receipt, keeping
 evidence and granting no credit, and releases the PR reservation. Interruptions
 the daemon did not cause, and runs without exit proof, keep the operator
 settlement path.
+
+#### Ended CLI attempts with undecodable captures
+
+The local recovery worker settles a supervisor interruption or failed capture retention as `failed` / `cli_capture_unreadable` when the exact reservation proves process exit and the original private capture is positively undecodable. It must read nonempty, bounded bytes in full under the attempt's capture filename and confirm the regular file stayed private and stable. Invalid JSON, a same-attempt version 1 envelope without timing, or a same-attempt version 2 or 3 envelope rejected by its decoder qualifies. Access errors, cancellation, unstable files, empty files, unknown versions and ambiguous or foreign envelope identities keep the reservation. A missing file follows the existing absent-capture rule for supervisor interruptions.
+
+The settlement transaction rechecks the original admission and configuration, attempt revision, exact reservation and exit timestamp, and absence of a retained review interpretation. It releases the PR reservation and records one `review.cli_capture_unreadable` audit event with the operation, comparison, account, exit time, byte length, SHA-256 and decoder refusal. The provider usage remains recorded, review credit stays at zero, and the original file is preserved outside routine CLI capture expiry. Settlement creates no evidence or finding counts and issues no provider request.
+
+`source_unavailable` after Git verification is a different retained state. The unreadable-capture settlement leaves it held. Reverification would need to prove the same capture digest and invocation window against the immutable admitted repository, candidate, base, merge base and patch, then append the resulting proof while preserving the first interpretation. That path is not implemented here.
 
 A coordination worker that stops on a persistence failure (review selection,
 source refresh, lifecycle sync, checkpoint publication or checkout

@@ -15,13 +15,14 @@ import (
 	"time"
 
 	"github.com/FireController-FireDevOps/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/reviewexec"
 	"github.com/FireController-FireDevOps/FireController/internal/reviewprocess"
 	"github.com/FireController-FireDevOps/FireController/internal/strictjson"
 )
 
 const maxCaptureStdout = 16 << 20
 const maxCaptureStderr = 64 << 10
-const maxCaptureFile = 24 << 20
+const maxCaptureFile = reviewexec.MaxCLICaptureBytes
 
 // CaptureReference identifies exact retained bytes, without exposing their location.
 // Retaining a capture does not establish review credit.
@@ -259,34 +260,44 @@ func (s *CaptureStore) Exists(attemptID string) (bool, error) {
 }
 
 func (s *CaptureStore) readCapture(ctx context.Context, attemptID string) ([]byte, CaptureRecord, error) {
-	var empty CaptureRecord
+	data, err := s.readCaptureBytes(ctx, attemptID)
+	if err != nil {
+		return nil, CaptureRecord{}, err
+	}
+	record, err := decodeCaptureArtifact(attemptID, data, false)
+	if err != nil || ctx.Err() != nil {
+		return nil, CaptureRecord{}, captureError("capture_unavailable")
+	}
+	return data, record, nil
+}
+
+// Read the whole private file before interpreting it. Access, identity and
+// stability failures never establish that the retained bytes failed decoding.
+func (s *CaptureStore) readCaptureBytes(ctx context.Context, attemptID string) ([]byte, error) {
 	if ctx.Err() != nil {
-		return nil, empty, captureError("capture_unavailable")
+		return nil, captureError("capture_unavailable")
 	}
 	if !validIdentifier(attemptID) {
-		return nil, empty, captureError("validation_failed")
+		return nil, captureError("validation_failed")
 	}
 	if s == nil || captureDirectories(s.root, false) != nil {
-		return nil, empty, captureError("capture_unavailable")
+		return nil, captureError("capture_unavailable")
 	}
 	path := filepath.Join(s.root, attemptID+".json")
 	info, err := os.Lstat(path)
 	if err != nil || !privateRegular(info) || !captureMode(info, 0600) {
-		return nil, empty, captureError("capture_unavailable")
+		return nil, captureError("capture_unavailable")
 	}
 	data, _, err := readPrivateFile(path, maxCaptureFile)
-	if err != nil {
-		return nil, empty, captureError("capture_unavailable")
-	}
-	record, err := decodeCaptureArtifact(attemptID, data, false)
 	if err != nil || ctx.Err() != nil || captureDirectories(s.root, false) != nil {
-		return nil, empty, captureError("capture_unavailable")
+		return nil, captureError("capture_unavailable")
 	}
 	after, err := os.Lstat(path)
-	if err != nil || !privateRegular(after) || !captureMode(after, 0600) || !os.SameFile(info, after) || ctx.Err() != nil {
-		return nil, empty, captureError("capture_unavailable")
+	if err != nil || !privateRegular(after) || !captureMode(after, 0600) || !os.SameFile(info, after) ||
+		int64(len(data)) != info.Size() || after.Size() != info.Size() || !after.ModTime().Equal(info.ModTime()) || ctx.Err() != nil {
+		return nil, captureError("capture_unavailable")
 	}
-	return data, record, nil
+	return data, nil
 }
 
 // DecodeCaptureArtifact validates the ordinary bounded v2/v3 wire envelope

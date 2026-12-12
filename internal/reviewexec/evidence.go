@@ -22,6 +22,9 @@ const evidenceInputLimit = 2 << 20
 // Trusted capture integrations use this same budget before attempting ingestion.
 const MaxEvidenceInputBytes = evidenceInputLimit
 
+// MaxCLICaptureBytes is the shared limit for an original CLI capture artifact.
+const MaxCLICaptureBytes = 24 << 20
+
 // ReviewEvidenceInput is trusted parsed capture metadata, never a raw upload.
 type ReviewEvidenceInput struct {
 	CaptureID      string                      `json:"capture_id"`
@@ -90,7 +93,7 @@ func ValidateRetainedReviewCapture(input ReviewEvidenceInput) error {
 // validateReviewEvidence checks immutable structure, never current wall-clock
 // freshness. Retained captures remain valid after a host clock correction.
 func validateReviewEvidence(in ReviewEvidenceInput) error {
-	limit := int64(24 << 20)
+	limit := int64(MaxCLICaptureBytes)
 	if in.Hosted != nil {
 		limit = 48 << 20
 	}

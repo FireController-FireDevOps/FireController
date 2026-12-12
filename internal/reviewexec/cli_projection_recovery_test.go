@@ -78,10 +78,31 @@ func TestRecoverInvalidCLIProjectionDoesNotReplayOrdinaryCapture(t *testing.T) {
 	}
 }
 
-func TestRecoverInvalidCLIProjectionRefusesChangesAndDecisions(t *testing.T) {
-	for _, mode := range []string{"digest", "bytes", "time", "anchor", "stale", "incomplete", "decision", "audit", "capability", "configuration", "reason", "reservation"} {
+func TestEmptyInvalidCLIProjectionCannotAcquireAdjudication(t *testing.T) {
+	f, a, old, input := invalidProjectionFixture(t)
+	scope := f.scope(t, a.ProjectID, f.writer, false)
+	if _, err := f.e.DecideReviewFinding(t.Context(), scope, "empty-invalid-decision", old.ID, FindingDecisionRequest{
+		ExpectedRevision: adjudicationRevision(0), Finding: 0, Disposition: "accepted", Reason: "Fixture decision",
+	}); err == nil {
+		t.Fatal("empty incomplete evidence accepted a finding decision")
+	}
+	if _, err := f.e.FinalizeReviewEvidence(t.Context(), scope, "empty-invalid-finalize", old.ID, FinalizeReviewRequest{
+		ExpectedRevision: adjudicationRevision(0),
+	}); err == nil {
+		t.Fatal("empty incomplete evidence accepted finalization")
+	}
+	if attemptCount(t, f.store, `SELECT count(*) FROM review_adjudication_state WHERE evidence_id=?`, old.ID) != 0 {
+		t.Fatal("refused actions persisted adjudication")
+	}
+	if _, err := f.e.RecoverInvalidCLIProjection(t.Context(), a.ProjectID, a.ID, a.Revision, input); err != nil {
+		t.Fatal("refused actions blocked recovery of the same source", err)
+	}
+}
+
+func TestRecoverInvalidCLIProjectionRefusesChangedOrInvalidState(t *testing.T) {
+	for _, mode := range []string{"digest", "bytes", "time", "anchor", "stale", "incomplete", "audit", "capability", "configuration", "reason", "reservation"} {
 		t.Run(mode, func(t *testing.T) {
-			f, a, old, in := invalidProjectionFixture(t)
+			f, a, _, in := invalidProjectionFixture(t)
 			revision := a.Revision
 			switch mode {
 			case "digest":
@@ -98,11 +119,6 @@ func TestRecoverInvalidCLIProjectionRefusesChangesAndDecisions(t *testing.T) {
 			case "incomplete":
 				in.Review.Complete = false
 				in.Review.Outcome = "uncertain"
-			case "decision":
-				_, err := f.store.DB().Exec(`INSERT INTO review_adjudication_state(evidence_id,project_id,revision,body_json) VALUES(?,?,1,'{}')`, old.ID, a.ProjectID)
-				if err != nil {
-					t.Fatal(err)
-				}
 			case "capability":
 				cap := f.e.capabilities["test-capability"]
 				cap.Fingerprint = strings.Repeat("e", 64)

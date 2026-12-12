@@ -2,12 +2,55 @@ package reviewruntime
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
+	"github.com/FireController-FireDevOps/FireController/internal/reviewexec"
 	"github.com/FireController-FireDevOps/FireController/internal/reviewprocess"
 	"github.com/FireController-FireDevOps/FireController/internal/reviewworkspace"
 )
+
+func TestCLICaptureRecoveryDistinguishesDecoderAndReadRefusals(t *testing.T) {
+	captures, root := newTestCaptureStore(t)
+	id := "review_attempt_test"
+	if _, err := captures.Save(t.Context(), id, captureTestRecord(reviewprocess.Capture{Started: true, Exited: true})); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if data, err := captures.readCaptureBytes(ctx, id); data != nil || err == nil {
+		t.Fatal("cancelled read supplied bytes for an unreadability decision", err)
+	}
+	if data, err := captures.readCaptureBytes(t.Context(), "review_attempt_missing"); data != nil || err == nil {
+		t.Fatal("missing capture supplied bytes for an unreadability decision", err)
+	}
+	raw, err := os.ReadFile(filepath.Join(root, id+".json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	truncated := raw[:len(raw)-1]
+	for _, test := range []struct {
+		attempt string
+		raw     []byte
+		want    reviewexec.CLICaptureRefusal
+	}{
+		{id, truncated, reviewexec.CLICaptureInvalidJSON},
+		{id, []byte(`{"version":1,"attempt_id":"review_attempt_test","capture":{"stdout":"","stderr":"","exit_code":0,"started":true}}`), reviewexec.CLICaptureLegacyVersion},
+		{id, []byte(`{"version":3,"attempt_id":"review_attempt_test","capture":null}`), reviewexec.CLICaptureInvalidEnvelope},
+		{id, []byte(`{"version":4,"attempt_id":"review_attempt_test"}`), ""},
+		{id, nil, ""},
+		{"review_attempt_foreign", raw, ""},
+	} {
+		if _, err := decodeCaptureArtifact(test.attempt, test.raw, false); err == nil {
+			t.Fatal("expected decoder refusal")
+		}
+		if got := unreadableCLICapture(test.attempt, test.raw); got != test.want {
+			t.Fatalf("refusal = %q, want %q for %q", got, test.want, test.raw)
+		}
+	}
+}
 
 func TestCLIRecoveryWorkerCompletesRetainedEvidenceAndJoinsWithoutDispatch(t *testing.T) {
 	for _, rawOnly := range []bool{false, true} {
