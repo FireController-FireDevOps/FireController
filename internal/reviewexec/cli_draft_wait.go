@@ -225,10 +225,19 @@ func historicalUnusedPreparationOperation(ctx context.Context, q EvidenceQuery, 
 		return Operation{}, false, waitUnavailable()
 	}
 	if retryableCLI || stopped {
+		// A rebound request keeps its root's automatic selection.
+		root := o.ID
+		lineage, err := readIntentLineage(ctx, q, o.ProjectID, o.ID)
+		if err != nil {
+			return Operation{}, false, err
+		}
+		if lineage != nil {
+			root = lineage.RootOperationID
+		}
 		var automatic bool
 		if err := q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM review_selections s
 			JOIN review_automatic_selections r ON r.selection_id=s.id AND r.project_id=s.project_id
-			WHERE s.operation_id=? AND s.project_id=? AND s.channel=? AND s.state='selected')`, o.ID, o.ProjectID, o.Channel).Scan(&automatic); err != nil {
+			WHERE s.operation_id=? AND s.project_id=? AND s.channel=? AND s.state='selected')`, root, o.ProjectID, o.Channel).Scan(&automatic); err != nil {
 			return Operation{}, false, err
 		}
 		if !automatic {

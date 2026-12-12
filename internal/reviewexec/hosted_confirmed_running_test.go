@@ -3,6 +3,7 @@ package reviewexec
 import (
 	"context"
 	"database/sql"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -161,12 +162,27 @@ func TestHostedChatCooldownHoldsTheLaneThenRetriesTheStoppedFront(t *testing.T) 
 // FireMUD #3461 (12 Dec 2026): the PR moved while its automatic request sat
 // stopped by the chat gate. The retry only fires for the head it names, so
 // the stop is closed as target_superseded when the PR read shows the move.
+// A rebound request (FireController #143, 12 Dec 2026) keeps its root's
+// automatic selection, which backup validation must follow once retired.
 func TestHostedChatGateStopOnMovedHeadIsRetired(t *testing.T) {
+	for _, rebound := range []bool{false, true} {
+		t.Run(fmt.Sprint("rebound=", rebound), func(t *testing.T) { testHostedChatGateStopRetired(t, rebound) })
+	}
+}
+
+func testHostedChatGateStopRetired(t *testing.T, rebound bool) {
 	f := schedulingFixtureWithQueue(t, []int64{2})
 	schedulingEnable(t, f, 0, true)
 	schedulingGenerate(t, f, true)
 	selectionNext(t, f, &refreshTestReader{})
 	front := cliWaitRead(t, f, schedulingLatest(t, f).OperationID)
+	if rebound {
+		next, err := f.e.rebindQueuedIntent(t.Context(), front, freshIntentSource(front))
+		if err != nil {
+			t.Fatal(err)
+		}
+		front = next
+	}
 	holdAutomaticCLISource(t, f, front, hostedChatGateHold)
 	stopped := cliWaitRead(t, f, front.ID)
 	retire := func(head string) int {
