@@ -1,6 +1,9 @@
 package reviews
 
-import "strings"
+import (
+	"context"
+	"strings"
+)
 
 var historyPullRecordV4 = historyRecordSpec{
 	versions: "review_pull_versions", memberships: "review_pull_memberships", current: "review_current_pulls",
@@ -13,6 +16,27 @@ var historyPullRecord = func() historyRecordSpec {
 	spec.body = append(append([]string{}, spec.body...), "metadata_json", "delivery_selected")
 	return spec
 }()
+
+// Delivery membership comes from the snapshot's immutable order. The
+// catalog position remains the cursor position, including gaps left by
+// review-only and retired pulls.
+const deliveryQueueMembers = `review_queue_snapshots qs
+ CROSS JOIN review_queue_versions qv ON (qv.project_id,qv.id)=(qs.project_id,qs.queue_version)
+ CROSS JOIN json_each(qv.queue_json) member`
+
+const deliveryQueueFacts = `(SELECT p.* FROM ` + deliveryQueueMembers + `
+ CROSS JOIN review_pulls p ON (p.project_id,p.snapshot_id,p.number)=(qs.project_id,qs.snapshot_id,member.value))`
+
+func requireDeliveryQueue(ctx context.Context, q HistoryQuery, project, snapshot string) error {
+	var linked bool
+	err := q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM review_queue_snapshots qs
+ JOIN review_queue_versions qv ON (qv.project_id,qv.id)=(qs.project_id,qs.queue_version)
+ WHERE (qs.project_id,qs.snapshot_id)=(?,?))`, project, snapshot).Scan(&linked)
+	if err == nil && !linked {
+		return historyInconsistent()
+	}
+	return err
+}
 
 var historyRunRecord = historyRecordSpec{
 	versions: "review_run_versions", memberships: "review_run_memberships", current: "review_current_runs",

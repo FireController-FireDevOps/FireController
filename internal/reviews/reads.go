@@ -105,6 +105,9 @@ func queue(store *core.Store, health ...ObservationHealthReader) http.HandlerFun
 				}
 				return nil
 			}
+			if err := requireDeliveryQueue(ctx, tx, scope.ProjectID, meta.SnapshotID); err != nil {
+				return err
+			}
 			response.Configured = true
 			setMetaQueue(&response, meta)
 			if query.Get("include_merge_status") == "true" {
@@ -116,7 +119,7 @@ func queue(store *core.Store, health ...ObservationHealthReader) http.HandlerFun
 				movedBases = parentBaseMovedFromParents(nodes, repository, parents)
 			}
 			rows, err := tx.QueryContext(ctx, `SELECT p.number,p.title,p.state,p.head_sha,p.base_ref,p.base_sha,p.ci_state,p.mergeability,p.complete,p.run_count,p.attempt_count,p.recent_runs_json,p.latest_attempts_json,p.metadata_json,p.position
-				FROM review_pulls p WHERE p.project_id=? AND p.snapshot_id=? AND p.delivery_selected=1 AND p.position>? AND NOT EXISTS (
+				FROM `+deliveryQueueFacts+` p WHERE p.project_id=? AND p.snapshot_id=? AND p.position>? AND NOT EXISTS (
 					SELECT 1 FROM review_retired_pulls retired WHERE retired.project_id=p.project_id AND retired.snapshot_id=p.snapshot_id AND retired.number=p.number
 				) ORDER BY p.position LIMIT ?`,
 				scope.ProjectID, meta.SnapshotID, position, limit+1)
@@ -226,11 +229,16 @@ func pull(store *core.Store) http.HandlerFunc {
 			if !found {
 				return notFound("The review snapshot is unavailable.")
 			}
+			if err := requireDeliveryQueue(ctx, tx, scope.ProjectID, meta.SnapshotID); err != nil {
+				return err
+			}
 			setMetaPull(&response, meta)
 			var complete int
 			var selected, retired bool
 			var recentJSON, latestJSON, metadataJSON string
-			err = tx.QueryRowContext(ctx, `SELECT number,title,state,head_sha,base_ref,base_sha,ci_state,mergeability,complete,run_count,attempt_count,recent_runs_json,latest_attempts_json,metadata_json,delivery_selected,
+			err = tx.QueryRowContext(ctx, `SELECT number,title,state,head_sha,base_ref,base_sha,ci_state,mergeability,complete,run_count,attempt_count,recent_runs_json,latest_attempts_json,metadata_json,
+				EXISTS(SELECT 1 FROM `+deliveryQueueMembers+`
+					WHERE (qs.project_id,qs.snapshot_id,member.value)=(?1,?2,?3)),
 				EXISTS(SELECT 1 FROM (
 					SELECT end_revision FROM review_retired_memberships
 					WHERE project_id=?1 AND number=?3 AND start_revision<=?4 ORDER BY start_revision DESC LIMIT 1
