@@ -83,7 +83,18 @@ func TestPackagedProjectManagementSmoke(t *testing.T) {
 		bootstrap.stop(t)
 		project, worker, _, _ = seedAccess(t, ctx, data, bootstrap.instance, strings.TrimSpace(string(admin)), private)
 	}
-	daemon := startDaemon(t, ctx, filepath.Join(bin, "fcd"), data, env)
+	// The genuine predecessor has SQLite auto_vacuum=NONE. Its supported
+	// startup does not rebuild the database implicitly; both boots must
+	// report exactly the maintenance advisory and no other diagnostics.
+	const vacuumAdvisory = `{"error":{"code":"incremental_vacuum_not_enabled","message":"The existing database is not configured for incremental reclamation. With a verified backup and temporary disk space, use --convert-incremental-vacuum during maintenance."}}` + "\n"
+	startProjectDaemon := func() *daemonProcess {
+		d := startDaemon(t, ctx, filepath.Join(bin, "fcd"), data, env)
+		if parent != "" {
+			d.expectedStderr = vacuumAdvisory
+		}
+		return d
+	}
+	daemon := startProjectDaemon()
 	health(t, ctx, daemon.address)
 	adminFile := filepath.Join(data, "bootstrap-admin.token")
 	managerFile := filepath.Join(private, "manager.token")
@@ -176,7 +187,7 @@ func TestPackagedProjectManagementSmoke(t *testing.T) {
 		t.Fatal("retired history absent")
 	}
 	daemon.stop(t)
-	daemon = startDaemon(t, ctx, filepath.Join(bin, "fcd"), data, env)
+	daemon = startProjectDaemon()
 	managerProfile = profile("manager-restarted", managerFile)
 	var replay client.WorkerRetirementReceipt
 	decode(t, cli(managerProfile, "manager-restarted", "workers", "retire", target.ID, "--key", "retire"), &replay)

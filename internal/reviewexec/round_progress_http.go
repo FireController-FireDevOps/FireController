@@ -55,7 +55,8 @@ func (e *Engine) readRoundProgressHTTP(w http.ResponseWriter, r *http.Request) {
 		core.WriteError(w, err)
 		return
 	}
-	progress, err := e.readRoundProgress(r.Context(), scope, numbers, r.URL.Query().Get("view") == "stages", r.Header.Get(operationWaitHeader))
+	waitVersion, sourceRetry := r.Header.Get(operationWaitHeader), operationSourceRetryRequested(r)
+	progress, err := e.readRoundProgress(r.Context(), scope, numbers, r.URL.Query().Get("view") == "stages", waitVersion, sourceRetry)
 	if err != nil {
 		core.WriteError(w, err)
 		return
@@ -63,7 +64,7 @@ func (e *Engine) readRoundProgressHTTP(w http.ResponseWriter, r *http.Request) {
 	for i := range progress.Items {
 		for j := range progress.Items[i].Channels {
 			channel := &progress.Items[i].Channels[j]
-			channel.Wait = operationWaitForResponse(channel.Wait, channel.Channel, r.Header.Get(operationWaitHeader), operationSourceRetryRequested(r))
+			channel.Wait = operationWaitForResponse(channel.Wait, channel.Channel, waitVersion, sourceRetry)
 		}
 	}
 	core.WriteJSON(w, http.StatusOK, progress)

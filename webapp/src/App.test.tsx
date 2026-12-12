@@ -87,8 +87,8 @@ describe('project choice labels', () => {
       'Shared project (one)', 'Shared project (two)', 'Other project',
     ]);
   });
-  it('uses the handle for an empty displayed name before detecting collisions', () => {
-    expect(projectOptionLabels([{ ...projects[0]!, name: ' \t ' }, { ...projects[1]!, name: 'one' }, projects[2]!])).toEqual([
+  it.each([' \t ', '\u00a0', '\u2003'])('uses the handle for whitespace-only display names (%j) before detecting collisions', (name) => {
+    expect(projectOptionLabels([{ ...projects[0]!, name }, { ...projects[1]!, name: 'one' }, projects[2]!])).toEqual([
       'one (one)', 'one (two)', 'Other project',
     ]);
   });
