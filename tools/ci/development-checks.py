@@ -14,6 +14,7 @@ import subprocess
 # repository for relative Markdown reads and fails when one is missing here.
 CODE_READ_DOCS = frozenset({
     "docs/mcp.md",
+    "docs/permissions.md",
 })
 DOCS_PATH = re.compile(
     r"[^/]+\.md"
