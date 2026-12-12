@@ -139,9 +139,9 @@ func TestMutationArgumentsFailBeforeProfileCredentialsOrNetwork(t *testing.T) {
 	}
 }
 
-func TestProgressFileCommitsOneCombinedEditAndRejectsInvalidInputLocally(t *testing.T) {
+func TestJobUpdateCommitsOneCombinedEditAndRejectsInvalidInputLocally(t *testing.T) {
 	f := setupServiceFixture(t)
-	project := f.project(t, "progress-file")
+	project := f.project(t, "combined-progress")
 	worker := f.worker(t, project, "Builder")
 	service := httptest.NewServer(f.handler)
 	defer service.Close()
@@ -149,12 +149,7 @@ func TestProgressFileCommitsOneCombinedEditAndRejectsInvalidInputLocally(t *test
 	created := mutationSuccess(t, profiles, "owner", "jobs", "create", "--key", "create", "--title", "Task")
 	job := created["id"].(string)
 	brief, summary, next := strings.Repeat("b", 24<<10), strings.Repeat("s", 6<<10), strings.Repeat("n", 6<<10)
-	progress := encode(t, map[string]any{"summary": summary, "next": next})
-	path := filepath.Join(t.TempDir(), "progress.json")
-	if err := os.WriteFile(path, progress, 0600); err != nil {
-		t.Fatal(err)
-	}
-	args := []string{"jobs", "edit", job, "--key", "combined", "--expect-revision", "1", "--brief", brief, "--progress-file", path}
+	args := []string{"jobs", "update", job, "--key", "combined", "--expect-revision", "1", "--brief", brief, "--progress", summary, "--next", next}
 	for range 2 {
 		if receipt := mutationSuccess(t, profiles, "owner", args...); receipt["revision"] != float64(2) || receipt["outcome"] != "updated" {
 			t.Fatal("combined edit did not retain one finished revision")
@@ -170,12 +165,10 @@ func TestProgressFileCommitsOneCombinedEditAndRejectsInvalidInputLocally(t *test
 		t.Helper()
 		failure(t, append([]string{"--profiles-file", "/missing/private-profile.json"}, args...), nil, cli.ExitUsage, "invalid_arguments")
 	}
-	usage(append(append([]string(nil), args...), "--progress", "{}")...)
-	for _, data := range [][]byte{[]byte(`{"summary":null}`), bytes.Repeat([]byte(" "), (128<<10)+1)} {
-		if err := os.WriteFile(path, data, 0600); err != nil {
-			t.Fatal(err)
-		}
-		usage(args...)
+	usage(append(append([]string(nil), args...), "--progress", "duplicate")...)
+	base := []string{"jobs", "update", job, "--key", "invalid", "--expect-revision", "2"}
+	for _, invalid := range []string{"bad\x00", strings.Repeat("s", (8<<10)+1)} {
+		usage(append(append([]string(nil), base...), "--progress", invalid)...)
 	}
 }
 
