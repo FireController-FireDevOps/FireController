@@ -156,3 +156,10 @@ Add an entry when Ben decides how something should behave. Keep it to: what the 
 - **Why.** Pending coordination needs a new owner when a worker retires.
 - **Origin.** Ben selected option B on 12 Dec 2026.
 - **Pinned by.** `TestWorkerRetirementForwardsPendingMessagesAndWakesRetirer` and `TestWorkerRetirementForwardsControllerNoticeToProjectContact`.
+
+### B22 Restore proof and offsite batch wait for each other
+
+- **Rule.** The second service waits before allocating scratch and gets its full active-run budget afterward. A running proof or a batch queued behind it leaves deploy free to take its existing locks and prune helper releases.
+- **Why.** Restore scratch and offsite staging use the same volume. Their overlap can consume the batch's required headroom before any destination receives a backup.
+- **Origin.** 12 Dec 2026 offsite headroom failure.
+- **Pinned by.** `test_proof_waits_for_batch_before_allocating_scratch` and `test_batch_waits_for_proof_but_deploy_can_switch_and_prune` in `tools/restore-proof/test_restore_proof.py`.

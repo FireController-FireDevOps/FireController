@@ -13,6 +13,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import sqlite3
 import subprocess
 import sys
@@ -38,6 +39,14 @@ class Failure(Exception):
     def __init__(self, reason):
         super().__init__(reason)
         self.reason = reason
+
+
+class ProofInterrupted(Exception):
+    pass
+
+
+def interrupted(signum, frame):
+    raise ProofInterrupted
 
 
 def read_mirror(path):
@@ -66,8 +75,10 @@ def write_mirror(path, uid, value):
             os.unlink(temp)
 
 
-def fcd(binary, *args, timeout):
-    result = subprocess.run([binary, *args], capture_output=True, text=True, timeout=timeout)
+def fcd(fds, *args, timeout):
+    # Custody follows an active child if the proof process is terminated.
+    result = subprocess.run([f"/proc/self/fd/{fds[0]}", *args], capture_output=True,
+                            text=True, timeout=timeout, pass_fds=fds)
     if result.returncode != 0:
         try:
             code = json.loads(result.stderr.strip().splitlines()[-1])["error"]["code"]
@@ -110,9 +121,8 @@ def check_database(path):
 
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("--fcd", help="fcd helper; default: the current helper generation")
-    p.add_argument("--selector", default="/var/lib/firecontroller/operator-offsite-v1/helper-generation.json")
-    p.add_argument("--releases", default="/var/lib/firecontroller/operator-offsite-v1/releases")
+    p.add_argument("--fcd-fd", required=True, type=int, help="open helper from the generation launcher")
+    p.add_argument("--lease-fd", required=True, type=int, help="open backup exclusion lease from the launcher")
     p.add_argument("--config", required=True, help="one offsite destination configuration")
     p.add_argument("--work", required=True, help="private scratch root, emptied after every run")
     p.add_argument("--mirror", required=True, help="redacted result mirror read by the daemon")
@@ -120,13 +130,7 @@ def main(argv=None):
     p.add_argument("--fetch-attempts", type=int, default=3)
     p.add_argument("--retry-seconds", type=int, default=600)
     a = p.parse_args(argv)
-    binary = a.fcd
-    if not binary:
-        with open(a.selector, encoding="utf-8") as f:
-            source = json.load(f)["current"]["source"]
-        if not re.fullmatch(r"[0-9a-f]{40}", source):
-            raise SystemExit("invalid helper selector")
-        binary = os.path.join(a.releases, source, "fcd")
+    fds = (a.fcd_fd, a.lease_fd)
     previous = read_mirror(a.mirror)
     with open(a.config, encoding="utf-8") as f:
         instance = json.load(f).get("instance_id", "")
@@ -138,9 +142,11 @@ def main(argv=None):
         mirror["last_success_at"] = previous["last_success_at"]
     write_mirror(a.mirror, a.mirror_uid, mirror)
     os.makedirs(a.work, mode=0o700, exist_ok=True)
-    scratch = tempfile.mkdtemp(prefix="run-", dir=a.work)
     report = {"state": "failed"}
+    scratch = None
     try:
+        signal.signal(signal.SIGTERM, interrupted)
+        scratch = tempfile.mkdtemp(prefix="run-", dir=a.work)
         stat = os.statvfs(a.work)
         free = stat.f_bavail * stat.f_frsize
         expected = int(previous.get("bundle_bytes") or 0)
@@ -150,7 +156,7 @@ def main(argv=None):
         fetched = os.path.join(scratch, "fetched")
         for attempt in range(1, a.fetch_attempts + 1):
             try:
-                summary = fcd(binary, "backup-fetch", "--config", a.config, "--destination", fetched, timeout=3600)
+                summary = fcd(fds, "backup-fetch", "--config", a.config, "--destination", fetched, timeout=3600)
                 break
             except (Failure, subprocess.TimeoutExpired):
                 shutil.rmtree(fetched, ignore_errors=True)
@@ -160,11 +166,11 @@ def main(argv=None):
         bundle = summary["path"]
         if summary.get("source_instance_id") != instance:
             raise Failure("bundle_instance_mismatch")
-        inspected = fcd(binary, "backup-inspect", "--bundle", bundle, "--timeout", "45m", timeout=3000)
+        inspected = fcd(fds, "backup-inspect", "--bundle", bundle, "--timeout", "45m", timeout=3000)
         if inspected.get("id") != summary.get("id") or inspected.get("state") != "verified":
             raise Failure("inspect_mismatch")
         restored = os.path.join(scratch, "restored")
-        result = fcd(binary, "restore", "--bundle", bundle, "--data-dir", restored, "--timeout", "45m", timeout=3000)
+        result = fcd(fds, "restore", "--bundle", bundle, "--data-dir", restored, "--timeout", "45m", timeout=3000)
         if result.get("source_instance_id") != instance or result.get("bundle_id") != summary.get("id"):
             raise Failure("restore_mismatch")
         check_database(os.path.join(restored, "firecontroller.sqlite"))
@@ -176,11 +182,15 @@ def main(argv=None):
     except Failure as failure:
         mirror["state"], mirror["reason"] = "failed", failure.reason
         report["reason"] = failure.reason
+    except ProofInterrupted:
+        mirror["state"], mirror["reason"] = "failed", "proof_interrupted"
+        report["reason"] = "proof_interrupted"
     except Exception:  # noqa: BLE001 - every unexpected failure must still publish a failed state
         mirror["state"], mirror["reason"] = "failed", "unexpected_error"
         report["reason"] = "unexpected_error"
     finally:
-        shutil.rmtree(scratch, ignore_errors=True)
+        if scratch is not None:
+            shutil.rmtree(scratch, ignore_errors=True)
         mirror["observed_at"] = stamp(now())
         write_mirror(a.mirror, a.mirror_uid, mirror)
     print(json.dumps(report))

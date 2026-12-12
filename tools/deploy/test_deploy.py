@@ -518,6 +518,7 @@ g.launch("batch", pathlib.Path(sys.argv[2]), pathlib.Path(sys.argv[3]), sys.argv
         env = os.environ.copy()
         env["FC_HELPER_STARTED"] = str(started)
         env["FC_HELPER_RELEASE"] = str(release)
+        env["FC_OFFSITE_BATCH_ACTIVE_TIMEOUT"] = "75m"
         process = subprocess.Popen(self._launch_command(), env=env, stdout=subprocess.PIPE,
                                    stderr=subprocess.PIPE, text=True)
         try:
@@ -823,6 +824,29 @@ class Prune(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class RestoreProofInstall(unittest.TestCase):
+    def test_stages_batch_queue_policy_with_the_proof_unit(self):
+        def stage(command, stdout=None):
+            if stdout is not None:
+                source_file = command[-1].split(":", 1)[1]
+                stdout.write((deploy.REPO / source_file).read_bytes())
+
+        with tempfile.TemporaryDirectory() as tmp, patch.object(deploy, "run", side_effect=stage) as run:
+            root = Path(tmp)
+            deploy.install_restore_proof(["git"], NEW, root, ["ssh", "host"], "host", "/staged", "/custom")
+            proof = (root / "restore-proof" / "firecontroller-restore-proof.service").read_text()
+            self.assertIn("/custom/operator-offsite-v1/helper_generation.py restore-proof", proof)
+            queue = (root / "restore-proof" / deploy.BATCH_QUEUE).read_text()
+            self.assertIn("TimeoutStartSec=infinity", queue)
+            self.assertIn("FC_OFFSITE_BATCH_ACTIVE_TIMEOUT=75m", queue)
+
+        scp = run.call_args_list[-2].args[0]
+        self.assertIn(str(root / "restore-proof" / deploy.BATCH_QUEUE), scp)
+        install = run.call_args.args[0][-1]
+        installed_dropin = "/etc/systemd/system/firecontroller-offsite-batch.service.d/" + deploy.BATCH_QUEUE
+        self.assertLess(install.index(installed_dropin), install.index("systemctl daemon-reload"))
 
 
 class WakeHelperRefresh(unittest.TestCase):

@@ -18,6 +18,7 @@ import os
 from pathlib import Path
 import re
 import stat
+import struct
 import sys
 import tempfile
 
@@ -139,9 +140,9 @@ def ensure_generation_lease(selector, phase_lock):
     return validate_generation_lease(selector, phase.st_gid)
 
 
-def _acquire_generation_lease(selector, exclusive, phase_gid=None):
+def _acquire_generation_lease(selector, exclusive, phase_gid=None, *, backup_exclusion=False):
     path = validate_generation_lease(selector, phase_gid)
-    flags = os.O_RDWR if exclusive else os.O_RDONLY
+    flags = os.O_RDWR if exclusive or backup_exclusion else os.O_RDONLY
     flags |= getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOFOLLOW", 0)
     try:
         fd = os.open(path, flags)
@@ -150,6 +151,12 @@ def _acquire_generation_lease(selector, exclusive, phase_gid=None):
         named = path.lstat()
         if (info.st_dev, info.st_ino) != (named.st_dev, named.st_ino):
             raise GenerationError("helper generation lease inode changed while opening")
+        if backup_exclusion:
+            # Linux/amd64 struct flock. This byte-range lock is independent of
+            # flock and follows the open file description through fork and exec.
+            # Queue before taking flock so a waiting batch cannot delay deploy.
+            region = struct.pack("@hhqqi0q", fcntl.F_WRLCK, os.SEEK_SET, 0, 1, 0)
+            fcntl.fcntl(fd, fcntl.F_OFD_SETLKW, region)
         fcntl.flock(fd, fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH)
         selector_gid = _selector_group(selector)
         if phase_gid is not None and selector_gid != phase_gid:
@@ -166,9 +173,9 @@ def _acquire_generation_lease(selector, exclusive, phase_gid=None):
         raise
 
 
-def acquire_generation_shared(selector):
+def acquire_generation_shared(selector, *, backup_exclusion=False):
     """Take shared custody before selector access; caller retains fd through exec."""
-    return _acquire_generation_lease(selector, exclusive=False)
+    return _acquire_generation_lease(selector, exclusive=False, backup_exclusion=backup_exclusion)
 
 
 def acquire_generation_exclusive(selector, phase_gid=None):
@@ -588,7 +595,7 @@ def launch(role, selector, releases, encoded_argv):
     # Shared custody starts before selector inspection and survives os.execv.
     # A deploy/rollback holding the exclusive lease can therefore switch only
     # after every launched helper has exited.
-    lease_fd = acquire_generation_shared(selector)
+    lease_fd = acquire_generation_shared(selector, backup_exclusion=(role == "batch"))
     try:
         record = read_record(selector)
         if record["pending"] is not None:
@@ -596,10 +603,37 @@ def launch(role, selector, releases, encoded_argv):
         verify_generation(record["current"], releases)
         template = decode_argv(encoded_argv)
         argv = rewrite_argv(role, template, record["current"], releases)
+        active_timeout = os.environ.get("FC_OFFSITE_BATCH_ACTIVE_TIMEOUT") if role == "batch" else None
+        if active_timeout:
+            argv = timed_command(active_timeout, argv)
         os.execv(argv[0], argv)
     except BaseException:
         os.close(lease_fd)
         raise
+
+
+def timed_command(duration, argv):
+    return ["/usr/bin/timeout", "--kill-after=30s", duration, *argv]
+
+
+def launch_restore_proof(selector, releases, script, proof_args):
+    lease_fd = acquire_generation_shared(selector, backup_exclusion=True)
+    try:
+        binary = verify_generation(read_record(selector)["current"], releases)
+        binary_fd = os.open(binary, os.O_RDONLY | os.O_NOFOLLOW)
+        try:
+            # The open executable survives unlink. Deploy can switch and prune
+            # as soon as we drop flock, while the disk exclusion stays held.
+            fcntl.flock(lease_fd, fcntl.LOCK_UN)
+            os.set_inheritable(binary_fd, True)
+            argv = timed_command("4h", ["/usr/bin/python3", "-I", script,
+                                        "--fcd-fd", str(binary_fd), "--lease-fd", str(lease_fd),
+                                        *proof_args])
+            os.execv(argv[0], argv)
+        finally:
+            os.close(binary_fd)
+    finally:
+        os.close(lease_fd)
 
 
 def referenced_sources(text, launcher, selector, releases):
@@ -644,6 +678,11 @@ def main(argv=None):
     launch_parser.add_argument("--selector", required=True, type=Path)
     launch_parser.add_argument("--releases", required=True, type=Path)
     launch_parser.add_argument("--argv-b64", required=True)
+    proof_parser = commands.add_parser("restore-proof")
+    proof_parser.add_argument("--selector", required=True, type=Path)
+    proof_parser.add_argument("--releases", required=True, type=Path)
+    proof_parser.add_argument("script")
+    proof_parser.add_argument("proof_args", nargs=argparse.REMAINDER)
     rollback_parser = commands.add_parser("select-previous")
     rollback_parser.add_argument("--selector", required=True, type=Path)
     rollback_parser.add_argument("--releases", required=True, type=Path)
@@ -652,6 +691,8 @@ def main(argv=None):
     try:
         if args.command == "launch":
             launch(args.role, args.selector, args.releases, args.argv_b64)
+        elif args.command == "restore-proof":
+            launch_restore_proof(args.selector, args.releases, args.script, args.proof_args)
         else:
             selected = rollback_previous(args.selector, args.releases, args.phase_lock)
             print(json.dumps({"source": selected["source"], "sha256": selected["sha256"]}, sort_keys=True))

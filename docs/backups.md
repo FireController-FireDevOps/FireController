@@ -181,6 +181,10 @@ The managed worker acquires exclusive custody before creation or resumed retenti
 
 This serializes cooperating backup storage peaks; it does not reserve disk against unrelated writers, weaken headroom admission, change retention count/bytes, authorize historical deletion or establish continuous remote integrity. Enable both participants together only after drained installation, verify shared inode/exclusion and cancellation, then observe an original scheduled fresh backup and all independent provider receipts.
 
+On the Linux host, the weekly restore proof runs Sunday at 04:30 Pacific/Auckland with up to ten minutes of jitter. The offsite batch runs hourly on the reference host. The two services take an exclusive byte-range lock on the existing helper-generation lease before selecting an executable or allocating scratch, and the service that arrives second waits. The batch holds that lock through transfer verification and cleanup. The proof holds it through scratch cleanup and result publication. The active run limits are 75 minutes for the hosted batch and four hours for the proof, starting after lease acquisition.
+
+The byte-range lock is independent of the deploy and rollback `flock` on the same local inode. A batch waiting for a proof holds neither the generation `flock` nor the backup phase lock. The proof holds the shared generation `flock` only while it verifies and opens its selected helper. It uses that open executable for the entire run, so a deploy can select and prune releases while the proof continues. Deploy's independent [20-minute waits](hosting.md) for generation and backup phase custody still apply to an active batch.
+
 ## Proof records
 
 Executed proof, QA and validation records for this contract are in [records/backups.md](records/backups.md).
