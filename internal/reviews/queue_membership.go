@@ -224,33 +224,16 @@ func ValidateQueueMembershipSnapshot(ctx context.Context, q HistoryQuery, config
 	}
 	var missing bool
 	err = q.QueryRowContext(ctx, `SELECT EXISTS(
- SELECT 1 FROM review_snapshots s
- WHERE s.revision>=COALESCE((SELECT CAST(value AS INTEGER) FROM metadata WHERE key=?||s.project_id),0)
+ SELECT 1 FROM review_snapshots s WHERE s.source='execution-queue'
  AND NOT EXISTS(SELECT 1 FROM review_queue_snapshots qs
- WHERE (qs.project_id,qs.snapshot_id)=(s.project_id,s.snapshot_id)))`, core.ReviewHistoryFloorPrefix).Scan(&missing)
-	if err == nil && missing {
-		return historyInconsistent()
-	}
-	if err != nil {
-		return err
-	}
-	err = q.QueryRowContext(ctx, `SELECT EXISTS(
- SELECT 1 FROM review_workspace w
- JOIN review_queue_snapshots qs ON (qs.project_id,qs.snapshot_id)=(w.project_id,w.snapshot_id)
- JOIN review_queue_versions qv ON (qv.project_id,qv.id)=(qs.project_id,qs.queue_version)
- WHERE qv.queue_json<>(SELECT json_group_array(selected.number) FROM (
- SELECT c.number FROM review_current_pulls c
- JOIN review_pull_memberships m ON (m.project_id,m.number,m.start_revision,m.position)=(c.project_id,c.number,c.start_revision,c.position)
- JOIN review_pull_versions v ON (v.project_id,v.number,v.version_revision)=(m.project_id,m.number,m.version_revision)
- WHERE c.project_id=w.project_id AND v.delivery_selected=1
- AND NOT EXISTS(SELECT 1 FROM review_current_retired r WHERE (r.project_id,r.number)=(c.project_id,c.number))
- ORDER BY c.position) selected))`).Scan(&missing)
+ WHERE (qs.project_id,qs.snapshot_id)=(s.project_id,s.snapshot_id)))`).Scan(&missing)
 	if err == nil && missing {
 		return historyInconsistent()
 	}
 	if err != nil || !configurations {
 		return err
 	}
+
 	err = q.QueryRowContext(ctx, `SELECT EXISTS(
  SELECT 1 FROM review_execution_config c
  WHERE (CASE WHEN json_valid(c.body_json) THEN json_type(c.body_json,'$.queue') END)='text'

@@ -229,11 +229,13 @@ func TestLifecycleWebhookKeepsCooldownAndRejectsUnavailableOrStaleCI(t *testing.
 	}
 	f.e.lifecycleRunning.Store(true)
 	delete(s.due, key)
-	for n := range 64 * 100 {
-		s.due[lifecycleKey{"bounded-other-project", int64(n + 1)}] = lifecycleDue{}
+	for n := range maxPendingWebhookTargets {
+		due := lifecycleDue{}
+		due.hints[lifecycleMetadata].wanted = 1
+		s.due[lifecycleKey{"bounded-other-project", int64(n + 1)}] = due
 	}
 	if err = f.e.HintGitHub(t.Context(), hint); !lifecycleHintOverloaded(err) {
-		t.Fatal("unbounded scheduling map accepted", err)
+		t.Fatal("unbounded pending webhook demand accepted", err)
 	}
 	if got := fmt.Sprint(err); strings.Contains(got, "PRIVATE") {
 		t.Fatal("scheduler error leaked private state")
