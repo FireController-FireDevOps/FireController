@@ -47,6 +47,7 @@
 .review-merged-row .review-pull-facts>.review-warning{color:var(--fc-merged_text,var(--fc-accent_background,#9d592d))}
 .review-merged-row .review-head{color:var(--fc-merged_text,var(--fc-surface_muted,#96858a))}
 .review-merged-row .review-head code{color:var(--fc-merged_text,var(--fc-surface_muted,#6b5964))}
+.review-merged-row .review-other-history>h4{color:var(--fc-merged_text,var(--fc-surface_muted,#9b7a72))}
 .review-merged-row>.detail-link{color:var(--fc-merged_text,var(--fc-accent_background,#a51e28))}
 .review-merged-row :is(a,button,input,select,summary):focus-visible{
   background:var(--fc-merged_background,#f2ebf8);color:var(--fc-merged_text,#392451);

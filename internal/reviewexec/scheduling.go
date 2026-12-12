@@ -164,16 +164,20 @@ func schedulingBasisRevisions(ctx context.Context, tx *sql.Tx, s schedulingRecor
 		}
 		var event struct {
 			Hosted      *bool           `json:"automatic_hosted"`
-			CLI         *bool           `json:"automatic_cli"`
+			CLI         json.RawMessage `json:"automatic_cli"`
 			HostedBasis json.RawMessage `json:"hosted_basis_revision"`
 			CLIBasis    json.RawMessage `json:"cli_basis_revision"`
 		}
-		if count != 1 || actor != s.actor || !payload.Valid || strictjson.Decode([]byte(payload.String), &event) != nil || event.Hosted == nil || *event.Hosted != s.AutomaticHosted || event.CLI == nil && s.AutomaticCLI || event.CLI != nil && *event.CLI != s.AutomaticCLI {
+		if count != 1 || actor != s.actor || !payload.Valid || strictjson.Decode([]byte(payload.String), &event) != nil || event.Hosted == nil || *event.Hosted != s.AutomaticHosted {
+			return 0, 0, &automaticProjectStateError{schedulingUnavailable()}
+		}
+		// Only omission is a legacy false; a present audit flag must be a JSON boolean.
+		if len(event.CLI) == 0 && s.AutomaticCLI || len(event.CLI) != 0 && string(event.CLI) != strconv.FormatBool(s.AutomaticCLI) {
 			return 0, 0, &automaticProjectStateError{schedulingUnavailable()}
 		}
 		hosted, cli = s.Revision, s.Revision
 		if len(event.HostedBasis) != 0 || len(event.CLIBasis) != 0 {
-			if event.CLI == nil || json.Unmarshal(event.HostedBasis, &hosted) != nil || json.Unmarshal(event.CLIBasis, &cli) != nil || string(event.HostedBasis) == "null" || string(event.CLIBasis) == "null" || hosted < 1 || cli < 1 || hosted > s.Revision || cli > s.Revision {
+			if len(event.CLI) == 0 || json.Unmarshal(event.HostedBasis, &hosted) != nil || json.Unmarshal(event.CLIBasis, &cli) != nil || string(event.HostedBasis) == "null" || string(event.CLIBasis) == "null" || hosted < 1 || cli < 1 || hosted > s.Revision || cli > s.Revision {
 				return 0, 0, &automaticProjectStateError{schedulingUnavailable()}
 			}
 		}

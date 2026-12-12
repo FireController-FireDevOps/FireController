@@ -95,6 +95,13 @@ func TestAuthenticatedEnabledPublicationSlugResolution(t *testing.T) {
        (?,1,'second-disabled',0,'{}','salt','generation',1,'2026-10-20T00:00:00Z','')`, firstID, secondID); err != nil {
 		t.Fatal(err)
 	}
+	calls := f.calls.Load()
+	for _, handle := range []string{"first-public", "second-disabled"} {
+		require(t, request(f.handler, "POST", "/api/v1/projects", f.admin, "reserved-"+handle, "", `{"name":"Third","repository":"owner/three","handle":"`+handle+`"}`), 409)
+	}
+	if f.calls.Load() != calls {
+		t.Fatal("provider called for a reserved publication slug")
+	}
 	firstReader := "publication-alias-first-reader-token-123456789"
 	secondReader := "publication-alias-second-reader-token-123456789"
 	f.grant(t, firstID, firstReader, false)
