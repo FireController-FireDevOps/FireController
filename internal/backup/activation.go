@@ -252,6 +252,9 @@ func Activate(ctx context.Context, dataDir string, in ActivationRequest) (Activa
 			err = core.Fail("schema_unsupported", "The restored backup requires a Project Map or Reviews schema this service cannot open.", 409)
 		}
 	}
+	if err == nil && status.State == "inactive" && versions["reviews"] == reviews.ReviewTopologySchemaVersion {
+		err = validateActivationReviewProjections(ctx, tx, versions)
+	}
 	// A current Inbox can be schema-valid while its retained notice/event
 	// evidence disagrees. Check the same read-only preflight snapshot before
 	// opening the activation store; ordinary and already-active paths are unchanged.
@@ -310,6 +313,29 @@ func Activate(ctx context.Context, dataDir string, in ActivationRequest) (Activa
 }
 func activationSummary(status RecoveryStatus) ActivationSummary {
 	return ActivationSummary{InstanceID: status.InstanceID, SourceInstanceID: status.SourceInstanceID, BundleID: status.BundleID, State: status.State, ProvidersHeld: true, CredentialID: status.CredentialID, ActivatedAt: status.ActivatedAt}
+}
+
+func validateActivationReviewProjections(ctx context.Context, tx *sql.Tx, versions map[string]int) error {
+	for _, projection := range []struct {
+		domain   string
+		validate func(context.Context, reviews.HistoryQuery) error
+	}{
+		{reviews.ActivityIndexDomain, reviews.ValidateActivityIndex},
+		{reviews.RunOrderBasisDomain, reviews.ValidateRunOrderBasis},
+	} {
+		if versions[projection.domain] != 1 {
+			return core.Fail("schema_unsupported", "The restored backup is missing a current Reviews projection.", 409)
+		}
+		if err := projection.validate(ctx, tx); err != nil {
+			var failure *core.Error
+			if checkContext(ctx) == nil && errors.As(err, &failure) &&
+				(failure.Code == "schema_invalid" || failure.Code == "storage_unavailable") {
+				return core.Fail("schema_unsupported", "A restored Reviews projection disagrees with retained history.", 409)
+			}
+			return unavailable()
+		}
+	}
+	return nil
 }
 
 func activationIntegrity(ctx context.Context, db sqlReader) error {
