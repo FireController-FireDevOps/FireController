@@ -5,6 +5,8 @@ import (
 	"net/http"
 	"strconv"
 	"time"
+
+	"github.com/benhook1013/FireController/internal/reviewprovider"
 )
 
 // ReviewFindingRoute is receiver state attached to a stored source finding.
@@ -169,7 +171,13 @@ func (c *Client) ReviewFindingRoute(ctx context.Context, id string) (ReviewRoute
 }
 
 func validRouteSourceFinding(f ReviewEvidenceFinding) bool {
-	return controlText(f.Title, 500, true) && controlText(f.Detail, 16<<10, false) && oneReviewOf(f.Severity, "info", "low", "medium", "high", "critical", "unknown") && (f.Path == "" || controlPath(f.Path)) && f.StartLine >= 0 && f.EndLine >= 0 && (f.StartLine == 0 || f.EndLine == 0 || f.EndLine >= f.StartLine)
+	// Hosted replies identify their provider source. Other retained routes may
+	// come from CLI, whose canonical parser accepts longer UTF-8 titles.
+	titleLimit := reviewprovider.MaxFindingTitleBytes
+	if f.Source != nil {
+		titleLimit = 500
+	}
+	return controlText(f.Title, titleLimit, true) && controlText(f.Detail, 16<<10, false) && oneReviewOf(f.Severity, "info", "low", "medium", "high", "critical", "unknown") && (f.Path == "" || controlPath(f.Path)) && f.StartLine >= 0 && f.EndLine >= 0 && (f.StartLine == 0 || f.EndLine == 0 || f.EndLine >= f.StartLine)
 }
 
 // A stored finding may carry an explicitly unassigned route. The response
