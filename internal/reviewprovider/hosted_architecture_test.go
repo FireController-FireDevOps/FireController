@@ -4,6 +4,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 )
 
 func readArchitectureFixture(t *testing.T, name string) string {
@@ -82,5 +83,47 @@ func TestReviewBodyArchitectureRowsImport(t *testing.T) {
 	}
 	if rows, ok := architectureRows("**2 actionable comments inline**"); !ok || len(rows) != 0 {
 		t.Fatal("a review without architecture rows")
+	}
+}
+
+// FireController #166 (12 Dec 2026): a review with three architecture rows
+// and no inline findings has no inline count line; its inline count is zero.
+func TestArchitectureOnlyReviewCountsNoInlineFindings(t *testing.T) {
+	body := readArchitectureFixture(t, "coderabbit-review-architecture-only-166.md")
+	rows, ok := architectureRows(body)
+	if !architectureOnlyReview(body) || !ok || len(rows) != 3 {
+		t.Fatal(ok, len(rows))
+	}
+	if architectureOnlyReview(readArchitectureFixture(t, "coderabbit-review-architecture-170.md")) {
+		t.Fatal("a review with inline findings counted as architecture only")
+	}
+	result := HostedFindingInventory{Complete: true, Findings: []HostedFinding{}}
+	d := findingDecoder{inventory: &result, seen: map[string]bool{}}
+	d.summary(HostedReview{ID: 6313213312, Body: body}, true)
+	d.architecture(HostedReview{ID: 6313213312, Body: body})
+	if !result.Complete || len(result.Findings) != 3 {
+		t.Fatal(result.Reason, len(result.Findings))
+	}
+}
+
+// The whole #166 publication, as collected: trigger, then a review with
+// only architecture rows and no inline comments, attributes and imports.
+func TestArchitectureOnlyPublicationImports(t *testing.T) {
+	trigger := time.Date(2026, 12, 12, 13, 45, 36, 0, time.UTC)
+	submitted := time.Date(2026, 12, 12, 13, 56, 25, 0, time.UTC)
+	poster := Author{ID: 5009589, Login: "benhook1013", Kind: "User"}
+	bot := Author{ID: 136622811, Login: "coderabbitai[bot]", Kind: "Bot"}
+	intent := HostedTriggerIntent{OperationID: "review_operation_d010613d595147ba6d21b3ae837a02dd", AttemptID: "review_attempt_0623bc9e835917b84471f6ad97e1a9a0", HeadSHA: "ef69bb41f68744aebd5e80bba577dc542c3b42e7"}
+	body, err := HostedTriggerBody(intent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	snapshot := HostedPublicationSnapshot{Complete: true, ObservedAt: submitted.Add(time.Hour),
+		IssueComments:  []IssueComment{{ID: 7652663886, Body: body, Author: poster, CreatedAt: trigger, UpdatedAt: trigger}},
+		Reviews:        []HostedReview{{ID: 6313213312, Body: readArchitectureFixture(t, "coderabbit-review-architecture-only-166.md"), State: "commented", HeadSHA: intent.HeadSHA, Author: bot, SubmittedAt: submitted}},
+		ReviewComments: []ReviewComment{}}
+	got, err := ExtractHostedFindings(snapshot, intent, poster, bot, trigger)
+	if err != nil || !got.Complete || got.Publication.State != "attributed" || len(got.Findings) != 3 || got.Findings[0].Kind != "architecture" {
+		t.Fatal(err, got.Complete, got.Reason, got.Publication.State, got.Publication.Reason, len(got.Findings))
 	}
 }

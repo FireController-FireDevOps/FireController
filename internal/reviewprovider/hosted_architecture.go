@@ -176,3 +176,14 @@ func (d *findingDecoder) architecture(review HostedReview) {
 		d.recordArchitecture(row, review.ID, 0)
 	}
 }
+
+// architectureOnlyReview reports a review body in the actionable layout whose
+// only findings are architecture rows: it declares no inline findings, so its
+// inline count is zero (FireController #166, 12 Dec 2026).
+func architectureOnlyReview(body string) bool {
+	if !strings.Contains(body, hostedActionableLayoutMarker) || strings.Contains(body, "actionable-inline:") || strings.Contains(body, "cr-comment") || strings.Contains(body, "actionable comment") || strings.Contains(body, "Actionable comments posted") {
+		return false
+	}
+	rows, ok := architectureRows(body)
+	return ok && len(rows) > 0
+}

@@ -477,6 +477,11 @@ func resolveHostedPublication(snapshot HostedPublicationSnapshot, intent HostedT
 		return result, nil
 	}
 	count, ok := publicationRootCount(batches[1].Body)
+	if !ok && total == 1 && architectureOnlyReview(batches[1].Body) {
+		// Only PR-level architecture findings: no inline count line, and
+		// no inline comment may be attached (FireController #166).
+		count, ok = 0, true
+	}
 	if !ok {
 		count, ok = publicationSplitActionableCount(snapshot, result, batches[1].Body, providerAuthor, intent.HeadSHA)
 	}
