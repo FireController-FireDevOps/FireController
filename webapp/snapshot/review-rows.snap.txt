@@ -44,7 +44,7 @@
   heading: +01 | #7 Change 7
   strip: Review queue | Based on develop | Required CI: Success {ok} | Merge: Ready {ok}
   Hosted CodeRabbit [waiting]: 0 runs | Waiting for #1 Hosted | 2 to 4 more reviews · Clean streak 0/2
-  CLI CodeRabbit [waiting]: 0 runs | 1 review to adjudicate | Queued | No further reviews
+  CLI CodeRabbit [waiting]: 0 runs | 1 review to adjudicate | No further reviews
 
 ## Stale parent and stack wait
   heading: +01 | #8 Change 8

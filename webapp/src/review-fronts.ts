@@ -1,5 +1,5 @@
 import type { ReviewPullSummary } from './types';
-import { roundProgressStop, type ReviewProgressItem } from './review-progress';
+import { roundProgressHasMore, type ReviewProgressItem, type ReviewRoundProgress } from './review-progress';
 
 export interface ReviewQueuePriority {
   pull_number: number;
@@ -112,6 +112,15 @@ const frontHolds = new Map<string, ReviewChannelPosition>([
 const firstInLineUnchecked =
   'First in queue order. FireController has not yet confirmed this PR’s current branch and parent PR on GitHub; it does that when the lane is free to start a review.';
 
+// A lane has no place in queue order when it can take no review beyond those
+// already pending and none of those is still waiting to run: rounds used up, or
+// the last round taken by a finished review awaiting adjudication (#144 Hosted
+// showed "Queued" beside "No further reviews", 12 Dec 2026). A pending request
+// still to run keeps its place.
+function noReviewToQueue(rounds?: ReviewRoundProgress): boolean {
+  return !!rounds && !roundProgressHasMore(rounds) && !((rounds.pending_execution ?? 0) > 0);
+}
+
 function cliAccountPosition(front: ReviewFrontChannel, now: number): ReviewChannelPosition {
   if (front.account_wait === 'busy')
     return front.busy_pull_number
@@ -190,7 +199,7 @@ export function reviewChannelPosition(
   ) {
     const rounds =
       progress?.pull_number === pull.number ? progress.channels.find((item) => item.channel === channel) : undefined;
-    if (roundProgressStop(rounds)) return undefined;
+    if (noReviewToQueue(rounds)) return undefined;
     if (front.state === 'unknown')
       return {
         text: 'Source unverified',
@@ -206,7 +215,7 @@ export function reviewChannelPosition(
   const rounds =
     progress?.pull_number === pull.number ? progress.channels.find((item) => item.channel === channel) : undefined;
   // A lane with no rounds left waits on nobody; its findings show on its cards.
-  if (roundProgressStop(rounds)) return undefined;
+  if (noReviewToQueue(rounds)) return undefined;
   if (front.file_limit_holds?.some((hold) => matchesPriority(pull, hold)))
     return front.checked_at ? { ...fileLimitHold, checkedAt: front.checked_at } : fileLimitHold;
   // The shared CLI account's quota wait or full slots stop every CLI start, so

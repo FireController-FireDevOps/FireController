@@ -155,6 +155,26 @@ describe('current review position badges', () => {
       description: 'An earlier PR goes first in queue order.',
     });
   });
+  it('gives no queue place when pending work already takes the last round', () => {
+    // #144 Hosted (12 Dec 2026): 4 of 5 used, the 5th awaiting adjudication,
+    // showed "Queued" beside "No further reviews".
+    const v = value();
+    const lane = (extra: Partial<ReviewRoundProgress>) => ({
+      pull_number: 4,
+      channels: [{ ...control('hosted'), used: 4, pending: 1, ...extra }],
+    });
+    const adjudicating = lane({ pending_execution: 0, pending_adjudication: 1 });
+    expect(reviewChannelPosition(pull(4), snapshot, 'hosted', v, adjudicating)).toBeUndefined();
+    // The same last round still waiting to run keeps its place in queue order.
+    const requested = lane({ pending_execution: 1, pending_adjudication: 0 });
+    expect(reviewChannelPosition(pull(4), snapshot, 'hosted', v, requested)).toMatchObject({
+      text: 'Queued',
+      waitingOn: 2,
+    });
+    // A round still free beyond the pending one keeps the place too.
+    const more = lane({ used: 3, pending_execution: 0, pending_adjudication: 1 });
+    expect(reviewChannelPosition(pull(4), snapshot, 'hosted', v, more)).toMatchObject({ waitingOn: 2 });
+  });
   it('shows an unlisted reason from an exact current source check', () => {
     const v = value();
     v.channels = [{ ...front('cli', 3), state: 'held', reason: 'future_scheduler_stop' }];
