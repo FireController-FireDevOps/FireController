@@ -131,13 +131,10 @@ func TestPackagedUpgradeSmoke(t *testing.T) {
 	}
 	job := prefix + "/jobs/" + created.ID
 	local("PATCH", job, worker, "upgrade-edit", []byte(`{"expected_revision":1,"brief":"Current <literal> brief"}`), 200)
-	checkpoint := []byte(`{"expected_job_revision":2,"done":"` + upgradeDone + `","next":"` + upgradeNext + `","blocker":"","evidence":["` + upgradeEvidence + `"]}`)
-	// The current writer is replay-only. Seed the historical archive and
-	// authenticated original receipt, then use the real route to read that receipt.
+	// Seed the historical archive and its receipt without an append route.
 	jobtest.SeedArchive(t, store, strings.TrimSpace(string(token)), project, worker, created.ID, jobtest.LegacyArchive{
 		Key: "upgrade-checkpoint", Done: upgradeDone, Next: upgradeNext, Evidence: []string{upgradeEvidence}, Revision: 2,
 	})
-	checkpointReceipt := local("POST", job+"/checkpoints", worker, "upgrade-checkpoint", checkpoint, 201)
 	local("POST", prefix+"/messages", worker, "upgrade-message", []byte(`{"recipient_worker_id":"`+recipient+`","body":"Retained <literal> message"}`), 201)
 	// The current writer includes progress in full history snapshots; Jobs v4
 	// did not. Use the predecessor shape for both the wire and storage baselines.
@@ -314,18 +311,8 @@ UPDATE metadata SET value='4' WHERE key='schema:jobs'`); err != nil {
 			t.Fatal("converted progress lost the checkpoint's original attribution")
 		}
 		requireMigratedProgress(t, entry.Progress)
-		if !bytes.Equal(receipt, remote(daemon, "POST", prefix+"/jobs", worker, "upgrade-create", create, 201)) ||
-			!bytes.Equal(checkpointReceipt, remote(daemon, "POST", job+"/checkpoints", worker, "upgrade-checkpoint", checkpoint, 201)) {
-			t.Fatal("upgrade lost an exact original job or checkpoint receipt")
-		}
-		var retired struct {
-			Error struct {
-				Code string `json:"code"`
-			} `json:"error"`
-		}
-		decode(t, remote(daemon, "POST", job+"/checkpoints", worker, "upgrade-checkpoint-fresh", checkpoint, http.StatusGone), &retired)
-		if retired.Error.Code != "job_append_retired" {
-			t.Fatal("upgrade reopened or changed the retired checkpoint write")
+		if !bytes.Equal(receipt, remote(daemon, "POST", prefix+"/jobs", worker, "upgrade-create", create, 201)) {
+			t.Fatal("upgrade lost the exact original job receipt")
 		}
 
 		if !reflect.DeepEqual(migrated, readUpgradeState(t, ctx, upgraded)) {

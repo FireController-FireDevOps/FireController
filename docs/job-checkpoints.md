@@ -2,7 +2,7 @@
 
 ## Current compatibility
 
-Use [current job progress](job-progress.md#current-compatibility) for updates and progress history. Current CLI and MCP clients do not expose the legacy checkpoint adapters. Scoped HTTP reads of the legacy checkpoint archive remain available for historical inspection. The legacy `POST /checkpoints` and `POST /updates` routes are available only to recover an original successful HTTP receipt with its same request body, key, authorized project/worker binding and authenticated principal. Invalid payloads fail before lookup. For checkpoint replay, an omitted blocker and an empty blocker are equivalent. A matching receipt returns the original response; a valid request with no retained matching key returns `job_append_retired` (HTTP 410), without writing to an archive. Do not generate a new key to recover an uncertain append.
+Use [current job progress](job-progress.md#current-compatibility) for updates and progress history. Current CLI and MCP clients do not expose the legacy checkpoint adapters. Scoped HTTP reads of the legacy checkpoint archive remain available for historical inspection. The legacy `POST /checkpoints` and `POST /updates` routes have been removed, including old receipt replay. Scoped archive reads and idempotency for supported mutations remain available. Historical receipts are retained, but cannot be recovered through the retired routes.
 
 The archive and proof below describe the original checkpoint format, not a current append feature.
 
@@ -14,7 +14,7 @@ The original checkpoint API, CLI and MCP tools were implemented in [PR #7](https
 
 A checkpoint is an immutable record of work completed, the next step, an optional blocker and evidence references. It captures the job revision and server-derived actor/worker attribution. Appending one never changes the current job brief, assignment, status, revision or revision history. The current brief remains the standing context; an older checkpoint cannot override it.
 
-An append requires an explicit idempotency key and the current job revision. A stale revision returns `revision_conflict` with `details.current_revision`, without recording anything. The checkpoint, compact event and retained receipt commit atomically. Exact-key replay returns the original receipt without another checkpoint or event, after current authorization. Recover an uncertain write with the same key, request and binding; never silently create a new key.
+The original append required an explicit idempotency key and current job revision, and committed the checkpoint, compact event and retained receipt atomically.
 
 The service performs no provider work for checkpoint operations. Events contain only job ID and checkpoint sequence, never checkpoint text or evidence. A checkpoint does not send a message, mark one seen or acknowledge one.
 
@@ -24,7 +24,6 @@ Routes are relative to `/api/v1/projects/{project_id}/jobs/{job_id}` and use the
 
 | Endpoint | Request or result |
 | --- | --- |
-| `POST /checkpoints` | Exact retained-receipt replay only. Required `expected_job_revision`, `done`, `next`; optional `blocker`, `evidence`. Returns HTTP 201 with `{id, sequence, job_revision, outcome:"created"}`. |
 | `GET /checkpoints/latest` | Returns `{job_id, job_revision, checkpoint}` from one authorized read snapshot. `checkpoint` is explicitly `null` when the job exists without checkpoints; a missing job returns 404. No query fields. |
 | `GET /checkpoints` | Explicit archive page `{items, cursor?, has_more}`; optional `limit` and `cursor`, default 20 and maximum 100. Newest sequence first. |
 

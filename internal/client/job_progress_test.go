@@ -108,75 +108,20 @@ func TestJobProgressClientEditReceiptPairsOutcomeAndRevision(t *testing.T) {
 	}
 }
 
-func TestJobProgressClientPublicAPIReplayHistoryAndLostCommittedResponse(t *testing.T) {
+func TestJobProgressClientReadsArchivesAndWritesCurrentChecklist(t *testing.T) {
 	f := newMutationFixture(t)
-	var lost atomic.Bool
-	lost.Store(true)
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/updates") && lost.CompareAndSwap(true, false) {
-			recorded := httptest.NewRecorder()
-			f.handler.ServeHTTP(recorded, r)
-			if recorded.Code != 201 {
-				t.Errorf("retained update replay failed before response loss: %d %s", recorded.Code, recorded.Body.String())
-			}
-			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(recorded.Code)
-			_, _ = io.WriteString(w, "{")
-			return
-		}
-		f.handler.ServeHTTP(w, r)
-	}))
+	server := httptest.NewServer(f.handler)
 	defer server.Close()
 	c := f.newClient(t, f.admin, f.sender, server.URL)
 	job, err := c.CreateJob(t.Context(), "progress-job", client.CreateJobRequest{Title: "Progress without brief edits", Brief: "Standing instructions", WorkerID: f.sender})
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The retired append has no typed writer. Prove its underlying protected
-	// HTTP route still recovers only a retained receipt with exact old inputs.
+	// A retained historical update is still readable through the scoped archive.
 	narrative := "  exact narrative <text>\n"
-	jobtest.SeedArchive(t, f.store, f.admin, f.project, f.sender, job.ID, jobtest.LegacyArchive{Key: "lost-progress", Body: narrative, Revision: 1})
-	replayAppend := func(key string) (int, []byte) {
-		t.Helper()
-		body := progressJSON(t, map[string]any{"expected_job_revision": 1, "body": narrative, "evidence": []string{}})
-		request, err := http.NewRequestWithContext(t.Context(), http.MethodPost,
-			server.URL+"/api/v1/projects/"+f.project+"/jobs/"+job.ID+"/updates", strings.NewReader(body))
-		if err != nil {
-			t.Fatal(err)
-		}
-		request.Header.Set("Authorization", "Bearer "+f.admin)
-		request.Header.Set("X-FC-Instance", f.store.InstanceID())
-		request.Header.Set("X-FC-Worker", f.sender)
-		request.Header.Set("Content-Type", "application/json")
-		request.Header.Set("Idempotency-Key", key)
-		response, err := server.Client().Do(request)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer response.Body.Close()
-		raw, err := io.ReadAll(response.Body)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return response.StatusCode, raw
-	}
-	code, raw := replayAppend("lost-progress")
-	if code != http.StatusCreated || json.Valid(raw) {
-		t.Fatal("fixture did not lose the original successful append response", code)
-	}
-	code, raw = replayAppend("lost-progress")
-	type legacyAppendReceipt struct {
-		ID          string `json:"id"`
-		Sequence    int64  `json:"sequence"`
-		JobRevision int64  `json:"job_revision"`
-		Outcome     string `json:"outcome"`
-	}
-	var first legacyAppendReceipt
-	if code != http.StatusCreated || json.Unmarshal(raw, &first) != nil || first.JobRevision != 1 || first.Outcome != "created" {
-		t.Fatal("retained append receipt unavailable", code, first)
-	}
+	jobtest.SeedArchive(t, f.store, f.admin, f.project, f.sender, job.ID, jobtest.LegacyArchive{Key: "retained-progress", Body: narrative, Revision: 1})
 	updates, err := c.JobUpdates(t.Context(), job.ID, client.PageOptions{})
-	if err != nil || len(updates.Items) != 1 || updates.Items[0].ID != first.ID || updates.Items[0].Body != narrative || updates.Items[0].Evidence == nil || updates.Items[0].ProjectID != f.project || updates.Items[0].WorkerID != f.sender {
+	if err != nil || len(updates.Items) != 1 || updates.Items[0].ID == "" || updates.Items[0].JobRevision != 1 || updates.Items[0].Sequence != 1 || updates.Items[0].Body != narrative || updates.Items[0].Evidence == nil || updates.Items[0].ProjectID != f.project || updates.Items[0].WorkerID != f.sender {
 		t.Fatal(updates, err)
 	}
 	empty, err := c.JobChecklist(t.Context(), job.ID)
@@ -199,16 +144,6 @@ func TestJobProgressClientPublicAPIReplayHistoryAndLostCommittedResponse(t *test
 	_, err = c.UpdateJob(t.Context(), "progress-edit", job.ID, client.UpdateJobRequest{ExpectedRevision: 1, Title: &title})
 	if err != nil {
 		t.Fatal(err)
-	}
-	code, raw = replayAppend("lost-progress")
-	var replay legacyAppendReceipt
-	if code != http.StatusCreated || json.Unmarshal(raw, &replay) != nil || replay != first {
-		t.Fatal("original append changed after job edit", code, replay)
-	}
-	code, raw = replayAppend("stale-update")
-	var refusal struct{ Error client.Error }
-	if code != http.StatusGone || json.Unmarshal(raw, &refusal) != nil || refusal.Error.Code != "job_append_retired" {
-		t.Fatal("new legacy append did not fail closed", code, refusal.Error.Code)
 	}
 	set.ExpectedJobRevision = 2
 	set.Items = []client.ChecklistItem{items[1], items[0]}
@@ -234,8 +169,8 @@ func TestJobProgressClientPublicAPIReplayHistoryAndLostCommittedResponse(t *test
 		t.Fatal("progress changed brief history/provider/read effects", jobHistory, err)
 	}
 	var receipts int
-	// Refusal and exact replay leave the one retained receipt intact.
-	if err = f.store.DB().QueryRow(`SELECT count(*) FROM receipts WHERE key='lost-progress'`).Scan(&receipts); err != nil || receipts != 1 {
+	// Archive reads and current writes leave historical receipts intact.
+	if err = f.store.DB().QueryRow(`SELECT count(*) FROM receipts WHERE key='retained-progress'`).Scan(&receipts); err != nil || receipts != 1 {
 		t.Fatal(receipts, err)
 	}
 }
