@@ -829,6 +829,9 @@ func (e *Engine) processPendingBatch(ctx context.Context, drivers map[string]Dri
 					}
 					return e.finishPreparation(a, "held", preparationReason(replaceErr))
 				}
+				if refusal != nil && refusal.Code == "review_persistence_failed" {
+					return refusal
+				}
 				return persistenceFailureAt("intent_rebind", replaceErr, o.ID, a.ID)
 			}
 			if ctx.Err() == nil {
