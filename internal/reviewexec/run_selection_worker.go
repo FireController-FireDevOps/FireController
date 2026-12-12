@@ -611,10 +611,10 @@ func (e *Engine) holdRetainedFront(ctx context.Context, r Run) (bool, error) {
 
 // finishRunChoice validates and records a source selection in one local write.
 func (e *Engine) finishRunChoice(ctx context.Context, r Run, repo int64, metadataPins map[int64]reviews.SourceMetadataPin, choice runChoice) (bool, error) {
-	frontReadFailed := false
+	requeueAfterRollback := false
 	err := retryRunSelectionLocal(ctx, func() error {
-		frontReadFailed = false
-		return e.store.BackgroundWrite(ctx, func(ctx context.Context, tx *sql.Tx) (resultErr error) {
+		frontReadFailed := false
+		err := e.store.BackgroundWrite(ctx, func(ctx context.Context, tx *sql.Tx) (resultErr error) {
 			current, err := readRun(ctx, tx, r.ProjectID, r.ID)
 			if err != nil {
 				return err
@@ -819,20 +819,29 @@ func (e *Engine) finishRunChoice(ctx context.Context, r Run, repo int64, metadat
 
 			return nil
 		})
+		// The callback returned before enqueueing a child, and BackgroundWrite
+		// has rolled back. Do not retry this stale selection on overload.
+		// Admission and commit errors do not set frontReadFailed.
+		var storageFailure *core.Error
+		if err != nil && frontReadFailed && !automaticProjectRefused(err) &&
+			errors.As(core.NormalizeStorageError(err), &storageFailure) && storageFailure.Code == "overloaded" {
+			requeueAfterRollback = true
+			return nil
+		}
+		return err
 	})
-	// A failed final read is returned directly by the write callback,
-	// before any child request is enqueued. The transaction has not
-	// committed. Do not reset a claim on write or commit ambiguity.
-	var storageFailure *core.Error
+	if requeueAfterRollback {
+		if err := ctx.Err(); err != nil {
+			return true, err
+		}
+		return false, e.requeueClaimedRun(ctx, r)
+	}
 	if automaticProjectRefused(err) {
 		changed, holdErr := e.holdRetainedFront(ctx, r)
 		if !changed {
 			return true, holdErr
 		}
 		err = holdErr
-	} else if err != nil && frontReadFailed && ctx.Err() == nil &&
-		errors.As(core.NormalizeStorageError(err), &storageFailure) && storageFailure.Code == "overloaded" {
-		return false, e.requeueClaimedRun(ctx, r)
 	}
 	if err == nil {
 		e.notifyOperation(r.ID)
