@@ -320,6 +320,9 @@ func TestPreparedJobCanonicalProgressValidatesOriginalAfterLaterNativeChange(t *
 	if err := jobs.ValidatePreparedSnapshot(t.Context(), a.store.DB(), project, "prepared-progress-job", item, ids); err != nil {
 		t.Fatal("new imported canonical history failed original validation", err)
 	}
+	if err := progressSnapshot(t, a); err != nil {
+		t.Fatal("new import with a typed blocker left invalid backup progress", err)
+	}
 	base := "/api/v1/projects/" + project + "/jobs/prepared-progress-job"
 	progressOK(t, a.call("PATCH", base, a.admin, "later-native-progress", map[string]any{"expected_revision": 1, "progress": map[string]any{"summary": "Later position"}}), 200)
 	if err := jobs.ValidatePreparedSnapshot(t.Context(), a.store.DB(), project, "prepared-progress-job", item, ids); err != nil {

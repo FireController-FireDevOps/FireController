@@ -26,7 +26,7 @@ const workerStatusIndexName = "jobs_project_worker_status_order"
 // EnsureSchema checks the jobs schema during exclusive startup, before the
 // API begins serving requests. Runtime handlers never perform schema changes.
 func EnsureSchema(ctx context.Context, store *core.Store) error {
-	if err := store.EnsureSchema(ctx, "jobs", typedBlockerUpgrade); err != nil {
+	if err := store.EnsureSchema(ctx, "jobs", typedBlockerUpgrade, typedBlockerProgressUpgrade); err != nil {
 		return err
 	}
 	return store.EnsureSchema(ctx, ProgressRetentionDomain)

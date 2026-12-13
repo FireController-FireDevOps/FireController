@@ -133,10 +133,10 @@ func InsertPreparedJob(ctx context.Context, tx *sql.Tx, projectID, jobID string,
 		}
 	}
 	if p.Blocker != "" {
-		if _, err = tx.ExecContext(ctx, `UPDATE job_progress SET blocker='' WHERE project_id=? AND job_id=?`, projectID, jobID); err != nil {
+		p.Blocker = ""
+		if err = storeProgress(ctx, tx, current, p, core.NewID("job_progress"), "imported-history", "", current.UpdatedAt); err != nil {
 			return err
 		}
-		p.Blocker = ""
 	}
 	blockers, err := readBlockers(ctx, tx, projectID, jobID)
 	if err != nil {

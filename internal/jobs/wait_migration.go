@@ -42,3 +42,20 @@ var typedBlockerUpgrade = []string{
 	AND EXISTS(SELECT 1 FROM jobs j WHERE j.project_id=job_history.project_id AND j.id=job_history.job_id AND j.revision=job_history.revision)`,
 	`DROP TABLE job_blockers`,
 }
+
+// The typed blocker conversion cleared current progress without writing the
+// matching archive entry. Append that entry only when the legacy blocker is
+// the sole difference, preserving the original progress and its attribution.
+var typedBlockerProgressUpgrade = []string{
+	`INSERT INTO job_progress_history
+		(id,project_id,job_id,job_revision,actor_id,worker_id,summary,next,blocker,evidence_json,created_at)
+	SELECT 'job_progress_'||lower(hex(randomblob(16))),p.project_id,p.job_id,p.job_revision,
+	       'service-job-schema','',p.summary,p.next,p.blocker,p.evidence_json,strftime('%Y-%m-%dT%H:%M:%fZ','now')
+	FROM job_progress p
+	JOIN job_progress_history h ON h.sequence=(
+		SELECT latest.sequence FROM job_progress_history latest
+		WHERE latest.project_id=p.project_id AND latest.job_id=p.job_id
+		ORDER BY latest.sequence DESC LIMIT 1)
+	WHERE p.blocker='' AND h.blocker<>'' AND h.job_revision=p.job_revision
+	  AND h.summary=p.summary AND h.next=p.next AND h.evidence_json=p.evidence_json`,
+}

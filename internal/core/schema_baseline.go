@@ -1273,7 +1273,7 @@ var baselineDomainVersions = map[string]int{
 	"inbox_attention":                   4,
 	"instance_health":                   7,
 	"job_progress_retention":            1,
-	"jobs":                              15,
+	"jobs":                              16,
 	"managed_backup_publications":       1,
 	"managed_backup_unusable":           1,
 	"managed_backups":                   1,
