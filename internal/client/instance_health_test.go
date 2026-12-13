@@ -13,12 +13,13 @@ import (
 
 func TestHealthUsesRetainedWorkerIdentity(t *testing.T) {
 	const worker = "retained worker"
+	const operator = "operator-a"
 	project := "project_" + strings.Repeat("a", 32)
-	settings := client.ReplaceHealthSettingsRequest{OperationsHomeProjectID: project, Operators: []string{worker}}
+	settings := client.ReplaceHealthSettingsRequest{OperationsHomeProjectID: project, Operators: []string{operator}}
 	if !settings.Valid() || !client.ValidHealthReportWorkerID(worker) {
-		t.Fatal("retained worker failed health input validation")
+		t.Fatal("valid health operator or retained report worker failed validation")
 	}
-	for _, operators := range [][]string{{worker, worker}, {strings.Repeat("x", 4097)}, {strings.Repeat("<", 4096)}} {
+	for _, operators := range [][]string{{operator, operator}, {strings.Repeat("x", 4097)}, {strings.Repeat("<", 4096)}} {
 		if (client.ReplaceHealthSettingsRequest{OperationsHomeProjectID: project, Operators: operators}).Valid() {
 			t.Fatal("settings accepted duplicate or oversized worker input")
 		}
@@ -30,11 +31,11 @@ func TestHealthUsesRetainedWorkerIdentity(t *testing.T) {
 			write(w, http.StatusOK, map[string]string{"instance_id": "instance-one"})
 		case r.Method == http.MethodPut && strings.HasSuffix(r.URL.Path, "/health/settings"):
 			var into client.ReplaceHealthSettingsRequest
-			if err := json.NewDecoder(r.Body).Decode(&into); err != nil || len(into.Operators) != 1 || into.Operators[0] != worker {
-				t.Errorf("retained settings worker not sent: %+v, %v", into, err)
+			if err := json.NewDecoder(r.Body).Decode(&into); err != nil || len(into.Operators) != 1 || into.Operators[0] != operator {
+				t.Errorf("settings operator not sent: %+v, %v", into, err)
 			}
 			settingsRequests.Add(1)
-			write(w, http.StatusOK, client.HealthSettings{OperationsHomeProjectID: project, Operators: []client.HealthOperator{{ProjectID: project, WorkerID: worker}}})
+			write(w, http.StatusOK, client.HealthSettings{OperationsHomeProjectID: project, Operators: []client.HealthOperator{{ProjectID: project, WorkerID: operator}}})
 		case r.Method == http.MethodPut && strings.HasSuffix(r.URL.EscapedPath(), "/workers/retained%20worker/health-issues/wake_failed"):
 			reportRequests.Add(1)
 			write(w, http.StatusOK, client.HealthReport{Outcome: "open", Issue: &client.HealthIssue{
