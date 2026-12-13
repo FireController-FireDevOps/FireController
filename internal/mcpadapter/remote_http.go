@@ -371,10 +371,11 @@ func readRemoteEnvelope(w http.ResponseWriter, r *http.Request, version string) 
 	}
 	if version != "" && !slices.Contains(remoteProtocolVersions, version) {
 		// Qualify only an authenticated, well-formed modern-style call for
-		// negotiation. Neither an untrusted version nor selector is echoed.
+		// negotiation before checking method availability. Neither an
+		// untrusted version nor selector is echoed.
 		parsed, dateErr := time.Parse(time.DateOnly, version)
 		if dateErr == nil && parsed.Format(time.DateOnly) == version &&
-			request.IsCall() && allowed && matchingMCPHeaders(r.Header, request) &&
+			request.IsCall() && request.Method != "" && matchingMCPHeaders(r.Header, request) &&
 			matchingDeclaredProtocolVersion(version, request.Params) {
 			if !validateRemotePOSTMedia(w, r.Header) || writeRemoteEnvelopeErrorWithData(w, body, http.StatusBadRequest,
 				-32022, "Unsupported MCP protocol version.", map[string]any{"supported": remoteProtocolVersions}) {

@@ -643,26 +643,30 @@ func TestRemoteAuthenticatedClientNegotiatesUnsupportedVersion(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer closeHandler()
-	const future = "2027-01-01"
-	req := httptest.NewRequest(http.MethodPost, "https://connector.example.test/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":"negotiate","method":"server/discover","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"`+future+`"}}}`))
-	req.Header.Set("Authorization", "Bearer "+bearer)
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Accept", "application/json, text/event-stream")
-	req.Header.Set("Mcp-Method", "server/discover")
-	req.Header.Set("Mcp-Protocol-Version", future)
-	w := httptest.NewRecorder()
-	handler.ServeHTTP(w, req)
-	var reply struct {
-		ID    string
-		Error struct {
-			Code int
-			Data struct{ Supported []string }
-		}
-	}
-	want := []string{"2026-07-28", "2025-11-25", "2025-06-18", "2025-03-26"}
-	if err := json.Unmarshal(w.Body.Bytes(), &reply); err != nil || w.Code != http.StatusBadRequest || reply.ID != "negotiate" || reply.Error.Code != -32022 ||
-		strings.Join(reply.Error.Data.Supported, ",") != strings.Join(want, ",") || strings.Contains(w.Body.String(), future) {
-		t.Fatalf("ordinary negotiation did not advertise only static versions: status=%d code=%d err=%v", w.Code, reply.Error.Code, err)
+	for _, method := range []string{"server/discover", "resources/list"} {
+		t.Run(method, func(t *testing.T) {
+			const future = "2027-01-01"
+			req := httptest.NewRequest(http.MethodPost, "https://connector.example.test/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":"negotiate","method":"`+method+`","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"`+future+`"}}}`))
+			req.Header.Set("Authorization", "Bearer "+bearer)
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("Accept", "application/json, text/event-stream")
+			req.Header.Set("Mcp-Method", method)
+			req.Header.Set("Mcp-Protocol-Version", future)
+			w := httptest.NewRecorder()
+			handler.ServeHTTP(w, req)
+			var reply struct {
+				ID    string
+				Error struct {
+					Code int
+					Data struct{ Supported []string }
+				}
+			}
+			want := []string{"2026-07-28", "2025-11-25", "2025-06-18", "2025-03-26"}
+			if err := json.Unmarshal(w.Body.Bytes(), &reply); err != nil || w.Code != http.StatusBadRequest || reply.ID != "negotiate" || reply.Error.Code != -32022 ||
+				strings.Join(reply.Error.Data.Supported, ",") != strings.Join(want, ",") || strings.Contains(w.Body.String(), future) {
+				t.Fatalf("ordinary negotiation did not advertise only static versions: status=%d code=%d err=%v", w.Code, reply.Error.Code, err)
+			}
+		})
 	}
 }
 
