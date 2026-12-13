@@ -858,6 +858,33 @@ func TestQueueOrderRequiresEnrolledPull(t *testing.T) {
 	}
 }
 
+func TestObservationRetainsExecutionQueueRetirementReason(t *testing.T) {
+	f := newAPIFixture(t)
+	parent, active := samplePull(11, "Completed parent"), nativePull(22)
+	active.State = "open"
+	f.observe(t, reviewRequest(0, []PullInput{parent, active}), "retirement-reason-initial")
+	scope := transferTestScope(t, f)
+	if _, err := f.store.Mutate(t.Context(), scope, core.Mutation{Operation: "test.retire", Target: "11", Key: "retirement-reason-owner", Request: 11}, func(ctx context.Context, tx *sql.Tx) (any, error) {
+		return nil, RetireExecutionPull(ctx, tx, scope, 11, "superseded")
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// Model the published execution configuration at the current Delivery snapshot.
+	if _, err := f.store.DB().Exec(`CREATE TABLE review_execution_config(project_id TEXT,revision INTEGER,body_json TEXT);
+ INSERT INTO review_execution_config SELECT w.project_id,1,json_object('queue',qs.queue_version)
+ FROM review_workspace w JOIN review_queue_snapshots qs USING(project_id,snapshot_id) WHERE w.project_id=?`, f.project); err != nil {
+		t.Fatal(err)
+	}
+	req := reviewRequest(2, []PullInput{active})
+	req.Retired = []RetiredPull{{Number: 11, Reason: "superseded"}}
+	f.observe(t, req, "retirement-reason-retained")
+	var reason string
+	var versions int
+	if err := f.store.DB().QueryRow(`SELECT min(reason),count(*) FROM review_retired_versions WHERE project_id=? AND number=11`, f.project).Scan(&reason, &versions); err != nil || reason != "superseded" || versions != 1 {
+		t.Fatalf("retirement body was not retained exactly: reason=%q versions=%d err=%v", reason, versions, err)
+	}
+}
+
 func TestExecutionQueueValidatesNoopOrder(t *testing.T) {
 	f := newAPIFixture(t)
 	f.observe(t, reviewRequest(0, []PullInput{nativePull(42)}), "existing-execution-order")

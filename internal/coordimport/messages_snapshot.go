@@ -3,6 +3,8 @@ package coordimport
 import (
 	"context"
 	"database/sql"
+	"errors"
+	"strconv"
 	"time"
 
 	"github.com/benhook1013/FireController/internal/inbox"
@@ -63,6 +65,16 @@ func validateMessageSnapshot(ctx context.Context, db SnapshotReader, state map[s
 			return err
 		}
 		if len(refs) != 0 && !checkedInboxBoundary {
+			// Imported message provenance requires a current, stamped Inbox.
+			// Physically current-looking tables alone are not a domain stamp.
+			var version string
+			err := db.QueryRowContext(ctx, `SELECT value FROM metadata WHERE key='schema:inbox' AND typeof(value)='text'`).Scan(&version)
+			if err != nil && !errors.Is(err, sql.ErrNoRows) {
+				return err
+			}
+			if err != nil || version != strconv.Itoa(inbox.WorkerCreationSchemaVersion) {
+				return conflict()
+			}
 			if err := inbox.ValidateCurrentPhysicalSchema(ctx, db); err != nil {
 				return err
 			}

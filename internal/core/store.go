@@ -29,6 +29,7 @@ const schemaVersion = BaseSchemaVersion
 type OpenOption func(*storeOptions) error
 
 type storeOptions struct {
+	transactionContext     func(context.Context) context.Context
 	schemaMigrationTimeout time.Duration
 }
 
@@ -44,22 +45,38 @@ func WithSchemaMigrationTimeout(timeout time.Duration) OpenOption {
 	}
 }
 
+// WithTransactionContext installs a trusted decorator for repository callbacks.
+func WithTransactionContext(decorate func(context.Context) context.Context) OpenOption {
+	return func(options *storeOptions) error {
+		options.transactionContext = decorate
+		return nil
+	}
+}
+
 type Store struct {
-	db                *sql.DB
-	writer            *sql.DB
-	admission         chan struct{}
-	instanceID        string
-	signingKey        []byte
-	eventMu           sync.Mutex
-	eventGroups       map[messageTopic]map[*messageWaiter]struct{}
-	eventCount        int
-	principalWaiters  map[string]int
-	workerContact     workerContactState
-	readerPool        readerPoolReport
-	assignmentProofs  assignmentExpiryProofCache
-	inboxSuffixProofs inboxSuffixExpiryProofCache
+	transactionContext func(context.Context) context.Context
+	db                 *sql.DB
+	writer             *sql.DB
+	admission          chan struct{}
+	instanceID         string
+	signingKey         []byte
+	eventMu            sync.Mutex
+	eventGroups        map[messageTopic]map[*messageWaiter]struct{}
+	eventCount         int
+	principalWaiters   map[string]int
+	workerContact      workerContactState
+	readerPool         readerPoolReport
+	assignmentProofs   assignmentExpiryProofCache
+	inboxSuffixProofs  inboxSuffixExpiryProofCache
 
 	schemaMigrationTimeout time.Duration
+}
+
+func (s *Store) callbackContext(ctx context.Context) context.Context {
+	if s.transactionContext != nil {
+		return s.transactionContext(ctx)
+	}
+	return ctx
 }
 
 func (s *Store) InstanceID() string { return s.instanceID }
@@ -114,7 +131,7 @@ func Open(ctx context.Context, dataDir string, options ...OpenOption) (*Store, e
 		return nil, Fail("storage_unavailable", "The database could not be opened.", 500)
 	}
 	writer.SetMaxOpenConns(1)
-	s := &Store{writer: writer, admission: make(chan struct{}, 1), workerContact: newWorkerContactState(time.Now()), schemaMigrationTimeout: configuration.schemaMigrationTimeout}
+	s := &Store{transactionContext: configuration.transactionContext, writer: writer, admission: make(chan struct{}, 1), workerContact: newWorkerContactState(time.Now()), schemaMigrationTimeout: configuration.schemaMigrationTimeout}
 	if err = s.initialize(ctx, dataDir); err != nil {
 		_ = writer.Close()
 		return nil, err

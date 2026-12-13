@@ -148,10 +148,18 @@ func (w *historySnapshotWrite) stageExecutionMembership(ctx context.Context, tx 
 		if err != nil {
 			return err
 		}
-		if retirement != nil && number == retirement.Number {
-			if body[1] == "merged" && retirement.Reason != "superseded" {
-				return core.Fail("review_queue_merged", "Merged PRs stay in completed queue history unless explicitly superseded.", 409)
-			}
+		retiring := retirement != nil && number == retirement.Number
+		if retiring && body[1] == "merged" && retirement.Reason != "superseded" {
+			return core.Fail("review_queue_merged", "Merged PRs stay in completed queue history unless explicitly superseded.", 409)
+		}
+		// Every removed PR becomes catalog-only, including retirements. A
+		// subsequent full observation preserves its retirement and evidence
+		// through the catalog-only path until explicit reactivation.
+		body[13] = int64(0)
+		if err := w.pull(ctx, tx, number, position, body); err != nil {
+			return err
+		}
+		if retiring {
 			var retirementPosition int
 			if err := w.scan(ctx, tx, `SELECT COALESCE(MAX(position),-1)+1 FROM review_current_retired WHERE project_id=?`, []any{w.project}, &retirementPosition); err != nil {
 				return err
@@ -159,11 +167,6 @@ func (w *historySnapshotWrite) stageExecutionMembership(ctx context.Context, tx 
 			if err := w.retired(ctx, tx, number, retirementPosition, retirement.Reason); err != nil {
 				return err
 			}
-			continue
-		}
-		body[13] = int64(0)
-		if err := w.pull(ctx, tx, number, position, body); err != nil {
-			return err
 		}
 	}
 	return nil

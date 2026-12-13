@@ -122,7 +122,7 @@ Startup validates configuration without opening the credential or contacting the
 | `review_rounds_configure` | Required idempotency_key/pull_number/channel/expected_revision/action; grant requires minimum/maximum, taper requires taper, and close omits allocation fields. Project-write permission; original-key replay does not buy another round. See [round controls](review-round-controls.md). |
 | `review_queue` | Optional limit/cursor; stored queue, default five PRs. |
 | `review_queue_edit` | Project management or instance administration; native `document` plus `idempotency_key`; selected metadata, explicit retirement/reactivation and relative ordering through [bounded queue edits](review-workspace.md#selected-queue-edits). No provider work or automatic retry. |
-| `review_queue_add` | Project writer. Enroll a PR and apply optional initial round settings in one transaction. |
+| `review_queue_add` | Project writer. Enroll a PR and apply optional initial round settings in one transaction. Taper requires an existing or newly initialized control for that channel. |
 | `review_queue_move` | Project writer. Move an enrolled PR to a specified destination. |
 | `review_queue_remove` | Project writer. Remove and explicitly retire a defunct or superseded PR. |
 | `review_queue_restore` | Project writer. Reenroll an explicitly retired PR and preserve its history. |

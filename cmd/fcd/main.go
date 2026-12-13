@@ -130,7 +130,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) (exitCode
 	_, existingErr := os.Lstat(filepath.Join(*dataDir, "firecontroller.sqlite"))
 	if existingErr == nil {
 		var err error
-		store, err = openGuardedDaemonStore(ctx, *dataDir, storeOption)
+		store, err = openGuardedDaemonStore(ctx, *dataDir, storeOption, reviews.WithIntegratedQueueAuthority())
 		if err != nil {
 			diagnosticError(stderr, err)
 			return 3
@@ -175,7 +175,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) (exitCode
 		address = net.JoinHostPort("127.0.0.1", port)
 	}
 	if store == nil {
-		store, err = openGuardedDaemonStore(ctx, *dataDir, storeOption)
+		store, err = openGuardedDaemonStore(ctx, *dataDir, storeOption, reviews.WithIntegratedQueueAuthority())
 		if err != nil {
 			diagnosticError(stderr, err)
 			return 3

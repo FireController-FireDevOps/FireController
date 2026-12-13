@@ -108,15 +108,19 @@ func testBrowserSessionResponseCookies(t *testing.T, renew bool) {
 		cookies = append(cookies, c)
 	}
 	if renew {
-		// Advance past the login cookie's whole-second expiry resolution.
+		// Give the replacement a shorter Max-Age at the same signed deadline.
 		time.Sleep(2 * time.Second)
 		w, out := serve(t, a.renewBrowserSession, request(http.MethodPost, "source", "/renew", sourceID, `{}`, cookies...))
 		got := w.Result().Cookies()
 		if len(w.Header().Values("Set-Cookie")) != 1 || len(got) != 1 {
 			t.Fatal("renewal did not emit exactly one replacement cookie")
 		}
-		if !got[0].Expires.Equal(source.Expires) || got[0].Value == source.Value {
-			t.Fatal("renewal must replace the cookie envelope and retain its original absolute expiry")
+		if got[0].Value == source.Value {
+			t.Fatal("renewal must replace the cookie envelope")
+		}
+		if !got[0].Expires.Equal(source.Expires) || got[0].MaxAge != source.MaxAge-2 {
+			t.Fatalf("renewal changed the signed deadline or used the wrong remaining lifetime: expiry %s, Max-Age %d; want %s, %d",
+				got[0].Expires, got[0].MaxAge, source.Expires, source.MaxAge-2)
 		}
 		checkCookie(t, got[0], out, sourceID, "source")
 	} else {

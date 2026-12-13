@@ -19,6 +19,13 @@ import (
 // comparison's left side is a tuple of bare columns.
 const snapshotJobMappingPageSQL = `SELECT CASE WHEN typeof(project_id)='text' AND length(CAST(project_id AS BLOB))<=128*` + importStorageTextScale + ` THEN project_id END,CASE WHEN typeof(source)='text' AND length(CAST(source AS BLOB))<=200*` + importStorageTextScale + ` THEN source END,CASE WHEN typeof(source_key)='text' AND length(CAST(source_key AS BLOB))<=200*` + importStorageTextScale + ` THEN source_key END,CASE WHEN typeof(job_id)='text' AND length(CAST(job_id AS BLOB))<=128*` + importStorageTextScale + ` THEN job_id END,import_revision,CASE WHEN typeof(item_sha256)='text' AND length(CAST(item_sha256 AS BLOB))=64*` + importStorageTextScale + ` THEN item_sha256 END,CASE WHEN typeof(source_sha256)='text' AND length(CAST(source_sha256 AS BLOB))=64*` + importStorageTextScale + ` THEN source_sha256 END,CASE WHEN typeof(item_json)='text' AND length(CAST(item_json AS BLOB))<=262144*` + importStorageTextScale + ` THEN item_json END,CASE WHEN typeof(created_at)='text' AND length(CAST(created_at AS BLOB))<=64*` + importStorageTextScale + ` THEN created_at END FROM coordination_import_records WHERE (project_id,source,source_key)>(? COLLATE BINARY,? COLLATE BINARY,? COLLATE BINARY) ORDER BY project_id COLLATE BINARY,source COLLATE BINARY,source_key COLLATE BINARY LIMIT 25`
 
+// An empty project is never a real mapping owner. Seek the leftmost key
+// explicitly so the initial strict cursor cannot skip a retained record.
+const snapshotJobMappingEmptyProjectSQL = `SELECT EXISTS(
+ SELECT 1 FROM coordination_import_records WHERE project_id='' COLLATE BINARY)`
+const snapshotMessageMappingEmptyProjectSQL = `SELECT EXISTS(
+ SELECT 1 FROM coordination_import_messages WHERE project_id='' COLLATE BINARY)`
+
 // Materialize only bounded keys and scalar checkpoint counts. If the aggregate
 // reads item_json directly, SQLite places every full body in its grouping sorter.
 const snapshotJobBudgetSQL = `WITH job_checkpoint_counts AS MATERIALIZED (
@@ -136,22 +143,24 @@ func ValidateSnapshot(ctx context.Context, db SnapshotReader) error {
 		defer queries.close()
 		db = queries
 	}
-	rows, err := db.QueryContext(ctx, `SELECT CASE WHEN typeof(project_id)='text' AND length(CAST(project_id AS BLOB))<=128*`+importStorageTextScale+` THEN project_id END,revision FROM coordination_import_state`)
+	rows, err := db.QueryContext(ctx, `SELECT CASE WHEN typeof(project_id)='text' AND length(CAST(project_id AS BLOB))<=128*`+importStorageTextScale+` THEN project_id END,CASE WHEN typeof(revision)='integer' THEN revision END FROM coordination_import_state`)
 	if err != nil {
 		return err
 	}
 	state := map[string]int64{}
 	for rows.Next() {
 		var project string
-		var revision int64
+		var revision sql.NullInt64
 		if err = rows.Scan(&project, &revision); err != nil {
 			break
 		}
-		if len(project) > 128 || revision < 1 {
+		// The SQL projection preserves storage-class validation without copying
+		// noninteger values into the reader.
+		if !revision.Valid || len(project) > 128 || revision.Int64 < 1 {
 			err = conflict()
 			break
 		}
-		state[project] = revision
+		state[project] = revision.Int64
 	}
 	if err == nil {
 		err = rows.Err()
@@ -161,26 +170,29 @@ func ValidateSnapshot(ctx context.Context, db SnapshotReader) error {
 		return err
 	}
 	for project, head := range state {
-		var count, maximum int64
-		if err = db.QueryRowContext(ctx, `SELECT count(*),coalesce(max(revision),0) FROM coordination_import_batches WHERE project_id COLLATE BINARY=?`, project).Scan(&count, &maximum); err != nil {
+		var count, integers int64
+		var maximum sql.NullInt64
+		if err = db.QueryRowContext(ctx, `SELECT count(*),count(CASE WHEN typeof(revision)='integer' THEN 1 END),
+ max(CASE WHEN typeof(revision)='integer' THEN revision END)
+ FROM coordination_import_batches WHERE project_id COLLATE BINARY=?`, project).Scan(&count, &integers, &maximum); err != nil {
 			return err
 		}
-		if count != head || maximum != head {
+		if count != head || integers != count || !maximum.Valid || maximum.Int64 != head {
 			return conflict()
 		}
 	}
-	rows, err = db.QueryContext(ctx, `SELECT CASE WHEN typeof(project_id)='text' AND length(CAST(project_id AS BLOB))<=128*`+importStorageTextScale+` THEN project_id END,revision,CASE WHEN typeof(source)='text' AND length(CAST(source AS BLOB))<=200*`+importStorageTextScale+` THEN source END,CASE WHEN typeof(source_sha256)='text' AND length(CAST(source_sha256 AS BLOB))=64*`+importStorageTextScale+` THEN source_sha256 END,CASE WHEN typeof(payload_sha256)='text' AND length(CAST(payload_sha256 AS BLOB))=64*`+importStorageTextScale+` THEN payload_sha256 END,CASE WHEN typeof(actor_id)='text' AND length(CAST(actor_id AS BLOB))<=128*`+importStorageTextScale+` THEN actor_id END,CASE WHEN typeof(worker_id)='text' AND length(CAST(worker_id AS BLOB))<=128*`+importStorageTextScale+` THEN worker_id END,CASE WHEN typeof(created_at)='text' AND length(CAST(created_at AS BLOB))<=64*`+importStorageTextScale+` THEN created_at END FROM coordination_import_batches`)
+	rows, err = db.QueryContext(ctx, `SELECT CASE WHEN typeof(project_id)='text' AND length(CAST(project_id AS BLOB))<=128*`+importStorageTextScale+` THEN project_id END,CASE WHEN typeof(revision)='integer' THEN revision END,CASE WHEN typeof(source)='text' AND length(CAST(source AS BLOB))<=200*`+importStorageTextScale+` THEN source END,CASE WHEN typeof(source_sha256)='text' AND length(CAST(source_sha256 AS BLOB))=64*`+importStorageTextScale+` THEN source_sha256 END,CASE WHEN typeof(payload_sha256)='text' AND length(CAST(payload_sha256 AS BLOB))=64*`+importStorageTextScale+` THEN payload_sha256 END,CASE WHEN typeof(actor_id)='text' AND length(CAST(actor_id AS BLOB))<=128*`+importStorageTextScale+` THEN actor_id END,CASE WHEN typeof(worker_id)='text' AND length(CAST(worker_id AS BLOB))<=128*`+importStorageTextScale+` THEN worker_id END,CASE WHEN typeof(created_at)='text' AND length(CAST(created_at AS BLOB))<=64*`+importStorageTextScale+` THEN created_at END FROM coordination_import_batches`)
 	if err != nil {
 		return err
 	}
 	for rows.Next() {
 		var project, source, sourceHash, payloadHash, actor, worker, at string
-		var revision int64
+		var revision sql.NullInt64
 		if err = rows.Scan(&project, &revision, &source, &sourceHash, &payloadHash, &actor, &worker, &at); err != nil {
 			break
 		}
 		parsed, e := time.Parse(time.RFC3339Nano, at)
-		if len(project) > 128 || state[project] < revision || revision < 1 || !validSource(source) || !validHash(sourceHash) || !validHash(payloadHash) || actor == "" || len(actor) > 128 || worker == "" || len(worker) > 128 || len(at) > 64 || e != nil || parsed.IsZero() {
+		if len(project) > 128 || !revision.Valid || state[project] < revision.Int64 || revision.Int64 < 1 || !validSource(source) || !validHash(sourceHash) || !validHash(payloadHash) || actor == "" || len(actor) > 128 || worker == "" || len(worker) > 128 || len(at) > 64 || e != nil || parsed.IsZero() {
 			err = conflict()
 			break
 		}
@@ -191,6 +203,15 @@ func ValidateSnapshot(ctx context.Context, db SnapshotReader) error {
 	rows.Close()
 	if err != nil {
 		return err
+	}
+	for _, seek := range []string{snapshotJobMappingEmptyProjectSQL, snapshotMessageMappingEmptyProjectSQL} {
+		var emptyProject bool
+		if err = db.QueryRowContext(ctx, seek).Scan(&emptyProject); err != nil {
+			return err
+		}
+		if emptyProject {
+			return conflict()
+		}
 	}
 	// Page provenance before nested original-row checks. Memory stays bounded
 	// independently of retained import history, including on one SQL connection.

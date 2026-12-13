@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"net/http"
+	"slices"
 	"strings"
 
 	"github.com/benhook1013/FireController/internal/core"
@@ -58,7 +59,7 @@ func previewImport(store *core.Store) http.HandlerFunc {
 			core.WriteError(w, err)
 			return
 		}
-		body, err := normalizeImport(&req)
+		body, err := normalizeFullImport(&req)
 		if err != nil {
 			core.WriteError(w, err)
 			return
@@ -107,7 +108,25 @@ func guardImportOperationalProofOmission(ctx context.Context, tx *sql.Tx, projec
 	if err != nil {
 		return err
 	}
+	// Keep the complete incoming ID allowlist for each bounded pull probe.
+	// Global omitted Delivery is checked only once, not once per slice.
+	selectedJSON := mustJSON(selected)
+	if len(pulls) <= maxQueuePulls {
+		return guardImportProofOmissionBatch(ctx, tx, project, pulls, selectedJSON, !stable, basis)
+	}
+	includeOmittedDelivery := !stable
+	for batch := range slices.Chunk(pulls, maxQueuePulls) {
+		if err := guardImportProofOmissionBatch(ctx, tx, project, batch, selectedJSON, includeOmittedDelivery, basis); err != nil {
+			return err
+		}
+		includeOmittedDelivery = false
+	}
+	return nil
+}
+
+func guardImportProofOmissionBatch(ctx context.Context, tx *sql.Tx, project string, pulls []int64, selectedJSON string, includeOmittedDelivery, basis bool) error {
 	var omitted bool
+	var err error
 	if basis {
 		// Seek the transactional non-worker projection by each applicable pull.
 		// Keep current membership and exact retained proof as the authority.
@@ -131,10 +150,10 @@ SELECT EXISTS(
  AND EXISTS (SELECT 1 FROM review_finding_versions f
   WHERE (f.project_id,f.run_id,f.run_version_revision)=(m.project_id,m.id,m.version_revision)
   AND f.operational_proof_json<>'null')
-)`, project, mustJSON(pulls), !stable, nativeSource, mustJSON(selected)).Scan(&omitted)
+)`, project, mustJSON(pulls), includeOmittedDelivery, nativeSource, selectedJSON).Scan(&omitted)
 	} else {
 		scope := `m.pull_number IN (SELECT value FROM json_each(?))`
-		if !stable {
+		if includeOmittedDelivery {
 			scope = "(" + scope + ` OR NOT EXISTS (
   SELECT 1 FROM review_current_pulls c
   JOIN review_workspace w ON w.project_id=c.project_id
@@ -151,7 +170,7 @@ SELECT EXISTS(
  AND NOT EXISTS (SELECT 1 FROM json_each(?) r WHERE r.value=m.id)
  AND EXISTS (SELECT 1 FROM review_finding_versions f
   WHERE (f.project_id,f.run_id,f.run_version_revision)=(m.project_id,m.id,m.version_revision) AND f.operational_proof_json<>'null')
-)`, project, nativeSource, mustJSON(pulls), mustJSON(selected)).Scan(&omitted)
+)`, project, nativeSource, mustJSON(pulls), selectedJSON).Scan(&omitted)
 	}
 	if err != nil {
 		return err
@@ -182,7 +201,7 @@ func applyImport(store *core.Store) http.HandlerFunc {
 			core.WriteError(w, validationError("preview_sha256 must be 64 lowercase hexadecimal characters."))
 			return
 		}
-		body, err := normalizeImport(&req.Observation)
+		body, err := normalizeFullImport(&req.Observation)
 		if err != nil {
 			core.WriteError(w, err)
 			return
@@ -213,7 +232,15 @@ func applyImport(store *core.Store) http.HandlerFunc {
 }
 
 func normalizeImport(req *ObservationRequest) ([]byte, error) {
-	body, err := normalizeObservation(req)
+	return normalizeImportShape(req, false)
+}
+
+func normalizeFullImport(req *ObservationRequest) ([]byte, error) {
+	return normalizeImportShape(req, true)
+}
+
+func normalizeImportShape(req *ObservationRequest, allowFullMembership bool) ([]byte, error) {
+	body, err := normalizeObservationShape(req, allowFullMembership)
 	if err != nil {
 		return nil, err
 	}

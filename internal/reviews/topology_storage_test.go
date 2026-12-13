@@ -292,3 +292,17 @@ func TestReviewTopologyCurrentStartupWithRetainedHistory(t *testing.T) {
 		t.Fatal("read-only startup check altered topology claims")
 	}
 }
+
+func TestReviewCurrentStartupRefusesExtraWitnessIndex(t *testing.T) {
+	for _, table := range []string{"review_size_completions", "review_topology_claims"} {
+		t.Run(table, func(t *testing.T) {
+			f := newAPIFixture(t)
+			if _, err := f.store.DB().ExecContext(t.Context(), "CREATE INDEX fixture_extra_witness ON "+table+"(project_id)"); err != nil {
+				t.Fatal(err)
+			}
+			if err := EnsureSchema(t.Context(), f.store); err == nil || !strings.Contains(err.Error(), "does not match its schema version") {
+				t.Fatalf("expected strict witness layout refusal; got %v", err)
+			}
+		})
+	}
+}

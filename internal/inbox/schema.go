@@ -119,6 +119,11 @@ const NativeWorkerHandlingCutoverKey = "inbox:native_worker_handling_through_seq
 // ValidateCurrentPhysicalSchema checks the physical Inbox objects required by
 // current readers and writes before a current-schema restore can be activated.
 func ValidateCurrentPhysicalSchema(ctx context.Context, q queryer) error {
+	if count, err := countInboxReservedObjects(ctx, q); err != nil {
+		return err
+	} else if count != len(currentInboxSchema) {
+		return core.Fail("schema_invalid", "The Inbox schema does not have exactly one object per reserved name.", 500)
+	}
 	if err := validateConversationTable(ctx, q); err != nil {
 		return err
 	}
@@ -270,15 +275,50 @@ func validateWorkerCreationTable(ctx context.Context, q queryer) error {
 	return nil
 }
 
-// ValidateUninstalledSchema rejects an Inbox witness without its schema domain.
-func ValidateUninstalledSchema(ctx context.Context, q queryer) error {
-	var occupied bool
-	err := q.QueryRowContext(ctx, `SELECT EXISTS(
-		SELECT 1 FROM sqlite_schema WHERE type IN ('table','index','view')
-		 AND name COLLATE NOCASE='inbox_worker_creation'
-	) OR EXISTS(SELECT 1 FROM metadata WHERE key IN (?,?))`, WorkerCreationCutoverKey, NativeWorkerHandlingCutoverKey).Scan(&occupied)
+// Count reserved names case-insensitively across object types, as the
+// installer does. The separately validated exact declarations require each
+// reserved name to be present, so the total also detects extra matches.
+func countInboxReservedObjects(ctx context.Context, q queryer) (int, error) {
+	names := make([]any, 0, len(currentInboxSchema))
+	for _, object := range currentInboxSchema {
+		names = append(names, object.Name)
+	}
+	placeholders := strings.TrimSuffix(strings.Repeat("?,", len(names)), ",")
+	var count int
+	err := q.QueryRowContext(ctx, "SELECT count(*) FROM sqlite_schema WHERE name COLLATE NOCASE IN ("+placeholders+")", names...).Scan(&count)
 	if err != nil {
-		return core.NormalizeStorageError(err)
+		return 0, normalizeInboxSchemaReadError(err)
+	}
+	return count, nil
+}
+
+// ValidateUninstalledSchema rejects reserved Inbox objects or witnesses without
+// their schema domain. The first install reserves these same authored names.
+func ValidateUninstalledSchema(ctx context.Context, q queryer) error {
+	if count, err := countInboxReservedObjects(ctx, q); err != nil {
+		return err
+	} else if count != 0 {
+		return core.Fail("schema_invalid", "An unstamped inbox schema already has storage objects.", 500)
+	}
+	var occupied bool
+	err := q.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM metadata WHERE key IN (?,?))",
+		WorkerCreationCutoverKey, NativeWorkerHandlingCutoverKey).Scan(&occupied)
+	if err != nil {
+		return normalizeInboxSchemaReadError(err)
+	}
+	if occupied {
+		return workerCreationInvalid()
+	}
+	return validateUninstalledMessageAllocator(ctx, q)
+}
+
+// The core events table supplies sqlite_sequence even before Inbox has been
+// installed. A clean Inbox first install has no allocator row of its own.
+func validateUninstalledMessageAllocator(ctx context.Context, q queryer) error {
+	var occupied bool
+	err := q.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM sqlite_sequence WHERE name='inbox_messages')").Scan(&occupied)
+	if err != nil {
+		return normalizeInboxSchemaReadError(err)
 	}
 	if occupied {
 		return workerCreationInvalid()
@@ -461,7 +501,7 @@ func EnsureSchema(ctx context.Context, store *core.Store) error {
 			objects[i].SQL = utf16MessageTableSQL(objects[i].SQL)
 		}
 	}
-	return store.EnsureCurrentSchema(ctx, "inbox", WorkerCreationSchemaVersion, objects, matchInboxDDL,
+	return store.EnsureCurrentSchemaWithInstall(ctx, "inbox", WorkerCreationSchemaVersion, objects, matchInboxDDL, initializeInboxBoundaries,
 		func(ctx context.Context, conn *sql.Conn) error {
 			if err := ValidateCurrentPhysicalSchema(ctx, conn); err != nil {
 				return err
@@ -473,8 +513,7 @@ func EnsureSchema(ctx context.Context, store *core.Store) error {
 				return err
 			}
 			return validateOutboxProjection(ctx, conn)
-		},
-		initializeInboxBoundaries)
+		})
 }
 
 func matchInboxDDL(actual, expected string) bool {
@@ -482,6 +521,11 @@ func matchInboxDDL(actual, expected string) bool {
 }
 
 func initializeInboxBoundaries(ctx context.Context, conn *sql.Conn) error {
+	// The installer has only created empty tables; it has not inserted a
+	// message or otherwise taken ownership of an allocator row.
+	if err := validateUninstalledMessageAllocator(ctx, conn); err != nil {
+		return err
+	}
 	events, err := inboxEventHighWater(ctx, conn)
 	if err != nil {
 		return err

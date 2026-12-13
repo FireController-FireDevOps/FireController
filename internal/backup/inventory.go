@@ -653,6 +653,10 @@ func validateJobUpdateIdentity(ctx context.Context, db sqlReader) error {
 }
 
 func validateSchema(ctx context.Context, db sqlReader, allowInactive bool) (map[string]int, error) {
+	return validateSchemaMode(ctx, db, allowInactive, false)
+}
+
+func validateSchemaMode(ctx context.Context, db sqlReader, allowInactive, historicalOffline bool) (map[string]int, error) {
 	var version int
 	if err := db.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&version); err != nil {
 		return nil, schemaInventoryError(ctx)
@@ -751,6 +755,8 @@ func validateSchema(ctx context.Context, db sqlReader, allowInactive bool) (map[
 		if err := reviews.ValidateQueueMembershipSchema(ctx, db); err != nil {
 			return nil, validatedSchemaInventoryError(ctx, err)
 		}
+	} else if err := reviews.ValidateAbsentQueueMembershipSchema(ctx, db); err != nil {
+		return nil, validatedSchemaInventoryError(ctx, err)
 	}
 	if err := core.ValidateEventAssignmentIndex(ctx, db, versions["event_assignment_index"] > 0); err != nil {
 		return nil, validatedSchemaInventoryError(ctx, err)
@@ -769,17 +775,19 @@ func validateSchema(ctx context.Context, db sqlReader, allowInactive bool) (map[
 		return nil, validatedSchemaInventoryError(ctx, err)
 	}
 	workerDisplayOrderStamped := versions["worker_display_order"] > 0
-	// Core owns the canonical worker display index. Presentation requires it.
-	if err := core.ValidateWorkerDisplayOrderIndex(ctx, db, workerDisplayOrderStamped || versions["project_presentation"] >= 3); err != nil {
+	// Presentation depends on Core's installed index. Its DDL alone does not
+	// establish ownership; the current daemon does not adopt an unstamped index.
+	if versions["project_presentation"] >= 3 && !workerDisplayOrderStamped {
+		return nil, invalid()
+	}
+	if err := core.ValidateWorkerDisplayOrderIndex(ctx, db, workerDisplayOrderStamped); err != nil {
 		return nil, schemaInventoryError(ctx)
 	}
 	if inboxVersion := versions["inbox"]; inboxVersion != 0 && inboxVersion != inbox.WorkerCreationSchemaVersion {
 		return nil, invalid()
 	}
-	if versions[inbox.RolesDomain] != 0 {
-		if err := inbox.ValidateRolesSchema(ctx, db); err != nil {
-			return nil, validatedSchemaInventoryError(ctx, err)
-		}
+	if err := validateRolesInventory(ctx, db, versions[inbox.RolesDomain] != 0); err != nil {
+		return nil, err
 	}
 	var hasInboxCreationCutover bool
 	if err := db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM metadata WHERE key=?)`,
@@ -796,10 +804,10 @@ func validateSchema(ctx context.Context, db sqlReader, allowInactive bool) (map[
 			return nil, inboxSchemaInventoryError(ctx, err, versions["inbox"])
 		}
 	}
-	// An absent Inbox must leave its creation witness namespace available.
+	// An absent Inbox must leave its object and witness namespace available.
 	if versions["inbox"] == 0 {
 		if err := inbox.ValidateUninstalledSchema(ctx, db); err != nil {
-			return nil, schemaInventoryError(ctx)
+			return nil, inboxSchemaInventoryError(ctx, err, versions["inbox"])
 		}
 	}
 	if versions["project_handles"] != 1 {
@@ -924,7 +932,13 @@ func validateSchema(ctx context.Context, db sqlReader, allowInactive bool) (map[
 		return nil, invalid()
 	}
 	if mapVersion == projectmap.CurrentSchemaVersion {
-		if err := projectmap.ValidateCurrentSchema(ctx, db); err != nil {
+		var err error
+		if historicalOffline {
+			err = projectmap.ValidateArchivedCurrentSchema(ctx, db)
+		} else {
+			err = projectmap.ValidateCurrentSchema(ctx, db)
+		}
+		if err != nil {
 			return nil, validatedSchemaInventoryError(ctx, err)
 		}
 		if err := projectmap.ValidateCurrentImportWriteIndexes(ctx, db); err != nil {
@@ -1091,9 +1105,6 @@ func validateSchema(ctx context.Context, db sqlReader, allowInactive bool) (map[
 	if version := versions[coordimport.Domain]; version != 0 {
 		if err = coordimport.ValidatePhysicalSchema(ctx, db); err != nil {
 			return nil, coordinationImportInventoryError(ctx, err)
-		}
-		if err = validateCoordinationMessagesPhysicalSchema(ctx, db); err != nil {
-			return nil, err
 		}
 	}
 
@@ -1732,7 +1743,16 @@ func validateSnapshot(ctx context.Context, dataDir string, m Manifest) error {
 
 // allowInactive is solely for Restore's post-transaction validation after its
 // own exact inactive-marker/new-identity/revocation verification.
-func validateSnapshotContent(ctx context.Context, dataDir string, m Manifest, allowInactive bool) (resultErr error) {
+func validateSnapshotContent(ctx context.Context, dataDir string, m Manifest, allowInactive bool) error {
+	return validateSnapshotContentMode(ctx, dataDir, m, allowInactive, false)
+}
+
+// Historical compatibility is read/copy-only; allowInactive is not a proxy for it.
+func validateArchivedSnapshot(ctx context.Context, dataDir string, m Manifest, allowInactive bool) error {
+	return validateSnapshotContentMode(ctx, dataDir, m, allowInactive, true)
+}
+
+func validateSnapshotContentMode(ctx context.Context, dataDir string, m Manifest, allowInactive, historicalOffline bool) (resultErr error) {
 	diagnostics := beginValidationDiagnostics(ctx)
 	defer func() { diagnostics.finish(resultErr) }()
 	db, err := openSnapshot(ctx, filepath.Join(dataDir, "firecontroller.sqlite"))
@@ -1746,7 +1766,7 @@ func validateSnapshotContent(ctx context.Context, dataDir string, m Manifest, al
 	}
 	defer tx.Rollback()
 	diagnostics.next(validationSchema)
-	versions, err := validateSchema(ctx, tx, allowInactive)
+	versions, err := validateSchemaMode(ctx, tx, allowInactive, historicalOffline)
 	if err != nil {
 		return err
 	}
@@ -2086,14 +2106,14 @@ func validateSnapshotContent(ctx context.Context, dataDir string, m Manifest, al
 		}
 	}
 	if versions["reviews"] >= reviews.ReviewTopologySchemaVersion {
-		if err := reviews.ValidateDeliverySnapshotLinks(ctx, tx); err != nil {
+		if err := reviews.ValidateDeliverySnapshotLinks(ctx, tx); errors.Is(err, reviews.ErrQueueMembershipInconsistent) {
 			return schemaInventoryError(ctx)
+		} else if err != nil {
+			return unavailable()
 		}
 	}
-	if versions[reviews.QueueMembershipDomain] > 0 {
-		if err := reviews.ValidateQueueMembershipSnapshot(ctx, tx, versions["review_execution"] > 0); err != nil {
-			return schemaInventoryError(ctx)
-		}
+	if err := validateQueueMembershipInventory(ctx, tx, versions[reviews.QueueMembershipDomain] > 0, versions["review_execution"] > 0); err != nil {
+		return err
 	}
 	// Even a database without this optional ledger must not claim a
 	// retry in its existing execution history.
@@ -3227,7 +3247,7 @@ func validatedSchemaInventoryError(ctx context.Context, err error) error {
 }
 
 func inboxSchemaInventoryError(ctx context.Context, err error, version int) error {
-	if version == inbox.WorkerCreationSchemaVersion && inbox.IsSnapshotReadUnavailable(err) {
+	if (version == 0 || version == inbox.WorkerCreationSchemaVersion) && inbox.IsSnapshotReadUnavailable(err) {
 		return unavailable()
 	}
 	return schemaInventoryError(ctx)
@@ -3301,11 +3321,41 @@ func coordinationImportInventoryError(ctx context.Context, err error) error {
 	if stop := checkContext(ctx); stop != nil {
 		return stop
 	}
+	if errors.Is(err, inbox.ErrSnapshotReadUnavailable) {
+		return unavailable()
+	}
 	var coded interface{ Code() int }
 	if errors.As(err, &coded) && coded.Code()&255 == sqlite3.SQLITE_IOERR {
 		return unavailable()
 	}
 	return invalid()
+}
+
+func validateRolesInventory(ctx context.Context, db sqlReader, installed bool) error {
+	validate := inbox.ValidateAbsentRolesSchema
+	if installed {
+		validate = inbox.ValidateRolesSchema
+	}
+	if err := validate(ctx, db); err != nil {
+		return validatedSchemaInventoryError(ctx, err)
+	}
+	return nil
+}
+
+func validateQueueMembershipInventory(ctx context.Context, db sqlReader, stamped, configurations bool) error {
+	var err error
+	if stamped {
+		err = reviews.ValidateQueueMembershipSnapshot(ctx, db, configurations)
+	} else if configurations {
+		err = reviews.ValidateInlineQueueConfigurationSnapshot(ctx, db)
+	}
+	if errors.Is(err, reviews.ErrQueueMembershipInconsistent) {
+		return schemaInventoryError(ctx)
+	}
+	if err != nil {
+		return unavailable()
+	}
+	return nil
 }
 
 func schemaInventoryError(ctx context.Context) error {

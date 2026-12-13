@@ -147,6 +147,38 @@ func TestHistoryPhysicalSchemaExactVersionsAndHistoricalMembership(t *testing.T)
 	}
 }
 
+func TestHistoryPhysicalSchemaPullVersionOwnsExactProjectSnapshot(t *testing.T) {
+	f := newAPIFixture(t)
+	rows, err := f.store.DB().QueryContext(t.Context(), `SELECT id, seq, "from", "to"
+FROM pragma_foreign_key_list('review_pull_versions')
+WHERE "table" = 'review_snapshots' ORDER BY id, seq`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	want := [][2]string{{"project_id", "project_id"}, {"version_revision", "revision"}}
+	var fkID int
+	for i, mapping := range want {
+		var id, part int
+		var from, to string
+		if !rows.Next() {
+			t.Fatalf("missing owning-snapshot foreign key component %d: %v", i, rows.Err())
+		}
+		if err = rows.Scan(&id, &part, &from, &to); err != nil {
+			t.Fatal(err)
+		}
+		if i == 0 {
+			fkID = id
+		}
+		if id != fkID || part != i || [2]string{from, to} != mapping {
+			t.Fatalf("unexpected owning-snapshot foreign key component %d: %s to %s", i, from, to)
+		}
+	}
+	if rows.Next() || rows.Err() != nil {
+		t.Fatalf("unexpected additional owning-snapshot foreign key entry: %v", rows.Err())
+	}
+}
+
 func TestHistoryPhysicalSchemaRejectsForeignAndFutureReferences(t *testing.T) {
 	f := historyPhysicalFixture(t)
 	tests := []struct {
