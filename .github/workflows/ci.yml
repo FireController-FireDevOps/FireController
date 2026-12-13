@@ -320,6 +320,10 @@ jobs:
           git --version
           go test -v -run '^TestVerifiedFetchScratchPublishesOnlyExactSealedClosure$/^closed$' -count=1 -timeout=60s ./internal/reviewworkspace
           go test -v -run '^TestFetchScratchLeaseExcludesOtherManagersAndRetainsIdentity$' -count=1 -timeout=30s ./internal/reviewworkspace
+      - name: Verify Windows History export privacy
+        if: runner.os == 'Windows'
+        timeout-minutes: 2
+        run: go test -v -run '^TestHistoryCollectionCLIWindowsExportDoesNotInheritReadAccess$' -count=1 -timeout=30s ./internal/cli
       - name: Verify native shared login lease
         if: runner.os == 'macOS'
         timeout-minutes: 2
