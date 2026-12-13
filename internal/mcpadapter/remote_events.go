@@ -589,7 +589,13 @@ func (d *eventDispatcher) run(ctx context.Context, key core.ConnectorEventKey) {
 		if len(pending) == 0 {
 			burst = eventBurstClock{}
 			if head > sub.After {
-				if !commitEventPosition(ctx, eventStorageRetry, key, head, d.store.AdvanceConnectorEventSubscription) {
+				if !commitEventPosition(ctx, eventStorageRetry, key, head, func(ctx context.Context, key core.ConnectorEventKey, after int64) (bool, error) {
+					live, err := d.store.AdvanceConnectorEventSubscription(ctx, key, after)
+					if errors.Is(err, core.ErrConnectorEventAdvanceExpired) {
+						return true, nil // Re-enter the normal expiry cleanup.
+					}
+					return live, err
+				}) {
 					return
 				}
 				// An inspected sequence window can be full of other workers'

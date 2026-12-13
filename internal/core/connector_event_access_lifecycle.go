@@ -48,9 +48,23 @@ func RetireLostConnectorEventSubscriptions(ctx context.Context, tx *sql.Tx, cred
 	if err != nil || !installed {
 		return err
 	}
-	_, err = tx.ExecContext(ctx, `DELETE FROM connector_event_subscriptions AS s
-		WHERE s.credential_id=? AND (?='' OR s.project_id=?) AND NOT `+connectorEventLiveRead, credential, project, project)
-	return err
+	rows, err := tx.QueryContext(ctx, `DELETE FROM connector_event_subscriptions AS s
+		WHERE s.credential_id=? AND (?='' OR s.project_id=?) AND NOT `+connectorEventLiveRead+
+		` RETURNING project_id,worker_id`, credential, project, project)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	// One credential owns a bounded number of subscriptions. Duplicate worker
+	// topics coalesce; these hints carry no callback or credential data.
+	for rows.Next() {
+		var scope Scope
+		if err := rows.Scan(&scope.ProjectID, &scope.WorkerID); err != nil {
+			return err
+		}
+		hintRetiredConnectorEventWorker(ctx, tx, scope)
+	}
+	return rows.Err()
 }
 
 // RetireWorkerEventSubscriptions is called only after the same writer has
@@ -60,6 +74,19 @@ func RetireWorkerEventSubscriptions(ctx context.Context, tx *sql.Tx, project, wo
 	if err != nil || !installed {
 		return err
 	}
-	_, err = tx.ExecContext(ctx, `DELETE FROM connector_event_subscriptions WHERE project_id=? AND worker_id=?`, project, worker)
+	result, err := tx.ExecContext(ctx, `DELETE FROM connector_event_subscriptions WHERE project_id=? AND worker_id=?`, project, worker)
+	if err != nil {
+		return err
+	}
+	removed, err := result.RowsAffected()
+	if err == nil && removed > 0 {
+		hintRetiredConnectorEventWorker(ctx, tx, Scope{ProjectID: project, WorkerID: worker})
+	}
 	return err
+}
+
+func hintRetiredConnectorEventWorker(ctx context.Context, tx *sql.Tx, scope Scope) {
+	if changes, ok := ctx.Value(eventChangesKey{}).(*eventChanges); ok && changes != nil && changes.tx == tx {
+		changes.topics[messageNotificationTopic(scope, true, true)] = struct{}{}
+	}
 }
