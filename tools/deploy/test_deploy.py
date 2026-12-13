@@ -4,6 +4,7 @@ import io
 import json
 import contextlib
 import os
+import shutil
 import sqlite3
 import subprocess
 import sys
@@ -830,22 +831,29 @@ class WakeHelperRefresh(unittest.TestCase):
 
     def test_skips_a_machine_without_the_helper(self):
         with patch.object(Path, "home", return_value=self.home), patch.object(deploy.subprocess, "run") as run:
-            deploy.refresh_wake_helper(NEW)
+            deploy.prepare_wake_helper(self.home, {})
+            deploy.refresh_wake_helper(NEW, self.home)
         run.assert_not_called()
 
-    def test_rebuilds_an_installed_helper_and_reports_failure(self):
+    def test_builds_an_installed_helper_then_passes_it_to_the_installer(self):
         unit = self.home / ".config/systemd/user/fc-wake.service"
         unit.parent.mkdir(parents=True)
         unit.write_text("[Unit]\n")
+        binary = self.home / "fc-wake"
         failed = SimpleNamespace(returncode=1, stderr="build failed")
         with patch.object(Path, "home", return_value=self.home), \
                 patch.object(deploy, "find_go", return_value="/sdk/go"), \
+                patch.object(deploy, "run") as build, \
                 patch.object(deploy.subprocess, "run", return_value=failed) as run, \
                 patch("builtins.print") as printed:
-            deploy.refresh_wake_helper(NEW)
+            deploy.prepare_wake_helper(self.home, {})
+            build.assert_called_once()
+            self.assertEqual(build.call_args.args[0], ["/sdk/go", "build", "-trimpath", "-o", str(binary), "./tools/wake"])
+            run.assert_not_called()
+            binary.touch()
+            deploy.refresh_wake_helper(NEW, self.home)
         command = run.call_args.args[0]
-        self.assertEqual(command[-1], str(deploy.REPO / "tools/wake/install.sh"))
-        self.assertEqual(run.call_args.kwargs["env"]["GO"], "/sdk/go")
+        self.assertEqual(command, ["sh", str(deploy.REPO / "tools/wake/install.sh"), str(binary)])
         self.assertIn("NOT refreshed", printed.call_args.args[0])
 
 
@@ -1076,9 +1084,102 @@ class LocalClientRefresh(unittest.TestCase):
         self.assertTrue(active.exists() and newest.exists() and pinned.exists())
 
     def test_skips_machine_without_clients(self):
-        with patch.object(deploy, "_refresh_local_clients") as inner:
-            deploy.refresh_local_clients("f" * 40, {"clients": {"root": str(self.root)}})
+        settings = {"clients": {"root": str(self.root)}}
+        with patch.object(deploy, "run") as build, patch.object(deploy, "_refresh_local_clients") as inner:
+            deploy.prepare_local_clients(NEW, self.root, settings)
+            deploy.refresh_local_clients(NEW, self.root, settings)
+        build.assert_not_called()
         inner.assert_not_called()
+
+
+class PluginPublication(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        self.repo = self.root / "source"
+        self.repo.mkdir()
+        self.git("init", "-q", "-b", "develop")
+        packaging = self.repo / "tools/release/package-clients.py"
+        packaging.parent.mkdir(parents=True)
+        shutil.copyfile(deploy.REPO / "tools/release/package-clients.py", packaging)
+        (self.repo / "LICENSE").write_text("Test license\n")
+        (self.repo / "docs").mkdir()
+        (self.repo / "docs/guide.md").write_text("[Source](../tools/release/package-clients.py)\n")
+        for name in ("firecontroller-use", "firecontroller-reviews", "firecontroller-onboard"):
+            skill = self.repo / "skills" / name
+            skill.mkdir(parents=True)
+            (skill / "SKILL.md").write_text("[Guide](../../docs/guide.md)\n")
+        self.first = self.commit("first")
+        self.same = self.commit("server-only change")
+        (self.repo / "docs/guide.md").write_text("New guidance\n")
+        self.changed = self.commit("skill documentation changed")
+        stack = contextlib.ExitStack()
+        self.addCleanup(stack.close)
+        stack.enter_context(patch.object(deploy, "REPO", self.repo))
+        stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
+
+    def git(self, *args):
+        return subprocess.check_output(
+            ["git", "-c", "user.name=fixture", "-c", "user.email=fixture@example.test", *args],
+            cwd=self.repo, text=True,
+        ).strip()
+
+    def commit(self, message):
+        self.git("add", ".")
+        self.git("commit", "-q", "--allow-empty", "-m", message)
+        return self.git("rev-parse", "HEAD")
+
+    def test_branch_compares_the_published_tree_and_pushes_changed_content(self):
+        remote = self.root / "remote.git"
+        self.git("init", "-q", "--bare", str(remote))
+        self.git("remote", "add", "test", str(remote))
+        with patch.dict(os.environ, {"GIT_AUTHOR_NAME": "fixture", "GIT_AUTHOR_EMAIL": "fixture@example.test",
+                                     "GIT_COMMITTER_NAME": "fixture", "GIT_COMMITTER_EMAIL": "fixture@example.test"}):
+            first = deploy._publish_plugin(self.first, "plugin", "test")
+            self.assertIsNotNone(first)
+            self.assertIsNone(deploy._publish_plugin(self.same, "plugin", "test"))
+            self.assertEqual(self.git("ls-remote", "test", "refs/heads/plugin").split()[0], first)
+            latest = deploy._publish_plugin(self.changed, "plugin", "test")
+        self.assertNotEqual(latest, first)
+        self.assertEqual(self.git("rev-parse", latest + "^"), first)
+        self.assertEqual(json.loads(self.git("show", latest + ":source.json"))["source_revision"], self.changed)
+
+    def test_account_hashes_the_archive_and_only_records_success(self):
+        plugin_id = "fixture"
+        cache = self.root / ".codex/plugins/cache/fixture/test"
+        manifest = cache / "1.0.0/.codex-plugin/plugin.json"
+        manifest.parent.mkdir(parents=True)
+        manifest.write_text(json.dumps({"name": "fixture", "version": "1.0.0", "apps": "./.app.json"}))
+        (cache / ".codex-remote-plugin-install.json").write_text(json.dumps({"remote_plugin_id": plugin_id}))
+        state = self.root / "account-plugin.json"
+        state.write_text("unreadable JSON")
+        launches = []
+        run = subprocess.run
+
+        def publish(command, **kwargs):
+            if command[0] != "codex":
+                return run(command, **kwargs)
+            archive = Path(command[command.index("-C") + 1]) / "skills-update.tar.gz"
+            launches.append(hashlib.sha256(archive.read_bytes()).hexdigest())
+            ok = len(launches) != 2
+            return SimpleNamespace(returncode=0, stdout=json.dumps({"ok": ok, "release_id": "release-%d" % len(launches)}), stderr="")
+
+        with patch.object(Path, "home", return_value=self.root), patch.object(deploy, "ACCOUNT_PLUGIN_STATE", state), \
+                patch.object(deploy.shutil, "which", return_value="codex"), patch.object(deploy.subprocess, "run", side_effect=publish):
+            deploy.publish_account_plugin(self.first, plugin_id)
+            previous = state.read_text()
+            self.assertEqual(json.loads(previous)[plugin_id]["sha256"], launches[0])
+            deploy.publish_account_plugin(self.same, plugin_id)
+            self.assertEqual(len(launches), 1)
+            # The cached account manifest is also part of the exact upload.
+            manifest.write_text(json.dumps({"name": "fixture", "version": "1.0.1", "apps": "./.app.json", "description": "changed"}))
+            deploy.publish_account_plugin(self.same, plugin_id)
+            self.assertNotIn(plugin_id, json.loads(state.read_text()))
+            deploy.publish_account_plugin(self.same, plugin_id)
+        self.assertEqual(len(launches), 3)
+        self.assertEqual(launches[1], launches[2])
+        self.assertEqual(json.loads(state.read_text())[plugin_id]["sha256"], launches[2])
 
 
 class ScriptEntry(unittest.TestCase):

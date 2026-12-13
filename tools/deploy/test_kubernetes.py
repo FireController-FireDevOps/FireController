@@ -182,14 +182,15 @@ class RemoteMCPForwardingTests(unittest.TestCase):
                 if not dry_run:
                     outputs.extend([revision, stage])
                 stack.enter_context(mock.patch.object(deploy, "out", side_effect=outputs))
-                send = stack.enter_context(mock.patch.object(deploy, "send_release", return_value=result))
+                stages = mock.Mock()
+                stages.send.return_value = result
+                send = stack.enter_context(mock.patch.object(deploy, "send_release", stages.send))
                 stack.enter_context(mock.patch.object(Path, "read_bytes", return_value=b"fixture-binary"))
                 stack.enter_context(mock.patch.object(browser_asset_binding, "source_binding", return_value={}))
-                # The local helper and client refreshes depend on this machine; keep them out.
-                stack.enter_context(mock.patch.object(deploy, "refresh_wake_helper"))
-                # Never queue a unit test behind real heavy work on this machine.
-                stack.enter_context(mock.patch.dict(os.environ, {"FIRECONTROLLER_MACHINE_LOCK": "off"}))
-                stack.enter_context(mock.patch.object(deploy, "refresh_local_clients"))
+                for operation in ("prepare_local_clients", "prepare_wake_helper", "refresh_local_clients",
+                                  "refresh_wake_helper", "publish_plugin"):
+                    stack.enter_context(mock.patch.object(deploy, operation, getattr(stages, operation)))
+                lock = stack.enter_context(mock.patch.object(deploy, "local_machine_lock"))
                 tmp = Path(stack.enter_context(tempfile.TemporaryDirectory()))
                 (tmp / "generation.tar").write_bytes(b"package-fixture")
                 settings = tmp / "local-settings.json"
@@ -206,6 +207,11 @@ class RemoteMCPForwardingTests(unittest.TestCase):
                 if not dry_run:
                     os.environ[deploy.PHASE_ENV] = "host"
                     self.assertEqual(deploy.main(argv), result)
+                operations = [] if dry_run else ["prepare_local_clients", "prepare_wake_helper", "send"]
+                if not dry_run and result == 0:
+                    operations.extend(["refresh_local_clients", "refresh_wake_helper", "publish_plugin"])
+                self.assertEqual([call[0] for call in stages.mock_calls], operations)
+                lock.assert_not_called()
                 commands = [call.args[0] for call in wrapper_run.call_args_list]
                 if dry_run:
                     self.assertTrue(all(command[0] != "ssh" for command in commands))

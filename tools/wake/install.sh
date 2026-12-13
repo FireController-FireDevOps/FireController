@@ -6,7 +6,11 @@ cd "$(dirname "$0")/../.."
 lib="$HOME/.local/lib/firecontroller/wake"
 config="$HOME/.config/firecontroller/wake/config.json"
 mkdir -p "$lib" "$HOME/.config/systemd/user"
-CGO_ENABLED=0 "${GO:-go}" build -trimpath -o "$lib/fc-wake.new" ./tools/wake
+if [ "$#" -gt 0 ]; then
+  install -m 0755 "$1" "$lib/fc-wake.new"
+else
+  CGO_ENABLED=0 "${GO:-go}" build -trimpath -o "$lib/fc-wake.new" ./tools/wake
+fi
 mv "$lib/fc-wake.new" "$lib/fc-wake"
 "$lib/fc-wake" -config "$config" -check || echo "(some workers could not be read; see above)"
 

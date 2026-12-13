@@ -128,6 +128,9 @@ def main(argv=None):
     phase = os.environ[PHASE_ENV]
     if phase == "build":
         build(a, pinned, tmp)
+        if not a.dry_run:
+            prepare_local_clients(pinned, tmp, a.settings_values)
+            prepare_wake_helper(tmp, a.settings_values)
         return 0
     if phase == "host":
         return deploy(a, pinned, tmp)
@@ -394,9 +397,8 @@ def deploy(a, source, tmp):
     log_phase("host_deploy", started)
     if code == 0:
         install_restore_proof(git, source, tmp, ssh, a.host, remote, a.data_root, settings_url(a))
-        with local_machine_lock().held("deploy.py local client refresh"):
-            refresh_local_clients(source, a.settings_values)
-            refresh_wake_helper(source, a.settings_values)
+        refresh_local_clients(source, tmp, a.settings_values)
+        refresh_wake_helper(source, tmp)
         publish_plugin(source, a.settings_values)
     return code
 
@@ -443,15 +445,8 @@ def find_go(settings=None):
     return str(sdks[-1]) if sdks else None
 
 
-def refresh_wake_helper(source, settings=None):
-    """Rebuild and restart this machine's fc-wake helper from the deployed source.
-
-    deploy.py runs on the machine that hosts the helper, so a verified deploy
-    also brings the helper to the same revision. Nothing happens when the helper
-    was never installed here. A failure is reported but does not undo the
-    verified server deploy.
-    """
-    settings = settings or {}
+def prepare_wake_helper(tmp, settings):
+    """Build alongside the server so activation needs no workstation lock."""
     unit = Path(settings.get("wake_unit", str(Path.home() / ".config/systemd/user/fc-wake.service")))
     if not unit.is_file():
         return
@@ -459,8 +454,19 @@ def refresh_wake_helper(source, settings=None):
     if go is None:
         print("fc-wake NOT refreshed: no Go toolchain found; run tools/wake/install.sh", flush=True)
         return
-    result = subprocess.run(["sh", str(REPO / "tools/wake/install.sh")], cwd=REPO,
-                            env={**os.environ, "GO": go, "CGO_ENABLED": "0"},
+    try:
+        run([go, "build", "-trimpath", "-o", str(tmp / "fc-wake"), "./tools/wake"],
+            cwd=REPO, env={**os.environ, "CGO_ENABLED": "0"})
+    except (OSError, subprocess.CalledProcessError) as error:
+        (tmp / "fc-wake").unlink(missing_ok=True)
+        print("fc-wake NOT refreshed: %s" % error, flush=True)
+
+
+def refresh_wake_helper(source, tmp):
+    binary = tmp / "fc-wake"
+    if not binary.is_file():
+        return
+    result = subprocess.run(["sh", str(REPO / "tools/wake/install.sh"), str(binary)], cwd=REPO,
                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
     if result.returncode != 0:
         print("fc-wake NOT refreshed (install.sh exit %d): %s" % (result.returncode, result.stderr.strip()[-500:]), flush=True)
@@ -523,7 +529,32 @@ RELEASE_DIR = re.compile(r"[0-9a-f]{40}")
 PINNED_LAUNCHER = r"/[0-9a-f]{40}/bin/"
 
 
-def refresh_local_clients(source, settings=None):
+LOCAL_CLIENT_ARCHIVE = "firecontroller-linux-amd64.tar.gz"
+
+
+def prepare_local_clients(source, tmp, settings):
+    """Stage the client bundle under the same machine lock as the server build."""
+    clients = settings.get("clients") or {}
+    root = Path(clients.get("root", str(Path.home() / ".local/lib/firecontroller"))).expanduser()
+    if not (root / "current").is_symlink():
+        return
+    try:
+        go = find_go(settings)
+        if go is None:
+            raise ValueError("no Go toolchain found")
+        env = {**os.environ, "CGO_ENABLED": "0", "PATH": str(Path(go).parent) + os.pathsep + os.environ.get("PATH", "")}
+        with tempfile.TemporaryDirectory(dir=tmp, prefix="fc-clients-") as work:
+            bins, out = Path(work) / "bin", Path(work) / "out"
+            for name in ("fc", "fcd", "fcmcp"):
+                run([go, "build", "-trimpath", "-o", str(bins / name), "./cmd/" + name], cwd=REPO, env=env)
+            run([sys.executable, str(REPO / "tools/release/package-clients.py"), str(bins), "linux-amd64", str(out), source],
+                cwd=REPO, env=env, stdout=subprocess.DEVNULL)
+            out.rename(tmp / "local-clients")
+    except (OSError, subprocess.CalledProcessError, ValueError) as error:
+        print("local clients NOT refreshed: %s" % error, flush=True)
+
+
+def refresh_local_clients(source, tmp, settings):
     """Bring this machine's fc, fcd, fcmcp, launchers and skills to the deployed source.
 
     Runs only where the clients are installed (<root>/current exists). The new
@@ -533,60 +564,51 @@ def refresh_local_clients(source, settings=None):
     Open chats keep their running fcmcp and loaded skills until restarted.
     A failure is reported and leaves `current` where it was.
     """
-    clients = dict((settings or {}).get("clients") or {})
+    archive = tmp / "local-clients" / LOCAL_CLIENT_ARCHIVE
+    if not archive.is_file():
+        return
+    clients = settings.get("clients") or {}
     root = Path(clients.get("root", str(Path.home() / ".local/lib/firecontroller"))).expanduser()
     current = root / "current"
     if not current.is_symlink():
         return
     try:
-        _refresh_local_clients(source, clients, root, current, find_go(settings))
+        _refresh_local_clients(source, clients, root, current, archive)
     except (OSError, subprocess.CalledProcessError, ValueError, tarfile.TarError) as error:
         print("local clients NOT refreshed: %s" % error, flush=True)
 
 
-def _refresh_local_clients(source, clients, root, current, go):
-    if go is None:
-        raise ValueError("no Go toolchain found")
-    env = {**os.environ, "CGO_ENABLED": "0", "PATH": str(Path(go).parent) + os.pathsep + os.environ.get("PATH", "")}
+def _refresh_local_clients(source, clients, root, current, archive):
     release = root / source
-    with tempfile.TemporaryDirectory(prefix="fc-clients-") as work:
-        work = Path(work)
-        bins, out = work / "bin", work / "out"
-        for name in ("fc", "fcd", "fcmcp"):
-            subprocess.run([go, "build", "-trimpath", "-o", str(bins / name), "./cmd/" + name], cwd=REPO, env=env, check=True,
-                           stdout=subprocess.DEVNULL)
-        subprocess.run([sys.executable, str(REPO / "tools/release/package-clients.py"), str(bins), "linux-amd64", str(out), source],
-                       cwd=REPO, env=env, check=True, stdout=subprocess.DEVNULL)
-        archive = out / "firecontroller-linux-amd64.tar.gz"
-        checksum = (out / (archive.name + ".sha256")).read_text().split()[0]
-        if not release.exists():
-            staging = Path(tempfile.mkdtemp(prefix="." + source + ".", dir=root))
-            with tarfile.open(archive) as bundle:
-                bundle.extractall(staging, filter="data")
-            staging.chmod(0o700)
-            os.replace(staging, release)
-        link = root / (".current." + source)
-        if link.is_symlink():
-            link.unlink()
-        link.symlink_to(release.name)
-        os.replace(link, current)
-        print("local clients at", source, flush=True)
-        install_fctl(current, Path.home() / ".local/bin")
-        repinned = repin_launchers(root, [Path(d).expanduser() for d in clients.get(
-            "launcher_dirs", [str(Path.home() / ".local/bin"), str(Path.home() / ".config/firecontroller")])])
-        if repinned:
-            print("launchers moved to current:", ", ".join(repinned), flush=True)
-        for scope in skill_scopes(clients, current):
-            command = [sys.executable, str(REPO / "tools/release/package-clients.py"), "install-skills", "--archive", str(archive),
-                       "--sha256", checksum, "--source", source, "--client", scope["client"],
-                       "--scope-root", str(Path(scope["scope_root"]).expanduser()), "--apply"]
-            if scope.get("managed"):
-                command.extend(["--managed-current", str(current)])
-            result = subprocess.run(command, cwd=REPO, env=env, capture_output=True, text=True)
-            if result.returncode != 0:
-                print("skills NOT installed for %s at %s: %s" % (scope["client"], scope["scope_root"], result.stderr.strip()[-300:]), flush=True)
-            else:
-                print("skills installed for %s at %s" % (scope["client"], scope["scope_root"]), flush=True)
+    checksum = archive.with_name(archive.name + ".sha256").read_text().split()[0]
+    if not release.exists():
+        staging = Path(tempfile.mkdtemp(prefix="." + source + ".", dir=root))
+        with tarfile.open(archive) as bundle:
+            bundle.extractall(staging, filter="data")
+        staging.chmod(0o700)
+        os.replace(staging, release)
+    link = root / (".current." + source)
+    if link.is_symlink():
+        link.unlink()
+    link.symlink_to(release.name)
+    os.replace(link, current)
+    print("local clients at", source, flush=True)
+    install_fctl(current, Path.home() / ".local/bin")
+    repinned = repin_launchers(root, [Path(d).expanduser() for d in clients.get(
+        "launcher_dirs", [str(Path.home() / ".local/bin"), str(Path.home() / ".config/firecontroller")])])
+    if repinned:
+        print("launchers moved to current:", ", ".join(repinned), flush=True)
+    for scope in skill_scopes(clients, current):
+        command = [sys.executable, str(REPO / "tools/release/package-clients.py"), "install-skills", "--archive", str(archive),
+                   "--sha256", checksum, "--source", source, "--client", scope["client"],
+                   "--scope-root", str(Path(scope["scope_root"]).expanduser()), "--apply"]
+        if scope.get("managed"):
+            command.extend(["--managed-current", str(current)])
+        result = subprocess.run(command, cwd=REPO, capture_output=True, text=True)
+        if result.returncode != 0:
+            print("skills NOT installed for %s at %s: %s" % (scope["client"], scope["scope_root"], result.stderr.strip()[-300:]), flush=True)
+        else:
+            print("skills installed for %s at %s" % (scope["client"], scope["scope_root"]), flush=True)
     removed = prune_releases(root, current, int(clients.get("keep", 3)))
     if removed:
         print("pruned %d old client releases" % removed, flush=True)
@@ -609,9 +631,8 @@ def install_fctl(current, bin_dir):
 def publish_plugin(source, settings=None):
     """Publish the skills plugin for the deployed source, then update this machine's installs.
 
-    Opt-in with settings "plugin": {"branch": ..., "remote": ...}. The branch holds
-    only the generated marketplace (docs/plugin.md), one
-    commit per deployed revision, so plugin skills always match the live server.
+    Opt-in with settings "plugin": {"branch": ..., "remote": ...}. The branch
+    holds the generated marketplace (docs/plugin.md), published on content changes.
     Claude Code and Codex installs of that marketplace on this machine are
     updated straight away; other machines pick it up through their own
     marketplace updates. A failure is reported and does not undo the deploy.
@@ -628,7 +649,10 @@ def publish_plugin(source, settings=None):
         return
     refresh_local_plugins()
     if plugin.get("codex_account_plugin"):
-        publish_account_plugin(source, plugin["codex_account_plugin"])
+        try:
+            publish_account_plugin(source, plugin["codex_account_plugin"])
+        except (OSError, subprocess.SubprocessError, ValueError) as error:
+            print("account plugin publication: %s" % error, flush=True)
 
 
 ACCOUNT_PLUGIN_STATE = Path.home() / ".local/state/firecontroller/account-plugin.json"
@@ -653,12 +677,7 @@ def publish_account_plugin(source, plugin_id):
     if not codex:
         print("account plugin NOT updated: codex not found", flush=True)
         return
-    digest = subprocess.check_output(["git", "-C", str(REPO), "rev-parse", source + ":skills"], text=True).strip() + \
-        subprocess.check_output(["git", "-C", str(REPO), "rev-parse", source + ":docs"], text=True).strip()
-    state = json.loads(ACCOUNT_PLUGIN_STATE.read_text()) if ACCOUNT_PLUGIN_STATE.is_file() else {}
-    if state.get(plugin_id) == digest:
-        print("account plugin skills unchanged", flush=True)
-        return
+    state = read_account_plugin_state()
     manifests = []
     for marker in Path.home().glob(".codex/plugins/cache/*/*/.codex-remote-plugin-install.json"):
         try:
@@ -671,8 +690,24 @@ def publish_account_plugin(source, plugin_id):
         return
     with tempfile.TemporaryDirectory(prefix="fc-account-plugin-") as work:
         archive = Path(work) / "skills-update.tar.gz"
-        subprocess.run([sys.executable, str(REPO / "tools/release/package-clients.py"), "account-plugin-archive", "--source", source,
-                        "--base-manifest", str(manifests[-1]), "--output", str(archive)], cwd=REPO, check=True, stdout=subprocess.DEVNULL)
+        command = [sys.executable, str(REPO / "tools/release/package-clients.py"), "account-plugin-archive",
+                   "--source", source, "--base-manifest", str(manifests[-1]), "--output", str(archive)]
+        previous = state.get(plugin_id)
+        if isinstance(previous, dict):
+            published_source = previous.get("source")
+            release_id = previous.get("release_id")
+            if (isinstance(published_source, str) and RELEASE_DIR.fullmatch(published_source)
+                    and isinstance(release_id, str) and release_id):
+                comparison = subprocess.run(command + ["--published-source", published_source], cwd=REPO, capture_output=True)
+                if comparison.returncode == 0 and hashlib.sha256(archive.read_bytes()).hexdigest() == previous.get("sha256"):
+                    print("account plugin unchanged", flush=True)
+                    return
+        subprocess.run(command, cwd=REPO, check=True, stdout=subprocess.DEVNULL)
+        digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+        if plugin_id in state:
+            # An interrupted upload may already have replaced the previous release.
+            del state[plugin_id]
+            write_account_plugin_state(state)
         result = subprocess.run([codex, "exec", "--skip-git-repo-check", "-s", "read-only", "-C", work,
                                  ACCOUNT_PLUGIN_PROMPT.format(plugin_id=plugin_id, archive=archive)],
                                 capture_output=True, text=True, timeout=900)
@@ -682,13 +717,35 @@ def publish_account_plugin(source, plugin_id):
         outcome = json.loads(lines[-1]) if lines else {}
     except ValueError:
         pass
-    if result.returncode != 0 or outcome.get("ok") is not True:
+    if not isinstance(outcome, dict):
+        outcome = {}
+    release_id = outcome.get("release_id")
+    if result.returncode != 0 or outcome.get("ok") is not True or not isinstance(release_id, str) or not release_id:
         print("account plugin NOT updated: %s" % (outcome.get("diagnostics") or (result.stderr or result.stdout).strip()[-300:]), flush=True)
         return
-    state[plugin_id] = digest
-    ACCOUNT_PLUGIN_STATE.parent.mkdir(parents=True, exist_ok=True)
-    ACCOUNT_PLUGIN_STATE.write_text(json.dumps(state) + "\n")
     print("account plugin updated: %s %s" % (outcome.get("version"), outcome.get("release_id")), flush=True)
+    state[plugin_id] = {"source": source, "sha256": digest, "release_id": release_id}
+    write_account_plugin_state(state)
+
+
+def write_account_plugin_state(state):
+    ACCOUNT_PLUGIN_STATE.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(mode="w", dir=ACCOUNT_PLUGIN_STATE.parent, delete=False) as staged:
+        path = Path(staged.name)
+        try:
+            staged.write(json.dumps(state) + "\n")
+            staged.close()
+            path.replace(ACCOUNT_PLUGIN_STATE)
+        finally:
+            path.unlink(missing_ok=True)
+
+
+def read_account_plugin_state():
+    try:
+        state = json.loads(ACCOUNT_PLUGIN_STATE.read_text())
+    except (OSError, ValueError):
+        return {}
+    return state if isinstance(state, dict) else {}
 
 
 def _publish_plugin(source, branch, remote):
@@ -702,20 +759,41 @@ def _publish_plugin(source, branch, remote):
         raise ValueError(fetched.stderr.strip()[-300:])
     with tempfile.TemporaryDirectory(prefix="fc-plugin-") as work:
         tree_dir, index = Path(work) / "tree", Path(work) / "index"
-        subprocess.run([sys.executable, str(REPO / "tools/release/package-clients.py"), "build-plugin",
-                        "--source", source, "--output", str(tree_dir)], cwd=REPO, check=True, stdout=subprocess.DEVNULL)
+        command = [sys.executable, str(REPO / "tools/release/package-clients.py"), "build-plugin",
+                   "--source", source, "--output", str(tree_dir)]
         git_dir = subprocess.check_output(git + ["rev-parse", "--absolute-git-dir"], text=True).strip()
         env = {**os.environ, "GIT_DIR": git_dir, "GIT_INDEX_FILE": str(index), "GIT_WORK_TREE": str(tree_dir)}
-        subprocess.run(["git", "add", "-A", "."], env=env, check=True, cwd=tree_dir)
-        tree = subprocess.check_output(["git", "write-tree"], env=env, cwd=tree_dir, text=True).strip()
-    if parent and subprocess.check_output(git + ["rev-parse", parent + "^{tree}"], text=True).strip() == tree:
-        return None
+
+        def built_tree():
+            subprocess.run(["git", "add", "-A", "."], env=env, check=True, cwd=tree_dir)
+            return subprocess.check_output(["git", "write-tree"], env=env, cwd=tree_dir, text=True).strip()
+
+        if parent:
+            published_source = plugin_branch_source(git, parent)
+            if published_source:
+                comparison = subprocess.run(command + ["--published-source", published_source], cwd=REPO, capture_output=True)
+                if comparison.returncode == 0 and built_tree() == out(git + ["rev-parse", parent + "^{tree}"]):
+                    return None
+        subprocess.run(command, cwd=REPO, check=True, stdout=subprocess.DEVNULL)
+        tree = built_tree()
     command = git + ["commit-tree", tree, "-m", "Plugin for FireController %s" % source]
     if parent:
         command[4:4] = ["-p", parent]
     commit = subprocess.check_output(command, text=True).strip()
     subprocess.run(git + ["push", "-q", remote, "%s:refs/heads/%s" % (commit, branch)], check=True)
     return commit
+
+
+def plugin_branch_source(git, parent):
+    receipt = subprocess.run(git + ["show", parent + ":source.json"], capture_output=True)
+    if receipt.returncode == 0:
+        try:
+            source = json.loads(receipt.stdout).get("source_revision")
+        except (ValueError, AttributeError):
+            return None
+        if isinstance(source, str) and RELEASE_DIR.fullmatch(source):
+            return source
+    return None
 
 
 def refresh_local_plugins():

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Package native binaries and install release-matched client skills."""
 import argparse
+import gzip
 import hashlib
 import io
 import json
@@ -43,8 +44,9 @@ def artifact_lease_options():
     return {"pass_fds": (fd,)}
 
 
-def installed_skill_guidance(files, revision):
+def installed_skill_guidance(files, revision, *, published_source=None):
     """Generate portable skill-local docs from this archive's canonical docs."""
+    link_revision = published_source or revision
     # The MCP build input lives beside the skill, but is not an installed resource.
     result = {name: body for name, body in files.items()
               if name != "skills/firecontroller-use/mcp_guidance.go"}
@@ -79,7 +81,8 @@ def installed_skill_guidance(files, revision):
                 output = target
             else:
                 # Pin source references and optional onboarding to the release.
-                return urlunsplit(("https", "github.com", "/FireController-FireDevOps/FireController/blob/" + revision + "/" + quote(target, safe="/"), parsed.query, parsed.fragment))
+                path = "/FireController-FireDevOps/FireController/blob/" + link_revision + "/" + quote(target, safe="/")
+                return urlunsplit(("https", "github.com", path, parsed.query, parsed.fragment))
             relative = posixpath.relpath(output, posixpath.dirname(destination))
             return urlunsplit(("", "", quote(relative, safe="/"), parsed.query, parsed.fragment))
 
@@ -354,7 +357,7 @@ PLUGIN = "firecontroller"
 PLUGIN_SKILLS = OPERATIONAL_SKILLS + ("firecontroller-onboard",)
 
 
-def plugin_files(revision, *, root=None):
+def plugin_files(revision, *, root=None, published_source=None):
     """Build the Claude Code / Codex plugin marketplace tree for one exact revision.
 
     Returns {relative path: bytes}. The skills are the same release-matched,
@@ -363,16 +366,18 @@ def plugin_files(revision, *, root=None):
     is a newer version for hosts that compare versions.
     """
     root = Path(root or Path(__file__).resolve().parents[2])
-    if not re.fullmatch(r"[0-9a-f]{40}", revision):
+    label = published_source or revision
+    if not all(re.fullmatch(r"[0-9a-f]{40}", sha) for sha in (revision, label)):
         raise ValueError("revision must be a full Git commit")
+    # A comparison build uses today's content with the previous release's labels.
     public = subprocess.check_output(["git", "archive", revision, "LICENSE", "docs", "skills"], cwd=root, **artifact_lease_options())
-    count = subprocess.check_output(["git", "rev-list", "--count", revision], cwd=root, text=True, **artifact_lease_options()).strip()
+    count = subprocess.check_output(["git", "rev-list", "--count", label], cwd=root, text=True, **artifact_lease_options()).strip()
     files = {}
     with tarfile.open(fileobj=io.BytesIO(public)) as source:
         for info in source:
             if info.isfile():
                 files[info.name] = source.extractfile(info).read()
-    generated = installed_skill_guidance(files, revision)
+    generated = installed_skill_guidance(files, revision, published_source=label)
     plugin = "plugins/" + PLUGIN + "/"
     result = {}
     for name, body in generated.items():
@@ -405,16 +410,16 @@ def plugin_files(revision, *, root=None):
             "name": PLUGIN, "source": {"source": "local", "path": "./plugins/" + PLUGIN},
             "policy": {"installation": "AVAILABLE", "authentication": "ON_INSTALL"},
             "category": "Developer Tools"}]})
-    result["source.json"] = dump({"source_revision": revision, "version": version})
-    result["README.md"] = ("# FireController plugin\n\nGenerated from FireController " + revision +
+    result["source.json"] = dump({"source_revision": label, "version": version})
+    result["README.md"] = ("# FireController plugin\n\nGenerated from FireController " + label +
                            " by tools/release/package-clients.py build-plugin. Do not edit; see "
                            "[installing the plugin](" + REPOSITORY + "/blob/develop/docs/plugin.md).\n").encode()
     return result
 
 
-def build_plugin(revision, output):
+def build_plugin(revision, output, *, published_source=None):
     """Write the plugin tree into an empty or previously generated directory."""
-    files = plugin_files(revision)
+    files = plugin_files(revision, published_source=published_source)
     output = Path(output)
     output.mkdir(parents=True, exist_ok=True)
     for path in sorted(output.rglob("*"), reverse=True):
@@ -432,7 +437,7 @@ def build_plugin(revision, output):
     print(f"plugin {json.loads(files['source.json'])['version']} for {revision} in {output}")
 
 
-def account_plugin_archive(revision, base_manifest, output):
+def account_plugin_archive(revision, base_manifest, output, *, published_source=None):
     """Write an update archive that adds the skills to an existing account plugin.
 
     The account plugin (for example a Codex/ChatGPT App-backed plugin that
@@ -445,7 +450,7 @@ def account_plugin_archive(revision, base_manifest, output):
     base = json.loads(Path(base_manifest).read_text())
     if not isinstance(base, dict) or not isinstance(base.get("name"), str):
         raise ValueError("base manifest must be a plugin.json object with a name")
-    files = plugin_files(revision)
+    files = plugin_files(revision, published_source=published_source)
     count = json.loads(files["source.json"])["version"].rsplit(".", 1)[1]
     major, minor = (base.get("version") or "1.0.0").split(".")[:2]
     version = "%s.%s.%s" % (major, minor, count)
@@ -460,12 +465,13 @@ def account_plugin_archive(revision, base_manifest, output):
     if openai:
         root["extensions"] = {"com.openai": openai}
     legacy = dict(base, version=version, skills="./skills/")
-    members = {"plugin.json": json.dumps(root, indent=2) + "\n", ".codex-plugin/plugin.json": json.dumps(legacy, indent=2) + "\n"}
+    members = {"plugin.json": root, ".codex-plugin/plugin.json": legacy}
     prefix = "plugins/" + PLUGIN + "/skills/"
     output = Path(output)
-    with tarfile.open(output, "w:gz") as out:
+    with output.open("wb") as stream, gzip.GzipFile(filename="", fileobj=stream, mode="wb", mtime=0) as compressed, \
+            tarfile.open(fileobj=compressed, mode="w") as out:
         for name, body in sorted(members.items()):
-            data = body.encode()
+            data = (json.dumps(body, indent=2, sort_keys=True) + "\n").encode()
             info = tarfile.TarInfo(name)
             info.mode, info.size = 0o644, len(data)
             out.addfile(info, io.BytesIO(data))
@@ -483,10 +489,11 @@ def build_plugin_command(arguments):
         description="Write the Claude Code / Codex plugin marketplace for one revision (replaces the directory's files, keeps .git).",
     )
     parser.add_argument("--source", required=True, help="full source revision")
+    parser.add_argument("--published-source", help="reuse the previous release labels for a payload comparison")
     parser.add_argument("--output", type=Path, required=True)
     parsed = parser.parse_args(arguments)
     try:
-        build_plugin(parsed.source, parsed.output)
+        build_plugin(parsed.source, parsed.output, published_source=parsed.published_source)
     except (OSError, ValueError, subprocess.CalledProcessError, tarfile.TarError) as error:
         parser.exit(1, f"build-plugin: {error}\n")
 
@@ -520,11 +527,12 @@ if __name__ == "__main__":
         parser = argparse.ArgumentParser(prog="package-clients.py account-plugin-archive",
                                          description="Write an update archive adding the skills to an existing account plugin.")
         parser.add_argument("--source", required=True)
+        parser.add_argument("--published-source", help="reuse the previous release labels for a payload comparison")
         parser.add_argument("--base-manifest", type=Path, required=True, help="the account plugin's current .codex-plugin/plugin.json")
         parser.add_argument("--output", type=Path, required=True)
         parsed = parser.parse_args(sys.argv[2:])
         try:
-            account_plugin_archive(parsed.source, parsed.base_manifest, parsed.output)
+            account_plugin_archive(parsed.source, parsed.base_manifest, parsed.output, published_source=parsed.published_source)
         except (OSError, ValueError, subprocess.CalledProcessError, tarfile.TarError) as error:
             parser.exit(1, f"account-plugin-archive: {error}\n")
     elif len(sys.argv) == 5:
