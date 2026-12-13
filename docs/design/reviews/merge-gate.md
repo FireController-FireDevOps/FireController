@@ -19,7 +19,7 @@ Start with an open, queued PR targeting the configured default branch. Several i
 
 ## Where the two disagree
 
-**VIOLATION**. With all lanes closed and an unread Hosted import as the only outstanding work, the row can say **Review closed** while the gate waits for evidence. The badge omits the unread flag supplied to the lane. See `webapp/src/review-fronts.ts:364–403`, `internal/reviewexec/round_progress.go:213–218`, `internal/reviewexec/cli_coverage.go:137–146` and `internal/reviewexec/merge_gate.go:136–149`.
+**VIOLATION**. With all lanes closed and an unread Hosted import as the only outstanding work, the row can say **Review closed** while the gate waits for evidence. The Hosted lane can show the hold, but the PR badge omits the unread flag supplied to that lane. See `webapp/src/review-fronts.ts:364–403`, `internal/reviewexec/round_progress.go:213–218`, `internal/reviewexec/cli_coverage.go:137–146` and `internal/reviewexec/merge_gate.go:136–149`.
 
 The badge also considers the selected lanes, while only required lanes must finish for the gate. Optional work already underway still matters. Read the individual lanes and the GitHub status reason alongside the badge.
 

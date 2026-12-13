@@ -4,6 +4,8 @@
 
 This is a lighter cousin of FireMUD's ADRs: one short entry per decided behaviour, no review metadata. [Design decisions](decisions.md) records architecture; this page records product behaviour that agents have broken or removed before. The owning design document still holds the full contract.
 
+The [behaviour guides](README.md#behaviour-guides) connect these decisions across [reviews](design/reviews/README.md), [workers](design/workers/inbox-and-wakes.md), [CI](design/ci/watched-branches.md) and [backups](design/operations/backups.md). They mark known violations and test gaps.
+
 ## How to add an entry
 
 Add an entry when Ben decides how something should behave. Keep it to: what the rule is, why, the origin commit, and the test that pins it. If no test pins it, write `Gap` and say what is unpinned; do not write a large test just to fill the field. Retire an entry only with Ben's OK, and say which commit replaced it.
@@ -58,7 +60,8 @@ Add an entry when Ben decides how something should behave. Keep it to: what the 
 - **Rule:** a lane shows a pill for every unfinished attempt, even without a lane hold or with the round closed.
 - **Why:** an attempt that vanished from the lane looked finished when it was not.
 - **Origin:** 91732d28 (1 Dec 2026).
-- **Pinned by:** `webapp/src/review-three-line-pill.test.tsx`: "keeps a pill for every unfinished attempt, even without a lane hold or with the round closed".
+- **Pinned by:** `webapp/src/review-three-line-pill.test.tsx`: "keeps a pill for every started attempt, even without a lane hold or with the round closed".
+- **Gap.** A running pill must survive local abandonment and PR closure. See [visibility gaps](design/reviews/pills.md#where-visibility-breaks).
 
 ### B08 An unreadable CodeRabbit review is shown raw, never read by AI
 
@@ -221,6 +224,13 @@ Add an entry when Ben decides how something should behave. Keep it to: what the 
 - **Why.** The gate follows review progress in the queue and the native CI result for the comparison GitHub may merge.
 - **Origin.** Ben, 13 Dec 2026.
 - **Pinned by.** `TestMergeGatePublishesOneStatusForSharedTestMerge` and `TestMergeGateJudgesOnlyTheFrontPROnItsOwn`.
+- **Gap.** The gate must agree with the queue. See [where the two disagree](design/reviews/merge-gate.md#where-the-two-disagree).
+
+### Running and late Hosted reviews
+
+- **Rule.** A running CodeRabbit check suppresses stuck alerts. A push or parent change never discards a running or finished review. A late finish counts toward taper regardless of stack alignment.
+- **Why.** A branch move changes the next comparison without undoing work already performed.
+- **Gap.** [Check activity](design/reviews/coderabbit.md#hosted-timeline) and [recovery after movement](design/reviews/stack.md#where-recovery-breaks) describe the missing end-to-end proof.
 
 ### Typed job waits and missing work
 

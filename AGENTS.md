@@ -39,6 +39,7 @@
 
 ## Documentation
 
+- When behaviour changes, update the [matching design](docs/README.md#behaviour-guides) and its invariant evidence in the same PR. Reviewers check the rule, implementation and named test together. Mark missing proof UNTESTED and any mismatch VIOLATION with its source location.
 - Write target-state contracts at one owner and link to them from secondary documents. Keep implemented versus unimplemented status explicit.
 - State the selected design directly. Pull-request review and merge record design acceptance; do not add conversation authorization ledgers or repeated pending-approval labels to product documents. CodeRabbit provides defect review.
 - Do not manually hard-wrap prose. Use repository-relative Markdown links and no emojis in headings.

@@ -2,6 +2,19 @@
 
 **In short:** this is the index of FireController's design and feature documents. For a quick start, read the [README](../README.md), the [onboarding guide](onboarding.md) and the [browser guide](browser-guide.md) first. The rest of this page is the detailed reference.
 
+## Behaviour guides
+
+Start with the question you need to answer. Each guide opens with invariants and links to the detailed contracts below.
+
+| Area | Where to look |
+| --- | --- |
+| [Reviews](design/reviews/README.md) | [Queue and lanes](design/reviews/queue-and-lanes.md), [CodeRabbit](design/reviews/coderabbit.md), [pills](design/reviews/pills.md), [rounds](design/reviews/rounds.md), [stack changes](design/reviews/stack.md) and [merge gate](design/reviews/merge-gate.md) |
+| Operations | [Which build goes live?](design/operations/deploys.md) and [What can we restore?](design/operations/backups.md) |
+| Workers | [Creation to retirement](design/workers/lifecycle.md) and [inbox delivery and wakes](design/workers/inbox-and-wakes.md) |
+| CI | [PR waits and merge state](design/ci/waits.md) and [watched branch alerts](design/ci/watched-branches.md) |
+
+**TESTED** links to a named test for the stated case. **UNTESTED** means the full rule lacks that proof. **VIOLATION** points to code that can break the rule. Keep these labels and links current in the same PR as the behaviour change. See the [behaviour register](behaviour-register.md) for individual decisions and [design decisions](decisions.md) for architectural choices.
+
 ## Implementation status
 
 The service implements project-scoped jobs, durable messages and native CLI/hosted review orchestration, with profile-bound CLI and MCP clients. The embedded browser provides jobs, workers, conversations and review inspection; see the [local API](local-api.md), [browser guide](browser-guide.md) and [execution contract](review-execution.md) for exact boundaries. The [delivery plan](delivery.md) records proof and unfinished work. This project now uses the native service for development coordination and reviews; the former website remains a frozen visual reference. Actual own-project CLI/Hosted completion, finalization, browser publication and same-attempt recovery are recorded at the execution owner; the selected installation and bounded qualification are recorded in the delivery plan. GUI feedback continues through ordinary iteration rather than a completion gate.

@@ -2,6 +2,8 @@
 
 These decisions define FireController’s target design. The [product scope](product.md) defines its requirements, and the linked owning documents specify the detailed contracts. Design changes are reviewed through pull requests; implementation and proof status are tracked in [delivery](delivery.md).
 
+For the effects of these choices in use, see [reviews](design/reviews/README.md), [CI and merge state](design/ci/waits.md), [worker identity](design/workers/lifecycle.md), [message delivery](design/workers/inbox-and-wakes.md), [deployments](design/operations/deploys.md) and [recovery](design/operations/backups.md). The [behaviour register](behaviour-register.md) records individual product rules.
+
 ## Selected design
 
 | ID | Decision | Reason and consequence | Owner |

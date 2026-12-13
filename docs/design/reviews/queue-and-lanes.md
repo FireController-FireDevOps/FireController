@@ -24,8 +24,6 @@ Enrolling a PR gives it a place and initializes missing [round controls](rounds.
 
 The displayed front describes the last verified part of the queue plus current local facts. If that part runs out or the comparison changes, the next front may be unknown until selection runs again. Reading the queue never books a review.
 
-See [queue sorting](../../reviews.md#project-queue-sorting), [fronts](../../review-fronts.md), [scheduling](../../review-scheduling.md), [settings](../../settings.md), [decisions D07, D14 and D18](../../decisions.md) and the [behaviour register](../../behaviour-register.md).
-
 ## How far does a hold reach?
 
 | Hold | Effect |
@@ -37,3 +35,5 @@ See [queue sorting](../../reviews.md#project-queue-sorting), [fronts](../../revi
 | Operator dispatch hold | Stop new provider calls for the affected channel, including work in preparation. An instance hold wins over a project override. Existing work can settle. |
 
 [TestDispatchHoldBlocksSelectionReservationAndAdmission](../../../internal/reviewexec/attempts_test.go) covers the operator control. [B02](../../behaviour-register.md#b02-blocked-work-reminds-its-owner-at-once-1-hour-then-every-4-hours) describes owner reminders for blocked work.
+
+See [queue sorting](../../reviews.md#project-queue-sorting), [fronts](../../review-fronts.md), [scheduling](../../review-scheduling.md), [settings](../../settings.md) and [decisions D07, D14 and D18](../../decisions.md).

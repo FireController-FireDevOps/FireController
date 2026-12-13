@@ -7,6 +7,8 @@ description: Use an existing FireController connection to enroll or inspect PRs,
 
 Use the supplied worker-bound connection and the project's existing authorization, review settings and workflow. Read [native review operations](references/operations.md) when entering review work or recovering missing operational context. It covers queue add/move, compact inspection, durable operation waits, finding batches, finalization, allowance holds and independent Subagent results.
 
+When reviewing FireController itself, check that behaviour changes update the [matching design](../../docs/README.md#behaviour-guides) in the same PR. Check the named tests and flag any missing or stale invariants and gaps.
+
 For stalled, failed or held work, read [operational recovery](references/recovery.md) before declaring the task blocked. It distinguishes original-operation collection, release-matched recovery of a released Hosted result, a fresh authorized request and the narrow order/file overrides. When asked to recover the original result, verify its immutable evidence and supported same-attempt route before spending another round; a fresh review is not that repair.
 
 For project-wide hourly Hosted/CLI activity, use `reviews activity` / `review_activity_read`; no per-PR aggregation is needed. See [activity coverage](../../docs/review-activity.md) when interpreting totals or undated history.
