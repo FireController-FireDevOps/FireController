@@ -170,26 +170,29 @@ func ValidateSnapshot(ctx context.Context, db SnapshotReader) error {
 		return err
 	}
 	for project, head := range state {
-		var count, maximum int64
-		if err = db.QueryRowContext(ctx, `SELECT count(*),coalesce(max(revision),0) FROM coordination_import_batches WHERE project_id COLLATE BINARY=?`, project).Scan(&count, &maximum); err != nil {
+		var count, integers int64
+		var maximum sql.NullInt64
+		if err = db.QueryRowContext(ctx, `SELECT count(*),count(CASE WHEN typeof(revision)='integer' THEN 1 END),
+ max(CASE WHEN typeof(revision)='integer' THEN revision END)
+ FROM coordination_import_batches WHERE project_id COLLATE BINARY=?`, project).Scan(&count, &integers, &maximum); err != nil {
 			return err
 		}
-		if count != head || maximum != head {
+		if count != head || integers != count || !maximum.Valid || maximum.Int64 != head {
 			return conflict()
 		}
 	}
-	rows, err = db.QueryContext(ctx, `SELECT CASE WHEN typeof(project_id)='text' AND length(CAST(project_id AS BLOB))<=128*`+importStorageTextScale+` THEN project_id END,revision,CASE WHEN typeof(source)='text' AND length(CAST(source AS BLOB))<=200*`+importStorageTextScale+` THEN source END,CASE WHEN typeof(source_sha256)='text' AND length(CAST(source_sha256 AS BLOB))=64*`+importStorageTextScale+` THEN source_sha256 END,CASE WHEN typeof(payload_sha256)='text' AND length(CAST(payload_sha256 AS BLOB))=64*`+importStorageTextScale+` THEN payload_sha256 END,CASE WHEN typeof(actor_id)='text' AND length(CAST(actor_id AS BLOB))<=128*`+importStorageTextScale+` THEN actor_id END,CASE WHEN typeof(worker_id)='text' AND length(CAST(worker_id AS BLOB))<=128*`+importStorageTextScale+` THEN worker_id END,CASE WHEN typeof(created_at)='text' AND length(CAST(created_at AS BLOB))<=64*`+importStorageTextScale+` THEN created_at END FROM coordination_import_batches`)
+	rows, err = db.QueryContext(ctx, `SELECT CASE WHEN typeof(project_id)='text' AND length(CAST(project_id AS BLOB))<=128*`+importStorageTextScale+` THEN project_id END,CASE WHEN typeof(revision)='integer' THEN revision END,CASE WHEN typeof(source)='text' AND length(CAST(source AS BLOB))<=200*`+importStorageTextScale+` THEN source END,CASE WHEN typeof(source_sha256)='text' AND length(CAST(source_sha256 AS BLOB))=64*`+importStorageTextScale+` THEN source_sha256 END,CASE WHEN typeof(payload_sha256)='text' AND length(CAST(payload_sha256 AS BLOB))=64*`+importStorageTextScale+` THEN payload_sha256 END,CASE WHEN typeof(actor_id)='text' AND length(CAST(actor_id AS BLOB))<=128*`+importStorageTextScale+` THEN actor_id END,CASE WHEN typeof(worker_id)='text' AND length(CAST(worker_id AS BLOB))<=128*`+importStorageTextScale+` THEN worker_id END,CASE WHEN typeof(created_at)='text' AND length(CAST(created_at AS BLOB))<=64*`+importStorageTextScale+` THEN created_at END FROM coordination_import_batches`)
 	if err != nil {
 		return err
 	}
 	for rows.Next() {
 		var project, source, sourceHash, payloadHash, actor, worker, at string
-		var revision int64
+		var revision sql.NullInt64
 		if err = rows.Scan(&project, &revision, &source, &sourceHash, &payloadHash, &actor, &worker, &at); err != nil {
 			break
 		}
 		parsed, e := time.Parse(time.RFC3339Nano, at)
-		if len(project) > 128 || state[project] < revision || revision < 1 || !validSource(source) || !validHash(sourceHash) || !validHash(payloadHash) || actor == "" || len(actor) > 128 || worker == "" || len(worker) > 128 || len(at) > 64 || e != nil || parsed.IsZero() {
+		if len(project) > 128 || !revision.Valid || state[project] < revision.Int64 || revision.Int64 < 1 || !validSource(source) || !validHash(sourceHash) || !validHash(payloadHash) || actor == "" || len(actor) > 128 || worker == "" || len(worker) > 128 || len(at) > 64 || e != nil || parsed.IsZero() {
 			err = conflict()
 			break
 		}
