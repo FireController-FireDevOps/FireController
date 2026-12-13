@@ -279,6 +279,8 @@ func (o *browserOutput) safePhase() string {
 		case "shared-cookie-switch", "cleanup":
 			switch record.Phase + "/" + record.Checkpoint {
 			case "shared-cookie-switch/fixture-start", "shared-cookie-switch/tab-connect",
+				"shared-cookie-switch/health-detail-open", "shared-cookie-switch/health-detail-unavailable",
+				"shared-cookie-switch/health-detail-recovered", "shared-cookie-switch/health-detail-return",
 				"shared-cookie-switch/switch-lock", "shared-cookie-switch/switch-handoff",
 				"shared-cookie-switch/chooser-options", "shared-cookie-switch/switch-refusal",
 				"shared-cookie-switch/disconnect-lock-timeout", "shared-cookie-switch/disconnect-retry",
