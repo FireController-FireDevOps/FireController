@@ -6,6 +6,7 @@ import json
 import math
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -24,6 +25,8 @@ UNKNOWN_TESTS_SECONDS = 10.0
 NAME = re.compile(r"(?:Test|Example|Fuzz)\w*")
 PACKAGE_NAME = re.compile(r"[\w./-]+", re.ASCII)
 NONSPACE = re.compile(r"\S")
+TMPFS = Path("/dev/shm")
+TMPFS_MIN_FREE = 1536 * 1024 * 1024
 
 
 def relative_package(package):
@@ -203,7 +206,7 @@ def changed_packages(packages, files):
     return selected
 
 
-def run_changed(go, base, timeout):
+def run_changed(go, base, timeout, tmpfs=False):
     def names(*args):
         output = subprocess.check_output(["git", *args], cwd=ROOT, text=True)
         return set(output.rstrip("\0").split("\0")) - {""}
@@ -219,6 +222,20 @@ def run_changed(go, base, timeout):
         selected = with_dependents(selected, (import_graph(go, packages),))
     print("Checking " + ", ".join(sorted(selected)), flush=True)
     cmd = [go, "test", "-p=2", "-timeout=" + timeout, *sorted(selected)]
+    if tmpfs and len(selected) < len(packages) and os.environ.get("CI") != "true":
+        try:
+            scratch = tempfile.TemporaryDirectory(prefix="fc-test-changed-", dir=TMPFS) if (
+                shutil.disk_usage(TMPFS).free >= TMPFS_MIN_FREE
+            ) else None
+        except OSError:
+            scratch = None
+        if scratch is not None:
+            with scratch as path:
+                print("Using temporary files on " + str(TMPFS), flush=True)
+                environment = {**os.environ, "TMPDIR": path}
+                # Go uses GOTMPDIR for the test process as well when it is set.
+                environment.pop("GOTMPDIR", None)
+                return subprocess.run(cmd, cwd=ROOT, env=environment).returncode
     return subprocess.run(cmd, cwd=ROOT).returncode
 
 
@@ -380,6 +397,7 @@ def main():
     changed = sub.add_parser("changed", help="run local plain tests for changed and importing packages")
     changed.add_argument("--base", required=True)
     changed.add_argument("--timeout", default="20m")
+    changed.add_argument("--tmpfs", action="store_true", help="use /dev/shm for a focused local run if it has space")
     refresh = sub.add_parser("record")
     refresh.add_argument("directory", type=Path)
     refresh.add_argument("--run-id", type=int, required=True)
@@ -390,7 +408,7 @@ def main():
             return 0
         go = os.environ.get("GO", "go")
         if args.command == "changed":
-            return run_changed(go, args.base, args.timeout)
+            return run_changed(go, args.base, args.timeout, args.tmpfs)
         if args.command == "pr-race-scope":
             pr_race_scope(go, args.base, args.head, args.pr_head, SHARDS)
             return 0

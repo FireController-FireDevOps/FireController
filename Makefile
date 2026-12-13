@@ -4,6 +4,7 @@ GO_TEST_PACKAGES ?= ./...
 GO_TEST_RUN ?= .
 GO_TEST_TIMEOUT ?= 20m
 RACE_BASE ?= origin/main
+GO_TEST_TMPFS ?= 0
 ACTIONLINT ?= $(GO) run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
 
 .PHONY: check check-steps workflow-check ci-selection-check fmt-check test test-race test-changed vet build docs-check browser-check browser-build smoke browser-smoke
@@ -33,7 +34,7 @@ test-race:
 	$(GO) test -race -p=2 -timeout='$(GO_TEST_TIMEOUT)' -run '$(GO_TEST_RUN)' $(GO_TEST_PACKAGES)
 
 test-changed:
-	GO="$(GO)" python3 tools/ci/go-tests.py changed --base '$(RACE_BASE)' --timeout '$(GO_TEST_TIMEOUT)'
+	GO="$(GO)" python3 tools/ci/go-tests.py changed --base '$(RACE_BASE)' --timeout '$(GO_TEST_TIMEOUT)' $(if $(filter 1,$(GO_TEST_TMPFS)),--tmpfs)
 
 vet:
 	$(GO) vet $(GO_TEST_PACKAGES)

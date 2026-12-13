@@ -93,6 +93,37 @@ class SelectionTests(unittest.TestCase):
         for path in ("go.mod", ".github/workflows/ci.yml", "internal/deleted/old.go"):
             self.assertEqual(GO.changed_packages(packages, [path]), set(packages))
 
+    def test_local_tmpfs_keeps_scoped_tests_and_cleans_its_own_directory(self):
+        leaf = GO.MODULE + "/internal/leaf"
+        other = GO.MODULE + "/internal/elsewhere"
+        with tempfile.TemporaryDirectory() as directory:
+            tmpfs = Path(directory)
+            with (mock.patch.object(GO, "TMPFS", tmpfs),
+                  mock.patch.object(GO.shutil, "disk_usage") as disk,
+                  mock.patch.object(GO, "packages_from", return_value=[leaf, other]),
+                  mock.patch.object(GO, "import_graph", return_value={leaf: set(), other: set()}),
+                  mock.patch.object(GO.subprocess, "check_output", return_value="internal/leaf/leaf_test.go\0"),
+                  mock.patch.object(GO.subprocess, "run") as run,
+                  mock.patch.dict(os.environ, {"CI": "false", "GOTMPDIR": "/other"})):
+                def check_scratch(command, *, cwd, env):
+                    self.assertEqual(command[-1], leaf)
+                    path = Path(env["TMPDIR"])
+                    self.assertEqual(path.parent, tmpfs)
+                    self.assertTrue(path.is_dir())
+                    self.assertNotIn("GOTMPDIR", env)
+                    return subprocess.CompletedProcess(command, 7)
+
+                disk.return_value.free = GO.TMPFS_MIN_FREE
+                run.side_effect = check_scratch
+                self.assertEqual(GO.run_changed("go", "base", "1m", True), 7)
+                self.assertFalse(list(tmpfs.iterdir()))
+
+                disk.return_value.free = GO.TMPFS_MIN_FREE - 1
+                run.side_effect = None
+                run.return_value.returncode = 0
+                self.assertEqual(GO.run_changed("go", "base", "1m", True), 0)
+                self.assertNotIn("env", run.call_args.kwargs)
+
     def test_every_recorded_and_new_name_has_one_owner(self):
         backup = GO.BACKUP
         ordinary = GO.MODULE + "/internal/whole"
