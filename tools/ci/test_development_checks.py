@@ -1,7 +1,9 @@
 import importlib.util
+import json
 import os
 import re
 from pathlib import Path
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -174,6 +176,51 @@ class DevelopmentChecksTests(unittest.TestCase):
         self.assertEqual(self.run_selector("pull_request", "refs/pull/7/merge", gh_out="", gh_code=1, pr_base=good)[0], "")
         self.assertEqual(self.run_selector("pull_request", "refs/pull/7/merge", gh_out=good, pr_base="bad")[0], "")
         self.assertEqual(self.run_selector("pull_request", "refs/pull/7/merge", gh_out=good, pr_base=good, fetch_code=1)[0], "")
+
+    @unittest.skipUnless(shutil.which("jq"), "jq is required to run the GitHub Actions proof step")
+    def test_stack_race_scope_requires_all_shards_from_one_successful_attempt(self):
+        workflow = (SCRIPT.parents[2] / ".github/workflows/ci.yml").read_text()
+        step = workflow.split("      - name: Verify full race on the PR base\n", 1)[1]
+        body = step.split("        run: |\n", 1)[1].split("\n      - ", 1)[0]
+        script = "\n".join(line[10:] for line in body.splitlines())
+        complete = [{"name": f"Go race ({i})", "conclusion": "success"} for i in range(12)]
+        skipped = complete[:-1] + [{"name": "Go race (11)", "conclusion": "skipped"}]
+        for label, attempt, attempt_jobs, verified in [
+            ("all shards passed", 1, complete, True),
+            ("missing shard", 1, complete[:-1], False),
+            ("skipped shard", 1, skipped, False),
+            ("jobs API unavailable", 1, None, False),
+            ("only earlier attempt passed", 2, complete[:-1], False),
+        ]:
+            with self.subTest(label=label), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                stub = root / "gh"
+                stub.write_text(
+                    "#!/bin/sh\n"
+                    "[ \"$1\" = api ] || exit 97\n"
+                    "case \"$2\" in\n"
+                    "  */actions/workflows/ci.yml/runs?*) jq -r \"$4\" runs.json ;;\n"
+                    "  */actions/runs/42/attempts/1/jobs?*) cat attempt1.json ;;\n"
+                    "  */actions/runs/42/attempts/2/jobs?*) cat attempt2.json ;;\n"
+                    "  *) exit 98 ;;\n"
+                    "esac\n"
+                )
+                stub.chmod(0o755)
+                (root / "runs.json").write_text(json.dumps({"workflow_runs": [
+                    {"head_branch": "develop", "id": 42, "run_attempt": attempt}
+                ]}))
+                if attempt_jobs is not None:
+                    (root / f"attempt{attempt}.json").write_text(json.dumps({"jobs": attempt_jobs}))
+                if attempt == 2:
+                    (root / "attempt1.json").write_text(json.dumps({"jobs": complete}))
+                output, summary = root / "output", root / "summary"
+                output.touch()
+                summary.touch()
+                env = dict(os.environ, PATH=f"{root}:{os.environ['PATH']}", GH_TOKEN="fixture", GH_REPO="o/r",
+                           QUALIFIED_BASE="a" * 40, GITHUB_OUTPUT=str(output), GITHUB_STEP_SUMMARY=str(summary))
+                subprocess.run(["bash", "-c", script], cwd=root, env=env, check=True, timeout=5)
+                self.assertEqual(output.read_text(), "verified=true\n" if verified else "")
+                self.assertEqual("no complete race proof" in summary.read_text(), not verified)
 
     def test_actual_git_diff_selects_docs_only(self):
         with tempfile.TemporaryDirectory() as directory:
