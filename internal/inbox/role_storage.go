@@ -18,7 +18,7 @@ var currentRolesSchema = []core.SchemaObject{
 }
 
 func EnsureRolesSchema(ctx context.Context, store *core.Store) error {
-	return store.EnsureCurrentSchema(ctx, RolesDomain, rolesSchemaVersion, currentRolesSchema, matchInboxDDL, func(ctx context.Context, conn *sql.Conn) error {
+	return store.EnsureCurrentSchema(ctx, RolesDomain, rolesSchemaVersion, currentRolesSchema, matchRolesDDL, func(ctx context.Context, conn *sql.Conn) error {
 		return validateRolesStamp(ctx, conn)
 	})
 }
@@ -27,7 +27,12 @@ func ValidateRolesSchema(ctx context.Context, q queryer) error {
 	if err := validateRolesStamp(ctx, q); err != nil {
 		return err
 	}
-	return core.ValidateSchemaObjects(ctx, q, RolesDomain, currentRolesSchema, matchInboxDDL)
+	return core.ValidateSchemaObjects(ctx, q, RolesDomain, currentRolesSchema, matchRolesDDL)
+}
+
+// Match the notice reader's exact Roles definitions, not Inbox's normalized DDL.
+func matchRolesDDL(actual, expected string) bool {
+	return actual == expected
 }
 
 // Match the exact canonical stamp required by the Reviews notice recipient reader.
