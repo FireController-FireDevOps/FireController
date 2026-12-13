@@ -406,7 +406,7 @@ func (f *requestFailure) consentError() error {
 }
 
 func (s *Server) validResource(value string) bool {
-	return value == s.resource || value == s.resource+"/"
+	return value == s.resource
 }
 
 func validS256Challenge(value string) bool {
@@ -428,7 +428,7 @@ func repeatedOAuthParameter(values url.Values, known ...string) (string, bool) {
 }
 
 func (s *Server) parseAuthorization(ctx context.Context, q url.Values) (authorizationRequest, *requestFailure) {
-	if key, repeated := repeatedOAuthParameter(q, "client_id", "redirect_uri", "state", "response_type", "code_challenge_method", "code_challenge", "resource", "scope"); repeated {
+	if key, repeated := repeatedOAuthParameter(q, "client_id", "redirect_uri"); repeated {
 		return authorizationRequest{}, &requestFailure{false, "invalid_request", "Repeat no authorization parameter (" + key + ")."}
 	}
 	var req authorizationRequest
@@ -448,9 +448,17 @@ func (s *Server) parseAuthorization(ctx context.Context, q url.Values) (authoriz
 		return req, &requestFailure{false, "invalid_request", "The app's return address does not match its registration."}
 	}
 	req.redirectURI = redirect
+	// Only a verified callback can receive a protocol error. Do not echo
+	// ambiguous correlation state when the client supplied it more than once.
+	if key, repeated := repeatedOAuthParameter(q, "state"); repeated {
+		return req, &requestFailure{true, "invalid_request", "Repeat no authorization parameter (" + key + ")."}
+	}
 	req.state = q.Get("state")
 	if len(req.state) > 2048 {
 		return req, &requestFailure{true, "invalid_request", "The state parameter is too long."}
+	}
+	if key, repeated := repeatedOAuthParameter(q, "response_type", "code_challenge_method", "code_challenge", "resource", "scope"); repeated {
+		return req, &requestFailure{true, "invalid_request", "Repeat no authorization parameter (" + key + ")."}
 	}
 	if q.Get("response_type") != "code" {
 		return req, &requestFailure{true, "unsupported_response_type", "Only the code response type is supported."}

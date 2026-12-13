@@ -192,17 +192,27 @@ func checkConnectorEventSubscriptionCapacity(ctx context.Context, q eventSubscri
 // exact existing subscription creation (or its absence) observed beforehand.
 type ConnectorEventSaveWitness struct {
 	id, credential, creation string
+	expired                  bool
 }
 
 func (s *Store) InspectConnectorEventSave(ctx context.Context, target ConnectorEventTarget, id string) (ConnectorEventSaveWitness, error) {
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 	witness := ConnectorEventSaveWitness{id: id, credential: target.CredentialID}
-	err := s.db.QueryRowContext(ctx, `SELECT creation_id FROM connector_event_subscriptions
-		WHERE id=? AND credential_id=? AND project_id=? AND worker_id=?`, id, target.CredentialID, target.ProjectID, target.WorkerID).Scan(&witness.creation)
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+	var expiresAt string
+	err := s.db.QueryRowContext(ctx, `SELECT creation_id,expires_at FROM connector_event_subscriptions
+		WHERE id=? AND credential_id=? AND project_id=? AND worker_id=?`, id, target.CredentialID, target.ProjectID, target.WorkerID).Scan(&witness.creation, &expiresAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return witness, nil
+	}
+	if err != nil {
 		return ConnectorEventSaveWitness{}, storageError(err)
 	}
+	expiry, err := eventTime(expiresAt)
+	if err != nil {
+		return ConnectorEventSaveWitness{}, storageError(err)
+	}
+	witness.expired = !expiry.IsZero() && !time.Now().Before(expiry)
 	return witness, nil
 }
 
@@ -242,7 +252,10 @@ func (s *Store) SaveVerifiedConnectorEventSubscription(ctx context.Context, sub 
 		if !missing && (sub.CredentialID != current.CredentialID || sub.ProjectID != current.ProjectID || sub.WorkerID != current.WorkerID) {
 			return ErrConnectorEventAccess
 		}
-		if current.CreationID != witness.creation {
+		// Cleanup of an already-expired observed creation is equivalent
+		// to replacing that same expired row here. A surviving replacement
+		// or disappearance of a formerly live creation is still a conflict.
+		if current.CreationID != witness.creation && !(missing && witness.expired) {
 			return Fail("event_subscription_changed", "The webhook subscription changed during callback verification. Start a new subscribe request.", http.StatusConflict)
 		}
 		if !missing && !current.ExpiresAt.IsZero() && !now.Before(current.ExpiresAt) {

@@ -116,6 +116,17 @@ func TestEventVerificationObservesSignedChallengeThroughFakeClient(t *testing.T)
 	if err := d.verify(t.Context(), "fixture-credential", callback, secret, id); err != nil || seen != 1 {
 		t.Fatalf("successful verification did not observe the signed challenge: seen=%d err=%v", seen, err)
 	}
+	// The base64 decoder ignores newline separators, so identical decoded
+	// keys share the successful proof.
+	equivalent := secret[:12] + "\n" + secret[12:]
+	if err := d.verify(t.Context(), "fixture-credential", callback, equivalent, id); err != nil || seen != 1 {
+		t.Fatalf("equivalent key did not reuse successful proof: seen=%d err=%v", seen, err)
+	}
+	key = []byte("fedcba9876543210fedcba9876543210")
+	next := "whsec_" + base64.StdEncoding.EncodeToString(key)
+	if err := d.verify(t.Context(), "fixture-credential", callback, next, id); err != nil || seen != 2 {
+		t.Fatalf("second fixture key did not establish its own successful proof: seen=%d err=%v", seen, err)
+	}
 }
 
 func TestEventDispatcherCloseStopsLocalWorkers(t *testing.T) {
@@ -184,4 +195,23 @@ func TestEventLifecycleAdmissionReleasesCanceledWaiter(t *testing.T) {
 		t.Fatal(err)
 	}
 	<-d.lifecycle
+}
+
+func TestPendingEventRetrySleepRespectsExpiryWithoutChangingDue(t *testing.T) {
+	now := time.Unix(100, 0)
+	due := now.Add(15 * time.Minute)
+	for _, tc := range []struct {
+		expires  time.Time
+		deadline time.Time
+		want     time.Duration
+	}{
+		{now.Add(8 * time.Second), due, 8 * time.Second},
+		{now.Add(2 * time.Hour), due, eventPausedRecheck},
+		{time.Time{}, now.Add(3 * time.Second), 3 * time.Second},
+		{now, due, 0},
+	} {
+		if got := pendingEventRetrySleep(now, tc.expires, tc.deadline); got != tc.want {
+			t.Fatalf("next local recheck delay = %v, want %v", got, tc.want)
+		}
+	}
 }

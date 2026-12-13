@@ -35,15 +35,6 @@ const (
 	oauthHashMarker   = "oauth:"
 )
 
-// bearerHash keeps static credentials on their unchanged digest lookup and
-// marks OAuth access tokens so only they consult the OAuth tables.
-func bearerHash(token string) string {
-	if strings.HasPrefix(token, OAuthAccessPrefix) {
-		return oauthHashMarker + tokenHash(token)
-	}
-	return tokenHash(token)
-}
-
 // credentialMatch selects the credential row c for a bearer digest.
 func credentialMatch(hash string) (string, []any) {
 	if digest, ok := strings.CutPrefix(hash, oauthHashMarker); ok {
@@ -643,11 +634,27 @@ func (s *Store) RefreshOAuthGrant(ctx context.Context, clientID, refresh string)
 		if expires <= stamp {
 			return errOAuthGrant
 		}
+		if current != digest && (previous != digest || rotated <= ReceiptTimestamp(now.Add(-oauthRefreshGrace))) {
+			reused = true
+			return s.revokeOAuthGrant(ctx, tx, grant, credential, "")
+		}
+		// Check eligibility in this same writer transaction before issuing or
+		// recovering a pair, without altering independently verified replay handling.
+		var eligible bool
+		err = tx.QueryRowContext(ctx, `SELECT EXISTS(
+			SELECT 1 FROM grants g JOIN connector_credentials b
+			ON (b.project_id,b.credential_id)=(g.project_id,g.credential_id)
+			JOIN workers w ON w.project_id=b.project_id AND (w.id=b.worker_id OR b.worker_id='*')
+			WHERE g.credential_id=? AND g.can_read=1
+			AND NOT EXISTS(SELECT 1 FROM worker_retirements r WHERE (r.project_id,r.worker_id)=(w.project_id,w.id))
+		)`, credential).Scan(&eligible)
+		if err != nil {
+			return err
+		}
+		if !eligible {
+			return errOAuthGrant
+		}
 		if current != digest {
-			if previous != digest || rotated <= ReceiptTimestamp(now.Add(-oauthRefreshGrace)) {
-				reused = true
-				return s.revokeOAuthGrant(ctx, tx, grant, credential, "")
-			}
 			next, err := s.oauthRefreshSuccessor(grant, clientID, credential, refresh, rotated, false)
 			if err != nil {
 				return err

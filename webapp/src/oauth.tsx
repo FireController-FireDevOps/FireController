@@ -187,6 +187,14 @@ export function OAuthConsent() {
   const limits = consentSelectionLimits(selected);
   const ready = limits.ready;
 
+  const consentUnauthorized = (problem: PageError) => {
+    consentOwner.invalidate();
+    setView(undefined);
+    setChoices(new Map());
+    setFailure(problem);
+    setBusy(false);
+  };
+
   async function decide(decision: 'approve' | 'deny', event?: FormEvent) {
     event?.preventDefault();
     if (!view || failure?.status === 401 || busy || (decision === 'approve' && !ready)) return;
@@ -217,8 +225,8 @@ export function OAuthConsent() {
       if (!consentOwner.owns(owner)) return;
       const problem = error as PageError;
       if (problem.status === 401) {
-        setView(undefined);
-        setChoices(new Map());
+        consentUnauthorized(problem);
+        return;
       }
       setFailure(problem);
       setBusy(false);
@@ -296,6 +304,7 @@ export function OAuthConsent() {
                           loadPage={(cursor) => call<WorkerOptionsPage>(
                             `/api/v1/oauth/authorization/projects/${encodeURIComponent(project.id)}/workers?${new URLSearchParams({ request: query, cursor })}`,
                           )}
+                          onUnauthorized={consentUnauthorized}
                           all={choice.all}
                           chosen={choice.workers}
                           disabled={!choice.selected}
@@ -441,7 +450,7 @@ function WorkerPicker({
               disabled={all}
               onChange={() => onChange(false, chosen.filter((id) => id !== worker.id))}
             />
-            <span>{worker.name} <small className="muted">({worker.id})</small> (not in the worker list; uncheck to remove)</span>
+            <span>{worker.name} <small className="muted">({worker.id})</small> (not on this page; uncheck to remove)</span>
           </label>
         ))}
       </div>
@@ -477,6 +486,8 @@ function AppProjectWorkers({
   sessionOwner,
   onChanged,
   onFailure,
+  beginSave,
+  finishSave,
 }: {
   app: ConnectedApp;
   project: AppProject;
@@ -484,6 +495,8 @@ function AppProjectWorkers({
   sessionOwner: ViewOwnership;
   onChanged: () => void;
   onFailure: (error: PageError) => void;
+  beginSave: () => boolean;
+  finishSave: () => void;
 }) {
   const [editing, setEditing] = useState(false);
   const [all, setAll] = useState(false);
@@ -532,7 +545,7 @@ function AppProjectWorkers({
   const overWorkerLimit = !all && chosen.length > maxIndividualWorkers;
   const canSave = project.can_edit_workers && !busy && !awaitingRefresh && (all || (chosen.length > 0 && !overWorkerLimit));
   async function save() {
-    if (!canSave) return;
+    if (!canSave || !beginSave()) return;
     const session = sessionOwner.capture();
     setBusy(true);
     try {
@@ -561,7 +574,10 @@ function AppProjectWorkers({
         onFailure(failure);
       }
     } finally {
-      if (sessionOwner.owns(session)) setBusy(false);
+      if (sessionOwner.owns(session)) {
+        finishSave();
+        setBusy(false);
+      }
     }
   }
   return (
@@ -649,6 +665,8 @@ function ConnectedAppsPage() {
   const [failure, setFailure] = useState<PageError>();
   const [disconnectProblem, setDisconnectProblem] = useState<PageError>();
   const [busy, setBusy] = useState('');
+  const [savingWorkers, setSavingWorkers] = useState(false);
+  const workerSaveLock = useRef(false);
   const reload = useRef(new LatestReload());
   const sessionOwner = useRef(new ViewOwnership()).current;
   useLayoutEffect(() => () => sessionOwner.invalidate(), [sessionOwner]);
@@ -663,6 +681,8 @@ function ConnectedAppsPage() {
     setRefreshRequired(false);
     setLoading(false);
     setBusy('');
+    workerSaveLock.current = false;
+    setSavingWorkers(false);
   }, [sessionOwner]);
   const failApps = useCallback((problem: PageError) => {
     if (problem.status === 401) clearApps();
@@ -702,7 +722,23 @@ function ConnectedAppsPage() {
     return () => pending.invalidate();
   }, [load]);
 
+  function beginWorkerSave() {
+    if (workerSaveLock.current || loading || refreshRequired || busy !== '') return false;
+    workerSaveLock.current = true;
+    setSavingWorkers(true);
+    return true;
+  }
+  function finishWorkerSave() {
+    workerSaveLock.current = false;
+    setSavingWorkers(false);
+  }
+  const pageBlocked = loading || refreshRequired || savingWorkers || busy !== '';
+  function navigatePage(cursor: string) {
+    if (!workerSaveLock.current && !pageBlocked) loadPage(cursor);
+  }
+
   async function disconnect(app: ConnectedApp) {
+    if (workerSaveLock.current || pageBlocked) return;
     if (!window.confirm(`Disconnect ${app.client_name}? It loses access immediately.`)) return;
     const session = sessionOwner.capture();
     setDisconnectProblem(undefined);
@@ -773,7 +809,7 @@ function ConnectedAppsPage() {
                     <strong>{app.client_name}</strong> <small className="muted">returns to {app.redirect_host}</small>
                   </span>
                   {app.can_disconnect ? (
-                    <button type="button" disabled={loading || refreshRequired || busy !== ''} onClick={() => void disconnect(app)}>
+                    <button type="button" disabled={pageBlocked} onClick={() => void disconnect(app)}>
                       {busy === app.id ? 'Disconnecting…' : 'Disconnect'}
                     </button>
                   ) : (
@@ -798,7 +834,9 @@ function ConnectedAppsPage() {
                           key={project.project_id}
                           app={app}
                           project={project}
-                          awaitingRefresh={loading || refreshRequired}
+                          awaitingRefresh={pageBlocked}
+                          beginSave={beginWorkerSave}
+                          finishSave={finishWorkerSave}
                           sessionOwner={sessionOwner}
                           onChanged={refreshAfterMutation}
                           onFailure={failApps}
@@ -821,8 +859,8 @@ function ConnectedAppsPage() {
         )}
         {(!first || nextCursor) && (
           <nav aria-label="Connected apps pages">
-            {!first && <button type="button" disabled={loading || busy !== ''} onClick={() => loadPage('')}>First page</button>}
-            {nextCursor && <button type="button" disabled={loading || busy !== ''} onClick={() => loadPage(nextCursor)}>Next page</button>}
+            {!first && <button type="button" disabled={pageBlocked} onClick={() => navigatePage('')}>First page</button>}
+            {nextCursor && <button type="button" disabled={pageBlocked} onClick={() => navigatePage(nextCursor)}>Next page</button>}
           </nav>
         )}
       </section>

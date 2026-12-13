@@ -247,7 +247,11 @@ func TestEventDispatcherDeliversAfterStoredSuppressedPageWithoutHint(t *testing.
 		if err != nil {
 			return nil, err
 		}
-		deliveries <- body
+		select {
+		case deliveries <- body:
+		case <-r.Context().Done():
+			return nil, r.Context().Err()
+		}
 		return &http.Response{StatusCode: http.StatusAccepted, Body: io.NopCloser(strings.NewReader(""))}, nil
 	})}
 	d.ensure(sub.Key())
@@ -442,12 +446,20 @@ func TestValidatedCallbackAddressesShareOneDialBudget(t *testing.T) {
 	// No DNS or sockets: these are numeric stand-ins for an already resolved
 	// address set and a normal first connection that is unavailable.
 	conn, err := dialValidatedCallbackAddresses(ctx, "tcp", "443", addresses, false, func(gotCtx context.Context, network, address string) (net.Conn, error) {
-		if gotCtx != ctx || network != "tcp" || calls >= len(want) || address != want[calls] {
-			t.Fatal("dial changed the budget, ordering, or resolved address")
+		parentDeadline, _ := ctx.Deadline()
+		dialDeadline, bounded := gotCtx.Deadline()
+		if !bounded || network != "tcp" || calls >= len(want) || address != want[calls] {
+			t.Fatal("dial changed the ordering or resolved address")
 		}
 		calls++
 		if calls == 1 {
-			return nil, errors.New("first connection unavailable")
+			if !dialDeadline.Before(parentDeadline) {
+				t.Fatal("first address did not reserve time for fallback")
+			}
+			return nil, context.DeadlineExceeded
+		}
+		if !dialDeadline.Equal(parentDeadline) || gotCtx.Err() != nil {
+			t.Fatal("fallback lost the remaining original budget")
 		}
 		return result, nil
 	})
