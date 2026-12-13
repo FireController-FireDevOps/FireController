@@ -3,6 +3,7 @@ package reviewexec
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"net/http"
 	"reflect"
 	"strings"
@@ -14,7 +15,14 @@ import (
 )
 
 func TestExternalHostedAbandonedLateOriginalHeadPreservedOnce(t *testing.T) {
-	f, a, _ := pendingHostedSettlementFixture(t)
+	t.Run("with undecided findings", func(t *testing.T) { testLateHostedResult(t, 1, false, false) })
+	t.Run("clean after lane closes", func(t *testing.T) { testLateHostedResult(t, 0, false, false) })
+	t.Run("late original returns before replacement", func(t *testing.T) { testLateHostedResult(t, 0, true, false) })
+	t.Run("replacement returns before late original", func(t *testing.T) { testLateHostedResult(t, 0, true, true) })
+}
+
+func testLateHostedResult(t *testing.T, findings int64, replace, replacementFirst bool) {
+	f, a, _ := pendingHostedSettlementFixture(t, 2)
 	if err := reviews.EnsureSchema(t.Context(), f.store); err != nil {
 		t.Fatal(err)
 	}
@@ -36,17 +44,24 @@ func TestExternalHostedAbandonedLateOriginalHeadPreservedOnce(t *testing.T) {
 		}
 	}
 	publishMetadata(original)
+	now := stamp()
+	signal := ActivityEvidence{AttemptID: a.ID, HeadSHA: original.HeadSHA, Kind: "hosted_check_observed", ObservedAt: now, TriggerID: "101", CheckRunID: 174, CheckStartedAt: now}
+	if err := f.e.RecordActivityEvidence(t.Context(), attemptProject, a.ID, signal); err != nil {
+		t.Fatal(err)
+	}
 	target := lifecycleTarget{project: attemptProject, repository: a.Anchor.RepositoryID, number: 2}
 	at := time.Now().UTC()
 	snapshot := externalSnapshot(1, a.Anchor.CandidateSHA)
 	snapshot.ObservedAt = at.Add(2 * time.Second)
 	snapshot.IssueComments = []reviewprovider.IssueComment{{ID: 101, Author: reviewprovider.Author{ID: 201, Login: "operator", Kind: "User"}, Body: a.Intent, CreatedAt: at, UpdatedAt: at}}
 	snapshot.Reviews[0].SubmittedAt = at.Add(time.Second)
-	snapshot.Reviews[0].Body = strings.Replace(snapshot.Reviews[0].Body, "posted: 0", "posted: 1", 1)
-	line := int64(7)
-	snapshot.ReviewComments = []reviewprovider.ReviewComment{{ID: 501, ReviewID: 401, Author: snapshot.Reviews[0].Author, HeadSHA: a.Anchor.CandidateSHA, OriginalHeadSHA: a.Anchor.CandidateSHA, Path: "original.go", Line: &line, OriginalLine: &line, Side: "RIGHT", CreatedAt: at.Add(time.Second), UpdatedAt: at.Add(time.Second), Body: "_⚠️ Potential issue_ | _🟠 Major_\n\n**Preserve a late genuine finding.**\n\nKeep this provider finding after local abandonment.\n\n<!-- cr-comment:v1:000000000000000000000001 -->"}}
+	if findings > 0 {
+		snapshot.Reviews[0].Body = strings.Replace(snapshot.Reviews[0].Body, "posted: 0", "posted: 1", 1)
+		line := int64(7)
+		snapshot.ReviewComments = []reviewprovider.ReviewComment{{ID: 501, ReviewID: 401, Author: snapshot.Reviews[0].Author, HeadSHA: a.Anchor.CandidateSHA, OriginalHeadSHA: a.Anchor.CandidateSHA, Path: "original.go", Line: &line, OriginalLine: &line, Side: "RIGHT", CreatedAt: at.Add(time.Second), UpdatedAt: at.Add(time.Second), Body: "_⚠️ Potential issue_ | _🟠 Major_\n\n**Preserve a late genuine finding.**\n\nKeep this provider finding after local abandonment.\n\n<!-- cr-comment:v1:000000000000000000000001 -->"}}
+	}
 	runs, err := reviewprovider.DiscoverExternalHosted(snapshot, snapshot.Reviews[0].Author)
-	if err != nil || len(runs) != 1 || !runs[0].Inventory.Complete || len(runs[0].Inventory.Findings) != 1 || runs[0].NativeOperationID != a.OperationID || runs[0].TriggerCommentID != 101 {
+	if err != nil || len(runs) != 1 || !runs[0].Inventory.Complete || int64(len(runs[0].Inventory.Findings)) != findings || runs[0].NativeOperationID != a.OperationID || runs[0].TriggerCommentID != 101 {
 		t.Fatal("supported original provider source not discovered", runs, err)
 	}
 	run := runs[0]
@@ -63,6 +78,39 @@ func TestExternalHostedAbandonedLateOriginalHeadPreservedOnce(t *testing.T) {
 	moved := original
 	moved.HeadSHA = strings.Repeat("c", 40)
 	publishMetadata(moved)
+	if findings == 0 && !replace {
+		revision := int64(1)
+		if _, err := f.e.ConfigureRoundControl(t.Context(), f.scope(t, attemptProject, f.admin, true), "close-with-late-result", 2, "hosted", RoundControlRequest{ExpectedRevision: &revision, Action: "close"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	readActivity := func() []ActivityEvidence {
+		t.Helper()
+		var result []ActivityEvidence
+		err := f.e.readAdmission(t.Context(), func(ctx context.Context, tx *sql.Tx) error {
+			var err error
+			result, err = readAbandonedHostedActivity(ctx, tx, attemptProject, 2)
+			return err
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return result
+	}
+	if activity := readActivity(); len(activity) != 1 || activity[0] != signal {
+		t.Fatalf("abandon or movement lost the old-head activity: %+v", activity)
+	}
+	var finishReplacement func()
+	if replace {
+		f.e, err = New(f.store, attemptCapabilities, WithNativeProjection())
+		if err != nil {
+			t.Fatal(err)
+		}
+		finishReplacement = issueHostedReplacement(t, f, moved.HeadSHA)
+		if replacementFirst {
+			finishReplacement()
+		}
+	}
 	before := transferAuthorityRows(t, f, true)
 	if count, held := reconciliationObserve(t, f, target, run, 100); count != 1 || held {
 		t.Fatal("late original result lost after head movement", count, held)
@@ -78,15 +126,37 @@ func TestExternalHostedAbandonedLateOriginalHeadPreservedOnce(t *testing.T) {
 		t.Fatal("restart duplicated late source", count, held)
 	}
 	after := transferAuthorityRows(t, f, true)
-	for _, table := range []string{"review_operations", "review_execution_attempts", "review_execution_evidence", "review_hosted_observations", "review_round_controls", "review_round_completions", "review_round_changes"} {
+	for _, table := range []string{"review_operations", "review_execution_attempts", "review_execution_evidence", "review_hosted_observations", "review_round_completions", "review_round_changes"} {
 		if !reflect.DeepEqual(before[table], after[table]) {
 			t.Fatal("late archive changed native authority/accounting", table)
 		}
 	}
+	if replace && !replacementFirst {
+		finishReplacement()
+	}
+	dry := int64(0)
+	if findings == 0 {
+		dry = 1
+	}
+	if after := roundRead(t, f, 2, "hosted"); after.Used != 1 || after.Dry != dry || after.Closed != (findings == 0 && !replace) {
+		t.Fatalf("late result with unadjudicated findings counted incorrectly: %+v", after)
+	}
+	if activity := readActivity(); len(activity) != 0 {
+		t.Fatalf("result did not replace the old activity: %+v", activity)
+	}
+	if err := ValidateRoundSnapshot(t.Context(), f.store.DB()); err != nil {
+		t.Fatal(err)
+	}
 	var detail reviews.RunsResponse
 	projectionRead(t, f, "/pulls/2/runs", &detail)
-	if len(detail.Items) != 1 || detail.Items[0].HeadSHA != a.Anchor.CandidateSHA || detail.Items[0].Found != 1 || detail.Items[0].Accepted != 0 || detail.Items[0].Finalized || !detail.Items[0].Complete {
-		t.Fatal("late source identity/findings changed or gained credit", detail)
+	var originalResult reviews.RunSummary
+	for _, item := range detail.Items {
+		if item.HeadSHA == a.Anchor.CandidateSHA {
+			originalResult = item
+		}
+	}
+	if originalResult.ID == "" || originalResult.Found != findings || originalResult.Accepted != 0 || originalResult.Finalized != (findings == 0) || !originalResult.Complete {
+		t.Fatal("late source identity or findings changed", detail)
 	}
 	if current := lifecycleRead(t, f); current.HeadSHA != moved.HeadSHA {
 		t.Fatal("historical result replaced current PR head", current.HeadSHA)
@@ -94,7 +164,7 @@ func TestExternalHostedAbandonedLateOriginalHeadPreservedOnce(t *testing.T) {
 	// Other cancellation reasons must not acquire the narrow abandonment exception.
 	admissionSQL(t, f, `UPDATE review_operations SET reason='operator_verified_external_stop' WHERE id=?`, a.OperationID)
 	err = f.e.readAdmission(t.Context(), func(ctx context.Context, tx *sql.Tx) error {
-		owned, held, err := externalHostedNativeBinding(ctx, tx, target, run)
+		owned, held, _, err := externalHostedNativeBinding(ctx, tx, target, run)
 		if owned || !held {
 			t.Fatal("unrelated cancellation used abandon exception", owned, held)
 		}
@@ -102,5 +172,51 @@ func TestExternalHostedAbandonedLateOriginalHeadPreservedOnce(t *testing.T) {
 	})
 	if err != nil {
 		t.Fatal(err)
+	}
+}
+
+func issueHostedReplacement(t *testing.T, f *attemptFixture, head string) func() {
+	t.Helper()
+	body, err := f.e.Enqueue(t.Context(), f.scope(t, attemptProject, f.writer, false), "late-review-replacement", Request{
+		ExpectedConfigurationRevision: 1, PullNumber: 2, Channel: "hosted", HeadSHA: head,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var receipt Receipt
+	if err = json.Unmarshal(body, &receipt); err != nil {
+		t.Fatal(err)
+	}
+	a := f.start(t, attemptProject, receipt)
+	anchor := attemptAnchor(attemptProject, 2)
+	anchor.CandidateSHA, anchor.ParentSHA = head, anchor.BaseSHA
+	intent, err := reviewprovider.HostedTriggerBody(reviewprovider.HostedTriggerIntent{OperationID: a.OperationID, AttemptID: a.ID, HeadSHA: head})
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, err = f.e.Admit(t.Context(), attemptProject, a.ID, a.Revision, anchor, intent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, err = f.e.Advance(t.Context(), attemptProject, a.ID, a.Revision, "active", "posted", "201")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return func() {
+		t.Helper()
+		h, _, parsed := hostedEvidenceMetadataFixture()
+		h.ObservedBaseSHA, h.TriggerCommentID = anchor.ParentSHA, 201
+		h.Sources = []HostedFindingSource{}
+		parsed.Findings, parsed.ReportedFindings = []reviewprovider.ParsedFinding{}, 0
+		at := stamp()
+		digest := strings.Repeat("4", 64)
+		in := ReviewEvidenceInput{
+			CaptureID: "review_capture_" + digest[:32], CaptureSHA256: digest, CaptureBytes: 3072,
+			StartedAt: at, FinishedAt: at, ExpectedAnchor: anchor, Review: parsed, Hosted: h,
+		}
+		if _, err := f.e.RecordReviewEvidence(t.Context(), attemptProject, a.ID, in); err != nil {
+			t.Fatal(err)
+		}
+		adjudicationComplete(t, f, a)
 	}
 }

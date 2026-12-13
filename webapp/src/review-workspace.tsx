@@ -1836,6 +1836,7 @@ function RunningReviewPill({
   submittedAt,
   awaitingStart,
   importIncomplete,
+  abandoned,
   stage,
   explanation,
 }: {
@@ -1848,6 +1849,7 @@ function RunningReviewPill({
   submittedAt?: string;
   awaitingStart?: boolean;
   importIncomplete?: boolean;
+  abandoned?: boolean;
 }) {
   const cli = evidence?.kind === 'cli_process_spawned';
   const date = evidence
@@ -1877,7 +1879,9 @@ function RunningReviewPill({
             ? explanation
               ? `review ${stage?.toLowerCase()}. ${explanation}`
               : 'review requested. Waiting for a start signal.'
-            : 'review running.'
+            : abandoned && evidence
+              ? `review for ${evidence.head_sha.slice(0, 8)} was last seen running. Waiting for its provider result.`
+              : 'review running.'
       } Counts pending. ${timing}.`;
   const instanceID = useId();
   const detailID = `review-attention-${attemptID}-${instanceID}`;
@@ -2485,7 +2489,8 @@ function ReviewLane({
       )}
     </span>
   );
-  const slots = capacity - Number(attemptPill);
+  const abandoned = !historical && channel === 'hosted' ? (progress?.abandoned_hosted_activity ?? []) : [];
+  const slots = capacity - Number(attemptPill) - abandoned.length;
   const visiblePills = slots > 0 ? pills.slice(-slots) : [];
   const placeholders = previewPending ? Math.max(0, Math.min(currentTotal, slots) - visiblePills.length) : 0;
   const completedTotal = returned?.outcome === 'completed' ? currentTotal : total;
@@ -2521,7 +2526,7 @@ function ReviewLane({
             Loading retained rounds
           </span>
         )}
-        {visiblePills.length > 0 || attemptPill || placeholders > 0 ? (
+        {visiblePills.length > 0 || attemptPill || abandoned.length > 0 || placeholders > 0 ? (
           <div className={`review-round-pills review-recent-rounds${sixSlots ? ' review-round-slots' : ''}`}>
             <ReviewRoundPlaceholders count={placeholders} />
             {visiblePills.map(({ run, snapshot }) => (
@@ -2532,6 +2537,15 @@ function ReviewLane({
                 head={head}
                 highlights={highlights}
                 closedPull={historical}
+              />
+            ))}
+            {abandoned.map((evidence) => (
+              <RunningReviewPill
+                key={evidence.attempt_id}
+                attemptID={evidence.attempt_id}
+                evidence={evidence}
+                channel={channel}
+                abandoned
               />
             ))}
             {attemptPill && attempt && (

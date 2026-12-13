@@ -16,6 +16,7 @@ import (
 type RoundProgressChannel struct {
 	SubmissionEvidence          *SubmissionEvidence   `json:"submission_evidence,omitempty"`
 	ActivityEvidence            *ActivityEvidence     `json:"activity_evidence,omitempty"`
+	AbandonedHostedActivity     []ActivityEvidence    `json:"abandoned_hosted_activity,omitempty"`
 	CancelledWait               *CancelledWait        `json:"cancelled_wait,omitempty"`
 	Wait                        *OperationWait        `json:"wait,omitempty"`
 	Queue                       *QueuedReviewPosition `json:"queue,omitempty"`
@@ -170,6 +171,12 @@ func (e *Engine) readRoundProgress(ctx context.Context, scope core.Scope, number
 					progress.ActivityEvidence, err = readActivityEvidence(ctx, tx, scope.ProjectID, number, channel)
 					if err != nil {
 						return err
+					}
+					if channel == "hosted" {
+						progress.AbandonedHostedActivity, err = readAbandonedHostedActivity(ctx, tx, scope.ProjectID, number)
+						if err != nil {
+							return err
+						}
 					}
 				}
 				if view.sourceRetry && !control.Closed {

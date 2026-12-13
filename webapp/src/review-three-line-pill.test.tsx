@@ -833,6 +833,47 @@ it('keeps hosted uncertain evidence matched to its trigger and replaces it with 
   expect(returned).toContain('<strong>2/1/0</strong>');
 });
 
+it('keeps the original Running pill through abandonment and a head change', () => {
+  const oldHead = 'b'.repeat(40);
+  const cancelled = {
+    ...attempt,
+    channel: 'hosted' as const,
+    state: 'cancelled' as const,
+    head_sha: oldHead,
+    finished_at: stamp,
+    source_run_id: '',
+    trigger_id: '42',
+  };
+  const activity = {
+    attempt_id: cancelled.source_attempt_id,
+    head_sha: oldHead,
+    kind: 'hosted_check_observed' as const,
+    trigger_id: '42',
+    observed_at: stamp,
+    check_started_at: stamp,
+    check_run_id: 174,
+  };
+  const current = { ...progress, channel: 'hosted' as const, abandoned_hosted_activity: [activity] };
+  const html = markup([], [cancelled], current);
+  expect(html).toContain('review-pill-status">Running');
+  expect(html).toContain(`review for ${oldHead.slice(0, 8)} was last seen running`);
+  const replacement = {
+    ...cancelled,
+    source_attempt_id: `review_attempt_${'c'.repeat(32)}`,
+    state: 'active' as const,
+    finished_at: '',
+    head_sha: head,
+    trigger_id: '43',
+  };
+  expect(markup([], [cancelled, replacement], current)).toContain('review-pill-status">Running');
+  expect(
+    markup([{ ...completed, head_sha: oldHead, channel: 'hosted' }], [cancelled], {
+      ...current,
+      abandoned_hosted_activity: [],
+    }),
+  ).not.toContain('review-pill-status">Running');
+});
+
 it('shows an older Hosted capacity holder and identifies it from another waiting row', () => {
   const holder: ReviewAttemptSummary = {
     ...attempt,

@@ -198,3 +198,22 @@ func ExternalHostedFinalizedRunAccepted(ctx context.Context, q HistoryQuery, pro
 	}
 	return accepted, nil
 }
+
+// ValidateLateHostedRound verifies the original observer publication. A
+// nonempty inventory cannot be treated as clean before finding decisions.
+func ValidateLateHostedRound(ctx context.Context, q HistoryQuery, project, id string, pull int64, head string, nonDry int64) error {
+	var source string
+	var found int64
+	err := q.QueryRowContext(ctx, `SELECT v.source_run_id,v.found FROM review_run_versions v
+ JOIN review_snapshots s ON s.project_id=v.project_id AND s.revision=v.version_revision
+ WHERE v.project_id=? AND v.id=? AND v.pull_number=? AND v.head_sha=? AND v.source=?
+ AND v.channel='hosted' AND v.complete=1 AND v.attributable=1 AND v.outcome='completed'
+ AND `+externalHostedCaptureProof+` ORDER BY v.version_revision LIMIT 1`, project, id, pull, head, externalHostedSource).Scan(&source, &found)
+	if err != nil {
+		return err
+	}
+	if ExternalHostedRunID(project, source) != id || found < 0 || found > 100 || found == 0 && nonDry != 0 || found > 0 && nonDry != 1 {
+		return historyInconsistent()
+	}
+	return nil
+}

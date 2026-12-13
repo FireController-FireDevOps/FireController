@@ -312,7 +312,7 @@ func (e *Engine) observeLifecycle(ctx context.Context, target lifecycleTarget, s
 					}
 					return nil
 				}
-				runs, held, err := e.externalHostedInputs(ctx, tx, target, external, appendLimit)
+				runs, late, held, err := e.externalHostedInputs(ctx, tx, target, external, appendLimit)
 				if err != nil {
 					return err
 				}
@@ -321,7 +321,7 @@ func (e *Engine) observeLifecycle(ctx context.Context, target lifecycleTarget, s
 				}
 				externalDeferred = held
 				if len(runs) > 0 {
-					unsupported, err := publishExternalHostedInputsBounded(ctx, tx, target, runs, appendLimit)
+					unsupported, err := publishExternalHostedInputsBounded(ctx, tx, target, runs, late, appendLimit)
 					if unsupported && providerErr == nil {
 						providerErr = externalHostedUnproven()
 					}

@@ -2,6 +2,7 @@ package reviewexec
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"slices"
 	"time"
@@ -19,6 +20,7 @@ type HostedObserverStatus struct {
 	NextCheckAt  string `json:"next_check_at,omitempty"`
 	Reason       string `json:"reason,omitempty"`
 	Error        string `json:"error,omitempty"`
+	Activity     string `json:"provider_activity,omitempty"`
 }
 
 type hostedObserverEntry struct {
@@ -235,6 +237,38 @@ func (e *Engine) observerStatus(o Operation) *HostedObserverStatus {
 		}
 	}
 	return result
+}
+
+func (e *Engine) readHostedObserver(ctx context.Context, tx *sql.Tx, op Operation) (*HostedObserverStatus, error) {
+	status := e.observerStatus(op)
+	if status == nil {
+		return nil, nil
+	}
+	var trigger string
+	err := tx.QueryRowContext(ctx, `SELECT external_id FROM review_execution_attempts WHERE id=? AND operation_id=? AND project_id=?`, op.AttemptID, op.ID, op.ProjectID).Scan(&trigger)
+	if errors.Is(err, sql.ErrNoRows) {
+		return status, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	activity, err := readAttemptActivity(ctx, tx, op, trigger)
+	if err != nil || activity == nil || activity.CheckRunID == 0 {
+		return status, err
+	}
+	switch {
+	case activity.CheckStopped:
+		status.Activity = "check_stopped"
+	case activity.CheckFinishedAt != "":
+		status.Activity = "check_finished"
+	default:
+		status.Activity = "running"
+		start, _ := time.Parse(time.RFC3339Nano, activity.CheckStartedAt)
+		if time.Since(start) >= time.Hour {
+			status.Activity = "running_result_late"
+		}
+	}
+	return status, nil
 }
 
 func hostedObserverError(err error) string {

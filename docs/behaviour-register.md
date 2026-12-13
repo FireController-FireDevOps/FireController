@@ -261,3 +261,9 @@ Add an entry when Ben decides how something should behave. Keep it to: what the 
 - **Rule.** A project writer can merge a clean queued PR or arm and disarm GitHub auto-merge after its [review closes](review-workspace.md). The control applies to every base branch. A merged row displays a disabled result.
 - **Origin.** Ben, 13 Dec 2026.
 - **Pinned by.** `TestPullMergeRouteRequiresWriteAndClosedReviews`, `TestPullMergePersistsSourceAndFallsBackOnlyWhenClean` and `webapp/src/review-scheduling.test.tsx`.
+
+### A running Hosted review survives source movement
+
+- **Rule.** A confirmed running review stays visible on its original head through parent movement, head movement, restart and local abandonment. A readable result or proven provider stop replaces its pill. A running check with a late result is informational. A validated late result earns its granted round and contributes to taper even after restacking, with one credit for an original request and its replacement.
+- **Origin.** Ben, 13 Dec 2026, after FireController PR #174.
+- **Pinned by.** `TestStuckHostedActiveAlertsAfterAnHour`, `TestRecoverHostedUnpublishedTriggerSupersededByNewHead`, `TestExternalHostedAbandonedLateOriginalHeadPreservedOnce` and the abandoned Hosted attempt case in `webapp/src/review-three-line-pill.test.tsx`.

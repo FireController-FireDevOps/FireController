@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"slices"
 	"strings"
 
@@ -27,6 +28,7 @@ type HostedRecoveryCandidate struct {
 	OperationID string
 	ProjectID   string
 	AttemptID   string
+	Abandoned   bool
 }
 
 const maxHostedRecoveryCandidates = 256
@@ -70,9 +72,6 @@ func (e *Engine) PendingHostedRecoveries(ctx context.Context, capabilityID strin
 		if err != nil {
 			return err
 		}
-		if len(candidates) == 0 {
-			return nil
-		}
 		if len(candidates) > maxHostedRecoveryCandidates {
 			return hostedRecoveryUnavailable()
 		}
@@ -103,6 +102,34 @@ func (e *Engine) PendingHostedRecoveries(ctx context.Context, capabilityID strin
 			targets[target{a.Anchor.RepositoryID, a.Anchor.PullNumber}] = true
 			result = append(result, HostedRecoveryCandidate{ProjectID: candidate.ProjectID, OperationID: o.ID, AttemptID: candidate.AttemptID})
 		}
+		// Abandoned attempts consume only unused observer capacity. They
+		// track their original provider check without reacquiring a reservation.
+		if len(result) < maxHostedRecoveryCandidates {
+			rows, err := tx.QueryContext(ctx, `SELECT o.id,o.project_id,a.id
+ FROM review_operations o INDEXED BY review_operations_pending
+ JOIN review_execution_attempts a ON a.id=o.attempt_id AND a.operation_id=o.id AND a.project_id=o.project_id
+ JOIN review_activity_evidence e ON e.attempt_id=a.id AND e.project_id=o.project_id
+ WHERE o.state='cancelled' AND o.reason='operator_abandoned_pending' AND o.channel='hosted' AND a.state=o.state
+ AND a.provider=? AND a.account=? AND o.capability_fingerprint=?
+ AND coalesce(json_extract(e.body_json,'$.publication_retained'),0)=0
+ AND json_extract(e.body_json,'$.check_finished_at') IS NULL
+ ORDER BY o.created_at,o.id LIMIT ?`, capability.Provider, capability.Account, capability.Fingerprint, maxHostedRecoveryCandidates-len(result))
+			if err != nil {
+				return err
+			}
+			defer rows.Close()
+			for rows.Next() {
+				var candidate HostedRecoveryCandidate
+				if err = rows.Scan(&candidate.OperationID, &candidate.ProjectID, &candidate.AttemptID); err != nil {
+					return err
+				}
+				candidate.Abandoned = true
+				result = append(result, candidate)
+			}
+			if err = rows.Err(); err != nil {
+				return err
+			}
+		}
 		slices.SortFunc(result, func(a, b HostedRecoveryCandidate) int { return strings.Compare(a.AttemptID, b.AttemptID) })
 		return nil
 	})
@@ -110,4 +137,44 @@ func (e *Engine) PendingHostedRecoveries(ctx context.Context, capabilityID strin
 		return nil, err
 	}
 	return result, nil
+}
+
+// AbandonedHostedCheck reads the original check binding after local settlement.
+// The previously proved activity provides a lower bound for legacy triggers
+// without a retained submission timestamp.
+func (e *Engine) AbandonedHostedCheck(ctx context.Context, candidate HostedRecoveryCandidate, capabilityID string) (Attempt, ActivityEvidence, string, error) {
+	var attempt Attempt
+	var activity ActivityEvidence
+	var submitted string
+	capability, ok := e.capabilities[capabilityID]
+	if !ok || !candidate.Abandoned {
+		return attempt, activity, submitted, conflict()
+	}
+	err := e.readAdmission(ctx, func(ctx context.Context, tx *sql.Tx) error {
+		a, err := readAttempt(ctx, tx, candidate.ProjectID, candidate.AttemptID)
+		if err != nil {
+			return err
+		}
+		o, err := readOperationBase(ctx, tx, candidate.ProjectID, candidate.OperationID)
+		if err != nil {
+			return err
+		}
+		if o.State != "cancelled" || o.Reason != "operator_abandoned_pending" || o.Channel != "hosted" || o.AttemptID != a.ID ||
+			a.State != o.State || a.OperationID != o.ID || a.Anchor == nil || a.Anchor.CandidateSHA != o.HeadSHA ||
+			o.CapabilityFingerprint != capability.Fingerprint || a.Provider != capability.Provider || a.Account != capability.Account {
+			return conflict()
+		}
+		start, err := readAttemptActivity(ctx, tx, o, a.ExternalID)
+		if err != nil || start == nil || start.PublicationRetained || start.CheckFinishedAt != "" {
+			return err
+		}
+		attempt, activity = a, *start
+		err = tx.QueryRowContext(ctx, `SELECT submitted_at FROM review_hosted_submission_evidence WHERE attempt_id=? AND project_id=? AND head_sha=? AND trigger_id=?`,
+			a.ID, a.ProjectID, o.HeadSHA, a.ExternalID).Scan(&submitted)
+		if errors.Is(err, sql.ErrNoRows) {
+			err = nil
+		}
+		return err
+	})
+	return attempt, activity, submitted, err
 }

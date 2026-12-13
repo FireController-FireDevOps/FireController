@@ -442,6 +442,13 @@ func stuckOperations(ctx context.Context, tx *sql.Tx, now time.Time) (finding, e
  WHERE o.state IN ('preparing','posting','active','uncertain') AND o.updated_at<?
  AND NOT EXISTS(SELECT 1 FROM review_execution_transitions t WHERE t.attempt_id=o.attempt_id AND t.created_at>=?)
  AND NOT EXISTS(SELECT 1 FROM review_hosted_reply_waits w WHERE w.operation_id=o.id AND w.state='waiting' AND w.deadline_at>?)
+ AND NOT (o.channel='hosted' AND EXISTS(
+   SELECT 1 FROM review_activity_evidence e
+   JOIN review_execution_attempts a ON a.id=e.attempt_id AND a.operation_id=o.id
+   WHERE e.attempt_id=o.attempt_id AND e.project_id=o.project_id
+   AND json_extract(e.body_json,'$.attempt_id')=o.attempt_id AND json_extract(e.body_json,'$.head_sha')=o.head_sha
+   AND json_extract(e.body_json,'$.trigger_id')=a.external_id
+   AND json_extract(e.body_json,'$.check_run_id')>0 AND json_extract(e.body_json,'$.check_finished_at') IS NULL))
  ORDER BY o.state,o.created_at LIMIT ?`, stamp(cutoff), stamp(cutoff), stamp(now), stuckLimit)
 	if err != nil {
 		return f, err
@@ -455,7 +462,7 @@ func stuckOperations(ctx context.Context, tx *sql.Tx, now time.Time) (finding, e
 		}
 		age := duration(now.Sub(parse(updated)))
 		if channel == "hosted" && (state == "active" || state == "uncertain") {
-			f.problems = append(f.problems, observation{kind: "stuck_review_operation", subject: id, severity: "warning", detail: fmt.Sprintf("%s PR #%d: the Hosted review has been %s for %s without a readable CodeRabbit result. Check CodeRabbit on the PR; if it dropped the review, settle the operation and request a new one.", project, pull, state, age)})
+			f.problems = append(f.problems, observation{kind: "stuck_review_operation", subject: id, severity: "warning", detail: fmt.Sprintf("%s PR #%d: the Hosted review has been %s for %s without a proven CodeRabbit publication or a confirmed running check. Check the original review on GitHub.", project, pull, state, age)})
 			continue
 		}
 		if !parse(updated).Before(long) || transitioned != "" && !parse(transitioned).Before(long) {

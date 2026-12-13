@@ -509,6 +509,15 @@ func TestStuckHostedActiveAlertsAfterAnHour(t *testing.T) {
 	}
 	insert("op-hosted", "hosted", 70*time.Minute)
 	insert("op-hosted-fresh", "hosted", 30*time.Minute)
+	insert("op-confirmed-running", "hosted", 90*time.Minute)
+	if _, err := f.store.DB().Exec(`UPDATE review_operations SET attempt_id='attempt-running' WHERE id='op-confirmed-running';
+ INSERT INTO review_execution_attempts(id,operation_id,project_id,provider,account,state,revision,anchor_json,intent,external_id)
+ SELECT attempt_id,id,project_id,'coderabbit','account','active',3,'null','','174' FROM review_operations WHERE id='op-confirmed-running';
+ INSERT INTO review_activity_evidence(attempt_id,project_id,body_json)
+ SELECT attempt_id,project_id,json_object('attempt_id',attempt_id,'head_sha',head_sha,'trigger_id','174','check_run_id',174)
+ FROM review_operations WHERE id='op-confirmed-running'`); err != nil {
+		t.Fatal(err)
+	}
 	insert("op-cli", "cli", 70*time.Minute)
 	insert("op-cli-old", "cli", 3*time.Hour)
 	m := instancehealth.New(f.store, instancehealth.Config{DataDir: f.dir, LocalBackup: func(context.Context, *sql.Tx) (backuphealth.LocalRecord, error) {

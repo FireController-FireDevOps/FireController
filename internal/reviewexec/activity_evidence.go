@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"regexp"
+	"slices"
 	"strconv"
 	"time"
 
@@ -17,17 +18,20 @@ import (
 // current liveness or a Hosted execution start time. A Hosted signal bound to
 // its own trigger does release the Hosted lane (hostedConfirmedRunningSQL).
 type ActivityEvidence struct {
-	AttemptID        string `json:"attempt_id"`
-	HeadSHA          string `json:"head_sha"`
-	Kind             string `json:"kind"`
-	ObservedAt       string `json:"observed_at"`
-	ProcessStartedAt string `json:"process_started_at,omitempty"`
-	CommentUpdatedAt string `json:"comment_updated_at,omitempty"`
-	SourceCommentID  int64  `json:"source_comment_id,omitempty"`
-	ProviderRunID    string `json:"provider_run_id,omitempty"`
-	TriggerID        string `json:"trigger_id,omitempty"`
-	CheckRunID       int64  `json:"check_run_id,omitempty"`
-	CheckStartedAt   string `json:"check_started_at,omitempty"`
+	AttemptID           string `json:"attempt_id"`
+	HeadSHA             string `json:"head_sha"`
+	Kind                string `json:"kind"`
+	ObservedAt          string `json:"observed_at"`
+	ProcessStartedAt    string `json:"process_started_at,omitempty"`
+	CommentUpdatedAt    string `json:"comment_updated_at,omitempty"`
+	SourceCommentID     int64  `json:"source_comment_id,omitempty"`
+	ProviderRunID       string `json:"provider_run_id,omitempty"`
+	TriggerID           string `json:"trigger_id,omitempty"`
+	CheckRunID          int64  `json:"check_run_id,omitempty"`
+	CheckStartedAt      string `json:"check_started_at,omitempty"`
+	CheckFinishedAt     string `json:"check_finished_at,omitempty"`
+	CheckStopped        bool   `json:"check_stopped,omitempty"`
+	PublicationRetained bool   `json:"publication_retained,omitempty"`
 }
 
 // HostedActivityKind reports the Hosted signals bound to one posted trigger: a
@@ -44,17 +48,33 @@ func validActivityEvidence(v ActivityEvidence) bool {
 	if !ok || !identifier.MatchString(v.AttemptID) || !sha.MatchString(v.HeadSHA) {
 		return false
 	}
+	check := v.CheckRunID > 0
+	if check {
+		started, valid := hostedObservationTime(v.CheckStartedAt)
+		observed, _ := hostedObservationTime(v.ObservedAt)
+		if !valid || started.After(observed) && v.Kind == "hosted_check_observed" {
+			return false
+		}
+		if v.CheckFinishedAt != "" {
+			finished, valid := hostedObservationTime(v.CheckFinishedAt)
+			if !valid || finished.Before(started) {
+				return false
+			}
+		} else if v.CheckStopped {
+			return false
+		}
+	} else if v.CheckStartedAt != "" || v.CheckFinishedAt != "" || v.CheckStopped || v.CheckRunID != 0 {
+		return false
+	}
 	switch v.Kind {
 	case "cli_process_spawned":
-		return v.ProcessStartedAt == v.ObservedAt && v.CommentUpdatedAt == "" && v.SourceCommentID == 0 && v.ProviderRunID == "" && v.TriggerID == ""
+		return !check && !v.PublicationRetained && v.ProcessStartedAt == v.ObservedAt && v.CommentUpdatedAt == "" && v.SourceCommentID == 0 && v.ProviderRunID == "" && v.TriggerID == ""
 	case "hosted_processing_observed":
 		updated, valid := hostedObservationTime(v.CommentUpdatedAt)
 		observed, _ := hostedObservationTime(v.ObservedAt)
-		return valid && activityTrigger(v.TriggerID) && !updated.After(observed) && v.ProcessStartedAt == "" && v.SourceCommentID > 0 && activityProviderRun.MatchString(v.ProviderRunID) && v.CheckRunID == 0 && v.CheckStartedAt == ""
+		return valid && activityTrigger(v.TriggerID) && !updated.After(observed) && v.ProcessStartedAt == "" && v.SourceCommentID > 0 && activityProviderRun.MatchString(v.ProviderRunID)
 	case "hosted_check_observed":
-		started, valid := hostedObservationTime(v.CheckStartedAt)
-		observed, _ := hostedObservationTime(v.ObservedAt)
-		return valid && activityTrigger(v.TriggerID) && !started.After(observed) && v.CheckRunID > 0 && v.ProcessStartedAt == "" && v.CommentUpdatedAt == "" && v.SourceCommentID == 0 && v.ProviderRunID == ""
+		return check && activityTrigger(v.TriggerID) && v.ProcessStartedAt == "" && v.CommentUpdatedAt == "" && v.SourceCommentID == 0 && v.ProviderRunID == ""
 	}
 	return false
 }
@@ -81,7 +101,9 @@ func (e *Engine) RecordActivityEvidence(ctx context.Context, project, attemptID 
 		if err != nil {
 			return err
 		}
-		if o.AttemptID != a.ID || o.HeadSHA != v.HeadSHA || a.Anchor == nil || a.Anchor.CandidateSHA != v.HeadSHA || a.State != "active" || o.Channel == "cli" && v.Kind != "cli_process_spawned" || o.Channel == "hosted" && !HostedActivityKind(v.Kind) {
+		hostedObservation := o.Channel == "hosted" && (a.State == "uncertain" ||
+			a.State == "cancelled" && o.Reason == "operator_abandoned_pending" && v.Kind == "hosted_check_observed")
+		if o.AttemptID != a.ID || o.HeadSHA != v.HeadSHA || a.Anchor == nil || a.Anchor.CandidateSHA != v.HeadSHA || (a.State != "active" && !hostedObservation) || o.Channel == "cli" && v.Kind != "cli_process_spawned" || o.Channel == "hosted" && !HostedActivityKind(v.Kind) {
 			return conflict()
 		}
 		if o.Channel == "hosted" && a.ExternalID != v.TriggerID {
@@ -95,24 +117,128 @@ func (e *Engine) RecordActivityEvidence(ctx context.Context, project, attemptID 
 		if !activityAfterBoundary(v, boundary) || observed.After(time.Now().UTC().Add(5*time.Second)) {
 			return invalid()
 		}
+		previous, err := readAttemptActivity(ctx, tx, o, a.ExternalID)
+		if err != nil {
+			return err
+		}
+		if a.State == "cancelled" && (previous == nil || previous.PublicationRetained) {
+			return nil
+		}
+		if previous != nil {
+			v = mergeHostedActivity(*previous, v)
+			if *previous == v {
+				return nil
+			}
+		}
 		body, err := json.Marshal(v)
 		if err != nil {
 			return err
 		}
-		inserted, err := tx.ExecContext(ctx, `INSERT INTO review_activity_evidence(attempt_id,project_id,body_json) VALUES(?,?,?) ON CONFLICT(attempt_id) DO UPDATE SET body_json=excluded.body_json WHERE json_extract(review_activity_evidence.body_json,'$.kind')='hosted_check_observed' AND json_extract(excluded.body_json,'$.kind')='hosted_processing_observed'`, a.ID, project, string(body))
-		if err != nil {
-			return err
-		}
-		count, err := inserted.RowsAffected()
-		if err != nil || count == 0 {
+		if _, err = tx.ExecContext(ctx, `INSERT INTO review_activity_evidence(attempt_id,project_id,body_json) VALUES(?,?,?) ON CONFLICT(attempt_id) DO UPDATE SET body_json=excluded.body_json`, a.ID, project, string(body)); err != nil {
 			return err
 		}
 		revision := int64(1)
-		if v.Kind == "hosted_processing_observed" {
+		if previous != nil && previous.Kind == v.Kind {
+			if !v.CheckStopped || previous.CheckStopped {
+				return nil
+			}
+			revision = 3
+		} else if v.Kind == "hosted_processing_observed" {
 			revision = 2
 		}
 		return core.AppendEvent(ctx, tx, core.Scope{ProjectID: project, PrincipalID: o.ActorID, WorkerID: o.WorkerID}, "review.activity_observed", a.ID, revision, struct{}{})
 	})
+}
+
+// Keep the first display evidence and exact check identity. A progress comment
+// can add a stronger display source and a check may progress once to terminal.
+func mergeHostedActivity(old, next ActivityEvidence) ActivityEvidence {
+	v := old
+	if old.Kind == "hosted_check_observed" && next.Kind == "hosted_processing_observed" {
+		v = next
+	}
+	v.CheckRunID, v.CheckStartedAt = old.CheckRunID, old.CheckStartedAt
+	v.CheckFinishedAt, v.CheckStopped = old.CheckFinishedAt, old.CheckStopped
+	if v.CheckRunID == 0 {
+		v.CheckRunID, v.CheckStartedAt = next.CheckRunID, next.CheckStartedAt
+	}
+	if v.CheckRunID == next.CheckRunID && v.CheckFinishedAt == "" {
+		v.CheckFinishedAt, v.CheckStopped = next.CheckFinishedAt, next.CheckStopped
+	}
+	v.PublicationRetained = old.PublicationRetained
+	return v
+}
+
+func readAttemptActivity(ctx context.Context, q EvidenceQuery, op Operation, trigger string) (*ActivityEvidence, error) {
+	if op.Channel == "cli" {
+		trigger = ""
+	}
+	var body string
+	err := q.QueryRowContext(ctx, `SELECT body_json FROM review_activity_evidence WHERE attempt_id=? AND project_id=?`, op.AttemptID, op.ProjectID).Scan(&body)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var v ActivityEvidence
+	if !decodeActivityEvidence(body, &v) || !validActivityEvidence(v) || v.AttemptID != op.AttemptID || v.HeadSHA != op.HeadSHA || v.TriggerID != trigger {
+		return nil, hostedObservationUnavailable()
+	}
+	return &v, nil
+}
+
+func (e *Engine) ReadHostedAttemptActivity(ctx context.Context, project string, attempt Attempt) (*ActivityEvidence, error) {
+	if attempt.Anchor == nil {
+		return nil, invalid()
+	}
+	var result *ActivityEvidence
+	err := e.readAdmission(ctx, func(ctx context.Context, tx *sql.Tx) error {
+		var err error
+		result, err = readAttemptActivity(ctx, tx, Operation{ProjectID: project, AttemptID: attempt.ID, HeadSHA: attempt.Anchor.CandidateSHA}, attempt.ExternalID)
+		return err
+	})
+	return result, err
+}
+
+// Keep the activity wire focused on display. Lifecycle fields belong to the
+// persisted attempt and the original operation diagnostics.
+func displayActivity(v ActivityEvidence) ActivityEvidence {
+	v.CheckFinishedAt, v.CheckStopped, v.PublicationRetained = "", false, false
+	if v.Kind == "hosted_processing_observed" {
+		v.CheckRunID, v.CheckStartedAt = 0, ""
+	}
+	return v
+}
+
+func readAbandonedHostedActivity(ctx context.Context, q EvidenceQuery, project string, pull int64) ([]ActivityEvidence, error) {
+	rows, err := q.QueryContext(ctx, `SELECT e.body_json,a.id,o.head_sha,a.external_id
+ FROM review_operations o INDEXED BY review_round_operations_scope
+ JOIN review_execution_attempts a ON a.id=o.attempt_id AND a.operation_id=o.id AND a.project_id=o.project_id
+ JOIN review_activity_evidence e ON e.attempt_id=a.id AND e.project_id=o.project_id
+ WHERE o.project_id=? AND o.pull_number=? AND o.channel='hosted' AND o.state='cancelled'
+ AND o.reason='operator_abandoned_pending' AND a.state=o.state
+ AND coalesce(json_extract(e.body_json,'$.publication_retained'),0)=0
+ AND coalesce(json_extract(e.body_json,'$.check_stopped'),0)=0
+ ORDER BY o.created_at DESC,o.id DESC LIMIT 6`, project, pull)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var result []ActivityEvidence
+	for rows.Next() {
+		var body, attemptID, head, trigger string
+		if err := rows.Scan(&body, &attemptID, &head, &trigger); err != nil {
+			return nil, err
+		}
+		var v ActivityEvidence
+		if !decodeActivityEvidence(body, &v) || !validActivityEvidence(v) || !HostedActivityKind(v.Kind) || v.AttemptID != attemptID || v.HeadSHA != head || v.TriggerID != trigger {
+			return nil, hostedObservationUnavailable()
+		}
+		result = append(result, displayActivity(v))
+	}
+	slices.Reverse(result)
+	return result, rows.Err()
 }
 
 // The lane index keeps these reads to one PR's operations; see channelSourceRetrySQL.
@@ -131,6 +257,7 @@ func readActivityEvidence(ctx context.Context, tx *sql.Tx, project string, numbe
 	if len(body) > 2048 || !decodeActivityEvidence(body, &v) || !validActivityEvidence(v) || v.AttemptID != attemptID || v.HeadSHA != head || channel == "cli" && v.Kind != "cli_process_spawned" || channel == "hosted" && (!HostedActivityKind(v.Kind) || v.TriggerID != external) {
 		return nil, hostedObservationUnavailable()
 	}
+	v = displayActivity(v)
 	return &v, nil
 }
 

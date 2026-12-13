@@ -13,9 +13,9 @@ import (
 
 // This controlled original action is known stopped by fixture construction.
 // The public route records that independent assertion; it makes no provider call.
-func pendingHostedSettlementFixture(t *testing.T) (*attemptFixture, Attempt, HostedObservationInput) {
+func pendingHostedSettlementFixture(t *testing.T, rounds ...int64) (*attemptFixture, Attempt, HostedObservationInput) {
 	t.Helper()
-	f, a, input := hostedObservationFixture(t)
+	f, a, input := hostedObservationFixture(t, rounds...)
 	var err error
 	a, err = f.e.Advance(t.Context(), attemptProject, a.ID, a.Revision, "active", "trigger_recorded", "101")
 	if err != nil {

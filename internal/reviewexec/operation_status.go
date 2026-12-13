@@ -117,7 +117,10 @@ func (e *Engine) ReadOperationStatus(ctx context.Context, scope core.Scope, id s
 		if err != nil {
 			return err
 		}
-		result.Observer = e.observerStatus(o)
+		result.Observer, err = e.readHostedObserver(ctx, tx, o)
+		if err != nil {
+			return err
+		}
 		result.SourceRefusal, err = readSourceRefusal(ctx, tx, o)
 		if err != nil {
 			return err

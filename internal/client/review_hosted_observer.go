@@ -10,6 +10,7 @@ type ReviewHostedObserverStatus struct {
 	NextCheckAt  string `json:"next_check_at,omitempty"`
 	Reason       string `json:"reason,omitempty"`
 	Error        string `json:"error,omitempty"`
+	Activity     string `json:"provider_activity,omitempty"`
 }
 
 func validReviewHostedObserver(v *ReviewHostedObserverStatus, channel, state, attempt string) bool {
@@ -17,6 +18,9 @@ func validReviewHostedObserver(v *ReviewHostedObserverStatus, channel, state, at
 		return true
 	}
 	if channel != "hosted" || !oneReviewOf(state, "posting", "active", "uncertain") || !validReviewOpaqueID(attempt, "review_attempt_") || !oneReviewOf(v.State, "unknown", "checking", "waiting", "retrying", "stopped") {
+		return false
+	}
+	if !oneReviewOf(v.Activity, "", "running", "running_result_late", "check_finished", "check_stopped") {
 		return false
 	}
 	if v.State == "unknown" {

@@ -268,8 +268,9 @@ func (e *Engine) readOperationHTTP(w http.ResponseWriter, r *http.Request) {
 		core.WriteError(w, err)
 		return
 	}
-	if r.Header.Get("X-FC-Operation-Evidence") == "true" || sourceRefusalRequested(r.Header.Get("X-FC-Source-Refusal")) || (r.Header.Get(hostedQueryDiagnosticHeader) == "1" || r.Header.Get(hostedQueryDiagnosticHeader) == "2") {
-		operation, err = e.readOperationProjection(r.Context(), scope, operationID, r.Header.Get("X-FC-Operation-Evidence") == "true", sourceRefusalRequested(r.Header.Get("X-FC-Source-Refusal")), r.Header.Get("X-FC-Source-Refusal") == "v2" || r.Header.Get("X-FC-Source-Refusal") == "v3" || r.Header.Get("X-FC-Source-Refusal") == "v4", (r.Header.Get(hostedQueryDiagnosticHeader) == "1" || r.Header.Get(hostedQueryDiagnosticHeader) == "2"))
+	observer := r.Header.Get("X-FC-Hosted-Observer") == "1"
+	if r.Header.Get("X-FC-Operation-Evidence") == "true" || sourceRefusalRequested(r.Header.Get("X-FC-Source-Refusal")) || (r.Header.Get(hostedQueryDiagnosticHeader) == "1" || r.Header.Get(hostedQueryDiagnosticHeader) == "2") || observer {
+		operation, err = e.readOperationProjection(r.Context(), scope, operationID, r.Header.Get("X-FC-Operation-Evidence") == "true", sourceRefusalRequested(r.Header.Get("X-FC-Source-Refusal")), r.Header.Get("X-FC-Source-Refusal") == "v2" || r.Header.Get("X-FC-Source-Refusal") == "v3" || r.Header.Get("X-FC-Source-Refusal") == "v4", (r.Header.Get(hostedQueryDiagnosticHeader) == "1" || r.Header.Get(hostedQueryDiagnosticHeader) == "2"), observer)
 		if err != nil {
 			core.WriteError(w, err)
 			return
@@ -288,9 +289,6 @@ func (e *Engine) readOperationHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	e.queuedResponseHeader(w, r, scope, operation.ID, operation.State, operation.Channel, operation.Revision)
 	e.deploymentResponseHeader(w)
-	if r.Header.Get("X-FC-Hosted-Observer") == "1" {
-		operation.Observer = e.observerStatus(operation)
-	}
 	operation.Wait = operationWaitForResponse(operation.Wait, operation.Channel, r.Header.Get(operationWaitHeader))
 	operation.SourceRefusal = sourceRefusalForResponse(operation.SourceRefusal, r.Header.Get("X-FC-Source-Refusal"), operation.Reason)
 	core.WriteJSON(w, http.StatusOK, operation)

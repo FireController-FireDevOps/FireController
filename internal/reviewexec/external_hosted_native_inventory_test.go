@@ -203,7 +203,7 @@ func TestExternalHostedIncompleteNativeInventoryKeepsAppendCapacity(t *testing.T
 	next.ReviewIDs = []int64{999}
 	external.Inventory.Complete = false
 	if err := f.store.BackgroundWrite(t.Context(), func(ctx context.Context, tx *sql.Tx) error {
-		inputs, held, err := f.e.externalHostedInputs(ctx, tx, target, []reviewprovider.ExternalHostedRun{external, external, next}, 1)
+		inputs, _, held, err := f.e.externalHostedInputs(ctx, tx, target, []reviewprovider.ExternalHostedRun{external, external, next}, 1)
 		if err == nil && (held || len(inputs) != 1 || inputs[0].SourceRunID != next.SourceID) {
 			return fmt.Errorf("exact incomplete aliases consumed capacity or held independent inventory: %d/%t", len(inputs), held)
 		}
@@ -229,7 +229,7 @@ func TestExternalHostedIncompleteNativeInventoryCaptureReadFailure(t *testing.T)
 			before := projectionDigest(t, f, "")
 			readFailed := false
 			err := f.store.BackgroundWrite(t.Context(), func(ctx context.Context, tx *sql.Tx) error {
-				inputs, held, err := f.e.externalHostedInputs(ctx, tx, target, []reviewprovider.ExternalHostedRun{external}, 1)
+				inputs, _, held, err := f.e.externalHostedInputs(ctx, tx, target, []reviewprovider.ExternalHostedRun{external}, 1)
 				if mode == "capture_read" {
 					readFailed = err != nil
 					return err

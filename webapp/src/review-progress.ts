@@ -71,6 +71,7 @@ export interface ReviewRoundProgress {
   queue?: ReviewQueueDetails;
   cancelled_wait?: ReviewCancelledWait;
   activity_evidence?: ReviewActivityEvidence;
+  abandoned_hosted_activity?: ReviewActivityEvidence[];
   submission_evidence?: ReviewSubmissionEvidence;
   source_retry?: ReviewSourceRetry;
   reply_wait?: ReviewReplyWait;
@@ -255,6 +256,7 @@ export function validRoundProgress(value: unknown, channel: string): value is Re
       ...(Object.hasOwn(value, 'queue') ? ['queue'] : []),
       ...(Object.hasOwn(value, 'cancelled_wait') ? ['cancelled_wait'] : []),
       ...(Object.hasOwn(value, 'activity_evidence') ? ['activity_evidence'] : []),
+      ...(Object.hasOwn(value, 'abandoned_hosted_activity') ? ['abandoned_hosted_activity'] : []),
       ...(Object.hasOwn(value, 'submission_evidence') ? ['submission_evidence'] : []),
       ...(Object.hasOwn(value, 'source_retry') ? ['source_retry'] : []),
       ...(Object.hasOwn(value, 'reply_wait') ? ['reply_wait'] : []),
@@ -297,6 +299,14 @@ export function validRoundProgress(value: unknown, channel: string): value is Re
   )
     return false;
   if (Object.hasOwn(value, 'activity_evidence') && !validActivityEvidence(value.activity_evidence, channel))
+    return false;
+  if (
+    Object.hasOwn(value, 'abandoned_hosted_activity') &&
+    (channel !== 'hosted' ||
+      !Array.isArray(value.abandoned_hosted_activity) ||
+      value.abandoned_hosted_activity.length > 6 ||
+      !value.abandoned_hosted_activity.every((item) => validActivityEvidence(item, channel)))
+  )
     return false;
   if (Object.hasOwn(value, 'source_retry') && !validSourceRetry(value.source_retry)) return false;
   if (Object.hasOwn(value, 'reply_wait') && (channel !== 'hosted' || !validReplyWait(value.reply_wait))) return false;

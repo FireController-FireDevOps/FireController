@@ -220,7 +220,7 @@ func TestExternalHostedNativeWindowsAndCapturedExactIdentity(t *testing.T) {
 				}
 				owned, held := externalCapturedIdentity(captures, run)
 				if !owned && !held {
-					owned, held, err = externalHostedNativeBinding(ctx, tx, target, run)
+					owned, held, _, err = externalHostedNativeBinding(ctx, tx, target, run)
 				}
 				switch mode {
 				case "foreign":

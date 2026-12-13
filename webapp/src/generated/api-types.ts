@@ -989,6 +989,7 @@ export interface HostedLaneHold {
 export interface ReviewRoundProgress {
   submission_evidence?: ReviewSubmissionEvidence;
   activity_evidence?: ReviewActivityEvidence;
+  abandoned_hosted_activity?: ReviewActivityEvidence[];
   cancelled_wait?: ReviewCancelledWait;
   wait?: ReviewOperationWait;
   queue?: ReviewQueuedPosition;
@@ -1047,6 +1048,9 @@ export interface ReviewActivityEvidence {
   trigger_id?: string;
   check_run_id?: number;
   check_started_at?: string;
+  check_finished_at?: string;
+  check_stopped?: boolean;
+  publication_retained?: boolean;
 }
 
 export interface ReviewSubmissionEvidence {
@@ -1283,7 +1287,7 @@ export const apiShapes = {
   PullScheduling: { project_id: 's', pull_number: 'i', revision: 'i', paused: 'b', reason: 's', actor_id: '?s', updated_at: '?s' },
   RetirementForward: { from_worker_id: 's', actor_worker_id: '?s', actor_id: 's' },
   ReviewAcceptedSeverity: { critical: 'i', major: 'i', minor: 'i', trivial: 'i', unknown: 'i', complete: 'b' },
-  ReviewActivityEvidence: { attempt_id: 's', head_sha: 's', kind: 's', observed_at: 's', process_started_at: '?s', comment_updated_at: '?s', source_comment_id: '?i', provider_run_id: '?s', trigger_id: '?s', check_run_id: '?i', check_started_at: '?s' },
+  ReviewActivityEvidence: { attempt_id: 's', head_sha: 's', kind: 's', observed_at: 's', process_started_at: '?s', comment_updated_at: '?s', source_comment_id: '?i', provider_run_id: '?s', trigger_id: '?s', check_run_id: '?i', check_started_at: '?s', check_finished_at: '?s', check_stopped: '?b', publication_retained: '?b' },
   ReviewAllowanceObservation: { kind: 's', observed_at: 's', remaining: '?i', limit: '?i', full_capacity_in_ms: '?i', rolling_window_ms: '?i', retry_not_before: '?s' },
   ReviewAnchor: { repository_id: 'i', repository: 's', pull_number: 'i', candidate_sha: 's', base_sha: 's', parent_sha: 's', parent_pull_number: 'i', base_ref: 's', merge_base_sha: 's', patch_sha256: 's', observed_at: 's' },
   ReviewAttemptItem: { source_attempt_id: 's', channel: 's', head_sha: 's', state: 's', started_at: 's', finished_at: 's', duration_seconds: '~i', source_run_id: 's', trigger_id: 's', provider_review_id: 's', reason: '?s', source: 's' },
@@ -1315,7 +1319,7 @@ export const apiShapes = {
   ReviewQueuePrioritySettings: { project_id: 's', revision: 'i', priority_pulls: '[]i' },
   ReviewQueuedPosition: { ahead: '?[]i', holding: '?[]i', more: '?b', ahead_count: '?i' },
   ReviewReplyWait: { operation_id: 's', attempt_id: 's', state: 's', checks: 'i', next_check_at: '?s', deadline_at: 's', replacement_operation_id: '?s', outcome: '?s' },
-  ReviewRoundProgress: { submission_evidence: '?@ReviewSubmissionEvidence', activity_evidence: '?@ReviewActivityEvidence', cancelled_wait: '?@ReviewCancelledWait', wait: '?@ReviewOperationWait', queue: '?@ReviewQueuedPosition', source_retry: '?@ReviewSourceRetry', reply_wait: '?@ReviewReplyWait', channel: 's', configured: 'b', revision: 'i', epoch: 'i', closed: 'b', minimum: 'i', maximum: 'i', maximum_unbounded: '?b', taper: 'i', used: 'i', dry: 'i', tapered: 'b', pending: 'i', pending_execution: '?i', retained_adjudication_pending: '?b', fixes_pending: '?b', pending_adjudication: '?i', unread_reviews: '?b', queued_since: '?s', deployment_draining: '?b' },
+  ReviewRoundProgress: { submission_evidence: '?@ReviewSubmissionEvidence', activity_evidence: '?@ReviewActivityEvidence', abandoned_hosted_activity: '?[]@ReviewActivityEvidence', cancelled_wait: '?@ReviewCancelledWait', wait: '?@ReviewOperationWait', queue: '?@ReviewQueuedPosition', source_retry: '?@ReviewSourceRetry', reply_wait: '?@ReviewReplyWait', channel: 's', configured: 'b', revision: 'i', epoch: 'i', closed: 'b', minimum: 'i', maximum: 'i', maximum_unbounded: '?b', taper: 'i', used: 'i', dry: 'i', tapered: 'b', pending: 'i', pending_execution: '?i', retained_adjudication_pending: '?b', fixes_pending: '?b', pending_adjudication: '?i', unread_reviews: '?b', queued_since: '?s', deployment_draining: '?b' },
   ReviewRunCounts: { hosted: 'i', cli: 'i', subagent: 'i', manual: 'i' },
   ReviewRunDetail: { project_id: 's', revision: 'i', snapshot_id: 's', source: 's', observed_at: 's', recorded_at: 's', pull_number: 'i', run: '@ReviewRunSummary', findings: '[]@ReviewFinding', cursor: '?s' },
   ReviewRunSummary: { current_accepted: '?i', current_pending_fixes: '?i', current_routed: '?i', current_accepted_severity: '?@ReviewAcceptedSeverity', display_start_at: '?s', display_request_at: '?s', retained_undecided: '?i', files: '?i', accepted_severity: '?@ReviewAcceptedSeverity', source: 's', id: 's', pull_number: 'i', source_run_id: 's', channel: 's', head_sha: 's', reviewer: 's', scope: 's', outcome: 's', attributable: 'b', complete: 'b', started_at: 's', finished_at: 's', found: 'i', accepted: 'i', routed: 'i', finalized: 'b', fixed: 'i', coverage_limits: '[]s' },

@@ -733,6 +733,12 @@ func completeRoundControl(ctx context.Context, tx *sql.Tx, project, operationID 
 	if original.Used > used {
 		return roundUnavailable()
 	}
+	if channel == "hosted" {
+		replaced, err := lateHostedCreditCoversReplacement(ctx, tx, project, pull, epoch, operationID)
+		if err != nil || replaced {
+			return err
+		}
+	}
 	if used >= roundSafeInteger || (!c.cumulative || c.Epoch > epoch) && !original.MaximumUnbounded && used >= original.Maximum {
 		return roundUnavailable()
 	}

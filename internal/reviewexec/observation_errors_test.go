@@ -44,7 +44,7 @@ func TestExternalNativeReadFailures(t *testing.T) {
 					}
 				}
 				target := lifecycleTarget{project: attemptProject, repository: a.Anchor.RepositoryID, number: 2}
-				owned, held, err := externalHostedNativeBinding(ctx, tx, target, run)
+				owned, held, _, err := externalHostedNativeBinding(ctx, tx, target, run)
 				missing := strings.HasSuffix(mode, "missing")
 				if missing {
 					if err != nil || owned || !held {

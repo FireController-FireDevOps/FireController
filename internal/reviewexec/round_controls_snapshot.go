@@ -19,7 +19,7 @@ func ValidateRoundSnapshot(ctx context.Context, q EvidenceQuery) error {
 		`SELECT EXISTS(SELECT 1 FROM review_round_completions c LEFT JOIN review_round_operation_bindings b ON b.operation_id=c.operation_id WHERE b.operation_id IS NULL OR b.project_id!=c.project_id OR b.pull_number!=c.pull_number OR b.channel!=c.channel OR b.epoch!=c.epoch)`,
 	}
 	queries = append(queries,
-		`SELECT EXISTS(SELECT 1 FROM review_round_external_credits x LEFT JOIN review_round_controls c USING(project_id,pull_number,channel) LEFT JOIN review_round_changes h ON h.project_id=x.project_id AND h.pull_number=x.pull_number AND h.channel=x.channel AND h.revision=x.revision AND h.epoch=x.epoch WHERE c.project_id IS NULL OR c.epoch<x.epoch OR h.project_id IS NULL OR h.action='close')`,
+		`SELECT EXISTS(SELECT 1 FROM review_round_external_credits x LEFT JOIN review_round_controls c USING(project_id,pull_number,channel) LEFT JOIN review_round_changes h ON h.project_id=x.project_id AND h.pull_number=x.pull_number AND h.channel=x.channel AND h.revision=x.revision AND h.epoch=x.epoch WHERE c.project_id IS NULL OR c.epoch<x.epoch OR h.project_id IS NULL OR h.action='close' AND x.batch_id NOT GLOB 'review_operation_*')`,
 		`SELECT EXISTS(SELECT 1 FROM review_round_external_members m LEFT JOIN review_round_external_credits x USING(batch_id) WHERE x.batch_id IS NULL OR x.project_id!=m.project_id)`,
 		`SELECT EXISTS(SELECT 1 FROM review_round_external_credits x JOIN review_round_completions n USING(project_id,pull_number,channel,epoch,ordinal))`,
 	)
@@ -172,7 +172,13 @@ func validateRoundBindings(ctx context.Context, q EvidenceQuery, version int) er
 					return err
 				}
 				if operation.Reason != hostedRecoveredReason {
-					return roundUnavailable()
+					replaced, err := lateHostedCreditCoversReplacement(ctx, q, b.project, b.pull, b.epoch, b.id)
+					if err != nil {
+						return err
+					}
+					if !replaced {
+						return roundUnavailable()
+					}
 				}
 			} else if err != nil || actual != expected || ordinal <= original.Used {
 				if err != nil {

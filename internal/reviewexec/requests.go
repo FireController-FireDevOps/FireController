@@ -464,6 +464,9 @@ func (e *Engine) readOperationProjection(ctx context.Context, scope core.Scope, 
 		if err == nil && len(sourceDetails) > 2 && sourceDetails[2] {
 			o.HostedQuery, err = readHostedQueryDiagnostic(ctx, tx, o)
 		}
+		if err == nil && len(sourceDetails) > 3 && sourceDetails[3] {
+			o.Observer, err = e.readHostedObserver(ctx, tx, o)
+		}
 		if err == nil {
 			o.Wait, err = e.operationWaitView(ctx, tx, o)
 		}

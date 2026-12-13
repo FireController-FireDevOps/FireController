@@ -137,7 +137,9 @@ type hostedCheckSource struct {
 	selector reviewprovider.HostedActivitySelector
 }
 
-func (s hostedCheckSource) ObserveHostedCheck(ctx context.Context, repository, head string) (reviewprovider.HostedActivity, error) {
+func (s hostedCheckSource) ObserveHostedCheck(ctx context.Context, repository, head string, triggerAt time.Time, checkID int64) (reviewprovider.HostedActivity, error) {
+	s.selector.TriggerAt = triggerAt
+	s.selector.CheckID = checkID
 	return s.ObserveHostedActivity(ctx, repository, head, s.selector)
 }
 

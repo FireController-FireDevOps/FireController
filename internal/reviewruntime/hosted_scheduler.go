@@ -157,6 +157,13 @@ func (d *HostedDriver) recoveryLoop(ctx context.Context) (failure error) {
 		candidate := *selected
 		cursor = candidate.AttemptID
 		slot := slots[candidate.AttemptID]
+		if candidate.Abandoned {
+			// The archive collector owns publications. This lower-frequency
+			// check only lets a proven provider stop replace the old pill.
+			d.observeAbandonedHostedCheck(ctx, candidate)
+			slot.due = time.Now().Add(5 * time.Minute)
+			continue
+		}
 		slot.check = d.engine.BeginHostedObserver(d.capability.ID, candidate.ProjectID, candidate.OperationID, candidate.AttemptID)
 		reason := "observation_unavailable"
 		query, queryErr := d.engine.ReadHostedAllowanceQuery(ctx, candidate.ProjectID, candidate.AttemptID)

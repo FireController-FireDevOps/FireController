@@ -21,7 +21,7 @@ var externalHostedIdentity = regexp.MustCompile(`^(?:run|publication):[a-f0-9]{8
 // The caller owns collection completeness, original provider identity/head and
 // rechecked enrollment. This creates no attempt, native credit or round state.
 // changed means one additive archive snapshot was published; repeats are inert.
-func PublishExternalHosted(ctx context.Context, tx *sql.Tx, scope core.Scope, repositoryID, number int64, runs []RunInput) (Receipt, bool, error) {
+func PublishExternalHosted(ctx context.Context, tx *sql.Tx, scope core.Scope, repositoryID, number int64, runs []RunInput, observedLate ...map[string]string) (Receipt, bool, error) {
 	if len(runs) > maxPullRuns {
 		return Receipt{}, false, validationError("Select one bounded external hosted batch.")
 	}
@@ -72,7 +72,8 @@ func PublishExternalHosted(ctx context.Context, tx *sql.Tx, scope core.Scope, re
 	}
 	p = copied[0]
 	for _, run := range p.Runs {
-		if !externalHostedIdentity.MatchString(run.SourceRunID) || run.Channel != "hosted" || run.HeadSHA == "" || run.FinishedAt == "" || !run.Complete || run.Outcome != "completed" || run.Finalized || run.Accepted != 0 || run.Routed != 0 {
+		cleanLate := len(observedLate) == 1 && observedLate[0][run.SourceRunID] != "" && run.Found == 0
+		if !externalHostedIdentity.MatchString(run.SourceRunID) || run.Channel != "hosted" || run.HeadSHA == "" || run.FinishedAt == "" || !run.Complete || run.Outcome != "completed" || run.Finalized && !cleanLate || run.Accepted != 0 || run.Routed != 0 {
 			return Receipt{}, false, validationError("External hosted results require original provider identity, head and finish without adjudication credit.")
 		}
 		for _, f := range run.Findings {

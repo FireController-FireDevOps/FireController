@@ -493,8 +493,21 @@ func TestHostedRecoveryObserverReasonPreservesSuccessfulAndKnownStates(t *testin
 
 type hostedSupersedeReader struct {
 	*hostedRecoveryReader
-	pull reviewprovider.Pull
-	err  error
+	pull  reviewprovider.Pull
+	err   error
+	check string
+}
+
+func (r *hostedSupersedeReader) ObserveHostedCheck(_ context.Context, _, _ string, trigger time.Time, _ int64) (reviewprovider.HostedActivity, error) {
+	now := time.Now().UTC()
+	switch r.check {
+	case "running":
+		return reviewprovider.HostedActivity{State: "active", SourceID: 174, StartedAt: trigger, ObservedAt: now}, nil
+	case "stopped":
+		return reviewprovider.HostedActivity{State: "idle", SourceID: 174, StartedAt: trigger, CompletedAt: now, ObservedAt: now, Conclusion: "cancelled"}, nil
+	default:
+		return reviewprovider.HostedActivity{State: "unproven", ObservedAt: now}, nil
+	}
 }
 
 func (r *hostedSupersedeReader) Pull(context.Context, string, int64) (reviewprovider.Pull, error) {
@@ -505,28 +518,39 @@ func (r *hostedSupersedeReader) Pull(context.Context, string, int64) (reviewprov
 // #3544) settles as superseded after the grace, releasing the lane. The same
 // head, or an unreadable PR, keeps observing.
 func TestRecoverHostedUnpublishedTriggerSupersededByNewHead(t *testing.T) {
-	saved := hostedSupersededGrace
-	hostedSupersededGrace = 0
-	t.Cleanup(func() { hostedSupersededGrace = saved })
 	for name, tc := range map[string]struct {
 		head, state string
+		check       string
 		err         error
 		want        string
 	}{
-		"moved head":   {head: strings.Repeat("7", 40), state: "open", want: "failed"},
-		"closed":       {state: "closed", want: "failed"},
-		"same head":    {state: "open", want: "active"},
-		"read failure": {state: "open", err: errors.New("offline"), want: "active"},
+		"moved head with a proven stop": {head: strings.Repeat("7", 40), state: "open", check: "stopped", want: "failed"},
+		"closed with a proven stop":     {state: "closed", check: "stopped", want: "failed"},
+		"same head":                     {state: "open", check: "stopped", want: "active"},
+		"read failure":                  {state: "open", check: "stopped", err: errors.New("offline"), want: "active"},
+		"moved head while running":      {head: strings.Repeat("7", 40), state: "open", check: "running", want: "active"},
+		"moved head without check":      {head: strings.Repeat("7", 40), state: "open", want: "active"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f, captures, attempt, base := recoveryRuntimeFixture(t, "active")
 			base.record.Snapshot.Reviews = []reviewprovider.HostedReview{}
 			base.record.Snapshot.ReviewComments = []reviewprovider.ReviewComment{}
+			triggered := time.Now().UTC().Add(-90 * time.Minute).Truncate(time.Second)
+			trigger := &base.record.Snapshot.IssueComments[0]
+			trigger.CreatedAt, trigger.UpdatedAt = triggered, triggered
+			admitted := triggered.Add(-time.Second).Format(time.RFC3339Nano)
+			prepared := triggered.Add(-2 * time.Second).Format(time.RFC3339Nano)
+			if _, err := f.store.DB().Exec(`UPDATE review_execution_transitions SET created_at=CASE revision WHEN 1 THEN ? WHEN 2 THEN ? ELSE ? END WHERE attempt_id=?`, prepared, admitted, triggered.Format(time.RFC3339Nano), attempt.ID); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := f.store.DB().Exec(`UPDATE review_operations SET created_at=?,updated_at=? WHERE id=?`, prepared, triggered.Format(time.RFC3339Nano), attempt.OperationID); err != nil {
+				t.Fatal(err)
+			}
 			head := tc.head
 			if head == "" {
 				head = attempt.Anchor.CandidateSHA
 			}
-			reader := &hostedSupersedeReader{hostedRecoveryReader: base, pull: reviewprovider.Pull{Number: 2, State: tc.state, HeadSHA: head}, err: tc.err}
+			reader := &hostedSupersedeReader{hostedRecoveryReader: base, pull: reviewprovider.Pull{Number: 2, State: tc.state, HeadSHA: head}, err: tc.err, check: tc.check}
 			got, err := RecoverHosted(t.Context(), reader, captures, f.engine, f.project, attempt.ID, "runtime-capability", base.record.PostingActor, base.record.ProviderActor)
 			if err != nil || got.State != tc.want {
 				t.Fatalf("got %+v %v, want %s", got, err, tc.want)
@@ -537,6 +561,24 @@ func TestRecoverHostedUnpublishedTriggerSupersededByNewHead(t *testing.T) {
 			}
 			if tc.want == "active" && reservations != 1 {
 				t.Fatalf("waiting trigger lost its reservation: %+v", got)
+			}
+			if tc.check == "running" {
+				if err := f.engine.RecoverInterrupted(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+				reader.check = "" // A missing check after restart is not a stop.
+				next, err := RecoverHosted(t.Context(), reader, captures, f.engine, f.project, attempt.ID, "runtime-capability", base.record.PostingActor, base.record.ProviderActor)
+				if err != nil || next.State != "active" {
+					t.Fatalf("restart discarded a started review: %+v %v", next, err)
+				}
+				proof, err := f.engine.ReadHostedAttemptActivity(t.Context(), f.project, attempt)
+				if err != nil || proof == nil || proof.CheckRunID != 174 || proof.CheckFinishedAt != "" {
+					t.Fatalf("restart lost original check provenance: %+v %v", proof, err)
+				}
+				status, err := f.engine.ReadOperationStatus(t.Context(), f.scope(t, f.writer, false), attempt.OperationID)
+				if err != nil || status.Observer == nil || status.Observer.Activity != "running_result_late" || status.Observer.Reason != "publication_not_proven" {
+					t.Fatalf("ninety-minute old-head wait lost separate activity and publication facts: %+v %v", status, err)
+				}
 			}
 		})
 	}

@@ -22,51 +22,97 @@ type HostedRecoveryReader interface {
 // commit status) on the head. The driver binds the capability's progress
 // surface; readers without it simply skip this display signal.
 type hostedCheckReader interface {
-	ObserveHostedCheck(context.Context, string, string) (reviewprovider.HostedActivity, error)
+	ObserveHostedCheck(context.Context, string, string, time.Time, int64) (reviewprovider.HostedActivity, error)
 }
 
-// recordHostedCheck shows "Reviewing" from GitHub's structured check run, so a
-// CodeRabbit comment layout change cannot hide an active review. Only a check
-// that started at or after this attempt's confirmed trigger on the same head
-// counts. It is display evidence only: no completion, credit or settlement, and
-// a failed read changes nothing.
-func recordHostedCheck(ctx context.Context, reader HostedRecoveryReader, engine *reviewexec.Engine, project string, attempt reviewexec.Attempt, repository string, trigger reviewprovider.HostedTriggerRecovery) {
+// observeHostedCheck binds a progress or stop observation to the original
+// trigger. A missing or ambiguous read cannot settle the attempt.
+func observeHostedCheck(ctx context.Context, reader HostedRecoveryReader, engine *reviewexec.Engine, project string, attempt reviewexec.Attempt, repository string, trigger reviewprovider.HostedTriggerRecovery) bool {
 	checks, ok := reader.(hostedCheckReader)
-	if !ok || attempt.State != "active" || attempt.Anchor == nil || trigger.CreatedAt.IsZero() {
-		return
+	if !ok || trigger.CreatedAt.IsZero() || attempt.Anchor == nil {
+		return false
 	}
-	activity, err := checks.ObserveHostedCheck(ctx, repository, attempt.Anchor.CandidateSHA)
-	if err != nil || activity.State != "active" || activity.SourceID <= 0 {
-		return
+	prior, err := engine.ReadHostedAttemptActivity(ctx, project, attempt)
+	if err != nil {
+		return false
+	}
+	var checkID int64
+	if prior != nil {
+		checkID = prior.CheckRunID
+	}
+	activity, err := checks.ObserveHostedCheck(ctx, repository, attempt.Anchor.CandidateSHA, trigger.CreatedAt, checkID)
+	if err != nil || activity.SourceID <= 0 || checkID != 0 && activity.SourceID != checkID {
+		return false
 	}
 	started := activity.StartedAt
 	if started.IsZero() {
 		started = activity.CreatedAt
 	}
-	if started.IsZero() || started.Before(trigger.CreatedAt) || started.After(activity.ObservedAt) {
-		return
+	if started.IsZero() && checkID != 0 {
+		started, _ = time.Parse(time.RFC3339Nano, prior.CheckStartedAt)
 	}
-	_ = engine.RecordActivityEvidence(ctx, project, attempt.ID, reviewexec.ActivityEvidence{
+	if started.IsZero() || started.Before(trigger.CreatedAt) || started.After(activity.ObservedAt) ||
+		checkID != 0 && prior.CheckStartedAt != started.UTC().Format(time.RFC3339Nano) {
+		return false
+	}
+	v := reviewexec.ActivityEvidence{
 		AttemptID: attempt.ID, HeadSHA: attempt.Anchor.CandidateSHA, Kind: "hosted_check_observed",
 		ObservedAt: activity.ObservedAt.Format(time.RFC3339Nano), TriggerID: strconv.FormatInt(trigger.CommentID, 10),
 		CheckRunID: activity.SourceID, CheckStartedAt: started.UTC().Format(time.RFC3339Nano),
-	})
+	}
+	// A commit status can prove progress, but it has no exact terminal check
+	// identity. A successful check may still publish a result after it ends.
+	if activity.State != "active" {
+		if activity.State != "idle" || activity.CompletedAt.IsZero() || activity.CompletedAt.Before(started) || activity.CompletedAt.After(activity.ObservedAt) {
+			return false
+		}
+		v.CheckFinishedAt = activity.CompletedAt.UTC().Format(time.RFC3339Nano)
+		switch activity.Conclusion {
+		case "cancelled", "failure", "timed_out", "stale", "action_required":
+			v.CheckStopped = true
+		}
+	}
+	if err := engine.RecordActivityEvidence(ctx, project, attempt.ID, v); err != nil {
+		return false
+	}
+	if prior != nil && prior.CheckFinishedAt != "" {
+		return prior.CheckStopped && v.CheckStopped
+	}
+	return v.CheckStopped
 }
 
-// hostedSupersededGrace is how long a triggered Hosted review may stay
-// unpublished after the PR moved on before it counts as abandoned. CodeRabbit
-// drops an in-flight full review when a new commit lands (FireMUD #3544, 11 Dec:
-// pushed 2 min after the trigger, nothing published, the lane showed running
-// for 2 h); a review it does finish for the old head posts well within this.
+func (d *HostedDriver) observeAbandonedHostedCheck(ctx context.Context, candidate reviewexec.HostedRecoveryCandidate) {
+	ctx, cancel := context.WithTimeout(reviewprovider.WithGitHubCaller(ctx, "hosted_recovery"), hostedRecoveryInterval)
+	defer cancel()
+	a, prior, submitted, err := d.engine.AbandonedHostedCheck(ctx, candidate, d.capability.ID)
+	if err != nil || a.Anchor == nil {
+		return
+	}
+	triggerID, err := strconv.ParseInt(a.ExternalID, 10, 64)
+	if err != nil {
+		return
+	}
+	if submitted == "" && prior.CheckRunID != 0 {
+		submitted = prior.CheckStartedAt
+	}
+	triggerAt, err := time.Parse(time.RFC3339Nano, submitted)
+	if err != nil {
+		return
+	}
+	observeHostedCheck(ctx, d.recoveryReader(), d.engine, candidate.ProjectID, a, a.Anchor.Repository,
+		reviewprovider.HostedTriggerRecovery{CommentID: triggerID, CreatedAt: triggerAt})
+}
+
+// hostedSupersededGrace is the minimum trigger age for settling a proven
+// failed check whose PR moved or closed.
 var hostedSupersededGrace = 40 * time.Minute
 
 type hostedPullReader interface {
 	Pull(context.Context, string, int64) (reviewprovider.Pull, error)
 }
 
-// hostedTriggerSuperseded reports a trigger that can no longer publish: past
-// the grace, the PR's head moved off the reviewed commit or the PR is no longer
-// open. A failed or unavailable read proves nothing and keeps observing.
+// hostedTriggerSuperseded verifies source movement after the grace. The
+// caller must separately prove the original provider check stopped.
 func hostedTriggerSuperseded(ctx context.Context, reader HostedRecoveryReader, repository string, anchor reviewexec.Anchor, trigger reviewprovider.HostedTriggerRecovery, observedAt time.Time) bool {
 	pulls, ok := reader.(hostedPullReader)
 	if !ok || trigger.CreatedAt.IsZero() || observedAt.Sub(trigger.CreatedAt) < hostedSupersededGrace {
@@ -271,12 +317,12 @@ func observeHostedAttempt(ctx context.Context, reader HostedRecoveryReader, capt
 	captured, err := RetainHosted(ctx, captures, engine, attempt, retained)
 	if err != nil || !captured.Complete {
 		if err == nil && captured.rejectionState == "" && !captured.commandFinished && !captured.publicationFinished {
-			if settle && attempt.State == "active" && captured.Reason == "publication_not_proven" && hostedTriggerSuperseded(ctx, reader, repository.FullName, anchor, trigger, retained.Snapshot.ObservedAt) {
+			stopped := observeHostedCheck(ctx, reader, engine, project, attempt, repository.FullName, trigger)
+			if settle && stopped && attempt.State == "active" && captured.Reason == "publication_not_proven" && hostedTriggerSuperseded(ctx, reader, repository.FullName, anchor, trigger, retained.Snapshot.ObservedAt) {
 				result.State, result.Reason = "failed", "target_superseded"
 				_, err = engine.Advance(ctx, project, attempt.ID, attempt.Revision, result.State, result.Reason, externalID)
 				return result, err
 			}
-			recordHostedCheck(ctx, reader, engine, project, attempt, repository.FullName, trigger)
 		}
 		// On a pending result, backfill even when this pass reused identical
 		// source. Successful repeats need no diagnostic write transaction.

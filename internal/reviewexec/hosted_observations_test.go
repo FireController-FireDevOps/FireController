@@ -11,9 +11,9 @@ import (
 	"github.com/FireController-FireDevOps/FireController/internal/reviewprovider"
 )
 
-func hostedObservationFixture(t *testing.T) (*attemptFixture, Attempt, HostedObservationInput) {
+func hostedObservationFixture(t *testing.T, rounds ...int64) (*attemptFixture, Attempt, HostedObservationInput) {
 	t.Helper()
-	f, a, source := evidenceFixture(t, "hosted", false)
+	f, a, source := evidenceFixture(t, "hosted", false, rounds...)
 	intent, err := reviewprovider.HostedTriggerBody(reviewprovider.HostedTriggerIntent{OperationID: a.OperationID, AttemptID: a.ID, HeadSHA: source.ExpectedAnchor.CandidateSHA})
 	if err != nil {
 		t.Fatal(err)

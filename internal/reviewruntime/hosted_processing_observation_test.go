@@ -61,7 +61,7 @@ type checkOnlyReader struct {
 	activity reviewprovider.HostedActivity
 }
 
-func (r checkOnlyReader) ObserveHostedCheck(context.Context, string, string) (reviewprovider.HostedActivity, error) {
+func (r checkOnlyReader) ObserveHostedCheck(context.Context, string, string, time.Time, int64) (reviewprovider.HostedActivity, error) {
 	return r.activity, nil
 }
 
@@ -91,13 +91,13 @@ func TestHostedCheckRunShowsActiveReviewAndYieldsToProcessingComment(t *testing.
 		return checkOnlyReader{activity: reviewprovider.HostedActivity{State: state, SourceID: 77, StartedAt: started, ObservedAt: now}}
 	}
 	before := cliAttemptState(t, f.f.store, f.a.ID)
-	recordHostedCheck(t.Context(), check(trigger.CreatedAt.Add(-time.Second), "active"), f.f.engine, f.a.ProjectID, f.a, "synthetic/project", trigger)
-	recordHostedCheck(t.Context(), check(now, "idle"), f.f.engine, f.a.ProjectID, f.a, "synthetic/project", trigger)
+	observeHostedCheck(t.Context(), check(trigger.CreatedAt.Add(-time.Second), "active"), f.f.engine, f.a.ProjectID, f.a, "synthetic/project", trigger)
+	observeHostedCheck(t.Context(), check(now, "idle"), f.f.engine, f.a.ProjectID, f.a, "synthetic/project", trigger)
 	if _, found := read(); found {
 		t.Fatal("an earlier or finished check run counted as this request's review")
 	}
 	started := now // the fixture's trigger is the current second
-	recordHostedCheck(t.Context(), check(started, "active"), f.f.engine, f.a.ProjectID, f.a, "synthetic/project", trigger)
+	observeHostedCheck(t.Context(), check(started, "active"), f.f.engine, f.a.ProjectID, f.a, "synthetic/project", trigger)
 	got, found := read()
 	if !found || got.Kind != "hosted_check_observed" || got.CheckRunID != 77 || got.CheckStartedAt != started.UTC().Format(time.RFC3339Nano) || got.TriggerID != "100" || got.ProviderRunID != "" {
 		t.Fatalf("check run evidence missing or wrong: %+v", got)
@@ -118,7 +118,7 @@ func TestHostedCheckRunShowsActiveReviewAndYieldsToProcessingComment(t *testing.
 	if got, _ = read(); got.Kind != "hosted_processing_observed" || got.ProviderRunID != runtimeStandingRun {
 		t.Fatalf("processing comment did not add the run ID: %+v", got)
 	}
-	recordHostedCheck(t.Context(), check(started, "active"), f.f.engine, f.a.ProjectID, f.a, "synthetic/project", trigger)
+	observeHostedCheck(t.Context(), check(started, "active"), f.f.engine, f.a.ProjectID, f.a, "synthetic/project", trigger)
 	if got, _ = read(); got.Kind != "hosted_processing_observed" {
 		t.Fatalf("check run replaced the richer processing signal: %+v", got)
 	}

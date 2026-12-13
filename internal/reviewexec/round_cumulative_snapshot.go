@@ -58,14 +58,19 @@ func advanceRoundReplayMode(ctx context.Context, q EvidenceQuery, c *roundRecord
 				return roundUnavailable()
 			}
 			if v.batch != "" {
-				if !identifier.MatchString(v.batch) || validatePolicy && (v.revision != c.Revision || checkRoundOpen(c.RoundControl) != nil) {
+				if !identifier.MatchString(v.batch) || validatePolicy && (v.revision != c.Revision || !isLateHostedCredit(v.batch) && checkRoundOpen(c.RoundControl) != nil) {
 					return roundUnavailable()
 				}
 				members, err := externalRoundMembers(ctx, q, c.ProjectID, v.batch)
 				if err != nil {
 					return err
 				}
-				if err = validateExternalRoundAccepted(ctx, q, c.ProjectID, c.PullNumber, members, v.accepted); err != nil {
+				if isLateHostedCredit(v.batch) {
+					err = validateLateHostedRound(ctx, q, c.ProjectID, c.PullNumber, c.Epoch, v.batch, members, v.accepted)
+				} else {
+					err = validateExternalRoundAccepted(ctx, q, c.ProjectID, c.PullNumber, members, v.accepted)
+				}
+				if err != nil {
 					return err
 				}
 			} else {
