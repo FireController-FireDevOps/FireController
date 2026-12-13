@@ -76,7 +76,7 @@ func (s *Store) BackgroundWrite(ctx context.Context, fn func(context.Context, *s
 	defer tx.Rollback()
 	changes.tx = tx
 	stage = "apply"
-	if err = fn(ctx, tx); err != nil {
+	if err = fn(s.callbackContext(ctx), tx); err != nil {
 		return mutationError(ctx, err)
 	}
 	if ctx.Err() != nil {

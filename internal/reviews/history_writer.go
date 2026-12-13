@@ -36,10 +36,11 @@ type historySnapshotWrite struct {
 	replacementTotals map[int64]summaryTotals
 	reads             *historyReads
 	// Initial transfer proves current and historical rows absent in this transaction.
-	pristineTransfer         bool
-	executionQueueVersion    string
-	configuredMembershipRead bool
-	configuredMembers        map[int64]bool
+	pristineTransfer             bool
+	executionQueueVersion        string
+	configuredMembershipRead     bool
+	bootstrapExecutionMembership bool
+	configuredMembers            map[int64]bool
 }
 
 func newHistorySnapshotWrite(project string, revision int64) *historySnapshotWrite {
@@ -400,6 +401,11 @@ func (w *historySnapshotWrite) applyCurrent(ctx context.Context, tx *sql.Tx, sna
 	if previousRevision < 0 || w.revision < 1 || w.revision-1 != previousRevision {
 		return historyInconsistent()
 	}
+	if integratedQueueAuthority(ctx) && w.executionQueueVersion == "" && !w.bootstrapExecutionMembership {
+		if _, err := configuredExecutionMembership(ctx, tx, w.project); err != nil {
+			return err
+		}
+	}
 	var recordedRevision int64
 	if err := w.scan(ctx, tx, "SELECT revision FROM review_snapshots WHERE project_id=? AND snapshot_id=?", []any{w.project, snapshot}, &recordedRevision); err != nil {
 		return err
@@ -496,6 +502,11 @@ func (w *historySnapshotWrite) applyCurrent(ctx context.Context, tx *sql.Tx, sna
 	}
 	if err := w.linkQueueMembership(ctx, tx, snapshot, previousRevision); err != nil {
 		return err
+	}
+	if integratedQueueAuthority(ctx) {
+		if _, err := configuredExecutionMembership(ctx, tx, w.project); err != nil {
+			return err
+		}
 	}
 	enabled, err := activeQueueProjectionEnabled(ctx, tx)
 	if err != nil {

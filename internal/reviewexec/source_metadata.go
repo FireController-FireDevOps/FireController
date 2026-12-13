@@ -37,7 +37,7 @@ func sourceDisplayPull(plan SourcePlan) reviews.PullInput {
 	return pull
 }
 
-func publishSourcePlans(ctx context.Context, tx *sql.Tx, scope core.Scope, repo int64, pins map[int64]reviews.SourceMetadataPin, plans []SourcePlan, terminalTimes map[int64]string) error {
+func publishSourcePlans(ctx context.Context, tx *sql.Tx, scope core.Scope, repo int64, pins map[int64]reviews.SourceMetadataPin, order []int64, plans []SourcePlan, terminalTimes map[int64]string) error {
 	if len(plans) == 0 || len(pins) == 0 {
 		return nil
 	}
@@ -50,6 +50,6 @@ func publishSourcePlans(ctx context.Context, tx *sql.Tx, scope core.Scope, repo 
 	}
 	// Only same-read provider timestamps can notify. Other plans update display
 	// only and remain eligible for later verified lifecycle delivery.
-	_, err := reviews.PublishVerifiedSourceStatuses(ctx, tx, scope, repo, pins, observations, terminalTimes)
+	_, err := reviews.PublishSelectionSourceStatuses(ctx, tx, scope, repo, pins, order, observations, terminalTimes)
 	return err
 }
