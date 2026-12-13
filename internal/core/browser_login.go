@@ -17,7 +17,8 @@ type browserCookieCandidate struct {
 
 // browserCookieCandidates decodes this instance's unexpired session cookies,
 // freshest first. A verified name cannot have a duplicate on this request.
-// Cookies of other instances on the same host are ignored.
+// Cookies of other instances on the same host are ignored. The HTTP header
+// and envelope limits bound decoding; authority probes are bounded separately.
 func (s *Store) browserCookieCandidates(r *http.Request) ([]browserCookieCandidate, error) {
 	prefix := "__Host-fc-browser-"
 	if BrowserSessionLocalHTTP(r) {
@@ -37,7 +38,7 @@ func (s *Store) browserCookieCandidates(r *http.Request) ([]browserCookieCandida
 	for _, cookie := range cookies {
 		id, prefixed := strings.CutPrefix(cookie.Name, prefix)
 		duplicate, session := names[id]
-		if !prefixed || !session || len(cookie.Value) > 4096 || len(out) == browserSessionCookieLimit*2 && !duplicate {
+		if !prefixed || !session || len(cookie.Value) > 4096 {
 			continue
 		}
 		var claims browserSessionClaims
@@ -84,6 +85,7 @@ func (s *Store) browserLogin(r *http.Request) (BrowserLogin, error) {
 		return BrowserLogin{}, err
 	}
 	var selected *BrowserLogin
+	probes := 0
 	for _, candidate := range candidates {
 		if selected != nil {
 			if candidate.claims.ExpiresAt < selected.claims.ExpiresAt {
@@ -93,6 +95,18 @@ func (s *Store) browserLogin(r *http.Request) (BrowserLogin, error) {
 				continue
 			}
 		}
+		if probes == browserSessionCookieLimit*2 {
+			if selected == nil {
+				break
+			}
+			if selected.claims.CredentialHash != candidate.claims.CredentialHash {
+				// An unprobed tie must not decide which credential gets the
+				// request. Keep the database bound and ask for a fresh sign-in.
+				return BrowserLogin{}, Fail("conflict", "More than one current sign-in has the same order. Select one account by signing out of the others or signing in again.", http.StatusConflict)
+			}
+			continue
+		}
+		probes++
 		probe := r.Clone(r.Context())
 		probe.Method = http.MethodGet
 		probe.Header = http.Header{"Cookie": r.Header.Values("Cookie")}
