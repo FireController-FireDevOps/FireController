@@ -3,6 +3,7 @@ package reviews
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"strings"
 
 	"github.com/benhook1013/FireController/internal/core"
@@ -56,13 +57,46 @@ func validateCurrentReviews(ctx context.Context, conn *sql.Conn) error {
 		}
 	}
 	for _, validate := range []func(context.Context, HistoryQuery) error{
-		ValidateHistoryReferences, ValidateReviewSizeCompletion, ValidateReviewTopologyHistory,
+		ValidateDeliveryQueueReadiness, ValidateHistoryReferences, ValidateReviewSizeCompletion, ValidateReviewTopologyHistory,
 	} {
 		if err := validate(ctx, conn); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// ValidateDeliveryQueueReadiness is a current-serving fence, not historical
+// inventory admission. A fresh workspace needs no links; retained snapshots
+// cannot become readable just by installing empty queue membership tables.
+func ValidateDeliveryQueueReadiness(ctx context.Context, q HistoryQuery) error {
+	var hasSnapshots bool
+	if err := q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM review_snapshots)`).Scan(&hasSnapshots); err != nil || !hasSnapshots {
+		return err
+	}
+	unsupported := func() error {
+		return core.Fail("schema_unsupported", "Retained review snapshots require verified Delivery queue membership before serving.", 409)
+	}
+	var version string
+	err := q.QueryRowContext(ctx, `SELECT value FROM metadata WHERE key=?`, "schema:"+QueueMembershipDomain).Scan(&version)
+	if errors.Is(err, sql.ErrNoRows) || err == nil && version != "2" {
+		return unsupported()
+	}
+	if err != nil {
+		return err
+	}
+	if err := ValidateQueueMembershipSchema(ctx, q); err != nil {
+		return err
+	}
+	var missing bool
+	err = q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM review_snapshots s WHERE NOT EXISTS(
+ SELECT 1 FROM review_queue_snapshots qs JOIN review_queue_versions qv
+ ON (qv.project_id,qv.id)=(qs.project_id,qs.queue_version)
+ WHERE (qs.project_id,qs.snapshot_id)=(s.project_id,s.snapshot_id)))`).Scan(&missing)
+	if err == nil && missing {
+		return unsupported()
+	}
+	return err
 }
 
 func reviewSchemaDefinition(body string) string {
