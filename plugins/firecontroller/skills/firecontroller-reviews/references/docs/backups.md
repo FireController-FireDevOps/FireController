@@ -171,7 +171,7 @@ new pre-creation maintenance policy.
 
 ## Redundant operator copies
 
-Deployment archives and temporary rehearsal inputs are not managed backup bundles. The [opt-in artifact retention workflow](https://github.com/FireController-FireDevOps/FireController/blob/faec5f73faf5101d798b16c6265e7ff8ac32a1ed/tools/deploy/artifact-retention.md) can qualify exact redundant local copies under a shared producer/consumer lease while preserving verified current and rollback releases. It does not collect canonical data, unique snapshots, captures, repositories, persistent service references or managed/offsite stores. Source availability does not enable cleanup: the installation owner must qualify actual enrollment, lease coverage and protected-release custody before enabling its separate timer. Keep that installation work distinct from backup performance or retention-policy changes.
+Deployment archives and temporary rehearsal inputs are not managed backup bundles. The [opt-in artifact retention workflow](https://github.com/FireController-FireDevOps/FireController/blob/89eeb000b282b1cebb082eea942ca6befbc9bf48/tools/deploy/artifact-retention.md) can qualify exact redundant local copies under a shared producer/consumer lease while preserving verified current and rollback releases. It does not collect canonical data, unique snapshots, captures, repositories, persistent service references or managed/offsite stores. Source availability does not enable cleanup: the installation owner must qualify actual enrollment, lease coverage and protected-release custody before enabling its separate timer. Keep that installation work distinct from backup performance or retention-policy changes.
 
 ## Coordinated storage phases
 
@@ -185,7 +185,7 @@ This serializes cooperating backup storage peaks; it does not reserve disk again
 
 On the Linux host, the weekly restore proof runs Sunday at 04:30 Pacific/Auckland with up to ten minutes of jitter. The offsite batch runs hourly on the reference host. The two services take an exclusive byte-range lock on the existing helper-generation lease before selecting an executable or allocating scratch, and the service that arrives second waits. The batch holds that lock through transfer verification and cleanup. The proof holds it through scratch cleanup and result publication. The active run limits are 75 minutes for the hosted batch and four hours for the proof, starting after lease acquisition.
 
-The byte-range lock is independent of the deploy and rollback `flock` on the same local inode. A batch waiting for a proof holds neither the generation `flock` nor the backup phase lock. The proof holds the shared generation `flock` only while it verifies and opens its selected helper. It uses that open executable for the entire run, so a deploy can select and prune releases while the proof continues. Deploy's independent [20-minute waits](hosting.md) for generation and backup phase custody still apply to an active batch.
+The byte-range lock is independent of the deploy and rollback `flock` on the same local inode. A batch waiting for a proof holds neither the generation `flock` nor the backup phase lock. The proof holds the shared generation `flock` only while it verifies and opens its selected helper. It uses that open executable for the entire run, so a deploy can select and prune releases while the proof continues. An active batch keeps [deployment custody](releases.md#fast-pre-v1-development) waiting before bulk receipt and image import.
 
 ## Proof records
 
