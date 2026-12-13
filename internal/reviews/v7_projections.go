@@ -214,6 +214,13 @@ func backfillReviewTopology(ctx context.Context, conn *sql.Tx) error {
 			}
 		}
 	}
+	if _, err := conn.ExecContext(ctx, reviewTopologySelectionBoundariesSQL+`
+ INSERT INTO temp.fcd_topology_points
+ SELECT b.project_id,b.number,b.revision,w.floor
+ FROM selection_boundaries b JOIN windows w USING(project_id) WHERE b.revision>=w.floor
+ ON CONFLICT(project,pull,revision) DO NOTHING`); err != nil {
+		return err
+	}
 	if err := stageReviewTopologyBackfill(ctx, conn); err != nil {
 		return err
 	}

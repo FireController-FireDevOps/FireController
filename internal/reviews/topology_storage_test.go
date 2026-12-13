@@ -183,6 +183,44 @@ func TestReviewTopologyJournalTracksExactClaimsAndRetirement(t *testing.T) {
 	}
 }
 
+func TestInstalledV7TopologyBackfillsQueueOnlyChanges(t *testing.T) {
+	f := newAPIFixture(t)
+	topologyOrdinaryTimeline(t, f, false)
+	tx := historyWriterTx(t, f)
+	// The source snapshots change only enrollment. Pull 7 remains open
+	// with unchanged branch facts through removal and reenrollment.
+	for i, queue := range [][]int64{
+		{14, reviewTopologyMaxPull, 17},
+		{7, 14, reviewTopologyMaxPull, 17},
+	} {
+		revision := int64(8 + i)
+		snapshot := historyWriterSnapshot(t, tx, f.project, revision)
+		version, err := RetainQueueMembership(t.Context(), tx, f.project, queue)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tx.ExecContext(t.Context(), "INSERT INTO review_queue_snapshots VALUES (?,?,?)", f.project, snapshot, version); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tx.ExecContext(t.Context(), "UPDATE review_workspace SET revision=?,snapshot_id=? WHERE project_id=?", revision, snapshot, f.project); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := tx.ExecContext(t.Context(), "DELETE FROM review_topology_claims WHERE project_id=?", f.project); err != nil {
+		t.Fatal(err)
+	}
+	if err := backfillReviewTopology(t.Context(), tx); err != nil {
+		t.Fatal(err)
+	}
+	if err := ValidateReviewTopologyHistory(t.Context(), tx); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	topologyCompareLegacy(t, f, 7, 9)
+}
+
 func TestReviewTopologyJournalSeekAcrossPages(t *testing.T) {
 	f := newAPIFixture(t)
 	count := reviewTopologyPage/2 + 3
