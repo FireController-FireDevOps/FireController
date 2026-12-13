@@ -479,6 +479,29 @@ func eventIdleDelay(hints <-chan struct{}) time.Duration {
 	return eventIdleRecheck
 }
 
+// A subscription keeps at most one hint slot. A failed acquisition leaves
+// the loop on its existing fallback poll; reads still determine eligibility.
+type eventWorkerWatch struct {
+	hints   <-chan struct{}
+	release func()
+}
+
+func (w *eventWorkerWatch) acquire(sub core.ConnectorEventSubscription, watch func(string, string, string) (<-chan struct{}, func(), error)) {
+	if w.hints == nil {
+		hints, release, err := watch(sub.PrincipalID, sub.ProjectID, sub.WorkerID)
+		if err == nil {
+			w.hints, w.release = hints, release
+		}
+	}
+}
+
+func (w *eventWorkerWatch) close() {
+	if w.release != nil {
+		w.release()
+		w.hints, w.release = nil, nil
+	}
+}
+
 type eventBurstClock struct {
 	first, last time.Time
 	latest      int64
@@ -524,14 +547,10 @@ func (d *eventDispatcher) run(ctx context.Context, key core.ConnectorEventKey) {
 	if err != nil || !ok {
 		return
 	}
-	hints, release, err := d.store.WatchConnectorWorker(sub.PrincipalID, sub.ProjectID, sub.WorkerID)
-	// Hints are an optimization. The periodic exact-row read still works if
-	// the watcher budget is currently full.
-	if err == nil {
-		defer release()
-	} else {
-		hints = nil
-	}
+	var watch eventWorkerWatch
+	watch.acquire(sub, d.store.WatchConnectorWorker)
+	defer watch.close()
+	retryWatch := false
 	var burst eventBurstClock
 	var lastDelivery time.Time
 	for ctx.Err() == nil {
@@ -595,6 +614,10 @@ func (d *eventDispatcher) run(ctx context.Context, key core.ConnectorEventKey) {
 			}
 			continue
 		}
+		if retryWatch {
+			watch.acquire(sub, d.store.WatchConnectorWorker)
+			retryWatch = false
+		}
 		pending, _ := pendingEventPage(items, sub.WorkerID)
 		if len(pending) == 0 {
 			burst = eventBurstClock{}
@@ -615,8 +638,9 @@ func (d *eventDispatcher) run(ctx context.Context, key core.ConnectorEventKey) {
 			select {
 			case <-ctx.Done():
 				return
-			case <-hints:
-			case <-time.After(eventIdleDelay(hints)):
+			case <-watch.hints:
+			case <-time.After(eventIdleDelay(watch.hints)):
+				retryWatch = watch.hints == nil
 			}
 			continue
 		}
@@ -633,7 +657,7 @@ func (d *eventDispatcher) run(ctx context.Context, key core.ConnectorEventKey) {
 			select {
 			case <-ctx.Done():
 				return
-			case <-hints:
+			case <-watch.hints:
 			case <-time.After(wait):
 			}
 			continue

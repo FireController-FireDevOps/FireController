@@ -86,7 +86,7 @@ func TestConnectorBackupPreservesBindingsAndRevokesInactiveCopy(t *testing.T) {
 	}
 	const bindings = 9 + 8
 	queries := []string{
-		`SELECT credential_id,project_id,worker_id FROM connector_credentials ORDER BY credential_id,project_id`,
+		`SELECT credential_id,project_id,worker_id FROM connector_credentials ORDER BY credential_id,project_id,worker_id`,
 		`SELECT * FROM grants ORDER BY credential_id,project_id`,
 		`SELECT id,principal_id,token_sha256,is_admin FROM credentials ORDER BY id`,
 	}

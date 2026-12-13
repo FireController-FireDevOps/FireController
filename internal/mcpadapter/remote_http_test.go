@@ -643,25 +643,78 @@ func TestRemoteAuthenticatedClientNegotiatesUnsupportedVersion(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer closeHandler()
-	const future = "2027-01-01"
-	req := httptest.NewRequest(http.MethodPost, "https://connector.example.test/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":"negotiate","method":"server/discover","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"`+future+`"}}}`))
-	req.Header.Set("Authorization", "Bearer "+bearer)
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Accept", "application/json, text/event-stream")
-	req.Header.Set("Mcp-Method", "server/discover")
-	req.Header.Set("Mcp-Protocol-Version", future)
-	w := httptest.NewRecorder()
-	handler.ServeHTTP(w, req)
-	var reply struct {
-		ID    string
-		Error struct {
-			Code int
-			Data struct{ Supported []string }
-		}
+	for _, method := range []string{"server/discover", "resources/list"} {
+		t.Run(method, func(t *testing.T) {
+			const future = "2027-01-01"
+			req := httptest.NewRequest(http.MethodPost, "https://connector.example.test/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":"negotiate","method":"`+method+`","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"`+future+`"}}}`))
+			req.Header.Set("Authorization", "Bearer "+bearer)
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("Accept", "application/json, text/event-stream")
+			req.Header.Set("Mcp-Method", method)
+			req.Header.Set("Mcp-Protocol-Version", future)
+			w := httptest.NewRecorder()
+			handler.ServeHTTP(w, req)
+			var reply struct {
+				ID    string
+				Error struct {
+					Code int
+					Data struct{ Supported []string }
+				}
+			}
+			want := []string{"2026-07-28", "2025-11-25", "2025-06-18", "2025-03-26"}
+			if err := json.Unmarshal(w.Body.Bytes(), &reply); err != nil || w.Code != http.StatusBadRequest || reply.ID != "negotiate" || reply.Error.Code != -32022 ||
+				strings.Join(reply.Error.Data.Supported, ",") != strings.Join(want, ",") || strings.Contains(w.Body.String(), future) {
+				t.Fatalf("ordinary negotiation did not advertise only static versions: status=%d code=%d err=%v", w.Code, reply.Error.Code, err)
+			}
+		})
 	}
-	want := []string{"2026-07-28", "2025-11-25", "2025-06-18", "2025-03-26"}
-	if err := json.Unmarshal(w.Body.Bytes(), &reply); err != nil || w.Code != http.StatusBadRequest || reply.ID != "negotiate" || reply.Error.Code != -32022 ||
-		strings.Join(reply.Error.Data.Supported, ",") != strings.Join(want, ",") || strings.Contains(w.Body.String(), future) {
-		t.Fatalf("ordinary negotiation did not advertise only static versions: status=%d code=%d err=%v", w.Code, reply.Error.Code, err)
+}
+
+func TestRemoteOrdinarySelectorFieldsUseExactWireNames(t *testing.T) {
+	f := mutationFixture(t)
+	bearer := core.NewID("synthetic")
+	connectorGrant(t, f, bearer, f.sender, "grant-ordinary-name-selectors", []string{"read"}, http.StatusOK)
+	handler, closeHandler, err := mcpadapter.NewRemoteHandler(t.Context(), f.store, mcpadapter.RemoteConfig{Origin: "https://connector.example.test"}, "127.0.0.1:1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer closeHandler()
+	for _, tc := range []struct {
+		method, selector, fields string
+		status, code             int
+	}{
+		{"tools/call", "context", `"name":"context","arguments":{},`, http.StatusOK, 0},
+		{"resources/read", "file:///guide", `"uri":"file:///guide",`, http.StatusNotFound, -32601},
+		{"tools/call", "context", "", http.StatusBadRequest, -32020},
+		{"resources/read", "file:///guide", "", http.StatusBadRequest, -32020},
+	} {
+		t.Run(tc.method+"/"+http.StatusText(tc.status), func(t *testing.T) {
+			body := `{"jsonrpc":"2.0","id":"selector","method":"` + tc.method + `","params":{` + tc.fields + `"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}`
+			req := httptest.NewRequest(http.MethodPost, "https://connector.example.test/mcp", strings.NewReader(body))
+			req.Header.Set("Authorization", "Bearer "+bearer)
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("Accept", "application/json, text/event-stream")
+			req.Header.Set("Mcp-Method", tc.method)
+			req.Header.Set("Mcp-Name", tc.selector)
+			req.Header.Set("Mcp-Protocol-Version", "2026-07-28")
+			w := httptest.NewRecorder()
+			handler.ServeHTTP(w, req)
+			var reply struct {
+				ID    string
+				Error struct{ Code int }
+			}
+			wire := w.Body.String()
+			if tc.status == http.StatusOK && strings.HasPrefix(w.Header().Get("Content-Type"), "text/event-stream") {
+				for _, line := range strings.Split(wire, "\n") {
+					if data, ok := strings.CutPrefix(line, "data:"); ok {
+						wire = strings.TrimSpace(data)
+						break
+					}
+				}
+			}
+			if err := json.Unmarshal([]byte(wire), &reply); err != nil || w.Code != tc.status || reply.ID != "selector" || reply.Error.Code != tc.code {
+				t.Fatalf("selector response status=%d code=%d decode=%v; want %d/%d", w.Code, reply.Error.Code, err, tc.status, tc.code)
+			}
+		})
 	}
 }
