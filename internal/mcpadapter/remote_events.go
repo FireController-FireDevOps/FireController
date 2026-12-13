@@ -145,7 +145,7 @@ func (d *eventDispatcher) serveEvents(w http.ResponseWriter, ctx context.Context
 		ID     json.RawMessage `json:"id"`
 		Params json.RawMessage `json:"params"`
 	}
-	if json.Unmarshal(body, &envelope) != nil || len(envelope.ID) == 0 {
+	if json.Unmarshal(body, &envelope) != nil || len(envelope.ID) == 0 || bytes.Equal(envelope.ID, []byte("null")) {
 		core.WriteError(w, core.Fail("validation_failed", "Events methods are requests with an id.", http.StatusBadRequest))
 		return
 	}
