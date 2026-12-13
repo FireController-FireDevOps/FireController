@@ -2,12 +2,17 @@ package client
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/url"
 	"regexp"
 	"strconv"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 )
+
+const maxHealthIssueSubjectBytes = 160
 
 var healthIssueID = regexp.MustCompile(`^health_issue_[0-9a-f]{32}$`)
 var healthProjectID = regexp.MustCompile(`^project_[0-9a-f]{32}$`)
@@ -61,7 +66,20 @@ type ReplaceHealthSettingsRequest struct {
 func ValidHealthIssueID(id string) bool { return healthIssueID.MatchString(id) }
 
 func ValidHealthResolution(id, note string) bool {
-	return ValidHealthIssueID(id) && cleanText(note, 300)
+	return ValidHealthIssueID(id) && cleanText(note, 300) && strings.IndexFunc(note, unicode.IsControl) < 0
+}
+
+// validRetainedHealthWorkerID mirrors the retained-worker identity contract.
+// The server remains responsible for active membership and authorization.
+func validRetainedHealthWorkerID(worker string) bool {
+	return worker != "" && len(worker) <= 4096 && utf8.ValidString(worker) &&
+		strings.IndexFunc(worker, func(r rune) bool { return r < ' ' && r != '\t' || r == 0x7f }) < 0
+}
+
+// ValidHealthReportWorkerID allows opaque retained worker names but preserves
+// the client's existing safeguards for a worker carried in a URL segment.
+func ValidHealthReportWorkerID(worker string) bool {
+	return validRetainedHealthWorkerID(worker) && worker != "." && worker != ".." && !strings.ContainsAny(worker, "/\\%?#") && len(url.PathEscape(worker)) <= maxHealthIssueSubjectBytes
 }
 
 func (r ReplaceHealthSettingsRequest) Valid() bool {
@@ -70,12 +88,16 @@ func (r ReplaceHealthSettingsRequest) Valid() bool {
 	}
 	seen := make(map[string]bool, len(r.Operators))
 	for _, worker := range r.Operators {
-		if !ValidID(worker) || seen[worker] {
+		if !validRetainedHealthWorkerID(worker) || seen[worker] {
 			return false
 		}
 		seen[worker] = true
 	}
-	return true
+	if r.Operators == nil {
+		r.Operators = []string{}
+	}
+	encoded, err := json.Marshal(r)
+	return err == nil && len(encoded) <= 8<<10
 }
 
 // ValidHealthReport validates explicit report arguments. The client checks
@@ -205,7 +227,14 @@ func (c *Client) ReportHealthIssue(ctx context.Context, key, worker, kind, state
 	if worker == "" {
 		worker = c.identity.WorkerID
 	}
-	if !validMutationKey(key) || !ValidID(worker) || !ValidHealthReport(kind, state, detail, reference) {
+	if !validMutationKey(key) || !ValidHealthReportWorkerID(worker) || !ValidHealthReport(kind, state, detail, reference) {
+		return HealthReport{}, mutationValidation()
+	}
+	subjectBytes := len(c.identity.ProjectID) + 1 + len(url.PathEscape(worker))
+	if reference != "" {
+		subjectBytes += 1 + len(reference)
+	}
+	if subjectBytes > maxHealthIssueSubjectBytes {
 		return HealthReport{}, mutationValidation()
 	}
 	body := map[string]string{"state": state, "detail": detail}

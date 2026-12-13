@@ -1,0 +1,59 @@
+package client_test
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync/atomic"
+	"testing"
+
+	"github.com/benhook1013/FireController/internal/client"
+)
+
+func TestHealthUsesRetainedWorkerIdentity(t *testing.T) {
+	const worker = "retained worker"
+	project := "project_" + strings.Repeat("a", 32)
+	settings := client.ReplaceHealthSettingsRequest{OperationsHomeProjectID: project, Operators: []string{worker}}
+	if !settings.Valid() || !client.ValidHealthReportWorkerID(worker) {
+		t.Fatal("retained worker failed health input validation")
+	}
+	for _, operators := range [][]string{{worker, worker}, {strings.Repeat("x", 4097)}, {strings.Repeat("<", 4096)}} {
+		if (client.ReplaceHealthSettingsRequest{OperationsHomeProjectID: project, Operators: operators}).Valid() {
+			t.Fatal("settings accepted duplicate or oversized worker input")
+		}
+	}
+	var settingsRequests, reportRequests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/api/v1/instance":
+			write(w, http.StatusOK, map[string]string{"instance_id": "instance-one"})
+		case r.Method == http.MethodPut && strings.HasSuffix(r.URL.Path, "/health/settings"):
+			var into client.ReplaceHealthSettingsRequest
+			if err := json.NewDecoder(r.Body).Decode(&into); err != nil || len(into.Operators) != 1 || into.Operators[0] != worker {
+				t.Errorf("retained settings worker not sent: %+v, %v", into, err)
+			}
+			settingsRequests.Add(1)
+			write(w, http.StatusOK, client.HealthSettings{OperationsHomeProjectID: project, Operators: []client.HealthOperator{{ProjectID: project, WorkerID: worker}}})
+		case r.Method == http.MethodPut && strings.HasSuffix(r.URL.EscapedPath(), "/workers/retained%20worker/health-issues/wake_failed"):
+			reportRequests.Add(1)
+			write(w, http.StatusOK, client.HealthReport{Outcome: "open"})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	c, err := client.New(t.Context(), binding(t, server.URL))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.ReplaceHealthSettings(t.Context(), "settings-key", settings); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.ReportHealthIssue(t.Context(), "report-key", worker, "wake_failed", "open", "Fixture", ""); err != nil {
+		t.Fatal(err)
+	}
+	if settingsRequests.Load() != 1 || reportRequests.Load() != 1 {
+		t.Fatal("expected one settings and one report request")
+	}
+}

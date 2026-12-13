@@ -597,6 +597,8 @@ export type HealthIssueList = {
   visible: boolean; operations_home_project_id?: string; operators_configured: boolean; issues: HealthIssue[];
 };
 
+// The full Issue includes text fields that can expand sixfold under JSON escaping.
+const healthResolutionResponseMaxBytes = 8 << 10;
 const healthIssueID = /^health_issue_[0-9a-f]{32}$/u;
 
 function validHealthIssue(value: unknown): value is HealthIssue {
@@ -847,7 +849,7 @@ export class Api {
       (value): value is BrowserPresentationReceipt => record(value) && keys(value, ['project_id', 'revision', 'outcome']) && value.project_id === this.projectId && (value.outcome === 'updated' && value.revision === expectedRevision + 1 || value.outcome === 'unchanged' && value.revision === expectedRevision), signal, true);
   }
 
-  private async browserMutation<T>(path: string, method: 'POST' | 'PUT', worker: string, key: string, body: unknown, expectedStatus: number, validate: (value: unknown) => value is T, signal?: AbortSignal, presentation = false): Promise<T> {
+  private async browserMutation<T>(path: string, method: 'POST' | 'PUT', worker: string, key: string, body: unknown, expectedStatus: number, validate: (value: unknown) => value is T, signal?: AbortSignal, presentation = false, responseMaxBytes = 4096): Promise<T> {
     this.ensureOpen();
     if (!this.browserSessionID || !this.verifiedInstanceId) throw new ApiError('not_connected', 'Verify the browser session before changing this project.');
     if (!this.capabilities.allow_writes || presentation && !this.capabilities.can_edit_presentation) throw new ApiError('forbidden', 'This browser session does not permit this action.', 403);
@@ -869,7 +871,7 @@ export class Api {
         knownRefusal = response.status < 500 && !(record(value.error.details) && value.error.details.outcome_unknown === true);
         throw serverError(value, response.status);
       }
-      const value = await readJson(response, budget.signal, 4096, assessmentJSON);
+      const value = await readJson(response, budget.signal, responseMaxBytes, assessmentJSON);
       if (budget.signal.aborted) throw new DOMException('Aborted', 'AbortError');
       if (!validate(value)) throw new ApiError('invalid_response', 'The action result could not be verified.', response.status);
       return value;
@@ -1139,7 +1141,7 @@ export class Api {
       throw new ApiError('invalid_request', 'Use a health issue, a short resolution note, the selected worker and the original action key.');
     }
     return this.browserMutation(this.projectRoute(`health/issues/${issueID}/resolve`), 'POST', worker, key, { note }, 200,
-      (value): value is HealthIssue => validHealthIssue(value) && value.id === issueID && value.state === 'resolved', signal);
+      (value): value is HealthIssue => validHealthIssue(value) && value.id === issueID && value.state === 'resolved', signal, false, healthResolutionResponseMaxBytes);
   }
   async inbox(worker: string, options: InboxOptions = {}, signal?: AbortSignal): Promise<Page<InboxItem>> {
     if (!workerIdentity(worker)) throw new ApiError('invalid_request', 'The inbox worker is invalid.');

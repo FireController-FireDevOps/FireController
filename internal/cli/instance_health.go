@@ -112,7 +112,7 @@ func parseHealth(operation string, args []string) (*healthInvocation, bool) {
 			return nil, false
 		}
 	case "report":
-		if !client.ValidHealthReport(in.id, in.state, in.detail, in.reference) || in.worker != "" && !client.ValidID(in.worker) {
+		if !client.ValidHealthReport(in.id, in.state, in.detail, in.reference) || in.worker != "" && !client.ValidHealthReportWorkerID(in.worker) {
 			return nil, false
 		}
 	}
