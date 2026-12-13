@@ -20,7 +20,7 @@ const (
 )
 
 func EnsureSchema(ctx context.Context, store *core.Store) error {
-	err := store.EnsureSchema(ctx, "inbox")
+	err := store.EnsureSchema(ctx, "inbox", []string{core.InboxWakePendingIndexSQL})
 	if err != nil {
 		return err
 	}

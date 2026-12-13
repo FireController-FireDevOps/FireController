@@ -83,7 +83,31 @@ func TestHostWakeAttention(t *testing.T) {
 	progressOK(t, a.callWorker("PUT", location(dispatch), writer, scout, "claimed-for-other", map[string]any{"kind": "codex", "host": "BenDesktop", "target": "dispatch-thread"}), 200)
 	other := a.createWorker(p, "Other Host")
 	claim(manager, other, "foreign-host", "OtherHost", "other-thread", true, 200)
-	msg("preexisting", scout)
+	backlog := func(token, host string, status int) client.HostWakeBacklogPage {
+		t.Helper()
+		r := a.call("GET", base+"/wake/backlog?host="+host, token, "", nil)
+		progressOK(t, r, status)
+		var page client.HostWakeBacklogPage
+		if status == 200 {
+			decodeResponse(t, r, &page)
+			if strings.Contains(r.Body.String(), "private-note") || strings.Contains(r.Body.String(), "sender") {
+				t.Fatalf("backlog discovery exposed content: %s", r.Body)
+			}
+		}
+		return page
+	}
+	oldScout := msg("preexisting", scout)
+	oldDispatch := msg("preexisting-unenrolled", dispatch)
+	oldOther := msg("preexisting-other-host", other)
+	old := time.Now().Add(-2 * time.Hour).UTC().Format(time.RFC3339Nano)
+	if _, err := a.store.DB().Exec(`UPDATE inbox_messages SET created_at=? WHERE id IN (?,?,?)`, old, oldScout, oldDispatch, oldOther); err != nil {
+		t.Fatal(err)
+	}
+	backlog(writer, "BenDesktop", 403)
+	firstBacklog := backlog(manager, "BenDesktop", 200)
+	if len(firstBacklog.Items) != 1 || firstBacklog.Items[0].WorkerID != scout || firstBacklog.Items[0].OldestAt != old {
+		t.Fatalf("unexpected backlog discovery: %+v", firstBacklog)
+	}
 	first := feed(p, manager, "BENDESKTOP", "", 1, 200)
 	if len(first.Items) != 0 || first.HasMore {
 		t.Fatalf("initial feed replayed: %+v", first)
@@ -111,6 +135,9 @@ func TestHostWakeAttention(t *testing.T) {
 	check("BenDesktop", generation, 200)
 	progressOK(t, a.call("PUT", pausePath(p, scout), writer, "pause-host", pauseRequest(0, true, "Quiet")), 200)
 	check("BenDesktop", generation, 404)
+	if pausedBacklog := backlog(manager, "BenDesktop", 200); len(pausedBacklog.Items) != 0 {
+		t.Fatalf("paused worker exposed in backlog: %+v", pausedBacklog)
+	}
 	msg("paused", scout)
 	paused := feed(p, manager, "BenDesktop", page2.NextCursor, 10, 200)
 	if len(paused.Items) != 0 {
@@ -118,6 +145,10 @@ func TestHostWakeAttention(t *testing.T) {
 	}
 	progressOK(t, a.call("PUT", pausePath(p, scout), writer, "resume-host", pauseRequest(1, false, "")), 200)
 	check("BenDesktop", generation, 200)
+	progressOK(t, a.callWorker("POST", base+"/messages/"+oldScout+"/ack", manager, scout, "ack-old", struct{}{}), 200)
+	if cleared := backlog(manager, "BenDesktop", 200); len(cleared.Items) != 0 {
+		t.Fatalf("acknowledged message still in backlog: %+v", cleared)
+	}
 	msg("discard-on-clear", scout)
 	progressOK(t, a.call("DELETE", location(scout), writer, "clear-host", struct{}{}), 200)
 	check("BenDesktop", generation, 404)

@@ -16,25 +16,25 @@ import (
 const routineWakeRecheck = 30 * time.Second
 
 type wakeBatch struct {
-	messages, jobs, backlog int
-	capped                  bool
-	cursor                  string
+	messages, jobs int
+	reminder       bool
+	cursor         string
 }
 
-func (b wakeBatch) empty() bool { return b.messages+b.jobs+b.backlog == 0 }
+func (b wakeBatch) empty() bool { return b.messages+b.jobs == 0 && !b.reminder }
 
 func (b *wakeBatch) add(other wakeBatch) {
 	b.messages += other.messages
 	b.jobs += other.jobs
-	b.backlog = max(b.backlog, other.backlog)
-	b.capped = b.capped || other.capped
+	b.reminder = b.reminder || other.reminder
 }
 
 // notifier coalesces one worker's attention signals into wakes.
 type notifier struct {
 	// hostLookup is used only by enrolled project host streams.
-	// It grants no access to the target worker's inbox or write endpoints.
-	hostLookup func(context.Context) (client.WakeLocation, error)
+	// Inbox reads use the manager's existing project read permission.
+	hostLookup  func(context.Context) (client.WakeLocation, error)
+	inboxLookup func(context.Context) (client.WakeInboxDigest, error)
 
 	config *Config
 	worker *Worker
@@ -43,13 +43,15 @@ type notifier struct {
 	send   func(context.Context, *Config, client.WakeLocation, string) error
 	kick   chan struct{}
 
-	mu          sync.Mutex
-	pending     wakeBatch
-	cursor      string
-	inFlight    bool
-	first, last time.Time
-	lastWake    time.Time
-	stuckTimer  *time.Timer
+	mu             sync.Mutex
+	pending        wakeBatch
+	cursor         string
+	inFlight       bool
+	inFlightEvents bool
+	first, last    time.Time
+	lastWake       time.Time
+	lastReminder   time.Time
+	stuckTimer     *time.Timer
 
 	// Only the notifier goroutine reads and writes routine timing.
 	lastRoutineAttempt time.Time
@@ -60,6 +62,7 @@ func newNotifier(config *Config, w *Worker, state *cursorStore) *notifier {
 	n := &notifier{config: config, worker: w, state: state, now: time.Now, send: deliver, kick: make(chan struct{}, 1)}
 	if state != nil {
 		n.lastRoutineAttempt, _ = time.Parse(time.RFC3339Nano, state.get(routineWakeKey(w.key)))
+		n.lastReminder, _ = time.Parse(time.RFC3339Nano, state.get(inboxReminderKey(w.key)))
 	}
 	return n
 }
@@ -135,6 +138,12 @@ func (n *notifier) outstanding() bool {
 	return !n.pending.empty() || n.inFlight
 }
 
+func (n *notifier) outstandingEvents() bool {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return n.inFlightEvents || n.pending.messages+n.pending.jobs > 0
+}
+
 func (n *notifier) take() wakeBatch {
 	n.mu.Lock()
 	defer n.mu.Unlock()
@@ -142,7 +151,7 @@ func (n *notifier) take() wakeBatch {
 	batch.cursor = n.cursor
 	n.pending = wakeBatch{}
 	n.inFlight = true
-	n.lastWake = n.now()
+	n.inFlightEvents = batch.messages+batch.jobs > 0
 	return batch
 }
 
@@ -150,6 +159,7 @@ func (n *notifier) finish(batch wakeBatch, retry bool) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	n.inFlight = false
+	n.inFlightEvents = false
 	if retry {
 		if n.pending.empty() {
 			now := n.now()
@@ -238,23 +248,38 @@ func (n *notifier) fire(ctx context.Context) time.Duration {
 		}
 	}
 
-	w := n.worker
 	batch := n.take()
-	message := n.config.wakeText(w, batch.messages, batch.jobs, batch.backlog, batch.capped)
 	var err error
+	var reminder bool
 	for attempt, delay := 1, 5*time.Second; attempt <= 3; attempt, delay = attempt+1, delay*4 {
+		var message string
+		message, reminder, err = n.prepareWake(ctx, batch)
+		if err != nil {
+			n.finish(batch, true)
+			return routineWakeRecheck
+		}
+		if message == "" {
+			n.finish(batch, false)
+			return 0
+		}
 		if n.hostLookup != nil {
 			readCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
 			location, err = n.hostLookup(readCtx)
 			cancel()
 			if err != nil {
-				break
+				n.finish(batch, !errors.Is(err, errUnclaimed))
+				n.reportDelivery(location, batch, err)
+				return routineWakeRecheck
 			}
 		}
+		n.lastWake = n.now()
 		callCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
 		err = n.send(callCtx, n.config, location, message)
 		cancel()
 		if err == nil || permanent(err) || errors.Is(err, errUnclaimed) || errors.Is(err, errElsewhere) || errors.Is(err, errBusy) {
+			break
+		}
+		if attempt == 3 {
 			break
 		}
 		select {
@@ -264,8 +289,15 @@ func (n *notifier) fire(ctx context.Context) time.Duration {
 		case <-time.After(delay):
 		}
 	}
-	n.finish(batch, errors.Is(err, errBusy))
+	if reminder && (err == nil || permanent(err)) {
+		n.recordReminder()
+	}
+	busy := errors.Is(err, errBusy)
+	n.finish(batch, busy)
 	n.reportDelivery(location, batch, err)
+	if busy {
+		return max(n.localInterval(), routineWakeRecheck)
+	}
 	return 0
 }
 
@@ -280,15 +312,27 @@ func (n *notifier) fireRoutine(ctx context.Context, location client.WakeLocation
 	}
 
 	batch := n.take()
+	message, reminder, err := n.prepareWake(ctx, batch)
+	if err != nil {
+		n.finish(batch, true)
+		return routineWakeRecheck
+	}
+	if message == "" {
+		n.finish(batch, false)
+		return 0
+	}
+	n.lastWake = n.now()
 	// Persist before dispatch so even a restart during an ambiguous provider
 	// response cannot immediately fire a second routine. Keep the saved
 	// event cursor behind the batch until the provider accepts it.
 	n.recordRoutineAttempt()
-	message := n.config.wakeText(n.worker, batch.messages, batch.jobs, batch.backlog, batch.capped)
 	callCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
-	err := n.send(callCtx, n.config, location, message)
+	err = n.send(callCtx, n.config, location, message)
 	cancel()
 	n.recordRoutineAttempt()
+	if reminder && err == nil {
+		n.recordReminder()
+	}
 	retry := err != nil && !errors.Is(err, errElsewhere)
 	n.finish(batch, retry)
 	if ctx.Err() == nil {

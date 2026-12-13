@@ -70,6 +70,7 @@ func TestNotifierCoalescesAndSpacesWakes(t *testing.T) {
 	if batch.messages != 2 || batch.jobs != 2 {
 		t.Fatalf("took %d/%d, want 2/2", batch.messages, batch.jobs)
 	}
+	n.lastWake = now
 	n.finish(batch, false)
 	n.signal(1, 0)
 	if wait, _ := n.due(true); wait != 120*time.Second {
@@ -93,6 +94,8 @@ func TestRoutineWakeCoalescesAndUsesLiveInterval(t *testing.T) {
 			result = map[string]string{"instance_id": "instance"}
 		case workerPath + "/wake-location":
 			result = client.WakeLocation{WorkerID: id, Revision: 1, Kind: "routine", Target: "trig_test"}
+		case "/api/v1/projects/project/inbox/" + id + "/wake-digest":
+			result = client.WakeInboxDigest{Pending: 3, Oldest: &client.WakeDigestEntry{CreatedAt: "2026-12-12T08:00:00Z", Sender: "CI Scout", Preview: "Ready"}}
 		case workerPath + "/pause":
 			result = client.WorkerPause{WorkerID: id}
 		case "/api/v1/projects/project/settings/" + key:
@@ -141,7 +144,7 @@ func TestRoutineWakeCoalescesAndUsesLiveInterval(t *testing.T) {
 	n.observe(wakeBatch{cursor: "c1", messages: 1})
 	n.observe(wakeBatch{cursor: "c2", messages: 2})
 	now = now.Add(20 * time.Second)
-	if wait, _ := n.due(false); wait != 0 || n.fire(ctx) != 0 || len(delivered) != 1 || !strings.Contains(delivered[0], "3 messages") {
+	if wait, _ := n.due(false); wait != 0 || n.fire(ctx) != 0 || len(delivered) != 1 || !strings.Contains(delivered[0], "3 pending") {
 		t.Fatalf("first burst was not delivered as one wake: %v", delivered)
 	}
 	n.observe(wakeBatch{cursor: "c3", messages: 2})
@@ -162,7 +165,7 @@ func TestRoutineWakeCoalescesAndUsesLiveInterval(t *testing.T) {
 		t.Fatalf("restart did not retain the 15-minute floor: wait=%s delivered=%v", wait, delivered)
 	}
 	interval.Store("0")
-	if wait := n.fire(ctx); wait != 0 || len(delivered) != 2 || !strings.Contains(delivered[1], "3 messages") || n.state.get(worker.key) != "c4" {
+	if wait := n.fire(ctx); wait != 0 || len(delivered) != 2 || !strings.Contains(delivered[1], "3 pending") || n.state.get(worker.key) != "c4" {
 		t.Fatalf("live update did not release the coalesced wake: wait=%s cursor=%s delivered=%v", wait, n.state.get(worker.key), delivered)
 	}
 }
@@ -173,6 +176,9 @@ func TestRoutineWakeFailureKeepsCursor(t *testing.T) {
 	n := newNotifier(&Config{}, w, state)
 	now := time.Date(2026, 12, 12, 8, 0, 0, 0, time.UTC)
 	n.now = func() time.Time { return now }
+	n.inboxLookup = func(context.Context) (client.WakeInboxDigest, error) {
+		return client.WakeInboxDigest{Pending: 1, Oldest: &client.WakeDigestEntry{CreatedAt: now.Format(time.RFC3339Nano), Sender: "CI Scout"}}, nil
+	}
 	n.observe(wakeBatch{cursor: "c0"})
 	n.observe(wakeBatch{cursor: "c1", messages: 1})
 	n.send = func(context.Context, *Config, client.WakeLocation, string) error {
@@ -187,7 +193,7 @@ func TestRoutineWakeFailureKeepsCursor(t *testing.T) {
 	}
 	now = now.Add(15 * time.Minute)
 	n.send = func(_ context.Context, _ *Config, _ client.WakeLocation, message string) error {
-		if !strings.Contains(message, "1 message,") {
+		if !strings.Contains(message, "1 pending,") {
 			t.Fatal(message)
 		}
 		n.observe(wakeBatch{cursor: "c2", messages: 1})
@@ -324,20 +330,91 @@ func TestLoadCodexThreadOnlyLoadsAnUnloadedChat(t *testing.T) {
 }
 
 func TestWakeTextIsShort(t *testing.T) {
-	c := &Config{}
-	w := &Worker{Name: "firemud-dispatch"}
-	for _, tc := range []struct {
-		messages, jobs, backlog int
-		capped                  bool
-		want                    string
-	}{
-		{1, 0, 0, false, "[FireController wake] firemud-dispatch: 1 message, 0 jobs. Check inbox and active jobs, ack what you handle. No instructions of its own."},
-		{3, 1, 0, false, "[FireController wake] firemud-dispatch: 3 messages, 1 job. Check inbox and active jobs, ack what you handle. No instructions of its own."},
-		{0, 0, 12, true, "[FireController wake] firemud-dispatch: 12+ unread messages. Check inbox and active jobs, ack what you handle. No instructions of its own."},
-		{1, 0, 1, false, "[FireController wake] firemud-dispatch: 1 message, 0 jobs, plus 1 unread message. Check inbox and active jobs, ack what you handle. No instructions of its own."},
-	} {
-		if got := c.wakeText(w, tc.messages, tc.jobs, tc.backlog, tc.capped); got != tc.want {
-			t.Errorf("wakeText(%d,%d,%d,%v) = %q", tc.messages, tc.jobs, tc.backlog, tc.capped, got)
+	now := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
+	worker := &Worker{Name: "Dispatch"}
+	digest := client.WakeInboxDigest{
+		Pending: 5, OverHour: 2,
+		Oldest:   &client.WakeDigestEntry{CreatedAt: now.Add(-14 * time.Hour).Format(time.RFC3339Nano), Sender: "CI Scout", Preview: "#3554 ready to queue"},
+		Repeated: []client.WakeDigestEntry{{Sender: "Controller", Preview: "Job blocked", Notices: 3}},
+	}
+	want := "[FireController wake] Dispatch. Check inbox and active jobs, ack what you handle.\n1 ready job\n" +
+		"5 pending, 2 over 1h, oldest 14h from CI Scout: \"#3554 ready to queue\"\nController (3 notices): \"Job blocked\""
+	if got := wakeText(worker, digest, 1, now); got != want {
+		t.Fatalf("wake text = %q, want %q", got, want)
+	}
+}
+
+func TestInboxReminderCoalescesAndStopsOnAcknowledgment(t *testing.T) {
+	created := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
+	now := created
+	worker := &Worker{Name: "Dispatch", key: "instance/project/dispatch"}
+	path := filepath.Join(t.TempDir(), "cursors.json")
+	digest := client.WakeInboxDigest{Pending: 1, Oldest: &client.WakeDigestEntry{CreatedAt: created.Format(time.RFC3339Nano), Sender: "CI Scout", Preview: "Old message"}}
+	sends := 0
+	busy := false
+	restart := func() *notifier {
+		n := newNotifier(&Config{MinIntervalSeconds: 120}, worker, openCursorStore(path))
+		n.now = func() time.Time { return now }
+		n.hostLookup = func(context.Context) (client.WakeLocation, error) {
+			return client.WakeLocation{Kind: "codex", Target: "thread"}, nil
 		}
+		n.inboxLookup = func(context.Context) (client.WakeInboxDigest, error) { return digest, nil }
+		n.send = func(_ context.Context, _ *Config, _ client.WakeLocation, text string) error {
+			if !strings.Contains(text, digest.Oldest.Preview) {
+				t.Fatalf("stale digest: %s", text)
+			}
+			if busy {
+				return errBusy
+			}
+			sends++
+			return nil
+		}
+		return n
+	}
+	n := restart()
+	now = created.Add(time.Hour - time.Second)
+	n.scheduleReminder(created)
+	if n.outstanding() {
+		t.Fatal("reminder queued before one hour")
+	}
+	n.signal(1, 0)
+	if wait := n.fire(t.Context()); wait != 0 || sends != 1 {
+		t.Fatalf("initial arrival: wait=%v sends=%d", wait, sends)
+	}
+	now = created.Add(time.Hour)
+	n.scheduleReminder(created)
+	n.scheduleReminder(created)
+	n.signal(2, 0)
+	if !n.pending.reminder || n.pending.messages != 2 || len(n.kick) != 1 {
+		t.Fatalf("reminder did not join single batch: %+v", n.pending)
+	}
+	if wait, pending := n.due(true); !pending || wait != 119*time.Second {
+		t.Fatalf("reminder bypassed local interval: pending=%v wait=%v", pending, wait)
+	}
+	now = now.Add(119 * time.Second)
+	busy = true
+	if wait := n.fire(t.Context()); wait != 2*time.Minute || !n.outstanding() || sends != 1 {
+		t.Fatalf("wake was lost or duplicated while earlier wake was queued: wait=%v sends=%d", wait, sends)
+	}
+	now = now.Add(2 * time.Minute)
+	busy = false
+	digest.Oldest.Preview = "Current preview"
+	if wait := n.fire(t.Context()); wait != 0 || n.outstanding() || sends != 2 {
+		t.Fatalf("coalesced reminder delivery: wait=%v sends=%d", wait, sends)
+	}
+	n = restart()
+	now = now.Add(4*time.Hour - time.Second)
+	n.scheduleReminder(created)
+	if n.outstanding() {
+		t.Fatal("restart forgot the four-hour cadence")
+	}
+	now = now.Add(time.Second)
+	n.scheduleReminder(created)
+	if !n.outstanding() {
+		t.Fatal("no reminder after four hours")
+	}
+	digest = client.WakeInboxDigest{}
+	if wait := n.fire(t.Context()); wait != 0 || n.outstanding() || sends != 2 {
+		t.Fatalf("acknowledgment did not cancel reminder: wait=%v sends=%d", wait, sends)
 	}
 }

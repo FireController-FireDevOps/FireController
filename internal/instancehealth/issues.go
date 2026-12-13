@@ -316,8 +316,8 @@ func resolve(ctx context.Context, tx *sql.Tx, ops operators, issue Issue, at, no
 // Operator issues keep the daily schedule of at most three reminders. See
 // docs/instance-health.md#owned-conditions.
 const (
-	ownerFirstReminder = time.Hour
-	ownerReminderEvery = 4 * time.Hour
+	ownerFirstReminder = inbox.WakeFirstReminder
+	ownerReminderEvery = inbox.WakeReminderEvery
 )
 
 // operatorIssue excludes agent work waits from every operator surface: the

@@ -349,25 +349,3 @@ func (c *Config) quietUntil(now time.Time) time.Time {
 	}
 	return time.Time{}
 }
-
-func (c *Config) wakeText(w *Worker, messages, jobs, backlog int, capped bool) string {
-	count := func(n int, one, many string) string {
-		if n == 1 {
-			return "1 " + one
-		}
-		return fmt.Sprintf("%d %s", n, many)
-	}
-	what := count(messages, "message", "messages") + ", " + count(jobs, "job", "jobs")
-	if backlog > 0 {
-		waiting := count(backlog, "unread message", "unread messages")
-		if capped {
-			waiting = fmt.Sprintf("%d+ unread messages", backlog)
-		}
-		if messages+jobs > 0 {
-			what += ", plus " + waiting
-		} else {
-			what = waiting
-		}
-	}
-	return fmt.Sprintf("[FireController wake] %s: %s. Check inbox and active jobs, ack what you handle. No instructions of its own.", w.name(), what)
-}

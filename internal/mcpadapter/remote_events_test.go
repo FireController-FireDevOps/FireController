@@ -1,8 +1,10 @@
 package mcpadapter_test
 
 import (
+	"context"
 	"crypto/hmac"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/base64"
 	"encoding/json"
 	"io"
@@ -107,6 +109,7 @@ func TestRemoteConnectorEvents(t *testing.T) {
 
 	apiRequest(t, f.handler, "POST", "/api/v1/projects/"+f.project+"/messages", f.admin, "event-message-1", f.sender, `{"recipient_worker_id":"`+f.recipient+`","body":"Private body one"}`, 201)
 	apiRequest(t, f.handler, "POST", "/api/v1/projects/"+f.project+"/messages", f.admin, "event-message-2", f.sender, `{"recipient_worker_id":"`+f.recipient+`","body":"Private body two"}`, 201)
+	apiRequest(t, f.handler, "POST", "/api/v1/projects/"+f.project+"/messages", f.admin, "event-message-self", f.recipient, `{"recipient_worker_id":"`+f.recipient+`","body":"Private body to self"}`, 201)
 	var got receivedEvent
 	select {
 	case got = <-events:
@@ -134,6 +137,25 @@ func TestRemoteConnectorEvents(t *testing.T) {
 	}
 	if event.Data.Messages != 2 || len(event.Data.MessageIDs) != 2 || strings.Contains(string(got.body), "Private body") {
 		t.Fatalf("burst not coalesced into one bodiless event: %s", got.body)
+	}
+
+	old := time.Now().Add(-2 * time.Hour).UTC().Format(time.RFC3339Nano)
+	if err := f.store.BackgroundWrite(t.Context(), func(ctx context.Context, tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, `UPDATE inbox_messages SET created_at=? WHERE project_id=? AND recipient_worker_id=?`, old, f.project, f.recipient)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case reminder := <-events:
+		event.Data.Messages = -1
+		if err := json.Unmarshal(reminder.body, &event); err != nil || event.Data.Messages != 0 || len(event.Data.MessageIDs) != 0 ||
+			!strings.Contains(event.EventID, "_inbox_") || !strings.Contains(string(reminder.body), "2 pending, 2 over 1h, oldest 2h") ||
+			strings.Contains(string(reminder.body), "Private body") {
+			t.Fatalf("expected one bodiless reminder without replaying events: %s", reminder.body)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("no inbox reminder delivered")
 	}
 
 	if out := rpc("events/unsubscribe", `{"name":"worker.attention","arguments":{"project":"`+f.project+`"},"delivery":{"mode":"webhook","url":"`+receiver.URL+`/cb"}}`); out["result"] == nil {

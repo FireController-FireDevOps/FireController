@@ -39,6 +39,30 @@ func TestMigrateCreatesSchemaAndIsIdempotent(t *testing.T) {
 	}
 }
 
+func TestMigrateWakeSchemasMatchesBackupSource(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "data")
+	migrate := func() {
+		t.Helper()
+		var stdout, stderr bytes.Buffer
+		if code := run(t.Context(), []string{"migrate", "--data-dir", dir, "--validate-source"}, &stdout, &stderr); code != 0 {
+			t.Fatalf("migrate code %d: %s", code, stderr.String())
+		}
+	}
+	migrate()
+	db, err := sql.Open("sqlite", filepath.Join(dir, "firecontroller.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec(`DROP INDEX inbox_wake_pending;
+		ALTER TABLE connector_event_subscriptions DROP COLUMN last_reminder_at;
+		UPDATE metadata SET value='6' WHERE key='schema:inbox';
+		UPDATE metadata SET value='1' WHERE key='schema:connector_events'`); err != nil {
+		t.Fatal(err)
+	}
+	migrate()
+}
+
 func TestMigrateRejectsInvalidArguments(t *testing.T) {
 	for _, args := range [][]string{{"migrate"}, {"migrate", "--data-dir", ""}, {"migrate", "--data-dir", t.TempDir(), "extra"}, {"migrate", "--data-dir", t.TempDir(), "--timeout", "0"}} {
 		var stdout, stderr bytes.Buffer

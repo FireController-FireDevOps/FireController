@@ -33,6 +33,7 @@ func Register(mux apiroutes.Registrar, store *core.Store) {
 	apiroutes.Client(mux).HandleFunc("GET /api/v1/projects/{project_id}/inbox/{worker_id}", originRead(h.list))
 	apiroutes.Client(mux).HandleFunc("GET /api/v1/projects/{project_id}/outbox/{worker_id}", originRead(h.listOutbox))
 	apiroutes.Client(mux).HandleFunc("GET /api/v1/projects/{project_id}/inbox/{worker_id}/snapshot", originRead(h.snapshot))
+	apiroutes.Client(mux).HandleFunc("GET /api/v1/projects/{project_id}/inbox/{worker_id}/wake-digest", h.wakeDigest)
 	apiroutes.Client(mux).HandleFunc("GET /api/v1/projects/{project_id}/conversations/{conversation_id}", originRead(h.conversation))
 	apiroutes.Client(mux).HandleFunc("POST /api/v1/projects/{project_id}/messages/{message_id}/seen", h.seen)
 	apiroutes.Client(mux).HandleFunc("POST /api/v1/projects/{project_id}/messages/{message_id}/ack", h.ack)

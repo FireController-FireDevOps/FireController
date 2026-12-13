@@ -48,6 +48,7 @@ These rows cover classified Client, Private and Public registrations, including 
 | `GET /api/v1/projects/{project_id}/history/collections/{collection_id}/pages/{page_id}` | private | write | |
 | `GET /api/v1/projects/{project_id}/inbox/{worker_id}` | client | read | |
 | `GET /api/v1/projects/{project_id}/inbox/{worker_id}/snapshot` | client | read | |
+| `GET /api/v1/projects/{project_id}/inbox/{worker_id}/wake-digest` | client | read | |
 | `GET /api/v1/projects/{project_id}/jobs` | client | read | |
 | `GET /api/v1/projects/{project_id}/jobs/{job_id}` | client | read | |
 | `GET /api/v1/projects/{project_id}/jobs/{job_id}/checklist` | client | read | |
@@ -143,6 +144,7 @@ These rows cover classified Client, Private and Public registrations, including 
 | `GET /api/v1/projects/{project_id}/vars/{key}` | client | read | |
 | `GET /api/v1/projects/{project_id}/vars/{key}/history` | client | read | |
 | `GET /api/v1/projects/{project_id}/wake/attention` | client | manager | Native bearer only. |
+| `GET /api/v1/projects/{project_id}/wake/backlog` | client | manager | Native bearer only. |
 | `GET /api/v1/projects/{project_id}/wake/claims/{worker_id}` | client | manager | Native bearer only. |
 | `GET /api/v1/projects/{project_id}/wake/launches/next` | private | manager | Native bearer only. |
 | `GET /api/v1/projects/{project_id}/watched-branches` | client | read | |

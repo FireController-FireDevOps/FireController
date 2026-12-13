@@ -9,6 +9,9 @@ package core
 // inboxForwardingIndex only indexes redelivery events, which are sparse.
 // instanceHealthIssuesTable and jobCreatorEventIndex are the baseline SQL that
 // instance_health step 6 (job blockers, 3a8fdd6f9) brings a version 5 database to.
+// InboxWakePendingIndexSQL keeps periodic inbox summaries off acknowledged history.
+const InboxWakePendingIndexSQL = `CREATE INDEX inbox_wake_pending ON inbox_messages(project_id,recipient_worker_id,sequence) WHERE outbox_state IN (1,2)`
+
 const instanceHealthIssuesTable = `CREATE TABLE instance_health_issues (id TEXT PRIMARY KEY,kind TEXT NOT NULL CHECK(kind IN ('backup_local','backup_offsite','unclean_restart','stuck_review_operation','disk_low','memory_high','restore_proof','wake_failed','wake_stuck','controller_fault','review_blocked','branch_ci_failed','job_blocked')),subject TEXT NOT NULL CHECK(length(CAST(subject AS BLOB))<=160),severity TEXT NOT NULL CHECK(severity IN ('warning','critical')),state TEXT NOT NULL CHECK(state IN ('open','resolved')),first_seen_at TEXT NOT NULL,last_seen_at TEXT NOT NULL,occurrences INTEGER NOT NULL CHECK(occurrences>=1),detail TEXT NOT NULL CHECK(length(CAST(detail AS BLOB))<=400),resolved_at TEXT NOT NULL,resolution_note TEXT NOT NULL CHECK(length(CAST(resolution_note AS BLOB))<=400),notified_at TEXT NOT NULL,reminders INTEGER NOT NULL CHECK(reminders BETWEEN 0 AND 3),last_reminder_at TEXT NOT NULL,last_push_at TEXT NOT NULL,clear_pushed_at TEXT NOT NULL,project_id TEXT NOT NULL DEFAULT '',recipient TEXT NOT NULL DEFAULT '',escalated_at TEXT NOT NULL DEFAULT '',excluded_worker TEXT NOT NULL DEFAULT '',CHECK((state='open')=(resolved_at='')),CHECK((project_id='')=(recipient='')))`
 
 const jobCreatorEventIndex = `CREATE INDEX job_creator_event ON events(project_id,resource_id) WHERE event_type='job.created' AND revision=1`
@@ -983,7 +986,7 @@ var baselineSchema = []string{
  expires_at TEXT NOT NULL,
  after_sequence INTEGER NOT NULL CHECK (after_sequence >= 0),
  created_at TEXT NOT NULL,
- updated_at TEXT NOT NULL,
+ updated_at TEXT NOT NULL, last_reminder_at TEXT NOT NULL DEFAULT '',
  FOREIGN KEY (project_id,worker_id) REFERENCES workers(project_id,id)
 )`,
 	`CREATE INDEX workers_project_name ON workers(project_id,name)`,
@@ -1010,6 +1013,7 @@ var baselineSchema = []string{
 	`CREATE INDEX tracking_items_parent ON tracking_items(project_id,parent_key,status)`,
 	`CREATE INDEX tracking_item_links_target ON tracking_item_links(project_id,target_type,target_ref,item_key)`,
 	`CREATE INDEX inbox_recipient_page ON inbox_messages(project_id,recipient_worker_id,sequence)`,
+	InboxWakePendingIndexSQL,
 	`CREATE INDEX inbox_conversation_page ON inbox_messages(project_id,conversation_id,sequence)`,
 	`CREATE INDEX inbox_sender_page ON inbox_messages(project_id,sender_worker_id,sequence)`,
 	`CREATE INDEX inbox_sender_unread_page ON inbox_messages(project_id,sender_worker_id,sequence) WHERE origin_kind='worker' AND outbox_state<2`,
@@ -1248,11 +1252,11 @@ var baselineSchema = []string{
 
 // baselineDomainVersions is the schema version recorded for each storage domain.
 var baselineDomainVersions = map[string]int{
-	"connector_events":                  1,
+	"connector_events":                  2,
 	"coordination_import":               2,
 	"credential_labels":                 1,
 	"history_collection":                1,
-	"inbox":                             6,
+	"inbox":                             7,
 	"inbox_attention":                   4,
 	"instance_health":                   6,
 	"job_progress_retention":            1,

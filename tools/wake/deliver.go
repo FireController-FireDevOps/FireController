@@ -93,9 +93,9 @@ func deliverCodex(ctx context.Context, thread, text string) error {
 	} else if waiting {
 		return fmt.Errorf("%w: an earlier wake is still queued for this chat", errBusy)
 	}
-	out, err := exec.CommandContext(ctx, "codex", "queue", "--thread", thread, "--message", text).CombinedOutput()
-	if err != nil {
-		return fmt.Errorf("codex queue: %v: %s", err, strings.TrimSpace(string(out)))
+	// The runtime may echo part of the digest in its diagnostics.
+	if err := exec.CommandContext(ctx, "codex", "queue", "--thread", thread, "--message", text).Run(); err != nil {
+		return fmt.Errorf("codex queue: %w", err)
 	}
 	// The queue is the one copy of the wake: whichever process runs it removes
 	// it, so loading the chat cannot run it twice, and Codex still runs it
@@ -224,7 +224,7 @@ func deliverClaude(ctx context.Context, sessionID, text string) error {
 	// Read any immediate reply so a rejected auth shows in the log.
 	_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
 	if line, err := bufio.NewReader(conn).ReadString('\n'); err == nil && strings.Contains(line, "error") {
-		return fmt.Errorf("%w: session %d replied %s", errPermanent, session.PID, strings.TrimSpace(line))
+		return fmt.Errorf("%w: Claude Code session %d rejected the wake", errPermanent, session.PID)
 	}
 	return nil
 }
@@ -249,14 +249,14 @@ func deliverRoutine(ctx context.Context, id, tokenFile, text string) error {
 		return err
 	}
 	defer response.Body.Close()
-	reply, _ := io.ReadAll(io.LimitReader(response.Body, 4096))
+	_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, 4096))
 	switch {
 	case response.StatusCode == http.StatusOK:
 		return nil
 	case response.StatusCode >= 400 && response.StatusCode < 429:
-		return fmt.Errorf("%w: routine fire %d: %s", errPermanent, response.StatusCode, reply)
+		return fmt.Errorf("%w: routine fire %d", errPermanent, response.StatusCode)
 	default:
-		return fmt.Errorf("routine fire %d: %s", response.StatusCode, reply)
+		return fmt.Errorf("routine fire %d", response.StatusCode)
 	}
 }
 

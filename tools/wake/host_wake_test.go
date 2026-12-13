@@ -21,12 +21,20 @@ func (s hostWakeTestService) WaitForHostWake(context.Context, string, string, in
 	panic("unexpected stream wait")
 }
 
+func (s hostWakeTestService) HostWakeBacklog(context.Context, string, string) (client.HostWakeBacklogPage, error) {
+	return client.HostWakeBacklogPage{}, nil
+}
+
+func (s hostWakeTestService) WakeInboxDigest(context.Context, ...string) (client.WakeInboxDigest, error) {
+	panic("unexpected digest lookup")
+}
+
 func (s hostWakeTestService) RevalidateHostWake(_ context.Context, host, worker string, generation int64) (client.HostWakeClaim, error) {
 	return s.lookup(host, worker, generation)
 }
 
 func TestHostWakeLocationUsesOnlyCurrentHostClaim(t *testing.T) {
-	item := client.HostWakeAttentionItem{WorkerID: "worker", ClaimGeneration: 9, Kind: "codex", Target: "thread"}
+	item := client.HostWakeClaim{WorkerID: "worker", ClaimGeneration: 9, Kind: "codex", Target: "thread"}
 	current := client.HostWakeClaim{WorkerID: "worker", ClaimGeneration: 9, Kind: "codex", Target: "thread"}
 	for _, tc := range []struct {
 		name string

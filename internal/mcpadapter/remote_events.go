@@ -26,6 +26,7 @@ import (
 	"time"
 
 	"github.com/FireController-FireDevOps/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/inbox"
 )
 
 // Remote MCP events follow ChatGPT's MCP Events contract (draft
@@ -40,7 +41,6 @@ const (
 	eventMinTTL              = time.Hour
 	eventSubscriptionsPerKey = 8
 	eventPausedRecheck       = time.Minute
-	eventIdleRecheck         = 10 * time.Minute
 	eventVerificationTTL     = 24 * time.Hour
 	eventRotationOverlap     = 24 * time.Hour
 	eventDeliveryTimeout     = 10 * time.Second
@@ -50,6 +50,7 @@ const (
 
 // Burst timing matches the local wake helper; tests shorten it.
 var (
+	eventIdleRecheck = time.Minute
 	eventSettle      = 20 * time.Second
 	eventSettleCap   = 60 * time.Second
 	eventMinInterval = 2 * time.Minute
@@ -65,7 +66,7 @@ var (
 
 var attentionEventDefinition = map[string]any{
 	"name":        attentionEvent,
-	"description": "New FireController inbox messages, or assigned jobs becoming ready to start, for one of this connector's workers. A burst arrives as one event. Read the messages with inbox_list and the jobs with jobs_assigned, passing the event's project and worker_id as as_worker.",
+	"description": "FireController inbox activity, pending inbox reminders, and assigned jobs becoming ready to start for one of this connector's workers. A burst arrives as one event. Read the messages with inbox_list and the jobs with jobs_assigned, passing the event's project and worker_id as as_worker.",
 	"delivery":    []string{"webhook"},
 	"inputSchema": map[string]any{
 		"type": "object",
@@ -364,7 +365,8 @@ func (d *eventDispatcher) run(ctx context.Context, id string) {
 		hints, release, err = d.store.WatchConnectorWorker(sub.PrincipalID, sub.ProjectID, sub.WorkerID)
 	}
 	defer release()
-	var first, last, lastDelivery time.Time
+	var first, last time.Time
+	lastDelivery := sub.LastReminderAt
 	for ctx.Err() == nil {
 		sub, ok, err = d.store.ConnectorEventSubscriptionByID(ctx, id)
 		if err != nil {
@@ -398,9 +400,21 @@ func (d *eventDispatcher) run(ctx context.Context, id string) {
 				pending = append(pending, item)
 			}
 		}
-		if len(pending) == 0 {
+		now := d.now()
+		var digest inbox.WakeSummary
+		if !paused {
+			digest, err = inbox.ReadConnectorWakeSummary(ctx, d.store.DB(), sub.ProjectID, sub.WorkerID, now)
+			if err != nil {
+				if !sleepCtx(ctx, 30*time.Second) {
+					return
+				}
+				continue
+			}
+		}
+		reminder := inbox.WakeReminderDue(now, digest.Oldest, sub.LastReminderAt)
+		if len(pending) == 0 && !reminder {
 			if head > sub.After {
-				_ = d.store.AdvanceConnectorEventSubscription(ctx, sub.ID, head)
+				_ = d.store.AdvanceConnectorEventSubscription(ctx, sub.ID, head, time.Time{})
 			}
 			first = time.Time{}
 			select {
@@ -411,7 +425,6 @@ func (d *eventDispatcher) run(ctx context.Context, id string) {
 			}
 			continue
 		}
-		now := d.now()
 		if first.IsZero() {
 			first, last = now, now
 		}
@@ -435,15 +448,19 @@ func (d *eventDispatcher) run(ctx context.Context, id string) {
 			}
 			continue
 		}
-		if !d.deliver(ctx, sub, pending) {
+		if !d.deliver(ctx, sub, pending, digest) {
 			return
 		}
-		_ = d.store.AdvanceConnectorEventSubscription(ctx, sub.ID, head)
 		first, lastDelivery = time.Time{}, d.now()
+		var remindedAt time.Time
+		if reminder {
+			remindedAt = lastDelivery
+		}
+		_ = d.store.AdvanceConnectorEventSubscription(ctx, sub.ID, head, remindedAt)
 	}
 }
 
-func (d *eventDispatcher) attentionPayload(ctx context.Context, sub core.ConnectorEventSubscription, items []core.ConnectorAttention) map[string]any {
+func (d *eventDispatcher) attentionPayload(ctx context.Context, sub core.ConnectorEventSubscription, items []core.ConnectorAttention, digest inbox.WakeSummary) map[string]any {
 	project, err := d.store.ProjectHandle(ctx, sub.ProjectID)
 	if err != nil || project == "" {
 		project = sub.ProjectID
@@ -467,7 +484,16 @@ func (d *eventDispatcher) attentionPayload(ctx context.Context, sub core.Connect
 	if len(items) == eventPageLimit {
 		more = " or more"
 	}
-	summary := fmt.Sprintf("FireController: %d new message(s)%s and %d job(s) ready for worker %s in project %s. Read them with inbox_list and jobs_assigned (project %s, as_worker %s).", messages, more, jobs, sub.WorkerID, project, project, sub.WorkerID)
+	inboxSummary := fmt.Sprintf("%d pending, %d over 1h", digest.Pending, digest.OverHour)
+	if !digest.Oldest.IsZero() {
+		age := max(d.now().Sub(digest.Oldest), 0)
+		if age >= time.Hour {
+			inboxSummary += fmt.Sprintf(", oldest %dh", age/time.Hour)
+		} else {
+			inboxSummary += fmt.Sprintf(", oldest %dm", age/time.Minute)
+		}
+	}
+	summary := fmt.Sprintf("FireController: %s. %d new message(s)%s and %d job(s) ready. Read them with inbox_list and jobs_assigned (project %s, as_worker %s).", inboxSummary, messages, more, jobs, project, sub.WorkerID)
 	return map[string]any{"project": project, "project_id": sub.ProjectID, "worker_id": sub.WorkerID, "messages": messages, "jobs_ready": jobs,
 		"message_ids": messageIDs, "job_ids": jobIDs, "summary": summary}
 }
@@ -483,10 +509,18 @@ func containsString(values []string, value string) bool {
 
 // deliver posts one event, retrying with the same eventId. It reports false
 // when the subscription is gone and the loop should stop.
-func (d *eventDispatcher) deliver(ctx context.Context, sub core.ConnectorEventSubscription, items []core.ConnectorAttention) bool {
-	eventID := "evt_" + strings.TrimPrefix(sub.ID, "sub_") + "_" + strconv.FormatInt(items[len(items)-1].Sequence, 10)
+func (d *eventDispatcher) deliver(ctx context.Context, sub core.ConnectorEventSubscription, items []core.ConnectorAttention, digest inbox.WakeSummary) bool {
+	eventID := "evt_" + strings.TrimPrefix(sub.ID, "sub_") + "_"
+	if len(items) > 0 {
+		eventID += strconv.FormatInt(items[len(items)-1].Sequence, 10)
+	} else {
+		// The due boundary is stable until delivery is recorded, including
+		// across an ambiguous callback response followed by a restart.
+		boundary := maxTimeForReminder(digest.Oldest, sub.LastReminderAt)
+		eventID += "inbox_" + strconv.FormatInt(boundary.UnixNano(), 10)
+	}
 	body, _ := json.Marshal(map[string]any{"eventId": eventID, "name": attentionEvent, "timestamp": d.now().UTC().Format(time.RFC3339),
-		"data": d.attentionPayload(ctx, sub, items), "cursor": nil})
+		"data": d.attentionPayload(ctx, sub, items, digest), "cursor": nil})
 	for attempt := 0; ; attempt++ {
 		status, err := d.post(ctx, sub, eventID, body)
 		switch {
@@ -510,6 +544,13 @@ func (d *eventDispatcher) deliver(ctx context.Context, sub core.ConnectorEventSu
 			sub = current
 		}
 	}
+}
+
+func maxTimeForReminder(oldest, last time.Time) time.Time {
+	if oldest.After(last) {
+		return oldest
+	}
+	return last
 }
 
 func errString(err error) string {

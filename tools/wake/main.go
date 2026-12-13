@@ -99,7 +99,7 @@ func oneShot(config *Config, check bool, name string) int {
 		}
 		found = true
 		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
-		location, err := readLocation(ctx, w)
+		location, digest, err := readWakeTarget(ctx, w, !check)
 		switch {
 		case err != nil:
 			fmt.Printf("%-28s error: %s\n", w.name(), describe(err))
@@ -109,7 +109,7 @@ func oneShot(config *Config, check bool, name string) int {
 		case check:
 			fmt.Printf("%-28s %s %s %s (claimed %s)\n", w.name(), location.Kind, location.Host, location.Target, location.ClaimedAt)
 		default:
-			if err := deliver(ctx, config, location, config.wakeText(w, 0, 0, 0, false)); err != nil {
+			if err := deliver(ctx, config, location, wakeText(w, digest, 0, time.Now())); err != nil {
 				fmt.Printf("%s: %v\n", w.name(), err)
 				code = 1
 			} else {
@@ -154,24 +154,29 @@ func oneShot(config *Config, check bool, name string) int {
 	return code
 }
 
-func readLocation(ctx context.Context, w *Worker) (client.WakeLocation, error) {
+func readWakeTarget(ctx context.Context, w *Worker, withDigest bool) (client.WakeLocation, client.WakeInboxDigest, error) {
+	var digest client.WakeInboxDigest
 	file, name := w.profile()
 	binding, perr := profile.LoadBinding(file, name)
 	if perr != nil {
-		return client.WakeLocation{}, perr
+		return client.WakeLocation{}, digest, perr
 	}
 	c, err := client.New(ctx, binding)
 	if err != nil {
-		return client.WakeLocation{}, err
+		return client.WakeLocation{}, digest, err
 	}
 	defer c.Close()
-	return c.WakeLocation(ctx)
+	location, err := c.WakeLocation(ctx)
+	if err == nil && withDigest && location.Kind != "" {
+		digest, err = c.WakeInboxDigest(ctx)
+	}
+	return location, digest, err
 }
 
 // listen holds one worker's incoming stream for the life of the helper,
-// reconnecting with backoff. It starts at the current position, so messages
-// already pending at startup do not cause a wake.
+// reconnecting with backoff and checking retained inboxes for reminders.
 func listen(ctx context.Context, w *Worker, n *notifier) {
+	go n.watchInbox(ctx)
 	backoff := time.Second
 	fail := func(stage string, err error) {
 		log.Printf("worker %s: %s: %v (retry in %s)", w.name(), stage, describe(err), backoff)
@@ -266,7 +271,7 @@ func follow(ctx context.Context, w *Worker, c *client.Client, n *notifier, curso
 		batch := wakeBatch{cursor: *cursor}
 		if unread := len(snap.Inbox.Items); firstStart && unread > 0 {
 			log.Printf("worker %s: %d unread at start (more: %v)", w.name(), unread, snap.Inbox.HasMore)
-			batch.backlog, batch.capped = unread, snap.Inbox.HasMore
+			batch.messages = unread
 		}
 		n.observe(batch)
 	}

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/FireController-FireDevOps/FireController/internal/client"
+	"github.com/FireController-FireDevOps/FireController/internal/inbox"
 	"github.com/FireController-FireDevOps/FireController/internal/profile"
 )
 
@@ -19,6 +20,8 @@ type hostWakeService interface {
 	HostWakeAttention(context.Context, string, string, int) (client.HostWakeAttentionPage, error)
 	WaitForHostWake(context.Context, string, string, int, int) (client.HostWakeAttentionPage, error)
 	RevalidateHostWake(context.Context, string, string, int64) (client.HostWakeClaim, error)
+	HostWakeBacklog(context.Context, string, string) (client.HostWakeBacklogPage, error)
+	WakeInboxDigest(context.Context, ...string) (client.WakeInboxDigest, error)
 }
 
 type hostWakePending struct {
@@ -221,16 +224,41 @@ func followHostWake(ctx context.Context, config *Config, identity profile.Contex
 			p.cancel()
 		}
 	}()
-	// The feed is the same persistent event stream the per-worker profiles
-	// use (message-events/stream with host=), so hints arrive on commit and
-	// nothing polls. An empty cursor takes the current head first; a stale
-	// one never replays old inbox items.
-	//
-	// A host-woken worker has no start-up backlog scan (this login cannot read
-	// its inbox), so the saved cursor never passes an event whose wake is still
-	// settling: a restart then replays it instead of dropping the wake. The
-	// stream is re-read sooner while a wake is outstanding so the cursor moves
-	// on once it is delivered.
+	findNotifier := func(claim client.HostWakeClaim) (*notifier, error) {
+		key := identity.InstanceID + "/" + identity.ProjectID + "/" + claim.WorkerID
+		if direct[key] {
+			return nil, nil // existing explicit profile has custody of this worker
+		}
+		p, exists := pending[key]
+		if exists && p.generation != claim.ClaimGeneration {
+			p.cancel()
+			delete(pending, key)
+			exists = false
+		}
+		if !exists {
+			if len(pending) >= hostWakeLimit {
+				return nil, errors.New("host wake worker limit reached")
+			}
+			worker := &Worker{Name: claim.WorkerID, key: key}
+			n := newNotifier(config, worker, cursors)
+			n.hostLookup = func(ctx context.Context) (client.WakeLocation, error) {
+				return hostWakeLocation(ctx, service, config.Host, claim)
+			}
+			n.inboxLookup = func(ctx context.Context) (client.WakeInboxDigest, error) {
+				return service.WakeInboxDigest(ctx, claim.WorkerID)
+			}
+			wakeCtx, cancel := context.WithCancel(ctx)
+			p = hostWakePending{generation: claim.ClaimGeneration, cancel: cancel, notifier: n}
+			go n.run(wakeCtx)
+		}
+		p.last = time.Now()
+		pending[key] = p
+		return p.notifier, nil
+	}
+	// The stream delivers new attention on commit. Once a minute, a separate
+	// bounded read also discovers old inboxes that have had no recent events
+	// or that already contained messages when their worker claimed this host.
+	nextBacklog := time.Now()
 	saved := cursor
 	retry := time.Second
 	for ctx.Err() == nil {
@@ -241,11 +269,7 @@ func followHostWake(ctx context.Context, config *Config, identity profile.Contex
 			page, err = service.HostWakeAttention(call, config.Host, "", 1)
 			cancel()
 		} else {
-			wait := client.MessageWaitMaxSeconds
-			if saved != cursor {
-				wait = hostWakeHeldWaitSeconds
-			}
-			page, err = service.WaitForHostWake(ctx, config.Host, cursor, 50, wait)
+			page, err = service.WaitForHostWake(ctx, config.Host, cursor, 50, int(inboxReminderCheck/time.Second))
 		}
 		if err != nil {
 			var ce *client.Error
@@ -268,43 +292,46 @@ func followHostWake(ctx context.Context, config *Config, identity profile.Contex
 		retry = time.Second
 		now := time.Now()
 		for k, p := range pending {
-			if now.Sub(p.last) > hostWakeIdle {
+			if now.Sub(p.last) > hostWakeIdle && !p.notifier.outstanding() {
 				p.cancel()
 				delete(pending, k)
 			}
 		}
 		for _, item := range page.Items {
-			key := identity.InstanceID + "/" + identity.ProjectID + "/" + item.WorkerID
-			if direct[key] {
-				continue // existing explicit profile has custody of this worker
+			n, err := findNotifier(client.HostWakeClaim{WorkerID: item.WorkerID, Kind: item.Kind, Target: item.Target, ClaimGeneration: item.ClaimGeneration})
+			if err != nil {
+				return err
 			}
-			p, exists := pending[key]
-			if exists && p.generation != item.ClaimGeneration {
-				p.cancel()
-				delete(pending, key)
-				exists = false
+			if n == nil {
+				continue
 			}
-			if !exists {
-				if len(pending) >= hostWakeLimit {
-					return errors.New("host wake worker limit reached")
-				}
-				worker := &Worker{Name: item.WorkerID, key: key}
-				n := newNotifier(config, worker, nil)
-				n.hostLookup = func(ctx context.Context) (client.WakeLocation, error) {
-					return hostWakeLocation(ctx, service, config.Host, item)
-				}
-				wakeCtx, cancel := context.WithCancel(ctx)
-				p = hostWakePending{generation: item.ClaimGeneration, cancel: cancel, notifier: n}
-				go n.run(wakeCtx)
-			}
-			p.last = now
-			pending[key] = p
 			switch item.EventType {
 			case "message.sent":
-				p.notifier.signal(1, 0)
+				n.signal(1, 0)
 			case "job.ready":
-				p.notifier.signal(0, 1)
+				n.signal(0, 1)
 			}
+		}
+		if !now.Before(nextBacklog) {
+			err := scanHostWakeBacklog(ctx, config.Host, service, func(item client.HostWakeBacklogItem) error {
+				key := identity.InstanceID + "/" + identity.ProjectID + "/" + item.WorkerID
+				oldest, _ := time.Parse(time.RFC3339Nano, item.OldestAt)
+				if _, exists := pending[key]; !exists {
+					last, _ := time.Parse(time.RFC3339Nano, cursors.get(inboxReminderKey(key)))
+					if !inbox.WakeReminderDue(now, oldest, last) {
+						return nil
+					}
+				}
+				n, err := findNotifier(client.HostWakeClaim{WorkerID: item.WorkerID, Kind: item.Kind, Target: item.Target, ClaimGeneration: item.ClaimGeneration})
+				if n != nil {
+					n.scheduleReminder(oldest)
+				}
+				return err
+			})
+			if err != nil && ctx.Err() == nil {
+				log.Printf("host wake backlog: %s", describe(err))
+			}
+			nextBacklog = now.Add(inboxReminderCheck)
 		}
 		if page.NextCursor != "" {
 			cursor = page.NextCursor
@@ -317,20 +344,37 @@ func followHostWake(ctx context.Context, config *Config, identity profile.Contex
 	return ctx.Err()
 }
 
-// hostWakeHeldWaitSeconds bounds a stream read while a settling wake holds the
-// saved cursor back, so delivery is noticed within a few minutes.
-const hostWakeHeldWaitSeconds = 60
+func scanHostWakeBacklog(ctx context.Context, host string, service hostWakeService, visit func(client.HostWakeBacklogItem) error) error {
+	after := ""
+	for {
+		call, cancel := context.WithTimeout(ctx, 15*time.Second)
+		page, err := service.HostWakeBacklog(call, host, after)
+		cancel()
+		if err != nil {
+			return err
+		}
+		for _, item := range page.Items {
+			if err := visit(item); err != nil {
+				return err
+			}
+		}
+		if page.NextAfter == "" {
+			return nil
+		}
+		after = page.NextAfter
+	}
+}
 
 func anyHostWakeOutstanding(pending map[string]hostWakePending) bool {
 	for _, p := range pending {
-		if p.notifier.outstanding() {
+		if p.notifier.outstandingEvents() {
 			return true
 		}
 	}
 	return false
 }
 
-func hostWakeLocation(ctx context.Context, service hostWakeService, host string, item client.HostWakeAttentionItem) (client.WakeLocation, error) {
+func hostWakeLocation(ctx context.Context, service hostWakeService, host string, item client.HostWakeClaim) (client.WakeLocation, error) {
 	claim, err := service.RevalidateHostWake(ctx, host, item.WorkerID, item.ClaimGeneration)
 	if err != nil {
 		var ce *client.Error

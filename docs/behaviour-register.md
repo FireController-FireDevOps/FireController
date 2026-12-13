@@ -190,3 +190,8 @@ Add an entry when Ben decides how something should behave. Keep it to: what the 
 - **Why:** the Codex app groups chats by their launch directory, and workers still need isolated edits.
 - **Origin:** Ben, 13 Dec 2026.
 - **Pinned by:** `tools/wake/worker_spawn_test.go`: `TestWorkerLaunchHostDelivery`; `internal/jobs/worker_spawn_test.go`: `TestWorkerSpawnProvisionClaimAndReplay`.
+
+### B27 Inbox reminders use the worker's existing wake
+
+- **Rule.** Revisit unacknowledged inbox messages after an hour and every four hours thereafter. Coalesce reminder and arrival attention into one wake and build the digest at delivery. [Worker wakes](worker-wake.md#wake-rule) owns the contract.
+- **Pinned by.** `TestInboxReminderCoalescesAndStopsOnAcknowledgment`, `TestWakeDigestUsesCurrentPendingInboxAndGroupsNotices` and `TestRemoteConnectorEvents`.

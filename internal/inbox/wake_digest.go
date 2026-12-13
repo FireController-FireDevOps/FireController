@@ -1,0 +1,198 @@
+package inbox
+
+import (
+	"context"
+	"net/http"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/FireController-FireDevOps/FireController/internal/apiroutes"
+	"github.com/FireController-FireDevOps/FireController/internal/core"
+)
+
+const wakeInboxJoin = ` FROM inbox_messages m
+ LEFT JOIN inbox_attention a ON a.project_id=m.project_id AND a.message_id=m.id`
+
+const wakePendingRows = ` WHERE m.project_id=? AND m.recipient_worker_id=? AND m.outbox_state IN (1,2)`
+
+// Forwarding returns a delivery to the active inbox even when the original
+// Controller attention has been superseded. Match the pending inbox view.
+const wakeActive = `(coalesce(a.inactive,0)=0 OR EXISTS (
+ SELECT 1 FROM events WHERE project_id=m.project_id AND resource_id=m.id AND ` + forwardingEvent + `))`
+
+const wakeDigestRepeatLimit = 3
+
+type WakeDigestEntry struct {
+	CreatedAt time.Time `json:"created_at"`
+	Sender    string    `json:"sender"`
+	Preview   string    `json:"preview"`
+	Notices   int       `json:"notices,omitempty"`
+}
+
+type WakeDigest struct {
+	Pending  int               `json:"pending"`
+	OverHour int               `json:"over_hour"`
+	Oldest   *WakeDigestEntry  `json:"oldest,omitempty"`
+	Repeated []WakeDigestEntry `json:"repeated,omitempty"`
+}
+
+// OldestWakeMessage reads only the oldest pending timestamp for host discovery.
+// Imported messages may use offsets or decimal commas in their timestamps.
+func OldestWakeMessage(ctx context.Context, q queryer, project, worker string) (string, error) {
+	var oldest string
+	err := q.QueryRowContext(ctx, `SELECT coalesce((SELECT m.created_at`+wakeInboxJoin+wakePendingRows+` AND `+wakeActive+`
+ ORDER BY julianday(replace(m.created_at,',','.')),m.sequence LIMIT 1),'')`, project, worker).Scan(&oldest)
+	return oldest, err
+}
+
+type WakeSummary struct {
+	Pending, OverHour int
+	Oldest            time.Time
+}
+
+// ReadConnectorWakeSummary keeps connector webhooks body-free and excludes
+// messages the worker sent itself, matching connector attention events.
+func ReadConnectorWakeSummary(ctx context.Context, q queryer, project, worker string, now time.Time) (WakeSummary, error) {
+	rows, err := q.QueryContext(ctx, `SELECT m.created_at`+wakeInboxJoin+wakePendingRows+` AND `+wakeActive+`
+ AND m.sender_worker_id IS NOT ?`, project, worker, worker)
+	if err != nil {
+		return WakeSummary{}, err
+	}
+	defer rows.Close()
+	var summary WakeSummary
+	cutoff := now.Add(-WakeFirstReminder)
+	for rows.Next() {
+		var raw string
+		if err := rows.Scan(&raw); err != nil {
+			return WakeSummary{}, err
+		}
+		at, err := time.Parse(time.RFC3339Nano, raw)
+		if err != nil {
+			return WakeSummary{}, core.Fail("storage_unavailable", "Stored inbox timestamp is unavailable.", 500)
+		}
+		summary.Pending++
+		if !at.After(cutoff) {
+			summary.OverHour++
+		}
+		if summary.Oldest.IsZero() || at.Before(summary.Oldest) {
+			summary.Oldest = at
+		}
+	}
+	return summary, rows.Err()
+}
+
+func (h *handler) wakeDigest(w http.ResponseWriter, r *http.Request) {
+	scope, err := apiroutes.Authorize(h.store, r)
+	if err != nil {
+		core.WriteError(w, err)
+		return
+	}
+	if _, err = core.QueryKeys(r, "invalid_query"); err != nil {
+		core.WriteError(w, err)
+		return
+	}
+	worker := r.PathValue("worker_id")
+	// Keep the established project read boundary for inbox routes.
+	var exists int
+	if err := h.store.DB().QueryRowContext(r.Context(), `SELECT 1 FROM workers WHERE project_id=? AND id=?`, scope.ProjectID, worker).Scan(&exists); err != nil {
+		core.WriteError(w, missing(err))
+		return
+	}
+	digest, err := ReadWakeDigest(r.Context(), h.store.DB(), scope.ProjectID, worker, time.Now())
+	if err != nil {
+		core.WriteError(w, err)
+		return
+	}
+	core.WriteJSON(w, http.StatusOK, digest)
+}
+
+type wakeNoticeSubject struct {
+	kind, lane, subject string
+	pull                int64
+}
+
+type wakeNoticeGroup struct {
+	count  int
+	latest WakeDigestEntry
+}
+
+// ReadWakeDigest reads the current pending projection in one database snapshot.
+func ReadWakeDigest(ctx context.Context, q queryer, project, worker string, now time.Time) (WakeDigest, error) {
+	rows, err := q.QueryContext(ctx, `SELECT m.created_at,coalesce(w.name,m.sender_worker_id,'Controller'),m.body,m.origin_kind,
+ coalesce(a.kind,''),coalesce(a.lane,''),coalesce(a.pull_number,0),coalesce(a.operation_id,''),`+wakeActive+
+		wakeInboxJoin+` LEFT JOIN workers w ON w.project_id=m.project_id AND w.id=m.sender_worker_id`+wakePendingRows+` ORDER BY m.sequence`, project, worker)
+	if err != nil {
+		return WakeDigest{}, err
+	}
+	defer rows.Close()
+	var digest WakeDigest
+	var oldestSubject wakeNoticeSubject
+	groups := map[wakeNoticeSubject]wakeNoticeGroup{}
+	for rows.Next() {
+		var entry WakeDigestEntry
+		var created, body, origin, operation string
+		var active bool
+		var subject wakeNoticeSubject
+		if err := rows.Scan(&created, &entry.Sender, &body, &origin, &subject.kind, &subject.lane, &subject.pull, &operation, &active); err != nil {
+			return WakeDigest{}, err
+		}
+		entry.CreatedAt, err = time.Parse(time.RFC3339Nano, created)
+		if err != nil {
+			return WakeDigest{}, core.Fail("storage_unavailable", "Stored inbox timestamp is unavailable.", 500)
+		}
+		if origin == "controller" {
+			switch subject.kind {
+			case "":
+				subject.kind, subject.subject = "message", body
+			case AttentionHealth:
+				subject.subject = operation
+			}
+			group := groups[subject]
+			group.count++
+			if active {
+				entry.Preview = wakePreview(body)
+				group.latest = entry
+			}
+			groups[subject] = group
+		}
+		if !active {
+			continue
+		}
+		digest.Pending++
+		if !entry.CreatedAt.After(now.Add(-WakeFirstReminder)) {
+			digest.OverHour++
+		}
+		if digest.Oldest == nil || entry.CreatedAt.Before(digest.Oldest.CreatedAt) {
+			entry.Preview = wakePreview(body)
+			digest.Oldest, oldestSubject = &entry, subject
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return WakeDigest{}, err
+	}
+	for subject, group := range groups {
+		if group.count < 2 || group.latest.CreatedAt.IsZero() {
+			continue
+		}
+		if subject == oldestSubject {
+			digest.Oldest.Notices = group.count
+			continue
+		}
+		group.latest.Notices = group.count
+		digest.Repeated = append(digest.Repeated, group.latest)
+	}
+	slices.SortFunc(digest.Repeated, func(a, b WakeDigestEntry) int {
+		if order := a.CreatedAt.Compare(b.CreatedAt); order != 0 {
+			return order
+		}
+		return strings.Compare(a.Preview, b.Preview)
+	})
+	digest.Repeated = digest.Repeated[:min(wakeDigestRepeatLimit, len(digest.Repeated))]
+	return digest, nil
+}
+
+func wakePreview(body string) string {
+	body, _ = preview(body)
+	return strings.Join(strings.Fields(body), " ")
+}

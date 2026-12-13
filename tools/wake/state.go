@@ -7,17 +7,15 @@ import (
 	"sync"
 )
 
-// cursorStore keeps each worker's last processed event position across helper
-// restarts, so a restart resumes from it instead of waking for the unread
-// backlog again. Only the first start of a worker (no saved position) wakes
-// for its unread backlog, and only once a state file exists.
+// cursorStore keeps processed event positions and wake timing across helper
+// restarts. First-seen workers can get an unread backlog wake once a state file
+// exists. The inbox reminder cadence also follows retained messages.
 type cursorStore struct {
 	mu      sync.Mutex
 	path    string
 	cursors map[string]string
 	// existed is false when no state file was found: the helper then only
-	// records positions and sends no backlog wakes (a fresh install, or the
-	// first run of this version on a machine that already had wakes).
+	// records positions and skips the first-seen unread backlog wake.
 	existed bool
 }
 
