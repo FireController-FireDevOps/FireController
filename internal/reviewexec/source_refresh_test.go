@@ -599,6 +599,7 @@ func TestSourceRefreshEmptyQueueNeverEntersHeldWriter(t *testing.T) {
 	reader := &refreshTestReader{}
 	cancel, done := refreshStart(t, f, reader)
 	entered, release := make(chan struct{}), make(chan struct{})
+	writerExited := make(chan struct{})
 	writeDone := make(chan error, 1)
 	go func() {
 		writeDone <- f.store.BackgroundWrite(t.Context(), func(ctx context.Context, tx *sql.Tx) error {
@@ -606,6 +607,7 @@ func TestSourceRefreshEmptyQueueNeverEntersHeldWriter(t *testing.T) {
 				return err
 			}
 			close(entered)
+			defer close(writerExited)
 			select {
 			case <-release:
 				return nil
@@ -630,13 +632,16 @@ func TestSourceRefreshEmptyQueueNeverEntersHeldWriter(t *testing.T) {
 			t.Error("fixture writer did not stop")
 		}
 	}()
-	// The old idle BackgroundWrite would fail this derived deadline while the
-	// canonical writer is occupied; an empty indexed snapshot completes directly.
-	localCtx, stop := context.WithTimeout(t.Context(), 100*time.Millisecond)
-	worked, err := f.e.refreshNext(localCtx, map[string]TargetReader{"test-capability": reader})
-	stop()
+	// Prove the empty snapshot returns before the occupied writer is released.
+	// Keep the production read bound rather than a runner-speed assertion.
+	worked, err := f.e.refreshNext(t.Context(), map[string]TargetReader{"test-capability": reader})
 	if err != nil || worked {
-		t.Fatal("empty source queue contended for writer admission", worked, err)
+		t.Fatal("empty source queue did not return idle", worked, err)
+	}
+	select {
+	case <-writerExited:
+		t.Fatal("empty source queue did not return while the writer was held")
+	default:
 	}
 	time.Sleep(550 * time.Millisecond)
 	select {

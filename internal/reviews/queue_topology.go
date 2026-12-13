@@ -325,20 +325,20 @@ func readDetailTopologyClaim(ctx context.Context, tx *sql.Tx, meta snapshotMeta,
 	return counts, nil
 }
 
-const detailTopologyParentSQL = `SELECT v.state,v.head_sha,v.base_sha,v.metadata_json
+const detailTopologyParentSQL = `SELECT v.state,v.head_sha,v.base_sha,v.metadata_json,
+ EXISTS(SELECT 1 FROM ` + deliveryQueueMembers + ` WHERE (qs.project_id,qs.snapshot_id,member.value)=(?1,?4,?2)),
+ EXISTS (
+  SELECT 1 FROM (
+   SELECT end_revision FROM review_retired_memberships
+   WHERE project_id=?1 AND number=?2 AND start_revision<=?3 ORDER BY start_revision DESC LIMIT 1
+  ) AS retired WHERE retired.end_revision IS NULL OR retired.end_revision>?3
+ )
  FROM (
   SELECT version_revision,end_revision FROM review_pull_memberships
   WHERE project_id=?1 AND number=?2 AND start_revision<=?3 ORDER BY start_revision DESC LIMIT 1
  ) AS p
  JOIN review_pull_versions v ON (v.project_id,v.number,v.version_revision)=(?1,?2,p.version_revision)
- WHERE (p.end_revision IS NULL OR p.end_revision>?3)
- AND EXISTS(SELECT 1 FROM ` + deliveryQueueMembers + ` WHERE (qs.project_id,qs.snapshot_id,member.value)=(?1,?4,?2))
- AND NOT EXISTS (
-  SELECT 1 FROM (
-   SELECT end_revision FROM review_retired_memberships
-   WHERE project_id=?1 AND number=?2 AND start_revision<=?3 ORDER BY start_revision DESC LIMIT 1
-  ) AS retired WHERE retired.end_revision IS NULL OR retired.end_revision>?3
- )`
+ WHERE (p.end_revision IS NULL OR p.end_revision>?3)`
 
 // readDetailParent resolves the displayed relationship from the selected
 // snapshot, without loading any unrelated pull. The project-wide v17 stamp
@@ -372,7 +372,9 @@ func readDetailParent(ctx context.Context, tx *sql.Tx, meta snapshotMeta, child 
 
 	parent := queueNode{number: claim.sum}
 	var raw string
-	err = tx.QueryRowContext(ctx, detailTopologyParentSQL, meta.ProjectID, parent.number, meta.Revision, meta.SnapshotID).Scan(&parent.state, &parent.headSHA, &parent.baseSHA, &raw)
+	var selected, retired bool
+	err = tx.QueryRowContext(ctx, detailTopologyParentSQL, meta.ProjectID, parent.number, meta.Revision, meta.SnapshotID).
+		Scan(&parent.state, &parent.headSHA, &parent.baseSHA, &raw, &selected, &retired)
 	if errors.Is(err, sql.ErrNoRows) {
 		return queueNode{}, historyInconsistent()
 	}
@@ -386,6 +388,10 @@ func readDetailParent(ctx context.Context, tx *sql.Tx, meta snapshotMeta, child 
 	p := parent.metadata.Branches
 	if parent.state != "open" || p == nil || p.HeadRepositoryID != meta.RepositoryID || p.HeadRef != child.base {
 		return queueNode{}, historyInconsistent()
+	}
+	// An intact catalog claim need not belong to the selected Delivery queue.
+	if !selected || retired {
+		return queueNode{}, nil
 	}
 	return parent, nil
 }

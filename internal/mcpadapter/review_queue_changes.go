@@ -1,6 +1,7 @@
 package mcpadapter
 
 import (
+	"bytes"
 	"encoding/json"
 	"math"
 	"strings"
@@ -42,6 +43,24 @@ func queueChangeArguments(name string, raw json.RawMessage) (arguments, error) {
 		}
 		if !allowed {
 			return args, invalidArguments()
+		}
+	}
+	if rawRounds, present := fields["rounds"]; present {
+		// JSON null becomes omission when decoding into optional DTO fields;
+		// reject it before decoding so an invalid request cannot mutate policy.
+		var rounds map[string]map[string]json.RawMessage
+		if err := json.Unmarshal(rawRounds, &rounds); err != nil || len(rounds) == 0 {
+			return args, invalidArguments()
+		}
+		for _, round := range rounds {
+			if len(round) == 0 {
+				return args, invalidArguments()
+			}
+			for _, value := range round {
+				if bytes.Equal(bytes.TrimSpace(value), []byte("null")) {
+					return args, invalidArguments()
+				}
+			}
 		}
 	}
 	var in struct {

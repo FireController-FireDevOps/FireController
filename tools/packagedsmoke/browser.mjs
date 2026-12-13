@@ -104,6 +104,7 @@ async function proveSharedCookieSwitch(browser, daemonOrigin) {
   }
   let context;
   try {
+    checkpoint = 'fixture-start';
     await new Promise((resolve, reject) => {
       originServer.once('error', reject);
       originServer.listen(0, '127.0.0.1', resolve);
@@ -112,6 +113,7 @@ async function proveSharedCookieSwitch(browser, daemonOrigin) {
     context = await browser.newContext();
     await context.route('**/*', route => route.request().url().startsWith(origin + '/') ? route.continue() : route.abort());
     const [first, second] = await Promise.all([context.newPage(), context.newPage()]);
+    checkpoint = 'tab-connect';
     for (const tab of [first, second]) {
       tab.setDefaultTimeout(5000);
       tab.setDefaultNavigationTimeout(5000);
@@ -126,6 +128,7 @@ async function proveSharedCookieSwitch(browser, daemonOrigin) {
     const a = await binding(first), b = await binding(second);
     assert.notEqual(a, b);
     assert.equal((await context.cookies()).filter(cookie => cookie.name.startsWith('test_')).length, 2);
+    checkpoint = 'switch-lock';
     await first.bringToFront();
     await first.getByRole('combobox', { name: 'Switch project' }).selectOption('project_two');
     await expect.poll(() => firstPresentation).toBe(true);
@@ -136,6 +139,7 @@ async function proveSharedCookieSwitch(browser, daemonOrigin) {
     assert.deepEqual(await binding(first), a);
     assert((await context.cookies()).some(cookie => cookie.name === 'test_' + a));
     assert((await context.cookies()).some(cookie => cookie.name === 'test_' + b));
+    checkpoint = 'switch-handoff';
     releaseFirst();
     await expect(first).toHaveURL(origin + '/projects/project_two');
     await expect(second).toHaveURL(origin + '/projects/project_three');
@@ -146,14 +150,16 @@ async function proveSharedCookieSwitch(browser, daemonOrigin) {
     const selectors = [await binding(first), await binding(second)].map(selector => 'test_' + selector).sort();
     await expect.poll(async () => (await context.cookies()).filter(cookie => cookie.name.startsWith('test_')).map(cookie => cookie.name).sort()).toEqual(selectors);
 
+    checkpoint = 'chooser-options';
     await first.bringToFront();
     const chooser = first.getByRole('combobox', { name: 'Switch project' });
     await expect(chooser.locator('option[value=project_one]')).toHaveText('Shared project (project_one)');
     await expect(chooser.locator('option[value=project_two]')).toHaveText('Shared project (project_two)');
+    checkpoint = 'switch-refusal';
     denyTarget = true;
     const sourceSelector = await binding(first);
     await chooser.selectOption('project_three');
-    await expect(first.getByText('The target project is unavailable. Your current project is still open.')).toBeVisible();
+    await expect(first.getByRole('alert').filter({ hasText: 'Could not switch projects. If your session ended, reconnect and try again.' })).toBeVisible();
     await expect(first).toHaveURL(origin + '/projects/project_two');
     assert.equal(await binding(first), sourceSelector);
     await expect.poll(async () => (await context.cookies()).filter(cookie => cookie.name.startsWith('test_')).map(cookie => cookie.name).sort()).toEqual(selectors);
@@ -161,6 +167,7 @@ async function proveSharedCookieSwitch(browser, daemonOrigin) {
 
     // Force the lock's admission timeout without waiting in wall-clock time.
     // The tab must retain its selector and offer retry rather than claiming logout.
+    checkpoint = 'disconnect-lock-timeout';
     await second.evaluate(() => {
       void navigator.locks.request('firecontroller:browser-session-cookie', () => new Promise(resolve => {
         globalThis.releaseTestLogoutLease = resolve;
@@ -171,10 +178,11 @@ async function proveSharedCookieSwitch(browser, daemonOrigin) {
     await first.getByRole('button', {name:'Disconnect',exact:true}).click();
     await expect.poll(() => first.evaluate(async () => (await navigator.locks.query()).pending?.length)).toBe(1);
     await first.clock.fastForward(11000);
-    await expect(first.getByText('Sign-out could not be confirmed. Try Disconnect again.')).toBeVisible();
+    await expect(first.getByRole('alert').filter({ hasText: 'Another tab is still changing browser sign-in. Wait for it to finish, then try again.' })).toBeVisible();
     await expect(first).toHaveURL(origin + '/projects/project_two');
     assert.equal(await binding(first), sourceSelector);
     assert((await context.cookies()).some(cookie => cookie.name === 'test_' + sourceSelector));
+    checkpoint = 'disconnect-retry';
     await second.evaluate(() => globalThis.releaseTestLogoutLease());
     await first.getByRole('button', {name:'Disconnect',exact:true}).click();
     await expect(first).toHaveURL(origin + '/');
@@ -196,6 +204,7 @@ try {
   phase = 'launch';
   server = await chromium.launchServer({ headless: true, ...(config.executable ? { executablePath: config.executable } : {}), timeout: 5000, proxy: { server: config.proxy, bypass: '127.0.0.1,localhost' }, args: ['--disable-background-networking', '--no-first-run'] });
   console.log(JSON.stringify({event: 'browser_started', pid: server.process().pid}));
+  phase = 'connect';
   browser = await chromium.connect(server.wsEndpoint(), {timeout: 5000});
   const context = await browser.newContext({ viewport: { width: 390, height: 900 } });
   const page = await context.newPage();
@@ -645,9 +654,11 @@ try {
   await page.getByRole('button',{name:'Connect to project',exact:true}).waitFor();
   need(sessionPosts===2 && sessionDeletes===2 && actionWrites===7 && forbiddenWrites===0 && errors===0 && external===0);
   await context.close();
-  phase = 'shared-cookie-switch'; checkpoint = 'two-tab-adoption-and-cleanup';
+  phase = 'shared-cookie-switch';
   await proveSharedCookieSwitch(browser, config.origin);
+  phase = 'cleanup'; checkpoint = 'close-browser';
   await browser.close(); browser = undefined;
+  checkpoint = 'close-server';
   await server.close(); server = undefined;
   console.log(JSON.stringify({state:'PASS', fixture_writes:fixtureWrites, session_posts:sessionPosts, session_deletes:sessionDeletes, action_writes:actionWrites, metadata_reconnect:true, injected_metadata_failures:injectedResponses, injected_console_errors:injectedConsoleErrors, ...metadataCounts}));
 } catch (error) {

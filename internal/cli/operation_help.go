@@ -57,13 +57,13 @@ func emitOperationHelp(operation string, stdout, stderr io.Writer) int {
 }
 
 func emitReviewQueueChangeHelp(command string, stdout, stderr io.Writer) int {
-	const destination = " [--before PR | --after PR | --position first|last]"
+	const destination = " [--before PR | --after PR | --first | --last]"
 	var selection string
 	switch command {
 	case "queue-add":
 		selection = " PR" + destination + " [--review-closed] [--hosted-max N [--hosted-min N]] [--hosted-taper N] [--hosted-closed] [--cli-max N [--cli-min N]] [--cli-taper N] [--cli-closed]"
 	case "queue-move":
-		selection = " PR (--before PR | --after PR | --position first|last)"
+		selection = " PR (--before PR | --after PR | --first | --last)"
 	case "queue-remove":
 		selection = " PR --reason superseded|defunct"
 	case "queue-restore":

@@ -70,6 +70,24 @@ SELECT 'p-ret',x,1,2,1,x FROM n`,
 			t.Fatal(q, err)
 		}
 	}
+	// Each retained snapshot has an immutable queue selection. Only revision
+	// 1 contains the pulls whose membership interval ends at revision 2.
+	selected := make([]int64, 600)
+	for i := range selected {
+		selected[i] = int64(i + 1)
+	}
+	initialQueue, err := reviews.RetainQueueMembership(t.Context(), store.DB(), "p-ret", selected)
+	if err != nil {
+		t.Fatal(err)
+	}
+	emptyQueue, err := reviews.RetainQueueMembership(t.Context(), store.DB(), "p-ret", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = store.DB().Exec(`INSERT INTO review_queue_snapshots(project_id,snapshot_id,queue_version)
+VALUES('p-ret',?,?),('p-ret',?,?),('p-ret',?,?)`, s1, initialQueue, s2, emptyQueue, s3, emptyQueue); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := store.DB().Exec(`INSERT INTO review_workspace VALUES('p-ret',3,?)`, s3); err != nil {
 		t.Fatal(err)
 	}

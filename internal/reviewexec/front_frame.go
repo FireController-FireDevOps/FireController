@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/benhook1013/FireController/internal/reviewprovider"
-	"github.com/benhook1013/FireController/internal/reviews"
 	"github.com/benhook1013/FireController/internal/strictjson"
 )
 
@@ -202,9 +201,12 @@ func readFrontFrame(ctx context.Context, q EvidenceQuery, project, channel strin
 		return f, false, err
 	}
 	if configBody.Valid {
-		configBody.String, err = reviews.ResolveQueueConfiguration(ctx, q, project, configBody.String)
+		configBody.String, err = resolveConfigurationQueue(ctx, q, project, configBody.String)
 		if err != nil {
-			return f, false, &automaticProjectStateError{runUnavailable()}
+			if isStoredUnavailable(err, storedConfigurationHistory) {
+				return f, false, &automaticProjectStateError{runUnavailable()}
+			}
+			return f, false, err
 		}
 	}
 	var c Configuration

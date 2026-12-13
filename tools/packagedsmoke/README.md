@@ -28,11 +28,7 @@ Fixture HOME, USERPROFILE, TMPDIR, TEMP and TMP point to disposable private path
 
 ## Retained-data startup regression
 
-`make smoke` and the native matrix also run `TestPackagedUpgradeSmoke`. Genuine authenticated API calls create a job, later brief edit, history, checkpoint, message and original receipts. With the private fixture stopped, the case removes only four empty add-only tables and selects the supported jobs4 schema; all other components remain current. A canonical backup and inspection preserve the source and bundle bytes. An identity-preserving copy of that verified database is then opened by the supplied packaged `fcd`.
-
-The check requires jobs4 → jobs6, exactly the four new empty tables, unchanged base/other metadata, and unchanged counts and row hashes for all retained tables, including identities, credentials, original receipt bytes, events and SQLite sequence state. Public reads and original-key replay after the later edit must match exactly, with no added history/events. A second daemon startup must preserve the upgraded state. Cleanup joins each owned daemon; logs contain hashes, counters and timing rather than private output.
-
-The first actual Linux run against unchanged `265af4a` daemon inputs passed in 0.634 seconds with ten HTTP requests, zero external requests and no surviving processes. This is reconstructed historical-schema composition proof. Both native Windows and macOS arm64 jobs then passed the expanded two-case workload at `5cb82482e82673488c66045dce07519010aafd1e`; the macOS upgrade case took 0.359 seconds. The Linux full suite and required aggregate also passed at that checkpoint; Linux, Windows, macOS and the aggregate passed again at `765dca2be6824b564efb12881c1d33988bba55f0`. This does not prove a genuine predecessor binary, retained capture artifacts, constrained container mounts or disaster restore. Windows shutdown remains the explicitly described crash/restart boundary.
+`make smoke` and the native matrix run `TestPackagedRetainedStateRestartSmoke`. Authenticated fixture calls create a job with history, progress, a retained checkpoint, a message and mutation receipts in the current catalog. The test makes and inspects a canonical backup and starts the packaged daemon twice from an identity-preserving copy. It checks exact retained rows, public reads and idempotent receipt replay against the original fixture.
 
 ## Embedded browser lifecycle
 

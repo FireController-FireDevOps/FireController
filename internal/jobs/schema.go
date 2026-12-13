@@ -40,8 +40,7 @@ func EnsureSchema(ctx context.Context, store *core.Store) error {
 	if err := store.EnsureCurrentSchema(ctx, ProgressRetentionDomain, 1, progressRetentionSchema, matchJobsDDL, nil); err != nil {
 		return err
 	}
-	return store.EnsureCurrentSchema(ctx, AssignmentProvenanceDomain, 1, assignmentProvenanceSchema, matchJobsDDL,
-		func(ctx context.Context, conn *sql.Conn) error { return validateAssignmentProvenanceLayout(ctx, conn) },
+	return store.EnsureCurrentSchemaWithInstall(ctx, AssignmentProvenanceDomain, 1, assignmentProvenanceSchema, matchJobsDDL,
 		func(ctx context.Context, conn *sql.Conn) error {
 			sequence, err := assignmentEventHighWater(ctx, conn)
 			if err != nil {
@@ -49,7 +48,7 @@ func EnsureSchema(ctx context.Context, store *core.Store) error {
 			}
 			_, err = conn.ExecContext(ctx, `INSERT INTO job_assignment_cutover(singleton,legacy_through_sequence) VALUES(1,?)`, sequence)
 			return err
-		})
+		}, func(ctx context.Context, conn *sql.Conn) error { return validateAssignmentProvenanceLayout(ctx, conn) })
 }
 
 const SchemaVersion = 14

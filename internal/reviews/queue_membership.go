@@ -35,12 +35,26 @@ func ValidateQueueMembershipSchema(ctx context.Context, q HistoryQuery) error {
 	return core.ValidateSchemaObjects(ctx, q, QueueMembershipDomain, queueMembershipSchema, sameDDL)
 }
 
+// ValidateAbsentQueueMembershipSchema checks that the absent domain can be installed.
+func ValidateAbsentQueueMembershipSchema(ctx context.Context, q HistoryQuery) error {
+	for _, object := range queueMembershipSchema {
+		var occupied bool
+		if err := q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name=? COLLATE NOCASE)`, object.Name).Scan(&occupied); err != nil {
+			return err
+		}
+		if occupied {
+			return core.Fail("schema_invalid", "An unstamped "+QueueMembershipDomain+" schema already has storage objects.", 500)
+		}
+	}
+	return nil
+}
+
 func EnsureQueueMembershipSchema(ctx context.Context, store *core.Store) error {
 	return store.EnsureCurrentSchema(ctx, QueueMembershipDomain, 2, queueMembershipSchema, sameDDL, nil)
 }
 
 // RetainQueueMembership deduplicates immutable orders within a project.
-func RetainQueueMembership(ctx context.Context, q queueMembershipWriter, project string, numbers []int64) (string, error) {
+func RetainQueueMembership(ctx context.Context, q queueMembershipQueryWriter, project string, numbers []int64) (string, error) {
 	if numbers == nil {
 		numbers = []int64{}
 	}
@@ -52,9 +66,25 @@ func RetainQueueMembership(ctx context.Context, q queueMembershipWriter, project
 		return "", err
 	}
 	id := queueMembershipVersion(body)
-	if _, err = q.ExecContext(ctx, `INSERT INTO review_queue_versions(project_id,id,queue_json) VALUES(?,?,?)
- ON CONFLICT(project_id,id) DO NOTHING`, project, id, string(body)); err != nil {
+	result, err := q.ExecContext(ctx, `INSERT INTO review_queue_versions(project_id,id,queue_json) VALUES(?,?,?)
+ ON CONFLICT(project_id,id) DO NOTHING`, project, id, string(body))
+	if err != nil {
 		return "", err
+	}
+	count, err := result.RowsAffected()
+	if err != nil {
+		return "", err
+	}
+	if count == 0 {
+		var retained string
+		err = q.QueryRowContext(ctx, `SELECT queue_json FROM review_queue_versions
+ WHERE project_id=? AND id=?`, project, id).Scan(&retained)
+		if errors.Is(err, sql.ErrNoRows) || err == nil && retained != string(body) {
+			return "", historyInconsistent()
+		}
+		if err != nil {
+			return "", err
+		}
 	}
 	return id, nil
 }
@@ -288,6 +318,27 @@ func ValidateDeliverySnapshotLinks(ctx context.Context, q HistoryQuery) error {
 	return err
 }
 
+// ErrQueueMembershipInconsistent signals invalid retained content, not a failed
+// storage read. Backup inventory uses this distinction when classifying errors.
+var ErrQueueMembershipInconsistent = errors.New("retained queue membership is inconsistent")
+
+// ValidateInlineQueueConfigurationSnapshot checks an unstamped predecessor
+// without accessing membership tables absent from that layout.
+func ValidateInlineQueueConfigurationSnapshot(ctx context.Context, q HistoryQuery) error {
+	var hasReference bool
+	err := q.QueryRowContext(ctx, `SELECT EXISTS(
+ SELECT 1 FROM (
+ SELECT CASE WHEN json_valid(body_json) THEN CASE WHEN json_type(body_json,'$.queue')='text'
+ THEN json_extract(body_json,'$.queue') END END AS queue FROM review_execution_config
+ )
+ WHERE length(queue)=64 AND length(CAST(queue AS BLOB))=64 AND queue NOT GLOB '*[^0-9a-fA-F]*'
+)`).Scan(&hasReference)
+	if err == nil && hasReference {
+		return ErrQueueMembershipInconsistent
+	}
+	return err
+}
+
 func ValidateQueueMembershipSnapshot(ctx context.Context, q HistoryQuery, configurations bool) error {
 	rows, err := q.QueryContext(ctx, `SELECT id,queue_json FROM review_queue_versions`)
 	if err != nil {
@@ -301,7 +352,7 @@ func ValidateQueueMembershipSnapshot(ctx context.Context, q HistoryQuery, config
 			return err
 		}
 		if _, err := decodeQueueMembership(version, body); err != nil {
-			return err
+			return ErrQueueMembershipInconsistent
 		}
 	}
 	if err := rows.Err(); err != nil {
@@ -313,7 +364,7 @@ func ValidateQueueMembershipSnapshot(ctx context.Context, q HistoryQuery, config
  AND NOT EXISTS(SELECT 1 FROM review_queue_snapshots qs
  WHERE (qs.project_id,qs.snapshot_id)=(s.project_id,s.snapshot_id)))`).Scan(&missing)
 	if err == nil && missing {
-		return historyInconsistent()
+		return ErrQueueMembershipInconsistent
 	}
 	if err != nil || !configurations {
 		return err
@@ -326,7 +377,7 @@ func ValidateQueueMembershipSnapshot(ctx context.Context, q HistoryQuery, config
  AND v.id=(CASE WHEN json_valid(c.body_json) THEN json_extract(c.body_json,'$.queue') END))
 )`).Scan(&missing)
 	if err == nil && missing {
-		return historyInconsistent()
+		return ErrQueueMembershipInconsistent
 	}
 	return err
 }
