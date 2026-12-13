@@ -300,7 +300,7 @@ func (s *Store) UnsubscribeConnectorEvent(ctx context.Context, token, expected, 
 	err := s.BackgroundWrite(ctx, func(ctx context.Context, tx *sql.Tx) error {
 		credential, pin, err := resolveNativeBearer(ctx, tx, tokenHash(token), strings.HasPrefix(token, OAuthAccessPrefix))
 		if err != nil {
-			return connectorEventUnsubscribeAccessError(err)
+			return err
 		}
 		if !credential.connector || !s.matchesConnectorIdentity(pin, expected) {
 			return nil

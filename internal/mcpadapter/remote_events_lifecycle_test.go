@@ -11,6 +11,7 @@ import (
 	"io"
 	"math"
 	"net/http"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -115,4 +116,46 @@ func TestEventVerificationObservesSignedChallengeThroughFakeClient(t *testing.T)
 	if err := d.verify(t.Context(), "fixture-credential", callback, secret, id); err != nil || seen != 1 {
 		t.Fatalf("successful verification did not observe the signed challenge: seen=%d err=%v", seen, err)
 	}
+}
+
+func TestEventDispatcherCloseStopsLocalWorkers(t *testing.T) {
+	store := openLocalEventTestStore(t)
+	if err := store.EnsureConnectorEventsSchema(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	d := newEventDispatcher(t.Context(), store)
+	d.start()
+	d.close()
+	d.ensure(core.ConnectorEventKey{ID: "ordinary"})
+	if d.lifetime.Err() != context.Canceled || t.Context().Err() != nil || len(d.running) != 0 {
+		t.Fatal("close did not settle dispatcher while leaving its parent alive")
+	}
+}
+
+func TestEventAttentionCountsAllDistinctJobsBeforeIDLimit(t *testing.T) {
+	store := openLocalEventTestStore(t)
+	d := eventDispatcher{store: store}
+	var items []core.ConnectorAttention
+	for i := 0; i < eventIDsInPayload+2; i++ {
+		id := fmt.Sprint(i)
+		items = append(items, core.ConnectorAttention{Kind: "job", ID: id}, core.ConnectorAttention{Kind: "job", ID: id})
+	}
+	payload := d.attentionPayload(t.Context(), core.ConnectorEventSubscription{ProjectID: "ordinary-project"}, items)
+	if payload["jobs_ready"] != eventIDsInPayload+2 || len(payload["job_ids"].([]string)) != eventIDsInPayload {
+		t.Fatal("expected complete distinct count and bounded ID list")
+	}
+}
+
+func openLocalEventTestStore(t *testing.T) *core.Store {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	store, err := core.Open(t.Context(), dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { store.Close() })
+	return store
 }

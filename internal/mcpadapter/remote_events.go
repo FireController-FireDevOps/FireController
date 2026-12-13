@@ -292,20 +292,32 @@ type eventDispatcher struct {
 	settle, settleCap, minInterval time.Duration
 
 	lifecycle sync.Mutex // orders store writes with their loop changes
+	cancel    context.CancelFunc
+	workers   sync.WaitGroup
 	mu        sync.Mutex
 	running   map[core.ConnectorEventKey]*eventLoop
 	verified  map[string]time.Time
 }
 
 func newEventDispatcher(lifetime context.Context, store *core.Store) *eventDispatcher {
-	return &eventDispatcher{store: store, lifetime: lifetime, client: newCallbackClient(), now: eventNow,
+	ctx, cancel := context.WithCancel(lifetime)
+	return &eventDispatcher{store: store, lifetime: ctx, cancel: cancel, client: newCallbackClient(), now: eventNow,
 		settle: eventSettle, settleCap: eventSettleCap, minInterval: eventMinInterval,
 		running: map[core.ConnectorEventKey]*eventLoop{}, verified: map[string]time.Time{}}
 }
 
 // start resumes delivery for every stored subscription.
 func (d *eventDispatcher) start() {
-	go resumeEventSubscriptions(d.lifetime, eventStorageRetry, d.store.ConnectorEventSubscriptions, d.ensure)
+	d.workers.Go(func() {
+		resumeEventSubscriptions(d.lifetime, eventStorageRetry, d.store.ConnectorEventSubscriptions, d.ensure)
+	})
+}
+
+func (d *eventDispatcher) close() {
+	d.mu.Lock()
+	d.cancel()
+	d.mu.Unlock()
+	d.workers.Wait()
 }
 
 func resumeEventSubscriptions(ctx context.Context, delay time.Duration, list func(context.Context) ([]core.ConnectorEventSubscription, error), ensure func(core.ConnectorEventKey)) {
@@ -345,7 +357,7 @@ func (d *eventDispatcher) startLoopLocked(key core.ConnectorEventKey) {
 	ctx, cancel := context.WithCancel(d.lifetime)
 	loop := &eventLoop{cancel: cancel}
 	d.running[key] = loop
-	go func() {
+	d.workers.Go(func() {
 		defer func() {
 			cancel()
 			d.mu.Lock()
@@ -356,7 +368,7 @@ func (d *eventDispatcher) startLoopLocked(key core.ConnectorEventKey) {
 			}
 		}()
 		d.run(ctx, key)
-	}()
+	})
 }
 
 func (d *eventDispatcher) stop(key core.ConnectorEventKey) {
@@ -581,7 +593,8 @@ func (d *eventDispatcher) attentionPayload(ctx context.Context, sub core.Connect
 		project = sub.ProjectID
 	}
 	messageIDs, jobIDs := []string{}, []string{}
-	messages, jobs := 0, 0
+	messages := 0
+	seenJobs := make(map[string]struct{})
 	for _, item := range items {
 		if item.Kind == "message" {
 			messages++
@@ -589,12 +602,16 @@ func (d *eventDispatcher) attentionPayload(ctx context.Context, sub core.Connect
 				messageIDs = append(messageIDs, item.ID)
 			}
 		} else {
-			jobs++
-			if len(jobIDs) < eventIDsInPayload && !containsString(jobIDs, item.ID) {
+			if _, seen := seenJobs[item.ID]; seen {
+				continue
+			}
+			seenJobs[item.ID] = struct{}{}
+			if len(jobIDs) < eventIDsInPayload {
 				jobIDs = append(jobIDs, item.ID)
 			}
 		}
 	}
+	jobs := len(seenJobs)
 	more := ""
 	if len(items) == eventPageLimit {
 		more = " or more"
@@ -608,15 +625,6 @@ func (d *eventDispatcher) attentionPayload(ctx context.Context, sub core.Connect
 // retained subscription does not pin that mode across connector changes.
 func attentionReadGuidance(project, worker string) string {
 	return fmt.Sprintf("Read them with inbox_list and jobs_assigned. If the tool requires project, use %s. If it accepts as_worker, use %s.", project, worker)
-}
-
-func containsString(values []string, value string) bool {
-	for _, v := range values {
-		if v == value {
-			return true
-		}
-	}
-	return false
 }
 
 func (d *eventDispatcher) buildPendingEvent(ctx context.Context, sub core.ConnectorEventSubscription, items []core.ConnectorAttention, head int64) core.ConnectorEventPending {

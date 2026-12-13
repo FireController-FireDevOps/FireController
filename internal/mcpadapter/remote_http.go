@@ -206,7 +206,10 @@ func NewRemoteHandler(lifetime context.Context, store *core.Store, c RemoteConfi
 		}
 		streamable.ServeHTTP(privateRemoteResponse{w}, r)
 	})
-	return handler, remote.pool.Close, nil
+	return handler, func() {
+		remote.events.close()
+		remote.pool.Close()
+	}, nil
 }
 
 // The SDK sets cache directives for event streams. Preserve no-store for

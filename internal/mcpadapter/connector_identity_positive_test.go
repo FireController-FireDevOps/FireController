@@ -114,6 +114,12 @@ func TestConnectorUnsubscribeUsesSavedWorkerAfterRosterExpansion(t *testing.T) {
 	if got := remove("", original); got != original.Key() {
 		t.Fatal("omitted worker did not remove the exact saved creation")
 	}
+	for _, sub := range []core.ConnectorEventSubscription{original, other} {
+		_, found, err := f.store.ConnectorEventPending(ctx, sub.Key())
+		if err != nil || found != (sub.Key() == other.Key()) {
+			t.Fatalf("unexpected persisted state after unsubscribing: found=%v err=%v", found, err)
+		}
+	}
 	if got := remove("", original); got != (core.ConnectorEventKey{}) {
 		t.Fatal("ordinary repeat cancellation should find no remaining match")
 	}
