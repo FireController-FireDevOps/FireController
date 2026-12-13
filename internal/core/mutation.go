@@ -357,15 +357,6 @@ func appendEvent(ctx context.Context, tx *sql.Tx, scope Scope, eventType, resour
 		if projectEventType(eventType) {
 			changes.topics[messageTopic{project: scope.ProjectID, feed: projectFeed}] = struct{}{}
 		}
-		if eventType == "job.ready" {
-			var recipient struct {
-				Worker string `json:"recipient_worker_id"`
-			}
-			if json.Unmarshal(data, &recipient) == nil && recipient.Worker != "" {
-				target := Scope{ProjectID: scope.ProjectID, WorkerID: recipient.Worker}
-				changes.topics[messageNotificationTopic(target, true, true)] = struct{}{}
-			}
-		}
 		assignment := eventType == "job.assigned" || eventType == "job.unassigned"
 		if assignment || eventType == inboxResyncEvent || eventType == "message.sent" || eventType == "message.seen" || eventType == "message.acknowledged" {
 			var keys map[string]json.RawMessage
