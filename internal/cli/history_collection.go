@@ -235,15 +235,13 @@ func exportHistoryPage(ctx context.Context, h *historyInvocation, capture client
 	if err := ctx.Err(); err != nil {
 		return receipt, err
 	}
-	file, err := os.CreateTemp(h.outputDirectory, ".fc-history-*")
+	file, err := createHistoryExportFile(h.outputDirectory)
 	if err != nil {
 		return receipt, failure("export_failed")
 	}
-	defer file.Close()
 	defer os.Remove(file.Name())
-	if err = file.Chmod(0600); err == nil {
-		_, err = file.Write(data)
-	}
+	defer file.Close()
+	_, err = file.Write(data)
 	if err == nil {
 		err = file.Sync()
 	}
