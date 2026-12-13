@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
 """Plan and run the main workflow's duration-balanced Go race shards."""
 import argparse
+import importlib
 import json
 import math
 import os
 import re
 import subprocess
 import sys
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -20,6 +22,8 @@ SPLIT_PACKAGES = {MODULE + "/internal/" + p for p in ("backup", "reviewexec", "r
 UNKNOWN_PACKAGE_SECONDS = 30.0
 UNKNOWN_TESTS_SECONDS = 10.0
 NAME = re.compile(r"(?:Test|Example|Fuzz)\w*")
+PACKAGE_NAME = re.compile(r"[\w./-]+", re.ASCII)
+NONSPACE = re.compile(r"\S")
 
 
 def relative_package(package):
@@ -98,12 +102,12 @@ def units_for(packages, durations):
             yield Unit(package, seconds)
 
 
-def pack(units):
+def pack(units, count=SHARDS):
     """Use the develop planner's deterministic longest-processing-time-first rule."""
-    loads = [0.0] * SHARDS
+    loads = [0.0] * count
     bins = [[] for _ in loads]
     for unit in sorted(units, key=lambda u: (-u.seconds, u.package, u.test, u.remainder)):
-        shard = min(range(SHARDS), key=lambda index: (loads[index], index))
+        shard = min(range(count), key=lambda index: (loads[index], index))
         bins[shard].append(unit)
         loads[shard] += unit.seconds
     return bins
@@ -146,12 +150,19 @@ def invocations(units, durations):
     return sorted(calls, key=lambda c: (not c.remainder, -c.seconds, c.package))
 
 
-def packages_from(go):
-    packages = subprocess.check_output([go, "list", "./..."], cwd=ROOT, text=True).splitlines()
-    if not packages or len(packages) != len(set(packages)) or any(
-        p != MODULE and not p.startswith(MODULE + "/") for p in packages
-    ):
+def module_package(package):
+    return package == MODULE or package.startswith(MODULE + "/")
+
+
+def packages_from(go, selected=()):
+    args = ["-mod=readonly", "-race", *selected] if selected else ["./..."]
+    if selected and any(not module_package(package) or not PACKAGE_NAME.fullmatch(package) for package in selected):
+        raise ValueError("invalid scoped Go package")
+    packages = subprocess.check_output([go, "list", *args], cwd=ROOT, text=True).splitlines()
+    if not packages or len(packages) != len(set(packages)) or any(not module_package(p) for p in packages):
         raise ValueError("empty, duplicate or unexpected Go package inventory")
+    if selected and set(packages) != set(selected):
+        raise ValueError("scoped Go package inventory changed")
     return packages
 
 
@@ -209,6 +220,92 @@ def run_changed(go, base, timeout):
     print("Checking " + ", ".join(sorted(selected)), flush=True)
     cmd = [go, "test", "-p=2", "-timeout=" + timeout, *sorted(selected)]
     return subprocess.run(cmd, cwd=ROOT).returncode
+
+
+def race_inventory(go, root):
+    """Ordinary packages and their active sources, embeds and imports for Linux CI."""
+    fields = ("GoFiles", "CgoFiles", "TestGoFiles", "XTestGoFiles", "EmbedFiles", "TestEmbedFiles", "XTestEmbedFiles")
+    output = subprocess.check_output(
+        [go, "list", "-mod=readonly", "-race", "-json", "./..."],
+        cwd=root, text=True, timeout=70,
+    )
+    packages, owners = {}, {}
+    decode = json.JSONDecoder().raw_decode
+    offset = 0
+    while (start := NONSPACE.search(output, offset)) is not None:
+        record, offset = decode(output, start.start())
+        package = record["ImportPath"]
+        if not module_package(package) or not PACKAGE_NAME.fullmatch(package) or package in packages:
+            raise ValueError("invalid or duplicate Go package")
+        directory = Path(record["Dir"]).relative_to(root)
+        packages[package] = set().union(*(record.get(field) or () for field in ("Imports", "TestImports", "XTestImports")))
+        for field in fields:
+            for name in record.get(field) or ():
+                owners.setdefault((directory / name).as_posix(), set()).add(package)
+    if not packages:
+        raise ValueError("empty Go package inventory")
+    return packages, owners
+
+
+def affected_packages(changes, before, after, docs_eligible):
+    old_packages, old_owners = before
+    new_packages, new_owners = after
+    selected = set()
+    for status, path in changes:
+        if status in ("A", "M") and docs_eligible(path):
+            continue
+        if path.startswith((".github/", "tools/", "webapp/", "internal/webui/assets/")):
+            raise ValueError(f"shared build or CI input changed: {path!r}")
+        if (status not in ("A", "M", "D")
+                or status != "A" and path not in old_owners
+                or status != "D" and path not in new_owners):
+            raise ValueError(f"no exact race package mapping for {path!r}")
+        selected.update(old_owners.get(path, ()))
+        selected.update(new_owners.get(path, ()))
+    if not selected:
+        raise ValueError("no affected Go packages")
+    selected = with_dependents(selected, (old_packages, new_packages))
+    if not selected <= new_packages.keys():
+        raise ValueError("a selected package was removed")
+    return sorted(selected)
+
+
+def pr_race_scope(go, base, head, pr_head, max_shards):
+    """Print a complete scoped matrix or fail so CI uses its full matrix."""
+    checks = importlib.import_module("development-checks")
+
+    def git(*args):
+        return subprocess.check_output(["git", *args], cwd=ROOT, text=True, timeout=30).strip()
+
+    if not all(re.fullmatch(r"[0-9a-f]{40}", sha) for sha in (base, head, pr_head)):
+        raise ValueError("missing exact comparison")
+    # A shallow Actions checkout hides parents from git log/show.
+    headers = git("cat-file", "commit", head).split("\n\n", 1)[0].splitlines()
+    parents = [line.removeprefix("parent ") for line in headers if line.startswith("parent ")]
+    if git("rev-parse", "HEAD") != head or parents != [base, pr_head]:
+        raise ValueError("checkout is not the expected PR merge")
+    changes = checks.diff(base, head, cwd=ROOT)
+    if any(path in ("go.mod", "go.sum") for _, path in changes):
+        raise ValueError("Go module inputs changed")
+    with tempfile.TemporaryDirectory(prefix="fc-race-base-") as directory:
+        git("worktree", "add", "--quiet", "--detach", directory, base)
+        try:
+            before = race_inventory(go, Path(directory))
+            after = race_inventory(go, ROOT)
+        finally:
+            git("worktree", "remove", "--force", directory)
+    selected = affected_packages(changes, before, after, checks.docs_eligible)
+    if len(selected) == len(after[0]):
+        raise ValueError("the affected packages cover the full suite")
+    durations = with_declared(load_durations())
+    seconds = sum(durations.get(p, (UNKNOWN_PACKAGE_SECONDS, {}))[0] for p in selected)
+    shards = min(max_shards, max(1, math.ceil(seconds / 480)))
+    units = list(units_for(selected, durations))
+    shards = min(shards, len(units))
+    if not all(pack(units, shards)):
+        raise ValueError("the scoped race matrix contains an empty shard")
+    print("packages=" + " ".join(selected))
+    print("shards=" + json.dumps(list(range(shards)), separators=(",", ":")))
 
 
 def read_event(line):
@@ -269,9 +366,15 @@ def record(directory, output, run_id):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
+    scope = sub.add_parser("pr-race-scope", help="plan only affected race packages from an exact PR merge")
+    scope.add_argument("--base", required=True)
+    scope.add_argument("--head", required=True)
+    scope.add_argument("--pr-head", required=True)
     for command in ("plan", "run"):
         shard = sub.add_parser(command)
         shard.add_argument("--shard", type=int, choices=range(SHARDS), required=True)
+        shard.add_argument("--shards", type=int, choices=range(1, SHARDS + 1), default=SHARDS)
+        shard.add_argument("--packages", nargs="+", default=())
         if command == "run":
             shard.add_argument("--logs", type=Path, required=True)
     changed = sub.add_parser("changed", help="run local plain tests for changed and importing packages")
@@ -288,8 +391,13 @@ def main():
         go = os.environ.get("GO", "go")
         if args.command == "changed":
             return run_changed(go, args.base, args.timeout)
+        if args.command == "pr-race-scope":
+            pr_race_scope(go, args.base, args.head, args.pr_head, SHARDS)
+            return 0
+        if args.shard >= args.shards or (not args.packages and args.shards != SHARDS):
+            raise ValueError("invalid shard count for the selected packages")
         durations = with_declared(load_durations())
-        calls = invocations(pack(units_for(packages_from(go), durations))[args.shard], durations)
+        calls = invocations(pack(units_for(packages_from(go, args.packages), durations), args.shards)[args.shard], durations)
         if not calls:
             raise ValueError(f"empty Go race shard {args.shard}")
         if args.command == "plan":
@@ -297,7 +405,7 @@ def main():
                 print(json.dumps(call.__dict__))
             return 0
         return run_shard(go, calls, args.logs)
-    except (ValueError, OSError, subprocess.CalledProcessError) as error:
+    except (ValueError, OSError, subprocess.SubprocessError, TypeError, KeyError) as error:
         parser.exit(1, f"Go race planning failed: {error}\n")
 
 

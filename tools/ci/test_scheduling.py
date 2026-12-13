@@ -1,5 +1,6 @@
 """Contract checks and a bounded model, not a claim about hosted runner timing."""
 from collections import Counter
+import json
 from pathlib import Path
 import re
 import unittest
@@ -70,12 +71,18 @@ def inventory(text):
     for job, block in jobs.items():
         assert f'    name: {expected_names[job]}\n' in block
         mandatory = block.split('      - name: Collate race timings\n', 1)[0] if job == 'linux' else block
-        assert 'continue-on-error:' not in mandatory
+        if job == 'changes':
+            optional_setup = mandatory.split('        id: race_go\n', 1)[1].split('      - name:', 1)[0]
+            assert 'if: steps.race_base.outputs.verified' in optional_setup
+            assert optional_setup.count('continue-on-error: true') == 1
+            assert mandatory.count('continue-on-error:') == 1
+        else:
+            assert 'continue-on-error:' not in mandatory
         if job == 'linux':
             timing = block.removeprefix(mandatory)
             assert re.findall(r'^      - name: (.+)$', timing, re.M) == ['Collate race timings', 'Upload race timings']
             assert timing.count('continue-on-error: true') == 2
-            assert timing.count('if: ${{ success() }}') == 2
+            assert timing.count("if: ${{ success() && needs.changes.outputs.race_packages == '' }}") == 2
         assert not key('ref', r'\s+').search(block), 'Checkout must retain the event revision'
         assert not key('max-parallel', r'\s+').search(block)
         assert not key('concurrency').search(block), f'job {job} must not join a shared lane'
@@ -88,7 +95,15 @@ def inventory(text):
                 assert re.search(r'^    runs-on: \$\{\{ matrix\.os \}\}$', block, re.M), 'native smoke must run on its matrix OS'
                 matrix = matrix.split('    env:', 1)[0]
             assert set(re.findall(r'^        ([\w-]+)[ \t]*:', matrix, re.M)) == {axis}
-            values = re.search(r'^        '+axis+r': \[([^]]+)\]$', block, re.M)[1].split(', ')
+            if job == 'linux':
+                full = re.search(
+                    r"^        shard: \$\{\{ fromJSON\(needs.changes.outputs.race_shards \|\| '(\[[0-9,]+\])'\) \}\}$",
+                    matrix, re.M,
+                )
+                assert full is not None
+                values = [str(index) for index in json.loads(full[1])]
+            else:
+                values = re.search(r'^        os: \[([^]]+)\]$', matrix, re.M)[1].split(', ')
             assert len(values) == len(set(values))
             for value in values:
                 result.append((expected_names[job].replace('${{ matrix.'+axis+' }}', value), job))

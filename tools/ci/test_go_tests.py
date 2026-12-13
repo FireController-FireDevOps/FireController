@@ -21,6 +21,65 @@ SPEC.loader.exec_module(GO)
 
 
 class SelectionTests(unittest.TestCase):
+    def test_pr_race_closure_uses_both_trees_and_falls_back_for_unmapped_changes(self):
+        prefix = GO.MODULE + "/"
+        core, client, daemon, tool = (prefix + part for part in ("internal/core", "internal/client", "cmd/fcd", "cmd/tool"))
+        owners = {"internal/core/service.go": {core}, "cmd/fcd/server_test.go": {daemon},
+                  "internal/core/schema.sql": {core}}
+        # A test-only importer lost its edge in the candidate. The base still
+        # connects it to core, and the candidate adds the daemon's import.
+        before = ({core: set(), client: {core}, daemon: set(), tool: set()}, owners)
+        after = ({core: set(), client: set(), daemon: {client}, tool: set()}, owners)
+        for status, path, expected in [
+            ("M", "cmd/fcd/server_test.go", {daemon}),
+            ("M", "internal/core/service.go", {core, client, daemon}),
+            ("M", "internal/core/schema.sql", {core, client, daemon}),
+        ]:
+            with self.subTest(path=path):
+                self.assertEqual(GO.affected_packages([(status, path)], before, after, lambda _: False), sorted(expected))
+        for change in [[], [("M", "go.mod")], [("M", "tools/ci/README.md")],
+                       [("M", "cmd/fcd/unknown.json")], [("T", "cmd/fcd/server_test.go")]]:
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                GO.affected_packages(change, before, after, lambda _: False)
+
+    def test_pr_race_scope_checks_the_merge_parents_in_a_shallow_checkout(self):
+        prefix = GO.MODULE + "/"
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source, shallow = root / "source", root / "shallow"
+
+            def git(cwd, *args):
+                return subprocess.check_output(["git", "-C", str(cwd), *args], text=True).strip()
+
+            git(root, "init", "-q", str(source))
+            git(source, "config", "user.name", "CI fixture")
+            git(source, "config", "user.email", "ci@example.invalid")
+            daemon = source / "cmd/fcd/main.go"
+            daemon.parent.mkdir(parents=True)
+            daemon.write_text("package main\n")
+            git(source, "add", ".")
+            git(source, "commit", "-qm", "base")
+            base = git(source, "rev-parse", "HEAD")
+            daemon.write_text("package main\n\nfunc main() {}\n")
+            git(source, "commit", "-qam", "daemon")
+            head = git(source, "rev-parse", "HEAD")
+            tree = git(source, "rev-parse", "HEAD^{tree}")
+            merge = git(source, "commit-tree", tree, "-p", base, "-p", head, "-m", "merge")
+            git(source, "branch", "merge", merge)
+            git(root, "clone", "-q", "--depth=1", "--branch", "merge", source.as_uri(), str(shallow))
+            git(shallow, "fetch", "-q", "--depth=1", "origin", base)
+            daemon_pkg = prefix + "cmd/fcd"
+            inventory = ({daemon_pkg: set(), prefix + "cmd/fc": set()}, {"cmd/fcd/main.go": {daemon_pkg}})
+            output = io.StringIO()
+            with (mock.patch.object(GO, "ROOT", shallow),
+                  mock.patch.object(GO, "race_inventory", return_value=inventory),
+                  mock.patch.object(GO, "load_durations", return_value={daemon_pkg: (3000, {})})):
+                with contextlib.redirect_stdout(output):
+                    GO.pr_race_scope("go", base, merge, head, 12)
+                self.assertEqual(output.getvalue(), f"packages={daemon_pkg}\nshards=[0]\n")
+                with self.assertRaisesRegex(ValueError, "expected PR merge"):
+                    GO.pr_race_scope("go", base, merge, base, 12)
+
     def test_changed_local_files_select_reverse_imports_and_fall_back_for_shared_changes(self):
         leaf = GO.MODULE + "/internal/leaf"
         importer = GO.MODULE + "/internal/importer"
@@ -143,11 +202,12 @@ func TestNew(t *testing.T) { t.Log("remainder case passed") }
 
     def test_workflow_has_every_slice_and_requires_each_independent_job(self):
         workflow = (ROOT / ".github/workflows/ci.yml").read_text()
-        matrix = re.search(r"^        shard: \[([^\]]+)\]$", workflow, re.MULTILINE)
-        self.assertIsNotNone(matrix, "Explicit matrix inventory is required")
-        actual = [name.strip() for name in matrix[1].split(",")]
-        self.assertEqual(len(actual), len(set(actual)))
-        self.assertEqual(set(actual), set(map(str, range(GO.SHARDS))))
+        matrix = re.search(
+            r"^        shard: \$\{\{ fromJSON\(needs.changes.outputs.race_shards \|\| '(\[[0-9,]+\])'\) \}\}$",
+            workflow, re.MULTILINE,
+        )
+        self.assertIsNotNone(matrix, "Explicit full fallback matrix is required")
+        self.assertEqual(json.loads(matrix[1]), list(range(GO.SHARDS)))
         jobs = set(re.findall(r"^  ([\w-]+):$", workflow.split("\njobs:\n", 1)[1], re.MULTILINE))
         self.assertEqual(jobs, {"changes", "static", "linux", "qualification", "native-smoke", "validate"})
         gate = workflow.split("\n  validate:\n", 1)[1]
@@ -162,7 +222,7 @@ func TestNew(t *testing.T) { t.Log("remainder case passed") }
         static = workflow.split("\n  static:\n", 1)[1].split("\n  linux:\n", 1)[0]
         linux = workflow.split("\n  linux:\n", 1)[1].split("\n  qualification:\n", 1)[0]
         self.assertEqual(len(re.findall(r"^        run: make vet$", static, re.MULTILINE)), 1)
-        self.assertIn('run: python3 tools/ci/go-tests.py run --shard "$SHARD"', linux)
+        self.assertIn('python3 tools/ci/go-tests.py run --shard "$SHARD"', linux)
         self.assertNotIn("vet", linux)
         self.assertIn("run: make workflow-check ci-selection-check fmt-check docs-check browser-check", workflow)
         for command in ["make build", "make smoke", "make browser-smoke", 'make offsite-smoke RCLONE="$RUNNER_TEMP/rclone"']:
@@ -188,7 +248,8 @@ func TestNew(t *testing.T) { t.Log("remainder case passed") }
         workflow = (ROOT / ".github/workflows/ci.yml").read_text()
         gate = workflow.split("\n  validate:\n", 1)[1]
         script = gate.split("        run: |\n", 1)[1]
-        env = dict(CHANGES_RESULT="success", STATIC_RESULT="success", LINUX_RESULT="success", QUALIFICATION_RESULT="success", NATIVE_RESULT="success", DOCS_ONLY="false")
+        env = dict(CHANGES_RESULT="success", STATIC_RESULT="success", LINUX_RESULT="success", QUALIFICATION_RESULT="success", NATIVE_RESULT="success", DOCS_ONLY="false", EVENT_NAME="pull_request", BASE_REF="main",
+                   SAME_REPOSITORY="true", RACE_PACKAGES="", RACE_SHARDS="")
         def accepted(values):
             return subprocess.run(["bash", "-e", "-c", script], env=values, capture_output=True).returncode == 0
         self.assertTrue(accepted(env))
@@ -196,6 +257,19 @@ func TestNew(t *testing.T) { t.Log("remainder case passed") }
             for outcome in ["failure", "cancelled", "skipped", "", "timed_out", "neutral"]:
                 with self.subTest(family=family, outcome=outcome):
                     self.assertFalse(accepted(env | {family: outcome}))
+
+        scoped = {"RACE_PACKAGES": GO.MODULE + "/cmd/fc", "RACE_SHARDS": "[0]"}
+        self.assertTrue(accepted(env | scoped | {"BASE_REF": "reslice-stack"}))
+        for forbidden in [
+            {}, {"BASE_REF": "develop"}, {"BASE_REF": "reslice-stack", "EVENT_NAME": "push"},
+            {"BASE_REF": "reslice-stack", "SAME_REPOSITORY": "false"},
+            {"BASE_REF": "reslice-stack", "RACE_PACKAGES": ""},
+            {"BASE_REF": "reslice-stack", "RACE_SHARDS": ""},
+            {"BASE_REF": "reslice-stack", "DOCS_ONLY": "true", "LINUX_RESULT": "skipped",
+             "NATIVE_RESULT": "skipped", "QUALIFICATION_RESULT": "skipped"},
+        ]:
+            with self.subTest(forbidden=forbidden):
+                self.assertFalse(accepted(env | scoped | forbidden))
 
 
 

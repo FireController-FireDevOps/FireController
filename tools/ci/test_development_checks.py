@@ -115,7 +115,7 @@ class DevelopmentChecksTests(unittest.TestCase):
         workflow = (SCRIPT.parents[2] / ".github/workflows/ci.yml").read_text()
         body = workflow.split("\njobs:\n", 1)[1]
         jobs = dict(re.findall(r"^  ([\w-]+):\n(.*?)(?=^  [\w-]+:\n|\Z)", body, re.M | re.S))
-        selector = jobs["changes"]
+        selector = jobs["changes"].split("      - name: Verify full race on the PR base\n", 1)[0]
         for fragment in ('&event=push&status=success&per_page=1" --jq \'.workflow_runs[0].head_sha // empty\'',
                          'runs?event=push&status=success&head_sha=$PR_BASE_SHA&per_page=1"',
                          'if [ "$found" = "$PR_BASE_SHA" ]; then base="$PR_BASE_SHA"; fi',
@@ -124,7 +124,7 @@ class DevelopmentChecksTests(unittest.TestCase):
                          'python3 tools/ci/development-checks.py --base "$base" --head "$GITHUB_SHA"'):
             self.assertIn(fragment, selector)
         assignments = [line.strip() for line in selector.splitlines()
-                       if re.search(r"(?<![\w$])(?:export\s+|local\s+|declare\s+)?base\s*=", line)]
+                       if not line.lstrip().startswith("printf ") and re.search(r"(?<![\w$])(?:export\s+|local\s+|declare\s+)?base\s*=", line)]
         reviewed = ["base=''", "base=\"$(timeout 20s gh api", 'if [ "$found" = "$PR_BASE_SHA" ]; then base="$PR_BASE_SHA"; fi',
                     "timeout 30s git fetch --no-tags --depth=1 origin \"$base\" || base=''"]
         for line in assignments:
@@ -137,7 +137,7 @@ class DevelopmentChecksTests(unittest.TestCase):
         """Execute the workflow's source-selection step with stubbed gh and git."""
         workflow = (SCRIPT.parents[2] / ".github/workflows/ci.yml").read_text()
         step = workflow.split("      - name: Select checks against a successfully qualified source\n", 1)[1]
-        body = step.split("        run: |\n", 1)[1].split("\n\n", 1)[0]
+        body = step.split("        run: |\n", 1)[1].split("\n      - name:", 1)[0]
         script = "\n".join(line[10:] for line in body.splitlines())
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -152,7 +152,11 @@ class DevelopmentChecksTests(unittest.TestCase):
                        EVENT_NAME=event, SOURCE_REF=ref, PR_BASE_SHA=pr_base, GITHUB_SHA="h" * 40,
                        GITHUB_OUTPUT=str(root / "out"), GITHUB_STEP_SUMMARY=str(root / "summary"))
             subprocess.run(["bash", "-e", "-c", script], cwd=root, env=env, check=True)
-            args = (root / "out").read_text().split("args=", 1)[1].split()
+            lines = (root / "out").read_text().splitlines()
+            args = next(line.removeprefix("args=") for line in lines if line.startswith("args=")).split()
+            emitted_base = next(line.removeprefix("base=") for line in lines if line.startswith("base="))
+            given_base = args[args.index("--base") + 1]
+            self.assertEqual(emitted_base, given_base if given_base != "--head" else "")
             return args[args.index("--base") + 1] if args[args.index("--base") + 1] != "--head" else "", args
 
     def test_selector_step_picks_only_a_verified_source(self):
@@ -222,7 +226,8 @@ class DevelopmentChecksTests(unittest.TestCase):
     def test_validation_accepts_skipped_tests_only_for_documentation(self):
         script = self.gate()
         full = dict(CHANGES_RESULT="success", STATIC_RESULT="success", LINUX_RESULT="success",
-                    QUALIFICATION_RESULT="success", NATIVE_RESULT="success", DOCS_ONLY="false")
+                    QUALIFICATION_RESULT="success", NATIVE_RESULT="success", DOCS_ONLY="false",
+                    RACE_PACKAGES="", RACE_SHARDS="")
         skipped = dict(LINUX_RESULT="skipped", QUALIFICATION_RESULT="skipped", NATIVE_RESULT="skipped")
 
         def accepted(env):
