@@ -300,10 +300,10 @@ func (m *Monitor) memory() finding {
 	return f
 }
 
-// cgroupMemory reads the cgroup v2 memory the kernel cannot reclaim: usage
-// minus file cache, active or inactive, except shmem, which has no backing
-// file without swap. The kubelet's working set (usage minus only inactive
-// file) counted SQLite's hot page cache as pressure: on 12 Dec 2026 it showed
+// cgroupMemory estimates cgroup v2 pressure as usage minus clean file
+// cache, active or inactive. Shared, dirty, and writeback pages stay counted.
+// The kubelet's working set (usage minus only inactive file) counted
+// SQLite's hot page cache as pressure: on 12 Dec 2026 it showed
 // 1308 of 1536 MiB while the process held about 180 MiB of anonymous memory,
 // and the kernel reclaims active file pages too before any OOM kill.
 func cgroupMemory(dir string) (uint64, uint64, error) {
@@ -331,23 +331,33 @@ func cgroupMemory(dir string) (uint64, uint64, error) {
 		return 0, 0, err
 	}
 	if stat, err := os.Open(filepath.Join(dir, "memory.stat")); err == nil {
-		var file, shmem uint64
+		var file, shmem, dirty, writeback uint64
 		scanner := bufio.NewScanner(stat)
 		for lines := 0; scanner.Scan() && lines < 64; lines++ {
 			name, value, _ := strings.Cut(scanner.Text(), " ")
-			if name == "file" || name == "shmem" {
+			switch name {
+			case "file", "shmem", "file_dirty", "file_writeback":
 				if n, err := strconv.ParseUint(value, 10, 64); err == nil {
-					if name == "file" {
+					switch name {
+					case "file":
 						file = n
-					} else {
+					case "shmem":
 						shmem = n
+					case "file_dirty":
+						dirty = n
+					case "file_writeback":
+						writeback = n
 					}
 				}
 			}
 		}
 		stat.Close()
-		if file > shmem && file-shmem <= used {
-			used -= file - shmem
+		clean := file
+		for _, retained := range [...]uint64{shmem, dirty, writeback} {
+			clean -= min(clean, retained)
+		}
+		if clean <= used {
+			used -= clean
 		}
 	}
 	return used, limit, nil
@@ -444,17 +454,22 @@ func (m *Monitor) push(ctx context.Context, now time.Time) error {
 		title, priority, body := "FireController critical: "+issue.Name(), "urgent", issue.Detail+" Issue "+issue.ID+" opened "+issue.FirstSeenAt+"."
 		column := "last_push_at"
 		if issue.State == "resolved" {
-			title, priority, body, column = "FireController cleared: "+issue.Name(), "default", "Resolved "+issue.ResolvedAt+" ("+issue.ResolutionNote+"). Issue "+issue.ID+".", "clear_pushed_at"
+			title, priority, body, column = "FireController cleared: "+issue.Name(), "default", "Resolved "+issue.ResolvedAt+". Issue "+issue.ID+".", "clear_pushed_at"
 		}
 		if err := m.config.Pusher.Send(ctx, title, priority, body); err != nil {
 			failed = err
 			continue
 		}
 		at := stamp(m.config.Now())
-		if err := m.store.BackgroundWrite(ctx, func(ctx context.Context, tx *sql.Tx) error {
+		// Finish bookkeeping for an already accepted push even if the tick is
+		// shutting down. A storage failure can still lead to duplicate delivery.
+		finalize, cancel := context.WithTimeout(context.WithoutCancel(ctx), pushTimeout)
+		err = m.store.BackgroundWrite(finalize, func(ctx context.Context, tx *sql.Tx) error {
 			_, err := tx.ExecContext(ctx, `UPDATE instance_health_issues SET `+column+`=? WHERE id=?`, at, issue.ID)
 			return err
-		}); err != nil {
+		})
+		cancel()
+		if err != nil {
 			return err
 		}
 	}

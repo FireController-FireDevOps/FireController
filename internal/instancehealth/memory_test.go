@@ -16,6 +16,8 @@ func TestCgroupMemoryLeavesOutReclaimableFileCache(t *testing.T) {
 		{"anon 179\nfile 1305\nactive_file 1105\ninactive_file 200\nshmem 0\n", 282},
 		{"anon 100\nfile 700\nshmem 300\n", 1187},
 		{"anon 800\n", 1587},
+		{"file 800\nshmem 40\nfile_dirty 600\nfile_writeback 140\n", 1567},
+		{"file 800\nshmem 60\nfile_dirty 600\nfile_writeback 170\n", 1587},
 		{"file 1587\nshmem 0\n", 0},
 		{"file 1588\nshmem 0\n", 1587},
 	} {

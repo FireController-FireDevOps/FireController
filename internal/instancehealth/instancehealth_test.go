@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -542,5 +543,52 @@ func TestPushPrioritizesDaemonIssuesAndSkipsResolvedQueueEntries(t *testing.T) {
 	}
 	if len(sent) != 2 || sent[0] != "FireController critical: restore_proof:first" || sent[1] != "FireController critical: controller_fault:reported" {
 		t.Fatal("push order or queued issue recheck failed", sent)
+	}
+}
+
+type captureHealthPush func(*http.Request) (*http.Response, error)
+
+func (capture captureHealthPush) RoundTrip(r *http.Request) (*http.Response, error) {
+	return capture(r)
+}
+
+func TestClearPushKeepsResolutionNotePrivateAndRecordsAcceptance(t *testing.T) {
+	f := setup(t)
+	now := time.Date(2026, 12, 4, 0, 0, 0, 0, time.UTC)
+	at := core.ReceiptTimestamp(now)
+	id := "health_issue_" + strings.Repeat("b", 32)
+	note := "operator-only resolved details"
+	_, err := f.store.DB().ExecContext(t.Context(), `INSERT INTO instance_health_issues
+ (id,kind,subject,severity,state,first_seen_at,last_seen_at,occurrences,detail,resolved_at,resolution_note,notified_at,reminders,last_reminder_at,last_push_at,clear_pushed_at)
+ VALUES (?,'restore_proof','fixture','critical','resolved',?,?,1,'details',?,?,'',0,'',?,'')`,
+		id, at, at, at, note, at)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	var body string
+	client := &http.Client{Transport: captureHealthPush(func(r *http.Request) (*http.Response, error) {
+		raw, err := io.ReadAll(r.Body)
+		if err != nil {
+			return nil, err
+		}
+		body = string(raw)
+		cancel()
+		return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody}, nil
+	})}
+	monitor := instancehealth.New(f.store, instancehealth.Config{
+		Pusher: instancehealth.NewPusher("https://unused.invalid", client),
+		Now:    func() time.Time { return now },
+	})
+	if err := monitor.Check(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if want := "Resolved " + at + ". Issue " + id + "."; body != want {
+		t.Fatalf("clear notice did not match its public fields: %q", body)
+	}
+	var stored, pushedAt string
+	if err := f.store.DB().QueryRowContext(t.Context(), `SELECT resolution_note,clear_pushed_at FROM instance_health_issues WHERE id=?`, id).Scan(&stored, &pushedAt); err != nil || stored != note || pushedAt != at {
+		t.Fatalf("private note or post-acceptance marker not retained: pushed=%q err=%v", pushedAt, err)
 	}
 }
