@@ -909,11 +909,25 @@ func TestControllerSnapshotRetainsNativeHandlingOrderAndPresence(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer reordered.Rollback()
-	next := reserveInboxFixtureEventSequence(t, reordered)
-	if _, err := reordered.ExecContext(t.Context(), `UPDATE events SET sequence=? WHERE sequence=?`, next, seen); err != nil {
+	lateSeen := reserveInboxFixtureEventSequence(t, reordered)
+	lateAck := reserveInboxFixtureEventSequence(t, reordered)
+	if _, err := reordered.ExecContext(t.Context(), `UPDATE events SET sequence=? WHERE sequence=?`, lateSeen, seen); err != nil {
 		t.Fatal(err)
 	}
-	requireInboxOrderRejection(t, reordered, "h.ack_seq<=h.seen_seq")
+	if err := inbox.ValidateNativeWorkerHandlingBoundary(t.Context(), reordered); err != nil {
+		t.Fatal("reorder changed the allocator or cutover invariant:", err)
+	}
+	if err := inbox.ValidateSnapshot(t.Context(), reordered); err == nil {
+		t.Fatal("snapshot accepted seen after acknowledgment")
+	}
+	// Keep the relocated seen event and the same reserved allocator. Moving
+	// only ACK after seen must restore validity, independent of SQL spelling.
+	if _, err := reordered.ExecContext(t.Context(), `UPDATE events SET sequence=? WHERE sequence=?`, lateAck, ack); err != nil {
+		t.Fatal(err)
+	}
+	if err := inbox.ValidateSnapshot(t.Context(), reordered); err != nil {
+		t.Fatal("snapshot refused the same relocated events after restoring handling order:", err)
+	}
 	if err := reordered.Rollback(); err != nil {
 		t.Fatal(err)
 	}
