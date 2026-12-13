@@ -42,7 +42,8 @@ class SelectionTests(unittest.TestCase):
             with self.subTest(change=change), self.assertRaises(ValueError):
                 GO.affected_packages(change, before, after, lambda _: False)
 
-    def test_pr_race_scope_checks_the_merge_parents_in_a_shallow_checkout(self):
+    @unittest.skipUnless(shutil.which(os.environ.get("GO", "go")), "go is not installed")
+    def test_pr_race_scope_checks_actual_packages_and_merge_parents_in_shallow_checkout(self):
         prefix = GO.MODULE + "/"
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -57,6 +58,10 @@ class SelectionTests(unittest.TestCase):
             daemon = source / "cmd/fcd/main.go"
             daemon.parent.mkdir(parents=True)
             daemon.write_text("package main\n")
+            (source / "go.mod").write_text(f"module {GO.MODULE}\n\ngo 1.27\n")
+            client = source / "cmd/fc"
+            client.mkdir()
+            (client / "main.go").write_text("package main\nfunc main() {}\n")
             git(source, "add", ".")
             git(source, "commit", "-qm", "base")
             base = git(source, "rev-parse", "HEAD")
@@ -69,16 +74,15 @@ class SelectionTests(unittest.TestCase):
             git(root, "clone", "-q", "--depth=1", "--branch", "merge", source.as_uri(), str(shallow))
             git(shallow, "fetch", "-q", "--depth=1", "origin", base)
             daemon_pkg = prefix + "cmd/fcd"
-            inventory = ({daemon_pkg: set(), prefix + "cmd/fc": set()}, {"cmd/fcd/main.go": {daemon_pkg}})
             output = io.StringIO()
+            go = os.environ.get("GO", "go")
             with (mock.patch.object(GO, "ROOT", shallow),
-                  mock.patch.object(GO, "race_inventory", return_value=inventory),
                   mock.patch.object(GO, "load_durations", return_value={daemon_pkg: (3000, {})})):
                 with contextlib.redirect_stdout(output):
-                    GO.pr_race_scope("go", base, merge, head, 12)
+                    GO.pr_race_scope(go, base, merge, head, 12)
                 self.assertEqual(output.getvalue(), f"packages={daemon_pkg}\nshards=[0]\n")
                 with self.assertRaisesRegex(ValueError, "expected PR merge"):
-                    GO.pr_race_scope("go", base, merge, base, 12)
+                    GO.pr_race_scope(go, base, merge, base, 12)
 
     def test_changed_local_files_select_reverse_imports_and_fall_back_for_shared_changes(self):
         leaf = GO.MODULE + "/internal/leaf"
