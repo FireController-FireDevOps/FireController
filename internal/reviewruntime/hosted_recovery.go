@@ -134,7 +134,7 @@ func (d *HostedDriver) observeAbandonedHostedCheck(ctx context.Context, candidat
 	if err != nil {
 		return
 	}
-	observeHostedCheck(ctx, d.recoveryReader(), d.engine, candidate.ProjectID, a, a.Anchor.Repository,
+	observeHostedCheck(ctx, d.abandonedCheckReader(), d.engine, candidate.ProjectID, a, a.Anchor.Repository,
 		reviewprovider.HostedTriggerRecovery{CommentID: triggerID, CreatedAt: triggerAt}, true)
 }
 
