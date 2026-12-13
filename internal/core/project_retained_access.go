@@ -44,11 +44,17 @@ func (s *Store) ReadRetainedProject(ctx context.Context, scope Scope, fn func(co
 func (s *Store) ReadRetainedProjectCredentials(ctx context.Context, scope Scope, fn func(context.Context, *sql.Tx, string) error) error {
 	scope.admin, scope.allowArchived = true, true
 	return s.ReadRetainedProject(ctx, scope, func(ctx context.Context, tx *sql.Tx) error {
-		id, err := s.AuthenticatedCredentialID(ctx, tx, scope)
+		// ReadRetainedProject has already checked administrative rights in
+		// this transaction. Resolve the same exact native bearer (including
+		// delegated OAuth), not its scope's legacy hash representation.
+		credential, err := credentialForScope(ctx, tx, scope)
 		if err != nil {
 			return err
 		}
-		return fn(ctx, tx, id)
+		if credential.principal != scope.PrincipalID {
+			return invalidBearer()
+		}
+		return fn(ctx, tx, credential.id)
 	})
 }
 

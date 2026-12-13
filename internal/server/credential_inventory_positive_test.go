@@ -10,7 +10,7 @@ func TestCredentialInventoryStaticGrantsAndAuthorizedSharedProjects(t *testing.T
 	first := f.project(t, "owner/one")
 	second := f.project(t, "owner/two")
 	manager := "synthetic-inventory-manager"
-	projectManagerGrant(t, f, first, manager)
+	managerID := projectManagerGrant(t, f, first, manager)
 	shared := f.grant(t, first, "synthetic-shared-inventory-grant", true)
 	require(t, request(f.handler, "POST", "/api/v1/projects/"+second+"/credentials/"+shared, f.admin, "share-inventory-grant", "", "{\"permissions\":[\"read\"]}"), http.StatusOK)
 	secondProject := require(t, request(f.handler, "GET", "/api/v1/projects/"+second, f.admin, "", "", ""), http.StatusOK)
@@ -43,4 +43,10 @@ func TestCredentialInventoryStaticGrantsAndAuthorizedSharedProjects(t *testing.T
 		t.Fatal(err)
 	}
 	check()
+	require(t, request(f.handler, "POST", "/api/v1/projects/"+second+"/credentials/"+managerID, f.admin,
+		"allow-manager-to-read-shared-project", "", `{"permissions":["read"]}`), http.StatusOK)
+	visible, _ := list(manager)["other_projects"].([]any)
+	if len(visible) != 1 || visible[0] != handle {
+		t.Fatal("manager with explicit read access did not see the shared project handle")
+	}
 }

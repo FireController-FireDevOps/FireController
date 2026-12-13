@@ -71,9 +71,25 @@ type OAuthClient struct {
 	secretHash   string
 }
 
-// RegisterOAuthClient stores an already validated registration. When the
-// bounded table is full, it reclaims the oldest clients with no usable grant.
-func (s *Store) RegisterOAuthClient(ctx context.Context, name, method string, redirects []string) (OAuthClient, string, error) {
+// OAuthPendingCodeLimit bounds the memory-only authorization code set and the
+// corresponding client exclusions passed to registration reclamation.
+const OAuthPendingCodeLimit = 256
+
+// RegisterOAuthClient stores an already validated registration. At capacity,
+// it reclaims clients with no usable grant or protected pending approval.
+func (s *Store) RegisterOAuthClient(ctx context.Context, name, method string, redirects []string, protected ...string) (OAuthClient, string, error) {
+	if len(protected) > OAuthPendingCodeLimit {
+		return OAuthClient{}, "", Fail("overloaded", "Client registration is temporarily unavailable.", 503)
+	}
+	for _, id := range protected {
+		if id == "" || len(id) > 128 {
+			return OAuthClient{}, "", Fail("internal_error", "Client registration is unavailable.", 500)
+		}
+	}
+	protectedJSON, err := json.Marshal(protected)
+	if err != nil {
+		return OAuthClient{}, "", err
+	}
 	id, err := oauthSecret("fcoc_")
 	if err != nil {
 		return OAuthClient{}, "", err
@@ -96,7 +112,7 @@ func (s *Store) RegisterOAuthClient(ctx context.Context, name, method string, re
 			return err
 		}
 		if count >= oauthClientLimit {
-			if err := s.reclaimInactiveOAuthClients(ctx, tx, count-oauthClientLimit+1); err != nil {
+			if err := s.reclaimInactiveOAuthClients(ctx, tx, count-oauthClientLimit+1, string(protectedJSON)); err != nil {
 				return err
 			}
 		}
@@ -112,7 +128,7 @@ func (s *Store) RegisterOAuthClient(ctx context.Context, name, method string, re
 // reclaimInactiveOAuthClients runs only at registration capacity. A live
 // access token protects its client even after the refresh expiry. All grants
 // on a candidate must be inactive; retirement preserves credential/event audit.
-func (s *Store) reclaimInactiveOAuthClients(ctx context.Context, tx *sql.Tx, needed int) error {
+func (s *Store) reclaimInactiveOAuthClients(ctx context.Context, tx *sql.Tx, needed int, protectedClientsJSON string) error {
 	now := ReceiptTimestamp(time.Now())
 	rows, err := tx.QueryContext(ctx, `WITH protected(client_id) AS MATERIALIZED (
 		SELECT g.client_id FROM oauth_grants g JOIN credentials c ON c.id=g.credential_id
@@ -121,9 +137,11 @@ func (s *Store) reclaimInactiveOAuthClients(ctx context.Context, tx *sql.Tx, nee
 		SELECT g.client_id FROM oauth_access_tokens a JOIN oauth_grants g ON g.id=a.grant_id
 			JOIN credentials c ON c.id=g.credential_id
 			WHERE a.expires_at>? AND g.revoked=0 AND c.revoked=0
+		UNION
+		SELECT value FROM json_each(?)
 	) SELECT c.client_id FROM oauth_clients c
 	WHERE NOT EXISTS(SELECT 1 FROM protected p WHERE p.client_id=c.client_id)
-	ORDER BY c.created_at,c.client_id LIMIT ?`, now, now, needed)
+	ORDER BY c.created_at,c.client_id LIMIT ?`, now, now, protectedClientsJSON, needed)
 	if err != nil {
 		return err
 	}
@@ -169,7 +187,7 @@ func (s *Store) reclaimInactiveOAuthClients(ctx context.Context, tx *sql.Tx, nee
 				return err
 			}
 			for _, g := range grants {
-				if err := s.revokeOAuthGrant(ctx, tx, g[0], g[1]); err != nil {
+				if err := s.revokeOAuthGrant(ctx, tx, g[0], g[1], ""); err != nil {
 					return err
 				}
 				if _, err := tx.ExecContext(ctx, `DELETE FROM oauth_grants WHERE id=? AND client_id=?`, g[0], id); err != nil {
@@ -223,10 +241,11 @@ type OAuthWorker struct {
 }
 
 type OAuthProject struct {
-	ID      string        `json:"id"`
-	Handle  string        `json:"handle"`
-	Name    string        `json:"name"`
-	Workers []OAuthWorker `json:"workers"`
+	ID           string        `json:"id"`
+	Handle       string        `json:"handle"`
+	Name         string        `json:"name"`
+	Workers      []OAuthWorker `json:"workers"`
+	WorkerCursor string        `json:"worker_cursor,omitempty"`
 }
 
 // OAuthSelection is one consented project binding: the login may act as
@@ -255,57 +274,60 @@ func (s *Store) OAuthConsentProjects(r *http.Request) (OAuthApprover, []OAuthPro
 	return s.oauthManagedProjects(r)
 }
 
+func oauthConsentProjectIDs(claims browserSessionClaims) ([]string, error) {
+	grants, valid := browserProjectGrants(claims)
+	if !valid {
+		return nil, Fail("unauthorized", "A valid browser sign-in is required.", 401)
+	}
+	if len(grants) == 0 {
+		grants = []browserProjectGrant{{id: claims.ProjectID, presentation: claims.CanEditPresentation}}
+	}
+	var ids []string
+	for _, grant := range grants {
+		if grant.presentation {
+			ids = append(ids, grant.id)
+		}
+	}
+	return ids, nil
+}
+
+func browserOAuthApprover(login BrowserLogin) OAuthApprover {
+	return OAuthApprover{principal: login.scope.PrincipalID, credentialHash: login.claims.CredentialHash}
+}
+
+const oauthConsentWorkers = "oauth-consent-workers/v1"
+const oauthAppWorkers = "oauth-app-workers/v1:"
+
 func (s *Store) oauthManagedProjects(r *http.Request) (OAuthApprover, []OAuthProject, error) {
 	login, err := s.CurrentBrowserLogin(r)
 	if err != nil {
 		return OAuthApprover{}, nil, err
 	}
-	approver := OAuthApprover{principal: login.scope.PrincipalID, credentialHash: login.claims.CredentialHash}
+	approver := browserOAuthApprover(login)
+	candidates, err := oauthConsentProjectIDs(login.claims)
+	if err != nil {
+		return OAuthApprover{}, nil, err
+	}
 	var projects []OAuthProject
 	err = s.Read(r.Context(), login.scope, func(ctx context.Context, tx *sql.Tx) error {
-		var candidates []string
-		grants, valid := browserProjectGrants(login.claims)
-		if !valid {
-			return Fail("unauthorized", "A valid browser sign-in is required.", 401)
-		}
-		if len(grants) == 0 {
-			grants = []browserProjectGrant{{id: login.claims.ProjectID, presentation: login.claims.CanEditPresentation}}
-		}
-		for _, grant := range grants {
-			if grant.presentation {
-				candidates = append(candidates, grant.id)
-			}
-		}
 		for _, id := range candidates {
-			if err := s.authorize(ctx, tx, approver.scope(s, id), "admin"); err != nil {
-				var e *Error
-				if errors.As(err, &e) && e.Status < 500 {
-					continue
-				}
+			allowed, err := s.canManageOAuthAppProject(ctx, tx, approver, id)
+			if err != nil {
 				return err
 			}
-			project := OAuthProject{ID: id, Workers: []OAuthWorker{}}
+			if !allowed {
+				continue
+			}
+			project := OAuthProject{ID: id}
 			if err := tx.QueryRowContext(ctx, `SELECT COALESCE(h.handle,p.id),p.name FROM projects p LEFT JOIN project_handles h ON h.project_id=p.id WHERE p.id=?`, id).Scan(&project.Handle, &project.Name); err != nil {
-				return err
+				return storageError(err)
 			}
-			rows, err := tx.QueryContext(ctx, `SELECT w.id,w.name FROM workers w WHERE w.project_id=?
-				AND NOT EXISTS(SELECT 1 FROM worker_retirements r WHERE r.project_id=w.project_id AND r.worker_id=w.id) ORDER BY w.name,w.id LIMIT 200`, id)
+			page, err := readOAuthWorkerPage(ctx, tx, id, oauthWorkerPosition{})
 			if err != nil {
 				return err
 			}
-			for rows.Next() {
-				var worker OAuthWorker
-				if err := rows.Scan(&worker.ID, &worker.Name); err != nil {
-					rows.Close()
-					return err
-				}
-				project.Workers = append(project.Workers, worker)
-			}
-			err = rows.Err()
-			rows.Close()
-			if err != nil {
-				return err
-			}
+			project.Workers = page.workers
+			project.WorkerCursor = s.signOAuthWorkerPage(approver, id, oauthConsentWorkers, page.next)
 			projects = append(projects, project)
 		}
 		return nil
@@ -316,35 +338,68 @@ func (s *Store) oauthManagedProjects(r *http.Request) (OAuthApprover, []OAuthPro
 	return approver, projects, nil
 }
 
-// CheckOAuthSelections validates consented bindings against the offered set.
-func CheckOAuthSelections(projects []OAuthProject, selections []OAuthSelection) error {
+// OAuthConsentApprover authenticates the browser and, for approval, checks
+// exact selected active workers in the authorized project snapshot. The option
+// page is deliberately not the set of permitted choices.
+func (s *Store) OAuthConsentApprover(r *http.Request, selections []OAuthSelection) (OAuthApprover, error) {
+	login, err := s.CurrentBrowserLogin(r)
+	if err != nil {
+		return OAuthApprover{}, err
+	}
+	approver := browserOAuthApprover(login)
+	if selections == nil {
+		return approver, nil
+	}
+	candidates, err := oauthConsentProjectIDs(login.claims)
+	if err != nil {
+		return OAuthApprover{}, err
+	}
 	invalid := Fail("validation_failed", "Select one to sixteen distinct projects, each with an active worker.", 400)
 	if len(selections) == 0 || len(selections) > MaxConnectorProjects {
-		return invalid
+		return OAuthApprover{}, invalid
 	}
-	seen := map[string]bool{}
-	for _, selection := range selections {
-		index := slices.IndexFunc(projects, func(p OAuthProject) bool { return p.ID == selection.ProjectID })
-		if seen[selection.ProjectID] || index < 0 || len(selection.AdditionalWorkerIDs) >= MaxConnectorWorkers {
-			return invalid
-		}
-		if selection.WorkerID == AllWorkers {
-			if len(selection.AdditionalWorkerIDs) != 0 {
+	err = s.Read(r.Context(), login.scope, func(ctx context.Context, tx *sql.Tx) error {
+		seen := map[string]bool{}
+		for _, selection := range selections {
+			id := selection.ProjectID
+			if seen[id] || !slices.Contains(candidates, id) || len(selection.AdditionalWorkerIDs) >= MaxConnectorWorkers {
 				return invalid
 			}
-			seen[selection.ProjectID] = true
-			continue
-		}
-		chosen := map[string]bool{}
-		for _, worker := range append([]string{selection.WorkerID}, selection.AdditionalWorkerIDs...) {
-			if chosen[worker] || !slices.ContainsFunc(projects[index].Workers, func(w OAuthWorker) bool { return w.ID == worker }) {
+			seen[id] = true
+			allowed, err := s.canManageOAuthAppProject(ctx, tx, approver, id)
+			if err != nil {
+				return err
+			}
+			if !allowed {
 				return invalid
 			}
-			chosen[worker] = true
+			if selection.WorkerID == AllWorkers {
+				if len(selection.AdditionalWorkerIDs) != 0 {
+					return invalid
+				}
+				continue
+			}
+			chosen := map[string]bool{}
+			for _, worker := range append([]string{selection.WorkerID}, selection.AdditionalWorkerIDs...) {
+				if worker == "" || worker == AllWorkers || chosen[worker] {
+					return invalid
+				}
+				chosen[worker] = true
+				if err := CheckActiveWorker(ctx, tx, id, worker); err != nil {
+					var failure *Error
+					if errors.As(err, &failure) && failure.Status < 500 {
+						return invalid
+					}
+					return err
+				}
+			}
 		}
-		seen[selection.ProjectID] = true
+		return nil
+	})
+	if err != nil {
+		return OAuthApprover{}, err
 	}
-	return nil
+	return approver, nil
 }
 
 // OAuthTokens is one issued access/refresh pair.
@@ -401,16 +456,29 @@ func (s *Store) verifyOAuthFamilyToken(client, token string) (string, bool) {
 	return oauthGrantPrefix + hex.EncodeToString(raw[:oauthFamilyIDBytes]), true
 }
 
-func insertOAuthAccess(ctx context.Context, tx *sql.Tx, grant, access string, now time.Time) error {
+// insertOAuthAccess persists a digest checked in this transaction before any writes.
+func insertOAuthAccess(ctx context.Context, tx *sql.Tx, grant, accessDigest string, now time.Time) error {
 	if _, err := tx.ExecContext(ctx, `DELETE FROM oauth_access_tokens WHERE expires_at<=?`, ReceiptTimestamp(now)); err != nil {
 		return err
 	}
-	_, err := tx.ExecContext(ctx, `INSERT INTO oauth_access_tokens(token_sha256,grant_id,expires_at) VALUES(?,?,?)`, tokenHash(access), grant, ReceiptTimestamp(now.Add(OAuthAccessTTL)))
+	_, err := tx.ExecContext(ctx, `INSERT INTO oauth_access_tokens(token_sha256,grant_id,expires_at) VALUES(?,?,?)`, accessDigest, grant, ReceiptTimestamp(now.Add(OAuthAccessTTL)))
 	return err
 }
 
 // IssueOAuthGrant mints the grant's connector credential and first token pair
 // after rechecking the approver's current management authority per project.
+type oauthGrantAdmissionFailure struct{ cause error }
+
+func (e *oauthGrantAdmissionFailure) Error() string { return e.cause.Error() }
+func (e *oauthGrantAdmissionFailure) Unwrap() error { return e.cause }
+
+// OAuthGrantNotAdmitted reports proof that issuance never acquired the writer
+// admission slot and therefore did not call BeginTx. No other failure permits retry.
+func OAuthGrantNotAdmitted(err error) bool {
+	var failure *oauthGrantAdmissionFailure
+	return errors.As(err, &failure)
+}
+
 func (s *Store) IssueOAuthGrant(ctx context.Context, approver OAuthApprover, clientID string, selections []OAuthSelection) (OAuthTokens, error) {
 	access, err := oauthSecret(OAuthAccessPrefix)
 	if err != nil {
@@ -425,20 +493,38 @@ func (s *Store) IssueOAuthGrant(ctx context.Context, approver OAuthApprover, cli
 	if err != nil {
 		return OAuthTokens{}, err
 	}
-	tokens := OAuthTokens{Access: access, Refresh: refresh, ExpiresIn: int(OAuthAccessTTL.Seconds())}
+	tokens := OAuthTokens{Access: access, Refresh: refresh}
 	hidden, err := oauthSecret("fco_cc_")
 	if err != nil {
 		return OAuthTokens{}, err
 	}
 	now := time.Now()
-	err = s.BackgroundWrite(ctx, func(ctx context.Context, tx *sql.Tx) error {
+	err = s.backgroundWrite(ctx, func(ctx context.Context, tx *sql.Tx) error {
 		for _, selection := range selections {
 			if err := s.authorize(ctx, tx, approver.scope(s, selection.ProjectID), "admin"); err != nil {
-				return Fail("access_denied", "The approving sign-in no longer manages a selected project.", 403)
+				var failure *Error
+				if errors.As(err, &failure) && (failure.Code == "forbidden" || failure.Code == "unauthorized" || failure.Code == "project_archived" || failure.Code == "not_found") {
+					return Fail("access_denied", "The approving sign-in no longer manages a selected project.", 403)
+				}
+				return err
 			}
 		}
+		hiddenDigest, accessDigest := tokenHash(hidden), tokenHash(tokens.Access)
+		if hiddenDigest == accessDigest {
+			return oauthCredentialDigestConflict()
+		}
+		if err := checkOAuthAccessDigestForIssue(ctx, tx, accessDigest); err != nil {
+			return err
+		}
+		used, err := retainedOAuthAccessDigestExists(ctx, tx, hiddenDigest)
+		if err != nil {
+			return err
+		}
+		if used {
+			return oauthCredentialDigestConflict()
+		}
 		id, principal := NewID("credential"), NewID("principal")
-		if _, err := tx.ExecContext(ctx, `INSERT INTO credentials(id,principal_id,token_sha256,is_admin,revoked) VALUES(?,?,?,0,0)`, id, principal, tokenHash(hidden)); err != nil {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO credentials(id,principal_id,token_sha256,is_admin,revoked) VALUES(?,?,?,0,0)`, id, principal, hiddenDigest); err != nil {
 			return err
 		}
 		for _, selection := range selections {
@@ -467,11 +553,16 @@ func (s *Store) IssueOAuthGrant(ctx context.Context, approver OAuthApprover, cli
 			grant, clientID, id, tokenHash(tokens.Refresh), stamp, ReceiptTimestamp(now.Add(OAuthRefreshTTL)), stamp, stamp); err != nil {
 			return err
 		}
-		return insertOAuthAccess(ctx, tx, grant, tokens.Access, now)
+		return insertOAuthAccess(ctx, tx, grant, accessDigest, now)
+	}, func(err error) error {
+		return &oauthGrantAdmissionFailure{cause: err}
 	})
 	if err != nil {
 		return OAuthTokens{}, err
 	}
+	// Use the same absolute deadline written by insertOAuthAccess, without
+	// passing time spent waiting for issuance on to the client as lifetime.
+	tokens.ExpiresIn = oauthAccessLifetimeSeconds(now.Add(OAuthAccessTTL), time.Now())
 	return tokens, nil
 }
 
@@ -515,6 +606,10 @@ func (s *Store) oauthRefreshSuccessor(grant, client, credential, predecessor, ro
 // without rotation or expiry extension. A recognized expired predecessor
 // or verified older family token revokes the grant; unknown legacy tokens
 // are refused.
+func oauthAccessLifetimeSeconds(deadline, now time.Time) int {
+	return max(0, min(int(OAuthAccessTTL/time.Second), int(deadline.Sub(now)/time.Second)))
+}
+
 func (s *Store) RefreshOAuthGrant(ctx context.Context, clientID, refresh string) (OAuthTokens, error) {
 	if !strings.HasPrefix(refresh, OAuthRefreshPrefix) || len(refresh) > 128 || len(s.signingKey) != 32 {
 		return OAuthTokens{}, errOAuthGrant
@@ -524,6 +619,7 @@ func (s *Store) RefreshOAuthGrant(ctx context.Context, clientID, refresh string)
 		return OAuthTokens{}, errOAuthGrant
 	}
 	var tokens OAuthTokens
+	var accessDeadline time.Time
 	digest := tokenHash(refresh)
 	reused := false
 	err := s.BackgroundWrite(ctx, func(ctx context.Context, tx *sql.Tx) error {
@@ -550,7 +646,7 @@ func (s *Store) RefreshOAuthGrant(ctx context.Context, clientID, refresh string)
 		if current != digest {
 			if previous != digest || rotated <= ReceiptTimestamp(now.Add(-oauthRefreshGrace)) {
 				reused = true
-				return s.revokeOAuthGrant(ctx, tx, grant, credential)
+				return s.revokeOAuthGrant(ctx, tx, grant, credential, "")
 			}
 			next, err := s.oauthRefreshSuccessor(grant, clientID, credential, refresh, rotated, false)
 			if err != nil {
@@ -580,7 +676,7 @@ func (s *Store) RefreshOAuthGrant(ctx context.Context, clientID, refresh string)
 			if err != nil || !expiration.After(now) {
 				return errOAuthGrant
 			}
-			next.ExpiresIn = int(expiration.Sub(now) / time.Second)
+			accessDeadline = expiration
 			tokens = next
 			return nil
 		}
@@ -588,11 +684,16 @@ func (s *Store) RefreshOAuthGrant(ctx context.Context, clientID, refresh string)
 		if err != nil {
 			return err
 		}
+		accessDigest := tokenHash(tokens.Access)
+		if err := checkOAuthAccessDigestForIssue(ctx, tx, accessDigest); err != nil {
+			return err
+		}
 		if _, err := tx.ExecContext(ctx, `UPDATE oauth_grants SET refresh_sha256=?,previous_refresh_sha256=?,rotated_at=?,refresh_expires_at=?,last_used_at=? WHERE id=?`,
 			tokenHash(tokens.Refresh), current, stamp, ReceiptTimestamp(now.Add(OAuthRefreshTTL)), stamp, grant); err != nil {
 			return err
 		}
-		return insertOAuthAccess(ctx, tx, grant, tokens.Access, now)
+		accessDeadline = now.Add(OAuthAccessTTL)
+		return insertOAuthAccess(ctx, tx, grant, accessDigest, now)
 	})
 	if err == nil && reused {
 		err = errOAuthGrant
@@ -600,11 +701,14 @@ func (s *Store) RefreshOAuthGrant(ctx context.Context, clientID, refresh string)
 	if err != nil {
 		return OAuthTokens{}, err
 	}
+	tokens.ExpiresIn = oauthAccessLifetimeSeconds(accessDeadline, time.Now())
 	return tokens, nil
 }
 
 // revokeOAuthGrant ends a grant, its tokens and its connector credential.
-func (s *Store) revokeOAuthGrant(ctx context.Context, tx *sql.Tx, grant, credential string) error {
+// Browser management supplies its actor; token/lifecycle revocation preserves
+// the existing app attribution when there is no authenticated browser actor.
+func (s *Store) revokeOAuthGrant(ctx context.Context, tx *sql.Tx, grant, credential, actor string) error {
 	if _, err := tx.ExecContext(ctx, `UPDATE oauth_grants SET revoked=1 WHERE id=?`, grant); err != nil {
 		return err
 	}
@@ -625,6 +729,9 @@ func (s *Store) revokeOAuthGrant(ctx context.Context, tx *sql.Tx, grant, credent
 	if _, err := tx.ExecContext(ctx, `UPDATE credentials SET revoked=1 WHERE id=?`, credential); err != nil {
 		return err
 	}
+	if err := RetireLostConnectorEventSubscriptions(ctx, tx, credential, ""); err != nil {
+		return err
+	}
 	rows, err := tx.QueryContext(ctx, `SELECT DISTINCT project_id FROM connector_credentials WHERE credential_id=? ORDER BY project_id`, credential)
 	if err != nil {
 		return err
@@ -643,8 +750,11 @@ func (s *Store) revokeOAuthGrant(ctx context.Context, tx *sql.Tx, grant, credent
 	if err != nil {
 		return err
 	}
+	if actor == "" {
+		actor = principal
+	}
 	for _, project := range projects {
-		if err := AppendEvent(ctx, tx, Scope{ProjectID: project, PrincipalID: principal}, "credentials.revoked", credential, 1, map[string]string{"id": credential}); err != nil {
+		if err := AppendEvent(ctx, tx, Scope{ProjectID: project, PrincipalID: actor}, "credentials.revoked", credential, 1, map[string]string{"id": credential}); err != nil {
 			return err
 		}
 	}
@@ -666,7 +776,7 @@ func (s *Store) RevokeOAuthToken(ctx context.Context, clientID, token string) er
 		var grant, credential string
 		err := tx.QueryRowContext(ctx, `SELECT id,credential_id FROM oauth_grants WHERE client_id=? AND ((?='' AND (refresh_sha256=? OR previous_refresh_sha256=?)) OR id=NULLIF(?,''))`, clientID, family, digest, digest, family).Scan(&grant, &credential)
 		if err == nil {
-			return s.revokeOAuthGrant(ctx, tx, grant, credential)
+			return s.revokeOAuthGrant(ctx, tx, grant, credential, "")
 		}
 		if !errors.Is(err, sql.ErrNoRows) {
 			return err
@@ -697,13 +807,11 @@ type OAuthAppProject struct {
 	Name      string `json:"name"`
 	// AllWorkers means every active worker, including later ones; WorkerIDs
 	// and WorkerNames then are empty.
-	AllWorkers  bool     `json:"all_workers"`
-	WorkerIDs   []string `json:"worker_ids"`
-	WorkerNames []string `json:"worker_names"`
-	Access      string   `json:"access"`
-	// AvailableWorkers are the project's active workers, for changing the
-	// grant; set only for projects the browser sign-in manages.
-	AvailableWorkers []OAuthWorker `json:"available_workers,omitempty"`
+	AllWorkers     bool     `json:"all_workers"`
+	WorkerIDs      []string `json:"worker_ids"`
+	WorkerNames    []string `json:"worker_names"`
+	Access         string   `json:"access"`
+	CanEditWorkers bool     `json:"can_edit_workers"`
 }
 
 func oauthRedirectHost(uris string) string {
@@ -779,9 +887,28 @@ func (s *Store) canManageOAuthAppProject(ctx context.Context, tx *sql.Tx, approv
 	return true, nil
 }
 
+// Changing workers is a project mutation, unlike disconnecting the whole
+// grant. Intersect the signed ceiling for that project with current authority.
+func (s *Store) canEditOAuthAppWorkers(ctx context.Context, tx *sql.Tx, login BrowserLogin, approver OAuthApprover, project string) (bool, error) {
+	if !browserLoginAllowsOAuthWorkerEdits(login.claims, project) {
+		return false, nil
+	}
+	return s.canManageOAuthAppProject(ctx, tx, approver, project)
+}
+
+func browserLoginAllowsOAuthWorkerEdits(claims browserSessionClaims, project string) bool {
+	if project == claims.ProjectID {
+		return claims.AllowWrites && claims.CanEditPresentation
+	}
+	grants, valid := browserProjectGrants(claims)
+	return valid && slices.ContainsFunc(grants, func(grant browserProjectGrant) bool {
+		return grant.id == project && grant.writes && grant.presentation
+	})
+}
+
 func readOAuthAppProject(ctx context.Context, tx *sql.Tx, credential, projectID string) (OAuthAppProject, error) {
 	project := OAuthAppProject{ProjectID: projectID, WorkerIDs: []string{}, WorkerNames: []string{}}
-	rows, err := tx.QueryContext(ctx, `SELECT COALESCE(h.handle,p.id),p.name,b.worker_id,COALESCE(w.name,b.worker_id),g.can_write
+	rows, err := tx.QueryContext(ctx, `SELECT COALESCE(h.handle,p.id),p.name,b.worker_id,COALESCE(w.name,b.worker_id),g.can_read,g.can_write
 		FROM connector_credentials b JOIN grants g ON (g.credential_id,g.project_id)=(b.credential_id,b.project_id)
 		JOIN projects p ON p.id=b.project_id LEFT JOIN project_handles h ON h.project_id=p.id
 		LEFT JOIN workers w ON (w.project_id,w.id)=(b.project_id,b.worker_id)
@@ -792,13 +919,16 @@ func readOAuthAppProject(ctx context.Context, tx *sql.Tx, credential, projectID 
 	defer rows.Close()
 	for rows.Next() {
 		var workerID, workerName string
-		var write bool
-		if err := rows.Scan(&project.Handle, &project.Name, &workerID, &workerName, &write); err != nil {
+		var read, write bool
+		if err := rows.Scan(&project.Handle, &project.Name, &workerID, &workerName, &read, &write); err != nil {
 			return project, storageError(err)
 		}
-		project.Access = "read"
-		if write {
-			project.Access = "write"
+		project.Access = "none"
+		if read {
+			project.Access = "read"
+			if write {
+				project.Access = "write"
+			}
 		}
 		if workerID == AllWorkers {
 			project.AllWorkers = true
@@ -816,31 +946,138 @@ func readOAuthAppProject(ctx context.Context, tx *sql.Tx, credential, projectID 
 	return project, nil
 }
 
-func readOAuthAppWorkers(ctx context.Context, tx *sql.Tx, project string) ([]OAuthWorker, error) {
-	rows, err := tx.QueryContext(ctx, `SELECT w.id,w.name FROM workers w WHERE w.project_id=?
+const oauthWorkerPageSize = 200
+
+type oauthWorkerPosition struct{ Name, ID string }
+type oauthWorkerPage struct {
+	workers []OAuthWorker
+	next    oauthWorkerPosition
+}
+
+type OAuthWorkersPage struct {
+	Workers []OAuthWorker `json:"workers"`
+	Cursor  string        `json:"cursor,omitempty"`
+}
+
+func readOAuthWorkerPage(ctx context.Context, tx *sql.Tx, project string, after oauthWorkerPosition) (oauthWorkerPage, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT w.id,w.name FROM workers w WHERE w.project_id=?1
+		AND (?3='' OR (w.name,w.id)>(?2,?3))
 		AND NOT EXISTS(SELECT 1 FROM worker_retirements r WHERE (r.project_id,r.worker_id)=(w.project_id,w.id))
-		ORDER BY w.name,w.id LIMIT 200`, project)
+		ORDER BY w.name,w.id LIMIT ?4`, project, after.Name, after.ID, oauthWorkerPageSize+1)
 	if err != nil {
-		return nil, storageError(err)
+		return oauthWorkerPage{}, storageError(err)
 	}
 	defer rows.Close()
-	workers := []OAuthWorker{}
+	page := oauthWorkerPage{workers: []OAuthWorker{}}
 	for rows.Next() {
 		var worker OAuthWorker
 		if err := rows.Scan(&worker.ID, &worker.Name); err != nil {
-			return nil, storageError(err)
+			return oauthWorkerPage{}, storageError(err)
 		}
-		workers = append(workers, worker)
+		page.workers = append(page.workers, worker)
 	}
 	if err := rows.Err(); err != nil {
-		return nil, storageError(err)
+		return oauthWorkerPage{}, storageError(err)
 	}
-	return workers, nil
+	if len(page.workers) > oauthWorkerPageSize {
+		page.workers = page.workers[:oauthWorkerPageSize]
+		last := page.workers[oauthWorkerPageSize-1]
+		page.next = oauthWorkerPosition{Name: last.Name, ID: last.ID}
+	}
+	return page, nil
+}
+
+func (s *Store) oauthWorkerPageScope(approver OAuthApprover, project string) Scope {
+	mac := hmac.New(sha256.New, s.signingKey)
+	framed, _ := json.Marshal([]string{"browser-oauth-worker-page/v1", approver.principal, approver.credentialHash})
+	_, _ = mac.Write(framed)
+	return Scope{PrincipalID: hex.EncodeToString(mac.Sum(nil)), ProjectID: project}
+}
+
+func (s *Store) signOAuthWorkerPage(approver OAuthApprover, project, purpose string, next oauthWorkerPosition) string {
+	if next.ID == "" {
+		return ""
+	}
+	raw, _ := json.Marshal(next)
+	return s.Cursor(s.oauthWorkerPageScope(approver, project), purpose, string(raw))
+}
+
+// OAuthWorkerOptions handles both consent and an existing grant editor. Both
+// are read-only and enforce their same, distinct live browser boundaries.
+func (s *Store) OAuthWorkerOptions(r *http.Request, appID, project, cursor string) (OAuthWorkersPage, error) {
+	login, err := s.CurrentBrowserLogin(r)
+	if err != nil {
+		return OAuthWorkersPage{}, err
+	}
+	approver := browserOAuthApprover(login)
+	purpose := oauthConsentWorkers
+	if appID != "" {
+		purpose = oauthAppWorkers + appID
+	}
+	raw, err := s.ParseCursor(s.oauthWorkerPageScope(approver, project), purpose, cursor)
+	if err != nil {
+		return OAuthWorkersPage{}, err
+	}
+	var after oauthWorkerPosition
+	if cursor != "" && (json.Unmarshal([]byte(raw), &after) != nil || after.ID == "") {
+		return OAuthWorkersPage{}, CursorMismatch()
+	}
+	var out OAuthWorkersPage
+	err = s.Read(r.Context(), login.scope, func(ctx context.Context, tx *sql.Tx) error {
+		if appID == "" {
+			candidates, err := oauthConsentProjectIDs(login.claims)
+			if err != nil {
+				return err
+			}
+			if !slices.Contains(candidates, project) {
+				return unavailableOAuthApp()
+			}
+			allowed, err := s.canManageOAuthAppProject(ctx, tx, approver, project)
+			if err != nil {
+				return err
+			}
+			if !allowed {
+				return unavailableOAuthApp()
+			}
+		} else {
+			allowed, err := s.canEditOAuthAppWorkers(ctx, tx, login, approver, project)
+			if err != nil {
+				return err
+			}
+			if !allowed {
+				return unavailableOAuthApp()
+			}
+			credential, err := readActiveOAuthAppCredential(ctx, tx, appID)
+			if err != nil {
+				return err
+			}
+			projects, err := oauthGrantProjectIDs(ctx, tx, credential)
+			if err != nil {
+				return err
+			}
+			if !slices.Contains(projects, project) {
+				return unavailableOAuthApp()
+			}
+		}
+		page, err := readOAuthWorkerPage(ctx, tx, project, after)
+		if err != nil {
+			return err
+		}
+		out = OAuthWorkersPage{Workers: page.workers, Cursor: s.signOAuthWorkerPage(approver, project, purpose, page.next)}
+		return nil
+	})
+	return out, err
 }
 
 type OAuthAppsPage struct {
 	Apps   []OAuthApp `json:"apps"`
 	Cursor string     `json:"cursor,omitempty"`
+}
+
+// A grant remains connected while either token family can authorize work.
+func oauthAppLiveSQL(param string) string {
+	return `(g.refresh_expires_at>` + param + ` OR EXISTS(
+		SELECT 1 FROM oauth_access_tokens a WHERE a.grant_id=g.id AND a.expires_at>` + param + `))`
 }
 
 // ListOAuthApps pages active visible grants and checks each complete retained
@@ -875,7 +1112,7 @@ func (s *Store) ListOAuthApps(r *http.Request, cursor string, limit int) (OAuthA
 			FROM oauth_grants g JOIN oauth_clients c ON c.client_id=g.client_id
 			JOIN credentials cr ON cr.id=g.credential_id AND cr.revoked=0
 			JOIN credentials manager ON manager.token_sha256=?1 AND manager.revoked=0
-			WHERE g.revoked=0 AND g.refresh_expires_at>?2
+			WHERE g.revoked=0 AND `+oauthAppLiveSQL("?2")+`
 			AND (?3='' OR g.created_at<?3 OR (g.created_at=?3 AND g.id>?4))
 			AND NOT EXISTS(SELECT 1 FROM connector_credentials mb WHERE mb.credential_id=manager.id)
 			AND EXISTS(
@@ -904,16 +1141,19 @@ func (s *Store) ListOAuthApps(r *http.Request, cursor string, limit int) (OAuthA
 		if err != nil {
 			return storageError(err)
 		}
+		var rowCursor string
+		cursorFor := func(app OAuthApp) string {
+			return s.Cursor(scope, projection, app.CreatedAt+" "+app.ID)
+		}
 		if len(selected) > limit {
-			last := selected[limit-1]
-			page.Cursor = s.Cursor(scope, projection, last.CreatedAt+" "+last.ID)
+			rowCursor = cursorFor(selected[limit-1])
 			selected = selected[:limit]
 		}
-		// Worker options and current authority are shared across apps, but
-		// computed in the same read snapshot as the complete project sets.
 		managed := map[string]bool{}
-		workerOptions := map[string][]OAuthWorker{}
-		for _, app := range selected {
+		editable := map[string]bool{}
+		encodedAppsBytes := 0
+		var lastIncludedCursor string
+		for i, app := range selected {
 			projects, err := oauthGrantProjectIDs(ctx, tx, app.credential)
 			if err != nil {
 				var failure *Error
@@ -931,16 +1171,9 @@ func (s *Store) ListOAuthApps(r *http.Request, cursor string, limit int) (OAuthA
 					}
 					managed[projectID] = canManage
 					if canManage {
-						edit, err := s.canManageOAuthAppProject(ctx, tx, approver, projectID)
+						editable[projectID], err = s.canEditOAuthAppWorkers(ctx, tx, login, approver, projectID)
 						if err != nil {
 							return err
-						}
-						if edit {
-							workers, err := readOAuthAppWorkers(ctx, tx, projectID)
-							if err != nil {
-								return err
-							}
-							workerOptions[projectID] = workers
 						}
 					}
 				}
@@ -952,16 +1185,39 @@ func (s *Store) ListOAuthApps(r *http.Request, cursor string, limit int) (OAuthA
 				if err != nil {
 					return err
 				}
-				project.AvailableWorkers = workerOptions[projectID]
+				project.CanEditWorkers = editable[projectID]
 				app.Projects = append(app.Projects, project)
 				visible = true
 			}
 			if visible {
+				rawCursor := cursorFor(app)
 				app.CanDisconnect = every
 				app.CreatedAt, app.LastUsedAt = oauthTime(app.CreatedAt), oauthTime(app.LastUsedAt)
+				encodedApp, err := json.Marshal(app)
+				if err != nil {
+					return Fail("internal_error", "The response could not be encoded.", 500)
+				}
+				nextBytes := encodedAppsBytes + len(encodedApp)
+				if len(page.Apps) != 0 {
+					nextBytes++ // comma between whole grants
+				}
+				// Reserve the exact envelope needed if the following grant
+				// will not fit. All cursor keys encode fixed-format raw stamps
+				// and bounded grant IDs, but use the actual encoded cursor.
+				couldHaveMoreRows := i+1 < len(selected) || rowCursor != ""
+				if !oauthAppsPageFits(nextBytes, rowCursor) || couldHaveMoreRows && !oauthAppsPageFits(nextBytes, rawCursor) {
+					if len(page.Apps) == 0 {
+						return Fail("response_too_large", "This connected app exceeds the service response ceiling.", 500)
+					}
+					page.Cursor = lastIncludedCursor
+					return nil
+				}
 				page.Apps = append(page.Apps, app)
+				encodedAppsBytes = nextBytes
+				lastIncludedCursor = rawCursor
 			}
 		}
+		page.Cursor = rowCursor
 		return nil
 	})
 	if err != nil {
@@ -970,11 +1226,17 @@ func (s *Store) ListOAuthApps(r *http.Request, cursor string, limit int) (OAuthA
 	return page, nil
 }
 
+// oauthAppsPageFits counts the encoded response plus WriteJSON's newline.
+func oauthAppsPageFits(appBytes int, cursor string) bool {
+	envelope, _ := json.Marshal(OAuthAppsPage{Apps: []OAuthApp{}, Cursor: cursor})
+	return len(envelope)+appBytes+1 <= 1<<20
+}
+
 func readActiveOAuthAppCredential(ctx context.Context, tx *sql.Tx, id string) (string, error) {
 	var credential string
 	err := tx.QueryRowContext(ctx, `SELECT g.credential_id FROM oauth_grants g
 		JOIN credentials c ON c.id=g.credential_id AND c.revoked=0
-		WHERE g.id=? AND g.revoked=0 AND g.refresh_expires_at>?`, id, ReceiptTimestamp(time.Now())).Scan(&credential)
+		WHERE g.id=?1 AND g.revoked=0 AND `+oauthAppLiveSQL("?2"), id, ReceiptTimestamp(time.Now())).Scan(&credential)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", unavailableOAuthApp()
 	}
@@ -1016,15 +1278,16 @@ func (s *Store) DisconnectOAuthApp(r *http.Request, id string) error {
 				return unavailableOAuthApp()
 			}
 		}
-		return s.revokeOAuthGrant(ctx, tx, id, credential)
+		return s.revokeOAuthGrant(ctx, tx, id, credential, approver.principal)
 	})
 }
 
 // ChangeOAuthAppWorkers replaces which workers a connected app may act as in
 // one project: every active worker including later ones (all), or the listed
 // workers. The browser sign-in must manage that project. Other projects,
-// permissions and tokens are unchanged.
-func (s *Store) ChangeOAuthAppWorkers(r *http.Request, id, project string, all bool, workers []string) error {
+// permissions and tokens are unchanged. The original worker set must still
+// match inside the same transaction before any binding is replaced.
+func (s *Store) ChangeOAuthAppWorkers(r *http.Request, id, project string, all bool, expected, workers []string) error {
 	if err := BrowserSessionOrigin(r, true); err != nil {
 		return err
 	}
@@ -1033,6 +1296,18 @@ func (s *Store) ChangeOAuthAppWorkers(r *http.Request, id, project string, all b
 		return err
 	}
 	approver := OAuthApprover{principal: login.scope.PrincipalID, credentialHash: login.claims.CredentialHash}
+	if len(expected) == 0 || len(expected) > MaxConnectorWorkers {
+		return Fail("validation_failed", "Provide the worker selection originally loaded by this editor.", 400)
+	}
+	expected = slices.Clone(expected)
+	slices.Sort(expected)
+	for i, worker := range expected {
+		if worker == AllWorkers && len(expected) != 1 ||
+			i > 0 && expected[i-1] == worker ||
+			worker != AllWorkers && ValidateRetainedWorkerID(worker) != nil {
+			return Fail("validation_failed", "Provide the distinct worker IDs originally loaded by this editor.", 400)
+		}
+	}
 	if all {
 		workers = []string{AllWorkers}
 	} else {
@@ -1051,7 +1326,7 @@ func (s *Store) ChangeOAuthAppWorkers(r *http.Request, id, project string, all b
 		if err := s.authorize(ctx, tx, login.scope, "read"); err != nil {
 			return err
 		}
-		allowed, err := s.canManageOAuthAppProject(ctx, tx, approver, project)
+		allowed, err := s.canEditOAuthAppWorkers(ctx, tx, login, approver, project)
 		if err != nil {
 			return err
 		}
@@ -1068,6 +1343,18 @@ func (s *Store) ChangeOAuthAppWorkers(r *http.Request, id, project string, all b
 		}
 		if !slices.Contains(projects, project) {
 			return unavailableOAuthApp()
+		}
+		current, err := readOAuthAppProject(ctx, tx, credential, project)
+		if err != nil {
+			return err
+		}
+		currentIDs := current.WorkerIDs
+		if current.AllWorkers {
+			currentIDs = []string{AllWorkers}
+		}
+		slices.Sort(currentIDs)
+		if !slices.Equal(expected, currentIDs) {
+			return Fail("connector_workers_changed", "This app's workers changed. Review the current selection before editing again.", 409)
 		}
 		if !all {
 			for _, worker := range workers {
@@ -1088,6 +1375,9 @@ func (s *Store) ChangeOAuthAppWorkers(r *http.Request, id, project string, all b
 			if err := BindConnectorCredential(ctx, tx, credential, project, worker); err != nil {
 				return err
 			}
+		}
+		if err := RetireLostConnectorEventSubscriptions(ctx, tx, credential, project); err != nil {
+			return err
 		}
 		return AppendEvent(ctx, tx, approver.scope(s, project), "credentials.connector_workers_changed", credential, 1, map[string]any{"id": credential, "oauth_grant_id": id, "workers": workers})
 	})

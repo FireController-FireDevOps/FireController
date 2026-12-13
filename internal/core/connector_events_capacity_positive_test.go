@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"fmt"
+	"net/http/httptest"
 	"path/filepath"
 	"testing"
 	"time"
@@ -47,7 +48,13 @@ func TestConnectorEventCapacityAllowsOrdinaryRefreshAndReadsActiveWorker(t *test
 	}); err != nil {
 		t.Fatal(err)
 	}
-	target, err := s.ConnectorEventTarget(ctx, token, "project-00", "worker")
+	request := httptest.NewRequest("POST", "/mcp", nil).WithContext(ctx)
+	request.Header.Set("Authorization", "Bearer "+token)
+	access, present, err := s.AuthenticateConnector(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	target, err := s.ConnectorEventTarget(ctx, present, access.ExpectedIdentity(), "project-00", "worker")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -64,7 +71,7 @@ func TestConnectorEventCapacityAllowsOrdinaryRefreshAndReadsActiveWorker(t *test
 		if err := s.CheckConnectorEventSubscriptionCapacity(ctx, sub.CredentialID, sub.ID); err != nil {
 			t.Fatal(err)
 		}
-		saved, err := s.SaveConnectorEventSubscription(ctx, sub)
+		saved, err := s.SaveConnectorEventSubscription(ctx, sub, target)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -72,19 +79,55 @@ func TestConnectorEventCapacityAllowsOrdinaryRefreshAndReadsActiveWorker(t *test
 			first = saved
 		}
 	}
+	// Model normal progress over an unrelated project event with no webhook.
+	var consumed int64
+	if err := s.BackgroundWrite(ctx, func(ctx context.Context, tx *sql.Tx) error {
+		var err error
+		consumed, err = core.AppendEventSequence(ctx, tx, core.Scope{ProjectID: first.ProjectID, PrincipalID: first.PrincipalID},
+			"projects.created", first.ProjectID, 1, map[string]string{"id": first.ProjectID})
+		return err
+	}); err != nil || consumed <= first.After || consumed == 0 {
+		t.Fatalf("ordinary event did not advance the available position: %v", err)
+	}
+	if advanced, err := s.AdvanceConnectorEventSubscription(ctx, first.Key(), consumed); err != nil || !advanced {
+		t.Fatalf("could not advance the original delivery position: %v", err)
+	}
 	renewal := first
 	renewal.ExpiresAt = expires.Add(time.Hour)
 	if err := s.CheckConnectorEventSubscriptionCapacity(ctx, renewal.CredentialID, renewal.ID); err != nil {
 		t.Fatal(err)
 	}
-	saved, err := s.SaveConnectorEventSubscription(ctx, renewal)
-	if err != nil || saved.ID != first.ID || saved.After != first.After || !saved.ExpiresAt.Equal(renewal.ExpiresAt) {
+	saved, err := s.SaveConnectorEventSubscription(ctx, renewal, target)
+	if err != nil || saved.ID != first.ID || saved.After != consumed || !saved.ExpiresAt.Equal(renewal.ExpiresAt) {
 		t.Fatalf("ordinary refresh did not preserve identity and progress: %v", err)
 	}
-	if paused, err := s.ConnectorEventWorkerPaused(ctx, saved); err != nil || paused {
+	persisted, found, err := s.ConnectorEventSubscription(ctx, first.Key())
+	if err != nil || !found || persisted.Key() != first.Key() || persisted.After != consumed || !persisted.ExpiresAt.Equal(renewal.ExpiresAt) {
+		t.Fatalf("stored refresh did not preserve identity and progress or renew expiry: found=%t, error=%v", found, err)
+	}
+	if paused, err := s.ConnectorEventWorkerPaused(ctx, persisted); err != nil || paused {
 		t.Fatalf("current authorized worker state: paused=%t, error=%v", paused, err)
 	}
-	if items, _, paused, err := s.ConnectorWorkerAttention(ctx, saved, 10); err != nil || paused || len(items) != 0 {
+	if items, _, paused, err := s.ConnectorWorkerAttention(ctx, persisted, 10); err != nil || paused || len(items) != 0 {
 		t.Fatalf("ordinary empty attention read: items=%d, paused=%t, error=%v", len(items), paused, err)
 	}
+	// Expiry alone frees a slot, even before an idle dispatcher sees it.
+	expiring := persisted
+	expiring.ExpiresAt = time.Now().Add(-time.Second)
+	if expired, err := s.SaveConnectorEventSubscription(ctx, expiring, target); err != nil || expired.Key() != persisted.Key() {
+		t.Fatalf("ordinary lapse fixture did not retain the old row: %v", err)
+	}
+	replacement := persisted
+	replacement.ID = core.NewID("sub")
+	replacement.CallbackURL = "https://callback.example.test/fixture/replacement"
+	if err := s.CheckConnectorEventSubscriptionCapacity(ctx, replacement.CredentialID, replacement.ID); err != nil {
+		t.Fatalf("expired creation counted against early capacity: %v", err)
+	}
+	if saved, err := s.SaveConnectorEventSubscription(ctx, replacement, target); err != nil || saved.CreationID == "" {
+		t.Fatalf("ordinary new subscription could not reclaim expired capacity: %v", err)
+	}
+	if _, present, err := s.ConnectorEventSubscription(ctx, persisted.Key()); err != nil || present {
+		t.Fatalf("already-expired creation was not reclaimed: %v", err)
+	}
+
 }

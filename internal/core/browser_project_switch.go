@@ -80,7 +80,7 @@ func (s *Store) captureBrowserProjectGrants(ctx context.Context, tx *sql.Tx, sco
 	// The selected source is already authorized in this snapshot. Bound
 	// optional discovery at the indexed raw project/grant range, before
 	// filtering out disallowed or unrepresentable retained identities.
-	credential, err := currentCredential(ctx, tx, scope.tokenHash)
+	credential, err := credentialForScope(ctx, tx, scope)
 	if err != nil {
 		return nil, err
 	}
@@ -186,6 +186,7 @@ func (s *Store) fitBrowserProjectGrants(cookieName string, claims browserSession
 		// Login resamples its signed expiry after the authorization read.
 		// Size the largest possible positive Unix-second representation.
 		trial.ExpiresAt = math.MaxInt64
+		trial.SignInSubsecond = int32(time.Second)
 		trial.ProjectGrants = encodeBrowserProjectGrants(candidate)
 		var largest, second int
 		fits := true
@@ -225,7 +226,7 @@ func browserTargetScope(source Scope, claims browserSessionClaims, grant browser
 // authorization snapshot. Login has no existing cookie or signed expiry.
 func (s *Store) browserLoginProjects(ctx context.Context, tx *sql.Tx, bearer Scope, claims browserSessionClaims) (*[]BrowserSessionProject, error) {
 	return s.listBrowserSelectableProjects(ctx, tx, claims, func(grant browserProjectGrant) Scope {
-		return Scope{PrincipalID: bearer.PrincipalID, ProjectID: grant.id, tokenHash: bearer.tokenHash, instanceID: bearer.instanceID}
+		return Scope{PrincipalID: bearer.PrincipalID, ProjectID: grant.id, tokenHash: bearer.tokenHash, nativeBearer: bearer.nativeBearer, instanceID: bearer.instanceID}
 	})
 }
 

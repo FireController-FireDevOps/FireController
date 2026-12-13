@@ -40,10 +40,10 @@ const (
 	eventMinTTL            = time.Hour
 	eventPausedRecheck     = time.Minute
 	eventIdleRecheck       = 10 * time.Minute
+	eventUnwatchedRecheck  = 20 * time.Second
 	eventVerificationTTL   = 24 * time.Hour
 	eventVerificationLimit = 1024
 	eventStorageRetry      = 30 * time.Second
-	eventRotationOverlap   = 24 * time.Hour
 	eventDeliveryTimeout   = 10 * time.Second
 	eventPageLimit         = 100
 	eventIDsInPayload      = 10
@@ -57,7 +57,7 @@ var (
 	eventNow         = time.Now
 )
 
-var eventRetryDelays = []time.Duration{10 * time.Second, time.Minute, 5 * time.Minute, 15 * time.Minute}
+var eventRetryDelays = [core.ConnectorEventMaxAttempts - 1]time.Duration{10 * time.Second, time.Minute, 5 * time.Minute, 15 * time.Minute}
 
 // Tests deliver to a loopback TLS receiver.
 var (
@@ -67,7 +67,7 @@ var (
 
 var attentionEventDefinition = map[string]any{
 	"name":        attentionEvent,
-	"description": "New FireController inbox messages, or assigned jobs becoming ready to start, for one of this connector's workers. A burst arrives as one event. Read the messages with inbox_list and the jobs with jobs_assigned, passing the event's project and worker_id as as_worker.",
+	"description": "New FireController inbox messages, including Controller notices, for one of this connector's workers. A burst arrives as one event. Read ordinary messages with inbox_list and jobs with jobs_assigned. Controller notices require the opt-in native inbox view. Pass the event's project only if the tool requires project, and pass worker_id as as_worker if the tool accepts it.",
 	"delivery":    []string{"webhook"},
 	"inputSchema": map[string]any{
 		"type": "object",
@@ -140,12 +140,12 @@ type attentionArguments struct {
 }
 
 // serveEvents answers events/list, events/subscribe and events/unsubscribe.
-func (d *eventDispatcher) serveEvents(w http.ResponseWriter, ctx context.Context, method string, body []byte, token string) {
+func (d *eventDispatcher) serveEvents(w http.ResponseWriter, ctx context.Context, method string, body []byte, token, expected string) {
 	var envelope struct {
 		ID     json.RawMessage `json:"id"`
 		Params json.RawMessage `json:"params"`
 	}
-	if json.Unmarshal(body, &envelope) != nil || len(envelope.ID) == 0 {
+	if json.Unmarshal(body, &envelope) != nil || len(envelope.ID) == 0 || bytes.Equal(envelope.ID, []byte("null")) {
 		core.WriteError(w, core.Fail("validation_failed", "Events methods are requests with an id.", http.StatusBadRequest))
 		return
 	}
@@ -155,9 +155,9 @@ func (d *eventDispatcher) serveEvents(w http.ResponseWriter, ctx context.Context
 	case "events/list":
 		result = map[string]any{"events": []any{attentionEventDefinition}}
 	case "events/subscribe":
-		result, failure = d.subscribe(ctx, envelope.Params, token)
+		result, failure = d.subscribe(ctx, envelope.Params, token, expected)
 	case "events/unsubscribe":
-		result, failure = d.unsubscribe(ctx, envelope.Params, token)
+		result, failure = d.unsubscribe(ctx, envelope.Params, token, expected)
 	}
 	writeRPC(w, envelope.ID, result, failure)
 }
@@ -214,7 +214,7 @@ func eventTTL(ms int64) time.Duration {
 	return time.Duration(min(max(ms, eventMinTTL.Milliseconds()), eventMaxTTL.Milliseconds())) * time.Millisecond
 }
 
-func (d *eventDispatcher) subscribe(ctx context.Context, raw json.RawMessage, token string) (any, *rpcError) {
+func (d *eventDispatcher) subscribe(ctx context.Context, raw json.RawMessage, token, expected string) (any, *rpcError) {
 	params, args, failure := decodeSubscribeParams(raw)
 	if failure != nil {
 		return nil, failure
@@ -232,7 +232,7 @@ func (d *eventDispatcher) subscribe(ctx context.Context, raw json.RawMessage, to
 			return nil, invalidEventParams("ttlMs is a positive number of milliseconds or null.")
 		}
 	}
-	target, err := d.store.ConnectorEventTarget(ctx, token, args.Project, args.WorkerID)
+	target, err := d.store.ConnectorEventTarget(ctx, token, expected, args.Project, args.WorkerID)
 	if err != nil {
 		return nil, eventTargetFailure(err)
 	}
@@ -240,41 +240,45 @@ func (d *eventDispatcher) subscribe(ctx context.Context, raw json.RawMessage, to
 	if err := d.store.CheckConnectorEventSubscriptionCapacity(ctx, target.CredentialID, id); err != nil {
 		return nil, eventTargetFailure(err)
 	}
+	witness, err := d.store.InspectConnectorEventSave(ctx, target, id)
+	if err != nil {
+		return nil, eventTargetFailure(err)
+	}
 	if err := d.verify(ctx, target.CredentialID, params.Delivery.URL, params.Delivery.Secret, id); err != nil {
 		return nil, &rpcError{code: -32015, message: "The callback endpoint failed verification.", data: map[string]string{"reason": err.Error()}}
 	}
 	expires := d.now().Add(ttl).UTC()
-	d.lifecycle.Lock()
-	defer d.lifecycle.Unlock()
-	saved, err := d.store.SaveConnectorEventSubscription(ctx, core.ConnectorEventSubscription{
+	if err := d.admitLifecycle(ctx); err != nil {
+		return nil, eventTargetFailure(err)
+	}
+	defer func() { <-d.lifecycle }()
+	saved, err := d.store.SaveVerifiedConnectorEventSubscription(ctx, core.ConnectorEventSubscription{
 		ID: id, CredentialID: target.CredentialID, PrincipalID: target.PrincipalID, ProjectID: target.ProjectID, WorkerID: target.WorkerID,
 		Name: attentionEvent, Arguments: string(params.Arguments), CallbackURL: params.Delivery.URL, Secret: params.Delivery.Secret, ExpiresAt: expires,
-	})
+	}, target, witness)
 	if err != nil {
 		return nil, eventTargetFailure(err)
 	}
-	d.ensure(saved.ID)
+	d.ensure(saved.Key())
 	return map[string]any{"id": saved.ID, "refreshBefore": expires.Format(time.RFC3339), "cursor": nil, "truncated": false}, nil
 }
 
-func (d *eventDispatcher) unsubscribe(ctx context.Context, raw json.RawMessage, token string) (any, *rpcError) {
+func (d *eventDispatcher) unsubscribe(ctx context.Context, raw json.RawMessage, token, expected string) (any, *rpcError) {
 	params, args, failure := decodeSubscribeParams(raw)
 	if failure != nil {
 		return nil, failure
 	}
-	target, err := d.store.ConnectorEventTarget(ctx, token, args.Project, args.WorkerID)
-	if err != nil {
-		// Without current access the subscription is already undeliverable
-		// and the dispatcher drops it; unsubscribe stays idempotent.
-		return map[string]any{}, nil
-	}
-	id := subscriptionID(target, params.Delivery.URL)
-	d.lifecycle.Lock()
-	defer d.lifecycle.Unlock()
-	if err := d.store.DeleteConnectorEventSubscription(ctx, target.CredentialID, id); err != nil {
+	if err := d.admitLifecycle(ctx); err != nil {
 		return nil, eventTargetFailure(err)
 	}
-	d.stop(id)
+	defer func() { <-d.lifecycle }()
+	removed, err := d.store.UnsubscribeConnectorEvent(ctx, token, expected, args.Project, args.WorkerID, params.Name, params.Delivery.URL)
+	if err != nil {
+		return nil, eventTargetFailure(err)
+	}
+	if removed.ID != "" {
+		d.stop(removed)
+	}
 	return map[string]any{}, nil
 }
 
@@ -291,29 +295,61 @@ type eventDispatcher struct {
 	now                            func() time.Time
 	settle, settleCap, minInterval time.Duration
 
-	lifecycle sync.Mutex // orders store writes with their loop changes
+	lifecycle chan struct{} // orders store writes with their loop changes
+	cancel    context.CancelFunc
+	workers   sync.WaitGroup
 	mu        sync.Mutex
-	running   map[string]*eventLoop
+	running   map[core.ConnectorEventKey]*eventLoop
 	verified  map[string]time.Time
 }
 
 func newEventDispatcher(lifetime context.Context, store *core.Store) *eventDispatcher {
-	return &eventDispatcher{store: store, lifetime: lifetime, client: newCallbackClient(), now: eventNow,
+	ctx, cancel := context.WithCancel(lifetime)
+	return &eventDispatcher{store: store, lifetime: ctx, cancel: cancel, lifecycle: make(chan struct{}, 1), client: newCallbackClient(), now: eventNow,
 		settle: eventSettle, settleCap: eventSettleCap, minInterval: eventMinInterval,
-		running: map[string]*eventLoop{}, verified: map[string]time.Time{}}
+		running: map[core.ConnectorEventKey]*eventLoop{}, verified: map[string]time.Time{}}
+}
+
+// admitLifecycle lets canceled callers leave the shared request pool even
+// while another mutation owns the ordered commit-and-loop update.
+func (d *eventDispatcher) admitLifecycle(ctx context.Context) error {
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-d.lifetime.Done():
+		return d.lifetime.Err()
+	case d.lifecycle <- struct{}{}:
+	}
+	err := ctx.Err()
+	if err == nil {
+		err = d.lifetime.Err()
+	}
+	if err != nil {
+		<-d.lifecycle
+	}
+	return err
 }
 
 // start resumes delivery for every stored subscription.
 func (d *eventDispatcher) start() {
-	go resumeEventSubscriptions(d.lifetime, eventStorageRetry, d.store.ConnectorEventSubscriptions, d.ensure)
+	d.workers.Go(func() {
+		resumeEventSubscriptions(d.lifetime, eventStorageRetry, d.store.ConnectorEventSubscriptions, d.ensure)
+	})
 }
 
-func resumeEventSubscriptions(ctx context.Context, delay time.Duration, list func(context.Context) ([]core.ConnectorEventSubscription, error), ensure func(string)) {
+func (d *eventDispatcher) close() {
+	d.mu.Lock()
+	d.cancel()
+	d.mu.Unlock()
+	d.workers.Wait()
+}
+
+func resumeEventSubscriptions(ctx context.Context, delay time.Duration, list func(context.Context) ([]core.ConnectorEventSubscription, error), ensure func(core.ConnectorEventKey)) {
 	for ctx.Err() == nil {
 		subs, err := list(ctx)
 		if err == nil {
 			for _, sub := range subs {
-				ensure(sub.ID)
+				ensure(sub.Key())
 			}
 			return
 		}
@@ -326,43 +362,43 @@ func resumeEventSubscriptions(ctx context.Context, delay time.Duration, list fun
 	}
 }
 
-func (d *eventDispatcher) ensure(id string) {
+func (d *eventDispatcher) ensure(key core.ConnectorEventKey) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if d.lifetime.Err() != nil {
 		return
 	}
-	if loop := d.running[id]; loop != nil {
+	if loop := d.running[key]; loop != nil {
 		// Reuse the existing loop. If it is already on its way out,
 		// the newly stored subscription must still get a dispatcher.
 		loop.restart = true
 		return
 	}
-	d.startLoopLocked(id)
+	d.startLoopLocked(key)
 }
 
-func (d *eventDispatcher) startLoopLocked(id string) {
+func (d *eventDispatcher) startLoopLocked(key core.ConnectorEventKey) {
 	ctx, cancel := context.WithCancel(d.lifetime)
 	loop := &eventLoop{cancel: cancel}
-	d.running[id] = loop
-	go func() {
+	d.running[key] = loop
+	d.workers.Go(func() {
 		defer func() {
 			cancel()
 			d.mu.Lock()
 			defer d.mu.Unlock()
-			delete(d.running, id)
+			delete(d.running, key)
 			if loop.restart && d.lifetime.Err() == nil {
-				d.startLoopLocked(id)
+				d.startLoopLocked(key)
 			}
 		}()
-		d.run(ctx, id)
-	}()
+		d.run(ctx, key)
+	})
 }
 
-func (d *eventDispatcher) stop(id string) {
+func (d *eventDispatcher) stop(key core.ConnectorEventKey) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if loop := d.running[id]; loop != nil {
+	if loop := d.running[key]; loop != nil {
 		loop.restart = false
 		loop.cancel()
 	}
@@ -372,19 +408,8 @@ func eventExpired(sub core.ConnectorEventSubscription, now time.Time) bool {
 	return !sub.ExpiresAt.IsZero() && !now.Before(sub.ExpiresAt)
 }
 
-// Recheck under the write-order lock before deleting: a concurrent refresh may
-// have replaced the expired observation while this loop prepared to stop.
-func (d *eventDispatcher) expire(ctx context.Context, id string) (bool, error) {
-	d.lifecycle.Lock()
-	defer d.lifecycle.Unlock()
-	current, ok, err := d.store.ConnectorEventSubscriptionByID(ctx, id)
-	if err != nil || !ok {
-		return !ok, err
-	}
-	if !eventExpired(current, d.now()) {
-		return false, nil
-	}
-	return true, d.store.DeleteConnectorEventSubscription(ctx, current.CredentialID, id)
+func (d *eventDispatcher) expire(ctx context.Context, key core.ConnectorEventKey) (bool, error) {
+	return d.store.DropConnectorEventSubscription(ctx, key, core.ConnectorEventExpired, d.now())
 }
 
 func sleepCtx(ctx context.Context, wait time.Duration) bool {
@@ -398,28 +423,85 @@ func sleepCtx(ctx context.Context, wait time.Duration) bool {
 	}
 }
 
+// commitEventPosition retries only storage, never callback delivery. The
+// writer bounds each attempt, and the retry sleep respects loop cancellation.
+func commitEventPosition(ctx context.Context, delay time.Duration, key core.ConnectorEventKey, head int64, advance func(context.Context, core.ConnectorEventKey, int64) (bool, error)) bool {
+	for ctx.Err() == nil {
+		current, err := advance(ctx, key, head)
+		if err == nil {
+			return current
+		}
+		if !sleepCtx(ctx, delay) {
+			break
+		}
+	}
+	return false
+}
+
+func pendingEventPage(items []core.ConnectorAttention, worker string) (pending []core.ConnectorAttention, more bool) {
+	pending = items[:0:0]
+	for _, item := range items {
+		if item.Kind != "message" || item.Sender != worker {
+			pending = append(pending, item)
+		}
+	}
+	return pending, len(items) >= eventPageLimit
+}
+
+func eventIdleDelay(hints <-chan struct{}) time.Duration {
+	if hints == nil {
+		return eventUnwatchedRecheck
+	}
+	return eventIdleRecheck
+}
+
+type eventBurstClock struct {
+	first, last time.Time
+	latest      int64
+}
+
+func (c *eventBurstClock) observe(now time.Time, newest int64) {
+	if c.first.IsZero() {
+		c.first, c.last, c.latest = now, now, newest
+	} else if newest > c.latest {
+		c.last, c.latest = now, newest
+	}
+}
+
+func (c eventBurstClock) due(settle, cap time.Duration) time.Time {
+	return minEventTime(c.last.Add(settle), c.first.Add(cap))
+}
+
+func minEventTime(a, b time.Time) time.Time {
+	if b.Before(a) {
+		return b
+	}
+	return a
+}
+
 // run waits for attention, coalesces a burst like the local wake helper
 // (20 s of quiet, at most 60 s, deliveries at least 2 minutes apart) and
 // delivers one event per burst.
-func (d *eventDispatcher) run(ctx context.Context, id string) {
-	sub, ok, err := d.store.ConnectorEventSubscriptionByID(ctx, id)
+func (d *eventDispatcher) run(ctx context.Context, key core.ConnectorEventKey) {
+	sub, ok, err := d.store.ConnectorEventSubscription(ctx, key)
 	for err != nil && sleepCtx(ctx, eventStorageRetry) {
-		sub, ok, err = d.store.ConnectorEventSubscriptionByID(ctx, id)
+		sub, ok, err = d.store.ConnectorEventSubscription(ctx, key)
 	}
 	if err != nil || !ok {
 		return
 	}
 	hints, release, err := d.store.WatchConnectorWorker(sub.PrincipalID, sub.ProjectID, sub.WorkerID)
-	for err != nil {
-		if !sleepCtx(ctx, eventPausedRecheck) {
-			return
-		}
-		hints, release, err = d.store.WatchConnectorWorker(sub.PrincipalID, sub.ProjectID, sub.WorkerID)
+	// Hints are an optimization. The periodic exact-row read still works if
+	// the watcher budget is currently full.
+	if err == nil {
+		defer release()
+	} else {
+		hints = nil
 	}
-	defer release()
-	var first, last, lastDelivery time.Time
+	var burst eventBurstClock
+	var lastDelivery time.Time
 	for ctx.Err() == nil {
-		sub, ok, err = d.store.ConnectorEventSubscriptionByID(ctx, id)
+		sub, ok, err = d.store.ConnectorEventSubscription(ctx, key)
 		if err != nil {
 			if !sleepCtx(ctx, 30*time.Second) {
 				return
@@ -430,17 +512,48 @@ func (d *eventDispatcher) run(ctx context.Context, id string) {
 			return
 		}
 		if eventExpired(sub, d.now()) {
-			gone, err := d.expire(ctx, id)
+			gone, err := d.expire(ctx, key)
 			if (err == nil && gone) || (err != nil && !sleepCtx(ctx, eventStorageRetry)) {
 				return
 			}
 			continue
 		}
-		items, head, paused, err := d.store.ConnectorWorkerAttention(ctx, sub, eventPageLimit)
-		if errors.Is(err, core.ErrConnectorEventAccess) {
-			slog.Info("mcp_events_subscription_dropped", "subscription", sub.ID, "reason", "access_revoked")
-			_ = d.store.DeleteConnectorEventSubscription(ctx, sub.CredentialID, sub.ID)
+		frozen, present, err := d.store.ConnectorEventPending(ctx, key)
+		if err != nil {
+			if !sleepCtx(ctx, eventStorageRetry) {
+				return
+			}
+			continue
+		}
+		if !present {
 			return
+		}
+		if frozen.ID != "" {
+			if !d.deliverPending(ctx, sub, frozen) {
+				return
+			}
+			deliveredAt := d.now()
+			if !commitEventPosition(ctx, eventStorageRetry, key, frozen.Through, func(ctx context.Context, key core.ConnectorEventKey, _ int64) (bool, error) {
+				return d.store.SettleConnectorEventPending(ctx, key, frozen)
+			}) {
+				return
+			}
+			burst, lastDelivery = eventBurstClock{}, deliveredAt
+			continue
+		}
+		items, head, paused, err := d.store.ConnectorWorkerAttention(ctx, sub, eventPageLimit)
+		if errors.Is(err, core.ErrConnectorEventCreationGone) {
+			return
+		}
+		if errors.Is(err, core.ErrConnectorEventAccess) {
+			gone, dropErr := d.store.DropConnectorEventSubscription(ctx, key, core.ConnectorEventAccessLost, d.now())
+			if gone {
+				return
+			}
+			if dropErr != nil && !sleepCtx(ctx, eventStorageRetry) {
+				return
+			}
+			continue
 		}
 		if err != nil {
 			if !sleepCtx(ctx, 30*time.Second) {
@@ -448,33 +561,28 @@ func (d *eventDispatcher) run(ctx context.Context, id string) {
 			}
 			continue
 		}
-		pending := items[:0:0]
-		for _, item := range items {
-			if item.Sender != sub.WorkerID {
-				pending = append(pending, item)
-			}
-		}
+		pending, _ := pendingEventPage(items, sub.WorkerID)
 		if len(pending) == 0 {
+			burst = eventBurstClock{}
 			if head > sub.After {
-				_ = d.store.AdvanceConnectorEventSubscription(ctx, sub.ID, head)
+				if !commitEventPosition(ctx, eventStorageRetry, key, head, d.store.AdvanceConnectorEventSubscription) {
+					return
+				}
+				// An inspected sequence window can be full of other workers'
+				// events; keep draining until an empty window is reached.
+				continue
 			}
-			first = time.Time{}
 			select {
 			case <-ctx.Done():
 				return
 			case <-hints:
-			case <-time.After(eventIdleRecheck):
+			case <-time.After(eventIdleDelay(hints)):
 			}
 			continue
 		}
 		now := d.now()
-		if first.IsZero() {
-			first, last = now, now
-		}
-		due := last.Add(d.settle)
-		if capAt := first.Add(d.settleCap); capAt.Before(due) {
-			due = capAt
-		}
+		burst.observe(now, pending[len(pending)-1].Sequence)
+		due := burst.due(d.settle, d.settleCap)
 		if next := lastDelivery.Add(d.minInterval); next.After(due) {
 			due = next
 		}
@@ -486,16 +594,20 @@ func (d *eventDispatcher) run(ctx context.Context, id string) {
 			case <-ctx.Done():
 				return
 			case <-hints:
-				last = d.now()
 			case <-time.After(wait):
 			}
 			continue
 		}
-		if !d.deliver(ctx, sub, pending) {
+		// Commit the whole examined head, including trailing suppressed items,
+		// separately from the last externally visible sequence in eventID.
+		delivery := d.buildPendingEvent(ctx, sub, pending, head)
+		if !commitEventPosition(ctx, eventStorageRetry, key, head, func(ctx context.Context, key core.ConnectorEventKey, _ int64) (bool, error) {
+			return d.store.StageConnectorEventPending(ctx, key, delivery)
+		}) {
 			return
 		}
-		_ = d.store.AdvanceConnectorEventSubscription(ctx, sub.ID, head)
-		first, lastDelivery = time.Time{}, d.now()
+		// Reload the committed envelope rather than building from a new page.
+
 	}
 }
 
@@ -505,7 +617,8 @@ func (d *eventDispatcher) attentionPayload(ctx context.Context, sub core.Connect
 		project = sub.ProjectID
 	}
 	messageIDs, jobIDs := []string{}, []string{}
-	messages, jobs := 0, 0
+	messages := 0
+	seenJobs := make(map[string]struct{})
 	for _, item := range items {
 		if item.Kind == "message" {
 			messages++
@@ -513,12 +626,16 @@ func (d *eventDispatcher) attentionPayload(ctx context.Context, sub core.Connect
 				messageIDs = append(messageIDs, item.ID)
 			}
 		} else {
-			jobs++
-			if len(jobIDs) < eventIDsInPayload && !containsString(jobIDs, item.ID) {
+			if _, seen := seenJobs[item.ID]; seen {
+				continue
+			}
+			seenJobs[item.ID] = struct{}{}
+			if len(jobIDs) < eventIDsInPayload {
 				jobIDs = append(jobIDs, item.ID)
 			}
 		}
 	}
+	jobs := len(seenJobs)
 	more := ""
 	if len(items) == eventPageLimit {
 		more = " or more"
@@ -531,60 +648,99 @@ func (d *eventDispatcher) attentionPayload(ctx context.Context, sub core.Connect
 // The receiver's advertised tool schema determines its selector mode. A
 // retained subscription does not pin that mode across connector changes.
 func attentionReadGuidance(project, worker string) string {
-	return fmt.Sprintf("Read them with inbox_list and jobs_assigned. If the tool requires project, use %s. If it accepts as_worker, use %s.", project, worker)
+	return fmt.Sprintf("Read ordinary messages with inbox_list and jobs with jobs_assigned. Controller notices require the opt-in native inbox view. If the tool requires project, use %s. If it accepts as_worker, use %s.", project, worker)
 }
 
-func containsString(values []string, value string) bool {
-	for _, v := range values {
-		if v == value {
-			return true
-		}
+func (d *eventDispatcher) buildPendingEvent(ctx context.Context, sub core.ConnectorEventSubscription, items []core.ConnectorAttention, head int64) core.ConnectorEventPending {
+	last := items[len(items)-1]
+	eventID := "evt_" + strings.TrimPrefix(sub.ID, "sub_") + "_" + strconv.FormatInt(last.Sequence, 10)
+	occurred, err := time.Parse(time.RFC3339Nano, last.CreatedAt)
+	if err != nil {
+		// Older retained metadata may not carry a usable occurrence time.
+		occurred = d.now()
 	}
-	return false
+	body, _ := json.Marshal(map[string]any{"eventId": eventID, "name": attentionEvent, "timestamp": occurred.UTC().Format(time.RFC3339Nano),
+		"data": d.attentionPayload(ctx, sub, items), "cursor": nil})
+	return core.ConnectorEventPending{ID: eventID, Body: string(body), Prior: sub.After, Through: head}
 }
 
-// deliver posts one event, retrying with the same eventId. It reports false
-// when the subscription is gone and the loop should stop.
-func (d *eventDispatcher) deliver(ctx context.Context, sub core.ConnectorEventSubscription, items []core.ConnectorAttention) bool {
-	eventID := "evt_" + strings.TrimPrefix(sub.ID, "sub_") + "_" + strconv.FormatInt(items[len(items)-1].Sequence, 10)
-	body, _ := json.Marshal(map[string]any{"eventId": eventID, "name": attentionEvent, "timestamp": d.now().UTC().Format(time.RFC3339),
-		"data": d.attentionPayload(ctx, sub, items), "cursor": nil})
-	for attempt := 0; ctx.Err() == nil; {
-		current, ok, err := d.store.ConnectorEventSubscriptionByID(ctx, sub.ID)
+// deliverPending returns true once the envelope can be settled. A failed
+// storage operation never sends a callback or changes the frozen envelope.
+func (d *eventDispatcher) deliverPending(ctx context.Context, sub core.ConnectorEventSubscription, frozen core.ConnectorEventPending) bool {
+	key := sub.Key()
+	for ctx.Err() == nil {
+		current, state, due, err := d.store.ReserveConnectorEventAttempt(ctx, sub, frozen, d.now, eventRetryDelays)
+		if errors.Is(err, core.ErrConnectorEventAccess) {
+			gone, dropErr := d.store.DropConnectorEventSubscription(ctx, key, core.ConnectorEventAccessLost, d.now())
+			if gone {
+				return false
+			}
+			if dropErr != nil && !sleepCtx(ctx, eventStorageRetry) {
+				return false
+			}
+			continue
+		}
 		if err != nil {
 			if !sleepCtx(ctx, eventStorageRetry) {
 				return false
 			}
 			continue
 		}
-		if !ok {
+		switch state {
+		case core.ConnectorEventAttemptGone:
 			return false
-		}
-		sub = current
-		if eventExpired(sub, d.now()) {
-			gone, err := d.expire(ctx, sub.ID)
+		case core.ConnectorEventAttemptExpired:
+			gone, err := d.expire(ctx, key)
 			if (err == nil && gone) || (err != nil && !sleepCtx(ctx, eventStorageRetry)) {
 				return false
 			}
 			continue
+		case core.ConnectorEventAttemptPaused:
+			if !sleepCtx(ctx, eventPausedRecheck) {
+				return false
+			}
+			continue
+		case core.ConnectorEventAttemptWait:
+			if !sleepCtx(ctx, min(due.Sub(d.now()), eventPausedRecheck)) {
+				return false
+			}
+			continue
+		case core.ConnectorEventAttemptExhausted:
+			slog.Warn("mcp_events_delivery_failed", "subscription", key.ID, "event", frozen.ID, "reason", "retry_budget_exhausted")
+			return true
+		case core.ConnectorEventAttemptReady:
+			// Nothing outside the writer transaction can reserve another
+			// attempt for this creation without seeing the new budget.
+		default:
+			return false
 		}
-		status, err := d.post(ctx, sub, eventID, body)
+		status, err := d.post(ctx, current, frozen.ID, []byte(frozen.Body))
 		switch {
 		case err == nil && status/100 == 2:
-			slog.Info("mcp_events_delivered", "subscription", sub.ID, "event", eventID)
+			slog.Info("mcp_events_delivered", "subscription", key.ID, "event", frozen.ID)
 			return true
 		case status == http.StatusGone:
-			slog.Info("mcp_events_subscription_dropped", "subscription", sub.ID, "reason", "gone")
-			_ = d.store.DeleteConnectorEventSubscription(ctx, sub.CredentialID, sub.ID)
-			return false
-		case status == http.StatusRequestEntityTooLarge || attempt >= len(eventRetryDelays):
-			slog.Warn("mcp_events_delivery_failed", "subscription", sub.ID, "event", eventID, "status", status, "reason", callbackFailureClass(err))
+			for ctx.Err() == nil {
+				removed, err := d.store.DropConnectorEventDelivery(ctx, current)
+				if err == nil {
+					if removed {
+						return false
+					}
+					// A renewed revision retains the frozen burst; use the
+					// remaining budget and recheck current state before retry.
+					break
+				}
+				if !sleepCtx(ctx, eventStorageRetry) {
+					return false
+				}
+			}
+		case status == http.StatusRequestEntityTooLarge:
+			slog.Warn("mcp_events_delivery_failed", "subscription", key.ID, "event", frozen.ID, "status", status)
 			return true
 		}
-		if !sleepCtx(ctx, eventRetryDelays[attempt]) {
+		if wait := due.Sub(d.now()); wait > 0 && !sleepCtx(ctx, wait) {
 			return false
 		}
-		attempt++
 	}
 	return false
 }
@@ -619,7 +775,7 @@ func signWebhook(secrets []string, id string, timestamp int64, body []byte) stri
 
 func (d *eventDispatcher) signingSecrets(sub core.ConnectorEventSubscription) []string {
 	secrets := []string{sub.Secret}
-	if sub.PreviousSecret != "" && d.now().Before(sub.RotatedAt.Add(eventRotationOverlap)) {
+	if sub.ConnectorEventPreviousSigningKeyActive(d.now()) {
 		secrets = append(secrets, sub.PreviousSecret)
 	}
 	return secrets
@@ -651,11 +807,18 @@ func (d *eventDispatcher) send(ctx context.Context, callback string, secrets []s
 	if err != nil {
 		return 0, err
 	}
+	return eventCallbackResponse(result, response)
+}
+
+func eventCallbackResponse(result *http.Response, response *[]byte) (int, error) {
 	defer result.Body.Close()
-	data, err := io.ReadAll(io.LimitReader(result.Body, 64<<10))
-	if response != nil {
-		*response = data
+	if response == nil {
+		// Ordinary delivery is acknowledged by status alone. Only the
+		// verification protocol needs the challenge response body.
+		return result.StatusCode, nil
 	}
+	data, err := io.ReadAll(io.LimitReader(result.Body, 64<<10))
+	*response = data
 	return result.StatusCode, err
 }
 
@@ -725,7 +888,7 @@ func publicAddress(ip netip.Addr) bool {
 	if !ip.IsValid() || ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsMulticast() || ip.IsUnspecified() || ip.IsInterfaceLocalMulticast() {
 		return false
 	}
-	for _, prefix := range []string{"100.64.0.0/10", "192.0.0.0/24", "198.18.0.0/15", "0.0.0.0/8", "240.0.0.0/4", "64:ff9b::/96", "2001:db8::/32"} {
+	for _, prefix := range []string{"100.64.0.0/10", "192.0.0.0/24", "198.18.0.0/15", "0.0.0.0/8", "240.0.0.0/4", "64:ff9b::/96", "64:ff9b:1::/48", "2001:db8::/32", "fec0::/10"} {
 		if netip.MustParsePrefix(prefix).Contains(ip) {
 			return false
 		}

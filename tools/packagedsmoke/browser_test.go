@@ -270,7 +270,7 @@ func (o *browserOutput) safePhase() string {
 			continue
 		}
 		switch record.Phase {
-		case "configuration", "launch", "connect":
+		case "configuration", "launch", "chromium-attach", "page-setup", "initial-navigation", "initial-sign-in", "initial-presentation":
 			switch record.FailureKind {
 			case "assertion", "timeout", "driver":
 				return fmt.Sprintf("%s kind=%s", record.Phase, record.FailureKind)
@@ -352,6 +352,13 @@ func TestBrowserDriverFailureDiagnostic(t *testing.T) {
 	_, _ = out.Write([]byte(`{"state":"FAIL","phase":"shared-cookie-switch","checkpoint":"switch-refusal","failure_kind":"assertion","message":"PRIVATE_SENTINEL"}`))
 	if got := out.failureDiagnostic(nil, stderr); !strings.HasPrefix(got, "phase=shared-cookie-switch/switch-refusal kind=assertion;") || strings.Contains(got, secret) {
 		t.Fatal("structured browser cause was lost or unsafe", got)
+	}
+	for _, phase := range []string{"chromium-attach", "page-setup", "initial-navigation", "initial-sign-in", "initial-presentation"} {
+		out := &browserOutput{}
+		_, _ = fmt.Fprintf(out, `{"state":"FAIL","phase":%q,"failure_kind":"driver","message":%q}`, phase, secret)
+		if got := out.failureDiagnostic(nil, stderr); !strings.HasPrefix(got, "phase="+phase+" kind=driver;") || strings.Contains(got, secret) {
+			t.Fatal("browser startup phase was lost or unsafe", got)
+		}
 	}
 }
 

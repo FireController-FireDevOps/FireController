@@ -14,11 +14,19 @@ const ReviewRetirementOwnershipSchemaVersion = 18
 const retirementOwnershipColumnSQL = " delivery_owned INTEGER NOT NULL CHECK (delivery_owned IN (0,1)),\n"
 
 // ValidateTopologyV17Schema retains exact physical validation for old backups.
-func ValidateTopologyV17Schema(ctx context.Context, q HistoryQuery) error {
+func ValidateTopologyV17Schema(ctx context.Context, q HistoryQuery, storedSelection bool) error {
 	objects := append([]core.SchemaObject(nil), reviewsCurrentSchema...)
 	for i := range objects {
 		if objects[i].Name == "review_retired_versions" {
 			objects[i].SQL = strings.Replace(objects[i].SQL, retirementOwnershipColumnSQL, "", 1)
+		}
+		if storedSelection {
+			switch objects[i].Name {
+			case "review_pull_versions":
+				objects[i].SQL = HistorySchemaSQLWithStoredSelection()[0]
+			case "review_pulls":
+				objects[i].SQL = strings.ReplaceAll(objects[i].SQL, deliverySelectedInView, "v.delivery_selected")
+			}
 		}
 	}
 	return core.ValidateSchemaObjects(ctx, q, "reviews", objects, sameDDL)

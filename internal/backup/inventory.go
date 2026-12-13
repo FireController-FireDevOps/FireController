@@ -241,7 +241,7 @@ type tableVersion struct {
 
 // Fixed application schema bounds are intentionally independent of migration
 // execution. Inspection never opens a Store or installs/rewrites a schema.
-var supportedDomains = map[string]int{historycollect.Domain: historycollect.SchemaVersion, core.OAuthDomain: core.RemoteSchemaVersion, core.ConnectorEventsDomain: core.RemoteSchemaVersion, inbox.RolesDomain: 1, reviews.QueueMembershipDomain: 2, instancehealth.Domain: instancehealth.SchemaVersion, "event_assignment_index": core.EventAssignmentIndexSchemaVersion, "event_assignment_expiry_index": core.EventAssignmentExpiryIndexSchemaVersion, "event_message_send_index": core.EventMessageSendIndexSchemaVersion, "event_review_observed_index": core.EventReviewObservedIndexSchemaVersion, reviewexec.ReviewObservedEventIndexDomain: 1, "review_queue_priority": 1, "review_scheduling": 2, "review_intent_rebindings": 1, "review_selection_decision_history": 1, "review_hosted_continuations": 1, "review_source_retries": 2, reviews.ExternalHostedIdentityDomain: 1, coordimport.Domain: coordimport.SchemaVersion, opvars.Domain: 1, tracking.Domain: 1, reviews.ActiveQueueProjectionDomain: 3, reviews.ActivityIndexDomain: 1, reviews.RunOrderBasisDomain: 1, reviews.CurrentNonworkerFrontDomain: 1, reviews.QueueWindowCacheDomain: 1, "review_retention_indexes": 1, "review_hosted_request_times": 1, "review_notifications": 1, "project_handles": 1, "worker_display_order": 1, "review_fronts": 1, "project_management": 1, "worker_retirements": 1, "review_selection": 1, "review_adoption_obligations": 2, "review_round_adoption": 1, "review_rounds": 6, "review_comparison": 2, "review_route_policy": 2, "review_applicability": 1, "public_site": 1, presentation.Domain: presentation.SchemaVersion, "project_map": 12, "jobs": jobs.SchemaVersion, jobs.ProgressRetentionDomain: 1, jobs.AssignmentProvenanceDomain: 1, "inbox": inbox.WorkerCreationSchemaVersion, "reviews": reviews.ReviewRetirementOwnershipSchemaVersion, "review_policy": 1, "review_execution": 12, "review_source_refusals": 4, "review_execution_indexes": 4, "review_evidence": 6, "review_hosted_submission_evidence": 1, "review_adjudication": 2, "review_source_refresh": 3, "review_checkpoint_publication": 1, "managed_backups": 1, "managed_backup_publications": 1, "recovery_history": 1, managedRetentionDomain: 1, managedUnusableDomain: 1}
+var supportedDomains = map[string]int{historycollect.Domain: historycollect.SchemaVersion, core.OAuthDomain: core.RemoteSchemaVersion, core.ConnectorEventsDomain: core.ConnectorEventsSchemaVersion, inbox.RolesDomain: 1, reviews.QueueMembershipDomain: 2, instancehealth.Domain: instancehealth.SchemaVersion, "event_assignment_index": core.EventAssignmentIndexSchemaVersion, "event_assignment_expiry_index": core.EventAssignmentExpiryIndexSchemaVersion, "event_message_send_index": core.EventMessageSendIndexSchemaVersion, "event_review_observed_index": core.EventReviewObservedIndexSchemaVersion, reviewexec.ReviewObservedEventIndexDomain: 1, "review_queue_priority": 1, "review_scheduling": 2, "review_intent_rebindings": 1, "review_selection_decision_history": 1, "review_hosted_continuations": 1, "review_source_retries": 2, reviews.ExternalHostedIdentityDomain: 1, coordimport.Domain: coordimport.SchemaVersion, opvars.Domain: 1, tracking.Domain: 1, reviews.ActiveQueueProjectionDomain: 3, reviews.ActivityIndexDomain: 1, reviews.RunOrderBasisDomain: 1, reviews.CurrentNonworkerFrontDomain: 1, reviews.QueueWindowCacheDomain: 1, "review_retention_indexes": 1, "review_hosted_request_times": 1, "review_notifications": 1, "project_handles": 1, "worker_display_order": 1, "review_fronts": 1, "project_management": 1, "worker_retirements": 1, "review_selection": 1, "review_adoption_obligations": 2, "review_round_adoption": 1, "review_rounds": 6, "review_comparison": 2, "review_route_policy": 2, "review_applicability": 1, "public_site": 1, presentation.Domain: presentation.SchemaVersion, "project_map": 12, "jobs": jobs.SchemaVersion, jobs.ProgressRetentionDomain: 1, jobs.AssignmentProvenanceDomain: 1, "inbox": inbox.WorkerCreationSchemaVersion, "reviews": reviews.ReviewRetirementOwnershipSchemaVersion, "review_policy": 1, "review_execution": 12, "review_source_refusals": 4, "review_execution_indexes": 4, "review_evidence": 6, "review_hosted_submission_evidence": 1, "review_adjudication": 2, "review_source_refresh": 3, "review_checkpoint_publication": 1, "managed_backups": 1, "managed_backup_publications": 1, "recovery_history": 1, managedRetentionDomain: 1, managedUnusableDomain: 1}
 var tables = map[string]tableVersion{
 	"history_collections":               {historycollect.Domain, 1, "id project_id repository_id actor_id worker_id reader_fingerprint selection_json state revision reason position_json pass_number page_count record_count created_at updated_at"},
 	"history_collection_pages":          {historycollect.Domain, 1, "id project_id collection_id sequence pass_number reader_fingerprint pull_number resource page_number record_count body_sha256 body_json created_at"},
@@ -252,7 +252,7 @@ var tables = map[string]tableVersion{
 	"oauth_clients":                     {core.OAuthDomain, 1, "client_id secret_sha256 auth_method client_name redirect_uris_json created_at"},
 	"oauth_grants":                      {core.OAuthDomain, 1, "id client_id credential_id refresh_sha256 previous_refresh_sha256 rotated_at refresh_expires_at created_at last_used_at revoked"},
 	"oauth_access_tokens":               {core.OAuthDomain, 1, "token_sha256 grant_id expires_at"},
-	"connector_event_subscriptions":     {core.ConnectorEventsDomain, 1, "id credential_id project_id worker_id event_name arguments_json callback_url secret previous_secret rotated_at expires_at after_sequence created_at updated_at"},
+	"connector_event_subscriptions":     {core.ConnectorEventsDomain, 2, "id creation_id credential_id project_id worker_id event_name arguments_json callback_url secret previous_secret rotated_at expires_at after_sequence created_at updated_at delivery_revision pending_id pending_body pending_through pending_attempts pending_next_at"},
 	"worker_wake_locations":             {"jobs", 14, "project_id worker_id revision kind host target actor_id actor_worker_id claimed_at"},
 	"worker_role_briefs":                {"jobs", 14, "project_id worker_id revision body actor_id actor_worker_id updated_at"},
 	"worker_host_wake_claims":           {"jobs", 14, "project_id worker_id generation"},
@@ -652,11 +652,54 @@ func validateJobUpdateIdentity(ctx context.Context, db sqlReader) error {
 	return nil
 }
 
-func validateSchema(ctx context.Context, db sqlReader, allowInactive bool) (map[string]int, error) {
-	return validateSchemaMode(ctx, db, allowInactive, false)
+// Both base tables use ON CONFLICT on their scope key. Column names and
+// foreign keys alone do not establish the required physical primary key.
+func validateProjectUpsertKeys(ctx context.Context, db sqlReader) error {
+	for _, target := range []struct{ table, key string }{
+		{"credential_labels", "credential_id"},
+		{"project_watched_branches", "project_id"},
+	} {
+		var canonical bool
+		err := db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM pragma_index_list(?) i
+			WHERE i."unique"=1 AND i.origin='pk' AND i.partial=0
+			AND (SELECT count(*) FROM pragma_index_xinfo(i.name) WHERE key=1)=1
+			AND EXISTS(SELECT 1 FROM pragma_index_xinfo(i.name) WHERE key=1 AND seqno=0 AND name=? AND cid>=0 AND coll='BINARY' COLLATE NOCASE))`,
+			target.table, target.key).Scan(&canonical)
+		if err != nil {
+			return validatedSchemaInventoryError(ctx, err)
+		}
+		if !canonical {
+			return schemaInventoryError(ctx)
+		}
+	}
+	return nil
 }
 
-func validateSchemaMode(ctx context.Context, db sqlReader, allowInactive, historicalOffline bool) (map[string]int, error) {
+// Only tables whose exact DDL was already validated may keep schema-declared
+// UNIQUE constraints. Extra indexes are limited to ordinary non-unique lookups.
+func validateWritableIndexes(ctx context.Context, db sqlReader, allowDeclaredUnique bool, tables ...string) error {
+	for _, table := range tables {
+		var incompatible bool
+		err := db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM pragma_index_list(?) i
+			WHERE (i.origin='u' AND NOT ?) OR (i.origin='c' AND (i."unique"=1 OR i.partial=1
+			OR EXISTS(SELECT 1 FROM pragma_index_xinfo(i.name) WHERE key=1
+				AND (cid<0 OR coll IS NULL OR coll COLLATE NOCASE NOT IN ('BINARY','NOCASE','RTRIM'))))))`,
+			table, allowDeclaredUnique).Scan(&incompatible)
+		if err != nil {
+			return validatedSchemaInventoryError(ctx, err)
+		}
+		if incompatible {
+			return schemaInventoryError(ctx)
+		}
+	}
+	return nil
+}
+
+func validateSchema(ctx context.Context, db sqlReader, allowInactive bool) (map[string]int, error) {
+	return validateSchemaMode(ctx, db, allowInactive, false, nil)
+}
+
+func validateSchemaMode(ctx context.Context, db sqlReader, allowInactive, historicalOffline bool, storedV17Result *bool) (map[string]int, error) {
 	var version int
 	if err := db.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&version); err != nil {
 		return nil, schemaInventoryError(ctx)
@@ -729,14 +772,43 @@ func validateSchemaMode(ctx context.Context, db sqlReader, allowInactive, histor
 	if err := historycollect.ValidateCatalog(ctx, db, versions[historycollect.Domain] != 0); err != nil {
 		return nil, validatedSchemaInventoryError(ctx, err)
 	}
-	if versions[core.OAuthDomain] != 0 {
-		if err := core.ValidateOAuthSchema(ctx, db); err != nil {
-			return nil, validatedSchemaInventoryError(ctx, err)
+	if err := validateProjectUpsertKeys(ctx, db); err != nil {
+		return nil, err
+	}
+	// A compatible index set cannot establish which archive writes the
+	// table itself accepts. Require the installed table definition before
+	// independently allowing ordinary non-unique lookup indexes.
+	var archiveDefinitionValid bool
+	if err := db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sqlite_schema
+		WHERE type='table' AND name='project_archives' AND tbl_name='project_archives'
+		AND octet_length(sql)<=512*octet_length('a') AND sql=?)`, core.ProjectArchivesTableDDL).Scan(&archiveDefinitionValid); err != nil {
+		return nil, validatedSchemaInventoryError(ctx, err)
+	}
+	if !archiveDefinitionValid {
+		return nil, schemaInventoryError(ctx)
+	}
+	if err := validateWritableIndexes(ctx, db, false, "credential_labels", "project_archives", "project_watched_branches"); err != nil {
+		return nil, err
+	}
+	oauthInstalled := versions[core.OAuthDomain] != 0
+	if err := core.ValidateOAuthCatalog(ctx, db, oauthInstalled); err != nil {
+		return nil, validatedSchemaInventoryError(ctx, err)
+	}
+	if oauthInstalled {
+		if err := validateWritableIndexes(ctx, db, true, "oauth_clients", "oauth_grants", "oauth_access_tokens"); err != nil {
+			return nil, err
 		}
 	}
-	if versions[core.ConnectorEventsDomain] != 0 {
-		if err := core.ValidateConnectorEventsSchema(ctx, db); err != nil {
-			return nil, validatedSchemaInventoryError(ctx, err)
+	eventsVersion := versions[core.ConnectorEventsDomain]
+	if eventsVersion != 0 && eventsVersion != core.ConnectorEventsSchemaVersion {
+		return nil, invalid()
+	}
+	if err := core.ValidateConnectorEventsCatalog(ctx, db, eventsVersion != 0); err != nil {
+		return nil, validatedSchemaInventoryError(ctx, err)
+	}
+	if eventsVersion != 0 {
+		if err := validateWritableIndexes(ctx, db, true, "connector_event_subscriptions"); err != nil {
+			return nil, err
 		}
 	}
 	healthVersion := versions[instancehealth.Domain]
@@ -746,6 +818,19 @@ func validateSchemaMode(ctx context.Context, db sqlReader, allowInactive, histor
 	if err := instancehealth.ValidateCatalog(ctx, db, healthVersion != 0); err != nil {
 		return nil, validatedSchemaInventoryError(ctx, err)
 	}
+	reviewVersion := versions["reviews"]
+	// Select the lineage once in this snapshot. Optional queue objects
+	// are not a discriminator for the retained stored-selection layout.
+	storedV17 := false
+	if historicalOffline && reviewVersion == reviews.ReviewTopologySchemaVersion {
+		storedV17, err = historyInventoryHasDeliverySelection(ctx, db, reviewVersion)
+		if err != nil {
+			return nil, err
+		}
+	}
+	if storedV17Result != nil {
+		*storedV17Result = storedV17
+	}
 	if version := versions[reviews.QueueMembershipDomain]; version != 0 {
 		if version != 2 {
 			return nil, invalid()
@@ -754,9 +839,8 @@ func validateSchemaMode(ctx context.Context, db sqlReader, allowInactive, histor
 			return nil, validatedSchemaInventoryError(ctx, err)
 		}
 	} else {
-		// Current Reviews views and topology depend on the queue namespace.
-		// Older retained layouts can still be inspected without that domain.
-		if versions["reviews"] == reviews.ReviewRetirementOwnershipSchemaVersion {
+		// The stored-selection v17 lineage retains optional queue storage.
+		if reviewVersion >= reviews.ReviewTopologySchemaVersion && !storedV17 {
 			return nil, invalid()
 		}
 		if err := reviews.ValidateAbsentQueueMembershipSchema(ctx, db); err != nil {
@@ -1116,7 +1200,7 @@ func validateSchemaMode(ctx context.Context, db sqlReader, allowInactive, histor
 	if err = validateJobsOwnedSchema(ctx, db, versions); err != nil {
 		return nil, err
 	}
-	if err = validateTriggers(ctx, db, versions["reviews"], versions["review_comparison"], versions["review_route_policy"], versions["review_adoption_obligations"], versions["inbox"], versions["project_presentation"], versions[reviews.QueueWindowCacheDomain], connectorDefinitions, versions[jobs.AssignmentProvenanceDomain], versions["review_applicability"], versions["review_evidence"]); err != nil {
+	if err = validateTriggers(ctx, db, storedV17, versions["reviews"], versions["review_comparison"], versions["review_route_policy"], versions["review_adoption_obligations"], versions["inbox"], versions["project_presentation"], versions[reviews.QueueWindowCacheDomain], connectorDefinitions, versions[jobs.AssignmentProvenanceDomain], versions["review_applicability"], versions["review_evidence"]); err != nil {
 		if contextErr := checkContext(ctx); contextErr != nil {
 			return nil, contextErr
 		}
@@ -1125,9 +1209,12 @@ func validateSchemaMode(ctx context.Context, db sqlReader, allowInactive, histor
 	if err = validateRetentionMetadata(ctx, db, versions["reviews"]); err != nil {
 		return nil, err
 	}
-	delivery, err := historyInventoryHasDeliverySelection(ctx, db, versions["reviews"])
-	if err != nil {
-		return nil, err
+	delivery := storedV17
+	if reviewVersion < reviews.ReviewTopologySchemaVersion {
+		delivery, err = historyInventoryHasDeliverySelection(ctx, db, reviewVersion)
+		if err != nil {
+			return nil, err
+		}
 	}
 	if err = validateHistoryViewsForLayout(ctx, db, versions["reviews"], delivery); err != nil {
 		return nil, err
@@ -1146,7 +1233,7 @@ func validateSchemaMode(ctx context.Context, db sqlReader, allowInactive, histor
 	}
 	switch versions["reviews"] {
 	case reviews.ReviewTopologySchemaVersion:
-		if err := reviews.ValidateTopologyV17Schema(ctx, db); err != nil {
+		if err := reviews.ValidateTopologyV17Schema(ctx, db, storedV17); err != nil {
 			return nil, validatedSchemaInventoryError(ctx, err)
 		}
 	case reviews.ReviewRetirementOwnershipSchemaVersion:
@@ -1687,6 +1774,11 @@ func ValidateSource(ctx context.Context, dataDir string) error {
 	if err != nil {
 		return err
 	}
+	if versions["reviews"] >= reviews.ReviewRetirementOwnershipSchemaVersion {
+		if err := validateDeliverySnapshotLinkInventory(ctx, tx); err != nil {
+			return err
+		}
+	}
 	if err := validateExternalHostedIdentityContent(ctx, tx, versions[reviews.ExternalHostedIdentityDomain]); err != nil {
 		return err
 	}
@@ -1699,6 +1791,17 @@ func ValidateSource(ctx context.Context, dataDir string) error {
 	var identity, key string
 	if tx.QueryRowContext(ctx, `SELECT value FROM metadata WHERE key='instance_id'`).Scan(&identity) != nil || !instanceID.MatchString(identity) || tx.QueryRowContext(ctx, `SELECT value FROM metadata WHERE key='signing_key'`).Scan(&key) != nil || !digest.MatchString(key) {
 		return invalid()
+	}
+	return nil
+}
+
+func validateDeliverySnapshotLinkInventory(ctx context.Context, db reviews.HistoryQuery) error {
+	err := reviews.ValidateDeliverySnapshotLinks(ctx, db)
+	if errors.Is(err, reviews.ErrQueueMembershipInconsistent) {
+		return schemaInventoryError(ctx)
+	}
+	if err != nil {
+		return unavailable()
 	}
 	return nil
 }
@@ -1779,7 +1882,8 @@ func validateSnapshotContentMode(ctx context.Context, dataDir string, m Manifest
 	}
 	defer tx.Rollback()
 	diagnostics.next(validationSchema)
-	versions, err := validateSchemaMode(ctx, tx, allowInactive, historicalOffline)
+	var storedV17 bool
+	versions, err := validateSchemaMode(ctx, tx, allowInactive, historicalOffline, &storedV17)
 	if err != nil {
 		return err
 	}
@@ -1866,7 +1970,12 @@ func validateSnapshotContentMode(ctx context.Context, dataDir string, m Manifest
 		// The first history check above already proved the retained floors
 		// and the authoritative membership intervals used by this check.
 		{reviews.ReviewSizeCompletionSchemaVersion, reviews.ValidateReviewSizeCompletion},
-		{reviews.ReviewTopologySchemaVersion, reviews.ValidateReviewTopologyHistory},
+		{reviews.ReviewTopologySchemaVersion, func(ctx context.Context, q reviews.HistoryQuery) error {
+			if storedV17 {
+				return nil // validated separately below with typed read-error classification
+			}
+			return reviews.ValidateReviewTopologyHistory(ctx, q)
+		}},
 	} {
 		if versions["reviews"] < check.since {
 			continue
@@ -1876,6 +1985,15 @@ func validateSnapshotContentMode(ctx context.Context, dataDir string, m Manifest
 				return unavailable()
 			}
 			return invalid()
+		}
+	}
+	if storedV17 {
+		if err := reviews.ValidateStoredSelectionV17TopologyHistory(ctx, tx); err != nil {
+			var failure *core.Error
+			if errors.As(err, &failure) && failure.Code == "schema_incompatible" {
+				return schemaInventoryError(ctx)
+			}
+			return &schemaInventoryReadFailure{classification: unavailable(), cause: err}
 		}
 	}
 	if err := validateExternalHostedIdentityContent(ctx, tx, versions[reviews.ExternalHostedIdentityDomain]); err != nil {
@@ -2118,11 +2236,9 @@ func validateSnapshotContentMode(ctx context.Context, dataDir string, m Manifest
 			return schemaInventoryError(ctx)
 		}
 	}
-	if versions["reviews"] >= reviews.ReviewTopologySchemaVersion {
-		if err := reviews.ValidateDeliverySnapshotLinks(ctx, tx); errors.Is(err, reviews.ErrQueueMembershipInconsistent) {
-			return schemaInventoryError(ctx)
-		} else if err != nil {
-			return unavailable()
+	if versions["reviews"] >= reviews.ReviewTopologySchemaVersion && !storedV17 {
+		if err := validateDeliverySnapshotLinkInventory(ctx, tx); err != nil {
+			return err
 		}
 	}
 	if err := validateQueueMembershipInventory(ctx, tx, versions[reviews.QueueMembershipDomain] > 0, versions["review_execution"] > 0); err != nil {
@@ -2337,7 +2453,7 @@ func validateObservationReferences(ctx context.Context, db sqlReader, refs map[s
 // Historical reviews and native derived domains own exact triggers.
 // Exact text and table binding are required; inspection never executes custom
 // trigger programs, and restore must reject them before rotating credentials.
-func validateTriggers(ctx context.Context, db sqlReader, reviewVersion, comparisonVersion, routePolicyVersion, adoptionVersion, inboxVersion, presentationVersion, queueWindowVersion int, connectorDefinitions []string, assignmentVersion, applicabilityVersion, evidenceVersion int) error {
+func validateTriggers(ctx context.Context, db sqlReader, storedV17 bool, reviewVersion, comparisonVersion, routePolicyVersion, adoptionVersion, inboxVersion, presentationVersion, queueWindowVersion int, connectorDefinitions []string, assignmentVersion, applicabilityVersion, evidenceVersion int) error {
 	expected := map[string]string{}
 	expectedTables := map[string]string{}
 	if reviewVersion >= 2 && reviewVersion <= 3 {
@@ -2375,7 +2491,11 @@ func validateTriggers(ctx context.Context, db sqlReader, reviewVersion, comparis
 		nativeDefinitions = append(nativeDefinitions, presentation.ActiveWorkerDisplaySchemaSQL()...)
 	}
 	if queueWindowVersion > 0 {
-		nativeDefinitions = append(nativeDefinitions, reviews.QueueWindowCacheSchemaSQL()...)
+		if storedV17 {
+			nativeDefinitions = append(nativeDefinitions, reviews.QueueWindowCacheSchemaSQLStoredV17()...)
+		} else {
+			nativeDefinitions = append(nativeDefinitions, reviews.QueueWindowCacheSchemaSQL()...)
+		}
 	}
 	if applicabilityVersion > 0 {
 		nativeDefinitions = append(nativeDefinitions, reviewexec.ApplicabilitySchemaSQL()...)
@@ -2734,7 +2854,7 @@ func historyDefinitionSQL(definition string) string {
 }
 
 func historyInventoryHasDeliverySelection(ctx context.Context, db sqlReader, version int) (bool, error) {
-	if version != 11 {
+	if version != 11 && version != reviews.ReviewTopologySchemaVersion {
 		return version >= 12 && version < reviews.ReviewTopologySchemaVersion, nil
 	}
 	var definition sql.NullString
@@ -2743,6 +2863,16 @@ func historyInventoryHasDeliverySelection(ctx context.Context, db sqlReader, ver
 	}
 	if !definition.Valid {
 		return false, invalid()
+	}
+	if version == reviews.ReviewTopologySchemaVersion {
+		switch historyDefinitionSQL(definition.String) {
+		case historyDefinitionSQL(reviews.HistorySchemaSQLWithStoredSelection()[0]):
+			return true, nil
+		case historyDefinitionSQL(reviews.HistorySchemaSQLV17()[0]):
+			return false, nil
+		default:
+			return false, invalid()
+		}
 	}
 	switch historyDefinitionSQL(definition.String) {
 	case historyDefinitionSQL(reviews.HistorySchemaSQLV10()[0]):
@@ -2778,7 +2908,7 @@ func validateHistoryViewsForLayout(ctx context.Context, db sqlReader, reviewVers
 	if reviewVersion >= 14 {
 		expected = reviews.HistoryReadViewSQLWithStoredSelection()
 	}
-	if reviewVersion >= reviews.ReviewTopologySchemaVersion {
+	if reviewVersion >= reviews.ReviewTopologySchemaVersion && !delivery {
 		expected = reviews.HistoryReadViewSQL()
 	}
 
@@ -2840,7 +2970,7 @@ func validateHistoryPhysicalSchemaForLayout(ctx context.Context, db sqlReader, v
 	if version >= 15 {
 		definitions = reviews.HistorySchemaSQLWithStoredSelection()
 	}
-	if version >= reviews.ReviewTopologySchemaVersion {
+	if version >= reviews.ReviewTopologySchemaVersion && !delivery {
 		definitions = reviews.HistorySchemaSQLV17()
 	}
 	if version >= reviews.ReviewRetirementOwnershipSchemaVersion {

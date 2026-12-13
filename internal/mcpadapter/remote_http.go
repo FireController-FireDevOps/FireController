@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -47,12 +48,25 @@ func (c RemoteConfig) Validate() error {
 	if !validHTTPSOrigin(c.Origin) || len(c.AllowedOrigins) > 8 {
 		return invalid
 	}
+	if explicitDefaultHTTPSPort(c.Origin) {
+		return errors.New("Omit the default HTTPS port (:443) from the canonical origin.")
+	}
 	for _, origin := range c.AllowedOrigins {
 		if !validHTTPSOrigin(origin) {
 			return invalid
 		}
+		if explicitDefaultHTTPSPort(origin) {
+			return errors.New("Omit the default HTTPS port (:443) from allowed origins.")
+		}
 	}
 	return nil
+}
+
+// explicitDefaultHTTPSPort receives an origin already parsed by validHTTPSOrigin.
+func explicitDefaultHTTPSPort(origin string) bool {
+	u, _ := url.Parse(origin)
+	port, _ := strconv.ParseUint(u.Port(), 10, 16)
+	return port == 443
 }
 
 func validHTTPSOrigin(origin string) bool {
@@ -60,7 +74,14 @@ func validHTTPSOrigin(origin string) bool {
 		return false
 	}
 	u, err := url.Parse(origin)
-	return err == nil && u.Scheme == "https" && u.Hostname() != "" && u.User == nil && origin == "https://"+u.Host
+	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || origin != "https://"+u.Host {
+		return false
+	}
+	if port := u.Port(); port != "" {
+		value, err := strconv.ParseUint(port, 10, 16)
+		return err == nil && value != 0
+	}
+	return !strings.HasSuffix(u.Host, ":")
 }
 
 type connectorRequestKey struct{}
@@ -184,7 +205,7 @@ func NewRemoteHandler(lifetime context.Context, store *core.Store, c RemoteConfi
 			return
 		}
 		if strings.HasPrefix(method, "events/") {
-			remote.events.serveEvents(w, ctx, method, body, token)
+			remote.events.serveEvents(w, ctx, method, body, token, access.ExpectedIdentity())
 			return
 		}
 		request := &connectorRequest{
@@ -206,7 +227,10 @@ func NewRemoteHandler(lifetime context.Context, store *core.Store, c RemoteConfi
 		}
 		streamable.ServeHTTP(privateRemoteResponse{w}, r)
 	})
-	return handler, remote.pool.Close, nil
+	return handler, func() {
+		remote.events.close()
+		remote.pool.Close()
+	}, nil
 }
 
 // The SDK sets cache directives for event streams. Preserve no-store for
@@ -258,12 +282,64 @@ func readRemoteEnvelope(w http.ResponseWriter, r *http.Request, version string) 
 	}
 	// The SDK's header mismatch text includes the supplied values. Check its
 	// modern method and tool selectors here so the refusal stays generic.
-	if version == "2026-07-28" && !matchingMCPHeaders(r.Header, request) {
-		core.WriteError(w, core.Fail("validation_failed", "The MCP selectors must match the request.", http.StatusBadRequest))
+	eventMethod := strings.HasPrefix(request.Method, "events/")
+	legacyMismatch := !eventMethod && version != "" && version != "2026-07-28" &&
+		conflictingLegacyProtocolVersion(version, request.Params)
+	if (eventMethod && !matchingEventProtocolVersion(version, request.Params)) ||
+		(version == "2026-07-28" && !matchingMCPHeaders(r.Header, request)) || legacyMismatch {
+		const detail = "The MCP selectors must match the request."
+		if (version == "2026-07-28" || legacyMismatch) && request.IsCall() {
+			// Decode the original ID as raw JSON so its wire value is echoed unchanged.
+			var envelope struct {
+				ID json.RawMessage `json:"id"`
+			}
+			if json.Unmarshal(body, &envelope) == nil {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusBadRequest)
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"jsonrpc": "2.0",
+					"id":      envelope.ID,
+					"error":   &jsonrpc.Error{Code: -32020, Message: detail},
+				})
+				return "", nil, false
+			}
+		}
+		core.WriteError(w, core.Fail("validation_failed", detail, http.StatusBadRequest))
 		return "", nil, false
 	}
 	r.Body = io.NopCloser(bytes.NewReader(body))
 	return request.Method, body, true
+}
+
+// For legacy requests, preserve optional metadata. Only replace the SDK
+// response for an explicit disagreement, without echoing either value.
+func conflictingLegacyProtocolVersion(header string, raw json.RawMessage) bool {
+	var params struct {
+		Meta map[string]json.RawMessage `json:"_meta"`
+	}
+	if json.Unmarshal(raw, &params) != nil {
+		return false
+	}
+	var version string
+	return json.Unmarshal(params.Meta[mcp.MetaKeyProtocolVersion], &version) == nil &&
+		version != "" && version != header
+}
+
+// Events are handled before the SDK, so mirror its modern protocol-envelope
+// selection here instead of letting an older header choose the legacy path.
+func matchingEventProtocolVersion(header string, raw json.RawMessage) bool {
+	var params struct {
+		Meta map[string]json.RawMessage `json:"_meta"`
+	}
+	if len(raw) > 0 && json.Unmarshal(raw, &params) != nil {
+		return false
+	}
+	body, present := params.Meta[mcp.MetaKeyProtocolVersion]
+	if !present {
+		return header != "2026-07-28"
+	}
+	var declared string
+	return json.Unmarshal(body, &declared) == nil && declared != "" && declared == header
 }
 
 func matchingMCPHeaders(headers http.Header, request *jsonrpc.Request) bool {
@@ -285,6 +361,9 @@ func matchingMCPHeaders(headers http.Header, request *jsonrpc.Request) bool {
 // could not finish (storage busy, deadline) withholds the result like a real
 // access change, but says so: the caller should retry, not rebind.
 func connectorRecheckFailure(err error, write bool) *Diagnostic {
+	if errors.Is(err, core.ErrConnectorWorkerSelectionRequired) && !write {
+		return diagnostic("invalid_arguments", "More than one worker is now eligible; the implicitly selected read result was withheld.", "Pass the exact as_worker for this chat and retry the read.")
+	}
 	var failure *core.Error
 	if errors.As(err, &failure) && (failure.Code == "overloaded" || failure.Code == "storage_unavailable") {
 		d := diagnostic("overloaded", "The connector's final access check could not finish in time, so the result was withheld. No access change was found.", "Retry the same call shortly.")

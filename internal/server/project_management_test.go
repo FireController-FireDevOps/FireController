@@ -226,6 +226,55 @@ func TestProjectManagerPermissionEditRollbackAndReplayAuthorization(t *testing.T
 
 }
 
+func TestCredentialLabelExplicitClearAndFreshKeyNoOp(t *testing.T) {
+	f := setup(t)
+	project := f.project(t, "owner/labels")
+	id := f.grant(t, project, "synthetic-label-subject", true)
+	path := "/api/v1/projects/" + project + "/credentials/" + id + "/label"
+	label := strings.Repeat("é", 40) // 80 UTF-8 bytes.
+	set := `{"label":"` + label + `"}`
+	clear := `{"label":""}`
+	put := func(key, body string) map[string]any {
+		t.Helper()
+		return require(t, request(f.handler, http.MethodPut, path, f.admin, key, "", body), http.StatusOK)
+	}
+	var updated, actor string
+	metadata := func() (string, string) {
+		t.Helper()
+		var stamp, owner string
+		if err := f.store.DB().QueryRowContext(t.Context(), "SELECT updated_at,actor_id FROM credential_labels WHERE credential_id=?", id).Scan(&stamp, &owner); err != nil {
+			t.Fatal(err)
+		}
+		return stamp, owner
+	}
+	if first := put("label-set", set); first["outcome"] != "labeled" || first["label"] != label {
+		t.Fatalf("label assignment: %v", first)
+	}
+	updated, actor = metadata()
+	if got := put("label-unchanged", set); got["outcome"] != "unchanged" || got["label"] != label {
+		t.Fatalf("fresh key with equal label: %v", got)
+	}
+	if sameTime, sameActor := metadata(); sameTime != updated || sameActor != actor {
+		t.Fatal("equal label rewrote its attribution")
+	}
+	if got := put("label-clear", clear); got["outcome"] != "cleared" || got["label"] != nil {
+		t.Fatalf("explicit clear: %v", got)
+	}
+	if got := put("label-clear-again", clear); got["outcome"] != "unchanged" || got["label"] != nil {
+		t.Fatalf("fresh key clear of absent label: %v", got)
+	}
+	if got := put("label-set", set); got["outcome"] != "labeled" || got["label"] != label {
+		t.Fatalf("exact-key replay lost original receipt: %v", got)
+	}
+	var rows, events int
+	err := f.store.DB().QueryRowContext(t.Context(), `SELECT
+		(SELECT count(*) FROM credential_labels WHERE credential_id=?),
+		(SELECT count(*) FROM events WHERE project_id=? AND event_type='credentials.labeled')`, id, project).Scan(&rows, &events)
+	if err != nil || rows != 0 || events != 2 {
+		t.Fatalf("expected only the real set and clear to emit events: rows=%d events=%d err=%v", rows, events, err)
+	}
+}
+
 func TestProjectArchivePreservesCredentialLabelsAndWatchedBranches(t *testing.T) {
 	f := setup(t)
 	if err := f.store.EnsureOAuthSchema(t.Context()); err != nil {
@@ -243,17 +292,18 @@ func TestProjectArchivePreservesCredentialLabelsAndWatchedBranches(t *testing.T)
 	require(t, request(f.handler, "POST", project+"/credentials/"+sharedID, manager, "share-writer", "", `{"permissions":["read","write"]}`), 200)
 	require(t, request(f.handler, "PUT", project+"/credentials/"+sharedID+"/label", shared, "writer-label", "", `{"label":"Shared"}`), 403)
 	require(t, request(f.handler, "PUT", project+"/credentials/"+sharedID+"/label", manager, "manager-label", "", `{"label":"Shared"}`), 200)
-	listed := require(t, request(f.handler, "GET", "/api/v1/projects/"+one+"/credentials", manager, "", "", ""), 200)["items"].([]any)
-	found := false
-	for _, item := range listed {
-		row := item.(map[string]any)
-		if row["id"] == sharedID {
-			found = row["label"] == "Shared" && row["kind"] == "personal"
+	assertSharedLabel := func() {
+		t.Helper()
+		listed := require(t, request(f.handler, "GET", "/api/v1/projects/"+one+"/credentials", manager, "", "", ""), http.StatusOK)["items"].([]any)
+		for _, item := range listed {
+			row := item.(map[string]any)
+			if row["id"] == sharedID && row["label"] == "Shared" && row["kind"] == "personal" {
+				return
+			}
 		}
-	}
-	if !found {
 		t.Fatal("shared credential label was unavailable in its original project")
 	}
+	assertSharedLabel()
 	watch := project + "/watched-branches"
 	initial := require(t, request(f.handler, "GET", watch, shared, "", "", ""), 200)
 	if branches := initial["branches"].([]any); initial["revision"] != float64(1) || len(branches) != 2 || branches[0] != "main" || branches[1] != "release/one" {
@@ -272,6 +322,7 @@ func TestProjectArchivePreservesCredentialLabelsAndWatchedBranches(t *testing.T)
 	require(t, request(f.handler, "PUT", watch, shared, "archived-write", "", `{"expected_revision":2,"branches":["develop"]}`), 409)
 	require(t, request(f.handler, "POST", project+"/restore", shared, "writer-restore", "", `{}`), 403)
 	require(t, request(f.handler, "POST", project+"/restore", manager, "restore-watch", "", `{}`), 200)
+	assertSharedLabel()
 	after := require(t, request(f.handler, "GET", watch, shared, "", "", ""), 200)
 	if after["revision"] != float64(2) || len(after["branches"].([]any)) != 0 {
 		t.Fatal("archive cycle changed the retained watch list")

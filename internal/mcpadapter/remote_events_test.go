@@ -8,7 +8,9 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -28,6 +30,7 @@ func TestRemoteConnectorEvents(t *testing.T) {
 	key := []byte("0123456789abcdef0123456789abcdef")
 	secret := "whsec_" + base64.StdEncoding.EncodeToString(key)
 	events := make(chan receivedEvent, 8)
+	var overflow atomic.Bool
 	receiver := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
 		var control struct {
@@ -37,9 +40,18 @@ func TestRemoteConnectorEvents(t *testing.T) {
 			_ = json.NewEncoder(w).Encode(map[string]string{"challenge": control.Challenge})
 			return
 		}
-		events <- receivedEvent{r.Header.Clone(), body}
+		select {
+		case events <- receivedEvent{r.Header.Clone(), body}:
+		default:
+			overflow.Store(true)
+		}
 	}))
-	t.Cleanup(receiver.Close)
+	t.Cleanup(func() {
+		receiver.Close()
+		if overflow.Load() {
+			t.Error("event fixture received more deliveries than its bounded buffer")
+		}
+	})
 	releaseBurst, restoreCallbacks := mcpadapter.UseTestEventCallbacks(receiver.Client().Transport.(*http.Transport).TLSClientConfig.RootCAs)
 	defer restoreCallbacks()
 
@@ -107,8 +119,13 @@ func TestRemoteConnectorEvents(t *testing.T) {
 		t.Fatal("subscription id is not deterministic")
 	}
 
-	apiRequest(t, f.handler, "POST", "/api/v1/projects/"+f.project+"/messages", f.admin, "event-message-1", f.sender, `{"recipient_worker_id":"`+f.recipient+`","body":"Private body one"}`, 201)
-	apiRequest(t, f.handler, "POST", "/api/v1/projects/"+f.project+"/messages", f.admin, "event-message-2", f.sender, `{"recipient_worker_id":"`+f.recipient+`","body":"Private body two"}`, 201)
+	first := apiRequest(t, f.handler, "POST", "/api/v1/projects/"+f.project+"/messages", f.admin, "event-message-1", f.sender, `{"recipient_worker_id":"`+f.recipient+`","body":"Private body one"}`, 201)
+	second := apiRequest(t, f.handler, "POST", "/api/v1/projects/"+f.project+"/messages", f.admin, "event-message-2", f.sender, `{"recipient_worker_id":"`+f.recipient+`","body":"Private body two"}`, 201)
+	firstID, firstOK := first["id"].(string)
+	secondID, secondOK := second["id"].(string)
+	if !firstOK || !secondOK || firstID == "" || secondID == "" || firstID == secondID {
+		t.Fatal("expected two distinct message receipt IDs")
+	}
 	releaseBurst()
 	var got receivedEvent
 	select {
@@ -135,7 +152,7 @@ func TestRemoteConnectorEvents(t *testing.T) {
 	if err := json.Unmarshal(got.body, &event); err != nil || event.EventID != id || event.Name != "worker.attention" || event.Data.WorkerID != f.recipient {
 		t.Fatalf("unexpected event %s", got.body)
 	}
-	if event.Data.Messages != 2 || len(event.Data.MessageIDs) != 2 || strings.Contains(string(got.body), "Private body") {
+	if event.Data.Messages != 2 || !slices.Equal(event.Data.MessageIDs, []string{firstID, secondID}) || strings.Contains(string(got.body), "Private body") {
 		t.Fatalf("burst not coalesced into one bodiless event: %s", got.body)
 	}
 

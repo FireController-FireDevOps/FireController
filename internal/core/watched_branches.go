@@ -12,14 +12,9 @@ import (
 	"unicode/utf8"
 )
 
-// Watched branches are the branches of a project's repository whose CI the
-// instance health monitor watches: a red head opens a branch_ci_failed issue
-// for the operators. The project manager picks them at project setup and can
-// replace them later; nothing is added automatically. See
-// docs/instance-health.md#watched-branch-ci.
-
-// MaxWatchedBranches bounds one project's list; each costs a few GitHub
-// reads every health check.
+// MaxWatchedBranches bounds a project's stored branch selections.
+// This slice stores selections and revisions only; it does not poll GitHub
+// or raise branch CI health issues.
 const MaxWatchedBranches = 10
 
 // WatchedBranches is one project's current list. Revision 0 means never set.
@@ -32,6 +27,10 @@ type WatchedBranches struct {
 
 // ValidBranchName accepts a plain Git branch name (no refs/heads/ prefix).
 func ValidBranchName(value string) bool {
+	return value != "HEAD" && validRetainedBranchName(value)
+}
+
+func validRetainedBranchName(value string) bool {
 	if value == "" || len(value) > 200 || !utf8.ValidString(value) || strings.HasPrefix(value, "-") || strings.HasPrefix(value, "refs/") || strings.HasSuffix(value, ".") || strings.Contains(value, "..") || strings.Contains(value, "@{") || value == "@" {
 		return false
 	}
@@ -50,12 +49,17 @@ func ValidBranchName(value string) bool {
 
 // ValidWatchedBranches accepts zero to MaxWatchedBranches distinct names.
 func ValidWatchedBranches(branches []string) bool {
+	return validWatchedBranches(branches, false)
+}
+
+// Keep pre-validation selections readable so an operator can replace them.
+func validWatchedBranches(branches []string, retained bool) bool {
 	if branches == nil || len(branches) > MaxWatchedBranches {
 		return false
 	}
 	seen := map[string]bool{}
 	for _, b := range branches {
-		if !ValidBranchName(b) || seen[b] {
+		if !validRetainedBranchName(b) || b == "HEAD" && !retained || seen[b] {
 			return false
 		}
 		seen[b] = true
@@ -74,7 +78,7 @@ func ReadWatchedBranches(ctx context.Context, q querier, project string) (Watche
 	if err != nil {
 		return out, storageError(err)
 	}
-	if json.Unmarshal([]byte(raw), &out.Branches) != nil || !ValidWatchedBranches(out.Branches) {
+	if json.Unmarshal([]byte(raw), &out.Branches) != nil || !validWatchedBranches(out.Branches, true) {
 		return out, Fail("storage_unavailable", "Stored watched branches are unavailable.", 500)
 	}
 	return out, nil
@@ -130,7 +134,7 @@ func AllWatchedBranches(ctx context.Context, q interface {
 		if err = rows.Scan(&p.ProjectID, &p.ProjectName, &p.Repository, &p.RepositoryID, &raw); err != nil {
 			return nil, storageError(err)
 		}
-		if json.Unmarshal([]byte(raw), &p.Branches) != nil || !ValidWatchedBranches(p.Branches) {
+		if json.Unmarshal([]byte(raw), &p.Branches) != nil || !validWatchedBranches(p.Branches, true) {
 			return nil, Fail("storage_unavailable", "Stored watched branches are unavailable.", 500)
 		}
 		if len(p.Branches) > 0 {

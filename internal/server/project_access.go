@@ -173,20 +173,29 @@ func (a *api) listCredentials(w http.ResponseWriter, r *http.Request) {
 			items = items[:projectCredentialPageSize]
 			next = a.store.Cursor(scope, filter, items[len(items)-1].ID)
 		}
+		if len(items) == 0 {
+			return nil
+		}
+		ids := make([]any, len(items), len(items)+3)
 		for i := range items {
-			workers, err := queryStrings(ctx, tx, `SELECT worker_id FROM connector_credentials WHERE credential_id=? AND project_id=? ORDER BY worker_id`, items[i].ID, scope.ProjectID)
-			if err != nil {
-				return err
-			}
-			items[i].WorkerIDs = workers
-			others, err := queryStrings(ctx, tx, `SELECT h.handle FROM grants g JOIN project_handles h ON h.project_id=g.project_id
-				WHERE g.credential_id=? AND g.project_id<>? AND g.can_read=1
-				AND (? OR EXISTS(SELECT 1 FROM grants mine WHERE mine.credential_id=? AND mine.project_id=g.project_id AND mine.can_read=1))
-				ORDER BY h.handle`, items[i].ID, scope.ProjectID, instanceAdmin, caller)
-			if err != nil {
-				return err
-			}
-			items[i].OtherProjects = others
+			ids[i] = items[i].ID
+		}
+		in := " IN (?" + strings.Repeat(",?", len(ids)-1) + ")"
+		workers, err := queryCredentialPageMetadata(ctx, tx, `SELECT credential_id,worker_id FROM connector_credentials
+			WHERE credential_id`+in+` AND project_id=? ORDER BY credential_id,worker_id`, append(ids, scope.ProjectID)...)
+		if err != nil {
+			return err
+		}
+		others, err := queryCredentialPageMetadata(ctx, tx, `SELECT g.credential_id,h.handle FROM grants g JOIN project_handles h ON h.project_id=g.project_id
+			WHERE g.credential_id`+in+` AND g.project_id<>? AND g.can_read=1
+			AND (? OR EXISTS(SELECT 1 FROM grants mine WHERE mine.credential_id=? AND mine.project_id=g.project_id AND mine.can_read=1))
+			ORDER BY g.credential_id,h.handle`, append(ids, scope.ProjectID, instanceAdmin, caller)...)
+		if err != nil {
+			return err
+		}
+		for i := range items {
+			items[i].WorkerIDs = workers[items[i].ID]
+			items[i].OtherProjects = others[items[i].ID]
 		}
 		return nil
 	})
@@ -201,19 +210,19 @@ func (a *api) listCredentials(w http.ResponseWriter, r *http.Request) {
 	core.WriteJSON(w, http.StatusOK, out)
 }
 
-func queryStrings(ctx context.Context, tx *sql.Tx, query string, args ...any) ([]string, error) {
+func queryCredentialPageMetadata(ctx context.Context, tx *sql.Tx, query string, args ...any) (map[string][]string, error) {
 	rows, err := tx.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var out []string
+	out := make(map[string][]string)
 	for rows.Next() {
-		var v string
-		if err = rows.Scan(&v); err != nil {
+		var id, v string
+		if err = rows.Scan(&id, &v); err != nil {
 			return nil, err
 		}
-		out = append(out, v)
+		out[id] = append(out[id], v)
 	}
 	return out, rows.Err()
 }
@@ -280,12 +289,23 @@ func (a *api) addCredential(w http.ResponseWriter, r *http.Request) {
 		case err == nil && (read == 1 || write == 1 || manage == 1):
 			return nil, core.Fail("credential_already_granted", "This credential already has access here; change it with the permissions update instead.", 409)
 		case err == nil:
+			if err := validateNewConnectorManagement(connector, 0, permissions.manage); err != nil {
+				return nil, err
+			}
+			// The previous grant was withdrawn. Retire any stale events
+			// retained from before this lifecycle check, before regrant.
+			if err = core.RetireLostConnectorEventSubscriptions(ctx, tx, id, scope.ProjectID); err != nil {
+				return nil, err
+			}
 			// A revoked grant row comes back to life with the new permissions.
 			if _, err = tx.ExecContext(ctx, `DELETE FROM connector_credentials WHERE credential_id=? AND project_id=?`, id, scope.ProjectID); err != nil {
 				return nil, err
 			}
 			_, err = tx.ExecContext(ctx, `UPDATE grants SET can_read=?,can_write=?,can_manage=? WHERE credential_id=? AND project_id=?`, permissions.read, permissions.write, permissions.manage, id, scope.ProjectID)
 		case errors.Is(err, sql.ErrNoRows):
+			if err := validateNewConnectorManagement(connector, 0, permissions.manage); err != nil {
+				return nil, err
+			}
 			_, err = tx.ExecContext(ctx, `INSERT INTO grants(credential_id,project_id,can_read,can_write,can_manage) VALUES(?,?,?,?,?)`, id, scope.ProjectID, permissions.read, permissions.write, permissions.manage)
 		}
 		if err != nil {
@@ -325,14 +345,19 @@ func (a *api) labelCredential(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var request struct {
-		Label string `json:"label"`
+		Label *string `json:"label"`
 	}
 	if err = core.ReadJSON(w, r, &request); err != nil {
 		core.WriteError(w, err)
 		return
 	}
-	if request.Label != "" && (!boundedText(request.Label, 80) || strings.IndexFunc(request.Label, unicode.IsControl) >= 0) {
-		core.WriteError(w, core.Fail("validation_failed", "Use a label of 1-80 characters without surrounding spaces, or an empty label to clear it.", 400))
+	if request.Label == nil {
+		core.WriteError(w, core.Fail("validation_failed", "Provide a label string; use an empty string to clear it.", 400))
+		return
+	}
+	label := *request.Label
+	if label != "" && (!boundedText(label, 80) || strings.IndexFunc(label, unicode.IsControl) >= 0) {
+		core.WriteError(w, core.Fail("validation_failed", "Use a label of 1-80 UTF-8 bytes without control characters or surrounding whitespace, or an empty label to clear it.", 400))
 		return
 	}
 	k, err := key(r)
@@ -342,17 +367,29 @@ func (a *api) labelCredential(w http.ResponseWriter, r *http.Request) {
 	}
 	id := r.PathValue("credential_id")
 	result, err := a.store.Mutate(r.Context(), scope, core.Mutation{Operation: "credentials.label", Target: id, Key: k, Request: request}, func(ctx context.Context, tx *sql.Tx) (any, error) {
-		var granted bool
-		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM grants g JOIN credentials c ON c.id=g.credential_id WHERE g.credential_id=? AND g.project_id=? AND g.can_read=1 AND c.revoked=0 AND c.is_admin=0)`, id, scope.ProjectID).Scan(&granted); err != nil {
-			return nil, err
-		}
-		if !granted {
+		var current string
+		err := tx.QueryRowContext(ctx, `SELECT COALESCE(l.label,'')
+			FROM grants g JOIN credentials c ON c.id=g.credential_id
+			LEFT JOIN credential_labels l ON l.credential_id=c.id
+			WHERE g.credential_id=? AND g.project_id=? AND g.can_read=1 AND c.revoked=0 AND c.is_admin=0`,
+			id, scope.ProjectID).Scan(&current)
+		if errors.Is(err, sql.ErrNoRows) {
 			return nil, core.Fail("not_found", "The active credential grant is unavailable in this project.", 404)
 		}
-		if request.Label == "" {
+		if err != nil {
+			return nil, err
+		}
+		if current == label {
+			receipt := map[string]any{"id": id, "outcome": "unchanged"}
+			if label != "" {
+				receipt["label"] = label
+			}
+			return receipt, nil
+		}
+		if label == "" {
 			_, err = tx.ExecContext(ctx, `DELETE FROM credential_labels WHERE credential_id=?`, id)
 		} else {
-			_, err = tx.ExecContext(ctx, `INSERT INTO credential_labels(credential_id,label,updated_at,actor_id) VALUES(?,?,?,?) ON CONFLICT(credential_id) DO UPDATE SET label=excluded.label,updated_at=excluded.updated_at,actor_id=excluded.actor_id`, id, request.Label, time.Now().UTC().Format(time.RFC3339Nano), scope.PrincipalID)
+			_, err = tx.ExecContext(ctx, `INSERT INTO credential_labels(credential_id,label,updated_at,actor_id) VALUES(?,?,?,?) ON CONFLICT(credential_id) DO UPDATE SET label=excluded.label,updated_at=excluded.updated_at,actor_id=excluded.actor_id`, id, label, time.Now().UTC().Format(time.RFC3339Nano), scope.PrincipalID)
 		}
 		if err != nil {
 			return nil, err
@@ -361,10 +398,10 @@ func (a *api) labelCredential(w http.ResponseWriter, r *http.Request) {
 			return nil, err
 		}
 		receipt := map[string]any{"id": id, "outcome": "labeled"}
-		if request.Label == "" {
+		if label == "" {
 			receipt["outcome"] = "cleared"
 		} else {
-			receipt["label"] = request.Label
+			receipt["label"] = label
 		}
 		return receipt, nil
 	})

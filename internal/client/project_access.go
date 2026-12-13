@@ -80,19 +80,6 @@ type AddProjectCredentialReceipt struct {
 	WorkerIDs   []string `json:"worker_ids,omitempty"`
 }
 
-// ForProject addresses another project with the same credential and no
-// acting worker, for a manager's setup calls in a project it just created or
-// also manages. The service still checks that the credential may act there.
-func (c *Client) ForProject(project string) (*Client, error) {
-	if !validID(project) {
-		return nil, validation()
-	}
-	copy := *c
-	copy.identity.ProjectID = project
-	copy.identity.WorkerID = ""
-	return &copy, nil
-}
-
 func ValidateCreateProject(r CreateProjectRequest) error {
 	if !ownerText(r.Name, 200, false) || !repositoryPattern.MatchString(r.Repository) || r.Handle != "" && !handlePattern.MatchString(r.Handle) || !ValidWatchedBranches(r.WatchedBranches) {
 		return validation()
@@ -246,7 +233,7 @@ func (c *Client) LabelProjectCredential(ctx context.Context, key, id, label stri
 	if label == "" {
 		want = "cleared"
 	}
-	if v.ID != id || v.Outcome != want {
+	if v.ID != id || (v.Outcome != want && v.Outcome != "unchanged") {
 		return CredentialLabelReceipt{}, unknownMutation("invalid_response", "The label receipt was invalid; retain the credential ID, label and key.", 200)
 	}
 	return v, nil
