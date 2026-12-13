@@ -368,6 +368,19 @@ func configuredExecutionMembership(ctx context.Context, q HistoryQuery, project 
 	return configured, nil
 }
 
+// CheckUnchangedExecutionMembership verifies that a no-op receipt describes
+// the current Delivery order in the same transaction as the execution read.
+func CheckUnchangedExecutionMembership(ctx context.Context, tx *sql.Tx, project string, expected []int64) error {
+	delivery, err := currentDeliveryMembership(ctx, tx, project)
+	if err != nil {
+		return err
+	}
+	if delivery == nil || !slices.Equal(delivery, expected) {
+		return historyInconsistent()
+	}
+	return nil
+}
+
 // CheckExecutionMembershipWrite verifies the prior Delivery authority before
 // the caller changes its execution configuration in the same transaction.
 func CheckExecutionMembershipWrite(ctx context.Context, tx *sql.Tx, project string, previous, next []int64, configured bool) error {
