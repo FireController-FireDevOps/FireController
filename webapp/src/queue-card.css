@@ -416,6 +416,8 @@
     flex: 0 0 100%;
     box-sizing: border-box;
     min-width: 0;
+  }
+  .review-pull-facts > :not(.badge:first-child, .review-merged-age, .review-fact-pill, .review-missing-facts) {
     border: 1px solid var(--fc-surface_border, #c8c7c4);
     border-radius: 6px;
   }
