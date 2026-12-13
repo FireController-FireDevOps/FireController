@@ -195,3 +195,9 @@ Add an entry when Ben decides how something should behave. Keep it to: what the 
 
 - **Rule.** Revisit unacknowledged inbox messages after an hour and every four hours thereafter. Coalesce reminder and arrival attention into one wake and build the digest at delivery. [Worker wakes](worker-wake.md#wake-rule) owns the contract.
 - **Pinned by.** `TestInboxReminderCoalescesAndStopsOnAcknowledgment`, `TestWakeDigestUsesCurrentPendingInboxAndGroupsNotices` and `TestRemoteConnectorEvents`.
+
+### B28 Schema changes make a fresh managed backup due at startup
+
+- **Rule.** A schema version mismatch in the newest retained managed bundle advances the [local schedule](backups.md#managed-scheduling-and-retention) to startup. The [offsite batch](offsite-backups.md#coordinated-destinations) reports `unchanged` when version mismatch prevents it from selecting a new source.
+- **Why.** A schema-changing deploy can leave the newest local bundle incompatible until the next scheduled snapshot.
+- **Pinned by.** `TestManagedRestartAdvancesDueTimeForRetainedSchemaChange` and `TestBatchSkipsStaleSchemaUntilFreshBackupArrives`.

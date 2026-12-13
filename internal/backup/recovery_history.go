@@ -147,7 +147,6 @@ func archiveRecoveryGeneration(ctx context.Context, tx *sql.Tx, current Recovery
 }
 
 // restoreHistoryPresent reports whether an earlier restore created the table.
-// validateSchema has already checked its definition and stamp.
 func restoreHistoryPresent(ctx context.Context, db sqlReader) (bool, error) {
 	// The table and its domain stamp appear together at the first restore,
 	// with exactly the shape that restore creates.

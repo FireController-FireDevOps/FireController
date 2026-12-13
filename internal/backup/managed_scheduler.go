@@ -181,6 +181,7 @@ func NewManager(store *core.Store, dataDir string, cfg ScheduleConfig) (*Manager
 	phaseLease := cfg.PhaseLease
 	cfg.PhaseLease = "" // Runtime custody is not restored authority or a backup-format change.
 	m := &Manager{phaseLease: phaseLease, store: store, dataDir: dataDir, config: cfg, now: time.Now, wait: scheduleWait, create: createManaged, remove: removeManagedBundle}
+	staleSchema := cfg.Destination != "" && m.retainedSchemaMismatch(ctx)
 	now := time.Now().UTC()
 	err = store.BackgroundWrite(ctx, func(ctx context.Context, tx *sql.Tx) error {
 		old, err := loadManaged(ctx, tx)
@@ -233,6 +234,9 @@ func NewManager(store *core.Store, dataDir string, cfg ScheduleConfig) (*Manager
 					m.next = finish.Add(cfg.Interval)
 				}
 			}
+			if staleSchema && m.next.After(now) {
+				m.next = now
+			}
 			s.NextAttemptAt = managedStamp(m.next)
 			var held string
 			var id, hash string
@@ -260,6 +264,32 @@ func NewManager(store *core.Store, dataDir string, cfg ScheduleConfig) (*Manager
 	}
 	return m, nil
 }
+
+// A version probe is enough to advance the schedule. The normal worker still
+// owns snapshot creation, verification and retention.
+func (m *Manager) retainedSchemaMismatch(parent context.Context) bool {
+	ctx, cancel := context.WithTimeout(parent, managedSettlementTimeout)
+	defer cancel()
+	var id string
+	err := m.store.DB().QueryRowContext(ctx, `SELECT id FROM managed_backup_bundles
+		WHERE destination=? AND source_instance_id=? AND state='retained'
+		ORDER BY sequence DESC LIMIT 1`, m.config.Destination, m.store.InstanceID()).Scan(&id)
+	if err != nil || !backupID.MatchString(id) {
+		return false
+	}
+	path := filepath.Join(m.config.Destination, id)
+	if privateDirectory(path, false) != nil {
+		return false
+	}
+	db, err := openSnapshot(ctx, filepath.Join(path, "firecontroller.sqlite"))
+	if err != nil {
+		return false
+	}
+	defer db.Close()
+	matches, err := schemaVersionsMatch(ctx, db)
+	return err == nil && ctx.Err() == nil && !matches
+}
+
 func (m *Manager) update(ctx context.Context, fn func(*managedRecord, *sql.Tx) error) error {
 	return m.store.BackgroundWrite(ctx, func(ctx context.Context, tx *sql.Tx) error {
 		r, err := loadManaged(ctx, tx)

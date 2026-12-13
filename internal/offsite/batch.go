@@ -39,28 +39,44 @@ type BatchResult struct {
 }
 
 type batchPreparation struct {
-	destination int
-	work        string
-	archive     string
-	selected    *backup.Summary
-	receipt     *Receipt
-	floor       int64
-	space       func(string) (uint64, error)
-	verified    map[Receipt]bool
+	destination    int
+	work           string
+	archive        string
+	selected       *backup.Summary
+	schemaMismatch bool
+	receipt        *Receipt
+	floor          int64
+	space          func(string) (uint64, error)
+	verified       map[Receipt]bool
 }
 
-func (p *batchPreparation) selectSource(ctx context.Context, c Config) (backup.Summary, error) {
+func (p *batchPreparation) selectSource(ctx context.Context, c Config) (_ backup.Summary, _ bool, err error) {
 	if p.selected != nil {
-		return *p.selected, nil
+		return *p.selected, false, nil
+	}
+	if p.schemaMismatch {
+		return backup.Summary{}, true, nil
 	}
 	finish := beginBatchPhase(ctx, p.destination, "source_inspection")
-	s, err := newest(ctx, c)
-	finish(err)
+	defer func() { finish(err) }()
+	entries, err := sourceBundleEntries(ctx, c)
 	if err != nil {
-		return s, err
+		return backup.Summary{}, false, err
+	}
+	selected, err := newestManifest(ctx, c, entries)
+	if err != nil {
+		return backup.Summary{}, false, err
+	}
+	s, schemaMismatch, err := backup.InspectTransferSource(ctx, filepath.Join(c.SourceRoot, selected.ID), c.InstanceID)
+	if err != nil || ctx.Err() != nil {
+		return s, false, cancelOrFailure(ctx, "offsite_source_invalid")
+	}
+	if schemaMismatch {
+		p.schemaMismatch = true
+		return s, true, nil
 	}
 	p.selected = &s
-	return s, nil
+	return s, false, nil
 }
 func (p *batchPreparation) linkArchive(ctx context.Context, s backup.Summary, target string, c Config) (Receipt, error) {
 	archive := p.archive

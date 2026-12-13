@@ -397,6 +397,38 @@ func Inspect(ctx context.Context, bundleDir string) (Summary, error) {
 	absolute, _ := filepath.Abs(bundleDir)
 	return summary(m, absolute, "verified")
 }
+
+// InspectTransferSource gives the offsite batch a no-new-source outcome when
+// a sealed bundle from the expected instance has different schema versions.
+// A bundle eligible for transfer must pass the ordinary snapshot validator.
+func InspectTransferSource(ctx context.Context, bundleDir, instance string) (s Summary, schemaMismatch bool, err error) {
+	m, err := inspectBundleIntegrity(ctx, bundleDir)
+	if err != nil {
+		return s, false, err
+	}
+	if m.SourceInstanceID != instance {
+		return s, false, invalid()
+	}
+	absolute, _ := filepath.Abs(bundleDir)
+	db, err := openSnapshot(ctx, filepath.Join(absolute, m.Database.Path))
+	if err != nil {
+		return s, false, err
+	}
+	matches, err := schemaVersionsMatch(ctx, db)
+	if err == nil && !matches {
+		err = validateSnapshotIdentity(ctx, db, m)
+	}
+	db.Close()
+	if err != nil || !matches {
+		return s, err == nil, err
+	}
+	if err = validateSnapshot(ctx, absolute, m); err != nil {
+		return s, false, err
+	}
+	s, err = summary(m, absolute, "verified")
+	return s, false, err
+}
+
 func within(path, parent string) bool {
 	// These callers use containment only to refuse overlapping source/output
 	// paths. Resolve stable aliases before comparison; unresolved paths fail

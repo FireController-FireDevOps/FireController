@@ -466,51 +466,9 @@ func newest(ctx context.Context, c Config) (backup.Summary, error) {
 }
 
 func newestEntries(ctx context.Context, c Config, entries []os.DirEntry) (backup.Summary, error) {
-	if ctx.Err() != nil {
-		return backup.Summary{}, failure("offsite_cancelled")
-	}
-	var selected backup.Manifest
-	for _, entry := range entries {
-		if ctx.Err() != nil {
-			return backup.Summary{}, failure("offsite_cancelled")
-		}
-		if !bundleID.MatchString(entry.Name()) {
-			continue
-		}
-		if !entry.IsDir() || entry.Type()&os.ModeSymlink != 0 {
-			return backup.Summary{}, failure("offsite_source_invalid")
-		}
-		path := filepath.Join(c.SourceRoot, entry.Name())
-		b, err := privateRead(filepath.Join(path, "manifest.json"), 64<<20)
-		if err != nil {
-			// Local retention can remove an enumerated bundle. An existing
-			// candidate with a missing or invalid manifest must still fail.
-			if _, statErr := os.Lstat(path); errors.Is(statErr, os.ErrNotExist) {
-				continue
-			}
-			return backup.Summary{}, failure("offsite_source_invalid")
-		}
-		var m backup.Manifest
-		if strictjson.Decode(b, &m) != nil || m.ID != entry.Name() {
-			return backup.Summary{}, failure("offsite_source_invalid")
-		}
-		if m.SourceInstanceID != c.InstanceID {
-			continue
-		}
-		at, e := time.Parse(time.RFC3339Nano, m.SnapshotFinishedAt)
-		if e != nil {
-			return backup.Summary{}, failure("offsite_source_invalid")
-		}
-		previous, _ := time.Parse(time.RFC3339Nano, selected.SnapshotFinishedAt)
-		if selected.ID == "" || m.EventSequence > selected.EventSequence || m.EventSequence == selected.EventSequence && (at.After(previous) || at.Equal(previous) && m.ID > selected.ID) {
-			selected = m
-		}
-	}
-	if ctx.Err() != nil {
-		return backup.Summary{}, failure("offsite_cancelled")
-	}
-	if selected.ID == "" {
-		return backup.Summary{}, failure("offsite_source_empty")
+	selected, err := newestManifest(ctx, c, entries)
+	if err != nil {
+		return backup.Summary{}, err
 	}
 	s, err := backup.Inspect(ctx, filepath.Join(c.SourceRoot, selected.ID))
 	if err != nil {
@@ -520,6 +478,56 @@ func newestEntries(ctx context.Context, c Config, entries []os.DirEntry) (backup
 		return s, failure("offsite_source_invalid")
 	}
 	return s, nil
+}
+
+func newestManifest(ctx context.Context, c Config, entries []os.DirEntry) (backup.Manifest, error) {
+	if ctx.Err() != nil {
+		return backup.Manifest{}, failure("offsite_cancelled")
+	}
+	var selected backup.Manifest
+	for _, entry := range entries {
+		if ctx.Err() != nil {
+			return backup.Manifest{}, failure("offsite_cancelled")
+		}
+		if !bundleID.MatchString(entry.Name()) {
+			continue
+		}
+		if !entry.IsDir() || entry.Type()&os.ModeSymlink != 0 {
+			return backup.Manifest{}, failure("offsite_source_invalid")
+		}
+		path := filepath.Join(c.SourceRoot, entry.Name())
+		b, err := privateRead(filepath.Join(path, "manifest.json"), 64<<20)
+		if err != nil {
+			// Local retention can remove an enumerated bundle. An existing
+			// candidate with a missing or invalid manifest must still fail.
+			if _, statErr := os.Lstat(path); errors.Is(statErr, os.ErrNotExist) {
+				continue
+			}
+			return backup.Manifest{}, failure("offsite_source_invalid")
+		}
+		var m backup.Manifest
+		if strictjson.Decode(b, &m) != nil || m.ID != entry.Name() {
+			return backup.Manifest{}, failure("offsite_source_invalid")
+		}
+		if m.SourceInstanceID != c.InstanceID {
+			continue
+		}
+		at, e := time.Parse(time.RFC3339Nano, m.SnapshotFinishedAt)
+		if e != nil {
+			return backup.Manifest{}, failure("offsite_source_invalid")
+		}
+		previous, _ := time.Parse(time.RFC3339Nano, selected.SnapshotFinishedAt)
+		if selected.ID == "" || m.EventSequence > selected.EventSequence || m.EventSequence == selected.EventSequence && (at.After(previous) || at.Equal(previous) && m.ID > selected.ID) {
+			selected = m
+		}
+	}
+	if ctx.Err() != nil {
+		return backup.Manifest{}, failure("offsite_cancelled")
+	}
+	if selected.ID == "" {
+		return backup.Manifest{}, failure("offsite_source_empty")
+	}
+	return selected, nil
 }
 
 // Push performs one finite operator cycle. A deployment timer owns cadence;
@@ -612,14 +620,25 @@ func pushPrepared(ctx context.Context, c Config, t transport, shared *batchPrepa
 			}
 		}
 		var selected backup.Summary
+		var schemaMismatch bool
 		var e error
 		if shared == nil {
 			selected, e = newest(ctx, c)
 		} else {
-			selected, e = shared.selectSource(ctx, c)
+			selected, schemaMismatch, e = shared.selectSource(ctx, c)
 		}
 		if e != nil {
 			return result, e
+		}
+		if schemaMismatch {
+			if ctx.Err() != nil {
+				return result, failure("offsite_cancelled")
+			}
+			result = Result{State: "unchanged", SourceInstanceID: c.InstanceID, Retained: len(s.state.Owned)}
+			if s.state.LastSuccess != nil {
+				result.BackupID = s.state.LastSuccess.ID
+			}
+			return result, retentionErr
 		}
 		for _, r := range s.state.Owned {
 			if selected.ID == r.ID {

@@ -24,6 +24,80 @@ func newManagedFixture(t *testing.T, keep int) (*restoreFixture, *Manager) {
 	}
 	return f, m
 }
+
+func TestManagedRestartAdvancesDueTimeForRetainedSchemaChange(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		edit string
+	}{
+		{name: "current"},
+		{name: "base", edit: "PRAGMA user_version = 6"},
+		{name: "domain", edit: "UPDATE metadata SET value='6' WHERE key='schema:inbox'"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newRestoreFixture(t)
+			cfg := ScheduleConfig{Destination: filepath.Join(t.TempDir(), "managed"), Interval: time.Hour, Keep: 2}
+			m, err := NewManager(f.store, f.dir, cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if reports := runManaged(t, m, 1); len(reports) != 0 {
+				t.Fatal(reports)
+			}
+			status, err := ReadStatus(t.Context(), f.dir)
+			if err != nil || status.LastSuccess == nil {
+				t.Fatal(status, err)
+			}
+			previous := *status.LastSuccess
+			if tc.edit != "" {
+				mutateBundleSQL(t, previous.Path, tc.edit)
+			}
+			restartAt := time.Now()
+			restarted, err := NewManager(f.store, f.dir, cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			status, err = ReadStatus(t.Context(), f.dir)
+			if err != nil || status.NextAttemptAt != managedStamp(restarted.next) || status.LastSuccess == nil || *status.LastSuccess != previous {
+				t.Fatal("restart lost the scheduled due time or backup history", status, err)
+			}
+			if tc.edit == "" {
+				if !restarted.next.Equal(m.next) {
+					t.Fatal("current bundle reset the ordinary due time", restarted.next, m.next)
+				}
+				return
+			}
+			if restarted.next.Before(restartAt) || restarted.next.After(time.Now()) {
+				t.Fatal("stale bundle did not make the next backup due at startup", restarted.next)
+			}
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			waited := false
+			restarted.wait = func(ctx context.Context, delay time.Duration) error {
+				if waited {
+					cancel()
+					return ctx.Err()
+				}
+				waited = true
+				if delay > 0 {
+					t.Fatalf("worker delayed the first backup by %v", delay)
+				}
+				return nil
+			}
+			if err := restarted.Run(ctx, func(err error) { t.Error(err) }); err != nil {
+				t.Fatal(err)
+			}
+			status, err = ReadStatus(t.Context(), f.dir)
+			if err != nil || status.LastSuccess == nil || status.LastSuccess.ID == previous.ID {
+				t.Fatal("worker did not publish a fresh backup", status, err)
+			}
+			if _, err := Inspect(t.Context(), status.LastSuccess.Path); err != nil {
+				t.Fatal("fresh backup failed inspection", err)
+			}
+		})
+	}
+}
+
 func runManaged(t *testing.T, m *Manager, n int) []error {
 	t.Helper()
 	ctx, cancel := context.WithCancel(t.Context())

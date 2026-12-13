@@ -4,12 +4,18 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
+	"reflect"
+	"slices"
 	"testing"
+
+	"github.com/FireController-FireDevOps/FireController/internal/backup"
 )
 
 func batchFixture(t *testing.T) (*fixture, BatchConfig, []Config, []transport) {
@@ -25,6 +31,99 @@ func batchFixture(t *testing.T) (*fixture, BatchConfig, []Config, []transport) {
 	}
 	return f, b, cs, ts
 }
+
+func TestBatchSkipsStaleSchemaUntilFreshBackupArrives(t *testing.T) {
+	f, b, cs, ts := batchFixture(t)
+	if _, err := push(t.Context(), cs[0], ts[0]); err != nil {
+		t.Fatal(err)
+	}
+	before := state(t, cs[0])
+	priorPuts := maps.Clone(ts[0].(*memoryTransport).puts)
+	old := f.bundle(t)
+	path := filepath.Join(old.Path, "firecontroller.sqlite")
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A schema upgrade can change objects as well as the domain version.
+	_, editErr := db.Exec("UPDATE metadata SET value='6' WHERE key='schema:inbox'; CREATE INDEX fixture_old_schema ON events(sequence)")
+	if closeErr := db.Close(); editErr != nil || closeErr != nil {
+		t.Fatal(editErr, closeErr)
+	}
+	payload, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	manifestPath := filepath.Join(old.Path, "manifest.json")
+	body, err := os.ReadFile(manifestPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var m backup.Manifest
+	if err := json.Unmarshal(body, &m); err != nil {
+		t.Fatal(err)
+	}
+	dbHash := sha256.Sum256(payload)
+	m.Database.SHA256, m.Database.Bytes = hex.EncodeToString(dbHash[:]), int64(len(payload))
+	body, err = json.Marshal(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body = append(body, '\n')
+	if err := os.WriteFile(manifestPath, body, 0600); err != nil {
+		t.Fatal(err)
+	}
+	// A corrupt seal must win over version mismatch.
+	bad, err := pushBatch(t.Context(), b, cs, ts)
+	wantCode(t, err, "offsite_batch_failed")
+	if len(bad.Destinations) != len(cs) {
+		t.Fatal(bad)
+	}
+	for _, dest := range bad.Destinations {
+		if dest.Reason != "offsite_source_invalid" {
+			t.Fatal(dest)
+		}
+	}
+	sum := sha256.Sum256(body)
+	if err := os.WriteFile(filepath.Join(old.Path, "manifest.sha256"), []byte(hex.EncodeToString(sum[:])+"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	_, err = backup.Inspect(t.Context(), old.Path)
+	wantCode(t, err, "backup_invalid")
+	skipped, err := pushBatch(t.Context(), b, cs, ts)
+	if err != nil || len(skipped.Destinations) != len(cs) {
+		t.Fatal(skipped, err)
+	}
+	for i, dest := range skipped.Destinations {
+		got := state(t, cs[i])
+		var expected Status
+		wantResult := Result{State: "unchanged", SourceInstanceID: cs[i].InstanceID}
+		var wantPuts map[string]int
+		if i == 0 {
+			expected = before
+			wantResult.BackupID, wantResult.Retained = before.LastSuccess.ID, len(before.Owned)
+			wantPuts = priorPuts
+		}
+		remote := ts[i].(*memoryTransport)
+		if dest.Reason != "" || dest.Result != wantResult ||
+			got.LastAttempt == nil || got.LastAttempt.State != "unchanged" || got.LastAttempt.Reason != "" ||
+			got.Pending != nil || !reflect.DeepEqual(got.LastSuccess, expected.LastSuccess) || !slices.Equal(got.Owned, expected.Owned) ||
+			!maps.Equal(remote.puts, wantPuts) || remote.deletes != 0 {
+			t.Fatal("skipped source changed transfer state", dest, got)
+		}
+	}
+	fresh := f.bundle(t)
+	completed, err := pushBatch(t.Context(), b, cs, ts)
+	if err != nil || len(completed.Destinations) != len(cs) {
+		t.Fatal(completed, err)
+	}
+	for _, dest := range completed.Destinations {
+		if dest.Result.State != "complete" || dest.Result.BackupID != fresh.ID {
+			t.Fatal("fresh source did not advance offsite backup", dest)
+		}
+	}
+}
+
 func TestBatchSharedArchiveKeepsIndependentVerification(t *testing.T) {
 	_, b, cs, ts := batchFixture(t)
 	ts[1].(*memoryTransport).corruptDownload = true

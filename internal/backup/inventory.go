@@ -268,9 +268,52 @@ func validateJobUpdateIdentity(ctx context.Context, db sqlReader) error {
 	return nil
 }
 
+func schemaVersionsMatch(ctx context.Context, db sqlReader) (bool, error) {
+	var version int
+	if db.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&version) != nil || version <= 0 {
+		return false, invalid()
+	}
+	_, domainsMatch, err := readDomainVersions(ctx, db)
+	return version == core.SchemaVersion && domainsMatch, err
+}
+
+func readDomainVersions(ctx context.Context, db sqlReader) (map[string]int, bool, error) {
+	rows, err := db.QueryContext(ctx, `SELECT CASE WHEN length(CAST(key AS BLOB))<=128 THEN key END,CASE WHEN length(CAST(value AS BLOB))<=4096 THEN value END FROM metadata WHERE key LIKE 'schema:%' LIMIT 129`)
+	if err != nil {
+		return nil, false, invalid()
+	}
+	versions := map[string]int{}
+	for rows.Next() {
+		var key, value string
+		if rows.Scan(&key, &value) != nil || len(versions) >= 128 || !strings.HasPrefix(key, "schema:") || key == "schema:" {
+			rows.Close()
+			return nil, false, invalid()
+		}
+		n, e := strconv.Atoi(value)
+		if e != nil || n <= 0 || strconv.Itoa(n) != value {
+			rows.Close()
+			return nil, false, invalid()
+		}
+		versions[strings.TrimPrefix(key, "schema:")] = n
+	}
+	err = rows.Err()
+	rows.Close()
+	if err != nil || len(versions) == 0 {
+		return nil, false, invalid()
+	}
+	history, err := restoreHistoryPresent(ctx, db)
+	if err != nil {
+		return nil, false, err
+	}
+	want := core.BaselineDomainVersions()
+	if history {
+		want[core.RestoreHistoryDomain] = 1
+	}
+	return versions, maps.Equal(versions, want), nil
+}
+
 // validateSchema accepts only the schema a new database gets: the same
-// tables, indexes, views and triggers, and the same domain versions. Backup and
-// recovery share it, so they never read or restore any other layout.
+// tables, indexes, views and triggers, and the same domain versions.
 func validateSchema(ctx context.Context, db sqlReader, allowInactive bool) (map[string]int, error) {
 	var version int
 	if db.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&version) != nil || version != core.SchemaVersion {
@@ -283,38 +326,11 @@ func validateSchema(ctx context.Context, db sqlReader, allowInactive bool) (map[
 	if !matches {
 		return nil, invalid()
 	}
-	rows, err := db.QueryContext(ctx, `SELECT CASE WHEN length(CAST(key AS BLOB))<=128 THEN key END,CASE WHEN length(CAST(value AS BLOB))<=4096 THEN value END FROM metadata WHERE key LIKE 'schema:%' LIMIT 129`)
-	if err != nil {
-		return nil, invalid()
-	}
-	versions := map[string]int{}
-	for rows.Next() {
-		var key, value string
-		if rows.Scan(&key, &value) != nil || len(versions) >= 128 {
-			rows.Close()
-			return nil, invalid()
-		}
-		n, e := strconv.Atoi(value)
-		if e != nil || strconv.Itoa(n) != value {
-			rows.Close()
-			return nil, invalid()
-		}
-		versions[strings.TrimPrefix(key, "schema:")] = n
-	}
-	err = rows.Err()
-	rows.Close()
-	if err != nil {
-		return nil, invalid()
-	}
-	history, err := restoreHistoryPresent(ctx, db)
+	versions, domainsMatch, err := readDomainVersions(ctx, db)
 	if err != nil {
 		return nil, err
 	}
-	want := core.BaselineDomainVersions()
-	if history {
-		want[core.RestoreHistoryDomain] = 1
-	}
-	if !maps.Equal(versions, want) {
+	if !domainsMatch {
 		return nil, invalid()
 	}
 	// Triggers constrain new bindings, not rows written before a restore.
@@ -454,10 +470,8 @@ func validateSnapshotContent(ctx context.Context, dataDir string, m Manifest, al
 			return invalid()
 		}
 	}
-	var identity, key string
-	var sequence int64
-	if tx.QueryRowContext(ctx, `SELECT value FROM metadata WHERE key='instance_id'`).Scan(&identity) != nil || identity != m.SourceInstanceID || !instanceID.MatchString(identity) || tx.QueryRowContext(ctx, `SELECT value FROM metadata WHERE key='signing_key'`).Scan(&key) != nil || !digest.MatchString(key) || tx.QueryRowContext(ctx, `SELECT coalesce(max(sequence),0) FROM events`).Scan(&sequence) != nil || sequence != m.EventSequence {
-		return invalid()
+	if err := validateSnapshotIdentity(ctx, tx, m); err != nil {
+		return err
 	}
 	diagnostics.next(validationIntegrity)
 	integrity, err := tx.QueryContext(ctx, `PRAGMA integrity_check`)
@@ -740,6 +754,15 @@ func validateSnapshotContent(ctx context.Context, dataDir string, m Manifest, al
 		return invalid()
 	}
 	return checkContext(ctx)
+}
+
+func validateSnapshotIdentity(ctx context.Context, db sqlReader, m Manifest) error {
+	var identity, key string
+	var sequence int64
+	if db.QueryRowContext(ctx, `SELECT value FROM metadata WHERE key='instance_id'`).Scan(&identity) != nil || identity != m.SourceInstanceID || !instanceID.MatchString(identity) || db.QueryRowContext(ctx, `SELECT value FROM metadata WHERE key='signing_key'`).Scan(&key) != nil || !digest.MatchString(key) || db.QueryRowContext(ctx, `SELECT coalesce(max(sequence),0) FROM events`).Scan(&sequence) != nil || sequence != m.EventSequence {
+		return invalid()
+	}
+	return nil
 }
 func hostedDiscoveryPresent(ctx context.Context, db sqlReader) (bool, error) {
 	var present bool
