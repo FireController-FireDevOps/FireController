@@ -52,7 +52,7 @@ type Server struct {
 
 	// Registration and final approval publication share this guard; the code
 	// mutex is never held during database work or grant issuance.
-	clientLifecycle sync.Mutex
+	clientLifecycle chan struct{}
 	mu              sync.Mutex
 	codes           map[string]pendingCode
 	registrations   []time.Time
@@ -74,7 +74,7 @@ func (s *Server) AcceptsHost(host string) bool {
 
 // New serves OAuth for the remote MCP resource at origin + "/mcp".
 func New(store *core.Store, origin string) *Server {
-	return &Server{store: store, issuer: origin, resource: origin + "/mcp", host: strings.TrimPrefix(origin, "https://"), codes: map[string]pendingCode{}, now: time.Now}
+	return &Server{store: store, issuer: origin, resource: origin + "/mcp", host: strings.TrimPrefix(origin, "https://"), clientLifecycle: make(chan struct{}, 1), codes: map[string]pendingCode{}, now: time.Now}
 }
 
 // ResourceMetadataURL is advertised in the /mcp bearer challenge.
@@ -617,9 +617,29 @@ func digest(value string) string {
 	return string(sum[:])
 }
 
+func (s *Server) enterClientLifecycle(ctx context.Context) error {
+	select {
+	case s.clientLifecycle <- struct{}{}:
+		// If both cases were ready, do not start work for a canceled caller.
+		if err := ctx.Err(); err != nil {
+			s.leaveClientLifecycle()
+			return err
+		}
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (s *Server) leaveClientLifecycle() {
+	<-s.clientLifecycle
+}
+
 func (s *Server) publishCode(ctx context.Context, key string, code pendingCode) error {
-	s.clientLifecycle.Lock()
-	defer s.clientLifecycle.Unlock()
+	if err := s.enterClientLifecycle(ctx); err != nil {
+		return err
+	}
+	defer s.leaveClientLifecycle()
 	// The initial consent check may predate registration reclamation. The
 	// registered ID is immutable and cannot disappear between here and pinning.
 	if _, err := s.store.LookupOAuthClient(ctx, code.clientID); err != nil {
@@ -665,8 +685,10 @@ func (s *Server) protectedClients() []string {
 }
 
 func (s *Server) registerRetainingCodes(ctx context.Context, name, method string, redirects []string) (core.OAuthClient, string, error) {
-	s.clientLifecycle.Lock()
-	defer s.clientLifecycle.Unlock()
+	if err := s.enterClientLifecycle(ctx); err != nil {
+		return core.OAuthClient{}, "", err
+	}
+	defer s.leaveClientLifecycle()
 	return s.store.RegisterOAuthClient(ctx, name, method, redirects, s.protectedClients()...)
 }
 

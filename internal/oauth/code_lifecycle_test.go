@@ -1,9 +1,12 @@
 package oauth
 
 import (
+	"context"
+	"errors"
 	"path/filepath"
 	"slices"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/benhook1013/FireController/internal/core"
@@ -51,4 +54,33 @@ func TestApprovedCodeKeepsItsClientAndOriginalWindowDuringIssuance(t *testing.T)
 	if len(s.protectedClients()) != 0 {
 		t.Fatal("a completed exchange still protected its client")
 	}
+}
+
+func TestClientLifecycleWaitingCallerCanCancel(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := New(nil, "https://controller.example")
+		if err := s.enterClientLifecycle(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		done := make(chan error, 1)
+		go func() { done <- s.enterClientLifecycle(ctx) }()
+		synctest.Wait()
+		cancel()
+		synctest.Wait()
+		select {
+		case err := <-done:
+			if !errors.Is(err, context.Canceled) {
+				t.Errorf("waiting caller: %v", err)
+			}
+		default:
+			t.Error("waiting caller did not return while lifecycle guard was held")
+		}
+		s.leaveClientLifecycle()
+		if err := s.enterClientLifecycle(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		s.leaveClientLifecycle()
+	})
 }
