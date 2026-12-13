@@ -390,6 +390,14 @@ type sourceWaitOptions struct {
 	hostedObserver                   bool
 	seconds                          int
 	status                           *int
+	budget                           func(int) time.Duration
+}
+
+func (w *sourceWaitOptions) requestBudget() time.Duration {
+	if w.budget != nil {
+		return w.budget(w.seconds)
+	}
+	return providerWaitBudget(w.seconds)
 }
 
 func (c *Client) requestBoundedOptions(ctx context.Context, method string, segments []string, query url.Values, scoped bool, key string, body []byte, expectedStatus int, mutation bool, dst any, maxBytes int, decode func([]byte, any) error, wait *sourceWaitOptions) error {
@@ -427,7 +435,7 @@ func (c *Client) requestWithCapabilities(ctx context.Context, method string, seg
 				wait = &reduced
 			}
 		}
-		timeout = providerWaitBudget(wait.seconds)
+		timeout = wait.requestBudget()
 	}
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()

@@ -116,6 +116,35 @@ func TestHistoryPagesAdjacentContinuationAndEmptyTerminal(t *testing.T) {
 	}
 }
 
+func TestHistoryPagesRefreshContinuationWithUnchangedBody(t *testing.T) {
+	tc := historyPageCases()[0]
+	var calls atomic.Int64
+	var base string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := calls.Add(1)
+		if r.Header.Get("If-None-Match") != "" {
+			t.Error("history pagination must not reuse cached headers")
+		}
+		w.Header().Set("ETag", "\"same-page-body\"")
+		if n == 2 {
+			w.Header().Set("Link", fmt.Sprintf("<%s%s?page=2&per_page=100>; rel=\"next\"", base, tc.path))
+		}
+		fmt.Fprint(w, "["+tc.row+"]")
+	}))
+	defer server.Close()
+	base = server.URL
+	g := testGitHub(server, "synthetic-conditional-cache-fixture")
+	for _, want := range []int64{0, 2} {
+		_, next, err := tc.read(t.Context(), g, "owner/repo", 2, 1)
+		if err != nil || next != want {
+			t.Fatalf("fresh continuation = %d, want %d (%v)", next, want, err)
+		}
+	}
+	if calls.Load() != 2 {
+		t.Fatal("expected one provider read per selected page")
+	}
+}
+
 func TestHistoryPagesRejectUntrustedContinuation(t *testing.T) {
 	links := []string{
 		`https://foreign.invalid/PATH?page=2&per_page=100`,
@@ -269,6 +298,64 @@ func TestHistoryPagesUpperBoundAndRateLimitNoRetry(t *testing.T) {
 			e, ok := err.(*Error)
 			if !ok || e.Code != "provider_rate_limited" || e.Status != 429 || e.RetryAfterSeconds != 12 || e.OutcomeUnknown || strings.Contains(e.Message, "private") || calls.Load() != 2 {
 				t.Fatal("rate limit not retained safely or request retried")
+			}
+		})
+	}
+}
+
+func TestHistoryPagesByRepositoryIDRetainExactPageSelection(t *testing.T) {
+	tests := []struct {
+		path string
+		read func(*GitHub, context.Context, int64, int64) (int, int64, error)
+	}{
+		{"/pulls/2/reviews", func(g *GitHub, ctx context.Context, id, page int64) (int, int64, error) {
+			result, err := g.ReviewsPageByRepositoryID(ctx, id, 2, page)
+			return len(result.Items), result.NextPage, err
+		}},
+		{"/pulls/2/comments", func(g *GitHub, ctx context.Context, id, page int64) (int, int64, error) {
+			result, err := g.ReviewCommentsPageByRepositoryID(ctx, id, 2, page)
+			return len(result.Items), result.NextPage, err
+		}},
+		{"/issues/2/comments", func(g *GitHub, ctx context.Context, id, page int64) (int, int64, error) {
+			result, err := g.IssueCommentsPageByRepositoryID(ctx, id, 2, page)
+			return len(result.Items), result.NextPage, err
+		}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.path, func(t *testing.T) {
+			var seen atomic.Int64
+			s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				seen.Add(1)
+				want := "/repositories/123" + tc.path
+				if r.Method != http.MethodGet || r.URL.Path != want || r.URL.Query().Get("per_page") != "100" {
+					t.Errorf("unexpected selected request: %s %s", r.Method, r.URL)
+				}
+				switch r.URL.Query().Get("page") {
+				case "1":
+					w.Header().Set("Link", "<"+serverURL(r)+want+"?page=2&per_page=100>; rel=\"next\"")
+				case "2":
+					// An exact terminal page is valid even if it contains no rows.
+				case "3":
+					// A continuation cannot replace the immutable repo ID.
+					w.Header().Set("Link", "<"+serverURL(r)+"/repositories/124"+tc.path+"?page=4&per_page=100>; rel=\"next\"")
+				default:
+					t.Error("unexpected automatic page request")
+				}
+				fmt.Fprint(w, "[]")
+			}))
+			defer s.Close()
+			g := testGitHub(s, "")
+			if _, _, err := tc.read(g, t.Context(), 0, 1); err == nil || seen.Load() != 0 {
+				t.Fatal("invalid identity dispatched")
+			}
+			if count, next, err := tc.read(g, t.Context(), 123, 1); err != nil || count != 0 || next != 2 || seen.Load() != 1 {
+				t.Fatalf("first page: %d %d %v", count, next, err)
+			}
+			if count, next, err := tc.read(g, t.Context(), 123, 2); err != nil || count != 0 || next != 0 || seen.Load() != 2 {
+				t.Fatalf("terminal page: %d %d %v", count, next, err)
+			}
+			if _, next, err := tc.read(g, t.Context(), 123, 3); !hasCode(err, "provider_invalid_response") || next != 0 || seen.Load() != 3 {
+				t.Fatalf("untrusted continuation was accepted or followed: %d %v", next, err)
 			}
 		})
 	}

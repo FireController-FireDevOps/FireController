@@ -1,0 +1,119 @@
+package historycollect
+
+import (
+	"context"
+	"testing"
+	"time"
+
+	"github.com/benhook1013/FireController/internal/core"
+)
+
+func TestCollectionQuietWaitSurvivesReadAdmission(t *testing.T) {
+	t.Run("retry-before-deadline", func(t *testing.T) { testCollectionWaitAdmission(t, 5*time.Second, false) })
+	t.Run("one-final-read-after-deadline", func(t *testing.T) { testCollectionWaitAdmission(t, 100*time.Millisecond, true) })
+}
+
+func testCollectionWaitAdmission(t *testing.T, duration time.Duration, wantFinal bool) {
+	t.Helper()
+	f := newCollectionStoreFixture(t)
+	project, worker := f.project(t, "selected/repository")
+	scope := f.scope(t, project, worker, f.admin)
+	e := f.engine(t)
+	receipt := f.enqueue(t, scope, "read-admission", Selection{[]int64{47}})
+	before := collectionStoreRows(t, f)
+	f.store.DB().SetMaxOpenConns(1)
+	conn, err := f.store.DB().Conn(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	beforeWait := f.store.DB().Stats().WaitCount
+	finalRead := make(chan struct{}, 1)
+	recovered := make(chan struct{}, 1)
+	done := make(chan collectionWaitResult, 1)
+	go func() {
+		value, err := e.waitWithReadAdmission(ctx, scope, receipt.ID, duration, func(ctx context.Context, deadline time.Time, read func(context.Context) error) error {
+			if deadline.IsZero() {
+				finalRead <- struct{}{}
+			} else if actual, ok := ctx.Deadline(); !ok || !actual.Equal(deadline) {
+				t.Errorf("observation read context deadline = %v, want %v", actual, deadline)
+			}
+			attempts := 0
+			err := core.RetryReadAdmission(ctx, deadline, func(ctx context.Context) error {
+				attempts++
+				return read(ctx)
+			})
+			if err == nil && !deadline.IsZero() && attempts > 1 {
+				recovered <- struct{}{}
+			}
+			return err
+		})
+		done <- collectionWaitResult{value, err}
+	}()
+	tick := time.NewTicker(time.Millisecond)
+	defer tick.Stop()
+	timeout := time.NewTimer(4 * time.Second)
+	defer timeout.Stop()
+	if wantFinal {
+		// Keep the pool held until Wait itself selects the unbudgeted
+		// final-read branch, not merely until another attempt starts.
+		select {
+		case <-finalRead:
+		case got := <-done:
+			t.Fatalf("wait ended without a final read: %v", got.err)
+		case <-timeout.C:
+			t.Fatal("wait never selected the final read")
+		}
+	} else {
+		for f.store.DB().Stats().WaitCount < beforeWait+2 {
+			select {
+			case got := <-done:
+				t.Fatalf("wait ended before its admission retry: %v", got.err)
+			case <-timeout.C:
+				t.Fatal("wait never made a second read admission attempt")
+			case <-tick.C:
+			}
+		}
+	}
+	if err = conn.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if !wantFinal {
+		// A successful queued read keeps Wait subscribed. Observe the real
+		// retry returning successfully, then detach the caller normally.
+		select {
+		case <-recovered:
+		case got := <-done:
+			t.Fatalf("wait ended before its retry succeeded: %v", got.err)
+		case <-time.After(2 * time.Second):
+			t.Fatal("retry did not recover the queued operation")
+		}
+		cancel()
+	}
+	select {
+	case got := <-done:
+		if wantFinal {
+			if got.err != nil || got.operation.State != "queued" || got.operation.ID != receipt.ID {
+				t.Fatal("wrong recovered result", got.err)
+			}
+		} else {
+			collectionStoreCode(t, got.err, "overloaded")
+			if got.operation.ID != "" {
+				t.Fatal("detached caller received an operation")
+			}
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("recovered wait did not return")
+	}
+	select {
+	case <-finalRead:
+		t.Fatal("wait made an unexpected additional final read")
+	default:
+	}
+	collectionWaitCount(t, e, 0)
+	if collectionStoreRows(t, f) != before || len(f.provider.calls) != 0 {
+		t.Fatal("read retry mutated state or contacted provider")
+	}
+}
