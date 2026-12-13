@@ -1,0 +1,154 @@
+package main
+
+import (
+	"context"
+	"database/sql"
+	"strings"
+)
+
+func applyV7Catalog(ctx context.Context, tx *sql.Tx, template catalogReader, source, target []catalogObject) error {
+	before, after := catalogByName(source), catalogByName(target)
+	rebuild := make(map[string][]string)
+	for _, old := range source {
+		if old.kind != "table" {
+			continue
+		}
+		next, found := after[old.name]
+		if !found || next.kind != "table" {
+			return v7Invalid("A v7 table has no destination in the current catalog.")
+		}
+		if old.ddl == next.ddl {
+			continue
+		}
+		columns, err := v7WritableColumns(ctx, tx, old.name)
+		if err != nil {
+			return err
+		}
+		nextColumns, err := v7WritableColumns(ctx, template, next.name)
+		if err != nil {
+			return err
+		}
+		allowed := make(map[string]bool, len(nextColumns))
+		for _, column := range nextColumns {
+			allowed[column] = true
+		}
+		for _, column := range columns {
+			if !allowed[column] {
+				return v7Invalid("A retained v7 column has no writable destination.")
+			}
+		}
+		rebuild[old.name] = columns
+	}
+	if _, err := tx.ExecContext(ctx, `CREATE TEMP TABLE v7_preserved_sequences AS SELECT name,seq FROM main.sqlite_sequence`); err != nil {
+		return err
+	}
+
+	// Keep source objects in use until every writable column has a target.
+	// Run the copy with foreign keys disabled on this one connection, then
+	// validate all relationships before committing, including untouched rows.
+	for _, old := range source {
+		next, found := after[old.name]
+		if old.kind == "table" || old.kind == "index" && found && old == next {
+			continue
+		}
+		if _, err := tx.ExecContext(ctx, "DROP "+old.kind+" main."+schemaIdent(old.name)); err != nil {
+			return err
+		}
+	}
+	for _, old := range source {
+		columns, changed := rebuild[old.name]
+		if !changed {
+			continue
+		}
+		name := schemaIdent(old.name)
+		temporary := schemaIdent("v7_copy_" + old.name)
+		columnList := joinSchemaIdents(columns)
+		for _, statement := range []string{
+			"CREATE TEMP TABLE " + temporary + " AS SELECT " + columnList + " FROM main." + name,
+			"DROP TABLE main." + name,
+			after[old.name].ddl,
+			"INSERT INTO main." + name + "(" + columnList + ") SELECT " + columnList + " FROM temp." + temporary,
+			"DROP TABLE temp." + temporary,
+		} {
+			if _, err := tx.ExecContext(ctx, statement); err != nil {
+				return err
+			}
+		}
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE review_active_queue_snapshots AS a
+		SET snapshot_revision=(SELECT s.revision FROM review_snapshots s
+			WHERE s.project_id=a.project_id AND s.snapshot_id=a.snapshot_id)`); err != nil {
+		return err
+	}
+	// The target definition is authored by the current owners. Never execute
+	// SQL definitions obtained from the installed database.
+	for _, kind := range []string{"table", "view", "index", "trigger"} {
+		for _, next := range target {
+			if next.kind != kind {
+				continue
+			}
+			old, found := before[next.name]
+			if kind == "table" && found {
+				continue
+			}
+			_, tableRebuilt := rebuild[next.table]
+			if kind == "index" && found && old == next && !tableRebuilt {
+				continue
+			}
+			if _, err := tx.ExecContext(ctx, next.ddl); err != nil {
+				return err
+			}
+		}
+	}
+	for _, statement := range []string{
+		`UPDATE main.sqlite_sequence
+			SET seq=max(seq,(SELECT s.seq FROM temp.v7_preserved_sequences s WHERE s.name=sqlite_sequence.name))
+			WHERE name IN (SELECT name FROM temp.v7_preserved_sequences)`,
+		`INSERT INTO main.sqlite_sequence(name,seq) SELECT name,seq FROM temp.v7_preserved_sequences s
+			WHERE NOT EXISTS(SELECT 1 FROM main.sqlite_sequence m WHERE m.name=s.name)`,
+		`DROP TABLE temp.v7_preserved_sequences`,
+	} {
+		if _, err := tx.ExecContext(ctx, statement); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func catalogByName(objects []catalogObject) map[string]catalogObject {
+	out := make(map[string]catalogObject, len(objects))
+	for _, object := range objects {
+		out[object.name] = object
+	}
+	return out
+}
+
+func v7WritableColumns(ctx context.Context, q catalogReader, table string) ([]string, error) {
+	rows, err := q.QueryContext(ctx, `SELECT name FROM pragma_table_xinfo(?) WHERE hidden=0 ORDER BY cid`, table)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var columns []string
+	for rows.Next() {
+		var column string
+		if err = rows.Scan(&column); err != nil {
+			return nil, err
+		}
+		columns = append(columns, column)
+	}
+	return columns, rows.Err()
+}
+
+func joinSchemaIdents(columns []string) string {
+	names := make([]string, 0, len(columns))
+	for _, column := range columns {
+		names = append(names, schemaIdent(column))
+	}
+	return strings.Join(names, ",")
+}
+
+func schemaIdent(name string) string {
+	const quote = `"`
+	return quote + strings.ReplaceAll(name, quote, quote+quote) + quote
+}

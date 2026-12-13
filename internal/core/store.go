@@ -21,7 +21,7 @@ import (
 
 // Version five fences older binaries that assume one connector project binding.
 // BaseSchemaVersion is the current base catalog shared with backup admission.
-const BaseSchemaVersion = 6
+const BaseSchemaVersion = 8
 
 const schemaVersion = BaseSchemaVersion
 

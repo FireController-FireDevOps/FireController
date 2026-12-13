@@ -658,6 +658,47 @@ func validateJobUpdateIdentity(ctx context.Context, db sqlReader) error {
 	return nil
 }
 
+// ValidateInstalledV7Destination checks the current catalog and critical
+// retained read models before the one installed upgrade commits.
+func ValidateInstalledV7Destination(ctx context.Context, tx *sql.Tx) error {
+	versions, err := validateSchema(ctx, tx, false)
+	if err != nil {
+		return err
+	}
+	if err = validateAdministrationContent(ctx, tx, versions); err != nil {
+		return err
+	}
+	for _, validate := range []func(context.Context, *sql.Tx) error{
+		projectmap.ValidateSnapshot, historycollect.ValidateSnapshot,
+	} {
+		if err = validate(ctx, tx); err != nil {
+			return schemaInventoryError(ctx)
+		}
+	}
+	if err = inbox.ValidateSnapshot(ctx, tx); err != nil {
+		return schemaInventoryError(ctx)
+	}
+	if err = inbox.ValidateAttentionSnapshot(ctx, tx); err != nil {
+		return schemaInventoryError(ctx)
+	}
+	for _, validate := range []func(context.Context, sqlReader) error{
+		releasedHostedCaptures, releasedCLICaptures, prunedHostedObservations, releasedUnreadHosted,
+	} {
+		if err = validate(ctx, tx); err != nil {
+			return err
+		}
+	}
+	for _, validate := range []func(context.Context, reviews.HistoryQuery) error{
+		reviews.ValidateHistoryReferences, reviews.ValidateDeliverySnapshotLinks, reviews.ValidateReviewSizeCompletion,
+		reviews.ValidateReviewTopologyHistory, reviews.ValidateActivityIndex, reviews.ValidateRunOrderBasis,
+	} {
+		if err = validate(ctx, tx); err != nil {
+			return schemaInventoryError(ctx)
+		}
+	}
+	return nil
+}
+
 func validateSchema(ctx context.Context, db sqlReader, allowInactive bool) (map[string]int, error) {
 	var version int
 	if err := db.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&version); err != nil {
