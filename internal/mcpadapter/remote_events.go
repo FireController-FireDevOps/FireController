@@ -503,6 +503,16 @@ func minEventTime(a, b time.Time) time.Time {
 	return a
 }
 
+// The sleep only schedules the next storage recheck. The retry deadline
+// remains owned by the attempt reservation, not this local timer.
+func pendingEventRetrySleep(now, expires, due time.Time) time.Duration {
+	wait := min(due.Sub(now), eventPausedRecheck)
+	if !expires.IsZero() {
+		wait = min(wait, expires.Sub(now))
+	}
+	return max(0, wait)
+}
+
 // run waits for attention, coalesces a burst like the local wake helper
 // (20 s of quiet, at most 60 s, deliveries at least 2 minutes apart) and
 // delivers one event per burst.
@@ -731,7 +741,7 @@ func (d *eventDispatcher) deliverPending(ctx context.Context, sub core.Connector
 			}
 			continue
 		case core.ConnectorEventAttemptWait:
-			if !sleepCtx(ctx, min(due.Sub(d.now()), eventPausedRecheck)) {
+			if wait := pendingEventRetrySleep(d.now(), current.ExpiresAt, due); wait > 0 && !sleepCtx(ctx, wait) {
 				return false
 			}
 			continue
@@ -765,7 +775,7 @@ func (d *eventDispatcher) deliverPending(ctx context.Context, sub core.Connector
 			slog.Warn("mcp_events_delivery_failed", "subscription", key.ID, "event", frozen.ID, "status", status)
 			return true
 		}
-		if wait := due.Sub(d.now()); wait > 0 && !sleepCtx(ctx, wait) {
+		if wait := pendingEventRetrySleep(d.now(), current.ExpiresAt, due); wait > 0 && !sleepCtx(ctx, wait) {
 			return false
 		}
 	}

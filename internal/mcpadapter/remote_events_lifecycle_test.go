@@ -196,3 +196,22 @@ func TestEventLifecycleAdmissionReleasesCanceledWaiter(t *testing.T) {
 	}
 	<-d.lifecycle
 }
+
+func TestPendingEventRetrySleepRespectsExpiryWithoutChangingDue(t *testing.T) {
+	now := time.Unix(100, 0)
+	due := now.Add(15 * time.Minute)
+	for _, tc := range []struct {
+		expires  time.Time
+		deadline time.Time
+		want     time.Duration
+	}{
+		{now.Add(8 * time.Second), due, 8 * time.Second},
+		{now.Add(2 * time.Hour), due, eventPausedRecheck},
+		{time.Time{}, now.Add(3 * time.Second), 3 * time.Second},
+		{now, due, 0},
+	} {
+		if got := pendingEventRetrySleep(now, tc.expires, tc.deadline); got != tc.want {
+			t.Fatalf("next local recheck delay = %v, want %v", got, tc.want)
+		}
+	}
+}

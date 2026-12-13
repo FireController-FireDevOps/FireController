@@ -16,13 +16,14 @@ import (
 	"github.com/benhook1013/FireController/internal/jobs"
 )
 
-func TestConnectorEventCapacityAllowsOrdinaryRefreshAndReadsActiveWorker(t *testing.T) {
+func connectorEventCapacityFixture(t *testing.T) (*core.Store, core.ConnectorEventTarget) {
+	t.Helper()
 	ctx := t.Context()
 	s, err := core.Open(ctx, filepath.Join(t.TempDir(), "private"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer s.Close()
+	t.Cleanup(func() { _ = s.Close() })
 	if err := jobs.EnsureSchema(ctx, s); err != nil {
 		t.Fatal(err)
 	}
@@ -59,6 +60,12 @@ func TestConnectorEventCapacityAllowsOrdinaryRefreshAndReadsActiveWorker(t *test
 	if err != nil {
 		t.Fatal(err)
 	}
+	return s, target
+}
+
+func TestConnectorEventCapacityAllowsOrdinaryRefreshAndReadsActiveWorker(t *testing.T) {
+	ctx := t.Context()
+	s, target := connectorEventCapacityFixture(t)
 	expires := time.Now().UTC().Add(time.Hour)
 	var first core.ConnectorEventSubscription
 	for i := range 8 {
@@ -167,4 +174,41 @@ func TestConnectorEventCapacityAllowsOrdinaryRefreshAndReadsActiveWorker(t *test
 		t.Fatalf("ordinary committed removal retained subscriptions: %d, %v", len(existing), err)
 	}
 
+}
+
+func TestConnectorEventRenewalAfterOrdinaryExpiredCreationCleanup(t *testing.T) {
+	ctx := t.Context()
+	s, target := connectorEventCapacityFixture(t)
+	sub := core.ConnectorEventSubscription{
+		ID: core.NewID("sub"), CredentialID: target.CredentialID, PrincipalID: target.PrincipalID,
+		ProjectID: target.ProjectID, WorkerID: target.WorkerID, Name: "worker.attention",
+		Arguments:   `{"project":"project-00","worker_id":"worker"}`,
+		CallbackURL: "https://callback.example.test/fixture",
+		Secret:      "whsec_MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=",
+		ExpiresAt:   time.Now().Add(-time.Second),
+	}
+	original, err := s.SaveConnectorEventSubscription(ctx, sub, target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	witness, err := s.InspectConnectorEventSave(ctx, target, sub.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if removed, err := s.DropConnectorEventSubscription(ctx, original.Key(), core.ConnectorEventExpired, time.Now()); err != nil || !removed {
+		t.Fatalf("ordinary expiry cleanup did not remove creation: %t, %v", removed, err)
+	}
+	var head int64
+	if err := s.BackgroundWrite(ctx, func(ctx context.Context, tx *sql.Tx) error {
+		var err error
+		head, err = core.AppendEventSequence(ctx, tx, core.Scope{ProjectID: sub.ProjectID, PrincipalID: sub.PrincipalID}, "projects.created", sub.ProjectID, 1, map[string]string{"id": sub.ProjectID})
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	sub.ExpiresAt = time.Now().Add(time.Hour)
+	saved, err := s.SaveVerifiedConnectorEventSubscription(ctx, sub, target, witness)
+	if err != nil || saved.ID != original.ID || saved.CreationID == original.CreationID || saved.DeliveryRevision != 1 || saved.After != head {
+		t.Fatalf("renewed expired creation did not start fresh at the project head: %v", err)
+	}
 }
