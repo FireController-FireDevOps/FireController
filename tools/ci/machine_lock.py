@@ -39,9 +39,9 @@ CHILD_POLL_SECONDS = 0.05
 def lock_path():
     configured = os.environ.get(ENV_PATH, "").strip()
     if configured:
-        return Path(configured)
+        return Path(configured).resolve()
     cache = os.environ.get("XDG_CACHE_HOME", "").strip() or str(Path.home() / ".cache")
-    return Path(cache) / "firecontroller" / "heavy-work.lock"
+    return (Path(cache) / "firecontroller" / "heavy-work.lock").resolve()
 
 
 def disabled():
@@ -97,9 +97,9 @@ def _describe(meta):
 
 
 @contextlib.contextmanager
-def held(label, out=sys.stderr):
+def held(label, out=sys.stderr, *, path=None):
     """Hold the machine lock for the duration of the block, waiting as long as needed."""
-    path = lock_path()
+    path = lock_path() if path is None else path
     if disabled() or _inherited(path):
         yield
         return
@@ -276,9 +276,10 @@ def main(argv):
     command = argv[argv.index("--") + 1:]
     # Inspect inherited descriptors before opening a lock file that could reuse one.
     pass_fds = _make_jobserver_fds(command)
-    if disabled() or _inherited(lock_path()):
+    path = None if disabled() else lock_path()
+    if path is None or _inherited(path):
         return subprocess.run(command, pass_fds=pass_fds).returncode
-    with held(" ".join(command)):
+    with held(" ".join(command), path=path):
         return _run_owned(command, pass_fds=pass_fds)
 
 
