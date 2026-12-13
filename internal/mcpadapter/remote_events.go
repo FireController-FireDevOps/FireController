@@ -26,6 +26,7 @@ import (
 	"time"
 
 	"github.com/benhook1013/FireController/internal/core"
+	"github.com/benhook1013/FireController/internal/strictjson"
 )
 
 // Remote MCP events follow ChatGPT's MCP Events contract (draft
@@ -173,16 +174,36 @@ func decodeSubscribeParams(raw json.RawMessage) (eventSubscribeParams, attention
 	if params.Name != attentionEvent {
 		return params, attentionArguments{}, invalidEventParams("Unknown event; see events/list.")
 	}
-	var args attentionArguments
-	decoder := json.NewDecoder(bytes.NewReader(params.Arguments))
-	decoder.DisallowUnknownFields()
-	if len(params.Arguments) == 0 || decoder.Decode(&args) != nil || args.Project == "" || len(args.Project) > 128 || len(args.WorkerID) > 128 {
+	args, ok := decodeAttentionArguments(params.Arguments)
+	if !ok {
 		return params, args, invalidEventParams("Arguments take project and optional worker_id.")
 	}
 	if params.Delivery.Mode != "webhook" || !validCallbackURL(params.Delivery.URL) {
 		return params, args, invalidEventParams("Delivery needs mode webhook and an HTTPS callback URL without credentials or fragment.")
 	}
 	return params, args, nil
+}
+
+func decodeAttentionArguments(raw json.RawMessage) (attentionArguments, bool) {
+	var args attentionArguments
+	var fields map[string]*string
+	if strictjson.Validate(raw) != nil || json.Unmarshal(raw, &fields) != nil {
+		return args, false
+	}
+	for name, value := range fields {
+		if value == nil || *value == "" || len(*value) > 128 {
+			return attentionArguments{}, false
+		}
+		switch name {
+		case "project":
+			args.Project = *value
+		case "worker_id":
+			args.WorkerID = *value
+		default:
+			return attentionArguments{}, false
+		}
+	}
+	return args, args.Project != ""
 }
 
 func validCallbackURL(raw string) bool {
@@ -482,6 +503,16 @@ func minEventTime(a, b time.Time) time.Time {
 	return a
 }
 
+// The sleep only schedules the next storage recheck. The retry deadline
+// remains owned by the attempt reservation, not this local timer.
+func pendingEventRetrySleep(now, expires, due time.Time) time.Duration {
+	wait := min(due.Sub(now), eventPausedRecheck)
+	if !expires.IsZero() {
+		wait = min(wait, expires.Sub(now))
+	}
+	return max(0, wait)
+}
+
 // run waits for attention, coalesces a burst like the local wake helper
 // (20 s of quiet, at most 60 s, deliveries at least 2 minutes apart) and
 // delivers one event per burst.
@@ -568,7 +599,13 @@ func (d *eventDispatcher) run(ctx context.Context, key core.ConnectorEventKey) {
 		if len(pending) == 0 {
 			burst = eventBurstClock{}
 			if head > sub.After {
-				if !commitEventPosition(ctx, eventStorageRetry, key, head, d.store.AdvanceConnectorEventSubscription) {
+				if !commitEventPosition(ctx, eventStorageRetry, key, head, func(ctx context.Context, key core.ConnectorEventKey, after int64) (bool, error) {
+					live, err := d.store.AdvanceConnectorEventSubscription(ctx, key, after)
+					if errors.Is(err, core.ErrConnectorEventAdvanceExpired) {
+						return true, nil // Re-enter the normal expiry cleanup.
+					}
+					return live, err
+				}) {
 					return
 				}
 				// An inspected sequence window can be full of other workers'
@@ -704,7 +741,7 @@ func (d *eventDispatcher) deliverPending(ctx context.Context, sub core.Connector
 			}
 			continue
 		case core.ConnectorEventAttemptWait:
-			if !sleepCtx(ctx, min(due.Sub(d.now()), eventPausedRecheck)) {
+			if wait := pendingEventRetrySleep(d.now(), current.ExpiresAt, due); wait > 0 && !sleepCtx(ctx, wait) {
 				return false
 			}
 			continue
@@ -738,7 +775,7 @@ func (d *eventDispatcher) deliverPending(ctx context.Context, sub core.Connector
 			slog.Warn("mcp_events_delivery_failed", "subscription", key.ID, "event", frozen.ID, "status", status)
 			return true
 		}
-		if wait := due.Sub(d.now()); wait > 0 && !sleepCtx(ctx, wait) {
+		if wait := pendingEventRetrySleep(d.now(), current.ExpiresAt, due); wait > 0 && !sleepCtx(ctx, wait) {
 			return false
 		}
 	}
@@ -823,9 +860,14 @@ func eventCallbackResponse(result *http.Response, response *[]byte) (int, error)
 }
 
 // verify proves the callback endpoint holds the secret before any event,
-// caching success per credential and callback URL.
+// caching success per credential, callback URL and effective signing key.
 func (d *eventDispatcher) verify(ctx context.Context, credential, callback, secret, subscription string) error {
-	cacheKey := credential + "\x00" + callback
+	key, ok := webhookKey(secret)
+	if !ok {
+		return errors.New("challenge_failed")
+	}
+	fingerprint := sha256.Sum256(key)
+	cacheKey := credential + "\x00" + callback + "\x00" + hex.EncodeToString(fingerprint[:])
 	if d.callbackRecentlyVerified(cacheKey) {
 		return nil
 	}
@@ -900,7 +942,7 @@ func publicAddress(ip netip.Addr) bool {
 // hostname for TLS and never follows redirects.
 func newCallbackClient() *http.Client {
 	allowPrivate, roots := allowPrivateEventCallbacks, eventCallbackRoots
-	dialer := &net.Dialer{Timeout: 5 * time.Second}
+	dialer := &net.Dialer{}
 	transport := &http.Transport{
 		Proxy: nil,
 		DialContext: func(ctx context.Context, network, address string) (net.Conn, error) {
@@ -912,12 +954,11 @@ func newCallbackClient() *http.Client {
 			if err != nil {
 				return nil, err
 			}
-			for _, ip := range addresses {
-				if allowPrivate || publicAddress(ip) {
-					return dialer.DialContext(ctx, network, net.JoinHostPort(ip.Unmap().String(), port))
-				}
-			}
-			return nil, errors.New("callback host has no public address")
+			// Keep the original socket dial budget for the whole address
+			// set. The HTTP transport retains the original TLS server name.
+			dialCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+			defer cancel()
+			return dialValidatedCallbackAddresses(dialCtx, network, port, addresses, allowPrivate, dialer.DialContext)
 		},
 		TLSClientConfig:       &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12},
 		TLSHandshakeTimeout:   5 * time.Second,
@@ -928,6 +969,45 @@ func newCallbackClient() *http.Client {
 	return &http.Client{Transport: transport, Timeout: eventDeliveryTimeout, CheckRedirect: func(*http.Request, []*http.Request) error {
 		return http.ErrUseLastResponse
 	}}
+}
+
+// Each attempt uses a numeric address from the same resolution, with the
+// same address checks and no new DNS lookup or redirect.
+func dialValidatedCallbackAddresses(ctx context.Context, network, port string, addresses []netip.Addr, allowPrivate bool, dial func(context.Context, string, string) (net.Conn, error)) (net.Conn, error) {
+	lastErr := errors.New("callback host has no public address")
+	eligible := func(ip netip.Addr) bool { return allowPrivate || publicAddress(ip) }
+	remaining := 0
+	for _, ip := range addresses {
+		if eligible(ip) {
+			remaining++
+		}
+	}
+	deadline, bounded := ctx.Deadline()
+	for _, ip := range addresses {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		if !eligible(ip) {
+			continue
+		}
+		// Reserve time for later eligible addresses without extending the
+		// total socket budget. A fast failure returns its unused share.
+		attemptCtx, cancel := ctx, func() {}
+		if bounded && remaining > 1 {
+			attemptCtx, cancel = context.WithTimeout(ctx, time.Until(deadline)/time.Duration(remaining))
+		}
+		remaining--
+		conn, err := dial(attemptCtx, network, net.JoinHostPort(ip.Unmap().String(), port))
+		cancel()
+		if err == nil {
+			return conn, nil
+		}
+		lastErr = err
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return nil, lastErr
 }
 
 // capabilityWriter buffers an initialize or server/discover response and adds

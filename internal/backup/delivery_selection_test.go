@@ -53,14 +53,14 @@ func TestReviewOnlyIdentityBackupRestorePreservesSelectionAndEvidence(t *testing
 }
 
 // Keep this happy path independent of the missing-link refusal case above.
-func TestDeliveryQueueAuthorityBackupRestorePreservesBothOrders(t *testing.T) {
+func TestDeliveryQueueAuthorityBackupRestorePreservesHistoricalSelection(t *testing.T) {
 	f := historyInventoryAPIFixture(t)
 	makePull := func(number int64, title string) reviews.PullInput {
 		return reviews.PullInput{Number: number, Title: title, State: "open", HeadSHA: strings.Repeat("a", 40),
 			BaseRef: "main", BaseSHA: strings.Repeat("b", 40), CIState: "pending", Mergeability: "unknown", Complete: true}
 	}
 	first, second := makePull(17, "First pull"), makePull(4, "Second pull")
-	zero, one := int64(0), int64(1)
+	zero, one, two := int64(0), int64(1), int64(2)
 	req := reviews.ObservationRequest{ExpectedRevision: &zero, RepositoryID: 991, Source: "queue-order-backup-proof",
 		ObservedAt: "2026-01-01T00:00:00Z", Queue: []reviews.PullInput{first, second}}
 	path := "/api/v1/projects/" + f.project + "/reviews/observations"
@@ -68,11 +68,15 @@ func TestDeliveryQueueAuthorityBackupRestorePreservesBothOrders(t *testing.T) {
 	req.ExpectedRevision, req.ObservedAt = &one, "2026-01-01T00:01:00Z"
 	req.Queue = []reviews.PullInput{second, first}
 	f.request(t, http.MethodPost, path, req)
+	req.ExpectedRevision, req.ObservedAt = &two, "2026-01-01T00:02:00Z"
+	req.Queue = []reviews.PullInput{second}
+	req.Retired = []reviews.RetiredPull{{Number: 17, Reason: "superseded"}}
+	f.request(t, http.MethodPost, path, req)
 
 	const orders = `SELECT v.queue_json FROM review_snapshots s
  JOIN review_queue_snapshots q USING(project_id,snapshot_id)
  JOIN review_queue_versions v ON (v.project_id,v.id)=(q.project_id,q.queue_version)
- WHERE s.project_id=? AND s.revision IN (1,2) ORDER BY s.revision`
+ WHERE s.project_id=? AND s.revision IN (1,2,3) ORDER BY s.revision`
 	assertOrders := func(db *sql.DB) {
 		t.Helper()
 		rows, err := db.QueryContext(t.Context(), orders, f.project)
@@ -91,7 +95,7 @@ func TestDeliveryQueueAuthorityBackupRestorePreservesBothOrders(t *testing.T) {
 		if err := rows.Err(); err != nil {
 			t.Fatal(err)
 		}
-		if len(got) != 2 || got[0] != "[17,4]" || got[1] != "[4,17]" {
+		if len(got) != 3 || got[0] != "[17,4]" || got[1] != "[4,17]" || got[2] != "[4]" {
 			t.Fatalf("unexpected authoritative Delivery queues: %v", got)
 		}
 	}
@@ -111,11 +115,16 @@ func TestDeliveryQueueAuthorityBackupRestorePreservesBothOrders(t *testing.T) {
 	}
 	defer db.Close()
 	assertOrders(db)
-	for _, number := range []int{17, 4} {
-		var selected int
-		if err := db.QueryRowContext(t.Context(), `SELECT delivery_selected FROM review_workspace w
-			JOIN review_pulls p USING(project_id,snapshot_id) WHERE w.project_id=? AND p.number=?`, f.project, number).Scan(&selected); err != nil || selected != 1 {
-			t.Fatalf("restored queued pull %d selected=%d, err=%v", number, selected, err)
+	for _, tc := range []struct {
+		revision, number int
+		selected         bool
+	}{{2, 17, true}, {2, 4, true}, {3, 17, false}, {3, 4, true}} {
+		var selected bool
+		err := db.QueryRowContext(t.Context(), `SELECT EXISTS(
+			SELECT 1 FROM review_snapshots s JOIN review_pulls p USING(project_id,snapshot_id)
+			WHERE s.project_id=? AND s.revision=? AND p.number=? AND p.delivery_selected=1)`, f.project, tc.revision, tc.number).Scan(&selected)
+		if err != nil || selected != tc.selected {
+			t.Fatalf("restored revision %d pull %d selected=%t, want %t, err=%v", tc.revision, tc.number, selected, tc.selected, err)
 		}
 	}
 	after := backupRows(t, db)

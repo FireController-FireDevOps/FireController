@@ -406,7 +406,7 @@ func (f *requestFailure) consentError() error {
 }
 
 func (s *Server) validResource(value string) bool {
-	return value == s.resource || value == s.resource+"/"
+	return value == s.resource
 }
 
 func validS256Challenge(value string) bool {
@@ -428,7 +428,7 @@ func repeatedOAuthParameter(values url.Values, known ...string) (string, bool) {
 }
 
 func (s *Server) parseAuthorization(ctx context.Context, q url.Values) (authorizationRequest, *requestFailure) {
-	if key, repeated := repeatedOAuthParameter(q, "client_id", "redirect_uri", "state", "response_type", "code_challenge_method", "code_challenge", "resource", "scope"); repeated {
+	if key, repeated := repeatedOAuthParameter(q, "client_id", "redirect_uri"); repeated {
 		return authorizationRequest{}, &requestFailure{false, "invalid_request", "Repeat no authorization parameter (" + key + ")."}
 	}
 	var req authorizationRequest
@@ -448,9 +448,17 @@ func (s *Server) parseAuthorization(ctx context.Context, q url.Values) (authoriz
 		return req, &requestFailure{false, "invalid_request", "The app's return address does not match its registration."}
 	}
 	req.redirectURI = redirect
+	// Only a verified callback can receive a protocol error. Do not echo
+	// ambiguous correlation state when the client supplied it more than once.
+	if key, repeated := repeatedOAuthParameter(q, "state"); repeated {
+		return req, &requestFailure{true, "invalid_request", "Repeat no authorization parameter (" + key + ")."}
+	}
 	req.state = q.Get("state")
 	if len(req.state) > 2048 {
 		return req, &requestFailure{true, "invalid_request", "The state parameter is too long."}
+	}
+	if key, repeated := repeatedOAuthParameter(q, "response_type", "code_challenge_method", "code_challenge", "resource", "scope"); repeated {
+		return req, &requestFailure{true, "invalid_request", "Repeat no authorization parameter (" + key + ")."}
 	}
 	if q.Get("response_type") != "code" {
 		return req, &requestFailure{true, "unsupported_response_type", "Only the code response type is supported."}
@@ -518,22 +526,36 @@ func (s *Server) describe(w http.ResponseWriter, r *http.Request) {
 		core.WriteError(w, failure.consentError())
 		return
 	}
-	_, projects, err := s.store.OAuthConsentProjects(r)
-	if err != nil {
-		core.WriteError(w, err)
-		return
-	}
 	view := map[string]any{"client_name": req.client.Name, "redirect_host": host(req.redirectURI)}
 	if failure != nil {
+		// A redirectable OAuth error still requires a current browser sign-in,
+		// but it does not need the project and worker roster.
+		login, err := s.store.CurrentBrowserLogin(r)
+		if err != nil {
+			core.WriteError(w, err)
+			return
+		}
+		approver, err := s.store.OAuthConsentApprover(r.Context(), login, nil)
+		if err != nil {
+			core.WriteError(w, err)
+			return
+		}
+		view["consent_context"] = s.store.OAuthConsentContext(approver, r.URL.RawQuery)
 		view["error_redirect"] = s.redirectWith(req, url.Values{"error": {failure.code}, "error_description": {failure.about}})
 		core.WriteJSON(w, 200, view)
 		return
 	}
 
+	approver, projects, err := s.store.OAuthConsentProjects(r)
+	if err != nil {
+		core.WriteError(w, err)
+		return
+	}
 	if projects == nil {
 		projects = []core.OAuthProject{}
 	}
 	view["projects"] = projects
+	view["consent_context"] = s.store.OAuthConsentContext(approver, r.URL.RawQuery)
 	core.WriteJSON(w, 200, view)
 }
 
@@ -546,6 +568,7 @@ func (s *Server) decide(w http.ResponseWriter, r *http.Request) {
 	}
 	var body struct {
 		Request   string `json:"request"`
+		Context   string `json:"consent_context"`
 		Decision  string `json:"decision"`
 		Selection []struct {
 			ProjectID           string   `json:"project_id"`
@@ -570,7 +593,8 @@ func (s *Server) decide(w http.ResponseWriter, r *http.Request) {
 	}
 	// The sign-in must be current for either answer, so a cross-site page
 	// cannot use this endpoint to bounce a person through a denial.
-	if _, err := s.store.OAuthConsentApprover(r, nil); err != nil {
+	login, err := s.store.OAuthConsentLogin(r, body.Request, body.Context)
+	if err != nil {
 		core.WriteError(w, err)
 		return
 	}
@@ -595,7 +619,7 @@ func (s *Server) decide(w http.ResponseWriter, r *http.Request) {
 		}
 		selections = append(selections, core.OAuthSelection{ProjectID: choice.ProjectID, WorkerID: choice.WorkerID, AdditionalWorkerIDs: choice.AdditionalWorkerIDs, Write: choice.Access == "write"})
 	}
-	approver, err := s.store.OAuthConsentApprover(r, selections)
+	approver, err := s.store.OAuthConsentApprover(r.Context(), login, selections)
 	if err != nil {
 		core.WriteError(w, err)
 		return
@@ -827,6 +851,12 @@ func readForm(w http.ResponseWriter, r *http.Request, known ...string) (url.Valu
 	return form, true
 }
 
+// FireController grants only the single, case-sensitive MCP scope. A refresh
+// request without a scope keeps that original scope.
+func validRefreshScope(scope string) bool {
+	return scope == "" || scope == scopeName
+}
+
 func (s *Server) token(w http.ResponseWriter, r *http.Request) {
 	form, ok := readForm(w, r, "client_id", "client_secret", "grant_type", "code", "redirect_uri", "code_verifier", "resource", "refresh_token", "scope")
 	if !ok {
@@ -846,6 +876,10 @@ func (s *Server) token(w http.ResponseWriter, r *http.Request) {
 	case "authorization_code":
 		tokens, err = s.exchangeAuthorizationCode(r.Context(), client.ID, form)
 	case "refresh_token":
+		if !validRefreshScope(form.Get("scope")) {
+			oauthError(w, 400, "invalid_scope", "The requested scope is not granted.")
+			return
+		}
 		tokens, err = s.store.RefreshOAuthGrant(r.Context(), client.ID, form.Get("refresh_token"))
 	default:
 		oauthError(w, 400, "unsupported_grant_type", "Use authorization_code or refresh_token.")
@@ -907,12 +941,12 @@ func (s *Server) apps(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) consentWorkerOptions(w http.ResponseWriter, r *http.Request) {
-	query, err := core.QueryKeys(r, "validation_failed", "request", "cursor")
+	query, err := core.QueryKeys(r, "validation_failed", "request", "cursor", "consent_context")
 	if err != nil {
 		core.WriteError(w, err)
 		return
 	}
-	if len(query["request"]) != 1 || len(query["cursor"]) > 1 {
+	if len(query["request"]) != 1 || len(query["cursor"]) > 1 || len(query["consent_context"]) > 1 {
 		core.WriteError(w, core.Fail("validation_failed", "Provide one authorization request and at most one worker cursor.", 400))
 		return
 	}
@@ -925,7 +959,12 @@ func (s *Server) consentWorkerOptions(w http.ResponseWriter, r *http.Request) {
 		core.WriteError(w, failure.consentError())
 		return
 	}
-	s.writeWorkerOptions(w, r, "", query.Get("cursor"))
+	page, err := s.store.OAuthConsentWorkerOptions(r, r.PathValue("project_id"), query.Get("cursor"), query.Get("request"), query.Get("consent_context"))
+	if err != nil {
+		core.WriteError(w, err)
+		return
+	}
+	core.WriteJSON(w, 200, page)
 }
 
 func (s *Server) appWorkerOptions(w http.ResponseWriter, r *http.Request) {

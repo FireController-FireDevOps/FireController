@@ -79,23 +79,42 @@ func (s *Store) addMessageWaiter(scope Scope) (*messageWaiter, func(), error) {
 	return s.addEventWaiter(scope, messageTopic{project: scope.ProjectID, worker: scope.WorkerID, feed: messageFeed})
 }
 
+const (
+	nativeEventWaitLimit        = 1024
+	nativePrincipalWaitLimit    = 16
+	connectorEventWaitLimit     = 256
+	connectorPrincipalWaitLimit = 8
+)
+
 func (s *Store) addEventWaiter(scope Scope, topic messageTopic) (*messageWaiter, func(), error) {
+	return s.addEventWaiterWithQuota(scope, topic, false)
+}
+
+func (s *Store) addEventWaiterWithQuota(scope Scope, topic messageTopic, connector bool) (*messageWaiter, func(), error) {
 	s.eventMu.Lock()
 	defer s.eventMu.Unlock()
-	if s.eventCount >= 1024 || s.principalWaiters[scope.PrincipalID] >= 16 {
+	count, principals := &s.eventCount, &s.principalWaiters
+	totalLimit, principalLimit := nativeEventWaitLimit, nativePrincipalWaitLimit
+	if connector {
+		count, principals = &s.connectorEventCount, &s.connectorPrincipalWaiters
+		totalLimit, principalLimit = connectorEventWaitLimit, connectorPrincipalWaitLimit
+	}
+	if *count >= totalLimit || (*principals)[scope.PrincipalID] >= principalLimit {
 		return nil, nil, Fail("overloaded", "The bounded event wait capacity is occupied; retry later.", 503)
 	}
 	if s.eventGroups == nil {
 		s.eventGroups = make(map[messageTopic]map[*messageWaiter]struct{})
-		s.principalWaiters = make(map[string]int)
+	}
+	if *principals == nil {
+		*principals = make(map[string]int)
 	}
 	if s.eventGroups[topic] == nil {
 		s.eventGroups[topic] = make(map[*messageWaiter]struct{})
 	}
 	w := &messageWaiter{principal: scope.PrincipalID, ready: make(chan struct{}, 1)}
 	s.eventGroups[topic][w] = struct{}{}
-	s.eventCount++
-	s.principalWaiters[scope.PrincipalID]++
+	(*count)++
+	(*principals)[scope.PrincipalID]++
 	return w, func() {
 		s.eventMu.Lock()
 		defer s.eventMu.Unlock()
@@ -103,10 +122,10 @@ func (s *Store) addEventWaiter(scope Scope, topic messageTopic) (*messageWaiter,
 		if len(s.eventGroups[topic]) == 0 {
 			delete(s.eventGroups, topic)
 		}
-		s.eventCount--
-		s.principalWaiters[scope.PrincipalID]--
-		if s.principalWaiters[scope.PrincipalID] == 0 {
-			delete(s.principalWaiters, scope.PrincipalID)
+		(*count)--
+		(*principals)[scope.PrincipalID]--
+		if (*principals)[scope.PrincipalID] == 0 {
+			delete(*principals, scope.PrincipalID)
 		}
 	}, nil
 }

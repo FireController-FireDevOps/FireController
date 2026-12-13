@@ -251,7 +251,8 @@ func TestStaticConnectorWorkersRemainEditableWithOptionalOAuthCatalog(t *testing
 			}
 			project := f.project(t, "owner/static")
 			first, second := f.worker(t, project, "First"), f.worker(t, project, "Second")
-			digest := sha256.Sum256([]byte("synthetic-static-edit"))
+			const token = "synthetic-static-edit"
+			digest := sha256.Sum256([]byte(token))
 			created := require(t, request(f.handler, http.MethodPost, "/api/v1/projects/"+project+"/credentials", f.admin, "static-connector", "",
 				fmt.Sprintf(`{"token_sha256":%q,"connector_worker_id":%q,"permissions":["read"]}`, hex.EncodeToString(digest[:]), first)), http.StatusOK)
 			id := created["id"].(string)
@@ -259,8 +260,22 @@ func TestStaticConnectorWorkersRemainEditableWithOptionalOAuthCatalog(t *testing
 			updated := require(t, request(f.handler, http.MethodPut, path, f.admin, "replace-static-workers", "",
 				fmt.Sprintf(`{"expected_worker_ids":[%q],"worker_ids":[%q]}`, first, second)), http.StatusOK)
 			if !reflect.DeepEqual(updated["worker_ids"], []any{second}) {
-				t.Fatal("static connector's ordinary worker update did not persist")
+				t.Fatal("static connector's ordinary worker update receipt differs")
 			}
+			list := require(t, request(f.handler, http.MethodGet, "/api/v1/projects/"+project+"/credentials", f.admin, "", "", ""), http.StatusOK)
+			var workers any
+			for _, item := range list["items"].([]any) {
+				entry := item.(map[string]any)
+				if entry["id"] == id {
+					workers = entry["worker_ids"]
+					break
+				}
+			}
+			if !reflect.DeepEqual(workers, []any{second}) {
+				t.Fatal("current static connector roster does not contain exactly the replacement worker")
+			}
+			require(t, request(f.handler, http.MethodGet, "/api/v1/projects/"+project,
+				token, "", second, ""), http.StatusOK)
 		})
 	}
 }
