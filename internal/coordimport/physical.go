@@ -10,15 +10,28 @@ import (
 	"github.com/benhook1013/FireController/internal/core"
 )
 
+func validateCurrentStamp(ctx context.Context, q interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}) error {
+	var version sql.NullString
+	if err := q.QueryRowContext(ctx, `SELECT CASE WHEN typeof(value)='text' THEN value END
+ FROM metadata WHERE key='schema:coordination_import'`).Scan(&version); err != nil {
+		return err
+	}
+	if !version.Valid {
+		return core.Fail("schema_invalid", "The Coordination Import schema version must be stored as TEXT.", 500)
+	}
+	if version.String != strconv.Itoa(SchemaVersion) {
+		return conflict()
+	}
+	return nil
+}
+
 // ValidatePhysicalSchema verifies the current key and constraint declarations
 // before validating retained import rows.
 func ValidatePhysicalSchema(ctx context.Context, db SnapshotReader) error {
-	var version string
-	if err := db.QueryRowContext(ctx, `SELECT value FROM metadata WHERE key='schema:coordination_import' AND typeof(value)='text'`).Scan(&version); err != nil {
+	if err := validateCurrentStamp(ctx, db); err != nil {
 		return err
-	}
-	if version != strconv.Itoa(SchemaVersion) {
-		return conflict()
 	}
 	// Keep raw catalog read errors so Backup can distinguish an I/O
 	// failure from an incompatible (or missing) schema declaration.

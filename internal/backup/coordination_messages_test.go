@@ -3,7 +3,6 @@ package backup
 import (
 	"bytes"
 	"crypto/sha256"
-	"database/sql"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -334,18 +333,18 @@ func TestCoordinationMessageBackupRequiresOwningBatchDeclaration(t *testing.T) {
 		{"live-only immediate variant", strings.Replace(coordimport.MessageSchemaSQL(), " DEFERRABLE INITIALLY DEFERRED", "", 1), false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			// No rows, provider operations, or retained SQL are executed. This
-			// checks the declaration emitted by the owner separately from the
-			// live writer's intentionally more permissive preflight.
-			db, err := sql.Open("sqlite", ":memory:")
-			if err != nil {
-				t.Fatal(err)
+			f := newRestoreFixture(t, coordimport.EnsureSchema)
+			if !tc.ok {
+				// Only change the empty disposable message-mapping table's
+				// declaration; exercise the actual source inventory gate.
+				if _, err := f.store.DB().ExecContext(t.Context(), "DROP TABLE coordination_import_messages"); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := f.store.DB().ExecContext(t.Context(), tc.ddl); err != nil {
+					t.Fatal(err)
+				}
 			}
-			defer db.Close()
-			if _, err := db.ExecContext(t.Context(), tc.ddl); err != nil {
-				t.Fatal(err)
-			}
-			err = validateCoordinationMessagesPhysicalSchema(t.Context(), db)
+			err := ValidateSource(t.Context(), f.dir)
 			if (err == nil) != tc.ok {
 				t.Fatalf("owning backup declaration check: %v", err)
 			}

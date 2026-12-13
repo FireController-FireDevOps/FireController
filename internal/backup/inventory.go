@@ -1115,9 +1115,6 @@ func validateSchemaMode(ctx context.Context, db sqlReader, allowInactive, histor
 		if err = coordimport.ValidatePhysicalSchema(ctx, db); err != nil {
 			return nil, coordinationImportInventoryError(ctx, err)
 		}
-		if err = validateCoordinationMessagesPhysicalSchema(ctx, db); err != nil {
-			return nil, err
-		}
 	}
 
 	if err = validateJobsOwnedSchema(ctx, db, versions); err != nil {
