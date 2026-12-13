@@ -10,8 +10,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strings"
@@ -411,5 +413,43 @@ func TestEventListReportsCompletionOnlyForModernProtocol(t *testing.T) {
 				t.Fatalf("resultType=%q for %s", got, version)
 			}
 		})
+	}
+}
+
+func TestAttentionArgumentsAcceptOrdinarySelectors(t *testing.T) {
+	for _, tc := range []struct {
+		input, worker string
+	}{
+		{`{"project":"my-project"}`, ""},
+		{`{"worker_id":"worker_1","project":"my-project"}`, "worker_1"},
+	} {
+		args, ok := decodeAttentionArguments(json.RawMessage(tc.input))
+		if !ok || args.Project != "my-project" || args.WorkerID != tc.worker {
+			t.Fatalf("ordinary event arguments: got %+v, accepted %v", args, ok)
+		}
+	}
+}
+
+func TestValidatedCallbackAddressesShareOneDialBudget(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	addresses := []netip.Addr{netip.MustParseAddr("1.1.1.1"), netip.MustParseAddr("8.8.8.8")}
+	want := []string{"1.1.1.1:443", "8.8.8.8:443"}
+	result := &struct{ net.Conn }{}
+	calls := 0
+	// No DNS or sockets: these are numeric stand-ins for an already resolved
+	// address set and a normal first connection that is unavailable.
+	conn, err := dialValidatedCallbackAddresses(ctx, "tcp", "443", addresses, false, func(gotCtx context.Context, network, address string) (net.Conn, error) {
+		if gotCtx != ctx || network != "tcp" || calls >= len(want) || address != want[calls] {
+			t.Fatal("dial changed the budget, ordering, or resolved address")
+		}
+		calls++
+		if calls == 1 {
+			return nil, errors.New("first connection unavailable")
+		}
+		return result, nil
+	})
+	if err != nil || conn != result || calls != 2 {
+		t.Fatalf("ordinary address fallback: calls=%d err=%v", calls, err)
 	}
 }
