@@ -311,6 +311,14 @@ func activeQueueProjectedItems(ctx context.Context, tx *sql.Tx, project string, 
 		return nil, false, err
 	}
 	if *consumed < 0 {
+		var restart bool
+		if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM metadata WHERE key=?)",
+			v7ActiveQueueRestartPrefix+project+":"+snapshot.SnapshotID).Scan(&restart); err != nil {
+			return nil, false, err
+		}
+		if restart {
+			return nil, false, validationError("The active review queue positions changed. Restart paging without a cursor.")
+		}
 		// One compatibility read for a signed position-only cursor. Subsequent
 		// pages carry the count and seek directly, without prefix rescans.
 		rank, err := activeQueueProjectionRank(ctx, tx, project, version, position)

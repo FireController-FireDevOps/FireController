@@ -358,6 +358,17 @@ func exerciseActiveQueueProjectionPublication(t *testing.T, f *apiFixture, befor
 	if r := read(continuation); r.SnapshotID != first.SnapshotID || len(r.Items) != 1 || r.Items[0].Number != 3 || r.HasMore {
 		t.Fatalf("pinned cursor changed on projection initialization: %+v", r)
 	}
+	if _, err := f.store.DB().Exec("INSERT INTO metadata(key,value) VALUES (?,'1')", v7ActiveQueueRestartPrefix+f.project+":"+first.SnapshotID); err != nil {
+		t.Fatal(err)
+	}
+	restart := f.call("GET", continuation, f.readToken, "", nil)
+	if restart.Code != 400 || !strings.Contains(restart.Body.String(), "Restart paging without a cursor") {
+		t.Fatalf("changed v7 cursor did not return a paging restart: %d %s", restart.Code, restart.Body.String())
+	}
+	refreshed := read(base + "?limit=1")
+	if r := read(base + "?limit=1&cursor=" + url.QueryEscape(refreshed.Cursor)); len(r.Items) != 1 || r.Items[0].Number != 3 {
+		t.Fatalf("new cursor failed on a converted snapshot: %+v", r)
+	}
 	update := queueEditRequest(first.Revision, []QueuePullInput{{Number: 2, Title: "now open", State: "open", CIState: "unknown", Mergeability: "unknown"}}, []RetiredPull{{Number: 1, Reason: "defunct"}})
 	if w := queueEditHTTP(f, update, "active-domain-real-write"); w.Code != 201 {
 		t.Fatal(w.Code, w.Body.String())
