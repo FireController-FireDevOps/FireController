@@ -2,6 +2,7 @@ package core
 
 import (
 	"database/sql"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"testing"
@@ -157,5 +158,34 @@ func TestOAuthAccessLifetimeUsesRemainingWholeSeconds(t *testing.T) {
 		if got := oauthAccessLifetimeSeconds(deadline, tc.now); got != tc.want {
 			t.Errorf("reported lifetime %d seconds, want %d", got, tc.want)
 		}
+	}
+}
+
+func TestOAuthAppWorkerSelectionKeepsLiveGrantAndExpectedSet(t *testing.T) {
+	current := OAuthAppProject{Access: "read", WorkerIDs: []string{"worker-b", "worker-a"}}
+	for _, tc := range []struct {
+		name, access, errorCode string
+		expected, requested     []string
+		changed                 bool
+	}{
+		{"same set reordered", "read", "", []string{"worker-a", "worker-b"}, []string{"worker-b", "worker-a"}, false},
+		{"normal changed set", "write", "", []string{"worker-a", "worker-b"}, []string{"worker-b"}, true},
+		{"stale editor even if requested set is unchanged", "read", "connector_workers_changed", []string{"worker-a"}, []string{"worker-a", "worker-b"}, false},
+		{"retained row without active project access", "none", "not_found", []string{"worker-a", "worker-b"}, []string{"worker-b"}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			current.Access = tc.access
+			changed, err := oauthAppWorkerSelectionChange(current, tc.expected, tc.requested)
+			var failure *Error
+			var code string
+			if errors.As(err, &failure) {
+				code = failure.Code
+			} else if err != nil {
+				t.Fatal(err)
+			}
+			if changed != tc.changed || code != tc.errorCode {
+				t.Fatalf("worker selection reported changed=%t, error=%q", changed, code)
+			}
+		})
 	}
 }

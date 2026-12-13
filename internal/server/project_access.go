@@ -285,13 +285,31 @@ func (a *api) addCredential(w http.ResponseWriter, r *http.Request) {
 		}
 		var read, write, manage int
 		err = tx.QueryRowContext(ctx, `SELECT can_read,can_write,can_manage FROM grants WHERE credential_id=? AND project_id=?`, id, scope.ProjectID).Scan(&read, &write, &manage)
-		switch {
-		case err == nil && (read == 1 || write == 1 || manage == 1):
+		previous := err == nil
+		if !previous && !errors.Is(err, sql.ErrNoRows) {
+			return nil, err
+		}
+		if previous && (read == 1 || write == 1 || manage == 1) {
 			return nil, core.Fail("credential_already_granted", "This credential already has access here; change it with the permissions update instead.", 409)
-		case err == nil:
-			if err := validateNewConnectorManagement(connector, 0, permissions.manage); err != nil {
+		}
+		if err := validateNewConnectorManagement(connector, 0, permissions.manage); err != nil {
+			return nil, err
+		}
+		if connector {
+			// Use the same retained binding grain as the insert trigger.
+			// A withdrawn project's retained binding already owns a slot.
+			var atLimit bool
+			if err := tx.QueryRowContext(ctx, `SELECT
+				NOT EXISTS(SELECT 1 FROM connector_credentials WHERE credential_id=? AND project_id=?)
+				AND (SELECT count(DISTINCT project_id) FROM connector_credentials WHERE credential_id=?)>=?`,
+				id, scope.ProjectID, id, core.MaxConnectorProjects).Scan(&atLimit); err != nil {
 				return nil, err
 			}
+			if atLimit {
+				return nil, core.Fail("connector_project_limit", "This connector has reached its retained project binding limit.", http.StatusConflict)
+			}
+		}
+		if previous {
 			// The previous grant was withdrawn. Retire any stale events
 			// retained from before this lifecycle check, before regrant.
 			if err = core.RetireLostConnectorEventSubscriptions(ctx, tx, id, scope.ProjectID); err != nil {
@@ -302,10 +320,7 @@ func (a *api) addCredential(w http.ResponseWriter, r *http.Request) {
 				return nil, err
 			}
 			_, err = tx.ExecContext(ctx, `UPDATE grants SET can_read=?,can_write=?,can_manage=? WHERE credential_id=? AND project_id=?`, permissions.read, permissions.write, permissions.manage, id, scope.ProjectID)
-		case errors.Is(err, sql.ErrNoRows):
-			if err := validateNewConnectorManagement(connector, 0, permissions.manage); err != nil {
-				return nil, err
-			}
+		} else {
 			_, err = tx.ExecContext(ctx, `INSERT INTO grants(credential_id,project_id,can_read,can_write,can_manage) VALUES(?,?,?,?,?)`, id, scope.ProjectID, permissions.read, permissions.write, permissions.manage)
 		}
 		if err != nil {

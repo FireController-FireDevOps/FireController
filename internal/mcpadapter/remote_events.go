@@ -67,7 +67,7 @@ var (
 
 var attentionEventDefinition = map[string]any{
 	"name":        attentionEvent,
-	"description": "New FireController inbox messages, or assigned jobs becoming ready to start, for one of this connector's workers. A burst arrives as one event. Read ordinary messages with inbox_list and jobs with jobs_assigned. Controller notices require the opt-in native inbox view. Pass the event's project only if the tool requires project, and pass worker_id as as_worker if the tool accepts it.",
+	"description": "New FireController inbox messages (including Controller notices), or assigned jobs becoming ready to start, for one of this connector's workers. A burst arrives as one event. Read ordinary messages with inbox_list and jobs with jobs_assigned. Controller notices require the opt-in native inbox view. Pass the event's project only if the tool requires project, and pass worker_id as as_worker if the tool accepts it.",
 	"delivery":    []string{"webhook"},
 	"inputSchema": map[string]any{
 		"type": "object",
@@ -140,7 +140,7 @@ type attentionArguments struct {
 }
 
 // serveEvents answers events/list, events/subscribe and events/unsubscribe.
-func (d *eventDispatcher) serveEvents(w http.ResponseWriter, ctx context.Context, method string, body []byte, token, expected string) {
+func (d *eventDispatcher) serveEvents(w http.ResponseWriter, ctx context.Context, method string, body []byte, token, expected, protocolVersion string) {
 	var envelope struct {
 		ID     json.RawMessage `json:"id"`
 		Params json.RawMessage `json:"params"`
@@ -149,7 +149,7 @@ func (d *eventDispatcher) serveEvents(w http.ResponseWriter, ctx context.Context
 		core.WriteError(w, core.Fail("validation_failed", "Events methods are requests with an id.", http.StatusBadRequest))
 		return
 	}
-	var result any
+	var result map[string]any
 	var failure *rpcError
 	switch method {
 	case "events/list":
@@ -158,6 +158,9 @@ func (d *eventDispatcher) serveEvents(w http.ResponseWriter, ctx context.Context
 		result, failure = d.subscribe(ctx, envelope.Params, token, expected)
 	case "events/unsubscribe":
 		result, failure = d.unsubscribe(ctx, envelope.Params, token, expected)
+	}
+	if failure == nil && result != nil && protocolVersion == "2026-07-28" {
+		result["resultType"] = "complete"
 	}
 	writeRPC(w, envelope.ID, result, failure)
 }
@@ -214,7 +217,7 @@ func eventTTL(ms int64) time.Duration {
 	return time.Duration(min(max(ms, eventMinTTL.Milliseconds()), eventMaxTTL.Milliseconds())) * time.Millisecond
 }
 
-func (d *eventDispatcher) subscribe(ctx context.Context, raw json.RawMessage, token, expected string) (any, *rpcError) {
+func (d *eventDispatcher) subscribe(ctx context.Context, raw json.RawMessage, token, expected string) (map[string]any, *rpcError) {
 	params, args, failure := decodeSubscribeParams(raw)
 	if failure != nil {
 		return nil, failure
@@ -263,7 +266,7 @@ func (d *eventDispatcher) subscribe(ctx context.Context, raw json.RawMessage, to
 	return map[string]any{"id": saved.ID, "refreshBefore": expires.Format(time.RFC3339), "cursor": nil, "truncated": false}, nil
 }
 
-func (d *eventDispatcher) unsubscribe(ctx context.Context, raw json.RawMessage, token, expected string) (any, *rpcError) {
+func (d *eventDispatcher) unsubscribe(ctx context.Context, raw json.RawMessage, token, expected string) (map[string]any, *rpcError) {
 	params, args, failure := decodeSubscribeParams(raw)
 	if failure != nil {
 		return nil, failure
@@ -541,7 +544,7 @@ func (d *eventDispatcher) run(ctx context.Context, key core.ConnectorEventKey) {
 			burst, lastDelivery = eventBurstClock{}, deliveredAt
 			continue
 		}
-		items, head, paused, err := d.store.ConnectorWorkerAttention(ctx, sub, eventPageLimit)
+		items, head, latest, paused, err := d.store.ConnectorWorkerAttentionWithLatest(ctx, sub, eventPageLimit)
 		if errors.Is(err, core.ErrConnectorEventCreationGone) {
 			return
 		}
@@ -581,7 +584,7 @@ func (d *eventDispatcher) run(ctx context.Context, key core.ConnectorEventKey) {
 			continue
 		}
 		now := d.now()
-		burst.observe(now, pending[len(pending)-1].Sequence)
+		burst.observe(now, latest)
 		due := burst.due(d.settle, d.settleCap)
 		if next := lastDelivery.Add(d.minInterval); next.After(due) {
 			due = next
@@ -723,12 +726,9 @@ func (d *eventDispatcher) deliverPending(ctx context.Context, sub core.Connector
 			for ctx.Err() == nil {
 				removed, err := d.store.DropConnectorEventDelivery(ctx, current)
 				if err == nil {
-					if removed {
-						return false
-					}
-					// A renewed revision retains the frozen burst; use the
-					// remaining budget and recheck current state before retry.
-					break
+					// 410 ends this burst. A matching revision was deleted;
+					// otherwise settle only the original creation/envelope.
+					return !removed
 				}
 				if !sleepCtx(ctx, eventStorageRetry) {
 					return false

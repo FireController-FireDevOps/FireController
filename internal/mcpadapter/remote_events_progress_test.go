@@ -281,6 +281,106 @@ func TestEventDispatcherDeliversAfterStoredSuppressedPageWithoutHint(t *testing.
 			t.Fatal("ordinary delivery did not settle its exact stored cursor")
 		}
 	}
+	d.close()
+	current, found, err := store.ConnectorEventSubscription(ctx, sub.Key())
+	if err != nil || !found {
+		t.Fatal("ordinary subscription missing after settlement", err)
+	}
+	appendMessages := func(prefix, sender string, count int) int64 {
+		t.Helper()
+		var sequence int64
+		if err := store.BackgroundWrite(ctx, func(ctx context.Context, tx *sql.Tx) error {
+			scope := core.Scope{ProjectID: project, PrincipalID: target.PrincipalID, WorkerID: sender}
+			for i := range count {
+				var err error
+				sequence, err = core.AppendEventSequence(ctx, tx, scope, "message.sent", fmt.Sprintf("%s-%d", prefix, i), 1,
+					map[string]string{"recipient_worker_id": worker, "sender_worker_id": sender})
+				if err != nil {
+					return err
+				}
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		return sequence
+	}
+	firstPage := appendMessages("page-peer", peer, eventPageLimit)
+	items, head, latest, paused, err := store.ConnectorWorkerAttentionWithLatest(ctx, current, eventPageLimit)
+	if err != nil || paused || len(items) != eventPageLimit || head != firstPage || latest != firstPage {
+		t.Fatalf("initial full page: items=%d head=%d latest=%d paused=%v err=%v", len(items), head, latest, paused, err)
+	}
+	burst := eventBurstClock{}
+	burst.observe(dispatchTime, latest)
+	later := appendMessages("later-peer", peer, 1)
+	appendMessages("later-self", worker, 1)
+	items, head, latest, paused, err = store.ConnectorWorkerAttentionWithLatest(ctx, current, eventPageLimit)
+	if err != nil || paused || len(items) != eventPageLimit || head != firstPage || latest != later {
+		t.Fatalf("late eligible attention: items=%d head=%d latest=%d paused=%v err=%v", len(items), head, latest, paused, err)
+	}
+	burst.observe(dispatchTime.Add(19*time.Second), latest)
+	if got := burst.due(20*time.Second, 60*time.Second); !got.Equal(dispatchTime.Add(39 * time.Second)) {
+		t.Fatal("late eligible attention did not extend quiet time", got)
+	}
+	pending := d.buildPendingEvent(ctx, current, items, head)
+	if ok, err := store.StageConnectorEventPending(ctx, current.Key(), pending); err != nil || !ok {
+		t.Fatal("could not stage ordinary retained page", err)
+	}
+	if live, err := store.AdvanceConnectorEventSubscription(ctx, current.Key(), later); err != nil || !live {
+		t.Fatal("an ordinary pending page does not remove the live creation", err)
+	}
+	if frozen, present, err := store.ConnectorEventPending(ctx, current.Key()); err != nil || !present || frozen != pending {
+		t.Fatal("deferred cursor movement did not preserve the pending page", err)
+	}
+
+	delivery := newEventDispatcher(ctx, store)
+	defer delivery.close()
+	delivery.now = func() time.Time { return dispatchTime }
+	var updated core.ConnectorEventSubscription
+	var renewalErr error
+	calls := 0
+	delivery.client = &http.Client{Transport: verifierTransport(func(r *http.Request) (*http.Response, error) {
+		calls++
+		r.Body.Close()
+		renewal := current
+		renewal.ExpiresAt = renewal.ExpiresAt.Add(time.Hour)
+		updated, renewalErr = store.SaveConnectorEventSubscription(ctx, renewal, target)
+		return &http.Response{StatusCode: http.StatusGone, Body: io.NopCloser(strings.NewReader(""))}, nil
+	})}
+	attemptCtx, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	if !delivery.deliverPending(attemptCtx, current, pending) || calls != 1 || renewalErr != nil ||
+		updated.Key() != current.Key() || updated.DeliveryRevision <= current.DeliveryRevision {
+		t.Fatalf("terminal result did not preserve the fresh renewal after one attempt: calls=%d err=%v", calls, renewalErr)
+	}
+	if ok, err := store.SettleConnectorEventPending(ctx, current.Key(), pending); err != nil || !ok {
+		t.Fatal("could not settle the exact rejected burst", err)
+	}
+	current, found, err = store.ConnectorEventSubscription(ctx, current.Key())
+	if err != nil || !found || current.After != head || current.DeliveryRevision != updated.DeliveryRevision || !current.ExpiresAt.Equal(updated.ExpiresAt) {
+		t.Fatal("terminal completion altered the renewed subscription", err)
+	}
+
+	items, head, _, paused, err = store.ConnectorWorkerAttentionWithLatest(ctx, current, eventPageLimit)
+	items, _ = pendingEventPage(items, current.WorkerID)
+	if err != nil || paused || len(items) != 1 || items[0].Sequence != later {
+		t.Fatal("renewed subscription did not retain later work", err)
+	}
+	pending = delivery.buildPendingEvent(ctx, current, items, head)
+	if ok, err := store.StageConnectorEventPending(ctx, current.Key(), pending); err != nil || !ok {
+		t.Fatal("could not stage later attention on renewal", err)
+	}
+	delivery.client.Transport = verifierTransport(func(r *http.Request) (*http.Response, error) {
+		calls++
+		r.Body.Close()
+		return &http.Response{StatusCode: http.StatusGone, Body: io.NopCloser(strings.NewReader(""))}, nil
+	})
+	if delivery.deliverPending(attemptCtx, current, pending) || calls != 2 {
+		t.Fatalf("unchanged revision was not disposed after one terminal attempt: calls=%d", calls)
+	}
+	if _, found, err := store.ConnectorEventSubscription(ctx, current.Key()); err != nil || found {
+		t.Fatal("unchanged revision remained after terminal callback result", err)
+	}
 }
 
 func TestEventAttentionGuidanceDistinguishesNativeNotices(t *testing.T) {
@@ -288,5 +388,28 @@ func TestEventAttentionGuidanceDistinguishesNativeNotices(t *testing.T) {
 		if !strings.Contains(copy, "ordinary messages with inbox_list") || !strings.Contains(copy, "Controller notices require the opt-in native inbox view") || !strings.Contains(copy, "jobs_assigned") {
 			t.Fatal("event copy should preserve ordinary tools and identify the native notice view")
 		}
+	}
+}
+
+func TestEventListReportsCompletionOnlyForModernProtocol(t *testing.T) {
+	for _, version := range []string{"2025-11-25", "2026-07-28"} {
+		t.Run(version, func(t *testing.T) {
+			response := httptest.NewRecorder()
+			var dispatcher eventDispatcher
+			dispatcher.serveEvents(response, context.Background(), "events/list", []byte(`{"id":1}`), "", "", version)
+			var payload struct {
+				Result map[string]json.RawMessage
+			}
+			if err := json.Unmarshal(response.Body.Bytes(), &payload); err != nil {
+				t.Fatal(err)
+			}
+			if response.Code != http.StatusOK || len(payload.Result["events"]) == 0 {
+				t.Fatalf("successful event catalog missing: %d", response.Code)
+			}
+			got := string(payload.Result["resultType"])
+			if (version == "2026-07-28" && got != `"complete"`) || (version != "2026-07-28" && got != "") {
+				t.Fatalf("resultType=%q for %s", got, version)
+			}
+		})
 	}
 }

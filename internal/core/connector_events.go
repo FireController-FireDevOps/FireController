@@ -522,19 +522,29 @@ func (s *Store) DropConnectorEventDelivery(ctx context.Context, attempted Connec
 	return matched == 1 && err == nil, err
 }
 
-// AdvanceConnectorEventSubscription commits progress on one creation. A false
-// result with no error means that creation is no longer present.
+// AdvanceConnectorEventSubscription commits progress on one creation. A true
+// result means the creation is still live; a pending delivery defers cursor
+// movement until that delivery settles. A false result means it is no longer live.
 func (s *Store) AdvanceConnectorEventSubscription(ctx context.Context, key ConnectorEventKey, after int64) (bool, error) {
-	var matched int64
+	var live bool
 	err := s.BackgroundWrite(ctx, func(ctx context.Context, tx *sql.Tx) error {
 		result, err := tx.ExecContext(ctx, `UPDATE connector_event_subscriptions AS s SET after_sequence=max(after_sequence,?),updated_at=? WHERE id=? AND credential_id=? AND creation_id=? AND pending_id='' AND `+connectorEventLiveRead, after, eventTimeText(time.Now()), key.ID, key.CredentialID, key.CreationID)
 		if err != nil {
 			return err
 		}
-		matched, err = result.RowsAffected()
-		return err
+		matched, err := result.RowsAffected()
+		if err != nil {
+			return err
+		}
+		if matched == 1 {
+			live = true
+			return nil
+		}
+		return tx.QueryRowContext(ctx, `SELECT EXISTS(
+			SELECT 1 FROM connector_event_subscriptions AS s WHERE id=? AND credential_id=? AND creation_id=? AND `+connectorEventLiveRead+`)`,
+			key.ID, key.CredentialID, key.CreationID).Scan(&live)
 	})
-	return matched == 1 && err == nil, err
+	return live && err == nil, err
 }
 
 // ErrConnectorEventAccess means the subscription's credential can no longer
@@ -607,40 +617,47 @@ const connectorEventScanWindow = 512
 // subscription's position, and the newest sequence examined. It rechecks the
 // credential's access in the same read and reports whether the worker is paused.
 func (s *Store) ConnectorWorkerAttention(ctx context.Context, sub ConnectorEventSubscription, limit int) (items []ConnectorAttention, head int64, paused bool, err error) {
+	items, head, _, paused, err = s.ConnectorWorkerAttentionWithLatest(ctx, sub, limit)
+	return
+}
+
+// ConnectorWorkerAttentionWithLatest also reports the newest eligible sequence
+// in the bounded scan window for quiet timing. It does not advance the page head.
+func (s *Store) ConnectorWorkerAttentionWithLatest(ctx context.Context, sub ConnectorEventSubscription, limit int) (items []ConnectorAttention, head, latest int64, paused bool, err error) {
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
-		return nil, 0, false, storageError(err)
+		return nil, 0, 0, false, storageError(err)
 	}
 	defer tx.Rollback()
 	current, ok, err := readConnectorEventSubscription(ctx, tx, sub.Key())
 	if err != nil {
-		return nil, 0, false, err
+		return nil, 0, 0, false, err
 	}
 	if !ok {
-		return nil, 0, false, ErrConnectorEventCreationGone
+		return nil, 0, 0, false, ErrConnectorEventCreationGone
 	}
 	if current.PrincipalID != sub.PrincipalID {
-		return nil, 0, false, ErrConnectorEventAccess
+		return nil, 0, 0, false, ErrConnectorEventAccess
 	}
 	sub = current
 	paused, err = connectorEventWorkerPaused(ctx, tx, sub)
 	if err != nil {
-		return nil, 0, false, err
+		return nil, 0, 0, false, err
 	}
 	if limit <= 0 {
-		return nil, sub.After, paused, nil
+		return nil, sub.After, 0, paused, nil
 	}
 	var windowEnd int64
 	if err := tx.QueryRowContext(ctx, `SELECT coalesce(max(sequence),?) FROM (
 		SELECT sequence FROM events INDEXED BY events_project_sequence
 		WHERE project_id=? AND sequence>? ORDER BY sequence LIMIT ?)`,
 		sub.After, sub.ProjectID, sub.After, connectorEventScanWindow).Scan(&windowEnd); err != nil {
-		return nil, 0, false, storageError(err)
+		return nil, 0, 0, false, storageError(err)
 	}
 	if windowEnd == sub.After {
-		return nil, sub.After, paused, nil
+		return nil, sub.After, 0, paused, nil
 	}
 	rows, err := tx.QueryContext(ctx, `SELECT sequence,event_type,resource_id,payload_json,created_at
 		FROM events INDEXED BY events_project_sequence
@@ -649,14 +666,14 @@ func (s *Store) ConnectorWorkerAttention(ctx context.Context, sub ConnectorEvent
 		  AND json_extract(payload_json,'$.recipient_worker_id')=?
 		ORDER BY sequence LIMIT ?`, sub.ProjectID, sub.After, windowEnd, sub.WorkerID, limit)
 	if err != nil {
-		return nil, 0, false, storageError(err)
+		return nil, 0, 0, false, storageError(err)
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var item ConnectorAttention
 		var kind, payload string
 		if err := rows.Scan(&item.Sequence, &kind, &item.ID, &payload, &item.CreatedAt); err != nil {
-			return nil, 0, false, storageError(err)
+			return nil, 0, 0, false, storageError(err)
 		}
 		item.Kind = "message"
 		if kind == "job.ready" {
@@ -669,16 +686,34 @@ func (s *Store) ConnectorWorkerAttention(ctx context.Context, sub ConnectorEvent
 			item.Sender = sender.Worker
 		}
 		items = append(items, item)
+		if item.Kind != "message" || item.Sender != sub.WorkerID {
+			latest = item.Sequence
+		}
 	}
 	if err := rows.Err(); err != nil {
-		return nil, 0, false, storageError(err)
+		return nil, 0, 0, false, storageError(err)
 	}
 	head = windowEnd
 	if len(items) == limit {
 		// Unreturned matches may remain within the inspected range.
 		head = items[len(items)-1].Sequence
+		if windowEnd > head {
+			// Look ahead within the same bounded snapshot for timing only. The
+			// cursor still stops at the last row examined for delivery.
+			err := tx.QueryRowContext(ctx, `SELECT coalesce((
+				SELECT sequence FROM events INDEXED BY events_project_sequence
+				WHERE project_id=? AND sequence>? AND sequence<=?
+				  AND event_type IN ('message.sent','job.ready')
+				  AND json_extract(payload_json,'$.recipient_worker_id')=?
+				  AND (event_type='job.ready' OR coalesce(json_extract(payload_json,'$.sender_worker_id'),'')<>?)
+				ORDER BY sequence DESC LIMIT 1),?)`,
+				sub.ProjectID, head, windowEnd, sub.WorkerID, sub.WorkerID, latest).Scan(&latest)
+			if err != nil {
+				return nil, 0, 0, false, storageError(err)
+			}
+		}
 	}
-	return items, max(head, sub.After), paused, nil
+	return items, max(head, sub.After), latest, paused, nil
 }
 
 // WatchConnectorWorker returns a coalesced hint channel that fires after any

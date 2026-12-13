@@ -1775,7 +1775,9 @@ func ValidateSource(ctx context.Context, dataDir string) error {
 	if err != nil {
 		return err
 	}
-	if versions["reviews"] >= reviews.ReviewRetirementOwnershipSchemaVersion {
+	// Source preflight does not admit the historical stored-selection v17
+	// lineage. Every admitted Reviews v17 or later snapshot derives Delivery.
+	if versions["reviews"] >= reviews.ReviewTopologySchemaVersion {
 		if err := validateDeliverySnapshotLinkInventory(ctx, tx); err != nil {
 			return err
 		}

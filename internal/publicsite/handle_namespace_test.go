@@ -68,7 +68,7 @@ func TestPublicationRejectsForeignHandleAfterCanonicalStartup(t *testing.T) {
 	if err != nil || !strings.HasPrefix(derived, manifest.Slug+"-") {
 		t.Fatalf("derived handle did not avoid the public slug: %q, %v", derived, err)
 	}
-	if _, err := tx.ExecContext(t.Context(), "UPDATE projects SET name=? WHERE id=?", "Unique Public", f.other); err != nil {
+	if _, err := tx.ExecContext(t.Context(), "UPDATE projects SET name=? WHERE id=?", "Renamed to a different project", f.other); err != nil {
 		t.Fatal(err)
 	}
 	if err := tx.Commit(); err != nil {
@@ -90,5 +90,9 @@ func TestPublicationRejectsForeignHandleAfterCanonicalStartup(t *testing.T) {
 	retained, err := reopened.ProjectHandle(t.Context(), f.other)
 	if err != nil || retained != derived {
 		t.Fatalf("restart did not preserve the derived canonical handle: got %q, want %q, err=%v", retained, derived, err)
+	}
+	resolved, err := reopened.ResolveProjectID(t.Context(), derived)
+	if err != nil || resolved != f.other {
+		t.Fatalf("original handle no longer resolves to the same project: got %q, err=%v", resolved, err)
 	}
 }

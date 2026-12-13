@@ -417,11 +417,19 @@ func validS256Challenge(value string) bool {
 	return err == nil && len(digest) == sha256.Size
 }
 
-func (s *Server) parseAuthorization(ctx context.Context, q url.Values) (authorizationRequest, *requestFailure) {
-	for key, values := range q {
-		if len(values) != 1 {
-			return authorizationRequest{}, &requestFailure{false, "invalid_request", "Repeat no authorization parameter (" + key + ")."}
+// OAuth authorization/token requests must ignore unrecognized extensions.
+func repeatedOAuthParameter(values url.Values, known ...string) (string, bool) {
+	for _, key := range known {
+		if occurrences, present := values[key]; present && len(occurrences) != 1 {
+			return key, true
 		}
+	}
+	return "", false
+}
+
+func (s *Server) parseAuthorization(ctx context.Context, q url.Values) (authorizationRequest, *requestFailure) {
+	if key, repeated := repeatedOAuthParameter(q, "client_id", "redirect_uri", "state", "response_type", "code_challenge_method", "code_challenge", "resource", "scope"); repeated {
+		return authorizationRequest{}, &requestFailure{false, "invalid_request", "Repeat no authorization parameter (" + key + ")."}
 	}
 	var req authorizationRequest
 	client, err := s.store.LookupOAuthClient(ctx, q.Get("client_id"))
@@ -739,22 +747,23 @@ func invalidAuthorizationCode() error {
 	return core.Fail("invalid_grant", "The authorization code is invalid, expired or already used.", 400)
 }
 
+func clientAuthenticationFailure(w http.ResponseWriter) (core.OAuthClient, bool) {
+	// Basic is supported at this endpoint. Keep the same challenge for
+	// every 401, without exposing the authentication method of any client.
+	w.Header().Set("WWW-Authenticate", `Basic realm="FireController"`)
+	oauthError(w, http.StatusUnauthorized, "invalid_client", "Client authentication failed.")
+	return core.OAuthClient{}, false
+}
+
 // authenticateClient applies the client's registered token endpoint method.
 func (s *Server) authenticateClient(w http.ResponseWriter, r *http.Request, form url.Values) (core.OAuthClient, bool) {
-	fail := func(basic bool) (core.OAuthClient, bool) {
-		if basic {
-			w.Header().Set("WWW-Authenticate", `Basic realm="FireController"`)
-		}
-		oauthError(w, http.StatusUnauthorized, "invalid_client", "Client authentication failed.")
-		return core.OAuthClient{}, false
-	}
 	id, secret, basic := r.BasicAuth()
 	if basic {
 		var err1, err2 error
 		id, err1 = url.QueryUnescape(id)
 		secret, err2 = url.QueryUnescape(secret)
 		if err1 != nil || err2 != nil || form.Has("client_secret") || form.Has("client_id") && form.Get("client_id") != id {
-			return fail(true)
+			return clientAuthenticationFailure(w)
 		}
 	} else {
 		id, secret = form.Get("client_id"), form.Get("client_secret")
@@ -765,28 +774,28 @@ func (s *Server) authenticateClient(w http.ResponseWriter, r *http.Request, form
 			oauthError(w, http.StatusServiceUnavailable, "temporarily_unavailable", oauthClientUnavailableMessage)
 			return core.OAuthClient{}, false
 		}
-		return fail(basic)
+		return clientAuthenticationFailure(w)
 	}
 	switch client.AuthMethod {
 	case "none":
 		if basic || secret != "" {
-			return fail(basic)
+			return clientAuthenticationFailure(w)
 		}
 	case "client_secret_basic":
 		if !basic || !client.CheckSecret(secret) {
-			return fail(basic)
+			return clientAuthenticationFailure(w)
 		}
 	case "client_secret_post":
 		if basic || !client.CheckSecret(secret) {
-			return fail(basic)
+			return clientAuthenticationFailure(w)
 		}
 	default:
-		return fail(basic)
+		return clientAuthenticationFailure(w)
 	}
 	return client, true
 }
 
-func readForm(w http.ResponseWriter, r *http.Request) (url.Values, bool) {
+func readForm(w http.ResponseWriter, r *http.Request, known ...string) (url.Values, bool) {
 	if r.Method != http.MethodPost {
 		oauthError(w, http.StatusMethodNotAllowed, "invalid_request", "Use POST.")
 		return nil, false
@@ -805,17 +814,21 @@ func readForm(w http.ResponseWriter, r *http.Request) (url.Values, bool) {
 		oauthError(w, 400, "invalid_request", "The request body is malformed.")
 		return nil, false
 	}
-	for key, values := range form {
-		if len(values) != 1 {
-			oauthError(w, 400, "invalid_request", "Repeat no parameter ("+key+").")
-			return nil, false
+	if len(known) == 0 {
+		// Preserve the separate revocation endpoint's existing form policy.
+		for key := range form {
+			known = append(known, key)
 		}
+	}
+	if key, repeated := repeatedOAuthParameter(form, known...); repeated {
+		oauthError(w, 400, "invalid_request", "Repeat no parameter ("+key+").")
+		return nil, false
 	}
 	return form, true
 }
 
 func (s *Server) token(w http.ResponseWriter, r *http.Request) {
-	form, ok := readForm(w, r)
+	form, ok := readForm(w, r, "client_id", "client_secret", "grant_type", "code", "redirect_uri", "code_verifier", "resource", "refresh_token", "scope")
 	if !ok {
 		return
 	}
@@ -948,11 +961,12 @@ func (s *Server) changeWorkers(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id, project := r.PathValue("grant_id"), r.PathValue("project_id")
-	if err := s.store.ChangeOAuthAppWorkers(r, id, project, body.All, body.ExpectedWorkerIDs, body.WorkerIDs); err != nil {
+	changed, err := s.store.ChangeOAuthAppWorkersResult(r, id, project, body.All, body.ExpectedWorkerIDs, body.WorkerIDs)
+	if err != nil {
 		core.WriteError(w, err)
 		return
 	}
-	core.WriteJSON(w, 200, map[string]any{"id": id, "project_id": project, "changed": true})
+	core.WriteJSON(w, 200, map[string]any{"id": id, "project_id": project, "changed": changed})
 }
 
 func (s *Server) disconnect(w http.ResponseWriter, r *http.Request) {

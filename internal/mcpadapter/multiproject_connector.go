@@ -167,6 +167,7 @@ func selectedConnectorArgument(raw json.RawMessage, field string, required bool)
 		}
 		return raw, "", nil
 	}
+	separator := -1
 	if first {
 		// A first member owns the following comma, other members own the
 		// preceding comma. Whitespace outside that member stays untouched.
@@ -175,14 +176,19 @@ func selectedConnectorArgument(raw json.RawMessage, field string, required bool)
 				continue
 			}
 			if raw[next] == ',' {
-				end = next + 1
+				separator = next
 			}
 			break
 		}
 	}
 	cleaned := make(json.RawMessage, 0, len(raw)-(end-start))
 	cleaned = append(cleaned, raw[:start]...)
-	cleaned = append(cleaned, raw[end:]...)
+	if separator >= 0 {
+		cleaned = append(cleaned, raw[end:separator]...)
+		cleaned = append(cleaned, raw[separator+1:]...)
+	} else {
+		cleaned = append(cleaned, raw[end:]...)
+	}
 	return cleaned, selected, nil
 }
 

@@ -62,6 +62,24 @@ func TestRemoteConfigAcceptsHTTPSOriginsWithExplicitServicePorts(t *testing.T) {
 	}
 }
 
+func TestRemoteConfigRequiresCanonicalHostAndServicePortSpelling(t *testing.T) {
+	cfg := mcpadapter.RemoteConfig{
+		Origin:         "https://CONNECTOR.example.test:08443",
+		AllowedOrigins: []string{"https://CLIENT.example.test"},
+	}
+	if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "https://connector.example.test:8443") {
+		t.Fatalf("expected the canonical origin spelling: %v", err)
+	}
+	cfg.Origin = "https://connector.example.test:8443"
+	if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "https://client.example.test") {
+		t.Fatalf("expected the canonical allowed-origin spelling: %v", err)
+	}
+	cfg.AllowedOrigins = []string{"https://client.example.test:8443"}
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("canonical service origins are valid: %v", err)
+	}
+}
+
 type connectorTestTransport struct {
 	next  http.RoundTripper
 	token string
@@ -510,4 +528,47 @@ func withoutActingWorker(t *testing.T, catalog []*mcp.Tool) []string {
 		out = append(out, string(raw))
 	}
 	return out
+}
+
+func TestRemoteModernUnsupportedMethodUsesProtocolError(t *testing.T) {
+	f := mutationFixture(t)
+	bearer := core.NewID("synthetic")
+	connectorGrant(t, f, bearer, f.sender, "grant-unimplemented-method", []string{"read"}, http.StatusOK)
+	handler, closeHandler, err := mcpadapter.NewRemoteHandler(t.Context(), f.store, mcpadapter.RemoteConfig{Origin: "https://connector.example.test"}, "127.0.0.1:1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer closeHandler()
+	for _, tc := range []struct {
+		version, methodHeader, metadata string
+		status, code                    int
+	}{
+		{"2026-07-28", "resources/list", "2026-07-28", http.StatusNotFound, -32601},
+		{"2026-07-28", "ping", "2026-07-28", http.StatusBadRequest, -32020},
+		{"2026-07-28", "resources/list", "2025-11-25", http.StatusBadRequest, -32020},
+		{"2025-11-25", "", "2025-11-25", http.StatusBadRequest, 0},
+	} {
+		req := httptest.NewRequest(http.MethodPost, "https://connector.example.test/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":"ordinary","method":"resources/list","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"`+tc.metadata+`"}}}`))
+		req.Header.Set("Authorization", "Bearer "+bearer)
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Accept", "application/json, text/event-stream")
+		req.Header.Set("Mcp-Protocol-Version", tc.version)
+		if tc.methodHeader != "" {
+			req.Header.Set("Mcp-Method", tc.methodHeader)
+		}
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, req)
+		if w.Code != tc.status {
+			t.Fatalf("unexpected HTTP status for %v: %d", tc, w.Code)
+		}
+		if tc.code != 0 {
+			var reply struct {
+				ID    string
+				Error struct{ Code int }
+			}
+			if err := json.Unmarshal(w.Body.Bytes(), &reply); err != nil || reply.ID != "ordinary" || reply.Error.Code != tc.code {
+				t.Fatalf("unexpected protocol response for %v: id=%q code=%d err=%v", tc, reply.ID, reply.Error.Code, err)
+			}
+		}
+	}
 }

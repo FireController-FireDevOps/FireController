@@ -3,7 +3,7 @@ import type { FormEvent, ReactNode } from 'react';
 import flameEmber from './flame-ember.svg?no-inline';
 import './oauth.css';
 import { RelativeTime } from './relative-time';
-import { LatestReload, retainedWorkerChoices, workerDraftFromProject } from './oauth-editor-state';
+import { LatestReload, ViewOwnership, retainedWorkerChoices, workerDraftFromProject } from './oauth-editor-state';
 import { consentSelectionLimits } from './oauth-consent-limits';
 
 // These pages use only the browser-wide sign-in cookie: no tab selector, no
@@ -134,15 +134,21 @@ export function OAuthConsent() {
   const [busy, setBusy] = useState(false);
   const [attempt, setAttempt] = useState(0);
   const query = window.location.search.replace(/^\?/u, '');
+  const consentOwner = useRef(new ViewOwnership()).current;
+  useLayoutEffect(() => {
+    setBusy(false);
+    return () => consentOwner.invalidate();
+  }, [consentOwner, query]);
 
   useEffect(() => {
     let live = true;
+    const owner = consentOwner.capture();
     setView(undefined);
     setChoices(new Map());
     setFailure(undefined);
     call<ConsentView>(`/api/v1/oauth/authorization?${query}`)
       .then((value) => {
-        if (!live) return;
+        if (!live || !consentOwner.owns(owner)) return;
         if (value.error_redirect) {
           follow(value.error_redirect);
           return;
@@ -160,11 +166,11 @@ export function OAuthConsent() {
         }
         setChoices(initial);
       })
-      .catch((error: PageError) => live && setFailure(error));
+      .catch((error: PageError) => live && consentOwner.owns(owner) && setFailure(error));
     return () => {
       live = false;
     };
-  }, [query, attempt]);
+  }, [query, attempt, consentOwner]);
 
   const update = (id: string, change: Partial<Choice>) =>
     setChoices((previous) => {
@@ -179,6 +185,7 @@ export function OAuthConsent() {
   async function decide(decision: 'approve' | 'deny', event?: FormEvent) {
     event?.preventDefault();
     if (!view || failure?.status === 401 || busy || (decision === 'approve' && !ready)) return;
+    const owner = consentOwner.capture();
     setBusy(true);
     setFailure(undefined);
     try {
@@ -200,8 +207,9 @@ export function OAuthConsent() {
               : [],
         }),
       });
-      follow(result.redirect_to);
+      if (consentOwner.owns(owner)) follow(result.redirect_to);
     } catch (error) {
+      if (!consentOwner.owns(owner)) return;
       const problem = error as PageError;
       if (problem.status === 401) {
         setView(undefined);
@@ -212,23 +220,30 @@ export function OAuthConsent() {
     }
   }
 
+  const retryConsentRead = () => {
+    consentOwner.invalidate();
+    setView(undefined);
+    setChoices(new Map());
+    setFailure(undefined);
+    setBusy(false);
+    setAttempt((n) => n + 1);
+  };
   if (failure?.status === 401) {
-    return <Shell><SignInFirst retry={() => {
-      setView(undefined);
-      setChoices(new Map());
-      setAttempt((n) => n + 1);
-    }} /></Shell>;
+    return <Shell><SignInFirst retry={retryConsentRead} /></Shell>;
   }
+  const retryableRead = failure && (failure.status === 0 || failure.status >= 500 ||
+    (failure.status >= 200 && failure.status < 300));
   return (
     <Shell>
       <section className="connect-card" aria-busy={!view && !failure}>
         {!view ? (
           failure ? (
             <>
-              <h2>This connection cannot continue</h2>
+              <h2>{retryableRead ? 'Could not load the connection request' : 'This connection cannot continue'}</h2>
               <div className="notice" role="alert">
                 {failure.message}
               </div>
+              {retryableRead && <button type="button" onClick={retryConsentRead}>Try again</button>}
             </>
           ) : (
             <p className="muted">Checking the request…</p>
@@ -443,12 +458,14 @@ function AppProjectWorkers({
   app,
   project,
   awaitingRefresh,
+  sessionOwner,
   onChanged,
   onFailure,
 }: {
   app: ConnectedApp;
   project: AppProject;
   awaitingRefresh: boolean;
+  sessionOwner: ViewOwnership;
   onChanged: () => void;
   onFailure: (error: PageError) => void;
 }) {
@@ -473,8 +490,10 @@ function AppProjectWorkers({
     setBusy(true);
     setConflict('');
     const openedOn = rowRevision.current;
+    const session = sessionOwner.capture();
     try {
       const page = await call<WorkerOptionsPage>(endpoint);
+      if (!sessionOwner.owns(session)) return;
       if (openedOn !== rowRevision.current) {
         setConflict('The app changed while loading workers. Open the editor again to review the current selection.');
         return;
@@ -486,9 +505,9 @@ function AppProjectWorkers({
       setRoster(page);
       setEditing(true);
     } catch (error) {
-      if (openedOn === rowRevision.current) onFailure(error as PageError);
+      if (sessionOwner.owns(session) && openedOn === rowRevision.current) onFailure(error as PageError);
     } finally {
-      setBusy(false);
+      if (sessionOwner.owns(session)) setBusy(false);
     }
   }
   const names = project.all_workers ? 'All workers, including new ones' : [...project.worker_names].sort().join(', ');
@@ -497,14 +516,17 @@ function AppProjectWorkers({
   const canSave = project.can_edit_workers && !busy && !awaitingRefresh && (all || (chosen.length > 0 && !overWorkerLimit));
   async function save() {
     if (!canSave) return;
+    const session = sessionOwner.capture();
     setBusy(true);
     try {
       await call(endpoint, {
         method: 'PUT', body: JSON.stringify({ all, expected_worker_ids: original.ids, worker_ids: all ? [] : chosen }),
       });
+      if (!sessionOwner.owns(session)) return;
       setEditing(false);
       onChanged();
     } catch (error) {
+      if (!sessionOwner.owns(session)) return;
       const failure = error instanceof PageError
         ? error
         : new PageError('FireController returned no usable response.', 0);
@@ -522,7 +544,7 @@ function AppProjectWorkers({
         onFailure(failure);
       }
     } finally {
-      setBusy(false);
+      if (sessionOwner.owns(session)) setBusy(false);
     }
   }
   return (
@@ -606,7 +628,10 @@ function ConnectedAppsPage() {
   const [disconnectProblem, setDisconnectProblem] = useState<PageError>();
   const [busy, setBusy] = useState('');
   const reload = useRef(new LatestReload());
+  const sessionOwner = useRef(new ViewOwnership()).current;
+  useLayoutEffect(() => () => sessionOwner.invalidate(), [sessionOwner]);
   const clearApps = useCallback(() => {
+    sessionOwner.invalidate();
     reload.current.invalidate();
     setApps(undefined);
     setDisconnectProblem(undefined);
@@ -615,7 +640,8 @@ function ConnectedAppsPage() {
     pageCursor.current = '';
     setRefreshRequired(false);
     setLoading(false);
-  }, []);
+    setBusy('');
+  }, [sessionOwner]);
   const failApps = useCallback((problem: PageError) => {
     if (problem.status === 401) clearApps();
     setFailure(problem);
@@ -656,13 +682,16 @@ function ConnectedAppsPage() {
 
   async function disconnect(app: ConnectedApp) {
     if (!window.confirm(`Disconnect ${app.client_name}? It loses access immediately.`)) return;
+    const session = sessionOwner.capture();
     setDisconnectProblem(undefined);
     setBusy(app.id);
     try {
       await call(`/api/v1/oauth/apps/${encodeURIComponent(app.id)}`, { method: 'DELETE' });
+      if (!sessionOwner.owns(session)) return;
       setApps((previous) => previous?.filter((entry) => entry.id !== app.id));
       refreshAfterMutation();
     } catch (error) {
+      if (!sessionOwner.owns(session)) return;
       const problem = error as PageError;
       if (problem.status === 401) {
         failApps(problem);
@@ -673,7 +702,7 @@ function ConnectedAppsPage() {
         refreshAfterMutation();
       }
     } finally {
-      setBusy('');
+      if (sessionOwner.owns(session)) setBusy('');
     }
   }
 
@@ -701,7 +730,7 @@ function ConnectedAppsPage() {
         {failure && (
           <div className="notice" role="alert">
             {failure.message}
-            {refreshRequired && (
+            {(refreshRequired || !apps) && (
               <>
                 {' '}
                 <button type="button" disabled={loading} onClick={load}>Retry refresh</button>
@@ -729,30 +758,33 @@ function ConnectedAppsPage() {
                     <small className="muted">Covers a project you do not manage</small>
                   )}
                 </div>
-                <table className="oauth-grant-table" aria-labelledby={`oauth-app-name-${app.id}`}>
-                  <thead>
-                    <tr>
-                      <th scope="col">Project</th>
-                      <th scope="col">Acts as</th>
-                      <th scope="col">Access</th>
-                      <th scope="col">
-                        <span className="visually-hidden">Actions</span>
-                      </th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {app.projects.map((project) => (
-                      <AppProjectWorkers
-                        key={project.project_id}
-                        app={app}
-                        project={project}
-                        awaitingRefresh={loading || refreshRequired}
-                        onChanged={refreshAfterMutation}
-                        onFailure={failApps}
-                      />
-                    ))}
-                  </tbody>
-                </table>
+                <div className="oauth-grant-table-scroll" role="region" aria-labelledby={`oauth-app-name-${app.id}`} tabIndex={0}>
+                  <table className="oauth-grant-table" aria-labelledby={`oauth-app-name-${app.id}`}>
+                    <thead>
+                      <tr>
+                        <th scope="col">Project</th>
+                        <th scope="col">Acts as</th>
+                        <th scope="col">Access</th>
+                        <th scope="col">
+                          <span className="visually-hidden">Actions</span>
+                        </th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {app.projects.map((project) => (
+                        <AppProjectWorkers
+                          key={project.project_id}
+                          app={app}
+                          project={project}
+                          awaitingRefresh={loading || refreshRequired}
+                          sessionOwner={sessionOwner}
+                          onChanged={refreshAfterMutation}
+                          onFailure={failApps}
+                        />
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
                 <p className="oauth-app-times">
                   <small className="muted" title={when(app.created_at)}>
                     Approved <RelativeTime value={app.created_at} />

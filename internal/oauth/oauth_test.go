@@ -736,3 +736,29 @@ func TestConnectedAppsKeepsLiveAccessVisibleAndRecordsManager(t *testing.T) {
 		t.Fatalf("disconnect audit did not identify the signed-in manager: %v", err)
 	}
 }
+
+func TestAuthorizationAndTokenIgnoreRepeatedUnknownExtensions(t *testing.T) {
+	f := newFixture(t)
+	client := f.register(`{"redirect_uris":["https://client.test/cb"],"token_endpoint_auth_method":"none","client_name":"Synthetic extension client"}`)["client_id"].(string)
+	q, err := url.ParseQuery(authorizeQuery(client, nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	q["extension_hint"] = []string{"one", "two"}
+	code := redirectParams(t, f.decide(q.Encode(), "approve", `[{"project_id":"managed","worker_id":"agent","access":"write"}]`, true)).Get("code")
+	w := f.token(url.Values{
+		"grant_type": {"authorization_code"}, "code": {code}, "client_id": {client},
+		"code_verifier": {verifier}, "extension_hint": {"one", "two"},
+	})
+	if w.Code != http.StatusOK {
+		t.Fatalf("ordinary exchange with ignored extensions: status=%d", w.Code)
+	}
+}
+
+func TestOAuthClientAuthenticationFailureCarriesChallenge(t *testing.T) {
+	out := httptest.NewRecorder()
+	clientAuthenticationFailure(out)
+	if out.Code != http.StatusUnauthorized || out.Header().Get("WWW-Authenticate") != `Basic realm="FireController"` {
+		t.Fatal("invalid_client response did not include the applicable Basic challenge")
+	}
+}

@@ -906,6 +906,12 @@ func browserLoginAllowsOAuthWorkerEdits(claims browserSessionClaims, project str
 	})
 }
 
+// A retained binding is not itself current read access. Keep the app
+// projection for disconnect, but only live project grants can edit workers.
+func (p OAuthAppProject) hasWorkerEditGrant() bool {
+	return p.Access == "read" || p.Access == "write"
+}
+
 func readOAuthAppProject(ctx context.Context, tx *sql.Tx, credential, projectID string) (OAuthAppProject, error) {
 	project := OAuthAppProject{ProjectID: projectID, WorkerIDs: []string{}, WorkerNames: []string{}}
 	rows, err := tx.QueryContext(ctx, `SELECT COALESCE(h.handle,p.id),p.name,b.worker_id,COALESCE(w.name,b.worker_id),g.can_read,g.can_write
@@ -1058,6 +1064,13 @@ func (s *Store) OAuthWorkerOptions(r *http.Request, appID, project, cursor strin
 			if !slices.Contains(projects, project) {
 				return unavailableOAuthApp()
 			}
+			current, err := readOAuthAppProject(ctx, tx, credential, project)
+			if err != nil {
+				return err
+			}
+			if !current.hasWorkerEditGrant() {
+				return unavailableOAuthApp()
+			}
 		}
 		page, err := readOAuthWorkerPage(ctx, tx, project, after)
 		if err != nil {
@@ -1185,7 +1198,7 @@ func (s *Store) ListOAuthApps(r *http.Request, cursor string, limit int) (OAuthA
 				if err != nil {
 					return err
 				}
-				project.CanEditWorkers = editable[projectID]
+				project.CanEditWorkers = editable[projectID] && project.hasWorkerEditGrant()
 				app.Projects = append(app.Projects, project)
 				visible = true
 			}
@@ -1288,16 +1301,22 @@ func (s *Store) DisconnectOAuthApp(r *http.Request, id string) error {
 // permissions and tokens are unchanged. The original worker set must still
 // match inside the same transaction before any binding is replaced.
 func (s *Store) ChangeOAuthAppWorkers(r *http.Request, id, project string, all bool, expected, workers []string) error {
+	_, err := s.ChangeOAuthAppWorkersResult(r, id, project, all, expected, workers)
+	return err
+}
+
+// ChangeOAuthAppWorkersResult reports whether the committed selection changed.
+func (s *Store) ChangeOAuthAppWorkersResult(r *http.Request, id, project string, all bool, expected, workers []string) (bool, error) {
 	if err := BrowserSessionOrigin(r, true); err != nil {
-		return err
+		return false, err
 	}
 	login, err := s.CurrentBrowserLogin(r)
 	if err != nil {
-		return err
+		return false, err
 	}
 	approver := OAuthApprover{principal: login.scope.PrincipalID, credentialHash: login.claims.CredentialHash}
 	if len(expected) == 0 || len(expected) > MaxConnectorWorkers {
-		return Fail("validation_failed", "Provide the worker selection originally loaded by this editor.", 400)
+		return false, Fail("validation_failed", "Provide the worker selection originally loaded by this editor.", 400)
 	}
 	expected = slices.Clone(expected)
 	slices.Sort(expected)
@@ -1305,24 +1324,25 @@ func (s *Store) ChangeOAuthAppWorkers(r *http.Request, id, project string, all b
 		if worker == AllWorkers && len(expected) != 1 ||
 			i > 0 && expected[i-1] == worker ||
 			worker != AllWorkers && ValidateRetainedWorkerID(worker) != nil {
-			return Fail("validation_failed", "Provide the distinct worker IDs originally loaded by this editor.", 400)
+			return false, Fail("validation_failed", "Provide the distinct worker IDs originally loaded by this editor.", 400)
 		}
 	}
 	if all {
 		workers = []string{AllWorkers}
 	} else {
 		if len(workers) == 0 || len(workers) > MaxConnectorWorkers {
-			return Fail("validation_failed", "Choose all workers or one to sixteen workers.", 400)
+			return false, Fail("validation_failed", "Choose all workers or one to sixteen workers.", 400)
 		}
 		seen := map[string]bool{}
 		for _, worker := range workers {
 			if worker == AllWorkers || worker == "" || seen[worker] {
-				return Fail("validation_failed", "Choose distinct active workers of this project.", 400)
+				return false, Fail("validation_failed", "Choose distinct active workers of this project.", 400)
 			}
 			seen[worker] = true
 		}
 	}
-	return s.BackgroundWrite(r.Context(), func(ctx context.Context, tx *sql.Tx) error {
+	changed := false
+	err = s.BackgroundWrite(r.Context(), func(ctx context.Context, tx *sql.Tx) error {
 		if err := s.authorize(ctx, tx, login.scope, "read"); err != nil {
 			return err
 		}
@@ -1348,13 +1368,9 @@ func (s *Store) ChangeOAuthAppWorkers(r *http.Request, id, project string, all b
 		if err != nil {
 			return err
 		}
-		currentIDs := current.WorkerIDs
-		if current.AllWorkers {
-			currentIDs = []string{AllWorkers}
-		}
-		slices.Sort(currentIDs)
-		if !slices.Equal(expected, currentIDs) {
-			return Fail("connector_workers_changed", "This app's workers changed. Review the current selection before editing again.", 409)
+		proposedChange, err := oauthAppWorkerSelectionChange(current, expected, workers)
+		if err != nil || !proposedChange {
+			return err
 		}
 		if !all {
 			for _, worker := range workers {
@@ -1379,6 +1395,28 @@ func (s *Store) ChangeOAuthAppWorkers(r *http.Request, id, project string, all b
 		if err := RetireLostConnectorEventSubscriptions(ctx, tx, credential, project); err != nil {
 			return err
 		}
-		return AppendEvent(ctx, tx, approver.scope(s, project), "credentials.connector_workers_changed", credential, 1, map[string]any{"id": credential, "oauth_grant_id": id, "workers": workers})
+		if err := AppendEvent(ctx, tx, approver.scope(s, project), "credentials.connector_workers_changed", credential, 1, map[string]any{"id": credential, "oauth_grant_id": id, "workers": workers}); err != nil {
+			return err
+		}
+		changed = true
+		return nil
 	})
+	return err == nil && changed, err
+}
+
+func oauthAppWorkerSelectionChange(current OAuthAppProject, expected, requested []string) (bool, error) {
+	if !current.hasWorkerEditGrant() {
+		return false, unavailableOAuthApp()
+	}
+	currentIDs := slices.Clone(current.WorkerIDs)
+	if current.AllWorkers {
+		currentIDs = []string{AllWorkers}
+	}
+	slices.Sort(currentIDs)
+	if !slices.Equal(expected, currentIDs) {
+		return false, Fail("connector_workers_changed", "This app's workers changed. Review the current selection before editing again.", 409)
+	}
+	requested = slices.Clone(requested)
+	slices.Sort(requested)
+	return !slices.Equal(requested, currentIDs), nil
 }
