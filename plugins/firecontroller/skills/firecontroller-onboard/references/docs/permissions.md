@@ -1,6 +1,6 @@
 # Permission reference
 
-Generated from [the permission table](https://github.com/FireController-FireDevOps/FireController/blob/e16fb577c2bf763e65e10acb65d1386013ac6298/internal/permissions/table.go). Regenerate with `go generate ./internal/permissions`.
+Generated from [the permission table](https://github.com/FireController-FireDevOps/FireController/blob/0eb6e9a79d0fc4e5aaa25c1c1e9158916430f488/internal/permissions/table.go). Regenerate with `go generate ./internal/permissions`.
 
 The base level is the admission requirement. Any additional rule in the last column also applies in the circumstances it describes. An authenticated request may still require a bound worker, a valid resource selector or a supported transport. The [local API](local-api.md) and [remote MCP](remote-mcp.md) describe those contracts.
 
@@ -128,7 +128,9 @@ These rows cover classified Client, Private and Public registrations, including 
 | `GET /api/v1/projects/{project_id}/reviews/watch` | client | read | |
 | `GET /api/v1/projects/{project_id}/roles` | client | read | |
 | `GET /api/v1/projects/{project_id}/roles/{role}/history` | client | read | |
+| `GET /api/v1/projects/{project_id}/settings` | client | read | |
 | `GET /api/v1/projects/{project_id}/settings/{key}` | client | read | |
+| `GET /api/v1/projects/{project_id}/settings/{key}/history` | client | read | |
 | `GET /api/v1/projects/{project_id}/tracking/items` | client | read | |
 | `GET /api/v1/projects/{project_id}/tracking/items/{key}` | client | read | |
 | `GET /api/v1/projects/{project_id}/tracking/items/{key}/history` | client | read | |
@@ -473,7 +475,10 @@ Tools that call the service inherit native authorization. The MCP read-only anno
 | `review_subagent_update` | write | |
 | `review_transfer_apply` | write | |
 | `review_transfer_preview` | write | |
+| `setting_history` | read | |
+| `setting_list` | read | |
 | `setting_read` | read | |
+| `setting_reset` | manager | An instance-scope write requires an instance administrator credential in the mutation and during receipt replay. |
 | `setting_set` | manager | An instance-scope write requires an instance administrator credential in the mutation and during receipt replay. |
 | `tracking_batch` | write | |
 | `tracking_history` | read | |

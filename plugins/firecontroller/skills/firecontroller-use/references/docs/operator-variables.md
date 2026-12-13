@@ -33,7 +33,7 @@ A revision conflict returns `409 operator_variable_revision_conflict` with `curr
 - MCP: `var_read` with an optional `key`. Without a key it returns the effective list; with one it returns the single-key detail. There is no MCP write.
 - `doctor` (CLI and MCP) includes `operator_variables`, a map of effective key to value, so a session start sees them without another call. The field is absent when the service cannot provide it.
 
-Names beginning with `settings.` are reserved for typed settings, including [automatic restacking](review-source.md#auto-restack) and [routine wake intervals](worker-wake.md#routine-wake-interval). Their values are available through the settings API.
+Names beginning with `settings.` are reserved for typed settings, including [automatic restacking](review-source.md#auto-restack) and [routine wake intervals](worker-wake.md#routine-wake-interval). Their values are available through the [typed settings API](settings.md).
 
 ## Backups
 

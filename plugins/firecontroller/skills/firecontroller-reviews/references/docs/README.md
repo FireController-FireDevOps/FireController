@@ -1,6 +1,6 @@
 # Design and Delivery
 
-**In short:** this is the index of FireController's design and feature documents. For a quick start, read the [README](https://github.com/FireController-FireDevOps/FireController/blob/e16fb577c2bf763e65e10acb65d1386013ac6298/README.md), the [onboarding guide](onboarding.md) and the [browser guide](browser-guide.md) first. The rest of this page is the detailed reference.
+**In short:** this is the index of FireController's design and feature documents. For a quick start, read the [README](https://github.com/FireController-FireDevOps/FireController/blob/0eb6e9a79d0fc4e5aaa25c1c1e9158916430f488/README.md), the [onboarding guide](onboarding.md) and the [browser guide](browser-guide.md) first. The rest of this page is the detailed reference.
 
 ## Implementation status
 
@@ -27,6 +27,7 @@ The service implements project-scoped jobs, durable messages and native CLI/host
 - [Public project website](public-site.md): shareable project showcase, publication selection and the public/private field boundary.
 - [Project presentation and metadata](project-presentation.md): selected appearance records, semantic theme validation and isolated live project updates.
 - [Operator variables](operator-variables.md): opaque administrator-set key/value strings, instance-wide with optional project overrides, read by agents and shown by `doctor`.
+- [Operator settings](settings.md): live typed review admission, scoped overrides and guarded audit history.
 - [Project map](project-map.md): revisioned workstreams, return points and explicit job references, with implementation status at the owner.
 - [Project tracking](tracking.md): milestones, status-bearing items and typed links with cheap keyed writes and an optional revision guard.
 - [Browser session renewal](browser-session-renewal.md): activity-based cookie renewal, scoped authority and lost-response recovery.
@@ -35,7 +36,7 @@ The service implements project-scoped jobs, durable messages and native CLI/host
 - [Development](development.md): implemented profile-bound CLI reads/mutations, build/check commands, and current proof limits.
 - [Database retention](database-retention.md): archived history windows, receipt expiry, bounded local maintenance and dry-run qualification.
 - [Managed backups](backups.md): verified local bundles, managed scheduling/retention and inactive restore, with activation limits.
-- [Operator artifact retention](https://github.com/FireController-FireDevOps/FireController/blob/e16fb577c2bf763e65e10acb65d1386013ac6298/tools/deploy/artifact-retention.md): opt-in bounded cleanup of verified redundant local operation copies, with producer/consumer leases; separate from backup retention and not automatically installed.
+- [Operator artifact retention](https://github.com/FireController-FireDevOps/FireController/blob/0eb6e9a79d0fc4e5aaa25c1c1e9158916430f488/tools/deploy/artifact-retention.md): opt-in bounded cleanup of verified redundant local operation copies, with producer/consumer leases; separate from backup retention and not automatically installed.
 - [Offsite backups](offsite-backups.md): optional rclone transfer, independent retention, private connection setup and verified recovery.
 - [Instance health](instance-health.md): detected instance problems, operator inbox notices, critical phone pushes and the weekly restore proof.
 - [Provider resumption](provider-resumption.md): explicit operator reconciliation, retained-work abandonment and release after restore; implementation and proof status are recorded at that owner.
@@ -84,7 +85,7 @@ The service implements project-scoped jobs, durable messages and native CLI/host
 - [Prepared map import](map-import.md): additive map preview/application, stable source mappings and private provenance/history.
 - [Selected history collection](history-collection.md): bounded GitHub acquisition, durable source captures and explicit resume; implementation and proof status are recorded at the owner.
 - [Prepared review import](review-import.md): scoped project-management preview/apply of complete exports or bounded additive mixed-producer batches, with explicit implementation and proof status.
-- [Onboarding](onboarding.md) owns AI-guided project setup and historical import; the bundled [onboarding skill](https://github.com/FireController-FireDevOps/FireController/blob/e16fb577c2bf763e65e10acb65d1386013ac6298/skills/firecontroller-onboard/SKILL.md) guides the supported setup.
+- [Onboarding](onboarding.md) owns AI-guided project setup and historical import; the bundled [onboarding skill](https://github.com/FireController-FireDevOps/FireController/blob/0eb6e9a79d0fc4e5aaa25c1c1e9158916430f488/skills/firecontroller-onboard/SKILL.md) guides the supported setup.
 - [Review orchestration](reviews.md) owns reusable review invariants and configurable policy.
 - [Acceptance and performance](acceptance.md) defines observable proof requirements.
 - [Inherited evidence](inherited-evidence.md) records source provenance and disposition of existing behavior and tests.
