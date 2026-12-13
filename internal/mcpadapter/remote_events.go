@@ -42,6 +42,7 @@ const (
 	eventSubscriptionsPerKey = 8
 	eventPausedRecheck       = time.Minute
 	eventVerificationTTL     = 24 * time.Hour
+	eventVerificationLimit   = 1024
 	eventRotationOverlap     = 24 * time.Hour
 	eventDeliveryTimeout     = 10 * time.Second
 	eventPageLimit           = 100
@@ -540,7 +541,7 @@ func (d *eventDispatcher) deliver(ctx context.Context, sub core.ConnectorEventSu
 			_ = d.store.DeleteConnectorEventSubscription(ctx, sub.CredentialID, sub.ID)
 			return false
 		case status == http.StatusRequestEntityTooLarge || attempt >= len(eventRetryDelays):
-			slog.Warn("mcp_events_delivery_failed", "subscription", sub.ID, "event", eventID, "status", status, "error", errString(err))
+			slog.Warn("mcp_events_delivery_failed", "subscription", sub.ID, "event", eventID, "status", status, "failure_class", callbackFailureClass(err))
 			return true
 		}
 		if !sleepCtx(ctx, eventRetryDelays[attempt]) {
@@ -561,11 +562,17 @@ func maxTimeForReminder(oldest, last time.Time) time.Time {
 	return last
 }
 
-func errString(err error) string {
-	if err == nil {
-		return ""
+func callbackFailureClass(err error) string {
+	switch {
+	case err == nil:
+		return "http_status"
+	case errors.Is(err, context.Canceled):
+		return "canceled"
+	case errors.Is(err, context.DeadlineExceeded):
+		return "timeout"
+	default:
+		return "transport"
 	}
-	return err.Error()
 }
 
 func signWebhook(secrets []string, id string, timestamp int64, body []byte) string {
@@ -612,22 +619,31 @@ func (d *eventDispatcher) send(ctx context.Context, callback string, secrets []s
 	if err != nil {
 		return 0, err
 	}
+	return eventCallbackResponse(result, response)
+}
+
+func eventCallbackResponse(result *http.Response, response *[]byte) (int, error) {
 	defer result.Body.Close()
-	data, err := io.ReadAll(io.LimitReader(result.Body, 64<<10))
-	if response != nil {
-		*response = data
+	if response == nil {
+		// Ordinary delivery is acknowledged by status alone. Only the
+		// verification protocol needs the challenge response body.
+		return result.StatusCode, nil
 	}
+	data, err := io.ReadAll(io.LimitReader(result.Body, 64<<10))
+	*response = data
 	return result.StatusCode, err
 }
 
 // verify proves the callback endpoint holds the secret before any event,
-// caching success per credential and callback URL.
+// caching success per credential, callback URL and effective signing key.
 func (d *eventDispatcher) verify(ctx context.Context, credential, callback, secret, subscription string) error {
-	cacheKey := credential + "\x00" + callback
-	d.mu.Lock()
-	at, ok := d.verified[cacheKey]
-	d.mu.Unlock()
-	if ok && d.now().Before(at.Add(eventVerificationTTL)) {
+	key, ok := webhookKey(secret)
+	if !ok {
+		return errors.New("challenge_failed")
+	}
+	fingerprint := sha256.Sum256(key)
+	cacheKey := credential + "\x00" + callback + "\x00" + hex.EncodeToString(fingerprint[:])
+	if d.callbackRecentlyVerified(cacheKey) {
 		return nil
 	}
 	raw := make([]byte, 24)
@@ -650,10 +666,38 @@ func (d *eventDispatcher) verify(ctx context.Context, credential, callback, secr
 	if status/100 != 2 || json.Unmarshal(response, &answer) != nil || subtle.ConstantTimeCompare([]byte(answer.Challenge), []byte(challenge)) != 1 {
 		return errors.New("challenge_failed")
 	}
-	d.mu.Lock()
-	d.verified[cacheKey] = d.now()
-	d.mu.Unlock()
+	d.recordCallbackVerification(cacheKey)
 	return nil
+}
+
+func (d *eventDispatcher) callbackRecentlyVerified(key string) bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	at, ok := d.verified[key]
+	if !ok || !d.now().Before(at.Add(eventVerificationTTL)) {
+		delete(d.verified, key)
+		return false
+	}
+	return true
+}
+
+func (d *eventDispatcher) recordCallbackVerification(key string) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	now := d.now()
+	var oldestKey string
+	var oldest time.Time
+	for candidate, at := range d.verified {
+		if !now.Before(at.Add(eventVerificationTTL)) {
+			delete(d.verified, candidate)
+		} else if oldest.IsZero() || at.Before(oldest) {
+			oldestKey, oldest = candidate, at
+		}
+	}
+	if _, ok := d.verified[key]; !ok && len(d.verified) >= eventVerificationLimit {
+		delete(d.verified, oldestKey)
+	}
+	d.verified[key] = now
 }
 
 func publicAddress(ip netip.Addr) bool {
@@ -672,7 +716,7 @@ func publicAddress(ip netip.Addr) bool {
 // newCallbackClient dials only public addresses it resolved itself, keeps the
 // hostname for TLS and never follows redirects.
 func newCallbackClient() *http.Client {
-	dialer := &net.Dialer{Timeout: 5 * time.Second}
+	dialer := &net.Dialer{}
 	transport := &http.Transport{
 		Proxy: nil,
 		DialContext: func(ctx context.Context, network, address string) (net.Conn, error) {
@@ -684,12 +728,11 @@ func newCallbackClient() *http.Client {
 			if err != nil {
 				return nil, err
 			}
-			for _, ip := range addresses {
-				if allowPrivateEventCallbacks || publicAddress(ip) {
-					return dialer.DialContext(ctx, network, net.JoinHostPort(ip.Unmap().String(), port))
-				}
-			}
-			return nil, errors.New("callback host has no public address")
+			// Keep a single absolute socket deadline for the validated
+			// address set; the transport retains the TLS hostname.
+			dialCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+			defer cancel()
+			return dialValidatedCallbackAddresses(dialCtx, network, port, addresses, allowPrivateEventCallbacks, dialer.DialContext)
 		},
 		TLSClientConfig:       &tls.Config{RootCAs: eventCallbackRoots, MinVersion: tls.VersionTLS12},
 		TLSHandshakeTimeout:   5 * time.Second,
@@ -700,6 +743,45 @@ func newCallbackClient() *http.Client {
 	return &http.Client{Transport: transport, Timeout: eventDeliveryTimeout, CheckRedirect: func(*http.Request, []*http.Request) error {
 		return http.ErrUseLastResponse
 	}}
+}
+
+// Each attempt uses a numeric address from the same resolution, with the
+// same address checks and no new DNS lookup or redirect.
+func dialValidatedCallbackAddresses(ctx context.Context, network, port string, addresses []netip.Addr, allowPrivate bool, dial func(context.Context, string, string) (net.Conn, error)) (net.Conn, error) {
+	lastErr := errors.New("callback host has no public address")
+	eligible := func(ip netip.Addr) bool { return allowPrivate || publicAddress(ip) }
+	remaining := 0
+	for _, ip := range addresses {
+		if eligible(ip) {
+			remaining++
+		}
+	}
+	deadline, bounded := ctx.Deadline()
+	for _, ip := range addresses {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		if !eligible(ip) {
+			continue
+		}
+		// Reserve time for later eligible addresses without extending the
+		// total socket budget. A fast failure returns its unused share.
+		attemptCtx, cancel := ctx, func() {}
+		if bounded && remaining > 1 {
+			attemptCtx, cancel = context.WithTimeout(ctx, time.Until(deadline)/time.Duration(remaining))
+		}
+		remaining--
+		conn, err := dial(attemptCtx, network, net.JoinHostPort(ip.Unmap().String(), port))
+		cancel()
+		if err == nil {
+			return conn, nil
+		}
+		lastErr = err
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return nil, lastErr
 }
 
 // capabilityWriter buffers an initialize or server/discover response and adds
