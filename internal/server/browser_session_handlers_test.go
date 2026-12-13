@@ -16,8 +16,7 @@ import (
 	"github.com/benhook1013/FireController/internal/core"
 )
 
-// Exercise the response writers without exposing the checkpoint's unmounted
-// renewal and switch endpoints through the production mux.
+// Exercise renewal and switch cookie responses independently of routing.
 func TestBrowserSessionRenewalAndSwitchResponseCookies(t *testing.T) {
 	t.Run("renew replaces selected cookie only", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
@@ -116,8 +115,8 @@ func testBrowserSessionResponseCookies(t *testing.T, renew bool) {
 		if len(w.Header().Values("Set-Cookie")) != 1 || len(got) != 1 {
 			t.Fatal("renewal did not emit exactly one replacement cookie")
 		}
-		if !got[0].Expires.After(source.Expires) {
-			t.Fatalf("renewed cookie expires at %s, not later than login expiry %s", got[0].Expires, source.Expires)
+		if !got[0].Expires.Equal(source.Expires) || got[0].Value == source.Value {
+			t.Fatal("renewal must replace the cookie envelope and retain its original absolute expiry")
 		}
 		checkCookie(t, got[0], out, sourceID, "source")
 	} else {

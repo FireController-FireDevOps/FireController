@@ -242,6 +242,9 @@ func TestDiscoveryAndLocalContextAcrossSDKProtocolVersions(t *testing.T) {
 			for _, action := range []string{"add", "move", "remove", "restore", "reorder"} {
 				expected["review_queue_"+action] = true
 			}
+			for _, action := range []string{"enqueue", "read", "resume", "cancel", "pages", "capture_read"} {
+				expected["history_collection_"+action] = true
+			}
 			expected["review_operation_control"] = true
 			expected["wait_for_ci"] = true
 			expected["review_rounds_read"], expected["review_rounds_configure"] = true, true
