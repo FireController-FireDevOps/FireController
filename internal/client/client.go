@@ -734,7 +734,7 @@ func (c *Client) safeDetails(value any, code string) any {
 				result[key] = int64(n)
 			}
 		case "operation_id":
-			if id, ok := item.(string); ok && code == "review_inflight" && ValidateReviewOperationID(id) == nil && !c.sensitive(id) {
+			if id, ok := item.(string); ok && (code == "review_inflight" || code == "review_queue_operation_pending") && ValidateReviewOperationID(id) == nil && !c.sensitive(id) {
 				result[key] = id
 			}
 		case "project_id":

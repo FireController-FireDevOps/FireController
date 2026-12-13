@@ -279,7 +279,13 @@ func (e *Engine) claimLifecycleLane(ctx context.Context, readers map[string]Targ
 				return err
 			}
 			p.config, err = decodeLifecycleConfiguration(ctx, tx, p.id, body)
-			p.invalid = err != nil
+			if err != nil {
+				var stored *lifecycleConfigurationError
+				if !errors.As(err, &stored) {
+					return err
+				}
+				p.invalid = true
+			}
 			projects = append(projects, p)
 		}
 		return rows.Err()
