@@ -1,9 +1,9 @@
 import os
-import selectors
 import signal
 import subprocess
 import sys
 import tempfile
+import time
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 import unittest
@@ -56,25 +56,35 @@ def stop(_signal, _frame):
     sys.exit(0)
 
 signal.signal(signal.SIGTERM, stop)
-print("ready", flush=True)
-signal.pause()
+with open(sys.argv[1], "w"):
+    pass
+os.read(0, 1)  # Fixture exits on driver EOF even if cancellation regresses.
 """
-            with subprocess.Popen(
-                [*cmd, "run", "--", sys.executable, "-c", workload],
-                env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-            ) as wrapper:
+            ready_path = Path(tmp) / "ready"
+            # Use files rather than captured pipes: even a broken wrapper
+            # cannot leave our teardown waiting for descendant pipe EOF.
+            with tempfile.TemporaryFile(mode="w+") as out, tempfile.TemporaryFile(mode="w+") as err:
+                wrapper = subprocess.Popen(
+                    [*cmd, "run", "--", sys.executable, "-c", workload, str(ready_path)],
+                    env=env, stdin=subprocess.PIPE, stdout=out, stderr=err, text=True,
+                )
                 try:
-                    with selectors.DefaultSelector() as ready:
-                        ready.register(wrapper.stdout, selectors.EVENT_READ)
-                        self.assertTrue(ready.select(timeout=10), "workload did not start")
-                    self.assertEqual(wrapper.stdout.readline().strip(), "ready")
+                    deadline = time.monotonic() + 10
+                    while not ready_path.exists() and wrapper.poll() is None and time.monotonic() < deadline:
+                        time.sleep(0.01)
+                    self.assertTrue(ready_path.exists(), "workload did not start")
                     wrapper.terminate()
-                    out, err = wrapper.communicate(timeout=10)
-                    self.assertEqual(wrapper.returncode, 128 + signal.SIGTERM, err)
-                    self.assertEqual(out.strip(), "held during cancellation")
+                    wrapper.wait(timeout=10)
+                    err.seek(0)
+                    self.assertEqual(wrapper.returncode, 128 + signal.SIGTERM, err.read())
+                    out.seek(0)
+                    self.assertEqual(out.read().strip(), "held during cancellation")
                 finally:
+                    # Closing the sole writer releases the owned fixture
+                    # without trusting a PID read from its output.
+                    wrapper.stdin.close()
                     if wrapper.poll() is None:
-                        wrapper.terminate()
-                        wrapper.communicate(timeout=10)
+                        wrapper.kill()
+                        wrapper.wait(timeout=3)
             status = subprocess.run([*cmd, "status"], env=env, capture_output=True, text=True, check=True, timeout=10)
             self.assertEqual(status.stdout.strip(), "free")
