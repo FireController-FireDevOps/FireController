@@ -390,6 +390,24 @@ const reviewTopologyHistoryEdgesSQL = reviewTopologySelectionBoundariesSQL + `, 
 // the independently retained metadata and floors before this validation. This read-only
 // maintenance check visits boundaries, not every pull in every snapshot.
 func ValidateReviewTopologyHistory(ctx context.Context, db HistoryQuery) error {
+	return validateReviewTopologyHistory(ctx, db, reviewTopologyHistoryEdgesSQL)
+}
+
+// ValidateStoredSelectionV17TopologyHistory is for verified offline v17
+// catalogs only. Stored selection was authoritative before queue linkage.
+func ValidateStoredSelectionV17TopologyHistory(ctx context.Context, db HistoryQuery) error {
+	var badSelection bool
+	if err := db.QueryRowContext(ctx, `SELECT EXISTS(
+		SELECT 1 FROM review_pull_versions WHERE typeof(delivery_selected)<>'integer' OR delivery_selected NOT IN (0,1))`).Scan(&badSelection); err != nil {
+		return err
+	}
+	if badSelection {
+		return core.Fail("schema_incompatible", "The retained review topology has an incompatible stored selection.", 500)
+	}
+	return validateReviewTopologyHistory(ctx, db, storedSelectionV17EdgesSQL)
+}
+
+func validateReviewTopologyHistory(ctx context.Context, db HistoryQuery, edges string) error {
 	for _, query := range []string{
 		`SELECT 1 FROM review_topology_claims c LEFT JOIN review_workspace w USING(project_id)
  WHERE w.project_id IS NULL OR c.start_revision>w.revision OR c.end_revision>w.revision LIMIT 1`,
@@ -402,7 +420,7 @@ func ValidateReviewTopologyHistory(ctx context.Context, db HistoryQuery) error {
  prior_end IS NULL OR prior_end>start_revision
  OR (prior_end=start_revision AND prior_count=claims AND prior_sum=sum_open_pull_numbers)
  ) LIMIT 1`,
-		reviewTopologyHistoryEdgesSQL,
+		edges,
 	} {
 		var invalidRow int
 		err := db.QueryRowContext(ctx, query).Scan(&invalidRow)
@@ -416,3 +434,53 @@ func ValidateReviewTopologyHistory(ctx context.Context, db HistoryQuery) error {
 	}
 	return nil
 }
+
+// Preserve the predecessor's independent stored-selection interval proof.
+const storedSelectionV17EdgesSQL = `WITH windows AS (
+ SELECT project_id,COALESCE((SELECT CAST(value AS INTEGER) FROM metadata WHERE key='` + core.ReviewHistoryFloorPrefix + `'||w.project_id),1) AS floor
+ FROM review_workspace w
+ ), relevant AS (
+ SELECT m.project_id,number,max(start_revision,w.floor) AS lo,end_revision AS hi
+ FROM review_pull_memberships m JOIN windows w USING(project_id) WHERE m.end_revision IS NULL OR m.end_revision>w.floor
+ UNION ALL
+ SELECT m.project_id,number,max(start_revision,w.floor),end_revision
+ FROM review_retired_memberships m JOIN windows w USING(project_id) WHERE m.end_revision IS NULL OR m.end_revision>w.floor
+ ), boundaries AS (
+ SELECT project_id,number,lo AS revision FROM relevant
+ UNION SELECT project_id,number,hi FROM relevant WHERE hi IS NOT NULL
+ ), slices AS (
+ SELECT project_id,number,revision AS lo,
+ LEAD(revision) OVER (PARTITION BY project_id,number ORDER BY revision) AS hi
+ FROM boundaries
+ ), visible AS (
+ SELECT s.project_id,s.lo,s.hi,
+ json_extract(v.metadata_json,'$.branches.head_repository_id') AS repo,
+ json_extract(v.metadata_json,'$.branches.head_ref') AS head,
+ json_extract(v.metadata_json,'$.branches.delivery_ref') AS delivery,
+ s.number,v.state,CASE v.state WHEN 'open' THEN s.number ELSE 0 END AS open_number
+ FROM slices s JOIN review_pull_memberships m
+ ON (m.project_id,m.number,m.start_revision)=(s.project_id,s.number,(
+ SELECT max(p.start_revision) FROM review_pull_memberships p
+ WHERE (p.project_id,p.number)=(s.project_id,s.number) AND p.start_revision<=s.lo))
+ JOIN review_pull_versions v
+ ON (v.project_id,v.number,v.version_revision)=(m.project_id,m.number,m.version_revision)
+ WHERE (m.end_revision IS NULL OR m.end_revision>s.lo)
+ AND v.delivery_selected=1
+ AND NOT EXISTS (
+ SELECT 1 FROM review_retired_memberships r WHERE (r.project_id,r.number,r.start_revision)=(s.project_id,s.number,(
+ SELECT max(prior.start_revision) FROM review_retired_memberships prior
+ WHERE (prior.project_id,prior.number)=(s.project_id,s.number) AND prior.start_revision<=s.lo))
+ AND (r.end_revision IS NULL OR r.end_revision>s.lo))
+ ), intervals AS (
+ SELECT project_id,'all_head' AS kind,repo,head AS ref,lo,hi,1 AS claims,number AS open_sum FROM visible WHERE repo IS NOT NULL
+ UNION ALL SELECT project_id,'head',repo,head,lo,hi,1,open_number FROM visible WHERE repo IS NOT NULL AND state IN ('open','unknown')
+ UNION ALL SELECT project_id,'delivery',0,delivery,lo,hi,1,0 FROM visible WHERE repo IS NOT NULL AND state IN ('open','unknown')
+ UNION ALL
+ SELECT c.project_id,c.kind,c.repository_id,c.ref,max(c.start_revision,w.floor),c.end_revision,-c.claims,-c.sum_open_pull_numbers
+ FROM review_topology_claims c JOIN windows w USING(project_id) WHERE c.end_revision IS NULL OR c.end_revision>w.floor
+ ), edges AS (
+ SELECT project_id,kind,repo,ref,lo AS revision,claims,open_sum FROM intervals
+ UNION ALL SELECT project_id,kind,repo,ref,hi,-claims,-open_sum FROM intervals WHERE hi IS NOT NULL
+ )
+ SELECT 1 FROM edges GROUP BY project_id,kind,repo,ref,revision
+ HAVING sum(claims)<>0 OR sum(open_sum)<>0 LIMIT 1`
