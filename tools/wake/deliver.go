@@ -91,6 +91,11 @@ func deliverCodex(ctx context.Context, thread, text string) error {
 	if waiting, err := codexWakeWaiting(ctx, thread); err != nil {
 		log.Printf("codex queue check: %v", err)
 	} else if waiting {
+		// The chat may have been unloaded or never opened since that wake
+		// was queued: load it so the queued wake runs.
+		if resumed, err := loadCodexThread(ctx, codexControlSocket(), thread); err == nil && resumed {
+			log.Printf("codex: loaded idle chat %s on the shared app-server to run its queued wake", thread)
+		}
 		return fmt.Errorf("%w: an earlier wake is still queued for this chat", errBusy)
 	}
 	// The runtime may echo part of the digest in its diagnostics.
