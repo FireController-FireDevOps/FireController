@@ -121,6 +121,9 @@ describe('workspace health status', () => {
     expect(html).toContain('Showing the last known status.');
     expect(html).toContain('1 instance health issue is open');
     expect(html).toContain('Restore proof failed.');
+    const refused = renderToStaticMarkup(<WorkspaceHealthStatus projectID="project_home" list={list} failed accessEnded />);
+    expect(refused).toContain('Instance health access ended.');
+    expect(refused).not.toContain('Restore proof failed.');
     expect(renderToStaticMarkup(<WorkspaceHealthStatus projectID="project_other" list={list} failed />)).toBe('');
   });
 

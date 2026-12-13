@@ -24,6 +24,8 @@ const maxOperators = 16
 type IssueList struct {
 	Visible                 bool    `json:"visible"`
 	OperationsHomeProjectID string  `json:"operations_home_project_id,omitempty"`
+	OpenCount               int64   `json:"open_count"`
+	OpenCriticalCount       int64   `json:"open_critical_count"`
 	OperatorsConfigured     bool    `json:"operators_configured"`
 	Issues                  []Issue `json:"issues"`
 }
@@ -260,6 +262,27 @@ func visible(ctx context.Context, store *core.Store, tx *sql.Tx, scope core.Scop
 	return home, nil
 }
 
+func hasDeliverableOperator(ctx context.Context, tx *sql.Tx, home string) (bool, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT o.worker_id FROM instance_operators o
+ JOIN workers w ON w.project_id=o.project_id AND w.id=o.worker_id
+ LEFT JOIN worker_retirements r ON r.project_id=w.project_id AND r.worker_id=w.id
+ WHERE o.project_id=? AND r.worker_id IS NULL ORDER BY o.worker_id LIMIT ?`, home, maxOperators)
+	if err != nil {
+		return false, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var worker string
+		if err := rows.Scan(&worker); err != nil {
+			return false, err
+		}
+		if core.ValidMessageReplayID(worker) {
+			return true, nil
+		}
+	}
+	return false, rows.Err()
+}
+
 func listIssues(store *core.Store) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		query, err := core.QueryKeys(r, "validation_failed", "state", "limit")
@@ -301,15 +324,22 @@ func listIssues(store *core.Store) http.HandlerFunc {
 			result.Visible = true
 			result.OperationsHomeProjectID = home
 			if home != "" {
-				if err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM instance_operators WHERE project_id=?)`, home).Scan(&result.OperatorsConfigured); err != nil {
+				result.OperatorsConfigured, err = hasDeliverableOperator(ctx, tx, home)
+				if err != nil {
 					return err
 				}
 			}
 			filter := `WHERE ` + operatorIssue
+			if err = tx.QueryRowContext(ctx, `SELECT count(*),count(*) FILTER (WHERE severity='critical') FROM instance_health_issues `+
+				filter+` AND state='open'`).Scan(&result.OpenCount, &result.OpenCriticalCount); err != nil {
+				return err
+			}
+			order := "state DESC,last_seen_at DESC"
 			if state == "open" {
 				filter += " AND state='open'"
+				order = "severity='critical' DESC,last_seen_at DESC"
 			}
-			rows, err := tx.QueryContext(ctx, `SELECT `+issueColumns+` FROM instance_health_issues `+filter+` ORDER BY state DESC,last_seen_at DESC LIMIT ?`, limit)
+			rows, err := tx.QueryContext(ctx, `SELECT `+issueColumns+` FROM instance_health_issues `+filter+` ORDER BY `+order+`,id LIMIT ?`, limit)
 			if err != nil {
 				return err
 			}

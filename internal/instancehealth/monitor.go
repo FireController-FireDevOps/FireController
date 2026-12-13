@@ -31,6 +31,10 @@ const (
 	reportEscalate      = 24 * time.Hour
 )
 
+// ErrScheduledPush reports a failed scheduled notification without retaining
+// provider error text, which can contain the private topic URL.
+var ErrScheduledPush = errors.New("scheduled health notification failed")
+
 // Config selects the facts the monitor reads. Paths are operator files; the
 // monitor never lists directories or contacts storage providers.
 type Config struct {
@@ -464,7 +468,7 @@ func (m *Monitor) push(ctx context.Context, now time.Time) error {
 			title, priority, body, column = "FireController cleared: "+issue.Name(), "default", "Resolved "+issue.ResolvedAt+". Issue "+issue.ID+".", "clear_pushed_at"
 		}
 		if err := m.config.Pusher.Send(ctx, title, priority, body); err != nil {
-			failed = err
+			failed = ErrScheduledPush
 			continue
 		}
 		at := stamp(m.config.Now())
@@ -483,7 +487,7 @@ func (m *Monitor) push(ctx context.Context, now time.Time) error {
 	return failed
 }
 
-// TestPush sends one test notice, at most once a minute.
+// TestPush attempts one test notice per minute of daemon process lifetime.
 func (m *Monitor) TestPush(ctx context.Context) error {
 	if m == nil || m.config.Pusher == nil {
 		return core.Fail("health_push_unconfigured", "No health push topic is configured on this instance.", 409)

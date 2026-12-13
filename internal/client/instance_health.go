@@ -42,6 +42,8 @@ type HealthIssue struct {
 type HealthIssueList struct {
 	Visible                 bool          `json:"visible"`
 	OperationsHomeProjectID string        `json:"operations_home_project_id,omitempty"`
+	OpenCount               int64         `json:"open_count"`
+	OpenCriticalCount       int64         `json:"open_critical_count"`
 	OperatorsConfigured     bool          `json:"operators_configured"`
 	Issues                  []HealthIssue `json:"issues"`
 }
@@ -211,7 +213,7 @@ func (c *Client) ReplaceHealthSettings(ctx context.Context, key string, request 
 }
 
 // HealthTestPushRecovery applies to this delivery, which has no replay receipt.
-const HealthTestPushRecovery = "Check the topic for the delivered test notification before retrying. The same key can send another test notification after a minute."
+const HealthTestPushRecovery = "Check the topic for the delivered test notification before retrying. The same key can send another test notification. A daemon restart resets the one-minute cooldown."
 
 // HealthTestPush sends one "FireController test alert" push.
 func (c *Client) HealthTestPush(ctx context.Context, key string) (map[string]string, error) {

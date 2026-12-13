@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useParams, useSearchParams } from 'react-router';
-import type { HealthIssue } from './api';
+import { ApiError, type HealthIssue } from './api';
 import { ActionNotice, useBrowserAction } from './browser-actions';
+import { terminalBrowserSession } from './browser-session';
 import {
   healthIssueLabel,
   healthQueryKey,
@@ -265,6 +266,12 @@ function HealthList({ open }: { open: HealthIssue[] }) {
   );
 }
 
+function isTemporaryHealthReadError(error: unknown): boolean {
+  return error instanceof ApiError && !terminalBrowserSession(error) &&
+    (error.status >= 500 && error.status < 600 ||
+      error.status === 0 && ['connection_failed', 'deadline_exceeded'].includes(error.code));
+}
+
 function HealthDetail({ id, open }: { id: string; open?: HealthIssue }) {
   const { session } = useWorkspace();
   const query = useHealthIssue(session, id);
@@ -289,9 +296,11 @@ function HealthDetail({ id, open }: { id: string; open?: HealthIssue }) {
   const issue = query.data
     ? mergeIssueSnapshots(mergeIssueSnapshots(query.data, open), resolved)
     : undefined;
+  const stale = Boolean(issue) && isTemporaryHealthReadError(query.error);
   return (
     <section className="panel">
-      <ReadState error={query.error} loading={query.isPending} empty={!issue}>
+      {stale && <p className="notice" role="status">Could not refresh this issue. Showing the last known details.</p>}
+      <ReadState error={stale ? null : query.error} loading={query.isPending} empty={!issue}>
         <ul className="job-list">{issue && <Row issue={issue} />}</ul>
       </ReadState>
     </section>
@@ -304,6 +313,7 @@ export function HealthPage() {
   const [search] = useSearchParams();
   const visibility = useHealthBannerIssues(session);
   const visible = healthVisible(visibility.data, session.project.id);
+  const stale = visible && isTemporaryHealthReadError(visibility.error);
   const filter = search.get('status');
   const back = `${home}/health${filter === 'all' || filter === 'resolved' ? `?status=${filter}` : ''}`;
   return (
@@ -312,7 +322,7 @@ export function HealthPage() {
         <h2>{issueId ? <Link to={back}>Health</Link> : 'Health'}</h2>
         <p>Instance health issues: open now and resolved in the last 90 days.</p>
       </div>
-      <ReadState error={visibility.error} loading={visibility.isPending} empty={false}>
+      <ReadState error={stale ? null : visibility.error} loading={visibility.isPending} empty={false}>
         {visible ? (
           issueId ? (
             <HealthDetail key={issueId} id={issueId} open={visibility.data?.issues.find((issue) => issue.id === issueId)} />

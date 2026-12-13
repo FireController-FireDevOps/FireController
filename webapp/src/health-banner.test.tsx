@@ -34,6 +34,17 @@ describe('health banner', () => {
     expect(text).toContain('3h 0m ago');
   });
 
+  it('keeps critical severity and count outside the loaded rows', () => {
+    const list: HealthIssueList = {
+      visible: true, operations_home_project_id: 'project_home', operators_configured: false,
+      open_count: 101, open_critical_count: 1, issues: [],
+    };
+    const html = renderToStaticMarkup(<HealthBanner list={list} projectID="project_home" />);
+    expect(html).toContain('health-banner-critical');
+    expect(html).toContain('101 instance health issues are open');
+    expect(html).toContain('No operator assigned');
+  });
+
   it('labels issue kinds without using their subject', () => {
     expect(healthIssueLabel({ kind: 'backup_offsite' })).toBe('Offsite backup');
     expect(healthIssueLabel({ kind: 'wake_failed' })).toBe('Worker wake failed');

@@ -267,7 +267,13 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) (exitCode
 	monitor := instancehealth.New(store, instancehealth.Config{
 		DataDir: *dataDir, OffsiteFiles: backupHealthFiles,
 		LocalBackup: backup.ReadHealthRecord, Pusher: pusher,
-		Report: func(err error) { diagnosticError(stderr, err) },
+		Report: func(err error) {
+			if errors.Is(err, instancehealth.ErrScheduledPush) {
+				diagnostic(stderr, "health_push_failed", "The instance health monitor could not deliver a scheduled notification.")
+				return
+			}
+			diagnostic(stderr, "health_monitor_failed", "The instance health monitor could not complete a scheduled check.")
+		},
 	})
 	resultWaitLifetime, cancelOperationWaits := context.WithCancel(ctx)
 	defer cancelOperationWaits()

@@ -61,4 +61,5 @@
 .health-banner-critical { color: #912f2a; background: #ffede9; }
 .health-banner summary { cursor: pointer; font-weight: 650; }
 .health-banner li + li { margin-top: .4rem; }
+.health-banner .item-meta { color: inherit; }
 .health-resolve { margin: .75rem 0; max-width: 34rem; }

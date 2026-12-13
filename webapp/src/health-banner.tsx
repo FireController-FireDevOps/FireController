@@ -40,12 +40,15 @@ export function useHealthIssue(session: Session, id: string) {
 export function HealthBanner({ list, projectID }: { list?: HealthIssueList; projectID: string }) {
   if (!healthVisible(list, projectID)) return null;
   const open = list?.issues.filter((issue) => issue.state === 'open') ?? [];
-  if (open.length === 0) return null;
-  const critical = open.some((issue) => issue.severity === 'critical');
+  const openCount = list?.open_count ?? open.length;
+  if (openCount === 0) return null;
+  const critical = list?.open_critical_count !== undefined
+    ? list.open_critical_count > 0
+    : open.some((issue) => issue.severity === 'critical');
   return (
     <details className={`health-banner health-banner-${critical ? 'critical' : 'warning'}`}>
       <summary>
-        {open.length === 1 ? '1 instance health issue is open' : `${open.length} instance health issues are open`}
+        {openCount === 1 ? '1 instance health issue is open' : `${openCount} instance health issues are open`}
         {critical ? ' (critical)' : ''}
         {list?.operators_configured ? '' : ' · No operator assigned'}
       </summary>

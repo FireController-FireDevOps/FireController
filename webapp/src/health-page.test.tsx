@@ -2,7 +2,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { MemoryRouter, Route, Routes } from 'react-router';
 import { describe, expect, it, vi } from 'vitest';
-import type { HealthIssue, HealthIssueList } from './api';
+import { ApiError, type HealthIssue, type HealthIssueList } from './api';
 import { BrowserActionMemory } from './browser-actions';
 import { healthQueryKey } from './health-banner';
 import { HealthPage } from './health-page';
@@ -40,6 +40,7 @@ function render(
   project = 'project_home',
   history?: { issues: HealthIssue[]; error?: Error },
   exactOpen = open,
+  failures?: { banner?: ApiError; exact?: ApiError },
 ) {
   const client = new QueryClient();
   const session = {
@@ -64,6 +65,12 @@ function render(
   }
   client.setQueryData([...key, 'issue', resolved.id], resolved);
   client.setQueryData([...key, 'issue', open.id], exactOpen);
+  if (failures?.banner) {
+    client.getQueryCache().find({ queryKey: [...key, 'banner'] })?.setState({ error: failures.banner, status: 'error' });
+  }
+  if (failures?.exact) {
+    client.getQueryCache().find({ queryKey: [...key, 'issue', open.id] })?.setState({ error: failures.exact, status: 'error' });
+  }
   try {
     return renderToStaticMarkup(
       <QueryClientProvider client={client}>
@@ -183,6 +190,30 @@ describe('Health page', () => {
     expect(html).toContain('<strong>Resolved</strong> <time');
     expect(html).toContain('The next upload finished.');
     expect(html).not.toContain('Restore proof');
+  });
+
+  it('keeps the resolve form mounted after temporary banner and detail refresh failures', () => {
+    const unavailable = new ApiError('store_unavailable', 'PRIVATE_BACKEND_DETAIL', 503);
+    const path = `/${open.id}`;
+    const html = render(path, true, [open], 'project_home', undefined, open, { banner: unavailable });
+    expect(html).toContain('Resolve issue');
+    expect(html).not.toContain('PRIVATE_BACKEND_DETAIL');
+
+    const detail = render(path, true, [open], 'project_home', undefined, open, { exact: unavailable });
+    expect(detail).toContain('Resolve issue');
+    expect(detail).toContain('Showing the last known details.');
+    expect(detail).not.toContain('PRIVATE_BACKEND_DETAIL');
+  });
+
+  it.each([401, 403])('does not display retained details when access ends (%s)', (status) => {
+    const refused = new ApiError('forbidden', 'PRIVATE_BACKEND_DETAIL', status);
+    for (const failed of [{ banner: refused }, { exact: refused }]) {
+      const html = render(`/${open.id}`, true, [open], 'project_home', undefined, open, failed);
+      expect(html).toContain('Access ended.');
+      expect(html).not.toContain('Resolve issue');
+      expect(html).not.toContain(open.detail);
+      expect(html).not.toContain('PRIVATE_BACKEND_DETAIL');
+    }
   });
 
   it('shows an empty state and keeps the page scoped to the operations home project', () => {
