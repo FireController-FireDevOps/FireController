@@ -6,13 +6,18 @@ import (
 )
 
 func TestRedactKeepsErrorCodesAndDropsTokens(t *testing.T) {
-	got := redact("review_operations_list failed: automation_authorization_changed then ghp_AbCdEf0123456789AbCdEf0123 at https://x.example/a")
+	const tokenBody = "AbCdEf0123456789AbCdEf0123"
+	const host = "redaction-host.example"
+	const path = "/redaction-route"
+	got := redact("review_operations_list failed: automation_authorization_changed then ghp_" + tokenBody + " at https://" + host + path)
 	for _, keep := range []string{"review_operations_list", "automation_authorization_changed"} {
 		if !strings.Contains(got, keep) {
 			t.Fatalf("redact dropped %q: %q", keep, got)
 		}
 	}
-	if strings.Contains(got, "ghp_") || strings.Contains(got, "https://") {
-		t.Fatalf("redact kept a secret-like value: %q", got)
+	for _, drop := range []string{"ghp_", tokenBody, "https://", host, path} {
+		if strings.Contains(got, drop) {
+			t.Fatalf("redact retained part of a token or destination: %q", got)
+		}
 	}
 }
