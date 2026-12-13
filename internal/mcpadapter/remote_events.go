@@ -42,6 +42,8 @@ const (
 	eventPausedRecheck       = time.Minute
 	eventIdleRecheck         = 10 * time.Minute
 	eventVerificationTTL     = 24 * time.Hour
+	eventVerificationLimit   = 1024
+	eventStorageRetry        = 30 * time.Second
 	eventRotationOverlap     = 24 * time.Hour
 	eventDeliveryTimeout     = 10 * time.Second
 	eventPageLimit           = 100
@@ -53,6 +55,7 @@ var (
 	eventSettle      = 20 * time.Second
 	eventSettleCap   = 60 * time.Second
 	eventMinInterval = 2 * time.Minute
+	eventNow         = time.Now
 )
 
 var eventRetryDelays = []time.Duration{10 * time.Second, time.Minute, 5 * time.Minute, 15 * time.Minute}
@@ -208,6 +211,10 @@ func eventTargetFailure(err error) *rpcError {
 	return &rpcError{code: -32603, message: "The subscription could not be stored; retry later."}
 }
 
+func eventTTL(ms int64) time.Duration {
+	return time.Duration(min(max(ms, eventMinTTL.Milliseconds()), eventMaxTTL.Milliseconds())) * time.Millisecond
+}
+
 func (d *eventDispatcher) subscribe(ctx context.Context, raw json.RawMessage, token string) (any, *rpcError) {
 	params, args, failure := decodeSubscribeParams(raw)
 	if failure != nil {
@@ -221,7 +228,7 @@ func (d *eventDispatcher) subscribe(ctx context.Context, raw json.RawMessage, to
 		if string(params.TTLMs) == "null" {
 			ttl = eventMaxTTL
 		} else if ms, err := strconv.ParseInt(string(params.TTLMs), 10, 64); err == nil && ms > 0 {
-			ttl = min(max(time.Duration(ms)*time.Millisecond, eventMinTTL), eventMaxTTL)
+			ttl = eventTTL(ms)
 		} else {
 			return nil, invalidEventParams("ttlMs is a positive number of milliseconds or null.")
 		}
@@ -248,7 +255,9 @@ func (d *eventDispatcher) subscribe(ctx context.Context, raw json.RawMessage, to
 	if err := d.verify(ctx, target.CredentialID, params.Delivery.URL, params.Delivery.Secret, id); err != nil {
 		return nil, &rpcError{code: -32015, message: "The callback endpoint failed verification.", data: map[string]string{"reason": err.Error()}}
 	}
-	expires := time.Now().Add(ttl).UTC()
+	expires := d.now().Add(ttl).UTC()
+	d.lifecycle.Lock()
+	defer d.lifecycle.Unlock()
 	saved, err := d.store.SaveConnectorEventSubscription(ctx, core.ConnectorEventSubscription{
 		ID: id, CredentialID: target.CredentialID, PrincipalID: target.PrincipalID, ProjectID: target.ProjectID, WorkerID: target.WorkerID,
 		Name: attentionEvent, Arguments: string(params.Arguments), CallbackURL: params.Delivery.URL, Secret: params.Delivery.Secret, ExpiresAt: expires,
@@ -272,6 +281,8 @@ func (d *eventDispatcher) unsubscribe(ctx context.Context, raw json.RawMessage, 
 		return map[string]any{}, nil
 	}
 	id := subscriptionID(target, params.Delivery.URL)
+	d.lifecycle.Lock()
+	defer d.lifecycle.Unlock()
 	if err := d.store.DeleteConnectorEventSubscription(ctx, target.CredentialID, id); err != nil {
 		return nil, eventTargetFailure(err)
 	}
@@ -279,51 +290,82 @@ func (d *eventDispatcher) unsubscribe(ctx context.Context, raw json.RawMessage, 
 	return map[string]any{}, nil
 }
 
+type eventLoop struct {
+	cancel  context.CancelFunc
+	restart bool
+}
+
 // eventDispatcher owns one delivery loop per stored subscription.
 type eventDispatcher struct {
-	store    *core.Store
-	lifetime context.Context
-	client   *http.Client
-	now      func() time.Time
+	store                          *core.Store
+	lifetime                       context.Context
+	client                         *http.Client
+	now                            func() time.Time
+	settle, settleCap, minInterval time.Duration
 
-	mu       sync.Mutex
-	running  map[string]context.CancelFunc
-	verified map[string]time.Time
+	lifecycle sync.Mutex // orders store writes with their loop changes
+	mu        sync.Mutex
+	running   map[string]*eventLoop
+	verified  map[string]time.Time
 }
 
 func newEventDispatcher(lifetime context.Context, store *core.Store) *eventDispatcher {
-	return &eventDispatcher{store: store, lifetime: lifetime, client: newCallbackClient(), now: time.Now,
-		running: map[string]context.CancelFunc{}, verified: map[string]time.Time{}}
+	return &eventDispatcher{store: store, lifetime: lifetime, client: newCallbackClient(), now: eventNow,
+		settle: eventSettle, settleCap: eventSettleCap, minInterval: eventMinInterval,
+		running: map[string]*eventLoop{}, verified: map[string]time.Time{}}
 }
 
 // start resumes delivery for every stored subscription.
 func (d *eventDispatcher) start() {
-	go func() {
-		subs, err := d.store.ConnectorEventSubscriptions(d.lifetime)
-		if err != nil {
-			slog.Warn("mcp_events_load_failed", "error", err)
+	go resumeEventSubscriptions(d.lifetime, eventStorageRetry, d.store.ConnectorEventSubscriptions, d.ensure)
+}
+
+func resumeEventSubscriptions(ctx context.Context, delay time.Duration, list func(context.Context) ([]core.ConnectorEventSubscription, error), ensure func(string)) {
+	for ctx.Err() == nil {
+		subs, err := list(ctx)
+		if err == nil {
+			for _, sub := range subs {
+				ensure(sub.ID)
+			}
 			return
 		}
-		for _, sub := range subs {
-			d.ensure(sub.ID)
+		if ctx.Err() == nil {
+			slog.Warn("mcp_events_load_failed", "error", err)
 		}
-	}()
+		if !sleepCtx(ctx, delay) {
+			return
+		}
+	}
 }
 
 func (d *eventDispatcher) ensure(id string) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if _, ok := d.running[id]; ok || d.lifetime.Err() != nil {
+	if d.lifetime.Err() != nil {
 		return
 	}
+	if loop := d.running[id]; loop != nil {
+		// Reuse the existing loop. If it is already on its way out,
+		// the newly stored subscription must still get a dispatcher.
+		loop.restart = true
+		return
+	}
+	d.startLoopLocked(id)
+}
+
+func (d *eventDispatcher) startLoopLocked(id string) {
 	ctx, cancel := context.WithCancel(d.lifetime)
-	d.running[id] = cancel
+	loop := &eventLoop{cancel: cancel}
+	d.running[id] = loop
 	go func() {
 		defer func() {
-			d.mu.Lock()
-			delete(d.running, id)
-			d.mu.Unlock()
 			cancel()
+			d.mu.Lock()
+			defer d.mu.Unlock()
+			delete(d.running, id)
+			if loop.restart && d.lifetime.Err() == nil {
+				d.startLoopLocked(id)
+			}
 		}()
 		d.run(ctx, id)
 	}()
@@ -332,9 +374,29 @@ func (d *eventDispatcher) ensure(id string) {
 func (d *eventDispatcher) stop(id string) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if cancel, ok := d.running[id]; ok {
-		cancel()
+	if loop := d.running[id]; loop != nil {
+		loop.restart = false
+		loop.cancel()
 	}
+}
+
+func eventExpired(sub core.ConnectorEventSubscription, now time.Time) bool {
+	return !sub.ExpiresAt.IsZero() && !now.Before(sub.ExpiresAt)
+}
+
+// Recheck under the write-order lock before deleting: a concurrent refresh may
+// have replaced the expired observation while this loop prepared to stop.
+func (d *eventDispatcher) expire(ctx context.Context, id string) (bool, error) {
+	d.lifecycle.Lock()
+	defer d.lifecycle.Unlock()
+	current, ok, err := d.store.ConnectorEventSubscriptionByID(ctx, id)
+	if err != nil || !ok {
+		return !ok, err
+	}
+	if !eventExpired(current, d.now()) {
+		return false, nil
+	}
+	return true, d.store.DeleteConnectorEventSubscription(ctx, current.CredentialID, id)
 }
 
 func sleepCtx(ctx context.Context, wait time.Duration) bool {
@@ -353,6 +415,9 @@ func sleepCtx(ctx context.Context, wait time.Duration) bool {
 // delivers one event per burst.
 func (d *eventDispatcher) run(ctx context.Context, id string) {
 	sub, ok, err := d.store.ConnectorEventSubscriptionByID(ctx, id)
+	for err != nil && sleepCtx(ctx, eventStorageRetry) {
+		sub, ok, err = d.store.ConnectorEventSubscriptionByID(ctx, id)
+	}
 	if err != nil || !ok {
 		return
 	}
@@ -376,9 +441,12 @@ func (d *eventDispatcher) run(ctx context.Context, id string) {
 		if !ok {
 			return
 		}
-		if !sub.ExpiresAt.IsZero() && d.now().After(sub.ExpiresAt) {
-			_ = d.store.DeleteConnectorEventSubscription(ctx, sub.CredentialID, sub.ID)
-			return
+		if eventExpired(sub, d.now()) {
+			gone, err := d.expire(ctx, id)
+			if (err == nil && gone) || (err != nil && !sleepCtx(ctx, eventStorageRetry)) {
+				return
+			}
+			continue
 		}
 		items, head, paused, err := d.store.ConnectorWorkerAttention(ctx, sub, eventPageLimit)
 		if errors.Is(err, core.ErrConnectorEventAccess) {
@@ -415,11 +483,11 @@ func (d *eventDispatcher) run(ctx context.Context, id string) {
 		if first.IsZero() {
 			first, last = now, now
 		}
-		due := last.Add(eventSettle)
-		if capAt := first.Add(eventSettleCap); capAt.Before(due) {
+		due := last.Add(d.settle)
+		if capAt := first.Add(d.settleCap); capAt.Before(due) {
 			due = capAt
 		}
-		if next := lastDelivery.Add(eventMinInterval); next.After(due) {
+		if next := lastDelivery.Add(d.minInterval); next.After(due) {
 			due = next
 		}
 		if paused {
@@ -487,7 +555,25 @@ func (d *eventDispatcher) deliver(ctx context.Context, sub core.ConnectorEventSu
 	eventID := "evt_" + strings.TrimPrefix(sub.ID, "sub_") + "_" + strconv.FormatInt(items[len(items)-1].Sequence, 10)
 	body, _ := json.Marshal(map[string]any{"eventId": eventID, "name": attentionEvent, "timestamp": d.now().UTC().Format(time.RFC3339),
 		"data": d.attentionPayload(ctx, sub, items), "cursor": nil})
-	for attempt := 0; ; attempt++ {
+	for attempt := 0; ctx.Err() == nil; {
+		current, ok, err := d.store.ConnectorEventSubscriptionByID(ctx, sub.ID)
+		if err != nil {
+			if !sleepCtx(ctx, eventStorageRetry) {
+				return false
+			}
+			continue
+		}
+		if !ok {
+			return false
+		}
+		sub = current
+		if eventExpired(sub, d.now()) {
+			gone, err := d.expire(ctx, sub.ID)
+			if (err == nil && gone) || (err != nil && !sleepCtx(ctx, eventStorageRetry)) {
+				return false
+			}
+			continue
+		}
 		status, err := d.post(ctx, sub, eventID, body)
 		switch {
 		case err == nil && status/100 == 2:
@@ -504,12 +590,9 @@ func (d *eventDispatcher) deliver(ctx context.Context, sub core.ConnectorEventSu
 		if !sleepCtx(ctx, eventRetryDelays[attempt]) {
 			return false
 		}
-		if current, ok, err := d.store.ConnectorEventSubscriptionByID(ctx, sub.ID); err == nil && !ok {
-			return false
-		} else if err == nil {
-			sub = current
-		}
+		attempt++
 	}
+	return false
 }
 
 func errString(err error) string {
@@ -543,6 +626,11 @@ func (d *eventDispatcher) signingSecrets(sub core.ConnectorEventSubscription) []
 }
 
 func (d *eventDispatcher) post(ctx context.Context, sub core.ConnectorEventSubscription, id string, body []byte) (int, error) {
+	if !sub.ExpiresAt.IsZero() {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithDeadline(ctx, sub.ExpiresAt)
+		defer cancel()
+	}
 	return d.send(ctx, sub.CallbackURL, d.signingSecrets(sub), sub.ID, id, body, nil)
 }
 
@@ -575,10 +663,7 @@ func (d *eventDispatcher) send(ctx context.Context, callback string, secrets []s
 // caching success per credential and callback URL.
 func (d *eventDispatcher) verify(ctx context.Context, credential, callback, secret, subscription string) error {
 	cacheKey := credential + "\x00" + callback
-	d.mu.Lock()
-	at, ok := d.verified[cacheKey]
-	d.mu.Unlock()
-	if ok && d.now().Before(at.Add(eventVerificationTTL)) {
+	if d.callbackRecentlyVerified(cacheKey) {
 		return nil
 	}
 	raw := make([]byte, 24)
@@ -601,10 +686,38 @@ func (d *eventDispatcher) verify(ctx context.Context, credential, callback, secr
 	if status/100 != 2 || json.Unmarshal(response, &answer) != nil || subtle.ConstantTimeCompare([]byte(answer.Challenge), []byte(challenge)) != 1 {
 		return errors.New("challenge_failed")
 	}
-	d.mu.Lock()
-	d.verified[cacheKey] = d.now()
-	d.mu.Unlock()
+	d.recordCallbackVerification(cacheKey)
 	return nil
+}
+
+func (d *eventDispatcher) callbackRecentlyVerified(key string) bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	at, ok := d.verified[key]
+	if !ok || !d.now().Before(at.Add(eventVerificationTTL)) {
+		delete(d.verified, key)
+		return false
+	}
+	return true
+}
+
+func (d *eventDispatcher) recordCallbackVerification(key string) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	now := d.now()
+	var oldestKey string
+	var oldest time.Time
+	for candidate, at := range d.verified {
+		if !now.Before(at.Add(eventVerificationTTL)) {
+			delete(d.verified, candidate)
+		} else if oldest.IsZero() || at.Before(oldest) {
+			oldestKey, oldest = candidate, at
+		}
+	}
+	if _, ok := d.verified[key]; !ok && len(d.verified) >= eventVerificationLimit {
+		delete(d.verified, oldestKey)
+	}
+	d.verified[key] = now
 }
 
 func publicAddress(ip netip.Addr) bool {
@@ -623,6 +736,7 @@ func publicAddress(ip netip.Addr) bool {
 // newCallbackClient dials only public addresses it resolved itself, keeps the
 // hostname for TLS and never follows redirects.
 func newCallbackClient() *http.Client {
+	allowPrivate, roots := allowPrivateEventCallbacks, eventCallbackRoots
 	dialer := &net.Dialer{Timeout: 5 * time.Second}
 	transport := &http.Transport{
 		Proxy: nil,
@@ -636,13 +750,13 @@ func newCallbackClient() *http.Client {
 				return nil, err
 			}
 			for _, ip := range addresses {
-				if allowPrivateEventCallbacks || publicAddress(ip) {
+				if allowPrivate || publicAddress(ip) {
 					return dialer.DialContext(ctx, network, net.JoinHostPort(ip.Unmap().String(), port))
 				}
 			}
 			return nil, errors.New("callback host has no public address")
 		},
-		TLSClientConfig:       &tls.Config{RootCAs: eventCallbackRoots, MinVersion: tls.VersionTLS12},
+		TLSClientConfig:       &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12},
 		TLSHandshakeTimeout:   5 * time.Second,
 		ResponseHeaderTimeout: eventDeliveryTimeout,
 		MaxIdleConns:          8,

@@ -31,13 +31,22 @@ func testCollectionWaitAdmission(t *testing.T, duration time.Duration, wantFinal
 	defer cancel()
 	beforeWait := f.store.DB().Stats().WaitCount
 	finalRead := make(chan struct{}, 1)
+	recovered := make(chan struct{}, 1)
 	done := make(chan collectionWaitResult, 1)
 	go func() {
 		value, err := e.waitWithReadAdmission(ctx, scope, receipt.ID, duration, func(ctx context.Context, deadline time.Time, read func(context.Context) error) error {
 			if deadline.IsZero() {
 				finalRead <- struct{}{}
 			}
-			return core.RetryReadAdmission(ctx, deadline, read)
+			attempts := 0
+			err := core.RetryReadAdmission(ctx, deadline, func(ctx context.Context) error {
+				attempts++
+				return read(ctx)
+			})
+			if err == nil && !deadline.IsZero() && attempts > 1 {
+				recovered <- struct{}{}
+			}
+			return err
 		})
 		done <- collectionWaitResult{value, err}
 	}()
@@ -69,13 +78,32 @@ func testCollectionWaitAdmission(t *testing.T, duration time.Duration, wantFinal
 	if err = conn.Close(); err != nil {
 		t.Fatal(err)
 	}
+	if !wantFinal {
+		// A successful queued read keeps Wait subscribed. Observe the real
+		// retry returning successfully, then detach the caller normally.
+		select {
+		case <-recovered:
+		case got := <-done:
+			t.Fatalf("wait ended before its retry succeeded: %v", got.err)
+		case <-time.After(2 * time.Second):
+			t.Fatal("retry did not recover the queued operation")
+		}
+		cancel()
+	}
 	select {
 	case got := <-done:
-		if got.err != nil || got.operation.State != "queued" || got.operation.ID != receipt.ID {
-			t.Fatal("wrong recovered result", got.err)
+		if wantFinal {
+			if got.err != nil || got.operation.State != "queued" || got.operation.ID != receipt.ID {
+				t.Fatal("wrong recovered result", got.err)
+			}
+		} else {
+			collectionStoreCode(t, got.err, "overloaded")
+			if got.operation.ID != "" {
+				t.Fatal("detached caller received an operation")
+			}
 		}
 	case <-time.After(2 * time.Second):
-		t.Fatal("read recovery exceeded original wait")
+		t.Fatal("recovered wait did not return")
 	}
 	select {
 	case <-finalRead:

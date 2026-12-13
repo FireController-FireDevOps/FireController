@@ -224,7 +224,7 @@ func connectorToolServer(stdioBinding profile.Binding, remote *remoteMCP, multiP
 			} else {
 				stop := context.AfterFunc(connector.lifetime, cancel)
 				defer stop()
-				if timeout > 15*time.Second || args.waitMS > 0 {
+				if tool.name == "wait_for_messages" || timeout > 15*time.Second || args.waitMS > 0 {
 					select {
 					case remote.waits <- struct{}{}:
 						defer func() { <-remote.waits }()

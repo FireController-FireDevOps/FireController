@@ -40,9 +40,11 @@ func TestRemoteConnectorEvents(t *testing.T) {
 		events <- receivedEvent{r.Header.Clone(), body}
 	}))
 	t.Cleanup(receiver.Close)
-	mcpadapter.UseTestEventCallbacks(receiver.Client().Transport.(*http.Transport).TLSClientConfig.RootCAs)
+	releaseBurst, restoreCallbacks := mcpadapter.UseTestEventCallbacks(receiver.Client().Transport.(*http.Transport).TLSClientConfig.RootCAs)
+	defer restoreCallbacks()
 
 	f, service, _, _, _ := connectorFixture(t)
+	restoreCallbacks()
 	if err := f.store.EnsureConnectorEventsSchema(t.Context()); err != nil {
 		t.Fatal(err)
 	}
@@ -107,6 +109,7 @@ func TestRemoteConnectorEvents(t *testing.T) {
 
 	apiRequest(t, f.handler, "POST", "/api/v1/projects/"+f.project+"/messages", f.admin, "event-message-1", f.sender, `{"recipient_worker_id":"`+f.recipient+`","body":"Private body one"}`, 201)
 	apiRequest(t, f.handler, "POST", "/api/v1/projects/"+f.project+"/messages", f.admin, "event-message-2", f.sender, `{"recipient_worker_id":"`+f.recipient+`","body":"Private body two"}`, 201)
+	releaseBurst()
 	var got receivedEvent
 	select {
 	case got = <-events:

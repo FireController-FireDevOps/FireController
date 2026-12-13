@@ -316,7 +316,8 @@ func (a *api) replaceConnectorWorkers(w http.ResponseWriter, r *http.Request) {
 	}{expected, workers}
 	value, err := a.store.Mutate(r.Context(), scope, core.Mutation{Operation: "credentials.connector_workers.replace", Target: id, Key: k, Request: input}, func(ctx context.Context, tx *sql.Tx) (any, error) {
 		rows, err := tx.QueryContext(ctx, `SELECT b.worker_id FROM connector_credentials b JOIN credentials c ON c.id=b.credential_id
-			WHERE b.credential_id=? AND b.project_id=? AND c.is_admin=0 AND c.revoked=0 ORDER BY b.worker_id`, id, scope.ProjectID)
+			JOIN grants g ON g.credential_id=b.credential_id AND g.project_id=b.project_id
+			WHERE b.credential_id=? AND b.project_id=? AND c.is_admin=0 AND c.revoked=0 AND g.can_read=1 ORDER BY b.worker_id`, id, scope.ProjectID)
 		if err != nil {
 			return nil, err
 		}
