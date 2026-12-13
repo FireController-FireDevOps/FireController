@@ -128,7 +128,7 @@ func reservedPath(path string) bool {
 }
 
 func uiRoute(path string) bool {
-	if path == "/" {
+	if path == "/" || path == "/oauth/authorize" || path == "/oauth/apps" {
 		return true
 	}
 	parts := strings.Split(strings.TrimPrefix(path, "/"), "/")

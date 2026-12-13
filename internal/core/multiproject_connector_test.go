@@ -122,7 +122,6 @@ func TestMultiProjectConnectorBindingsBoundedImmutableAndActive(t *testing.T) {
 	for _, statement := range []string{
 		`UPDATE connector_credentials SET worker_id='other-worker' WHERE project_id='project-00'`,
 		`UPDATE connector_credentials SET project_id='project-16' WHERE project_id='project-00'`,
-		`DELETE FROM connector_credentials WHERE project_id='project-00'`,
 		`INSERT INTO connector_credentials VALUES('connector','project-00','worker')`,
 		`INSERT INTO connector_credentials VALUES('connector','project-16','worker')`,
 	} {

@@ -1,0 +1,53 @@
+package core
+
+import "context"
+
+const OAuthDomain = "oauth"
+const RemoteSchemaVersion = 1
+
+var oauthSchema = []SchemaObject{
+	{Type: "table", Name: "oauth_clients", Table: "oauth_clients", SQL: `CREATE TABLE oauth_clients(client_id TEXT PRIMARY KEY,secret_sha256 TEXT NOT NULL,auth_method TEXT NOT NULL CHECK(auth_method IN('none','client_secret_post','client_secret_basic')),client_name TEXT NOT NULL,redirect_uris_json TEXT NOT NULL,created_at TEXT NOT NULL)`},
+	{Type: "table", Name: "oauth_grants", Table: "oauth_grants", SQL: `CREATE TABLE oauth_grants(id TEXT PRIMARY KEY,client_id TEXT NOT NULL REFERENCES oauth_clients(client_id),credential_id TEXT NOT NULL UNIQUE REFERENCES credentials(id),refresh_sha256 TEXT NOT NULL UNIQUE,previous_refresh_sha256 TEXT NOT NULL,rotated_at TEXT NOT NULL,refresh_expires_at TEXT NOT NULL,created_at TEXT NOT NULL,last_used_at TEXT NOT NULL,revoked INTEGER NOT NULL CHECK(revoked IN(0,1)))`},
+	{Type: "table", Name: "oauth_access_tokens", Table: "oauth_access_tokens", SQL: `CREATE TABLE oauth_access_tokens(token_sha256 TEXT PRIMARY KEY,grant_id TEXT NOT NULL REFERENCES oauth_grants(id),expires_at TEXT NOT NULL)`},
+	{Type: "index", Name: "oauth_grants_previous", Table: "oauth_grants", SQL: `CREATE INDEX oauth_grants_previous ON oauth_grants(previous_refresh_sha256)`},
+	{Type: "index", Name: "oauth_access_expiry", Table: "oauth_access_tokens", SQL: `CREATE INDEX oauth_access_expiry ON oauth_access_tokens(expires_at)`},
+}
+
+var connectorEventsSchema = []SchemaObject{
+	{Type: "table", Name: "connector_event_subscriptions", Table: "connector_event_subscriptions", SQL: `CREATE TABLE connector_event_subscriptions(
+ id TEXT PRIMARY KEY,
+ credential_id TEXT NOT NULL REFERENCES credentials(id),
+ project_id TEXT NOT NULL,
+ worker_id TEXT NOT NULL,
+ event_name TEXT NOT NULL,
+ arguments_json TEXT NOT NULL,
+ callback_url TEXT NOT NULL,
+ secret TEXT NOT NULL,
+ previous_secret TEXT NOT NULL,
+ rotated_at TEXT NOT NULL,
+ expires_at TEXT NOT NULL,
+ after_sequence INTEGER NOT NULL CHECK (after_sequence >= 0),
+ created_at TEXT NOT NULL,
+ updated_at TEXT NOT NULL,
+ FOREIGN KEY (project_id,worker_id) REFERENCES workers(project_id,id)
+)`},
+	{Type: "index", Name: "connector_event_subscriptions_credential", Table: "connector_event_subscriptions", SQL: `CREATE INDEX connector_event_subscriptions_credential ON connector_event_subscriptions(credential_id)`},
+}
+
+func remoteSchemaMatch(stored, authored string) bool { return stored == authored }
+
+func (s *Store) EnsureOAuthSchema(ctx context.Context) error {
+	return s.EnsureCurrentSchema(ctx, OAuthDomain, RemoteSchemaVersion, oauthSchema, remoteSchemaMatch, nil)
+}
+
+func (s *Store) EnsureConnectorEventsSchema(ctx context.Context) error {
+	return s.EnsureCurrentSchema(ctx, ConnectorEventsDomain, RemoteSchemaVersion, connectorEventsSchema, remoteSchemaMatch, nil)
+}
+
+func ValidateOAuthSchema(ctx context.Context, q querier) error {
+	return ValidateSchemaObjects(ctx, q, OAuthDomain, oauthSchema, remoteSchemaMatch)
+}
+
+func ValidateConnectorEventsSchema(ctx context.Context, q querier) error {
+	return ValidateSchemaObjects(ctx, q, ConnectorEventsDomain, connectorEventsSchema, remoteSchemaMatch)
+}

@@ -8,7 +8,7 @@ import (
 	"strings"
 )
 
-// MaxConnectorProjects bounds the immutable project bindings of one connector.
+// MaxConnectorProjects bounds the project bindings of one connector.
 const MaxConnectorProjects = 16
 
 const MaxConnectorWorkers = 16
@@ -26,8 +26,6 @@ func ConnectorCredentialSchemaSQL() []string {
 		FOREIGN KEY (credential_id,project_id) REFERENCES grants(credential_id,project_id)
 	)`,
 		`CREATE TRIGGER connector_binding_update BEFORE UPDATE ON connector_credentials
-	BEGIN SELECT RAISE(ABORT, 'immutable connector binding'); END`,
-		`CREATE TRIGGER connector_binding_delete BEFORE DELETE ON connector_credentials
 	BEGIN SELECT RAISE(ABORT, 'immutable connector binding'); END`,
 		`CREATE TRIGGER connector_binding_insert BEFORE INSERT ON connector_credentials
 	WHEN EXISTS (SELECT 1 FROM connector_credentials WHERE credential_id=NEW.credential_id AND project_id=NEW.project_id AND (worker_id=NEW.worker_id OR worker_id='*' OR NEW.worker_id='*'))
@@ -55,12 +53,11 @@ func validateConnectorCredentialSchema(ctx context.Context, q projectHandleReade
 	if !valid {
 		return Fail("schema_invalid", "The connector credential schema is missing or incompatible.", 500)
 	}
-	err = q.QueryRowContext(ctx, `SELECT COUNT(*)=3 AND COALESCE(SUM(CASE
+	err = q.QueryRowContext(ctx, `SELECT COUNT(*)=2 AND COALESCE(SUM(CASE
 		WHEN name='connector_binding_update' AND sql=? THEN 1
-		WHEN name='connector_binding_delete' AND sql=? THEN 1
 		WHEN name='connector_binding_insert' AND sql=? THEN 1
-		ELSE 0 END),0)=3 FROM sqlite_schema WHERE type='trigger' AND tbl_name=?`,
-		objects[1], objects[2], objects[3], table).Scan(&valid)
+		ELSE 0 END),0)=2 FROM sqlite_schema WHERE type='trigger' AND tbl_name=?`,
+		objects[1], objects[2], table).Scan(&valid)
 	if err != nil {
 		return storageError(err)
 	}
@@ -91,7 +88,7 @@ type ConnectorBinding struct {
 }
 
 // ConnectorAccess contains only currently usable bindings. MultiProject is based
-// on all immutable bindings, so losing access cannot restore legacy routing.
+// on all retained bindings, so losing access cannot restore legacy routing.
 type ConnectorAccess struct {
 	Bindings     []ConnectorBinding
 	MultiProject bool
@@ -146,9 +143,10 @@ func validBearerToken(token string) bool {
 
 func currentCredential(ctx context.Context, q querier, hash string) (bearerCredential, error) {
 	var c bearerCredential
+	condition, arguments := credentialMatch(hash)
 	err := q.QueryRowContext(ctx, `SELECT c.id,c.principal_id,c.is_admin,
 		EXISTS(SELECT 1 FROM connector_credentials b WHERE b.credential_id=c.id)
-		FROM credentials c WHERE c.token_sha256=? AND c.revoked=0`, hash).Scan(&c.id, &c.principal, &c.admin, &c.connector)
+		FROM credentials c WHERE `+condition+` AND c.revoked=0`, arguments...).Scan(&c.id, &c.principal, &c.admin, &c.connector)
 	if errors.Is(err, sql.ErrNoRows) {
 		return bearerCredential{}, invalidBearer()
 	}
@@ -203,7 +201,7 @@ func (s *Store) AuthenticateConnector(r *http.Request) (ConnectorAccess, string,
 // ReauthorizeConnector checks the original binding and its current access
 // before returning a tool result to the authenticated caller.
 func (s *Store) ReauthorizeConnector(ctx context.Context, token string, binding ConnectorBinding) error {
-	c, err := currentCredential(ctx, s.db, tokenHash(token))
+	c, err := currentCredential(ctx, s.db, bearerHash(token))
 	if err != nil {
 		return err
 	}
@@ -222,6 +220,8 @@ func (s *Store) ReauthorizeConnector(ctx context.Context, token string, binding 
 func (s *Store) connectorAccess(ctx context.Context, token string) (ConnectorAccess, error) {
 	// Count distinct retained projects before filtering live grants. Retired
 	// workers and revoked project grants cannot change the connector mode.
+	condition, arguments := credentialMatch(bearerHash(token))
+	arguments = append(arguments, maxActingWorkers, MaxConnectorProjects*maxActingWorkers+1)
 	rows, err := s.db.QueryContext(ctx, `WITH available AS (
 		SELECT b.project_id,w.id,g.can_write,g.can_manage,
 		(SELECT count(DISTINCT all_bindings.project_id) FROM connector_credentials all_bindings WHERE all_bindings.credential_id=c.id) AS project_count,
@@ -229,10 +229,10 @@ func (s *Store) connectorAccess(ctx context.Context, token string) (ConnectorAcc
 		FROM credentials c JOIN connector_credentials b ON b.credential_id=c.id
 		JOIN grants g ON g.credential_id=b.credential_id AND g.project_id=b.project_id
 		JOIN workers w ON w.project_id=b.project_id AND (w.id=b.worker_id OR b.worker_id='*')
-		WHERE c.token_sha256=? AND c.revoked=0 AND c.is_admin=0 AND g.can_read=1
+		WHERE `+condition+` AND c.revoked=0 AND c.is_admin=0 AND g.can_read=1
 		AND NOT EXISTS(SELECT 1 FROM worker_retirements r WHERE r.project_id=w.project_id AND r.worker_id=w.id)
 	) SELECT project_id,id,can_write,can_manage,project_count FROM available
-	WHERE worker_order<=? ORDER BY project_id,id LIMIT ?`, tokenHash(token), maxActingWorkers, MaxConnectorProjects*maxActingWorkers+1)
+	WHERE worker_order<=? ORDER BY project_id,id LIMIT ?`, arguments...)
 	if err != nil {
 		return ConnectorAccess{}, storageError(err)
 	}

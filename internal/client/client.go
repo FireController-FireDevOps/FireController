@@ -62,6 +62,25 @@ func newClient(ctx context.Context, binding profile.Binding, pool *TransportPool
 	if err != nil {
 		return nil, err
 	}
+	return connect(ctx, identity, base, token, binding.CredentialFile, pool)
+}
+
+// NewConnector uses a request-owned bearer and the daemon's bound loopback
+// listener. The returned tool context keeps the externally visible identity.
+func NewConnector(ctx context.Context, identity profile.Context, destination, token string, pool *TransportPool) (*Client, error) {
+	base, err := url.Parse(destination)
+	if err != nil || !safeURL(base, destination) || base.Scheme != "http" || !net.ParseIP(base.Hostname()).IsLoopback() || base.Port() == "" || base.Path != "" ||
+		token == "" || !cleanText(identity.Profile, 256) || !validID(identity.InstanceID) || !validID(identity.ProjectID) || !validID(identity.WorkerID) {
+		return nil, fail("binding_invalid", "The connector requires explicit identities and a loopback service address.", "Check the connector binding.", 0)
+	}
+	return connect(ctx, identity, base, token, "", pool)
+}
+
+func connect(ctx context.Context, identity profile.Context, base *url.URL, token, credentialFile string, pool *TransportPool) (*Client, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, contextError(err)
+	}
+	var err error
 	var transport *http.Transport
 	var sessionID string
 	if pool == nil {
@@ -72,7 +91,7 @@ func newClient(ctx context.Context, binding profile.Binding, pool *TransportPool
 			return nil, err
 		}
 	}
-	c := &Client{identity: identity, base: base, token: token, credentialFile: binding.CredentialFile, transport: transport, borrowedTransport: pool != nil, sessionID: sessionID, http: &http.Client{Transport: transport, Timeout: requestTimeout, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
+	c := &Client{identity: identity, base: base, token: token, credentialFile: credentialFile, transport: transport, borrowedTransport: pool != nil, sessionID: sessionID, http: &http.Client{Transport: transport, Timeout: requestTimeout, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
 	var instance struct {
 		InstanceID string `json:"instance_id"`
 	}
@@ -691,7 +710,7 @@ func safeCode(value string) bool {
 	return true
 }
 func (c *Client) sensitive(value string) bool {
-	return strings.Contains(value, c.token) || strings.Contains(value, c.credentialFile)
+	return strings.Contains(value, c.token) || c.credentialFile != "" && strings.Contains(value, c.credentialFile)
 }
 func (c *Client) safeDetails(value any, code string) any {
 	if code == "review_busy" {

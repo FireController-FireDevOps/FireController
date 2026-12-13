@@ -20,9 +20,12 @@ import (
 	"github.com/benhook1013/FireController/internal/backup"
 	"github.com/benhook1013/FireController/internal/coordimport"
 	"github.com/benhook1013/FireController/internal/core"
+	"github.com/benhook1013/FireController/internal/historycollect"
 	"github.com/benhook1013/FireController/internal/inbox"
 	"github.com/benhook1013/FireController/internal/instancehealth"
 	"github.com/benhook1013/FireController/internal/jobs"
+	"github.com/benhook1013/FireController/internal/mcpadapter"
+	"github.com/benhook1013/FireController/internal/oauth"
 	"github.com/benhook1013/FireController/internal/opvars"
 	"github.com/benhook1013/FireController/internal/presentation"
 	"github.com/benhook1013/FireController/internal/projectmap"
@@ -61,6 +64,13 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) (exitCode
 	flags.SetOutput(stderr)
 	dataDir := flags.String("data-dir", "", "private local data directory (required)")
 	listen := flags.String("listen", "127.0.0.1:8080", "loopback HTTP listen address")
+	var remoteMCP mcpadapter.RemoteConfig
+	flags.StringVar(&remoteMCP.Origin, "remote-mcp-origin", "", "canonical HTTPS origin for worker-bound Streamable HTTP")
+	flags.Func("remote-mcp-allowed-origin", "additional permitted HTTPS Origin header (repeatable)", func(origin string) error {
+		remoteMCP.AllowedOrigins = append(remoteMCP.AllowedOrigins, origin)
+		return nil
+	})
+	enableHistoryCollection := flags.Bool("history-collection", false, "enable read-only acquisition of explicitly selected GitHub history")
 	tokenFile := flags.String("github-token-file", "", "optional private GitHub credential file")
 	reviewCatalog := flags.String("review-catalog", "", "optional private native CLI capability catalog")
 	backupDestination := flags.String("backup-destination", "", "explicit managed backup root")
@@ -77,6 +87,10 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) (exitCode
 	}
 	if flags.NArg() != 0 || *dataDir == "" || !loopback(*listen) {
 		diagnostic(stderr, "configuration_invalid", "Provide --data-dir and a loopback --listen address.")
+		return 2
+	}
+	if err := remoteMCP.Validate(); err != nil {
+		diagnostic(stderr, "configuration_invalid", err.Error())
 		return 2
 	}
 	migrationTimeout, parseErr := time.ParseDuration(*schemaMigrationTimeout)
@@ -135,6 +149,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) (exitCode
 	}
 	var catalog reviewruntime.Catalog
 	var resolver server.RepositoryResolver
+	var historyProvider historycollect.Provider
+	var historyFingerprint string
 	if !recovery.ProvidersHeld {
 		catalog, err = reviewruntime.LoadCatalog(*reviewCatalog)
 		if err != nil {
@@ -145,6 +161,13 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) (exitCode
 		if err != nil {
 			diagnosticError(stderr, err)
 			return 3
+		}
+		if *enableHistoryCollection {
+			historyProvider, historyFingerprint, err = server.GitHubHistoryReader(*tokenFile)
+			if err != nil {
+				diagnosticError(stderr, err)
+				return 3
+			}
 		}
 	}
 	address := *listen
@@ -174,7 +197,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) (exitCode
 		diagnosticError(stderr, err)
 		return 3
 	}
-	for _, ensure := range []func(context.Context, *core.Store) error{inbox.EnsureRolesSchema, coordimport.EnsureSchema, opvars.EnsureSchema, tracking.EnsureSchema} {
+	for _, ensure := range []func(context.Context, *core.Store) error{inbox.EnsureRolesSchema, coordimport.EnsureSchema, opvars.EnsureSchema, tracking.EnsureSchema, historycollect.EnsureSchema} {
 		if err = ensure(ctx, store); err != nil {
 			diagnosticError(stderr, err)
 			return 3
@@ -202,6 +225,12 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) (exitCode
 		diagnosticError(stderr, err)
 		return 3
 	}
+	for _, ensure := range []func(context.Context) error{store.EnsureOAuthSchema, store.EnsureConnectorEventsSchema} {
+		if err = ensure(ctx); err != nil {
+			diagnosticError(stderr, err)
+			return 3
+		}
+	}
 	if err = backup.EnsureManagedSchema(ctx, store); err != nil {
 		diagnosticError(stderr, err)
 		return 3
@@ -218,7 +247,13 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) (exitCode
 		diagnosticError(stderr, err)
 		return 3
 	}
+	collection, err := historycollect.New(store, historyProvider, historyFingerprint, historycollect.WithWaitLifetime(resultWaitLifetime))
+	if err != nil {
+		diagnosticError(stderr, err)
+		return 3
+	}
 	mux := newDaemonRoutes(ctx, store, execution, server.WithRepositoryResolver(resolver), server.WithBrowser(webui.Handler()))
+	collection.Register(mux)
 	var listenConfig net.ListenConfig
 	listener, err := listenConfig.Listen(ctx, "tcp", address)
 	if err != nil {
@@ -230,6 +265,17 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) (exitCode
 		return 2
 	}
 	defer listener.Close()
+	if remoteMCP.Origin != "" {
+		handler, closeRemote, err := mcpadapter.NewRemoteHandler(ctx, store, remoteMCP, listener.Addr().String())
+		if err != nil {
+			diagnostic(stderr, "configuration_invalid", err.Error())
+			return 3
+		}
+		defer closeRemote()
+		mux.Handle("/mcp", handler)
+		oauth.New(store, remoteMCP.Origin).Register(mux)
+	}
+
 	reviewCtx, cancelReviews := context.WithCancel(ctx)
 	var reviewDone <-chan error
 	if !recovery.ProvidersHeld {
@@ -261,6 +307,30 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) (exitCode
 		cancelReviews()
 		if err := waitBackupWorker(backupDone, 12*time.Second); err != nil {
 			diagnosticError(stderr, err)
+			exitCode = 3
+		}
+	}()
+	var collectionDone <-chan error
+	if historyProvider != nil {
+		collectionDone, err = collection.Run(reviewCtx)
+		if err != nil {
+			diagnosticError(stderr, err)
+			return 3
+		}
+	}
+	defer func() {
+		cancelReviews()
+		if collectionDone == nil {
+			return
+		}
+		select {
+		case err := <-collectionDone:
+			if err != nil {
+				diagnosticError(stderr, err)
+				exitCode = 3
+			}
+		case <-time.After(12 * time.Second):
+			diagnostic(stderr, "shutdown_failed", "History collection did not settle within the shutdown budget.")
 			exitCode = 3
 		}
 	}()
@@ -308,6 +378,19 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) (exitCode
 		}
 		if shutdownErr != nil || ctx.Err() == nil {
 			diagnostic(stderr, "review_execution_stopped", "The native review supervisor stopped unexpectedly.")
+			return 3
+		}
+	case collectionErr := <-collectionDone:
+		cancelOperationWaits()
+		cancelReviews()
+		shutdownErr := shutdownHTTPServer(srv, httpShutdownDrainBudget)
+		<-done
+		if collectionErr != nil {
+			diagnosticError(stderr, collectionErr)
+			return 3
+		}
+		if shutdownErr != nil || ctx.Err() == nil {
+			diagnostic(stderr, "history_collection_stopped", "The history collection worker stopped unexpectedly.")
 			return 3
 		}
 	}

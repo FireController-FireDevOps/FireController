@@ -145,7 +145,7 @@ func (s *Store) authenticate(r *http.Request) (Scope, error) {
 	if err != nil {
 		return Scope{}, err
 	}
-	scope := Scope{ProjectID: r.PathValue("project_id"), WorkerID: r.Header.Get("X-FC-Worker"), tokenHash: tokenHash(token), instanceID: s.instanceID}
+	scope := Scope{ProjectID: r.PathValue("project_id"), WorkerID: r.Header.Get("X-FC-Worker"), tokenHash: bearerHash(token), instanceID: s.instanceID}
 	credential, err := currentCredential(r.Context(), s.db, scope.tokenHash)
 	if err != nil {
 		return Scope{}, err
@@ -235,6 +235,9 @@ func (s *Store) authorize(ctx context.Context, q querier, scope Scope, permissio
 			return Fail("forbidden", "The credential does not grant this project operation.", 403)
 		}
 		// currentConnectorAccess already requires an active bound worker.
+		if permission != "read" && !scope.allowArchived {
+			return checkProjectNotArchived(ctx, q, scope.ProjectID)
+		}
 		return nil
 	}
 	if permission == "admin" && !credential.admin && scope.ProjectID == "" {
@@ -255,6 +258,11 @@ func (s *Store) authorize(ctx context.Context, q querier, scope Scope, permissio
 			}
 			if err != nil {
 				return storageError(err)
+			}
+		}
+		if permission != "read" && !scope.allowArchived {
+			if err := checkProjectNotArchived(ctx, q, scope.ProjectID); err != nil {
+				return err
 			}
 		}
 		if scope.WorkerID != "" {

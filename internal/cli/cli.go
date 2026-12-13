@@ -46,6 +46,7 @@ type options struct {
 }
 
 type invocation struct {
+	history                *historyInvocation
 	ownerManagement        *ownerManagementInvocation
 	includeRetired         bool
 	ciWatch                *ciWatchInvocation
@@ -102,6 +103,11 @@ func RunContext(ctx context.Context, args []string, env map[string]string, stdou
 			action = "Use fc reviews " + call.subcommand + " --help."
 		}
 		return report(stderr, ExitUsage, "invalid_arguments", "The command or its arguments are not supported.", action)
+	}
+	if call.history != nil && call.history.operation == "export-page" {
+		if err := prepareHistoryExport(call.history.output); err != nil {
+			return reportClientError(stderr, err, ctx)
+		}
 	}
 	if call.ownerManagement != nil {
 		if err := prepareOwnerManagement(ctx, call.ownerManagement); err != nil {
@@ -215,6 +221,9 @@ func RunContext(ctx context.Context, args []string, env map[string]string, stdou
 	if call.reviewRun != nil {
 		timeout = client.ReviewOperationBudget(call.reviewRun.waitSeconds)
 	}
+	if call.history != nil && (call.subcommand == "collect" || call.subcommand == "collection") {
+		timeout = client.HistoryCollectionBudget(call.history.waitSeconds)
+	}
 	// Identity recovery gets up to ten seconds; operations keep their own limits.
 	timeout = max(timeout, 3*serviceTimeout)
 	requestCtx, cancel := context.WithTimeout(ctx, timeout)
@@ -224,6 +233,9 @@ func RunContext(ctx context.Context, args []string, env map[string]string, stdou
 		return reportClientError(stderr, err, ctx)
 	}
 	defer service.Close()
+	if call.history != nil {
+		return executeHistory(requestCtx, ctx, service, call.history, stdout, stderr)
+	}
 	if call.reviewRun != nil {
 		return executeReviewRun(requestCtx, ctx, service, call.reviewRun, stdout, stderr)
 	}
@@ -443,11 +455,16 @@ func parseInvocation(args []string) (invocation, bool) {
 		call.setup, ok = parseProfileSetup(call.subcommand, remaining[2:])
 		return call, ok && (!call.hasProfile || validSetupText(call.profile)) && (!call.hasProfilesFile || validSetupText(call.profilesFile))
 	}
-	if call.command != "workers" && call.command != "jobs" && call.command != "inbox" && call.command != "reviews" && call.command != "notes" && call.command != "map" && call.command != "presentation" && call.command != "publication" && call.command != "credentials" || len(remaining) < 2 {
+	if call.command != "workers" && call.command != "jobs" && call.command != "inbox" && call.command != "reviews" && call.command != "notes" && call.command != "map" && call.command != "presentation" && call.command != "publication" && call.command != "credentials" && call.command != "history" || len(remaining) < 2 {
 		return call, false
 	}
 	call.subcommand = remaining[1]
 	operationArgs := remaining[2:]
+	if call.command == "history" {
+		var ok bool
+		call.history, ok = parseHistory(call.subcommand, operationArgs)
+		return call, ok
+	}
 	if ownerManagementOperation(call.command + " " + call.subcommand) {
 		if len(operationArgs) == 1 && operationArgs[0] == "--help" {
 			call.operationHelp = call.command + " " + call.subcommand

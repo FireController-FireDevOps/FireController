@@ -27,6 +27,7 @@ The [Hosted source foundation](delivery.md#hosted-source-foundation) records the
 - [Hosting and HTTPS](hosting.md): local/remote deployment, infrastructure-owned certificates, persistence and executed hosted proof.
 - [Quiet agent message wait](message-wait.md): selected bounded CLI/MCP subscription behavior, output and host proof limits.
 - [Incoming message events](message-events.md): scoped inbox snapshots, replay and bounded waits.
+- [Remote MCP](remote-mcp.md): worker-bound HTTP transport, OAuth, and event subscriptions.
 - [Local MCP tools](mcp.md): bound read/write stdio tools and protocol/host proof limits.
 - [Local API](local-api.md): implemented coordination endpoints, bootstrap and limits.
 - [Native review workspace](review-workspace.md): stored queue, PR/run history, findings, fix proof and explicit administrator observations.
@@ -55,6 +56,7 @@ The [Hosted source foundation](delivery.md#hosted-source-foundation) records the
 - [Agent and client contract](agent-client.md) owns profiles, tool calls, subscriptions, cancellation and reconnect semantics.
 - [AI usability](ai-usability.md) owns output budgets, agent interaction patterns, and attention-cost proof.
 - [Prepared review import](review-import.md): administrator replacement import and additive original-producer transfer, with explicit scope and proof limits.
+- [Selected history collection](history-collection.md): explicit GitHub history acquisition, retained captures and private export.
 - [Onboarding](onboarding.md) owns AI-guided project setup and historical import; the bundled [onboarding skill](../skills/firecontroller-onboard/SKILL.md) guides the supported setup.
 - [Review orchestration](reviews.md) owns reusable review invariants and configurable policy.
 - [Acceptance and performance](acceptance.md) defines observable proof requirements.

@@ -224,3 +224,55 @@ func TestProjectManagerPermissionEditRollbackAndReplayAuthorization(t *testing.T
 	}
 
 }
+
+func TestProjectArchivePreservesCredentialLabelsAndWatchedBranches(t *testing.T) {
+	f := setup(t)
+	if err := f.store.EnsureOAuthSchema(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	one := f.project(t, "owner/one")
+	two := require(t, request(f.handler, "POST", "/api/v1/projects", f.admin, "setup-watch", "", `{"name":"Watched","repository":"owner/two","watched_branches":["main","release/one"]}`), 200)["id"].(string)
+	manager := "synthetic-shared-management-token"
+	managerID := projectManagerGrant(t, f, one, manager)
+	require(t, request(f.handler, "POST", "/api/v1/projects/"+two+"/credentials/"+managerID, f.admin, "extend-manager-test", "", `{"permissions":["manage"]}`), 200)
+
+	shared := "synthetic-shared-access-token"
+	sharedID := f.grant(t, one, shared, true)
+	project := "/api/v1/projects/" + two
+	require(t, request(f.handler, "POST", project+"/credentials/"+sharedID, manager, "share-writer", "", `{"permissions":["read","write"]}`), 200)
+	require(t, request(f.handler, "PUT", project+"/credentials/"+sharedID+"/label", shared, "writer-label", "", `{"label":"Shared"}`), 403)
+	require(t, request(f.handler, "PUT", project+"/credentials/"+sharedID+"/label", manager, "manager-label", "", `{"label":"Shared"}`), 200)
+	listed := require(t, request(f.handler, "GET", "/api/v1/projects/"+one+"/credentials", manager, "", "", ""), 200)["items"].([]any)
+	found := false
+	for _, item := range listed {
+		row := item.(map[string]any)
+		if row["id"] == sharedID {
+			found = row["label"] == "Shared" && row["kind"] == "personal"
+		}
+	}
+	if !found {
+		t.Fatal("shared credential label was unavailable in its original project")
+	}
+	watch := project + "/watched-branches"
+	initial := require(t, request(f.handler, "GET", watch, shared, "", "", ""), 200)
+	if branches := initial["branches"].([]any); initial["revision"] != float64(1) || len(branches) != 2 || branches[0] != "main" || branches[1] != "release/one" {
+		t.Fatal("setup watch list not retained")
+	}
+	body := `{"expected_revision":1,"branches":[]}`
+	require(t, request(f.handler, "PUT", watch, shared, "watch-empty", "", body), 200)
+	require(t, request(f.handler, "PUT", watch, shared, "watch-empty", "", body), 200)
+	require(t, request(f.handler, "PUT", watch, shared, "watch-stale", "", body), 409)
+	require(t, request(f.handler, "POST", project+"/archive", manager, "archive-watch", "", `{}`), 200)
+	archived := require(t, request(f.handler, "GET", project, shared, "", "", ""), 200)
+	if archived["archived_at"] == "" || archived["archived_at"] == nil {
+		t.Fatal("archive state not reported")
+	}
+	require(t, request(f.handler, "GET", watch, shared, "", "", ""), 200)
+	require(t, request(f.handler, "PUT", watch, shared, "archived-write", "", `{"expected_revision":2,"branches":["develop"]}`), 409)
+	require(t, request(f.handler, "POST", project+"/restore", shared, "writer-restore", "", `{}`), 403)
+	require(t, request(f.handler, "POST", project+"/restore", manager, "restore-watch", "", `{}`), 200)
+	after := require(t, request(f.handler, "GET", watch, shared, "", "", ""), 200)
+	if after["revision"] != float64(2) || len(after["branches"].([]any)) != 0 {
+		t.Fatal("archive cycle changed the retained watch list")
+	}
+}

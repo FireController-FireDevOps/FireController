@@ -68,7 +68,16 @@ type definition struct {
 }
 
 func boundServer(binding profile.Binding) *mcp.Server {
-	s := mcp.NewServer(&mcp.Implementation{Name: "firecontroller", Version: Version}, &mcp.ServerOptions{Logger: slog.New(slog.NewTextHandler(io.Discard, nil)), Capabilities: &mcp.ServerCapabilities{Tools: &mcp.ToolCapabilities{}}, PageSize: 128})
+	return connectorToolServer(binding, nil, false, false)
+}
+
+func connectorToolServer(stdioBinding profile.Binding, remote *remoteMCP, multiProject, multiWorker bool) *mcp.Server {
+	options := &mcp.ServerOptions{Logger: slog.New(slog.NewTextHandler(io.Discard, nil)), Capabilities: &mcp.ServerCapabilities{Tools: &mcp.ToolCapabilities{}}, PageSize: 128}
+	if remote != nil {
+		options.SupportedProtocolVersions = remoteProtocolVersions
+		options.PageSize = 64
+	}
+	s := mcp.NewServer(&mcp.Implementation{Name: "firecontroller", Version: Version}, options)
 	definitions := append(toolDefinitions(), checkpointDefinitions()...)
 	definitions = append(definitions, ownerManagementDefinitions()...)
 	definitions = append(definitions, existingManagementDefinitions()...)
@@ -85,37 +94,103 @@ func boundServer(binding profile.Binding) *mcp.Server {
 	definitions = append(definitions, projectMapDefinitions()...)
 	definitions = append(definitions, messageWaitDefinition())
 	definitions = append(definitions, ciWatchDefinition())
+	for i, tool := range definitions {
+		if multiProject {
+			tool = multiProjectDefinition(tool)
+		}
+		if multiWorker {
+			tool = actingWorkerDefinition(tool)
+		}
+		definitions[i] = tool
+	}
+	if multiProject || multiWorker {
+		definitions = append(definitions, connectorProjectsDefinition())
+	}
 	known := make(map[string]bool)
 	transports := sessionTransports{pools: make(map[*mcp.ServerSession]*client.TransportPool)}
 	for _, tool := range definitions {
 		known[tool.name] = true
 		queueChange := queueChangeTool(tool.name)
 		write := queueChange || ownerManagementWrite(tool.name) || existingManagementWrite(tool.name) || tool.name == "review_operation_control" || adoptionWrite(tool.name) || tool.name == "review_rounds_configure" || tool.name == "review_queue_edit" || projectMapWrite(tool.name) || noteWrite(tool.name) || tool.name == "worker_pause_replace" || checkpointWrite(tool.name) || mutationTool(tool.name) || tool.name == "review_request" || tool.name == "review_source_refresh"
-		openWorld := tool.name == "wait_for_ci" || tool.name == "review_start" || checkpointWrite(tool.name) || tool.name == "review_request" || tool.name == "review_source_refresh"
+		openWorld := existingManagementExternal(tool.name) || tool.name == "wait_for_ci" || tool.name == "review_start" || checkpointWrite(tool.name) || tool.name == "review_request" || tool.name == "review_source_refresh"
 		destructive := tool.name == "review_queue_remove" || ownerManagementDestructive(tool.name) || existingManagementDestructive(tool.name) || tool.name == "review_operation_control" || adoptionDestructive(tool.name) || tool.name == "review_rounds_configure" || tool.name == "review_queue_edit" || tool.name == "worker_pause_replace" || tool.name == "job_primary_replace" || tool.name == "map_entry_replace" || tool.name == "job_workstream_replace" || tool.name == "note_update" || tool.name == "job_update" || tool.name == "job_checklist_replace" || tool.name == "review_finding_decide" || tool.name == "review_finding_fix" || tool.name == "review_finding_route" || tool.name == "review_route_decide" || tool.name == "review_route_fix"
-		s.AddTool(&mcp.Tool{Name: tool.name, Description: tool.description, InputSchema: tool.schema, Annotations: &mcp.ToolAnnotations{ReadOnlyHint: !write, IdempotentHint: true, DestructiveHint: &destructive, OpenWorldHint: &openWorld}}, func(ctx context.Context, request *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		s.AddTool(&mcp.Tool{Name: tool.name, Description: tool.description, InputSchema: tool.schema, Annotations: &mcp.ToolAnnotations{ReadOnlyHint: !write, IdempotentHint: true, DestructiveHint: &destructive, OpenWorldHint: &openWorld}}, func(ctx context.Context, request *mcp.CallToolRequest) (response *mcp.CallToolResult, protocolErr error) {
 			var args arguments
 			var err error
+			raw := request.Params.Arguments
+			var project, actingWorker string
+			if tool.name != connectorProjectsTool && multiProject {
+				raw, project, err = selectedConnectorProjectArguments(raw)
+				if err != nil {
+					return resultFailure(err), nil
+				}
+			}
+			if tool.name != connectorProjectsTool && multiWorker {
+				raw, actingWorker, err = selectedConnectorArgument(raw, "as_worker", false)
+				if err != nil {
+					return resultFailure(err), nil
+				}
+			}
+			binding := stdioBinding
+			var connector *connectorRequest
+			if remote != nil {
+				connector, _ = ctx.Value(connectorRequestKey{}).(*connectorRequest)
+				if connector == nil {
+					return resultFailure(connectorAccessChanged(false)), nil
+				}
+				if tool.name == connectorProjectsTool {
+					if _, err := parseArguments("context", raw); err != nil {
+						return resultFailure(err), nil
+					}
+					value, err := connectorProjectCatalog(ctx, remote.store, connector)
+					if err != nil {
+						return resultFailure(err), nil
+					}
+					return result(value, false), nil
+				}
+				if multiProject {
+					connector, err = selectConnectorProject(ctx, remote.store, connector, project)
+					if err != nil {
+						return resultFailure(err), nil
+					}
+				}
+				connector, err = selectConnectorWorker(connector, actingWorker)
+				if err != nil {
+					return resultFailure(err), nil
+				}
+				binding.Context = connector.identity
+				// The bearer and worker must still be authorized once a tool
+				// produces a response, including when the operation had to wait.
+				after := ctx
+				defer func() {
+					if response == nil {
+						return
+					}
+					if err := reauthorizeConnector(after, remote.store, connector.token, connector.binding); err != nil {
+						response = resultFailure(connectorRecheckFailure(err, write))
+					}
+				}()
+			}
 			if tool.name == "wait_for_ci" {
-				args, err = ciWatchArguments(request.Params.Arguments)
+				args, err = ciWatchArguments(raw)
 			} else if ownerManagementTool(tool.name) {
-				args, err = ownerManagementArguments(tool.name, request.Params.Arguments)
+				args, err = ownerManagementArguments(tool.name, raw)
 			} else if existingManagementTool(tool.name) {
-				args.existingManagement, err = parseExistingManagementArguments(tool.name, request.Params.Arguments)
+				args.existingManagement, err = parseExistingManagementArguments(tool.name, raw)
 			} else if adoptionTool(tool.name) {
-				args.adoption, err = parseAdoptionArguments(tool.name, request.Params.Arguments)
+				args.adoption, err = parseAdoptionArguments(tool.name, raw)
 			} else if tool.name == "review_rounds_read" || tool.name == "review_rounds_configure" {
-				args, err = roundControlArguments(tool.name, request.Params.Arguments)
+				args, err = roundControlArguments(tool.name, raw)
 			} else if projectMapTool(tool.name) {
-				args, err = projectMapArguments(tool.name, request.Params.Arguments)
+				args, err = projectMapArguments(tool.name, raw)
 			} else if tool.name == "wait_for_messages" {
-				args, err = messageWaitArguments(request.Params.Arguments)
+				args, err = messageWaitArguments(raw)
 			} else if noteTool(tool.name) {
-				args, err = noteArguments(tool.name, request.Params.Arguments)
+				args, err = noteArguments(tool.name, raw)
 			} else if workerPauseTool(tool.name) {
-				args, err = workerPauseArguments(tool.name, request.Params.Arguments)
+				args, err = workerPauseArguments(tool.name, raw)
 			} else {
-				args, err = parseArguments(tool.name, request.Params.Arguments)
+				args, err = parseArguments(tool.name, raw)
 			}
 			if err != nil {
 				return resultFailure(err), nil
@@ -136,11 +211,29 @@ func boundServer(binding profile.Binding) *mcp.Server {
 			if tool.name == "review_start" || tool.name == "review_selection_read" || tool.name == "review_request" || tool.name == "review_operation_read" {
 				timeout = client.ReviewOperationBudget(args.reviewSourceWait)
 			}
+			if args.existingManagement != nil {
+				timeout = existingManagementBudget(args.existingManagement)
+			}
 			// Identity recovery gets up to ten seconds; operations keep their own limits.
 			timeout = max(timeout, 15*time.Second)
 			ctx, cancel := context.WithTimeout(ctx, timeout)
 			defer cancel()
-			service, err := transports.newClient(ctx, binding, request.Session)
+			var service *client.Client
+			if connector == nil {
+				service, err = transports.newClient(ctx, binding, request.Session)
+			} else {
+				stop := context.AfterFunc(connector.lifetime, cancel)
+				defer stop()
+				if timeout > 15*time.Second || args.waitMS > 0 {
+					select {
+					case remote.waits <- struct{}{}:
+						defer func() { <-remote.waits }()
+					default:
+						return resultFailure(diagnostic("overloaded", "Remote tool wait capacity is occupied.", "Retry the selected call later with its original arguments and key.")), nil
+					}
+				}
+				service, err = client.NewConnector(ctx, connector.identity, remote.destination, connector.token, remote.pool)
+			}
 			if err != nil {
 				return resultFailure(err), nil
 			}
