@@ -234,6 +234,16 @@ func TestConnectorWorkerRosterPreservesPerProjectLimitsAndScope(t *testing.T) {
 			t.Fatalf("per-project worker limit incorrectly handled worker %d: %v", i, err)
 		}
 	}
+	// Filling one project does not consume the other project's capacity.
+	const otherWorker = "worker-extra-07"
+	multiConnectorExec(t, s, `INSERT INTO workers VALUES('project-01',?,?)`, otherWorker, otherWorker)
+	multiConnectorExec(t, s, `INSERT INTO connector_credentials VALUES('connector','project-01',?)`, otherWorker)
+	if roster := multiConnectorAccess(t, s).Bindings; len(roster) != 2 ||
+		len(roster[0].Workers) != MaxConnectorWorkers || len(roster[1].Workers) != 9 ||
+		roster[1].Workers[8] != otherWorker {
+		t.Fatalf("another project's worker capacity changed after the first filled: %+v", roster)
+	}
+
 }
 
 func TestMultiProjectConnectorModeUsesHistoricalBindings(t *testing.T) {
