@@ -37,16 +37,21 @@ FROM sqlite_schema WHERE name=? COLLATE NOCASE`, object.Name).Scan(&name, &kind,
 			return core.Fail("schema_invalid", "The "+Domain+" schema has an incompatible "+object.Name+" definition.", 500)
 		}
 	}
-	// Canonical implicit keys are already covered by exact table DDL.
-	// Ordinary lookup indexes do not restrict valid future imports.
-	var extraUnique bool
-	if err := db.QueryRowContext(ctx, `SELECT EXISTS(
-SELECT 1 FROM pragma_index_list('coordination_import_batches') WHERE "unique"=1 AND origin='c'
-)`).Scan(&extraUnique); err != nil {
-		return err
-	}
-	if extraUnique {
-		return core.Fail("schema_invalid", "The "+Domain+" schema has an unsupported unique index on coordination_import_batches.", 500)
+	// Exact table DDL covers canonical implicit keys. An explicit unique
+	// index can still narrow otherwise valid imports on any owned table.
+	for _, object := range currentSchema {
+		if object.Type != "table" {
+			continue
+		}
+		var extraUnique bool
+		if err := db.QueryRowContext(ctx, `SELECT EXISTS(
+SELECT 1 FROM pragma_index_list(?) WHERE "unique"=1 AND origin='c'
+)`, object.Name).Scan(&extraUnique); err != nil {
+			return err
+		}
+		if extraUnique {
+			return core.Fail("schema_invalid", "The "+Domain+" schema has an unsupported unique index on "+object.Name+".", 500)
+		}
 	}
 	return nil
 }
