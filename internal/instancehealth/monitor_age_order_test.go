@@ -67,10 +67,38 @@ func checkEscalationBeforeReminder(t *testing.T, startup bool) {
 			return backuphealth.LocalRecord{Configured: true, State: "held", Interval: time.Hour, Timeout: time.Minute}, nil
 		},
 	})
+	if startup {
+		if _, err := instancehealth.RecordBoot(t.Context(), f.store, start.Add(-time.Minute), instancehealth.BootServing); err != nil {
+			t.Fatal(err)
+		}
+		boot, err := instancehealth.RecordBoot(t.Context(), f.store, start, instancehealth.BootServing)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := boot.ReportPrevious(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if err := boot.CleanShutdown(t.Context(), start.Add(time.Minute)); err != nil {
+			t.Fatal(err)
+		}
+	}
 	if err := m.Check(t.Context()); err != nil {
 		t.Fatal(err)
 	}
+	restart := issues(t, f.store)["unclean_restart/open"]
 	now = start.Add(24 * time.Hour)
+	if startup {
+		if restart.ID == "" || restart.NotifiedAt == "" || restart.Reminders != 0 {
+			t.Fatalf("expected a previous restart opening notice: %+v", restart)
+		}
+		clean, err := instancehealth.RecordBoot(t.Context(), f.store, now, instancehealth.BootServing)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := clean.ReportPrevious(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+	}
 	key := "controller_fault:" + f.home + "/" + f.observer + "/open"
 	if startup {
 		ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
@@ -89,6 +117,9 @@ func checkEscalationBeforeReminder(t *testing.T, startup bool) {
 		t.Fatal(err)
 	}
 	if startup {
+		if issue := issues(t, f.store)["unclean_restart/resolved"]; issue.ID != restart.ID || issue.Reminders != 0 {
+			t.Fatalf("startup delivered a stale restart reminder instead of expiring the episode: %+v", issue)
+		}
 		if issue := issues(t, f.store)["backup_local/open"]; issue.Severity != "warning" || issue.Reminders != 0 {
 			t.Fatalf("startup notified a backup before reconciliation: %+v", issue)
 		}

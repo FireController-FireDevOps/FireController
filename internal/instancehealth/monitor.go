@@ -173,8 +173,12 @@ func (m *Monitor) deliverInbox(ctx context.Context, now time.Time, startup bool)
 	ctx, cancel := context.WithTimeout(ctx, inboxNoticeTimeout)
 	defer cancel()
 	if err := m.store.BackgroundWrite(ctx, func(ctx context.Context, tx *sql.Tx) error {
-		// Startup delivers due reminders before the first detector tick.
+		// Expire restart episodes before selecting startup reminders. Boot
+		// may have had no unclean predecessor to observe and reconcile.
 		if startup {
+			if err := reconcileFindings(ctx, tx, now, []finding{{kind: "unclean_restart", ok: true, resolveAfter: uncleanResolveAfter}}); err != nil {
+				return err
+			}
 			if err := escalateReportedIssues(ctx, tx, now); err != nil {
 				return err
 			}

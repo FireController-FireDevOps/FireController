@@ -53,7 +53,7 @@ func TestHealthRosterDeliversUncleanRestartToEachOperator(t *testing.T) {
 	}
 
 	// Keep the restart notice count independent of host volume pressure.
-	monitor := instancehealth.New(f.store, instancehealth.Config{DataDir: filepath.Join(f.dir, "unavailable-disk-sample"), Now: func() time.Time { return now.Add(time.Minute) }})
+	monitor := instancehealth.New(f.store, instancehealth.Config{DataDir: filepath.Join(f.dir, "unavailable-disk-sample"), Now: func() time.Time { return now.Add(time.Minute + 24*time.Hour - time.Nanosecond) }})
 	ctx, stop := context.WithCancel(t.Context())
 	done := monitor.Run(ctx)
 	t.Cleanup(func() { stop(); <-done })
