@@ -66,6 +66,8 @@ func NewPusher(target string, client *http.Client) *Pusher {
 	return &Pusher{target: target, client: client}
 }
 
+const pushTitleLimit = 200
+
 var errPushFailed = errors.New("health push failed")
 
 // Send posts one notice. Errors never contain the topic URL.
@@ -76,7 +78,7 @@ func (p *Pusher) Send(ctx context.Context, title, priority, body string) error {
 	if err != nil {
 		return errPushFailed
 	}
-	request.Header.Set("Title", short(title, 200))
+	request.Header.Set("Title", short(title, pushTitleLimit))
 	request.Header.Set("Priority", priority)
 	request.Header.Set("Tags", "warning")
 	request.Header.Set("Content-Type", "text/plain; charset=utf-8")

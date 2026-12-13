@@ -85,6 +85,28 @@ func TestMonitorBackupReminderUsesReconciledAgeSeverity(t *testing.T) {
 			if found != tc.reminders {
 				t.Fatalf("got %d backup reminders, want %d", found, tc.reminders)
 			}
+			if tc.retry == "running" {
+				now = now.Add(-time.Hour)
+				state = "held"
+				if err := m.Check(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+				if got := issues(t, f.store)["backup_local/open"]; got.ID != issue.ID || got.Severity != "critical" {
+					t.Fatalf("rollback demoted the same backup episode: %+v", got)
+				}
+				state = "healthy"
+				if err := m.Check(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+				state = "held"
+				if err := m.Check(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+				if got := issues(t, f.store)["backup_local/open"]; got.ID == issue.ID || got.Severity != "warning" {
+					t.Fatalf("new episode did not begin at warning: %+v", got)
+				}
+			}
+
 		})
 	}
 }

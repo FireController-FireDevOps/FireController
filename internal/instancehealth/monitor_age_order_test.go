@@ -2,6 +2,7 @@ package instancehealth_test
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"net/http"
 	"path/filepath"
@@ -9,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/benhook1013/FireController/internal/backuphealth"
 	"github.com/benhook1013/FireController/internal/instancehealth"
 )
 
@@ -56,7 +58,19 @@ func checkEscalationBeforeReminder(t *testing.T, startup bool) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	m := instancehealth.New(f.store, instancehealth.Config{DataDir: f.dir, Now: func() time.Time { return start.Add(24 * time.Hour) }})
+	now := start
+	m := instancehealth.New(f.store, instancehealth.Config{
+		DataDir:   filepath.Join(f.dir, "unavailable-disk-sample"),
+		CgroupDir: filepath.Join(f.dir, "unavailable-cgroup-sample"),
+		Now:       func() time.Time { return now },
+		LocalBackup: func(context.Context, *sql.Tx) (backuphealth.LocalRecord, error) {
+			return backuphealth.LocalRecord{Configured: true, State: "held", Interval: time.Hour, Timeout: time.Minute}, nil
+		},
+	})
+	if err := m.Check(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	now = start.Add(24 * time.Hour)
 	key := "controller_fault:" + f.home + "/" + f.observer + "/open"
 	if startup {
 		ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
@@ -73,6 +87,11 @@ func checkEscalationBeforeReminder(t *testing.T, startup bool) {
 		}
 	} else if err = m.Check(t.Context()); err != nil {
 		t.Fatal(err)
+	}
+	if startup {
+		if issue := issues(t, f.store)["backup_local/open"]; issue.Severity != "warning" || issue.Reminders != 0 {
+			t.Fatalf("startup notified a backup before reconciliation: %+v", issue)
+		}
 	}
 	if issue := issues(t, f.store)[key]; issue.Severity != "critical" || issue.Reminders != 1 {
 		t.Fatalf("want one critical reminder: %+v", issue)

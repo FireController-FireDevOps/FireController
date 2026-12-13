@@ -183,7 +183,7 @@ func (m *Monitor) deliverInbox(ctx context.Context, now time.Time, startup bool)
 		if err != nil {
 			return err
 		}
-		return remind(ctx, tx, ops, now)
+		return remind(ctx, tx, ops, now, startup)
 	}); err != nil {
 		return errors.Join(ErrScheduledInbox, err)
 	}
@@ -610,11 +610,10 @@ func (m *Monitor) push(ctx context.Context, now time.Time) error {
 		if issue.ID == "" {
 			continue
 		}
-		episode := issue.Name() + " (" + issue.ID + ")"
-		title, priority, body := "FireController critical: "+episode, "urgent", issue.Detail+" Issue "+issue.ID+" opened "+issue.FirstSeenAt+"."
+		title, priority, body := eventPushTitle("FireController critical: ", issue), "urgent", issue.Detail+" Issue "+issue.ID+" opened "+issue.FirstSeenAt+"."
 		column := "last_push_at"
 		if issue.State == "resolved" {
-			title, priority, body, column = "FireController cleared: "+episode, "default", "Resolved "+issue.ResolvedAt+". Issue "+issue.ID+".", "clear_pushed_at"
+			title, priority, body, column = eventPushTitle("FireController cleared: ", issue), "default", "Resolved "+issue.ResolvedAt+". Issue "+issue.ID+".", "clear_pushed_at"
 		}
 		if err := m.config.Pusher.Send(ctx, title, priority, body); err != nil {
 			failed = ErrScheduledPush
@@ -634,6 +633,12 @@ func (m *Monitor) push(ctx context.Context, now time.Time) error {
 		}
 	}
 	return failed
+}
+
+// Reserve title space for the exact episode ID before shortening display text.
+func eventPushTitle(prefix string, issue Issue) string {
+	suffix := " (" + issue.ID + ")"
+	return prefix + short(issue.Name(), max(0, pushTitleLimit-len(prefix)-len(suffix))) + suffix
 }
 
 // TestPush attempts one test notice per minute of daemon process lifetime.

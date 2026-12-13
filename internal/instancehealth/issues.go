@@ -315,10 +315,10 @@ func observe(ctx context.Context, tx *sql.Tx, now time.Time, o observation, firs
 		return err
 	}
 	severity := o.severity
-	// Explicit reports start at warning and remain critical once escalated
+	// Reports and backup failures start at warning and remain critical once escalated
 	// for this episode, even if the wall clock moves backward.
 	if severity == "warning" && o.escalate > 0 &&
-		(ReportedKinds[o.kind] && issue.Severity == "critical" || now.Sub(parse(issue.FirstSeenAt)) > o.escalate) {
+		(issue.Severity == "critical" && (ReportedKinds[o.kind] || o.kind == "backup_local" || o.kind == "backup_offsite") || now.Sub(parse(issue.FirstSeenAt)) > o.escalate) {
 		severity = "critical"
 	}
 	changed := severity != issue.Severity || o.detail != issue.Detail
@@ -336,12 +336,18 @@ func resolve(ctx context.Context, tx *sql.Tx, issue Issue, at, note string) erro
 
 // remind sends a late first notice once operators exist, then up to three
 // reminders a day apart while an issue stays open.
-func remind(ctx context.Context, tx *sql.Tx, ops operators, now time.Time) error {
+func remind(ctx context.Context, tx *sql.Tx, ops operators, now time.Time, startup bool) error {
 	if len(ops.workers) == 0 {
 		return nil
 	}
 	cutoff := stamp(now.Add(-reminderInterval))
-	rows, err := tx.QueryContext(ctx, `SELECT `+issueColumns+` FROM instance_health_issues WHERE state='open' AND `+operatorIssue+` AND (notified_at='' OR reminders<? AND max(notified_at,last_reminder_at)<=?) LIMIT 50`, maxReminders, cutoff)
+	scope := operatorIssue
+	if startup {
+		// Passive reports are age-checked and boot has already observed
+		// restart issues. Other detectors need a fresh reconciliation.
+		scope += ` AND kind IN ('unclean_restart','wake_failed','wake_stuck','controller_fault')`
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT `+issueColumns+` FROM instance_health_issues WHERE state='open' AND `+scope+` AND (notified_at='' OR reminders<? AND max(notified_at,last_reminder_at)<=?) LIMIT 50`, maxReminders, cutoff)
 	if err != nil {
 		return err
 	}
