@@ -247,7 +247,9 @@ func TestMultiProjectConnectorArgumentsRemoveOnlySelector(t *testing.T) {
 		{`{"limit":2,"project":"alpha"}`, `{"limit":2}`},
 		{`{"limit":2,"project":"alpha","status":"open"}`, `{"limit":2,"status":"open"}`},
 		{" \n{ \t\"project\" : \"alpha\" \n, \"limit\":2 } \t", " \n{ \t \n \"limit\":2 } \t"},
-		{"{\"limit\":2 , \"project\" : \"alpha\" \n }", "{\"limit\":2  \n }"},
+		// The space before the comma, the space after it, and the space
+		// after the selector value are distinct surviving bytes.
+		{"{\"limit\":2 , \"project\" : \"alpha\" \n }", "{\"limit\":2   \n }"},
 		{`{"pro\u006aect":"alpha","document": { "project":"nested", "n": 1e2, "text":"\u0061" }}`, `{"document": { "project":"nested", "n": 1e2, "text":"\u0061" }}`},
 	}
 	for _, tt := range cases {
@@ -263,6 +265,9 @@ func TestMultiProjectConnectorArgumentsRemoveOnlySelector(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestMultiProjectConnectorArgumentsPreserveOriginalParserContracts(t *testing.T) {
 	// Keep the original parser's encoded-byte limit, even for whitespace.
 	raw := `{"project":"alpha",` + strings.Repeat(" ", 16<<10) + `"limit":2}`
 	cleaned, _, err := selectedConnectorProjectArguments([]byte(raw))
