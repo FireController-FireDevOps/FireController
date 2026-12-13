@@ -1,8 +1,9 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { FormEvent, ReactNode } from 'react';
 import flameEmber from './flame-ember.svg?no-inline';
 import './oauth.css';
 import { RelativeTime } from './relative-time';
+import { LatestReload, workerDraftFromProject } from './oauth-editor-state';
 
 // These pages use only the browser-wide sign-in cookie: no tab selector, no
 // credential and no project binding. The service rechecks management access.
@@ -352,9 +353,15 @@ function AppProjectWorkers({
   onFailure: (error: PageError) => void;
 }) {
   const [editing, setEditing] = useState(false);
-  const [all, setAll] = useState(project.all_workers);
-  const [chosen, setChosen] = useState(project.worker_ids);
+  const [all, setAll] = useState(false);
+  const [chosen, setChosen] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
+  function openEditor() {
+    const draft = workerDraftFromProject(project);
+    setAll(draft.all);
+    setChosen(draft.chosen);
+    setEditing(true);
+  }
   const names = project.all_workers ? 'All workers, including new ones' : [...project.worker_names].sort().join(', ');
   async function save() {
     setBusy(true);
@@ -379,7 +386,7 @@ function AppProjectWorkers({
         <td data-label="Access">{project.access === 'write' ? 'Read and write' : 'Read only'}</td>
         <td>
           {project.available_workers && !editing && (
-            <button type="button" className="link-button" onClick={() => setEditing(true)}>
+            <button type="button" className="link-button" onClick={openEditor}>
               Change workers
             </button>
           )}
@@ -405,11 +412,7 @@ function AppProjectWorkers({
               <button
                 type="button"
                 disabled={busy}
-                onClick={() => {
-                  setEditing(false);
-                  setAll(project.all_workers);
-                  setChosen(project.worker_ids);
-                }}
+                onClick={() => setEditing(false)}
               >
                 Cancel
               </button>
@@ -425,13 +428,20 @@ export function ConnectedApps() {
   const [apps, setApps] = useState<ConnectedApp[]>();
   const [failure, setFailure] = useState<PageError>();
   const [busy, setBusy] = useState('');
+  const reload = useRef(new LatestReload());
   const load = useCallback(() => {
     setFailure(undefined);
-    call<{ apps: ConnectedApp[] }>('/api/v1/oauth/apps')
-      .then((value) => setApps(value.apps))
-      .catch((error: PageError) => setFailure(error));
+    void reload.current.run(
+      () => call<{ apps: ConnectedApp[] }>('/api/v1/oauth/apps'),
+      (value) => setApps(value.apps),
+      (error) => setFailure(error as PageError),
+    );
   }, []);
-  useEffect(load, [load]);
+  useEffect(() => {
+    const pending = reload.current;
+    load();
+    return () => pending.invalidate();
+  }, [load]);
 
   async function disconnect(app: ConnectedApp) {
     if (!window.confirm(`Disconnect ${app.client_name}? It loses access immediately.`)) return;

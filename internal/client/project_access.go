@@ -227,7 +227,11 @@ func (c *Client) LabelProjectCredential(ctx context.Context, key, id, label stri
 	if err := c.mutate(ctx, http.MethodPut, c.projectPath("credentials", id, "label"), key, body, http.StatusOK, &v); err != nil {
 		return v, err
 	}
-	if v.ID != id || v.Outcome != "labeled" && v.Outcome != "cleared" {
+	want := "labeled"
+	if label == "" {
+		want = "cleared"
+	}
+	if v.ID != id || v.Outcome != want {
 		return CredentialLabelReceipt{}, unknownMutation("invalid_response", "The label receipt was invalid; retain the credential ID, label and key.", 200)
 	}
 	return v, nil

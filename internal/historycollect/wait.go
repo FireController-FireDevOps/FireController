@@ -71,6 +71,10 @@ func (e *Engine) acceptedWaitDetached(ctx context.Context, scope core.Scope, id 
 // read cannot be missed. Cancellation detaches only this waiter. The operation
 // remains durable and reads recheck current project write and worker binding.
 func (e *Engine) Wait(ctx context.Context, scope core.Scope, id string, duration time.Duration) (Operation, error) {
+	return e.waitWithReadAdmission(ctx, scope, id, duration, core.RetryReadAdmission)
+}
+
+func (e *Engine) waitWithReadAdmission(ctx context.Context, scope core.Scope, id string, duration time.Duration, retryRead func(context.Context, time.Time, func(context.Context) error) error) (Operation, error) {
 	if ctx == nil || !operationPattern.MatchString(id) || scope.PrincipalID == "" || duration < 0 || duration > 900*time.Second {
 		return Operation{}, invalid()
 	}
@@ -82,7 +86,7 @@ func (e *Engine) Wait(ctx context.Context, scope core.Scope, id string, duration
 			return Operation{}, waitCanceled(waitCtx)
 		}
 		var value Operation
-		err := core.RetryReadAdmission(waitCtx, retryUntil, func(readCtx context.Context) error {
+		err := retryRead(waitCtx, retryUntil, func(readCtx context.Context) error {
 			var readErr error
 			value, readErr = e.Read(readCtx, scope, id)
 			return readErr

@@ -1134,3 +1134,24 @@ func TestCollectionWorkerRetriesTransientStartupRecovery(t *testing.T) {
 		}
 	}
 }
+
+
+func TestCollectionSourcePageOneRetainsEachResource(t *testing.T) {
+	_, e, scope, r := collectionWorkerSetup(t, Selection{[]int64{47}})
+	collectionAdvance(t, e)
+	collectionAdvance(t, e)
+	pages, err := e.Pages(t.Context(), scope, r.ID, 10, "")
+	if err != nil || len(pages.Items) != 2 || pages.HasMore {
+		t.Fatalf("expected two retained source pages: %+v, %v", pages, err)
+	}
+	for i, resource := range []string{"pull", "reviews"} {
+		p := pages.Items[i]
+		if p.Sequence != int64(i+1) || p.PassNumber != 1 || p.PullNumber != 47 || p.Resource != resource || p.Page != 1 {
+			t.Fatalf("lost source page identity or archive sequence: %+v", p)
+		}
+		got, err := e.Capture(t.Context(), scope, r.ID, p.ID)
+		if err != nil || got.PullNumber != 47 || got.Resource != resource || got.Page != 1 {
+			t.Fatalf("did not retrieve exact %s source page: %v", resource, err)
+		}
+	}
+}

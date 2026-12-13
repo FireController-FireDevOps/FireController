@@ -4,14 +4,16 @@ import (
 	"context"
 	"testing"
 	"time"
+
+	"github.com/benhook1013/FireController/internal/core"
 )
 
 func TestCollectionQuietWaitSurvivesReadAdmission(t *testing.T) {
-	t.Run("retry-before-deadline", func(t *testing.T) { testCollectionWaitAdmission(t, 3*time.Second) })
-	t.Run("one-final-read-after-deadline", func(t *testing.T) { testCollectionWaitAdmission(t, 2050*time.Millisecond) })
+	t.Run("retry-before-deadline", func(t *testing.T) { testCollectionWaitAdmission(t, 5*time.Second, false) })
+	t.Run("one-final-read-after-deadline", func(t *testing.T) { testCollectionWaitAdmission(t, 2050*time.Millisecond, true) })
 }
 
-func testCollectionWaitAdmission(t *testing.T, duration time.Duration) {
+func testCollectionWaitAdmission(t *testing.T, duration time.Duration, wantFinal bool) {
 	t.Helper()
 	f := newCollectionStoreFixture(t)
 	project, worker := f.project(t, "selected/repository")
@@ -28,22 +30,40 @@ func testCollectionWaitAdmission(t *testing.T, duration time.Duration) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	beforeWait := f.store.DB().Stats().WaitCount
+	finalRead := make(chan struct{}, 1)
 	done := make(chan collectionWaitResult, 1)
 	go func() {
-		value, err := e.Wait(ctx, scope, receipt.ID, duration)
+		value, err := e.waitWithReadAdmission(ctx, scope, receipt.ID, duration, func(ctx context.Context, deadline time.Time, read func(context.Context) error) error {
+			if deadline.IsZero() {
+				finalRead <- struct{}{}
+			}
+			return core.RetryReadAdmission(ctx, deadline, read)
+		})
 		done <- collectionWaitResult{value, err}
 	}()
 	tick := time.NewTicker(time.Millisecond)
 	defer tick.Stop()
-	timeout := time.NewTimer(3 * time.Second)
+	timeout := time.NewTimer(4 * time.Second)
 	defer timeout.Stop()
-	for f.store.DB().Stats().WaitCount < beforeWait+2 {
+	if wantFinal {
+		// Keep the pool held until Wait itself selects the unbudgeted
+		// final-read branch, not merely until another attempt starts.
 		select {
+		case <-finalRead:
 		case got := <-done:
-			t.Fatalf("wait ended before the observed admission retry: %v", got.err)
+			t.Fatalf("wait ended without a final read: %v", got.err)
 		case <-timeout.C:
-			t.Fatal("wait never made a second read admission attempt")
-		case <-tick.C:
+			t.Fatal("wait never selected the final read")
+		}
+	} else {
+		for f.store.DB().Stats().WaitCount < beforeWait+2 {
+			select {
+			case got := <-done:
+				t.Fatalf("wait ended before its admission retry: %v", got.err)
+			case <-timeout.C:
+				t.Fatal("wait never made a second read admission attempt")
+			case <-tick.C:
+			}
 		}
 	}
 	if err = conn.Close(); err != nil {
@@ -56,6 +76,11 @@ func testCollectionWaitAdmission(t *testing.T, duration time.Duration) {
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("read recovery exceeded original wait")
+	}
+	select {
+	case <-finalRead:
+		t.Fatal("wait made an unexpected additional final read")
+	default:
 	}
 	collectionWaitCount(t, e, 0)
 	if collectionStoreRows(t, f) != before || len(f.provider.calls) != 0 {

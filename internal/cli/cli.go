@@ -105,7 +105,7 @@ func RunContext(ctx context.Context, args []string, env map[string]string, stdou
 		return report(stderr, ExitUsage, "invalid_arguments", "The command or its arguments are not supported.", action)
 	}
 	if call.history != nil && call.history.operation == "export-page" {
-		if err := prepareHistoryExport(call.history.output); err != nil {
+		if err := prepareHistoryExport(call.history); err != nil {
 			return reportClientError(stderr, err, ctx)
 		}
 	}

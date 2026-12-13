@@ -99,7 +99,11 @@ func existingManagementDefinitions() []definition {
 			case "revision":
 				p = map[string]any{"type": "integer", "minimum": 1, "maximum": int64(math.MaxInt64 - 1)}
 			case "expected_revision":
-				p = map[string]any{"type": "integer", "minimum": 0, "maximum": int64(math.MaxInt64 - 1)}
+				minimum := 0
+				if s.name == "history_collection_resume" || s.name == "history_collection_cancel" {
+					minimum = 1
+				}
+				p = map[string]any{"type": "integer", "minimum": minimum, "maximum": int64(math.MaxInt64 - 1)}
 			case "pull_number":
 				p = map[string]any{"type": "integer", "minimum": 1, "maximum": 2147483647}
 			case "target_pull_number":

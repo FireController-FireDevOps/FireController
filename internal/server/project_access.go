@@ -372,14 +372,14 @@ func (a *api) writeWatchedBranches(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var request struct {
-		ExpectedRevision int64    `json:"expected_revision"`
+		ExpectedRevision *int64   `json:"expected_revision"`
 		Branches         []string `json:"branches"`
 	}
 	if err = core.ReadJSONLimit(w, r, &request, 8192); err != nil {
 		core.WriteError(w, err)
 		return
 	}
-	if request.ExpectedRevision < 0 || request.ExpectedRevision == math.MaxInt64 || !core.ValidWatchedBranches(request.Branches) {
+	if request.ExpectedRevision == nil || *request.ExpectedRevision < 0 || *request.ExpectedRevision == math.MaxInt64 || !core.ValidWatchedBranches(request.Branches) {
 		core.WriteError(w, core.Fail("validation_failed", "Give a valid expected_revision and zero to ten distinct plain branch names.", 400))
 		return
 	}
@@ -389,7 +389,7 @@ func (a *api) writeWatchedBranches(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	result, err := a.store.Mutate(r.Context(), scope, core.Mutation{Operation: "project.watched_branches.replace", Target: scope.ProjectID, Key: k, Request: request}, func(ctx context.Context, tx *sql.Tx) (any, error) {
-		return core.ReplaceWatchedBranches(ctx, tx, scope.ProjectID, scope.PrincipalID, request.ExpectedRevision, request.Branches, time.Now())
+		return core.ReplaceWatchedBranches(ctx, tx, scope.ProjectID, scope.PrincipalID, *request.ExpectedRevision, request.Branches, time.Now())
 	})
 	complete(w, result, err)
 }

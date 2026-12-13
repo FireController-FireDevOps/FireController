@@ -117,7 +117,7 @@ func AllWatchedBranches(ctx context.Context, q interface {
 	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
 }) ([]ProjectBranchWatch, error) {
 	rows, err := q.QueryContext(ctx, `SELECT w.project_id,p.name,p.repository,p.github_repository_id,w.branches_json FROM project_watched_branches w JOIN projects p ON p.id=w.project_id
- WHERE NOT EXISTS(SELECT 1 FROM project_archives a WHERE a.project_id=w.project_id) ORDER BY w.project_id LIMIT 100`)
+ WHERE NOT EXISTS(SELECT 1 FROM project_archives a WHERE a.project_id=w.project_id) ORDER BY w.project_id`)
 	if err != nil {
 		return nil, storageError(err)
 	}
