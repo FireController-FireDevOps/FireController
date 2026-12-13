@@ -29,6 +29,7 @@ type ciTimingKey struct {
 	Project     string
 	Repository  int64
 	Gate        string
+	BaseRef     string
 	RequiredSet [sha256.Size]byte
 }
 
@@ -106,7 +107,10 @@ func requiredCITiming(project string, o reviewprovider.CIObservation) ciTimingWi
 		}
 		return cmp.Compare(a.AppID, b.AppID)
 	})
-	k := ciTimingKey{project, o.Target.RepositoryID, o.Authority.Branch, sha256.Sum256([]byte(encoded(checks)))}
+	k := ciTimingKey{
+		Project: project, Repository: o.Target.RepositoryID, Gate: o.Authority.Branch,
+		BaseRef: o.Target.BaseRef, RequiredSet: sha256.Sum256([]byte(encoded(checks))),
+	}
 	return ciTimingWindow{Key: k, StartedAt: started, FinishedAt: finished, CanQueue: !success && started.IsZero()}
 }
 

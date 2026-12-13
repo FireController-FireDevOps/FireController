@@ -56,7 +56,7 @@ import {
   useReviewQueuePaginationScroll,
 } from './review-queue-navigation';
 export { reviewQueueHashTarget } from './review-queue-navigation';
-import { RelativeTime, relativeAge, useMinuteRefresh } from './relative-time';
+import { RelativeTime, formatDurationMinutes, relativeAge, useMinuteRefresh } from './relative-time';
 import { ReviewLaneDisplay, ReviewRoundPillDisplay, ReviewRowDisplay, reviewRoundCountText } from './review-display';
 import { EditorialMarkdown } from './editorial-markdown';
 import { githubRepositoryURL } from './github-links';
@@ -688,14 +688,14 @@ function reviewElapsedCI(pull: ReviewPullSummary, display: ReturnType<typeof rev
   const start = Date.parse(timing.started_at ?? timing.queued_at ?? '');
   const elapsed = Date.now() - start;
   if (!Number.isFinite(elapsed) || elapsed < -60000) return undefined;
-  const minutes = Math.floor(Math.max(elapsed, 0) / 60000);
+  const duration = formatDurationMinutes(Math.floor(Math.max(elapsed, 0) / 60000));
   if (timing.queued_at) {
-    return { label: `CI queued ${minutes}m`, description: 'Elapsed since FireController received the matching push.' };
+    return { label: `CI queued ${duration}`, description: 'Elapsed since FireController received the matching push.' };
   }
   const remaining = (timing.typical_seconds ?? 0) * 1000 - Math.max(elapsed, 0);
   return {
-    label: `CI ${minutes}m`,
-    remaining: remaining > 0 ? `~${Math.ceil(remaining / 60000)}m left` : undefined,
+    label: `CI ${duration}`,
+    remaining: remaining > 0 ? `~${formatDurationMinutes(Math.ceil(remaining / 60000))} left` : undefined,
     description: 'Elapsed since the first observed required job started.',
   };
 }

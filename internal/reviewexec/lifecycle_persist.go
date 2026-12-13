@@ -86,7 +86,7 @@ func (s *lifecycleSchedule) restore(path string) int {
 	}
 	if len(snapshot.CITimingSamples) <= ciTimingCapacity {
 		for _, sample := range snapshot.CITimingSamples {
-			if sample.Key.Repository > 0 && sha.MatchString(sample.Head) && !sample.StartedAt.IsZero() &&
+			if sample.Key.Repository > 0 && sample.Key.BaseRef != "" && sha.MatchString(sample.Head) && !sample.StartedAt.IsZero() &&
 				sample.FinishedAt.After(sample.StartedAt) && !sample.FinishedAt.After(now) &&
 				now.Sub(sample.FinishedAt) <= ciTimingSampleAge && sample.FinishedAt.Sub(sample.StartedAt) <= ciTimingSampleAge {
 				s.rememberCITiming(sample)

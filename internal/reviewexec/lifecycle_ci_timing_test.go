@@ -16,7 +16,7 @@ func TestRequiredCITimingUsesSelectedRequiredJobs(t *testing.T) {
 	o := reviewprovider.CIObservation{
 		State:      "pending",
 		ObservedAt: now,
-		Target:     reviewprovider.CITarget{RepositoryID: 91},
+		Target:     reviewprovider.CITarget{RepositoryID: 91, BaseRef: "develop"},
 		Authority:  reviewprovider.RequiredCheckAuthority{State: "complete", Branch: "main", Checks: []reviewprovider.RequiredCheck{build, validate}},
 		Results:    &reviewprovider.CIResultInventory{},
 		Assessment: reviewprovider.RequiredCIAssessment{Checks: []reviewprovider.RequiredCIAssessmentCheck{
@@ -47,7 +47,8 @@ func TestRequiredCITimingUsesSelectedRequiredJobs(t *testing.T) {
 	job := &o.Attempts[1].Jobs[2]
 	job.Status, job.Conclusion, job.StartedAt, job.CompletedAt = "completed", "success", now.Add(-9*time.Minute), now.Add(-time.Minute)
 	window := requiredCITiming("project", o)
-	if !window.StartedAt.Equal(now.Add(-20*time.Minute)) || !window.FinishedAt.Equal(now.Add(-time.Minute)) {
+	if !window.StartedAt.Equal(now.Add(-20*time.Minute)) || !window.FinishedAt.Equal(now.Add(-time.Minute)) ||
+		window.Key.BaseRef != "develop" || window.Key.Gate != "main" {
 		t.Fatalf("successful window = %+v", window)
 	}
 	o.Authority.Checks = []reviewprovider.RequiredCheck{validate, build}
@@ -90,7 +91,7 @@ func TestCITimingUsesRecentDistinctMatchingSamplesAcrossRestart(t *testing.T) {
 	push := ciPushKey{91, "pr/topic", head}
 	s.rememberCIPush(push, now.Add(-3*time.Minute))
 	s.rememberCIPush(push, now)
-	key := ciTimingKey{Project: "project", Repository: 91, Gate: "main"}
+	key := ciTimingKey{Project: "project", Repository: 91, Gate: "main", BaseRef: "develop"}
 	window := ciTimingWindow{Key: key, Push: push, StartedAt: now.Add(-12 * time.Minute)}
 	record := func(key ciTimingKey, char string, age, duration time.Duration) {
 		s.rememberCITiming(ciTimingSample{key, strings.Repeat(char, 40), now.Add(-age - duration), now.Add(-age)})
@@ -99,10 +100,12 @@ func TestCITimingUsesRecentDistinctMatchingSamplesAcrossRestart(t *testing.T) {
 	record(key, "c", 30*time.Minute, 20*time.Minute)
 	record(key, "c", 30*time.Minute, 20*time.Minute)
 	for _, mismatch := range []ciTimingKey{
-		{Project: "other", Repository: 91, Gate: "main"},
-		{Project: "project", Repository: 92, Gate: "main"},
-		{Project: "project", Repository: 91, Gate: "develop"},
-		{Project: "project", Repository: 91, Gate: "main", RequiredSet: [32]byte{1}},
+		{Project: "other", Repository: 91, Gate: "main", BaseRef: "develop"},
+		{Project: "project", Repository: 92, Gate: "main", BaseRef: "develop"},
+		{Project: "project", Repository: 91, Gate: "develop", BaseRef: "develop"},
+		{Project: "project", Repository: 91, Gate: "main", BaseRef: "stack/parent"},
+		{Project: "project", Repository: 91, Gate: "main"},
+		{Project: "project", Repository: 91, Gate: "main", BaseRef: "develop", RequiredSet: [32]byte{1}},
 	} {
 		record(mismatch, "d", 15*time.Minute, 4*time.Minute)
 	}

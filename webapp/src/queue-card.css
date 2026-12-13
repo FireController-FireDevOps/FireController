@@ -467,24 +467,28 @@
     border-radius: 6px;
   }
   .review-pull-facts > .review-ci-timed {
-    position: relative;
-    white-space: nowrap;
+    display: inline-grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    align-items: center;
   }
   .review-pull-facts > .review-ci-timed[data-tone="working"]::before {
+    grid-area: 1 / 1;
     visibility: hidden;
     animation: none;
   }
   .review-ci-timing-sizer {
-    display: inline;
+    display: block;
+    grid-area: 1 / 2;
     visibility: hidden;
     user-select: none;
+    white-space: nowrap;
   }
   .review-ci-timing-label {
-    position: absolute;
-    inset: 0 2px;
-    align-content: center;
-    overflow: hidden;
-    text-overflow: ellipsis;
+    /* The hidden pending label sets the minimum. Longer timing can take room in the strip. */
+    grid-column: 1 / -1;
+    grid-row: 1;
+    margin-inline: -6px;
+    overflow-wrap: anywhere;
     font-size: 0.9em;
   }
 }

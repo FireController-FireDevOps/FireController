@@ -1633,6 +1633,18 @@ describe('retained CI explanation', () => {
       expect(markup(<ReviewPullFacts pull={{ ...value, parent_base_moved: true }} />)).not.toContain(
         'review-ci-timing-label',
       );
+      value.observation.ci_gate_ref = 'develop';
+      value.observation.ci_timing.typical_seconds = 248 * 60;
+      vi.setSystemTime(new Date('2026-10-28T12:33:00Z'));
+      expect(markup(<ReviewPullFacts pull={value} />)).toContain(
+        'review-ci-timing-label">CI 33m · ~3h 35m left · develop',
+      );
+      vi.setSystemTime(new Date('2026-10-28T15:35:00Z'));
+      expect(markup(<ReviewPullFacts pull={value} />)).toContain(
+        'review-ci-timing-label">CI 3h 35m · ~33m left · develop',
+      );
+      value.observation.ci_timing = { queued_at: '2026-10-28T12:00:00Z' };
+      expect(markup(<ReviewPullFacts pull={value} />)).toContain('review-ci-timing-label">CI queued 3h 35m · develop');
     } finally {
       vi.useRealTimers();
     }
