@@ -14,6 +14,11 @@ import (
 
 var ErrInvalid = errors.New("invalid backup storage phase lease")
 
+var ErrCancelledByDeploy = errors.New("backup cancelled by deploy")
+
+// CancelledByDeploy is a terminal, non-failure attempt state.
+const CancelledByDeploy = "cancelled_by_deploy"
+
 // ownerTrusted is replaced only by tests that simulate another owner.
 var ownerTrusted = trustedParentOwner
 
@@ -56,30 +61,9 @@ func acquire(ctx context.Context, path string, block bool) (func(), error) {
 	if path == "" {
 		return func() {}, nil
 	}
-	if err := ValidatePath(path); err != nil {
-		return nil, err
-	}
-	before, err := os.Lstat(path)
-	if err != nil || !safeParents(path, before) {
-		return nil, ErrInvalid
-	}
-	dir, err := os.Lstat(filepath.Dir(path))
-	if err != nil || !safeLeaseFile(before, dir) {
-		return nil, ErrInvalid
-	}
-	f, err := os.OpenFile(path, os.O_RDWR, 0)
+	f, valid, err := openLease(path)
 	if err != nil {
-		return nil, ErrInvalid
-	}
-	valid := func() bool {
-		a, e := f.Stat()
-		b, e2 := os.Lstat(path)
-		d, e3 := os.Lstat(filepath.Dir(path))
-		return e == nil && e2 == nil && e3 == nil && safeParents(path, b) && safeLeaseFile(a, d) && safeLeaseFile(b, d) && os.SameFile(before, a) && os.SameFile(a, b)
-	}
-	if !valid() {
-		f.Close()
-		return nil, ErrInvalid
+		return nil, err
 	}
 	wait, cancel := context.WithTimeout(ctx, 24*time.Hour)
 	defer cancel()
@@ -114,6 +98,74 @@ func acquire(ctx context.Context, path string, block bool) (func(), error) {
 		case <-timer.C:
 		}
 	}
+}
+
+func openLease(path string) (*os.File, func() bool, error) {
+	if err := ValidatePath(path); err != nil {
+		return nil, nil, err
+	}
+	before, err := os.Lstat(path)
+	if err != nil || !safeParents(path, before) {
+		return nil, nil, ErrInvalid
+	}
+	dir, err := os.Lstat(filepath.Dir(path))
+	if err != nil || !safeLeaseFile(before, dir) {
+		return nil, nil, ErrInvalid
+	}
+	f, err := os.OpenFile(path, os.O_RDWR, 0)
+	if err != nil {
+		return nil, nil, ErrInvalid
+	}
+	valid := func() bool {
+		a, e := f.Stat()
+		b, e2 := os.Lstat(path)
+		d, e3 := os.Lstat(filepath.Dir(path))
+		return e == nil && e2 == nil && e3 == nil && safeParents(path, b) && safeLeaseFile(a, d) && safeLeaseFile(b, d) && os.SameFile(before, a) && os.SameFile(a, b)
+	}
+	if !valid() {
+		f.Close()
+		return nil, nil, ErrInvalid
+	}
+	return f, valid, nil
+}
+
+// WatchDeploy observes the deploy's advisory cancellation request on the
+// existing phase inode. Begin before waiting for custody: the offsite helper
+// can already hold the generation lease while a local backup owns the phase.
+func WatchDeploy(parent context.Context, path string) (context.Context, func(), error) {
+	if path == "" {
+		return parent, func() {}, nil
+	}
+	f, _, err := openLease(path)
+	if err != nil {
+		return nil, nil, err
+	}
+	ctx, cancel := context.WithCancelCause(parent)
+	check := func() {
+		requested, err := deployRequested(f)
+		if err != nil {
+			cancel(ErrInvalid)
+		} else if requested {
+			cancel(ErrCancelledByDeploy)
+		}
+	}
+	check()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		defer f.Close()
+		ticker := time.NewTicker(100 * time.Millisecond)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				check()
+			}
+		}
+	}()
+	return ctx, func() { cancel(nil); <-done }, nil
 }
 
 // Parent custody prevents an unrelated writer from replacing the shared inode

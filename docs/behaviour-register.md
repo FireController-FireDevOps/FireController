@@ -202,6 +202,12 @@ Add an entry when Ben decides how something should behave. Keep it to: what the 
 - **Why.** A schema-changing deploy can leave the newest local bundle incompatible until the next scheduled snapshot.
 - **Pinned by.** `TestManagedRestartAdvancesDueTimeForRetainedSchemaChange` and `TestBatchSkipsStaleSchemaUntilFreshBackupArrives`.
 
+### Deploy requests a safe stop for running backups
+
+- **Rule.** A deploy that needs [backup custody](backups.md#coordinated-storage-phases) requests cooperative cancellation by default. A stopped backup records `cancelled_by_deploy` and keeps verified copies and its next scheduled run. Deploy proceeds only after acquiring both custody locks.
+- **Origin.** Ben, 13 Dec 2026. `89eeb000b` moved custody before bulk receipt and image import. `0c9d023c7` separated the earlier finite custody waits, and `69beb6b4c` removed the deadline from the host deploy queue.
+- **Pinned by.** `TestDeployCancelsOffsiteAtSafePoint`, `TestDeployCancelsManagedCreationAndKeepsPreviousSuccess` and `test_deploy_requests_cooperative_cancellation_before_bulk_receipt`.
+
 ### B29 The merge gate explains review holds
 
 - **Rule.** The [GitHub merge gate](github-merge-gate.md#what-the-signal-proves) names the front PR and its specific review hold in the published status, including when the final recheck finds the hold.

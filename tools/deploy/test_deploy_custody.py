@@ -33,6 +33,7 @@ h.INSTANCE_FILE = root / "instance"
 h.HEALTH_HOST_FILES = (root / "health.url", root / "proof.json")
 h.WAIT_PROGRESS_SECONDS = .05
 h.WAIT_ALERT_SECONDS = .11
+h.BACKUP_CANCEL_GRACE_SECONDS = .20
 h._ensure_helper_generation_lease = lambda *args: root / "helper.lease"
 h.image_references = lambda: {"localhost/firecontroller:" + sys.argv[3]: os.environ["FIXTURE_IMPORTED_DIGEST"]}
 h.kubectl_json = lambda *args: {"spec": {"template": {"metadata": {}, "spec": {"containers": [
@@ -81,6 +82,24 @@ if "import" in sys.argv:
         time.sleep(.01)
 '''
 
+COOPERATING_BACKUP = '''
+import fcntl, sys, time
+from pathlib import Path
+root = Path(sys.argv[1])
+with (root / "helper.lease").open("r+") as helper, (root / "phase.lock").open("r+") as phase:
+    fcntl.flock(helper, fcntl.LOCK_SH)
+    fcntl.flock(phase, fcntl.LOCK_EX)
+    (root / "backup-started").touch()
+    while True:
+        try:
+            fcntl.lockf(phase, fcntl.LOCK_SH | fcntl.LOCK_NB, 1)
+        except BlockingIOError:
+            (root / "backup-settled").touch()
+            break
+        fcntl.lockf(phase, fcntl.LOCK_UN, 1)
+        time.sleep(.01)
+'''
+
 
 @unittest.skipUnless(sys.platform == "linux" and shutil.which("flock"), "requires Linux flock")
 class DeployCustody(unittest.TestCase):
@@ -105,10 +124,14 @@ class DeployCustody(unittest.TestCase):
         k3s.chmod(0o700)
         self.output = self.root / "stdout"
 
-    def launch(self, imported_digest=DIGEST):
+    def launch(self, imported_digest=DIGEST, *, cancel_backups=True):
         argv = ["--source", SOURCE, "--image", IMAGE, "--fcd-sha256", hashlib.sha256(b"fcd fixture").hexdigest(),
                 "--package-sha256", hashlib.sha256(PACKAGE).hexdigest(), "--package-bytes", str(len(PACKAGE)),
                 "--assets-bytes", str(len(ASSETS)), "--image-bytes", str(len(IMAGE_BYTES))]
+        if not cancel_backups:
+            settings = self.stage / "settings.json"
+            settings.write_text('{"cancel_running_backups":false}')
+            argv.extend(["--settings", str(settings)])
         with self.output.open("wb") as output:
             child = subprocess.Popen([sys.executable, "-c", RUNNER, str(self.stage), *argv],
                                      cwd=deploy_host.HERE, stdin=subprocess.PIPE, stdout=output, stderr=output,
@@ -181,11 +204,44 @@ class DeployCustody(unittest.TestCase):
             child = self.launch()
             self.until(self.mirror.exists)
             self.assertEqual(json.loads(self.mirror.read_text())["lease"], "backup-phase")
+            self.event("backup_cancellation_grace_elapsed")
+            self.assertIsNone(child.poll())
             child.stdin.close()
             self.assertEqual(child.wait(timeout=4), 1, self.output.read_text())
             self.assert_locked(self.locks[2:])
             self.assertFalse(self.mirror.exists())
             self.assertFalse((self.stage / "bulk").exists())
+        self.assert_finished(child, 1)
+
+    def test_deploy_requests_cooperative_cancellation_before_bulk_receipt(self):
+        with subprocess.Popen([sys.executable, "-c", COOPERATING_BACKUP, self.root]) as backup:
+            try:
+                self.until((self.root / "backup-started").exists)
+                child = self.launch()
+                self.event("backup_cancellation_requested")
+                self.event("deploy_upload_ready")
+                self.assertEqual(backup.wait(timeout=4), 0)
+                self.assertTrue((self.root / "backup-settled").exists())
+                self.assert_locked(self.locks)
+                child.stdin.write(PACKAGE + ASSETS + IMAGE_BYTES + b"\n")
+                child.stdin.close()
+                self.assert_finished(child, 0)
+            finally:
+                if backup.poll() is None:
+                    backup.kill()
+
+    def test_cancel_running_backups_can_be_disabled(self):
+        with self.locks[2].open("r+") as phase:
+            fcntl.flock(phase, fcntl.LOCK_EX)
+            child = self.launch(cancel_backups=False)
+            self.event("waiting_for_custody")
+            self.until(self.mirror.exists)
+            self.assertNotIn("backup_cancellation_requested", self.output.read_text())
+            # The phase flock is busy, but the cancellation byte remains free.
+            fcntl.lockf(phase, fcntl.LOCK_SH | fcntl.LOCK_NB, 1)
+            fcntl.lockf(phase, fcntl.LOCK_UN, 1)
+        self.event("deploy_upload_ready")
+        child.stdin.close()
         self.assert_finished(child, 1)
 
     def test_disconnect_during_package_receive_cleans_partial_bytes(self):

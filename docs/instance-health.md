@@ -26,6 +26,8 @@ One daemon goroutine checks 30 seconds after start and then every 5 minutes, wit
 | `branch_ci_failed` (subject `<project> <branch>`) | a [watched branch](#watched-branch-ci)'s head has a failed check: the newest run of a check ended `failure`, `timed_out` or `startup_failure`, or a commit status is `failure` or `error` | warning, critical after 1 hour open | the branch head's checks all finished with none failed, or the branch is no longer watched; a running, unreadable or check-less head keeps it as it is |
 | `restore_proof` | no result for this instance, or no success for more than 8 days | warning; critical when the last proof failed | a recent success |
 
+A cooperative `cancelled_by_deploy` attempt does not open a backup failure issue. Snapshot freshness and independent failures still determine health.
+
 A local backup counts as overdue only after interval + attempt timeout + 40 minutes + 5 minutes reporter age. A due backup may wait that long on the shared backup phase lease behind the offsite batch or a deploy. The deploy runner refreshes a private `deploy-wait.json` alongside the configured restore-proof health file every minute after the threshold. Instance health accepts observations from the current instance for three minutes. The runner removes the record on acquisition or cancellation, and the next health check resolves the issue. A deploy that installs this detector first reports its own wait through SSH progress logs.
 
 ## Watched branch CI

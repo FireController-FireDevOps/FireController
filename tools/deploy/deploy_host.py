@@ -23,6 +23,7 @@ import shutil
 import signal
 import sqlite3
 import stat
+import struct
 import subprocess
 import sys
 import tempfile
@@ -80,9 +81,41 @@ def sha256(path):
 
 WAIT_PROGRESS_SECONDS = 60
 WAIT_ALERT_SECONDS = 45 * 60
+BACKUP_CANCEL_GRACE_SECONDS = 30
 
 
-def flock_wait(path, *, lease=None, input_fd=None, started=None):
+class BackupCancellation:
+    def __init__(self, path, enabled):
+        self.path = path
+        self.enabled = enabled
+        self.fd = None
+        self.deadline = None
+
+    def update(self, now):
+        if not self.enabled:
+            return
+        if self.deadline is None:
+            self.fd = os.open(self.path, os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK)
+            info, named = os.fstat(self.fd), self.path.lstat()
+            if not stat.S_ISREG(info.st_mode) or not os.path.samestat(info, named):
+                raise DeployError("backup phase lease changed before cancellation request")
+            # This is a distinct byte lock on the phase inode, independent of
+            # the storage flock and the restore-proof OFD lock on the selector.
+            region = struct.pack("@hhqqi0q", fcntl.F_WRLCK, os.SEEK_SET, 0, 1, 0)
+            fcntl.fcntl(self.fd, fcntl.F_OFD_SETLK, region)
+            self.deadline = now + BACKUP_CANCEL_GRACE_SECONDS
+            log("backup_cancellation_requested", settle_seconds=BACKUP_CANCEL_GRACE_SECONDS)
+        elif self.fd is not None and now >= self.deadline:
+            self.close()
+            log("backup_cancellation_grace_elapsed", action="wait_for_custody")
+
+    def close(self):
+        if self.fd is not None:
+            os.close(self.fd)
+            self.fd = None
+
+
+def flock_wait(path, *, lease=None, input_fd=None, started=None, backup_cancellation=None):
     """Acquire the existing inode. Only backup custody is allowed to queue."""
     fd = os.open(path, os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK)
     f = os.fdopen(fd, "r+")
@@ -95,7 +128,8 @@ def flock_wait(path, *, lease=None, input_fd=None, started=None):
         except BlockingIOError:
             if lease is None:
                 raise DeployError("another host deploy holds " + str(path)) from None
-            wait_for_custody(fd, lease, before, started if started is not None else before, input_fd)
+            wait_for_custody(fd, lease, before, started if started is not None else before,
+                             input_fd, backup_cancellation)
         if lease is not None:
             log("custody_acquired", lease=lease, seconds=round(time.monotonic() - before, 2))
         return f
@@ -104,7 +138,7 @@ def flock_wait(path, *, lease=None, input_fd=None, started=None):
         raise
 
 
-def wait_for_custody(fd, lease, before, started, input_fd):
+def wait_for_custody(fd, lease, before, started, input_fd, backup_cancellation):
     client = select.poll()
     if input_fd is not None:
         client.register(input_fd, select.POLLIN | select.POLLHUP | select.POLLERR)
@@ -120,14 +154,19 @@ def wait_for_custody(fd, lease, before, started, input_fd):
                 if client.poll(0):
                     raise DeployError("deploy upload disconnected before custody")
                 now = time.monotonic()
+                if backup_cancellation is not None and waiter.poll() is None:
+                    backup_cancellation.update(now)
                 if now >= next_log:
                     log("waiting_for_custody", lease=lease, seconds=round(now - before, 2))
                     next_log = now + WAIT_PROGRESS_SECONDS
                 if now >= next_report:
                     reported = update_wait_record(lease, fd, int(now - started)) or reported
                     next_report = now + WAIT_PROGRESS_SECONDS
+                timeout = min(1, max(0, next_log - now), max(0, next_report - now))
+                if backup_cancellation is not None and backup_cancellation.fd is not None:
+                    timeout = min(timeout, max(0, backup_cancellation.deadline - now))
                 try:
-                    code = waiter.wait(timeout=min(1, max(0, next_log - now), max(0, next_report - now)))
+                    code = waiter.wait(timeout=timeout)
                 except subprocess.TimeoutExpired:
                     continue
                 if code != 0:
@@ -575,7 +614,8 @@ MERGE_GATE_HOST_FILES = (Path("/var/lib/firecontroller/operator-hosted-v1/merge-
 
 # Host settings deploy.py may send (see tools/deploy/README.md "Settings").
 # Anything left out keeps the value above, which is the reference setup.
-HOST_SETTINGS = ("data_root", "deploy_root", "instance_file", "url", "kubectl", "namespace", "deployment", "keep_snapshots")
+HOST_SETTINGS = ("data_root", "deploy_root", "instance_file", "url", "kubectl", "namespace", "deployment",
+                 "keep_snapshots", "cancel_running_backups")
 
 
 def apply_settings(values):
@@ -884,8 +924,14 @@ def main(argv=None):
     p.add_argument("--confirm-prior-outcome", action="store_true",
                    help="confirm the pending replacement ended and the recorded prior image is authoritative")
     a = p.parse_args(argv)
-    if a.settings is not None:
-        apply_settings(json.loads(a.settings.read_text()))
+    settings = json.loads(a.settings.read_text()) if a.settings is not None else {}
+    if not isinstance(settings, dict):
+        p.error("settings must be a JSON object")
+    cancel_backups = settings.get("cancel_running_backups", True)
+    if not isinstance(cancel_backups, bool):
+        p.error("cancel_running_backups must be a boolean")
+    if settings:
+        apply_settings(settings)
     if not SHA.fullmatch(a.source) or not HEX64.fullmatch(a.fcd_sha256) or not re.fullmatch(r"localhost/[a-z0-9._/-]+@sha256:[0-9a-f]{64}", a.image):
         p.error("source, fcd hash or image reference is malformed")
     receive = any(v is not None for v in (a.package_sha256, a.package_bytes, a.assets_bytes, a.image_bytes))
@@ -911,10 +957,13 @@ def main(argv=None):
             raise DeployError("could not establish helper generation lease: " + str(error)) from error
         started = time.monotonic()
         input_fd = 0 if receive else None
-        helper_lock = held.enter_context(flock_wait(generation_lease, lease="helper-generation",
-                                                    input_fd=input_fd, started=started))
-        backup_lock = held.enter_context(flock_wait(PHASE_LOCK, lease="backup-phase",
-                                                    input_fd=input_fd, started=started))
+        with contextlib.closing(BackupCancellation(PHASE_LOCK, cancel_backups)) as cancellation:
+            helper_lock = held.enter_context(flock_wait(generation_lease, lease="helper-generation",
+                                                        input_fd=input_fd, started=started,
+                                                        backup_cancellation=cancellation))
+            backup_lock = held.enter_context(flock_wait(PHASE_LOCK, lease="backup-phase",
+                                                        input_fd=input_fd, started=started,
+                                                        backup_cancellation=cancellation))
         lock_descriptors = tuple(lock.fileno() for lock in (deploy_lock, helper_lock, backup_lock))
         payload = HERE
         if receive:

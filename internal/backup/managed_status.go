@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/FireController-FireDevOps/FireController/internal/backuphealth"
+	"github.com/FireController-FireDevOps/FireController/internal/backupphase"
 	"github.com/FireController-FireDevOps/FireController/internal/core"
 	"github.com/FireController-FireDevOps/FireController/internal/strictjson"
 )
@@ -160,7 +161,7 @@ func encodeManaged(r managedRecord) ([]byte, error) {
 				return nil, invalid()
 			}
 			switch a.State {
-			case "complete":
+			case "complete", backupphase.CancelledByDeploy:
 				if a.Reason != "" {
 					return nil, invalid()
 				}
@@ -187,7 +188,7 @@ func encodeManaged(r managedRecord) ([]byte, error) {
 		if _, ok := canonicalTime(v.AttemptedAt); !ok {
 			return nil, invalid()
 		}
-		if v.State == "complete" {
+		if v.State == "complete" || v.State == backupphase.CancelledByDeploy {
 			if v.Reason != "" {
 				return nil, invalid()
 			}

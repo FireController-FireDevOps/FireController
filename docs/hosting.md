@@ -64,7 +64,7 @@ The machine lock covers local image, binary and package preparation. It is avail
 
 After a verified rollout the same command brings this machine up to the deployed revision: it rebuilds the fc, fcd and fcmcp clients into `<clients root>/<revision>`, moves `current` to it, installs `~/.local/bin/fctl` pointing to `current/bin/fc`, moves launchers that pinned an older release to `current`, installs the operational skills, prunes old client releases, and rebuilds and restarts the [wake helper](worker-wake.md) when it is installed. Open chats keep their running `fcmcp` and loaded skills until restarted; the command says so. A local step that fails is reported and does not undo the server deploy.
 
-An active backup and a deploy queue behind one another before bulk host writes under the [release custody contract](releases.md#fast-pre-v1-development). A deploy waiting for custody for 45 minutes reports its lease and observed holder through [instance health](instance-health.md#detectors).
+By default a deploy [requests cooperative backup cancellation](backups.md#coordinated-storage-phases) before bulk host writes. It starts receipt only after it acquires custody. A deploy waiting for custody for 45 minutes reports its lease and observed holder through [instance health](instance-health.md#detectors).
 
 `host`, `url` and `instance_file` are required. Every other setup-specific value has a default and can be changed in the JSON settings file, `~/.config/firecontroller/deploy.json` (or `--settings PATH`, or `FIRECONTROLLER_DEPLOY_SETTINGS`). Unknown keys are refused. `--host` still overrides `host`.
 
@@ -78,6 +78,7 @@ An active backup and a deploy queue behind one another before bulk host writes u
 | `kubectl` | `["k3s", "kubectl"]` | kubectl command on the server |
 | `namespace`, `deployment` | `firecontroller` | Kubernetes namespace and deployment |
 | `keep_snapshots` | `2` | pre-deploy database snapshots kept |
+| `cancel_running_backups` | `true` | ask managed and offsite backups to stop cooperatively when deploy needs custody. `false` waits for them to finish |
 | `go` | Go on `PATH`, else newest `~/sdk/go*/go/bin/go` | Go used for the local clients and wake helper |
 | `wake_unit` | `~/.config/systemd/user/fc-wake.service` | the wake helper is refreshed only when this unit exists |
 | `clients` | see below | local client refresh |

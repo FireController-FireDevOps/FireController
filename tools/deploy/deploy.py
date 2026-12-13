@@ -35,7 +35,8 @@ DATA_ROOT = "/var/lib/firecontroller"
 SETTINGS_FILE = Path(os.environ.get("FIRECONTROLLER_DEPLOY_SETTINGS", str(Path.home() / ".config/firecontroller/deploy.json")))
 LOCAL_SETTINGS = ("host", "go", "wake_unit", "clients", "plugin")
 REQUIRED_HOST_SETTINGS = ("url", "instance_file")
-HOST_ONLY_SETTINGS = ("data_root", "deploy_root", "instance_file", "url", "kubectl", "namespace", "deployment", "keep_snapshots")
+HOST_ONLY_SETTINGS = ("data_root", "deploy_root", "instance_file", "url", "kubectl", "namespace", "deployment",
+                      "keep_snapshots", "cancel_running_backups")
 
 
 def load_settings(path):
@@ -48,6 +49,8 @@ def load_settings(path):
     unknown = set(values) - set(LOCAL_SETTINGS) - set(HOST_ONLY_SETTINGS)
     if unknown:
         raise SystemExit("unknown deploy settings in %s: %s" % (path, ", ".join(sorted(unknown))))
+    if not isinstance(values.get("cancel_running_backups", True), bool):
+        raise SystemExit("cancel_running_backups must be a boolean")
     return values
 INSTALL = REPO / "tools" / "install"
 CONTEXT = (

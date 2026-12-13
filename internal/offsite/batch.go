@@ -36,6 +36,15 @@ type BatchDestinationResult struct {
 }
 type BatchResult struct {
 	Destinations []BatchDestinationResult `json:"destinations"`
+	State        string                   `json:"state,omitempty"`
+}
+
+func batchCancellation(ctx context.Context, result BatchResult) (BatchResult, error) {
+	if errors.Is(context.Cause(ctx), backupphase.ErrCancelledByDeploy) {
+		result.State = backupphase.CancelledByDeploy
+		return result, nil
+	}
+	return result, failure("offsite_cancelled")
 }
 
 type batchPreparation struct {
@@ -393,10 +402,15 @@ func pushBatchWithSpace(ctx context.Context, b BatchConfig, configs []Config, tr
 	}
 	ctx, cancel := context.WithTimeout(ctx, 24*time.Hour)
 	defer cancel()
+	ctx, stop, watchErr := backupphase.WatchDeploy(ctx, b.PhaseLease)
+	if watchErr != nil {
+		return result, failure("offsite_storage_unavailable")
+	}
+	defer stop()
 	release, leaseErr := backupphase.Acquire(ctx, b.PhaseLease)
 	if leaseErr != nil {
 		if ctx.Err() != nil {
-			return result, failure("offsite_cancelled")
+			return batchCancellation(ctx, result)
 		}
 		return result, failure("offsite_storage_unavailable")
 	}
@@ -404,7 +418,7 @@ func pushBatchWithSpace(ctx context.Context, b BatchConfig, configs []Config, tr
 	marker := canonicalBatchWorkspaceOwner(b, configs)
 	legacy := legacyBatchWorkspaceOwner(b.Configs, configs[0])
 	if ctx.Err() != nil {
-		return result, failure("offsite_cancelled")
+		return batchCancellation(ctx, result)
 	}
 	if err := reclaimWorkspace(marker.StateDir, binding(marker), legacy, func(owner string) bool {
 		return ownsLegacyBatchWorkspace(ctx, b.Configs, configs, owner)
@@ -421,7 +435,7 @@ func pushBatchWithSpace(ctx context.Context, b BatchConfig, configs []Config, tr
 		// unrecognized work stays intact and will be reported when visited.
 		for _, c := range configs {
 			if ctx.Err() != nil {
-				return result, failure("offsite_cancelled")
+				return batchCancellation(ctx, result)
 			}
 			_ = reclaimInterruptedDestination(ctx, c)
 		}
@@ -444,7 +458,7 @@ func pushBatchWithSpace(ctx context.Context, b BatchConfig, configs []Config, tr
 	failed := false
 	for i, c := range configs {
 		if ctx.Err() != nil {
-			return result, failure("offsite_cancelled")
+			break
 		}
 		var tr transport
 		if transports != nil {
@@ -455,7 +469,10 @@ func pushBatchWithSpace(ctx context.Context, b BatchConfig, configs []Config, tr
 		r, e := pushPrepared(ctx, c, tr, shared)
 		finish(e)
 		item := BatchDestinationResult{Index: i, Result: r}
-		if e != nil {
+		if deployInterrupted(ctx, e) || r.State == backupphase.CancelledByDeploy {
+			item.Result.State = backupphase.CancelledByDeploy
+			item.Reason = backupphase.CancelledByDeploy
+		} else if e != nil {
 			failed = true
 			item.Reason = "offsite_failed"
 			var ce *core.Error
@@ -464,9 +481,9 @@ func pushBatchWithSpace(ctx context.Context, b BatchConfig, configs []Config, tr
 			}
 		}
 		result.Destinations = append(result.Destinations, item)
-		if ctx.Err() != nil {
-			return result, failure("offsite_cancelled")
-		}
+	}
+	if ctx.Err() != nil && (!failed || !errors.Is(context.Cause(ctx), backupphase.ErrCancelledByDeploy)) {
+		return batchCancellation(ctx, result)
 	}
 	if failed {
 		return result, failure("offsite_batch_failed")

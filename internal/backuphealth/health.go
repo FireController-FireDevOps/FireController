@@ -82,7 +82,7 @@ func (m Mirror) Valid() bool {
 		if m.LastAttemptAt != "" || m.AttemptReason != "" {
 			return false
 		}
-	case "running", "complete", "unchanged", "failed", "interrupted":
+	case "running", "complete", "unchanged", "failed", "interrupted", "cancelled_by_deploy":
 		if m.LastAttemptAt == "" {
 			return false
 		}
