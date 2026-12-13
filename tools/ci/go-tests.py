@@ -196,9 +196,11 @@ def changed_packages(packages, files):
     by_directory = {relative_package(package): package for package in packages}
     selected = set()
     for file in files:
-        relative = Path(file).parent.as_posix()
-        if "/testdata" in relative:
-            relative = relative.split("/testdata", 1)[0]
+        directory = Path(file).parent
+        parts = directory.parts
+        if "testdata" in parts:
+            directory = Path(*parts[:parts.index("testdata")])
+        relative = directory.as_posix()
         if relative not in by_directory or file in ("go.mod", "go.sum"):
             return set(packages)
         selected.add(by_directory[relative])

@@ -18,6 +18,7 @@ import contextlib
 import fcntl
 import json
 import os
+import signal
 import subprocess
 import sys
 import time
@@ -27,6 +28,8 @@ ENV_HOLDER = "FIRECONTROLLER_MACHINE_LOCK_HOLDER"
 ENV_SWITCH = "FIRECONTROLLER_MACHINE_LOCK"
 ENV_PATH = "FIRECONTROLLER_MACHINE_LOCK_PATH"
 REPORT_SECONDS = 60
+CANCEL_GRACE_SECONDS = 2
+CHILD_POLL_SECONDS = 0.05
 
 
 def lock_path():
@@ -132,6 +135,49 @@ def held(label, out=sys.stderr):
                     meta.unlink()
 
 
+def _run_owned(command):
+    """Keep an owned workload group inside the lock through cancellation."""
+    interrupted = None
+
+    def remember_signal(signum, _frame):
+        nonlocal interrupted
+        if interrupted is None:
+            interrupted = signum
+
+    signals = (signal.SIGINT, signal.SIGTERM)
+    handlers = {signum: signal.getsignal(signum) for signum in signals}
+    try:
+        for signum in signals:
+            signal.signal(signum, remember_signal)
+        if interrupted is not None:
+            return 128 + interrupted
+        child = subprocess.Popen(command, start_new_session=True)
+        # Keep the leader unreaped until any group signalling is complete.
+        # This pins its PID so group cancellation cannot hit a recycled group.
+        while interrupted is None:
+            ended = os.waitid(os.P_PID, child.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT)
+            if ended is not None:
+                if interrupted is None:
+                    return child.wait()
+                break
+            time.sleep(CHILD_POLL_SECONDS)
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(child.pid, interrupted)
+        # The leader may finish before its children; do not release the lock
+        # just because the leader has exited. Give the group bounded grace,
+        # then stop any remaining workload before undoing the lock.
+        grace_end = time.monotonic() + CANCEL_GRACE_SECONDS
+        while (remaining := grace_end - time.monotonic()) > 0:
+            time.sleep(remaining)
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(child.pid, signal.SIGKILL)
+        child.wait()
+        return 128 + interrupted
+    finally:
+        for signum, handler in handlers.items():
+            signal.signal(signum, handler)
+
+
 def main(argv):
     if argv[:1] == ["status"]:
         path = lock_path()
@@ -150,8 +196,10 @@ def main(argv):
         print(__doc__, file=sys.stderr)
         return 2
     command = argv[argv.index("--") + 1:]
-    with held(" ".join(command)):
+    if disabled() or _inherited(lock_path()):
         return subprocess.run(command).returncode
+    with held(" ".join(command)):
+        return _run_owned(command)
 
 
 if __name__ == "__main__":

@@ -97,6 +97,13 @@ class SelectionTests(unittest.TestCase):
         for path in ("go.mod", ".github/workflows/ci.yml", "internal/deleted/old.go"):
             self.assertEqual(GO.changed_packages(packages, [path]), set(packages))
 
+    def test_changed_files_match_testdata_as_a_directory_component(self):
+        parent = GO.MODULE + "/internal/leaf"
+        package = parent + "/testdatafoo"
+        for path in ("testdatafoo/leaf_test.go", "testdatafoo/testdata/nested/fixture.json"):
+            with self.subTest(path=path):
+                self.assertEqual(GO.changed_packages([parent, package], [f"internal/leaf/{path}"]), {package})
+
     @unittest.skipUnless(sys.platform == "linux", "tmpfs shortcut is Linux-only")
     def test_local_tmpfs_keeps_scoped_tests_and_cleans_its_own_directory(self):
         leaf = GO.MODULE + "/internal/leaf"
