@@ -24,9 +24,12 @@ class MakeCheckTest(unittest.TestCase):
             "sys.exit(subprocess.call(sys.argv[sys.argv.index('--') + 1:]))\n"
         )
         (self.root / "tools/ci/test_marker.py").write_text(
+            "import unittest\n"
             "from pathlib import Path\n"
-            "with Path('calls').open('a') as calls:\n"
-            "    calls.write('ci-selection\\n')\n"
+            "class MarkerTest(unittest.TestCase):\n"
+            "    def test_ci_selection(self):\n"
+            "        with Path('calls').open('a') as calls:\n"
+            "            calls.write('ci-selection\\n')\n"
         )
         for name in ("go", "gofmt", "actionlint", "npm"):
             command = self.root / name
