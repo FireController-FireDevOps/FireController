@@ -2,6 +2,7 @@
 package webui
 
 import (
+	"bytes"
 	"embed"
 	"io/fs"
 	"net/http"
@@ -23,7 +24,7 @@ const contentSecurityPolicy = "default-src 'self'; connect-src 'self'; script-sr
 var bundledHash = regexp.MustCompile(`-[A-Za-z0-9_-]{8}\.[a-z0-9]+$`)
 
 // Handler serves the compiled browser without access to the host filesystem.
-func Handler() http.Handler {
+func Handler(oauthEnabled bool) http.Handler {
 	files, err := fs.Sub(assets, "assets")
 	if err != nil {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -31,10 +32,10 @@ func Handler() http.Handler {
 			writeError(w, r, "browser_unavailable", "The browser build is unavailable.", http.StatusServiceUnavailable)
 		})
 	}
-	return handlerFS(files)
+	return handlerFS(files, oauthEnabled)
 }
 
-func handlerFS(files fs.FS) http.Handler {
+func handlerFS(files fs.FS, oauthEnabled bool) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		securityHeaders(w)
 		path := r.URL.Path
@@ -71,6 +72,9 @@ func handlerFS(files fs.FS) http.Handler {
 				writeError(w, r, "not_found", "This browser resource is unavailable.", http.StatusNotFound)
 			}
 			return
+		}
+		if name == "index.html" && oauthEnabled {
+			data = bytes.Replace(data, []byte("</head>"), []byte(`<meta name="firecontroller-connected-apps" content="enabled"></head>`), 1)
 		}
 		w.Header().Set("Content-Type", contentType)
 		w.Header().Set("Cache-Control", cache)

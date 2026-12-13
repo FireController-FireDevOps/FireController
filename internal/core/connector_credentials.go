@@ -2,7 +2,11 @@ package core
 
 import (
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"slices"
@@ -81,12 +85,20 @@ func BindConnectorCredential(ctx context.Context, tx *sql.Tx, id, project, worke
 }
 
 type ConnectorBinding struct {
-	ProjectID string
-	WorkerID  string
-	Workers   []string
-	write     bool
-	manage    bool
-	identity  nativeBearerIdentity
+	ProjectID        string
+	WorkerID         string
+	Workers          []string
+	WorkersTruncated bool
+	wildcard         bool
+	write            bool
+	manage           bool
+	identity         nativeBearerIdentity
+}
+
+// AllowsUnlistedWorkerSelection permits an exact recheck outside the bounded
+// discovery list. It does not confer authority on the selected worker.
+func (b ConnectorBinding) AllowsUnlistedWorkerSelection() bool {
+	return b.wildcard && b.WorkersTruncated
 }
 
 // ConnectorAccess contains only currently usable bindings. MultiProject is based
@@ -103,7 +115,8 @@ func (access ConnectorAccess) SameRoster(other ConnectorAccess) bool {
 	return access.expectedIdentity == other.expectedIdentity && access.MultiProject == other.MultiProject && access.MultiWorker == other.MultiWorker &&
 		slices.EqualFunc(access.Bindings, other.Bindings, func(a, b ConnectorBinding) bool {
 			return a.ProjectID == b.ProjectID && a.WorkerID == b.WorkerID &&
-				a.write == b.write && a.manage == b.manage && slices.Equal(a.Workers, b.Workers)
+				a.write == b.write && a.manage == b.manage && a.wildcard == b.wildcard &&
+				a.WorkersTruncated == b.WorkersTruncated && slices.Equal(a.Workers, b.Workers)
 		})
 }
 
@@ -259,6 +272,81 @@ func (s *Store) ReauthorizeConnector(ctx context.Context, token string, binding 
 	return nil
 }
 
+// ConnectorWorkerPage is a bounded discovery page, not an acting-worker grant.
+type ConnectorWorkerPage struct {
+	IDs        []string
+	NextCursor string
+}
+
+// ConnectorWildcardWorkers checks the admitted retained wildcard and returns
+// one current project page. The cursor is only a position and cannot select
+// another project or substitute for resolving the current native bearer.
+func (s *Store) ConnectorWildcardWorkers(ctx context.Context, token string, binding ConnectorBinding, cursor string) (ConnectorWorkerPage, error) {
+	if !binding.wildcard || binding.ProjectID == "" {
+		return ConnectorWorkerPage{}, invalidBearer()
+	}
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return ConnectorWorkerPage{}, storageError(err)
+	}
+	defer tx.Rollback()
+	c, pin, err := resolveNativeBearer(ctx, tx, tokenHash(token), strings.HasPrefix(token, OAuthAccessPrefix))
+	if err != nil {
+		return ConnectorWorkerPage{}, err
+	}
+	if pin != binding.identity || c.admin || !c.connector {
+		return ConnectorWorkerPage{}, invalidBearer()
+	}
+
+	// Keep this cursor identity distinct from the private native-transport pin.
+	const purpose = "connector-projects/wildcard-workers/v1"
+	mac := hmac.New(sha256.New, s.signingKey)
+	framed, _ := json.Marshal([]string{purpose, s.instanceID, pin.credentialID, pin.principalID, pin.grantID})
+	_, _ = mac.Write(framed)
+	scope := Scope{PrincipalID: hex.EncodeToString(mac.Sum(nil)), ProjectID: binding.ProjectID}
+	after, err := s.ParseCursor(scope, purpose, cursor)
+	if err != nil {
+		return ConnectorWorkerPage{}, err
+	}
+	if cursor != "" && after == "" {
+		return ConnectorWorkerPage{}, CursorMismatch()
+	}
+
+	var write, manage bool
+	err = tx.QueryRowContext(ctx, `SELECT g.can_write,g.can_manage FROM connector_credentials b
+	JOIN grants g ON (g.credential_id,g.project_id)=(b.credential_id,b.project_id)
+	WHERE b.credential_id=? AND b.project_id=? AND b.worker_id='*' AND g.can_read=1`, c.id, binding.ProjectID).Scan(&write, &manage)
+	if errors.Is(err, sql.ErrNoRows) || err == nil && (binding.write && !write || binding.manage && !manage) {
+		return ConnectorWorkerPage{}, invalidBearer()
+	}
+	if err != nil {
+		return ConnectorWorkerPage{}, storageError(err)
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT w.id FROM workers w WHERE w.project_id=? AND w.id>?
+	AND NOT EXISTS(SELECT 1 FROM worker_retirements r WHERE (r.project_id,r.worker_id)=(w.project_id,w.id))
+	ORDER BY w.id LIMIT ?`, binding.ProjectID, after, maxActingWorkers+1)
+	if err != nil {
+		return ConnectorWorkerPage{}, storageError(err)
+	}
+	defer rows.Close()
+	page := ConnectorWorkerPage{IDs: []string{}}
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return ConnectorWorkerPage{}, storageError(err)
+		}
+		page.IDs = append(page.IDs, id)
+	}
+	if err := rows.Err(); err != nil {
+		return ConnectorWorkerPage{}, storageError(err)
+	}
+	if len(page.IDs) > maxActingWorkers {
+		page.IDs = page.IDs[:maxActingWorkers]
+		page.NextCursor = s.Cursor(scope, purpose, page.IDs[len(page.IDs)-1])
+	}
+	return page, nil
+}
+
 func (s *Store) connectorAccess(ctx context.Context, token string) (ConnectorAccess, error) {
 	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
@@ -279,7 +367,7 @@ func (s *Store) connectorAccessForIdentity(ctx context.Context, tx *sql.Tx, c be
 	// Count distinct retained projects before filtering live grants. Retired
 	// workers and revoked project grants cannot change the connector mode.
 	rows, err := tx.QueryContext(ctx, `WITH available AS (
-		SELECT b.project_id,w.id,g.can_write,g.can_manage,
+		SELECT b.project_id,w.id,g.can_write,g.can_manage,b.worker_id='*' AS wildcard,
 		(SELECT count(DISTINCT all_bindings.project_id) FROM connector_credentials all_bindings WHERE all_bindings.credential_id=c.id) AS project_count,
 		row_number() OVER (PARTITION BY b.project_id ORDER BY w.id) AS worker_order
 		FROM credentials c JOIN connector_credentials b ON b.credential_id=c.id
@@ -287,8 +375,8 @@ func (s *Store) connectorAccessForIdentity(ctx context.Context, tx *sql.Tx, c be
 		JOIN workers w ON w.project_id=b.project_id AND (w.id=b.worker_id OR b.worker_id='*')
 		WHERE c.id=? AND c.revoked=0 AND c.is_admin=0 AND g.can_read=1
 		AND NOT EXISTS(SELECT 1 FROM worker_retirements r WHERE r.project_id=w.project_id AND r.worker_id=w.id)
-	) SELECT project_id,id,can_write,can_manage,project_count FROM available
-	WHERE worker_order<=? ORDER BY project_id,id LIMIT ?`, c.id, maxActingWorkers, MaxConnectorProjects*maxActingWorkers+1)
+	) SELECT project_id,id,can_write,can_manage,wildcard,project_count FROM available
+	WHERE worker_order<=? ORDER BY project_id,id LIMIT ?`, c.id, maxActingWorkers+1, MaxConnectorProjects*(maxActingWorkers+1)+1)
 	if err != nil {
 		return ConnectorAccess{}, storageError(err)
 	}
@@ -296,19 +384,23 @@ func (s *Store) connectorAccessForIdentity(ctx context.Context, tx *sql.Tx, c be
 	access := ConnectorAccess{expectedIdentity: s.connectorIdentity(pin)}
 	for rows.Next() {
 		var project, worker string
-		var write, manage bool
+		var write, manage, wildcard bool
 		var totalProjects int
-		if err := rows.Scan(&project, &worker, &write, &manage, &totalProjects); err != nil {
+		if err := rows.Scan(&project, &worker, &write, &manage, &wildcard, &totalProjects); err != nil {
 			return ConnectorAccess{}, storageError(err)
 		}
 		if n := len(access.Bindings); n == 0 || access.Bindings[n-1].ProjectID != project {
 			if n == MaxConnectorProjects || totalProjects > MaxConnectorProjects {
 				return ConnectorAccess{}, invalidBearer()
 			}
-			access.Bindings = append(access.Bindings, ConnectorBinding{ProjectID: project, write: write, manage: manage, identity: pin})
+			access.Bindings = append(access.Bindings, ConnectorBinding{ProjectID: project, write: write, manage: manage, identity: pin, wildcard: wildcard})
 		}
 		binding := &access.Bindings[len(access.Bindings)-1]
-		binding.Workers = append(binding.Workers, worker)
+		if len(binding.Workers) < maxActingWorkers {
+			binding.Workers = append(binding.Workers, worker)
+		} else {
+			binding.WorkersTruncated = true
+		}
 		access.MultiProject = totalProjects > 1
 	}
 	if err := rows.Err(); err != nil {

@@ -58,7 +58,7 @@ var (
 	eventNow         = time.Now
 )
 
-var eventRetryDelays = []time.Duration{10 * time.Second, time.Minute, 5 * time.Minute, 15 * time.Minute}
+var eventRetryDelays = [core.ConnectorEventMaxAttempts - 1]time.Duration{10 * time.Second, time.Minute, 5 * time.Minute, 15 * time.Minute}
 
 // Tests deliver to a loopback TLS receiver.
 var (
@@ -68,7 +68,7 @@ var (
 
 var attentionEventDefinition = map[string]any{
 	"name":        attentionEvent,
-	"description": "New FireController inbox messages, or assigned jobs becoming ready to start, for one of this connector's workers. A burst arrives as one event. Read the messages with inbox_list and the jobs with jobs_assigned, passing the event's project and worker_id as as_worker.",
+	"description": "New FireController inbox messages, or assigned jobs becoming ready to start, for one of this connector's workers. A burst arrives as one event. Read the messages with inbox_list and the jobs with jobs_assigned. Pass the event's project only if the tool requires project, and pass worker_id as as_worker if the tool accepts it.",
 	"delivery":    []string{"webhook"},
 	"inputSchema": map[string]any{
 		"type": "object",
@@ -402,7 +402,7 @@ func commitEventPosition(ctx context.Context, delay time.Duration, key core.Conn
 func pendingEventPage(items []core.ConnectorAttention, worker string) (pending []core.ConnectorAttention, more bool) {
 	pending = items[:0:0]
 	for _, item := range items {
-		if item.Sender != worker {
+		if item.Kind != "message" || item.Sender != worker {
 			pending = append(pending, item)
 		}
 	}
@@ -414,6 +414,30 @@ func eventIdleDelay(hints <-chan struct{}) time.Duration {
 		return eventUnwatchedRecheck
 	}
 	return eventIdleRecheck
+}
+
+type eventBurstClock struct {
+	first, last time.Time
+	latest      int64
+}
+
+func (c *eventBurstClock) observe(now time.Time, newest int64) {
+	if c.first.IsZero() {
+		c.first, c.last, c.latest = now, now, newest
+	} else if newest > c.latest {
+		c.last, c.latest = now, newest
+	}
+}
+
+func (c eventBurstClock) due(settle, cap time.Duration) time.Time {
+	return minEventTime(c.last.Add(settle), c.first.Add(cap))
+}
+
+func minEventTime(a, b time.Time) time.Time {
+	if b.Before(a) {
+		return b
+	}
+	return a
 }
 
 // run waits for attention, coalesces a burst like the local wake helper
@@ -435,7 +459,8 @@ func (d *eventDispatcher) run(ctx context.Context, key core.ConnectorEventKey) {
 	} else {
 		hints = nil
 	}
-	var first, last, lastDelivery time.Time
+	var burst eventBurstClock
+	var lastDelivery time.Time
 	for ctx.Err() == nil {
 		sub, ok, err = d.store.ConnectorEventSubscription(ctx, key)
 		if err != nil {
@@ -452,6 +477,29 @@ func (d *eventDispatcher) run(ctx context.Context, key core.ConnectorEventKey) {
 			if (err == nil && gone) || (err != nil && !sleepCtx(ctx, eventStorageRetry)) {
 				return
 			}
+			continue
+		}
+		frozen, present, err := d.store.ConnectorEventPending(ctx, key)
+		if err != nil {
+			if !sleepCtx(ctx, eventStorageRetry) {
+				return
+			}
+			continue
+		}
+		if !present {
+			return
+		}
+		if frozen.ID != "" {
+			if !d.deliverPending(ctx, sub, frozen) {
+				return
+			}
+			deliveredAt := d.now()
+			if !commitEventPosition(ctx, eventStorageRetry, key, frozen.Through, func(ctx context.Context, key core.ConnectorEventKey, _ int64) (bool, error) {
+				return d.store.SettleConnectorEventPending(ctx, key, frozen)
+			}) {
+				return
+			}
+			burst, lastDelivery = eventBurstClock{}, deliveredAt
 			continue
 		}
 		items, head, paused, err := d.store.ConnectorWorkerAttention(ctx, sub, eventPageLimit)
@@ -474,18 +522,17 @@ func (d *eventDispatcher) run(ctx context.Context, key core.ConnectorEventKey) {
 			}
 			continue
 		}
-		pending, more := pendingEventPage(items, sub.WorkerID)
+		pending, _ := pendingEventPage(items, sub.WorkerID)
 		if len(pending) == 0 {
+			burst = eventBurstClock{}
 			if head > sub.After {
 				if !commitEventPosition(ctx, eventStorageRetry, key, head, d.store.AdvanceConnectorEventSubscription) {
 					return
 				}
-				first = time.Time{}
-				if more {
-					continue
-				}
+				// An inspected sequence window can be full of other workers'
+				// events; keep draining until an empty window is reached.
+				continue
 			}
-			first = time.Time{}
 			select {
 			case <-ctx.Done():
 				return
@@ -495,13 +542,8 @@ func (d *eventDispatcher) run(ctx context.Context, key core.ConnectorEventKey) {
 			continue
 		}
 		now := d.now()
-		if first.IsZero() {
-			first, last = now, now
-		}
-		due := last.Add(d.settle)
-		if capAt := first.Add(d.settleCap); capAt.Before(due) {
-			due = capAt
-		}
+		burst.observe(now, pending[len(pending)-1].Sequence)
+		due := burst.due(d.settle, d.settleCap)
 		if next := lastDelivery.Add(d.minInterval); next.After(due) {
 			due = next
 		}
@@ -513,19 +555,20 @@ func (d *eventDispatcher) run(ctx context.Context, key core.ConnectorEventKey) {
 			case <-ctx.Done():
 				return
 			case <-hints:
-				last = d.now()
 			case <-time.After(wait):
 			}
 			continue
 		}
-		if !d.deliver(ctx, sub, pending) {
+		// Commit the whole examined head, including trailing suppressed items,
+		// separately from the last externally visible sequence in eventID.
+		delivery := d.buildPendingEvent(ctx, sub, pending, head)
+		if !commitEventPosition(ctx, eventStorageRetry, key, head, func(ctx context.Context, key core.ConnectorEventKey, _ int64) (bool, error) {
+			return d.store.StageConnectorEventPending(ctx, key, delivery)
+		}) {
 			return
 		}
-		deliveredAt := d.now()
-		if !commitEventPosition(ctx, eventStorageRetry, key, head, d.store.AdvanceConnectorEventSubscription) {
-			return
-		}
-		first, lastDelivery = time.Time{}, deliveredAt
+		// Reload the committed envelope rather than building from a new page.
+
 	}
 }
 
@@ -573,15 +616,20 @@ func containsString(values []string, value string) bool {
 	return false
 }
 
-// deliver posts one event, retrying with the same eventId. It reports false
-// when the subscription is gone and the loop should stop.
-func (d *eventDispatcher) deliver(ctx context.Context, sub core.ConnectorEventSubscription, items []core.ConnectorAttention) bool {
-	key := sub.Key()
+func (d *eventDispatcher) buildPendingEvent(ctx context.Context, sub core.ConnectorEventSubscription, items []core.ConnectorAttention, head int64) core.ConnectorEventPending {
 	eventID := "evt_" + strings.TrimPrefix(sub.ID, "sub_") + "_" + strconv.FormatInt(items[len(items)-1].Sequence, 10)
 	body, _ := json.Marshal(map[string]any{"eventId": eventID, "name": attentionEvent, "timestamp": d.now().UTC().Format(time.RFC3339),
 		"data": d.attentionPayload(ctx, sub, items), "cursor": nil})
-	for attempt := 0; ctx.Err() == nil; {
-		current, ok, paused, err := d.store.ConnectorEventDelivery(ctx, sub)
+	return core.ConnectorEventPending{ID: eventID, Body: string(body), Prior: sub.After, Through: head}
+}
+
+// deliverPending returns true once the envelope can be settled. A failed
+// storage operation never sends a callback or changes the frozen envelope.
+func (d *eventDispatcher) deliverPending(ctx context.Context, sub core.ConnectorEventSubscription, frozen core.ConnectorEventPending) bool {
+	key := sub.Key()
+	for ctx.Err() == nil {
+		now := d.now()
+		current, state, due, err := d.store.ReserveConnectorEventAttempt(ctx, sub, frozen, now, eventRetryDelays)
 		if errors.Is(err, core.ErrConnectorEventAccess) {
 			gone, dropErr := d.store.DropConnectorEventSubscription(ctx, key, core.ConnectorEventAccessLost, d.now())
 			if gone {
@@ -598,47 +646,61 @@ func (d *eventDispatcher) deliver(ctx context.Context, sub core.ConnectorEventSu
 			}
 			continue
 		}
-		if !ok {
+		switch state {
+		case core.ConnectorEventAttemptGone:
 			return false
-		}
-		sub = current
-		if eventExpired(sub, d.now()) {
+		case core.ConnectorEventAttemptExpired:
 			gone, err := d.expire(ctx, key)
 			if (err == nil && gone) || (err != nil && !sleepCtx(ctx, eventStorageRetry)) {
 				return false
 			}
 			continue
-		}
-		if paused {
+		case core.ConnectorEventAttemptPaused:
 			if !sleepCtx(ctx, eventPausedRecheck) {
 				return false
 			}
 			continue
+		case core.ConnectorEventAttemptWait:
+			if !sleepCtx(ctx, min(due.Sub(now), eventPausedRecheck)) {
+				return false
+			}
+			continue
+		case core.ConnectorEventAttemptExhausted:
+			slog.Warn("mcp_events_delivery_failed", "subscription", key.ID, "event", frozen.ID, "reason", "retry_budget_exhausted")
+			return true
+		case core.ConnectorEventAttemptReady:
+			// Nothing outside the writer transaction can reserve another
+			// attempt for this creation without seeing the new budget.
+		default:
+			return false
 		}
-		status, err := d.post(ctx, sub, eventID, body)
+		status, err := d.post(ctx, current, frozen.ID, []byte(frozen.Body))
 		switch {
 		case err == nil && status/100 == 2:
-			slog.Info("mcp_events_delivered", "subscription", sub.ID, "event", eventID)
+			slog.Info("mcp_events_delivered", "subscription", key.ID, "event", frozen.ID)
 			return true
 		case status == http.StatusGone:
-			slog.Info("mcp_events_subscription_dropped", "subscription", sub.ID, "reason", "gone")
 			for ctx.Err() == nil {
-				if _, err := d.store.DropConnectorEventSubscription(ctx, key, core.ConnectorEventCallbackGone, d.now()); err == nil {
+				removed, err := d.store.DropConnectorEventDelivery(ctx, current)
+				if err == nil {
+					if removed {
+						return false
+					}
+					// A renewed revision retains the frozen burst; use the
+					// remaining budget and recheck current state before retry.
 					break
 				}
 				if !sleepCtx(ctx, eventStorageRetry) {
-					break
+					return false
 				}
 			}
-			return false
-		case status == http.StatusRequestEntityTooLarge || attempt >= len(eventRetryDelays):
-			slog.Warn("mcp_events_delivery_failed", "subscription", sub.ID, "event", eventID, "status", status, "reason", callbackFailureClass(err))
+		case status == http.StatusRequestEntityTooLarge:
+			slog.Warn("mcp_events_delivery_failed", "subscription", key.ID, "event", frozen.ID, "status", status)
 			return true
 		}
-		if !sleepCtx(ctx, eventRetryDelays[attempt]) {
+		if wait := due.Sub(now); wait > 0 && !sleepCtx(ctx, wait) {
 			return false
 		}
-		attempt++
 	}
 	return false
 }

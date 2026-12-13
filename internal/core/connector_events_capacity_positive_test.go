@@ -98,4 +98,23 @@ func TestConnectorEventCapacityAllowsOrdinaryRefreshAndReadsActiveWorker(t *test
 	if items, _, paused, err := s.ConnectorWorkerAttention(ctx, persisted, 10); err != nil || paused || len(items) != 0 {
 		t.Fatalf("ordinary empty attention read: items=%d, paused=%t, error=%v", len(items), paused, err)
 	}
+	// Expiry alone frees a slot, even before an idle dispatcher sees it.
+	expiring := persisted
+	expiring.ExpiresAt = time.Now().Add(-time.Second)
+	if expired, err := s.SaveConnectorEventSubscription(ctx, expiring, target); err != nil || expired.Key() != persisted.Key() {
+		t.Fatalf("ordinary lapse fixture did not retain the old row: %v", err)
+	}
+	replacement := persisted
+	replacement.ID = core.NewID("sub")
+	replacement.CallbackURL = "https://callback.example.test/fixture/replacement"
+	if err := s.CheckConnectorEventSubscriptionCapacity(ctx, replacement.CredentialID, replacement.ID); err != nil {
+		t.Fatalf("expired creation counted against early capacity: %v", err)
+	}
+	if saved, err := s.SaveConnectorEventSubscription(ctx, replacement, target); err != nil || saved.CreationID == "" {
+		t.Fatalf("ordinary new subscription could not reclaim expired capacity: %v", err)
+	}
+	if _, present, err := s.ConnectorEventSubscription(ctx, persisted.Key()); err != nil || present {
+		t.Fatalf("already-expired creation was not reclaimed: %v", err)
+	}
+
 }

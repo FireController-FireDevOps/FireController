@@ -235,6 +235,47 @@ func TestConnectorWorkerRosterPreservesPerProjectLimitsAndScope(t *testing.T) {
 	}
 }
 
+func TestWildcardConnectorExactWorkerBeyondDiscoveryLimit(t *testing.T) {
+	s, _ := multiConnectorFixture(t, 1)
+	project := multiConnectorProject(0)
+	tx, err := s.writer.BeginTx(t.Context(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	for i := range maxActingWorkers - 1 {
+		if _, err := tx.ExecContext(t.Context(), `INSERT INTO workers VALUES(?,?,?)`, project, fmt.Sprintf("a-worker-%03d", i), fmt.Sprintf("Worker %03d", i)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := BindConnectorCredential(t.Context(), tx, "connector", project, AllWorkers); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	access := multiConnectorAccess(t, s)
+	if len(access.Bindings) != 1 || !access.MultiWorker {
+		t.Fatal("expected one multi-worker project")
+	}
+	binding := access.Bindings[0]
+	if len(binding.Workers) != maxActingWorkers || !binding.AllowsUnlistedWorkerSelection() || binding.Workers[maxActingWorkers-1] != "other-worker" {
+		t.Fatal("wildcard discovery did not truthfully describe its bounded prefix")
+	}
+	first, err := s.ConnectorWildcardWorkers(t.Context(), multiConnectorToken, binding, "")
+	if err != nil || first.NextCursor == "" || !reflect.DeepEqual(first.IDs, binding.Workers) {
+		t.Fatal("first discovery page did not match admitted prefix", err)
+	}
+	tail, err := s.ConnectorWildcardWorkers(t.Context(), multiConnectorToken, binding, first.NextCursor)
+	if err != nil || tail.NextCursor != "" || !reflect.DeepEqual(tail.IDs, []string{"worker"}) {
+		t.Fatal("continuation did not return the ordinary singleton tail", err)
+	}
+	binding.WorkerID = "worker"
+	if err := s.ReauthorizeConnector(t.Context(), multiConnectorToken, binding); err != nil {
+		t.Fatal("ordinary exact worker behind the discovery prefix was not authorized", err)
+	}
+}
+
 func TestMultiProjectConnectorModeUsesHistoricalBindings(t *testing.T) {
 	s, _ := multiConnectorFixture(t, 4)
 	multiConnectorBind(t, s, 2)

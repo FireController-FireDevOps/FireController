@@ -236,7 +236,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) (exitCode
 		diagnosticError(stderr, err)
 		return 3
 	}
-	mux := newDaemonRoutes(ctx, store, execution, server.WithRepositoryResolver(resolver), server.WithBrowser(webui.Handler()))
+	mux := newDaemonRoutes(ctx, store, execution, server.WithRepositoryResolver(resolver), server.WithBrowser(webui.Handler(remoteMCP.Origin != "")))
 	var listenConfig net.ListenConfig
 	listener, err := listenConfig.Listen(ctx, "tcp", address)
 	if err != nil {

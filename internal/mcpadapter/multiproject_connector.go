@@ -37,18 +37,23 @@ func multiProjectDefinition(tool definition) definition {
 	return tool
 }
 
-// actingWorkerDefinition adds the acting-worker selector for a connector that
-// may act as several workers.
-func actingWorkerDefinition(tool definition) definition {
+// actingWorkerDefinition adds the acting-worker selector to a remote tool.
+func actingWorkerDefinition(tool definition, required bool) definition {
 	schema := maps.Clone(tool.schema)
 	properties, _ := schema["properties"].(map[string]any)
 	properties = maps.Clone(properties)
 	if properties == nil {
 		properties = make(map[string]any)
 	}
+	description := "The exact worker ID this chat acts as (see connector_projects). Optional for reads when there is exactly one bound worker in the selected project."
+	if required {
+		description = "The exact worker ID this chat acts as (see connector_projects). Required on every remote write, independent of any target worker."
+		fields, _ := schema["required"].([]string)
+		schema["required"] = append(append([]string(nil), fields...), "as_worker")
+	}
 	properties["as_worker"] = map[string]any{
 		"type": "string", "minLength": 1, "maxLength": 128,
-		"description": "The worker this chat acts as: an exact worker ID from connector_projects. Required when this connection may act as several workers in the selected project; otherwise omit it. Keep the same worker for the whole chat.",
+		"description": description,
 	}
 	schema["properties"] = properties
 	tool.schema = schema
@@ -68,7 +73,7 @@ func selectConnectorWorker(request *connectorRequest, worker string) (*connector
 		}
 		return request, nil
 	}
-	if !slices.Contains(workers, worker) {
+	if !slices.Contains(workers, worker) && !request.binding.AllowsUnlistedWorkerSelection() {
 		return nil, diagnostic("invalid_arguments", "as_worker is not a worker this connection may act as in this project.", "Call connector_projects and use one of the listed worker IDs. No request was sent.")
 	}
 	call := *request
@@ -77,10 +82,38 @@ func selectConnectorWorker(request *connectorRequest, worker string) (*connector
 	return &call, nil
 }
 
+const connectorWorkerCursorMax = 4096
+
 func connectorProjectsDefinition() definition {
-	return definition{connectorProjectsTool, "List only this connector credential's currently active project IDs, canonical handles, bound worker IDs and every worker ID it may act as (worker_ids). Read-only; takes no arguments. Select an exact project handle or ID explicitly on every other tool call of a multi-project connection, and pass as_worker where a project lists several worker_ids.", map[string]any{
-		"type": "object", "properties": map[string]any{}, "additionalProperties": false,
+	return definition{connectorProjectsTool, "List this connector credential's current projects and bounded worker IDs. Pass project_id and next_worker_cursor as worker_cursor for a project's next page. Remote writes require an exact as_worker; reads can omit it only for a project with exactly one eligible worker.", map[string]any{
+		"type": "object",
+		"properties": map[string]any{
+			"project_id":    map[string]any{"type": "string", "minLength": 1, "maxLength": 128},
+			"worker_cursor": map[string]any{"type": "string", "minLength": 1, "maxLength": connectorWorkerCursorMax},
+		},
+		"additionalProperties": false,
 	}}
+}
+
+func connectorProjectPageArguments(raw json.RawMessage) (project, cursor string, err error) {
+	if len(raw) == 0 {
+		return "", "", nil
+	}
+	var args struct {
+		Project json.RawMessage `json:"project_id"`
+		Cursor  json.RawMessage `json:"worker_cursor"`
+	}
+	if err := strictjson.Decode(raw, &args); err != nil {
+		return "", "", invalidArguments()
+	}
+	if len(args.Project) == 0 && len(args.Cursor) == 0 {
+		return "", "", nil
+	}
+	if json.Unmarshal(args.Project, &project) != nil || !client.ValidConnectorProjectID(project) ||
+		json.Unmarshal(args.Cursor, &cursor) != nil || cursor == "" || len(cursor) > connectorWorkerCursorMax {
+		return "", "", invalidArguments()
+	}
+	return project, cursor, nil
 }
 
 // Validate the original bytes before removing anything, including duplicates in
@@ -103,6 +136,10 @@ func selectedConnectorArgument(raw json.RawMessage, field string, required bool)
 	if token, err := decoder.Token(); err != nil || token != json.Delim('{') {
 		return nil, "", invalidArguments()
 	}
+	valid := validID
+	if field == "project" {
+		valid = client.ValidConnectorProjectID
+	}
 	var selected string
 	var start, end int
 	first, found := false, false
@@ -115,7 +152,7 @@ func selectedConnectorArgument(raw json.RawMessage, field string, required bool)
 		}
 		name, _ := key.(string)
 		if strings.EqualFold(name, field) {
-			if name != field || json.Unmarshal(value, &selected) != nil || !validID(selected) {
+			if name != field || json.Unmarshal(value, &selected) != nil || !valid(selected) {
 				return nil, "", invalidArguments()
 			}
 			start, end = memberStart, int(decoder.InputOffset())
@@ -228,14 +265,66 @@ func selectCurrentConnectorWorker(ctx context.Context, store connectorProjectSto
 }
 
 type connectorProject struct {
-	ProjectID     string   `json:"project_id"`
-	ProjectHandle string   `json:"project_handle"`
-	WorkerID      string   `json:"worker_id,omitempty"`
-	WorkerIDs     []string `json:"worker_ids"`
+	ProjectID        string   `json:"project_id"`
+	ProjectHandle    string   `json:"project_handle"`
+	WorkerID         string   `json:"worker_id,omitempty"`
+	WorkerIDs        []string `json:"worker_ids"`
+	HasMore          bool     `json:"has_more,omitempty"`
+	NextWorkerCursor string   `json:"next_worker_cursor,omitempty"`
 }
 
 type connectorProjects struct {
 	Projects []connectorProject `json:"projects"`
+}
+
+type connectorWildcardPageStore interface {
+	ConnectorWildcardWorkers(context.Context, string, core.ConnectorBinding, string) (core.ConnectorWorkerPage, error)
+}
+
+func readConnectorWildcardPage(ctx context.Context, store connectorProjectStore, request *connectorRequest, binding core.ConnectorBinding, cursor string) (core.ConnectorWorkerPage, error) {
+	pager, ok := store.(connectorWildcardPageStore)
+	if !ok {
+		return core.ConnectorWorkerPage{}, connectorAccessChanged(false)
+	}
+	page, err := pager.ConnectorWildcardWorkers(ctx, request.token, binding, cursor)
+	if err != nil {
+		var failure *core.Error
+		if errors.As(err, &failure) && failure.Code == "validation_failed" {
+			return core.ConnectorWorkerPage{}, invalidArguments()
+		}
+		return core.ConnectorWorkerPage{}, connectorRecheckFailure(err, false)
+	}
+	return page, nil
+}
+
+func connectorProjectCatalogContinuation(ctx context.Context, store connectorProjectStore, request *connectorRequest, project, cursor string) (connectorProjects, error) {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	for _, binding := range request.access.Bindings {
+		if binding.ProjectID != project {
+			continue
+		}
+		page, err := readConnectorWildcardPage(ctx, store, request, binding, cursor)
+		if err != nil {
+			return connectorProjects{}, err
+		}
+		handle, err := connectorProjectHandle(ctx, store, project)
+		if err != nil {
+			return connectorProjects{}, err
+		}
+		// A full-roster prefix is not evidence about workers on this tail.
+		// Re-read the actual page after handle resolution before releasing it.
+		check, err := readConnectorWildcardPage(ctx, store, request, binding, cursor)
+		if err != nil {
+			return connectorProjects{}, err
+		}
+		if check.NextCursor != page.NextCursor || !slices.Equal(check.IDs, page.IDs) {
+			return connectorProjects{}, connectorAccessChanged(false)
+		}
+		return connectorProjects{Projects: []connectorProject{{ProjectID: project, ProjectHandle: handle,
+			WorkerIDs: page.IDs, HasMore: page.NextCursor != "", NextWorkerCursor: page.NextCursor}}}, nil
+	}
+	return connectorProjects{}, connectorAccessChanged(false)
 }
 
 func connectorProjectCatalog(ctx context.Context, store connectorProjectStore, request *connectorRequest) (connectorProjects, error) {
@@ -267,7 +356,19 @@ func connectorProjectCatalog(ctx context.Context, store connectorProjectStore, r
 		if len(workers) == 0 {
 			workers = []string{binding.WorkerID}
 		}
-		value.Projects = append(value.Projects, connectorProject{binding.ProjectID, handle, binding.WorkerID, workers})
+		entry := connectorProject{ProjectID: binding.ProjectID, ProjectHandle: handle, WorkerID: binding.WorkerID, WorkerIDs: workers}
+		if binding.WorkersTruncated {
+			page, err := readConnectorWildcardPage(ctx, store, request, binding, "")
+			if err != nil {
+				return connectorProjects{}, err
+			}
+			if page.NextCursor == "" || !slices.Equal(page.IDs, workers) {
+				return connectorProjects{}, connectorAccessChanged(false)
+			}
+			entry.HasMore = true
+			entry.NextWorkerCursor = page.NextCursor
+		}
+		value.Projects = append(value.Projects, entry)
 	}
 	// Suppress the result if any current project, worker, or permission pin
 	// changed while the canonical handles were being looked up.

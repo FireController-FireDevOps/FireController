@@ -3,7 +3,7 @@ import type { FormEvent, ReactNode } from 'react';
 import flameEmber from './flame-ember.svg?no-inline';
 import './oauth.css';
 import { RelativeTime } from './relative-time';
-import { LatestReload, workerDraftFromProject } from './oauth-editor-state';
+import { LatestReload, retainedWorkerChoices, workerDraftFromProject } from './oauth-editor-state';
 import { consentSelectionLimits } from './oauth-consent-limits';
 
 // These pages use only the browser-wide sign-in cookie: no tab selector, no
@@ -303,12 +303,14 @@ export function OAuthConsent() {
 // With several, each chat names its worker on every call.
 function WorkerPicker({
   workers,
+  retained = [],
   all,
   chosen,
   disabled,
   onChange,
 }: {
   workers: Worker[];
+  retained?: Worker[];
   all: boolean;
   chosen: string[];
   disabled?: boolean;
@@ -333,6 +335,17 @@ function WorkerPicker({
               }
             />
             <span>{worker.name}</span>
+          </label>
+        ))}
+        {retained.map((worker) => (
+          <label className="oauth-check" key={worker.id}>
+            <input
+              type="checkbox"
+              checked
+              disabled={all}
+              onChange={() => onChange(false, chosen.filter((id) => id !== worker.id))}
+            />
+            <span>{worker.name} (not in the worker list; uncheck to remove)</span>
           </label>
         ))}
       </div>
@@ -417,6 +430,7 @@ function AppProjectWorkers({
             <div className="oauth-app-edit">
               <WorkerPicker
                 workers={project.available_workers}
+                retained={retainedWorkerChoices(chosen, project.available_workers, project.worker_ids, project.worker_names)}
                 all={all}
                 chosen={chosen}
                 disabled={busy || awaitingRefresh}
@@ -443,7 +457,20 @@ function AppProjectWorkers({
   );
 }
 
+export function connectedAppsAvailable() {
+  return document.querySelector('meta[name="firecontroller-connected-apps"]')?.getAttribute('content') === 'enabled';
+}
+
 export function ConnectedApps() {
+  if (!connectedAppsAvailable()) {
+    return <Shell><section className="connect-card"><h2>Connected apps unavailable</h2>
+      <p className="muted">This FireController deployment does not have connected apps enabled.</p>
+    </section></Shell>;
+  }
+  return <ConnectedAppsPage />;
+}
+
+function ConnectedAppsPage() {
   const [apps, setApps] = useState<ConnectedApp[]>();
   const [first, setFirst] = useState(true);
   const [nextCursor, setNextCursor] = useState('');
@@ -537,7 +564,7 @@ export function ConnectedApps() {
             {apps.map((app) => (
               <li key={app.id}>
                 <div className="oauth-app-head">
-                  <span>
+                  <span id={`oauth-app-name-${app.id}`}>
                     <strong>{app.client_name}</strong> <small className="muted">returns to {app.redirect_host}</small>
                   </span>
                   {app.can_disconnect ? (
@@ -548,7 +575,7 @@ export function ConnectedApps() {
                     <small className="muted">Covers a project you do not manage</small>
                   )}
                 </div>
-                <table className="oauth-grant-table">
+                <table className="oauth-grant-table" aria-labelledby={`oauth-app-name-${app.id}`}>
                   <thead>
                     <tr>
                       <th scope="col">Project</th>

@@ -445,12 +445,31 @@ func host(raw string) string {
 	return u.Host
 }
 
+func parseAuthorizationQuery(raw string) (url.Values, error) {
+	if len(raw) <= 8192 {
+		if query, err := url.ParseQuery(raw); err == nil {
+			return query, nil
+		}
+	}
+	return nil, core.Fail("invalid_authorization_request", "The authorization request is malformed.", 400)
+}
+
 // describe returns what the consent page shows. It requires the browser-wide
 // sign-in; without one the page asks the person to sign in first.
 func (s *Server) describe(w http.ResponseWriter, r *http.Request) {
-	req, failure := s.parseAuthorization(r.Context(), r.URL.Query())
+	query, err := parseAuthorizationQuery(r.URL.RawQuery)
+	if err != nil {
+		core.WriteError(w, err)
+		return
+	}
+	req, failure := s.parseAuthorization(r.Context(), query)
 	if failure != nil && !failure.redirect {
 		core.WriteError(w, core.Fail("invalid_authorization_request", failure.about, 400))
+		return
+	}
+	_, projects, err := s.store.OAuthConsentProjects(r)
+	if err != nil {
+		core.WriteError(w, err)
 		return
 	}
 	view := map[string]any{"client_name": req.client.Name, "redirect_host": host(req.redirectURI)}
@@ -459,11 +478,7 @@ func (s *Server) describe(w http.ResponseWriter, r *http.Request) {
 		core.WriteJSON(w, 200, view)
 		return
 	}
-	_, projects, err := s.store.OAuthConsentProjects(r)
-	if err != nil {
-		core.WriteError(w, err)
-		return
-	}
+
 	if projects == nil {
 		projects = []core.OAuthProject{}
 	}
@@ -492,18 +507,14 @@ func (s *Server) decide(w http.ResponseWriter, r *http.Request) {
 		core.WriteError(w, err)
 		return
 	}
-	query, err := url.ParseQuery(body.Request)
-	if err != nil || len(body.Request) > 8192 {
-		core.WriteError(w, core.Fail("invalid_authorization_request", "The authorization request is malformed.", 400))
+	query, err := parseAuthorizationQuery(body.Request)
+	if err != nil {
+		core.WriteError(w, err)
 		return
 	}
 	req, failure := s.parseAuthorization(r.Context(), query)
-	if failure != nil {
-		if !failure.redirect {
-			core.WriteError(w, core.Fail("invalid_authorization_request", failure.about, 400))
-			return
-		}
-		core.WriteJSON(w, 200, map[string]string{"redirect_to": s.redirectWith(req, url.Values{"error": {failure.code}, "error_description": {failure.about}})})
+	if failure != nil && !failure.redirect {
+		core.WriteError(w, core.Fail("invalid_authorization_request", failure.about, 400))
 		return
 	}
 	// The sign-in must be current for either answer, so a cross-site page
@@ -511,6 +522,10 @@ func (s *Server) decide(w http.ResponseWriter, r *http.Request) {
 	approver, projects, err := s.store.OAuthConsentProjects(r)
 	if err != nil {
 		core.WriteError(w, err)
+		return
+	}
+	if failure != nil {
+		core.WriteJSON(w, 200, map[string]string{"redirect_to": s.redirectWith(req, url.Values{"error": {failure.code}, "error_description": {failure.about}})})
 		return
 	}
 	switch body.Decision {

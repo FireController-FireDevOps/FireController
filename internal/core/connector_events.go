@@ -28,6 +28,7 @@ type ConnectorEventSubscription struct {
 	Secret, PreviousSecret                             string
 	RotatedAt, ExpiresAt                               time.Time
 	After                                              int64
+	DeliveryRevision                                   int64
 }
 
 // ConnectorEventKey identifies one stored creation, not just its public subscription ID.
@@ -121,12 +122,12 @@ func eventTimeText(t time.Time) string {
 	return t.UTC().Format(time.RFC3339Nano)
 }
 
-const subscriptionColumns = `s.id,s.creation_id,s.credential_id,c.principal_id,s.project_id,s.worker_id,s.event_name,s.arguments_json,s.callback_url,s.secret,s.previous_secret,s.rotated_at,s.expires_at,s.after_sequence`
+const subscriptionColumns = `s.id,s.creation_id,s.credential_id,c.principal_id,s.project_id,s.worker_id,s.event_name,s.arguments_json,s.callback_url,s.secret,s.previous_secret,s.rotated_at,s.expires_at,s.after_sequence,s.delivery_revision`
 
 func scanSubscription(row interface{ Scan(...any) error }) (ConnectorEventSubscription, error) {
 	var sub ConnectorEventSubscription
 	var rotated, expires string
-	if err := row.Scan(&sub.ID, &sub.CreationID, &sub.CredentialID, &sub.PrincipalID, &sub.ProjectID, &sub.WorkerID, &sub.Name, &sub.Arguments, &sub.CallbackURL, &sub.Secret, &sub.PreviousSecret, &rotated, &expires, &sub.After); err != nil {
+	if err := row.Scan(&sub.ID, &sub.CreationID, &sub.CredentialID, &sub.PrincipalID, &sub.ProjectID, &sub.WorkerID, &sub.Name, &sub.Arguments, &sub.CallbackURL, &sub.Secret, &sub.PreviousSecret, &rotated, &expires, &sub.After, &sub.DeliveryRevision); err != nil {
 		return sub, err
 	}
 	var err error
@@ -143,22 +144,48 @@ func scanSubscription(row interface{ Scan(...any) error }) (ConnectorEventSubscr
 func (s *Store) CheckConnectorEventSubscriptionCapacity(ctx context.Context, credentialID, id string) error {
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
-	return checkConnectorEventSubscriptionCapacity(ctx, s.db, credentialID, id)
+	_, err := checkConnectorEventSubscriptionCapacity(ctx, s.db, credentialID, id, time.Now())
+	return err
 }
 
-func checkConnectorEventSubscriptionCapacity(ctx context.Context, q querier, credentialID, id string) error {
-	var allowed bool
-	err := q.QueryRowContext(ctx, `SELECT
-		EXISTS(SELECT 1 FROM connector_event_subscriptions WHERE id=? AND credential_id=?)
-		OR (SELECT count(*) FROM connector_event_subscriptions WHERE credential_id=?) < ?`,
-		id, credentialID, credentialID, maxEventSubscriptionsPerCredential).Scan(&allowed)
+type eventSubscriptionReader interface {
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+}
+
+func checkConnectorEventSubscriptionCapacity(ctx context.Context, q eventSubscriptionReader, credentialID, id string, now time.Time) ([]ConnectorEventKey, error) {
+	rows, err := q.QueryContext(ctx, `SELECT id,creation_id,expires_at
+		FROM connector_event_subscriptions WHERE credential_id=?`, credentialID)
 	if err != nil {
-		return storageError(err)
+		return nil, storageError(err)
 	}
-	if !allowed {
-		return Fail("validation_failed", "This connector already has the maximum number of event subscriptions; unsubscribe one first.", http.StatusBadRequest)
+	defer rows.Close()
+	var count int
+	var matching bool
+	var expired []ConnectorEventKey
+	for rows.Next() {
+		key := ConnectorEventKey{CredentialID: credentialID}
+		var expires string
+		if err := rows.Scan(&key.ID, &key.CreationID, &expires); err != nil {
+			return nil, storageError(err)
+		}
+		end, err := eventTime(expires)
+		if err != nil {
+			return nil, storageError(err)
+		}
+		if !end.IsZero() && !now.Before(end) {
+			expired = append(expired, key)
+			continue
+		}
+		count++
+		matching = matching || key.ID == id
 	}
-	return nil
+	if err := rows.Err(); err != nil {
+		return nil, storageError(err)
+	}
+	if !matching && count >= maxEventSubscriptionsPerCredential {
+		return nil, Fail("validation_failed", "This connector already has the maximum number of event subscriptions; unsubscribe one first.", http.StatusBadRequest)
+	}
+	return expired, nil
 }
 
 // SaveConnectorEventSubscription creates or refreshes a subscription. A new
@@ -193,13 +220,22 @@ func (s *Store) SaveConnectorEventSubscription(ctx context.Context, sub Connecto
 			missing = true
 		}
 		if missing {
-			if err := checkConnectorEventSubscriptionCapacity(ctx, tx, sub.CredentialID, sub.ID); err != nil {
+			expired, err := checkConnectorEventSubscriptionCapacity(ctx, tx, sub.CredentialID, sub.ID, now)
+			if err != nil {
 				return err
+			}
+			// Reclaim only already-expired creations owned by this credential.
+			// The check and reclamation share the writer with the new insert.
+			for _, key := range expired {
+				if _, err := tx.ExecContext(ctx, `DELETE FROM connector_event_subscriptions WHERE id=? AND credential_id=? AND creation_id=?`, key.ID, key.CredentialID, key.CreationID); err != nil {
+					return err
+				}
 			}
 			if err := tx.QueryRowContext(ctx, "SELECT coalesce(max(sequence),0) FROM events WHERE project_id=?", sub.ProjectID).Scan(&sub.After); err != nil {
 				return err
 			}
 			sub.CreationID = NewID("evsub")
+			sub.DeliveryRevision = 1
 			sub.PreviousSecret, sub.RotatedAt = "", now
 			_, err = tx.ExecContext(ctx, `INSERT INTO connector_event_subscriptions(id,creation_id,credential_id,project_id,worker_id,event_name,arguments_json,callback_url,secret,previous_secret,rotated_at,expires_at,after_sequence,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 				sub.ID, sub.CreationID, sub.CredentialID, sub.ProjectID, sub.WorkerID, sub.Name, sub.Arguments, sub.CallbackURL, sub.Secret, "", eventTimeText(now), eventTimeText(sub.ExpiresAt), sub.After, eventTimeText(now), eventTimeText(now))
@@ -208,12 +244,13 @@ func (s *Store) SaveConnectorEventSubscription(ctx context.Context, sub Connecto
 			}
 		} else {
 			sub.CreationID, sub.After = current.CreationID, current.After
+			sub.DeliveryRevision = current.DeliveryRevision + 1
 			sub.PreviousSecret, sub.RotatedAt = current.PreviousSecret, current.RotatedAt
 			if current.Secret != sub.Secret {
 				sub.PreviousSecret, sub.RotatedAt = current.Secret, now
 			}
-			if _, err = tx.ExecContext(ctx, `UPDATE connector_event_subscriptions SET secret=?,previous_secret=?,rotated_at=?,expires_at=?,updated_at=? WHERE id=?`,
-				sub.Secret, sub.PreviousSecret, eventTimeText(sub.RotatedAt), eventTimeText(sub.ExpiresAt), eventTimeText(now), sub.ID); err != nil {
+			if _, err = tx.ExecContext(ctx, `UPDATE connector_event_subscriptions SET secret=?,previous_secret=?,rotated_at=?,expires_at=?,updated_at=?,delivery_revision=? WHERE id=?`,
+				sub.Secret, sub.PreviousSecret, eventTimeText(sub.RotatedAt), eventTimeText(sub.ExpiresAt), eventTimeText(now), sub.DeliveryRevision, sub.ID); err != nil {
 				return err
 			}
 		}
@@ -392,7 +429,6 @@ type ConnectorEventDropReason uint8
 const (
 	ConnectorEventExpired ConnectorEventDropReason = iota + 1
 	ConnectorEventAccessLost
-	ConnectorEventCallbackGone
 )
 
 // DropConnectorEventSubscription applies a dispatcher decision only to the same
@@ -418,7 +454,6 @@ func (s *Store) DropConnectorEventSubscription(ctx context.Context, key Connecto
 			if !errors.Is(err, ErrConnectorEventAccess) {
 				return err
 			}
-		case ConnectorEventCallbackGone:
 		default:
 			return errors.New("unknown connector event drop reason")
 		}
@@ -429,12 +464,28 @@ func (s *Store) DropConnectorEventSubscription(ctx context.Context, key Connecto
 	return gone && err == nil, err
 }
 
+// DropConnectorEventDelivery applies receiver disposal only to the exact
+// refresh revision used for this attempt. It never deletes a renewed row.
+func (s *Store) DropConnectorEventDelivery(ctx context.Context, attempted ConnectorEventSubscription) (bool, error) {
+	key := attempted.Key()
+	var matched int64
+	err := s.BackgroundWrite(ctx, func(ctx context.Context, tx *sql.Tx) error {
+		r, err := tx.ExecContext(ctx, `DELETE FROM connector_event_subscriptions WHERE id=? AND credential_id=? AND creation_id=? AND delivery_revision=?`, key.ID, key.CredentialID, key.CreationID, attempted.DeliveryRevision)
+		if err != nil {
+			return err
+		}
+		matched, err = r.RowsAffected()
+		return err
+	})
+	return matched == 1 && err == nil, err
+}
+
 // AdvanceConnectorEventSubscription commits progress on one creation. A false
 // result with no error means that creation is no longer present.
 func (s *Store) AdvanceConnectorEventSubscription(ctx context.Context, key ConnectorEventKey, after int64) (bool, error) {
 	var matched int64
 	err := s.BackgroundWrite(ctx, func(ctx context.Context, tx *sql.Tx) error {
-		result, err := tx.ExecContext(ctx, `UPDATE connector_event_subscriptions SET after_sequence=max(after_sequence,?),updated_at=? WHERE id=? AND credential_id=? AND creation_id=?`, after, eventTimeText(time.Now()), key.ID, key.CredentialID, key.CreationID)
+		result, err := tx.ExecContext(ctx, `UPDATE connector_event_subscriptions SET after_sequence=max(after_sequence,?),updated_at=? WHERE id=? AND credential_id=? AND creation_id=? AND pending_id=''`, after, eventTimeText(time.Now()), key.ID, key.CredentialID, key.CreationID)
 		if err != nil {
 			return err
 		}
@@ -506,6 +557,10 @@ func connectorEventWorkerPaused(ctx context.Context, q querier, sub ConnectorEve
 	}
 }
 
+// A recipient poll inspects at most this many project sequence entries even
+// when no attention rows belong to this worker.
+const connectorEventScanWindow = 512
+
 // ConnectorWorkerAttention returns up to limit attention events after the
 // subscription's position, and the newest sequence examined. It rechecks the
 // credential's access in the same read and reports whether the worker is paused.
@@ -532,7 +587,25 @@ func (s *Store) ConnectorWorkerAttention(ctx context.Context, sub ConnectorEvent
 	if err != nil {
 		return nil, 0, false, err
 	}
-	rows, err := tx.QueryContext(ctx, `SELECT sequence,event_type,resource_id,payload_json,created_at FROM events WHERE project_id=? AND sequence>? AND event_type IN ('message.sent','job.ready') AND json_extract(payload_json,'$.recipient_worker_id')=? ORDER BY sequence LIMIT ?`, sub.ProjectID, sub.After, sub.WorkerID, limit)
+	if limit <= 0 {
+		return nil, sub.After, paused, nil
+	}
+	var windowEnd int64
+	if err := tx.QueryRowContext(ctx, `SELECT coalesce(max(sequence),?) FROM (
+		SELECT sequence FROM events INDEXED BY events_project_sequence
+		WHERE project_id=? AND sequence>? ORDER BY sequence LIMIT ?)`,
+		sub.After, sub.ProjectID, sub.After, connectorEventScanWindow).Scan(&windowEnd); err != nil {
+		return nil, 0, false, storageError(err)
+	}
+	if windowEnd == sub.After {
+		return nil, sub.After, paused, nil
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT sequence,event_type,resource_id,payload_json,created_at
+		FROM events INDEXED BY events_project_sequence
+		WHERE project_id=? AND sequence>? AND sequence<=?
+		  AND event_type IN ('message.sent','job.ready')
+		  AND json_extract(payload_json,'$.recipient_worker_id')=?
+		ORDER BY sequence LIMIT ?`, sub.ProjectID, sub.After, windowEnd, sub.WorkerID, limit)
 	if err != nil {
 		return nil, 0, false, storageError(err)
 	}
@@ -558,10 +631,10 @@ func (s *Store) ConnectorWorkerAttention(ctx context.Context, sub ConnectorEvent
 	if err := rows.Err(); err != nil {
 		return nil, 0, false, storageError(err)
 	}
+	head = windowEnd
 	if len(items) == limit {
+		// Unreturned matches may remain within the inspected range.
 		head = items[len(items)-1].Sequence
-	} else if err := tx.QueryRowContext(ctx, "SELECT coalesce(max(sequence),0) FROM events WHERE project_id=?", sub.ProjectID).Scan(&head); err != nil {
-		return nil, 0, false, storageError(err)
 	}
 	return items, max(head, sub.After), paused, nil
 }

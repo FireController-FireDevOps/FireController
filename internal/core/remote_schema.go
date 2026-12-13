@@ -36,6 +36,17 @@ var connectorEventsSchema = []SchemaObject{
  after_sequence INTEGER NOT NULL CHECK (after_sequence >= 0),
  created_at TEXT NOT NULL,
  updated_at TEXT NOT NULL,
+ delivery_revision INTEGER NOT NULL DEFAULT 1 CHECK (delivery_revision >= 1),
+ pending_id TEXT NOT NULL DEFAULT '',
+ pending_body TEXT NOT NULL DEFAULT '',
+ pending_through INTEGER NOT NULL DEFAULT 0,
+ pending_attempts INTEGER NOT NULL DEFAULT 0,
+ pending_next_at TEXT NOT NULL DEFAULT '',
+ CHECK ((pending_id='' AND pending_body='' AND pending_through=0 AND pending_attempts=0 AND pending_next_at='')
+    OR (length(pending_id) BETWEEN 1 AND 256
+      AND length(CAST(pending_body AS BLOB)) BETWEEN 1 AND 65536 AND json_valid(pending_body)
+      AND pending_through > after_sequence AND pending_attempts BETWEEN 0 AND 5
+      AND ((pending_attempts=0 AND pending_next_at='') OR (pending_attempts>0 AND pending_next_at<>'')))),
  FOREIGN KEY (project_id,worker_id) REFERENCES workers(project_id,id)
 )`},
 	{Type: "index", Name: "connector_event_subscriptions_credential", Table: "connector_event_subscriptions", SQL: `CREATE INDEX connector_event_subscriptions_credential ON connector_event_subscriptions(credential_id)`},
@@ -58,16 +69,7 @@ func OAuthSchemaInstalled(ctx context.Context, q querier) (bool, error) {
 	err := q.QueryRowContext(ctx, `SELECT typeof(value)='text' AND value=? FROM metadata WHERE key=?`,
 		strconv.Itoa(RemoteSchemaVersion), "schema:"+OAuthDomain).Scan(&current)
 	if errors.Is(err, sql.ErrNoRows) {
-		for _, object := range oauthSchema {
-			var present bool
-			if err := q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name=? COLLATE NOCASE)`, object.Name).Scan(&present); err != nil {
-				return false, storageError(err)
-			}
-			if present {
-				return false, Fail("schema_invalid", "The unstamped OAuth schema already has storage objects.", 500)
-			}
-		}
-		return false, nil
+		return false, ValidateOAuthCatalog(ctx, q, false)
 	}
 	if err != nil {
 		return false, storageError(err)
@@ -87,4 +89,33 @@ func ValidateOAuthSchema(ctx context.Context, q querier) error {
 
 func ValidateConnectorEventsSchema(ctx context.Context, q querier) error {
 	return ValidateSchemaObjects(ctx, q, ConnectorEventsDomain, connectorEventsSchema, remoteSchemaMatch)
+}
+
+// ValidateOAuthCatalog checks the exact current domain or a genuinely absent one.
+func ValidateOAuthCatalog(ctx context.Context, q querier, installed bool) error {
+	if !installed {
+		return validateAbsentRemoteSchema(ctx, q, "OAuth", oauthSchema)
+	}
+	return ValidateOAuthSchema(ctx, q)
+}
+
+// ValidateConnectorEventsCatalog checks the exact current domain or a genuinely absent one.
+func ValidateConnectorEventsCatalog(ctx context.Context, q querier, installed bool) error {
+	if !installed {
+		return validateAbsentRemoteSchema(ctx, q, "connector events", connectorEventsSchema)
+	}
+	return ValidateConnectorEventsSchema(ctx, q)
+}
+
+func validateAbsentRemoteSchema(ctx context.Context, q querier, domain string, objects []SchemaObject) error {
+	for _, object := range objects {
+		var present bool
+		if err := q.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name=? COLLATE NOCASE)", object.Name).Scan(&present); err != nil {
+			return storageError(err)
+		}
+		if present {
+			return Fail("schema_invalid", "The unstamped "+domain+" schema already has storage objects.", 500)
+		}
+	}
+	return nil
 }

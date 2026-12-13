@@ -14,12 +14,12 @@ import (
 func TestEventProgressFullSuppressedPageHasContinuation(t *testing.T) {
 	items := make([]core.ConnectorAttention, eventPageLimit)
 	for i := range items {
-		items[i] = core.ConnectorAttention{Sequence: int64(i + 1), Sender: "worker"}
+		items[i] = core.ConnectorAttention{Sequence: int64(i + 1), Kind: "message", Sender: "worker"}
 	}
 	if pending, more := pendingEventPage(items, "worker"); len(pending) != 0 || !more {
 		t.Fatalf("full suppressed page: pending=%d more=%v", len(pending), more)
 	}
-	items = append(items, core.ConnectorAttention{Sequence: eventPageLimit + 1, Sender: "peer"})
+	items = append(items, core.ConnectorAttention{Sequence: eventPageLimit + 1, Kind: "message", Sender: "peer"})
 	if pending, more := pendingEventPage(items[eventPageLimit:], "worker"); len(pending) != 1 || more || pending[0].Sequence != eventPageLimit+1 {
 		t.Fatalf("next short page: pending=%v more=%v", pending, more)
 	}
@@ -90,5 +90,44 @@ func TestEventAcknowledgmentReadsBodyOnlyForVerification(t *testing.T) {
 	var response []byte
 	if status, err := eventCallbackResponse(&http.Response{StatusCode: http.StatusOK, Body: verification}, &response); status != http.StatusOK || err != nil || !verification.closed || string(response) != `{"challenge":"ordinary"}` {
 		t.Fatalf("verification did not use its response body: status=%d error=%v closed=%v", status, err, verification.closed)
+	}
+}
+
+func TestEventReadyJobKeepsAttentionWhenRecipientCompletedPrerequisite(t *testing.T) {
+	items := []core.ConnectorAttention{
+		{Sequence: 1, Kind: "message", Sender: "worker"},
+		{Sequence: 2, Kind: "job_ready", Sender: "worker"},
+		{Sequence: 3, Kind: "message", Sender: "peer"},
+	}
+	pending, _ := pendingEventPage(items, "worker")
+	if len(pending) != 2 || pending[0].Sequence != 2 || pending[1].Sequence != 3 {
+		t.Fatalf("ordinary ready job or incoming message lost: %v", pending)
+	}
+}
+
+func TestEventsProtocolAcceptsMatchingModernAndOrdinaryLegacy(t *testing.T) {
+	if !matchingEventProtocolVersion("2026-07-28", []byte(`{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28"}}`)) {
+		t.Fatal("ordinary matching modern event version refused")
+	}
+	if !matchingEventProtocolVersion("2025-11-25", []byte(`{}`)) || !matchingEventProtocolVersion("", nil) {
+		t.Fatal("ordinary legacy events were changed")
+	}
+}
+
+func TestEventBurstObservesOnlyNewEligibleSequence(t *testing.T) {
+	now := time.Unix(1, 0)
+	var clock eventBurstClock
+	clock.observe(now, 42)
+	clock.observe(now.Add(18*time.Second), 42) // Ordinary hint with no new eligible row.
+	if !clock.due(20*time.Second, 60*time.Second).Equal(now.Add(20 * time.Second)) {
+		t.Fatal("unchanged attention must not extend quiet time")
+	}
+	clock.observe(now.Add(19*time.Second), 43) // Newly visible on timer or hint.
+	if !clock.due(20*time.Second, 60*time.Second).Equal(now.Add(39 * time.Second)) {
+		t.Fatal("new eligible attention must receive a full quiet period")
+	}
+	clock.observe(now.Add(55*time.Second), 44)
+	if !clock.due(20*time.Second, 60*time.Second).Equal(now.Add(60 * time.Second)) {
+		t.Fatal("a busy burst must retain its first observation cap")
 	}
 }

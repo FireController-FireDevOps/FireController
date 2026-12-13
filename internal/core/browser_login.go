@@ -1,6 +1,7 @@
 package core
 
 import (
+	"cmp"
 	"errors"
 	"net/http"
 	"slices"
@@ -32,7 +33,7 @@ func (s *Store) browserCookieCandidates(r *http.Request) []browserCookieCandidat
 		seen[cookie.Name] = true
 		id := strings.TrimPrefix(cookie.Name, prefix)
 		var claims browserSessionClaims
-		if !browserSessionID.MatchString(id) || codec.Decode(cookie.Name, cookie.Value, &claims) != nil || claims.SessionID != id || claims.InstanceID != s.instanceID || !browserSessionExpiryValid(claims.ExpiresAt, now) {
+		if !browserSessionID.MatchString(id) || codec.Decode(cookie.Name, cookie.Value, &claims) != nil || claims.SessionID != id || claims.InstanceID != s.instanceID || !browserSessionExpiryValid(claims.ExpiresAt, now) || claims.SignInSubsecond < 0 || claims.SignInSubsecond > int32(time.Second) {
 			continue
 		}
 		out = append(out, browserCookieCandidate{id, claims})
@@ -40,16 +41,23 @@ func (s *Store) browserCookieCandidates(r *http.Request) []browserCookieCandidat
 			break
 		}
 	}
-	slices.SortFunc(out, func(a, b browserCookieCandidate) int {
-		if a.claims.ExpiresAt != b.claims.ExpiresAt {
-			if a.claims.ExpiresAt > b.claims.ExpiresAt {
-				return -1
-			}
-			return 1
-		}
-		return strings.Compare(a.id, b.id)
-	})
+	slices.SortFunc(out, compareBrowserCookieCandidates)
 	return out
+}
+
+func compareBrowserCookieCandidates(a, b browserCookieCandidate) int {
+	if order := cmp.Compare(b.claims.ExpiresAt, a.claims.ExpiresAt); order != 0 {
+		return order
+	}
+	if order := cmp.Compare(b.claims.SignInSubsecond, a.claims.SignInSubsecond); order != 0 {
+		return order
+	}
+	return strings.Compare(a.id, b.id)
+}
+
+// Older cookies have no finer order within their signed expiry second.
+func browserLoginOrderAmbiguous(a, b browserSessionClaims) bool {
+	return a.ExpiresAt == b.ExpiresAt && (a.SignInSubsecond == 0 || b.SignInSubsecond == 0 || a.SignInSubsecond == b.SignInSubsecond)
 }
 
 // BrowserLogin is the verified browser-wide sign-in carried by this request's
@@ -63,7 +71,16 @@ type BrowserLogin struct {
 func (l BrowserLogin) PrincipalID() string { return l.scope.PrincipalID }
 
 func (s *Store) browserLogin(r *http.Request) (BrowserLogin, error) {
+	var selected *BrowserLogin
 	for _, candidate := range s.browserCookieCandidates(r) {
+		if selected != nil {
+			if candidate.claims.ExpiresAt < selected.claims.ExpiresAt {
+				break
+			}
+			if !browserLoginOrderAmbiguous(selected.claims, candidate.claims) {
+				continue
+			}
+		}
 		probe := r.Clone(r.Context())
 		probe.Method = http.MethodGet
 		probe.Header = http.Header{"Cookie": r.Header.Values("Cookie")}
@@ -72,12 +89,20 @@ func (s *Store) browserLogin(r *http.Request) (BrowserLogin, error) {
 		probe.SetPathValue("project_id", candidate.claims.ProjectID)
 		scope, claims, err := s.browserScope(probe)
 		if err == nil {
-			return BrowserLogin{scope, claims}, nil
+			if selected == nil {
+				selected = &BrowserLogin{scope, claims}
+			} else if selected.scope.PrincipalID != scope.PrincipalID {
+				return BrowserLogin{}, Fail("conflict", "More than one current sign-in has the same order. Select one account by signing out of the others or signing in again.", http.StatusConflict)
+			}
+			continue
 		}
 		var failure *Error
 		if !errors.As(err, &failure) || failure.Status >= 500 {
 			return BrowserLogin{}, err
 		}
+	}
+	if selected != nil {
+		return *selected, nil
 	}
 	return BrowserLogin{}, Fail("unauthorized", "Sign in to FireController in this browser first.", 401)
 }

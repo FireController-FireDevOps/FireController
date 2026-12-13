@@ -186,6 +186,7 @@ func (s *Store) fitBrowserProjectGrants(cookieName string, claims browserSession
 		// Login resamples its signed expiry after the authorization read.
 		// Size the largest possible positive Unix-second representation.
 		trial.ExpiresAt = math.MaxInt64
+		trial.SignInSubsecond = int32(time.Second)
 		trial.ProjectGrants = encodeBrowserProjectGrants(candidate)
 		var largest, second int
 		fits := true

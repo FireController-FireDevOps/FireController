@@ -258,12 +258,30 @@ func readRemoteEnvelope(w http.ResponseWriter, r *http.Request, version string) 
 	}
 	// The SDK's header mismatch text includes the supplied values. Check its
 	// modern method and tool selectors here so the refusal stays generic.
-	if version == "2026-07-28" && !matchingMCPHeaders(r.Header, request) {
+	if (strings.HasPrefix(request.Method, "events/") && !matchingEventProtocolVersion(version, request.Params)) ||
+		(version == "2026-07-28" && !matchingMCPHeaders(r.Header, request)) {
 		core.WriteError(w, core.Fail("validation_failed", "The MCP selectors must match the request.", http.StatusBadRequest))
 		return "", nil, false
 	}
 	r.Body = io.NopCloser(bytes.NewReader(body))
 	return request.Method, body, true
+}
+
+// Events are handled before the SDK, so mirror its modern protocol-envelope
+// selection here instead of letting an older header choose the legacy path.
+func matchingEventProtocolVersion(header string, raw json.RawMessage) bool {
+	var params struct {
+		Meta map[string]json.RawMessage `json:"_meta"`
+	}
+	if len(raw) > 0 && json.Unmarshal(raw, &params) != nil {
+		return false
+	}
+	body, present := params.Meta[mcp.MetaKeyProtocolVersion]
+	if !present {
+		return header != "2026-07-28"
+	}
+	var declared string
+	return json.Unmarshal(body, &declared) == nil && declared != "" && declared == header
 }
 
 func matchingMCPHeaders(headers http.Header, request *jsonrpc.Request) bool {

@@ -248,7 +248,7 @@ var tables = map[string]tableVersion{
 	"oauth_clients":                     {core.OAuthDomain, 1, "client_id secret_sha256 auth_method client_name redirect_uris_json created_at"},
 	"oauth_grants":                      {core.OAuthDomain, 1, "id client_id credential_id refresh_sha256 previous_refresh_sha256 rotated_at refresh_expires_at created_at last_used_at revoked"},
 	"oauth_access_tokens":               {core.OAuthDomain, 1, "token_sha256 grant_id expires_at"},
-	"connector_event_subscriptions":     {core.ConnectorEventsDomain, 2, "id creation_id credential_id project_id worker_id event_name arguments_json callback_url secret previous_secret rotated_at expires_at after_sequence created_at updated_at"},
+	"connector_event_subscriptions":     {core.ConnectorEventsDomain, 2, "id creation_id credential_id project_id worker_id event_name arguments_json callback_url secret previous_secret rotated_at expires_at after_sequence created_at updated_at delivery_revision pending_id pending_body pending_through pending_attempts pending_next_at"},
 	"worker_wake_locations":             {"jobs", 14, "project_id worker_id revision kind host target actor_id actor_worker_id claimed_at"},
 	"worker_role_briefs":                {"jobs", 14, "project_id worker_id revision body actor_id actor_worker_id updated_at"},
 	"worker_host_wake_claims":           {"jobs", 14, "project_id worker_id generation"},
@@ -648,6 +648,49 @@ func validateJobUpdateIdentity(ctx context.Context, db sqlReader) error {
 	return nil
 }
 
+// Both base tables use ON CONFLICT on their scope key. Column names and
+// foreign keys alone do not establish the required physical primary key.
+func validateProjectUpsertKeys(ctx context.Context, db sqlReader) error {
+	for _, target := range []struct{ table, key string }{
+		{"credential_labels", "credential_id"},
+		{"project_watched_branches", "project_id"},
+	} {
+		var canonical bool
+		err := db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM pragma_index_list(?) i
+			WHERE i."unique"=1 AND i.origin='pk' AND i.partial=0
+			AND (SELECT count(*) FROM pragma_index_xinfo(i.name) WHERE key=1)=1
+			AND EXISTS(SELECT 1 FROM pragma_index_xinfo(i.name) WHERE key=1 AND seqno=0 AND name=? AND cid>=0 AND coll='BINARY' COLLATE NOCASE))`,
+			target.table, target.key).Scan(&canonical)
+		if err != nil {
+			return validatedSchemaInventoryError(ctx, err)
+		}
+		if !canonical {
+			return schemaInventoryError(ctx)
+		}
+	}
+	return nil
+}
+
+// Inline primary/unique constraints are pinned by the authored table DDL.
+// Additional explicit indexes may only be ordinary non-unique lookups.
+func validateOAuthWritableIndexes(ctx context.Context, db sqlReader) error {
+	for _, table := range []string{"oauth_clients", "oauth_grants", "oauth_access_tokens"} {
+		var incompatible bool
+		err := db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM pragma_index_list(?) i
+			WHERE i.origin='c' AND (i."unique"=1 OR i.partial=1
+			OR EXISTS(SELECT 1 FROM pragma_index_xinfo(i.name) WHERE key=1
+				AND (cid<0 OR coll IS NULL OR coll COLLATE NOCASE NOT IN ('BINARY','NOCASE','RTRIM')))))`,
+			table).Scan(&incompatible)
+		if err != nil {
+			return validatedSchemaInventoryError(ctx, err)
+		}
+		if incompatible {
+			return schemaInventoryError(ctx)
+		}
+	}
+	return nil
+}
+
 func validateSchema(ctx context.Context, db sqlReader, allowInactive bool) (map[string]int, error) {
 	return validateSchemaMode(ctx, db, allowInactive, false)
 }
@@ -722,18 +765,24 @@ func validateSchemaMode(ctx context.Context, db sqlReader, allowInactive, histor
 	if err != nil {
 		return nil, invalid()
 	}
-	if versions[core.OAuthDomain] != 0 {
-		if err := core.ValidateOAuthSchema(ctx, db); err != nil {
-			return nil, validatedSchemaInventoryError(ctx, err)
+	if err := validateProjectUpsertKeys(ctx, db); err != nil {
+		return nil, err
+	}
+	oauthInstalled := versions[core.OAuthDomain] != 0
+	if err := core.ValidateOAuthCatalog(ctx, db, oauthInstalled); err != nil {
+		return nil, validatedSchemaInventoryError(ctx, err)
+	}
+	if oauthInstalled {
+		if err := validateOAuthWritableIndexes(ctx, db); err != nil {
+			return nil, err
 		}
 	}
-	if version := versions[core.ConnectorEventsDomain]; version != 0 {
-		if version != core.ConnectorEventsSchemaVersion {
-			return nil, invalid()
-		}
-		if err := core.ValidateConnectorEventsSchema(ctx, db); err != nil {
-			return nil, validatedSchemaInventoryError(ctx, err)
-		}
+	eventsVersion := versions[core.ConnectorEventsDomain]
+	if eventsVersion != 0 && eventsVersion != core.ConnectorEventsSchemaVersion {
+		return nil, invalid()
+	}
+	if err := core.ValidateConnectorEventsCatalog(ctx, db, eventsVersion != 0); err != nil {
+		return nil, validatedSchemaInventoryError(ctx, err)
 	}
 	healthVersion := versions[instancehealth.Domain]
 	if healthVersion != 0 && healthVersion != instancehealth.SchemaVersion {

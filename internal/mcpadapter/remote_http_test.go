@@ -8,11 +8,13 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -261,7 +263,9 @@ func TestRemoteConnectorSDKCatalogBindingAndNativeReplay(t *testing.T) {
 
 	args := map[string]any{"title": "Synthetic guarded create", "worker_id": f.sender, "idempotency_key": "create-connector-job"}
 	var created, same client.JobReceipt
-	decodeResult(t, call(t, remote, "jobs_create", args), &created)
+	remoteArgs := maps.Clone(args)
+	remoteArgs["as_worker"] = f.sender
+	decodeResult(t, call(t, remote, "jobs_create", remoteArgs), &created)
 	decodeResult(t, call(t, bound, "jobs_create", args), &same)
 	if !reflect.DeepEqual(created, same) {
 		t.Fatal("connector typed write did not share same-key replay with stdio")
@@ -273,7 +277,7 @@ func TestRemoteConnectorSDKCatalogBindingAndNativeReplay(t *testing.T) {
 
 	readOnly := core.NewID("synthetic")
 	connectorGrant(t, f, readOnly, f.sender, "grant-read-only", []string{"read"}, 200)
-	errorResult(t, call(t, connectorSDK(t, service, readOnly, "2026-07-28"), "jobs_create", args), "forbidden", readOnly)
+	errorResult(t, call(t, connectorSDK(t, service, readOnly, "2026-07-28"), "jobs_create", remoteArgs), "forbidden", readOnly)
 
 	connectorNative(t, f, "DELETE", path+"/credentials/"+id, f.admin, "", "revoke-connector", map[string]any{}, 200)
 	connectorNative(t, f, "GET", path, bearer, f.sender, "", nil, 401)
@@ -407,7 +411,7 @@ func TestRemoteConnectorWaitDowngradeCancellationAndUncertainReplay(t *testing.T
 	ctx, cancel = context.WithCancel(t.Context())
 	defer cancel()
 	params := &mcp.CallToolParams{Name: "jobs_create", Arguments: map[string]any{
-		"title": "Synthetic lost response", "worker_id": f.sender, "idempotency_key": "lost-response",
+		"as_worker": f.sender, "title": "Synthetic lost response", "worker_id": f.sender, "idempotency_key": "lost-response",
 	}}
 	lost := make(chan error, 1)
 	go func() {
@@ -447,6 +451,14 @@ func withoutActingWorker(t *testing.T, catalog []*mcp.Tool) []string {
 		if schema, ok := value["inputSchema"].(map[string]any); ok {
 			if properties, ok := schema["properties"].(map[string]any); ok {
 				delete(properties, "as_worker")
+			}
+			if fields, ok := schema["required"].([]any); ok {
+				fields = slices.DeleteFunc(fields, func(field any) bool { return field == "as_worker" })
+				if len(fields) == 0 {
+					delete(schema, "required")
+				} else {
+					schema["required"] = fields
+				}
 			}
 		}
 		raw, _ = json.Marshal(value)

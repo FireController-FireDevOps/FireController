@@ -30,7 +30,13 @@ func registerImportWithAdmission(mux apiroutes.Registrar, store *core.Store, adm
 	apiroutes.Private(mux).HandleFunc("GET "+base+"/imports/{source_key}/history/{revision}", readImportHTTP(store, true))
 }
 func importScope(store *core.Store, w http.ResponseWriter, r *http.Request, write bool, keys ...string) (core.Scope, bool) {
-	scope, err := store.AdminScope(r)
+	var scope core.Scope
+	var err error
+	if write {
+		scope, err = store.AdminScope(r)
+	} else {
+		scope, err = store.RetainedProjectReadScope(r, "admin")
+	}
 	if err == nil {
 		_, err = core.QueryKeys(r, "validation_failed", keys...)
 	}
@@ -175,7 +181,7 @@ func readImportHTTP(store *core.Store, historical bool) http.HandlerFunc {
 			}
 		}
 		var out ImportRecord
-		err := store.Read(r.Context(), scope, func(ctx context.Context, tx *sql.Tx) error {
+		err := store.ReadRetainedProject(r.Context(), scope, func(ctx context.Context, tx *sql.Tx) error {
 			var err error
 			out, err = readVerifiedImportRecord(ctx, tx, scope.ProjectID, source, revision)
 			return err
@@ -296,7 +302,7 @@ func readImportHistoryPage(ctx context.Context, store *core.Store, scope core.Sc
 	}
 	var head retainedRow
 	retained := make([]retainedRow, 0, limit+1)
-	err := store.Read(ctx, scope, func(ctx context.Context, tx *sql.Tx) error {
+	err := store.ReadRetainedProject(ctx, scope, func(ctx context.Context, tx *sql.Tx) error {
 		// A complete list needs the same current and immutable head, including
 		// on continuations where the head is outside the page. Compare in
 		// SQLite without transferring either JSON value to Go.

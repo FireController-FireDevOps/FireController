@@ -36,11 +36,13 @@ func (browserProjectIdentityMatcher) MatchString(id string) bool { return ValidR
 var browserSessionIdentity browserProjectIdentityMatcher
 
 type browserSessionClaims struct {
-	SessionID           string `json:"session_id"`
-	InstanceID          string `json:"instance_id"`
-	ProjectID           string `json:"project_id"`
-	CredentialHash      string `json:"credential_hash"`
-	ExpiresAt           int64  `json:"expires_at"`
+	SessionID      string `json:"session_id"`
+	InstanceID     string `json:"instance_id"`
+	ProjectID      string `json:"project_id"`
+	CredentialHash string `json:"credential_hash"`
+	ExpiresAt      int64  `json:"expires_at"`
+	// One-based subsecond of the initial sign-in; zero denotes an older cookie.
+	SignInSubsecond     int32  `json:"si,omitempty"`
 	AllowWrites         bool   `json:"allow_writes"`
 	CanEditPresentation bool   `json:"can_edit_presentation"`
 	ProjectGrants       string `json:"ps,omitempty"`
@@ -188,7 +190,9 @@ func (s *Store) createBrowserSessionWithClock(r *http.Request, id string, allowW
 	}
 	// Sample expiry only after the bearer authorization transaction is
 	// complete, even if a wall-clock correction occurred during login.
-	expires := clock().UTC().Truncate(time.Second).Add(browserSessionLifetime)
+	signedAt := clock().UTC()
+	claims.SignInSubsecond = int32(signedAt.Nanosecond() + 1)
+	expires := signedAt.Truncate(time.Second).Add(browserSessionLifetime)
 	claims.ExpiresAt = expires.Unix()
 	cookie := browserSessionCookie(r, id)
 	cookie.Value, err = encodeBrowserSessionThroughExpiry(cookie.Name, claims, s.browserSessionCodec().Encode)

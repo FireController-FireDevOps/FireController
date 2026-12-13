@@ -3,6 +3,7 @@ package backup
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"fmt"
 	"net/http/httptest"
 	"path/filepath"
 	"testing"
@@ -58,8 +59,12 @@ func TestConnectorEventsCreationAndRefreshBackup(t *testing.T) {
 	}
 	sub.ExpiresAt = sub.ExpiresAt.Add(time.Hour)
 	refresh, err := f.store.SaveConnectorEventSubscription(ctx, sub, target)
-	if err != nil || refresh.Key() != first.Key() || refresh.After != nextHead {
+	if err != nil || refresh.Key() != first.Key() || refresh.After != nextHead || refresh.DeliveryRevision != first.DeliveryRevision+1 {
 		t.Fatalf("refresh: retained creation=%v position=%d err=%v", refresh.Key() == first.Key(), refresh.After, err)
+	}
+	items, headAtZero, pausedAtZero, err := f.store.ConnectorWorkerAttention(ctx, refresh, 0)
+	if err != nil || pausedAtZero || len(items) != 0 || headAtZero != refresh.After {
+		t.Fatalf("zero-count ordinary attention changed cursor or authorization: head=%d err=%v", headAtZero, err)
 	}
 	if err := f.store.DeleteConnectorEventSubscriptionForTarget(ctx, target, sub.ID); err != nil {
 		t.Fatal(err)
@@ -83,6 +88,41 @@ func TestConnectorEventsCreationAndRefreshBackup(t *testing.T) {
 	if err != nil || recreated.Key() == expired.Key() || recreated.After != expiryHead || recreated.PreviousSecret != "" {
 		t.Fatalf("resubscribe after expiry did not start at current head: fresh=%t head=%d error=%v", recreated.Key() != expired.Key(), recreated.After, err)
 	}
+	// Put a normal recipient message beyond the first bounded window using
+	// only ordinary project APIs, then drain windows without losing it.
+	for i := range 513 {
+		f.request(t, "POST", "/api/v1/projects/"+f.project+"/jobs", map[string]any{"title": fmt.Sprintf("Ordinary job %d before attention", i), "status": "active"})
+	}
+	message := f.request(t, "POST", "/api/v1/projects/"+f.project+"/messages", map[string]any{"recipient_worker_id": f.worker, "body": "Ordinary later attention"})
+	empty, inspected, _, err := f.store.ConnectorWorkerAttention(ctx, recreated, 100)
+	if err != nil || len(empty) != 0 || inspected <= recreated.After {
+		t.Fatalf("ordinary empty window did not advance inspected head: count=%d head=%d error=%v", len(empty), inspected, err)
+	}
+	if ok, err := f.store.AdvanceConnectorEventSubscription(ctx, recreated.Key(), inspected); err != nil || !ok {
+		t.Fatalf("empty window cursor did not commit: %v", err)
+	}
+	foundAttention := false
+	for range 8 {
+		later, next, _, err := f.store.ConnectorWorkerAttention(ctx, recreated, 100)
+		if err != nil || next <= inspected {
+			t.Fatalf("bounded ordinary scan did not continue: count=%d head=%d error=%v", len(later), next, err)
+		}
+		if ok, err := f.store.AdvanceConnectorEventSubscription(ctx, recreated.Key(), next); err != nil || !ok {
+			t.Fatalf("next window cursor did not commit: %v", err)
+		}
+		inspected = next
+		if len(later) > 0 {
+			if len(later) != 1 || later[0].Kind != "message" || later[0].ID != message["id"] {
+				t.Fatalf("bounded ordinary scan lost recipient attention: count=%d", len(later))
+			}
+			foundAttention = true
+			break
+		}
+	}
+	if !foundAttention {
+		t.Fatal("later recipient message missing after draining ordinary windows")
+	}
+	recreated.After = inspected
 	current, ok, err := f.store.ConnectorEventSubscription(ctx, recreated.Key())
 	if err != nil || !ok {
 		t.Fatalf("read current creation: present=%v err=%v", ok, err)
@@ -102,7 +142,62 @@ func TestConnectorEventsCreationAndRefreshBackup(t *testing.T) {
 	if err != nil || !ok || paused {
 		t.Fatalf("resumed creation: present=%v paused=%v err=%v", ok, paused, err)
 	}
+	// Collect two ordinary events beyond the existing cursor. The frozen
+	// acknowledgment models the first visible item and a trailing suppressed
+	// item, which must also advance the examined head.
+	appendOrdinary := func(title string) int64 {
+		t.Helper()
+		f.request(t, "POST", "/api/v1/projects/"+f.project+"/jobs", map[string]any{"title": title, "status": "active"})
+		var head int64
+		if err := f.store.DB().QueryRowContext(ctx, "SELECT coalesce(max(sequence),0) FROM events WHERE project_id=?", f.project).Scan(&head); err != nil {
+			t.Fatal(err)
+		}
+		return head
+	}
+	visible := appendOrdinary("Ordinary visible attention")
+	through := appendOrdinary("Ordinary trailing suppressed position")
+	eventID := fmt.Sprintf("evt_fixture_%d", visible)
+	pending := core.ConnectorEventPending{ID: eventID, Body: fmt.Sprintf(`{"eventId":%q,"timestamp":"2026-01-01T00:00:00Z","data":{"messages":1}}`, eventID), Prior: recreated.After, Through: through}
+	if ok, err := f.store.StageConnectorEventPending(ctx, recreated.Key(), pending); err != nil || !ok {
+		t.Fatalf("stage: found=%v error=%v", ok, err)
+	}
+	now := time.Now()
+	delays := [core.ConnectorEventMaxAttempts - 1]time.Duration{10 * time.Second, time.Minute, 5 * time.Minute, 15 * time.Minute}
+	if _, state, _, err := f.store.ReserveConnectorEventAttempt(ctx, current, pending, now, delays); err != nil || state != core.ConnectorEventAttemptReady {
+		t.Fatalf("ordinary first reservation: state=%v error=%v", state, err)
+	}
+	// Local positive acknowledgment followed by loss of process before its
+	// cursor commit. No sender/receive path is invoked by this fixture.
+	latest := appendOrdinary("Ordinary later arrival")
+	if latest <= through || through <= visible || visible <= pending.Prior {
+		t.Fatal("ordinary fixture did not append ordered positions")
+	}
 	if err := f.store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := core.Open(ctx, f.dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened.Close()
+	resumed, ok, err := reopened.ConnectorEventPending(ctx, recreated.Key())
+	if err != nil || !ok || resumed.ID != pending.ID || resumed.Body != pending.Body || resumed.Through != through || resumed.Prior != pending.Prior || resumed.Attempts != 1 || !resumed.NextAt.Equal(now.Add(delays[0])) {
+		t.Fatalf("reopened pending did not preserve its envelope or budget: found=%v error=%v attempts=%d", ok, err, resumed.Attempts)
+	}
+	if _, state, _, err := reopened.ReserveConnectorEventAttempt(ctx, current, resumed, now, delays); err != nil || state != core.ConnectorEventAttemptWait {
+		t.Fatalf("reopened attempt must preserve its due time: state=%v error=%v", state, err)
+	}
+	if _, state, _, err := reopened.ReserveConnectorEventAttempt(ctx, current, resumed, resumed.NextAt, delays); err != nil || state != core.ConnectorEventAttemptReady {
+		t.Fatalf("reopened attempt at its stored due time: state=%v error=%v", state, err)
+	}
+	if ok, err := reopened.SettleConnectorEventPending(ctx, recreated.Key(), resumed); err != nil || !ok {
+		t.Fatalf("ordinary acknowledgment settlement: found=%v error=%v", ok, err)
+	}
+	cleared, ok, err := reopened.ConnectorEventPending(ctx, recreated.Key())
+	if err != nil || !ok || cleared.ID != "" || cleared.Prior != through || cleared.Prior >= latest {
+		t.Fatalf("settlement did not clear and advance precisely: cleared=%v position=%d error=%v", cleared.ID == "", cleared.Prior, err)
+	}
+	if err := reopened.Close(); err != nil {
 		t.Fatal(err)
 	}
 	bundle, err := CreateFromDirectory(ctx, f.dir, filepath.Join(t.TempDir(), "bundles"))
@@ -123,7 +218,7 @@ func TestConnectorEventsCreationAndRefreshBackup(t *testing.T) {
 	defer db.Close()
 	var key core.ConnectorEventKey
 	var after int64
-	if err := db.QueryRowContext(ctx, "SELECT credential_id,id,creation_id,after_sequence FROM connector_event_subscriptions").Scan(&key.CredentialID, &key.ID, &key.CreationID, &after); err != nil || key != recreated.Key() || after != expiryHead {
+	if err := db.QueryRowContext(ctx, "SELECT credential_id,id,creation_id,after_sequence FROM connector_event_subscriptions").Scan(&key.CredentialID, &key.ID, &key.CreationID, &after); err != nil || key != recreated.Key() || after != through {
 		t.Fatalf("inactive backup did not retain creation and cursor: matched=%v after=%d err=%v", key == recreated.Key(), after, err)
 	}
 }

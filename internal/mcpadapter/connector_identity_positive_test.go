@@ -16,7 +16,7 @@ func TestRemoteConnectorPinnedNativeCreateAndRead(t *testing.T) {
 	remote := connectorSDK(t, service, bearer, "2026-07-28")
 	var created client.JobReceipt
 	decodeResult(t, call(t, remote, "jobs_create", map[string]any{
-		"title": "Ordinary pinned connector work", "worker_id": f.sender, "idempotency_key": "pinned-fixture-create",
+		"as_worker": f.sender, "title": "Ordinary pinned connector work", "worker_id": f.sender, "idempotency_key": "pinned-fixture-create",
 	}), &created)
 	if created.ID == "" {
 		t.Fatal("ordinary create returned no job")

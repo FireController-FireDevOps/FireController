@@ -86,8 +86,8 @@ func multiProjectUnitSchema(t *testing.T, tool *mcp.Tool) map[string]any {
 }
 
 func TestMultiProjectConnectorStaticCatalogPreservesExistingContracts(t *testing.T) {
-	singleServer := connectorToolServer(profile.Binding{}, &remoteMCP{}, false, false)
-	multiServer := connectorToolServer(profile.Binding{}, &remoteMCP{}, true, false)
+	singleServer := connectorToolServer(profile.Binding{}, &remoteMCP{}, false, true)
+	multiServer := connectorToolServer(profile.Binding{}, &remoteMCP{}, true, true)
 	singleSession := multiProjectUnitSession(t, singleServer)
 	single := multiProjectUnitCatalog(t, singleSession)
 	if single[connectorProjectsTool] == nil {
@@ -95,12 +95,45 @@ func TestMultiProjectConnectorStaticCatalogPreservesExistingContracts(t *testing
 	}
 	beforeRemote := multiProjectUnitJSON(t, single)
 	delete(single, connectorProjectsTool)
-	before := multiProjectUnitJSON(t, single)
 	multiSession := multiProjectUnitSession(t, multiServer)
 	multi := multiProjectUnitCatalog(t, multiSession)
 	stdio := multiProjectUnitCatalog(t, multiProjectUnitSession(t, boundServer(profile.Binding{})))
-	if !bytes.Equal(before, multiProjectUnitJSON(t, stdio)) {
-		t.Fatal("single-project remote catalog differs from stdio")
+	if len(single) != len(stdio) {
+		t.Fatal("single-project remote and stdio expose different tools")
+	}
+	for name, original := range single {
+		native := stdio[name]
+		if native == nil || !reflect.DeepEqual(original.Annotations, native.Annotations) || original.Description != native.Description {
+			t.Fatalf("%s stdio description or annotations differ", name)
+		}
+		schema := multiProjectUnitSchema(t, original)
+		nativeSchema := multiProjectUnitSchema(t, native)
+		properties := schema["properties"].(map[string]any)
+		if _, ok := properties["as_worker"]; !ok {
+			t.Fatalf("%s remote schema lacks an acting-worker selector", name)
+		}
+		fields, _ := schema["required"].([]any)
+		actorRequired := false
+		ordinary := make([]any, 0, len(fields))
+		for _, field := range fields {
+			if field == "as_worker" {
+				actorRequired = true
+			} else {
+				ordinary = append(ordinary, field)
+			}
+		}
+		if actorRequired == original.Annotations.ReadOnlyHint {
+			t.Fatalf("%s acting-worker requirement differs from its write classification", name)
+		}
+		delete(properties, "as_worker")
+		if _, ok := nativeSchema["required"]; ok {
+			schema["required"] = ordinary
+		} else {
+			delete(schema, "required")
+		}
+		if !reflect.DeepEqual(schema, nativeSchema) {
+			t.Fatalf("%s schema differs from stdio beyond the acting-worker selector", name)
+		}
 	}
 	if len(multi) != len(single)+1 || single[connectorProjectsTool] != nil {
 		t.Fatal("multi-only discovery changed the original tool set")
@@ -149,8 +182,18 @@ func TestMultiProjectConnectorStaticCatalogPreservesExistingContracts(t *testing
 		t.Fatal("project catalog annotations are not read-only and closed-world")
 	}
 	projectSchema := multiProjectUnitSchema(t, projects)
-	if len(projectSchema["properties"].(map[string]any)) != 0 || projectSchema["additionalProperties"] != false {
-		t.Fatal("project catalog accepts arguments")
+	projectProperties := projectSchema["properties"].(map[string]any)
+	if len(projectProperties) != 2 || projectSchema["additionalProperties"] != false {
+		t.Fatal("project catalog should expose only optional continuation arguments")
+	}
+	for _, key := range []string{"project_id", "worker_cursor"} {
+		field, ok := projectProperties[key].(map[string]any)
+		if !ok || field["type"] != "string" {
+			t.Fatalf("project catalog continuation parameter %s must be a string", key)
+		}
+	}
+	if required, ok := projectSchema["required"].([]any); ok && len(required) != 0 {
+		t.Fatal("first catalog page must remain actor-free and argument-free")
 	}
 	// Stable SDK cursors must remain usable across stateless connections to the
 	// same prebuilt catalog, without adding/removing tools per credential call.
@@ -529,5 +572,16 @@ func TestConnectorDiscoveryAndExplicitMultiWorkerPositive(t *testing.T) {
 				t.Fatalf("explicit admitted worker: %+v, %v", call, err)
 			}
 		}
+	}
+}
+
+func TestConnectorProjectWorkerPageArgumentsAcceptOrdinaryContinuation(t *testing.T) {
+	project, cursor, err := connectorProjectPageArguments([]byte(`{"project_id":"project-one","worker_cursor":"ordinary-continuation"}`))
+	if err != nil || project != "project-one" || cursor != "ordinary-continuation" {
+		t.Fatal("the read-only discovery continuation did not preserve selectors", err)
+	}
+	project, cursor, err = connectorProjectPageArguments([]byte(`{}`))
+	if err != nil || project != "" || cursor != "" {
+		t.Fatal("the original no-argument discovery changed", err)
 	}
 }
