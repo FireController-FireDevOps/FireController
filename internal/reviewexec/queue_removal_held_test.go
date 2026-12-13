@@ -80,8 +80,28 @@ VALUES('coderabbit',801,2,'hosted','test-account',?)`, reservation)
 				if n := attemptCount(t, f.store, `SELECT count(*) FROM review_execution_config`); n != 1 {
 					t.Fatalf("refused retirement changed configuration history: %d revisions", n)
 				}
-			} else if err != nil {
-				t.Fatalf("held operation without a current reservation should not block retirement: %v", err)
+			} else {
+				if err != nil {
+					t.Fatalf("held operation without a current reservation should not block retirement: %v", err)
+				}
+				tx, err := f.store.DB().BeginTx(t.Context(), nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer tx.Rollback()
+				config, revision, err := readConfiguration(t.Context(), tx, attemptProject)
+				if err != nil || revision != 2 || len(config.Queue) != 0 {
+					t.Fatalf("PR %d was not removed from Execution: rev=%d queue=%v err=%v", pull, revision, config.Queue, err)
+				}
+				var reason string
+				if err := tx.QueryRowContext(t.Context(), `SELECT r.reason
+ FROM review_workspace w JOIN review_retired_pulls r USING(project_id,snapshot_id)
+ WHERE w.project_id=? AND r.number=?`, attemptProject, pull).Scan(&reason); err != nil || reason != "defunct" {
+					t.Fatalf("PR %d was not retired in current Delivery: reason=%q err=%v", pull, reason, err)
+				}
+				if err := tx.Commit(); err != nil {
+					t.Fatal(err)
+				}
 			}
 			var state, activeAttempt, attemptState string
 			if err := f.store.DB().QueryRow(`SELECT o.state,o.attempt_id,a.state

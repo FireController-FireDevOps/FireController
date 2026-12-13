@@ -446,23 +446,9 @@ func validateRetainedConversationIDs(ctx context.Context, q queryer) error {
 	return rows.Err()
 }
 
+// validateOutboxProjection checks row consistency after its caller has
+// validated the physical schema on the same transaction.
 func validateOutboxProjection(ctx context.Context, q queryer) error {
-	for _, obj := range []struct{ kind, name, table, sql string }{
-		{"index", "inbox_sender_unread_page", "inbox_messages", outboxUnreadIndexSQL},
-		{"index", "inbox_sender_unacknowledged_page", "inbox_messages", outboxUnacknowledgedIndexSQL},
-		{"trigger", "inbox_outbox_receipt_insert", "inbox_recipient_state", outboxInsertTriggerSQL},
-		{"trigger", "inbox_outbox_receipt_update", "inbox_recipient_state", outboxUpdateTriggerSQL},
-		{"trigger", "inbox_outbox_receipt_delete", "inbox_recipient_state", outboxDeleteTriggerSQL},
-	} {
-		var ddl sql.NullString
-		err := q.QueryRowContext(ctx, `SELECT CASE WHEN length(CAST(sql AS BLOB))<=16384 THEN sql END FROM sqlite_schema WHERE type=? AND name=? AND tbl_name=?`, obj.kind, obj.name, obj.table).Scan(&ddl)
-		if err != nil && !errors.Is(err, sql.ErrNoRows) {
-			return err
-		}
-		if !ddl.Valid || inboxDefinition(ddl.String) != inboxDefinition(obj.sql) {
-			return core.Fail("storage_unavailable", "Stored inbox outbox state is inconsistent with recipient receipts or its schema.", 500)
-		}
-	}
 	var bad bool
 	if err := q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM inbox_messages m WHERE m.outbox_state IS NOT `+outboxExpectedFromReceipt+`)`).Scan(&bad); err != nil {
 		return err

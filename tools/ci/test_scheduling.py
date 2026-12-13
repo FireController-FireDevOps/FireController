@@ -1,5 +1,6 @@
 """Contract checks and a bounded model, not a claim about hosted runner timing."""
 from collections import Counter
+import json
 from pathlib import Path
 import re
 import unittest
@@ -8,7 +9,7 @@ ROOT = Path(__file__).resolve().parents[2]
 WORKFLOW = ROOT / '.github/workflows/ci.yml'
 WORKFLOW_SUPERSESSION = """concurrency:
   group: firecontroller-ci-${{ github.event_name }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name != 'push' }}
 """
 
 
@@ -70,12 +71,18 @@ def inventory(text):
     for job, block in jobs.items():
         assert f'    name: {expected_names[job]}\n' in block
         mandatory = block.split('      - name: Collate race timings\n', 1)[0] if job == 'linux' else block
-        assert 'continue-on-error:' not in mandatory
+        if job == 'changes':
+            optional_setup = mandatory.split('        id: race_go\n', 1)[1].split('      - name:', 1)[0]
+            assert 'if: steps.race_base.outputs.verified' in optional_setup
+            assert optional_setup.count('continue-on-error: true') == 1
+            assert mandatory.count('continue-on-error:') == 1
+        else:
+            assert 'continue-on-error:' not in mandatory
         if job == 'linux':
             timing = block.removeprefix(mandatory)
             assert re.findall(r'^      - name: (.+)$', timing, re.M) == ['Collate race timings', 'Upload race timings']
             assert timing.count('continue-on-error: true') == 2
-            assert timing.count('if: ${{ success() }}') == 2
+            assert timing.count("if: ${{ success() && needs.changes.outputs.race_packages == '' }}") == 2
         assert not key('ref', r'\s+').search(block), 'Checkout must retain the event revision'
         assert not key('max-parallel', r'\s+').search(block)
         assert not key('concurrency').search(block), f'job {job} must not join a shared lane'
@@ -88,7 +95,15 @@ def inventory(text):
                 assert re.search(r'^    runs-on: \$\{\{ matrix\.os \}\}$', block, re.M), 'native smoke must run on its matrix OS'
                 matrix = matrix.split('    env:', 1)[0]
             assert set(re.findall(r'^        ([\w-]+)[ \t]*:', matrix, re.M)) == {axis}
-            values = re.search(r'^        '+axis+r': \[([^]]+)\]$', block, re.M)[1].split(', ')
+            if job == 'linux':
+                full = re.search(
+                    r"^        shard: \$\{\{ fromJSON\(needs.changes.outputs.race_shards \|\| '(\[[0-9,]+\])'\) \}\}$",
+                    matrix, re.M,
+                )
+                assert full is not None
+                values = [str(index) for index in json.loads(full[1])]
+            else:
+                values = re.search(r'^        os: \[([^]]+)\]$', matrix, re.M)[1].split(', ')
             assert len(values) == len(set(values))
             for value in values:
                 result.append((expected_names[job].replace('${{ matrix.'+axis+' }}', value), job))
@@ -106,16 +121,30 @@ def inventory(text):
 
 
 class WorkflowAdmission:
-    """Model GitHub's captured workflow group and latest-arrival replacement."""
+    """Model PR cancellation and one pending successor for each branch push."""
     def __init__(self):
         self.active = {}
+        self.pending = {}
         self.cancelled = []
 
     def submit(self, run, event, ref):
         group = f'firecontroller-ci-{event}-{ref}'.lower()
-        if group in self.active:
+        if group not in self.active:
+            self.active[group] = run
+        elif event == 'push':
+            if group in self.pending:
+                self.cancelled.append(self.pending[group])
+            self.pending[group] = run
+        else:
             self.cancelled.append(self.active[group])
-        self.active[group] = run
+            self.active[group] = run
+
+    def finish(self, run):
+        for group, current in list(self.active.items()):
+            if current == run:
+                del self.active[group]
+                if group in self.pending:
+                    self.active[group] = self.pending.pop(group)
 
 
 class SchedulingTests(unittest.TestCase):
@@ -133,7 +162,8 @@ class SchedulingTests(unittest.TestCase):
             self.text.replace('    runs-on: ubuntu-latest\n', '    concurrency:\n      group: firecontroller-ci-slot-0\n      queue: max\n      cancel-in-progress: false\n    runs-on: ubuntu-latest\n', 1),
             self.text.replace(WORKFLOW_SUPERSESSION, WORKFLOW_SUPERSESSION.replace('github.ref', 'github.run_id'), 1),
             self.text.replace(WORKFLOW_SUPERSESSION, WORKFLOW_SUPERSESSION.replace('github.event_name', 'github.run_id'), 1),
-            self.text.replace(WORKFLOW_SUPERSESSION, WORKFLOW_SUPERSESSION.replace('  cancel-in-progress: true', '  queue: max\n  cancel-in-progress: false'), 1),
+            self.text.replace(WORKFLOW_SUPERSESSION, WORKFLOW_SUPERSESSION.replace("  cancel-in-progress: ${{ github.event_name != 'push' }}", '  queue: max\n  cancel-in-progress: false'), 1),
+            self.text.replace(WORKFLOW_SUPERSESSION, WORKFLOW_SUPERSESSION.replace("${{ github.event_name != 'push' }}", 'true'), 1),
             self.text.replace('      - name: Run fresh race tests\n',
                               '      - name: Run fresh race tests\n        continue-on-error: true\n', 1),
             self.text.replace('      fail-fast: false\n      matrix:', '      fail-fast: false\n      max-parallel: 6\n      matrix:', 1),
@@ -177,8 +207,19 @@ class SchedulingTests(unittest.TestCase):
         ]
         for request in requests:
             admission.submit(*request)
-        self.assertEqual(admission.cancelled, ['pr-45-old', 'develop-old', 'main-old'])
-        self.assertEqual(set(admission.active.values()), {'pr-45-new', 'pr-89', 'develop-new', 'main-new'})
+        self.assertEqual(admission.cancelled, ['pr-45-old'])
+        self.assertEqual(set(admission.active.values()), {'pr-45-new', 'pr-89', 'develop-old', 'main-old'})
+        self.assertEqual(set(admission.pending.values()), {'develop-new', 'main-new'})
+
+    def test_running_push_finishes_and_only_the_latest_pending_push_runs_next(self):
+        admission = WorkflowAdmission()
+        for number in range(5):
+            admission.submit(number, 'push', 'refs/heads/develop')
+        self.assertEqual(list(admission.active.values()), [0])
+        self.assertEqual(admission.cancelled, [1, 2, 3])
+        admission.finish(0)
+        self.assertEqual(list(admission.active.values()), [4])
+        self.assertFalse(admission.pending)
 
     def test_many_revisions_keep_one_run_per_pr(self):
         admission = WorkflowAdmission()

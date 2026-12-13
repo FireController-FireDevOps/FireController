@@ -133,7 +133,7 @@ func (s *Store) Mutate(ctx context.Context, scope Scope, m Mutation, fn func(con
 		return response, err
 	}
 	stage = "apply"
-	value, err := fn(ctx, tx)
+	value, err := fn(s.callbackContext(ctx), tx)
 	if deadlineErr := mutationDeadlineError(ctx, time.Now()); deadlineErr != nil {
 		return nil, normalize(deadlineErr)
 	}

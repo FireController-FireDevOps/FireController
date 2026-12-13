@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -232,6 +233,26 @@ func PinSourceMetadata(ctx context.Context, tx *sql.Tx, project string, numbers 
 	return pins, nil
 }
 
+// PinSelectionSourceMetadata reads the complete validated execution queue in
+// one transaction before provider I/O. The ordinary source-prefix query keeps
+// its per-query bound. Missing pull pins are not synthesized.
+func PinSelectionSourceMetadata(ctx context.Context, tx *sql.Tx, project string, order []int64) (map[int64]SourceMetadataPin, error) {
+	if len(order) <= maxQueuePulls {
+		return PinSourceMetadata(ctx, tx, project, order)
+	}
+	pins := make(map[int64]SourceMetadataPin)
+	for batch := range slices.Chunk(order, maxQueuePulls) {
+		current, err := PinSourceMetadata(ctx, tx, project, batch)
+		if err != nil {
+			return nil, err
+		}
+		for number, pin := range current {
+			pins[number] = pin
+		}
+	}
+	return pins, nil
+}
+
 // SourcePublication reports invalid provider display records separately from
 // committed valid peers. An empty receipt alone must not imply every PR was read.
 type SourcePublication struct {
@@ -272,6 +293,13 @@ func publishSourceMetadataWithTerminal(ctx context.Context, tx *sql.Tx, scope co
 	if len(pulls) > maxQueuePulls {
 		return SourcePublication{}, validationError("Select a bounded source prefix.")
 	}
+	return publishSourceMetadataSnapshot(ctx, tx, scope, repositoryID, pins, pulls, statuses, providerTimes)
+}
+
+// publishSourceMetadataSnapshot accumulates all validated inputs before any
+// current reference moves. Its SQL reads are per pull; the history writer
+// batches current-reference SQL and advances the revision once.
+func publishSourceMetadataSnapshot(ctx context.Context, tx *sql.Tx, scope core.Scope, repositoryID int64, pins map[int64]SourceMetadataPin, pulls []PullInput, statuses map[int64]SourceStatus, providerTimes map[int64]string) (SourcePublication, error) {
 	var actualRepo int64
 	if err := tx.QueryRowContext(ctx, `SELECT github_repository_id FROM projects WHERE id=?`, scope.ProjectID).Scan(&actualRepo); err != nil {
 		return SourcePublication{}, err

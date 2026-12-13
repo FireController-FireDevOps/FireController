@@ -10,21 +10,23 @@ on:
 permissions:
   contents: read
 
-# Supersede a PR or branch push independently. The jobs below share the runner budget.
+# New PR revisions cancel superseded work. Let an admitted push finish so each branch gets a verdict.
 concurrency:
   group: firecontroller-ci-${{ github.event_name }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name != 'push' }}
 
 jobs:
   changes:
     name: Select checks
     runs-on: ubuntu-latest
-    timeout-minutes: 2
+    timeout-minutes: 8
     permissions:
       contents: read
       actions: read
     outputs:
       docs_only: ${{ steps.select.outputs.docs_only }}
+      race_packages: ${{ steps.race.outputs.packages }}
+      race_shards: ${{ steps.race.outputs.shards }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -55,10 +57,58 @@ jobs:
             base=''
           fi
           python3 tools/ci/development-checks.py --base "$base" --head "$GITHUB_SHA" --no-website >> "$GITHUB_OUTPUT"
+          printf 'base=%s\n' "$base" >> "$GITHUB_OUTPUT"
           if [ -n "$base" ]; then
-            printf 'Qualified comparison source: `%s`. Documentation-only changes may reuse it; all other changes require full checks.\n' "$base" >> "$GITHUB_STEP_SUMMARY"
+            printf 'Qualified comparison source: `%s`. Documentation-only changes may reuse it.\n' "$base" >> "$GITHUB_STEP_SUMMARY"
           else
             printf 'Full checks selected: no verified qualification reference is available for this event.\n' >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - name: Verify full race on the PR base
+        id: race_base
+        if: >-
+          github.event_name == 'pull_request' && github.base_ref != 'main' && github.base_ref != 'develop'
+          && github.event.pull_request.head.repo.full_name == github.repository
+          && steps.select.outputs.base != '' && steps.select.outputs.docs_only != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          QUALIFIED_BASE: ${{ steps.select.outputs.base }}
+        run: |
+          set -euo pipefail
+          # The qualified source can be a previously raced develop/main commit
+          # even when a stack branch points at it. Older docs/web pushes could
+          # pass validate with race skipped, so check the exact run attempt.
+          run="$(timeout 20s gh api "repos/$GH_REPO/actions/workflows/ci.yml/runs?event=push&status=success&head_sha=$QUALIFIED_BASE&per_page=20" \
+            --jq '[.workflow_runs[] | select(.head_branch == "develop" or .head_branch == "main")][0] | "\(.id)/attempts/\(.run_attempt)"' 2>/dev/null || true)"
+          if [[ "$run" =~ ^[0-9]+/attempts/[0-9]+$ ]] &&
+             timeout 20s gh api "repos/$GH_REPO/actions/runs/$run/jobs?per_page=100" 2>/dev/null |
+               jq -e '[.jobs[] | select(.conclusion == "success") | .name] as $passed
+                 | all(range(12); "Go race (\(.))" as $shard | ($passed | index($shard)) != null)' >/dev/null; then
+            echo verified=true >> "$GITHUB_OUTPUT"
+          else
+            echo 'Full race suite selected: no complete race proof for the PR base.' >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        id: race_go
+        if: steps.race_base.outputs.verified == 'true'
+        continue-on-error: true # Failure only disables scope selection.
+        timeout-minutes: 2
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Plan race for changed packages and reverse dependencies
+        id: race
+        if: steps.race_go.outcome == 'success'
+        env:
+          QUALIFIED_BASE: ${{ steps.select.outputs.base }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          if plan="$(timeout 170s python3 tools/ci/go-tests.py pr-race-scope --base "$QUALIFIED_BASE" --head "$GITHUB_SHA" --pr-head "$PR_HEAD")"; then
+            printf '%s\n' "$plan" >> "$GITHUB_OUTPUT"
+            printf 'Scoped Go race plan:\n\n```\n%s\n```\n' "$plan" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo 'Full race suite selected: see the selector log for the fallback reason.' >> "$GITHUB_STEP_SUMMARY"
           fi
 
   static:
@@ -101,7 +151,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+        shard: ${{ fromJSON(needs.changes.outputs.race_shards || '[0,1,2,3,4,5,6,7,8,9,10,11]') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -113,15 +163,24 @@ jobs:
       - name: Run fresh race tests
         env:
           SHARD: ${{ matrix.shard }}
-        run: python3 tools/ci/go-tests.py run --shard "$SHARD" --logs "$RUNNER_TEMP/go-test-durations"
+          SHARDS: ${{ strategy.job-total }}
+          RACE_PACKAGES: ${{ needs.changes.outputs.race_packages }}
+        run: |
+          set -euo pipefail
+          args=()
+          if [ -n "$RACE_PACKAGES" ]; then
+            read -r -a packages <<< "$RACE_PACKAGES"
+            args=(--packages "${packages[@]}")
+          fi
+          python3 tools/ci/go-tests.py run --shard "$SHARD" --shards "$SHARDS" --logs "$RUNNER_TEMP/go-test-durations" "${args[@]}"
       - name: Collate race timings
-        if: ${{ success() }}
+        if: ${{ success() && needs.changes.outputs.race_packages == '' }}
         env:
           SHARD: ${{ matrix.shard }}
         run: cat "$RUNNER_TEMP"/go-test-durations/*.json > "$RUNNER_TEMP/shard-$SHARD.json"
         continue-on-error: true
       - name: Upload race timings
-        if: ${{ success() }}
+        if: ${{ success() && needs.changes.outputs.race_packages == '' }}
         continue-on-error: true
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
@@ -144,10 +203,7 @@ jobs:
         with:
           node-version: 26
           cache: npm
-          cache-dependency-path: |
-            package-lock.json
-            webapp/package-lock.json
-      - run: npm ci --ignore-scripts --no-audit --no-fund
+          cache-dependency-path: webapp/package-lock.json
       - run: npm --prefix webapp ci --ignore-scripts --no-audit --no-fund
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
@@ -156,7 +212,12 @@ jobs:
       - name: Prove ordinary runtime budgets and full-scale cases
         run: make test-budgets
       - name: Verify current administration backup restores inactive
-        run: go test -race -v -count=1 -run '^TestProjectManagementCurrentBundleRestoresInactive$' ./internal/backup
+        run: |
+          set -euo pipefail
+          witness=TestProjectManagementCurrentBundleRestoresInactive
+          go test -race -json -count=1 -run "^$witness$" ./internal/backup |
+            tee "$RUNNER_TEMP/admin-current-restore.json" |
+            jq -es --arg witness "$witness" 'any(.[]; .Test == $witness and .Action == "pass")'
       - run: make build
       - name: Smoke packaged binaries
         run: make smoke
@@ -280,13 +341,29 @@ jobs:
         env:
           CHANGES_RESULT: ${{ needs.changes.result }}
           DOCS_ONLY: ${{ needs.changes.outputs.docs_only }}
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref }}
+          SAME_REPOSITORY: ${{ github.event.pull_request.head.repo.full_name == github.repository }}
+          RACE_PACKAGES: ${{ needs.changes.outputs.race_packages }}
+          RACE_SHARDS: ${{ needs.changes.outputs.race_shards }}
           STATIC_RESULT: ${{ needs.static.result }}
           LINUX_RESULT: ${{ needs.linux.result }}
           QUALIFICATION_RESULT: ${{ needs.qualification.result }}
           NATIVE_RESULT: ${{ needs.native-smoke.result }}
         run: |
+          set -euo pipefail
           test "$CHANGES_RESULT" = success
           test "$STATIC_RESULT" = success
+          if [ -n "$RACE_PACKAGES$RACE_SHARDS" ]; then
+            test "$EVENT_NAME" = pull_request
+            test -n "$BASE_REF"
+            test "$BASE_REF" != main
+            test "$BASE_REF" != develop
+            test "$SAME_REPOSITORY" = true
+            test "$DOCS_ONLY" = false
+            test -n "$RACE_PACKAGES"
+            test -n "$RACE_SHARDS"
+          fi
           if [ "$DOCS_ONLY" = true ]; then
             # Documentation only: source/browser and documentation checks still run.
             test "$LINUX_RESULT" = skipped

@@ -19,6 +19,11 @@ import (
 // comparison's left side is a tuple of bare columns.
 const snapshotJobMappingPageSQL = `SELECT CASE WHEN typeof(project_id)='text' AND length(CAST(project_id AS BLOB))<=128*` + importStorageTextScale + ` THEN project_id END,CASE WHEN typeof(source)='text' AND length(CAST(source AS BLOB))<=200*` + importStorageTextScale + ` THEN source END,CASE WHEN typeof(source_key)='text' AND length(CAST(source_key AS BLOB))<=200*` + importStorageTextScale + ` THEN source_key END,CASE WHEN typeof(job_id)='text' AND length(CAST(job_id AS BLOB))<=128*` + importStorageTextScale + ` THEN job_id END,import_revision,CASE WHEN typeof(item_sha256)='text' AND length(CAST(item_sha256 AS BLOB))=64*` + importStorageTextScale + ` THEN item_sha256 END,CASE WHEN typeof(source_sha256)='text' AND length(CAST(source_sha256 AS BLOB))=64*` + importStorageTextScale + ` THEN source_sha256 END,CASE WHEN typeof(item_json)='text' AND length(CAST(item_json AS BLOB))<=262144*` + importStorageTextScale + ` THEN item_json END,CASE WHEN typeof(created_at)='text' AND length(CAST(created_at AS BLOB))<=64*` + importStorageTextScale + ` THEN created_at END FROM coordination_import_records WHERE (project_id,source,source_key)>(? COLLATE BINARY,? COLLATE BINARY,? COLLATE BINARY) ORDER BY project_id COLLATE BINARY,source COLLATE BINARY,source_key COLLATE BINARY LIMIT 25`
 
+// An empty project is never a real mapping owner. Seek the leftmost key
+// explicitly so the initial strict cursor cannot skip a retained record.
+const snapshotJobMappingEmptyProjectSQL = `SELECT EXISTS(
+ SELECT 1 FROM coordination_import_records WHERE project_id='' COLLATE BINARY)`
+
 // Materialize only bounded keys and scalar checkpoint counts. If the aggregate
 // reads item_json directly, SQLite places every full body in its grouping sorter.
 const snapshotJobBudgetSQL = `WITH job_checkpoint_counts AS MATERIALIZED (
@@ -193,6 +198,13 @@ func ValidateSnapshot(ctx context.Context, db SnapshotReader) error {
 	rows.Close()
 	if err != nil {
 		return err
+	}
+	var emptyProject bool
+	if err = db.QueryRowContext(ctx, snapshotJobMappingEmptyProjectSQL).Scan(&emptyProject); err != nil {
+		return err
+	}
+	if emptyProject {
+		return conflict()
 	}
 	// Page provenance before nested original-row checks. Memory stays bounded
 	// independently of retained import history, including on one SQL connection.
