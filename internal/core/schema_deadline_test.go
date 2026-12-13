@@ -728,3 +728,25 @@ func TestPostCommitWALProbePreservesGenuineStorageFailure(t *testing.T) {
 		t.Fatalf("got %v; want genuine WAL failure", err)
 	}
 }
+
+func TestRetainedStartupTimeoutDiagnosticUsesRollbackOutcome(t *testing.T) {
+	for _, tc := range []struct {
+		domain   string
+		rollback error
+		want     string
+	}{
+		{"project handle", nil, "was rolled back"},
+		{"administration", errors.New("private rollback details"), "rollback could not be confirmed"},
+	} {
+		var timeout *retainedStartupTimeout
+		if !errors.As(retainedStartupValidationDeadline(tc.domain, context.DeadlineExceeded), &timeout) {
+			t.Fatal("retained timeout lost its transaction-owned classification")
+		}
+		var got *Error
+		if !errors.As(timeout.afterRollback(tc.rollback), &got) || got.Code != "schema_migration_timeout" ||
+			!strings.Contains(got.Message, tc.domain) || !strings.Contains(got.Message, tc.want) ||
+			strings.Contains(got.Message, "private rollback details") {
+			t.Fatalf("incorrect sanitized rollback diagnostic: %v", got)
+		}
+	}
+}
