@@ -16,7 +16,9 @@ Each message keeps its ID, sender, body, conversation, reply link, original time
 
 An installed `fc-wake` with an existing manager profile and a configured project checkout observes worker retirement and restoration for that project. It archives a retired worker's local Codex chat after confirming the claim still belongs to the retired worker and no active worker in the host's visible project inventory claims the same chat. Existing retired workers establish the initial baseline. The helper records its archive intent locally and unarchives its own archives when a worker returns with the same claim. FireController keeps its worker and job history independently of the host chat.
 
-Claude Code Remote Control archives remain in Claude's session UI. Stopping a background Claude Code session and resuming it control the local process. A supported automatic archive and unarchive round trip for that session's Claude.ai entry is still unproved.
+## Claude chat handoff
+
+When a worker with a `claude` or `routine` wake claim is retired or restored, FireController sends one Controller inbox notice to the active [project contact](project-roles.md#contract) in the same transaction. The notice asks the contact to run `archive_session` on retirement or `unarchive_session` on restoration and includes the worker name, ID and exact wake target. A `claude` target is the claimed Claude Code session ID. A `routine` target is a `trig_` identifier for the routine pinned to the session. The contact can resolve these identifiers to the Claude.ai session when needed. If the contact role is vacant or held by the transitioning worker, FireController skips the handoff. This delivery is independent of the project contact feed setting.
 
 ## Agent and browser operations
 
@@ -26,4 +28,4 @@ The API uses `GET /api/v1/projects/{project_id}/workers/{worker_id}/retirement` 
 
 ## Proof
 
-The behaviour register links the local scenario proving forwarding with project-write permission, retained acknowledgements and the incoming event. Focused checks cover a workerless caller using the project contact, a missing contact, rollback and replay, and retained snapshot validation. Installed wake delivery is qualified with the deployment.
+The behaviour register links the local scenario proving forwarding with project-write permission, retained acknowledgements and the incoming event. Focused checks cover a workerless caller using the project contact, a missing contact, rollback and replay, retained snapshot validation, and transactional Claude chat notices. Installed notice delivery and the contact's Claude.ai action are qualified with the deployment.

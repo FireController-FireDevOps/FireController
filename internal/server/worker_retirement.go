@@ -3,6 +3,8 @@ package server
 import (
 	"context"
 	"database/sql"
+	"errors"
+	"fmt"
 	"net/http"
 	"time"
 
@@ -137,7 +139,7 @@ func (a *api) retireWorker(w http.ResponseWriter, r *http.Request) {
 			if _, err := tx.ExecContext(ctx, `INSERT INTO worker_retirements(project_id,worker_id,retired_at,actor_id) VALUES(?,?,?,?)`, scope.ProjectID, id, time.Now().UTC().Format(time.RFC3339Nano), scope.PrincipalID); err != nil {
 				return nil, err
 			}
-			if err := core.AppendEvent(ctx, tx, scope, "workers.retired", id, 2, map[string]string{"worker_id": id}); err != nil {
+			if err := recordWorkerLifecycle(ctx, tx, scope, id, "retired", 2); err != nil {
 				return nil, err
 			}
 			// Roles the worker held become vacant; tell the contact.
@@ -149,4 +151,33 @@ func (a *api) retireWorker(w http.ResponseWriter, r *http.Request) {
 		return map[string]any{"id": id, "revision": 2, "outcome": outcome}, nil
 	})
 	complete(w, result, err)
+}
+
+func recordWorkerLifecycle(ctx context.Context, tx *sql.Tx, scope core.Scope, worker, transition string, revision int64) error {
+	if err := core.AppendEvent(ctx, tx, scope, "workers."+transition, worker, revision, map[string]string{"worker_id": worker}); err != nil {
+		return err
+	}
+	var name, target string
+	var sequence int64
+	// The event just appended identifies this transition, even when the same
+	// worker completes multiple retire and restore cycles.
+	err := tx.QueryRowContext(ctx, `SELECT w.name,l.target,(SELECT max(sequence) FROM events WHERE project_id=w.project_id)
+ FROM worker_wake_locations l JOIN workers w ON w.project_id=l.project_id AND w.id=l.worker_id
+ WHERE l.project_id=? AND l.worker_id=? AND l.kind IN ('claude','routine')`, scope.ProjectID, worker).Scan(&name, &target, &sequence)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	contact, err := inbox.RoleHolder(ctx, tx, scope.ProjectID, inbox.RoleContact)
+	if err != nil || contact == "" || contact == worker {
+		return err
+	}
+	body := fmt.Sprintf("Claude worker retired: %s (%s). Archive its Claude session %s with archive_session.", name, worker, target)
+	if transition == "restored" {
+		body = fmt.Sprintf("Claude worker restored: %s (%s). Unarchive its Claude session %s with unarchive_session.", name, worker, target)
+	}
+	_, err = inbox.PublishControllerMessage(ctx, tx, scope, fmt.Sprintf("worker-claude-lifecycle:%d", sequence), contact, body)
+	return err
 }

@@ -233,6 +233,11 @@ Add an entry when Ben decides how something should behave. Keep it to: what the 
 - **Rule.** The project contact receives red and changed watched-branch CI and verified queued merges into watched branches when the [contact feed](project-roles.md#contact-feed) is enabled. Quiet delivers to the inbox without starting or re-arming a wake. Existing recipients take precedence for the same event.
 - **Pinned by.** `TestWatchedBranchCIAlertsOperators`, `TestContactMergeUsesVerifiedBaseAndPreservesExistingDelivery`, `TestQuietContactFeedIsReadableWithoutWakeDebtAndDoesNotHideUrgentTraffic`, `TestHostWakeAttention` and `TestRemoteConnectorEvents`.
 
+### Claude chat handoffs go to the project contact
+
+- **Rule.** Each retirement or restore of a worker with a Claude Code or Claude routine wake claim [notifies the active project contact](worker-retirement.md#claude-chat-handoff) with the claimed wake target, unless that worker holds the contact role itself.
+- **Pinned by.** `TestClaudeWorkerLifecycleNotifiesContact`.
+
 ### Retiring a worker archives its local Codex chat
 
 - **Rule.** The [host helper](worker-retirement.md#host-chat-archive) archives the retired worker's local Codex chat once active workers no longer claim it. Restoring the worker unarchives the chat if the helper archived it and the wake claim still matches.
