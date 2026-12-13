@@ -3,11 +3,13 @@ package instancehealth_test
 import (
 	"context"
 	"net/http"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/benhook1013/FireController/internal/instancehealth"
+	"github.com/benhook1013/FireController/internal/jobs"
 )
 
 func TestHealthRosterDeliversUncleanRestartToEachOperator(t *testing.T) {
@@ -50,7 +52,8 @@ func TestHealthRosterDeliversUncleanRestartToEachOperator(t *testing.T) {
 		}
 	}
 
-	monitor := instancehealth.New(f.store, instancehealth.Config{DataDir: f.dir, Now: func() time.Time { return now.Add(time.Minute) }})
+	// Keep the restart notice count independent of host volume pressure.
+	monitor := instancehealth.New(f.store, instancehealth.Config{DataDir: filepath.Join(f.dir, "unavailable-disk-sample"), Now: func() time.Time { return now.Add(time.Minute) }})
 	ctx, stop := context.WithCancel(t.Context())
 	done := monitor.Run(ctx)
 	t.Cleanup(func() { stop(); <-done })
@@ -75,5 +78,41 @@ func TestHealthRosterDeliversUncleanRestartToEachOperator(t *testing.T) {
 		if len(notices) != counts[worker]+1 || !strings.Contains(notices[len(notices)-1], "unclean_restart") {
 			t.Fatal("each configured operator needs exactly one restart notice")
 		}
+	}
+}
+
+func TestHealthRosterSkipsRetiredOperatorAndDeliversToActiveOperator(t *testing.T) {
+	f := setup(t)
+	if err := jobs.EnsureSchema(t.Context(), f.store); err != nil {
+		t.Fatal(err)
+	}
+	base := "/api/v1/projects/" + f.home
+	retired := f.create(base+"/workers", map[string]any{"name": "Soon retired operator"})
+	if w := f.do(http.MethodPut, base+"/health/settings", f.admin, "", map[string]any{
+		"operations_home_project_id": f.home,
+		"operators":                  []string{retired, f.operator},
+	}); w.Code != http.StatusOK {
+		t.Fatalf("replace roster: status %d", w.Code)
+	}
+	if w := f.do(http.MethodPost, base+"/workers/"+retired+"/retire", f.admin, f.operator, struct{}{}); w.Code != http.StatusOK {
+		t.Fatalf("retire operator: status %d", w.Code)
+	}
+	var retained int
+	if err := f.store.DB().QueryRowContext(t.Context(),
+		"SELECT count(*) FROM instance_operators WHERE project_id=? AND worker_id=?", f.home, retired).Scan(&retained); err != nil || retained != 1 {
+		t.Fatalf("retirement did not leave the configured roster row: count=%d err=%v", retained, err)
+	}
+	activeBefore, retiredBefore := len(pending(t, f.store, f.operator)), len(pending(t, f.store, retired))
+	report := base + "/workers/" + f.operator + "/health-issues/controller_fault"
+	if w := f.do(http.MethodPut, report, f.admin, f.operator, map[string]string{
+		"state": "open", "detail": "ordinary controller notice",
+	}); w.Code != http.StatusOK {
+		t.Fatalf("report: status %d", w.Code)
+	}
+	if got := len(pending(t, f.store, f.operator)); got != activeBefore+1 {
+		t.Fatalf("active operator inbox: got %d, want %d", got, activeBefore+1)
+	}
+	if got := len(pending(t, f.store, retired)); got != retiredBefore {
+		t.Fatalf("retired operator inbox: got %d, want unchanged %d", got, retiredBefore)
 	}
 }

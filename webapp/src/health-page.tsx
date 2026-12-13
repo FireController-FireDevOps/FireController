@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useParams, useSearchParams } from 'react-router';
-import { ApiError, type HealthIssue } from './api';
+import { ApiError, type HealthIssue, type HealthIssueList } from './api';
 import { ActionNotice, useBrowserAction } from './browser-actions';
 import { terminalBrowserSession } from './browser-session';
 import {
@@ -79,13 +79,19 @@ function Resolve({ issue }: { issue: HealthIssue }) {
   const action = useBrowserAction<string, HealthIssue>(
     JSON.stringify([worker, 'resolve health issue', issue.id]),
     (note, key, signal) => session.api.resolveHealthIssue(issue.id, note, worker, key, signal),
-    (resolved) => {
+    async (resolved) => {
       const queryKey = healthQueryKey(session);
-      queryClient.setQueryData([...queryKey, 'issue', issue.id], (previous: HealthIssue | undefined) => ({
-        ...previous,
-        ...resolved,
-      }));
-      return queryClient.invalidateQueries({ queryKey });
+      // Stop reads issued before the confirmed write from replacing the
+      // corresponding cache rows while the fresh reads are pending.
+      await queryClient.cancelQueries({ queryKey });
+      if (session.controller.signal.aborted) return;
+      queryClient.setQueryData([...queryKey, 'issue', issue.id], (previous?: HealthIssue) =>
+        mergeIssueSnapshots(resolved, previous));
+      for (const scope of ['banner', 'recent'] as const) {
+        queryClient.setQueryData([...queryKey, scope], (previous?: HealthIssueList) =>
+          applyConfirmedHealthResolution(previous, session.project.id, resolved, scope === 'banner'));
+      }
+      await queryClient.invalidateQueries({ queryKey });
     },
   );
   if (issue.state === 'resolved' && !action.locked) return null;
@@ -110,7 +116,7 @@ function Resolve({ issue }: { issue: HealthIssue }) {
         {invalidNote && <p role="alert">Use one line of up to 300 bytes.</p>}
         <button type="submit" className="primary"
           disabled={action.busy || action.done || (!action.locked && (!trimmedNote || invalidNote))}>
-          {action.busy ? 'Resolving…' : action.locked ? 'Retry exact resolution' : 'Resolve issue'}
+          {action.busy ? 'Resolvingâ€¦' : action.locked ? 'Retry exact resolution' : 'Resolve issue'}
         </button>
         <ActionNotice error={action.error} done={action.done} />
       </form>
@@ -195,6 +201,31 @@ function mergeIssueSnapshots(candidate: HealthIssue, current?: HealthIssue): Hea
     reminders: Math.max(candidate.reminders, current.reminders),
     last_reminder_at: latestDeliveryTime(candidate.last_reminder_at, current.last_reminder_at),
     last_push_at: latestDeliveryTime(candidate.last_push_at, current.last_push_at),
+  };
+}
+
+export function applyConfirmedHealthResolution(
+  list: HealthIssueList | undefined,
+  projectID: string,
+  resolved: HealthIssue,
+  openOnly: boolean,
+): HealthIssueList | undefined {
+  if (!list || !healthVisible(list, projectID) || resolved.state !== 'resolved') return list;
+  const matching = list.issues.find((issue) => issue.id === resolved.id);
+  if (!matching) return list;
+  const wasOpen = matching.state === 'open';
+  const wasCritical = wasOpen && matching.severity === 'critical';
+  return {
+    ...list,
+    // Only change aggregates when this exact row was open in this
+    // snapshot; an omitted row in a bounded list proves nothing.
+    ...(wasOpen && list.open_count !== undefined ? { open_count: Math.max(0, list.open_count - 1) } : {}),
+    ...(wasCritical && list.open_critical_count !== undefined
+      ? { open_critical_count: Math.max(0, list.open_critical_count - 1) }
+      : {}),
+    issues: openOnly
+      ? list.issues.filter((issue) => issue.id !== resolved.id)
+      : list.issues.map((issue) => issue.id === resolved.id ? mergeIssueSnapshots(resolved, issue) : issue),
   };
 }
 

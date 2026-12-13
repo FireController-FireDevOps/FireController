@@ -1,4 +1,4 @@
-//go:build !unix
+//go:build !linux && !aix && !darwin && !dragonfly && !freebsd
 
 package instancehealth
 

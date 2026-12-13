@@ -24,6 +24,7 @@ const (
 	backupEscalate      = 24 * time.Hour
 	stuckAfter          = 2 * time.Hour
 	stuckLimit          = 50
+	stuckRecoveryLimit  = 200
 	diskWarnPercent     = 15
 	diskCriticalPercent = 5
 	memoryWarnPercent   = 85
@@ -60,6 +61,11 @@ type Monitor struct {
 	unknownSince map[string]time.Time
 	memoryHigh   int
 	lastTestPush time.Time
+
+	// Serialize recovery pagination and publish its checkpoint only after
+	// detector reconciliation commits.
+	recoveryMu    sync.Mutex
+	recoveryAfter string
 }
 
 func New(store *core.Store, config Config) *Monitor {
@@ -123,15 +129,19 @@ func (m *Monitor) check(ctx context.Context) (checkErr, inboxErr, pushErr error)
 
 func (m *Monitor) reconcileDetectors(ctx context.Context, now time.Time) error {
 	findings := []finding{m.offsite(now), m.disk(), m.memory()}
-	return m.store.BackgroundWrite(ctx, func(ctx context.Context, tx *sql.Tx) error {
+	m.recoveryMu.Lock()
+	defer m.recoveryMu.Unlock()
+	var recoveryNext string
+	err := m.store.BackgroundWrite(ctx, func(ctx context.Context, tx *sql.Tx) error {
 		local, err := m.local(ctx, tx, now)
 		if err != nil {
 			return err
 		}
-		stuck, err := stuckOperations(ctx, tx, now)
+		stuck, next, err := stuckOperations(ctx, tx, now, m.recoveryAfter)
 		if err != nil {
 			return err
 		}
+		recoveryNext = next
 		all := append([]finding{local, stuck, {kind: "unclean_restart", ok: true, resolveAfter: uncleanResolveAfter}}, findings...)
 		// Reported issues are not re-observed here. Escalate them by age
 		// before reconciliation selects due reminders.
@@ -148,6 +158,10 @@ func (m *Monitor) reconcileDetectors(ctx context.Context, now time.Time) error {
 		}
 		return pruneResolved(ctx, tx, now)
 	})
+	if err == nil {
+		m.recoveryAfter = recoveryNext
+	}
+	return err
 }
 
 // deliverInbox commits a bounded due pass with the current roster. A failed
@@ -404,7 +418,7 @@ func cgroupMemory(dir string) (uint64, uint64, error) {
 const fixedReviewTimestampSQL = `(substr(%[1]s,1,19)||'.'||substr(rtrim(substr(%[1]s,21),'Z')||'000000000',1,9)||'Z')`
 
 // stuckOperations reads only the pending-state index and per-operation keys.
-func stuckOperations(ctx context.Context, tx *sql.Tx, now time.Time) (finding, error) {
+func stuckOperations(ctx context.Context, tx *sql.Tx, now time.Time, recoveryAfter string) (finding, string, error) {
 	f := finding{kind: "stuck_review_operation", ok: true}
 	cutoff := stamp(now.Add(-stuckAfter))
 	inactive := `o.state IN ('preparing','posting','active','uncertain') AND ` +
@@ -433,31 +447,55 @@ func stuckOperations(ctx context.Context, tx *sql.Tx, now time.Time) (finding, e
 	// Discover untracked operations first without sorting all pending rows by
 	// tracking status. Fill unused slots with tracked observations as before.
 	if err := read("NOT "+tracked, stuckLimit); err != nil {
-		return f, err
+		return f, "", err
 	}
 	if remaining := stuckLimit - len(f.problems); remaining > 0 {
 		if err := read(tracked, remaining); err != nil {
-			return f, err
+			return f, "", err
 		}
 	}
 	// Select tracked recovery work before reconciliation can insert new
 	// observations. Only an explicitly rechecked issue can be resolved.
-	open, err := openIssues(ctx, tx, f.kind)
+	open, err := stuckRecoveryPage(ctx, tx, f.kind, recoveryAfter)
 	if err != nil {
-		return f, err
+		return f, "", err
+	}
+	next := ""
+	if len(open) == stuckRecoveryLimit {
+		next = open[len(open)-1].Subject
 	}
 	f.recovered = make([]Issue, 0, len(open))
 	for _, issue := range open {
 		var stillStuck bool
 		err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM review_operations o WHERE o.id=? AND `+inactive+`)`, issue.Subject, cutoff, cutoff).Scan(&stillStuck)
 		if err != nil {
-			return f, err
+			return f, "", err
 		}
 		if !stillStuck {
 			f.recovered = append(f.recovered, issue)
 		}
 	}
-	return f, nil
+	return f, next, nil
+}
+
+// stuckRecoveryPage rotates through the open index rather than letting
+// persistently stuck earlier subjects hide recovered later subjects.
+func stuckRecoveryPage(ctx context.Context, tx *sql.Tx, kind, after string) ([]Issue, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT `+issueColumns+` FROM instance_health_issues
+		WHERE state='open' AND kind=? AND subject>? ORDER BY subject LIMIT ?`, kind, after, stuckRecoveryLimit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var page []Issue
+	for rows.Next() {
+		issue, err := scanIssue(rows)
+		if err != nil {
+			return nil, err
+		}
+		page = append(page, issue)
+	}
+	return page, rows.Err()
 }
 
 // push sends due critical pushes and clear notices. A failed push leaves

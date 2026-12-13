@@ -5,7 +5,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { ApiError, type HealthIssue, type HealthIssueList } from './api';
 import { BrowserActionMemory } from './browser-actions';
 import { healthQueryKey } from './health-banner';
-import { HealthPage } from './health-page';
+import { applyConfirmedHealthResolution, HealthPage } from './health-page';
 import { WorkspaceContext, type Session } from './workspace';
 
 const open: HealthIssue = {
@@ -87,6 +87,31 @@ function render(
     client.clear();
   }
 }
+
+describe('confirmed Health resolution cache', () => {
+  const project = 'project_home';
+  const other = { ...open, id: 'health_issue_abcdefabcdefabcdefabcdefabcdefab', severity: 'warning' as const };
+  const receipt = { ...open, state: 'resolved' as const, resolved_at: resolved.resolved_at, resolution_note: 'Confirmed.' };
+  const list: HealthIssueList = {
+    visible: true, operations_home_project_id: project, operators_configured: true,
+    open_count: 4, open_critical_count: 2, issues: [open, other],
+  };
+
+  it('removes the exact banner row and updates aggregate counts without discarding unseen issues', () => {
+    const next = applyConfirmedHealthResolution(list, project, receipt, true);
+    expect(next).toMatchObject({ issues: [other], open_count: 3, open_critical_count: 1 });
+    expect(applyConfirmedHealthResolution(next, project, receipt, true)).toBe(next);
+    expect(list.issues).toEqual([open, other]);
+  });
+
+  it('keeps the terminal receipt and freshest delivery details in the recent list', () => {
+    const current = { ...list, issues: [{ ...open, reminders: 3 }, other] };
+    const next = applyConfirmedHealthResolution(current, project, receipt, false);
+    expect(next).toMatchObject({ issues: [{ ...receipt, reminders: 3 }, other], open_count: 3, open_critical_count: 1 });
+    expect(applyConfirmedHealthResolution(next, project, receipt, false)).toEqual(next);
+    expect(applyConfirmedHealthResolution(list, 'different_project', receipt, false)).toBe(list);
+  });
+});
 
 describe('Health page', () => {
   it.each([

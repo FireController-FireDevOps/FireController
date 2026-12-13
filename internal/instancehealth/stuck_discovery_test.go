@@ -13,9 +13,17 @@ import (
 )
 
 func TestStuckDiscoveryDoesNotStarveLaterOperation(t *testing.T) {
+	checkStuckDiscoveryAndRecovery(t, 51, 0)
+}
+
+func TestStuckRecoveryRotatesPastPersistentFirstPage(t *testing.T) {
+	checkStuckDiscoveryAndRecovery(t, 251, 1)
+}
+
+func checkStuckDiscoveryAndRecovery(t *testing.T, total, additionalRecoveryTicks int) {
+	t.Helper()
 	f := setup(t)
 	now := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
-	const total = 51
 	operation := func(n int) string { return fmt.Sprintf("operation_%03d", n) }
 	if err := f.store.BackgroundWrite(t.Context(), func(ctx context.Context, tx *sql.Tx) error {
 		if _, err := tx.ExecContext(ctx, `INSERT INTO review_execution_config
@@ -61,8 +69,10 @@ func TestStuckDiscoveryDoesNotStarveLaterOperation(t *testing.T) {
 		}
 		now = now.Add(instancehealth.Tick)
 	}
-	tick()
-	countOpen(total - 1)
+	for seen := 50; seen < total; seen += 50 {
+		tick()
+		countOpen(seen)
+	}
 	tick()
 	countOpen(total) // The tracked row displaced by discovery must also stay open.
 	if err := f.store.BackgroundWrite(t.Context(), func(ctx context.Context, tx *sql.Tx) error {
@@ -71,6 +81,10 @@ func TestStuckDiscoveryDoesNotStarveLaterOperation(t *testing.T) {
 		return err
 	}); err != nil {
 		t.Fatal(err)
+	}
+	for range additionalRecoveryTicks {
+		tick()
+		countOpen(total)
 	}
 	tick()
 	countOpen(total - 1)

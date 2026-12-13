@@ -65,3 +65,16 @@ func TestRedactExplicitCredentialFieldsPreservesDiagnostics(t *testing.T) {
 		}
 	}
 }
+
+func TestRedactExplicitPasswordAndClientSecretFields(t *testing.T) {
+	for _, tt := range []struct{ input, want string }{
+		{`password=SAMPLE; status=review_pending`, `password=[redacted]; status=review_pending`},
+		{`client-secret='fixture phrase'; state=ready`, `client-secret=[redacted]; state=ready`},
+		{`client_secret: EXAMPLE, then continue`, `client_secret: [redacted], then continue`},
+		{`Client Secret = DEMO; retry pending`, `Client Secret = [redacted]; retry pending`},
+	} {
+		if got := redact(tt.input); got != tt.want {
+			t.Fatal("explicit credential field was not redacted while retaining adjacent diagnostics")
+		}
+	}
+}

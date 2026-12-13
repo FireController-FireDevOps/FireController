@@ -136,7 +136,11 @@ func readOperators(ctx context.Context, tx *sql.Tx) (operators, error) {
 	if err != nil {
 		return o, err
 	}
-	rows, err := tx.QueryContext(ctx, `SELECT worker_id FROM instance_operators WHERE project_id=? ORDER BY worker_id LIMIT 16`, o.home)
+	rows, err := tx.QueryContext(ctx, `SELECT o.worker_id FROM instance_operators o
+ JOIN workers w ON w.project_id=o.project_id AND w.id=o.worker_id
+ WHERE o.project_id=? AND NOT EXISTS (
+  SELECT 1 FROM worker_retirements r WHERE r.project_id=w.project_id AND r.worker_id=w.id
+ ) ORDER BY o.worker_id LIMIT ?`, o.home, maxOperators)
 	if err != nil {
 		return o, err
 	}
