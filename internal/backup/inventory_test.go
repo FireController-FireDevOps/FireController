@@ -583,82 +583,6 @@ func installLegacyReviewInventorySchema(ctx context.Context, store *core.Store, 
 	return store.EnsureSchema(ctx, "reviews", migrations[:version]...)
 }
 
-func rewindExecutionInventoryFixture(t *testing.T, store *core.Store, version int) []string {
-	t.Helper()
-	func() {
-		conn, err := store.DB().Conn(t.Context())
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer conn.Close()
-		legacy := []string{`PRAGMA foreign_keys=OFF`}
-		// The current execution setup includes domains requiring execution
-		// v10. A genuine older fixture has none of these later ledgers.
-		for _, domain := range []string{"review_hosted_continuations", "review_source_retries", "review_intent_rebindings", "review_selection_decision_history"} {
-			var count int
-			if err := conn.QueryRowContext(t.Context(), "SELECT count(*) FROM "+domain).Scan(&count); err != nil || count != 0 {
-				t.Fatal("predecessor fixture must not discard retained execution history", domain, count, err)
-			}
-			legacy = append(legacy, "DROP TABLE "+domain, "DELETE FROM metadata WHERE key='schema:"+domain+"'")
-		}
-		legacy = append(legacy, `ALTER TABLE review_operations DROP COLUMN intent_predecessor_id`)
-		if version < 9 {
-			legacy = append(legacy,
-				`DROP TABLE review_operation_waits`,
-				`DROP INDEX review_operations_draft_probe`,
-				`DROP INDEX review_transitions_exhaustion_time`,
-				`DROP INDEX review_transitions_exhaustion_attempt`,
-				`UPDATE metadata SET value='2' WHERE key='schema:review_execution_indexes'`,
-				`CREATE TABLE review_execution_attempts_next(id TEXT PRIMARY KEY,operation_id TEXT NOT NULL UNIQUE REFERENCES review_operations(id),project_id TEXT NOT NULL REFERENCES projects(id),provider TEXT NOT NULL,account TEXT NOT NULL,state TEXT NOT NULL,revision INTEGER NOT NULL,anchor_json TEXT NOT NULL,intent TEXT NOT NULL,external_id TEXT NOT NULL)`,
-				`INSERT INTO review_execution_attempts_next SELECT id,operation_id,project_id,provider,account,state,revision,anchor_json,intent,external_id FROM review_execution_attempts`,
-				`DROP TABLE review_execution_attempts`,
-				`ALTER TABLE review_execution_attempts_next RENAME TO review_execution_attempts`,
-			)
-		}
-		legacy = append(legacy,
-			`CREATE TABLE review_execution_reservations_next(provider TEXT NOT NULL,repository_id INTEGER NOT NULL,pull_number INTEGER NOT NULL,action_class TEXT NOT NULL,account TEXT NOT NULL,attempt_id TEXT NOT NULL UNIQUE REFERENCES review_execution_attempts(id),PRIMARY KEY(provider,repository_id,pull_number,action_class),UNIQUE(provider,account,action_class))`,
-			`INSERT INTO review_execution_reservations_next SELECT provider,repository_id,pull_number,action_class,account,attempt_id FROM review_execution_reservations`,
-			`DROP TABLE review_execution_reservations`,
-			`ALTER TABLE review_execution_reservations_next RENAME TO review_execution_reservations`,
-		)
-		if version < 7 {
-			legacy = append(legacy, `ALTER TABLE review_operations DROP COLUMN allow_out_of_order`)
-		}
-		if version < 8 {
-			legacy = append(legacy, `ALTER TABLE review_operations DROP COLUMN override_file_limit`)
-		}
-		legacy = append(legacy, `PRAGMA foreign_keys=ON`)
-		for _, statement := range legacy {
-			if _, err := conn.ExecContext(t.Context(), statement); err != nil {
-				t.Fatal(statement, err)
-			}
-		}
-	}()
-	// DROP TABLE removed its derived-proof triggers. Preserve the
-	// independently current comparison domain on this predecessor.
-	for _, statement := range reviewexec.ComparisonSchemaSQL() {
-		if strings.HasPrefix(statement, "CREATE TRIGGER ") {
-			if _, err := store.DB().Exec(strings.Replace(statement, "CREATE TRIGGER ", "CREATE TRIGGER IF NOT EXISTS ", 1)); err != nil {
-				t.Fatal(err)
-			}
-		}
-	}
-	var statements []string
-	if version < 6 {
-		statements = append(statements, `DROP TABLE review_hosted_allowance_queries`, `DROP TABLE review_hosted_preflight`)
-	}
-	if version < 4 {
-		statements = append(statements, `DROP TABLE review_cli_preflight`)
-	}
-	if version < 3 {
-		statements = append(statements, `ALTER TABLE review_operations DROP COLUMN policy_revision`)
-	}
-	if version < 2 {
-		statements = append(statements, `ALTER TABLE review_operations DROP COLUMN capability_fingerprint`)
-	}
-	return statements
-}
-
 func TestInventoryCanonicalForeignKeysRemainSupportedAcrossOlderSchemas(t *testing.T) {
 	cases := []struct {
 		domain  string
@@ -666,8 +590,6 @@ func TestInventoryCanonicalForeignKeysRemainSupportedAcrossOlderSchemas(t *testi
 	}{
 		{"jobs", 1}, {"jobs", 2}, {"jobs", 3}, {"jobs", 4}, {"jobs", 5},
 		{"reviews", 1}, {"reviews", 2},
-		{"review_execution", 1}, {"review_execution", 2}, {"review_execution", 3}, {"review_execution", 4}, {"review_execution", 5},
-		{"review_execution", 6}, {"review_execution", 7}, {"review_execution", 8}, {"review_execution", 9},
 		{"review_evidence", 1}, {"review_evidence", 2}, {"review_adjudication", 1},
 		{"review_source_refresh", 1}, {"review_source_refresh", 2},
 	}
@@ -698,8 +620,6 @@ func TestInventoryCanonicalForeignKeysRemainSupportedAcrossOlderSchemas(t *testi
 			case "reviews":
 				// The independent original physical schema is already installed.
 
-			case "review_execution":
-				statements = rewindExecutionInventoryFixture(t, store, test.version)
 			case "review_evidence":
 				for _, table := range []string{"review_cli_evidence_recovery", "review_activity_evidence"} {
 					var count int
@@ -2770,42 +2690,6 @@ func assertEmptyExecutionPredecessorTables(t *testing.T, store *core.Store) {
 		if err := store.DB().QueryRow("SELECT count(*) FROM " + table).Scan(&count); err != nil || count != 0 {
 			t.Fatalf("expected empty predecessor fixture %s, rows=%d err=%v", table, count, err)
 		}
-	}
-}
-
-func TestInventoryRejectsExecutionIndexVersionWithoutWaitSchema(t *testing.T) {
-	source := filepath.Join(t.TempDir(), "source")
-	store, err := core.Open(t.Context(), source)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = store.Close() })
-	for _, ensure := range []func(context.Context, *core.Store) error{jobs.EnsureSchema, inbox.EnsureSchema, reviews.EnsureSchema, reviewexec.EnsureSchema} {
-		if err := ensure(t.Context(), store); err != nil {
-			t.Fatal(err)
-		}
-	}
-	f := &restoreFixture{dir: source, store: store}
-	for _, statement := range rewindExecutionInventoryFixture(t, f.store, 8) {
-		if _, err := f.store.DB().ExecContext(t.Context(), statement); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if _, err := f.store.DB().ExecContext(t.Context(), `UPDATE metadata SET value='8' WHERE key='schema:review_execution'`); err != nil {
-		t.Fatal(err)
-	}
-	bundle := restoreBundle(t, f)
-	if _, err := Inspect(t.Context(), bundle.Path); err != nil {
-		t.Fatal("released v8 layout is the positive control", err)
-	}
-	damaged := restoreModifiedBundle(t, bundle, `UPDATE metadata SET value='3' WHERE key='schema:review_execution_indexes'`)
-	_, err = Inspect(t.Context(), damaged)
-	backupCode(t, err, "backup_invalid")
-	destination := filepath.Join(t.TempDir(), "inactive")
-	_, err = Restore(t.Context(), damaged, destination)
-	backupCode(t, err, "backup_invalid")
-	if _, err := os.Lstat(destination); !os.IsNotExist(err) {
-		t.Fatal("invalid predecessor created a destination", err)
 	}
 }
 

@@ -562,6 +562,26 @@ func TestQueueEditsRelativeOrderPreservesPinnedHistoryAndReplay(t *testing.T) {
 	if got := positions(); !reflect.DeepEqual(got, map[int64]int{1: 2, 2: 1, 3: 0, 4: 3}) {
 		t.Fatal(got)
 	}
+	rows, err := f.store.DB().Query(`SELECT v.queue_json FROM review_queue_snapshots q
+ JOIN review_queue_versions v ON v.project_id=q.project_id AND v.id=q.queue_version
+ JOIN review_snapshots s ON s.project_id=q.project_id AND s.snapshot_id=q.snapshot_id
+ WHERE q.project_id=? ORDER BY s.revision`, f.project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var queues []string
+	for rows.Next() {
+		var queue string
+		if err := rows.Scan(&queue); err != nil {
+			t.Fatal(err)
+		}
+		queues = append(queues, queue)
+	}
+	if err := rows.Err(); err != nil || !reflect.DeepEqual(queues, []string{"[1,2,3,4]", "[3,2,1,4]"}) {
+		t.Fatal("snapshot order or history changed", queues, err)
+	}
+
 	var afterVersions int
 	if err := f.store.DB().QueryRow(`SELECT COUNT(*) FROM review_pull_versions WHERE project_id=?`, f.project).Scan(&afterVersions); err != nil || afterVersions != versions {
 		t.Fatalf("reorder copied immutable bodies: %d %d %v", versions, afterVersions, err)

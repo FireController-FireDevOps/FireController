@@ -40,19 +40,9 @@ func hostedQueryComment(t *testing.T, q HostedAllowanceQuery) reviewprovider.Iss
 	return reviewprovider.IssueComment{ID: 91, Body: q.Intent, Author: q.PostingActor, CreatedAt: at, UpdatedAt: at}
 }
 
-func TestHostedQueryMigrationConcurrentBeginAndRetainedReplay(t *testing.T) {
+func TestHostedQueryConcurrentBeginAndRetainedReplay(t *testing.T) {
 	f, a, anchor, poster, provider := hostedQueryFixture(t)
 	originalAttempt := attemptState(t, f, a)
-	original := evidenceState(t, f, a)
-	restorePreSelectionExecutionSchema(t, f)
-	admissionSQL(t, f, `DROP TABLE review_hosted_preflight`)
-	admissionSQL(t, f, `DROP TABLE review_hosted_allowance_queries`)
-	admissionSQL(t, f, `UPDATE metadata SET value='5' WHERE key='schema:review_execution'`)
-	cliAllowanceReopen(t, f)
-	var version string
-	if err := f.store.DB().QueryRow(`SELECT value FROM metadata WHERE key='schema:review_execution'`).Scan(&version); err != nil || version != "12" || evidenceState(t, f, a) != original {
-		t.Fatal("v5 upgrade changed retained state", version, err)
-	}
 	type result struct {
 		q       HostedAllowanceQuery
 		created bool

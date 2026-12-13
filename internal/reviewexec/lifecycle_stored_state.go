@@ -18,9 +18,19 @@ type lifecycleConfigurationError struct {
 func (e *lifecycleConfigurationError) Error() string { return e.cause.Error() }
 func (e *lifecycleConfigurationError) Unwrap() error { return e.cause }
 
-func decodeLifecycleConfiguration(project string, body any) (Configuration, error) {
+func decodeLifecycleConfiguration(ctx context.Context, q reviews.HistoryQuery, project string, body any) (Configuration, error) {
 	var c Configuration
 	raw, ok := body.(string)
+	if ok && len(raw) <= 8192 {
+		var err error
+		raw, err = resolveConfigurationQueue(ctx, q, project, raw)
+		if err != nil {
+			if !isStoredUnavailable(err, storedConfigurationHistory) {
+				return c, err
+			}
+			return c, &lifecycleConfigurationError{project, err}
+		}
+	}
 	if !ok || len(raw) > 8192 || strictjson.Decode([]byte(raw), &c) != nil || validateConfigurationShape(c) != nil {
 		return c, &lifecycleConfigurationError{project, refreshStorageError()}
 	}
@@ -36,7 +46,7 @@ func readLifecycleConfiguration(ctx context.Context, tx *sql.Tx, project string)
 	if err != nil {
 		return Configuration{}, err
 	}
-	return decodeLifecycleConfiguration(project, body)
+	return decodeLifecycleConfiguration(ctx, tx, project, body)
 }
 
 func lifecycleStoredStateCode(err error, project string, number int64) string {

@@ -168,7 +168,7 @@ func TestCLIWaitRetainsIntentThroughRestartAndOriginalEvidence(t *testing.T) {
 	if after := cliWaitRead(t, f, o.ID); !reflect.DeepEqual(o, after) {
 		t.Fatal("restart changed queued intent", after)
 	}
-	if err := ValidateAllowanceSnapshot(t.Context(), f.store.DB(), 10); err != nil {
+	if err := ValidateAllowanceSnapshot(t.Context(), f.store.DB()); err != nil {
 		t.Fatal("detached exhaustion invalidates backup validation", err)
 	}
 	*now = due
@@ -190,7 +190,7 @@ func TestCLIWaitRetainsIntentThroughRestartAndOriginalEvidence(t *testing.T) {
 	if err := f.e.RecordCLIExhaustion(t.Context(), attemptProject, a.ID, 1, in); err != nil {
 		t.Fatal("exact original evidence replay failed after detachment", err)
 	}
-	if err := ValidateAllowanceSnapshot(t.Context(), f.store.DB(), 10); err != nil {
+	if err := ValidateAllowanceSnapshot(t.Context(), f.store.DB()); err != nil {
 		t.Fatal("historical allowance invalid after next attempt", err)
 	}
 	assertCLIWaitNoCredit(t, f)
@@ -217,7 +217,7 @@ func TestCLIWaitBackoffIsBoundedAndFirstComparisonIsRetained(t *testing.T) {
 		if delta := due.Sub(*now); delta < delay-time.Second || delta > delay+time.Second || o.Wait.BaselineAttemptID != first {
 			t.Fatal("incorrect bounded backoff or baseline", i, delta, o.Wait)
 		}
-		if err := ValidateAllowanceSnapshot(t.Context(), f.store.DB(), 10); err != nil {
+		if err := ValidateAllowanceSnapshot(t.Context(), f.store.DB()); err != nil {
 			t.Fatal("detached historical allowance validation", i, err)
 		}
 		baseline, err := f.e.RetryBaseline(t.Context(), attemptProject, o.ID)
@@ -345,7 +345,7 @@ func TestCLIWaitRecoveryRequiresProvenUnusedExhaustion(t *testing.T) {
 	cliWaitDue(t, o)
 	assertCLIWaitNoCredit(t, f)
 	assertCLIWaitSnapshot(t, f)
-	if err := ValidateAllowanceSnapshot(t.Context(), f.store.DB(), 10); err != nil {
+	if err := ValidateAllowanceSnapshot(t.Context(), f.store.DB()); err != nil {
 		t.Fatal("recovery lost retained exhaustion evidence", err)
 	}
 }
@@ -460,9 +460,9 @@ func TestCLIWaitConcurrentAccountClaimsStartOnlyOneAttempt(t *testing.T) {
 	assertCLIWaitNoCredit(t, f)
 }
 
-func TestOperationWaitReadsLaterExecutionSchemaWithoutLosingPause(t *testing.T) {
+func TestOperationWaitReadsStoredPauseAndFlags(t *testing.T) {
 	f := roundFixture(t)
-	receipt := f.enqueue(t, attemptProject, "paused-future-schema", "cli", 2, 1)
+	receipt := f.enqueue(t, attemptProject, "paused-current-schema", "cli", 2, 1)
 	admissionSQL(t, f, `INSERT INTO review_operation_waits(operation_id,baseline_attempt_id,retry_not_before,paused) VALUES(?,NULL,'',1)`, receipt.ID)
 	admissionSQL(t, f, `UPDATE review_operations SET allow_out_of_order=1,override_file_limit=1 WHERE id=?`, receipt.ID)
 	scope := f.scope(t, attemptProject, f.writer, false)
@@ -470,58 +470,9 @@ func TestOperationWaitReadsLaterExecutionSchemaWithoutLosingPause(t *testing.T) 
 	if err != nil || before.Wait == nil || !before.Wait.Paused || !before.AllowOutOfOrder || !before.OverrideFileLimit {
 		t.Fatal("invalid paused operation baseline", before, err)
 	}
-	for _, version := range []string{"9", "10", "11", "12", "100"} {
-		t.Run(version, func(t *testing.T) {
-			admissionSQL(t, f, `UPDATE metadata SET value=? WHERE key='schema:review_execution'`, version)
-			after, err := f.e.ReadOperation(t.Context(), scope, receipt.ID)
-			if err != nil || !reflect.DeepEqual(before, after) {
-				t.Fatal("later execution schema changed retained operation", before, after, err)
-			}
-			status, err := f.e.ReadOperationStatus(t.Context(), scope, receipt.ID)
-			if err != nil || status.ID != receipt.ID || !reflect.DeepEqual(before.Wait, status.Wait) {
-				t.Fatal("compact status dropped retained pause", status, err)
-			}
-		})
-	}
-}
-
-func TestOperationReadsSchemaFlagBoundaries(t *testing.T) {
-	f := roundFixture(t)
-	receipt := f.enqueue(t, attemptProject, "schema-flag-boundaries", "cli", 2, 1)
-	admissionSQL(t, f, `UPDATE review_operations SET allow_out_of_order=1,override_file_limit=1 WHERE id=?`, receipt.ID)
-	scope := f.scope(t, attemptProject, f.writer, false)
-	for _, tc := range []struct {
-		version      string
-		order, limit bool
-	}{{"1", false, false}, {"6", false, false}, {"7", true, false}, {"8", true, true}} {
-		t.Run(tc.version, func(t *testing.T) {
-			admissionSQL(t, f, `UPDATE metadata SET value=? WHERE key='schema:review_execution'`, tc.version)
-			o, err := f.e.ReadOperation(t.Context(), scope, receipt.ID)
-			if err != nil || o.ID != receipt.ID || o.AllowOutOfOrder != tc.order || o.OverrideFileLimit != tc.limit || o.Wait != nil {
-				t.Fatal("incorrect legacy flags", o, err)
-			}
-		})
-	}
-}
-
-func TestOperationReadsRejectMalformedExecutionSchema(t *testing.T) {
-	f := roundFixture(t)
-	receipt := f.enqueue(t, attemptProject, "malformed-execution-schema", "cli", 2, 1)
-	scope := f.scope(t, attemptProject, f.writer, false)
-	for _, version := range []string{"", "0", "-1", "+11", "011", " 11", "11 ", "11\n", "1.1", "eleven", "999999999999999999999999999999"} {
-		t.Run(version, func(t *testing.T) {
-			admissionSQL(t, f, `UPDATE metadata SET value=? WHERE key='schema:review_execution'`, version)
-			o, err := f.e.ReadOperation(t.Context(), scope, receipt.ID)
-			if err == nil || !reflect.DeepEqual(o, Operation{}) {
-				t.Fatal("malformed schema returned operation", o, err)
-			}
-			attemptCode(t, err, "storage_unavailable")
-			status, err := f.e.ReadOperationStatus(t.Context(), scope, receipt.ID)
-			if err == nil || !reflect.DeepEqual(status, OperationStatus{}) {
-				t.Fatal("malformed schema returned compact status", status, err)
-			}
-			attemptCode(t, err, "storage_unavailable")
-		})
+	status, err := f.e.ReadOperationStatus(t.Context(), scope, receipt.ID)
+	if err != nil || status.ID != receipt.ID || !reflect.DeepEqual(before.Wait, status.Wait) {
+		t.Fatal("compact status dropped retained pause", status, err)
 	}
 }
 

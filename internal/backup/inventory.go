@@ -19,6 +19,7 @@ import (
 	"github.com/benhook1013/FireController/internal/coordimport"
 	"github.com/benhook1013/FireController/internal/core"
 	"github.com/benhook1013/FireController/internal/inbox"
+	"github.com/benhook1013/FireController/internal/instancehealth"
 	"github.com/benhook1013/FireController/internal/jobs"
 	"github.com/benhook1013/FireController/internal/opvars"
 	"github.com/benhook1013/FireController/internal/presentation"
@@ -239,8 +240,14 @@ type tableVersion struct {
 
 // Fixed application schema bounds are intentionally independent of migration
 // execution. Inspection never opens a Store or installs/rewrites a schema.
-var supportedDomains = map[string]int{"event_assignment_index": core.EventAssignmentIndexSchemaVersion, "event_assignment_expiry_index": core.EventAssignmentExpiryIndexSchemaVersion, "event_message_send_index": core.EventMessageSendIndexSchemaVersion, "event_review_observed_index": core.EventReviewObservedIndexSchemaVersion, reviewexec.ReviewObservedEventIndexDomain: 1, "review_queue_priority": 1, "review_scheduling": 2, "review_intent_rebindings": 1, "review_selection_decision_history": 1, "review_hosted_continuations": 1, "review_source_retries": 2, reviews.ExternalHostedIdentityDomain: 1, "coordination_import": 2, opvars.Domain: 1, tracking.Domain: 1, reviews.ActiveQueueProjectionDomain: 3, reviews.ActivityIndexDomain: 1, reviews.RunOrderBasisDomain: 1, reviews.CurrentNonworkerFrontDomain: 1, reviews.QueueWindowCacheDomain: 1, "review_retention_indexes": 1, "review_hosted_request_times": 1, "review_notifications": 1, "project_handles": 1, "worker_display_order": 1, "review_fronts": 1, "project_management": 1, "worker_retirements": 1, "review_selection": 1, "review_adoption_obligations": 2, "review_round_adoption": 1, "review_rounds": 6, "review_comparison": 2, "review_route_policy": 2, "review_applicability": 1, "public_site": 1, "project_presentation": 3, "project_map": 12, "jobs": 10, jobs.ProgressRetentionDomain: 1, jobs.AssignmentProvenanceDomain: 1, "inbox": inbox.WorkerCreationSchemaVersion, "reviews": reviews.ReviewTopologySchemaVersion, "review_policy": 1, "review_execution": 12, "review_source_refusals": 4, "review_execution_indexes": 4, "review_evidence": 6, "review_hosted_submission_evidence": 1, "review_adjudication": 2, "review_source_refresh": 3, "review_checkpoint_publication": 1, "managed_backups": 1, "managed_backup_publications": 1, "recovery_history": 1, managedRetentionDomain: 1, managedUnusableDomain: 1}
+var supportedDomains = map[string]int{reviews.QueueMembershipDomain: 2, instancehealth.Domain: instancehealth.SchemaVersion, "event_assignment_index": core.EventAssignmentIndexSchemaVersion, "event_assignment_expiry_index": core.EventAssignmentExpiryIndexSchemaVersion, "event_message_send_index": core.EventMessageSendIndexSchemaVersion, "event_review_observed_index": core.EventReviewObservedIndexSchemaVersion, reviewexec.ReviewObservedEventIndexDomain: 1, "review_queue_priority": 1, "review_scheduling": 2, "review_intent_rebindings": 1, "review_selection_decision_history": 1, "review_hosted_continuations": 1, "review_source_retries": 2, reviews.ExternalHostedIdentityDomain: 1, "coordination_import": 2, opvars.Domain: 1, tracking.Domain: 1, reviews.ActiveQueueProjectionDomain: 3, reviews.ActivityIndexDomain: 1, reviews.RunOrderBasisDomain: 1, reviews.CurrentNonworkerFrontDomain: 1, reviews.QueueWindowCacheDomain: 1, "review_retention_indexes": 1, "review_hosted_request_times": 1, "review_notifications": 1, "project_handles": 1, "worker_display_order": 1, "review_fronts": 1, "project_management": 1, "worker_retirements": 1, "review_selection": 1, "review_adoption_obligations": 2, "review_round_adoption": 1, "review_rounds": 6, "review_comparison": 2, "review_route_policy": 2, "review_applicability": 1, "public_site": 1, "project_presentation": 3, "project_map": 12, "jobs": 10, jobs.ProgressRetentionDomain: 1, jobs.AssignmentProvenanceDomain: 1, "inbox": inbox.WorkerCreationSchemaVersion, "reviews": reviews.ReviewTopologySchemaVersion, "review_policy": 1, "review_execution": 12, "review_source_refusals": 4, "review_execution_indexes": 4, "review_evidence": 6, "review_hosted_submission_evidence": 1, "review_adjudication": 2, "review_source_refresh": 3, "review_checkpoint_publication": 1, "managed_backups": 1, "managed_backup_publications": 1, "recovery_history": 1, managedRetentionDomain: 1, managedUnusableDomain: 1}
 var tables = map[string]tableVersion{
+	"review_queue_versions":             {reviews.QueueMembershipDomain, 2, "project_id id queue_json"},
+	"review_queue_snapshots":            {reviews.QueueMembershipDomain, 2, "project_id snapshot_id queue_version"},
+	"instance_health_settings":          {instancehealth.Domain, instancehealth.SchemaVersion, "id operations_home_project_id actor_id updated_at"},
+	"instance_operators":                {instancehealth.Domain, instancehealth.SchemaVersion, "project_id worker_id"},
+	"instance_boots":                    {instancehealth.Domain, instancehealth.SchemaVersion, "id instance_id started_at clean_shutdown stopped_at"},
+	"instance_health_issues":            {instancehealth.Domain, instancehealth.SchemaVersion, "id kind subject severity state first_seen_at last_seen_at occurrences detail resolved_at resolution_note notified_at reminders last_reminder_at last_push_at clear_pushed_at project_id recipient escalated_at excluded_worker"},
 	"review_external_hosted_identities": {reviews.ExternalHostedIdentityDomain, 1, "project_id run_id origin_snapshot_id origin_revision origin_event_sequence repository_id pull_number source_run_id head_sha provider_attempt_id review_ids_json"},
 	"operator_variable_history":         {"operator_variables", 1, "project_id key revision value actor_id created_at"},
 	"tracking_milestones":               {"project_tracking", 1, "project_id key state revision record_json"},
@@ -717,6 +724,23 @@ func validateSchemaMode(ctx context.Context, db sqlReader, allowInactive, histor
 	if err != nil {
 		return nil, invalid()
 	}
+	healthVersion := versions[instancehealth.Domain]
+	if healthVersion != 0 && healthVersion != instancehealth.SchemaVersion {
+		return nil, invalid()
+	}
+	if err := instancehealth.ValidateCatalog(ctx, db, healthVersion != 0); err != nil {
+		return nil, validatedSchemaInventoryError(ctx, err)
+	}
+	if version := versions[reviews.QueueMembershipDomain]; version != 0 {
+		if version != 2 {
+			return nil, invalid()
+		}
+		if err := reviews.ValidateQueueMembershipSchema(ctx, db); err != nil {
+			return nil, validatedSchemaInventoryError(ctx, err)
+		}
+	} else if err := reviews.ValidateAbsentQueueMembershipSchema(ctx, db); err != nil {
+		return nil, validatedSchemaInventoryError(ctx, err)
+	}
 	if err := core.ValidateEventAssignmentIndex(ctx, db, versions["event_assignment_index"] > 0); err != nil {
 		return nil, validatedSchemaInventoryError(ctx, err)
 	}
@@ -1166,7 +1190,10 @@ func validateSchemaMode(ctx context.Context, db sqlReader, allowInactive, histor
 	if err = validateExternalHostedEvidenceIndexes(ctx, db, versions["review_evidence"]); err != nil {
 		return nil, err
 	}
-	if versions["review_comparison"] > 0 {
+	if version := versions["review_comparison"]; version > 0 {
+		if version != 2 {
+			return nil, invalid()
+		}
 		if err = validateComparisonPhysicalSchema(ctx, db); err != nil {
 			return nil, err
 		}
@@ -1226,7 +1253,7 @@ func validateSchemaMode(ctx context.Context, db sqlReader, allowInactive, histor
 		definitions []string
 	}{
 		{"review_source_retries", reviewexec.SourceRetrySchemaStatements(versions["review_source_retries"])},
-		{"review_intent_rebindings", reviewexec.IntentRebindingSchemaStatements()[1:]},
+		{"review_intent_rebindings", reviewexec.IntentRebindingSchemaStatements()},
 		{"review_selection_decision_history", reviewexec.DecisionHistorySchemaStatements()},
 		{"review_hosted_continuations", reviewexec.HostedContinuationSchemaStatements()},
 	} {
@@ -1283,51 +1310,12 @@ func validateSchemaMode(ctx context.Context, db sqlReader, allowInactive, histor
 	} else if err := presentation.ValidateActiveWorkerDisplayPredecessor(ctx, db); err != nil {
 		return nil, schemaInventoryError(ctx)
 	}
-	if versions["review_execution_indexes"] < 4 {
-		var count int
-		if err := db.QueryRowContext(ctx, `SELECT count(*) FROM sqlite_schema WHERE name='review_operations_draft_probe'`).Scan(&count); err != nil || count != 0 {
-			if contextErr := checkContext(ctx); contextErr != nil {
-				return nil, contextErr
-			}
+	if execution, indexes, refusals := versions["review_execution"], versions["review_execution_indexes"], versions["review_source_refusals"]; execution != 0 || indexes != 0 || refusals != 0 {
+		if execution != 12 || indexes != 4 || refusals != 4 {
 			return nil, invalid()
 		}
-	}
-	if versions["review_execution_indexes"] >= 4 {
-		var definition string
-		const canonical = `CREATE INDEX review_operations_draft_probe ON review_operations(id) WHERE state='queued' AND channel='cli' AND reason='cli_draft_wait'`
-		if err := db.QueryRowContext(ctx, `SELECT CASE WHEN length(CAST(sql AS BLOB))<=16384 THEN sql ELSE NULL END FROM sqlite_schema WHERE type='index' AND name='review_operations_draft_probe' AND tbl_name='review_operations'`).Scan(&definition); err != nil || historyDefinitionSQL(definition) != canonical {
-			if contextErr := checkContext(ctx); contextErr != nil {
-				return nil, contextErr
-			}
-			return nil, invalid()
-		}
-	}
-	if versions["review_execution_indexes"] >= 3 && versions["review_execution"] < 9 {
-		return nil, invalid()
-	}
-	if versions["review_execution"] >= 9 {
-		// Schema nine owns durable wait identity and paired retry state even
-		// when the bundle has no wait rows to exercise these constraints.
-		const definition = `CREATE TABLE review_operation_waits(operation_id TEXT PRIMARY KEY REFERENCES review_operations(id),baseline_attempt_id TEXT REFERENCES review_execution_attempts(id),retry_not_before TEXT NOT NULL DEFAULT '',paused INTEGER NOT NULL DEFAULT 0 CHECK(paused IN(0,1)),CHECK((baseline_attempt_id IS NULL AND retry_not_before='') OR (baseline_attempt_id IS NOT NULL AND retry_not_before<>'')))`
-		objects := map[string]physicalSchemaObject{"review_operation_waits": {"table", historyDefinitionSQL(definition)}}
-		names := []string{"review_operation_waits"}
-		if versions["review_execution_indexes"] >= 3 {
-			objects["review_waits_live_retry"] = physicalSchemaObject{"index", historyDefinitionSQL(`CREATE INDEX review_waits_live_retry ON review_operation_waits(rtrim(retry_not_before,'Z') DESC,operation_id,baseline_attempt_id) WHERE retry_not_before<>''`)}
-			transitionDefinition := `CREATE TABLE review_execution_transitions(attempt_id TEXT NOT NULL REFERENCES review_execution_attempts(id),revision INTEGER NOT NULL,state TEXT NOT NULL,reason TEXT NOT NULL,external_id TEXT NOT NULL,created_at TEXT NOT NULL,PRIMARY KEY(attempt_id,revision))`
-			if versions["review_source_refusals"] >= 1 {
-				// SQLite ADD COLUMN inserts this column before the table-level primary key.
-				transitionDefinition = `CREATE TABLE review_execution_transitions(attempt_id TEXT NOT NULL REFERENCES review_execution_attempts(id),revision INTEGER NOT NULL,state TEXT NOT NULL,reason TEXT NOT NULL,external_id TEXT NOT NULL,created_at TEXT NOT NULL, source_refusal_json TEXT NOT NULL DEFAULT 'null' CHECK(length(CAST(source_refusal_json AS BLOB))<=512),PRIMARY KEY(attempt_id,revision))`
-			}
-			objects["review_execution_transitions"] = physicalSchemaObject{"table", historyDefinitionSQL(transitionDefinition)}
-			objects["review_transitions_exhaustion_time"] = physicalSchemaObject{"index", historyDefinitionSQL(`CREATE INDEX review_transitions_exhaustion_time ON review_execution_transitions(rtrim(created_at,'Z') DESC,attempt_id,revision) WHERE state='held' AND reason='allowance_exhausted'`)}
-			objects["review_transitions_exhaustion_attempt"] = physicalSchemaObject{"index", historyDefinitionSQL(`CREATE INDEX review_transitions_exhaustion_attempt ON review_execution_transitions(attempt_id,rtrim(created_at,'Z')) WHERE state='held' AND reason='allowance_exhausted'`)}
-			names = append(names, "review_execution_transitions")
-		}
-		if err = validatePhysicalSchemaObjects(ctx, db, objects, names); err != nil {
-			if contextErr := checkContext(ctx); contextErr != nil {
-				return nil, contextErr
-			}
-			return nil, err
+		if err = reviewexec.ValidateExecutionCatalog(ctx, db); err != nil {
+			return nil, validatedSchemaInventoryError(ctx, err)
 		}
 	}
 	for name := range actual {
@@ -2027,15 +2015,15 @@ func validateSnapshotContentMode(ctx context.Context, dataDir string, m Manifest
 		}
 	}
 	diagnostics.next(validationExecutionControls)
-	if versions["review_execution"] >= 4 {
-		if err := reviewexec.ValidateAllowanceSnapshot(ctx, tx, versions["review_execution"]); err != nil {
+	if versions["review_execution"] > 0 {
+		if err := reviewexec.ValidateAllowanceSnapshot(ctx, tx); err != nil {
 			if checkContext(ctx) != nil {
 				return unavailable()
 			}
 			return invalid()
 		}
 	}
-	if versions["review_execution"] >= 9 {
+	if versions["review_execution"] > 0 {
 		if err := reviewexec.ValidateOperationWaitsSnapshot(ctx, tx); err != nil {
 			if checkContext(ctx) != nil {
 				return unavailable()
@@ -2044,8 +2032,8 @@ func validateSnapshotContentMode(ctx context.Context, dataDir string, m Manifest
 		}
 	}
 	diagnostics.next(validationReviewOrder)
-	if versions["review_execution"] >= 7 {
-		if err := validateReviewOrderRows(ctx, tx, versions["review_execution"]); err != nil {
+	if versions["review_execution"] > 0 {
+		if err := validateReviewOrderRows(ctx, tx); err != nil {
 			if checkContext(ctx) != nil {
 				return unavailable()
 			}
@@ -2131,6 +2119,9 @@ func validateSnapshotContentMode(ctx context.Context, dataDir string, m Manifest
 		if err := reviewexec.ValidateHostedSubmissionEvidenceSnapshot(ctx, tx); err != nil {
 			return schemaInventoryError(ctx)
 		}
+	}
+	if err := validateQueueMembershipInventory(ctx, tx, versions[reviews.QueueMembershipDomain] > 0, versions["review_execution"] > 0); err != nil {
+		return err
 	}
 	// Even a database without this optional ledger must not claim a
 	// retry in its existing execution history.
@@ -2449,6 +2440,10 @@ func canonicalFK(table, from, to, onDelete string) foreignKey {
 }
 
 var canonicalForeignKeys = map[string][]foreignKey{
+	"instance_health_settings":          {canonicalFK("projects", "operations_home_project_id", "id", "NO ACTION")},
+	"instance_operators":                {canonicalFK("workers", "project_id,worker_id", "project_id,id", "NO ACTION")},
+	"review_queue_versions":             {canonicalFK("projects", "project_id", "id", "NO ACTION")},
+	"review_queue_snapshots":            {canonicalFK("review_snapshots", "project_id,snapshot_id", "project_id,snapshot_id", "CASCADE"), canonicalFK("review_queue_versions", "project_id,queue_version", "project_id,id", "NO ACTION")},
 	"review_queue_priority":             {canonicalFK("projects", "project_id", "id", "NO ACTION")},
 	"review_scheduling":                 {canonicalFK("projects", "project_id", "id", "NO ACTION")},
 	"review_pull_scheduling":            {canonicalFK("projects", "project_id", "id", "NO ACTION")},
@@ -3374,6 +3369,22 @@ func coordinationImportInventoryError(ctx context.Context, err error) error {
 		return unavailable()
 	}
 	return invalid()
+}
+
+func validateQueueMembershipInventory(ctx context.Context, db sqlReader, stamped, configurations bool) error {
+	var err error
+	if stamped {
+		err = reviews.ValidateQueueMembershipSnapshot(ctx, db, configurations)
+	} else if configurations {
+		err = reviews.ValidateInlineQueueConfigurationSnapshot(ctx, db)
+	}
+	if errors.Is(err, reviews.ErrQueueMembershipInconsistent) {
+		return schemaInventoryError(ctx)
+	}
+	if err != nil {
+		return unavailable()
+	}
+	return nil
 }
 
 func schemaInventoryError(ctx context.Context) error {

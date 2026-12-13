@@ -311,7 +311,7 @@ func TestLifecycleStoredStateHoldPreservesNewerComparison(t *testing.T) {
 	s := newLifecycleSchedule(c)
 	key := lifecycleKey{attemptProject, 2}
 	s.due[key] = lifecycleDue{head: "newer-head", baseSHA: "newer-base", baseRef: "main"}
-	_, failure := decodeLifecycleConfiguration(attemptProject, "{}")
+	_, failure := decodeLifecycleConfiguration(t.Context(), nil, attemptProject, "{}")
 	s.holdStoredState(attemptProject, 2, lifecycleEnrichment, lifecycleComparison{head: "claimed-head", baseSHA: "claimed-base", baseRef: "main"}, failure)
 	d := s.due[key]
 	if d.head != "newer-head" || d.enrichmentHead != "claimed-head" || d.enrichmentBaseSHA != "claimed-base" {

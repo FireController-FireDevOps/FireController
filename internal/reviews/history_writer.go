@@ -491,6 +491,9 @@ func (w *historySnapshotWrite) applyCurrent(ctx context.Context, tx *sql.Tx, sna
 	if count, err := result.RowsAffected(); err != nil || count != 1 {
 		return historyInconsistent()
 	}
+	if err := w.linkQueueMembership(ctx, tx, snapshot, previousRevision); err != nil {
+		return err
+	}
 	enabled, err := activeQueueProjectionEnabled(ctx, tx)
 	if err != nil {
 		return err

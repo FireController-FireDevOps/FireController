@@ -200,8 +200,17 @@ func readFrontFrame(ctx context.Context, q EvidenceQuery, project, channel strin
 	if err != nil {
 		return f, false, err
 	}
+	if configBody.Valid {
+		configBody.String, err = resolveConfigurationQueue(ctx, q, project, configBody.String)
+		if err != nil {
+			if isStoredUnavailable(err, storedConfigurationHistory) {
+				return f, false, &automaticProjectStateError{runUnavailable()}
+			}
+			return f, false, err
+		}
+	}
 	var c Configuration
-	if !configBody.Valid || strictjson.Decode([]byte(configBody.String), &c) != nil || !validFrontFrame(f, c, channel) {
+	if !configBody.Valid || len(configBody.String) > 16384 || strictjson.Decode([]byte(configBody.String), &c) != nil || !validFrontFrame(f, c, channel) {
 		return f, false, &automaticProjectStateError{runUnavailable()}
 	}
 	return f, true, nil

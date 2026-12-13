@@ -88,6 +88,13 @@ AND (CASE WHEN json_valid(c.body_json) THEN json_extract(c.body_json,'$.capabili
 		if err != nil {
 			return err
 		}
+		c.configuration, err = resolveConfigurationQueue(ctx, tx, c.project, c.configuration)
+		if isStoredUnavailable(err, storedConfigurationHistory) {
+			return adjudicationStorageError()
+		}
+		if err != nil {
+			return err
+		}
 		var configuration Configuration
 		if len(c.configuration) > 32<<10 || json.Unmarshal([]byte(c.configuration), &configuration) != nil || validateConfigurationShape(configuration) != nil || encoded(configuration) != c.configuration || *configuration.ExpectedRevision != o.ConfigurationRevision-1 || configuration.CapabilityID != capabilityID || configuration.Paused || !slices.Contains(configuration.Channels, "cli") || !slices.Contains(configuration.Queue, o.PullNumber) || a.Anchor == nil || !validEvidenceAnchor(*a.Anchor) || a.Revision < 3 || o.Revision < 1 || o.AttemptID != a.ID || o.State != a.State || o.Channel != "cli" || a.ExternalID != "" {
 			return adjudicationStorageError()

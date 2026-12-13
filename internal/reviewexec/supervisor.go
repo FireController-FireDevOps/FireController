@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/benhook1013/FireController/internal/core"
+	"github.com/benhook1013/FireController/internal/reviews"
 	sqlite3 "modernc.org/sqlite/lib"
 )
 
@@ -1004,6 +1005,10 @@ func (e *Engine) configurationRevision(ctx context.Context, project string, revi
 	var c Configuration
 	var body string
 	err := e.store.DB().QueryRowContext(ctx, `SELECT body_json FROM review_execution_config WHERE project_id=? AND revision=?`, project, revision).Scan(&body)
+	if err != nil {
+		return c, err
+	}
+	body, err = reviews.ResolveQueueConfiguration(ctx, e.store.DB(), project, body)
 	if err != nil {
 		return c, err
 	}

@@ -24,7 +24,7 @@ func seedLegacyExecutionConfiguration(t *testing.T, f *attemptFixture, project, 
 	}
 	scope := f.scope(t, project, f.admin, true)
 	_, err := f.store.Mutate(t.Context(), scope, core.Mutation{Operation: "reviews.configure", Target: "configuration", Key: key, Request: c}, func(ctx context.Context, tx *sql.Tx) (any, error) {
-		if _, err := tx.ExecContext(ctx, `INSERT INTO review_execution_config(project_id,revision,body_json) VALUES(?,1,?)`, project, encoded(c)); err != nil {
+		if err := insertExecutionConfiguration(ctx, tx, project, 1, c); err != nil {
 			return nil, err
 		}
 		if err := core.AppendEvent(ctx, tx, scope, "reviews.configured", project, 1, map[string]any{"revision": int64(1), "paused": c.Paused}); err != nil {
@@ -87,6 +87,14 @@ func TestEnrollmentDefaultsAreAtomicImmediateAndReplayDoesNotGrantAgain(t *testi
 	if err != nil {
 		t.Fatal(err)
 	}
+	var queue string
+	if err := f.store.DB().QueryRow(`SELECT v.queue_json
+ FROM review_execution_config c JOIN review_queue_versions v
+ ON v.project_id=c.project_id AND v.id=json_extract(c.body_json,'$.queue')
+ WHERE c.project_id=? AND c.revision=1`, attemptProject).Scan(&queue); err != nil || queue != "[2,4]" {
+		t.Fatal("enrollment omitted its ordered queue version", queue, err)
+	}
+
 	for _, pull := range c.Queue {
 		for _, channel := range c.Channels {
 			assertEnrollmentDefault(t, f, pull, channel)
@@ -173,8 +181,8 @@ func TestEnrollmentDefaultsRollbackWithConfigurationAndRejectNonAdmin(t *testing
 	if _, err := f.e.Configure(t.Context(), f.scope(t, attemptProject, f.admin, true), "atomic-enrollment", c); err == nil {
 		t.Fatal("injected configuration failure succeeded")
 	}
-	if enrollmentState(t, f) != before {
-		t.Fatal("failed configuration retained partial default grants/events/receipt")
+	if enrollmentState(t, f) != before || attemptCount(t, f.store, "SELECT count(*) FROM review_queue_versions") != 0 {
+		t.Fatal("failed configuration retained partial default grants, queue versions, events, or receipt")
 	}
 }
 
