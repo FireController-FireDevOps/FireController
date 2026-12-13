@@ -192,17 +192,27 @@ func checkConnectorEventSubscriptionCapacity(ctx context.Context, q eventSubscri
 // exact existing subscription creation (or its absence) observed beforehand.
 type ConnectorEventSaveWitness struct {
 	id, credential, creation string
+	expired                  bool
 }
 
 func (s *Store) InspectConnectorEventSave(ctx context.Context, target ConnectorEventTarget, id string) (ConnectorEventSaveWitness, error) {
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 	witness := ConnectorEventSaveWitness{id: id, credential: target.CredentialID}
-	err := s.db.QueryRowContext(ctx, `SELECT creation_id FROM connector_event_subscriptions
-		WHERE id=? AND credential_id=? AND project_id=? AND worker_id=?`, id, target.CredentialID, target.ProjectID, target.WorkerID).Scan(&witness.creation)
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+	var expiresAt string
+	err := s.db.QueryRowContext(ctx, `SELECT creation_id,expires_at FROM connector_event_subscriptions
+		WHERE id=? AND credential_id=? AND project_id=? AND worker_id=?`, id, target.CredentialID, target.ProjectID, target.WorkerID).Scan(&witness.creation, &expiresAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return witness, nil
+	}
+	if err != nil {
 		return ConnectorEventSaveWitness{}, storageError(err)
 	}
+	expiry, err := eventTime(expiresAt)
+	if err != nil {
+		return ConnectorEventSaveWitness{}, storageError(err)
+	}
+	witness.expired = !expiry.IsZero() && !time.Now().Before(expiry)
 	return witness, nil
 }
 
@@ -242,7 +252,10 @@ func (s *Store) SaveVerifiedConnectorEventSubscription(ctx context.Context, sub 
 		if !missing && (sub.CredentialID != current.CredentialID || sub.ProjectID != current.ProjectID || sub.WorkerID != current.WorkerID) {
 			return ErrConnectorEventAccess
 		}
-		if current.CreationID != witness.creation {
+		// Cleanup of an already-expired observed creation is equivalent
+		// to replacing that same expired row here. A surviving replacement
+		// or disappearance of a formerly live creation is still a conflict.
+		if current.CreationID != witness.creation && !(missing && witness.expired) {
 			return Fail("event_subscription_changed", "The webhook subscription changed during callback verification. Start a new subscribe request.", http.StatusConflict)
 		}
 		if !missing && !current.ExpiresAt.IsZero() && !now.Before(current.ExpiresAt) {
@@ -522,28 +535,53 @@ func (s *Store) DropConnectorEventDelivery(ctx context.Context, attempted Connec
 	return matched == 1 && err == nil, err
 }
 
-// AdvanceConnectorEventSubscription commits progress on one creation. A true
-// result means the creation is still live; a pending delivery defers cursor
-// movement until that delivery settles. A false result means it is no longer live.
+// ErrConnectorEventAdvanceExpired is a terminal cursor result for this
+// iteration, not a storage retry. The dispatcher rechecks expiry before cleanup.
+var ErrConnectorEventAdvanceExpired = errors.New("connector event cursor creation expired")
+
+// AdvanceConnectorEventSubscription commits progress on one live creation.
+// Pending delivery defers cursor movement without stopping the dispatcher;
+// expiry is reported separately from an absent or no-longer-authorized creation.
 func (s *Store) AdvanceConnectorEventSubscription(ctx context.Context, key ConnectorEventKey, after int64) (bool, error) {
-	var live bool
+	var live, expired bool
 	err := s.BackgroundWrite(ctx, func(ctx context.Context, tx *sql.Tx) error {
-		result, err := tx.ExecContext(ctx, `UPDATE connector_event_subscriptions AS s SET after_sequence=max(after_sequence,?),updated_at=? WHERE id=? AND credential_id=? AND creation_id=? AND pending_id='' AND `+connectorEventLiveRead, after, eventTimeText(time.Now()), key.ID, key.CredentialID, key.CreationID)
+		var expiration string
+		var pending bool
+		err := tx.QueryRowContext(ctx, `SELECT s.expires_at,s.pending_id<>'' FROM connector_event_subscriptions AS s
+			WHERE `+exactSubscription+` AND `+connectorEventLiveRead,
+			key.ID, key.CredentialID, key.CreationID).Scan(&expiration, &pending)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		expiresAt, err := eventTime(expiration)
+		if err != nil {
+			return storageError(err)
+		}
+		now := time.Now()
+		if !expiresAt.IsZero() && !now.Before(expiresAt) {
+			expired = true
+			return nil
+		}
+		if pending {
+			live = true
+			return nil
+		}
+		result, err := tx.ExecContext(ctx, `UPDATE connector_event_subscriptions AS s
+			SET after_sequence=max(after_sequence,?),updated_at=? WHERE `+exactSubscription+` AND pending_id='' AND `+connectorEventLiveRead,
+			after, eventTimeText(now), key.ID, key.CredentialID, key.CreationID)
 		if err != nil {
 			return err
 		}
 		matched, err := result.RowsAffected()
-		if err != nil {
-			return err
-		}
-		if matched == 1 {
-			live = true
-			return nil
-		}
-		return tx.QueryRowContext(ctx, `SELECT EXISTS(
-			SELECT 1 FROM connector_event_subscriptions AS s WHERE id=? AND credential_id=? AND creation_id=? AND `+connectorEventLiveRead+`)`,
-			key.ID, key.CredentialID, key.CreationID).Scan(&live)
+		live = matched == 1
+		return err
 	})
+	if err == nil && expired {
+		return false, ErrConnectorEventAdvanceExpired
+	}
 	return live && err == nil, err
 }
 
@@ -720,7 +758,7 @@ func (s *Store) ConnectorWorkerAttentionWithLatest(ctx context.Context, sub Conn
 // commit that may give the worker attention, and a release function.
 func (s *Store) WatchConnectorWorker(principal, project, worker string) (<-chan struct{}, func(), error) {
 	scope := Scope{PrincipalID: principal, ProjectID: project, WorkerID: worker}
-	waiter, release, err := s.addEventWaiter(scope, connectorNotificationTopic(scope))
+	waiter, release, err := s.addEventWaiterWithQuota(scope, connectorNotificationTopic(scope), true)
 	if err != nil {
 		return nil, nil, err
 	}

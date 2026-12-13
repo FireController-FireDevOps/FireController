@@ -714,6 +714,11 @@ func ValidateInstalledV7Destination(ctx context.Context, tx *sql.Tx) error {
 			return schemaInventoryError(ctx)
 		}
 	}
+	if versions[reviews.ActiveQueueProjectionDomain] > 0 {
+		if err = reviews.ValidateActiveQueueProjectionImage(ctx, tx, false); err != nil {
+			return schemaInventoryError(ctx)
+		}
+	}
 	return nil
 }
 

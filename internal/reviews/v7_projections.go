@@ -12,13 +12,52 @@ import (
 // retained history, inside the single installed v7 cutover transaction.
 func BuildInstalledV7Projections(ctx context.Context, tx *sql.Tx) error {
 	for _, build := range []func(context.Context, *sql.Tx) error{
-		backfillReviewSizeCompletion, backfillReviewTopology, backfillRunOrderBasis,
+		rebuildInstalledV7ActiveQueue, backfillReviewSizeCompletion, backfillReviewTopology, backfillRunOrderBasis,
 	} {
 		if err := build(ctx, tx); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+const v7ActiveQueueRestartPrefix = "review_active_queue:v7_restart:"
+
+func rebuildInstalledV7ActiveQueue(ctx context.Context, tx *sql.Tx) error {
+	eligible, err := activeQueueProjectionReadPairsSQL(ctx, tx, false)
+	if err != nil {
+		return err
+	}
+	return walkReadableProjectionSnapshots(ctx, tx, func(project, snapshot string) error {
+		pairs, version, err := readActiveQueueProjectionVersion(ctx, tx, project, snapshot, eligible)
+		if err != nil {
+			return err
+		}
+		var prior string
+		if err := tx.QueryRowContext(ctx, `SELECT version_id FROM review_active_queue_snapshots
+ WHERE project_id=? AND snapshot_id=?`, project, snapshot).Scan(&prior); err != nil {
+			return err
+		}
+		if prior == version {
+			return nil
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM review_active_queue_snapshots
+ WHERE project_id=? AND snapshot_id=?`, project, snapshot); err != nil {
+			return err
+		}
+		if err := stageActiveQueueTree(ctx, tx, project, snapshot, version, pairs); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE review_active_queue_versions SET gc_pending=1
+ WHERE project_id=?1 AND id=?2 AND NOT EXISTS (
+ SELECT 1 FROM review_active_queue_snapshots WHERE project_id=?1 AND version_id=?2)`, project, prior); err != nil {
+			return err
+		}
+		// The old position identifies a different paging boundary on this
+		// snapshot. A new counted cursor uses the rebuilt positions.
+		_, err = tx.ExecContext(ctx, "INSERT INTO metadata(key,value) VALUES (?,'1')", v7ActiveQueueRestartPrefix+project+":"+snapshot)
+		return err
+	})
 }
 
 const reviewSizeBackfillPage = 128
@@ -213,6 +252,13 @@ func backfillReviewTopology(ctx context.Context, conn *sql.Tx) error {
 				return err
 			}
 		}
+	}
+	if _, err := conn.ExecContext(ctx, reviewTopologySelectionBoundariesSQL+`
+ INSERT INTO temp.fcd_topology_points
+ SELECT b.project_id,b.number,b.revision,w.floor
+ FROM selection_boundaries b JOIN windows w USING(project_id) WHERE b.revision>=w.floor
+ ON CONFLICT(project,pull,revision) DO NOTHING`); err != nil {
+		return err
 	}
 	if err := stageReviewTopologyBackfill(ctx, conn); err != nil {
 		return err

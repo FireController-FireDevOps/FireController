@@ -62,12 +62,20 @@ func applyV7Catalog(ctx context.Context, tx *sql.Tx, template catalogReader, sou
 		}
 		name := schemaIdent(old.name)
 		temporary := schemaIdent("v7_copy_" + old.name)
-		columnList := joinSchemaIdents(columns)
+		copiedColumns := joinSchemaIdents(columns)
+		columnList, sourceValues := copiedColumns, copiedColumns
+		if old.name == "connector_event_subscriptions" {
+			// The predecessor has no creation epoch or pending delivery. Give
+			// each retained row its own epoch and let the current defaults
+			// start delivery at the unchanged acknowledged cursor.
+			columnList += ",creation_id"
+			sourceValues += ",'v7:' || id"
+		}
 		for _, statement := range []string{
-			"CREATE TEMP TABLE " + temporary + " AS SELECT " + columnList + " FROM main." + name,
+			"CREATE TEMP TABLE " + temporary + " AS SELECT " + copiedColumns + " FROM main." + name,
 			"DROP TABLE main." + name,
 			after[old.name].ddl,
-			"INSERT INTO main." + name + "(" + columnList + ") SELECT " + columnList + " FROM temp." + temporary,
+			"INSERT INTO main." + name + "(" + columnList + ") SELECT " + sourceValues + " FROM temp." + temporary,
 			"DROP TABLE temp." + temporary,
 		} {
 			if _, err := tx.ExecContext(ctx, statement); err != nil {

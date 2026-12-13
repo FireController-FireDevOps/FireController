@@ -721,3 +721,60 @@ func openSchemaTestStore(t *testing.T) *Store {
 	t.Cleanup(func() { _ = s.Close() })
 	return s
 }
+
+func TestRetainedStartupTimeoutDiagnosticUsesRollbackOutcome(t *testing.T) {
+	for _, tc := range []struct {
+		domain   string
+		rollback error
+		want     string
+	}{
+		{"project handle", nil, "was rolled back"},
+		{"administration", errors.New("private rollback details"), "rollback could not be confirmed"},
+	} {
+		var timeout *retainedStartupTimeout
+		if !errors.As(retainedStartupValidationDeadline(tc.domain, context.DeadlineExceeded), &timeout) {
+			t.Fatal("retained timeout lost its transaction-owned classification")
+		}
+		var got *Error
+		if !errors.As(timeout.afterRollback(tc.rollback), &got) || got.Code != "schema_migration_timeout" ||
+			!strings.Contains(got.Message, tc.domain) || !strings.Contains(got.Message, tc.want) ||
+			strings.Contains(got.Message, "private rollback details") {
+			t.Fatalf("incorrect sanitized rollback diagnostic: %v", got)
+		}
+	}
+}
+
+func TestOpenRetainedValidationTimeoutConfirmsRollback(t *testing.T) {
+	ctx := t.Context()
+	dir := filepath.Join(t.TempDir(), "private")
+	initial, err := Open(ctx, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	identity := initial.InstanceID()
+	if err := initial.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	// Unlike the caller's context, this budget starts only after the base
+	// transaction is open and recognizes the existing current schema.
+	timed, err := Open(ctx, dir, WithSchemaMigrationTimeout(time.Nanosecond))
+	if timed != nil {
+		timed.Close()
+		t.Fatal("retained validation returned a store after its deadline")
+	}
+	var failure *Error
+	if !errors.As(err, &failure) || failure.Code != "schema_migration_timeout" ||
+		!strings.Contains(failure.Message, "administration") || !strings.Contains(failure.Message, "was rolled back") {
+		t.Fatalf("expected confirmed rollback of retained administration validation: %v", err)
+	}
+
+	reopened, err := Open(ctx, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened.Close()
+	if reopened.InstanceID() != identity {
+		t.Fatal("retained startup timeout changed the instance identity")
+	}
+}

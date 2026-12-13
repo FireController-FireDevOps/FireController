@@ -1145,3 +1145,35 @@ func TestImportSummaryDoesNotExpireUnrelatedInboxReplay(t *testing.T) {
 		})
 	}
 }
+
+func TestConnectorAndNativeWatchersHaveIndependentWaitCapacity(t *testing.T) {
+	s, scope, _ := streamFixture(t)
+	watch := func() (func(), error) {
+		_, release, err := s.WatchConnectorWorker(scope.PrincipalID, scope.ProjectID, scope.WorkerID)
+		return release, err
+	}
+	for i := 0; i < connectorPrincipalWaitLimit; i++ {
+		release, err := watch()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer release()
+	}
+	// These are ordinary simultaneous native waits; connector hints hold
+	// their own quota and do not reduce admission on the shared fanout map.
+	for i := 0; i < nativePrincipalWaitLimit; i++ {
+		_, release, err := s.addEventWaiter(scope, messageNotificationTopic(scope, true, true))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer release()
+	}
+	if release, err := watch(); err == nil {
+		release()
+		t.Fatal("connector hints exceeded their own bounded quota")
+	}
+	if _, release, err := s.addEventWaiter(scope, messageNotificationTopic(scope, true, true)); err == nil {
+		release()
+		t.Fatal("native waits exceeded their own bounded quota")
+	}
+}

@@ -107,6 +107,9 @@ func upgradeInstalledV7(ctx context.Context, dir string, budget time.Duration, o
 	if cutoverStampFingerprint(stamps) != installedV7Stamps {
 		return v7Invalid("The installed database does not have the supported v7 domain stamps.")
 	}
+	if err = validateV7OAuthDigests(ctx, tx); err != nil {
+		return err
+	}
 	target, err := readCutoverCatalog(ctx, template.DB())
 	if err != nil {
 		return core.NormalizeStorageError(err)
@@ -131,6 +134,26 @@ func upgradeInstalledV7(ctx context.Context, dir string, budget time.Duration, o
 		return err
 	}
 	return core.NormalizeStorageError(tx.Commit())
+}
+
+func validateV7OAuthDigests(ctx context.Context, tx *sql.Tx) error {
+	var conflict bool
+	err := tx.QueryRowContext(ctx, `SELECT EXISTS(
+		SELECT 1 FROM oauth_access_tokens a JOIN credentials c ON c.token_sha256=a.token_sha256
+	) OR EXISTS(
+		SELECT 1 FROM (
+			SELECT client_id,refresh_sha256 AS digest FROM oauth_grants
+			UNION ALL
+			SELECT client_id,previous_refresh_sha256 FROM oauth_grants WHERE previous_refresh_sha256<>''
+		) GROUP BY client_id,digest HAVING count(*)>1
+	)`).Scan(&conflict)
+	if err != nil {
+		return core.NormalizeStorageError(err)
+	}
+	if conflict {
+		return v7Invalid("The installed database contains overlapping retained OAuth credential digests.")
+	}
+	return nil
 }
 
 func v7Invalid(message string) error { return core.Fail("schema_unsupported", message, 500) }

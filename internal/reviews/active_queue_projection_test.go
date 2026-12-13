@@ -358,6 +358,17 @@ func exerciseActiveQueueProjectionPublication(t *testing.T, f *apiFixture, befor
 	if r := read(continuation); r.SnapshotID != first.SnapshotID || len(r.Items) != 1 || r.Items[0].Number != 3 || r.HasMore {
 		t.Fatalf("pinned cursor changed on projection initialization: %+v", r)
 	}
+	if _, err := f.store.DB().Exec("INSERT INTO metadata(key,value) VALUES (?,'1')", v7ActiveQueueRestartPrefix+f.project+":"+first.SnapshotID); err != nil {
+		t.Fatal(err)
+	}
+	restart := f.call("GET", continuation, f.readToken, "", nil)
+	if restart.Code != 400 || !strings.Contains(restart.Body.String(), "Restart paging without a cursor") {
+		t.Fatalf("changed v7 cursor did not return a paging restart: %d %s", restart.Code, restart.Body.String())
+	}
+	refreshed := read(base + "?limit=1")
+	if r := read(base + "?limit=1&cursor=" + url.QueryEscape(refreshed.Cursor)); len(r.Items) != 1 || r.Items[0].Number != 3 {
+		t.Fatalf("new cursor failed on a converted snapshot: %+v", r)
+	}
 	update := queueEditRequest(first.Revision, []QueuePullInput{{Number: 2, Title: "now open", State: "open", CIState: "unknown", Mergeability: "unknown"}}, []RetiredPull{{Number: 1, Reason: "defunct"}})
 	if w := queueEditHTTP(f, update, "active-domain-real-write"); w.Code != 201 {
 		t.Fatal(w.Code, w.Body.String())
@@ -1059,9 +1070,26 @@ func TestActiveQueueProjectionRepeatedSetupRetainsCurrentTree(t *testing.T) {
 		}
 		return count
 	}
+	type treeIdentity struct{ snapshot, version, root string }
+	currentTree := func() treeIdentity {
+		t.Helper()
+		var tree treeIdentity
+		if err := f.store.DB().QueryRowContext(ctx, `SELECT w.snapshot_id,a.version_id,hex(r.root_id)
+			FROM review_workspace w
+			JOIN review_active_queue_snapshots a ON (a.project_id,a.snapshot_id)=(w.project_id,w.snapshot_id)
+			JOIN review_active_queue_roots r ON (r.project_id,r.version_id)=(a.project_id,a.version_id)
+			WHERE w.project_id=?`, f.project).Scan(&tree.snapshot, &tree.version, &tree.root); err != nil {
+			t.Fatal(err)
+		}
+		if tree.snapshot == "" || tree.version == "" || len(tree.root) != 64 {
+			t.Fatal("current snapshot did not link to a populated projection tree")
+		}
+		return tree
+	}
 	if err := EnsureActiveQueueProjectionSchema(ctx, f.store); err != nil {
 		t.Fatal(err)
 	}
+	before := currentTree()
 	roots := rootCount()
 	if roots != 1 {
 		t.Fatalf("fresh setup retained %d roots, want 1", roots)
@@ -1071,6 +1099,9 @@ func TestActiveQueueProjectionRepeatedSetupRetainsCurrentTree(t *testing.T) {
 	}
 	if err := ValidateInstalledActiveQueueProjectionSchema(ctx, f.store); err != nil {
 		t.Fatal(err)
+	}
+	if after := currentTree(); after != before {
+		t.Fatalf("repeated setup changed current tree identity: got %+v, want %+v", after, before)
 	}
 	if got := rootCount(); got != roots {
 		t.Fatalf("repeated setup changed root count: got %d, want %d", got, roots)
