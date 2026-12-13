@@ -176,11 +176,12 @@ function Row({ issue, href }: { issue: HealthIssue; href?: string }) {
 function preferIssueSnapshot(candidate: HealthIssue, current: HealthIssue): boolean {
   // An issue ID is never reopened: a later incident has its own ID.
   if (candidate.state !== current.state) return candidate.state === 'resolved';
+  // Occurrences advance in the writer even if its wall clock moves backward.
+  if (candidate.occurrences !== current.occurrences) return candidate.occurrences > current.occurrences;
   const candidateTime = Date.parse(candidate.last_seen_at);
   const currentTime = Date.parse(current.last_seen_at);
   if (candidateTime > currentTime) return true;
   if (candidateTime < currentTime) return false;
-  if (candidate.occurrences !== current.occurrences) return candidate.occurrences > current.occurrences;
   // Reported warnings can escalate without advancing last_seen_at or occurrences.
   return candidate.severity === current.severity || candidate.severity === 'critical';
 }
@@ -308,6 +309,7 @@ function isTemporaryHealthReadError(error: unknown): boolean {
 export function healthDetailDisappearanceRefresh() {
   let observedBanner: number | undefined;
   let wasOpen = false;
+  let openedWithoutBannerOrCache = false;
   let retry = false;
   let queued = false;
   let reading = false;
@@ -325,12 +327,16 @@ export function healthDetailDisappearanceRefresh() {
         const firstObservation = observedBanner === undefined;
         observedBanner = banner;
         if (open) {
+          openedWithoutBannerOrCache = false;
           queued = retry = false;
           wasOpen = true;
           epoch++;
         } else {
           // An exact open snapshot can outlive an unmounted detail.
-          if (wasOpen || (firstObservation && cachedOpen)) queued = true;
+          if (firstObservation && !cachedOpen) openedWithoutBannerOrCache = true;
+          // If the initial exact read discovered an unlisted issue, later
+          // banner polls may confirm it once each while the exact row is open.
+          if (wasOpen || (cachedOpen && (firstObservation || openedWithoutBannerOrCache))) queued = true;
           wasOpen = false;
         }
       }

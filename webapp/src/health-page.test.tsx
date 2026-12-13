@@ -186,6 +186,21 @@ describe('Health page', () => {
     expect(html).not.toContain(warning.detail);
   });
 
+  it('keeps the latest occurrence when the server clock moves backward', () => {
+    const later = {
+      ...open,
+      last_seen_at: '2026-12-12T08:59:00Z',
+      occurrences: open.occurrences + 1,
+      detail: 'The later restore proof failed.',
+    };
+    const history = { issues: [later] };
+    for (const route of ['', `/${open.id}`]) {
+      const html = render(route, false, [open], 'project_home', history, open);
+      expect(html).toContain(later.detail);
+      expect(html).not.toContain(open.detail);
+    }
+  });
+
   it('keeps independent delivery facts from equal banner and history observations', () => {
     const history = { ...open, notified_at: undefined, last_push_at: undefined, reminders: 2 };
     const html = render('?status=all', false, [open], 'project_home', { issues: [history] });
@@ -309,10 +324,21 @@ describe('Health detail disappearance refresh', () => {
     expect(refresh.observe(2, false, true, true)).toBeUndefined();
   });
 
-  it('does not infer a disappearance from the first banner without an open cache', () => {
+  it('confirms an issue discovered by the initial exact read on later banner revisions only', () => {
     const refresh = healthDetailDisappearanceRefresh();
-    expect(refresh.observe(1, false, true)).toBeUndefined();
+    expect(refresh.observe(1, false, false, false, true)).toBeUndefined();
+    // The initial read found an open issue, but this is not a new banner.
+    expect(refresh.observe(1, false, true, true)).toBeUndefined();
+    const read = refresh.observe(2, false, true, true);
+    expect(read).toBeDefined();
+    expect(refresh.observe(2, false, true, true, true)).toBeUndefined();
+    refresh.finish(read!, false);
     expect(refresh.observe(2, false, true, true)).toBeUndefined();
+    const next = refresh.observe(3, false, true, true);
+    expect(next).toBeDefined();
+    refresh.finish(next!, false);
+    expect(refresh.observe(3, false, true, false, false, true)).toBeUndefined();
+    expect(refresh.observe(4, false, true, false, false, true)).toBeUndefined();
   });
 
   it('waits for an existing read before confirming the first disappearance', () => {
