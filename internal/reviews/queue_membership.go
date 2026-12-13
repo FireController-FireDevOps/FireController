@@ -485,7 +485,7 @@ func ValidateDeliverySnapshotLinks(ctx context.Context, q HistoryQuery) error {
  JOIN review_queue_versions qv ON (qv.project_id,qv.id)=(qs.project_id,qs.queue_version)
  WHERE (qs.project_id,qs.snapshot_id)=(s.project_id,s.snapshot_id)))`).Scan(&missing)
 	if err == nil && missing {
-		return historyInconsistent()
+		return ErrQueueMembershipInconsistent
 	}
 	return err
 }

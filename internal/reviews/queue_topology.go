@@ -543,15 +543,23 @@ func OrderedExecutionQueue(ctx context.Context, tx *sql.Tx, project string, conf
 	if err != nil {
 		return nil, err
 	}
-	rows, err := tx.QueryContext(ctx, `SELECT q.value,v.state,v.base_ref,v.metadata_json,project.github_repository_id,s.repository_id
-	FROM json_each(?) q CROSS JOIN projects project
+	// Use an uncorrelated membership set for the current workspace. SQLite
+	// can look up numbers without expanding the linked queue for each row.
+	rows, err := tx.QueryContext(ctx, `WITH delivery_members AS MATERIALIZED (
+	SELECT DISTINCT member.value AS number FROM review_workspace w
+	CROSS JOIN review_snapshots snapshot ON (snapshot.project_id,snapshot.revision)=(w.project_id,w.revision)
+	CROSS JOIN `+deliveryQueueMembers+`
+	WHERE w.project_id=?2 AND (qs.project_id,qs.snapshot_id)=(snapshot.project_id,snapshot.snapshot_id)
+	)
+	SELECT q.value,v.state,v.base_ref,v.metadata_json,project.github_repository_id,s.repository_id
+	FROM json_each(?1) q CROSS JOIN projects project
 	LEFT JOIN review_current_pulls p ON p.project_id=project.id AND p.number=q.value
 	AND NOT EXISTS(SELECT 1 FROM review_current_retired r WHERE r.project_id=p.project_id AND r.number=p.number)
 	LEFT JOIN review_pull_memberships m ON m.project_id=p.project_id AND m.number=p.number AND m.start_revision=p.start_revision
 	LEFT JOIN review_pull_versions v ON v.project_id=m.project_id AND v.number=m.number AND v.version_revision=m.version_revision
-	AND `+deliverySelectedAtRevisionFor("p.project_id", "p.number", "(SELECT revision FROM review_workspace WHERE project_id=p.project_id)")+`
+	AND p.number IN (SELECT number FROM delivery_members)
 	LEFT JOIN review_snapshots s ON s.project_id=v.project_id AND s.revision=v.version_revision
-	WHERE project.id=? ORDER BY q.key`, string(selected), project)
+	WHERE project.id=?2 ORDER BY q.key`, string(selected), project)
 	if err != nil {
 		return nil, err
 	}

@@ -30,12 +30,14 @@ func TestIntegratedFirstObservationPublishesExactLinkedTopology(t *testing.T) {
 	reviews.Register(mux, f.store)
 	f.handler = mux
 	path := "/api/v1/projects/" + attemptProject + "/reviews"
+	var previousSnapshot string
 	for revision := int64(0); revision < 2; revision++ {
 		observation := reviews.ObservationRequest{
 			ExpectedRevision: &revision, RepositoryID: 801, Source: "fixture", ObservedAt: stamp(),
 			Queue: []reviews.PullInput{projectionPull(2), projectionPull(4)},
 		}
-		// A changed observation exercises the ongoing writer, not an identical retry.
+		// The ongoing writer refreshes an enrolled queue; only execution queue
+		// operations can change its members or their order.
 		if revision == 1 {
 			observation.Queue[0].Title = "Updated retained pull"
 		}
@@ -53,8 +55,13 @@ func TestIntegratedFirstObservationPublishesExactLinkedTopology(t *testing.T) {
 		for _, pull := range queue.Items {
 			order = append(order, pull.Number)
 		}
-		if !queue.Configured || !slices.Equal(order, []int64{2, 4}) {
-			t.Fatalf("observation %d changed linked order: %v", revision, order)
+		if !queue.Configured || queue.Revision != revision+1 || queue.SnapshotID == "" ||
+			queue.SnapshotID == previousSnapshot || !slices.Equal(order, []int64{2, 4}) {
+			t.Fatalf("observation %d did not advance linked queue at unchanged order: %+v", revision, queue)
 		}
+		if queue.Items[0].Title != observation.Queue[0].Title {
+			t.Fatalf("observation %d did not publish refreshed pull title", revision)
+		}
+		previousSnapshot = queue.SnapshotID
 	}
 }

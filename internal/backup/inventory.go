@@ -2072,8 +2072,10 @@ func validateSnapshotContentMode(ctx context.Context, dataDir string, m Manifest
 		}
 	}
 	if versions["reviews"] >= reviews.ReviewTopologySchemaVersion {
-		if err := reviews.ValidateDeliverySnapshotLinks(ctx, tx); err != nil {
+		if err := reviews.ValidateDeliverySnapshotLinks(ctx, tx); errors.Is(err, reviews.ErrQueueMembershipInconsistent) {
 			return schemaInventoryError(ctx)
+		} else if err != nil {
+			return unavailable()
 		}
 	}
 	if err := validateQueueMembershipInventory(ctx, tx, versions[reviews.QueueMembershipDomain] > 0, versions["review_execution"] > 0); err != nil {

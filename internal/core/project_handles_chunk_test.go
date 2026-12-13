@@ -15,6 +15,8 @@ func TestProjectHandleStartupValidatesUnstampedPublicationAliases(t *testing.T) 
 		{name: "current handle conflict", slug: "one"},
 		{name: "current same owner handle", slug: "one", sameOwner: true},
 		{name: "current same owner ID", slug: "shared", sameOwner: true},
+		{name: "uppercase current same owner handle", slug: "one", sameOwner: true, uppercase: true},
+		{name: "uppercase current publication alias", slug: "publication-one", sameOwner: true, uppercase: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()
@@ -72,6 +74,8 @@ func TestProjectHandleStartupValidatesUnstampedPublicationAliases(t *testing.T) 
 }
 
 func TestProjectHandleStartupKeepsLargeOpaqueIdentityInSQLite(t *testing.T) {
+	const prefixLength = 8 * 1024 * 1024
+	const suffix = "\u96ea\U0001f525 Branch"
 	ctx := t.Context()
 	dir := filepath.Join(t.TempDir(), "private")
 	store, err := Open(ctx, dir)
@@ -79,8 +83,8 @@ func TestProjectHandleStartupKeepsLargeOpaqueIdentityInSQLite(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err = store.DB().ExecContext(ctx, `INSERT INTO projects(id,name,github_repository_id,repository)
- VALUES(printf('%.*c',?,'q')||'b','Wide',1,'owner/wide');
- INSERT INTO project_handles SELECT id,'wide' FROM projects`, 8*1024*1024); err != nil {
+ VALUES(printf('%.*c',?,'q')||?,'Wide',1,'owner/wide');
+ INSERT INTO project_handles SELECT id,'wide' FROM projects`, prefixLength, suffix); err != nil {
 		store.Close()
 		t.Fatal(err)
 	}
@@ -94,7 +98,7 @@ func TestProjectHandleStartupKeepsLargeOpaqueIdentityInSQLite(t *testing.T) {
 	defer reopened.Close()
 	var found bool
 	if err := reopened.DB().QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM project_handles h JOIN projects p ON h.project_id=p.id
- WHERE length(CAST(h.project_id AS BLOB))=? AND h.handle='wide')`, 8*1024*1024+1).Scan(&found); err != nil || !found {
+ WHERE CAST(h.project_id AS BLOB)=CAST(printf('%.*c',?,'q')||? AS BLOB) AND h.handle='wide')`, prefixLength, suffix).Scan(&found); err != nil || !found {
 		t.Fatal("large opaque ID was not preserved by the normal startup", err)
 	}
 }
