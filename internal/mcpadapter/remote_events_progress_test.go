@@ -498,3 +498,40 @@ func TestRemoteResponseSetsShortDeadlineBeforeEachOutput(t *testing.T) {
 		}
 	}
 }
+
+func TestEventWorkerWatchReacquiresAfterOrdinaryRelease(t *testing.T) {
+	sub := core.ConnectorEventSubscription{PrincipalID: "principal", ProjectID: "project", WorkerID: "worker"}
+	var current, fallback eventWorkerWatch
+	available := true
+	var watchCalls, releaseCalls int
+	register := func(principal, project, worker string) (<-chan struct{}, func(), error) {
+		if principal != sub.PrincipalID || project != sub.ProjectID || worker != sub.WorkerID {
+			t.Fatalf("unexpected watcher scope: %q %q %q", principal, project, worker)
+		}
+		watchCalls++
+		if !available {
+			return nil, nil, errors.New("slot temporarily unavailable")
+		}
+		available = false
+		return make(chan struct{}), func() {
+			releaseCalls++
+			available = true
+		}, nil
+	}
+	current.acquire(sub, register)
+	fallback.acquire(sub, register)
+	if eventIdleDelay(fallback.hints) != eventUnwatchedRecheck {
+		t.Fatal("temporarily unwatched subscription must keep polling")
+	}
+	current.close()
+	fallback.acquire(sub, register) // The next fallback poll can claim the released slot.
+	if eventIdleDelay(fallback.hints) != eventIdleRecheck {
+		t.Fatal("subscription did not return to hint-driven idle checks")
+	}
+	fallback.acquire(sub, register)
+	fallback.close()
+	fallback.close()
+	if watchCalls != 3 || releaseCalls != 2 {
+		t.Fatalf("registrations=%d releases=%d", watchCalls, releaseCalls)
+	}
+}
