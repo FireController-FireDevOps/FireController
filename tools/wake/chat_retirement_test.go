@@ -34,17 +34,19 @@ func TestCodexRetirementAndRestoreAcrossPolls(t *testing.T) {
 		shared        bool
 		manualArchive bool
 		failedWrite   bool
+		unenrolled    bool
 	}{
 		{name: "ordinary"},
 		{name: "shared across projects", shared: true},
 		{name: "preexisting archive", manualArchive: true},
 		{name: "lost command response", failedWrite: true},
+		{name: "no host wake claim", unenrolled: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			loc := client.WakeLocation{Kind: "codex", Target: lifecycleTestChat, Host: "desktop"}
+			loc := client.WakeLocation{Kind: "codex", Target: lifecycleTestChat, Host: "desktop", HostWake: !tc.unenrolled}
 			f := &lifecycleFixture{
 				workers: map[string]client.Worker{"retiring": {ID: "retiring"}, "previously-retired": {ID: "previously-retired", Retired: true}},
-				claims:  map[string]client.WakeLocation{"retiring": loc, "previously-retired": {Kind: "codex", Target: "01a269e4-ac27-7e73-83b5-8acd389e6482", Host: "desktop"}},
+				claims:  map[string]client.WakeLocation{"retiring": loc, "previously-retired": {Kind: "codex", Target: "01a269e4-ac27-7e73-83b5-8acd389e6482", Host: "desktop", HostWake: true}},
 			}
 			managed := &chatRetirementProject{key: "project1", manage: true, service: f}
 			other := &lifecycleFixture{
@@ -92,13 +94,18 @@ func TestCodexRetirementAndRestoreAcrossPolls(t *testing.T) {
 			if err := poll(true, true); (err != nil) != tc.failedWrite {
 				t.Fatal("unexpected archive outcome", err)
 			}
-			if err := poll(true, true); err != nil || !archived {
+			wantArchived := !tc.unenrolled
+			if err := poll(true, true); err != nil || archived != wantArchived {
 				t.Fatal("retirement did not settle", err)
 			}
 			if err := poll(false, true); err != nil {
 				t.Fatal(err)
 			}
-			if tc.manualArchive {
+			if tc.unenrolled {
+				if len(actions) != 0 || archived {
+					t.Fatal("changed a chat without a host wake claim", actions)
+				}
+			} else if tc.manualArchive {
 				if len(actions) != 0 || !archived {
 					t.Fatal("changed an archive the helper did not own", actions)
 				}

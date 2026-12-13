@@ -133,16 +133,16 @@ func TestWorkerRetirementForwardsControllerNoticeToProjectContact(t *testing.T) 
 	}
 }
 
-func TestClaudeWorkerLifecycleNotifiesContact(t *testing.T) {
+func TestWorkerChatLifecycleNotifiesContact(t *testing.T) {
 	for _, tc := range []struct {
 		name, kind, host, target, contact string
-		wantNotice                        bool
+		peerClaim, wantNotice             bool
 	}{
-		{name: "Claude Code", kind: "claude", host: "desktop", target: "906f8301-1e2c-4b9b-90d1-1af5224fe596", contact: "other", wantNotice: true},
-		{name: "Claude routine", kind: "routine", target: "trig_archive_fixture", contact: "other", wantNotice: true},
-		{name: "no contact", kind: "claude", host: "desktop", target: "local-claude-session"},
-		{name: "contact is the worker", kind: "claude", host: "desktop", target: "local-claude-session", contact: "self"},
-		{name: "Codex", kind: "codex", host: "desktop", target: "codex-session", contact: "other"},
+		{name: "routine", kind: "routine", target: "trig_archive_fixture", contact: "other", wantNotice: true},
+		{name: "no contact", kind: "routine", target: "trig_archive_fixture"},
+		{name: "contact is the worker", kind: "routine", target: "trig_archive_fixture", contact: "self"},
+		{name: "helper claim", kind: "codex", host: "desktop", target: "906f8301-1e2c-4b9b-90d1-1af5224fe596", contact: "other"},
+		{name: "same kind without enrollment", kind: "codex", host: "desktop", target: "906f8301-1e2c-4b9b-90d1-1af5224fe596", contact: "other", peerClaim: true, wantNotice: true},
 		{name: "unclaimed", contact: "other"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -156,7 +156,11 @@ func TestClaudeWorkerLifecycleNotifiesContact(t *testing.T) {
 				retirementJSON(t, f, "PUT", base+"/roles/contact", f.admin, "", map[string]any{"expected_revision": 0, "worker_id": contact}, 200)
 			}
 			if tc.kind != "" {
-				retirementJSON(t, f, "PUT", path+"/wake-location", f.admin, worker, map[string]string{"kind": tc.kind, "host": tc.host, "target": tc.target}, 200)
+				claimant := worker
+				if tc.peerClaim {
+					claimant = contact
+				}
+				retirementJSON(t, f, "PUT", path+"/wake-location", f.admin, claimant, map[string]string{"kind": tc.kind, "host": tc.host, "target": tc.target}, 200)
 			}
 			readInbox := func(path string) map[string]any {
 				t.Helper()
@@ -175,24 +179,24 @@ func TestClaudeWorkerLifecycleNotifiesContact(t *testing.T) {
 			}
 			for cycle := range cycles {
 				for _, transition := range []struct{ action, outcome, body string }{
-					{"retire", "retired", fmt.Sprintf("Claude worker retired: Retiring (%s). Archive its Claude session %s with archive_session.", worker, tc.target)},
-					{"restore", "restored", fmt.Sprintf("Claude worker restored: Retiring (%s). Unarchive its Claude session %s with unarchive_session.", worker, tc.target)},
+					{"retire", "retired", fmt.Sprintf("Worker retired: Retiring (%s). Its chat (%s, %s) is no longer needed; archive it if your client allows.", worker, tc.kind, tc.target)},
+					{"restore", "restored", fmt.Sprintf("Worker restored: Retiring (%s). Its chat (%s, %s) is needed again; restore it if your client allows.", worker, tc.kind, tc.target)},
 				} {
 					key := fmt.Sprintf("%s-%d", transition.action, cycle)
 					mutate := func(key string, status int) map[string]any {
 						t.Helper()
 						return require(t, request(f.handler, "POST", path+"/"+transition.action, f.admin, key, "", `{}`), status)
 					}
-					if tc.kind == "claude" && tc.wantNotice && cycle == 0 {
+					if tc.kind == "routine" && tc.wantNotice && cycle == 0 {
 						before := count(t, f.store, "events")
-						if _, err := f.store.DB().Exec(`CREATE TRIGGER refuse_claude_notice BEFORE INSERT ON inbox_messages WHEN NEW.origin_kind='controller' BEGIN SELECT RAISE(ABORT,'synthetic Controller notice failure'); END`); err != nil {
+						if _, err := f.store.DB().Exec(`CREATE TRIGGER refuse_chat_notice BEFORE INSERT ON inbox_messages WHEN NEW.origin_kind='controller' BEGIN SELECT RAISE(ABORT,'synthetic Controller notice failure'); END`); err != nil {
 							t.Fatal(err)
 						}
 						mutate(key, 500)
 						if got := retirementStatus(t, f, path+"/retirement", f.admin); got.Retired != (transition.action == "restore") || count(t, f.store, "events") != before || count(t, f.store, "inbox_messages") != wantMessages {
 							t.Fatal("failed notice did not roll back the worker transition", got)
 						}
-						if _, err := f.store.DB().Exec(`DROP TRIGGER refuse_claude_notice`); err != nil {
+						if _, err := f.store.DB().Exec(`DROP TRIGGER refuse_chat_notice`); err != nil {
 							t.Fatal(err)
 						}
 					}

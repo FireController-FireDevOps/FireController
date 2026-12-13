@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/FireController-FireDevOps/FireController/internal/client"
+	"github.com/FireController-FireDevOps/FireController/internal/core"
 	"github.com/FireController-FireDevOps/FireController/internal/profile"
 )
 
@@ -240,7 +241,7 @@ func reconcileWorkerChat(ctx context.Context, host string, service chatRetiremen
 		return err
 	}
 	target := strings.ToLower(loc.Target)
-	if loc.Kind != "codex" || !strings.EqualFold(loc.Host, host) || !codexChatID.MatchString(target) || state.Target != "" && state.Target != target {
+	if !core.WakeHelperManagesChatArchive(loc.Kind, loc.HostWake) || !strings.EqualFold(loc.Host, host) || !codexChatID.MatchString(target) || state.Target != "" && state.Target != target {
 		// The worker may have changed its claim since retirement. Leave
 		// that earlier chat in the user's archive.
 		return save(chatRetirement{Retired: state.Retired})
