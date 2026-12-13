@@ -23,6 +23,11 @@ class MakeCheckTest(unittest.TestCase):
             "    calls.write('lock\\n')\n"
             "sys.exit(subprocess.call(sys.argv[sys.argv.index('--') + 1:]))\n"
         )
+        (self.root / "tools/ci/test_marker.py").write_text(
+            "from pathlib import Path\n"
+            "with Path('calls').open('a') as calls:\n"
+            "    calls.write('ci-selection\\n')\n"
+        )
         for name in ("go", "gofmt", "actionlint", "npm"):
             command = self.root / name
             command.write_text(f'#!/bin/sh\nprintf "%s\\n" "{name} $*" >> calls\n')
@@ -48,14 +53,38 @@ class MakeCheckTest(unittest.TestCase):
         self.assertIn("npm run docs:check", output)
         self.assertFalse((self.root / "calls").exists())
 
-    def test_check_test_shares_one_race_and_vet_run(self):
+    def read_steps(self, *args):
         calls = self.root / "calls"
-        for args in (("check",), ("check", "test"), ("-j2", "check", "test"), ("-j2", "test", "check"), ("test",)):
+        calls.unlink(missing_ok=True)
+        self.make(*args)
+        steps = calls.read_text().splitlines()
+        return sorted(s.split(" -", 1)[0].rstrip() if s.startswith(("go test -race ", "actionlint -")) else s.rstrip() for s in steps)
+
+    def test_check_shares_all_explicit_check_steps(self):
+        goals = ("check-steps", "workflow-check", "ci-selection-check", "browser-check", "fmt-check", "test", "docs-check", "test-race", "vet")
+        expected = sorted(("lock", "actionlint", "ci-selection", "npm --prefix webapp run check", "gofmt -l cmd internal tools", "go test", "go vet ./...", "npm run docs:check"))
+        for args in (("check",), ("-j2", "check", "test-race"), ("-j2", "test-race", "check"), ("-j4", "check", *goals), ("-j4", *goals, "check")):
             with self.subTest(args=args):
-                calls.unlink(missing_ok=True)
-                self.make(*args)
-                steps = calls.read_text().splitlines()
-                self.assertEqual(sum(s.startswith("go test -race ") for s in steps), 1, steps)
-                self.assertEqual(sum(s.startswith("go vet ") for s in steps), 1, steps)
-                self.assertEqual(steps.count("lock"), int("check" in args), steps)
-                self.assertEqual(steps.count("npm run docs:check"), int("check" in args), steps)
+                self.assertEqual(self.read_steps(*args), expected)
+
+    def test_check_steps_still_work_without_check(self):
+        expected = {
+            "workflow-check": ["actionlint"],
+            "ci-selection-check": ["ci-selection"],
+            "browser-check": ["npm --prefix webapp run check"],
+            "fmt-check": ["gofmt -l cmd internal tools"],
+            "test": ["go test", "go vet ./..."],
+            "test-race": ["go test"],
+            "vet": ["go vet ./..."],
+            "docs-check": ["npm run docs:check"],
+        }
+        for goal, steps in expected.items():
+            with self.subTest(goal=goal):
+                self.assertEqual(self.read_steps(goal), sorted(steps))
+        self.assertEqual(self.read_steps("check-steps"), sorted(s for goal, steps in expected.items() if goal not in {"test-race", "vet"} for s in steps))
+
+    def test_check_does_not_swallow_an_unrelated_goal(self):
+        steps = self.read_steps("-j2", "check", "build")
+        self.assertEqual(steps.count("lock"), 1)
+        self.assertEqual(steps.count("npm --prefix webapp run build"), 1)
+        self.assertEqual(sum(s.startswith("go build ") for s in steps), 3)

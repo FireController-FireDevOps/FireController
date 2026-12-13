@@ -17,7 +17,13 @@ CHECK_MACHINE_LOCK = $(if $(findstring n,$(filter-out --%,$(firstword $(MAKEFLAG
 check:
 	$(CHECK_MACHINE_LOCK) $(MAKE) check-steps
 
-check-steps: workflow-check ci-selection-check browser-check fmt-check test docs-check
+# When check is explicitly requested, its locked submake owns the complete
+# check graph. Extra check-step goals in this parent must not run outside it.
+CHECK_STEPS := workflow-check ci-selection-check browser-check fmt-check test docs-check
+ifneq ($(filter check,$(MAKECMDGOALS)),)
+check-steps $(CHECK_STEPS) test-race vet: check
+else
+check-steps: $(CHECK_STEPS)
 
 # actionlint v1.7.12 lacks GitHub concurrency.queue (upstream #657).
 # CI selection validates workflow supersession and the absence of shared job lanes; every other lint error remains fatal.
@@ -30,34 +36,30 @@ ci-selection-check:
 fmt-check:
 	@files="$$($(GOFMT) -l cmd internal tools)" || exit $$?; if [ -n "$$files" ]; then printf '%s\n' "$$files"; exit 1; fi
 
-# check-steps already runs test in the locked submake. Share that execution
-# when both public goals are requested, regardless of their order.
-ifneq ($(filter check,$(MAKECMDGOALS)),)
-test: check
-else
 test: test-race
 	$(MAKE) vet
-endif
 
 test-race:
 	$(GO) test -race -p=2 -timeout='$(GO_TEST_TIMEOUT)' -run '$(GO_TEST_RUN)' $(GO_TEST_PACKAGES)
 
-test-changed:
-	GO="$(GO)" python3 tools/ci/go-tests.py changed --base '$(RACE_BASE)' --timeout '$(GO_TEST_TIMEOUT)' $(if $(filter 1,$(GO_TEST_TMPFS)),--tmpfs)
-
 vet:
 	$(GO) vet $(GO_TEST_PACKAGES)
-
-build: browser-build
-	CGO_ENABLED=0 $(GO) build -trimpath -o bin/fc ./cmd/fc
-	CGO_ENABLED=0 $(GO) build -trimpath -o bin/fcd ./cmd/fcd
-	CGO_ENABLED=0 $(GO) build -trimpath -o bin/fcmcp ./cmd/fcmcp
 
 docs-check:
 	npm run docs:check
 
 browser-check:
 	npm --prefix webapp run check
+
+endif
+
+test-changed:
+	GO="$(GO)" python3 tools/ci/go-tests.py changed --base '$(RACE_BASE)' --timeout '$(GO_TEST_TIMEOUT)' $(if $(filter 1,$(GO_TEST_TMPFS)),--tmpfs)
+
+build: browser-build
+	CGO_ENABLED=0 $(GO) build -trimpath -o bin/fc ./cmd/fc
+	CGO_ENABLED=0 $(GO) build -trimpath -o bin/fcd ./cmd/fcd
+	CGO_ENABLED=0 $(GO) build -trimpath -o bin/fcmcp ./cmd/fcmcp
 
 browser-build:
 	npm --prefix webapp run build
