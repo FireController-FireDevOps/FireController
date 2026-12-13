@@ -18,6 +18,7 @@ import contextlib
 import fcntl
 import json
 import os
+import select
 import signal
 import subprocess
 import sys
@@ -135,6 +136,42 @@ def held(label, out=sys.stderr):
                     meta.unlink()
 
 
+@contextlib.contextmanager
+def _child_completion(pid):
+    """Report exit without reaping the group leader."""
+    waitid = getattr(os, "waitid", None)
+    if waitid is not None:
+        yield lambda: waitid(os.P_PID, pid, os.WEXITED | os.WNOHANG | os.WNOWAIT) is not None
+        return
+    # macOS Python before 3.13 has kqueue but no os.waitid.
+    with select.kqueue() as queue:
+        event = select.kevent(
+            pid, filter=select.KQ_FILTER_PROC,
+            flags=select.KQ_EV_ADD | select.KQ_EV_ONESHOT,
+            fflags=select.KQ_NOTE_EXIT,
+        )
+        try:
+            queue.control([event], 0, 0)
+        except ProcessLookupError:
+            # Our only child may already have exited. We never reaped it.
+            yield lambda: True
+        else:
+            yield lambda: bool(queue.control(None, 1, 0))
+
+
+def _stop_owned(child, signum):
+    with contextlib.suppress(ProcessLookupError):
+        os.killpg(child.pid, signum)
+    # The leader may finish before the rest of its workload. Keep its PID
+    # reserved throughout grace and the final group signal.
+    grace_end = time.monotonic() + CANCEL_GRACE_SECONDS
+    while (remaining := grace_end - time.monotonic()) > 0:
+        time.sleep(remaining)
+    with contextlib.suppress(ProcessLookupError):
+        os.killpg(child.pid, signal.SIGKILL)
+    child.wait()
+
+
 def _run_owned(command):
     """Keep an owned workload group inside the lock through cancellation."""
     interrupted = None
@@ -152,26 +189,19 @@ def _run_owned(command):
         if interrupted is not None:
             return 128 + interrupted
         child = subprocess.Popen(command, start_new_session=True)
-        # Keep the leader unreaped until any group signalling is complete.
-        # This pins its PID so group cancellation cannot hit a recycled group.
-        while interrupted is None:
-            ended = os.waitid(os.P_PID, child.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT)
-            if ended is not None:
-                if interrupted is None:
-                    return child.wait()
-                break
-            time.sleep(CHILD_POLL_SECONDS)
-        with contextlib.suppress(ProcessLookupError):
-            os.killpg(child.pid, interrupted)
-        # The leader may finish before its children; do not release the lock
-        # just because the leader has exited. Give the group bounded grace,
-        # then stop any remaining workload before undoing the lock.
-        grace_end = time.monotonic() + CANCEL_GRACE_SECONDS
-        while (remaining := grace_end - time.monotonic()) > 0:
-            time.sleep(remaining)
-        with contextlib.suppress(ProcessLookupError):
-            os.killpg(child.pid, signal.SIGKILL)
-        child.wait()
+        try:
+            with _child_completion(child.pid) as ended:
+                while interrupted is None:
+                    if ended():
+                        break
+                    time.sleep(CHILD_POLL_SECONDS)
+        except OSError:
+            # A platform watcher failure must not release a live workload.
+            _stop_owned(child, interrupted or signal.SIGTERM)
+            raise
+        if interrupted is None:
+            return child.wait()
+        _stop_owned(child, interrupted)
         return 128 + interrupted
     finally:
         for signum, handler in handlers.items():

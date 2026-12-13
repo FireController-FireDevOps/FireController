@@ -4,13 +4,38 @@ import signal
 import subprocess
 import sys
 import tempfile
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
 import unittest
 from pathlib import Path
+
+import machine_lock
 
 TOOL = Path(__file__).with_name("machine_lock.py")
 
 
 class MachineLockCancellationTest(unittest.TestCase):
+    def test_macos_watcher_observes_exit_without_waitpid(self):
+        event = object()
+        queue = Mock()
+        queue.__enter__ = Mock(return_value=queue)
+        queue.__exit__ = Mock(return_value=False)
+        selectors_api = SimpleNamespace(
+            kqueue=lambda: queue, kevent=Mock(return_value=event),
+            KQ_FILTER_PROC=1, KQ_EV_ADD=2, KQ_EV_ONESHOT=4, KQ_NOTE_EXIT=8,
+        )
+        for registration in ([], ProcessLookupError()):
+            with self.subTest(registration=registration):
+                queue.control.reset_mock()
+                queue.control.side_effect = [registration, [], [event]]
+                with patch.object(machine_lock.os, "waitid", None, create=True), patch.object(machine_lock, "select", selectors_api):
+                    with machine_lock._child_completion(42) as ended:
+                        if not isinstance(registration, ProcessLookupError):
+                            self.assertFalse(ended())
+                        self.assertTrue(ended())
+                selectors_api.kevent.assert_called_with(42, filter=1, flags=6, fflags=8)
+                queue.control.assert_any_call([event], 0, 0)
+
     def test_cancelled_workload_observes_lock_before_it_exits(self):
         with tempfile.TemporaryDirectory() as tmp:
             env = {k: v for k, v in os.environ.items() if not k.startswith("FIRECONTROLLER_MACHINE_LOCK") and k != "CI"}
