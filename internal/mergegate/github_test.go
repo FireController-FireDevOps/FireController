@@ -414,15 +414,17 @@ func TestGitHubAppCanRetryUnconfirmedRevocation(t *testing.T) {
 }
 
 func TestGitHubAppRevokedComparisonCanSupplyHeadFallback(t *testing.T) {
-	check := Check{SHA: githubTestSHA, ExternalID: "comparison-5", Conclusion: "failure", Summary: "Revoked"}
-	client := newGitHubTestFixture(t, func(request *http.Request) (*http.Response, error) {
-		if request.Method != http.MethodGet {
-			t.Fatal("attempted to overwrite the revoked comparison")
+	for _, conclusion := range []string{"", "failure"} {
+		check := Check{SHA: githubTestSHA, ExternalID: "comparison-5", Conclusion: conclusion, Summary: "Revoked"}
+		client := newGitHubTestFixture(t, func(request *http.Request) (*http.Response, error) {
+			if request.Method != http.MethodGet {
+				t.Fatal("attempted to overwrite the revoked comparison")
+			}
+			return githubTestInventory(t, githubTestStatus(check)), nil
+		})
+		if err := client.app.Publish(t.Context(), "owner/repo", headCheck(5, githubTestSHA)); err != nil {
+			t.Fatal(err)
 		}
-		return githubTestInventory(t, githubTestStatus(check)), nil
-	})
-	if err := client.app.Publish(t.Context(), "owner/repo", headCheck(5, githubTestSHA)); err != nil {
-		t.Fatal(err)
 	}
 }
 

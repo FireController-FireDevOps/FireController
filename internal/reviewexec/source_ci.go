@@ -334,6 +334,20 @@ func summarizeSourceCI(o reviewprovider.CIObservation) SourceCISummary {
 	return s
 }
 
+// CIWaitingForRequiredWorkflow recognizes a missing required check while a
+// workflow for the selected commit is still active.
+func CIWaitingForRequiredWorkflow(o reviewprovider.CIObservation) bool {
+	if o.Actions == nil || o.State != "unproven" || summarizeSourceCI(o).Reason != "ci_required_check_missing" {
+		return false
+	}
+	for _, run := range o.Actions.Runs {
+		if run.Status != "completed" && run.Event != "workflow_dispatch" && run.Event != "workflow_run" {
+			return true
+		}
+	}
+	return false
+}
+
 // ReadSourceCIAssessment performs one authorized local snapshot read. Current
 // source configuration and the latest completed comparison govern applicability;
 // old CI counts remain informational when either binding has changed.

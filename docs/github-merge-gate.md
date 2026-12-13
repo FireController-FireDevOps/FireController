@@ -14,6 +14,8 @@ A pass uses one bounded open-PR page for each inventory, limits the proof phase 
 
 When FireController review evidence holds a front PR, the GitHub status description names the PR and the specific reason in plain language. This also applies when the final proof recheck finds a hold. A failed evidence read gets a generic read-error message. Descriptions fit GitHub's 140-character limit and are shortened at a UTF-8 character boundary when needed.
 
+The gate reports `pending` while it waits for required CI, review rounds, running reviews, or review results. It reports `failure` for a failed required CI check, an open routed finding or source obligation, or a review configuration or policy error. A GitHub rule requiring this status blocks on either state. The gate confirms a blocking `pending` status before its first success on a comparison.
+
 ## Configuration
 
 Install a dedicated GitHub App on the selected repositories with **Commit statuses: Read and write**. The App publishes status. Source, executable review and GitHub Actions observation use the private native review catalog already configured for the project. Use owner-private regular files with absolute paths for the JSON config and PEM key. Give the App a unique identity and use one installation per configured daemon. Values below are examples.
@@ -43,7 +45,7 @@ On the reference Kubernetes host, stage both files owner-private for the control
 
 ## Rollout and rollback
 
-1. Qualify an isolated repository and an equivalent GitHub rule first. Confirm the App source, that a PR with no gate status is blocked, exact synthetic SHA precedence in GitHub's merge box, and failure → success → failure on the same comparison. Test force push, base advance, retargeting the next PR to the default branch, same head on two PRs, unresolved findings, queue removal and daemon restart. Keep the status advisory until qualification passes.
+1. Qualify an isolated repository and an equivalent GitHub rule first. Confirm the App source, that a PR with no gate status is blocked, exact synthetic SHA precedence in GitHub's merge box, and the pending, success and failure transitions on the same comparison. Test force push, base advance, retargeting the next PR to the default branch, same head on two PRs, unresolved findings, queue removal and daemon restart. Keep the status advisory until qualification passes.
 2. Deploy the daemon with private configuration and observe a controlled pass. Pin the expected App source for the new required status on the project's default branch and apply rules without unwanted bypass. Preserve human review, thread resolution and other protection. Keep the native CI contexts required alongside the gate. Each merge moves the next PR to the front, which needs fresh proof. Treat develop rollout as a separate decision.
 3. Retain the existing branch protections while investigating an unavailable controller. When retiring the feature, verify replacement rules and settle published approvals before removing daemon configuration, the journal or the App installation. A restored datastore does not reconcile previously published GitHub status state.
 

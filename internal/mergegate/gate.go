@@ -65,7 +65,7 @@ func headCheck(repo int64, sha string) Check {
 }
 
 func comparisonCheck(repo int64, sha string) Check {
-	return Check{SHA: sha, ExternalID: fmt.Sprintf("%s%d:%s", comparisonClaim, repo, sha), Conclusion: "failure", Summary: pendingEvidence}
+	return Check{SHA: sha, ExternalID: fmt.Sprintf("%s%d:%s", comparisonClaim, repo, sha), Summary: pendingEvidence}
 }
 
 func targetFor(repo reviewprovider.Repository, pull reviewprovider.MergeGatePull) reviewprovider.CITarget {
@@ -90,8 +90,13 @@ func observeCandidate(ctx context.Context, source Source, target reviewprovider.
 type pullDecision struct {
 	number int64
 	check  Check
-	held   string
+	hold   gateHold
 	basis  string
+}
+
+type gateHold struct {
+	message string
+	failed  bool
 }
 
 func pullBasis(project reviewexec.MergeGateProject, cfg Project, pull reviewprovider.MergeGatePull) string {
@@ -108,15 +113,16 @@ func pullBasis(project reviewexec.MergeGateProject, cfg Project, pull reviewprov
 	return fmt.Sprintf("%x", sha256.Sum256(data))
 }
 
-func reviewHold(ctx context.Context, store ReviewStore, project reviewexec.MergeGateProject, number int64, readFailure string) string {
+func reviewHold(ctx context.Context, store ReviewStore, project reviewexec.MergeGateProject, number int64, readFailure string) gateHold {
 	reasons, err := store.MergeGateReviewReasons(ctx, project, number)
 	if err != nil {
-		return readFailure
+		return gateHold{message: readFailure}
 	}
 	if len(reasons) == 0 {
-		return ""
+		return gateHold{}
 	}
 
+	failed := false
 	messages := make([]string, 0, len(reasons))
 	for _, reason := range reasons {
 		var message string
@@ -129,27 +135,31 @@ func reviewHold(ctx context.Context, store ReviewStore, project reviewexec.Merge
 			message = "a review is running or queued"
 		case "routed_findings_pending":
 			message = "routed findings are waiting"
+			failed = true
 		case "source_obligations_pending":
 			message = "review obligations are open"
+			failed = true
 		case "review_configuration_changed":
 			message = "review configuration or policy changed during proof"
+			failed = true
 		case "review_policy_unconfigured":
 			message = "review policy is missing or incomplete"
+			failed = true
 		default:
 			message = "FireController reported an unrecognized review hold"
 		}
 		messages = append(messages, message)
 	}
-	return fmt.Sprintf("PR #%d — %s", number, strings.Join(messages, ", "))
+	return gateHold{message: fmt.Sprintf("PR #%d — %s", number, strings.Join(messages, ", ")), failed: failed}
 }
 
 func evaluate(ctx context.Context, store ReviewStore, inv inventory, config Project, pull reviewprovider.MergeGatePull) pullDecision {
 	d := pullDecision{number: pull.Number, basis: inv.bases[pull.Number]}
 	target := targetFor(inv.repo, pull)
-	ciHold := fmt.Sprintf("native CI is unproven or unsatisfied for #%d", pull.Number)
+	unproven := gateHold{message: fmt.Sprintf("native CI is unproven for #%d", pull.Number)}
 	sha := observeCandidate(ctx, inv.source, target)
 	if sha == "" {
-		d.held = ciHold
+		d.hold = unproven
 		// An inventory hint can revoke a status, but only a verified test
 		// merge can authorize a new status or a successful result.
 		if pull.MergeHint != "" && pull.MergeHint != pull.HeadSHA {
@@ -159,14 +169,26 @@ func evaluate(ctx context.Context, store ReviewStore, inv inventory, config Proj
 		return d
 	}
 	d.check = comparisonCheck(inv.repo.ID, sha)
-	d.held = reviewHold(ctx, store, inv.project, pull.Number, "FireController review evidence could not be read")
-	if d.held != "" {
+	d.hold = reviewHold(ctx, store, inv.project, pull.Number, "FireController review evidence could not be read")
+	if d.hold.message != "" {
 		return d
 	}
 	proof, err := inv.source.ObserveMergeGateCI(ctx, target, config.Branch, config.NativeChecks, CheckName)
-	if err != nil || proof.State != "satisfied" || proof.Target != target || proof.Candidate == nil ||
+	if err != nil || proof.Target != target || proof.Candidate == nil ||
 		!exactMerge(*proof.Candidate, target) || proof.Candidate.MergeSHA != sha {
-		d.held = ciHold
+		d.hold = unproven
+		return d
+	}
+	switch {
+	case proof.State == "satisfied":
+	case proof.State == "failed" || slices.ContainsFunc(proof.Assessment.Checks, func(check reviewprovider.RequiredCIAssessmentCheck) bool {
+		return check.State == "failed"
+	}):
+		d.hold = gateHold{message: fmt.Sprintf("required native CI failed for #%d", pull.Number), failed: true}
+	case proof.State == "pending" || reviewexec.CIWaitingForRequiredWorkflow(proof):
+		d.hold = gateHold{message: fmt.Sprintf("required native CI is still running or queued for #%d", pull.Number)}
+	default:
+		d.hold = unproven
 	}
 	return d
 }
@@ -200,8 +222,8 @@ func (r *Reconciler) Reconcile(ctx context.Context, store ReviewStore, sources f
 	}
 	for i := range decisions {
 		d := &decisions[i]
-		if d.held == "" {
-			d.held = reviewHold(readCtx, store, inv.project, d.number, "FireController review evidence could not be reread during proof")
+		if d.hold.message == "" {
+			d.hold = reviewHold(readCtx, store, inv.project, d.number, "FireController review evidence could not be reread during proof")
 		}
 	}
 	if readCtx.Err() != nil {
@@ -210,7 +232,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, store ReviewStore, sources f
 	statuses := comparisonStatuses(decisions)
 	keep := make(map[string]bool, len(statuses))
 	for sha, status := range statuses {
-		keep[sha] = status.held == "" && r.ledger[sha].ExternalID == status.check.ExternalID &&
+		keep[sha] = status.hold.message == "" && r.ledger[sha].ExternalID == status.check.ExternalID &&
 			r.bases[sha] == strings.Join(status.bases, ",")
 	}
 	if err := r.revoke(ctx, publisher, inv.repo.FullName, keep); err != nil {
@@ -221,21 +243,24 @@ func (r *Reconciler) Reconcile(ctx context.Context, store ReviewStore, sources f
 	}
 	for _, status := range statuses {
 		check := status.check
-		if status.held != "" {
-			check.Summary = "Held: " + status.held + "."
+		if status.hold.message != "" {
+			check.Summary = "Held: " + status.hold.message + "."
+			if status.hold.failed {
+				check.Conclusion = "failure"
+			}
 			if err := publisher.Publish(ctx, inv.repo.FullName, check); err != nil {
 				return err
 			}
 		}
 	}
 	for sha, status := range statuses {
-		if status.held != "" {
+		if status.hold.message != "" {
 			continue
 		}
 		check := status.check
 		if !keep[sha] {
-			// Establish status ownership before a success can have an
-			// ambiguous provider outcome.
+			// Establish ownership with a confirmed, blocking pending status
+			// before a success can have an ambiguous provider outcome.
 			if err := publisher.Publish(ctx, inv.repo.FullName, check); err != nil {
 				return err
 			}
@@ -259,7 +284,7 @@ type comparisonStatus struct {
 	check   Check
 	firstPR int64
 	bases   []string
-	held    string
+	hold    gateHold
 }
 
 // GitHub stores one status per SHA and context. One PR's passing result
@@ -277,8 +302,8 @@ func comparisonStatuses(decisions []pullDecision) map[string]comparisonStatus {
 		}
 		status.check.OnlyExisting = status.check.OnlyExisting && d.check.OnlyExisting
 		status.bases = append(status.bases, d.basis)
-		if status.held == "" {
-			status.held = d.held
+		if status.hold.message == "" || d.hold.failed && !status.hold.failed {
+			status.hold = d.hold
 		}
 		statuses[sha] = status
 	}
@@ -405,7 +430,7 @@ func (r *Reconciler) revoke(ctx context.Context, publisher Publisher, repo strin
 		if keep[sha] {
 			continue
 		}
-		check.Conclusion, check.Summary, check.OnlyExisting = "failure", unselected, true
+		check.Conclusion, check.Summary, check.OnlyExisting = "", unselected, true
 		if err := publisher.Publish(ctx, repo, check); err != nil {
 			failures = append(failures, err)
 		} else {

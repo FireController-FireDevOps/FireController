@@ -158,7 +158,7 @@ func (a *GitHubApp) Publish(ctx context.Context, repo string, check Check) error
 		// A former synthetic comparison may later appear as a PR head. Its
 		// already-revoked App status supplies the same blocking fallback.
 		if check.Conclusion != "success" && strings.HasPrefix(check.ExternalID, "fc-head-v1:") &&
-			current.Creator == a.actor && current.Context == desired.Context && current.State == "failure" {
+			current.Creator == a.actor && current.Context == desired.Context && (current.State == "pending" || current.State == "failure") {
 			return nil
 		}
 		return errors.New("GitHub merge gate context is owned by a different status claim")
