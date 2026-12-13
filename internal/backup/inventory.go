@@ -240,7 +240,7 @@ type tableVersion struct {
 
 // Fixed application schema bounds are intentionally independent of migration
 // execution. Inspection never opens a Store or installs/rewrites a schema.
-var supportedDomains = map[string]int{inbox.RolesDomain: 1, reviews.QueueMembershipDomain: 2, instancehealth.Domain: instancehealth.SchemaVersion, "event_assignment_index": core.EventAssignmentIndexSchemaVersion, "event_assignment_expiry_index": core.EventAssignmentExpiryIndexSchemaVersion, "event_message_send_index": core.EventMessageSendIndexSchemaVersion, "event_review_observed_index": core.EventReviewObservedIndexSchemaVersion, reviewexec.ReviewObservedEventIndexDomain: 1, "review_queue_priority": 1, "review_scheduling": 2, "review_intent_rebindings": 1, "review_selection_decision_history": 1, "review_hosted_continuations": 1, "review_source_retries": 2, reviews.ExternalHostedIdentityDomain: 1, coordimport.Domain: coordimport.SchemaVersion, opvars.Domain: 1, tracking.Domain: 1, reviews.ActiveQueueProjectionDomain: 3, reviews.ActivityIndexDomain: 1, reviews.RunOrderBasisDomain: 1, reviews.CurrentNonworkerFrontDomain: 1, reviews.QueueWindowCacheDomain: 1, "review_retention_indexes": 1, "review_hosted_request_times": 1, "review_notifications": 1, "project_handles": 1, "worker_display_order": 1, "review_fronts": 1, "project_management": 1, "worker_retirements": 1, "review_selection": 1, "review_adoption_obligations": 2, "review_round_adoption": 1, "review_rounds": 6, "review_comparison": 2, "review_route_policy": 2, "review_applicability": 1, "public_site": 1, presentation.Domain: presentation.SchemaVersion, "project_map": 12, "jobs": jobs.SchemaVersion, jobs.ProgressRetentionDomain: 1, jobs.AssignmentProvenanceDomain: 1, "inbox": inbox.WorkerCreationSchemaVersion, "reviews": reviews.ReviewTopologySchemaVersion, "review_policy": 1, "review_execution": 12, "review_source_refusals": 4, "review_execution_indexes": 4, "review_evidence": 6, "review_hosted_submission_evidence": 1, "review_adjudication": 2, "review_source_refresh": 3, "review_checkpoint_publication": 1, "managed_backups": 1, "managed_backup_publications": 1, "recovery_history": 1, managedRetentionDomain: 1, managedUnusableDomain: 1}
+var supportedDomains = map[string]int{inbox.RolesDomain: 1, reviews.QueueMembershipDomain: 2, instancehealth.Domain: instancehealth.SchemaVersion, "event_assignment_index": core.EventAssignmentIndexSchemaVersion, "event_assignment_expiry_index": core.EventAssignmentExpiryIndexSchemaVersion, "event_message_send_index": core.EventMessageSendIndexSchemaVersion, "event_review_observed_index": core.EventReviewObservedIndexSchemaVersion, reviewexec.ReviewObservedEventIndexDomain: 1, "review_queue_priority": 1, "review_scheduling": 2, "review_intent_rebindings": 1, "review_selection_decision_history": 1, "review_hosted_continuations": 1, "review_source_retries": 2, reviews.ExternalHostedIdentityDomain: 1, coordimport.Domain: coordimport.SchemaVersion, opvars.Domain: 1, tracking.Domain: 1, reviews.ActiveQueueProjectionDomain: 3, reviews.ActivityIndexDomain: 1, reviews.RunOrderBasisDomain: 1, reviews.CurrentNonworkerFrontDomain: 1, reviews.QueueWindowCacheDomain: 1, "review_retention_indexes": 1, "review_hosted_request_times": 1, "review_notifications": 1, "project_handles": 1, "worker_display_order": 1, "review_fronts": 1, "project_management": 1, "worker_retirements": 1, "review_selection": 1, "review_adoption_obligations": 2, "review_round_adoption": 1, "review_rounds": 6, "review_comparison": 2, "review_route_policy": 2, "review_applicability": 1, "public_site": 1, presentation.Domain: presentation.SchemaVersion, "project_map": 12, "jobs": jobs.SchemaVersion, jobs.ProgressRetentionDomain: 1, jobs.AssignmentProvenanceDomain: 1, "inbox": inbox.WorkerCreationSchemaVersion, "reviews": reviews.ReviewRetirementOwnershipSchemaVersion, "review_policy": 1, "review_execution": 12, "review_source_refusals": 4, "review_execution_indexes": 4, "review_evidence": 6, "review_hosted_submission_evidence": 1, "review_adjudication": 2, "review_source_refresh": 3, "review_checkpoint_publication": 1, "managed_backups": 1, "managed_backup_publications": 1, "recovery_history": 1, managedRetentionDomain: 1, managedUnusableDomain: 1}
 var tables = map[string]tableVersion{
 	"worker_wake_locations":             {"jobs", 14, "project_id worker_id revision kind host target actor_id actor_worker_id claimed_at"},
 	"worker_role_briefs":                {"jobs", 14, "project_id worker_id revision body actor_id actor_worker_id updated_at"},
@@ -1113,7 +1113,12 @@ func validateSchemaMode(ctx context.Context, db sqlReader, allowInactive, histor
 			return nil, err
 		}
 	}
-	if versions["reviews"] == reviews.ReviewTopologySchemaVersion {
+	switch versions["reviews"] {
+	case reviews.ReviewTopologySchemaVersion:
+		if err := reviews.ValidateTopologyV17Schema(ctx, db); err != nil {
+			return nil, validatedSchemaInventoryError(ctx, err)
+		}
+	case reviews.ReviewRetirementOwnershipSchemaVersion:
 		if err := reviews.ValidateCurrentSchema(ctx, db); err != nil {
 			return nil, validatedSchemaInventoryError(ctx, err)
 		}
@@ -1380,6 +1385,9 @@ func validateSchemaMode(ctx context.Context, db sqlReader, allowInactive, histor
 			continue
 		}
 		columns := spec.columns
+		if name == "review_retired_versions" && versions["reviews"] >= reviews.ReviewRetirementOwnershipSchemaVersion {
+			columns += " delivery_owned"
+		}
 		if name == "review_current_totals" && versions["reviews"] >= 9 {
 			columns += " hosted_run_count cli_run_count subagent_run_count manual_run_count"
 		}
@@ -2785,6 +2793,9 @@ func validateHistoryPhysicalSchemaForLayout(ctx context.Context, db sqlReader, v
 		definitions = reviews.HistorySchemaSQLWithStoredSelection()
 	}
 	if version >= reviews.ReviewTopologySchemaVersion {
+		definitions = reviews.HistorySchemaSQLV17()
+	}
+	if version >= reviews.ReviewRetirementOwnershipSchemaVersion {
 		definitions = reviews.HistorySchemaSQL()
 	}
 

@@ -15,7 +15,7 @@ func EnsureSchema(ctx context.Context, store *core.Store) error {
 	if err := EnsureQueueMembershipSchema(ctx, store); err != nil {
 		return err
 	}
-	if err := store.EnsureCurrentSchema(ctx, "reviews", ReviewTopologySchemaVersion, reviewsCurrentSchema,
+	if err := store.EnsureCurrentSchema(ctx, "reviews", ReviewRetirementOwnershipSchemaVersion, reviewsCurrentSchema,
 		sameDDL, validateCurrentReviews); err != nil {
 		return err
 	}

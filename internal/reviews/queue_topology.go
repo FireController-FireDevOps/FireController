@@ -353,7 +353,7 @@ func readDetailParent(ctx context.Context, tx *sql.Tx, meta snapshotMeta, child 
 	}
 	var schema string
 	err := tx.QueryRowContext(ctx, `SELECT value FROM metadata WHERE key='schema:reviews'`).Scan(&schema)
-	if errors.Is(err, sql.ErrNoRows) || err == nil && (schema != strconv.Itoa(ReviewTopologySchemaVersion) || meta.Revision < 1 || meta.RepositoryID < 1) {
+	if errors.Is(err, sql.ErrNoRows) || err == nil && (schema != strconv.Itoa(ReviewRetirementOwnershipSchemaVersion) || meta.Revision < 1 || meta.RepositoryID < 1) {
 		return queueNode{}, historyInconsistent()
 	}
 	if err != nil {

@@ -9,7 +9,7 @@ import (
 
 var historyWriterRetiredSpec = historyRecordSpec{
 	versions: "review_retired_versions", memberships: "review_retired_memberships", current: "review_current_retired",
-	keys: []string{"number"}, body: []string{"reason"}, placement: []string{"position"},
+	keys: []string{"number"}, body: []string{"reason", "delivery_owned"}, placement: []string{"position"},
 }
 
 func newHistoryWriterFixture(t *testing.T) *apiFixture {
@@ -40,7 +40,7 @@ func historyWriterTx(t *testing.T, f *apiFixture) *sql.Tx {
 
 func historyWriterStage(t *testing.T, tx *sql.Tx, write *historySnapshotWrite, number, position int64, reason string) int64 {
 	t.Helper()
-	version, err := write.version(t.Context(), tx, historyWriterRetiredSpec, []any{number}, []any{reason}, false)
+	version, err := write.version(t.Context(), tx, historyWriterRetiredSpec, []any{number}, []any{reason, int64(1)}, false)
 	if err != nil {
 		t.Fatal(err)
 	}

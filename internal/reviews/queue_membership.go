@@ -238,8 +238,8 @@ func (w *historySnapshotWrite) previouslyEnrolledRetirement(ctx context.Context,
 	err := w.scan(ctx, tx, `SELECT EXISTS(
  SELECT 1 FROM review_current_pulls c
  CROSS JOIN review_retired_memberships r ON (r.project_id,r.number,r.end_revision)=(c.project_id,c.number,?3)
- WHERE (c.project_id,c.number)=(?1,?2) AND `+
-		deliverySelectedAtRevisionFor("c.project_id", "c.number", "r.start_revision-1")+")", []any{w.project, number, w.revision}, &selected)
+ JOIN review_retired_versions rv ON (rv.project_id,rv.number,rv.version_revision)=(r.project_id,r.number,r.version_revision)
+ WHERE (c.project_id,c.number)=(?1,?2) AND rv.delivery_owned=1)`, []any{w.project, number, w.revision}, &selected)
 	return selected, err
 }
 

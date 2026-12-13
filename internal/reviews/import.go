@@ -136,7 +136,9 @@ func guardImportProofOmissionBatch(ctx context.Context, tx *sql.Tx, project stri
  CROSS JOIN `+deliveryQueueMembers+`
  WHERE ?3 AND w.project_id=?1 AND (qs.project_id,qs.snapshot_id)=(w.project_id,w.snapshot_id)
  UNION SELECT r.number FROM review_current_retired r JOIN review_current_pulls c USING(project_id,number)
- WHERE ?3 AND r.project_id=?1 AND `+deliverySelectedAtRevisionFor("r.project_id", "r.number", "r.start_revision-1")+`
+ JOIN review_retired_memberships rm ON (rm.project_id,rm.number,rm.start_revision)=(r.project_id,r.number,r.start_revision)
+ JOIN review_retired_versions rv ON (rv.project_id,rv.number,rv.version_revision)=(rm.project_id,rm.number,rm.version_revision)
+ WHERE ?3 AND r.project_id=?1 AND rv.delivery_owned=1
 )
 SELECT EXISTS(
  SELECT 1 FROM wanted w
@@ -158,9 +160,11 @@ SELECT EXISTS(
   SELECT 1 FROM review_current_pulls c
   JOIN review_workspace w ON w.project_id=c.project_id
   LEFT JOIN review_current_retired r USING(project_id,number)
+  LEFT JOIN review_retired_memberships rm ON (rm.project_id,rm.number,rm.start_revision)=(r.project_id,r.number,r.start_revision)
+  LEFT JOIN review_retired_versions rv ON (rv.project_id,rv.number,rv.version_revision)=(rm.project_id,rm.number,rm.version_revision)
   WHERE (c.project_id,c.number)=(m.project_id,m.pull_number) AND NOT (
   ` + deliverySelectedAtRevisionFor("c.project_id", "c.number", "w.revision") + `
-  OR ` + deliverySelectedAtRevisionFor("r.project_id", "r.number", "r.start_revision-1") + `)
+  OR rv.delivery_owned IS 1)
  ))`
 		}
 		err = tx.QueryRowContext(ctx, `SELECT EXISTS(

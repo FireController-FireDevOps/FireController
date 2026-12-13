@@ -164,7 +164,7 @@ func (w *historySnapshotWrite) stageExecutionMembership(ctx context.Context, tx 
 			if err := w.scan(ctx, tx, `SELECT COALESCE(MAX(position),-1)+1 FROM review_current_retired WHERE project_id=?`, []any{w.project}, &retirementPosition); err != nil {
 				return err
 			}
-			if err := w.retired(ctx, tx, number, retirementPosition, retirement.Reason); err != nil {
+			if err := w.retired(ctx, tx, number, retirementPosition, retirement.Reason, false); err != nil {
 				return err
 			}
 		}
@@ -212,6 +212,6 @@ func RetireExecutionPull(ctx context.Context, tx *sql.Tx, scope core.Scope, pull
 	if err != nil {
 		return err
 	}
-	_, err = publishQueueEdit(ctx, tx, scope, req, encoded)
+	_, err = publishQueueEditWithRetirementOwner(ctx, tx, scope, req, encoded, false)
 	return err
 }

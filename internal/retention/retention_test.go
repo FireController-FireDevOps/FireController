@@ -378,7 +378,7 @@ func TestRetentionPreservesLatestRetirementWithoutMembership(t *testing.T) {
 	('p-retire',?,2,1,'fixture',?,?,printf('%064d',2)),
 	('p-retire',?,3,1,'fixture',?,?,printf('%064d',3))`, first, old, old, second, old, old, third, old, old)
 	put("INSERT INTO review_workspace VALUES('p-retire',3,?)", third)
-	put("INSERT INTO review_retired_versions VALUES('p-retire',7,1,'defunct'),('p-retire',7,3,'superseded'),('p-retire',8,2,'defunct')")
+	put("INSERT INTO review_retired_versions VALUES('p-retire',7,1,'defunct',0),('p-retire',7,3,'superseded',1),('p-retire',8,2,'defunct',0)")
 	put("INSERT INTO review_retired_memberships VALUES('p-retire',7,1,2,1,0),('p-retire',8,2,3,2,0),('p-retire',7,3,NULL,3,0)")
 	put("INSERT INTO review_current_retired VALUES('p-retire',7,3,0)")
 	put(`INSERT INTO events(project_id,event_type,resource_id,revision,actor_id,payload_json,created_at)
@@ -401,7 +401,8 @@ func TestRetentionPreservesLatestRetirementWithoutMembership(t *testing.T) {
 	for number, want := range map[int]string{7: "superseded", 8: "defunct"} {
 		var reason string
 		var count int
-		if err := store.DB().QueryRowContext(ctx, `SELECT max(reason),count(*) FROM review_retired_versions WHERE project_id='p-retire' AND number=?`, number).Scan(&reason, &count); err != nil || reason != want || count != 1 {
+		var owner bool
+		if err := store.DB().QueryRowContext(ctx, `SELECT max(reason),count(*),max(delivery_owned) FROM review_retired_versions WHERE project_id='p-retire' AND number=?`, number).Scan(&reason, &count, &owner); err != nil || reason != want || count != 1 || owner != (number == 7) {
 			t.Fatalf("pull #%d lost its latest reason: reason=%q count=%d err=%v", number, reason, count, err)
 		}
 	}

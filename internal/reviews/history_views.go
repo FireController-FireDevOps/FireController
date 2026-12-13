@@ -78,7 +78,7 @@ var historyAttemptRecord = func() historyRecordSpec {
 
 var historyRetiredRecord = historyRecordSpec{
 	versions: "review_retired_versions", memberships: "review_retired_memberships", current: "review_current_retired",
-	keys: []string{"number"}, placement: []string{"position"}, body: []string{"reason"},
+	keys: []string{"number"}, placement: []string{"position"}, body: []string{"reason", "delivery_owned"},
 }
 
 // Current lookup deliberately starts from the selected snapshot and workspace

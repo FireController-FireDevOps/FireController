@@ -105,7 +105,7 @@ func historyViewsSeed(t *testing.T, f *apiFixture, count int) string {
 		source, external = historyViewsAttempt(i)
 		historyViewsStage(t, tx, w, historyAttemptRecord, []any{source, external}, historyViewsAttemptBody(i, i != 0), []any{123, i}, false)
 	}
-	historyViewsStage(t, tx, w, historyRetiredRecord, []any{125}, []any{"superseded"}, []any{0}, false)
+	historyViewsStage(t, tx, w, historyRetiredRecord, []any{125}, []any{"superseded", int64(1)}, []any{0}, false)
 	if err := w.applyCurrent(t.Context(), tx, snapshot, 0); err != nil {
 		t.Fatal(err)
 	}
@@ -165,7 +165,7 @@ func TestHistoryViewsHTTPArchivesAndPinnedPreflight(t *testing.T) {
 	historyViewsFinding(t, tx, f.project, id, version, "New reviewed proof")
 	source, external = historyViewsAttempt(0)
 	historyViewsStage(t, tx, next, historyAttemptRecord, []any{source, external}, historyViewsAttemptBody(0, true), []any{123, 0}, false)
-	historyViewsStage(t, tx, next, historyRetiredRecord, []any{125}, []any{"defunct"}, []any{0}, false)
+	historyViewsStage(t, tx, next, historyRetiredRecord, []any{125}, []any{"defunct", int64(1)}, []any{0}, false)
 	for i := 1; i < count; i++ {
 		run, _, _ := historyViewsRun(f.project, i)
 		if err := next.remove(t.Context(), tx, historyRunRecord, []any{run}); err != nil {
