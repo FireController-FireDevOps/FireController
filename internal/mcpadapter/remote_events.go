@@ -535,9 +535,15 @@ func (d *eventDispatcher) attentionPayload(ctx context.Context, sub core.Connect
 	if len(items) == eventPageLimit {
 		more = " or more"
 	}
-	summary := fmt.Sprintf("FireController: %d new message(s)%s and %d job(s) ready for worker %s in project %s. Read them with inbox_list and jobs_assigned (project %s, as_worker %s).", messages, more, jobs, sub.WorkerID, project, project, sub.WorkerID)
+	summary := fmt.Sprintf("FireController: %d new message(s)%s and %d job(s) ready for worker %s in project %s. %s", messages, more, jobs, sub.WorkerID, project, attentionReadGuidance(project, sub.WorkerID))
 	return map[string]any{"project": project, "project_id": sub.ProjectID, "worker_id": sub.WorkerID, "messages": messages, "jobs_ready": jobs,
 		"message_ids": messageIDs, "job_ids": jobIDs, "summary": summary}
+}
+
+// The receiver's advertised tool schema determines its selector mode. A
+// retained subscription does not pin that mode across connector changes.
+func attentionReadGuidance(project, worker string) string {
+	return fmt.Sprintf("Read them with inbox_list and jobs_assigned. If the tool requires project, use %s. If it accepts as_worker, use %s.", project, worker)
 }
 
 func containsString(values []string, value string) bool {
@@ -584,7 +590,7 @@ func (d *eventDispatcher) deliver(ctx context.Context, sub core.ConnectorEventSu
 			_ = d.store.DeleteConnectorEventSubscription(ctx, sub.CredentialID, sub.ID)
 			return false
 		case status == http.StatusRequestEntityTooLarge || attempt >= len(eventRetryDelays):
-			slog.Warn("mcp_events_delivery_failed", "subscription", sub.ID, "event", eventID, "status", status, "error", errString(err))
+			slog.Warn("mcp_events_delivery_failed", "subscription", sub.ID, "event", eventID, "status", status, "reason", callbackFailureClass(err))
 			return true
 		}
 		if !sleepCtx(ctx, eventRetryDelays[attempt]) {
@@ -595,11 +601,17 @@ func (d *eventDispatcher) deliver(ctx context.Context, sub core.ConnectorEventSu
 	return false
 }
 
-func errString(err error) string {
-	if err == nil {
-		return ""
+func callbackFailureClass(err error) string {
+	switch {
+	case err == nil:
+		return "http_status"
+	case errors.Is(err, context.Canceled):
+		return "canceled"
+	case errors.Is(err, context.DeadlineExceeded):
+		return "timeout"
+	default:
+		return "transport"
 	}
-	return err.Error()
 }
 
 func signWebhook(secrets []string, id string, timestamp int64, body []byte) string {
