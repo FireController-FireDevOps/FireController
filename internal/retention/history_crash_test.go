@@ -73,6 +73,21 @@ SELECT 'p-ret',x,1,2,1,x FROM n`,
 	if _, err := store.DB().Exec(`INSERT INTO review_workspace VALUES('p-ret',3,?)`, s3); err != nil {
 		t.Fatal(err)
 	}
+	selection := make([]int64, 600)
+	for i := range selection {
+		selection[i] = int64(i + 1)
+	}
+	originalQueue, err := reviews.RetainQueueMembership(t.Context(), store.DB(), "p-ret", selection)
+	if err != nil {
+		t.Fatal(err)
+	}
+	emptyQueue, err := reviews.RetainQueueMembership(t.Context(), store.DB(), "p-ret", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.DB().Exec(`INSERT INTO review_queue_snapshots VALUES('p-ret',?,?),('p-ret',?,?),('p-ret',?,?)`, s1, originalQueue, s2, emptyQueue, s3, emptyQueue); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := store.DB().Exec(`CREATE TRIGGER test_synthetic_hold AFTER DELETE ON review_pull_memberships WHEN OLD.number=550 BEGIN SELECT retention_hold_synthetic_delete(); END`); err != nil {
 		t.Fatal(err)
 	}
