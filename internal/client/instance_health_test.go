@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/benhook1013/FireController/internal/client"
+	"github.com/benhook1013/FireController/internal/healthidentity"
 )
 
 func TestHealthUsesRetainedWorkerIdentity(t *testing.T) {
@@ -38,7 +39,8 @@ func TestHealthUsesRetainedWorkerIdentity(t *testing.T) {
 			write(w, http.StatusOK, client.HealthSettings{OperationsHomeProjectID: project, Operators: []client.HealthOperator{{ProjectID: project, WorkerID: operator}}})
 		case r.Method == http.MethodPut && strings.HasSuffix(r.URL.EscapedPath(), "/workers/retained%20worker/health-issues/wake_failed"):
 			reportRequests.Add(1)
-			write(w, http.StatusOK, client.HealthReport{Outcome: "open", Issue: &client.HealthIssue{
+			_, identity := healthidentity.Report("project-one", worker, "wake_failed", "")
+			write(w, http.StatusOK, client.HealthReport{Outcome: "open", Identity: identity, Issue: &client.HealthIssue{
 				ID: "health_issue_0123456789abcdef0123456789abcdef", Kind: "wake_failed",
 				Subject: "project-one/retained%20worker", State: "open", Severity: "warning",
 			}})

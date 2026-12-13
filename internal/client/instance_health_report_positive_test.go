@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/benhook1013/FireController/internal/client"
+	"github.com/benhook1013/FireController/internal/healthidentity"
 )
 
 func TestHealthReportReceiptsConfirmOrdinaryRequestedState(t *testing.T) {
@@ -24,6 +25,7 @@ func TestHealthReportReceiptsConfirmOrdinaryRequestedState(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			report := client.HealthReport{Outcome: tc.outcome}
 			if tc.issue {
+				_, report.Identity = healthidentity.Report("project-one", worker, kind, reference)
 				report.Issue = &client.HealthIssue{
 					ID: "health_issue_0123456789abcdef0123456789abcdef", Kind: kind, State: tc.state, Subject: subject, Severity: "warning",
 					FirstSeenAt: "2026-12-11T01:00:00Z", LastSeenAt: "2026-12-11T01:00:00Z", Occurrences: 1, Detail: "Ordinary health sample",

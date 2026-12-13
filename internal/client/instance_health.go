@@ -11,9 +11,9 @@ import (
 	"strings"
 	"unicode"
 	"unicode/utf8"
-)
 
-const maxHealthIssueSubjectBytes = 160
+	"github.com/benhook1013/FireController/internal/healthidentity"
+)
 
 var healthIssueID = regexp.MustCompile(`^health_issue_[0-9a-f]{32}$`)
 
@@ -81,7 +81,7 @@ func validRetainedHealthWorkerID(worker string) bool {
 // ValidHealthReportWorkerID allows opaque retained worker names but preserves
 // the client's existing safeguards for a worker carried in a URL segment.
 func ValidHealthReportWorkerID(worker string) bool {
-	return validRetainedHealthWorkerID(worker) && worker != "." && worker != ".." && !strings.ContainsAny(worker, "/\\%?#") && len(url.PathEscape(worker)) <= maxHealthIssueSubjectBytes
+	return validRetainedHealthWorkerID(worker) && worker != "." && worker != ".." && !strings.ContainsAny(worker, "/\\%?#")
 }
 
 // validRetainedHealthProjectID mirrors core.ValidRetainedProjectID. The server
@@ -257,8 +257,9 @@ func (c *Client) HealthTestPush(ctx context.Context, key string) (map[string]str
 
 // HealthReport is the result of a worker health report.
 type HealthReport struct {
-	Outcome string       `json:"outcome"`
-	Issue   *HealthIssue `json:"issue,omitempty"`
+	Outcome  string       `json:"outcome"`
+	Issue    *HealthIssue `json:"issue,omitempty"`
+	Identity string       `json:"report_identity,omitempty"`
 }
 
 // ReportHealthIssue opens or resolves a worker's wake_failed, wake_stuck or
@@ -271,13 +272,7 @@ func (c *Client) ReportHealthIssue(ctx context.Context, key, worker, kind, state
 	if !validMutationKey(key) || !ValidHealthReportWorkerID(worker) || !ValidHealthReport(kind, state, detail, reference) {
 		return HealthReport{}, mutationValidation()
 	}
-	subject := c.identity.ProjectID + "/" + url.PathEscape(worker)
-	if reference != "" {
-		subject += "/" + reference
-	}
-	if len(subject) > maxHealthIssueSubjectBytes {
-		return HealthReport{}, mutationValidation()
-	}
+	_, identity := healthidentity.Report(c.identity.ProjectID, worker, kind, reference)
 	body := map[string]string{"state": state, "detail": detail}
 	if reference != "" {
 		body["reference"] = reference
@@ -289,7 +284,7 @@ func (c *Client) ReportHealthIssue(ctx context.Context, key, worker, kind, state
 	unchangedResolution := state == "resolved" && result.Outcome == "unchanged" && result.Issue == nil
 	issue := result.Issue
 	confirmed := result.Outcome == state && issue != nil && ValidHealthIssueID(issue.ID) &&
-		issue.Kind == kind && issue.Subject == subject && issue.State == state
+		issue.Kind == kind && result.Identity == identity && issue.State == state
 	if !unchangedResolution && !confirmed {
 		return HealthReport{}, unknownMutation("invalid_response", "The service returned an invalid health report receipt; its outcome is unknown.", http.StatusOK)
 	}

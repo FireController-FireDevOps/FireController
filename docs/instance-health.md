@@ -44,6 +44,8 @@ The project health API below `/api/v1/projects/{project_id}/health` exposes `iss
 
 Project writers can report a worker fault with `PUT /api/v1/projects/{project_id}/workers/{worker_id}/health-issues/{kind}` and an idempotency key. The body takes `state` (`open` or `resolved`) and optional short `detail`. A `controller_fault` may include a FireController ID as `reference` to track separate faults. URLs and opaque token-like text, including bare digests, are redacted before report storage and notification. Use the structured reference to identify the issue. Manual resolution notes use the same redaction before storage and in the response; they are not included in the clear push. Each project can have up to 20 open controller faults and open up to 20 episodes in a rolling 24-hour window. Updates and resolutions remain available at the limit. Due pushes for daemon-detected issues take priority over worker reports.
 
+Report identity is separate from its shortened display label and is bound to the exact project, worker, report kind and reference. The Health v7 startup migration retains an earlier report and its replay receipts only when retained evidence proves its owner. An unproved open report is closed and a replay of an unproved receipt returns `health_report_receipt_expired` without submitting the report again. Use an updated CLI for receipt validation after the cutover.
+
 Use `fc health --help` to see the supported argument syntax. Run these commands from the intended bound profile:
 
 ```text

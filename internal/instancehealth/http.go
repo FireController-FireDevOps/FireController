@@ -14,6 +14,7 @@ import (
 
 	"github.com/benhook1013/FireController/internal/apiroutes"
 	"github.com/benhook1013/FireController/internal/core"
+	"github.com/benhook1013/FireController/internal/healthidentity"
 )
 
 var issueIDPattern = regexp.MustCompile(`^health_issue_[0-9a-f]{32}$`)
@@ -83,8 +84,9 @@ type reportRequest struct {
 
 // ReportResult is the reported issue, or only the outcome when nothing is open.
 type ReportResult struct {
-	Outcome string `json:"outcome"`
-	Issue   *Issue `json:"issue,omitempty"`
+	Outcome  string `json:"outcome"`
+	Issue    *Issue `json:"issue,omitempty"`
+	Identity string `json:"report_identity,omitempty"`
 }
 
 const bootstrapCredentialPrefix = "fc_admin_"
@@ -160,11 +162,9 @@ func reportIssue(store *core.Store) http.HandlerFunc {
 		if body.Reference != "" {
 			subject += "/" + body.Reference
 		}
-		if len(subject) > 160 {
-			core.WriteError(w, core.Fail("validation_failed", "The project, worker and reference must fit in the health issue subject.", 400))
-			return
-		}
-		raw, err := store.Mutate(r.Context(), scope, core.Mutation{Operation: "instance.health.report", Target: worker + ":" + kind, Key: key, Request: body, Authorize: func(ctx context.Context, tx *sql.Tx) error {
+		subject = short(subject, 160)
+		partition, identity := healthidentity.Report(scope.ProjectID, worker, kind, body.Reference)
+		raw, err := store.Mutate(r.Context(), scope, core.Mutation{Operation: reportOperation, Target: worker + ":" + kind, Key: key, Request: body, Authorize: func(ctx context.Context, tx *sql.Tx) error {
 			if worker == scope.WorkerID {
 				return nil
 			}
@@ -183,7 +183,7 @@ func reportIssue(store *core.Store) http.HandlerFunc {
 			now := time.Now().UTC()
 			if body.State == "open" {
 				if kind == "controller_fault" {
-					if err := checkFaultReportBudget(ctx, tx, scope.ProjectID, subject, now); err != nil {
+					if err := checkFaultReportBudget(ctx, tx, partition, identity, now); err != nil {
 						return nil, err
 					}
 				}
@@ -197,11 +197,11 @@ func reportIssue(store *core.Store) http.HandlerFunc {
 				if err != nil {
 					return nil, err
 				}
-				if err = observeReported(ctx, tx, ops, now, observation{kind: kind, subject: subject, severity: "warning", escalate: reportEscalate, detail: detail, repeat: true}); err != nil {
+				if err = observeReported(ctx, tx, ops, now, observation{kind: kind, subject: subject, reportIdentity: identity, severity: "warning", escalate: reportEscalate, detail: detail, repeat: true}); err != nil {
 					return nil, err
 				}
 			} else {
-				issue, err := scanIssue(tx.QueryRowContext(ctx, `SELECT `+issueColumns+` FROM instance_health_issues WHERE kind=? AND subject=? AND state='open'`, kind, subject))
+				issue, err := scanIssue(tx.QueryRowContext(ctx, `SELECT `+issueColumns+` FROM instance_health_issues WHERE kind=? AND report_identity=? AND state='open'`, kind, identity))
 				if errors.Is(err, sql.ErrNoRows) {
 					return ReportResult{Outcome: "unchanged"}, nil
 				}
@@ -215,14 +215,22 @@ func reportIssue(store *core.Store) http.HandlerFunc {
 				if err != nil {
 					return nil, err
 				}
-				return ReportResult{Outcome: body.State, Issue: &resolved}, nil
+				return ReportResult{Outcome: body.State, Issue: &resolved, Identity: identity}, nil
 			}
-			issue, err := scanIssue(tx.QueryRowContext(ctx, `SELECT `+issueColumns+` FROM instance_health_issues WHERE kind=? AND subject=? ORDER BY state='open' DESC,last_seen_at DESC LIMIT 1`, kind, subject))
+			issue, err := scanIssue(tx.QueryRowContext(ctx, `SELECT `+issueColumns+` FROM instance_health_issues WHERE kind=? AND report_identity=? AND state='open'`, kind, identity))
 			if err != nil {
 				return nil, err
 			}
-			return ReportResult{Outcome: body.State, Issue: &issue}, nil
+			return ReportResult{Outcome: body.State, Issue: &issue, Identity: identity}, nil
 		})
+		if err == nil {
+			var receipt ReportResult
+			if json.Unmarshal(raw, &receipt) != nil ||
+				!(receipt.Outcome == "unchanged" && body.State == "resolved" && receipt.Issue == nil ||
+					receipt.Outcome == body.State && receipt.Issue != nil && receipt.Identity == identity && receipt.Issue.Kind == kind && receipt.Issue.State == body.State) {
+				err = core.Fail("health_report_receipt_expired", "The retained health report receipt has no provable owner. This request was not run again.", http.StatusConflict)
+			}
+		}
 		respond(w, json.RawMessage(raw), err)
 	}
 }

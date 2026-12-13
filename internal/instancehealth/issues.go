@@ -57,6 +57,7 @@ func scanIssue(row interface{ Scan(...any) error }) (Issue, error) {
 // observation is one detector's finding that a problem is present now.
 type observation struct {
 	kind, subject, severity, detail string
+	reportIdentity                  string
 	// escalate makes a warning critical once the issue has been open this long.
 	escalate time.Duration
 	// repeat counts a new discrete occurrence (an unclean start) immediately.
@@ -190,19 +191,19 @@ func noticeBody(issue Issue, lead string) string {
 // New controller fault episodes can fan out to every instance operator.
 // Keep each project's open and daily episodes bounded while letting it
 // update or resolve anything it already reported.
-func checkFaultReportBudget(ctx context.Context, tx *sql.Tx, project, subject string, now time.Time) error {
+func checkFaultReportBudget(ctx context.Context, tx *sql.Tx, partition, identity string, now time.Time) error {
 	const maxFaultEpisodes = 20
-	const projectRange = `kind='controller_fault' AND subject>=? AND subject<?`
-	start, end := project+"/", project+"0" // '/' and '0' are consecutive in SQLite's binary order.
+	const projectRange = `kind='controller_fault' AND report_identity<>'' AND report_identity>=? AND report_identity<?`
+	start, end := partition+":", partition+";" // ':' and ';' are consecutive in binary order.
 	cutoff := stamp(now.Add(-24 * time.Hour))
 	var blocked bool
 	err := tx.QueryRowContext(ctx, `SELECT NOT EXISTS(
-  SELECT 1 FROM instance_health_issues WHERE state='open' AND kind='controller_fault' AND subject=?
+  SELECT 1 FROM instance_health_issues WHERE state='open' AND kind='controller_fault' AND report_identity=?
  ) AND (EXISTS(
   SELECT 1 FROM instance_health_issues WHERE state='open' AND `+projectRange+` LIMIT 1 OFFSET ?
  ) OR EXISTS(
   SELECT 1 FROM instance_health_issues WHERE state IN ('open','resolved') AND first_seen_at>=? AND `+projectRange+` LIMIT 1 OFFSET ?
- ))`, subject, start, end, maxFaultEpisodes-1, cutoff, start, end, maxFaultEpisodes-1).Scan(&blocked)
+ ))`, identity, start, end, maxFaultEpisodes-1, cutoff, start, end, maxFaultEpisodes-1).Scan(&blocked)
 	if err != nil {
 		return err
 	}
@@ -287,7 +288,13 @@ func observe(ctx context.Context, tx *sql.Tx, now time.Time, o observation, firs
 	// The caller supplies the storage identity. Explicit reports use the same
 	// exact key for the quota, mutation, receipt lookup, and resolution.
 	o.detail = short(o.detail, 400)
-	issue, err := scanIssue(tx.QueryRowContext(ctx, `SELECT `+issueColumns+` FROM instance_health_issues WHERE kind=? AND subject=? AND state='open'`, o.kind, o.subject))
+	var row *sql.Row
+	if o.reportIdentity != "" {
+		row = tx.QueryRowContext(ctx, `SELECT `+issueColumns+` FROM instance_health_issues WHERE kind=? AND report_identity=? AND state='open'`, o.kind, o.reportIdentity)
+	} else {
+		row = tx.QueryRowContext(ctx, `SELECT `+issueColumns+` FROM instance_health_issues WHERE kind=? AND subject=? AND report_identity='' AND state='open'`, o.kind, o.subject)
+	}
+	issue, err := scanIssue(row)
 	if errors.Is(err, sql.ErrNoRows) {
 		id, err := newIssueID()
 		if err != nil {
@@ -301,7 +308,7 @@ func observe(ctx context.Context, tx *sql.Tx, now time.Time, o observation, firs
 				issue.NotifiedAt = at
 			}
 		}
-		_, err = tx.ExecContext(ctx, `INSERT INTO instance_health_issues(`+issueColumns+`,clear_pushed_at) VALUES(?,?,?,?,?,?,?,?,?,'','',?,0,'','','')`, issue.ID, issue.Kind, issue.Subject, issue.Severity, issue.State, issue.FirstSeenAt, issue.LastSeenAt, issue.Occurrences, issue.Detail, issue.NotifiedAt)
+		_, err = tx.ExecContext(ctx, `INSERT INTO instance_health_issues(`+issueColumns+`,clear_pushed_at,report_identity) VALUES(?,?,?,?,?,?,?,?,?,'','',?,0,'','','',?)`, issue.ID, issue.Kind, issue.Subject, issue.Severity, issue.State, issue.FirstSeenAt, issue.LastSeenAt, issue.Occurrences, issue.Detail, issue.NotifiedAt, o.reportIdentity)
 		return err
 	}
 	if err != nil {
