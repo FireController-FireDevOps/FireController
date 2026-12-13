@@ -11,7 +11,8 @@ import (
 )
 
 const metadataPairFields = `title number state merged headRefOid headRefName headRepository{fullDatabaseId nameWithOwner defaultBranchRef{name}} baseRefOid baseRefName baseRepository{fullDatabaseId nameWithOwner defaultBranchRef{name}} changedFiles additions deletions isDraft mergedAt closedAt mergeable mergeStateStatus autoMergeRequest{enabledAt mergeMethod enabledBy{login}}`
-const metadataPairQuery = `query($owner:String!,$repo:String!,$n0:Int!,$n1:Int!){repository(owner:$owner,name:$repo){fullDatabaseId nameWithOwner p0:pullRequest(number:$n0){` + metadataPairFields + `} p1:pullRequest(number:$n1){` + metadataPairFields + `}} rateLimit{cost}}`
+const metadataPairViewerFields = metadataPairFields + ` viewerCanEnableAutoMerge viewerCanDisableAutoMerge`
+const metadataPairQuery = `query($owner:String!,$repo:String!,$n0:Int!,$n1:Int!){repository(owner:$owner,name:$repo){fullDatabaseId nameWithOwner viewerPermission p0:pullRequest(number:$n0){` + metadataPairViewerFields + `} p1:pullRequest(number:$n1){` + metadataPairViewerFields + `}} rateLimit{cost}}`
 
 type metadataPairRepo struct {
 	ID      string `json:"fullDatabaseId,required"`
@@ -40,6 +41,8 @@ type metadataPairPull struct {
 	ClosedAt   *string           `json:"closedAt"`
 	Mergeable  string            `json:"mergeable,required"`
 	MergeState string            `json:"mergeStateStatus,required"`
+	CanEnable  *bool             `json:"viewerCanEnableAutoMerge"`
+	CanDisable *bool             `json:"viewerCanDisableAutoMerge"`
 	AutoMerge  *struct {
 		EnabledAt   *string `json:"enabledAt,required"`
 		MergeMethod string  `json:"mergeMethod,required"`
@@ -52,6 +55,8 @@ type PullMetadataPairResult struct {
 	Pull       Pull
 	Repository Repository
 	Err        error
+	// Credential-specific UI evidence stays outside archived Pull facts.
+	UnavailableMergeAction string
 }
 
 func metadataRepo(p metadataPairRepo) (githubRepository, error) {
@@ -128,6 +133,29 @@ func metadataPull(p metadataPairPull, id int64, name string, number int64) (out 
 	}
 	return out
 }
+
+// GitHub's per-PR answers reflect repository rules, PR state and viewer
+// permissions. The repository role describes ordinary merge access.
+func unavailableMergeAction(p metadataPairPull, viewerPermission string) string {
+	if p.State != "OPEN" {
+		return ""
+	}
+	switch {
+	case p.AutoMerge != nil:
+		if p.CanDisable != nil && !*p.CanDisable {
+			return "disable"
+		}
+	case p.MergeState == "CLEAN" && !p.Draft:
+		switch viewerPermission {
+		case "READ", "TRIAGE", "TRIAGE_PLUS", "MODERATE":
+			return "merge"
+		}
+	case p.CanEnable != nil && !*p.CanEnable:
+		return "enable"
+	}
+	return ""
+}
+
 func decodeMetadataPair(body []byte, id int64, name string, numbers [2]int64) (out [2]PullMetadataPairResult) {
 	fail := func() [2]PullMetadataPairResult {
 		e := invalidResponse(false, http.StatusOK)
@@ -139,10 +167,11 @@ func decodeMetadataPair(body []byte, id int64, name string, numbers [2]int64) (o
 	var wire struct {
 		Data struct {
 			Repository struct {
-				ID   string            `json:"fullDatabaseId,required"`
-				Name string            `json:"nameWithOwner,required"`
-				P0   *metadataPairPull `json:"p0,required"`
-				P1   *metadataPairPull `json:"p1,required"`
+				ID               string            `json:"fullDatabaseId,required"`
+				Name             string            `json:"nameWithOwner,required"`
+				ViewerPermission *string           `json:"viewerPermission"`
+				P0               *metadataPairPull `json:"p0,required"`
+				P1               *metadataPairPull `json:"p1,required"`
 			} `json:"repository,required"`
 		} `json:"data,required"`
 		Errors []json.RawMessage `json:"errors"`
@@ -159,6 +188,13 @@ func decodeMetadataPair(body []byte, id int64, name string, numbers [2]int64) (o
 			out[i].Err = invalidResponse(false, http.StatusOK)
 		} else {
 			out[i] = metadataPull(*p, id, name, numbers[i])
+			if out[i].Err == nil {
+				permission := ""
+				if r.ViewerPermission != nil {
+					permission = *r.ViewerPermission
+				}
+				out[i].UnavailableMergeAction = unavailableMergeAction(*p, permission)
+			}
 		}
 	}
 	return out

@@ -882,13 +882,21 @@ function ReviewPullMergeControl({ pull, reviewClosed }: PullMergeControl) {
   const armed = Boolean(pull.merge_status?.auto_merge);
   const merged = pull.state === 'merged';
   const intent = armed ? 'disable' : pull.merge_status?.state === 'ready' ? 'merge' : 'enable';
+  const unavailableReason =
+    !action.retained && pull.merge_status?.unavailable_action === intent
+      ? {
+          enable: 'GitHub does not allow the configured credential to turn on auto-merge for this PR.',
+          disable: 'GitHub does not allow the configured credential to turn off auto-merge for this PR.',
+          merge: 'GitHub does not allow the configured credential to merge this PR.',
+        }[intent]
+      : undefined;
   const reason = merged
     ? 'This PR is merged.'
     : !reviewClosed
       ? 'Reviews must be closed before using this control.'
       : !/^[0-9a-f]{40}$/u.test(pull.head_sha) || !pull.base_ref
         ? 'The current PR head or base is unavailable.'
-        : undefined;
+        : unavailableReason;
   const label = merged ? 'Merged' : armed ? 'Auto-merge on' : intent === 'merge' ? 'Merge' : 'Auto-merge';
   return (
     <>

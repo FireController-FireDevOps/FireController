@@ -54,9 +54,17 @@ func TestLifecycleMetadataPairActualProviderPublication(t *testing.T) {
 					w.WriteHeader(429)
 					return
 				}
-				var body struct{ Variables struct{ N0, N1 int64 } }
+				var body struct {
+					Query     string
+					Variables struct{ N0, N1 int64 }
+				}
 				if json.NewDecoder(req.Body).Decode(&body) != nil {
 					t.Error("request variables")
+				}
+				for _, field := range []string{"viewerPermission", "viewerCanEnableAutoMerge", "viewerCanDisableAutoMerge"} {
+					if !strings.Contains(body.Query, field) {
+						t.Errorf("missing viewer fact %s", field)
+					}
 				}
 				repo := map[string]any{"fullDatabaseId": "801", "nameWithOwner": "owner/repo", "defaultBranchRef": map[string]any{"name": "main"}}
 				pull := func(n int64) map[string]any {
@@ -74,7 +82,7 @@ func TestLifecycleMetadataPairActualProviderPublication(t *testing.T) {
 					json.NewEncoder(w).Encode(map[string]any{"data": nil, "errors": []any{map[string]any{"type": "FORBIDDEN"}}})
 					return
 				}
-				json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"repository": map[string]any{"fullDatabaseId": "801", "nameWithOwner": "owner/repo", "p0": pull(body.Variables.N0), "p1": pull(body.Variables.N1)}, "rateLimit": map[string]any{"cost": 1}}})
+				json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"repository": map[string]any{"fullDatabaseId": "801", "nameWithOwner": "owner/repo", "viewerPermission": "READ", "p0": pull(body.Variables.N0), "p1": pull(body.Variables.N1)}, "rateLimit": map[string]any{"cost": 1}}})
 			}))
 			defer server.Close()
 			defer close(release)
@@ -151,6 +159,14 @@ func TestLifecycleMetadataPairActualProviderPublication(t *testing.T) {
 				h := s.due[lifecycleKey{attemptProject, first.number}].hints[lifecycleMetadata]
 				if h.wanted == h.done {
 					t.Fatal("late hint consumed")
+				}
+			}
+			if mode == "enabled" {
+				path := "/api/v1/projects/" + attemptProject + "/reviews/pulls/2?include_merge_status=true"
+				res := f.request(http.MethodGet, path, f.reader, "", "")
+				evidenceHTTPRequire(t, res, 200, "")
+				if !strings.Contains(res.Body.String(), `"unavailable_action":"merge"`) {
+					t.Fatal("metadata permission refusal was missing from the PR display", res.Body.String())
 				}
 			}
 		})

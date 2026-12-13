@@ -43,13 +43,14 @@ type PullBranches struct {
 }
 
 type PullDisplayMetadata struct {
-	Diff             *PullDiff      `json:"diff,omitempty"`
-	IsDraft          *bool          `json:"is_draft,omitempty"`
-	MergedAt         string         `json:"merged_at,omitempty"`
-	ClosedAt         string         `json:"closed_at,omitempty"`
-	MergeStateStatus string         `json:"merge_state_status,omitempty"`
-	AutoMerge        *PullAutoMerge `json:"auto_merge,omitempty"`
-	Branches         *PullBranches  `json:"branches,omitempty"`
+	Diff                   *PullDiff      `json:"diff,omitempty"`
+	IsDraft                *bool          `json:"is_draft,omitempty"`
+	MergedAt               string         `json:"merged_at,omitempty"`
+	ClosedAt               string         `json:"closed_at,omitempty"`
+	MergeStateStatus       string         `json:"merge_state_status,omitempty"`
+	AutoMerge              *PullAutoMerge `json:"auto_merge,omitempty"`
+	Branches               *PullBranches  `json:"branches,omitempty"`
+	UnavailableMergeAction string         `json:"unavailable_merge_action,omitempty"`
 }
 
 // PullAutoMerge is GitHub's pending auto-merge request on an open PR, as last
@@ -84,6 +85,9 @@ func (m PullDisplayMetadata) Validate(state string) error {
 	}
 	if !m.AutoMerge.valid(state) {
 		return validationError("Auto-merge belongs only to an open pull request and needs a supported method and login.")
+	}
+	if m.UnavailableMergeAction != "" && (state != "open" || !oneOf(m.UnavailableMergeAction, "enable", "disable", "merge")) {
+		return validationError("An unavailable merge action must belong to an open pull request and name a supported action.")
 	}
 	if m.Diff != nil {
 		for _, n := range []int64{m.Diff.Files, m.Diff.Additions, m.Diff.Deletions} {
@@ -155,11 +159,13 @@ func inheritedPullMetadata(body []any, p PullInput) (string, error) {
 	}
 	if len(body) < 5 || body[2] != p.HeadSHA || body[3] != p.BaseRef || body[4] != p.BaseSHA {
 		m.MergeStateStatus = ""
+		m.UnavailableMergeAction = ""
 	}
 	if p.MergeStateStatus != "" && (p.MergeStateStatus != "UNKNOWN" || m.MergeStateStatus != "") {
 		m.MergeStateStatus = p.MergeStateStatus
 	}
 	if p.autoMergeObserved {
+		m.UnavailableMergeAction = p.unavailableMergeAction
 		// REST reads carry no enabled time; keep the one an earlier GraphQL
 		// read saw for the same request.
 		if next := p.autoMerge; next != nil && next.EnabledAt == "" && m.AutoMerge != nil && m.AutoMerge.Method == next.Method && m.AutoMerge.EnabledBy == next.EnabledBy {
@@ -172,6 +178,7 @@ func inheritedPullMetadata(body []any, p PullInput) (string, error) {
 	}
 	if p.State != "open" {
 		m.AutoMerge = nil
+		m.UnavailableMergeAction = ""
 	}
 	if p.IsDraft != nil {
 		m.IsDraft = p.IsDraft
@@ -190,6 +197,9 @@ func inheritedPullMetadata(body []any, p PullInput) (string, error) {
 	}
 	if p.Branches != nil {
 		m.Branches = p.Branches
+	}
+	if len(mustJSON(m)) > 512 {
+		m.UnavailableMergeAction = ""
 	}
 	if len(mustJSON(m)) > 512 {
 		m.Branches = nil

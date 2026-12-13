@@ -189,13 +189,14 @@ func (e *Engine) changePullMerge(ctx context.Context, scope core.Scope, number i
 		return "", pullMergeProviderError(err, false)
 	}
 	pull := target.Pull
+	unavailableAction := ""
 	defer func() {
 		// A completed GitHub action can outlive the requesting browser. The
 		// retained pin prevents this refresh from overwriting newer source data.
 		refresh, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
 		defer cancel()
 		err := e.store.BackgroundWrite(refresh, func(ctx context.Context, tx *sql.Tx) error {
-			return publishSourceRefreshStatus(ctx, tx, scope, binding.repositoryID, binding.pins, SourcePlan{Pull: pull, Repository: target.Repository}, nil, nil)
+			return publishSourceRefreshStatus(ctx, tx, scope, binding.repositoryID, binding.pins, SourcePlan{Pull: pull, Repository: target.Repository}, nil, nil, unavailableAction)
 		})
 		if err != nil && resultErr == nil {
 			resultErr = core.Fail("github_merge_refresh_failed", "GitHub confirmed the action. FireController could not refresh this PR yet.", http.StatusConflict)
@@ -258,6 +259,9 @@ func (e *Engine) changePullMerge(ctx context.Context, scope core.Scope, number i
 		}
 	}
 	if err != nil {
+		if errors.As(err, &refusal) && refusal.Code == "provider_unauthorized" && !refusal.OutcomeUnknown {
+			unavailableAction = action
+		}
 		if errors.As(err, &refusal) && refusal.OutcomeUnknown && ctx.Err() == nil {
 			if fresh, readErr := provider.ReadPullMergeTarget(ctx, binding.repository, binding.repositoryID, number); readErr == nil {
 				pull = fresh.Pull

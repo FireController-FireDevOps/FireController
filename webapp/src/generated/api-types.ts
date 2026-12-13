@@ -643,6 +643,7 @@ export interface ReviewMergeStatus {
   state: 'ready'|'blocked'|'pending'|'unknown';
   reason: string;
   auto_merge?: ReviewAutoMerge;
+  unavailable_action?: 'enable'|'disable'|'merge';
 }
 
 export interface ReviewPullStackWait {
@@ -1302,7 +1303,7 @@ export const apiShapes = {
   ReviewFrontSourceProgress: { verified_pull_count: 'i', queue_pull_count: 'i', next_unverified_pull_number: '?i' },
   ReviewFronts: { project_id: 's', configured: 'b', repository_id: 'i', configuration_revision: 'i', policy_revision: 'i', snapshot_id: '?s', queue: '[]i', channels: '[]@ReviewFrontChannel' },
   ReviewGroup: { title: 's', pull_numbers: '[]i' },
-  ReviewMergeStatus: { state: 's', reason: 's', auto_merge: '?@ReviewAutoMerge' },
+  ReviewMergeStatus: { state: 's', reason: 's', auto_merge: '?@ReviewAutoMerge', unavailable_action: '?s' },
   ReviewObserverHealth: { state: 's', started_at: '?s' },
   ReviewOperationWait: { queue_ahead_pull_number: '?i', source_retry: '?@ReviewSourceRetry', cli_allowance: '?@ReviewAllowanceObservation', baseline_attempt_id: '?s', retry_not_before: '?s', paused: 'b' },
   ReviewOperationalProof: { digest: 's', note: 's', actor_id: 's', recorded_at: 's' },

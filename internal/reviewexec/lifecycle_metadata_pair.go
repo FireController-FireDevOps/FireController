@@ -146,7 +146,10 @@ func (e *Engine) observeMetadataCohort(ctx context.Context, first lifecycleTarge
 	}
 	observedAt := stamp()
 	for i := range targets {
-		targets[i].prepared = &lifecyclePrepared{pull: rows[i].Pull, repo: rows[i].Repository, observedAt: observedAt, gen: gens[i]}
+		targets[i].prepared = &lifecyclePrepared{
+			pull: rows[i].Pull, repo: rows[i].Repository, observedAt: observedAt, gen: gens[i],
+			unavailableMergeAction: rows[i].UnavailableMergeAction,
+		}
 		if err := e.observeLifecycle(ctx, targets[i], s); err != nil {
 			return err
 		}

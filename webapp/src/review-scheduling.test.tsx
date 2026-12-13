@@ -220,6 +220,27 @@ describe('per-card Scheduling block', () => {
       /title="This PR is merged\." disabled="">Merged<\/button>/,
     );
     expect(render(true, pull, false)).not.toContain('review-merge-toggle');
+    for (const [state, unavailable_action, action, label] of [
+      ['pending', 'enable', 'turn on auto-merge for', 'Auto-merge'],
+      ['pending', 'disable', 'turn off auto-merge for', 'Auto-merge on'],
+      ['ready', 'merge', 'merge', 'Merge'],
+    ] as const) {
+      const html = render(true, {
+        ...pull,
+        merge_status: {
+          state,
+          reason: 'fixture',
+          unavailable_action,
+          ...(unavailable_action === 'disable' && { auto_merge: { method: 'merge', enabled_by: 'fixture' } }),
+        },
+      });
+      expect(html).toContain(
+        `title="GitHub does not allow the configured credential to ${action} this PR." disabled="">${label}</button>`,
+      );
+    }
+    expect(
+      render(true, { ...pull, merge_status: { state: 'ready', reason: 'github_clean', unavailable_action: 'enable' } }),
+    ).toContain('title="Merge">Merge</button>');
   });
   it('breaks rounds taken into decided, awaiting and running work and names uncounted runs', () => {
     const busy = {

@@ -98,6 +98,48 @@ func TestMetadataPairPrototypeExactNormalizedFields(t *testing.T) {
 		})
 	}
 }
+
+func TestMetadataPairReportsOnlyKnownMergeActionRefusals(t *testing.T) {
+	for _, tc := range []struct {
+		name, state, role, want string
+		armed                   bool
+		canEnable, canDisable   any
+	}{
+		{name: "armed", state: "BLOCKED", armed: true, canDisable: false, want: "disable"},
+		{name: "pending", state: "BLOCKED", canEnable: false, want: "enable"},
+		{name: "enable permitted", state: "BLOCKED", canEnable: true, canDisable: false},
+		{name: "missing fields", state: "BLOCKED"},
+		{name: "read-only clean", state: "CLEAN", role: "READ", canEnable: false, want: "merge"},
+		{name: "clean write", state: "CLEAN", role: "WRITE", canEnable: false},
+		{name: "clean unknown", state: "CLEAN", canEnable: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fixture := metadataPairFixture()
+			repo := fixture["data"].(map[string]any)["repository"].(map[string]any)
+			if tc.role != "" {
+				repo["viewerPermission"] = tc.role
+			}
+			pull := repo["p0"].(map[string]any)
+			pull["mergeStateStatus"] = tc.state
+			if tc.armed {
+				pull["autoMergeRequest"] = map[string]any{
+					"enabledAt": nil, "mergeMethod": "MERGE", "enabledBy": map[string]any{"login": "octo-cat"},
+				}
+			}
+			if tc.canEnable != nil {
+				pull["viewerCanEnableAutoMerge"] = tc.canEnable
+			}
+			if tc.canDisable != nil {
+				pull["viewerCanDisableAutoMerge"] = tc.canDisable
+			}
+			body, _ := json.Marshal(fixture)
+			result := decodeMetadataPair(body, 20, "owner/repo", [2]int64{7, 8})
+			if got := result[0]; got.Err != nil || got.UnavailableMergeAction != tc.want {
+				t.Fatalf("unavailable merge action: got %q with %v, want %q", got.UnavailableMergeAction, got.Err, tc.want)
+			}
+		})
+	}
+}
 func TestMetadataPairPrototypeRefusesMalformedAndIsolatesMembers(t *testing.T) {
 	for _, mode := range []string{"missing_field", "null_field", "wrong_number", "null_member", "wrong_repo", "overflow_id", "fractional_id", "missing_alias", "duplicate_alias", "partial_errors", "oversized"} {
 		t.Run(mode, func(t *testing.T) {

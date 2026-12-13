@@ -24,6 +24,8 @@ type SourceStatus struct {
 	// clearing on those wiped armed PRs after a restart (12 Dec 2026).
 	AutoMerge         *PullAutoMerge
 	AutoMergeObserved bool
+	// An empty value clears any earlier action refusal on a fresh status read.
+	UnavailableMergeAction string
 }
 
 // PublishSourceStatus shares source metadata's pre-I/O CAS, evidence retention
@@ -35,6 +37,9 @@ func PublishSourceStatus(ctx context.Context, tx *sql.Tx, scope core.Scope, repo
 	for _, observation := range observations {
 		if !oneOf(observation.CIState, "", "unknown", "pending", "success", "failure", "not_required") || !oneOf(observation.Mergeability, "", "unknown", "mergeable", "conflicting") || !oneOf(observation.MergeStateStatus, "", "BEHIND", "BLOCKED", "CLEAN", "DIRTY", "DRAFT", "HAS_HOOKS", "UNKNOWN", "UNSTABLE") {
 			return SourcePublication{}, validationError("Source status contains an unsupported observation.")
+		}
+		if !oneOf(observation.UnavailableMergeAction, "", "enable", "disable", "merge") {
+			return SourcePublication{}, validationError("Source status contains an unsupported merge action.")
 		}
 		pulls = append(pulls, observation.Pull)
 		statuses[observation.Pull.Number] = observation

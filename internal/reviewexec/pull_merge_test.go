@@ -133,14 +133,20 @@ func TestPullMergePersistsSourceAndFallsBackOnlyWhenClean(t *testing.T) {
 	action("enable", "enable", "github_merge_unconfirmed", 409)
 	provider.refusal = &reviewprovider.Error{Code: "provider_unauthorized"}
 	action("enable", "forbidden", "github_merge_permission", 403)
+	refused := f.request(http.MethodGet, path+"?include_merge_status=true", f.reader, "", "")
+	evidenceHTTPRequire(t, refused, 200, "")
+	if !strings.Contains(refused.Body.String(), `"unavailable_action":"enable"`) {
+		t.Fatal("confirmed refusal unavailable to the browser", refused.Body.String())
+	}
 	provider.target.Pull.MergeStateStatus = "BLOCKED"
 	provider.refusal = &reviewprovider.Error{Code: "github_merge_clean"}
 	action("enable", "clean-race", "merged", 200)
 	if !slices.Equal(provider.actions, []string{"enable", "disable", "enable", "enable", "merge"}) {
 		t.Fatalf("unexpected provider writes: %v", provider.actions)
 	}
-	result := f.request(http.MethodGet, path, f.reader, "", "")
-	if result.Code != 200 || !strings.Contains(result.Body.String(), `"state":"merged"`) {
+	result := f.request(http.MethodGet, path+"?include_merge_status=true", f.reader, "", "")
+	if result.Code != 200 || !strings.Contains(result.Body.String(), `"state":"merged"`) ||
+		strings.Contains(result.Body.String(), "unavailable_action") {
 		t.Fatalf("retained source was not refreshed: %d %s", result.Code, result.Body.String())
 	}
 }

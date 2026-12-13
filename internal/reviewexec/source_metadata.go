@@ -68,7 +68,7 @@ func publishSourcePlans(ctx context.Context, tx *sql.Tx, scope core.Scope, repo 
 
 // Explicit refreshes reuse their independently collected status in the same
 // transaction as completion. Selection publishes only its verified PR facts.
-func publishSourceRefreshStatus(ctx context.Context, tx *sql.Tx, scope core.Scope, repo int64, pins map[int64]reviews.SourceMetadataPin, plan SourcePlan, ci *reviewprovider.CIObservation, review *reviewprovider.PullReviewObservation) error {
+func publishSourceRefreshStatus(ctx context.Context, tx *sql.Tx, scope core.Scope, repo int64, pins map[int64]reviews.SourceMetadataPin, plan SourcePlan, ci *reviewprovider.CIObservation, review *reviewprovider.PullReviewObservation, unavailableAction string) error {
 	if plan.Repository.ID != repo || !sameTarget(plan.Pull, repo, plan.Pull.Number) {
 		return invalid()
 	}
@@ -86,7 +86,11 @@ func publishSourceRefreshStatus(ctx context.Context, tx *sql.Tx, scope core.Scop
 	if mergeState == "" {
 		mergeState = "UNKNOWN"
 	}
-	status := reviews.SourceStatus{Pull: sourceDisplayPull(plan), Mergeability: mergeability, MergeStateStatus: mergeState, AutoMerge: sourceAutoMerge(plan.Pull), AutoMergeObserved: true}
+	status := reviews.SourceStatus{
+		Pull: sourceDisplayPull(plan), Mergeability: mergeability, MergeStateStatus: mergeState,
+		AutoMerge: sourceAutoMerge(plan.Pull), AutoMergeObserved: true,
+		UnavailableMergeAction: unavailableAction,
+	}
 	if ci != nil {
 		status.CIState = sourceCIQueueState(ci.State)
 	}

@@ -157,6 +157,7 @@ func queue(store *core.Store, health ...ObservationHealthReader) http.HandlerFun
 					return err
 				}
 				item.Diff, item.IsDraft, item.MergedAt, item.closedAt, item.mergeStateStatus, item.autoMerge = m.Diff, m.IsDraft, m.MergedAt, m.ClosedAt, m.MergeStateStatus, m.AutoMerge
+				item.unavailableMergeAction = m.UnavailableMergeAction
 				if movedBases[item.Number] {
 					item.ParentPullNumber = parents[item.Number]
 					item.ParentBaseMoved = true
@@ -263,6 +264,7 @@ func pull(store *core.Store) http.HandlerFunc {
 				return err
 			}
 			response.Pull.Diff, response.Pull.IsDraft, response.Pull.MergedAt, response.Pull.closedAt, response.Pull.mergeStateStatus, response.Pull.autoMerge = m.Diff, m.IsDraft, m.MergedAt, m.ClosedAt, m.MergeStateStatus, m.AutoMerge
+			response.Pull.unavailableMergeAction = m.UnavailableMergeAction
 			response.Pull.Complete = complete != 0
 			nodes, repository, err := readQueueNodes(ctx, tx, scope.ProjectID, meta.SnapshotID)
 			if err != nil {

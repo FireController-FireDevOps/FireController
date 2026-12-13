@@ -6,13 +6,15 @@ type MergeStatus struct {
 	State  string `json:"state"`
 	Reason string `json:"reason"`
 	// AutoMerge is present while GitHub's auto-merge is enabled.
-	AutoMerge *PullAutoMerge `json:"auto_merge,omitempty"`
+	AutoMerge         *PullAutoMerge `json:"auto_merge,omitempty"`
+	UnavailableAction string         `json:"unavailable_action,omitempty"`
 }
 
 func mergeStatus(p PullSummary) *MergeStatus {
 	status := githubMergeStatus(p)
 	if status != nil && p.State == "open" {
 		status.AutoMerge = p.autoMerge
+		status.UnavailableAction = p.unavailableMergeAction
 	}
 	return status
 }

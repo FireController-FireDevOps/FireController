@@ -703,7 +703,10 @@
 }
 .review-pull-schedule
   .review-split
-  :is(.review-priority-toggle[aria-pressed="true"], .review-scheduling-menu[open] > summary) {
+  :is(
+    .review-priority-toggle[aria-pressed="true"]:not(.review-merge-toggle:disabled),
+    .review-scheduling-menu[open] > summary
+  ) {
   background: color-mix(in srgb, var(--fc-link, #9c2028) 9%, var(--fc-surface_background, #fff));
   color: var(--fc-link, #9c2028);
 }

@@ -37,6 +37,8 @@ type PullInput struct {
 	Complete          bool          `json:"complete"`
 	Runs              []RunInput    `json:"runs"`
 	Attempts          []Attempt     `json:"attempts"`
+
+	unavailableMergeAction string
 }
 
 type RetiredPull struct {
@@ -215,6 +217,8 @@ type PullSummary struct {
 	AttemptCount   int64            `json:"attempt_count"`
 	RecentRuns     []RunSummary     `json:"recent_runs"`
 	LatestAttempts []AttemptSummary `json:"latest_attempts"`
+
+	unavailableMergeAction string
 }
 
 type QueueResponse struct {

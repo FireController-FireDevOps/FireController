@@ -15,10 +15,11 @@ type lifecycleCohortFactory interface {
 }
 
 type lifecyclePrepared struct {
-	pull       reviewprovider.Pull
-	repo       reviewprovider.Repository
-	observedAt string
-	err        error
+	pull                   reviewprovider.Pull
+	repo                   reviewprovider.Repository
+	observedAt             string
+	err                    error
+	unavailableMergeAction string
 	// gen is the synced-pull generation captured before the read.
 	gen uint64
 }

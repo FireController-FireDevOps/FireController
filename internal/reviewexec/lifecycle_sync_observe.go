@@ -84,10 +84,12 @@ func (e *Engine) observeLifecycle(ctx context.Context, target lifecycleTarget, s
 	var pull reviewprovider.Pull
 	var repo reviewprovider.Repository
 	observedAt := ""
+	unavailableAction := ""
 	var gen uint64
 	if target.prepared != nil {
 		pull, repo, err = target.prepared.pull, target.prepared.repo, target.prepared.err
 		observedAt, gen = target.prepared.observedAt, target.prepared.gen
+		unavailableAction = target.prepared.unavailableMergeAction
 	} else {
 		gen = e.syncedPulls.generation(target.repository, target.number)
 		// This PR response may serve the CI candidate's first read below.
@@ -155,7 +157,10 @@ func (e *Engine) observeLifecycle(ctx context.Context, target lifecycleTarget, s
 				if err != nil {
 					return err
 				}
-				_, err = reviews.PublishSourceStatus(ctx, tx, core.Scope{ProjectID: target.project, PrincipalID: "service-lifecycle-sync"}, target.repository, pins, []reviews.SourceStatus{{Pull: display, Mergeability: mergeability, MergeStateStatus: mergeState, AutoMerge: sourceAutoMerge(pull), AutoMergeObserved: true}})
+				_, err = reviews.PublishSourceStatus(ctx, tx, core.Scope{ProjectID: target.project, PrincipalID: "service-lifecycle-sync"}, target.repository, pins, []reviews.SourceStatus{{
+					Pull: display, Mergeability: mergeability, MergeStateStatus: mergeState,
+					AutoMerge: sourceAutoMerge(pull), AutoMergeObserved: true, UnavailableMergeAction: unavailableAction,
+				}})
 				if err == nil {
 					err = e.settleObservedPullBlockers(ctx, tx, target, gen, display.State, "")
 				}
