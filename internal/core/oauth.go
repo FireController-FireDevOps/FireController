@@ -2,10 +2,13 @@ package core
 
 import (
 	"context"
+	"crypto/hmac"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/subtle"
 	"database/sql"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -387,39 +390,89 @@ func (s *Store) IssueOAuthGrant(ctx context.Context, approver OAuthApprover, cli
 
 var errOAuthGrant = Fail("invalid_grant", "The refresh token is invalid, expired or revoked.", 400)
 
-// RefreshOAuthGrant rotates a refresh token. Its immediate predecessor stays
-// usable for a short grace period after rotation so a lost response can be
-// retried; any later reuse is treated as theft and revokes the whole grant.
+// The durable instance key is used only via this purpose-specific subkey.
+// Each field is length framed and distinct labels separate the two outputs.
+func (s *Store) oauthRefreshSuccessor(grant, client, credential, predecessor, rotation string) OAuthTokens {
+	key := hmac.New(sha256.New, s.signingKey)
+	_, _ = key.Write([]byte("firecontroller/oauth-refresh-pair-key/v1"))
+	subkey := key.Sum(nil)
+	derive := func(label, prefix string) string {
+		mac := hmac.New(sha256.New, subkey)
+		for _, field := range []string{label, grant, client, credential, predecessor, rotation} {
+			var size [4]byte
+			binary.BigEndian.PutUint32(size[:], uint32(len(field)))
+			_, _ = mac.Write(size[:])
+			_, _ = mac.Write([]byte(field))
+		}
+		return prefix + base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
+	}
+	return OAuthTokens{
+		Access:    derive("access/v1", OAuthAccessPrefix),
+		Refresh:   derive("refresh/v1", OAuthRefreshPrefix),
+		ExpiresIn: int(OAuthAccessTTL.Seconds()),
+	}
+}
+
+// RefreshOAuthGrant rotates the current token. A recognized immediate
+// predecessor within the original grace window returns its same live pair
+// without rotation or expiry extension. A recognized expired predecessor
+// revokes the grant; older unrecognized tokens are simply refused.
 func (s *Store) RefreshOAuthGrant(ctx context.Context, clientID, refresh string) (OAuthTokens, error) {
-	if !strings.HasPrefix(refresh, OAuthRefreshPrefix) || len(refresh) > 128 {
+	if !strings.HasPrefix(refresh, OAuthRefreshPrefix) || len(refresh) > 128 || len(s.signingKey) != 32 {
 		return OAuthTokens{}, errOAuthGrant
 	}
-	tokens, err := oauthTokenPair()
-	if err != nil {
-		return OAuthTokens{}, err
-	}
-	digest, now := tokenHash(refresh), time.Now()
+	var tokens OAuthTokens
+	digest := tokenHash(refresh)
 	reused := false
-	err = s.BackgroundWrite(ctx, func(ctx context.Context, tx *sql.Tx) error {
-		var grant, client, credential, current, rotated, expires string
-		var revoked bool
-		err := tx.QueryRowContext(ctx, `SELECT g.id,g.client_id,g.credential_id,g.refresh_sha256,g.rotated_at,g.refresh_expires_at,g.revoked OR c.revoked
-			FROM oauth_grants g JOIN credentials c ON c.id=g.credential_id WHERE g.refresh_sha256=? OR (g.previous_refresh_sha256=? AND g.previous_refresh_sha256<>'')`, digest, digest).
-			Scan(&grant, &client, &credential, &current, &rotated, &expires, &revoked)
+	err := s.BackgroundWrite(ctx, func(ctx context.Context, tx *sql.Tx) error {
+		var grant, credential, current, rotated, expires string
+		err := tx.QueryRowContext(ctx, `SELECT g.id,g.credential_id,g.refresh_sha256,g.rotated_at,g.refresh_expires_at
+			FROM oauth_grants g JOIN oauth_clients oc ON oc.client_id=g.client_id JOIN credentials c ON c.id=g.credential_id
+			WHERE g.client_id=? AND g.revoked=0 AND c.revoked=0 AND c.is_admin=0
+			  AND (g.refresh_sha256=? OR (g.previous_refresh_sha256=? AND g.previous_refresh_sha256<>''))
+			  AND EXISTS(SELECT 1 FROM grants pg JOIN connector_credentials b
+			      ON (b.project_id,b.credential_id)=(pg.project_id,pg.credential_id)
+			      WHERE pg.credential_id=c.id AND pg.can_read=1)`, clientID, digest, digest).
+			Scan(&grant, &credential, &current, &rotated, &expires)
 		if errors.Is(err, sql.ErrNoRows) {
 			return errOAuthGrant
 		}
 		if err != nil {
 			return err
 		}
-		if client != clientID || revoked || expires <= ReceiptTimestamp(now) {
+		now := time.Now()
+		stamp := ReceiptTimestamp(now)
+		if expires <= stamp {
 			return errOAuthGrant
 		}
-		if current != digest && rotated <= ReceiptTimestamp(now.Add(-oauthRefreshGrace)) {
-			reused = true
-			return s.revokeOAuthGrant(ctx, tx, grant, credential)
+		if current != digest {
+			if rotated <= ReceiptTimestamp(now.Add(-oauthRefreshGrace)) {
+				reused = true
+				return s.revokeOAuthGrant(ctx, tx, grant, credential)
+			}
+			next := s.oauthRefreshSuccessor(grant, clientID, credential, refresh, rotated)
+			if subtle.ConstantTimeCompare([]byte(tokenHash(next.Refresh)), []byte(current)) != 1 {
+				// A pair issued by an earlier implementation cannot be recovered.
+				return errOAuthGrant
+			}
+			var accessExpiry string
+			err := tx.QueryRowContext(ctx, `SELECT expires_at FROM oauth_access_tokens
+				WHERE token_sha256=? AND grant_id=? AND expires_at>?`, tokenHash(next.Access), grant, stamp).Scan(&accessExpiry)
+			if errors.Is(err, sql.ErrNoRows) {
+				return errOAuthGrant
+			}
+			if err != nil {
+				return err
+			}
+			expiration, err := time.Parse(time.RFC3339Nano, accessExpiry)
+			if err != nil || !expiration.After(now) {
+				return errOAuthGrant
+			}
+			next.ExpiresIn = int(expiration.Sub(now) / time.Second)
+			tokens = next
+			return nil
 		}
-		stamp := ReceiptTimestamp(now)
+		tokens = s.oauthRefreshSuccessor(grant, clientID, credential, refresh, stamp)
 		if _, err := tx.ExecContext(ctx, `UPDATE oauth_grants SET refresh_sha256=?,previous_refresh_sha256=?,rotated_at=?,refresh_expires_at=?,last_used_at=? WHERE id=?`,
 			tokenHash(tokens.Refresh), current, stamp, ReceiptTimestamp(now.Add(OAuthRefreshTTL)), stamp, grant); err != nil {
 			return err

@@ -269,6 +269,62 @@ func TestAuthorizationCodeFlowIssuesAWorkerBoundConnector(t *testing.T) {
 	}
 }
 
+func TestRefreshRecoveryReturnsTheSameLivePairWithoutChangingExpiry(t *testing.T) {
+	f := newFixture(t)
+	client := f.register(`{"redirect_uris":["https://client.test/cb"],"token_endpoint_auth_method":"none","client_name":"Synthetic refresh recovery"}`)["client_id"].(string)
+	query := authorizeQuery(client, nil)
+	selection := `[{"project_id":"managed","worker_id":"agent","access":"write"}]`
+	code := redirectParams(t, f.decide(query, "approve", selection, true)).Get("code")
+	form := url.Values{"grant_type": {"authorization_code"}, "code": {code}, "client_id": {client}, "redirect_uri": {"https://client.test/cb"}, "code_verifier": {verifier}}
+	response := f.token(form)
+	if response.Code != http.StatusOK {
+		t.Fatalf("consented exchange failed: %d", response.Code)
+	}
+	initial := decode(t, response)
+	refreshForm := url.Values{"grant_type": {"refresh_token"}, "refresh_token": {initial["refresh_token"].(string)}, "client_id": {client}}
+	response = f.token(refreshForm)
+	if response.Code != http.StatusOK {
+		t.Fatalf("ordinary rotation failed: %d", response.Code)
+	}
+	next := decode(t, response)
+	if initial["refresh_token"] == next["refresh_token"] || initial["access_token"] == next["access_token"] {
+		t.Fatal("ordinary rotation did not change both tokens")
+	}
+	type lifecycle struct {
+		rotated, expires, used, earliestAccess, latestAccess string
+		accessCount                                          int
+	}
+	read := func() lifecycle {
+		t.Helper()
+		var state lifecycle
+		const sql = `SELECT g.rotated_at,g.refresh_expires_at,g.last_used_at,min(a.expires_at),max(a.expires_at),count(a.token_sha256)
+			FROM oauth_grants g JOIN oauth_access_tokens a ON a.grant_id=g.id WHERE g.client_id=?
+			GROUP BY g.id`
+		if err := f.store.DB().QueryRowContext(t.Context(), sql, client).Scan(&state.rotated, &state.expires, &state.used, &state.earliestAccess, &state.latestAccess, &state.accessCount); err != nil {
+			t.Fatal(err)
+		}
+		return state
+	}
+	before := read()
+	for range 2 {
+		response = f.token(refreshForm)
+		if response.Code != http.StatusOK {
+			t.Fatalf("ordinary refresh recovery failed: %d", response.Code)
+		}
+		got := decode(t, response)
+		remaining, ok := got["expires_in"].(float64)
+		if got["refresh_token"] != next["refresh_token"] || got["access_token"] != next["access_token"] || !ok || remaining <= 0 || remaining > next["expires_in"].(float64) {
+			t.Fatal("recovery did not return the same token pair with its remaining lifetime")
+		}
+		if read() != before {
+			t.Fatal("recovery rewrote the retained rotation or its expiry")
+		}
+	}
+	if _, err := connector(f, next["access_token"].(string), "managed", "agent"); err != nil {
+		t.Fatal("recovered access token does not retain its authorized worker binding")
+	}
+}
+
 func TestAuthorizationFailuresStayOnThePageOrReturnToTheClient(t *testing.T) {
 	f := newFixture(t)
 	client := f.register(`{"redirect_uris":["https://client.test/cb"],"token_endpoint_auth_method":"client_secret_post"}`)
