@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { FormEvent, ReactNode } from 'react';
 import flameEmber from './flame-ember.svg?no-inline';
 import './oauth.css';
@@ -137,6 +137,8 @@ export function OAuthConsent() {
 
   useEffect(() => {
     let live = true;
+    setView(undefined);
+    setChoices({});
     setFailure(undefined);
     call<ConsentView>(`/api/v1/oauth/authorization?${query}`)
       .then((value) => {
@@ -170,7 +172,7 @@ export function OAuthConsent() {
 
   async function decide(decision: 'approve' | 'deny', event?: FormEvent) {
     event?.preventDefault();
-    if (busy || (decision === 'approve' && !ready)) return;
+    if (!view || failure?.status === 401 || busy || (decision === 'approve' && !ready)) return;
     setBusy(true);
     setFailure(undefined);
     try {
@@ -194,12 +196,23 @@ export function OAuthConsent() {
       });
       follow(result.redirect_to);
     } catch (error) {
-      setFailure(error as PageError);
+      const problem = error as PageError;
+      if (problem.status === 401) {
+        setView(undefined);
+        setChoices({});
+      }
+      setFailure(problem);
       setBusy(false);
     }
   }
 
-  if (failure?.status === 401) return <Shell>{<SignInFirst retry={() => setAttempt((n) => n + 1)} />}</Shell>;
+  if (failure?.status === 401) {
+    return <Shell><SignInFirst retry={() => {
+      setView(undefined);
+      setChoices({});
+      setAttempt((n) => n + 1);
+    }} /></Shell>;
+  }
   return (
     <Shell>
       <section className="connect-card" aria-busy={!view && !failure}>
@@ -441,12 +454,25 @@ function AppProjectWorkers({
   const [original, setOriginal] = useState<{ ids: string[]; names: string[] }>({ ids: [], names: [] });
   const [conflict, setConflict] = useState('');
   const endpoint = `/api/v1/oauth/apps/${encodeURIComponent(app.id)}/projects/${encodeURIComponent(project.project_id)}/workers`;
+  const rowKey = JSON.stringify([app.id, project.project_id, project.can_edit_workers, project.all_workers,
+    project.worker_ids, project.worker_names]);
+  const rowRevision = useRef(0);
+  useLayoutEffect(() => {
+    rowRevision.current++;
+    return () => { rowRevision.current++; };
+  }, [rowKey]);
+
   async function openEditor() {
     if (awaitingRefresh || busy || !project.can_edit_workers) return;
     setBusy(true);
     setConflict('');
+    const openedOn = rowRevision.current;
     try {
       const page = await call<WorkerOptionsPage>(endpoint);
+      if (openedOn !== rowRevision.current) {
+        setConflict('The app changed while loading workers. Open the editor again to review the current selection.');
+        return;
+      }
       const draft = workerDraftFromProject(project);
       setOriginal({ ids: draft.all ? ['*'] : draft.chosen, names: [...project.worker_names] });
       setAll(draft.all);
@@ -565,6 +591,19 @@ function ConnectedAppsPage() {
   const [failure, setFailure] = useState<PageError>();
   const [busy, setBusy] = useState('');
   const reload = useRef(new LatestReload());
+  const clearApps = useCallback(() => {
+    reload.current.invalidate();
+    setApps(undefined);
+    setNextCursor('');
+    setFirst(true);
+    pageCursor.current = '';
+    setRefreshRequired(false);
+    setLoading(false);
+  }, []);
+  const failApps = useCallback((problem: PageError) => {
+    if (problem.status === 401) clearApps();
+    setFailure(problem);
+  }, [clearApps]);
   const loadPage = useCallback((cursor: string) => {
     setFailure(undefined);
     setLoading(true);
@@ -581,17 +620,11 @@ function ConnectedAppsPage() {
         setLoading(false);
       },
       (error) => {
-        if ((error as PageError).status === 401) {
-          setApps(undefined);
-          setNextCursor('');
-          setFirst(true);
-          pageCursor.current = '';
-        }
-        setFailure(error as PageError);
+        failApps(error as PageError);
         setLoading(false);
       },
     );
-  }, []);
+  }, [failApps]);
   const load = useCallback(() => loadPage(pageCursor.current), [loadPage]);
   function refreshAfterMutation() {
     // This starts a new read generation before an earlier page can replace
@@ -613,13 +646,15 @@ function ConnectedAppsPage() {
       setApps((previous) => previous?.filter((entry) => entry.id !== app.id));
       refreshAfterMutation();
     } catch (error) {
-      setFailure(error as PageError);
+      failApps(error as PageError);
     } finally {
       setBusy('');
     }
   }
 
-  if (failure?.status === 401) return <Shell><SignInFirst retry={() => loadPage('')} /></Shell>;
+  if (failure?.status === 401) {
+    return <Shell><SignInFirst retry={() => { clearApps(); loadPage(''); }} /></Shell>;
+  }
   return (
     <Shell>
       <section className="connect-card oauth-apps" aria-busy={loading}>
@@ -679,7 +714,7 @@ function ConnectedAppsPage() {
                         project={project}
                         awaitingRefresh={loading || refreshRequired}
                         onChanged={refreshAfterMutation}
-                        onFailure={setFailure}
+                        onFailure={failApps}
                       />
                     ))}
                   </tbody>
