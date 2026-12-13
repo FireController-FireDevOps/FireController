@@ -52,16 +52,20 @@ func TestDeployCancelsOffsiteAtSafePoint(t *testing.T) {
 			for i := range configs {
 				configs[i].Keep, configs[i].MaxBundleBytes = 2, 64<<20
 			}
-			b.PhaseLease = filepath.Join(t.TempDir(), "phase.lock")
+			b.PhaseLease = batchTestLeasePath(t)
 			lease, err := os.OpenFile(b.PhaseLease, os.O_CREATE|os.O_EXCL|os.O_RDWR, 0600)
 			if err != nil {
 				t.Fatal(err)
 			}
 			defer lease.Close()
 			if _, err := pushBatch(t.Context(), b, configs, providers); err != nil {
-				t.Fatal(err)
+				t.Fatalf("seed offsite batch: %#v", err)
 			}
-			c, provider := configs[0], providers[0]
+			target := 0
+			if phase == "upload" {
+				target = len(configs) - 1
+			}
+			c, provider := configs[target], providers[target]
 			before := state(t, c)
 			latestKey := c.Remote + "/" + c.InstanceID + "/latest.json"
 			latest, err := provider.read(t.Context(), latestKey)
@@ -97,7 +101,8 @@ func TestDeployCancelsOffsiteAtSafePoint(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 			defer cancel()
 			probe := deployCancelTransport{transport: provider, phase: phase, started: make(chan struct{})}
-			cancelling := append([]transport{probe}, providers[1:]...)
+			cancelling := append([]transport(nil), providers...)
+			cancelling[target] = probe
 			type outcome struct {
 				BatchResult
 				err error
@@ -147,7 +152,7 @@ func TestDeployCancelsOffsiteAtSafePoint(t *testing.T) {
 			defer unlock()
 			select {
 			case got := <-done:
-				if got.err != nil || got.State != backupphase.CancelledByDeploy || len(got.Destinations) != 1 || got.Destinations[0].Result.State != backupphase.CancelledByDeploy {
+				if got.err != nil || got.State != backupphase.CancelledByDeploy || len(got.Destinations) != target+1 || got.Destinations[target].Result.State != backupphase.CancelledByDeploy {
 					t.Fatalf("wrong cancellation outcome: %+v", got)
 				}
 			case <-ctx.Done():
@@ -189,6 +194,26 @@ func TestDeployCancelsOffsiteAtSafePoint(t *testing.T) {
 			unlock()
 			if err := lease.Close(); err != nil {
 				t.Fatal(err)
+			}
+			if phase == "upload" {
+				// Simulate a second deploy already waiting for the next batch.
+				// The last destination must still reach its verified result.
+				secondDeploy, err := os.OpenFile(b.PhaseLease, os.O_RDWR, 0)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer secondDeploy.Close()
+				if err := unix.FcntlFlock(secondDeploy.Fd(), unix.F_OFD_SETLK, &region); err != nil {
+					t.Fatal(err)
+				}
+				if got, err := pushBatch(ctx, b, configs, providers); err != nil || len(got.Destinations) != len(configs) ||
+					state(t, c).LastSuccess.ID != next.ID {
+					t.Fatalf("second deploy prevented a full retry: %+v %v", got, err)
+				}
+				if got, err := pushBatch(ctx, b, configs, providers); err != nil || got.State != backupphase.CancelledByDeploy {
+					t.Fatalf("completed retry did not restore normal deploy cancellation: %+v %v", got, err)
+				}
+				return
 			}
 			if largeCaptureDir != "" {
 				if err := os.RemoveAll(largeCaptureDir); err != nil {
