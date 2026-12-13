@@ -35,6 +35,20 @@ func ValidateQueueMembershipSchema(ctx context.Context, q HistoryQuery) error {
 	return core.ValidateSchemaObjects(ctx, q, QueueMembershipDomain, queueMembershipSchema, sameDDL)
 }
 
+// ValidateAbsentQueueMembershipSchema checks that the absent domain can be installed.
+func ValidateAbsentQueueMembershipSchema(ctx context.Context, q HistoryQuery) error {
+	for _, object := range queueMembershipSchema {
+		var occupied bool
+		if err := q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name=? COLLATE NOCASE)`, object.Name).Scan(&occupied); err != nil {
+			return err
+		}
+		if occupied {
+			return core.Fail("schema_invalid", "An unstamped "+QueueMembershipDomain+" schema already has storage objects.", 500)
+		}
+	}
+	return nil
+}
+
 func EnsureQueueMembershipSchema(ctx context.Context, store *core.Store) error {
 	return store.EnsureCurrentSchema(ctx, QueueMembershipDomain, 2, queueMembershipSchema, sameDDL, nil)
 }

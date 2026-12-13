@@ -738,6 +738,8 @@ func validateSchemaMode(ctx context.Context, db sqlReader, allowInactive, histor
 		if err := reviews.ValidateQueueMembershipSchema(ctx, db); err != nil {
 			return nil, validatedSchemaInventoryError(ctx, err)
 		}
+	} else if err := reviews.ValidateAbsentQueueMembershipSchema(ctx, db); err != nil {
+		return nil, validatedSchemaInventoryError(ctx, err)
 	}
 	if err := core.ValidateEventAssignmentIndex(ctx, db, versions["event_assignment_index"] > 0); err != nil {
 		return nil, validatedSchemaInventoryError(ctx, err)
