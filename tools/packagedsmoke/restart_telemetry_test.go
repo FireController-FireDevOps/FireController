@@ -125,7 +125,7 @@ func assertWindowsRestartIssue(t *testing.T, stopped, running upgradeState, prev
 		detail += fmt.Sprintf(" %d unclean starts in the last hour.", round+1)
 	}
 	want, err := json.Marshal([]any{id, "unclean_restart", "", "warning", "open", first, started,
-		round + 1, detail, "", "", "", 0, "", "", "", "", "", "", ""})
+		round + 1, detail, "", "", "", 0, "", "", "", "", "", "", "", ""}) // report_identity is empty for detector-owned issues.
 	if err != nil || string(want) != current[0] {
 		t.Fatal("forced restart changed data outside the expected unclean restart incident")
 	}
