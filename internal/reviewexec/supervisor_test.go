@@ -1679,6 +1679,22 @@ func TestMalformedFrontFrameIsProjectLocalButFailedQueryIsNot(t *testing.T) {
 	}
 }
 
+func TestFrontFrameQueueReferenceDistinguishesDamageFromReadFailure(t *testing.T) {
+	f := selectionFixtureWithQueue(t, []int64{2, 4})
+	ctx := t.Context()
+	admissionSQL(t, f, `INSERT INTO review_front_frames(project_id,channel,repository_id,configuration_revision,checked_at,source_observed_at,complete,source_reason,prefix_json) VALUES(?, 'hosted', 1, 1, '2026-01-01T00:00:00Z', '', 0, 'source_unavailable', '[]')`, attemptProject)
+	admissionSQL(t, f, `UPDATE review_execution_config SET body_json=json_set(body_json,'$.queue',?) WHERE project_id=? AND revision=1`, strings.Repeat("f", 64), attemptProject)
+	_, _, err := readFrontFrame(ctx, f.store.DB(), attemptProject, "hosted")
+	if !automaticProjectRefused(err) {
+		t.Fatalf("missing retained reference is not a project-local refusal: %v", err)
+	}
+	admissionSQL(t, f, `ALTER TABLE review_queue_versions RENAME TO review_queue_versions_fixture_failure`)
+	_, _, err = readFrontFrame(ctx, f.store.DB(), attemptProject, "hosted")
+	if err == nil || automaticProjectRefused(err) {
+		t.Fatalf("failed queue reference query was masked as project-local damage: %v", err)
+	}
+}
+
 func TestAutomaticHostedPlansIndependentPullBehindQueuedIntent(t *testing.T) {
 	f := selectionFixtureWithQueue(t, []int64{2, 4})
 	zero, enabled := int64(0), true
