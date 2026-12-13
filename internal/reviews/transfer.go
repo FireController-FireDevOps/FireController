@@ -217,6 +217,13 @@ func publishTransferSnapshot(ctx context.Context, tx *sql.Tx, scope core.Scope, 
 			}
 			scoped[number][key] = change
 		}
+		// All per-pull writers use the same verified prior snapshot selection.
+		// Load it once before copying the writer; pending writes stay per pull.
+		if len(plan.order) > 0 {
+			if err := write.loadPriorQueue(ctx, tx); err != nil {
+				return Receipt{}, err
+			}
+		}
 		for _, number := range plan.order {
 			selected := plan.pulls[number]
 			total, ok := totals[number]
