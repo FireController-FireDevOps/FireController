@@ -518,18 +518,24 @@ func (s *Server) describe(w http.ResponseWriter, r *http.Request) {
 		core.WriteError(w, failure.consentError())
 		return
 	}
-	_, projects, err := s.store.OAuthConsentProjects(r)
-	if err != nil {
-		core.WriteError(w, err)
-		return
-	}
 	view := map[string]any{"client_name": req.client.Name, "redirect_host": host(req.redirectURI)}
 	if failure != nil {
+		// A redirectable OAuth error still requires a current browser sign-in,
+		// but it does not need the project and worker roster.
+		if _, err := s.store.OAuthConsentApprover(r, nil); err != nil {
+			core.WriteError(w, err)
+			return
+		}
 		view["error_redirect"] = s.redirectWith(req, url.Values{"error": {failure.code}, "error_description": {failure.about}})
 		core.WriteJSON(w, 200, view)
 		return
 	}
 
+	_, projects, err := s.store.OAuthConsentProjects(r)
+	if err != nil {
+		core.WriteError(w, err)
+		return
+	}
 	if projects == nil {
 		projects = []core.OAuthProject{}
 	}
