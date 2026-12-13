@@ -90,3 +90,22 @@ func TestRedactQuotedCredentialFormattingKeepsAdjacentDiagnostics(t *testing.T) 
 		}
 	}
 }
+
+func TestRedactAngleDelimitedLocalPaths(t *testing.T) {
+	for _, path := range []string{"/sample/input", "C:/Sample Folder/input"} {
+		const prefix = "checking <"
+		const suffix = "> then review/apply"
+		if got, want := redact(prefix+path+suffix), prefix+"[redacted]"+suffix; got != want {
+			t.Fatalf("angle-delimited path redaction changed neighboring diagnostics: %q", got)
+		}
+	}
+}
+
+func TestRedactMultilineQuotedFieldKeepsAdjacentDiagnostics(t *testing.T) {
+	for _, delimiter := range []rune{'"', '\''} {
+		input := "password=" + string(delimiter) + "sample first line" + "\n" + "sample next line" + string(delimiter) + "; status=ready"
+		if got := redact(input); got != "password=[redacted]; status=ready" {
+			t.Fatal("multiline placeholder was not redacted while retaining adjacent diagnostics")
+		}
+	}
+}

@@ -91,8 +91,9 @@ const bootstrapCredentialPrefix = "fc_admin_"
 
 // Explicit credential fields are scrubbed even when their values are short or
 // look like diagnostic codes. Delimiters keep the neighboring diagnosis intact.
-// A backslash and the following non-newline character are one quoted-value unit.
-const credentialFieldValue = `(?:"(?:[^"\\\r\n]|\\[^\r\n])*"|'(?:[^'\\\r\n]|\\[^\r\n])*'|[^\s,;\]})"']+)`
+// In quoted fields, a backslash and the following character are one unit.
+// Embedded newlines belong to the same field until its closing quote.
+const credentialFieldValue = `(?:"(?:[^"\\]|\\[\s\S])*"|'(?:[^'\\]|\\[\s\S])*'|[^\s,;\]})"']+)`
 
 var authorizationField = regexp.MustCompile(
 	`(?i)(\b(?:Proxy-)?Authorization\b["']?[ \t]*[:=][ \t]*["']?(?:Basic|Bearer)[ \t]+)` + credentialFieldValue,
@@ -110,6 +111,8 @@ var diagnosticCodeLike = regexp.MustCompile(`^[a-z]+(_[a-z]+)+$`)
 // Recognize rooted paths at text boundaries, not slashes within labels.
 const localPathRoot = `(?:/|~/|[A-Za-z]:[/\\]|\\\\)`
 
+var angleLocalPathLike = regexp.MustCompile(`<` + localPathRoot + `[^<>\r\n]*>`)
+
 var localPathLike = regexp.MustCompile(
 	`(^|[\s([={,:])(?:"` + localPathRoot + `[^"\r\n]*"|'` + localPathRoot + `[^'\r\n]*'|['"]?` + localPathRoot + `[^\s'"]+)`,
 )
@@ -124,6 +127,7 @@ func redact(value string) string {
 		}
 		return "[redacted]"
 	})
+	value = angleLocalPathLike.ReplaceAllString(value, "<[redacted]>")
 	return short(localPathLike.ReplaceAllString(value, "${1}[redacted]"), 300)
 }
 
