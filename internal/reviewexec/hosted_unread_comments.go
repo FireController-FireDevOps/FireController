@@ -3,6 +3,7 @@ package reviewexec
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"net/http"
 
 	"github.com/benhook1013/FireController/internal/core"
@@ -49,7 +50,7 @@ func WithHostedUnreadReader(reader HostedUnreadReader) EngineOption {
 	return func(e *Engine) { e.hostedUnreadReader = reader }
 }
 
-const hostedUnreadNextAction = "FireController could not read this CodeRabbit review. Read the comments below and record each finding by hand with review_subagent_record (CLI reviews subagent-record) on this head_sha, reviewer \"CodeRabbit (recorded by hand)\", scope \"Hosted round N couldn't read\", and adjudicate them as usual. Then release the hold with review_hosted_release, naming the recorded run in the reason, and report health_issue_report kind controller_fault with this operation_id as reference so the parser is fixed."
+const hostedUnreadNextAction = "Inspect the retained comments and record and adjudicate the findings for this head before releasing the hold. Include the retained evidence reference in the release reason."
 
 func hostedUnreadUnavailable() error {
 	return core.Fail("hosted_unread_unavailable", "Only a finished Hosted review that could not be read (failed / hosted_finished_incomplete) has unread comments.", 409)
@@ -118,9 +119,16 @@ func (e *Engine) ReadUnreadHosted(ctx context.Context, scope core.Scope, attempt
 	}
 	// Keep one response well inside client limits; the rest stay counted.
 	const maxComments, maxBytes = 200, 2 << 20
+	if err := e.store.Read(ctx, scope, func(context.Context, *sql.Tx) error { return nil }); err != nil {
+		return HostedUnreadComments{}, err
+	}
 	total := 0
 	for i, c := range comments {
-		total += len(c.Body) + len(c.Path)
+		raw, err := json.Marshal(c)
+		if err != nil {
+			return HostedUnreadComments{}, err
+		}
+		total += len(raw) + 1
 		if i >= maxComments || total > maxBytes {
 			result.CommentsOmitted = int64(len(comments) - i)
 			break

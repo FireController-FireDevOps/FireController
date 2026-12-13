@@ -228,11 +228,11 @@ func (d *HostedDriver) Prepare(ctx context.Context, operation reviewexec.Operati
 			}
 			return preparation, reviewHold("hosted_allowance_cooldown")
 		}
-		if observed.Reason != "allowance_not_proven" {
-			return preparation, reviewHold("hosted_allowance_unproven")
-		}
-		if pass == 7 {
+		if (observed.Reason == "allowance_reply_unsupported" || observed.Reason == "allowance_not_proven" && pass == 7) && observed.Observation.QueryCommentID != 0 {
 			return preparation, reviewHold(reviewexec.HostedReplyWaitReason)
+		}
+		if observed.Reason != "allowance_not_proven" || pass == 7 {
+			return preparation, reviewHold("hosted_allowance_unproven")
 		}
 		if err := d.wait(ctx, 2*time.Second); err != nil {
 			return preparation, err

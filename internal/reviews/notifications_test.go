@@ -116,7 +116,7 @@ func assertNoticeRecipient(t *testing.T, f *apiFixture, terminal bool, expected 
 	var worker string
 	err := f.store.BackgroundWrite(t.Context(), func(ctx context.Context, tx *sql.Tx) error {
 		var err error
-		worker, err = followerNoticeRecipient(ctx, tx, f.project, 1, terminal)
+		worker, err = FollowerNoticeRecipient(ctx, tx, f.project, 1, terminal)
 		return err
 	})
 	if err != nil || worker != expected {
@@ -153,7 +153,7 @@ func TestFollowerNoticeRefusesIncompleteRoleLedger(t *testing.T) {
 		t.Fatal(err)
 	}
 	err := f.store.BackgroundWrite(t.Context(), func(ctx context.Context, tx *sql.Tx) error {
-		worker, err := followerNoticeRecipient(ctx, tx, f.project, 1, true)
+		worker, err := FollowerNoticeRecipient(ctx, tx, f.project, 1, true)
 		if worker != "" {
 			t.Errorf("invalid ledger selected recipient %q", worker)
 		}

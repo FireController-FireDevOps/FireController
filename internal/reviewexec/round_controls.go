@@ -229,6 +229,7 @@ func applyRoundControl(ctx context.Context, tx *sql.Tx, scope core.Scope, pull i
 	if input.Action == "taper" && c.Taper == *input.Taper {
 		return RoundControlReceipt{PullNumber: pull, Channel: channel, Revision: c.Revision, Epoch: c.Epoch, Outcome: "taper_updated"}, nil
 	}
+	before := c
 	at := stamp()
 	if !c.Configured {
 		c.Configured = true
@@ -313,6 +314,10 @@ func applyRoundControl(ctx context.Context, tx *sql.Tx, scope core.Scope, pull i
 	if err = core.AppendEvent(ctx, tx, scope, "reviews.rounds_configured", target, c.Revision, map[string]any{"pull_number": pull, "channel": channel, "revision": c.Revision}); err != nil {
 		return nil, err
 	}
+	if err := notifyRoundChange(ctx, tx, scope, pull, channel, before, c); err != nil {
+		return nil, err
+	}
+
 	outcome := "granted"
 	if input.Action == "close" {
 		outcome = "closed"

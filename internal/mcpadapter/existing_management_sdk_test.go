@@ -39,6 +39,8 @@ func managementWireCases(t *testing.T) []managementWireCase {
 	id := "history_collection_" + strings.Repeat("b", 32)
 	page := "history_page_" + strings.Repeat("c", 32)
 	change := map[string]any{"collection_id": id, "expected_revision": 2, "idempotency_key": "chosen"}
+	attempt := "review_attempt_" + strings.Repeat("d", 32)
+	operation := "review_operation_" + strings.Repeat("e", 32)
 	return []managementWireCase{
 		{"presentation_replace", "PUT", "presentation", map[string]any{"document": raw(map[string]any{"expected_revision": 0, "presentation": map[string]string{"name": "Selected project"}}), "idempotency_key": "chosen"}, true},
 		{"presentation_history", "GET", "presentation/history", map[string]any{}, false}, {"presentation_revision_read", "GET", "presentation/history/1", map[string]any{"revision": 1}, false},
@@ -52,6 +54,8 @@ func managementWireCases(t *testing.T) []managementWireCase {
 		{"history_collection_cancel", "POST", "history/collections/" + id + "/cancel", change, true},
 		{"history_collection_pages", "GET", "history/collections/" + id + "/pages", map[string]any{"collection_id": id}, false},
 		{"history_collection_capture_read", "GET", "history/collections/" + id + "/pages/" + page, map[string]any{"collection_id": id, "page_id": page}, false},
+		{"review_hosted_unread_read", "GET", "reviews/attempts/" + attempt + "/unread-comments", map[string]any{"attempt_id": attempt}, false},
+		{"review_hosted_release", "POST", "reviews/attempts/" + attempt + "/unread-release", map[string]any{"attempt_id": attempt, "expected_revision": 3, "operation_id": operation, "reason": "Recorded findings in retained evidence", "idempotency_key": "chosen"}, true},
 	}
 }
 func TestExistingManagementOfficialSDKBoundTransportAndPermissionRefusal(t *testing.T) {

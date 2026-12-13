@@ -11,6 +11,18 @@ import (
 )
 
 func parseReview(call invocation, args []string) (invocation, bool) {
+	if call.subcommand == "hosted-unread" {
+		if len(args) != 1 || client.ValidateHostedUnreadAttempt(args[0]) != nil {
+			return call, false
+		}
+		call.position = args
+		return call, true
+	}
+	if call.subcommand == "hosted-release" {
+		var ok bool
+		call.hostedUnreadRelease, ok = parseHostedUnreadRelease(args)
+		return call, ok
+	}
 	if call.subcommand == "operation-control" {
 		var ok bool
 		call.reviewOperationControl, ok = parseReviewOperationControl(args)
@@ -163,6 +175,11 @@ func executeReview(ctx context.Context, service *client.Client, call invocation)
 		return client.AgentCIWatch(value), err
 	}
 	switch call.subcommand {
+	case "hosted-unread":
+		return service.HostedUnreadComments(ctx, call.position[0])
+	case "hosted-release":
+		in := call.hostedUnreadRelease
+		return service.ReleaseUnreadHosted(ctx, in.key, in.attempt, in.request)
 	case "operation-control":
 		in := call.reviewOperationControl
 		return service.ControlReviewOperation(ctx, in.key, in.id, in.control)

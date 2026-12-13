@@ -56,6 +56,20 @@ func PublishControllerAttention(ctx context.Context, tx *sql.Tx, scope core.Scop
 	return id, registerAttention(ctx, tx, scope.ProjectID, id, recipient, a, true)
 }
 
+// RecordControllerAttention adds a subject to a durable notice. It uses the
+// original recipient so replay cannot move the projection to a new owner.
+func RecordControllerAttention(ctx context.Context, tx *sql.Tx, project, id string, a Attention) error {
+	if id == "" {
+		return nil
+	}
+	var recipient string
+	if err := tx.QueryRowContext(ctx, `SELECT recipient_worker_id FROM inbox_messages
+		WHERE project_id=? AND id=? AND origin_kind='controller'`, project, id).Scan(&recipient); err != nil {
+		return err
+	}
+	return registerAttention(ctx, tx, project, id, recipient, a, true)
+}
+
 // PublishHealthNotice publishes an instance health notice to one operator in
 // the producer's transaction. A pending notice supersedes the recipient's
 // earlier notices for the same issue, so only the newest stays pending.

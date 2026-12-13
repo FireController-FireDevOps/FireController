@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/benhook1013/FireController/internal/core"
+	"github.com/benhook1013/FireController/internal/inbox"
 )
 
 // HostedUnreadReleaseDomain records an agent's decision to release the lane
@@ -133,6 +134,9 @@ func releaseUnreadHostedTx(ctx context.Context, tx *sql.Tx, scope core.Scope, id
 	if err = core.AppendEvent(ctx, tx, scope, "review.hosted_unread_released", a.ID, a.Revision, struct {
 		OperationID string `json:"operation_id"`
 	}{o.ID}); err != nil {
+		return hostedUnreadReleaseReceipt{}, err
+	}
+	if err = inbox.ResolveOperationAttention(ctx, tx, scope.ProjectID, o.ID); err != nil {
 		return hostedUnreadReleaseReceipt{}, err
 	}
 	return hostedUnreadReleaseReceipt{AttemptID: a.ID, OperationID: o.ID, Revision: a.Revision, State: "released", Reason: request.Reason, ReleasedAt: at}, nil

@@ -55,6 +55,7 @@ type invocation struct {
 	reviewOperations       client.ReviewOperationsOptions
 	reviewOperationStatus  *reviewOperationStatusInvocation
 	reviewOperationControl *reviewOperationControlInvocation
+	hostedUnreadRelease    *hostedUnreadReleaseInvocation
 	adoptionObligations    *adoptionObligationsInvocation
 	roundAdoption          *roundAdoptionInvocation
 	rounds                 *reviewRoundsInvocation
@@ -374,7 +375,7 @@ func RunContext(ctx context.Context, args []string, env map[string]string, stdou
 	if err != nil {
 		return reportClientError(stderr, err, ctx)
 	}
-	if call.reviewOperationControl != nil {
+	if call.reviewOperationControl != nil || call.hostedUnreadRelease != nil {
 		encoded, err := json.Marshal(value)
 		if err == nil {
 			encoded = append(encoded, '\n')
@@ -385,7 +386,7 @@ func RunContext(ctx context.Context, args []string, env map[string]string, stdou
 			}
 		}
 		if err != nil {
-			return reportDetails(stderr, ExitConfig, diagnostic{Code: "output_failed", Message: "The review control receipt could not be written.", Action: "Retry the exact same key, request and bound instance; do not use a replacement key.", OutcomeUnknown: true})
+			return reportDetails(stderr, ExitConfig, diagnostic{Code: "output_failed", Message: "The review mutation receipt could not be written.", Action: "Retry the exact same key, request and bound instance; do not use a replacement key.", OutcomeUnknown: true})
 		}
 		return ExitSuccess
 	}

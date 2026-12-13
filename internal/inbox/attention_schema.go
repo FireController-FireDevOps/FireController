@@ -7,7 +7,7 @@ import (
 )
 
 const AttentionDomain = "inbox_attention"
-const AttentionSchemaVersion = 1
+const AttentionSchemaVersion = 4
 
 var attentionSchema = []core.SchemaObject{
 	{Type: "table", Name: "inbox_attention", Table: "inbox_attention", SQL: `CREATE TABLE inbox_attention (

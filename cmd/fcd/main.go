@@ -30,6 +30,7 @@ import (
 	"github.com/benhook1013/FireController/internal/presentation"
 	"github.com/benhook1013/FireController/internal/projectmap"
 	"github.com/benhook1013/FireController/internal/publicsite"
+	"github.com/benhook1013/FireController/internal/retention"
 	"github.com/benhook1013/FireController/internal/reviewexec"
 	"github.com/benhook1013/FireController/internal/reviewruntime"
 	"github.com/benhook1013/FireController/internal/reviews"
@@ -78,6 +79,12 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) (exitCode
 	backupKeep := flags.Int("backup-keep", 0, "managed verified bundles to retain, 1 through 1000")
 	backupPhaseLease := flags.String("backup-phase-lease", "", "optional absolute path to the shared managed backup phase lease")
 	backupTimeout := flags.Duration("backup-timeout", 0, "managed attempt deadline, default 5m and maximum 24h")
+	retentionInterval := flags.Duration("retention-interval", retention.DefaultInterval, "database history maintenance interval when using a shared backup phase lease; 0 disables maintenance")
+	retentionDryRun := flags.Bool("retention-dry-run", false, "report eligible history without deleting it")
+	retentionReviewHistory := flags.Duration("retention-review-history", retention.DefaultHistory, "review history horizon")
+	retentionJobHistory := flags.Duration("retention-job-history", retention.DefaultHistory, "job history horizon")
+	retentionDiagnostics := flags.Duration("retention-diagnostics", retention.DefaultDiagnostics, "review diagnostic history horizon")
+	retentionReviewInternals := flags.Duration("retention-review-internals", 90*24*time.Hour, "retained review-internals horizon once the PR closes")
 	schemaMigrationTimeout := flags.String("schema-migration-timeout", core.DefaultSchemaMigrationTimeout.String(), "startup deadline per domain schema including backfill, positive and at most 24h (does not change live write deadlines)")
 	if err := flags.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -114,6 +121,17 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) (exitCode
 	if err != nil {
 		diagnosticError(stderr, err)
 		return 2
+	}
+	retentionConfig := retention.Config{
+		Interval: *retentionInterval, DryRun: *retentionDryRun, ReviewHistory: *retentionReviewHistory,
+		JobHistory: *retentionJobHistory, Diagnostics: *retentionDiagnostics, ReviewInternals: *retentionReviewInternals,
+		PhaseLease: schedule.PhaseLease,
+	}
+	if retentionConfig.PhaseLease != "" {
+		if err := retentionConfig.Validate(); err != nil || retentionConfig.ReviewInternals <= 0 {
+			diagnostic(stderr, "configuration_invalid", "Use a nonnegative retention interval and positive history horizons.")
+			return 2
+		}
 	}
 	if err := backup.CheckDataDirectory(*dataDir); err != nil {
 		diagnosticError(stderr, err)
@@ -301,6 +319,18 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) (exitCode
 		cancelReviews()
 		diagnosticError(stderr, err)
 		return 3
+	}
+	if !recovery.ProvidersHeld && retentionConfig.PhaseLease != "" {
+		retentionDone := startRetentionWorker(reviewCtx, store, *dataDir, retentionConfig, stderr)
+		defer func() {
+			cancelReviews()
+			select {
+			case <-retentionDone:
+			case <-time.After(12 * time.Second):
+				diagnostic(stderr, "shutdown_failed", "Database retention did not settle within the shutdown budget.")
+				exitCode = 3
+			}
+		}()
 	}
 	backupDone := startBackupWorker(reviewCtx, backupManager, schedule.Destination != "", func(err error) { diagnosticError(stderr, err) })
 	defer func() {

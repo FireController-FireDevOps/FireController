@@ -751,3 +751,30 @@ func TestControllerNoticeReplayRemainsAvailableAfterRetirement(t *testing.T) {
 		t.Fatal("replay or retirement skip changed send count", events, err)
 	}
 }
+
+func TestControllerAttentionKeepsHistoryWhileSupersedingPendingNotice(t *testing.T) {
+	f := setup(t)
+	scope := core.Scope{ProjectID: f.a, PrincipalID: "service-health"}
+	var old, current string
+	if err := f.store.BackgroundWrite(t.Context(), func(ctx context.Context, tx *sql.Tx) error {
+		var err error
+		old, err = inbox.PublishHealthNotice(ctx, tx, scope, "old-health", f.recipient, "First warning", "health_issue_synthetic", true)
+		if err != nil {
+			return err
+		}
+		current, err = inbox.PublishHealthNotice(ctx, tx, scope, "current-health", f.recipient, "Updated warning", "health_issue_synthetic", true)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	path := f.path(f.a, "inbox/"+f.recipient)
+	full := controllerRead(t, f, path+"?attention=true", true)
+	if full.Code != http.StatusOK || !strings.Contains(full.Body.String(), old) || !strings.Contains(full.Body.String(), current) ||
+		!strings.Contains(full.Body.String(), `"inactive":true`) || !strings.Contains(full.Body.String(), `"kind":"health"`) {
+		t.Fatal("subject history was lost", full.Code, full.Body.String())
+	}
+	pending := controllerRead(t, f, path+"?attention=true&unacknowledged=true", true)
+	if pending.Code != http.StatusOK || strings.Contains(pending.Body.String(), old) || !strings.Contains(pending.Body.String(), current) {
+		t.Fatal("pending inbox did not select only the newest notice", pending.Code, pending.Body.String())
+	}
+}

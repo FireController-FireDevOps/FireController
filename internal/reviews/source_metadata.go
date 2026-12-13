@@ -393,6 +393,9 @@ func publishSourceMetadataWithTerminal(ctx context.Context, tx *sql.Tx, scope co
 		}
 	}
 	for _, notice := range verifiedNotices {
+		if err := inbox.ClosePullAttention(ctx, tx, scope.ProjectID, notice.number); err != nil {
+			return SourcePublication{}, err
+		}
 		if err := publishProviderTerminalNotice(ctx, tx, scope, repositoryID, notice.number, notice.state, notice.title, notice.at, notice.repository); err != nil {
 			return SourcePublication{}, err
 		}
@@ -544,12 +547,15 @@ func ValidateNotificationPreferences(ctx context.Context, q HistoryQuery) error 
 func publishProviderTerminalNotice(ctx context.Context, tx *sql.Tx, scope core.Scope, repositoryID, number int64, state, title string, at time.Time, repository string) error {
 	key := fmt.Sprintf("pr-provider-terminal:%s:%d:%d:%s:%s", scope.ProjectID, repositoryID, number, state, at.Format(time.RFC3339Nano))
 	body := fmt.Sprintf("PR #%d was %s: %s\nhttps://github.com/%s/pull/%d", number, state, title, repository, number)
-	worker, err := followerNoticeRecipient(ctx, tx, scope.ProjectID, number, true)
+	worker, err := FollowerNoticeRecipient(ctx, tx, scope.ProjectID, number, true)
 	if err != nil || worker == "" {
 		return err
 	}
-	_, err = inbox.PublishControllerMessageOnce(ctx, tx, scope, key, worker, body)
-	return err
+	id, err := inbox.PublishControllerMessageOnce(ctx, tx, scope, key, worker, body)
+	if err != nil {
+		return err
+	}
+	return inbox.RecordControllerAttention(ctx, tx, scope.ProjectID, id, inbox.Attention{PullNumber: number, Kind: inbox.AttentionTerminal})
 }
 
 func publishTerminalNotices(ctx context.Context, tx *sql.Tx, scope core.Scope, snapshot string, number int64, state, title string) error {
@@ -573,13 +579,16 @@ func publishFollowerNotice(ctx context.Context, tx *sql.Tx, scope core.Scope, nu
 	if number < 1 || number > 2147483647 {
 		return validationError("Select a positive 32-bit PR number.")
 	}
-	_, err := inbox.PublishControllerMessageForEvent(ctx, tx, scope, key, body, func() (string, error) {
-		return followerNoticeRecipient(ctx, tx, scope.ProjectID, number, terminal)
+	id, err := inbox.PublishControllerMessageForEvent(ctx, tx, scope, key, body, func() (string, error) {
+		return FollowerNoticeRecipient(ctx, tx, scope.ProjectID, number, terminal)
 	})
-	return err
+	if err != nil || !terminal {
+		return err
+	}
+	return inbox.RecordControllerAttention(ctx, tx, scope.ProjectID, id, inbox.Attention{PullNumber: number, Kind: inbox.AttentionTerminal})
 }
 
-func followerNoticeRecipient(ctx context.Context, tx *sql.Tx, project string, number int64, terminal bool) (string, error) {
+func FollowerNoticeRecipient(ctx context.Context, tx *sql.Tx, project string, number int64, terminal bool) (string, error) {
 	roles, err := noticeRolesInstalled(ctx, tx)
 	if err != nil {
 		return "", err
