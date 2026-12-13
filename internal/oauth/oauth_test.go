@@ -40,7 +40,8 @@ type fixture struct {
 }
 
 // The human manages "managed" and only reads "readable"; both have workers.
-func newFixture(t *testing.T) *fixture {
+// Additional ordinary fixture rows, if supplied, precede browser sign-in.
+func newFixture(t *testing.T, extra ...string) *fixture {
 	t.Helper()
 	store, err := core.Open(t.Context(), filepath.Join(t.TempDir(), "private"))
 	if err != nil {
@@ -50,12 +51,12 @@ func newFixture(t *testing.T) *fixture {
 	if err := store.EnsureOAuthSchema(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	for _, statement := range []string{
+	for _, statement := range append([]string{
 		`INSERT INTO projects VALUES('managed','Managed',1,'synthetic/managed'),('readable','Readable',2,'synthetic/readable')`,
 		`INSERT INTO workers VALUES('managed','agent','Agent'),('readable','agent','Agent')`,
 		`INSERT INTO credentials VALUES('human','human-principal','` + digestHex(humanToken) + `',0,0)`,
 		`INSERT INTO grants(credential_id,project_id,can_read,can_write,can_manage) VALUES('human','managed',1,1,1),('human','readable',1,0,0)`,
-	} {
+	}, extra...) {
 		if _, err := store.DB().Exec(statement); err != nil {
 			t.Fatal(err)
 		}
@@ -387,6 +388,51 @@ func TestAuthorizationCodeFlowIssuesAWorkerBoundConnector(t *testing.T) {
 	var revoked bool
 	if err := f.store.DB().QueryRow(`SELECT c.revoked FROM credentials c JOIN oauth_grants g ON g.credential_id=c.id`).Scan(&revoked); err != nil || !revoked {
 		t.Fatalf("credential not revoked: %v", err)
+	}
+}
+
+func TestAuthorizationCodeRequiresAnActiveWorkerAcrossSelectedProjects(t *testing.T) {
+	f := newFixture(t,
+		"INSERT INTO projects VALUES('empty','Empty',3,'synthetic/empty')",
+		"INSERT INTO grants(credential_id,project_id,can_read,can_write,can_manage) VALUES('human','empty',1,1,1)",
+	)
+	client := f.register(`{"redirect_uris":["https://client.test/cb"],"token_endpoint_auth_method":"none"}`)["client_id"].(string)
+	exchange := func(selection string) *httptest.ResponseRecorder {
+		t.Helper()
+		code := redirectParams(t, f.decide(authorizeQuery(client, nil), "approve", selection, true)).Get("code")
+		if code == "" {
+			t.Fatal("ordinary consent did not produce an authorization code")
+		}
+		return f.token(url.Values{"grant_type": {"authorization_code"}, "code": {code},
+			"client_id": {client}, "redirect_uri": {"https://client.test/cb"}, "code_verifier": {verifier}})
+	}
+	const empty = `{"project_id":"empty","worker_id":"*","access":"write"}`
+	refused := exchange("[" + empty + "]")
+	response := decode(t, refused)
+	if refused.Code != http.StatusBadRequest || response["error"] != "invalid_grant" ||
+		response["access_token"] != nil || response["refresh_token"] != nil {
+		t.Fatalf("workerless consent should not return a token pair, got status %d", refused.Code)
+	}
+	var retained int
+	if err := f.store.DB().QueryRow(`SELECT (SELECT count(*) FROM oauth_grants) +
+		(SELECT count(*) FROM connector_credentials)`).Scan(&retained); err != nil || retained != 0 {
+		t.Fatalf("workerless issuance retained authorization rows: %d (%v)", retained, err)
+	}
+
+	mixed := exchange("[" + empty + `,{"project_id":"managed","worker_id":"agent","access":"write"}]`)
+	if mixed.Code != http.StatusOK {
+		t.Fatalf("mixed selection with a usable worker did not issue: %d", mixed.Code)
+	}
+	access := decode(t, mixed)["access_token"].(string)
+	if current, err := connector(f, access, "managed", "agent"); err != nil ||
+		len(current.Bindings) != 1 || current.Bindings[0].ProjectID != "managed" {
+		t.Fatal("mixed consent did not expose its active binding")
+	}
+	if _, err := f.store.DB().Exec("INSERT INTO workers VALUES('empty','later_agent','Later worker')"); err != nil {
+		t.Fatal(err)
+	}
+	if current, err := connector(f, access, "empty", "later_agent"); err != nil || len(current.Bindings) != 2 {
+		t.Fatal("the same token did not retain its dynamic wildcard")
 	}
 }
 

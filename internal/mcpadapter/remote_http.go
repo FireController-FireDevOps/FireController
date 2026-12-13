@@ -371,10 +371,11 @@ func readRemoteEnvelope(w http.ResponseWriter, r *http.Request, version string) 
 	}
 	if version != "" && !slices.Contains(remoteProtocolVersions, version) {
 		// Qualify only an authenticated, well-formed modern-style call for
-		// negotiation. Neither an untrusted version nor selector is echoed.
+		// negotiation before checking method availability. Neither an
+		// untrusted version nor selector is echoed.
 		parsed, dateErr := time.Parse(time.DateOnly, version)
 		if dateErr == nil && parsed.Format(time.DateOnly) == version &&
-			request.IsCall() && allowed && matchingMCPHeaders(r.Header, request) &&
+			request.IsCall() && request.Method != "" && matchingMCPHeaders(r.Header, request) &&
 			matchingDeclaredProtocolVersion(version, request.Params) {
 			if !validateRemotePOSTMedia(w, r.Header) || writeRemoteEnvelopeErrorWithData(w, body, http.StatusBadRequest,
 				-32022, "Unsupported MCP protocol version.", map[string]any{"supported": remoteProtocolVersions}) {
@@ -522,17 +523,19 @@ func matchingMCPHeaders(headers http.Header, request *jsonrpc.Request) bool {
 	default:
 		return true
 	}
-	var params struct {
-		Name string `json:"name"`
-		URI  string `json:"uri"`
-	}
+	// Match the SDK's exact field lookup before forwarding a selector.
+	var params map[string]json.RawMessage
 	names := headers.Values("Mcp-Name")
 	if len(names) != 1 || names[0] == "" || json.Unmarshal(request.Params, &params) != nil {
 		return false
 	}
-	expected := params.Name
+	field := "name"
 	if request.Method == "resources/read" {
-		expected = params.URI
+		field = "uri"
+	}
+	var expected string
+	if json.Unmarshal(params[field], &expected) != nil || expected == "" {
+		return false
 	}
 	name := names[0]
 	if encoded, ok := strings.CutPrefix(name, "=?base64?"); ok && strings.HasSuffix(encoded, "?=") {
