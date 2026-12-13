@@ -2142,6 +2142,14 @@ func validateSnapshotContentMode(ctx context.Context, dataDir string, m Manifest
 	if err := validateQueueMembershipInventory(ctx, tx, versions[reviews.QueueMembershipDomain] > 0, versions["review_execution"] > 0); err != nil {
 		return err
 	}
+	if versions["reviews"] >= reviews.ReviewTopologySchemaVersion && !storedV17 &&
+		versions[reviews.QueueMembershipDomain] > 0 && versions["review_execution"] > 0 {
+		if err := reviews.ValidateCurrentQueueOrder(ctx, tx); errors.Is(err, reviews.ErrQueueMembershipInconsistent) {
+			return schemaInventoryError(ctx)
+		} else if err != nil {
+			return unavailable()
+		}
+	}
 	// Even a database without this optional ledger must not claim a
 	// retry in its existing execution history.
 	if versions["review_execution"] > 0 || versions["review_source_retries"] > 0 {
