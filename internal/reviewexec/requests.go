@@ -169,7 +169,11 @@ func checkExecutionRemoval(ctx context.Context, tx *sql.Tx, project string, prev
 	var operation string
 	err := tx.QueryRowContext(ctx, `SELECT o.id FROM json_each(?2) old
  JOIN review_operations o ON o.project_id=?1 AND o.pull_number=old.value
- WHERE o.state NOT IN ('completed','held','failed','cancelled','rate_limited')
+ WHERE (o.state NOT IN ('completed','held','failed','cancelled','rate_limited')
+ OR (o.state='held' AND EXISTS(
+ SELECT 1 FROM review_execution_reservations r
+ JOIN review_execution_attempts a ON a.id=r.attempt_id
+ WHERE a.id=o.attempt_id AND a.operation_id=o.id AND a.project_id=o.project_id)))
  AND old.value NOT IN (SELECT value FROM json_each(?3)) ORDER BY o.created_at,o.id LIMIT 1`, project, encoded(previous), encoded(next)).Scan(&operation)
 	if err == nil {
 		return &core.Error{Code: "review_queue_operation_pending", Message: "This PR has a pending review operation; removal does not cancel it.", Status: 409, Details: map[string]string{"operation_id": operation}}
