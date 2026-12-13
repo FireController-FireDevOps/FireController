@@ -12,7 +12,14 @@ import {
   useReviewScheduling,
   useReviewPullPause,
 } from './review-scheduling';
-import { reviewQueueDescription, ReviewOperationWaitBadge, type ReviewQueueDetails } from './review-operation-wait';
+import {
+  operationWaitDescription,
+  operationWaitLabel,
+  reviewQueueDescription,
+  ReviewOperationWaitBadge,
+  useReviewWaitNow,
+  type ReviewQueueDetails,
+} from './review-operation-wait';
 import { CompactReviewFinding } from './review-finding-display';
 import { ReviewObligations } from './review-obligations';
 import { ReviewRoutedFindings } from './review-routed-findings';
@@ -2302,7 +2309,8 @@ function ReviewLane({
   // the alert colour, apart from amber queue waits; other stack holds keep
   // "Waiting · #N".
   const staleParent = !!stackWaitOn && stackWait?.reason === 'parent_moved';
-  const queueDetails = !historical && badge?.text === 'Queued' ? reviewQueueDescription(progress?.queue) : undefined;
+  const queueDescription = reviewQueueDescription(progress?.queue);
+  const queueDetails = !historical && badge?.text === 'Queued' ? queueDescription : undefined;
   // "Waiting #N" is one state with one colour (parked amber, build spec
   // section 2), whichever path names the PR it waits on: a Hosted hold, a
   // queue position or a dependency hold.
@@ -2394,10 +2402,22 @@ function ReviewLane({
     blockedBy && ownAdjudication && roundProgressHasMore(progress)
       ? { text: `after ${nextTarget}`, detail: `The next review waits for ${nextTarget}.` }
       : undefined;
-  const providerRetry =
-    waitIsProviderRetry && waiting ? (
-      <ReviewOperationWaitBadge wait={waiting} channel={channel} queue={progress?.queue} />
-    ) : undefined;
+  const after: { text: string; detail: string }[] = [];
+  const showNextQueue = !nextAfter && ownAdjudication && queued && !roundStop;
+  if (showNextQueue) {
+    const text = queueLabel(progress?.queue);
+    after.push({ text, detail: queueDescription ?? text });
+  }
+  const retryNow = useReviewWaitNow(waitIsProviderRetry ? waiting?.retry_not_before : undefined);
+  if (waitIsProviderRetry && waiting) {
+    after.push({
+      text: operationWaitLabel(waiting, retryNow, channel),
+      detail: [operationWaitDescription(waiting, retryNow, channel), showNextQueue ? undefined : queueDescription]
+        .filter(Boolean)
+        .join(' '),
+    });
+  }
+  if (nextAfter) after.push(nextAfter);
   const currentStatus = (paused || (!providerPill && (waiting || badge || waitingOnHosted))) && (
     <span className="review-lane-current-state" aria-label={`${channel} current review state`}>
       {paused && (
@@ -2483,19 +2503,7 @@ function ReviewLane({
         history={lastStopDetail}
         fixesDue={fixesDue}
         adjudication={ownAdjudication}
-        nextAfter={nextAfter}
-        nextStatus={
-          providerRetry || (!nextAfter && ownAdjudication && queued && !roundStop) ? (
-            <span className="review-lane-current-state">
-              {!nextAfter && ownAdjudication && queued && !roundStop && (
-                <span>
-                  <DetailParts text={queueLabel(progress?.queue)} />
-                </span>
-              )}
-              {providerRetry}
-            </span>
-          ) : undefined
-        }
+        after={after}
       />
       {/* One body row, so the tiles of lanes side by side start on the same line. */}
       <div className="review-lane-body">

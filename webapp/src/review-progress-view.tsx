@@ -143,8 +143,7 @@ export function ReviewProgressView({
   history,
   fixesDue,
   adjudication,
-  nextStatus,
-  nextAfter,
+  after = [],
 }: {
   value?: ReviewRoundProgress;
   queued?: boolean;
@@ -153,9 +152,8 @@ export function ReviewProgressView({
   history?: string;
   fixesDue?: number;
   adjudication?: string;
-  nextStatus?: ReactNode;
-  /** The PR the next review waits for, folded onto the round summary line. */
-  nextAfter?: { text: string; detail: string };
+  /** Queue and wait details that follow the round allowance on line 2. */
+  after?: { text: string; detail: string }[];
 }) {
   const showingFixes = fixesDue !== undefined && fixesDue > 0;
   const currentStatus = adjudication ? (
@@ -170,9 +168,6 @@ export function ReviewProgressView({
   const summary = value?.configured ? laneSummary(value, queued, showingFixes, !!adjudication) : undefined;
   if (!summary && !currentStatus) return null;
   const channel = value?.channel ?? 'lane';
-  // The queue wait rides on the round summary line, after the allowance it
-  // spends (Ben, 12 Dec 2026: two lines, not three).
-  const after = nextAfter ? [nextAfter] : [];
   const line2 = summary
     ? currentStatus
       ? [{ text: summary.lead, detail: summary.leadDetail }, ...after, ...summary.rest]
@@ -194,7 +189,6 @@ export function ReviewProgressView({
             </ReviewLaneDetailsBadge>
           ))}
       </span>
-      {nextStatus && <span className="review-lane-state-summary review-lane-next-status">{nextStatus}</span>}
       {line2.length > 0 &&
         (details.length > 0 ? (
           <span className="review-lane-state-summary">

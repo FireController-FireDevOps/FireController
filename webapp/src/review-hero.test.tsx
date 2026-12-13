@@ -511,7 +511,7 @@ it('shows the same-operation timer instead of a historical Held attempt or pendi
     expect(future).not.toMatch(/>Held<|>Pending<|>Review active<|>Up next<|awaiting review result/u);
     expect(render({ ...pending, wait: { ...pending.wait!, paused: true } })).toContain('>Paused<');
     vi.setSystemTime('2026-10-30T12:30:01Z');
-    expect(render(pending)).toContain('>Rate limit · retry due<');
+    expect(render(pending)).toContain(' · Rate limit · retry due · Clean streak');
     const active = markup(
       false,
       [{ ...attempts[0], state: 'active', finished_at: '', reason: undefined }],

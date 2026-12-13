@@ -137,6 +137,23 @@ export function reviewWaitExpandedForKey(key: string, expanded: boolean): boolea
   return undefined;
 }
 
+export function operationWaitDescription(wait: ReviewOperationWait, now: number, channel: string): string | undefined {
+  if (wait.paused) return 'Resume this request to let it run.';
+  if (!wait.retry_not_before) return undefined;
+  if (channel === 'cli') return 'The review is queued while CLI quota is exhausted.';
+  return `CodeRabbit’s rate limit is used up, so no review has started. FireController checks again ${relativeWhen(wait.retry_not_before, now)}.`;
+}
+
+export function useReviewWaitNow(retryAt?: string): number {
+  const [, setNow] = useState(Date.now);
+  useEffect(() => {
+    if (!retryAt) return;
+    const timer = setInterval(() => setNow(Date.now()), 10000);
+    return () => clearInterval(timer);
+  }, [retryAt]);
+  return Date.now();
+}
+
 export function ReviewOperationWaitBadge({
   wait,
   channel = 'hosted',
@@ -147,7 +164,7 @@ export function ReviewOperationWaitBadge({
   queue?: ReviewQueueDetails;
 }) {
   const behind = channel === 'hosted' && wait.queue_ahead_pull_number !== undefined && !wait.paused;
-  const [now, setNow] = useState(Date.now);
+  const now = useReviewWaitNow(behind ? undefined : wait.retry_not_before);
   const [expanded, setExpanded] = useState(false);
   const detailsID = useId();
   const trigger = useRef<HTMLSpanElement>(null);
@@ -179,11 +196,6 @@ export function ReviewOperationWaitBadge({
       window.removeEventListener('scroll', place, true);
     };
   }, [expanded]);
-  useEffect(() => {
-    if (behind || !wait.retry_not_before) return;
-    const timer = setInterval(() => setNow(Date.now()), 10000);
-    return () => clearInterval(timer);
-  }, [behind, wait.retry_not_before]);
   if (behind) {
     const recheck = wait.retry_not_before ? ` Earliest recheck: ${relativeWhen(wait.retry_not_before, now)}.` : '';
     return (
@@ -192,13 +204,7 @@ export function ReviewOperationWaitBadge({
       </ReviewLaneDetailsBadge>
     );
   }
-  const description = wait.paused
-    ? 'Resume this request to let it run.'
-    : channel === 'cli' && wait.retry_not_before
-      ? 'The review is queued while CLI quota is exhausted.'
-      : wait.retry_not_before
-        ? `CodeRabbit’s rate limit is used up, so no review has started. FireController checks again ${relativeWhen(wait.retry_not_before, now)}.`
-        : undefined;
+  const description = operationWaitDescription(wait, now, channel);
   const allowance = channel === 'cli' ? wait.cli_allowance : undefined;
   const estimate = allowance ? Date.parse(allowance.observed_at) + allowance.full_capacity_in_ms : undefined;
   const tone = !wait.paused && wait.retry_not_before ? 'timed' : undefined;

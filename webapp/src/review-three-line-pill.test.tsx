@@ -986,12 +986,40 @@ describe('queue position, provider retry, and current decisions are independent'
     const wait = { paused: false, retry_not_before: new Date(Date.now() + 3 * 60_000 - 100).toISOString() };
     const hosted = { ...progress, channel: 'hosted' as const, pending: 1, pending_execution: 1, wait };
     const third = markup([], [], { ...hosted, queue: { ahead_count: 2 } });
-    expect(third).toMatch(/3rd in Hosted queue[\s\S]*Rate limit/u);
-    expect(third).toContain('retry in 3m');
+    expect(third).toMatch(/review-lane-state-label[^>]*>[\s\S]*3rd in Hosted queue[\s\S]*review-lane-state-summary/u);
+    expect(third).toMatch(/review-lane-state-summary[^>]*>[\s\S]*Rate limit · retry in 3m · Clean streak 0\/2/u);
     expect(third).not.toMatch(/review request pending|awaiting review result/u);
     const unknown = markup([], [], { ...hosted, queue: { ahead: [138], more: true } });
     expect(unknown).toContain('>Queued</span>');
     expect(unknown).not.toContain('in Hosted queue');
+  });
+
+  it('puts the Hosted queue position and retry on the round summary line during adjudication', () => {
+    const wait = { paused: false, retry_not_before: new Date(Date.now() + 42 * 60_000 - 100).toISOString() };
+    const hosted = {
+      ...progress,
+      channel: 'hosted' as const,
+      maximum: 4,
+      pending: 2,
+      pending_execution: 1,
+      pending_adjudication: 1,
+      queue: { ahead_count: 1, ahead: [138] },
+      wait,
+    };
+    const html = markup([], [], hosted);
+    expect(html.match(/class="review-lane-state-(?:label|summary)\b/gu)).toEqual([
+      'class="review-lane-state-label',
+      'class="review-lane-state-summary',
+    ]);
+    expect(html).toContain('>1 review to adjudicate</span>');
+    expect(html).toContain('1 further review · 2nd in Hosted queue · Rate limit · retry in 42m · Clean streak 0/2');
+    expect(html).toContain('Ahead in queue: #138.');
+    expect(html).toContain(
+      'CodeRabbit’s rate limit is used up, so no review has started. FireController checks again in 42m.',
+    );
+    expect(markup([], [], { ...hosted, configured: false })).toContain(
+      '2nd in Hosted queue · Rate limit · retry in 42m',
+    );
   });
 
   it('distinguishes a CLI queue position from a PR blocking the next review', () => {
@@ -1016,7 +1044,7 @@ describe('queue position, provider retry, and current decisions are independent'
     const result = markup([run], [], adjudicating, position);
     // Two lines: the wait folds onto the round summary (Ben, 12 Dec 2026).
     expect(result).toMatch(/26 findings to adjudicate[\s\S]*further reviews · after #138 CLI/u);
-    expect(result).not.toContain('review-lane-next-status');
+    expect(result.match(/class="review-lane-state-summary"/gu)).toHaveLength(1);
     expect(result).not.toContain('1 awaiting adjudication');
     const old = markup([{ ...run, head_sha: 'b'.repeat(40) }], [], adjudicating, position);
     expect(old).toContain('1 review to adjudicate');

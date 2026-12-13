@@ -578,7 +578,7 @@ describe('truthful stored review presentation', () => {
     });
     expect(html).toContain('>Review front</span>');
     expect(html).not.toContain('review priority');
-    expect(html).toContain('>Rate limit · retry due<');
+    expect(html).toContain(' · Rate limit · retry due · Clean streak');
     expect(html).not.toContain('>Up next</span>');
   });
 
