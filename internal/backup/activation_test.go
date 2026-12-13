@@ -266,10 +266,16 @@ func TestActivationPreservesHistoryRotatesAccessAndReplaysReadOnly(t *testing.T)
 }
 
 func TestActivationRefusalsDoNotMutateRestore(t *testing.T) {
+	seed := activationTestFixture(t)
 	for _, kind := range []string{"wrong instance", "wrong fence", "used token", "short token", "oversized token", "nonascii token", "whitespace token", "public token", "symlink token", "marker", "unknown metadata", "unrevoked predecessor", "newer schema", "supported schema wrong layout", "missing review activity projection", "extra review activity projection", "empty review run order projection", "inconsistent review nonworker projection", "canceled", "writer busy"} {
 		t.Run(kind, func(t *testing.T) {
-			f := activationTestFixture(t)
+			f := *seed
+			f.dir = copyBackupFixtureTree(t, seed.dir)
 			in := f.request
+			in.AdminTokenFile = filepath.Join(t.TempDir(), "admin.token")
+			if err := os.WriteFile(in.AdminTokenFile, []byte(f.token+"\n"), 0600); err != nil {
+				t.Fatal(err)
+			}
 			ctx := t.Context()
 			want := "backup_invalid"
 			cleanup := func() {}
