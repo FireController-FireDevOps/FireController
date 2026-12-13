@@ -518,18 +518,24 @@ func (s *Server) describe(w http.ResponseWriter, r *http.Request) {
 		core.WriteError(w, failure.consentError())
 		return
 	}
-	_, projects, err := s.store.OAuthConsentProjects(r)
-	if err != nil {
-		core.WriteError(w, err)
-		return
-	}
 	view := map[string]any{"client_name": req.client.Name, "redirect_host": host(req.redirectURI)}
 	if failure != nil {
+		// A redirectable OAuth error still requires a current browser sign-in,
+		// but it does not need the project and worker roster.
+		if _, err := s.store.OAuthConsentApprover(r, nil); err != nil {
+			core.WriteError(w, err)
+			return
+		}
 		view["error_redirect"] = s.redirectWith(req, url.Values{"error": {failure.code}, "error_description": {failure.about}})
 		core.WriteJSON(w, 200, view)
 		return
 	}
 
+	_, projects, err := s.store.OAuthConsentProjects(r)
+	if err != nil {
+		core.WriteError(w, err)
+		return
+	}
 	if projects == nil {
 		projects = []core.OAuthProject{}
 	}
@@ -827,6 +833,12 @@ func readForm(w http.ResponseWriter, r *http.Request, known ...string) (url.Valu
 	return form, true
 }
 
+// FireController grants only the single, case-sensitive MCP scope. A refresh
+// request without a scope keeps that original scope.
+func validRefreshScope(scope string) bool {
+	return scope == "" || scope == scopeName
+}
+
 func (s *Server) token(w http.ResponseWriter, r *http.Request) {
 	form, ok := readForm(w, r, "client_id", "client_secret", "grant_type", "code", "redirect_uri", "code_verifier", "resource", "refresh_token", "scope")
 	if !ok {
@@ -846,6 +858,10 @@ func (s *Server) token(w http.ResponseWriter, r *http.Request) {
 	case "authorization_code":
 		tokens, err = s.exchangeAuthorizationCode(r.Context(), client.ID, form)
 	case "refresh_token":
+		if !validRefreshScope(form.Get("scope")) {
+			oauthError(w, 400, "invalid_scope", "The requested scope is not granted.")
+			return
+		}
 		tokens, err = s.store.RefreshOAuthGrant(r.Context(), client.ID, form.Get("refresh_token"))
 	default:
 		oauthError(w, 400, "unsupported_grant_type", "Use authorization_code or refresh_token.")

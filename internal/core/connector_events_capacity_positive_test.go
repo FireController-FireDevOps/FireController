@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"net/http/httptest"
 	"path/filepath"
@@ -117,6 +118,12 @@ func TestConnectorEventCapacityAllowsOrdinaryRefreshAndReadsActiveWorker(t *test
 	if expired, err := s.SaveConnectorEventSubscription(ctx, expiring, target); err != nil || expired.Key() != persisted.Key() {
 		t.Fatalf("ordinary lapse fixture did not retain the old row: %v", err)
 	}
+	if live, err := s.AdvanceConnectorEventSubscription(ctx, expiring.Key(), consumed+1); live || !errors.Is(err, core.ErrConnectorEventAdvanceExpired) {
+		t.Fatalf("ordinary expiry was not distinguished from a live cursor: %t, %v", live, err)
+	}
+	if row, found, err := s.ConnectorEventSubscription(ctx, expiring.Key()); err != nil || !found || row.After != consumed {
+		t.Fatal("a lapsed creation changed position before its ordinary cleanup", err)
+	}
 	replacement := persisted
 	replacement.ID = core.NewID("sub")
 	replacement.CallbackURL = "https://callback.example.test/fixture/replacement"
@@ -128,6 +135,36 @@ func TestConnectorEventCapacityAllowsOrdinaryRefreshAndReadsActiveWorker(t *test
 	}
 	if _, present, err := s.ConnectorEventSubscription(ctx, persisted.Key()); err != nil || present {
 		t.Fatalf("already-expired creation was not reclaimed: %v", err)
+	}
+
+	hints, release, err := s.WatchConnectorWorker(persisted.PrincipalID, persisted.ProjectID, persisted.WorkerID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	if err := s.BackgroundWrite(ctx, func(ctx context.Context, tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx, `UPDATE grants SET can_read=0 WHERE credential_id=? AND project_id=?`, target.CredentialID, target.ProjectID); err != nil {
+			return err
+		}
+		if err := core.RetireLostConnectorEventSubscriptions(ctx, tx, target.CredentialID, target.ProjectID); err != nil {
+			return err
+		}
+		select {
+		case <-hints:
+			return errors.New("worker hint published before commit")
+		default:
+			return nil
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-hints:
+	default:
+		t.Fatal("ordinary committed removal did not wake the worker watcher")
+	}
+	if existing, err := s.ConnectorEventSubscriptions(ctx); err != nil || len(existing) != 0 {
+		t.Fatalf("ordinary committed removal retained subscriptions: %d, %v", len(existing), err)
 	}
 
 }

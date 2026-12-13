@@ -3,13 +3,16 @@ package mcpadapter
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
+	"mime"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"slices"
 	"strconv"
@@ -30,6 +33,7 @@ const (
 	remoteRequests     = 32
 	remoteWaits        = 8
 	remoteLifetime     = 930 * time.Second
+	remoteWriteBudget  = 10 * time.Second
 )
 
 var remoteProtocolVersions = []string{"2026-07-28", "2025-11-25", "2025-06-18", "2025-03-26"}
@@ -81,10 +85,20 @@ func explicitDefaultHTTPSPort(origin string) bool {
 // without rewriting the configured Origin used by the exact request check.
 func canonicalHTTPSOriginSpelling(origin string) string {
 	u, _ := url.Parse(origin)
-	host := strings.ToLower(u.Host)
+	host := strings.ToLower(u.Hostname())
+	if strings.HasPrefix(u.Host, "[") {
+		ip, _ := netip.ParseAddr(host)
+		host = ip.String()
+		if ip.Is4In6() {
+			// WHATWG uses hexadecimal IPv6 pieces even for mapped IPv4.
+			bytes := ip.As16()
+			host = fmt.Sprintf("::ffff:%x:%x", uint16(bytes[12])<<8|uint16(bytes[13]), uint16(bytes[14])<<8|uint16(bytes[15]))
+		}
+		host = "[" + host + "]"
+	}
 	if port := u.Port(); port != "" {
 		value, _ := strconv.ParseUint(port, 10, 16)
-		host = strings.TrimSuffix(host, ":"+port) + ":" + strconv.FormatUint(value, 10)
+		host += ":" + strconv.FormatUint(value, 10)
 	}
 	return "https://" + host
 }
@@ -96,6 +110,12 @@ func validHTTPSOrigin(origin string) bool {
 	u, err := url.Parse(origin)
 	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || origin != "https://"+u.Host {
 		return false
+	}
+	if strings.HasPrefix(u.Host, "[") {
+		ip, err := netip.ParseAddr(u.Hostname())
+		if err != nil || !ip.Is6() || ip.Zone() != "" {
+			return false
+		}
 	}
 	if port := u.Port(); port != "" {
 		value, err := strconv.ParseUint(port, 10, 16)
@@ -216,14 +236,16 @@ func NewRemoteHandler(lifetime context.Context, store *core.Store, c RemoteConfi
 			return
 		}
 		method, body, ok := readRemoteEnvelope(w, r, r.Header.Get("Mcp-Protocol-Version"))
-		if !ok {
+		if !ok || !validateRemotePOSTMedia(w, r.Header) {
 			return
 		}
 		controller := http.NewResponseController(w)
-		deadline, _ := ctx.Deadline()
-		if err := controller.SetWriteDeadline(deadline); err != nil && !errors.Is(err, http.ErrNotSupported) {
+		// The host's ordinary absolute deadline must not cover the tool wait.
+		// Every actual response write instead gets a separate short budget.
+		if err := controller.SetWriteDeadline(time.Time{}); err != nil && !errors.Is(err, http.ErrNotSupported) {
 			return
 		}
+		w = privateRemoteResponse{w}
 		if strings.HasPrefix(method, "events/") {
 			remote.events.serveEvents(w, ctx, method, body, token, access.ExpectedIdentity(), r.Header.Get("Mcp-Protocol-Version"))
 			return
@@ -245,7 +267,7 @@ func NewRemoteHandler(lifetime context.Context, store *core.Store, c RemoteConfi
 			capture.finish(w)
 			return
 		}
-		streamable.ServeHTTP(privateRemoteResponse{w}, r)
+		streamable.ServeHTTP(w, r)
 	})
 	return handler, func() {
 		remote.events.close()
@@ -258,17 +280,33 @@ func NewRemoteHandler(lifetime context.Context, store *core.Store, c RemoteConfi
 type privateRemoteResponse struct{ http.ResponseWriter }
 
 func (w privateRemoteResponse) Unwrap() http.ResponseWriter { return w.ResponseWriter }
-func (w privateRemoteResponse) WriteHeader(status int) {
+func (w privateRemoteResponse) startWrite() error {
 	w.Header().Set("Cache-Control", "no-store, no-transform")
-	w.ResponseWriter.WriteHeader(status)
+	err := http.NewResponseController(w.ResponseWriter).SetWriteDeadline(time.Now().Add(remoteWriteBudget))
+	if errors.Is(err, http.ErrNotSupported) {
+		return nil
+	}
+	return err
+}
+
+func (w privateRemoteResponse) WriteHeader(status int) {
+	if w.startWrite() == nil {
+		w.ResponseWriter.WriteHeader(status)
+	}
 }
 func (w privateRemoteResponse) Write(data []byte) (int, error) {
-	w.Header().Set("Cache-Control", "no-store, no-transform")
+	if err := w.startWrite(); err != nil {
+		return 0, err
+	}
 	return w.ResponseWriter.Write(data)
 }
-func (w privateRemoteResponse) Flush() {
-	w.Header().Set("Cache-Control", "no-store, no-transform")
-	_ = http.NewResponseController(w.ResponseWriter).Flush()
+func (w privateRemoteResponse) Flush() { _ = w.FlushError() }
+
+func (w privateRemoteResponse) FlushError() error {
+	if err := w.startWrite(); err != nil {
+		return err
+	}
+	return http.NewResponseController(w.ResponseWriter).Flush()
 }
 
 func readRemoteEnvelope(w http.ResponseWriter, r *http.Request, version string) (string, []byte, bool) {
@@ -308,12 +346,12 @@ func readRemoteEnvelope(w http.ResponseWriter, r *http.Request, version string) 
 	// The SDK's header mismatch text includes the supplied values. Check its
 	// modern method and tool selectors here so the refusal stays generic.
 	eventMethod := strings.HasPrefix(request.Method, "events/")
-	legacyMismatch := !eventMethod && version != "" && version != "2026-07-28" &&
-		conflictingLegacyProtocolVersion(version, request.Params)
+	versionMismatch := !eventMethod && version != "" &&
+		conflictingProtocolVersion(version, request.Params)
 	if ((eventMethod || !allowed) && !matchingEventProtocolVersion(version, request.Params)) ||
-		(version == "2026-07-28" && !matchingMCPHeaders(r.Header, request)) || legacyMismatch {
+		(version == "2026-07-28" && !matchingMCPHeaders(r.Header, request)) || versionMismatch {
 		const detail = "The MCP selectors must match the request."
-		if (version == "2026-07-28" || legacyMismatch) && request.IsCall() {
+		if (version == "2026-07-28" || versionMismatch) && request.IsCall() {
 			if writeRemoteEnvelopeError(w, body, http.StatusBadRequest, -32020, detail) {
 				return "", nil, false
 			}
@@ -349,9 +387,9 @@ func writeRemoteEnvelopeError(w http.ResponseWriter, body []byte, status, code i
 	return true
 }
 
-// For legacy requests, preserve optional metadata. Only replace the SDK
-// response for an explicit disagreement, without echoing either value.
-func conflictingLegacyProtocolVersion(header string, raw json.RawMessage) bool {
+// Leave omitted metadata to the negotiated protocol and SDK. Refuse only
+// an explicit disagreement here, without echoing either private value.
+func conflictingProtocolVersion(header string, raw json.RawMessage) bool {
 	var params struct {
 		Meta map[string]json.RawMessage `json:"_meta"`
 	}
@@ -380,19 +418,65 @@ func matchingEventProtocolVersion(header string, raw json.RawMessage) bool {
 	return json.Unmarshal(body, &declared) == nil && declared != "" && declared == header
 }
 
+// Events bypass the SDK dispatcher but use the same stateless HTTP media
+// contract. Preserve the SDK's media-range, list and parameter handling.
+func validateRemotePOSTMedia(w http.ResponseWriter, headers http.Header) bool {
+	if mediaType, _, err := mime.ParseMediaType(headers.Get("Content-Type")); err != nil || mediaType != "application/json" {
+		http.Error(w, "Content-Type must be 'application/json'", http.StatusUnsupportedMediaType)
+		return false
+	}
+	var jsonOK, streamOK bool
+	for _, value := range headers.Values("Accept") {
+		for _, mediaRange := range strings.Split(value, ",") {
+			base, _, _ := strings.Cut(mediaRange, ";")
+			switch strings.ToLower(strings.TrimSpace(base)) {
+			case "application/json", "application/*":
+				jsonOK = true
+			case "text/event-stream", "text/*":
+				streamOK = true
+			case "*/*":
+				jsonOK, streamOK = true, true
+			}
+		}
+	}
+	if !jsonOK || !streamOK {
+		http.Error(w, "Accept must contain both 'application/json' and 'text/event-stream'", http.StatusBadRequest)
+		return false
+	}
+	return true
+}
+
 func matchingMCPHeaders(headers http.Header, request *jsonrpc.Request) bool {
 	method := headers.Values("Mcp-Method")
 	if len(method) != 1 || method[0] != request.Method {
 		return false
 	}
-	if request.Method != "tools/call" {
+	switch request.Method {
+	case "tools/call", "prompts/get", "resources/read":
+	default:
 		return true
 	}
 	var params struct {
 		Name string `json:"name"`
+		URI  string `json:"uri"`
 	}
-	name := headers.Values("Mcp-Name")
-	return len(name) == 1 && name[0] != "" && json.Unmarshal(request.Params, &params) == nil && name[0] == params.Name
+	names := headers.Values("Mcp-Name")
+	if len(names) != 1 || names[0] == "" || json.Unmarshal(request.Params, &params) != nil {
+		return false
+	}
+	expected := params.Name
+	if request.Method == "resources/read" {
+		expected = params.URI
+	}
+	name := names[0]
+	if encoded, ok := strings.CutPrefix(name, "=?base64?"); ok && strings.HasSuffix(encoded, "?=") {
+		decoded, err := base64.StdEncoding.Strict().DecodeString(strings.TrimSuffix(encoded, "?="))
+		if err != nil {
+			return false
+		}
+		name = string(decoded)
+	}
+	return name != "" && name == expected
 }
 
 // connectorRecheckFailure classifies a failed access recheck. A recheck that

@@ -116,9 +116,25 @@ func (s *Store) validateRetainedStartupDomain(parent context.Context, conn *sql.
 	return err
 }
 
+// The domain validator does not own the base transaction. Defer the operator
+// diagnostic until its owner attempts rollback.
+type retainedStartupTimeout struct{ domain string }
+
+func (e *retainedStartupTimeout) Error() string {
+	return "retained startup validation deadline exceeded"
+}
+
+func (e *retainedStartupTimeout) afterRollback(err error) error {
+	outcome := "was rolled back"
+	if err != nil {
+		outcome = "rollback could not be confirmed"
+	}
+	return Fail("schema_migration_timeout", "Startup "+e.domain+" validation exceeded its schema deadline; "+outcome+". Investigate before restarting.", 500)
+}
+
 func retainedStartupValidationDeadline(domain string, err error) error {
 	if errors.Is(err, context.DeadlineExceeded) {
-		return Fail("schema_migration_timeout", "Startup "+domain+" validation exceeded its schema deadline; investigate before restarting.", 500)
+		return &retainedStartupTimeout{domain: domain}
 	}
 	return storageError(err)
 }

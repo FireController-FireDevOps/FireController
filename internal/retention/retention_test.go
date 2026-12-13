@@ -325,7 +325,7 @@ DELETE FROM synthetic_free_space`); err != nil {
 	}
 	after := pages()
 	if removed := before - after; removed < 1 || removed > 2000 || after == 0 {
-		t.Fatalf("one vacuum batch must reclaim 1–2000 pages and leave work: before=%d after=%d", before, after)
+		t.Fatalf("one vacuum batch must reclaim 1â€“2000 pages and leave work: before=%d after=%d", before, after)
 	}
 	if err = reclaim(t.Context(), &pass{store: store}, vacuumBatches); err != nil || pages() != 0 {
 		t.Fatal("not fully reclaimed", err)
@@ -377,6 +377,12 @@ func TestRetentionPreservesLatestRetirementWithoutMembership(t *testing.T) {
 	('p-retire',?,1,1,'fixture',?,?,printf('%064d',1)),
 	('p-retire',?,2,1,'fixture',?,?,printf('%064d',2)),
 	('p-retire',?,3,1,'fixture',?,?,printf('%064d',3))`, first, old, old, second, old, old, third, old, old)
+	queue, err := reviews.RetainQueueMembership(ctx, store.DB(), "p-retire", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	put(`INSERT INTO review_queue_snapshots(project_id,snapshot_id,queue_version)
+	VALUES('p-retire',?,?),('p-retire',?,?),('p-retire',?,?)`, first, queue, second, queue, third, queue)
 	put("INSERT INTO review_workspace VALUES('p-retire',3,?)", third)
 	put("INSERT INTO review_retired_versions VALUES('p-retire',7,1,'defunct',0),('p-retire',7,3,'superseded',1),('p-retire',8,2,'defunct',0)")
 	put("INSERT INTO review_retired_memberships VALUES('p-retire',7,1,2,1,0),('p-retire',8,2,3,2,0),('p-retire',7,3,NULL,3,0)")
@@ -411,6 +417,9 @@ func TestRetentionPreservesLatestRetirementWithoutMembership(t *testing.T) {
 		t.Fatalf("expired membership remains: count=%d err=%v", memberships, err)
 	}
 	if err := reviews.ValidateHistoryReferences(ctx, store.DB()); err != nil {
+		t.Fatal(err)
+	}
+	if err := reviews.ValidateDeliveryQueueReadiness(ctx, store.DB()); err != nil {
 		t.Fatal(err)
 	}
 }

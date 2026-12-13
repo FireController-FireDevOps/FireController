@@ -340,6 +340,14 @@ func TestAuthorizationCodeFlowIssuesAWorkerBoundConnector(t *testing.T) {
 	}
 }
 
+func TestRefreshScopeKeepsOriginalGrant(t *testing.T) {
+	for _, scope := range []string{"", scopeName} {
+		if !validRefreshScope(scope) {
+			t.Errorf("validRefreshScope(%q) = false", scope)
+		}
+	}
+}
+
 func TestRefreshRecoveryReturnsTheSameLivePairWithoutChangingExpiry(t *testing.T) {
 	synctest.Test(t, testRefreshRecoveryReturnsTheSameLivePairWithoutChangingExpiry)
 }

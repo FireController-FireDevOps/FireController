@@ -345,7 +345,9 @@ func (s *Store) ConnectorWildcardWorkers(ctx context.Context, token string, bind
 	var write, manage bool
 	err = tx.QueryRowContext(ctx, `SELECT g.can_write,g.can_manage FROM connector_credentials b
 	JOIN grants g ON (g.credential_id,g.project_id)=(b.credential_id,b.project_id)
-	WHERE b.credential_id=? AND b.project_id=? AND b.worker_id='*' AND g.can_read=1`, c.id, binding.ProjectID).Scan(&write, &manage)
+	WHERE b.credential_id=? AND b.project_id=? AND b.worker_id='*' AND g.can_read=1
+	AND EXISTS(SELECT 1 FROM workers w WHERE w.project_id=b.project_id
+	 AND NOT EXISTS(SELECT 1 FROM worker_retirements r WHERE (r.project_id,r.worker_id)=(w.project_id,w.id)))`, c.id, binding.ProjectID).Scan(&write, &manage)
 	if errors.Is(err, sql.ErrNoRows) || err == nil && (binding.write && !write || binding.manage && !manage) {
 		return ConnectorWorkerPage{}, invalidBearer()
 	}

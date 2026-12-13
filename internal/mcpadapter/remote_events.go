@@ -26,6 +26,7 @@ import (
 	"time"
 
 	"github.com/benhook1013/FireController/internal/core"
+	"github.com/benhook1013/FireController/internal/strictjson"
 )
 
 // Remote MCP events follow ChatGPT's MCP Events contract (draft
@@ -173,16 +174,36 @@ func decodeSubscribeParams(raw json.RawMessage) (eventSubscribeParams, attention
 	if params.Name != attentionEvent {
 		return params, attentionArguments{}, invalidEventParams("Unknown event; see events/list.")
 	}
-	var args attentionArguments
-	decoder := json.NewDecoder(bytes.NewReader(params.Arguments))
-	decoder.DisallowUnknownFields()
-	if len(params.Arguments) == 0 || decoder.Decode(&args) != nil || args.Project == "" || len(args.Project) > 128 || len(args.WorkerID) > 128 {
+	args, ok := decodeAttentionArguments(params.Arguments)
+	if !ok {
 		return params, args, invalidEventParams("Arguments take project and optional worker_id.")
 	}
 	if params.Delivery.Mode != "webhook" || !validCallbackURL(params.Delivery.URL) {
 		return params, args, invalidEventParams("Delivery needs mode webhook and an HTTPS callback URL without credentials or fragment.")
 	}
 	return params, args, nil
+}
+
+func decodeAttentionArguments(raw json.RawMessage) (attentionArguments, bool) {
+	var args attentionArguments
+	var fields map[string]*string
+	if strictjson.Validate(raw) != nil || json.Unmarshal(raw, &fields) != nil {
+		return args, false
+	}
+	for name, value := range fields {
+		if value == nil || *value == "" || len(*value) > 128 {
+			return attentionArguments{}, false
+		}
+		switch name {
+		case "project":
+			args.Project = *value
+		case "worker_id":
+			args.WorkerID = *value
+		default:
+			return attentionArguments{}, false
+		}
+	}
+	return args, args.Project != ""
 }
 
 func validCallbackURL(raw string) bool {
@@ -568,7 +589,13 @@ func (d *eventDispatcher) run(ctx context.Context, key core.ConnectorEventKey) {
 		if len(pending) == 0 {
 			burst = eventBurstClock{}
 			if head > sub.After {
-				if !commitEventPosition(ctx, eventStorageRetry, key, head, d.store.AdvanceConnectorEventSubscription) {
+				if !commitEventPosition(ctx, eventStorageRetry, key, head, func(ctx context.Context, key core.ConnectorEventKey, after int64) (bool, error) {
+					live, err := d.store.AdvanceConnectorEventSubscription(ctx, key, after)
+					if errors.Is(err, core.ErrConnectorEventAdvanceExpired) {
+						return true, nil // Re-enter the normal expiry cleanup.
+					}
+					return live, err
+				}) {
 					return
 				}
 				// An inspected sequence window can be full of other workers'
@@ -900,7 +927,7 @@ func publicAddress(ip netip.Addr) bool {
 // hostname for TLS and never follows redirects.
 func newCallbackClient() *http.Client {
 	allowPrivate, roots := allowPrivateEventCallbacks, eventCallbackRoots
-	dialer := &net.Dialer{Timeout: 5 * time.Second}
+	dialer := &net.Dialer{}
 	transport := &http.Transport{
 		Proxy: nil,
 		DialContext: func(ctx context.Context, network, address string) (net.Conn, error) {
@@ -912,12 +939,11 @@ func newCallbackClient() *http.Client {
 			if err != nil {
 				return nil, err
 			}
-			for _, ip := range addresses {
-				if allowPrivate || publicAddress(ip) {
-					return dialer.DialContext(ctx, network, net.JoinHostPort(ip.Unmap().String(), port))
-				}
-			}
-			return nil, errors.New("callback host has no public address")
+			// Keep the original socket dial budget for the whole address
+			// set. The HTTP transport retains the original TLS server name.
+			dialCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+			defer cancel()
+			return dialValidatedCallbackAddresses(dialCtx, network, port, addresses, allowPrivate, dialer.DialContext)
 		},
 		TLSClientConfig:       &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12},
 		TLSHandshakeTimeout:   5 * time.Second,
@@ -928,6 +954,29 @@ func newCallbackClient() *http.Client {
 	return &http.Client{Transport: transport, Timeout: eventDeliveryTimeout, CheckRedirect: func(*http.Request, []*http.Request) error {
 		return http.ErrUseLastResponse
 	}}
+}
+
+// Each attempt uses a numeric address from the same resolution, with the
+// same address checks and no new DNS lookup or redirect.
+func dialValidatedCallbackAddresses(ctx context.Context, network, port string, addresses []netip.Addr, allowPrivate bool, dial func(context.Context, string, string) (net.Conn, error)) (net.Conn, error) {
+	lastErr := errors.New("callback host has no public address")
+	for _, ip := range addresses {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		if !allowPrivate && !publicAddress(ip) {
+			continue
+		}
+		conn, err := dial(ctx, network, net.JoinHostPort(ip.Unmap().String(), port))
+		if err == nil {
+			return conn, nil
+		}
+		lastErr = err
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return nil, lastErr
 }
 
 // capabilityWriter buffers an initialize or server/discover response and adds

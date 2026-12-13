@@ -1,6 +1,7 @@
 package core
 
 import (
+	"context"
 	"database/sql"
 	"os"
 	"path/filepath"
@@ -109,10 +110,32 @@ func TestRetainedProjectBareColumnByteCountsKeepOrdinaryUTF16Chunks(t *testing.T
 			if err = db.QueryRowContext(ctx, `SELECT length(CAST(id AS BLOB)),octet_length(id) FROM projects`).Scan(&stored, &metadata); err != nil || stored != metadata || stored <= projectHandleChunkBytes {
 				t.Fatal("fixture did not exercise equivalent wide byte counts", stored, metadata, err)
 			}
+			// A second ordinary, short project sorts after the wide project.
+			if _, err := db.ExecContext(ctx, `INSERT INTO projects VALUES(?,'Successor')`, ordinaryUTF16ProjectID); err != nil {
+				t.Fatal(err)
+			}
+			reader := &retainedProjectContinuationReader{DB: db}
 			order := retainedProjectByteOrder(encoding)
-			if valid, err := validateRetainedUTF16ProjectIDs(ctx, db, order); err != nil || !valid {
-				t.Fatal("ordinary current project validation failed", valid, err)
+			if valid, err := validateRetainedUTF16ProjectIDs(ctx, reader, order); err != nil || !valid || !reader.continued {
+				t.Fatal("ordinary project validation did not resume after the wide key", valid, reader.continued, err)
 			}
 		})
 	}
+}
+
+// Witness a read after the wide-key chunk scan without relying on SQLite's
+// plan or manufacturing invalid retained identities.
+type retainedProjectContinuationReader struct {
+	*sql.DB
+	wideRead, continued bool
+}
+
+func (r *retainedProjectContinuationReader) QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error) {
+	if r.wideRead {
+		r.continued = true
+	}
+	if strings.Contains(query, "WITH RECURSIVE offsets") {
+		r.wideRead = true
+	}
+	return r.DB.QueryContext(ctx, query, args...)
 }
