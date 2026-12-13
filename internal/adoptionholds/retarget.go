@@ -34,16 +34,7 @@ func readRetargetRecord(row rowScanner, original m.Obligation) (m.Retarget, stri
 	return result, targets, nil
 }
 
-func readRetargetState(ctx context.Context, q Query, detail *m.Detail, version string) (int64, error) {
-	if version == "1" {
-		if !slices.Equal(detail.AffectedPullNumbers, detail.Original.AffectedPullNumbers) {
-			return 0, projectStateUnavailable()
-		}
-		return 1, nil
-	}
-	if version != "2" {
-		return 0, unavailable()
-	}
+func readRetargetState(ctx context.Context, q Query, detail *m.Detail) (int64, error) {
 	var count, first, last, noninteger int64
 	var countValue, firstValue, lastValue, nonintegerValue any
 	// The bounds and count prove a contiguous history only when every distinct revision is an integer.
@@ -182,10 +173,6 @@ func (s *Service) retargetHTTP(w http.ResponseWriter, r *http.Request) {
 // validateRetargetHistory walks bounded pages during snapshot inspection and
 // before a multi-step retarget releases a hold as explicitly unassigned.
 func validateRetargetHistory(ctx context.Context, q Query, detail m.Detail) error {
-	var version string
-	if err := q.QueryRowContext(ctx, `SELECT value FROM metadata WHERE key='schema:review_adoption_obligations'`).Scan(&version); err != nil || version == "1" {
-		return err
-	}
 	after := int64(1)
 	previous, _ := time.Parse(time.RFC3339Nano, detail.CreatedAt)
 	for {

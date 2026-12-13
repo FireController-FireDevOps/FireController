@@ -2,7 +2,6 @@ package core
 
 import (
 	"context"
-	"database/sql"
 )
 
 const eventAssignmentIndexDomain = "event_assignment_index"
@@ -31,24 +30,14 @@ func EventAssignmentIndexSchemaSQL() string {
 }
 
 func (s *Store) ensureEventAssignmentIndex(ctx context.Context) error {
-	if err := s.EnsureSchemaWithCompatibility(ctx, eventAssignmentIndexDomain,
-		[][]string{{EventAssignmentIndexSchemaSQL()}},
-		func(ctx context.Context, conn *sql.Conn, version int) error {
-			return ValidateEventAssignmentIndex(ctx, conn, version == EventAssignmentIndexSchemaVersion)
-		},
-		func(ctx context.Context, conn *sql.Conn) error {
-			return ValidateEventAssignmentIndex(ctx, conn, true)
-		}); err != nil {
+	if err := s.EnsureCurrentSchema(ctx, eventAssignmentIndexDomain, EventAssignmentIndexSchemaVersion, []SchemaObject{
+		{Type: "index", Name: EventAssignmentIndexName, Table: "events", SQL: EventAssignmentIndexSchemaSQL()},
+	}, exactSchemaDDL, nil); err != nil {
 		return err
 	}
-	return s.EnsureSchemaWithCompatibility(ctx, eventAssignmentExpiryIndexDomain,
-		[][]string{{eventAssignmentExpiryIndexSchemaSQL()}},
-		func(ctx context.Context, conn *sql.Conn, version int) error {
-			return ValidateEventAssignmentExpiryIndex(ctx, conn, version == EventAssignmentExpiryIndexSchemaVersion)
-		},
-		func(ctx context.Context, conn *sql.Conn) error {
-			return ValidateEventAssignmentExpiryIndex(ctx, conn, true)
-		})
+	return s.EnsureCurrentSchema(ctx, eventAssignmentExpiryIndexDomain, EventAssignmentExpiryIndexSchemaVersion, []SchemaObject{
+		{Type: "index", Name: eventAssignmentExpiryIndexName, Table: "events", SQL: eventAssignmentExpiryIndexSchemaSQL()},
+	}, exactSchemaDDL, nil)
 }
 
 // ValidateEventAssignmentIndex checks the complete owner and definition, not

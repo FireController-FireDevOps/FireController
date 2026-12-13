@@ -658,6 +658,23 @@ func validateJobUpdateIdentity(ctx context.Context, db sqlReader) error {
 	return nil
 }
 
+// ValidateStartupCatalog checks the same physical catalog used by backup
+// inspection before a normal daemon startup opens a listener.
+func ValidateStartupCatalog(ctx context.Context, store *core.Store) error {
+	tx, err := store.DB().BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return core.NormalizeStorageError(err)
+	}
+	defer tx.Rollback()
+	if _, err := validateSchema(ctx, tx, false); err != nil {
+		if err := ctx.Err(); err != nil {
+			return core.NormalizeStorageError(err)
+		}
+		return core.Fail("schema_invalid", "The daemon storage catalog does not match the current schema.", 500)
+	}
+	return nil
+}
+
 // ValidateInstalledV7Destination checks the current catalog and critical
 // retained read models before the one installed upgrade commits.
 func ValidateInstalledV7Destination(ctx context.Context, tx *sql.Tx) error {
@@ -756,9 +773,9 @@ func validateSchema(ctx context.Context, db sqlReader, allowInactive bool) (map[
 			continue // Exact recovery state and history are validated below.
 		}
 		name := strings.TrimPrefix(key, "schema:")
-		max, ok := supportedDomains[name]
+		current, ok := supportedDomains[name]
 		n, e := strconv.Atoi(value)
-		if !ok || e != nil || n < 1 || n > max || strconv.Itoa(n) != value {
+		if !ok || e != nil || n != current || strconv.Itoa(n) != value {
 			rows.Close()
 			return nil, invalid()
 		}
@@ -1158,7 +1175,7 @@ func validateSchema(ctx context.Context, db sqlReader, allowInactive bool) (map[
 	if err = validateJobsOwnedSchema(ctx, db, versions); err != nil {
 		return nil, err
 	}
-	if err = validateTriggers(ctx, db, versions["reviews"], versions["review_comparison"], versions["review_route_policy"], versions["review_adoption_obligations"], versions["inbox"], versions["project_presentation"], versions[reviews.QueueWindowCacheDomain], connectorDefinitions, versions[jobs.AssignmentProvenanceDomain], versions["review_applicability"], versions["review_evidence"]); err != nil {
+	if err = validateTriggers(ctx, db, versions["review_comparison"], versions["review_route_policy"], versions["review_adoption_obligations"], versions["inbox"], versions["project_presentation"], versions[reviews.QueueWindowCacheDomain], connectorDefinitions, versions[jobs.AssignmentProvenanceDomain], versions["review_applicability"], versions["review_evidence"]); err != nil {
 		if contextErr := checkContext(ctx); contextErr != nil {
 			return nil, contextErr
 		}
@@ -1167,11 +1184,7 @@ func validateSchema(ctx context.Context, db sqlReader, allowInactive bool) (map[
 	if err = validateRetentionMetadata(ctx, db, versions["reviews"]); err != nil {
 		return nil, err
 	}
-	delivery, err := historyInventoryHasDeliverySelection(ctx, db, versions["reviews"])
-	if err != nil {
-		return nil, err
-	}
-	if err = validateHistoryViewsForLayout(ctx, db, versions["reviews"], delivery); err != nil {
+	if err = validateHistoryViews(ctx, db, versions["reviews"] > 0); err != nil {
 		return nil, err
 	}
 	hasRetentionIndexes := versions["review_retention_indexes"] > 0
@@ -1192,7 +1205,7 @@ func validateSchema(ctx context.Context, db sqlReader, allowInactive bool) (map[
 		}
 	}
 	if versions["reviews"] >= 4 {
-		if err = validateHistoryPhysicalSchemaForLayout(ctx, db, versions["reviews"], actual["review_hosted_discovery_state"], hasRetentionIndexes, delivery); err != nil {
+		if err = validateHistoryPhysicalSchema(ctx, db, hasRetentionIndexes); err != nil {
 			return nil, err
 		}
 	}
@@ -1235,7 +1248,7 @@ func validateSchema(ctx context.Context, db sqlReader, allowInactive bool) (map[
 			return nil, schemaInventoryError(ctx)
 		}
 	}
-	definitions := reviewexec.RoundSchemaSQL()[len(reviewexec.RoundSchemaV5SQL()):]
+	definitions := reviewexec.ExternalRoundCreditSchemaSQL()
 	if err := validateDomainPhysicalSchemaPresence(ctx, db, versions["review_rounds"] >= 6, definitions, "review_round_external_credits", "review_round_external_members"); err != nil {
 		return nil, err
 	}
@@ -1333,7 +1346,7 @@ func validateSchema(ctx context.Context, db sqlReader, allowInactive bool) (map[
 		}
 	}
 	if versions["review_route_policy"] > 0 {
-		if err = validateRoutePolicyPhysicalSchema(ctx, db, versions["review_route_policy"]); err != nil {
+		if err = validateRoutePolicyPhysicalSchema(ctx, db); err != nil {
 			return nil, err
 		}
 	}
@@ -1469,10 +1482,6 @@ func validateSchema(ctx context.Context, db sqlReader, allowInactive bool) (map[
 		if name == "review_finding_versions" && versions["reviews"] >= 14 {
 			columns = "project_id run_id run_version_revision pull_number position source_finding_id text_revision disposition decision_reason actor decided_at fix_sha proof_note resolved_at route_json operational_proof_json"
 		}
-		if name == "review_pull_versions" && delivery {
-			columns += " delivery_selected"
-		}
-
 		if name == "review_pull_versions" && versions["reviews"] >= 7 {
 			columns += " metadata_json"
 		}
@@ -1677,24 +1686,6 @@ func validateSchema(ctx context.Context, db sqlReader, allowInactive bool) (map[
 	return versions, nil
 }
 
-// Integrated v10 admitted the frontier early. Both validation paths must
-// enforce the same content contract after inventory has proved its layout.
-func validateIntegratedV10HostedFrontiers(ctx context.Context, tx *sql.Tx, version int) error {
-	if version != 10 {
-		return nil
-	}
-	var present bool
-	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='review_hosted_discovery_state')`).Scan(&present); err != nil {
-		return classifySchemaInventoryRead(ctx, err)
-	}
-	if present {
-		if err := reviews.ValidateExternalHostedFrontiers(ctx, tx); err != nil {
-			return schemaInventoryError(ctx)
-		}
-	}
-	return nil
-}
-
 // ValidateSource is a read-only preflight for operator commands before core.Open.
 // Unlike immutable snapshots, a live source must read its current WAL.
 func ValidateSource(ctx context.Context, dataDir string) error {
@@ -1722,9 +1713,6 @@ func ValidateSource(ctx context.Context, dataDir string) error {
 		return err
 	}
 	if err := validateExternalHostedIdentityContent(ctx, tx, versions[reviews.ExternalHostedIdentityDomain]); err != nil {
-		return err
-	}
-	if err = validateIntegratedV10HostedFrontiers(ctx, tx, versions["reviews"]); err != nil {
 		return err
 	}
 	if err = validateReviewOperationalProofSnapshot(ctx, tx, versions["reviews"]); err != nil {
@@ -1870,37 +1858,15 @@ func validateSnapshotContent(ctx context.Context, dataDir string, m Manifest, al
 		return invalid()
 	}
 	diagnostics.next(validationReviewHistory)
-	if err := validateIntegratedV10HostedFrontiers(ctx, tx, versions["reviews"]); err != nil {
-		return err
-	}
-	for _, check := range []struct {
-		since    int
-		validate func(context.Context, reviews.HistoryQuery) error
-	}{
-		{4, reviews.ValidateHistoryReferences},
-		{5, reviews.ValidateCurrentSummaries},
-		{6, reviews.ValidateCurrentRunOrder},
-		{7, func(ctx context.Context, q reviews.HistoryQuery) error {
-			if versions["reviews"] >= 15 {
-				return reviews.ValidatePullMetadataHistory(ctx, q)
+	if versions["reviews"] > 0 {
+		for _, validate := range []func(context.Context, reviews.HistoryQuery) error{
+			reviews.ValidateHistoryReferences, reviews.ValidateCurrentSummaries, reviews.ValidateCurrentRunOrder,
+			reviews.ValidatePullMetadataHistory, reviews.ValidateAttemptReasonsHistory, reviews.ValidateExternalHostedFrontiers,
+			reviews.ValidateReviewSizeCompletion, reviews.ValidateReviewTopologyHistory,
+		} {
+			if err = validate(ctx, tx); err != nil {
+				return schemaInventoryError(ctx)
 			}
-			return reviews.ValidateLegacyPullMetadataHistory(ctx, q)
-		}},
-		{8, reviews.ValidateAttemptReasonsHistory},
-		{11, reviews.ValidateExternalHostedFrontiers},
-		// The first history check above already proved the retained floors
-		// and the authoritative membership intervals used by this check.
-		{reviews.ReviewSizeCompletionSchemaVersion, reviews.ValidateReviewSizeCompletion},
-		{reviews.ReviewTopologySchemaVersion, reviews.ValidateReviewTopologyHistory},
-	} {
-		if versions["reviews"] < check.since {
-			continue
-		}
-		if err = check.validate(ctx, tx); err != nil {
-			if checkContext(ctx) != nil {
-				return unavailable()
-			}
-			return invalid()
 		}
 	}
 	if err := validateExternalHostedIdentityContent(ctx, tx, versions[reviews.ExternalHostedIdentityDomain]); err != nil {
@@ -2495,16 +2461,9 @@ func validateObservationReferences(ctx context.Context, db sqlReader, refs map[s
 // Historical reviews and native derived domains own exact triggers.
 // Exact text and table binding are required; inspection never executes custom
 // trigger programs, and restore must reject them before rotating credentials.
-func validateTriggers(ctx context.Context, db sqlReader, reviewVersion, comparisonVersion, routePolicyVersion, adoptionVersion, inboxVersion, presentationVersion, queueWindowVersion int, connectorDefinitions []string, assignmentVersion, applicabilityVersion, evidenceVersion int) error {
+func validateTriggers(ctx context.Context, db sqlReader, comparisonVersion, routePolicyVersion, adoptionVersion, inboxVersion, presentationVersion, queueWindowVersion int, connectorDefinitions []string, assignmentVersion, applicabilityVersion, evidenceVersion int) error {
 	expected := map[string]string{}
 	expectedTables := map[string]string{}
-	if reviewVersion >= 2 && reviewVersion <= 3 {
-		expected["review_runs_snapshot_revision_insert"] = "CREATE TRIGGER review_runs_snapshot_revision_insert BEFORE INSERT ON review_runs WHEN NEW.snapshot_revision IS NOT (SELECT revision FROM review_snapshots WHERE project_id=NEW.project_id AND snapshot_id=NEW.snapshot_id) BEGIN SELECT RAISE(ABORT,'invalid review snapshot revision'); END"
-		expected["review_runs_snapshot_revision_update"] = "CREATE TRIGGER review_runs_snapshot_revision_update BEFORE UPDATE OF project_id,snapshot_id,snapshot_revision ON review_runs WHEN NEW.snapshot_revision IS NOT (SELECT revision FROM review_snapshots WHERE project_id=NEW.project_id AND snapshot_id=NEW.snapshot_id) BEGIN SELECT RAISE(ABORT,'invalid review snapshot revision'); END"
-		for name := range expected {
-			expectedTables[name] = "review_runs"
-		}
-	}
 	connectorTriggers := make(map[string]string, len(connectorDefinitions))
 	for _, statement := range connectorDefinitions {
 		fields := strings.Fields(statement)
@@ -2519,14 +2478,10 @@ func validateTriggers(ctx context.Context, db sqlReader, reviewVersion, comparis
 	if comparisonVersion > 0 {
 		nativeDefinitions = append(nativeDefinitions, reviewexec.ComparisonSchemaSQL()...)
 	}
-	if routePolicyVersion == 1 {
-		nativeDefinitions = append(nativeDefinitions, reviewexec.RoutePolicyV1SchemaSQL()...)
-	} else if routePolicyVersion > 1 {
+	if routePolicyVersion > 0 {
 		nativeDefinitions = append(nativeDefinitions, reviewexec.RoutePolicySchemaSQL()...)
 	}
-	if adoptionVersion == 1 {
-		nativeDefinitions = append(nativeDefinitions, adoptionholds.SchemaV1SQL()...)
-	} else if adoptionVersion > 1 {
+	if adoptionVersion > 0 {
 		nativeDefinitions = append(nativeDefinitions, adoptionholds.SchemaSQL()...)
 	}
 	if presentationVersion >= 3 {
@@ -2897,52 +2852,9 @@ func historyDefinitionSQL(definition string) string {
 	return strings.TrimSuffix(strings.TrimSpace(definition), ";")
 }
 
-func historyInventoryHasDeliverySelection(ctx context.Context, db sqlReader, version int) (bool, error) {
-	if version != 11 {
-		return version >= 12 && version < reviews.ReviewTopologySchemaVersion, nil
-	}
-	var definition sql.NullString
-	if err := db.QueryRowContext(ctx, `SELECT CASE WHEN length(CAST(sql AS BLOB))<=16384 THEN sql ELSE NULL END FROM sqlite_schema WHERE name='review_pull_versions' AND type='table'`).Scan(&definition); err != nil {
-		return false, classifySchemaInventoryRead(ctx, err)
-	}
-	if !definition.Valid {
-		return false, invalid()
-	}
-	switch historyDefinitionSQL(definition.String) {
-	case historyDefinitionSQL(reviews.HistorySchemaSQLV10()[0]):
-		return false, nil
-	case historyDefinitionSQL(reviews.HistorySchemaSQLV12()[0]):
-		return true, nil
-	default:
-		return false, invalid()
-	}
-}
-
-func validateHistoryViews(ctx context.Context, db sqlReader, reviewVersion int) error {
-	return validateHistoryViewsForLayout(ctx, db, reviewVersion, reviewVersion >= 12 && reviewVersion < reviews.ReviewTopologySchemaVersion)
-}
-
-func validateHistoryViewsForLayout(ctx context.Context, db sqlReader, reviewVersion int, delivery bool) error {
+func validateHistoryViews(ctx context.Context, db sqlReader, installed bool) error {
 	expected := map[string]string{}
-	if reviewVersion >= 4 {
-		expected = reviews.HistoryReadViewSQLV6()
-		if reviewVersion >= 7 {
-			expected = reviews.HistoryReadViewSQLV7()
-		}
-		if reviewVersion >= 8 {
-			expected = reviews.HistoryReadViewSQLV10()
-		}
-	}
-	if delivery {
-		expected = reviews.HistoryReadViewSQLV12()
-	}
-	if reviewVersion >= 13 {
-		expected = reviews.HistoryReadViewSQLV13()
-	}
-	if reviewVersion >= 14 {
-		expected = reviews.HistoryReadViewSQLWithStoredSelection()
-	}
-	if reviewVersion >= reviews.ReviewTopologySchemaVersion {
+	if installed {
 		expected = reviews.HistoryReadViewSQL()
 	}
 
@@ -2978,62 +2890,15 @@ func validateHistoryViewsForLayout(ctx context.Context, db sqlReader, reviewVers
 
 type physicalSchemaObject struct{ kind, definition string }
 
-func validateHistoryPhysicalSchema(ctx context.Context, db sqlReader, version int, hasRetention ...bool) error {
-	return validateHistoryPhysicalSchemaForLayout(ctx, db, version, version >= 11, len(hasRetention) > 0 && hasRetention[0], version >= 12)
-}
-
-func validateHistoryPhysicalSchemaForLayout(ctx context.Context, db sqlReader, version int, hostedDiscovery, retention, delivery bool) error {
+func validateHistoryPhysicalSchema(ctx context.Context, db sqlReader, retention bool) error {
 	expected := map[string]physicalSchemaObject{}
 	var names []string
-	definitions := reviews.HistorySchemaSQLV6()
-	if version >= 7 {
-		definitions = reviews.HistorySchemaSQLV7()
-	}
-	if version >= 8 {
-		definitions = reviews.HistorySchemaSQLV10()
-	}
-	if delivery {
-		definitions = reviews.HistorySchemaSQLV12()
-	}
-	if version >= 13 {
-		definitions = reviews.HistorySchemaSQLV13()
-	}
-	if version == 14 {
-		definitions = reviews.HistorySchemaSQLV14()
-	}
-	if version >= 15 {
-		definitions = reviews.HistorySchemaSQLWithStoredSelection()
-	}
-	if version >= reviews.ReviewTopologySchemaVersion {
-		definitions = reviews.HistorySchemaSQL()
-	}
-
-	expectedTables, expectedObjects := 13, 22
-	if version >= 5 {
-		if version >= 9 {
-			definitions = append(definitions, reviews.CurrentSummarySchemaSQL()...)
-		} else {
-			definitions = append(definitions, reviews.CurrentSummarySchemaSQLV8()...)
-		}
-		expectedTables, expectedObjects = 15, 25
-	}
-	if version >= 6 {
-		definitions = append(definitions, reviews.CurrentRunOrderSchemaSQL()...)
-		expectedTables, expectedObjects = 16, 27
-	}
-	if hostedDiscovery {
-		definitions = append(definitions, reviews.ExternalHostedSchemaSQL()...)
-		expectedTables, expectedObjects = 17, 29
-	}
-
-	if version >= 14 {
-		expectedTables++
-		expectedObjects++
-	}
+	definitions := reviews.HistorySchemaSQL()
+	definitions = append(definitions, reviews.CurrentSummarySchemaSQL()...)
+	definitions = append(definitions, reviews.CurrentRunOrderSchemaSQL()...)
+	definitions = append(definitions, reviews.ExternalHostedSchemaSQL()...)
 	if retention {
-		indexes := reviews.SnapshotReferenceIndexSchemaSQL()
-		definitions = append(definitions, indexes...)
-		expectedObjects += len(indexes)
+		definitions = append(definitions, reviews.SnapshotReferenceIndexSchemaSQL()...)
 	}
 
 	for _, definition := range definitions {
@@ -3059,9 +2924,6 @@ func validateHistoryPhysicalSchemaForLayout(ctx context.Context, db sqlReader, v
 			return invalid()
 		}
 		expected[name] = physicalSchemaObject{kind, historyDefinitionSQL(definition)}
-	}
-	if len(names) != expectedTables || len(expected) != expectedObjects {
-		return invalid()
 	}
 	return validatePhysicalSchemaObjects(ctx, db, expected, names)
 }
@@ -3164,12 +3026,8 @@ func validateComparisonPhysicalSchema(ctx context.Context, db sqlReader) error {
 	return validateDomainPhysicalSchema(ctx, db, reviewexec.ComparisonSchemaSQL(), "review_comparison_proofs")
 }
 
-func validateRoutePolicyPhysicalSchema(ctx context.Context, db sqlReader, version int) error {
-	definitions := reviewexec.RoutePolicySchemaSQL()
-	if version == 1 {
-		definitions = reviewexec.RoutePolicyV1SchemaSQL()
-	}
-	return validateDomainPhysicalSchema(ctx, db, definitions, "review_route_policy_facts", "review_route_policy_invalidations")
+func validateRoutePolicyPhysicalSchema(ctx context.Context, db sqlReader) error {
+	return validateDomainPhysicalSchema(ctx, db, reviewexec.RoutePolicySchemaSQL(), "review_route_policy_facts", "review_route_policy_invalidations")
 }
 
 // Statements are repository-owned canonical SQL, never incoming bundle SQL.

@@ -44,7 +44,7 @@ func TestGuardedDaemonStoreUsesMigrationBudget(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer store.Close()
-		err = store.EnsureSchemaWithBackfill(t.Context(), "daemon_budget_probe", [][]string{{"SELECT 1"}}, func(ctx context.Context, _ *sql.Conn) error {
+		err = store.EnsureSchemaVersion(t.Context(), "daemon_budget_probe", 1, nil, func(ctx context.Context, _ *sql.Conn) error {
 			deadline, ok := ctx.Deadline()
 			if !ok || time.Until(deadline) != time.Minute {
 				t.Fatal("daemon guard lost configured per-domain budget", time.Until(deadline))

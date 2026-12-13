@@ -203,6 +203,10 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) (exitCode
 		diagnosticError(stderr, err)
 		return 3
 	}
+	if err = backup.ValidateStartupCatalog(ctx, store); err != nil {
+		diagnosticError(stderr, err)
+		return 3
+	}
 	backupManager, err := backup.NewManager(store, *dataDir, schedule)
 	if err != nil {
 		diagnosticError(stderr, err)

@@ -88,3 +88,5 @@ func ValidateSchemaObjects(ctx context.Context, q interface {
 	}
 	return nil
 }
+
+func exactSchemaDDL(stored, expected string) bool { return stored == expected }

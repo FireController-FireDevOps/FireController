@@ -132,43 +132,6 @@ func TestMapImportBundlePreservesProvenanceOmissionsAndPrivateState(t *testing.T
 	}
 }
 
-func TestMapImportBundleV1RemainsReadableWithoutInstallingImportTables(t *testing.T) {
-	f := newRestoreFixture(t)
-	if err := f.store.EnsureSchema(t.Context(), "project_map", backupMapVersionTwoMigrations[:1]...); err != nil {
-		t.Fatal(err)
-	}
-	projectmap.Register(f.handler.(*http.ServeMux), f.store)
-	f.request(t, "POST", "/api/v1/projects/"+f.project+"/map/entries", projectmap.Editable{Kind: "workstream", Title: "Authentic v1 map", Description: "Retained original history"})
-	bundle := restoreBundle(t, f)
-	before := restoreTree(t, bundle.Path)
-	if _, err := Inspect(t.Context(), bundle.Path); err != nil {
-		t.Fatal(err)
-	}
-	if !reflect.DeepEqual(before, restoreTree(t, bundle.Path)) {
-		t.Fatal("v1 inspection migrated or modified old map state")
-	}
-	target := filepath.Join(t.TempDir(), "restored-v1")
-	if _, err := Restore(t.Context(), bundle.Path, target); err != nil {
-		t.Fatal(err)
-	}
-	db, err := openSnapshot(t.Context(), filepath.Join(target, "firecontroller.sqlite"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer db.Close()
-	for _, table := range []string{"project_map_entries", "project_map_entry_history"} {
-		query := "SELECT * FROM " + table + " ORDER BY rowid"
-		expected := restoreRows(t, f.store.DB(), query)
-		if len(expected) != 1 || !reflect.DeepEqual(expected, restoreRows(t, db, query)) {
-			t.Fatal("v1 restore changed map entry or history", table)
-		}
-	}
-	var tables int
-	if err = db.QueryRow(`SELECT count(*) FROM sqlite_schema WHERE type='table' AND name LIKE 'project_map_import_%'`).Scan(&tables); err != nil || tables != 0 {
-		t.Fatal("v1 restore installed new import tables", tables, err)
-	}
-}
-
 func TestMapImportBundleRejectsResealedMalformedProvenance(t *testing.T) {
 	copyBundle := historyInventoryBundleCopies(restoreBundle(t, mapImportRestoreFixture(t)))
 	for name, change := range map[string]string{

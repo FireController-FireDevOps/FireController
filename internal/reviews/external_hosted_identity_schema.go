@@ -30,16 +30,16 @@ const externalHostedIdentitySchema = `CREATE TABLE review_external_hosted_identi
 
 var externalHostedOriginSnapshot = regexp.MustCompile(`^review_snapshot_[0-9a-f]{32}$`)
 
-// The private custody domain starts empty on upgrade. An old observer run
-// without an exact native/archive tuple stays readable but cannot settle.
+// The deployed observer ledger owns exact external Hosted identity tuples.
 func ensureExternalHostedIdentitySchema(ctx context.Context, store *core.Store) error {
-	return store.EnsureSchemaWithCompatibility(ctx, ExternalHostedIdentityDomain, [][]string{{externalHostedIdentitySchema}},
-		func(ctx context.Context, conn *sql.Conn, version int) error {
-			if err := ValidateExternalHostedIdentityLayout(ctx, conn, version == 1); err != nil || version == 0 {
-				return err
-			}
-			return ValidateExternalHostedIdentitySnapshot(ctx, conn)
-		}, nil)
+	return store.EnsureCurrentSchema(ctx, ExternalHostedIdentityDomain, 1, []core.SchemaObject{
+		{Type: "table", Name: ExternalHostedIdentityDomain, Table: ExternalHostedIdentityDomain, SQL: externalHostedIdentitySchema},
+	}, sameDDL, func(ctx context.Context, conn *sql.Conn) error {
+		if err := ValidateExternalHostedIdentityLayout(ctx, conn, true); err != nil {
+			return err
+		}
+		return ValidateExternalHostedIdentitySnapshot(ctx, conn)
+	})
 }
 
 // ValidateExternalHostedIdentityLayout rejects any unexpected canonical-name

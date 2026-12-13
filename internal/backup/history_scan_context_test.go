@@ -56,7 +56,7 @@ func TestHistoryScanCancellationIsUnavailableAndReadOnly(t *testing.T) {
 	before := restoreTree(t, bundle.Path)
 	for _, phase := range []string{
 		"backup.validateReservationScopeSchema",
-		"backup.validateHistoryViewsForLayout",
+		"backup.validateHistoryViews",
 		"reviews.ValidateHistoryReferences",
 	} {
 		for _, operation := range []string{"inspect", "restore"} {
@@ -153,7 +153,7 @@ func TestSchemaInventoryReadFailuresKeepTypedCause(t *testing.T) {
 	}
 	validators := map[string]func(context.Context, sqlReader) error{
 		"canonical views": func(ctx context.Context, q sqlReader) error {
-			return validateHistoryViews(ctx, q, versions["reviews"])
+			return validateHistoryViews(ctx, q, versions["reviews"] > 0)
 		},
 		"physical reservations": func(ctx context.Context, q sqlReader) error {
 			return validateReservationScopeSchema(ctx, q, versions["review_execution"])

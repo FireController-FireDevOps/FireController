@@ -17,11 +17,7 @@ func SchedulingSchemaSQL() []string {
 	}
 }
 func EnsureSchedulingSchema(ctx context.Context, store *core.Store) error {
-	return store.EnsureSchema(ctx, "review_scheduling", SchedulingSchemaSQL(), schedulingV2MigrationSQL())
-}
-
-func schedulingV2MigrationSQL() []string {
-	return []string{`ALTER TABLE review_scheduling ADD COLUMN automatic_cli INTEGER NOT NULL DEFAULT 0 CHECK(automatic_cli IN(0,1))`}
+	return store.EnsureSchemaVersion(ctx, "review_scheduling", 2, SchedulingSchemaV2SQL(), nil)
 }
 
 // SchedulingSchemaV2SQL is the canonical physical shape after the additive migration.

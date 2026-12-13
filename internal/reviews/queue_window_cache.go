@@ -240,13 +240,10 @@ func ValidateQueueWindowCacheEpoch(ctx context.Context, q HistoryQuery) error {
 
 func ensureQueueWindowCacheSchema(ctx context.Context, store *core.Store) error {
 	definitions := QueueWindowCacheSchemaSQL()
-	return store.EnsureSchemaWithCompatibility(ctx, QueueWindowCacheDomain, [][]string{definitions},
-		func(ctx context.Context, conn *sql.Conn, version int) error {
+	return store.EnsureSchemaVersion(ctx, QueueWindowCacheDomain, 1, definitions,
+		func(ctx context.Context, conn *sql.Conn) error {
 			if err := ValidateQueueWindowCacheEpoch(ctx, conn); err != nil {
 				return err
-			}
-			if version == 0 {
-				return nil
 			}
 			for _, definition := range definitions {
 				name := strings.Fields(definition)[2]
@@ -259,5 +256,5 @@ func ensureQueueWindowCacheSchema(ctx context.Context, store *core.Store) error 
 				}
 			}
 			return nil
-		}, nil)
+		})
 }

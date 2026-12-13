@@ -1056,7 +1056,7 @@ func TestInboxStartupChecksRetainedOriginDefault(t *testing.T) {
 			ddl := inbox.SchemaSQL()
 			ddl[1] = strings.Replace(ddl[1], "DEFAULT 'worker'", "DEFAULT '"+defaultValue+"'", 1)
 			ddl = append(ddl, "INSERT INTO metadata(key,value) VALUES('"+inbox.NativeWorkerHandlingCutoverKey+"','0'),('"+inbox.WorkerCreationCutoverKey+"','0')")
-			if err := store.EnsureSchema(ctx, "inbox", nil, nil, nil, nil, nil, nil, nil, nil, ddl); err != nil {
+			if err := store.EnsureSchemaVersion(ctx, "inbox", inbox.WorkerCreationSchemaVersion, ddl, nil); err != nil {
 				t.Fatal(err)
 			}
 			err = inbox.EnsureSchema(ctx, store)

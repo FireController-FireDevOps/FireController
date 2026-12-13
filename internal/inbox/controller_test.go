@@ -504,9 +504,7 @@ func TestInboxStartupRejectsMalformedRetainedReceiptTable(t *testing.T) {
 			if ddl[2] == original {
 				t.Fatal("fixture did not remove the receipt constraint")
 			}
-			migrations := make([][]string, version)
-			migrations[version-1] = ddl
-			if err := store.EnsureSchema(ctx, "inbox", migrations...); err != nil {
+			if err := store.EnsureSchemaVersion(ctx, "inbox", version, ddl, nil); err != nil {
 				t.Fatal(err)
 			}
 			var failure *core.Error

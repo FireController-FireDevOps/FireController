@@ -2,7 +2,6 @@ package core
 
 import (
 	"context"
-	"database/sql"
 )
 
 const eventMessageSendIndexDomain = "event_message_send_index"
@@ -16,14 +15,9 @@ const EventMessageSendIndexName = "events_message_sent_resource"
 const eventMessageSendIndexSchemaSQL = `CREATE INDEX ` + EventMessageSendIndexName + ` ON events(project_id,resource_id) WHERE event_type='message.sent'`
 
 func (s *Store) ensureEventMessageSendIndex(ctx context.Context) error {
-	return s.EnsureSchemaWithCompatibility(ctx, eventMessageSendIndexDomain,
-		[][]string{{eventMessageSendIndexSchemaSQL}},
-		func(ctx context.Context, conn *sql.Conn, version int) error {
-			return ValidateEventMessageSendIndex(ctx, conn, version == EventMessageSendIndexSchemaVersion)
-		},
-		func(ctx context.Context, conn *sql.Conn) error {
-			return ValidateEventMessageSendIndex(ctx, conn, true)
-		})
+	return s.EnsureCurrentSchema(ctx, eventMessageSendIndexDomain, EventMessageSendIndexSchemaVersion, []SchemaObject{
+		{Type: "index", Name: EventMessageSendIndexName, Table: "events", SQL: eventMessageSendIndexSchemaSQL},
+	}, exactSchemaDDL, nil)
 }
 
 // ValidateEventMessageSendIndex checks the exact stamped owner and definition.

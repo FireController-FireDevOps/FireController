@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strings"
 	"time"
 
@@ -23,6 +24,7 @@ const installedSchemaVersion = 7
 // This is the structural fingerprint of a fresh v7 catalog made by the
 // installed writer at 2e1e129d2. Application data is absent from the fingerprint.
 const installedV7Catalog = "4d47f8390572e59bebf7d0fddc948e2e02140245cfef1a1bc7b784d6757856f0"
+const installedV7Stamps = "c23355a85277b47679befbb654d0cae17609d1e33ec747ba0c517469d5f74eb4"
 
 type catalogObject struct {
 	kind, name, table, ddl string
@@ -98,6 +100,13 @@ func upgradeInstalledV7(ctx context.Context, dir string, budget time.Duration, o
 	if cutoverCatalogFingerprint(source) != installedV7Catalog {
 		return v7Invalid("The installed database does not match the supported v7 catalog.")
 	}
+	stamps, err := readCutoverStamps(ctx, tx)
+	if err != nil {
+		return core.NormalizeStorageError(err)
+	}
+	if cutoverStampFingerprint(stamps) != installedV7Stamps {
+		return v7Invalid("The installed database does not have the supported v7 domain stamps.")
+	}
 	target, err := readCutoverCatalog(ctx, template.DB())
 	if err != nil {
 		return core.NormalizeStorageError(err)
@@ -143,8 +152,8 @@ func openCutoverDB(path, mode string) (*sql.DB, error) {
 }
 
 func readCutoverCatalog(ctx context.Context, q catalogReader) ([]catalogObject, error) {
-	rows, err := q.QueryContext(ctx, `SELECT type,name,tbl_name,sql FROM sqlite_schema
-		WHERE sql IS NOT NULL AND name NOT LIKE 'sqlite_%' ORDER BY type,name LIMIT 1025`)
+	rows, err := q.QueryContext(ctx, `SELECT type,name,tbl_name,CASE WHEN octet_length(sql)<=131072 THEN sql END FROM sqlite_schema
+		WHERE sql IS NOT NULL AND name NOT GLOB 'sqlite_*' ORDER BY type,name LIMIT 1025`)
 	if err != nil {
 		return nil, err
 	}
@@ -171,6 +180,23 @@ func cutoverCatalogFingerprint(objects []catalogObject) string {
 			h.Write([]byte(field))
 			h.Write([]byte{0})
 		}
+	}
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+func cutoverStampFingerprint(stamps map[string]string) string {
+	keys := make([]string, 0, len(stamps))
+	for key := range stamps {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	h := sha256.New()
+	h.Write([]byte("FireController-v7-stamps-v1\x00"))
+	for _, key := range keys {
+		h.Write([]byte(key))
+		h.Write([]byte{0})
+		h.Write([]byte(stamps[key]))
+		h.Write([]byte{0})
 	}
 	return hex.EncodeToString(h.Sum(nil))
 }

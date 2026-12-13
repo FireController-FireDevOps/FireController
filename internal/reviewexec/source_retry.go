@@ -87,8 +87,7 @@ func SourceRetrySchemaStatements(version int) []string {
 }
 
 func sourceRetrySchema(ctx context.Context, store *core.Store) error {
-	return store.EnsureSchema(ctx, "review_source_retries", sourceRetryInitialSchema(),
-		[]string{"ALTER TABLE review_source_retries ADD COLUMN " + sourceRetryV2Column})
+	return store.EnsureSchemaVersion(ctx, "review_source_retries", 2, SourceRetrySchemaStatements(2), nil)
 }
 
 func sourceRetriesPresent(ctx context.Context, q EvidenceQuery) (bool, error) {

@@ -12,23 +12,6 @@ import (
 	"github.com/benhook1013/FireController/internal/reviewqueueprojection"
 )
 
-var activeQueueProjectionTreeDDL = []string{
-	reviewqueueprojection.TreeNodeTable, reviewqueueprojection.TreeLeftIndex, reviewqueueprojection.TreeRightIndex,
-	reviewqueueprojection.TreeRootsTable, reviewqueueprojection.TreeRootIndex, reviewqueueprojection.TreeGCTable,
-}
-
-func activeQueueTreeEnabled(ctx context.Context, q HistoryQuery) (bool, error) {
-	var stamp string
-	err := q.QueryRowContext(ctx, `SELECT value FROM metadata WHERE key='schema:review_active_queue_projection'`).Scan(&stamp)
-	if errors.Is(err, sql.ErrNoRows) {
-		return false, nil
-	}
-	if err != nil {
-		return false, err
-	}
-	return stamp == "3", nil
-}
-
 func projectionNodeReader(ctx context.Context, q HistoryQuery, project string) reviewqueueprojection.SQLTree {
 	return reviewqueueprojection.SQLTree{Context: ctx, Project: project, Query: q}
 }
@@ -133,27 +116,7 @@ func readTreeQueueVersion(ctx context.Context, q HistoryQuery, project, version 
 	return reviewqueueprojection.ReadTree(s, root, position, limit)
 }
 
-func readActiveQueueVersion(ctx context.Context, q HistoryQuery, project, version string, position, limit int) ([]activeQueuePair, error) {
-	tree, err := activeQueueTreeEnabled(ctx, q)
-	if err != nil {
-		return nil, err
-	}
-	if tree {
-		return readTreeQueueVersion(ctx, q, project, version, position, limit)
-	}
-	return readActiveQueuePairs(ctx, q, activeQueueProjectionRead, project, version, position, limit)
-}
-
 func activeQueueProjectionRank(ctx context.Context, q HistoryQuery, project, version string, position int) (int, error) {
-	tree, err := activeQueueTreeEnabled(ctx, q)
-	if err != nil {
-		return 0, err
-	}
-	if !tree {
-		var rank int
-		err := q.QueryRowContext(ctx, `SELECT count(*) FROM review_active_queue_positions WHERE project_id=? AND version_id=? AND position<=?`, project, version, position).Scan(&rank)
-		return rank, err
-	}
 	s := projectionNodeReader(ctx, q, project)
 	root, err := s.Root(version)
 	if err != nil {
@@ -164,39 +127,6 @@ func activeQueueProjectionRank(ctx context.Context, q HistoryQuery, project, ver
 		return 0, historyInconsistent()
 	}
 	return int(count), err
-}
-
-func validateActiveQueueTreeLayout(ctx context.Context, q HistoryQuery, present bool) error {
-	keys := []string{"review_active_queue_nodes", "review_active_queue_nodes_left", "review_active_queue_nodes_right",
-		"review_active_queue_roots", "review_active_queue_roots_node", "review_active_queue_node_gc"}
-	for i, name := range keys {
-		var actual string
-		err := q.QueryRowContext(ctx, `SELECT sql FROM sqlite_schema WHERE name=?`, name).Scan(&actual)
-		if !present && errors.Is(err, sql.ErrNoRows) {
-			if err := requireAvailableActiveQueueName(ctx, q, name); err != nil {
-				return err
-			}
-			continue
-		}
-		if err != nil || !present || reviewSchemaDefinition(actual) != reviewSchemaDefinition(activeQueueProjectionTreeDDL[i]) {
-			if err != nil && !errors.Is(err, sql.ErrNoRows) {
-				return err
-			}
-			return historyInconsistent()
-		}
-	}
-	var extra bool
-	if err := q.QueryRowContext(ctx, `SELECT EXISTS(
-	 SELECT 1 FROM sqlite_schema WHERE tbl_name IN ('review_active_queue_nodes','review_active_queue_roots','review_active_queue_node_gc')
-	 AND sql IS NOT NULL AND name NOT IN ('review_active_queue_nodes','review_active_queue_roots','review_active_queue_node_gc',
-	  'review_active_queue_nodes_left','review_active_queue_nodes_right','review_active_queue_roots_node')
-	)`).Scan(&extra); err != nil {
-		return err
-	}
-	if extra {
-		return historyInconsistent()
-	}
-	return nil
 }
 
 func validateActiveQueueTreeVersionDigest(ctx context.Context, q HistoryQuery, project, version string, count int64) error {
