@@ -75,40 +75,6 @@ func TestPrimaryFocusBackupRoundTripAndStrictSchema(t *testing.T) {
 	}
 }
 
-func TestPrimaryFocusOlderJobSchemaBundlesRemainReadOnly(t *testing.T) {
-	for _, version := range []int{1, 2, 3} {
-		t.Run(fmt.Sprint(version), func(t *testing.T) {
-			f := newRestoreFixture(t)
-			if err := restoreFixtureJobsVersion(t.Context(), f.store, version); err != nil {
-				t.Fatal(err)
-			}
-			original := restoreRows(t, f.store.DB(), `SELECT * FROM metadata ORDER BY key`)
-			bundle, err := Create(t.Context(), f.store, f.dir, filepath.Join(t.TempDir(), "bundles"))
-			if err != nil {
-				t.Fatal("older create", err)
-			}
-			before := restoreTree(t, bundle.Path)
-			if _, err = Inspect(t.Context(), bundle.Path); err != nil {
-				t.Fatal("older inspect", err)
-			}
-			destination := filepath.Join(t.TempDir(), "restored")
-			if _, err = Restore(t.Context(), bundle.Path, destination); err != nil {
-				t.Fatal("older restore", err)
-			}
-			got := generationRead(t, destination, `SELECT value FROM metadata WHERE key='schema:jobs'`)[0][0].(string)
-			if got != fmt.Sprint(version) {
-				t.Fatal("restore migrated old jobs", got)
-			}
-			if rows := generationRead(t, destination, `SELECT name FROM sqlite_schema WHERE type='table' AND name LIKE 'worker_primary_%'`); len(rows) != 0 {
-				t.Fatal("old restore synthesized focus")
-			}
-			if !reflect.DeepEqual(original, restoreRows(t, f.store.DB(), `SELECT * FROM metadata ORDER BY key`)) || !reflect.DeepEqual(before, restoreTree(t, bundle.Path)) {
-				t.Fatal("older source/bundle modified")
-			}
-		})
-	}
-}
-
 func TestPrimaryFocusBackupRejectsNoncanonicalColumnKeys(t *testing.T) {
 	f := newRestoreFixture(t)
 	job := restoreRows(t, f.store.DB(), `SELECT id FROM jobs LIMIT 1`)[0][0].(string)

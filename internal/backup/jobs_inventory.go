@@ -192,49 +192,24 @@ func validateJobsOwnedSchema(ctx context.Context, db sqlReader, versions map[str
 	version := versions["jobs"]
 	retention := versions[jobs.ProgressRetentionDomain]
 	assignment := versions[jobs.AssignmentProvenanceDomain]
-	if retention > 0 && version < 8 || assignment > 0 && (version < 10 || retention != 1) {
+	if version != 0 && (version != jobs.SchemaVersion || retention != 1 || assignment != 1) ||
+		version == 0 && (retention != 0 || assignment != 0) {
 		return invalid()
 	}
-	if retention == 0 {
-		// An unstamped retention domain needs its index name free at startup.
+	if version == 0 {
+		if err := jobs.ValidateUninstalledJobsSchema(ctx, db); err != nil {
+			return jobsInventoryReadError(ctx, err)
+		}
 		if err := validateDomainPhysicalSchemaMode(ctx, db, false, []string{jobs.ProgressRetentionIndexSQL}, false, jobsInventoryReadError); err != nil {
 			return err
 		}
-	}
-	if version >= 7 {
-		if err := validateDomainPhysicalSchemaMode(ctx, db, true, jobs.BackupOwnedMigrationSQL(7), false, jobsInventoryReadError, "job_summaries", "job_summary_history"); err != nil {
+	} else {
+		if err := jobs.ValidateCurrentJobsSchema(ctx, db); err != nil {
+			return validatedSchemaInventoryError(ctx, err)
+		}
+		if err := validateUnifiedJobProgressPhysicalSchema(ctx, db, true); err != nil {
 			return err
 		}
-	}
-	// A predecessor's table inventory cannot see an index or view using
-	// a table name required by the next Jobs migrations.
-	var reserved []any
-	if version < 7 {
-		reserved = append(reserved, "job_summaries", "job_summary_history")
-	}
-	if version < 8 {
-		reserved = append(reserved, "job_progress", "job_progress_history")
-	}
-	if len(reserved) != 0 {
-		placeholders := strings.TrimSuffix(strings.Repeat("?,", len(reserved)), ",")
-		var exists bool
-		err := db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sqlite_schema
-			WHERE type IN ('table','view','index') AND name COLLATE NOCASE IN (`+placeholders+`))`, reserved...).Scan(&exists)
-		if err != nil {
-			return jobsInventoryReadError(ctx, err)
-		}
-		if exists {
-			return invalid()
-		}
-	}
-	if version >= 8 {
-		if err := validateUnifiedJobProgressPhysicalSchema(ctx, db, retention == 1); err != nil {
-			return err
-		}
-	}
-	// Before v9, reserve every table and index name from the exact migration DDL.
-	if err := validateDomainPhysicalSchemaMode(ctx, db, version >= 9, jobs.BackupOwnedMigrationSQL(9), false, jobsInventoryReadError, "job_blockers"); err != nil {
-		return err
 	}
 	if assignment > 0 {
 		if err := validateJobAssignmentPhysicalSchema(ctx, db); err != nil {
@@ -271,21 +246,16 @@ func jobsInventoryReadError(ctx context.Context, err error) error {
 }
 
 func validateJobsOwnedRows(ctx context.Context, tx *sql.Tx, versions map[string]int) error {
-	version := versions["jobs"]
-	if version >= 7 {
+	if versions["jobs"] != 0 {
 		if err := jobs.ValidateHistorySnapshot(ctx, tx); err != nil {
 			return jobsInventoryReadError(ctx, err)
 		}
 		if err := validateJobSummaryRows(ctx, tx); err != nil {
 			return jobsInventoryReadError(ctx, err)
 		}
-	}
-	if version >= 8 {
 		if err := jobs.ValidateProgressSnapshot(ctx, tx); err != nil {
 			return jobsInventoryReadError(ctx, err)
 		}
-	}
-	if version >= 9 {
 		if err := jobs.ValidateBlockersSnapshot(ctx, tx); err != nil {
 			return jobsInventoryReadError(ctx, err)
 		}

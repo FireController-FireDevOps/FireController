@@ -3,7 +3,6 @@ package backup
 import (
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 )
 
@@ -30,32 +29,16 @@ func TestProjectManagementBackupRejectsResealedAuthorityCorruption(t *testing.T)
 	}
 }
 
-func TestProjectManagementRealParentBundleRemainsInactive(t *testing.T) {
-	root := os.Getenv("FC_ADMIN_PARENT_FIXTURE")
-	if root == "" {
-		t.Skip("requires genuine pinned-parent bundle")
-	}
-	provenance, err := os.ReadFile(filepath.Join(root, "parent-commit"))
-	if err != nil || strings.TrimSpace(string(provenance)) != "383ce8c0bc4505dd89cf5cdec7fb2da1d7e556c8" {
-		t.Fatal("fixture must come from pinned predecessor", err)
-	}
-	entries, err := os.ReadDir(root)
-	var matches []string
-	for _, entry := range entries {
-		if entry.IsDir() && strings.HasPrefix(entry.Name(), "backup_") {
-			matches = append(matches, filepath.Join(root, entry.Name()))
-		}
-	}
-	if err != nil || len(matches) != 1 {
-		t.Fatal("parent bundle missing", err)
-	}
-	bundle := matches[0]
-	if _, err := Inspect(t.Context(), bundle); err != nil {
+func TestProjectManagementCurrentBundleRestoresInactive(t *testing.T) {
+	f := newRestoreFixture(t)
+	bundle := restoreBundle(t, f)
+	if _, err := Inspect(t.Context(), bundle.Path); err != nil {
 		t.Fatal(err)
 	}
 	dir := filepath.Join(t.TempDir(), "restored")
-	if _, err := Restore(t.Context(), bundle, dir); err != nil {
-		t.Fatal(err)
+	record, err := Restore(t.Context(), bundle.Path, dir)
+	if err != nil || record.State != "inactive" {
+		t.Fatal("restore must stay inactive", record.State, err)
 	}
 	db, err := openSnapshot(t.Context(), filepath.Join(dir, "firecontroller.sqlite"))
 	if err != nil {
@@ -64,9 +47,9 @@ func TestProjectManagementRealParentBundleRemainsInactive(t *testing.T) {
 	defer db.Close()
 	var live, domains int
 	if err := db.QueryRow(`SELECT count(*) FROM credentials WHERE revoked=0`).Scan(&live); err != nil || live != 0 {
-		t.Fatal("old credentials revived", live, err)
+		t.Fatal("copied credentials remained active", live, err)
 	}
-	if err := db.QueryRow(`SELECT count(*) FROM metadata WHERE key IN ('schema:project_management','schema:worker_retirements')`).Scan(&domains); err != nil || domains != 0 {
-		t.Fatal("inspection/restore migrated old bundle", domains, err)
+	if err := db.QueryRow(`SELECT count(*) FROM metadata WHERE key IN ('schema:project_management','schema:worker_retirements') AND value='1'`).Scan(&domains); err != nil || domains != 2 {
+		t.Fatal("restore changed the current administration domains", domains, err)
 	}
 }

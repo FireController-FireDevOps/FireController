@@ -2,7 +2,6 @@ package backup
 
 import (
 	"errors"
-	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -67,51 +66,6 @@ func TestWorkerPauseBackupRoundTripPreservesCoordination(t *testing.T) {
 	}
 	if !reflect.DeepEqual(immutable, restoreTree(t, bundle.Path)) {
 		t.Fatal("immutable bundle mutated")
-	}
-}
-
-func TestWorkerPauseOlderJobsBundlesRemainSupported(t *testing.T) {
-	for _, version := range []int{1, 2, 3, 4} {
-		t.Run(fmt.Sprint(version), func(t *testing.T) {
-			f := newRestoreFixture(t)
-			if version == 4 {
-				job := restoreRows(t, f.store.DB(), `SELECT id FROM jobs LIMIT 1`)[0][0].(string)
-				f.request(t, "PUT", "/api/v1/projects/"+f.project+"/workers/"+f.worker+"/primary-job", map[string]any{"expected_revision": 0, "job_id": job})
-			}
-			if err := restoreFixtureJobsVersion(t.Context(), f.store, version); err != nil {
-				t.Fatal(err)
-			}
-			original := restoreRows(t, f.store.DB(), `SELECT * FROM metadata ORDER BY key`)
-			var focus [][]any
-			if version == 4 {
-				focus = restoreRows(t, f.store.DB(), `SELECT * FROM worker_primary_jobs`)
-			}
-			bundle, err := Create(t.Context(), f.store, f.dir, filepath.Join(t.TempDir(), "bundles"))
-			if err != nil {
-				t.Fatal("older create", err)
-			}
-			immutable := restoreTree(t, bundle.Path)
-			if _, err = Inspect(t.Context(), bundle.Path); err != nil {
-				t.Fatal("older inspect", err)
-			}
-			destination := filepath.Join(t.TempDir(), "restored")
-			if _, err = Restore(t.Context(), bundle.Path, destination); err != nil {
-				t.Fatal("older restore", err)
-			}
-			got := generationRead(t, destination, `SELECT value FROM metadata WHERE key='schema:jobs'`)[0][0].(string)
-			if got != fmt.Sprint(version) {
-				t.Fatal("old schema migrated during restore", got)
-			}
-			if rows := generationRead(t, destination, `SELECT name FROM sqlite_schema WHERE type='table' AND name LIKE 'worker_pause_%'`); len(rows) != 0 {
-				t.Fatal("old restore synthesized pause")
-			}
-			if version == 4 && !reflect.DeepEqual(focus, generationRead(t, destination, `SELECT * FROM worker_primary_jobs`)) {
-				t.Fatal("jobs4 focus changed")
-			}
-			if !reflect.DeepEqual(original, restoreRows(t, f.store.DB(), `SELECT * FROM metadata ORDER BY key`)) || !reflect.DeepEqual(immutable, restoreTree(t, bundle.Path)) {
-				t.Fatal("older source/bundle mutated")
-			}
-		})
 	}
 }
 

@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -183,204 +182,13 @@ func TestControllerInboxDurableDedupeOriginProjectionAndOneWay(t *testing.T) {
 	if delivery.Code != 200 || !strings.Contains(delivery.Body.String(), `"acknowledged":true`) {
 		t.Fatal(delivery.Code, delivery.Body.String())
 	}
-	if err := inbox.ValidateSnapshot(t.Context(), f.store.DB(), inbox.WorkerCreationSchemaVersion); err != nil {
+	if err := inbox.ValidateSnapshot(t.Context(), f.store.DB()); err != nil {
 		t.Fatal(err)
 	}
 }
 
-func TestControllerInboxMigrationPreservesRowsReceiptsAndSequence(t *testing.T) {
-	for _, mode := range []string{"none", "empty_high", "sparse", "bad_reference", "bad_root_reference", "bad_reply_reference"} {
-		t.Run(mode, func(t *testing.T) {
-			store, err := core.Open(t.Context(), filepath.Join(t.TempDir(), "state"))
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer store.Close()
-			if err = store.EnsureSchema(t.Context(), "inbox", inbox.SchemaSQL(1)); err != nil {
-				t.Fatal(err)
-			}
-			_, err = store.DB().Exec(`INSERT INTO projects(id,name,github_repository_id,repository) VALUES('p','Project',1,'example/project');INSERT INTO workers(project_id,id,name) VALUES('p','s','Sender'),('p','r','Recipient')`)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if mode != "none" {
-				err = store.BackgroundWrite(t.Context(), func(ctx context.Context, tx *sql.Tx) error {
-					_, err := tx.Exec(`INSERT INTO inbox_conversations VALUES('p','c','m');INSERT INTO inbox_messages(sequence,project_id,id,conversation_id,sender_worker_id,recipient_worker_id,body,created_at) VALUES(41,'p','m','c','s','r','retained','2026-11-02T00:00:00Z');INSERT INTO inbox_recipient_state VALUES('p','m','r',1,1,3);UPDATE sqlite_sequence SET seq=99 WHERE name='inbox_messages'`)
-					return err
-				})
-				if err != nil {
-					t.Fatal(err)
-				}
-				if mode == "empty_high" {
-					err = store.BackgroundWrite(t.Context(), func(ctx context.Context, tx *sql.Tx) error {
-						_, err := tx.ExecContext(ctx, `PRAGMA defer_foreign_keys=ON;DELETE FROM inbox_recipient_state;DELETE FROM inbox_conversations;DELETE FROM inbox_messages`)
-						return err
-					})
-					if err != nil {
-						t.Fatal(err)
-					}
-				}
-			}
-			var repair string
-			if strings.HasPrefix(mode, "bad_") {
-				conn, err := store.DB().Conn(t.Context())
-				if err != nil {
-					t.Fatal(err)
-				}
-				corrupt := `UPDATE inbox_messages SET recipient_worker_id='missing'`
-				repair = `UPDATE inbox_messages SET recipient_worker_id='r'`
-				child, parent := "inbox_messages", "workers"
-				if mode == "bad_root_reference" {
-					corrupt = `UPDATE inbox_conversations SET root_message_id='missing'`
-					repair = `UPDATE inbox_conversations SET root_message_id='m'`
-					child, parent = "inbox_conversations", "inbox_messages"
-				} else if mode == "bad_reply_reference" {
-					corrupt = `UPDATE inbox_messages SET reply_to_message_id='missing'`
-					repair = `UPDATE inbox_messages SET reply_to_message_id=NULL`
-					child, parent = "inbox_messages", "inbox_messages"
-				}
-				_, err = conn.ExecContext(t.Context(), `PRAGMA foreign_keys=OFF;`+corrupt+`;PRAGMA foreign_keys=ON`)
-				if err == nil {
-					var broken bool
-					err = conn.QueryRowContext(t.Context(), `SELECT EXISTS(SELECT 1 FROM pragma_foreign_key_check WHERE "table"=? AND parent=?)`, child, parent).Scan(&broken)
-					if err == nil && !broken {
-						err = fmt.Errorf("fixture has no broken reference from %s to %s", child, parent)
-					}
-				}
-				_ = conn.Close()
-				if err != nil {
-					t.Fatal(err)
-				}
-			}
-			before := controllerRows(t, store.DB(), `SELECT sequence,project_id,id,conversation_id,sender_worker_id,recipient_worker_id,reply_to_message_id,body,created_at FROM inbox_messages`)
-			conversations := controllerRows(t, store.DB(), `SELECT * FROM inbox_conversations`)
-			states := controllerRows(t, store.DB(), `SELECT * FROM inbox_recipient_state`)
-			seq := controllerRows(t, store.DB(), `SELECT seq FROM sqlite_sequence WHERE name='inbox_messages'`)
-			err = inbox.EnsureSchema(t.Context(), store)
-			if strings.HasPrefix(mode, "bad_") {
-				var failure *core.Error
-				if !errors.As(err, &failure) || failure.Code != "schema_invalid" {
-					t.Fatalf("migration did not reject inconsistent old references: %v", err)
-				}
-				if got := controllerRows(t, store.DB(), `SELECT value FROM metadata WHERE key='schema:inbox'`); len(got) != 1 || got[0][0] != "1" {
-					t.Fatal("failed conversion advanced metadata", got)
-				}
-			} else if err != nil {
-				t.Fatal(err)
-			}
-			if !reflect.DeepEqual(before, controllerRows(t, store.DB(), `SELECT sequence,project_id,id,conversation_id,sender_worker_id,recipient_worker_id,reply_to_message_id,body,created_at FROM inbox_messages`)) || !reflect.DeepEqual(conversations, controllerRows(t, store.DB(), `SELECT * FROM inbox_conversations`)) || !reflect.DeepEqual(states, controllerRows(t, store.DB(), `SELECT * FROM inbox_recipient_state`)) || !reflect.DeepEqual(seq, controllerRows(t, store.DB(), `SELECT seq FROM sqlite_sequence WHERE name='inbox_messages'`)) {
-				t.Fatal("migration changed retained data/receipts/sequence")
-			}
-			if got := controllerRows(t, store.DB(), `SELECT name FROM sqlite_schema WHERE name LIKE 'inbox_migration_%'`); len(got) != 0 {
-				t.Fatal("migration leaked intermediate schema objects", got)
-			}
-			if repair != "" {
-				// The public classification intentionally hides driver
-				// details. Correct only the proven bad reference and
-				// show the same migration now completes.
-				if _, err := store.DB().ExecContext(t.Context(), repair); err != nil {
-					t.Fatal(err)
-				}
-			}
-			if err = inbox.EnsureSchema(t.Context(), store); err != nil {
-				t.Fatal(err)
-			}
-			var version int
-			if err := store.DB().QueryRowContext(t.Context(), "SELECT value FROM metadata WHERE key='schema:inbox'").Scan(&version); err != nil || version != inbox.WorkerCreationSchemaVersion {
-				t.Fatalf("successful migration did not reach current Inbox schema: %d, %v", version, err)
-			}
-		})
-	}
-}
-
-func TestControllerInboxMigrationRetainsPopulatedReplyGraph(t *testing.T) {
-	store, err := core.Open(t.Context(), filepath.Join(t.TempDir(), "state"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer store.Close()
-	if err = store.EnsureSchema(t.Context(), "inbox", inbox.SchemaSQL(1)); err != nil {
-		t.Fatal(err)
-	}
-	_, err = store.DB().Exec(`INSERT INTO projects(id,name,github_repository_id,repository) VALUES('p','Project',1,'example/project');
-INSERT INTO workers(project_id,id,name) VALUES('p','s','Sender'),('p','r','Recipient');
-CREATE INDEX fixture_root_fk ON inbox_conversations(project_id,root_message_id);
-CREATE INDEX fixture_reply_fk ON inbox_messages(project_id,reply_to_message_id)`)
-	if err != nil {
-		t.Fatal(err)
-	}
-	// Keep several thousand conversations and replies in one project. Without
-	// bounded child-key lookups, the DROP/rebuild scans that entire project for
-	// each message and can exhaust the ordinary startup migration budget.
-	// Synthetic population is not an ordinary background mutation: its 6000
-	// inserts can exceed that API's two-second budget under the race detector.
-	// Keep fixture construction separate from the unchanged migration deadline.
-	tx, err := store.DB().BeginTx(t.Context(), nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer tx.Rollback()
-	_, err = tx.ExecContext(t.Context(), `
-WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<3000)
-INSERT INTO inbox_conversations SELECT 'p',printf('c%05d',x),printf('m%05d',2*x-1) FROM n;
-WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<3000)
-INSERT INTO inbox_messages(sequence,project_id,id,conversation_id,sender_worker_id,recipient_worker_id,body,created_at)
-SELECT 2*x-1,'p',printf('m%05d',2*x-1),printf('c%05d',x),'s','r','retained root','2026-11-02T00:00:00Z' FROM n;
-WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<3000)
-INSERT INTO inbox_messages(sequence,project_id,id,conversation_id,sender_worker_id,recipient_worker_id,reply_to_message_id,body,created_at)
-SELECT 2*x,'p',printf('m%05d',2*x),printf('c%05d',x),'r','s',printf('m%05d',2*x-1),'retained reply','2026-11-02T00:00:01Z' FROM n;
-INSERT INTO inbox_recipient_state SELECT project_id,id,recipient_worker_id,1,1,3 FROM inbox_messages;
-UPDATE sqlite_sequence SET seq=10000 WHERE name='inbox_messages';
-INSERT INTO receipts(instance_id,principal_id,project_id,operation,target,key,fingerprint,response_json)
-SELECT value,'principal','p','message.send','r','retained-key','retained-fingerprint','{"id":"m00001"}' FROM metadata WHERE key='instance_id';
-INSERT INTO events(project_id,event_type,resource_id,revision,actor_id,payload_json,created_at)
-VALUES('p','message.sent','m00001',1,'principal','{"id":"m00001"}','2026-11-02T00:00:00Z')`)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err = tx.Commit(); err != nil {
-		t.Fatal(err)
-	}
-	if _, err = store.DB().Exec(`DROP INDEX fixture_root_fk;DROP INDEX fixture_reply_fk`); err != nil {
-		t.Fatal(err)
-	}
-	queries := []string{
-		`SELECT sequence,project_id,id,conversation_id,sender_worker_id,recipient_worker_id,reply_to_message_id,body,created_at FROM inbox_messages ORDER BY sequence`,
-		`SELECT * FROM inbox_conversations ORDER BY project_id,id`,
-		`SELECT * FROM inbox_recipient_state ORDER BY project_id,message_id,worker_id`,
-		`SELECT * FROM receipts`, `SELECT * FROM events`,
-		`SELECT seq FROM sqlite_sequence WHERE name='inbox_messages'`,
-	}
-	before := make([][][]any, len(queries))
-	for i, query := range queries {
-		before[i] = controllerRows(t, store.DB(), query)
-	}
-	if len(before[0]) != 6000 {
-		t.Fatal("populated fixture incomplete", len(before[0]))
-	}
-	if err = inbox.EnsureSchema(t.Context(), store); err != nil {
-		t.Fatal(err)
-	}
-	for i, query := range queries {
-		if !reflect.DeepEqual(before[i], controllerRows(t, store.DB(), query)) {
-			t.Fatal("migration changed retained graph, receipts, events or sequence", query)
-		}
-	}
-	if got := controllerRows(t, store.DB(), `PRAGMA foreign_key_check`); len(got) != 0 {
-		t.Fatal("migrated graph has invalid references", got)
-	}
-	if got := controllerRows(t, store.DB(), `SELECT name FROM sqlite_schema WHERE name LIKE 'inbox_migration_%'`); len(got) != 0 {
-		t.Fatal("migration leaked intermediate schema objects", got)
-	}
-	if err = inbox.ValidateSnapshot(t.Context(), store.DB(), inbox.WorkerCreationSchemaVersion); err != nil {
-		t.Fatal(err)
-	}
-	if err = inbox.EnsureSchema(t.Context(), store); err != nil {
-		t.Fatal(err)
-	}
-}
-func TestInboxMigrationReplaysPredecessorSendReceipt(t *testing.T) {
-	f := setupWithInboxSchema(t, installInboxSevenForTest)
+func TestInboxReplaysRetainedSendReceiptAfterRestart(t *testing.T) {
+	f := setup(t)
 	ctx := t.Context()
 	const key, body = "retained-predecessor-send", "retained predecessor message"
 	const sender, recipient = "worker-predecessor-golden-sender", "worker-predecessor-golden-recipient"
@@ -421,6 +229,20 @@ func TestInboxMigrationReplaysPredecessorSendReceipt(t *testing.T) {
 		}); err != nil {
 			return err
 		}
+		// This is predecessor-authored history: both allocator fences
+		// include the retained message and its original native send.
+		for _, boundary := range []struct{ key, table string }{
+			{inbox.NativeWorkerHandlingCutoverKey, "events"},
+			{inbox.WorkerCreationCutoverKey, "inbox_messages"},
+		} {
+			var highWater int64
+			if err := tx.QueryRowContext(ctx, "SELECT seq FROM sqlite_sequence WHERE name=?", boundary.table).Scan(&highWater); err != nil {
+				return err
+			}
+			if _, err := tx.ExecContext(ctx, "UPDATE metadata SET value=? WHERE key=?", strconv.FormatInt(highWater, 10), boundary.key); err != nil {
+				return err
+			}
+		}
 		_, err := tx.ExecContext(ctx, `INSERT INTO receipts(instance_id,principal_id,project_id,operation,target,key,fingerprint,response_json,created_at)
  VALUES(?,?,?,'messages.send','collection',?,?,?,?)`, f.store.InstanceID(), scope.PrincipalID, f.a, key, fingerprint, response, created)
 		return err
@@ -431,6 +253,10 @@ func TestInboxMigrationReplaysPredecessorSendReceipt(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.open()
+	if err := inbox.ValidateSnapshot(ctx, f.store.DB()); err != nil {
+		t.Fatal("reopened golden receipt does not refer to valid retained history:", err)
+	}
+	decode(t, f.request(http.MethodGet, f.path(f.a, "messages/"+prior.ID+"/delivery"), f.clientA, recipient, "", nil), http.StatusOK, nil)
 	before := f.eventCount(f.a)
 	originalRows := controllerRows(t, f.store.DB(), "SELECT * FROM inbox_messages")
 	got := f.request("POST", f.path(f.a, "messages"), f.clientA, sender, key, map[string]any{"recipient_worker_id": recipient, "body": body})
@@ -628,22 +454,14 @@ func TestOutboxUnfilteredPagingUsesProductionSenderSeek(t *testing.T) {
 	}
 }
 
-func TestInboxSenderIndexMigrationAndSnapshot(t *testing.T) {
+func TestInboxSenderIndexStartupAndSnapshot(t *testing.T) {
 	store, err := core.Open(t.Context(), filepath.Join(t.TempDir(), "state"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer store.Close()
-	if err := store.EnsureSchema(t.Context(), "inbox", inbox.SchemaSQL(1), []string{
-		"DROP TABLE inbox_messages", inbox.SchemaSQL(2)[1], inbox.SchemaSQL(2)[3], inbox.SchemaSQL(2)[4],
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if err := inbox.ValidateSnapshot(t.Context(), store.DB(), 2); err != nil {
-		t.Fatal("original v2 snapshot", err)
-	}
 	if err := inbox.EnsureSchema(t.Context(), store); err != nil {
-		t.Fatal("migrate v2 to current Inbox schema", err)
+		t.Fatal("initialize current Inbox schema", err)
 	}
 	if got := controllerRows(t, store.DB(), `SELECT value FROM metadata WHERE key='schema:inbox'`); len(got) != 1 || got[0][0] != strconv.Itoa(inbox.WorkerCreationSchemaVersion) {
 		t.Fatal("missing current Inbox metadata", got)
@@ -653,20 +471,20 @@ func TestInboxSenderIndexMigrationAndSnapshot(t *testing.T) {
 	if err := store.DB().QueryRow(`EXPLAIN QUERY PLAN SELECT sequence,id FROM inbox_messages WHERE project_id=? AND sender_worker_id=? AND sequence<? ORDER BY sequence DESC LIMIT 20`, "p", "s", 100).Scan(&id, &parent, &unused, &plan); err != nil || !strings.Contains(plan, "USING INDEX inbox_sender_page") {
 		t.Fatalf("outbox lookup misses sender index: %q (%v)", plan, err)
 	}
-	if err := inbox.ValidateSnapshot(t.Context(), store.DB(), inbox.WorkerCreationSchemaVersion); err != nil {
+	if err := inbox.ValidateSnapshot(t.Context(), store.DB()); err != nil {
 		t.Fatal("canonical current snapshot", err)
 	}
 	if _, err := store.DB().Exec("DROP INDEX inbox_recipient_worker_page"); err != nil {
 		t.Fatal(err)
 	}
-	if err := inbox.ValidateSnapshot(t.Context(), store.DB(), inbox.WorkerCreationSchemaVersion); err == nil {
+	if err := inbox.ValidateSnapshot(t.Context(), store.DB()); err == nil {
 		t.Fatal("accepted current snapshot missing worker recipient index")
 	}
 	const workerRecipientIndex = "CREATE INDEX inbox_recipient_worker_page ON inbox_messages(project_id,recipient_worker_id,sequence) WHERE origin_kind='worker'"
 	if _, err := store.DB().Exec(workerRecipientIndex); err != nil {
 		t.Fatal(err)
 	}
-	if err := inbox.ValidateSnapshot(t.Context(), store.DB(), inbox.WorkerCreationSchemaVersion); err != nil {
+	if err := inbox.ValidateSnapshot(t.Context(), store.DB()); err != nil {
 		t.Fatal("snapshot rejected the restored recipient index before sender corruption:", err)
 	}
 	if err := inbox.EnsureSchema(t.Context(), store); err != nil {
@@ -679,7 +497,7 @@ func TestInboxSenderIndexMigrationAndSnapshot(t *testing.T) {
 		if _, err := store.DB().Exec(ddl); err != nil {
 			t.Fatal(err)
 		}
-		if err := inbox.ValidateSnapshot(t.Context(), store.DB(), inbox.WorkerCreationSchemaVersion); err == nil {
+		if err := inbox.ValidateSnapshot(t.Context(), store.DB()); err == nil {
 			t.Fatalf("accepted a noncanonical current snapshot after %q", ddl)
 		}
 		var failure *core.Error
@@ -690,32 +508,52 @@ func TestInboxSenderIndexMigrationAndSnapshot(t *testing.T) {
 }
 
 func TestInboxStartupRejectsMalformedRetainedReceiptTable(t *testing.T) {
-	for _, version := range []int{1, 7} {
-		t.Run(strconv.Itoa(version), func(t *testing.T) {
+	version := inbox.WorkerCreationSchemaVersion
+	for _, tc := range []struct {
+		name      string
+		malformed bool
+	}{
+		{"canonical receipt", false},
+		{"missing receipt constraint", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()
 			store, err := core.Open(ctx, filepath.Join(t.TempDir(), "private-state"))
 			if err != nil {
 				t.Fatal(err)
 			}
 			t.Cleanup(func() { _ = store.Close() })
-			ddl := append([]string(nil), inbox.SchemaSQL(version)...)
-			original := ddl[2]
-			ddl[2] = strings.Replace(original, " AND acknowledged <= seen", "", 1)
-			if ddl[2] == original {
-				t.Fatal("fixture did not remove the receipt constraint")
+			ddl := append([]string(nil), inbox.SchemaSQL()...)
+			if tc.malformed {
+				original := ddl[2]
+				ddl[2] = strings.Replace(original, " AND acknowledged <= seen", "", 1)
+				if ddl[2] == original {
+					t.Fatal("fixture did not remove the receipt constraint")
+				}
 			}
 			migrations := make([][]string, version)
 			migrations[version-1] = ddl
 			if err := store.EnsureSchema(ctx, "inbox", migrations...); err != nil {
 				t.Fatal(err)
 			}
-			var failure *core.Error
-			if err := inbox.EnsureSchema(ctx, store); !errors.As(err, &failure) || failure.Code != "schema_invalid" {
-				t.Fatalf("startup admitted malformed v%d receipt layout: %v", version, err)
+			// SchemaSQL supplies objects, not the installer metadata. Both
+			// boundaries are zero in this empty fixture.
+			if _, err := store.DB().ExecContext(ctx, `INSERT INTO metadata(key,value) VALUES (?,'0'),(?,'0')`,
+				inbox.NativeWorkerHandlingCutoverKey, inbox.WorkerCreationCutoverKey); err != nil {
+				t.Fatal(err)
+			}
+			err = inbox.EnsureSchema(ctx, store)
+			if tc.malformed {
+				var failure *core.Error
+				if !errors.As(err, &failure) || failure.Code != "schema_invalid" {
+					t.Fatalf("startup admitted malformed v%d receipt layout: %v", version, err)
+				}
+			} else if err != nil {
+				t.Fatalf("startup refused the canonical fixture: %v", err)
 			}
 			var actual string
 			if err := store.DB().QueryRowContext(ctx, `SELECT value FROM metadata WHERE key='schema:inbox'`).Scan(&actual); err != nil || actual != strconv.Itoa(version) {
-				t.Fatalf("startup changed the stamp after refusal: %q, %v", actual, err)
+				t.Fatalf("startup changed the retained stamp: %q, %v", actual, err)
 			}
 		})
 	}
@@ -776,7 +614,7 @@ func TestControllerNoticeRejectsActorOutsideReplayContract(t *testing.T) {
 		t.Fatal("invalid actor retained a notice")
 	}
 	controllerNotice(t, f, "test-valid-service-actor", f.recipient, "A notice")
-	if err := inbox.ValidateSnapshot(t.Context(), f.store.DB(), inbox.WorkerCreationSchemaVersion); err != nil {
+	if err := inbox.ValidateSnapshot(t.Context(), f.store.DB()); err != nil {
 		t.Fatal("valid actor must produce a replayable notice", err)
 	}
 }
@@ -789,36 +627,36 @@ func requireInboxStamp(t *testing.T, f *fixture, want string) {
 	}
 }
 
-func assertInboxV7UpgradeRefused(t *testing.T, f *fixture) {
+func assertInboxCurrentStartupRefused(t *testing.T, f *fixture) {
 	t.Helper()
 	var failure *core.Error
 	if err := inbox.EnsureSchema(t.Context(), f.store); !errors.As(err, &failure) || failure.Code != "schema_invalid" {
-		t.Fatalf("incompatible inbox v7 upgrade returned %v", err)
+		t.Fatalf("incompatible current Inbox startup returned %v", err)
 	}
-	requireInboxStamp(t, f, "7")
+	requireInboxStamp(t, f, strconv.Itoa(inbox.WorkerCreationSchemaVersion))
 }
 
-func TestInboxStampedV7ChecksRecipientFilterDefinition(t *testing.T) {
-	f := setupWithInboxSchema(t, installInboxSevenForTest)
-	requireInboxStamp(t, f, "7")
+func TestInboxCurrentStartupChecksRecipientFilterDefinition(t *testing.T) {
+	f := setup(t)
+	requireInboxStamp(t, f, strconv.Itoa(inbox.WorkerCreationSchemaVersion))
 	const name = "inbox_recipient_pending_page"
 	if _, err := f.store.DB().Exec("DROP INDEX " + name); err != nil {
 		t.Fatal(err)
 	}
-	assertInboxV7UpgradeRefused(t, f)
+	assertInboxCurrentStartupRefused(t, f)
 	if _, err := f.store.DB().Exec("CREATE INDEX " + name + " ON inbox_messages(project_id,recipient_worker_id,sequence) WHERE outbox_state<2"); err != nil {
 		t.Fatal(err)
 	}
-	assertInboxV7UpgradeRefused(t, f)
+	assertInboxCurrentStartupRefused(t, f)
 }
 
-func TestInboxStampedV7ChecksWorkerPageIndex(t *testing.T) {
-	f := setupWithInboxSchema(t, installInboxSevenForTest)
-	requireInboxStamp(t, f, "7")
+func TestInboxCurrentStartupChecksWorkerPageIndex(t *testing.T) {
+	f := setup(t)
+	requireInboxStamp(t, f, strconv.Itoa(inbox.WorkerCreationSchemaVersion))
 	if _, err := f.store.DB().Exec("DROP INDEX inbox_recipient_worker_page"); err != nil {
 		t.Fatal(err)
 	}
-	assertInboxV7UpgradeRefused(t, f)
+	assertInboxCurrentStartupRefused(t, f)
 	if _, err := f.store.DB().Exec("CREATE INDEX inbox_recipient_worker_page ON inbox_messages(project_id,recipient_worker_id,sequence) WHERE origin_kind='worker'"); err != nil {
 		t.Fatal(err)
 	}
@@ -826,58 +664,6 @@ func TestInboxStampedV7ChecksWorkerPageIndex(t *testing.T) {
 		t.Fatal("restored canonical index was refused:", err)
 	}
 	requireInboxStamp(t, f, strconv.Itoa(inbox.WorkerCreationSchemaVersion))
-}
-
-func TestInboxStampedV1MessageLayoutIsPreservedOrRefused(t *testing.T) {
-	for _, extra := range []bool{false, true} {
-		t.Run(strconv.FormatBool(extra), func(t *testing.T) {
-			f := setupWithInboxSchema(t, func(ctx context.Context, store *core.Store) error {
-				return store.EnsureSchema(ctx, "inbox", inbox.SchemaSQL(1))
-			})
-			ctx := t.Context()
-			requireInboxStamp(t, f, "1")
-			if extra {
-				if _, err := f.store.DB().ExecContext(ctx, "ALTER TABLE inbox_messages ADD COLUMN retained_note TEXT NOT NULL DEFAULT 'keep'"); err != nil {
-					t.Fatal(err)
-				}
-			}
-			if err := f.store.BackgroundWrite(ctx, func(ctx context.Context, tx *sql.Tx) error {
-				if _, err := tx.ExecContext(ctx, "INSERT INTO inbox_conversations(project_id,id,root_message_id) VALUES(?,'prior','prior-root')", f.a); err != nil {
-					return err
-				}
-				_, err := tx.ExecContext(ctx, `INSERT INTO inbox_messages(project_id,id,conversation_id,sender_worker_id,recipient_worker_id,body,created_at)
-					VALUES(?,'prior-root','prior',?,?,'prior body','2026-01-01T00:00:00Z')`, f.a, f.sender, f.recipient)
-				if err != nil {
-					return err
-				}
-				_, err = tx.ExecContext(ctx, "INSERT INTO inbox_recipient_state(project_id,message_id,worker_id) VALUES(?,'prior-root',?)", f.a, f.recipient)
-				return err
-			}); err != nil {
-				t.Fatal(err)
-			}
-			err := inbox.EnsureSchema(ctx, f.store)
-			if extra {
-				var failure *core.Error
-				if !errors.As(err, &failure) || failure.Code != "schema_invalid" {
-					t.Fatalf("unexpected v1 layout was not refused: %v", err)
-				}
-				requireInboxStamp(t, f, "1")
-				var note string
-				if err := f.store.DB().QueryRowContext(ctx, "SELECT retained_note FROM inbox_messages WHERE id='prior-root'").Scan(&note); err != nil || note != "keep" {
-					t.Fatalf("preserved predecessor field = %q: %v", note, err)
-				}
-			} else {
-				if err != nil {
-					t.Fatal("canonical v1 layout failed migration:", err)
-				}
-				requireInboxStamp(t, f, strconv.Itoa(inbox.WorkerCreationSchemaVersion))
-			}
-			var body string
-			if err := f.store.DB().QueryRowContext(ctx, "SELECT body FROM inbox_messages WHERE id='prior-root'").Scan(&body); err != nil || body != "prior body" {
-				t.Fatalf("retained message body = %q: %v", body, err)
-			}
-		})
-	}
 }
 
 func TestControllerInboxDeliveryAndHandlingRefuseInconsistentNoticeRoot(t *testing.T) {
@@ -960,7 +746,7 @@ func TestControllerInboxEventInsertFailureRollsBackEveryNoticeRow(t *testing.T) 
 	if err := db.QueryRowContext(ctx, "SELECT count(*) FROM events WHERE resource_id=? AND event_type='message.sent'", id).Scan(&events); err != nil || events != 1 {
 		t.Fatalf("successful retry must publish one event: %d (%v)", events, err)
 	}
-	if err := inbox.ValidateSnapshot(ctx, db, inbox.WorkerCreationSchemaVersion); err != nil {
+	if err := inbox.ValidateSnapshot(ctx, db); err != nil {
 		t.Fatal("retry did not commit a complete notice:", err)
 	}
 }
@@ -977,7 +763,7 @@ func TestControllerNoticeRetryAndSnapshotAcrossSQLiteEncodings(t *testing.T) {
 			if replay := controllerNoticeAs(t, f, "service-lifecycle-rebound", "encoding-check", f.recipient, "Ordinary lifecycle status"); replay != id {
 				t.Fatalf("acknowledgment changed replay notice ID: %q, want %q", replay, id)
 			}
-			if err := inbox.ValidateSnapshot(t.Context(), f.store.DB(), inbox.WorkerCreationSchemaVersion); err != nil {
+			if err := inbox.ValidateSnapshot(t.Context(), f.store.DB()); err != nil {
 				t.Fatalf("validate snapshot with an acknowledged Controller notice: %v", err)
 			}
 		})

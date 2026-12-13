@@ -239,14 +239,14 @@ func TestOutgoingReadAuthorizationAdmissionAndMissingReceiptRefusal(t *testing.T
 	errorCode(t, f.request(http.MethodGet, f.path(f.a, "outbox/"+f.sender), f.clientA, "", "", nil), http.StatusUnauthorized, "unauthorized")
 }
 
-func TestOutboxProjectedMigrationAndCursor(t *testing.T) {
-	f := setupWithInboxSchema(t, inboxPredecessorForTest(3))
-	first := f.seedPredecessorSend("first pending")
-	finished := f.seedPredecessorSend("handled")
-	f.seedPredecessorHandling(finished, true)
-	last := f.seedPredecessorSend("remaining pending")
-	if err := inbox.ValidateSnapshot(t.Context(), f.store.DB(), 3); err != nil {
-		t.Fatal("exact predecessor", err)
+func TestOutboxProjectionAndCursorSurviveRestart(t *testing.T) {
+	f := setup(t)
+	first := f.send(f.a, f.clientA, f.sender, f.recipient, "first pending", "", "")
+	finished := f.send(f.a, f.clientA, f.sender, f.recipient, "handled", "", "")
+	f.transition(f.a, f.clientA, f.recipient, finished.ID, "ack", "")
+	last := f.send(f.a, f.clientA, f.sender, f.recipient, "remaining pending", "", "")
+	if err := inbox.ValidateSnapshot(t.Context(), f.store.DB()); err != nil {
+		t.Fatal("initial snapshot", err)
 	}
 	path := f.path(f.a, "outbox/"+f.sender)
 	req := httptest.NewRequest(http.MethodGet, path, nil)
@@ -267,10 +267,10 @@ func TestOutboxProjectedMigrationAndCursor(t *testing.T) {
 	f.open()
 	var version int
 	if err := f.store.DB().QueryRow(`SELECT value FROM metadata WHERE key='schema:inbox'`).Scan(&version); err != nil || version != inbox.WorkerCreationSchemaVersion {
-		t.Fatalf("migrated inbox stamp=%d, err=%v", version, err)
+		t.Fatalf("current inbox stamp=%d, err=%v", version, err)
 	}
-	if err := inbox.ValidateSnapshot(t.Context(), f.store.DB(), version); err != nil {
-		t.Fatal("migrated snapshot", err)
+	if err := inbox.ValidateSnapshot(t.Context(), f.store.DB()); err != nil {
+		t.Fatal("reopened snapshot", err)
 	}
 	for _, spec := range []struct {
 		unread, pending bool
@@ -602,12 +602,12 @@ func TestNewestPendingInboxKeepsSeenWorkAndScopedContinuation(t *testing.T) {
 
 }
 
-func TestWorkerOnlyInboxMigrationUsesPartialSequenceSeek(t *testing.T) {
-	f := setupWithInboxSchema(t, inboxPredecessorForTest(5))
-	oldest := f.seedPredecessorSend("ordinary worker message")
-	f.seedPredecessorSend("another ordinary worker message")
-	if err := inbox.ValidateSnapshot(t.Context(), f.store.DB(), 5); err != nil {
-		t.Fatal("exact predecessor", err)
+func TestWorkerOnlyInboxUsesPartialSequenceSeekAfterRestart(t *testing.T) {
+	f := setup(t)
+	oldest := f.send(f.a, f.clientA, f.sender, f.recipient, "ordinary worker message", "", "")
+	f.send(f.a, f.clientA, f.sender, f.recipient, "another ordinary worker message", "", "")
+	if err := inbox.ValidateSnapshot(t.Context(), f.store.DB()); err != nil {
+		t.Fatal("initial snapshot", err)
 	}
 	if err := f.store.Close(); err != nil {
 		t.Fatal(err)
@@ -615,10 +615,10 @@ func TestWorkerOnlyInboxMigrationUsesPartialSequenceSeek(t *testing.T) {
 	f.open()
 	var version int
 	if err := f.store.DB().QueryRow(`SELECT value FROM metadata WHERE key='schema:inbox'`).Scan(&version); err != nil || version != inbox.WorkerCreationSchemaVersion {
-		t.Fatalf("index-only migration stamp=%d, err=%v", version, err)
+		t.Fatalf("current inbox stamp=%d, err=%v", version, err)
 	}
-	if err := inbox.ValidateSnapshot(t.Context(), f.store.DB(), version); err != nil {
-		t.Fatal("index-only v5 migration", err)
+	if err := inbox.ValidateSnapshot(t.Context(), f.store.DB()); err != nil {
+		t.Fatal("reopened snapshot", err)
 	}
 	var sequence int64
 	if err := f.store.DB().QueryRow("SELECT sequence FROM inbox_messages WHERE project_id=? AND id=?", f.a, oldest.ID).Scan(&sequence); err != nil {
@@ -658,7 +658,7 @@ func TestWorkerOnlyInboxMigrationUsesPartialSequenceSeek(t *testing.T) {
 	}
 	page := f.inbox(f.a, f.clientA, f.recipient, "?limit=1")
 	if len(page.Items) != 1 || page.Items[0].ID != oldest.ID || !page.HasMore {
-		t.Fatal("index migration changed worker-only message order")
+		t.Fatal("restart changed worker-only message order")
 	}
 }
 
@@ -864,7 +864,7 @@ func TestPreparedMessageNativeReadsAndMonotoneReceipts(t *testing.T) {
 	}
 	// A valid short historical ID remains deliverable and can be backed up
 	// even without a native message.sent event.
-	if err := inbox.ValidateSnapshot(t.Context(), f.store.DB(), inbox.WorkerCreationSchemaVersion); err != nil {
+	if err := inbox.ValidateSnapshot(t.Context(), f.store.DB()); err != nil {
 		t.Fatal("snapshot rejected an eventless imported message:", err)
 	}
 	var delivery map[string]any

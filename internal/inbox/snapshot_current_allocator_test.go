@@ -69,7 +69,7 @@ func TestCurrentInboxUTF16AllocatorFencesPreserveNormalDeliveryAndBackup(t *test
 			t.Fatalf("normal delivery did not allocate after the retained fence: %d, %v", sequence, err)
 		}
 	}
-	if err := inbox.ValidateSnapshot(ctx, f.store.DB(), inbox.WorkerCreationSchemaVersion); err != nil {
+	if err := inbox.ValidateSnapshot(ctx, f.store.DB()); err != nil {
 		t.Fatalf("current snapshot failed after valid delivery: %v", err)
 	}
 	b, err := backup.Create(ctx, f.store, f.directory, filepath.Join(t.TempDir(), "bundle"))

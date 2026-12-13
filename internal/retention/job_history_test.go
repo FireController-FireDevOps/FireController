@@ -432,7 +432,7 @@ func TestPositiveLegacyAssignmentHistoryRetention(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer tx.Rollback()
-		if err := inbox.ValidateSnapshot(ctx, tx, inbox.WorkerCreationSchemaVersion); err != nil {
+		if err := inbox.ValidateSnapshot(ctx, tx); err != nil {
 			t.Fatal(err)
 		}
 	}

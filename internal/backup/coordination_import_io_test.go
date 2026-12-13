@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/benhook1013/FireController/internal/core"
+	"github.com/benhook1013/FireController/internal/inbox"
 	sqlite3 "modernc.org/sqlite/lib"
 )
 
@@ -21,6 +22,8 @@ func TestCoordinationImportInventoryErrorClassification(t *testing.T) {
 		code string
 	}{
 		{fmt.Errorf("while reading: %w", coordinationReadFailure(sqlite3.SQLITE_IOERR_READ)), "backup_unavailable"},
+		{fmt.Errorf("while checking Inbox catalog: %w", inbox.ErrSnapshotReadUnavailable), "backup_unavailable"},
+		{core.Fail("schema_invalid", "synthetic catalog mismatch", 500), "backup_invalid"},
 		{coordinationReadFailure(sqlite3.SQLITE_CORRUPT), "backup_invalid"},
 		{core.Fail("coordination_import_conflict", "synthetic mapping mismatch", 409), "backup_invalid"},
 	} {

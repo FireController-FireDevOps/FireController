@@ -240,8 +240,14 @@ type tableVersion struct {
 
 // Fixed application schema bounds are intentionally independent of migration
 // execution. Inspection never opens a Store or installs/rewrites a schema.
-var supportedDomains = map[string]int{reviews.QueueMembershipDomain: 2, instancehealth.Domain: instancehealth.SchemaVersion, "event_assignment_index": core.EventAssignmentIndexSchemaVersion, "event_assignment_expiry_index": core.EventAssignmentExpiryIndexSchemaVersion, "event_message_send_index": core.EventMessageSendIndexSchemaVersion, "event_review_observed_index": core.EventReviewObservedIndexSchemaVersion, reviewexec.ReviewObservedEventIndexDomain: 1, "review_queue_priority": 1, "review_scheduling": 2, "review_intent_rebindings": 1, "review_selection_decision_history": 1, "review_hosted_continuations": 1, "review_source_retries": 2, reviews.ExternalHostedIdentityDomain: 1, "coordination_import": 2, opvars.Domain: 1, tracking.Domain: 1, reviews.ActiveQueueProjectionDomain: 3, reviews.ActivityIndexDomain: 1, reviews.RunOrderBasisDomain: 1, reviews.CurrentNonworkerFrontDomain: 1, reviews.QueueWindowCacheDomain: 1, "review_retention_indexes": 1, "review_hosted_request_times": 1, "review_notifications": 1, "project_handles": 1, "worker_display_order": 1, "review_fronts": 1, "project_management": 1, "worker_retirements": 1, "review_selection": 1, "review_adoption_obligations": 2, "review_round_adoption": 1, "review_rounds": 6, "review_comparison": 2, "review_route_policy": 2, "review_applicability": 1, "public_site": 1, "project_presentation": 3, "project_map": 12, "jobs": 10, jobs.ProgressRetentionDomain: 1, jobs.AssignmentProvenanceDomain: 1, "inbox": inbox.WorkerCreationSchemaVersion, "reviews": reviews.ReviewTopologySchemaVersion, "review_policy": 1, "review_execution": 12, "review_source_refusals": 4, "review_execution_indexes": 4, "review_evidence": 6, "review_hosted_submission_evidence": 1, "review_adjudication": 2, "review_source_refresh": 3, "review_checkpoint_publication": 1, "managed_backups": 1, "managed_backup_publications": 1, "recovery_history": 1, managedRetentionDomain: 1, managedUnusableDomain: 1}
+var supportedDomains = map[string]int{inbox.RolesDomain: 1, reviews.QueueMembershipDomain: 2, instancehealth.Domain: instancehealth.SchemaVersion, "event_assignment_index": core.EventAssignmentIndexSchemaVersion, "event_assignment_expiry_index": core.EventAssignmentExpiryIndexSchemaVersion, "event_message_send_index": core.EventMessageSendIndexSchemaVersion, "event_review_observed_index": core.EventReviewObservedIndexSchemaVersion, reviewexec.ReviewObservedEventIndexDomain: 1, "review_queue_priority": 1, "review_scheduling": 2, "review_intent_rebindings": 1, "review_selection_decision_history": 1, "review_hosted_continuations": 1, "review_source_retries": 2, reviews.ExternalHostedIdentityDomain: 1, coordimport.Domain: coordimport.SchemaVersion, opvars.Domain: 1, tracking.Domain: 1, reviews.ActiveQueueProjectionDomain: 3, reviews.ActivityIndexDomain: 1, reviews.RunOrderBasisDomain: 1, reviews.CurrentNonworkerFrontDomain: 1, reviews.QueueWindowCacheDomain: 1, "review_retention_indexes": 1, "review_hosted_request_times": 1, "review_notifications": 1, "project_handles": 1, "worker_display_order": 1, "review_fronts": 1, "project_management": 1, "worker_retirements": 1, "review_selection": 1, "review_adoption_obligations": 2, "review_round_adoption": 1, "review_rounds": 6, "review_comparison": 2, "review_route_policy": 2, "review_applicability": 1, "public_site": 1, presentation.Domain: presentation.SchemaVersion, "project_map": 12, "jobs": jobs.SchemaVersion, jobs.ProgressRetentionDomain: 1, jobs.AssignmentProvenanceDomain: 1, "inbox": inbox.WorkerCreationSchemaVersion, "reviews": reviews.ReviewTopologySchemaVersion, "review_policy": 1, "review_execution": 12, "review_source_refusals": 4, "review_execution_indexes": 4, "review_evidence": 6, "review_hosted_submission_evidence": 1, "review_adjudication": 2, "review_source_refresh": 3, "review_checkpoint_publication": 1, "managed_backups": 1, "managed_backup_publications": 1, "recovery_history": 1, managedRetentionDomain: 1, managedUnusableDomain: 1}
 var tables = map[string]tableVersion{
+	"worker_wake_locations":             {"jobs", 14, "project_id worker_id revision kind host target actor_id actor_worker_id claimed_at"},
+	"worker_role_briefs":                {"jobs", 14, "project_id worker_id revision body actor_id actor_worker_id updated_at"},
+	"worker_host_wake_claims":           {"jobs", 14, "project_id worker_id generation"},
+	"worker_launches":                   {"jobs", 14, "project_id id instance_id worker_id job_id host kind state reason chat_id launch_json claim_key created_unix claimed_unix"},
+	"project_roles":                     {inbox.RolesDomain, 1, "project_id role worker_id revision actor_id updated_at"},
+	"project_role_history":              {inbox.RolesDomain, 1, "sequence project_id role revision worker_id actor_id actor_worker_id created_at"},
 	"review_queue_versions":             {reviews.QueueMembershipDomain, 2, "project_id id queue_json"},
 	"review_queue_snapshots":            {reviews.QueueMembershipDomain, 2, "project_id snapshot_id queue_version"},
 	"instance_health_settings":          {instancehealth.Domain, instancehealth.SchemaVersion, "id operations_home_project_id actor_id updated_at"},
@@ -350,7 +356,7 @@ var tables = map[string]tableVersion{
 	"coordination_import_batches":  {"coordination_import", 1, "project_id revision source source_sha256 payload_sha256 actor_id worker_id created_at"}, "project_handles": {"project_handles", 1, "project_id handle"},
 	"metadata": {"", 1, "key value"}, "projects": {"", 1, "id name github_repository_id repository"}, "workers": {"", 1, "project_id id name"}, "credentials": {"", 1, "id principal_id token_sha256 is_admin revoked"}, "grants": {"", 1, "credential_id project_id can_read can_write"}, "receipts": {"", 1, "principal_id project_id operation target key fingerprint response_json"}, "events": {"", 1, "sequence project_id event_type resource_id revision actor_id payload_json created_at"},
 	"jobs": {"jobs", 1, "project_id id title brief worker_id status revision created_at updated_at"}, "job_history": {"jobs", 1, "project_id job_id revision actor_id state_json created_at"}, "job_checkpoints": {"jobs", 2, "sequence id project_id job_id job_revision actor_id worker_id done next blocker evidence_json created_at"},
-	"inbox_conversations": {"inbox", 1, "project_id id root_message_id"}, "inbox_messages": {"inbox", 1, "sequence project_id id conversation_id sender_worker_id recipient_worker_id reply_to_message_id body created_at"}, "inbox_recipient_state": {"inbox", 1, "project_id message_id worker_id seen acknowledged revision"},
+	"inbox_conversations": {"inbox", 1, "project_id id root_message_id"}, "inbox_messages": {"inbox", 1, "sequence project_id id conversation_id sender_worker_id recipient_worker_id reply_to_message_id body created_at origin_kind outbox_state"}, "inbox_recipient_state": {"inbox", 1, "project_id message_id worker_id seen acknowledged revision"},
 	"inbox_worker_creation": {"inbox", inbox.WorkerCreationSchemaVersion, "message_sequence sent_sequence"},
 	"review_snapshots":      {"reviews", 1, "project_id snapshot_id revision repository_id source observed_at recorded_at payload_sha256"}, "review_workspace": {"reviews", 1, "project_id revision snapshot_id"}, "review_pulls": {"reviews", 1, "project_id snapshot_id position number title state head_sha base_ref base_sha ci_state mergeability complete run_count attempt_count recent_runs_json latest_attempts_json"}, "review_runs": {"reviews", 1, "project_id snapshot_id pull_number run_order id source source_run_id channel head_sha reviewer scope outcome attributable complete started_at finished_at found accepted routed finalized fixed coverage_limits_json"}, "review_findings": {"reviews", 1, "project_id snapshot_id pull_number run_id position source_finding_id title detail severity disposition decision_reason actor decided_at fix_sha proof_note resolved_at"}, "review_attempts": {"reviews", 1, "project_id snapshot_id pull_number position source source_attempt_id channel head_sha state started_at finished_at duration_seconds source_run_id trigger_id provider_review_id"}, "review_retired_pulls": {"reviews", 1, "project_id snapshot_id position number reason"},
 	"review_policy_config":    {"review_policy", 1, "project_id revision body_json actor_id created_at"},
@@ -761,18 +767,26 @@ func validateSchemaMode(ctx context.Context, db sqlReader, allowInactive, histor
 	if version < 6 && workerDisplayOrderStamped {
 		return nil, invalid()
 	}
-	// Core installs this reserved index after the base migration. Refuse
-	// namespace collisions in older snapshots before restoring them too.
-	// Current Presentation requires the index even before Core stamps adoption.
-	if err := core.ValidateWorkerDisplayOrderIndex(ctx, db, workerDisplayOrderStamped || versions["project_presentation"] >= 3); err != nil {
+	// Presentation depends on Core's installed index. Its DDL alone does not
+	// establish ownership; the current daemon does not adopt an unstamped index.
+	if versions["project_presentation"] >= 3 && !workerDisplayOrderStamped {
+		return nil, invalid()
+	}
+	if err := core.ValidateWorkerDisplayOrderIndex(ctx, db, workerDisplayOrderStamped); err != nil {
 		return nil, schemaInventoryError(ctx)
+	}
+	if inboxVersion := versions["inbox"]; inboxVersion != 0 && inboxVersion != inbox.WorkerCreationSchemaVersion {
+		return nil, invalid()
+	}
+	if err := validateRolesInventory(ctx, db, versions[inbox.RolesDomain] != 0); err != nil {
+		return nil, err
 	}
 	var hasInboxCreationCutover bool
 	if err := db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM metadata WHERE key=?)`,
 		inbox.WorkerCreationCutoverKey).Scan(&hasInboxCreationCutover); err != nil {
 		return nil, inboxSchemaInventoryError(ctx, err, versions["inbox"])
 	}
-	if hasInboxCreationCutover != (versions["inbox"] >= inbox.WorkerCreationSchemaVersion) {
+	if hasInboxCreationCutover != (versions["inbox"] != 0) {
 		return nil, invalid()
 	}
 	// Current snapshots must satisfy the current physical Inbox contract
@@ -782,11 +796,10 @@ func validateSchemaMode(ctx context.Context, db sqlReader, allowInactive, histor
 			return nil, inboxSchemaInventoryError(ctx, err, versions["inbox"])
 		}
 	}
-	// The retained physical stamp, not a caller's semantic validation
-	// version, determines whether creation's namespace must still be free.
-	if versions["inbox"] < inbox.WorkerCreationSchemaVersion {
-		if err := inbox.ValidateWorkerCreationPredecessor(ctx, db); err != nil {
-			return nil, schemaInventoryError(ctx)
+	// An absent Inbox must leave its object and witness namespace available.
+	if versions["inbox"] == 0 {
+		if err := inbox.ValidateUninstalledSchema(ctx, db); err != nil {
+			return nil, inboxSchemaInventoryError(ctx, err, versions["inbox"])
 		}
 	}
 	if versions["project_handles"] > 0 {
@@ -1098,11 +1111,12 @@ func validateSchemaMode(ctx context.Context, db sqlReader, allowInactive, histor
 			return nil, err
 		}
 	}
-	if versions["coordination_import"] == 2 {
-		if err = validateCoordinationMessagesPhysicalSchema(ctx, db); err != nil {
-			return nil, err
+	if version := versions[coordimport.Domain]; version != 0 {
+		if err = coordimport.ValidatePhysicalSchema(ctx, db); err != nil {
+			return nil, coordinationImportInventoryError(ctx, err)
 		}
 	}
+
 	if err = validateJobsOwnedSchema(ctx, db, versions); err != nil {
 		return nil, err
 	}
@@ -1300,14 +1314,14 @@ func validateSchemaMode(ctx context.Context, db sqlReader, allowInactive, histor
 			return nil, schemaInventoryError(ctx)
 		}
 	}
-	if versions["project_presentation"] >= 3 {
-		if versions["worker_retirements"] < 1 {
+	if version := versions[presentation.Domain]; version != 0 {
+		if version != presentation.SchemaVersion || versions["worker_retirements"] != 1 {
 			return nil, invalid()
 		}
-		if err := presentation.ValidateActiveWorkerDisplaySchema(ctx, db); err != nil {
+		if err := presentation.ValidateCurrentSchema(ctx, db); err != nil {
 			return nil, validatedSchemaInventoryError(ctx, err)
 		}
-	} else if err := presentation.ValidateActiveWorkerDisplayPredecessor(ctx, db); err != nil {
+	} else if err := presentation.ValidateUninstalledSchema(ctx, db); err != nil {
 		return nil, schemaInventoryError(ctx)
 	}
 	if execution, indexes, refusals := versions["review_execution"], versions["review_execution_indexes"], versions["review_source_refusals"]; execution != 0 || indexes != 0 || refusals != 0 {
@@ -1407,12 +1421,6 @@ func validateSchemaMode(ctx context.Context, db sqlReader, allowInactive, histor
 			continue
 		}
 		columns := spec.columns
-		if name == "inbox_messages" && versions["inbox"] >= 2 {
-			columns += " origin_kind"
-			if versions["inbox"] >= 4 {
-				columns += " outbox_state"
-			}
-		}
 		if name == "grants" && versions["project_management"] > 0 {
 			columns += " can_manage"
 		}
@@ -1640,11 +1648,13 @@ func validateSchemaMode(ctx context.Context, db sqlReader, allowInactive, histor
 			return nil, validatedSchemaInventoryError(ctx, err)
 		}
 	}
-	if err := inbox.ValidateNativeWorkerHandlingBoundary(ctx, db, versions["inbox"]); err != nil {
-		return nil, inboxSchemaInventoryError(ctx, err, versions["inbox"])
-	}
-	if err := inbox.ValidateWorkerCreationBoundary(ctx, db, versions["inbox"]); err != nil {
-		return nil, inboxSchemaInventoryError(ctx, err, versions["inbox"])
+	if versions["inbox"] != 0 {
+		if err := inbox.ValidateNativeWorkerHandlingBoundary(ctx, db); err != nil {
+			return nil, inboxSchemaInventoryError(ctx, err, versions["inbox"])
+		}
+		if err := inbox.ValidateWorkerCreationBoundary(ctx, db); err != nil {
+			return nil, inboxSchemaInventoryError(ctx, err, versions["inbox"])
+		}
 	}
 	status, err := readRecoveryStatus(ctx, db)
 	if err != nil || status.State == "inactive" && !allowInactive {
@@ -1965,7 +1975,7 @@ func validateSnapshotContentMode(ctx context.Context, dataDir string, m Manifest
 		}
 	}
 	if versions["inbox"] > 0 {
-		if err := inbox.ValidateSnapshot(ctx, tx, versions["inbox"]); err != nil {
+		if err := inbox.ValidateSnapshot(ctx, tx); err != nil {
 			if checkContext(ctx) != nil || errors.Is(err, inbox.ErrSnapshotReadUnavailable) {
 				return unavailable()
 			}
@@ -2391,7 +2401,7 @@ func validateTriggers(ctx context.Context, db sqlReader, reviewVersion, comparis
 			}
 		}
 	}
-	if inboxVersion >= 4 {
+	if inboxVersion != 0 {
 		for name, definition := range inbox.OutboxProjectionTriggerSQL() {
 			expected[name] = historyDefinitionSQL(definition)
 			expectedTables[name] = "inbox_recipient_state"
@@ -2444,6 +2454,12 @@ var canonicalForeignKeys = map[string][]foreignKey{
 	"instance_operators":                {canonicalFK("workers", "project_id,worker_id", "project_id,id", "NO ACTION")},
 	"review_queue_versions":             {canonicalFK("projects", "project_id", "id", "NO ACTION")},
 	"review_queue_snapshots":            {canonicalFK("review_snapshots", "project_id,snapshot_id", "project_id,snapshot_id", "CASCADE"), canonicalFK("review_queue_versions", "project_id,queue_version", "project_id,id", "NO ACTION")},
+	"worker_wake_locations":             {canonicalFK("workers", "project_id,worker_id", "project_id,id", "NO ACTION")},
+	"worker_role_briefs":                {canonicalFK("workers", "project_id,worker_id", "project_id,id", "NO ACTION")},
+	"worker_host_wake_claims":           {canonicalFK("worker_wake_locations", "project_id,worker_id", "project_id,worker_id", "CASCADE")},
+	"worker_launches":                   {canonicalFK("jobs", "project_id,job_id", "project_id,id", "CASCADE")},
+	"project_roles":                     {canonicalFK("projects", "project_id", "id", "NO ACTION"), canonicalFK("workers", "project_id,worker_id", "project_id,id", "NO ACTION")},
+	"project_role_history":              {canonicalFK("projects", "project_id", "id", "NO ACTION"), canonicalFK("workers", "project_id,worker_id", "project_id,id", "NO ACTION")},
 	"review_queue_priority":             {canonicalFK("projects", "project_id", "id", "NO ACTION")},
 	"review_scheduling":                 {canonicalFK("projects", "project_id", "id", "NO ACTION")},
 	"review_pull_scheduling":            {canonicalFK("projects", "project_id", "id", "NO ACTION")},
@@ -3290,7 +3306,7 @@ func validatedSchemaInventoryError(ctx context.Context, err error) error {
 }
 
 func inboxSchemaInventoryError(ctx context.Context, err error, version int) error {
-	if version == inbox.WorkerCreationSchemaVersion && inbox.IsSnapshotReadUnavailable(err) {
+	if (version == 0 || version == inbox.WorkerCreationSchemaVersion) && inbox.IsSnapshotReadUnavailable(err) {
 		return unavailable()
 	}
 	return schemaInventoryError(ctx)
@@ -3364,11 +3380,25 @@ func coordinationImportInventoryError(ctx context.Context, err error) error {
 	if stop := checkContext(ctx); stop != nil {
 		return stop
 	}
+	if errors.Is(err, inbox.ErrSnapshotReadUnavailable) {
+		return unavailable()
+	}
 	var coded interface{ Code() int }
 	if errors.As(err, &coded) && coded.Code()&255 == sqlite3.SQLITE_IOERR {
 		return unavailable()
 	}
 	return invalid()
+}
+
+func validateRolesInventory(ctx context.Context, db sqlReader, installed bool) error {
+	validate := inbox.ValidateAbsentRolesSchema
+	if installed {
+		validate = inbox.ValidateRolesSchema
+	}
+	if err := validate(ctx, db); err != nil {
+		return validatedSchemaInventoryError(ctx, err)
+	}
+	return nil
 }
 
 func validateQueueMembershipInventory(ctx context.Context, db sqlReader, stamped, configurations bool) error {

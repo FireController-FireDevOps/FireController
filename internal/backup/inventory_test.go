@@ -89,12 +89,7 @@ func TestInventorySnapshotSchemaCompatibilityWithoutMigration(t *testing.T) {
 	if _, err = Inspect(t.Context(), created.Path); err != nil {
 		t.Fatal("plain coordination rejected", err)
 	}
-	// Reconstruct known jobs v1 in this disposable fixture, then prove inspection
-	// accepts its truthful old metadata without adding the v2 checkpoint table.
 	if err = jobs.EnsureSchema(t.Context(), store); err != nil {
-		t.Fatal(err)
-	}
-	if err = restoreFixtureJobsVersion(t.Context(), store, 1); err != nil {
 		t.Fatal(err)
 	}
 	created, err = Create(t.Context(), store, dir, filepath.Join(t.TempDir(), "bundles"))
@@ -106,7 +101,7 @@ func TestInventorySnapshotSchemaCompatibilityWithoutMigration(t *testing.T) {
 		t.Fatal(err)
 	}
 	if !reflect.DeepEqual(before, restoreTree(t, created.Path)) {
-		t.Fatal("old schema migrated during inspection")
+		t.Fatal("inspection changed the current bundle")
 	}
 	for _, change := range []string{`PRAGMA user_version=99`, `UPDATE metadata SET value='99' WHERE key='schema:jobs'`, `INSERT INTO metadata(key,value) VALUES('schema:unknown_domain','1')`, `UPDATE metadata SET value='2' WHERE key='schema:jobs'`, `DELETE FROM metadata WHERE key='schema:jobs'`, `INSERT INTO metadata(key,value) VALUES('restore:state','inactive')`} {
 		t.Run(change, func(t *testing.T) {
@@ -359,9 +354,6 @@ func TestInventoryCopyPrivateNeverReplacesAndCanceledInspectIsReadOnly(t *testin
 
 func TestInventoryRejectsRehashedForeignKeyCascadeBeforeRestore(t *testing.T) {
 	f := newRestoreFixture(t)
-	if err := restoreFixtureJobsVersion(t.Context(), f.store, 6); err != nil {
-		t.Fatal(err)
-	}
 	bundle := restoreBundle(t, f)
 	// Keep every visible jobs column and ordinary FK, but add a composite update
 	// cascade to inert fixture metadata. Integrity/FK data checks
@@ -370,17 +362,12 @@ func TestInventoryRejectsRehashedForeignKeyCascadeBeforeRestore(t *testing.T) {
  PRAGMA foreign_keys=OFF;
  INSERT INTO metadata(key,value) VALUES ('fixture:annotation','ordinary fixture text');
  CREATE UNIQUE INDEX fixture_metadata_pair ON metadata(key,value);
- CREATE TABLE altered_jobs (
- project_id TEXT NOT NULL,id TEXT NOT NULL,title TEXT NOT NULL,brief TEXT NOT NULL,worker_id TEXT,
- status TEXT NOT NULL CHECK(status IN ('active','parked','blocked','completed')),
- revision INTEGER NOT NULL CHECK(revision>=1),created_at TEXT NOT NULL,updated_at TEXT NOT NULL,
- PRIMARY KEY(project_id,id),
- FOREIGN KEY(project_id) REFERENCES projects(id) ON DELETE CASCADE,
- FOREIGN KEY(project_id,worker_id) REFERENCES workers(project_id,id),
- FOREIGN KEY(title,brief) REFERENCES metadata(key,value) ON UPDATE CASCADE);
- INSERT INTO altered_jobs SELECT project_id,id,'fixture:annotation','ordinary fixture text',worker_id,status,revision,created_at,updated_at FROM jobs;
- DROP TABLE jobs;
- ALTER TABLE altered_jobs RENAME TO jobs;`)
+ UPDATE jobs SET title='fixture:annotation',brief='ordinary fixture text';
+ PRAGMA writable_schema=ON;
+ UPDATE sqlite_schema SET sql=rtrim(sql, ')')||', FOREIGN KEY(title,brief) REFERENCES metadata(key,value) ON UPDATE CASCADE)'
+ WHERE type='table' AND name='jobs';
+ PRAGMA writable_schema=OFF;`)
+
 	before := restoreTree(t, bundle.Path)
 	_, inspectErr := Inspect(t.Context(), bundle.Path)
 	if inspectErr == nil {
@@ -401,33 +388,30 @@ func TestInventoryRejectsRehashedForeignKeyCascadeBeforeRestore(t *testing.T) {
 
 func TestInventoryRejectsChangedMissingDuplicateForeignKeysAndGeneratedColumns(t *testing.T) {
 	f := newRestoreFixture(t)
-	if err := restoreFixtureJobsVersion(t.Context(), f.store, 6); err != nil {
-		t.Fatal(err)
-	}
 	copyBundle := historyInventoryBundleCopies(restoreBundle(t, f))
 	for _, change := range []string{"update_action", "delete_action", "missing", "duplicate", "generated"} {
 		t.Run(change, func(t *testing.T) {
 			bundle := copyBundle(t)
-			create := `CREATE TABLE altered_jobs (
- project_id TEXT NOT NULL,id TEXT NOT NULL,title TEXT NOT NULL,brief TEXT NOT NULL,worker_id TEXT,
- status TEXT NOT NULL CHECK(status IN ('active','parked','blocked','completed')),
- revision INTEGER NOT NULL CHECK(revision>=1),created_at TEXT NOT NULL,updated_at TEXT NOT NULL,
- PRIMARY KEY(project_id,id),
- FOREIGN KEY(project_id) REFERENCES projects(id) ON DELETE CASCADE,
- FOREIGN KEY(project_id,worker_id) REFERENCES workers(project_id,id));`
-			switch change {
-			case "update_action":
-				create = strings.Replace(create, "REFERENCES projects(id) ON DELETE CASCADE", "REFERENCES projects(id) ON UPDATE CASCADE ON DELETE CASCADE", 1)
-			case "delete_action":
-				create = strings.Replace(create, "ON DELETE CASCADE", "ON DELETE SET NULL", 1)
-			case "missing":
-				create = strings.Replace(create, "FOREIGN KEY(project_id) REFERENCES projects(id) ON DELETE CASCADE,", "", 1)
-			case "duplicate":
-				create = strings.Replace(create, "PRIMARY KEY(project_id,id),", "PRIMARY KEY(project_id,id), FOREIGN KEY(project_id) REFERENCES projects(id) ON DELETE CASCADE,", 1)
-			case "generated":
-				create = strings.Replace(create, "PRIMARY KEY(project_id,id),", "ignored_generated TEXT GENERATED ALWAYS AS (brief) VIRTUAL, PRIMARY KEY(project_id,id),", 1)
+			var definition string
+			if err := f.store.DB().QueryRow(`SELECT sql FROM sqlite_schema WHERE type='table' AND name='jobs'`).Scan(&definition); err != nil {
+				t.Fatal(err)
 			}
-			mutateBundleSQL(t, bundle.Path, `PRAGMA foreign_keys=OFF;`+create+`INSERT INTO altered_jobs(project_id,id,title,brief,worker_id,status,revision,created_at,updated_at) SELECT project_id,id,title,brief,worker_id,status,revision,created_at,updated_at FROM jobs; DROP TABLE jobs; ALTER TABLE altered_jobs RENAME TO jobs;`)
+			const projectFK = "FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE"
+			replacement := map[string]string{
+				"update_action": "FOREIGN KEY (project_id) REFERENCES projects(id) ON UPDATE CASCADE ON DELETE CASCADE",
+				"delete_action": "FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE SET NULL",
+				"missing":       "CHECK (project_id <> '')",
+				"duplicate":     projectFK + ", " + projectFK,
+			}[change]
+			if change == "generated" {
+				// Columns must precede table constraints.
+				definition = strings.Replace(definition, " PRIMARY KEY", " ignored_generated TEXT GENERATED ALWAYS AS (brief) VIRTUAL, PRIMARY KEY", 1)
+			} else {
+				definition = strings.Replace(definition, projectFK, replacement, 1)
+			}
+			mutateBundleSQL(t, bundle.Path, `PRAGMA writable_schema=ON;
+ UPDATE sqlite_schema SET sql=? WHERE type='table' AND name='jobs'; PRAGMA writable_schema=OFF;`, definition)
+
 			_, err := Inspect(t.Context(), bundle.Path)
 			backupCode(t, err, "backup_invalid")
 		})
@@ -588,7 +572,6 @@ func TestInventoryCanonicalForeignKeysRemainSupportedAcrossOlderSchemas(t *testi
 		domain  string
 		version int
 	}{
-		{"jobs", 1}, {"jobs", 2}, {"jobs", 3}, {"jobs", 4}, {"jobs", 5},
 		{"reviews", 1}, {"reviews", 2},
 		{"review_evidence", 1}, {"review_evidence", 2}, {"review_adjudication", 1},
 		{"review_source_refresh", 1}, {"review_source_refresh", 2},
@@ -613,10 +596,6 @@ func TestInventoryCanonicalForeignKeysRemainSupportedAcrossOlderSchemas(t *testi
 			}
 			var statements []string
 			switch test.domain {
-			case "jobs":
-				if err := restoreFixtureJobsVersion(t.Context(), store, test.version); err != nil {
-					t.Fatal(err)
-				}
 			case "reviews":
 				// The independent original physical schema is already installed.
 
@@ -1165,117 +1144,6 @@ func TestInventoryCurrentInboxPreservesNativeHandlingCutover(t *testing.T) {
 	if !reflect.DeepEqual(immutable, restoreTree(t, bundle.Path)) {
 		t.Fatal("inspection or restore rewrote the current Inbox bundle")
 	}
-}
-
-func TestInventoryCanonicalInboxOneRemainsReadableWithoutOutbox(t *testing.T) {
-	ctx := t.Context()
-	source := filepath.Join(t.TempDir(), "inbox-one")
-	store, err := core.Open(ctx, source)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer store.Close()
-	if err := store.EnsureSchema(ctx, "inbox", inbox.SchemaSQL(1)); err != nil {
-		t.Fatal(err)
-	}
-	const project, sender, recipient = "inbox-v1-project", "sender-v1", "recipient-v1"
-	const conversation, message = "conversation-v1", "message-v1"
-	if err := store.BackgroundWrite(ctx, func(ctx context.Context, tx *sql.Tx) error {
-		// Native Inbox 1 retained worker messages and recipient state without
-		// origin, outbox, or creation witnesses added by later migrations.
-		for _, row := range []struct {
-			query string
-			args  []any
-		}{
-			{`INSERT INTO projects(id,name,github_repository_id,repository) VALUES(?,?,?,?)`, []any{project, "Inbox 1", 8301, "example/inbox-v1"}},
-			{`INSERT INTO project_handles(project_id,handle) VALUES(?,?)`, []any{project, project}},
-			{`INSERT INTO workers(project_id,id,name) VALUES(?,?,?),(?,?,?)`, []any{project, sender, "Sender", project, recipient, "Recipient"}},
-			{`INSERT INTO inbox_conversations(project_id,id,root_message_id) VALUES(?,?,?)`, []any{project, conversation, message}},
-			{`INSERT INTO inbox_messages(project_id,id,conversation_id,sender_worker_id,recipient_worker_id,body,created_at) VALUES(?,?,?,?,?,?,?)`, []any{project, message, conversation, sender, recipient, "Retained Inbox 1 delivery", "2026-12-01T00:00:00Z"}},
-			{`INSERT INTO inbox_recipient_state(project_id,message_id,worker_id,seen,acknowledged,revision) VALUES(?,?,?,1,1,2)`, []any{project, message, recipient}},
-		} {
-			if _, err := tx.ExecContext(ctx, row.query, row.args...); err != nil {
-				return err
-			}
-		}
-		if err := core.AppendEvent(ctx, tx, core.Scope{ProjectID: project, PrincipalID: "sender-principal-v1"}, "message.sent", message, 1,
-			map[string]string{"conversation_id": conversation, "sender_worker_id": sender, "recipient_worker_id": recipient}); err != nil {
-			return err
-		}
-		return core.AppendEvent(ctx, tx, core.Scope{ProjectID: project, PrincipalID: "recipient-principal-v1"}, "message.acknowledged", message, 2,
-			map[string]string{"conversation_id": conversation, "recipient_worker_id": recipient})
-	}); err != nil {
-		t.Fatal("populate Inbox 1", err)
-	}
-
-	type retainedEvent struct {
-		kind, actor, payload string
-		revision             int
-	}
-	wantEvents := []retainedEvent{
-		{"message.sent", "sender-principal-v1", `{"conversation_id":"conversation-v1","recipient_worker_id":"recipient-v1","sender_worker_id":"sender-v1"}`, 1},
-		{"message.acknowledged", "recipient-principal-v1", `{"conversation_id":"conversation-v1","recipient_worker_id":"recipient-v1"}`, 2},
-	}
-	checkVersionAndDelivery := func(db *sql.DB) {
-		t.Helper()
-		var version, body string
-		var seen, ack, revision int
-		if err := db.QueryRowContext(ctx, "SELECT value FROM metadata WHERE key='schema:inbox'").Scan(&version); err != nil || version != "1" {
-			t.Fatalf("snapshot is not Inbox 1: %q, %v", version, err)
-		}
-		if err := db.QueryRowContext(ctx, `SELECT m.body,s.seen,s.acknowledged,s.revision
-		    FROM inbox_messages m JOIN inbox_recipient_state s
-		        ON s.project_id=m.project_id AND s.message_id=m.id AND s.worker_id=m.recipient_worker_id
-		    WHERE m.project_id=? AND m.id=? AND m.sender_worker_id=? AND m.recipient_worker_id=?`,
-			project, message, sender, recipient).Scan(&body, &seen, &ack, &revision); err != nil ||
-			body != "Retained Inbox 1 delivery" || seen != 1 || ack != 1 || revision != 2 {
-			t.Fatalf("older delivery changed: %q seen=%d ack=%d revision=%d: %v", body, seen, ack, revision, err)
-		}
-		rows, err := db.QueryContext(ctx, `SELECT event_type, actor_id, payload_json, revision
-		    FROM events WHERE project_id=? AND resource_id=? ORDER BY sequence`, project, message)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer rows.Close()
-		var got []retainedEvent
-		for rows.Next() {
-			var event retainedEvent
-			if err := rows.Scan(&event.kind, &event.actor, &event.payload, &event.revision); err != nil {
-				t.Fatal(err)
-			}
-			got = append(got, event)
-		}
-		if err := rows.Err(); err != nil {
-			t.Fatal(err)
-		}
-		if !reflect.DeepEqual(got, wantEvents) {
-			t.Fatalf("older Inbox events changed: got %+v, want %+v", got, wantEvents)
-		}
-	}
-	checkFile := func(dir string) {
-		t.Helper()
-		db, err := openSnapshot(ctx, filepath.Join(dir, "firecontroller.sqlite"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer db.Close()
-		checkVersionAndDelivery(db)
-	}
-	bundle, err := Create(ctx, store, source, filepath.Join(t.TempDir(), "bundles"))
-	if err != nil {
-		t.Fatal("populated Inbox 1 creation", err)
-	}
-	checkFile(bundle.Path)
-	if _, err := Inspect(ctx, bundle.Path); err != nil {
-		t.Fatal("populated Inbox 1 inspection", err)
-	}
-	dest := filepath.Join(t.TempDir(), "restored-inactive")
-	if result, err := Restore(ctx, bundle.Path, dest); err != nil || result.State != "inactive" {
-		t.Fatal("populated Inbox 1 restore", result, err)
-	}
-	checkFile(dest)
-	checkFile(bundle.Path)
-	checkVersionAndDelivery(store.DB())
 }
 
 func TestWorkerRetirementBackupAllowsRetiredNameReuseButRejectsTwoActiveWorkers(t *testing.T) {
@@ -1977,16 +1845,13 @@ func TestProjectMapBackupMatchesStartupApprovalTableDDL(t *testing.T) {
 
 func TestActiveWorkerDisplayBackupValidatesExactProjection(t *testing.T) {
 	ctx := t.Context()
-	f := newRestoreFixture(t)
+	f := newRestoreFixture(t, presentation.EnsureSchema)
 	retired := core.NewID("worker")
 	if _, err := f.store.DB().Exec(`INSERT INTO workers(project_id,id,name) VALUES(?,?,?)`, f.project, retired, "Retired worker"); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := f.store.DB().Exec(`INSERT INTO worker_retirements(project_id,worker_id,retired_at,actor_id) VALUES(?,?,?,?)`,
 		f.project, retired, "2026-11-01T00:00:00Z", f.principal); err != nil {
-		t.Fatal(err)
-	}
-	if err := presentation.EnsureSchema(ctx, f.store); err != nil {
 		t.Fatal(err)
 	}
 	bundle := restoreBundle(t, f)
@@ -2101,79 +1966,9 @@ func TestActiveWorkerDisplayBackupValidatesExactProjection(t *testing.T) {
 	}
 }
 
-func TestActiveWorkerDisplayBackupPreservesPredecessorPresentation(t *testing.T) {
+func TestInventoryInboxWorkerCreationPreservesRetainedAndImportedMessages(t *testing.T) {
 	ctx := t.Context()
-	f := newRestoreFixture(t)
-	if err := presentation.EnsureSchema(ctx, f.store); err != nil {
-		t.Fatal(err)
-	}
-	// Reconstruct the exact v2 predecessor in a private working fixture.
-	if _, err := f.store.DB().ExecContext(ctx, `DROP TRIGGER active_worker_display_create;
-		DROP TRIGGER active_worker_display_rename; DROP TRIGGER active_worker_display_retire;
-		DROP TRIGGER active_worker_display_unretire; DROP TABLE active_worker_display;
-		UPDATE metadata SET value='2' WHERE key='schema:project_presentation'`); err != nil {
-		t.Fatal(err)
-	}
-	bundle := restoreBundle(t, f)
-	before := restoreTree(t, bundle.Path)
-	if _, err := Inspect(ctx, bundle.Path); err != nil {
-		t.Fatal("canonical Presentation 2 refused", err)
-	}
-	if after := restoreTree(t, bundle.Path); !reflect.DeepEqual(before, after) {
-		t.Fatal("inspection migrated a Presentation 2 bundle")
-	}
-	t.Run("reserved-projection-name", func(t *testing.T) {
-		candidate := restoreBundle(t, f)
-		mutateBundleSQL(t, candidate.Path, `CREATE INDEX Active_Worker_Display ON projects(name)`)
-		_, err := Inspect(t.Context(), candidate.Path)
-		backupCode(t, err, "backup_invalid")
-	})
-	destination := filepath.Join(t.TempDir(), "inactive")
-	if _, err := Restore(ctx, bundle.Path, destination); err != nil {
-		t.Fatal(err)
-	}
-	db, err := openSnapshot(ctx, filepath.Join(destination, "firecontroller.sqlite"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer db.Close()
-	var version string
-	var hasProjection bool
-	if err := db.QueryRowContext(ctx, `SELECT (SELECT value FROM metadata WHERE key='schema:project_presentation'),
-		EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='active_worker_display')`).Scan(&version, &hasProjection); err != nil || version != "2" || hasProjection {
-		t.Fatalf("restore rewrote predecessor schema: version=%q hasProjection=%t err=%v", version, hasProjection, err)
-	}
-	if err := db.Close(); err != nil {
-		t.Fatal(err)
-	}
-	reopened, err := core.Open(ctx, destination)
-	if err != nil {
-		t.Fatal("startup refused genuine Presentation 2 predecessor", err)
-	}
-	defer reopened.Close()
-	if err := f.store.Close(); err != nil {
-		t.Fatal(err)
-	}
-	source, err := core.Open(ctx, f.dir)
-	if err != nil {
-		t.Fatal("startup refused the active Presentation 2 source", err)
-	}
-	defer source.Close()
-	if err := presentation.EnsureSchema(ctx, source); err != nil {
-		t.Fatal("Presentation 2 could not migrate to its canonical trigger pair", err)
-	}
-	bundle, err = Create(ctx, source, f.dir, filepath.Join(t.TempDir(), "rebundles"))
-	if err != nil {
-		t.Fatal("upgraded predecessor could not be backed up", err)
-	}
-	if _, err = Inspect(ctx, bundle.Path); err != nil {
-		t.Fatal("upgraded predecessor was invalid", err)
-	}
-}
-
-func TestInventoryInboxWorkerCreationPreservesAuthenticatedPredecessorAndImports(t *testing.T) {
-	ctx := t.Context()
-	dir := filepath.Join(t.TempDir(), "v8-source")
+	dir := filepath.Join(t.TempDir(), "source")
 	store, err := core.Open(ctx, dir)
 	if err != nil {
 		t.Fatal(err)
@@ -2185,28 +1980,21 @@ func TestInventoryInboxWorkerCreationPreservesAuthenticatedPredecessorAndImports
 		t.Fatal(err)
 	}
 	handler := server.New(store, server.WithRepositoryResolver(func(context.Context, string) (server.RepositoryIdentity, error) {
-		return server.RepositoryIdentity{ID: 986, FullName: "fixture/inbox-v8"}, nil
+		return server.RepositoryIdentity{ID: 986, FullName: "fixture/inbox-retained"}, nil
 	}))
 	inbox.Register(handler, store)
 	f := &restoreFixture{dir: dir, store: store, token: strings.TrimSpace(string(token)), handler: handler}
-	f.project = f.request(t, "POST", "/api/v1/projects", map[string]any{"name": "Inbox predecessor", "repository": "fixture/inbox-v8"})["id"].(string)
+	f.project = f.request(t, "POST", "/api/v1/projects", map[string]any{"name": "Retained Inbox", "repository": "fixture/inbox-retained"})["id"].(string)
 	f.worker = f.request(t, "POST", "/api/v1/projects/"+f.project+"/workers", map[string]any{"name": "Inbox worker"})["id"].(string)
 
-	// Install the exact v8 domain in a fresh core store. Neither a v9
-	// migration nor a v9 message writer is used to construct the predecessor.
-	var nativeCutoverSequence int64
-	if err := store.DB().QueryRowContext(ctx, `SELECT COALESCE(MAX(sequence),0) FROM events`).Scan(&nativeCutoverSequence); err != nil || nativeCutoverSequence <= 0 {
-		t.Fatalf("native Inbox 8 fixture requires a retained earlier event: sequence=%d: %v", nativeCutoverSequence, err)
-	}
-	nativeCutoverMarker := strconv.FormatInt(nativeCutoverSequence, 10)
-	migrations := make([][]string, inbox.NativeWorkerHandlingSchemaVersion)
-	migrations[0] = inbox.SchemaSQL(inbox.NativeWorkerHandlingSchemaVersion)
-	if err := store.EnsureSchemaWithCompatibility(ctx, "inbox", migrations, nil, func(ctx context.Context, conn *sql.Conn) error {
-		_, err := conn.ExecContext(ctx, "INSERT INTO metadata(key,value) VALUES(?,?)", inbox.NativeWorkerHandlingCutoverKey, nativeCutoverMarker)
-		return err
-	}); err != nil {
+	if err := inbox.EnsureSchema(ctx, store); err != nil {
 		t.Fatal(err)
 	}
+	var nativeCutoverSequence int64
+	if err := store.DB().QueryRowContext(ctx, `SELECT value FROM metadata WHERE key=?`, inbox.NativeWorkerHandlingCutoverKey).Scan(&nativeCutoverSequence); err != nil || nativeCutoverSequence <= 0 {
+		t.Fatalf("native inbox fixture requires a retained earlier event: sequence=%d: %v", nativeCutoverSequence, err)
+	}
+	nativeCutoverMarker := strconv.FormatInt(nativeCutoverSequence, 10)
 
 	const legacy = "legacy-import-message"
 	const timestamp = "2026-11-02T00:00:00Z"
@@ -2313,88 +2101,22 @@ func TestInventoryInboxWorkerCreationPreservesAuthenticatedPredecessorAndImports
 	if messageAllocator <= maxRetained {
 		t.Fatalf("fixture needs an allocator above retained rows: allocator=%d, retained=%d", messageAllocator, maxRetained)
 	}
-	legacyBundle := restoreBundle(t, f)
-	before := restoreTree(t, legacyBundle.Path)
-	if _, err := Inspect(ctx, legacyBundle.Path); err != nil {
-		t.Fatal("genuine v8 bundle refused", err)
-	}
-	for _, predecessor := range []int{7, 8} {
-		t.Run(fmt.Sprintf("Inbox %d allocator must be unambiguous", predecessor), func(t *testing.T) {
-			ctx := t.Context()
-			candidate := restoreBundle(t, f)
-			if predecessor == 7 {
-				// Inbox 8 did not change the tables or rows. Removing only
-				// its stamp and event fence recovers the valid Inbox 7 layout.
-				mutateBundleSQL(t, candidate.Path, `UPDATE metadata SET value='7' WHERE key='schema:inbox'; DELETE FROM metadata WHERE key='inbox:native_worker_handling_through_sequence'`)
-			}
-			if _, err := Inspect(ctx, candidate.Path); err != nil {
-				t.Fatal("canonical predecessor allocator refused", err)
-			}
-			validTarget := filepath.Join(t.TempDir(), "valid")
-			if result, err := Restore(ctx, candidate.Path, validTarget); err != nil || result.State != "inactive" {
-				t.Fatal("canonical predecessor failed restore", result, err)
-			}
-			db, err := openSnapshot(ctx, filepath.Join(validTarget, "firecontroller.sqlite"))
-			if err != nil {
-				t.Fatal(err)
-			}
-			var version string
-			var value int64
-			err = db.QueryRowContext(ctx, `SELECT (SELECT value FROM metadata WHERE key='schema:inbox'),
-			 (SELECT seq FROM sqlite_sequence WHERE name='inbox_messages')`).Scan(&version, &value)
-			db.Close()
-			if err != nil || version != strconv.Itoa(predecessor) || value != messageAllocator {
-				t.Fatalf("restore changed the allocator: version=%s seq=%d: %v", version, value, err)
-			}
-			mutateBundleSQL(t, candidate.Path, `INSERT INTO sqlite_sequence(name,seq) VALUES('inbox_messages',?)`, messageAllocator)
-			_, err = Inspect(ctx, candidate.Path)
-			backupCode(t, err, "backup_invalid")
-			target := filepath.Join(t.TempDir(), "invalid")
-			_, err = Restore(ctx, candidate.Path, target)
-			backupCode(t, err, "backup_invalid")
-			if _, err := os.Stat(target); !os.IsNotExist(err) {
-				t.Fatalf("invalid restore created a target: %v", err)
-			}
-		})
-	}
-	v8Target := filepath.Join(t.TempDir(), "v8-inactive")
-	if result, err := Restore(ctx, legacyBundle.Path, v8Target); err != nil || result.State != "inactive" {
-		t.Fatal(result, err)
-	}
-	v8, err := openSnapshot(ctx, filepath.Join(v8Target, "firecontroller.sqlite"))
-	if err != nil {
+	if _, err := store.DB().ExecContext(ctx, `UPDATE metadata SET value=? WHERE key=?`,
+		strconv.FormatInt(messageAllocator, 10), inbox.WorkerCreationCutoverKey); err != nil {
 		t.Fatal(err)
 	}
-	var version string
-	var hasNewProof bool
-	err = v8.QueryRowContext(ctx, `SELECT (SELECT value FROM metadata WHERE key='schema:inbox'),
-	  EXISTS(SELECT 1 FROM sqlite_schema WHERE name='inbox_worker_creation')`).Scan(&version, &hasNewProof)
-	assertNativeHandling(v8)
-	if allocator, retained := allocatorAndRetained(v8); allocator != messageAllocator || retained != maxRetained {
-		t.Fatalf("inactive restore changed the allocator gap: got %d/%d, want %d/%d", allocator, retained, messageAllocator, maxRetained)
-	}
-	v8.Close()
-	if err != nil || version != "8" || hasNewProof || !reflect.DeepEqual(before, restoreTree(t, legacyBundle.Path)) {
-		t.Fatal("inactive restore migrated or changed the v8 bundle", version, hasNewProof, err)
-	}
-
-	if _, err := store.DB().ExecContext(ctx, `CREATE TRIGGER refuse_creation_marker BEFORE INSERT ON metadata
-	 WHEN NEW.key='`+inbox.WorkerCreationCutoverKey+`' BEGIN SELECT RAISE(ABORT,'fixture marker refusal'); END`); err != nil {
-		t.Fatal(err)
-	}
-	if err := inbox.EnsureSchema(ctx, store); err == nil {
-		t.Fatal("cutover failure committed")
-	}
-	if err := store.DB().QueryRowContext(ctx, `SELECT (SELECT value FROM metadata WHERE key='schema:inbox'),
-	 EXISTS(SELECT 1 FROM sqlite_schema WHERE name='inbox_worker_creation')`).Scan(&version, &hasNewProof); err != nil || version != "8" || hasNewProof {
-		t.Fatal("failed migration did not roll back atomically", version, hasNewProof, err)
-	}
-	if _, err := store.DB().ExecContext(ctx, "DROP TRIGGER refuse_creation_marker"); err != nil {
-		t.Fatal(err)
-	}
-	if err := inbox.EnsureSchema(ctx, store); err != nil {
-		t.Fatal(err)
-	}
+	t.Run("message allocator must be unambiguous", func(t *testing.T) {
+		candidate := restoreBundle(t, f)
+		mutateBundleSQL(t, candidate.Path, `INSERT INTO sqlite_sequence(name,seq) VALUES('inbox_messages',?)`, messageAllocator)
+		_, err := Inspect(t.Context(), candidate.Path)
+		backupCode(t, err, "backup_invalid")
+		target := filepath.Join(t.TempDir(), "invalid")
+		_, err = Restore(t.Context(), candidate.Path, target)
+		backupCode(t, err, "backup_invalid")
+		if _, err := os.Stat(target); !os.IsNotExist(err) {
+			t.Fatalf("invalid restore created a target: %v", err)
+		}
+	})
 	const freshImport = "new-import-message"
 	if err := store.BackgroundWrite(ctx, func(ctx context.Context, tx *sql.Tx) error {
 		return inbox.InsertPreparedMessage(ctx, tx, f.project, freshImport, "new-import-conversation", "", inbox.PreparedMessage{
@@ -2754,7 +2476,7 @@ func TestReviewInventoryControlCancellationIsRetryable(t *testing.T) {
 	}
 }
 
-func TestJobsWorkerStatusIndexSignedLayoutAndPredecessor(t *testing.T) {
+func TestJobsWorkerStatusIndexSignedCurrentLayout(t *testing.T) {
 	f := newRestoreFixture(t)
 	const index = "jobs_project_worker_status_order"
 	current := restoreBundle(t, f)
@@ -2777,25 +2499,4 @@ func TestJobsWorkerStatusIndexSignedLayoutAndPredecessor(t *testing.T) {
 		backupCode(t, err, "backup_invalid")
 	}
 
-	if err := restoreFixtureJobsVersion(t.Context(), f.store, 9); err != nil {
-		t.Fatal(err)
-	}
-	legacy := restoreBundle(t, f)
-	before := restoreTree(t, legacy.Path)
-	target = filepath.Join(t.TempDir(), "legacy")
-	if _, err := Inspect(t.Context(), legacy.Path); err != nil {
-		t.Fatal("valid jobs v9 inspection failed", err)
-	}
-	if _, err := Restore(t.Context(), legacy.Path, target); err != nil {
-		t.Fatal("valid jobs v9 inactive restore failed", err)
-	}
-	if rows := generationRead(t, target, `SELECT sql FROM sqlite_schema WHERE name='`+index+`'`); len(rows) != 0 {
-		t.Fatal("inactive restore installed an index from a newer layout", rows)
-	}
-	if version := generationRead(t, target, `SELECT value FROM metadata WHERE key='schema:jobs'`); len(version) != 1 || version[0][0] != "9" {
-		t.Fatal("inactive restore advanced the jobs domain", version)
-	}
-	if !reflect.DeepEqual(before, restoreTree(t, legacy.Path)) {
-		t.Fatal("inspect/restore modified the predecessor bundle")
-	}
 }

@@ -3,7 +3,6 @@ package backup
 import (
 	"bytes"
 	"crypto/sha256"
-	"database/sql"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -209,7 +208,7 @@ func TestCoordinationMessagesBackupResealedCorruptionRefused(t *testing.T) {
 	}{
 		{"missing-parent-provenance", `DELETE FROM coordination_import_messages WHERE source_key='root'`, true},
 		{"blob-source-key", `UPDATE coordination_import_messages SET source_key=CAST(source_key AS BLOB) WHERE source_key='root'`, true},
-		{"unexpected-index", `CREATE INDEX arbitrary_message_provenance ON coordination_import_messages(source)`, false},
+		{"unsupported-unique-index", `CREATE UNIQUE INDEX arbitrary_message_provenance ON coordination_import_messages(source, source_key)`, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			bundle := copyBundle(t)
@@ -241,43 +240,6 @@ func TestCoordinationMessagesBackupResealedCorruptionRefused(t *testing.T) {
 	})
 }
 
-func TestCoordinationMessagesBackupVersionOnePredecessor(t *testing.T) {
-	f, _, _ := coordinationImportRestoreFixture(t)
-	var count int
-	if err := f.store.DB().QueryRow(`SELECT count(*) FROM coordination_import_messages`).Scan(&count); err != nil || count != 0 {
-		t.Fatal("predecessor table not empty", err)
-	}
-	if _, err := f.store.DB().Exec(`DROP TABLE coordination_import_messages; UPDATE metadata SET value='1' WHERE key='schema:coordination_import'`); err != nil {
-		t.Fatal(err)
-	}
-	before := backupRows(t, f.store.DB())
-	bundle := restoreBundle(t, f)
-	if _, err := Inspect(t.Context(), bundle.Path); err != nil {
-		t.Fatal(err)
-	}
-	dest := filepath.Join(t.TempDir(), "inactive")
-	if _, err := Restore(t.Context(), bundle.Path, dest); err != nil {
-		t.Fatal(err)
-	}
-	db, err := openSnapshot(t.Context(), filepath.Join(dest, "firecontroller.sqlite"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer db.Close()
-	var version string
-	if err = db.QueryRow(`SELECT value FROM metadata WHERE key='schema:coordination_import'`).Scan(&version); err != nil || version != "1" {
-		t.Fatal("inspection/restore migrated old schema", err)
-	}
-	if err = db.QueryRow(`SELECT count(*) FROM sqlite_schema WHERE name='coordination_import_messages'`).Scan(&count); err != nil || count != 0 {
-		t.Fatal("restore initialized optional message schema", err)
-	}
-	after := backupRows(t, db)
-	for _, table := range []string{"coordination_import_state", "coordination_import_records", "coordination_import_batches", "jobs", "job_history", "job_checkpoints", "receipts", "events"} {
-		if before[table] != after[table] {
-			t.Fatal("predecessor state changed", table)
-		}
-	}
-}
 func TestCoordinationMessagesBackupRetainedBatchCardinalityRefused(t *testing.T) {
 	f := newRestoreFixture(t)
 	if err := coordimport.EnsureSchema(t.Context(), f.store); err != nil {
@@ -371,18 +333,18 @@ func TestCoordinationMessageBackupRequiresOwningBatchDeclaration(t *testing.T) {
 		{"live-only immediate variant", strings.Replace(coordimport.MessageSchemaSQL(), " DEFERRABLE INITIALLY DEFERRED", "", 1), false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			// No rows, provider operations, or retained SQL are executed. This
-			// checks the declaration emitted by the owner separately from the
-			// live writer's intentionally more permissive preflight.
-			db, err := sql.Open("sqlite", ":memory:")
-			if err != nil {
-				t.Fatal(err)
+			f := newRestoreFixture(t, coordimport.EnsureSchema)
+			if !tc.ok {
+				// Only change the empty disposable message-mapping table's
+				// declaration; exercise the actual source inventory gate.
+				if _, err := f.store.DB().ExecContext(t.Context(), "DROP TABLE coordination_import_messages"); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := f.store.DB().ExecContext(t.Context(), tc.ddl); err != nil {
+					t.Fatal(err)
+				}
 			}
-			defer db.Close()
-			if _, err := db.ExecContext(t.Context(), tc.ddl); err != nil {
-				t.Fatal(err)
-			}
-			err = validateCoordinationMessagesPhysicalSchema(t.Context(), db)
+			err := ValidateSource(t.Context(), f.dir)
 			if (err == nil) != tc.ok {
 				t.Fatalf("owning backup declaration check: %v", err)
 			}

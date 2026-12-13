@@ -62,34 +62,6 @@ func TestSharedProjectBackupRetainsHandlesAndExactSummaryHistory(t *testing.T) {
 	}
 }
 
-func TestSharedProjectBackupAcceptsPriorJobsSixAndAbsentHandlesWithoutMigration(t *testing.T) {
-	f := newRestoreFixture(t)
-	if err := restoreFixtureJobsVersion(t.Context(), f.store, 6); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := f.store.DB().Exec(`DROP TABLE project_handles;DELETE FROM metadata WHERE key='schema:project_handles'`); err != nil {
-		t.Fatal(err)
-	}
-	bundle := restoreBundle(t, f)
-	immutable := restoreTree(t, bundle.Path)
-	if _, err := Inspect(t.Context(), bundle.Path); err != nil {
-		t.Fatal(err)
-	}
-	target := filepath.Join(t.TempDir(), "old-inactive")
-	if _, err := Restore(t.Context(), bundle.Path, target); err != nil {
-		t.Fatal(err)
-	}
-	if got := generationRead(t, target, `SELECT value FROM metadata WHERE key='schema:jobs'`)[0][0]; got != "6" {
-		t.Fatal("predecessor schema changed", got)
-	}
-	if rows := generationRead(t, target, `SELECT name FROM sqlite_schema WHERE name IN ('project_handles','job_summaries','job_summary_history')`); len(rows) != 0 {
-		t.Fatal("inspection or restore migrated predecessor")
-	}
-	if !reflect.DeepEqual(immutable, restoreTree(t, bundle.Path)) {
-		t.Fatal("predecessor bundle changed")
-	}
-}
-
 func assertSharedProjectBundleRefused(t *testing.T, path string) {
 	t.Helper()
 	before := restoreTree(t, path)

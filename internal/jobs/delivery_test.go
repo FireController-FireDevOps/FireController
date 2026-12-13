@@ -621,14 +621,14 @@ func TestDeliveryStillRejectsMalformedStoredNamesAndTitles(t *testing.T) {
 
 func TestDeliveryWorkerCursorRequiresSameDisplayOrderAndRoute(t *testing.T) {
 	a := setupAPI(t)
+	if err := presentation.EnsureSchema(t.Context(), a.store); err != nil {
+		t.Fatal(err)
+	}
 	project := a.createProject("delivery-display-cursors", "synthetic/delivery-display-cursors")
 	token := a.grant(project, "delivery-display-cursors-client", "read")
 	zulu := a.createWorker(project, "Zulu")
 	alpha := a.createWorker(project, "Alpha")
 	bravo := a.createWorker(project, "Bravo")
-	if err := presentation.EnsureSchema(t.Context(), a.store); err != nil {
-		t.Fatal(err)
-	}
 	presentation.Register(a.mux, a.store)
 	projectPath := "/api/v1/projects/" + project
 	replace := func(revision int, name string, order ...string) {

@@ -259,16 +259,10 @@ func TestCoordinationImportBackupRequiresPhysicalMappingKeys(t *testing.T) {
 			target := filepath.Join(t.TempDir(), "restored")
 			_, inspectErr := Inspect(t.Context(), bundle.Path)
 			_, restoreErr := Restore(t.Context(), bundle.Path, target)
-			if kind == "equivalent_explicit_unique" {
-				if inspectErr != nil || restoreErr != nil {
-					t.Fatal("equivalent nonpartial BINARY ascending uniqueness refused", inspectErr, restoreErr)
-				}
-			} else {
-				backupCode(t, inspectErr, "backup_invalid")
-				backupCode(t, restoreErr, "backup_invalid")
-				if _, err := os.Lstat(target); !errors.Is(err, os.ErrNotExist) {
-					t.Fatal("missing physical guarantee created restore destination", err)
-				}
+			backupCode(t, inspectErr, "backup_invalid")
+			backupCode(t, restoreErr, "backup_invalid")
+			if _, err := os.Lstat(target); !errors.Is(err, os.ErrNotExist) {
+				t.Fatal("changed physical definition created restore destination", err)
 			}
 			if !reflect.DeepEqual(before, restoreTree(t, bundle.Path)) {
 				t.Fatal("physical validation changed the sealed bundle")

@@ -81,7 +81,7 @@ func TestPendingContextRejectsMissingHandlingStateInsteadOfEmptySuccess(t *testi
 }
 
 func TestPendingContextAcceptsRetainedRFC3339WireSpellings(t *testing.T) {
-	f := setupWithInboxSchema(t, inboxPredecessorForTest(7))
+	f := setup(t)
 	ids := map[string]string{}
 	for _, spelling := range []string{
 		"2026-11-02T00:00:00Z",
@@ -98,6 +98,7 @@ func TestPendingContextAcceptsRetainedRFC3339WireSpellings(t *testing.T) {
 		}
 		ids[msg.ID] = spelling
 	}
+	freezeRetainedInboxBoundaries(t, f)
 	if err := inbox.EnsureSchema(t.Context(), f.store); err != nil {
 		t.Fatal(err)
 	}

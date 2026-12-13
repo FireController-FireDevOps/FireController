@@ -369,15 +369,12 @@ func TestPrimaryFocusRaceRollbackAndExhaustion(t *testing.T) {
 	}
 }
 
-func TestPrimaryFocusRestartAndJobsThreeMigration(t *testing.T) {
+func TestPrimaryFocusRestartRetainsSelectionAndReplay(t *testing.T) {
 	a, p, token, w, _, j1, _ := primaryFixture(t)
 	path := primaryPath(p, w)
 	jobPath := "/api/v1/projects/" + p + "/jobs/" + j1
 	standing := a.call("GET", jobPath, token, "", nil).Body.String()
 	history := a.call("GET", jobPath+"/history", token, "", nil).Body.String()
-	if _, err := a.store.DB().Exec(`DROP INDEX IF EXISTS jobs_project_worker_status_order; DROP TABLE IF EXISTS job_blockers; DROP TABLE job_progress_history; DROP TABLE job_progress; DROP TABLE job_summary_history; DROP TABLE job_summaries; DROP TABLE note_revisions; DROP TABLE notes; DROP TABLE worker_pause_history; DROP TABLE worker_pause_state; DROP TABLE worker_primary_job_history;DROP TABLE worker_primary_jobs;DELETE FROM metadata WHERE key='schema:job_progress_retention';UPDATE metadata SET value='3' WHERE key='schema:jobs'`); err != nil {
-		t.Fatal(err)
-	}
 	var dbfile string
 	if err := a.store.DB().QueryRow(`SELECT file FROM pragma_database_list WHERE name='main'`).Scan(&dbfile); err != nil {
 		t.Fatal(err)
@@ -401,13 +398,13 @@ func TestPrimaryFocusRestartAndJobsThreeMigration(t *testing.T) {
 	reopen()
 	var retentionDDL string
 	if err := a.store.DB().QueryRow(`SELECT sql FROM sqlite_schema WHERE name='job_progress_history_retention'`).Scan(&retentionDDL); err != nil || retentionDDL != jobs.ProgressRetentionIndexSQL {
-		t.Fatalf("Jobs v3 migration did not recreate the canonical progress retention index: %q %v", retentionDDL, err)
+		t.Fatalf("startup did not preserve the canonical progress retention index: %q %v", retentionDDL, err)
 	}
 	if primaryRead(t, a, path, token).Revision != 0 {
-		t.Fatal("migration invented focus")
+		t.Fatal("startup invented focus")
 	}
 	if a.call("GET", jobPath, token, "", nil).Body.String() != standing || a.call("GET", jobPath+"/history", token, "", nil).Body.String() != history {
-		t.Fatal("jobs3 migration rewrote standing state")
+		t.Fatal("startup rewrote standing state")
 	}
 	original := a.call("PUT", path, token, "restart-key", primaryRequest(0, j1))
 	progressOK(t, original, 200)

@@ -18,34 +18,33 @@ const presentationWorkerDisplayNameIndex = "workers_project_display_name"
 const presentationWorkerDisplayNameIndexDefinition = presentationWorkerDisplayNameIndex + ` ON workers(project_id,lower(name),id)`
 const workerDisplayOrderDomain = "worker_display_order"
 
-// PresentationWorkerDisplayNameIndexSQL is the optional Presentation v2
-// ordering index. Startup, backup inspection and the owner share its exact DDL.
+// PresentationWorkerDisplayNameIndexSQL defines the worker display order shared by readers and backups.
 const PresentationWorkerDisplayNameIndexSQL = `CREATE INDEX ` + presentationWorkerDisplayNameIndexDefinition
 
-// PresentationWorkerDisplayNameIndexInstallSQL also adopts the exact index
-// from an older Presentation v2/v3 store. Validate the name/layout first.
-const PresentationWorkerDisplayNameIndexInstallSQL = `CREATE INDEX IF NOT EXISTS ` + presentationWorkerDisplayNameIndexDefinition
-
-func (s *Store) ensureWorkerDisplayOrder(ctx context.Context) error {
-	return s.EnsureSchemaWithCompatibility(ctx, workerDisplayOrderDomain, [][]string{{PresentationWorkerDisplayNameIndexInstallSQL}},
-		func(ctx context.Context, conn *sql.Conn, version int) error {
-			var presentationAlreadyIndexed bool
-			if version == 0 {
-				if err := conn.QueryRowContext(ctx, `SELECT EXISTS(
-					SELECT 1 FROM metadata WHERE key='schema:project_presentation' AND value IN ('2','3'))`).Scan(&presentationAlreadyIndexed); err != nil {
-					return storageError(err)
-				}
-			}
-			return ValidateWorkerDisplayOrderIndex(ctx, conn, version == 1 || presentationAlreadyIndexed)
-		},
-		func(ctx context.Context, conn *sql.Conn) error {
-			return ValidateWorkerDisplayOrderIndex(ctx, conn, true)
-		})
+var workerDisplayOrderSchema = []SchemaObject{
+	{Type: "index", Name: presentationWorkerDisplayNameIndex, Table: "workers", SQL: PresentationWorkerDisplayNameIndexSQL},
 }
 
-// ValidateWorkerDisplayOrderIndex rejects a reserved name with other DDL, or
-// a stamped index that is absent. IF NOT EXISTS may only adopt this layout.
-func ValidateWorkerDisplayOrderIndex(ctx context.Context, q workerSchemaReader, required bool) error {
+func (s *Store) ensureWorkerDisplayOrder(ctx context.Context) error {
+	return s.EnsureCurrentSchemaWithInstall(ctx, workerDisplayOrderDomain, 1, workerDisplayOrderSchema,
+		func(actual, expected string) bool { return actual == expected },
+		func(ctx context.Context, conn *sql.Conn) error {
+			// Presentation v3 already relies on this Core-owned stamp and index.
+			// Installation is still inside the exclusive rollback boundary.
+			version, err := readDomainSchemaVersion(ctx, conn, "schema:project_presentation", 3)
+			if err != nil {
+				return err
+			}
+			if version == 3 {
+				return Fail("schema_invalid", "Installed Presentation requires the stamped worker display name index.", 500)
+			}
+			return nil
+		}, nil)
+}
+
+// ValidateWorkerDisplayOrderIndex requires the exact index when present is
+// true and an unoccupied reserved name otherwise.
+func ValidateWorkerDisplayOrderIndex(ctx context.Context, q workerSchemaReader, present bool) error {
 	var matching, exact int
 	err := q.QueryRowContext(ctx, `SELECT count(*), coalesce(sum(
 		CASE WHEN type='index' AND name=? AND tbl_name='workers'
@@ -55,7 +54,7 @@ func ValidateWorkerDisplayOrderIndex(ctx context.Context, q workerSchemaReader, 
 	if err != nil {
 		return storageError(err)
 	}
-	if (matching != 1 || exact != 1) && (required || matching != 0) {
+	if present && (matching != 1 || exact != 1) || !present && matching != 0 {
 		return Fail("schema_invalid", "Worker display name index is unavailable.", 500)
 	}
 	return nil

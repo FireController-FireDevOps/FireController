@@ -69,13 +69,13 @@ func TestCoreWorkerDisplayIndexStartupPreservesBothCursorKinds(t *testing.T) {
 
 func TestWorkerDisplayOrderWithoutPresentationRowSkipsEmptyRetainedID(t *testing.T) {
 	f := setup(t)
+	if err := presentation.EnsureSchema(t.Context(), f.store); err != nil {
+		t.Fatal(err)
+	}
 	project := f.project(t, "owner/one")
 	alpha := f.worker(t, project, "Alpha")
 	zulu := f.worker(t, project, "Zulu")
 	middle := f.worker(t, project, "Middle")
-	if err := presentation.EnsureSchema(t.Context(), f.store); err != nil {
-		t.Fatal(err)
-	}
 	var count int
 	if err := f.store.DB().QueryRowContext(t.Context(), `SELECT count(*) FROM project_presentations WHERE project_id=?`, project).Scan(&count); err != nil || count != 0 {
 		t.Fatalf("expected implicit presentation, got %d rows: %v", count, err)

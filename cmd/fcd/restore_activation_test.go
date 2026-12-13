@@ -22,6 +22,7 @@ import (
 	"github.com/benhook1013/FireController/internal/core"
 	"github.com/benhook1013/FireController/internal/inbox"
 	"github.com/benhook1013/FireController/internal/jobs"
+	"github.com/benhook1013/FireController/internal/presentation"
 	"github.com/benhook1013/FireController/internal/reviewexec"
 	"github.com/benhook1013/FireController/internal/reviewprocess"
 	"github.com/benhook1013/FireController/internal/reviewprovider"
@@ -76,7 +77,7 @@ func newActivationCommandFixture(t *testing.T) activationCommandFixture {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { s.Close() })
-	for _, ensure := range []func(context.Context, *core.Store) error{jobs.EnsureSchema, inbox.EnsureSchema, reviews.EnsureSchema, reviewexec.EnsureSchema} {
+	for _, ensure := range []func(context.Context, *core.Store) error{jobs.EnsureSchema, inbox.EnsureSchema, presentation.EnsureSchema, reviews.EnsureSchema, reviewexec.EnsureSchema} {
 		if err = ensure(t.Context(), s); err != nil {
 			t.Fatal(err)
 		}

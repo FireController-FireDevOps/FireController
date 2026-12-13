@@ -24,7 +24,7 @@ func TestPreparedReplySnapshotRequiresParentParticipantPair(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	validate := func() error { return inbox.ValidateSnapshot(ctx, db, inbox.WorkerCreationSchemaVersion) }
+	validate := func() error { return inbox.ValidateSnapshot(ctx, db) }
 	if err := validate(); err != nil {
 		t.Fatal("reverse-direction prepared reply should survive validation:", err)
 	}
@@ -72,7 +72,7 @@ func TestPreparedReplySnapshotAcrossNativeReplyAndRoot(t *testing.T) {
 	if err := inbox.ValidatePreparedMessageSnapshot(ctx, db, f.a, leafID, root.ConversationID, reply.ID, leaf); err != nil {
 		t.Fatal("prepared reply did not retain its native parent:", err)
 	}
-	if err := inbox.ValidateSnapshot(ctx, db, inbox.WorkerCreationSchemaVersion); err != nil {
+	if err := inbox.ValidateSnapshot(ctx, db); err != nil {
 		t.Fatal("valid prepared reply, native reply, and native root were rejected:", err)
 	}
 }

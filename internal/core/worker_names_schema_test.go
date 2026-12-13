@@ -1,6 +1,7 @@
 package core
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"os"
@@ -492,5 +493,60 @@ func TestPredecessorWorkerDefinitionOnlyAllowsSupportedConstraints(t *testing.T)
 		if predecessorWorkerDefinitionMatches(definition) {
 			t.Fatal("unpreserved constraint accepted")
 		}
+	}
+}
+
+func TestWorkerDisplayOrderInitialInstallRequiresNoPresentationDependency(t *testing.T) {
+	for _, tc := range []struct {
+		name, presentation, want string
+	}{
+		{name: "fresh core install"},
+		{name: "presentation already depends on index", presentation: "3", want: "schema_invalid"},
+		{name: "invalid presentation stamp", presentation: "03", want: "schema_invalid"},
+		{name: "newer presentation stamp", presentation: "4", want: "schema_unsupported"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			store, err := Open(ctx, filepath.Join(t.TempDir(), "private"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer store.Close()
+			err = store.BackgroundWrite(ctx, func(ctx context.Context, tx *sql.Tx) error {
+				if _, err := tx.ExecContext(ctx, "DROP INDEX workers_project_display_name"); err != nil {
+					return err
+				}
+				if _, err := tx.ExecContext(ctx, "DELETE FROM metadata WHERE key='schema:worker_display_order'"); err != nil {
+					return err
+				}
+				if tc.presentation == "" {
+					return nil
+				}
+				_, err := tx.ExecContext(ctx, "INSERT INTO metadata(key,value) VALUES('schema:project_presentation',?)", tc.presentation)
+				return err
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = store.ensureWorkerDisplayOrder(ctx)
+			if tc.want == "" {
+				if err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				var failure *Error
+				if !errors.As(err, &failure) || failure.Code != tc.want {
+					t.Fatalf("got %v, want %s", err, tc.want)
+				}
+			}
+			wantPresent := tc.want == ""
+			if err := ValidateWorkerDisplayOrderIndex(ctx, store.DB(), wantPresent); err != nil {
+				t.Fatal(err)
+			}
+			var stamped bool
+			if err := store.DB().QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM metadata WHERE key='schema:worker_display_order')").Scan(&stamped); err != nil || stamped != wantPresent {
+				t.Fatalf("worker display order stamp: got %v, want %v, err=%v", stamped, wantPresent, err)
+			}
+		})
 	}
 }

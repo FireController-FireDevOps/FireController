@@ -190,28 +190,25 @@ func TestSummaryAuthorizationValidationCASAndRollback(t *testing.T) {
 	}
 }
 
-func TestSummarySchemaUpgradeConservesPrivateRows(t *testing.T) {
+func TestSummarySchemaStartupPreservesPrivateRows(t *testing.T) {
 	a, _, token, _, base := progressFixture(t)
 	before := a.call("GET", base, token, "", nil).Body.String()
 	history := a.call("GET", base+"/history", token, "", nil).Body.String()
-	if _, err := a.store.DB().Exec(`DROP INDEX IF EXISTS jobs_project_worker_status_order; DROP TABLE IF EXISTS job_blockers; DROP TABLE job_progress_history; DROP TABLE job_progress; DROP TABLE job_summary_history;DROP TABLE job_summaries; DELETE FROM metadata WHERE key='schema:job_progress_retention'; UPDATE metadata SET value='6' WHERE key='schema:jobs'`); err != nil {
-		t.Fatal(err)
-	}
 	if err := jobs.EnsureSchema(context.Background(), a.store); err != nil {
 		t.Fatal(err)
 	}
 	if a.call("GET", base, token, "", nil).Body.String() != before || a.call("GET", base+"/history", token, "", nil).Body.String() != history {
-		t.Fatal("schema7 rewrote private data")
+		t.Fatal("startup rewrote private data")
 	}
 	if s := summaryRead(t, a, base, token); s.Revision != 0 || s.Title != "" || s.Body != "" {
 		t.Fatal(s)
 	}
-	var version string
-	if err := a.store.DB().QueryRow(`SELECT value FROM metadata WHERE key='schema:jobs'`).Scan(&version); err != nil || version != "10" {
+	var version int
+	if err := a.store.DB().QueryRow(`SELECT value FROM metadata WHERE key='schema:jobs'`).Scan(&version); err != nil || version != jobs.SchemaVersion {
 		t.Fatal(version, err)
 	}
 	var retentionDDL string
 	if err := a.store.DB().QueryRow(`SELECT sql FROM sqlite_schema WHERE name='job_progress_history_retention'`).Scan(&retentionDDL); err != nil || retentionDDL != jobs.ProgressRetentionIndexSQL {
-		t.Fatal("progress retention index missing after v6 upgrade", retentionDDL, err)
+		t.Fatal("progress retention index missing after restart", retentionDDL, err)
 	}
 }

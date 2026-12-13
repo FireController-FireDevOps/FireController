@@ -18,10 +18,12 @@ import (
 
 	"github.com/benhook1013/FireController/internal/apiroutes"
 	"github.com/benhook1013/FireController/internal/backup"
+	"github.com/benhook1013/FireController/internal/coordimport"
 	"github.com/benhook1013/FireController/internal/core"
 	"github.com/benhook1013/FireController/internal/inbox"
 	"github.com/benhook1013/FireController/internal/instancehealth"
 	"github.com/benhook1013/FireController/internal/jobs"
+	"github.com/benhook1013/FireController/internal/opvars"
 	"github.com/benhook1013/FireController/internal/presentation"
 	"github.com/benhook1013/FireController/internal/projectmap"
 	"github.com/benhook1013/FireController/internal/publicsite"
@@ -29,6 +31,7 @@ import (
 	"github.com/benhook1013/FireController/internal/reviewruntime"
 	"github.com/benhook1013/FireController/internal/reviews"
 	"github.com/benhook1013/FireController/internal/server"
+	"github.com/benhook1013/FireController/internal/tracking"
 	"github.com/benhook1013/FireController/internal/webui"
 )
 
@@ -171,6 +174,12 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) (exitCode
 	if err = inbox.EnsureSchema(ctx, store); err != nil {
 		diagnosticError(stderr, err)
 		return 3
+	}
+	for _, ensure := range []func(context.Context, *core.Store) error{inbox.EnsureRolesSchema, coordimport.EnsureSchema, opvars.EnsureSchema, tracking.EnsureSchema} {
+		if err = ensure(ctx, store); err != nil {
+			diagnosticError(stderr, err)
+			return 3
+		}
 	}
 	if err = reviews.EnsureSchema(ctx, store); err != nil {
 		diagnosticError(stderr, err)

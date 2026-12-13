@@ -406,13 +406,13 @@ func TestWorkerFirstPageBindsOrdinaryPresentationRevision(t *testing.T) {
 
 func TestWorkerListRetainsStableLegacyPagesWhenAppearanceIsUnavailable(t *testing.T) {
 	f := setup(t)
+	if err := presentation.EnsureSchema(t.Context(), f.store); err != nil {
+		t.Fatal(err)
+	}
 	project := f.project(t, "owner/one")
 	ids := []string{f.worker(t, project, "one"), f.worker(t, project, "two")}
 	slices.Sort(ids)
 	if _, err := f.store.DB().ExecContext(t.Context(), `UPDATE workers SET name=CASE WHEN id=? THEN 'Zulu' ELSE 'Alpha' END WHERE project_id=?`, ids[0], project); err != nil {
-		t.Fatal(err)
-	}
-	if err := presentation.EnsureSchema(t.Context(), f.store); err != nil {
 		t.Fatal(err)
 	}
 	path := "/api/v1/projects/" + project + "/workers?limit=1"

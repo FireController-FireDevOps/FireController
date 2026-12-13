@@ -28,10 +28,7 @@ import (
 
 func presentationClientFixture(t *testing.T) *mutationFixture {
 	t.Helper()
-	f := newMutationFixture(t)
-	if e := presentation.EnsureSchema(t.Context(), f.store); e != nil {
-		t.Fatal(e)
-	}
+	f := newMutationFixture(t, presentation.EnsureSchema)
 	mux := http.NewServeMux()
 	mux.Handle("/", f.handler)
 	presentation.Register(mux, f.store)

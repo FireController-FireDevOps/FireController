@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"path/filepath"
 	"testing"
 
 	"github.com/benhook1013/FireController/internal/core"
@@ -32,9 +33,9 @@ func TestJobsInventoryOperationalReadFailureIsUnavailable(t *testing.T) {
 			t.Fatalf("error %v want %s", err, want)
 		}
 	}
-	requireCode(validateJobsOwnedRows(ctx, tx, map[string]int{"jobs": 7}), "backup_unavailable")
-	requireCode(validateJobsOwnedSchema(ctx, tx, map[string]int{"jobs": 7}), "backup_unavailable")
-	requireCode(validateDomainPhysicalSchemaMode(ctx, tx, true, jobs.BackupOwnedMigrationSQL(9), false, jobsInventoryReadError, "job_blockers"), "backup_unavailable")
+	requireCode(validateJobsOwnedRows(ctx, tx, map[string]int{"jobs": jobs.SchemaVersion, jobs.ProgressRetentionDomain: 1, jobs.AssignmentProvenanceDomain: 1}), "backup_unavailable")
+	requireCode(validateJobsOwnedSchema(ctx, tx, map[string]int{"jobs": jobs.SchemaVersion, jobs.ProgressRetentionDomain: 1, jobs.AssignmentProvenanceDomain: 1}), "backup_unavailable")
+	requireCode(validatedSchemaInventoryError(ctx, jobs.ValidateCurrentJobsSchema(ctx, tx)), "backup_unavailable")
 	requireCode(validateJobAssignmentPhysicalSchema(ctx, tx), "backup_unavailable")
 	layoutErr := jobs.ValidateAssignmentProvenanceLayoutForBackup(ctx, tx)
 	if !errors.Is(layoutErr, sql.ErrTxDone) {
@@ -68,4 +69,40 @@ func TestJobAssignmentPhysicalSchemaDistinguishesInvalidFromUnavailable(t *testi
 	cancelled, cancel := context.WithCancel(ctx)
 	cancel()
 	requireCode(cancelled, "backup_unavailable", 503)
+}
+
+func TestJobsSchemaInventoryAcceptsCleanAbsentAndCurrentJobs(t *testing.T) {
+	ctx := t.Context()
+	s, err := core.Open(ctx, filepath.Join(t.TempDir(), "fresh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if err := validateJobsOwnedSchema(ctx, s.DB(), map[string]int{}); err != nil {
+		t.Fatal("clean absent Jobs domain", err)
+	}
+	if err := jobs.EnsureSchema(ctx, s); err != nil {
+		t.Fatal("install current Jobs domain", err)
+	}
+	if err := validateJobsOwnedSchema(ctx, s.DB(), map[string]int{
+		"jobs": jobs.SchemaVersion, jobs.ProgressRetentionDomain: 1, jobs.AssignmentProvenanceDomain: 1,
+	}); err != nil {
+		t.Fatal("current Jobs domain", err)
+	}
+}
+
+func TestAbsentJobsReservesAssignmentProvenanceNamesAcrossKinds(t *testing.T) {
+	ctx := t.Context()
+	s, err := core.Open(ctx, filepath.Join(t.TempDir(), "fresh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if err := validateJobsOwnedSchema(ctx, s.DB(), map[string]int{}); err != nil {
+		t.Fatal("clean absent Jobs domain", err)
+	}
+	if _, err := s.DB().ExecContext(ctx, "CREATE INDEX JOB_ASSIGNMENT_PROVENANCE_EVENT ON projects(id)"); err != nil {
+		t.Fatal(err)
+	}
+	backupCode(t, validateJobsOwnedSchema(ctx, s.DB(), map[string]int{}), "backup_invalid")
 }
