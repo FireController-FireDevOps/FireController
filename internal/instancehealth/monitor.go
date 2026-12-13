@@ -60,6 +60,7 @@ type Monitor struct {
 	mu           sync.Mutex
 	unknownSince map[string]time.Time
 	memoryHigh   int
+	memoryDir    string
 	lastTestPush time.Time
 
 	// Serialize recovery pagination and publish its checkpoint only after
@@ -71,9 +72,6 @@ type Monitor struct {
 func New(store *core.Store, config Config) *Monitor {
 	if config.Now == nil {
 		config.Now = time.Now
-	}
-	if config.CgroupDir == "" {
-		config.CgroupDir = daemonCgroupDir()
 	}
 	if config.Report == nil {
 		config.Report = func(error) {}
@@ -326,14 +324,25 @@ func (m *Monitor) disk() finding {
 }
 
 func (m *Monitor) memory() finding {
+	return m.memoryWithCgroup(daemonCgroupDir)
+}
+
+func (m *Monitor) memoryWithCgroup(resolve func() string) finding {
+	dir := m.config.CgroupDir
+	if dir == "" {
+		dir = resolve()
+	}
 	f := finding{kind: "memory_high", keep: map[string]bool{}}
 	var used, limit uint64
 	var err error
-	if m.config.CgroupDir != "" {
-		used, limit, err = cgroupMemory(m.config.CgroupDir)
+	if dir != "" {
+		used, limit, err = cgroupMemory(dir)
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if dir != m.memoryDir {
+		m.memoryDir, m.memoryHigh = dir, 0
+	}
 	if err != nil || limit == 0 {
 		// A gap breaks the consecutive-sample streak, but an unevaluated
 		// finding must leave any existing issue open.

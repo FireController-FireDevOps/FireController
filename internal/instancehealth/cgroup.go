@@ -73,6 +73,21 @@ func resolveCgroupV2(membership, mounts string) string {
 		return ""
 	}
 
+	mountsByPath := make(map[mountPath]string, len(mountsByID))
+	for _, mount := range mountsByID {
+		parent := mount.parent
+		if mountsByID[parent].id == "" || parent == mount.id && mount.point == "/" {
+			// The parent of the namespace root may be outside the
+			// process's root and absent from mountinfo.
+			parent = ""
+		}
+		key := mountPath{parent: parent, point: mount.point}
+		if _, exists := mountsByPath[key]; exists {
+			mountsByPath[key] = "" // Ambiguous only if lookup reaches this edge.
+		} else {
+			mountsByPath[key] = mount.id
+		}
+	}
 	dir, bestRoot, device := "", "", ""
 	ambiguous := false
 	for _, mount := range mountsByID {
@@ -81,7 +96,7 @@ func resolveCgroupV2(membership, mounts string) string {
 		}
 		relative := strings.TrimPrefix(strings.TrimPrefix(group, mount.root), "/")
 		candidate := path.Join(mount.point, relative)
-		if !visibleCgroupMount(candidate, mount, mountsByID) {
+		if !visibleCgroupMount(candidate, mount.id, mountsByPath) {
 			continue
 		}
 		switch {
@@ -110,28 +125,43 @@ func withinCgroupPath(child, parent string) bool {
 	return parent == "/" || child == parent || strings.HasPrefix(child, parent+"/")
 }
 
-func visibleCgroupMount(dir string, mount cgroupMount, mounts map[string]cgroupMount) bool {
-	// A covering mount is harmless only if it is already on this mount's
-	// kernel ancestry. A competing or nested mount can change what the
-	// daemon sees at our resolved directory or the three sampled files.
-	ancestors := make(map[string]bool)
-	for current := mount; current.id != ""; current = mounts[current.parent] {
-		if ancestors[current.id] {
-			return false
+type mountPath struct{ parent, point string }
+
+func visibleCgroupMount(dir, want string, mounts map[mountPath]string) bool {
+	// Walk pathname prefixes the way mount lookup does. A child of a
+	// covered lower mount is unreachable even if mountinfo still lists it.
+	cross := func(mount, point string) (string, bool) {
+		for range len(mounts) + 1 {
+			next, ok := mounts[mountPath{parent: mount, point: point}]
+			if !ok {
+				return mount, true
+			}
+			if next == "" {
+				return "", false
+			}
+			mount = next
 		}
-		ancestors[current.id] = true
-		if current.parent == current.id && current.point == "/" {
-			break // The namespace mount tree root may name itself as parent.
+		return "", false
+	}
+	current, ok := cross("", "/")
+	if !ok {
+		return false
+	}
+	point := "/"
+	if dir != "/" {
+		for part := range strings.SplitSeq(strings.TrimPrefix(dir, "/"), "/") {
+			point = path.Join(point, part)
+			current, ok = cross(current, point)
+			if !ok {
+				return false
+			}
 		}
 	}
-	for id, other := range mounts {
-		if ancestors[id] {
-			continue
-		}
-		if withinCgroupPath(dir, other.point) ||
-			other.point == path.Join(dir, "memory.max") ||
-			other.point == path.Join(dir, "memory.current") ||
-			other.point == path.Join(dir, "memory.stat") {
+	if current != want {
+		return false
+	}
+	for _, file := range []string{"memory.max", "memory.current", "memory.stat"} {
+		if mount, ok := cross(current, path.Join(dir, file)); !ok || mount != current {
 			return false
 		}
 	}

@@ -117,3 +117,33 @@ func TestCgroupMemoryBracketsStatisticsAndBoundsRetry(t *testing.T) {
 		})
 	}
 }
+
+func TestMemorySamplesCurrentCgroupAndPreservesExplicitOverride(t *testing.T) {
+	first, second := t.TempDir(), t.TempDir()
+	for _, dir := range []string{first, second} {
+		for name, value := range map[string]string{"memory.max": "1610", "memory.current": "1587", "memory.stat": "anon 1587\n"} {
+			if err := os.WriteFile(filepath.Join(dir, name), []byte(value), 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	m := &Monitor{}
+	current, reads := first, 0
+	resolve := func() string { reads++; return current }
+	for range memoryWarnTicks - 1 {
+		if got := m.memoryWithCgroup(resolve); !got.ok || len(got.problems) != 0 {
+			t.Fatalf("first group warned early: %+v", got)
+		}
+	}
+	current = second
+	if got := m.memoryWithCgroup(resolve); !got.ok || len(got.problems) != 0 || m.memoryHigh != 1 || reads != memoryWarnTicks {
+		t.Fatalf("new group inherited the previous group's streak: %+v, reads=%d", got, reads)
+	}
+	explicit := &Monitor{config: Config{CgroupDir: first}}
+	if got := explicit.memoryWithCgroup(func() string {
+		t.Fatal("an explicit cgroup override must not resolve process membership")
+		return ""
+	}); !got.ok || len(got.problems) != 0 {
+		t.Fatalf("explicit override did not sample: %+v", got)
+	}
+}
