@@ -2120,10 +2120,8 @@ func validateSnapshotContentMode(ctx context.Context, dataDir string, m Manifest
 			return schemaInventoryError(ctx)
 		}
 	}
-	if versions[reviews.QueueMembershipDomain] > 0 {
-		if err := reviews.ValidateQueueMembershipSnapshot(ctx, tx, versions["review_execution"] > 0); err != nil {
-			return schemaInventoryError(ctx)
-		}
+	if err := validateQueueMembershipInventory(ctx, tx, versions[reviews.QueueMembershipDomain] > 0, versions["review_execution"] > 0); err != nil {
+		return err
 	}
 	// Even a database without this optional ledger must not claim a
 	// retry in its existing execution history.
@@ -3371,6 +3369,22 @@ func coordinationImportInventoryError(ctx context.Context, err error) error {
 		return unavailable()
 	}
 	return invalid()
+}
+
+func validateQueueMembershipInventory(ctx context.Context, db sqlReader, stamped, configurations bool) error {
+	var err error
+	if stamped {
+		err = reviews.ValidateQueueMembershipSnapshot(ctx, db, configurations)
+	} else if configurations {
+		err = reviews.ValidateInlineQueueConfigurationSnapshot(ctx, db)
+	}
+	if errors.Is(err, reviews.ErrQueueMembershipInconsistent) {
+		return schemaInventoryError(ctx)
+	}
+	if err != nil {
+		return unavailable()
+	}
+	return nil
 }
 
 func schemaInventoryError(ctx context.Context) error {
