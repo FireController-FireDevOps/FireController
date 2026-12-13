@@ -3,6 +3,7 @@ package core
 import (
 	"context"
 	"database/sql"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -110,14 +111,22 @@ func TestRetainedProjectBareColumnByteCountsKeepOrdinaryUTF16Chunks(t *testing.T
 			if err = db.QueryRowContext(ctx, `SELECT length(CAST(id AS BLOB)),octet_length(id) FROM projects`).Scan(&stored, &metadata); err != nil || stored != metadata || stored <= projectHandleChunkBytes {
 				t.Fatal("fixture did not exercise equivalent wide byte counts", stored, metadata, err)
 			}
-			// A second ordinary, short project sorts after the wide project.
+			// Fill exactly one batch with ordinary keys after the wide one.
+			// If the continuation skips any row the short page ends before
+			// the validator can emit a further seek from the last key.
+			for i := 0; i < projectHandleIDScanBatchSize-1; i++ {
+				if _, err := db.ExecContext(ctx, `INSERT INTO projects VALUES(?,'Ordinary project')`,
+					fmt.Sprintf("next-%04d", i)); err != nil {
+					t.Fatal(err)
+				}
+			}
 			if _, err := db.ExecContext(ctx, `INSERT INTO projects VALUES(?,'Successor')`, ordinaryUTF16ProjectID); err != nil {
 				t.Fatal(err)
 			}
 			reader := &retainedProjectContinuationReader{DB: db}
 			order := retainedProjectByteOrder(encoding)
-			if valid, err := validateRetainedUTF16ProjectIDs(ctx, reader, order); err != nil || !valid || !reader.continued {
-				t.Fatal("ordinary project validation did not resume after the wide key", valid, reader.continued, err)
+			if valid, err := validateRetainedUTF16ProjectIDs(ctx, reader, order); err != nil || !valid || reader.lastSeek != ordinaryUTF16ProjectID {
+				t.Fatal("ordinary project validation did not resume after the wide key", valid, reader.lastSeek, err)
 			}
 		})
 	}
@@ -127,12 +136,13 @@ func TestRetainedProjectBareColumnByteCountsKeepOrdinaryUTF16Chunks(t *testing.T
 // plan or manufacturing invalid retained identities.
 type retainedProjectContinuationReader struct {
 	*sql.DB
-	wideRead, continued bool
+	wideRead bool
+	lastSeek string
 }
 
 func (r *retainedProjectContinuationReader) QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error) {
-	if r.wideRead {
-		r.continued = true
+	if r.wideRead && strings.Contains(query, "WHERE p.id>?") && len(args) == 4 {
+		r.lastSeek, _ = args[2].(string)
 	}
 	if strings.Contains(query, "WITH RECURSIVE offsets") {
 		r.wideRead = true
