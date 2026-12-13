@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 	"unicode"
+	"unicode/utf8"
 )
 
 // Watched branches are the branches of a project's repository whose CI the
@@ -31,7 +32,7 @@ type WatchedBranches struct {
 
 // ValidBranchName accepts a plain Git branch name (no refs/heads/ prefix).
 func ValidBranchName(value string) bool {
-	if value == "" || len(value) > 200 || strings.HasPrefix(value, "-") || strings.HasPrefix(value, "refs/") || strings.HasSuffix(value, ".") || strings.Contains(value, "..") || strings.Contains(value, "@{") || value == "@" {
+	if value == "" || len(value) > 200 || !utf8.ValidString(value) || strings.HasPrefix(value, "-") || strings.HasPrefix(value, "refs/") || strings.HasSuffix(value, ".") || strings.Contains(value, "..") || strings.Contains(value, "@{") || value == "@" {
 		return false
 	}
 	if strings.IndexFunc(value, func(r rune) bool {

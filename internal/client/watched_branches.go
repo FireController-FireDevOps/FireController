@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 )
 
 // WatchedBranches is a project's list of branches whose head CI the instance
@@ -25,7 +26,7 @@ type ReplaceWatchedBranchesRequest struct {
 
 // ValidWatchedBranch mirrors the service's plain branch name check.
 func ValidWatchedBranch(value string) bool {
-	if value == "" || len(value) > 200 || strings.HasPrefix(value, "-") || strings.HasPrefix(value, "refs/") || strings.HasSuffix(value, ".") || strings.Contains(value, "..") || strings.Contains(value, "@{") || value == "@" {
+	if value == "" || len(value) > 200 || !utf8.ValidString(value) || strings.HasPrefix(value, "-") || strings.HasPrefix(value, "refs/") || strings.HasSuffix(value, ".") || strings.Contains(value, "..") || strings.Contains(value, "@{") || value == "@" {
 		return false
 	}
 	if strings.IndexFunc(value, func(r rune) bool {

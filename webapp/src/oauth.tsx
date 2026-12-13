@@ -4,6 +4,7 @@ import flameEmber from './flame-ember.svg?no-inline';
 import './oauth.css';
 import { RelativeTime } from './relative-time';
 import { LatestReload, workerDraftFromProject } from './oauth-editor-state';
+import { consentSelectionLimits } from './oauth-consent-limits';
 
 // These pages use only the browser-wide sign-in cookie: no tab selector, no
 // credential and no project binding. The service rechecks management access.
@@ -159,7 +160,8 @@ export function OAuthConsent() {
   const update = (id: string, change: Partial<Choice>) =>
     setChoices((previous) => ({ ...previous, [id]: { ...previous[id], ...change } }));
   const selected = Object.entries(choices).filter(([, choice]) => choice.selected);
-  const ready = selected.length > 0 && selected.every(([, choice]) => choice.all || choice.workers.length > 0);
+  const limits = consentSelectionLimits(selected);
+  const ready = limits.ready;
 
   async function decide(decision: 'approve' | 'deny', event?: FormEvent) {
     event?.preventDefault();
@@ -267,6 +269,17 @@ export function OAuthConsent() {
                   );
                 })}
               </fieldset>
+            )}
+            {(limits.tooManyProjects || limits.workerLimitProjects.length > 0) && (
+              <div className="notice" role="alert">
+                {limits.tooManyProjects && <p>Select at most {limits.maxProjects} projects.</p>}
+                {limits.workerLimitProjects.map((id) => (
+                  <p key={id}>
+                    Select at most {limits.maxWorkers} individual workers in{' '}
+                    {(view.projects ?? []).find((project) => project.id === id)?.name ?? id}, or select All workers.
+                  </p>
+                ))}
+              </div>
             )}
             <p className="oauth-actions">
               <button type="submit" className="primary" disabled={busy || !ready}>

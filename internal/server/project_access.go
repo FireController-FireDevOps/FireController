@@ -375,7 +375,9 @@ func (a *api) writeWatchedBranches(w http.ResponseWriter, r *http.Request) {
 		ExpectedRevision *int64   `json:"expected_revision"`
 		Branches         []string `json:"branches"`
 	}
-	if err = core.ReadJSONLimit(w, r, &request, 8192); err != nil {
+	// Ten 200-byte names can require 12,000 bytes of JSON text before the
+	// request envelope when the encoder escapes allowed ASCII characters.
+	if err = core.ReadJSONLimit(w, r, &request, 16<<10); err != nil {
 		core.WriteError(w, err)
 		return
 	}
