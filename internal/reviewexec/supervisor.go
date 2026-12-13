@@ -339,6 +339,28 @@ func (e *Engine) scanPendingWithQuotaBudget(ctx context.Context, probeDrafts boo
 	AND NOT EXISTS (SELECT 1 FROM review_execution_config latest WHERE latest.project_id=o.project_id AND latest.revision=(SELECT MAX(revision) FROM review_execution_config WHERE project_id=o.project_id) AND json_valid(latest.body_json) AND json_extract(latest.body_json,'$.paused')=1)
 	AND NOT EXISTS (SELECT 1 FROM review_execution_reservations r WHERE r.provider=i.provider AND r.account=i.account AND r.action_class=o.channel AND o.channel='hosted' AND r.repository_id=p.github_repository_id)
 	AND NOT EXISTS (SELECT 1 FROM review_execution_reservations r WHERE r.provider=i.provider AND r.repository_id=p.github_repository_id AND r.pull_number=o.pull_number AND r.action_class=o.channel)`
+	// Read the same indexed eligibility predicate for every raw cursor row.
+	// Reuse its prepared statement in this snapshot; compiling the joined
+	// predicate per busy row can consume the budget before later accounts.
+	var filterStmt *sql.Stmt
+	defer func() {
+		if filterStmt != nil {
+			_ = filterStmt.Close()
+		}
+	}()
+	filterArgs := append(args, "")
+	filterCandidate := func(operation string) error {
+		if filterStmt == nil {
+			var err error
+			filterStmt, err = tx.PrepareContext(ctx, `SELECT id FROM (`+query+` AND o.id=?)`)
+			if err != nil {
+				return err
+			}
+		}
+		filterArgs[len(filterArgs)-1] = operation
+		var eligible string
+		return filterStmt.QueryRowContext(ctx, filterArgs...).Scan(&eligible)
+	}
 	type configurationSnapshot struct {
 		configuration Configuration
 		revision      int64
@@ -431,9 +453,7 @@ func (e *Engine) scanPendingWithQuotaBudget(ctx context.Context, probeDrafts boo
 			e.draftProbeMu.Lock()
 			e.draftProbeCursor = draft.ID
 			e.draftProbeMu.Unlock()
-			var eligible string
-			filterArgs := append(append([]any(nil), args...), draft.ID)
-			err := tx.QueryRowContext(ctx, `SELECT id FROM (`+query+` AND o.id=?)`, filterArgs...).Scan(&eligible)
+			err := filterCandidate(draft.ID)
 			if errors.Is(err, sql.ErrNoRows) {
 				continue
 			}
@@ -493,9 +513,7 @@ func (e *Engine) scanPendingWithQuotaBudget(ctx context.Context, probeDrafts boo
 		if channel == "cli" && reason == cliDraftWait {
 			continue
 		}
-		var eligible string
-		filterArgs := append(append([]any(nil), args...), operation)
-		filterErr := tx.QueryRowContext(ctx, `SELECT id FROM (`+query+` AND o.id=?)`, filterArgs...).Scan(&eligible)
+		filterErr := filterCandidate(operation)
 		if errors.Is(filterErr, sql.ErrNoRows) {
 			e.finishPendingCandidateValidation(worker, position)
 			continue
