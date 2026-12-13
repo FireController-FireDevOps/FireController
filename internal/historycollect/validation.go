@@ -87,11 +87,17 @@ func ValidateSnapshot(ctx context.Context, tx *sql.Tx) error {
 			return err
 		}
 		r, err := readOperation(ctx, tx, project, id)
-		if err != nil || !operationPattern.MatchString(id) || r.RepositoryID < 1 || r.actor == "" || r.worker == "" || !validTime(r.CreatedAt) || !validTime(r.UpdatedAt) {
+		if err != nil {
+			return err
+		}
+		if !operationPattern.MatchString(id) || r.RepositoryID < 1 || r.actor == "" || r.worker == "" || !validTime(r.CreatedAt) || !validTime(r.UpdatedAt) {
 			return storageError()
 		}
 		var repositoryID int64
-		if err := tx.QueryRowContext(ctx, `SELECT github_repository_id FROM projects WHERE id=?`, project).Scan(&repositoryID); err != nil || repositoryID != r.RepositoryID {
+		if err := tx.QueryRowContext(ctx, `SELECT github_repository_id FROM projects WHERE id=?`, project).Scan(&repositoryID); err != nil {
+			return err
+		}
+		if repositoryID != r.RepositoryID {
 			return storageError()
 		}
 		if r.State == "paused" {

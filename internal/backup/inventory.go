@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"database/sql"
+	"database/sql/driver"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -1902,10 +1903,7 @@ func validateSnapshotContentMode(ctx context.Context, dataDir string, m Manifest
 	}
 	if versions[historycollect.Domain] != 0 {
 		if err := historycollect.ValidateSnapshot(ctx, tx); err != nil {
-			if checkContext(ctx) != nil {
-				return unavailable()
-			}
-			return invalid()
+			return historyCollectionInventoryError(ctx, err)
 		}
 	}
 	if versions["coordination_import"] > 0 {
@@ -3460,6 +3458,18 @@ func validateHostedRequestTimes(ctx context.Context, db sqlReader, checkRun bool
 		return unavailable()
 	}
 	return nil
+}
+
+// History verification keeps operational reads distinct from invalid captures.
+func historyCollectionInventoryError(ctx context.Context, err error) error {
+	if stop := checkContext(ctx); stop != nil {
+		return stop
+	}
+	if inbox.IsSnapshotReadUnavailable(err) || errors.Is(err, sql.ErrTxDone) || errors.Is(err, driver.ErrBadConn) ||
+		errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return unavailable()
+	}
+	return invalid()
 }
 
 // A failed physical read does not establish that the snapshot is invalid.
