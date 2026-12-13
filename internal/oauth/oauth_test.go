@@ -420,6 +420,20 @@ func testRefreshRecoveryReturnsTheSameLivePairWithoutChangingExpiry(t *testing.T
 	}
 }
 
+func TestRepeatedResponseTypeReturnsErrorToRegisteredCallback(t *testing.T) {
+	f := newFixture(t)
+	client := f.register(`{"redirect_uris":["https://client.test/cb"],"token_endpoint_auth_method":"none"}`)
+	query, err := url.ParseQuery(authorizeQuery(client["client_id"].(string), nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	query.Add("response_type", "code")
+	result := redirectParams(t, f.decide(query.Encode(), "deny", `[]`, true))
+	if result.Get("error") != "invalid_request" || result.Get("state") != "xyz" || result.Get("iss") != origin || result.Has("code") {
+		t.Fatal("registered callback did not receive the correlated protocol error")
+	}
+}
+
 func TestAuthorizationFailuresStayOnThePageOrReturnToTheClient(t *testing.T) {
 	f := newFixture(t)
 	client := f.register(`{"redirect_uris":["https://client.test/cb"],"token_endpoint_auth_method":"client_secret_post"}`)
