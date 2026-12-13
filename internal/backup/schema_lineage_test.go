@@ -39,7 +39,7 @@ func TestCurrentReviewSchemaRestorableBackup(t *testing.T) {
 		t.Fatalf("startup changed retained pull facts: before %v, after %v", beforeStartup, afterStartup)
 	}
 	versions, err := validateSchema(t.Context(), store.DB(), false)
-	if err != nil || versions["reviews"] != reviews.ReviewTopologySchemaVersion {
+	if err != nil || versions["reviews"] != reviews.ReviewRetirementOwnershipSchemaVersion {
 		t.Fatal("current schema failed independent inventory", versions, err)
 	}
 	original := backupRows(t, store.DB())

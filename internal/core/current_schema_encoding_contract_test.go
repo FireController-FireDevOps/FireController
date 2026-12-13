@@ -25,7 +25,7 @@ func TestCurrentSchemaKeepsInBudgetUTF16CatalogDefinitions(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if _, err = db.ExecContext(ctx, "PRAGMA encoding='"+encoding+"'; CREATE TABLE fixture_encoding(x); DROP TABLE fixture_encoding"); err != nil {
+			if _, err = db.ExecContext(ctx, "PRAGMA encoding='"+encoding+"'; PRAGMA auto_vacuum=INCREMENTAL; CREATE TABLE fixture_encoding(x); DROP TABLE fixture_encoding"); err != nil {
 				db.Close()
 				t.Fatal(err)
 			}

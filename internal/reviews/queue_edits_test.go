@@ -861,6 +861,7 @@ func TestQueueOrderRequiresEnrolledPull(t *testing.T) {
 func TestObservationRetainsExecutionQueueRetirementReason(t *testing.T) {
 	f := newAPIFixture(t)
 	parent, active := samplePull(11, "Completed parent"), nativePull(22)
+	parent.Runs = []RunInput{{SourceRunID: "ordinary-retained-run", Channel: "cli", Scope: "delivery observation", Outcome: "unknown"}}
 	active.State = "open"
 	f.observe(t, reviewRequest(0, []PullInput{parent, active}), "retirement-reason-initial")
 	scope := transferTestScope(t, f)
@@ -875,12 +876,19 @@ func TestObservationRetainsExecutionQueueRetirementReason(t *testing.T) {
  FROM review_workspace w JOIN review_queue_snapshots qs USING(project_id,snapshot_id) WHERE w.project_id=?`, f.project); err != nil {
 		t.Fatal(err)
 	}
-	req := reviewRequest(2, []PullInput{active})
+	f.observe(t, reviewRequest(2, []PullInput{active}), "retirement-omitted")
+	var retained PullResponse
+	nativeRead(t, f, "/pulls/11", &retained)
+	if retained.Pull.Number != 11 || retained.Pull.RunCount != 1 {
+		t.Fatalf("omitted execution retirement lost catalog evidence: %+v", retained.Pull)
+	}
+	req := reviewRequest(3, []PullInput{active})
 	req.Retired = []RetiredPull{{Number: 11, Reason: "superseded"}}
 	f.observe(t, req, "retirement-reason-retained")
 	var reason string
 	var versions int
-	if err := f.store.DB().QueryRow(`SELECT min(reason),count(*) FROM review_retired_versions WHERE project_id=? AND number=11`, f.project).Scan(&reason, &versions); err != nil || reason != "superseded" || versions != 1 {
+	var deliveryOwned bool
+	if err := f.store.DB().QueryRow(`SELECT min(reason),count(*),max(delivery_owned) FROM review_retired_versions WHERE project_id=? AND number=11`, f.project).Scan(&reason, &versions, &deliveryOwned); err != nil || reason != "superseded" || versions != 1 || deliveryOwned {
 		t.Fatalf("retirement body was not retained exactly: reason=%q versions=%d err=%v", reason, versions, err)
 	}
 }

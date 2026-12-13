@@ -521,6 +521,15 @@ func TestProjectHandleStartupValidatesRetainedAddresses(t *testing.T) {
 	}
 }
 
+func validateCurrentProjectHandleFixture(ctx context.Context, s *Store) error {
+	return s.withSchemaTransaction(ctx, func(ctx context.Context, conn *sql.Conn, checkTransaction func() error) error {
+		if err := validateProjectHandleLayout(ctx, conn); err != nil {
+			return err
+		}
+		return checkTransaction()
+	})
+}
+
 func TestProjectHandleInitializationRejectsUnstampedNamespace(t *testing.T) {
 	for _, tc := range []struct {
 		kind      string
@@ -544,7 +553,7 @@ func TestProjectHandleInitializationRejectsUnstampedNamespace(t *testing.T) {
 			if _, err = s.DB().ExecContext(ctx, tc.statement); err != nil {
 				t.Fatal(err)
 			}
-			browserCoreCode(t, s.ensureProjectHandles(ctx), "schema_invalid")
+			browserCoreCode(t, validateCurrentProjectHandleFixture(ctx, s), "schema_invalid")
 			var kind string
 			var stamp bool
 			if err = s.DB().QueryRowContext(ctx, `SELECT type,
@@ -575,7 +584,7 @@ func TestProjectHandlesRejectIncompatibleStampedStartup(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer s.Close()
-			if err := s.ensureProjectHandles(t.Context()); err != nil {
+			if err := validateCurrentProjectHandleFixture(t.Context(), s); err != nil {
 				t.Fatal("canonical schema was not accepted", err)
 			}
 			if tc.sideEffect != "" {
@@ -666,7 +675,7 @@ func TestProjectHandleUTF16StartupKeepsAssignedCanonicalHandle(t *testing.T) {
 				t.Fatal(err)
 			}
 			// SQLite persists its encoding only after the first schema write.
-			if _, err := db.ExecContext(ctx, "PRAGMA encoding='"+encoding+"'; CREATE TABLE fixture_encoding(x); DROP TABLE fixture_encoding"); err != nil {
+			if _, err := db.ExecContext(ctx, "PRAGMA encoding='"+encoding+"'; PRAGMA auto_vacuum=INCREMENTAL; CREATE TABLE fixture_encoding(x); DROP TABLE fixture_encoding"); err != nil {
 				db.Close()
 				t.Fatal(err)
 			}

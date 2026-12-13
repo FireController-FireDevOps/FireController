@@ -248,11 +248,11 @@ func Activate(ctx context.Context, dataDir string, in ActivationRequest) (Activa
 	if err == nil && status.State == "inactive" {
 		mapVersion, reviewVersion := versions["project_map"], versions["reviews"]
 		if mapVersion > 0 && mapVersion != projectmap.CurrentSchemaVersion ||
-			reviewVersion > 0 && reviewVersion != reviews.ReviewTopologySchemaVersion {
+			reviewVersion > 0 && reviewVersion != reviews.ReviewRetirementOwnershipSchemaVersion {
 			err = core.Fail("schema_unsupported", "The restored backup requires a Project Map or Reviews schema this service cannot open.", 409)
 		}
 	}
-	if err == nil && status.State == "inactive" && versions["reviews"] == reviews.ReviewTopologySchemaVersion {
+	if err == nil && status.State == "inactive" && versions["reviews"] == reviews.ReviewRetirementOwnershipSchemaVersion {
 		err = validateActivationReviewProjections(ctx, tx, versions)
 	}
 	// A current Inbox can be schema-valid while its retained notice/event

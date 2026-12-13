@@ -191,6 +191,10 @@ func editQueue(store *core.Store) http.HandlerFunc {
 }
 
 func publishQueueEdit(ctx context.Context, tx *sql.Tx, scope core.Scope, req QueueEditRequest, body []byte) (Receipt, error) {
+	return publishQueueEditWithRetirementOwner(ctx, tx, scope, req, body, true)
+}
+
+func publishQueueEditWithRetirementOwner(ctx context.Context, tx *sql.Tx, scope core.Scope, req QueueEditRequest, body []byte, deliveryOwned bool) (Receipt, error) {
 	var repository int64
 	if err := tx.QueryRowContext(ctx, `SELECT github_repository_id FROM projects WHERE id=?`, scope.ProjectID).Scan(&repository); err != nil {
 		return Receipt{}, err
@@ -337,7 +341,7 @@ func publishQueueEdit(ctx context.Context, tx *sql.Tx, scope core.Scope, req Que
 		if alreadyRetired {
 			return Receipt{}, validationError("A retirement must target a currently visible pull request.")
 		}
-		if err := write.retired(ctx, tx, selected.Number, nextRetired, selected.Reason); err != nil {
+		if err := write.retired(ctx, tx, selected.Number, nextRetired, selected.Reason, deliveryOwned); err != nil {
 			return Receipt{}, err
 		}
 		nextRetired++

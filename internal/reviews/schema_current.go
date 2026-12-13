@@ -2,9 +2,27 @@ package reviews
 
 import (
 	"context"
+	"strings"
 
 	"github.com/benhook1013/FireController/internal/core"
 )
+
+// ReviewRetirementOwnershipSchemaVersion is a current-only layout boundary.
+// Earlier backups remain inspectable; admission must not infer prior ownership.
+const ReviewRetirementOwnershipSchemaVersion = 18
+
+const retirementOwnershipColumnSQL = " delivery_owned INTEGER NOT NULL CHECK (delivery_owned IN (0,1)),\n"
+
+// ValidateTopologyV17Schema retains exact physical validation for old backups.
+func ValidateTopologyV17Schema(ctx context.Context, q HistoryQuery) error {
+	objects := append([]core.SchemaObject(nil), reviewsCurrentSchema...)
+	for i := range objects {
+		if objects[i].Name == "review_retired_versions" {
+			objects[i].SQL = strings.Replace(objects[i].SQL, retirementOwnershipColumnSQL, "", 1)
+		}
+	}
+	return core.ValidateSchemaObjects(ctx, q, "reviews", objects, sameDDL)
+}
 
 // ValidateCurrentSchema checks the current layout for startup and backup reads.
 func ValidateCurrentSchema(ctx context.Context, q HistoryQuery) error {
@@ -206,7 +224,7 @@ var reviewsCurrentSchema = []core.SchemaObject{
  number INTEGER NOT NULL CHECK (number > 0 AND number <= 2147483647),
  version_revision INTEGER NOT NULL CHECK (version_revision >= 1),
  reason TEXT NOT NULL CHECK (reason IN ('superseded','defunct')),
- PRIMARY KEY (project_id,number,version_revision),
+` + retirementOwnershipColumnSQL + ` PRIMARY KEY (project_id,number,version_revision),
  FOREIGN KEY (project_id,version_revision) REFERENCES review_snapshots(project_id,revision) ON UPDATE NO ACTION ON DELETE NO ACTION
 )`},
 	{Type: "table", Name: "review_run_memberships", Table: "review_run_memberships", SQL: `CREATE TABLE review_run_memberships (
