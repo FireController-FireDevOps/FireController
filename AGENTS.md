@@ -34,7 +34,9 @@
 ## Delegation
 
 - The main worker owns architecture, integration, review adjudication, publication, and repository decisions. Delegate only bounded investigation, disjoint implementation, or justified independent verification.
+- Use available subagents for substantial independent work in parallel, whether running in Codex or Claude. Assign ready work promptly with a concrete outcome and disjoint write scopes. If you cannot take a handoff, tell the sender promptly so they can reroute it; keep unrelated work moving.
 - Every prompt pins absolute checkout, branch, write scope, authority, and allowed checks. Require `pwd` and `git branch --show-current` before edits and stop on mismatch.
+- The main worker checks returned evidence or diffs against the assignment and concurrent changes before relying on them or integrating them.
 - Subagents must not inspect or alter review, CI, or PR state; invoke CodeRabbit; post review commands; trigger or rerun CI; resolve review threads; commit, push, retarget, open, merge, or close PRs; or otherwise perform review/CI/PR operations unless the main worker explicitly delegates the exact authorized action. Delegation never authorizes merges. Subagents must not revert, delete, overwrite, stage, or commit concurrent work outside their assigned files.
 
 ## Documentation
