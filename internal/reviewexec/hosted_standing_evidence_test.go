@@ -174,11 +174,16 @@ func TestHostedStandingEvidenceInvalidVariantsAreAtomic(t *testing.T) {
 		"scope_mismatch":  func(x *ReviewEvidenceInput) { x.Hosted.ObservedBaseSHA = strings.Repeat("f", 40) },
 		"missing_variant": func(x *ReviewEvidenceInput) { x.Hosted.StandingSummary = nil },
 	}
+	f, a, original := standingEvidenceFixture(t)
+	baseline := adjudicationState(t, f, a)
 	for name, change := range cases {
 		t.Run(name, func(t *testing.T) {
-			f, a, in := standingEvidenceFixture(t)
+			in := evidenceClone(original)
 			change(&in)
 			before := adjudicationState(t, f, a)
+			if before != baseline {
+				t.Fatal("previous rejection changed the shared fixture")
+			}
 			_, err := f.e.RecordReviewEvidence(t.Context(), attemptProject, a.ID, in)
 			attemptCode(t, err, "validation_failed")
 			if adjudicationState(t, f, a) != before {
@@ -187,9 +192,12 @@ func TestHostedStandingEvidenceInvalidVariantsAreAtomic(t *testing.T) {
 		})
 	}
 	t.Run("foreign_posted_trigger", func(t *testing.T) {
-		f, a, in := standingEvidenceFixture(t)
+		in := evidenceClone(original)
 		in.Hosted.TriggerCommentID++
 		before := adjudicationState(t, f, a)
+		if before != baseline {
+			t.Fatal("previous rejection changed the shared fixture")
+		}
 		_, err := f.e.RecordReviewEvidence(t.Context(), attemptProject, a.ID, in)
 		attemptCode(t, err, "review_conflict")
 		if adjudicationState(t, f, a) != before {

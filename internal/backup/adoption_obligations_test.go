@@ -220,16 +220,22 @@ func TestAdoptionObligationsResealedCorruptionRefusedBeforeRestore(t *testing.T)
 		{"extra-index", `CREATE INDEX arbitrary_source_scope ON review_adoption_obligations(namespace)`, false},
 		{"extra-retarget-index", `CREATE INDEX arbitrary_receiver_reason ON review_adoption_retargets(reason)`, false},
 	}
+	f := newAdoptionBackupFixture(t)
+	before := backupRows(t, f.store.DB())
+	sealed := restoreBundle(t, f.restoreFixture)
+	sealedBefore := restoreTree(t, sealed.Path)
+	copyBundle := historyInventoryBundleCopies(sealed)
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			f := newAdoptionBackupFixture(t)
-			before := backupRows(t, f.store.DB())
-			bundle := restoreBundle(t, f.restoreFixture)
+			bundle := copyBundle(t)
 			mutateBundleSQL(t, bundle.Path, tc.sql)
 			assertCurrentSummaryInventoryRefused(t, bundle, tc.physical)
 			if !reflect.DeepEqual(before, backupRows(t, f.store.DB())) {
 				t.Fatal("refusal altered source")
 			}
 		})
+	}
+	if !reflect.DeepEqual(sealedBefore, restoreTree(t, sealed.Path)) {
+		t.Fatal("corruption cases altered the sealed fixture")
 	}
 }
