@@ -371,6 +371,20 @@ func recordObservation(ctx context.Context, store *core.Store, scope core.Scope,
 			return nil, err
 		}
 		write := newHistorySnapshotWrite(scope.ProjectID, nextRevision)
+		if integratedQueueAuthority(ctx) && currentRevision == 0 {
+			members, err := retainedExecutionMembership(ctx, tx, scope.ProjectID)
+			if err != nil {
+				return nil, err
+			}
+			write.configuredMembershipRead = true
+			if members != nil {
+				write.bootstrapExecutionMembership = true
+				write.configuredMembers = make(map[int64]bool, len(members))
+				for _, member := range members {
+					write.configuredMembers[member] = true
+				}
+			}
+		}
 		if !unchanged {
 			if err := write.observationWithLayout(ctx, tx, req, stable); err != nil {
 				return nil, err
@@ -421,7 +435,7 @@ func admitObservationWithRepeat(ctx context.Context, tx *sql.Tx, projectID strin
 	if currentRevision == int64(^uint64(0)>>1) {
 		return 0, false, false, core.Fail("revision_exhausted", "The review workspace revision cannot advance further.", http.StatusConflict)
 	}
-	configured, err := configuredExecutionMembership(ctx, tx, projectID)
+	configured, err := observationQueueAuthority(ctx, tx, projectID, currentRevision)
 	if err != nil {
 		return 0, false, false, err
 	}

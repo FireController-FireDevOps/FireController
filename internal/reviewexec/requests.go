@@ -113,6 +113,11 @@ func (e *Engine) persistConfiguration(ctx context.Context, tx *sql.Tx, scope cor
 	if revision == math.MaxInt64 {
 		return Receipt{}, core.Fail("revision_exhausted", "The execution configuration revision cannot advance further.", 409)
 	}
+	if e.publishQueue {
+		if err := reviews.CheckExecutionMembershipWrite(ctx, tx, scope.ProjectID, previous.Queue, c.Queue, revision > 0); err != nil {
+			return Receipt{}, err
+		}
+	}
 	defaults, err := enrollmentRoundDefaults(ctx, tx, scope.ProjectID)
 	if err != nil {
 		return Receipt{}, err
