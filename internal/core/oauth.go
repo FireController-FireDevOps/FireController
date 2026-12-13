@@ -252,7 +252,7 @@ type OAuthSelection struct {
 // OAuthApprover is the browser sign-in that consented. It retains only the
 // credential digest, so issuance can recheck current authority.
 type OAuthApprover struct {
-	principal, credentialHash string
+	principal, credentialHash, sessionID string
 }
 
 func (a OAuthApprover) scope(s *Store, project string) Scope {
@@ -283,7 +283,29 @@ func oauthConsentProjectIDs(claims browserSessionClaims) ([]string, error) {
 }
 
 func browserOAuthApprover(login BrowserLogin) OAuthApprover {
-	return OAuthApprover{principal: login.scope.PrincipalID, credentialHash: login.claims.CredentialHash}
+	return OAuthApprover{principal: login.scope.PrincipalID, credentialHash: login.claims.CredentialHash, sessionID: login.claims.SessionID}
+}
+
+// OAuthConsentContext is a confirmation witness, not authentication. It
+// contains no raw login fields and is checked only after normal authentication.
+func (s *Store) OAuthConsentContext(approver OAuthApprover, request string) string {
+	mac := hmac.New(sha256.New, s.signingKey)
+	fields, _ := json.Marshal([]string{"browser-oauth-consent/v1", s.instanceID,
+		approver.principal, approver.credentialHash, approver.sessionID, request})
+	_, _ = mac.Write(fields)
+	return base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
+}
+
+func (s *Store) OAuthConsentLogin(r *http.Request, request, expected string) (BrowserLogin, error) {
+	login, err := s.CurrentBrowserLogin(r)
+	if err != nil {
+		return BrowserLogin{}, err
+	}
+	current := s.OAuthConsentContext(browserOAuthApprover(login), request)
+	if len(expected) != len(current) || !hmac.Equal([]byte(expected), []byte(current)) {
+		return BrowserLogin{}, Fail("oauth_consent_changed", "Your sign-in or connection request changed. Reload and review the request before deciding.", 409)
+	}
+	return login, nil
 }
 
 const oauthConsentWorkers = "oauth-consent-workers/v1"
@@ -329,14 +351,10 @@ func (s *Store) oauthManagedProjects(r *http.Request) (OAuthApprover, []OAuthPro
 	return approver, projects, nil
 }
 
-// OAuthConsentApprover authenticates the browser and, for approval, checks
+// OAuthConsentApprover uses the already verified browser login and checks
 // exact selected active workers in the authorized project snapshot. The option
 // page is deliberately not the set of permitted choices.
-func (s *Store) OAuthConsentApprover(r *http.Request, selections []OAuthSelection) (OAuthApprover, error) {
-	login, err := s.CurrentBrowserLogin(r)
-	if err != nil {
-		return OAuthApprover{}, err
-	}
+func (s *Store) OAuthConsentApprover(ctx context.Context, login BrowserLogin, selections []OAuthSelection) (OAuthApprover, error) {
 	approver := browserOAuthApprover(login)
 	if selections == nil {
 		return approver, nil
@@ -349,7 +367,7 @@ func (s *Store) OAuthConsentApprover(r *http.Request, selections []OAuthSelectio
 	if len(selections) == 0 || len(selections) > MaxConnectorProjects {
 		return OAuthApprover{}, invalid
 	}
-	err = s.Read(r.Context(), login.scope, func(ctx context.Context, tx *sql.Tx) error {
+	err = s.Read(ctx, login.scope, func(ctx context.Context, tx *sql.Tx) error {
 		seen := map[string]bool{}
 		for _, selection := range selections {
 			id := selection.ProjectID
@@ -1022,6 +1040,18 @@ func (s *Store) OAuthWorkerOptions(r *http.Request, appID, project, cursor strin
 	if err != nil {
 		return OAuthWorkersPage{}, err
 	}
+	return s.oauthWorkerOptions(r.Context(), login, appID, project, cursor)
+}
+
+func (s *Store) OAuthConsentWorkerOptions(r *http.Request, project, cursor, request, expected string) (OAuthWorkersPage, error) {
+	login, err := s.OAuthConsentLogin(r, request, expected)
+	if err != nil {
+		return OAuthWorkersPage{}, err
+	}
+	return s.oauthWorkerOptions(r.Context(), login, "", project, cursor)
+}
+
+func (s *Store) oauthWorkerOptions(ctx context.Context, login BrowserLogin, appID, project, cursor string) (OAuthWorkersPage, error) {
 	approver := browserOAuthApprover(login)
 	purpose := oauthConsentWorkers
 	if appID != "" {
@@ -1036,7 +1066,7 @@ func (s *Store) OAuthWorkerOptions(r *http.Request, appID, project, cursor strin
 		return OAuthWorkersPage{}, CursorMismatch()
 	}
 	var out OAuthWorkersPage
-	err = s.Read(r.Context(), login.scope, func(ctx context.Context, tx *sql.Tx) error {
+	err = s.Read(ctx, login.scope, func(ctx context.Context, tx *sql.Tx) error {
 		if appID == "" {
 			candidates, err := oauthConsentProjectIDs(login.claims)
 			if err != nil {

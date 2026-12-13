@@ -115,8 +115,27 @@ func authorizeQuery(client string, overrides map[string]string) string {
 	return q.Encode()
 }
 
+func (f *fixture) consentContext(query string) string {
+	r := httptest.NewRequest(http.MethodGet, origin+"/api/v1/oauth/authorization?"+query, nil)
+	r.AddCookie(f.cookie)
+	w := f.do(r)
+	if w.Code != http.StatusOK {
+		return ""
+	}
+	value, _ := decode(f.t, w)["consent_context"].(string)
+	return value
+}
+
 func (f *fixture) decide(query, decision, projects string, withCookie bool) *httptest.ResponseRecorder {
-	body, _ := json.Marshal(map[string]any{"request": query, "decision": decision, "projects": json.RawMessage(projects)})
+	var consent string
+	if withCookie {
+		consent = f.consentContext(query)
+	}
+	return f.decideWithConsent(query, decision, projects, consent, withCookie)
+}
+
+func (f *fixture) decideWithConsent(query, decision, projects, consent string, withCookie bool) *httptest.ResponseRecorder {
+	body, _ := json.Marshal(map[string]any{"request": query, "decision": decision, "projects": json.RawMessage(projects), "consent_context": consent})
 	r := httptest.NewRequest(http.MethodPost, origin+"/api/v1/oauth/authorization", strings.NewReader(string(body)))
 	r.Header.Set("Origin", origin)
 	r.Header.Set("Content-Type", "application/json")
@@ -253,6 +272,37 @@ func TestAuthorizationCodeRecoversAfterWriterAdmissionWait(t *testing.T) {
 	issued := f.token(form)
 	if issued.Code != http.StatusOK || decode(t, issued)["token_type"] != "Bearer" || countGrants() != 1 {
 		t.Fatalf("retry did not issue exactly one grant: %d", issued.Code)
+	}
+}
+
+func TestConsentRequiresFreshReviewAfterOrdinarySignIn(t *testing.T) {
+	f := newFixture(t)
+	client := f.register(`{"redirect_uris":["https://client.test/cb"],"token_endpoint_auth_method":"none","client_name":"Consent fixture"}`)["client_id"].(string)
+	query := authorizeQuery(client, nil)
+	original := f.consentContext(query)
+	if len(original) != 43 {
+		t.Fatal("consent view did not carry a bounded witness")
+	}
+	login := httptest.NewRequest(http.MethodPost, origin+"/api/v1/projects/managed/browser-session", nil)
+	login.SetPathValue("project_id", "managed")
+	login.Header.Set("Authorization", "Bearer "+humanToken)
+	login.Header.Set("X-FC-Instance", f.store.InstanceID())
+	_, cookie, err := f.store.CreateBrowserSessionWithOptions(login, strings.Repeat("b", 32), true, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.cookie = cookie
+	selection := `[{"project_id":"managed","worker_id":"agent","access":"read"}]`
+	w := f.decideWithConsent(query, "approve", selection, original, true)
+	if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "oauth_consent_changed") {
+		t.Fatalf("old form did not request fresh confirmation: %d", w.Code)
+	}
+	fresh := f.consentContext(query)
+	if len(fresh) != 43 || fresh == original {
+		t.Fatal("fresh view did not bind the new browser sign-in")
+	}
+	if code := redirectParams(t, f.decideWithConsent(query, "approve", selection, fresh, true)).Get("code"); code == "" {
+		t.Fatal("freshly reviewed consent did not issue a code")
 	}
 }
 
@@ -531,12 +581,13 @@ func TestOAuthWorkerOptionsRetainAndEditWorkerBeyondFirstPage(t *testing.T) {
 		}
 		return decode(t, w)
 	}
-	described := get("/api/v1/oauth/authorization?" + auth)["projects"].([]any)[0].(map[string]any)
+	view := get("/api/v1/oauth/authorization?" + auth)
+	described := view["projects"].([]any)[0].(map[string]any)
 	if len(described["workers"].([]any)) != 200 {
 		t.Fatal("consent prefix is not bounded")
 	}
 	cursor := described["worker_cursor"].(string)
-	values := url.Values{"request": {auth}, "cursor": {cursor}}
+	values := url.Values{"request": {auth}, "cursor": {cursor}, "consent_context": {view["consent_context"].(string)}}
 	tail := get("/api/v1/oauth/authorization/projects/managed/workers?" + values.Encode())
 	if workers := tail["workers"].([]any); len(workers) != 1 || workers[0].(map[string]any)["id"] != last || tail["cursor"] != nil {
 		t.Fatal("consent continuation did not return exact worker 201")
