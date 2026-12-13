@@ -574,7 +574,8 @@ func (m *Monitor) push(ctx context.Context, now time.Time) error {
 	}
 	const due = operatorIssue + ` AND (state='open' AND severity='critical' AND (last_push_at='' OR last_push_at<=?)
  OR state='resolved' AND last_push_at<>'' AND clear_pushed_at='' AND resolved_at>=?)`
-	repeatCutoff, clearCutoff := stamp(now.Add(-pushRepeatAfter)), stamp(now.Add(-7*24*time.Hour))
+	const clearRetryWindow = 7 * 24 * time.Hour
+	repeatCutoff, clearCutoff := stamp(now.Add(-pushRepeatAfter)), stamp(now.Add(-clearRetryWindow))
 	var pending []Issue
 	err := m.store.BackgroundWrite(ctx, func(ctx context.Context, tx *sql.Tx) error {
 		rows, err := tx.QueryContext(ctx, `SELECT `+issueColumns+` FROM instance_health_issues WHERE `+due+`
@@ -599,9 +600,14 @@ func (m *Monitor) push(ctx context.Context, now time.Time) error {
 	for _, queued := range pending {
 		var issue Issue
 		err := m.store.BackgroundWrite(ctx, func(ctx context.Context, tx *sql.Tx) error {
+			itemClearCutoff := clearCutoff
+			if queued.State == "resolved" {
+				// An earlier push or writer wait can consume the remaining window.
+				itemClearCutoff = stamp(m.config.Now().Add(-clearRetryWindow))
+			}
 			var err error
 			issue, err = scanIssue(tx.QueryRowContext(ctx, `SELECT `+issueColumns+` FROM instance_health_issues
- WHERE id=? AND state=? AND `+due, queued.ID, queued.State, repeatCutoff, clearCutoff))
+ WHERE id=? AND state=? AND `+due, queued.ID, queued.State, repeatCutoff, itemClearCutoff))
 			if errors.Is(err, sql.ErrNoRows) {
 				return nil
 			}

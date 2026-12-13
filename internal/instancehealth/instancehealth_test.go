@@ -653,6 +653,56 @@ func TestClearPushKeepsResolutionNotePrivateAndRecordsAcceptance(t *testing.T) {
 	}
 }
 
+func TestQueuedClearRechecksItsExistingExpiryWindow(t *testing.T) {
+	f := setup(t)
+	start := time.Date(2026, 12, 4, 0, 0, 0, 0, time.UTC)
+	now := start
+	first := "health_issue_" + strings.Repeat("a", 32)
+	expiring := "health_issue_" + strings.Repeat("b", 32)
+	eligible := "health_issue_" + strings.Repeat("c", 32)
+	ordinary := core.ReceiptTimestamp(start.Add(-8 * 24 * time.Hour))
+	for _, seed := range []struct{ id, subject, state, resolved, pushed string }{
+		{first, "first ordinary push", "open", "", ""},
+		{expiring, "older clear", "resolved", core.ReceiptTimestamp(start.Add(-7*24*time.Hour + time.Second)), ordinary},
+		{eligible, "recent clear", "resolved", core.ReceiptTimestamp(start.Add(-time.Hour)), ordinary},
+	} {
+		if _, err := f.store.DB().ExecContext(t.Context(), `INSERT INTO instance_health_issues
+ (id,kind,subject,severity,state,first_seen_at,last_seen_at,occurrences,detail,resolved_at,resolution_note,notified_at,reminders,last_reminder_at,last_push_at,clear_pushed_at)
+ VALUES (?,'restore_proof',?,'critical',?,?,?,1,'ordinary fixture',?,'','',0,'',?,'')`,
+			seed.id, seed.subject, seed.state, ordinary, ordinary, seed.resolved, seed.pushed); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var sent []string
+	client := &http.Client{Transport: captureHealthPush(func(r *http.Request) (*http.Response, error) {
+		sent = append(sent, r.Header.Get("Title"))
+		if len(sent) == 1 {
+			now = start.Add(2 * time.Second)
+		}
+		return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody}, nil
+	})}
+	monitor := instancehealth.New(f.store, instancehealth.Config{
+		Pusher: instancehealth.NewPusher("https://unused.invalid", client),
+		Now:    func() time.Time { return now },
+	})
+	if err := monitor.Check(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if len(sent) != 2 || !strings.Contains(sent[0], first) || !strings.Contains(sent[1], eligible) {
+		t.Fatalf("ordinary push and eligible clear should run; expired clear should not: %v", sent)
+	}
+	var expiredAt, eligibleAt string
+	if err := f.store.DB().QueryRowContext(t.Context(), `SELECT clear_pushed_at FROM instance_health_issues WHERE id=?`, expiring).Scan(&expiredAt); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.store.DB().QueryRowContext(t.Context(), `SELECT clear_pushed_at FROM instance_health_issues WHERE id=?`, eligible).Scan(&eligibleAt); err != nil {
+		t.Fatal(err)
+	}
+	if expiredAt != "" || eligibleAt != core.ReceiptTimestamp(now) {
+		t.Fatalf("incorrect expiry/acceptance markers: expired=%q eligible=%q", expiredAt, eligibleAt)
+	}
+}
+
 func TestBootStartsNewUncleanEpisodeAfterQuietWindow(t *testing.T) {
 	f := setup(t)
 	ctx := t.Context()
