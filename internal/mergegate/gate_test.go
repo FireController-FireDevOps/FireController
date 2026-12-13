@@ -22,7 +22,6 @@ type gateFixture struct {
 
 	badReview  int64
 	badCI      int64
-	badThread  int64
 	readReview func() ([]string, error)
 	ciReads    []int64
 	statuses   map[string]Check
@@ -46,17 +45,12 @@ func (f *gateFixture) MergeGateProject(context.Context, string) (reviewexec.Merg
 	return f.project, nil
 }
 
-func (f *gateFixture) MergeGateReviewReasons(_ context.Context, _ reviewexec.MergeGateProject, plans []reviewexec.SourcePlan) ([]string, error) {
-	if len(plans) != 1 || plans[0].Pull.BaseRef != "main" || plans[0].ParentPullNumber != 0 {
-		return nil, errors.New("the gate must judge one front PR with no parent")
+func (f *gateFixture) MergeGateReviewReasons(_ context.Context, _ reviewexec.MergeGateProject, number int64) ([]string, error) {
+	if f.pulls[number-1].BaseRef != "main" {
+		return nil, errors.New("the gate must judge a front PR")
 	}
-	for _, plan := range plans {
-		if plan.Pull.IsDraft == nil || *plan.Pull.IsDraft || plan.Pull.ChangedFiles != 3 || plan.ParentSHA != plan.Pull.BaseSHA {
-			return nil, errors.New("provider plan is missing read-backed source facts")
-		}
-		if plan.Pull.Number == f.badReview {
-			return []string{"review_rounds_pending"}, nil
-		}
+	if number == f.badReview {
+		return []string{"review_rounds_pending"}, nil
 	}
 	if f.readReview != nil {
 		return f.readReview()
@@ -72,15 +66,6 @@ func (f *gateFixture) OpenMergeGatePulls(context.Context, reviewprovider.Reposit
 	return slices.Clone(f.pulls), nil
 }
 
-func (f *gateFixture) Pull(_ context.Context, _ string, number int64) (reviewprovider.Pull, error) {
-	p := f.pulls[number-1]
-	draft := false
-	return reviewprovider.Pull{
-		Number: number, RepositoryID: f.repo.ID, State: "open", HeadSHA: p.HeadSHA, HeadRef: p.HeadRef,
-		HeadRepositoryID: p.HeadRepositoryID, BaseSHA: p.BaseSHA, BaseRef: p.BaseRef, IsDraft: &draft, ChangedFiles: 3,
-	}, nil
-}
-
 func (f *gateFixture) PullCICandidate(_ context.Context, _ string, _, number int64, head string) (reviewprovider.CICandidate, error) {
 	p := f.pulls[number-1]
 	return reviewprovider.CICandidate{
@@ -88,15 +73,6 @@ func (f *gateFixture) PullCICandidate(_ context.Context, _ string, _, number int
 		PullNumber: number, HeadSHA: head, BaseSHA: p.BaseSHA, BaseRef: p.BaseRef,
 		MergeSHA: p.MergeHint, MergeBaseParentSHA: p.BaseSHA,
 	}, nil
-}
-
-func (f *gateFixture) ObservePullReviewState(_ context.Context, target reviewprovider.CITarget) (reviewprovider.PullReviewObservation, error) {
-	t := []reviewprovider.PullReviewThread{}
-	if target.PullNumber == f.badThread {
-		t = append(t, reviewprovider.PullReviewThread{ID: "outdated", Outdated: true})
-	}
-	return reviewprovider.PullReviewObservation{Target: target, State: "complete", PullState: "OPEN", Mergeable: "MERGEABLE",
-		MergeStateStatus: "BLOCKED", Threads: t}, nil
 }
 
 func (f *gateFixture) ObserveMergeGateCI(ctx context.Context, target reviewprovider.CITarget, branch string, checks []reviewprovider.RequiredCheck, marker string) (reviewprovider.CIObservation, error) {
@@ -171,6 +147,10 @@ func TestMergeGateJudgesOnlyTheFrontPROnItsOwn(t *testing.T) {
 	if f.statuses[gateSHA("d")].Conclusion != "failure" || len(gate.ledger) != 0 {
 		t.Fatalf("front force-push left a stale approval: %+v", f.statuses)
 	}
+	pushed.reconcile(t, gate)
+	if f.statuses[gateSHA("8")].Conclusion != "success" || f.statuses[gateSHA("d")].Conclusion != "failure" {
+		t.Fatalf("front review completion did not carry over to the newly verified test merge: %+v", f.statuses)
+	}
 	f.reconcile(t, gate)
 	if f.statuses[gateSHA("d")].Conclusion != "success" {
 		t.Fatal("unchanged front was not re-approved")
@@ -186,15 +166,13 @@ func TestMergeGateJudgesOnlyTheFrontPROnItsOwn(t *testing.T) {
 	}
 }
 
-func TestMergeGateHoldsFrontReviewThreadsAndUnqueued(t *testing.T) {
-	for _, kind := range []string{"review", "thread", "unqueued"} {
+func TestMergeGateHoldsIncompleteReviewAndUnqueued(t *testing.T) {
+	for _, kind := range []string{"review", "unqueued"} {
 		t.Run(kind, func(t *testing.T) {
 			f := newGateFixture()
 			switch kind {
 			case "review":
 				f.badReview = 1
-			case "thread":
-				f.badThread = 1
 			case "unqueued":
 				f.project.Configuration.Queue = []int64{2}
 			}
@@ -203,6 +181,46 @@ func TestMergeGateHoldsFrontReviewThreadsAndUnqueued(t *testing.T) {
 				t.Fatalf("held proof led to a success: %+v", f.statuses)
 			}
 		})
+	}
+}
+
+func TestMergeGatePublishesOneStatusForSharedTestMerge(t *testing.T) {
+	f := newGateFixture()
+	f.pulls[1].BaseRef = f.repo.DefaultBranch
+	f.pulls[1].HeadSHA, f.pulls[1].BaseSHA = f.pulls[0].HeadSHA, f.pulls[0].BaseSHA
+	sha := f.pulls[0].MergeHint
+	f.pulls[1].MergeHint = sha
+	path := filepath.Join(t.TempDir(), "gate.json")
+	gate, err := NewReconciler(path, f.repo.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.reconcile(t, gate)
+	approved := f.statuses[sha]
+	if approved.Conclusion != "success" || !slices.Equal(f.ciReads, []int64{1, 2}) || len(gate.ledger) != 1 {
+		t.Fatalf("shared test merge did not pass after both PRs passed: %+v, CI reads %v", approved, f.ciReads)
+	}
+
+	gate, err = NewReconciler(path, f.repo.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.badReview = 2
+	f.reconcile(t, gate)
+	if status := f.statuses[sha]; status.ExternalID != approved.ExternalID || status.Conclusion != "failure" ||
+		!strings.Contains(status.Summary, "PR #2") || len(gate.ledger) != 0 {
+		t.Fatalf("a passing PR overwrote the shared review hold: %+v", status)
+	}
+	f.badReview, f.badCI = 0, 2
+	f.reconcile(t, gate)
+	if status := f.statuses[sha]; status.ExternalID != approved.ExternalID || status.Conclusion != "failure" ||
+		!strings.Contains(status.Summary, "native CI is unproven or unsatisfied for #2") {
+		t.Fatalf("a passing PR overwrote the shared native CI hold: %+v", status)
+	}
+	f.badCI = 0
+	f.reconcile(t, gate)
+	if f.statuses[sha] != approved {
+		t.Fatalf("passing PRs did not restore the shared approval: %+v", f.statuses[sha])
 	}
 }
 
@@ -220,7 +238,6 @@ func TestMergeGatePublishesSpecificReviewHold(t *testing.T) {
 		{name: "source obligations", reasons: []string{"source_obligations_pending"}, want: "Held: PR #1 — review obligations are open."},
 		{name: "configuration changed during recheck", reasons: []string{"review_configuration_changed"}, recheck: true, want: "Held: PR #1 — review configuration or policy changed during proof."},
 		{name: "policy", reasons: []string{"review_policy_unconfigured"}, want: "Held: PR #1 — review policy is missing or incomplete."},
-		{name: "unproven comparison", reasons: []string{"review_comparison_unproven"}, want: "Held: PR #1 — the exact PR comparison is unproven."},
 		{name: "read error", readErr: errors.New("private read diagnostic"), want: "Held: FireController review evidence could not be read."},
 		{name: "recheck error", recheck: true, readErr: errors.New("private read diagnostic"), want: "Held: FireController review evidence could not be reread during proof."},
 	} {

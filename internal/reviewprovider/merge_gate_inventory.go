@@ -36,7 +36,7 @@ type mergeGatePullWire struct {
 }
 
 // OpenMergeGatePulls supplies a complete, bounded inventory of the repository,
-// including unqueued PRs which could make the parentage or SHA ambiguous.
+// including unqueued PRs whose previous merge gate status may need revoking.
 func (g *GitHub) OpenMergeGatePulls(ctx context.Context, repository Repository) ([]MergeGatePull, error) {
 	if repository.ID <= 0 || !validRepositorySelector(repository.FullName) || !validRequiredBranch(repository.DefaultBranch) {
 		return nil, invalidSelector()

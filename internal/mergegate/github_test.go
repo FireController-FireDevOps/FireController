@@ -299,6 +299,39 @@ func TestGitHubAppOnlyExistingAndConflictingIdentity(t *testing.T) {
 	}
 }
 
+func TestGitHubAppMovesItsMarkedComparisonToTheSharedClaim(t *testing.T) {
+	const repo = "owner/repo"
+	check := comparisonCheck(5, githubTestSHA)
+	previous := check
+	previous.ExternalID = "fc-merge-v1:5:177:" + githubTestSHA
+	current := githubTestStatus(previous)
+	writes := 0
+	client := newGitHubTestFixture(t, func(request *http.Request) (*http.Response, error) {
+		if request.Method == http.MethodGet {
+			return githubTestInventory(t, current), nil
+		}
+		writes++
+		var got statusPayload
+		if err := json.NewDecoder(request.Body).Decode(&got); err != nil || got != githubStatusPayload(repo, check) {
+			t.Fatalf("unexpected status write: %+v, %v", got, err)
+		}
+		current = githubTestStatus(check)
+		return githubTestResponse(t, http.StatusCreated, current), nil
+	})
+	for range 2 {
+		if err := client.app.Publish(t.Context(), repo, check); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if writes != 1 {
+		t.Fatalf("claim transfer wrote %d times", writes)
+	}
+	current.TargetURL = strings.Replace(current.TargetURL, githubTestSHA, strings.Repeat("7", 40), 1)
+	if err := client.app.Publish(t.Context(), repo, check); err == nil || writes != 1 {
+		t.Fatalf("foreign commit marker was treated as owned: %v, writes %d", err, writes)
+	}
+}
+
 func TestGitHubAppLostStatusNeverRepostsOrOvertakes(t *testing.T) {
 	check := Check{SHA: githubTestSHA, ExternalID: "comparison-5", Conclusion: "success", Summary: "Reviewed"}
 	visible := false

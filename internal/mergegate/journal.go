@@ -8,12 +8,13 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 )
 
 const journalLimit = 128 << 10
 
-var journalExternalID = regexp.MustCompile(`^fc-merge-v1:([1-9][0-9]{0,18}):([1-9][0-9]{0,9}):([a-f0-9]{40})$`)
+var journalExternalID = regexp.MustCompile(`^fc-merge-v(?:1:[1-9][0-9]{0,18}:[1-9][0-9]{0,9}|2:[1-9][0-9]{0,18}):([a-f0-9]{40})$`)
 var journalBasis = regexp.MustCompile(`^[a-f0-9]{64}$`)
 
 type journalEntry struct {
@@ -49,7 +50,7 @@ func NewReconciler(path string, repositoryID int64) (*Reconciler, error) {
 	}
 	for _, row := range rows {
 		match := journalExternalID.FindStringSubmatch(row.ExternalID)
-		if len(match) != 4 || row.SHA != match[3] || !journalBasis.MatchString(row.Basis) || r.ledger[row.SHA].ExternalID != "" {
+		if len(match) != 2 || row.SHA != match[1] || !validJournalBasis(row.Basis) || r.ledger[row.SHA].ExternalID != "" {
 			return nil, errors.New("merge gate revocation journal is invalid")
 		}
 		r.ledger[row.SHA] = Check{SHA: row.SHA, ExternalID: row.ExternalID}
@@ -63,13 +64,19 @@ func NewReconciler(path string, repositoryID int64) (*Reconciler, error) {
 }
 
 func (r *Reconciler) verifyJournalRepository(repositoryID int64) error {
-	want := fmt.Sprintf("fc-merge-v1:%d:", repositoryID)
+	legacy := fmt.Sprintf("fc-merge-v1:%d:", repositoryID)
+	want := fmt.Sprintf("%s%d:", comparisonClaim, repositoryID)
 	for _, check := range r.ledger {
-		if !strings.HasPrefix(check.ExternalID, want) {
+		if !strings.HasPrefix(check.ExternalID, want) && !strings.HasPrefix(check.ExternalID, legacy) {
 			return errors.New("merge gate revocation journal belongs to a different repository")
 		}
 	}
 	return nil
+}
+
+func validJournalBasis(basis string) bool {
+	parts := strings.Split(basis, ",")
+	return len(parts) <= 100 && !slices.ContainsFunc(parts, func(part string) bool { return !journalBasis.MatchString(part) })
 }
 
 func (r *Reconciler) remember(check Check, basis string) error {
@@ -77,7 +84,7 @@ func (r *Reconciler) remember(check Check, basis string) error {
 	if old.ExternalID == check.ExternalID && r.bases[check.SHA] == basis {
 		return nil
 	}
-	if !journalBasis.MatchString(basis) || old.ExternalID != "" || len(r.ledger) >= 512 {
+	if !validJournalBasis(basis) || old.ExternalID != "" || len(r.ledger) >= 512 {
 		return errors.New("merge gate revocation journal capacity or identity conflict")
 	}
 	r.ledger[check.SHA] = check

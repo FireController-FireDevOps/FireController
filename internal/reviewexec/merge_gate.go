@@ -58,11 +58,10 @@ func readMergeGateProject(ctx context.Context, tx *sql.Tx, projectID string) (Me
 	return project, policy.Policy, nil
 }
 
-// MergeGateReviewReasons evaluates PR review lane completion and pending work
-// in one bounded local snapshot. The caller owns group membership and
-// freshness of provider source observations.
-func (e *Engine) MergeGateReviewReasons(ctx context.Context, project MergeGateProject, plans []SourcePlan) ([]string, error) {
-	if ctx == nil || e == nil || e.store == nil || !identifier.MatchString(project.ProjectID) || len(plans) == 0 || len(plans) > 100 {
+// MergeGateReviewReasons evaluates one queued PR's review lane state in a
+// local snapshot. The caller selects the front PR and verifies its native CI.
+func (e *Engine) MergeGateReviewReasons(ctx context.Context, project MergeGateProject, number int64) ([]string, error) {
+	if ctx == nil || e == nil || e.store == nil || !identifier.MatchString(project.ProjectID) || number <= 0 || number > 2147483647 {
 		return nil, invalid()
 	}
 	reasons := []string{}
@@ -71,7 +70,8 @@ func (e *Engine) MergeGateReviewReasons(ctx context.Context, project MergeGatePr
 		if err != nil {
 			return err
 		}
-		if current.RepositoryID != project.RepositoryID || current.ConfigurationRevision != project.ConfigurationRevision || current.PolicyRevision != project.PolicyRevision {
+		if current.RepositoryID != project.RepositoryID || current.ConfigurationRevision != project.ConfigurationRevision ||
+			current.PolicyRevision != project.PolicyRevision || !slices.Contains(current.Configuration.Queue, number) {
 			reasons = []string{"review_configuration_changed"}
 			return nil
 		}
@@ -86,21 +86,12 @@ func (e *Engine) MergeGateReviewReasons(ctx context.Context, project MergeGatePr
 				return nil
 			}
 		}
-		seen := make(map[int64]bool, len(plans))
-		for _, plan := range plans {
-			number := plan.Pull.Number
-			if seen[number] || !slices.Contains(current.Configuration.Queue, number) || plan.Repository != plans[0].Repository || plan.Repository.ID != current.RepositoryID || !validCoverageSource(plan) || plan.Pull.IsDraft == nil || *plan.Pull.IsDraft {
-				reasons = []string{"review_comparison_unproven"}
-				return nil
-			}
-			seen[number] = true
-			reason, err := mergeGatePullReviewReason(ctx, tx, current, policy, number)
-			if err != nil {
-				return err
-			}
-			if reason != "" && !slices.Contains(reasons, reason) {
-				reasons = append(reasons, reason)
-			}
+		reason, err := mergeGatePullReviewReason(ctx, tx, current, policy, number)
+		if err != nil {
+			return err
+		}
+		if reason != "" {
+			reasons = append(reasons, reason)
 		}
 		return nil
 	})

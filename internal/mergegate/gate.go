@@ -1,6 +1,7 @@
 package mergegate
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
@@ -16,15 +17,13 @@ import (
 
 type ReviewStore interface {
 	MergeGateProject(context.Context, string) (reviewexec.MergeGateProject, error)
-	MergeGateReviewReasons(context.Context, reviewexec.MergeGateProject, []reviewexec.SourcePlan) ([]string, error)
+	MergeGateReviewReasons(context.Context, reviewexec.MergeGateProject, int64) ([]string, error)
 }
 
 type Source interface {
 	Repository(context.Context, int64) (reviewprovider.Repository, error)
-	Pull(context.Context, string, int64) (reviewprovider.Pull, error)
 	OpenMergeGatePulls(context.Context, reviewprovider.Repository) ([]reviewprovider.MergeGatePull, error)
 	PullCICandidate(context.Context, string, int64, int64, string) (reviewprovider.CICandidate, error)
-	ObservePullReviewState(context.Context, reviewprovider.CITarget) (reviewprovider.PullReviewObservation, error)
 	ObserveMergeGateCI(context.Context, reviewprovider.CITarget, string, []reviewprovider.RequiredCheck, string) (reviewprovider.CIObservation, error)
 }
 
@@ -50,9 +49,10 @@ type Reconciler struct {
 }
 
 const (
-	pendingEvidence = "Waiting for an exact FireController review and CI proof."
+	pendingEvidence = "Waiting for FireController review lane completion and native CI."
 	unselected      = "FireController no longer has a current approval for this exact comparison."
 	headFallback    = "The FireController decision is posted on GitHub's test-merge commit, not this head."
+	comparisonClaim = "fc-merge-v2:"
 )
 
 // headCheck only supersedes a red head status posted before 12 Dec 2026, when
@@ -64,8 +64,8 @@ func headCheck(repo int64, sha string) Check {
 	return Check{SHA: sha, ExternalID: fmt.Sprintf("fc-head-v1:%d:%s", repo, sha), Summary: headFallback, OnlyExisting: true}
 }
 
-func comparisonCheck(repo int64, number int64, sha string) Check {
-	return Check{SHA: sha, ExternalID: fmt.Sprintf("fc-merge-v1:%d:%d:%s", repo, number, sha), Conclusion: "failure", Summary: pendingEvidence}
+func comparisonCheck(repo int64, sha string) Check {
+	return Check{SHA: sha, ExternalID: fmt.Sprintf("%s%d:%s", comparisonClaim, repo, sha), Conclusion: "failure", Summary: pendingEvidence}
 }
 
 func targetFor(repo reviewprovider.Repository, pull reviewprovider.MergeGatePull) reviewprovider.CITarget {
@@ -87,67 +87,29 @@ func observeCandidate(ctx context.Context, source Source, target reviewprovider.
 	return value.MergeSHA
 }
 
-func groupPlans(ctx context.Context, source Source, repo reviewprovider.Repository, pulls []reviewprovider.MergeGatePull) ([]reviewexec.SourcePlan, error) {
-	now := time.Now().UTC().Format(time.RFC3339Nano)
-	out := make([]reviewexec.SourcePlan, 0, len(pulls))
-	for _, pull := range pulls {
-		facts, err := source.Pull(ctx, repo.FullName, pull.Number)
-		if err != nil || facts.RepositoryID != repo.ID || facts.Number != pull.Number || facts.HeadSHA != pull.HeadSHA ||
-			facts.HeadRef != pull.HeadRef || facts.HeadRepositoryID != pull.HeadRepositoryID ||
-			facts.BaseSHA != pull.BaseSHA || facts.BaseRef != pull.BaseRef || facts.State != "open" ||
-			facts.Merged || facts.IsDraft == nil || *facts.IsDraft || facts.ChangedFiles < 1 {
-			return nil, errors.New("pull no longer matches the merge gate inventory")
-		}
-		plan := reviewexec.SourcePlan{Repository: repo, ParentSHA: pull.BaseSHA, ObservedAt: now, Pull: facts}
-		if len(out) != 0 {
-			plan.ParentPullNumber = out[len(out)-1].Pull.Number
-		}
-		out = append(out, plan)
-	}
-	return out, nil
-}
-
-func noOpenReviewBlock(observation reviewprovider.PullReviewObservation, target reviewprovider.CITarget) bool {
-	if observation.Target != target || observation.State != "complete" || observation.Reason != "" ||
-		observation.PullState != "OPEN" || observation.Draft || observation.Mergeable != "MERGEABLE" ||
-		observation.Threads == nil || observation.ReviewDecision != nil && *observation.ReviewDecision != "APPROVED" {
-		return false
-	}
-	// BLOCKED may include this gate itself. UNSTABLE can be CI, which only
-	// enters this decision through the selected top's explicit native contexts.
-	if !slices.Contains([]string{"CLEAN", "BLOCKED", "UNSTABLE"}, observation.MergeStateStatus) {
-		return false
-	}
-	return !slices.ContainsFunc(observation.Threads, func(thread reviewprovider.PullReviewThread) bool { return !thread.Resolved })
-}
-
-type groupDecision struct {
-	pulls  []reviewprovider.MergeGatePull
-	plans  []reviewexec.SourcePlan
-	checks []Check
+type pullDecision struct {
+	number int64
+	check  Check
 	held   string
 	basis  string
 }
 
-func groupBasis(project reviewexec.MergeGateProject, cfg Project, g group) string {
-	pulls := slices.Clone(g.pulls)
-	for i := range pulls {
-		pulls[i].MergeHint = ""
-	}
+func pullBasis(project reviewexec.MergeGateProject, cfg Project, pull reviewprovider.MergeGatePull) string {
+	pull.MergeHint = ""
 	data, err := json.Marshal(struct {
 		ConfigRevision int64
 		PolicyRevision int64
 		Checks         []reviewprovider.RequiredCheck
-		Pulls          []reviewprovider.MergeGatePull
-	}{project.ConfigurationRevision, project.PolicyRevision, cfg.NativeChecks, pulls})
+		Pull           reviewprovider.MergeGatePull
+	}{project.ConfigurationRevision, project.PolicyRevision, cfg.NativeChecks, pull})
 	if err != nil {
 		return ""
 	}
 	return fmt.Sprintf("%x", sha256.Sum256(data))
 }
 
-func reviewHold(ctx context.Context, store ReviewStore, project reviewexec.MergeGateProject, plans []reviewexec.SourcePlan, readFailure string) string {
-	reasons, err := store.MergeGateReviewReasons(ctx, project, plans)
+func reviewHold(ctx context.Context, store ReviewStore, project reviewexec.MergeGateProject, number int64, readFailure string) string {
+	reasons, err := store.MergeGateReviewReasons(ctx, project, number)
 	if err != nil {
 		return readFailure
 	}
@@ -173,62 +135,44 @@ func reviewHold(ctx context.Context, store ReviewStore, project reviewexec.Merge
 			message = "review configuration or policy changed during proof"
 		case "review_policy_unconfigured":
 			message = "review policy is missing or incomplete"
-		case "review_comparison_unproven":
-			message = "the exact PR comparison is unproven"
 		default:
 			message = "FireController reported an unrecognized review hold"
 		}
 		messages = append(messages, message)
 	}
-	// Each gate decision covers one front PR, including in stacked queues.
-	return fmt.Sprintf("PR #%d — %s", plans[0].Pull.Number, strings.Join(messages, ", "))
+	return fmt.Sprintf("PR #%d — %s", number, strings.Join(messages, ", "))
 }
 
-func evaluate(ctx context.Context, store ReviewStore, source Source, project reviewexec.MergeGateProject, repo reviewprovider.Repository, config Project, g group, inventory []reviewprovider.MergeGatePull) groupDecision {
-	d := groupDecision{pulls: g.pulls, held: g.held, basis: groupBasis(project, config, g)}
-	for _, pull := range g.pulls {
-		sha := observeCandidate(ctx, source, targetFor(repo, pull))
-		if sha == "" {
-			if d.held == "" {
-				d.held = "an exact test-merge candidate is unavailable"
-			}
-			continue
+func evaluate(ctx context.Context, store ReviewStore, inv inventory, config Project, pull reviewprovider.MergeGatePull) pullDecision {
+	d := pullDecision{number: pull.Number, basis: inv.bases[pull.Number]}
+	target := targetFor(inv.repo, pull)
+	ciHold := fmt.Sprintf("native CI is unproven or unsatisfied for #%d", pull.Number)
+	sha := observeCandidate(ctx, inv.source, target)
+	if sha == "" {
+		d.held = ciHold
+		// An inventory hint can revoke a status, but only a verified test
+		// merge can authorize a new status or a successful result.
+		if pull.MergeHint != "" && pull.MergeHint != pull.HeadSHA {
+			d.check = comparisonCheck(inv.repo.ID, pull.MergeHint)
+			d.check.OnlyExisting = true
 		}
-		check := comparisonCheck(repo.ID, pull.Number, sha)
-		if checkCollision(pull, sha, inventory) {
-			d.held = "the comparison SHA is shared by several active PR identities"
-			// An existing owned check must be blocked, but a collision does
-			// not authorize creating a competing check on that same SHA.
-			check.OnlyExisting = true
-		}
-		d.checks = append(d.checks, check)
+		return d
 	}
+	d.check = comparisonCheck(inv.repo.ID, sha)
+	d.held = reviewHold(ctx, store, inv.project, pull.Number, "FireController review evidence could not be read")
 	if d.held != "" {
 		return d
 	}
-
-	plans, err := groupPlans(ctx, source, repo, g.pulls)
-	if err != nil {
-		d.held = "current PR metadata does not match the stack proof"
-		return d
-	}
-	d.plans = plans
-	d.held = reviewHold(ctx, store, project, d.plans, "FireController review evidence could not be read")
-	if d.held != "" {
-		return d
-	}
-	top := targetFor(repo, g.pulls[len(g.pulls)-1])
-	proof, err := source.ObserveMergeGateCI(ctx, top, config.Branch, config.NativeChecks, CheckName)
-	if err != nil || proof.State != "satisfied" || proof.Target != top || proof.Candidate == nil ||
-		!exactMerge(*proof.Candidate, top) || proof.Candidate.MergeSHA != d.checks[len(d.checks)-1].SHA {
-		d.held = fmt.Sprintf("native CI is unproven or unsatisfied for #%d", top.PullNumber)
+	proof, err := inv.source.ObserveMergeGateCI(ctx, target, config.Branch, config.NativeChecks, CheckName)
+	if err != nil || proof.State != "satisfied" || proof.Target != target || proof.Candidate == nil ||
+		!exactMerge(*proof.Candidate, target) || proof.Candidate.MergeSHA != sha {
+		d.held = ciHold
 	}
 	return d
 }
 
-// Reconcile evaluates all currently open source facts, retires any old red
-// head fallback, then publishes comparison-bound results. It never votes green
-// on a PR head, even when exact native CI legitimately used that head.
+// Reconcile approves front PRs based on their review lanes and native CI.
+// GitHub receives one status per verified test-merge SHA.
 func (r *Reconciler) Reconcile(ctx context.Context, store ReviewStore, sources func(string) Source, publisher Publisher, config Project) (err error) {
 	if r.ledger == nil {
 		r.ledger = map[string]Check{}
@@ -246,132 +190,137 @@ func (r *Reconciler) Reconcile(ctx context.Context, store ReviewStore, sources f
 	if err != nil {
 		return err
 	}
-	project, source, repo, pulls, groups, queued := inv.project, inv.source, inv.repo, inv.pulls, inv.groups, inv.queued
-	// Revoke old or colliding group approvals before spending time on new proofs.
-	if err := r.revoke(ctx, publisher, repo.FullName, r.current(inv)); err != nil {
+	if err := r.revoke(ctx, publisher, inv.repo.FullName, r.current(inv)); err != nil {
 		return err
 	}
 	r.recovered = false
-	heads := make(map[string]bool)
-	for _, pull := range pulls {
-		if queued[pull.Number] {
-			if heads[pull.HeadSHA] {
-				continue
-			}
-			heads[pull.HeadSHA] = true
-			head := headCheck(repo.ID, pull.HeadSHA)
-			if err := publisher.Publish(readCtx, repo.FullName, head); err != nil {
-				return err
-			}
-		} else if pull.MergeHint != "" && pull.MergeHint != pull.HeadSHA {
-			check := comparisonCheck(repo.ID, pull.Number, pull.MergeHint)
-			check.OnlyExisting, check.Summary = true, unselected
-			if err := publisher.Publish(readCtx, repo.FullName, check); err != nil {
-				return err
-			}
-		}
+	decisions := make([]pullDecision, 0, len(inv.fronts))
+	for _, pull := range inv.fronts {
+		decisions = append(decisions, evaluate(readCtx, store, inv, config, pull))
 	}
-	var decisions []groupDecision
-	for _, group := range groups {
-		decisions = append(decisions, evaluate(readCtx, store, source, project, repo, config, group, pulls))
-	}
-	if readCtx.Err() != nil {
-		return readCtx.Err()
-	}
-	if len(decisions) == 0 {
-		return r.revoke(ctx, publisher, repo.FullName, nil)
-	}
-	stable, err := source.OpenMergeGatePulls(readCtx, repo)
-	if err != nil {
-		return err
-	}
-	slices.SortFunc(stable, comparePull)
-	if !equalComparisons(pulls, stable) {
-		return errors.New("merge gate open PR inventory changed during proof")
-	}
-
-	approvable := make(map[string]bool)
 	for i := range decisions {
 		d := &decisions[i]
-		if d.held != "" {
-			continue
-		}
-		for j, pull := range d.pulls {
-			sha := d.checks[j].SHA
-			target := targetFor(repo, pull)
-			if checkCollision(pull, sha, stable) || observeCandidate(readCtx, source, target) != sha {
-				d.held = "source changed or became ambiguous during proof"
-				break
-			}
-			observation, err := source.ObservePullReviewState(readCtx, target)
-			if err != nil || !noOpenReviewBlock(observation, target) {
-				d.held = "GitHub PR eligibility, review decision or complete thread resolution is unproven"
-				break
-			}
-		}
 		if d.held == "" {
-			d.held = reviewHold(readCtx, store, project, d.plans, "FireController review evidence could not be reread during proof")
-		}
-		if d.held == "" {
-			for _, check := range d.checks {
-				approvable[check.SHA] = true
-			}
+			d.held = reviewHold(readCtx, store, inv.project, d.number, "FireController review evidence could not be reread during proof")
 		}
 	}
 	if readCtx.Err() != nil {
 		return readCtx.Err()
 	}
-	if err := r.revoke(ctx, publisher, repo.FullName, approvable); err != nil {
+	statuses := comparisonStatuses(decisions)
+	keep := make(map[string]bool, len(statuses))
+	for sha, status := range statuses {
+		keep[sha] = status.held == "" && r.ledger[sha].ExternalID == status.check.ExternalID &&
+			r.bases[sha] == strings.Join(status.bases, ",")
+	}
+	if err := r.revoke(ctx, publisher, inv.repo.FullName, keep); err != nil {
 		return err
 	}
-	for _, d := range decisions {
-		if d.held == "" {
-			continue
-		}
-		for _, check := range d.checks {
-			check.Summary = "Held: " + d.held + "."
-			if err := publisher.Publish(ctx, repo.FullName, check); err != nil {
+	if err := retireUnselected(ctx, publisher, inv, statuses); err != nil {
+		return err
+	}
+	for _, status := range statuses {
+		check := status.check
+		if status.held != "" {
+			check.Summary = "Held: " + status.held + "."
+			if err := publisher.Publish(ctx, inv.repo.FullName, check); err != nil {
 				return err
 			}
 		}
 	}
-	for _, d := range decisions {
-		if d.held != "" {
+	for sha, status := range statuses {
+		if status.held != "" {
 			continue
 		}
-		top := d.pulls[len(d.pulls)-1].Number
-		for _, check := range d.checks {
-			if r.ledger[check.SHA].ExternalID == "" {
-				// Establish a stable negative status and its ownership before the
-				// first success can have an ambiguous provider outcome.
-				if err := publisher.Publish(ctx, repo.FullName, check); err != nil {
-					return err
-				}
-			}
-			check.Conclusion = "success"
-			check.Summary = fmt.Sprintf("FireController review obligations are settled and #%d passed native CI.", top)
-			if err := r.remember(check, d.basis); err != nil {
+		check := status.check
+		if !keep[sha] {
+			// Establish status ownership before a success can have an
+			// ambiguous provider outcome.
+			if err := publisher.Publish(ctx, inv.repo.FullName, check); err != nil {
 				return err
 			}
-			if err := publisher.Publish(ctx, repo.FullName, check); err != nil {
-				return err
-			}
+		}
+		check.Conclusion = "success"
+		check.Summary = fmt.Sprintf("FireController review obligations are settled and #%d passed native CI.", status.firstPR)
+		if len(status.bases) > 1 {
+			check.Summary = "FireController review lanes are complete and native CI passed for the PRs using this test merge."
+		}
+		if err := r.remember(check, strings.Join(status.bases, ",")); err != nil {
+			return err
+		}
+		if err := publisher.Publish(ctx, inv.repo.FullName, check); err != nil {
+			return err
 		}
 	}
 	return nil
 }
 
-// inventory is one read of the open-PR source facts and the group bases they
-// currently support. It spends no proof, CI or review-state requests.
+type comparisonStatus struct {
+	check   Check
+	firstPR int64
+	bases   []string
+	held    string
+}
+
+// GitHub stores one status per SHA and context. One PR's passing result
+// cannot overwrite another front PR's review or CI failure on the same SHA.
+func comparisonStatuses(decisions []pullDecision) map[string]comparisonStatus {
+	statuses := make(map[string]comparisonStatus)
+	for _, d := range decisions {
+		sha := d.check.SHA
+		if sha == "" {
+			continue
+		}
+		status, ok := statuses[sha]
+		if !ok {
+			status.check, status.firstPR = d.check, d.number
+		}
+		status.check.OnlyExisting = status.check.OnlyExisting && d.check.OnlyExisting
+		status.bases = append(status.bases, d.basis)
+		if status.held == "" {
+			status.held = d.held
+		}
+		statuses[sha] = status
+	}
+	return statuses
+}
+
+func retireUnselected(ctx context.Context, publisher Publisher, inv inventory, statuses map[string]comparisonStatus) error {
+	heads := make(map[string]bool)
+	for _, pull := range inv.pulls {
+		var check Check
+		if _, queued := inv.bases[pull.Number]; queued {
+			if heads[pull.HeadSHA] {
+				continue
+			}
+			heads[pull.HeadSHA] = true
+			check = headCheck(inv.repo.ID, pull.HeadSHA)
+		} else {
+			if pull.MergeHint == "" || pull.MergeHint == pull.HeadSHA {
+				continue
+			}
+			check = comparisonCheck(inv.repo.ID, pull.MergeHint)
+			check.OnlyExisting, check.Summary = true, unselected
+		}
+		if _, selected := statuses[check.SHA]; selected {
+			continue
+		}
+		if err := publisher.Publish(ctx, inv.repo.FullName, check); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// inventory is one read of the open-PR source facts. It spends no CI or
+// review-state requests.
 type inventory struct {
 	project reviewexec.MergeGateProject
 	source  Source
 	repo    reviewprovider.Repository
 	pulls   []reviewprovider.MergeGatePull
-	groups  []group
-	queued  map[int64]bool
-	bases   map[string]bool
-	heads   map[string]bool
+	fronts  []reviewprovider.MergeGatePull
+	bases   map[int64]string
 }
 
 func readInventory(ctx context.Context, store ReviewStore, sources func(string) Source, config Project) (inventory, error) {
@@ -397,33 +346,32 @@ func readInventory(ctx context.Context, store ReviewStore, sources func(string) 
 	if err != nil {
 		return inventory{}, err
 	}
-	slices.SortFunc(pulls, comparePull)
-	inv := inventory{project: project, source: source, repo: repo, pulls: pulls,
-		groups: groupsFromInventory(repo, project.Configuration.Queue, pulls),
-		queued: make(map[int64]bool, len(project.Configuration.Queue)), bases: map[string]bool{}, heads: map[string]bool{}}
-	for _, group := range inv.groups {
-		if group.held == "" {
-			inv.bases[groupBasis(project, config, group)] = true
-		}
-		for _, pull := range group.pulls {
-			inv.queued[pull.Number] = true
-		}
-	}
+	slices.SortFunc(pulls, func(a, b reviewprovider.MergeGatePull) int { return cmp.Compare(a.Number, b.Number) })
+	inv := inventory{project: project, source: source, repo: repo, pulls: pulls, bases: make(map[int64]string)}
 	for _, pull := range pulls {
-		inv.heads[pull.HeadSHA] = true
+		if pull.BaseRef == repo.DefaultBranch && slices.Contains(project.Configuration.Queue, pull.Number) {
+			inv.fronts = append(inv.fronts, pull)
+			inv.bases[pull.Number] = pullBasis(project, config, pull)
+		}
 	}
 	return inv, nil
 }
 
-// current marks journaled approvals whose exact basis is still present. A
-// comparison, required-check or policy change moves the basis. An approval
-// recovered from the journal after a restart is kept on the same terms: the
-// restart's first full pass runs at once and revokes whatever it cannot prove
-// again, so a deploy does not briefly turn every approval red (Ben, 12 Dec).
+// current marks approvals whose published comparisons still have all their
+// approved bases. A new front PR pointing to that SHA requires a fresh pass.
 func (r *Reconciler) current(inv inventory) map[string]bool {
+	current := make(map[string]bool, len(inv.bases))
+	hints := make(map[string][]string)
+	for _, pull := range inv.fronts {
+		basis := inv.bases[pull.Number]
+		current[basis] = true
+		hints[pull.MergeHint] = append(hints[pull.MergeHint], basis)
+	}
 	keep := make(map[string]bool, len(r.ledger))
 	for sha := range r.ledger {
-		keep[sha] = !inv.heads[sha] && inv.bases[r.bases[sha]]
+		bases := strings.Split(r.bases[sha], ",")
+		keep[sha] = !slices.ContainsFunc(bases, func(basis string) bool { return !current[basis] }) &&
+			!slices.ContainsFunc(hints[sha], func(basis string) bool { return !slices.Contains(bases, basis) })
 	}
 	return keep
 }

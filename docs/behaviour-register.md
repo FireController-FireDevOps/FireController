@@ -36,7 +36,7 @@ Add an entry when Ben decides how something should behave. Keep it to: what the 
 - **Rule:** stacked PRs merge one at a time from the front. The merge gate judges each queue's front PR on its own, not the stack as a whole.
 - **Why:** Ben merges slices one at a time; judging the whole stack blocked the front PR on work behind it.
 - **Origin:** 2aff5903 (11 Dec 2026).
-- **Pinned by:** `internal/mergegate/gate_test.go`: `TestMergeGateJudgesOnlyTheFrontPROnItsOwn`, `TestMergeGateHoldsFrontReviewThreadsAndUnqueued`.
+- **Pinned by:** `internal/mergegate/gate_test.go`: `TestMergeGateJudgesOnlyTheFrontPROnItsOwn`, `TestMergeGateHoldsIncompleteReviewAndUnqueued`.
 
 ### B05 GUI times are relative
 
@@ -214,3 +214,10 @@ Add an entry when Ben decides how something should behave. Keep it to: what the 
 - **Why.** Updating the comparison does not reopen reviews that the queue already shows as done.
 - **Origin.** Ben, 13 Dec 2026.
 - **Pinned by.** `TestMergeGateUsesLaneCompletionAcrossComparisonChanges`.
+
+### B31 The merge gate checks review lanes and native CI
+
+- **Rule.** The [merge gate](github-merge-gate.md#what-the-signal-proves) evaluates a front PR's review lanes by PR number and its native CI for the verified test merge. When front PRs share a test-merge SHA, a single GitHub status reports their combined result.
+- **Why.** The gate follows review progress in the queue and the native CI result for the comparison GitHub may merge.
+- **Origin.** Ben, 13 Dec 2026.
+- **Pinned by.** `TestMergeGatePublishesOneStatusForSharedTestMerge` and `TestMergeGateJudgesOnlyTheFrontPROnItsOwn`.

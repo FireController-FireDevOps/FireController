@@ -154,7 +154,7 @@ func (a *GitHubApp) Publish(ctx context.Context, repo string, check Check) error
 	if err != nil {
 		return err
 	}
-	if current.ID != 0 && !a.ownsStatus(current, desired) {
+	if current.ID != 0 && !a.ownsStatus(current, desired) && !a.ownsComparisonToReplace(repo, check, current) {
 		// A former synthetic comparison may later appear as a PR head. Its
 		// already-revoked App status supplies the same blocking fallback.
 		if check.Conclusion != "success" && strings.HasPrefix(check.ExternalID, "fc-head-v1:") &&
@@ -377,6 +377,21 @@ func (a *GitHubApp) latestStatus(ctx context.Context, endpoint, sha string) (git
 func (a *GitHubApp) ownsStatus(current githubStatus, desired statusPayload) bool {
 	return current.ID > 0 && current.Creator == a.actor && current.Context == desired.Context &&
 		current.TargetURL == desired.TargetURL
+}
+
+// The dedicated App previously marked statuses with a PR-specific claim.
+// Adopt its marked status on the same commit when publishing a shared claim.
+func (a *GitHubApp) ownsComparisonToReplace(repo string, check Check, current githubStatus) bool {
+	if !strings.HasPrefix(check.ExternalID, comparisonClaim) || current.Creator != a.actor || current.Context != CheckName {
+		return false
+	}
+	prefix := "https://github.com/" + repo + "/commit/" + check.SHA + "#firecontroller-"
+	marker, ok := strings.CutPrefix(current.TargetURL, prefix)
+	if !ok || len(marker) != 64 {
+		return false
+	}
+	_, err := hex.DecodeString(marker)
+	return err == nil
 }
 
 func githubStatusPayload(repo string, check Check) statusPayload {
