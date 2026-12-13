@@ -73,7 +73,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) (exitCode
 		backupHealthFiles = append(backupHealthFiles, path)
 		return backuphealth.ValidateFiles(backupHealthFiles)
 	})
-	healthPushFile := flags.String("health-push-url-file", "", "optional private file holding one https ntfy topic URL")
+	healthPushFile := flags.String("health-push-url-file", "", "optional owner-private regular file holding one secret HTTPS ntfy topic URL; on Windows the administrator must verify that the file and its containing path are private to the daemon account, including inherited permissions (fcd does not verify Windows ACLs; leave unset if unverified)")
 	convertVacuum := flags.Bool("convert-incremental-vacuum", false, "opt into rebuilding an existing SQLite database for incremental reclamation before listening; provision temporary disk space first")
 	backupTimeout := flags.Duration("backup-timeout", 0, "managed attempt deadline, default 5m and maximum 24h")
 	schemaMigrationTimeout := flags.String("schema-migration-timeout", core.DefaultSchemaMigrationTimeout.String(), "startup deadline per domain schema including backfill, positive and at most 24h (does not change live write deadlines)")
@@ -171,7 +171,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) (exitCode
 	if *healthPushFile != "" {
 		pusher, err = instancehealth.LoadPusher(*healthPushFile)
 		if err != nil {
-			diagnostic(stderr, "configuration_invalid", "The --health-push-url-file must be an owner-private file holding one https URL.")
+			diagnostic(stderr, "configuration_invalid", "The --health-push-url-file must be a readable regular file holding one HTTPS topic URL. On Unix it must deny group and other access. Administrators must verify Windows ACL privacy; fcd does not check it.")
 			return 2
 		}
 	}

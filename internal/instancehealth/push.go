@@ -20,7 +20,7 @@ const (
 	maxPushURLBytes = 512
 )
 
-var errPushConfig = errors.New("the health push URL file is unavailable, not owner-private, or not one https URL")
+var errPushConfig = errors.New("the health push URL file is unavailable, unsuitable, fails Unix mode checks, or does not contain one HTTPS topic URL")
 
 // Pusher posts plain-text notices to one ntfy topic URL. The URL is a
 // secret: it is never logged, returned or included in errors.
@@ -29,7 +29,9 @@ type Pusher struct {
 	client *http.Client
 }
 
-// LoadPusher reads one https URL from a private regular file.
+// LoadPusher reads one HTTPS topic URL from a private regular file.
+// It checks Unix group/other mode bits. Windows ACL privacy must be verified
+// by the administrator; this function does not inspect Windows ACLs.
 func LoadPusher(path string) (*Pusher, error) {
 	info, err := os.Lstat(path)
 	if err != nil || !info.Mode().IsRegular() || runtime.GOOS != "windows" && info.Mode().Perm()&0077 != 0 || info.Size() > maxPushURLBytes {

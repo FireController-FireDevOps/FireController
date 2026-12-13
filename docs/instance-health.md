@@ -4,7 +4,7 @@ The controller records instance faults and sends notices to the operators of one
 
 ## Checks
 
-After starting HTTP serving, the daemon begins an asynchronous inbox notice pass. The first detector check begins after 30 seconds, then checks repeat every five minutes. Startup records the restart issue before serving but does not wait for inbox delivery. Each detector check commits issue state before independently attempting inbox and phone notifications. Inbox notices use the current operator roster; unsuccessful delivery leaves notices eligible for a later pass. It records a boot after opening the guarded database and before daemon schema and managed backup setup. A clean shutdown marks the boot after the daemon workers have joined. A failed startup keeps the last recorded phase. Previous-instance boots do not count after a restore.
+After starting HTTP serving, the daemon begins an asynchronous inbox notice pass. The first detector check begins after 30 seconds, then checks repeat every five minutes. Startup records the restart issue before serving but does not wait for inbox delivery. Each detector check commits issue state before independently attempting inbox and phone notifications. The daemon records a boot after opening the guarded database and before daemon schema and managed backup setup. A clean shutdown marks the boot after the daemon workers have joined. A failed startup keeps the last recorded phase. Previous-instance boots do not count after a restore.
 
 | Issue | Opens | Clears |
 | --- | --- | --- |
@@ -29,11 +29,11 @@ The instance administrator selects an operations home project and up to 16 disti
 
 The **Health** tab appears in the operations home project for callers with access. It defaults to open issues, keeps the All issues and Resolved filters in the URL, and links to issue details with copyable handoff text. Users with browser write access can resolve an issue by selecting a worker and entering a note.
 
-Operators get one inbox notice on open and up to three reminders, at least 24 hours apart. Older notices stay pending until acknowledged. Resolution updates the issue without sending another inbox message. On each wake, operators review their inbox and the open issue list, then acknowledge the notices they have handled.
+Operators are eligible for one Inbox notice on open and up to three reminders, at least 24 hours apart. The scheduled pass checks up to 50 due issues against the current roster of up to 16 operators in one transaction. A publication failure rolls back all notices and delivery markers from that pass, without rolling back detector state or blocking ntfy delivery. Later passes retry with the same notice keys while issues remain open; an issue that resolves before a pass succeeds may have no opening notice. Explicit worker reports are unchanged. Older notices stay pending until acknowledged. Resolution updates the issue without sending another inbox message. On each wake, operators review their inbox and the open issue list, then acknowledge the notices they have handled.
 
 When configured, critical issues push at urgent priority on open and at most daily thereafter once delivery is recorded. An issue with a recorded critical push is eligible for a clear notification when it resolves. A failed delivery remains eligible for retry on later checks; an unrecorded clear notification is no longer retried once the issue has been resolved for more than seven days. If ntfy accepts a critical or clear notification but the controller cannot record that delivery, a later check may send it again. The daemon accepts these optional flags:
 
-- `--health-push-url-file` reads one HTTPS ntfy topic URL from an owner-private file. The service never returns or logs the URL.
+- `--health-push-url-file` reads one HTTPS ntfy topic URL from an owner-private regular file. The topic URL is secret and is never returned or logged. On Windows, before enabling this option, the administrator must verify that the file and its containing path are private to the daemon account, including inherited permissions. fcd does not verify Windows ACLs. If you cannot verify privacy, leave the option unset.
 - `--backup-offsite-health-file` reads one redacted offsite status file. Repeat it for up to eight mirrors.
 
 ## API and clients
