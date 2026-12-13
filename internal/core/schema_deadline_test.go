@@ -750,3 +750,38 @@ func TestRetainedStartupTimeoutDiagnosticUsesRollbackOutcome(t *testing.T) {
 		}
 	}
 }
+
+func TestOpenRetainedValidationTimeoutConfirmsRollback(t *testing.T) {
+	ctx := t.Context()
+	dir := filepath.Join(t.TempDir(), "private")
+	initial, err := Open(ctx, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	identity := initial.InstanceID()
+	if err := initial.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	// Unlike the caller's context, this budget starts only after the base
+	// transaction is open and recognizes the existing current schema.
+	timed, err := Open(ctx, dir, WithSchemaMigrationTimeout(time.Nanosecond))
+	if timed != nil {
+		timed.Close()
+		t.Fatal("retained validation returned a store after its deadline")
+	}
+	var failure *Error
+	if !errors.As(err, &failure) || failure.Code != "schema_migration_timeout" ||
+		!strings.Contains(failure.Message, "administration") || !strings.Contains(failure.Message, "was rolled back") {
+		t.Fatalf("expected confirmed rollback of retained administration validation: %v", err)
+	}
+
+	reopened, err := Open(ctx, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened.Close()
+	if reopened.InstanceID() != identity {
+		t.Fatal("retained startup timeout changed the instance identity")
+	}
+}
