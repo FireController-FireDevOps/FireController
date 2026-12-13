@@ -466,12 +466,16 @@ func assignmentSchemaInvalid() error {
 
 func requireAssignmentDefinition(ctx context.Context, q assignmentSchemaReader, kind, name, table, ddl string) error {
 	var actual sql.NullString
-	// CAST to BLOB measures the database encoding; canonical DDL can occupy
-	// twice its UTF-8 length on a UTF-16 store. Keep a bounded fetch and compare
-	// the decoded text exactly, without normalizing the definition.
-	err := q.QueryRowContext(ctx, `SELECT CASE WHEN typeof(sql)='text' AND length(CAST(sql AS BLOB))<=? THEN sql END
- FROM sqlite_schema WHERE type=? AND name=? AND tbl_name=?`, 2*len(ddl), kind, name, table).Scan(&actual)
-	if errors.Is(err, sql.ErrNoRows) || err == nil && (!actual.Valid || actual.String != ddl) {
+	var actualName, actualKind, actualTable string
+	var count int
+	// Match the startup validator's entire reserved-name namespace before
+	// checking type and owner. Bound decoded DDL bytes even on UTF-16 stores.
+	err := q.QueryRowContext(ctx, `SELECT name,type,tbl_name,
+ CASE WHEN typeof(sql)='text' AND length(CAST(sql AS BLOB))<=? THEN sql END,count(*) OVER ()
+ FROM sqlite_schema WHERE name=? COLLATE NOCASE`, 2*len(ddl), name).
+		Scan(&actualName, &actualKind, &actualTable, &actual, &count)
+	if errors.Is(err, sql.ErrNoRows) || err == nil && (count != 1 || actualName != name ||
+		actualKind != kind || actualTable != table || !actual.Valid || actual.String != ddl) {
 		return assignmentSchemaInvalid()
 	}
 	return err
