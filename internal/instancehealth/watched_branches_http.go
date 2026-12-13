@@ -9,6 +9,7 @@ import (
 
 	"github.com/FireController-FireDevOps/FireController/internal/apiroutes"
 	"github.com/FireController-FireDevOps/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/inbox"
 )
 
 // WatchedBranchesRequest replaces a project's watched branches under an exact
@@ -56,7 +57,11 @@ func writeWatchedBranches(store *core.Store) http.HandlerFunc {
 			return
 		}
 		raw, err := store.Mutate(r.Context(), scope, core.Mutation{Operation: "project.watched_branches.replace", Target: scope.ProjectID, Key: key, Request: body}, func(ctx context.Context, tx *sql.Tx) (any, error) {
-			return core.ReplaceWatchedBranches(ctx, tx, scope.ProjectID, scope.PrincipalID, body.ExpectedRevision, body.Branches, time.Now())
+			value, err := core.ReplaceWatchedBranches(ctx, tx, scope.ProjectID, scope.PrincipalID, body.ExpectedRevision, body.Branches, time.Now())
+			if err != nil {
+				return nil, err
+			}
+			return value, inbox.WithdrawUnwatchedContactRed(ctx, tx, scope.ProjectID)
 		})
 		respond(w, json.RawMessage(raw), err)
 	}

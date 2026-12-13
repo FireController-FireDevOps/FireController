@@ -262,7 +262,7 @@ func listen(ctx context.Context, w *Worker, n *notifier) {
 func follow(ctx context.Context, w *Worker, c *client.Client, n *notifier, cursor *string, firstStart bool, healthy func()) error {
 	if *cursor == "" {
 		snapCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
-		snap, err := c.InboxSnapshot(snapCtx, client.PageOptions{Limit: client.MessageWaitMaxLimit}, client.InboxFilter{Unread: true})
+		snap, err := c.WakeInboxSnapshot(snapCtx, client.PageOptions{Limit: client.MessageWaitMaxLimit})
 		cancel()
 		if err != nil {
 			return err

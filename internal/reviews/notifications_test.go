@@ -11,9 +11,11 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/FireController-FireDevOps/FireController/internal/core"
 	"github.com/FireController-FireDevOps/FireController/internal/inbox"
+	"github.com/FireController-FireDevOps/FireController/internal/settingsmodel"
 )
 
 func noticeFixture(t *testing.T, state string) *apiFixture {
@@ -274,6 +276,79 @@ func TestTerminalNoticeMergeWakesOnlyDirectStackWorkers(t *testing.T) {
 func sourcePullForMergeNotice(p PullInput) PullInput {
 	p.CIState, p.Mergeability = "", ""
 	return p
+}
+
+func TestContactMergeUsesVerifiedBaseAndPreservesExistingDelivery(t *testing.T) {
+	for _, tc := range []struct {
+		name, contact, mode, state, base string
+		keepQueue, mute                  bool
+		want                             bool
+	}{
+		{"retargeted to watched", "uninvolved", "on", "merged", "develop", true, false, true},
+		{"retargeted to stack", "uninvolved", "on", "merged", "stack", true, false, false},
+		{"quiet", "uninvolved", "quiet", "merged", "develop", true, false, true},
+		{"existing PR owner", "participant", "quiet", "merged", "develop", true, false, false},
+		{"muted contact", "uninvolved", "on", "merged", "develop", true, true, false},
+		{"vacant", "", "on", "merged", "develop", true, false, false},
+		{"default off", "uninvolved", "", "merged", "develop", true, false, false},
+		{"first-seen terminal", "uninvolved", "on", "merged", "develop", true, false, false},
+		{"ordinary close", "uninvolved", "on", "closed", "develop", true, false, false},
+		{"removed from queue", "uninvolved", "on", "merged", "develop", false, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			before := "open"
+			if tc.name == "first-seen terminal" {
+				before = "merged"
+			}
+			f := noticeFixture(t, before)
+			if err := f.store.BackgroundWrite(t.Context(), func(ctx context.Context, tx *sql.Tx) error {
+				if _, err := core.ReplaceWatchedBranches(ctx, tx, f.project, "test", 0, []string{"develop"}, time.Now()); err != nil {
+					return err
+				}
+				if tc.contact != "" {
+					if _, err := tx.ExecContext(ctx, `INSERT INTO project_roles VALUES(?,'contact',?,1,'test','2026-01-01T00:00:00Z')`, f.project, tc.contact); err != nil {
+						return err
+					}
+				}
+				if tc.mode != "" {
+					desc, _ := settingsmodel.Lookup(settingsmodel.ContactFeed)
+					if _, err := tx.ExecContext(ctx, `INSERT INTO operator_variable_history VALUES(?,?,1,?,'test','2026-01-01T00:00:00Z')`, f.project, desc.StorageKey(), tc.mode); err != nil {
+						return err
+					}
+				}
+				if tc.mute {
+					_, err := tx.ExecContext(ctx, `INSERT INTO review_pr_followers VALUES(?,1,?,'muted',1,'2026-01-01T00:00:00Z')`, f.project, tc.contact)
+					return err
+				}
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if !tc.keepQueue {
+				edit := queueEditRequest(1, nil, []RetiredPull{{Number: 1, Reason: "defunct"}})
+				if w := queueEditHTTP(f, edit, "remove-before-contact-merge"); w.Code != 201 {
+					t.Fatal(w.Body.String())
+				}
+			}
+			pins := sourcePins(t, f, 1)
+			p := sourcePull(1, "Selected PR title")
+			p.State, p.BaseRef = tc.state, tc.base
+			for range 2 {
+				if _, err := publishStatus(t, f, pins, p, "", "unknown"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var total, contact, quiet int
+			var base string
+			err := f.store.DB().QueryRow(`SELECT count(*),count(c.message_id),coalesce(max(c.quiet),0),coalesce(max(c.branch),'')
+ FROM inbox_messages m LEFT JOIN inbox_contact_notices c ON c.project_id=m.project_id AND c.message_id=m.id`).Scan(&total, &contact, &quiet, &base)
+			if err != nil || (contact == 1) != tc.want || contact > 1 || total-contact > 1 ||
+				tc.keepQueue && before == "open" && total-contact != 1 ||
+				tc.want && (base != tc.base || (quiet == 1) != (tc.mode == "quiet")) {
+				t.Fatalf("notice routing total=%d extras=%d quiet=%d base=%q error=%v", total, contact, quiet, base, err)
+			}
+		})
+	}
 }
 
 func TestTerminalNoticesBaselineAndUnverifiedMetadataStayQuiet(t *testing.T) {

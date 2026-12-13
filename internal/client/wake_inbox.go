@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/url"
+	"strings"
 	"time"
 )
 
@@ -19,6 +20,7 @@ type WakeInboxDigest struct {
 	OverHour int               `json:"over_hour"`
 	Oldest   *WakeDigestEntry  `json:"oldest,omitempty"`
 	Repeated []WakeDigestEntry `json:"repeated,omitempty"`
+	Contact  string            `json:"contact,omitempty"`
 }
 
 func (c *Client) WakeInboxDigest(ctx context.Context, selectedWorker ...string) (WakeInboxDigest, error) {
@@ -31,7 +33,8 @@ func (c *Client) WakeInboxDigest(ctx context.Context, selectedWorker ...string) 
 		return WakeInboxDigest{}, err
 	}
 	if digest.Pending < 0 || digest.OverHour < 0 || digest.OverHour > digest.Pending || len(digest.Repeated) > 3 ||
-		(digest.Pending == 0) != (digest.Oldest == nil) || digest.Pending == 0 && len(digest.Repeated) > 0 ||
+		(digest.Pending == 0) != (digest.Oldest == nil) || digest.Pending == 0 && (len(digest.Repeated) > 0 || digest.Contact != "") ||
+		digest.Contact != "" && (!cleanText(digest.Contact, 4096) || strings.ContainsAny(digest.Contact, "\r\n")) ||
 		digest.Oldest != nil && (!validWakeDigestEntry(*digest.Oldest) || digest.Oldest.Notices == 1) {
 		return WakeInboxDigest{}, invalidResponse()
 	}

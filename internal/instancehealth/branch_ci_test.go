@@ -11,7 +11,9 @@ import (
 
 	"github.com/FireController-FireDevOps/FireController/internal/backuphealth"
 	"github.com/FireController-FireDevOps/FireController/internal/instancehealth"
+	"github.com/FireController-FireDevOps/FireController/internal/opvars"
 	"github.com/FireController-FireDevOps/FireController/internal/reviewprovider"
+	"github.com/FireController-FireDevOps/FireController/internal/settingsmodel"
 )
 
 type fakeBranches struct {
@@ -50,6 +52,33 @@ func TestWatchedBranchCIAlertsOperators(t *testing.T) {
 		t.Fatal("settings", w.Code, w.Body.String())
 	}
 	game := f.create("/api/v1/projects", map[string]any{"name": "Game", "repository": "example/game", "watched_branches": []string{"main", "develop"}})
+	opvars.Register(f.mux, f.store)
+	setContact := func(project, worker, mode string) {
+		t.Helper()
+		for path, request := range map[string]map[string]any{
+			"/roles/contact":                         {"worker_id": worker, "expected_revision": 0},
+			"/settings/" + settingsmodel.ContactFeed: {"scope": "project", "value": mode, "expected_revision": 0},
+		} {
+			w := f.do(http.MethodPut, "/api/v1/projects/"+project+path, f.admin, "", request)
+			if w.Code != http.StatusOK {
+				t.Fatalf("setting contact %s: %d %s", path, w.Code, w.Body.String())
+			}
+		}
+	}
+	contact := f.create("/api/v1/projects/"+game+"/workers", map[string]string{"name": "Contact"})
+	setContact(game, contact, "quiet")
+	assertContact := func(active, history int, checks string) {
+		t.Helper()
+		var pending, total, audible int
+		var latest string
+		err := f.store.DB().QueryRow(`SELECT count(*),coalesce(sum(c.inactive=0),0),coalesce(sum(c.quiet=0),0),
+ coalesce(max(CASE WHEN c.inactive=0 THEN c.checks END),'') FROM inbox_contact_notices c
+ JOIN inbox_messages m ON m.project_id=c.project_id AND m.id=c.message_id WHERE m.project_id=? AND m.recipient_worker_id=?`, game, contact).
+			Scan(&total, &pending, &audible, &latest)
+		if err != nil || pending != active || total != history || latest != checks || audible != 0 {
+			t.Fatalf("contact projection pending=%d total=%d audible=%d checks=%q error=%v", pending, total, audible, latest, err)
+		}
+	}
 	if w := f.do(http.MethodGet, "/api/v1/projects/"+game+"/watched-branches", f.admin, "", nil); w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"branches":["main","develop"],"revision":1`) {
 		t.Fatal("created list", w.Code, w.Body.String())
 	}
@@ -102,6 +131,7 @@ func TestWatchedBranchCIAlertsOperators(t *testing.T) {
 	if got := branchIssues(); len(got) != 0 {
 		t.Fatal("green branches alerted", got)
 	}
+	assertContact(0, 0, "")
 	before := len(pending(t, f.store, f.operator))
 	reader.heads["develop"] = red
 	_ = m.Check(t.Context())
@@ -113,6 +143,7 @@ func TestWatchedBranchCIAlertsOperators(t *testing.T) {
 	if len(notices) != before+1 || !strings.Contains(notices[len(notices)-1], "Smoke Gate failed") || strings.Contains(notices[len(notices)-1], "Validation") || !strings.Contains(notices[len(notices)-1], "example/game/compare/"+green[:12]+"..."+red[:12]) {
 		t.Fatal("notice", notices[before:])
 	}
+	assertContact(1, 1, "Smoke Gate")
 	// A restarted controller (every deploy) still knows the last green head,
 	// and a new head failing the same checks keeps the one issue silently.
 	m = newMonitor()
@@ -125,6 +156,7 @@ func TestWatchedBranchCIAlertsOperators(t *testing.T) {
 	if got := branchIssues(); len(got) != 1 || !strings.Contains(detail(game+" develop"), "compare/"+green[:12]+"..."+sameCause[:12]) || countNotices() != opened {
 		t.Fatal("restart lost the last green, or the same failures notified again", got)
 	}
+	assertContact(1, 1, "Smoke Gate")
 	// A different set of failed checks is a new break and is notified again
 	// (7e26126 then a474836 sat silent for an hour, 12 Dec 2026). Still red,
 	// running or unreadable keeps the one issue; after an hour it is critical.
@@ -136,6 +168,7 @@ func TestWatchedBranchCIAlertsOperators(t *testing.T) {
 	if got := branchIssues(); len(got) != 1 || got[subject+"/open"].Severity != "critical" || len(notices) != before+1 || !strings.Contains(notices[len(notices)-1], "issue changed") || !strings.Contains(notices[len(notices)-1], "Compile failed") {
 		t.Fatal("changed failures not notified", got, notices[before:])
 	}
+	assertContact(1, 2, "Compile")
 	at := countNotices()
 	_ = m.Check(t.Context())
 	if countNotices() != at {
@@ -153,6 +186,7 @@ func TestWatchedBranchCIAlertsOperators(t *testing.T) {
 	if got := branchIssues(); len(got) != 1 || got[subject+"/resolved"].State != "resolved" {
 		t.Fatal("green head left it open", got)
 	}
+	assertContact(0, 2, "")
 	// Only the branch's own push CI counts. A PR's workflow_run callback is
 	// filed under the default branch head; GitHub's dynamic Automatic
 	// Dependency Submission fails on registry 429s; another app or a run kind
@@ -179,11 +213,25 @@ func TestWatchedBranchCIAlertsOperators(t *testing.T) {
 	if got := branchIssues(); got["branch_ci_failed:"+game+" main/open"].State != "open" || !strings.Contains(detail(game+" main"), "Last green "+green[:12]) {
 		t.Fatal("main not alerted", got)
 	}
+	assertContact(1, 3, "Smoke Gate")
 	if w := f.do(http.MethodPut, "/api/v1/projects/"+game+"/watched-branches", f.admin, "", map[string]any{"expected_revision": 1, "branches": []string{"develop"}}); w.Code != http.StatusOK {
 		t.Fatal("replace", w.Code, w.Body.String())
 	}
+	assertContact(0, 3, "")
 	_ = m.Check(t.Context())
 	if got := branchIssues(); got["branch_ci_failed:"+game+" main/resolved"].State != "resolved" {
 		t.Fatal("unwatched branch kept its issue", got)
+	}
+	setContact(f.home, f.operator, "quiet")
+	if w := f.do(http.MethodPut, "/api/v1/projects/"+f.home+"/watched-branches", f.admin, "", map[string]any{"expected_revision": 0, "branches": []string{"main"}}); w.Code != http.StatusOK {
+		t.Fatal(w.Body.String())
+	}
+	opened = countNotices()
+	if err := m.Check(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	var duplicate int
+	if err := f.store.DB().QueryRow(`SELECT count(*) FROM inbox_contact_notices WHERE project_id=?`, f.home).Scan(&duplicate); err != nil || duplicate != 0 || countNotices() != opened+1 {
+		t.Fatalf("operator routing lost precedence: contact copies=%d error=%v", duplicate, err)
 	}
 }

@@ -122,7 +122,7 @@ func (m *Monitor) Check(ctx context.Context) error {
 		findings = append(findings, m.restoreProof(now))
 	}
 	if m.config.BranchCI != nil {
-		findings = append(findings, m.branchCI(ctx, now))
+		findings = append(findings, m.branchCI(ctx))
 	}
 	// The owner-idle scan reads stored review results for many PRs. Do it in
 	// a read snapshot so the single writer is held only for reconciliation.

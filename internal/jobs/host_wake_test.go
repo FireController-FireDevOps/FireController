@@ -2,7 +2,9 @@ package jobs_test
 
 import (
 	"bufio"
+	"context"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/hex"
 	"encoding/json"
 	"net/http"
@@ -14,6 +16,7 @@ import (
 	"time"
 
 	"github.com/FireController-FireDevOps/FireController/internal/client"
+	"github.com/FireController-FireDevOps/FireController/internal/core"
 	"github.com/FireController-FireDevOps/FireController/internal/inbox"
 	"github.com/FireController-FireDevOps/FireController/internal/server"
 )
@@ -148,6 +151,22 @@ func TestHostWakeAttention(t *testing.T) {
 	progressOK(t, a.callWorker("POST", base+"/messages/"+oldScout+"/ack", manager, scout, "ack-old", struct{}{}), 200)
 	if cleared := backlog(manager, "BenDesktop", 200); len(cleared.Items) != 0 {
 		t.Fatalf("acknowledged message still in backlog: %+v", cleared)
+	}
+	if err := a.store.BackgroundWrite(t.Context(), func(ctx context.Context, tx *sql.Tx) error {
+		if err := inbox.PublishContactNotice(ctx, tx, core.Scope{ProjectID: p, PrincipalID: "service-test"},
+			"old-quiet-contact", scout, "Quiet contact merge", inbox.ContactMerge, "develop", 41, "", true); err != nil {
+			return err
+		}
+		_, err := tx.ExecContext(ctx, `UPDATE inbox_messages SET created_at=? WHERE project_id=? AND body='Quiet contact merge'`, old, p)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if quiet := backlog(manager, "BenDesktop", 200); len(quiet.Items) != 0 {
+		t.Fatalf("quiet-only inbox woke the host on restart: %+v", quiet)
+	}
+	if quiet := feed(p, manager, "BenDesktop", paused.NextCursor, 10, 200); len(quiet.Items) != 0 {
+		t.Fatalf("quiet notice reached host arrivals: %+v", quiet)
 	}
 	msg("discard-on-clear", scout)
 	progressOK(t, a.call("DELETE", location(scout), writer, "clear-host", struct{}{}), 200)

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/FireController-FireDevOps/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/inbox"
 	"github.com/FireController-FireDevOps/FireController/internal/reviewprovider"
 )
 
@@ -127,10 +128,11 @@ type branchState struct {
 // branchCI reads every watched branch head and returns the branch_ci_failed
 // finding. A branch that cannot be read or is still running keeps its issue
 // as it is; only a finished green head or a branch no longer watched clears it.
-func (m *Monitor) branchCI(ctx context.Context, now time.Time) finding {
+func (m *Monitor) branchCI(ctx context.Context) finding {
 	f := finding{kind: branchCIKind, keep: map[string]bool{}}
 	var watches []core.ProjectBranchWatch
 	states, stored := map[string]branchState{}, map[string]string{}
+	redHeads := map[string]string{}
 	if err := m.store.BackgroundRead(ctx, func(ctx context.Context, tx *sql.Tx) error {
 		var err error
 		if watches, err = core.AllWatchedBranches(ctx, tx); err != nil {
@@ -195,6 +197,7 @@ func (m *Monitor) branchCI(ctx context.Context, now time.Time) finding {
 				// the operators again (7e26126 then a474836, 12 Dec 2026).
 				changed := len(state.Failed) > 0 && !slices.Equal(state.Failed, v.failed)
 				state.Failed = v.failed
+				redHeads[subject] = head
 				f.problems = append(f.problems, observation{kind: branchCIKind, subject: subject, severity: "warning", escalate: branchCIEscalate, renotify: changed, detail: branchDetail(w, branch, head, state.Green, v.failed)})
 			case v.pending || v.checks == 0:
 				f.keep[subject] = true
@@ -204,15 +207,21 @@ func (m *Monitor) branchCI(ctx context.Context, now time.Time) finding {
 			states[subject] = state
 		}
 	}
-	m.saveBranchStates(ctx, watches, states, stored)
+	f.branches = &branchFindings{watches, states, stored, redHeads}
 	f.ok = true
 	return f
 }
 
-// saveBranchStates writes the states that changed and drops those of
-// branches no longer watched. A failed write only costs the next notice's
-// accuracy, so it is reported, not fatal.
-func (m *Monitor) saveBranchStates(ctx context.Context, watches []core.ProjectBranchWatch, states map[string]branchState, stored map[string]string) {
+type branchFindings struct {
+	watches          []core.ProjectBranchWatch
+	states           map[string]branchState
+	stored, redHeads map[string]string
+}
+
+// reconcileBranchStates commits the failure-set transition, the contact
+// notice and the operator alert under the same health reconciliation.
+func reconcileBranchStates(ctx context.Context, tx *sql.Tx, ops operators, observed *branchFindings, now time.Time) error {
+	watches, states, stored, redHeads := observed.watches, observed.states, observed.stored, observed.redHeads
 	watched := map[string]bool{}
 	for _, w := range watches {
 		for _, branch := range w.Branches {
@@ -226,8 +235,7 @@ func (m *Monitor) saveBranchStates(ctx context.Context, watches []core.ProjectBr
 		}
 		raw, err := json.Marshal(state)
 		if err != nil {
-			m.config.Report(err)
-			return
+			return err
 		}
 		if stored[subject] != string(raw) {
 			upsert[subject] = string(raw)
@@ -239,23 +247,74 @@ func (m *Monitor) saveBranchStates(ctx context.Context, watches []core.ProjectBr
 		}
 	}
 	if len(upsert) == 0 && len(drop) == 0 {
-		return
-	}
-	if err := m.store.BackgroundWrite(ctx, func(ctx context.Context, tx *sql.Tx) error {
-		for subject, value := range upsert {
-			if _, err := tx.ExecContext(ctx, `INSERT INTO metadata(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value`, branchStatePrefix+subject, value); err != nil {
-				return err
-			}
-		}
-		for _, subject := range drop {
-			if _, err := tx.ExecContext(ctx, `DELETE FROM metadata WHERE key=?`, branchStatePrefix+subject); err != nil {
-				return err
-			}
-		}
 		return nil
-	}); err != nil {
-		m.config.Report(err)
 	}
+	watches, err := core.AllWatchedBranches(ctx, tx)
+	if err != nil {
+		return err
+	}
+	current := map[string]bool{}
+	for _, watch := range watches {
+		for _, branch := range watch.Branches {
+			current[branchSubject(watch.ProjectID, branch)] = true
+		}
+	}
+	for subject, value := range upsert {
+		project, branch, _ := strings.Cut(subject, " ")
+		if !current[subject] {
+			continue
+		}
+		result, err := tx.ExecContext(ctx, `INSERT INTO metadata(key,value)
+ SELECT ?,? WHERE ?='' OR EXISTS(SELECT 1 FROM metadata WHERE key=?)
+ ON CONFLICT(key) DO UPDATE SET value=excluded.value WHERE metadata.value=?`,
+			branchStatePrefix+subject, value, stored[subject], branchStatePrefix+subject, stored[subject])
+		if err != nil {
+			return err
+		}
+		changed, err := result.RowsAffected()
+		if err != nil {
+			return err
+		}
+		if changed == 0 {
+			continue
+		}
+		var before branchState
+		_ = json.Unmarshal([]byte(stored[subject]), &before)
+		failed := states[subject].Failed
+		if slices.Equal(before.Failed, failed) {
+			continue
+		}
+		if err := inbox.WithdrawContactRed(ctx, tx, project, branch); err != nil {
+			return err
+		}
+		if len(failed) == 0 {
+			continue
+		}
+		worker, quiet, err := inbox.ContactFeedRecipient(ctx, tx, project)
+		if err != nil {
+			return err
+		}
+		if worker == "" || project == ops.home && slices.Contains(ops.workers, worker) {
+			continue
+		}
+		scope := core.Scope{ProjectID: project, PrincipalID: servicePrincipal}
+		if err := inbox.PublishContactRed(ctx, tx, scope, worker, branch, redHeads[subject], stamp(now), failed, quiet); err != nil {
+			return err
+		}
+	}
+	for _, subject := range drop {
+		if current[subject] {
+			continue
+		}
+		project, branch, _ := strings.Cut(subject, " ")
+		if err := inbox.WithdrawContactRed(ctx, tx, project, branch); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM metadata WHERE key=? AND value=?`, branchStatePrefix+subject, stored[subject]); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // branchDetail is the one message for every project's red branch: the red

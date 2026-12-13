@@ -15,6 +15,8 @@ const (
 	On             = "on"
 	Off            = "off"
 	Hold           = "hold"
+	Quiet          = "quiet"
+	ContactFeed    = Prefix + "contact.feed"
 
 	JobQuietTimeout      = Prefix + "jobs.quiet_timeout_seconds"
 	WorkerLaunchDeadline = Prefix + "workers.launch_deadline_seconds"
@@ -56,8 +58,7 @@ var reviewDescriptors = [...]reviewDescriptor{
 	{HostedDispatch, "Admit new Hosted allowance queries and review posts.", "before_hosted_allowance_query_or_review_post", On, Hold},
 }
 
-// ReviewSettings is the finite set of shared review settings. The routine
-// wake family is separately bounded by project worker identities.
+// ReviewSettings lists the shared review descriptors.
 func ReviewSettings() []Descriptor {
 	out := make([]Descriptor, 0, len(reviewDescriptors))
 	for _, setting := range reviewDescriptors {
@@ -69,7 +70,7 @@ func ReviewSettings() []Descriptor {
 // Settings lists the finite registry. Worker-specific settings are looked up by key.
 func Settings() []Descriptor {
 	out := ReviewSettings()
-	for _, key := range []string{JobQuietTimeout, WorkerLaunchDeadline} {
+	for _, key := range []string{JobQuietTimeout, WorkerLaunchDeadline, ContactFeed} {
 		setting, _ := Lookup(key)
 		out = append(out, setting)
 	}
@@ -86,7 +87,19 @@ func (setting reviewDescriptor) descriptor() Descriptor {
 	}
 }
 
+func contactFeedSetting() Descriptor {
+	return Descriptor{
+		Key: ContactFeed, Description: "Send watched branch CI failures and verified queued PR merges to the project contact. Quiet delivers to the inbox without a wake.",
+		Type: "enum", Default: Off, Values: []string{Off, On, Quiet}, Scopes: []string{"project"},
+		ReadAuthority: "project_read", WriteAuthority: map[string]string{"project": "project_admin"},
+		Effect: "live", EffectBoundary: "before_contact_notice_publication",
+	}
+}
+
 func Lookup(key string) (Descriptor, bool) {
+	if key == ContactFeed {
+		return contactFeedSetting(), true
+	}
 	for _, setting := range reviewDescriptors {
 		if setting.key == key {
 			return setting.descriptor(), true

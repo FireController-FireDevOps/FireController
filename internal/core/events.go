@@ -51,6 +51,14 @@ type EventPage struct {
 	TimedOut bool    `json:"timed_out"`
 }
 
+// WakeEventSQL excludes quiet and withdrawn contact arrivals from wake
+// projections. A retirement forwarding is a new delivery under its own policy.
+func WakeEventSQL(alias string) string {
+	return " AND (" + alias + ".event_type<>'message.sent' OR " + alias + ".revision>1 OR NOT EXISTS (" +
+		"SELECT 1 FROM inbox_contact_notices c WHERE c.project_id=" + alias + ".project_id AND c.message_id=" + alias +
+		".resource_id AND (c.quiet=1 OR c.inactive=1)))"
+}
+
 // readMessageEvents rechecks current authorization in the same read transaction
 // as both the retained events and the returned watermark.
 func (s *Store) readMessageEvents(ctx context.Context, scope Scope, after int64, limit int, includeAssignments, includeReady bool) (EventPage, error) {
@@ -81,6 +89,9 @@ func (s *Store) readMessageEvents(ctx context.Context, scope Scope, after int64,
 			kinds += ",'job.ready'"
 		}
 		query := `SELECT sequence,project_id,event_type,resource_id,revision,actor_id,payload_json,created_at FROM events WHERE project_id=? AND sequence>? AND event_type IN (` + kinds + `) AND json_extract(payload_json,'$.recipient_worker_id')=?`
+		if includeReady {
+			query += WakeEventSQL("events")
+		}
 		if !IncludesControllerInbox(ctx) {
 			query += ` AND json_extract(payload_json,'$.origin_kind') IS NULL`
 		}

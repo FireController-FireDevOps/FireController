@@ -241,7 +241,7 @@ func (h *handler) listMessages(w http.ResponseWriter, r *http.Request, direction
 			return err
 		}
 		now := time.Now()
-		digest, err := ReadWakeDigest(ctx, db, scope.ProjectID, workerID, now)
+		digest, err := ReadWakeDigest(ctx, db, scope.ProjectID, workerID, now, false)
 		if err == nil {
 			summary = digest.SummaryLine(now)
 		}
@@ -266,6 +266,8 @@ func (h *handler) listMessages(w http.ResponseWriter, r *http.Request, direction
 	core.WriteJSON(w, http.StatusOK, page)
 }
 
+type wakeInboxSnapshotKey struct{}
+
 type inboxSnapshot struct {
 	Inbox       inboxPage `json:"inbox"`
 	EventCursor string    `json:"event_cursor"`
@@ -282,7 +284,7 @@ func (h *handler) snapshot(w http.ResponseWriter, r *http.Request) {
 		core.WriteError(w, core.Fail("forbidden", "Select this inbox recipient with X-FC-Worker.", http.StatusForbidden))
 		return
 	}
-	if _, err := core.QueryKeys(r, "validation_failed", "limit", "cursor", "unread", "unacknowledged", "newest"); err != nil {
+	if _, err := core.QueryKeys(r, "validation_failed", "limit", "cursor", "unread", "unacknowledged", "newest", "wake_only"); err != nil {
 		core.WriteError(w, err)
 		return
 	}
@@ -302,6 +304,15 @@ func (h *handler) snapshot(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	filter := originFilter(r.Context(), inboxOrderFilter(workerID, unread, unacknowledged, newest))
+	wakeOnly, err := boolFilter(r, "wake_only")
+	if err != nil {
+		core.WriteError(w, err)
+		return
+	}
+	if wakeOnly {
+		r = r.WithContext(context.WithValue(r.Context(), wakeInboxSnapshotKey{}, true))
+		filter += ":wake"
+	}
 	limit, after, err := h.page(r, scope, filter)
 	if err != nil {
 		core.WriteError(w, err)
@@ -386,7 +397,13 @@ func messagePageSQL(ctx context.Context, projectID, workerID string, unread, una
 	}
 	if direction == incomingMessages && (unread || unacknowledged) && core.IncludesControllerInbox(ctx) {
 		query += ` AND (m.origin_kind='worker' OR f.sequence IS NOT NULL OR NOT EXISTS (
- SELECT 1 FROM inbox_attention a WHERE a.project_id=m.project_id AND a.message_id=m.id AND a.inactive=1))`
+ SELECT 1 FROM inbox_attention a WHERE a.project_id=m.project_id AND a.message_id=m.id AND a.inactive=1))
+ AND (f.sequence IS NOT NULL OR NOT EXISTS (
+ SELECT 1 FROM inbox_contact_notices c WHERE c.project_id=m.project_id AND c.message_id=m.id AND c.inactive=1))`
+	}
+	if wakeOnly, _ := ctx.Value(wakeInboxSnapshotKey{}).(bool); wakeOnly {
+		query += ` AND (f.sequence IS NOT NULL OR NOT EXISTS (
+ SELECT 1 FROM inbox_contact_notices c WHERE c.project_id=m.project_id AND c.message_id=m.id AND (c.quiet=1 OR c.inactive=1)))`
 	}
 	if newest {
 		query += " ORDER BY m.sequence DESC LIMIT ?"

@@ -242,7 +242,7 @@ func (s *Store) ConnectorWorkerAttention(ctx context.Context, sub ConnectorEvent
 	case err != nil:
 		return nil, 0, false, storageError(err)
 	}
-	rows, err := tx.QueryContext(ctx, `SELECT sequence,event_type,resource_id,payload_json,created_at FROM events WHERE project_id=? AND sequence>? AND event_type IN ('message.sent','job.ready') AND json_extract(payload_json,'$.recipient_worker_id')=? ORDER BY sequence LIMIT ?`, sub.ProjectID, sub.After, sub.WorkerID, limit)
+	rows, err := tx.QueryContext(ctx, `SELECT sequence,event_type,resource_id,payload_json,created_at FROM events WHERE project_id=? AND sequence>? AND event_type IN ('message.sent','job.ready') AND json_extract(payload_json,'$.recipient_worker_id')=?`+WakeEventSQL("events")+` ORDER BY sequence LIMIT ?`, sub.ProjectID, sub.After, sub.WorkerID, limit)
 	if err != nil {
 		return nil, 0, false, storageError(err)
 	}

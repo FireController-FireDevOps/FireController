@@ -137,7 +137,7 @@ func readHostWakeAttention(ctx context.Context, store *core.Store, scope core.Sc
  SELECT e.sequence,e.event_type,c.worker_id,c.generation,c.kind,c.target FROM events e
  JOIN eligible c ON c.worker_id=json_extract(e.payload_json,'$.recipient_worker_id')
  WHERE e.project_id=? AND e.sequence>? AND e.sequence<=? AND e.sequence>c.generation
- AND e.created_at>=? AND e.event_type IN ('message.sent','job.ready')
+ AND e.created_at>=? AND e.event_type IN ('message.sent','job.ready')`+core.WakeEventSQL("e")+`
  ORDER BY e.sequence LIMIT ?`, scope.ProjectID, host, scope.ProjectID, after, head, time.Now().UTC().Add(-7*24*time.Hour).Format(time.RFC3339Nano), limit+1)
 			if err != nil {
 				return err

@@ -12,6 +12,22 @@ package core
 // InboxWakePendingIndexSQL keeps periodic inbox summaries off acknowledged history.
 const InboxWakePendingIndexSQL = `CREATE INDEX inbox_wake_pending ON inbox_messages(project_id,recipient_worker_id,sequence) WHERE outbox_state IN (1,2)`
 
+const InboxContactNoticeTableSQL = `CREATE TABLE inbox_contact_notices (
+ project_id TEXT NOT NULL,
+ message_id TEXT NOT NULL,
+ kind TEXT NOT NULL CHECK(kind IN ('branch_red','queued_merge')),
+ branch TEXT NOT NULL CHECK(length(CAST(branch AS BLOB)) BETWEEN 1 AND 200),
+ pull_number INTEGER NOT NULL CHECK(pull_number BETWEEN 0 AND 2147483647),
+ checks TEXT NOT NULL CHECK(length(CAST(checks AS BLOB))<=420),
+ quiet INTEGER NOT NULL CHECK(quiet IN (0,1)),
+ inactive INTEGER NOT NULL DEFAULT 0 CHECK(inactive IN (0,1)),
+ PRIMARY KEY(project_id,message_id),
+ FOREIGN KEY(project_id,message_id) REFERENCES inbox_messages(project_id,id) ON DELETE CASCADE,
+ CHECK((kind='branch_red' AND pull_number=0) OR (kind='queued_merge' AND pull_number>0 AND checks='' AND inactive=0))
+ )`
+
+const InboxContactActiveBranchIndexSQL = `CREATE INDEX inbox_contact_active_branch ON inbox_contact_notices(project_id,branch) WHERE kind='branch_red' AND inactive=0`
+
 const instanceHealthIssuesTable = `CREATE TABLE instance_health_issues (id TEXT PRIMARY KEY,kind TEXT NOT NULL CHECK(kind IN ('backup_local','backup_offsite','unclean_restart','stuck_review_operation','disk_low','memory_high','restore_proof','wake_failed','wake_stuck','controller_fault','review_blocked','branch_ci_failed','job_blocked','job_quiet','worker_startup_missing')),subject TEXT NOT NULL CHECK(length(CAST(subject AS BLOB))<=160),severity TEXT NOT NULL CHECK(severity IN ('warning','critical')),state TEXT NOT NULL CHECK(state IN ('open','resolved')),first_seen_at TEXT NOT NULL,last_seen_at TEXT NOT NULL,occurrences INTEGER NOT NULL CHECK(occurrences>=1),detail TEXT NOT NULL CHECK(length(CAST(detail AS BLOB))<=400),resolved_at TEXT NOT NULL,resolution_note TEXT NOT NULL CHECK(length(CAST(resolution_note AS BLOB))<=400),notified_at TEXT NOT NULL,reminders INTEGER NOT NULL CHECK(reminders BETWEEN 0 AND 3),last_reminder_at TEXT NOT NULL,last_push_at TEXT NOT NULL,clear_pushed_at TEXT NOT NULL,project_id TEXT NOT NULL DEFAULT '',recipient TEXT NOT NULL DEFAULT '',escalated_at TEXT NOT NULL DEFAULT '',excluded_worker TEXT NOT NULL DEFAULT '',CHECK((state='open')=(resolved_at='')),CHECK((project_id='')=(recipient='')))`
 
 const jobCreatorEventIndex = `CREATE INDEX job_creator_event ON events(project_id,resource_id) WHERE event_type='job.created' AND revision=1`
@@ -463,6 +479,8 @@ var baselineSchema = []string{
  FOREIGN KEY(project_id,recipient_worker_id) REFERENCES workers(project_id,id),
  FOREIGN KEY(project_id,reply_to_message_id) REFERENCES inbox_messages(project_id,id)
 )`,
+	InboxContactNoticeTableSQL,
+	InboxContactActiveBranchIndexSQL,
 	`CREATE TABLE inbox_attention (
  project_id TEXT NOT NULL,
  message_id TEXT NOT NULL,
@@ -1251,7 +1269,7 @@ var baselineDomainVersions = map[string]int{
 	"coordination_import":               2,
 	"credential_labels":                 1,
 	"history_collection":                1,
-	"inbox":                             7,
+	"inbox":                             8,
 	"inbox_attention":                   4,
 	"instance_health":                   7,
 	"job_progress_retention":            1,

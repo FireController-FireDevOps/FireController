@@ -176,7 +176,7 @@ func (c *Client) inboxPage(ctx context.Context, options PageOptions, filter Inbo
 		return InboxListPage{}, err
 	}
 	if !validPage(Page[InboxItem]{value.Items, value.Cursor, value.HasMore}, options) ||
-		withSummary && (!cleanText(value.Summary, 2048) || strings.ContainsAny(value.Summary, "\r\n")) ||
+		withSummary && (!cleanText(value.Summary, 4096) || strings.ContainsAny(value.Summary, "\r\n")) ||
 		!withSummary && value.Summary != "" {
 		return InboxListPage{}, invalidResponse()
 	}

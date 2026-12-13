@@ -463,7 +463,10 @@ function withQuery(path: string, query: URLSearchParams): string {
 }
 // A page that says it has more must carry the cursor to fetch it.
 function validSettingKey(value: unknown): value is string {
-  return typeof value === 'string' && /^settings\.(?:review|jobs|workers)\.[a-z0-9_]{1,48}$/.test(value);
+  return (
+    value === 'settings.contact.feed' ||
+    (typeof value === 'string' && /^settings\.(?:review|jobs|workers)\.[a-z0-9_]{1,48}$/.test(value))
+  );
 }
 
 function validSettingDescriptor(value: unknown): value is SettingDescriptor {

@@ -12,6 +12,7 @@ const labels: Record<string, string> = {
   'settings.review.auto_restack': 'Auto-restack',
   'settings.jobs.quiet_timeout_seconds': 'Quiet job threshold',
   'settings.workers.launch_deadline_seconds': 'Worker startup deadline',
+  'settings.contact.feed': 'Contact feed',
   [hostedDispatch]: 'Hosted dispatch',
   [cliDispatch]: 'CLI dispatch',
 };
@@ -148,8 +149,9 @@ function SettingControls({ detail, title, reload }: { detail: SettingDetail; tit
         {detail.vetoed && ' The instance setting overrides this project.'}
       </p>
       <p className="field-note">
-        Instance {detail.instance.value ?? 'inherited'} · revision {detail.instance.revision}. Project{' '}
-        {detail.project.value ?? 'inherited'} · revision {detail.project.revision}.
+        {detail.descriptor.scopes.includes('instance') &&
+          `Instance ${detail.instance.value ?? 'inherited'} · revision ${detail.instance.revision}. `}
+        Project {detail.project.value ?? 'inherited'} · revision {detail.project.revision}.
       </p>
       {canEdit && (
         <div className="recipient-actions">

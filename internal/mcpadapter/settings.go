@@ -80,7 +80,7 @@ func settingArguments(name string, data json.RawMessage) (arguments, error) {
 }
 
 func settingDefinitions() []definition {
-	key := map[string]any{"type": "string", "description": "Registered setting key. Discover review keys with setting_list. For a worker's routine wake interval, use settings.wake.routine_interval_seconds.WORKER_ID."}
+	key := map[string]any{"type": "string", "description": "Registered setting key. Discover shared keys with setting_list. For a worker's routine wake interval, use settings.wake.routine_interval_seconds.WORKER_ID."}
 	scope := map[string]any{"type": "string", "enum": []string{"instance", "project"}}
 	schema := func(properties map[string]any, required ...string) map[string]any {
 		result := map[string]any{"type": "object", "additionalProperties": false, "properties": properties}
@@ -103,7 +103,7 @@ func settingDefinitions() []definition {
 		return schema(properties, required...)
 	}
 	return []definition{
-		{"setting_list", "Discover typed review settings, including their defaults, scopes, effects and authorities.", schema(map[string]any{})},
+		{"setting_list", "Discover typed operator settings, including their defaults, scopes, effects and authorities.", schema(map[string]any{})},
 		{"setting_read", "Read a typed operator setting's effective value, allowed values and current revisions for both scopes. No provider work.", schema(map[string]any{"key": key}, "key")},
 		{"setting_set", "Set a live operator setting. Requires administrator permission for the selected scope, its current revision and an explicit idempotency key.", writeSchema(true)},
 		{"setting_reset", "Clear one setting override and inherit the remaining value. Requires administrator permission for the selected scope, its current revision and an explicit idempotency key.", writeSchema(false)},

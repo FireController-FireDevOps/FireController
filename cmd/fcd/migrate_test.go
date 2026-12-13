@@ -54,7 +54,8 @@ func TestMigrateWakeSchemasMatchesBackupSource(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	if _, err := db.Exec(`DROP INDEX inbox_wake_pending;
+	if _, err := db.Exec(`DROP TABLE inbox_contact_notices;
+		DROP INDEX inbox_wake_pending;
 		ALTER TABLE connector_event_subscriptions DROP COLUMN last_reminder_at;
 		UPDATE metadata SET value='6' WHERE key='schema:inbox';
 		UPDATE metadata SET value='1' WHERE key='schema:connector_events'`); err != nil {

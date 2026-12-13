@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/FireController-FireDevOps/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/inbox"
 	"github.com/FireController-FireDevOps/FireController/internal/mcpadapter"
 )
 
@@ -105,6 +106,18 @@ func TestRemoteConnectorEvents(t *testing.T) {
 	again := rpc("events/subscribe", `{"name":"worker.attention","arguments":{"project":"`+f.project+`","worker_id":"`+f.recipient+`"},"delivery":`+delivery+`}`)
 	if again["result"].(map[string]any)["id"] != result["id"] {
 		t.Fatal("subscription id is not deterministic")
+	}
+
+	if err := f.store.BackgroundWrite(t.Context(), func(ctx context.Context, tx *sql.Tx) error {
+		return inbox.PublishContactNotice(ctx, tx, core.Scope{ProjectID: f.project, PrincipalID: "service-test"},
+			"quiet-contact", f.recipient, "Private body from quiet contact feed", inbox.ContactMerge, "develop", 12, "", true)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case quiet := <-events:
+		t.Fatalf("quiet contact notice dispatched a webhook: %s", quiet.body)
+	case <-time.After(250 * time.Millisecond):
 	}
 
 	apiRequest(t, f.handler, "POST", "/api/v1/projects/"+f.project+"/messages", f.admin, "event-message-1", f.sender, `{"recipient_worker_id":"`+f.recipient+`","body":"Private body one"}`, 201)

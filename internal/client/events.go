@@ -48,6 +48,15 @@ type MessageEventPage struct {
 // InboxSnapshot reads one compact page and its scoped message-feed cursor.
 // It does not fetch additional pages or change seen/acknowledged state.
 func (c *Client) InboxSnapshot(ctx context.Context, options PageOptions, filter InboxFilter) (InboxSnapshot, error) {
+	return c.inboxSnapshot(ctx, options, filter, false)
+}
+
+// WakeInboxSnapshot reads wake-eligible unread arrivals with the stream cursor.
+func (c *Client) WakeInboxSnapshot(ctx context.Context, options PageOptions) (InboxSnapshot, error) {
+	return c.inboxSnapshot(ctx, options, InboxFilter{Unread: true}, true)
+}
+
+func (c *Client) inboxSnapshot(ctx context.Context, options PageOptions, filter InboxFilter, wakeOnly bool) (InboxSnapshot, error) {
 	q, err := pageQuery(options)
 	if err != nil {
 		return InboxSnapshot{}, err
@@ -60,6 +69,9 @@ func (c *Client) InboxSnapshot(ctx context.Context, options PageOptions, filter 
 	}
 	if filter.Unacknowledged {
 		q.Set("unacknowledged", "true")
+	}
+	if wakeOnly {
+		q.Set("wake_only", "true")
 	}
 	var value InboxSnapshot
 	if err = c.get(ctx, c.projectPath("inbox", c.identity.WorkerID, "snapshot"), q, true, &value); err != nil {

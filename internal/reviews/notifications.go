@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/FireController-FireDevOps/FireController/internal/core"
@@ -88,7 +89,7 @@ func ValidateNotificationPreferences(ctx context.Context, q HistoryQuery) error 
 	return rows.Err()
 }
 
-func publishTerminalNotices(ctx context.Context, tx *sql.Tx, scope core.Scope, snapshot, previous string, number int64, state, title string) error {
+func publishTerminalNotices(ctx context.Context, tx *sql.Tx, scope core.Scope, snapshot, previous string, number int64, state, title, base string) error {
 	project := scope.ProjectID
 	var repository string
 	if err := tx.QueryRowContext(ctx, `SELECT repository FROM projects WHERE id=?`, project).Scan(&repository); err != nil {
@@ -132,7 +133,30 @@ func publishTerminalNotices(ctx context.Context, tx *sql.Tx, scope core.Scope, s
 			return err
 		}
 	}
-	return nil
+	return publishContactMerge(ctx, tx, scope, previous, number, base, body, sent)
+}
+
+func publishContactMerge(ctx context.Context, tx *sql.Tx, scope core.Scope, previous string, number int64, base, body string, sent map[string]bool) error {
+	worker, quiet, err := inbox.ContactFeedRecipient(ctx, tx, scope.ProjectID)
+	if err != nil || sent[worker] {
+		return err
+	}
+	watched, err := core.ReadWatchedBranches(ctx, tx, scope.ProjectID)
+	if err != nil || !slices.Contains(watched.Branches, base) {
+		return err
+	}
+	preference, err := ReadFollowing(ctx, tx, scope.ProjectID, worker, number)
+	if err != nil || preference.Mode == "muted" {
+		return err
+	}
+	var queued bool
+	err = tx.QueryRowContext(ctx, `SELECT EXISTS (
+ SELECT 1 FROM review_queue_pulls WHERE project_id=? AND snapshot_id=? AND number=?)`, scope.ProjectID, previous, number).Scan(&queued)
+	if err != nil || !queued {
+		return err
+	}
+	return inbox.PublishContactNotice(ctx, tx, scope, fmt.Sprintf("contact:queued-merge:%d", number), worker,
+		fmt.Sprintf("Merged to %s. %s", base, body), inbox.ContactMerge, base, number, "", quiet)
 }
 
 // mergedNoticeChildren keeps only observed direct stack edges that survive the

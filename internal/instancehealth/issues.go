@@ -86,6 +86,7 @@ type finding struct {
 	ok       bool
 	problems []observation
 	keep     map[string]bool
+	branches *branchFindings
 	// resolveAfter resolves an open issue once it has not been seen this long,
 	// for kinds whose detector reports discrete events rather than a state.
 	resolveAfter time.Duration
@@ -197,6 +198,11 @@ func reconcile(ctx context.Context, tx *sql.Tx, now time.Time, findings []findin
 	for _, f := range findings {
 		if !f.ok {
 			continue
+		}
+		if f.branches != nil {
+			if err := reconcileBranchStates(ctx, tx, ops, f.branches, now); err != nil {
+				return err
+			}
 		}
 		present := map[string]bool{}
 		for _, o := range f.problems {
