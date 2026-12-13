@@ -10,12 +10,32 @@ import (
 	"strings"
 )
 
-func (p *batchPreparation) admit(dir string, additional int64) error {
+const archiveMetadataMargin int64 = 16 << 20
+
+func (p *batchPreparation) spaceProbe() func(string) (uint64, error) {
 	probe := p.space
 	if probe == nil {
 		probe = availableBytes
 	}
-	return checkBatchHeadroom(probe, dir, p.floor, additional)
+	return probe
+}
+
+func (p *batchPreparation) admit(dir string, additional int64) error {
+	return checkBatchHeadroom(p.spaceProbe(), dir, p.floor, additional)
+}
+
+func (p *batchPreparation) packBudget(dir string, maxBytes int64) (int64, error) {
+	available, err := p.spaceProbe()(dir)
+	if err != nil {
+		return 0, failure("offsite_storage_unavailable")
+	}
+	// Leave room for allocation rounding and filesystem metadata in addition
+	// to the operator's reserve. The compressed writer enforces the result.
+	reserve := uint64(p.floor) + uint64(archiveMetadataMargin)
+	if available <= reserve {
+		return 0, failure("offsite_storage_headroom")
+	}
+	return int64(min(uint64(maxBytes), available-reserve)), nil
 }
 
 // Trust is process-local and exact-receipt only. Every destination still
@@ -64,7 +84,6 @@ func archiveExpansionBudget(ctx context.Context, archive string, r Receipt, c Co
 	limited := &io.LimitedReader{R: &contextReader{ctx: ctx, r: gz}, N: c.MaxBundleBytes + 1}
 	tr := tar.NewReader(limited)
 	const unit int64 = 64 << 10
-	const metadataMargin int64 = 16 << 20
 	var bytes int64
 	count := 0
 	dirs := map[string]bool{}
@@ -96,5 +115,5 @@ func archiveExpansionBudget(ctx context.Context, archive string, r Receipt, c Co
 	if _, err = io.Copy(io.Discard, limited); err != nil || limited.N <= 0 {
 		return 0, cancelOrFailure(ctx, "offsite_archive_invalid")
 	}
-	return bytes + int64(len(dirs))*unit + metadataMargin, nil
+	return bytes + int64(len(dirs))*unit + archiveMetadataMargin, nil
 }

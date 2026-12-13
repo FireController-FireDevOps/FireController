@@ -81,9 +81,6 @@ func (p *batchPreparation) selectSource(ctx context.Context, c Config) (_ backup
 func (p *batchPreparation) linkArchive(ctx context.Context, s backup.Summary, target string, c Config) (Receipt, error) {
 	archive := p.archive
 	if p.receipt == nil {
-		if err := p.admit(p.work, c.MaxBundleBytes); err != nil {
-			return Receipt{}, err
-		}
 		attempt, err := os.MkdirTemp(p.work, "archive-")
 		if err != nil {
 			return Receipt{}, failure("offsite_storage_unavailable")
@@ -95,9 +92,13 @@ func (p *batchPreparation) linkArchive(ctx context.Context, s backup.Summary, ta
 				_ = os.RemoveAll(attempt)
 			}
 		}()
+		limit, err := p.packBudget(attempt, c.MaxBundleBytes)
+		if err != nil {
+			return Receipt{}, err
+		}
 		archive = filepath.Join(attempt, "shared.tar.gz")
 		finishPack := beginBatchPhase(ctx, p.destination, "archive_pack")
-		r, err := packVerified(ctx, s, archive, c)
+		r, err := packVerifiedWithin(ctx, s, archive, c, limit)
 		finishPack(err)
 		if err != nil {
 			return r, err

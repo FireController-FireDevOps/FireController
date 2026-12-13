@@ -429,24 +429,68 @@ func testBatchReclaimsInterruptedWorkspace(t *testing.T, share bool) {
 }
 
 func TestBatchArchiveAdmissionUsesConfiguredProbe(t *testing.T) {
-	_, b, cs, ts := batchFixture(t)
-	b.MinFreeBytes = 100
-	var archiveProbe bool
-	got, err := pushBatchWithSpace(t.Context(), b, cs, ts, func(path string) (uint64, error) {
-		if path == filepath.Join(b.StateDir, "work") {
-			archiveProbe = true
-			return 100, nil // startup floor met; archive bound is not
-		}
-		return ^uint64(0), nil
-	})
-	wantCode(t, err, "offsite_batch_failed")
-	if !archiveProbe || len(got.Destinations) != len(cs) {
-		t.Fatalf("archive preparation did not measure injected space: %+v", got)
-	}
-	for i, tr := range ts {
-		if len(tr.(*memoryTransport).puts) != 0 || got.Destinations[i].Reason != "offsite_storage_headroom" {
-			t.Fatalf("archive proceeded without admitted headroom: %+v", got.Destinations[i])
-		}
+	for _, name := range []string{"floor_only", "one_byte_short", "exact_compressed_size"} {
+		t.Run(name, func(t *testing.T) {
+			_, b, cs, ts := batchFixture(t)
+			b.MinFreeBytes = 100
+			for i := range cs {
+				cs[i].MaxBundleBytes = 8 << 30
+			}
+			source, err := newest(t.Context(), cs[0])
+			if err != nil {
+				t.Fatal(err)
+			}
+			receipt, err := pack(t.Context(), source.Path, filepath.Join(t.TempDir(), "measure.tar.gz"), cs[0])
+			if err != nil {
+				t.Fatal(err)
+			}
+			available := b.MinFreeBytes + archiveMetadataMargin + receipt.ArchiveBytes
+			switch name {
+			case "floor_only":
+				available = b.MinFreeBytes
+			case "one_byte_short":
+				available--
+			}
+			if available >= b.MinFreeBytes+cs[0].MaxBundleBytes {
+				t.Fatal("fixture would have passed the old maximum reservation")
+			}
+			probes := 0
+			work := filepath.Join(b.StateDir, "work")
+			got, err := pushBatchWithSpace(t.Context(), b, cs, ts, func(path string) (uint64, error) {
+				if filepath.Dir(path) == work {
+					if _, err := os.Lstat(filepath.Join(path, "shared.tar.gz")); os.IsNotExist(err) {
+						probes++
+						return uint64(available), nil
+					} else if err != nil {
+						return 0, err
+					}
+				}
+				return ^uint64(0), nil
+			})
+			if probes == 0 || len(got.Destinations) != len(cs) {
+				t.Fatalf("archive preparation did not measure injected space: %+v %v", got, err)
+			}
+			if name == "exact_compressed_size" {
+				if err != nil || probes != 1 {
+					t.Fatalf("archive that fits did not reach all destinations: %+v %v", got, err)
+				}
+				for _, tr := range ts {
+					if len(tr.(*memoryTransport).puts) == 0 {
+						t.Fatal("archive that fits was not published")
+					}
+				}
+			} else {
+				wantCode(t, err, "offsite_batch_failed")
+				for i, tr := range ts {
+					if len(tr.(*memoryTransport).puts) != 0 || got.Destinations[i].Reason != "offsite_storage_headroom" {
+						t.Fatalf("archive proceeded without admitted headroom: %+v", got.Destinations[i])
+					}
+				}
+			}
+			if _, err := os.Lstat(work); !os.IsNotExist(err) {
+				t.Fatalf("batch retained temporary archive workspace: %v", err)
+			}
+		})
 	}
 }
 

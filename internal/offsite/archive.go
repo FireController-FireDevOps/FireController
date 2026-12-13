@@ -16,18 +16,21 @@ import (
 	"github.com/FireController-FireDevOps/FireController/internal/backup"
 )
 
-var errTarSizeLimit = errors.New("offsite tar size limit")
+var (
+	errArchiveSizeLimit = errors.New("offsite archive size limit")
+	errArchiveHeadroom  = errors.New("offsite archive headroom")
+)
 
-// Count the expanded stream itself, including PAX records, padding and end
-// markers, against the same limit enforced when unpacking it.
-type tarSizeWriter struct {
+// Bound both the expanded tar stream and the compressed bytes before a write.
+type archiveSizeWriter struct {
 	w         io.Writer
 	remaining int64
+	exceeded  error
 }
 
-func (w *tarSizeWriter) Write(p []byte) (int, error) {
+func (w *archiveSizeWriter) Write(p []byte) (int, error) {
 	if int64(len(p)) > w.remaining {
-		return 0, errTarSizeLimit
+		return 0, w.exceeded
 	}
 	n, err := w.w.Write(p)
 	w.remaining -= int64(n)
@@ -46,6 +49,10 @@ func pack(ctx context.Context, source, destination string, c Config) (Receipt, e
 // source again. The captured archive still requires unpack verification before
 // push records pending intent or performs any remote action.
 func packVerified(ctx context.Context, s backup.Summary, destination string, c Config) (Receipt, error) {
+	return packVerifiedWithin(ctx, s, destination, c, c.MaxBundleBytes)
+}
+
+func packVerifiedWithin(ctx context.Context, s backup.Summary, destination string, c Config, limit int64) (Receipt, error) {
 	if ctx.Err() != nil {
 		return Receipt{}, failure("offsite_cancelled")
 	}
@@ -64,8 +71,12 @@ func packVerified(ctx context.Context, s backup.Summary, destination string, c C
 			os.Remove(destination)
 		}
 	}()
-	gz := gzip.NewWriter(f)
-	tw := tar.NewWriter(&tarSizeWriter{w: gz, remaining: c.MaxBundleBytes})
+	exceeded := errArchiveSizeLimit
+	if limit < c.MaxBundleBytes {
+		exceeded = errArchiveHeadroom
+	}
+	gz := gzip.NewWriter(&archiveSizeWriter{w: f, remaining: limit, exceeded: exceeded})
+	tw := tar.NewWriter(&archiveSizeWriter{w: gz, remaining: c.MaxBundleBytes, exceeded: errArchiveSizeLimit})
 	count := 0
 	err = filepath.WalkDir(source, func(file string, d fs.DirEntry, walkErr error) error {
 		if walkErr != nil || ctx.Err() != nil {
@@ -80,7 +91,7 @@ func packVerified(ctx context.Context, s backup.Summary, destination string, c C
 		}
 		count++
 		if count > 100003 || s.Size() < 0 || s.Size() > c.MaxBundleBytes {
-			return errTarSizeLimit
+			return errArchiveSizeLimit
 		}
 		rel, err := filepath.Rel(source, file)
 		if err != nil {
@@ -108,22 +119,13 @@ func packVerified(ctx context.Context, s backup.Summary, destination string, c C
 		return nil
 	})
 	if err != nil {
-		tw.Close()
-		gz.Close()
-		if errors.Is(err, errTarSizeLimit) {
-			return Receipt{}, failure("offsite_size_limit")
-		}
-		return Receipt{}, cancelOrFailure(ctx, "offsite_source_invalid")
+		return Receipt{}, packWriteFailure(ctx, err, "offsite_source_invalid")
 	}
 	if err = tw.Close(); err != nil {
-		gz.Close()
-		if errors.Is(err, errTarSizeLimit) {
-			return Receipt{}, failure("offsite_size_limit")
-		}
-		return Receipt{}, failure("offsite_storage_unavailable")
+		return Receipt{}, packWriteFailure(ctx, err, "offsite_storage_unavailable")
 	}
-	if gz.Close() != nil {
-		return Receipt{}, failure("offsite_storage_unavailable")
+	if err = gz.Close(); err != nil {
+		return Receipt{}, packWriteFailure(ctx, err, "offsite_storage_unavailable")
 	}
 	h, n, err := finishPackedArchive(ctx, f, c.MaxBundleBytes)
 	if err != nil {
@@ -132,6 +134,17 @@ func packVerified(ctx context.Context, s backup.Summary, destination string, c C
 	r := Receipt{Version: 1, ID: s.ID, InstanceID: s.SourceInstanceID, SnapshotFinishedAt: s.SnapshotFinishedAt, EventSequence: s.EventSequence, ArchiveSHA256: h, ArchiveBytes: n}
 	complete = true
 	return r, nil
+}
+
+func packWriteFailure(ctx context.Context, err error, fallback string) error {
+	switch {
+	case errors.Is(err, errArchiveSizeLimit):
+		return cancelOrFailure(ctx, "offsite_size_limit")
+	case errors.Is(err, errArchiveHeadroom):
+		return cancelOrFailure(ctx, "offsite_storage_headroom")
+	default:
+		return cancelOrFailure(ctx, fallback)
+	}
 }
 
 // Gzip framing can exceed the expanded-stream bound for incompressible input.
