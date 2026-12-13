@@ -860,9 +860,7 @@ func TestCLIDriverRetainedEvidenceSurvivesMissingCurrentProjection(t *testing.T)
 				if err != nil {
 					return capture, err
 				}
-				if mode == "publication_storage_failure" {
-					_, err = f.store.DB().Exec(`CREATE TRIGGER fail_cli_native_publication BEFORE INSERT ON review_run_versions WHEN NEW.source='native-executor' BEGIN SELECT RAISE(ABORT,'synthetic publication storage failure'); END`)
-				} else {
+				if mode == "missing_current_pull" {
 					// Replace only the current browser observation using the public importer;
 					// historical preparation metadata and the authoritative ledger survive.
 					var revision int64
@@ -896,6 +894,12 @@ func TestCLIDriverRetainedEvidenceSurvivesMissingCurrentProjection(t *testing.T)
 			var receipt reviewexec.Receipt
 			if err = json.Unmarshal(raw, &receipt); err != nil {
 				t.Fatal(err)
+			}
+			if mode == "publication_storage_failure" {
+				// Install the publication-only trigger before supervisor writers start.
+				if _, err := f.store.DB().ExecContext(t.Context(), `CREATE TRIGGER fail_cli_native_publication BEFORE INSERT ON review_run_versions WHEN NEW.source='native-executor' BEGIN SELECT RAISE(ABORT,'synthetic publication storage failure'); END`); err != nil {
+					t.Fatal("install publication failure trigger", err)
+				}
 			}
 			ctx, cancel := context.WithCancel(t.Context())
 			done, err := f.engine.Start(ctx, map[string]reviewexec.Driver{f.capability.ID: f.driver})
