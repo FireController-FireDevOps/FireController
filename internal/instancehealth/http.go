@@ -99,9 +99,15 @@ const bootstrapCredentialPrefix = "fc_admin_"
 const quotedCredentialValue = `(?:"(?:[^"\\]|\\[\s\S])*(?:"|\\?$)|'(?:[^'\\]|\\[\s\S])*(?:'|\\?$))`
 const credentialFieldValue = `(?:` + quotedCredentialValue + `|[^\s,;\]})"']+)`
 
-var authorizationField = regexp.MustCompile(
-	`(?i)(\b(?:Proxy-)?Authorization\b["']?[ \t]*[:=][ \t]*["']?(?:Basic|Bearer)[ \t]+)` + credentialFieldValue,
-)
+const authorizationFieldPrefix = `\b(?:Proxy-)?Authorization\b["']?[ \t]*[:=][ \t]*["']?`
+
+// Keep Basic and Bearer handling intact. For other explicit schemes redact
+// a single credential field on the same line, not neighboring diagnostics.
+const sameLineAuthorizationValue = `(?:"(?:[^"\\\r\n]|\\[^\r\n])*(?:"|\\?\r?$)|'(?:[^'\\\r\n]|\\[^\r\n])*(?:'|\\?\r?$)|[^\s,;\]})"']+)`
+
+var authorizationField = regexp.MustCompile(`(?i)(?:(` + authorizationFieldPrefix +
+	`(?:Basic|Bearer)[ \t]+)` + credentialFieldValue + `|(` + authorizationFieldPrefix +
+	`[a-z][a-z0-9_.+-]*[ \t]+)` + `(?m:` + sameLineAuthorizationValue + `))`)
 
 const credentialFieldPrefix = `(?i)(\b(?:token|auth[_-]?token|access[_-]token|refresh[_-]token|id[_-]token|api[_-]key|x-api-key|password|client[ _-]secret)\b["']?[ \t]*[:=]`
 
@@ -127,7 +133,7 @@ var localPathLike = regexp.MustCompile(
 
 // redact bounds reported text and drops URLs, local paths and token-like strings.
 func redact(value string) string {
-	value = authorizationField.ReplaceAllString(value, "${1}[redacted]")
+	value = authorizationField.ReplaceAllString(value, "${1}${2}[redacted]")
 	value = credentialField.ReplaceAllString(value, "${1}${2}[redacted]")
 	value = secretLike.ReplaceAllStringFunc(value, func(match string) string {
 		if diagnosticCodeLike.MatchString(match) {

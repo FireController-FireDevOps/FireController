@@ -66,6 +66,20 @@ func TestRedactExplicitCredentialFieldsPreservesDiagnostics(t *testing.T) {
 	}
 }
 
+func TestRedactOtherAuthorizationSchemes(t *testing.T) {
+	for _, tc := range []struct{ input, want string }{
+		{`Authorization: Token SAMPLE then retry`, `Authorization: Token [redacted] then retry`},
+		{`{"authorization":"Custom DEMO","status":"ready"}`, `{"authorization":"Custom [redacted]","status":"ready"}`},
+		{`Proxy-Authorization: Custom 'sample words'; status=ready`, `Proxy-Authorization: Custom [redacted]; status=ready`},
+		{"Authorization: Custom \"sample clipped\nstatus=ready", "Authorization: Custom [redacted] status=ready"},
+		{"Authorization: Custom\nstatus=ready", "Authorization: Custom status=ready"},
+	} {
+		if redact(tc.input) != tc.want {
+			t.Fatal("authorization field did not preserve neighboring diagnostics")
+		}
+	}
+}
+
 func TestRedactExplicitPasswordAndClientSecretFields(t *testing.T) {
 	for _, tt := range []struct{ input, want string }{
 		{`password=SAMPLE; status=review_pending`, `password=[redacted]; status=review_pending`},
