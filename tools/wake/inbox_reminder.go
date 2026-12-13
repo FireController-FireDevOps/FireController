@@ -105,30 +105,17 @@ func wakeText(w *Worker, digest client.WakeInboxDigest, jobs int, now time.Time)
 			message.WriteByte('s')
 		}
 	}
-	fmt.Fprintf(&message, "\n%d pending, %d over 1h", digest.Pending, digest.OverHour)
-	if digest.Oldest != nil {
-		oldest, _ := time.Parse(time.RFC3339Nano, digest.Oldest.CreatedAt)
-		age := max(now.Sub(oldest), 0)
-		if age >= time.Hour {
-			fmt.Fprintf(&message, ", oldest %dh", age/time.Hour)
-		} else {
-			fmt.Fprintf(&message, ", oldest %dm", age/time.Minute)
-		}
-		fmt.Fprintf(&message, " from %s", oneLine(digest.Oldest.Sender))
-		writeWakePreview(&message, *digest.Oldest)
+	summary := inbox.WakeDigest{Pending: digest.Pending, OverHour: digest.OverHour}
+	if entry := digest.Oldest; entry != nil {
+		oldest, _ := time.Parse(time.RFC3339Nano, entry.CreatedAt)
+		summary.Oldest = &inbox.WakeDigestEntry{CreatedAt: oldest, Sender: entry.Sender, Preview: entry.Preview, Notices: entry.Notices}
 	}
+	message.WriteByte('\n')
+	message.WriteString(summary.SummaryLine(now))
 	for _, entry := range digest.Repeated {
-		fmt.Fprintf(&message, "\n%s", oneLine(entry.Sender))
-		writeWakePreview(&message, entry)
+		repeated := inbox.WakeDigestEntry{Sender: entry.Sender, Preview: entry.Preview, Notices: entry.Notices}
+		message.WriteByte('\n')
+		message.WriteString(repeated.PreviewLine())
 	}
 	return message.String()
-}
-
-func oneLine(value string) string { return strings.Join(strings.Fields(value), " ") }
-
-func writeWakePreview(message *strings.Builder, entry client.WakeDigestEntry) {
-	if entry.Notices > 1 {
-		fmt.Fprintf(message, " (%d notices)", entry.Notices)
-	}
-	fmt.Fprintf(message, ": %q", entry.Preview)
 }

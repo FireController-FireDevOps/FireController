@@ -2,6 +2,7 @@ package inbox
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"slices"
 	"strings"
@@ -35,6 +36,30 @@ type WakeDigest struct {
 	OverHour int               `json:"over_hour"`
 	Oldest   *WakeDigestEntry  `json:"oldest,omitempty"`
 	Repeated []WakeDigestEntry `json:"repeated,omitempty"`
+}
+
+// SummaryLine is the first digest line shown by the wake helper and inbox list.
+func (d WakeDigest) SummaryLine(now time.Time) string {
+	line := fmt.Sprintf("%d pending, %d over 1h", d.Pending, d.OverHour)
+	if d.Oldest == nil {
+		return line
+	}
+	age := max(now.Sub(d.Oldest.CreatedAt), 0)
+	if age >= time.Hour {
+		line += fmt.Sprintf(", oldest %dh", age/time.Hour)
+	} else {
+		line += fmt.Sprintf(", oldest %dm", age/time.Minute)
+	}
+	return line + " from " + d.Oldest.PreviewLine()
+}
+
+// PreviewLine quotes the excerpt and includes a count for repeated notices.
+func (e WakeDigestEntry) PreviewLine() string {
+	sender := strings.Join(strings.Fields(e.Sender), " ")
+	if e.Notices > 1 {
+		sender += fmt.Sprintf(" (%d notices)", e.Notices)
+	}
+	return fmt.Sprintf("%s: %q", sender, e.Preview)
 }
 
 // OldestWakeMessage reads only the oldest pending timestamp for host discovery.

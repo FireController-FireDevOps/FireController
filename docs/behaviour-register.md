@@ -193,8 +193,8 @@ Add an entry when Ben decides how something should behave. Keep it to: what the 
 
 ### B27 Inbox reminders use the worker's existing wake
 
-- **Rule.** Revisit unacknowledged inbox messages after an hour and every four hours thereafter. Coalesce reminder and arrival attention into one wake and build the digest at delivery. [Worker wakes](worker-wake.md#wake-rule) owns the contract.
-- **Pinned by.** `TestInboxReminderCoalescesAndStopsOnAcknowledgment`, `TestWakeDigestUsesCurrentPendingInboxAndGroupsNotices` and `TestRemoteConnectorEvents`.
+- **Rule.** Revisit unacknowledged inbox messages after an hour and every four hours thereafter. Coalesce reminder and arrival attention into one wake and build the digest at delivery. The acting worker’s CLI and MCP inbox lists start with the same pending summary line. [Worker wakes](worker-wake.md#wake-rule) owns the wake contract.
+- **Pinned by.** `TestInboxReminderCoalescesAndStopsOnAcknowledgment`, `TestWakeDigestUsesCurrentPendingInboxAndGroupsNotices`, `TestRemoteConnectorEvents` and `TestPendingInboxDefaultsFindUnhandledBehindHandledHistory`.
 
 ### B28 Schema changes make a fresh managed backup due at startup
 

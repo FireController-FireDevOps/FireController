@@ -137,13 +137,22 @@ func (c *Client) JobHistory(ctx context.Context, id string, options PageOptions)
 	return value, nil
 }
 func (c *Client) Inbox(ctx context.Context, options PageOptions, filter InboxFilter, selectedWorker ...string) (Page[InboxItem], error) {
+	page, err := c.inboxPage(ctx, options, filter, false, selectedWorker...)
+	return Page[InboxItem]{page.Items, page.Cursor, page.HasMore}, err
+}
+
+func (c *Client) InboxList(ctx context.Context, options PageOptions, filter InboxFilter, selectedWorker ...string) (InboxListPage, error) {
+	return c.inboxPage(ctx, options, filter, true, selectedWorker...)
+}
+
+func (c *Client) inboxPage(ctx context.Context, options PageOptions, filter InboxFilter, summary bool, selectedWorker ...string) (InboxListPage, error) {
 	worker, err := c.selectedWorker(selectedWorker)
 	if err != nil {
-		return Page[InboxItem]{}, err
+		return InboxListPage{}, err
 	}
 	q, err := pageQuery(options)
 	if err != nil {
-		return Page[InboxItem]{}, err
+		return InboxListPage{}, err
 	}
 	if filter.Newest {
 		q.Set("newest", "true")
@@ -158,16 +167,22 @@ func (c *Client) Inbox(ctx context.Context, options PageOptions, filter InboxFil
 		q.Set("attention", "true")
 		q.Set("attention_rounds", "true")
 	}
-	var value Page[InboxItem]
-	if err = c.get(ctx, c.projectPath("inbox", worker), q, true, &value); err != nil {
-		return Page[InboxItem]{}, err
+	withSummary := summary && worker == c.identity.WorkerID
+	if withSummary {
+		q.Set("summary", "true")
 	}
-	if !validPage(value, options) {
-		return Page[InboxItem]{}, invalidResponse()
+	var value InboxListPage
+	if err = c.get(ctx, c.projectPath("inbox", worker), q, true, &value); err != nil {
+		return InboxListPage{}, err
+	}
+	if !validPage(Page[InboxItem]{value.Items, value.Cursor, value.HasMore}, options) ||
+		withSummary && (!cleanText(value.Summary, 2048) || strings.ContainsAny(value.Summary, "\r\n")) ||
+		!withSummary && value.Summary != "" {
+		return InboxListPage{}, invalidResponse()
 	}
 	for _, item := range value.Items {
 		if !c.validInboxItem(item, filter, worker) {
-			return Page[InboxItem]{}, invalidResponse()
+			return InboxListPage{}, invalidResponse()
 		}
 	}
 	return value, nil

@@ -94,6 +94,17 @@ func TestRemoteMultiProjectConnectorSDKScopesDiscoveryAndReplay(t *testing.T) {
 		{f.project, f.project, f.sender},
 		{"second-project", second, secondWorker},
 	}
+	connectorNative(t, f, "POST", "/api/v1/projects/"+f.project+"/messages", f.admin, f.recipient, "scoped-inbox-summary",
+		map[string]string{"recipient_worker_id": f.sender, "body": "Pending in the first project"}, 201)
+	var inbox client.InboxListPage
+	decodeResult(t, call(t, multi, "inbox_list", map[string]any{"project": f.project, "as_worker": f.sender}), &inbox)
+	if inbox.Summary != `1 pending, 0 over 1h, oldest 0m from Recipient: "Pending in the first project"` || len(inbox.Items) != 1 {
+		t.Fatalf("bound connector inbox lost its summary: %+v", inbox)
+	}
+	decodeResult(t, call(t, multi, "inbox_list", map[string]any{"project": "second-project", "as_worker": secondWorker}), &inbox)
+	if inbox.Summary != "0 pending, 0 over 1h" || len(inbox.Items) != 0 {
+		t.Fatalf("connector inbox summary crossed project bindings: %+v", inbox)
+	}
 	jobArgs := func(project string) map[string]any {
 		return map[string]any{"project": project, "title": "Synthetic selected project", "status": "completed", "idempotency_key": "same-key-for-two-projects"}
 	}

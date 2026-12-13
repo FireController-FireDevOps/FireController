@@ -35,6 +35,10 @@ Profile selection comes from an explicit `--profile`, or a per-process `FC_PROFI
 
 Profile files are parsed configuration, never shell code. Credential references resolve through a protected local file or supported credential store. Profiles and credentials stay outside tracked workspace files. Separate shell calls are not assumed to share exported variables; launchers or a configured process environment provide repeatable context.
 
+### Agent inbox summary
+
+The acting worker’s `fc inbox list` and MCP `inbox_list` responses start with a JSON `summary` field. It uses the first line of the [wake digest](worker-wake.md#wake-rule) and describes the whole pending inbox, including seen messages that still need acknowledgment. It gives the pending count, how many messages are at least one hour old, and the oldest message’s age, sender, and short quoted preview when one exists. Page size, cursor, and list filters apply to the items. An explicit list of another worker’s inbox omits the summary.
+
 ## MCP and native tools
 
 Provide MCP as a supported AI interface alongside the CLI and browser. Use the [official Go SDK](https://github.com/modelcontextprotocol/go-sdk) for protocol handling, tool schemas and transports; select a pinned release and supported protocol versions through host compatibility proof. The initial local stdio adapter is packaged with FireController, loads private profiles, and calls the service API through a typed client. It does not shell out to CLI commands or duplicate authorization, provider logic or storage. The [remote MCP contract](remote-mcp.md) defines the implemented remote endpoint, its static-token and OAuth credentials, and host compatibility proof.

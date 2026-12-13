@@ -145,9 +145,9 @@ func TestProjectOwnerSDKManagementAndSelectedWorker(t *testing.T) {
 	message := setup("POST", "/api/v1/projects/"+f.project+"/messages", map[string]any{"recipient_worker_id": f.recipient, "body": "Selected inbox first"})["id"].(string)
 	setup("POST", "/api/v1/projects/"+f.project+"/messages", map[string]any{"recipient_worker_id": f.recipient, "body": "Selected inbox second"})
 	setup("POST", "/api/v1/projects/"+f.project+"/messages", map[string]any{"recipient_worker_id": f.sender, "body": "Selected outbox"}, f.recipient)
-	var inbox client.Page[client.InboxItem]
+	var inbox client.InboxListPage
 	decodeResult(t, call(t, session, "inbox_list", map[string]any{"worker_id": f.recipient, "limit": 1}), &inbox)
-	if len(inbox.Items) != 1 || !inbox.HasMore || inbox.Items[0].RecipientWorkerID != f.recipient {
+	if inbox.Summary != "" || len(inbox.Items) != 1 || !inbox.HasMore || inbox.Items[0].RecipientWorkerID != f.recipient {
 		t.Fatal(inbox)
 	}
 	diagnosticResult(t, call(t, session, "inbox_list", map[string]any{"worker_id": f.sender, "limit": 1, "cursor": inbox.Cursor}), "validation_failed", false)

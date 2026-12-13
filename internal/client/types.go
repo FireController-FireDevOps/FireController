@@ -66,6 +66,15 @@ type Page[T any] struct {
 	Cursor  string `json:"cursor"`
 	HasMore bool   `json:"has_more"`
 }
+
+// InboxListPage adds the acting worker's pending digest to a bounded inbox list.
+type InboxListPage struct {
+	Summary string      `json:"summary,omitempty"`
+	Items   []InboxItem `json:"items"`
+	Cursor  string      `json:"cursor"`
+	HasMore bool        `json:"has_more"`
+}
+
 type Worker struct {
 	Retired   bool   `json:"retired,omitempty"`
 	ID        string `json:"id"`

@@ -584,7 +584,7 @@ func connectorToolServer(stdioBinding profile.Binding, remote *remoteMCP, multiP
 				case "inbox_delivery_read":
 					value, err = service.MessageDelivery(ctx, args.id)
 				case "inbox_list":
-					value, err = service.Inbox(ctx, options, client.InboxFilter{Unread: args.unread, Unacknowledged: args.unack, Newest: args.newest, Attention: true}, args.worker)
+					value, err = service.InboxList(ctx, options, client.InboxFilter{Unread: args.unread, Unacknowledged: args.unack, Newest: args.newest, Attention: true}, args.worker)
 				case "inbox_snapshot":
 					value, err = service.InboxSnapshot(ctx, options, client.InboxFilter{Unread: args.unread, Unacknowledged: args.unack, Newest: args.newest})
 				case "inbox_events":

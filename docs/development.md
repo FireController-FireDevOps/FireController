@@ -126,7 +126,7 @@ Supply `FC_PROFILE` through the agent host's process environment or select `--pr
 | `fc reviews attempts NUMBER` | One newest-first retained attempt page with original producer identity, default five; optional `--snapshot`, `--limit` and `--cursor`, without automatic paging. |
 | `fc reviews runs NUMBER` | Stored run summaries, default five; optional `--snapshot`, `--limit` and `--cursor`. Local `--help` explains workspace versus run timestamps. |
 | `fc reviews run ID` | Explicit full findings, decisions and fix evidence; optional `--snapshot`. |
-| `fc inbox list` | Bound worker's pending message previews, including seen-but-unhandled; `--unread` narrows to unread, `--all` explicitly includes handled history. Optional `--newest` selects recent pending messages first without acknowledging older work; retain filters/order with the cursor. |
+| `fc inbox list` | Bound worker's [pending inbox summary](agent-client.md#agent-inbox-summary) and message previews, including seen-but-unhandled; `--unread` narrows to unread, `--all` explicitly includes handled history. Optional `--newest` selects recent pending messages first without acknowledging older work; retain filters/order with the cursor. |
 | `fc inbox thread ID` | Explicit bounded conversation page with full bodies. |
 | `fc inbox read MESSAGE_ID` | One full selected message, without paging older bodies or changing seen/ack state. |
 

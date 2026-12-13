@@ -173,7 +173,11 @@ func (h *handler) listMessages(w http.ResponseWriter, r *http.Request, direction
 		core.WriteError(w, err)
 		return
 	}
-	if _, err := core.QueryKeys(r, "validation_failed", "limit", "cursor", "unread", "unacknowledged", "newest", "attention", "attention_rounds"); err != nil {
+	keys := []string{"limit", "cursor", "unread", "unacknowledged", "newest", "attention", "attention_rounds"}
+	if direction == incomingMessages {
+		keys = append(keys, "summary")
+	}
+	if _, err := core.QueryKeys(r, "validation_failed", keys...); err != nil {
 		core.WriteError(w, err)
 		return
 	}
@@ -210,6 +214,12 @@ func (h *handler) listMessages(w http.ResponseWriter, r *http.Request, direction
 		core.WriteError(w, err)
 		return
 	}
+	wantsSummary, err := boolFilter(r, "summary")
+	if err != nil {
+		core.WriteError(w, err)
+		return
+	}
+	withSummary := wantsSummary && workerID == scope.WorkerID && core.IncludesControllerInbox(r.Context())
 	filter := originFilter(r.Context(), inboxOrderFilter(workerID, unread, unacknowledged, newest))
 	if direction == outgoingMessages {
 		filter = "outbox:" + strings.TrimPrefix(filter, "inbox:")
@@ -219,12 +229,38 @@ func (h *handler) listMessages(w http.ResponseWriter, r *http.Request, direction
 		core.WriteError(w, err)
 		return
 	}
-	page, err := h.messagePage(r.Context(), h.store.DB(), scope, workerID, unread, unacknowledged, newest, filter, limit, after, direction)
-	if err == nil && withAttention && direction == incomingMessages {
-		err = attachAttention(r.Context(), h.store.DB(), scope.ProjectID, page.Items, withRounds)
+	var page inboxPage
+	var summary string
+	read := func(ctx context.Context, db queryer) error {
+		var err error
+		page, err = h.messagePage(ctx, db, scope, workerID, unread, unacknowledged, newest, filter, limit, after, direction)
+		if err == nil && withAttention && direction == incomingMessages {
+			err = attachAttention(ctx, db, scope.ProjectID, page.Items, withRounds)
+		}
+		if err != nil || !withSummary {
+			return err
+		}
+		now := time.Now()
+		digest, err := ReadWakeDigest(ctx, db, scope.ProjectID, workerID, now)
+		if err == nil {
+			summary = digest.SummaryLine(now)
+		}
+		return err
+	}
+	if withSummary {
+		err = h.store.Read(r.Context(), scope, func(ctx context.Context, tx *sql.Tx) error { return read(ctx, tx) })
+	} else {
+		err = read(r.Context(), h.store.DB())
 	}
 	if err != nil {
 		core.WriteError(w, err)
+		return
+	}
+	if withSummary {
+		core.WriteJSON(w, http.StatusOK, struct {
+			Summary string `json:"summary"`
+			inboxPage
+		}{summary, page})
 		return
 	}
 	core.WriteJSON(w, http.StatusOK, page)

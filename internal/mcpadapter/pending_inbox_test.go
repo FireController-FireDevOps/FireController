@@ -11,10 +11,12 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/FireController-FireDevOps/FireController/internal/cli"
 	"github.com/FireController-FireDevOps/FireController/internal/client"
 	"github.com/FireController-FireDevOps/FireController/internal/profile"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
 // This exercises the agent-facing defaults against old handled traffic, rather
@@ -39,6 +41,10 @@ func TestPendingInboxDefaultsFindUnhandledBehindHandledHistory(t *testing.T) {
 	seenBody := "Seen but unfinished: " + strings.Repeat("important full instructions ", 40)
 	seen := send("seen-unhandled", seenBody)
 	apiRequest(t, f.handler, "POST", base+"/messages/"+seen+"/seen", f.admin, "mark-seen-only", f.recipient, `{}`, 200)
+	old := time.Now().Add(-14*time.Hour - 5*time.Minute).UTC().Format(time.RFC3339Nano)
+	if _, err := f.store.DB().Exec(`UPDATE inbox_messages SET created_at=? WHERE id=?`, old, seen); err != nil {
+		t.Fatal(err)
+	}
 	unreadBody := "Unread coordination: " + strings.Repeat("another complete body ", 40)
 	unread := send("unread-unhandled", unreadBody)
 
@@ -108,6 +114,28 @@ func TestPendingInboxDefaultsFindUnhandledBehindHandledHistory(t *testing.T) {
 	if !ok || len(args) < 2 || args[0] != "inbox" || args[1] != "list" {
 		t.Fatal("usage skill recommendation is not an inbox-list command")
 	}
+	t.Run("summary-precedes-a-filtered-page", func(t *testing.T) {
+		want := "2 pending, 1 over 1h, oldest 14h from Sender: " + fmt.Sprintf("%q", strings.TrimSpace(seenBody[:160]))
+		assertSummary := func(page client.InboxListPage) {
+			t.Helper()
+			if page.Summary != want || len(page.Items) != 1 || page.Items[0].ID != unread {
+				t.Fatalf("pending summary was scoped to the page or filter: %+v", page)
+			}
+		}
+		var page client.InboxListPage
+		code, data, diagnostic := runCLI("inbox", "list", "--unread", "--limit", "1")
+		if code != cli.ExitSuccess || diagnostic != "" || !bytes.HasPrefix(data, []byte(`{"summary":`)) || json.Unmarshal(data, &page) != nil {
+			t.Fatalf("CLI result missing leading summary: code=%d result=%s diagnostic=%s", code, data, diagnostic)
+		}
+		assertSummary(page)
+		response := call(t, session, "inbox_list", map[string]any{"unread": true, "limit": 1})
+		decodeResult(t, response, &page)
+		assertSummary(page)
+		content, ok := response.Content[0].(*mcp.TextContent)
+		if !ok || !strings.HasPrefix(content.Text, `{"summary":`) {
+			t.Fatalf("MCP text missing leading summary: %+v", response.Content)
+		}
+	})
 	t.Run("recommended-cli-read", func(t *testing.T) {
 		var page client.Page[client.InboxItem]
 		readCLI(&page, args...)
@@ -208,7 +236,7 @@ func TestPendingInboxDefaultsFindUnhandledBehindHandledHistory(t *testing.T) {
 	})
 	t.Run("raw-api-and-typed-client-retain-explicit-filter-contract", func(t *testing.T) {
 		api := apiRequest(t, f.handler, "GET", base+"/inbox/"+f.recipient+"?limit=20", f.admin, "", f.recipient, "", 200)
-		if len(api["items"].([]any)) != 20 || api["items"].([]any)[0].(map[string]any)["id"] != archived[0] {
+		if api["summary"] != nil || len(api["items"].([]any)) != 20 || api["items"].([]any)[0].(map[string]any)["id"] != archived[0] {
 			t.Fatal("raw API changed to pending-only")
 		}
 		c, err := client.New(t.Context(), profile.Binding{Context: binding, CredentialFile: f.credential})

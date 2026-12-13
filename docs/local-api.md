@@ -130,6 +130,8 @@ Controller notifications are one-way root messages with optional wire `origin_ki
 | `POST /messages/{message_id}/ack` | Strict `{}` body. The bound recipient acknowledges the message and marks it seen in the same transaction. |
 | `POST /messages/seen`, `POST /messages/ack` | Many of the acting worker's own messages in one transaction: `message_ids` (1-500, distinct) or `through_message_id` (every pending message up to and including it, in delivery order, at most 500 per call). Returns `{changed, unchanged, ids, more, outcome}`; `more` means repeat with a new key. Each changed message gets the same event as the single call. |
 
+`GET /inbox/{worker_id}?summary=true` includes the [pending inbox summary](agent-client.md#agent-inbox-summary) when the selected worker is the authenticated acting worker and the request opts into the Controller inbox origin. The summary and message page come from the same snapshot.
+
 Sender, recipient and reply references must belong to the selected project. Body is nonblank UTF-8, bounded to 16 KiB. Inbox previews contain at most 160 Unicode runes with explicit `preview_truncated`. Replies preserve conversation identity, and pages use a durable insertion sequence rather than timestamp ordering alone.
 
 Reads leave seen/ack state unchanged. New-key transitions that are already satisfied return `unchanged`; exact-key replays return their original outcome. Message text, recipient state, compact receipts and event metadata commit atomically. Event payloads do not include message bodies. Project read permission currently allows reading that project's inboxes/conversations; worker selection restricts attribution and recipient transitions, not visibility within an authorized project.
