@@ -117,6 +117,7 @@ var roots = []root{
 	{TS: "ReviewAttemptItem", Pkg: "internal/reviews", Go: "AttemptHistoryItem", Fields: map[string]string{"channel": "ReviewChannel", "state": "ReviewAttemptState"}},
 	{TS: "ReviewPullDiff", Pkg: "internal/reviews", Go: "PullDiff"},
 	{TS: "ReviewRunCounts", Pkg: "internal/reviews", Go: "ChannelRunCounts"},
+	{TS: "ReviewCITiming", Pkg: "internal/reviews", Go: "CITiming"},
 	{TS: "ReviewPullObservationHealth", Pkg: "internal/reviews", Go: "PullObservationHealth", Fields: map[string]string{
 		"state":         "'not_enrolled'|'unavailable'|'waiting'|'current'|'comparison_changed'|'overdue'|'retrying'",
 		"ci_gate_state": "?" + ciState,

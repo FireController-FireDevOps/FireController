@@ -61,7 +61,7 @@ import { ReviewLaneDisplay, ReviewRoundPillDisplay, ReviewRowDisplay, reviewRoun
 import { EditorialMarkdown } from './editorial-markdown';
 import { githubRepositoryURL } from './github-links';
 import { githubThreadContext } from './review-source-readiness';
-import { DetailGap, DetailParts } from './detail-separator';
+import { DetailGap, DetailJoin, DetailParts } from './detail-separator';
 import './review-queue.css';
 import './review-history.css';
 import { useReviewProgress, ReviewProgressView, type ReviewLaneTone } from './review-progress-view';
@@ -682,6 +682,24 @@ function reviewCITooltip(pull: ReviewPullSummary, display: ReturnType<typeof rev
   return [previousBase, display.detail, scope, checked].filter(Boolean).join(' ') || undefined;
 }
 
+function reviewElapsedCI(pull: ReviewPullSummary, display: ReturnType<typeof reviewCIDisplay>) {
+  const timing = pull.observation?.ci_timing;
+  if (!timing || display.label !== 'CI pending' || pull.parent_base_moved) return undefined;
+  const start = Date.parse(timing.started_at ?? timing.queued_at ?? '');
+  const elapsed = Date.now() - start;
+  if (!Number.isFinite(elapsed) || elapsed < -60000) return undefined;
+  const minutes = Math.floor(Math.max(elapsed, 0) / 60000);
+  if (timing.queued_at) {
+    return { label: `CI queued ${minutes}m`, description: 'Elapsed since FireController received the matching push.' };
+  }
+  const remaining = (timing.typical_seconds ?? 0) * 1000 - Math.max(elapsed, 0);
+  return {
+    label: `CI ${minutes}m`,
+    remaining: remaining > 0 ? `~${Math.ceil(remaining / 60000)}m left` : undefined,
+    description: 'Elapsed since the first observed required job started.',
+  };
+}
+
 function ReviewBaseTarget({ pull }: { pull: ReviewPullSummary }) {
   const { session } = useWorkspace();
   const branch = pull.base_ref.trim();
@@ -705,6 +723,14 @@ export function ReviewPullFacts({ pull, status }: { pull: ReviewPullSummary; sta
   const missing = missingPullFacts(pull);
   const ci = reviewCIDisplay(pull);
   const ciScope = pull.parent_base_moved ? 'previous base' : pull.observation?.ci_gate_ref;
+  const ciScopeLabel = ciScope ? (
+    <>
+      <DetailGap />
+      <span className="review-detail-soft">{ciScope}</span>
+    </>
+  ) : null;
+  useMinuteRefresh(Boolean(pull.observation?.ci_timing) && ci.label === 'CI pending');
+  const elapsedCI = reviewElapsedCI(pull, ci);
   // Counts come from the same CI read as the failure verdict; a running count would go stale between reads.
   const failedChecks =
     ci.state === 'failure' && pull.observation?.ci_gate_state === 'failure'
@@ -712,8 +738,9 @@ export function ReviewPullFacts({ pull, status }: { pull: ReviewPullSummary; sta
       : undefined;
   const requiredChecks = pull.observation?.ci_required_checks;
   const ciTitle = [
-    [ci.label, ciScope].filter(Boolean).join(', '),
+    [elapsedCI?.label ?? ci.label, elapsedCI?.remaining, ciScope].filter(Boolean).join(', '),
     failedChecks && requiredChecks ? `${failedChecks} of ${requiredChecks} required checks failed` : '',
+    elapsedCI?.description,
     reviewCITooltip(pull, ci),
   ]
     .filter(Boolean)
@@ -779,23 +806,32 @@ export function ReviewPullFacts({ pull, status }: { pull: ReviewPullSummary; sta
         <span
           title={ciTitle}
           data-tone={reviewCITone(ci)}
-          className={`badge review-fact-pill review-ci review-fact-${ci.state}`}
+          className={`badge review-fact-pill review-ci review-fact-${ci.state}${elapsedCI ? ' review-ci-timed' : ''}`}
         >
-          {ci.label}
-          {failedChecks ? (
+          {elapsedCI ? (
             <>
-              <DetailGap />
-              {failedChecks} failed
+              <span className="review-ci-timing-sizer" aria-hidden="true">
+                {ci.label}
+                {ciScopeLabel}
+              </span>
+              <span className="review-ci-timing-label">
+                <DetailJoin parts={[elapsedCI.label, elapsedCI.remaining, ciScope]} />
+              </span>
             </>
-          ) : null}
-          {ciScope ? (
+          ) : (
             <>
-              <DetailGap />
-              <span className="review-detail-soft">{ciScope}</span>
+              {ci.label}
+              {failedChecks ? (
+                <>
+                  <DetailGap />
+                  {failedChecks} failed
+                </>
+              ) : null}
+              {ciScopeLabel}
+              {'stale' in ci && ci.stale && (
+                <span className="review-ci-stale" role="img" aria-label="Latest check didn’t finish" />
+              )}
             </>
-          ) : null}
-          {'stale' in ci && ci.stale && (
-            <span className="review-ci-stale" role="img" aria-label="Latest check didn’t finish" />
           )}
         </span>
       )}

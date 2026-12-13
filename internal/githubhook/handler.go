@@ -50,6 +50,15 @@ type Hint struct {
 }
 type Callback func(context.Context, Hint) error
 
+type receivedPushKey struct{}
+
+// ReceivedPushAt returns the server's first receipt time for an authenticated
+// branch-push delivery. It is a local clock observation.
+func ReceivedPushAt(ctx context.Context) time.Time {
+	at, _ := ctx.Value(receivedPushKey{}).(time.Time)
+	return at
+}
+
 type delivery struct {
 	event   string
 	digest  [sha256.Size]byte
@@ -169,7 +178,11 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	entry := &delivery{event: event, digest: digest}
 	h.deliveries[id] = entry
 	h.mu.Unlock()
-	err = h.callback(r.Context(), hint)
+	ctx := r.Context()
+	if event == "push" && hint.HeadSHA != "" {
+		ctx = context.WithValue(ctx, receivedPushKey{}, now.UTC())
+	}
+	err = h.callback(ctx, hint)
 	h.mu.Lock()
 	if err != nil {
 		delete(h.deliveries, id)

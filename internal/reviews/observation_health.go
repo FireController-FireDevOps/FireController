@@ -25,10 +25,18 @@ type PullObservationHealth struct {
 	CIError       string `json:"ci_error,omitempty"`
 	// Required-check counts from the same CI read as CIGateState. Strict
 	// older clients reject unknown fields, so only include_ci_counts=true adds them.
-	CIRequiredChecks int64  `json:"ci_required_checks,omitempty"`
-	CIFailedChecks   int64  `json:"ci_failed_checks,omitempty"`
-	HostedCheckedAt  string `json:"hosted_checked_at,omitempty"`
-	HostedError      string `json:"hosted_error,omitempty"`
+	CIRequiredChecks int64     `json:"ci_required_checks,omitempty"`
+	CIFailedChecks   int64     `json:"ci_failed_checks,omitempty"`
+	CITiming         *CITiming `json:"ci_timing,omitempty"`
+	HostedCheckedAt  string    `json:"hosted_checked_at,omitempty"`
+	HostedError      string    `json:"hosted_error,omitempty"`
+}
+
+// CITiming reports one current queue clock, with an optional running-duration baseline.
+type CITiming struct {
+	QueuedAt       string `json:"queued_at,omitempty"`
+	StartedAt      string `json:"started_at,omitempty"`
+	TypicalSeconds int64  `json:"typical_seconds,omitempty"`
 }
 type ObservationHealthReader func(context.Context, string, []PullSummary) (ObserverHealth, map[int64]PullObservationHealth, error)
 
@@ -63,6 +71,14 @@ func omitCICounts(items []PullSummary) {
 	for i := range items {
 		if items[i].Observation != nil {
 			items[i].Observation.CIRequiredChecks, items[i].Observation.CIFailedChecks = 0, 0
+		}
+	}
+}
+
+func omitCITiming(items []PullSummary) {
+	for i := range items {
+		if items[i].Observation != nil {
+			items[i].Observation.CITiming = nil
 		}
 	}
 }
