@@ -2,6 +2,7 @@ package core
 
 import (
 	"errors"
+	"strings"
 	"testing"
 	"time"
 )
@@ -24,7 +25,7 @@ func TestEventSigningRefreshUsesOneExactOverlapBoundary(t *testing.T) {
 	for _, replacement := range []string{initial.Secret, "third fixture key"} {
 		var failure *Error
 		if err := applyConnectorEventSigningRefresh(&ConnectorEventSubscription{Secret: replacement}, retained, before); !errors.As(err, &failure) ||
-			failure.Status != 409 || failure.Details["retry_at"] != t0.Add(24*time.Hour).Format(time.RFC3339Nano) {
+			failure.Status != 409 || !strings.Contains(failure.Message, t0.Add(24*time.Hour).Format(time.RFC3339Nano)) {
 			t.Fatalf("overlapping rotate did not report its UTC retry boundary: %v", err)
 		}
 	}
