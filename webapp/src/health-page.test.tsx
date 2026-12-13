@@ -299,6 +299,22 @@ describe('Health detail disappearance refresh', () => {
     expect(refresh.observe(4, false, true)).toBeUndefined();
   });
 
+  it('checks the exact issue once when the first banner omits a cached open issue', () => {
+    const refresh = healthDetailDisappearanceRefresh();
+    expect(refresh.observe(undefined, false, true, true)).toBeUndefined();
+    const read = refresh.observe(1, false, true, true);
+    expect(read).toBeDefined();
+    expect(refresh.observe(1, false, true, true)).toBeUndefined();
+    refresh.finish(read!, false);
+    expect(refresh.observe(2, false, true, true)).toBeUndefined();
+  });
+
+  it('does not infer a disappearance from the first banner without an open cache', () => {
+    const refresh = healthDetailDisappearanceRefresh();
+    expect(refresh.observe(1, false, true)).toBeUndefined();
+    expect(refresh.observe(2, false, true, true)).toBeUndefined();
+  });
+
   it('stops retrying if an ordinary manual read succeeds first', () => {
     const refresh = healthDetailDisappearanceRefresh();
     refresh.observe(1, true, true);

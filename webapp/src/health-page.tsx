@@ -116,7 +116,7 @@ function Resolve({ issue }: { issue: HealthIssue }) {
         {invalidNote && <p role="alert">Use one line of up to 300 bytes.</p>}
         <button type="submit" className="primary"
           disabled={action.busy || action.done || (!action.locked && (!trimmedNote || invalidNote))}>
-          {action.busy ? 'Resolvingâ€¦' : action.locked ? 'Retry exact resolution' : 'Resolve issue'}
+          {action.busy ? 'Resolving…' : action.locked ? 'Retry exact resolution' : 'Resolve issue'}
         </button>
         <ActionNotice error={action.error} done={action.done} />
       </form>
@@ -312,10 +312,11 @@ export function healthDetailDisappearanceRefresh() {
   let reading = false;
   let epoch = 0;
   return {
-    observe(banner: number | undefined, open: boolean, exactSettled: boolean): number | undefined {
+    observe(banner: number | undefined, open: boolean, exactSettled: boolean, cachedOpen = false): number | undefined {
       // A matching resolution or a successful manual refresh ends an armed retry.
       if (pending && exactSettled) pending = false;
       if (banner === undefined || banner === observedBanner) return undefined;
+      const firstObservation = observedBanner === undefined;
       observedBanner = banner;
       if (open) {
         pending = false;
@@ -323,7 +324,9 @@ export function healthDetailDisappearanceRefresh() {
         epoch++;
         return undefined;
       }
-      const disappeared = wasOpen;
+      // A fresh exact cache can outlive an unmounted detail. If the first
+      // successful banner already omits its open row, ask the exact read.
+      const disappeared = wasOpen || (firstObservation && cachedOpen);
       wasOpen = false;
       if (reading) {
         if (disappeared) pending = true;
@@ -360,10 +363,11 @@ function HealthDetail({ id, open, bannerRevision }: { id: string; open?: HealthI
   const terminalIssue = issue?.state === 'resolved';
   const { refetch, isSuccess, isError, error } = query;
   const observedOpen = Boolean(open);
+  const cachedOpen = query.data?.state === 'open';
   useEffect(() => {
     const state = refresh.current;
     const terminal = terminalIssue || (isError && !isTemporaryHealthReadError(error));
-    const attempt = state.observe(bannerRevision, observedOpen, terminal || isSuccess);
+    const attempt = state.observe(bannerRevision, observedOpen, terminal || isSuccess, cachedOpen);
     if (attempt === undefined) return;
     if (terminal) {
       state.finish(attempt, false);
@@ -375,7 +379,7 @@ function HealthDetail({ id, open, bannerRevision }: { id: string; open?: HealthI
       (result) => state.finish(attempt, isTemporaryHealthReadError(result.error)),
       () => state.finish(attempt, false),
     );
-  }, [bannerRevision, error, isError, isSuccess, observedOpen, refetch, terminalIssue]);
+  }, [bannerRevision, cachedOpen, error, isError, isSuccess, observedOpen, refetch, terminalIssue]);
   const stale = Boolean(issue) && isTemporaryHealthReadError(query.error);
   return (
     <section className="panel">
