@@ -207,20 +207,14 @@ func TestConnectorEventsCreationAndRefreshBackup(t *testing.T) {
 	if _, state, _, err := reopened.ReserveConnectorEventAttempt(ctx, current, resumed, func() time.Time { return current.ExpiresAt }, delays); err != nil || state != core.ConnectorEventAttemptExpired {
 		t.Fatalf("expired subscription consumed a reservation: state=%v error=%v", state, err)
 	}
-	if unchanged, ok, err := reopened.ConnectorEventPending(ctx, recreated.Key()); err != nil || !ok || unchanged.Attempts != 2 {
+	unchanged, ok, err := reopened.ConnectorEventPending(ctx, recreated.Key())
+	if err != nil || !ok || unchanged.Attempts != 2 {
 		t.Fatalf("expiry changed the ordinary pending budget: found=%t attempts=%d error=%v", ok, unchanged.Attempts, err)
 	}
-	if ok, err := reopened.SettleConnectorEventPending(ctx, recreated.Key(), resumed); err != nil || !ok {
-		t.Fatalf("ordinary acknowledgment settlement: found=%v error=%v", ok, err)
-	}
-	cleared, ok, err := reopened.ConnectorEventPending(ctx, recreated.Key())
-	if err != nil || !ok || cleared.ID != "" || cleared.Prior != through || cleared.Prior >= latest {
-		t.Fatalf("settlement did not clear and advance precisely: cleared=%v position=%d error=%v", cleared.ID == "", cleared.Prior, err)
-	}
-	if err := reopened.Close(); err != nil {
-		t.Fatal(err)
-	}
-	bundle, err := CreateFromDirectory(ctx, f.dir, filepath.Join(t.TempDir(), "bundles"))
+
+	// Preserve the in-flight state before settling the original. Backup and
+	// inactive restore are local storage operations; no callback is issued.
+	bundle, err := Create(ctx, reopened, f.dir, filepath.Join(t.TempDir(), "bundles"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -228,8 +222,9 @@ func TestConnectorEventsCreationAndRefreshBackup(t *testing.T) {
 		t.Fatal(err)
 	}
 	destination := filepath.Join(t.TempDir(), "inactive")
-	if _, err := Restore(ctx, bundle.Path, destination); err != nil {
-		t.Fatal(err)
+	result, err := Restore(ctx, bundle.Path, destination)
+	if err != nil || result.State != "inactive" {
+		t.Fatalf("ordinary event backup did not restore inactive: state=%q err=%v", result.State, err)
 	}
 	db, err := openSnapshot(ctx, filepath.Join(destination, "firecontroller.sqlite"))
 	if err != nil {
@@ -237,8 +232,31 @@ func TestConnectorEventsCreationAndRefreshBackup(t *testing.T) {
 	}
 	defer db.Close()
 	var key core.ConnectorEventKey
-	var after int64
-	if err := db.QueryRowContext(ctx, "SELECT credential_id,id,creation_id,after_sequence FROM connector_event_subscriptions").Scan(&key.CredentialID, &key.ID, &key.CreationID, &after); err != nil || key != recreated.Key() || after != through {
-		t.Fatalf("inactive backup did not retain creation and cursor: matched=%v after=%d err=%v", key == recreated.Key(), after, err)
+	var restored core.ConnectorEventPending
+	var due, rotationStamp string
+	var samePreviousSigningKey bool
+	if err := db.QueryRowContext(ctx, `SELECT credential_id,id,creation_id,after_sequence,
+		pending_id,pending_body,pending_through,pending_attempts,pending_next_at,
+		rotated_at,previous_secret=? FROM connector_event_subscriptions`, rotated.PreviousSecret).
+		Scan(&key.CredentialID, &key.ID, &key.CreationID, &restored.Prior,
+			&restored.ID, &restored.Body, &restored.Through, &restored.Attempts, &due,
+			&rotationStamp, &samePreviousSigningKey); err != nil {
+		t.Fatal(err)
+	}
+	if key != recreated.Key() || restored.Prior != pending.Prior || restored.ID != pending.ID ||
+		restored.Body != pending.Body || restored.Through != pending.Through ||
+		restored.Attempts != unchanged.Attempts || due != unchanged.NextAt.UTC().Format(time.RFC3339Nano) {
+		t.Fatal("inactive backup did not preserve the exact in-flight envelope and retry budget")
+	}
+	if !samePreviousSigningKey || rotationStamp != rotated.RotatedAt.UTC().Format(time.RFC3339Nano) {
+		t.Fatal("inactive backup did not preserve the existing signing overlap")
+	}
+
+	if ok, err := reopened.SettleConnectorEventPending(ctx, recreated.Key(), resumed); err != nil || !ok {
+		t.Fatalf("ordinary acknowledgment settlement: found=%v error=%v", ok, err)
+	}
+	cleared, ok, err := reopened.ConnectorEventPending(ctx, recreated.Key())
+	if err != nil || !ok || cleared.ID != "" || cleared.Prior != through || cleared.Prior >= latest {
+		t.Fatalf("settlement did not clear and advance precisely: cleared=%v position=%d error=%v", cleared.ID == "", cleared.Prior, err)
 	}
 }

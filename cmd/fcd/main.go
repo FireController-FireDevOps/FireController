@@ -48,6 +48,23 @@ func main() {
 	os.Exit(run(ctx, os.Args[1:], os.Stdout, os.Stderr))
 }
 
+// The optional projection only needs a catalog read, but still receives
+// the same per-domain startup budget as a schema check in a writer transaction.
+func validateStartupActiveQueueProjection(parent context.Context, store *core.Store, budget time.Duration) error {
+	ctx, cancel := context.WithTimeout(parent, budget)
+	defer cancel()
+	err := reviews.ValidateInstalledActiveQueueProjectionSchema(ctx, store)
+	var failure *core.Error
+	if errors.As(err, &failure) && (failure.Code == "schema_invalid" || failure.Code == "schema_unsupported") {
+		return err
+	}
+	deadline, _ := ctx.Deadline()
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) || ctx.Err() == nil && !time.Now().Before(deadline) {
+		return core.Fail("schema_migration_timeout", "Startup active review queue projection validation exceeded its schema deadline; investigate before restarting.", 500)
+	}
+	return err
+}
+
 func run(ctx context.Context, args []string, stdout, stderr io.Writer) (exitCode int) {
 	stderr = &daemonDiagnosticWriter{writer: stderr}
 	if len(args) > 0 && (args[0] == "backup-push" || args[0] == "backup-fetch" || args[0] == "backup-offsite-status") {
@@ -196,7 +213,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) (exitCode
 		diagnosticError(stderr, err)
 		return 3
 	}
-	if err = reviews.ValidateInstalledActiveQueueProjectionSchema(ctx, store); err != nil {
+	if err = validateStartupActiveQueueProjection(ctx, store, migrationTimeout); err != nil {
 		diagnosticError(stderr, err)
 		return 3
 	}
