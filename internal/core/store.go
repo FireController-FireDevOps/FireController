@@ -151,10 +151,6 @@ func Open(ctx context.Context, dataDir string, options ...OpenOption) (*Store, e
 		return nil, storageError(err)
 	}
 	s.readerPool.observe(s.db, time.Now)
-	if err = s.ensureProjectHandles(ctx); err != nil {
-		_ = s.Close()
-		return nil, err
-	}
 	if err = s.ensureWorkerDisplayOrder(ctx); err != nil {
 		_ = s.Close()
 		return nil, err
@@ -185,6 +181,13 @@ func databaseURL(absolute string) url.URL {
 	return url.URL{Scheme: "file", Path: path}
 }
 
+// Use the same catalog probe before pointer-map configuration and inside
+// the exclusive bootstrap transaction.
+func inspectBaseCatalog(ctx context.Context, conn *sql.Conn) (version int, fresh bool, err error) {
+	err = conn.QueryRowContext(ctx, "SELECT user_version, user_version=0 AND NOT EXISTS(SELECT 1 FROM sqlite_schema) FROM pragma_user_version").Scan(&version, &fresh)
+	return version, fresh, err
+}
+
 func (s *Store) initialize(ctx context.Context, dir string) error {
 	conn, err := s.writer.Conn(ctx)
 	if err != nil {
@@ -193,8 +196,8 @@ func (s *Store) initialize(ctx context.Context, dir string) error {
 	defer conn.Close()
 	// Configure pointer maps before the fresh database creates its first table.
 	// The setting takes effect outside a transaction.
-	var fresh bool
-	if err = conn.QueryRowContext(ctx, "SELECT user_version=0 AND NOT EXISTS(SELECT 1 FROM sqlite_schema) FROM pragma_user_version").Scan(&fresh); err != nil {
+	probedVersion, fresh, err := inspectBaseCatalog(ctx, conn)
+	if err != nil {
 		return storageError(err)
 	}
 	if fresh {
@@ -211,9 +214,12 @@ func (s *Store) initialize(ctx context.Context, dir string) error {
 			_, _ = conn.ExecContext(context.Background(), "ROLLBACK")
 		}
 	}()
-	var version int
-	if err = conn.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); err != nil {
+	version, lockedFresh, err := inspectBaseCatalog(ctx, conn)
+	if err != nil {
 		return storageError(err)
+	}
+	if version != probedVersion || fresh != lockedFresh {
+		return Fail("schema_unsupported", "The database catalog changed during startup; retry with exclusive access to the data directory.", 500)
 	}
 	if version != 0 && version != BaseSchemaVersion {
 		return Fail("schema_unsupported", "The database uses an unsupported FireController base schema.", 500)
@@ -224,13 +230,16 @@ func (s *Store) initialize(ctx context.Context, dir string) error {
 		}
 	}
 	if version == 0 {
-		// A fresh schema must not adopt an unrelated unversioned database.
-		var tables int
-		if err = conn.QueryRowContext(ctx, "SELECT count(*) FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%'").Scan(&tables); err != nil {
+		// Bootstrap must not adopt an unrelated unversioned database.
+		if !lockedFresh {
+			return Fail("schema_unsupported", "The unversioned database is not a fresh FireController database.", 500)
+		}
+		var reclamation int
+		if err = conn.QueryRowContext(ctx, "PRAGMA auto_vacuum").Scan(&reclamation); err != nil {
 			return storageError(err)
 		}
-		if tables != 0 {
-			return Fail("schema_unsupported", "The unversioned database is not a fresh FireController database.", 500)
+		if reclamation != 2 {
+			return Fail("storage_unavailable", "SQLite could not enable incremental reclamation before bootstrap; use a pristine database file.", 500)
 		}
 		// Bootstrap only initializes a new database. An existing credential is
 		// never rotated or replaced from the token file during startup.
@@ -252,7 +261,10 @@ func (s *Store) initialize(ctx context.Context, dir string) error {
 				return storageError(err)
 			}
 		}
-		if _, err = conn.ExecContext(ctx, "INSERT INTO metadata(key,value) VALUES('instance_id',?),('signing_key',?),('schema:project_management','1'),('schema:worker_retirements','1')", NewID("instance"), hex.EncodeToString(key)); err != nil {
+		if _, err = conn.ExecContext(ctx, projectHandleTableDDL); err != nil {
+			return storageError(err)
+		}
+		if _, err = conn.ExecContext(ctx, "INSERT INTO metadata(key,value) VALUES('instance_id',?),('signing_key',?),('schema:project_management','1'),('schema:worker_retirements','1'),('schema:project_handles','1')", NewID("instance"), hex.EncodeToString(key)); err != nil {
 			return storageError(err)
 		}
 		if _, err = conn.ExecContext(ctx, "INSERT INTO credentials(id,principal_id,token_sha256,is_admin,revoked) VALUES(?,?,?,1,0)", NewID("credential"), NewID("principal"), tokenHash(token)); err != nil {
@@ -260,6 +272,9 @@ func (s *Store) initialize(ctx context.Context, dir string) error {
 		}
 	}
 	if err = validateAdministrationSchema(ctx, conn); err != nil {
+		return err
+	}
+	if err = validateProjectHandleLayout(ctx, conn); err != nil {
 		return err
 	}
 	var key string

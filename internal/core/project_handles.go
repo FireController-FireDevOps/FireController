@@ -23,16 +23,14 @@ func ValidRetainedProjectID(value string) bool {
 
 const projectHandleTableDDL = `CREATE TABLE project_handles(project_id TEXT PRIMARY KEY REFERENCES projects(id),handle TEXT NOT NULL UNIQUE CHECK(length(handle) BETWEEN 1 AND 63 AND handle=lower(handle) AND handle NOT GLOB '*[^a-z0-9-]*' AND substr(handle,1,1)<>'-' AND substr(handle,-1,1)<>'-'))`
 
-var projectHandleObjects = []SchemaObject{
-	{Type: "table", Name: "project_handles", Table: "project_handles", SQL: projectHandleTableDDL},
-}
-
-func (s *Store) ensureProjectHandles(ctx context.Context) error {
-	return s.EnsureCurrentSchema(ctx, "project_handles", 1, projectHandleObjects,
-		func(actual, expected string) bool { return actual == expected }, validateProjectHandleLayout)
-}
-
 func validateProjectHandleLayout(ctx context.Context, conn *sql.Conn) error {
+	version, err := readDomainSchemaVersion(ctx, conn, "schema:project_handles", 1)
+	if err != nil {
+		return err
+	}
+	if version != 1 {
+		return Fail("schema_invalid", "The installed project handle schema version is missing.", 500)
+	}
 	valid, err := ProjectHandleTableValid(ctx, conn)
 	if err != nil {
 		return storageError(err)

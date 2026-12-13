@@ -768,7 +768,7 @@ func TestPreparedImportUTF16ReadsRetainedJobAndMessageDigests(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := predecessor.ExecContext(ctx, `PRAGMA encoding='UTF-16le'; CREATE TABLE encoding_seed(value); DROP TABLE encoding_seed;`); err != nil {
+	if _, err := predecessor.ExecContext(ctx, `PRAGMA encoding='UTF-16le'; PRAGMA auto_vacuum=INCREMENTAL; CREATE TABLE encoding_seed(value); DROP TABLE encoding_seed;`); err != nil {
 		_ = predecessor.Close()
 		t.Fatal(err)
 	}

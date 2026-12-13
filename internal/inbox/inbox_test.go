@@ -87,7 +87,7 @@ func setupInboxEncoding(t *testing.T, initialize func(context.Context, *core.Sto
 		if err != nil {
 			t.Fatal(err)
 		}
-		_, err = db.ExecContext(t.Context(), `PRAGMA encoding='`+encoding+`';
+		_, err = db.ExecContext(t.Context(), `PRAGMA encoding='`+encoding+`'; PRAGMA auto_vacuum=INCREMENTAL;
  CREATE TABLE fixture_encoding_pin(value TEXT); DROP TABLE fixture_encoding_pin;`)
 		closeErr := db.Close()
 		if err != nil || closeErr != nil {
