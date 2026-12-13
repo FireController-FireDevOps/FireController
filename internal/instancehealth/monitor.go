@@ -430,13 +430,10 @@ func stableCgroupWorkingSet(current, cleanCache func() (uint64, error)) (uint64,
 			return 0, err
 		}
 		low, high := min(used, after), max(used, after)
-		if high-low > uint64(os.Getpagesize()) || high != low && clean > low {
+		if high-low > uint64(os.Getpagesize()) || clean > low {
 			continue
 		}
-		if clean <= low {
-			low -= clean
-		}
-		return low, nil
+		return low - clean, nil
 	}
 	return 0, errors.New("memory sample changed during collection")
 }

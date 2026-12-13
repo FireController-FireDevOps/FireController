@@ -60,16 +60,18 @@ func TestResolveCgroupV2UsesReadableAliasWithoutChangingMountIdentity(t *testing
 	const broad = "32 22 0:27 / /run/cgroup rw - cgroup2 cgroup rw\n"
 	const covered = "33 31 0:20 /fixture /sys/fs/cgroup/fcd/memory.stat ro - ext4 root ro\n"
 	for _, tc := range []struct {
-		name, mounts, want string
+		name, mounts, want, denied string
 	}{
-		{"readable equivalent", root + first + second + broad, "/sys/fs/cgroup/fcd"},
-		{"no less specific fallback", root + first + broad, ""},
-		{"refuse visible overmount", root + first + second + broad + covered, ""},
-		{"keep ambiguous devices", root + first + strings.Replace(second, "0:27", "0:28", 1) + broad, ""},
+		{"readable equivalent after denied limit", root + first + second + broad, "/sys/fs/cgroup/fcd", "memory.max"},
+		{"readable equivalent after denied usage", root + first + second + broad, "/sys/fs/cgroup/fcd", "memory.current"},
+		{"readable equivalent after denied statistics", root + first + second + broad, "/sys/fs/cgroup/fcd", "memory.stat"},
+		{"no less specific fallback", root + first + broad, "", "memory.stat"},
+		{"refuse visible overmount", root + first + second + broad + covered, "", "memory.stat"},
+		{"keep ambiguous devices", root + first + strings.Replace(second, "0:27", "0:28", 1) + broad, "", "memory.stat"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			canOpen := func(filename string) bool {
-				return filename != "/private/cgroup/fcd/memory.stat"
+				return filename != "/private/cgroup/fcd/"+tc.denied
 			}
 			if got := resolveCgroupV2(membership, tc.mounts, canOpen); got != tc.want {
 				t.Fatalf("daemon cgroup = %q, want %q", got, tc.want)

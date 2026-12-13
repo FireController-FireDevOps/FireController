@@ -314,14 +314,14 @@ describe('Health detail disappearance refresh', () => {
     expect(refresh.observe(4, false, true)).toBeUndefined();
   });
 
-  it('checks the exact issue once when the first banner omits a cached open issue', () => {
+  it('checks an omitted cached open issue once per new successful banner', () => {
     const refresh = healthDetailDisappearanceRefresh();
     expect(refresh.observe(undefined, false, true, true)).toBeUndefined();
     const read = refresh.observe(1, false, true, true);
     expect(read).toBeDefined();
     expect(refresh.observe(1, false, true, true)).toBeUndefined();
     refresh.finish(read!, false);
-    expect(refresh.observe(2, false, true, true)).toBeUndefined();
+    expect(refresh.observe(2, false, true, true)).toBeDefined();
   });
 
   it('confirms an issue discovered by the initial exact read on later banner revisions only', () => {
@@ -348,7 +348,12 @@ describe('Health detail disappearance refresh', () => {
     const followUp = refresh.observe(2, false, true, true, false);
     expect(followUp).toBeDefined();
     refresh.finish(followUp!, false);
-    expect(refresh.observe(3, false, true, true)).toBeUndefined();
+    expect(refresh.observe(2, false, true, true)).toBeUndefined();
+    const next = refresh.observe(3, false, true, true);
+    expect(next).toBeDefined();
+    refresh.finish(next!, false);
+    expect(refresh.observe(4, false, true, false, false, true)).toBeUndefined();
+    expect(refresh.observe(5, false, true, false, false, true)).toBeUndefined();
   });
 
   it('keeps a new disappearance queued when an earlier confirmation succeeds', () => {
@@ -361,7 +366,8 @@ describe('Health detail disappearance refresh', () => {
     const followUp = refresh.observe(4, false, true, true, false);
     expect(followUp).toBeDefined();
     refresh.finish(followUp!, false);
-    expect(refresh.observe(5, false, true, true)).toBeUndefined();
+    expect(refresh.observe(4, false, true, true)).toBeUndefined();
+    expect(refresh.observe(5, false, true, true)).toBeDefined();
   });
 
   it('needs no follow-up after the existing read confirms resolution', () => {

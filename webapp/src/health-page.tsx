@@ -309,7 +309,6 @@ function isTemporaryHealthReadError(error: unknown): boolean {
 export function healthDetailDisappearanceRefresh() {
   let observedBanner: number | undefined;
   let wasOpen = false;
-  let openedWithoutBannerOrCache = false;
   let retry = false;
   let queued = false;
   let reading = false;
@@ -324,19 +323,15 @@ export function healthDetailDisappearanceRefresh() {
       if (retry && exactSettled) retry = false;
       const newBanner = banner !== undefined && banner !== observedBanner;
       if (newBanner) {
-        const firstObservation = observedBanner === undefined;
         observedBanner = banner;
         if (open) {
-          openedWithoutBannerOrCache = false;
           queued = retry = false;
           wasOpen = true;
           epoch++;
         } else {
-          // An exact open snapshot can outlive an unmounted detail.
-          if (firstObservation && !cachedOpen) openedWithoutBannerOrCache = true;
-          // If the initial exact read discovered an unlisted issue, later
-          // banner polls may confirm it once each while the exact row is open.
-          if (wasOpen || (cachedOpen && (firstObservation || openedWithoutBannerOrCache))) queued = true;
+          // A bounded banner can omit a still-open exact row. Confirm
+          // it once per later successful revision until it is terminal.
+          if (wasOpen || cachedOpen) queued = true;
           wasOpen = false;
         }
       }

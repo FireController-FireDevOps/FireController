@@ -19,7 +19,6 @@ func TestCgroupMemoryLeavesOutReclaimableFileCache(t *testing.T) {
 		{"file 800\nshmem 40\nfile_dirty 600\nfile_writeback 140\n", 1567},
 		{"file 800\nshmem 60\nfile_dirty 600\nfile_writeback 170\n", 1587},
 		{"file 1587\nshmem 0\n", 0},
-		{"file 1588\nshmem 0\n", 1587},
 	} {
 		dir := t.TempDir()
 		for name, value := range map[string]string{"memory.max": "1610", "memory.current": "1587", "memory.stat": c.stat} {
@@ -31,6 +30,18 @@ func TestCgroupMemoryLeavesOutReclaimableFileCache(t *testing.T) {
 		if err != nil || used != c.want || limit != 1610 {
 			t.Fatal(c.stat, used, limit, err)
 		}
+	}
+}
+
+func TestCgroupMemoryRejectsContradictoryStableCache(t *testing.T) {
+	dir := t.TempDir()
+	for name, value := range map[string]string{"memory.max": "1610", "memory.current": "1587", "memory.stat": "file 1588\nshmem 0\n"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(value), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if used, limit, err := cgroupMemory(dir); err == nil || used != 0 || limit != 0 {
+		t.Fatalf("contradictory sample: used=%d limit=%d err=%v", used, limit, err)
 	}
 }
 
