@@ -768,7 +768,7 @@ func validateSchemaMode(ctx context.Context, db sqlReader, allowInactive, histor
 	if err := validateProjectUpsertKeys(ctx, db); err != nil {
 		return nil, err
 	}
-	if err := validateWritableIndexes(ctx, db, false, "credential_labels", "project_watched_branches"); err != nil {
+	if err := validateWritableIndexes(ctx, db, false, "credential_labels", "project_archives", "project_watched_branches"); err != nil {
 		return nil, err
 	}
 	oauthInstalled := versions[core.OAuthDomain] != 0

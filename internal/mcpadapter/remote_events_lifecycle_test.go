@@ -159,3 +159,29 @@ func openLocalEventTestStore(t *testing.T) *core.Store {
 	t.Cleanup(func() { store.Close() })
 	return store
 }
+
+func TestEventLifecycleAdmissionReleasesCanceledWaiter(t *testing.T) {
+	d := newEventDispatcher(t.Context(), nil)
+	defer d.close()
+	if err := d.admitLifecycle(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	child, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	result := make(chan error, 1)
+	go func() { result <- d.admitLifecycle(child) }()
+	cancel()
+	select {
+	case err := <-result:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatal(err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("canceled caller remained behind the admitted lifecycle write")
+	}
+	<-d.lifecycle
+	if err := d.admitLifecycle(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	<-d.lifecycle
+}

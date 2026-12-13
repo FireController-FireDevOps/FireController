@@ -1,7 +1,10 @@
 package core
 
 import (
+	"crypto/subtle"
+	"encoding/base64"
 	"net/http"
+	"strings"
 	"time"
 )
 
@@ -15,7 +18,8 @@ func (sub ConnectorEventSubscription) ConnectorEventPreviousSigningKeyActive(now
 
 func applyConnectorEventSigningRefresh(sub *ConnectorEventSubscription, current ConnectorEventSubscription, now time.Time) error {
 	sub.PreviousSecret, sub.RotatedAt = current.PreviousSecret, current.RotatedAt
-	if current.Secret == sub.Secret {
+	if current.Secret == sub.Secret || sameConnectorEventSigningKey(current.Secret, sub.Secret) {
+		sub.Secret = current.Secret
 		return nil
 	}
 	if current.ConnectorEventPreviousSigningKeyActive(now) {
@@ -29,4 +33,21 @@ func applyConnectorEventSigningRefresh(sub *ConnectorEventSubscription, current 
 	}
 	sub.PreviousSecret, sub.RotatedAt = current.Secret, now.UTC()
 	return nil
+}
+
+func sameConnectorEventSigningKey(previous, next string) bool {
+	decode := func(secret string) ([]byte, bool) {
+		encoded, ok := strings.CutPrefix(secret, "whsec_")
+		if !ok {
+			return nil, false
+		}
+		key, err := base64.StdEncoding.DecodeString(encoded)
+		return key, err == nil && len(key) >= 24 && len(key) <= 64
+	}
+	a, ok := decode(previous)
+	if !ok {
+		return false
+	}
+	b, ok := decode(next)
+	return ok && subtle.ConstantTimeCompare(a, b) == 1
 }

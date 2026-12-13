@@ -94,6 +94,13 @@ func createGrantCredential(ctx context.Context, tx *sql.Tx, digest string) (id, 
 	return id, principal, err
 }
 
+func validateNewConnectorManagement(connectorBound bool, currentManage, requestedManage int) error {
+	if connectorBound && currentManage == 0 && requestedManage != 0 {
+		return core.Fail("validation_failed", "A connector grant cannot add project management permission.", 400)
+	}
+	return nil
+}
+
 func (a *api) grant(w http.ResponseWriter, r *http.Request) {
 	scope, err := a.store.AdminScope(r)
 	if err != nil {
@@ -133,6 +140,9 @@ func (a *api) grant(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	result, err := a.store.Mutate(r.Context(), scope, core.Mutation{Operation: "credentials.grant", Target: "credentials", Key: k, Request: request}, func(ctx context.Context, tx *sql.Tx) (any, error) {
+		if err := validateNewConnectorManagement(connectorWorker != "", 0, permissions.manage); err != nil {
+			return nil, err
+		}
 		id, principal, err := createGrantCredential(ctx, tx, request.TokenSHA256)
 		if err != nil {
 			return nil, err
@@ -200,7 +210,12 @@ func (a *api) replaceGrant(w http.ResponseWriter, r *http.Request) {
 	}{expected, permissions}
 	value, err := a.store.Mutate(r.Context(), scope, core.Mutation{Operation: "credentials.permissions.replace", Target: id, Key: k, Request: input}, func(ctx context.Context, tx *sql.Tx) (any, error) {
 		var previous projectPermissions
-		err := tx.QueryRowContext(ctx, `SELECT g.can_read,g.can_write,g.can_manage FROM grants g JOIN credentials c ON c.id=g.credential_id WHERE c.id=? AND g.project_id=? AND c.is_admin=0 AND c.revoked=0 AND g.can_read=1`, id, scope.ProjectID).Scan(&previous.read, &previous.write, &previous.manage)
+		var connectorBound bool
+		err := tx.QueryRowContext(ctx, `SELECT g.can_read,g.can_write,g.can_manage,
+			EXISTS(SELECT 1 FROM connector_credentials b WHERE b.credential_id=g.credential_id AND b.project_id=g.project_id)
+			FROM grants g JOIN credentials c ON c.id=g.credential_id
+			WHERE c.id=? AND g.project_id=? AND c.is_admin=0 AND c.revoked=0 AND g.can_read=1`, id, scope.ProjectID).
+			Scan(&previous.read, &previous.write, &previous.manage, &connectorBound)
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, core.Fail("not_found", "The active credential grant is unavailable in this project.", 404)
 		}
@@ -212,6 +227,9 @@ func (a *api) replaceGrant(w http.ResponseWriter, r *http.Request) {
 			return nil, &core.Error{Code: "credential_permissions_changed", Message: "The credential permissions changed; compare the returned current_permissions with the intended change before retrying.", Status: 409, Details: map[string]any{"credential_id": id, "current_permissions": current}}
 		}
 		outcome := "unchanged"
+		if err := validateNewConnectorManagement(connectorBound, previous.manage, next.manage); err != nil {
+			return nil, err
+		}
 		if !slices.Equal(current, permissions) {
 			if _, err = tx.ExecContext(ctx, `UPDATE grants SET can_read=?,can_write=?,can_manage=? WHERE credential_id=? AND project_id=?`, next.read, next.write, next.manage, id, scope.ProjectID); err != nil {
 				return nil, err

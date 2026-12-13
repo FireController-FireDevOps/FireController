@@ -1,6 +1,7 @@
 package core
 
 import (
+	"encoding/base64"
 	"errors"
 	"strings"
 	"testing"
@@ -36,5 +37,17 @@ func TestEventSigningRefreshUsesOneExactOverlapBoundary(t *testing.T) {
 	}
 	if err := applyConnectorEventSigningRefresh(&next, retained, boundary); err != nil || next.PreviousSecret != retained.Secret || !next.RotatedAt.Equal(boundary) {
 		t.Fatalf("ordinary boundary rotation failed: %v", err)
+	}
+}
+
+func TestEventSigningEquivalentRetainedRenewalKeepsOverlap(t *testing.T) {
+	t0 := time.Date(2026, 12, 1, 8, 0, 0, 0, time.UTC)
+	key := "whsec_" + base64.StdEncoding.EncodeToString(make([]byte, 24))
+	previous := "whsec_" + base64.StdEncoding.EncodeToString([]byte(strings.Repeat("p", 24)))
+	retained := ConnectorEventSubscription{Secret: key + "\n", PreviousSecret: previous, RotatedAt: t0}
+	renewal := ConnectorEventSubscription{Secret: key}
+	if err := applyConnectorEventSigningRefresh(&renewal, retained, t0.Add(time.Hour)); err != nil ||
+		renewal.Secret != retained.Secret || renewal.PreviousSecret != previous || !renewal.RotatedAt.Equal(t0) {
+		t.Fatal("equivalent renewal changed retained signing state")
 	}
 }

@@ -31,6 +31,20 @@ import (
 
 const connectorOrigin = "https://connector.example.test"
 
+func TestRemoteConfigAcceptsHTTPSOriginsWithExplicitServicePorts(t *testing.T) {
+	cfg := mcpadapter.RemoteConfig{
+		Origin:         "https://connector.example.test:8443",
+		AllowedOrigins: []string{"https://client.example.test", "https://client.example.test:65535"},
+	}
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("supported HTTPS service ports: %v", err)
+	}
+	cfg.AllowedOrigins = []string{"https://client.example.test:65536"}
+	if err := cfg.Validate(); err == nil {
+		t.Fatal("expected invalid service-port configuration to be refused")
+	}
+}
+
 type connectorTestTransport struct {
 	next  http.RoundTripper
 	token string

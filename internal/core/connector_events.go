@@ -282,8 +282,8 @@ func (s *Store) SaveVerifiedConnectorEventSubscription(ctx context.Context, sub 
 			if err = applyConnectorEventSigningRefresh(&sub, current, now); err != nil {
 				return err
 			}
-			if _, err = tx.ExecContext(ctx, `UPDATE connector_event_subscriptions SET secret=?,previous_secret=?,rotated_at=?,expires_at=?,updated_at=?,delivery_revision=? WHERE id=?`,
-				sub.Secret, sub.PreviousSecret, eventTimeText(sub.RotatedAt), eventTimeText(sub.ExpiresAt), eventTimeText(now), sub.DeliveryRevision, sub.ID); err != nil {
+			if _, err = tx.ExecContext(ctx, `UPDATE connector_event_subscriptions SET secret=?,previous_secret=?,rotated_at=?,expires_at=?,updated_at=?,delivery_revision=?,arguments_json=? WHERE id=?`,
+				sub.Secret, sub.PreviousSecret, eventTimeText(sub.RotatedAt), eventTimeText(sub.ExpiresAt), eventTimeText(now), sub.DeliveryRevision, sub.Arguments, sub.ID); err != nil {
 				return err
 			}
 		}

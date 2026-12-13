@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -470,9 +471,30 @@ func TestOAuthWorkerOptionsRetainAndEditWorkerBeyondFirstPage(t *testing.T) {
 
 func TestConnectedAppsPagesCompleteGrants(t *testing.T) {
 	f := newFixture(t)
+	if _, err := f.store.DB().ExecContext(t.Context(),
+		`UPDATE grants SET can_write=1,can_manage=1 WHERE credential_id='human' AND project_id='readable'`); err != nil {
+		t.Fatal(err)
+	}
+	login := httptest.NewRequest(http.MethodPost, origin+"/api/v1/projects/managed/browser-session", nil)
+	login.SetPathValue("project_id", "managed")
+	login.Header.Set("Authorization", "Bearer "+humanToken)
+	login.Header.Set("X-FC-Instance", f.store.InstanceID())
+	_, cookie, err := f.store.CreateBrowserSessionWithOptions(login, strings.Repeat("b", 32), true, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.cookie = cookie
+	expected := map[string]map[string]bool{
+		"First fixture":  {"managed": true, "readable": true},
+		"Second fixture": {"managed": true},
+	}
 	for _, name := range []string{"First fixture", "Second fixture"} {
 		client := f.register(`{"redirect_uris":["https://client.test/cb"],"token_endpoint_auth_method":"none","client_name":"` + name + `"}`)["client_id"].(string)
-		code := redirectParams(t, f.decide(authorizeQuery(client, nil), "approve", `[{"project_id":"managed","worker_id":"agent","access":"write"}]`, true)).Get("code")
+		selections := `[{"project_id":"managed","worker_id":"agent","access":"write"}]`
+		if name == "First fixture" {
+			selections = `[{"project_id":"managed","worker_id":"agent","access":"write"},{"project_id":"readable","worker_id":"agent","access":"write"}]`
+		}
+		code := redirectParams(t, f.decide(authorizeQuery(client, nil), "approve", selections, true)).Get("code")
 		w := f.token(url.Values{"grant_type": {"authorization_code"}, "code": {code}, "client_id": {client}, "code_verifier": {verifier}})
 		if w.Code != http.StatusOK {
 			t.Fatalf("consent exchange failed: %d", w.Code)
@@ -501,7 +523,12 @@ func TestConnectedAppsPagesCompleteGrants(t *testing.T) {
 		}
 		app := apps[0].(map[string]any)
 		projects := app["projects"].([]any)
-		if len(projects) != 1 || projects[0].(map[string]any)["project_id"] != "managed" || app["can_disconnect"] != true {
+		observed := map[string]bool{}
+		for _, project := range projects {
+			observed[project.(map[string]any)["project_id"].(string)] = true
+		}
+		want := expected[app["client_name"].(string)]
+		if len(projects) != len(want) || !maps.Equal(observed, want) || app["can_disconnect"] != true {
 			t.Fatal("page did not retain the complete managed grant")
 		}
 		ids[app["id"].(string)] = true

@@ -193,3 +193,25 @@ func TestMultiProjectGrantKeepsConcreteAndSoleWildcardSelectors(t *testing.T) {
 		t.Fatal("expected active grants on both projects", grants, err)
 	}
 }
+
+func TestProjectManagerCreatesAndUpdatesOrdinaryConnectorGrant(t *testing.T) {
+	f := setup(t)
+	project := f.project(t, "owner/project-one")
+	worker := f.worker(t, project, "Ordinary Worker")
+	const manager = "synthetic-ordinary-grant-manager"
+	projectManagerGrant(t, f, project, manager)
+	sum := sha256.Sum256([]byte("synthetic-ordinary-assigned-connector"))
+	path := "/api/v1/projects/" + project + "/credentials"
+	body := `{"token_sha256":"` + hex.EncodeToString(sum[:]) + `","permissions":["read"],"connector_worker_id":"` + worker + `"}`
+	created := require(t, request(f.handler, "POST", path, manager, "ordinary-connector-create", "", body), http.StatusOK)
+	id, ok := created["id"].(string)
+	if !ok || id == "" || created["connector_worker_id"] != worker {
+		t.Fatal("ordinary connector grant did not retain its worker binding")
+	}
+
+	replacement := `{"expected_permissions":["read"],"permissions":["read","write"]}`
+	updated := require(t, request(f.handler, "PUT", path+"/"+id, manager, "ordinary-connector-update", "", replacement), http.StatusOK)
+	if updated["outcome"] != "updated" || !reflect.DeepEqual(updated["permissions"], []any{"read", "write"}) {
+		t.Fatal("ordinary connector grant did not accept its allowed permission update")
+	}
+}

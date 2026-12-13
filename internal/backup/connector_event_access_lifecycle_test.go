@@ -3,6 +3,7 @@ package backup
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"net/http/httptest"
 	"testing"
 	"time"
@@ -84,6 +85,19 @@ func TestConnectorEventsFollowOrdinaryRosterAndProjectWithdrawal(t *testing.T) {
 	expiringTarget, err := f.store.ConnectorEventTarget(ctx, bearer, access.ExpectedIdentity(), f.project, f.worker)
 	if err != nil {
 		t.Fatal(err)
+	}
+	args, err := json.Marshal(map[string]string{"worker_id": f.worker})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fresh.Arguments = string(args)
+	refreshed, err := f.store.SaveConnectorEventSubscription(ctx, fresh, expiringTarget)
+	if err != nil || refreshed.Key() != fresh.Key() || refreshed.After != fresh.After || refreshed.DeliveryRevision != fresh.DeliveryRevision+1 || refreshed.Arguments != fresh.Arguments {
+		t.Fatal("ordinary same-target refresh changed identity or returned unexpected state", err)
+	}
+	persisted, ok, err := f.store.ConnectorEventSubscription(ctx, fresh.Key())
+	if err != nil || !ok || persisted.Arguments != refreshed.Arguments || persisted.DeliveryRevision != refreshed.DeliveryRevision {
+		t.Fatal("ordinary refresh arguments differed between result and retained row", err)
 	}
 	fresh.ExpiresAt = time.Now().Add(-time.Second)
 	if _, err := f.store.SaveConnectorEventSubscription(ctx, fresh, expiringTarget); err != nil {

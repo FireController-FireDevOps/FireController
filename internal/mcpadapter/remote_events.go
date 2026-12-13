@@ -248,8 +248,10 @@ func (d *eventDispatcher) subscribe(ctx context.Context, raw json.RawMessage, to
 		return nil, &rpcError{code: -32015, message: "The callback endpoint failed verification.", data: map[string]string{"reason": err.Error()}}
 	}
 	expires := d.now().Add(ttl).UTC()
-	d.lifecycle.Lock()
-	defer d.lifecycle.Unlock()
+	if err := d.admitLifecycle(ctx); err != nil {
+		return nil, eventTargetFailure(err)
+	}
+	defer func() { <-d.lifecycle }()
 	saved, err := d.store.SaveVerifiedConnectorEventSubscription(ctx, core.ConnectorEventSubscription{
 		ID: id, CredentialID: target.CredentialID, PrincipalID: target.PrincipalID, ProjectID: target.ProjectID, WorkerID: target.WorkerID,
 		Name: attentionEvent, Arguments: string(params.Arguments), CallbackURL: params.Delivery.URL, Secret: params.Delivery.Secret, ExpiresAt: expires,
@@ -266,8 +268,10 @@ func (d *eventDispatcher) unsubscribe(ctx context.Context, raw json.RawMessage, 
 	if failure != nil {
 		return nil, failure
 	}
-	d.lifecycle.Lock()
-	defer d.lifecycle.Unlock()
+	if err := d.admitLifecycle(ctx); err != nil {
+		return nil, eventTargetFailure(err)
+	}
+	defer func() { <-d.lifecycle }()
 	removed, err := d.store.UnsubscribeConnectorEvent(ctx, token, expected, args.Project, args.WorkerID, params.Name, params.Delivery.URL)
 	if err != nil {
 		return nil, eventTargetFailure(err)
@@ -291,7 +295,7 @@ type eventDispatcher struct {
 	now                            func() time.Time
 	settle, settleCap, minInterval time.Duration
 
-	lifecycle sync.Mutex // orders store writes with their loop changes
+	lifecycle chan struct{} // orders store writes with their loop changes
 	cancel    context.CancelFunc
 	workers   sync.WaitGroup
 	mu        sync.Mutex
@@ -301,9 +305,29 @@ type eventDispatcher struct {
 
 func newEventDispatcher(lifetime context.Context, store *core.Store) *eventDispatcher {
 	ctx, cancel := context.WithCancel(lifetime)
-	return &eventDispatcher{store: store, lifetime: ctx, cancel: cancel, client: newCallbackClient(), now: eventNow,
+	return &eventDispatcher{store: store, lifetime: ctx, cancel: cancel, lifecycle: make(chan struct{}, 1), client: newCallbackClient(), now: eventNow,
 		settle: eventSettle, settleCap: eventSettleCap, minInterval: eventMinInterval,
 		running: map[core.ConnectorEventKey]*eventLoop{}, verified: map[string]time.Time{}}
+}
+
+// admitLifecycle lets canceled callers leave the shared request pool even
+// while another mutation owns the ordered commit-and-loop update.
+func (d *eventDispatcher) admitLifecycle(ctx context.Context) error {
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-d.lifetime.Done():
+		return d.lifetime.Err()
+	case d.lifecycle <- struct{}{}:
+	}
+	err := ctx.Err()
+	if err == nil {
+		err = d.lifetime.Err()
+	}
+	if err != nil {
+		<-d.lifecycle
+	}
+	return err
 }
 
 // start resumes delivery for every stored subscription.
@@ -639,11 +663,7 @@ func (d *eventDispatcher) buildPendingEvent(ctx context.Context, sub core.Connec
 func (d *eventDispatcher) deliverPending(ctx context.Context, sub core.ConnectorEventSubscription, frozen core.ConnectorEventPending) bool {
 	key := sub.Key()
 	for ctx.Err() == nil {
-		var now time.Time
-		current, state, due, err := d.store.ReserveConnectorEventAttempt(ctx, sub, frozen, func() time.Time {
-			now = d.now()
-			return now
-		}, eventRetryDelays)
+		current, state, due, err := d.store.ReserveConnectorEventAttempt(ctx, sub, frozen, d.now, eventRetryDelays)
 		if errors.Is(err, core.ErrConnectorEventAccess) {
 			gone, dropErr := d.store.DropConnectorEventSubscription(ctx, key, core.ConnectorEventAccessLost, d.now())
 			if gone {
@@ -675,7 +695,7 @@ func (d *eventDispatcher) deliverPending(ctx context.Context, sub core.Connector
 			}
 			continue
 		case core.ConnectorEventAttemptWait:
-			if !sleepCtx(ctx, min(due.Sub(now), eventPausedRecheck)) {
+			if !sleepCtx(ctx, min(due.Sub(d.now()), eventPausedRecheck)) {
 				return false
 			}
 			continue
@@ -712,7 +732,7 @@ func (d *eventDispatcher) deliverPending(ctx context.Context, sub core.Connector
 			slog.Warn("mcp_events_delivery_failed", "subscription", key.ID, "event", frozen.ID, "status", status)
 			return true
 		}
-		if wait := due.Sub(now); wait > 0 && !sleepCtx(ctx, wait) {
+		if wait := due.Sub(d.now()); wait > 0 && !sleepCtx(ctx, wait) {
 			return false
 		}
 	}
@@ -862,7 +882,7 @@ func publicAddress(ip netip.Addr) bool {
 	if !ip.IsValid() || ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsMulticast() || ip.IsUnspecified() || ip.IsInterfaceLocalMulticast() {
 		return false
 	}
-	for _, prefix := range []string{"100.64.0.0/10", "192.0.0.0/24", "198.18.0.0/15", "0.0.0.0/8", "240.0.0.0/4", "64:ff9b::/96", "2001:db8::/32"} {
+	for _, prefix := range []string{"100.64.0.0/10", "192.0.0.0/24", "198.18.0.0/15", "0.0.0.0/8", "240.0.0.0/4", "64:ff9b::/96", "64:ff9b:1::/48", "2001:db8::/32"} {
 		if netip.MustParsePrefix(prefix).Contains(ip) {
 			return false
 		}

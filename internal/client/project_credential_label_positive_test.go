@@ -9,10 +9,12 @@ import (
 	"github.com/benhook1013/FireController/internal/client"
 )
 
-func TestCredentialLabelReceiptsConfirmSetAndClear(t *testing.T) {
+func TestCredentialLabelReceiptsConfirmSetClearAndUnchanged(t *testing.T) {
 	for _, tc := range []struct{ action, label, outcome string }{
 		{"set", "on-call", "labeled"},
 		{"clear", "", "cleared"},
+		{"already-labeled", "on-call", "unchanged"},
+		{"already-cleared", "", "unchanged"},
 	} {
 		t.Run(tc.action, func(t *testing.T) {
 			const credentialID = "credential-one"
@@ -28,12 +30,12 @@ func TestCredentialLabelReceiptsConfirmSetAndClear(t *testing.T) {
 				if err := json.NewDecoder(r.Body).Decode(&body); err != nil || len(body) != 1 || body["label"] != tc.label {
 					t.Errorf("unexpected label body %+v, %v", body, err)
 				}
-				write(w, http.StatusOK, client.CredentialLabelReceipt{ID: credentialID, Outcome: tc.outcome})
+				write(w, http.StatusOK, client.CredentialLabelReceipt{ID: credentialID, Outcome: tc.outcome, Label: tc.label})
 			}))
 			t.Cleanup(server.Close)
 			c := newClient(t, server)
 			got, err := c.LabelProjectCredential(t.Context(), "label-"+tc.action, credentialID, tc.label)
-			if err != nil || got.ID != credentialID || got.Outcome != tc.outcome {
+			if err != nil || got.ID != credentialID || got.Outcome != tc.outcome || got.Label != tc.label {
 				t.Fatalf("got %+v, %v; want %s", got, err, tc.outcome)
 			}
 		})

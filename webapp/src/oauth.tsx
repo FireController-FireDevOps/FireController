@@ -589,11 +589,13 @@ function ConnectedAppsPage() {
   const [refreshRequired, setRefreshRequired] = useState(false);
   const pageCursor = useRef('');
   const [failure, setFailure] = useState<PageError>();
+  const [disconnectProblem, setDisconnectProblem] = useState<PageError>();
   const [busy, setBusy] = useState('');
   const reload = useRef(new LatestReload());
   const clearApps = useCallback(() => {
     reload.current.invalidate();
     setApps(undefined);
+    setDisconnectProblem(undefined);
     setNextCursor('');
     setFirst(true);
     pageCursor.current = '';
@@ -640,13 +642,22 @@ function ConnectedAppsPage() {
 
   async function disconnect(app: ConnectedApp) {
     if (!window.confirm(`Disconnect ${app.client_name}? It loses access immediately.`)) return;
+    setDisconnectProblem(undefined);
     setBusy(app.id);
     try {
       await call(`/api/v1/oauth/apps/${encodeURIComponent(app.id)}`, { method: 'DELETE' });
       setApps((previous) => previous?.filter((entry) => entry.id !== app.id));
       refreshAfterMutation();
     } catch (error) {
-      failApps(error as PageError);
+      const problem = error as PageError;
+      if (problem.status === 401) {
+        failApps(problem);
+      } else {
+        // The write outcome may be unknown. Only a fresh authorized
+        // list, not the DELETE status, decides what remains visible.
+        setDisconnectProblem(problem);
+        refreshAfterMutation();
+      }
     } finally {
       setBusy('');
     }
@@ -664,6 +675,15 @@ function ConnectedAppsPage() {
           Apps you approved through FireController sign-in, for the projects you manage. Tokens you set up by hand are
           not listed here.
         </p>
+        {disconnectProblem && (
+          <div className="notice" role="alert">
+            Disconnect was not confirmed. {disconnectProblem.message}
+            {loading && ' Checking the current app list…'}
+            {!loading && !failure && (
+              <>{' '}<button type="button" onClick={load}>Refresh app list</button></>
+            )}
+          </div>
+        )}
         {failure && (
           <div className="notice" role="alert">
             {failure.message}
