@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, useLayoutEffect } from 'react';
+import { useCallback, useContext, useEffect, useMemo, useRef, useState, useLayoutEffect } from 'react';
 import type { FormEvent } from 'react';
 import {
   Link,
@@ -61,7 +61,7 @@ import { applyPresentationRoot } from './presentation';
 import { PresentationContext, usePresentation, useProjectHeading } from './presentation-context';
 import { isCurrentProjectView, refreshProjectMetadata } from './project-metadata';
 import { startMetadataAttempt } from './metadata-recovery';
-import { reviewQueueHeadHash } from './review-queue-navigation';
+import { ReviewFragmentNavigation, reviewQueueHeadHash, useReviewFragmentNavigation } from './review-queue-navigation';
 import { RestoringReadingPosition, useReadingPosition } from './reading-position';
 import { createAppearanceAcceptor, refreshProjectView } from './appearance-refresh';
 import type { Presentation } from './types';
@@ -154,8 +154,9 @@ async function verifyProjectSwitchLocked(
 
 export default function App() {
   const location = useLocation();
+  const reviewFragment = useReviewFragmentNavigation();
   return (
-    <>
+    <ReviewFragmentNavigation.Provider value={reviewFragment}>
       <BrowserUpdate />
       {location.pathname === '/oauth/authorize' ? (
         <OAuthConsent />
@@ -166,7 +167,7 @@ export default function App() {
       ) : (
         <PrivateApp />
       )}
-    </>
+    </ReviewFragmentNavigation.Provider>
   );
 }
 
@@ -1428,7 +1429,9 @@ export function Workspace({
   const pathname = location.pathname;
   const readingRoot = useRef<HTMLElement>(null);
   const navigationType = useNavigationType();
-  const jumpToQueueHead = pathname === home && location.hash === reviewQueueHeadHash;
+  const { follow: followReviewFragment } = useContext(ReviewFragmentNavigation);
+  const queueFragment =
+    pathname === home && (location.hash === '#review-queue' || location.hash === reviewQueueHeadHash);
   const restoringPosition = useReadingPosition(
     readingRoot,
     JSON.stringify([
@@ -1439,11 +1442,9 @@ export function Workspace({
       location.search,
       location.key,
     ]),
-    navigationType === 'POP' && !jumpToQueueHead,
+    navigationType === 'POP' && !(followReviewFragment && queueFragment),
   );
-  const reviewsSelected =
-    (pathname === home && (location.hash === '#review-queue' || jumpToQueueHead)) ||
-    pathname.startsWith(`${home}/reviews`);
+  const reviewsSelected = queueFragment || pathname.startsWith(`${home}/reviews`);
   const publicPreview = pathname === `${home}/project` && new URLSearchParams(location.search).get('view') === 'public';
   const inboxArea = pathname === `${home}/inbox` || pathname.startsWith(`${home}/inbox/`);
   const [live, setLive] = useState<LiveStatus>('connecting');

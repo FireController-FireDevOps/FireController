@@ -18,7 +18,7 @@ import type { ReviewProgressItem } from './review-progress';
 import { currentReviewFronts, type ReviewFronts } from './review-fronts';
 import { useReviewFronts } from './review-fronts-view';
 import { useReviewQueueFrame } from './review-frame-view';
-import { reviewQueueHeadHash, selectMergeHead } from './review-queue-navigation';
+import { ReviewFragmentNavigation, reviewQueueHeadHash, selectMergeHead } from './review-queue-navigation';
 import { RestoringReadingPosition, scrollToReadingTarget } from './reading-position';
 
 export { selectMergeHead } from './review-queue-navigation';
@@ -353,6 +353,7 @@ export function DeliveryWork() {
   const { session, key, home } = useWorkspace();
   const location = useLocation();
   const restoringPosition = useContext(RestoringReadingPosition);
+  const { follow: followReviewFragment, canFollow } = useContext(ReviewFragmentNavigation);
   const query = useQuery(deliveryQuery(session, key));
   const scope = JSON.stringify([
     session.instanceId,
@@ -399,14 +400,15 @@ export function DeliveryWork() {
     };
   }, [archive, session.controller]);
   useEffect(() => {
-    if (!restoringPosition && !query.isPending && location.hash === '#review-queue') {
+    if (followReviewFragment && !restoringPosition && !query.isPending && location.hash === '#review-queue') {
       const frame = requestAnimationFrame(() => {
+        if (!canFollow()) return;
         const target = document.getElementById('review-queue');
         if (target) scrollToReadingTarget(target);
       });
       return () => cancelAnimationFrame(frame);
     }
-  }, [location.hash, location.key, query.isPending, restoringPosition]);
+  }, [canFollow, followReviewFragment, location.hash, location.key, query.isPending, restoringPosition]);
   const value = board.value ?? query.data;
   const contact = useWorkerPresence(value?.workers.items.map((worker) => worker.id) ?? []);
   const more = Boolean(value && (value.workers.has_more || value.jobs.has_more));

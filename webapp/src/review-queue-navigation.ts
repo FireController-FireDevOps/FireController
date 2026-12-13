@@ -1,8 +1,36 @@
-import { useEffect, useRef } from 'react';
+import { createContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useLocation, useNavigationType, type Location } from 'react-router';
 import { notifyReadingNavigation, retainReadingTarget, scrollToReadingTarget } from './reading-position';
 import type { ReviewPullSummary, ReviewQueue } from './types';
 
 export const reviewQueueHeadHash = '#review-queue-head';
+export const ReviewFragmentNavigation = createContext({ follow: false, canFollow: (): boolean => false });
+
+export function useReviewFragmentNavigation() {
+  const location = useLocation();
+  const navigation = useNavigationType();
+  const [initialLocation] = useState(location);
+  const restoredLocation = useRef<Location>(undefined);
+  useLayoutEffect(() => {
+    const onPageShow = (event: PageTransitionEvent) => {
+      if (event.persisted) restoredLocation.current = location;
+    };
+    window.addEventListener('pageshow', onPageShow);
+    return () => window.removeEventListener('pageshow', onPageShow);
+  }, [location]);
+
+  // The router reports POP on entry and on Back/Forward. Compare the visit,
+  // not its key, because a traversal returns to the original entry key.
+  const load = performance.getEntriesByType('navigation')[0] as PerformanceNavigationTiming | undefined;
+  const follow =
+    navigation !== 'POP' || (location === initialLocation && (load?.type === 'navigate' || load?.type === 'reload'));
+  return useMemo(
+    // A cached document keeps its rendered window and scroll. Veto pending
+    // fragment work without remounting it or starting another restore.
+    () => ({ follow, canFollow: () => follow && restoredLocation.current !== location }),
+    [follow, location],
+  );
+}
 
 export function scrollToReviewQueueTarget(element: HTMLElement): void {
   const queue = element.closest('#review-queue');
@@ -74,6 +102,7 @@ export function useReviewQueueJump(
   restoringPosition: boolean,
   current = true,
   unavailable = false,
+  canFollow?: () => boolean,
 ): void {
   const lastJump = useRef('');
   const jumpToHead = current && hash === reviewQueueHeadHash;
@@ -88,6 +117,7 @@ export function useReviewQueueJump(
     const jump = `${entryKey}:${jumpToHead ? reviewQueueHeadHash : target}`;
     if (lastJump.current === jump) return;
     const frame = requestAnimationFrame(() => {
+      if (canFollow?.() === false) return;
       const row = document.getElementById(target);
       if (row) {
         scrollToReviewQueueTarget(row);
@@ -95,7 +125,7 @@ export function useReviewQueueJump(
       }
     });
     return () => cancelAnimationFrame(frame);
-  }, [queue, hash, entryKey, restoringPosition, jumpToHead, unavailable]);
+  }, [queue, hash, entryKey, restoringPosition, jumpToHead, unavailable, canFollow]);
 }
 
 // Pagination is deliberate navigation, unlike background queue observations.

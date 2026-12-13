@@ -1340,6 +1340,13 @@ try {
   checkpoint = 'attempt-reason-detail';
   const reasonReadBoundary = {pull:reviewPullReads,attempts:reviewAttemptReads,runs:reviewRunReads};
   const detailLink=headRow.getByRole('link',{name:'Review history for PR #32',exact:true});
+  const queueURL = page.url();
+  const headJumpY = await page.evaluate(() => scrollY);
+  await page.evaluate(() => window.scrollBy({top:-64, behavior:'instant'}));
+  await expect.poll(() => page.evaluate(() => scrollY)).toBeLessThan(headJumpY - 40);
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  const queueOffset = await detailLink.evaluate(link => link.getBoundingClientRect().top);
+  if (config.diagnostic_directory) await page.screenshot({path:config.diagnostic_directory + '/review-history-before.png'});
   const detailSnapshot=new URL(await detailLink.getAttribute('href'),page.url()).searchParams.get('snapshot');
   need(typeof detailSnapshot==='string' && detailSnapshot.length>0);
   const attemptPath=prefix+'/reviews/pulls/32/attempts',roundPath=prefix+'/reviews/pulls/32/runs';
@@ -1396,6 +1403,14 @@ try {
   need(await page.locator('literal').count() === 0 && await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
   checkpoint = 'attempt-reason-reads';
   need(reviewPullReads === reasonReadBoundary.pull+1 && reviewAttemptReads === reasonReadBoundary.attempts+1 && reviewRunReads === reasonReadBoundary.runs+1 && reviewOperationReads === 0);
+  checkpoint = 'review-history-back-scroll';
+  const historyURL = page.url();
+  await page.goBack();
+  await expect(page).toHaveURL(queueURL);
+  await expect.poll(() => detailLink.evaluate((link, offset) => Math.abs(link.getBoundingClientRect().top - offset), queueOffset)).toBeLessThan(2);
+  if (config.diagnostic_directory) await page.screenshot({path:config.diagnostic_directory + '/review-history-back.png'});
+  await page.goForward();
+  await expect(page).toHaveURL(historyURL);
   checkpoint = 'partial-history-and-findings';
   const partialRow = page.locator('.review-history-row').filter({hasText:'Partial review'});
   await expect(partialRow).toContainText('1 undecided');

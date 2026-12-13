@@ -48,6 +48,7 @@ import { PageSkeleton, ReviewRoundPlaceholders, ReviewRoundsSkeleton } from './l
 import { useRetainedRead } from './retained-read';
 import { RestoringReadingPosition } from './reading-position';
 import {
+  ReviewFragmentNavigation,
   reviewQueueHeadHash,
   reviewQueueHeadCursor,
   reviewQueueHeadTarget,
@@ -1033,7 +1034,9 @@ export function ReviewQueueView({ embedded = false, history = false }: { embedde
   // Each view has its own opaque cursor/snapshot lifetime, including navigation
   // between routes that reuse this component type.
   const location = useLocation();
-  const jumpToHead = !history && location.hash === reviewQueueHeadHash;
+  const { follow } = useContext(ReviewFragmentNavigation);
+  const hash = follow ? location.hash : '';
+  const jumpToHead = !history && hash === reviewQueueHeadHash;
   // A head jump starts at the current first page, including repeated clicks
   // and reloads after a reader paginated to retained historical observations.
   return (
@@ -1042,6 +1045,7 @@ export function ReviewQueueView({ embedded = false, history = false }: { embedde
       embedded={embedded}
       history={history}
       jumpToHead={jumpToHead}
+      hash={hash}
     />
   );
 }
@@ -1049,13 +1053,16 @@ function ReviewQueueWindow({
   embedded,
   history,
   jumpToHead,
+  hash,
 }: {
   embedded: boolean;
   history: boolean;
   jumpToHead: boolean;
+  hash: string;
 }) {
   const label = useProjectHeading('reviews');
   const location = useLocation();
+  const { canFollow } = useContext(ReviewFragmentNavigation);
   const restoringPosition = useContext(RestoringReadingPosition);
   const groups = usePresentation()?.review_groups ?? [];
   const { session, key, home } = useWorkspace();
@@ -1122,7 +1129,7 @@ function ReviewQueueWindow({
   const jumpUnavailable =
     !query.isFetching &&
     Boolean(query.error || (!fronts.isFetching && fronts.error && page?.snapshot_id !== query.data?.snapshot_id));
-  useReviewQueueJump(jumpPage, location.hash, location.key, restoringPosition, !history, jumpUnavailable);
+  useReviewQueueJump(jumpPage, hash, location.key, restoringPosition, !history, jumpUnavailable, canFollow);
   // A head jump follows continuations until the page holding the head loads.
   // Any manual page change ends the search, so Previous never bounces back.
   const seekingHead = useRef(jumpToHead && !history);
@@ -1132,7 +1139,7 @@ function ReviewQueueWindow({
       ? reviewQueueHeadCursor(jumpPage)
       : undefined;
   useEffect(() => {
-    if (!jumpPage || restoringPosition || jumpPage.cursor === followedCursor.current) return;
+    if (!jumpPage || restoringPosition || !canFollow() || jumpPage.cursor === followedCursor.current) return;
     if (!headCursor) {
       seekingHead.current = false;
       return;
@@ -1140,7 +1147,7 @@ function ReviewQueueWindow({
     followedCursor.current = headCursor;
     paging.next(headCursor);
     // paging.next is recreated each render; the cursor identifies the step.
-  }, [headCursor, jumpPage, restoringPosition]);
+  }, [canFollow, headCursor, jumpPage, restoringPosition]);
   useEffect(() => {
     if (
       paging.number > 1 &&

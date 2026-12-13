@@ -249,3 +249,9 @@ Add an entry when Ben decides how something should behave. Keep it to: what the 
 - **Rule.** When a [review lane](browser-experience.md) has a pending execution count and no current status, adjudication or fixes label, the first line shows the awaiting-result count and the second line shows the round allowance and its details.
 - **Origin.** Ben, 13 Dec 2026.
 - **Pinned by.** `webapp/src/review-three-line-pill.test.tsx` checks a verified Hosted request after it starts running.
+
+### Back from PR review history resumes the queue's reading position
+
+- **Rule.** A fresh load, reload or explicit link follows the [review queue fragment](browser-experience.md#refresh-and-reading-position). Back and Forward keep the position saved for that history entry.
+- **Origin.** Ben, 13 Dec 2026.
+- **Pinned by.** `TestPackagedBrowserSmoke`, at `review-history-back-scroll` and `reload-head-position`.
