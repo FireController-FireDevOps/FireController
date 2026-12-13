@@ -58,9 +58,9 @@ func readMergeGateProject(ctx context.Context, tx *sql.Tx, projectID string) (Me
 	return project, policy.Policy, nil
 }
 
-// MergeGateReviewReasons evaluates review evidence for the supplied exact
-// comparisons in one bounded local snapshot. The caller owns group membership
-// and freshness of provider source observations.
+// MergeGateReviewReasons evaluates PR review lane completion and pending work
+// in one bounded local snapshot. The caller owns group membership and
+// freshness of provider source observations.
 func (e *Engine) MergeGateReviewReasons(ctx context.Context, project MergeGateProject, plans []SourcePlan) ([]string, error) {
 	if ctx == nil || e == nil || e.store == nil || !identifier.MatchString(project.ProjectID) || len(plans) == 0 || len(plans) > 100 {
 		return nil, invalid()
@@ -94,7 +94,7 @@ func (e *Engine) MergeGateReviewReasons(ctx context.Context, project MergeGatePr
 				return nil
 			}
 			seen[number] = true
-			reason, err := mergeGatePullReviewReason(ctx, tx, current, policy, plan)
+			reason, err := mergeGatePullReviewReason(ctx, tx, current, policy, number)
 			if err != nil {
 				return err
 			}
@@ -110,8 +110,8 @@ func (e *Engine) MergeGateReviewReasons(ctx context.Context, project MergeGatePr
 	return reasons, nil
 }
 
-func mergeGatePullReviewReason(ctx context.Context, tx *sql.Tx, project MergeGateProject, policy Policy, plan SourcePlan) (string, error) {
-	projectID, number := project.ProjectID, plan.Pull.Number
+func mergeGatePullReviewReason(ctx context.Context, tx *sql.Tx, project MergeGateProject, policy Policy, number int64) (string, error) {
+	projectID := project.ProjectID
 	if err := requireSourceObligationsClear(ctx, tx, projectID, number); err != nil {
 		var failure *core.Error
 		if errors.As(err, &failure) && failure.Code == "review_held" {
@@ -153,23 +153,10 @@ OR (o.state='held' AND EXISTS(SELECT 1 FROM review_execution_reservations r WHER
 		if !slices.Contains(policy.RequiredChannels, channel) {
 			continue
 		}
-		if state.RoundsConfigured && !state.RoundsComplete {
-			return "review_rounds_pending", nil
+		if state.RoundsConfigured && state.RoundsComplete || !state.RoundsConfigured && state.Covered {
+			continue
 		}
-		var exact bool
-		// The native ready ledger validates finalization and finding adjudication.
-		// Earned channel progress alone can survive a change in Git identity.
-		err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM review_comparison_proofs p
-JOIN review_execution_attempts a ON a.operation_id=p.operation_id AND a.project_id=p.project_id AND a.provider='coderabbit'
-WHERE p.project_id=? AND p.pull_number=? AND p.channel=? AND p.state='ready' AND p.repository_id=?
-AND p.candidate_sha=? AND p.base_sha=? AND p.parent_sha=? AND p.parent_pull_number=? AND p.base_ref=?)`,
-			projectID, number, channel, plan.Repository.ID, plan.Pull.HeadSHA, plan.Pull.BaseSHA, plan.ParentSHA, plan.ParentPullNumber, plan.Pull.BaseRef).Scan(&exact)
-		if err != nil {
-			return "", err
-		}
-		if !exact {
-			return "review_exact_coverage_missing", nil
-		}
+		return "review_rounds_pending", nil
 	}
 	return "", nil
 }

@@ -214,8 +214,7 @@ func TestMergeGatePublishesSpecificReviewHold(t *testing.T) {
 		readErr error
 		want    string
 	}{
-		{name: "exact comparison", reasons: []string{"review_exact_coverage_missing"}, want: "Held: PR #1 — missing a finalized review for this exact head and base."},
-		{name: "rounds and evidence", reasons: []string{"review_rounds_pending", "review_evidence_pending"}, want: "Held: PR #1 — review rounds are still due, a review result still needs to be recorded."},
+		{name: "rounds and evidence", reasons: []string{"review_rounds_pending", "review_evidence_pending"}, want: "Held: PR #1 — required reviews are still due, a review result still needs to be recorded."},
 		{name: "running review", reasons: []string{"review_operation_pending"}, want: "Held: PR #1 — a review is running or queued."},
 		{name: "routed findings", reasons: []string{"routed_findings_pending"}, want: "Held: PR #1 — routed findings are waiting."},
 		{name: "source obligations", reasons: []string{"source_obligations_pending"}, want: "Held: PR #1 — review obligations are open."},

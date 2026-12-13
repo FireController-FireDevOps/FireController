@@ -207,3 +207,10 @@ Add an entry when Ben decides how something should behave. Keep it to: what the 
 - **Rule.** The [GitHub merge gate](github-merge-gate.md#what-the-signal-proves) names the front PR and its specific review hold in the published status, including when the final recheck finds the hold.
 - **Why.** A generic failure gives the PR owner no way to tell whether the current comparison needs review or existing review work is still pending.
 - **Pinned by.** `TestMergeGatePublishesSpecificReviewHold`.
+
+### B30 The merge gate uses retained review lane completion
+
+- **Rule.** A new head or base preserves the [merge gate's review lane completion](github-merge-gate.md#what-the-signal-proves). Required lanes must be finished or explicitly closed, and pending review work still holds the gate.
+- **Why.** Updating the comparison does not reopen reviews that the queue already shows as done.
+- **Origin.** Ben, 13 Dec 2026.
+- **Pinned by.** `TestMergeGateUsesLaneCompletionAcrossComparisonChanges`.

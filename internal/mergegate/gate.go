@@ -159,10 +159,8 @@ func reviewHold(ctx context.Context, store ReviewStore, project reviewexec.Merge
 	for _, reason := range reasons {
 		var message string
 		switch reason {
-		case "review_exact_coverage_missing":
-			message = "missing a finalized review for this exact head and base"
 		case "review_rounds_pending":
-			message = "review rounds are still due"
+			message = "required reviews are still due"
 		case "review_evidence_pending":
 			message = "a review result still needs to be recorded"
 		case "review_operation_pending":
