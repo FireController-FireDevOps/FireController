@@ -23,6 +23,8 @@ const snapshotJobMappingPageSQL = `SELECT CASE WHEN typeof(project_id)='text' AN
 // explicitly so the initial strict cursor cannot skip a retained record.
 const snapshotJobMappingEmptyProjectSQL = `SELECT EXISTS(
  SELECT 1 FROM coordination_import_records WHERE project_id='' COLLATE BINARY)`
+const snapshotMessageMappingEmptyProjectSQL = `SELECT EXISTS(
+ SELECT 1 FROM coordination_import_messages WHERE project_id='' COLLATE BINARY)`
 
 // Materialize only bounded keys and scalar checkpoint counts. If the aggregate
 // reads item_json directly, SQLite places every full body in its grouping sorter.
@@ -141,24 +143,24 @@ func ValidateSnapshot(ctx context.Context, db SnapshotReader) error {
 		defer queries.close()
 		db = queries
 	}
-	rows, err := db.QueryContext(ctx, `SELECT CASE WHEN typeof(project_id)='text' AND length(CAST(project_id AS BLOB))<=128*`+importStorageTextScale+` THEN project_id END,revision FROM coordination_import_state`)
+	rows, err := db.QueryContext(ctx, `SELECT CASE WHEN typeof(project_id)='text' AND length(CAST(project_id AS BLOB))<=128*`+importStorageTextScale+` THEN project_id END,CASE WHEN typeof(revision)='integer' THEN revision END FROM coordination_import_state`)
 	if err != nil {
 		return err
 	}
 	state := map[string]int64{}
 	for rows.Next() {
 		var project string
-		var storedRevision any
-		if err = rows.Scan(&project, &storedRevision); err != nil {
+		var revision sql.NullInt64
+		if err = rows.Scan(&project, &revision); err != nil {
 			break
 		}
-		// Scanning into int64 directly can coerce another SQLite storage class.
-		revision, integer := storedRevision.(int64)
-		if !integer || len(project) > 128 || revision < 1 {
+		// The SQL projection preserves storage-class validation without copying
+		// noninteger values into the reader.
+		if !revision.Valid || len(project) > 128 || revision.Int64 < 1 {
 			err = conflict()
 			break
 		}
-		state[project] = revision
+		state[project] = revision.Int64
 	}
 	if err == nil {
 		err = rows.Err()
@@ -199,12 +201,14 @@ func ValidateSnapshot(ctx context.Context, db SnapshotReader) error {
 	if err != nil {
 		return err
 	}
-	var emptyProject bool
-	if err = db.QueryRowContext(ctx, snapshotJobMappingEmptyProjectSQL).Scan(&emptyProject); err != nil {
-		return err
-	}
-	if emptyProject {
-		return conflict()
+	for _, seek := range []string{snapshotJobMappingEmptyProjectSQL, snapshotMessageMappingEmptyProjectSQL} {
+		var emptyProject bool
+		if err = db.QueryRowContext(ctx, seek).Scan(&emptyProject); err != nil {
+			return err
+		}
+		if emptyProject {
+			return conflict()
+		}
 	}
 	// Page provenance before nested original-row checks. Memory stays bounded
 	// independently of retained import history, including on one SQL connection.

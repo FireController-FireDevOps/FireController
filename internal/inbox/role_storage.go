@@ -2,11 +2,15 @@ package inbox
 
 import (
 	"context"
+	"database/sql"
+	"strconv"
 
 	"github.com/benhook1013/FireController/internal/core"
 )
 
 const RolesDomain = "project_roles"
+
+const rolesSchemaVersion = 1
 
 var currentRolesSchema = []core.SchemaObject{
 	{Type: "table", Name: "project_roles", Table: "project_roles", SQL: `CREATE TABLE project_roles (project_id TEXT NOT NULL REFERENCES projects(id),role TEXT NOT NULL CHECK(length(role) BETWEEN 1 AND 63),worker_id TEXT,revision INTEGER NOT NULL CHECK(revision>=1),actor_id TEXT NOT NULL,updated_at TEXT NOT NULL,PRIMARY KEY(project_id,role),FOREIGN KEY(project_id,worker_id) REFERENCES workers(project_id,id))`},
@@ -14,11 +18,30 @@ var currentRolesSchema = []core.SchemaObject{
 }
 
 func EnsureRolesSchema(ctx context.Context, store *core.Store) error {
-	return store.EnsureCurrentSchema(ctx, RolesDomain, 1, currentRolesSchema, matchInboxDDL, nil)
+	return store.EnsureCurrentSchema(ctx, RolesDomain, rolesSchemaVersion, currentRolesSchema, matchInboxDDL, func(ctx context.Context, conn *sql.Conn) error {
+		return validateRolesStamp(ctx, conn)
+	})
 }
 
 func ValidateRolesSchema(ctx context.Context, q queryer) error {
+	if err := validateRolesStamp(ctx, q); err != nil {
+		return err
+	}
 	return core.ValidateSchemaObjects(ctx, q, RolesDomain, currentRolesSchema, matchInboxDDL)
+}
+
+// Match the exact canonical stamp required by the Reviews notice recipient reader.
+func validateRolesStamp(ctx context.Context, q queryer) error {
+	var canonical bool
+	err := q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM main.metadata WHERE key=? AND typeof(value)='text' AND value=? COLLATE BINARY)`,
+		"schema:"+RolesDomain, strconv.Itoa(rolesSchemaVersion)).Scan(&canonical)
+	if err != nil {
+		return err
+	}
+	if !canonical {
+		return core.Fail("schema_invalid", "The project_roles schema does not have its canonical TEXT stamp.", 500)
+	}
+	return nil
 }
 
 // ValidateAbsentRolesSchema checks the same reserved names as first startup,
