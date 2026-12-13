@@ -12,7 +12,7 @@ The mutation rechecks blockers in the same transaction as retirement. Concurrent
 
 Historical references remain readable under current authority. A retired **target** is not the same as a retired **acting worker**: the target's retirement does not change ordinary exact receipt replay for a caller whose original acting identity and current authorization still match.
 
-If the original acting worker is retired, only the original static native connector can recover an exact, already-committed retirement, pause or primary-job receipt. Recovery requires the same retained worker binding and current project read and write grants; it authorizes no new mutation. OAuth or other delegated connectors cannot use this exception for a retired actor. If an outcome is uncertain, another authorized actor can reconcile it from current state and history under their own identity, not by resubmitting as the retired worker.
+Ordinary non-connector native authorizations can replay an exact receipt for a retired acting worker when the original identity and current project authority still match. For a connector denied because the original acting worker is retired, only the original static native connector can use the narrow exception to recover an exact, already-committed retirement, pause or primary-job receipt. Recovery requires the same retained worker binding and current project read and write grants; it authorizes no new mutation. OAuth or other delegated connectors cannot use this exception for a retired actor. If an outcome is uncertain, another authorized actor can reconcile it from current state and history under their own identity, not by resubmitting as the retired worker.
 
 ## Native operations
 
