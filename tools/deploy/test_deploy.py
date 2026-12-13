@@ -1,6 +1,7 @@
 import fcntl
 import hashlib
 import io
+import json
 import contextlib
 import os
 import sqlite3
@@ -898,6 +899,104 @@ class DeployQueue(unittest.TestCase):
                     deploy.develop_after_wait(newer)
 
 
+    def test_ssh_queue_keeps_target_lock_until_session_closes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            a = SimpleNamespace(remote_root=tmp, host="fixture", ssh=["ssh", "fixture"])
+            popen = subprocess.Popen
+            with patch.object(deploy.subprocess, "Popen",
+                              side_effect=lambda args, **kw: popen(["sh", "-c", args[-1]], **kw)), \
+                    contextlib.redirect_stdout(io.StringIO()):
+                with deploy.deploy_queue(a) as ensure_queued:
+                    ensure_queued()
+                    with (Path(tmp) / "deploy-queue.lock").open() as check:
+                        with self.assertRaises(BlockingIOError):
+                            fcntl.flock(check, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                with (Path(tmp) / "deploy-queue.lock").open() as check:
+                    fcntl.flock(check, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+    def test_skip_requires_equal_or_ancestor_revision(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            git = ["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@example.invalid"]
+            subprocess.run(git + ["init", "-q"], check=True)
+
+            def commit(message):
+                subprocess.run(git + ["commit", "-qm", message, "--allow-empty"], check=True)
+                return subprocess.check_output(git + ["rev-parse", "HEAD"], text=True).strip()
+
+            base = commit("base")
+            tip = commit("tip")
+            live = commit("later")
+            subprocess.run(git + ["checkout", "-q", "--detach", base], check=True)
+            rewritten = commit("rewritten")
+            with patch.object(deploy, "REPO", repo):
+                for live_source, skip in ((tip, True), (live, True), (base, False),
+                                          (rewritten, False), ("e" * 40, False), (None, False)):
+                    with self.subTest(live=live_source):
+                        self.assertEqual(deploy.already_live(tip, live_source), skip)
+
+    def test_live_read_requires_ready_deployment_and_settled_helper(self):
+        a = SimpleNamespace(host_settings={}, data_root="/srv/fc", ssh=["ssh", "fixture"], memory_limit="1536Mi")
+        deployment = {
+            "metadata": {"generation": 4},
+            "status": {"observedGeneration": 4, "readyReplicas": 1, "updatedReplicas": 1, "replicas": 1},
+            "spec": {"template": {
+                "metadata": {"annotations": {"firecontroller.dev/source-commit": NEW}},
+                "spec": {"containers": [{"name": "controller", "resources": {"limits": {"memory": "1536Mi"}}}]},
+            }},
+        }
+        record = {"version": 1, "current": {"source": NEW}, "pending": None}
+        with patch.object(deploy, "out", side_effect=[json.dumps(deployment), json.dumps(record)]):
+            self.assertEqual(deploy.read_live_source(a), NEW)
+        for changed_record in ({**record, "pending": {}}, {**record, "current": {"source": OLD}}):
+            with patch.object(deploy, "out", side_effect=[json.dumps(deployment), json.dumps(changed_record)]):
+                self.assertIsNone(deploy.read_live_source(a))
+        deployment["status"]["readyReplicas"] = 0
+        with patch.object(deploy, "out", side_effect=[json.dumps(deployment), json.dumps(record)]):
+            self.assertIsNone(deploy.read_live_source(a))
+        with patch.object(deploy, "out", side_effect=subprocess.TimeoutExpired("ssh", 10)):
+            self.assertIsNone(deploy.read_live_source(a))
+
+    def test_already_live_skips_build_and_host_phase_runs_outside_machine_lock(self):
+        a = SimpleNamespace(dry_run=False, settings_values={})
+        lock_script = deploy.REPO / "tools/ci/machine_lock.py"
+        machine_lock = deploy.local_machine_lock()
+        phases = []
+        queued = Mock()
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp) / "repo"
+            git = ["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@example.invalid"]
+            subprocess.run(["git", "init", "-q", str(repo)], check=True)
+            subprocess.run(git + ["commit", "-qm", "candidate", "--allow-empty"], check=True)
+            source = subprocess.check_output(git + ["rev-parse", "HEAD"], text=True).strip()
+
+            def phase(command, pinned_env, name):
+                self.assertEqual(pinned_env[deploy.PINNED_ENV], source)
+                status = subprocess.check_output([sys.executable, str(lock_script), "status"], text=True)
+                self.assertEqual(status.startswith("held: "), name == "build")
+                if name == "host":
+                    queued.assert_called_once()
+                phases.append(name)
+                return 0
+
+            with patch.dict(os.environ, {
+                machine_lock.ENV_PATH: str(Path(tmp) / "heavy.lock"),
+                machine_lock.ENV_SWITCH: "on", "CI": "false",
+            }), patch.object(deploy, "REPO", repo), \
+                    patch.object(deploy, "local_machine_lock", return_value=machine_lock), \
+                    patch.object(deploy, "develop_after_wait", return_value=source), \
+                    patch.object(deploy, "may_skip_rollout", return_value=True), \
+                    patch.object(deploy, "read_live_source", side_effect=[source, None]), \
+                    patch.object(deploy, "run_phase", side_effect=phase) as run_phase, \
+                    contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(deploy.run_pinned(a, OLD, [], queued), 0)
+                run_phase.assert_not_called()
+                queued.assert_called_once()
+                queued.reset_mock()
+                self.assertEqual(deploy.run_pinned(a, OLD, [], queued), 0)
+            self.assertEqual(phases, ["build", "host"])
+
+
 class DeploySettings(unittest.TestCase):
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory()
@@ -1044,8 +1143,11 @@ class PinnedSource(unittest.TestCase):
             subprocess.run(git + ["add", "."], check=True)
             subprocess.run(git + ["commit", "-qm", "validated"], check=True)
             source = subprocess.run(git + ["rev-parse", "HEAD"], check=True, capture_output=True, text=True).stdout.strip()
-            with patch.object(deploy, "REPO", repo), contextlib.redirect_stdout(io.StringIO()):
-                self.assertEqual(deploy.run_pinned(source, ["--dry-run"]), 0)
+            a = SimpleNamespace(dry_run=True, settings_values={})
+            with patch.object(deploy, "REPO", repo), patch.object(deploy, "develop_after_wait", return_value=source), \
+                    patch.object(deploy, "local_machine_lock", return_value=SimpleNamespace(held=lambda _: contextlib.nullcontext())), \
+                    contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(deploy.run_pinned(a, source, ["--dry-run"], None), 0)
             self.assertEqual(report.read_text(), "validated " + source + " --dry-run")
             worktrees = subprocess.run(git + ["worktree", "list"], check=True, capture_output=True, text=True).stdout
             self.assertEqual(len(worktrees.splitlines()), 1, worktrees)

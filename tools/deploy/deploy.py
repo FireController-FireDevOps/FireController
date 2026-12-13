@@ -8,18 +8,21 @@ Build and verify the exact image and installation payload from origin/develop.
 The host verifies the package before starting the guarded rollout.
 """
 import argparse
+import contextlib
 import hashlib
 import importlib.util
 import json
 import os
 from pathlib import Path
 import re
+import select
 import shlex
 import shutil
 import subprocess
 import sys
 import tarfile
 import tempfile
+import time
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parent.parent
@@ -106,8 +109,14 @@ def main(argv=None):
     a = p.parse_args(argv)
     if a.backup_lock_wait is not None and not 0 <= a.backup_lock_wait <= 86400:
         p.error("--backup-lock-wait must be between 0 and 86400 seconds")
-    settings = load_settings(a.settings)
+    pinned = os.environ.get(PINNED_ENV)
+    if pinned:
+        tmp = Path(os.environ[WORK_ENV])
+        settings = load_settings(tmp / "local-settings.json")
+    else:
+        settings = load_settings(a.settings)
     a.host = a.host or settings.get("host", HOST)
+    a.ssh = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", a.host]
     missing = [k for k in ("host",) + REQUIRED_HOST_SETTINGS if not (a.host if k == "host" else settings.get(k))]
     if missing and not a.dry_run:
         raise SystemExit("deploy settings %s must set: %s (see docs/hosting.md)" % (a.settings, ", ".join(missing)))
@@ -116,21 +125,101 @@ def main(argv=None):
     a.data_root = settings.get("data_root", DATA_ROOT)
     a.host_settings = {k: v for k, v in settings.items() if k in HOST_ONLY_SETTINGS}
     args = sys.argv[1:] if argv is None else argv
-    pinned = os.environ.get(PINNED_ENV)
     if not pinned:
-        # The one deploy queue: wait on the machine lock (holder printed, freed
-        # by the kernel if its process dies), then deploy develop as it is now.
         head = require_clean_develop()
-        with local_machine_lock().held("deploy.py " + " ".join(args)):
-            return run_pinned(develop_after_wait(head), args)
+        queue = contextlib.nullcontext() if a.dry_run else deploy_queue(a)
+        with queue as ensure_queued:
+            return run_pinned(a, head, args, ensure_queued)
     if out(["git", "-C", str(REPO), "rev-parse", "HEAD"]) != pinned:
         raise SystemExit("refusing: pinned deploy tree is not at " + pinned)
-    # Inherited from the parent above; taken here only for a direct pinned run.
-    with local_machine_lock().held("deploy.py " + " ".join(args)):
-        return deploy(a, pinned)
+    phase = os.environ[PHASE_ENV]
+    if phase == "build":
+        build(a, pinned, tmp)
+        return 0
+    if phase == "host":
+        return deploy(a, pinned, tmp)
+    raise SystemExit("invalid pinned deploy phase")
 
 
 PINNED_ENV = "FIRECONTROLLER_DEPLOY_PINNED"
+WORK_ENV = "FIRECONTROLLER_DEPLOY_WORK"
+PHASE_ENV = "FIRECONTROLLER_DEPLOY_PHASE"
+
+
+@contextlib.contextmanager
+def deploy_queue(a):
+    """Queue on the target host without holding the workstation lock."""
+    remote_lock = a.remote_root + "/deploy-queue.lock"
+    command = shlex.join(["install", "-d", "-m", "0700", a.remote_root])
+    # The remote lock is held while this SSH session has open stdin.
+    command += " && " + shlex.join(["flock", remote_lock, "sh", "-c", "echo queued; cat >/dev/null"])
+    started = time.monotonic()
+    keepalive = ["-T", "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=3"]
+    with subprocess.Popen(a.ssh[:-1] + keepalive + [a.host, command],
+                          stdin=subprocess.PIPE, stdout=subprocess.PIPE) as queue:
+        try:
+            while not select.select([queue.stdout], [], [], 60)[0]:
+                print("still waiting for the host deploy queue", flush=True)
+            if queue.stdout.readline() != b"queued\n":
+                raise SystemExit("could not acquire the host deploy queue")
+            log_phase("deploy_queue", started)
+
+            def ensure_queued():
+                if queue.poll() is not None:
+                    raise SystemExit("lost the host deploy queue before upload")
+
+            yield ensure_queued
+        finally:
+            queue.stdin.close()
+
+
+def may_skip_rollout(a):
+    return not (a.dry_run or a.recover_crashloop or a.confirm_prior_outcome
+                or a.retention_mode is not None or a.backup_max_bytes is not None
+                or a.remote_mcp_mode is not None or a.instance_health_mode is not None
+                or a.merge_gate_mode is not None)
+
+
+def read_live_source(a):
+    """Require a ready deployment and its matching postflight helper selection."""
+    settings = a.host_settings
+    kubectl = settings.get("kubectl", ["k3s", "kubectl"])
+    namespace = settings.get("namespace", "firecontroller")
+    name = settings.get("deployment", "firecontroller")
+    selector = a.data_root + "/operator-offsite-v1/helper-generation.json"
+    try:
+        deployment = json.loads(out(a.ssh + [shlex.join([
+            *kubectl, "-n", namespace, "get", "deployment", name, "-o", "json",
+        ])], timeout=10))
+        record = json.loads(out(a.ssh + [shlex.join(["cat", "--", selector])], timeout=10))
+        status = deployment["status"]
+        template = deployment["spec"]["template"]
+        source = template["metadata"]["annotations"]["firecontroller.dev/source-commit"]
+        controller = next(c for c in template["spec"]["containers"] if c["name"] == "controller")
+        if (status["observedGeneration"] == deployment["metadata"]["generation"]
+                and status["readyReplicas"] == status["updatedReplicas"] == status["replicas"] == 1
+                and controller["resources"]["limits"]["memory"] == a.memory_limit
+                and re.fullmatch(r"[0-9a-f]{40}", source)
+                and record["version"] == 1 and record["pending"] is None
+                and record["current"]["source"] == source):
+            return source
+    except (KeyError, StopIteration, TypeError, ValueError, OSError, subprocess.SubprocessError):
+        pass
+    return None
+
+
+def already_live(source, live):
+    if not isinstance(live, str) or not re.fullmatch(r"[0-9a-f]{40}", live):
+        return False
+    if source == live:
+        return True
+    return subprocess.run(["git", "--no-replace-objects", "-C", str(REPO),
+                           "merge-base", "--is-ancestor", source, live],
+                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0
+
+
+def log_phase(name, started):
+    print("deploy phase %s: %.1fs" % (name, time.monotonic() - started), flush=True)
 
 
 def develop_after_wait(head):
@@ -146,33 +235,55 @@ def develop_after_wait(head):
         return head
     if subprocess.run(["git", "-C", str(REPO), "merge-base", "--is-ancestor", head, tip]).returncode != 0:
         raise SystemExit("refusing: origin/develop no longer contains " + head + "; it was rewritten while this deploy waited")
-    print("develop moved to", tip, "while this deploy waited; deploying it (it contains", head + ")", flush=True)
+    print("develop moved to", tip, "while this deploy waited; selecting it (it contains", head + ")", flush=True)
     return tip
 
 
-def run_pinned(source, args):
-    """Run this deploy from a private detached worktree of the commit validated now.
+def run_pinned(a, head, args, ensure_queued):
+    """Probe with host custody and pin the build once the machine is available."""
+    live = None
+    if may_skip_rollout(a):
+        source = develop_after_wait(head)
+        live = read_live_source(a)
+        if already_live(source, live):
+            ensure_queued()
+            print(source, "already live at", live, flush=True)
+            return 0
+    with tempfile.TemporaryDirectory(prefix="fc-deploy-source-") as work:
+        tree = Path(work) / "FireController"
+        tmp = Path(work) / "build"
+        tmp.mkdir()
+        added = False
+        try:
+            with local_machine_lock().held("deploy.py " + " ".join(args)):
+                source = develop_after_wait(head)
+                if already_live(source, live):
+                    ensure_queued()
+                    print(source, "already live at", live, flush=True)
+                    return 0
+                run(["git", "-C", str(REPO), "worktree", "add", "--quiet", "--detach", str(tree), source])
+                added = True
+                print("deploying", source, "from a pinned worktree; later changes to this checkout do not affect it", flush=True)
+                (tmp / "local-settings.json").write_text(json.dumps(a.settings_values))
+                pinned_env = {PINNED_ENV: source, WORK_ENV: str(tmp)}
+                command = [sys.executable, str(tree / "tools" / "deploy" / "deploy.py"), *args]
+                code = run_phase(command, pinned_env, "build")
+            if code or a.dry_run:
+                return code
+            ensure_queued()
+            return run_phase(command, pinned_env, "host")
+        finally:
+            if added:
+                subprocess.run(["git", "-C", str(REPO), "worktree", "remove", "--force", str(tree)], stdout=subprocess.DEVNULL)
 
-    The caller's checkout is checked once, before the machine lock wait, and the
-    source is pinned after the wait, so edits or commits made there while the
-    deploy queues neither abort it nor leak into the build: every file the deploy reads, its own code included, comes from
-    the pinned worktree, which is removed afterwards.
-    """
-    work = Path(tempfile.mkdtemp(prefix="fc-deploy-source-"))
-    tree = work / "FireController"
-    run(["git", "-C", str(REPO), "worktree", "add", "--quiet", "--detach", str(tree), source])
-    try:
-        print("deploying", source, "from a pinned worktree; later changes to this checkout do not affect it", flush=True)
-        child = subprocess.Popen([sys.executable, str(tree / "tools" / "deploy" / "deploy.py"), *args],
-                                 env={**os.environ, PINNED_ENV: source})
-        while True:
-            try:
-                return child.wait()
-            except KeyboardInterrupt:
-                continue  # the child got the same signal; let it finish its own cleanup
-    finally:
-        subprocess.run(["git", "-C", str(REPO), "worktree", "remove", "--force", str(tree)], stdout=subprocess.DEVNULL)
-        shutil.rmtree(work, ignore_errors=True)
+
+def run_phase(command, pinned_env, phase):
+    child = subprocess.Popen(command, env={**os.environ, **pinned_env, PHASE_ENV: phase})
+    while True:
+        try:
+            return child.wait()
+        except KeyboardInterrupt:
+            continue  # the child got the same signal; let it finish its own cleanup
 
 
 def local_machine_lock():
@@ -187,121 +298,132 @@ def local_machine_lock():
     return module
 
 
-def deploy(a, source):
+def build(a, source, tmp):
+    started = time.monotonic()
     tag = "localhost/firecontroller:" + source
     print("building", tag, flush=True)
     sys.path.insert(0, str(HERE))
     from browser_asset_binding import source_binding
-    with tempfile.TemporaryDirectory(prefix="fc-deploy-") as tmp:
-        tmp = Path(tmp)
-        metadata = tmp / "image.json"
-        context = tmp / "context.tar"
-        config = tmp / "docker-config"
-        config.mkdir()
-        git = ["git", "--no-replace-objects", "-C", str(REPO)]
-        run(git + ["archive", "--output", str(context), source, *CONTEXT])
-        with context.open("rb") as stream:
-            run(["docker", "buildx", "build", "-q", "--platform", "linux/amd64", "--load", "--provenance=false",
-                 "--metadata-file", str(metadata), "-t", tag, "--label", "org.opencontainers.image.revision=" + source,
-                 "--label", "org.opencontainers.image.source=https://github.com/FireController-FireDevOps/FireController", "-"],
-                stdin=stream, stdout=subprocess.DEVNULL, env={**os.environ, "DOCKER_CONFIG": str(config)})
-        digest = json.loads(metadata.read_text()).get("containerimage.digest", "")
-        if not re.fullmatch(r"sha256:[0-9a-f]{64}", digest):
-            raise SystemExit("build did not report an immutable image digest")
-        image = "localhost/firecontroller@" + digest
-        cid = out(["docker", "create", "--pull=never", "--network=none", image])
-        try:
-            run(["docker", "cp", cid + ":/fcd", str(tmp / "fcd")])
-        finally:
-            run(["docker", "rm", "--volumes", cid], stdout=subprocess.DEVNULL)
-        fcd_sha = hashlib.sha256((tmp / "fcd").read_bytes()).hexdigest()
-        # The browser is built inside the image build, not committed. Export the
-        # same (cached) web-assets stage to bind the hashes the host will serve.
-        web_assets = tmp / "web-assets"
-        with context.open("rb") as stream:
-            run(["docker", "buildx", "build", "-q", "--platform", "linux/amd64", "--target", "web-assets",
-                 "--output", "type=local,dest=" + str(web_assets), "-"],
-                stdin=stream, stdout=subprocess.DEVNULL, env={**os.environ, "DOCKER_CONFIG": str(config)})
-        (tmp / "assets.json").write_text(json.dumps(source_binding(web_assets, source)))
-        rclone_sha = out([sys.executable, "-I", str(INSTALL / "qualified_rclone.py"), str(tmp / "rclone")])
-        package = tmp / "generation.tar"
-        package_args = ["--source", source, "--image", image]
-        receipt = json.loads(out([sys.executable, "-I", str(INSTALL / "generation_package.py"),
-                                  "assemble", "--repository", str(REPO), *package_args, "--fcd-sha256", fcd_sha,
-                                  "--rclone", str(tmp / "rclone"), "--rclone-sha256", rclone_sha,
-                                  "--output", str(package)]))
-        package_sha = receipt.get("package_sha256", "")
-        if not re.fullmatch(r"[0-9a-f]{64}", package_sha):
-            raise SystemExit("generation package did not report an immutable digest")
-        print("generation package sha256", package_sha, flush=True)
-        print("fcd sha256", fcd_sha, flush=True)
-        if a.dry_run:
-            run([sys.executable, "-I", str(INSTALL / "generation_package.py"), "materialize", *package_args,
-                 "--package", str(package), "--package-sha256", package_sha, "--output", str(tmp / "payload")])
-            print("dry run: built and verified image and generation package")
-            return 0
+    metadata = tmp / "image.json"
+    context = tmp / "context.tar"
+    config = tmp / "docker-config"
+    config.mkdir()
+    git = ["git", "--no-replace-objects", "-C", str(REPO)]
+    run(git + ["archive", "--output", str(context), source, *CONTEXT])
+    with context.open("rb") as stream:
+        run(["docker", "buildx", "build", "-q", "--platform", "linux/amd64", "--load", "--provenance=false",
+             "--metadata-file", str(metadata), "-t", tag, "--label", "org.opencontainers.image.revision=" + source,
+             "--label", "org.opencontainers.image.source=https://github.com/FireController-FireDevOps/FireController", "-"],
+            stdin=stream, stdout=subprocess.DEVNULL, env={**os.environ, "DOCKER_CONFIG": str(config)})
+    digest = json.loads(metadata.read_text()).get("containerimage.digest", "")
+    if not re.fullmatch(r"sha256:[0-9a-f]{64}", digest):
+        raise SystemExit("build did not report an immutable image digest")
+    image = "localhost/firecontroller@" + digest
+    cid = out(["docker", "create", "--pull=never", "--network=none", image])
+    try:
+        run(["docker", "cp", cid + ":/fcd", str(tmp / "fcd")])
+    finally:
+        run(["docker", "rm", "--volumes", cid], stdout=subprocess.DEVNULL)
+    fcd_sha = hashlib.sha256((tmp / "fcd").read_bytes()).hexdigest()
+    # The browser is built inside the image build, not committed. Export the
+    # same (cached) web-assets stage to bind the hashes the host will serve.
+    web_assets = tmp / "web-assets"
+    with context.open("rb") as stream:
+        run(["docker", "buildx", "build", "-q", "--platform", "linux/amd64", "--target", "web-assets",
+             "--output", "type=local,dest=" + str(web_assets), "-"],
+            stdin=stream, stdout=subprocess.DEVNULL, env={**os.environ, "DOCKER_CONFIG": str(config)})
+    (tmp / "assets.json").write_text(json.dumps(source_binding(web_assets, source)))
+    rclone_sha = out([sys.executable, "-I", str(INSTALL / "qualified_rclone.py"), str(tmp / "rclone")])
+    package = tmp / "generation.tar"
+    package_args = ["--source", source, "--image", image]
+    receipt = json.loads(out([sys.executable, "-I", str(INSTALL / "generation_package.py"),
+                              "assemble", "--repository", str(REPO), *package_args, "--fcd-sha256", fcd_sha,
+                              "--rclone", str(tmp / "rclone"), "--rclone-sha256", rclone_sha,
+                              "--output", str(package)]))
+    package_sha = receipt.get("package_sha256", "")
+    if not re.fullmatch(r"[0-9a-f]{64}", package_sha):
+        raise SystemExit("generation package did not report an immutable digest")
+    print("generation package sha256", package_sha, flush=True)
+    print("fcd sha256", fcd_sha, flush=True)
+    if a.dry_run:
+        run([sys.executable, "-I", str(INSTALL / "generation_package.py"), "materialize", *package_args,
+             "--package", str(package), "--package-sha256", package_sha, "--output", str(tmp / "payload")])
+        print("dry run: built and verified image and generation package")
+    else:
+        run(["docker", "save", "--output", str(tmp / "image.tar"), tag])
+        (tmp / "prepared.json").write_text(json.dumps({
+            "image": image, "fcd_sha": fcd_sha, "package_sha": package_sha,
+        }))
+    log_phase("local_build", started)
 
-        ssh = ["ssh", "-o", "BatchMode=yes", a.host]
-        run(ssh + ["install -d -m 0700 " + shlex.quote(a.remote_root)])
-        remote_prefix = a.remote_root + "/" + source + "."
-        remote = out(ssh + ["mktemp -d " + shlex.quote(remote_prefix + "XXXXXXXX")])
-        if not re.fullmatch(re.escape(remote_prefix) + r"[A-Za-z0-9]{8}", remote):
-            raise SystemExit("host did not return the expected release staging directory")
-        payload = remote + "/payload"
-        for filename in RECEIVER:
-            with (tmp / filename).open("wb") as stream:
-                run(git + ["show", source + ":tools/install/" + filename], stdout=stream)
-        (tmp / "settings.json").write_text(json.dumps(a.host_settings))
-        run(["scp", "-q", "-o", "BatchMode=yes"] + [str(tmp / f) for f in RECEIVER]
-            + [str(package), str(tmp / "assets.json"), str(tmp / "settings.json"), a.host + ":" + remote + "/"])
-        materialize = ["python3", "-I", remote + "/generation_package.py", "materialize", *package_args,
-                       "--package", remote + "/generation.tar", "--package-sha256", package_sha, "--output", payload]
-        run(ssh + [shlex.join(materialize)])
 
-        print("importing image on host", flush=True)
-        save = subprocess.Popen(["docker", "save", tag], stdout=subprocess.PIPE)
-        try:
-            run(ssh + ["k3s ctr -n k8s.io images import -"], stdin=save.stdout, stdout=subprocess.DEVNULL)
-        finally:
-            save.stdout.close()
-            save_code = save.wait()
-        if save_code != 0:
-            raise SystemExit("docker save failed")
-        imported = parse_digest(out(ssh + ["k3s ctr -n k8s.io images ls name==" + shlex.quote(tag)]), tag)
-        if imported != digest:
-            raise SystemExit("host image digest differs from the verified generation package")
-        # An imported OCI index gets no CRI repo digest from its tag alone; name
-        # the digest reference explicitly so the deployment can select it.
-        run(ssh + ["k3s ctr -n k8s.io images tag --force " + shlex.quote(tag) + " " + shlex.quote(image)], stdout=subprocess.DEVNULL)
+def deploy(a, source, tmp):
+    started = time.monotonic()
+    ssh = a.ssh
+    tag = "localhost/firecontroller:" + source
+    git = ["git", "--no-replace-objects", "-C", str(REPO)]
+    prepared = json.loads((tmp / "prepared.json").read_text())
+    image, fcd_sha, package_sha = (prepared[key] for key in ("image", "fcd_sha", "package_sha"))
+    digest = image.split("@", 1)[1]
+    package = tmp / "generation.tar"
+    package_args = ["--source", source, "--image", image]
+    remote_prefix = a.remote_root + "/" + source + "."
+    remote = out(ssh + ["mktemp -d " + shlex.quote(remote_prefix + "XXXXXXXX")])
+    if not re.fullmatch(re.escape(remote_prefix) + r"[A-Za-z0-9]{8}", remote):
+        raise SystemExit("host did not return the expected release staging directory")
+    payload = remote + "/payload"
+    for filename in RECEIVER:
+        with (tmp / filename).open("wb") as stream:
+            run(git + ["show", source + ":tools/install/" + filename], stdout=stream)
+    (tmp / "settings.json").write_text(json.dumps(a.host_settings))
+    run(["scp", "-q", "-o", "BatchMode=yes"] + [str(tmp / f) for f in RECEIVER]
+        + [str(package), str(tmp / "assets.json"), str(tmp / "settings.json"), a.host + ":" + remote + "/"])
+    materialize = ["python3", "-I", remote + "/generation_package.py", "materialize", *package_args,
+                   "--package", remote + "/generation.tar", "--package-sha256", package_sha, "--output", payload]
+    run(ssh + [shlex.join(materialize)])
 
-        host_cmd = ["python3", "-I", payload + "/deploy_host.py", "--source", source, "--image", image,
-                    "--fcd", payload + "/fcd", "--fcd-sha256", fcd_sha, "--assets", remote + "/assets.json",
-                    "--drain-seconds", str(a.drain_seconds), "--memory-limit", a.memory_limit]
-        if a.backup_lock_wait is not None:
-            host_cmd.extend(["--backup-lock-wait", str(a.backup_lock_wait)])
-        if a.host_settings:
-            host_cmd.extend(["--settings", remote + "/settings.json"])
-        if a.retention_mode is not None:
-            host_cmd.extend(["--retention-mode", a.retention_mode])
-        if a.backup_max_bytes is not None:
-            host_cmd.extend(["--backup-max-bytes", str(a.backup_max_bytes)])
-        if a.remote_mcp_mode is not None:
-            host_cmd.extend(["--remote-mcp-mode", a.remote_mcp_mode])
-        if a.instance_health_mode is not None:
-            host_cmd.extend(["--instance-health-mode", a.instance_health_mode])
-        if a.merge_gate_mode is not None:
-            host_cmd.extend(["--merge-gate-mode", a.merge_gate_mode])
-        if a.recover_crashloop:
-            host_cmd.append("--recover-crashloop")
-        if a.confirm_prior_outcome:
-            host_cmd.append("--confirm-prior-outcome")
-        code = subprocess.run(ssh + [shlex.join(host_cmd)]).returncode
-        if code == 0:
-            install_restore_proof(git, source, tmp, ssh, a.host, remote, a.data_root, settings_url(a))
+    print("importing image on host", flush=True)
+    with (tmp / "image.tar").open("rb") as stream:
+        run(ssh + ["k3s ctr -n k8s.io images import -"], stdin=stream, stdout=subprocess.DEVNULL)
+    imported = parse_digest(out(ssh + ["k3s ctr -n k8s.io images ls name==" + shlex.quote(tag)]), tag)
+    if imported != digest:
+        raise SystemExit("host image digest differs from the verified generation package")
+    # An imported OCI index gets no CRI repo digest from its tag alone; name
+    # the digest reference explicitly so the deployment can select it.
+    run(ssh + ["k3s ctr -n k8s.io images tag --force " + shlex.quote(tag) + " " + shlex.quote(image)], stdout=subprocess.DEVNULL)
+
+    log_phase("upload", started)
+    started = time.monotonic()
+    host_cmd = ["python3", "-I", payload + "/deploy_host.py", "--source", source, "--image", image,
+                "--fcd", payload + "/fcd", "--fcd-sha256", fcd_sha, "--assets", remote + "/assets.json",
+                "--drain-seconds", str(a.drain_seconds), "--memory-limit", a.memory_limit]
+    if a.backup_lock_wait is not None:
+        host_cmd.extend(["--backup-lock-wait", str(a.backup_lock_wait)])
+    if a.host_settings:
+        host_cmd.extend(["--settings", remote + "/settings.json"])
+    if a.retention_mode is not None:
+        host_cmd.extend(["--retention-mode", a.retention_mode])
+    if a.backup_max_bytes is not None:
+        host_cmd.extend(["--backup-max-bytes", str(a.backup_max_bytes)])
+    if a.remote_mcp_mode is not None:
+        host_cmd.extend(["--remote-mcp-mode", a.remote_mcp_mode])
+    if a.instance_health_mode is not None:
+        host_cmd.extend(["--instance-health-mode", a.instance_health_mode])
+    if a.merge_gate_mode is not None:
+        host_cmd.extend(["--merge-gate-mode", a.merge_gate_mode])
+    if a.recover_crashloop:
+        host_cmd.append("--recover-crashloop")
+    if a.confirm_prior_outcome:
+        host_cmd.append("--confirm-prior-outcome")
+    code = subprocess.run(ssh + [shlex.join(host_cmd)]).returncode
+    log_phase("host_deploy", started)
+    if code == 0:
+        install_restore_proof(git, source, tmp, ssh, a.host, remote, a.data_root, settings_url(a))
+        with local_machine_lock().held("deploy.py local client refresh"):
             refresh_local_clients(source, a.settings_values)
-            publish_plugin(source, a.settings_values)
             refresh_wake_helper(source, a.settings_values)
-        return code
+        publish_plugin(source, a.settings_values)
+    return code
 
 
 def find_go(settings=None):

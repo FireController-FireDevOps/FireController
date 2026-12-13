@@ -587,10 +587,12 @@ def verify(source, image):
     digest = image.split("@", 1)[1]
     if not status.get("ready") or digest not in status.get("imageID", ""):
         raise DeployError("running controller is not the deployed image")
+    started = time.monotonic()
     with urllib.request.urlopen(URL + "/readyz", timeout=10) as r:
         if r.status != 200:
             raise DeployError("readyz failed")
-    return {"pod": running[0]["metadata"]["name"], "restarts": status.get("restartCount")}
+    return {"pod": running[0]["metadata"]["name"], "restarts": status.get("restartCount"),
+            "readyz_seconds": round(time.monotonic() - started, 2)}
 
 
 def verify_assets(binding_path, expected_source):
@@ -714,10 +716,15 @@ def main(argv=None):
                 HELPER_SELECTOR, PHASE_LOCK, HELPER_RELEASES, DROPINS, HELPER_LAUNCHER)
         except (OSError, helper_generation.GenerationError) as error:
             raise DeployError("could not establish helper generation lease: " + str(error)) from error
+        log("waiting_for_helper_generation_lease", wait_seconds=a.lock_wait)
+        started = time.monotonic()
         helper_lock = held.enter_context(flock_wait(generation_lease, a.lock_wait))
+        log("helper_generation_lease_acquired", seconds=round(time.monotonic() - started, 2))
         backup_wait = a.lock_wait if a.backup_lock_wait is None else a.backup_lock_wait
         log("waiting_for_backup_phase_lock", wait_seconds=backup_wait)
+        started = time.monotonic()
         backup_lock = held.enter_context(flock_wait(PHASE_LOCK, backup_wait))
+        log("backup_phase_lock_acquired", seconds=round(time.monotonic() - started, 2))
         before = kubectl_json("get", "deployment", DEPLOYMENT)
         old_source = before["spec"]["template"]["metadata"].get("annotations", {}).get("firecontroller.dev/source-commit", "unknown")
         old_image = controller_image(before)
@@ -733,13 +740,17 @@ def main(argv=None):
         label = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime()) + "-" + old_source[:8]
         if INSTANCE_FILE is None or URL is None:
             raise DeployError("deploy settings must give url and instance_file")
+        started = time.monotonic()
         snap = snapshot(DATA_DB, SNAPSHOTS, label, keep=KEEP_SNAPSHOTS)
-        log("snapshot", path=str(snap), bytes=snap.stat().st_size)
+        log("snapshot", path=str(snap), bytes=snap.stat().st_size, seconds=round(time.monotonic() - started, 2))
 
-        log("migration_rehearsed", **rehearse_migration(a.fcd, snap, work_root=WORK))
+        started = time.monotonic()
+        rehearsal = rehearse_migration(a.fcd, snap, work_root=WORK)
+        log("migration_rehearsed", seconds=round(time.monotonic() - started, 2), **rehearsal)
 
-        log("helpers_staged", wrappers_updated=_install_helpers_locked(a.fcd, a.source, a.fcd_sha256,
-                                                                       releases=HELPER_RELEASES, dropins=DROPINS))
+        started = time.monotonic()
+        staged = _install_helpers_locked(a.fcd, a.source, a.fcd_sha256, releases=HELPER_RELEASES, dropins=DROPINS)
+        log("helpers_staged", wrappers_updated=staged, seconds=round(time.monotonic() - started, 2))
 
         instance = INSTANCE_FILE.read_text().strip()
         rollout_cmd = [sys.executable, "-I", str(HERE / "kubernetes.py"), "--image", a.image, "--source-revision", a.source,
@@ -773,7 +784,7 @@ def main(argv=None):
             log("rollout_failed_reconciliation_required", state="unknown", helper_state="held",
                 stderr=rollout.stderr[-600:], rollback_image=old_image, rollback_snapshot=str(snap))
             return 1
-        log("rolled_out", result=rollout.stdout.strip()[-300:])
+        log("rolled_out", result=rollout.stdout.strip()[-600:])
         try:
             checked = verify(a.source, a.image)
             assets = verify_assets(a.assets, a.source)

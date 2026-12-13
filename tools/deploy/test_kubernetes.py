@@ -166,6 +166,8 @@ class RemoteMCPForwardingTests(unittest.TestCase):
             if "archive" in args:
                 self.assertIn(revision, args)
                 Path(args[args.index("--output") + 1]).touch()
+            if args[:2] == ["docker", "save"]:
+                Path(args[args.index("--output") + 1]).touch()
             if "--metadata-file" in args:
                 Path(args[args.index("--metadata-file") + 1]).write_text(
                     json.dumps({"containerimage.digest": digest})
@@ -178,14 +180,11 @@ class RemoteMCPForwardingTests(unittest.TestCase):
             with self.subTest(mode=mode, imported=imported, dry_run=dry_run), contextlib.ExitStack() as stack:
                 listing = "REF TYPE DIGEST\nlocalhost/firecontroller:" + revision + " type " + imported + "\n"
                 # Run as the pinned child that main() starts after validating the checkout.
-                stack.enter_context(mock.patch.dict(os.environ, {deploy.PINNED_ENV: revision}))
                 wrapper_run = stack.enter_context(mock.patch.object(deploy, "run", side_effect=run_command))
                 outputs = [revision, "fixture-container", "e" * 64, json.dumps({"package_sha256": package_sha})]
                 if not dry_run:
-                    outputs.extend([stage, listing])
+                    outputs.extend([revision, stage, listing])
                 stack.enter_context(mock.patch.object(deploy, "out", side_effect=outputs))
-                save = stack.enter_context(mock.patch.object(deploy.subprocess, "Popen"))
-                save.return_value.wait.return_value = 0
                 run = stack.enter_context(mock.patch.object(deploy.subprocess, "run", return_value=subprocess.CompletedProcess([], 0)))
                 stack.enter_context(mock.patch.object(Path, "read_bytes", return_value=b"fixture-binary"))
                 stack.enter_context(mock.patch.object(browser_asset_binding, "source_binding", return_value={}))
@@ -194,24 +193,30 @@ class RemoteMCPForwardingTests(unittest.TestCase):
                 # Never queue a unit test behind real heavy work on this machine.
                 stack.enter_context(mock.patch.dict(os.environ, {"FIRECONTROLLER_MACHINE_LOCK": "off"}))
                 stack.enter_context(mock.patch.object(deploy, "refresh_local_clients"))
-                settings = Path(stack.enter_context(tempfile.TemporaryDirectory())) / "deploy.json"
+                tmp = Path(stack.enter_context(tempfile.TemporaryDirectory()))
+                settings = tmp / "local-settings.json"
+                stack.enter_context(mock.patch.dict(os.environ, {
+                    deploy.PINNED_ENV: revision, deploy.WORK_ENV: str(tmp), deploy.PHASE_ENV: "build",
+                }))
                 settings.write_text(json.dumps({"host": "root@fc.example.net", "url": "https://fc.example.net",
                                                 "instance_file": "/srv/fc/instance"}))
-                stack.enter_context(mock.patch.object(deploy, "SETTINGS_FILE", settings))
                 stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
                 argv = ["--dry-run"] if dry_run else []
                 if mode is not None:
                     argv.extend(["--remote-mcp-mode", mode])
-                if imported != digest:
-                    with self.assertRaisesRegex(SystemExit, "host image digest differs"):
-                        deploy.main(argv)
-                else:
-                    self.assertEqual(deploy.main(argv), 0)
+                self.assertEqual(deploy.main(argv), 0)
+                if not dry_run:
+                    os.environ[deploy.PHASE_ENV] = "host"
+                    if imported != digest:
+                        with self.assertRaisesRegex(SystemExit, "host image digest differs"):
+                            deploy.main(argv)
+                    else:
+                        self.assertEqual(deploy.main(argv), 0)
                 commands = [call.args[0] for call in wrapper_run.call_args_list]
                 if dry_run:
                     self.assertTrue(all(command[0] != "ssh" for command in commands))
                     self.assertIn("materialize", commands[-1])
-                    save.assert_not_called()
+                    self.assertFalse(any(command[:2] == ["docker", "save"] for command in commands))
                 else:
                     materialize = next(command[-1] for command in commands if " materialize " in command[-1])
                     self.assertIn("--package-sha256 " + package_sha, materialize)
@@ -275,14 +280,21 @@ class RemoteMCPForwardingTests(unittest.TestCase):
 
 class DrainDeadlineTests(unittest.TestCase):
     def test_waits_only_until_local_dispatch_finishes(self):
-        states = iter([1, 1, 0])
-        clock, sleeps = [0], []
-        def sleep(seconds):
-            sleeps.append(seconds)
-            clock[0] += seconds
-        forced = deployment.wait_for_drain(lambda: {"draining": True, "active_dispatches": next(states)}, 600, sleep, lambda: clock[0])
-        self.assertFalse(forced)
-        self.assertEqual(sleeps, [2, 2])
+        for active, expected_sleeps in (([0], []), ([1, 1, 0], [2, 2])):
+            with self.subTest(active=active):
+                states = iter(active)
+                clock, sleeps = [0], []
+
+                def sleep(seconds):
+                    sleeps.append(seconds)
+                    clock[0] += seconds
+
+                forced = deployment.wait_for_drain(
+                    lambda: {"draining": True, "active_dispatches": next(states)},
+                    600, sleep, lambda: clock[0],
+                )
+                self.assertFalse(forced)
+                self.assertEqual(sleeps, expected_sleeps)
 
     def test_ten_minute_default_and_short_override_have_a_hard_deadline(self):
         self.assertEqual(deployment.DEFAULT_DRAIN_SECONDS, 600)

@@ -377,6 +377,7 @@ def main():
             }],
         },
     }
+    started = time.monotonic()
     try:
         created = subprocess.run(k + ["create", "-f", "-"], input=json.dumps(spec), text=True, capture_output=True, timeout=30, **artifact_lease_options())
         if created.returncode:
@@ -384,8 +385,10 @@ def main():
         command(["wait", "--for=jsonpath={.status.phase}=Succeeded", "pod/" + name, "--timeout=95s"], timeout=100)
     finally:
         command(["delete", "pod", name, "--ignore-not-found", "--timeout=30s"], timeout=35)
+    seconds = {"image_preflight": round(time.monotonic() - started, 2)}
     began, replacing = False, False
     try:
+        started = time.monotonic()
         if args.recover_crashloop:
             require_crashloop(api, deployment, selected_pods(), args.container)
             forced = False
@@ -393,6 +396,8 @@ def main():
             began = True  # A lost POST response may still have started the drain.
             api("POST", "/api/v1/operator/deployment-drain")
             forced = wait_for_drain(lambda: api("GET", "/api/v1/operator/deployment-drain"), args.drain_seconds)
+        seconds["drain"] = round(time.monotonic() - started, 2)
+        started = time.monotonic()
         # Prevent changing a deployment that another operator changed while we waited.
         deployment["spec"]["template"]["spec"]["terminationGracePeriodSeconds"] = 90
         for c in containers:
@@ -424,8 +429,11 @@ def main():
             raise RuntimeError("selected image changed during rollout")
         if change_args and installed.get("args", []) != desired_args:
             raise RuntimeError("selected Controller arguments changed during rollout")
+        seconds["replace_and_rollout"] = round(time.monotonic() - started, 2)
+        started = time.monotonic()
         wait_for_recovery(lambda: (api("GET", "/api/v1/instance"), api("GET", "/api/v1/operator/deployment-drain")), args.instance_id)
-        receipt = {"state": "deployed", "image": args.image, "drain_deadline_reached": forced}
+        seconds["api_recovery"] = round(time.monotonic() - started, 2)
+        receipt = {"state": "deployed", "image": args.image, "drain_deadline_reached": forced, "seconds": seconds}
         if args.recover_crashloop:
             receipt["recovered_crashloop"] = True
         print(json.dumps(receipt))
