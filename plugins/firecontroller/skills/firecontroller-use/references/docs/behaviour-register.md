@@ -118,7 +118,7 @@ Add an entry when Ben decides how something should behave. Keep it to: what the 
 
 ### B16 PR race scope follows changed packages and reverse dependencies
 
-- **Rule:** eligible PRs with a qualified base run race tests for changed Go packages and their transitive reverse dependencies. Unqualified selections fall back to full race. Every `develop` push and PR into `main` runs all twelve shards. The required `validate` check on a main-bound PR requires full race on its merge. [CI selection](https://github.com/FireController-FireDevOps/FireController/blob/005f6ebbd2e46a9272cf485f1c4218a08607cee3/tools/ci/README.md#go-race-scope) defines eligibility.
+- **Rule:** eligible PRs with a qualified base run race tests for changed Go packages and their transitive reverse dependencies. Unqualified selections fall back to full race. Every `develop` push and PR into `main` runs all twelve shards. The required `validate` check on a main-bound PR requires full race on its merge. [CI selection](https://github.com/FireController-FireDevOps/FireController/blob/66af8539f9717f0b65a5b4719b0a53ecf669a6e9/tools/ci/README.md#go-race-scope) defines eligibility.
 - **Why:** isolated changes use fewer race runner-minutes while full race still gates `main` and catches unrelated packages on `develop`.
 - **Origin:** Ben approved the scope on 12 Dec 2026. This narrows the PR suite introduced in `9f6e2733f` and requires full race where the `01f2eda33` stand-in, `b2a6a10e3` website selection or `8e7b8e1c4` documentation selection could previously avoid it.
 - **Pinned by:** `tools/ci/test_go_tests.py` checks the two-tree reverse closure and fallback. `tools/ci/test_development_checks.py` exercises the required validation gate.
@@ -279,3 +279,9 @@ Add an entry when Ben decides how something should behave. Keep it to: what the 
 - **Rule.** The [CI pill](review-ci.md#queue-timing) shows queued time from the observed push and running time from the first required job start. Its estimate uses successful windows from the same required set and gate branch. Thin history omits the estimate. Missing timing evidence leaves the pending label available. The pill retains the branch and fits the existing phone cell.
 - **Origin.** Ben, 13 Dec 2026.
 - **Pinned by.** `TestRequiredCITimingUsesSelectedRequiredJobs`, `TestCITimingUsesRecentDistinctMatchingSamplesAcrossRestart` and the elapsed-time cases in `webapp/src/review-queue-presentation.test.tsx`.
+
+### Delivery and Review queue have separate tabs
+
+- **Rule.** [Delivery](browser-experience.md#default-delivery-homepage) shows worker and job lanes. Review queue opens the standalone queue. Both use the shared project shell, merge-head hero and notices. Existing queue fragments on Delivery redirect to the matching queue position.
+- **Origin.** Ben, 14 Dec 2026.
+- **Pinned by.** `TestPackagedBrowserSmoke` checks navigation and absence of worker lanes on queue reload. The review archive browser fixture checks legacy fragments.

@@ -2,7 +2,7 @@
 
 ## Implementation status
 
-The [Delivery and Project website](browser-experience.md) defines the selected overview redesign. Delivery restores worker lanes with assigned jobs and a project-wide review queue; these contextual detail views remain secondary navigation.
+The [Delivery and Project website](browser-experience.md) defines the selected overview redesign. Delivery shows worker lanes with assigned jobs, and Review queue has its own page; these contextual detail views remain secondary navigation.
 
 Contextual pending panels replace primary Notes navigation. Focused browser tests cover pending-only scope, cancellation and safe previews; actual packaged Chromium exercises the panels and explicit resolution. The historical checkpoints below cover the preceding catalogue and detail routes.
 
