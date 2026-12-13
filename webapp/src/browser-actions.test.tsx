@@ -40,6 +40,7 @@ function render(value: React.ReactNode) {
   return renderToStaticMarkup(<QueryClientProvider client={new QueryClient()}>{value}</QueryClientProvider>);
 }
 const item: InboxItem = {
+  kind: 'report',
   id: 'message_one',
   conversation_id: 'conversation_one',
   sender_worker_id: 'worker_sender',
@@ -230,6 +231,7 @@ describe('explicit browser actions', () => {
   it('does not offer new message or reply from a retired historical selection', () => {
     const api = workspace(true, 'worker_one', undefined, true);
     const reply = {
+      kind: 'report',
       id: item.id,
       conversation_id: item.conversation_id,
       sender_worker_id: 'worker_sender',

@@ -247,6 +247,7 @@ func TestDiscoveryAndLocalContextAcrossSDKProtocolVersions(t *testing.T) {
 				t.Fatalf("discovery has %d tools, expected complete inventory of %d", len(first.Tools), len(expected))
 			}
 			writes := map[string]bool{"jobs_create": true, "job_update": true, "inbox_send": true, "inbox_seen": true, "inbox_ack": true}
+			writes["inbox_message_read"], writes["inbox_thread"] = true, true
 			writes["job_primary_replace"], writes["job_checklist_item_update"] = true, true
 			writes["review_queue_add"], writes["review_queue_move"], writes["review_queue_remove"] = true, true, true
 			writes["review_queue_restore"], writes["review_queue_reorder"] = true, true

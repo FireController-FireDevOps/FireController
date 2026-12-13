@@ -9,6 +9,7 @@ import type { InboxItem, Message } from './types';
 
 const at = '2026-10-15T12:00:00Z';
 const controller: Message = {
+  kind: 'report',
   origin_kind: 'controller',
   id: 'message_one',
   conversation_id: 'conversation_one',
@@ -72,6 +73,7 @@ describe('Controller notifications in existing message views', () => {
     const { html, api } = render(controller, true);
     expect(html).toContain('<strong>Controller</strong>');
     expect(html).toContain('aria-label="Read conversation from Controller"');
+    expect(html).toContain('>Report</span>');
     expect(html).toContain('Mark seen');
     expect(html).toContain('Acknowledge');
     expect(html).toContain('**Review ready** &lt;script&gt;literal&lt;/script&gt;');
@@ -123,5 +125,25 @@ describe('Controller notifications in existing message views', () => {
     expect(readOnly).toContain('Read conversation from Controller');
     expect(readOnly).not.toContain('Mark seen');
     expect(readOnly).not.toContain('>Acknowledge</button>');
+  });
+  it.each(['open', 'answered', 'closed'] as const)('shows question state %s without a generic ack action', (state) => {
+    const question: Message = {
+      ...controller,
+      origin_kind: undefined,
+      sender_worker_id: 'worker_sender',
+      kind: 'question',
+      question_state: state,
+      ...(state === 'closed' ? { close_reason: 'Superseded by <later work>' } : {}),
+    };
+    for (const inbox of [true, false]) {
+      const open = state === 'open';
+      const { html } = render(question, inbox, true, { seen: !open, acknowledged: !open });
+      expect(html).toContain(`Question · ${state[0].toUpperCase()}${state.slice(1)}`);
+      expect(html).not.toContain('>Acknowledge</button>');
+      if (state === 'closed' && !inbox) expect(html).toContain('Superseded by &lt;later work&gt;');
+      if (!inbox) expect(html).toContain('>Reply</button>');
+      else if (open) expect(html).toContain('Mark seen');
+      else expect(html).not.toContain('Mark seen');
+    }
   });
 });

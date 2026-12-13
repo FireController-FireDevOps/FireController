@@ -38,6 +38,7 @@ type SendMessageRequest struct {
 	RecipientWorkerID string `json:"recipient_worker_id"`
 	Body              string `json:"body"`
 	ReplyToMessageID  string `json:"reply_to_message_id,omitempty"`
+	Kind              string `json:"kind,omitempty"`
 }
 
 type JobReceipt struct {
@@ -61,8 +62,9 @@ type PageOptions struct {
 }
 type JobFilter struct{ WorkerID, Status string }
 
-// InboxFilter selects an inbox page. Attention asks the service to include each
-// Controller notice's structured subject (PR, lane, operation and evidence IDs).
+// InboxFilter selects an inbox page. Unacknowledged selects pending messages,
+// including seen open questions. Attention includes each controller notice's
+// structured subject (PR, lane, operation and evidence IDs).
 type InboxFilter struct{ Unread, Unacknowledged, Newest, Attention bool }
 type Page[T any] struct {
 	Items   []T    `json:"items"`
@@ -72,10 +74,11 @@ type Page[T any] struct {
 
 // InboxListPage adds the acting worker's pending digest to a bounded inbox list.
 type InboxListPage struct {
-	Summary string      `json:"summary,omitempty"`
-	Items   []InboxItem `json:"items"`
-	Cursor  string      `json:"cursor"`
-	HasMore bool        `json:"has_more"`
+	Summary       string      `json:"summary,omitempty"`
+	OpenQuestions int         `json:"open_questions,omitempty"`
+	Items         []InboxItem `json:"items"`
+	Cursor        string      `json:"cursor"`
+	HasMore       bool        `json:"has_more"`
 }
 
 type Worker struct {
@@ -144,6 +147,9 @@ type RetirementForward struct {
 type InboxItem struct {
 	Forwarded         *RetirementForward `json:"forwarded_on_retirement,omitempty"`
 	OriginKind        MessageOrigin      `json:"origin_kind,omitempty"`
+	Kind              string             `json:"kind"`
+	QuestionState     string             `json:"question_state,omitempty"`
+	CloseReason       string             `json:"close_reason,omitempty"`
 	ID                string             `json:"id"`
 	ConversationID    string             `json:"conversation_id"`
 	SenderWorkerID    string             `json:"sender_worker_id"`
@@ -169,6 +175,9 @@ type InboxAttention struct {
 type Message struct {
 	Forwarded         *RetirementForward `json:"forwarded_on_retirement,omitempty"`
 	OriginKind        MessageOrigin      `json:"origin_kind,omitempty"`
+	Kind              string             `json:"kind"`
+	QuestionState     string             `json:"question_state,omitempty"`
+	CloseReason       string             `json:"close_reason,omitempty"`
 	ID                string             `json:"id"`
 	ConversationID    string             `json:"conversation_id"`
 	SenderWorkerID    string             `json:"sender_worker_id"`

@@ -374,16 +374,20 @@ func mutationArguments(name string, data json.RawMessage) (arguments, error) {
 		args.create = client.CreateJobRequest{Title: input.Title, Brief: input.Brief, WorkerID: input.Worker, Status: input.Status}
 	case "inbox_send":
 		var input struct {
-			Key       string `json:"idempotency_key"`
-			Recipient string `json:"recipient_worker_id"`
-			Body      string `json:"body"`
-			Reply     string `json:"reply_to_message_id,omitempty"`
+			Key       string  `json:"idempotency_key"`
+			Recipient string  `json:"recipient_worker_id"`
+			Body      string  `json:"body"`
+			Reply     string  `json:"reply_to_message_id,omitempty"`
+			Kind      *string `json:"kind,omitempty"`
 		}
-		if strictjson.Decode(data, &input) != nil || !validID(input.Recipient) || input.Reply != "" && !validID(input.Reply) || !utf8.ValidString(input.Body) || strings.TrimSpace(input.Body) == "" || len(input.Body) > 16<<10 {
+		if strictjson.Decode(data, &input) != nil || !validID(input.Recipient) || input.Reply != "" && !validID(input.Reply) || !utf8.ValidString(input.Body) || strings.TrimSpace(input.Body) == "" || len(input.Body) > 16<<10 || input.Kind != nil && !client.ValidMessageKind(*input.Kind) {
 			return args, invalidArguments()
 		}
 		args.key = input.Key
 		args.send = client.SendMessageRequest{RecipientWorkerID: input.Recipient, Body: input.Body, ReplyToMessageID: input.Reply}
+		if input.Kind != nil {
+			args.send.Kind = *input.Kind
+		}
 	case "inbox_seen_batch", "inbox_ack_batch":
 		var input struct {
 			Key     string   `json:"idempotency_key"`
@@ -404,14 +408,18 @@ func mutationArguments(name string, data json.RawMessage) (arguments, error) {
 		args.key, args.messageIDs, args.id = input.Key, input.IDs, input.Through
 	case "inbox_seen", "inbox_ack":
 		var input struct {
-			Key string `json:"idempotency_key"`
-			ID  string `json:"message_id"`
+			Key         string  `json:"idempotency_key"`
+			ID          string  `json:"message_id"`
+			CloseReason *string `json:"close_reason,omitempty"`
 		}
-		if strictjson.Decode(data, &input) != nil || !validID(input.ID) {
+		if strictjson.Decode(data, &input) != nil || !validID(input.ID) || input.CloseReason != nil && (name != "inbox_ack" || !client.ValidCloseReason(*input.CloseReason)) {
 			return args, invalidArguments()
 		}
 		args.key = input.Key
 		args.id = input.ID
+		if input.CloseReason != nil {
+			args.closeReason = strings.TrimSpace(*input.CloseReason)
+		}
 	}
 	if !validKey(args.key) {
 		return args, invalidArguments()
@@ -460,18 +468,18 @@ func toolDefinitions() []definition {
 		{"jobs_assigned", "List jobs assigned to the acting worker. Returns one compact page, defaulting to open (active, blocked, parked). Explicit status:all includes completed history; no primary/resume-context claim.", schema(map[string]any{"limit": limit, "cursor": cursor, "status": map[string]any{"type": "string", "enum": []string{"open", "active", "blocked", "parked", "completed", "all"}, "default": "open", "description": "Defaults to open; all explicitly includes completed jobs."}})},
 		{"job_read", "Read the working context for one job. Returns the full private brief and progress, remaining checklist, and exact-job pending-note previews. No worker inbox. Continue pending job notes with note_list(job_id,all_workers:true,cursor); discover worker reminders separately with note_list().", schema(map[string]any{"job_id": id}, "job_id")},
 		{"job_history", "Read one explicit bounded full-state history page for a job.", schema(map[string]any{"job_id": id, "limit": limit, "cursor": cursor}, "job_id")},
-		{"outbox_list", "Read sent handoffs for the bound sender with recipients and current seen/acknowledged state. Defaults to unacknowledged; explicit unacknowledged:false includes handled history. Read-only, bounded; no recipient impersonation or receipt writes.", schema(map[string]any{"worker_id": id, "limit": limit, "cursor": cursor, "unread": map[string]any{"type": "boolean"}, "newest": map[string]any{"type": "boolean", "description": "Optional newest-first insertion order; retain on continuation. Does not mark older pending messages handled."}, "unacknowledged": map[string]any{"type": "boolean", "default": true, "description": "Defaults to true: pending messages, including seen-but-unhandled. Explicit false includes acknowledged history."}})},
-		{"inbox_list", "List pending inbox messages for a worker. The acting worker’s list starts with a summary of the whole pending inbox and includes seen-but-unhandled messages by default. Controller notices carry attention (kind, pull_number, lane, operation_id, evidence_id): use those IDs, not the preview, which may be cut. Set unacknowledged:false for history. Never marks seen or acknowledged.", schema(map[string]any{"worker_id": id, "limit": limit, "cursor": cursor, "unread": map[string]any{"type": "boolean"}, "newest": map[string]any{"type": "boolean", "description": "Optional newest-first insertion order; retain on continuation. Does not mark older pending messages handled."}, "unacknowledged": map[string]any{"type": "boolean", "default": true, "description": "Defaults to true: pending messages, including seen-but-unhandled. Explicit false includes acknowledged history."}})},
-		{"inbox_snapshot", "Read one bounded pending inbox page (unacknowledged by default; explicit false includes history) and its explicit scoped event cursor; no cursor is saved, no messages are marked seen or acknowledged, and no provider work occurs.", schema(map[string]any{"limit": limit, "cursor": cursor, "unread": map[string]any{"type": "boolean"}, "newest": map[string]any{"type": "boolean", "description": "Optional newest-first insertion order; retain on continuation. Does not mark older pending messages handled."}, "unacknowledged": map[string]any{"type": "boolean", "default": true, "description": "Defaults to true: pending messages, including seen-but-unhandled. Explicit false includes acknowledged history."}})},
+		{"outbox_list", "Read sent handoffs for the bound sender with recipients and current seen/acknowledged state. Defaults to pending; explicit unacknowledged:false includes handled history. Read-only, bounded; no recipient impersonation or receipt writes.", schema(map[string]any{"worker_id": id, "limit": limit, "cursor": cursor, "unread": map[string]any{"type": "boolean"}, "newest": map[string]any{"type": "boolean", "description": "Optional newest-first insertion order; retain on continuation. Does not mark older pending messages handled."}, "unacknowledged": map[string]any{"type": "boolean", "default": true, "description": "Defaults to true for pending messages. Explicit false includes handled history."}})},
+		{"inbox_list", "List pending inbox messages for a worker. The acting worker’s list starts with a summary of the whole pending inbox and counts open questions separately. Worker reports clear on a full read by the recipient with write access. Answer open questions by replying or close them as obsolete with a reason. Controller notices carry attention (kind, pull_number, lane, operation_id, evidence_id): use those IDs, not the preview, which may be cut. Set unacknowledged:false for history. Never marks seen or acknowledged.", schema(map[string]any{"worker_id": id, "limit": limit, "cursor": cursor, "unread": map[string]any{"type": "boolean"}, "newest": map[string]any{"type": "boolean", "description": "Optional newest-first insertion order; retain on continuation. Does not mark older pending messages handled."}, "unacknowledged": map[string]any{"type": "boolean", "default": true, "description": "Defaults to true for pending messages. Explicit false includes handled history."}})},
+		{"inbox_snapshot", "Read one bounded pending inbox page (unacknowledged by default; explicit false includes history) and its explicit scoped event cursor; no cursor is saved, no messages are marked seen or acknowledged, and no provider work occurs.", schema(map[string]any{"limit": limit, "cursor": cursor, "unread": map[string]any{"type": "boolean"}, "newest": map[string]any{"type": "boolean", "description": "Optional newest-first insertion order; retain on continuation. Does not mark older pending messages handled."}, "unacknowledged": map[string]any{"type": "boolean", "default": true, "description": "Defaults to true for pending messages. Explicit false includes handled history."}})},
 		{"inbox_events", "Read one bounded incoming-message event page after an explicit cursor, optionally waiting up to 4000 ms. No cursor is saved, no automatic polling or subscription occurs, messages are never marked seen or acknowledged, and no provider work occurs.", schema(map[string]any{"cursor": map[string]any{"type": "string", "minLength": 1, "maxLength": 4096, "description": "Required explicit cursor from a scoped snapshot or replay page."}, "limit": limit, "wait_ms": map[string]any{"type": "integer", "minimum": 0, "maximum": 4000, "description": "One bounded wait; omission returns immediately."}}, "cursor")},
-		{"inbox_thread", "Read one explicit conversation page with full immutable bodies; no receipt-state change.", schema(map[string]any{"conversation_id": id, "limit": limit, "cursor": cursor}, "conversation_id")},
+		{"inbox_thread", "Read one explicit conversation page. Worker reports on the page become seen for the acting recipient with write access. Questions stay open until answered or closed.", schema(map[string]any{"conversation_id": id, "limit": limit, "cursor": cursor}, "conversation_id")},
 		{"inbox_delivery_read", "Read current recipient seen/acknowledged state for one selected message in the bound project, without its body or another worker inbox. Never changes receipt state.", schema(map[string]any{"message_id": id}, "message_id")},
-		{"inbox_message_read", "Read one selected full immutable message by ID without paging older conversation bodies. Does not mark seen or acknowledged; expand conversation context explicitly when needed.", schema(map[string]any{"message_id": id}, "message_id")},
+		{"inbox_message_read", "Read one selected full message. Worker reports become seen for the acting recipient with write access. Questions stay open until answered or closed. Expand conversation context explicitly when needed.", schema(map[string]any{"message_id": id}, "message_id")},
 		{"jobs_create", "Create a job in the bound project using an explicit key; return a compact receipt, without rereading brief/history.", schema(map[string]any{"idempotency_key": key, "title": title, "brief": brief, "worker_id": workerCreate, "status": status}, "idempotency_key", "title")},
-		{"inbox_send", "Send an immutable message as the bound worker with an explicit key, optionally replying to a message; return a compact receipt. Use a message, not a job note, for a handoff that needs a reply: messages wake the recipient, notes do not. recipient_worker_id takes a worker ID, role:NAME (the role's current holder, see project_roles_list), project (the contact role, when you do not know who handles something) or job:JOB_ID (the job's current assignee); the receipt names the resolved worker.", schema(map[string]any{"idempotency_key": key, "recipient_worker_id": id, "body": map[string]any{"type": "string", "minLength": 1, "maxLength": 16 << 10}, "reply_to_message_id": id}, "idempotency_key", "recipient_worker_id", "body")},
-		{"inbox_seen", "Explicitly mark a message seen as its bound recipient worker using the supplied key.", schema(map[string]any{"idempotency_key": key, "message_id": id}, "idempotency_key", "message_id")},
-		{"inbox_ack_batch", "Acknowledge many of your own messages at once (also marks them seen): message_ids (1 to 500), or through_message_id to acknowledge every pending message up to and including that one in delivery order. Use it to clear a backlog you have handled. Returns changed/unchanged counts and the changed IDs; more=true means repeat with a new key.", schema(map[string]any{"idempotency_key": key, "message_ids": map[string]any{"type": "array", "maxItems": 500, "items": id}, "through_message_id": id}, "idempotency_key")},
-		{"inbox_seen_batch", "Mark many of your own messages seen at once without acknowledging them: message_ids (1 to 500), or through_message_id for every unseen message up to and including that one. more=true means repeat with a new key.", schema(map[string]any{"idempotency_key": key, "message_ids": map[string]any{"type": "array", "maxItems": 500, "items": id}, "through_message_id": id}, "idempotency_key")},
-		{"inbox_ack", "Explicitly acknowledge a message as its bound recipient worker, also establishing seen, using the supplied key.", schema(map[string]any{"idempotency_key": key, "message_id": id}, "idempotency_key", "message_id")},
+		{"inbox_send", "Send a report (default) or a question as the bound worker with an explicit key. Reply to the question or a later message in the conversation to answer it. Returns a compact receipt. recipient_worker_id takes a worker ID, role:NAME (the role's current holder, see project_roles_list), project (the contact role, when you do not know who handles something) or job:JOB_ID (the job's current assignee); the receipt names the resolved worker.", schema(map[string]any{"idempotency_key": key, "recipient_worker_id": id, "body": map[string]any{"type": "string", "minLength": 1, "maxLength": 16 << 10}, "reply_to_message_id": id, "kind": map[string]any{"type": "string", "enum": []string{"report", "question"}, "default": "report"}}, "idempotency_key", "recipient_worker_id", "body")},
+		{"inbox_seen", "Mark a message seen as its bound recipient using the supplied key. A worker report clears from pending. A question stays open.", schema(map[string]any{"idempotency_key": key, "message_id": id}, "idempotency_key", "message_id")},
+		{"inbox_ack_batch", "Acknowledge your messages by message_ids (1 to 500) or through_message_id in delivery order. Open questions are skipped and listed in the receipt. more=true means repeat with a new key.", schema(map[string]any{"idempotency_key": key, "message_ids": map[string]any{"type": "array", "maxItems": 500, "items": id}, "through_message_id": id}, "idempotency_key")},
+		{"inbox_seen_batch", "Mark your messages seen by message_ids (1 to 500) or through_message_id in delivery order. Open questions are skipped and listed in the receipt. more=true means repeat with a new key.", schema(map[string]any{"idempotency_key": key, "message_ids": map[string]any{"type": "array", "maxItems": 500, "items": id}, "through_message_id": id}, "idempotency_key")},
+		{"inbox_ack", "Acknowledge a report or close an obsolete question as its bound recipient using the supplied key. A question requires a nonblank close_reason of at most 512 UTF-8 bytes. The sender can read the reason in the thread.", schema(map[string]any{"idempotency_key": key, "message_id": id, "close_reason": map[string]any{"type": "string", "minLength": 1, "maxLength": 512}}, "idempotency_key", "message_id")},
 	}, reviewDefinitions()...)
 }

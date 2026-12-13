@@ -11,7 +11,7 @@ import (
 
 const retirementPending = ` FROM inbox_messages m
  LEFT JOIN inbox_recipient_state r ON r.project_id=m.project_id AND r.message_id=m.id AND r.worker_id=m.recipient_worker_id
- WHERE m.project_id=? AND m.recipient_worker_id=? AND COALESCE(r.acknowledged,0)=0`
+ WHERE m.project_id=? AND m.recipient_worker_id=? AND (` + deliveryPending + ` OR m.outbox_state=0)`
 
 // RetirementPendingMessages reports the exact count and a bounded set of IDs.
 func RetirementPendingMessages(ctx context.Context, tx *sql.Tx, project, worker string) (*sql.Rows, error) {

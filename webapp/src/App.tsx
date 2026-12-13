@@ -2445,6 +2445,12 @@ function ForwardedMessageNotice({
     </p>
   );
 }
+function MessageKindLabel({ message }: { message: Pick<InboxItem, 'kind' | 'question_state'> }) {
+  if (message.kind !== 'question') return <span>Report</span>;
+  const state =
+    message.question_state === 'answered' ? 'Answered' : message.question_state === 'closed' ? 'Closed' : 'Open';
+  return <span className={`badge ${state === 'Open' ? 'status-active' : 'neutral'}`}>Question · {state}</span>;
+}
 function InboxRow({ item, home, labels }: { item: InboxItem; home: string; labels: ReadonlyMap<string, string> }) {
   const name = labels.get(item.sender_worker_id);
   const sender =
@@ -2474,8 +2480,9 @@ function InboxRow({ item, home, labels }: { item: InboxItem; home: string; label
         {item.preview_truncated ? '…' : ''}
       </Link>
       <div className="item-meta">
+        <MessageKindLabel message={item} />
         <span className={`badge ${item.seen ? 'neutral' : 'status-active'}`}>{item.seen ? 'Seen' : 'Unread'}</span>
-        <span>{item.acknowledged ? 'Acknowledged' : 'Not acknowledged'}</span>
+        {item.kind !== 'question' && item.acknowledged && <span>Acknowledged</span>}
       </div>
       <ForwardedMessageNotice message={item} labels={labels} />
       <RecipientActions item={item} />
@@ -2534,6 +2541,10 @@ export function ConversationMessages({ id }: { id: string }) {
                 </strong>
                 <time dateTime={message.created_at}>{time(message.created_at)}</time>
               </div>
+              <p className="item-meta">
+                <MessageKindLabel message={message} />
+                {message.close_reason && <span title="Reason closed as obsolete">{message.close_reason}</span>}
+              </p>
               <ForwardedMessageNotice message={message} labels={labels} />
               <EditorialMarkdown>{message.body}</EditorialMarkdown>
               <MessageComposer reply={message} />

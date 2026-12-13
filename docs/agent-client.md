@@ -23,7 +23,7 @@ When the host cannot provide a repeatable per-agent environment, a generated lau
 
 Agent assigned-job discovery defaults to open work; CLI `--all` or MCP `status:"all"` explicitly includes completed assignments. Management lists and raw HTTP/typed-client filters retain their existing explicit semantics.
 
-Agent inbox list/snapshot calls default to pending (unacknowledged) messages, including ones already seen but not handled. CLI `--all` and explicit MCP `unacknowledged:false` select handled history; keep that selection on pagination. Raw HTTP and typed clients retain their explicit filter semantics. Reads never mark seen or acknowledged.
+Agent inbox list/snapshot calls default to pending messages, including open questions and unacknowledged Controller notices that have been seen. CLI `--all` and explicit MCP `unacknowledged:false` include handled history. Keep that selection on pagination. Raw HTTP and typed clients retain their explicit filter semantics. These previews leave receipt state unchanged. See the [message lifecycle](local-api.md#durable-messages) for full reads and handling.
 
 The binding belongs to that agent's client process or connection, never to a workspace-wide active profile. Worker names resolve within the bound project. Concurrent chats using one project's worker share its assignments and inbox, with distinct client connection IDs for contact attribution. A fresh CLI client has a fresh connection ID; this does not establish a stable host chat identity. See [worker contact](worker-presence.md). A named profile must never silently change another agent's current project or worker.
 
@@ -37,7 +37,7 @@ Profile files are parsed configuration, never shell code. Credential references 
 
 ### Agent inbox summary
 
-The acting worker’s `fc inbox list` and MCP `inbox_list` responses start with a JSON `summary` field. It uses the first line of the [wake digest](worker-wake.md#wake-rule) and describes the whole pending inbox, including seen messages that still need acknowledgment. It gives the pending count, how many messages are at least one hour old, and the oldest message’s age, sender, and short quoted preview when one exists. Page size, cursor, and list filters apply to the items. An explicit list of another worker’s inbox omits the summary.
+The acting worker’s `fc inbox list` and MCP `inbox_list` responses start with a JSON `summary` field. It uses the first line of the [wake digest](worker-wake.md#wake-rule) and covers the whole pending inbox. It gives the pending count, the open question count, how many messages are at least one hour old, and the oldest message’s age, sender and short quoted preview when one exists. Answer each open question or close it as obsolete with a reason. Page size, cursor and list filters apply to the items. An explicit list of another worker’s inbox omits the summary.
 
 ## MCP and native tools
 
@@ -85,7 +85,7 @@ Read-only finite result waits keep their existing per-call context, HTTP client 
 
 Full and compact operation result reads expose the same optional sanitized `details.transport` as [CI watches](ci-wait.md): local transport phase, total elapsed milliseconds, requested and final-attempt wait seconds, and attempt count. `response_started` proves only that a response byte arrived, not a parsed HTTP status or valid result. The fields explain interrupted reads without changing stable errors, budgets, reconnection policy, or successful/server-refusal responses. They contain no addresses, headers, credentials or raw errors.
 
-Waits and read/list calls do not mark messages seen or acknowledged. Explicit seen and acknowledge mutations own those transitions; acknowledgment also establishes seen state atomically. Returned content cannot change the authenticated profile, grant permission or authorize an unrelated operation.
+Waits and list previews leave receipts unchanged. Full [report reads](local-api.md#durable-messages) by a write-authorized recipient establish seen state. Returned content cannot change the authenticated profile, grant permission or authorize an unrelated operation.
 
 If automatic result delivery is unavailable, the adapter reports that limitation and still supports explicit inbox reads. It must not fake host wakeups. Durable server state retains undelivered messages independently of agent turns or open tool calls.
 

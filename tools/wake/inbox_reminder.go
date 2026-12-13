@@ -105,7 +105,7 @@ func wakeText(w *Worker, digest client.WakeInboxDigest, jobs int, now time.Time)
 			message.WriteByte('s')
 		}
 	}
-	summary := inbox.WakeDigest{Pending: digest.Pending, OverHour: digest.OverHour, Contact: digest.Contact}
+	summary := inbox.WakeDigest{Pending: digest.Pending, OverHour: digest.OverHour, OpenQuestions: digest.OpenQuestions, Contact: digest.Contact}
 	if entry := digest.Oldest; entry != nil {
 		oldest, _ := time.Parse(time.RFC3339Nano, entry.CreatedAt)
 		summary.Oldest = &inbox.WakeDigestEntry{CreatedAt: oldest, Sender: entry.Sender, Preview: entry.Preview, Notices: entry.Notices}

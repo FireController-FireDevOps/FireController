@@ -16,11 +16,11 @@ import (
 func TestNewestInboxCLIAndMCPReadSamePendingSelection(t *testing.T) {
 	f := mutationFixture(t)
 	base := "/api/v1/projects/" + f.project
-	send := func(key string) string {
-		return apiRequest(t, f.handler, "POST", base+"/messages", f.admin, key, f.sender, `{"recipient_worker_id":"`+f.recipient+`","body":"`+key+`"}`, 201)["id"].(string)
+	send := func(key, kind string) string {
+		return apiRequest(t, f.handler, "POST", base+"/messages", f.admin, key, f.sender, `{"recipient_worker_id":"`+f.recipient+`","body":"`+key+`","kind":"`+kind+`"}`, 201)["id"].(string)
 	}
-	old := send("old-pending")
-	newest := send("seen-newest-pending")
+	old := send("old-pending", "report")
+	newest := send("seen-newest-pending", "question")
 	apiRequest(t, f.handler, "POST", base+"/messages/"+newest+"/seen", f.admin, "seen-only", f.recipient, `{}`, 200)
 	var writes atomic.Int64
 	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -46,7 +46,7 @@ func TestNewestInboxCLIAndMCPReadSamePendingSelection(t *testing.T) {
 			}
 		}
 		read(map[string]any{"newest": true, "limit": 1})
-		if len(page.Items) != 1 || page.Items[0].ID != newest || !page.Items[0].Seen || page.Items[0].Acknowledged || !page.HasMore {
+		if len(page.Items) != 1 || page.Items[0].ID != newest || page.Items[0].QuestionState != "open" || !page.Items[0].Seen || page.Items[0].Acknowledged || !page.HasMore {
 			t.Fatal("latest pending was hidden")
 		}
 		read(map[string]any{"newest": true, "limit": 1, "cursor": page.Cursor})

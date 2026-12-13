@@ -568,7 +568,7 @@ func operationHelp(operation string) (operationHelpResponse, bool) {
 	case "inbox help":
 		out.Usage = "<bound launcher> inbox help"
 		out.Optional = []string{"inbox list --help", "inbox snapshot --help", "inbox wait --help", "inbox sent --help", "inbox delivery --help", "inbox read --help", "inbox thread --help", "inbox send --help", "inbox seen --help", "inbox ack --help"}
-		out.Semantics = []string{"Discover pending incoming messages with inbox list, or capture its event_cursor with inbox snapshot before a bounded inbox wait. Use inbox sent and delivery to inspect outgoing handoffs.", "Read selected bodies and conversation pages explicitly. Reads never mark messages seen or acknowledged; those changes require explicit keyed commands.", "All help is local; no profile, credential, file or network reads."}
+		out.Semantics = []string{"Discover pending incoming messages with inbox list, or capture its event_cursor with inbox snapshot before a bounded inbox wait. Use inbox sent and delivery to inspect outgoing handoffs.", "Full inbox read and thread commands clear worker reports when the recipient has write access. Open questions stay pending until answered or explicitly closed.", "All help is local; no profile, credential, file or network reads."}
 		out.Example = "<bound launcher> inbox list --help"
 		out.Documentation = "docs/message-events.md"
 	case "vars help":
@@ -604,14 +604,14 @@ func operationHelp(operation string) (operationHelpResponse, bool) {
 	case "inbox read":
 		out.Usage = "<bound launcher> inbox read MESSAGE_ID"
 		out.Required = []string{"MESSAGE_ID"}
-		out.Semantics = []string{"Reads one immutable message body and its own metadata under the bound project/worker. No automatic conversation expansion, seen transition or acknowledgement.", "Find full IDs through inbox list; use inbox thread CONVERSATION_ID for deliberate surrounding context. Reads perform no provider work or writes."}
+		out.Semantics = []string{"Reads one selected message without expanding its conversation. A worker report becomes seen for its acting recipient with write access. Questions stay open.", "Find full IDs through inbox list. Use inbox thread CONVERSATION_ID for deliberate surrounding context."}
 		out.Example = "<bound launcher> inbox read msg_0123456789abcdef0123456789abcdef"
 		out.Documentation = "docs/development.md"
 	case "inbox thread":
 		out.Usage = "<bound launcher> inbox thread CONVERSATION_ID [--limit N] [--cursor CURSOR]"
 		out.Required = []string{"CONVERSATION_ID"}
 		out.Optional = []string{"--limit N (1-100, default 20)", "--cursor CURSOR"}
-		out.Semantics = []string{"Reads one explicit conversation page containing full message bodies. Check has_more and use the returned cursor deliberately; no automatic pagination.", "Reading a thread never marks messages seen or acknowledged and performs no provider work or writes."}
+		out.Semantics = []string{"Reads one explicit conversation page containing full message bodies. Check has_more and use the returned cursor deliberately; no automatic pagination.", "Worker reports on the page become seen for their acting recipient with write access. Questions stay open until answered or closed."}
 		out.Example = "<bound launcher> inbox thread conv_0123456789abcdef0123456789abcdef --limit 20"
 		out.Documentation = "docs/development.md"
 	case "notes read", "notes revision":
@@ -635,19 +635,21 @@ func operationHelp(operation string) (operationHelpResponse, bool) {
 	case "inbox ack", "inbox seen":
 		out.Usage = "<bound launcher> " + operation + " MESSAGE_ID [MESSAGE_ID...] --key KEY | " + operation + " --through MESSAGE_ID --key KEY"
 		out.Required = []string{"MESSAGE_ID (full message ID returned by inbox list or inbox read); several IDs (up to 500), or --through MESSAGE_ID for every pending message up to and including it, change your own messages in one call", "--key KEY"}
-		out.Semantics = []string{"Only the bound actual recipient can change this message. Reading a message never changes seen or acknowledged state.", recovery}
+		out.Semantics = []string{"Only the bound recipient can change a message. Batch operations skip open questions and report skipped IDs.", recovery}
 		if operation == "inbox ack" {
-			out.Semantics = append(out.Semantics, "Explicitly acknowledges the message and also establishes seen state. Acknowledgement is available through CLI and MCP inbox_ack.")
+			out.Usage += " | inbox ack MESSAGE_ID --close-reason REASON --key KEY"
+			out.Optional = []string{"--close-reason REASON (one obsolete question, nonblank and up to 512 UTF-8 bytes)"}
+			out.Semantics = append(out.Semantics, "Explicitly acknowledges a report. Use --close-reason to close an obsolete question and share the reason with its sender.")
 		} else {
-			out.Semantics = append(out.Semantics, "Explicitly marks the message seen without acknowledging it. Seen messages remain pending until acknowledged.")
+			out.Semantics = append(out.Semantics, "Explicitly marks the message seen. A worker report clears from pending. A question stays open.")
 		}
 		out.Example = "<bound launcher> " + operation + " msg_0123456789abcdef0123456789abcdef --key message-state-1"
 		out.Documentation = "docs/development.md"
 	case "inbox send":
-		out.Usage = "<bound launcher> inbox send --to WORKER_ID (--body TEXT | --body-file PATH) --key KEY [--reply-to MESSAGE_ID]"
+		out.Usage = "<bound launcher> inbox send --to WORKER_ID (--body TEXT | --body-file PATH) --key KEY [--reply-to MESSAGE_ID] [--kind report|question]"
 		out.Required = []string{"--to WORKER_ID", "--body TEXT | --body-file PATH", "--key KEY"}
-		out.Optional = []string{"--reply-to MESSAGE_ID"}
-		out.Semantics = []string{"The body must be nonblank UTF-8 and at most 16 KiB. Body files preserve exact text and must be regular with owner-private POSIX permissions. Inline and file forms are mutually exclusive.", "Send to a worker in this project, or to role:NAME (that role's holder), project (the contact role) or job:JOB_ID (the job's assignee); use a message rather than a job note when you need an answer. --reply-to retains the existing conversation; reads never mark a message seen or acknowledged.", recovery}
+		out.Optional = []string{"--reply-to MESSAGE_ID", "--kind report|question (default report)"}
+		out.Semantics = []string{"The body must be nonblank UTF-8 and at most 16 KiB. Body files preserve exact text and must be regular with owner-private POSIX permissions. Inline and file forms are mutually exclusive.", "Send to a worker in this project, or to role:NAME (that role's holder), project (the contact role) or job:JOB_ID (the job's assignee); use a message rather than a job note when you need an answer. --reply-to keeps the conversation and answers eligible open questions from the recipient.", recovery}
 		out.Example = "<bound launcher> inbox send --to WORKER_ID --body-file /private/message.md --key message-1"
 		out.Documentation = "docs/development.md"
 	case "inbox wait":
@@ -659,15 +661,15 @@ func operationHelp(operation string) (operationHelpResponse, bool) {
 		out.Documentation = "docs/message-wait.md"
 	case "inbox list", "inbox snapshot", "inbox sent":
 		out.Usage = "<bound launcher> " + operation + " [--limit N] [--cursor CURSOR] [--unread] [--unacknowledged] [--newest] | <bound launcher> " + operation + " [--limit N] [--cursor CURSOR] [--newest] --all"
-		out.Optional = []string{"--limit N (1-100)", "--cursor CURSOR (inbox pagination)", "--unread", "--unacknowledged (default)", "--newest (latest pending first, including seen-but-unhandled)", "--all (cannot combine with --unread or --unacknowledged)"}
-		out.Semantics = []string{"Reads one compact inbox page; --worker selects a same-project worker. Defaults to pending, unacknowledged messages, including seen-but-unhandled messages; --unread narrows to unseen pending messages, not all pending work. --all includes handled history.", "Pages default to oldest-first insertion order. --newest reads newest first without hiding or acknowledging older work. Continue has_more with cursor for the same worker and same filters/order. The bound-worker inbox snapshot also returns event_cursor for later arrivals via inbox events or inbox wait; this is not an inbox pagination cursor.", "No provider work, automatic pagination, message seen update or acknowledgment occurs. Read selected full message bodies with inbox read MESSAGE_ID."}
+		out.Optional = []string{"--limit N (1-100)", "--cursor CURSOR (inbox pagination)", "--unread", "--unacknowledged (default)", "--newest (latest pending first, including seen open questions)", "--all (cannot combine with --unread or --unacknowledged)"}
+		out.Semantics = []string{"Reads one compact inbox page; --worker selects a same-project worker. Defaults to pending messages, including open questions and unhandled reports. --unread narrows to unseen pending messages. --all includes handled history.", "Pages default to oldest-first insertion order. --newest reads newest first without hiding or acknowledging older work. Continue has_more with cursor for the same worker and same filters/order. The bound-worker inbox snapshot also returns event_cursor for later arrivals via inbox events or inbox wait; this is not an inbox pagination cursor.", "No provider work, automatic pagination, message seen update or acknowledgment occurs. Read selected full message bodies with inbox read MESSAGE_ID."}
 		out.Example = "<bound launcher> " + operation + " --unread --limit 20"
 		if operation == "inbox sent" {
 			out.Semantics[0] = "Reads the selected sender’s outgoing handoffs (default bound worker), including recipient and current seen/acknowledged state. Defaults to pending; --all includes handled history. Read-only and never acknowledges for a recipient."
 			out.Semantics[1] = "Continue with the returned outbox cursor and the same filters/order. Incoming and outgoing cursors are distinct. Use inbox delivery MESSAGE_ID for one exact receipt without reading message bodies."
 		}
 		if operation == "inbox snapshot" {
-			out.Semantics[0] = "Reads one compact inbox page plus event_cursor from the same snapshot. Defaults to pending, unacknowledged messages, including seen-but-unhandled messages; --unread narrows to unseen pending messages, not all pending work. --all includes handled history."
+			out.Semantics[0] = "Reads one compact inbox page plus event_cursor from the same snapshot. Defaults to pending messages, including open questions and unhandled reports. --unread narrows to unseen pending messages. --all includes handled history."
 			out.Semantics[1] = "Pages default to oldest-first insertion order. --newest reads newest first without hiding or acknowledging older work. Continue inbox.has_more with inbox.cursor and the same filters/order. event_cursor is a separate watermark for inbox events or inbox wait to discover later arrivals; it is not an inbox pagination cursor."
 			out.Example = "<bound launcher> inbox snapshot --unacknowledged --limit 20"
 		}

@@ -16,7 +16,7 @@ const wakeInboxJoin = ` FROM inbox_messages m
  LEFT JOIN inbox_attention a ON a.project_id=m.project_id AND a.message_id=m.id
  LEFT JOIN inbox_contact_notices c ON c.project_id=m.project_id AND c.message_id=m.id`
 
-const wakePendingRows = ` WHERE m.project_id=? AND m.recipient_worker_id=? AND m.outbox_state IN (1,2)`
+const wakePendingRows = ` WHERE m.project_id=? AND m.recipient_worker_id=? AND ` + deliveryPending
 
 // Forwarding returns a delivery to the active inbox even when the original
 // Controller attention has been superseded. Match the pending inbox view.
@@ -36,16 +36,22 @@ type WakeDigestEntry struct {
 }
 
 type WakeDigest struct {
-	Pending  int               `json:"pending"`
-	OverHour int               `json:"over_hour"`
-	Oldest   *WakeDigestEntry  `json:"oldest,omitempty"`
-	Repeated []WakeDigestEntry `json:"repeated,omitempty"`
-	Contact  string            `json:"contact,omitempty"`
+	OpenQuestions int               `json:"open_questions,omitempty"`
+	Pending       int               `json:"pending"`
+	OverHour      int               `json:"over_hour"`
+	Oldest        *WakeDigestEntry  `json:"oldest,omitempty"`
+	Repeated      []WakeDigestEntry `json:"repeated,omitempty"`
+	Contact       string            `json:"contact,omitempty"`
 }
 
 // SummaryLine is the first digest line shown by the wake helper and inbox list.
 func (d WakeDigest) SummaryLine(now time.Time) string {
 	line := fmt.Sprintf("%d pending, %d over 1h", d.Pending, d.OverHour)
+	if d.OpenQuestions == 1 {
+		line += ", 1 open question"
+	} else if d.OpenQuestions > 1 {
+		line += fmt.Sprintf(", %d open questions", d.OpenQuestions)
+	}
 	if d.Oldest != nil {
 		age := max(now.Sub(d.Oldest.CreatedAt), 0)
 		if age >= time.Hour {
@@ -57,6 +63,9 @@ func (d WakeDigest) SummaryLine(now time.Time) string {
 	}
 	if d.Contact != "" {
 		line += " · " + d.Contact
+	}
+	if d.OpenQuestions != 0 {
+		line += " · Reply or close as obsolete with a reason."
 	}
 	return line
 }
@@ -80,14 +89,14 @@ func OldestWakeMessage(ctx context.Context, q queryer, project, worker string) (
 }
 
 type WakeSummary struct {
-	Pending, OverHour int
-	Oldest            time.Time
+	Pending, OverHour, OpenQuestions int
+	Oldest                           time.Time
 }
 
 // ReadConnectorWakeSummary keeps connector webhooks body-free and excludes
 // messages the worker sent itself, matching connector attention events.
 func ReadConnectorWakeSummary(ctx context.Context, q queryer, project, worker string, now time.Time) (WakeSummary, error) {
-	rows, err := q.QueryContext(ctx, `SELECT m.created_at`+wakeInboxJoin+wakePendingRows+` AND `+wakeActive+wakeAudible+`
+	rows, err := q.QueryContext(ctx, `SELECT m.created_at,m.question_state`+wakeInboxJoin+wakePendingRows+` AND `+wakeActive+wakeAudible+`
  AND m.sender_worker_id IS NOT ?`, project, worker, worker)
 	if err != nil {
 		return WakeSummary{}, err
@@ -97,7 +106,8 @@ func ReadConnectorWakeSummary(ctx context.Context, q queryer, project, worker st
 	cutoff := now.Add(-WakeFirstReminder)
 	for rows.Next() {
 		var raw string
-		if err := rows.Scan(&raw); err != nil {
+		var questionState string
+		if err := rows.Scan(&raw, &questionState); err != nil {
 			return WakeSummary{}, err
 		}
 		at, err := time.Parse(time.RFC3339Nano, raw)
@@ -105,6 +115,9 @@ func ReadConnectorWakeSummary(ctx context.Context, q queryer, project, worker st
 			return WakeSummary{}, core.Fail("storage_unavailable", "Stored inbox timestamp is unavailable.", 500)
 		}
 		summary.Pending++
+		if questionState == questionOpen {
+			summary.OpenQuestions++
+		}
 		if !at.After(cutoff) {
 			summary.OverHour++
 		}
@@ -152,7 +165,7 @@ type wakeNoticeGroup struct {
 
 // ReadWakeDigest reads the current pending projection in one database snapshot.
 func ReadWakeDigest(ctx context.Context, q queryer, project, worker string, now time.Time, audible bool) (WakeDigest, error) {
-	query := `SELECT m.created_at,coalesce(w.name,m.sender_worker_id,'Controller'),m.body,m.origin_kind,
+	query := `SELECT m.created_at,coalesce(w.name,m.sender_worker_id,'Controller'),m.body,m.origin_kind,m.question_state,
  coalesce(a.kind,''),coalesce(a.lane,''),coalesce(a.pull_number,0),coalesce(a.operation_id,''),
  coalesce(c.kind,''),coalesce(c.branch,''),coalesce(c.pull_number,0),coalesce(c.checks,''),` + wakeActive +
 		wakeInboxJoin + ` LEFT JOIN workers w ON w.project_id=m.project_id AND w.id=m.sender_worker_id` + wakePendingRows
@@ -170,12 +183,12 @@ func ReadWakeDigest(ctx context.Context, q queryer, project, worker string, now 
 	contact := contactDigest{}
 	for rows.Next() {
 		var entry WakeDigestEntry
-		var created, body, origin, operation string
+		var created, body, origin, operation, questionState string
 		var active bool
 		var subject wakeNoticeSubject
 		var kind, branch, checks string
 		var pull int64
-		if err := rows.Scan(&created, &entry.Sender, &body, &origin, &subject.kind, &subject.lane, &subject.pull, &operation, &kind, &branch, &pull, &checks, &active); err != nil {
+		if err := rows.Scan(&created, &entry.Sender, &body, &origin, &questionState, &subject.kind, &subject.lane, &subject.pull, &operation, &kind, &branch, &pull, &checks, &active); err != nil {
 			return WakeDigest{}, err
 		}
 		entry.CreatedAt, err = time.Parse(time.RFC3339Nano, created)
@@ -202,6 +215,9 @@ func ReadWakeDigest(ctx context.Context, q queryer, project, worker string, now 
 		}
 		contact.add(kind, branch, checks, pull)
 		digest.Pending++
+		if questionState == questionOpen {
+			digest.OpenQuestions++
+		}
 		if !entry.CreatedAt.After(now.Add(-WakeFirstReminder)) {
 			digest.OverHour++
 		}

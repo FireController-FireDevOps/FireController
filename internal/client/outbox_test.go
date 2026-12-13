@@ -32,12 +32,14 @@ func TestOutboxAndDeliveryUseBoundReadsAndObserveRecipientHandling(t *testing.T)
 	defer service.Close()
 	c := f.newClient(t, f.admin, f.sender, service.URL)
 	first := f.call(t, http.MethodPost, base+"/messages", f.admin, f.sender, map[string]string{"recipient_worker_id": f.recipient, "body": strings.Repeat("é", 161)})["id"].(string)
-	second := f.call(t, http.MethodPost, base+"/messages", f.admin, f.sender, map[string]string{"recipient_worker_id": f.recipient, "body": "seen request"})["id"].(string)
+	second := f.call(t, http.MethodPost, base+"/messages", f.admin, f.sender, map[string]string{"recipient_worker_id": f.recipient, "body": "seen question", "kind": "question"})["id"].(string)
+	seenReport := f.call(t, http.MethodPost, base+"/messages", f.admin, f.sender, map[string]string{"recipient_worker_id": f.recipient, "body": "seen report"})["id"].(string)
 	f.call(t, http.MethodPost, base+"/messages/"+second+"/seen", f.admin, f.recipient, struct{}{})
+	f.call(t, http.MethodPost, base+"/messages/"+seenReport+"/seen", f.admin, f.recipient, struct{}{})
 	f.call(t, http.MethodPost, base+"/messages", f.admin, f.recipient, map[string]string{"recipient_worker_id": f.sender, "body": "incoming"})
 	events := f.eventCount(t)
 	page, err := c.Outbox(context.Background(), client.PageOptions{Limit: 1}, client.InboxFilter{Newest: true, Unacknowledged: true})
-	if err != nil || len(page.Items) != 1 || page.Items[0].ID != second || !page.Items[0].Seen || page.Items[0].Acknowledged || !page.HasMore {
+	if err != nil || len(page.Items) != 1 || page.Items[0].ID != second || page.Items[0].QuestionState != "open" || !page.Items[0].Seen || page.Items[0].Acknowledged || !page.HasMore {
 		t.Fatal(page, err)
 	}
 	next, err := c.Outbox(context.Background(), client.PageOptions{Limit: 1, Cursor: page.Cursor}, client.InboxFilter{Newest: true, Unacknowledged: true})
@@ -66,7 +68,7 @@ func TestOutboxAndDeliveryUseBoundReadsAndObserveRecipientHandling(t *testing.T)
 	// A new client discovers the same durable outbound history without a local receipt cache.
 	reconnected := f.newClient(t, f.admin, f.sender, service.URL)
 	all, err := reconnected.Outbox(context.Background(), client.PageOptions{}, client.InboxFilter{})
-	if err != nil || len(all.Items) != 2 || !all.Items[0].Acknowledged {
+	if err != nil || len(all.Items) != 3 || !all.Items[0].Acknowledged || all.Items[2].ID != seenReport || !all.Items[2].Seen || all.Items[2].Acknowledged {
 		t.Fatal(all, err)
 	}
 }
@@ -74,11 +76,11 @@ func TestOutboxAndDeliveryUseBoundReadsAndObserveRecipientHandling(t *testing.T)
 func TestOutgoingClientRejectsMissingNullAndMisScopedReceiptFields(t *testing.T) {
 	validItem := func() map[string]any {
 		return map[string]any{
-			"id": "message-one", "conversation_id": "conversation-one", "sender_worker_id": "worker-one", "recipient_worker_id": "worker-two", "preview": "handoff", "preview_truncated": false, "seen": false, "acknowledged": false, "created_at": "2026-10-27T01:00:00Z",
+			"id": "message-one", "kind": "report", "conversation_id": "conversation-one", "sender_worker_id": "worker-one", "recipient_worker_id": "worker-two", "preview": "handoff", "preview_truncated": false, "seen": false, "acknowledged": false, "created_at": "2026-10-27T01:00:00Z",
 		}
 	}
 	validDelivery := func() map[string]any {
-		return map[string]any{"id": "message-one", "sender_worker_id": "worker-two", "recipient_worker_id": "worker-three", "seen": false, "acknowledged": false}
+		return map[string]any{"id": "message-one", "kind": "report", "sender_worker_id": "worker-two", "recipient_worker_id": "worker-three", "seen": false, "acknowledged": false}
 	}
 	for _, kind := range []string{"outbox", "delivery"} {
 		t.Run(kind, func(t *testing.T) {
@@ -177,14 +179,14 @@ func TestOutgoingClientValidatesArgumentsFiltersAndCompletePage(t *testing.T) {
 		_, err := c.Outbox(context.Background(), client.PageOptions{}, client.InboxFilter{})
 		checkError(t, err, "invalid_response")
 	}
-	item := map[string]any{"id": "message-one", "conversation_id": "conversation-one", "sender_worker_id": "worker-one", "recipient_worker_id": "worker-two", "preview": "handoff", "preview_truncated": false, "seen": true, "acknowledged": true, "created_at": "2026-10-27T01:00:00Z"}
+	item := map[string]any{"id": "message-one", "kind": "report", "conversation_id": "conversation-one", "sender_worker_id": "worker-one", "recipient_worker_id": "worker-two", "preview": "handoff", "preview_truncated": false, "seen": true, "acknowledged": true, "created_at": "2026-10-27T01:00:00Z"}
 	setResponse(map[string]any{"items": []any{item}, "has_more": false})
 	for _, filter := range []client.InboxFilter{{Unread: true}, {Unacknowledged: true}} {
 		_, err := c.Outbox(context.Background(), client.PageOptions{}, filter)
 		checkError(t, err, "invalid_response")
 	}
 	// Delivery is deliberately a project read, including messages between other workers.
-	setResponse(map[string]any{"id": "message-one", "sender_worker_id": "worker-two", "recipient_worker_id": "worker-three", "seen": true, "acknowledged": true})
+	setResponse(map[string]any{"id": "message-one", "kind": "report", "sender_worker_id": "worker-two", "recipient_worker_id": "worker-three", "seen": true, "acknowledged": true})
 	value, err := c.MessageDelivery(context.Background(), "message-one")
 	if err != nil || !value.Seen || !value.Acknowledged {
 		t.Fatal(value, err)

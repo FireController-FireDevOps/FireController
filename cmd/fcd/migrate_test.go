@@ -54,14 +54,20 @@ func TestMigrateWakeSchemasMatchesBackupSource(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	if _, err := db.Exec(`DROP TABLE inbox_contact_notices;
-		DROP INDEX inbox_wake_pending;
-		ALTER TABLE connector_event_subscriptions DROP COLUMN last_reminder_at;
-		UPDATE metadata SET value='6' WHERE key='schema:inbox';
+	if _, err := db.Exec(`ALTER TABLE connector_event_subscriptions DROP COLUMN last_reminder_at;
 		UPDATE metadata SET value='1' WHERE key='schema:connector_events'`); err != nil {
 		t.Fatal(err)
 	}
 	migrate()
+
+	// Inbox v9 is baseline-only. Rehearsal must reject an older inbox schema.
+	if _, err := db.Exec(`UPDATE metadata SET value='8' WHERE key='schema:inbox'`); err != nil {
+		t.Fatal(err)
+	}
+	var stdout, stderr bytes.Buffer
+	if code := run(t.Context(), []string{"migrate", "--data-dir", dir, "--validate-source"}, &stdout, &stderr); code != 3 || !strings.Contains(stderr.String(), `"code":"schema_unsupported"`) {
+		t.Fatalf("older inbox schema: code %d diagnostics %s", code, stderr.String())
+	}
 }
 
 func TestMigrateRejectsInvalidArguments(t *testing.T) {

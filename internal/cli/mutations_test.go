@@ -118,6 +118,14 @@ func TestMutationCommandsRecoverReceiptsAndPreserveBoundIdentity(t *testing.T) {
 	if reply["conversation_id"] != sent["conversation_id"] {
 		t.Fatal("reply split conversation")
 	}
+	question := mutationSuccess(t, path, "sender", "inbox", "send", "--kind", "question", "--key", "question-once", "--to", recipient, "--body", "Do you still need this?")
+	questionID := question["id"].(string)
+	closed := mutationSuccess(t, path, "recipient", "inbox", "ack", questionID, "--key", "close-once", "--close-reason", "-- superseded")
+	code, stdout, stderr = mutationInvoke(t, path, "sender", "inbox", "delivery", questionID)
+	var questionDelivery client.MessageDelivery
+	if code != cli.ExitSuccess || stderr != "" || json.Unmarshal([]byte(stdout), &questionDelivery) != nil || closed["outcome"] != "closed" || questionDelivery.Kind != "question" || questionDelivery.QuestionState != "closed" || questionDelivery.CloseReason != "-- superseded" {
+		t.Fatalf("CLI question lifecycle did not round-trip: %+v %d %s %s", closed, code, stdout, stderr)
+	}
 	code, stdout, stderr = mutationInvoke(t, path, "other", "jobs", "update", id, "--key", "foreign-edit", "--expect-revision", "2", "--status", "active")
 	if code != cli.ExitService || stdout != "" || !strings.Contains(stderr, "not_found") || strings.Contains(stderr, brief) || strings.Contains(stderr, body) {
 		t.Fatal("cross-project edit or privacy failed")
@@ -148,8 +156,11 @@ func TestMutationArgumentsFailBeforeProfileCredentialsOrNetwork(t *testing.T) {
 		{"inbox", "send", "--key", "same", "--to", "worker-1", "--body", " "},
 		{"inbox", "send", "--key", "same", "--to", "../worker", "--body", "Hello"},
 		{"inbox", "send", "--key", "same", "--to", "worker-1", "--body", string([]byte{0xff})},
+		{"inbox", "send", "--key", "same", "--to", "worker-1", "--body", "Hello", "--kind", "notice"},
 		{"inbox", "seen", "msg-1", "--key", "same", "--unread"},
 		{"inbox", "ack", "msg-1", "--key", "same", "--body", "irrelevant"},
+		{"inbox", "ack", "msg-1", "--key", "same", "--close-reason", "  "},
+		{"inbox", "ack", "--through", "msg-1", "--key", "same", "--close-reason", "irrelevant"},
 	} {
 		failure(t, append([]string{"--profiles-file", "/missing/private-profile.json"}, args...), nil, cli.ExitUsage, "invalid_arguments")
 	}

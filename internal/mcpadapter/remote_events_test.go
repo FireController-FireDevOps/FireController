@@ -120,7 +120,7 @@ func TestRemoteConnectorEvents(t *testing.T) {
 	case <-time.After(250 * time.Millisecond):
 	}
 
-	apiRequest(t, f.handler, "POST", "/api/v1/projects/"+f.project+"/messages", f.admin, "event-message-1", f.sender, `{"recipient_worker_id":"`+f.recipient+`","body":"Private body one"}`, 201)
+	apiRequest(t, f.handler, "POST", "/api/v1/projects/"+f.project+"/messages", f.admin, "event-message-1", f.sender, `{"recipient_worker_id":"`+f.recipient+`","body":"Private body one","kind":"question"}`, 201)
 	apiRequest(t, f.handler, "POST", "/api/v1/projects/"+f.project+"/messages", f.admin, "event-message-2", f.sender, `{"recipient_worker_id":"`+f.recipient+`","body":"Private body two"}`, 201)
 	apiRequest(t, f.handler, "POST", "/api/v1/projects/"+f.project+"/messages", f.admin, "event-message-self", f.recipient, `{"recipient_worker_id":"`+f.recipient+`","body":"Private body to self"}`, 201)
 	var got receivedEvent
@@ -163,7 +163,8 @@ func TestRemoteConnectorEvents(t *testing.T) {
 	case reminder := <-events:
 		event.Data.Messages = -1
 		if err := json.Unmarshal(reminder.body, &event); err != nil || event.Data.Messages != 0 || len(event.Data.MessageIDs) != 0 ||
-			!strings.Contains(event.EventID, "_inbox_") || !strings.Contains(string(reminder.body), "2 pending, 2 over 1h, oldest 2h") ||
+			!strings.Contains(event.EventID, "_inbox_") || !strings.Contains(string(reminder.body), "2 pending, 2 over 1h, 1 open question, oldest 2h") ||
+			!strings.Contains(string(reminder.body), "Answer open questions or close them as obsolete with a reason.") ||
 			strings.Contains(string(reminder.body), "Private body") {
 			t.Fatalf("expected one bodiless reminder without replaying events: %s", reminder.body)
 		}

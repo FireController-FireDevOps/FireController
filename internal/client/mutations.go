@@ -80,7 +80,7 @@ func (c *Client) UpdateJob(ctx context.Context, key, id string, request UpdateJo
 }
 
 func (c *Client) SendMessage(ctx context.Context, key string, request SendMessageRequest) (MessageReceipt, error) {
-	if !validMutationKey(key) || !validID(request.RecipientWorkerID) || request.ReplyToMessageID != "" && !validID(request.ReplyToMessageID) || !utf8.ValidString(request.Body) || strings.TrimSpace(request.Body) == "" || len(request.Body) > 16<<10 {
+	if !validMutationKey(key) || !validID(request.RecipientWorkerID) || request.ReplyToMessageID != "" && !validID(request.ReplyToMessageID) || !utf8.ValidString(request.Body) || strings.TrimSpace(request.Body) == "" || len(request.Body) > 16<<10 || request.Kind != "" && !ValidMessageKind(request.Kind) {
 		return MessageReceipt{}, mutationValidation()
 	}
 	var result MessageReceipt
@@ -94,26 +94,32 @@ func (c *Client) SendMessage(ctx context.Context, key string, request SendMessag
 }
 
 func (c *Client) MarkSeen(ctx context.Context, key, id string) (MessageReceipt, error) {
-	return c.transition(ctx, key, id, "seen")
+	return c.transition(ctx, key, id, "seen", "seen", "")
 }
 
 func (c *Client) Acknowledge(ctx context.Context, key, id string) (MessageReceipt, error) {
-	return c.transition(ctx, key, id, "ack")
+	return c.transition(ctx, key, id, "ack", "acknowledged", "")
 }
 
-func (c *Client) transition(ctx context.Context, key, id, action string) (MessageReceipt, error) {
+// CloseQuestion lets the bound recipient explicitly close an obsolete question.
+func (c *Client) CloseQuestion(ctx context.Context, key, id, reason string) (MessageReceipt, error) {
+	if !ValidCloseReason(reason) {
+		return MessageReceipt{}, mutationValidation()
+	}
+	return c.transition(ctx, key, id, "ack", "closed", strings.TrimSpace(reason))
+}
+
+func (c *Client) transition(ctx context.Context, key, id, action, want, reason string) (MessageReceipt, error) {
 	if !validMutationKey(key) || !validID(id) {
 		return MessageReceipt{}, mutationValidation()
 	}
 	var result MessageReceipt
 	path := c.projectPath("messages", id, action)
-	input := struct{}{}
+	input := struct {
+		CloseReason string `json:"close_reason,omitempty"`
+	}{reason}
 	if err := c.mutate(ctx, http.MethodPost, path, key, input, http.StatusOK, &result); err != nil {
 		return MessageReceipt{}, err
-	}
-	want := action
-	if action == "ack" {
-		want = "acknowledged"
 	}
 	if result.ID != id || !validID(result.ConversationID) || result.Outcome != want && result.Outcome != "unchanged" {
 		return MessageReceipt{}, unknownMutation("invalid_response", "The service returned an invalid message receipt; its outcome is unknown.", http.StatusOK)
@@ -123,11 +129,13 @@ func (c *Client) transition(ctx context.Context, key, id, action string) (Messag
 
 // MessageBatchReceipt reports one batch seen/acknowledge change.
 type MessageBatchReceipt struct {
-	Changed   int      `json:"changed"`
-	Unchanged int      `json:"unchanged"`
-	IDs       []string `json:"ids"`
-	More      bool     `json:"more"`
-	Outcome   string   `json:"outcome"`
+	Changed    int      `json:"changed"`
+	Unchanged  int      `json:"unchanged"`
+	IDs        []string `json:"ids"`
+	Skipped    int      `json:"skipped,omitempty"`
+	SkippedIDs []string `json:"skipped_ids,omitempty"`
+	More       bool     `json:"more"`
+	Outcome    string   `json:"outcome"`
 }
 
 // MaxMessageBatch mirrors the service bound on one batch.
@@ -135,7 +143,8 @@ const MaxMessageBatch = 500
 
 // MarkMessages marks many of the bound worker's own messages seen, or with
 // ack acknowledged: the listed IDs, or every pending message through
-// throughID in delivery order. More means repeat with a new key.
+// throughID in delivery order. Open questions are skipped. More means repeat
+// with a new key.
 func (c *Client) MarkMessages(ctx context.Context, key string, ack bool, ids []string, throughID string) (MessageBatchReceipt, error) {
 	if !validMutationKey(key) || (len(ids) == 0) == (throughID == "") || len(ids) > MaxMessageBatch || throughID != "" && !validID(throughID) {
 		return MessageBatchReceipt{}, mutationValidation()
@@ -163,7 +172,7 @@ func (c *Client) MarkMessages(ctx context.Context, key string, ack bool, ids []s
 	if ack {
 		want = "acknowledged"
 	}
-	if result.Outcome != want || result.Changed < 0 || result.Unchanged < 0 || len(result.IDs) != result.Changed {
+	if result.Outcome != want || result.Changed < 0 || result.Unchanged < 0 || result.Skipped < 0 || len(result.IDs) != result.Changed || len(result.SkippedIDs) != min(result.Skipped, MaxMessageBatch) {
 		return MessageBatchReceipt{}, unknownMutation("invalid_response", "The service returned an invalid batch receipt; its outcome is unknown.", http.StatusOK)
 	}
 	return result, nil

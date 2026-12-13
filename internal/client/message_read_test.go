@@ -48,8 +48,12 @@ func TestMessageReadsSelectedReplyInOneRequestWithoutThread(t *testing.T) {
 	if err := f.store.DB().QueryRow("SELECT count(*) FROM inbox_recipient_state WHERE seen != 0 OR acknowledged != 0 OR revision != 1").Scan(&changed); err != nil {
 		t.Fatal(err)
 	}
-	if changed != 0 || f.eventCount(t) != events || f.providerCalls.Load() != 1 {
-		t.Fatal("selected read changed receipts, events or provider work")
+	var seen, acknowledged int
+	if err := f.store.DB().QueryRow("SELECT seen,acknowledged FROM inbox_recipient_state WHERE message_id=?", lastID).Scan(&seen, &acknowledged); err != nil {
+		t.Fatal(err)
+	}
+	if changed != 1 || seen != 1 || acknowledged != 0 || f.eventCount(t) != events+1 || f.providerCalls.Load() != 1 {
+		t.Fatal("selected read did not establish seen on exactly its report")
 	}
 }
 
@@ -73,7 +77,7 @@ func TestMessageRejectsInvalidInputsBeforeTransport(t *testing.T) {
 
 func TestMessageRejectsInvalidResponsesAndRetainsBinding(t *testing.T) {
 	valid := func() client.Message {
-		return client.Message{ID: "message-one", ConversationID: "conversation-one", SenderWorkerID: "sender-one", RecipientWorkerID: "recipient-one", Body: "  full body\n", CreatedAt: "2026-10-22T00:00:00Z"}
+		return client.Message{ID: "message-one", Kind: "report", ConversationID: "conversation-one", SenderWorkerID: "sender-one", RecipientWorkerID: "recipient-one", Body: "  full body\n", CreatedAt: "2026-10-22T00:00:00Z"}
 	}
 	for name, change := range map[string]func(*client.Message){
 		"wrong-message":        func(m *client.Message) { m.ID = "message-other" },

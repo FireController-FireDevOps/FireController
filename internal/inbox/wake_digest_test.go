@@ -28,7 +28,7 @@ func TestWakeDigestUsesCurrentPendingInboxAndGroupsNotices(t *testing.T) {
 		t.Helper()
 		decode(t, f.request(http.MethodPost, f.path(f.a, "messages/"+id+"/"+action), f.clientA, f.recipient, action+"-"+id, struct{}{}), http.StatusOK, nil)
 	}
-	oldest := send("oldest", "  Oldest\n pending  message "+strings.Repeat("界", 170))
+	oldest := f.sendQuestionBody(f.sender, f.recipient, "", "  Oldest\n pending  message "+strings.Repeat("界", 170)).ID
 	receipt(oldest, "seen")
 	backdate(oldest, 14*time.Hour)
 	older := send("older-acked", "This is already acknowledged")
@@ -73,7 +73,7 @@ func TestWakeDigestUsesCurrentPendingInboxAndGroupsNotices(t *testing.T) {
 	if len(d.Repeated) != 1 || d.Repeated[0].Notices != 3 || d.Repeated[0].Sender != "Controller" || d.Repeated[0].Preview != "Job still blocked again" {
 		t.Fatalf("repeats did not merge by subject: %+v", d.Repeated)
 	}
-	receipt(oldest, "ack")
+	decode(t, f.request(http.MethodPost, f.path(f.a, "messages/"+oldest+"/ack"), f.clientA, f.recipient, "obsolete-oldest", map[string]string{"close_reason": "Superseded fixture"}), http.StatusOK, nil)
 	receipt(newest, "ack")
 	d = read()
 	if d.Pending != 3 || d.OverHour != 1 || len(d.Repeated) != 0 || d.Oldest == nil || d.Oldest.Preview != "Another pending message" {

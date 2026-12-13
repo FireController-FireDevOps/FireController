@@ -12,7 +12,7 @@ import (
 func TestNewestPendingInboxKeepsSeenWorkAndScopedContinuation(t *testing.T) {
 	f := setup(t)
 	first := f.send(f.a, f.clientA, f.sender, f.recipient, "old pending", "", "")
-	second := f.send(f.a, f.clientA, f.sender, f.recipient, "seen pending", "", "")
+	second := f.sendQuestion(f.sender, f.recipient, "")
 	f.transition(f.a, f.clientA, f.recipient, second.ID, "seen", "")
 	handled := f.send(f.a, f.clientA, f.sender, f.recipient, "handled", "", "")
 	f.transition(f.a, f.clientA, f.recipient, handled.ID, "ack", "")

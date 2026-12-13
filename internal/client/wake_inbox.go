@@ -16,11 +16,12 @@ type WakeDigestEntry struct {
 }
 
 type WakeInboxDigest struct {
-	Pending  int               `json:"pending"`
-	OverHour int               `json:"over_hour"`
-	Oldest   *WakeDigestEntry  `json:"oldest,omitempty"`
-	Repeated []WakeDigestEntry `json:"repeated,omitempty"`
-	Contact  string            `json:"contact,omitempty"`
+	Pending       int               `json:"pending"`
+	OverHour      int               `json:"over_hour"`
+	OpenQuestions int               `json:"open_questions,omitempty"`
+	Oldest        *WakeDigestEntry  `json:"oldest,omitempty"`
+	Repeated      []WakeDigestEntry `json:"repeated,omitempty"`
+	Contact       string            `json:"contact,omitempty"`
 }
 
 func (c *Client) WakeInboxDigest(ctx context.Context, selectedWorker ...string) (WakeInboxDigest, error) {
@@ -32,7 +33,7 @@ func (c *Client) WakeInboxDigest(ctx context.Context, selectedWorker ...string) 
 	if err := c.requestBounded(ctx, http.MethodGet, c.projectPath("inbox", worker, "wake-digest"), nil, true, "", nil, http.StatusOK, false, &digest, 16<<10, decodeResponse); err != nil {
 		return WakeInboxDigest{}, err
 	}
-	if digest.Pending < 0 || digest.OverHour < 0 || digest.OverHour > digest.Pending || len(digest.Repeated) > 3 ||
+	if digest.Pending < 0 || digest.OverHour < 0 || digest.OverHour > digest.Pending || digest.OpenQuestions < 0 || digest.OpenQuestions > digest.Pending || len(digest.Repeated) > 3 ||
 		(digest.Pending == 0) != (digest.Oldest == nil) || digest.Pending == 0 && (len(digest.Repeated) > 0 || digest.Contact != "") ||
 		digest.Contact != "" && (!cleanText(digest.Contact, 4096) || strings.ContainsAny(digest.Contact, "\r\n")) ||
 		digest.Oldest != nil && (!validWakeDigestEntry(*digest.Oldest) || digest.Oldest.Notices == 1) {

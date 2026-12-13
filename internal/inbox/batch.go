@@ -4,7 +4,6 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
-	"errors"
 	"net/http"
 
 	"github.com/FireController-FireDevOps/FireController/internal/apiroutes"
@@ -15,9 +14,11 @@ import (
 const MaxBatchReceipts = 500
 
 type batchReceipt struct {
-	Changed   int      `json:"changed"`
-	Unchanged int      `json:"unchanged"`
-	IDs       []string `json:"ids"`
+	Changed    int      `json:"changed"`
+	Unchanged  int      `json:"unchanged"`
+	IDs        []string `json:"ids"`
+	Skipped    int      `json:"skipped,omitempty"`
+	SkippedIDs []string `json:"skipped_ids,omitempty"`
 	// More is true when "through" matched more pending messages than one call
 	// changes; repeat the same call with a new key to continue.
 	More    bool   `json:"more"`
@@ -94,22 +95,32 @@ func (h *handler) transitionBatch(w http.ResponseWriter, r *http.Request, ack bo
 			if ack {
 				column = "acknowledged"
 			}
-			rows, err := tx.QueryContext(ctx, `SELECT m.id FROM inbox_messages m JOIN inbox_recipient_state s ON s.project_id=m.project_id AND s.message_id=m.id AND s.worker_id=?
-				WHERE m.project_id=? AND m.recipient_worker_id=? AND m.sequence<=? AND s.`+column+`=0 ORDER BY m.sequence LIMIT ?`, scope.WorkerID, scope.ProjectID, scope.WorkerID, through, MaxBatchReceipts+1)
+			rows, err := tx.QueryContext(ctx, `SELECT m.id,count(*) OVER() FROM inbox_messages m
+ WHERE m.project_id=? AND m.recipient_worker_id=? AND m.sequence<=? AND m.question_state='open' ORDER BY m.sequence LIMIT ?`,
+				scope.ProjectID, scope.WorkerID, through, MaxBatchReceipts)
 			if err != nil {
 				return nil, err
 			}
-			ids = nil
 			for rows.Next() {
 				var id string
-				if err := rows.Scan(&id); err != nil {
+				if err := rows.Scan(&id, &value.Skipped); err != nil {
 					rows.Close()
 					return nil, err
 				}
-				ids = append(ids, id)
+				value.SkippedIDs = append(value.SkippedIDs, id)
 			}
 			err = rows.Err()
 			rows.Close()
+			if err != nil {
+				return nil, err
+			}
+			rows, err = tx.QueryContext(ctx, `SELECT m.id FROM inbox_messages m JOIN inbox_recipient_state s ON s.project_id=m.project_id AND s.message_id=m.id AND s.worker_id=?
+ WHERE m.project_id=? AND m.recipient_worker_id=? AND m.sequence<=? AND m.question_state<>'open' AND s.`+column+`=0 ORDER BY m.sequence LIMIT ?`,
+				scope.WorkerID, scope.ProjectID, scope.WorkerID, through, MaxBatchReceipts+1)
+			if err != nil {
+				return nil, err
+			}
+			ids, err = selectedIDs(rows)
 			if err != nil {
 				return nil, err
 			}
@@ -118,7 +129,19 @@ func (h *handler) transitionBatch(w http.ResponseWriter, r *http.Request, ack bo
 			}
 		}
 		for _, id := range ids {
-			changed, err := applyReceipt(ctx, tx, scope, id, ack)
+			delivery, err := loadRecipientReceipt(ctx, tx, scope, id)
+			if err != nil {
+				return nil, err
+			}
+			if delivery.recipient != scope.WorkerID {
+				return nil, core.Fail("forbidden", "Only the message recipient can change receipt state: "+id, http.StatusForbidden)
+			}
+			if delivery.questionState == questionOpen {
+				value.Skipped++
+				value.SkippedIDs = append(value.SkippedIDs, id)
+				continue
+			}
+			changed, err := delivery.change(ctx, tx, scope, id, ack)
 			if err != nil {
 				return nil, err
 			}
@@ -136,39 +159,4 @@ func (h *handler) transitionBatch(w http.ResponseWriter, r *http.Request, ack bo
 		return
 	}
 	core.WriteJSON(w, http.StatusOK, json.RawMessage(result))
-}
-
-// applyReceipt marks one of the bound worker's messages seen or acknowledged,
-// with the same rules and event as the single-message call.
-func applyReceipt(ctx context.Context, tx *sql.Tx, scope core.Scope, id string, ack bool) (bool, error) {
-	var conversationID, recipient, origin string
-	if err := tx.QueryRowContext(ctx, "SELECT conversation_id,recipient_worker_id,origin_kind FROM inbox_messages WHERE project_id=? AND id=?", scope.ProjectID, id).Scan(&conversationID, &recipient, &origin); err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return false, core.Fail("not_found", "A listed message is unavailable: "+id, http.StatusNotFound)
-		}
-		return false, err
-	}
-	if recipient != scope.WorkerID {
-		return false, core.Fail("forbidden", "Only the message recipient can change receipt state: "+id, http.StatusForbidden)
-	}
-	var seen, acknowledged bool
-	var revision int64
-	if err := tx.QueryRowContext(ctx, "SELECT seen,acknowledged,revision FROM inbox_recipient_state WHERE project_id=? AND message_id=? AND worker_id=?", scope.ProjectID, id, scope.WorkerID).Scan(&seen, &acknowledged, &revision); err != nil {
-		return false, err
-	}
-	if (ack && acknowledged) || (!ack && seen) {
-		return false, nil
-	}
-	if _, err := tx.ExecContext(ctx, "UPDATE inbox_recipient_state SET seen=1,acknowledged=?,revision=revision+1 WHERE project_id=? AND message_id=? AND worker_id=?", acknowledged || ack, scope.ProjectID, id, scope.WorkerID); err != nil {
-		return false, err
-	}
-	payload := map[string]string{"conversation_id": conversationID, "recipient_worker_id": scope.WorkerID}
-	if origin == "controller" {
-		payload["origin_kind"] = "controller"
-	}
-	outcome := "seen"
-	if ack {
-		outcome = "acknowledged"
-	}
-	return true, core.AppendEvent(ctx, tx, scope, "message."+outcome, id, revision+1, payload)
 }

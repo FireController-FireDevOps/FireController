@@ -1083,10 +1083,17 @@ export function inboxOriginReadPath(path: string, projectRoot: string): boolean 
   );
 }
 function validInboxItem(value: unknown, worker: string): value is InboxItem {
-  return conforms(value, 'InboxItem') && value.recipient_worker_id === worker;
+  return conforms(value, 'InboxItem') && value.recipient_worker_id === worker && validMessageKind(value);
 }
 function validMessage(value: unknown, conversation: string): value is Message {
-  return conforms(value, 'Message') && value.conversation_id === conversation;
+  return conforms(value, 'Message') && value.conversation_id === conversation && validMessageKind(value);
+}
+function validMessageKind(value: InboxItem | Message): boolean {
+  if (value.kind === 'report') return value.question_state === undefined && value.close_reason === undefined;
+  if (value.kind !== 'question' || value.origin_kind === 'controller') return false;
+  if (value.question_state === 'closed')
+    return boundedContentText(value.close_reason, 512) && /\P{White_Space}/u.test(value.close_reason);
+  return (value.question_state === 'open' || value.question_state === 'answered') && value.close_reason === undefined;
 }
 function validEvent(value: unknown, project: string, worker: string): value is MessageEvent {
   return (

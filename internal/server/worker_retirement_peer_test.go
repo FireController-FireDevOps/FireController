@@ -31,9 +31,9 @@ func TestWorkerRetirementForwardsPendingMessagesAndWakesRetirer(t *testing.T) {
 	}
 	defer retirer.Close()
 
-	send := func(body, reply string) client.Message {
+	send := func(body, reply, kind string) client.Message {
 		t.Helper()
-		input := map[string]any{"recipient_worker_id": target, "body": body}
+		input := map[string]any{"recipient_worker_id": target, "body": body, "kind": kind}
 		if reply != "" {
 			input["reply_to_message_id"] = reply
 		}
@@ -44,10 +44,12 @@ func TestWorkerRetirementForwardsPendingMessagesAndWakesRetirer(t *testing.T) {
 		}
 		return message
 	}
-	acked := send("Acknowledged history", "")
-	unread := send("Unread message", acked.ID)
-	seen := send("Read but unhandled", unread.ID)
+	acked := send("Acknowledged history", "", "report")
+	unread := send("Unread message", acked.ID, "report")
+	seen := send("Read but unanswered", unread.ID, "question")
+	readReport := send("Read report", seen.ID, "report")
 	retirementJSON(t, f, "POST", base+"/messages/"+seen.ID+"/seen", writer, target, map[string]any{}, 200)
+	retirementJSON(t, f, "POST", base+"/messages/"+readReport.ID+"/seen", writer, target, map[string]any{}, 200)
 	retirementJSON(t, f, "POST", base+"/messages/"+acked.ID+"/ack", writer, target, map[string]any{}, 200)
 
 	snapshot, err := retirer.InboxSnapshot(t.Context(), client.PageOptions{}, client.InboxFilter{})
@@ -91,8 +93,9 @@ func TestWorkerRetirementForwardsPendingMessagesAndWakesRetirer(t *testing.T) {
 		}
 	}
 	old, err := retirer.Inbox(t.Context(), client.PageOptions{}, client.InboxFilter{}, target)
-	if err != nil || len(old.Items) != 1 || old.Items[0].ID != acked.ID || !old.Items[0].Acknowledged || old.Items[0].Forwarded != nil {
-		t.Fatal("retired worker did not retain only acknowledged history", old, err)
+	if err != nil || len(old.Items) != 2 || old.Items[0].ID != acked.ID || !old.Items[0].Acknowledged || old.Items[0].Forwarded != nil ||
+		old.Items[1].ID != readReport.ID || !old.Items[1].Seen || old.Items[1].Forwarded != nil {
+		t.Fatal("retired worker did not retain handled history", old, err)
 	}
 	if err := inbox.ValidateSnapshot(t.Context(), f.store.DB()); err != nil {
 		t.Fatal("retirement forwarding invalidated snapshot", err)

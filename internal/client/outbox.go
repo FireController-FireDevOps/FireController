@@ -9,6 +9,9 @@ import (
 // its body or another worker's inbox. Reading never changes receipt state.
 type MessageDelivery struct {
 	OriginKind        MessageOrigin `json:"origin_kind,omitempty"`
+	Kind              string        `json:"kind"`
+	QuestionState     string        `json:"question_state,omitempty"`
+	CloseReason       string        `json:"close_reason,omitempty"`
 	ID                string        `json:"id"`
 	SenderWorkerID    string        `json:"sender_worker_id"`
 	RecipientWorkerID string        `json:"recipient_worker_id"`
@@ -44,7 +47,7 @@ func (c *Client) Outbox(ctx context.Context, options PageOptions, filter InboxFi
 		return Page[InboxItem]{}, invalidResponse()
 	}
 	for _, item := range value.Items {
-		if item.OriginKind != "" || !validID(item.ID) || !validID(item.ConversationID) || item.SenderWorkerID != worker || !validID(item.RecipientWorkerID) || !utf8.ValidString(item.Preview) || utf8.RuneCountInString(item.Preview) > 160 || item.PreviewTruncated && utf8.RuneCountInString(item.Preview) != 160 || item.Acknowledged && !item.Seen || !validTimestamp(item.CreatedAt) || filter.Unread && item.Seen || filter.Unacknowledged && item.Acknowledged {
+		if !validMessageLifecycle(item.Kind, item.QuestionState, item.CloseReason, item.OriginKind) || item.OriginKind != "" || !validID(item.ID) || !validID(item.ConversationID) || item.SenderWorkerID != worker || !validID(item.RecipientWorkerID) || !utf8.ValidString(item.Preview) || utf8.RuneCountInString(item.Preview) > 160 || item.PreviewTruncated && utf8.RuneCountInString(item.Preview) != 160 || item.Acknowledged && !item.Seen || !validTimestamp(item.CreatedAt) || filter.Unread && item.Seen || filter.Unacknowledged && item.Acknowledged {
 			return Page[InboxItem]{}, invalidResponse()
 		}
 	}
@@ -61,7 +64,7 @@ func (c *Client) MessageDelivery(ctx context.Context, id string) (MessageDeliver
 	if err := c.get(ctx, c.projectPath("messages", id, "delivery"), nil, true, &value); err != nil {
 		return MessageDelivery{}, err
 	}
-	if value.ID != id || !validMessageOrigin(value.OriginKind, value.SenderWorkerID) || !validID(value.RecipientWorkerID) || value.Acknowledged && !value.Seen {
+	if !validMessageLifecycle(value.Kind, value.QuestionState, value.CloseReason, value.OriginKind) || value.ID != id || !validMessageOrigin(value.OriginKind, value.SenderWorkerID) || !validID(value.RecipientWorkerID) || value.Acknowledged && !value.Seen {
 		return MessageDelivery{}, invalidResponse()
 	}
 	return value, nil

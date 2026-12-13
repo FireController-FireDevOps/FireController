@@ -8,6 +8,17 @@ import (
 	"time"
 )
 
+// WriteAfterRead settles an implicit receipt using the request's current
+// write authority. The operation is naturally idempotent and has no replay key.
+func (s *Store) WriteAfterRead(ctx context.Context, scope Scope, fn func(context.Context, *sql.Tx) error) error {
+	return s.BackgroundWrite(ctx, func(ctx context.Context, tx *sql.Tx) error {
+		if err := s.authorize(ctx, tx, scope, "write"); err != nil {
+			return err
+		}
+		return fn(ctx, tx)
+	})
+}
+
 // BackgroundWrite is the bounded transaction boundary for trusted in-process
 // supervisors. It does not authenticate a user or manufacture a user receipt.
 // A domain must recheck its retained actor/configuration before external work.

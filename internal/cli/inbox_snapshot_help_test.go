@@ -44,7 +44,7 @@ func TestInboxSnapshotHelpOfflineWithoutCredentials(t *testing.T) {
 			if code != ExitSuccess || stderr.Len() != 0 || stdout.Len() > 2048 || json.Unmarshal(stdout.Bytes(), &help) != nil || len(help.Required) != 0 || len(help.Optional) != 6 || help.Documentation != "docs/message-events.md" {
 				t.Fatalf("offline help failed: %v code%d out%s err%s", args, code, &stdout, &stderr)
 			}
-			for _, text := range []string{"pending, unacknowledged", "seen-but-unhandled", "event_cursor", "inbox.cursor", "same filters", "acknowledgment"} {
+			for _, text := range []string{"pending messages", "open questions", "event_cursor", "inbox.cursor", "same filters", "acknowledgment"} {
 				if !strings.Contains(stdout.String(), text) {
 					t.Fatalf("help omits %q", text)
 				}

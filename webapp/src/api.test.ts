@@ -4,6 +4,7 @@ import { Api, ApiError, responseGuardBytes, validateMessageEventPage } from './a
 const project = { id: 'project_one', name: 'Test project', github_repository_id: 123, repository: 'owner/repository' };
 const worker = { id: 'worker_one', project_id: 'project_one', name: 'Builder' };
 const inboxItem = {
+  kind: 'report',
   id: 'msg_one',
   conversation_id: 'conv_one',
   sender_worker_id: 'worker_two',
@@ -35,6 +36,7 @@ const job = {
   updated_at: '2026-10-15T12:00:00Z',
 };
 const message = {
+  kind: 'report',
   id: 'msg_one',
   conversation_id: 'conv_one',
   sender_worker_id: 'worker_two',

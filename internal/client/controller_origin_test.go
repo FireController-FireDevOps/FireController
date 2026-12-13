@@ -83,7 +83,7 @@ func TestControllerOriginClientActualReadsEventsAndOneWayReply(t *testing.T) {
 }
 
 func TestControllerOriginClientRejectsIncompleteOrForgedUnion(t *testing.T) {
-	base := `{"id":"message-one","conversation_id":"conversation-one","sender_worker_id":"","recipient_worker_id":"recipient-one","body":"notice","created_at":"2026-11-02T00:00:00Z"}`
+	base := `{"id":"message-one","kind":"report","conversation_id":"conversation-one","sender_worker_id":"","recipient_worker_id":"recipient-one","body":"notice","created_at":"2026-11-02T00:00:00Z"}`
 	for name, field := range map[string]string{"missing": "", "null": `,"origin_kind":null`, "empty": `,"origin_kind":""`, "other": `,"origin_kind":"other"`, "worker": `,"origin_kind":"worker"`, "reply": `,"origin_kind":"controller","reply_to_message_id":"other"`, "impersonated": `,"origin_kind":"controller"`} {
 		t.Run(name, func(t *testing.T) {
 			raw := strings.TrimSuffix(base, "}") + field + "}"

@@ -172,6 +172,9 @@ type receipt struct {
 	Outcome        string `json:"outcome"`
 }
 type item struct {
+	Kind              string `json:"kind"`
+	QuestionState     string `json:"question_state"`
+	CloseReason       string `json:"close_reason"`
 	ID                string `json:"id"`
 	ConversationID    string `json:"conversation_id"`
 	SenderWorkerID    string `json:"sender_worker_id"`
@@ -357,7 +360,7 @@ func TestRetryReceiptsAndRecipientOnlyState(t *testing.T) {
 func TestConversationAndInboxPagingFilterBeforeLimit(t *testing.T) {
 	f := setup(t)
 	root := f.send(f.a, f.clientA, f.sender, f.recipient, "root synthetic message", "", "")
-	second := f.send(f.a, f.clientA, f.sender, f.recipient, "second synthetic message", root.ID, "")
+	second := f.sendQuestion(f.sender, f.recipient, root.ID)
 	third := f.send(f.a, f.clientA, f.sender, f.recipient, strings.Repeat("雪", inbox.PreviewRunes+10), second.ID, "")
 	fourth := f.send(f.a, f.clientA, f.recipient, f.sender, "reverse synthetic reply", root.ID, "")
 	for _, sent := range []receipt{second, third, fourth} {

@@ -18,7 +18,7 @@ func TestMessageReadPreservesFullBodyAndReceiptState(t *testing.T) {
 		w := f.request("GET", f.path(f.a, "messages/"+reply.ID), f.readonly, worker, "", nil)
 		decode(t, w, http.StatusOK, &fields)
 		createdAt, ok := fields["created_at"].(string)
-		if len(fields) != 7 || fields["id"] != reply.ID || fields["conversation_id"] != root.ConversationID || fields["sender_worker_id"] != f.recipient || fields["recipient_worker_id"] != f.sender || fields["reply_to_message_id"] != root.ID || fields["body"] != body || !ok || createdAt == "" {
+		if len(fields) != 8 || fields["kind"] != "report" || fields["id"] != reply.ID || fields["conversation_id"] != root.ConversationID || fields["sender_worker_id"] != f.recipient || fields["recipient_worker_id"] != f.sender || fields["reply_to_message_id"] != root.ID || fields["body"] != body || !ok || createdAt == "" {
 			t.Fatalf("incorrect selected message shape: keys=%d", len(fields))
 		}
 	}
@@ -32,7 +32,7 @@ func TestMessageReadPreservesFullBodyAndReceiptState(t *testing.T) {
 	}
 	var rootFields map[string]any
 	decode(t, f.request("GET", f.path(f.a, "messages/"+root.ID), f.readonly, "", "", nil), http.StatusOK, &rootFields)
-	if _, ok := rootFields["reply_to_message_id"]; ok || len(rootFields) != 6 {
+	if _, ok := rootFields["reply_to_message_id"]; ok || len(rootFields) != 7 {
 		t.Fatal("root message must retain existing optional reply field semantics")
 	}
 }

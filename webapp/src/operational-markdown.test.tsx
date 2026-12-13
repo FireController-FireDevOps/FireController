@@ -100,6 +100,7 @@ function renderConversation(
   client.setQueryData([...key, 'thread', 'conversation_one', ''], {
     items: [
       {
+        kind: 'report',
         id: 'message_one',
         conversation_id: 'conversation_one',
         sender_worker_id: 'worker_sender',
@@ -113,6 +114,7 @@ function renderConversation(
   client.setQueryData([...key, 'inbox', ''], {
     items: [
       {
+        kind: 'report',
         id: 'message_one',
         conversation_id: 'conversation_one',
         sender_worker_id: 'worker_sender',

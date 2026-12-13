@@ -20,7 +20,7 @@ func TestInboxListHelpIsOfflineAndExplainsPendingDiscovery(t *testing.T) {
 		if code != ExitSuccess || stderr.Len() != 0 || stdout.Len() > 2048 || json.Unmarshal(stdout.Bytes(), &help) != nil || len(help.Required) != 0 || len(help.Optional) != 7 {
 			t.Fatalf("offline list help: code=%d stdout=%s stderr=%s", code, &stdout, &stderr)
 		}
-		for _, text := range []string{"oldest-first", "insertion order", "--newest", "seen-but-unhandled", "--unread", "same filters", "inbox snapshot", "event_cursor", "acknowledgment", "--worker", "same-project", "same worker"} {
+		for _, text := range []string{"oldest-first", "insertion order", "--newest", "open questions", "--unread", "same filters", "inbox snapshot", "event_cursor", "acknowledgment", "--worker", "same-project", "same worker"} {
 			if !strings.Contains(stdout.String(), text) {
 				t.Fatalf("list help omits %q", text)
 			}

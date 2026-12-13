@@ -4,6 +4,7 @@ import { Api, inboxOriginReadPath, validateMessageEventPage } from './api';
 const project = { id: 'project_one', name: 'Project', github_repository_id: 1, repository: 'synthetic/project' };
 const at = '2026-10-15T12:00:00Z';
 const item = {
+  kind: 'report',
   origin_kind: 'controller',
   id: 'message_one',
   conversation_id: 'conversation_one',
@@ -16,6 +17,7 @@ const item = {
   created_at: at,
 };
 const message = {
+  kind: 'report',
   origin_kind: 'controller',
   id: item.id,
   conversation_id: item.conversation_id,
@@ -111,6 +113,28 @@ describe('Controller inbox origin', () => {
     delete (worker as Partial<typeof message>).origin_kind;
     vi.stubGlobal('fetch', async () => json({ ...conversation, items: [worker] }));
     expect((await api.thread(item.conversation_id)).items[0]).toEqual(worker);
+  });
+  it('validates question state and keeps an explicit close reason in the conversation', async () => {
+    const api = await connected();
+    const { origin_kind: _origin, ...base } = message;
+    const question = {
+      ...base,
+      sender_worker_id: 'worker_two',
+      kind: 'question',
+      question_state: 'closed',
+      close_reason: 'The deployment was superseded.',
+    };
+    vi.stubGlobal('fetch', async () => json({ ...conversation, items: [question] }));
+    expect((await api.thread(item.conversation_id)).items).toEqual([question]);
+    for (const invalid of [
+      { ...question, close_reason: undefined },
+      { ...question, close_reason: '' },
+      { ...question, question_state: 'open' },
+      { ...question, kind: 'report' },
+    ]) {
+      vi.stubGlobal('fetch', async () => json({ ...conversation, items: [invalid] }));
+      await expect(api.thread(item.conversation_id)).rejects.toMatchObject({ code: 'invalid_response' });
+    }
   });
   it('keeps normal recipient seen/ack requests and cookie authority for Controller messages', async () => {
     const api = await connected(true);

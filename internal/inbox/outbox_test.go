@@ -24,7 +24,7 @@ func delivery(t *testing.T, f *fixture, id string) map[string]any {
 func TestOutboxDiscoveryAndSelectedDeliveryKeepRecipientStateExplicit(t *testing.T) {
 	f := setup(t)
 	first := f.send(f.a, f.clientA, f.sender, f.recipient, strings.Repeat("é", 161), "", "")
-	seen := f.send(f.a, f.clientA, f.sender, f.recipient, "seen but not handled", "", "")
+	seen := f.sendQuestion(f.sender, f.recipient, "")
 	handled := f.send(f.a, f.clientA, f.sender, f.recipient, "handled", "", "")
 	f.send(f.a, f.clientA, f.recipient, f.sender, "incoming reply", first.ID, "")
 	f.send(f.b, f.clientB, f.bSender, f.bRecipient, "foreign outgoing", "", "")
@@ -54,7 +54,11 @@ func TestOutboxDiscoveryAndSelectedDeliveryKeepRecipientStateExplicit(t *testing
 		seen, acknowledged bool
 	}{{first.ID, false, false}, {seen.ID, true, false}, {handled.ID, true, true}} {
 		value := delivery(t, f, pair.id)
-		if len(value) != 5 || value["id"] != pair.id || value["sender_worker_id"] != f.sender || value["recipient_worker_id"] != f.recipient || value["seen"] != pair.seen || value["acknowledged"] != pair.acknowledged {
+		wantKind, fields := "report", 6
+		if pair.id == seen.ID {
+			wantKind, fields = "question", 7
+		}
+		if len(value) != fields || value["kind"] != wantKind || value["id"] != pair.id || value["sender_worker_id"] != f.sender || value["recipient_worker_id"] != f.recipient || value["seen"] != pair.seen || value["acknowledged"] != pair.acknowledged {
 			t.Fatal("selected receipt must be compact and complete", value)
 		}
 	}

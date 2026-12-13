@@ -28,7 +28,7 @@ func pendingContextScope(t *testing.T, f *fixture) core.Scope {
 
 func TestPendingContextSharesCallerSnapshotAndFollowingEventReplay(t *testing.T) {
 	f := setup(t)
-	first := f.send(f.a, f.clientA, f.sender, f.recipient, "before snapshot", "", "")
+	first := f.sendQuestion(f.sender, f.recipient, "")
 	f.transition(f.a, f.clientA, f.recipient, first.ID, "seen", "")
 	scope := pendingContextScope(t, f)
 	var pending inbox.PendingPage

@@ -27,6 +27,7 @@ type mutationInvocation struct {
 	pause                    client.ReplaceWorkerPauseRequest
 	roleBrief                client.ReplaceRoleBriefRequest
 	messageIDs               []string
+	closeReason              string
 	throughID                string
 	batch                    bool
 	reviewRoute              client.ReviewRouteRequest
@@ -96,14 +97,17 @@ func parseMutation(command, operation string, args []string) (*mutationInvocatio
 	call := &mutationInvocation{operation: command + " " + operation}
 	allowed := map[string]bool{"--key": true}
 	switch call.operation {
-	case "inbox ack", "inbox seen":
+	case "inbox ack":
+		allowed["--close-reason"] = true
+		fallthrough
+	case "inbox seen":
 		allowed["--through"] = true
 	case "jobs create":
 		for _, flag := range []string{"--title", "--brief", "--brief-file", "--worker", "--status"} {
 			allowed[flag] = true
 		}
 	case "inbox send":
-		for _, flag := range []string{"--to", "--body", "--body-file", "--reply-to"} {
+		for _, flag := range []string{"--to", "--body", "--body-file", "--reply-to", "--kind"} {
 			allowed[flag] = true
 		}
 	}
@@ -124,7 +128,7 @@ func parseMutation(command, operation string, args []string) (*mutationInvocatio
 		}
 		if !assigned {
 			i++
-			if i >= len(args) || (call.operation == "inbox ack" && strings.HasPrefix(args[i], "-")) {
+			if i >= len(args) || (call.operation == "inbox ack" && flag != "--close-reason" && strings.HasPrefix(args[i], "-")) {
 				return nil, false
 			}
 			value = args[i]
@@ -159,6 +163,15 @@ func parseMutation(command, operation string, args []string) (*mutationInvocatio
 			call.id = positions[0]
 		}
 	} else if len(positions) != 0 {
+		return nil, false
+	}
+	if reason, present := values["--close-reason"]; present {
+		if call.batch || !client.ValidCloseReason(reason) {
+			return nil, false
+		}
+		call.closeReason = strings.TrimSpace(reason)
+	}
+	if kind, present := values["--kind"]; present && !client.ValidMessageKind(kind) {
 		return nil, false
 	}
 	if title, present := values["--title"]; present && (strings.TrimSpace(title) == "" || len(strings.TrimSpace(title)) > 240) {
@@ -213,7 +226,7 @@ func parseMutation(command, operation string, args []string) (*mutationInvocatio
 		if reply, present := values["--reply-to"]; present && !validResourceID(reply) {
 			return nil, false
 		}
-		call.send = client.SendMessageRequest{RecipientWorkerID: values["--to"], Body: values["--body"], ReplyToMessageID: values["--reply-to"]}
+		call.send = client.SendMessageRequest{RecipientWorkerID: values["--to"], Body: values["--body"], ReplyToMessageID: values["--reply-to"], Kind: values["--kind"]}
 	}
 	return call, true
 }
@@ -282,6 +295,9 @@ func executeMutation(ctx context.Context, service *client.Client, call *mutation
 	default:
 		if call.batch {
 			return service.MarkMessages(ctx, call.key, true, call.messageIDs, call.throughID)
+		}
+		if call.closeReason != "" {
+			return service.CloseQuestion(ctx, call.key, call.id, call.closeReason)
 		}
 		return service.Acknowledge(ctx, call.key, call.id)
 	}

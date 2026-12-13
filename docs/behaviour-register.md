@@ -193,8 +193,14 @@ Add an entry when Ben decides how something should behave. Keep it to: what the 
 
 ### B27 Inbox reminders use the worker's existing wake
 
-- **Rule.** Revisit unacknowledged inbox messages after an hour and every four hours thereafter. Coalesce reminder and arrival attention into one wake and build the digest at delivery. The acting worker’s CLI and MCP inbox lists start with the same pending summary line. [Worker wakes](worker-wake.md#wake-rule) owns the wake contract.
+- **Rule.** Revisit pending inbox messages after an hour and every four hours thereafter. Coalesce reminder and arrival attention into one wake and build the digest at delivery. The acting worker’s CLI and MCP inbox lists start with the same pending summary line. [Worker wakes](worker-wake.md#wake-rule) owns the wake contract.
 - **Pinned by.** `TestInboxReminderCoalescesAndStopsOnAcknowledgment`, `TestWakeDigestUsesCurrentPendingInboxAndGroupsNotices`, `TestRemoteConnectorEvents` and `TestPendingInboxDefaultsFindUnhandledBehindHandledHistory`.
+
+### Reports clear on read and questions stay open until resolved
+
+- **Rule.** A recipient's [worker report](local-api.md#durable-messages) clears when read. Questions remain pending until the recipient answers in the thread or closes them as obsolete with a reason. Bulk receipt operations skip open questions. The inbox and wake summaries count open questions separately.
+- **Origin.** Ben, 13 Dec 2026.
+- **Pinned by.** `TestMessageKindLifecycle` and `TestMCPMessageKindRoundTrip`.
 
 ### B28 Schema changes make a fresh managed backup due at startup
 

@@ -147,9 +147,9 @@ func TestBoundReadsPreservePrefixHeadersQueriesAndTypedFields(t *testing.T) {
 			if r.URL.Query().Get("unread") != "true" || r.URL.Query().Get("unacknowledged") != "true" {
 				t.Error("inbox filters changed")
 			}
-			write(w, 200, client.Page[client.InboxItem]{Items: []client.InboxItem{{ID: "message-one", ConversationID: "conversation-one", SenderWorkerID: "sender-one", RecipientWorkerID: "worker-one", Preview: "compact preview", PreviewTruncated: true, CreatedAt: job.CreatedAt}}})
+			write(w, 200, client.Page[client.InboxItem]{Items: []client.InboxItem{{ID: "message-one", Kind: "report", ConversationID: "conversation-one", SenderWorkerID: "sender-one", RecipientWorkerID: "worker-one", Preview: "compact preview", PreviewTruncated: true, CreatedAt: job.CreatedAt}}})
 		case prefix + "/conversations/conversation-one":
-			write(w, 200, client.ConversationPage{ConversationID: "conversation-one", RootMessageID: "message-one", Items: []client.Message{{ID: "message-one", ConversationID: "conversation-one", SenderWorkerID: "sender-one", RecipientWorkerID: "worker-one", Body: "  full immutable body\n", CreatedAt: job.CreatedAt}}})
+			write(w, 200, client.ConversationPage{ConversationID: "conversation-one", RootMessageID: "message-one", Items: []client.Message{{ID: "message-one", Kind: "report", ConversationID: "conversation-one", SenderWorkerID: "sender-one", RecipientWorkerID: "worker-one", Body: "  full immutable body\n", CreatedAt: job.CreatedAt}}})
 		default:
 			t.Errorf("prefix/path escaped binding: %s", r.URL.Path)
 			write(w, 404, map[string]string{})

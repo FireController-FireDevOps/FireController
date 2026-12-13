@@ -176,8 +176,8 @@ func (c *Client) inboxPage(ctx context.Context, options PageOptions, filter Inbo
 		return InboxListPage{}, err
 	}
 	if !validPage(Page[InboxItem]{value.Items, value.Cursor, value.HasMore}, options) ||
-		withSummary && (!cleanText(value.Summary, 4096) || strings.ContainsAny(value.Summary, "\r\n")) ||
-		!withSummary && value.Summary != "" {
+		withSummary && (!cleanText(value.Summary, 4096) || strings.ContainsAny(value.Summary, "\r\n") || value.OpenQuestions < 0) ||
+		!withSummary && (value.Summary != "" || value.OpenQuestions != 0) {
 		return InboxListPage{}, invalidResponse()
 	}
 	for _, item := range value.Items {
@@ -193,7 +193,7 @@ func (c *Client) validInboxItem(item InboxItem, filter InboxFilter, selectedWork
 	if len(selectedWorker) > 0 {
 		worker = selectedWorker[0]
 	}
-	return validID(item.ID) && validID(item.ConversationID) && validMessageOrigin(item.OriginKind, item.SenderWorkerID) && item.RecipientWorkerID == worker && utf8.RuneCountInString(item.Preview) <= 160 && !(item.Acknowledged && !item.Seen) && cleanText(item.CreatedAt, 64) && (!filter.Unread || !item.Seen) && (!filter.Unacknowledged || !item.Acknowledged) && validInboxAttention(item, filter) && validRetirementForward(item.Forwarded, item.RecipientWorkerID)
+	return validMessageLifecycle(item.Kind, item.QuestionState, item.CloseReason, item.OriginKind) && validID(item.ID) && validID(item.ConversationID) && validMessageOrigin(item.OriginKind, item.SenderWorkerID) && item.RecipientWorkerID == worker && utf8.RuneCountInString(item.Preview) <= 160 && !(item.Acknowledged && !item.Seen) && cleanText(item.CreatedAt, 64) && (!filter.Unread || !item.Seen) && (!filter.Unacknowledged || !item.Acknowledged) && validInboxAttention(item, filter) && validRetirementForward(item.Forwarded, item.RecipientWorkerID)
 }
 
 func validRetirementForward(forward *RetirementForward, recipient string) bool {
@@ -224,7 +224,7 @@ func (c *Client) Conversation(ctx context.Context, id string, options PageOption
 		if item.OriginKind == "controller" && (len(value.Items) != 1 || value.HasMore || item.ID != value.RootMessageID || item.ReplyToMessageID != "") {
 			return ConversationPage{}, invalidResponse()
 		}
-		if !validRetirementForward(item.Forwarded, item.RecipientWorkerID) || !validID(item.ID) || item.ConversationID != id || !validMessageOrigin(item.OriginKind, item.SenderWorkerID) || !validID(item.RecipientWorkerID) || item.ReplyToMessageID != "" && !validID(item.ReplyToMessageID) || strings.TrimSpace(item.Body) == "" || len(item.Body) > 16<<10 || !cleanText(item.CreatedAt, 64) {
+		if !validMessageLifecycle(item.Kind, item.QuestionState, item.CloseReason, item.OriginKind) || !validRetirementForward(item.Forwarded, item.RecipientWorkerID) || !validID(item.ID) || item.ConversationID != id || !validMessageOrigin(item.OriginKind, item.SenderWorkerID) || !validID(item.RecipientWorkerID) || item.ReplyToMessageID != "" && !validID(item.ReplyToMessageID) || strings.TrimSpace(item.Body) == "" || len(item.Body) > 16<<10 || !cleanText(item.CreatedAt, 64) {
 			return ConversationPage{}, invalidResponse()
 		}
 	}

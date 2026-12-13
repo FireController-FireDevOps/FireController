@@ -20,13 +20,13 @@ import (
 )
 
 // This exercises the agent-facing defaults against old handled traffic, rather
-// than asserting a parser boolean in isolation. Seen work is still pending work.
+// than asserting a parser boolean in isolation. Seen questions are still pending work.
 func TestPendingInboxDefaultsFindUnhandledBehindHandledHistory(t *testing.T) {
 	f := mutationFixture(t)
 	base := "/api/v1/projects/" + f.project
-	send := func(key, body string) string {
+	send := func(key, body, kind string) string {
 		t.Helper()
-		encoded, err := json.Marshal(map[string]string{"recipient_worker_id": f.recipient, "body": body})
+		encoded, err := json.Marshal(map[string]string{"recipient_worker_id": f.recipient, "body": body, "kind": kind})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -34,19 +34,19 @@ func TestPendingInboxDefaultsFindUnhandledBehindHandledHistory(t *testing.T) {
 	}
 	var archived []string
 	for i := 0; i < 25; i++ {
-		id := send(fmt.Sprintf("handled-%d", i), fmt.Sprintf("Already handled %d", i))
+		id := send(fmt.Sprintf("handled-%d", i), fmt.Sprintf("Already handled %d", i), "report")
 		apiRequest(t, f.handler, "POST", base+"/messages/"+id+"/ack", f.admin, fmt.Sprintf("ack-%d", i), f.recipient, `{}`, 200)
 		archived = append(archived, id)
 	}
 	seenBody := "Seen but unfinished: " + strings.Repeat("important full instructions ", 40)
-	seen := send("seen-unhandled", seenBody)
+	seen := send("seen-unhandled", seenBody, "question")
 	apiRequest(t, f.handler, "POST", base+"/messages/"+seen+"/seen", f.admin, "mark-seen-only", f.recipient, `{}`, 200)
 	old := time.Now().Add(-14*time.Hour - 5*time.Minute).UTC().Format(time.RFC3339Nano)
 	if _, err := f.store.DB().Exec(`UPDATE inbox_messages SET created_at=? WHERE id=?`, old, seen); err != nil {
 		t.Fatal(err)
 	}
 	unreadBody := "Unread coordination: " + strings.Repeat("another complete body ", 40)
-	unread := send("unread-unhandled", unreadBody)
+	unread := send("unread-unhandled", unreadBody, "report")
 
 	var requests, writes atomic.Int64
 	service := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -115,10 +115,10 @@ func TestPendingInboxDefaultsFindUnhandledBehindHandledHistory(t *testing.T) {
 		t.Fatal("usage skill recommendation is not an inbox-list command")
 	}
 	t.Run("summary-precedes-a-filtered-page", func(t *testing.T) {
-		want := "2 pending, 1 over 1h, oldest 14h from Sender: " + fmt.Sprintf("%q", strings.TrimSpace(seenBody[:160]))
+		want := "oldest 14h from Sender: " + fmt.Sprintf("%q", strings.TrimSpace(seenBody[:160]))
 		assertSummary := func(page client.InboxListPage) {
 			t.Helper()
-			if page.Summary != want || len(page.Items) != 1 || page.Items[0].ID != unread {
+			if !strings.Contains(page.Summary, "1 open question") || !strings.Contains(page.Summary, "2 pending, 1 over 1h") || !strings.Contains(page.Summary, want) || page.OpenQuestions != 1 || len(page.Items) != 1 || page.Items[0].ID != unread {
 				t.Fatalf("pending summary was scoped to the page or filter: %+v", page)
 			}
 		}
@@ -249,8 +249,12 @@ func TestPendingInboxDefaultsFindUnhandledBehindHandledHistory(t *testing.T) {
 			t.Fatal("typed-client zero filter changed", page, err)
 		}
 	})
-	if after := readState(); after != before || writes.Load() != 0 || f.providers.Load() != 1 {
-		t.Fatalf("coordination reads mutated durable receipts or contacted providers: before=%+v after=%+v writes=%d providers=%d", before, after, writes.Load(), f.providers.Load())
+	expected := before
+	expected.events++
+	expected.seen++
+	expected.revisions++
+	if after := readState(); after != expected || writes.Load() != 0 || f.providers.Load() != 1 {
+		t.Fatalf("coordination reads changed more than the selected report: expected=%+v after=%+v writes=%d providers=%d", expected, after, writes.Load(), f.providers.Load())
 	}
 	if requests.Load() == 0 {
 		t.Fatal("proof did not exercise loopback HTTP")

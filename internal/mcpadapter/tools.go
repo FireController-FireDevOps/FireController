@@ -100,6 +100,7 @@ type arguments struct {
 	key                        string
 	create                     client.CreateJobRequest
 	send                       client.SendMessageRequest
+	closeReason                string
 	patch                      client.UpdateJobRequest
 	checklist                  client.ReplaceChecklistRequest
 	checklistItem              client.UpdateChecklistItemRequest
@@ -217,6 +218,7 @@ func connectorToolServer(stdioBinding profile.Binding, remote *remoteMCP, multiP
 			panic("mcpadapter: missing permission for " + tool.name)
 		}
 		write := settingWrite(tool.name) || healthWrite(tool.name) || reviewSchedulingWrite(tool.name) || projectMapWrite(tool.name) || trackingWrite(tool.name) || noteWrite(tool.name) || tool.name == "worker_pause_replace" || tool.name == "worker_wake_location_claim" || tool.name == "worker_role_replace" || tool.name == "project_role_set" || checkpointWrite(tool.name) || mutationTool(tool.name) || tool.name == "review_request" || tool.name == "review_source_refresh"
+		write = write || tool.name == "inbox_thread" || tool.name == "inbox_message_read"
 		if policy.ReadOnly == write {
 			panic("mcpadapter: mismatched read-only annotation for " + tool.name)
 		}
@@ -602,7 +604,11 @@ func connectorToolServer(stdioBinding profile.Binding, remote *remoteMCP, multiP
 				case "inbox_seen":
 					value, err = service.MarkSeen(ctx, args.key, args.id)
 				case "inbox_ack":
-					value, err = service.Acknowledge(ctx, args.key, args.id)
+					if args.closeReason != "" {
+						value, err = service.CloseQuestion(ctx, args.key, args.id, args.closeReason)
+					} else {
+						value, err = service.Acknowledge(ctx, args.key, args.id)
+					}
 				}
 			}
 			if connector != nil {

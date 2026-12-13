@@ -308,7 +308,7 @@ export function RecipientActions({ item }: { item: InboxItem }) {
           {seen.busy ? 'Recording…' : seen.locked ? 'Retry exact seen' : 'Mark seen'}
         </button>
       )}
-      {(!item.acknowledged || ack.locked) && (
+      {item.kind !== 'question' && (!item.acknowledged || ack.locked) && (
         <button type="button" disabled={ack.busy || ack.done} onClick={() => void ack.run({ worker, id: item.id })}>
           {ack.busy ? 'Recording…' : ack.locked ? 'Retry exact acknowledgement' : 'Acknowledge'}
         </button>

@@ -31,7 +31,7 @@ func TestMessageEventClientUsesBoundRoutesAndTypedPayloads(t *testing.T) {
 			if r.URL.Query().Get("unread") != "true" || r.URL.Query().Get("unacknowledged") != "true" || r.URL.Query().Get("limit") != "1" {
 				t.Errorf("snapshot query mismatch: %s", r.URL.RawQuery)
 			}
-			write(w, 200, map[string]any{"inbox": client.Page[client.InboxItem]{Items: []client.InboxItem{{ID: "message-one", ConversationID: "conversation-one", SenderWorkerID: "sender-one", RecipientWorkerID: "worker-one", Preview: "preview", CreatedAt: "2026-10-15T12:30:00Z"}}, HasMore: true, Cursor: "inbox-next"}, "event_cursor": "signed-snapshot"})
+			write(w, 200, map[string]any{"inbox": client.Page[client.InboxItem]{Items: []client.InboxItem{{ID: "message-one", Kind: "report", ConversationID: "conversation-one", SenderWorkerID: "sender-one", RecipientWorkerID: "worker-one", Preview: "preview", CreatedAt: "2026-10-15T12:30:00Z"}}, HasMore: true, Cursor: "inbox-next"}, "event_cursor": "signed-snapshot"})
 		case "/api/v1/projects/project-one/message-events":
 			if r.URL.Query().Get("include_assignments") != "true" || r.URL.Query().Get("cursor") != "signed-snapshot" || r.URL.Query().Get("limit") != "1" && r.URL.Query().Get("limit") != "" || r.URL.Query().Get("wait_ms") != "275" && r.URL.Query().Get("wait_ms") != "" {
 				t.Errorf("event query mismatch: %s", r.URL.RawQuery)
@@ -119,7 +119,7 @@ func TestInboxSnapshotClientRejectsMalformedPageAndCursor(t *testing.T) {
 	for _, body := range []string{
 		`{"inbox":{"items":[],"cursor":"","has_more":false},"event_cursor":""}`,
 		`{"inbox":{"items":null,"cursor":"","has_more":false},"event_cursor":"signed"}`,
-		`{"inbox":{"items":[{"id":"message-one","conversation_id":"conversation-one","sender_worker_id":"sender-one","recipient_worker_id":"other-worker","preview":"x","preview_truncated":false,"seen":false,"acknowledged":false,"created_at":"2026-10-15T12:30:00Z"}],"cursor":"","has_more":false},"event_cursor":"signed"}`,
+		`{"inbox":{"items":[{"id":"message-one","kind":"report","conversation_id":"conversation-one","sender_worker_id":"sender-one","recipient_worker_id":"other-worker","preview":"x","preview_truncated":false,"seen":false,"acknowledged":false,"created_at":"2026-10-15T12:30:00Z"}],"cursor":"","has_more":false},"event_cursor":"signed"}`,
 	} {
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if r.URL.Path == "/api/v1/instance" {

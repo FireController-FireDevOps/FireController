@@ -485,6 +485,11 @@ func (d *eventDispatcher) attentionPayload(ctx context.Context, sub core.Connect
 		more = " or more"
 	}
 	inboxSummary := fmt.Sprintf("%d pending, %d over 1h", digest.Pending, digest.OverHour)
+	if digest.OpenQuestions == 1 {
+		inboxSummary += ", 1 open question"
+	} else if digest.OpenQuestions > 1 {
+		inboxSummary += fmt.Sprintf(", %d open questions", digest.OpenQuestions)
+	}
 	if !digest.Oldest.IsZero() {
 		age := max(d.now().Sub(digest.Oldest), 0)
 		if age >= time.Hour {
@@ -494,6 +499,9 @@ func (d *eventDispatcher) attentionPayload(ctx context.Context, sub core.Connect
 		}
 	}
 	summary := fmt.Sprintf("FireController: %s. %d new message(s)%s and %d job(s) ready. Read them with inbox_list and jobs_assigned (project %s, as_worker %s).", inboxSummary, messages, more, jobs, project, sub.WorkerID)
+	if digest.OpenQuestions > 0 {
+		summary += " Answer open questions or close them as obsolete with a reason."
+	}
 	return map[string]any{"project": project, "project_id": sub.ProjectID, "worker_id": sub.WorkerID, "messages": messages, "jobs_ready": jobs,
 		"message_ids": messageIDs, "job_ids": jobIDs, "summary": summary}
 }
