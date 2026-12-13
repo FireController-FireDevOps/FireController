@@ -309,6 +309,10 @@ func remind(ctx context.Context, tx *sql.Tx, ops operators, now time.Time) error
 		}
 		due = append(due, issue)
 	}
+	if err = rows.Err(); err != nil {
+		rows.Close()
+		return err
+	}
 	if err = rows.Close(); err != nil {
 		return err
 	}

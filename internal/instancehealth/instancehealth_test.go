@@ -351,6 +351,33 @@ func TestControllerFaultReachesOperatorsFromAnyProject(t *testing.T) {
 	if w := f.do(http.MethodPut, report, reporter, worker, map[string]string{"state": "open", "detail": "another", "reference": "review_attempt_" + strings.Repeat("cd", 16)}); w.Code != http.StatusOK || len(pending(t, f.store, f.operator)) != before+2 {
 		t.Fatal("a different reference must be its own issue", w.Code, w.Body.String())
 	}
+
+	reportEpisode := func(state string) instancehealth.ReportResult {
+		t.Helper()
+		var out instancehealth.ReportResult
+		w := f.do(http.MethodPut, report, reporter, worker, map[string]string{"state": state, "reference": operation})
+		if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &out) != nil {
+			t.Fatal("report", w.Code, w.Body.String())
+		}
+		return out
+	}
+	first := reportEpisode("resolved")
+	if first.Issue == nil || first.Issue.State != "resolved" {
+		t.Fatal("first episode was not resolved", first)
+	}
+	if _, err := f.store.DB().ExecContext(t.Context(), "UPDATE instance_health_issues SET last_seen_at=? WHERE id=?",
+		core.ReceiptTimestamp(time.Now().Add(time.Hour)), first.Issue.ID); err != nil {
+		t.Fatal(err)
+	}
+	second := reportEpisode("open")
+	closed := reportEpisode("resolved")
+	if second.Issue == nil || closed.Issue == nil || second.Issue.ID == first.Issue.ID ||
+		closed.Issue.ID != second.Issue.ID || closed.Issue.State != "resolved" {
+		t.Fatal("the resolution receipt did not identify the issue just resolved", closed)
+	}
+	if unchanged := reportEpisode("resolved"); unchanged.Outcome != "unchanged" || unchanged.Issue != nil {
+		t.Fatal("the report should be unchanged when there is no open issue", unchanged)
+	}
 }
 
 func TestBootRetainsAndReportsThePreviousStartAcrossClockRollback(t *testing.T) {

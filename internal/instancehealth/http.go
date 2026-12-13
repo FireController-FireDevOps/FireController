@@ -174,6 +174,11 @@ func reportIssue(store *core.Store) http.HandlerFunc {
 				if err = resolve(ctx, tx, issue, stamp(now), "reported resolved"); err != nil {
 					return nil, err
 				}
+				resolved, err := scanIssue(tx.QueryRowContext(ctx, `SELECT `+issueColumns+` FROM instance_health_issues WHERE id=?`, issue.ID))
+				if err != nil {
+					return nil, err
+				}
+				return ReportResult{Outcome: body.State, Issue: &resolved}, nil
 			}
 			issue, err := scanIssue(tx.QueryRowContext(ctx, `SELECT `+issueColumns+` FROM instance_health_issues WHERE kind=? AND subject=? ORDER BY state='open' DESC,last_seen_at DESC LIMIT 1`, kind, subject))
 			if err != nil {
