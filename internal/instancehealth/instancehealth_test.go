@@ -114,7 +114,7 @@ func setup(t *testing.T) *fixture {
 
 func issues(t *testing.T, store *core.Store) map[string]instancehealth.Issue {
 	t.Helper()
-	rows, err := store.DB().Query(`SELECT kind,subject,severity,state,notified_at,reminders,last_push_at,occurrences FROM instance_health_issues`)
+	rows, err := store.DB().Query(`SELECT id,kind,subject,severity,state,notified_at,reminders,last_push_at,occurrences FROM instance_health_issues`)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -122,7 +122,7 @@ func issues(t *testing.T, store *core.Store) map[string]instancehealth.Issue {
 	out := map[string]instancehealth.Issue{}
 	for rows.Next() {
 		var i instancehealth.Issue
-		if err = rows.Scan(&i.Kind, &i.Subject, &i.Severity, &i.State, &i.NotifiedAt, &i.Reminders, &i.LastPushAt, &i.Occurrences); err != nil {
+		if err = rows.Scan(&i.ID, &i.Kind, &i.Subject, &i.Severity, &i.State, &i.NotifiedAt, &i.Reminders, &i.LastPushAt, &i.Occurrences); err != nil {
 			t.Fatal(err)
 		}
 		out[i.Name()+"/"+i.State] = i
@@ -242,11 +242,18 @@ func TestInstanceHealthLifecycle(t *testing.T) {
 	if p := got["backup_local/open"]; p.Severity != "critical" || p.LastPushAt != "" {
 		t.Fatal("critical local backup or push retry state wrong", p)
 	}
+	backupEpisodeID := got["backup_local/open"].ID
+	if backupEpisodeID == "" {
+		t.Fatal("critical backup episode has no retained ID")
+	}
 	if _, open := got["memory_high/open"]; open {
 		t.Fatal("memory warned before three high checks")
 	}
 	if err := m.Check(t.Context()); err != nil || pushes.Load() != 1 || issues(t, f.store)["backup_local/open"].LastPushAt == "" {
 		t.Fatal("push was not retried on the next check", err, pushes.Load())
+	}
+	if want := "FireController critical: backup_local (" + backupEpisodeID + ")|urgent"; lastTitle.Load() != want {
+		t.Fatalf("urgent push title = %v, want %q", lastTitle.Load(), want)
 	}
 	if err := m.Check(t.Context()); err != nil || pushes.Load() != 1 || issues(t, f.store)["backup_local/open"].Severity != "critical" {
 		t.Fatal("running retry should keep the critical issue and avoid a second push", err, pushes.Load())
@@ -269,7 +276,7 @@ func TestInstanceHealthLifecycle(t *testing.T) {
 	if got["backup_local/resolved"].State != "resolved" || got["unclean_restart/resolved"].State != "resolved" || got["memory_high/open"].Reminders != 1 {
 		t.Fatal("resolve or reminder wrong", got)
 	}
-	if pushes.Load() != 2 || lastTitle.Load() != "FireController cleared: backup_local ("+got["backup_local/resolved"].ID+")|default" {
+	if got["backup_local/resolved"].ID != backupEpisodeID || pushes.Load() != 2 || lastTitle.Load() != "FireController cleared: backup_local ("+backupEpisodeID+")|default" {
 		t.Fatal("clear push wrong", pushes.Load(), lastTitle.Load())
 	}
 	bodies := strings.Join(pending(t, f.store, f.operator), "\n")
