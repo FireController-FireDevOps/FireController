@@ -1,7 +1,6 @@
 package reviewexec
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -47,18 +46,19 @@ func TestIntegratedFullObservationAndGuidedImportKeepLongExecutionMembership(t *
 
 	readCurrent := func() (string, int64) {
 		t.Helper()
-		var queue, configured string
+		var configured, deliveryID, queue string
 		var rev int64
-		err := f.store.DB().QueryRowContext(context.Background(), `SELECT v.queue_json,
- json_extract(c.body_json,'$.queue'), w.revision FROM review_workspace w
+		if err := f.store.DB().QueryRowContext(t.Context(), `SELECT json_extract(body_json,'$.queue')
+ FROM review_execution_config WHERE project_id=? ORDER BY revision DESC LIMIT 1`, attemptProject).Scan(&configured); err != nil {
+			t.Fatalf("read latest Execution configuration: %v", err)
+		}
+		err := f.store.DB().QueryRowContext(t.Context(), `SELECT v.id,v.queue_json,w.revision FROM review_workspace w
  JOIN review_queue_snapshots s USING(project_id,snapshot_id)
  JOIN review_queue_versions v ON (v.project_id,v.id)=(s.project_id,s.queue_version)
- JOIN review_execution_config c ON c.project_id=w.project_id
- WHERE w.project_id=? AND v.id=json_extract(c.body_json,'$.queue')
- ORDER BY c.revision DESC LIMIT 1`, attemptProject).Scan(&queue, &configured, &rev)
+ WHERE w.project_id=?`, attemptProject).Scan(&deliveryID, &queue, &rev)
 		var readOrder []int64
-		if err != nil || configured == "" || json.Unmarshal([]byte(queue), &readOrder) != nil || !reflect.DeepEqual(order, readOrder) {
-			t.Fatalf("lost exact joint membership: id=%q, order=%q, err=%v", configured, queue, err)
+		if err != nil || configured == "" || configured != deliveryID || json.Unmarshal([]byte(queue), &readOrder) != nil || !reflect.DeepEqual(order, readOrder) {
+			t.Fatalf("lost exact joint membership: latest Execution=%q Delivery=%q order=%q err=%v", configured, deliveryID, queue, err)
 		}
 		return configured, rev
 	}
