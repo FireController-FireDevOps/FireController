@@ -196,7 +196,7 @@ try {
   deliveryFixture.jobs.unassigned = (await seedDelivery('POST', '/jobs', {title:'Unassigned parked work', brief:'Fixture brief.', worker_id:''}, 201)).id;
   await seedDelivery('PATCH', '/jobs/' + deliveryFixture.jobs.inspectorBlocked, {expected_revision:1, status:'blocked'});
   const parkedReason = 'Deferred until the next fixture window.';
-  await seedDelivery('PATCH', '/jobs/' + deliveryFixture.jobs.inspectorParked, {expected_revision:1, status:'parked', progress:{blocker:parkedReason}});
+  await seedDelivery('PATCH', '/jobs/' + deliveryFixture.jobs.inspectorParked, {expected_revision:1, status:'parked', add_blocker:{kind:'text', text:parkedReason}});
   await seedDelivery('PATCH', '/jobs/' + deliveryFixture.jobs.unassigned, {expected_revision:1, status:'parked'});
   await seedDelivery('PATCH', '/jobs/' + deliveryFixture.jobs.inspectorActive, {expected_revision:1, progress:{summary:'Earlier progress only.', next:'Earlier next step.'}});
   await seedDelivery('PATCH', '/jobs/' + deliveryFixture.jobs.inspectorActive, {expected_revision:2, progress:{summary:'Latest progress is visible.', next:'Continue from the latest progress.'}});
@@ -791,9 +791,8 @@ try {
   await expect(parkedJobRow.getByText('Parked reason', {exact:true})).toBeVisible();
   await expect(parkedJobRow).toContainText(parkedReason);
   await parkedJob.click();
-  const parkedProgress = page.getByRole('region', {name:'Job progress'});
-  await expect(parkedProgress.getByText('Parked reason:', {exact:true})).toBeVisible();
-  await expect(parkedProgress).toContainText(parkedReason);
+  const parkedBlockers = page.getByRole('region', {name:'Job blockers'});
+  await expect(parkedBlockers.getByText(parkedReason, {exact:true})).toBeVisible();
   await page.getByRole('link', {name:'Back to jobs'}).click();
   need(await page.locator('.sidebar').count() === 0);
   const completedJob = await write('POST', '/jobs', {title:'Completed job sentinel', brief:'Synthetic completed job', worker_id:config.worker}, 201);
