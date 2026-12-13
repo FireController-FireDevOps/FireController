@@ -377,7 +377,9 @@ func TestEventDispatcherDeliversAfterStoredSuppressedPageWithoutHint(t *testing.
 		r.Body.Close()
 		return &http.Response{StatusCode: http.StatusGone, Body: io.NopCloser(strings.NewReader(""))}, nil
 	})
-	if delivery.deliverPending(attemptCtx, current, pending) || calls != 2 {
+	secondCtx, cancelSecond := context.WithTimeout(ctx, time.Second)
+	defer cancelSecond()
+	if delivery.deliverPending(secondCtx, current, pending) || calls != 2 {
 		t.Fatalf("unchanged revision was not disposed after one terminal attempt: calls=%d", calls)
 	}
 	if _, found, err := store.ConnectorEventSubscription(ctx, current.Key()); err != nil || found {
@@ -451,5 +453,36 @@ func TestValidatedCallbackAddressesShareOneDialBudget(t *testing.T) {
 	})
 	if err != nil || conn != result || calls != 2 {
 		t.Fatalf("ordinary address fallback: calls=%d err=%v", calls, err)
+	}
+}
+
+type deadlineRecordingResponse struct {
+	*httptest.ResponseRecorder
+	deadlines []time.Time
+}
+
+func (w *deadlineRecordingResponse) SetWriteDeadline(at time.Time) error {
+	w.deadlines = append(w.deadlines, at)
+	return nil
+}
+
+func TestRemoteResponseSetsShortDeadlineBeforeEachOutput(t *testing.T) {
+	out := &deadlineRecordingResponse{ResponseRecorder: httptest.NewRecorder()}
+	scoped := privateRemoteResponse{out}
+	started := time.Now()
+	scoped.WriteHeader(http.StatusOK)
+	if _, err := scoped.Write([]byte("ordinary response")); err != nil {
+		t.Fatal(err)
+	}
+	if err := scoped.FlushError(); err != nil {
+		t.Fatal(err)
+	}
+	if len(out.deadlines) != 3 || out.Body.String() != "ordinary response" || !out.Flushed {
+		t.Fatal("ordinary response output or deadline missing")
+	}
+	for _, deadline := range out.deadlines {
+		if deadline.Before(started.Add(remoteWriteBudget)) || deadline.After(time.Now().Add(remoteWriteBudget)) {
+			t.Fatal("output deadline does not use its own short budget")
+		}
 	}
 }

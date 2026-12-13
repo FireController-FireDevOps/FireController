@@ -586,3 +586,29 @@ func TestRemoteConfigRequiresBrowserIPv6OriginSpelling(t *testing.T) {
 		t.Fatalf("browser-compatible IPv6 origins: %v", err)
 	}
 }
+
+func TestRemoteModernRecognizedMethodKeepsVersionRefusalGeneric(t *testing.T) {
+	f := mutationFixture(t)
+	bearer := core.NewID("synthetic")
+	connectorGrant(t, f, bearer, f.sender, "grant-recognized-method", []string{"read"}, http.StatusOK)
+	handler, closeHandler, err := mcpadapter.NewRemoteHandler(t.Context(), f.store, mcpadapter.RemoteConfig{Origin: "https://connector.example.test"}, "127.0.0.1:1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer closeHandler()
+	req := httptest.NewRequest(http.MethodPost, "https://connector.example.test/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":"ordinary","method":"ping","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2025-11-25"}}}`))
+	req.Header.Set("Authorization", "Bearer "+bearer)
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json, text/event-stream")
+	req.Header.Set("Mcp-Method", "ping")
+	req.Header.Set("Mcp-Protocol-Version", "2026-07-28")
+	w := httptest.NewRecorder()
+	handler.ServeHTTP(w, req)
+	var reply struct {
+		ID    string
+		Error struct{ Code int }
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &reply); err != nil || w.Code != http.StatusBadRequest || reply.ID != "ordinary" || reply.Error.Code != -32020 || strings.Contains(w.Body.String(), "2025-11-25") || strings.Contains(w.Body.String(), "2026-07-28") {
+		t.Fatalf("ordinary version disagreement was not returned as a generic error: status=%d code=%d err=%v", w.Code, reply.Error.Code, err)
+	}
+}

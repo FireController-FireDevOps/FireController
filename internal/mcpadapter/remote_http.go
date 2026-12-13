@@ -33,6 +33,7 @@ const (
 	remoteRequests     = 32
 	remoteWaits        = 8
 	remoteLifetime     = 930 * time.Second
+	remoteWriteBudget  = 10 * time.Second
 )
 
 var remoteProtocolVersions = []string{"2026-07-28", "2025-11-25", "2025-06-18", "2025-03-26"}
@@ -239,10 +240,12 @@ func NewRemoteHandler(lifetime context.Context, store *core.Store, c RemoteConfi
 			return
 		}
 		controller := http.NewResponseController(w)
-		deadline, _ := ctx.Deadline()
-		if err := controller.SetWriteDeadline(deadline); err != nil && !errors.Is(err, http.ErrNotSupported) {
+		// The host's ordinary absolute deadline must not cover the tool wait.
+		// Every actual response write instead gets a separate short budget.
+		if err := controller.SetWriteDeadline(time.Time{}); err != nil && !errors.Is(err, http.ErrNotSupported) {
 			return
 		}
+		w = privateRemoteResponse{w}
 		if strings.HasPrefix(method, "events/") {
 			remote.events.serveEvents(w, ctx, method, body, token, access.ExpectedIdentity(), r.Header.Get("Mcp-Protocol-Version"))
 			return
@@ -264,7 +267,7 @@ func NewRemoteHandler(lifetime context.Context, store *core.Store, c RemoteConfi
 			capture.finish(w)
 			return
 		}
-		streamable.ServeHTTP(privateRemoteResponse{w}, r)
+		streamable.ServeHTTP(w, r)
 	})
 	return handler, func() {
 		remote.events.close()
@@ -277,17 +280,33 @@ func NewRemoteHandler(lifetime context.Context, store *core.Store, c RemoteConfi
 type privateRemoteResponse struct{ http.ResponseWriter }
 
 func (w privateRemoteResponse) Unwrap() http.ResponseWriter { return w.ResponseWriter }
-func (w privateRemoteResponse) WriteHeader(status int) {
+func (w privateRemoteResponse) startWrite() error {
 	w.Header().Set("Cache-Control", "no-store, no-transform")
-	w.ResponseWriter.WriteHeader(status)
+	err := http.NewResponseController(w.ResponseWriter).SetWriteDeadline(time.Now().Add(remoteWriteBudget))
+	if errors.Is(err, http.ErrNotSupported) {
+		return nil
+	}
+	return err
+}
+
+func (w privateRemoteResponse) WriteHeader(status int) {
+	if w.startWrite() == nil {
+		w.ResponseWriter.WriteHeader(status)
+	}
 }
 func (w privateRemoteResponse) Write(data []byte) (int, error) {
-	w.Header().Set("Cache-Control", "no-store, no-transform")
+	if err := w.startWrite(); err != nil {
+		return 0, err
+	}
 	return w.ResponseWriter.Write(data)
 }
-func (w privateRemoteResponse) Flush() {
-	w.Header().Set("Cache-Control", "no-store, no-transform")
-	_ = http.NewResponseController(w.ResponseWriter).Flush()
+func (w privateRemoteResponse) Flush() { _ = w.FlushError() }
+
+func (w privateRemoteResponse) FlushError() error {
+	if err := w.startWrite(); err != nil {
+		return err
+	}
+	return http.NewResponseController(w.ResponseWriter).Flush()
 }
 
 func readRemoteEnvelope(w http.ResponseWriter, r *http.Request, version string) (string, []byte, bool) {
@@ -327,12 +346,12 @@ func readRemoteEnvelope(w http.ResponseWriter, r *http.Request, version string) 
 	// The SDK's header mismatch text includes the supplied values. Check its
 	// modern method and tool selectors here so the refusal stays generic.
 	eventMethod := strings.HasPrefix(request.Method, "events/")
-	legacyMismatch := !eventMethod && version != "" && version != "2026-07-28" &&
-		conflictingLegacyProtocolVersion(version, request.Params)
+	versionMismatch := !eventMethod && version != "" &&
+		conflictingProtocolVersion(version, request.Params)
 	if ((eventMethod || !allowed) && !matchingEventProtocolVersion(version, request.Params)) ||
-		(version == "2026-07-28" && !matchingMCPHeaders(r.Header, request)) || legacyMismatch {
+		(version == "2026-07-28" && !matchingMCPHeaders(r.Header, request)) || versionMismatch {
 		const detail = "The MCP selectors must match the request."
-		if (version == "2026-07-28" || legacyMismatch) && request.IsCall() {
+		if (version == "2026-07-28" || versionMismatch) && request.IsCall() {
 			if writeRemoteEnvelopeError(w, body, http.StatusBadRequest, -32020, detail) {
 				return "", nil, false
 			}
@@ -368,9 +387,9 @@ func writeRemoteEnvelopeError(w http.ResponseWriter, body []byte, status, code i
 	return true
 }
 
-// For legacy requests, preserve optional metadata. Only replace the SDK
-// response for an explicit disagreement, without echoing either value.
-func conflictingLegacyProtocolVersion(header string, raw json.RawMessage) bool {
+// Leave omitted metadata to the negotiated protocol and SDK. Refuse only
+// an explicit disagreement here, without echoing either private value.
+func conflictingProtocolVersion(header string, raw json.RawMessage) bool {
 	var params struct {
 		Meta map[string]json.RawMessage `json:"_meta"`
 	}
