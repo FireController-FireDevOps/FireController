@@ -5,12 +5,17 @@ import (
 	"encoding/json"
 	"flag"
 	"io"
+	"os"
 	"strings"
 	"time"
 
 	"github.com/FireController-FireDevOps/FireController/internal/backuphealth"
+	"github.com/FireController-FireDevOps/FireController/internal/backupphase"
 	"github.com/FireController-FireDevOps/FireController/internal/offsite"
 )
+
+// Matches the managed offsite batch launcher.
+const offsiteBatchRetryExit = 75
 
 func runOffsiteCommand(ctx context.Context, command string, args []string, stdout, stderr io.Writer) int {
 	flags := flag.NewFlagSet("fcd "+command, flag.ContinueOnError)
@@ -94,6 +99,10 @@ func runOffsiteCommand(ctx context.Context, command string, args []string, stdou
 	if operationErr != nil {
 		diagnosticError(stderr, operationErr)
 		return 3
+	}
+	if batch, ok := value.(offsite.BatchResult); ok && batch.State == backupphase.CancelledByDeploy &&
+		os.Getenv("FC_OFFSITE_BATCH_RETRY_ON_DEPLOY_CANCEL") == "1" {
+		return offsiteBatchRetryExit
 	}
 	return 0
 }

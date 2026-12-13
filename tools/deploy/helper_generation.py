@@ -4,9 +4,9 @@
 The systemd drop-ins invoke this stable launcher with the original ExecStart
 argv encoded as data. Each fresh process takes shared custody of the stable
 generation lease before reading the private selector, checks the selected
-immutable fcd, substitutes only the known fcd/hash fields, and replaces itself
-with the original executable (without a shell), retaining its lease through
-process exit.
+immutable fcd and substitutes only the known fcd/hash fields. Each invocation
+retains custody through executable exit. A batch cancelled by deploy releases
+custody before the launcher retries with a fresh selection.
 """
 
 import argparse
@@ -21,6 +21,7 @@ import re
 import signal
 import stat
 import struct
+import subprocess
 import sys
 import tempfile
 import time
@@ -36,6 +37,9 @@ MANAGER_FENCE_CONTENT = b"firecontroller-helper-manager-fenced-v1\n"
 RESTORE_PROOF_WAIT_SECONDS = 24 * 60 * 60
 RESTORE_PROOF_ACTIVE_SECONDS = 2 * 60 * 60
 RESTORE_PROOF_GRACE_SECONDS = 5 * 60
+# Matches fcd's opt-in status for a settled deploy cancellation.
+BATCH_DEPLOY_RETRY_EXIT = 75
+BATCH_DEPLOY_RETRY_DELAY = 30
 
 
 class GenerationError(RuntimeError):
@@ -599,7 +603,7 @@ def rewrite_argv(role, argv, current, releases):
     return rewritten
 
 
-def launch(role, selector, releases, encoded_argv):
+def launch(role, selector, releases, encoded_argv, *, report_deploy_cancel=False):
     # Shared custody starts before selector inspection and survives os.execv.
     # A deploy/rollback holding the exclusive lease can therefore switch only
     # after every launched helper has exited.
@@ -614,10 +618,23 @@ def launch(role, selector, releases, encoded_argv):
         active_timeout = os.environ.get("FC_OFFSITE_BATCH_ACTIVE_TIMEOUT") if role == "batch" else None
         if active_timeout:
             argv = timed_command(active_timeout, argv)
+        if report_deploy_cancel:
+            env = {**os.environ, "FC_OFFSITE_BATCH_RETRY_ON_DEPLOY_CANCEL": "1"}
+            return subprocess.run(argv, env=env, pass_fds=(lease_fd,)).returncode
         os.execv(argv[0], argv)
-    except BaseException:
+    finally:
         os.close(lease_fd)
-        raise
+
+
+def launch_batch(selector, releases, encoded_argv):
+    status = launch("batch", selector, releases, encoded_argv, report_deploy_cancel=True)
+    if status != BATCH_DEPLOY_RETRY_EXIT:
+        return status if status >= 0 else 128 - status
+    # The first attempt has exited and released both leases. A concurrent
+    # rollout can finish before the retry acquires custody and reads its source.
+    print(f"offsite batch cancelled by deploy; retrying after {BATCH_DEPLOY_RETRY_DELAY} seconds", flush=True)
+    time.sleep(BATCH_DEPLOY_RETRY_DELAY)
+    return launch("batch", selector, releases, encoded_argv)
 
 
 def timed_command(duration, argv):
@@ -728,6 +745,8 @@ def main(argv=None):
     args = parser.parse_args(argv)
     try:
         if args.command == "launch":
+            if args.role == "batch":
+                return launch_batch(args.selector, args.releases, args.argv_b64)
             launch(args.role, args.selector, args.releases, args.argv_b64)
         elif args.command == "restore-proof":
             launch_restore_proof(args.selector, args.releases, args.script, args.proof_args)

@@ -535,6 +535,35 @@ g.launch("batch", pathlib.Path(sys.argv[2]), pathlib.Path(sys.argv[3]), sys.argv
         lease_fd = g.acquire_generation_exclusive(self.selector)
         os.close(lease_fd)
 
+    def test_batch_retry_releases_custody_and_reselects_the_helper(self):
+        old, new = self._prepare_process_generations()
+        binary = self.releases / OLD / "fcd"
+        binary.chmod(0o755)
+        with binary.open("a") as script:
+            script.write("sys.exit(75 if os.environ.get('FC_OFFSITE_BATCH_RETRY_ON_DEPLOY_CANCEL') == '1' else 3)\n")
+        binary.chmod(0o555)
+        old["sha256"] = g.sha256(binary)
+        g.write_record(self.selector, old, None)
+
+        def deploy_during_retry_delay(seconds):
+            self.assertEqual(seconds, 30)
+            with g.lease_path(self.selector).open("r+") as lease:
+                fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                g.write_record(self.selector, new, old)
+
+        # Exercise the actual child and its timeout wrapper before intercepting
+        # exec on the second attempt.
+        with patch.dict(os.environ, {"FC_OFFSITE_BATCH_ACTIVE_TIMEOUT": "75m"}), \
+                patch.object(g.time, "sleep", side_effect=deploy_during_retry_delay) as delay, \
+                patch.object(g.os, "execv", side_effect=RuntimeError("exec intercepted")) as execute, \
+                contextlib.redirect_stdout(io.StringIO()):
+            with self.assertRaisesRegex(RuntimeError, "exec intercepted"):
+                g.launch_batch(self.selector, self.releases, self._launch_command()[-1])
+        delay.assert_called_once()
+        self.assertEqual(execute.call_args.args[1][-5:], [
+            str(self.releases / NEW / "fcd"), "backup-push-batch", "--config", str(self.root / "private-batch.json"), "--verbose",
+        ])
+
     def test_pending_rollout_holds_new_launches_and_can_reconcile_after_process_loss(self):
         old, new = self._prepare_process_generations()
         old_image = "localhost/firecontroller@sha256:" + "b" * 64

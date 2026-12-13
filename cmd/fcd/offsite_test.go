@@ -109,6 +109,7 @@ func TestOffsiteFetchValidTargetsReachPrivateConfigWithoutProviderWork(t *testin
 }
 
 func TestOffsiteBatchReportsIndexedFailuresWithoutSecrets(t *testing.T) {
+	t.Setenv("FC_OFFSITE_BATCH_RETRY_ON_DEPLOY_CANCEL", "1")
 	dir := t.TempDir()
 	batch := offsite.BatchConfig{Version: 1, StateDir: filepath.Join(dir, "batch-state"), MinFreeBytes: 1}
 	for _, name := range []string{"first", "second"} {
