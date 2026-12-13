@@ -247,7 +247,11 @@ func TestEventDispatcherDeliversAfterStoredSuppressedPageWithoutHint(t *testing.
 		if err != nil {
 			return nil, err
 		}
-		deliveries <- body
+		select {
+		case deliveries <- body:
+		case <-r.Context().Done():
+			return nil, r.Context().Err()
+		}
 		return &http.Response{StatusCode: http.StatusAccepted, Body: io.NopCloser(strings.NewReader(""))}, nil
 	})}
 	d.ensure(sub.Key())
