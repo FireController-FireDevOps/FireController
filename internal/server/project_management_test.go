@@ -9,6 +9,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 
@@ -274,5 +275,39 @@ func TestProjectArchivePreservesCredentialLabelsAndWatchedBranches(t *testing.T)
 	after := require(t, request(f.handler, "GET", watch, shared, "", "", ""), 200)
 	if after["revision"] != float64(2) || len(after["branches"].([]any)) != 0 {
 		t.Fatal("archive cycle changed the retained watch list")
+	}
+}
+
+func TestProjectCredentialsContinueFromExactLastID(t *testing.T) {
+	f := setup(t)
+	if err := f.store.EnsureOAuthSchema(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	project := f.project(t, "owner/credentials-page")
+	// These are list rows only, not credentials used to authenticate a request.
+	if _, err := f.store.DB().ExecContext(t.Context(), `
+		WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<201)
+		INSERT INTO credentials(id,principal_id,token_sha256,is_admin,revoked)
+		SELECT printf('credential_page_%03d',i), printf('principal_page_%03d',i), printf('%064x',i),0,0 FROM n;
+		INSERT INTO grants(credential_id,project_id,can_read,can_write,can_manage)
+		SELECT id,?,1,0,0 FROM credentials WHERE id GLOB 'credential_page_*'`, project); err != nil {
+		t.Fatal(err)
+	}
+	path := "/api/v1/projects/" + project + "/credentials"
+	first := require(t, request(f.handler, http.MethodGet, path, f.admin, "", "", ""), http.StatusOK)
+	items, ok := first["items"].([]any)
+	cursor, hasCursor := first["cursor"].(string)
+	if !ok || len(items) != 200 || first["has_more"] != true || !hasCursor || cursor == "" {
+		t.Fatal("first page did not return its bounded continuation")
+	}
+	if items[0].(map[string]any)["id"] != "credential_page_001" ||
+		items[199].(map[string]any)["id"] != "credential_page_200" {
+		t.Fatal("first page used the wrong ordering")
+	}
+	second := require(t, request(f.handler, http.MethodGet, path+"?cursor="+url.QueryEscape(cursor), f.admin, "", "", ""), http.StatusOK)
+	items, ok = second["items"].([]any)
+	if !ok || len(items) != 1 || second["has_more"] != false || second["cursor"] != nil ||
+		items[0].(map[string]any)["id"] != "credential_page_201" {
+		t.Fatal("continuation skipped, duplicated or overran the final grant")
 	}
 }

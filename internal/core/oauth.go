@@ -554,109 +554,246 @@ func oauthTime(stamp string) string {
 	return t.UTC().Format(time.RFC3339)
 }
 
-// ListOAuthApps lists active grants bound to any project the browser sign-in
-// manages. Disconnect requires managing every project the grant covers.
-func (s *Store) ListOAuthApps(r *http.Request) ([]OAuthApp, error) {
-	_, managed, err := s.oauthAppProjects(r)
-	if err != nil {
-		return nil, err
-	}
-	manages := map[string]bool{}
-	for _, project := range managed {
-		manages[project.ID] = true
-	}
-	apps := []OAuthApp{}
-	if len(manages) == 0 {
-		return apps, nil
-	}
-	rows, err := s.db.QueryContext(r.Context(), `SELECT g.id,c.client_name,c.redirect_uris_json,g.created_at,g.last_used_at,g.credential_id,
-		b.project_id,COALESCE(h.handle,p.id),p.name,b.worker_id,COALESCE(w.name,b.worker_id),gr.can_write
-		FROM oauth_grants g JOIN oauth_clients c ON c.client_id=g.client_id
-		JOIN credentials cr ON cr.id=g.credential_id AND cr.revoked=0
-		JOIN connector_credentials b ON b.credential_id=g.credential_id
-		JOIN grants gr ON gr.credential_id=b.credential_id AND gr.project_id=b.project_id
-		JOIN projects p ON p.id=b.project_id LEFT JOIN project_handles h ON h.project_id=p.id
-		LEFT JOIN workers w ON w.project_id=b.project_id AND w.id=b.worker_id
-		WHERE g.revoked=0 AND g.refresh_expires_at>? ORDER BY g.created_at DESC,g.id,b.project_id,w.name,w.id LIMIT 2000`, ReceiptTimestamp(time.Now()))
+// oauthGrantProjectIDs reads both retained authorities. They must name the
+// same nonempty set; even a grant with no live permissions is affected by
+// whole-credential revocation and therefore cannot be omitted from this check.
+func oauthGrantProjectIDs(ctx context.Context, tx *sql.Tx, credential string) ([]string, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT project_id,sum(bindings),sum(grants),sum(wildcards) FROM (
+		SELECT project_id,count(*) AS bindings,0 AS grants,sum(worker_id='*') AS wildcards
+		FROM connector_credentials WHERE credential_id=?1 GROUP BY project_id
+		UNION ALL SELECT project_id,0,1,0 FROM grants WHERE credential_id=?1
+	) GROUP BY project_id ORDER BY project_id LIMIT ?2`, credential, MaxConnectorProjects+1)
 	if err != nil {
 		return nil, storageError(err)
 	}
 	defer rows.Close()
-	index := map[string]int{}
-	var all []OAuthApp
+	var projects []string
 	for rows.Next() {
-		var app OAuthApp
-		var uris, workerID, workerName string
-		var project OAuthAppProject
-		var write bool
-		if err := rows.Scan(&app.ID, &app.ClientName, &uris, &app.CreatedAt, &app.LastUsedAt, &app.credential, &project.ProjectID, &project.Handle, &project.Name, &workerID, &workerName, &write); err != nil {
+		var project string
+		var bindings, grants, wildcards int
+		if err := rows.Scan(&project, &bindings, &grants, &wildcards); err != nil {
 			return nil, storageError(err)
+		}
+		if project == "" || bindings < 1 || bindings > MaxConnectorWorkers || grants != 1 ||
+			wildcards != 0 && (wildcards != 1 || bindings != 1) || len(projects) == MaxConnectorProjects {
+			return nil, unavailableOAuthApp()
+		}
+		projects = append(projects, project)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, storageError(err)
+	}
+	if len(projects) == 0 {
+		return nil, unavailableOAuthApp()
+	}
+	return projects, nil
+}
+
+func unavailableOAuthApp() error {
+	return Fail("not_found", "This connected app is unavailable.", 404)
+}
+
+func (s *Store) canManageOAuthAppProject(ctx context.Context, tx *sql.Tx, approver OAuthApprover, project string) (bool, error) {
+	if err := s.authorize(ctx, tx, approver.scope(s, project), "admin"); err != nil {
+		var failure *Error
+		if errors.As(err, &failure) && failure.Status < 500 {
+			return false, nil
+		}
+		return false, err
+	}
+	return true, nil
+}
+
+func readOAuthAppProject(ctx context.Context, tx *sql.Tx, credential, projectID string) (OAuthAppProject, error) {
+	project := OAuthAppProject{ProjectID: projectID, WorkerIDs: []string{}, WorkerNames: []string{}}
+	rows, err := tx.QueryContext(ctx, `SELECT COALESCE(h.handle,p.id),p.name,b.worker_id,COALESCE(w.name,b.worker_id),g.can_write
+		FROM connector_credentials b JOIN grants g ON (g.credential_id,g.project_id)=(b.credential_id,b.project_id)
+		JOIN projects p ON p.id=b.project_id LEFT JOIN project_handles h ON h.project_id=p.id
+		LEFT JOIN workers w ON (w.project_id,w.id)=(b.project_id,b.worker_id)
+		WHERE (b.credential_id,b.project_id)=(?,?) ORDER BY w.name,w.id`, credential, projectID)
+	if err != nil {
+		return project, storageError(err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var workerID, workerName string
+		var write bool
+		if err := rows.Scan(&project.Handle, &project.Name, &workerID, &workerName, &write); err != nil {
+			return project, storageError(err)
 		}
 		project.Access = "read"
 		if write {
 			project.Access = "write"
 		}
-		i, ok := index[app.ID]
-		if !ok {
-			app.RedirectHost = oauthRedirectHost(uris)
-			app.CreatedAt, app.LastUsedAt = oauthTime(app.CreatedAt), oauthTime(app.LastUsedAt)
-			all = append(all, app)
-			i = len(all) - 1
-			index[app.ID] = i
-		}
-		if n := len(all[i].Projects); n == 0 || all[i].Projects[n-1].ProjectID != project.ProjectID {
-			project.WorkerIDs, project.WorkerNames = []string{}, []string{}
-			all[i].Projects = append(all[i].Projects, project)
-		}
-		last := &all[i].Projects[len(all[i].Projects)-1]
 		if workerID == AllWorkers {
-			last.AllWorkers = true
-			continue
+			project.AllWorkers = true
+		} else {
+			project.WorkerIDs = append(project.WorkerIDs, workerID)
+			project.WorkerNames = append(project.WorkerNames, workerName)
 		}
-		last.WorkerIDs = append(last.WorkerIDs, workerID)
-		last.WorkerNames = append(last.WorkerNames, workerName)
+	}
+	if err := rows.Err(); err != nil {
+		return project, storageError(err)
+	}
+	if project.Access == "" {
+		return project, unavailableOAuthApp()
+	}
+	return project, nil
+}
+
+func readOAuthAppWorkers(ctx context.Context, tx *sql.Tx, project string) ([]OAuthWorker, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT w.id,w.name FROM workers w WHERE w.project_id=?
+		AND NOT EXISTS(SELECT 1 FROM worker_retirements r WHERE (r.project_id,r.worker_id)=(w.project_id,w.id))
+		ORDER BY w.name,w.id LIMIT 200`, project)
+	if err != nil {
+		return nil, storageError(err)
+	}
+	defer rows.Close()
+	workers := []OAuthWorker{}
+	for rows.Next() {
+		var worker OAuthWorker
+		if err := rows.Scan(&worker.ID, &worker.Name); err != nil {
+			return nil, storageError(err)
+		}
+		workers = append(workers, worker)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, storageError(err)
 	}
-	offered := map[string][]OAuthWorker{}
-	for _, project := range managed {
-		offered[project.ID] = project.Workers
+	return workers, nil
+}
+
+// ListOAuthApps lists a bounded set of active visible grants, each with its
+// complete bindings. Disconnect requires managing every affected project.
+func (s *Store) ListOAuthApps(r *http.Request) ([]OAuthApp, error) {
+	login, err := s.CurrentBrowserLogin(r)
+	if err != nil {
+		return nil, err
 	}
-	for i := range all {
-		for j := range all[i].Projects {
-			all[i].Projects[j].AvailableWorkers = offered[all[i].Projects[j].ProjectID]
+	approver := OAuthApprover{principal: login.scope.PrincipalID, credentialHash: login.claims.CredentialHash}
+	apps := []OAuthApp{}
+	err = s.Read(r.Context(), login.scope, func(ctx context.Context, tx *sql.Tx) error {
+		rows, err := tx.QueryContext(ctx, `SELECT g.id,c.client_name,c.redirect_uris_json,g.created_at,g.last_used_at,g.credential_id
+			FROM oauth_grants g JOIN oauth_clients c ON c.client_id=g.client_id
+			JOIN credentials cr ON cr.id=g.credential_id AND cr.revoked=0
+			JOIN credentials manager ON manager.token_sha256=?1 AND manager.revoked=0
+			WHERE g.revoked=0 AND g.refresh_expires_at>?2 AND EXISTS(
+				SELECT 1 FROM connector_credentials b
+				WHERE b.credential_id=g.credential_id
+				AND NOT EXISTS(SELECT 1 FROM project_archives a WHERE a.project_id=b.project_id)
+				AND (manager.is_admin=1 OR EXISTS(
+					SELECT 1 FROM grants m WHERE (m.credential_id,m.project_id)=(manager.id,b.project_id)
+					AND m.can_read=1 AND m.can_write=1 AND m.can_manage=1)))
+			ORDER BY g.created_at DESC,g.id LIMIT ?3`, approver.credentialHash, ReceiptTimestamp(time.Now()), oauthClientLimit)
+		if err != nil {
+			return storageError(err)
 		}
-	}
-	for _, app := range all {
-		visible, every := false, true
-		for _, project := range app.Projects {
-			visible = visible || manages[project.ProjectID]
-			every = every && manages[project.ProjectID]
+		var selected []OAuthApp
+		for rows.Next() {
+			var app OAuthApp
+			var uris string
+			if err := rows.Scan(&app.ID, &app.ClientName, &uris, &app.CreatedAt, &app.LastUsedAt, &app.credential); err != nil {
+				rows.Close()
+				return storageError(err)
+			}
+			app.RedirectHost = oauthRedirectHost(uris)
+			app.CreatedAt, app.LastUsedAt = oauthTime(app.CreatedAt), oauthTime(app.LastUsedAt)
+			selected = append(selected, app)
 		}
-		if visible {
-			app.CanDisconnect = every
-			apps = append(apps, app)
+		err = rows.Err()
+		rows.Close()
+		if err != nil {
+			return storageError(err)
 		}
+		// Worker options and current authority are shared across apps, but
+		// computed in the same read snapshot as the complete project sets.
+		managed := map[string]bool{}
+		workerOptions := map[string][]OAuthWorker{}
+		for _, app := range selected {
+			projects, err := oauthGrantProjectIDs(ctx, tx, app.credential)
+			if err != nil {
+				var failure *Error
+				if errors.As(err, &failure) && failure.Code == "not_found" {
+					continue
+				}
+				return err
+			}
+			visible, every := false, true
+			for _, projectID := range projects {
+				canManage, known := managed[projectID]
+				if !known {
+					if canManage, err = s.canManageOAuthAppProject(ctx, tx, approver, projectID); err != nil {
+						return err
+					}
+					managed[projectID] = canManage
+					if canManage {
+						workers, err := readOAuthAppWorkers(ctx, tx, projectID)
+						if err != nil {
+							return err
+						}
+						workerOptions[projectID] = workers
+					}
+				}
+				project, err := readOAuthAppProject(ctx, tx, app.credential, projectID)
+				if err != nil {
+					return err
+				}
+				project.AvailableWorkers = workerOptions[projectID]
+				app.Projects = append(app.Projects, project)
+				visible, every = visible || canManage, every && canManage
+			}
+			if visible {
+				app.CanDisconnect = every
+				apps = append(apps, app)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
 	}
 	return apps, nil
 }
 
-// DisconnectOAuthApp revokes a grant the browser sign-in may disconnect.
+// DisconnectOAuthApp rechecks the complete grant inside the writer transaction;
+// the bounded Connected Apps list is never a source of mutation authority.
 func (s *Store) DisconnectOAuthApp(r *http.Request, id string) error {
 	if err := BrowserSessionOrigin(r, true); err != nil {
 		return err
 	}
-	apps, err := s.ListOAuthApps(r)
+	login, err := s.CurrentBrowserLogin(r)
 	if err != nil {
 		return err
 	}
-	index := slices.IndexFunc(apps, func(app OAuthApp) bool { return app.ID == id })
-	if index < 0 || !apps[index].CanDisconnect {
-		return Fail("not_found", "This connected app is unavailable.", 404)
-	}
+	approver := OAuthApprover{principal: login.scope.PrincipalID, credentialHash: login.claims.CredentialHash}
 	return s.BackgroundWrite(r.Context(), func(ctx context.Context, tx *sql.Tx) error {
-		return s.revokeOAuthGrant(ctx, tx, id, apps[index].credential)
+		if err := s.authorize(ctx, tx, login.scope, "read"); err != nil {
+			return err
+		}
+		var credential string
+		err := tx.QueryRowContext(ctx, `SELECT g.credential_id FROM oauth_grants g
+			JOIN credentials c ON c.id=g.credential_id AND c.revoked=0
+			WHERE g.id=? AND g.revoked=0 AND g.refresh_expires_at>?`, id, ReceiptTimestamp(time.Now())).Scan(&credential)
+		if errors.Is(err, sql.ErrNoRows) {
+			return unavailableOAuthApp()
+		}
+		if err != nil {
+			return storageError(err)
+		}
+		projects, err := oauthGrantProjectIDs(ctx, tx, credential)
+		if err != nil {
+			return err
+		}
+		for _, project := range projects {
+			allowed, err := s.canManageOAuthAppProject(ctx, tx, approver, project)
+			if err != nil {
+				return err
+			}
+			if !allowed {
+				return unavailableOAuthApp()
+			}
+		}
+		return s.revokeOAuthGrant(ctx, tx, id, credential)
 	})
 }
 

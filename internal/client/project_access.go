@@ -62,7 +62,9 @@ type ProjectCredential struct {
 }
 
 type ProjectCredentialList struct {
-	Items []ProjectCredential `json:"items"`
+	Items   []ProjectCredential `json:"items"`
+	Cursor  string              `json:"cursor,omitempty"`
+	HasMore bool                `json:"has_more"`
 }
 
 type AddProjectCredentialRequest struct {
@@ -163,9 +165,22 @@ func (c *Client) RestoreProject(ctx context.Context, key string) (ProjectArchive
 }
 
 func (c *Client) ProjectCredentials(ctx context.Context) (ProjectCredentialList, error) {
-	var v ProjectCredentialList
-	if err := c.get(ctx, c.projectPath("credentials"), nil, true, &v); err != nil {
+	return c.ProjectCredentialsPage(ctx, "")
+}
+
+// ProjectCredentialsPage follows a server-issued cursor for the same credential and project.
+func (c *Client) ProjectCredentialsPage(ctx context.Context, cursor string) (ProjectCredentialList, error) {
+	query, err := pageQuery(PageOptions{Cursor: cursor})
+	if err != nil {
 		return ProjectCredentialList{}, err
+	}
+	var v ProjectCredentialList
+	if err := c.get(ctx, c.projectPath("credentials"), query, true, &v); err != nil {
+		return ProjectCredentialList{}, err
+	}
+	if v.Items == nil || len(v.Items) > 200 || len(v.Cursor) > 4096 ||
+		v.HasMore != (v.Cursor != "") || (v.HasMore && len(v.Items) != 200) {
+		return ProjectCredentialList{}, invalidResponse()
 	}
 	for _, item := range v.Items {
 		if !validID(item.ID) || item.Kind != "personal" && item.Kind != "connector" {

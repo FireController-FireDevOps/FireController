@@ -49,6 +49,7 @@ Receipt keys include their originating instance. Startup validates the current r
 | `GET /api/v1/projects/{project_id}/workers` | Scoped bounded worker page. |
 | `GET /api/v1/projects/{project_id}/workers/{worker_id}` | Scoped worker detail. |
 | `POST /api/v1/projects/{project_id}/credentials` | Project manager or instance administrator sends `{token_sha256, permissions}`; returns credential/principal IDs and project ID. |
+| `GET /api/v1/projects/{project_id}/credentials` | List up to 200 active grants as a manager or instance administrator. When `has_more` is true, pass the response's `cursor` as the next page's query parameter. The cursor is bound to the instance, caller credential and project; each page rechecks current authority. |
 | `PUT /api/v1/projects/{project_id}/credentials/{credential_id}` | Project manager or instance administrator sends `{expected_permissions, permissions}` with an idempotency key; stale permissions return `credential_permissions_changed`. |
 | `DELETE /api/v1/projects/{project_id}/credentials/{credential_id}` | Project manager or instance administrator revokes access; requires an idempotency key. |
 
