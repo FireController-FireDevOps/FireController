@@ -52,3 +52,16 @@ func TestRedactLocalPathsKeepsDiagnosticLabels(t *testing.T) {
 		}
 	}
 }
+
+func TestRedactExplicitCredentialFieldsPreservesDiagnostics(t *testing.T) {
+	for _, tt := range []struct{ input, want string }{
+		{`Authorization: Basic SAMPLE then retry`, `Authorization: Basic [redacted] then retry`},
+		{`{"authorization":"bearer DEMO","code":"review_operations_list"}`, `{"authorization":"bearer [redacted]","code":"review_operations_list"}`},
+		{`access_token='fixture value'; refresh-token=sample_value; status=automation_authorization_changed`, `access_token=[redacted]; refresh-token=[redacted]; status=automation_authorization_changed`},
+		{`x-api-key: EXAMPLE, then continue`, `x-api-key: [redacted], then continue`},
+	} {
+		if got := redact(tt.input); got != tt.want {
+			t.Fatalf("redact(%q) = %q, want %q", tt.input, got, tt.want)
+		}
+	}
+}

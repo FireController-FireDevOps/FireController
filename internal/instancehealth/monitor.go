@@ -436,24 +436,26 @@ func stuckOperations(ctx context.Context, tx *sql.Tx, now time.Time) (finding, e
 		return f, err
 	}
 	if remaining := stuckLimit - len(f.problems); remaining > 0 {
-		if err := read(tracked, remaining); err != nil || len(f.problems) < stuckLimit {
+		if err := read(tracked, remaining); err != nil {
 			return f, err
 		}
 	}
-	// Recheck the same bounded set of tracked issues that reconcile can
-	// resolve, including operations excluded by the discovery limit.
+	// Select tracked recovery work before reconciliation can insert new
+	// observations. Only an explicitly rechecked issue can be resolved.
 	open, err := openIssues(ctx, tx, f.kind)
 	if err != nil {
 		return f, err
 	}
-	f.keep = make(map[string]bool, len(open))
+	f.recovered = make([]Issue, 0, len(open))
 	for _, issue := range open {
 		var stillStuck bool
 		err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM review_operations o WHERE o.id=? AND `+inactive+`)`, issue.Subject, cutoff, cutoff).Scan(&stillStuck)
 		if err != nil {
 			return f, err
 		}
-		f.keep[issue.Subject] = stillStuck
+		if !stillStuck {
+			f.recovered = append(f.recovered, issue)
+		}
 	}
 	return f, nil
 }

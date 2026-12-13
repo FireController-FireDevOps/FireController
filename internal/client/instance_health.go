@@ -270,11 +270,11 @@ func (c *Client) ReportHealthIssue(ctx context.Context, key, worker, kind, state
 	if !validMutationKey(key) || !ValidHealthReportWorkerID(worker) || !ValidHealthReport(kind, state, detail, reference) {
 		return HealthReport{}, mutationValidation()
 	}
-	subjectBytes := len(c.identity.ProjectID) + 1 + len(url.PathEscape(worker))
+	subject := c.identity.ProjectID + "/" + url.PathEscape(worker)
 	if reference != "" {
-		subjectBytes += 1 + len(reference)
+		subject += "/" + reference
 	}
-	if subjectBytes > maxHealthIssueSubjectBytes {
+	if len(subject) > maxHealthIssueSubjectBytes {
 		return HealthReport{}, mutationValidation()
 	}
 	body := map[string]string{"state": state, "detail": detail}
@@ -285,7 +285,11 @@ func (c *Client) ReportHealthIssue(ctx context.Context, key, worker, kind, state
 	if err := c.mutate(ctx, http.MethodPut, c.projectPath("workers", worker, "health-issues", kind), key, body, http.StatusOK, &result); err != nil {
 		return HealthReport{}, err
 	}
-	if result.Outcome != state && result.Outcome != "unchanged" || result.Issue != nil && result.Issue.Kind != kind {
+	unchangedResolution := state == "resolved" && result.Outcome == "unchanged" && result.Issue == nil
+	issue := result.Issue
+	confirmed := result.Outcome == state && issue != nil && ValidHealthIssueID(issue.ID) &&
+		issue.Kind == kind && issue.Subject == subject && issue.State == state
+	if !unchangedResolution && !confirmed {
 		return HealthReport{}, unknownMutation("invalid_response", "The service returned an invalid health report receipt; its outcome is unknown.", http.StatusOK)
 	}
 	return result, nil

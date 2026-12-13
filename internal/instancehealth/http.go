@@ -89,6 +89,17 @@ type ReportResult struct {
 
 const bootstrapCredentialPrefix = "fc_admin_"
 
+// Explicit credential fields are scrubbed even when their values are short or
+// look like diagnostic codes. Delimiters keep the neighboring diagnosis intact.
+const credentialFieldValue = `(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s,;\]})"']+)`
+
+var authorizationField = regexp.MustCompile(
+	`(?i)(\b(?:Proxy-)?Authorization\b["']?[ \t]*[:=][ \t]*["']?(?:Basic|Bearer)[ \t]+)` + credentialFieldValue,
+)
+var tokenField = regexp.MustCompile(
+	`(?i)(\b(?:token|access[_-]token|refresh[_-]token|id[_-]token|api[_-]key|x-api-key)\b["']?[ \t]*[:=][ \t]*)` + credentialFieldValue,
+)
+
 var secretLike = regexp.MustCompile(`(?i)(?:[a-z][a-z0-9+.-]*://|\bmailto:)\S+|[A-Za-z0-9_\-]{24,}`)
 
 // diagnosticCodeLike preserves ordinary letters-only snake_case diagnostic
@@ -104,6 +115,8 @@ var localPathLike = regexp.MustCompile(
 
 // redact bounds reported text and drops URLs, local paths and token-like strings.
 func redact(value string) string {
+	value = authorizationField.ReplaceAllString(value, "${1}[redacted]")
+	value = tokenField.ReplaceAllString(value, "${1}[redacted]")
 	value = secretLike.ReplaceAllStringFunc(value, func(match string) string {
 		if diagnosticCodeLike.MatchString(match) {
 			return match

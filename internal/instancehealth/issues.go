@@ -70,6 +70,9 @@ type finding struct {
 	ok       bool
 	problems []observation
 	keep     map[string]bool
+	// Explicit recovery evidence, if non-nil, replaces the generic open-issue
+	// selection. A detector may have authoritatively recovered none this tick.
+	recovered []Issue
 	// resolveAfter resolves an open issue once it has not been seen this long,
 	// for kinds whose detector reports discrete events rather than a state.
 	resolveAfter time.Duration
@@ -112,10 +115,11 @@ func short(value string, limit int) string {
 
 // Name is the display identity, kind plus subject.
 func (i Issue) Name() string {
-	if i.Subject == "" {
+	subject := short(i.Subject, 160)
+	if subject == "" {
 		return i.Kind
 	}
-	return i.Kind + ":" + i.Subject
+	return i.Kind + ":" + subject
 }
 
 type operators struct {
@@ -218,14 +222,18 @@ func reconcileFindings(ctx context.Context, tx *sql.Tx, now time.Time, findings 
 		}
 		present := map[string]bool{}
 		for _, o := range f.problems {
+			o.subject = short(o.subject, 160)
 			present[o.subject] = true
 			if err = observe(ctx, tx, now, o, nil); err != nil {
 				return err
 			}
 		}
-		open, err := openIssues(ctx, tx, f.kind)
-		if err != nil {
-			return err
+		open := f.recovered
+		if open == nil {
+			open, err = openIssues(ctx, tx, f.kind)
+			if err != nil {
+				return err
+			}
 		}
 		for _, issue := range open {
 			if present[issue.Subject] {
@@ -272,7 +280,9 @@ func observeReported(ctx context.Context, tx *sql.Tx, ops operators, now time.Ti
 
 func observe(ctx context.Context, tx *sql.Tx, now time.Time, o observation, firstNotice func(Issue) (bool, error)) error {
 	at := stamp(now)
-	o.subject, o.detail = short(o.subject, 160), short(o.detail, 400)
+	// The caller supplies the storage identity. Explicit reports use the same
+	// exact key for the quota, mutation, receipt lookup, and resolution.
+	o.detail = short(o.detail, 400)
 	issue, err := scanIssue(tx.QueryRowContext(ctx, `SELECT `+issueColumns+` FROM instance_health_issues WHERE kind=? AND subject=? AND state='open'`, o.kind, o.subject))
 	if errors.Is(err, sql.ErrNoRows) {
 		id, err := newIssueID()

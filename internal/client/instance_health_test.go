@@ -37,7 +37,10 @@ func TestHealthUsesRetainedWorkerIdentity(t *testing.T) {
 			write(w, http.StatusOK, client.HealthSettings{OperationsHomeProjectID: project, Operators: []client.HealthOperator{{ProjectID: project, WorkerID: worker}}})
 		case r.Method == http.MethodPut && strings.HasSuffix(r.URL.EscapedPath(), "/workers/retained%20worker/health-issues/wake_failed"):
 			reportRequests.Add(1)
-			write(w, http.StatusOK, client.HealthReport{Outcome: "open"})
+			write(w, http.StatusOK, client.HealthReport{Outcome: "open", Issue: &client.HealthIssue{
+				ID: "health_issue_0123456789abcdef0123456789abcdef", Kind: "wake_failed",
+				Subject: "project-one/retained%20worker", State: "open", Severity: "warning",
+			}})
 		default:
 			http.NotFound(w, r)
 		}
