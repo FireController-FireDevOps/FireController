@@ -26,8 +26,20 @@ var workerDisplayOrderSchema = []SchemaObject{
 }
 
 func (s *Store) ensureWorkerDisplayOrder(ctx context.Context) error {
-	return s.EnsureCurrentSchema(ctx, workerDisplayOrderDomain, 1, workerDisplayOrderSchema,
-		func(actual, expected string) bool { return actual == expected }, nil)
+	return s.EnsureCurrentSchemaWithInstall(ctx, workerDisplayOrderDomain, 1, workerDisplayOrderSchema,
+		func(actual, expected string) bool { return actual == expected },
+		func(ctx context.Context, conn *sql.Conn) error {
+			// Presentation v3 already relies on this Core-owned stamp and index.
+			// Installation is still inside the exclusive rollback boundary.
+			version, err := readDomainSchemaVersion(ctx, conn, "schema:project_presentation", 3)
+			if err != nil {
+				return err
+			}
+			if version == 3 {
+				return Fail("schema_invalid", "Installed Presentation requires the stamped worker display name index.", 500)
+			}
+			return nil
+		}, nil)
 }
 
 // ValidateWorkerDisplayOrderIndex requires the exact index when present is
