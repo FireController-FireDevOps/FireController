@@ -93,12 +93,32 @@ class Unit:
     remainder: bool = False
 
 
-def units_for(packages, durations):
+def ordinary_budget_tests(path=ROOT / "Makefile"):
+    """Read the same exact-name exclusions as make test-race.
+
+    The packaged qualification job executes these tests without race
+    instrumentation and verifies every literal test name is discoverable.
+    """
+    assignments = dict(re.findall(r"(?m)^([A-Z_]+) := (.+)$", path.read_text(encoding="utf-8")))
+    names = set()
+    for value in assignments["ORDINARY_BUDGET_TESTS"].split("|"):
+        match = re.fullmatch(r"\$\(([A-Z_]+)\)", value)
+        if match is None or not NAME.fullmatch(assignments.get(match[1], "")):
+            raise ValueError("invalid ordinary budget test name")
+        name = assignments[match[1]]
+        if name in names:
+            raise ValueError("duplicate ordinary budget test name")
+        names.add(name)
+    return names
+
+
+def units_for(packages, durations, ordinary=()):
     for package in packages:
         seconds, tests = durations.get(package, (UNKNOWN_PACKAGE_SECONDS, {}))
         if package in SPLIT_PACKAGES and tests:
             for test, test_seconds in tests.items():
-                yield Unit(package, test_seconds, test)
+                if test not in ordinary:
+                    yield Unit(package, test_seconds, test)
             yield Unit(package, max(seconds - sum(tests.values()), UNKNOWN_TESTS_SECONDS), remainder=True)
         else:
             yield Unit(package, seconds)
@@ -135,7 +155,7 @@ class Call:
         return command + [self.package]
 
 
-def invocations(units, durations):
+def invocations(units, durations, ordinary=()):
     """Coalesce each package into one invocation per shard."""
     groups = {}
     for unit in units:
@@ -147,6 +167,8 @@ def invocations(units, durations):
         # The remainder runs every unrecorded test and any recorded test
         # assigned to its own shard. Only names assigned elsewhere are skipped.
         skip = set(durations[package][1]) - selected if remainder else set()
+        if remainder or not selected:
+            skip.update(ordinary)
         calls.append(Call(package, anchored(selected) if selected and not remainder else ".",
                           anchored(skip) if skip else "", sum(unit.seconds for unit in group), remainder))
     return sorted(calls, key=lambda c: (not c.remainder, -c.seconds, c.package))
@@ -320,7 +342,7 @@ def pr_race_scope(go, base, head, pr_head, max_shards):
     durations = with_declared(load_durations())
     seconds = sum(durations.get(p, (UNKNOWN_PACKAGE_SECONDS, {}))[0] for p in selected)
     shards = min(max_shards, max(1, math.ceil(seconds / 480)))
-    units = list(units_for(selected, durations))
+    units = list(units_for(selected, durations, ordinary_budget_tests()))
     shards = min(shards, len(units))
     if not all(pack(units, shards)):
         raise ValueError("the scoped race matrix contains an empty shard")
@@ -418,7 +440,9 @@ def main():
         if args.shard >= args.shards or (not args.packages and args.shards != SHARDS):
             raise ValueError("invalid shard count for the selected packages")
         durations = with_declared(load_durations())
-        calls = invocations(pack(units_for(packages_from(go, args.packages), durations), args.shards)[args.shard], durations)
+        ordinary = ordinary_budget_tests()
+        units = units_for(packages_from(go, args.packages), durations, ordinary)
+        calls = invocations(pack(units, args.shards)[args.shard], durations, ordinary)
         if not calls:
             raise ValueError(f"empty Go race shard {args.shard}")
         if args.command == "plan":

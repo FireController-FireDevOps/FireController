@@ -2,6 +2,7 @@ package backup
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"path/filepath"
 	"reflect"
@@ -124,7 +125,20 @@ func selectionInventoryFixture(t *testing.T, state string) (*restoreFixture, str
 func TestSelectionInventoryRealRunRoundTrip(t *testing.T) {
 	for _, state := range []string{"queued", "selecting", "selected", "held", "empty"} {
 		t.Run(state, func(t *testing.T) {
-			f, _ := selectionInventoryFixture(t, state)
+			f, selectionID := selectionInventoryFixture(t, state)
+			checkFront := state == "selected" || state == "held" || state == "empty"
+			if checkFront {
+				if err := reviewexec.ValidateFrontSnapshot(t.Context(), f.store.DB()); err != nil {
+					t.Fatal(err)
+				}
+				var frames int
+				if err := f.store.DB().QueryRow(`SELECT count(*) FROM review_front_frames`).Scan(&frames); err != nil || frames != 1 {
+					t.Fatal("expected one retained front frame", frames, err)
+				}
+			}
+			if state == "selected" {
+				assertAutomaticSelectionOrder(t, f.store.DB(), selectionID)
+			}
 			before := backupRows(t, f.store.DB())
 			bundle := restoreBundle(t, f)
 			immutable := restoreTreeEntries(t, bundle.Path)
@@ -151,6 +165,14 @@ func TestSelectionInventoryRealRunRoundTrip(t *testing.T) {
 			if err = reviewexec.ValidateSelectionSnapshot(t.Context(), db); err != nil {
 				t.Fatal(err)
 			}
+			if checkFront {
+				if err = reviewexec.ValidateFrontSnapshot(t.Context(), db); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if state == "selected" {
+				assertAutomaticSelectionOrder(t, db, selectionID)
+			}
 			after := backupRows(t, db)
 			for table, hash := range before {
 				if table != "metadata" && table != "credentials" && after[table] != hash {
@@ -164,6 +186,15 @@ func TestSelectionInventoryRealRunRoundTrip(t *testing.T) {
 		})
 	}
 }
+
+func assertAutomaticSelectionOrder(t *testing.T, db *sql.DB, selectionID string) {
+	t.Helper()
+	var explicit int
+	if err := db.QueryRow(`SELECT o.allow_out_of_order FROM review_selections s JOIN review_operations o ON o.id=s.operation_id WHERE s.id=?`, selectionID).Scan(&explicit); err != nil || explicit != 0 {
+		t.Fatal("automatic selection child gained caller-only explicit-order intent", explicit, err)
+	}
+}
+
 func TestSelectionInventoryResealedCorruptionRefused(t *testing.T) {
 	f, _ := selectionInventoryFixture(t, "selected")
 	before := backupRows(t, f.store.DB())
@@ -222,6 +253,7 @@ func TestSelectionInventorySchemaAndPredecessor(t *testing.T) {
 		if err := f.store.DB().QueryRow(`SELECT count(*) FROM review_selections`).Scan(&count); err != nil || count != 0 {
 			t.Fatal("predecessor domain not empty", err)
 		}
+		removeLaterSelectionFixtureDomains(t, f.store.DB())
 		if _, err := f.store.DB().Exec(`DROP TABLE review_selections;DELETE FROM metadata WHERE key='schema:review_selection'`); err != nil {
 			t.Fatal(err)
 		}
@@ -230,6 +262,26 @@ func TestSelectionInventorySchemaAndPredecessor(t *testing.T) {
 			t.Fatal(err)
 		}
 	})
+}
+
+func removeLaterSelectionFixtureDomains(t *testing.T, db *sql.DB) {
+	t.Helper()
+	// These later empty domains depend on Selection (directly or through
+	// Scheduling), so they cannot exist in the pre-Selection fixture.
+	for _, table := range []string{"review_hosted_continuations", "review_automatic_selections", "review_pull_scheduling", "review_scheduling"} {
+		var populated bool
+		if err := db.QueryRow(`SELECT EXISTS(SELECT 1 FROM ` + table + `)`).Scan(&populated); err != nil || populated {
+			t.Fatalf("predecessor reconstruction requires empty %s: populated=%t, err=%v", table, populated, err)
+		}
+	}
+	if _, err := db.Exec(`
+DROP TABLE review_hosted_continuations;
+DROP TABLE review_automatic_selections;
+DROP TABLE review_pull_scheduling;
+DROP TABLE review_scheduling;
+DELETE FROM metadata WHERE key IN ('schema:review_hosted_continuations','schema:review_scheduling');`); err != nil {
+		t.Fatal("reconstruct pre-scheduling selection fixture", err)
+	}
 }
 
 // Removing the independent optional domain reconstructs the unchanged parent
@@ -246,6 +298,8 @@ func TestSelectionInventoryParentUpgradePreservesPhysicalSchemaAndRows(t *testin
 	integratedRows := backupRows(t, db)
 	integratedSchema := restoreRows(t, db, tableSQL)
 	integratedMetadata := restoreRows(t, db, allMetadata)
+
+	removeLaterSelectionFixtureDomains(t, db)
 
 	// Execution v10 has no ended-at column and guards all CLI reservations
 	// with one unique per-account index. Later execution schemas can name

@@ -75,12 +75,15 @@ func readCLIAllowanceRecord(ctx context.Context, q EvidenceQuery, o Operation, a
 		return record, allowanceUnavailable()
 	}
 	if o.AttemptID != a.ID {
-		var err error
-		var draft bool
-		var historical Operation
-		historical, draft, err = historicalCLIDraftOperation(ctx, q, o, a)
+		historical, unused, err := historicalCLICapacityBusyOperation(ctx, q, o, a)
+		if err == nil && !unused {
+			historical, unused, err = historicalCLIDraftOperation(ctx, q, o, a)
+		}
+		if err == nil && !unused {
+			historical, unused, err = historicalUnusedPreparationOperation(ctx, q, o, a)
+		}
 		if err == nil {
-			if draft {
+			if unused {
 				o = historical
 			} else {
 				o, err = historicalCLIExhaustionOperation(ctx, q, o, a)
@@ -239,6 +242,37 @@ func readHeldAllowance(ctx context.Context, q EvidenceQuery, o Operation) (*Allo
 	return &AllowanceObservation{Kind: "hosted_cooldown", ObservedAt: record.Input.ObservedAt, RetryNotBefore: record.Input.Observation.RetryNotBefore.Format("2006-01-02T15:04:05.999999999Z07:00")}, nil
 }
 
+// Validate only archival ownership here. Keep dispatch, live query and
+// cooldown callers on the normal current-attempt/cooldown path.
+func validateHostedAllowanceSnapshotRecord(ctx context.Context, q EvidenceQuery, o Operation, a Attempt) error {
+	if o.Channel == "hosted" && o.AttemptID != a.ID && a.State == "held" && a.Revision == 2 {
+		var reason string
+		err := q.QueryRowContext(ctx, `SELECT reason FROM review_execution_transitions WHERE attempt_id=? AND revision=?`, a.ID, a.Revision).Scan(&reason)
+		if err != nil {
+			return allowanceDependencyError(err)
+		}
+		if reason == "pull_scheduling_paused" || reason == "automation_authorization_changed" {
+			archived, unused, err := historicalUnusedPreparationOperation(ctx, q, o, a)
+			if err != nil {
+				return allowanceDependencyError(err)
+			}
+			if !unused {
+				return allowanceUnavailable()
+			}
+			record, err := readHostedAllowanceRecord(ctx, q, archived, a)
+			if err != nil {
+				return err
+			}
+			if !validHostedAllowanceInput(record.Input) {
+				return allowanceUnavailable()
+			}
+			return nil
+		}
+	}
+	_, err := readHostedAllowanceRecord(ctx, q, o, a)
+	return err
+}
+
 // ValidateAllowanceSnapshot checks retained facts without applying ingestion
 // freshness. It opens no connection, filesystem artifact or provider request.
 func ValidateAllowanceSnapshot(ctx context.Context, q EvidenceQuery, executionVersion int) error {
@@ -289,7 +323,7 @@ func ValidateAllowanceSnapshot(ctx context.Context, q EvidenceQuery, executionVe
 			if table == "review_cli_preflight" {
 				_, err = readCLIAllowanceRecord(ctx, q, o, a)
 			} else {
-				_, err = readHostedAllowanceRecord(ctx, q, o, a)
+				err = validateHostedAllowanceSnapshotRecord(ctx, q, o, a)
 			}
 			if err != nil {
 				return err

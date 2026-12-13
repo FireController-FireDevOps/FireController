@@ -73,6 +73,28 @@ func (e *Engine) evaluateFrontPlan(ctx context.Context, q *sql.Tx, r Run, repo i
 	if state.RoundsConfigured && state.RoundsComplete || !state.RoundsConfigured && state.Covered {
 		return evaluatedFront{state: "complete", plan: plan}, nil
 	}
+	if plan.Pull.State == "open" {
+		if err := requirePullScheduling(ctx, q, r.ProjectID, plan.Pull.Number); err != nil {
+			var failure *core.Error
+			if errors.As(err, &failure) && failure.Code == "pull_scheduling_paused" {
+				return evaluatedFront{state: "held", reason: failure.Code, plan: plan}, nil
+			}
+			return evaluatedFront{}, err
+		}
+		reason, err := e.automaticPullSuppressionReason(ctx, q, r, plan)
+		if err != nil {
+			var failure *core.Error
+			if errors.As(err, &failure) && failure.Code == "review_held" {
+				if detail, ok := failure.Details.(map[string]string); ok && (detail["reason"] == "hosted_continuation_superseded" || detail["reason"] == "policy_changed") {
+					return evaluatedFront{state: "held", reason: detail["reason"], plan: plan}, nil
+				}
+			}
+			return evaluatedFront{}, err
+		}
+		if reason != "" {
+			return evaluatedFront{state: "held", reason: reason, plan: plan}, nil
+		}
+	}
 	if plan.Pull.State != "open" {
 		return evaluatedFront{state: "held", reason: "front_unavailable", plan: plan}, nil
 	}
@@ -137,7 +159,7 @@ func (e *Engine) evaluateFront(ctx context.Context, q *sql.Tx, r Run, repo int64
 
 func globalFrontHold(reason string) bool {
 	switch reason {
-	case "repository_changed", "source_obligations_unavailable", "routed_findings_unavailable", "review_evidence_unavailable":
+	case "repository_changed", "source_obligations_unavailable", "routed_findings_unavailable", "review_evidence_unavailable", "policy_changed":
 		return true
 	}
 	return false

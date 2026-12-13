@@ -32,7 +32,7 @@ Session reads send exactly one `X-FC-Browser-Session` selector and its matching 
 
 `DELETE` on the same endpoint takes the selector header and exactly `{}`, with no bearer header, and expires only that selector's cookie. The response is `{"session_id":"<selected session>","logged_out":true}`. Clearing works for an expired or missing cookie and never revokes the original credential. POST and DELETE reject a supplied mismatched Origin or cross-site fetch metadata and do not enable cross-origin access. See [browser connection behavior](browser-guide.md#connect-and-navigate) for per-tab storage, reload and disconnect semantics.
 
-This checkpoint mounts creation, inspection, and sign-out only; it does not expose dedicated session renewal or project-switch HTTP endpoints. Clients that need to connect to another project must create a new project-bound session with the bearer handshake. Clients sharing one cookie jar must serialize requests that update that jar. The cookie count and byte caps still apply to other retained sessions. A normal sign-out expires the selected cookie and does not revoke its originating credential.
+With the exact same-origin Origin, matching instance and selected session, POST to `.../browser-session/renew` with `{}` to replace the selected cookie without changing its absolute expiry, under the original capability ceilings and current grants. POST to `.../browser-session/switch` with the eligible captured target's canonical `project_id` and a fresh `session_id` to create a target session without another bearer exchange. A session not opted in, an ineligible target, or expired or revoked source access requires a fresh bearer handshake for a project the credential can still read. Clients sharing one cookie jar must serialize requests that update that jar. Switch refuses without changing the jar if keeping the source, target and all valid signed siblings would exceed the cookie count or byte cap. A normal sign-out expires the selected cookie and does not revoke its originating credential.
 
 Every mutation requires one `Idempotency-Key` of at most 128 bytes. Retain the same key, normalized request and worker attribution when retrying an uncertain outcome. Exact replay returns the original receipt after checking current access; it does not report current resource state. Changed request or worker under that key conflicts. A new key creates a new mutation and enforces the current revision where required. Revoked credentials cannot replay old receipts.
 
@@ -80,17 +80,17 @@ A blocked job with configured prerequisites returns to `active` when its last op
 
 Send a normal job PATCH with the current `expected_revision`, an `Idempotency-Key`, and a `progress` object containing at least one of `summary`, `next`, `blocker`, and `evidence`. An empty object returns `empty_edit` even when another job field changes. Omitted members keep their current values. An empty string clears a text member and `[]` clears evidence; `null` is not accepted for the object or its members. Summary and next are each limited to 8 KiB and blocker to 4 KiB. Evidence allows at most ten nonblank references of up to 1,024 bytes each. The combined stored text and references must fit in 16 KiB. Text fields and evidence references reject C0 controls (U+0000–U+001F) except tab, carriage return and line feed, and reject DEL (U+007F).
 
-Use `fc jobs edit ID --key KEY --expect-revision N --progress '{"summary":"Worked through the queue"}'`, or send the same progress object in MCP `job_edit` with its required job ID, revision and key. For a larger CLI edit, replace inline `--progress` with `--progress-file PATH` (a regular JSON file up to 128 KiB). It uses the same validation and sends the edit under the same single revision guard and key.
+Use `fc jobs update ID --key KEY --expect-revision N --progress 'Worked through the queue'` to set the summary. Use `--next` and `--blocker` for those fields, and repeat `--evidence` to replace the evidence list (a single `--evidence ''` clears it). These flags can be combined under the same revision and key. In MCP, call `job_update` with `job_id`, `expected_revision`, `idempotency_key`, and a `progress` object containing the fields to change.
 
 A changed progress value advances the job revision and records history atomically with other fields in the same edit. If nothing changes, the receipt reports `unchanged` at the existing revision. A stale revision returns `revision_conflict` without writing. Retry an uncertain edit with its original key and body.
 
 ## Job checkpoints
 
-[Job checkpoints](job-checkpoints.md) retain guarded historical records independently of job state. That page owns latest/archive reads, legacy append receipt replay, content limits and client commands. Use [current job progress](#edit-current-job-progress) for new progress.
+[Legacy job checkpoints](job-checkpoints.md) retain explicit HTTP archive reads and exact receipt recovery only. Use ordinary job progress for new writes.
 
 ## Job updates and checklist
 
-[Job progress](job-progress.md) documents retained narrative-update receipt replay and explicit archive reads, plus independently versioned checklist replacement/current/history routes. Neither operation changes the job brief or its revision history. Legacy append receipt replay and checklist replacement both require an explicit idempotency key. For retained append replay, reuse the original request, including its original job revision; checklist replacement requires the current job and checklist revisions.
+[Job progress](job-progress.md#current-compatibility) documents the guarded job PATCH and explicit unified progress archive. The [checklist](job-progress.md#checklist-replacement-and-history) has an independent revision and explicit current/history reads.
 
 ## Durable messages
 

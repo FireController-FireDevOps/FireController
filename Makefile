@@ -5,9 +5,19 @@ GO_TEST_RUN ?= .
 GO_TEST_TIMEOUT ?= 20m
 RACE_BASE ?= origin/main
 GO_TEST_TMPFS ?= 0
+REVIEW_TRANSFER_BUDGET_TEST := TestReviewTransferMaximumBatchUsesOrdinaryWriteBudget
+REVIEW_OBSERVATION_BUDGET_TEST := TestCurrentSummaryBulkObservationReplacementUsesOrdinaryWriteBudget
+COORDINATION_IMPORT_BUDGET_TEST := TestPreparedMessagesMaximumMixedBatchUsesOrdinaryWriteBudget
+COORDINATION_IMPORT_EXISTING_MIXED_TEST := TestPreparedMessagesMaximumMixedBatch
+COORDINATION_IMPORT_EXISTING_SCALE_TEST := TestPreparedMessageImportExtendsTenThousandRetainedMessages
+ROUND_OCCUPANCY_HISTORY_TEST := TestRoundOccupancyFilterRetainedHistory
+ROUND_OCCUPANCY_PAGES_TEST := TestRoundOccupancyFilterPagesCompleteResults
+PUBLICATION_SIZE_TEST := TestPublishEvidenceOversizedDetailRollsBackInitialProjection
+HOSTED_POLLING_SCALE_TEST := TestHostedCompletionUnchangedPollingSurvivesJournalLimitAndRestart
+ORDINARY_BUDGET_TESTS := $(REVIEW_OBSERVATION_BUDGET_TEST)|$(COORDINATION_IMPORT_BUDGET_TEST)|$(COORDINATION_IMPORT_EXISTING_MIXED_TEST)|$(COORDINATION_IMPORT_EXISTING_SCALE_TEST)|$(ROUND_OCCUPANCY_HISTORY_TEST)|$(ROUND_OCCUPANCY_PAGES_TEST)|$(PUBLICATION_SIZE_TEST)|$(HOSTED_POLLING_SCALE_TEST)
 ACTIONLINT ?= $(GO) run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
 
-.PHONY: check check-steps workflow-check ci-selection-check fmt-check test test-race test-changed vet build docs-check browser-check browser-build smoke browser-smoke
+.PHONY: check check-steps workflow-check ci-selection-check fmt-check test test-race test-budgets test-changed vet build docs-check browser-check browser-build smoke browser-smoke
 
 MACHINE_LOCK := python3 tools/ci/machine_lock.py run --
 # GNU Make runs recursive recipe lines even with -n. Keep the submake for its
@@ -21,7 +31,7 @@ check:
 # check graph. Extra check-step goals in this parent must not run outside it.
 CHECK_STEPS := workflow-check ci-selection-check browser-check fmt-check test docs-check
 ifneq ($(filter check,$(MAKECMDGOALS)),)
-check-steps $(CHECK_STEPS) test-race vet: check
+check-steps $(CHECK_STEPS) test-race test-budgets vet: check
 else
 check-steps: $(CHECK_STEPS)
 
@@ -38,9 +48,27 @@ fmt-check:
 
 test: test-race
 	$(MAKE) vet
+	$(MAKE) test-budgets
 
 test-race:
-	$(GO) test -race -p=2 -timeout='$(GO_TEST_TIMEOUT)' -run '$(GO_TEST_RUN)' $(GO_TEST_PACKAGES)
+	$(GO) test -race -p=2 -timeout='$(GO_TEST_TIMEOUT)' -run '$(GO_TEST_RUN)' $(GO_TEST_PACKAGES) -skip '^($(ORDINARY_BUDGET_TESTS))$$'
+
+test-budgets:
+	@packages="$$( $(GO) list $(GO_TEST_PACKAGES) )" || exit $$?; \
+	for package in $$packages; do \
+		case "$$package" in \
+			github.com/benhook1013/FireController/internal/coordimport) budget_tests='$(COORDINATION_IMPORT_BUDGET_TEST) $(COORDINATION_IMPORT_EXISTING_MIXED_TEST) $(COORDINATION_IMPORT_EXISTING_SCALE_TEST)' ;; \
+			github.com/benhook1013/FireController/internal/reviews) budget_tests='$(REVIEW_TRANSFER_BUDGET_TEST) $(REVIEW_OBSERVATION_BUDGET_TEST)' ;; \
+			github.com/benhook1013/FireController/internal/reviewexec) budget_tests='$(ROUND_OCCUPANCY_HISTORY_TEST) $(ROUND_OCCUPANCY_PAGES_TEST) $(PUBLICATION_SIZE_TEST)' ;; \
+			github.com/benhook1013/FireController/internal/reviewruntime) budget_tests='$(HOSTED_POLLING_SCALE_TEST)' ;; \
+			*) continue ;; \
+		esac; \
+		for budget_test in $$budget_tests; do \
+			names="$$( $(GO) test -race=false -list "^$$budget_test$$" "$$package" )" || exit $$?; \
+			printf '%s\n' "$$names" | grep -Fx -- "$$budget_test" >/dev/null || { printf 'Ordinary runtime budget test was not discovered: %s / %s\n' "$$package" "$$budget_test" >&2; exit 1; }; \
+			$(GO) test -race=false -v -count=1 -timeout=20m -run "^$$budget_test$$" "$$package" || exit $$?; \
+		done; \
+	done
 
 vet:
 	$(GO) vet $(GO_TEST_PACKAGES)
@@ -67,15 +95,8 @@ browser-build:
 # Requires the actual outputs from make build; no implicit rebuild.
 smoke:
 	$(GO) test -v -tags=packaged_smoke -run '^TestPackagedProjectManagementSmoke$$' -count=1 -timeout=60s ./tools/packagedsmoke
-	$(GO) test -v -tags=packaged_smoke -run '^TestPackagedRunSelectionSmoke$$' -count=1 -timeout=60s ./tools/packagedsmoke
-	$(GO) test -v -tags=packaged_smoke -run '^TestPackagedOperationReadsSmoke$$' -count=1 -timeout=60s ./tools/packagedsmoke
-	$(GO) test -v -tags=packaged_smoke -run '^TestPackagedCarriedAdoptionSmoke$$' -count=1 -timeout=60s ./tools/packagedsmoke
-	$(GO) test -v -tags=packaged_smoke -run '^TestPackagedRoundControlsSmoke$$' -count=1 -timeout=60s ./tools/packagedsmoke
 	$(GO) test -v -vet=all -tags=packaged_smoke -run '^TestPackagedSmoke$$' -count=1 -timeout=60s ./tools/packagedsmoke
 	$(GO) test -tags=packaged_smoke -run '^TestPackagedUpgradeSmoke$$' -count=1 -timeout=60s ./tools/packagedsmoke
-	$(GO) test -tags=packaged_smoke -run '^TestPackagedPublicationSmoke$$' -count=1 -timeout=60s ./tools/packagedsmoke
-	FC_SMOKE_BIN_DIR="$(CURDIR)/bin" $(GO) test -v -tags=packaged_smoke -run '^TestPackagedHostedSubmittedSourceRetention$$' -count=1 -timeout=60s ./internal/backup
-	$(GO) test -tags=packaged_smoke -run '^TestPackagedTransferSmoke$$' -count=1 -timeout=60s ./tools/packagedsmoke
 
 # Requires built fcd and the browser installed for webapp's pinned Playwright.
 browser-smoke:

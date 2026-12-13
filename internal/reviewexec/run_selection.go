@@ -70,7 +70,7 @@ func readRun(ctx context.Context, q EvidenceQuery, project, id string) (Run, err
 		return r, err
 	}
 	if !validRun(r) {
-		return Run{}, runUnavailable()
+		return Run{}, &automaticProjectStateError{runUnavailable()}
 	}
 	if r.State == "selected" {
 		child, err := readOperation(ctx, q, r.ProjectID, r.OperationID)
@@ -168,11 +168,11 @@ func (e *Engine) enqueueRunTx(ctx context.Context, tx *sql.Tx, scope core.Scope,
 			Message: "A selection in this channel is already pending. This start was not accepted; read the existing selection with reviews run-read --selection-id " + pending.ID + " (MCP review_selection_read).",
 			Details: map[string]string{"selection_id": pending.ID, "channel": pending.Channel, "state": pending.State}}
 	}
-	var total, local int64
-	if err = tx.QueryRowContext(ctx, `SELECT count(*),COALESCE(sum(project_id=?),0) FROM review_selections WHERE state IN ('queued','selecting')`, scope.ProjectID).Scan(&total, &local); err != nil {
+	available, err := reviewSelectionCapacityAvailable(ctx, tx, scope.ProjectID)
+	if err != nil {
 		return Receipt{}, err
 	}
-	if local >= 32 || total >= 256 {
+	if !available {
 		return Receipt{}, core.Fail("overloaded", "Review selection capacity is occupied.", 503)
 	}
 	expected := int64(0)
@@ -191,6 +191,40 @@ func (e *Engine) enqueueRunTx(ctx context.Context, tx *sql.Tx, scope core.Scope,
 }
 
 func (e *Engine) runBinding(ctx context.Context, tx *sql.Tx, r Run) (Configuration, int64, string, error) {
+	if err := e.requireAutomaticRun(ctx, tx, r); err != nil {
+		if automaticProjectRefused(err) {
+			return Configuration{}, 0, "retained_front_unavailable", nil
+		}
+		var failure *core.Error
+		if errors.As(err, &failure) && failure.Code == "review_settlement_unavailable" {
+			return Configuration{}, 0, "hosted_continuation_unavailable", nil
+		}
+		if errors.As(err, &failure) && failure.Status == 403 {
+			return Configuration{}, 0, "automation_authorization_changed", nil
+		}
+		if failure != nil && failure.Code == "pull_scheduling_paused" {
+			// The paused target retains its continuation receipt; other selections can proceed.
+			return Configuration{}, 0, failure.Code, nil
+		}
+		if errors.As(err, &failure) && failure.Code == "review_held" {
+			if details, ok := failure.Details.(map[string]string); ok {
+				switch details["reason"] {
+				case "hosted_continuation_changed", "hosted_continuation_superseded", "configuration_changed", "policy_changed":
+					return Configuration{}, 0, details["reason"], nil
+				}
+			}
+		}
+		return Configuration{}, 0, "", err
+	}
+	continuation, err := continuationForSelection(ctx, tx, r.ProjectID, r.ID)
+	if err != nil {
+		return Configuration{}, 0, "", err
+	}
+	if continuation == nil {
+		if reason, err := automaticSourceRecoveryFence(ctx, tx, r); err != nil || reason != "" {
+			return Configuration{}, 0, reason, err
+		}
+	}
 	c, revision, err := readConfiguration(ctx, tx, r.ProjectID)
 	if err != nil {
 		return c, 0, "", err
@@ -218,6 +252,17 @@ func (e *Engine) runBinding(ctx context.Context, tx *sql.Tx, r Run) (Configurati
 	}
 	if repository < 1 {
 		return c, 0, "repository_changed", nil
+	}
+	// CLI can run independently across pulls. Child insertion still enforces
+	// one pending operation per pull and attempt admission enforces account capacity.
+	if r.Channel == "cli" {
+		var automatic bool
+		if err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM review_automatic_selections WHERE project_id=? AND selection_id=?)`, r.ProjectID, r.ID).Scan(&automatic); err != nil {
+			return c, 0, "", err
+		}
+		if automatic {
+			return c, repository, "", nil
+		}
 	}
 	var busy bool
 	if err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM review_operations WHERE project_id=? AND channel=? AND state IN ('queued','preparing','posting','active','uncertain'))`, r.ProjectID, r.Channel).Scan(&busy); err != nil {
@@ -432,4 +477,10 @@ func AbandonReviewRuns(ctx context.Context, tx *sql.Tx, at time.Time) (int64, er
 		}
 	}
 	return int64(len(selected)), nil
+}
+
+func reviewSelectionCapacityAvailable(ctx context.Context, tx *sql.Tx, project string) (bool, error) {
+	var total, local int64
+	err := tx.QueryRowContext(ctx, `SELECT count(*),COALESCE(sum(project_id=?),0) FROM review_selections WHERE state IN ('queued','selecting')`, project).Scan(&total, &local)
+	return err == nil && local < 32 && total < 256, err
 }

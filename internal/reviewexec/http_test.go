@@ -15,6 +15,8 @@ import (
 	"time"
 
 	"github.com/benhook1013/FireController/internal/core"
+	"github.com/benhook1013/FireController/internal/fixturestore"
+	"github.com/benhook1013/FireController/internal/reviews"
 )
 
 type httpFixture struct {
@@ -27,15 +29,24 @@ func newHTTPFixture(t *testing.T) *httpFixture { return newHTTPFixtureWithPolicy
 
 func newHTTPFixtureWithPolicy(t *testing.T, configured bool) *httpFixture {
 	t.Helper()
+	return newHTTPFixtureWithOpener(t, configured, openHTTPFixtureStore)
+}
+
+func openHTTPFixtureStore(t *testing.T, dir string) *core.Store {
+	t.Helper()
+	return fixturestore.Open(t, dir, "reviewexec-http", reviews.EnsureSchema, EnsureSchema)
+}
+
+func newHTTPFixtureWithOpener(t *testing.T, configured bool, openStore func(*testing.T, string) *core.Store) *httpFixture {
+	t.Helper()
 	dir := filepath.Join(t.TempDir(), "private")
 	phaseStarted := time.Now()
-	store, err := core.Open(context.Background(), dir)
-	if err != nil {
-		t.Fatalf("fixture store open after %s: %v", time.Since(phaseStarted), err)
-	}
-	t.Cleanup(func() { _ = store.Close() })
+	store := openStore(t, dir)
 	t.Logf("fixture store open completed in %s", time.Since(phaseStarted))
 	phaseStarted = time.Now()
+	if err := reviews.EnsureSchema(context.Background(), store); err != nil {
+		t.Fatal(err)
+	}
 	if err := EnsureSchema(context.Background(), store); err != nil {
 		t.Fatalf("fixture execution schema after %s: %v", time.Since(phaseStarted), err)
 	}
