@@ -117,7 +117,7 @@ func queueChangeDefinitions() []definition {
 					"closed":  map[string]any{"type": "boolean"},
 				}}
 				properties["review_closed"] = map[string]any{"type": "boolean", "description": "Close review on every channel for this PR in the same transaction, so it is queued but never selected until an explicit rounds grant reopens it."}
-				properties["rounds"] = map[string]any{"type": "object", "additionalProperties": false, "minProperties": 1, "description": "Optional per-channel initial round settings applied atomically at enqueue: maximum (with optional minimum, default 0) counts additional rounds like review_rounds_configure grant; taper sets the clean streak; closed closes that channel.", "properties": map[string]any{"hosted": round, "cli": round}}
+				properties["rounds"] = map[string]any{"type": "object", "additionalProperties": false, "minProperties": 1, "description": "Optional per-channel initial round settings applied atomically at enqueue: maximum (with optional minimum, default 0) counts additional rounds like review_rounds_configure grant; taper sets the clean streak only after the channel has a round control (retained or initialized through enrollment defaults or an explicit maximum); closed closes that channel.", "properties": map[string]any{"hosted": round, "cli": round}}
 				description += " Optional review_closed and rounds settings apply in the same transaction; omit them for project defaults."
 			}
 			if action == "restore" {

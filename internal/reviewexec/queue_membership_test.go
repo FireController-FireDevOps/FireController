@@ -204,3 +204,50 @@ func TestFirstExecutionConfigurationPreservesStandaloneDeliveryOrder(t *testing.
 		t.Fatalf("matching first configure did not preserve the exact Delivery snapshot: %d %s", r.Code, r.Body.String())
 	}
 }
+
+func TestQueueAddTaperRequiresInitializedChannelControl(t *testing.T) {
+	f := newAttemptFixture(t)
+	engine, err := New(f.store, attemptCapabilities, WithExecutionQueuePublication())
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.e = engine
+	mux := http.NewServeMux()
+	engine.Register(mux)
+	reviews.Register(mux, f.store)
+	f.handler = mux
+	base := "/api/v1/projects/" + attemptProject + "/reviews"
+	revision := int64(0)
+	cfg := Configuration{ExpectedRevision: &revision, CapabilityID: "test-capability", Mode: "stacked", Queue: []int64{2}, Channels: []string{"cli"}}
+	if r := f.request("POST", base+"/execution/configuration", f.admin, "configure-cli-only", encoded(cfg)); r.Code != http.StatusCreated {
+		t.Fatalf("configure CLI-only: %d %s", r.Code, r.Body.String())
+	}
+
+	taper := int64(3)
+	add := QueueChange{ExpectedConfigurationRevision: 1, PullNumber: 4, Rounds: map[string]QueueAddRound{"hosted": {Taper: &taper}}}
+	before := projectionDigest(t, f, "")
+	r := f.request("POST", base+"/execution/queue/add", f.writer, "hosted-taper", encoded(add))
+	if r.Code != http.StatusConflict || !strings.Contains(r.Body.String(), "review_round_unconfigured") {
+		t.Fatalf("queue add with an absent Hosted control: %d %s", r.Code, r.Body.String())
+	}
+	if after := projectionDigest(t, f, ""); after != before {
+		t.Fatal("refused taper published a new queue projection")
+	}
+	for _, channel := range []string{"cli", "hosted"} {
+		if c := roundRead(t, f, 4, channel); c.Configured {
+			t.Fatalf("refused taper retained a %s control", channel)
+		}
+	}
+
+	add.Rounds = map[string]QueueAddRound{"cli": {Taper: &taper}}
+	r = f.request("POST", base+"/execution/queue/add", f.writer, "cli-taper", encoded(add))
+	if r.Code != http.StatusCreated {
+		t.Fatalf("queue add with a default-initialized CLI control: %d %s", r.Code, r.Body.String())
+	}
+	if c := roundRead(t, f, 4, "cli"); !c.Configured || c.Taper != taper || c.Minimum != 2 || c.Maximum != 6 || c.Closed {
+		t.Fatalf("taper changed the default CLI allocation or closure: %+v", c)
+	}
+	if c := roundRead(t, f, 4, "hosted"); c.Configured {
+		t.Fatal("CLI taper created a Hosted control")
+	}
+}
