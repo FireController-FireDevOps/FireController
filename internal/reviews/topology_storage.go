@@ -92,7 +92,7 @@ func (c reviewTopologyCounts) plus(delta reviewTopologyCounts) reviewTopologyCou
 	return reviewTopologyCounts{c.claims + delta.claims, c.sum + delta.sum}
 }
 
-var reviewTopologyVisiblePull = `SELECT v.state,v.metadata_json,` + deliverySelectedAtRevision + `
+const reviewTopologyVisiblePull = `SELECT v.state,v.metadata_json
  FROM (
   SELECT version_revision,end_revision FROM review_pull_memberships
   WHERE project_id=?1 AND number=?2 AND start_revision<=?3 ORDER BY start_revision DESC LIMIT 1
@@ -109,13 +109,12 @@ var reviewTopologyVisiblePull = `SELECT v.state,v.metadata_json,` + deliverySele
 // readReviewTopologyAuthority reconstructs only one pull and its retirement
 // at one revision. Use the newest start even if it has ended; never reseek an
 // older interval. The caller proves the predecessor's non-overlap/cutoff.
-func readReviewTopologyAuthority(ctx context.Context, q HistoryQuery, project string, pull, revision int64, record func(reviewTopologyKey, int64) error) error {
+func readReviewTopologyAuthority(ctx context.Context, q HistoryQuery, project string, pull, revision int64, selected bool, record func(reviewTopologyKey, int64) error) error {
 	if pull < 1 || pull > reviewTopologyMaxPull || revision < 1 {
 		return historyInconsistent()
 	}
 	var state, raw sql.NullString
-	var selected bool
-	err := q.QueryRowContext(ctx, reviewTopologyVisiblePull, project, pull, revision).Scan(&state, &raw, &selected)
+	err := q.QueryRowContext(ctx, reviewTopologyVisiblePull, project, pull, revision).Scan(&state, &raw)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil
 	}
@@ -155,7 +154,32 @@ func readReviewTopologyAuthority(ctx context.Context, q HistoryQuery, project st
 	return record(reviewTopologyKey{"delivery", 0, m.Branches.DeliveryRef}, 0)
 }
 
-func (w *historySnapshotWrite) stageReviewTopology(ctx context.Context, tx *sql.Tx, previousRevision int64, keys []string) error {
+// linkedTopologyMembers reads the just-published immutable queue once. A
+// snapshot linking the prior version reuses the already decoded prior set.
+func (w *historySnapshotWrite) linkedTopologyMembers(ctx context.Context, q HistoryQuery, snapshot string) (map[int64]bool, error) {
+	var version string
+	var raw []byte
+	err := q.QueryRowContext(ctx, `SELECT qv.id,CASE WHEN qv.id=?3 THEN NULL ELSE qv.queue_json END
+ FROM review_queue_snapshots qs JOIN review_queue_versions qv
+ ON (qv.project_id,qv.id)=(qs.project_id,qs.queue_version)
+ WHERE (qs.project_id,qs.snapshot_id)=(?1,?2)`, w.project, snapshot, w.priorQueueVersion).Scan(&version, &raw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, historyInconsistent()
+	}
+	if err != nil {
+		return nil, err
+	}
+	if w.priorQueueLoaded && version == w.priorQueueVersion {
+		return w.priorQueueMembers, nil
+	}
+	members, err := decodeQueueMembership(version, raw)
+	if err != nil {
+		return nil, err
+	}
+	return queueMembershipSet(members), nil
+}
+
+func (w *historySnapshotWrite) stageReviewTopology(ctx context.Context, tx *sql.Tx, snapshot string, previousRevision int64, keys []string) error {
 	pulls := map[int64]struct{}{}
 	for _, key := range keys {
 		change := w.pending[key]
@@ -167,14 +191,25 @@ func (w *historySnapshotWrite) stageReviewTopology(ctx context.Context, tx *sql.
 			pulls[pull] = struct{}{}
 		}
 	}
+	if len(pulls) == 0 {
+		return nil
+	}
 	q := w.historyRead(tx)
+	current, err := w.linkedTopologyMembers(ctx, q, snapshot)
+	if err != nil {
+		return err
+	}
+	changes := []struct {
+		revision, sign int64
+		members        map[int64]bool
+	}{{previousRevision, -1, w.priorQueueMembers}, {w.revision, 1, current}}
 	deltas := map[reviewTopologyKey]reviewTopologyCounts{}
 	for pull := range pulls {
-		for _, change := range []struct{ revision, sign int64 }{{previousRevision, -1}, {w.revision, 1}} {
+		for _, change := range changes {
 			if change.revision == 0 {
 				continue
 			}
-			if err := readReviewTopologyAuthority(ctx, q, w.project, pull, change.revision, func(key reviewTopologyKey, num int64) error {
+			if err := readReviewTopologyAuthority(ctx, q, w.project, pull, change.revision, change.members[pull], func(key reviewTopologyKey, num int64) error {
 				deltas[key] = deltas[key].plus(reviewTopologyCounts{change.sign, change.sign * num})
 				return nil
 			}); err != nil {

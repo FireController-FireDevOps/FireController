@@ -1271,7 +1271,10 @@ func reconstructReviewV11LineageForFixture(t *testing.T, store *core.Store, deli
 		t.Fatal("remove future topology and completion witnesses from legacy fixture", err)
 	}
 	removeOperationalProofForLegacyFixture(t, store)
-	statements := []string{`DROP VIEW review_pulls`,
+	// Both supported v11 catalogs predate the v18 retirement ownership
+	// field. Removing just that additive column preserves the retained
+	// rows and the exact table and foreign keys of both legacy lineages.
+	statements := []string{`ALTER TABLE review_retired_versions DROP COLUMN delivery_owned`, `DROP VIEW review_pulls`,
 		`ALTER TABLE review_pull_versions ADD COLUMN metadata_legacy_json TEXT NOT NULL DEFAULT '{}' CHECK (length(CAST(metadata_legacy_json AS BLOB)) <= 512)`,
 		`UPDATE review_pull_versions SET metadata_legacy_json=metadata_json`,
 		`ALTER TABLE review_pull_versions DROP COLUMN metadata_json`,

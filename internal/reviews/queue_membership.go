@@ -127,6 +127,14 @@ func validQueueMembership(numbers []int64) bool {
 	return true
 }
 
+func queueMembershipSet(numbers []int64) map[int64]bool {
+	members := make(map[int64]bool, len(numbers))
+	for _, number := range numbers {
+		members[number] = true
+	}
+	return members
+}
+
 // Load the previous immutable selection once. The first observation has no
 // previous snapshot and establishes its own selection.
 func (w *historySnapshotWrite) loadPriorQueue(ctx context.Context, tx *sql.Tx) error {
@@ -148,10 +156,7 @@ func (w *historySnapshotWrite) loadPriorQueue(ctx context.Context, tx *sql.Tx) e
 	if err != nil {
 		return err
 	}
-	w.priorQueueMembers = make(map[int64]bool, len(prior))
-	for _, number := range prior {
-		w.priorQueueMembers[number] = true
-	}
+	w.priorQueueMembers = queueMembershipSet(prior)
 	if w.executionQueueVersion == "" && integratedQueueAuthority(ctx) {
 		configured, err := configuredExecutionMembership(ctx, w.historyRead(tx), w.project)
 		if err != nil {

@@ -729,8 +729,15 @@ func validateSchemaMode(ctx context.Context, db sqlReader, allowInactive, histor
 		if err := reviews.ValidateQueueMembershipSchema(ctx, db); err != nil {
 			return nil, validatedSchemaInventoryError(ctx, err)
 		}
-	} else if err := reviews.ValidateAbsentQueueMembershipSchema(ctx, db); err != nil {
-		return nil, validatedSchemaInventoryError(ctx, err)
+	} else {
+		// Current Reviews views and topology depend on the queue namespace.
+		// Older retained layouts can still be inspected without that domain.
+		if versions["reviews"] == reviews.ReviewRetirementOwnershipSchemaVersion {
+			return nil, invalid()
+		}
+		if err := reviews.ValidateAbsentQueueMembershipSchema(ctx, db); err != nil {
+			return nil, validatedSchemaInventoryError(ctx, err)
+		}
 	}
 	if err := core.ValidateEventAssignmentIndex(ctx, db, versions["event_assignment_index"] > 0); err != nil {
 		return nil, validatedSchemaInventoryError(ctx, err)

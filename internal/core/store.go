@@ -182,9 +182,12 @@ func databaseURL(absolute string) url.URL {
 }
 
 // Use the same catalog probe before pointer-map configuration and inside
-// the exclusive bootstrap transaction.
+// the exclusive bootstrap transaction. A nonzero application ID marks a file
+// even if its catalog is empty. FireController does not set that marker.
 func inspectBaseCatalog(ctx context.Context, conn *sql.Conn) (version int, fresh bool, err error) {
-	err = conn.QueryRowContext(ctx, "SELECT user_version, user_version=0 AND NOT EXISTS(SELECT 1 FROM sqlite_schema) FROM pragma_user_version").Scan(&version, &fresh)
+	err = conn.QueryRowContext(ctx, `SELECT user_version,
+		user_version=0 AND (SELECT application_id FROM pragma_application_id)=0
+		AND NOT EXISTS(SELECT 1 FROM sqlite_schema) FROM pragma_user_version`).Scan(&version, &fresh)
 	return version, fresh, err
 }
 
@@ -274,7 +277,12 @@ func (s *Store) initialize(ctx context.Context, dir string) error {
 	if err = validateAdministrationSchema(ctx, conn); err != nil {
 		return err
 	}
-	if err = validateProjectHandleLayout(ctx, conn); err != nil {
+	if version == BaseSchemaVersion {
+		err = s.validateStartupProjectHandleLayout(ctx, conn)
+	} else {
+		err = validateProjectHandleLayout(ctx, conn)
+	}
+	if err != nil {
 		return err
 	}
 	var key string

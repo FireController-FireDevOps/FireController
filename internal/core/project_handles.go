@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 )
@@ -22,6 +23,40 @@ func ValidRetainedProjectID(value string) bool {
 }
 
 const projectHandleTableDDL = `CREATE TABLE project_handles(project_id TEXT PRIMARY KEY REFERENCES projects(id),handle TEXT NOT NULL UNIQUE CHECK(length(handle) BETWEEN 1 AND 63 AND handle=lower(handle) AND handle NOT GLOB '*[^a-z0-9-]*' AND substr(handle,1,1)<>'-' AND substr(handle,-1,1)<>'-'))`
+
+// validateStartupProjectHandleLayout applies the former per-domain budget to
+// the retained checks without creating a nested transaction or migrating rows.
+func (s *Store) validateStartupProjectHandleLayout(parent context.Context, conn *sql.Conn) error {
+	deadline := time.Now().Add(s.schemaMigrationTimeout)
+	if earlier, ok := parent.Deadline(); ok && earlier.Before(deadline) {
+		deadline = earlier
+	}
+	ctx, cancel := context.WithDeadline(mutationDeadlineParent{parent}, deadline)
+	defer cancel()
+
+	if err := mutationDeadlineError(ctx, time.Now()); err != nil {
+		return projectHandleValidationDeadline(err)
+	}
+	err := validateProjectHandleLayout(ctx, conn)
+	var failure *Error
+	if errors.As(err, &failure) && (failure.Code == "schema_invalid" || failure.Code == "schema_unsupported") {
+		return err
+	}
+	if deadlineErr := mutationDeadlineError(ctx, time.Now()); deadlineErr != nil {
+		return projectHandleValidationDeadline(deadlineErr)
+	}
+	if classifyStorageOverload(err) == "deadline" {
+		return projectHandleValidationDeadline(context.DeadlineExceeded)
+	}
+	return err
+}
+
+func projectHandleValidationDeadline(err error) error {
+	if errors.Is(err, context.DeadlineExceeded) {
+		return Fail("schema_migration_timeout", "Startup project handle validation exceeded its schema deadline; investigate before restarting.", 500)
+	}
+	return storageError(err)
+}
 
 func validateProjectHandleLayout(ctx context.Context, conn *sql.Conn) error {
 	version, err := readDomainSchemaVersion(ctx, conn, "schema:project_handles", 1)
