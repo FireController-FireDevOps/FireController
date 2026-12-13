@@ -37,7 +37,7 @@ While a watched branch is red, PRs based on it do not get the owner-idle reminde
 
 ## Owned conditions
 
-A row may name a `project_id` and `recipient` worker. That makes it an owned condition: agent work that the named worker is expected to do, not an instance fault. Owned conditions include `review_blocked` and [job blockers](job-state.md#blocker-notices). Both use the same notice and reminder store.
+A row may name a `project_id` and `recipient` worker. That makes it an owned condition: agent work that the named worker is expected to do, not an instance fault. Review waits, [job blocker notices](job-state.md#blocker-notices), [quiet jobs](job-state.md#quiet-work) and [late startup receipts](worker-wake.md#spawn-a-worker) use the same notice and reminder store.
 
 - Opened: one Controller message to the owner in that project (key `health:<issue>:open`), naming what is blocked and what clears it.
 - Reminders: one hour after opening, then every four hours while it stays open, each saying how long it has been blocked (distinct durable `health:<issue>:reminder:…` keys, no schedule cap). Each newer notice supersedes the older pending one.
@@ -53,6 +53,8 @@ The PR work-waiting detector uses this same schedule and type (`review_blocked`,
 ### Stuck work
 
 Agent work waits reach the operators in one way only, as information rather than an alert: an open owned condition whose owner has ignored the open notice and three reminders (about nine hours), on a PR at the front of its queue; and, straight away, an unowned wait on any PR open in its project's review queue, because nobody else would notice it. Front of the queue means the PR is open in the project's review queue and its base is the delivery branch (`main`), or no other open queued PR's head branch is its base. `GET .../health/issues?stuck_work=true` adds `stuck_work` (project, PR number, detail, blocked since, reminders, `unowned`) alongside `issues`; several waits on one PR are one entry. The field is opt-in so strict older clients keep their exact shape. The operations home project shows these as a separate, non-critical "stuck work" line under the health banner. It is not a health issue: it is not counted, not pushed and needs no resolve; it disappears when the owner's condition clears.
+
+The same display includes due [quiet jobs](job-state.md#quiet-work) and [missing worker startup receipts](worker-wake.md#spawn-a-worker) when their condition opens. Each row names the project and job. The notice goes to the creator or launcher, with the documented fallbacks. These conditions use the owned reminder schedule and disappear on recovery. They stay outside the health issue list, banner counts and phone pushes.
 
 ## Notices and pushes
 

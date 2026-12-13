@@ -26,7 +26,7 @@ Add an entry when Ben decides how something should behave. Keep it to: what the 
 
 ### B03 The health banner shows real faults only
 
-- **Rule:** the health list, banner and phone pushes show real faults. Agent work waits (owned conditions) stay off them. The one exception is an opt-in, non-critical "stuck work" line for an owned wait on a front-of-queue PR that has had at least 3 reminders.
+- **Rule:** the health list, banner and phone pushes show real faults. Agent work waits (owned conditions) stay off them. The opt-in, non-critical "stuck work" line includes eligible front-of-queue PR waits and overdue job or launch conditions.
 - **Why:** a banner full of normal waits hides the faults that need Ben.
 - **Origin:** a375cfd0 (11 Dec 2026).
 - **Pinned by:** `internal/instancehealth/instancehealth_test.go`: `TestFaultStopAlertsOnlyForRealFaults`, `TestBlockedReviewRemindsOnlyTheOwner`; `webapp/src/health-banner.test.tsx`: "shows front-of-queue stuck work as its own non-critical line, without health issues".
@@ -118,7 +118,7 @@ Add an entry when Ben decides how something should behave. Keep it to: what the 
 
 ### B16 PR race scope follows changed packages and reverse dependencies
 
-- **Rule:** eligible PRs with a qualified base run race tests for changed Go packages and their transitive reverse dependencies. Unqualified selections fall back to full race. Every `develop` push and PR into `main` runs all twelve shards. The required `validate` check on a main-bound PR requires full race on its merge. [CI selection](https://github.com/FireController-FireDevOps/FireController/blob/63dc0fa83c795bb13ebb1b239863710325fc665d/tools/ci/README.md#go-race-scope) defines eligibility.
+- **Rule:** eligible PRs with a qualified base run race tests for changed Go packages and their transitive reverse dependencies. Unqualified selections fall back to full race. Every `develop` push and PR into `main` runs all twelve shards. The required `validate` check on a main-bound PR requires full race on its merge. [CI selection](https://github.com/FireController-FireDevOps/FireController/blob/ae0113da818aaf42ac236feaa4558de8b62c6b17/tools/ci/README.md#go-race-scope) defines eligibility.
 - **Why:** isolated changes use fewer race runner-minutes while full race still gates `main` and catches unrelated packages on `develop`.
 - **Origin:** Ben approved the scope on 12 Dec 2026. This narrows the PR suite introduced in `9f6e2733f` and requires full race where the `01f2eda33` stand-in, `b2a6a10e3` website selection or `8e7b8e1c4` documentation selection could previously avoid it.
 - **Pinned by:** `tools/ci/test_go_tests.py` checks the two-tree reverse closure and fallback. `tools/ci/test_development_checks.py` exercises the required validation gate.
@@ -138,7 +138,7 @@ Add an entry when Ben decides how something should behave. Keep it to: what the 
 
 ### B19 A person-facing job blocker alerts the job creator
 
-- **Rule:** a newly recorded blocker on active or blocked work sends one inbox notice to the creator or, if the creator cannot be notified, the project contact. The worker who set the blocker is excluded. Dependency-only waits stay quiet. Repeated edits share the owned-condition schedule in B02. Clearing the blocker, parking or completing the job withdraws its pending notice.
+- **Rule:** a newly recorded person or text blocker on actionable work sends one inbox notice to the creator or, if the creator cannot be notified, the project contact. The worker who set the blocker is excluded. Dependency-only waits stay quiet. Repeated edits share the owned-condition schedule in B02. Clearing the last person-facing blocker, parking or completing the job withdraws its pending notice.
 - **Why:** a worker waiting for a decision can go idle while the person who can unblock it remains unaware.
 - **Origin:** Ben, 12 Dec 2026.
 - **Pinned by:** `internal/instancehealth/job_blocker_test.go`: `TestJobBlockerNotices`.
@@ -193,8 +193,8 @@ Add an entry when Ben decides how something should behave. Keep it to: what the 
 
 ### B27 Inbox reminders use the worker's existing wake
 
-- **Rule.** Revisit unacknowledged inbox messages after an hour and every four hours thereafter. Coalesce reminder and arrival attention into one wake and build the digest at delivery. [Worker wakes](worker-wake.md#wake-rule) owns the contract.
-- **Pinned by.** `TestInboxReminderCoalescesAndStopsOnAcknowledgment`, `TestWakeDigestUsesCurrentPendingInboxAndGroupsNotices` and `TestRemoteConnectorEvents`.
+- **Rule.** Revisit unacknowledged inbox messages after an hour and every four hours thereafter. Coalesce reminder and arrival attention into one wake and build the digest at delivery. The acting worker’s CLI and MCP inbox lists start with the same pending summary line. [Worker wakes](worker-wake.md#wake-rule) owns the wake contract.
+- **Pinned by.** `TestInboxReminderCoalescesAndStopsOnAcknowledgment`, `TestWakeDigestUsesCurrentPendingInboxAndGroupsNotices`, `TestRemoteConnectorEvents` and `TestPendingInboxDefaultsFindUnhandledBehindHandledHistory`.
 
 ### B28 Schema changes make a fresh managed backup due at startup
 
@@ -221,3 +221,9 @@ Add an entry when Ben decides how something should behave. Keep it to: what the 
 - **Why.** The gate follows review progress in the queue and the native CI result for the comparison GitHub may merge.
 - **Origin.** Ben, 13 Dec 2026.
 - **Pinned by.** `TestMergeGatePublishesOneStatusForSharedTestMerge` and `TestMergeGateJudgesOnlyTheFrontPROnItsOwn`.
+
+### Typed job waits and missing work
+
+- **Rule.** Typed blockers clear by identity. The last clear makes actionable work ready and sends one durable inbox notice. Overdue launch receipts and quiet jobs use owned notices and the separate stuck-work display.
+- **Origin.** Ben, 13 Dec 2026. Job dependencies originated in `c737523da`, creator notices in `3a8fdd6f9`, stuck-work visibility in `a375cfd00` and worker launches in `9a57d1a98`.
+- **Pinned by.** `TestJobBlockersBlockAndReleaseOnCompletion`, `TestPullBlockersFollowVerifiedPRFacts` and `TestJobQuietAndLaunchAttention`.

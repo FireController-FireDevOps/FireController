@@ -1,6 +1,6 @@
 # Job State
 
-**In short:** each job holds a standing brief (what the work is) and one current progress record: a summary, the next step and any blocker. An agent updates progress as it works, and the next agent or session reads the job to carry on. Recent versions are kept as history, and a job can also have an optional [checklist](job-progress.md). The rest of this page is the detailed reference.
+**In short:** each job holds a standing brief (what the work is) and one current progress record and a list of live blockers. An agent updates progress as it works, and the next agent or session reads the job to carry on. Recent versions are kept as history, and a job can also have an optional [checklist](job-progress.md). The rest of this page is the detailed reference.
 
 ## Implementation status
 
@@ -8,30 +8,44 @@ The service, CLI, MCP adapter and browser implement the selected model below, re
 
 ## One working record
 
-A job has a title, private brief, optional assigned worker, status and one current progress record. Status is `active`, `blocked`, `parked` or `completed`; [worker pause](worker-pause.md) and [primary-job focus](worker-focus.md) are independent coordination records. The brief defines scope, constraints and completion criteria. Progress contains `summary`, `next`, `blocker` and `evidence`; it records current position rather than another task definition. Empty next/blocker/evidence values deliberately clear them. A checklist is optional. Attached notes retain distinct pending reminders or selected source material; substantial separate work belongs in another job. An optional shareable summary retains its separate audience and explicit-publication boundary.
+A job has a title, private brief, optional assigned worker, status, current progress and blockers. Status is `active`, `blocked`, `parked` or `completed`. [Worker pause](worker-pause.md) and [primary-job focus](worker-focus.md) are independent. Progress contains `summary`, `next` and `evidence`. Keep scope and completion criteria in the brief, and current work and the next step in progress. A checklist and audience-facing summary are optional. Use a text blocker to record why a parked job is waiting.
 
-For a parked job, `progress.blocker` holds the reason for deferring it. The browser shows this as **Parked reason** on Delivery cards, in job lists, and on the current job detail. Set it with `jobs update --status parked --blocker` or the matching progress field in the API or MCP.
+`PATCH /api/v1/projects/{project_id}/jobs/{job_id}` and MCP `job_update` take `expected_revision`, an explicit idempotency key and selected `title`, `brief`, `worker_id`, `status`, `progress`, `add_blocker`, `clear_blocker` and `quiet_timeout_seconds` fields. Progress is partial. Explicit empty strings or arrays clear progress members. The request accepts one blocker add or clear. Unknown, duplicate, null and malformed supplied fields are refused. The transaction updates the job, history, inbox and affected projections together. A no-op keeps the current revision. Retry an uncertain request with its original arguments and key.
 
-There is one everyday update operation. `PATCH /api/v1/projects/{project_id}/jobs/{job_id}` accepts required `expected_revision` and selected `title`, `brief`, `worker_id`, `status`, `progress` and `blocked_by` fields. Progress is a partial object: omitted members stay unchanged. Explicit empty strings/arrays clear values. Unknown, duplicate, null and malformed supplied fields are refused. At least one field must be supplied. This combined PATCH has a 384 KiB encoded-body limit so maximum valid brief/progress text also fits ordinary JSON escaping; other routes retain their existing limits. One transaction applies supplied changes, rechecks same-project assignment, updates the job revision, appends automatic history and refreshes approved status/assignment projections where required. A true no-op returns `unchanged` without another revision/history/event. Exact-key replay retains the existing authorization and uncertain-outcome rules.
+The CLI uses `fc jobs update JOB_ID --expect-revision N --key KEY`. Pass `--add-blocker JSON` to add a wait, or `--clear-blocker BLOCKER_ID` with `--clear-reason TEXT` when recording an answer or cancelling an automatic wait. `--progress` updates the summary, `--next` updates the next step and repeated `--evidence` replaces references. A sole empty evidence value clears the list.
 
-`blocked_by` replaces a job's list of up to twenty unique same-project job IDs. An empty list clears the dependencies. A job requested active stays blocked while any dependency is open. Completing a prerequisite checks its affected blocked dependents in the same transaction and returns each to active once its last open prerequisite is complete. The check uses the dependency links and completion event. Cycles and dependencies on pull requests are unavailable.
+## Typed blockers
 
-Progress summary and next permit up to 8 KiB each, blocker up to 4 KiB, and evidence at most ten nonblank references of 1,024 bytes each; total progress content is at most 16 KiB. Ordinary multiline UTF-8 and existing text-control rules apply. Progress may be entirely empty. Successful writes return only the job ID, current revision and outcome.
+An actionable job with one or more live blockers shows as blocked. It can hold up to twenty unique waits. Each has a stable ID.
 
-The normal CLI is `fc jobs update JOB_ID --expect-revision N --key KEY` with optional `--title`, `--brief`, `--worker`, `--status`, `--progress`, `--next`, `--blocker` and repeated `--evidence` or `--blocked-by`. The progress flag sets `progress.summary`. Supply `--evidence` to replace the reference list and `--blocked-by` to replace dependencies. A sole empty value for the selected flag clears its list. MCP exposes one `job_update` tool with the same partial fields and `progress` object.
+| Kind | Add fields | Clear condition |
+| --- | --- | --- |
+| `job` | `job_id` | The same-project prerequisite completes. A completed prerequisite and dependency cycles are refused. |
+| `pr_merged` | `pull_number` | GitHub confirms a merge in the project's bound repository. A closed, unmerged PR leaves the wait open for an explicit decision. |
+| `ci` | `pull_number` | The PR's current comparison passes the verified required gate for the repository's final branch. A push moves the comparison. Closed and merged PRs also end this wait, with the outcome recorded when passing CI was unproven. |
+| `person` | `worker_id`, `text` | The named project worker or a project writer records their answer in a clear request. |
+| `text` | `text` | A project writer clears it by ID. |
+
+GitHub waits use the [existing observer](github-observation.md). A blocker can cause observation of an unqueued PR without enrolling it for review. Missing capability, unknown gate authority, stale comparisons and failed checks leave CI waits open.
+
+A clear creates one job revision recording the blocker, reason or source proof, and outcome. Completing job prerequisites records clears in the same transaction. Clearing the last blocker returns the blocked job to active and adds one controller inbox message for its current assignee. Individual clears keep the remaining waits and send no unblock message. Parked and completed work stays stopped.
 
 ## Blocker notices
 
-Adding a nonblank `progress.blocker` to an active or blocked job opens one [owned condition](instance-health.md#owned-conditions). Explicitly setting the status to `blocked` with a nonblank blocker also opens it if one is missing. Dependency-only waits, a bare status change with no blocker text, and parked reasons stay quiet. Existing blocker text is only evaluated when a qualifying transition occurs.
+A person or text blocker on active work opens one owned notice to the creator or current project contact, excluding the setter. Adding more person-facing waits shares the original reminder schedule. Clearing the remaining person-facing waits, parking or completing the job withdraws the notice. Automatic waits alone stay quiet. See [owned conditions](instance-health.md#owned-conditions).
 
-The creator is the worker bound when the job was created. The notice goes to that creator or, if the creator set the blocker, has retired or was never recorded, to the project's active `contact` role. A vacant contact or one who set the blocker receives nothing. Jobs created before creator attribution was recorded and imported jobs use the contact. Each notice identifies the job and asks the recipient to read its current blocker. Repeated edits keep one condition and its original reminder schedule. Clearing the blocker, parking the job or completing it withdraws the pending notice without sending a new one.
+## Quiet work
+
+An active job with zero live blockers becomes quiet after two hours without a real progress change. Creation, reactivation, reassignment and final unblock start a new quiet interval. An ordinary title edit or message does not renew it. A job-specific `quiet_timeout_seconds` or `--quiet-timeout-seconds` from 1 to 2592000 overrides the [typed setting](settings.md). Zero restores its effective default.
+
+A quiet-work notice goes to the creator or current project contact at the next monitor check. It repeats after one hour and every four hours until progress resumes, the job gains a live blocker, or it stops being active. The existing [stuck work display](instance-health.md#stuck-work) shows the condition separately from fault alerts.
 
 ## Default reads
 
 `GET .../jobs/{job_id}`, CLI `jobs read` and MCP `job_read` return the complete current job identity, revision, title, brief, assignment, status and timestamps, plus:
 
-- `progress`: the full current `{summary,next,blocker,evidence}` object, including explicit empty values.
-- `blocked_by`: the current same-project dependency IDs, when present.
+- `progress`: the full current `{summary,next,evidence}` object, including explicit empty values.
+- `blockers`: live typed entries including their IDs. `quiet_timeout_seconds` gives the job override, with zero selecting the typed default.
 - `checklist`: `{revision,remaining,completed,total}`. Remaining contains ordered unfinished `{id,text,done:false}` items; completed is a count. Full checklist/history remain explicit reads.
 - `notes`: one ordinary compact pending-note page attached to this exact job, default five entries. It uses existing preview/cursor/has-more semantics; source bodies and further pages require explicit reads. It does not include every note for the assigned worker.
 
@@ -55,9 +69,7 @@ Embedded pending-note continuation preserves exact-job selection: CLI `notes lis
 
 ## Existing records
 
-Jobs schema eight adds canonical current progress and its history without changing provider/review domains. Convert retained checkpoints and narrative updates once: checkpoint done/next/blocker/evidence becomes one progress state, and a newer narrative update replaces its summary/evidence while retaining the latest known next/blocker. If a newer narrative combined with earlier next/blocker fields exceeds the progress budget, retain that complete newest narrative and evidence as current progress with empty next/blocker; the preceding complete state stays in history. Never shorten source text to fit. Preserve original identities, attribution and text in retained source archives; those archives are not a second current-state authority or normal write surface. Earlier supported backups retain their own schema and must remain inspectable without mutation.
-
-Active, blocked and parked jobs receive a deliberate content pass after migration: keep task definition in the brief, put current position/next/blocker/evidence in progress, and leave actionable reminders in notes without duplicating them. The user prioritizes useful current records over reconstructing exact old history. Historical completed jobs may retain a mechanically converted state. Existing source-specific import helpers must seed canonical progress rather than require agents to repair imported jobs manually.
+The jobs schema upgrade converts live prerequisite edges and current text waits into typed entries once. It removes the old dependency table and current blocker write fields. History records the converted job state and keeps existing retained revisions in the ordinary archive. Completed history remains available under the existing retention rules.
 
 ## Agent use
 

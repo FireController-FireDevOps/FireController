@@ -1,6 +1,6 @@
 # Permission reference
 
-Generated from [the permission table](https://github.com/FireController-FireDevOps/FireController/blob/63dc0fa83c795bb13ebb1b239863710325fc665d/internal/permissions/table.go). Regenerate with `go generate ./internal/permissions`.
+Generated from [the permission table](https://github.com/FireController-FireDevOps/FireController/blob/ae0113da818aaf42ac236feaa4558de8b62c6b17/internal/permissions/table.go). Regenerate with `go generate ./internal/permissions`.
 
 The base level is the admission requirement. Any additional rule in the last column also applies in the circumstances it describes. An authenticated request may still require a bound worker, a valid resource selector or a supported transport. The [local API](local-api.md) and [remote MCP](remote-mcp.md) describe those contracts.
 
@@ -259,6 +259,7 @@ These rows cover classified Client, Private and Public registrations, including 
 | `POST /api/v1/projects/{project_id}/wake/launches/{launch_id}/claim` | private | manager | Native bearer only. |
 | `POST /api/v1/projects/{project_id}/wake/launches/{launch_id}/finish` | private | manager | Native bearer only. |
 | `POST /api/v1/projects/{project_id}/workers` | client | write | |
+| `POST /api/v1/projects/{project_id}/workers/launches/{launch_id}/startup-receipt` | client | write | |
 | `POST /api/v1/projects/{project_id}/workers/spawn` | client | write | |
 | `POST /api/v1/projects/{project_id}/workers/{worker_id}/rename` | private | write | |
 | `POST /api/v1/projects/{project_id}/workers/{worker_id}/restore` | client | write | |
@@ -499,6 +500,7 @@ Tools that call the service inherit native authorization. The MCP read-only anno
 | `worker_role_read` | read | |
 | `worker_role_replace` | write | |
 | `worker_spawn` | write | |
+| `worker_startup_receipt` | write | |
 | `worker_wake_location_claim` | write | |
 | `worker_wake_location_clear` | write | |
 | `worker_wake_location_read` | read | |

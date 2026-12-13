@@ -45,7 +45,7 @@ Put each direction where it belongs:
 
 ## Spawn a job for new work
 
-Create a separate job, linked with `blocked_by` where it gates this one, when new work has its own outcome and its own end: a design, a split, an investigation, a fix outside this job's scope, or anything another worker should own. Keep the original job's brief at its standing scope and put the new job's id in progress while it matters. A long-running or standing job grows only its current position, never a list of every task it has touched. If the brief or progress keeps needing new sections, that is the signal to spawn.
+Create a separate job, added as a `job` blocker where it gates this one, when new work has its own outcome and its own end: a design, a split, an investigation, a fix outside this job's scope, or anything another worker should own. Keep the original job's brief at its standing scope and put the new job's id in progress while it matters. A long-running or standing job grows only its current position, never a list of every task it has touched. If the brief or progress keeps needing new sections, that is the signal to spawn.
 
 ## Edit only what changed
 

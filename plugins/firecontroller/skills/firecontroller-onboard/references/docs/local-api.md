@@ -65,6 +65,7 @@ Startup upgrades older base schemas in one exclusive transaction, preserving rec
 | `GET /api/v1/projects/{project_id}` | Scoped project detail. |
 | `POST /api/v1/projects/{project_id}/workers` | Scoped write sends `{name}`; returns compact worker receipt. |
 | `POST /api/v1/projects/{project_id}/workers/spawn` | A project writer creates a worker, sets its role, assigns one active job and queues a host launch. See [worker spawn](worker-wake.md#spawn-a-worker). |
+| `POST /api/v1/projects/{project_id}/workers/launches/{launch_id}/startup-receipt` | The spawned worker confirms startup after claiming wakes. Use an empty JSON object and an explicit idempotency key. |
 | `GET /api/v1/projects/{project_id}/workers` | Scoped bounded worker page, configured pins first then alphabetical name/ID order; see [worker ordering](project-presentation.md#worker-ordering). |
 | `GET /api/v1/projects/{project_id}/workers/{worker_id}` | Scoped worker detail. |
 | `GET/PUT /api/v1/projects/{project_id}/vars...` | [Operator variables](operator-variables.md): effective list, one key, guarded or last-write-wins administrator writes and per-scope history. |
@@ -129,6 +130,8 @@ Controller notifications are one-way root messages with optional wire `origin_ki
 | `GET /messages/{message_id}` | One full immutable message in the bound project; no older conversation bodies or seen/ack changes. |
 | `POST /messages/{message_id}/ack` | Strict `{}` body. The bound recipient acknowledges the message and marks it seen in the same transaction. |
 | `POST /messages/seen`, `POST /messages/ack` | Many of the acting worker's own messages in one transaction: `message_ids` (1-500, distinct) or `through_message_id` (every pending message up to and including it, in delivery order, at most 500 per call). Returns `{changed, unchanged, ids, more, outcome}`; `more` means repeat with a new key. Each changed message gets the same event as the single call. |
+
+`GET /inbox/{worker_id}?summary=true` includes the [pending inbox summary](agent-client.md#agent-inbox-summary) when the selected worker is the authenticated acting worker and the request opts into the Controller inbox origin. The summary and message page come from the same snapshot.
 
 Sender, recipient and reply references must belong to the selected project. Body is nonblank UTF-8, bounded to 16 KiB. Inbox previews contain at most 160 Unicode runes with explicit `preview_truncated`. Replies preserve conversation identity, and pages use a durable insertion sequence rather than timestamp ordering alone.
 

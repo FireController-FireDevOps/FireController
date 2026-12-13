@@ -79,7 +79,7 @@ The combined `job_update` body supports the API's 384 KiB encoded JSON limit, in
 | `job_revision_read` | Required job_id and positive revision; one retained full-state snapshot including its original brief, with no paging/current context/provider work. Missing history returns not_found. |
 | `job_history` | Required job_id and optional limit/cursor; explicit full-state history page. |
 | `job_progress_history` | Required job_id and optional limit/cursor; one explicit unified progress archive page. |
-| `job_update` | Required job_id, expected_revision and idempotency_key; at least one selected title/brief/worker_id/status/blocked_by or progress edit; progress is an object with summary, next, blocker and evidence members. One atomic update and compact receipt. |
+| `job_update` | Required job_id, expected_revision and idempotency_key; at least one selected title, brief, worker_id, status, progress, add_blocker, clear_blocker or quiet_timeout_seconds field. Progress contains summary, next and evidence. One atomic update and compact receipt. |
 | `job_primary_read` | Optional same-project worker_id, defaulting to the acting worker; selected worker’s primary job and independent focus revision. |
 | `job_primary_history` | Optional same-project worker_id/limit/cursor; one page of the selected worker’s focus history, without switching actor identity. |
 | `job_checklist_read` | Required job_id; current ordered checklist, its independent checklist revision and current job revision. |
@@ -113,7 +113,7 @@ The combined `job_update` body supports the API's 384 KiB encoded JSON limit, in
 | `note_revision_read` | Required note_id/revision; one full immutable note revision. |
 | `outbox_list` | Bound sender’s outgoing handoffs with recipient seen/acknowledged state. Same pagination/status/order selectors as inbox_list; explicit unacknowledged:false includes handled history. |
 | `inbox_delivery_read` | Required message_id; compact current recipient receipt in the bound project. No body, impersonation or receipt writes. |
-| `inbox_list` | Optional limit/cursor/unread/unacknowledged/newest; pending previews by default, including seen-but-unhandled. Explicit unacknowledged:false includes handled history; newest:true reverses insertion order. Controller notices carry `attention` (kind, pull_number, lane, operation_id, evidence_id) so callers use exact IDs instead of a possibly cut preview. Preserve selection on continuation. No receipt change. |
+| `inbox_list` | Optional limit/cursor/unread/unacknowledged/newest; [Pending inbox summary](agent-client.md#agent-inbox-summary) and pending previews by default, including seen-but-unhandled. Explicit unacknowledged:false includes handled history; newest:true reverses insertion order. Controller notices carry `attention` (kind, pull_number, lane, operation_id, evidence_id) so callers use exact IDs instead of a possibly cut preview. Preserve selection on continuation. No receipt change. |
 | `inbox_thread` | Required conversation_id and optional limit/cursor; explicit full-body conversation page. |
 | `inbox_message_read` | Required message_id; one full selected immutable message, without older conversation bodies or seen/ack changes. |
 | `inbox_snapshot` | Same pending/history selection as inbox_list, plus an explicit event cursor from the same read transaction; no receipt change. |
@@ -233,6 +233,7 @@ The combined `job_update` body supports the API's 384 KiB encoded JSON limit, in
 | `review_hosted_recover` | Project writer: restore the original result from an unchanged, audited incomplete Hosted capture. Uses exact retained identity and starts no provider work. |
 | `review_hosted_release` | Project writer: release the Hosted lane hold of a finished Hosted review that could not be imported, without recovering it, with a kept reason. Prefer `review_hosted_recover` when the capture decodes. No provider work. |
 | `worker_spawn` | Project writer. Atomically create a worker, set its role and assign an existing or new active job. Queue its first Codex or Claude Code chat on a [configured host](worker-wake.md#spawn-a-worker). Replay the same request and key for the current launch state and chat ID. |
+| `worker_startup_receipt` | Confirm a launch as the spawned worker after a matching self-claim. Supply launch_id and idempotency_key. |
 | `worker_create` | Project writer: create one named worker in this bound project. Returns its ID; does not switch the acting worker, create credentials or start an agent. |
 | `worker_retirement_read` | Required worker_id. The [retirement preview](worker-retirement.md) shows counts and up to 20 IDs each for unfinished jobs, pending notes and messages to forward. |
 | `worker_retire` | Project writer. Required worker_id and idempotency_key. Retire after atomic job and note checks, forwarding pending messages to the acting worker or project contact. |
