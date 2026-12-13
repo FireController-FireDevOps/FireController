@@ -315,6 +315,37 @@ describe('Health detail disappearance refresh', () => {
     expect(refresh.observe(2, false, true, true)).toBeUndefined();
   });
 
+  it('waits for an existing read before confirming the first disappearance', () => {
+    const refresh = healthDetailDisappearanceRefresh();
+    refresh.observe(1, true, true, true, true);
+    expect(refresh.observe(2, false, true, true, true)).toBeUndefined();
+    const followUp = refresh.observe(2, false, true, true, false);
+    expect(followUp).toBeDefined();
+    refresh.finish(followUp!, false);
+    expect(refresh.observe(3, false, true, true)).toBeUndefined();
+  });
+
+  it('keeps a new disappearance queued when an earlier confirmation succeeds', () => {
+    const refresh = healthDetailDisappearanceRefresh();
+    refresh.observe(1, true, true);
+    const earlier = refresh.observe(2, false, true)!;
+    refresh.observe(3, true, true, true, true);
+    expect(refresh.observe(4, false, true, true, true)).toBeUndefined();
+    expect(refresh.finish(earlier, false)).toBe(true);
+    const followUp = refresh.observe(4, false, true, true, false);
+    expect(followUp).toBeDefined();
+    refresh.finish(followUp!, false);
+    expect(refresh.observe(5, false, true, true)).toBeUndefined();
+  });
+
+  it('needs no follow-up after the existing read confirms resolution', () => {
+    const refresh = healthDetailDisappearanceRefresh();
+    refresh.observe(1, true, true, true, true);
+    expect(refresh.observe(2, false, true, true, true)).toBeUndefined();
+    expect(refresh.observe(2, false, true, false, false, true)).toBeUndefined();
+    expect(refresh.observe(3, false, true)).toBeUndefined();
+  });
+
   it('stops retrying if an ordinary manual read succeeds first', () => {
     const refresh = healthDetailDisappearanceRefresh();
     refresh.observe(1, true, true);

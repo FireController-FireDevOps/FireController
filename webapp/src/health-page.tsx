@@ -308,40 +308,44 @@ function isTemporaryHealthReadError(error: unknown): boolean {
 export function healthDetailDisappearanceRefresh() {
   let observedBanner: number | undefined;
   let wasOpen = false;
-  let pending = false;
+  let retry = false;
+  let queued = false;
   let reading = false;
   let epoch = 0;
   return {
-    observe(banner: number | undefined, open: boolean, exactSettled: boolean, cachedOpen = false): number | undefined {
-      // A matching resolution or a successful manual refresh ends an armed retry.
-      if (pending && exactSettled) pending = false;
-      if (banner === undefined || banner === observedBanner) return undefined;
-      const firstObservation = observedBanner === undefined;
-      observedBanner = banner;
-      if (open) {
-        pending = false;
-        wasOpen = true;
-        epoch++;
+    observe(banner: number | undefined, open: boolean, exactSettled: boolean, cachedOpen = false,
+      fetching = false, terminal = false): number | undefined {
+      if (terminal) {
+        queued = retry = false;
         return undefined;
       }
-      // A fresh exact cache can outlive an unmounted detail. If the first
-      // successful banner already omits its open row, ask the exact read.
-      const disappeared = wasOpen || (firstObservation && cachedOpen);
-      wasOpen = false;
-      if (reading) {
-        if (disappeared) pending = true;
-        return undefined;
+      if (retry && exactSettled) retry = false;
+      const newBanner = banner !== undefined && banner !== observedBanner;
+      if (newBanner) {
+        const firstObservation = observedBanner === undefined;
+        observedBanner = banner;
+        if (open) {
+          queued = retry = false;
+          wasOpen = true;
+          epoch++;
+        } else {
+          // An exact open snapshot can outlive an unmounted detail.
+          if (wasOpen || (firstObservation && cachedOpen)) queued = true;
+          wasOpen = false;
+        }
       }
-      if (!disappeared && !pending) return undefined;
-      pending = false;
+      // Never let a read started before the disappearance consume this
+      // confirmation. isFetching and finish each wake this same check.
+      if (banner === undefined || open || fetching || reading || (!queued && !(newBanner && retry))) return undefined;
+      queued = retry = false;
       reading = true;
       return epoch;
     },
-    finish(attempt: number, temporary: boolean) {
+    finish(attempt: number, temporary: boolean): boolean {
       reading = false;
-      // Reappearance discards the old retry unless the issue disappeared
-      // again during this read. A successful exact read always clears it.
-      if (attempt === epoch || !temporary) pending = temporary;
+      // A newer disappearance remains queued even if this read succeeded.
+      if (attempt === epoch) retry = temporary;
+      return queued;
     },
   };
 }
@@ -361,25 +365,25 @@ function HealthDetail({ id, open, bannerRevision }: { id: string; open?: HealthI
     ? mergeIssueSnapshots(mergeIssueSnapshots(query.data, open), matching)
     : undefined;
   const terminalIssue = issue?.state === 'resolved';
-  const { refetch, isSuccess, isError, error } = query;
+  const { refetch, isSuccess, isError, isFetching, error } = query;
+  const [refreshCheck, setRefreshCheck] = useState(0);
   const observedOpen = Boolean(open);
   const cachedOpen = query.data?.state === 'open';
   useEffect(() => {
     const state = refresh.current;
     const terminal = terminalIssue || (isError && !isTemporaryHealthReadError(error));
-    const attempt = state.observe(bannerRevision, observedOpen, terminal || isSuccess, cachedOpen);
+    const attempt = state.observe(bannerRevision, observedOpen, isSuccess, cachedOpen, isFetching, terminal);
     if (attempt === undefined) return;
-    if (terminal) {
-      state.finish(attempt, false);
-      return;
-    }
-    // Banner absence is not proof of resolution. Share any already-running
-    // exact read; retry temporary errors only on a later successful banner poll.
+    const finish = (temporary: boolean) => {
+      if (state.finish(attempt, temporary)) setRefreshCheck((value) => value + 1);
+    };
+    // Banner absence is not proof of resolution; the next authorized exact
+    // read settles it. A temporary failure waits for a later banner update.
     void refetch({ cancelRefetch: false }).then(
-      (result) => state.finish(attempt, isTemporaryHealthReadError(result.error)),
-      () => state.finish(attempt, false),
+      (result) => finish(isTemporaryHealthReadError(result.error)),
+      () => finish(false),
     );
-  }, [bannerRevision, cachedOpen, error, isError, isSuccess, observedOpen, refetch, terminalIssue]);
+  }, [bannerRevision, cachedOpen, error, isError, isFetching, isSuccess, observedOpen, refetch, refreshCheck, terminalIssue]);
   const stale = Boolean(issue) && isTemporaryHealthReadError(query.error);
   return (
     <section className="panel">
