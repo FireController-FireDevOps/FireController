@@ -115,6 +115,27 @@ class PublishStackTests(unittest.TestCase):
                     self.remote_git("rev-parse", "refs/heads/main"), self.old_parent,
                 )
 
+    def test_rejects_non_fast_forward_with_matching_lease(self):
+        self.git("switch", "-q", "parent")
+        self.git("update-ref", "refs/heads/child", self.old_parent, self.old_child)
+
+        result = self.publish("--push", "origin", "parent", "child")
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertIn("not a fast-forward", result.stderr)
+        self.assertEqual(self.published_heads(), (self.old_parent, self.old_child))
+
+    def test_rejects_parent_present_only_in_replacement_history(self):
+        self.git("switch", "-q", "parent")
+        parent = self.commit("parent.txt", "prepared parent")
+        self.git("switch", "-q", "child")
+        child = self.commit("child.txt", "independent child fix")
+        self.git("replace", "--graft", child, self.old_child, parent)
+
+        result = self.publish("--push", "origin", "parent", "child")
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertIn("does not contain the prepared head of parent", result.stderr)
+        self.assertEqual(self.published_heads(), (self.old_parent, self.old_child))
+
     def test_stale_lease_rejects_the_entire_transaction(self):
         self.prepare_stack()
         # Rewind the synthetic remote without updating the local tracking ref.

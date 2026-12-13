@@ -12,7 +12,7 @@ python3 tools/ci/publish-stack.py origin stack/parent stack/child
 python3 tools/ci/publish-stack.py --push origin stack/parent stack/child
 ```
 
-The first command using the helper prints the pinned push. The `--push` form publishes the prepared heads in one atomic Git transaction. The helper checks that each update is a fast-forward from its fetched remote-tracking head and that each listed child contains the preceding prepared parent. Exact leases protect the destination heads against concurrent updates. A rejected update aborts the entire push. If the remote moved, fetch it and reassess the prepared stack before retrying. Use the normal merge path for `main` and `develop`.
+The first command using the helper prints the pinned push. The `--push` form publishes changed heads in one atomic Git transaction. The helper checks the ancestry of the actual commits for each fast-forward and for each child against its preceding prepared parent. Exact leases protect the refs Git updates, and a rejected update aborts the entire push. Git may omit a listed parent whose prepared head already matches the remote. If your child depends on that parent staying current, coordinate with other publishers to keep it stable through the push. If the remote moved, fetch it and reassess the prepared stack before retrying. Use the normal merge path for `main` and `develop`.
 
 Each changed PR still receives its own CI for the exact comparison. Batching avoids publishing intermediate heads when the final edits are available together. It adds no wait to CI dispatch.
 

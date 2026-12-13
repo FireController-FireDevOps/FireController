@@ -13,7 +13,9 @@ def git_output(*args):
 
 
 def is_ancestor(ancestor, descendant):
-    result = subprocess.run(["git", "merge-base", "--is-ancestor", ancestor, descendant])
+    result = subprocess.run(
+        ["git", "--no-replace-objects", "merge-base", "--is-ancestor", ancestor, descendant]
+    )
     if result.returncode not in (0, 1):
         result.check_returncode()
     return result.returncode == 0
