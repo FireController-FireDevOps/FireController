@@ -258,10 +258,13 @@ func readRemoteEnvelope(w http.ResponseWriter, r *http.Request, version string) 
 	}
 	// The SDK's header mismatch text includes the supplied values. Check its
 	// modern method and tool selectors here so the refusal stays generic.
-	if (strings.HasPrefix(request.Method, "events/") && !matchingEventProtocolVersion(version, request.Params)) ||
-		(version == "2026-07-28" && !matchingMCPHeaders(r.Header, request)) {
+	eventMethod := strings.HasPrefix(request.Method, "events/")
+	legacyMismatch := !eventMethod && version != "" && version != "2026-07-28" &&
+		conflictingLegacyProtocolVersion(version, request.Params)
+	if (eventMethod && !matchingEventProtocolVersion(version, request.Params)) ||
+		(version == "2026-07-28" && !matchingMCPHeaders(r.Header, request)) || legacyMismatch {
 		const detail = "The MCP selectors must match the request."
-		if version == "2026-07-28" && request.IsCall() {
+		if (version == "2026-07-28" || legacyMismatch) && request.IsCall() {
 			// Decode the original ID as raw JSON so its wire value is echoed unchanged.
 			var envelope struct {
 				ID json.RawMessage `json:"id"`
@@ -282,6 +285,20 @@ func readRemoteEnvelope(w http.ResponseWriter, r *http.Request, version string) 
 	}
 	r.Body = io.NopCloser(bytes.NewReader(body))
 	return request.Method, body, true
+}
+
+// For legacy requests, preserve optional metadata. Only replace the SDK
+// response for an explicit disagreement, without echoing either value.
+func conflictingLegacyProtocolVersion(header string, raw json.RawMessage) bool {
+	var params struct {
+		Meta map[string]json.RawMessage `json:"_meta"`
+	}
+	if json.Unmarshal(raw, &params) != nil {
+		return false
+	}
+	var version string
+	return json.Unmarshal(params.Meta[mcp.MetaKeyProtocolVersion], &version) == nil &&
+		version != "" && version != header
 }
 
 // Events are handled before the SDK, so mirror its modern protocol-envelope
