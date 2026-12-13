@@ -21,6 +21,7 @@ type metadataPairRepo struct {
 	} `json:"defaultBranchRef,required"`
 }
 type metadataPairPull struct {
+	NodeID     string            `json:"id,omitempty"`
 	Title      string            `json:"title,required"`
 	Number     int64             `json:"number,required"`
 	State      string            `json:"state,required"`

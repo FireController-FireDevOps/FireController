@@ -237,6 +237,7 @@ These rows cover classified Client, Private and Public registrations, including 
 | `POST /api/v1/projects/{project_id}/reviews/policy` | client | write | |
 | `POST /api/v1/projects/{project_id}/reviews/publications` | client | write | |
 | `POST /api/v1/projects/{project_id}/reviews/publications/{publication_id}/recovery` | client | write | |
+| `POST /api/v1/projects/{project_id}/reviews/pulls/{pull_number}/merge` | client | write | |
 | `POST /api/v1/projects/{project_id}/reviews/pulls/{pull_number}/scheduling` | client | write | |
 | `POST /api/v1/projects/{project_id}/reviews/queue-priority` | client | write | |
 | `POST /api/v1/projects/{project_id}/reviews/queue-sorting` | client | write | Establishing or changing a capability binding requires instance administration. For an installed capability marked manager-selectable, project management can authorize a new binding. |

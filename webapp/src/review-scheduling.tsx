@@ -11,7 +11,8 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { ActionNotice, useBrowserAction } from './browser-actions';
 import { signalFor, useWorkspace } from './workspace';
 import type { PullScheduling, ReviewScheduling, SchedulingReceipt, ReviewQueuePrioritySettings, Worker } from './types';
-import type { ReviewRoundChange, ReviewRoundReceipt } from './api';
+import { ApiError, type PullMergeInput, type ReviewRoundChange, type ReviewRoundReceipt } from './api';
+import type { ReviewPullSummary } from './types';
 import { roundProgressStop, roundProgressStopReason, type ReviewRoundProgress } from './review-progress';
 import './review-scheduling.css';
 
@@ -857,8 +858,67 @@ function CloseReviewRounds({ number, progress }: { number: number; progress?: Re
   );
 }
 
+type PullMergeControl = {
+  pull: Pick<ReviewPullSummary, 'number' | 'state' | 'head_sha' | 'base_ref' | 'merge_status'>;
+  reviewClosed: boolean;
+};
+
+function ReviewPullMergeControl({ pull, reviewClosed }: PullMergeControl) {
+  const { session, key } = useWorkspace();
+  const client = useQueryClient();
+  const refresh = () => client.invalidateQueries({ queryKey: [...key, 'reviews'] });
+  const action = useBrowserAction(
+    `pull-merge-${pull.number}`,
+    async (input: PullMergeInput, actionKey, signal) => {
+      try {
+        return await session.api.changePullMerge(pull.number, input, actionKey, signal);
+      } catch (error) {
+        if (!signal.aborted) void refresh();
+        throw error;
+      }
+    },
+    refresh,
+  );
+  const armed = Boolean(pull.merge_status?.auto_merge);
+  const merged = pull.state === 'merged';
+  const intent = armed ? 'disable' : pull.merge_status?.state === 'ready' ? 'merge' : 'enable';
+  const reason = merged
+    ? 'This PR is merged.'
+    : !reviewClosed
+      ? 'Reviews must be closed before using this control.'
+      : !/^[0-9a-f]{40}$/u.test(pull.head_sha) || !pull.base_ref
+        ? 'The current PR head or base is unavailable.'
+        : undefined;
+  const label = merged ? 'Merged' : armed ? 'Auto-merge on' : intent === 'merge' ? 'Merge' : 'Auto-merge';
+  return (
+    <>
+      <button
+        type="button"
+        className="review-priority-toggle review-merge-toggle"
+        aria-pressed={!merged && intent !== 'merge' ? armed : undefined}
+        title={reason ?? (armed ? 'Turn off GitHub auto-merge' : label)}
+        disabled={Boolean(reason) || action.busy}
+        onClick={() =>
+          void action.run(
+            action.retained?.input ?? { action: intent, head_sha: pull.head_sha, base_ref: pull.base_ref },
+          )
+        }
+      >
+        {action.busy ? 'Saving…' : action.locked && !merged ? 'Retry action' : label}
+      </button>
+      {action.error instanceof ApiError && action.error.code.startsWith('github_merge_') ? (
+        <p className="notice" role="alert">
+          {action.error.message}
+        </p>
+      ) : (
+        <ActionNotice error={action.error} />
+      )}
+    </>
+  );
+}
+
 /**
- * The per-card Scheduling block: Priority and Pause reviews under "Queue",
+ * The per-card Scheduling block: Priority, Pause reviews and merge under "Queue",
  * Close, Hosted and CLI under "Review rounds". Read-only viewers see the
  * pause state only.
  */
@@ -867,8 +927,10 @@ export function ReviewPullScheduleBlock({
   channels,
   progress,
   runCounts,
+  merge,
 }: {
   number: number;
+  merge?: PullMergeControl;
   channels: RoundChannel[];
   progress?: ReviewRoundProgress[];
   /** Completed review runs per lane, as shown in its pills. */
@@ -876,6 +938,15 @@ export function ReviewPullScheduleBlock({
 }) {
   const { session } = useWorkspace();
   const writer = session.api.browserCapabilities?.allow_writes === true;
+  if (merge?.pull.state === 'merged') {
+    return writer ? (
+      <section className="review-pull-schedule" aria-label={`Scheduling for PR #${number}`}>
+        <div className="review-split">
+          <ReviewPullMergeControl {...merge} />
+        </div>
+      </section>
+    ) : null;
+  }
   // Read-only viewers have no controls; the pause state still shows.
   if (!writer)
     return (
@@ -892,9 +963,10 @@ export function ReviewPullScheduleBlock({
       <div className="review-pull-schedule-box">
         {/* Subheadings keep each pair together now that the buttons stand apart; a lone pair needs none. */}
         {channels.length > 0 && <p className="review-pull-schedule-group">Queue</p>}
-        <div className="review-split">
+        <div className={merge ? 'review-split review-queue-controls' : 'review-split'}>
           <ReviewPullPriorityControl number={number} />
           <ReviewPullSchedulingControl number={number} />
+          {merge && <ReviewPullMergeControl {...merge} />}
         </div>
         {channels.length > 0 && <p className="review-pull-schedule-group">Review rounds</p>}
         {channels.length > 0 && (

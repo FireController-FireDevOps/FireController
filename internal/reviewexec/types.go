@@ -132,6 +132,8 @@ type Attempt struct {
 }
 
 type Engine struct {
+	pullMergeProviders       map[string]pullMergeProvider
+	pullMergeActive          sync.Map
 	pullBlockerObserver      pullBlockerObserver
 	actionsDiagnosticMu      sync.Mutex
 	actionsDiagnosticQueue   chan *actionsDiagnosticRequest

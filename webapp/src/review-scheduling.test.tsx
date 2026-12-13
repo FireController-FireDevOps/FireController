@@ -1,3 +1,4 @@
+import type { ComponentProps } from 'react';
 import { describe, expect, it, vi } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
@@ -130,6 +131,7 @@ describe('per-card Scheduling block', () => {
     channels: ('hosted' | 'cli')[],
     lanes: ReviewRoundProgress[] = [lane('hosted'), lane('cli')],
     runCounts?: { hosted?: number; cli?: number },
+    merge?: ComponentProps<typeof ReviewPullScheduleBlock>['merge'],
   ) => {
     const f = fixture(writes, false);
     const html = renderToStaticMarkup(
@@ -150,7 +152,13 @@ describe('per-card Scheduling block', () => {
             selectWorker: vi.fn(),
           }}
         >
-          <ReviewPullScheduleBlock number={7} channels={channels} progress={lanes} runCounts={runCounts} />
+          <ReviewPullScheduleBlock
+            number={7}
+            channels={channels}
+            progress={lanes}
+            runCounts={runCounts}
+            merge={merge}
+          />
         </WorkspaceContext.Provider>
       </QueryClientProvider>,
     );
@@ -184,6 +192,34 @@ describe('per-card Scheduling block', () => {
     // The input counts rounds from now; the live line shows the resulting total.
     expect(html).toContain('New limit: 5 total, so 1 new review can start.');
     expect(html).toContain('1 more beyond 4 done: cap 5 total, minimum 4 total');
+  });
+  it('shows one merge control after priority and pause, using review closure and GitHub state', () => {
+    const pull = { number: 7, state: 'open' as const, head_sha: 'a'.repeat(40), base_ref: 'parent/topic' };
+    const render = (
+      reviewClosed: boolean,
+      selected: typeof pull | NonNullable<ComponentProps<typeof ReviewPullScheduleBlock>['merge']>['pull'] = pull,
+      writes = true,
+    ) => block(writes, ['hosted', 'cli'], undefined, undefined, { pull: selected, reviewClosed });
+    expect(render(false)).toMatch(/title="Reviews must be closed[^"]*" disabled="">Auto-merge<\/button>/);
+    const pending = render(true);
+    expect(pending).toMatch(/Priority<\/button>[\s\S]*Resume reviews<\/summary>[\s\S]*>Auto-merge<\/button>/);
+    expect(render(true, { ...pull, merge_status: { state: 'ready', reason: 'github_clean' } })).toContain(
+      '>Merge</button>',
+    );
+    expect(
+      render(true, {
+        ...pull,
+        merge_status: {
+          state: 'pending',
+          reason: 'github_unstable',
+          auto_merge: { method: 'squash', enabled_by: 'fixture' },
+        },
+      }),
+    ).toMatch(/aria-pressed="true"[^>]*>Auto-merge on<\/button>/);
+    expect(render(true, { ...pull, state: 'merged' })).toMatch(
+      /title="This PR is merged\." disabled="">Merged<\/button>/,
+    );
+    expect(render(true, pull, false)).not.toContain('review-merge-toggle');
   });
   it('breaks rounds taken into decided, awaiting and running work and names uncounted runs', () => {
     const busy = {

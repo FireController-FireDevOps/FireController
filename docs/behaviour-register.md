@@ -255,3 +255,9 @@ Add an entry when Ben decides how something should behave. Keep it to: what the 
 - **Rule.** A fresh load, reload or explicit link follows the [review queue fragment](browser-experience.md#refresh-and-reading-position). Back and Forward keep the position saved for that history entry.
 - **Origin.** Ben, 13 Dec 2026.
 - **Pinned by.** `TestPackagedBrowserSmoke`, at `review-history-back-scroll` and `reload-head-position`.
+
+### The queue merge control follows GitHub state after reviews close
+
+- **Rule.** A project writer can merge a clean queued PR or arm and disarm GitHub auto-merge after its [review closes](review-workspace.md). The control applies to every base branch. A merged row displays a disabled result.
+- **Origin.** Ben, 13 Dec 2026.
+- **Pinned by.** `TestPullMergeRouteRequiresWriteAndClosedReviews`, `TestPullMergePersistsSourceAndFallsBackOnlyWhenClean` and `webapp/src/review-scheduling.test.tsx`.

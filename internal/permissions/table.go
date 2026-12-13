@@ -225,6 +225,7 @@ var httpRoutes = map[string]Route{
 	"POST /api/v1/projects/{project_id}/reviews/policy":                                     {Class: "client", Rule: Rule{Level: Write}},
 	"POST /api/v1/projects/{project_id}/reviews/publications":                               {Class: "client", Rule: Rule{Level: Write}},
 	"POST /api/v1/projects/{project_id}/reviews/publications/{publication_id}/recovery":     {Class: "client", Rule: Rule{Level: Write}},
+	"POST /api/v1/projects/{project_id}/reviews/pulls/{pull_number}/merge":                  {Class: "client", Rule: Rule{Level: Write}},
 	"POST /api/v1/projects/{project_id}/reviews/pulls/{pull_number}/scheduling":             {Class: "client", Rule: Rule{Level: Write}},
 	"POST /api/v1/projects/{project_id}/reviews/queue-priority":                             {Class: "client", Rule: Rule{Level: Write}},
 	"POST /api/v1/projects/{project_id}/reviews/queue-sorting":                              {Class: "client", Rule: ReviewConfiguration()},

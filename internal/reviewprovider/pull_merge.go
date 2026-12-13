@@ -1,0 +1,148 @@
+package reviewprovider
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"strings"
+)
+
+const pullMergeTargetQuery = `query($owner:String!,$repo:String!,$number:Int!){repository(owner:$owner,name:$repo){mergeCommitAllowed squashMergeAllowed rebaseMergeAllowed pullRequest(number:$number){id ` + metadataPairFields + `}}}`
+
+// PullMergeTarget is one fresh GitHub observation of a specific PR and the
+// merge methods allowed by its repository. The Node ID stays in the adapter.
+type PullMergeTarget struct {
+	Pull       Pull
+	Repository Repository
+	nodeID     string
+	method     string
+}
+
+func (g *GitHub) ReadPullMergeTarget(ctx context.Context, repository string, repositoryID, number int64) (PullMergeTarget, error) {
+	if !validRepositorySelector(repository) || repositoryID <= 0 || !validPullNumber(number) {
+		return PullMergeTarget{}, invalidSelector()
+	}
+	owner, name, _ := strings.Cut(repository, "/")
+	var data struct {
+		Repository *struct {
+			Merge  *bool             `json:"mergeCommitAllowed"`
+			Squash *bool             `json:"squashMergeAllowed"`
+			Rebase *bool             `json:"rebaseMergeAllowed"`
+			Pull   *metadataPairPull `json:"pullRequest"`
+		} `json:"repository"`
+	}
+	err := g.pullMergeGraphQL(ctx, pullMergeTargetQuery, map[string]any{"owner": owner, "repo": name, "number": number}, false, &data)
+	if err != nil {
+		return PullMergeTarget{}, err
+	}
+	r := data.Repository
+	if r == nil || r.Pull == nil || r.Merge == nil || r.Squash == nil || r.Rebase == nil || r.Pull.NodeID == "" || len(r.Pull.NodeID) > 256 {
+		return PullMergeTarget{}, invalidResponse(false, http.StatusOK)
+	}
+	p := metadataPull(*r.Pull, repositoryID, repository, number)
+	if p.Err != nil {
+		return PullMergeTarget{}, p.Err
+	}
+	if r.Pull.AutoMerge != nil && p.Pull.State == "open" && p.Pull.AutoMerge == nil {
+		return PullMergeTarget{}, invalidResponse(false, http.StatusOK)
+	}
+	target := PullMergeTarget{Pull: p.Pull, Repository: p.Repository, nodeID: r.Pull.NodeID}
+	switch {
+	case *r.Merge:
+		target.method = "MERGE"
+	case *r.Squash:
+		target.method = "SQUASH"
+	case *r.Rebase:
+		target.method = "REBASE"
+	}
+	return target, nil
+}
+
+// ChangePullMerge issues a single explicit GitHub mutation. The response
+// includes fresh source facts so the caller can refresh its retained PR.
+func (g *GitHub) ChangePullMerge(ctx context.Context, target PullMergeTarget, action, key string) (Pull, error) {
+	if target.nodeID == "" || !validSHA(target.Pull.HeadSHA) {
+		return Pull{}, invalidSelector()
+	}
+	input := map[string]any{"pullRequestId": target.nodeID, "clientMutationId": key}
+	var mutation, shape string
+	switch action {
+	case "enable":
+		mutation, shape = "enablePullRequestAutoMerge", "EnablePullRequestAutoMergeInput"
+	case "disable":
+		mutation, shape = "disablePullRequestAutoMerge", "DisablePullRequestAutoMergeInput"
+	case "merge":
+		mutation, shape = "mergePullRequest", "MergePullRequestInput"
+	default:
+		return Pull{}, invalidSelector()
+	}
+	if action != "disable" {
+		if target.method == "" {
+			return Pull{}, providerError("github_merge_no_method", "GitHub has no allowed merge method for this repository.", http.StatusConflict, 0, false)
+		}
+		input["expectedHeadOid"] = target.Pull.HeadSHA
+		input["mergeMethod"] = target.method
+	}
+	query := `mutation($input:` + shape + `!){result:` + mutation + `(input:$input){pullRequest{id ` + metadataPairFields + `}}}`
+	var data struct {
+		Result *struct {
+			Pull *metadataPairPull `json:"pullRequest"`
+		} `json:"result"`
+	}
+	if err := g.pullMergeGraphQL(ctx, query, map[string]any{"input": input}, true, &data); err != nil {
+		return Pull{}, err
+	}
+	if data.Result == nil || data.Result.Pull == nil || data.Result.Pull.NodeID != target.nodeID {
+		return Pull{}, invalidResponse(true, http.StatusOK)
+	}
+	p := metadataPull(*data.Result.Pull, target.Repository.ID, target.Repository.FullName, target.Pull.Number)
+	if p.Err != nil || p.Pull.HeadSHA != target.Pull.HeadSHA || p.Pull.BaseRef != target.Pull.BaseRef ||
+		data.Result.Pull.AutoMerge != nil && p.Pull.State == "open" && p.Pull.AutoMerge == nil {
+		return Pull{}, invalidResponse(true, http.StatusOK)
+	}
+	return p.Pull, nil
+}
+
+func (g *GitHub) pullMergeGraphQL(ctx context.Context, query string, variables map[string]any, mutation bool, result any) error {
+	body, err := json.Marshal(map[string]any{"query": query, "variables": variables})
+	if err != nil {
+		return invalidSelector()
+	}
+	var response struct {
+		Data   *map[string]json.RawMessage `json:"data"`
+		Errors []struct {
+			Type    string `json:"type"`
+			Message string `json:"message"`
+		} `json:"errors"`
+	}
+	if err := g.requestJSON(ctx, http.MethodPost, "/graphql", nil, body, http.StatusOK, &response); err != nil {
+		return err
+	}
+	if len(response.Errors) > 0 {
+		// A partial mutation response cannot authorize a second mutation.
+		if mutation && response.Data != nil {
+			data := *response.Data
+			if len(data) != 1 || strings.TrimSpace(string(data["result"])) != "null" {
+				return invalidResponse(true, http.StatusOK)
+			}
+		}
+		if len(response.Errors) == 1 {
+			e := response.Errors[0]
+			switch e.Type {
+			case "FORBIDDEN", "UNAUTHORIZED":
+				return providerError("provider_unauthorized", "GitHub rejected authorization.", http.StatusForbidden, 0, false)
+			}
+			message := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(e.Message)), ".")
+			if mutation && e.Type == "UNPROCESSABLE" && (message == "pull request is in clean status" ||
+				message == "pull request pull request is in clean status" || message == "pull request is already mergeable") {
+				return providerError("github_merge_clean", "GitHub reports that this pull request is ready to merge.", http.StatusConflict, 0, false)
+			}
+		}
+		return providerError("github_merge_refused", "GitHub refused the merge action. Check the pull request on GitHub.", http.StatusConflict, 0, false)
+	}
+	data, err := json.Marshal(response.Data)
+	if err != nil || response.Data == nil || decodeProviderJSON(data, result) != nil {
+		return invalidResponse(mutation, http.StatusOK)
+	}
+	return nil
+}

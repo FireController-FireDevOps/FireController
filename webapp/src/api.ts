@@ -1951,6 +1951,39 @@ export class Api {
     );
   }
 
+  async changePullMerge(
+    number: number,
+    input: PullMergeInput,
+    key: string,
+    signal?: AbortSignal,
+  ): Promise<PullMergeReceipt> {
+    if (
+      !pullNumber(number) ||
+      !['enable', 'disable', 'merge'].includes(input.action) ||
+      !/^[0-9a-f]{40}$/u.test(input.head_sha) ||
+      !boundedText(input.base_ref, 256) ||
+      !mutationKey(key)
+    ) {
+      throw new ApiError('invalid_request', 'Use a current pull request head and base for the merge action.');
+    }
+    return this.browserMutation(
+      this.projectRoute(`reviews/pulls/${number}/merge`),
+      'POST',
+      '',
+      key,
+      input,
+      200,
+      (v): v is PullMergeReceipt =>
+        record(v) &&
+        keys(v, ['pull_number', 'state']) &&
+        v.pull_number === number &&
+        (v.state === 'armed' || v.state === 'disarmed' || v.state === 'merged'),
+      signal,
+      false,
+      35_000,
+    );
+  }
+
   private async browserMutation<T>(
     path: string,
     method: 'POST' | 'PUT' | 'DELETE',
@@ -3740,6 +3773,9 @@ function validObligationDetail(value: unknown, project: string, selected: string
     (value.resolution === null || record(value.resolution))
   );
 }
+
+export type PullMergeInput = { action: 'enable' | 'disable' | 'merge'; head_sha: string; base_ref: string };
+type PullMergeReceipt = { pull_number: number; state: 'armed' | 'disarmed' | 'merged' };
 
 export type ReviewRoundChange =
   { action: 'grant'; minimum: number; maximum: number } | { action: 'close' } | { action: 'taper'; taper: number };
