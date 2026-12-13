@@ -498,7 +498,7 @@ type hostedSupersedeReader struct {
 	check string
 }
 
-func (r *hostedSupersedeReader) ObserveHostedCheck(_ context.Context, _, _ string, trigger time.Time, _ int64) (reviewprovider.HostedActivity, error) {
+func (r *hostedSupersedeReader) ObserveHostedCheck(_ context.Context, _, _ string, trigger, _ time.Time, _ int64) (reviewprovider.HostedActivity, error) {
 	now := time.Now().UTC()
 	switch r.check {
 	case "running":

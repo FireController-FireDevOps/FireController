@@ -1852,37 +1852,45 @@ function RunningReviewPill({
   abandoned?: boolean;
 }) {
   const cli = evidence?.kind === 'cli_process_spawned';
-  const date = evidence
-    ? evidence.kind === 'cli_process_spawned'
-      ? evidence.process_started_at
-      : evidence.kind === 'hosted_check_observed'
-        ? evidence.check_started_at
-        : evidence.observed_at
-    : submittedAt;
+  const ended = abandoned && evidence ? evidence.ended_without_result_at : undefined;
+  const date =
+    ended ??
+    (evidence
+      ? evidence.kind === 'cli_process_spawned'
+        ? evidence.process_started_at
+        : evidence.kind === 'hosted_check_observed'
+          ? evidence.check_started_at
+          : evidence.observed_at
+      : submittedAt);
   const estimated = !evidence && !!submittedAt;
-  const timeLabel = evidence
-    ? cli
-      ? 'CLI started'
-      : evidence.kind === 'hosted_check_observed'
-        ? 'CodeRabbit check started'
-        : 'Assumed start (CodeRabbit activity seen)'
-    : awaitingStart
-      ? 'Requested'
-      : 'Estimated start (request submission acknowledged)';
+  const timeLabel = ended
+    ? 'Newer CodeRabbit check finished'
+    : evidence
+      ? cli
+        ? 'CLI started'
+        : evidence.kind === 'hosted_check_observed'
+          ? 'CodeRabbit check started'
+          : 'Assumed start (CodeRabbit activity seen)'
+      : awaitingStart
+        ? 'Requested'
+        : 'Estimated start (request submission acknowledged)';
   const timing = date ? `${timeLabel} ${time(date)}` : 'Start time unknown';
-  const description = importIncomplete
-    ? `${attention} Finding count unverified. ${timing}.`
-    : `${channel === 'cli' ? 'CLI' : 'Hosted'} ${
-        attention
-          ? 'review needs attention. ' + attention
-          : awaitingStart
-            ? explanation
-              ? `review ${stage?.toLowerCase()}. ${explanation}`
-              : 'review requested. Waiting for a start signal.'
-            : abandoned && evidence
-              ? `review for ${evidence.head_sha.slice(0, 8)} was last seen running. Waiting for its provider result.`
-              : 'review running.'
-      } Counts pending. ${timing}.`;
+  const description =
+    ended && evidence
+      ? `Hosted review for ${evidence.head_sha.slice(0, 8)} ended without a result after a newer review completed. ${timing}.`
+      : importIncomplete
+        ? `${attention} Finding count unverified. ${timing}.`
+        : `${channel === 'cli' ? 'CLI' : 'Hosted'} ${
+            attention
+              ? 'review needs attention. ' + attention
+              : awaitingStart
+                ? explanation
+                  ? `review ${stage?.toLowerCase()}. ${explanation}`
+                  : 'review requested. Waiting for a start signal.'
+                : abandoned && evidence
+                  ? `review for ${evidence.head_sha.slice(0, 8)} was last seen running. Waiting for its provider result.`
+                  : 'review running.'
+          } Counts pending. ${timing}.`;
   const instanceID = useId();
   const detailID = `review-attention-${attemptID}-${instanceID}`;
   return (
@@ -1891,13 +1899,15 @@ function RunningReviewPill({
         found="?"
         accepted="?"
         routed="?"
-        className={attention ? 'review-pill-partial' : awaitingStart ? undefined : 'review-pill-running'}
+        className={attention ? 'review-pill-partial' : awaitingStart || ended ? undefined : 'review-pill-running'}
         status={
-          importIncomplete
-            ? 'Import failed'
-            : attention
-              ? 'Needs attention'
-              : (stage ?? (awaitingStart ? 'Requested' : 'Running'))
+          ended
+            ? 'Ended without result'
+            : importIncomplete
+              ? 'Import failed'
+              : attention
+                ? 'Needs attention'
+                : (stage ?? (awaitingStart ? 'Requested' : 'Running'))
         }
         title={description}
         label={description}

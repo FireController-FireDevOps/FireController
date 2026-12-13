@@ -22,27 +22,40 @@ type HostedRecoveryReader interface {
 // commit status) on the head. The driver binds the capability's progress
 // surface; readers without it simply skip this display signal.
 type hostedCheckReader interface {
-	ObserveHostedCheck(context.Context, string, string, time.Time, int64) (reviewprovider.HostedActivity, error)
+	ObserveHostedCheck(context.Context, string, string, time.Time, time.Time, int64) (reviewprovider.HostedActivity, error)
 }
 
 // observeHostedCheck binds a progress or stop observation to the original
 // trigger. A missing or ambiguous read cannot settle the attempt.
-func observeHostedCheck(ctx context.Context, reader HostedRecoveryReader, engine *reviewexec.Engine, project string, attempt reviewexec.Attempt, repository string, trigger reviewprovider.HostedTriggerRecovery) bool {
+func observeHostedCheck(ctx context.Context, reader HostedRecoveryReader, engine *reviewexec.Engine, project string, attempt reviewexec.Attempt, repository string, trigger reviewprovider.HostedTriggerRecovery, settle bool) (stopped, ended bool) {
 	checks, ok := reader.(hostedCheckReader)
 	if !ok || trigger.CreatedAt.IsZero() || attempt.Anchor == nil {
-		return false
+		return false, false
 	}
 	prior, err := engine.ReadHostedAttemptActivity(ctx, project, attempt)
 	if err != nil {
-		return false
+		return false, false
 	}
 	var checkID int64
 	if prior != nil {
 		checkID = prior.CheckRunID
 	}
-	activity, err := checks.ObserveHostedCheck(ctx, repository, attempt.Anchor.CandidateSHA, trigger.CreatedAt, checkID)
+	var startedBefore time.Time
+	if checkID == 0 {
+		publications, err := engine.NewerHostedPublications(ctx, attempt, trigger.CreatedAt)
+		if err != nil {
+			return false, false
+		}
+		for _, publication := range publications {
+			if publication.HeadSHA == attempt.Anchor.CandidateSHA && !publication.RequestedAt.IsZero() &&
+				(startedBefore.IsZero() || publication.RequestedAt.Before(startedBefore)) {
+				startedBefore = publication.RequestedAt
+			}
+		}
+	}
+	activity, err := checks.ObserveHostedCheck(ctx, repository, attempt.Anchor.CandidateSHA, trigger.CreatedAt, startedBefore, checkID)
 	if err != nil || activity.SourceID <= 0 || checkID != 0 && activity.SourceID != checkID {
-		return false
+		return false, false
 	}
 	started := activity.StartedAt
 	if started.IsZero() {
@@ -53,7 +66,7 @@ func observeHostedCheck(ctx context.Context, reader HostedRecoveryReader, engine
 	}
 	if started.IsZero() || started.Before(trigger.CreatedAt) || started.After(activity.ObservedAt) ||
 		checkID != 0 && prior.CheckStartedAt != started.UTC().Format(time.RFC3339Nano) {
-		return false
+		return false, false
 	}
 	v := reviewexec.ActivityEvidence{
 		AttemptID: attempt.ID, HeadSHA: attempt.Anchor.CandidateSHA, Kind: "hosted_check_observed",
@@ -64,7 +77,7 @@ func observeHostedCheck(ctx context.Context, reader HostedRecoveryReader, engine
 	// identity. A successful check may still publish a result after it ends.
 	if activity.State != "active" {
 		if activity.State != "idle" || activity.CompletedAt.IsZero() || activity.CompletedAt.Before(started) || activity.CompletedAt.After(activity.ObservedAt) {
-			return false
+			return false, false
 		}
 		v.CheckFinishedAt = activity.CompletedAt.UTC().Format(time.RFC3339Nano)
 		switch activity.Conclusion {
@@ -73,12 +86,34 @@ func observeHostedCheck(ctx context.Context, reader HostedRecoveryReader, engine
 		}
 	}
 	if err := engine.RecordActivityEvidence(ctx, project, attempt.ID, v); err != nil {
-		return false
+		return false, false
 	}
 	if prior != nil && prior.CheckFinishedAt != "" {
-		return prior.CheckStopped && v.CheckStopped
+		return prior.CheckStopped && v.CheckStopped, false
 	}
-	return v.CheckStopped
+	if settle && activity.CheckStatus == "in_progress" {
+		return false, settleFromNewerHostedReview(ctx, checks, engine, attempt, repository, v, started)
+	}
+	return v.CheckStopped, false
+}
+
+func settleFromNewerHostedReview(ctx context.Context, checks hostedCheckReader, engine *reviewexec.Engine, attempt reviewexec.Attempt, repository string, original reviewexec.ActivityEvidence, started time.Time) bool {
+	publications, err := engine.NewerHostedPublications(ctx, attempt, started)
+	if err != nil {
+		return false
+	}
+	for _, publication := range publications {
+		earliest := publication.RequestedAt
+		if earliest.IsZero() {
+			earliest = started.Add(time.Nanosecond)
+		}
+		check, err := checks.ObserveHostedCheck(ctx, repository, publication.HeadSHA, earliest, publication.PublishedAt.Add(time.Nanosecond), 0)
+		if err == nil && reviewexec.HostedNewerCheckMatches(original.CheckRunID, started, publication, check) &&
+			engine.SettleHostedAfterNewerReview(ctx, attempt, original, publication, check) == nil {
+			return true
+		}
+	}
+	return false
 }
 
 func (d *HostedDriver) observeAbandonedHostedCheck(ctx context.Context, candidate reviewexec.HostedRecoveryCandidate) {
@@ -100,7 +135,7 @@ func (d *HostedDriver) observeAbandonedHostedCheck(ctx context.Context, candidat
 		return
 	}
 	observeHostedCheck(ctx, d.recoveryReader(), d.engine, candidate.ProjectID, a, a.Anchor.Repository,
-		reviewprovider.HostedTriggerRecovery{CommentID: triggerID, CreatedAt: triggerAt})
+		reviewprovider.HostedTriggerRecovery{CommentID: triggerID, CreatedAt: triggerAt}, true)
 }
 
 // hostedSupersededGrace is the minimum trigger age for settling a proven
@@ -170,7 +205,7 @@ func observeHostedAttempt(ctx context.Context, reader HostedRecoveryReader, capt
 	defer func() {
 		reason := hostedRecoveryObserverReason(result.Reason, failure)
 		engine.FinishHostedObserver(check, time.Now().UTC(), sourceAt, reason, hostedObserverFailure(reason, failure))
-		if failure == nil && (result.State == "completed" || result.State == "rate_limited" || result.State == "failed") {
+		if failure == nil && (result.State == "cancelled" || result.State == "completed" || result.State == "rate_limited" || result.State == "failed") {
 			engine.ForgetHostedObserver(check)
 		}
 	}()
@@ -317,7 +352,11 @@ func observeHostedAttempt(ctx context.Context, reader HostedRecoveryReader, capt
 	captured, err := RetainHosted(ctx, captures, engine, attempt, retained)
 	if err != nil || !captured.Complete {
 		if err == nil && captured.rejectionState == "" && !captured.commandFinished && !captured.publicationFinished {
-			stopped := observeHostedCheck(ctx, reader, engine, project, attempt, repository.FullName, trigger)
+			stopped, ended := observeHostedCheck(ctx, reader, engine, project, attempt, repository.FullName, trigger, settle)
+			if ended {
+				result.State, result.Reason = "cancelled", reviewexec.HostedEndedWithoutResultReason
+				return result, nil
+			}
 			if settle && stopped && attempt.State == "active" && captured.Reason == "publication_not_proven" && hostedTriggerSuperseded(ctx, reader, repository.FullName, anchor, trigger, retained.Snapshot.ObservedAt) {
 				result.State, result.Reason = "failed", "target_superseded"
 				_, err = engine.Advance(ctx, project, attempt.ID, attempt.Revision, result.State, result.Reason, externalID)

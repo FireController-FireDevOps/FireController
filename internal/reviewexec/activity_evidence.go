@@ -18,20 +18,21 @@ import (
 // current liveness or a Hosted execution start time. A Hosted signal bound to
 // its own trigger does release the Hosted lane (hostedConfirmedRunningSQL).
 type ActivityEvidence struct {
-	AttemptID           string `json:"attempt_id"`
-	HeadSHA             string `json:"head_sha"`
-	Kind                string `json:"kind"`
-	ObservedAt          string `json:"observed_at"`
-	ProcessStartedAt    string `json:"process_started_at,omitempty"`
-	CommentUpdatedAt    string `json:"comment_updated_at,omitempty"`
-	SourceCommentID     int64  `json:"source_comment_id,omitempty"`
-	ProviderRunID       string `json:"provider_run_id,omitempty"`
-	TriggerID           string `json:"trigger_id,omitempty"`
-	CheckRunID          int64  `json:"check_run_id,omitempty"`
-	CheckStartedAt      string `json:"check_started_at,omitempty"`
-	CheckFinishedAt     string `json:"check_finished_at,omitempty"`
-	CheckStopped        bool   `json:"check_stopped,omitempty"`
-	PublicationRetained bool   `json:"publication_retained,omitempty"`
+	AttemptID            string `json:"attempt_id"`
+	HeadSHA              string `json:"head_sha"`
+	Kind                 string `json:"kind"`
+	ObservedAt           string `json:"observed_at"`
+	ProcessStartedAt     string `json:"process_started_at,omitempty"`
+	CommentUpdatedAt     string `json:"comment_updated_at,omitempty"`
+	SourceCommentID      int64  `json:"source_comment_id,omitempty"`
+	ProviderRunID        string `json:"provider_run_id,omitempty"`
+	TriggerID            string `json:"trigger_id,omitempty"`
+	CheckRunID           int64  `json:"check_run_id,omitempty"`
+	CheckStartedAt       string `json:"check_started_at,omitempty"`
+	CheckFinishedAt      string `json:"check_finished_at,omitempty"`
+	CheckStopped         bool   `json:"check_stopped,omitempty"`
+	PublicationRetained  bool   `json:"publication_retained,omitempty"`
+	EndedWithoutResultAt string `json:"ended_without_result_at,omitempty"`
 }
 
 // HostedActivityKind reports the Hosted signals bound to one posted trigger: a
@@ -49,6 +50,13 @@ func validActivityEvidence(v ActivityEvidence) bool {
 		return false
 	}
 	check := v.CheckRunID > 0
+	if v.EndedWithoutResultAt != "" {
+		ended, ok := hostedObservationTime(v.EndedWithoutResultAt)
+		started, _ := hostedObservationTime(v.CheckStartedAt)
+		if !ok || !check || !ended.After(started) || v.CheckFinishedAt != "" {
+			return false
+		}
+	}
 	if check {
 		started, valid := hostedObservationTime(v.CheckStartedAt)
 		observed, _ := hostedObservationTime(v.ObservedAt)
@@ -89,7 +97,7 @@ func activityTrigger(id string) bool {
 // A parsed Hosted progress comment replaces an earlier check-run signal once,
 // adding the provider run ID; nothing replaces a progress comment.
 func (e *Engine) RecordActivityEvidence(ctx context.Context, project, attemptID string, v ActivityEvidence) error {
-	if !identifier.MatchString(project) || attemptID != v.AttemptID || !validActivityEvidence(v) {
+	if !identifier.MatchString(project) || attemptID != v.AttemptID || v.EndedWithoutResultAt != "" || !validActivityEvidence(v) {
 		return invalid()
 	}
 	return e.store.BackgroundWrite(ctx, func(ctx context.Context, tx *sql.Tx) error {
@@ -162,7 +170,8 @@ func mergeHostedActivity(old, next ActivityEvidence) ActivityEvidence {
 	if v.CheckRunID == 0 {
 		v.CheckRunID, v.CheckStartedAt = next.CheckRunID, next.CheckStartedAt
 	}
-	if v.CheckRunID == next.CheckRunID && v.CheckFinishedAt == "" {
+	v.EndedWithoutResultAt = old.EndedWithoutResultAt
+	if v.CheckRunID == next.CheckRunID && v.CheckFinishedAt == "" && v.EndedWithoutResultAt == "" {
 		v.CheckFinishedAt, v.CheckStopped = next.CheckFinishedAt, next.CheckStopped
 	}
 	v.PublicationRetained = old.PublicationRetained
@@ -217,7 +226,7 @@ func readAbandonedHostedActivity(ctx context.Context, q EvidenceQuery, project s
  JOIN review_execution_attempts a ON a.id=o.attempt_id AND a.operation_id=o.id AND a.project_id=o.project_id
  JOIN review_activity_evidence e ON e.attempt_id=a.id AND e.project_id=o.project_id
  WHERE o.project_id=? AND o.pull_number=? AND o.channel='hosted' AND o.state='cancelled'
- AND o.reason='operator_abandoned_pending' AND a.state=o.state
+ AND o.reason IN ('operator_abandoned_pending','hosted_ended_without_result') AND a.state=o.state
  AND coalesce(json_extract(e.body_json,'$.publication_retained'),0)=0
  AND coalesce(json_extract(e.body_json,'$.check_stopped'),0)=0
  ORDER BY o.created_at DESC,o.id DESC LIMIT 6`, project, pull)

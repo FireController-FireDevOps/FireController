@@ -1051,6 +1051,7 @@ export interface ReviewActivityEvidence {
   check_finished_at?: string;
   check_stopped?: boolean;
   publication_retained?: boolean;
+  ended_without_result_at?: string;
 }
 
 export interface ReviewSubmissionEvidence {
@@ -1287,7 +1288,7 @@ export const apiShapes = {
   PullScheduling: { project_id: 's', pull_number: 'i', revision: 'i', paused: 'b', reason: 's', actor_id: '?s', updated_at: '?s' },
   RetirementForward: { from_worker_id: 's', actor_worker_id: '?s', actor_id: 's' },
   ReviewAcceptedSeverity: { critical: 'i', major: 'i', minor: 'i', trivial: 'i', unknown: 'i', complete: 'b' },
-  ReviewActivityEvidence: { attempt_id: 's', head_sha: 's', kind: 's', observed_at: 's', process_started_at: '?s', comment_updated_at: '?s', source_comment_id: '?i', provider_run_id: '?s', trigger_id: '?s', check_run_id: '?i', check_started_at: '?s', check_finished_at: '?s', check_stopped: '?b', publication_retained: '?b' },
+  ReviewActivityEvidence: { attempt_id: 's', head_sha: 's', kind: 's', observed_at: 's', process_started_at: '?s', comment_updated_at: '?s', source_comment_id: '?i', provider_run_id: '?s', trigger_id: '?s', check_run_id: '?i', check_started_at: '?s', check_finished_at: '?s', check_stopped: '?b', publication_retained: '?b', ended_without_result_at: '?s' },
   ReviewAllowanceObservation: { kind: 's', observed_at: 's', remaining: '?i', limit: '?i', full_capacity_in_ms: '?i', rolling_window_ms: '?i', retry_not_before: '?s' },
   ReviewAnchor: { repository_id: 'i', repository: 's', pull_number: 'i', candidate_sha: 's', base_sha: 's', parent_sha: 's', parent_pull_number: 'i', base_ref: 's', merge_base_sha: 's', patch_sha256: 's', observed_at: 's' },
   ReviewAttemptItem: { source_attempt_id: 's', channel: 's', head_sha: 's', state: 's', started_at: 's', finished_at: 's', duration_seconds: '~i', source_run_id: 's', trigger_id: 's', provider_review_id: 's', reason: '?s', source: 's' },

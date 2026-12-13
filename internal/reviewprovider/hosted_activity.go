@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -18,7 +19,11 @@ type HostedActivitySelector struct {
 	// Attempt observers select one check on the admitted head. The admission
 	// guard leaves these empty and considers the entire inventory.
 	TriggerAt time.Time
-	CheckID   int64
+	// StartedBefore bounds an unbound check when a later request or publication
+	// already has a known time on this head.
+	StartedBefore time.Time
+	CheckID       int64
+	EndedCheckIDs []int64
 }
 
 // HostedActivity describes observed activity only, never review coverage. SourceID
@@ -35,6 +40,7 @@ type HostedActivity struct {
 	StartedAt   time.Time
 	CompletedAt time.Time
 	Conclusion  string
+	CheckStatus string
 }
 
 type githubActivityStatus struct {
@@ -152,6 +158,9 @@ func (g *GitHub) ObserveHostedActivity(ctx context.Context, repository, head str
 		if r.App.ID != selector.AppID || r.HeadSHA != head || !strings.EqualFold(r.Name, "CodeRabbit") {
 			continue
 		}
+		if r.Status == "in_progress" && slices.Contains(selector.EndedCheckIDs, r.ID) {
+			continue
+		}
 		// A complete inventory still validates identities and contradictions
 		// above; lifecycle detail applies only to this exact selected surface.
 		var start, finish time.Time
@@ -168,7 +177,7 @@ func (g *GitHub) ObserveHostedActivity(ctx context.Context, repository, head str
 		}
 		if !selector.TriggerAt.IsZero() {
 			if selector.CheckID != 0 && r.ID != selector.CheckID ||
-				selector.CheckID == 0 && (start.IsZero() || start.Before(selector.TriggerAt)) {
+				selector.CheckID == 0 && (start.IsZero() || start.Before(selector.TriggerAt) || !selector.StartedBefore.IsZero() && !start.Before(selector.StartedBefore)) {
 				continue
 			}
 			if matched {
@@ -187,7 +196,7 @@ func (g *GitHub) ObserveHostedActivity(ctx context.Context, repository, head str
 			unknown = true
 		}
 		if !matched || isActive && !active {
-			result.SourceID, result.StartedAt, result.CompletedAt = r.ID, start, finish
+			result.SourceID, result.StartedAt, result.CompletedAt, result.CheckStatus = r.ID, start, finish, r.Status
 			if r.Conclusion != nil {
 				result.Conclusion = *r.Conclusion
 			}

@@ -17,7 +17,7 @@ func recordLateHostedResult(ctx context.Context, tx *sql.Tx, target lifecycleTar
 	if err != nil {
 		return err
 	}
-	if op.State != "cancelled" || op.Reason != "operator_abandoned_pending" || op.PullNumber != target.number || op.Channel != "hosted" || op.HeadSHA != run.HeadSHA {
+	if op.State != "cancelled" || !hostedLateResultEligible(op.Reason) || op.PullNumber != target.number || op.Channel != "hosted" || op.HeadSHA != run.HeadSHA {
 		return roundUnavailable()
 	}
 	a, err := readAttempt(ctx, tx, target.project, op.AttemptID)
@@ -122,7 +122,7 @@ func validateLateHostedRound(ctx context.Context, q EvidenceQuery, project strin
  JOIN review_round_operation_bindings b ON b.operation_id=o.id AND b.project_id=o.project_id AND b.pull_number=o.pull_number AND b.channel=o.channel
  JOIN review_execution_attempts a ON a.id=o.attempt_id AND a.operation_id=o.id AND a.project_id=o.project_id
  WHERE o.id=? AND o.project_id=? AND o.pull_number=? AND o.channel='hosted' AND o.state='cancelled'
- AND o.reason='operator_abandoned_pending' AND a.state='cancelled' AND a.external_id<>'' AND b.epoch=?`,
+ AND o.reason IN ('operator_abandoned_pending','hosted_ended_without_result') AND a.state='cancelled' AND a.external_id<>'' AND b.epoch=?`,
 		batch, project, pull, epoch).Scan(&head)
 	if err != nil {
 		return err
@@ -153,7 +153,7 @@ func lateHostedCreditCoversReplacement(ctx context.Context, q EvidenceQuery, pro
  JOIN review_operations prior ON prior.id=c.batch_id AND prior.project_id=c.project_id
  JOIN review_operations current ON current.id=? AND current.project_id=c.project_id AND current.pull_number=c.pull_number AND current.channel=c.channel
  WHERE c.project_id=? AND c.pull_number=? AND c.channel='hosted' AND c.epoch=?
- AND prior.state='cancelled' AND prior.reason='operator_abandoned_pending'
+ AND prior.state='cancelled' AND prior.reason IN ('operator_abandoned_pending','hosted_ended_without_result')
  AND current.created_at>=prior.updated_at AND current.created_at<=c.completed_at`, operationID, project, pull, epoch)
 	if err != nil {
 		return false, err

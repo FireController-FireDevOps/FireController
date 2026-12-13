@@ -72,7 +72,7 @@ func TestHostedActivityDiagnosticClassificationIsBoundedAndPrivate(t *testing.T)
 	for _, tc := range activityDiagnosticCases() {
 		t.Run(tc.name, func(t *testing.T) {
 			f.hosted.provider = &classifiedActivityProvider{f.provider, tc.observation, tc.failure}
-			err := f.hosted.checkIdle(t.Context(), plan)
+			err := f.hosted.checkIdle(t.Context(), f.project, plan)
 			if tc.want == "" {
 				if err != nil {
 					t.Fatal("idle observation changed admission", err)

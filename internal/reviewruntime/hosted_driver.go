@@ -137,8 +137,9 @@ type hostedCheckSource struct {
 	selector reviewprovider.HostedActivitySelector
 }
 
-func (s hostedCheckSource) ObserveHostedCheck(ctx context.Context, repository, head string, triggerAt time.Time, checkID int64) (reviewprovider.HostedActivity, error) {
+func (s hostedCheckSource) ObserveHostedCheck(ctx context.Context, repository, head string, triggerAt, startedBefore time.Time, checkID int64) (reviewprovider.HostedActivity, error) {
 	s.selector.TriggerAt = triggerAt
+	s.selector.StartedBefore = startedBefore
 	s.selector.CheckID = checkID
 	return s.ObserveHostedActivity(ctx, repository, head, s.selector)
 }
@@ -148,8 +149,8 @@ func (d *HostedDriver) recoveryReader() HostedRecoveryReader {
 	return hostedCheckSource{HostedProvider: d.provider, selector: reviewprovider.HostedActivitySelector{Mode: settings.ProgressMode, ProviderActorID: settings.ProviderActorID, AppID: settings.ProgressAppID}}
 }
 
-func (d *HostedDriver) checkIdle(ctx context.Context, plan reviewexec.SourcePlan) error {
-	if reason := d.activityRefusal(ctx, plan); reason != "" {
+func (d *HostedDriver) checkIdle(ctx context.Context, project string, plan reviewexec.SourcePlan) error {
+	if reason := d.activityRefusal(ctx, project, plan); reason != "" {
 		return reviewHold(reason)
 	}
 	return nil
@@ -157,9 +158,17 @@ func (d *HostedDriver) checkIdle(ctx context.Context, plan reviewexec.SourcePlan
 
 // Return only maintained reason codes, never provider messages, URLs or bodies.
 // Each action boundary classifies its own observation without rewriting history.
-func (d *HostedDriver) activityRefusal(ctx context.Context, plan reviewexec.SourcePlan) string {
+func (d *HostedDriver) activityRefusal(ctx context.Context, project string, plan reviewexec.SourcePlan) string {
 	settings := d.capability.Hosted
-	observation, err := d.provider.ObserveHostedActivity(ctx, plan.Repository.FullName, plan.Pull.HeadSHA, reviewprovider.HostedActivitySelector{Mode: settings.ProgressMode, ProviderActorID: settings.ProviderActorID, AppID: settings.ProgressAppID})
+	selector := reviewprovider.HostedActivitySelector{Mode: settings.ProgressMode, ProviderActorID: settings.ProviderActorID, AppID: settings.ProgressAppID}
+	if selector.Mode == "check_run" {
+		endedChecks, err := d.engine.EndedHostedCheckIDs(ctx, project, plan)
+		if err != nil {
+			return "provider_activity_unproven"
+		}
+		selector.EndedCheckIDs = endedChecks
+	}
+	observation, err := d.provider.ObserveHostedActivity(ctx, plan.Repository.FullName, plan.Pull.HeadSHA, selector)
 	if err != nil {
 		var failure *reviewprovider.Error
 		if errors.As(err, &failure) {
@@ -258,7 +267,7 @@ func (d *HostedDriver) Prepare(ctx context.Context, operation reviewexec.Operati
 		}
 		return preparation, reviewexec.PreparationFailureAt("source_resolution", err)
 	}
-	if err := d.checkIdle(ctx, plan); err != nil {
+	if err := d.checkIdle(ctx, operation.ProjectID, plan); err != nil {
 		return preparation, err
 	}
 	// Hold before the allowance query: no provider comment for a duplicate.
@@ -463,7 +472,7 @@ func (d *HostedDriver) Dispatch(ctx context.Context, operation reviewexec.Operat
 	if err != nil || actor.ID != prepared.postingActor.ID || actor.Kind != prepared.postingActor.Kind {
 		return failed("provider_actor_changed")
 	}
-	if reason := d.activityRefusal(ctx, currentSource); reason != "" {
+	if reason := d.activityRefusal(ctx, operation.ProjectID, currentSource); reason != "" {
 		return failed(reason)
 	}
 	bound, err := d.engine.ReadHostedRecovery(ctx, operation.ProjectID, attempt.ID, d.capability.ID)

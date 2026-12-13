@@ -113,6 +113,7 @@ func (e *Engine) PendingHostedRecoveries(ctx context.Context, capabilityID strin
  AND a.provider=? AND a.account=? AND o.capability_fingerprint=?
  AND coalesce(json_extract(e.body_json,'$.publication_retained'),0)=0
  AND json_extract(e.body_json,'$.check_finished_at') IS NULL
+ AND json_extract(e.body_json,'$.ended_without_result_at') IS NULL
  ORDER BY o.created_at,o.id LIMIT ?`, capability.Provider, capability.Account, capability.Fingerprint, maxHostedRecoveryCandidates-len(result))
 			if err != nil {
 				return err
@@ -165,7 +166,7 @@ func (e *Engine) AbandonedHostedCheck(ctx context.Context, candidate HostedRecov
 			return conflict()
 		}
 		start, err := readAttemptActivity(ctx, tx, o, a.ExternalID)
-		if err != nil || start == nil || start.PublicationRetained || start.CheckFinishedAt != "" {
+		if err != nil || start == nil || start.PublicationRetained || start.CheckFinishedAt != "" || start.EndedWithoutResultAt != "" {
 			return err
 		}
 		attempt, activity = a, *start

@@ -100,7 +100,7 @@ func testLateHostedResult(t *testing.T, findings int64, replace, replacementFirs
 	if activity := readActivity(); len(activity) != 1 || activity[0] != signal {
 		t.Fatalf("abandon or movement lost the old-head activity: %+v", activity)
 	}
-	var finishReplacement func()
+	var finishReplacement func() string
 	if replace {
 		f.e, err = New(f.store, attemptCapabilities, WithNativeProjection())
 		if err != nil {
@@ -175,7 +175,7 @@ func testLateHostedResult(t *testing.T, findings int64, replace, replacementFirs
 	}
 }
 
-func issueHostedReplacement(t *testing.T, f *attemptFixture, head string) func() {
+func issueHostedReplacement(t *testing.T, f *attemptFixture, head string, sourceTimes ...time.Time) func() string {
 	t.Helper()
 	body, err := f.e.Enqueue(t.Context(), f.scope(t, attemptProject, f.writer, false), "late-review-replacement", Request{
 		ExpectedConfigurationRevision: 1, PullNumber: 2, Channel: "hosted", HeadSHA: head,
@@ -202,21 +202,27 @@ func issueHostedReplacement(t *testing.T, f *attemptFixture, head string) func()
 	if err != nil {
 		t.Fatal(err)
 	}
-	return func() {
+	return func() string {
 		t.Helper()
 		h, _, parsed := hostedEvidenceMetadataFixture()
 		h.ObservedBaseSHA, h.TriggerCommentID = anchor.ParentSHA, 201
 		h.Sources = []HostedFindingSource{}
 		parsed.Findings, parsed.ReportedFindings = []reviewprovider.ParsedFinding{}, 0
-		at := stamp()
+		started, finished := stamp(), stamp()
+		if len(sourceTimes) == 2 {
+			started = sourceTimes[0].Format(time.RFC3339Nano)
+			finished = sourceTimes[1].Format(time.RFC3339Nano)
+		}
 		digest := strings.Repeat("4", 64)
 		in := ReviewEvidenceInput{
 			CaptureID: "review_capture_" + digest[:32], CaptureSHA256: digest, CaptureBytes: 3072,
-			StartedAt: at, FinishedAt: at, ExpectedAnchor: anchor, Review: parsed, Hosted: h,
+			StartedAt: started, FinishedAt: finished, ExpectedAnchor: anchor, Review: parsed, Hosted: h,
 		}
-		if _, err := f.e.RecordReviewEvidence(t.Context(), attemptProject, a.ID, in); err != nil {
+		evidence, err := f.e.RecordReviewEvidence(t.Context(), attemptProject, a.ID, in)
+		if err != nil {
 			t.Fatal(err)
 		}
 		adjudicationComplete(t, f, a)
+		return evidence.ID
 	}
 }

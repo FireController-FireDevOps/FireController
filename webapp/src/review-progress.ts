@@ -29,8 +29,7 @@ export interface ReviewReplyWait {
   replacement_operation_id?: string;
   outcome?: string;
 }
-export type ReviewActivityEvidence = ReviewActivityIdentity &
-  (
+export type ReviewActivityEvidence = ReviewActivityIdentity & { ended_without_result_at?: string } & (
     | { kind: 'cli_process_spawned'; process_started_at: string }
     | {
         kind: 'hosted_processing_observed';
@@ -199,6 +198,11 @@ export function validActivityEvidence(value: unknown, channel: string): value is
   )
     return false;
   const identity = ['attempt_id', 'head_sha', 'kind', 'observed_at'];
+  if (
+    Object.hasOwn(value, 'ended_without_result_at') &&
+    (channel !== 'hosted' || !sessionExpiry(value.ended_without_result_at))
+  )
+    return false;
   if (channel === 'cli')
     return (
       fields(value, [...identity, 'process_started_at']) &&

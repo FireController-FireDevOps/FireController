@@ -866,6 +866,13 @@ it('keeps the original Running pill through abandonment and a head change', () =
     trigger_id: '43',
   };
   expect(markup([], [cancelled, replacement], current)).toContain('review-pill-status">Running');
+  const ended = markup([], [cancelled], {
+    ...current,
+    abandoned_hosted_activity: [{ ...activity, ended_without_result_at: '2026-12-13T08:54:07Z' }],
+  });
+  expect(ended).toContain('review-pill-status">Ended without result');
+  expect(ended).toContain('Newer CodeRabbit check finished');
+  expect(ended).not.toContain('review-pill-running');
   expect(
     markup([{ ...completed, head_sha: oldHead, channel: 'hosted' }], [cancelled], {
       ...current,
