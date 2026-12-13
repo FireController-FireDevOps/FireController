@@ -545,7 +545,32 @@ func TestMessageNotificationMatchesInboxProjection(t *testing.T) {
 			}
 		}
 	}
-	_, err := s.Mutate(t.Context(), scope, Mutation{Operation: "test.controller-event", Target: "controller-message", Key: "controller-message", Request: "controller-message"}, func(ctx context.Context, tx *sql.Tx) (any, error) {
+	connector, releaseConnector, err := s.WatchConnectorWorker(scope.PrincipalID, scope.ProjectID, scope.WorkerID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer releaseConnector()
+	checkConnector := func(label string, want bool) {
+		t.Helper()
+		got := false
+		select {
+		case <-connector:
+			got = true
+		default:
+		}
+		if got != want {
+			t.Fatalf("%s connector notified=%v, want %v", label, got, want)
+		}
+	}
+	_, err = s.Mutate(t.Context(), scope, Mutation{Operation: "test.connector-ready", Target: "ready", Key: "ready", Request: "ready"}, func(ctx context.Context, tx *sql.Tx) (any, error) {
+		return struct{}{}, AppendEvent(ctx, tx, scope, "job.ready", "ready", 1, map[string]string{"recipient_worker_id": scope.WorkerID})
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	check("connector readiness", func(projection) bool { return false })
+	checkConnector("connector readiness", true)
+	_, err = s.Mutate(t.Context(), scope, Mutation{Operation: "test.controller-event", Target: "controller-message", Key: "controller-message", Request: "controller-message"}, func(ctx context.Context, tx *sql.Tx) (any, error) {
 		return struct{}{}, AppendEvent(ctx, tx, scope, "message.sent", "controller-message", 1, map[string]string{
 			"recipient_worker_id": scope.WorkerID, "origin_kind": "controller",
 		})
@@ -554,6 +579,7 @@ func TestMessageNotificationMatchesInboxProjection(t *testing.T) {
 		t.Fatal(err)
 	}
 	check("controller message", func(m projection) bool { return m.controller })
+	checkConnector("controller message", true)
 	for mode := range waiters {
 		page, err := s.MessageEvents(WithControllerInbox(t.Context(), mode.controller), scope, cursor, 10, 0, mode.assignments)
 		want := 0
@@ -566,6 +592,7 @@ func TestMessageNotificationMatchesInboxProjection(t *testing.T) {
 	}
 	commitStreamEvent(t, s, scope, "ordinary")
 	check("ordinary message", func(projection) bool { return true })
+	checkConnector("ordinary message", true)
 	payload := fmt.Sprintf(`{"recipient_worker_id":%q,"origin_kind":null}`, scope.WorkerID)
 	for mode := range waiters {
 		got, err := messageFeedPayload("message.sent", payload, mode.controller)
@@ -576,6 +603,7 @@ func TestMessageNotificationMatchesInboxProjection(t *testing.T) {
 	}
 	commitAssignmentEvent(t, s, scope, scope.WorkerID, "assigned", false)
 	check("assignment", func(m projection) bool { return m.assignments })
+	checkConnector("native assignment", false)
 	_, err = s.Mutate(t.Context(), scope, Mutation{Operation: "test.import", Target: "batch", Key: "batch", Request: "batch"}, func(ctx context.Context, tx *sql.Tx) (any, error) {
 		return struct{}{}, AppendInboxResync(ctx, tx, scope, scope.WorkerID, 1)
 	})
@@ -583,6 +611,7 @@ func TestMessageNotificationMatchesInboxProjection(t *testing.T) {
 		t.Fatal(err)
 	}
 	check("inbox resync", func(projection) bool { return true })
+	checkConnector("inbox resync", false)
 }
 
 func TestAssignmentReplayPreservesAttentionBeforeInboxResync(t *testing.T) {
