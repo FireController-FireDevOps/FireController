@@ -27,9 +27,9 @@ func (s *Store) ensureWorkerDisplayOrder(ctx context.Context) error {
 		func(actual, expected string) bool { return actual == expected }, nil)
 }
 
-// ValidateWorkerDisplayOrderIndex rejects a reserved name with other DDL, or
-// a stamped index that is absent.
-func ValidateWorkerDisplayOrderIndex(ctx context.Context, q workerSchemaReader, required bool) error {
+// ValidateWorkerDisplayOrderIndex requires the exact index when present is
+// true and an unoccupied reserved name otherwise.
+func ValidateWorkerDisplayOrderIndex(ctx context.Context, q workerSchemaReader, present bool) error {
 	var matching, exact int
 	err := q.QueryRowContext(ctx, `SELECT count(*), coalesce(sum(
 		CASE WHEN type='index' AND name=? AND tbl_name='workers'
@@ -39,7 +39,7 @@ func ValidateWorkerDisplayOrderIndex(ctx context.Context, q workerSchemaReader, 
 	if err != nil {
 		return storageError(err)
 	}
-	if (matching != 1 || exact != 1) && (required || matching != 0) {
+	if present && (matching != 1 || exact != 1) || !present && matching != 0 {
 		return Fail("schema_invalid", "Worker display name index is unavailable.", 500)
 	}
 	return nil

@@ -749,8 +749,12 @@ func validateSchemaMode(ctx context.Context, db sqlReader, allowInactive, histor
 		return nil, validatedSchemaInventoryError(ctx, err)
 	}
 	workerDisplayOrderStamped := versions["worker_display_order"] > 0
-	// Core owns the canonical worker display index. Presentation requires it.
-	if err := core.ValidateWorkerDisplayOrderIndex(ctx, db, workerDisplayOrderStamped || versions["project_presentation"] >= 3); err != nil {
+	// Presentation depends on Core's installed index. Its DDL alone does not
+	// establish ownership; the current daemon does not adopt an unstamped index.
+	if versions["project_presentation"] >= 3 && !workerDisplayOrderStamped {
+		return nil, invalid()
+	}
+	if err := core.ValidateWorkerDisplayOrderIndex(ctx, db, workerDisplayOrderStamped); err != nil {
 		return nil, schemaInventoryError(ctx)
 	}
 	if inboxVersion := versions["inbox"]; inboxVersion != 0 && inboxVersion != inbox.WorkerCreationSchemaVersion {
