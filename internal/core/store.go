@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"database/sql"
+	"database/sql/driver"
 	"encoding/hex"
 	"errors"
 	"net/url"
@@ -29,7 +30,8 @@ const schemaVersion = BaseSchemaVersion
 type OpenOption func(*storeOptions) error
 
 type storeOptions struct {
-	transactionContext     func(context.Context) context.Context
+	transactionContext func(context.Context) context.Context
+
 	schemaMigrationTimeout time.Duration
 }
 
@@ -54,20 +56,22 @@ func WithTransactionContext(decorate func(context.Context) context.Context) Open
 }
 
 type Store struct {
-	transactionContext func(context.Context) context.Context
-	db                 *sql.DB
-	writer             *sql.DB
-	admission          chan struct{}
-	instanceID         string
-	signingKey         []byte
-	eventMu            sync.Mutex
-	eventGroups        map[messageTopic]map[*messageWaiter]struct{}
-	eventCount         int
-	principalWaiters   map[string]int
-	workerContact      workerContactState
-	readerPool         readerPoolReport
-	assignmentProofs   assignmentExpiryProofCache
-	inboxSuffixProofs  inboxSuffixExpiryProofCache
+	transactionContext        func(context.Context) context.Context
+	db                        *sql.DB
+	writer                    *sql.DB
+	admission                 chan struct{}
+	instanceID                string
+	signingKey                []byte
+	eventMu                   sync.Mutex
+	eventGroups               map[messageTopic]map[*messageWaiter]struct{}
+	eventCount                int
+	principalWaiters          map[string]int
+	connectorEventCount       int
+	connectorPrincipalWaiters map[string]int
+	workerContact             workerContactState
+	readerPool                readerPoolReport
+	assignmentProofs          assignmentExpiryProofCache
+	inboxSuffixProofs         inboxSuffixExpiryProofCache
 
 	schemaMigrationTimeout time.Duration
 }
@@ -196,7 +200,7 @@ func inspectBaseCatalog(ctx context.Context, conn *sql.Conn) (version int, fresh
 	return version, fresh, err
 }
 
-func (s *Store) initialize(ctx context.Context, dir string) error {
+func (s *Store) initialize(ctx context.Context, dir string) (resultErr error) {
 	conn, err := s.writer.Conn(ctx)
 	if err != nil {
 		return storageError(err)
@@ -227,7 +231,16 @@ func (s *Store) initialize(ctx context.Context, dir string) error {
 	committed := false
 	defer func() {
 		if !committed {
-			_, _ = conn.ExecContext(context.Background(), "ROLLBACK")
+			_, rollbackErr := conn.ExecContext(context.Background(), "ROLLBACK")
+			if rollbackErr != nil {
+				// An unmanaged SQL transaction without confirmed rollback
+				// must not be returned to the pool.
+				_ = conn.Raw(func(any) error { return driver.ErrBadConn })
+			}
+			var timeout *retainedStartupTimeout
+			if errors.As(resultErr, &timeout) {
+				resultErr = timeout.afterRollback(rollbackErr)
+			}
 		}
 	}()
 	version, lockedFresh, err := inspectBaseCatalog(ctx, conn)

@@ -145,6 +145,8 @@
 .oauth-grant-table td:last-child {
   text-align: right;
   padding-right: 0;
+}
+.oauth-grant-table td:last-child > .link-button {
   white-space: nowrap;
 }
 .oauth-grant-table td[data-label="Access"] {

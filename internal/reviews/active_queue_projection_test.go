@@ -1070,9 +1070,26 @@ func TestActiveQueueProjectionRepeatedSetupRetainsCurrentTree(t *testing.T) {
 		}
 		return count
 	}
+	type treeIdentity struct{ snapshot, version, root string }
+	currentTree := func() treeIdentity {
+		t.Helper()
+		var tree treeIdentity
+		if err := f.store.DB().QueryRowContext(ctx, `SELECT w.snapshot_id,a.version_id,hex(r.root_id)
+			FROM review_workspace w
+			JOIN review_active_queue_snapshots a ON (a.project_id,a.snapshot_id)=(w.project_id,w.snapshot_id)
+			JOIN review_active_queue_roots r ON (r.project_id,r.version_id)=(a.project_id,a.version_id)
+			WHERE w.project_id=?`, f.project).Scan(&tree.snapshot, &tree.version, &tree.root); err != nil {
+			t.Fatal(err)
+		}
+		if tree.snapshot == "" || tree.version == "" || len(tree.root) != 64 {
+			t.Fatal("current snapshot did not link to a populated projection tree")
+		}
+		return tree
+	}
 	if err := EnsureActiveQueueProjectionSchema(ctx, f.store); err != nil {
 		t.Fatal(err)
 	}
+	before := currentTree()
 	roots := rootCount()
 	if roots != 1 {
 		t.Fatalf("fresh setup retained %d roots, want 1", roots)
@@ -1082,6 +1099,9 @@ func TestActiveQueueProjectionRepeatedSetupRetainsCurrentTree(t *testing.T) {
 	}
 	if err := ValidateInstalledActiveQueueProjectionSchema(ctx, f.store); err != nil {
 		t.Fatal(err)
+	}
+	if after := currentTree(); after != before {
+		t.Fatalf("repeated setup changed current tree identity: got %+v, want %+v", after, before)
 	}
 	if got := rootCount(); got != roots {
 		t.Fatalf("repeated setup changed root count: got %d, want %d", got, roots)

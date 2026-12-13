@@ -80,6 +80,27 @@ func TestRemoteConfigRequiresCanonicalHostAndServicePortSpelling(t *testing.T) {
 	}
 }
 
+func TestRemoteConfigUsesBrowserSerializedUnbracketedHosts(t *testing.T) {
+	cfg := mcpadapter.RemoteConfig{
+		Origin:         "https://192.0.2.1",
+		AllowedOrigins: []string{"https://xn--bcher-kva.example", "https://client.example.test."},
+	}
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("browser-serialized hosts must be accepted: %v", err)
+	}
+	cfg.AllowedOrigins = []string{"https://192.0.2.1.:8443"}
+	if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "https://192.0.2.1:8443") {
+		t.Fatalf("expected the browser's IPv4 spelling: %v", err)
+	}
+	cfg.AllowedOrigins = nil
+	for _, origin := range []string{"https://192.0.513", "https://b\u00fccher.example"} {
+		cfg.Origin = origin
+		if err := cfg.Validate(); err == nil {
+			t.Fatalf("configured spelling differs from the browser origin: %s", origin)
+		}
+	}
+}
+
 type connectorTestTransport struct {
 	next  http.RoundTripper
 	token string
@@ -570,5 +591,77 @@ func TestRemoteModernUnsupportedMethodUsesProtocolError(t *testing.T) {
 				t.Fatalf("unexpected protocol response for %v: id=%q code=%d err=%v", tc, reply.ID, reply.Error.Code, err)
 			}
 		}
+	}
+}
+
+func TestRemoteConfigRequiresBrowserIPv6OriginSpelling(t *testing.T) {
+	cfg := mcpadapter.RemoteConfig{
+		Origin:         "https://[2001:db8::1]:8443",
+		AllowedOrigins: []string{"https://[2001:db8:0:0:0:0:0:2]"},
+	}
+	if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "https://[2001:db8::2]") {
+		t.Fatalf("expected compressed IPv6 spelling: %v", err)
+	}
+	cfg.AllowedOrigins = []string{"https://[2001:db8::2]", "https://[::ffff:c000:201]"}
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("browser-compatible IPv6 origins: %v", err)
+	}
+}
+
+func TestRemoteModernRecognizedMethodKeepsVersionRefusalGeneric(t *testing.T) {
+	f := mutationFixture(t)
+	bearer := core.NewID("synthetic")
+	connectorGrant(t, f, bearer, f.sender, "grant-recognized-method", []string{"read"}, http.StatusOK)
+	handler, closeHandler, err := mcpadapter.NewRemoteHandler(t.Context(), f.store, mcpadapter.RemoteConfig{Origin: "https://connector.example.test"}, "127.0.0.1:1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer closeHandler()
+	req := httptest.NewRequest(http.MethodPost, "https://connector.example.test/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":"ordinary","method":"ping","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2025-11-25"}}}`))
+	req.Header.Set("Authorization", "Bearer "+bearer)
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json, text/event-stream")
+	req.Header.Set("Mcp-Method", "ping")
+	req.Header.Set("Mcp-Protocol-Version", "2026-07-28")
+	w := httptest.NewRecorder()
+	handler.ServeHTTP(w, req)
+	var reply struct {
+		ID    string
+		Error struct{ Code int }
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &reply); err != nil || w.Code != http.StatusBadRequest || reply.ID != "ordinary" || reply.Error.Code != -32020 || strings.Contains(w.Body.String(), "2025-11-25") || strings.Contains(w.Body.String(), "2026-07-28") {
+		t.Fatalf("ordinary version disagreement was not returned as a generic error: status=%d code=%d err=%v", w.Code, reply.Error.Code, err)
+	}
+}
+
+func TestRemoteAuthenticatedClientNegotiatesUnsupportedVersion(t *testing.T) {
+	f := mutationFixture(t)
+	bearer := core.NewID("synthetic")
+	connectorGrant(t, f, bearer, f.sender, "grant-version-negotiation", []string{"read"}, http.StatusOK)
+	handler, closeHandler, err := mcpadapter.NewRemoteHandler(t.Context(), f.store, mcpadapter.RemoteConfig{Origin: "https://connector.example.test"}, "127.0.0.1:1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer closeHandler()
+	const future = "2027-01-01"
+	req := httptest.NewRequest(http.MethodPost, "https://connector.example.test/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":"negotiate","method":"server/discover","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"`+future+`"}}}`))
+	req.Header.Set("Authorization", "Bearer "+bearer)
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json, text/event-stream")
+	req.Header.Set("Mcp-Method", "server/discover")
+	req.Header.Set("Mcp-Protocol-Version", future)
+	w := httptest.NewRecorder()
+	handler.ServeHTTP(w, req)
+	var reply struct {
+		ID    string
+		Error struct {
+			Code int
+			Data struct{ Supported []string }
+		}
+	}
+	want := []string{"2026-07-28", "2025-11-25", "2025-06-18", "2025-03-26"}
+	if err := json.Unmarshal(w.Body.Bytes(), &reply); err != nil || w.Code != http.StatusBadRequest || reply.ID != "negotiate" || reply.Error.Code != -32022 ||
+		strings.Join(reply.Error.Data.Supported, ",") != strings.Join(want, ",") || strings.Contains(w.Body.String(), future) {
+		t.Fatalf("ordinary negotiation did not advertise only static versions: status=%d code=%d err=%v", w.Code, reply.Error.Code, err)
 	}
 }

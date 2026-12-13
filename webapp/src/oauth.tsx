@@ -17,6 +17,7 @@ type ConsentView = {
   redirect_host: string;
   projects?: ConsentProject[];
   error_redirect?: string;
+  consent_context: string;
 };
 type ConnectedApp = {
   id: string;
@@ -61,7 +62,12 @@ async function call<T>(path: string, init?: RequestInit): Promise<T> {
   } catch {
     throw new PageError('FireController could not be reached. Check your connection and try again.', 0);
   }
-  const text = await response.text();
+  let text: string;
+  try {
+    text = await response.text();
+  } catch {
+    throw new PageError('FireController could not finish sending the response. Check your connection and try again.', response.status);
+  }
   let body: unknown;
   try {
     body = text ? JSON.parse(text) : {};
@@ -182,6 +188,14 @@ export function OAuthConsent() {
   const limits = consentSelectionLimits(selected);
   const ready = limits.ready;
 
+  const resetConsent = (problem: PageError) => {
+    consentOwner.invalidate();
+    setView(undefined);
+    setChoices(new Map());
+    setFailure(problem);
+    setBusy(false);
+  };
+
   async function decide(decision: 'approve' | 'deny', event?: FormEvent) {
     event?.preventDefault();
     if (!view || failure?.status === 401 || busy || (decision === 'approve' && !ready)) return;
@@ -193,6 +207,7 @@ export function OAuthConsent() {
         method: 'POST',
         body: JSON.stringify({
           request: query,
+          consent_context: view.consent_context,
           decision,
           projects:
             decision === 'approve'
@@ -211,9 +226,9 @@ export function OAuthConsent() {
     } catch (error) {
       if (!consentOwner.owns(owner)) return;
       const problem = error as PageError;
-      if (problem.status === 401) {
-        setView(undefined);
-        setChoices(new Map());
+      if (problem.status === 401 || problem.code === 'oauth_consent_changed') {
+        resetConsent(problem);
+        return;
       }
       setFailure(problem);
       setBusy(false);
@@ -231,7 +246,7 @@ export function OAuthConsent() {
   if (failure?.status === 401) {
     return <Shell><SignInFirst retry={retryConsentRead} /></Shell>;
   }
-  const retryableRead = failure && (failure.status === 0 || failure.status >= 500 ||
+  const retryableRead = failure && (failure.code === 'oauth_consent_changed' || failure.status === 0 || failure.status >= 500 ||
     (failure.status >= 200 && failure.status < 300));
   return (
     <Shell>
@@ -289,8 +304,10 @@ export function OAuthConsent() {
                           workers={project.workers}
                           cursor={project.worker_cursor}
                           loadPage={(cursor) => call<WorkerOptionsPage>(
-                            `/api/v1/oauth/authorization/projects/${encodeURIComponent(project.id)}/workers?${new URLSearchParams({ request: query, cursor })}`,
+                            `/api/v1/oauth/authorization/projects/${encodeURIComponent(project.id)}/workers?${new URLSearchParams({ request: query, cursor, consent_context: view.consent_context })}`,
                           )}
+                          onUnauthorized={resetConsent}
+                          onConsentChanged={resetConsent}
                           all={choice.all}
                           chosen={choice.workers}
                           disabled={!choice.selected}
@@ -350,6 +367,8 @@ function WorkerPicker({
   retainedNames = [],
   cursor,
   loadPage,
+  onUnauthorized,
+  onConsentChanged,
   all,
   chosen,
   disabled,
@@ -360,6 +379,8 @@ function WorkerPicker({
   retainedNames?: string[];
   cursor?: string;
   loadPage: (cursor: string) => Promise<WorkerOptionsPage>;
+  onUnauthorized?: (error: PageError) => void;
+  onConsentChanged?: (error: PageError) => void;
   all: boolean;
   chosen: string[];
   disabled?: boolean;
@@ -369,6 +390,8 @@ function WorkerPicker({
   const [paging, setPaging] = useState(false);
   const [pageError, setPageError] = useState('');
   const remembered = useRef(new Map<string, string>());
+  const pageOwner = useRef(new ViewOwnership()).current;
+  useLayoutEffect(() => () => pageOwner.invalidate(), [pageOwner]);
   const loaded = page?.workers ?? workers;
   const next = page ? page.cursor : cursor;
   const retained = retainedWorkerChoices(chosen, loaded, retainedIDs, retainedNames)
@@ -387,12 +410,21 @@ function WorkerPicker({
     keepSelectedLabels();
     setPageError('');
     setPaging(true);
+    const owner = pageOwner.capture();
     try {
-      setPage(await loadPage(next));
+      const value = await loadPage(next);
+      if (pageOwner.owns(owner)) setPage(value);
     } catch (error) {
-      setPageError((error as PageError).message);
+      if (!pageOwner.owns(owner)) return;
+      if (error instanceof PageError && error.status === 401 && onUnauthorized) {
+        onUnauthorized(error);
+      } else if (error instanceof PageError && error.code === 'oauth_consent_changed' && onConsentChanged) {
+        onConsentChanged(error);
+      } else {
+        setPageError((error as Error).message);
+      }
     } finally {
-      setPaging(false);
+      if (pageOwner.owns(owner)) setPaging(false);
     }
   }
 
@@ -425,7 +457,7 @@ function WorkerPicker({
               disabled={all}
               onChange={() => onChange(false, chosen.filter((id) => id !== worker.id))}
             />
-            <span>{worker.name} <small className="muted">({worker.id})</small> (not in the worker list; uncheck to remove)</span>
+            <span>{worker.name} <small className="muted">({worker.id})</small> (not on this page; uncheck to remove)</span>
           </label>
         ))}
       </div>
@@ -461,6 +493,8 @@ function AppProjectWorkers({
   sessionOwner,
   onChanged,
   onFailure,
+  beginSave,
+  finishSave,
 }: {
   app: ConnectedApp;
   project: AppProject;
@@ -468,6 +502,8 @@ function AppProjectWorkers({
   sessionOwner: ViewOwnership;
   onChanged: () => void;
   onFailure: (error: PageError) => void;
+  beginSave: () => boolean;
+  finishSave: () => void;
 }) {
   const [editing, setEditing] = useState(false);
   const [all, setAll] = useState(false);
@@ -510,12 +546,13 @@ function AppProjectWorkers({
       if (sessionOwner.owns(session)) setBusy(false);
     }
   }
+  const pageSession = sessionOwner.capture();
   const names = project.all_workers ? 'All workers, including new ones' : [...project.worker_names].sort().join(', ');
   const maxIndividualWorkers = 16; // Mirrors the server connector worker limit.
   const overWorkerLimit = !all && chosen.length > maxIndividualWorkers;
   const canSave = project.can_edit_workers && !busy && !awaitingRefresh && (all || (chosen.length > 0 && !overWorkerLimit));
   async function save() {
-    if (!canSave) return;
+    if (!canSave || !beginSave()) return;
     const session = sessionOwner.capture();
     setBusy(true);
     try {
@@ -544,13 +581,18 @@ function AppProjectWorkers({
         onFailure(failure);
       }
     } finally {
-      if (sessionOwner.owns(session)) setBusy(false);
+      if (sessionOwner.owns(session)) {
+        finishSave();
+        setBusy(false);
+      }
     }
   }
   return (
     <>
       <tr>
-        <th scope="row">{project.name}</th>
+        <th scope="row">
+          {project.name} <small className="muted">({project.handle})</small>
+        </th>
         <td data-label="Acts as">{names}</td>
         <td data-label="Access">
           {{ none: 'No access', read: 'Read only', write: 'Read and write' }[project.access]}
@@ -576,6 +618,9 @@ function AppProjectWorkers({
                 loadPage={(cursor) => call<WorkerOptionsPage>(
                   `${endpoint}?cursor=${encodeURIComponent(cursor)}`,
                 )}
+                onUnauthorized={(error) => {
+                  if (sessionOwner.owns(pageSession)) onFailure(error);
+                }}
                 all={all}
                 chosen={chosen}
                 disabled={busy || awaitingRefresh}
@@ -627,6 +672,8 @@ function ConnectedAppsPage() {
   const [failure, setFailure] = useState<PageError>();
   const [disconnectProblem, setDisconnectProblem] = useState<PageError>();
   const [busy, setBusy] = useState('');
+  const [savingWorkers, setSavingWorkers] = useState(false);
+  const workerSaveLock = useRef(false);
   const reload = useRef(new LatestReload());
   const sessionOwner = useRef(new ViewOwnership()).current;
   useLayoutEffect(() => () => sessionOwner.invalidate(), [sessionOwner]);
@@ -641,6 +688,8 @@ function ConnectedAppsPage() {
     setRefreshRequired(false);
     setLoading(false);
     setBusy('');
+    workerSaveLock.current = false;
+    setSavingWorkers(false);
   }, [sessionOwner]);
   const failApps = useCallback((problem: PageError) => {
     if (problem.status === 401) clearApps();
@@ -680,7 +729,23 @@ function ConnectedAppsPage() {
     return () => pending.invalidate();
   }, [load]);
 
+  function beginWorkerSave() {
+    if (workerSaveLock.current || loading || refreshRequired || busy !== '') return false;
+    workerSaveLock.current = true;
+    setSavingWorkers(true);
+    return true;
+  }
+  function finishWorkerSave() {
+    workerSaveLock.current = false;
+    setSavingWorkers(false);
+  }
+  const pageBlocked = loading || refreshRequired || savingWorkers || busy !== '';
+  function navigatePage(cursor: string) {
+    if (!workerSaveLock.current && !pageBlocked) loadPage(cursor);
+  }
+
   async function disconnect(app: ConnectedApp) {
+    if (workerSaveLock.current || pageBlocked) return;
     if (!window.confirm(`Disconnect ${app.client_name}? It loses access immediately.`)) return;
     const session = sessionOwner.capture();
     setDisconnectProblem(undefined);
@@ -751,7 +816,7 @@ function ConnectedAppsPage() {
                     <strong>{app.client_name}</strong> <small className="muted">returns to {app.redirect_host}</small>
                   </span>
                   {app.can_disconnect ? (
-                    <button type="button" disabled={loading || refreshRequired || busy !== ''} onClick={() => void disconnect(app)}>
+                    <button type="button" disabled={pageBlocked} onClick={() => void disconnect(app)}>
                       {busy === app.id ? 'Disconnecting…' : 'Disconnect'}
                     </button>
                   ) : (
@@ -776,7 +841,9 @@ function ConnectedAppsPage() {
                           key={project.project_id}
                           app={app}
                           project={project}
-                          awaitingRefresh={loading || refreshRequired}
+                          awaitingRefresh={pageBlocked}
+                          beginSave={beginWorkerSave}
+                          finishSave={finishWorkerSave}
                           sessionOwner={sessionOwner}
                           onChanged={refreshAfterMutation}
                           onFailure={failApps}
@@ -799,8 +866,8 @@ function ConnectedAppsPage() {
         )}
         {(!first || nextCursor) && (
           <nav aria-label="Connected apps pages">
-            {!first && <button type="button" disabled={loading || busy !== ''} onClick={() => loadPage('')}>First page</button>}
-            {nextCursor && <button type="button" disabled={loading || busy !== ''} onClick={() => loadPage(nextCursor)}>Next page</button>}
+            {!first && <button type="button" disabled={pageBlocked} onClick={() => navigatePage('')}>First page</button>}
+            {nextCursor && <button type="button" disabled={pageBlocked} onClick={() => navigatePage(nextCursor)}>Next page</button>}
           </nav>
         )}
       </section>
