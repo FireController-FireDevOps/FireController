@@ -61,6 +61,7 @@ RECEIVER = (
     "platform_prerequisites.py",
     "lifecycle_package.py",
 )
+BOOTSTRAP = ("deploy_host.py", "helper_generation.py", "browser_asset_binding.py")
 
 
 def run(args, **kw):
@@ -81,23 +82,12 @@ def require_clean_develop():
     return head
 
 
-def parse_digest(listing, name):
-    """Return the manifest digest of `name` from `ctr images ls` output."""
-    for line in listing.splitlines()[1:]:
-        cols = line.split()
-        if len(cols) >= 3 and cols[0] == name and re.fullmatch(r"sha256:[0-9a-f]{64}", cols[2]):
-            return cols[2]
-    raise SystemExit("imported image not found on host: " + name)
-
-
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--host", help="ssh target; overrides the settings file")
     p.add_argument("--settings", type=Path, default=SETTINGS_FILE, help="deploy settings JSON (default %(default)s)")
     p.add_argument("--dry-run", action="store_true", help="build and verify the image and package locally")
     p.add_argument("--drain-seconds", type=int, default=600)
-    p.add_argument("--backup-lock-wait", type=int,
-                   help="independent seconds to wait for a running backup on the host (default 1200)")
     p.add_argument("--recover-crashloop", action="store_true", help="replace a verified offline, crash-looping Controller")
     p.add_argument("--confirm-prior-outcome", action="store_true", help="an interrupted earlier rollout will not arrive; clear its pending helper hold while the prior image is live")
     p.add_argument("--memory-limit", default="1536Mi", help="controller container memory limit, applied with every rollout")
@@ -107,8 +97,6 @@ def main(argv=None):
     p.add_argument("--instance-health-mode", choices=["enable", "disable"], help="set or remove the instance health file flags; stage the host files first; omit to preserve current args")
     p.add_argument("--merge-gate-mode", choices=["enable", "disable"], help="set or remove the GitHub merge gate config flag; stage merge-gate.json and merge-gate.pem first; omit to preserve current args")
     a = p.parse_args(argv)
-    if a.backup_lock_wait is not None and not 0 <= a.backup_lock_wait <= 86400:
-        p.error("--backup-lock-wait must be between 0 and 86400 seconds")
     pinned = os.environ.get(PINNED_ENV)
     if pinned:
         tmp = Path(os.environ[WORK_ENV])
@@ -360,45 +348,26 @@ def build(a, source, tmp):
 def deploy(a, source, tmp):
     started = time.monotonic()
     ssh = a.ssh
-    tag = "localhost/firecontroller:" + source
     git = ["git", "--no-replace-objects", "-C", str(REPO)]
     prepared = json.loads((tmp / "prepared.json").read_text())
     image, fcd_sha, package_sha = (prepared[key] for key in ("image", "fcd_sha", "package_sha"))
-    digest = image.split("@", 1)[1]
-    package = tmp / "generation.tar"
-    package_args = ["--source", source, "--image", image]
+    files = tuple(tmp / filename for filename in ("generation.tar", "assets.json", "image.tar"))
     remote_prefix = a.remote_root + "/" + source + "."
     remote = out(ssh + ["mktemp -d " + shlex.quote(remote_prefix + "XXXXXXXX")])
     if not re.fullmatch(re.escape(remote_prefix) + r"[A-Za-z0-9]{8}", remote):
         raise SystemExit("host did not return the expected release staging directory")
-    payload = remote + "/payload"
-    for filename in RECEIVER:
-        with (tmp / filename).open("wb") as stream:
-            run(git + ["show", source + ":tools/install/" + filename], stdout=stream)
+    for directory, names in (("tools/install/", RECEIVER), ("tools/deploy/", BOOTSTRAP)):
+        for filename in names:
+            with (tmp / filename).open("wb") as stream:
+                run(git + ["show", source + ":" + directory + filename], stdout=stream)
     (tmp / "settings.json").write_text(json.dumps(a.host_settings))
-    run(["scp", "-q", "-o", "BatchMode=yes"] + [str(tmp / f) for f in RECEIVER]
-        + [str(package), str(tmp / "assets.json"), str(tmp / "settings.json"), a.host + ":" + remote + "/"])
-    materialize = ["python3", "-I", remote + "/generation_package.py", "materialize", *package_args,
-                   "--package", remote + "/generation.tar", "--package-sha256", package_sha, "--output", payload]
-    run(ssh + [shlex.join(materialize)])
-
-    print("importing image on host", flush=True)
-    with (tmp / "image.tar").open("rb") as stream:
-        run(ssh + ["k3s ctr -n k8s.io images import -"], stdin=stream, stdout=subprocess.DEVNULL)
-    imported = parse_digest(out(ssh + ["k3s ctr -n k8s.io images ls name==" + shlex.quote(tag)]), tag)
-    if imported != digest:
-        raise SystemExit("host image digest differs from the verified generation package")
-    # An imported OCI index gets no CRI repo digest from its tag alone; name
-    # the digest reference explicitly so the deployment can select it.
-    run(ssh + ["k3s ctr -n k8s.io images tag --force " + shlex.quote(tag) + " " + shlex.quote(image)], stdout=subprocess.DEVNULL)
-
-    log_phase("upload", started)
-    started = time.monotonic()
-    host_cmd = ["python3", "-I", payload + "/deploy_host.py", "--source", source, "--image", image,
-                "--fcd", payload + "/fcd", "--fcd-sha256", fcd_sha, "--assets", remote + "/assets.json",
+    run(["scp", "-q", "-o", "BatchMode=yes"] + [str(tmp / f) for f in (*RECEIVER, *BOOTSTRAP, "settings.json")]
+        + [a.host + ":" + remote + "/"])
+    host_cmd = ["python3", "-I", remote + "/deploy_host.py", "--source", source, "--image", image,
+                "--fcd-sha256", fcd_sha, "--package-sha256", package_sha,
+                "--package-bytes", str(files[0].stat().st_size), "--assets-bytes", str(files[1].stat().st_size),
+                "--image-bytes", str(files[2].stat().st_size),
                 "--drain-seconds", str(a.drain_seconds), "--memory-limit", a.memory_limit]
-    if a.backup_lock_wait is not None:
-        host_cmd.extend(["--backup-lock-wait", str(a.backup_lock_wait)])
     if a.host_settings:
         host_cmd.extend(["--settings", remote + "/settings.json"])
     if a.retention_mode is not None:
@@ -415,7 +384,8 @@ def deploy(a, source, tmp):
         host_cmd.append("--recover-crashloop")
     if a.confirm_prior_outcome:
         host_cmd.append("--confirm-prior-outcome")
-    code = subprocess.run(ssh + [shlex.join(host_cmd)]).returncode
+    transport = [*ssh[:-1], "-T", "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=3", ssh[-1]]
+    code = send_release(transport + [shlex.join(host_cmd)], files)
     log_phase("host_deploy", started)
     if code == 0:
         install_restore_proof(git, source, tmp, ssh, a.host, remote, a.data_root, settings_url(a))
@@ -423,6 +393,37 @@ def deploy(a, source, tmp):
             refresh_local_clients(source, a.settings_values)
             refresh_wake_helper(source, a.settings_values)
         publish_plugin(source, a.settings_values)
+    return code
+
+
+def send_release(command, files):
+    """Stream only after the same remote process that receives it has custody."""
+    sent = False
+    with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as session:
+        for line in session.stdout:
+            print(line.decode("utf-8", errors="replace"), end="", flush=True)
+            try:
+                message = json.loads(line)
+            except ValueError:
+                continue
+            if sent or not isinstance(message, dict) or message.get("event") != "deploy_upload_ready":
+                continue
+            try:
+                with session.stdin:
+                    for path in files:
+                        with path.open("rb") as stream:
+                            shutil.copyfileobj(stream, session.stdin, 1 << 20)
+                    session.stdin.write(b"\n")
+                sent = True
+            except BrokenPipeError:
+                break
+        session.stdin.close()
+        # If the receiver rejected a write, its stdout still carries the error.
+        for line in session.stdout:
+            print(line.decode("utf-8", errors="replace"), end="", flush=True)
+        code = session.wait()
+    if not sent and code == 0:
+        raise SystemExit("host did not receive the deploy release under custody")
     return code
 
 

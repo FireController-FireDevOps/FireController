@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -55,6 +56,7 @@ type Config struct {
 	DataDir          string
 	OffsiteFiles     []string
 	RestoreProofFile string
+	DeployWaitFile   string
 	CgroupDir        string
 	LocalBackup      func(context.Context, *sql.Tx) (backuphealth.LocalRecord, error)
 	Pusher           *Pusher
@@ -120,6 +122,9 @@ func (m *Monitor) Check(ctx context.Context) error {
 	findings := []finding{m.offsite(now), m.disk(), m.memory()}
 	if m.config.RestoreProofFile != "" {
 		findings = append(findings, m.restoreProof(now))
+	}
+	if m.config.DeployWaitFile != "" {
+		findings = append(findings, m.deployWait(now))
 	}
 	if m.config.BranchCI != nil {
 		findings = append(findings, m.branchCI(ctx))
@@ -265,6 +270,37 @@ func (m *Monitor) restoreProof(now time.Time) finding {
 	if success := parse(proof.LastSuccessAt); success.IsZero() || now.Sub(success) > restoreProofMaxAge {
 		f.problems = append(f.problems, observation{kind: "restore_proof", severity: "warning", detail: fmt.Sprintf("Restore proof is overdue: no success for more than 8 days (last success %s).", ago(now, proof.LastSuccessAt))})
 	}
+	return f
+}
+
+var deployHolderUnit = regexp.MustCompile(`^firecontroller-[a-z0-9-]{1,90}\.service$`)
+
+func (m *Monitor) deployWait(now time.Time) finding {
+	f := finding{kind: "deploy_wait", ok: true}
+	wait, err := backuphealth.ReadDeployWait(m.config.DeployWaitFile)
+	observed := parse(wait.ObservedAt)
+	if err != nil || wait.Version != 1 || wait.InstanceID != m.store.InstanceID() || wait.WaitSeconds < 45*60 ||
+		observed.IsZero() || observed.After(now) || now.Sub(observed) > 3*time.Minute {
+		return f
+	}
+	var lease string
+	switch wait.Lease {
+	case "helper-generation":
+		lease = "helper-generation lease"
+	case "backup-phase":
+		lease = "backup phase lock"
+	default:
+		return f
+	}
+	holder := "holder could not be identified"
+	if wait.PID > 0 {
+		holder = fmt.Sprintf("PID %d", wait.PID)
+		if deployHolderUnit.MatchString(wait.Unit) {
+			holder = wait.Unit + " (" + holder + ")"
+		}
+	}
+	f.problems = append(f.problems, observation{kind: f.kind, severity: "warning",
+		detail: fmt.Sprintf("A deploy has waited at least 45 minutes for custody. Waiting for the %s, %s.", lease, holder)})
 	return f
 }
 

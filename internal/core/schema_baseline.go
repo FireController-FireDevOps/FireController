@@ -28,7 +28,7 @@ const InboxContactNoticeTableSQL = `CREATE TABLE inbox_contact_notices (
 
 const InboxContactActiveBranchIndexSQL = `CREATE INDEX inbox_contact_active_branch ON inbox_contact_notices(project_id,branch) WHERE kind='branch_red' AND inactive=0`
 
-const instanceHealthIssuesTable = `CREATE TABLE instance_health_issues (id TEXT PRIMARY KEY,kind TEXT NOT NULL CHECK(kind IN ('backup_local','backup_offsite','unclean_restart','stuck_review_operation','disk_low','memory_high','restore_proof','wake_failed','wake_stuck','controller_fault','review_blocked','branch_ci_failed','job_blocked','job_quiet','worker_startup_missing')),subject TEXT NOT NULL CHECK(length(CAST(subject AS BLOB))<=160),severity TEXT NOT NULL CHECK(severity IN ('warning','critical')),state TEXT NOT NULL CHECK(state IN ('open','resolved')),first_seen_at TEXT NOT NULL,last_seen_at TEXT NOT NULL,occurrences INTEGER NOT NULL CHECK(occurrences>=1),detail TEXT NOT NULL CHECK(length(CAST(detail AS BLOB))<=400),resolved_at TEXT NOT NULL,resolution_note TEXT NOT NULL CHECK(length(CAST(resolution_note AS BLOB))<=400),notified_at TEXT NOT NULL,reminders INTEGER NOT NULL CHECK(reminders BETWEEN 0 AND 3),last_reminder_at TEXT NOT NULL,last_push_at TEXT NOT NULL,clear_pushed_at TEXT NOT NULL,project_id TEXT NOT NULL DEFAULT '',recipient TEXT NOT NULL DEFAULT '',escalated_at TEXT NOT NULL DEFAULT '',excluded_worker TEXT NOT NULL DEFAULT '',CHECK((state='open')=(resolved_at='')),CHECK((project_id='')=(recipient='')))`
+const instanceHealthIssuesTable = `CREATE TABLE instance_health_issues (id TEXT PRIMARY KEY,kind TEXT NOT NULL CHECK(kind IN ('backup_local','backup_offsite','unclean_restart','stuck_review_operation','disk_low','memory_high','restore_proof','wake_failed','wake_stuck','controller_fault','review_blocked','branch_ci_failed','job_blocked','job_quiet','worker_startup_missing','deploy_wait')),subject TEXT NOT NULL CHECK(length(CAST(subject AS BLOB))<=160),severity TEXT NOT NULL CHECK(severity IN ('warning','critical')),state TEXT NOT NULL CHECK(state IN ('open','resolved')),first_seen_at TEXT NOT NULL,last_seen_at TEXT NOT NULL,occurrences INTEGER NOT NULL CHECK(occurrences>=1),detail TEXT NOT NULL CHECK(length(CAST(detail AS BLOB))<=400),resolved_at TEXT NOT NULL,resolution_note TEXT NOT NULL CHECK(length(CAST(resolution_note AS BLOB))<=400),notified_at TEXT NOT NULL,reminders INTEGER NOT NULL CHECK(reminders BETWEEN 0 AND 3),last_reminder_at TEXT NOT NULL,last_push_at TEXT NOT NULL,clear_pushed_at TEXT NOT NULL,project_id TEXT NOT NULL DEFAULT '',recipient TEXT NOT NULL DEFAULT '',escalated_at TEXT NOT NULL DEFAULT '',excluded_worker TEXT NOT NULL DEFAULT '',CHECK((state='open')=(resolved_at='')),CHECK((project_id='')=(recipient='')))`
 
 const jobCreatorEventIndex = `CREATE INDEX job_creator_event ON events(project_id,resource_id) WHERE event_type='job.created' AND revision=1`
 
@@ -1271,7 +1271,7 @@ var baselineDomainVersions = map[string]int{
 	"history_collection":                1,
 	"inbox":                             8,
 	"inbox_attention":                   4,
-	"instance_health":                   7,
+	"instance_health":                   8,
 	"job_progress_retention":            1,
 	"jobs":                              16,
 	"managed_backup_publications":       1,
@@ -1346,6 +1346,16 @@ var InstanceHealthJobAttentionStep = []string{
 	instanceHealthIssuesTable,
 	`INSERT INTO instance_health_issues SELECT * FROM instance_health_issues_v6`,
 	`DROP TABLE instance_health_issues_v6`,
+	`CREATE UNIQUE INDEX instance_health_issues_open ON instance_health_issues(kind,subject) WHERE state='open'`,
+	`CREATE INDEX instance_health_issues_recent ON instance_health_issues(state,last_seen_at)`,
+}
+
+// InstanceHealthDeployWaitStep adds the host deployment custody wait kind.
+var InstanceHealthDeployWaitStep = []string{
+	`ALTER TABLE instance_health_issues RENAME TO instance_health_issues_v7`,
+	instanceHealthIssuesTable,
+	`INSERT INTO instance_health_issues SELECT * FROM instance_health_issues_v7`,
+	`DROP TABLE instance_health_issues_v7`,
 	`CREATE UNIQUE INDEX instance_health_issues_open ON instance_health_issues(kind,subject) WHERE state='open'`,
 	`CREATE INDEX instance_health_issues_recent ON instance_health_issues(state,last_seen_at)`,
 }

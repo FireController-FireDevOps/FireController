@@ -72,6 +72,26 @@ func ReadMirror(path string) (Mirror, error) {
 	return result, nil
 }
 
+// DeployWait is the host runner's bounded, redacted custody wait record.
+type DeployWait struct {
+	Version     int    `json:"version"`
+	InstanceID  string `json:"instance_id"`
+	ObservedAt  string `json:"observed_at"`
+	Lease       string `json:"lease"`
+	WaitSeconds int64  `json:"wait_seconds"`
+	PID         int    `json:"pid"`
+	Unit        string `json:"unit"`
+}
+
+func ReadDeployWait(path string) (DeployWait, error) {
+	var result DeployWait
+	body, err := readPrivate(path)
+	if err != nil || strictjson.Decode(body, &result) != nil {
+		return DeployWait{}, ErrInvalid
+	}
+	return result, nil
+}
+
 // WriteMirror atomically replaces only a private regular output in an existing
 // private real directory. Symlinks and arbitrary existing output types refuse.
 func WriteMirror(path string, value Mirror) error {

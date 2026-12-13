@@ -18,7 +18,9 @@ import json
 import os
 from pathlib import Path
 import re
+import select
 import shutil
+import signal
 import sqlite3
 import stat
 import subprocess
@@ -76,33 +78,112 @@ def sha256(path):
     return h.hexdigest()
 
 
-DEFAULT_LOCK_WAIT_SECONDS = 20 * 60
-MAX_BACKUP_LOCK_WAIT_SECONDS = 24 * 60 * 60
+WAIT_PROGRESS_SECONDS = 60
+WAIT_ALERT_SECONDS = 45 * 60
 
 
-def backup_wait_seconds(value):
+def flock_wait(path, *, lease=None, input_fd=None, started=None):
+    """Acquire the existing inode. Only backup custody is allowed to queue."""
+    fd = os.open(path, os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK)
+    f = os.fdopen(fd, "r+")
+    before = time.monotonic()
     try:
-        seconds = int(value)
-    except (TypeError, ValueError) as error:
-        raise argparse.ArgumentTypeError("backup lock wait must be whole seconds") from error
-    if not 0 <= seconds <= MAX_BACKUP_LOCK_WAIT_SECONDS:
-        raise argparse.ArgumentTypeError("backup lock wait must be between 0 and 86400 seconds")
-    return seconds
-
-
-def flock_wait(path, timeout, sleep=time.sleep, clock=time.monotonic):
-    """Open an existing lock file and take an exclusive flock, waiting up to timeout."""
-    f = open(path, "r+")
-    deadline = clock() + timeout
-    while True:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise DeployError("custody lock is not a regular file: " + str(path))
         try:
-            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            return f
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
-            if clock() >= deadline:
-                f.close()
-                raise DeployError("timed out waiting for " + str(path) + "; nothing was changed")
-            sleep(5)
+            if lease is None:
+                raise DeployError("another host deploy holds " + str(path)) from None
+            wait_for_custody(fd, lease, before, started if started is not None else before, input_fd)
+        if lease is not None:
+            log("custody_acquired", lease=lease, seconds=round(time.monotonic() - before, 2))
+        return f
+    except BaseException:
+        f.close()
+        raise
+
+
+def wait_for_custody(fd, lease, before, started, input_fd):
+    client = select.poll()
+    if input_fd is not None:
+        client.register(input_fd, select.POLLIN | select.POLLHUP | select.POLLERR)
+    # The blocking acquisition belongs to the same open file description as
+    # the parent's fd. Killing the waiter on disconnect leaves no orphan lock.
+    with subprocess.Popen(["flock", "--exclusive", str(fd)], stdin=subprocess.DEVNULL,
+                          pass_fds=(fd,)) as waiter:
+        next_log = before
+        next_report = started + WAIT_ALERT_SECONDS
+        reported = False
+        try:
+            while True:
+                if client.poll(0):
+                    raise DeployError("deploy upload disconnected before custody")
+                now = time.monotonic()
+                if now >= next_log:
+                    log("waiting_for_custody", lease=lease, seconds=round(now - before, 2))
+                    next_log = now + WAIT_PROGRESS_SECONDS
+                if now >= next_report:
+                    reported = update_wait_record(lease, fd, int(now - started)) or reported
+                    next_report = now + WAIT_PROGRESS_SECONDS
+                try:
+                    code = waiter.wait(timeout=min(1, max(0, next_log - now), max(0, next_report - now)))
+                except subprocess.TimeoutExpired:
+                    continue
+                if code != 0:
+                    raise DeployError("could not acquire " + lease + " custody")
+                if client.poll(0):
+                    raise DeployError("deploy upload disconnected before custody")
+                return
+        finally:
+            if waiter.poll() is None:
+                waiter.kill()
+            if reported:
+                update_wait_record()
+
+
+def custody_holder(fd):
+    info = os.fstat(fd)
+    key = (os.major(info.st_dev), os.minor(info.st_dev), info.st_ino)
+    try:
+        with open("/proc/locks") as locks:
+            for row in locks:
+                fields = row.split()
+                if len(fields) < 8 or fields[1] != "FLOCK":
+                    continue
+                major, minor, inode = fields[5].split(":")
+                pid = int(fields[4])
+                if pid <= 0 or (int(major, 16), int(minor, 16), int(inode)) != key:
+                    continue
+                try:
+                    group = Path(f"/proc/{pid}/cgroup").read_text()
+                    unit = re.search(r"(?:^|/)(firecontroller-[a-z0-9-]+\.service)(?:/|$)", group, re.M)
+                except OSError:
+                    unit = None
+                return {"pid": pid, "unit": unit[1] if unit else ""}
+    except (OSError, ValueError):
+        pass
+    return {"pid": 0, "unit": ""}
+
+
+def update_wait_record(lease=None, fd=None, seconds=0):
+    proof = HEALTH_HOST_FILES[1]
+    path = proof.with_name("deploy-wait.json")
+    try:
+        if lease is None:
+            path.unlink(missing_ok=True)
+            return True
+        info = proof.lstat()
+        if not stat.S_ISREG(info.st_mode) or stat.S_IMODE(info.st_mode) & 0o077:
+            raise OSError("invalid instance health mirror permissions")
+        value = {"version": 1, "instance_id": INSTANCE_FILE.read_text().strip(),
+                 "observed_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                 "lease": lease, "wait_seconds": seconds, **custody_holder(fd)}
+        _atomic_replace(path, json.dumps(value) + "\n", 0o600, info.st_uid, info.st_gid)
+        return True
+    except (AttributeError, OSError):
+        log("deploy_wait_health_unavailable", lease=lease)
+        return False
 
 
 def _verify_helper_unit(unit, expected_argv, require_inactive):
@@ -167,7 +248,7 @@ def prune_snapshots(root, keep):
 STARTUP_MIGRATION_TIMEOUT = "30s"
 
 
-def rehearse_migration(fcd, snapshot_path, work_root=WORK):
+def rehearse_migration(fcd, snapshot_path, work_root=WORK, custody_fds=()):
     """Test-start the new release on a private copy of the snapshot: migrate it
     within the pod's per-domain deadline, then run the startup backup-source
     validation the daemon runs. Any failure stops the deploy before rollout."""
@@ -175,7 +256,9 @@ def rehearse_migration(fcd, snapshot_path, work_root=WORK):
     with tempfile.TemporaryDirectory(prefix="fc-migrate-", dir=str(work_root)) as work:
         os.chmod(work, 0o700)
         shutil.copy2(snapshot_path, Path(work) / "firecontroller.sqlite")
-        p = subprocess.run([str(fcd), "migrate", "--data-dir", work, "--timeout", "10m", "--domain-timeout", STARTUP_MIGRATION_TIMEOUT, "--validate-source"], capture_output=True, text=True, timeout=660)
+        p = subprocess.run([str(fcd), "migrate", "--data-dir", work, "--timeout", "10m", "--domain-timeout",
+                            STARTUP_MIGRATION_TIMEOUT, "--validate-source"], capture_output=True, text=True,
+                           timeout=660, pass_fds=custody_fds)
         if p.returncode != 0:
             raise DeployError("migration rehearsal failed within the pod's startup deadline; live service unchanged. A slower migration needs its own plan: " + p.stderr[-400:])
         result = json.loads(p.stdout)
@@ -410,14 +493,12 @@ def _install_helpers_locked(fcd, source, fcd_sha, releases=HELPER_RELEASES, drop
 
 
 def install_helpers(fcd, source, fcd_sha, releases=HELPER_RELEASES, dropins=DROPINS, reload=True,
-                    selector=HELPER_SELECTOR, launcher=HELPER_LAUNCHER, phase_lock=PHASE_LOCK,
-                    lock_wait=DEFAULT_LOCK_WAIT_SECONDS, backup_lock_wait=None):
+                    selector=HELPER_SELECTOR, launcher=HELPER_LAUNCHER, phase_lock=PHASE_LOCK):
     """Run the staging/reload helper operation under generation-then-phase custody."""
     lease = _ensure_helper_generation_lease(selector, phase_lock, releases, dropins, launcher)
-    backup_wait = lock_wait if backup_lock_wait is None else backup_lock_wait
     with contextlib.ExitStack() as held:
-        held.enter_context(flock_wait(lease, lock_wait))
-        held.enter_context(flock_wait(phase_lock, backup_wait))
+        held.enter_context(flock_wait(lease, lease="helper-generation"))
+        held.enter_context(flock_wait(phase_lock, lease="backup-phase"))
         return _install_helpers_locked(fcd, source, fcd_sha, releases, dropins, reload,
                                        selector, launcher, phase_lock)
 
@@ -677,19 +758,122 @@ def prune_staging(current, keep_recent=2):
     return {"staging_removed": len(removed)}
 
 
+def copy_receipt(stream, target, size):
+    while size:
+        block = stream.read(min(size, 1 << 20))
+        if not block:
+            raise DeployError("deploy upload disconnected before receipt completed")
+        target.write(block)
+        size -= len(block)
+
+
+def image_references():
+    result = subprocess.run(["k3s", "ctr", "-n", "k8s.io", "images", "ls"], check=True,
+                            capture_output=True, text=True, timeout=60)
+    refs = {}
+    for line in result.stdout.splitlines()[1:]:
+        fields = line.split()
+        if len(fields) >= 3:
+            refs[fields[0]] = fields[2]
+    return refs
+
+
+def cleanup_failed_import(before, tag, image, fds):
+    """Remove only matching references added by this attempt, with no pending rollout."""
+    try:
+        digest = image.split("@", 1)[1]
+        after = image_references()
+        added = [name for name in (tag, image) if name not in before and after.get(name) == digest]
+        if not added:
+            return
+        generation = _record_or_none(HELPER_SELECTOR, HELPER_RELEASES)
+        active = controller_image(kubectl_json("get", "deployment", DEPLOYMENT))
+        if active.endswith("@" + digest) or (generation is not None and generation["pending"] is not None):
+            return
+        for name in added:
+            subprocess.run(["k3s", "ctr", "-n", "k8s.io", "images", "rm", name], check=True,
+                           capture_output=True, timeout=60, pass_fds=fds)
+    except (DeployError, OSError, subprocess.SubprocessError):
+        log("partial_image_cleanup_unavailable")
+
+
+def import_image(stream, size, source, image, fds):
+    tag = "localhost/firecontroller:" + source
+    before = image_references()
+    try:
+        with subprocess.Popen(["k3s", "ctr", "-n", "k8s.io", "images", "import", "-"],
+                              stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, pass_fds=fds) as importer:
+            try:
+                with importer.stdin:
+                    copy_receipt(stream, importer.stdin, size)
+                    if stream.read(1) != b"\n":
+                        raise DeployError("deploy upload disconnected before image receipt was confirmed")
+            except BrokenPipeError as error:
+                raise DeployError("host image import stopped during receipt") from error
+            if importer.wait() != 0:
+                raise DeployError("host image import failed")
+        if image_references().get(tag) != image.split("@", 1)[1]:
+            raise DeployError("host image digest differs from the verified generation package")
+        # An imported OCI index needs the explicit digest alias for CRI.
+        subprocess.run(["k3s", "ctr", "-n", "k8s.io", "images", "tag", "--force", tag, image],
+                       check=True, stdout=subprocess.DEVNULL, pass_fds=fds)
+    except BaseException:
+        cleanup_failed_import(before, tag, image, fds)
+        raise
+
+
+def receive_release(a, stream, work, fds):
+    started = time.monotonic()
+    package, assets, payload = work / "generation.tar", work / "assets.json", work / "payload"
+    log("deploy_upload_ready")
+    for path, size in ((package, a.package_bytes), (assets, a.assets_bytes)):
+        with path.open("xb") as target:
+            copy_receipt(stream, target, size)
+    subprocess.run([sys.executable, "-I", str(HERE / "generation_package.py"), "materialize",
+                    "--source", a.source, "--image", a.image, "--package", str(package),
+                    "--package-sha256", a.package_sha256, "--output", str(payload)],
+                   check=True, stdout=subprocess.DEVNULL, pass_fds=fds)
+    for module in ("deploy_host.py", "helper_generation.py", "browser_asset_binding.py"):
+        if sha256(HERE / module) != sha256(payload / module):
+            raise DeployError("host bootstrap differs from verified package: " + module)
+    package.unlink()
+    a.fcd, a.assets = payload / "fcd", assets
+    if sha256(a.fcd) != a.fcd_sha256:
+        raise DeployError("fcd binary does not match its hash")
+    import_image(stream, a.image_bytes, a.source, a.image, fds)
+    # Recovery can replay the recorded candidate from its immutable helper
+    # release. Retain only the small rollout script and exact asset binding.
+    shutil.copyfile(payload / "kubernetes.py", HERE / "kubernetes.py")
+    a.assets = HERE / "assets.json"
+    assets.replace(a.assets)
+    log("deploy_upload_complete", seconds=round(time.monotonic() - started, 2))
+    return payload
+
+
+def prune_abandoned_receipts(current):
+    # Only the new runner creates this private child, while holding all three
+    # locks. Once we have custody no prior receiver or importer can use it.
+    for stage in current.parent.iterdir():
+        if not STAGING_NAME.fullmatch(stage.name) or stage.is_symlink() or not stage.is_dir():
+            continue
+        bulk = stage / "bulk"
+        if bulk.is_dir() and not bulk.is_symlink():
+            shutil.rmtree(bulk)
+
+
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--source", required=True)
     p.add_argument("--image", required=True, help="localhost/firecontroller@sha256:...")
-    p.add_argument("--fcd", required=True, type=Path)
+    p.add_argument("--fcd", type=Path)
     p.add_argument("--fcd-sha256", required=True)
     p.add_argument("--assets", type=Path, help="browser asset binding JSON from deploy.py")
+    p.add_argument("--package-sha256")
+    p.add_argument("--package-bytes", type=int)
+    p.add_argument("--assets-bytes", type=int)
+    p.add_argument("--image-bytes", type=int)
     p.add_argument("--drain-seconds", type=int, default=600)
     p.add_argument("--recover-crashloop", action="store_true")
-    p.add_argument("--lock-wait", type=int, default=DEFAULT_LOCK_WAIT_SECONDS,
-                   help="seconds to wait for the helper lease; also the default independent backup wait")
-    p.add_argument("--backup-lock-wait", type=backup_wait_seconds,
-                   help="independent seconds to wait for an active backup after acquiring the helper lease")
     p.add_argument("--settings", type=Path, help="host settings JSON from deploy.py; omitted keys keep the reference setup")
     p.add_argument("--memory-limit", default="1536Mi", help="controller container memory limit, applied with the image")
     p.add_argument("--retention-mode", choices=["dry-run", "enabled"])
@@ -704,27 +888,42 @@ def main(argv=None):
         apply_settings(json.loads(a.settings.read_text()))
     if not SHA.fullmatch(a.source) or not HEX64.fullmatch(a.fcd_sha256) or not re.fullmatch(r"localhost/[a-z0-9._/-]+@sha256:[0-9a-f]{64}", a.image):
         p.error("source, fcd hash or image reference is malformed")
-    if sha256(a.fcd) != a.fcd_sha256:
+    receive = any(v is not None for v in (a.package_sha256, a.package_bytes, a.assets_bytes, a.image_bytes))
+    if receive:
+        if (a.fcd is not None or a.assets is not None or not HEX64.fullmatch(a.package_sha256 or "")
+                or any(v is None or v <= 0 for v in (a.package_bytes, a.assets_bytes, a.image_bytes))
+                or not STAGING_NAME.fullmatch(HERE.name) or not HERE.name.startswith(a.source + ".")
+                or HERE.parent != DEPLOY_LOCK.parent.resolve()):
+            p.error("invalid deploy receipt settings or staging directory")
+    elif a.fcd is None or sha256(a.fcd) != a.fcd_sha256:
         p.error("fcd binary does not match its hash")
 
     DEPLOY_LOCK.parent.mkdir(mode=0o700, exist_ok=True)
     DEPLOY_LOCK.touch(mode=0o600, exist_ok=True)
     with contextlib.ExitStack() as held:
-        deploy_lock = held.enter_context(flock_wait(DEPLOY_LOCK, 0))
+        deploy_lock = held.enter_context(flock_wait(DEPLOY_LOCK))
+        if receive:
+            update_wait_record()
         try:
             generation_lease = _ensure_helper_generation_lease(
                 HELPER_SELECTOR, PHASE_LOCK, HELPER_RELEASES, DROPINS, HELPER_LAUNCHER)
         except (OSError, helper_generation.GenerationError) as error:
             raise DeployError("could not establish helper generation lease: " + str(error)) from error
-        log("waiting_for_helper_generation_lease", wait_seconds=a.lock_wait)
         started = time.monotonic()
-        helper_lock = held.enter_context(flock_wait(generation_lease, a.lock_wait))
-        log("helper_generation_lease_acquired", seconds=round(time.monotonic() - started, 2))
-        backup_wait = a.lock_wait if a.backup_lock_wait is None else a.backup_lock_wait
-        log("waiting_for_backup_phase_lock", wait_seconds=backup_wait)
-        started = time.monotonic()
-        backup_lock = held.enter_context(flock_wait(PHASE_LOCK, backup_wait))
-        log("backup_phase_lock_acquired", seconds=round(time.monotonic() - started, 2))
+        input_fd = 0 if receive else None
+        helper_lock = held.enter_context(flock_wait(generation_lease, lease="helper-generation",
+                                                    input_fd=input_fd, started=started))
+        backup_lock = held.enter_context(flock_wait(PHASE_LOCK, lease="backup-phase",
+                                                    input_fd=input_fd, started=started))
+        lock_descriptors = tuple(lock.fileno() for lock in (deploy_lock, helper_lock, backup_lock))
+        payload = HERE
+        if receive:
+            prune_abandoned_receipts(HERE)
+            work = HERE / "bulk"
+            work.mkdir(mode=0o700)
+            held.callback(shutil.rmtree, work)
+            stream = held.enter_context(open(input_fd, "rb", buffering=0, closefd=False))
+            payload = receive_release(a, stream, work, lock_descriptors)
         before = kubectl_json("get", "deployment", DEPLOYMENT)
         old_source = before["spec"]["template"]["metadata"].get("annotations", {}).get("firecontroller.dev/source-commit", "unknown")
         old_image = controller_image(before)
@@ -745,15 +944,16 @@ def main(argv=None):
         log("snapshot", path=str(snap), bytes=snap.stat().st_size, seconds=round(time.monotonic() - started, 2))
 
         started = time.monotonic()
-        rehearsal = rehearse_migration(a.fcd, snap, work_root=WORK)
+        rehearsal = rehearse_migration(a.fcd, snap, work_root=WORK, custody_fds=lock_descriptors)
         log("migration_rehearsed", seconds=round(time.monotonic() - started, 2), **rehearsal)
 
         started = time.monotonic()
-        staged = _install_helpers_locked(a.fcd, a.source, a.fcd_sha256, releases=HELPER_RELEASES, dropins=DROPINS)
+        staged = _install_helpers_locked(a.fcd, a.source, a.fcd_sha256, releases=HELPER_RELEASES, dropins=DROPINS,
+                                         selector=HELPER_SELECTOR, launcher=HELPER_LAUNCHER, phase_lock=PHASE_LOCK)
         log("helpers_staged", wrappers_updated=staged, seconds=round(time.monotonic() - started, 2))
 
         instance = INSTANCE_FILE.read_text().strip()
-        rollout_cmd = [sys.executable, "-I", str(HERE / "kubernetes.py"), "--image", a.image, "--source-revision", a.source,
+        rollout_cmd = [sys.executable, "-I", str(payload / "kubernetes.py"), "--image", a.image, "--source-revision", a.source,
                        "--url", URL, "--instance-id", instance, "--credential-file", str(CREDENTIAL),
                        "--drain-seconds", str(a.drain_seconds), "--memory-limit", a.memory_limit]
         if a.retention_mode is not None:
@@ -772,7 +972,6 @@ def main(argv=None):
         _begin_helper_rollout_locked(HELPER_SELECTOR, HELPER_RELEASES, old_source, old_image,
                                     a.source, a.fcd_sha256, a.image)
         try:
-            lock_descriptors = tuple(lock.fileno() for lock in (deploy_lock, helper_lock, backup_lock))
             rollout_env = {**os.environ, "FC_ROLLOUT_CUSTODY_FDS": ",".join(map(str, lock_descriptors))}
             rollout = subprocess.run(rollout_cmd, capture_output=True, text=True,
                                      timeout=a.drain_seconds + 600, pass_fds=lock_descriptors, env=rollout_env)
@@ -806,20 +1005,27 @@ def main(argv=None):
         log("verified", source=a.source, image=a.image, assets=assets,
             helper_generation=selected["current"]["source"], **checked)
         try:
-            log("pruned", **prune_after_deploy({a.image.split("@", 1)[1], old_image.split("@", 1)[1]}))
+            log("pruned", **prune_after_deploy({a.image.split("@", 1)[1], old_image.split("@", 1)[1]},
+                                              releases=HELPER_RELEASES, selector=HELPER_SELECTOR,
+                                              launcher=HELPER_LAUNCHER))
         except (DeployError, OSError, subprocess.SubprocessError) as e:
             log("prune_skipped", error=str(e)[:200])  # the deploy itself already succeeded
         try:
-            # This script runs from <staging>/payload/deploy_host.py.
-            log("staging_pruned", **prune_staging(Path(__file__).resolve().parent.parent))
+            log("staging_pruned", **prune_staging(HERE if STAGING_NAME.fullmatch(HERE.name) else HERE.parent))
         except (DeployError, OSError) as e:
             log("staging_prune_skipped", error=str(e)[:200])
     return 0
 
 
+def session_ended(_signal, _frame):
+    raise DeployError("deploy host session ended")
+
+
 if __name__ == "__main__":
+    signal.signal(signal.SIGHUP, session_ended)
+    signal.signal(signal.SIGTERM, session_ended)
     try:
         sys.exit(main())
-    except DeployError as e:
+    except (DeployError, OSError, subprocess.SubprocessError) as e:
         log("failed", error=str(e))
         sys.exit(1)

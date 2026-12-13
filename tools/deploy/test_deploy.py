@@ -695,47 +695,14 @@ class Snapshots(unittest.TestCase):
 
 
 class Locks(unittest.TestCase):
-    def test_backup_gets_its_full_wait_after_a_slow_helper_lock(self):
-        lease, phase = Path("generation.lease"), Path("backup.phase")
-        clock = [0]
-
-        def wait(path, timeout):
-            if path == lease:
-                clock[0] += 18 * 60
-            return contextlib.nullcontext()
-
-        with patch.object(h, "_ensure_helper_generation_lease", return_value=lease), \
-                patch.object(h.time, "monotonic", side_effect=lambda: clock[0]), \
-                patch.object(h, "flock_wait", side_effect=wait) as locks, \
-                patch.object(h, "_install_helpers_locked", return_value=[]):
-            h.install_helpers(Path("fcd"), NEW, "a" * 64, phase_lock=phase)
-        self.assertEqual([call.args for call in locks.call_args_list],
-                         [(lease, 1200), (phase, 1200)])
-
-    def test_invalid_explicit_backup_wait_is_rejected(self):
-        for value in ("-1", "86401", "not-a-duration"):
-            with self.subTest(value=value), self.assertRaises(SystemExit):
-                deploy.main(["--backup-lock-wait", value])
-
-    def test_wait_times_out_without_holding(self):
-        with tempfile.NamedTemporaryFile() as f:
-            holder = open(f.name, "r+")
-            fcntl.flock(holder, fcntl.LOCK_EX)
-            clock = iter(range(0, 100, 10))
-            with self.assertRaises(h.DeployError):
-                h.flock_wait(f.name, 15, sleep=lambda s: None, clock=lambda: next(clock))
-            holder.close()
-            got = h.flock_wait(f.name, 0)
-            got.close()
-
-
-class Digest(unittest.TestCase):
-    def test_parse_digest(self):
-        listing = ("REF TYPE DIGEST SIZE\n"
-                   "localhost/firecontroller:" + NEW + " application/vnd.docker.distribution.manifest.v2+json sha256:" + "a" * 64 + " 100MiB\n")
-        self.assertEqual(deploy.parse_digest(listing, "localhost/firecontroller:" + NEW), "sha256:" + "a" * 64)
-        with self.assertRaises(SystemExit):
-            deploy.parse_digest(listing, "localhost/firecontroller:" + OLD)
+    def test_deploy_only_lock_refuses_a_second_host_runner(self):
+        with tempfile.NamedTemporaryFile() as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            with self.assertRaisesRegex(h.DeployError, "another host deploy"):
+                h.flock_wait(lock.name)
+            fcntl.flock(lock, fcntl.LOCK_UN)
+            with h.flock_wait(lock.name):
+                pass
 
 
 class HelperActivation(unittest.TestCase):
@@ -781,7 +748,7 @@ class HelperActivation(unittest.TestCase):
                     patch.object(h, "HELPER_LAUNCHER", root / "operator" / "helper_generation.py"), \
                     patch.object(h, "INSTANCE_FILE", instance), patch.object(h, "URL", "https://fc.example.net"), \
                     patch.object(h, "_ensure_helper_generation_lease", return_value=root / "lease"), \
-                    patch.object(h, "flock_wait", side_effect=lambda *args: contextlib.nullcontext(Mock(fileno=lambda: 10))), \
+                    patch.object(h, "flock_wait", side_effect=lambda *args, **kwargs: contextlib.nullcontext(Mock(fileno=lambda: 10))), \
                     patch.object(h, "kubectl_json", return_value=before), \
                     patch.object(h, "snapshot", return_value=snapshot), \
                     patch.object(h, "rehearse_migration", return_value={}), \

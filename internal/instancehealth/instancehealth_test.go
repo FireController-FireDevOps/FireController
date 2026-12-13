@@ -97,6 +97,64 @@ func setup(t *testing.T) *fixture {
 	return f
 }
 
+func TestDeployWaitHealthLifecycle(t *testing.T) {
+	f := setup(t)
+	ctx := context.Background()
+	now := time.Date(2026, 12, 13, 7, 0, 0, 0, time.UTC)
+	path := filepath.Join(f.dir, "deploy-wait.json")
+	monitor := instancehealth.New(f.store, instancehealth.Config{
+		DataDir: f.dir, DeployWaitFile: path, Now: func() time.Time { return now },
+	})
+	wait := backuphealth.DeployWait{Version: 1, InstanceID: f.store.InstanceID(), ObservedAt: now.Format(time.RFC3339),
+		Lease: "backup-phase", WaitSeconds: 45 * 60, PID: 123, Unit: "firecontroller-offsite-batch.service"}
+	check := func() {
+		t.Helper()
+		if err := monitor.Check(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write := func() {
+		t.Helper()
+		body, err := json.Marshal(wait)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, body, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	wait.WaitSeconds--
+	write()
+	check()
+	if _, ok := issues(t, f.store)["deploy_wait/open"]; ok {
+		t.Fatal("ordinary custody wait opened an issue")
+	}
+	wait.WaitSeconds++
+	write()
+	check()
+	var detail string
+	if err := f.store.DB().QueryRow(`SELECT detail FROM instance_health_issues WHERE kind='deploy_wait' AND state='open'`).Scan(&detail); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(detail, "backup phase lock, firecontroller-offsite-batch.service (PID 123)") {
+		t.Fatalf("wrong lease or holder in %q", detail)
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	check()
+	if _, ok := issues(t, f.store)["deploy_wait/resolved"]; !ok {
+		t.Fatal("cleared record did not resolve the issue")
+	}
+	write()
+	check()
+	now = now.Add(4 * time.Minute)
+	check()
+	if _, ok := issues(t, f.store)["deploy_wait/open"]; ok {
+		t.Fatal("stale host record left an open issue")
+	}
+}
+
 func issues(t *testing.T, store *core.Store) map[string]instancehealth.Issue {
 	t.Helper()
 	rows, err := store.DB().Query(`SELECT kind,subject,severity,state,notified_at,reminders,last_push_at,occurrences FROM instance_health_issues`)

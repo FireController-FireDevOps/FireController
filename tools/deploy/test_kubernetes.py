@@ -167,25 +167,22 @@ class RemoteMCPForwardingTests(unittest.TestCase):
                 self.assertIn(revision, args)
                 Path(args[args.index("--output") + 1]).touch()
             if args[:2] == ["docker", "save"]:
-                Path(args[args.index("--output") + 1]).touch()
+                Path(args[args.index("--output") + 1]).write_bytes(b"image-fixture")
             if "--metadata-file" in args:
                 Path(args[args.index("--metadata-file") + 1]).write_text(
                     json.dumps({"containerimage.digest": digest})
                 )
 
-        cases = [(None, digest, False), ("enable", digest, False),
-                 ("disable", digest, False), (None, "sha256:" + "d" * 64, False),
-                 (None, digest, True)]
-        for mode, imported, dry_run in cases:
-            with self.subTest(mode=mode, imported=imported, dry_run=dry_run), contextlib.ExitStack() as stack:
-                listing = "REF TYPE DIGEST\nlocalhost/firecontroller:" + revision + " type " + imported + "\n"
+        cases = [(None, 0, False), ("enable", 0, False), ("disable", 0, False), (None, 1, False), (None, 0, True)]
+        for mode, result, dry_run in cases:
+            with self.subTest(mode=mode, result=result, dry_run=dry_run), contextlib.ExitStack() as stack:
                 # Run as the pinned child that main() starts after validating the checkout.
                 wrapper_run = stack.enter_context(mock.patch.object(deploy, "run", side_effect=run_command))
                 outputs = [revision, "fixture-container", "e" * 64, json.dumps({"package_sha256": package_sha})]
                 if not dry_run:
-                    outputs.extend([revision, stage, listing])
+                    outputs.extend([revision, stage])
                 stack.enter_context(mock.patch.object(deploy, "out", side_effect=outputs))
-                run = stack.enter_context(mock.patch.object(deploy.subprocess, "run", return_value=subprocess.CompletedProcess([], 0)))
+                send = stack.enter_context(mock.patch.object(deploy, "send_release", return_value=result))
                 stack.enter_context(mock.patch.object(Path, "read_bytes", return_value=b"fixture-binary"))
                 stack.enter_context(mock.patch.object(browser_asset_binding, "source_binding", return_value={}))
                 # The local helper and client refreshes depend on this machine; keep them out.
@@ -194,6 +191,7 @@ class RemoteMCPForwardingTests(unittest.TestCase):
                 stack.enter_context(mock.patch.dict(os.environ, {"FIRECONTROLLER_MACHINE_LOCK": "off"}))
                 stack.enter_context(mock.patch.object(deploy, "refresh_local_clients"))
                 tmp = Path(stack.enter_context(tempfile.TemporaryDirectory()))
+                (tmp / "generation.tar").write_bytes(b"package-fixture")
                 settings = tmp / "local-settings.json"
                 stack.enter_context(mock.patch.dict(os.environ, {
                     deploy.PINNED_ENV: revision, deploy.WORK_ENV: str(tmp), deploy.PHASE_ENV: "build",
@@ -207,26 +205,22 @@ class RemoteMCPForwardingTests(unittest.TestCase):
                 self.assertEqual(deploy.main(argv), 0)
                 if not dry_run:
                     os.environ[deploy.PHASE_ENV] = "host"
-                    if imported != digest:
-                        with self.assertRaisesRegex(SystemExit, "host image digest differs"):
-                            deploy.main(argv)
-                    else:
-                        self.assertEqual(deploy.main(argv), 0)
+                    self.assertEqual(deploy.main(argv), result)
                 commands = [call.args[0] for call in wrapper_run.call_args_list]
                 if dry_run:
                     self.assertTrue(all(command[0] != "ssh" for command in commands))
                     self.assertIn("materialize", commands[-1])
                     self.assertFalse(any(command[:2] == ["docker", "save"] for command in commands))
+                    send.assert_not_called()
                 else:
-                    materialize = next(command[-1] for command in commands if " materialize " in command[-1])
-                    self.assertIn("--package-sha256 " + package_sha, materialize)
-                    self.assertIn("--output " + stage + "/payload", materialize)
-                if dry_run or imported != digest:
-                    run.assert_not_called()
-                else:
-                    host = shlex.split(run.call_args.args[0][-1])
-                    self.assertEqual(host[2], stage + "/payload/deploy_host.py")
-                    self.assertIn(stage + "/payload/fcd", host)
+                    bootstrap = next(command for command in commands if command[0] == "scp")
+                    files = ("generation.tar", "assets.json", "image.tar")
+                    self.assertFalse(any(str(tmp / name) in bootstrap for name in files))
+                    command, payload = send.call_args.args
+                    self.assertEqual(payload, tuple(tmp / name for name in files))
+                    host = shlex.split(command[-1])
+                    self.assertEqual(host[2], stage + "/deploy_host.py")
+                    self.assertIn(package_sha, host)
                     self.assert_mode(host, mode)
 
     def test_host_wrapper_forwards_only_explicit_mode(self):
@@ -264,12 +258,12 @@ class RemoteMCPForwardingTests(unittest.TestCase):
                 argv = ["--source", revision, "--image", "localhost/firecontroller@sha256:" + digest,
                         "--fcd", str(root / "fcd"), "--fcd-sha256", digest]
                 if mode is not None:
-                    argv.extend(["--remote-mcp-mode", mode, "--backup-lock-wait", "1800"])
+                    argv.extend(["--remote-mcp-mode", mode])
                 self.assertEqual(deploy_host.main(argv), 0)
                 self.assertEqual([call.args for call in acquire.call_args_list], [
-                    (root / "deploy.lock", 0),
-                    (root / "helper.lease", 1200),
-                    (deploy_host.PHASE_LOCK, 1200 if mode is None else 1800),
+                    (root / "deploy.lock",),
+                    (root / "helper.lease",),
+                    (deploy_host.PHASE_LOCK,),
                 ])
                 command = run.call_args.args[0]
                 self.assert_mode(command, mode)
