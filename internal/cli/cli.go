@@ -14,6 +14,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/benhook1013/FireController/internal/buildinfo"
 	"github.com/benhook1013/FireController/internal/client"
 	"github.com/benhook1013/FireController/internal/profile"
 )
@@ -123,9 +124,7 @@ func RunContext(ctx context.Context, args []string, env map[string]string, stdou
 		if call.hasProfile || call.hasProfilesFile {
 			return report(stderr, ExitUsage, "invalid_arguments", "The version command does not accept profile options.", "Use fc version.")
 		}
-		return emit(stdout, stderr, struct {
-			Version string `json:"version"`
-		}{Version})
+		return emit(stdout, stderr, buildinfo.Current(Version))
 	}
 	if call.rounds != nil && call.rounds.operation == "help" {
 		return emitReviewRoundsHelp(call.rounds, stdout, stderr)
@@ -194,7 +193,10 @@ func RunContext(ctx context.Context, args []string, env map[string]string, stdou
 		if err != nil {
 			return report(stderr, ExitConfig, err.Code, err.Message, err.Action)
 		}
-		return emit(stdout, stderr, identity)
+		return emit(stdout, stderr, struct {
+			profile.Context
+			buildinfo.Connection
+		}{identity, buildinfo.ConnectionInfo(Version)})
 	}
 
 	binding, profileErr := profile.LoadBinding(call.profilesFile, call.profile)
@@ -328,7 +330,8 @@ func RunContext(ctx context.Context, args []string, env map[string]string, stdou
 		value = struct {
 			profile.Context
 			Verified bool `json:"verified"`
-		}{identity, true}
+			buildinfo.Connection
+		}{identity, true, buildinfo.ConnectionInfo(Version)}
 	case call.command == "reviews":
 		value, err = executeReview(requestCtx, service, call)
 	case call.command == "workers" && call.subcommand == "pause-state":

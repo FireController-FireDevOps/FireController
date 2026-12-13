@@ -538,3 +538,47 @@ func TestHostedActivityUnselectedDetailsCannotBlockSelectedSurface(t *testing.T)
 		}
 	}
 }
+
+func TestHostedActivitySeparatesSameHeadReviewChecks(t *testing.T) {
+	old := activityCheck(150944546255, "in_progress")
+	old["started_at"] = "2026-12-13T05:20:00Z"
+	newer := activityCheck(150968086711, "completed")
+	newer["started_at"], newer["completed_at"], newer["conclusion"] = "2026-12-13T06:48:55Z", "2026-12-13T07:05:40Z", "success"
+	current := activityCheck(150999706536, "in_progress")
+	current["started_at"] = "2026-12-13T08:43:12Z"
+	rows := []map[string]any{old, newer, current}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("filter") != "all" {
+			t.Error("check selection requires the unfiltered inventory")
+		}
+		_ = json.NewEncoder(w).Encode(activityPayload("check_run", rows, len(rows)))
+	}))
+	defer server.Close()
+	read := func(selector HostedActivitySelector) HostedActivity {
+		t.Helper()
+		got, err := testGitHub(server, "").ObserveHostedActivity(t.Context(), "owner/repo", activityHead, selector)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	at := func(h, m, s int) time.Time { return time.Date(2026, 12, 13, h, m, s, 0, time.UTC) }
+	selector := activitySelector("check_run")
+	selector.TriggerAt, selector.StartedBefore = at(5, 19, 59), at(6, 48, 42)
+	if got := read(selector); got.SourceID != 150944546255 || got.CheckStatus != "in_progress" {
+		t.Fatal("older check not bound", got)
+	}
+	selector.TriggerAt, selector.StartedBefore = at(6, 48, 42), at(7, 5, 25)
+	if got := read(selector); got.SourceID != 150968086711 || got.CheckStatus != "completed" || got.Conclusion != "success" {
+		t.Fatal("newer check not bound", got)
+	}
+	selector = activitySelector("check_run")
+	selector.EndedCheckIDs = []int64{150944546255}
+	if got := read(selector); got.State != "active" || got.SourceID != 150999706536 {
+		t.Fatal("unsettled check no longer holds admission", got)
+	}
+	rows = rows[:2]
+	if got := read(selector); got.State != "idle" {
+		t.Fatal("stale settled check still holds admission", got)
+	}
+}

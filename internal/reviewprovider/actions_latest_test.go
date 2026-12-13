@@ -154,3 +154,20 @@ func TestLatestActionsRunsPreservesFilteredInventoryBoundary(t *testing.T) {
 		t.Fatal("bounded complete inventory rejected or changed", err)
 	}
 }
+
+// GitHub judges required checks from the newest check suite per workflow: the
+// skipped run a PR title or body edit adds hides the earlier gate run and the
+// PR reads BLOCKED (proven on FireMUD #3534, 11 Dec 2026). Selection must
+// match, so a newer skipped run wins like any newer run.
+func TestLatestActionsRunsNewerSkippedRunSupersedesExecutedRun(t *testing.T) {
+	skipped := latestActionsRun(2, 30, 2)
+	skipped.Conclusion = "skipped"
+	for _, runs := range [][]ActionsHeadRun{{latestActionsRun(1, 30, 1), skipped}, {skipped, latestActionsRun(1, 30, 1)}} {
+		in := latestActionsFixture()
+		in.Runs = runs
+		got, err := LatestActionsRuns(in)
+		if err != nil || len(got.Runs) != 1 || got.Runs[0].RunNumber != 2 {
+			t.Fatal("newer skipped run did not supersede the executed run", got.Runs, err)
+		}
+	}
+}

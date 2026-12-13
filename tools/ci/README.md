@@ -11,3 +11,33 @@ The initial main weights are estimates based on the observed race-step family to
 Local `make check`, `make test`, build and smoke entry points retain their existing coverage. `GO_TEST_PACKAGES` and `GO_TEST_RUN` select an explicit race/vet slice; their defaults include all packages and tests. The ordinary local race entry point keeps its existing twenty-minute default per-package deadline. [Development](../../docs/development.md#build-and-checks) owns commands and qualification boundaries. Selection performs no provider work and grants no publication or deployment authority.
 
 The [CI scheduling contract](scheduling.md) owns this workflow's job inventory and per-PR and per-branch supersession.
+
+## Rerun CI on base change
+
+A pull request's CI runs on `opened`, `synchronize` and `reopened`, so changing only its base branch leaves the required checks testing the old base. The controller reports such results as stale (CI from another base), report-only. [`rerun-ci-on-base-change.yml`](../../.github/workflows/rerun-ci-on-base-change.yml) is a reusable workflow that reruns the pull request's latest CI run after a base change: it waits until GitHub has rebuilt `refs/pull/N/merge` on the new base (up to 3 minutes), cancels a run still in progress, and reruns it, so the same required check names update on the PR head. It does nothing when the PR moved again, conflicts with the new base (the next push runs CI), or has no CI run yet. FireController calls it from [`base-change.yml`](../../.github/workflows/base-change.yml).
+
+Another repository adopts it with a caller workflow and one change to its CI:
+
+```yaml
+name: Base change
+on:
+  pull_request:
+    types: [edited]
+permissions: {}
+jobs:
+  rerun-ci:
+    if: github.event.changes.base != null
+    uses: FireController-FireDevOps/FireController/.github/workflows/rerun-ci-on-base-change.yml@develop
+    permissions:
+      actions: write
+      contents: read
+      pull-requests: read
+    with:
+      workflow: ci.yml # the CI workflow file whose run is rerun
+```
+
+- The job-level `if` skips title and body edits before a runner starts, so they cost nothing and never create or replace a required check.
+- A rerun reuses the original event, whose `GITHUB_SHA` is the old merge commit. The CI must check out the live merge on reruns, for example with `ref: ${{ github.event_name == 'pull_request' && github.run_attempt != '1' && format('refs/pull/{0}/merge', github.event.pull_request.number) || '' }}` on every `actions/checkout`, and must not trust `github.event.pull_request.base.sha` on a rerun (FireController selects full checks then).
+- Pull requests from forks get a read-only token, so the rerun call fails for them; push to the fork instead.
+
+Cost: one full CI run per base change (about 13 minutes of `check` wall time on FireController, the same as a push) plus a job of under a minute that mostly waits for the merge ref; title and body edits cost nothing.
