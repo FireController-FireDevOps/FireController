@@ -906,7 +906,9 @@ function ReviewPullMergeControl({ pull, reviewClosed }: PullMergeControl) {
       >
         {action.busy ? 'Saving…' : action.locked && !merged ? 'Retry action' : label}
       </button>
-      {action.error instanceof ApiError && action.error.code.startsWith('github_merge_') ? (
+      {action.error instanceof ApiError &&
+      !action.error.outcomeUnknown &&
+      (action.error.status === 403 || action.error.code.startsWith('github_merge_')) ? (
         <p className="notice" role="alert">
           {action.error.message}
         </p>

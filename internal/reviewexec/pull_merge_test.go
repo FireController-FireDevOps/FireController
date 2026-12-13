@@ -3,6 +3,7 @@ package reviewexec
 import (
 	"context"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
@@ -95,15 +96,37 @@ func TestPullMergePersistsSourceAndFallsBackOnlyWhenClean(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	path := "/api/v1/projects/" + attemptProject + "/reviews/pulls/4"
+	login := httptest.NewRequest("POST", "http://localhost/api/v1/projects/"+attemptProject+"/browser-session", nil)
+	login.SetPathValue("project_id", attemptProject)
+	login.Header.Set("Authorization", "Bearer "+f.writer)
+	login.Header.Set("X-FC-Instance", f.store.InstanceID())
+	sessionID := strings.Repeat("a", 32)
+	session, cookie, err := f.store.CreateBrowserSession(login, sessionID)
+	if err != nil || !session.AllowWrites {
+		t.Fatalf("could not create writer browser session: %v", err)
+	}
+	browserAction := func(intent, key, origin string) *httptest.ResponseRecorder {
+		body := encoded(pullMergeRequest{Action: intent, HeadSHA: pull.HeadSHA, BaseRef: pull.BaseRef})
+		request := httptest.NewRequest("POST", "http://localhost"+path+"/merge", strings.NewReader(body))
+		request.Header.Set("Origin", origin)
+		request.Header.Set("X-FC-Browser-Session", sessionID)
+		request.Header.Set("X-FC-Instance", f.store.InstanceID())
+		request.Header.Set("Idempotency-Key", key)
+		request.AddCookie(cookie)
+		response := httptest.NewRecorder()
+		f.handler.ServeHTTP(response, request)
+		return response
+	}
 	action := func(intent, key, want string, status int) {
 		t.Helper()
-		res := f.request(http.MethodPost, "/api/v1/projects/"+attemptProject+"/reviews/pulls/4/merge",
-			f.writer, key, encoded(pullMergeRequest{Action: intent, HeadSHA: pull.HeadSHA, BaseRef: pull.BaseRef}))
+		res := browserAction(intent, key, "http://localhost")
 		if res.Code != status || !strings.Contains(res.Body.String(), want) {
 			t.Fatalf("%s: HTTP %d %s", key, res.Code, res.Body.String())
 		}
 	}
 
+	evidenceHTTPRequire(t, browserAction("enable", "other-origin", "https://other.example"), 403, "forbidden")
 	action("enable", "enable", "armed", 200)
 	action("enable", "enable", "armed", 200)
 	action("disable", "disable", "disarmed", 200)
@@ -116,7 +139,6 @@ func TestPullMergePersistsSourceAndFallsBackOnlyWhenClean(t *testing.T) {
 	if !slices.Equal(provider.actions, []string{"enable", "disable", "enable", "enable", "merge"}) {
 		t.Fatalf("unexpected provider writes: %v", provider.actions)
 	}
-	path := "/api/v1/projects/" + attemptProject + "/reviews/pulls/4"
 	result := f.request(http.MethodGet, path, f.reader, "", "")
 	if result.Code != 200 || !strings.Contains(result.Body.String(), `"state":"merged"`) {
 		t.Fatalf("retained source was not refreshed: %d %s", result.Code, result.Body.String())

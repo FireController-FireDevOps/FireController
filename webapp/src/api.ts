@@ -1980,7 +1980,7 @@ export class Api {
         (v.state === 'armed' || v.state === 'disarmed' || v.state === 'merged'),
       signal,
       false,
-      35_000,
+      { budgetMs: 35_000, showRefusalMessage: true },
     );
   }
 
@@ -1994,7 +1994,7 @@ export class Api {
     validate: (value: unknown) => value is T,
     signal?: AbortSignal,
     presentation = false,
-    budgetMs = 5000,
+    { budgetMs = 5000, showRefusalMessage = false } = {},
   ): Promise<T> {
     this.ensureOpen();
     if (!this.browserSessionID || !this.verifiedInstanceId)
@@ -2041,6 +2041,13 @@ export class Api {
           throw new ApiError('invalid_response', 'The action returned an invalid refusal.', response.status);
         knownRefusal =
           response.status < 500 && !(record(value.error.details) && value.error.details.outcome_unknown === true);
+        if (
+          showRefusalMessage &&
+          knownRefusal &&
+          (response.status === 403 || /^github_merge_[a-z_]+$/u.test(value.error.code))
+        ) {
+          throw new ApiError(value.error.code, value.error.message, response.status);
+        }
         throw serverError(value, response.status);
       }
       const value = await readJson(response, budget.signal, maxBytes, assessmentJSON);
@@ -2319,7 +2326,7 @@ export class Api {
       signal,
       false,
       // Deletion snapshots the whole database first.
-      600000,
+      { budgetMs: 600000 },
     );
   }
   private async projectCredentialsUnchecked(signal?: AbortSignal): Promise<ProjectCredential[]> {

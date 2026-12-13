@@ -64,7 +64,7 @@ func browserMutationAllowed(r *http.Request, project string) bool {
 	if strings.HasPrefix(r.URL.Path, base) && len(parts) == 4 && parts[0] == "health" && parts[1] == "issues" && parts[3] == "resolve" {
 		return browserHealthIssueID.MatchString(parts[2])
 	}
-	if strings.HasPrefix(r.URL.Path, base) && len(parts) == 4 && parts[0] == "reviews" && parts[1] == "pulls" && parts[3] == "scheduling" {
+	if strings.HasPrefix(r.URL.Path, base) && len(parts) == 4 && parts[0] == "reviews" && parts[1] == "pulls" && (parts[3] == "scheduling" || parts[3] == "merge") {
 		pull, err := strconv.ParseInt(parts[2], 10, 32)
 		return err == nil && pull > 0 && strconv.FormatInt(pull, 10) == parts[2]
 	}

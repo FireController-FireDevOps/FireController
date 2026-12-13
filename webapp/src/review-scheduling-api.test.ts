@@ -193,6 +193,20 @@ describe('review scheduling browser API', () => {
     expect(bodies[0]).toBe(bodies[1]);
     expect(requests).toBe(2);
   });
+  it.each([
+    [403, 'forbidden', 'The browser session does not permit this operation.'],
+    [403, 'github_merge_permission', 'The configured GitHub credential does not have permission for this action.'],
+    [409, 'github_merge_reviews_open', 'Close reviews and settle pending review work before using this control.'],
+  ])('preserves the server refusal for a merge action (%s %s)', async (status, code, message) => {
+    const api = await connected(true, false);
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => json({ request_id: 'request_fixture', error: { code, message } }, status)),
+    );
+    await expect(
+      api.changePullMerge(7, { action: 'enable', head_sha: 'a'.repeat(40), base_ref: 'main' }, 'merge-key'),
+    ).rejects.toMatchObject({ status, code, message, outcomeUnknown: false });
+  });
   it('permits both scheduling controls for writers without presentation authority', async () => {
     const reader = await connected(false, false);
     const writer = await connected(true, false);
