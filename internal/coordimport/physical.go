@@ -37,20 +37,32 @@ FROM sqlite_schema WHERE name=? COLLATE NOCASE`, object.Name).Scan(&name, &kind,
 			return core.Fail("schema_invalid", "The "+Domain+" schema has an incompatible "+object.Name+" definition.", 500)
 		}
 	}
-	// Exact table DDL covers canonical implicit keys. An explicit unique
-	// index can still narrow otherwise valid imports on any owned table.
+	return validateOwnedIndexes(ctx, db)
+}
+
+// Both serving startup and offline inventory admit only ordinary lookup
+// indexes in addition to the implicit keys covered by exact table DDL.
+func validateOwnedIndexes(ctx context.Context, q interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}) error {
 	for _, object := range currentSchema {
 		if object.Type != "table" {
 			continue
 		}
-		var extraUnique bool
-		if err := db.QueryRowContext(ctx, `SELECT EXISTS(
-SELECT 1 FROM pragma_index_list(?) WHERE "unique"=1 AND origin='c'
-)`, object.Name).Scan(&extraUnique); err != nil {
+		var unsupported bool
+		if err := q.QueryRowContext(ctx, `SELECT EXISTS(
+SELECT 1 FROM pragma_index_list(?, 'main') AS i
+WHERE i.origin='c' AND (
+ i."unique"=1 OR i.partial=1 OR EXISTS(
+  SELECT 1 FROM pragma_index_xinfo(i.name, 'main') AS key_info
+  WHERE key_info."key"=1 AND key_info.cid<0
+ )
+)
+)`, object.Name).Scan(&unsupported); err != nil {
 			return err
 		}
-		if extraUnique {
-			return core.Fail("schema_invalid", "The "+Domain+" schema has an unsupported unique index on "+object.Name+".", 500)
+		if unsupported {
+			return core.Fail("schema_invalid", "The "+Domain+" schema has an unsupported index on "+object.Name+".", 500)
 		}
 	}
 	return nil

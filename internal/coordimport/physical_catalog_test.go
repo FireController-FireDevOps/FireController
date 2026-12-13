@@ -39,28 +39,48 @@ func TestCoordinationPhysicalSchemaPreservesCatalogReadCancellation(t *testing.T
 	}
 }
 
-func TestCoordinationPhysicalSchemaChecksIndexConstraintsOnOwnedTables(t *testing.T) {
+func TestCoordinationPhysicalSchemaAndStartupAgreeOnOwnedIndexes(t *testing.T) {
 	for _, table := range []string{"state", "records", "batches", "messages"} {
 		t.Run(table, func(t *testing.T) {
 			f := newImportFixture(t)
 			ctx := t.Context()
-			// The fixture retains its canonical table and implicit keys.
 			name := "coordination_import_" + table
+			validators := map[string]func() error{
+				"backup":  func() error { return coordimport.ValidatePhysicalSchema(ctx, f.store.DB()) },
+				"startup": func() error { return coordimport.EnsureSchema(ctx, f.store) },
+			}
+			// The fixture retains its canonical table and implicit keys.
 			if _, err := f.store.DB().ExecContext(ctx, "CREATE INDEX coordination_project_lookup ON "+name+"(project_id)"); err != nil {
 				t.Fatal(err)
 			}
-			if err := coordimport.ValidatePhysicalSchema(ctx, f.store.DB()); err != nil {
-				t.Fatalf("canonical and nonunique lookup keys must be accepted: %v", err)
+			for label, validate := range validators {
+				if err := validate(); err != nil {
+					t.Fatalf("%s must accept canonical implicit keys and ordinary lookups: %v", label, err)
+				}
 			}
-			// Even a redundant explicit unique key is outside this catalog's
-			// current supported constraint declarations.
-			if _, err := f.store.DB().ExecContext(ctx, "CREATE UNIQUE INDEX coordination_extra_key ON "+name+"(project_id)"); err != nil {
-				t.Fatal(err)
-			}
-			err := coordimport.ValidatePhysicalSchema(ctx, f.store.DB())
-			var failure *core.Error
-			if !errors.As(err, &failure) || failure.Code != "schema_invalid" {
-				t.Fatalf("want schema_invalid for extra explicit key, got %v", err)
+			for _, shape := range []struct{ name, declaration string }{
+				{"unique", "CREATE UNIQUE INDEX coordination_optional ON " + name + "(project_id)"},
+				{"partial", "CREATE INDEX coordination_optional ON " + name + "(project_id) WHERE project_id IS NOT NULL"},
+				{"expression", "CREATE INDEX coordination_optional ON " + name + "(length(project_id))"},
+			} {
+				t.Run(shape.name, func(t *testing.T) {
+					// Catalog-only checks on inert, disposable schema fixtures.
+					if _, err := f.store.DB().ExecContext(ctx, shape.declaration); err != nil {
+						t.Fatal(err)
+					}
+					defer func() {
+						if _, err := f.store.DB().ExecContext(ctx, "DROP INDEX coordination_optional"); err != nil {
+							t.Fatal(err)
+						}
+					}()
+					for label, validate := range validators {
+						err := validate()
+						var failure *core.Error
+						if !errors.As(err, &failure) || failure.Code != "schema_invalid" {
+							t.Fatalf("%s must refuse extra %s metadata, got %v", label, shape.name, err)
+						}
+					}
+				})
 			}
 		})
 	}
