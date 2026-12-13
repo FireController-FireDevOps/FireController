@@ -2,6 +2,20 @@
 
 GitHub groups CI by event and full ref. A new pull-request run replaces queued or running CI for that PR. A push to `main` or `develop` lets the running push finish and replaces any pending push for that branch. A running push can therefore provide a verdict when pushes arrive faster than CI completes. The `develop` push and PR #45 can both run because they validate different events. GitHub chooses by concurrency admission order. When recovering CI, trigger a fresh run for the current comparison. Rerunning a historical event can displace newer queued CI in the same group.
 
+## Publish a prepared stack
+
+When a restack and its intended fixes are ready locally, combine them before publishing. Push the final head of each changed branch once. Check that no Hosted review is active on a branch you intend to update. List the prepared local branches in parent-to-child order. A new change can be published as soon as it is ready.
+
+```sh
+git fetch origin
+python3 tools/ci/publish-stack.py origin stack/parent stack/child
+python3 tools/ci/publish-stack.py --push origin stack/parent stack/child
+```
+
+The first command using the helper prints the pinned push. The `--push` form publishes the prepared heads in one atomic Git transaction. The helper checks that each update is a fast-forward from its fetched remote-tracking head and that each listed child contains the preceding prepared parent. Exact leases protect the destination heads against concurrent updates. A rejected update aborts the entire push. If the remote moved, fetch it and reassess the prepared stack before retrying. Use the normal merge path for `main` and `develop`.
+
+Each changed PR still receives its own CI for the exact comparison. Batching avoids publishing intermediate heads when the final edits are available together. It adds no wait to CI dispatch.
+
 ## Concurrency
 
 Jobs share no repository-wide lanes. Runs for different PRs and push branches can run concurrently, and a job is eligible to start once its prerequisites finish and its own condition lets it run, subject to GitHub's hosted runner limits (account-wide, with a separate macOS limit). [GitHub concurrency guidance](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/control-workflow-concurrency)
@@ -12,4 +26,4 @@ A full run of this main workflow has eighteen jobs, and only an eligible stack c
 
 ## Local verification
 
-`make ci-selection-check` checks the actual job inventory, the workflow supersession group, the absence of shared lanes and the validation gate, and models same-ref replacement. It does not measure GitHub dispatch, runner availability or cancellation timing.
+`make ci-selection-check` checks the actual job inventory, the workflow supersession group, the absence of shared lanes and the validation gate, and models same-ref replacement. Its local Git fixture checks prepared stack publication and atomic refusal when a destination has moved. The fixtures do not measure GitHub dispatch, runner availability or cancellation timing.
