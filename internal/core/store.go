@@ -30,9 +30,7 @@ const schemaVersion = BaseSchemaVersion
 type OpenOption func(*storeOptions) error
 
 type storeOptions struct {
-	transactionContext        func(context.Context) context.Context
-	connectorEventCount       int
-	connectorPrincipalWaiters map[string]int
+	transactionContext func(context.Context) context.Context
 
 	schemaMigrationTimeout time.Duration
 }
@@ -58,20 +56,22 @@ func WithTransactionContext(decorate func(context.Context) context.Context) Open
 }
 
 type Store struct {
-	transactionContext func(context.Context) context.Context
-	db                 *sql.DB
-	writer             *sql.DB
-	admission          chan struct{}
-	instanceID         string
-	signingKey         []byte
-	eventMu            sync.Mutex
-	eventGroups        map[messageTopic]map[*messageWaiter]struct{}
-	eventCount         int
-	principalWaiters   map[string]int
-	workerContact      workerContactState
-	readerPool         readerPoolReport
-	assignmentProofs   assignmentExpiryProofCache
-	inboxSuffixProofs  inboxSuffixExpiryProofCache
+	transactionContext        func(context.Context) context.Context
+	db                        *sql.DB
+	writer                    *sql.DB
+	admission                 chan struct{}
+	instanceID                string
+	signingKey                []byte
+	eventMu                   sync.Mutex
+	eventGroups               map[messageTopic]map[*messageWaiter]struct{}
+	eventCount                int
+	principalWaiters          map[string]int
+	connectorEventCount       int
+	connectorPrincipalWaiters map[string]int
+	workerContact             workerContactState
+	readerPool                readerPoolReport
+	assignmentProofs          assignmentExpiryProofCache
+	inboxSuffixProofs         inboxSuffixExpiryProofCache
 
 	schemaMigrationTimeout time.Duration
 }
