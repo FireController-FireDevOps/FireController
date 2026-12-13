@@ -12,6 +12,12 @@ The retirement transaction moves each unacknowledged incoming message to the act
 
 Each message keeps its ID, sender, body, conversation, reply link, original time and origin. Moving the recipient on the existing message preserves conversation roots, replies and direct references. The new recipient gets an unread receipt and a normal `message.sent` event for that delivery. Replaying retirement with the same key returns the original receipt. Each forwarding event retains the former recipient and the retiring principal, with the worker identity when present. The inbox, selected message read and conversation show the latest transfer as `forwarded_on_retirement`. Controller notices retain their origin and existing HTTP opt-in. Forwarded notices stay visible in pending views until acknowledged, including notices previously suppressed by the Controller attention rules. Acknowledged messages stay with the retired worker. Original delivery and receipt events remain available through the retained history.
 
+## Host chat archive
+
+An installed `fc-wake` with an existing manager profile and a configured project checkout observes worker retirement and restoration for that project. It archives a retired worker's local Codex chat after confirming the claim still belongs to the retired worker and no active worker in the host's visible project inventory claims the same chat. Existing retired workers establish the initial baseline. The helper records its archive intent locally and unarchives its own archives when a worker returns with the same claim. FireController keeps its worker and job history independently of the host chat.
+
+Claude Code Remote Control archives remain in Claude's session UI. Stopping a background Claude Code session and resuming it control the local process. A supported automatic archive and unarchive round trip for that session's Claude.ai entry is still unproved.
+
 ## Agent and browser operations
 
 Use `workers retirement WORKER_ID` to preview and `workers retire WORKER_ID --key KEY` to retire with project-write permission. MCP exposes `worker_retirement_read` and `worker_retire`. In the browser, open the worker's retirement panel to see blocker links and messages to forward. Use `workers list --include-retired` or the browser archive view for retired workers. Keep the original key after an uncertain mutation outcome.
