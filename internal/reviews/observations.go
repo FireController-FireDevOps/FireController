@@ -38,6 +38,12 @@ func validateObservation(req *ObservationRequest) error {
 // A trusted recovery may carry forward an already admitted observation time.
 // It still checks the timestamp's shape and every ordinary record invariant.
 func validateObservationWithRetainedTime(req *ObservationRequest, retainedTime bool) error {
+	return validateObservationShape(req, retainedTime, false)
+}
+
+// Full HTTP normalization can establish bounded document shape before the
+// destination transaction proves authority for a larger ordered membership.
+func validateObservationShape(req *ObservationRequest, retainedTime, allowFullMembership bool) error {
 	if req.ExpectedRevision == nil || *req.ExpectedRevision < 0 || req.RepositoryID <= 0 || !validText(req.Source, 128, true) {
 		return validationError("Provide an expected revision, repository identity and bounded source label.")
 	}
@@ -51,7 +57,7 @@ func validateObservationWithRetainedTime(req *ObservationRequest, retainedTime b
 	if req.Retired == nil {
 		req.Retired = []RetiredPull{}
 	}
-	return validateObservationContent(req.Queue, req.Retired, true)
+	return validateObservationRecordShape(req.Queue, req.Retired, true, false, allowFullMembership)
 }
 
 // validateObservationContent shares record admission without inventing retained
@@ -65,8 +71,16 @@ func validateObservationContent(queue []PullInput, retirements []RetiredPull, re
 // Its admission checks equality with exact retained rows and its writer skips
 // the entire group; this does not authorize another producer to write proof.
 func validateObservationRecords(queue []PullInput, retirements []RetiredPull, requireIncludedLinks, compareRetainedObserver bool) error {
-	if len(queue) > maxQueuePulls || len(retirements) > maxQueuePulls {
-		return validationError("The observation exceeds the bounded queue or retirement count.")
+	return validateObservationRecordShape(queue, retirements, requireIncludedLinks, compareRetainedObserver, false)
+}
+
+func boundedObservationCount() error {
+	return validationError("The observation exceeds the bounded queue or retirement count.")
+}
+
+func validateObservationRecordShape(queue []PullInput, retirements []RetiredPull, requireIncludedLinks, compareRetainedObserver, allowFullMembership bool) error {
+	if !allowFullMembership && len(queue) > maxQueuePulls || len(retirements) > maxQueuePulls {
+		return boundedObservationCount()
 	}
 	var runCount, attemptCount, findingCount int
 	pullNumbers := make(map[int64]struct{}, len(queue))
@@ -321,7 +335,7 @@ func appendObservation(store *core.Store, w http.ResponseWriter, r *http.Request
 		core.WriteError(w, err)
 		return
 	}
-	requestBytes, err := normalizeObservation(&req)
+	requestBytes, err := normalizeFullObservation(&req)
 	if err != nil {
 		core.WriteError(w, err)
 		return
@@ -342,7 +356,15 @@ func appendObservation(store *core.Store, w http.ResponseWriter, r *http.Request
 // normalizeObservation is the canonical normalization used by direct and guided
 // imports. In particular, retain source text, timestamp spelling and array order.
 func normalizeObservation(req *ObservationRequest) ([]byte, error) {
-	if err := validateObservation(req); err != nil {
+	return normalizeObservationShape(req, false)
+}
+
+func normalizeFullObservation(req *ObservationRequest) ([]byte, error) {
+	return normalizeObservationShape(req, true)
+}
+
+func normalizeObservationShape(req *ObservationRequest, allowFullMembership bool) ([]byte, error) {
+	if err := validateObservationShape(req, false, allowFullMembership); err != nil {
 		return nil, err
 	}
 	body, err := json.Marshal(req)
@@ -371,6 +393,21 @@ func recordObservation(ctx context.Context, store *core.Store, scope core.Scope,
 			return nil, err
 		}
 		write := newHistorySnapshotWrite(scope.ProjectID, nextRevision)
+		if integratedQueueAuthority(ctx) && currentRevision == 0 {
+			members, err := retainedExecutionMembership(ctx, tx, scope.ProjectID)
+			if err != nil {
+				return nil, err
+			}
+			if members != nil {
+				// Admission already required exactly this complete ordered observation.
+				// Bind that verified configured selection directly; there is no prior
+				// Delivery snapshot whose membership the topology writer could reuse.
+				write.executionQueueVersion, err = RetainQueueMembership(ctx, tx, scope.ProjectID, members)
+				if err != nil {
+					return nil, err
+				}
+			}
+		}
 		if !unchanged {
 			if err := write.observationWithLayout(ctx, tx, req, stable); err != nil {
 				return nil, err
@@ -398,6 +435,10 @@ func admitObservation(ctx context.Context, tx *sql.Tx, projectID string, req Obs
 }
 
 func admitObservationWithRepeat(ctx context.Context, tx *sql.Tx, projectID string, req ObservationRequest) (int64, bool, bool, error) {
+	large := len(req.Queue) > maxQueuePulls
+	if large && !integratedQueueAuthority(ctx) {
+		return 0, false, false, boundedObservationCount()
+	}
 	var repositoryID int64
 	if err := tx.QueryRowContext(ctx, "SELECT github_repository_id FROM projects WHERE id=?", projectID).Scan(&repositoryID); err != nil {
 		return 0, false, false, err
@@ -421,9 +462,12 @@ func admitObservationWithRepeat(ctx context.Context, tx *sql.Tx, projectID strin
 	if currentRevision == int64(^uint64(0)>>1) {
 		return 0, false, false, core.Fail("revision_exhausted", "The review workspace revision cannot advance further.", http.StatusConflict)
 	}
-	configured, err := configuredExecutionMembership(ctx, tx, projectID)
+	configured, err := observationQueueAuthority(ctx, tx, projectID, currentRevision)
 	if err != nil {
 		return 0, false, false, err
+	}
+	if large && configured == nil {
+		return 0, false, false, boundedObservationCount()
 	}
 	if configured != nil {
 		order := make([]int64, 0, len(req.Queue))

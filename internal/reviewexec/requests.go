@@ -15,6 +15,13 @@ import (
 
 const maxExecutionConfigurationBytes = 256 << 10
 
+func validateExecutionConfigurationSize(body string) error {
+	if len(body) > maxExecutionConfigurationBytes {
+		return invalid()
+	}
+	return nil
+}
+
 func validateConfigurationShape(c Configuration) error {
 	if !identifier.MatchString(c.CapabilityID) || c.ExpectedRevision == nil || *c.ExpectedRevision < 0 || c.Mode != "independent" && c.Mode != "stacked" || c.Queue == nil || len(c.Channels) == 0 || len(c.Channels) > 2 {
 		return invalid()
@@ -62,8 +69,8 @@ func (e *Engine) Configure(ctx context.Context, scope core.Scope, key string, c 
 	if err := validateConfigurationShape(c); err != nil {
 		return nil, err
 	}
-	if len(encoded(c)) > maxExecutionConfigurationBytes {
-		return nil, invalid()
+	if err := validateExecutionConfigurationSize(encoded(c)); err != nil {
+		return nil, err
 	}
 	return e.store.Mutate(ctx, scope, core.Mutation{Operation: "reviews.configure", Target: "configuration", Key: key, Request: c}, func(ctx context.Context, tx *sql.Tx) (any, error) {
 		var revision int64
@@ -95,6 +102,9 @@ func (e *Engine) Configure(ctx context.Context, scope core.Scope, key string, c 
 		if err := e.validateConfiguration(c); err != nil {
 			return nil, err
 		}
+		if e.publishQueue && revision > 0 && onlyPauseChanged(previous, c) {
+			return persistPauseOnlyConfiguration(ctx, tx, scope, c.Paused, revision)
+		}
 		if e.publishQueue && !slices.Equal(previous.Queue, c.Queue) {
 			if err := checkExecutionRemoval(ctx, tx, scope.ProjectID, previous.Queue, c.Queue); err != nil {
 				return nil, err
@@ -104,14 +114,62 @@ func (e *Engine) Configure(ctx context.Context, scope core.Scope, key string, c 
 	})
 }
 
+// A pause toggle is a control write, not a choice between retained queues.
+func onlyPauseChanged(previous, next Configuration) bool {
+	return previous.Paused != next.Paused &&
+		previous.CapabilityID == next.CapabilityID &&
+		previous.Mode == next.Mode &&
+		previous.QueueSortMode == next.QueueSortMode &&
+		slices.Equal(previous.Queue, next.Queue) &&
+		slices.Equal(previous.Channels, next.Channels)
+}
+
+func persistPauseOnlyConfiguration(ctx context.Context, tx *sql.Tx, scope core.Scope, paused bool, revision int64) (Receipt, error) {
+	if revision == math.MaxInt64 {
+		return Receipt{}, core.Fail("revision_exhausted", "The execution configuration revision cannot advance further.", 409)
+	}
+	// The caller read and validated this exact revision in the mutation.
+	// Preserve its stored queue array or reference verbatim and do not
+	// touch Delivery membership, its revision, or default round controls.
+	var body string
+	err := tx.QueryRowContext(ctx, `SELECT json_set(body_json,'$.expected_revision',?2,'$.paused',json(?3))
+ FROM review_execution_config WHERE project_id=?1 AND revision=?2`, scope.ProjectID, revision, encoded(paused)).Scan(&body)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Receipt{}, conflict()
+	}
+	if err != nil {
+		return Receipt{}, err
+	}
+	if err := validateExecutionConfigurationSize(body); err != nil {
+		return Receipt{}, err
+	}
+	// Check the body as read by execution, not just the shorter stored queue reference.
+	resolved, err := resolveConfigurationQueue(ctx, tx, scope.ProjectID, body)
+	if err != nil {
+		return Receipt{}, err
+	}
+	if err := validateExecutionConfigurationSize(resolved); err != nil {
+		return Receipt{}, err
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO review_execution_config(project_id,revision,body_json) VALUES(?,?,?)`, scope.ProjectID, revision+1, body); err != nil {
+		return Receipt{}, err
+	}
+	return finishConfigurationRevision(ctx, tx, scope, revision+1, paused)
+}
+
 // persistConfiguration records the configuration and its Delivery projection
 // under the same revision guard and transaction as default round enrollment.
 func (e *Engine) persistConfiguration(ctx context.Context, tx *sql.Tx, scope core.Scope, previous, c Configuration, revision, restore int64, retired *reviews.RetiredPull) (Receipt, error) {
-	if len(encoded(c)) > maxExecutionConfigurationBytes {
-		return Receipt{}, invalid()
+	if err := validateExecutionConfigurationSize(encoded(c)); err != nil {
+		return Receipt{}, err
 	}
 	if revision == math.MaxInt64 {
 		return Receipt{}, core.Fail("revision_exhausted", "The execution configuration revision cannot advance further.", 409)
+	}
+	if e.publishQueue {
+		if err := reviews.CheckExecutionMembershipWrite(ctx, tx, scope.ProjectID, previous.Queue, c.Queue, revision > 0); err != nil {
+			return Receipt{}, err
+		}
 	}
 	defaults, err := enrollmentRoundDefaults(ctx, tx, scope.ProjectID)
 	if err != nil {
@@ -159,7 +217,11 @@ func (e *Engine) persistConfiguration(ctx context.Context, tx *sql.Tx, scope cor
 			return Receipt{}, err
 		}
 	}
-	if err := core.AppendEvent(ctx, tx, scope, "reviews.configured", scope.ProjectID, revision, map[string]any{"revision": revision, "paused": c.Paused}); err != nil {
+	return finishConfigurationRevision(ctx, tx, scope, revision, c.Paused)
+}
+
+func finishConfigurationRevision(ctx context.Context, tx *sql.Tx, scope core.Scope, revision int64, paused bool) (Receipt, error) {
+	if err := core.AppendEvent(ctx, tx, scope, "reviews.configured", scope.ProjectID, revision, map[string]any{"revision": revision, "paused": paused}); err != nil {
 		return Receipt{}, err
 	}
 	return Receipt{ID: scope.ProjectID, State: "configured", Revision: revision}, nil

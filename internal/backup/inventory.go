@@ -760,10 +760,8 @@ func validateSchemaMode(ctx context.Context, db sqlReader, allowInactive, histor
 	if inboxVersion := versions["inbox"]; inboxVersion != 0 && inboxVersion != inbox.WorkerCreationSchemaVersion {
 		return nil, invalid()
 	}
-	if versions[inbox.RolesDomain] != 0 {
-		if err := inbox.ValidateRolesSchema(ctx, db); err != nil {
-			return nil, validatedSchemaInventoryError(ctx, err)
-		}
+	if err := validateRolesInventory(ctx, db, versions[inbox.RolesDomain] != 0); err != nil {
+		return nil, err
 	}
 	var hasInboxCreationCutover bool
 	if err := db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM metadata WHERE key=?)`,
@@ -780,10 +778,10 @@ func validateSchemaMode(ctx context.Context, db sqlReader, allowInactive, histor
 			return nil, inboxSchemaInventoryError(ctx, err, versions["inbox"])
 		}
 	}
-	// An absent Inbox must leave its creation witness namespace available.
+	// An absent Inbox must leave its object and witness namespace available.
 	if versions["inbox"] == 0 {
 		if err := inbox.ValidateUninstalledSchema(ctx, db); err != nil {
-			return nil, schemaInventoryError(ctx)
+			return nil, inboxSchemaInventoryError(ctx, err, versions["inbox"])
 		}
 	}
 	if versions["project_handles"] != 1 {
@@ -1081,9 +1079,6 @@ func validateSchemaMode(ctx context.Context, db sqlReader, allowInactive, histor
 	if version := versions[coordimport.Domain]; version != 0 {
 		if err = coordimport.ValidatePhysicalSchema(ctx, db); err != nil {
 			return nil, coordinationImportInventoryError(ctx, err)
-		}
-		if err = validateCoordinationMessagesPhysicalSchema(ctx, db); err != nil {
-			return nil, err
 		}
 	}
 
@@ -3207,7 +3202,7 @@ func validatedSchemaInventoryError(ctx context.Context, err error) error {
 }
 
 func inboxSchemaInventoryError(ctx context.Context, err error, version int) error {
-	if version == inbox.WorkerCreationSchemaVersion && inbox.IsSnapshotReadUnavailable(err) {
+	if (version == 0 || version == inbox.WorkerCreationSchemaVersion) && inbox.IsSnapshotReadUnavailable(err) {
 		return unavailable()
 	}
 	return schemaInventoryError(ctx)
@@ -3281,11 +3276,25 @@ func coordinationImportInventoryError(ctx context.Context, err error) error {
 	if stop := checkContext(ctx); stop != nil {
 		return stop
 	}
+	if errors.Is(err, inbox.ErrSnapshotReadUnavailable) {
+		return unavailable()
+	}
 	var coded interface{ Code() int }
 	if errors.As(err, &coded) && coded.Code()&255 == sqlite3.SQLITE_IOERR {
 		return unavailable()
 	}
 	return invalid()
+}
+
+func validateRolesInventory(ctx context.Context, db sqlReader, installed bool) error {
+	validate := inbox.ValidateAbsentRolesSchema
+	if installed {
+		validate = inbox.ValidateRolesSchema
+	}
+	if err := validate(ctx, db); err != nil {
+		return validatedSchemaInventoryError(ctx, err)
+	}
+	return nil
 }
 
 func validateQueueMembershipInventory(ctx context.Context, db sqlReader, stamped, configurations bool) error {

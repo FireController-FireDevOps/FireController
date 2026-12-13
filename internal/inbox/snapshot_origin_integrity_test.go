@@ -909,11 +909,25 @@ func TestControllerSnapshotRetainsNativeHandlingOrderAndPresence(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer reordered.Rollback()
-	next := reserveInboxFixtureEventSequence(t, reordered)
-	if _, err := reordered.ExecContext(t.Context(), `UPDATE events SET sequence=? WHERE sequence=?`, next, seen); err != nil {
+	lateSeen := reserveInboxFixtureEventSequence(t, reordered)
+	lateAck := reserveInboxFixtureEventSequence(t, reordered)
+	if _, err := reordered.ExecContext(t.Context(), `UPDATE events SET sequence=? WHERE sequence=?`, lateSeen, seen); err != nil {
 		t.Fatal(err)
 	}
-	requireInboxOrderRejection(t, reordered, "h.ack_seq<=h.seen_seq")
+	if err := inbox.ValidateNativeWorkerHandlingBoundary(t.Context(), reordered); err != nil {
+		t.Fatal("reorder changed the allocator or cutover invariant:", err)
+	}
+	if err := inbox.ValidateSnapshot(t.Context(), reordered); err == nil {
+		t.Fatal("snapshot accepted seen after acknowledgment")
+	}
+	// Keep the relocated seen event and the same reserved allocator. Moving
+	// only ACK after seen must restore validity, independent of SQL spelling.
+	if _, err := reordered.ExecContext(t.Context(), `UPDATE events SET sequence=? WHERE sequence=?`, lateAck, ack); err != nil {
+		t.Fatal(err)
+	}
+	if err := inbox.ValidateSnapshot(t.Context(), reordered); err != nil {
+		t.Fatal("snapshot refused the same relocated events after restoring handling order:", err)
+	}
 	if err := reordered.Rollback(); err != nil {
 		t.Fatal(err)
 	}
@@ -1013,11 +1027,11 @@ func mustAssignmentRecipient(t *testing.T, recipient string) []byte {
 
 func TestInboxSnapshotRejectsIncompatibleWorkerHandlingHistory(t *testing.T) {
 	for _, tc := range []struct {
-		name, eventType, orderClause string
+		name, eventType string
 	}{
-		{"same revision", "", ""},
-		{"seen after ack", "message.seen", "OR seen_seq >= ack_seq"},
-		{"delivery after handling", "message.sent", "HAVING send_seq >= min"},
+		{"same revision", ""},
+		{"seen after ack", "message.seen"},
+		{"delivery after handling", "message.sent"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := setup(t)
@@ -1047,6 +1061,11 @@ func TestInboxSnapshotRejectsIncompatibleWorkerHandlingHistory(t *testing.T) {
 				}
 			} else {
 				next := reserveInboxFixtureEventSequence(t, tx)
+				var lateSeen int64
+				if tc.eventType == "message.sent" {
+					lateSeen = reserveInboxFixtureEventSequence(t, tx)
+				}
+				lateAck := reserveInboxFixtureEventSequence(t, tx)
 				var prior int64
 				if err := tx.QueryRowContext(ctx, `SELECT sequence FROM events WHERE project_id=? AND resource_id=? AND event_type=?`, f.a, id, tc.eventType).Scan(&prior); err != nil {
 					t.Fatal(err)
@@ -1064,7 +1083,27 @@ func TestInboxSnapshotRejectsIncompatibleWorkerHandlingHistory(t *testing.T) {
 						t.Fatalf("relocated %d creation witnesses, want one: %v", rows, err)
 					}
 				}
-				requireInboxOrderRejection(t, tx, tc.orderClause)
+				if err := inbox.ValidateNativeWorkerHandlingBoundary(ctx, tx); err != nil {
+					t.Fatal("reorder changed the allocator or cutover invariant:", err)
+				}
+				if err := inbox.ValidateSnapshot(ctx, tx); err == nil {
+					t.Fatal("snapshot accepted reversed worker event order")
+				}
+
+				// Retain the relocated event, its creation witness (for send),
+				// and the already reserved allocator. Move only the handling
+				// sequences that must follow it, without changing event bodies.
+				if lateSeen != 0 {
+					if _, err := tx.ExecContext(ctx, `UPDATE events SET sequence=? WHERE project_id=? AND resource_id=? AND event_type='message.seen'`, lateSeen, f.a, id); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if _, err := tx.ExecContext(ctx, `UPDATE events SET sequence=? WHERE project_id=? AND resource_id=? AND event_type='message.acknowledged'`, lateAck, f.a, id); err != nil {
+					t.Fatal(err)
+				}
+				if err := inbox.ValidateSnapshot(ctx, tx); err != nil {
+					t.Fatal("snapshot refused the same worker events after restoring order:", err)
+				}
 			}
 			if err := tx.Rollback(); err != nil {
 				t.Fatal(err)

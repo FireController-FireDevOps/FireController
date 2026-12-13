@@ -1,0 +1,60 @@
+package reviewexec
+
+import (
+	"context"
+	"net/http"
+	"slices"
+	"testing"
+
+	"github.com/benhook1013/FireController/internal/core"
+	"github.com/benhook1013/FireController/internal/reviews"
+)
+
+func TestIntegratedFirstObservationPublishesExactLinkedTopology(t *testing.T) {
+	open := func(t *testing.T, dir string) *core.Store {
+		t.Helper()
+		store, err := core.Open(context.Background(), dir, reviews.WithIntegratedQueueAuthority())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return store
+	}
+	f := attemptFixtureFromHTTP(t, newHTTPFixtureWithOpener(t, true, open))
+	f.configure(t, attemptProject, "test-capability", 0, false)
+	engine, err := New(f.store, attemptCapabilities, WithExecutionQueuePublication())
+	if err != nil {
+		t.Fatal(err)
+	}
+	mux := http.NewServeMux()
+	engine.Register(mux)
+	reviews.Register(mux, f.store)
+	f.handler = mux
+	path := "/api/v1/projects/" + attemptProject + "/reviews"
+	for revision := int64(0); revision < 2; revision++ {
+		observation := reviews.ObservationRequest{
+			ExpectedRevision: &revision, RepositoryID: 801, Source: "fixture", ObservedAt: stamp(),
+			Queue: []reviews.PullInput{projectionPull(2), projectionPull(4)},
+		}
+		// A changed observation exercises the ongoing writer, not an identical retry.
+		if revision == 1 {
+			observation.Queue[0].Title = "Updated retained pull"
+		}
+		key := "bootstrap"
+		if revision == 1 {
+			key = "ordinary-next"
+		}
+		response := f.request("POST", path+"/observations", f.admin, key, encoded(observation))
+		if response.Code != http.StatusCreated {
+			t.Fatalf("observation %d: %d %s", revision, response.Code, response.Body.String())
+		}
+		var queue reviews.QueueResponse
+		projectionRead(t, f, "/queue", &queue)
+		var order []int64
+		for _, pull := range queue.Items {
+			order = append(order, pull.Number)
+		}
+		if !queue.Configured || !slices.Equal(order, []int64{2, 4}) {
+			t.Fatalf("observation %d changed linked order: %v", revision, order)
+		}
+	}
+}

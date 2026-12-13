@@ -38,10 +38,30 @@ func PublishVerifiedSourceStatuses(ctx context.Context, tx *sql.Tx, scope core.S
 	return publishSourceStatuses(ctx, tx, scope, repositoryID, pins, observations, terminalTimes, true)
 }
 
+// PublishSelectionSourceStatuses publishes the exact acquired prefix of the
+// rechecked selection order. Its bounds come from the validated execution
+// configuration and acquisition budget, not the ordinary source update cap.
+// The complete prefix accumulates into one snapshot in the admission write.
+func PublishSelectionSourceStatuses(ctx context.Context, tx *sql.Tx, scope core.Scope, repositoryID int64, pins map[int64]SourceMetadataPin, order []int64, observations []SourceStatus, terminalTimes map[int64]string) (SourcePublication, error) {
+	if len(observations) > len(order) {
+		return SourcePublication{}, validationError("Source selection prefix exceeds its order.")
+	}
+	for i, observation := range observations {
+		if observation.Pull.Number != order[i] {
+			return SourcePublication{}, validationError("Source selection prefix does not match its order.")
+		}
+	}
+	return collectSourceStatuses(ctx, tx, scope, repositoryID, pins, observations, terminalTimes, true)
+}
+
 func publishSourceStatuses(ctx context.Context, tx *sql.Tx, scope core.Scope, repositoryID int64, pins map[int64]SourceMetadataPin, observations []SourceStatus, terminalTimes map[int64]string, verified bool) (SourcePublication, error) {
 	if len(observations) > maxQueuePulls {
 		return SourcePublication{}, validationError("Select bounded source observations.")
 	}
+	return collectSourceStatuses(ctx, tx, scope, repositoryID, pins, observations, terminalTimes, verified)
+}
+
+func collectSourceStatuses(ctx context.Context, tx *sql.Tx, scope core.Scope, repositoryID int64, pins map[int64]SourceMetadataPin, observations []SourceStatus, terminalTimes map[int64]string, verified bool) (SourcePublication, error) {
 	pulls := make([]PullInput, 0, len(observations))
 	statuses := make(map[int64]SourceStatus, len(observations))
 	var providerTimes map[int64]string
@@ -58,5 +78,5 @@ func publishSourceStatuses(ctx context.Context, tx *sql.Tx, scope core.Scope, re
 			providerTimes[observation.Pull.Number] = terminalTimes[observation.Pull.Number]
 		}
 	}
-	return publishSourceMetadataWithTerminal(ctx, tx, scope, repositoryID, pins, pulls, statuses, providerTimes)
+	return publishSourceMetadataSnapshot(ctx, tx, scope, repositoryID, pins, pulls, statuses, providerTimes)
 }

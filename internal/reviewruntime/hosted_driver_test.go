@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/benhook1013/FireController/internal/reviewexec"
@@ -325,20 +326,25 @@ func TestHostedDriverActivityAndFileCeilingHoldBeforeQuery(t *testing.T) {
 }
 
 func TestHostedDriverLostPostRecoveryDoesNotRepost(t *testing.T) {
-	f := newHostedDriverFixture(t)
-	op, a := f.prepareHosted(t)
-	f.provider.lost = true
-	result, err := f.hosted.Dispatch(t.Context(), op, a, f.callback(t, &a))
-	if err != nil || result.State != "uncertain" || f.provider.reviews != 1 || hostedDriverJournal(t, f, a.ID) != "posting" || cliCount(t, f.store, `SELECT count(*) FROM review_execution_reservations`) != 1 {
-		t.Fatal(result, err)
-	}
-	if _, err = f.engine.Advance(t.Context(), f.project, a.ID, a.Revision, "uncertain", result.Reason, ""); err != nil {
-		t.Fatal(err)
-	}
-	recovered, err := RecoverHosted(t.Context(), f.provider, f.hostedCaptures, f.engine, f.project, a.ID, f.capability.ID, f.provider.actor, f.provider.bot)
-	if err != nil || recovered.State != "completed" || recovered.TriggerCommentID != 200 || f.provider.reviews != 1 || f.provider.queries != 1 {
-		t.Fatal("recovery reposted or lost evidence", recovered, err)
-	}
+	// A wall-clock adjustment can put a synthetic observation outside the capture interval.
+	synctest.Test(t, func(t *testing.T) {
+		f := newHostedDriverFixture(t)
+		// Give the provider reply and review publication times after their commands.
+		f.provider.postHook = func() { time.Sleep(time.Second) }
+		op, a := f.prepareHosted(t)
+		f.provider.lost = true
+		result, err := f.hosted.Dispatch(t.Context(), op, a, f.callback(t, &a))
+		if err != nil || result.State != "uncertain" || f.provider.reviews != 1 || hostedDriverJournal(t, f, a.ID) != "posting" || cliCount(t, f.store, `SELECT count(*) FROM review_execution_reservations`) != 1 {
+			t.Fatal(result, err)
+		}
+		if _, err = f.engine.Advance(t.Context(), f.project, a.ID, a.Revision, "uncertain", result.Reason, ""); err != nil {
+			t.Fatal(err)
+		}
+		recovered, err := RecoverHosted(t.Context(), f.provider, f.hostedCaptures, f.engine, f.project, a.ID, f.capability.ID, f.provider.actor, f.provider.bot)
+		if err != nil || recovered.State != "completed" || recovered.TriggerCommentID != 200 || f.provider.reviews != 1 || f.provider.queries != 1 {
+			t.Fatal("recovery reposted or lost evidence", recovered, err)
+		}
+	})
 }
 
 func TestHostedDriverIncompleteObservationAndCancellationStayUncertain(t *testing.T) {
