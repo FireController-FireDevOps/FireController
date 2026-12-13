@@ -111,6 +111,34 @@ describe('Health page', () => {
     expect(html).not.toContain('Resolve issue');
   });
 
+  it('keeps an escalated banner observation over cached warning history', () => {
+    const warning = { ...open, severity: 'warning' as const, detail: 'Older warning' };
+    const html = render('?status=all', false, [open], 'project_home', { issues: [warning] });
+    expect(html).toContain('badge status-blocked">Critical');
+    expect(html).toContain(open.detail);
+    expect(html).not.toContain(warning.detail);
+  });
+
+  it('uses a later history observation and never restores a resolved issue to open', () => {
+    const later = {
+      ...open,
+      severity: 'warning' as const,
+      last_seen_at: '2026-12-12T09:01:00Z',
+      occurrences: open.occurrences + 1,
+      detail: 'Later warning',
+    };
+    const history = { issues: [later] };
+    const html = render('?status=all', false, [open], 'project_home', history);
+    expect(html).toContain('badge status-active">Open');
+    expect(html).toContain(later.detail);
+    expect(html).not.toContain(open.detail);
+
+    const settled = { ...resolved, id: open.id };
+    const resolvedHtml = render('?status=all', false, [open], 'project_home', { issues: [settled] });
+    expect(resolvedHtml).toContain('badge status-completed">Resolved');
+    expect(resolvedHtml).not.toContain(open.detail);
+  });
+
   it('offers a copyable handoff and gates the resolve control on write access', () => {
     const href = `/${open.id}`;
     expect(render(href)).toContain(`FireController health issue ${open.id}: Restore proof (critical), open.`);

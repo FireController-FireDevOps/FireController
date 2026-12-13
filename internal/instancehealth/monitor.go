@@ -106,6 +106,11 @@ func (m *Monitor) Check(ctx context.Context) error {
 		if err = reconcile(ctx, tx, now, all); err != nil {
 			return err
 		}
+		// A running or temporarily unavailable backup report can retain an open
+		// warning without re-observing it. Escalate the retained issue by age.
+		if _, err = tx.ExecContext(ctx, `UPDATE instance_health_issues SET severity='critical' WHERE state='open' AND severity='warning' AND kind IN ('backup_local','backup_offsite') AND first_seen_at<=?`, stamp(now.Add(-backupEscalate))); err != nil {
+			return err
+		}
 		// Reported issues are not re-observed here; escalate them by age.
 		if _, err = tx.ExecContext(ctx, `UPDATE instance_health_issues SET severity='critical' WHERE state='open' AND severity='warning' AND kind IN ('wake_failed','wake_stuck','controller_fault') AND first_seen_at<=?`, stamp(now.Add(-reportEscalate))); err != nil {
 			return err
@@ -342,12 +347,19 @@ func cgroupMemory(dir string) (uint64, uint64, error) {
 	return used, limit, nil
 }
 
+// Review writers use UTC RFC3339Nano, with no fractional field for whole
+// seconds and without trailing zeros otherwise. Pad to the receipt cutoff
+// format before comparison, without rounding through SQLite date functions.
+const fixedReviewTimestampSQL = `(substr(%[1]s,1,19)||'.'||substr(rtrim(substr(%[1]s,21),'Z')||'000000000',1,9)||'Z')`
+
 // stuckOperations reads only the pending-state index and per-operation keys.
 func stuckOperations(ctx context.Context, tx *sql.Tx, now time.Time) (finding, error) {
 	f := finding{kind: "stuck_review_operation", ok: true}
 	cutoff := stamp(now.Add(-stuckAfter))
-	const inactive = `o.state IN ('preparing','posting','active','uncertain') AND o.updated_at<?
- AND NOT EXISTS(SELECT 1 FROM review_execution_transitions t WHERE t.attempt_id=o.attempt_id AND t.created_at>=?)`
+	inactive := `o.state IN ('preparing','posting','active','uncertain') AND ` +
+		fmt.Sprintf(fixedReviewTimestampSQL, "o.updated_at") + `<?
+ AND NOT EXISTS(SELECT 1 FROM review_execution_transitions t WHERE t.attempt_id=o.attempt_id AND ` +
+		fmt.Sprintf(fixedReviewTimestampSQL, "t.created_at") + `>=?)`
 	const tracked = `EXISTS(SELECT 1 FROM instance_health_issues i
  WHERE i.state='open' AND i.kind='stuck_review_operation' AND i.subject=o.id)`
 	read := func(trackedFilter string, limit int) error {

@@ -217,12 +217,13 @@ func TestInstanceHealthLifecycle(t *testing.T) {
 	}
 
 	m := monitor()
-	// An unresolved local backup warning escalates after a day and drives
-	// the same generic urgent notification lifecycle.
+	// An unresolved local backup warning escalates after a day, even with
+	// an ordinary retry running, and drives the urgent notification lifecycle.
 	if err := m.Check(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 	now = now.Add(25 * time.Hour)
+	backupState = "running"
 	failNext.Store(1)
 	if err := m.Check(t.Context()); err == nil {
 		t.Fatal("failed push was not reported")
@@ -237,7 +238,6 @@ func TestInstanceHealthLifecycle(t *testing.T) {
 	if err := m.Check(t.Context()); err != nil || pushes.Load() != 1 || issues(t, f.store)["backup_local/open"].LastPushAt == "" {
 		t.Fatal("push was not retried on the next check", err, pushes.Load())
 	}
-	backupState = "running"
 	if err := m.Check(t.Context()); err != nil || pushes.Load() != 1 || issues(t, f.store)["backup_local/open"].Severity != "critical" {
 		t.Fatal("running retry should keep the critical issue and avoid a second push", err, pushes.Load())
 	}

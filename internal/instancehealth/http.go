@@ -113,7 +113,7 @@ func reportIssue(store *core.Store) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		kind, worker := r.PathValue("kind"), r.PathValue("worker_id")
 		var body reportRequest
-		if err := core.ReadJSONLimit(w, r, &body, 4096); err != nil {
+		if err := core.ReadJSONLimit(w, r, &body, 16<<10); err != nil {
 			core.WriteError(w, err)
 			return
 		}
@@ -139,7 +139,19 @@ func reportIssue(store *core.Store) http.HandlerFunc {
 			core.WriteError(w, core.Fail("validation_failed", "The project, worker and reference must fit in the health issue subject.", 400))
 			return
 		}
-		raw, err := store.Mutate(r.Context(), scope, core.Mutation{Operation: "instance.health.report", Target: worker + ":" + kind, Key: key, Request: body}, func(ctx context.Context, tx *sql.Tx) (any, error) {
+		raw, err := store.Mutate(r.Context(), scope, core.Mutation{Operation: "instance.health.report", Target: worker + ":" + kind, Key: key, Request: body, Authorize: func(ctx context.Context, tx *sql.Tx) error {
+			if worker == scope.WorkerID {
+				return nil
+			}
+			bound, err := core.IsBoundConnectorWorker(ctx, tx, scope)
+			if err != nil {
+				return err
+			}
+			if bound {
+				return core.Fail("forbidden", "The credential does not grant this worker operation.", 403)
+			}
+			return nil
+		}}, func(ctx context.Context, tx *sql.Tx) (any, error) {
 			if err := core.CheckWorker(ctx, tx, scope.ProjectID, worker); err != nil {
 				return nil, err
 			}
@@ -209,7 +221,7 @@ func adminRequired() error {
 // visible checks the caller inside its authorized snapshot: an instance
 // administrator from any project, or in the operations home project a
 // configured operator worker or a project manager.
-func visible(ctx context.Context, store *core.Store, tx *sql.Tx, scope core.Scope) (string, error) {
+func visible(ctx context.Context, store *core.Store, tx *sql.Tx, scope core.Scope, readProjection bool) (string, error) {
 	var home string
 	err := tx.QueryRowContext(ctx, `SELECT operations_home_project_id FROM instance_health_settings WHERE id=1`).Scan(&home)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
@@ -229,7 +241,12 @@ func visible(ctx context.Context, store *core.Store, tx *sql.Tx, scope core.Scop
 				return home, nil
 			}
 		}
-		if err = store.RequireProjectManagementTx(ctx, tx, scope); err == nil {
+		if readProjection {
+			err = store.RequireProjectManagementReadTx(ctx, tx, scope)
+		} else {
+			err = store.RequireProjectManagementTx(ctx, tx, scope)
+		}
+		if err == nil {
 			return home, nil
 		}
 		var failure *core.Error
@@ -277,7 +294,7 @@ func listIssues(store *core.Store) http.HandlerFunc {
 		}
 		result := IssueList{Issues: []Issue{}}
 		err = store.Read(r.Context(), scope, func(ctx context.Context, tx *sql.Tx) error {
-			home, err := visible(ctx, store, tx, scope)
+			home, err := visible(ctx, store, tx, scope, true)
 			if err != nil {
 				var failure *core.Error
 				if errors.As(err, &failure) && failure.Code == "forbidden" {
@@ -332,7 +349,7 @@ func readIssue(store *core.Store) http.HandlerFunc {
 		}
 		var issue Issue
 		err = store.Read(r.Context(), scope, func(ctx context.Context, tx *sql.Tx) error {
-			if _, err := visible(ctx, store, tx, scope); err != nil {
+			if _, err := visible(ctx, store, tx, scope, true); err != nil {
 				return err
 			}
 			issue, err = scanIssue(tx.QueryRowContext(ctx, `SELECT `+issueColumns+` FROM instance_health_issues WHERE id=? AND `+operatorIssue, id))
@@ -369,7 +386,7 @@ func resolveIssue(store *core.Store) http.HandlerFunc {
 			return
 		}
 		mutation := core.Mutation{Operation: "instance.health.resolve", Target: id, Key: key, Request: body, Authorize: func(ctx context.Context, tx *sql.Tx) error {
-			_, err := visible(ctx, store, tx, scope)
+			_, err := visible(ctx, store, tx, scope, false)
 			return err
 		}}
 		raw, err := store.Mutate(r.Context(), scope, mutation, func(ctx context.Context, tx *sql.Tx) (any, error) {
@@ -427,7 +444,7 @@ func readSettings(store *core.Store, monitor *Monitor) http.HandlerFunc {
 		}
 		var s Settings
 		err = store.Read(r.Context(), scope, func(ctx context.Context, tx *sql.Tx) error {
-			if _, err := visible(ctx, store, tx, scope); err != nil {
+			if _, err := visible(ctx, store, tx, scope, true); err != nil {
 				return err
 			}
 			s, err = loadSettings(ctx, tx, monitor)
@@ -448,11 +465,11 @@ func writeSettings(store *core.Store, monitor *Monitor) http.HandlerFunc {
 		valid := entityIDPattern.MatchString(body.OperationsHomeProjectID) && strings.HasPrefix(body.OperationsHomeProjectID, "project_") && len(body.Operators) <= maxOperators
 		seen := map[string]bool{}
 		for _, worker := range body.Operators {
-			valid = valid && core.ValidateRetainedWorkerID(worker) == nil && !seen[worker]
+			valid = valid && core.ValidateRetainedWorkerID(worker) == nil && core.ValidMessageReplayID(worker) && !seen[worker]
 			seen[worker] = true
 		}
 		if !valid {
-			core.WriteError(w, core.Fail("validation_failed", "Use an operations home project_ identity and at most 16 distinct worker identities in it.", 400))
+			core.WriteError(w, core.Fail("validation_failed", "Use an operations home project_ identity and at most 16 distinct inbox-capable worker identities in it.", 400))
 			return
 		}
 		key, err := core.IdempotencyKey(r, "idempotency_key_required")
@@ -517,7 +534,7 @@ func testPush(store *core.Store, monitor *Monitor) http.HandlerFunc {
 			return
 		}
 		if err = store.ReadForWrite(r.Context(), scope, func(ctx context.Context, tx *sql.Tx) error {
-			_, err := visible(ctx, store, tx, scope)
+			_, err := visible(ctx, store, tx, scope, false)
 			return err
 		}); err != nil {
 			core.WriteError(w, err)

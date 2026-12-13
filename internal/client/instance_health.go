@@ -3,6 +3,7 @@ package client
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -202,6 +203,9 @@ func (c *Client) ReplaceHealthSettings(ctx context.Context, key string, request 
 	return result, nil
 }
 
+// HealthTestPushRecovery applies to this delivery, which has no replay receipt.
+const HealthTestPushRecovery = "Check the topic for the delivered test notification before retrying. The same key can send another test notification after a minute."
+
 // HealthTestPush sends one "FireController test alert" push.
 func (c *Client) HealthTestPush(ctx context.Context, key string) (map[string]string, error) {
 	if !validMutationKey(key) {
@@ -209,6 +213,12 @@ func (c *Client) HealthTestPush(ctx context.Context, key string) (map[string]str
 	}
 	var result map[string]string
 	if err := c.mutate(ctx, http.MethodPost, c.projectPath("health", "test-push"), key, map[string]string{}, http.StatusOK, &result); err != nil {
+		var failure *Error
+		if errors.As(err, &failure) && (failure.OutcomeUnknown || failure.Code == "health_push_failed") {
+			safe := *failure
+			safe.Action = HealthTestPushRecovery
+			err = &safe
+		}
 		return nil, err
 	}
 	return result, nil

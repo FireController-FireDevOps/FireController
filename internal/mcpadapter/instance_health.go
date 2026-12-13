@@ -1,6 +1,7 @@
 package mcpadapter
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 
@@ -46,7 +47,16 @@ func healthArguments(name string, data json.RawMessage) (arguments, error) {
 		Detail    *string  `json:"detail"`
 		Reference *string  `json:"reference"`
 	}
-	if len(data) > 16<<10 || strictjson.Decode(data, &in) != nil {
+	var fields map[string]json.RawMessage
+	if len(data) > 16<<10 || json.Unmarshal(data, &fields) != nil || fields == nil {
+		return arguments{}, invalidArguments()
+	}
+	for _, raw := range fields {
+		if bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
+			return arguments{}, invalidArguments()
+		}
+	}
+	if strictjson.Decode(data, &in) != nil {
 		return arguments{}, invalidArguments()
 	}
 	call := &healthToolCall{name: name}

@@ -166,6 +166,18 @@ function Row({ issue, href }: { issue: HealthIssue; href?: string }) {
   );
 }
 
+function preferIssueSnapshot(candidate: HealthIssue, current: HealthIssue): boolean {
+  // An issue ID is never reopened: a later incident has its own ID.
+  if (candidate.state !== current.state) return candidate.state === 'resolved';
+  const candidateTime = Date.parse(candidate.last_seen_at);
+  const currentTime = Date.parse(current.last_seen_at);
+  if (candidateTime > currentTime) return true;
+  if (candidateTime < currentTime) return false;
+  if (candidate.occurrences !== current.occurrences) return candidate.occurrences > current.occurrences;
+  // Reported warnings can escalate without advancing last_seen_at or occurrences.
+  return candidate.severity === current.severity || candidate.severity === 'critical';
+}
+
 function HealthList({ open }: { open: HealthIssue[] }) {
   const { home, session } = useWorkspace();
   const [search, setSearch] = useSearchParams();
@@ -182,7 +194,13 @@ function HealthList({ open }: { open: HealthIssue[] }) {
   const recent = healthVisible(query.data, session.project.id) ? (query.data?.issues ?? []) : [];
   // The bounded all-state read can fill with resolved issues. Keep the open
   // issues from the banner read even when they fall outside that window.
-  const byID = new Map((status === 'open' ? open : [...open, ...recent]).map((issue) => [issue.id, issue]));
+  const byID = new Map(open.map((issue) => [issue.id, issue]));
+  if (status !== 'open') {
+    for (const issue of recent) {
+      const current = byID.get(issue.id);
+      if (!current || preferIssueSnapshot(issue, current)) byID.set(issue.id, issue);
+    }
+  }
   const issues = Array.from(byID.values()).filter((issue) => status === 'all' || issue.state === status);
   const detailSearch = status === 'open' ? '' : `?status=${status}`;
   return (

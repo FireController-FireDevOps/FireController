@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 	"time"
 	"unicode"
@@ -136,14 +137,28 @@ func readOperators(ctx context.Context, tx *sql.Tx) (operators, error) {
 		return o, err
 	}
 	defer rows.Close()
+	var undeliverable int
 	for rows.Next() {
 		var worker string
 		if err = rows.Scan(&worker); err != nil {
 			return o, err
 		}
+		// Legacy settings can retain an active worker whose ID is valid for
+		// membership but not for the inbox. This is the only condition
+		// skipped; valid-recipient delivery and storage errors still propagate.
+		if !core.ValidMessageReplayID(worker) {
+			undeliverable++
+			continue
+		}
 		o.workers = append(o.workers, worker)
 	}
-	return o, rows.Err()
+	if err := rows.Err(); err != nil {
+		return o, err
+	}
+	if undeliverable > 0 {
+		slog.WarnContext(ctx, "Instance health skipped inbox-ineligible retained operators", "count", undeliverable)
+	}
+	return o, nil
 }
 
 // notify sends one Controller notice per operator and reports whether any
