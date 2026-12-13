@@ -87,6 +87,9 @@ func TestBackupPublicationHoldKeepsDaemonServingAcrossRestart(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Full catalog validation on restart can take longer under the race
+	// detector. Bound the fixture's wait, not daemon startup or shutdown.
+	const fixtureStartupDeadline = 15 * time.Second
 	for restart := 0; restart < 2; restart++ {
 		t.Run(fmt.Sprintf("start_%d", restart+1), func(t *testing.T) {
 			ctx, cancel := context.WithCancel(t.Context())
@@ -112,8 +115,8 @@ func TestBackupPublicationHoldKeepsDaemonServingAcrossRestart(t *testing.T) {
 			case code := <-done:
 				stopped = true
 				t.Fatalf("held destination stopped startup: code=%d diagnostics=%s", code, stderr.String())
-			case <-time.After(5 * time.Second):
-				t.Fatal("held destination startup deadline")
+			case <-time.After(fixtureStartupDeadline):
+				t.Fatalf("held destination did not start within %s", fixtureStartupDeadline)
 			}
 			// Give an incorrectly completed supervisor time to reach main's
 			// worker-exit branch before assessing live HTTP behavior.
