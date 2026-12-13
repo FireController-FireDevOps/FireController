@@ -96,14 +96,19 @@ const bootstrapCredentialPrefix = "fc_admin_"
 // In quoted fields, a backslash and the following character are one unit.
 // Embedded newlines belong to the same field until its closing quote. A clipped
 // quoted value consumes the remaining input, including an incomplete escape.
-const credentialFieldValue = `(?:"(?:[^"\\]|\\[\s\S])*(?:"|\\?$)|'(?:[^'\\]|\\[\s\S])*(?:'|\\?$)|[^\s,;\]})"']+)`
+const quotedCredentialValue = `(?:"(?:[^"\\]|\\[\s\S])*(?:"|\\?$)|'(?:[^'\\]|\\[\s\S])*(?:'|\\?$))`
+const credentialFieldValue = `(?:` + quotedCredentialValue + `|[^\s,;\]})"']+)`
 
 var authorizationField = regexp.MustCompile(
 	`(?i)(\b(?:Proxy-)?Authorization\b["']?[ \t]*[:=][ \t]*["']?(?:Basic|Bearer)[ \t]+)` + credentialFieldValue,
 )
-var credentialField = regexp.MustCompile(
-	`(?i)(\b(?:token|auth[_-]?token|access[_-]token|refresh[_-]token|id[_-]token|api[_-]key|x-api-key|password|client[ _-]secret)\b["']?[ \t]*[:=][ \t]*)` + credentialFieldValue,
-)
+
+const credentialFieldPrefix = `(?i)(\b(?:token|auth[_-]?token|access[_-]token|refresh[_-]token|id[_-]token|api[_-]key|x-api-key|password|client[ _-]secret)\b["']?[ \t]*[:=]`
+
+// Across a line break, only an explicit opening quote identifies a value.
+// Leave unrelated bare text on the next line alone.
+var credentialField = regexp.MustCompile(`(?:` + credentialFieldPrefix + `[ \t]*[\r\n][ \t\r\n]*)` +
+	quotedCredentialValue + `|` + credentialFieldPrefix + `[ \t]*)` + credentialFieldValue + `)`)
 
 var secretLike = regexp.MustCompile(`(?i)(?:[a-z][a-z0-9+.-]*://|\bmailto:)\S+|[A-Za-z0-9_\-]{24,}`)
 
@@ -123,7 +128,7 @@ var localPathLike = regexp.MustCompile(
 // redact bounds reported text and drops URLs, local paths and token-like strings.
 func redact(value string) string {
 	value = authorizationField.ReplaceAllString(value, "${1}[redacted]")
-	value = credentialField.ReplaceAllString(value, "${1}[redacted]")
+	value = credentialField.ReplaceAllString(value, "${1}${2}[redacted]")
 	value = secretLike.ReplaceAllStringFunc(value, func(match string) string {
 		if diagnosticCodeLike.MatchString(match) {
 			return match

@@ -132,3 +132,15 @@ func TestRedactAuthTokenFieldSpellings(t *testing.T) {
 		}
 	}
 }
+
+func TestRedactWrappedQuotedDiagnosticFields(t *testing.T) {
+	for _, tc := range []struct{ input, want string }{
+		{"{\"password\":\n \"sample\",\"status\":\"ready\"}", "{\"password\":  [redacted],\"status\":\"ready\"}"},
+		{"authToken=\r\n\t'placeholder'\nstatus=ready", "authToken=   [redacted] status=ready"},
+		{"password=\nstatus=ready", "password= status=ready"},
+	} {
+		if redact(tc.input) != tc.want {
+			t.Fatal("wrapped field redaction did not preserve neighboring diagnostics")
+		}
+	}
+}

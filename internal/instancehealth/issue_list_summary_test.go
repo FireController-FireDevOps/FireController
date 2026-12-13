@@ -49,4 +49,15 @@ func TestHealthIssueListShowsCompleteOpenSummary(t *testing.T) {
 	if out := read("state=all&limit=3"); len(out.Issues) != 3 || out.Issues[0].State != "resolved" || out.Issues[1].Subject != "newer warning" || out.Issues[2].Subject != "older critical" {
 		t.Fatalf("all view did not retain resolved-first history and open recency order: %+v", out)
 	}
+	reader := "synthetic-summary-home-reader"
+	f.grant(f.home, reader, "read")
+	w := f.do(http.MethodGet, base+"/issues", reader, "", nil)
+	var hidden instancehealth.IssueList
+	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &hidden) != nil {
+		t.Fatal("hidden health summary request failed", w.Code)
+	}
+	if hidden.Visible || len(hidden.Issues) != 0 || hidden.OperationsHomeProjectID != "" ||
+		hidden.OpenCount != 0 || hidden.OpenCriticalCount != 0 || hidden.OperatorsConfigured {
+		t.Fatal("hidden health summary exposes instance status")
+	}
 }
