@@ -1620,7 +1620,11 @@ func TestProjectMapV12HistoricalLookupIndexesOfflineCopy(t *testing.T) {
 	bundle := restoreBundle(t, f)
 	mutateBundleSQL(t, bundle.Path, `DROP INDEX project_map_first_capture_source_revision;
 		DROP INDEX project_map_import_item_source_revision;
-		DROP INDEX project_map_import_membership_source_revision`)
+		DROP INDEX project_map_import_membership_source_revision;
+		DROP INDEX project_map_approval_entry_revision;
+		DROP INDEX project_map_approval_source_revision;
+		DROP INDEX project_map_latest_approval_source_revision;
+		DROP INDEX project_map_initial_capture_source_revision`)
 	before := restoreTree(t, bundle.Path)
 	if _, err := Inspect(ctx, bundle.Path); err != nil {
 		t.Fatal("inspect historical v12:", err)
@@ -1641,7 +1645,8 @@ func TestProjectMapV12HistoricalLookupIndexesOfflineCopy(t *testing.T) {
 	var indexes int
 	if err := db.QueryRowContext(ctx, `SELECT value, (SELECT count(*) FROM sqlite_schema
 		WHERE name IN ('project_map_first_capture_source_revision',
-		'project_map_import_item_source_revision','project_map_import_membership_source_revision'))
+		'project_map_import_item_source_revision','project_map_import_membership_source_revision',
+		'project_map_approval_entry_revision','project_map_approval_source_revision','project_map_latest_approval_source_revision','project_map_initial_capture_source_revision'))
 		FROM metadata WHERE key='schema:project_map'`).Scan(&version, &indexes); err != nil || version != "12" || indexes != 0 {
 		t.Fatalf("inactive copy rewrote v12: version=%q indexes=%d: %v", version, indexes, err)
 	}
