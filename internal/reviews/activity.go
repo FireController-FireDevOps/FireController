@@ -3,6 +3,7 @@ package reviews
 import (
 	"context"
 	"database/sql"
+	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
@@ -150,7 +151,13 @@ func newActivity(project string, asOf time.Time, w activityWindow) ActivityRespo
 func activityBucketLabel(at time.Time) string {
 	_, offset := at.Zone()
 	if offset%60 != 0 {
-		return at.Format("2006-01-02T15:04:05Z07:00:00")
+		// time.Format derives the sign from whole minutes. Use the full
+		// offset so historical negative subminute offsets remain signed.
+		sign := "+"
+		if offset < 0 {
+			sign, offset = "-", -offset
+		}
+		return fmt.Sprintf("%s%s%02d:%02d:%02d", at.Format("2006-01-02T15:04:05"), sign, offset/3600, (offset/60)%60, offset%60)
 	}
 	return at.Format(time.RFC3339)
 }

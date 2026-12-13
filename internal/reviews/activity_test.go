@@ -394,3 +394,15 @@ func TestActivityHistoricalLocalLabelKeepsOffsetSeconds(t *testing.T) {
 		t.Fatal("local label or UTC boundaries lost precision", b)
 	}
 }
+
+func TestActivityHistoricalLocalLabelKeepsNegativeSubminuteOffset(t *testing.T) {
+	f := newAPIFixture(t)
+	got := activityHTTP(t, f, "?since=1900-01-01T00:00:00Z&until=1900-01-01T01:00:00Z&timezone=Africa%2FAccra")
+	if len(got.Buckets) != 1 {
+		t.Fatal(got.Buckets)
+	}
+	b := got.Buckets[0]
+	if b.Label != "1899-12-31T23:59:08-00:00:52" || b.Since != "1900-01-01T00:00:00Z" || b.Until != "1900-01-01T01:00:00Z" {
+		t.Fatal("historical offset or UTC boundaries lost precision", b)
+	}
+}
