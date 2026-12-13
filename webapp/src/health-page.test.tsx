@@ -39,6 +39,7 @@ function render(
   issues = [open, resolved],
   project = 'project_home',
   history?: { issues: HealthIssue[]; error?: Error },
+  exactOpen = open,
 ) {
   const client = new QueryClient();
   const session = {
@@ -62,7 +63,7 @@ function render(
     client.getQueryCache().find({ queryKey: recentKey })?.setState({ error: history.error, status: 'error' });
   }
   client.setQueryData([...key, 'issue', resolved.id], resolved);
-  client.setQueryData([...key, 'issue', open.id], open);
+  client.setQueryData([...key, 'issue', open.id], exactOpen);
   try {
     return renderToStaticMarkup(
       <QueryClientProvider client={client}>
@@ -117,6 +118,22 @@ describe('Health page', () => {
     expect(html).toContain('badge status-blocked">Critical');
     expect(html).toContain(open.detail);
     expect(html).not.toContain(warning.detail);
+  });
+
+  it('keeps independent delivery facts from equal banner and history observations', () => {
+    const history = { ...open, notified_at: undefined, last_push_at: undefined, reminders: 2 };
+    const html = render('?status=all', false, [open], 'project_home', { issues: [history] });
+    expect(html).toContain('Operator told <time');
+    expect(html).toContain('Phone push <time');
+    expect(html).toContain('2 reminders');
+  });
+
+  it('uses the newer banner severity for the open detail without waiting for another detail request', () => {
+    const older = { ...open, severity: 'warning' as const, detail: 'Earlier warning' };
+    const html = render(`/${open.id}`, false, [open], 'project_home', undefined, older);
+    expect(html).toContain('badge status-blocked">Critical');
+    expect(html).toContain(open.detail);
+    expect(html).not.toContain(older.detail);
   });
 
   it('uses a later history observation and never restores a resolved issue to open', () => {

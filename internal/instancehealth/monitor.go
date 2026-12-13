@@ -487,7 +487,7 @@ func (m *Monitor) TestPush(ctx context.Context) error {
 	m.mu.Lock()
 	if now := time.Now(); now.Sub(m.lastTestPush) < time.Minute {
 		m.mu.Unlock()
-		return core.Fail("rate_limited", "A test push was sent within the last minute.", 429)
+		return core.Fail("rate_limited", "A test push was attempted within the last minute. Retry one minute after the previous attempt.", 429)
 	} else {
 		m.lastTestPush = now
 	}

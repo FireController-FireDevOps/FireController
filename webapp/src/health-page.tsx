@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useParams, useSearchParams } from 'react-router';
 import type { HealthIssue } from './api';
@@ -178,6 +178,25 @@ function preferIssueSnapshot(candidate: HealthIssue, current: HealthIssue): bool
   return candidate.severity === current.severity || candidate.severity === 'critical';
 }
 
+// These delivery facts advance independently of the issue observation. Neither
+// response must have seen all of the deliveries seen by the other response.
+function latestDeliveryTime(a?: string, b?: string): string | undefined {
+  if (!a || !b) return a || b;
+  return Date.parse(a) >= Date.parse(b) ? a : b;
+}
+
+function mergeIssueSnapshots(candidate: HealthIssue, current?: HealthIssue): HealthIssue {
+  if (!current) return candidate;
+  const observation = preferIssueSnapshot(candidate, current) ? candidate : current;
+  return {
+    ...observation,
+    notified_at: latestDeliveryTime(candidate.notified_at, current.notified_at),
+    reminders: Math.max(candidate.reminders, current.reminders),
+    last_reminder_at: latestDeliveryTime(candidate.last_reminder_at, current.last_reminder_at),
+    last_push_at: latestDeliveryTime(candidate.last_push_at, current.last_push_at),
+  };
+}
+
 function HealthList({ open }: { open: HealthIssue[] }) {
   const { home, session } = useWorkspace();
   const [search, setSearch] = useSearchParams();
@@ -197,8 +216,7 @@ function HealthList({ open }: { open: HealthIssue[] }) {
   const byID = new Map(open.map((issue) => [issue.id, issue]));
   if (status !== 'open') {
     for (const issue of recent) {
-      const current = byID.get(issue.id);
-      if (!current || preferIssueSnapshot(issue, current)) byID.set(issue.id, issue);
+      byID.set(issue.id, mergeIssueSnapshots(issue, byID.get(issue.id)));
     }
   }
   const issues = Array.from(byID.values()).filter((issue) => status === 'all' || issue.state === status);
@@ -243,13 +261,25 @@ function HealthList({ open }: { open: HealthIssue[] }) {
   );
 }
 
-function HealthDetail({ id }: { id: string }) {
+function HealthDetail({ id, open }: { id: string; open?: HealthIssue }) {
   const { session } = useWorkspace();
   const query = useHealthIssue(session, id);
+  const queryClient = useQueryClient();
+  const wasOpen = useRef(Boolean(open));
+  const observedOpen = Boolean(open);
+  useEffect(() => {
+    // The banner is bounded and open-only. Disappearance is not proof of
+    // resolution; ask for the exact issue once instead of polling it in parallel.
+    if (wasOpen.current && !observedOpen) {
+      void queryClient.invalidateQueries({ queryKey: [...healthQueryKey(session), 'issue', id], exact: true });
+    }
+    wasOpen.current = observedOpen;
+  }, [id, observedOpen, queryClient, session]);
+  const issue = query.data ? mergeIssueSnapshots(query.data, open) : undefined;
   return (
     <section className="panel">
-      <ReadState error={query.error} loading={query.isPending} empty={!query.data}>
-        <ul className="job-list">{query.data && <Row issue={query.data} />}</ul>
+      <ReadState error={query.error} loading={query.isPending} empty={!issue}>
+        <ul className="job-list">{issue && <Row issue={issue} />}</ul>
       </ReadState>
     </section>
   );
@@ -272,7 +302,7 @@ export function HealthPage() {
       <ReadState error={visibility.error} loading={visibility.isPending} empty={false}>
         {visible ? (
           issueId ? (
-            <HealthDetail key={issueId} id={issueId} />
+            <HealthDetail key={issueId} id={issueId} open={visibility.data?.issues.find((issue) => issue.id === issueId)} />
           ) : (
             <HealthList open={visibility.data?.issues ?? []} />
           )

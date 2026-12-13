@@ -74,7 +74,10 @@ func parseHealth(operation string, args []string) (*healthInvocation, bool) {
 			}
 			value = args[i]
 		}
-		if value == "" || !utf8.ValidString(value) || strings.IndexFunc(value, unicode.IsControl) >= 0 {
+		allowsNewline := operation == "report" && flag == "--detail"
+		if value == "" || !utf8.ValidString(value) || strings.IndexFunc(value, func(r rune) bool {
+			return unicode.IsControl(r) && !(allowsNewline && r == '\n')
+		}) >= 0 {
 			return nil, false
 		}
 		if flag == "--operator" {
