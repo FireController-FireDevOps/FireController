@@ -59,7 +59,7 @@ func New(store *core.Store, config Config) *Monitor {
 		config.Now = time.Now
 	}
 	if config.CgroupDir == "" {
-		config.CgroupDir = "/sys/fs/cgroup"
+		config.CgroupDir = daemonCgroupDir()
 	}
 	if config.Report == nil {
 		config.Report = func(error) {}
@@ -258,6 +258,9 @@ func (m *Monitor) disk() finding {
 
 func (m *Monitor) memory() finding {
 	f := finding{kind: "memory_high", keep: map[string]bool{}}
+	if m.config.CgroupDir == "" {
+		return f
+	}
 	used, limit, err := cgroupMemory(m.config.CgroupDir)
 	if err != nil || limit == 0 {
 		return f

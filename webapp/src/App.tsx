@@ -417,6 +417,22 @@ export async function refreshVisibleProjectData(client: QueryClient, key: QueryK
   }
 }
 
+export function WorkspaceHealthStatus({ list, projectID, failed }: {
+  list: ReturnType<typeof useHealthBannerIssues>['data'];
+  projectID: string;
+  failed: boolean;
+}) {
+  const visible = healthVisible(list, projectID);
+  return <>
+    {failed && (!list || visible) && <p className="notice" role="status">
+      {visible
+        ? 'Could not refresh instance health. Showing the last known status.'
+        : 'Instance health is temporarily unavailable.'}
+    </p>}
+    <HealthBanner list={list} projectID={projectID} />
+  </>;
+}
+
 function Workspace({ session, metadataStatus, reconnectProjectUpdates, selectWorker, disconnect, fail }: { session: Session; metadataStatus: LiveStatus; reconnectProjectUpdates(): void; selectWorker(worker: Worker): void; disconnect(): void; fail(error: unknown): void }) {
   const presentation = usePresentation();
   const health = useHealthBannerIssues(session, true);
@@ -484,7 +500,7 @@ function Workspace({ session, metadataStatus, reconnectProjectUpdates, selectWor
     <section className="hero"><div className="hero-project"><p className="eyebrow">{presentation?.tagline ?? 'Project workspace'} <span className="read-only">{session.api.browserCapabilities.allow_writes ? 'Changes enabled' : 'Read only'}</span></p><h1>{presentation?.name ?? session.project.name}</h1><p className="repository">{session.project.repository}</p><p className="identity">Project {session.project.id}</p></div>
       <div className="hero-side"><div className="connection-card"><span className="eyebrow">{heroEyebrow}</span><strong>{heroTitle}</strong><p>{heroDescription}</p><div className="hero-actions"><button type="button" onClick={() => void refresh()} disabled={refreshing}>{refreshing ? 'Refreshing…' : 'Refresh visible data'}</button><button className="quiet-button" type="button" onClick={disconnect}>Disconnect</button></div></div></div></section>
     <nav className="navigation" aria-label="Project navigation"><NavLink to={home} end>{jobsHeading}</NavLink><NavLink to={`${home}/workers`}>{workersHeading}</NavLink><NavLink to={`${home}/inbox`}>{inboxHeading}</NavLink><NavLink to={`${home}/reviews`}>{reviewsHeading}</NavLink><NavLink to={`${home}/map`}>{mapHeading}</NavLink><NavLink to={`${home}/notes`}>{notesHeading}</NavLink>{healthVisible(health.data, session.project.id) && <NavLink to={`${home}/health`}>Health</NavLink>}{session.api.browserCapabilities.can_edit_presentation && <NavLink to={`${home}/settings`}>Settings</NavLink>}<span className="connection-note">Connected</span></nav>
-    <HealthBanner list={health.data} projectID={session.project.id} />
+    <WorkspaceHealthStatus list={health.data} projectID={session.project.id} failed={health.isError} />
     <ProjectUpdateNotice status={metadataStatus} reconnect={reconnectProjectUpdates} />
     {unresolved > 0 && <p className="notice" role="status">{unresolved} pending or uncertain action{unresolved === 1 ? '' : 's'} retained in this connection. Return to the original worker and view to retry before reloading or disconnecting.</p>}
     <div className="workspace-grid"><aside className="sidebar"><WorkerList compact /><section className="feed-card" aria-label="Inbox connection"><span className={`status-dot ${live === 'live' && session.worker ? 'online' : ''}`} /><strong role="status">{liveLabel}</strong><p>{session.worker ? session.worker.name : 'Select a worker to follow incoming messages.'}</p>{Boolean(feedError) && <><p className="error-copy">{errorText(feedError)}</p><button type="button" onClick={() => { setReady(false); setAttempt(value => value + 1); }}>Reconnect inbox</button></>}</section></aside>

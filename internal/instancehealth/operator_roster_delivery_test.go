@@ -37,6 +37,9 @@ func TestHealthRosterDeliversUncleanRestartToEachOperator(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	if issue := issues(t, f.store)["unclean_restart/open"]; issue.Occurrences != 1 {
+		t.Fatalf("reporting an existing boot twice counted that predecessor %d times", issue.Occurrences)
+	}
 	for _, worker := range roster {
 		notices := pending(t, f.store, worker)
 		if len(notices) != counts[worker]+1 || !strings.Contains(notices[len(notices)-1], "unclean_restart") {

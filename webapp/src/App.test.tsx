@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { ApiError } from './api';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { MemoryRouter } from 'react-router';
-import { CapturedComparisonRefusal, CapturedComparisonResult, JobOwnerAttribution, projectOptionLabels, restoredWorker } from './App';
+import { CapturedComparisonRefusal, CapturedComparisonResult, JobOwnerAttribution, projectOptionLabels, restoredWorker, WorkspaceHealthStatus } from './App';
 
 describe('captured comparison refusal presentation', () => {
   it('explains the repository binding refusal without suggesting a refresh', () => {
@@ -96,5 +96,35 @@ describe('project choice labels', () => {
     expect(projectOptionLabels([...projects.slice(0, 2), { ...projects[2]!, name: 'Shared project (one)' }])).toEqual([
       'project_one: Shared project', 'project_two: Shared project', 'project_three: Shared project (one)',
     ]);
+  });
+});
+
+
+describe('workspace health status', () => {
+  const empty = { visible: true, operations_home_project_id: 'project_home', operators_configured: true, issues: [] };
+  it('indicates an unavailable initial read rather than implying good health', () => {
+    const html = renderToStaticMarkup(<WorkspaceHealthStatus projectID="project_home" list={undefined} failed />);
+    expect(html).toContain('role="status"');
+    expect(html).toContain('Instance health is temporarily unavailable.');
+    expect(html).not.toContain('health-banner');
+  });
+
+  it('marks a retained status as stale and preserves the known incident', () => {
+    const issue = {
+      id: 'health_issue_fixture',
+      kind: 'restore_proof', severity: 'critical' as const, state: 'open' as const,
+      first_seen_at: '2026-12-12T08:00:00Z', last_seen_at: '2026-12-12T08:00:00Z',
+      occurrences: 1, reminders: 0, detail: 'Restore proof failed.',
+    };
+    const list = { ...empty, issues: [issue] };
+    const html = renderToStaticMarkup(<WorkspaceHealthStatus projectID="project_home" list={list} failed />);
+    expect(html).toContain('Showing the last known status.');
+    expect(html).toContain('1 instance health issue is open');
+    expect(html).toContain('Restore proof failed.');
+    expect(renderToStaticMarkup(<WorkspaceHealthStatus projectID="project_other" list={list} failed />)).toBe('');
+  });
+
+  it('clears the notice for a successful empty read', () => {
+    expect(renderToStaticMarkup(<WorkspaceHealthStatus projectID="project_home" list={empty} failed={false} />)).toBe('');
   });
 });

@@ -198,13 +198,19 @@ func (s *Store) checkExpectedInstance(r *http.Request) error {
 	return nil
 }
 
-// RequireProjectManagementReadTx checks the current same-project management
-// grant for a read-only projection. It grants no mutation authority.
-func (s *Store) RequireProjectManagementReadTx(ctx context.Context, tx *sql.Tx, scope Scope) error {
+// BrowserSession reports whether this scope is attenuated to a browser project.
+func (scope Scope) BrowserSession() bool { return scope.sessionProject != "" || scope.readOnly }
+
+// RequireScopedProjectManagementTx rechecks a same-project management grant.
+// Browser sessions require an explicit grant even for a backing instance admin.
+func (s *Store) RequireScopedProjectManagementTx(ctx context.Context, tx *sql.Tx, scope Scope, readProjection bool) error {
 	if scope.ProjectID == "" {
 		return Fail("forbidden", "Project management permission is required.", 403)
 	}
-	return s.authorize(ctx, tx, scope, "manage_read")
+	if readProjection {
+		return s.authorize(ctx, tx, scope, "manage_read")
+	}
+	return s.authorize(ctx, tx, scope, "manage_write_scoped")
 }
 
 func (s *Store) authorize(ctx context.Context, q querier, scope Scope, permission string) error {
@@ -218,12 +224,13 @@ func (s *Store) authorize(ctx context.Context, q querier, scope Scope, permissio
 			permission = "write"
 		}
 	}
-	requiresManagement := permission == "admin" || permission == "manage_read"
-	if scope.sessionProject != "" || scope.readOnly {
+	scopedManagement := permission == "manage_read" || permission == "manage_write_scoped"
+	requiresManagement := permission == "admin" || scopedManagement
+	if scope.BrowserSession() {
 		if scope.expiresAt.IsZero() || !time.Now().Before(scope.expiresAt) {
 			return Fail("unauthorized", "The browser session has expired; connect again.", 401)
 		}
-		if scope.sessionProject == "" || scope.ProjectID != scope.sessionProject || scope.readOnly && permission != "read" && permission != "manage_read" || permission == "admin" && !scope.sessionManage {
+		if scope.sessionProject == "" || scope.ProjectID != scope.sessionProject || scope.readOnly && permission != "read" && permission != "manage_read" || (permission == "admin" || permission == "manage_write_scoped") && !scope.sessionManage {
 			return Fail("forbidden", "The browser session does not permit this project operation.", 403)
 		}
 	}
@@ -273,7 +280,7 @@ func (s *Store) authorize(ctx context.Context, q querier, scope Scope, permissio
 		} else if err != nil {
 			return storageError(err)
 		}
-		if !credential.admin {
+		if !credential.admin || scopedManagement && scope.BrowserSession() {
 			var read, write, manage int
 			err = q.QueryRowContext(ctx, "SELECT can_read,can_write,can_manage FROM grants WHERE credential_id=? AND project_id=?", credential.id, scope.ProjectID).Scan(&read, &write, &manage)
 			if errors.Is(err, sql.ErrNoRows) || (err == nil && (read != 1 || permission == "write" && write != 1 || requiresManagement && (manage != 1 || write != 1))) {

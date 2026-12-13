@@ -241,11 +241,7 @@ func visible(ctx context.Context, store *core.Store, tx *sql.Tx, scope core.Scop
 				return home, nil
 			}
 		}
-		if readProjection {
-			err = store.RequireProjectManagementReadTx(ctx, tx, scope)
-		} else {
-			err = store.RequireProjectManagementTx(ctx, tx, scope)
-		}
+		err = store.RequireScopedProjectManagementTx(ctx, tx, scope, readProjection)
 		if err == nil {
 			return home, nil
 		}
@@ -253,6 +249,9 @@ func visible(ctx context.Context, store *core.Store, tx *sql.Tx, scope core.Scop
 		if !errors.As(err, &failure) || failure.Code != "forbidden" {
 			return "", err
 		}
+	}
+	if scope.BrowserSession() {
+		return "", forbidden()
 	}
 	admin, err := core.IsInstanceAdministrator(ctx, tx, scope)
 	if err != nil {
@@ -483,6 +482,9 @@ func writeSettings(store *core.Store, monitor *Monitor) http.HandlerFunc {
 			return
 		}
 		mutation := core.Mutation{Operation: "instance.health.settings", Target: "instance", Key: key, Request: body, Authorize: func(ctx context.Context, tx *sql.Tx) error {
+			if scope.BrowserSession() {
+				return adminRequired()
+			}
 			admin, err := core.IsInstanceAdministrator(ctx, tx, scope)
 			if err == nil && !admin {
 				return adminRequired()

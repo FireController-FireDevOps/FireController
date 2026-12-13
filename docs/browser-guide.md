@@ -1,6 +1,6 @@
 # Embedded Browser Guide
 
-The operations home project can show an [instance health banner and Health tab](instance-health.md#operators) to authorized operators and project managers.
+The operations home project can show an [instance health banner and Health tab](instance-health.md#operators). Browser health access requires a session connected to that project with an explicit, current management grant for that project. A browser session cannot use the backing credential's instance-admin authority. Resolving an issue also requires browser changes to be enabled. A bound operator connector credential cannot create a browser session. Operators can use the [instance health API or CLI](instance-health.md#api-and-clients) with their bound credential.
 
 ## Implemented boundary
 

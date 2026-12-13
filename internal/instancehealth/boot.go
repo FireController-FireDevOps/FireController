@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/benhook1013/FireController/internal/core"
@@ -34,6 +35,9 @@ type Boot struct {
 	store   *core.Store
 	id      string
 	started time.Time
+
+	reportMu         sync.Mutex
+	previousReported bool
 }
 
 // RecordBoot registers an unclean start after the guarded store open. It
@@ -79,7 +83,12 @@ func (b *Boot) SetStage(ctx context.Context, stage BootStage) error {
 // ReportPrevious reconciles the restart issue once the inbox and other daemon
 // schemas are usable. A failed reconciliation leaves the boot ledger intact.
 func (b *Boot) ReportPrevious(ctx context.Context) error {
-	return b.store.BackgroundWrite(ctx, func(ctx context.Context, tx *sql.Tx) error {
+	b.reportMu.Lock()
+	defer b.reportMu.Unlock()
+	if b.previousReported {
+		return nil
+	}
+	err := b.store.BackgroundWrite(ctx, func(ctx context.Context, tx *sql.Tx) error {
 		var previous string
 		var clean bool
 		var stage BootStage
@@ -116,6 +125,10 @@ func (b *Boot) ReportPrevious(ctx context.Context) error {
 		}
 		return reconcile(ctx, tx, b.started, []finding{{kind: "unclean_restart", ok: true, problems: []observation{{kind: "unclean_restart", severity: severity, detail: detail, repeat: true}}, resolveAfter: uncleanResolveAfter}})
 	})
+	if err == nil {
+		b.previousReported = true
+	}
+	return err
 }
 
 // CleanShutdown marks this boot clean after a successful service shutdown.
