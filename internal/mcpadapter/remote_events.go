@@ -850,9 +850,14 @@ func eventCallbackResponse(result *http.Response, response *[]byte) (int, error)
 }
 
 // verify proves the callback endpoint holds the secret before any event,
-// caching success per credential and callback URL.
+// caching success per credential, callback URL and effective signing key.
 func (d *eventDispatcher) verify(ctx context.Context, credential, callback, secret, subscription string) error {
-	cacheKey := credential + "\x00" + callback
+	key, ok := webhookKey(secret)
+	if !ok {
+		return errors.New("challenge_failed")
+	}
+	fingerprint := sha256.Sum256(key)
+	cacheKey := credential + "\x00" + callback + "\x00" + hex.EncodeToString(fingerprint[:])
 	if d.callbackRecentlyVerified(cacheKey) {
 		return nil
 	}
@@ -960,14 +965,30 @@ func newCallbackClient() *http.Client {
 // same address checks and no new DNS lookup or redirect.
 func dialValidatedCallbackAddresses(ctx context.Context, network, port string, addresses []netip.Addr, allowPrivate bool, dial func(context.Context, string, string) (net.Conn, error)) (net.Conn, error) {
 	lastErr := errors.New("callback host has no public address")
+	eligible := func(ip netip.Addr) bool { return allowPrivate || publicAddress(ip) }
+	remaining := 0
+	for _, ip := range addresses {
+		if eligible(ip) {
+			remaining++
+		}
+	}
+	deadline, bounded := ctx.Deadline()
 	for _, ip := range addresses {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		if !allowPrivate && !publicAddress(ip) {
+		if !eligible(ip) {
 			continue
 		}
-		conn, err := dial(ctx, network, net.JoinHostPort(ip.Unmap().String(), port))
+		// Reserve time for later eligible addresses without extending the
+		// total socket budget. A fast failure returns its unused share.
+		attemptCtx, cancel := ctx, func() {}
+		if bounded && remaining > 1 {
+			attemptCtx, cancel = context.WithTimeout(ctx, time.Until(deadline)/time.Duration(remaining))
+		}
+		remaining--
+		conn, err := dial(attemptCtx, network, net.JoinHostPort(ip.Unmap().String(), port))
+		cancel()
 		if err == nil {
 			return conn, nil
 		}
