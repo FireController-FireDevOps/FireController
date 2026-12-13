@@ -523,8 +523,8 @@ func (e *Engine) runNext(ctx context.Context, readers map[string]TargetReader) (
 		return false, err
 	}
 	err = retryRunSelectionLocal(ctx, func() error {
-		// A rolled-back claim cannot retain a selected pointer or notification.
-		selected, changed = nil, ""
+		// A rolled-back claim cannot retain pins, a selected pointer or notification.
+		selected, changed, metadataPins = nil, "", nil
 		return e.store.BackgroundWrite(ctx, func(ctx context.Context, tx *sql.Tx) error {
 			r, err := readRun(ctx, tx, project, id)
 			if err != nil {
@@ -553,7 +553,7 @@ func (e *Engine) runNext(ctx context.Context, readers map[string]TargetReader) (
 				return updateRun(ctx, tx, r, "held", reason, "")
 			}
 			if e.publishAttempt != nil {
-				metadataPins, err = reviews.PinSourceMetadata(ctx, tx, r.ProjectID, configuration.Queue)
+				metadataPins, err = reviews.PinSelectionSourceMetadata(ctx, tx, r.ProjectID, configuration.Queue)
 				if err != nil {
 					return err
 				}
@@ -759,7 +759,7 @@ func (e *Engine) finishRunChoice(ctx context.Context, r Run, repo int64, metadat
 					}
 				}
 			}
-			if err = publishSourcePlans(ctx, tx, core.Scope{ProjectID: current.ProjectID, PrincipalID: current.ActorID, WorkerID: current.WorkerID}, repo, metadataPins, choice.prefix, choice.terminalTimes); err != nil {
+			if err = publishSourcePlans(ctx, tx, core.Scope{ProjectID: current.ProjectID, PrincipalID: current.ActorID, WorkerID: current.WorkerID}, repo, metadataPins, choice.selectionOrder, choice.prefix, choice.terminalTimes); err != nil {
 				return err
 			}
 			if err = writeFrontFrame(ctx, tx, current, repo, c, choice); err != nil {
