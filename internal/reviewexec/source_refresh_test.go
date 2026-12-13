@@ -16,6 +16,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/FireController-FireDevOps/FireController/internal/client"
@@ -596,6 +597,10 @@ func TestSourceRefreshFIFOAndRelevantStackParentOnly(t *testing.T) {
 }
 
 func TestSourceRefreshEmptyQueueNeverEntersHeldWriter(t *testing.T) {
+	synctest.Test(t, testSourceRefreshEmptyQueueNeverEntersHeldWriter)
+}
+
+func testSourceRefreshEmptyQueueNeverEntersHeldWriter(t *testing.T) {
 	f := newAttemptFixture(t)
 	f.configure(t, attemptProject, "test-capability", 0, false)
 	reader := &refreshTestReader{}
@@ -632,8 +637,8 @@ func TestSourceRefreshEmptyQueueNeverEntersHeldWriter(t *testing.T) {
 			t.Error("fixture writer did not stop")
 		}
 	}()
-	// The old idle BackgroundWrite would fail this derived deadline while the
-	// canonical writer is occupied; an empty indexed snapshot completes directly.
+	// The virtual clock advances if the read waits for the held writer. A runnable
+	// snapshot can finish without spending the request budget on CI scheduling.
 	localCtx, stop := context.WithTimeout(t.Context(), 500*time.Millisecond)
 	worked, err := f.e.refreshNext(localCtx, map[string]TargetReader{"test-capability": reader})
 	stop()
