@@ -393,7 +393,7 @@ function WorkerPicker({
                 onChange(false, event.target.checked ? [...chosen, worker.id] : chosen.filter((id) => id !== worker.id))
               }
             />
-            <span>{worker.name}</span>
+            <span>{worker.name} <small className="muted">({worker.id})</small></span>
           </label>
         ))}
         {retained.map((worker) => (
@@ -404,7 +404,7 @@ function WorkerPicker({
               disabled={all}
               onChange={() => onChange(false, chosen.filter((id) => id !== worker.id))}
             />
-            <span>{worker.name} (not in the worker list; uncheck to remove)</span>
+            <span>{worker.name} <small className="muted">({worker.id})</small> (not in the worker list; uncheck to remove)</span>
           </label>
         ))}
       </div>

@@ -1295,8 +1295,9 @@ func (s *Store) ChangeOAuthAppWorkers(r *http.Request, id, project string, all b
 	expected = slices.Clone(expected)
 	slices.Sort(expected)
 	for i, worker := range expected {
-		if worker == "" || len(worker) > 128 || worker == AllWorkers && len(expected) != 1 ||
-			i > 0 && expected[i-1] == worker {
+		if worker == AllWorkers && len(expected) != 1 ||
+			i > 0 && expected[i-1] == worker ||
+			worker != AllWorkers && ValidateRetainedWorkerID(worker) != nil {
 			return Fail("validation_failed", "Provide the distinct worker IDs originally loaded by this editor.", 400)
 		}
 	}

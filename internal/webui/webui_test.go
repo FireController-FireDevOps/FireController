@@ -183,7 +183,8 @@ func TestPublicProjectRoutesRemainExactAndServeNoProjectData(t *testing.T) {
 
 func TestConnectedAppsCapabilityMatchesBrowserShellConfiguration(t *testing.T) {
 	files := fstest.MapFS{"index.html": {Data: []byte("<html><head></head><body>Fixture</body></html>")}}
-	const marker = "firecontroller-connected-apps"
+	const marker = `name="firecontroller-connected-apps"`
+	const enabledMarker = `<meta name="firecontroller-connected-apps" content="enabled">`
 	const host = "fc.example"
 	for _, tc := range []struct {
 		accept func(string) bool
@@ -200,7 +201,12 @@ func TestConnectedAppsCapabilityMatchesBrowserShellConfiguration(t *testing.T) {
 			r := httptest.NewRequest(http.MethodGet, path, nil)
 			r.Host = tc.host
 			browser.ServeHTTP(w, r)
-			if w.Code != http.StatusOK || strings.Contains(w.Body.String(), marker) != tc.show {
+			body := w.Body.String()
+			matches := !strings.Contains(body, marker)
+			if tc.show {
+				matches = strings.Contains(body, enabledMarker)
+			}
+			if w.Code != http.StatusOK || !matches {
 				t.Fatalf("browser capability does not match route configuration for %s%s", tc.host, path)
 			}
 		}

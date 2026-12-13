@@ -389,8 +389,13 @@ func TestOAuthWorkerOptionsRetainAndEditWorkerBeyondFirstPage(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer tx.Rollback()
+	last := "retained-" + strings.Repeat("w", 130)
 	for i := range 200 {
-		if _, err := tx.ExecContext(t.Context(), `INSERT INTO workers VALUES('managed',?,?)`, fmt.Sprintf("worker-%03d", i), fmt.Sprintf("Worker %03d", i)); err != nil {
+		id := fmt.Sprintf("worker-%03d", i)
+		if i == 199 {
+			id = last
+		}
+		if _, err := tx.ExecContext(t.Context(), `INSERT INTO workers VALUES('managed',?,?)`, id, fmt.Sprintf("Worker %03d", i)); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -409,7 +414,6 @@ func TestOAuthWorkerOptionsRetainAndEditWorkerBeyondFirstPage(t *testing.T) {
 		}
 		return decode(t, w)
 	}
-	const last = "worker-199"
 	described := get("/api/v1/oauth/authorization?" + auth)["projects"].([]any)[0].(map[string]any)
 	if len(described["workers"].([]any)) != 200 {
 		t.Fatal("consent prefix is not bounded")
@@ -420,7 +424,7 @@ func TestOAuthWorkerOptionsRetainAndEditWorkerBeyondFirstPage(t *testing.T) {
 	if workers := tail["workers"].([]any); len(workers) != 1 || workers[0].(map[string]any)["id"] != last || tail["cursor"] != nil {
 		t.Fatal("consent continuation did not return exact worker 201")
 	}
-	code := redirectParams(t, f.decide(auth, "approve", `[{"project_id":"managed","worker_id":"worker-199","access":"write"}]`, true)).Get("code")
+	code := redirectParams(t, f.decide(auth, "approve", fmt.Sprintf(`[{"project_id":"managed","worker_id":%q,"access":"write"}]`, last), true)).Get("code")
 	w := f.token(url.Values{"grant_type": {"authorization_code"}, "code": {code}, "client_id": {client}, "code_verifier": {verifier}})
 	if w.Code != http.StatusOK {
 		t.Fatalf("approval of exact worker 201: %d", w.Code)
@@ -446,18 +450,21 @@ func TestOAuthWorkerOptionsRetainAndEditWorkerBeyondFirstPage(t *testing.T) {
 		request.Header.Set("Content-Type", "application/json")
 		return f.do(request)
 	}
-	if w := edit(`{"all":false,"expected_worker_ids":["worker-199"],"worker_ids":["agent","worker-199"]}`); w.Code != http.StatusOK {
+	if w := edit(fmt.Sprintf(`{"all":false,"expected_worker_ids":[%q],"worker_ids":["agent",%q]}`, last, last)); w.Code != http.StatusOK {
 		t.Fatalf("save with off-page worker: %d", w.Code)
 	}
 	// A second editor still holding its genuine earlier selection must
 	// refresh instead of silently overwriting the first editor's change.
-	if w := edit(`{"all":true,"expected_worker_ids":["worker-199"],"worker_ids":[]}`); w.Code != http.StatusConflict ||
+	if w := edit(fmt.Sprintf(`{"all":true,"expected_worker_ids":[%q],"worker_ids":[]}`, last)); w.Code != http.StatusConflict ||
 		decode(t, w)["error"].(map[string]any)["code"] != "connector_workers_changed" {
 		t.Fatalf("stale second editor: %d", w.Code)
 	}
 	after := get("/api/v1/oauth/apps")["apps"].([]any)[0].(map[string]any)["projects"].([]any)[0].(map[string]any)["worker_ids"].([]any)
 	if len(after) != 2 || after[0] != "agent" || after[1] != last {
 		t.Fatal("edit did not preserve the active off-page selection")
+	}
+	if w := edit(fmt.Sprintf(`{"all":true,"expected_worker_ids":[%q,"agent"],"worker_ids":[]}`, last)); w.Code != http.StatusOK {
+		t.Fatalf("switch retained worker set to all: %d", w.Code)
 	}
 }
 
