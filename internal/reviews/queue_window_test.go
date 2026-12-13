@@ -433,32 +433,27 @@ func TestQueueWindowLargeRetainedQueueAndPageOnlyDetails(t *testing.T) {
 	}
 }
 
-func TestQueueWindowDefaultAllMatchesFrozenReader(t *testing.T) {
+func TestQueueWindowDefaultAllWireAndContinuation(t *testing.T) {
 	f := newAPIFixture(t)
 	queue := []PullInput{samplePull(4, "retained merge"), samplePull(9, "open"), samplePull(2, "closed")}
 	queue[1].State, queue[2].State = "open", "closed"
 	f.observe(t, reviewRequest(0, queue), "all-compatibility")
 	var cursor string
-	for _, limit := range []int{1, 2} {
+	for _, want := range [][]int64{{4}, {9, 2}} {
+		limit := len(want)
 		query := fmt.Sprintf("?limit=%d", limit)
 		if cursor != "" {
 			query += "&cursor=" + url.QueryEscape(cursor)
 		}
 		path := "/api/v1/projects/" + f.project + "/reviews/queue" + query
-		request := httptest.NewRequest("GET", path, nil)
-		request.SetPathValue("project_id", f.project)
-		request.Header.Set("Authorization", "Bearer "+f.readToken)
-		frozen := httptest.NewRecorder()
-		// This predecessor reader is a separate frozen implementation of the
-		// original all-queue ordering, signed cursor and response field set.
-		metadataPre7Queue(f.store).ServeHTTP(frozen, request)
 		current := f.call("GET", path, f.readToken, "", nil)
-		if frozen.Code != 200 || current.Code != 200 || frozen.Body.String() != current.Body.String() {
-			t.Fatalf("omitted view changed old wire bytes or cursor namespace: frozen=%d %s current=%d %s", frozen.Code, frozen.Body.String(), current.Code, current.Body.String())
+		if current.Code != 200 {
+			t.Fatalf("all-queue page %d: %d %s", limit, current.Code, current.Body.String())
 		}
 		var wire struct {
-			Cursor string                       `json:"cursor"`
-			Items  []map[string]json.RawMessage `json:"items"`
+			Cursor  string                       `json:"cursor"`
+			HasMore bool                         `json:"has_more"`
+			Items   []map[string]json.RawMessage `json:"items"`
 		}
 		var envelope map[string]json.RawMessage
 		if err := json.Unmarshal(current.Body.Bytes(), &wire); err != nil {
@@ -486,11 +481,29 @@ func TestQueueWindowDefaultAllMatchesFrozenReader(t *testing.T) {
 				t.Fatal("first page must issue a legacy cursor")
 			}
 		}
+		if wire.HasMore != (limit == 1) {
+			t.Fatalf("all-queue page %d has_more=%t", limit, wire.HasMore)
+		}
+		if len(wire.Items) != limit {
+			t.Fatalf("all-queue page with limit %d has %d items", limit, len(wire.Items))
+		}
 		assertKeys(envelope, keys)
+		var numbers []int64
 		for _, item := range wire.Items {
 			assertKeys(item, "number title state head_sha base_ref base_sha ci_state mergeability complete run_count run_counts attempt_count recent_runs latest_attempts")
+			var number int64
+			if err := json.Unmarshal(item["number"], &number); err != nil {
+				t.Fatal(err)
+			}
+			numbers = append(numbers, number)
+		}
+		if !slices.Equal(numbers, want) {
+			t.Fatalf("all-queue page with limit %d has pulls %v, want %v", limit, numbers, want)
 		}
 		cursor = wire.Cursor
+	}
+	if cursor != "" {
+		t.Fatalf("last all-queue page returned cursor %q", cursor)
 	}
 }
 

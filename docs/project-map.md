@@ -47,7 +47,7 @@ Deferred notes remain independently scoped records. Their existing free-form pha
 
 All map content and history use authenticated project reads. This slice adds no public projection, filesystem tracker integration, external embed or automatic historical collector. The browser renders headings/content as literal text and uses safe link handling. Events contain entry/reference IDs and revisions rather than descriptions, triggers, links or historical bodies. Appearance remains owned by [browser presentation](browser.md#project-presentation), independent of map revisions.
 
-The domain is installed during exclusive startup before handlers run. Backups retain current entries, contiguous full history and job associations/history; inspection rejects orphaned, malformed or inconsistent retained map records. Restore preserves stable identities and revisions. No private deployment data or historical source file enters public Git.
+Exclusive startup creates the current Project Map schema for a new store. Startup validates the current layout on reopen and refuses earlier stamped layouts before serving. Backups retain current entries, contiguous full history and job associations/history; inspection rejects orphaned, malformed or inconsistent retained map records. Restore preserves stable identities and revisions. No private deployment data or historical source file enters public Git.
 
 ## Focused proof
 

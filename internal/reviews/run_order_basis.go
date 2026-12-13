@@ -435,45 +435,6 @@ func allocatePhysicalRunOrder(ctx context.Context, q HistoryQuery, project strin
 	return int(order) + 1, nil
 }
 
-// Populate only derived current inputs. Installing the domain cannot
-// re-interpret old snapshots: the retained basis table starts empty.
-func backfillRunOrderBasis(ctx context.Context, q *sql.Conn) error {
-	type identity struct{ project, id string }
-	var after identity
-	for {
-		rows, err := q.QueryContext(ctx, `SELECT project_id,id FROM review_current_runs
- WHERE (project_id,id)>(?,?) ORDER BY project_id,id LIMIT 128`, after.project, after.id)
-		if err != nil {
-			return err
-		}
-		page := make([]identity, 0, 128)
-		for rows.Next() {
-			var entry identity
-			if err = rows.Scan(&entry.project, &entry.id); err != nil {
-				break
-			}
-			page = append(page, entry)
-		}
-		if err == nil {
-			err = rows.Err()
-		}
-		rows.Close()
-		if err != nil {
-			return err
-		}
-		for _, entry := range page {
-			if err := syncDeliveryWorker(ctx, q, entry.project, entry.id); err != nil {
-				return err
-			}
-			after = entry
-		}
-		if len(page) < 128 {
-			break
-		}
-	}
-	return ValidateRunOrderBasis(ctx, q)
-}
-
 // Validate the canonical non-partial seek indexes, including the key order
 // and collation. A same-named index is not enough to provide bounded seeks.
 func validateRunOrderBasisIndexes(ctx context.Context, q HistoryQuery) error {

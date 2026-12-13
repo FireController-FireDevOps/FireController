@@ -123,9 +123,8 @@ func TestMapImportRetainedEncodingRoundTrip(t *testing.T) {
 			if err != nil || string(before) != raw {
 				t.Fatal("public read changed the retained record", err)
 			}
-			convertImportToLegacyIdentityLayout(t, f.store, "4")
 			if err := projectmap.EnsureSchema(t.Context(), f.store); err != nil {
-				t.Fatal("v4 retained record rejected during migration", err)
+				t.Fatal("current startup rejected the retained record", err)
 			}
 			history := f.call("GET", f.importPath()+"s/"+doc.Source.Key+"/history", f.admin, "", nil)
 			expect(t, history, http.StatusOK)
@@ -136,7 +135,7 @@ func TestMapImportRetainedEncodingRoundTrip(t *testing.T) {
 			}
 			after, err := json.Marshal(f.importRecord(1))
 			if err != nil || string(after) != raw {
-				t.Fatal("migration changed the retained record", err)
+				t.Fatal("startup changed the retained record", err)
 			}
 			if err := f.validate(); err != nil {
 				t.Fatal("snapshot validation did not preserve retained proof", err)

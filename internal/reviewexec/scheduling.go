@@ -8,7 +8,6 @@ import (
 	"errors"
 	"math"
 	"strconv"
-	"strings"
 	"sync"
 
 	"github.com/benhook1013/FireController/internal/core"
@@ -42,10 +41,8 @@ func (r *SchedulingRequest) UnmarshalJSON(data []byte) error {
 	if err := json.Unmarshal(data, &fields); err != nil {
 		return err
 	}
-	for key, raw := range fields {
-		if strings.EqualFold(key, "automatic_cli") && bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
-			return invalid()
-		}
+	if bytes.Equal(bytes.TrimSpace(fields["automatic_cli"]), []byte("null")) {
+		return invalid()
 	}
 	*r = SchedulingRequest(value)
 	return nil

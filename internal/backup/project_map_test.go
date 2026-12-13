@@ -12,7 +12,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/benhook1013/FireController/internal/core"
 	"github.com/benhook1013/FireController/internal/projectmap"
 )
 
@@ -167,159 +166,115 @@ func TestProjectMapBundleRejectsInconsistentRetainedState(t *testing.T) {
 	}
 }
 
-func TestProjectMapBundleRetainsFirstCaptureAcrossVersionedRestore(t *testing.T) {
-	for _, predecessor := range []string{"9", "10", "11"} {
-		t.Run("v"+predecessor, func(t *testing.T) {
-			f, _, _ := mapRestoreFixture(t)
-			path := "/api/v1/projects/" + f.project + "/map/import"
-			doc := projectmap.ImportDocument{Version: 1, Source: projectmap.ImportSource{
-				Key: "selected-history", RepositoryID: 991, Kind: "prepared", Snapshot: "initial",
-				CollectedAt: "2026-10-17T00:00:00Z", TransformationVersion: 1, Scope: "Selected report",
-			}, Entries: []projectmap.ImportItem{{SourceKey: "track-one",
-				Entry:      projectmap.Editable{Kind: "workstream", Title: "Original imported track", State: "Waiting"},
-				Provenance: projectmap.ImportProvenance{References: []string{"https://example.invalid/source"}, Confidence: "medium"},
-			}}}
-			apply := func(wantRevision int64) {
-				t.Helper()
-				p := f.request(t, http.MethodPost, path+"/preview", doc)
-				if p["ready"] != true {
-					t.Fatal("expected a ready import preview")
-				}
-				receipt := f.request(t, http.MethodPost, path, map[string]any{"document": p["document"], "preview_sha256": p["preview_sha256"]})
-				if receipt["revision"] != float64(wantRevision) || receipt["source_key"] != doc.Source.Key {
-					t.Fatalf("apply did not record source revision %d: %+v", wantRevision, receipt)
-				}
-			}
-			apply(1)
-			doc.Source.Snapshot = "edited"
-			doc.Entries[0].ExpectedRevision = 1
-			doc.Entries[0].Entry.Title = "Revised imported track"
-			apply(2)
-			doc.Source.Snapshot = "explicit recapture"
-			doc.Entries[0].ExpectedRevision = 2
-			apply(3)
-			doc.Entries = append(doc.Entries, projectmap.ImportItem{SourceKey: "initial-only",
-				Entry:      projectmap.Editable{Kind: "workstream", Title: "Omitted original", State: "Waiting"},
-				Provenance: projectmap.ImportProvenance{References: []string{"https://example.invalid/initial"}, Confidence: "medium"},
-			})
-			doc.Source.Snapshot = "second item first captured"
-			apply(4)
-			var omittedID string
-			if err := f.store.DB().QueryRow(`SELECT entry_id FROM project_map_import_items WHERE project_id=? AND source_key=? AND item_key='initial-only'`, f.project, doc.Source.Key).Scan(&omittedID); err != nil {
-				t.Fatal(err)
-			}
-			doc.Entries = doc.Entries[:1]
-			doc.Source.Snapshot = "second item omitted"
-			apply(5)
-			// Every predecessor fixture predates the derived live-mapping index,
-			// including early v11 backups.
-			if _, err := f.store.DB().Exec(`DROP INDEX project_map_import_item_source_revision`); err != nil {
-				t.Fatal(err)
-			}
-			drop := `DROP TABLE project_map_import_latest_occurrences;`
-			if predecessor != "11" {
-				drop += `DROP INDEX project_map_import_membership_source_revision; DROP TABLE project_map_import_initial_captures;`
-				if predecessor == "9" {
-					drop += `DROP TABLE project_map_import_first_captures;`
-				}
-			}
-			if _, err := f.store.DB().Exec(drop+`UPDATE metadata SET value=? WHERE key='schema:project_map'`, predecessor); err != nil {
-				t.Fatal(err)
-			}
-			bundle := restoreBundle(t, f)
-			before := restoreTree(t, bundle.Path)
-			if _, err := Inspect(t.Context(), bundle.Path); err != nil {
-				t.Fatal(err)
-			}
-			target := filepath.Join(t.TempDir(), "restored")
-			if _, err := Restore(t.Context(), bundle.Path, target); err != nil {
-				t.Fatal(err)
-			}
-			if !reflect.DeepEqual(before, restoreTree(t, bundle.Path)) {
-				t.Fatal("inspection or restore rewrote the signed bundle")
-			}
-			db, err := openSnapshot(t.Context(), filepath.Join(target, "firecontroller.sqlite"))
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer db.Close()
-			var format string
-			if err := db.QueryRow(`SELECT value FROM metadata WHERE key='schema:project_map'`).Scan(&format); err != nil {
-				t.Fatal(err)
-			}
-			if format != predecessor {
-				t.Fatalf("inactive restore changed predecessor stamp: got %s want %s", format, predecessor)
-			}
-			var hasLatestOccurrenceCatalog bool
-			if err := db.QueryRow(`SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='project_map_import_latest_occurrences')`).Scan(&hasLatestOccurrenceCatalog); err != nil || hasLatestOccurrenceCatalog {
-				t.Fatalf("offline restore changed the predecessor latest occurrence catalog: present=%t err=%v", hasLatestOccurrenceCatalog, err)
-			}
-			var hasItemRevisionIndex bool
-			const seek = `SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='project_map_import_item_source_revision')`
-			if err := db.QueryRow(seek).Scan(&hasItemRevisionIndex); err != nil || hasItemRevisionIndex {
-				t.Fatalf("offline restore added a live mapping index: present=%t err=%v", hasItemRevisionIndex, err)
-			}
-			if err := db.Close(); err != nil {
-				t.Fatal(err)
-			}
-			active, err := core.Open(t.Context(), target)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer active.Close()
-			if err := projectmap.EnsureSchema(t.Context(), active); err != nil {
-				t.Fatal(err)
-			}
-			db = active.DB()
-			if err := db.QueryRow(seek).Scan(&hasItemRevisionIndex); err != nil || !hasItemRevisionIndex {
-				t.Fatalf("first startup didn't install the live mapping index: present=%t err=%v", hasItemRevisionIndex, err)
-			}
-			if err := projectmap.EnsureSchema(t.Context(), active); err != nil {
-				t.Fatal("restart:", err)
-			}
-			if err := db.QueryRow(`SELECT value FROM metadata WHERE key='schema:project_map'`).Scan(&format); err != nil || format != "12" {
-				t.Fatalf("active schema=%q err=%v", format, err)
-			}
-			for key, want := range map[string]int64{"initial-only": 4, doc.Entries[0].SourceKey: 5} {
-				var latest int64
-				if err := db.QueryRow(`SELECT source_revision FROM project_map_import_latest_occurrences
+func TestProjectMapBundleRetainsFirstCaptureAcrossCurrentRestore(t *testing.T) {
+	f, _, _ := mapRestoreFixture(t)
+	path := "/api/v1/projects/" + f.project + "/map/import"
+	doc := projectmap.ImportDocument{Version: 1, Source: projectmap.ImportSource{
+		Key: "selected-history", RepositoryID: 991, Kind: "prepared", Snapshot: "initial",
+		CollectedAt: "2026-10-17T00:00:00Z", TransformationVersion: 1, Scope: "Selected report",
+	}, Entries: []projectmap.ImportItem{{SourceKey: "track-one",
+		Entry:      projectmap.Editable{Kind: "workstream", Title: "Original imported track", State: "Waiting"},
+		Provenance: projectmap.ImportProvenance{References: []string{"https://example.invalid/source"}, Confidence: "medium"},
+	}}}
+	apply := func(wantRevision int64) {
+		t.Helper()
+		p := f.request(t, http.MethodPost, path+"/preview", doc)
+		if p["ready"] != true {
+			t.Fatal("expected a ready import preview")
+		}
+		receipt := f.request(t, http.MethodPost, path, map[string]any{"document": p["document"], "preview_sha256": p["preview_sha256"]})
+		if receipt["revision"] != float64(wantRevision) || receipt["source_key"] != doc.Source.Key {
+			t.Fatalf("apply did not record source revision %d: %+v", wantRevision, receipt)
+		}
+	}
+	apply(1)
+	doc.Source.Snapshot = "edited"
+	doc.Entries[0].ExpectedRevision = 1
+	doc.Entries[0].Entry.Title = "Revised imported track"
+	apply(2)
+	doc.Source.Snapshot = "explicit recapture"
+	doc.Entries[0].ExpectedRevision = 2
+	apply(3)
+	doc.Entries = append(doc.Entries, projectmap.ImportItem{SourceKey: "initial-only",
+		Entry:      projectmap.Editable{Kind: "workstream", Title: "Omitted original", State: "Waiting"},
+		Provenance: projectmap.ImportProvenance{References: []string{"https://example.invalid/initial"}, Confidence: "medium"},
+	})
+	doc.Source.Snapshot = "second item first captured"
+	apply(4)
+	var omittedID string
+	if err := f.store.DB().QueryRow(`SELECT entry_id FROM project_map_import_items WHERE project_id=? AND source_key=? AND item_key='initial-only'`, f.project, doc.Source.Key).Scan(&omittedID); err != nil {
+		t.Fatal(err)
+	}
+	doc.Entries = doc.Entries[:1]
+	doc.Source.Snapshot = "second item omitted"
+	apply(5)
+	bundle := restoreBundle(t, f)
+	before := restoreTree(t, bundle.Path)
+	if _, err := Inspect(t.Context(), bundle.Path); err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(t.TempDir(), "restored")
+	if _, err := Restore(t.Context(), bundle.Path, target); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(before, restoreTree(t, bundle.Path)) {
+		t.Fatal("inspection or restore rewrote the signed bundle")
+	}
+	db, err := openSnapshot(t.Context(), filepath.Join(target, "firecontroller.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	var format string
+	if err := db.QueryRow(`SELECT value FROM metadata WHERE key='schema:project_map'`).Scan(&format); err != nil {
+		t.Fatal(err)
+	}
+	if format != "12" {
+		t.Fatalf("offline restore changed current stamp to %s", format)
+	}
+	var hasItemRevisionIndex bool
+	const seek = `SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='project_map_import_item_source_revision')`
+	if err := db.QueryRow(seek).Scan(&hasItemRevisionIndex); err != nil || !hasItemRevisionIndex {
+		t.Fatalf("offline restore lost the live mapping index: present=%t err=%v", hasItemRevisionIndex, err)
+	}
+	for key, want := range map[string]int64{"initial-only": 4, doc.Entries[0].SourceKey: 5} {
+		var latest int64
+		if err := db.QueryRow(`SELECT source_revision FROM project_map_import_latest_occurrences
  WHERE project_id=? AND source_key=? AND item_key=?`, f.project, doc.Source.Key, key).Scan(&latest); err != nil || latest != want {
-					t.Fatalf("canonical upgrade lost latest occurrence for %s: got=%d want=%d err=%v", key, latest, want, err)
-				}
-			}
-			// Validation and assertions must see the same snapshot, even
-			// when no second reader connection is available.
-			db.SetMaxOpenConns(1)
-			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
-			defer cancel()
-			tx, err := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer tx.Rollback()
-			if err := projectmap.ValidateSnapshot(ctx, tx); err != nil {
-				t.Fatalf("upgraded canonical inventory did not validate: %v", err)
-			}
-			var initialID string
-			var entryRev, sourceRev int64
-			if err := tx.QueryRowContext(ctx, `SELECT entry_id,entry_revision,source_revision FROM project_map_import_initial_captures
-				WHERE project_id=? AND source_key=? AND item_key='initial-only'`,
-				f.project, doc.Source.Key).Scan(&initialID, &entryRev, &sourceRev); err != nil || initialID != omittedID || entryRev != 1 || sourceRev != 4 {
-				t.Fatalf("upgrade lost omitted creation authority: id=%q entry=%d source=%d err=%v", initialID, entryRev, sourceRev, err)
-			}
-			var first int64
-			if err := tx.QueryRowContext(ctx, `SELECT source_revision FROM project_map_import_first_captures
-				WHERE project_id=? AND source_key=? AND item_key=? AND entry_revision=2`,
-				f.project, doc.Source.Key, doc.Entries[0].SourceKey).Scan(&first); err != nil || first != 2 {
-				t.Fatalf("restore lost original capture: first=%d err=%v", first, err)
-			}
-			var recapturedEntryRevision int64
-			if err := tx.QueryRowContext(ctx, `SELECT entry_revision FROM project_map_import_approval_history
-				WHERE project_id=? AND source_key=? AND item_key=? AND source_revision=3`,
-				f.project, doc.Source.Key, doc.Entries[0].SourceKey).Scan(&recapturedEntryRevision); err != nil || recapturedEntryRevision != 2 {
-				t.Fatalf("restore lost source revision 3 approval for entry revision 2: entry=%d err=%v", recapturedEntryRevision, err)
-			}
-		})
+			t.Fatalf("restore lost latest occurrence for %s: got=%d want=%d err=%v", key, latest, want, err)
+		}
+	}
+	// Validation and assertions must see the same snapshot, even
+	// when no second reader connection is available.
+	db.SetMaxOpenConns(1)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	tx, err := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	if err := projectmap.ValidateSnapshot(ctx, tx); err != nil {
+		t.Fatalf("restored current inventory did not validate: %v", err)
+	}
+	var initialID string
+	var entryRev, sourceRev int64
+	if err := tx.QueryRowContext(ctx, `SELECT entry_id,entry_revision,source_revision FROM project_map_import_initial_captures
+		WHERE project_id=? AND source_key=? AND item_key='initial-only'`,
+		f.project, doc.Source.Key).Scan(&initialID, &entryRev, &sourceRev); err != nil || initialID != omittedID || entryRev != 1 || sourceRev != 4 {
+		t.Fatalf("restore lost omitted creation authority: id=%q entry=%d source=%d err=%v", initialID, entryRev, sourceRev, err)
+	}
+	var first int64
+	if err := tx.QueryRowContext(ctx, `SELECT source_revision FROM project_map_import_first_captures
+		WHERE project_id=? AND source_key=? AND item_key=? AND entry_revision=2`,
+		f.project, doc.Source.Key, doc.Entries[0].SourceKey).Scan(&first); err != nil || first != 2 {
+		t.Fatalf("restore lost original capture: first=%d err=%v", first, err)
+	}
+	var recapturedEntryRevision int64
+	if err := tx.QueryRowContext(ctx, `SELECT entry_revision FROM project_map_import_approval_history
+		WHERE project_id=? AND source_key=? AND item_key=? AND source_revision=3`,
+		f.project, doc.Source.Key, doc.Entries[0].SourceKey).Scan(&recapturedEntryRevision); err != nil || recapturedEntryRevision != 2 {
+		t.Fatalf("restore lost source revision 3 approval for entry revision 2: entry=%d err=%v", recapturedEntryRevision, err)
 	}
 }
 

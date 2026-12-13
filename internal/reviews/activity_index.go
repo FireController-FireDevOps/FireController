@@ -234,31 +234,6 @@ func walkActivityIndexSource(ctx context.Context, q HistoryQuery, fn func(activi
 	return nil
 }
 
-func checkActivityIndex(ctx context.Context, conn *sql.Conn, version int) error {
-	if version == 0 {
-		return nil
-	}
-	for _, definition := range ActivityIndexSchemaSQL() {
-		parts := strings.Fields(definition)
-		var retained string
-		err := conn.QueryRowContext(ctx, `SELECT sql FROM sqlite_schema WHERE type=? AND name=?`, strings.ToLower(parts[1]), parts[2]).Scan(&retained)
-		if errors.Is(err, sql.ErrNoRows) {
-			return historyInconsistent()
-		}
-		if err != nil {
-			return err
-		}
-		if retained != strings.TrimSuffix(definition, ";") {
-			return historyInconsistent()
-		}
-	}
-	return ValidateActivityIndex(ctx, conn)
-}
-
-func backfillActivityIndex(ctx context.Context, conn *sql.Conn) error {
-	return walkActivityIndexSource(ctx, conn, func(r activityIndexRow) error { return activityIndexInsert(ctx, conn, r) })
-}
-
 // ValidateActivityIndex proves the signed current projection from immutable
 // retained records. Verification is maintenance, never part of an HTTP read.
 func ValidateActivityIndex(ctx context.Context, q HistoryQuery) error {

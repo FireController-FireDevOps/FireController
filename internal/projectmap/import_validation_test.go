@@ -272,38 +272,6 @@ func TestMapImportHTTPPreviewHashBindsInstanceAlone(t *testing.T) {
 	}
 }
 
-func TestMapImportMigratesActualVersionOneWithoutChangingExistingMap(t *testing.T) {
-	f := setupWithMapSchema(t, func(ctx context.Context, s *core.Store) error {
-		return s.EnsureSchema(ctx, "project_map", preSectionMigrations[:1]...)
-	})
-	created := f.create("before-upgrade", workstream())
-	before := f.read(created.ID)
-	if err := f.validate(); err != nil {
-		t.Fatal("v1 snapshot invalid", err)
-	}
-	if err := projectmap.EnsureSchema(context.Background(), f.store); err != nil {
-		t.Fatal(err)
-	}
-	var version string
-	if err := f.store.DB().QueryRow(`SELECT value FROM metadata WHERE key='schema:project_map'`).Scan(&version); err != nil || version != "12" {
-		t.Fatal("migration version", version, err)
-	}
-	if !reflect.DeepEqual(before, f.read(created.ID)) {
-		t.Fatal("v1 migration changed map data")
-	}
-	receipt := f.create("before-upgrade", workstream())
-	if receipt != created {
-		t.Fatal("migration lost old receipt")
-	}
-	if err := f.validate(); err != nil {
-		t.Fatal(err)
-	}
-	f.applyImport(f.previewImport(importDocument()), "after-upgrade")
-	if err := f.validate(); err != nil {
-		t.Fatal("new v2 source invalid", err)
-	}
-}
-
 func TestMapImportConcurrentNewKeysCreateOnlyOneSourceMapping(t *testing.T) {
 	synctest.Test(t, testMapImportConcurrentNewKeysCreateOnlyOneSourceMapping)
 }
@@ -836,18 +804,6 @@ func TestMapImportSnapshotRequiresActorOnlyForWrittenRevisions(t *testing.T) {
 	if err := f.validate(); err != nil {
 		t.Fatalf("provenance-only import should preserve a different entry author: %v", err)
 	}
-	// Replay the legitimate v4 history through the migration as well as
-	// snapshot validation. The manual actor on the provenance-only capture
-	// must not prevent reconstructing its approval.
-	if _, err := f.store.DB().Exec(`DROP TABLE project_map_import_latest_occurrences; DROP INDEX IF EXISTS project_map_import_membership_source_revision; DROP TABLE project_map_import_initial_captures; DROP TABLE project_map_import_first_captures; DROP TABLE project_map_import_source_proofs; DROP TABLE project_map_import_approval_history; DROP TABLE project_map_import_membership; DROP TABLE project_map_import_approvals; DROP INDEX project_map_entries_editorial_order; CREATE INDEX project_map_entries_editorial_order ON project_map_entries(project_id,archived,COALESCE(json_extract(state_json,'$.position'),0),id); UPDATE metadata SET value='4' WHERE key='schema:project_map'`); err != nil {
-		t.Fatal(err)
-	}
-	if err := projectmap.EnsureSchema(t.Context(), f.store); err != nil {
-		t.Fatalf("legitimate provenance and guarded update failed to migrate: %v", err)
-	}
-	if err := f.validate(); err != nil {
-		t.Fatalf("migrated provenance and guarded update failed snapshot validation: %v", err)
-	}
 	probe := doc
 	probe.Entries = append([]projectmap.ImportItem(nil), doc.Entries...)
 	probe.Entries[0].ExpectedRevision = 3
@@ -1232,45 +1188,7 @@ func TestReturningImportRequiresExactCanonicalApprovals(t *testing.T) {
 	}
 }
 
-func TestMapV9MigrationSeedsProofForRetainedImport(t *testing.T) {
-	f := setup(t)
-	first := f.previewImport(importDocument())
-	f.applyImport(first, "retained-proof-v8")
-	db := f.store.DB()
-	if _, err := db.ExecContext(t.Context(), `DROP TABLE project_map_import_latest_occurrences; DROP INDEX IF EXISTS project_map_import_membership_source_revision; DROP TABLE project_map_import_initial_captures; DROP TABLE project_map_import_first_captures; DROP TABLE project_map_import_source_proofs; UPDATE metadata SET value='8' WHERE key='schema:project_map'`); err != nil {
-		t.Fatal(err)
-	}
-	if err := projectmap.EnsureSchema(t.Context(), f.store); err != nil {
-		t.Fatal(err)
-	}
-	path := f.importPath() + "s/" + first.Document.Source.Key + "/history/1"
-	expect(t, f.call("GET", path, f.admin, "", nil), http.StatusOK)
-	if err := f.validate(); err != nil {
-		t.Fatal("upgraded snapshot lacks its retained source proof", err)
-	}
-}
-
-func TestMapV9MigrationRefusesMissingCanonicalIndexBeforeStamp(t *testing.T) {
-	f := setup(t)
-	db := f.store.DB()
-	if _, err := db.Exec(`DROP TABLE project_map_import_latest_occurrences; DROP INDEX IF EXISTS project_map_import_membership_source_revision; DROP TABLE project_map_import_initial_captures; DROP TABLE project_map_import_first_captures; DROP TABLE project_map_import_source_proofs;
-		DROP INDEX project_map_entries_editorial_order;
-		UPDATE metadata SET value='8' WHERE key='schema:project_map'`); err != nil {
-		t.Fatal(err)
-	}
-	var failure *core.Error
-	if err := projectmap.EnsureSchema(t.Context(), f.store); !errors.As(err, &failure) || failure.Code != "schema_invalid" {
-		t.Fatalf("v8 upgrade did not refuse the missing index: %v", err)
-	}
-	var stamp, v9Objects int
-	if err := db.QueryRow(`SELECT CAST(value AS INTEGER),
-		(SELECT count(*) FROM sqlite_schema WHERE name='project_map_import_source_proofs')
-		FROM metadata WHERE key='schema:project_map'`).Scan(&stamp, &v9Objects); err != nil || stamp != 8 || v9Objects != 0 {
-		t.Fatalf("failed upgrade changed the stamp or proof layout: stamp=%d new objects=%d err=%v", stamp, v9Objects, err)
-	}
-}
-
-func TestMapV9EditorialIndexFormattingMatchesBothValidators(t *testing.T) {
+func TestMapEditorialIndexFormattingMatchesBothValidators(t *testing.T) {
 	f := setup(t)
 	db := f.store.DB()
 	var canonical string
@@ -1553,29 +1471,12 @@ func TestMapImportFirstCaptureStillBindsWriterAfterProvenanceOnlyApproval(t *tes
 	}
 }
 
-func TestMapV9InstallsOnlyCanonicalApprovalEntryRevisionIndex(t *testing.T) {
+func TestMapStartupRequiresCanonicalApprovalEntryRevisionIndex(t *testing.T) {
 	f := setup(t)
 	f.applyImport(f.previewImport(importDocument()), "approval-index-baseline")
 	db := f.store.DB()
-	before := f.importState()
 	const object = "project_map_approval_entry_revision"
-	if _, err := db.Exec(`DROP INDEX project_map_approval_entry_revision;
- DROP TABLE project_map_import_latest_occurrences; DROP INDEX IF EXISTS project_map_import_membership_source_revision; DROP TABLE project_map_import_initial_captures; DROP TABLE project_map_import_first_captures;
- UPDATE metadata SET value='9' WHERE key='schema:project_map'`); err != nil {
-		t.Fatal(err)
-	}
-	if err := projectmap.EnsureSchema(t.Context(), f.store); err != nil {
-		t.Fatal("older v9 without the derived index could not start:", err)
-	}
-	var definition, version string
-	if err := db.QueryRow(`SELECT value FROM metadata WHERE key='schema:project_map'`).Scan(&version); err != nil || version != "12" {
-		t.Fatalf("startup did not upgrade the v9 fixture: version=%q err=%v", version, err)
-	}
-	if err := db.QueryRow(`SELECT sql FROM sqlite_schema WHERE name=?`, object).Scan(&definition); err != nil ||
-		!projectmap.SchemaDefinitionsMatch(definition, projectmap.ImportApprovalEntryRevisionIndexSchemaSQL()) ||
-		!reflect.DeepEqual(before, f.importState()) {
-		t.Fatalf("startup changed retained data or did not install the exact v9 index: %v", err)
-	}
+	var definition string
 	if _, err := db.Exec(`DROP INDEX project_map_approval_entry_revision;
  CREATE INDEX project_map_approval_entry_revision ON project_map_import_approval_history(project_id,source_key,item_key,source_revision,entry_revision)`); err != nil {
 		t.Fatal(err)
@@ -1590,15 +1491,15 @@ func TestMapV9InstallsOnlyCanonicalApprovalEntryRevisionIndex(t *testing.T) {
 	}
 }
 
-func TestMapV9RefusesMissingPredecessorOfImportWrittenRevision(t *testing.T) {
-	testMapV9RefusesMissingCapturePredecessor(t, false)
+func TestMapRefusesMissingPredecessorOfImportWrittenRevision(t *testing.T) {
+	testMapRefusesMissingCapturePredecessor(t, false)
 }
 
-func TestMapV9RefusesMissingPredecessorOfManualCapturedRevision(t *testing.T) {
-	testMapV9RefusesMissingCapturePredecessor(t, true)
+func TestMapRefusesMissingPredecessorOfManualCapturedRevision(t *testing.T) {
+	testMapRefusesMissingCapturePredecessor(t, true)
 }
 
-func testMapV9RefusesMissingCapturePredecessor(t *testing.T, manual bool) {
+func testMapRefusesMissingCapturePredecessor(t *testing.T, manual bool) {
 	t.Helper()
 	f := setup(t)
 	doc := importDocument()
@@ -1664,36 +1565,18 @@ func testMapV9RefusesMissingCapturePredecessor(t *testing.T, manual bool) {
 	if !reflect.DeepEqual(before, f.importState()) {
 		t.Fatal("missing predecessor changed durable state")
 	}
-	// The v8 predecessor did not have any of the three v9 derived approval indexes.
-	if _, err := db.Exec(`DROP TABLE project_map_import_latest_occurrences; DROP INDEX IF EXISTS project_map_import_membership_source_revision; DROP TABLE project_map_import_initial_captures; DROP TABLE project_map_import_first_captures; DROP TABLE project_map_import_source_proofs;
-		DROP INDEX project_map_approval_source_revision;
-		DROP INDEX project_map_approval_entry_revision;
-		DROP INDEX project_map_latest_approval_source_revision;
-		UPDATE metadata SET value='8' WHERE key='schema:project_map'`); err != nil {
-		t.Fatal(err)
-	}
-	var version, v9Objects int
-	if err := projectmap.EnsureSchema(t.Context(), f.store); err == nil {
-		t.Fatal("migration accepted a capture whose exact expected predecessor was missing")
-	}
-	if err := db.QueryRow(`SELECT CAST(value AS INTEGER),
-		(SELECT count(*) FROM sqlite_schema WHERE name IN ('project_map_import_source_proofs',
-			'project_map_approval_source_revision','project_map_approval_entry_revision','project_map_latest_approval_source_revision','project_map_import_first_captures'))
-		FROM metadata WHERE key='schema:project_map'`).Scan(&version, &v9Objects); err != nil || version != 8 || v9Objects != 0 {
-		t.Fatalf("failed migration changed the schema: version=%d v9 objects=%d err=%v", version, v9Objects, err)
-	}
 	if _, err := db.Exec(`INSERT INTO project_map_entry_history(project_id,entry_id,revision,state_json,actor_id,created_at)
 		VALUES(?,?,2,?,?,?)`, f.project, id, raw, actor, stamp); err != nil {
 		t.Fatal(err)
 	}
 	if err := projectmap.EnsureSchema(t.Context(), f.store); err != nil {
-		t.Fatal("restored real predecessor did not migrate", err)
+		t.Fatal("complete current schema failed startup", err)
 	}
 	var afterActor, afterState string
 	if err := db.QueryRow(`SELECT actor_id,state_json FROM project_map_entry_history
  WHERE project_id=? AND entry_id=? AND revision=3`, f.project, id).Scan(&afterActor, &afterState); err != nil ||
 		afterActor != captureActor || afterState != captureState {
-		t.Fatalf("seed rewrote the captured entry actor or state: %v", err)
+		t.Fatalf("startup modified the captured entry actor or state: %v", err)
 	}
 	if err := f.validate(); err != nil {
 		t.Fatal("snapshot refused a complete retained capture:", err)

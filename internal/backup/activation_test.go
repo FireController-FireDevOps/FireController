@@ -266,7 +266,7 @@ func TestActivationPreservesHistoryRotatesAccessAndReplaysReadOnly(t *testing.T)
 }
 
 func TestActivationRefusalsDoNotMutateRestore(t *testing.T) {
-	for _, kind := range []string{"wrong instance", "wrong fence", "used token", "short token", "oversized token", "nonascii token", "whitespace token", "public token", "symlink token", "marker", "unknown metadata", "unrevoked predecessor", "newer schema", "supported schema wrong layout", "canceled", "writer busy"} {
+	for _, kind := range []string{"wrong instance", "wrong fence", "used token", "short token", "oversized token", "nonascii token", "whitespace token", "public token", "symlink token", "marker", "unknown metadata", "unrevoked predecessor", "newer schema", "supported schema wrong layout", "missing review activity projection", "extra review activity projection", "empty review run order projection", "inconsistent review nonworker projection", "canceled", "writer busy"} {
 		t.Run(kind, func(t *testing.T) {
 			f := activationTestFixture(t)
 			in := f.request
@@ -308,6 +308,23 @@ func TestActivationRefusalsDoNotMutateRestore(t *testing.T) {
 				activationExec(t, f.dir, firstUnsupportedFixtureBaseVersion(t, f.source))
 			case "supported schema wrong layout":
 				activationExec(t, f.dir, `DROP INDEX workers_project_name`)
+			case "missing review activity projection":
+				activationExec(t, f.dir, `DROP TABLE review_activity_current; DROP TABLE review_activity_undated;
+ DELETE FROM metadata WHERE key='schema:review_activity_index'`)
+				want = "schema_unsupported"
+			case "extra review activity projection":
+				activationExec(t, f.dir, `INSERT INTO review_activity_current(project_id,kind,source,identity,pull_number,finish_seconds,finish_nanos,channel,classification)
+ SELECT id,'run','','fixture-extra',2,1,0,'cli','complete' FROM projects LIMIT 1`)
+				want = "schema_unsupported"
+			case "empty review run order projection":
+				activationExec(t, f.dir, `DELETE FROM review_delivery_child_candidates`)
+				want = "schema_unsupported"
+			case "inconsistent review nonworker projection":
+				if len(activationRows(t, f.dir)["review_nonworker_run_front"]) == 0 {
+					t.Fatal("fixture must contain retained nonworker front rows")
+				}
+				activationExec(t, f.dir, `DELETE FROM review_nonworker_run_front`)
+				want = "schema_unsupported"
 			case "canceled":
 				c, cancel := context.WithCancel(ctx)
 				cancel()

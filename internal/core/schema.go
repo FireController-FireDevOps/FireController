@@ -47,10 +47,51 @@ func (s *Store) EnsureSchemaWithBackfill(ctx context.Context, domain string, mig
 // historical layouts. It must not change version metadata, commit, roll back,
 // or perform external I/O. It also runs for current versions to reject ambiguous
 // layouts rather than silently treating their version stamp as sufficient proof.
-func (s *Store) EnsureSchemaWithCompatibility(ctx context.Context, domain string, migrations [][]string, compatibility func(context.Context, *sql.Conn, int) error, backfill func(context.Context, *sql.Conn) error) (resultErr error) {
+func (s *Store) EnsureSchemaWithCompatibility(ctx context.Context, domain string, migrations [][]string, compatibility func(context.Context, *sql.Conn, int) error, backfill func(context.Context, *sql.Conn) error) error {
 	if domain == "" || len(migrations) == 0 {
 		return Fail("schema_invalid", "A domain schema requires an identity and migrations.", 500)
 	}
+	return s.withSchemaTransaction(ctx, func(ctx context.Context, conn *sql.Conn, checkTransaction func() error) error {
+		key := "schema:" + domain
+		version, err := readDomainSchemaVersion(ctx, conn, key, len(migrations))
+		if err != nil {
+			return err
+		}
+		if compatibility != nil {
+			if err = mutationDeadlineError(ctx, time.Now()); err != nil {
+				return storageError(err)
+			}
+			if err = compatibility(ctx, conn, version); err != nil {
+				return NormalizeStorageError(err)
+			}
+		}
+		if err = checkTransaction(); err != nil {
+			return err
+		}
+		needsBackfill := version < len(migrations)
+		for _, migration := range migrations[version:] {
+			for _, statement := range migration {
+				if _, err = conn.ExecContext(ctx, statement); err != nil {
+					return storageError(err)
+				}
+			}
+			version++
+			if _, err = conn.ExecContext(ctx, "INSERT INTO metadata(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", key, strconv.Itoa(version)); err != nil {
+				return storageError(err)
+			}
+		}
+		if needsBackfill && backfill != nil {
+			if err = backfill(ctx, conn); err != nil {
+				return NormalizeStorageError(err)
+			}
+		}
+		return nil
+	})
+}
+
+// withSchemaTransaction applies the startup writer budget and keeps the exclusive
+// transaction out of the pool until its commit or rollback is known.
+func (s *Store) withSchemaTransaction(ctx context.Context, run func(context.Context, *sql.Conn, func() error) error) (resultErr error) {
 	deadline := time.Now().Add(s.schemaMigrationTimeout)
 	if parentDeadline, ok := ctx.Deadline(); ok && parentDeadline.Before(deadline) {
 		deadline = parentDeadline
@@ -136,38 +177,8 @@ func (s *Store) EnsureSchemaWithCompatibility(ctx context.Context, domain string
 		}
 		return Fail("storage_unavailable", "SQLite rolled back the startup schema transaction before it could commit.", 500)
 	}
-	key := "schema:" + domain
-	version, err := readDomainSchemaVersion(ctx, conn, key, len(migrations))
-	if err != nil {
+	if err = run(ctx, conn, checkTransaction); err != nil {
 		return err
-	}
-	if compatibility != nil {
-		if err = mutationDeadlineError(ctx, time.Now()); err != nil {
-			return storageError(err)
-		}
-		if err = compatibility(ctx, conn, version); err != nil {
-			return NormalizeStorageError(err)
-		}
-	}
-	if err = checkTransaction(); err != nil {
-		return err
-	}
-	needsBackfill := version < len(migrations)
-	for _, migration := range migrations[version:] {
-		for _, statement := range migration {
-			if _, err = conn.ExecContext(ctx, statement); err != nil {
-				return storageError(err)
-			}
-		}
-		version++
-		if _, err = conn.ExecContext(ctx, "INSERT INTO metadata(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", key, strconv.Itoa(version)); err != nil {
-			return storageError(err)
-		}
-	}
-	if needsBackfill && backfill != nil {
-		if err = backfill(ctx, conn); err != nil {
-			return NormalizeStorageError(err)
-		}
 	}
 	if err = checkTransaction(); err != nil {
 		return err

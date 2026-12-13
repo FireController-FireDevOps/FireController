@@ -11,12 +11,16 @@ import (
 	"github.com/benhook1013/FireController/internal/reviewprovider"
 )
 
-func TestSchedulingRequestRejectsExplicitNullWithFoldedKeys(t *testing.T) {
+func TestSchedulingRequestRequiresCanonicalNonNullCLIChoice(t *testing.T) {
 	for _, key := range []string{"automatic_cli", "AUTOMATIC_CLI", "Automatic_Cli"} {
 		var r SchedulingRequest
 		if err := json.Unmarshal([]byte(`{"expected_revision":1,"automatic_hosted":true,"`+key+`":null}`), &r); err == nil {
 			t.Errorf("accepted explicit null for %s", key)
 		}
+	}
+	var folded SchedulingRequest
+	if err := json.Unmarshal([]byte(`{"expected_revision":1,"automatic_hosted":true,"AUTOMATIC_CLI":false}`), &folded); err == nil {
+		t.Fatal("accepted a noncanonical CLI field name")
 	}
 	var omitted, disabled SchedulingRequest
 	if err := json.Unmarshal([]byte(`{"expected_revision":1,"automatic_hosted":true}`), &omitted); err != nil || omitted.AutomaticCLI != nil {
