@@ -96,9 +96,11 @@ func TestProjectHandleStartupKeepsLargeOpaqueIdentityInSQLite(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer reopened.Close()
-	var found bool
-	if err := reopened.DB().QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM project_handles h JOIN projects p ON h.project_id=p.id
- WHERE CAST(h.project_id AS BLOB)=CAST(printf('%.*c',?,'q')||? AS BLOB) AND h.handle='wide')`, prefixLength, suffix).Scan(&found); err != nil || !found {
-		t.Fatal("large opaque ID was not preserved by the normal startup", err)
+	var matchingBytes bool
+	var storedSize int
+	if err := reopened.DB().QueryRowContext(ctx, `SELECT CAST(h.project_id AS BLOB)=CAST(printf('%.*c',?,'q')||? AS BLOB),
+	length(CAST(h.project_id AS BLOB)) FROM project_handles h JOIN projects p ON h.project_id=p.id
+	WHERE h.handle='wide'`, prefixLength, suffix).Scan(&matchingBytes, &storedSize); err != nil || !matchingBytes || storedSize != prefixLength+len(suffix) {
+		t.Fatalf("large opaque ID was not preserved: same bytes=%t size=%d err=%v", matchingBytes, storedSize, err)
 	}
 }
