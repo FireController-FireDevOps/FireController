@@ -29,7 +29,10 @@ const schemaVersion = BaseSchemaVersion
 type OpenOption func(*storeOptions) error
 
 type storeOptions struct {
-	transactionContext     func(context.Context) context.Context
+	transactionContext        func(context.Context) context.Context
+	connectorEventCount       int
+	connectorPrincipalWaiters map[string]int
+
 	schemaMigrationTimeout time.Duration
 }
 

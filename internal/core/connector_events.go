@@ -745,7 +745,7 @@ func (s *Store) ConnectorWorkerAttentionWithLatest(ctx context.Context, sub Conn
 // commit that may give the worker attention, and a release function.
 func (s *Store) WatchConnectorWorker(principal, project, worker string) (<-chan struct{}, func(), error) {
 	scope := Scope{PrincipalID: principal, ProjectID: project, WorkerID: worker}
-	waiter, release, err := s.addEventWaiter(scope, messageNotificationTopic(scope, true, true))
+	waiter, release, err := s.addEventWaiterWithQuota(scope, messageNotificationTopic(scope, true, true), true)
 	if err != nil {
 		return nil, nil, err
 	}
