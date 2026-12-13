@@ -1,6 +1,6 @@
 # Permission reference
 
-Generated from [the permission table](https://github.com/FireController-FireDevOps/FireController/blob/89eeb000b282b1cebb082eea942ca6befbc9bf48/internal/permissions/table.go). Regenerate with `go generate ./internal/permissions`.
+Generated from [the permission table](https://github.com/FireController-FireDevOps/FireController/blob/50c56fee58c8f5392c20c1e94e1a13e01ee6832c/internal/permissions/table.go). Regenerate with `go generate ./internal/permissions`.
 
 The base level is the admission requirement. Any additional rule in the last column also applies in the circumstances it describes. An authenticated request may still require a bound worker, a valid resource selector or a supported transport. The [local API](local-api.md) and [remote MCP](remote-mcp.md) describe those contracts.
 
@@ -237,6 +237,7 @@ These rows cover classified Client, Private and Public registrations, including 
 | `POST /api/v1/projects/{project_id}/reviews/policy` | client | write | |
 | `POST /api/v1/projects/{project_id}/reviews/publications` | client | write | |
 | `POST /api/v1/projects/{project_id}/reviews/publications/{publication_id}/recovery` | client | write | |
+| `POST /api/v1/projects/{project_id}/reviews/pulls/{pull_number}/merge` | client | write | |
 | `POST /api/v1/projects/{project_id}/reviews/pulls/{pull_number}/scheduling` | client | write | |
 | `POST /api/v1/projects/{project_id}/reviews/queue-priority` | client | write | |
 | `POST /api/v1/projects/{project_id}/reviews/queue-sorting` | client | write | Establishing or changing a capability binding requires instance administration. For an installed capability marked manager-selectable, project management can authorize a new binding. |

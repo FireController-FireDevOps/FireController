@@ -118,7 +118,7 @@ Add an entry when Ben decides how something should behave. Keep it to: what the 
 
 ### B16 PR race scope follows changed packages and reverse dependencies
 
-- **Rule:** eligible PRs with a qualified base run race tests for changed Go packages and their transitive reverse dependencies. Unqualified selections fall back to full race. Every `develop` push and PR into `main` runs all twelve shards. The required `validate` check on a main-bound PR requires full race on its merge. [CI selection](https://github.com/FireController-FireDevOps/FireController/blob/89eeb000b282b1cebb082eea942ca6befbc9bf48/tools/ci/README.md#go-race-scope) defines eligibility.
+- **Rule:** eligible PRs with a qualified base run race tests for changed Go packages and their transitive reverse dependencies. Unqualified selections fall back to full race. Every `develop` push and PR into `main` runs all twelve shards. The required `validate` check on a main-bound PR requires full race on its merge. [CI selection](https://github.com/FireController-FireDevOps/FireController/blob/50c56fee58c8f5392c20c1e94e1a13e01ee6832c/tools/ci/README.md#go-race-scope) defines eligibility.
 - **Why:** isolated changes use fewer race runner-minutes while full race still gates `main` and catches unrelated packages on `develop`.
 - **Origin:** Ben approved the scope on 12 Dec 2026. This narrows the PR suite introduced in `9f6e2733f` and requires full race where the `01f2eda33` stand-in, `b2a6a10e3` website selection or `8e7b8e1c4` documentation selection could previously avoid it.
 - **Pinned by:** `tools/ci/test_go_tests.py` checks the two-tree reverse closure and fallback. `tools/ci/test_development_checks.py` exercises the required validation gate.
@@ -249,3 +249,21 @@ Add an entry when Ben decides how something should behave. Keep it to: what the 
 - **Rule.** When a [review lane](browser-experience.md) has a pending execution count and no current status, adjudication or fixes label, the first line shows the awaiting-result count and the second line shows the round allowance and its details.
 - **Origin.** Ben, 13 Dec 2026.
 - **Pinned by.** `webapp/src/review-three-line-pill.test.tsx` checks a verified Hosted request after it starts running.
+
+### Back from PR review history resumes the queue's reading position
+
+- **Rule.** A fresh load, reload or explicit link follows the [review queue fragment](browser-experience.md#refresh-and-reading-position). Back and Forward keep the position saved for that history entry.
+- **Origin.** Ben, 13 Dec 2026.
+- **Pinned by.** `TestPackagedBrowserSmoke`, at `review-history-back-scroll` and `reload-head-position`.
+
+### The queue merge control follows GitHub state after reviews close
+
+- **Rule.** A project writer can merge a clean queued PR or arm and disarm GitHub auto-merge after its [review closes](review-workspace.md). The control applies to every base branch. A merged row displays a disabled result.
+- **Origin.** Ben, 13 Dec 2026.
+- **Pinned by.** `TestPullMergeRouteRequiresWriteAndClosedReviews`, `TestPullMergePersistsSourceAndFallsBackOnlyWhenClean` and `webapp/src/review-scheduling.test.tsx`.
+
+### A running Hosted review survives source movement
+
+- **Rule.** A confirmed running review stays visible on its original head through parent movement, head movement, restart and local abandonment. A readable result or proven provider stop replaces its pill. A running check with a late result is informational. A validated late result earns its granted round and contributes to taper even after restacking, with one credit for an original request and its replacement.
+- **Origin.** Ben, 13 Dec 2026, after FireController PR #174.
+- **Pinned by.** `TestStuckHostedActiveAlertsAfterAnHour`, `TestRecoverHostedUnpublishedTriggerSupersededByNewHead`, `TestExternalHostedAbandonedLateOriginalHeadPreservedOnce` and the abandoned Hosted attempt case in `webapp/src/review-three-line-pill.test.tsx`.
