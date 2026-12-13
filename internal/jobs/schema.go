@@ -318,6 +318,24 @@ func matchJobsDDL(actual, expected string) bool {
 	return strings.TrimSpace(actual) == strings.TrimSpace(expected)
 }
 
+// ValidateUninstalledJobsSchema checks the same namespace reserved by current
+// startup, independent of the SQLite object's type or owning table.
+func ValidateUninstalledJobsSchema(ctx context.Context, q assignmentSchemaReader) error {
+	names := make([]any, 0, len(currentJobsSchema))
+	for _, object := range currentJobsSchema {
+		names = append(names, object.Name)
+	}
+	placeholders := strings.TrimSuffix(strings.Repeat("?,", len(names)), ",")
+	var occupied bool
+	if err := q.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name COLLATE NOCASE IN ("+placeholders+"))", names...).Scan(&occupied); err != nil {
+		return err
+	}
+	if occupied {
+		return core.Fail("schema_invalid", "An unstamped jobs schema already has storage objects.", 500)
+	}
+	return nil
+}
+
 func ValidateCurrentJobsSchema(ctx context.Context, q assignmentSchemaReader) error {
 	if err := core.ValidateSchemaObjects(ctx, q, "jobs", currentJobsSchema, matchJobsDDL); err != nil {
 		return err

@@ -316,6 +316,13 @@ func activationSummary(status RecoveryStatus) ActivationSummary {
 }
 
 func validateActivationReviewProjections(ctx context.Context, tx *sql.Tx, versions map[string]int) error {
+	if err := reviews.ValidateDeliveryQueueReadiness(ctx, tx); err != nil {
+		var failure *core.Error
+		if checkContext(ctx) == nil && errors.As(err, &failure) && failure.Code == "schema_unsupported" {
+			return failure
+		}
+		return unavailable()
+	}
 	for _, projection := range []struct {
 		domain   string
 		validate func(context.Context, reviews.HistoryQuery) error
