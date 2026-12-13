@@ -418,6 +418,46 @@ func TestBootRetainsAndReportsThePreviousStartAcrossClockRollback(t *testing.T) 
 	}
 }
 
+func TestBootCountsRecentUncleanStartsAcrossCleanRestarts(t *testing.T) {
+	f := setup(t)
+	ctx := t.Context()
+	now := time.Date(2026, 12, 4, 10, 0, 0, 0, time.UTC)
+	record := func(offset time.Duration, clean bool) *instancehealth.Boot {
+		t.Helper()
+		at := now.Add(offset)
+		boot, err := instancehealth.RecordBoot(ctx, f.store, at, instancehealth.BootServing)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if clean {
+			if err := boot.CleanShutdown(ctx, at); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return boot
+	}
+	record(-time.Hour-time.Minute, false)
+	record(-time.Hour, false)
+	record(-59*time.Minute, false)
+	for i := range 18 {
+		record(time.Duration(i-30)*time.Minute, true)
+	}
+	record(-time.Minute, false)
+	current := record(0, false)
+	for range 2 {
+		if err := current.ReportPrevious(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var count int
+	var severity, detail string
+	if err := f.store.DB().QueryRowContext(ctx,
+		"SELECT count(*),coalesce(min(severity),''),coalesce(min(detail),'') FROM instance_health_issues WHERE kind='unclean_restart' AND state='open'",
+	).Scan(&count, &severity, &detail); err != nil || count != 1 || severity != "critical" || !strings.Contains(detail, "3 unclean starts in the last hour") {
+		t.Fatal("the retained window should open one critical restart issue for three previous unclean starts", count, severity, detail, err)
+	}
+}
+
 func TestOffsiteBackupKeepsOneEpisodeThroughUnavailableReports(t *testing.T) {
 	f := setup(t)
 	now := time.Date(2026, 12, 4, 10, 0, 0, 0, time.UTC)

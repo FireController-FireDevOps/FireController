@@ -96,9 +96,9 @@ func (b *Boot) ReportPrevious(ctx context.Context) error {
 		}
 		var recent int
 		if err = tx.QueryRowContext(ctx, `
-			SELECT count(*) FROM (SELECT clean_shutdown FROM instance_boots
-			WHERE instance_id=? AND rowid<(SELECT rowid FROM instance_boots WHERE id=?) AND started_at>=?
-			ORDER BY started_at DESC,rowid DESC LIMIT 20) WHERE clean_shutdown=0`,
+			SELECT count(*) FROM instance_boots
+			WHERE instance_id=? AND rowid<(SELECT rowid FROM instance_boots WHERE id=?)
+			AND started_at>=? AND clean_shutdown=0`,
 			b.store.InstanceID(), b.id, stamp(b.started.Add(-crashLoopWindow))).Scan(&recent); err != nil {
 			return err
 		}
