@@ -10,9 +10,12 @@ ACTIONLINT ?= $(GO) run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
 .PHONY: check check-steps workflow-check ci-selection-check fmt-check test test-race test-changed vet build docs-check browser-check browser-build smoke browser-smoke
 
 MACHINE_LOCK := python3 tools/ci/machine_lock.py run --
+# GNU Make runs recursive recipe lines even with -n. Keep the submake for its
+# preview, but do not run the lock wrapper in that mode.
+CHECK_MACHINE_LOCK = $(if $(findstring n,$(filter-out --%,$(firstword $(MAKEFLAGS)))),,$(MACHINE_LOCK))
 
 check:
-	$(MACHINE_LOCK) $(MAKE) check-steps
+	$(CHECK_MACHINE_LOCK) $(MAKE) check-steps
 
 check-steps: workflow-check ci-selection-check browser-check fmt-check test docs-check
 
@@ -27,8 +30,14 @@ ci-selection-check:
 fmt-check:
 	@files="$$($(GOFMT) -l cmd internal tools)" || exit $$?; if [ -n "$$files" ]; then printf '%s\n' "$$files"; exit 1; fi
 
+# check-steps already runs test in the locked submake. Share that execution
+# when both public goals are requested, regardless of their order.
+ifneq ($(filter check,$(MAKECMDGOALS)),)
+test: check
+else
 test: test-race
 	$(MAKE) vet
+endif
 
 test-race:
 	$(GO) test -race -p=2 -timeout='$(GO_TEST_TIMEOUT)' -run '$(GO_TEST_RUN)' $(GO_TEST_PACKAGES)
