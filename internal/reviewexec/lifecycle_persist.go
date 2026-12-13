@@ -25,9 +25,11 @@ const (
 )
 
 type lifecycleSnapshot struct {
-	Version int
-	SavedAt time.Time
-	Entries []lifecycleSnapshotEntry
+	Version         int
+	SavedAt         time.Time
+	Entries         []lifecycleSnapshotEntry
+	CIPushes        map[ciPushKey]time.Time
+	CITimingSamples []ciTimingSample
 }
 
 type lifecycleSnapshotEntry struct {
@@ -75,6 +77,22 @@ func (s *lifecycleSchedule) restore(path string) int {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if len(snapshot.CIPushes) <= ciPushCapacity {
+		for key, at := range snapshot.CIPushes {
+			if !at.IsZero() && !at.After(now) && now.Sub(at) <= ciPushMaxAge {
+				s.rememberCIPush(key, at)
+			}
+		}
+	}
+	if len(snapshot.CITimingSamples) <= ciTimingCapacity {
+		for _, sample := range snapshot.CITimingSamples {
+			if sample.Key.Repository > 0 && sha.MatchString(sample.Head) && !sample.StartedAt.IsZero() &&
+				sample.FinishedAt.After(sample.StartedAt) && !sample.FinishedAt.After(now) &&
+				now.Sub(sample.FinishedAt) <= ciTimingSampleAge && sample.FinishedAt.Sub(sample.StartedAt) <= ciTimingSampleAge {
+				s.rememberCITiming(sample)
+			}
+		}
+	}
 	restored := 0
 	for _, e := range snapshot.Entries {
 		if e.Project == "" || e.Number <= 0 || e.Head == "" {
@@ -124,6 +142,19 @@ func (s *lifecycleSchedule) save(path string) error {
 	}
 	s.mu.Lock()
 	snapshot := lifecycleSnapshot{Version: lifecycleSnapshotVersion, SavedAt: s.options.Now()}
+	for key, at := range s.ciPushes {
+		if snapshot.SavedAt.Sub(at) <= ciPushMaxAge {
+			if snapshot.CIPushes == nil {
+				snapshot.CIPushes = make(map[ciPushKey]time.Time)
+			}
+			snapshot.CIPushes[key] = at
+		}
+	}
+	for _, sample := range s.ciTimingSamples {
+		if snapshot.SavedAt.Sub(sample.FinishedAt) <= ciTimingSampleAge {
+			snapshot.CITimingSamples = append(snapshot.CITimingSamples, sample)
+		}
+	}
 	for k, d := range s.due {
 		if len(snapshot.Entries) == lifecycleSnapshotMax {
 			break

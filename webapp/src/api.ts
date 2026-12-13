@@ -1024,7 +1024,14 @@ function validObservationHealth(value: unknown): boolean {
     (value.ci_gate_state === undefined ||
       ['unknown', 'pending', 'success', 'failure', 'not_required'].includes(value.ci_gate_state)) &&
     (value.ci_failed_checks === undefined ||
-      (value.ci_required_checks !== undefined && value.ci_failed_checks <= value.ci_required_checks))
+      (value.ci_required_checks !== undefined && value.ci_failed_checks <= value.ci_required_checks)) &&
+    (value.ci_timing === undefined ||
+      (value.ci_gate_state === 'pending' &&
+        (value.ci_timing.started_at === undefined
+          ? timestamp(value.ci_timing.queued_at) && value.ci_timing.typical_seconds === undefined
+          : timestamp(value.ci_timing.started_at) &&
+            value.ci_timing.queued_at === undefined &&
+            (value.ci_timing.typical_seconds === undefined || value.ci_timing.typical_seconds > 0))))
   );
 }
 function validObserver(value: unknown): boolean {
@@ -3628,7 +3635,10 @@ export class Api {
     const headers = this.headers(instanceId, worker);
     if (inboxOriginReadPath(path, this.projectRoute(''))) headers.set('X-FC-Inbox-Origin', 'controller-v1');
     if (path.startsWith(this.projectRoute('reviews/'))) headers.set('X-FC-Review-Start', 'v2');
-    if (path.startsWith(this.projectRoute('reviews/queue') + '?')) headers.set('X-FC-Queue-Topology', 'v1');
+    if (path.startsWith(this.projectRoute('reviews/queue') + '?')) {
+      headers.set('X-FC-Queue-Topology', 'v1');
+      headers.set('X-FC-CI-Timing', 'v1');
+    }
     if (path.startsWith(this.projectRoute('reviews/rounds/progress') + '?'))
       headers.set('X-FC-Review-Fix-Status', 'v2');
     return headers;

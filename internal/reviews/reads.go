@@ -58,6 +58,8 @@ func queue(store *core.Store, health ...ObservationHealthReader) http.HandlerFun
 		if query.Get("include_observation") != "true" {
 			selectedHealth = nil
 		}
+		timing := r.Header.Values("X-FC-CI-Timing")
+		includeTiming := len(timing) == 1 && timing[0] == "v1"
 		if len(r.URL.RawQuery) > 4096 {
 			core.WriteError(w, validationError("The query exceeds its bounded size."))
 			return
@@ -86,6 +88,9 @@ func queue(store *core.Store, health ...ObservationHealthReader) http.HandlerFun
 			}
 			if query.Get("include_ci_counts") != "true" {
 				omitCICounts(response.Items)
+			}
+			if !includeTiming {
+				omitCITiming(response.Items)
 			}
 			core.WriteJSON(w, http.StatusOK, response)
 			return
@@ -209,6 +214,9 @@ func queue(store *core.Store, health ...ObservationHealthReader) http.HandlerFun
 		}
 		if query.Get("include_ci_counts") != "true" {
 			omitCICounts(response.Items)
+		}
+		if !includeTiming {
+			omitCITiming(response.Items)
 		}
 		core.WriteJSON(w, http.StatusOK, response)
 	}

@@ -59,6 +59,7 @@ func (e *Engine) HintGitHub(ctx context.Context, hint githubhook.Hint) error {
 		capability   string
 	}
 	var matches []match
+	var configuredRepository bool
 	err := e.readAdmission(ctx, func(ctx context.Context, tx *sql.Tx) error {
 		rows, err := tx.QueryContext(ctx, `SELECT p.id,c.body_json FROM projects p JOIN review_execution_config c ON c.project_id=p.id AND c.revision=(SELECT MAX(current.revision) FROM review_execution_config current WHERE current.project_id=p.id) WHERE p.github_repository_id=? ORDER BY p.id LIMIT 65`, hint.RepositoryID)
 		if err != nil {
@@ -92,6 +93,7 @@ func (e *Engine) HintGitHub(ctx context.Context, hint githubhook.Hint) error {
 			return err
 		}
 		rows.Close()
+		configuredRepository = len(projects) != 0
 		for _, p := range projects {
 			if len(p.c.Queue) == 0 {
 				continue
@@ -190,6 +192,9 @@ func (e *Engine) HintGitHub(ctx context.Context, hint githubhook.Hint) error {
 	}
 	// Admission is complete. Mutate both kinds of demand under one lock,
 	// including watches of PRs that are not enrolled in the lifecycle queue.
+	if received := githubhook.ReceivedPushAt(ctx); configuredRepository && !received.IsZero() {
+		s.rememberCIPush(ciPushKey{hint.RepositoryID, hint.BranchRef, hint.HeadSHA}, received)
+	}
 	s.hintCIWatchesLocked(hint)
 	for _, match := range matches {
 		due := s.due[match.key]

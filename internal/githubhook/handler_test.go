@@ -166,7 +166,14 @@ func TestNormalizedEvents(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			var got []Hint
-			h := mustHandler(t, func(_ context.Context, h Hint) error { got = append(got, h); return nil })
+			var pushed time.Time
+			now := time.Unix(1797206400, 0).UTC()
+			h := mustHandler(t, func(ctx context.Context, h Hint) error {
+				got = append(got, h)
+				pushed = ReceivedPushAt(ctx)
+				return nil
+			})
+			h.now = func() time.Time { return now }
 			w := serve(h, tc.event, tc.body, testDelivery)
 			if tc.hint == nil {
 				if w.Code != 204 || len(got) != 0 {
@@ -176,6 +183,10 @@ func TestNormalizedEvents(t *testing.T) {
 			}
 			if w.Code != 202 || len(got) != 1 || !reflect.DeepEqual(got[0], *tc.hint) {
 				t.Fatalf("status=%d hint=%+v want=%+v", w.Code, got, tc.hint)
+			}
+			if wantPushTime := tc.event == "push" && tc.hint.HeadSHA != ""; wantPushTime != pushed.Equal(now) ||
+				!wantPushTime && !pushed.IsZero() {
+				t.Fatalf("push receipt=%v want timestamp=%v", pushed, wantPushTime)
 			}
 		})
 	}

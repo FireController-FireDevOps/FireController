@@ -119,6 +119,7 @@ type lifecycleDue struct {
 	ciCommit                                           string
 	ciGateRef, ciGateState                             string
 	ciRequiredChecks, ciFailedChecks                   int64
+	ciTiming                                           ciTimingWindow
 	// ciRequiredNames lists the required check contexts the current verdict
 	// was judged on, each followed by a NUL ("" when unknown; "\x00" for
 	// none), keeping lifecycleDue comparable. Webhook admission uses them to
@@ -166,6 +167,8 @@ type lifecycleSchedule struct {
 	mu                           sync.Mutex
 	lanes                        [2]lifecycleLaneSchedule
 	due                          map[lifecycleKey]lifecycleDue
+	ciPushes                     map[ciPushKey]time.Time
+	ciTimingSamples              []ciTimingSample
 	accounts                     map[string]lifecycleAccount
 	options                      LifecycleSyncOptions
 }
@@ -657,6 +660,10 @@ func (s *lifecycleSchedule) finish(target lifecycleTarget, state, head string, c
 			due.ciCommit = target.due.ciCommit
 			due.ciGateRef, due.ciGateState = target.due.ciGateRef, target.due.ciGateState
 			due.ciRequiredChecks, due.ciFailedChecks = target.due.ciRequiredChecks, target.due.ciFailedChecks
+			due.ciTiming = target.due.ciTiming
+			if !due.ciTiming.FinishedAt.IsZero() {
+				s.rememberCITiming(ciTimingSample{due.ciTiming.Key, head, due.ciTiming.StartedAt, due.ciTiming.FinishedAt})
+			}
 			due.ciRequiredNames = target.due.ciRequiredNames
 			due.ciCheckedAt, due.ciError = target.due.ciCheckedAt, target.due.ciError
 		}

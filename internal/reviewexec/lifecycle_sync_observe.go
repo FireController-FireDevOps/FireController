@@ -217,6 +217,7 @@ func (e *Engine) observeLifecycle(ctx context.Context, target lifecycleTarget, s
 		ciReason = "ci_reader_unavailable"
 		target.due.ciGateRef, target.due.ciGateState = "", ""
 		target.due.ciRequiredChecks, target.due.ciFailedChecks = 0, 0
+		target.due.ciTiming = ciTimingWindow{}
 		target.due.ciRequiredNames = ""
 		ciCtx, ciCancel := context.WithTimeout(ctx, reviewprovider.CIObservationTimeout)
 		ciCtx = reviewprovider.WithGitHubDispatchBudget(ciCtx, ctx)
@@ -260,6 +261,13 @@ func (e *Engine) observeLifecycle(ctx context.Context, target lifecycleTarget, s
 				ciState, ciReason = "pending", "ci_required_check_awaiting_workflow"
 			}
 			target.due.ciGateState = ciState
+			if ciState == "pending" || observation.State == "satisfied" {
+				target.due.ciTiming = requiredCITiming(target.project, observation)
+				target.due.ciTiming.Fingerprint = target.fingerprint
+				if target.due.ciTiming.CanQueue && pull.HeadRepositoryID == target.repository && pull.HeadRef != "" {
+					target.due.ciTiming.Push = ciPushKey{pull.HeadRepositoryID, pull.HeadRef, head}
+				}
+			}
 			if shared != nil {
 				sharedItem, sharedValid = lifecycleCIWatchItem(target.project, observation)
 			}

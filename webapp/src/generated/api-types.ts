@@ -612,6 +612,12 @@ export interface ReviewRunCounts {
   manual: number;
 }
 
+export interface ReviewCITiming {
+  queued_at?: string;
+  started_at?: string;
+  typical_seconds?: number;
+}
+
 export interface ReviewPullObservationHealth {
   state: 'not_enrolled'|'unavailable'|'waiting'|'current'|'comparison_changed'|'overdue'|'retrying';
   checked_at?: string;
@@ -624,6 +630,7 @@ export interface ReviewPullObservationHealth {
   ci_error?: string;
   ci_required_checks?: number;
   ci_failed_checks?: number;
+  ci_timing?: ReviewCITiming;
   hosted_checked_at?: string;
   hosted_error?: string;
 }
@@ -1296,6 +1303,7 @@ export const apiShapes = {
   ReviewAttemptSummary: { source_attempt_id: 's', channel: 's', head_sha: 's', state: 's', started_at: 's', finished_at: 's', duration_seconds: '~i', source_run_id: 's', trigger_id: 's', provider_review_id: 's', reason: '?s' },
   ReviewAttempts: { project_id: 's', revision: 'i', snapshot_id: 's', source: 's', observed_at: 's', recorded_at: 's', items: '[]@ReviewAttemptItem', cursor: '?s', has_more: 'b' },
   ReviewAutoMerge: { method: 's', enabled_by: 's', enabled_at: '?s' },
+  ReviewCITiming: { queued_at: '?s', started_at: '?s', typical_seconds: '?i' },
   ReviewCancelledWait: { baseline_attempt_id: 's', head_sha: 's', cancelled_at: 's' },
   ReviewFinding: { operational_proof: '?@ReviewOperationalProof', route: '?@ReviewFindingRoute', source_finding_id: 's', title: 's', detail: 's', severity: 's', disposition: 's', decision_reason: 's', actor: 's', decided_at: 's', fix_sha: 's', proof_note: 's', resolved_at: 's', display_severity: '?s' },
   ReviewFindingRoute: { id: 's', target_pull_number: 'i', revision: 'i', state: 's', disposition: 's', reason: 's', actor: 's', decided_at: 's', fix_sha: 's', proof_note: 's', fixed_at: 's' },
@@ -1313,7 +1321,7 @@ export const apiShapes = {
   ReviewProgressItem: { pull_number: 'i', channels: '[]@ReviewRoundProgress', incoming_routes_pending: '?i' },
   ReviewPull: { project_id: 's', revision: 'i', snapshot_id: 's', source: 's', observed_at: 's', recorded_at: 's', pull: '@ReviewPullSummary' },
   ReviewPullDiff: { files: 'i', additions: 'i', deletions: 'i' },
-  ReviewPullObservationHealth: { state: 's', checked_at: '?s', last_success_at: '?s', next_check_at: '?s', error: '?s', ci_checked_at: '?s', ci_gate_state: '?s', ci_gate_ref: '?s', ci_error: '?s', ci_required_checks: '?i', ci_failed_checks: '?i', hosted_checked_at: '?s', hosted_error: '?s' },
+  ReviewPullObservationHealth: { state: 's', checked_at: '?s', last_success_at: '?s', next_check_at: '?s', error: '?s', ci_checked_at: '?s', ci_gate_state: '?s', ci_gate_ref: '?s', ci_error: '?s', ci_required_checks: '?i', ci_failed_checks: '?i', ci_timing: '?@ReviewCITiming', hosted_checked_at: '?s', hosted_error: '?s' },
   ReviewPullStackWait: { channel: 's', pull_number: 'i', reason: 's' },
   ReviewPullSummary: { priority: '?b', parent_pull_number: '?i', parent_base_moved: '?b', stack_waits: '?[]@ReviewPullStackWait', review_size: '?@ReviewSize', merge_status: '?@ReviewMergeStatus', observation: '?@ReviewPullObservationHealth', queue_position: '?i', diff: '?@ReviewPullDiff', is_draft: '?b', merged_at: '?s', closed_at: '?s', number: 'i', title: 's', state: 's', head_sha: 's', base_ref: 's', base_sha: 's', ci_state: 's', mergeability: 's', complete: 'b', run_count: 'i', run_counts: '@ReviewRunCounts', attempt_count: 'i', recent_runs: '[]@ReviewRunSummary', latest_attempts: '[]@ReviewAttemptSummary' },
   ReviewQueue: { observer: '?@ReviewObserverHealth', head_position: '?i', project_id: 's', configured: 'b', revision: 'i', snapshot_id: 's', source: 's', observed_at: 's', recorded_at: 's', items: '[]@ReviewPullSummary', cursor: '?s', has_more: 'b' },
@@ -1421,6 +1429,7 @@ export interface ApiShapeTypes {
   ReviewAttemptSummary: ReviewAttemptSummary;
   ReviewAttempts: ReviewAttempts;
   ReviewAutoMerge: ReviewAutoMerge;
+  ReviewCITiming: ReviewCITiming;
   ReviewCancelledWait: ReviewCancelledWait;
   ReviewFinding: ReviewFinding;
   ReviewFindingRoute: ReviewFindingRoute;

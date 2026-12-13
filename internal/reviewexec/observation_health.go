@@ -96,15 +96,23 @@ func (e *Engine) ObservationHealth(ctx context.Context, project string, pulls []
 		}
 		h.State = "unavailable"
 		if running {
+			now := s.options.Now()
 			s.mu.Lock()
 			due := s.due[lifecycleKey{project, pull.Number}]
-			account := s.accounts[e.capabilities[c.CapabilityID].Provider+"\x00"+e.capabilities[c.CapabilityID].Account]
+			capability := e.capabilities[c.CapabilityID]
+			account := s.accounts[capability.Provider+"\x00"+capability.Account]
+			sameComparison := due.ciHead == pull.HeadSHA && due.ciBaseSHA == pull.BaseSHA && due.ciBaseRef == pull.BaseRef
+			var timing *reviews.CITiming
+			if sameComparison && due.ciGateState == "pending" && pull.State == "open" && !pull.ParentBaseMoved &&
+				due.ciTiming.Fingerprint == capability.Fingerprint {
+				timing = s.ciTimingForDisplay(due.ciTiming, pull.HeadSHA, now)
+			}
 			s.mu.Unlock()
-			now := s.options.Now()
 			h = reviews.PullObservationHealth{State: "waiting", CheckedAt: observationTime(due.checkedAt), LastSuccessAt: observationTime(due.successAt), NextCheckAt: observationTime(due.next), Error: due.lastErrorCode, HostedCheckedAt: observationTime(due.hostedCheckedAt), HostedError: due.hostedError}
-			if due.ciHead == pull.HeadSHA && due.ciBaseSHA == pull.BaseSHA && due.ciBaseRef == pull.BaseRef {
+			if sameComparison {
 				h.CIGateRef, h.CIGateState = due.ciGateRef, due.ciGateState
 				h.CIRequiredChecks, h.CIFailedChecks = due.ciRequiredChecks, due.ciFailedChecks
+				h.CITiming = timing
 				h.CICheckedAt, h.CIError = observationTime(due.ciCheckedAt), due.ciError
 			}
 			if h.Error == "" {

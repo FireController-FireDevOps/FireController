@@ -443,6 +443,9 @@
     flex: 1 1 18%;
   }
 }
+.review-ci-timing-sizer {
+  display: none;
+}
 @media (max-width: 650px) {
   .review-pull-facts {
     flex-wrap: wrap;
@@ -462,6 +465,27 @@
   }
   .review-pull-facts > :is(.badge, .review-merged-age):first-child:nth-last-child(1 of .badge, .review-merged-age) {
     border-radius: 6px;
+  }
+  .review-pull-facts > .review-ci-timed {
+    position: relative;
+    white-space: nowrap;
+  }
+  .review-pull-facts > .review-ci-timed[data-tone="working"]::before {
+    visibility: hidden;
+    animation: none;
+  }
+  .review-ci-timing-sizer {
+    display: inline;
+    visibility: hidden;
+    user-select: none;
+  }
+  .review-ci-timing-label {
+    position: absolute;
+    inset: 0 2px;
+    align-content: center;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    font-size: 0.9em;
   }
 }
 

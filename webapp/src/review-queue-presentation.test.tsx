@@ -1606,6 +1606,38 @@ describe('retained CI explanation', () => {
     expect(html).toContain('review-ci review-fact-pending');
   });
 
+  it('shows current queued and running durations and omits an exhausted or unavailable estimate', () => {
+    const value: ReviewPullSummary = {
+      ...pull(7),
+      ci_state: 'pending',
+      observation: {
+        state: 'current',
+        ci_gate_ref: 'main',
+        ci_gate_state: 'pending',
+        ci_error: 'ci_required_checks_pending',
+        ci_timing: { queued_at: '2026-10-28T12:09:00Z' },
+      },
+    };
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(new Date('2026-10-28T12:12:00Z'));
+      expect(markup(<ReviewPullFacts pull={value} />)).toContain('review-ci-timing-label">CI queued 3m · main');
+      if (!value.observation) throw new Error('missing test fixture observation');
+      value.observation.ci_timing = { started_at: '2026-10-28T12:00:00Z', typical_seconds: 1200 };
+      expect(markup(<ReviewPullFacts pull={value} />)).toContain('review-ci-timing-label">CI 12m · ~8m left · main');
+      vi.setSystemTime(new Date('2026-10-28T12:20:00Z'));
+      expect(markup(<ReviewPullFacts pull={value} />)).toContain('review-ci-timing-label">CI 20m · main');
+      delete value.observation.ci_timing.typical_seconds;
+      vi.setSystemTime(new Date('2026-10-28T12:12:00Z'));
+      expect(markup(<ReviewPullFacts pull={value} />)).toContain('review-ci-timing-label">CI 12m · main');
+      expect(markup(<ReviewPullFacts pull={{ ...value, parent_base_moved: true }} />)).not.toContain(
+        'review-ci-timing-label',
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it.each([
     'ci_provider_unavailable',
     'ci_provider_rate_limited',
