@@ -406,7 +406,7 @@ func (f *requestFailure) consentError() error {
 }
 
 func (s *Server) validResource(value string) bool {
-	return value == s.resource || value == s.resource+"/"
+	return value == s.resource
 }
 
 func validS256Challenge(value string) bool {

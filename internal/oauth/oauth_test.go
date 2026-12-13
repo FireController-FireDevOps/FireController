@@ -340,6 +340,33 @@ func TestAuthorizationCodeFlowIssuesAWorkerBoundConnector(t *testing.T) {
 	}
 }
 
+func TestRefreshRetainsEligibleWorkerAtAdvertisedResource(t *testing.T) {
+	f := newFixture(t)
+	client := f.register(`{"redirect_uris":["https://client.test/cb"],"token_endpoint_auth_method":"none"}`)["client_id"].(string)
+	selection := `[{"project_id":"managed","worker_id":"agent","access":"read"}]`
+	code := redirectParams(t, f.decide(authorizeQuery(client, nil), "approve", selection, true)).Get("code")
+	w := f.token(url.Values{"grant_type": {"authorization_code"}, "code": {code},
+		"client_id": {client}, "redirect_uri": {"https://client.test/cb"}, "code_verifier": {verifier}, "resource": {origin + "/mcp"}})
+	if w.Code != http.StatusOK {
+		t.Fatal("ordinary code exchange failed", w.Code)
+	}
+	old := decode(t, w)["refresh_token"].(string)
+	w = f.token(url.Values{"grant_type": {"refresh_token"}, "refresh_token": {old}, "client_id": {client}, "resource": {origin + "/mcp"}})
+	if w.Code != http.StatusOK {
+		t.Fatal("ordinary refresh failed", w.Code)
+	}
+	next := decode(t, w)
+	if next["refresh_token"] == old {
+		t.Fatal("refresh token did not rotate")
+	}
+	request := httptest.NewRequest(http.MethodPost, origin+"/mcp", nil)
+	request.Header.Set("Authorization", "Bearer "+next["access_token"].(string))
+	access, _, err := f.store.AuthenticateConnector(request)
+	if err != nil || len(access.Bindings) != 1 || access.Bindings[0].ProjectID != "managed" || access.Bindings[0].WorkerID != "agent" {
+		t.Fatal("ordinary rotated access did not retain the eligible worker")
+	}
+}
+
 func TestRefreshScopeKeepsOriginalGrant(t *testing.T) {
 	for _, scope := range []string{"", scopeName} {
 		if !validRefreshScope(scope) {
