@@ -138,7 +138,7 @@ func healthDefinitions() []definition {
 		return schema
 	}
 	return []definition{
-		{"health_issues_list", "List instance health issues (backups, unclean restarts, stuck review operations, disk, memory, restore proof, wake problems, reported controller faults): open ones by default, or recent ones of every state with all. Visible to instance administrators and, in the operations home project, to its operator workers and managers. Read-only.", object(map[string]any{"all": map[string]any{"type": "boolean"}, "limit": map[string]any{"type": "integer", "minimum": 1, "maximum": 100}})},
+		{"health_issues_list", "List instance health issues (backups, unclean restarts, stuck review operations, disk, memory, wake problems, reported controller faults): open ones by default, or recent ones of every state with all. Visible to instance administrators and, in the operations home project, to its operator workers and managers. Read-only.", object(map[string]any{"all": map[string]any{"type": "boolean"}, "limit": map[string]any{"type": "integer", "minimum": 1, "maximum": 100}})},
 		{"health_issue_read", "Read one instance health issue with its detail, notice and push times. Read-only.", object(map[string]any{"issue_id": issue}, "issue_id")},
 		{"health_issue_resolve", "Close one open instance health issue by hand with a short note, for kinds that do not clear themselves.", object(map[string]any{"issue_id": issue, "note": map[string]any{"type": "string", "minLength": 1, "maxLength": 300}, "idempotency_key": key}, "issue_id", "note", "idempotency_key")},
 		{"health_settings_read", "Read the operations home project, its operator workers and whether a phone push topic is configured. Read-only.", object(map[string]any{})},

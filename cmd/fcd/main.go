@@ -73,7 +73,6 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) (exitCode
 		backupHealthFiles = append(backupHealthFiles, path)
 		return backuphealth.ValidateFiles(backupHealthFiles)
 	})
-	restoreProofFile := flags.String("restore-proof-health-file", "", "optional private redacted restore-proof result file")
 	healthPushFile := flags.String("health-push-url-file", "", "optional private file holding one https ntfy topic URL")
 	convertVacuum := flags.Bool("convert-incremental-vacuum", false, "opt into rebuilding an existing SQLite database for incremental reclamation before listening; provision temporary disk space first")
 	backupTimeout := flags.Duration("backup-timeout", 0, "managed attempt deadline, default 5m and maximum 24h")
@@ -176,10 +175,6 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) (exitCode
 			return 2
 		}
 	}
-	if *restoreProofFile != "" && backuphealth.ValidateFiles([]string{*restoreProofFile}) != nil {
-		diagnostic(stderr, "configuration_invalid", "The --restore-proof-health-file must be a clean absolute path.")
-		return 2
-	}
 	address := *listen
 	if host, port, _ := net.SplitHostPort(address); host == "localhost" {
 		address = net.JoinHostPort("127.0.0.1", port)
@@ -270,7 +265,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) (exitCode
 		return 3
 	}
 	monitor := instancehealth.New(store, instancehealth.Config{
-		DataDir: *dataDir, OffsiteFiles: backupHealthFiles, RestoreProofFile: *restoreProofFile,
+		DataDir: *dataDir, OffsiteFiles: backupHealthFiles,
 		LocalBackup: backup.ReadHealthRecord, Pusher: pusher,
 		Report: func(err error) { diagnosticError(stderr, err) },
 	})

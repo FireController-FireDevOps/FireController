@@ -166,32 +166,13 @@ func TestInstanceHealthLifecycle(t *testing.T) {
 
 	now := time.Date(2026, 12, 4, 0, 0, 0, 0, time.UTC)
 	clock := func() time.Time { return now }
-	proof := filepath.Join(f.dir, "proof")
-	if err := os.Mkdir(proof, 0700); err != nil {
-		t.Fatal(err)
-	}
-	proofFile := filepath.Join(proof, "restore-proof.json")
-	writeProof := func(state string) {
-		value := backuphealth.RestoreProof{Version: 1, InstanceID: f.store.InstanceID(), ObservedAt: now.Format(time.RFC3339Nano), State: state, LastAttemptAt: now.Format(time.RFC3339Nano)}
-		switch state {
-		case "succeeded":
-			value.LastSuccessAt = value.LastAttemptAt
-		case "failed":
-			value.Reason = "restore_failed"
-		case "running":
-			value.LastSuccessAt = now.Add(-time.Hour).Format(time.RFC3339Nano)
-		}
-		raw, _ := json.Marshal(value)
-		if err := os.WriteFile(proofFile, raw, 0600); err != nil {
-			t.Fatal(err)
-		}
-	}
 	cgroup := t.TempDir()
 	for name, value := range map[string]string{"memory.max": "1000", "memory.current": "900", "memory.stat": "anon 800\ninactive_file 10\n"} {
 		if err := os.WriteFile(filepath.Join(cgroup, name), []byte(value), 0600); err != nil {
 			t.Fatal(err)
 		}
 	}
+	backupState := "held"
 	var pushes, failNext atomic.Int32
 	var lastTitle atomic.Value
 	receiver := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -204,8 +185,15 @@ func TestInstanceHealthLifecycle(t *testing.T) {
 	}))
 	defer receiver.Close()
 	monitor := func() *instancehealth.Monitor {
-		return instancehealth.New(f.store, instancehealth.Config{DataDir: f.dir, RestoreProofFile: proofFile, CgroupDir: cgroup, LocalBackup: func(context.Context, *sql.Tx) (backuphealth.LocalRecord, error) {
-			return backuphealth.LocalRecord{}, nil
+		return instancehealth.New(f.store, instancehealth.Config{DataDir: f.dir, CgroupDir: cgroup, LocalBackup: func(context.Context, *sql.Tx) (backuphealth.LocalRecord, error) {
+			record := backuphealth.LocalRecord{Configured: true, State: backupState, Interval: time.Hour, Timeout: time.Minute}
+			switch backupState {
+			case "running":
+				record.LastAttemptAt, record.AttemptInstance = now.Format(time.RFC3339Nano), f.store.InstanceID()
+			case "healthy":
+				record.LastSnapshotAt, record.SuccessInstance = now.Format(time.RFC3339Nano), f.store.InstanceID()
+			}
+			return record, nil
 		}, Pusher: instancehealth.NewPusher(receiver.URL, receiver.Client()), Now: clock})
 	}
 
@@ -227,45 +215,50 @@ func TestInstanceHealthLifecycle(t *testing.T) {
 		t.Fatal("unclean restart not opened and notified", got)
 	}
 
-	writeProof("failed")
 	m := monitor()
+	// An unresolved local backup warning escalates after a day and drives
+	// the same generic urgent notification lifecycle.
+	if err := m.Check(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(25 * time.Hour)
 	failNext.Store(1)
 	if err := m.Check(t.Context()); err == nil {
 		t.Fatal("failed push was not reported")
 	}
 	got := issues(t, f.store)
-	if p := got["restore_proof/open"]; p.Severity != "critical" || p.LastPushAt != "" {
-		t.Fatal("critical restore proof or push retry state wrong", p)
+	if p := got["backup_local/open"]; p.Severity != "critical" || p.LastPushAt != "" {
+		t.Fatal("critical local backup or push retry state wrong", p)
 	}
 	if _, open := got["memory_high/open"]; open {
 		t.Fatal("memory warned before three high checks")
 	}
-	if err := m.Check(t.Context()); err != nil || pushes.Load() != 1 || issues(t, f.store)["restore_proof/open"].LastPushAt == "" {
+	if err := m.Check(t.Context()); err != nil || pushes.Load() != 1 || issues(t, f.store)["backup_local/open"].LastPushAt == "" {
 		t.Fatal("push was not retried on the next check", err, pushes.Load())
 	}
-	writeProof("running")
-	if err := m.Check(t.Context()); err != nil || pushes.Load() != 1 || issues(t, f.store)["restore_proof/open"].Severity != "critical" {
+	backupState = "running"
+	if err := m.Check(t.Context()); err != nil || pushes.Load() != 1 || issues(t, f.store)["backup_local/open"].Severity != "critical" {
 		t.Fatal("running retry should keep the critical issue and avoid a second push", err, pushes.Load())
 	}
 	if _, open := issues(t, f.store)["memory_high/open"]; !open {
 		t.Fatal("memory not warned after three high checks")
 	}
-	if n := len(pending(t, f.store, f.operator)); n != 3 || len(pending(t, f.store, f.observer)) != 0 {
+	if n := len(pending(t, f.store, f.operator)); n != 4 || len(pending(t, f.store, f.observer)) != 0 {
 		t.Fatal("operator notices wrong", pending(t, f.store, f.operator))
 	}
 
-	// The next passing restore proof resolves the issue and sends a clear
+	// The next healthy local backup resolves the issue and sends a clear
 	// push. The open memory issue gets a reminder after 24 hours.
 	now = now.Add(25 * time.Hour)
-	writeProof("succeeded")
+	backupState = "healthy"
 	if err := m.Check(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 	got = issues(t, f.store)
-	if got["restore_proof/resolved"].State != "resolved" || got["unclean_restart/resolved"].State != "resolved" || got["memory_high/open"].Reminders != 1 {
+	if got["backup_local/resolved"].State != "resolved" || got["unclean_restart/resolved"].State != "resolved" || got["memory_high/open"].Reminders != 1 {
 		t.Fatal("resolve or reminder wrong", got)
 	}
-	if pushes.Load() != 2 || lastTitle.Load() != "FireController cleared: restore_proof|default" {
+	if pushes.Load() != 2 || lastTitle.Load() != "FireController cleared: backup_local|default" {
 		t.Fatal("clear push wrong", pushes.Load(), lastTitle.Load())
 	}
 	bodies := strings.Join(pending(t, f.store, f.operator), "\n")

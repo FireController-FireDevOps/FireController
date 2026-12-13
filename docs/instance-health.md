@@ -4,7 +4,7 @@ The controller records instance faults and sends notices to the operators of one
 
 ## Checks
 
-The daemon checks after 30 seconds and then every five minutes. It records a boot after opening the guarded database and before daemon schema and managed backup setup. A clean shutdown marks the boot after the daemon workers have joined. A failed startup keeps the last recorded phase. Previous-instance boots and restore proof results do not count after a restore.
+The daemon checks after 30 seconds and then every five minutes. It records a boot after opening the guarded database and before daemon schema and managed backup setup. A clean shutdown marks the boot after the daemon workers have joined. A failed startup keeps the last recorded phase. Previous-instance boots do not count after a restore.
 
 | Issue | Opens | Clears |
 | --- | --- | --- |
@@ -13,7 +13,6 @@ The daemon checks after 30 seconds and then every five minutes. It records a boo
 | Stuck review operation | An operation stays preparing, posting, active or uncertain for two hours with no operation update or attempt transition in that window. Each scan examines at most 50 matching operations. | The operation leaves the checked states or shows recent activity. |
 | Low disk space | The data filesystem has less than 15% free. Less than 5% is critical. | Free space reaches 15%. |
 | High memory use | Cgroup v2 usage, less reclaimable file cache, exceeds 85% of the limit for three checks. | Usage falls to 85% or less. |
-| Restore proof | The optional mirror has no result for this instance, the last success is more than eight days old, or the latest proof failed. Failures are critical. | A recent successful proof. A running retry preserves the existing issue. |
 | Worker wake or controller fault | A project writer reports `wake_failed`, `wake_stuck` or `controller_fault`. A report is critical after 24 hours open. | The reporter clears the issue or an operator resolves it. |
 
 Offsite checks track each configured report file separately across label changes, duplicate labels and unreadable reports. Readable reports supply a display label in the issue detail.
@@ -34,7 +33,6 @@ When configured, critical issues push at urgent priority on open and at most dai
 
 - `--health-push-url-file` reads one HTTPS ntfy topic URL from an owner-private file. The service never returns or logs the URL.
 - `--backup-offsite-health-file` reads one redacted offsite status file. Repeat it for up to eight mirrors.
-- `--restore-proof-health-file` reads the redacted result from a separately run restore proof.
 
 ## API and clients
 

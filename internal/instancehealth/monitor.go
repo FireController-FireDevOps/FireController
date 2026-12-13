@@ -28,21 +28,19 @@ const (
 	diskCriticalPercent = 5
 	memoryWarnPercent   = 85
 	memoryWarnTicks     = 3
-	restoreProofMaxAge  = 8 * 24 * time.Hour
 	reportEscalate      = 24 * time.Hour
 )
 
 // Config selects the facts the monitor reads. Paths are operator files; the
 // monitor never lists directories or contacts storage providers.
 type Config struct {
-	DataDir          string
-	OffsiteFiles     []string
-	RestoreProofFile string
-	CgroupDir        string
-	LocalBackup      func(context.Context, *sql.Tx) (backuphealth.LocalRecord, error)
-	Pusher           *Pusher
-	Report           func(error)
-	Now              func() time.Time
+	DataDir      string
+	OffsiteFiles []string
+	CgroupDir    string
+	LocalBackup  func(context.Context, *sql.Tx) (backuphealth.LocalRecord, error)
+	Pusher       *Pusher
+	Report       func(error)
+	Now          func() time.Time
 }
 
 // Monitor runs the periodic health detectors on one goroutine.
@@ -95,9 +93,6 @@ func (m *Monitor) Run(ctx context.Context) <-chan struct{} {
 func (m *Monitor) Check(ctx context.Context) error {
 	now := m.config.Now().UTC()
 	findings := []finding{m.offsite(now), m.disk(), m.memory()}
-	if m.config.RestoreProofFile != "" {
-		findings = append(findings, m.restoreProof(now))
-	}
 	err := m.store.BackgroundWrite(ctx, func(ctx context.Context, tx *sql.Tx) error {
 		local, err := m.local(ctx, tx, now)
 		if err != nil {
@@ -201,27 +196,6 @@ func (m *Monitor) offsite(now time.Time) finding {
 		// path to retain identity without storing or publishing the path.
 		source := sha256.Sum256([]byte(path))
 		m.backupFinding(&f, "backup_offsite", fmt.Sprintf("report %x", source[:8]), row, now)
-	}
-	return f
-}
-
-func (m *Monitor) restoreProof(now time.Time) finding {
-	f := finding{kind: "restore_proof", ok: true, keep: map[string]bool{}}
-	proof, err := backuphealth.ReadRestoreProof(m.config.RestoreProofFile)
-	if err != nil || proof.InstanceID != m.store.InstanceID() || parse(proof.ObservedAt).After(now) {
-		f.problems = append(f.problems, observation{kind: "restore_proof", severity: "warning", detail: "No restore proof result is available for this instance; run firecontroller-restore-proof.service on the host."})
-		return f
-	}
-	if proof.State == "failed" {
-		f.problems = append(f.problems, observation{kind: "restore_proof", severity: "critical", detail: fmt.Sprintf("The last restore proof, %s, failed (%s). Last success %s.", ago(now, proof.LastAttemptAt), proof.Reason, ago(now, proof.LastSuccessAt))})
-		return f
-	}
-	if proof.State == "running" {
-		f.keep[""] = true
-		return f
-	}
-	if success := parse(proof.LastSuccessAt); success.IsZero() || now.Sub(success) > restoreProofMaxAge {
-		f.problems = append(f.problems, observation{kind: "restore_proof", severity: "warning", detail: fmt.Sprintf("Restore proof is overdue: no success for more than 8 days (last success %s).", ago(now, proof.LastSuccessAt))})
 	}
 	return f
 }
