@@ -90,3 +90,29 @@
 .browser-action-form code {
   overflow-wrap: anywhere;
 }
+
+.operator-settings {
+  padding: 16px;
+}
+.operator-settings h3,
+.operator-setting h4,
+.operator-setting p {
+  margin: 0;
+}
+.operator-setting {
+  gap: 8px;
+  margin: 14px 0 0;
+  padding-top: 14px;
+  border-top: 1px solid var(--fc-surface_border, #cfccc7);
+}
+.operator-setting .recipient-actions {
+  align-items: end;
+  margin-top: 0;
+}
+.operator-setting-history {
+  max-width: 38rem;
+  overflow-wrap: anywhere;
+}
+.operator-setting-history ul {
+  margin-top: 8px;
+}

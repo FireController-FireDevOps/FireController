@@ -7,6 +7,7 @@ import type { BrowserPresentationConfig, BrowserPresentationReceipt } from './ap
 import { Pager, ReadState, signalFor, usePaging, useWorkspace } from './workspace';
 import { ActionNotice, useBrowserAction } from './browser-actions';
 import { QueueSortingSettings } from './queue-sorting-settings';
+import { ReviewOperatorSettings } from './review-operator-settings';
 import { validPresentationConfig } from './presentation';
 import type { Presentation, ReviewGroup } from './types';
 
@@ -87,8 +88,8 @@ export function ProjectSettings() {
     <>
       <div className="page-heading tab-heading">
         <h2>Settings</h2>
-        <p>{manager ? 'Project appearance, worker order and review preferences.' : 'Review preferences.'}</p>
       </div>
+      <ReviewOperatorSettings />
       <QueueSortingSettings />
       {manager && (
         <ReadState error={query.error} loading={query.isPending} empty={false}>

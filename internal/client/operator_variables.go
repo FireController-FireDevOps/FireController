@@ -152,13 +152,17 @@ func (c *Client) OperatorVariableHistory(ctx context.Context, key, scope string,
 	if !opvarsmodel.ValidOpaqueKey(key) || !opvarsmodel.ValidScope(scope) {
 		return Page[OperatorVariableRevision]{}, validation()
 	}
+	return c.variableHistory(ctx, "vars", key, scope, options, ValidOperatorVariableValue)
+}
+
+func (c *Client) variableHistory(ctx context.Context, route, key, scope string, options PageOptions, validValue func(string) bool) (Page[OperatorVariableRevision], error) {
 	options, q, err := projectMapPage(options)
 	if err != nil {
 		return Page[OperatorVariableRevision]{}, err
 	}
 	q.Set("scope", scope)
 	var result Page[OperatorVariableRevision]
-	if err = c.get(ctx, c.projectPath("vars", key, "history"), q, true, &result); err != nil {
+	if err = c.get(ctx, c.projectPath(route, key, "history"), q, true, &result); err != nil {
 		return Page[OperatorVariableRevision]{}, err
 	}
 	if !validPage(result, options) || result.Cursor != "" && !validOpaqueCursor(result.Cursor) {
@@ -167,7 +171,7 @@ func (c *Client) OperatorVariableHistory(ctx context.Context, key, scope string,
 	var previous int64
 	for _, item := range result.Items {
 		e := OperatorVariableEntry{item.Set, item.Value, item.Revision, item.ActorID, item.CreatedAt}
-		if !validVariableEntry(&e) || previous != 0 && item.Revision >= previous {
+		if !validVariableEntry(&e) || item.Set && !validValue(item.Value) || previous != 0 && item.Revision >= previous {
 			return Page[OperatorVariableRevision]{}, invalidResponse()
 		}
 		previous = item.Revision

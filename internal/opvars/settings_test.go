@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/FireController-FireDevOps/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/opvars"
 	"github.com/FireController-FireDevOps/FireController/internal/settingsmodel"
 )
 
@@ -126,5 +127,69 @@ func TestAutoRestackSettingScopesValidationAndReplay(t *testing.T) {
 	expect(t, collision, 409)
 	if !strings.Contains(collision.Body.String(), "setting_key_collision") {
 		t.Fatal(collision.Body.String())
+	}
+}
+
+func TestDispatchSettingsCatalogResetAndHistory(t *testing.T) {
+	f := setup(t)
+	root := "/api/v1/projects/" + f.project + "/settings"
+	catalog := f.call(http.MethodGet, root, f.reader, nil)
+	expect(t, catalog, 200)
+	var listed settingsmodel.Catalog
+	decode(t, catalog, &listed)
+	if len(listed.Settings) != 3 {
+		t.Fatal(listed)
+	}
+	for _, key := range []string{settingsmodel.HostedDispatch, settingsmodel.CLIDispatch} {
+		t.Run(key, func(t *testing.T) {
+			path := root + "/" + key
+			write := func(token, scope string, value any, revision int) *httptest.ResponseRecorder {
+				t.Helper()
+				return f.call(http.MethodPut, path, token, map[string]any{"scope": scope, "value": value, "expected_revision": revision})
+			}
+			read := func() settingsmodel.Detail {
+				t.Helper()
+				var detail settingsmodel.Detail
+				w := f.call(http.MethodGet, path, f.reader, nil)
+				expect(t, w, 200)
+				decode(t, w, &detail)
+				return detail
+			}
+			if got := read(); got.Value != "on" || got.Scope != "default" {
+				t.Fatal(got)
+			}
+			expect(t, write(f.manager, "instance", "hold", 0), 403)
+			expect(t, write(f.manager, "project", "off", 0), 400)
+			expect(t, write(f.manager, "project", "on", 0), 200)
+			expect(t, write(f.admin, "instance", "hold", 0), 200)
+			if got := read(); got.Value != "hold" || got.Scope != "instance" || !got.Vetoed {
+				t.Fatal(got)
+			}
+			expect(t, write(f.admin, "instance", nil, 0), 409)
+			reset := write(f.admin, "instance", nil, 1)
+			expect(t, reset, 200)
+			f.keys--
+			replay := write(f.admin, "instance", nil, 1)
+			if replay.Code != 200 || replay.Body.String() != reset.Body.String() {
+				t.Fatal("reset receipt changed", reset, replay)
+			}
+			if got := read(); got.Value != "on" || got.Scope != "project" || got.Instance.Revision != 2 || got.Instance.Value != "" {
+				t.Fatal(got)
+			}
+			var first, second opvars.Page
+			history := f.call(http.MethodGet, path+"/history?scope=instance&limit=1", f.reader, nil)
+			expect(t, history, 200)
+			decode(t, history, &first)
+			if len(first.Items) != 1 || !first.HasMore || first.Cursor == "" || first.Items[0].Set || first.Items[0].Revision != 2 {
+				t.Fatal(first)
+			}
+			history = f.call(http.MethodGet, path+"/history?scope=instance&limit=1&cursor="+first.Cursor, f.reader, nil)
+			expect(t, history, 200)
+			decode(t, history, &second)
+			if len(second.Items) != 1 || second.HasMore || !second.Items[0].Set || second.Items[0].Value != "hold" ||
+				second.Items[0].Revision != 1 || second.Items[0].ActorID == "" || second.Items[0].CreatedAt == "" {
+				t.Fatal(second)
+			}
+		})
 	}
 }

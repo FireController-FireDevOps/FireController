@@ -19,7 +19,7 @@ var discoveryGroups = map[string]string{
 	"presentation":              "read history revision replace",
 	"publication":               "read preview prepare apply unpublish",
 	"vars":                      "list get set unset history",
-	"settings":                  "get set",
+	"settings":                  "list get set reset history",
 	"roles":                     "list set history",
 	"health":                    "list read resolve settings settings-set test-push report",
 	"history":                   "collect collection pages export-page resume cancel",
@@ -199,14 +199,19 @@ func discoveryOperationHelp(operation string) (operationHelpResponse, bool) {
 		case "unpublish":
 			args = "--expect-revision N --key KEY"
 		}
-	case "settings get":
-		args = "SETTING_KEY"
-		semantics = "Read a typed setting's effective value, allowed values and scope revisions."
-		out.Documentation = "docs/review-source.md#auto-restack"
-	case "settings set":
-		args = "SETTING_KEY SETTING_VALUE --expect-revision N --key IDEMPOTENCY_KEY [--project]"
-		semantics = "Set the instance-wide value by default. Pass --project for the bound project. Requires administrator permission for the selected scope."
-		out.Documentation = "docs/review-source.md#auto-restack"
+	case "settings list", "settings get", "settings set", "settings reset", "settings history":
+		out.Documentation = "docs/settings.md"
+		semantics = "Discover live operator settings and read effective values, scope revisions and history. Writes require administrator permission, the current scope revision and an explicit idempotency key."
+		switch strings.TrimPrefix(operation, "settings ") {
+		case "get":
+			args = "SETTING_KEY"
+		case "set":
+			args = "SETTING_KEY SETTING_VALUE --expect-revision N --key IDEMPOTENCY_KEY [--project]"
+		case "reset":
+			args = "SETTING_KEY --expect-revision N --key IDEMPOTENCY_KEY [--project]"
+		case "history":
+			args = "SETTING_KEY [--project] [--limit N] [--cursor CURSOR]"
+		}
 	case "vars list", "vars get", "vars set", "vars unset", "vars history":
 		out.Documentation = "docs/operator-variables.md"
 		semantics = "Opaque operator strings: project overrides replace instance values; reads use the bound project. Set/unset require administration. Keys are 1-64 lowercase letters/digits/_.- starting with a letter or digit; values are 1-240 UTF-8 bytes."

@@ -70,6 +70,7 @@ import { ConnectedApps, OAuthConsent } from './oauth';
 import { BackupHealthIndicator } from './backup-health';
 import { HealthBanner, healthVisible, useHealthBannerIssues } from './health-banner';
 import { HealthPage } from './health-page';
+import { DispatchHoldNotice } from './review-operator-settings';
 import type {
   ChecklistItem,
   JobIdentity,
@@ -1571,6 +1572,7 @@ export function Workspace({
             {session.api.browserCapabilities.allow_writes && <NavLink to={`${home}/settings`}>Settings</NavLink>}
           </nav>
           <ProjectUpdateNotice status={metadataStatus} reconnect={reconnectProjectUpdates} />
+          {(pathname === home || reviewsSelected) && <DispatchHoldNotice />}
           {unresolved > 0 && (
             <p className="notice" role="status">
               {unresolved} pending or uncertain action{unresolved === 1 ? '' : 's'} retained in this connection. Return

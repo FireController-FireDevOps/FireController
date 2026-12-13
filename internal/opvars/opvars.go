@@ -21,6 +21,7 @@ import (
 	"github.com/FireController-FireDevOps/FireController/internal/core"
 	"github.com/FireController-FireDevOps/FireController/internal/opvarsmodel"
 	"github.com/FireController-FireDevOps/FireController/internal/permissions"
+	"github.com/FireController-FireDevOps/FireController/internal/settingsmodel"
 )
 
 // EnsureSchema creates the single append-only history table. The current
@@ -130,7 +131,7 @@ func Register(mux apiroutes.Registrar, store *core.Store) {
 	apiroutes.Client(mux).HandleFunc("GET "+base, list(store))
 	apiroutes.Client(mux).HandleFunc("GET "+base+"/{key}", read(store))
 	apiroutes.Private(mux).HandleFunc("PUT "+base+"/{key}", write(store))
-	apiroutes.Client(mux).HandleFunc("GET "+base+"/{key}/history", history(store))
+	apiroutes.Client(mux).HandleFunc("GET "+base+"/{key}/history", history(store, false))
 	registerSettings(mux, store)
 }
 
@@ -394,6 +395,9 @@ func writeValue(ctx context.Context, tx *sql.Tx, target, storageKey, actor strin
 	if err == nil && ((!value.Valid && !unset) || (value.Valid && !opvarsmodel.ValidValue(value.String))) {
 		return Receipt{}, unavailable()
 	}
+	if descriptor, typed := settingsmodel.StoredDescriptor(storageKey); typed && value.Valid && !descriptor.ValidValue(value.String) {
+		return Receipt{}, unavailable()
+	}
 	if req.ExpectedRevision != nil && *req.ExpectedRevision != rev {
 		if storageKey != req.Key {
 			return Receipt{}, &core.Error{Code: "setting_revision_conflict", Message: "Reload the setting before replacing it.", Status: 409, Details: map[string]int64{"current_revision": rev}}
@@ -431,7 +435,7 @@ func selectedRevision(v string) (int64, error) {
 	return n, nil
 }
 
-func history(store *core.Store) http.HandlerFunc {
+func history(store *core.Store, typed bool) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		scope, q, ok := readScope(store, w, r, "scope", "limit", "cursor")
 		if !ok {
@@ -442,7 +446,21 @@ func history(store *core.Store) http.HandlerFunc {
 		if !present {
 			selected = opvarsmodel.ScopeInstance
 		}
-		if !opvarsmodel.ValidOpaqueKey(key) || !opvarsmodel.ValidScope(selected) {
+		stored := key
+		var descriptor settingsmodel.Descriptor
+		if typed {
+			var registered bool
+			descriptor, registered = settingsmodel.Lookup(key)
+			if !registered {
+				core.WriteError(w, core.Fail("unknown_setting", "No setting is registered for this key.", 400))
+				return
+			}
+			if !descriptor.ValidScope(selected) {
+				core.WriteError(w, invalid())
+				return
+			}
+			stored = descriptor.StorageKey()
+		} else if !opvarsmodel.ValidOpaqueKey(key) || !opvarsmodel.ValidScope(selected) {
 			core.WriteError(w, invalid())
 			return
 		}
@@ -455,7 +473,7 @@ func history(store *core.Store) http.HandlerFunc {
 			core.WriteError(w, err)
 			return
 		}
-		filter := "operator-variable-history:" + selected + ":" + key
+		filter := "operator-variable-history:" + selected + ":" + stored
 		cursor, _ := q.get("cursor")
 		after, err := store.ParseCursor(scope, filter, cursor)
 		var before int64
@@ -469,7 +487,17 @@ func history(store *core.Store) http.HandlerFunc {
 		target := storageProject(selected, scope.ProjectID)
 		out := Page{Items: make([]HistoryItem, 0, limit)}
 		err = store.Read(r.Context(), scope, func(ctx context.Context, tx *sql.Tx) error {
-			query, args := `SELECT revision,`+storedValue+`,actor_id,created_at FROM operator_variable_history WHERE project_id=? AND key=?`, []any{target, key}
+			if typed {
+				if err := settingCollision(ctx, tx, scope.ProjectID, key); err != nil {
+					return err
+				}
+				if descriptor.WorkerID != "" {
+					if err := core.CheckWorker(ctx, tx, scope.ProjectID, descriptor.WorkerID); err != nil {
+						return err
+					}
+				}
+			}
+			query, args := `SELECT revision,`+storedValue+`,actor_id,created_at FROM operator_variable_history WHERE project_id=? AND key=?`, []any{target, stored}
 			if before > 0 {
 				query += ` AND revision<?`
 				args = append(args, before)
@@ -487,7 +515,7 @@ func history(store *core.Store) http.HandlerFunc {
 				if err = rows.Scan(&rev, &value, &unset, &actor, &at); err != nil {
 					return err
 				}
-				if !value.Valid && !unset {
+				if !value.Valid && !unset || typed && value.Valid && !descriptor.ValidValue(value.String) {
 					return unavailable()
 				}
 				e, err := scanEntry(value, rev, actor, at)

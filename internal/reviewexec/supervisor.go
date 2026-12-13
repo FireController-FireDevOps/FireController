@@ -349,6 +349,12 @@ func (e *Engine) pendingCandidate(ctx context.Context, id pendingCandidateID) (O
 	if o.State != "queued" {
 		return Operation{}, false, nil
 	}
+	if err := requireReviewDispatch(ctx, tx, o.ProjectID, o.Channel); err != nil {
+		if dispatchHeld(err) {
+			return o, false, nil
+		}
+		return o, false, err
+	}
 	if ready, err := intentWaitElapsed(ctx, tx, o, e.sampleExecutionTime()); err != nil {
 		return o, false, err
 	} else if !ready {
@@ -401,7 +407,7 @@ func (e *Engine) pendingCandidate(ctx context.Context, id pendingCandidateID) (O
 func preparationReason(err error) string {
 	var failure *core.Error
 	if errors.As(err, &failure) {
-		if failure.Code == "review_evidence_pending" || failure.Code == "external_hosted_pending" || failure.Code == "review_capacity" || failure.Code == "pull_scheduling_paused" || failure.Code == "automation_authorization_changed" || roundControlRefusal(failure.Code) {
+		if failure.Code == DispatchHeldReason || failure.Code == "review_evidence_pending" || failure.Code == "external_hosted_pending" || failure.Code == "review_capacity" || failure.Code == "pull_scheduling_paused" || failure.Code == "automation_authorization_changed" || roundControlRefusal(failure.Code) {
 			return failure.Code
 		}
 		if details, ok := failure.Details.(map[string]string); failure.Code == "review_held" && ok {
@@ -591,7 +597,7 @@ func (e *Engine) processNext(ctx context.Context, drivers map[string]Driver) err
 			var failure *core.Error
 			if errors.As(err, &failure) {
 				switch failure.Code {
-				case "review_busy", "review_conflict", "overloaded", "pull_scheduling_paused":
+				case "review_busy", "review_conflict", "overloaded", "pull_scheduling_paused", DispatchHeldReason:
 					continue
 				}
 			}
@@ -701,7 +707,7 @@ func (e *Engine) processNext(ctx context.Context, drivers map[string]Driver) err
 				return e.finishPreparation(a, "cancelled", "supervisor_stopping")
 			}
 			var refusal *core.Error
-			if errors.As(err, &refusal) && (refusal.Code == "pull_scheduling_paused" || refusal.Code == "automation_authorization_changed" || refusal.Code == CLICapacityBusyReason) {
+			if errors.As(err, &refusal) && (refusal.Code == "pull_scheduling_paused" || refusal.Code == "automation_authorization_changed" || refusal.Code == CLICapacityBusyReason || refusal.Code == DispatchHeldReason) {
 				// Admit recorded no intent. Release only this unused attempt and
 				// retain the queued operation's original identity and wait state.
 				return e.finishPreparation(a, "held", refusal.Code)

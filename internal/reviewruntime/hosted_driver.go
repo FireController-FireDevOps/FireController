@@ -301,6 +301,10 @@ func (d *HostedDriver) Prepare(ctx context.Context, operation reviewexec.Operati
 		last := pass == 15 || remaining <= 0
 		delay := min(hostedAllowancePollDelay(pass), remaining)
 		if err != nil {
+			var refusal *core.Error
+			if errors.As(err, &refusal) && refusal.Code == reviewexec.DispatchHeldReason {
+				return preparation, err
+			}
 			// An incomplete history scan cannot establish allowance. Reobserve
 			// the same query while the original polling budget remains.
 			if !last && observed.Reason == "query_history_incomplete" && observed.QueryID != "" && retryableHostedRetention(err) {
@@ -469,6 +473,9 @@ func (d *HostedDriver) Dispatch(ctx context.Context, operation reviewexec.Operat
 		if errors.As(err, &refusal) && refusal.Code == "external_hosted_pending" {
 			return failed(refusal.Code)
 		}
+		return failed(actionRefusalReason(err, "admission_changed"))
+	}
+	if err := d.engine.VerifyReviewDispatch(ctx, operation.ProjectID, "hosted"); err != nil {
 		return failed(actionRefusalReason(err, "admission_changed"))
 	}
 	comment, err := d.provider.PostIssueComment(ctx, prepared.plan.Repository.FullName, operation.PullNumber, body)

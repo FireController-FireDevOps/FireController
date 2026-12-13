@@ -395,6 +395,22 @@ func TestSettingsMCPReadsAndSetsBoundScope(t *testing.T) {
 	if got.Value != "off" || got.Scope != "instance" || got.Instance.Revision != 1 {
 		t.Fatal(got)
 	}
+	var catalog settingsmodel.Catalog
+	decodeResult(t, call(t, ordinary, "setting_list", map[string]any{}), &catalog)
+	if len(catalog.Settings) != 3 {
+		t.Fatal(catalog)
+	}
+	reset := map[string]any{"key": key, "scope": "instance", "expected_revision": 1, "idempotency_key": "setting-reset"}
+	diagnosticResult(t, call(t, ordinary, "setting_reset", reset), "forbidden", false)
+	decodeResult(t, call(t, admin, "setting_reset", reset), &receipt)
+	if receipt.Revision != 2 || receipt.Outcome != "updated" {
+		t.Fatal(receipt)
+	}
+	var history client.Page[client.OperatorVariableRevision]
+	decodeResult(t, call(t, ordinary, "setting_history", map[string]any{"key": key, "scope": "instance"}), &history)
+	if len(history.Items) != 2 || history.Items[0].Set || !history.Items[1].Set || history.Items[1].Value != "off" {
+		t.Fatal(history)
+	}
 	var vars client.OperatorVariables
 	decodeResult(t, call(t, ordinary, "var_read", map[string]any{}), &vars)
 	if len(vars.Variables) != 0 {

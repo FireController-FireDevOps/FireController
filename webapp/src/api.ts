@@ -230,6 +230,26 @@ export function withBrowserCookieLock<T>(
     .finally(queued.close);
 }
 
+export type SettingScope = 'instance' | 'project';
+export type SettingDescriptor = {
+  key: string;
+  description: string;
+  default: string;
+  values: string[];
+  scopes: SettingScope[];
+};
+type SettingScopeValue = { value?: string; revision: number };
+export type SettingDetail = {
+  descriptor: SettingDescriptor;
+  value: string;
+  scope: SettingScope | 'default';
+  vetoed: boolean;
+  instance: SettingScopeValue;
+  project: SettingScopeValue;
+};
+export type SettingRevision = { revision: number; set: boolean; value?: string; actor_id: string; created_at: string };
+type SettingReceipt = { key: string; scope: SettingScope; revision: number; outcome: 'updated' | 'unchanged' };
+
 export interface BrowserCapabilities {
   allow_writes: boolean;
   can_edit_presentation: boolean;
@@ -440,6 +460,36 @@ function withQuery(path: string, query: URLSearchParams): string {
   return value ? `${path}?${value}` : path;
 }
 // A page that says it has more must carry the cursor to fetch it.
+function validSettingKey(value: unknown): value is string {
+  return typeof value === 'string' && /^settings\.review\.[a-z0-9_]{1,48}$/.test(value);
+}
+
+function validSettingDescriptor(value: unknown): value is SettingDescriptor {
+  return (
+    record(value) &&
+    validSettingKey(value.key) &&
+    typeof value.description === 'string' &&
+    typeof value.default === 'string' &&
+    Array.isArray(value.values) &&
+    value.values.includes(value.default) &&
+    value.values.every((option) => boundedText(option, 240)) &&
+    Array.isArray(value.scopes) &&
+    value.scopes.every((scope) => scope === 'instance' || scope === 'project')
+  );
+}
+
+function settingRevision(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
+}
+
+function validSettingScopeValue(value: unknown): value is SettingScopeValue {
+  return (
+    record(value) &&
+    settingRevision(value.revision) &&
+    (value.value === undefined || (value.revision > 0 && boundedText(value.value, 240)))
+  );
+}
+
 function validPage(
   value: unknown,
 ): value is Record<string, unknown> & { items: unknown[]; has_more: boolean; cursor?: string } {
@@ -1564,6 +1614,42 @@ export class Api {
       signal,
     );
   }
+  async replaceProjectSetting(
+    worker: string,
+    descriptor: SettingDescriptor,
+    value: string | null,
+    revision: number,
+    mutation: string,
+    signal?: AbortSignal,
+  ): Promise<SettingReceipt> {
+    if (
+      !id(worker) ||
+      !validSettingDescriptor(descriptor) ||
+      !descriptor.scopes.includes('project') ||
+      (value !== null && !descriptor.values.includes(value)) ||
+      !settingRevision(revision) ||
+      revision >= Number.MAX_SAFE_INTEGER ||
+      !mutationKey(mutation)
+    )
+      throw new ApiError('invalid_request', 'Use the selected project setting, value and observed revision.');
+    return this.browserMutation(
+      this.projectRoute(`settings/${encodeURIComponent(descriptor.key)}`),
+      'PUT',
+      worker,
+      mutation,
+      { scope: 'project', value, expected_revision: revision },
+      200,
+      (v): v is SettingReceipt =>
+        record(v) &&
+        v.key === descriptor.key &&
+        v.scope === 'project' &&
+        ((v.outcome === 'updated' && v.revision === revision + 1) ||
+          (v.outcome === 'unchanged' && v.revision === revision)),
+      signal,
+      true,
+    );
+  }
+
   async replacePresentation(
     worker: string,
     config: BrowserPresentationConfig,
@@ -3211,6 +3297,60 @@ export class Api {
     )
       throw new ApiError('invalid_response', 'The service returned an invalid inbox snapshot.');
     return value as unknown as InboxSnapshot;
+  }
+
+  async settings(signal?: AbortSignal): Promise<SettingDescriptor[]> {
+    const value = await this.finiteGet(this.projectRoute('settings'), signal);
+    if (!record(value) || !Array.isArray(value.settings) || !value.settings.every(validSettingDescriptor))
+      throw new ApiError('invalid_response', 'Invalid settings catalog.');
+    return value.settings;
+  }
+
+  async setting(name: string, signal?: AbortSignal): Promise<SettingDetail> {
+    if (!validSettingKey(name)) throw new ApiError('invalid_request', 'Select a review setting.');
+    const value = await this.finiteGet(this.projectRoute(`settings/${encodeURIComponent(name)}`), signal);
+    if (
+      !record(value) ||
+      !validSettingDescriptor(value.descriptor) ||
+      value.descriptor.key !== name ||
+      !value.descriptor.values.includes(String(value.value)) ||
+      typeof value.value !== 'string' ||
+      (value.scope !== 'default' && value.scope !== 'instance' && value.scope !== 'project') ||
+      typeof value.vetoed !== 'boolean' ||
+      !validSettingScopeValue(value.instance) ||
+      !validSettingScopeValue(value.project)
+    )
+      throw new ApiError('invalid_response', 'Invalid setting detail.');
+    return value as unknown as SettingDetail;
+  }
+
+  async settingHistory(
+    name: string,
+    scope: SettingScope,
+    options: PageOptions,
+    signal?: AbortSignal,
+  ): Promise<Page<SettingRevision>> {
+    if (!validSettingKey(name)) throw new ApiError('invalid_request', 'Select a review setting.');
+    const query = pageOptions(options);
+    query.set('scope', scope);
+    const value = await this.finiteGet(
+      withQuery(this.projectRoute(`settings/${encodeURIComponent(name)}/history`), query),
+      signal,
+    );
+    if (
+      !validPage(value) ||
+      !value.items.every(
+        (item) =>
+          record(item) &&
+          item.set === (item.value !== undefined) &&
+          id(item.actor_id) &&
+          timestamp(item.created_at) &&
+          validSettingScopeValue(item) &&
+          item.revision > 0,
+      )
+    )
+      throw new ApiError('invalid_response', 'Invalid setting history.');
+    return value as Page<SettingRevision>;
   }
 
   async presentation(signal?: AbortSignal): Promise<PresentationSnapshot> {

@@ -89,6 +89,9 @@ func (e *Engine) startAttempt(ctx context.Context, project, id string, draftRead
 		if o.State != "queued" {
 			return conflict()
 		}
+		if err := requireReviewDispatch(ctx, tx, project, o.Channel); err != nil {
+			return err
+		}
 		scheduling, err := readPullScheduling(ctx, tx, project, o.PullNumber)
 		if err != nil {
 			return err
@@ -302,6 +305,9 @@ func (e *Engine) Admit(ctx context.Context, project, id string, expectedRevision
 		// Preparation may have overlapped a PR pause or a withdrawal of the
 		// automatic intent's authority. Recheck in this admission transaction,
 		// before recording a possibly issued action.
+		if err := requireReviewDispatch(ctx, tx, project, o.Channel); err != nil {
+			return err
+		}
 		if err := requirePullScheduling(ctx, tx, project, o.PullNumber); err != nil {
 			return err
 		}
@@ -486,7 +492,7 @@ func (e *Engine) advanceGuarded(ctx context.Context, project, id string, expecte
 			return err
 		}
 		operationState, operationAttempt := state, o.AttemptID
-		retainQueued := o.Channel == "cli" && (reason == cliDraftWait || reason == CLICapacityBusyReason) || reason == "pull_scheduling_paused" || reason == "automation_authorization_changed" || reason == sourceGateReason
+		retainQueued := o.Channel == "cli" && (reason == cliDraftWait || reason == CLICapacityBusyReason) || reason == DispatchHeldReason || reason == "pull_scheduling_paused" || reason == "automation_authorization_changed" || reason == sourceGateReason
 		if retainQueued && state == "held" && o.State == "preparing" && o.AttemptID == a.ID && a.Anchor == nil && a.Intent == "" && a.ExternalID == "" {
 			operationState, operationAttempt = "queued", ""
 		}

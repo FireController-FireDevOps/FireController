@@ -49,7 +49,7 @@ func ValidateSnapshot(ctx context.Context, tx *sql.Tx) error {
 			if p == "" {
 				scope = opvarsmodel.ScopeInstance
 			}
-			if !desc.ValidScope(scope) || !value.Valid || !desc.ValidValue(value.String) {
+			if !desc.ValidScope(scope) || value.Valid && !desc.ValidValue(value.String) {
 				return unavailable()
 			}
 		}
@@ -81,6 +81,17 @@ func ValidateSnapshot(ctx context.Context, tx *sql.Tx) error {
 	}
 	var orphans int
 	if err = tx.QueryRowContext(ctx, `SELECT count(*) FROM operator_variable_history h LEFT JOIN projects p ON p.id=h.project_id WHERE h.project_id<>'' AND p.id IS NULL`).Scan(&orphans); err != nil {
+		return err
+	}
+	if orphans != 0 {
+		return unavailable()
+	}
+	workerPrefix := settingsmodel.RoutineWakeStoragePrefix()
+	if err = tx.QueryRowContext(ctx, `SELECT EXISTS(
+		SELECT 1 FROM operator_variable_history h LEFT JOIN workers w
+		ON w.project_id=h.project_id AND w.id=substr(h.key,?)
+		WHERE h.key GLOB ? AND w.id IS NULL
+	)`, len(workerPrefix)+1, workerPrefix+"*").Scan(&orphans); err != nil {
 		return err
 	}
 	if orphans != 0 {

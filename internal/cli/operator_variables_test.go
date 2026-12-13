@@ -95,6 +95,15 @@ func TestSettingsCLIRequiresRevisionAndKey(t *testing.T) {
 	if code != cli.ExitSuccess || json.Unmarshal([]byte(out), &detail) != nil || detail.Value != "off" || detail.Instance.Revision != 1 {
 		t.Fatal(code, out, stderr)
 	}
+	code, out, stderr = mutationInvoke(t, path, "chosen", "settings", "reset", key, "--expect-revision", "1", "--key", "reset")
+	if code != cli.ExitSuccess || json.Unmarshal([]byte(out), &receipt) != nil || receipt.Revision != 2 {
+		t.Fatal(code, out, stderr)
+	}
+	code, out, stderr = mutationInvoke(t, path, "chosen", "settings", "history", key)
+	var history client.Page[client.OperatorVariableRevision]
+	if code != cli.ExitSuccess || json.Unmarshal([]byte(out), &history) != nil || len(history.Items) != 2 || history.Items[0].Set {
+		t.Fatal(code, out, stderr)
+	}
 	code, out, stderr = mutationInvoke(t, path, "chosen", "doctor")
 	if code != cli.ExitSuccess || strings.Contains(out, key) {
 		t.Fatal(code, stderr, "doctor returned typed setting")

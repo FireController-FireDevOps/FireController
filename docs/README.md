@@ -27,6 +27,7 @@ The service implements project-scoped jobs, durable messages and native CLI/host
 - [Public project website](public-site.md): shareable project showcase, publication selection and the public/private field boundary.
 - [Project presentation and metadata](project-presentation.md): selected appearance records, semantic theme validation and isolated live project updates.
 - [Operator variables](operator-variables.md): opaque administrator-set key/value strings, instance-wide with optional project overrides, read by agents and shown by `doctor`.
+- [Operator settings](settings.md): live typed review admission, scoped overrides and guarded audit history.
 - [Project map](project-map.md): revisioned workstreams, return points and explicit job references, with implementation status at the owner.
 - [Project tracking](tracking.md): milestones, status-bearing items and typed links with cheap keyed writes and an optional revision guard.
 - [Browser session renewal](browser-session-renewal.md): activity-based cookie renewal, scoped authority and lost-response recovery.

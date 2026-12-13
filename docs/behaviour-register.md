@@ -170,3 +170,9 @@ Add an entry when Ben decides how something should behave. Keep it to: what the 
 - **Why.** Each routine wake can spend a Claude turn.
 - **Origin.** Ben, 12 Dec 2026.
 - **Pinned by.** `TestRoutineWakeCoalescesAndUsesLiveInterval` and `TestRoutineWakeFailureKeepsCursor` in `tools/wake/notifier_test.go`.
+
+### B24 Review dispatch holds stop new provider work
+
+- **Rule.** The [dispatch settings](settings.md) gate new Hosted allowance queries and review posts and new CLI provider processes, including work already preparing. An instance hold vetoes a project override. Existing Hosted requests and running CLI attempts can settle.
+- **Origin.** Ben approved the live settings slice on 12 Dec 2026.
+- **Pinned by.** `TestDispatchHoldBlocksSelectionReservationAndAdmission`, `TestObserveHostedAllowanceStopsPreparingBeforeNewQuery`, `TestObserveHostedAllowanceRecoversIssuedQueryAfterPreparationCancelled`, and the dispatch-hold cases in `TestHostedDriverFinalGuardsPreventReviewPOST` and `TestCLIDriverFinalGuardsPreventProcessStart`.

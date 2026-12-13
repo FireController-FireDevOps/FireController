@@ -15,7 +15,9 @@ import (
 	"time"
 
 	"github.com/FireController-FireDevOps/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/opvars"
 	"github.com/FireController-FireDevOps/FireController/internal/reviews"
+	"github.com/FireController-FireDevOps/FireController/internal/settingsmodel"
 )
 
 const attemptProject = "exec-project-one"
@@ -612,5 +614,39 @@ func TestAttemptTerminalStatesReleaseWithoutManufacturingCoverage(t *testing.T) 
 			attemptCode(t, err, "review_conflict")
 			f.start(t, attemptProject, f.enqueue(t, attemptProject, "explicit-new-"+state, "cli", 2, 1))
 		})
+	}
+}
+
+func TestDispatchHoldBlocksSelectionReservationAndAdmission(t *testing.T) {
+	f := newAttemptFixture(t)
+	f.configure(t, attemptProject, "test-capability", 0, false)
+	operation := f.enqueue(t, attemptProject, "dispatch-hold-preparing", "cli", 2, 1)
+	preparing := f.start(t, attemptProject, operation)
+	queued := f.enqueue(t, attemptProject, "dispatch-hold-queued", "cli", 4, 1)
+
+	mux := http.NewServeMux()
+	opvars.Register(mux, f.store)
+	request := httptest.NewRequest(http.MethodPut, "/api/v1/projects/"+attemptProject+"/settings/"+settingsmodel.CLIDispatch,
+		strings.NewReader(`{"scope":"project","value":"hold","expected_revision":0}`))
+	request.Header.Set("Authorization", "Bearer "+f.admin)
+	request.Header.Set("Idempotency-Key", "hold-preparing-cli")
+	w := httptest.NewRecorder()
+	mux.ServeHTTP(w, request)
+	if w.Code != 200 {
+		t.Fatal(w.Code, w.Body)
+	}
+
+	_, eligible, err := f.e.pendingCandidate(t.Context(), pendingCandidateID{project: attemptProject, operation: queued.ID})
+	if err != nil || eligible {
+		t.Fatal("hold allowed selection", eligible, err)
+	}
+	_, err = f.e.StartAttempt(t.Context(), attemptProject, queued.ID)
+	attemptCode(t, err, DispatchHeldReason)
+
+	before := attemptState(t, f, preparing)
+	_, err = f.e.Admit(t.Context(), attemptProject, preparing.ID, preparing.Revision, attemptAnchor(attemptProject, 2), "")
+	attemptCode(t, err, DispatchHeldReason)
+	if attemptState(t, f, preparing) != before {
+		t.Fatal("hold left a partial admission")
 	}
 }

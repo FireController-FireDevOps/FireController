@@ -29,12 +29,11 @@ type varsInvocation struct {
 	setting                     bool
 }
 
-func (in *varsInvocation) write() bool { return in.operation == "set" || in.operation == "unset" }
+func (in *varsInvocation) write() bool {
+	return in.operation == "set" || in.operation == "unset"
+}
 
 func parseVars(operation string, args []string, setting bool) (*varsInvocation, bool) {
-	if setting && operation != "get" && operation != "set" {
-		return nil, false
-	}
 	in := &varsInvocation{operation: operation, scope: "instance", setting: setting}
 	positions := 1
 	allowed := map[string]bool{}
@@ -129,9 +128,11 @@ func parseVars(operation string, args []string, setting bool) (*varsInvocation, 
 		}
 		in.page.Cursor = v
 	}
-	if setting {
+	if setting && operation != "list" {
 		desc, ok := settingsmodel.Lookup(in.name)
-		if !ok || in.write() && (in.expected == nil || in.key == "" || !desc.ValidValue(in.value) || !desc.ValidScope(in.scope)) {
+		if !ok || operation == "set" && !desc.ValidValue(in.value) ||
+			(in.write() || operation == "history") && !desc.ValidScope(in.scope) ||
+			in.write() && (in.expected == nil || in.key == "") {
 			return nil, false
 		}
 	}
@@ -143,7 +144,11 @@ func executeVars(ctx, parent context.Context, c *client.Client, in *varsInvocati
 	var err error
 	switch in.operation {
 	case "list":
-		value, err = c.OperatorVariables(ctx)
+		if in.setting {
+			value, err = c.Settings(ctx)
+		} else {
+			value, err = c.OperatorVariables(ctx)
+		}
 	case "get":
 		if in.setting {
 			value, err = c.Setting(ctx, in.name)
@@ -151,10 +156,18 @@ func executeVars(ctx, parent context.Context, c *client.Client, in *varsInvocati
 			value, err = c.OperatorVariable(ctx, in.name)
 		}
 	case "history":
-		value, err = c.OperatorVariableHistory(ctx, in.name, in.scope, in.page)
+		if in.setting {
+			value, err = c.SettingHistory(ctx, in.name, in.scope, in.page)
+		} else {
+			value, err = c.OperatorVariableHistory(ctx, in.name, in.scope, in.page)
+		}
 	case "set", "unset":
 		if in.setting {
-			value, err = c.SetSetting(ctx, in.key, in.name, settingsmodel.SetRequest{Scope: in.scope, Value: in.value, ExpectedRevision: in.expected})
+			if in.operation == "set" {
+				value, err = c.SetSetting(ctx, in.key, in.name, settingsmodel.SetRequest{Scope: in.scope, Value: in.value, ExpectedRevision: in.expected})
+			} else {
+				value, err = c.ResetSetting(ctx, in.key, in.name, settingsmodel.ResetRequest{Scope: in.scope, ExpectedRevision: in.expected})
+			}
 			break
 		}
 		key := in.key

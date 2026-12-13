@@ -68,6 +68,7 @@ Startup upgrades older base schemas in one exclusive transaction, preserving rec
 | `GET /api/v1/projects/{project_id}/workers` | Scoped bounded worker page, configured pins first then alphabetical name/ID order; see [worker ordering](project-presentation.md#worker-ordering). |
 | `GET /api/v1/projects/{project_id}/workers/{worker_id}` | Scoped worker detail. |
 | `GET/PUT /api/v1/projects/{project_id}/vars...` | [Operator variables](operator-variables.md): effective list, one key, guarded or last-write-wins administrator writes and per-scope history. |
+| `GET/PUT /api/v1/projects/{project_id}/settings...` | [Typed operator settings](settings.md): discovery, effective values, guarded scope overrides and history. |
 | `GET/PUT/PATCH/POST /api/v1/projects/{project_id}/tracking/...` | [Project tracking](tracking.md): milestones, items, typed links, batch declarations and per-record history, with an optional revision guard. |
 | `POST /api/v1/projects/{project_id}/workers/{worker_id}/rename` | Project write permission, like worker creation. Send `{expected_name,name}` with an idempotency key. Worker creation and rename require a unique display name among active workers in the project. Returns `{id,name}`. A stale name, active duplicate or retired target returns a conflict. The worker ID and its references are preserved. |
 | `GET /api/v1/projects/{project_id}/credentials` | Project manager lists active credential grants. See [project lifecycle](project-lifecycle.md#adding-an-existing-login-or-connector). |

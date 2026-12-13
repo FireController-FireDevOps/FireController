@@ -171,6 +171,9 @@ func (d *CLIDriver) Prepare(ctx context.Context, operation reviewexec.Operation,
 			return preparation, reviewHold("public_repository_not_verified")
 		}
 	}
+	if err := d.engine.VerifyReviewDispatch(ctx, operation.ProjectID, "cli"); err != nil {
+		return preparation, err
+	}
 	usage, err := d.usage(ctx, workspace, plan.Repository.FullName, d.capability.Organization)
 	if err != nil {
 		var failure *reviewprocess.Error
@@ -291,13 +294,16 @@ func (d *CLIDriver) Dispatch(ctx context.Context, operation reviewexec.Operation
 	if err := d.engine.VerifyAction(ctx, operation.ProjectID, attempt.ID, attempt.Revision, predecessors...); err != nil {
 		return failed(actionRefusalReason(err, "admission_changed"))
 	}
-	started := time.Now().UTC()
 	onStart := func(at time.Time) {
 		slog.InfoContext(ctx, "CLI review process started", "operation_id", operation.ID, "attempt_id", attempt.ID, "provider_account", attempt.Account)
 		// Never retry or cancel an already spawned process if diagnostic
 		// retention fails. The browser will correctly show unknown evidence.
 		_ = d.engine.RecordActivityEvidence(ctx, operation.ProjectID, attempt.ID, reviewexec.ActivityEvidence{AttemptID: attempt.ID, HeadSHA: operation.HeadSHA, Kind: "cli_process_spawned", ObservedAt: at.Format(time.RFC3339Nano), ProcessStartedAt: at.Format(time.RFC3339Nano)})
 	}
+	if err := d.engine.VerifyReviewDispatch(ctx, operation.ProjectID, "cli"); err != nil {
+		return failed(actionRefusalReason(err, "admission_changed"))
+	}
+	started := time.Now().UTC()
 	capture, executionErr := d.review(context.WithValue(ctx, cliStartCallbackKey{}, onStart), prepared.workspace)
 	finished := time.Now().UTC()
 	if capture.Started && capture.Exited {

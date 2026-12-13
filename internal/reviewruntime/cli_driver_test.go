@@ -19,11 +19,13 @@ import (
 	"time"
 
 	"github.com/FireController-FireDevOps/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/opvars"
 	"github.com/FireController-FireDevOps/FireController/internal/reviewexec"
 	"github.com/FireController-FireDevOps/FireController/internal/reviewprocess"
 	"github.com/FireController-FireDevOps/FireController/internal/reviewprovider"
 	"github.com/FireController-FireDevOps/FireController/internal/reviews"
 	"github.com/FireController-FireDevOps/FireController/internal/reviewworkspace"
+	"github.com/FireController-FireDevOps/FireController/internal/settingsmodel"
 )
 
 type cliDriverReader struct {
@@ -342,7 +344,7 @@ WHERE (project_id,source,source_attempt_id,version_revision) IN (
 func (f *cliDriverFixture) readerToken() string { return f.cliEvidenceFixture.reader }
 
 func TestCLIDriverFinalGuardsPreventProcessStart(t *testing.T) {
-	for _, mode := range []string{"source-head", "policy", "revocation", "workspace", "expired-context"} {
+	for _, mode := range []string{"source-head", "policy", "revocation", "workspace", "expired-context", "dispatch-hold"} {
 		t.Run(mode, func(t *testing.T) {
 			f := newCLIDriverFixture(t)
 			op, a := f.prepareAdmit(t, 2, 1, "guarded-driver")
@@ -352,6 +354,8 @@ func TestCLIDriverFinalGuardsPreventProcessStart(t *testing.T) {
 				return reviewprocess.Capture{}, nil
 			}
 			switch mode {
+			case "dispatch-hold":
+				setRuntimeDispatchHold(t, f.cliEvidenceFixture, settingsmodel.CLIDispatch)
 			case "source-head":
 				f.reader.pulls[2] = func() reviewprovider.Pull { p := f.reader.pulls[2]; p.HeadSHA = strings.Repeat("f", 40); return p }()
 			case "policy":
@@ -379,10 +383,50 @@ func TestCLIDriverFinalGuardsPreventProcessStart(t *testing.T) {
 			if err != nil || result.State != "failed" || runs.Load() != 0 || cliCount(t, f.store, `SELECT count(*) FROM review_execution_evidence`) != 0 {
 				t.Fatal("final guard allowed an external action", result, err)
 			}
+			if mode == "dispatch-hold" && result.Reason != reviewexec.DispatchHeldReason {
+				t.Fatal("expected dispatch hold", result)
+			}
 			if _, ok := f.driver.prepared[a.ID]; ok {
 				t.Fatal("failed recheck retained reusable context")
 			}
 		})
+	}
+}
+
+func setRuntimeDispatchHold(t *testing.T, f *cliEvidenceFixture, key string) {
+	t.Helper()
+	mux := http.NewServeMux()
+	opvars.Register(mux, f.store)
+	request := httptest.NewRequest(http.MethodPut, "/api/v1/projects/"+f.project+"/settings/"+key,
+		strings.NewReader(`{"scope":"project","value":"hold","expected_revision":0}`))
+	request.Header.Set("Authorization", "Bearer "+f.admin)
+	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set("Idempotency-Key", "synthetic-dispatch-hold")
+	result := httptest.NewRecorder()
+	mux.ServeHTTP(result, request)
+	if result.Code != http.StatusOK {
+		t.Fatalf("write dispatch hold: %d %s", result.Code, result.Body)
+	}
+}
+
+func TestCLIDispatchHoldStopsPreparingBeforeAllowanceProcess(t *testing.T) {
+	f := newCLIDriverFixture(t)
+	op, attempt, configuration := f.start(t, 2, 1, "stop-before-cli-allowance")
+	verify := f.driver.verify
+	f.driver.verify = func(ctx context.Context, workspace reviewworkspace.Workspace) error {
+		if err := verify(ctx, workspace); err != nil {
+			return err
+		}
+		setRuntimeDispatchHold(t, f.cliEvidenceFixture, settingsmodel.CLIDispatch)
+		return nil
+	}
+	_, err := f.driver.Prepare(t.Context(), op, configuration, attempt)
+	var refusal *core.Error
+	if !errors.As(err, &refusal) || refusal.Code != reviewexec.DispatchHeldReason {
+		t.Fatalf("expected dispatch hold before allowance process, got %v", err)
+	}
+	if _, err := os.Stat(f.log); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("provider process ran under hold: %v", err)
 	}
 }
 

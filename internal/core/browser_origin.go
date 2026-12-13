@@ -6,6 +6,8 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+
+	"github.com/FireController-FireDevOps/FireController/internal/settingsmodel"
 )
 
 var browserHealthIssueID = regexp.MustCompile(`^health_issue_[0-9a-f]{32}$`)
@@ -42,7 +44,12 @@ func BrowserSessionOrigin(r *http.Request, required bool) error {
 func browserMutationAllowed(r *http.Request, project string) bool {
 	base := "/api/v1/projects/" + project + "/"
 	if r.Method == http.MethodPut {
-		return r.URL.Path == base+"presentation"
+		switch r.URL.Path {
+		case base + "presentation", base + "settings/" + settingsmodel.AutoRestack,
+			base + "settings/" + settingsmodel.HostedDispatch, base + "settings/" + settingsmodel.CLIDispatch:
+			return true
+		}
+		return false
 	}
 	if r.Method != http.MethodPost {
 		return false

@@ -15,7 +15,10 @@ import (
 )
 
 func registerSettings(mux apiroutes.Registrar, store *core.Store) {
-	base := "/api/v1/projects/{project_id}/settings/{key}"
+	root := "/api/v1/projects/{project_id}/settings"
+	base := root + "/{key}"
+	apiroutes.Client(mux).HandleFunc("GET "+root, listSettingsHandler(store))
+	apiroutes.Client(mux).HandleFunc("GET "+base+"/history", history(store, true))
 	apiroutes.Client(mux).HandleFunc("GET "+base, readSettingHandler(store))
 	apiroutes.Private(mux).HandleFunc("PUT "+base, setSettingHandler(store))
 }
@@ -55,7 +58,8 @@ func ReadSetting(ctx context.Context, tx *sql.Tx, project, key string) (settings
 		return settingsmodel.Detail{}, err
 	}
 	i, p := instance[stored], overrides[stored]
-	if i.Revision > 0 && (!i.Set || !desc.ValidValue(i.Value)) || p.Revision > 0 && (!p.Set || !desc.ValidValue(p.Value)) {
+	if i.Revision > 0 && (!desc.ValidScope(opvarsmodel.ScopeInstance) || i.Set && !desc.ValidValue(i.Value)) ||
+		p.Revision > 0 && (!desc.ValidScope(opvarsmodel.ScopeProject) || p.Set && !desc.ValidValue(p.Value)) {
 		return settingsmodel.Detail{}, unavailable()
 	}
 	out := settingsmodel.Detail{
@@ -64,14 +68,22 @@ func ReadSetting(ctx context.Context, tx *sql.Tx, project, key string) (settings
 		Project:  settingsmodel.ScopeValue{Value: p.Value, Revision: p.Revision},
 	}
 	switch {
-	case desc.InstanceOffVeto && i.Value == settingsmodel.Off:
-		out.Scope, out.Value, out.Vetoed = opvarsmodel.ScopeInstance, i.Value, p.Value == settingsmodel.On
+	case i.Set && i.Value == desc.InstanceVetoValue:
+		out.Scope, out.Value, out.Vetoed = opvarsmodel.ScopeInstance, i.Value, p.Set && p.Value != i.Value
 	case p.Set:
 		out.Scope, out.Value = opvarsmodel.ScopeProject, p.Value
 	case i.Set:
 		out.Scope, out.Value = opvarsmodel.ScopeInstance, i.Value
 	}
 	return out, nil
+}
+
+func listSettingsHandler(store *core.Store) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if _, _, ok := readScope(store, w, r); ok {
+			respond(w, settingsmodel.Catalog{Settings: settingsmodel.ReviewSettings()}, nil)
+		}
+	}
 }
 
 func readSettingHandler(store *core.Store) http.HandlerFunc {
@@ -106,12 +118,17 @@ func setSettingHandler(store *core.Store) http.HandlerFunc {
 			core.WriteError(w, core.Fail("unknown_setting", "No setting is registered for this key.", 400))
 			return
 		}
-		var body settingsmodel.SetRequest
+		var body writeBody
 		if err = core.ReadJSONLimit(w, r, &body, 4<<10); err != nil {
 			core.WriteError(w, err)
 			return
 		}
-		if !desc.ValidScope(body.Scope) || !desc.ValidValue(body.Value) || body.ExpectedRevision == nil || *body.ExpectedRevision < 0 || *body.ExpectedRevision == math.MaxInt64 {
+		var value *string
+		if len(body.Value) == 0 || json.Unmarshal(body.Value, &value) != nil {
+			core.WriteError(w, core.Fail("validation_failed", "Supply a setting value or explicit null to reset it.", 400))
+			return
+		}
+		if !desc.ValidScope(body.Scope) || value != nil && !desc.ValidValue(*value) || body.ExpectedRevision == nil || *body.ExpectedRevision < 0 || *body.ExpectedRevision == math.MaxInt64 {
 			core.WriteError(w, core.Fail("validation_failed", "Use a supported value and scope and supply the current scope revision (0 if unset).", 400))
 			return
 		}
@@ -128,7 +145,7 @@ func setSettingHandler(store *core.Store) http.HandlerFunc {
 			}
 		}
 		target := storageProject(body.Scope, scope.ProjectID)
-		req := writeRequest{key, body.Scope, &body.Value, body.ExpectedRevision}
+		req := writeRequest{key, body.Scope, value, body.ExpectedRevision}
 		result, err := store.Mutate(r.Context(), scope, core.Mutation{Operation: "operator.setting.set", Target: body.Scope + ":" + key, Key: idempotency, Request: req}, func(ctx context.Context, tx *sql.Tx) (any, error) {
 			if desc.WorkerID != "" {
 				if err := core.CheckActiveWorker(ctx, tx, target, desc.WorkerID); err != nil {

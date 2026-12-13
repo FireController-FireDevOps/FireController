@@ -15,6 +15,7 @@ import (
 	"github.com/FireController-FireDevOps/FireController/internal/core"
 	"github.com/FireController-FireDevOps/FireController/internal/reviewexec"
 	"github.com/FireController-FireDevOps/FireController/internal/reviewprovider"
+	"github.com/FireController-FireDevOps/FireController/internal/settingsmodel"
 )
 
 type driverHostedProvider struct {
@@ -257,11 +258,13 @@ func TestHostedDriverQueryAdmitPublishThenSupervisorSettlement(t *testing.T) {
 func (f *hostedDriverFixture) readerToken() string { return f.cliEvidenceFixture.reader }
 
 func TestHostedDriverFinalGuardsPreventReviewPOST(t *testing.T) {
-	for _, mode := range []string{"head", "base", "configuration", "policy", "revocation", "actor", "activity", "workspace", "permit-expired", "allowance-stale", "passed-intent", "passed-external", "passed-revision"} {
+	for _, mode := range []string{"head", "base", "configuration", "policy", "revocation", "actor", "activity", "workspace", "permit-expired", "allowance-stale", "passed-intent", "passed-external", "passed-revision", "dispatch-hold"} {
 		t.Run(mode, func(t *testing.T) {
 			f := newHostedDriverFixture(t)
 			op, a := f.prepareHosted(t)
 			switch mode {
+			case "dispatch-hold":
+				setRuntimeDispatchHold(t, f.cliEvidenceFixture, settingsmodel.HostedDispatch)
 			case "head":
 				p := f.provider.pulls[2]
 				p.HeadSHA = strings.Repeat("9", 40)
@@ -307,6 +310,9 @@ func TestHostedDriverFinalGuardsPreventReviewPOST(t *testing.T) {
 			result, err := f.hosted.Dispatch(t.Context(), op, a, f.callback(t, &a))
 			if err != nil || result.State != "failed" || result.Reason == "" || f.provider.reviews != 0 || f.provider.queries != 1 || hostedDriverJournal(t, f, a.ID) != "posting" {
 				t.Fatal("final gate posted or advanced", result, err, f.provider.reviews)
+			}
+			if mode == "dispatch-hold" && result.Reason != reviewexec.DispatchHeldReason {
+				t.Fatal("expected dispatch hold", result)
 			}
 		})
 	}

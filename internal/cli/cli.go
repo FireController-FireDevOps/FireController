@@ -706,9 +706,13 @@ func parseInvocation(args []string) (invocation, bool) {
 	}
 	allowed := map[string]bool{}
 	switch call.command + " " + call.subcommand {
-	case "settings get", "settings set":
+	case "settings list", "settings get", "settings set", "settings reset", "settings history":
 		var ok bool
-		call.vars, ok = parseVars(call.subcommand, operationArgs, true)
+		operation := call.subcommand
+		if operation == "reset" {
+			operation = "unset"
+		}
+		call.vars, ok = parseVars(operation, operationArgs, true)
 		return call, ok
 	case "workers pause-history", "jobs primary-history", "workers list", "jobs history", "jobs progress-history", "jobs checklist-history", "inbox thread":
 		allowed["--limit"], allowed["--cursor"] = true, true

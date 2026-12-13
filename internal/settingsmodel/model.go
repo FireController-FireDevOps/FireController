@@ -8,10 +8,13 @@ import (
 )
 
 const (
-	Prefix      = "settings."
-	AutoRestack = Prefix + "review.auto_restack"
-	On          = "on"
-	Off         = "off"
+	Prefix         = "settings."
+	AutoRestack    = Prefix + "review.auto_restack"
+	HostedDispatch = Prefix + "review.hosted_dispatch"
+	CLIDispatch    = Prefix + "review.cli_dispatch"
+	On             = "on"
+	Off            = "off"
+	Hold           = "hold"
 
 	RoutineWakeIntervalPrefix = Prefix + "wake.routine_interval_seconds."
 	RoutineWakeDefaultSeconds = 900
@@ -23,32 +26,67 @@ const (
 )
 
 type Descriptor struct {
-	Key             string   `json:"key"`
-	Description     string   `json:"description"`
-	Default         string   `json:"default"`
-	Values          []string `json:"values"`
-	Scopes          []string `json:"scopes"`
-	Effect          string   `json:"effect"`
-	InstanceOffVeto bool     `json:"instance_off_veto"`
-	WorkerID        string   `json:"worker_id,omitempty"`
-	MaxSeconds      int      `json:"max_seconds,omitempty"`
+	Key               string            `json:"key"`
+	Type              string            `json:"type"`
+	ReadAuthority     string            `json:"read_authority"`
+	WriteAuthority    map[string]string `json:"write_authority"`
+	Description       string            `json:"description"`
+	Default           string            `json:"default"`
+	Values            []string          `json:"values"`
+	Scopes            []string          `json:"scopes"`
+	Effect            string            `json:"effect"`
+	EffectBoundary    string            `json:"effect_boundary"`
+	InstanceOffVeto   bool              `json:"instance_off_veto"`
+	InstanceVetoValue string            `json:"instance_veto_value,omitempty"`
+	RestartRequired   bool              `json:"restart_required"`
+	WorkerID          string            `json:"worker_id,omitempty"`
+	MaxSeconds        int               `json:"max_seconds,omitempty"`
+}
+
+type reviewDescriptor struct {
+	key, description, effectBoundary, defaultValue, stopValue string
+}
+
+var reviewDescriptors = [...]reviewDescriptor{
+	{AutoRestack, "Automatically restack stacked review PRs.", "before_automatic_branch_push", Off, Off},
+	{CLIDispatch, "Admit new CLI provider processes.", "before_cli_process_launch", On, Hold},
+	{HostedDispatch, "Admit new Hosted allowance queries and review posts.", "before_hosted_allowance_query_or_review_post", On, Hold},
+}
+
+// ReviewSettings is the finite set of shared review settings. The routine
+// wake family is separately bounded by project worker identities.
+func ReviewSettings() []Descriptor {
+	out := make([]Descriptor, 0, len(reviewDescriptors))
+	for _, setting := range reviewDescriptors {
+		out = append(out, setting.descriptor())
+	}
+	return out
+}
+
+func (setting reviewDescriptor) descriptor() Descriptor {
+	return Descriptor{
+		Key: setting.key, Description: setting.description, Type: "enum", Default: setting.defaultValue,
+		Values: []string{On, setting.stopValue}, Scopes: []string{"instance", "project"},
+		ReadAuthority: "project_read", WriteAuthority: map[string]string{"instance": "instance_admin", "project": "project_admin"},
+		Effect: "live", EffectBoundary: setting.effectBoundary,
+		InstanceOffVeto: setting.stopValue == Off, InstanceVetoValue: setting.stopValue,
+	}
 }
 
 func Lookup(key string) (Descriptor, bool) {
-	if key == AutoRestack {
-		return Descriptor{
-			Key: AutoRestack, Description: "Automatically restack stacked review PRs.",
-			Default: Off, Values: []string{On, Off}, Scopes: []string{"instance", "project"},
-			Effect: "live", InstanceOffVeto: true,
-		}, true
+	for _, setting := range reviewDescriptors {
+		if setting.key == key {
+			return setting.descriptor(), true
+		}
 	}
 	worker, found := strings.CutPrefix(key, RoutineWakeIntervalPrefix)
 	id, validPrefix := strings.CutPrefix(worker, "worker_")
 	if found && validPrefix && len(id) == 32 && strings.Trim(id, "0123456789abcdef") == "" {
 		return Descriptor{
 			Key: key, Description: "Minimum seconds between automatic routine wakes for this worker (0 disables the minimum).",
+			Type: "integer", ReadAuthority: "project_read", WriteAuthority: map[string]string{"project": "project_admin"},
 			Default: strconv.Itoa(RoutineWakeDefaultSeconds), Values: []string{}, Scopes: []string{"project"},
-			Effect: "live", WorkerID: worker, MaxSeconds: RoutineWakeMaxSeconds,
+			Effect: "live", EffectBoundary: "before_automatic_routine_wake", WorkerID: worker, MaxSeconds: RoutineWakeMaxSeconds,
 		}, true
 	}
 	return Descriptor{}, false
@@ -64,6 +102,10 @@ func (d Descriptor) ValidValue(value string) bool {
 func (d Descriptor) ValidScope(scope string) bool { return slices.Contains(d.Scopes, scope) }
 
 func (d Descriptor) StorageKey() string { return storagePrefix + strings.TrimPrefix(d.Key, Prefix) }
+
+func RoutineWakeStoragePrefix() string {
+	return storagePrefix + strings.TrimPrefix(RoutineWakeIntervalPrefix, Prefix)
+}
 
 func StoredDescriptor(key string) (Descriptor, bool) {
 	suffix, found := strings.CutPrefix(key, storagePrefix)
@@ -90,5 +132,14 @@ type Detail struct {
 type SetRequest struct {
 	Scope            string `json:"scope"`
 	Value            string `json:"value"`
+	ExpectedRevision *int64 `json:"expected_revision"`
+}
+
+type Catalog struct {
+	Settings []Descriptor `json:"settings"`
+}
+
+type ResetRequest struct {
+	Scope            string `json:"scope"`
 	ExpectedRevision *int64 `json:"expected_revision"`
 }

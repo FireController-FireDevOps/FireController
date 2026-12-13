@@ -9,8 +9,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/FireController-FireDevOps/FireController/internal/core"
 	"github.com/FireController-FireDevOps/FireController/internal/reviewexec"
 	"github.com/FireController-FireDevOps/FireController/internal/reviewprovider"
+	"github.com/FireController-FireDevOps/FireController/internal/settingsmodel"
 )
 
 const runtimeAllowanceAvailable = "<!-- This is an auto-generated reply by CodeRabbit -->\nYour [plan](https://docs.coderabbit.ai/management/plans#fair-usage-limits-policy) includes PR reviews subject to [rate limits](https://docs.coderabbit.ai/management/plans#rate-limits). Reviews are available now."
@@ -312,6 +314,21 @@ func TestObserveHostedAllowanceChangedBindingStopsBeforeProvider(t *testing.T) {
 	}
 }
 
+func TestObserveHostedAllowanceStopsPreparingBeforeNewQuery(t *testing.T) {
+	f := newRuntimeAllowanceFixture(t)
+	setRuntimeDispatchHold(t, f.f, settingsmodel.HostedDispatch)
+	_, err := f.observe(t)
+	var refusal *core.Error
+	if !errors.As(err, &refusal) || refusal.Code != reviewexec.DispatchHeldReason || f.provider.posts != 0 || f.provider.reads != 0 {
+		t.Fatal("held allowance pass reached provider", err, f.provider.posts, f.provider.reads)
+	}
+	_, err = f.f.engine.ReadHostedAllowanceQuery(t.Context(), f.f.project, f.a.ID)
+	if !errors.As(err, &refusal) || refusal.Code != "not_found" {
+		t.Fatal("hold should block durable write intent", err)
+	}
+	f.assertNotAdmitted(t)
+}
+
 func TestObserveHostedAllowanceRecoversIssuedQueryAfterPreparationCancelled(t *testing.T) {
 	f := newRuntimeAllowanceFixture(t)
 	f.provider.postError = errors.New("synthetic lost POST response")
@@ -326,6 +343,7 @@ func TestObserveHostedAllowanceRecoversIssuedQueryAfterPreparationCancelled(t *t
 	if err != nil {
 		t.Fatal(err)
 	}
+	setRuntimeDispatchHold(t, f.f, settingsmodel.HostedDispatch)
 	got, err := f.observe(t)
 	if err != nil || got.Observation.State != "available_observed" || got.Capture.ID == "" || f.provider.posts != 1 || f.provider.reads != 1 {
 		t.Fatal("stopped preparation lost issued-query recovery or reposted", got, err)

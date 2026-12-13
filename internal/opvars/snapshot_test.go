@@ -66,6 +66,11 @@ func TestSnapshotSeparatesTypedSettingsFromOpaqueCapacity(t *testing.T) {
 	if err := check(); err != nil {
 		t.Fatal("typed setting consumed opaque capacity", err)
 	}
+	expect(t, f.call("PUT", "/api/v1/projects/"+f.project+"/settings/"+desc.Key, f.manager,
+		map[string]any{"scope": "project", "value": nil, "expected_revision": 1}), 200)
+	if err := check(); err != nil {
+		t.Fatal("reset revision should survive backup validation", err)
+	}
 	if _, err := f.store.DB().ExecContext(t.Context(), `UPDATE operator_variable_history SET value='bad' WHERE key=?`, desc.StorageKey()); err != nil {
 		t.Fatal(err)
 	}
