@@ -3,13 +3,16 @@ package mcpadapter
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
+	"mime"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"slices"
 	"strconv"
@@ -81,10 +84,20 @@ func explicitDefaultHTTPSPort(origin string) bool {
 // without rewriting the configured Origin used by the exact request check.
 func canonicalHTTPSOriginSpelling(origin string) string {
 	u, _ := url.Parse(origin)
-	host := strings.ToLower(u.Host)
+	host := strings.ToLower(u.Hostname())
+	if strings.HasPrefix(u.Host, "[") {
+		ip, _ := netip.ParseAddr(host)
+		host = ip.String()
+		if ip.Is4In6() {
+			// WHATWG uses hexadecimal IPv6 pieces even for mapped IPv4.
+			bytes := ip.As16()
+			host = fmt.Sprintf("::ffff:%x:%x", uint16(bytes[12])<<8|uint16(bytes[13]), uint16(bytes[14])<<8|uint16(bytes[15]))
+		}
+		host = "[" + host + "]"
+	}
 	if port := u.Port(); port != "" {
 		value, _ := strconv.ParseUint(port, 10, 16)
-		host = strings.TrimSuffix(host, ":"+port) + ":" + strconv.FormatUint(value, 10)
+		host += ":" + strconv.FormatUint(value, 10)
 	}
 	return "https://" + host
 }
@@ -96,6 +109,12 @@ func validHTTPSOrigin(origin string) bool {
 	u, err := url.Parse(origin)
 	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || origin != "https://"+u.Host {
 		return false
+	}
+	if strings.HasPrefix(u.Host, "[") {
+		ip, err := netip.ParseAddr(u.Hostname())
+		if err != nil || !ip.Is6() || ip.Zone() != "" {
+			return false
+		}
 	}
 	if port := u.Port(); port != "" {
 		value, err := strconv.ParseUint(port, 10, 16)
@@ -216,7 +235,7 @@ func NewRemoteHandler(lifetime context.Context, store *core.Store, c RemoteConfi
 			return
 		}
 		method, body, ok := readRemoteEnvelope(w, r, r.Header.Get("Mcp-Protocol-Version"))
-		if !ok {
+		if !ok || !validateRemotePOSTMedia(w, r.Header) {
 			return
 		}
 		controller := http.NewResponseController(w)
@@ -380,19 +399,65 @@ func matchingEventProtocolVersion(header string, raw json.RawMessage) bool {
 	return json.Unmarshal(body, &declared) == nil && declared != "" && declared == header
 }
 
+// Events bypass the SDK dispatcher but use the same stateless HTTP media
+// contract. Preserve the SDK's media-range, list and parameter handling.
+func validateRemotePOSTMedia(w http.ResponseWriter, headers http.Header) bool {
+	if mediaType, _, err := mime.ParseMediaType(headers.Get("Content-Type")); err != nil || mediaType != "application/json" {
+		http.Error(w, "Content-Type must be 'application/json'", http.StatusUnsupportedMediaType)
+		return false
+	}
+	var jsonOK, streamOK bool
+	for _, value := range headers.Values("Accept") {
+		for _, mediaRange := range strings.Split(value, ",") {
+			base, _, _ := strings.Cut(mediaRange, ";")
+			switch strings.ToLower(strings.TrimSpace(base)) {
+			case "application/json", "application/*":
+				jsonOK = true
+			case "text/event-stream", "text/*":
+				streamOK = true
+			case "*/*":
+				jsonOK, streamOK = true, true
+			}
+		}
+	}
+	if !jsonOK || !streamOK {
+		http.Error(w, "Accept must contain both 'application/json' and 'text/event-stream'", http.StatusBadRequest)
+		return false
+	}
+	return true
+}
+
 func matchingMCPHeaders(headers http.Header, request *jsonrpc.Request) bool {
 	method := headers.Values("Mcp-Method")
 	if len(method) != 1 || method[0] != request.Method {
 		return false
 	}
-	if request.Method != "tools/call" {
+	switch request.Method {
+	case "tools/call", "prompts/get", "resources/read":
+	default:
 		return true
 	}
 	var params struct {
 		Name string `json:"name"`
+		URI  string `json:"uri"`
 	}
-	name := headers.Values("Mcp-Name")
-	return len(name) == 1 && name[0] != "" && json.Unmarshal(request.Params, &params) == nil && name[0] == params.Name
+	names := headers.Values("Mcp-Name")
+	if len(names) != 1 || names[0] == "" || json.Unmarshal(request.Params, &params) != nil {
+		return false
+	}
+	expected := params.Name
+	if request.Method == "resources/read" {
+		expected = params.URI
+	}
+	name := names[0]
+	if encoded, ok := strings.CutPrefix(name, "=?base64?"); ok && strings.HasSuffix(encoded, "?=") {
+		decoded, err := base64.StdEncoding.Strict().DecodeString(strings.TrimSuffix(encoded, "?="))
+		if err != nil {
+			return false
+		}
+		name = string(decoded)
+	}
+	return name != "" && name == expected
 }
 
 // connectorRecheckFailure classifies a failed access recheck. A recheck that

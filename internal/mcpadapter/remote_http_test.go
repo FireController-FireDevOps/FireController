@@ -572,3 +572,17 @@ func TestRemoteModernUnsupportedMethodUsesProtocolError(t *testing.T) {
 		}
 	}
 }
+
+func TestRemoteConfigRequiresBrowserIPv6OriginSpelling(t *testing.T) {
+	cfg := mcpadapter.RemoteConfig{
+		Origin:         "https://[2001:db8::1]:8443",
+		AllowedOrigins: []string{"https://[2001:db8:0:0:0:0:0:2]"},
+	}
+	if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "https://[2001:db8::2]") {
+		t.Fatalf("expected compressed IPv6 spelling: %v", err)
+	}
+	cfg.AllowedOrigins = []string{"https://[2001:db8::2]", "https://[::ffff:c000:201]"}
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("browser-compatible IPv6 origins: %v", err)
+	}
+}

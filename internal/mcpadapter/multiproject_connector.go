@@ -180,8 +180,22 @@ func selectedConnectorArgument(raw json.RawMessage, field string, required bool)
 			}
 			break
 		}
+	} else {
+		// More has positioned the decoder at the preceding comma.
+		// Remove it separately so whitespace before the key survives.
+		separator = start
+		start++
+		for start < end && strings.ContainsRune(" \t\r\n", rune(raw[start])) {
+			start++
+		}
 	}
 	cleaned := make(json.RawMessage, 0, len(raw)-(end-start))
+	if separator >= 0 && !first {
+		cleaned = append(cleaned, raw[:separator]...)
+		cleaned = append(cleaned, raw[separator+1:start]...)
+		cleaned = append(cleaned, raw[end:]...)
+		return cleaned, selected, nil
+	}
 	cleaned = append(cleaned, raw[:start]...)
 	if separator >= 0 {
 		cleaned = append(cleaned, raw[end:separator]...)

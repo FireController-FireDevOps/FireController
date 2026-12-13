@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"reflect"
 	"slices"
 	"strings"
@@ -586,5 +588,60 @@ func TestConnectorProjectWorkerPageArgumentsAcceptOrdinaryContinuation(t *testin
 	project, cursor, err = connectorProjectPageArguments([]byte(`{}`))
 	if err != nil || project != "" || cursor != "" {
 		t.Fatal("the original no-argument discovery changed", err)
+	}
+}
+
+func TestConnectorSelectorKeepsWhitespaceBeforeMiddleAndLastKey(t *testing.T) {
+	for _, tc := range []struct{ raw, want string }{
+		{"{\"limit\":2, \n\t\"project\":\"project_demo\", \"offset\":1}", "{\"limit\":2 \n\t, \"offset\":1}"},
+		{"{\"limit\":2, \n\t\"project\":\"project_demo\"}", "{\"limit\":2 \n\t}"},
+	} {
+		got, project, err := selectedConnectorProjectArguments(json.RawMessage(tc.raw))
+		if err != nil || project != "project_demo" || string(got) != tc.want {
+			t.Fatalf("ordinary selector removal: got %q, project=%q, err=%v", got, project, err)
+		}
+	}
+}
+
+func TestModernUnsupportedNamedMethodsUseHeaderValidationFirst(t *testing.T) {
+	for _, tc := range []struct{ method, field, selector string }{
+		{"resources/read", "uri", "file:///example/readme"},
+		{"prompts/get", "name", "summarize"},
+	} {
+		for _, withName := range []bool{true, false} {
+			body := fmt.Sprintf(`{"jsonrpc":"2.0","id":7,"method":%q,"params":{%q:%q,"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28"}}}`, tc.method, tc.field, tc.selector)
+			r := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(body))
+			r.Header.Set("Mcp-Method", tc.method)
+			if withName {
+				r.Header.Set("Mcp-Name", tc.selector)
+			}
+			w := httptest.NewRecorder()
+			_, _, accepted := readRemoteEnvelope(w, r, "2026-07-28")
+			var reply struct {
+				ID    int
+				Error struct{ Code int }
+			}
+			status, code := http.StatusBadRequest, -32020
+			if withName {
+				status, code = http.StatusNotFound, -32601
+			}
+			if err := json.Unmarshal(w.Body.Bytes(), &reply); err != nil || accepted || w.Code != status || reply.ID != 7 || reply.Error.Code != code {
+				t.Fatalf("%s with name=%t: accepted=%t status=%d result=%+v parse=%v", tc.method, withName, accepted, w.Code, reply, err)
+			}
+		}
+	}
+}
+
+func TestRemotePOSTMediaAcceptsOrdinaryMCPNegotiation(t *testing.T) {
+	for _, accept := range [][]string{
+		{"application/json, text/event-stream"},
+		{"Application/JSON; charset=utf-8", "text/event-stream"},
+		{"*/*"},
+	} {
+		w := httptest.NewRecorder()
+		h := http.Header{"Content-Type": {"application/json; charset=utf-8"}, "Accept": accept}
+		if !validateRemotePOSTMedia(w, h) {
+			t.Fatalf("ordinary media negotiation: status %d", w.Code)
+		}
 	}
 }
