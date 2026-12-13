@@ -1,9 +1,10 @@
 package client_test
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/benhook1013/FireController/internal/client"
@@ -15,12 +16,13 @@ func TestHealthReportReceiptsConfirmOrdinaryRequestedState(t *testing.T) {
 	const reference = "review_operation_0123456789abcdef0123456789abcdef"
 	const subject = "project-one/retained%20worker/" + reference
 	for _, tc := range []struct {
-		name, state, outcome string
-		issue                bool
+		name, selector, state, outcome string
+		issue                          bool
 	}{
-		{"open", "open", "open", true},
-		{"resolve", "resolved", "resolved", true},
-		{"no open issue to resolve", "resolved", "unchanged", false},
+		{"canonical open", "project-one", "open", "open", true},
+		{"handle open", "operations", "open", "open", true},
+		{"resolve", "project-one", "resolved", "resolved", true},
+		{"no open issue to resolve", "operations", "resolved", "unchanged", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			report := client.HealthReport{Outcome: tc.outcome}
@@ -34,20 +36,43 @@ func TestHealthReportReceiptsConfirmOrdinaryRequestedState(t *testing.T) {
 					report.Issue.ResolvedAt = "2026-12-11T01:01:00Z"
 				}
 			}
+			var lookup, mutation atomic.Int32
+			selected := "/api/v1/projects/" + tc.selector
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.URL.Path == "/api/v1/instance" {
 					handshake(w)
 					return
 				}
-				if r.Method != http.MethodPut || !strings.HasSuffix(r.URL.EscapedPath(), "/workers/retained%20worker/health-issues/controller_fault") {
+				if r.Method == http.MethodGet && r.URL.Path == selected {
+					if r.Header.Get("X-FC-Worker") != "worker-one" || r.Header.Get("Idempotency-Key") != "" {
+						t.Error("project lookup was not an ordinary scoped read")
+					}
+					lookup.Add(1)
+					write(w, http.StatusOK, map[string]any{"id": "project-one", "handle": "operations", "name": "Operations", "github_repository_id": 0, "repository": ""})
+					return
+				}
+				if r.Method != http.MethodPut || r.URL.EscapedPath() != selected+"/workers/retained%20worker/health-issues/controller_fault" ||
+					r.Header.Get("Idempotency-Key") != "report-receipt" || lookup.Load() != 1 {
 					t.Error("health report used the wrong route")
 				}
+				var body map[string]string
+				if err := json.NewDecoder(r.Body).Decode(&body); err != nil || len(body) != 3 ||
+					body["state"] != tc.state || body["detail"] != "Ordinary health sample" || body["reference"] != reference {
+					t.Error("health report did not preserve the request body", err)
+				}
+				mutation.Add(1)
 				write(w, http.StatusOK, report)
 			}))
 			defer server.Close()
-			c := newClient(t, server)
+			bound := binding(t, server.URL)
+			bound.Context.ProjectID = tc.selector
+			c, err := client.New(t.Context(), bound)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer c.Close()
 			got, err := c.ReportHealthIssue(t.Context(), "report-receipt", worker, kind, tc.state, "Ordinary health sample", reference)
-			if err != nil || got.Outcome != tc.outcome || (got.Issue != nil) != tc.issue {
+			if err != nil || got.Outcome != tc.outcome || (got.Issue != nil) != tc.issue || lookup.Load() != 1 || mutation.Load() != 1 {
 				t.Fatalf("health report outcome did not confirm request: %+v, %v", got, err)
 			}
 		})

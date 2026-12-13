@@ -262,6 +262,27 @@ type HealthReport struct {
 	Identity string       `json:"report_identity,omitempty"`
 }
 
+// reportProjectID resolves the receipt identity without changing the selected
+// mutation path. The authenticated read also accepts publication aliases,
+// which are not durable mutation selectors.
+func (c *Client) reportProjectID(ctx context.Context) (string, error) {
+	var project struct {
+		ID           string `json:"id"`
+		Handle       string `json:"handle"`
+		Name         string `json:"name"`
+		RepositoryID int64  `json:"github_repository_id"`
+		Repository   string `json:"repository"`
+	}
+	if err := c.get(ctx, c.projectPath(), nil, true, &project); err != nil {
+		return "", err
+	}
+	selector := c.identity.ProjectID
+	if !validID(project.ID) || selector != project.ID && selector != project.Handle {
+		return "", invalidResponse()
+	}
+	return project.ID, nil
+}
+
 // ReportHealthIssue opens or resolves a worker's wake_failed, wake_stuck or
 // controller_fault issue. A repeated open only bumps the one open issue; a
 // controller_fault reference (one FireController ID) makes it its own issue.
@@ -272,7 +293,11 @@ func (c *Client) ReportHealthIssue(ctx context.Context, key, worker, kind, state
 	if !validMutationKey(key) || !ValidHealthReportWorkerID(worker) || !ValidHealthReport(kind, state, detail, reference) {
 		return HealthReport{}, mutationValidation()
 	}
-	_, identity := healthidentity.Report(c.identity.ProjectID, worker, kind, reference)
+	projectID, err := c.reportProjectID(ctx)
+	if err != nil {
+		return HealthReport{}, err
+	}
+	_, identity := healthidentity.Report(projectID, worker, kind, reference)
 	body := map[string]string{"state": state, "detail": detail}
 	if reference != "" {
 		body["reference"] = reference

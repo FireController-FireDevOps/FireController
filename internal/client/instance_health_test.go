@@ -30,6 +30,8 @@ func TestHealthUsesRetainedWorkerIdentity(t *testing.T) {
 		switch {
 		case r.URL.Path == "/api/v1/instance":
 			write(w, http.StatusOK, map[string]string{"instance_id": "instance-one"})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/projects/project-one":
+			write(w, http.StatusOK, map[string]any{"id": "project-one", "handle": "operations", "name": "Operations", "github_repository_id": 0, "repository": ""})
 		case r.Method == http.MethodPut && strings.HasSuffix(r.URL.Path, "/health/settings"):
 			var into client.ReplaceHealthSettingsRequest
 			if err := json.NewDecoder(r.Body).Decode(&into); err != nil || len(into.Operators) != 1 || into.Operators[0] != operator {
