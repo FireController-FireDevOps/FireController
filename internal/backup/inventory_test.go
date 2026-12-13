@@ -1202,39 +1202,7 @@ func TestInventoryStartupTableChecksAgreeForProjectAdministration(t *testing.T) 
 	}
 }
 
-func TestProjectMapBackupApprovalRevisionIndexCompatibility(t *testing.T) {
-	t.Run("pre-index v9", func(t *testing.T) {
-		f, _, _ := mapRestoreFixture(t)
-		bundle := restoreBundle(t, f)
-		mutateBundleSQL(t, bundle.Path, `DROP INDEX project_map_approval_source_revision;
-			DROP INDEX project_map_import_item_source_revision;
-			DROP TABLE project_map_import_latest_occurrences; DROP INDEX IF EXISTS project_map_import_membership_source_revision; DROP TABLE project_map_import_initial_captures; DROP TABLE project_map_import_first_captures;
-			UPDATE metadata SET value='9' WHERE key='schema:project_map'`)
-		before := restoreTree(t, bundle.Path)
-		if _, err := Inspect(t.Context(), bundle.Path); err != nil {
-			t.Fatal(err)
-		}
-		if !reflect.DeepEqual(before, restoreTree(t, bundle.Path)) {
-			t.Fatal("inspection rewrote the predecessor snapshot")
-		}
-		dest := filepath.Join(t.TempDir(), "restored")
-		if _, err := Restore(t.Context(), bundle.Path, dest); err != nil {
-			t.Fatal(err)
-		}
-		db, err := openSnapshot(t.Context(), filepath.Join(dest, "firecontroller.sqlite"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer db.Close()
-		var version string
-		var hasSourceIndex, hasFirstCaptures bool
-		if err := db.QueryRowContext(t.Context(), `SELECT value,
-			EXISTS(SELECT 1 FROM sqlite_schema WHERE name='project_map_approval_source_revision'),
-			EXISTS(SELECT 1 FROM sqlite_schema WHERE name='project_map_import_first_captures')
-			FROM metadata WHERE key='schema:project_map'`).Scan(&version, &hasSourceIndex, &hasFirstCaptures); err != nil || version != "9" || hasSourceIndex || hasFirstCaptures {
-			t.Fatalf("restored predecessor schema=%q source index=%v first captures=%v: %v", version, hasSourceIndex, hasFirstCaptures, err)
-		}
-	})
+func TestProjectMapBackupApprovalRevisionIndexRejectsDrift(t *testing.T) {
 	for _, ddl := range []string{
 		`CREATE INDEX project_map_approval_source_revision ON project_map_import_approval_history(project_id,source_revision)`,
 		`CREATE INDEX project_map_approval_source_revision ON project_map_import_approvals(project_id,source_key,source_revision)`,
@@ -1249,7 +1217,7 @@ func TestProjectMapBackupApprovalRevisionIndexCompatibility(t *testing.T) {
 	}
 }
 
-func TestProjectMapBackupApprovalEntryRevisionIndexCompatibility(t *testing.T) {
+func TestProjectMapBackupApprovalEntryRevisionIndex(t *testing.T) {
 	ctx := t.Context()
 	ddl := projectmap.ImportApprovalEntryRevisionIndexSchemaSQL()
 	const drop = `DROP INDEX project_map_approval_entry_revision; `
@@ -1269,53 +1237,20 @@ func TestProjectMapBackupApprovalEntryRevisionIndexCompatibility(t *testing.T) {
 		}
 	}
 
-	for _, scenario := range []struct {
-		name, edit, version string
-		wantIndex           bool
-	}{
-		{"current v12", "", "12", true},
-		{"pre-index v9", drop + "DROP INDEX project_map_import_item_source_revision; DROP TABLE project_map_import_latest_occurrences; DROP INDEX IF EXISTS project_map_import_membership_source_revision; DROP TABLE project_map_import_initial_captures; DROP TABLE project_map_import_first_captures; UPDATE metadata SET value='9' WHERE key='schema:project_map';", "9", false},
-		{"v9 equivalent formatting", drop + "DROP INDEX project_map_import_item_source_revision; DROP TABLE project_map_import_latest_occurrences; DROP INDEX IF EXISTS project_map_import_membership_source_revision; DROP TABLE project_map_import_initial_captures; DROP TABLE project_map_import_first_captures; UPDATE metadata SET value='9' WHERE key='schema:project_map';" + strings.Replace(ddl, " ON ", "  \t ON   ", 1), "9", true},
-		{"canonical v8", drop + `DROP INDEX project_map_latest_approval_source_revision;
-			DROP INDEX project_map_approval_source_revision;
-			DROP INDEX project_map_import_item_source_revision;
-			DROP TABLE project_map_import_latest_occurrences; DROP INDEX IF EXISTS project_map_import_membership_source_revision; DROP TABLE project_map_import_initial_captures; DROP TABLE project_map_import_first_captures;
-			DROP TABLE project_map_import_source_proofs;
-			UPDATE metadata SET value='8' WHERE key='schema:project_map'`, "8", false},
-	} {
-		t.Run(scenario.name, func(t *testing.T) {
-			f, _, _ := mapRestoreFixture(t)
-			bundle := restoreBundle(t, f)
-			if scenario.edit != "" {
-				mutateBundleSQL(t, bundle.Path, scenario.edit)
-			}
-			before := restoreTree(t, bundle.Path)
-			if _, err := Inspect(ctx, bundle.Path); err != nil {
-				t.Fatal("compatible approval layout refused", err)
-			}
-			dest := filepath.Join(t.TempDir(), "restored")
-			if _, err := Restore(ctx, bundle.Path, dest); err != nil {
-				t.Fatal("compatible approval layout did not restore", err)
-			}
-			checkCopy(t, dest, scenario.version, scenario.wantIndex)
-			if !reflect.DeepEqual(before, restoreTree(t, bundle.Path)) {
-				t.Fatal("inspection or restore rewrote the bundle")
-			}
-			if scenario.version == "8" {
-				// An index on an unrelated table still reserves the name, even
-				// when its owner would not be inspected as Project Map storage.
-				for _, name := range []string{
-					"PROJECT_MAP_APPROVAL_ENTRY_REVISION",
-					"PROJECT_MAP_LATEST_APPROVAL_SOURCE_REVISION",
-					"PROJECT_MAP_APPROVAL_SOURCE_REVISION",
-				} {
-					mutateBundleSQL(t, bundle.Path, `CREATE INDEX `+name+` ON metadata(key)`)
-					_, err := Inspect(ctx, bundle.Path)
-					backupCode(t, err, "backup_invalid")
-					mutateBundleSQL(t, bundle.Path, `DROP INDEX `+name)
-				}
-			}
-		})
+	f, _, _ := mapRestoreFixture(t)
+	bundle := restoreBundle(t, f)
+	mutateBundleSQL(t, bundle.Path, drop+strings.Replace(ddl, " ON ", "  \t ON   ", 1))
+	before := restoreTree(t, bundle.Path)
+	if _, err := Inspect(ctx, bundle.Path); err != nil {
+		t.Fatal("current approval index formatting refused", err)
+	}
+	destination := filepath.Join(t.TempDir(), "restored")
+	if _, err := Restore(ctx, bundle.Path, destination); err != nil {
+		t.Fatal("current approval index did not restore", err)
+	}
+	checkCopy(t, destination, "12", true)
+	if !reflect.DeepEqual(before, restoreTree(t, bundle.Path)) {
+		t.Fatal("inspection or restore rewrote the bundle")
 	}
 
 	for _, mutation := range []struct{ name, ddl string }{

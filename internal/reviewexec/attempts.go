@@ -167,12 +167,15 @@ func (e *Engine) startAttempt(ctx context.Context, project, id string, draftRead
 			}
 			return err
 		}
-		_, reason, err := boundPolicy(ctx, tx, o)
+		policy, reason, err := boundPolicy(ctx, tx, o)
 		if err != nil {
 			return err
 		}
 		if reason != "" {
 			return holdOperation(ctx, tx, o, reason, at)
+		}
+		if err := checkIncomingRoutesForReview(ctx, tx, project, o.PullNumber, policy.Policy); err != nil {
+			return err
 		}
 		if _, err := admitRoundControl(ctx, tx, o); err != nil {
 			var refusal *core.Error

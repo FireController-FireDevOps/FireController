@@ -85,7 +85,7 @@ func TestWorkerNameBackupRestorePreservesRetiredAndActiveIDs(t *testing.T) {
 	}
 	defer db.Close()
 	var version int
-	if err := db.QueryRow(`PRAGMA user_version`).Scan(&version); err != nil || version != 6 {
+	if err := db.QueryRow(`PRAGMA user_version`).Scan(&version); err != nil || version != core.BaseSchemaVersion {
 		t.Fatal("restore changed the base schema version", version, err)
 	}
 	var activeID, retiredID, retiredAt, actor string

@@ -12,6 +12,7 @@ import (
 	"github.com/benhook1013/FireController/internal/inbox"
 	"github.com/benhook1013/FireController/internal/presentation"
 	"github.com/benhook1013/FireController/internal/projectmap"
+	"github.com/benhook1013/FireController/internal/reviewexec"
 	"github.com/benhook1013/FireController/internal/reviewqueueprojection"
 	"github.com/benhook1013/FireController/internal/reviews"
 )
@@ -46,6 +47,9 @@ func prepareV7RetainedData(ctx context.Context, tx *sql.Tx, template catalogRead
 		return err
 	}
 	if err := projectmap.BuildInstalledV7ImportWitnesses(ctx, tx); err != nil {
+		return err
+	}
+	if err := reviewexec.BuildInstalledV7Policies(ctx, tx); err != nil {
 		return err
 	}
 	return reviews.BuildInstalledV7Projections(ctx, tx)
