@@ -14,9 +14,11 @@ Each message keeps its ID, sender, body, conversation, reply link, original time
 
 ## Host chat archive
 
-An installed `fc-wake` with an existing manager profile and a configured project checkout observes worker retirement and restoration for that project. It archives a retired worker's local Codex chat after confirming the claim still belongs to the retired worker and no active worker in the host's visible project inventory claims the same chat. Existing retired workers establish the initial baseline. The helper records its archive intent locally and unarchives its own archives when a worker returns with the same claim. FireController keeps its worker and job history independently of the host chat.
+An installed `fc-wake` with an existing manager profile and a configured project checkout observes worker retirement and restoration for that project. It archives a retired worker's local Codex chat with a host-wake claim after confirming the claim still belongs to the retired worker and no active worker in the host's visible project inventory claims the same chat. Existing retired workers establish the initial baseline. The helper records its archive intent locally and unarchives its own archives when a worker returns with the same claim. FireController keeps its worker and job history independently of the host chat.
 
-Claude Code Remote Control archives remain in Claude's session UI. Stopping a background Claude Code session and resuming it control the local process. A supported automatic archive and unarchive round trip for that session's Claude.ai entry is still unproved.
+## Chat lifecycle notice
+
+FireController and the host helper use the wake location kind and host-wake enrollment to determine who handles chat archives. For other wake locations, FireController sends one Controller inbox notice to the active [project contact](project-roles.md#contract) in the retirement or restore transaction. The notice includes the worker name and ID and the exact wake location kind and target. It asks the contact to archive or restore the chat if their client allows. FireController skips the notice when the worker has no wake location or the contact role is vacant or held by that worker. This delivery is independent of the project contact feed setting.
 
 ## Agent and browser operations
 
@@ -26,4 +28,4 @@ The API uses `GET /api/v1/projects/{project_id}/workers/{worker_id}/retirement` 
 
 ## Proof
 
-The behaviour register links the local scenario proving forwarding with project-write permission, retained acknowledgements and the incoming event. Focused checks cover a workerless caller using the project contact, a missing contact, rollback and replay, and retained snapshot validation. Installed wake delivery is qualified with the deployment.
+The behaviour register links the local scenario proving forwarding with project-write permission, retained acknowledgements and the incoming event. Focused checks cover a workerless caller using the project contact, a missing contact, rollback and replay, retained snapshot validation, and transactional chat lifecycle notices. Installed notice delivery and the contact's client action are qualified with the deployment.
