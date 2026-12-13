@@ -18,8 +18,11 @@ import contextlib
 import fcntl
 import json
 import os
+import re
 import select
+import shutil
 import signal
+import stat
 import subprocess
 import sys
 import time
@@ -172,7 +175,52 @@ def _stop_owned(child, signum):
     child.wait()
 
 
-def _run_owned(command):
+def _make_jobserver_fds(command):
+    """Keep only an inherited anonymous jobserver pipe from recursive make.
+
+    Linux procfs verifies both endpoints against the parent make. On other
+    systems leave numeric jobservers to make's existing serial fallback.
+    """
+    if not sys.platform.startswith("linux") or Path(command[0]).name not in {"make", "gmake"}:
+        return ()
+    flags = re.findall(r"(?:^|\s)--jobserver-(?:auth|fds)=([^\s]+)", os.environ.get("MAKEFLAGS", ""))
+    if len(flags) != 1:
+        return ()
+    pair = re.fullmatch(r"([0-9]{1,10}),([0-9]{1,10})", flags[0])
+    if pair is None:  # Named FIFO jobservers don't need inherited descriptors.
+        return ()
+    read_fd, write_fd = map(int, pair.groups())
+    if not (3 <= read_fd < 2**31 and 3 <= write_fd < 2**31) or read_fd == write_fd:
+        return ()
+    executable = shutil.which(command[0])
+    parent = Path("/proc") / str(os.getppid())
+    try:
+        if not executable or not (parent / "exe").samefile(executable):
+            return ()
+        read_stat = os.fstat(read_fd)
+        write_stat = os.fstat(write_fd)
+        if not (
+            stat.S_ISFIFO(read_stat.st_mode)
+            and stat.S_ISFIFO(write_stat.st_mode)
+            and read_stat.st_ino
+            and os.path.samestat(read_stat, write_stat)
+        ):
+            return ()
+        pipe = f"pipe:[{read_stat.st_ino}]"
+        for fd, access in ((read_fd, os.O_RDONLY), (write_fd, os.O_WRONLY)):
+            if (
+                not os.get_inheritable(fd)
+                or fcntl.fcntl(fd, fcntl.F_GETFL) & os.O_ACCMODE != access
+                or os.readlink(parent / "fd" / str(fd)) != pipe
+            ):
+                return ()
+    except (OSError, ValueError):
+        return ()
+    return read_fd, write_fd
+
+
+
+def _run_owned(command, pass_fds=()):
     """Keep an owned workload group inside the lock through cancellation."""
     interrupted = None
 
@@ -188,7 +236,7 @@ def _run_owned(command):
             signal.signal(signum, remember_signal)
         if interrupted is not None:
             return 128 + interrupted
-        child = subprocess.Popen(command, start_new_session=True)
+        child = subprocess.Popen(command, start_new_session=True, pass_fds=pass_fds)
         try:
             with _child_completion(child.pid) as ended:
                 while interrupted is None:
@@ -226,10 +274,12 @@ def main(argv):
         print(__doc__, file=sys.stderr)
         return 2
     command = argv[argv.index("--") + 1:]
+    # Inspect inherited descriptors before opening a lock file that could reuse one.
+    pass_fds = _make_jobserver_fds(command)
     if disabled() or _inherited(lock_path()):
-        return subprocess.run(command).returncode
+        return subprocess.run(command, pass_fds=pass_fds).returncode
     with held(" ".join(command)):
-        return _run_owned(command)
+        return _run_owned(command, pass_fds=pass_fds)
 
 
 if __name__ == "__main__":
