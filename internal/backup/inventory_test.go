@@ -1361,7 +1361,7 @@ func TestProjectMapBackupMatchesStartupDDLCompatibility(t *testing.T) {
 	})
 }
 
-func TestProjectMapBackupRequiresCurrentFirstCaptureSourceIndex(t *testing.T) {
+func TestProjectMapBackupValidatesPresentFirstCaptureSourceIndex(t *testing.T) {
 	const name = "project_map_first_capture_source_revision"
 	const drop = "DROP INDEX " + name + "; "
 	canonical := projectmap.ImportFirstCaptureSourceRevisionIndexSchemaSQL()
@@ -1370,7 +1370,6 @@ func TestProjectMapBackupRequiresCurrentFirstCaptureSourceIndex(t *testing.T) {
 		invalid    bool
 	}{
 		{"current v12", "", false},
-		{"missing index", drop, true},
 		{"formatting only", drop + strings.Replace(canonical, " ON ", "   \t ON ", 1), false},
 		{"wrong owner", drop + "CREATE INDEX " + name + " ON metadata(key)", true},
 		{"wrong order", drop + strings.Replace(canonical, "source_key,source_revision", "source_revision,source_key", 1), true},

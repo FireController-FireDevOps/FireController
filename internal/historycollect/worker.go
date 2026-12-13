@@ -217,7 +217,43 @@ func transition(ctx context.Context, tx *sql.Tx, r retainedOperation, state, rea
 	return core.AppendEvent(ctx, tx, core.Scope{ProjectID: r.ProjectID, PrincipalID: r.actor, WorkerID: r.worker}, "history.collection_changed", r.ID, r.Revision+1, struct{}{})
 }
 
+type stepIdentity struct {
+	project, id string
+	revision    int64
+}
+
+func (e *Engine) registerActiveStep(step stepIdentity, cancel context.CancelFunc) {
+	e.stepMu.Lock()
+	defer e.stepMu.Unlock()
+	if e.activeSteps == nil {
+		e.activeSteps = make(map[stepIdentity]context.CancelFunc)
+	}
+	e.activeSteps[step] = cancel
+}
+
+func (e *Engine) clearActiveStep(step stepIdentity) {
+	e.stepMu.Lock()
+	defer e.stepMu.Unlock()
+	delete(e.activeSteps, step)
+}
+
+func (e *Engine) cancelActiveStep(step stepIdentity) {
+	e.stepMu.Lock()
+	defer e.stepMu.Unlock()
+	if cancel := e.activeSteps[step]; cancel != nil {
+		cancel()
+	}
+}
+
 func (e *Engine) advance(ctx context.Context) (bool, error) {
+	activeCtx, cancelActive := context.WithCancel(ctx)
+	defer cancelActive()
+	var active stepIdentity
+	defer func() {
+		if active.id != "" {
+			e.clearActiveStep(active)
+		}
+	}()
 	var selected *retainedOperation
 	var changedID string
 	worked := false
@@ -246,6 +282,10 @@ func (e *Engine) advance(ctx context.Context) (bool, error) {
 			return err
 		}
 		r.State, r.Revision = "running", r.Revision+1
+		// Publish the cancel handle before the claim commits. A successful
+		// explicit cancel can then never miss a committed running claim.
+		active = stepIdentity{r.ProjectID, r.ID, r.Revision}
+		e.registerActiveStep(active, cancelActive)
 		selected = &r
 		return nil
 	})
@@ -256,10 +296,10 @@ func (e *Engine) advance(ctx context.Context) (bool, error) {
 		return worked, err
 	}
 	r := *selected
-	readCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	readCtx, cancel := context.WithTimeout(activeCtx, 15*time.Second)
 	capture, readErr := Step(readCtx, e.provider, r.RepositoryID, r.Selection, r.Position)
 	cancel()
-	if ctx.Err() != nil {
+	if activeCtx.Err() != nil {
 		return true, nil
 	}
 	body, _ := json.Marshal(capture)

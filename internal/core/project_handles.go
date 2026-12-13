@@ -23,16 +23,14 @@ func ValidRetainedProjectID(value string) bool {
 
 const projectHandleTableDDL = `CREATE TABLE project_handles(project_id TEXT PRIMARY KEY REFERENCES projects(id),handle TEXT NOT NULL UNIQUE CHECK(length(handle) BETWEEN 1 AND 63 AND handle=lower(handle) AND handle NOT GLOB '*[^a-z0-9-]*' AND substr(handle,1,1)<>'-' AND substr(handle,-1,1)<>'-'))`
 
-var projectHandleObjects = []SchemaObject{
-	{Type: "table", Name: "project_handles", Table: "project_handles", SQL: projectHandleTableDDL},
-}
-
-func (s *Store) ensureProjectHandles(ctx context.Context) error {
-	return s.EnsureCurrentSchema(ctx, "project_handles", 1, projectHandleObjects,
-		func(actual, expected string) bool { return actual == expected }, validateProjectHandleLayout)
-}
-
 func validateProjectHandleLayout(ctx context.Context, conn *sql.Conn) error {
+	version, err := readDomainSchemaVersion(ctx, conn, "schema:project_handles", 1)
+	if err != nil {
+		return err
+	}
+	if version != 1 {
+		return Fail("schema_invalid", "The installed project handle schema version is missing.", 500)
+	}
 	valid, err := ProjectHandleTableValid(ctx, conn)
 	if err != nil {
 		return storageError(err)
@@ -91,19 +89,25 @@ func StoredProjectIDsValid(ctx context.Context, q interface {
 }
 
 func validUTF16ProjectID(id []byte, order binary.ByteOrder) bool {
-	if len(id) == 0 || len(id)%2 != 0 {
-		return false
+	pendingLow, valid := validateUTF16ProjectIDChunk(id, order, false)
+	return len(id) != 0 && valid && !pendingLow
+}
+
+// validateUTF16ProjectIDChunk checks complete code units, retaining a high
+// surrogate for the next chunk. Callers check nonempty input and completion.
+func validateUTF16ProjectIDChunk(id []byte, order binary.ByteOrder, pendingLow bool) (bool, bool) {
+	if len(id)%2 != 0 {
+		return false, false
 	}
-	pendingLow := false
 	for offset := 0; offset < len(id); offset += 2 {
 		unit := order.Uint16(id[offset:])
 		low := 0xdc00 <= unit && unit <= 0xdfff
 		if pendingLow != low {
-			return false
+			return false, false
 		}
 		pendingLow = 0xd800 <= unit && unit <= 0xdbff
 	}
-	return !pendingLow
+	return pendingLow, true
 }
 
 // ProjectHandleTableValid is the shared startup and backup physical layout test.
@@ -181,23 +185,6 @@ func ProjectPublicationIDsAvailable(ctx context.Context, q projectHandleReader) 
 		SELECT 1 FROM project_publications publication JOIN projects p ON p.id=publication.slug
 		WHERE publication.project_id<>p.id)`).Scan(&available)
 	return available, err
-}
-
-func validateRetainedPublicationNamespace(ctx context.Context, conn *sql.Conn) error {
-	publications, err := retainedProjectPublicationTableInstalled(ctx, conn)
-	if err != nil {
-		return err
-	}
-	if publications {
-		available, err := ProjectPublicationIDsAvailable(ctx, conn)
-		if err != nil {
-			return storageError(err)
-		}
-		if !available {
-			return Fail("schema_invalid", "A retained publication slug conflicts with another project identity.", 500)
-		}
-	}
-	return nil
 }
 
 // The live resolver and reservation path use any physically installed
@@ -406,18 +393,22 @@ func (s *Store) resolveRequestProjectID(r *http.Request, reference string) (stri
 }
 
 func (s *Store) resolveProjectID(ctx context.Context, reference string, allowPublicationAlias bool) (string, error) {
+	return resolveProjectIDIn(ctx, s.db, reference, allowPublicationAlias)
+}
+
+func resolveProjectIDIn(ctx context.Context, q projectHandleReader, reference string, allowPublicationAlias bool) (string, error) {
 	if reference == "" {
 		return "", nil
 	}
 	var id string
-	err := s.db.QueryRowContext(ctx, `SELECT id FROM projects WHERE id=?`, reference).Scan(&id)
+	err := q.QueryRowContext(ctx, `SELECT id FROM projects WHERE id=?`, reference).Scan(&id)
 	if err == nil {
 		return id, nil
 	}
 	if !errors.Is(err, sql.ErrNoRows) {
 		return "", storageError(err)
 	}
-	err = s.db.QueryRowContext(ctx, `SELECT project_id FROM project_handles WHERE handle=?`, reference).Scan(&id)
+	err = q.QueryRowContext(ctx, `SELECT project_id FROM project_handles WHERE handle=?`, reference).Scan(&id)
 	if err != nil {
 		if !errors.Is(err, sql.ErrNoRows) {
 			return "", storageError(err)
@@ -428,14 +419,14 @@ func (s *Store) resolveProjectID(ctx context.Context, reference string, allowPub
 	if !allowPublicationAlias {
 		return reference, nil
 	}
-	installed, err := projectPublicationTableInstalled(ctx, s.db)
+	installed, err := projectPublicationTableInstalled(ctx, q)
 	if err != nil {
 		return "", storageError(err)
 	}
 	if !installed {
 		return reference, nil
 	}
-	err = s.db.QueryRowContext(ctx, `SELECT project_id FROM project_publications WHERE slug=? AND enabled=1`, reference).Scan(&id)
+	err = q.QueryRowContext(ctx, `SELECT project_id FROM project_publications WHERE slug=? AND enabled=1`, reference).Scan(&id)
 	if errors.Is(err, sql.ErrNoRows) {
 		return reference, nil
 	}

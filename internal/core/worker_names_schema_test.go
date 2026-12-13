@@ -131,3 +131,42 @@ func TestWorkerSchemaV6RefusesMalformedStampedDisplayIndex(t *testing.T) {
 	}
 	browserCoreCode(t, err, "schema_invalid")
 }
+
+// Current Core installs and retains the canonical WorkerDisplayOrder domain
+// without adopting older worker layouts or requiring Presentation to be installed.
+func TestWorkerDisplayOrderFreshCurrentInstallSurvivesReopen(t *testing.T) {
+	ctx := t.Context()
+	dir := filepath.Join(t.TempDir(), "private")
+	assertDisplayOrder := func(store *Store) {
+		t.Helper()
+		if err := ValidateWorkerDisplayOrderIndex(ctx, store.DB(), true); err != nil {
+			t.Fatal(err)
+		}
+		var kind, stamp string
+		var presentationInstalled bool
+		if err := store.DB().QueryRowContext(ctx, `SELECT typeof(value),value,
+			EXISTS(SELECT 1 FROM metadata WHERE key='schema:project_presentation')
+			FROM metadata WHERE key='schema:worker_display_order'`).Scan(&kind, &stamp, &presentationInstalled); err != nil {
+			t.Fatal(err)
+		}
+		if kind != "text" || stamp != "1" || presentationInstalled {
+			t.Fatalf("unexpected display order/presentation stamps: %s %q; presentation=%v", kind, stamp, presentationInstalled)
+		}
+	}
+
+	store, err := Open(ctx, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	assertDisplayOrder(store)
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := Open(ctx, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened.Close()
+	assertDisplayOrder(reopened)
+}

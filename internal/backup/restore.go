@@ -160,7 +160,7 @@ func Restore(ctx context.Context, bundleDir, destination string) (RestoreSummary
 			return zero, err
 		}
 	}
-	if err = validateSnapshot(ctx, destination, m); err != nil {
+	if err = validateArchivedSnapshot(ctx, destination, m, false); err != nil {
 		return zero, err
 	}
 	id := core.NewID("instance")
@@ -176,7 +176,7 @@ func Restore(ctx context.Context, bundleDir, destination string) (RestoreSummary
 	if err = verifyRestoredIdentity(ctx, destination, m, id, hex.EncodeToString(key)); err != nil {
 		return zero, err
 	}
-	if err = validateSnapshotContent(ctx, destination, restored, true); err != nil {
+	if err = validateArchivedSnapshot(ctx, destination, restored, true); err != nil {
 		return zero, err
 	}
 	// Sync every owned artifact directory, deepest first, before publishing the

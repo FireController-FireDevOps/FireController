@@ -398,3 +398,29 @@ func TestCollectionRestartWaitsForClosedDatabaseConnections(t *testing.T) {
 	}
 	f.open(t)
 }
+
+func TestArchivedHistoryKeepsWriterStatusPagesAndCapture(t *testing.T) {
+	h := newCollectionHTTPFixture(t)
+	writer, _ := collectionGrant(t, h.f, h.project, h.worker, `["read","write"]`)
+	asWriter := func(method, path, key, body string) *http.Request {
+		r := h.request(t, method, path, key, body, "wait=0")
+		r.Header.Set("Authorization", "Bearer "+writer)
+		return r
+	}
+	body, _ := collectionHTTPDo(t, asWriter(http.MethodPost, h.path(), "start", `{"pull_numbers":[47,12]}`), 202)
+	id := collectionHTTPReceipt(t, body).ID
+	path := h.path() + "/" + id
+	collectionAdvance(t, h.e)
+	h.f.request(t, http.MethodPost, "/api/v1/projects/"+h.project+"/archive", h.f.admin, "", `{}`, 200)
+	collectionHTTPDo(t, asWriter(http.MethodGet, path, "", ""), 200)
+	body, _ = collectionHTTPDo(t, asWriter(http.MethodGet, path+"/pages", "", ""), 200)
+	var list PageList
+	if json.Unmarshal(body, &list) != nil || len(list.Items) != 1 {
+		t.Fatal("retained archive list did not contain its captured page")
+	}
+	body, _ = collectionHTTPDo(t, asWriter(http.MethodGet, path+"/pages/"+list.Items[0].ID, "", ""), 200)
+	var capture Capture
+	if json.Unmarshal(body, &capture) != nil || capture.PullNumber != 47 || len(capture.Facts) == 0 {
+		t.Fatal("archived read did not return its retained capture")
+	}
+}

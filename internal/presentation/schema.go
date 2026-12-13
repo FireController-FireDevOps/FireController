@@ -44,7 +44,15 @@ var activeWorkerDisplaySchema = []core.SchemaObject{
 
 func EnsureSchema(ctx context.Context, store *core.Store) error {
 	objects := append(append([]core.SchemaObject(nil), presentationTables...), activeWorkerDisplaySchema...)
-	return store.EnsureCurrentSchema(ctx, Domain, SchemaVersion, objects, matchPresentationDDL,
+	return store.EnsureCurrentSchemaWithInstall(ctx, Domain, SchemaVersion, objects, matchPresentationDDL,
+		func(ctx context.Context, conn *sql.Conn) error {
+			// A current Core store can already own workers when Presentation is
+			// first installed. Materialize only this newly created projection.
+			_, err := conn.ExecContext(ctx, `INSERT INTO active_worker_display(project_id,id,name)
+ SELECT w.project_id,w.id,w.name FROM workers w WHERE NOT EXISTS(
+  SELECT 1 FROM worker_retirements r WHERE r.project_id=w.project_id AND r.worker_id=w.id)`)
+			return err
+		},
 		func(ctx context.Context, conn *sql.Conn) error {
 			if err := core.ValidateWorkerDisplayOrderIndex(ctx, conn, true); err != nil {
 				return err

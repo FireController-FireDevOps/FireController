@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/benhook1013/FireController/internal/core"
 )
 
 func topologyOrdinaryTimeline(t *testing.T, f *apiFixture, patch bool) {
@@ -291,4 +293,148 @@ func TestReviewTopologyCurrentStartupWithRetainedHistory(t *testing.T) {
 	if after := topologyClaimsAt(t, f, revision); !reflect.DeepEqual(before, after) {
 		t.Fatal("read-only startup check altered topology claims")
 	}
+}
+
+func TestReviewCurrentStartupRefusesExtraWitnessIndex(t *testing.T) {
+	for _, table := range []string{"review_size_completions", "review_topology_claims"} {
+		t.Run(table, func(t *testing.T) {
+			f := newAPIFixture(t)
+			if _, err := f.store.DB().ExecContext(t.Context(), "CREATE INDEX fixture_extra_witness ON "+table+"(project_id)"); err != nil {
+				t.Fatal(err)
+			}
+			if err := EnsureSchema(t.Context(), f.store); err == nil || !strings.Contains(err.Error(), "does not match its schema version") {
+				t.Fatalf("expected strict witness layout refusal; got %v", err)
+			}
+		})
+	}
+}
+func TestReviewTopologyHistoryIndexedVersionMembership(t *testing.T) {
+	f := newAPIFixture(t)
+	pull := nativePull(1)
+	f.observe(t, reviewRequest(0, []PullInput{pull}), "topology-index-first")
+	fact := sourcePull(1, "Ordinary provider fact")
+	fact.State = "unknown"
+	fact.Branches = &PullBranches{701, "feature/one", "develop"}
+	if _, err := sourcePublish(f, sourcePins(t, f, 1), fact); err != nil {
+		t.Fatal(err)
+	}
+	fact.Title = "Ordinary later refresh"
+	if _, err := sourcePublish(f, sourcePins(t, f, 1), fact); err != nil {
+		t.Fatal(err)
+	}
+	publish := func(ordered ...int64) {
+		t.Helper()
+		tx := historyWriterTx(t, f)
+		defer tx.Rollback()
+		changed, err := PublishExecutionQueue(t.Context(), tx, core.Scope{ProjectID: f.project}, nil, ordered, 0)
+		if err != nil || !changed {
+			t.Fatal("ordinary execution selection did not publish", changed, err)
+		}
+		if err := tx.Commit(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	publish(1, 2) // 4: add a peer, retain the same retained facts for PR 1.
+	publish(2)    // 5: remove selection, without retiring PR 1 or replacing its facts.
+	publish(1, 2) // 6: reselect.
+	publish(2)    // 7: same version pair as 5, with another occurrence.
+	publish(1, 2) // 8: reselect.
+	publish(2, 1) // 9: pure reorder, no selection edge.
+	publish(1, 2) // 10: reverse reorder, still no selection edge.
+
+	key := reviewTopologyKey{"head", 701, "feature/one"}
+	for _, rev := range []int64{4, 5, 6, 7, 8, 9, 10} {
+		want := reviewTopologyCounts{1, 0}
+		if rev == 5 || rev == 7 {
+			want = reviewTopologyCounts{}
+		}
+		if got := topologyClaimsAt(t, f, rev)[key]; got != want {
+			t.Fatalf("revision %d: got %+v want %+v", rev, got, want)
+		}
+	}
+	var versionsBefore int
+	if err := f.store.DB().QueryRowContext(t.Context(), `SELECT count(*) FROM review_pull_versions WHERE project_id=? AND number=1 AND version_revision>=3`, f.project).Scan(&versionsBefore); err != nil || versionsBefore != 1 {
+		t.Fatal("selection transitions replaced otherwise unchanged pull facts", versionsBefore, err)
+	}
+	deltaRevs := func(want string) {
+		t.Helper()
+		var got string
+		err := f.store.DB().QueryRowContext(t.Context(), reviewTopologySelectionBoundariesSQL+`
+ SELECT group_concat(revision,',') FROM (
+ SELECT revision FROM selection_boundaries WHERE project_id=? AND number=1 ORDER BY revision
+ )`, f.project).Scan(&got)
+		if err != nil || got != want {
+			t.Fatalf("wrong independent selection-only boundaries: %q want %q (%v)", got, want, err)
+		}
+	}
+	deltaRevs("5,6,7,8")
+	var occurrences, pairs int
+	if err := f.store.DB().QueryRowContext(t.Context(), reviewTopologySelectionBoundariesSQL+`
+ SELECT (SELECT count(*) FROM transitions WHERE project_id=?1), (SELECT count(*) FROM pairs WHERE project_id=?1)`, f.project).Scan(&occurrences, &pairs); err != nil || occurrences != 7 || pairs != 5 {
+		t.Fatal("ordinary repeated versions should share pair work without losing occurrence revisions", occurrences, pairs, err)
+	}
+
+	other := *f
+	other.project = "project-review-second"
+	if _, err := f.store.DB().ExecContext(t.Context(), `INSERT INTO projects(id,name,github_repository_id,repository) VALUES('project-review-second','Other test project',702,'owner/other');
+ INSERT INTO project_handles VALUES('project-review-second','project-review-second')`); err != nil {
+		t.Fatal(err)
+	}
+	request := reviewRequest(0, []PullInput{pull})
+	request.RepositoryID = 702
+	other.observe(t, request, "topology-index-other-project")
+
+	var snapshots, versions int
+	if err := f.store.DB().QueryRowContext(t.Context(), `SELECT count(*),count(DISTINCT queue_version) FROM review_queue_snapshots WHERE project_id=?`, f.project).Scan(&snapshots, &versions); err != nil || snapshots != 10 || versions != 4 {
+		t.Fatal("ordinary fixture must reuse and change immutable queue versions", snapshots, versions, err)
+	}
+	if err := EnsureSchema(t.Context(), f.store); err != nil {
+		t.Fatal("current topology failed to reopen across projects", err)
+	}
+	topologyCompareLegacy(t, f, 1, 10)
+	topologyCompareLegacy(t, &other, 1, 1)
+	// The retained floor is a trusted witness at an existing snapshot.
+	// Its selection seeds the first slice, not a synthetic transition.
+	if _, err := f.store.DB().ExecContext(t.Context(), "INSERT INTO metadata(key,value) VALUES(?, '6')", core.ReviewHistoryFloorPrefix+f.project); err != nil {
+		t.Fatal(err)
+	}
+	deltaRevs("7,8")
+	if err := EnsureSchema(t.Context(), f.store); err != nil {
+		t.Fatal("current topology failed to reopen at its committed floor", err)
+	}
+
+	rows, err := f.store.DB().QueryContext(t.Context(), "EXPLAIN QUERY PLAN "+reviewTopologyHistoryEdgesSQL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var plan strings.Builder
+	for rows.Next() {
+		var id, parent, unused int
+		var detail string
+		if err := rows.Scan(&id, &parent, &unused, &detail); err != nil {
+			t.Fatal(err)
+		}
+		fmt.Fprintln(&plan, detail)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"MATERIALIZE referenced_versions", "MATERIALIZE version_members",
+		"SEARCH s USING INDEX sqlite_autoindex_review_snapshots_2 (project_id=? AND revision>?)",
+		"SEARCH v USING INDEX sqlite_autoindex_review_queue_versions_1 (project_id=? AND id=?)",
+		"SEARCH snapshot USING INDEX sqlite_autoindex_review_snapshots_2 (project_id=? AND revision=?)",
+		"SEARCH m USING AUTOMATIC COVERING INDEX (number=? AND project_id=? AND queue_version=? AND lookup_number=?)",
+		"SEARCH other USING AUTOMATIC COVERING INDEX (number=? AND project_id=? AND queue_version=? AND lookup_number=?)",
+		"SEARCH d USING AUTOMATIC COVERING INDEX (project_id=? AND prior_version=? AND queue_version=?)",
+	} {
+		if !strings.Contains(plan.String(), want) {
+			t.Fatalf("missing %q in historical membership plan:\n%s", want, plan.String())
+		}
+	}
+	if strings.Count(plan.String(), "SCAN member VIRTUAL TABLE") != 1 {
+		t.Fatalf("queue expansion is not a single shared loop:\n%s", plan.String())
+	}
+	t.Log(plan.String())
 }

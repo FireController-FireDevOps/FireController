@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/benhook1013/FireController/internal/reviewprovider"
-	"github.com/benhook1013/FireController/internal/reviews"
 	"github.com/benhook1013/FireController/internal/strictjson"
 )
 
@@ -46,7 +45,7 @@ func (f frontFrame) plans() []SourcePlan {
 	return out
 }
 func validFrontFrame(f frontFrame, c Configuration, channel string) bool {
-	if f.repository < 1 || f.configuration < 1 || !roundTime(f.checkedAt) || validateConfigurationShape(c) != nil || c.Paused || !slices.Contains(c.Channels, channel) || *c.ExpectedRevision != f.configuration-1 || len(f.prefix) > len(c.Queue) || len(f.prefix) > 100 || f.prefix == nil || (f.sourceReason != "" && (!identifier.MatchString(f.sourceReason) || len(f.sourceReason) > 128)) {
+	if f.repository < 1 || f.configuration < 1 || !roundTime(f.checkedAt) || validateConfigurationShape(c) != nil || c.Paused || !slices.Contains(c.Channels, channel) || *c.ExpectedRevision != f.configuration-1 || len(f.prefix) > len(c.Queue) || f.prefix == nil || (f.sourceReason != "" && (!identifier.MatchString(f.sourceReason) || len(f.sourceReason) > 128)) {
 		return false
 	}
 	if f.complete != (len(f.prefix) == len(c.Queue) && f.sourceReason == "") || len(f.prefix) == 0 && f.sourceReason == "" && len(c.Queue) > 0 {
@@ -202,9 +201,12 @@ func readFrontFrame(ctx context.Context, q EvidenceQuery, project, channel strin
 		return f, false, err
 	}
 	if configBody.Valid {
-		configBody.String, err = reviews.ResolveQueueConfiguration(ctx, q, project, configBody.String)
+		configBody.String, err = resolveConfigurationQueue(ctx, q, project, configBody.String)
 		if err != nil {
-			return f, false, &automaticProjectStateError{runUnavailable()}
+			if isStoredUnavailable(err, storedConfigurationHistory) {
+				return f, false, &automaticProjectStateError{runUnavailable()}
+			}
+			return f, false, err
 		}
 	}
 	var c Configuration

@@ -5,6 +5,17 @@ import "strings"
 // HistorySchemaSQL returns independent canonical physical definitions for
 // migration and read-only backup inspection.
 func HistorySchemaSQL() []string {
+	out := HistorySchemaSQLV17()
+	for i, statement := range out {
+		if strings.HasPrefix(statement, "CREATE TABLE review_retired_versions ") {
+			out[i] = strings.Replace(statement, " PRIMARY KEY", retirementOwnershipColumnSQL+" PRIMARY KEY", 1)
+		}
+	}
+	return out
+}
+
+// HistorySchemaSQLV17 preserves the exact pre-ownership layout for backup inspection.
+func HistorySchemaSQLV17() []string {
 	out := HistorySchemaSQLWithStoredSelection()
 	out[0] = strings.Replace(out[0], " delivery_selected INTEGER NOT NULL DEFAULT 1 CHECK (delivery_selected IN (0,1)),", "", 1)
 	return out

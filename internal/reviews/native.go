@@ -185,21 +185,22 @@ func preserveRetiredNativeQueueEntry(ctx context.Context, tx *sql.Tx, write *his
 		return nil
 	}
 	var reason string
-	err := tx.QueryRowContext(ctx, `SELECT reason FROM review_retired_versions WHERE project_id=? AND number=? ORDER BY version_revision DESC LIMIT 1`, write.project, number).Scan(&reason)
+	var deliveryOwned int64
+	err := tx.QueryRowContext(ctx, `SELECT reason,delivery_owned FROM review_retired_versions WHERE project_id=? AND number=? ORDER BY version_revision DESC LIMIT 1`, write.project, number).Scan(&reason, &deliveryOwned)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil
 	}
 	if err != nil {
 		return err
 	}
-	if !oneOf(reason, "superseded", "defunct") {
+	if !oneOf(reason, "superseded", "defunct") || deliveryOwned != 0 && deliveryOwned != 1 {
 		return historyInconsistent()
 	}
 	var position int
 	if err := tx.QueryRowContext(ctx, `SELECT COALESCE(MAX(position),-1)+1 FROM review_current_retired WHERE project_id=?`, write.project).Scan(&position); err != nil {
 		return err
 	}
-	return write.retired(ctx, tx, number, position, reason)
+	return write.retired(ctx, tx, number, position, reason, deliveryOwned == 1)
 }
 
 func retainedPullBody(ctx context.Context, tx *sql.Tx, project, previous string, number int64) ([]any, int, error) {

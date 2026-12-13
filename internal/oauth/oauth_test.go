@@ -1,16 +1,22 @@
 package oauth
 
 import (
+	"context"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/benhook1013/FireController/internal/core"
 )
@@ -133,7 +139,7 @@ func redirectParams(t *testing.T, w *httptest.ResponseRecorder) url.Values {
 		t.Fatalf("decision: %d %s", w.Code, w.Body.String())
 	}
 	u, err := url.Parse(target)
-	if err != nil || u.Host != "client.test" || u.Path != "/cb" {
+	if err != nil || u.Scheme != "https" || u.Host != "client.test" || u.Path != "/cb" {
 		t.Fatalf("redirect %q", target)
 	}
 	return u.Query()
@@ -182,6 +188,71 @@ func TestRegistrationRefusesUnsafeRedirects(t *testing.T) {
 	}
 	if !matchRedirect([]string{"http://127.0.0.1:5555/callback"}, "http://127.0.0.1:6000/callback") || matchRedirect([]string{"https://client.test/cb"}, "https://client.test/cb2") {
 		t.Fatal("redirect matching is wrong")
+	}
+}
+
+func TestAuthorizationCodeRecoversAfterWriterAdmissionWait(t *testing.T) {
+	f := newFixture(t)
+	client := f.register(`{"redirect_uris":["https://client.test/cb"],"token_endpoint_auth_method":"none","client_name":"Local fixture"}`)["client_id"].(string)
+	query := authorizeQuery(client, nil)
+	selection := `[{"project_id":"managed","worker_id":"agent","access":"read"}]`
+	params := redirectParams(t, f.decide(query, "approve", selection, true))
+	code := params.Get("code")
+	if code == "" {
+		t.Fatal("ordinary consent did not issue a code")
+	}
+	form := url.Values{
+		"grant_type": {"authorization_code"}, "code": {code}, "client_id": {client},
+		"redirect_uri": {"https://client.test/cb"}, "code_verifier": {verifier},
+	}
+
+	entered, release, done := make(chan struct{}), make(chan struct{}), make(chan error, 1)
+	released := false
+	defer func() {
+		if !released {
+			close(release)
+		}
+	}()
+	go func() {
+		done <- f.store.BackgroundWrite(t.Context(), func(context.Context, *sql.Tx) error {
+			close(entered)
+			// Hold admission, not an application mutation. Release after the other
+			// caller's normal admission budget finishes, even if this empty write's
+			// own deadline has elapsed.
+			<-release
+			return nil
+		})
+	}()
+	select {
+	case <-entered:
+	case <-done:
+		t.Fatal("local fixture did not enter writer admission")
+	case <-time.After(5 * time.Second):
+		t.Fatal("local writer did not start")
+	}
+
+	waited := f.token(form)
+	if waited.Code != http.StatusServiceUnavailable || decode(t, waited)["error"] != "temporarily_unavailable" {
+		t.Fatalf("token request did not report a temporary writer wait: %d", waited.Code)
+	}
+	close(release)
+	released = true
+	<-done
+
+	countGrants := func() int {
+		t.Helper()
+		var count int
+		if err := f.store.DB().QueryRow("SELECT count(*) FROM oauth_grants WHERE client_id=?", client).Scan(&count); err != nil {
+			t.Fatal("could not read local grant count")
+		}
+		return count
+	}
+	if countGrants() != 0 {
+		t.Fatal("writer admission wait issued a grant")
+	}
+	issued := f.token(form)
+	if issued.Code != http.StatusOK || decode(t, issued)["token_type"] != "Bearer" || countGrants() != 1 {
+		t.Fatalf("retry did not issue exactly one grant: %d", issued.Code)
 	}
 }
 
@@ -269,6 +340,78 @@ func TestAuthorizationCodeFlowIssuesAWorkerBoundConnector(t *testing.T) {
 	}
 }
 
+func TestRefreshRecoveryReturnsTheSameLivePairWithoutChangingExpiry(t *testing.T) {
+	synctest.Test(t, testRefreshRecoveryReturnsTheSameLivePairWithoutChangingExpiry)
+}
+
+func testRefreshRecoveryReturnsTheSameLivePairWithoutChangingExpiry(t *testing.T) {
+	f := newFixture(t)
+	client := f.register(`{"redirect_uris":["https://client.test/cb"],"token_endpoint_auth_method":"none","client_name":"Synthetic refresh recovery"}`)["client_id"].(string)
+	query := authorizeQuery(client, nil)
+	selection := `[{"project_id":"managed","worker_id":"agent","access":"write"}]`
+	code := redirectParams(t, f.decide(query, "approve", selection, true)).Get("code")
+	form := url.Values{"grant_type": {"authorization_code"}, "code": {code}, "client_id": {client}, "redirect_uri": {"https://client.test/cb"}, "code_verifier": {verifier}}
+	response := f.token(form)
+	if response.Code != http.StatusOK {
+		t.Fatalf("consented exchange failed: %d", response.Code)
+	}
+	initial := decode(t, response)
+	refreshForm := url.Values{"grant_type": {"refresh_token"}, "refresh_token": {initial["refresh_token"].(string)}, "client_id": {client}}
+	response = f.token(refreshForm)
+	if response.Code != http.StatusOK {
+		t.Fatalf("ordinary rotation failed: %d", response.Code)
+	}
+	next := decode(t, response)
+	for _, pair := range []map[string]any{initial, next} {
+		refresh, ok := pair["refresh_token"].(string)
+		if !ok || !strings.HasPrefix(refresh, core.OAuthRefreshPrefix+"v1_") || len(refresh) > 128 {
+			t.Fatal("ordinary issuance did not return a bounded family refresh token")
+		}
+	}
+	if initial["refresh_token"] == next["refresh_token"] || initial["access_token"] == next["access_token"] {
+		t.Fatal("ordinary rotation did not change both tokens")
+	}
+	type lifecycle struct {
+		rotated, expires, used, earliestAccess, latestAccess string
+		accessCount                                          int
+	}
+	read := func() lifecycle {
+		t.Helper()
+		var state lifecycle
+		const sql = `SELECT g.rotated_at,g.refresh_expires_at,g.last_used_at,min(a.expires_at),max(a.expires_at),count(a.token_sha256)
+			FROM oauth_grants g JOIN oauth_access_tokens a ON a.grant_id=g.id WHERE g.client_id=?
+			GROUP BY g.id`
+		if err := f.store.DB().QueryRowContext(t.Context(), sql, client).Scan(&state.rotated, &state.expires, &state.used, &state.earliestAccess, &state.latestAccess, &state.accessCount); err != nil {
+			t.Fatal(err)
+		}
+		return state
+	}
+	before := read()
+	accessExpiry, err := time.Parse(time.RFC3339Nano, before.latestAccess)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		time.Sleep(time.Second)
+		wantRemaining := float64(int(time.Until(accessExpiry) / time.Second))
+		response = f.token(refreshForm)
+		if response.Code != http.StatusOK {
+			t.Fatalf("ordinary refresh recovery failed: %d", response.Code)
+		}
+		got := decode(t, response)
+		remaining, ok := got["expires_in"].(float64)
+		if got["refresh_token"] != next["refresh_token"] || got["access_token"] != next["access_token"] || !ok || remaining != wantRemaining || remaining >= next["expires_in"].(float64) {
+			t.Fatal("recovery did not return the same token pair with its remaining lifetime")
+		}
+		if read() != before {
+			t.Fatal("recovery rewrote the retained rotation or its expiry")
+		}
+	}
+	if _, err := connector(f, next["access_token"].(string), "managed", "agent"); err != nil {
+		t.Fatal("recovered access token does not retain its authorized worker binding")
+	}
+}
+
 func TestAuthorizationFailuresStayOnThePageOrReturnToTheClient(t *testing.T) {
 	f := newFixture(t)
 	client := f.register(`{"redirect_uris":["https://client.test/cb"],"token_endpoint_auth_method":"client_secret_post"}`)
@@ -304,6 +447,161 @@ func TestAuthorizationFailuresStayOnThePageOrReturnToTheClient(t *testing.T) {
 	form.Set("code_verifier", strings.Repeat("x", 43))
 	if w := f.token(form); w.Code != 400 {
 		t.Fatalf("wrong verifier: %d", w.Code)
+	}
+}
+
+func TestOAuthWorkerOptionsRetainAndEditWorkerBeyondFirstPage(t *testing.T) {
+	f := newFixture(t)
+	tx, err := f.store.DB().BeginTx(t.Context(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	last := "retained-" + strings.Repeat("w", 130)
+	for i := range 200 {
+		id := fmt.Sprintf("worker-%03d", i)
+		if i == 199 {
+			id = last
+		}
+		if _, err := tx.ExecContext(t.Context(), `INSERT INTO workers VALUES('managed',?,?)`, id, fmt.Sprintf("Worker %03d", i)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	client := f.register(`{"redirect_uris":["https://client.test/cb"],"token_endpoint_auth_method":"none","client_name":"Roster fixture"}`)["client_id"].(string)
+	auth := authorizeQuery(client, nil)
+	get := func(path string) map[string]any {
+		t.Helper()
+		request := httptest.NewRequest(http.MethodGet, origin+path, nil)
+		request.AddCookie(f.cookie)
+		w := f.do(request)
+		if w.Code != http.StatusOK {
+			t.Fatalf("roster read: %d", w.Code)
+		}
+		return decode(t, w)
+	}
+	described := get("/api/v1/oauth/authorization?" + auth)["projects"].([]any)[0].(map[string]any)
+	if len(described["workers"].([]any)) != 200 {
+		t.Fatal("consent prefix is not bounded")
+	}
+	cursor := described["worker_cursor"].(string)
+	values := url.Values{"request": {auth}, "cursor": {cursor}}
+	tail := get("/api/v1/oauth/authorization/projects/managed/workers?" + values.Encode())
+	if workers := tail["workers"].([]any); len(workers) != 1 || workers[0].(map[string]any)["id"] != last || tail["cursor"] != nil {
+		t.Fatal("consent continuation did not return exact worker 201")
+	}
+	code := redirectParams(t, f.decide(auth, "approve", fmt.Sprintf(`[{"project_id":"managed","worker_id":%q,"access":"write"}]`, last), true)).Get("code")
+	w := f.token(url.Values{"grant_type": {"authorization_code"}, "code": {code}, "client_id": {client}, "code_verifier": {verifier}})
+	if w.Code != http.StatusOK {
+		t.Fatalf("approval of exact worker 201: %d", w.Code)
+	}
+	app := get("/api/v1/oauth/apps")["apps"].([]any)[0].(map[string]any)
+	appProject := app["projects"].([]any)[0].(map[string]any)
+	if workers := appProject["worker_ids"].([]any); len(workers) != 1 || workers[0] != last || appProject["can_edit_workers"] != true || appProject["available_workers"] != nil {
+		t.Fatal("app did not preserve bound worker outside options page")
+	}
+	endpoint := "/api/v1/oauth/apps/" + app["id"].(string) + "/projects/managed/workers"
+	prefix := get(endpoint)
+	if len(prefix["workers"].([]any)) != 200 {
+		t.Fatal("edit options prefix is not bounded")
+	}
+	options := get(endpoint + "?cursor=" + url.QueryEscape(prefix["cursor"].(string)))
+	if workers := options["workers"].([]any); len(workers) != 1 || workers[0].(map[string]any)["id"] != last {
+		t.Fatal("edit continuation did not return worker 201")
+	}
+	edit := func(body string) *httptest.ResponseRecorder {
+		request := httptest.NewRequest(http.MethodPut, origin+endpoint, strings.NewReader(body))
+		request.AddCookie(f.cookie)
+		request.Header.Set("Origin", origin)
+		request.Header.Set("Content-Type", "application/json")
+		return f.do(request)
+	}
+	if w := edit(fmt.Sprintf(`{"all":false,"expected_worker_ids":[%q],"worker_ids":["agent",%q]}`, last, last)); w.Code != http.StatusOK {
+		t.Fatalf("save with off-page worker: %d", w.Code)
+	}
+	// A second editor still holding its genuine earlier selection must
+	// refresh instead of silently overwriting the first editor's change.
+	if w := edit(fmt.Sprintf(`{"all":true,"expected_worker_ids":[%q],"worker_ids":[]}`, last)); w.Code != http.StatusConflict ||
+		decode(t, w)["error"].(map[string]any)["code"] != "connector_workers_changed" {
+		t.Fatalf("stale second editor: %d", w.Code)
+	}
+	after := get("/api/v1/oauth/apps")["apps"].([]any)[0].(map[string]any)["projects"].([]any)[0].(map[string]any)["worker_ids"].([]any)
+	if len(after) != 2 || after[0] != "agent" || after[1] != last {
+		t.Fatal("edit did not preserve the active off-page selection")
+	}
+	if w := edit(fmt.Sprintf(`{"all":true,"expected_worker_ids":[%q,"agent"],"worker_ids":[]}`, last)); w.Code != http.StatusOK {
+		t.Fatalf("switch retained worker set to all: %d", w.Code)
+	}
+}
+
+func TestConnectedAppsPagesCompleteGrants(t *testing.T) {
+	f := newFixture(t)
+	if _, err := f.store.DB().ExecContext(t.Context(),
+		`UPDATE grants SET can_write=1,can_manage=1 WHERE credential_id='human' AND project_id='readable'`); err != nil {
+		t.Fatal(err)
+	}
+	login := httptest.NewRequest(http.MethodPost, origin+"/api/v1/projects/managed/browser-session", nil)
+	login.SetPathValue("project_id", "managed")
+	login.Header.Set("Authorization", "Bearer "+humanToken)
+	login.Header.Set("X-FC-Instance", f.store.InstanceID())
+	_, cookie, err := f.store.CreateBrowserSessionWithOptions(login, strings.Repeat("b", 32), true, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.cookie = cookie
+	expected := map[string]map[string]bool{
+		"First fixture":  {"managed": true, "readable": true},
+		"Second fixture": {"managed": true},
+	}
+	for _, name := range []string{"First fixture", "Second fixture"} {
+		client := f.register(`{"redirect_uris":["https://client.test/cb"],"token_endpoint_auth_method":"none","client_name":"` + name + `"}`)["client_id"].(string)
+		selections := `[{"project_id":"managed","worker_id":"agent","access":"write"}]`
+		if name == "First fixture" {
+			selections = `[{"project_id":"managed","worker_id":"agent","access":"write"},{"project_id":"readable","worker_id":"agent","access":"write"}]`
+		}
+		code := redirectParams(t, f.decide(authorizeQuery(client, nil), "approve", selections, true)).Get("code")
+		w := f.token(url.Values{"grant_type": {"authorization_code"}, "code": {code}, "client_id": {client}, "code_verifier": {verifier}})
+		if w.Code != http.StatusOK {
+			t.Fatalf("consent exchange failed: %d", w.Code)
+		}
+	}
+	read := func(cursor string) map[string]any {
+		r := httptest.NewRequest(http.MethodGet, origin+"/api/v1/oauth/apps?limit=1&cursor="+url.QueryEscape(cursor), nil)
+		r.AddCookie(f.cookie)
+		w := f.do(r)
+		if w.Code != http.StatusOK {
+			t.Fatalf("connected-app page failed: %d", w.Code)
+		}
+		return decode(t, w)
+	}
+	one := read("")
+	cursor, ok := one["cursor"].(string)
+	if !ok || cursor == "" {
+		t.Fatal("missing continuation")
+	}
+	two := read(cursor)
+	ids := map[string]bool{}
+	for _, page := range []map[string]any{one, two} {
+		apps := page["apps"].([]any)
+		if len(apps) != 1 {
+			t.Fatalf("page contained %d entries", len(apps))
+		}
+		app := apps[0].(map[string]any)
+		projects := app["projects"].([]any)
+		observed := map[string]bool{}
+		for _, project := range projects {
+			observed[project.(map[string]any)["project_id"].(string)] = true
+		}
+		want := expected[app["client_name"].(string)]
+		if len(projects) != len(want) || !maps.Equal(observed, want) || app["can_disconnect"] != true {
+			t.Fatal("page did not retain the complete managed grant")
+		}
+		ids[app["id"].(string)] = true
+	}
+	if len(ids) != 2 || two["cursor"] != nil {
+		t.Fatal("continuation did not enumerate exactly two grants")
 	}
 }
 
@@ -385,5 +683,82 @@ func TestConnectedAppsUseCurrentManagementNotTheFrozenSignIn(t *testing.T) {
 	r.AddCookie(f.cookie)
 	if w := f.do(r); w.Code != 200 {
 		t.Fatalf("disconnect: %d %s", w.Code, w.Body.String())
+	}
+}
+
+func TestRedirectWithPreservesCallbackQuerySpelling(t *testing.T) {
+	const original = "https://client.example/callback?z=two%20words&a=%2f&z=second"
+	server := &Server{issuer: "https://controller.example"}
+	if !validRedirect(original) {
+		t.Fatal("ordinary registered query was rejected")
+	}
+	redirect := server.redirectWith(authorizationRequest{redirectURI: original, state: "selection"}, url.Values{"code": {"example"}})
+	const want = original + "&code=example&iss=https%3A%2F%2Fcontroller.example&state=selection"
+	if redirect != want {
+		t.Fatalf("callback URL = %q, want %q", redirect, want)
+	}
+}
+
+// A live access token remains visible and manager-revocable after its
+// refresh token naturally ages out. The audit records the disconnecting actor.
+func TestConnectedAppsKeepsLiveAccessVisibleAndRecordsManager(t *testing.T) {
+	f := newFixture(t)
+	client := f.register(`{"redirect_uris":["https://client.test/cb"],"token_endpoint_auth_method":"none","client_name":"Synthetic"}`)["client_id"].(string)
+	code := redirectParams(t, f.decide(authorizeQuery(client, nil), "approve", `[{"project_id":"managed","worker_id":"agent","access":"write"}]`, true)).Get("code")
+	tokens := decode(t, f.token(url.Values{"grant_type": {"authorization_code"}, "code": {code}, "client_id": {client}, "code_verifier": {verifier}}))
+	if _, err := f.store.DB().ExecContext(t.Context(), "UPDATE oauth_grants SET refresh_expires_at=?", core.ReceiptTimestamp(time.Now().Add(-time.Second))); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := connector(f, tokens["access_token"].(string), "managed", "agent"); err != nil {
+		t.Fatal("issued access is not usable after the stored refresh expiry")
+	}
+	list := httptest.NewRequest(http.MethodGet, origin+"/api/v1/oauth/apps", nil)
+	list.AddCookie(f.cookie)
+	apps := decode(t, f.do(list))["apps"].([]any)
+	if len(apps) != 1 {
+		t.Fatalf("expected the grant to remain connected, got %d", len(apps))
+	}
+	id := apps[0].(map[string]any)["id"].(string)
+	edit := httptest.NewRequest(http.MethodPut, origin+"/api/v1/oauth/apps/"+id+"/projects/managed/workers", strings.NewReader(`{"all":true,"expected_worker_ids":["agent"]}`))
+	edit.Header.Set("Origin", origin)
+	edit.AddCookie(f.cookie)
+	if w := f.do(edit); w.Code != http.StatusOK {
+		t.Fatalf("authorized worker edit: %d %s", w.Code, w.Body.String())
+	}
+	remove := httptest.NewRequest(http.MethodDelete, origin+"/api/v1/oauth/apps/"+id, nil)
+	remove.Header.Set("Origin", origin)
+	remove.AddCookie(f.cookie)
+	if w := f.do(remove); w.Code != http.StatusOK {
+		t.Fatalf("disconnect: %d %s", w.Code, w.Body.String())
+	}
+	var actor string
+	if err := f.store.DB().QueryRowContext(t.Context(), "SELECT actor_id FROM events WHERE event_type='credentials.revoked' AND project_id='managed'").Scan(&actor); err != nil || actor != "human-principal" {
+		t.Fatalf("disconnect audit did not identify the signed-in manager: %v", err)
+	}
+}
+
+func TestAuthorizationAndTokenIgnoreRepeatedUnknownExtensions(t *testing.T) {
+	f := newFixture(t)
+	client := f.register(`{"redirect_uris":["https://client.test/cb"],"token_endpoint_auth_method":"none","client_name":"Synthetic extension client"}`)["client_id"].(string)
+	q, err := url.ParseQuery(authorizeQuery(client, nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	q["extension_hint"] = []string{"one", "two"}
+	code := redirectParams(t, f.decide(q.Encode(), "approve", `[{"project_id":"managed","worker_id":"agent","access":"write"}]`, true)).Get("code")
+	w := f.token(url.Values{
+		"grant_type": {"authorization_code"}, "code": {code}, "client_id": {client},
+		"code_verifier": {verifier}, "extension_hint": {"one", "two"},
+	})
+	if w.Code != http.StatusOK {
+		t.Fatalf("ordinary exchange with ignored extensions: status=%d", w.Code)
+	}
+}
+
+func TestOAuthClientAuthenticationFailureCarriesChallenge(t *testing.T) {
+	out := httptest.NewRecorder()
+	clientAuthenticationFailure(out)
+	if out.Code != http.StatusUnauthorized || out.Header().Get("WWW-Authenticate") != `Basic realm="FireController"` {
+		t.Fatal("invalid_client response did not include the applicable Basic challenge")
 	}
 }

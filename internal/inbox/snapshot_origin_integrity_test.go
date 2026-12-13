@@ -683,6 +683,44 @@ func TestControllerConversationRefusesAnUnexpectedReply(t *testing.T) {
 	}
 }
 
+// Reserve an otherwise unused fixture sequence without introducing an event
+// that could affect the ordering under test. SQLite does not advance the
+// allocator when a test updates an existing event's sequence.
+func reserveInboxFixtureEventSequence(t *testing.T, tx *sql.Tx) int64 {
+	t.Helper()
+	ctx := t.Context()
+	var sequence int64
+	if err := tx.QueryRowContext(ctx, `UPDATE sqlite_sequence SET seq=seq+1 WHERE name='events' RETURNING seq`).Scan(&sequence); err != nil {
+		t.Fatal(err)
+	}
+	if err := inbox.ValidateSnapshot(ctx, tx); err != nil {
+		t.Fatal("fixture with reserved sequence did not validate before reorder:", err)
+	}
+	return sequence
+}
+
+type inboxOrderReadProbe struct {
+	*sql.Tx
+	orderClause string
+	reached     bool
+}
+
+func (p *inboxOrderReadProbe) QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row {
+	p.reached = p.reached || strings.Contains(query, p.orderClause)
+	return p.Tx.QueryRowContext(ctx, query, args...)
+}
+
+func requireInboxOrderRejection(t *testing.T, tx *sql.Tx, orderClause string) {
+	t.Helper()
+	if err := inbox.ValidateNativeWorkerHandlingBoundary(t.Context(), tx); err != nil {
+		t.Fatal("reorder changed the allocator or cutover invariant:", err)
+	}
+	probe := &inboxOrderReadProbe{Tx: tx, orderClause: orderClause}
+	if err := inbox.ValidateSnapshot(t.Context(), probe); err == nil || !probe.reached {
+		t.Fatalf("expected rejection at the order check (reached=%t): %v", probe.reached, err)
+	}
+}
+
 func TestInboxSnapshotBoundsReceiptRevisionsAndAssignmentPayloads(t *testing.T) {
 	f := setup(t)
 	msg := f.send(f.a, f.clientA, f.sender, f.recipient, "Valid retained worker message", "", "")
@@ -772,21 +810,16 @@ func TestInboxSnapshotBoundsReceiptRevisionsAndAssignmentPayloads(t *testing.T) 
 	if err := inbox.ValidateSnapshot(t.Context(), db); err != nil {
 		t.Fatal("canonical assignment did not validate:", err)
 	}
-	var late int64
-	if err := db.QueryRow(`SELECT max(sequence)+1 FROM events`).Scan(&late); err != nil {
-		t.Fatal(err)
-	}
 	reordered, err := db.BeginTx(t.Context(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer reordered.Rollback()
-	if _, err := reordered.Exec(`UPDATE events SET sequence=? WHERE sequence=?`, late, seq); err != nil {
+	late := reserveInboxFixtureEventSequence(t, reordered)
+	if _, err := reordered.ExecContext(t.Context(), `UPDATE events SET sequence=? WHERE sequence=?`, late, seq); err != nil {
 		t.Fatal(err)
 	}
-	if err := inbox.ValidateSnapshot(t.Context(), reordered); err == nil {
-		t.Fatal("snapshot accepted an assignment moved after its later unassignment")
-	}
+	requireInboxOrderRejection(t, reordered, "attention WHERE revision<prior_revision")
 	if err := reordered.Rollback(); err != nil {
 		t.Fatal(err)
 	}
@@ -871,15 +904,33 @@ func TestControllerSnapshotRetainsNativeHandlingOrderAndPresence(t *testing.T) {
 		FROM events WHERE project_id=? AND resource_id=?`, f.a, id).Scan(&seen, &ack); err != nil || ack <= seen {
 		t.Fatalf("native event order %d/%d: %v", seen, ack, err)
 	}
-	update := func(kind string, seq int64) {
-		t.Helper()
-		if _, err := db.Exec(`UPDATE events SET sequence=? WHERE project_id=? AND resource_id=? AND event_type=?`, seq, f.a, id, kind); err != nil {
-			t.Fatal(err)
-		}
+	reordered, err := db.BeginTx(t.Context(), nil)
+	if err != nil {
+		t.Fatal(err)
 	}
-	update("message.seen", ack+1)
-	check(false)
-	update("message.seen", seen)
+	defer reordered.Rollback()
+	lateSeen := reserveInboxFixtureEventSequence(t, reordered)
+	lateAck := reserveInboxFixtureEventSequence(t, reordered)
+	if _, err := reordered.ExecContext(t.Context(), `UPDATE events SET sequence=? WHERE sequence=?`, lateSeen, seen); err != nil {
+		t.Fatal(err)
+	}
+	if err := inbox.ValidateNativeWorkerHandlingBoundary(t.Context(), reordered); err != nil {
+		t.Fatal("reorder changed the allocator or cutover invariant:", err)
+	}
+	if err := inbox.ValidateSnapshot(t.Context(), reordered); err == nil {
+		t.Fatal("snapshot accepted seen after acknowledgment")
+	}
+	// Keep the relocated seen event and the same reserved allocator. Moving
+	// only ACK after seen must restore validity, independent of SQL spelling.
+	if _, err := reordered.ExecContext(t.Context(), `UPDATE events SET sequence=? WHERE sequence=?`, lateAck, ack); err != nil {
+		t.Fatal(err)
+	}
+	if err := inbox.ValidateSnapshot(t.Context(), reordered); err != nil {
+		t.Fatal("snapshot refused the same relocated events after restoring handling order:", err)
+	}
+	if err := reordered.Rollback(); err != nil {
+		t.Fatal(err)
+	}
 	check(true)
 	if _, err := db.Exec(`DELETE FROM events WHERE project_id=? AND resource_id=? AND event_type='message.seen'`, f.a, id); err != nil {
 		t.Fatal(err)
@@ -976,11 +1027,11 @@ func mustAssignmentRecipient(t *testing.T, recipient string) []byte {
 
 func TestInboxSnapshotRejectsIncompatibleWorkerHandlingHistory(t *testing.T) {
 	for _, tc := range []struct {
-		name, alter string
+		name, eventType string
 	}{
-		{"same revision", `UPDATE events SET revision=2 WHERE project_id=? AND resource_id=? AND event_type='message.acknowledged'`},
-		{"seen after ack", `UPDATE events SET sequence=(SELECT max(sequence)+1 FROM events) WHERE project_id=? AND resource_id=? AND event_type='message.seen'`},
-		{"delivery after handling", `UPDATE events SET sequence=(SELECT max(sequence)+1 FROM events) WHERE project_id=? AND resource_id=? AND event_type='message.sent'`},
+		{"same revision", ""},
+		{"seen after ack", "message.seen"},
+		{"delivery after handling", "message.sent"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := setup(t)
@@ -989,19 +1040,76 @@ func TestInboxSnapshotRejectsIncompatibleWorkerHandlingHistory(t *testing.T) {
 				decode(t, f.request(http.MethodPost, f.path(f.a, "messages/"+id+"/"+action), f.clientA, f.recipient, "worker-handling-"+action, map[string]any{}), http.StatusOK, nil)
 			}
 			db := f.store.DB()
-			if err := inbox.ValidateSnapshot(t.Context(), db); err != nil {
+			ctx := t.Context()
+			if err := inbox.ValidateSnapshot(ctx, db); err != nil {
 				t.Fatal("valid seen/ack pair:", err)
 			}
-			if _, err := db.Exec(tc.alter, f.a, id); err != nil {
+			tx, err := db.BeginTx(ctx, nil)
+			if err != nil {
 				t.Fatal(err)
 			}
-			if tc.name == "same revision" {
-				if _, err := db.Exec(`UPDATE inbox_recipient_state SET revision=2 WHERE project_id=? AND message_id=?`, f.a, id); err != nil {
+			defer tx.Rollback()
+			if tc.eventType == "" {
+				if _, err := tx.ExecContext(ctx, `UPDATE events SET revision=2 WHERE project_id=? AND resource_id=? AND event_type='message.acknowledged'`, f.a, id); err != nil {
 					t.Fatal(err)
 				}
+				if _, err := tx.ExecContext(ctx, `UPDATE inbox_recipient_state SET revision=2 WHERE project_id=? AND message_id=?`, f.a, id); err != nil {
+					t.Fatal(err)
+				}
+				if err := inbox.ValidateSnapshot(ctx, tx); err == nil {
+					t.Fatal("snapshot accepted an impossible retained handling revision")
+				}
+			} else {
+				next := reserveInboxFixtureEventSequence(t, tx)
+				var lateSeen int64
+				if tc.eventType == "message.sent" {
+					lateSeen = reserveInboxFixtureEventSequence(t, tx)
+				}
+				lateAck := reserveInboxFixtureEventSequence(t, tx)
+				var prior int64
+				if err := tx.QueryRowContext(ctx, `SELECT sequence FROM events WHERE project_id=? AND resource_id=? AND event_type=?`, f.a, id, tc.eventType).Scan(&prior); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := tx.ExecContext(ctx, `UPDATE events SET sequence=? WHERE sequence=?`, next, prior); err != nil {
+					t.Fatal(err)
+				}
+				if tc.eventType == "message.sent" {
+					// Relocate only the witness for this same native send.
+					result, err := tx.ExecContext(ctx, `UPDATE inbox_worker_creation SET sent_sequence=? WHERE sent_sequence=?`, next, prior)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if rows, err := result.RowsAffected(); err != nil || rows != 1 {
+						t.Fatalf("relocated %d creation witnesses, want one: %v", rows, err)
+					}
+				}
+				if err := inbox.ValidateNativeWorkerHandlingBoundary(ctx, tx); err != nil {
+					t.Fatal("reorder changed the allocator or cutover invariant:", err)
+				}
+				if err := inbox.ValidateSnapshot(ctx, tx); err == nil {
+					t.Fatal("snapshot accepted reversed worker event order")
+				}
+
+				// Retain the relocated event, its creation witness (for send),
+				// and the already reserved allocator. Move only the handling
+				// sequences that must follow it, without changing event bodies.
+				if lateSeen != 0 {
+					if _, err := tx.ExecContext(ctx, `UPDATE events SET sequence=? WHERE project_id=? AND resource_id=? AND event_type='message.seen'`, lateSeen, f.a, id); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if _, err := tx.ExecContext(ctx, `UPDATE events SET sequence=? WHERE project_id=? AND resource_id=? AND event_type='message.acknowledged'`, lateAck, f.a, id); err != nil {
+					t.Fatal(err)
+				}
+				if err := inbox.ValidateSnapshot(ctx, tx); err != nil {
+					t.Fatal("snapshot refused the same worker events after restoring order:", err)
+				}
 			}
-			if err := inbox.ValidateSnapshot(t.Context(), db); err == nil {
-				t.Fatal("snapshot accepted an impossible retained handling pair")
+			if err := tx.Rollback(); err != nil {
+				t.Fatal(err)
+			}
+			if err := inbox.ValidateSnapshot(ctx, db); err != nil {
+				t.Fatal("canonical handling history did not validate after rollback:", err)
 			}
 		})
 	}

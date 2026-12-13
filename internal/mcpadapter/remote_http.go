@@ -5,12 +5,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net"
 	"net/http"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -47,12 +49,44 @@ func (c RemoteConfig) Validate() error {
 	if !validHTTPSOrigin(c.Origin) || len(c.AllowedOrigins) > 8 {
 		return invalid
 	}
+	if explicitDefaultHTTPSPort(c.Origin) {
+		return errors.New("Omit the default HTTPS port (:443) from the canonical origin.")
+	}
+	if want := canonicalHTTPSOriginSpelling(c.Origin); want != c.Origin {
+		return fmt.Errorf("Use the canonical HTTPS origin spelling %q.", want)
+	}
 	for _, origin := range c.AllowedOrigins {
 		if !validHTTPSOrigin(origin) {
 			return invalid
 		}
+		if explicitDefaultHTTPSPort(origin) {
+			return errors.New("Omit the default HTTPS port (:443) from allowed origins.")
+		}
+		if want := canonicalHTTPSOriginSpelling(origin); want != origin {
+			return fmt.Errorf("Use the canonical HTTPS allowed-origin spelling %q.", want)
+		}
 	}
 	return nil
+}
+
+// explicitDefaultHTTPSPort receives an origin already parsed by validHTTPSOrigin.
+func explicitDefaultHTTPSPort(origin string) bool {
+	u, _ := url.Parse(origin)
+	port, _ := strconv.ParseUint(u.Port(), 10, 16)
+	return port == 443
+}
+
+// canonicalHTTPSOriginSpelling receives a validated origin with no explicit
+// default port. Match browser host case and decimal service-port spelling,
+// without rewriting the configured Origin used by the exact request check.
+func canonicalHTTPSOriginSpelling(origin string) string {
+	u, _ := url.Parse(origin)
+	host := strings.ToLower(u.Host)
+	if port := u.Port(); port != "" {
+		value, _ := strconv.ParseUint(port, 10, 16)
+		host = strings.TrimSuffix(host, ":"+port) + ":" + strconv.FormatUint(value, 10)
+	}
+	return "https://" + host
 }
 
 func validHTTPSOrigin(origin string) bool {
@@ -60,7 +94,14 @@ func validHTTPSOrigin(origin string) bool {
 		return false
 	}
 	u, err := url.Parse(origin)
-	return err == nil && u.Scheme == "https" && u.Hostname() != "" && u.User == nil && origin == "https://"+u.Host
+	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || origin != "https://"+u.Host {
+		return false
+	}
+	if port := u.Port(); port != "" {
+		value, err := strconv.ParseUint(port, 10, 16)
+		return err == nil && value != 0
+	}
+	return !strings.HasSuffix(u.Host, ":")
 }
 
 type connectorRequestKey struct{}
@@ -184,7 +225,7 @@ func NewRemoteHandler(lifetime context.Context, store *core.Store, c RemoteConfi
 			return
 		}
 		if strings.HasPrefix(method, "events/") {
-			remote.events.serveEvents(w, ctx, method, body, token)
+			remote.events.serveEvents(w, ctx, method, body, token, access.ExpectedIdentity(), r.Header.Get("Mcp-Protocol-Version"))
 			return
 		}
 		request := &connectorRequest{
@@ -206,7 +247,10 @@ func NewRemoteHandler(lifetime context.Context, store *core.Store, c RemoteConfi
 		}
 		streamable.ServeHTTP(privateRemoteResponse{w}, r)
 	})
-	return handler, remote.pool.Close, nil
+	return handler, func() {
+		remote.events.close()
+		remote.pool.Close()
+	}, nil
 }
 
 // The SDK sets cache directives for event streams. Preserve no-store for
@@ -249,21 +293,91 @@ func readRemoteEnvelope(w http.ResponseWriter, r *http.Request, version string) 
 		core.WriteError(w, core.Fail("validation_failed", "Send one JSON-RPC request or notification per POST.", http.StatusBadRequest))
 		return "", nil, false
 	}
+	const unavailable = "The requested MCP method is unavailable."
+	allowed := false
 	switch request.Method {
 	case "server/discover", "initialize", "notifications/initialized", "notifications/cancelled", "ping", "tools/list", "tools/call",
 		"events/list", "events/subscribe", "events/unsubscribe":
-	default:
-		core.WriteError(w, core.Fail("method_not_allowed", "The requested MCP method is unavailable.", http.StatusBadRequest))
+		allowed = true
+	}
+	modern := version == "2026-07-28"
+	if !allowed && (!modern || !request.IsCall()) {
+		core.WriteError(w, core.Fail("method_not_allowed", unavailable, http.StatusBadRequest))
 		return "", nil, false
 	}
 	// The SDK's header mismatch text includes the supplied values. Check its
 	// modern method and tool selectors here so the refusal stays generic.
-	if version == "2026-07-28" && !matchingMCPHeaders(r.Header, request) {
-		core.WriteError(w, core.Fail("validation_failed", "The MCP selectors must match the request.", http.StatusBadRequest))
+	eventMethod := strings.HasPrefix(request.Method, "events/")
+	legacyMismatch := !eventMethod && version != "" && version != "2026-07-28" &&
+		conflictingLegacyProtocolVersion(version, request.Params)
+	if ((eventMethod || !allowed) && !matchingEventProtocolVersion(version, request.Params)) ||
+		(version == "2026-07-28" && !matchingMCPHeaders(r.Header, request)) || legacyMismatch {
+		const detail = "The MCP selectors must match the request."
+		if (version == "2026-07-28" || legacyMismatch) && request.IsCall() {
+			if writeRemoteEnvelopeError(w, body, http.StatusBadRequest, -32020, detail) {
+				return "", nil, false
+			}
+		}
+		core.WriteError(w, core.Fail("validation_failed", detail, http.StatusBadRequest))
+		return "", nil, false
+	}
+	if !allowed {
+		if !writeRemoteEnvelopeError(w, body, http.StatusNotFound, -32601, unavailable) {
+			core.WriteError(w, core.Fail("method_not_allowed", unavailable, http.StatusBadRequest))
+		}
 		return "", nil, false
 	}
 	r.Body = io.NopCloser(bytes.NewReader(body))
 	return request.Method, body, true
+}
+
+func writeRemoteEnvelopeError(w http.ResponseWriter, body []byte, status, code int, message string) bool {
+	// Preserve the original JSON-RPC id's wire value.
+	var envelope struct {
+		ID json.RawMessage `json:"id"`
+	}
+	if json.Unmarshal(body, &envelope) != nil {
+		return false
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(map[string]any{
+		"jsonrpc": "2.0",
+		"id":      envelope.ID,
+		"error":   &jsonrpc.Error{Code: int64(code), Message: message},
+	})
+	return true
+}
+
+// For legacy requests, preserve optional metadata. Only replace the SDK
+// response for an explicit disagreement, without echoing either value.
+func conflictingLegacyProtocolVersion(header string, raw json.RawMessage) bool {
+	var params struct {
+		Meta map[string]json.RawMessage `json:"_meta"`
+	}
+	if json.Unmarshal(raw, &params) != nil {
+		return false
+	}
+	var version string
+	return json.Unmarshal(params.Meta[mcp.MetaKeyProtocolVersion], &version) == nil &&
+		version != "" && version != header
+}
+
+// Events are handled before the SDK, so mirror its modern protocol-envelope
+// selection here instead of letting an older header choose the legacy path.
+func matchingEventProtocolVersion(header string, raw json.RawMessage) bool {
+	var params struct {
+		Meta map[string]json.RawMessage `json:"_meta"`
+	}
+	if len(raw) > 0 && json.Unmarshal(raw, &params) != nil {
+		return false
+	}
+	body, present := params.Meta[mcp.MetaKeyProtocolVersion]
+	if !present {
+		return header != "2026-07-28"
+	}
+	var declared string
+	return json.Unmarshal(body, &declared) == nil && declared != "" && declared == header
 }
 
 func matchingMCPHeaders(headers http.Header, request *jsonrpc.Request) bool {
@@ -285,6 +399,9 @@ func matchingMCPHeaders(headers http.Header, request *jsonrpc.Request) bool {
 // could not finish (storage busy, deadline) withholds the result like a real
 // access change, but says so: the caller should retry, not rebind.
 func connectorRecheckFailure(err error, write bool) *Diagnostic {
+	if errors.Is(err, core.ErrConnectorWorkerSelectionRequired) && !write {
+		return diagnostic("invalid_arguments", "More than one worker is now eligible; the implicitly selected read result was withheld.", "Pass the exact as_worker for this chat and retry the read.")
+	}
 	var failure *core.Error
 	if errors.As(err, &failure) && (failure.Code == "overloaded" || failure.Code == "storage_unavailable") {
 		d := diagnostic("overloaded", "The connector's final access check could not finish in time, so the result was withheld. No access change was found.", "Retry the same call shortly.")

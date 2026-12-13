@@ -92,7 +92,7 @@ func (c reviewTopologyCounts) plus(delta reviewTopologyCounts) reviewTopologyCou
 	return reviewTopologyCounts{c.claims + delta.claims, c.sum + delta.sum}
 }
 
-var reviewTopologyVisiblePull = `SELECT v.state,v.metadata_json,` + deliverySelectedAtRevision + `
+const reviewTopologyVisiblePull = `SELECT v.state,v.metadata_json
  FROM (
   SELECT version_revision,end_revision FROM review_pull_memberships
   WHERE project_id=?1 AND number=?2 AND start_revision<=?3 ORDER BY start_revision DESC LIMIT 1
@@ -109,13 +109,12 @@ var reviewTopologyVisiblePull = `SELECT v.state,v.metadata_json,` + deliverySele
 // readReviewTopologyAuthority reconstructs only one pull and its retirement
 // at one revision. Use the newest start even if it has ended; never reseek an
 // older interval. The caller proves the predecessor's non-overlap/cutoff.
-func readReviewTopologyAuthority(ctx context.Context, q HistoryQuery, project string, pull, revision int64, record func(reviewTopologyKey, int64) error) error {
+func readReviewTopologyAuthority(ctx context.Context, q HistoryQuery, project string, pull, revision int64, selected bool, record func(reviewTopologyKey, int64) error) error {
 	if pull < 1 || pull > reviewTopologyMaxPull || revision < 1 {
 		return historyInconsistent()
 	}
 	var state, raw sql.NullString
-	var selected bool
-	err := q.QueryRowContext(ctx, reviewTopologyVisiblePull, project, pull, revision).Scan(&state, &raw, &selected)
+	err := q.QueryRowContext(ctx, reviewTopologyVisiblePull, project, pull, revision).Scan(&state, &raw)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil
 	}
@@ -155,7 +154,32 @@ func readReviewTopologyAuthority(ctx context.Context, q HistoryQuery, project st
 	return record(reviewTopologyKey{"delivery", 0, m.Branches.DeliveryRef}, 0)
 }
 
-func (w *historySnapshotWrite) stageReviewTopology(ctx context.Context, tx *sql.Tx, previousRevision int64, keys []string) error {
+// linkedTopologyMembers reads the just-published immutable queue once. A
+// snapshot linking the prior version reuses the already decoded prior set.
+func (w *historySnapshotWrite) linkedTopologyMembers(ctx context.Context, q HistoryQuery, snapshot string) (map[int64]bool, error) {
+	var version string
+	var raw []byte
+	err := q.QueryRowContext(ctx, `SELECT qv.id,CASE WHEN qv.id=?3 THEN NULL ELSE qv.queue_json END
+ FROM review_queue_snapshots qs JOIN review_queue_versions qv
+ ON (qv.project_id,qv.id)=(qs.project_id,qs.queue_version)
+ WHERE (qs.project_id,qs.snapshot_id)=(?1,?2)`, w.project, snapshot, w.priorQueueVersion).Scan(&version, &raw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, historyInconsistent()
+	}
+	if err != nil {
+		return nil, err
+	}
+	if w.priorQueueLoaded && version == w.priorQueueVersion {
+		return w.priorQueueMembers, nil
+	}
+	members, err := decodeQueueMembership(version, raw)
+	if err != nil {
+		return nil, err
+	}
+	return queueMembershipSet(members), nil
+}
+
+func (w *historySnapshotWrite) stageReviewTopology(ctx context.Context, tx *sql.Tx, snapshot string, previousRevision int64, keys []string) error {
 	pulls := map[int64]struct{}{}
 	for _, key := range keys {
 		change := w.pending[key]
@@ -167,14 +191,25 @@ func (w *historySnapshotWrite) stageReviewTopology(ctx context.Context, tx *sql.
 			pulls[pull] = struct{}{}
 		}
 	}
+	if len(pulls) == 0 {
+		return nil
+	}
 	q := w.historyRead(tx)
+	current, err := w.linkedTopologyMembers(ctx, q, snapshot)
+	if err != nil {
+		return err
+	}
+	changes := []struct {
+		revision, sign int64
+		members        map[int64]bool
+	}{{previousRevision, -1, w.priorQueueMembers}, {w.revision, 1, current}}
 	deltas := map[reviewTopologyKey]reviewTopologyCounts{}
 	for pull := range pulls {
-		for _, change := range []struct{ revision, sign int64 }{{previousRevision, -1}, {w.revision, 1}} {
+		for _, change := range changes {
 			if change.revision == 0 {
 				continue
 			}
-			if err := readReviewTopologyAuthority(ctx, q, w.project, pull, change.revision, func(key reviewTopologyKey, num int64) error {
+			if err := readReviewTopologyAuthority(ctx, q, w.project, pull, change.revision, change.members[pull], func(key reviewTopologyKey, num int64) error {
 				deltas[key] = deltas[key].plus(reviewTopologyCounts{change.sign, change.sign * num})
 				return nil
 			}); err != nil {
@@ -254,27 +289,51 @@ func readReviewTopologyPage[T any](ctx context.Context, q HistoryQuery, query st
 	return page, rows.Err()
 }
 
-// ValidateReviewTopologyHistory compares retained intervals with independent
-// half-open slices derived from pull and retirement boundaries. Call only after checking the current topology layout; backup also proves
-// the independently retained metadata and floors before this validation. This read-only
-// maintenance check visits boundaries, not every pull in every snapshot.
-func ValidateReviewTopologyHistory(ctx context.Context, db HistoryQuery) error {
-	for _, query := range []string{
-		`SELECT 1 FROM review_topology_claims c LEFT JOIN review_workspace w USING(project_id)
- WHERE w.project_id IS NULL OR c.start_revision>w.revision OR c.end_revision>w.revision LIMIT 1`,
-		`SELECT 1 FROM (
- SELECT start_revision,claims,sum_open_pull_numbers,
- LAG(end_revision) OVER scope AS prior_end,LAG(claims) OVER scope AS prior_count,
- LAG(sum_open_pull_numbers) OVER scope AS prior_sum,ROW_NUMBER() OVER scope AS ordinal
- FROM review_topology_claims WINDOW scope AS (PARTITION BY project_id,kind,repository_id,ref ORDER BY start_revision)
- ) WHERE ordinal>1 AND (
- prior_end IS NULL OR prior_end>start_revision
- OR (prior_end=start_revision AND prior_count=claims AND prior_sum=sum_open_pull_numbers)
- ) LIMIT 1`,
-		`WITH windows AS (
+// Materialize each linked queue version once. Validate selection transitions
+// independently of facts and retirement intervals; a reorder changes no set.
+// Numeric affinity allows indexed member searches without losing raw equality.
+const reviewTopologySelectionBoundariesSQL = `WITH windows AS (
  SELECT project_id,COALESCE((SELECT CAST(value AS INTEGER) FROM metadata WHERE key='` + core.ReviewHistoryFloorPrefix + `'||w.project_id),1) AS floor
  FROM review_workspace w
- ), relevant AS (
+ ), links AS MATERIALIZED (
+ SELECT w.project_id,s.revision,q.queue_version
+ FROM windows w CROSS JOIN review_snapshots s ON s.project_id=w.project_id AND s.revision>=w.floor
+ LEFT JOIN review_queue_snapshots q ON (q.project_id,q.snapshot_id)=(s.project_id,s.snapshot_id)
+ ), ordered_links AS (
+ SELECT project_id,revision,queue_version,
+ LAG(queue_version) OVER scope AS prior_version,LAG(revision) OVER scope AS prior_revision
+ FROM links WINDOW scope AS (PARTITION BY project_id ORDER BY revision)
+ ), transitions AS MATERIALIZED (
+ SELECT project_id,revision,prior_version,queue_version
+ FROM ordered_links WHERE prior_revision IS NOT NULL AND prior_version IS NOT queue_version
+ ), pairs AS MATERIALIZED (
+ SELECT DISTINCT project_id,prior_version,queue_version FROM transitions
+ ), directions AS (
+ SELECT project_id,prior_version,queue_version,prior_version AS present_version,queue_version AS absent_version FROM pairs
+ UNION ALL
+ SELECT project_id,prior_version,queue_version,queue_version,prior_version FROM pairs
+ ), referenced_versions AS MATERIALIZED (
+ SELECT DISTINCT project_id,queue_version FROM links WHERE queue_version IS NOT NULL
+ ), version_members AS MATERIALIZED (
+ SELECT ref.project_id,ref.queue_version,CAST(member.value AS NUMERIC) AS lookup_number,member.value AS number
+ FROM referenced_versions ref
+ CROSS JOIN review_queue_versions v ON (v.project_id,v.id)=(ref.project_id,ref.queue_version)
+ CROSS JOIN json_each(v.queue_json) member
+ ), version_deltas AS MATERIALIZED (
+ SELECT d.project_id,d.prior_version,d.queue_version,m.number
+ FROM directions d
+ CROSS JOIN version_members m ON (m.project_id,m.queue_version)=(d.project_id,d.present_version)
+ WHERE NOT EXISTS (
+ SELECT 1 FROM version_members other
+ WHERE (other.project_id,other.queue_version,other.lookup_number)=(d.project_id,d.absent_version,m.lookup_number)
+ AND other.number=m.number)
+ ), selection_boundaries AS (
+ SELECT t.project_id,d.number,t.revision FROM transitions t
+ CROSS JOIN version_deltas d ON d.project_id=t.project_id
+ AND d.prior_version IS t.prior_version AND d.queue_version IS t.queue_version
+ )`
+
+const reviewTopologyHistoryEdgesSQL = reviewTopologySelectionBoundariesSQL + `, relevant AS (
  SELECT m.project_id,number,max(start_revision,w.floor) AS lo,end_revision AS hi
  FROM review_pull_memberships m JOIN windows w USING(project_id) WHERE m.end_revision IS NULL OR m.end_revision>w.floor
  UNION ALL
@@ -283,29 +342,34 @@ func ValidateReviewTopologyHistory(ctx context.Context, db HistoryQuery) error {
  ), boundaries AS (
  SELECT project_id,number,lo AS revision FROM relevant
  UNION SELECT project_id,number,hi FROM relevant WHERE hi IS NOT NULL
+ UNION SELECT project_id,number,revision FROM selection_boundaries
  ), slices AS (
  SELECT project_id,number,revision AS lo,
  LEAD(revision) OVER (PARTITION BY project_id,number ORDER BY revision) AS hi
  FROM boundaries
- ), visible AS (
+ ), candidates AS MATERIALIZED (
  SELECT s.project_id,s.lo,s.hi,
  json_extract(v.metadata_json,'$.branches.head_repository_id') AS repo,
  json_extract(v.metadata_json,'$.branches.head_ref') AS head,
  json_extract(v.metadata_json,'$.branches.delivery_ref') AS delivery,
- s.number,v.state,CASE v.state WHEN 'open' THEN s.number ELSE 0 END AS open_number
- FROM slices s JOIN review_pull_memberships m
+ qs.queue_version,s.number,v.state,CASE v.state WHEN 'open' THEN s.number ELSE 0 END AS open_number
+ FROM slices s CROSS JOIN review_pull_memberships m
  ON (m.project_id,m.number,m.start_revision)=(s.project_id,s.number,(
  SELECT max(p.start_revision) FROM review_pull_memberships p
  WHERE (p.project_id,p.number)=(s.project_id,s.number) AND p.start_revision<=s.lo))
- JOIN review_pull_versions v
+ CROSS JOIN review_pull_versions v
  ON (v.project_id,v.number,v.version_revision)=(m.project_id,m.number,m.version_revision)
+ CROSS JOIN review_snapshots snapshot ON (snapshot.project_id,snapshot.revision)=(s.project_id,s.lo)
+ CROSS JOIN review_queue_snapshots qs ON (qs.project_id,qs.snapshot_id)=(snapshot.project_id,snapshot.snapshot_id)
  WHERE (m.end_revision IS NULL OR m.end_revision>s.lo)
- AND ` + deliverySelectedAtRevisionFor("s.project_id", "s.number", "s.lo") + `
  AND NOT EXISTS (
  SELECT 1 FROM review_retired_memberships r WHERE (r.project_id,r.number,r.start_revision)=(s.project_id,s.number,(
  SELECT max(prior.start_revision) FROM review_retired_memberships prior
  WHERE (prior.project_id,prior.number)=(s.project_id,s.number) AND prior.start_revision<=s.lo))
  AND (r.end_revision IS NULL OR r.end_revision>s.lo))
+ ), visible AS MATERIALIZED (
+ SELECT c.* FROM candidates c WHERE EXISTS (
+ SELECT 1 FROM version_members m WHERE (m.project_id,m.queue_version,m.lookup_number)=(c.project_id,c.queue_version,c.number) AND m.number=c.number)
  ), intervals AS (
  SELECT project_id,'all_head' AS kind,repo,head AS ref,lo,hi,1 AS claims,number AS open_sum FROM visible WHERE repo IS NOT NULL
  UNION ALL SELECT project_id,'head',repo,head,lo,hi,1,open_number FROM visible WHERE repo IS NOT NULL AND state IN ('open','unknown')
@@ -318,7 +382,31 @@ func ValidateReviewTopologyHistory(ctx context.Context, db HistoryQuery) error {
  UNION ALL SELECT project_id,kind,repo,ref,hi,-claims,-open_sum FROM intervals WHERE hi IS NOT NULL
  )
  SELECT 1 FROM edges GROUP BY project_id,kind,repo,ref,revision
- HAVING sum(claims)<>0 OR sum(open_sum)<>0 LIMIT 1`,
+ HAVING sum(claims)<>0 OR sum(open_sum)<>0 LIMIT 1`
+
+// ValidateReviewTopologyHistory compares retained intervals with independent
+// half-open slices derived from pull, retirement and queue selection boundaries.
+// Call only after checking the current topology layout; backup also proves
+// the independently retained metadata and floors before this validation. This read-only
+// maintenance check visits boundaries, not every pull in every snapshot.
+func ValidateReviewTopologyHistory(ctx context.Context, db HistoryQuery) error {
+	return validateReviewTopologyHistory(ctx, db, reviewTopologyHistoryEdgesSQL)
+}
+
+func validateReviewTopologyHistory(ctx context.Context, db HistoryQuery, edges string) error {
+	for _, query := range []string{
+		`SELECT 1 FROM review_topology_claims c LEFT JOIN review_workspace w USING(project_id)
+ WHERE w.project_id IS NULL OR c.start_revision>w.revision OR c.end_revision>w.revision LIMIT 1`,
+		`SELECT 1 FROM (
+ SELECT start_revision,claims,sum_open_pull_numbers,
+ LAG(end_revision) OVER scope AS prior_end,LAG(claims) OVER scope AS prior_count,
+ LAG(sum_open_pull_numbers) OVER scope AS prior_sum,ROW_NUMBER() OVER scope AS ordinal
+ FROM review_topology_claims WINDOW scope AS (PARTITION BY project_id,kind,repository_id,ref ORDER BY start_revision)
+ ) WHERE ordinal>1 AND (
+ prior_end IS NULL OR prior_end>start_revision
+ OR (prior_end=start_revision AND prior_count=claims AND prior_sum=sum_open_pull_numbers)
+ ) LIMIT 1`,
+		edges,
 	} {
 		var invalidRow int
 		err := db.QueryRowContext(ctx, query).Scan(&invalidRow)

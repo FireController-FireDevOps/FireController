@@ -229,6 +229,20 @@ func TestInboxReplaysRetainedSendReceiptAfterRestart(t *testing.T) {
 		}); err != nil {
 			return err
 		}
+		// This is predecessor-authored history: both allocator fences
+		// include the retained message and its original native send.
+		for _, boundary := range []struct{ key, table string }{
+			{inbox.NativeWorkerHandlingCutoverKey, "events"},
+			{inbox.WorkerCreationCutoverKey, "inbox_messages"},
+		} {
+			var highWater int64
+			if err := tx.QueryRowContext(ctx, "SELECT seq FROM sqlite_sequence WHERE name=?", boundary.table).Scan(&highWater); err != nil {
+				return err
+			}
+			if _, err := tx.ExecContext(ctx, "UPDATE metadata SET value=? WHERE key=?", strconv.FormatInt(highWater, 10), boundary.key); err != nil {
+				return err
+			}
+		}
 		_, err := tx.ExecContext(ctx, `INSERT INTO receipts(instance_id,principal_id,project_id,operation,target,key,fingerprint,response_json,created_at)
  VALUES(?,?,?,'messages.send','collection',?,?,?,?)`, f.store.InstanceID(), scope.PrincipalID, f.a, key, fingerprint, response, created)
 		return err
@@ -239,6 +253,10 @@ func TestInboxReplaysRetainedSendReceiptAfterRestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.open()
+	if err := inbox.ValidateSnapshot(ctx, f.store.DB()); err != nil {
+		t.Fatal("reopened golden receipt does not refer to valid retained history:", err)
+	}
+	decode(t, f.request(http.MethodGet, f.path(f.a, "messages/"+prior.ID+"/delivery"), f.clientA, recipient, "", nil), http.StatusOK, nil)
 	before := f.eventCount(f.a)
 	originalRows := controllerRows(t, f.store.DB(), "SELECT * FROM inbox_messages")
 	got := f.request("POST", f.path(f.a, "messages"), f.clientA, sender, key, map[string]any{"recipient_worker_id": recipient, "body": body})
@@ -490,8 +508,15 @@ func TestInboxSenderIndexStartupAndSnapshot(t *testing.T) {
 }
 
 func TestInboxStartupRejectsMalformedRetainedReceiptTable(t *testing.T) {
-	for _, version := range []int{inbox.WorkerCreationSchemaVersion} {
-		t.Run(strconv.Itoa(version), func(t *testing.T) {
+	version := inbox.WorkerCreationSchemaVersion
+	for _, tc := range []struct {
+		name      string
+		malformed bool
+	}{
+		{"canonical receipt", false},
+		{"missing receipt constraint", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()
 			store, err := core.Open(ctx, filepath.Join(t.TempDir(), "private-state"))
 			if err != nil {
@@ -499,21 +524,34 @@ func TestInboxStartupRejectsMalformedRetainedReceiptTable(t *testing.T) {
 			}
 			t.Cleanup(func() { _ = store.Close() })
 			ddl := append([]string(nil), inbox.SchemaSQL()...)
-			original := ddl[2]
-			ddl[2] = strings.Replace(original, " AND acknowledged <= seen", "", 1)
-			if ddl[2] == original {
-				t.Fatal("fixture did not remove the receipt constraint")
+			if tc.malformed {
+				original := ddl[2]
+				ddl[2] = strings.Replace(original, " AND acknowledged <= seen", "", 1)
+				if ddl[2] == original {
+					t.Fatal("fixture did not remove the receipt constraint")
+				}
 			}
 			if err := store.EnsureSchemaVersion(ctx, "inbox", version, ddl, nil); err != nil {
 				t.Fatal(err)
 			}
-			var failure *core.Error
-			if err := inbox.EnsureSchema(ctx, store); !errors.As(err, &failure) || failure.Code != "schema_invalid" {
-				t.Fatalf("startup admitted malformed v%d receipt layout: %v", version, err)
+			// SchemaSQL supplies objects, not the installer metadata. Both
+			// boundaries are zero in this empty fixture.
+			if _, err := store.DB().ExecContext(ctx, `INSERT INTO metadata(key,value) VALUES (?,'0'),(?,'0')`,
+				inbox.NativeWorkerHandlingCutoverKey, inbox.WorkerCreationCutoverKey); err != nil {
+				t.Fatal(err)
+			}
+			err = inbox.EnsureSchema(ctx, store)
+			if tc.malformed {
+				var failure *core.Error
+				if !errors.As(err, &failure) || failure.Code != "schema_invalid" {
+					t.Fatalf("startup admitted malformed v%d receipt layout: %v", version, err)
+				}
+			} else if err != nil {
+				t.Fatalf("startup refused the canonical fixture: %v", err)
 			}
 			var actual string
 			if err := store.DB().QueryRowContext(ctx, `SELECT value FROM metadata WHERE key='schema:inbox'`).Scan(&actual); err != nil || actual != strconv.Itoa(version) {
-				t.Fatalf("startup changed the stamp after refusal: %q, %v", actual, err)
+				t.Fatalf("startup changed the retained stamp: %q, %v", actual, err)
 			}
 		})
 	}

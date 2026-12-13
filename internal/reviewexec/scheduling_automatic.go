@@ -310,9 +310,11 @@ func automaticDependenciesChannel(ctx context.Context, tx *sql.Tx, project strin
 	if !found {
 		return out, nil
 	}
+	// A walk visits each retained frame member at most once and stops at the
+	// first unobserved parent. The validated frame already bounds its size.
 	seen := map[int64]bool{pull: true}
 	for parent := current.ParentPullNumber; parent != 0; {
-		if seen[parent] || len(seen) > 100 {
+		if seen[parent] {
 			return nil, errors.Join(errAutomaticParentCycle, schedulingUnavailable())
 		}
 		seen[parent] = true

@@ -94,8 +94,8 @@ func TestRemoteMultiProjectConnectorSDKScopesDiscoveryAndReplay(t *testing.T) {
 		{f.project, f.project, f.sender},
 		{"second-project", second, secondWorker},
 	}
-	jobArgs := func(project string) map[string]any {
-		return map[string]any{"project": project, "title": "Synthetic selected project", "status": "completed", "idempotency_key": "same-key-for-two-projects"}
+	jobArgs := func(project, worker string) map[string]any {
+		return map[string]any{"project": project, "as_worker": worker, "title": "Synthetic selected project", "status": "completed", "idempotency_key": "same-key-for-two-projects"}
 	}
 	var results [2]client.JobReceipt
 	for _, target := range targets {
@@ -113,7 +113,7 @@ func TestRemoteMultiProjectConnectorSDKScopesDiscoveryAndReplay(t *testing.T) {
 	created := make(chan creation, len(targets))
 	for i, target := range targets {
 		go func() {
-			out, err := multi.CallTool(t.Context(), &mcp.CallToolParams{Name: "jobs_create", Arguments: jobArgs(target.selector)})
+			out, err := multi.CallTool(t.Context(), &mcp.CallToolParams{Name: "jobs_create", Arguments: jobArgs(target.selector, target.workerID)})
 			created <- creation{i, out, err}
 		}()
 	}
@@ -129,7 +129,7 @@ func TestRemoteMultiProjectConnectorSDKScopesDiscoveryAndReplay(t *testing.T) {
 	}
 	for i, target := range targets {
 		var replay client.JobReceipt
-		decodeResult(t, call(t, multi, "jobs_create", jobArgs(target.selector)), &replay)
+		decodeResult(t, call(t, multi, "jobs_create", jobArgs(target.selector, target.workerID)), &replay)
 		if !reflect.DeepEqual(replay, results[i]) {
 			t.Fatal("exact same-project replay changed receipt")
 		}

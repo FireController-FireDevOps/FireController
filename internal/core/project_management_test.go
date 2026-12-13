@@ -282,6 +282,18 @@ func TestAdministrationStartupRefusesOversizedRetainedGrant(t *testing.T) {
 			}
 			exec(`INSERT INTO metadata VALUES('instance_id','fixture-instance'),('signing_key',?),('schema:project_management','1'),('schema:worker_retirements','1')`, strings.Repeat("ab", 32))
 			exec(`INSERT INTO projects VALUES('fixture-project','Fixture',1,'owner/fixture')`)
+			exec(projectHandleTableDDL)
+			exec(`INSERT INTO project_handles VALUES('fixture-project','fixture-project')`)
+			exec(`INSERT INTO metadata VALUES('schema:project_handles','1')`)
+			conn, err := db.Conn(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			handleErr := validateProjectHandleLayout(ctx, conn)
+			conn.Close()
+			if handleErr != nil {
+				t.Fatalf("oversized grants fixture must have a valid retained handle domain: %v", handleErr)
+			}
 			exec(`INSERT INTO workers VALUES('fixture-project','fixture-worker','Fixture')`)
 			exec(`INSERT INTO credentials VALUES('fixture-credential','fixture-principal','fixture-token',0,0)`)
 			exec(`INSERT INTO grants(credential_id,project_id,can_read,can_write) VALUES('fixture-credential','fixture-project',1,1)`)
@@ -317,7 +329,7 @@ func TestAdministrationStartupRefusesOversizedRetainedGrant(t *testing.T) {
 				t.Fatal(err)
 			}
 			if afterVersion != BaseSchemaVersion || timestamps != 1 || connectors != 1 ||
-				newWorkerIndexes != 1 || domainObjects != 1 || stamps != 2 || grants != 1 ||
+				newWorkerIndexes != 1 || domainObjects != 2 || stamps != 3 || grants != 1 ||
 				workerSQL != workersV6Table || grantSQL != before {
 				t.Fatalf("refused startup changed base schema or grants: version=%d, timestamps=%d, connectors=%d, worker indexes=%d, domain objects=%d, stamps=%d, grants=%d",
 					afterVersion, timestamps, connectors, newWorkerIndexes, domainObjects, stamps, grants)
@@ -398,7 +410,7 @@ func TestProjectHandleSyntax(t *testing.T) {
 			t.Fatalf("valid handle refused: %q", value)
 		}
 	}
-	for _, value := range []string{"", "FireMUD", "-start", "end-", "two words", "under_score", "雪"} {
+	for _, value := range []string{"", "FireMUD", "-start", "end-", "two words", "under_score", "é›ª"} {
 		if ValidProjectHandle(value) {
 			t.Fatalf("invalid handle accepted: %q", value)
 		}
@@ -521,6 +533,15 @@ func TestProjectHandleStartupValidatesRetainedAddresses(t *testing.T) {
 	}
 }
 
+func validateCurrentProjectHandleFixture(ctx context.Context, s *Store) error {
+	return s.withSchemaTransaction(ctx, func(ctx context.Context, conn *sql.Conn, checkTransaction func() error) error {
+		if err := validateProjectHandleLayout(ctx, conn); err != nil {
+			return err
+		}
+		return checkTransaction()
+	})
+}
+
 func TestProjectHandleInitializationRejectsUnstampedNamespace(t *testing.T) {
 	for _, tc := range []struct {
 		kind      string
@@ -532,7 +553,8 @@ func TestProjectHandleInitializationRejectsUnstampedNamespace(t *testing.T) {
 	} {
 		t.Run(tc.kind, func(t *testing.T) {
 			ctx := t.Context()
-			s, err := Open(ctx, filepath.Join(t.TempDir(), "private"))
+			dir := filepath.Join(t.TempDir(), "private")
+			s, err := Open(ctx, dir)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -544,13 +566,29 @@ func TestProjectHandleInitializationRejectsUnstampedNamespace(t *testing.T) {
 			if _, err = s.DB().ExecContext(ctx, tc.statement); err != nil {
 				t.Fatal(err)
 			}
-			browserCoreCode(t, s.ensureProjectHandles(ctx), "schema_invalid")
-			var kind string
+			var before string
+			if err = s.DB().QueryRowContext(ctx, `SELECT sql FROM sqlite_schema WHERE name='project_handles' COLLATE NOCASE`).Scan(&before); err != nil {
+				t.Fatal(err)
+			}
+			if err = s.Close(); err != nil {
+				t.Fatal(err)
+			}
+			reopened, err := Open(ctx, dir)
+			if reopened != nil {
+				_ = reopened.Close()
+			}
+			browserCoreCode(t, err, "schema_invalid")
+			db, err := sql.Open("sqlite", filepath.Join(dir, "firecontroller.sqlite"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer db.Close()
+			var kind, after string
 			var stamp bool
-			if err = s.DB().QueryRowContext(ctx, `SELECT type,
+			if err = db.QueryRowContext(ctx, `SELECT type, sql,
 				EXISTS(SELECT 1 FROM metadata WHERE key='schema:project_handles')
-				FROM sqlite_schema WHERE name='project_handles' COLLATE NOCASE`).Scan(&kind, &stamp); err != nil ||
-				kind != tc.kind || stamp {
+				FROM sqlite_schema WHERE name='project_handles' COLLATE NOCASE`).Scan(&kind, &after, &stamp); err != nil ||
+				kind != tc.kind || after != before || stamp {
 				t.Fatalf("refused handle initialization changed the retained object or stamp: type=%q, stamp=%t, err=%v", kind, stamp, err)
 			}
 		})
@@ -575,7 +613,7 @@ func TestProjectHandlesRejectIncompatibleStampedStartup(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer s.Close()
-			if err := s.ensureProjectHandles(t.Context()); err != nil {
+			if err := validateCurrentProjectHandleFixture(t.Context(), s); err != nil {
 				t.Fatal("canonical schema was not accepted", err)
 			}
 			if tc.sideEffect != "" {
@@ -666,7 +704,7 @@ func TestProjectHandleUTF16StartupKeepsAssignedCanonicalHandle(t *testing.T) {
 				t.Fatal(err)
 			}
 			// SQLite persists its encoding only after the first schema write.
-			if _, err := db.ExecContext(ctx, "PRAGMA encoding='"+encoding+"'; CREATE TABLE fixture_encoding(x); DROP TABLE fixture_encoding"); err != nil {
+			if _, err := db.ExecContext(ctx, "PRAGMA encoding='"+encoding+"'; PRAGMA auto_vacuum=INCREMENTAL; CREATE TABLE fixture_encoding(x); DROP TABLE fixture_encoding"); err != nil {
 				db.Close()
 				t.Fatal(err)
 			}
@@ -679,10 +717,10 @@ func TestProjectHandleUTF16StartupKeepsAssignedCanonicalHandle(t *testing.T) {
 			}
 			handle := strings.Repeat("h", maxProjectHandleBytes)
 			if err := s.BackgroundWrite(ctx, func(ctx context.Context, tx *sql.Tx) error {
-				if _, err := tx.ExecContext(ctx, `INSERT INTO projects VALUES('opaque/雪 🔥','Legacy',1,'owner/legacy')`); err != nil {
+				if _, err := tx.ExecContext(ctx, `INSERT INTO projects VALUES('opaque/é›ª ðŸ”¥','Legacy',1,'owner/legacy')`); err != nil {
 					return err
 				}
-				_, err := AssignProjectHandle(ctx, tx, "opaque/雪 🔥", "Legacy", handle)
+				_, err := AssignProjectHandle(ctx, tx, "opaque/é›ª ðŸ”¥", "Legacy", handle)
 				return err
 			}); err != nil {
 				s.Close()
@@ -701,7 +739,7 @@ func TestProjectHandleUTF16StartupKeepsAssignedCanonicalHandle(t *testing.T) {
 				t.Fatal("startup refused the assigned handle", err)
 			}
 			defer s.Close()
-			if got, err := s.ProjectHandle(ctx, "opaque/雪 🔥"); err != nil || got != handle {
+			if got, err := s.ProjectHandle(ctx, "opaque/é›ª ðŸ”¥"); err != nil || got != handle {
 				t.Fatalf("startup changed the handle: %q, %v", got, err)
 			}
 		})
@@ -765,7 +803,7 @@ func TestStoredProjectIDsRefuseMalformedUTF16(t *testing.T) {
 			if _, err := db.ExecContext(ctx, "PRAGMA encoding='"+codec.name+"'; CREATE TABLE projects(id TEXT PRIMARY KEY)"); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := db.ExecContext(ctx, "INSERT INTO projects VALUES(?)", "opaque/雪 🔥"); err != nil {
+			if _, err := db.ExecContext(ctx, "INSERT INTO projects VALUES(?)", "opaque/é›ª ðŸ”¥"); err != nil {
 				t.Fatal(err)
 			}
 			if ok, err := StoredProjectIDsValid(ctx, db); err != nil || !ok {

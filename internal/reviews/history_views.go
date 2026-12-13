@@ -78,7 +78,7 @@ var historyAttemptRecord = func() historyRecordSpec {
 
 var historyRetiredRecord = historyRecordSpec{
 	versions: "review_retired_versions", memberships: "review_retired_memberships", current: "review_current_retired",
-	keys: []string{"number"}, placement: []string{"position"}, body: []string{"reason"},
+	keys: []string{"number"}, placement: []string{"position"}, body: []string{"reason", "delivery_owned"},
 }
 
 // Current lookup deliberately starts from the selected snapshot and workspace
@@ -143,9 +143,16 @@ const QueuePullsViewSQL = `CREATE VIEW review_queue_pulls AS SELECT s.project_id
 // HistoryReadViewSQL returns independent canonical definitions for startup and
 // read-only backup inspection. These are read views, never writable adapters.
 func HistoryReadViewSQL() map[string]string {
+	result := HistoryReadViewSQLWithDerivedSelectionV17()
+	result["review_queue_pulls"] = QueuePullsViewSQL
+	return result
+}
+
+// HistoryReadViewSQLWithDerivedSelectionV17 preserves the historical derived
+// selection view without the current queue-order projection.
+func HistoryReadViewSQLWithDerivedSelectionV17() map[string]string {
 	result := HistoryReadViewSQLWithStoredSelection()
 	result["review_pulls"] = strings.ReplaceAll(result["review_pulls"], "v.delivery_selected", deliverySelectedInView)
-	result["review_queue_pulls"] = QueuePullsViewSQL
 	return result
 }
 

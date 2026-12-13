@@ -116,6 +116,35 @@ func TestHistoryPagesAdjacentContinuationAndEmptyTerminal(t *testing.T) {
 	}
 }
 
+func TestHistoryPagesRefreshContinuationWithUnchangedBody(t *testing.T) {
+	tc := historyPageCases()[0]
+	var calls atomic.Int64
+	var base string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := calls.Add(1)
+		if r.Header.Get("If-None-Match") != "" {
+			t.Error("history pagination must not reuse cached headers")
+		}
+		w.Header().Set("ETag", "\"same-page-body\"")
+		if n == 2 {
+			w.Header().Set("Link", fmt.Sprintf("<%s%s?page=2&per_page=100>; rel=\"next\"", base, tc.path))
+		}
+		fmt.Fprint(w, "["+tc.row+"]")
+	}))
+	defer server.Close()
+	base = server.URL
+	g := testGitHub(server, "synthetic-conditional-cache-fixture")
+	for _, want := range []int64{0, 2} {
+		_, next, err := tc.read(t.Context(), g, "owner/repo", 2, 1)
+		if err != nil || next != want {
+			t.Fatalf("fresh continuation = %d, want %d (%v)", next, want, err)
+		}
+	}
+	if calls.Load() != 2 {
+		t.Fatal("expected one provider read per selected page")
+	}
+}
+
 func TestHistoryPagesRejectUntrustedContinuation(t *testing.T) {
 	links := []string{
 		`https://foreign.invalid/PATH?page=2&per_page=100`,

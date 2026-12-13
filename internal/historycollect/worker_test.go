@@ -373,6 +373,41 @@ func TestCollectionWorkerCancellationDiscardsUncommittedResponse(t *testing.T) {
 	}
 }
 
+func TestCollectionCancelStopsAfterRepositoryResolution(t *testing.T) {
+	f, e, scope, r := collectionWorkerSetup(t, Selection{[]int64{47}})
+	collectionAdvance(t, e)
+	original := collectionPageBodies(t, f.store, r.ID)
+	entered, release := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	releaseGate := func() { once.Do(func() { close(release) }) }
+	f.provider.after = func(c stepCall) error {
+		if c.resource == "repository" {
+			close(entered)
+			<-release
+		}
+		return nil
+	}
+	before := len(f.provider.calls)
+	done := make(chan error, 1)
+	go func() { defer close(done); _, err := e.advance(t.Context()); done <- err }()
+	defer func() { releaseGate(); collectionJoin(t, done) }()
+	select {
+	case <-entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("provider did not reach repository resolution")
+	}
+	running := collectionWorkerRead(t, e, scope, r.ID)
+	if _, err := e.Change(t.Context(), scope, r.ID, "cancel-resolving-repository", "cancel", running.Revision); err != nil {
+		t.Fatal(err)
+	}
+	releaseGate()
+	collectionJoin(t, done)
+	current := collectionWorkerRead(t, e, scope, r.ID)
+	if len(f.provider.calls) != before+1 || current.State != "canceled" || current.PageCount != 1 || !reflect.DeepEqual(original, collectionPageBodies(t, f.store, r.ID)) {
+		t.Fatal("committed cancel did not preserve the earlier capture or stop the next resource call", current)
+	}
+}
+
 func TestCollectionWorkerBindingRecheckedBeforeReadAndCommit(t *testing.T) {
 	for _, boundary := range []string{"before-read", "before-commit"} {
 		for _, kind := range []string{"revoked", "write-removed", "worker-retired", "fingerprint", "repository"} {
@@ -1131,6 +1166,30 @@ func TestCollectionWorkerRetriesTransientStartupRecovery(t *testing.T) {
 		case <-timer.C:
 			t.Fatalf("recovered work did not finish: %+v", current)
 		case <-time.After(time.Millisecond):
+		}
+	}
+}
+
+func TestCollectionSourcePageOneRetainsEachResourceInItsOwnPass(t *testing.T) {
+	_, e, scope, r := collectionWorkerSetup(t, Selection{[]int64{47}})
+	collectionAdvance(t, e)
+	collectionAdvance(t, e)
+	collectionAdvance(t, e)
+	pages, err := e.Pages(t.Context(), scope, r.ID, 10, "")
+	if err != nil || len(pages.Items) != 3 || pages.HasMore {
+		t.Fatalf("expected three retained source pages: %+v, %v", pages, err)
+	}
+	for i, want := range []struct {
+		resource   string
+		pass, page int64
+	}{{"pull", 1, 1}, {"reviews", 2, 1}, {"reviews", 2, 2}} {
+		p := pages.Items[i]
+		if p.Sequence != int64(i+1) || p.PassNumber != want.pass || p.PullNumber != 47 || p.Resource != want.resource || p.Page != want.page {
+			t.Fatalf("lost source page identity or archive sequence: %+v", p)
+		}
+		got, err := e.Capture(t.Context(), scope, r.ID, p.ID)
+		if err != nil || got.PullNumber != 47 || got.Resource != want.resource || got.Page != want.page {
+			t.Fatalf("did not retrieve exact %s source page: %v", want.resource, err)
 		}
 	}
 }

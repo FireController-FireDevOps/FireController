@@ -410,3 +410,31 @@ func TestBrowserRenewalValidatesFreshExpiryAfterEncoding(t *testing.T) {
 		})
 	}
 }
+
+func TestArchivedBrowserSessionReportsReadOnlyWithoutChangingClaims(t *testing.T) {
+	s, _, _ := streamFixture(t)
+	if _, err := s.DB().Exec(`UPDATE grants SET can_manage=1 WHERE credential_id='credential'`); err != nil {
+		t.Fatal(err)
+	}
+	id := strings.Repeat("a", 32)
+	login := httptest.NewRequest(http.MethodPost, "http://localhost/api/v1/projects/project/browser-session", nil)
+	login.SetPathValue("project_id", "project")
+	login.Header.Set("Authorization", "Bearer synthetic-core-stream-token-1234567")
+	login.Header.Set("X-FC-Instance", s.InstanceID())
+	initial, cookie, err := s.CreateBrowserSessionWithOptions(login, id, true, false)
+	if err != nil || !initial.AllowWrites || !initial.CanEditPresentation {
+		t.Fatal("setup did not establish a manager session", err)
+	}
+	claims := renewalClaims(t, s, cookie)
+	if _, err := s.DB().Exec(`INSERT INTO project_archives(project_id,archived_at,actor_id) VALUES('project',?,'principal')`, time.Now().UTC().Format(time.RFC3339)); err != nil {
+		t.Fatal(err)
+	}
+	current, err := s.CurrentBrowserSession(browserCoreRequest(s, id, cookie))
+	if err != nil || current.ProjectID != "project" || current.AllowWrites || current.CanEditPresentation {
+		t.Fatal("archival did not downgrade effective current capabilities", current, err)
+	}
+	renewed, next, err := s.RenewBrowserSession(renewalCoreRequest(s, id, cookie))
+	if err != nil || renewed != current || renewalClaims(t, s, next) != claims {
+		t.Fatal("renewal changed the original claims or advertised archive writes", renewed, err)
+	}
+}

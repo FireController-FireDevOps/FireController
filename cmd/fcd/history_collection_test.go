@@ -420,19 +420,20 @@ func TestHistoryCollectionDaemonShutdownDetachesPendingGET(t *testing.T) {
 		}
 	}}))
 	type result struct {
-		status int
-		err    error
+		status    int
+		err       error
+		settledAt time.Time
 	}
 	responseDone := make(chan result, 1)
 	go func() {
 		resp, err := (&http.Client{Timeout: 8 * time.Second}).Do(request)
 		if err != nil {
-			responseDone <- result{err: err}
+			responseDone <- result{err: err, settledAt: time.Now()}
 			return
 		}
 		defer resp.Body.Close()
 		_, err = io.Copy(io.Discard, resp.Body)
-		responseDone <- result{resp.StatusCode, err}
+		responseDone <- result{status: resp.StatusCode, err: err, settledAt: time.Now()}
 	}()
 	clientJoined := false
 	t.Cleanup(func() {
@@ -473,6 +474,7 @@ func TestHistoryCollectionDaemonShutdownDetachesPendingGET(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("GET client did not join")
 	}
+	detachElapsed := got.settledAt.Sub(started)
 	store, err = core.Open(t.Context(), f.dir)
 	if err != nil {
 		t.Fatal(err)
@@ -481,11 +483,11 @@ func TestHistoryCollectionDaemonShutdownDetachesPendingGET(t *testing.T) {
 	if snapshot() != before {
 		t.Fatal("shutdown mutated collection, captures, receipts or events")
 	}
-	t.Logf("actual daemon shutdown: exit=%d elapsed=%s HTTP=%d transport_error=%t retained_rows_unchanged=true", code, time.Since(started), got.status, got.err != nil)
+	t.Logf("actual daemon shutdown: exit=%d elapsed=%s HTTP=%d transport_error=%t retained_rows_unchanged=true", code, detachElapsed, got.status, got.err != nil)
 	if code != 0 || stderr.String() != "" {
 		t.Fatal("pending collection GET forced daemon shutdown", code)
 	}
-	if time.Since(started) > 2*time.Second || got.err != nil || got.status != 503 {
+	if detachElapsed < 0 || detachElapsed > 2*time.Second || got.err != nil || got.status != 503 {
 		t.Fatal("observer did not detach promptly with nonterminal error", got.status, got.err)
 	}
 }

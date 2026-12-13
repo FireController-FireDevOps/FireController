@@ -21,6 +21,125 @@ SPEC.loader.exec_module(GO)
 
 
 class SelectionTests(unittest.TestCase):
+    def test_pr_race_closure_uses_both_trees_and_falls_back_for_unmapped_changes(self):
+        prefix = GO.MODULE + "/"
+        core, client, daemon, tool = (prefix + part for part in ("internal/core", "internal/client", "cmd/fcd", "cmd/tool"))
+        owners = {"internal/core/service.go": {core}, "cmd/fcd/server_test.go": {daemon},
+                  "internal/core/schema.sql": {core}}
+        # A test-only importer lost its edge in the candidate. The base still
+        # connects it to core, and the candidate adds the daemon's import.
+        before = ({core: set(), client: {core}, daemon: set(), tool: set()}, owners)
+        after = ({core: set(), client: set(), daemon: {client}, tool: set()}, owners)
+        for status, path, expected in [
+            ("M", "cmd/fcd/server_test.go", {daemon}),
+            ("M", "internal/core/service.go", {core, client, daemon}),
+            ("M", "internal/core/schema.sql", {core, client, daemon}),
+        ]:
+            with self.subTest(path=path):
+                self.assertEqual(GO.affected_packages([(status, path)], before, after, lambda _: False), sorted(expected))
+        for change in [[], [("M", "go.mod")], [("M", "tools/ci/README.md")],
+                       [("M", "cmd/fcd/unknown.json")], [("T", "cmd/fcd/server_test.go")]]:
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                GO.affected_packages(change, before, after, lambda _: False)
+
+    @unittest.skipUnless(shutil.which(os.environ.get("GO", "go")), "go is not installed")
+    def test_pr_race_scope_checks_actual_packages_and_merge_parents_in_shallow_checkout(self):
+        prefix = GO.MODULE + "/"
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source, shallow = root / "source", root / "shallow"
+
+            def git(cwd, *args):
+                return subprocess.check_output(["git", "-C", str(cwd), *args], text=True).strip()
+
+            git(root, "init", "-q", str(source))
+            git(source, "config", "user.name", "CI fixture")
+            git(source, "config", "user.email", "ci@example.invalid")
+            daemon = source / "cmd/fcd/main.go"
+            daemon.parent.mkdir(parents=True)
+            daemon.write_text("package main\n")
+            (source / "go.mod").write_text(f"module {GO.MODULE}\n\ngo 1.27\n")
+            client = source / "cmd/fc"
+            client.mkdir()
+            (client / "main.go").write_text("package main\nfunc main() {}\n")
+            git(source, "add", ".")
+            git(source, "commit", "-qm", "base")
+            base = git(source, "rev-parse", "HEAD")
+            daemon.write_text("package main\n\nfunc main() {}\n")
+            git(source, "commit", "-qam", "daemon")
+            head = git(source, "rev-parse", "HEAD")
+            tree = git(source, "rev-parse", "HEAD^{tree}")
+            merge = git(source, "commit-tree", tree, "-p", base, "-p", head, "-m", "merge")
+            git(source, "branch", "merge", merge)
+            git(root, "clone", "-q", "--depth=1", "--branch", "merge", source.as_uri(), str(shallow))
+            git(shallow, "fetch", "-q", "--depth=1", "origin", base)
+            daemon_pkg = prefix + "cmd/fcd"
+            output = io.StringIO()
+            go = os.environ.get("GO", "go")
+            with (mock.patch.object(GO, "ROOT", shallow),
+                  mock.patch.object(GO, "load_durations", return_value={daemon_pkg: (3000, {})})):
+                with contextlib.redirect_stdout(output):
+                    GO.pr_race_scope(go, base, merge, head, 12)
+                self.assertEqual(output.getvalue(), f"packages={daemon_pkg}\nshards=[0]\n")
+                with self.assertRaisesRegex(ValueError, "expected PR merge"):
+                    GO.pr_race_scope(go, base, merge, base, 12)
+
+    def test_changed_local_files_select_reverse_imports_and_fall_back_for_shared_changes(self):
+        leaf = GO.MODULE + "/internal/leaf"
+        importer = GO.MODULE + "/internal/importer"
+        transitive = GO.MODULE + "/cmd/seam"
+        independent = GO.MODULE + "/internal/other"
+        packages = [leaf, importer, transitive, independent]
+        owners = GO.changed_packages(packages, ["internal/leaf/testdata/fixture.json"])
+        self.assertEqual(owners, {leaf})
+        imports = {leaf: set(), importer: {leaf}, transitive: {importer}, independent: set()}
+        self.assertEqual(GO.with_dependents(owners, (imports,)), {leaf, importer, transitive})
+        for path in ("go.mod", ".github/workflows/ci.yml", "internal/deleted/old.go"):
+            self.assertEqual(GO.changed_packages(packages, [path]), set(packages))
+
+    def test_changed_files_match_testdata_as_a_directory_component(self):
+        parent = GO.MODULE + "/internal/leaf"
+        package = parent + "/testdatafoo"
+        for path in ("testdatafoo/leaf_test.go", "testdatafoo/testdata/nested/fixture.json"):
+            with self.subTest(path=path):
+                self.assertEqual(GO.changed_packages([parent, package], [f"internal/leaf/{path}"]), {package})
+
+    @unittest.skipUnless(sys.platform == "linux", "tmpfs shortcut is Linux-only")
+    def test_local_tmpfs_keeps_scoped_tests_and_cleans_its_own_directory(self):
+        leaf = GO.MODULE + "/internal/leaf"
+        other = GO.MODULE + "/internal/elsewhere"
+        with tempfile.TemporaryDirectory() as directory:
+            tmpfs = Path(directory)
+            with (mock.patch.object(GO, "TMPFS", tmpfs),
+                  mock.patch.object(GO.os, "statvfs") as stat,
+                  mock.patch.object(GO, "packages_from", return_value=[leaf, other]),
+                  mock.patch.object(GO, "import_graph", return_value={leaf: set(), other: set()}),
+                  mock.patch.object(GO.subprocess, "check_output", return_value="internal/leaf/leaf_test.go\0"),
+                  mock.patch.object(GO.subprocess, "run") as run,
+                  mock.patch.dict(os.environ, {"CI": "false", "GOTMPDIR": "/other"})):
+                def check_scratch(command, *, cwd, env):
+                    self.assertEqual(command[-1], leaf)
+                    path = Path(env["TMPDIR"])
+                    self.assertEqual(path.parent, tmpfs)
+                    self.assertTrue(path.is_dir())
+                    self.assertNotIn("GOTMPDIR", env)
+                    return subprocess.CompletedProcess(command, 7)
+
+                stat.return_value.f_flag = 0
+                stat.return_value.f_frsize = 4096
+                stat.return_value.f_bavail = GO.TMPFS_MIN_FREE // 4096
+                run.side_effect = check_scratch
+                self.assertEqual(GO.run_changed("go", "base", "1m", True), 7)
+                self.assertFalse(list(tmpfs.iterdir()))
+
+                run.side_effect = None
+                run.return_value.returncode = 0
+                for flags, blocks in [(os.ST_NOEXEC, GO.TMPFS_MIN_FREE // 4096), (0, 1)]:
+                    stat.return_value.f_flag = flags
+                    stat.return_value.f_bavail = blocks
+                    self.assertEqual(GO.run_changed("go", "base", "1m", True), 0)
+                    self.assertNotIn("env", run.call_args.kwargs)
+
     def test_every_recorded_and_new_name_has_one_owner(self):
         backup = GO.BACKUP
         ordinary = GO.MODULE + "/internal/whole"
@@ -146,11 +265,12 @@ func TestNew(t *testing.T) { t.Log("remainder case passed") }
 
     def test_workflow_has_every_slice_and_requires_each_independent_job(self):
         workflow = (ROOT / ".github/workflows/ci.yml").read_text()
-        matrix = re.search(r"^        shard: \[([^\]]+)\]$", workflow, re.MULTILINE)
-        self.assertIsNotNone(matrix, "Explicit matrix inventory is required")
-        actual = [name.strip() for name in matrix[1].split(",")]
-        self.assertEqual(len(actual), len(set(actual)))
-        self.assertEqual(set(actual), set(map(str, range(GO.SHARDS))))
+        matrix = re.search(
+            r"^        shard: \$\{\{ fromJSON\(needs.changes.outputs.race_shards \|\| '(\[[0-9,]+\])'\) \}\}$",
+            workflow, re.MULTILINE,
+        )
+        self.assertIsNotNone(matrix, "Explicit full fallback matrix is required")
+        self.assertEqual(json.loads(matrix[1]), list(range(GO.SHARDS)))
         jobs = set(re.findall(r"^  ([\w-]+):$", workflow.split("\njobs:\n", 1)[1], re.MULTILINE))
         self.assertEqual(jobs, {"changes", "static", "linux", "qualification", "native-smoke", "validate"})
         gate = workflow.split("\n  validate:\n", 1)[1]
@@ -165,7 +285,7 @@ func TestNew(t *testing.T) { t.Log("remainder case passed") }
         static = workflow.split("\n  static:\n", 1)[1].split("\n  linux:\n", 1)[0]
         linux = workflow.split("\n  linux:\n", 1)[1].split("\n  qualification:\n", 1)[0]
         self.assertEqual(len(re.findall(r"^        run: make vet$", static, re.MULTILINE)), 1)
-        self.assertIn('run: python3 tools/ci/go-tests.py run --shard "$SHARD"', linux)
+        self.assertIn('python3 tools/ci/go-tests.py run --shard "$SHARD"', linux)
         self.assertNotIn("vet", linux)
         self.assertIn("run: make workflow-check ci-selection-check fmt-check docs-check browser-check", workflow)
         for command in ["make build", "make smoke", "make browser-smoke", 'make offsite-smoke RCLONE="$RUNNER_TEMP/rclone"']:
@@ -197,7 +317,8 @@ func TestNew(t *testing.T) { t.Log("remainder case passed") }
         workflow = (ROOT / ".github/workflows/ci.yml").read_text()
         gate = workflow.split("\n  validate:\n", 1)[1]
         script = gate.split("        run: |\n", 1)[1]
-        env = dict(CHANGES_RESULT="success", STATIC_RESULT="success", LINUX_RESULT="success", QUALIFICATION_RESULT="success", NATIVE_RESULT="success", DOCS_ONLY="false")
+        env = dict(CHANGES_RESULT="success", STATIC_RESULT="success", LINUX_RESULT="success", QUALIFICATION_RESULT="success", NATIVE_RESULT="success", DOCS_ONLY="false", EVENT_NAME="pull_request", BASE_REF="main",
+                   SAME_REPOSITORY="true", RACE_PACKAGES="", RACE_SHARDS="")
         def accepted(values):
             return subprocess.run(["bash", "-e", "-c", script], env=values, capture_output=True).returncode == 0
         self.assertTrue(accepted(env))
@@ -205,6 +326,19 @@ func TestNew(t *testing.T) { t.Log("remainder case passed") }
             for outcome in ["failure", "cancelled", "skipped", "", "timed_out", "neutral"]:
                 with self.subTest(family=family, outcome=outcome):
                     self.assertFalse(accepted(env | {family: outcome}))
+
+        scoped = {"RACE_PACKAGES": GO.MODULE + "/cmd/fc", "RACE_SHARDS": "[0]"}
+        self.assertTrue(accepted(env | scoped | {"BASE_REF": "reslice-stack"}))
+        for forbidden in [
+            {}, {"BASE_REF": "develop"}, {"BASE_REF": "reslice-stack", "EVENT_NAME": "push"},
+            {"BASE_REF": "reslice-stack", "SAME_REPOSITORY": "false"},
+            {"BASE_REF": "reslice-stack", "RACE_PACKAGES": ""},
+            {"BASE_REF": "reslice-stack", "RACE_SHARDS": ""},
+            {"BASE_REF": "reslice-stack", "DOCS_ONLY": "true", "LINUX_RESULT": "skipped",
+             "NATIVE_RESULT": "skipped", "QUALIFICATION_RESULT": "skipped"},
+        ]:
+            with self.subTest(forbidden=forbidden):
+                self.assertFalse(accepted(env | scoped | forbidden))
 
 
 

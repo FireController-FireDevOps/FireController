@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 )
 
 // WatchedBranches is a project's list of branches whose head CI the instance
@@ -25,7 +26,11 @@ type ReplaceWatchedBranchesRequest struct {
 
 // ValidWatchedBranch mirrors the service's plain branch name check.
 func ValidWatchedBranch(value string) bool {
-	if value == "" || len(value) > 200 || strings.HasPrefix(value, "-") || strings.HasPrefix(value, "refs/") || strings.HasSuffix(value, ".") || strings.Contains(value, "..") || strings.Contains(value, "@{") || value == "@" {
+	return value != "HEAD" && validRetainedBranchName(value)
+}
+
+func validRetainedBranchName(value string) bool {
+	if value == "" || len(value) > 200 || !utf8.ValidString(value) || strings.HasPrefix(value, "-") || strings.HasPrefix(value, "refs/") || strings.HasSuffix(value, ".") || strings.Contains(value, "..") || strings.Contains(value, "@{") || value == "@" {
 		return false
 	}
 	if strings.IndexFunc(value, func(r rune) bool {
@@ -43,12 +48,17 @@ func ValidWatchedBranch(value string) bool {
 
 // ValidWatchedBranches accepts zero to ten distinct names.
 func ValidWatchedBranches(branches []string) bool {
+	return validWatchedBranches(branches, false)
+}
+
+// Keep pre-validation selections readable so an operator can replace them.
+func validWatchedBranches(branches []string, retained bool) bool {
 	if len(branches) > 10 {
 		return false
 	}
 	seen := map[string]bool{}
 	for _, b := range branches {
-		if !ValidWatchedBranch(b) || seen[b] {
+		if !validRetainedBranchName(b) || b == "HEAD" && !retained || seen[b] {
 			return false
 		}
 		seen[b] = true
@@ -61,7 +71,7 @@ func (c *Client) WatchedBranches(ctx context.Context) (WatchedBranches, error) {
 	if err := c.get(ctx, c.projectPath("watched-branches"), nil, true, &result); err != nil {
 		return WatchedBranches{}, err
 	}
-	if result.ProjectID != c.identity.ProjectID || result.Revision < 0 || result.Branches == nil || !ValidWatchedBranches(result.Branches) {
+	if result.ProjectID != c.identity.ProjectID || result.Revision < 0 || result.Branches == nil || !validWatchedBranches(result.Branches, true) {
 		return WatchedBranches{}, invalidResponse()
 	}
 	return result, nil

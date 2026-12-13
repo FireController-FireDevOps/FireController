@@ -94,16 +94,7 @@ func connectorToolServer(stdioBinding profile.Binding, remote *remoteMCP, multiP
 	definitions = append(definitions, projectMapDefinitions()...)
 	definitions = append(definitions, messageWaitDefinition())
 	definitions = append(definitions, ciWatchDefinition())
-	for i, tool := range definitions {
-		if multiProject {
-			tool = multiProjectDefinition(tool)
-		}
-		if multiWorker {
-			tool = actingWorkerDefinition(tool)
-		}
-		definitions[i] = tool
-	}
-	if multiProject || multiWorker {
+	if remote != nil {
 		definitions = append(definitions, connectorProjectsDefinition())
 	}
 	known := make(map[string]bool)
@@ -112,11 +103,35 @@ func connectorToolServer(stdioBinding profile.Binding, remote *remoteMCP, multiP
 		known[tool.name] = true
 		queueChange := queueChangeTool(tool.name)
 		write := queueChange || ownerManagementWrite(tool.name) || existingManagementWrite(tool.name) || tool.name == "review_operation_control" || adoptionWrite(tool.name) || tool.name == "review_rounds_configure" || tool.name == "review_queue_edit" || projectMapWrite(tool.name) || noteWrite(tool.name) || tool.name == "worker_pause_replace" || checkpointWrite(tool.name) || mutationTool(tool.name) || tool.name == "review_request" || tool.name == "review_source_refresh"
+		remoteWrite := remote != nil && write
+		selectActor := tool.name != connectorProjectsTool && (multiWorker || remoteWrite)
+		if selectActor {
+			tool = actingWorkerDefinition(tool, remoteWrite)
+		}
+		if tool.name != connectorProjectsTool && multiProject {
+			tool = multiProjectDefinition(tool)
+		}
 		openWorld := existingManagementExternal(tool.name) || tool.name == "wait_for_ci" || tool.name == "review_start" || checkpointWrite(tool.name) || tool.name == "review_request" || tool.name == "review_source_refresh"
 		destructive := tool.name == "review_queue_remove" || ownerManagementDestructive(tool.name) || existingManagementDestructive(tool.name) || tool.name == "review_operation_control" || adoptionDestructive(tool.name) || tool.name == "review_rounds_configure" || tool.name == "review_queue_edit" || tool.name == "worker_pause_replace" || tool.name == "job_primary_replace" || tool.name == "map_entry_replace" || tool.name == "job_workstream_replace" || tool.name == "note_update" || tool.name == "job_update" || tool.name == "job_checklist_replace" || tool.name == "review_finding_decide" || tool.name == "review_finding_fix" || tool.name == "review_finding_route" || tool.name == "review_route_decide" || tool.name == "review_route_fix"
 		s.AddTool(&mcp.Tool{Name: tool.name, Description: tool.description, InputSchema: tool.schema, Annotations: &mcp.ToolAnnotations{ReadOnlyHint: !write, IdempotentHint: true, DestructiveHint: &destructive, OpenWorldHint: &openWorld}}, func(ctx context.Context, request *mcp.CallToolRequest) (response *mcp.CallToolResult, protocolErr error) {
 			var args arguments
 			var err error
+			writeMayHaveReached := false
+			writeFailure := func(err error) *mcp.CallToolResult {
+				if remoteWrite && multiProject {
+					err = connectorProjectReplayError(err)
+				}
+				return resultFailure(err)
+			}
+			finishNative := func(value any, err error) *mcp.CallToolResult {
+				if remoteWrite {
+					writeMayHaveReached = nativeWriteMayHaveReached(err)
+				}
+				if err != nil {
+					return writeFailure(err)
+				}
+				return result(value, false)
+			}
 			raw := request.Params.Arguments
 			var project, actingWorker string
 			if tool.name != connectorProjectsTool && multiProject {
@@ -125,8 +140,8 @@ func connectorToolServer(stdioBinding profile.Binding, remote *remoteMCP, multiP
 					return resultFailure(err), nil
 				}
 			}
-			if tool.name != connectorProjectsTool && multiWorker {
-				raw, actingWorker, err = selectedConnectorArgument(raw, "as_worker", false)
+			if selectActor {
+				raw, actingWorker, err = selectedConnectorArgument(raw, "as_worker", remoteWrite)
 				if err != nil {
 					return resultFailure(err), nil
 				}
@@ -139,22 +154,26 @@ func connectorToolServer(stdioBinding profile.Binding, remote *remoteMCP, multiP
 					return resultFailure(connectorAccessChanged(false)), nil
 				}
 				if tool.name == connectorProjectsTool {
-					if _, err := parseArguments("context", raw); err != nil {
+					projectID, cursor, err := connectorProjectPageArguments(raw)
+					if err != nil {
 						return resultFailure(err), nil
 					}
-					value, err := connectorProjectCatalog(ctx, remote.store, connector)
+					var value connectorProjects
+					if cursor == "" {
+						value, err = connectorProjectCatalog(ctx, remote.store, connector)
+					} else {
+						value, err = connectorProjectCatalogContinuation(ctx, remote.store, connector, projectID, cursor)
+					}
 					if err != nil {
 						return resultFailure(err), nil
 					}
 					return result(value, false), nil
 				}
 				if multiProject {
-					connector, err = selectConnectorProject(ctx, remote.store, connector, project)
-					if err != nil {
-						return resultFailure(err), nil
-					}
+					connector, err = selectConnectorProject(ctx, remote.store, connector, project, actingWorker)
+				} else {
+					connector, err = selectCurrentConnectorWorker(ctx, remote.store, connector, actingWorker)
 				}
-				connector, err = selectConnectorWorker(connector, actingWorker)
 				if err != nil {
 					return resultFailure(err), nil
 				}
@@ -167,7 +186,7 @@ func connectorToolServer(stdioBinding profile.Binding, remote *remoteMCP, multiP
 						return
 					}
 					if err := reauthorizeConnector(after, remote.store, connector.token, connector.binding); err != nil {
-						response = resultFailure(connectorRecheckFailure(err, write))
+						response = writeFailure(connectorRecheckFailure(err, writeMayHaveReached))
 					}
 				}()
 			}
@@ -224,7 +243,7 @@ func connectorToolServer(stdioBinding profile.Binding, remote *remoteMCP, multiP
 			} else {
 				stop := context.AfterFunc(connector.lifetime, cancel)
 				defer stop()
-				if timeout > 15*time.Second || args.waitMS > 0 {
+				if tool.name == "wait_for_messages" || timeout > 15*time.Second || args.waitMS > 0 {
 					select {
 					case remote.waits <- struct{}{}:
 						defer func() { <-remote.waits }()
@@ -232,7 +251,7 @@ func connectorToolServer(stdioBinding profile.Binding, remote *remoteMCP, multiP
 						return resultFailure(diagnostic("overloaded", "Remote tool wait capacity is occupied.", "Retry the selected call later with its original arguments and key.")), nil
 					}
 				}
-				service, err = client.NewConnector(ctx, connector.identity, remote.destination, connector.token, remote.pool)
+				service, err = client.NewConnector(ctx, connector.identity, remote.destination, connector.token, connector.access.ExpectedIdentity(), remote.pool)
 			}
 			if err != nil {
 				return resultFailure(err), nil
@@ -245,17 +264,11 @@ func connectorToolServer(stdioBinding profile.Binding, remote *remoteMCP, multiP
 			var value any
 			if ownerManagementTool(tool.name) {
 				value, err = executeOwnerManagement(ctx, service, args.ownerManagement)
-				if err != nil {
-					return resultFailure(err), nil
-				}
-				return result(value, false), nil
+				return finishNative(value, err), nil
 			}
 			if existingManagementTool(tool.name) {
 				value, err = executeExistingManagement(ctx, service, args.existingManagement)
-				if err != nil {
-					return resultFailure(err), nil
-				}
-				return result(value, false), nil
+				return finishNative(value, err), nil
 			}
 			switch tool.name {
 			case "review_start":
@@ -406,10 +419,7 @@ func connectorToolServer(stdioBinding profile.Binding, remote *remoteMCP, multiP
 			case "inbox_ack":
 				value, err = service.Acknowledge(ctx, args.key, args.id, args.worker)
 			}
-			if err != nil {
-				return resultFailure(err), nil
-			}
-			return result(value, false), nil
+			return finishNative(value, err), nil
 		})
 	}
 	// Keep unknown tool errors concise rather than reflecting untrusted names.
@@ -433,6 +443,21 @@ func result(value any, isError bool) *mcp.CallToolResult {
 	}
 	return &mcp.CallToolResult{StructuredContent: value, Content: []mcp.Content{&mcp.TextContent{Text: string(data)}}, IsError: isError}
 }
+
+// The native client distinguishes known no-write results from an uncertain
+// dispatch. An unclassified post-dispatch error is conservatively uncertain.
+func nativeWriteMayHaveReached(err error) bool {
+	var typed *client.Error
+	if errors.As(err, &typed) {
+		return typed.OutcomeUnknown
+	}
+	var local *Diagnostic
+	if errors.As(err, &local) {
+		return local.OutcomeUnknown
+	}
+	return true
+}
+
 func resultFailure(err error) *mcp.CallToolResult {
 	d := diagnostic("service_unavailable", "The scoped operation could not be completed.", "Check the configured service and current access.")
 	var failure *client.Error

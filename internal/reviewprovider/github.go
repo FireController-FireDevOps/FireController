@@ -425,6 +425,10 @@ func (g *GitHub) getPages(ctx context.Context, path string, dst any) error {
 }
 
 func (g *GitHub) requestBytes(ctx context.Context, method, path string, query url.Values, body []byte) ([]byte, http.Header, int, error) {
+	return g.requestBytesWithConditional(ctx, method, path, query, body, true)
+}
+
+func (g *GitHub) requestBytesWithConditional(ctx context.Context, method, path string, query url.Values, body []byte, allowConditional bool) ([]byte, http.Header, int, error) {
 	if ctx == nil || ctx.Err() != nil {
 		return nil, nil, 0, providerTransportError(ctx, nil, false)
 	}
@@ -444,7 +448,11 @@ func (g *GitHub) requestBytes(ctx context.Context, method, path string, query ur
 	if g.token != "" {
 		request.Header.Set("Authorization", "Bearer "+g.token)
 	}
-	cached, conditional := g.conditionalRequest(request)
+	var cached conditionalEntry
+	var conditional bool
+	if allowConditional {
+		cached, conditional = g.conditionalRequest(request)
+	}
 	response, err := g.httpClient.Do(request)
 	if err != nil {
 		return nil, nil, 0, providerTransportError(ctx, err, false)
@@ -466,7 +474,9 @@ func (g *GitHub) requestBytes(ctx context.Context, method, path string, query ur
 	if err != nil {
 		return nil, nil, 0, providerTransportError(ctx, err, false)
 	}
-	g.rememberConditional(request, response, data)
+	if allowConditional {
+		g.rememberConditional(request, response, data)
+	}
 	return data, response.Header.Clone(), response.StatusCode, nil
 }
 

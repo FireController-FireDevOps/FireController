@@ -15,12 +15,14 @@ func conversionID(project, job string, kind int, id string) string {
 	return "job_progress_" + hex.EncodeToString(sum[:16])
 }
 
+// Bound storage reads by SQLite encoding width while keeping the decoded
+// checkpoint and progress limits below unchanged.
 func storePreparedCheckpointProgress(ctx context.Context, tx *sql.Tx, j job, id string) error {
 	row := tx.QueryRowContext(ctx, `SELECT sequence,id,project_id,job_id,job_revision,actor_id,worker_id,
- CASE WHEN length(CAST(done AS BLOB))<=8192 THEN done END,
- CASE WHEN length(CAST(next AS BLOB))<=8192 THEN next END,
- CASE WHEN length(CAST(blocker AS BLOB))<=4096 THEN blocker END,
- CASE WHEN length(CAST(evidence_json AS BLOB))<=65536 THEN evidence_json END,created_at
+ CASE WHEN typeof(done)='text' AND octet_length(done)<=8192*octet_length('a') THEN done END,
+ CASE WHEN typeof(next)='text' AND octet_length(next)<=8192*octet_length('a') THEN next END,
+ CASE WHEN typeof(blocker)='text' AND octet_length(blocker)<=4096*octet_length('a') THEN blocker END,
+ CASE WHEN typeof(evidence_json)='text' AND octet_length(evidence_json)<=65536*octet_length('a') THEN evidence_json END,created_at
  FROM job_checkpoints WHERE project_id=? AND job_id=? AND id=?`, j.ProjectID, j.ID, id)
 	cp, err := scanCheckpoint(row)
 	if err != nil {

@@ -325,20 +325,20 @@ func readDetailTopologyClaim(ctx context.Context, tx *sql.Tx, meta snapshotMeta,
 	return counts, nil
 }
 
-const detailTopologyParentSQL = `SELECT v.state,v.head_sha,v.base_sha,v.metadata_json
+const detailTopologyParentSQL = `SELECT v.state,v.head_sha,v.base_sha,v.metadata_json,
+ EXISTS(SELECT 1 FROM ` + deliveryQueueMembers + ` WHERE (qs.project_id,qs.snapshot_id,member.value)=(?1,?4,?2)),
+ EXISTS (
+  SELECT 1 FROM (
+   SELECT end_revision FROM review_retired_memberships
+   WHERE project_id=?1 AND number=?2 AND start_revision<=?3 ORDER BY start_revision DESC LIMIT 1
+  ) AS retired WHERE retired.end_revision IS NULL OR retired.end_revision>?3
+ )
  FROM (
   SELECT version_revision,end_revision FROM review_pull_memberships
   WHERE project_id=?1 AND number=?2 AND start_revision<=?3 ORDER BY start_revision DESC LIMIT 1
  ) AS p
  JOIN review_pull_versions v ON (v.project_id,v.number,v.version_revision)=(?1,?2,p.version_revision)
- WHERE (p.end_revision IS NULL OR p.end_revision>?3)
- AND EXISTS(SELECT 1 FROM ` + deliveryQueueMembers + ` WHERE (qs.project_id,qs.snapshot_id,member.value)=(?1,?4,?2))
- AND NOT EXISTS (
-  SELECT 1 FROM (
-   SELECT end_revision FROM review_retired_memberships
-   WHERE project_id=?1 AND number=?2 AND start_revision<=?3 ORDER BY start_revision DESC LIMIT 1
-  ) AS retired WHERE retired.end_revision IS NULL OR retired.end_revision>?3
- )`
+ WHERE (p.end_revision IS NULL OR p.end_revision>?3)`
 
 // readDetailParent resolves the displayed relationship from the selected
 // snapshot, without loading any unrelated pull. The project-wide v17 stamp
@@ -353,7 +353,7 @@ func readDetailParent(ctx context.Context, tx *sql.Tx, meta snapshotMeta, child 
 	}
 	var schema string
 	err := tx.QueryRowContext(ctx, `SELECT value FROM metadata WHERE key='schema:reviews'`).Scan(&schema)
-	if errors.Is(err, sql.ErrNoRows) || err == nil && (schema != strconv.Itoa(ReviewTopologySchemaVersion) || meta.Revision < 1 || meta.RepositoryID < 1) {
+	if errors.Is(err, sql.ErrNoRows) || err == nil && (schema != strconv.Itoa(ReviewRetirementOwnershipSchemaVersion) || meta.Revision < 1 || meta.RepositoryID < 1) {
 		return queueNode{}, historyInconsistent()
 	}
 	if err != nil {
@@ -372,7 +372,9 @@ func readDetailParent(ctx context.Context, tx *sql.Tx, meta snapshotMeta, child 
 
 	parent := queueNode{number: claim.sum}
 	var raw string
-	err = tx.QueryRowContext(ctx, detailTopologyParentSQL, meta.ProjectID, parent.number, meta.Revision, meta.SnapshotID).Scan(&parent.state, &parent.headSHA, &parent.baseSHA, &raw)
+	var selected, retired bool
+	err = tx.QueryRowContext(ctx, detailTopologyParentSQL, meta.ProjectID, parent.number, meta.Revision, meta.SnapshotID).
+		Scan(&parent.state, &parent.headSHA, &parent.baseSHA, &raw, &selected, &retired)
 	if errors.Is(err, sql.ErrNoRows) {
 		return queueNode{}, historyInconsistent()
 	}
@@ -386,6 +388,10 @@ func readDetailParent(ctx context.Context, tx *sql.Tx, meta snapshotMeta, child 
 	p := parent.metadata.Branches
 	if parent.state != "open" || p == nil || p.HeadRepositoryID != meta.RepositoryID || p.HeadRef != child.base {
 		return queueNode{}, historyInconsistent()
+	}
+	// An intact catalog claim need not belong to the selected Delivery queue.
+	if !selected || retired {
+		return queueNode{}, nil
 	}
 	return parent, nil
 }
@@ -537,15 +543,23 @@ func OrderedExecutionQueue(ctx context.Context, tx *sql.Tx, project string, conf
 	if err != nil {
 		return nil, err
 	}
-	rows, err := tx.QueryContext(ctx, `SELECT q.value,v.state,v.base_ref,v.metadata_json,project.github_repository_id,s.repository_id
-	FROM json_each(?) q CROSS JOIN projects project
+	// Use an uncorrelated membership set for the current workspace. SQLite
+	// can look up numbers without expanding the linked queue for each row.
+	rows, err := tx.QueryContext(ctx, `WITH delivery_members AS MATERIALIZED (
+	SELECT DISTINCT member.value AS number FROM review_workspace w
+	CROSS JOIN review_snapshots snapshot ON (snapshot.project_id,snapshot.revision)=(w.project_id,w.revision)
+	CROSS JOIN `+deliveryQueueMembers+`
+	WHERE w.project_id=?2 AND (qs.project_id,qs.snapshot_id)=(snapshot.project_id,snapshot.snapshot_id)
+	)
+	SELECT q.value,v.state,v.base_ref,v.metadata_json,project.github_repository_id,s.repository_id
+	FROM json_each(?1) q CROSS JOIN projects project
 	LEFT JOIN review_current_pulls p ON p.project_id=project.id AND p.number=q.value
 	AND NOT EXISTS(SELECT 1 FROM review_current_retired r WHERE r.project_id=p.project_id AND r.number=p.number)
 	LEFT JOIN review_pull_memberships m ON m.project_id=p.project_id AND m.number=p.number AND m.start_revision=p.start_revision
 	LEFT JOIN review_pull_versions v ON v.project_id=m.project_id AND v.number=m.number AND v.version_revision=m.version_revision
-	AND `+deliverySelectedAtRevisionFor("p.project_id", "p.number", "(SELECT revision FROM review_workspace WHERE project_id=p.project_id)")+`
+	AND p.number IN (SELECT number FROM delivery_members)
 	LEFT JOIN review_snapshots s ON s.project_id=v.project_id AND s.revision=v.version_revision
-	WHERE project.id=? ORDER BY q.key`, string(selected), project)
+	WHERE project.id=?2 ORDER BY q.key`, string(selected), project)
 	if err != nil {
 		return nil, err
 	}

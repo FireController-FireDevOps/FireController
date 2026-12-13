@@ -288,9 +288,12 @@ func validateConfirmedHostedSettlement(ctx context.Context, tx *sql.Tx, a Attemp
 	} else if err != nil {
 		return err
 	}
-	body, err := reviews.ResolveQueueConfiguration(ctx, tx, o.ProjectID, body)
-	if err != nil {
+	body, err := resolveConfigurationQueue(ctx, tx, o.ProjectID, body)
+	if isStoredUnavailable(err, storedConfigurationHistory) {
 		return hostedSettlementUnavailable()
+	}
+	if err != nil {
+		return err
 	}
 	var original Configuration
 	if len(body) > maxExecutionConfigurationBytes || json.Unmarshal([]byte(body), &original) != nil || validateConfigurationShape(original) != nil || encoded(original) != body || *original.ExpectedRevision != o.ConfigurationRevision-1 || original.Paused || !slices.Contains(original.Channels, "hosted") || !slices.Contains(original.Queue, o.PullNumber) {

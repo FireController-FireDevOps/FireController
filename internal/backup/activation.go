@@ -192,6 +192,13 @@ func checkActivationRequest(ctx context.Context, db sqlReader, status RecoverySt
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return unavailable()
 	}
+	used, checkErr := core.RetainedOAuthAccessDigestExists(ctx, db, hash)
+	if checkErr != nil {
+		return unavailable()
+	}
+	if used {
+		return activationConflict()
+	}
 	if status.State == "coordination_active" {
 		if err != nil || credential != status.CredentialID {
 			return activationConflict()
@@ -248,11 +255,11 @@ func Activate(ctx context.Context, dataDir string, in ActivationRequest) (Activa
 	if err == nil && status.State == "inactive" {
 		mapVersion, reviewVersion := versions["project_map"], versions["reviews"]
 		if mapVersion > 0 && mapVersion != projectmap.CurrentSchemaVersion ||
-			reviewVersion > 0 && reviewVersion != reviews.ReviewTopologySchemaVersion {
+			reviewVersion > 0 && reviewVersion != reviews.ReviewRetirementOwnershipSchemaVersion {
 			err = core.Fail("schema_unsupported", "The restored backup requires a Project Map or Reviews schema this service cannot open.", 409)
 		}
 	}
-	if err == nil && status.State == "inactive" && versions["reviews"] == reviews.ReviewTopologySchemaVersion {
+	if err == nil && status.State == "inactive" && versions["reviews"] == reviews.ReviewRetirementOwnershipSchemaVersion {
 		err = validateActivationReviewProjections(ctx, tx, versions)
 	}
 	// A current Inbox can be schema-valid while its retained notice/event
@@ -316,13 +323,25 @@ func activationSummary(status RecoveryStatus) ActivationSummary {
 }
 
 func validateActivationReviewProjections(ctx context.Context, tx *sql.Tx, versions map[string]int) error {
+	if err := reviews.ValidateDeliveryQueueReadiness(ctx, tx); err != nil {
+		var failure *core.Error
+		if checkContext(ctx) == nil && errors.As(err, &failure) && failure.Code == "schema_unsupported" {
+			return failure
+		}
+		return unavailable()
+	}
 	for _, projection := range []struct {
 		domain   string
 		validate func(context.Context, reviews.HistoryQuery) error
+		optional bool
 	}{
-		{reviews.ActivityIndexDomain, reviews.ValidateActivityIndex},
-		{reviews.RunOrderBasisDomain, reviews.ValidateRunOrderBasis},
+		{reviews.ActivityIndexDomain, reviews.ValidateActivityIndex, false},
+		{reviews.RunOrderBasisDomain, reviews.ValidateRunOrderBasis, false},
+		{reviews.CurrentNonworkerFrontDomain, reviews.ValidateCurrentNonworkerFront, true},
 	} {
+		if projection.optional && versions[projection.domain] == 0 {
+			continue
+		}
 		if versions[projection.domain] != 1 {
 			return core.Fail("schema_unsupported", "The restored backup is missing a current Reviews projection.", 409)
 		}
