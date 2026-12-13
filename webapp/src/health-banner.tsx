@@ -38,30 +38,36 @@ export function useHealthIssue(session: Session, id: string) {
 }
 
 export function HealthBanner({ list, projectID }: { list?: HealthIssueList; projectID: string }) {
-  if (!healthVisible(list, projectID)) return null;
-  const open = list?.issues.filter((issue) => issue.state === 'open') ?? [];
-  const openCount = list?.open_count ?? open.length;
-  if (openCount === 0) return null;
-  const critical = list?.open_critical_count !== undefined
-    ? list.open_critical_count > 0
+  const visible = healthVisible(list, projectID) ? list : undefined;
+  const open = visible?.issues.filter((issue) => issue.state === 'open') ?? [];
+  const openCount = visible?.open_count ?? open.length;
+  const critical = visible?.open_critical_count !== undefined
+    ? visible.open_critical_count > 0
     : open.some((issue) => issue.severity === 'critical');
+  const summary = openCount === 0 ? '' :
+    (openCount === 1 ? '1 instance health issue is open' : `${openCount} instance health issues are open`) +
+    (critical ? ' (critical)' : '');
   return (
-    <details className={`health-banner health-banner-${critical ? 'critical' : 'warning'}`}>
-      <summary>
-        {openCount === 1 ? '1 instance health issue is open' : `${openCount} instance health issues are open`}
-        {critical ? ' (critical)' : ''}
-        {list?.operators_configured ? '' : ' · No operator assigned'}
-      </summary>
-      <ul>
-        {open.map((issue) => (
-          <li key={issue.id}>
-            <strong>{issue.severity === 'critical' ? 'Critical: ' : ''}{healthIssueLabel(issue)}.</strong>{' '}
-            {issue.detail}{' '}
-            <span className="item-meta">First seen <RelativeTime value={issue.first_seen_at} />.</span>
-          </li>
-        ))}
-      </ul>
-    </details>
+    <>
+      <p className="health-announcement" role="status" aria-live="polite" aria-atomic="true">{summary}</p>
+      {summary && (
+        <details className={`health-banner health-banner-${critical ? 'critical' : 'warning'}`}>
+          <summary>
+            {summary}
+            {visible?.operators_configured ? '' : ' · No operator assigned'}
+          </summary>
+          <ul>
+            {open.map((issue) => (
+              <li key={issue.id}>
+                <strong>{issue.severity === 'critical' ? 'Critical: ' : ''}{healthIssueLabel(issue)}.</strong>{' '}
+                {issue.detail}{' '}
+                <span className="item-meta">First seen <RelativeTime value={issue.first_seen_at} />.</span>
+              </li>
+            ))}
+          </ul>
+        </details>
+      )}
+    </>
   );
 }
 

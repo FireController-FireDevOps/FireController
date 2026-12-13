@@ -268,6 +268,10 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) (exitCode
 		DataDir: *dataDir, OffsiteFiles: backupHealthFiles,
 		LocalBackup: backup.ReadHealthRecord, Pusher: pusher,
 		Report: func(err error) {
+			if errors.Is(err, instancehealth.ErrScheduledInbox) {
+				diagnostic(stderr, "health_inbox_failed", "The instance health monitor could not deliver due inbox notices.")
+				return
+			}
 			if errors.Is(err, instancehealth.ErrScheduledPush) {
 				diagnostic(stderr, "health_push_failed", "The instance health monitor could not deliver a scheduled notification.")
 				return
@@ -328,6 +332,14 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) (exitCode
 			exitCode = 3
 		}
 	}()
+	if err = boot.SetStage(ctx, instancehealth.BootServing); err != nil {
+		diagnosticError(stderr, err)
+		return 3
+	}
+	srv := newHTTPServer(ctx, mux)
+	_ = json.NewEncoder(stdout).Encode(map[string]string{"event": "listening", "address": listener.Addr().String(), "instance_id": store.InstanceID()})
+	done := make(chan error, 1)
+	go func() { done <- srv.Serve(listener) }()
 	healthDone := monitor.Run(reviewCtx)
 	defer func() {
 		cancelReviews()
@@ -338,17 +350,9 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) (exitCode
 			exitCode = 3
 		}
 	}()
-	if err = boot.SetStage(ctx, instancehealth.BootServing); err != nil {
-		diagnosticError(stderr, err)
-		return 3
-	}
 	// Ensure result collectors detach before the worker and HTTP shutdown waits
 	// on every exit path, while ordinary in-flight mutations keep draining.
 	defer cancelOperationWaits()
-	srv := newHTTPServer(ctx, mux)
-	_ = json.NewEncoder(stdout).Encode(map[string]string{"event": "listening", "address": listener.Addr().String(), "instance_id": store.InstanceID()})
-	done := make(chan error, 1)
-	go func() { done <- srv.Serve(listener) }()
 	select {
 	case err := <-done:
 		if !errors.Is(err, http.ErrServerClosed) {

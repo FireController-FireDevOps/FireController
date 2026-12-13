@@ -80,8 +80,7 @@ func (b *Boot) SetStage(ctx context.Context, stage BootStage) error {
 	})
 }
 
-// ReportPrevious reconciles the restart issue once the inbox and other daemon
-// schemas are usable. A failed reconciliation leaves the boot ledger intact.
+// ReportPrevious persists the restart issue before the daemon serves. A failed reconciliation leaves the boot ledger intact.
 func (b *Boot) ReportPrevious(ctx context.Context) error {
 	b.reportMu.Lock()
 	defer b.reportMu.Unlock()
@@ -123,7 +122,7 @@ func (b *Boot) ReportPrevious(ctx context.Context) error {
 		if recent > 1 {
 			detail += fmt.Sprintf(" %d unclean starts in the last hour.", recent)
 		}
-		return reconcile(ctx, tx, b.started, []finding{{kind: "unclean_restart", ok: true, problems: []observation{{kind: "unclean_restart", severity: severity, detail: detail, repeat: true}}, resolveAfter: uncleanResolveAfter}})
+		return reconcileFindings(ctx, tx, b.started, []finding{{kind: "unclean_restart", ok: true, problems: []observation{{kind: "unclean_restart", severity: severity, detail: detail, repeat: true}}, resolveAfter: uncleanResolveAfter}})
 	})
 	if err == nil {
 		b.previousReported = true

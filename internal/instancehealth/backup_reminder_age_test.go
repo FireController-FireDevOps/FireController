@@ -50,6 +50,21 @@ func TestMonitorBackupReminderUsesReconciledAgeSeverity(t *testing.T) {
 				t.Fatalf("want one initial backup warning: %+v", issue)
 			}
 			now = now.Add(24 * time.Hour)
+			// A normal startup report must not consume another detector's
+			// reminder before the monitor refreshes that detector's severity.
+			if _, err := instancehealth.RecordBoot(t.Context(), f.store, now.Add(-time.Minute), instancehealth.BootServing); err != nil {
+				t.Fatal(err)
+			}
+			boot, err := instancehealth.RecordBoot(t.Context(), f.store, now, instancehealth.BootServing)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err = boot.ReportPrevious(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			if issue := issues(t, f.store)["backup_local/open"]; issue.Reminders != 0 {
+				t.Fatalf("boot selected another detector's reminder: %+v", issue)
+			}
 			state = tc.retry
 			if err := m.Check(t.Context()); err != nil {
 				t.Fatal(err)

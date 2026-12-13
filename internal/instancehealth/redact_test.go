@@ -37,3 +37,18 @@ func TestRedactURIKeepsOrdinaryDiagnosticText(t *testing.T) {
 		}
 	}
 }
+
+func TestRedactLocalPathsKeepsDiagnosticLabels(t *testing.T) {
+	const prefix = "automation_authorization_changed backup/read at "
+	const suffix = " then continue"
+	for _, path := range []string{
+		`/fixture/local/settings.json`,
+		`"~/fixture/with spaces/settings.json"`,
+		`'Q:\Fixture Folder\settings.json'`,
+		`\\fixture-host\placeholder\settings.json`,
+	} {
+		if got := redact(prefix + path + suffix); got != prefix+"[redacted]"+suffix {
+			t.Fatalf("local placeholder redaction changed diagnostic context: %q", got)
+		}
+	}
+}

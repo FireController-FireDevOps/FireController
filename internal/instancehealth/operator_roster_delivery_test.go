@@ -1,6 +1,7 @@
 package instancehealth_test
 
 import (
+	"context"
 	"net/http"
 	"strings"
 	"testing"
@@ -37,8 +38,37 @@ func TestHealthRosterDeliversUncleanRestartToEachOperator(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if issue := issues(t, f.store)["unclean_restart/open"]; issue.Occurrences != 1 {
-		t.Fatalf("reporting an existing boot twice counted that predecessor %d times", issue.Occurrences)
+	if issue := issues(t, f.store)["unclean_restart/open"]; issue.Occurrences != 1 || issue.NotifiedAt != "" {
+		t.Fatalf("want one committed restart occurrence without a delivery marker: %+v", issue)
+	}
+	if w := f.do(http.MethodGet, "/api/v1/projects/"+f.home+"/health/issues", f.admin, "", nil); w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "unclean_restart") {
+		t.Fatal("recorded restart should be readable before the inbox worker starts")
+	}
+	for _, worker := range roster {
+		if len(pending(t, f.store, worker)) != counts[worker] {
+			t.Fatal("startup unexpectedly delivered an inbox notice")
+		}
+	}
+
+	monitor := instancehealth.New(f.store, instancehealth.Config{DataDir: f.dir, Now: func() time.Time { return now.Add(time.Minute) }})
+	ctx, stop := context.WithCancel(t.Context())
+	done := monitor.Run(ctx)
+	t.Cleanup(func() { stop(); <-done })
+	ticker := time.NewTicker(10 * time.Millisecond)
+	defer ticker.Stop()
+	limit := time.NewTimer(5 * time.Second)
+	defer limit.Stop()
+	for issues(t, f.store)["unclean_restart/open"].NotifiedAt == "" {
+		select {
+		case <-ticker.C:
+		case <-limit.C:
+			t.Fatal("asynchronous initial notice did not commit")
+		}
+	}
+	stop()
+	<-done
+	if err := monitor.Check(t.Context()); err != nil {
+		t.Fatal(err)
 	}
 	for _, worker := range roster {
 		notices := pending(t, f.store, worker)

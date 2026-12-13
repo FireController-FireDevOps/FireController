@@ -193,8 +193,8 @@ func checkFaultReportBudget(ctx context.Context, tx *sql.Tx, project, subject st
  ) AND (EXISTS(
   SELECT 1 FROM instance_health_issues WHERE state='open' AND `+projectRange+` LIMIT 1 OFFSET ?
  ) OR EXISTS(
-  SELECT 1 FROM instance_health_issues WHERE state IN ('open','resolved') AND last_seen_at>=? AND first_seen_at>=? AND `+projectRange+` LIMIT 1 OFFSET ?
- ))`, subject, start, end, maxFaultEpisodes-1, cutoff, cutoff, start, end, maxFaultEpisodes-1).Scan(&blocked)
+  SELECT 1 FROM instance_health_issues WHERE state IN ('open','resolved') AND first_seen_at>=? AND `+projectRange+` LIMIT 1 OFFSET ?
+ ))`, subject, start, end, maxFaultEpisodes-1, cutoff, start, end, maxFaultEpisodes-1).Scan(&blocked)
 	if err != nil {
 		return err
 	}
@@ -207,19 +207,10 @@ func checkFaultReportBudget(ctx context.Context, tx *sql.Tx, project, subject st
 // Existing owned work stays outside operator health reads, reminders and pushes.
 const operatorIssue = `kind NOT IN ('review_blocked','job_blocked') AND recipient=''`
 
-// reconcile applies detector findings in one transaction: opens, bumps,
-// escalates, reminds and resolves issues, and sends operator notices.
-func reconcile(ctx context.Context, tx *sql.Tx, now time.Time, findings []finding) error {
-	return reconcileBeforeReminders(ctx, tx, now, findings, nil)
-}
-
-// reconcileBeforeReminders applies optional monitor-only updates after
-// reconciled issues have been resolved and before due reminders are selected.
-func reconcileBeforeReminders(ctx context.Context, tx *sql.Tx, now time.Time, findings []finding, beforeReminders func() error) error {
-	ops, err := readOperators(ctx, tx)
-	if err != nil {
-		return err
-	}
+// reconcileFindings persists detector state without consulting operators or
+// publishing notices. The monitor delivers due notices after this commits.
+func reconcileFindings(ctx context.Context, tx *sql.Tx, now time.Time, findings []finding) error {
+	var err error
 	at := stamp(now)
 	for _, f := range findings {
 		if !f.ok {
@@ -228,7 +219,7 @@ func reconcileBeforeReminders(ctx context.Context, tx *sql.Tx, now time.Time, fi
 		present := map[string]bool{}
 		for _, o := range f.problems {
 			present[o.subject] = true
-			if err = observe(ctx, tx, ops, now, o); err != nil {
+			if err = observe(ctx, tx, now, o, nil); err != nil {
 				return err
 			}
 		}
@@ -252,12 +243,7 @@ func reconcileBeforeReminders(ctx context.Context, tx *sql.Tx, now time.Time, fi
 			}
 		}
 	}
-	if beforeReminders != nil {
-		if err = beforeReminders(); err != nil {
-			return err
-		}
-	}
-	return remind(ctx, tx, ops, now)
+	return nil
 }
 
 func openIssues(ctx context.Context, tx *sql.Tx, kind string) ([]Issue, error) {
@@ -277,7 +263,14 @@ func openIssues(ctx context.Context, tx *sql.Tx, kind string) ([]Issue, error) {
 	return out, rows.Err()
 }
 
-func observe(ctx context.Context, tx *sql.Tx, ops operators, now time.Time, o observation) error {
+// observeReported preserves synchronous opening notices for explicit API reports.
+func observeReported(ctx context.Context, tx *sql.Tx, ops operators, now time.Time, o observation) error {
+	return observe(ctx, tx, now, o, func(issue Issue) (bool, error) {
+		return notify(ctx, tx, ops, issue, "open", noticeBody(issue, "issue opened"))
+	})
+}
+
+func observe(ctx context.Context, tx *sql.Tx, now time.Time, o observation, firstNotice func(Issue) (bool, error)) error {
 	at := stamp(now)
 	o.subject, o.detail = short(o.subject, 160), short(o.detail, 400)
 	issue, err := scanIssue(tx.QueryRowContext(ctx, `SELECT `+issueColumns+` FROM instance_health_issues WHERE kind=? AND subject=? AND state='open'`, o.kind, o.subject))
@@ -287,10 +280,12 @@ func observe(ctx context.Context, tx *sql.Tx, ops operators, now time.Time, o ob
 			return err
 		}
 		issue = Issue{ID: id, Kind: o.kind, Subject: o.subject, Severity: o.severity, State: "open", FirstSeenAt: at, LastSeenAt: at, Occurrences: 1, Detail: o.detail}
-		if sent, err := notify(ctx, tx, ops, issue, "open", noticeBody(issue, "issue opened")); err != nil {
-			return err
-		} else if sent {
-			issue.NotifiedAt = at
+		if firstNotice != nil {
+			if sent, err := firstNotice(issue); err != nil {
+				return err
+			} else if sent {
+				issue.NotifiedAt = at
+			}
 		}
 		_, err = tx.ExecContext(ctx, `INSERT INTO instance_health_issues(`+issueColumns+`,clear_pushed_at) VALUES(?,?,?,?,?,?,?,?,?,'','',?,0,'','','')`, issue.ID, issue.Kind, issue.Subject, issue.Severity, issue.State, issue.FirstSeenAt, issue.LastSeenAt, issue.Occurrences, issue.Detail, issue.NotifiedAt)
 		return err

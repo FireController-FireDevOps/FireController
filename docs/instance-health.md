@@ -4,7 +4,7 @@ The controller records instance faults and sends notices to the operators of one
 
 ## Checks
 
-The daemon checks after 30 seconds and then every five minutes. It records a boot after opening the guarded database and before daemon schema and managed backup setup. A clean shutdown marks the boot after the daemon workers have joined. A failed startup keeps the last recorded phase. Previous-instance boots do not count after a restore.
+After starting HTTP serving, the daemon begins an asynchronous inbox notice pass. The first detector check begins after 30 seconds, then checks repeat every five minutes. Startup records the restart issue before serving but does not wait for inbox delivery. Each detector check commits issue state before independently attempting inbox and phone notifications. Inbox notices use the current operator roster; unsuccessful delivery leaves notices eligible for a later pass. It records a boot after opening the guarded database and before daemon schema and managed backup setup. A clean shutdown marks the boot after the daemon workers have joined. A failed startup keeps the last recorded phase. Previous-instance boots do not count after a restore.
 
 | Issue | Opens | Clears |
 | --- | --- | --- |

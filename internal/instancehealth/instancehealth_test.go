@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -212,8 +213,8 @@ func TestInstanceHealthLifecycle(t *testing.T) {
 	if err := boot.CleanShutdown(t.Context(), now); err != nil {
 		t.Fatal(err)
 	}
-	if got := issues(t, f.store)["unclean_restart/open"]; got.Severity != "warning" || got.NotifiedAt == "" {
-		t.Fatal("unclean restart not opened and notified", got)
+	if got := issues(t, f.store)["unclean_restart/open"]; got.Severity != "warning" || got.NotifiedAt != "" {
+		t.Fatal("unclean restart should open before the notice pass", got)
 	}
 
 	m := monitor()
@@ -221,6 +222,9 @@ func TestInstanceHealthLifecycle(t *testing.T) {
 	// an ordinary retry running, and drives the urgent notification lifecycle.
 	if err := m.Check(t.Context()); err != nil {
 		t.Fatal(err)
+	}
+	if got := issues(t, f.store)["unclean_restart/open"]; got.NotifiedAt == "" {
+		t.Fatal("monitor did not deliver the recorded restart notice", got)
 	}
 	now = now.Add(25 * time.Hour)
 	backupState = "running"
@@ -553,10 +557,13 @@ func TestPushPrioritizesDaemonIssuesAndSkipsResolvedQueueEntries(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	titles := make(chan string, 3)
+	var titlesMu sync.Mutex
+	var titles []string
 	receiver := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		title := r.Header.Get("Title")
-		titles <- title
+		titlesMu.Lock()
+		titles = append(titles, title)
+		titlesMu.Unlock()
 		if title == "FireController critical: restore_proof:first" {
 			path := "/api/v1/projects/" + f.home + "/health/issues/" + resolvedDuringSend + "/resolve"
 			response := f.do(http.MethodPost, path, f.admin, "", map[string]string{"note": "recovered"})
@@ -570,11 +577,9 @@ func TestPushPrioritizesDaemonIssuesAndSkipsResolvedQueueEntries(t *testing.T) {
 	if err := monitor.Check(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	close(titles)
-	var sent []string
-	for title := range titles {
-		sent = append(sent, title)
-	}
+	titlesMu.Lock()
+	defer titlesMu.Unlock()
+	sent := titles
 	if len(sent) != 2 || sent[0] != "FireController critical: restore_proof:first" || sent[1] != "FireController critical: controller_fault:reported" {
 		t.Fatal("push order or queued issue recheck failed", sent)
 	}

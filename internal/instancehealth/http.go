@@ -95,14 +95,22 @@ var secretLike = regexp.MustCompile(`(?i)(?:[a-z][a-z0-9+.-]*://|\bmailto:)\S+|[
 // words. Free text does not exempt opaque identifiers or digest-shaped data.
 var diagnosticCodeLike = regexp.MustCompile(`^[a-z]+(_[a-z]+)+$`)
 
-// redact bounds reported text and drops URLs and token-like strings.
+// Recognize rooted paths at text boundaries, not slashes within labels.
+const localPathRoot = `(?:/|~/|[A-Za-z]:[/\\]|\\\\)`
+
+var localPathLike = regexp.MustCompile(
+	`(^|[\s([={,:])(?:"` + localPathRoot + `[^"\r\n]*"|'` + localPathRoot + `[^'\r\n]*'|['"]?` + localPathRoot + `[^\s'"]+)`,
+)
+
+// redact bounds reported text and drops URLs, local paths and token-like strings.
 func redact(value string) string {
-	return short(secretLike.ReplaceAllStringFunc(value, func(match string) string {
+	value = secretLike.ReplaceAllStringFunc(value, func(match string) string {
 		if diagnosticCodeLike.MatchString(match) {
 			return match
 		}
 		return "[redacted]"
-	}), 300)
+	})
+	return short(localPathLike.ReplaceAllString(value, "${1}[redacted]"), 300)
 }
 
 // reportIssue lets a project write credential open or resolve one worker's
@@ -171,7 +179,7 @@ func reportIssue(store *core.Store) http.HandlerFunc {
 				if err != nil {
 					return nil, err
 				}
-				if err = observe(ctx, tx, ops, now, observation{kind: kind, subject: subject, severity: "warning", escalate: reportEscalate, detail: detail, repeat: true}); err != nil {
+				if err = observeReported(ctx, tx, ops, now, observation{kind: kind, subject: subject, severity: "warning", escalate: reportEscalate, detail: detail, repeat: true}); err != nil {
 					return nil, err
 				}
 			} else {

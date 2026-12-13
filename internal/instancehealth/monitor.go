@@ -29,11 +29,15 @@ const (
 	memoryWarnPercent   = 85
 	memoryWarnTicks     = 3
 	reportEscalate      = 24 * time.Hour
+	inboxNoticeTimeout  = 5 * time.Second
 )
 
 // ErrScheduledPush reports a failed scheduled notification without retaining
 // provider error text, which can contain the private topic URL.
 var ErrScheduledPush = errors.New("scheduled health notification failed")
+
+// ErrScheduledInbox marks failure of the independent inbox notice pass.
+var ErrScheduledInbox = errors.New("scheduled health inbox notice failed")
 
 // Config selects the facts the monitor reads. Paths are operator files; the
 // monitor never lists directories or contacts storage providers.
@@ -78,26 +82,48 @@ func (m *Monitor) Run(ctx context.Context) <-chan struct{} {
 		defer close(done)
 		timer := time.NewTimer(30 * time.Second)
 		defer timer.Stop()
+		m.reportDelivery(ctx, m.deliverInbox(ctx, m.config.Now().UTC()))
 		for {
 			select {
 			case <-ctx.Done():
 				return
 			case <-timer.C:
 			}
-			if err := m.Check(ctx); err != nil && ctx.Err() == nil {
-				m.config.Report(err)
-			}
+			checkErr, inboxErr, pushErr := m.check(ctx)
+			m.reportDelivery(ctx, checkErr)
+			m.reportDelivery(ctx, inboxErr)
+			m.reportDelivery(ctx, pushErr)
 			timer.Reset(Tick)
 		}
 	}()
 	return done
 }
 
-// Check runs every detector once, records the result and sends due pushes.
+func (m *Monitor) reportDelivery(ctx context.Context, err error) {
+	if err != nil && ctx.Err() == nil {
+		m.config.Report(err)
+	}
+}
+
+// Check commits the detector results before attempting both notification channels.
 func (m *Monitor) Check(ctx context.Context) error {
+	checkErr, inboxErr, pushErr := m.check(ctx)
+	return errors.Join(checkErr, inboxErr, pushErr)
+}
+
+func (m *Monitor) check(ctx context.Context) (checkErr, inboxErr, pushErr error) {
 	now := m.config.Now().UTC()
+	if err := m.reconcileDetectors(ctx, now); err != nil {
+		return err, nil, nil
+	}
+	inboxErr = m.deliverInbox(ctx, now)
+	pushErr = m.push(ctx, now)
+	return nil, inboxErr, pushErr
+}
+
+func (m *Monitor) reconcileDetectors(ctx context.Context, now time.Time) error {
 	findings := []finding{m.offsite(now), m.disk(), m.memory()}
-	err := m.store.BackgroundWrite(ctx, func(ctx context.Context, tx *sql.Tx) error {
+	return m.store.BackgroundWrite(ctx, func(ctx context.Context, tx *sql.Tx) error {
 		local, err := m.local(ctx, tx, now)
 		if err != nil {
 			return err
@@ -112,20 +138,33 @@ func (m *Monitor) Check(ctx context.Context) error {
 		if _, err = tx.ExecContext(ctx, `UPDATE instance_health_issues SET severity='critical' WHERE state='open' AND severity='warning' AND kind IN ('wake_failed','wake_stuck','controller_fault') AND first_seen_at<=?`, stamp(now.Add(-reportEscalate))); err != nil {
 			return err
 		}
-		if err = reconcileBeforeReminders(ctx, tx, now, all, func() error {
-			// A running or temporarily unavailable backup report can retain an open
-			// warning without re-observing it. Escalate only issues still open.
-			_, err := tx.ExecContext(ctx, `UPDATE instance_health_issues SET severity='critical' WHERE state='open' AND severity='warning' AND kind IN ('backup_local','backup_offsite') AND first_seen_at<=?`, stamp(now.Add(-backupEscalate)))
+		if err = reconcileFindings(ctx, tx, now, all); err != nil {
 			return err
-		}); err != nil {
+		}
+		// A running or temporarily unavailable backup report can retain an open
+		// warning without re-observing it. Escalate only issues still open.
+		if _, err = tx.ExecContext(ctx, `UPDATE instance_health_issues SET severity='critical' WHERE state='open' AND severity='warning' AND kind IN ('backup_local','backup_offsite') AND first_seen_at<=?`, stamp(now.Add(-backupEscalate))); err != nil {
 			return err
 		}
 		return pruneResolved(ctx, tx, now)
 	})
-	if err != nil {
-		return err
+}
+
+// deliverInbox commits a bounded due pass with the current roster. A failed
+// fanout rolls back its messages and delivery markers without undoing detectors.
+func (m *Monitor) deliverInbox(ctx context.Context, now time.Time) error {
+	ctx, cancel := context.WithTimeout(ctx, inboxNoticeTimeout)
+	defer cancel()
+	if err := m.store.BackgroundWrite(ctx, func(ctx context.Context, tx *sql.Tx) error {
+		ops, err := readOperators(ctx, tx)
+		if err != nil {
+			return err
+		}
+		return remind(ctx, tx, ops, now)
+	}); err != nil {
+		return errors.Join(ErrScheduledInbox, err)
 	}
-	return m.push(ctx, now)
+	return nil
 }
 
 // backupFinding turns a backuphealth row into a finding. Unknown waits an

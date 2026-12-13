@@ -124,10 +124,18 @@ describe('workspace health status', () => {
     const refused = renderToStaticMarkup(<WorkspaceHealthStatus projectID="project_home" list={list} failed accessEnded />);
     expect(refused).toContain('Instance health access ended.');
     expect(refused).not.toContain('Restore proof failed.');
-    expect(renderToStaticMarkup(<WorkspaceHealthStatus projectID="project_other" list={list} failed />)).toBe('');
+    const other = renderToStaticMarkup(<WorkspaceHealthStatus projectID="project_other" list={list} failed />);
+    expect(other).toBe('<p class="health-announcement" role="status" aria-live="polite" aria-atomic="true"></p>');
   });
 
-  it('clears the notice for a successful empty read', () => {
-    expect(renderToStaticMarkup(<WorkspaceHealthStatus projectID="project_home" list={empty} failed={false} />)).toBe('');
+  it('keeps a polite region mounted for a successful poll that introduces an issue', () => {
+    const pending = renderToStaticMarkup(<WorkspaceHealthStatus projectID="project_home" list={empty} failed={false} />);
+    const incoming = renderToStaticMarkup(<WorkspaceHealthStatus projectID="project_home"
+      list={{ ...empty, open_count: 1, open_critical_count: 1 }} failed={false} />);
+    const region = '<p class="health-announcement" role="status" aria-live="polite" aria-atomic="true">';
+    expect(pending).toBe(region + '</p>');
+    expect(incoming).toContain(region + '1 instance health issue is open (critical)</p>');
+    expect(incoming).toContain('<details');
+    expect(incoming).not.toContain('temporarily unavailable');
   });
 });
