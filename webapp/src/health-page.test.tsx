@@ -136,6 +136,20 @@ describe('Health page', () => {
     expect(html).not.toContain(older.detail);
   });
 
+  it('keeps a resolved history observation when opening a detail still cached as open', () => {
+    const settled = { ...open, state: 'resolved' as const, resolved_at: resolved.resolved_at, resolution_note: 'Resolved in history.' };
+    const history = { issues: [settled] };
+    const html = render(`/${open.id}?status=resolved`, true, [open], 'project_home', history);
+    expect(html).toContain('badge status-completed">Resolved');
+    expect(html).toContain('Resolved in history.');
+    expect(html).not.toContain('Resolve issue');
+
+    const otherHistory = { issues: [resolved] };
+    const other = render(`/${open.id}?status=all`, true, [open], 'project_home', otherHistory);
+    expect(other).toContain('badge status-blocked">Critical');
+    expect(other).toContain('Resolve issue');
+  });
+
   it('uses a later history observation and never restores a resolved issue to open', () => {
     const later = {
       ...open,

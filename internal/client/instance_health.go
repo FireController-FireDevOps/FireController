@@ -16,7 +16,6 @@ import (
 const maxHealthIssueSubjectBytes = 160
 
 var healthIssueID = regexp.MustCompile(`^health_issue_[0-9a-f]{32}$`)
-var healthProjectID = regexp.MustCompile(`^project_[0-9a-f]{32}$`)
 
 // healthReference is one FireController ID naming what a controller_fault is about.
 var healthReference = regexp.MustCompile(`^[a-z]+(_[a-z]+)*_[0-9a-f]{32}$`)
@@ -83,8 +82,16 @@ func ValidHealthReportWorkerID(worker string) bool {
 	return validRetainedHealthWorkerID(worker) && worker != "." && worker != ".." && !strings.ContainsAny(worker, "/\\%?#") && len(url.PathEscape(worker)) <= maxHealthIssueSubjectBytes
 }
 
+// validRetainedHealthProjectID mirrors core.ValidRetainedProjectID. The server
+// separately checks that the project exists and the administrator may set it.
+func validRetainedHealthProjectID(id string) bool {
+	return id != "" && len(id) <= 128 && utf8.ValidString(id) && id != "." && id != ".." &&
+		!strings.ContainsAny(id, "/\\%?#") &&
+		strings.IndexFunc(id, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }) < 0
+}
+
 func (r ReplaceHealthSettingsRequest) Valid() bool {
-	if !healthProjectID.MatchString(r.OperationsHomeProjectID) || len(r.Operators) > 16 {
+	if !validRetainedHealthProjectID(r.OperationsHomeProjectID) || len(r.Operators) > 16 {
 		return false
 	}
 	seen := make(map[string]bool, len(r.Operators))

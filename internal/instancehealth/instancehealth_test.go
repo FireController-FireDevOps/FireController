@@ -340,8 +340,8 @@ func TestControllerFaultReachesOperatorsFromAnyProject(t *testing.T) {
 		t.Fatal("expected one notice", len(notices)-before)
 	}
 	last := notices[len(notices)-1]
-	if !strings.Contains(last, "controller_fault:"+f.other+"/"+worker+"/"+operation) || !strings.Contains(last, capture) || strings.Contains(last, "ABCdefGHI") || strings.Contains(last, f.admin) {
-		t.Fatal("notice lost the IDs or kept a secret", last)
+	if !strings.Contains(last, "controller_fault:"+f.other+"/"+worker+"/"+operation) || strings.Contains(last, capture) || strings.Contains(last, "ABCdefGHI") || strings.Contains(last, f.admin) {
+		t.Fatal("notice lost its structured reference or kept opaque data", last)
 	}
 	if w := f.do(http.MethodPut, report, reporter, worker, map[string]string{"state": "open", "detail": "another", "reference": "review_attempt_" + strings.Repeat("cd", 16)}); w.Code != http.StatusOK || len(pending(t, f.store, f.operator)) != before+2 {
 		t.Fatal("a different reference must be its own issue", w.Code, w.Body.String())

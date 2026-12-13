@@ -1,0 +1,63 @@
+package instancehealth_test
+
+import (
+	"encoding/json"
+	"net/http"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/benhook1013/FireController/internal/instancehealth"
+)
+
+func TestBootReportsUncleanPredecessorWithoutCountingLaterWallTimes(t *testing.T) {
+	f := setup(t)
+	now := time.Date(2026, 12, 4, 10, 0, 0, 0, time.UTC)
+	for _, offset := range []time.Duration{-time.Hour, 0, 3 * time.Hour, 5 * time.Hour} {
+		if _, err := instancehealth.RecordBoot(t.Context(), f.store, now.Add(offset), instancehealth.BootServing); err != nil {
+			t.Fatal(err)
+		}
+	}
+	current, err := instancehealth.RecordBoot(t.Context(), f.store, now, instancehealth.BootServing)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = current.ReportPrevious(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	var severity, detail string
+	err = f.store.DB().QueryRowContext(t.Context(), "SELECT severity,detail FROM instance_health_issues WHERE kind='unclean_restart' AND state='open'").Scan(&severity, &detail)
+	if err != nil || severity != "warning" || !strings.Contains(detail, "2 unclean starts in the last hour") || !strings.Contains(detail, "T15:00:00") {
+		t.Fatalf("want row-order predecessor and two wall-time starts: %q, %q (%v)", severity, detail, err)
+	}
+}
+
+func TestMonitorEscalatesReportedIssueBeforeDueReminder(t *testing.T) {
+	f := setup(t)
+	if w := f.do(http.MethodPut, "/api/v1/projects/"+f.home+"/health/settings", f.admin, "", map[string]any{"operations_home_project_id": f.home, "operators": []string{f.operator}}); w.Code != http.StatusOK {
+		t.Fatal("settings", w.Code, w.Body.String())
+	}
+	path := "/api/v1/projects/" + f.home + "/workers/" + f.observer + "/health-issues/controller_fault"
+	w := f.do(http.MethodPut, path, f.admin, f.observer, map[string]string{"state": "open", "detail": "An ordinary reported fault."})
+	var report instancehealth.ReportResult
+	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &report) != nil || report.Issue == nil || report.Issue.Severity != "warning" {
+		t.Fatal("report", w.Code, w.Body.String())
+	}
+	start, err := time.Parse(time.RFC3339Nano, report.Issue.FirstSeenAt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := instancehealth.New(f.store, instancehealth.Config{DataDir: f.dir, Now: func() time.Time { return start.Add(24 * time.Hour) }})
+	if err = m.Check(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if issue := issues(t, f.store)["controller_fault:"+f.home+"/"+f.observer+"/open"]; issue.Severity != "critical" || issue.Reminders != 1 {
+		t.Fatalf("want one critical reminder: %+v", issue)
+	}
+	for _, notice := range pending(t, f.store, f.operator) {
+		if strings.Contains(notice, "reminder 1 of") && strings.Contains(notice, "[critical] controller_fault:") {
+			return
+		}
+	}
+	t.Fatal("critical controller-fault reminder missing")
+}

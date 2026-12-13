@@ -50,7 +50,7 @@ func resolveCgroupV2(membership, mounts string) string {
 	ambiguous := false
 	scanner := bufio.NewScanner(strings.NewReader(mounts))
 	for scanner.Scan() {
-		fields := strings.Fields(scanner.Text())
+		fields := strings.Split(scanner.Text(), " ")
 		if len(fields) < 10 {
 			continue
 		}

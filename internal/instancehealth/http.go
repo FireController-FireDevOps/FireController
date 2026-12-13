@@ -17,7 +17,6 @@ import (
 )
 
 var issueIDPattern = regexp.MustCompile(`^health_issue_[0-9a-f]{32}$`)
-var entityIDPattern = regexp.MustCompile(`^[a-z]+_[0-9a-f]{32}$`)
 
 const maxOperators = 16
 
@@ -90,16 +89,14 @@ const bootstrapCredentialPrefix = "fc_admin_"
 
 var secretLike = regexp.MustCompile(`(?i)[a-z][a-z0-9+.-]*://\S+|[A-Za-z0-9_\-]{24,}`)
 
-// identifierLike are FireController IDs, lowercase commit or capture digests
-// and snake_case error or reason codes (letters only, such as
-// automation_authorization_changed), which a fault report needs and which
-// are not credentials.
-var identifierLike = regexp.MustCompile(`^([a-z]+(_[a-z]+)*_[0-9a-f]{32}|[0-9a-f]{40}|[0-9a-f]{64}|[a-z]+(_[a-z]+)+)$`)
+// diagnosticCodeLike preserves ordinary letters-only snake_case diagnostic
+// words. Free text does not exempt opaque identifiers or digest-shaped data.
+var diagnosticCodeLike = regexp.MustCompile(`^[a-z]+(_[a-z]+)+$`)
 
 // redact bounds reported text and drops URLs and token-like strings.
 func redact(value string) string {
 	return short(secretLike.ReplaceAllStringFunc(value, func(match string) string {
-		if identifierLike.MatchString(match) && !strings.HasPrefix(match, bootstrapCredentialPrefix) {
+		if diagnosticCodeLike.MatchString(match) {
 			return match
 		}
 		return "[redacted]"
@@ -398,10 +395,11 @@ func resolveIssue(store *core.Store) http.HandlerFunc {
 			}
 			if issue.State == "open" {
 				at := stamp(time.Now())
-				if err = resolve(ctx, tx, issue, at, "closed manually: "+note); err != nil {
+				resolutionNote := "closed manually: " + redact(note)
+				if err = resolve(ctx, tx, issue, at, resolutionNote); err != nil {
 					return nil, err
 				}
-				issue.State, issue.ResolvedAt, issue.ResolutionNote = "resolved", at, short("closed manually: "+note, 400)
+				issue.State, issue.ResolvedAt, issue.ResolutionNote = "resolved", at, resolutionNote
 			}
 			return issue, nil
 		})
@@ -461,14 +459,14 @@ func writeSettings(store *core.Store, monitor *Monitor) http.HandlerFunc {
 			core.WriteError(w, err)
 			return
 		}
-		valid := entityIDPattern.MatchString(body.OperationsHomeProjectID) && strings.HasPrefix(body.OperationsHomeProjectID, "project_") && len(body.Operators) <= maxOperators
+		valid := core.ValidRetainedProjectID(body.OperationsHomeProjectID) && len(body.Operators) <= maxOperators
 		seen := map[string]bool{}
 		for _, worker := range body.Operators {
 			valid = valid && core.ValidateRetainedWorkerID(worker) == nil && core.ValidMessageReplayID(worker) && !seen[worker]
 			seen[worker] = true
 		}
 		if !valid {
-			core.WriteError(w, core.Fail("validation_failed", "Use an operations home project_ identity and at most 16 distinct inbox-capable worker identities in it.", 400))
+			core.WriteError(w, core.Fail("validation_failed", "Use a retained operations home project identity and at most 16 distinct inbox-capable worker identities in it.", 400))
 			return
 		}
 		key, err := core.IdempotencyKey(r, "idempotency_key_required")

@@ -107,8 +107,8 @@ func (b *Boot) ReportPrevious(ctx context.Context) error {
 		if err = tx.QueryRowContext(ctx, `
 			SELECT count(*) FROM instance_boots
 			WHERE instance_id=? AND rowid<(SELECT rowid FROM instance_boots WHERE id=?)
-			AND started_at>=? AND clean_shutdown=0`,
-			b.store.InstanceID(), b.id, stamp(b.started.Add(-crashLoopWindow))).Scan(&recent); err != nil {
+			AND started_at>=? AND started_at<=? AND clean_shutdown=0`,
+			b.store.InstanceID(), b.id, stamp(b.started.Add(-crashLoopWindow)), stamp(b.started)).Scan(&recent); err != nil {
 			return err
 		}
 		severity := "warning"

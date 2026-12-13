@@ -197,19 +197,23 @@ function mergeIssueSnapshots(candidate: HealthIssue, current?: HealthIssue): Hea
   };
 }
 
-function HealthList({ open }: { open: HealthIssue[] }) {
-  const { home, session } = useWorkspace();
-  const [search, setSearch] = useSearchParams();
-  const selected = search.get('status');
-  const status = selected === 'all' || selected === 'resolved' ? selected : 'open';
-  const query = useQuery({
-    enabled: status !== 'open',
+function useRecentHealthIssues(session: ReturnType<typeof useWorkspace>['session'], enabled: boolean) {
+  return useQuery({
+    enabled,
     queryKey: [...healthQueryKey(session), 'recent'],
     queryFn: ({ signal }) => session.api.healthIssues(signal, session.worker?.id, true),
     staleTime: 60000,
     refetchInterval: 120000,
     retry: false,
   });
+}
+
+function HealthList({ open }: { open: HealthIssue[] }) {
+  const { home, session } = useWorkspace();
+  const [search, setSearch] = useSearchParams();
+  const selected = search.get('status');
+  const status = selected === 'all' || selected === 'resolved' ? selected : 'open';
+  const query = useRecentHealthIssues(session, status !== 'open');
   const recent = healthVisible(query.data, session.project.id) ? (query.data?.issues ?? []) : [];
   // The bounded all-state read can fill with resolved issues. Keep the open
   // issues from the banner read even when they fall outside that window.
@@ -275,7 +279,16 @@ function HealthDetail({ id, open }: { id: string; open?: HealthIssue }) {
     }
     wasOpen.current = observedOpen;
   }, [id, observedOpen, queryClient, session]);
-  const issue = query.data ? mergeIssueSnapshots(query.data, open) : undefined;
+  // History may already have seen the terminal state while both the exact
+  // detail and the banner are still cached as open. Observe that scoped cache
+  // without enabling the history poll on the detail route.
+  const history = useRecentHealthIssues(session, false).data;
+  const resolved = healthVisible(history, session.project.id)
+    ? history?.issues.find((issue) => issue.id === id && issue.state === 'resolved')
+    : undefined;
+  const issue = query.data
+    ? mergeIssueSnapshots(mergeIssueSnapshots(query.data, open), resolved)
+    : undefined;
   return (
     <section className="panel">
       <ReadState error={query.error} loading={query.isPending} empty={!issue}>

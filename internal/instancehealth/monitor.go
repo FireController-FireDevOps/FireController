@@ -103,16 +103,17 @@ func (m *Monitor) Check(ctx context.Context) error {
 			return err
 		}
 		all := append([]finding{local, stuck, {kind: "unclean_restart", ok: true, resolveAfter: uncleanResolveAfter}}, findings...)
+		// Reported issues are not re-observed here. Escalate them by age
+		// before reconciliation selects due reminders.
+		if _, err = tx.ExecContext(ctx, `UPDATE instance_health_issues SET severity='critical' WHERE state='open' AND severity='warning' AND kind IN ('wake_failed','wake_stuck','controller_fault') AND first_seen_at<=?`, stamp(now.Add(-reportEscalate))); err != nil {
+			return err
+		}
 		if err = reconcile(ctx, tx, now, all); err != nil {
 			return err
 		}
 		// A running or temporarily unavailable backup report can retain an open
 		// warning without re-observing it. Escalate the retained issue by age.
 		if _, err = tx.ExecContext(ctx, `UPDATE instance_health_issues SET severity='critical' WHERE state='open' AND severity='warning' AND kind IN ('backup_local','backup_offsite') AND first_seen_at<=?`, stamp(now.Add(-backupEscalate))); err != nil {
-			return err
-		}
-		// Reported issues are not re-observed here; escalate them by age.
-		if _, err = tx.ExecContext(ctx, `UPDATE instance_health_issues SET severity='critical' WHERE state='open' AND severity='warning' AND kind IN ('wake_failed','wake_stuck','controller_fault') AND first_seen_at<=?`, stamp(now.Add(-reportEscalate))); err != nil {
 			return err
 		}
 		return pruneResolved(ctx, tx, now)
