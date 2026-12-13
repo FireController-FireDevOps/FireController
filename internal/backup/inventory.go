@@ -796,10 +796,10 @@ func validateSchemaMode(ctx context.Context, db sqlReader, allowInactive, histor
 			return nil, inboxSchemaInventoryError(ctx, err, versions["inbox"])
 		}
 	}
-	// An absent Inbox must leave its creation witness namespace available.
+	// An absent Inbox must leave its object and witness namespace available.
 	if versions["inbox"] == 0 {
 		if err := inbox.ValidateUninstalledSchema(ctx, db); err != nil {
-			return nil, schemaInventoryError(ctx)
+			return nil, inboxSchemaInventoryError(ctx, err, versions["inbox"])
 		}
 	}
 	if versions["project_handles"] > 0 {
@@ -3309,7 +3309,7 @@ func validatedSchemaInventoryError(ctx context.Context, err error) error {
 }
 
 func inboxSchemaInventoryError(ctx context.Context, err error, version int) error {
-	if version == inbox.WorkerCreationSchemaVersion && inbox.IsSnapshotReadUnavailable(err) {
+	if (version == 0 || version == inbox.WorkerCreationSchemaVersion) && inbox.IsSnapshotReadUnavailable(err) {
 		return unavailable()
 	}
 	return schemaInventoryError(ctx)
