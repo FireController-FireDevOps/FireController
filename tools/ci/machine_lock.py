@@ -41,16 +41,35 @@ def disabled():
     return os.environ.get("CI", "").lower() == "true" or os.environ.get(ENV_SWITCH, "").lower() == "off"
 
 
+def _parent_pid(pid):
+    if sys.platform == "darwin":
+        # macOS does not have procfs. Query the kernel's parent PID through
+        # the system ps, not through PATH or another inherited environment value.
+        try:
+            parent = subprocess.run(
+                ["/bin/ps", "-o", "ppid=", "-p", str(pid)],
+                check=True, capture_output=True, text=True, timeout=2,
+            ).stdout.strip()
+            return int(parent) if parent.isascii() and parent.isdecimal() else 0
+        except (OSError, subprocess.SubprocessError, ValueError):
+            return 0
+    try:
+        stat = Path(f"/proc/{pid}/stat").read_text()
+        return int(stat[stat.rindex(")") + 2:].split()[1])
+    except (OSError, ValueError, IndexError):
+        return 0
+
+
 def _ancestors():
     pid, seen = os.getpid(), set()
     while pid > 1 and pid not in seen:
         seen.add(pid)
-        try:
-            stat = Path(f"/proc/{pid}/stat").read_text()
-        except OSError:
-            break
-        pid = int(stat[stat.rindex(")") + 2:].split()[1])
+        pid = _parent_pid(pid)
     return seen
+
+
+def _metadata_path(path):
+    return path.with_name(path.name + ".json")
 
 
 def _inherited(path):
@@ -78,7 +97,7 @@ def held(label, out=sys.stderr):
         yield
         return
     path.parent.mkdir(parents=True, exist_ok=True)
-    meta = path.with_suffix(".json")
+    meta = _metadata_path(path)
     with open(path, "a+") as handle:
         try:
             fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -116,7 +135,7 @@ def held(label, out=sys.stderr):
 def main(argv):
     if argv[:1] == ["status"]:
         path = lock_path()
-        meta = path.with_suffix(".json")
+        meta = _metadata_path(path)
         with open(path, "a+") if path.parent.exists() else contextlib.nullcontext() as handle:
             if handle is None:
                 print("free")
