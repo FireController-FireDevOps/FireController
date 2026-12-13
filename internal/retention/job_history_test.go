@@ -151,6 +151,9 @@ func TestJobHistoryPassDryRunAndIdempotence(t *testing.T) {
 		fields, values := "project_id,"+spec.owner+","+spec.revision+","+spec.timestamp, "'one','owner',n,?"
 		if spec.table == "job_progress_history" {
 			columns += ", sequence INTEGER PRIMARY KEY"
+		} else {
+			// Match the production key used to seek newer owning revisions.
+			columns += fmt.Sprintf(", PRIMARY KEY (project_id, %s, %s)", spec.owner, spec.revision)
 		}
 		db := store.DB()
 		if _, err := db.ExecContext(ctx, "DROP TABLE IF EXISTS "+spec.table+"; CREATE TABLE "+spec.table+"("+columns+")"); err != nil {
