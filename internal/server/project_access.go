@@ -330,14 +330,19 @@ func (a *api) labelCredential(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var request struct {
-		Label string `json:"label"`
+		Label *string `json:"label"`
 	}
 	if err = core.ReadJSON(w, r, &request); err != nil {
 		core.WriteError(w, err)
 		return
 	}
-	if request.Label != "" && (!boundedText(request.Label, 80) || strings.IndexFunc(request.Label, unicode.IsControl) >= 0) {
-		core.WriteError(w, core.Fail("validation_failed", "Use a label of 1-80 characters without surrounding spaces, or an empty label to clear it.", 400))
+	if request.Label == nil {
+		core.WriteError(w, core.Fail("validation_failed", "Provide a label string; use an empty string to clear it.", 400))
+		return
+	}
+	label := *request.Label
+	if label != "" && (!boundedText(label, 80) || strings.IndexFunc(label, unicode.IsControl) >= 0) {
+		core.WriteError(w, core.Fail("validation_failed", "Use a label of 1-80 UTF-8 bytes without control characters or surrounding whitespace, or an empty label to clear it.", 400))
 		return
 	}
 	k, err := key(r)
@@ -347,17 +352,29 @@ func (a *api) labelCredential(w http.ResponseWriter, r *http.Request) {
 	}
 	id := r.PathValue("credential_id")
 	result, err := a.store.Mutate(r.Context(), scope, core.Mutation{Operation: "credentials.label", Target: id, Key: k, Request: request}, func(ctx context.Context, tx *sql.Tx) (any, error) {
-		var granted bool
-		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM grants g JOIN credentials c ON c.id=g.credential_id WHERE g.credential_id=? AND g.project_id=? AND g.can_read=1 AND c.revoked=0 AND c.is_admin=0)`, id, scope.ProjectID).Scan(&granted); err != nil {
-			return nil, err
-		}
-		if !granted {
+		var current string
+		err := tx.QueryRowContext(ctx, `SELECT COALESCE(l.label,'')
+			FROM grants g JOIN credentials c ON c.id=g.credential_id
+			LEFT JOIN credential_labels l ON l.credential_id=c.id
+			WHERE g.credential_id=? AND g.project_id=? AND g.can_read=1 AND c.revoked=0 AND c.is_admin=0`,
+			id, scope.ProjectID).Scan(&current)
+		if errors.Is(err, sql.ErrNoRows) {
 			return nil, core.Fail("not_found", "The active credential grant is unavailable in this project.", 404)
 		}
-		if request.Label == "" {
+		if err != nil {
+			return nil, err
+		}
+		if current == label {
+			receipt := map[string]any{"id": id, "outcome": "unchanged"}
+			if label != "" {
+				receipt["label"] = label
+			}
+			return receipt, nil
+		}
+		if label == "" {
 			_, err = tx.ExecContext(ctx, `DELETE FROM credential_labels WHERE credential_id=?`, id)
 		} else {
-			_, err = tx.ExecContext(ctx, `INSERT INTO credential_labels(credential_id,label,updated_at,actor_id) VALUES(?,?,?,?) ON CONFLICT(credential_id) DO UPDATE SET label=excluded.label,updated_at=excluded.updated_at,actor_id=excluded.actor_id`, id, request.Label, time.Now().UTC().Format(time.RFC3339Nano), scope.PrincipalID)
+			_, err = tx.ExecContext(ctx, `INSERT INTO credential_labels(credential_id,label,updated_at,actor_id) VALUES(?,?,?,?) ON CONFLICT(credential_id) DO UPDATE SET label=excluded.label,updated_at=excluded.updated_at,actor_id=excluded.actor_id`, id, label, time.Now().UTC().Format(time.RFC3339Nano), scope.PrincipalID)
 		}
 		if err != nil {
 			return nil, err
@@ -366,10 +383,10 @@ func (a *api) labelCredential(w http.ResponseWriter, r *http.Request) {
 			return nil, err
 		}
 		receipt := map[string]any{"id": id, "outcome": "labeled"}
-		if request.Label == "" {
+		if label == "" {
 			receipt["outcome"] = "cleared"
 		} else {
-			receipt["label"] = request.Label
+			receipt["label"] = label
 		}
 		return receipt, nil
 	})

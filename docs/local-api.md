@@ -152,6 +152,8 @@ Native CLI and MCP offer policy read/configuration, execution configuration, wor
 
 The browser’s project-management ceiling intersects the encrypted initial management grant with current grants. The browser transport allowlist does not register a handler or waive that handler’s project permission and transaction guards.
 
+`PUT /api/v1/projects/{project_id}/credentials/{credential_id}/label` sets a display-only label on an active non-administrator grant. Project management and an idempotency key are required. The request requires a non-null `label` string: up to 80 UTF-8 bytes without control characters or surrounding whitespace, or `{"label":""}` to clear. The label is shared by that credential across its projects and does not grant access. A fresh request that matches the current label returns `unchanged` without updating the label or recording a label event; exact-key retries return the original receipt.
+
 ### Connector credential mutations
 
 Add optional `connector_worker_id` to the project credential grant to bind the credential to an active worker in the selected project. Use `"*"` only for an all-active-workers binding, including workers added later. With the field omitted, the grant is not a connector grant. The receipt includes the selected `connector_worker_id` when supplied.
