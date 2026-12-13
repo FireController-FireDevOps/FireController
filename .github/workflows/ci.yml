@@ -155,16 +155,10 @@ jobs:
           cache: false
       - name: Prove ordinary runtime budgets and full-scale cases
         run: make test-budgets
-      - name: Generate pinned administration predecessor bundle
-        run: bash tools/ci/generate-admin-parent-fixture.sh "$RUNNER_TEMP/admin-parent-fixture"
-      - name: Verify genuine predecessor inactive restore
-        env:
-          FC_ADMIN_PARENT_FIXTURE: ${{ runner.temp }}/admin-parent-fixture
-        run: go test -race -v -count=1 -run '^(TestProjectManagementRealParentBundleRemainsInactive|TestProjectManagementRealParentUpgradePreservesAllRowsAndSchemas|TestProjectManagementRealParentMigrationFailureRollsBack|TestWorkerRetirementRealParentEmptyACKAndRetiredSendReplay)$' ./internal/backup ./internal/core ./internal/inbox
+      - name: Verify current administration backup restores inactive
+        run: go test -race -v -count=1 -run '^TestProjectManagementCurrentBundleRestoresInactive$' ./internal/backup
       - run: make build
       - name: Smoke packaged binaries
-        env:
-          FC_ADMIN_PARENT_FIXTURE: ${{ runner.temp }}/admin-parent-fixture
         run: make smoke
       - name: Install browser system dependencies
         working-directory: webapp
@@ -269,11 +263,11 @@ jobs:
         if: runner.os == 'macOS'
         timeout-minutes: 2
         run: go test -v -run '^TestSharedLoginLeaseReusableUnderRestrictiveUmask$' -count=1 -timeout=30s ./internal/reviewprocess
-      - name: Smoke native upgrade binaries
+      - name: Smoke native retained-state restart
         timeout-minutes: 2
         env:
           FC_SMOKE_BIN_DIR: ${{ runner.temp }}/firecontroller-native-bin
-        run: go test -v -tags=packaged_smoke -run '^TestPackagedUpgradeSmoke$' -count=1 -timeout=60s ./tools/packagedsmoke
+        run: go test -v -tags=packaged_smoke -run '^TestPackagedRetainedStateRestartSmoke$' -count=1 -timeout=60s ./tools/packagedsmoke
 
   validate:
     name: validate

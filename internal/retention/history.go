@@ -422,12 +422,16 @@ func pruneQueueMembershipVersions(ctx context.Context, p *pass, refs historyRefe
 	where := `review_queue_versions.project_id=? AND NOT EXISTS(
  SELECT 1 FROM review_queue_snapshots q WHERE ` + sameVersion + retainedSnapshot + ")"
 
+	args := []any{project}
 	if execution {
-		where += ` AND NOT EXISTS (SELECT 1 FROM review_execution_config c
- WHERE c.project_id=review_queue_versions.project_id
- AND (CASE WHEN json_valid(c.body_json) THEN json_extract(c.body_json,'$.queue') END)=review_queue_versions.id)`
+		// An uncorrelated set scans retained configurations once per batch.
+		// NULL is not a reference; the empty substitute cannot be a version ID.
+		where += ` AND review_queue_versions.id NOT IN (
+ SELECT COALESCE(CAST(CASE WHEN json_valid(c.body_json) THEN json_extract(c.body_json,'$.queue') END AS TEXT),'')
+ FROM review_execution_config c WHERE c.project_id=?)`
+		args = append(args, project)
 	}
-	return p.delete(ctx, "review_queue_versions", where, project)
+	return p.delete(ctx, "review_queue_versions", where, args...)
 }
 
 func pruneReviewProjections(ctx context.Context, p *pass, project string, floor int64) error {
