@@ -750,9 +750,9 @@ func validateSchemaMode(ctx context.Context, db sqlReader, allowInactive, histor
 			return nil, validatedSchemaInventoryError(ctx, err)
 		}
 	} else {
-		// Current Reviews views and topology depend on the queue namespace.
-		// Older retained layouts can still be inspected without that domain.
-		if versions["reviews"] == reviews.ReviewRetirementOwnershipSchemaVersion {
+		// Both retained v17 and current v18 derive selection from the queue.
+		// Older layouts with stored selection do not require this namespace.
+		if versions["reviews"] >= reviews.ReviewTopologySchemaVersion {
 			return nil, invalid()
 		}
 		if err := reviews.ValidateAbsentQueueMembershipSchema(ctx, db); err != nil {

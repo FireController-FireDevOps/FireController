@@ -68,6 +68,21 @@ func TestConnectorEventsCreationAndRefreshBackup(t *testing.T) {
 	if err != nil || recreated.ID != first.ID || recreated.CreationID == "" || recreated.Key() == first.Key() || recreated.After != nextHead {
 		t.Fatalf("ordinary recreation: retained public ID=%v new creation=%v position=%d err=%v", recreated.ID == first.ID, recreated.CreationID != "" && recreated.Key() != first.Key(), recreated.After, err)
 	}
+	expiring := sub
+	expiring.ExpiresAt = time.Now().Add(-time.Second)
+	expired, err := f.store.SaveConnectorEventSubscription(ctx, expiring, target)
+	if err != nil || expired.Key() != recreated.Key() {
+		t.Fatalf("ordinary expiry retained current creation before restart: matched=%t error=%v", expired.Key() == recreated.Key(), err)
+	}
+	f.request(t, "POST", "/api/v1/projects/"+f.project+"/jobs", map[string]any{"title": "Ordinary event after subscription expiry", "status": "active"})
+	var expiryHead int64
+	if err := f.store.DB().QueryRowContext(ctx, "SELECT coalesce(max(sequence),0) FROM events WHERE project_id=?", f.project).Scan(&expiryHead); err != nil || expiryHead <= nextHead {
+		t.Fatalf("ordinary event after expiry: head=%d error=%v", expiryHead, err)
+	}
+	recreated, err = f.store.SaveConnectorEventSubscription(ctx, sub, target)
+	if err != nil || recreated.Key() == expired.Key() || recreated.After != expiryHead || recreated.PreviousSecret != "" {
+		t.Fatalf("resubscribe after expiry did not start at current head: fresh=%t head=%d error=%v", recreated.Key() != expired.Key(), recreated.After, err)
+	}
 	current, ok, err := f.store.ConnectorEventSubscription(ctx, recreated.Key())
 	if err != nil || !ok {
 		t.Fatalf("read current creation: present=%v err=%v", ok, err)
@@ -108,7 +123,7 @@ func TestConnectorEventsCreationAndRefreshBackup(t *testing.T) {
 	defer db.Close()
 	var key core.ConnectorEventKey
 	var after int64
-	if err := db.QueryRowContext(ctx, "SELECT credential_id,id,creation_id,after_sequence FROM connector_event_subscriptions").Scan(&key.CredentialID, &key.ID, &key.CreationID, &after); err != nil || key != recreated.Key() || after != nextHead {
+	if err := db.QueryRowContext(ctx, "SELECT credential_id,id,creation_id,after_sequence FROM connector_event_subscriptions").Scan(&key.CredentialID, &key.ID, &key.CreationID, &after); err != nil || key != recreated.Key() || after != expiryHead {
 		t.Fatalf("inactive backup did not retain creation and cursor: matched=%v after=%d err=%v", key == recreated.Key(), after, err)
 	}
 }

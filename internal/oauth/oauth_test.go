@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/benhook1013/FireController/internal/core"
 )
@@ -490,5 +491,53 @@ func TestConnectedAppsUseCurrentManagementNotTheFrozenSignIn(t *testing.T) {
 	r.AddCookie(f.cookie)
 	if w := f.do(r); w.Code != 200 {
 		t.Fatalf("disconnect: %d %s", w.Code, w.Body.String())
+	}
+}
+
+func TestRedirectWithPreservesCallbackQuerySpelling(t *testing.T) {
+	const original = "https://client.example/callback?z=two%20words&a=%2f&z=second"
+	server := &Server{issuer: "https://controller.example"}
+	if !validRedirect(original) {
+		t.Fatal("ordinary registered query was rejected")
+	}
+	redirect := server.redirectWith(authorizationRequest{redirectURI: original, state: "selection"}, url.Values{"code": {"example"}})
+	const want = original + "&code=example&iss=https%3A%2F%2Fcontroller.example&state=selection"
+	if redirect != want {
+		t.Fatalf("callback URL = %q, want %q", redirect, want)
+	}
+}
+
+// A live access token remains visible and manager-revocable after its
+// refresh token naturally ages out. The audit records the disconnecting actor.
+func TestConnectedAppsKeepsLiveAccessVisibleAndRecordsManager(t *testing.T) {
+	f := newFixture(t)
+	client := f.register(`{"redirect_uris":["https://client.test/cb"],"token_endpoint_auth_method":"none","client_name":"Synthetic"}`)["client_id"].(string)
+	code := redirectParams(t, f.decide(authorizeQuery(client, nil), "approve", `[{"project_id":"managed","worker_id":"agent","access":"write"}]`, true)).Get("code")
+	decode(t, f.token(url.Values{"grant_type": {"authorization_code"}, "code": {code}, "client_id": {client}, "code_verifier": {verifier}}))
+	if _, err := f.store.DB().ExecContext(t.Context(), "UPDATE oauth_grants SET refresh_expires_at=?", core.ReceiptTimestamp(time.Now().Add(-time.Second))); err != nil {
+		t.Fatal(err)
+	}
+	list := httptest.NewRequest(http.MethodGet, origin+"/api/v1/oauth/apps", nil)
+	list.AddCookie(f.cookie)
+	apps := decode(t, f.do(list))["apps"].([]any)
+	if len(apps) != 1 {
+		t.Fatalf("expected the grant to remain connected, got %d", len(apps))
+	}
+	id := apps[0].(map[string]any)["id"].(string)
+	edit := httptest.NewRequest(http.MethodPut, origin+"/api/v1/oauth/apps/"+id+"/projects/managed/workers", strings.NewReader(`{"all":true}`))
+	edit.Header.Set("Origin", origin)
+	edit.AddCookie(f.cookie)
+	if w := f.do(edit); w.Code != http.StatusOK {
+		t.Fatalf("authorized worker edit: %d %s", w.Code, w.Body.String())
+	}
+	remove := httptest.NewRequest(http.MethodDelete, origin+"/api/v1/oauth/apps/"+id, nil)
+	remove.Header.Set("Origin", origin)
+	remove.AddCookie(f.cookie)
+	if w := f.do(remove); w.Code != http.StatusOK {
+		t.Fatalf("disconnect: %d %s", w.Code, w.Body.String())
+	}
+	var actor string
+	if err := f.store.DB().QueryRowContext(t.Context(), "SELECT actor_id FROM events WHERE event_type='credentials.revoked' AND project_id='managed'").Scan(&actor); err != nil || actor != "human-principal" {
+		t.Fatalf("disconnect audit did not identify the signed-in manager: %v", err)
 	}
 }

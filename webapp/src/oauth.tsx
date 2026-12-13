@@ -32,7 +32,7 @@ type ConnectedApp = {
     worker_ids: string[];
     worker_names: string[];
     available_workers?: Worker[];
-    access: 'read' | 'write';
+    access: 'none' | 'read' | 'write';
   }[];
 };
 type Choice = { selected: boolean; all: boolean; workers: string[]; access: 'read' | 'write' };
@@ -357,11 +357,13 @@ type AppProject = ConnectedApp['projects'][number];
 function AppProjectWorkers({
   app,
   project,
+  awaitingRefresh,
   onChanged,
   onFailure,
 }: {
   app: ConnectedApp;
   project: AppProject;
+  awaitingRefresh: boolean;
   onChanged: () => void;
   onFailure: (error: PageError) => void;
 }) {
@@ -370,6 +372,7 @@ function AppProjectWorkers({
   const [chosen, setChosen] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
   function openEditor() {
+    if (awaitingRefresh) return;
     const draft = workerDraftFromProject(project);
     setAll(draft.all);
     setChosen(draft.chosen);
@@ -377,6 +380,7 @@ function AppProjectWorkers({
   }
   const names = project.all_workers ? 'All workers, including new ones' : [...project.worker_names].sort().join(', ');
   async function save() {
+    if (busy || awaitingRefresh) return;
     setBusy(true);
     try {
       await call(
@@ -396,10 +400,12 @@ function AppProjectWorkers({
       <tr>
         <th scope="row">{project.name}</th>
         <td data-label="Acts as">{names}</td>
-        <td data-label="Access">{project.access === 'write' ? 'Read and write' : 'Read only'}</td>
+        <td data-label="Access">
+          {{ none: 'No access', read: 'Read only', write: 'Read and write' }[project.access]}
+        </td>
         <td>
           {project.available_workers && !editing && (
-            <button type="button" className="link-button" onClick={openEditor}>
+            <button type="button" className="link-button" disabled={awaitingRefresh} onClick={openEditor}>
               Change workers
             </button>
           )}
@@ -413,13 +419,13 @@ function AppProjectWorkers({
                 workers={project.available_workers}
                 all={all}
                 chosen={chosen}
-                disabled={busy}
+                disabled={busy || awaitingRefresh}
                 onChange={(nextAll, nextWorkers) => {
                   setAll(nextAll);
                   setChosen(nextWorkers);
                 }}
               />
-              <button type="button" disabled={busy || (!all && chosen.length === 0)} onClick={() => void save()}>
+              <button type="button" disabled={busy || awaitingRefresh || (!all && chosen.length === 0)} onClick={() => void save()}>
                 {busy ? 'Saving…' : 'Save'}
               </button>{' '}
               <button
@@ -442,6 +448,7 @@ export function ConnectedApps() {
   const [first, setFirst] = useState(true);
   const [nextCursor, setNextCursor] = useState('');
   const [loading, setLoading] = useState(false);
+  const [refreshRequired, setRefreshRequired] = useState(false);
   const pageCursor = useRef('');
   const [failure, setFailure] = useState<PageError>();
   const [busy, setBusy] = useState('');
@@ -458,6 +465,7 @@ export function ConnectedApps() {
         setFirst(cursor === '');
         setNextCursor(value.cursor ?? '');
         setApps(value.apps);
+        setRefreshRequired(false);
         setLoading(false);
       },
       (error) => {
@@ -473,6 +481,12 @@ export function ConnectedApps() {
     );
   }, []);
   const load = useCallback(() => loadPage(pageCursor.current), [loadPage]);
+  function refreshAfterMutation() {
+    // This starts a new read generation before an earlier page can replace
+    // the committed change. Keep edits disabled until a fresh page arrives.
+    setRefreshRequired(true);
+    load();
+  }
   useEffect(() => {
     const pending = reload.current;
     load();
@@ -485,6 +499,7 @@ export function ConnectedApps() {
     try {
       await call(`/api/v1/oauth/apps/${encodeURIComponent(app.id)}`, { method: 'DELETE' });
       setApps((previous) => previous?.filter((entry) => entry.id !== app.id));
+      refreshAfterMutation();
     } catch (error) {
       setFailure(error as PageError);
     } finally {
@@ -505,6 +520,12 @@ export function ConnectedApps() {
         {failure && (
           <div className="notice" role="alert">
             {failure.message}
+            {refreshRequired && (
+              <>
+                {' '}
+                <button type="button" disabled={loading} onClick={load}>Retry refresh</button>
+              </>
+            )}
           </div>
         )}
         {!apps ? (
@@ -520,7 +541,7 @@ export function ConnectedApps() {
                     <strong>{app.client_name}</strong> <small className="muted">returns to {app.redirect_host}</small>
                   </span>
                   {app.can_disconnect ? (
-                    <button type="button" disabled={loading || busy !== ''} onClick={() => void disconnect(app)}>
+                    <button type="button" disabled={loading || refreshRequired || busy !== ''} onClick={() => void disconnect(app)}>
                       {busy === app.id ? 'Disconnecting…' : 'Disconnect'}
                     </button>
                   ) : (
@@ -544,7 +565,8 @@ export function ConnectedApps() {
                         key={project.project_id}
                         app={app}
                         project={project}
-                        onChanged={load}
+                        awaitingRefresh={loading || refreshRequired}
+                        onChanged={refreshAfterMutation}
                         onFailure={setFailure}
                       />
                     ))}

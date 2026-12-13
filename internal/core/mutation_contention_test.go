@@ -495,7 +495,7 @@ func TestLocalMutationDeadlineKeepsExactRetiredConnectorRecoverySignal(t *testin
 	scope := Scope{connector: true, WorkerID: "worker"}
 	mutation := Mutation{Operation: "workers.retire", Target: scope.WorkerID}
 	unrelated := Fail("unauthorized", "Not authorized.", 401)
-	denied := &retiredConnectorBindingRefusal{unrelated}
+	denied := &retiredConnectorBindingRefusal{error: unrelated}
 	parent := context.Background()
 	if !recoverableRetiredConnectorRefusal(parent, now, scope, mutation, denied, context.DeadlineExceeded) {
 		t.Fatal("exact retirement denial was hidden by an expired local budget")
@@ -970,7 +970,7 @@ func TestMutateDeadlinePermitsExactRetirementReceiptRecovery(t *testing.T) {
 		if len(reply) != 0 || !IsRetiredConnectorBindingRefusal(err) || !errors.As(err, &failure) || failure.Code != "unauthorized" || parent.Err() != nil || time.Since(start) != writeTimeout {
 			t.Fatalf("retirement denial did not survive the local budget: %v, caller=%v elapsed=%v", err, parent.Err(), time.Since(start))
 		}
-		recovered, err := s.ReplayRetiredConnectorRetirement(req, m.Key)
+		recovered, err := s.ReplayRetiredConnectorRetirement(req, err, m.Key)
 		if err != nil || !bytes.Equal(first, recovered) {
 			t.Fatalf("exact first receipt was not recoverable: %v", err)
 		}
@@ -1040,7 +1040,7 @@ func TestMutateDeadlinePermitsExactRetiredWorkerPauseReceiptRecovery(t *testing.
 		if len(reply) != 0 || !IsRetiredConnectorBindingRefusal(err) || !errors.As(err, &failure) || failure.Code != "unauthorized" || parent.Err() != nil || time.Since(start) != writeTimeout {
 			t.Fatalf("pause denial did not survive the local budget: %v, caller=%v elapsed=%v", err, parent.Err(), time.Since(start))
 		}
-		recovered, err := s.ReplayRetiredConnectorWorkerPause(req, m.Key, request, &request.ExpectedRevision)
+		recovered, err := s.ReplayRetiredConnectorWorkerPause(req, err, m.Key, request, &request.ExpectedRevision)
 		if err != nil || !bytes.Equal(first, recovered) {
 			t.Fatalf("exact pause receipt was not recoverable: %v", err)
 		}

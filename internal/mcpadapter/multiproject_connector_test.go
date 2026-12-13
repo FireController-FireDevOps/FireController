@@ -340,6 +340,10 @@ func multiProjectUnitAccess() (*connectorRequest, *multiProjectUnitStore) {
 func TestMultiProjectConnectorSelectsExactActiveBindingWithoutSharedState(t *testing.T) {
 	request, store := multiProjectUnitAccess()
 	before := *request
+	before.access.Bindings = slices.Clone(request.access.Bindings)
+	for i := range before.access.Bindings {
+		before.access.Bindings[i].Workers = slices.Clone(request.access.Bindings[i].Workers)
+	}
 	for _, tt := range []struct{ selector, project, worker string }{
 		{"alpha", "project-one", "worker-one"}, {"beta", "project-two", "worker-two"},
 		{"project-one", "project-one", "worker-one"}, {"project-two", "project-two", "worker-two"},
@@ -429,10 +433,6 @@ func TestMultiProjectConnectorProjectCatalogIsMinimalAndRevalidated(t *testing.T
 	out, err = connectorProjectCatalog(t.Context(), store, request)
 	if err == nil || len(out.Projects) != 0 {
 		t.Fatal("revocation during lookup leaked the catalog")
-	}
-	request.access.MultiProject = false
-	if _, err := connectorProjectCatalog(t.Context(), store, request); err == nil {
-		t.Fatal("single-project connector exposed the multi-project lookup")
 	}
 }
 

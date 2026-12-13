@@ -112,6 +112,7 @@ func (access ConnectorAccess) SameRoster(other ConnectorAccess) bool {
 func (s *Store) CurrentConnectorAccess(ctx context.Context, token string) (ConnectorAccess, error) {
 	return s.connectorAccess(ctx, token)
 }
+
 // ExpectedIdentity returns the request-local compare-only precondition for
 // this admitted connector. It must never be returned in tool discovery.
 func (a ConnectorAccess) ExpectedIdentity() string { return a.expectedIdentity }
@@ -129,7 +130,11 @@ func invalidBearer() error {
 // retiredConnectorBindingRefusal keeps the public bearer challenge unchanged
 // while letting an explicitly recoverable handler distinguish a retired
 // binding from a revoked, missing or otherwise unusable credential.
-type retiredConnectorBindingRefusal struct{ error }
+type retiredConnectorBindingRefusal struct {
+	error
+	identity            nativeBearerIdentity
+	projectID, workerID string
+}
 
 func (e *retiredConnectorBindingRefusal) Unwrap() error { return e.error }
 
@@ -197,7 +202,7 @@ func currentConnectorAccess(ctx context.Context, q querier, c bearerCredential, 
 		return ConnectorBinding{}, storageError(err)
 	}
 	if retired {
-		return ConnectorBinding{}, &retiredConnectorBindingRefusal{invalidBearer()}
+		return ConnectorBinding{}, &retiredConnectorBindingRefusal{error: invalidBearer()}
 	}
 	return binding, nil
 }

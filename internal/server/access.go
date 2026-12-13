@@ -82,6 +82,13 @@ func createGrantCredential(ctx context.Context, tx *sql.Tx, digest string) (id, 
 	if !errors.Is(err, sql.ErrNoRows) {
 		return "", "", err
 	}
+	used, err := core.RetainedOAuthAccessDigestExists(ctx, tx, digest)
+	if err != nil {
+		return "", "", err
+	}
+	if used {
+		return "", "", core.Fail("credential_already_configured", "Use a distinct client credential for a new grant.", 409)
+	}
 	id, principal = core.NewID("credential"), core.NewID("principal")
 	_, err = tx.ExecContext(ctx, "INSERT INTO credentials(id,principal_id,token_sha256,is_admin,revoked) VALUES(?,?,?,0,0)", id, principal, digest)
 	return id, principal, err

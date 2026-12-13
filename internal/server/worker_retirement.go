@@ -118,7 +118,7 @@ func (a *api) retireWorker(w http.ResponseWriter, r *http.Request) {
 			core.WriteError(w, scopeErr)
 			return
 		}
-		if _, err = a.store.ReplayRetiredConnectorRetirement(r, k); err != nil {
+		if _, err = a.store.ReplayRetiredConnectorRetirement(r, scopeErr, k); err != nil {
 			if retirementAuthorizationFailed(err) {
 				err = scopeErr
 			}
@@ -147,7 +147,7 @@ func (a *api) retireWorker(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	recoverReceipt := func(req *http.Request, original error) {
-		result, err := a.store.ReplayRetiredConnectorRetirement(req, k)
+		result, err := a.store.ReplayRetiredConnectorRetirement(req, original, k)
 		if retirementAuthorizationFailed(err) {
 			err = original
 		}

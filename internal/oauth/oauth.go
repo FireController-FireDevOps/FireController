@@ -183,6 +183,16 @@ func validRedirect(raw string) bool {
 	if err != nil || u.Fragment != "" || strings.Contains(raw, "#") || u.User != nil {
 		return false
 	}
+	// Callbacks cannot predeclare fields owned by an authorization response.
+	query, err := url.ParseQuery(u.RawQuery)
+	if err != nil {
+		return false
+	}
+	for _, key := range []string{"code", "error", "error_description", "error_uri", "state", "iss"} {
+		if query.Has(key) {
+			return false
+		}
+	}
 	switch u.Scheme {
 	case "https":
 		return u.Host != "" && u.Opaque == ""
@@ -286,7 +296,7 @@ func (s *Server) registerClient(w http.ResponseWriter, r *http.Request) {
 	}
 	for _, uri := range body.RedirectURIs {
 		if !validRedirect(uri) {
-			oauthError(w, 400, "invalid_redirect_uri", "Redirect URIs must use HTTPS, loopback HTTP or a private-use scheme, without a fragment.")
+			oauthError(w, 400, "invalid_redirect_uri", "Redirect URIs must use HTTPS, loopback HTTP or a private-use scheme, without a fragment or OAuth response parameters.")
 			return
 		}
 	}
@@ -412,15 +422,15 @@ func (s *Server) parseAuthorization(ctx context.Context, q url.Values) (authoriz
 
 func (s *Server) redirectWith(req authorizationRequest, values url.Values) string {
 	u, _ := url.Parse(req.redirectURI)
-	q := u.Query()
-	for key, value := range values {
-		q[key] = value
-	}
 	if req.state != "" {
-		q.Set("state", req.state)
+		values.Set("state", req.state)
 	}
-	q.Set("iss", s.issuer)
-	u.RawQuery = q.Encode()
+	values.Set("iss", s.issuer)
+	// Keep the registered query's byte spelling and ordering intact.
+	if u.RawQuery != "" && !strings.HasSuffix(u.RawQuery, "&") {
+		u.RawQuery += "&"
+	}
+	u.RawQuery += values.Encode()
 	return u.String()
 }
 

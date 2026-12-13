@@ -40,6 +40,7 @@ const (
 	eventMinTTL            = time.Hour
 	eventPausedRecheck     = time.Minute
 	eventIdleRecheck       = 10 * time.Minute
+	eventUnwatchedRecheck  = 20 * time.Second
 	eventVerificationTTL   = 24 * time.Hour
 	eventVerificationLimit = 1024
 	eventStorageRetry      = 30 * time.Second
@@ -408,6 +409,13 @@ func pendingEventPage(items []core.ConnectorAttention, worker string) (pending [
 	return pending, len(items) >= eventPageLimit
 }
 
+func eventIdleDelay(hints <-chan struct{}) time.Duration {
+	if hints == nil {
+		return eventUnwatchedRecheck
+	}
+	return eventIdleRecheck
+}
+
 // run waits for attention, coalesces a burst like the local wake helper
 // (20 s of quiet, at most 60 s, deliveries at least 2 minutes apart) and
 // delivers one event per burst.
@@ -482,7 +490,7 @@ func (d *eventDispatcher) run(ctx context.Context, key core.ConnectorEventKey) {
 			case <-ctx.Done():
 				return
 			case <-hints:
-			case <-time.After(eventIdleRecheck):
+			case <-time.After(eventIdleDelay(hints)):
 			}
 			continue
 		}
@@ -697,11 +705,18 @@ func (d *eventDispatcher) send(ctx context.Context, callback string, secrets []s
 	if err != nil {
 		return 0, err
 	}
+	return eventCallbackResponse(result, response)
+}
+
+func eventCallbackResponse(result *http.Response, response *[]byte) (int, error) {
 	defer result.Body.Close()
-	data, err := io.ReadAll(io.LimitReader(result.Body, 64<<10))
-	if response != nil {
-		*response = data
+	if response == nil {
+		// Ordinary delivery is acknowledged by status alone. Only the
+		// verification protocol needs the challenge response body.
+		return result.StatusCode, nil
 	}
+	data, err := io.ReadAll(io.LimitReader(result.Body, 64<<10))
+	*response = data
 	return result.StatusCode, err
 }
 

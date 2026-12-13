@@ -169,7 +169,7 @@ func (s *Store) reclaimInactiveOAuthClients(ctx context.Context, tx *sql.Tx, nee
 				return err
 			}
 			for _, g := range grants {
-				if err := s.revokeOAuthGrant(ctx, tx, g[0], g[1]); err != nil {
+				if err := s.revokeOAuthGrant(ctx, tx, g[0], g[1], ""); err != nil {
 					return err
 				}
 				if _, err := tx.ExecContext(ctx, `DELETE FROM oauth_grants WHERE id=? AND client_id=?`, g[0], id); err != nil {
@@ -401,11 +401,12 @@ func (s *Store) verifyOAuthFamilyToken(client, token string) (string, bool) {
 	return oauthGrantPrefix + hex.EncodeToString(raw[:oauthFamilyIDBytes]), true
 }
 
-func insertOAuthAccess(ctx context.Context, tx *sql.Tx, grant, access string, now time.Time) error {
+// insertOAuthAccess persists a digest checked in this transaction before any writes.
+func insertOAuthAccess(ctx context.Context, tx *sql.Tx, grant, accessDigest string, now time.Time) error {
 	if _, err := tx.ExecContext(ctx, `DELETE FROM oauth_access_tokens WHERE expires_at<=?`, ReceiptTimestamp(now)); err != nil {
 		return err
 	}
-	_, err := tx.ExecContext(ctx, `INSERT INTO oauth_access_tokens(token_sha256,grant_id,expires_at) VALUES(?,?,?)`, tokenHash(access), grant, ReceiptTimestamp(now.Add(OAuthAccessTTL)))
+	_, err := tx.ExecContext(ctx, `INSERT INTO oauth_access_tokens(token_sha256,grant_id,expires_at) VALUES(?,?,?)`, accessDigest, grant, ReceiptTimestamp(now.Add(OAuthAccessTTL)))
 	return err
 }
 
@@ -434,11 +435,29 @@ func (s *Store) IssueOAuthGrant(ctx context.Context, approver OAuthApprover, cli
 	err = s.BackgroundWrite(ctx, func(ctx context.Context, tx *sql.Tx) error {
 		for _, selection := range selections {
 			if err := s.authorize(ctx, tx, approver.scope(s, selection.ProjectID), "admin"); err != nil {
-				return Fail("access_denied", "The approving sign-in no longer manages a selected project.", 403)
+				var failure *Error
+				if errors.As(err, &failure) && (failure.Code == "forbidden" || failure.Code == "unauthorized" || failure.Code == "project_archived" || failure.Code == "not_found") {
+					return Fail("access_denied", "The approving sign-in no longer manages a selected project.", 403)
+				}
+				return err
 			}
 		}
+		hiddenDigest, accessDigest := tokenHash(hidden), tokenHash(tokens.Access)
+		if hiddenDigest == accessDigest {
+			return oauthCredentialDigestConflict()
+		}
+		if err := checkOAuthAccessDigestForIssue(ctx, tx, accessDigest); err != nil {
+			return err
+		}
+		used, err := retainedOAuthAccessDigestExists(ctx, tx, hiddenDigest)
+		if err != nil {
+			return err
+		}
+		if used {
+			return oauthCredentialDigestConflict()
+		}
 		id, principal := NewID("credential"), NewID("principal")
-		if _, err := tx.ExecContext(ctx, `INSERT INTO credentials(id,principal_id,token_sha256,is_admin,revoked) VALUES(?,?,?,0,0)`, id, principal, tokenHash(hidden)); err != nil {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO credentials(id,principal_id,token_sha256,is_admin,revoked) VALUES(?,?,?,0,0)`, id, principal, hiddenDigest); err != nil {
 			return err
 		}
 		for _, selection := range selections {
@@ -467,7 +486,7 @@ func (s *Store) IssueOAuthGrant(ctx context.Context, approver OAuthApprover, cli
 			grant, clientID, id, tokenHash(tokens.Refresh), stamp, ReceiptTimestamp(now.Add(OAuthRefreshTTL)), stamp, stamp); err != nil {
 			return err
 		}
-		return insertOAuthAccess(ctx, tx, grant, tokens.Access, now)
+		return insertOAuthAccess(ctx, tx, grant, accessDigest, now)
 	})
 	if err != nil {
 		return OAuthTokens{}, err
@@ -550,7 +569,7 @@ func (s *Store) RefreshOAuthGrant(ctx context.Context, clientID, refresh string)
 		if current != digest {
 			if previous != digest || rotated <= ReceiptTimestamp(now.Add(-oauthRefreshGrace)) {
 				reused = true
-				return s.revokeOAuthGrant(ctx, tx, grant, credential)
+				return s.revokeOAuthGrant(ctx, tx, grant, credential, "")
 			}
 			next, err := s.oauthRefreshSuccessor(grant, clientID, credential, refresh, rotated, false)
 			if err != nil {
@@ -588,11 +607,15 @@ func (s *Store) RefreshOAuthGrant(ctx context.Context, clientID, refresh string)
 		if err != nil {
 			return err
 		}
+		accessDigest := tokenHash(tokens.Access)
+		if err := checkOAuthAccessDigestForIssue(ctx, tx, accessDigest); err != nil {
+			return err
+		}
 		if _, err := tx.ExecContext(ctx, `UPDATE oauth_grants SET refresh_sha256=?,previous_refresh_sha256=?,rotated_at=?,refresh_expires_at=?,last_used_at=? WHERE id=?`,
 			tokenHash(tokens.Refresh), current, stamp, ReceiptTimestamp(now.Add(OAuthRefreshTTL)), stamp, grant); err != nil {
 			return err
 		}
-		return insertOAuthAccess(ctx, tx, grant, tokens.Access, now)
+		return insertOAuthAccess(ctx, tx, grant, accessDigest, now)
 	})
 	if err == nil && reused {
 		err = errOAuthGrant
@@ -604,7 +627,9 @@ func (s *Store) RefreshOAuthGrant(ctx context.Context, clientID, refresh string)
 }
 
 // revokeOAuthGrant ends a grant, its tokens and its connector credential.
-func (s *Store) revokeOAuthGrant(ctx context.Context, tx *sql.Tx, grant, credential string) error {
+// Browser management supplies its actor; token/lifecycle revocation preserves
+// the existing app attribution when there is no authenticated browser actor.
+func (s *Store) revokeOAuthGrant(ctx context.Context, tx *sql.Tx, grant, credential, actor string) error {
 	if _, err := tx.ExecContext(ctx, `UPDATE oauth_grants SET revoked=1 WHERE id=?`, grant); err != nil {
 		return err
 	}
@@ -643,8 +668,11 @@ func (s *Store) revokeOAuthGrant(ctx context.Context, tx *sql.Tx, grant, credent
 	if err != nil {
 		return err
 	}
+	if actor == "" {
+		actor = principal
+	}
 	for _, project := range projects {
-		if err := AppendEvent(ctx, tx, Scope{ProjectID: project, PrincipalID: principal}, "credentials.revoked", credential, 1, map[string]string{"id": credential}); err != nil {
+		if err := AppendEvent(ctx, tx, Scope{ProjectID: project, PrincipalID: actor}, "credentials.revoked", credential, 1, map[string]string{"id": credential}); err != nil {
 			return err
 		}
 	}
@@ -666,7 +694,7 @@ func (s *Store) RevokeOAuthToken(ctx context.Context, clientID, token string) er
 		var grant, credential string
 		err := tx.QueryRowContext(ctx, `SELECT id,credential_id FROM oauth_grants WHERE client_id=? AND ((?='' AND (refresh_sha256=? OR previous_refresh_sha256=?)) OR id=NULLIF(?,''))`, clientID, family, digest, digest, family).Scan(&grant, &credential)
 		if err == nil {
-			return s.revokeOAuthGrant(ctx, tx, grant, credential)
+			return s.revokeOAuthGrant(ctx, tx, grant, credential, "")
 		}
 		if !errors.Is(err, sql.ErrNoRows) {
 			return err
@@ -779,9 +807,28 @@ func (s *Store) canManageOAuthAppProject(ctx context.Context, tx *sql.Tx, approv
 	return true, nil
 }
 
+// Changing workers is a project mutation, unlike disconnecting the whole
+// grant. Intersect the signed ceiling for that project with current authority.
+func (s *Store) canEditOAuthAppWorkers(ctx context.Context, tx *sql.Tx, login BrowserLogin, approver OAuthApprover, project string) (bool, error) {
+	if !browserLoginAllowsOAuthWorkerEdits(login.claims, project) {
+		return false, nil
+	}
+	return s.canManageOAuthAppProject(ctx, tx, approver, project)
+}
+
+func browserLoginAllowsOAuthWorkerEdits(claims browserSessionClaims, project string) bool {
+	if project == claims.ProjectID {
+		return claims.AllowWrites && claims.CanEditPresentation
+	}
+	grants, valid := browserProjectGrants(claims)
+	return valid && slices.ContainsFunc(grants, func(grant browserProjectGrant) bool {
+		return grant.id == project && grant.writes && grant.presentation
+	})
+}
+
 func readOAuthAppProject(ctx context.Context, tx *sql.Tx, credential, projectID string) (OAuthAppProject, error) {
 	project := OAuthAppProject{ProjectID: projectID, WorkerIDs: []string{}, WorkerNames: []string{}}
-	rows, err := tx.QueryContext(ctx, `SELECT COALESCE(h.handle,p.id),p.name,b.worker_id,COALESCE(w.name,b.worker_id),g.can_write
+	rows, err := tx.QueryContext(ctx, `SELECT COALESCE(h.handle,p.id),p.name,b.worker_id,COALESCE(w.name,b.worker_id),g.can_read,g.can_write
 		FROM connector_credentials b JOIN grants g ON (g.credential_id,g.project_id)=(b.credential_id,b.project_id)
 		JOIN projects p ON p.id=b.project_id LEFT JOIN project_handles h ON h.project_id=p.id
 		LEFT JOIN workers w ON (w.project_id,w.id)=(b.project_id,b.worker_id)
@@ -792,13 +839,16 @@ func readOAuthAppProject(ctx context.Context, tx *sql.Tx, credential, projectID 
 	defer rows.Close()
 	for rows.Next() {
 		var workerID, workerName string
-		var write bool
-		if err := rows.Scan(&project.Handle, &project.Name, &workerID, &workerName, &write); err != nil {
+		var read, write bool
+		if err := rows.Scan(&project.Handle, &project.Name, &workerID, &workerName, &read, &write); err != nil {
 			return project, storageError(err)
 		}
-		project.Access = "read"
-		if write {
-			project.Access = "write"
+		project.Access = "none"
+		if read {
+			project.Access = "read"
+			if write {
+				project.Access = "write"
+			}
 		}
 		if workerID == AllWorkers {
 			project.AllWorkers = true
@@ -843,6 +893,12 @@ type OAuthAppsPage struct {
 	Cursor string     `json:"cursor,omitempty"`
 }
 
+// A grant remains connected while either token family can authorize work.
+func oauthAppLiveSQL(param string) string {
+	return `(g.refresh_expires_at>` + param + ` OR EXISTS(
+		SELECT 1 FROM oauth_access_tokens a WHERE a.grant_id=g.id AND a.expires_at>` + param + `))`
+}
+
 // ListOAuthApps pages active visible grants and checks each complete retained
 // binding set. Only currently managed projects have display details. Disconnect
 // requires managing every affected project.
@@ -875,7 +931,7 @@ func (s *Store) ListOAuthApps(r *http.Request, cursor string, limit int) (OAuthA
 			FROM oauth_grants g JOIN oauth_clients c ON c.client_id=g.client_id
 			JOIN credentials cr ON cr.id=g.credential_id AND cr.revoked=0
 			JOIN credentials manager ON manager.token_sha256=?1 AND manager.revoked=0
-			WHERE g.revoked=0 AND g.refresh_expires_at>?2
+			WHERE g.revoked=0 AND `+oauthAppLiveSQL("?2")+`
 			AND (?3='' OR g.created_at<?3 OR (g.created_at=?3 AND g.id>?4))
 			AND NOT EXISTS(SELECT 1 FROM connector_credentials mb WHERE mb.credential_id=manager.id)
 			AND EXISTS(
@@ -931,7 +987,7 @@ func (s *Store) ListOAuthApps(r *http.Request, cursor string, limit int) (OAuthA
 					}
 					managed[projectID] = canManage
 					if canManage {
-						edit, err := s.canManageOAuthAppProject(ctx, tx, approver, projectID)
+						edit, err := s.canEditOAuthAppWorkers(ctx, tx, login, approver, projectID)
 						if err != nil {
 							return err
 						}
@@ -974,7 +1030,7 @@ func readActiveOAuthAppCredential(ctx context.Context, tx *sql.Tx, id string) (s
 	var credential string
 	err := tx.QueryRowContext(ctx, `SELECT g.credential_id FROM oauth_grants g
 		JOIN credentials c ON c.id=g.credential_id AND c.revoked=0
-		WHERE g.id=? AND g.revoked=0 AND g.refresh_expires_at>?`, id, ReceiptTimestamp(time.Now())).Scan(&credential)
+		WHERE g.id=?1 AND g.revoked=0 AND `+oauthAppLiveSQL("?2"), id, ReceiptTimestamp(time.Now())).Scan(&credential)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", unavailableOAuthApp()
 	}
@@ -1016,7 +1072,7 @@ func (s *Store) DisconnectOAuthApp(r *http.Request, id string) error {
 				return unavailableOAuthApp()
 			}
 		}
-		return s.revokeOAuthGrant(ctx, tx, id, credential)
+		return s.revokeOAuthGrant(ctx, tx, id, credential, approver.principal)
 	})
 }
 
@@ -1051,7 +1107,7 @@ func (s *Store) ChangeOAuthAppWorkers(r *http.Request, id, project string, all b
 		if err := s.authorize(ctx, tx, login.scope, "read"); err != nil {
 			return err
 		}
-		allowed, err := s.canManageOAuthAppProject(ctx, tx, approver, project)
+		allowed, err := s.canEditOAuthAppWorkers(ctx, tx, login, approver, project)
 		if err != nil {
 			return err
 		}

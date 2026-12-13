@@ -17,7 +17,7 @@ type workerControlReplacement interface {
 // replaceWorkerControl preserves the same receipt-only policy for worker
 // controls whose connector binding may retire before or during a write.
 func replaceWorkerControl[T workerControlReplacement](store *core.Store, operation string,
-	replay func(*http.Request, string, any, *int64) (json.RawMessage, error),
+	replay func(*http.Request, error, string, any, *int64) (json.RawMessage, error),
 	parse func(http.ResponseWriter, *http.Request) (string, T, error),
 	apply func(context.Context, *sql.Tx, core.Scope, string, T) (any, error),
 ) http.HandlerFunc {
@@ -46,7 +46,7 @@ func replaceWorkerControl[T workerControlReplacement](store *core.Store, operati
 			}
 			// Check receipt existence before reading an untrusted body, then
 			// require the complete typed request to match it before replay.
-			if _, err := replay(r, key, nil, nil); err != nil {
+			if _, err := replay(r, scopeErr, key, nil, nil); err != nil {
 				core.WriteError(w, policyError(scopeErr, err))
 				return
 			}
@@ -68,7 +68,7 @@ func replaceWorkerControl[T workerControlReplacement](store *core.Store, operati
 		}
 		recoverReceipt := func(denial error) {
 			expectedRevision := req.expectedWorkerRevision()
-			result, err := replay(r, key, req, &expectedRevision)
+			result, err := replay(r, denial, key, req, &expectedRevision)
 			if err != nil {
 				core.WriteError(w, policyError(denial, err))
 				return

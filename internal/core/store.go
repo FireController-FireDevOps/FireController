@@ -227,11 +227,6 @@ func (s *Store) initialize(ctx context.Context, dir string) error {
 	if version != 0 && version != BaseSchemaVersion {
 		return Fail("schema_unsupported", "The database uses an unsupported FireController base schema.", 500)
 	}
-	if version == BaseSchemaVersion {
-		if err = validateRetainedPublicationNamespace(ctx, conn); err != nil {
-			return err
-		}
-	}
 	if version == 0 {
 		// Bootstrap must not adopt an unrelated unversioned database.
 		if !lockedFresh {
@@ -274,11 +269,16 @@ func (s *Store) initialize(ctx context.Context, dir string) error {
 			return storageError(err)
 		}
 	}
-	if err = validateAdministrationSchema(ctx, conn); err != nil {
+	if version == BaseSchemaVersion {
+		err = s.validateRetainedStartupDomain(ctx, conn, "administration", validateAdministrationSchema)
+	} else {
+		err = validateAdministrationSchema(ctx, conn)
+	}
+	if err != nil {
 		return err
 	}
 	if version == BaseSchemaVersion {
-		err = s.validateStartupProjectHandleLayout(ctx, conn)
+		err = s.validateRetainedStartupDomain(ctx, conn, "project handle", validateProjectHandleLayout)
 	} else {
 		err = validateProjectHandleLayout(ctx, conn)
 	}

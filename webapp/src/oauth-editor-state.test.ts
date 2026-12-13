@@ -16,6 +16,25 @@ describe('connected apps editor state', () => {
     expect(snapshots).toEqual([['worker_current']]);
   });
 
+  it('keeps a disconnected app absent while waiting for the post-change page', async () => {
+    const reload = new LatestReload();
+    let visible = ['second-app'];
+    let finishOld!: (apps: string[]) => void;
+    let finishNew!: (apps: string[]) => void;
+    const older = new Promise<string[]>((resolve) => { finishOld = resolve; });
+    const current = new Promise<string[]>((resolve) => { finishNew = resolve; });
+    const accept = (apps: string[]) => { visible = apps; };
+    const unexpected = (error: unknown) => { throw error; };
+    const pending = reload.run(() => older, accept, unexpected);
+    const refresh = reload.run(() => current, accept, unexpected);
+    finishOld(['disconnected-app', 'second-app']);
+    await pending;
+    expect(visible).toEqual(['second-app']);
+    finishNew(['second-app', 'third-app']);
+    await refresh;
+    expect(visible).toEqual(['second-app', 'third-app']);
+  });
+
   it('initializes the next draft from refreshed props without altering an open draft', () => {
     const previous = { all_workers: false, worker_ids: ['worker_previous'] };
     const current = { all_workers: true, worker_ids: ['worker_current'] };

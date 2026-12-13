@@ -169,7 +169,7 @@ func (s *Store) createBrowserSessionWithClock(r *http.Request, id string, allowW
 	var projects *[]BrowserSessionProject
 	err = s.Read(r.Context(), scope, func(ctx context.Context, tx *sql.Tx) error {
 		var err error
-		claims.AllowWrites, claims.CanEditPresentation, err = s.browserCapabilities(ctx, tx, scope, allowWrites, true)
+		claims.AllowWrites, claims.CanEditPresentation, err = s.browserCapabilitiesWithArchivePolicy(ctx, tx, scope, allowWrites, true, switching)
 		if err == nil && switching {
 			var grants []browserProjectGrant
 			grants, err = s.captureBrowserProjectGrants(ctx, tx, scope, allowWrites)
@@ -288,6 +288,10 @@ func (s *Store) renewBrowserSessionWithEncoder(r *http.Request, clock func() tim
 }
 
 func (s *Store) browserCapabilities(ctx context.Context, q querier, scope Scope, requested, allowPresentation bool) (bool, bool, error) {
+	return s.browserCapabilitiesWithArchivePolicy(ctx, q, scope, requested, allowPresentation, true)
+}
+
+func (s *Store) browserCapabilitiesWithArchivePolicy(ctx context.Context, q querier, scope Scope, requested, allowPresentation, allowArchivedDowngrade bool) (bool, bool, error) {
 	if !requested {
 		return false, false, nil
 	}
@@ -296,7 +300,7 @@ func (s *Store) browserCapabilities(ctx context.Context, q querier, scope Scope,
 	scope.readOnly = false
 	if err := s.authorize(ctx, q, scope, "write"); err != nil {
 		var e *Error
-		if errors.As(err, &e) && (e.Code == "forbidden" || e.Code == "project_archived") {
+		if errors.As(err, &e) && (e.Code == "forbidden" || allowArchivedDowngrade && e.Code == "project_archived") {
 			return false, false, nil
 		}
 		return false, false, err

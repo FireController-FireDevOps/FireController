@@ -163,7 +163,8 @@ func checkConnectorEventSubscriptionCapacity(ctx context.Context, q querier, cre
 
 // SaveConnectorEventSubscription creates or refreshes a subscription. A new
 // subscription starts at the project's current event head, so it never
-// delivers history. A refresh keeps the delivery position; a changed secret
+// delivers history. An expired row is replaced as a new creation. An active
+// refresh keeps the delivery position; a changed secret
 // keeps the old one for signing during rotation.
 func (s *Store) SaveConnectorEventSubscription(ctx context.Context, sub ConnectorEventSubscription, target ConnectorEventTarget) (ConnectorEventSubscription, error) {
 	if sub.CredentialID != target.CredentialID || sub.PrincipalID != target.PrincipalID || sub.ProjectID != target.ProjectID || sub.WorkerID != target.WorkerID {
@@ -176,8 +177,22 @@ func (s *Store) SaveConnectorEventSubscription(ctx context.Context, sub Connecto
 		}
 		now := time.Now().UTC()
 		current, err := scanSubscription(tx.QueryRowContext(ctx, `SELECT `+subscriptionColumns+` FROM connector_event_subscriptions s JOIN credentials c ON c.id=s.credential_id WHERE s.id=?`, sub.ID))
-		switch {
-		case errors.Is(err, sql.ErrNoRows):
+		missing := errors.Is(err, sql.ErrNoRows)
+		if err != nil && !missing {
+			return err
+		}
+		if !missing && (sub.CredentialID != current.CredentialID || sub.ProjectID != current.ProjectID || sub.WorkerID != current.WorkerID) {
+			return ErrConnectorEventAccess
+		}
+		if !missing && !current.ExpiresAt.IsZero() && !now.Before(current.ExpiresAt) {
+			// An expired subscription must not carry its old cursor or secret
+			// into a new creation. Replacement is atomic with the new insert.
+			if _, err := tx.ExecContext(ctx, `DELETE FROM connector_event_subscriptions WHERE id=? AND credential_id=? AND creation_id=?`, current.ID, current.CredentialID, current.CreationID); err != nil {
+				return err
+			}
+			missing = true
+		}
+		if missing {
 			if err := checkConnectorEventSubscriptionCapacity(ctx, tx, sub.CredentialID, sub.ID); err != nil {
 				return err
 			}
@@ -191,12 +206,7 @@ func (s *Store) SaveConnectorEventSubscription(ctx context.Context, sub Connecto
 			if err != nil {
 				return err
 			}
-		case err != nil:
-			return err
-		default:
-			if sub.CredentialID != current.CredentialID || sub.ProjectID != current.ProjectID || sub.WorkerID != current.WorkerID {
-				return ErrConnectorEventAccess
-			}
+		} else {
 			sub.CreationID, sub.After = current.CreationID, current.After
 			sub.PreviousSecret, sub.RotatedAt = current.PreviousSecret, current.RotatedAt
 			if current.Secret != sub.Secret {

@@ -3,6 +3,8 @@ package mcpadapter
 import (
 	"context"
 	"errors"
+	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -57,5 +59,36 @@ func TestEventProgressStopsOnMissingOrCanceledCreation(t *testing.T) {
 		return false, errors.New("temporary storage failure")
 	}) || attempts != 2 {
 		t.Fatal("cancellation did not stop progress")
+	}
+}
+
+func TestEventIdleDelayKeepsUnwatchedDiscoveryWithinOrdinarySettleBudget(t *testing.T) {
+	if got := eventIdleDelay(nil); got <= 0 || got+eventSettle > eventSettleCap {
+		t.Fatalf("unwatched check %v plus quiet period should fit within %v", got, eventSettleCap)
+	}
+	if got := eventIdleDelay(make(chan struct{})); got != eventIdleRecheck {
+		t.Fatalf("watched event polling changed: %v", got)
+	}
+}
+
+type ordinaryEventResponseBody struct {
+	*strings.Reader
+	closed bool
+}
+
+func (b *ordinaryEventResponseBody) Close() error {
+	b.closed = true
+	return nil
+}
+
+func TestEventAcknowledgmentReadsBodyOnlyForVerification(t *testing.T) {
+	body := &ordinaryEventResponseBody{Reader: strings.NewReader("ordinary accepted response")}
+	if status, err := eventCallbackResponse(&http.Response{StatusCode: http.StatusAccepted, Body: body}, nil); status != http.StatusAccepted || err != nil || !body.closed || body.Len() != len("ordinary accepted response") {
+		t.Fatalf("unexpected ordinary acknowledgment: status=%d error=%v closed=%v remaining=%d", status, err, body.closed, body.Len())
+	}
+	verification := &ordinaryEventResponseBody{Reader: strings.NewReader(`{"challenge":"ordinary"}`)}
+	var response []byte
+	if status, err := eventCallbackResponse(&http.Response{StatusCode: http.StatusOK, Body: verification}, &response); status != http.StatusOK || err != nil || !verification.closed || string(response) != `{"challenge":"ordinary"}` {
+		t.Fatalf("verification did not use its response body: status=%d error=%v closed=%v", status, err, verification.closed)
 	}
 }

@@ -88,10 +88,14 @@ func TestConnectorEventCapacityAllowsOrdinaryRefreshAndReadsActiveWorker(t *test
 	if err != nil || saved.ID != first.ID || saved.After != first.After || !saved.ExpiresAt.Equal(renewal.ExpiresAt) {
 		t.Fatalf("ordinary refresh did not preserve identity and progress: %v", err)
 	}
-	if paused, err := s.ConnectorEventWorkerPaused(ctx, saved); err != nil || paused {
+	persisted, found, err := s.ConnectorEventSubscription(ctx, first.Key())
+	if err != nil || !found || persisted.Key() != first.Key() || persisted.After != first.After || !persisted.ExpiresAt.Equal(renewal.ExpiresAt) {
+		t.Fatalf("stored refresh did not preserve identity and progress or renew expiry: found=%t, error=%v", found, err)
+	}
+	if paused, err := s.ConnectorEventWorkerPaused(ctx, persisted); err != nil || paused {
 		t.Fatalf("current authorized worker state: paused=%t, error=%v", paused, err)
 	}
-	if items, _, paused, err := s.ConnectorWorkerAttention(ctx, saved, 10); err != nil || paused || len(items) != 0 {
+	if items, _, paused, err := s.ConnectorWorkerAttention(ctx, persisted, 10); err != nil || paused || len(items) != 0 {
 		t.Fatalf("ordinary empty attention read: items=%d, paused=%t, error=%v", len(items), paused, err)
 	}
 }

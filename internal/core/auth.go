@@ -245,6 +245,12 @@ func (s *Store) authorize(ctx context.Context, q querier, scope Scope, permissio
 		}
 		binding, err := currentConnectorAccess(ctx, q, credential, scope.ProjectID, scope.WorkerID)
 		if err != nil {
+			if IsRetiredConnectorBindingRefusal(err) && scope.nativeBearer != nil {
+				return &retiredConnectorBindingRefusal{
+					error: invalidBearer(), identity: *scope.nativeBearer,
+					projectID: scope.ProjectID, workerID: scope.WorkerID,
+				}
+			}
 			return err
 		}
 		// Validate the worker on the same snapshot as the grant. An earlier
