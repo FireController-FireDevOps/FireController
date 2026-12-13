@@ -434,10 +434,14 @@ func storageError(err error) error {
 
 const writeTimeout = 2 * time.Second
 
+// ProjectArchivesTableDDL is the current bootstrap table definition used by
+// backup inventory to validate the catalog without restricting lookup indexes.
+const ProjectArchivesTableDDL = `CREATE TABLE project_archives(project_id TEXT PRIMARY KEY REFERENCES projects(id),archived_at TEXT NOT NULL,actor_id TEXT NOT NULL)`
+
 var schema = []string{
 	`CREATE TABLE metadata(key TEXT PRIMARY KEY,value TEXT NOT NULL)`,
 	`CREATE TABLE projects(id TEXT PRIMARY KEY,name TEXT NOT NULL,github_repository_id INTEGER NOT NULL UNIQUE CHECK(github_repository_id>0),repository TEXT NOT NULL)`,
-	`CREATE TABLE project_archives(project_id TEXT PRIMARY KEY REFERENCES projects(id),archived_at TEXT NOT NULL,actor_id TEXT NOT NULL)`,
+	ProjectArchivesTableDDL,
 	`CREATE TABLE credential_labels(credential_id TEXT PRIMARY KEY REFERENCES credentials(id),label TEXT NOT NULL CHECK(length(label) BETWEEN 1 AND 80),updated_at TEXT NOT NULL,actor_id TEXT NOT NULL)`,
 	`CREATE TABLE project_watched_branches(project_id TEXT PRIMARY KEY REFERENCES projects(id),branches_json TEXT NOT NULL,revision INTEGER NOT NULL CHECK(revision>=1),actor_id TEXT NOT NULL,updated_at TEXT NOT NULL)`,
 	workersV6Table,

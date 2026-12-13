@@ -35,3 +35,17 @@ func TestWatchedBranchesAcceptOrdinaryUnicodeNames(t *testing.T) {
 		}
 	}
 }
+
+func TestWatchedBranchNamesDoNotAcceptSymbolicHEAD(t *testing.T) {
+	for _, branch := range []string{"main", "release/HEAD", "feature/setup"} {
+		if !core.ValidBranchName(branch) || !client.ValidWatchedBranch(branch) {
+			t.Fatalf("expected an ordinary branch name to be accepted: %s", branch)
+		}
+	}
+	if core.ValidBranchName("HEAD") || client.ValidWatchedBranch("HEAD") {
+		t.Fatal("HEAD is a symbolic reference, not a plain branch name")
+	}
+	if core.ValidWatchedBranches([]string{"HEAD"}) || client.ValidWatchedBranches([]string{"HEAD"}) {
+		t.Fatal("new watched branch selections must not contain HEAD")
+	}
+}

@@ -562,7 +562,7 @@ func (s *Store) IssueOAuthGrant(ctx context.Context, approver OAuthApprover, cli
 	}
 	// Use the same absolute deadline written by insertOAuthAccess, without
 	// passing time spent waiting for issuance on to the client as lifetime.
-	tokens.ExpiresIn = max(0, min(int(OAuthAccessTTL/time.Second), int(now.Add(OAuthAccessTTL).UTC().Sub(time.Now())/time.Second)))
+	tokens.ExpiresIn = oauthAccessLifetimeSeconds(now.Add(OAuthAccessTTL), time.Now())
 	return tokens, nil
 }
 
@@ -606,6 +606,10 @@ func (s *Store) oauthRefreshSuccessor(grant, client, credential, predecessor, ro
 // without rotation or expiry extension. A recognized expired predecessor
 // or verified older family token revokes the grant; unknown legacy tokens
 // are refused.
+func oauthAccessLifetimeSeconds(deadline, now time.Time) int {
+	return max(0, min(int(OAuthAccessTTL/time.Second), int(deadline.Sub(now)/time.Second)))
+}
+
 func (s *Store) RefreshOAuthGrant(ctx context.Context, clientID, refresh string) (OAuthTokens, error) {
 	if !strings.HasPrefix(refresh, OAuthRefreshPrefix) || len(refresh) > 128 || len(s.signingKey) != 32 {
 		return OAuthTokens{}, errOAuthGrant
@@ -615,6 +619,7 @@ func (s *Store) RefreshOAuthGrant(ctx context.Context, clientID, refresh string)
 		return OAuthTokens{}, errOAuthGrant
 	}
 	var tokens OAuthTokens
+	var accessDeadline time.Time
 	digest := tokenHash(refresh)
 	reused := false
 	err := s.BackgroundWrite(ctx, func(ctx context.Context, tx *sql.Tx) error {
@@ -671,7 +676,7 @@ func (s *Store) RefreshOAuthGrant(ctx context.Context, clientID, refresh string)
 			if err != nil || !expiration.After(now) {
 				return errOAuthGrant
 			}
-			next.ExpiresIn = int(expiration.Sub(now) / time.Second)
+			accessDeadline = expiration
 			tokens = next
 			return nil
 		}
@@ -687,6 +692,7 @@ func (s *Store) RefreshOAuthGrant(ctx context.Context, clientID, refresh string)
 			tokenHash(tokens.Refresh), current, stamp, ReceiptTimestamp(now.Add(OAuthRefreshTTL)), stamp, grant); err != nil {
 			return err
 		}
+		accessDeadline = now.Add(OAuthAccessTTL)
 		return insertOAuthAccess(ctx, tx, grant, accessDigest, now)
 	})
 	if err == nil && reused {
@@ -695,6 +701,7 @@ func (s *Store) RefreshOAuthGrant(ctx context.Context, clientID, refresh string)
 	if err != nil {
 		return OAuthTokens{}, err
 	}
+	tokens.ExpiresIn = oauthAccessLifetimeSeconds(accessDeadline, time.Now())
 	return tokens, nil
 }
 

@@ -71,7 +71,9 @@ func selectConnectorWorker(request *connectorRequest, worker string) (*connector
 		if len(workers) > 1 {
 			return nil, diagnostic("invalid_arguments", "This connection may act as several workers in this project; say which one this chat is.", "Pass as_worker with the worker ID this chat acts as (see connector_projects). No request was sent.")
 		}
-		return request, nil
+		call := *request
+		call.binding = call.binding.RequireSoleWorker()
+		return &call, nil
 	}
 	if !slices.Contains(workers, worker) && !request.binding.AllowsUnlistedWorkerSelection() {
 		return nil, diagnostic("invalid_arguments", "as_worker is not a worker this connection may act as in this project.", "Call connector_projects and use one of the listed worker IDs. No request was sent.")
@@ -259,6 +261,9 @@ func selectCurrentConnectorWorker(ctx context.Context, store connectorProjectSto
 		return nil, err
 	}
 	if err := reauthorizeConnector(ctx, store, call.token, call.binding); err != nil {
+		if errors.Is(err, core.ErrConnectorWorkerSelectionRequired) {
+			return nil, diagnostic("invalid_arguments", "This connection may act as several workers in this project; say which one this chat is.", "Pass as_worker with the worker ID this chat acts as (see connector_projects). No request was sent.")
+		}
 		return nil, connectorRecheckFailure(err, false)
 	}
 	return call, nil

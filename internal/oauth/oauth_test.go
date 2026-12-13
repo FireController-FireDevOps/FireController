@@ -1,7 +1,9 @@
 package oauth
 
 import (
+	"context"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -186,6 +188,71 @@ func TestRegistrationRefusesUnsafeRedirects(t *testing.T) {
 	}
 	if !matchRedirect([]string{"http://127.0.0.1:5555/callback"}, "http://127.0.0.1:6000/callback") || matchRedirect([]string{"https://client.test/cb"}, "https://client.test/cb2") {
 		t.Fatal("redirect matching is wrong")
+	}
+}
+
+func TestAuthorizationCodeRecoversAfterWriterAdmissionWait(t *testing.T) {
+	f := newFixture(t)
+	client := f.register(`{"redirect_uris":["https://client.test/cb"],"token_endpoint_auth_method":"none","client_name":"Local fixture"}`)["client_id"].(string)
+	query := authorizeQuery(client, nil)
+	selection := `[{"project_id":"managed","worker_id":"agent","access":"read"}]`
+	params := redirectParams(t, f.decide(query, "approve", selection, true))
+	code := params.Get("code")
+	if code == "" {
+		t.Fatal("ordinary consent did not issue a code")
+	}
+	form := url.Values{
+		"grant_type": {"authorization_code"}, "code": {code}, "client_id": {client},
+		"redirect_uri": {"https://client.test/cb"}, "code_verifier": {verifier},
+	}
+
+	entered, release, done := make(chan struct{}), make(chan struct{}), make(chan error, 1)
+	released := false
+	defer func() {
+		if !released {
+			close(release)
+		}
+	}()
+	go func() {
+		done <- f.store.BackgroundWrite(t.Context(), func(context.Context, *sql.Tx) error {
+			close(entered)
+			// Hold admission, not an application mutation. Release after the other
+			// caller's normal admission budget finishes, even if this empty write's
+			// own deadline has elapsed.
+			<-release
+			return nil
+		})
+	}()
+	select {
+	case <-entered:
+	case <-done:
+		t.Fatal("local fixture did not enter writer admission")
+	case <-time.After(5 * time.Second):
+		t.Fatal("local writer did not start")
+	}
+
+	waited := f.token(form)
+	if waited.Code != http.StatusServiceUnavailable || decode(t, waited)["error"] != "temporarily_unavailable" {
+		t.Fatalf("token request did not report a temporary writer wait: %d", waited.Code)
+	}
+	close(release)
+	released = true
+	<-done
+
+	countGrants := func() int {
+		t.Helper()
+		var count int
+		if err := f.store.DB().QueryRow("SELECT count(*) FROM oauth_grants WHERE client_id=?", client).Scan(&count); err != nil {
+			t.Fatal("could not read local grant count")
+		}
+		return count
+	}
+	if countGrants() != 0 {
+		t.Fatal("writer admission wait issued a grant")
+	}
+	issued := f.token(form)
+	if issued.Code != http.StatusOK || decode(t, issued)["token_type"] != "Bearer" || countGrants() != 1 {
+		t.Fatalf("retry did not issue exactly one grant: %d", issued.Code)
 	}
 }
 

@@ -67,7 +67,7 @@ var (
 
 var attentionEventDefinition = map[string]any{
 	"name":        attentionEvent,
-	"description": "New FireController inbox messages, or assigned jobs becoming ready to start, for one of this connector's workers. A burst arrives as one event. Read the messages with inbox_list and the jobs with jobs_assigned. Pass the event's project only if the tool requires project, and pass worker_id as as_worker if the tool accepts it.",
+	"description": "New FireController inbox messages, or assigned jobs becoming ready to start, for one of this connector's workers. A burst arrives as one event. Read ordinary messages with inbox_list and jobs with jobs_assigned. Controller notices require the opt-in native inbox view. Pass the event's project only if the tool requires project, and pass worker_id as as_worker if the tool accepts it.",
 	"delivery":    []string{"webhook"},
 	"inputSchema": map[string]any{
 		"type": "object",
@@ -648,12 +648,18 @@ func (d *eventDispatcher) attentionPayload(ctx context.Context, sub core.Connect
 // The receiver's advertised tool schema determines its selector mode. A
 // retained subscription does not pin that mode across connector changes.
 func attentionReadGuidance(project, worker string) string {
-	return fmt.Sprintf("Read them with inbox_list and jobs_assigned. If the tool requires project, use %s. If it accepts as_worker, use %s.", project, worker)
+	return fmt.Sprintf("Read ordinary messages with inbox_list and jobs with jobs_assigned. Controller notices require the opt-in native inbox view. If the tool requires project, use %s. If it accepts as_worker, use %s.", project, worker)
 }
 
 func (d *eventDispatcher) buildPendingEvent(ctx context.Context, sub core.ConnectorEventSubscription, items []core.ConnectorAttention, head int64) core.ConnectorEventPending {
-	eventID := "evt_" + strings.TrimPrefix(sub.ID, "sub_") + "_" + strconv.FormatInt(items[len(items)-1].Sequence, 10)
-	body, _ := json.Marshal(map[string]any{"eventId": eventID, "name": attentionEvent, "timestamp": d.now().UTC().Format(time.RFC3339),
+	last := items[len(items)-1]
+	eventID := "evt_" + strings.TrimPrefix(sub.ID, "sub_") + "_" + strconv.FormatInt(last.Sequence, 10)
+	occurred, err := time.Parse(time.RFC3339Nano, last.CreatedAt)
+	if err != nil {
+		// Older retained metadata may not carry a usable occurrence time.
+		occurred = d.now()
+	}
+	body, _ := json.Marshal(map[string]any{"eventId": eventID, "name": attentionEvent, "timestamp": occurred.UTC().Format(time.RFC3339Nano),
 		"data": d.attentionPayload(ctx, sub, items), "cursor": nil})
 	return core.ConnectorEventPending{ID: eventID, Body: string(body), Prior: sub.After, Through: head}
 }

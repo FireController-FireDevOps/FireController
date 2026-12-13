@@ -234,13 +234,13 @@ func TestConnectorEventsCreationAndRefreshBackup(t *testing.T) {
 	var key core.ConnectorEventKey
 	var restored core.ConnectorEventPending
 	var due, rotationStamp string
-	var samePreviousSigningKey bool
+	var sameCurrentSigningKey, samePreviousSigningKey bool
 	if err := db.QueryRowContext(ctx, `SELECT credential_id,id,creation_id,after_sequence,
 		pending_id,pending_body,pending_through,pending_attempts,pending_next_at,
-		rotated_at,previous_secret=? FROM connector_event_subscriptions`, rotated.PreviousSecret).
+		rotated_at,secret=?,previous_secret=? FROM connector_event_subscriptions`, rotated.Secret, rotated.PreviousSecret).
 		Scan(&key.CredentialID, &key.ID, &key.CreationID, &restored.Prior,
 			&restored.ID, &restored.Body, &restored.Through, &restored.Attempts, &due,
-			&rotationStamp, &samePreviousSigningKey); err != nil {
+			&rotationStamp, &sameCurrentSigningKey, &samePreviousSigningKey); err != nil {
 		t.Fatal(err)
 	}
 	if key != recreated.Key() || restored.Prior != pending.Prior || restored.ID != pending.ID ||
@@ -248,7 +248,7 @@ func TestConnectorEventsCreationAndRefreshBackup(t *testing.T) {
 		restored.Attempts != unchanged.Attempts || due != unchanged.NextAt.UTC().Format(time.RFC3339Nano) {
 		t.Fatal("inactive backup did not preserve the exact in-flight envelope and retry budget")
 	}
-	if !samePreviousSigningKey || rotationStamp != rotated.RotatedAt.UTC().Format(time.RFC3339Nano) {
+	if !sameCurrentSigningKey || !samePreviousSigningKey || rotationStamp != rotated.RotatedAt.UTC().Format(time.RFC3339Nano) {
 		t.Fatal("inactive backup did not preserve the existing signing overlap")
 	}
 

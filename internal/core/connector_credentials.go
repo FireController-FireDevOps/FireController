@@ -85,14 +85,26 @@ func BindConnectorCredential(ctx context.Context, tx *sql.Tx, id, project, worke
 }
 
 type ConnectorBinding struct {
-	ProjectID        string
-	WorkerID         string
-	Workers          []string
-	WorkersTruncated bool
-	wildcard         bool
-	write            bool
-	manage           bool
-	identity         nativeBearerIdentity
+	ProjectID         string
+	WorkerID          string
+	Workers           []string
+	WorkersTruncated  bool
+	wildcard          bool
+	requireSoleWorker bool
+	write             bool
+	manage            bool
+	identity          nativeBearerIdentity
+}
+
+// ErrConnectorWorkerSelectionRequired means an omitted acting worker can no
+// longer be pinned to the sole worker in its selected project.
+var ErrConnectorWorkerSelectionRequired = errors.New("connector requires an explicit acting worker")
+
+// RequireSoleWorker keeps an implicit acting worker valid only while it is
+// the sole eligible worker. It never selects a different worker or adds grants.
+func (b ConnectorBinding) RequireSoleWorker() ConnectorBinding {
+	b.requireSoleWorker = true
+	return b
 }
 
 // AllowsUnlistedWorkerSelection permits an exact recheck outside the bounded
@@ -267,6 +279,24 @@ func (s *Store) ReauthorizeConnector(ctx context.Context, token string, binding 
 		// A downgrade invalidates the originally admitted tool or discovery.
 		if current.ProjectID != binding.ProjectID || current.WorkerID != worker || binding.write && !current.write || binding.manage && !current.manage {
 			return invalidBearer()
+		}
+	}
+	if binding.requireSoleWorker {
+		if binding.WorkerID == "" {
+			return invalidBearer()
+		}
+		var another bool
+		// The selected worker and grant were checked in this same snapshot.
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(
+			SELECT 1 FROM connector_credentials b
+			JOIN workers w ON w.project_id=b.project_id AND (w.id=b.worker_id OR b.worker_id='*')
+			WHERE b.credential_id=? AND b.project_id=? AND w.id<>?
+			AND NOT EXISTS(SELECT 1 FROM worker_retirements r WHERE r.project_id=w.project_id AND r.worker_id=w.id))`,
+			c.id, binding.ProjectID, binding.WorkerID).Scan(&another); err != nil {
+			return storageError(err)
+		}
+		if another {
+			return ErrConnectorWorkerSelectionRequired
 		}
 	}
 	return nil

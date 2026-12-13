@@ -96,6 +96,35 @@ func multiConnectorExec(t *testing.T, s *Store, statement string, args ...any) {
 	}
 }
 
+func TestConnectorReauthorizationSoleAndExplicitWorkersPositive(t *testing.T) {
+	ctx := t.Context()
+	s, _ := multiConnectorFixture(t, 1)
+	multiConnectorBind(t, s, 0)
+	only := multiConnectorAccess(t, s).Bindings[0]
+	if err := s.ReauthorizeConnector(ctx, multiConnectorToken, only.RequireSoleWorker()); err != nil {
+		t.Fatalf("current sole nominated worker: %v", err)
+	}
+	tx, err := s.writer.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	if err := BindConnectorCredential(ctx, tx, "connector", only.ProjectID, "other-worker"); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	multiple := multiConnectorAccess(t, s).Bindings[0]
+	for _, worker := range multiple.Workers {
+		explicit := multiple
+		explicit.WorkerID = worker
+		if err := s.ReauthorizeConnector(ctx, multiConnectorToken, explicit); err != nil {
+			t.Fatalf("current explicitly named worker: %v", err)
+		}
+	}
+}
+
 func TestMultiProjectConnectorBindingsBoundedImmutableAndActive(t *testing.T) {
 	s, _ := multiConnectorFixture(t, 18)
 	if MaxConnectorProjects != 16 {

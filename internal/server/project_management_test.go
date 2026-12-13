@@ -292,17 +292,18 @@ func TestProjectArchivePreservesCredentialLabelsAndWatchedBranches(t *testing.T)
 	require(t, request(f.handler, "POST", project+"/credentials/"+sharedID, manager, "share-writer", "", `{"permissions":["read","write"]}`), 200)
 	require(t, request(f.handler, "PUT", project+"/credentials/"+sharedID+"/label", shared, "writer-label", "", `{"label":"Shared"}`), 403)
 	require(t, request(f.handler, "PUT", project+"/credentials/"+sharedID+"/label", manager, "manager-label", "", `{"label":"Shared"}`), 200)
-	listed := require(t, request(f.handler, "GET", "/api/v1/projects/"+one+"/credentials", manager, "", "", ""), 200)["items"].([]any)
-	found := false
-	for _, item := range listed {
-		row := item.(map[string]any)
-		if row["id"] == sharedID {
-			found = row["label"] == "Shared" && row["kind"] == "personal"
+	assertSharedLabel := func() {
+		t.Helper()
+		listed := require(t, request(f.handler, "GET", "/api/v1/projects/"+one+"/credentials", manager, "", "", ""), http.StatusOK)["items"].([]any)
+		for _, item := range listed {
+			row := item.(map[string]any)
+			if row["id"] == sharedID && row["label"] == "Shared" && row["kind"] == "personal" {
+				return
+			}
 		}
-	}
-	if !found {
 		t.Fatal("shared credential label was unavailable in its original project")
 	}
+	assertSharedLabel()
 	watch := project + "/watched-branches"
 	initial := require(t, request(f.handler, "GET", watch, shared, "", "", ""), 200)
 	if branches := initial["branches"].([]any); initial["revision"] != float64(1) || len(branches) != 2 || branches[0] != "main" || branches[1] != "release/one" {
@@ -321,6 +322,7 @@ func TestProjectArchivePreservesCredentialLabelsAndWatchedBranches(t *testing.T)
 	require(t, request(f.handler, "PUT", watch, shared, "archived-write", "", `{"expected_revision":2,"branches":["develop"]}`), 409)
 	require(t, request(f.handler, "POST", project+"/restore", shared, "writer-restore", "", `{}`), 403)
 	require(t, request(f.handler, "POST", project+"/restore", manager, "restore-watch", "", `{}`), 200)
+	assertSharedLabel()
 	after := require(t, request(f.handler, "GET", watch, shared, "", "", ""), 200)
 	if after["revision"] != float64(2) || len(after["branches"].([]any)) != 0 {
 		t.Fatal("archive cycle changed the retained watch list")

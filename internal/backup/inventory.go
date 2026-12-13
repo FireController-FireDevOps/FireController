@@ -768,6 +768,18 @@ func validateSchemaMode(ctx context.Context, db sqlReader, allowInactive, histor
 	if err := validateProjectUpsertKeys(ctx, db); err != nil {
 		return nil, err
 	}
+	// A compatible index set cannot establish which archive writes the
+	// table itself accepts. Require the installed table definition before
+	// independently allowing ordinary non-unique lookup indexes.
+	var archiveDefinitionValid bool
+	if err := db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sqlite_schema
+		WHERE type='table' AND name='project_archives' AND tbl_name='project_archives'
+		AND octet_length(sql)<=512*octet_length('a') AND sql=?)`, core.ProjectArchivesTableDDL).Scan(&archiveDefinitionValid); err != nil {
+		return nil, validatedSchemaInventoryError(ctx, err)
+	}
+	if !archiveDefinitionValid {
+		return nil, schemaInventoryError(ctx)
+	}
 	if err := validateWritableIndexes(ctx, db, false, "credential_labels", "project_archives", "project_watched_branches"); err != nil {
 		return nil, err
 	}

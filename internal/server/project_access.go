@@ -173,20 +173,29 @@ func (a *api) listCredentials(w http.ResponseWriter, r *http.Request) {
 			items = items[:projectCredentialPageSize]
 			next = a.store.Cursor(scope, filter, items[len(items)-1].ID)
 		}
+		if len(items) == 0 {
+			return nil
+		}
+		ids := make([]any, len(items), len(items)+3)
 		for i := range items {
-			workers, err := queryStrings(ctx, tx, `SELECT worker_id FROM connector_credentials WHERE credential_id=? AND project_id=? ORDER BY worker_id`, items[i].ID, scope.ProjectID)
-			if err != nil {
-				return err
-			}
-			items[i].WorkerIDs = workers
-			others, err := queryStrings(ctx, tx, `SELECT h.handle FROM grants g JOIN project_handles h ON h.project_id=g.project_id
-				WHERE g.credential_id=? AND g.project_id<>? AND g.can_read=1
-				AND (? OR EXISTS(SELECT 1 FROM grants mine WHERE mine.credential_id=? AND mine.project_id=g.project_id AND mine.can_read=1))
-				ORDER BY h.handle`, items[i].ID, scope.ProjectID, instanceAdmin, caller)
-			if err != nil {
-				return err
-			}
-			items[i].OtherProjects = others
+			ids[i] = items[i].ID
+		}
+		in := " IN (?" + strings.Repeat(",?", len(ids)-1) + ")"
+		workers, err := queryCredentialPageMetadata(ctx, tx, `SELECT credential_id,worker_id FROM connector_credentials
+			WHERE credential_id`+in+` AND project_id=? ORDER BY credential_id,worker_id`, append(ids, scope.ProjectID)...)
+		if err != nil {
+			return err
+		}
+		others, err := queryCredentialPageMetadata(ctx, tx, `SELECT g.credential_id,h.handle FROM grants g JOIN project_handles h ON h.project_id=g.project_id
+			WHERE g.credential_id`+in+` AND g.project_id<>? AND g.can_read=1
+			AND (? OR EXISTS(SELECT 1 FROM grants mine WHERE mine.credential_id=? AND mine.project_id=g.project_id AND mine.can_read=1))
+			ORDER BY g.credential_id,h.handle`, append(ids, scope.ProjectID, instanceAdmin, caller)...)
+		if err != nil {
+			return err
+		}
+		for i := range items {
+			items[i].WorkerIDs = workers[items[i].ID]
+			items[i].OtherProjects = others[items[i].ID]
 		}
 		return nil
 	})
@@ -201,19 +210,19 @@ func (a *api) listCredentials(w http.ResponseWriter, r *http.Request) {
 	core.WriteJSON(w, http.StatusOK, out)
 }
 
-func queryStrings(ctx context.Context, tx *sql.Tx, query string, args ...any) ([]string, error) {
+func queryCredentialPageMetadata(ctx context.Context, tx *sql.Tx, query string, args ...any) (map[string][]string, error) {
 	rows, err := tx.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var out []string
+	out := make(map[string][]string)
 	for rows.Next() {
-		var v string
-		if err = rows.Scan(&v); err != nil {
+		var id, v string
+		if err = rows.Scan(&id, &v); err != nil {
 			return nil, err
 		}
-		out = append(out, v)
+		out[id] = append(out[id], v)
 	}
 	return out, rows.Err()
 }
@@ -280,6 +289,9 @@ func (a *api) addCredential(w http.ResponseWriter, r *http.Request) {
 		case err == nil && (read == 1 || write == 1 || manage == 1):
 			return nil, core.Fail("credential_already_granted", "This credential already has access here; change it with the permissions update instead.", 409)
 		case err == nil:
+			if err := validateNewConnectorManagement(connector, 0, permissions.manage); err != nil {
+				return nil, err
+			}
 			// The previous grant was withdrawn. Retire any stale events
 			// retained from before this lifecycle check, before regrant.
 			if err = core.RetireLostConnectorEventSubscriptions(ctx, tx, id, scope.ProjectID); err != nil {
@@ -291,6 +303,9 @@ func (a *api) addCredential(w http.ResponseWriter, r *http.Request) {
 			}
 			_, err = tx.ExecContext(ctx, `UPDATE grants SET can_read=?,can_write=?,can_manage=? WHERE credential_id=? AND project_id=?`, permissions.read, permissions.write, permissions.manage, id, scope.ProjectID)
 		case errors.Is(err, sql.ErrNoRows):
+			if err := validateNewConnectorManagement(connector, 0, permissions.manage); err != nil {
+				return nil, err
+			}
 			_, err = tx.ExecContext(ctx, `INSERT INTO grants(credential_id,project_id,can_read,can_write,can_manage) VALUES(?,?,?,?,?)`, id, scope.ProjectID, permissions.read, permissions.write, permissions.manage)
 		}
 		if err != nil {

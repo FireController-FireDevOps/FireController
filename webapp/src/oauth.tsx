@@ -130,7 +130,7 @@ function SignInFirst({ retry }: { retry(): void }) {
 export function OAuthConsent() {
   const [view, setView] = useState<ConsentView>();
   const [failure, setFailure] = useState<PageError>();
-  const [choices, setChoices] = useState<Record<string, Choice>>({});
+  const [choices, setChoices] = useState<Map<string, Choice>>(() => new Map());
   const [busy, setBusy] = useState(false);
   const [attempt, setAttempt] = useState(0);
   const query = window.location.search.replace(/^\?/u, '');
@@ -138,7 +138,7 @@ export function OAuthConsent() {
   useEffect(() => {
     let live = true;
     setView(undefined);
-    setChoices({});
+    setChoices(new Map());
     setFailure(undefined);
     call<ConsentView>(`/api/v1/oauth/authorization?${query}`)
       .then((value) => {
@@ -148,14 +148,16 @@ export function OAuthConsent() {
           return;
         }
         setView(value);
-        const initial: Record<string, Choice> = {};
-        for (const project of value.projects ?? [])
-          initial[project.id] = {
-            selected: (value.projects ?? []).length === 1,
+        const projects = value.projects ?? [];
+        const initial = new Map<string, Choice>();
+        for (const project of projects) {
+          initial.set(project.id, {
+            selected: projects.length === 1,
             all: false,
             workers: project.workers.length === 1 ? [project.workers[0].id] : [],
             access: 'write',
-          };
+          });
+        }
         setChoices(initial);
       })
       .catch((error: PageError) => live && setFailure(error));
@@ -165,8 +167,12 @@ export function OAuthConsent() {
   }, [query, attempt]);
 
   const update = (id: string, change: Partial<Choice>) =>
-    setChoices((previous) => ({ ...previous, [id]: { ...previous[id], ...change } }));
-  const selected = Object.entries(choices).filter(([, choice]) => choice.selected);
+    setChoices((previous) => {
+      const choice = previous.get(id);
+      if (!choice) return previous;
+      return new Map(previous).set(id, { ...choice, ...change });
+    });
+  const selected = [...choices].filter(([, choice]) => choice.selected);
   const limits = consentSelectionLimits(selected);
   const ready = limits.ready;
 
@@ -199,7 +205,7 @@ export function OAuthConsent() {
       const problem = error as PageError;
       if (problem.status === 401) {
         setView(undefined);
-        setChoices({});
+        setChoices(new Map());
       }
       setFailure(problem);
       setBusy(false);
@@ -209,7 +215,7 @@ export function OAuthConsent() {
   if (failure?.status === 401) {
     return <Shell><SignInFirst retry={() => {
       setView(undefined);
-      setChoices({});
+      setChoices(new Map());
       setAttempt((n) => n + 1);
     }} /></Shell>;
   }
@@ -249,7 +255,7 @@ export function OAuthConsent() {
               <fieldset className="oauth-projects" disabled={busy}>
                 <legend>Projects this app may use</legend>
                 {(view.projects ?? []).map((project) => {
-                  const choice = choices[project.id];
+                  const choice = choices.get(project.id);
                   if (!choice) return null;
                   return (
                     <div className="oauth-project" key={project.id}>
@@ -499,10 +505,18 @@ function AppProjectWorkers({
       setEditing(false);
       onChanged();
     } catch (error) {
-      const failure = error as PageError;
+      const failure = error instanceof PageError
+        ? error
+        : new PageError('FireController returned no usable response.', 0);
       if (failure.code === 'connector_workers_changed') {
         setEditing(false);
         setConflict(failure.message);
+        onChanged();
+      } else if (failure.status === 0 || failure.status >= 500 || (failure.status >= 200 && failure.status < 300)) {
+        // The write may have committed. A new authorized app read must
+        // finish before another editor can use this project's selection.
+        setEditing(false);
+        setConflict(`Worker update was not confirmed. ${failure.message} Review the refreshed selection before editing again.`);
         onChanged();
       } else {
         onFailure(failure);

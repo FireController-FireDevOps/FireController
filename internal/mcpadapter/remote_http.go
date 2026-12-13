@@ -48,6 +48,10 @@ func (c RemoteConfig) Validate() error {
 	if !validHTTPSOrigin(c.Origin) || len(c.AllowedOrigins) > 8 {
 		return invalid
 	}
+	canonical, _ := url.Parse(c.Origin) // Already validated above.
+	if port, _ := strconv.ParseUint(canonical.Port(), 10, 16); port == 443 {
+		return errors.New("Omit the default HTTPS port (:443) from the canonical origin.")
+	}
 	for _, origin := range c.AllowedOrigins {
 		if !validHTTPSOrigin(origin) {
 			return invalid
@@ -348,6 +352,9 @@ func matchingMCPHeaders(headers http.Header, request *jsonrpc.Request) bool {
 // could not finish (storage busy, deadline) withholds the result like a real
 // access change, but says so: the caller should retry, not rebind.
 func connectorRecheckFailure(err error, write bool) *Diagnostic {
+	if errors.Is(err, core.ErrConnectorWorkerSelectionRequired) && !write {
+		return diagnostic("invalid_arguments", "More than one worker is now eligible; the implicitly selected read result was withheld.", "Pass the exact as_worker for this chat and retry the read.")
+	}
 	var failure *core.Error
 	if errors.As(err, &failure) && (failure.Code == "overloaded" || failure.Code == "storage_unavailable") {
 		d := diagnostic("overloaded", "The connector's final access check could not finish in time, so the result was withheld. No access change was found.", "Retry the same call shortly.")

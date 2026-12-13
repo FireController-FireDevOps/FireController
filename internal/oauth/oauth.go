@@ -859,7 +859,12 @@ func (s *Server) revoke(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if err := s.store.RevokeOAuthToken(r.Context(), client.ID, form.Get("token")); err != nil {
+	token := form.Get("token")
+	if token == "" {
+		oauthError(w, http.StatusBadRequest, "invalid_request", "A token is required.")
+		return
+	}
+	if err := s.store.RevokeOAuthToken(r.Context(), client.ID, token); err != nil {
 		oauthError(w, http.StatusServiceUnavailable, "temporarily_unavailable", "Revocation is temporarily unavailable.")
 		return
 	}

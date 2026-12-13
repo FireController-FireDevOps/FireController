@@ -141,3 +141,21 @@ func TestOAuthRegistrationRetainsAnApprovedInactiveClient(t *testing.T) {
 		t.Fatal("normal capacity reclamation did not keep the registration bound:", count, err)
 	}
 }
+
+func TestOAuthAccessLifetimeUsesRemainingWholeSeconds(t *testing.T) {
+	start := time.Date(2026, 12, 13, 10, 0, 0, 0, time.UTC)
+	deadline := start.Add(OAuthAccessTTL)
+	for _, tc := range []struct {
+		now  time.Time
+		want int
+	}{
+		{start, int(OAuthAccessTTL / time.Second)},
+		{start.Add(time.Second + time.Millisecond), int(OAuthAccessTTL/time.Second) - 2},
+		{deadline.Add(-time.Millisecond), 0},
+		{deadline, 0},
+	} {
+		if got := oauthAccessLifetimeSeconds(deadline, tc.now); got != tc.want {
+			t.Errorf("reported lifetime %d seconds, want %d", got, tc.want)
+		}
+	}
+}
