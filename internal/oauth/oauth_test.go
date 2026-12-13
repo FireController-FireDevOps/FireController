@@ -287,6 +287,12 @@ func TestRefreshRecoveryReturnsTheSameLivePairWithoutChangingExpiry(t *testing.T
 		t.Fatalf("ordinary rotation failed: %d", response.Code)
 	}
 	next := decode(t, response)
+	for _, pair := range []map[string]any{initial, next} {
+		refresh, ok := pair["refresh_token"].(string)
+		if !ok || !strings.HasPrefix(refresh, core.OAuthRefreshPrefix+"v1_") || len(refresh) > 128 {
+			t.Fatal("ordinary issuance did not return a bounded family refresh token")
+		}
+	}
 	if initial["refresh_token"] == next["refresh_token"] || initial["access_token"] == next["access_token"] {
 		t.Fatal("ordinary rotation did not change both tokens")
 	}
@@ -360,6 +366,49 @@ func TestAuthorizationFailuresStayOnThePageOrReturnToTheClient(t *testing.T) {
 	form.Set("code_verifier", strings.Repeat("x", 43))
 	if w := f.token(form); w.Code != 400 {
 		t.Fatalf("wrong verifier: %d", w.Code)
+	}
+}
+
+func TestConnectedAppsPagesCompleteGrants(t *testing.T) {
+	f := newFixture(t)
+	for _, name := range []string{"First fixture", "Second fixture"} {
+		client := f.register(`{"redirect_uris":["https://client.test/cb"],"token_endpoint_auth_method":"none","client_name":"` + name + `"}`)["client_id"].(string)
+		code := redirectParams(t, f.decide(authorizeQuery(client, nil), "approve", `[{"project_id":"managed","worker_id":"agent","access":"write"}]`, true)).Get("code")
+		w := f.token(url.Values{"grant_type": {"authorization_code"}, "code": {code}, "client_id": {client}, "code_verifier": {verifier}})
+		if w.Code != http.StatusOK {
+			t.Fatalf("consent exchange failed: %d", w.Code)
+		}
+	}
+	read := func(cursor string) map[string]any {
+		r := httptest.NewRequest(http.MethodGet, origin+"/api/v1/oauth/apps?limit=1&cursor="+url.QueryEscape(cursor), nil)
+		r.AddCookie(f.cookie)
+		w := f.do(r)
+		if w.Code != http.StatusOK {
+			t.Fatalf("connected-app page failed: %d", w.Code)
+		}
+		return decode(t, w)
+	}
+	one := read("")
+	cursor, ok := one["cursor"].(string)
+	if !ok || cursor == "" {
+		t.Fatal("missing continuation")
+	}
+	two := read(cursor)
+	ids := map[string]bool{}
+	for _, page := range []map[string]any{one, two} {
+		apps := page["apps"].([]any)
+		if len(apps) != 1 {
+			t.Fatalf("page contained %d entries", len(apps))
+		}
+		app := apps[0].(map[string]any)
+		projects := app["projects"].([]any)
+		if len(projects) != 1 || projects[0].(map[string]any)["project_id"] != "managed" || app["can_disconnect"] != true {
+			t.Fatal("page did not retain the complete managed grant")
+		}
+		ids[app["id"].(string)] = true
+	}
+	if len(ids) != 2 || two["cursor"] != nil {
+		t.Fatal("continuation did not enumerate exactly two grants")
 	}
 }
 

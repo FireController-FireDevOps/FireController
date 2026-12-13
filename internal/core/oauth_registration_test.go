@@ -1,0 +1,99 @@
+package core
+
+import (
+	"database/sql"
+	"fmt"
+	"path/filepath"
+	"testing"
+	"time"
+)
+
+func TestOAuthRegistrationReclaimsOnlyOldestInactiveClient(t *testing.T) {
+	ctx := t.Context()
+	store, err := Open(ctx, filepath.Join(t.TempDir(), "private"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	if err := store.EnsureOAuthSchema(ctx); err != nil {
+		t.Fatal(err)
+	}
+	db := store.DB()
+	now := time.Now()
+	past := ReceiptTimestamp(now.Add(-time.Hour))
+	future := ReceiptTimestamp(now.Add(time.Hour))
+	if _, err := db.ExecContext(ctx, `
+		INSERT INTO projects(id,name,github_repository_id,repository) VALUES('fixture-project','Fixture',701,'fixture/repo');
+		INSERT INTO workers(project_id,id,name) VALUES('fixture-project','fixture-worker','Fixture worker');`); err != nil {
+		t.Fatal(err)
+	}
+	for i := 1; i <= oauthClientLimit; i++ {
+		id := fmt.Sprintf("client-%03d", i)
+		created := ReceiptTimestamp(now.Add(time.Duration(i-oauthClientLimit-2) * time.Hour))
+		if _, err := db.ExecContext(ctx, `INSERT INTO oauth_clients
+			VALUES(?,'','none','Fixture','["https://fixture.example/return"]',?)`, id, created); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Test metadata only: these deterministic digests are never presented as
+	// credentials or tokens. The first two clients each have live authority,
+	// even though one refresh is expired and another has a dead sibling grant.
+	for i, item := range []struct {
+		client, refresh, access string
+	}{
+		{"client-001", past, future},
+		{"client-002", past, past},
+		{"client-002", future, ""},
+		{"client-003", past, past},
+	} {
+		credential := fmt.Sprintf("credential-fixture-%d", i)
+		grant := fmt.Sprintf("grant-fixture-%d", i)
+		for _, insert := range []struct {
+			sql  string
+			args []any
+		}{
+			{`INSERT INTO credentials VALUES(?,?,?,0,0)`, []any{credential, "principal-" + credential, fmt.Sprintf("%064x", i+1)}},
+			{`INSERT INTO grants VALUES(?,'fixture-project',1,0,0)`, []any{credential}},
+			{`INSERT INTO connector_credentials VALUES(?,'fixture-project','fixture-worker')`, []any{credential}},
+			{`INSERT INTO oauth_grants VALUES(?,?,?,?,'',?,?,?,?,0)`, []any{grant, item.client, credential, fmt.Sprintf("%064x", i+10), past, item.refresh, past, past}},
+		} {
+			if _, err := db.ExecContext(ctx, insert.sql, insert.args...); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if item.access != "" {
+			if _, err := db.ExecContext(ctx, `INSERT INTO oauth_access_tokens VALUES(?,?,?)`,
+				fmt.Sprintf("%064x", i+20), grant, item.access); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	registered, _, err := store.RegisterOAuthClient(ctx, "New fixture", "none", []string{"https://fixture.example/return"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.LookupOAuthClient(ctx, registered.ID); err != nil {
+		t.Fatal(err)
+	}
+	var keep, retainedCredentials, closedGrants, oldTokens, audit, count, otherGrants int
+	if err := db.QueryRowContext(ctx, `SELECT
+		(SELECT count(*) FROM oauth_clients WHERE client_id IN('client-001','client-002','client-004')),
+		(SELECT count(*) FROM credentials WHERE id='credential-fixture-3' AND revoked=1),
+		(SELECT count(*) FROM oauth_grants WHERE client_id='client-003'),
+		(SELECT count(*) FROM oauth_access_tokens WHERE grant_id='grant-fixture-3'),
+		(SELECT count(*) FROM events WHERE event_type='credentials.revoked' AND resource_id='credential-fixture-3'),
+		(SELECT count(*) FROM oauth_clients),
+		(SELECT count(*) FROM oauth_grants WHERE client_id IN ('client-001','client-002'))`).
+		Scan(&keep, &retainedCredentials, &closedGrants, &oldTokens, &audit, &count, &otherGrants); err != nil {
+		t.Fatal(err)
+	}
+	if keep != 3 || retainedCredentials != 1 || closedGrants != 0 || oldTokens != 0 ||
+		audit != 1 || count != oauthClientLimit || otherGrants != 3 {
+		t.Fatalf("registration GC: preserved=%d credential=%d grants=%d tokens=%d audit=%d count=%d protectedGrants=%d",
+			keep, retainedCredentials, closedGrants, oldTokens, audit, count, otherGrants)
+	}
+	var selected string
+	if err := db.QueryRowContext(ctx, `SELECT client_id FROM oauth_clients WHERE client_id='client-003'`).Scan(&selected); err != sql.ErrNoRows {
+		t.Fatalf("oldest inactive registration survived: %v", err)
+	}
+}

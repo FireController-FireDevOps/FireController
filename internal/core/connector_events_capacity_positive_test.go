@@ -1,0 +1,90 @@
+package core_test
+
+import (
+	"context"
+	"crypto/sha256"
+	"database/sql"
+	"encoding/hex"
+	"fmt"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/benhook1013/FireController/internal/core"
+	"github.com/benhook1013/FireController/internal/jobs"
+)
+
+func TestConnectorEventCapacityAllowsOrdinaryRefreshAndReadsActiveWorker(t *testing.T) {
+	ctx := t.Context()
+	s, err := core.Open(ctx, filepath.Join(t.TempDir(), "private"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if err := jobs.EnsureSchema(ctx, s); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.EnsureConnectorEventsSchema(ctx); err != nil {
+		t.Fatal(err)
+	}
+	const token = "synthetic-connector-event-capacity-fixture"
+	if err := s.BackgroundWrite(ctx, func(ctx context.Context, tx *sql.Tx) error {
+		sum := sha256.Sum256([]byte(token))
+		if _, err := tx.ExecContext(ctx, `INSERT INTO credentials VALUES('connector','connector-principal',?,0,0)`, hex.EncodeToString(sum[:])); err != nil {
+			return err
+		}
+		for _, statement := range []string{
+			`INSERT INTO projects VALUES('project-00','Fixture',1,'synthetic/fixture')`,
+			`INSERT INTO project_handles VALUES('project-00','project-00')`,
+			`INSERT INTO workers VALUES('project-00','worker','Worker')`,
+			`INSERT INTO grants(credential_id,project_id,can_read,can_write,can_manage) VALUES('connector','project-00',1,0,0)`,
+		} {
+			if _, err := tx.ExecContext(ctx, statement); err != nil {
+				return err
+			}
+		}
+		return core.BindConnectorCredential(ctx, tx, "connector", "project-00", "worker")
+	}); err != nil {
+		t.Fatal(err)
+	}
+	target, err := s.ConnectorEventTarget(ctx, token, "project-00", "worker")
+	if err != nil {
+		t.Fatal(err)
+	}
+	expires := time.Now().UTC().Add(time.Hour)
+	var first core.ConnectorEventSubscription
+	for i := range 8 {
+		sub := core.ConnectorEventSubscription{
+			ID: core.NewID("sub"), CredentialID: target.CredentialID, PrincipalID: target.PrincipalID,
+			ProjectID: target.ProjectID, WorkerID: target.WorkerID, Name: "worker.attention",
+			Arguments:   `{"project":"project-00","worker_id":"worker"}`,
+			CallbackURL: fmt.Sprintf("https://callback.example.test/fixture/%d", i),
+			Secret:      "whsec_MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=", ExpiresAt: expires,
+		}
+		if err := s.CheckConnectorEventSubscriptionCapacity(ctx, sub.CredentialID, sub.ID); err != nil {
+			t.Fatal(err)
+		}
+		saved, err := s.SaveConnectorEventSubscription(ctx, sub)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if i == 0 {
+			first = saved
+		}
+	}
+	renewal := first
+	renewal.ExpiresAt = expires.Add(time.Hour)
+	if err := s.CheckConnectorEventSubscriptionCapacity(ctx, renewal.CredentialID, renewal.ID); err != nil {
+		t.Fatal(err)
+	}
+	saved, err := s.SaveConnectorEventSubscription(ctx, renewal)
+	if err != nil || saved.ID != first.ID || saved.After != first.After || !saved.ExpiresAt.Equal(renewal.ExpiresAt) {
+		t.Fatalf("ordinary refresh did not preserve identity and progress: %v", err)
+	}
+	if paused, err := s.ConnectorEventWorkerPaused(ctx, saved); err != nil || paused {
+		t.Fatalf("current authorized worker state: paused=%t, error=%v", paused, err)
+	}
+	if items, _, paused, err := s.ConnectorWorkerAttention(ctx, saved, 10); err != nil || paused || len(items) != 0 {
+		t.Fatalf("ordinary empty attention read: items=%d, paused=%t, error=%v", len(items), paused, err)
+	}
+}

@@ -296,7 +296,7 @@ func (s *Store) browserCapabilities(ctx context.Context, q querier, scope Scope,
 	scope.readOnly = false
 	if err := s.authorize(ctx, q, scope, "write"); err != nil {
 		var e *Error
-		if errors.As(err, &e) && e.Code == "forbidden" {
+		if errors.As(err, &e) && (e.Code == "forbidden" || e.Code == "project_archived") {
 			return false, false, nil
 		}
 		return false, false, err

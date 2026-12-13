@@ -311,3 +311,23 @@ func TestProjectCredentialsContinueFromExactLastID(t *testing.T) {
 		t.Fatal("continuation skipped, duplicated or overran the final grant")
 	}
 }
+
+func TestArchivedCredentialListKeepsCurrentManagerView(t *testing.T) {
+	f := setup(t)
+	if err := f.store.EnsureOAuthSchema(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	project := f.project(t, "owner/archived-creds")
+	manager := "synthetic-archive-list-manager-token"
+	projectManagerGrant(t, f, project, manager)
+	member := f.grant(t, project, "synthetic-archive-list-member-token", true)
+	path := "/api/v1/projects/" + project
+	require(t, request(f.handler, "POST", path+"/archive", manager, "archive-list", "", `{}`), 200)
+	rows := require(t, request(f.handler, "GET", path+"/credentials", manager, "", "", ""), 200)["items"].([]any)
+	for _, row := range rows {
+		if row.(map[string]any)["id"] == member {
+			return
+		}
+	}
+	t.Fatal("current manager did not receive the retained credential roster")
+}

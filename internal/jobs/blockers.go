@@ -192,6 +192,9 @@ func changeDependents(ctx context.Context, tx *sql.Tx, scope core.Scope, blocker
 			if err = appendJobUpdatedEvent(ctx, tx, scope, item, unblockedBy); err != nil {
 				return err
 			}
+			if err = appendReadyEvent(ctx, tx, scope, item.WorkerID, from, item); err != nil {
+				return err
+			}
 			if recordChange != nil {
 				recordChange(id)
 			}

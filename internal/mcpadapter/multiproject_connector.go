@@ -150,6 +150,7 @@ func selectedConnectorArgument(raw json.RawMessage, field string, required bool)
 // Project metadata lookups require the same current binding validation as tools.
 type connectorProjectStore interface {
 	ProjectHandle(context.Context, string) (string, error)
+	CurrentConnectorAccess(context.Context, string) (core.ConnectorAccess, error)
 	ReauthorizeConnector(context.Context, string, core.ConnectorBinding) error
 }
 
@@ -159,20 +160,18 @@ func reauthorizeConnector(ctx context.Context, store connectorProjectStore, toke
 	return store.ReauthorizeConnector(ctx, token, binding)
 }
 
-func connectorProjectHandle(ctx context.Context, store connectorProjectStore, token string, binding core.ConnectorBinding) (string, error) {
-	if err := reauthorizeConnector(ctx, store, token, binding); err != nil {
+func connectorProjectHandle(ctx context.Context, store connectorProjectStore, project string) (string, error) {
+	handle, err := store.ProjectHandle(ctx, project)
+	if err != nil {
 		return "", connectorRecheckFailure(err, false)
 	}
-	handle, err := store.ProjectHandle(ctx, binding.ProjectID)
-	if err != nil || handle == "" {
-		// Handles are friendly selectors, never authority. Missing/unavailable
-		// metadata must not prevent selection by the authorized opaque ID.
-		handle = binding.ProjectID
+	if handle == "" {
+		handle = project
 	}
 	return handle, nil
 }
 
-func selectConnectorProject(ctx context.Context, store connectorProjectStore, request *connectorRequest, project string) (*connectorRequest, error) {
+func selectConnectorProject(ctx context.Context, store connectorProjectStore, request *connectorRequest, project, worker string) (*connectorRequest, error) {
 	if !request.access.MultiProject || project == "" {
 		return nil, invalidArguments()
 	}
@@ -182,16 +181,20 @@ func selectConnectorProject(ctx context.Context, store connectorProjectStore, re
 	// Opaque IDs need no metadata lookup and never use a global resolver.
 	for _, binding := range request.access.Bindings {
 		if project == binding.ProjectID {
-			if err := reauthorizeConnector(ctx, store, request.token, binding); err != nil {
-				return nil, connectorRecheckFailure(err, false)
-			}
 			selected = &binding
 			break
 		}
 	}
 	if selected == nil {
+		current, err := store.CurrentConnectorAccess(ctx, request.token)
+		if err != nil {
+			return nil, connectorRecheckFailure(err, false)
+		}
 		for _, binding := range request.access.Bindings {
-			handle, err := connectorProjectHandle(ctx, store, request.token, binding)
+			if !slices.ContainsFunc(current.Bindings, func(b core.ConnectorBinding) bool { return b.ProjectID == binding.ProjectID }) {
+				continue
+			}
+			handle, err := connectorProjectHandle(ctx, store, binding.ProjectID)
 			if err != nil {
 				return nil, err
 			}
@@ -204,13 +207,24 @@ func selectConnectorProject(ctx context.Context, store connectorProjectStore, re
 	if selected == nil {
 		return nil, diagnostic("invalid_arguments", "Select an active project from this connector's project catalog.", "Call connector_projects and use an exact project handle or project ID. No request was sent.")
 	}
-	// Copy the request as well as its identity: parallel calls must never change
-	// each other's project/worker, permission snapshot or uncertain-write replay.
+	// Preserve the initial permission pins, then reauthorize the exact
+	// selected worker. A multi-worker binding has no implicit WorkerID.
 	call := *request
 	call.binding = *selected
 	call.identity.ProjectID = selected.ProjectID
 	call.identity.WorkerID = selected.WorkerID
-	return &call, nil
+	return selectCurrentConnectorWorker(ctx, store, &call, worker)
+}
+
+func selectCurrentConnectorWorker(ctx context.Context, store connectorProjectStore, request *connectorRequest, worker string) (*connectorRequest, error) {
+	call, err := selectConnectorWorker(request, worker)
+	if err != nil {
+		return nil, err
+	}
+	if err := reauthorizeConnector(ctx, store, call.token, call.binding); err != nil {
+		return nil, connectorRecheckFailure(err, false)
+	}
+	return call, nil
 }
 
 type connectorProject struct {
@@ -225,14 +239,27 @@ type connectorProjects struct {
 }
 
 func connectorProjectCatalog(ctx context.Context, store connectorProjectStore, request *connectorRequest) (connectorProjects, error) {
-	if !request.access.MultiProject && !request.access.MultiWorker || len(request.access.Bindings) == 0 {
+	if len(request.access.Bindings) == 0 {
 		return connectorProjects{}, connectorAccessChanged(false)
 	}
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
+	checkRoster := func() error {
+		current, err := store.CurrentConnectorAccess(ctx, request.token)
+		if err != nil {
+			return connectorRecheckFailure(err, false)
+		}
+		if !request.access.SameRoster(current) {
+			return connectorAccessChanged(false)
+		}
+		return nil
+	}
+	if err := checkRoster(); err != nil {
+		return connectorProjects{}, err
+	}
 	value := connectorProjects{Projects: make([]connectorProject, 0, len(request.access.Bindings))}
 	for _, binding := range request.access.Bindings {
-		handle, err := connectorProjectHandle(ctx, store, request.token, binding)
+		handle, err := connectorProjectHandle(ctx, store, binding.ProjectID)
 		if err != nil {
 			return connectorProjects{}, err
 		}
@@ -242,12 +269,10 @@ func connectorProjectCatalog(ctx context.Context, store connectorProjectStore, r
 		}
 		value.Projects = append(value.Projects, connectorProject{binding.ProjectID, handle, binding.WorkerID, workers})
 	}
-	// A revocation or downgrade during a handle lookup must suppress the result,
-	// just as the ordinary dispatch path suppresses sensitive wait results.
-	for _, binding := range request.access.Bindings {
-		if err := reauthorizeConnector(ctx, store, request.token, binding); err != nil {
-			return connectorProjects{}, connectorRecheckFailure(err, false)
-		}
+	// Suppress the result if any current project, worker, or permission pin
+	// changed while the canonical handles were being looked up.
+	if err := checkRoster(); err != nil {
+		return connectorProjects{}, err
 	}
 	return value, nil
 }

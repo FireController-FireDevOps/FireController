@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"net/http"
+	"slices"
 	"strings"
 )
 
@@ -93,6 +94,21 @@ type ConnectorAccess struct {
 	Bindings     []ConnectorBinding
 	MultiProject bool
 	MultiWorker  bool
+}
+
+// SameRoster compares the exact admitted project roster and permission pins.
+func (access ConnectorAccess) SameRoster(other ConnectorAccess) bool {
+	return access.MultiProject == other.MultiProject && access.MultiWorker == other.MultiWorker &&
+		slices.EqualFunc(access.Bindings, other.Bindings, func(a, b ConnectorBinding) bool {
+			return a.ProjectID == b.ProjectID && a.WorkerID == b.WorkerID &&
+				a.write == b.write && a.manage == b.manage && slices.Equal(a.Workers, b.Workers)
+		})
+}
+
+// CurrentConnectorAccess reloads the canonical roster for the authenticated
+// connector. An absent project in a successful result is not an auth error.
+func (s *Store) CurrentConnectorAccess(ctx context.Context, token string) (ConnectorAccess, error) {
+	return s.connectorAccess(ctx, token)
 }
 
 type bearerCredential struct {

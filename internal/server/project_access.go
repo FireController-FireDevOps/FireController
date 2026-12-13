@@ -98,7 +98,7 @@ const projectCredentialPageSize = 200
 
 // listCredentials shows a project manager a page of active credential grants.
 func (a *api) listCredentials(w http.ResponseWriter, r *http.Request) {
-	scope, err := a.store.AdminScope(r)
+	scope, err := a.store.RetainedProjectReadScope(r, "admin")
 	if err != nil {
 		core.WriteError(w, err)
 		return
@@ -117,8 +117,8 @@ func (a *api) listCredentials(w http.ResponseWriter, r *http.Request) {
 		rawCursor = values[0]
 	}
 	items := make([]projectCredential, 0, projectCredentialPageSize+1)
-	err = a.store.Read(r.Context(), scope, func(ctx context.Context, tx *sql.Tx) error {
-		caller, err := a.store.AuthenticatedCredentialID(ctx, tx, scope)
+	err = a.store.ReadRetainedProjectCredentials(r.Context(), scope, func(ctx context.Context, tx *sql.Tx, caller string) error {
+		instanceAdmin, err := core.IsInstanceAdministrator(ctx, tx, scope)
 		if err != nil {
 			return err
 		}
@@ -127,8 +127,16 @@ func (a *api) listCredentials(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return err
 		}
+		oauthInstalled, err := core.OAuthSchemaInstalled(ctx, tx)
+		if err != nil {
+			return err
+		}
+		oauthClient := "''"
+		if oauthInstalled {
+			oauthClient = `COALESCE((SELECT oc.client_name FROM oauth_grants o JOIN oauth_clients oc ON oc.client_id=o.client_id WHERE o.credential_id=c.id AND o.revoked=0 LIMIT 1),'')`
+		}
 		rows, err := tx.QueryContext(ctx, `SELECT c.id,g.can_read,g.can_write,g.can_manage,
-			EXISTS(SELECT 1 FROM connector_credentials b WHERE b.credential_id=c.id),COALESCE((SELECT oc.client_name FROM oauth_grants o JOIN oauth_clients oc ON oc.client_id=o.client_id WHERE o.credential_id=c.id AND o.revoked=0 LIMIT 1),''),
+			EXISTS(SELECT 1 FROM connector_credentials b WHERE b.credential_id=c.id),`+oauthClient+`,
 			COALESCE((SELECT l.label FROM credential_labels l WHERE l.credential_id=c.id),'')
 			FROM grants g JOIN credentials c ON c.id=g.credential_id
 			WHERE g.project_id=? AND c.is_admin=0 AND c.revoked=0 AND g.can_read=1 AND c.id>? ORDER BY c.id LIMIT ?`, scope.ProjectID, after, projectCredentialPageSize+1)
@@ -173,8 +181,8 @@ func (a *api) listCredentials(w http.ResponseWriter, r *http.Request) {
 			items[i].WorkerIDs = workers
 			others, err := queryStrings(ctx, tx, `SELECT h.handle FROM grants g JOIN project_handles h ON h.project_id=g.project_id
 				WHERE g.credential_id=? AND g.project_id<>? AND g.can_read=1
-				AND EXISTS(SELECT 1 FROM grants mine WHERE mine.credential_id=? AND mine.project_id=g.project_id AND mine.can_read=1)
-				ORDER BY h.handle`, items[i].ID, scope.ProjectID, caller)
+				AND (? OR EXISTS(SELECT 1 FROM grants mine WHERE mine.credential_id=? AND mine.project_id=g.project_id AND mine.can_read=1))
+				ORDER BY h.handle`, items[i].ID, scope.ProjectID, instanceAdmin, caller)
 			if err != nil {
 				return err
 			}

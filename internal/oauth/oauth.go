@@ -18,6 +18,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -674,12 +675,25 @@ func (s *Server) revoke(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) apps(w http.ResponseWriter, r *http.Request) {
-	apps, err := s.store.ListOAuthApps(r)
+	query, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil || len(query["cursor"]) > 1 || len(query["limit"]) > 1 {
+		core.WriteError(w, core.Fail("validation_failed", "Choose one Connected apps cursor and page size.", 400))
+		return
+	}
+	limit := 50
+	if q := query.Get("limit"); q != "" {
+		limit, err = strconv.Atoi(q)
+		if err != nil {
+			core.WriteError(w, core.Fail("validation_failed", "Choose a page size from 1 to 200.", 400))
+			return
+		}
+	}
+	page, err := s.store.ListOAuthApps(r, query.Get("cursor"), limit)
 	if err != nil {
 		core.WriteError(w, err)
 		return
 	}
-	core.WriteJSON(w, 200, map[string]any{"apps": apps})
+	core.WriteJSON(w, 200, page)
 }
 
 func (s *Server) changeWorkers(w http.ResponseWriter, r *http.Request) {

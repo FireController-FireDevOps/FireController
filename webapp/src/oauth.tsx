@@ -439,17 +439,40 @@ function AppProjectWorkers({
 
 export function ConnectedApps() {
   const [apps, setApps] = useState<ConnectedApp[]>();
+  const [first, setFirst] = useState(true);
+  const [nextCursor, setNextCursor] = useState('');
+  const [loading, setLoading] = useState(false);
+  const pageCursor = useRef('');
   const [failure, setFailure] = useState<PageError>();
   const [busy, setBusy] = useState('');
   const reload = useRef(new LatestReload());
-  const load = useCallback(() => {
+  const loadPage = useCallback((cursor: string) => {
     setFailure(undefined);
+    setLoading(true);
     void reload.current.run(
-      () => call<{ apps: ConnectedApp[] }>('/api/v1/oauth/apps'),
-      (value) => setApps(value.apps),
-      (error) => setFailure(error as PageError),
+      () => call<{ apps: ConnectedApp[]; cursor?: string }>(
+        cursor ? `/api/v1/oauth/apps?cursor=${encodeURIComponent(cursor)}` : '/api/v1/oauth/apps',
+      ),
+      (value) => {
+        pageCursor.current = cursor;
+        setFirst(cursor === '');
+        setNextCursor(value.cursor ?? '');
+        setApps(value.apps);
+        setLoading(false);
+      },
+      (error) => {
+        if ((error as PageError).status === 401) {
+          setApps(undefined);
+          setNextCursor('');
+          setFirst(true);
+          pageCursor.current = '';
+        }
+        setFailure(error as PageError);
+        setLoading(false);
+      },
     );
   }, []);
+  const load = useCallback(() => loadPage(pageCursor.current), [loadPage]);
   useEffect(() => {
     const pending = reload.current;
     load();
@@ -469,10 +492,10 @@ export function ConnectedApps() {
     }
   }
 
-  if (failure?.status === 401) return <Shell>{<SignInFirst retry={load} />}</Shell>;
+  if (failure?.status === 401) return <Shell><SignInFirst retry={() => loadPage('')} /></Shell>;
   return (
     <Shell>
-      <section className="connect-card oauth-apps">
+      <section className="connect-card oauth-apps" aria-busy={loading}>
         <p className="eyebrow">Your sign-in</p>
         <h2>Connected apps</h2>
         <p className="muted">
@@ -487,7 +510,7 @@ export function ConnectedApps() {
         {!apps ? (
           !failure && <p className="muted">Loading…</p>
         ) : apps.length === 0 ? (
-          <p className="muted">No apps are connected.</p>
+          <p className="muted">{first && !nextCursor ? 'No apps are connected.' : 'No apps on this page.'}</p>
         ) : (
           <ul className="oauth-app-list">
             {apps.map((app) => (
@@ -497,7 +520,7 @@ export function ConnectedApps() {
                     <strong>{app.client_name}</strong> <small className="muted">returns to {app.redirect_host}</small>
                   </span>
                   {app.can_disconnect ? (
-                    <button type="button" disabled={busy !== ''} onClick={() => void disconnect(app)}>
+                    <button type="button" disabled={loading || busy !== ''} onClick={() => void disconnect(app)}>
                       {busy === app.id ? 'Disconnecting…' : 'Disconnect'}
                     </button>
                   ) : (
@@ -538,6 +561,12 @@ export function ConnectedApps() {
               </li>
             ))}
           </ul>
+        )}
+        {(!first || nextCursor) && (
+          <nav aria-label="Connected apps pages">
+            {!first && <button type="button" disabled={loading || busy !== ''} onClick={() => loadPage('')}>First page</button>}
+            {nextCursor && <button type="button" disabled={loading || busy !== ''} onClick={() => loadPage(nextCursor)}>Next page</button>}
+          </nav>
         )}
       </section>
     </Shell>

@@ -1,6 +1,11 @@
 package core
 
-import "context"
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"strconv"
+)
 
 const OAuthDomain = "oauth"
 const RemoteSchemaVersion = 1
@@ -42,6 +47,36 @@ func (s *Store) EnsureOAuthSchema(ctx context.Context) error {
 
 func (s *Store) EnsureConnectorEventsSchema(ctx context.Context) error {
 	return s.EnsureCurrentSchema(ctx, ConnectorEventsDomain, RemoteSchemaVersion, connectorEventsSchema, remoteSchemaMatch, nil)
+}
+
+// OAuthSchemaInstalled distinguishes an entirely absent optional domain from
+// an invalid or unavailable installed one, in the caller's read snapshot.
+func OAuthSchemaInstalled(ctx context.Context, q querier) (bool, error) {
+	var current bool
+	err := q.QueryRowContext(ctx, `SELECT typeof(value)='text' AND value=? FROM metadata WHERE key=?`,
+		strconv.Itoa(RemoteSchemaVersion), "schema:"+OAuthDomain).Scan(&current)
+	if errors.Is(err, sql.ErrNoRows) {
+		for _, object := range oauthSchema {
+			var present bool
+			if err := q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name=? COLLATE NOCASE)`, object.Name).Scan(&present); err != nil {
+				return false, storageError(err)
+			}
+			if present {
+				return false, Fail("schema_invalid", "The unstamped OAuth schema already has storage objects.", 500)
+			}
+		}
+		return false, nil
+	}
+	if err != nil {
+		return false, storageError(err)
+	}
+	if !current {
+		return false, Fail("schema_invalid", "The OAuth schema version is not current.", 500)
+	}
+	if err := ValidateOAuthSchema(ctx, q); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 func ValidateOAuthSchema(ctx context.Context, q querier) error {

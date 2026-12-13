@@ -16,6 +16,7 @@ import (
 // worker. See docs/remote-mcp.md#events.
 
 const ConnectorEventsDomain = "connector_events"
+const maxEventSubscriptionsPerCredential = 8
 
 // ConnectorEventSubscription is one stored subscription. ExpiresAt zero means
 // no expiry. After is the last project event sequence already delivered.
@@ -100,6 +101,30 @@ func scanSubscription(row interface{ Scan(...any) error }) (ConnectorEventSubscr
 	return sub, err
 }
 
+// CheckConnectorEventSubscriptionCapacity is an early read-only check before
+// callback verification. It does not reserve capacity; Save rechecks new IDs
+// under the writer.
+func (s *Store) CheckConnectorEventSubscriptionCapacity(ctx context.Context, credentialID, id string) error {
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	return checkConnectorEventSubscriptionCapacity(ctx, s.db, credentialID, id)
+}
+
+func checkConnectorEventSubscriptionCapacity(ctx context.Context, q querier, credentialID, id string) error {
+	var allowed bool
+	err := q.QueryRowContext(ctx, `SELECT
+		EXISTS(SELECT 1 FROM connector_event_subscriptions WHERE id=? AND credential_id=?)
+		OR (SELECT count(*) FROM connector_event_subscriptions WHERE credential_id=?) < ?`,
+		id, credentialID, credentialID, maxEventSubscriptionsPerCredential).Scan(&allowed)
+	if err != nil {
+		return storageError(err)
+	}
+	if !allowed {
+		return Fail("validation_failed", "This connector already has the maximum number of event subscriptions; unsubscribe one first.", http.StatusBadRequest)
+	}
+	return nil
+}
+
 // SaveConnectorEventSubscription creates or refreshes a subscription. A new
 // subscription starts at the project's current event head, so it never
 // delivers history. A refresh keeps the delivery position; a changed secret
@@ -111,6 +136,9 @@ func (s *Store) SaveConnectorEventSubscription(ctx context.Context, sub Connecto
 		current, err := scanSubscription(tx.QueryRowContext(ctx, `SELECT `+subscriptionColumns+` FROM connector_event_subscriptions s JOIN credentials c ON c.id=s.credential_id WHERE s.id=?`, sub.ID))
 		switch {
 		case errors.Is(err, sql.ErrNoRows):
+			if err := checkConnectorEventSubscriptionCapacity(ctx, tx, sub.CredentialID, sub.ID); err != nil {
+				return err
+			}
 			if err := tx.QueryRowContext(ctx, "SELECT coalesce(max(sequence),0) FROM events WHERE project_id=?", sub.ProjectID).Scan(&sub.After); err != nil {
 				return err
 			}
@@ -204,6 +232,51 @@ type ConnectorAttention struct {
 	CreatedAt string
 }
 
+// ConnectorEventWorkerPaused reads current authorization and pause state for
+// this stored credential/principal/project/worker tuple, without reading events.
+// It does not confirm that the subscription row is still current or unexpired.
+func (s *Store) ConnectorEventWorkerPaused(ctx context.Context, sub ConnectorEventSubscription) (bool, error) {
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return false, storageError(err)
+	}
+	defer tx.Rollback()
+	return connectorEventWorkerPaused(ctx, tx, sub)
+}
+
+func connectorEventWorkerPaused(ctx context.Context, q querier, sub ConnectorEventSubscription) (bool, error) {
+	var c bearerCredential
+	err := q.QueryRowContext(ctx, `SELECT c.id,c.principal_id,c.is_admin,EXISTS(SELECT 1 FROM connector_credentials b WHERE b.credential_id=c.id) FROM credentials c WHERE c.id=? AND c.revoked=0`, sub.CredentialID).Scan(&c.id, &c.principal, &c.admin, &c.connector)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, ErrConnectorEventAccess
+	}
+	if err != nil {
+		return false, storageError(err)
+	}
+	if c.principal != sub.PrincipalID {
+		return false, ErrConnectorEventAccess
+	}
+	_, err = currentConnectorAccess(ctx, q, c, sub.ProjectID, sub.WorkerID)
+	if err != nil {
+		var failure *Error
+		if errors.As(err, &failure) && failure.Status == http.StatusUnauthorized {
+			return false, ErrConnectorEventAccess
+		}
+		return false, err
+	}
+	var paused int
+	switch err := q.QueryRowContext(ctx, `SELECT paused FROM worker_pause_state WHERE project_id=? AND worker_id=?`, sub.ProjectID, sub.WorkerID).Scan(&paused); {
+	case errors.Is(err, sql.ErrNoRows):
+		return false, nil
+	case err != nil:
+		return false, storageError(err)
+	default:
+		return paused == 1, nil
+	}
+}
+
 // ConnectorWorkerAttention returns up to limit attention events after the
 // subscription's position, and the newest sequence examined. It rechecks the
 // credential's access in the same read and reports whether the worker is paused.
@@ -215,27 +288,9 @@ func (s *Store) ConnectorWorkerAttention(ctx context.Context, sub ConnectorEvent
 		return nil, 0, false, storageError(err)
 	}
 	defer tx.Rollback()
-	var c bearerCredential
-	err = tx.QueryRowContext(ctx, `SELECT c.id,c.principal_id,c.is_admin,EXISTS(SELECT 1 FROM connector_credentials b WHERE b.credential_id=c.id) FROM credentials c WHERE c.id=? AND c.revoked=0`, sub.CredentialID).Scan(&c.id, &c.principal, &c.admin, &c.connector)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, 0, false, ErrConnectorEventAccess
-	}
+	paused, err = connectorEventWorkerPaused(ctx, tx, sub)
 	if err != nil {
-		return nil, 0, false, storageError(err)
-	}
-	_, err = currentConnectorAccess(ctx, tx, c, sub.ProjectID, sub.WorkerID)
-	if err != nil {
-		var failure *Error
-		if errors.As(err, &failure) && failure.Status == http.StatusUnauthorized {
-			return nil, 0, false, ErrConnectorEventAccess
-		}
 		return nil, 0, false, err
-	}
-	var pausedFlag int
-	switch err = tx.QueryRowContext(ctx, `SELECT paused FROM worker_pause_state WHERE project_id=? AND worker_id=?`, sub.ProjectID, sub.WorkerID).Scan(&pausedFlag); {
-	case errors.Is(err, sql.ErrNoRows):
-	case err != nil:
-		return nil, 0, false, storageError(err)
 	}
 	rows, err := tx.QueryContext(ctx, `SELECT sequence,event_type,resource_id,payload_json,created_at FROM events WHERE project_id=? AND sequence>? AND event_type IN ('message.sent','job.ready') AND json_extract(payload_json,'$.recipient_worker_id')=? ORDER BY sequence LIMIT ?`, sub.ProjectID, sub.After, sub.WorkerID, limit)
 	if err != nil {
@@ -268,7 +323,7 @@ func (s *Store) ConnectorWorkerAttention(ctx context.Context, sub ConnectorEvent
 	} else if err := tx.QueryRowContext(ctx, "SELECT coalesce(max(sequence),0) FROM events WHERE project_id=?", sub.ProjectID).Scan(&head); err != nil {
 		return nil, 0, false, storageError(err)
 	}
-	return items, max(head, sub.After), pausedFlag == 1, nil
+	return items, max(head, sub.After), paused, nil
 }
 
 // WatchConnectorWorker returns a coalesced hint channel that fires after any

@@ -3,6 +3,7 @@ package jobs
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 
 	"github.com/benhook1013/FireController/internal/core"
 )
@@ -43,4 +44,23 @@ func appendAssignmentEvents(ctx context.Context, tx *sql.Tx, scope core.Scope, p
 		}
 	}
 	return nil
+}
+
+// appendReadyEvent tells a different assigned worker that work is active and
+// newly ready for them, without changing assignment provenance or messaging.
+func appendReadyEvent(ctx context.Context, tx *sql.Tx, scope core.Scope, previousWorker, previousStatus string, next job) error {
+	if next.Status != "active" || next.WorkerID == "" || next.WorkerID == scope.WorkerID ||
+		(previousStatus == "active" && previousWorker == next.WorkerID) {
+		return nil
+	}
+	payload := map[string]string{"recipient_worker_id": next.WorkerID}
+	if sender := core.AssignmentNoticeSender(scope.WorkerID, next.WorkerID); sender != "" {
+		payload["sender_worker_id"] = sender
+	}
+	if data, _ := json.Marshal(payload); len(data) > core.MaxEventPayloadBytes {
+		// A retained owner may not fit even without a sender. Preserve the
+		// job transition rather than truncating its identity or blocking it.
+		return nil
+	}
+	return core.AppendEvent(ctx, tx, scope, "job.ready", next.ID, next.Revision, payload)
 }
