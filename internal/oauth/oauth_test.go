@@ -136,7 +136,7 @@ func redirectParams(t *testing.T, w *httptest.ResponseRecorder) url.Values {
 		t.Fatalf("decision: %d %s", w.Code, w.Body.String())
 	}
 	u, err := url.Parse(target)
-	if err != nil || u.Host != "client.test" || u.Path != "/cb" {
+	if err != nil || u.Scheme != "https" || u.Host != "client.test" || u.Path != "/cb" {
 		t.Fatalf("redirect %q", target)
 	}
 	return u.Query()
@@ -604,9 +604,12 @@ func TestConnectedAppsKeepsLiveAccessVisibleAndRecordsManager(t *testing.T) {
 	f := newFixture(t)
 	client := f.register(`{"redirect_uris":["https://client.test/cb"],"token_endpoint_auth_method":"none","client_name":"Synthetic"}`)["client_id"].(string)
 	code := redirectParams(t, f.decide(authorizeQuery(client, nil), "approve", `[{"project_id":"managed","worker_id":"agent","access":"write"}]`, true)).Get("code")
-	decode(t, f.token(url.Values{"grant_type": {"authorization_code"}, "code": {code}, "client_id": {client}, "code_verifier": {verifier}}))
+	tokens := decode(t, f.token(url.Values{"grant_type": {"authorization_code"}, "code": {code}, "client_id": {client}, "code_verifier": {verifier}}))
 	if _, err := f.store.DB().ExecContext(t.Context(), "UPDATE oauth_grants SET refresh_expires_at=?", core.ReceiptTimestamp(time.Now().Add(-time.Second))); err != nil {
 		t.Fatal(err)
+	}
+	if _, err := connector(f, tokens["access_token"].(string), "managed", "agent"); err != nil {
+		t.Fatal("issued access is not usable after the stored refresh expiry")
 	}
 	list := httptest.NewRequest(http.MethodGet, origin+"/api/v1/oauth/apps", nil)
 	list.AddCookie(f.cookie)

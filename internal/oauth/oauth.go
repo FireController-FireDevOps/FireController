@@ -882,7 +882,7 @@ func (s *Server) consentWorkerOptions(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if _, failure := s.parseAuthorization(r.Context(), values); failure != nil {
-		core.WriteError(w, core.Fail("invalid_authorization_request", failure.about, 400))
+		core.WriteError(w, failure.consentError())
 		return
 	}
 	s.writeWorkerOptions(w, r, "", query.Get("cursor"))
