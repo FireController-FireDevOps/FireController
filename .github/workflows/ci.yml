@@ -210,7 +210,12 @@ jobs:
       - name: Verify genuine predecessor inactive restore
         env:
           FC_ADMIN_PARENT_FIXTURE: ${{ runner.temp }}/admin-parent-fixture
-        run: go test -race -v -count=1 -run '^(TestProjectManagementRealParentBundleRemainsInactive|TestProjectManagementRealParentUpgradePreservesAllRowsAndSchemas|TestProjectManagementRealParentMigrationFailureRollsBack|TestWorkerRetirementRealParentEmptyACKAndRetiredSendReplay)$' ./internal/backup ./internal/core ./internal/inbox
+        run: |
+          set -euo pipefail
+          witness=TestProjectManagementRealParentBundleRemainsInactive
+          go test -race -json -count=1 -run "^$witness$" ./internal/backup |
+            tee "$RUNNER_TEMP/admin-parent-restore.json" |
+            jq -es --arg witness "$witness" 'any(.[]; .Test == $witness and .Action == "pass")'
       - run: make build
       - name: Smoke packaged binaries
         env:

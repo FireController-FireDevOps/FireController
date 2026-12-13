@@ -6,7 +6,6 @@ import json
 import math
 import os
 import re
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -222,13 +221,15 @@ def run_changed(go, base, timeout, tmpfs=False):
         selected = with_dependents(selected, (import_graph(go, packages),))
     print("Checking " + ", ".join(sorted(selected)), flush=True)
     cmd = [go, "test", "-p=2", "-timeout=" + timeout, *sorted(selected)]
-    if tmpfs and len(selected) < len(packages) and os.environ.get("CI") != "true":
+    if tmpfs and sys.platform == "linux" and len(selected) < len(packages) and os.environ.get("CI") != "true":
+        scratch = None
         try:
-            scratch = tempfile.TemporaryDirectory(prefix="fc-test-changed-", dir=TMPFS) if (
-                shutil.disk_usage(TMPFS).free >= TMPFS_MIN_FREE
-            ) else None
+            stat = os.statvfs(TMPFS)
+            if not (stat.f_flag & os.ST_NOEXEC) and stat.f_bavail * stat.f_frsize >= TMPFS_MIN_FREE:
+                scratch = tempfile.TemporaryDirectory(prefix="fc-test-changed-", dir=TMPFS)
         except OSError:
-            scratch = None
+            # Optional acceleration; the existing on-disk path is always available.
+            pass
         if scratch is not None:
             with scratch as path:
                 print("Using temporary files on " + str(TMPFS), flush=True)

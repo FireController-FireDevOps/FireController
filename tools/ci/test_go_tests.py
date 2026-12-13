@@ -97,13 +97,14 @@ class SelectionTests(unittest.TestCase):
         for path in ("go.mod", ".github/workflows/ci.yml", "internal/deleted/old.go"):
             self.assertEqual(GO.changed_packages(packages, [path]), set(packages))
 
+    @unittest.skipUnless(sys.platform == "linux", "tmpfs shortcut is Linux-only")
     def test_local_tmpfs_keeps_scoped_tests_and_cleans_its_own_directory(self):
         leaf = GO.MODULE + "/internal/leaf"
         other = GO.MODULE + "/internal/elsewhere"
         with tempfile.TemporaryDirectory() as directory:
             tmpfs = Path(directory)
             with (mock.patch.object(GO, "TMPFS", tmpfs),
-                  mock.patch.object(GO.shutil, "disk_usage") as disk,
+                  mock.patch.object(GO.os, "statvfs") as stat,
                   mock.patch.object(GO, "packages_from", return_value=[leaf, other]),
                   mock.patch.object(GO, "import_graph", return_value={leaf: set(), other: set()}),
                   mock.patch.object(GO.subprocess, "check_output", return_value="internal/leaf/leaf_test.go\0"),
@@ -117,16 +118,20 @@ class SelectionTests(unittest.TestCase):
                     self.assertNotIn("GOTMPDIR", env)
                     return subprocess.CompletedProcess(command, 7)
 
-                disk.return_value.free = GO.TMPFS_MIN_FREE
+                stat.return_value.f_flag = 0
+                stat.return_value.f_frsize = 4096
+                stat.return_value.f_bavail = GO.TMPFS_MIN_FREE // 4096
                 run.side_effect = check_scratch
                 self.assertEqual(GO.run_changed("go", "base", "1m", True), 7)
                 self.assertFalse(list(tmpfs.iterdir()))
 
-                disk.return_value.free = GO.TMPFS_MIN_FREE - 1
                 run.side_effect = None
                 run.return_value.returncode = 0
-                self.assertEqual(GO.run_changed("go", "base", "1m", True), 0)
-                self.assertNotIn("env", run.call_args.kwargs)
+                for flags, blocks in [(os.ST_NOEXEC, GO.TMPFS_MIN_FREE // 4096), (0, 1)]:
+                    stat.return_value.f_flag = flags
+                    stat.return_value.f_bavail = blocks
+                    self.assertEqual(GO.run_changed("go", "base", "1m", True), 0)
+                    self.assertNotIn("env", run.call_args.kwargs)
 
     def test_every_recorded_and_new_name_has_one_owner(self):
         backup = GO.BACKUP
