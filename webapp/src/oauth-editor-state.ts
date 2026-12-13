@@ -1,3 +1,12 @@
+// Scope asynchronous callbacks to the view or sign-in that started them.
+export class ViewOwnership {
+  private revision = 0;
+
+  capture() { return this.revision; }
+  owns(revision: number) { return revision === this.revision; }
+  invalidate() { this.revision++; }
+}
+
 // Only the latest reload owns the connected-apps view and its error.
 export class LatestReload {
   private generation = 0;

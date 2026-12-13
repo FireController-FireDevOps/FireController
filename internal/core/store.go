@@ -185,9 +185,14 @@ func databaseURL(absolute string) url.URL {
 // the exclusive bootstrap transaction. A nonzero application ID marks a file
 // even if its catalog is empty. FireController does not set that marker.
 func inspectBaseCatalog(ctx context.Context, conn *sql.Conn) (version int, fresh bool, err error) {
-	err = conn.QueryRowContext(ctx, `SELECT user_version,
-		user_version=0 AND (SELECT application_id FROM pragma_application_id)=0
-		AND NOT EXISTS(SELECT 1 FROM sqlite_schema) FROM pragma_user_version`).Scan(&version, &fresh)
+	if err = conn.QueryRowContext(ctx, "PRAGMA main.user_version").Scan(&version); err != nil || version != 0 {
+		return version, false, err
+	}
+	var applicationID int64
+	if err = conn.QueryRowContext(ctx, "PRAGMA main.application_id").Scan(&applicationID); err != nil || applicationID != 0 {
+		return version, false, err
+	}
+	err = conn.QueryRowContext(ctx, "SELECT NOT EXISTS(SELECT 1 FROM main.sqlite_schema)").Scan(&fresh)
 	return version, fresh, err
 }
 
@@ -204,8 +209,16 @@ func (s *Store) initialize(ctx context.Context, dir string) error {
 		return storageError(err)
 	}
 	if fresh {
-		if _, err = conn.ExecContext(ctx, "PRAGMA auto_vacuum=INCREMENTAL"); err != nil {
+		// An empty catalog can still have an allocated header. Do not
+		// change that file's mode before an exclusive bootstrap can commit.
+		var pages int
+		if err = conn.QueryRowContext(ctx, "PRAGMA main.page_count").Scan(&pages); err != nil {
 			return storageError(err)
+		}
+		if pages == 0 {
+			if _, err = conn.ExecContext(ctx, "PRAGMA main.auto_vacuum=INCREMENTAL"); err != nil {
+				return storageError(err)
+			}
 		}
 	}
 	if _, err = conn.ExecContext(ctx, "BEGIN EXCLUSIVE"); err != nil {
@@ -233,7 +246,7 @@ func (s *Store) initialize(ctx context.Context, dir string) error {
 			return Fail("schema_unsupported", "The unversioned database is not a fresh FireController database.", 500)
 		}
 		var reclamation int
-		if err = conn.QueryRowContext(ctx, "PRAGMA auto_vacuum").Scan(&reclamation); err != nil {
+		if err = conn.QueryRowContext(ctx, "PRAGMA main.auto_vacuum").Scan(&reclamation); err != nil {
 			return storageError(err)
 		}
 		if reclamation != 2 {

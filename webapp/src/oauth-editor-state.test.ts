@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { LatestReload, retainedWorkerChoices, workerDraftFromProject } from './oauth-editor-state';
+import { LatestReload, ViewOwnership, retainedWorkerChoices, workerDraftFromProject } from './oauth-editor-state';
 
 describe('connected apps editor state', () => {
   it('retains the newest successful snapshot when an earlier read completes later', async () => {
@@ -33,6 +33,24 @@ describe('connected apps editor state', () => {
     finishNew(['second-app', 'third-app']);
     await refresh;
     expect(visible).toEqual(['second-app', 'third-app']);
+  });
+
+  it('ignores delayed callbacks after loading a fresh view', async () => {
+    const ownership = new ViewOwnership();
+    const previous = ownership.capture();
+    let completePrevious!: (value: string) => void;
+    const delayed = new Promise<string>((resolve) => { completePrevious = resolve; });
+    const visible: string[] = [];
+    const former = delayed.then((value) => {
+      if (ownership.owns(previous)) visible.push(value);
+    });
+
+    ownership.invalidate();
+    const current = ownership.capture();
+    if (ownership.owns(current)) visible.push('current');
+    completePrevious('previous');
+    await former;
+    expect(visible).toEqual(['current']);
   });
 
   it('shows selected workers absent from the loaded list only until removed', () => {

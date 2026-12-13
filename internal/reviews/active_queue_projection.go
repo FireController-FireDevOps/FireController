@@ -41,6 +41,9 @@ func activeQueueProjectionCanonical(ctx context.Context, q HistoryQuery) (bool, 
 // from retained facts inside the catalog transaction.
 func EnsureActiveQueueProjectionSchema(ctx context.Context, store *core.Store) error {
 	validate := func(ctx context.Context, conn *sql.Conn) error {
+		if err := validateActiveQueueTreeLayout(ctx, conn, true); err != nil {
+			return err
+		}
 		return validateActiveQueueProjectionObjects(ctx, conn, 3)
 	}
 	seed := func(ctx context.Context, conn *sql.Conn) error {

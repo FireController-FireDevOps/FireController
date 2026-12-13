@@ -96,6 +96,9 @@ func TestDeliveryQueueAuthorityBackupRestorePreservesBothOrders(t *testing.T) {
 		}
 	}
 	assertOrders(f.store.DB())
+	if err := ValidateSource(t.Context(), f.dir); err != nil {
+		t.Fatal("linked source did not pass read-only backup preflight", err)
+	}
 	before := backupRows(t, f.store.DB())
 	bundle := restoreBundle(t, f)
 	destination := filepath.Join(t.TempDir(), "inactive")
@@ -108,6 +111,13 @@ func TestDeliveryQueueAuthorityBackupRestorePreservesBothOrders(t *testing.T) {
 	}
 	defer db.Close()
 	assertOrders(db)
+	for _, number := range []int{17, 4} {
+		var selected int
+		if err := db.QueryRowContext(t.Context(), `SELECT delivery_selected FROM review_workspace w
+			JOIN review_pulls p USING(project_id,snapshot_id) WHERE w.project_id=? AND p.number=?`, f.project, number).Scan(&selected); err != nil || selected != 1 {
+			t.Fatalf("restored queued pull %d selected=%d, err=%v", number, selected, err)
+		}
+	}
 	after := backupRows(t, db)
 	for _, table := range []string{"review_queue_snapshots", "review_queue_versions"} {
 		if before[table] == "" || before[table] != after[table] {

@@ -47,7 +47,7 @@ export function projectOptionLabels(projects: readonly BrowserProjectOption[]): 
 
 export default function App() {
   const location = useLocation();
-  if (location.pathname === '/oauth/authorize') return <OAuthConsent />;
+  if (location.pathname === '/oauth/authorize') return <OAuthConsent key={location.key} />;
   if (location.pathname === '/oauth/apps') return <ConnectedApps />;
   return location.pathname === '/public' || location.pathname.startsWith('/public/') ? <PublicSiteRouter /> : <PrivateApp />;
 }

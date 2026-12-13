@@ -1,12 +1,17 @@
 package server_test
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"reflect"
 	"testing"
+
+	"github.com/benhook1013/FireController/internal/core"
+	"github.com/benhook1013/FireController/internal/server"
 )
 
 const multiProjectConnectorPath = "/api/v1/operator/connector-credentials"
@@ -60,6 +65,31 @@ func connectorGrantBody(t *testing.T, token string, projects ...testConnectorGra
 	return string(body)
 }
 
+func TestProvisionMultiProjectConnectorRollsBackEarlierProject(t *testing.T) {
+	f := setup(t)
+	one, two := f.project(t, "owner/one"), f.project(t, "owner/two")
+	if one > two {
+		one, two = two, one
+	}
+	worker := f.worker(t, one, "First")
+	// Provisioning sorts by project ID, so the first grant and audit event
+	// are written before the unavailable worker in the second project.
+	first := testConnectorGrant{one, worker, []string{"read"}}
+	second := testConnectorGrant{two, worker, []string{"read"}}
+	tables := []string{"credentials", "grants", "connector_credentials", "events"}
+	before := make([]int, len(tables))
+	for i, table := range tables {
+		before[i] = count(t, f.store, table)
+	}
+	body := connectorGrantBody(t, "synthetic-connector-rollback", first, second)
+	require(t, request(f.handler, "POST", multiProjectConnectorPath, f.admin, "wrong-project-worker-rollback", "", body), http.StatusNotFound)
+	for i, table := range tables {
+		if got := count(t, f.store, table); got != before[i] {
+			t.Fatalf("rejected provisioning changed %s: got %d, want %d", table, got, before[i])
+		}
+	}
+}
+
 func TestProvisionMultiProjectConnectorAtomicAndScoped(t *testing.T) {
 	f := setup(t)
 	one, two := f.project(t, "owner/one"), f.project(t, "owner/two")
@@ -77,12 +107,6 @@ func TestProvisionMultiProjectConnectorAtomicAndScoped(t *testing.T) {
 	beforeCreds, beforeEvents := count(t, f.store, "credentials"), count(t, f.store, "events")
 	req("POST", multiProjectConnectorPath, manager, "deny-manager", "", body, http.StatusForbidden)
 	req("POST", multiProjectConnectorPath, f.admin, "reject-duplicate-project", "", connectorGrantBody(t, token, project1, project1), http.StatusBadRequest)
-	invalid := project2
-	invalid.WorkerID = worker1
-	req("POST", multiProjectConnectorPath, f.admin, "wrong-project-worker-rollback", "", connectorGrantBody(t, token, project1, invalid), http.StatusNotFound)
-	if count(t, f.store, "credentials") != beforeCreds || count(t, f.store, "events") != beforeEvents {
-		t.Fatal("rejected request committed a partial credential or audit event")
-	}
 
 	receipt := req("POST", multiProjectConnectorPath, f.admin, "create-connector", "", body, http.StatusOK)
 	credential := receipt["id"].(string)
@@ -214,4 +238,63 @@ func TestProjectManagerCreatesAndUpdatesOrdinaryConnectorGrant(t *testing.T) {
 	if updated["outcome"] != "updated" || !reflect.DeepEqual(updated["permissions"], []any{"read", "write"}) {
 		t.Fatal("ordinary connector grant did not accept its allowed permission update")
 	}
+}
+
+func TestStaticConnectorWorkersRemainEditableWithOptionalOAuthCatalog(t *testing.T) {
+	for _, installed := range []bool{false, true} {
+		t.Run(fmt.Sprintf("oauth-installed=%t", installed), func(t *testing.T) {
+			f := setup(t)
+			if installed {
+				if err := f.store.EnsureOAuthSchema(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+			}
+			project := f.project(t, "owner/static")
+			first, second := f.worker(t, project, "First"), f.worker(t, project, "Second")
+			digest := sha256.Sum256([]byte("synthetic-static-edit"))
+			created := require(t, request(f.handler, http.MethodPost, "/api/v1/projects/"+project+"/credentials", f.admin, "static-connector", "",
+				fmt.Sprintf(`{"token_sha256":%q,"connector_worker_id":%q,"permissions":["read"]}`, hex.EncodeToString(digest[:]), first)), http.StatusOK)
+			id := created["id"].(string)
+			path := "/api/v1/projects/" + project + "/credentials/" + id + "/workers"
+			updated := require(t, request(f.handler, http.MethodPut, path, f.admin, "replace-static-workers", "",
+				fmt.Sprintf(`{"expected_worker_ids":[%q],"worker_ids":[%q]}`, first, second)), http.StatusOK)
+			if !reflect.DeepEqual(updated["worker_ids"], []any{second}) {
+				t.Fatal("static connector's ordinary worker update did not persist")
+			}
+		})
+	}
+}
+
+func TestConnectorProjectCapacityPreservesExistingProjectRegrant(t *testing.T) {
+	f := setup(t)
+	var nextRepo int64
+	f.handler = server.New(f.store, server.WithRepositoryResolver(func(_ context.Context, repository string) (server.RepositoryIdentity, error) {
+		nextRepo++
+		return server.RepositoryIdentity{ID: nextRepo, FullName: repository}, nil
+	}))
+	var grants []testConnectorGrant
+	for i := 0; i < core.MaxConnectorProjects; i++ {
+		project := f.project(t, fmt.Sprintf("owner/project-%d", i))
+		grants = append(grants, testConnectorGrant{project, "*", []string{"read"}})
+	}
+	const token = "synthetic-connector-at-capacity"
+	created := require(t, request(f.handler, http.MethodPost, multiProjectConnectorPath, f.admin, "create-at-limit", "",
+		connectorGrantBody(t, token, grants...)), http.StatusOK)
+	id := created["id"].(string)
+	endpoint := func(project string) string { return "/api/v1/projects/" + project + "/credentials/" + id }
+	other := f.project(t, "owner/extra-project")
+	const body = `{"permissions":["read"],"worker_ids":["*"]}`
+	got := require(t, request(f.handler, http.MethodPost, endpoint(other), f.admin, "too-many-projects", "", body), http.StatusConflict)
+	if failure, ok := got["error"].(map[string]any); !ok || failure["code"] != "connector_project_limit" {
+		t.Fatalf("expected typed connector capacity refusal: %v", got)
+	}
+	var grantsRetained int
+	if err := f.store.DB().QueryRow("SELECT count(*) FROM grants WHERE credential_id=?", id).Scan(&grantsRetained); err != nil || grantsRetained != core.MaxConnectorProjects {
+		t.Fatal("refusal changed retained projects", grantsRetained, err)
+	}
+	resumed := grants[0].ProjectID
+	worker := f.worker(t, resumed, "Continuously enrolled worker")
+	require(t, request(f.handler, http.MethodDelete, endpoint(resumed), f.admin, "withdraw-one", "", ""), http.StatusOK)
+	require(t, request(f.handler, http.MethodPost, endpoint(resumed), f.admin, "regrant-same-project", "", body), http.StatusOK)
+	require(t, request(f.handler, http.MethodGet, "/api/v1/projects/"+resumed+"/workers", token, "", worker, ""), http.StatusOK)
 }

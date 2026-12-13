@@ -1179,3 +1179,36 @@ func TestActiveQueueDerivedPairQueryMatchesHistoricalSelection(t *testing.T) {
 		t.Fatalf("derived pairs = %+v, historical = %+v, err=%v", got, want, err)
 	}
 }
+
+func TestActiveQueueProjectionRepeatedSetupRetainsCurrentTree(t *testing.T) {
+	ctx := t.Context()
+	f := newAPIFixture(t)
+	pull := samplePull(1, "ready pull")
+	pull.State = "open"
+	f.observe(t, reviewRequest(0, []PullInput{pull}), "current-projection-tree")
+	rootCount := func() int {
+		t.Helper()
+		var count int
+		if err := f.store.DB().QueryRowContext(ctx,
+			"SELECT count(*) FROM review_active_queue_roots WHERE project_id=?", f.project).Scan(&count); err != nil {
+			t.Fatal(err)
+		}
+		return count
+	}
+	if err := EnsureActiveQueueProjectionSchema(ctx, f.store); err != nil {
+		t.Fatal(err)
+	}
+	roots := rootCount()
+	if roots != 1 {
+		t.Fatalf("fresh setup retained %d roots, want 1", roots)
+	}
+	if err := EnsureActiveQueueProjectionSchema(ctx, f.store); err != nil {
+		t.Fatal(err)
+	}
+	if err := ValidateInstalledActiveQueueProjectionSchema(ctx, f.store); err != nil {
+		t.Fatal(err)
+	}
+	if got := rootCount(); got != roots {
+		t.Fatalf("repeated setup changed root count: got %d, want %d", got, roots)
+	}
+}

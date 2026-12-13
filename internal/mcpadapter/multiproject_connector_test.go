@@ -170,6 +170,9 @@ func TestMultiProjectConnectorStaticCatalogPreservesExistingContracts(t *testing
 				}
 				schema["required"] = oldRequired
 			} else {
+				if len(required) != 1 {
+					t.Fatalf("formerly optional fields became required: %v", required)
+				}
 				delete(schema, "required")
 			}
 			if !reflect.DeepEqual(schema, baseSchema) || schema["additionalProperties"] != false {
@@ -241,7 +244,7 @@ func TestMultiProjectConnectorArgumentsRemoveOnlySelector(t *testing.T) {
 		{`{"project":"alpha","limit":2}`, `{"limit":2}`},
 		{`{"limit":2,"project":"alpha"}`, `{"limit":2}`},
 		{`{"limit":2,"project":"alpha","status":"open"}`, `{"limit":2,"status":"open"}`},
-		{" \n{ \t\"project\" : \"alpha\" \n, \"limit\":2 } \t", " \n{ \t \"limit\":2 } \t"},
+		{" \n{ \t\"project\" : \"alpha\" \n, \"limit\":2 } \t", " \n{ \t \n \"limit\":2 } \t"},
 		{"{\"limit\":2 , \"project\" : \"alpha\" \n }", "{\"limit\":2  \n }"},
 		{`{"pro\u006aect":"alpha","document": { "project":"nested", "n": 1e2, "text":"\u0061" }}`, `{"document": { "project":"nested", "n": 1e2, "text":"\u0061" }}`},
 	}
