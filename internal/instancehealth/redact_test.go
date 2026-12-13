@@ -109,3 +109,16 @@ func TestRedactMultilineQuotedFieldKeepsAdjacentDiagnostics(t *testing.T) {
 		}
 	}
 }
+
+func TestRedactClippedQuotedPlaceholders(t *testing.T) {
+	for _, tc := range []struct{ input, want string }{
+		{`password="sample clipped`, "password=[redacted]"},
+		{`client_secret='sample dangling\`, "client_secret=[redacted]"},
+		{"status=working; api-key=\"sample line\nnext fragment", "status=working; api-key=[redacted]"},
+		{`token="`, "token=[redacted]"},
+	} {
+		if redact(tc.input) != tc.want {
+			t.Fatal("a clipped quoted placeholder was not fully redacted")
+		}
+	}
+}

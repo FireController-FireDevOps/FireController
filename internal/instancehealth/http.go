@@ -94,8 +94,9 @@ const bootstrapCredentialPrefix = "fc_admin_"
 // Explicit credential fields are scrubbed even when their values are short or
 // look like diagnostic codes. Delimiters keep the neighboring diagnosis intact.
 // In quoted fields, a backslash and the following character are one unit.
-// Embedded newlines belong to the same field until its closing quote.
-const credentialFieldValue = `(?:"(?:[^"\\]|\\[\s\S])*"|'(?:[^'\\]|\\[\s\S])*'|[^\s,;\]})"']+)`
+// Embedded newlines belong to the same field until its closing quote. A clipped
+// quoted value consumes the remaining input, including an incomplete escape.
+const credentialFieldValue = `(?:"(?:[^"\\]|\\[\s\S])*(?:"|\\?$)|'(?:[^'\\]|\\[\s\S])*(?:'|\\?$)|[^\s,;\]})"']+)`
 
 var authorizationField = regexp.MustCompile(
 	`(?i)(\b(?:Proxy-)?Authorization\b["']?[ \t]*[:=][ \t]*["']?(?:Basic|Bearer)[ \t]+)` + credentialFieldValue,
