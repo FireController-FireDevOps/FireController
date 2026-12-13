@@ -5,7 +5,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { ApiError, type HealthIssue, type HealthIssueList } from './api';
 import { BrowserActionMemory } from './browser-actions';
 import { healthQueryKey } from './health-banner';
-import { applyConfirmedHealthResolution, HealthPage } from './health-page';
+import { applyConfirmedHealthResolution, healthDetailDisappearanceRefresh, HealthPage } from './health-page';
 import { WorkspaceContext, type Session } from './workspace';
 
 const open: HealthIssue = {
@@ -147,6 +147,27 @@ describe('Health page', () => {
     expect(html).not.toContain('This information could not be loaded.');
   });
 
+  it('reconciles a newer matching open history observation in Open and detail', () => {
+    const warning = { ...open, severity: 'warning' as const, detail: 'Earlier warning.' };
+    const critical = { ...open, last_seen_at: '2026-12-12T09:01:00Z', detail: 'Later critical observation.' };
+    const historyOnly = { ...resolved, state: 'open' as const, detail: 'History-only incident.' };
+    const history = { issues: [critical, historyOnly] };
+
+    for (const route of ['', `/${open.id}`]) {
+      const html = render(route, false, [warning], 'project_home', history, warning);
+      expect(html).toContain('badge status-blocked">Critical');
+      expect(html).toContain(critical.detail);
+      expect(html).not.toContain(warning.detail);
+      expect(html).not.toContain(historyOnly.detail);
+    }
+
+    const settled = { ...warning, state: 'resolved' as const, resolution_note: 'Confirmed resolution.' };
+    const detail = render(`/${open.id}`, false, [warning], 'project_home', history, settled);
+    expect(detail).toContain('badge status-completed">Resolved');
+    expect(detail).toContain('Confirmed resolution.');
+    expect(detail).not.toContain(critical.detail);
+  });
+
   it('shows the status, times and detail link in the list', () => {
     const html = render('?status=all', false);
     expect(html).toContain('badge status-blocked">Critical');
@@ -259,5 +280,31 @@ describe('Health page', () => {
     const foreignProject = render('?status=all', true, [open], 'project_other');
     expect(foreignProject).toContain('Health issues are unavailable in this project.');
     expect(foreignProject).not.toContain('The last restore proof failed.');
+  });
+});
+
+describe('Health detail disappearance refresh', () => {
+  it('retries a temporary exact failure only after a later successful banner read', () => {
+    const refresh = healthDetailDisappearanceRefresh();
+    expect(refresh.observe(1, true, true)).toBeUndefined();
+    const first = refresh.observe(2, false, true)!;
+    expect(first).toBeDefined();
+    refresh.finish(first, true);
+    expect(refresh.observe(undefined, false, false)).toBeUndefined();
+    expect(refresh.observe(2, false, false)).toBeUndefined();
+    const retry = refresh.observe(3, false, false)!;
+    expect(retry).toBeDefined();
+    expect(refresh.observe(3, false, false)).toBeUndefined();
+    refresh.finish(retry, false);
+    expect(refresh.observe(4, false, true)).toBeUndefined();
+  });
+
+  it('stops retrying if an ordinary manual read succeeds first', () => {
+    const refresh = healthDetailDisappearanceRefresh();
+    refresh.observe(1, true, true);
+    const first = refresh.observe(2, false, true)!;
+    refresh.finish(first, true);
+    expect(refresh.observe(2, false, true)).toBeUndefined();
+    expect(refresh.observe(3, false, true)).toBeUndefined();
   });
 });

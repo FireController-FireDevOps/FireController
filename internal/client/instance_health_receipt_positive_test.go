@@ -12,8 +12,8 @@ import (
 func TestHealthMutationAcceptsSortedRosterAndSentReceipt(t *testing.T) {
 	const project = "project_old"
 	sent := []client.HealthOperator{
-		{ProjectID: project, WorkerID: "operator a"},
-		{ProjectID: project, WorkerID: "operator z"},
+		{ProjectID: project, WorkerID: "operator-a"},
+		{ProjectID: project, WorkerID: "operator-z"},
 	}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
@@ -35,7 +35,7 @@ func TestHealthMutationAcceptsSortedRosterAndSentReceipt(t *testing.T) {
 	}
 	settings, err := c.ReplaceHealthSettings(t.Context(), "healthy-settings-key", client.ReplaceHealthSettingsRequest{
 		OperationsHomeProjectID: project,
-		Operators:               []string{"operator z", "operator a"},
+		Operators:               []string{"operator-z", "operator-a"},
 	})
 	if err != nil || len(settings.Operators) != 2 || settings.Operators[0] != sent[0] || settings.Operators[1] != sent[1] {
 		t.Fatalf("expected the ordinary sorted roster, got %+v; %v", settings, err)
@@ -43,5 +43,22 @@ func TestHealthMutationAcceptsSortedRosterAndSentReceipt(t *testing.T) {
 	push, err := c.HealthTestPush(t.Context(), "healthy-test-push-key")
 	if err != nil || push["outcome"] != "sent" {
 		t.Fatalf("expected a sent receipt, got %+v; %v", push, err)
+	}
+}
+
+func TestHealthOperatorIdentityUsesInboxContract(t *testing.T) {
+	req := client.ReplaceHealthSettingsRequest{
+		OperationsHomeProjectID: "project_old",
+		Operators:               []string{"operator-a"},
+	}
+	if !req.Valid() {
+		t.Fatal("ordinary inbox identity should be an eligible operator")
+	}
+	req.Operators[0] = "operator a"
+	if req.Valid() {
+		t.Fatal("a retained worker that cannot receive inbox messages cannot be an operator")
+	}
+	if !client.ValidHealthReportWorkerID(req.Operators[0]) {
+		t.Fatal("operator validation must not narrow the retained-worker report contract")
 	}
 }

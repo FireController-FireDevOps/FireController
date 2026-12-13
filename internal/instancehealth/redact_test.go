@@ -78,3 +78,15 @@ func TestRedactExplicitPasswordAndClientSecretFields(t *testing.T) {
 		}
 	}
 }
+
+func TestRedactQuotedCredentialFormattingKeepsAdjacentDiagnostics(t *testing.T) {
+	for _, tt := range []struct{ input, want string }{
+		{`password="fixture \"unit\" sample"; status=ready`, `password=[redacted]; status=ready`},
+		{`client_secret='fixture \'sample\''; next=refresh`, `client_secret=[redacted]; next=refresh`},
+		{`api-key="fixture \\"; status=ready`, `api-key=[redacted]; status=ready`},
+	} {
+		if redact(tt.input) != tt.want {
+			t.Fatal("quoted placeholder was not redacted with adjacent diagnostics intact")
+		}
+	}
+}

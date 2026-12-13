@@ -2,6 +2,9 @@ package instancehealth
 
 import (
 	"errors"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -21,5 +24,20 @@ func TestHealthTestPushCooldownReportsAttempt(t *testing.T) {
 	}
 	if !monitor.lastTestPush.Equal(started) {
 		t.Fatal("a rate-limited request restarted the cooldown")
+	}
+}
+
+func TestLoadPusherRequiresTopicPath(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "push-url")
+	for _, path := range []string{"", "/", "/health-notices", "/ntfy/health-notices"} {
+		target := "https://push.example.test" + path
+		if err := os.WriteFile(file, []byte(target+"\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		pusher, err := LoadPusher(file)
+		want := strings.Trim(path, "/") != ""
+		if (err == nil && pusher != nil) != want {
+			t.Errorf("topic path %q: accepted=%t err=%v", path, pusher != nil, err)
+		}
 	}
 }

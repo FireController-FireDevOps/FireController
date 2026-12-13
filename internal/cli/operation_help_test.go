@@ -19,3 +19,23 @@ func TestSelectionHelpNeedsNoProfileOrConnection(t *testing.T) {
 		}
 	}
 }
+
+func TestHealthHelpListsAcceptedOperationArguments(t *testing.T) {
+	var out, errout bytes.Buffer
+	if code := RunContext(t.Context(), []string{"health", "--help"}, nil, &out, &errout); code != ExitSuccess || errout.Len() != 0 {
+		t.Fatalf("health help failed: %d", code)
+	}
+	for _, usage := range []string{
+		"health list [--all] [--limit N]",
+		"health read ISSUE_ID",
+		"health resolve ISSUE_ID --note TEXT --key KEY",
+		"health settings",
+		"health settings-set --home PROJECT_ID [--operator WORKER_ID]... --key KEY",
+		"health test-push --key KEY",
+		"health report KIND --state open|resolved [--detail TEXT] [--reference ID] [--worker WORKER_ID] --key KEY",
+	} {
+		if !strings.Contains(out.String(), usage) {
+			t.Fatalf("health help is missing %q", usage)
+		}
+	}
+}

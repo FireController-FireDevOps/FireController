@@ -52,7 +52,7 @@ func LoadPusher(path string) (*Pusher, error) {
 	}
 	target := strings.TrimSpace(string(raw))
 	parsed, err := url.Parse(target)
-	if err != nil || parsed.Scheme != "https" || parsed.Host == "" || parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" || strings.ContainsAny(target, " \t\r\n") {
+	if err != nil || parsed.Scheme != "https" || parsed.Host == "" || parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" || strings.Trim(parsed.Path, "/") == "" || strings.ContainsAny(target, " \t\r\n") {
 		return nil, errPushConfig
 	}
 	return NewPusher(target, nil), nil

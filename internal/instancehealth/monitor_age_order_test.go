@@ -1,6 +1,7 @@
 package instancehealth_test
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"strings"
@@ -33,6 +34,13 @@ func TestBootReportsUncleanPredecessorWithoutCountingLaterWallTimes(t *testing.T
 }
 
 func TestMonitorEscalatesReportedIssueBeforeDueReminder(t *testing.T) {
+	for _, mode := range []string{"check", "startup"} {
+		t.Run(mode, func(t *testing.T) { checkEscalationBeforeReminder(t, mode == "startup") })
+	}
+}
+
+func checkEscalationBeforeReminder(t *testing.T, startup bool) {
+	t.Helper()
 	f := setup(t)
 	if w := f.do(http.MethodPut, "/api/v1/projects/"+f.home+"/health/settings", f.admin, "", map[string]any{"operations_home_project_id": f.home, "operators": []string{f.operator}}); w.Code != http.StatusOK {
 		t.Fatal("settings", w.Code, w.Body.String())
@@ -48,10 +56,24 @@ func TestMonitorEscalatesReportedIssueBeforeDueReminder(t *testing.T) {
 		t.Fatal(err)
 	}
 	m := instancehealth.New(f.store, instancehealth.Config{DataDir: f.dir, Now: func() time.Time { return start.Add(24 * time.Hour) }})
-	if err = m.Check(t.Context()); err != nil {
+	key := "controller_fault:" + f.home + "/" + f.observer + "/open"
+	if startup {
+		ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+		done := m.Run(ctx)
+		defer func() { cancel(); <-done }()
+		tick := time.NewTicker(10 * time.Millisecond)
+		defer tick.Stop()
+		for issues(t, f.store)[key].Reminders == 0 {
+			select {
+			case <-ctx.Done():
+				t.Fatal("startup inbox pass did not deliver before the first detector tick")
+			case <-tick.C:
+			}
+		}
+	} else if err = m.Check(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	if issue := issues(t, f.store)["controller_fault:"+f.home+"/"+f.observer+"/open"]; issue.Severity != "critical" || issue.Reminders != 1 {
+	if issue := issues(t, f.store)[key]; issue.Severity != "critical" || issue.Reminders != 1 {
 		t.Fatalf("want one critical reminder: %+v", issue)
 	}
 	for _, notice := range pending(t, f.store, f.operator) {

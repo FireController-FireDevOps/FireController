@@ -12,10 +12,12 @@ After starting HTTP serving, the daemon begins an asynchronous inbox notice pass
 | Unclean restart | The previous start ended without a clean shutdown. Three unclean starts in one hour are critical. | 24 hours without a new unclean start. |
 | Stuck review operation | An operation stays preparing, posting, active or uncertain for two hours with no operation update or attempt transition in that window. Each scan examines at most 50 matching operations. | The operation leaves the checked states or shows recent activity. |
 | Low disk space | On supported Unix builds, the data filesystem has less than 15% free. Less than 5% is critical. | Free space reaches 15%. |
-| High memory use | Cgroup v2 usage, less reclaimable file cache, exceeds 85% of the limit for three checks. | Usage falls to 85% or less. |
+| High memory use | In the daemon's own Linux cgroup v2, usage less reclaimable file cache exceeds 85% of a finite local limit for three checks. | Usage falls to 85% or less. |
 | Worker wake or controller fault | A project writer reports `wake_failed`, `wake_stuck` or `controller_fault`. A report is critical after 24 hours open. | The reporter clears the issue or an operator resolves it. |
 
 Native Windows does not sample free disk space. An unavailable sample neither opens nor clears a disk issue; no disk alert on an unsupported build does not establish that the volume is healthy. Monitor free disk space separately on Windows.
+
+The built-in memory check reads only the daemon's own cgroup, not its ancestors. A local `memory.max=max` means no limit is set at that level, not that the daemon is free from an ancestor limit. A missing, unlimited or unavailable local sample resets the consecutive-check streak but does not clear an existing issue. When the effective limit is set above the daemon's cgroup, or that hierarchy is not visible to the daemon, monitor it externally. Compare usage and limit from the same limiting cgroup.
 
 Offsite checks track each configured report file separately across label changes, duplicate labels and unreadable reports. Readable reports supply a display label in the issue detail.
 
@@ -42,7 +44,21 @@ The project health API below `/api/v1/projects/{project_id}/health` exposes `iss
 
 Project writers can report a worker fault with `PUT /api/v1/projects/{project_id}/workers/{worker_id}/health-issues/{kind}` and an idempotency key. The body takes `state` (`open` or `resolved`) and optional short `detail`. A `controller_fault` may include a FireController ID as `reference` to track separate faults. URLs and opaque token-like text, including bare digests, are redacted before report storage and notification. Use the structured reference to identify the issue. Manual resolution notes use the same redaction before storage and in the response; they are not included in the clear push. Each project can have up to 20 open controller faults and open up to 20 episodes in a rolling 24-hour window. Updates and resolutions remain available at the limit. Due pushes for daemon-detected issues take priority over worker reports.
 
-Use `fc health --help` to find the list, read, resolve, settings, test and report commands. The bound MCP server exposes `health_issues_list`, `health_issue_read`, `health_issue_resolve`, `health_settings_read`, `health_settings_replace`, `health_test_push` and `health_issue_report`.
+Use `fc health --help` to see the supported argument syntax. Run these commands from the intended bound profile:
+
+```text
+fc health list [--all] [--limit N]
+fc health read ISSUE_ID
+fc health resolve ISSUE_ID --note TEXT --key KEY
+fc health settings
+fc health settings-set --home PROJECT_ID [--operator WORKER_ID]... --key KEY
+fc health test-push --key KEY
+fc health report KIND --state open|resolved [--detail TEXT] [--reference ID] [--worker WORKER_ID] --key KEY
+```
+
+The list defaults to open issues and a limit of 50 (range 1–100). `settings-set` replaces the full operator roster; omit `--operator` to set an empty roster. Use up to 16 distinct active workers. For reports, `KIND` is `wake_failed`, `wake_stuck` or `controller_fault`; only `controller_fault` takes `--reference`. If `--worker` is omitted, the client uses its bound worker. See the test-push retry exception above.
+
+The bound MCP server exposes `health_issues_list`, `health_issue_read`, `health_issue_resolve`, `health_settings_read`, `health_settings_replace`, `health_test_push` and `health_issue_report`.
 
 ## Remaining delivery
 

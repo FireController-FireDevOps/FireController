@@ -2,7 +2,10 @@
 
 package instancehealth
 
-import "syscall"
+import (
+	"math"
+	"syscall"
+)
 
 // diskSpace returns bytes available to the service and the volume size.
 func diskSpace(path string) (uint64, uint64, error) {
@@ -10,14 +13,22 @@ func diskSpace(path string) (uint64, uint64, error) {
 	if err := syscall.Statfs(path, &s); err != nil {
 		return 0, 0, err
 	}
-	return availableDiskBytes(&s), uint64(s.Blocks) * uint64(s.Bsize), nil
+	return unixDiskBytes(&s)
 }
 
-// FreeBSD can report a negative available count when its reserved blocks
-// are in use. Clamp before converting to the unsigned API representation.
-func availableDiskBytes(s *syscall.Statfs_t) uint64 {
-	if s.Bavail <= 0 {
-		return 0
+func unixDiskBytes(s *syscall.Statfs_t) (uint64, uint64, error) {
+	if s.Bsize <= 0 {
+		return 0, 0, syscall.EINVAL
 	}
-	return uint64(s.Bavail) * uint64(s.Bsize)
+	unit, blocks := uint64(s.Bsize), uint64(s.Blocks)
+	var available uint64
+	// FreeBSD can report a negative available count when its reserved
+	// blocks are in use. Clamp before converting to unsigned bytes.
+	if s.Bavail > 0 {
+		available = uint64(s.Bavail)
+	}
+	if blocks > math.MaxUint64/unit || available > math.MaxUint64/unit {
+		return 0, 0, syscall.EOVERFLOW
+	}
+	return available * unit, blocks * unit, nil
 }

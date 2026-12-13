@@ -26,8 +26,17 @@ func emitOperationHelp(operation string, stdout, stderr io.Writer) int {
 	}
 	if operation == "health help" {
 		return emit(stdout, stderr, operationHelpResponse{
-			Usage:         "<bound launcher> health list|read|resolve|settings|settings-set|test-push|report",
-			Semantics:     []string{"Read instance issues or report a worker health problem. Write operations require --key."},
+			Usage: "<bound launcher> health list|read|resolve|settings|settings-set|test-push|report",
+			Semantics: []string{
+				"health list [--all] [--limit N] (defaults to open issues, limit 50; limit 1-100)",
+				"health read ISSUE_ID",
+				"health resolve ISSUE_ID --note TEXT --key KEY",
+				"health settings",
+				"health settings-set --home PROJECT_ID [--operator WORKER_ID]... --key KEY (replaces the roster; no operators clears it; maximum 16)",
+				"health test-push --key KEY (can send again on retry; check the topic first after an unclear result)",
+				"health report KIND --state open|resolved [--detail TEXT] [--reference ID] [--worker WORKER_ID] --key KEY",
+				"Report kinds: wake_failed, wake_stuck, controller_fault. Only controller_fault accepts --reference. Reports default to the bound worker.",
+			},
 			Example:       "<bound launcher> health list --all --limit 20",
 			Documentation: "docs/instance-health.md",
 		})

@@ -98,7 +98,8 @@ func (r ReplaceHealthSettingsRequest) Valid() bool {
 	}
 	seen := make(map[string]bool, len(r.Operators))
 	for _, worker := range r.Operators {
-		if !validRetainedHealthWorkerID(worker) || seen[worker] {
+		// Operators must be able to receive inbox messages (core.ValidMessageReplayID).
+		if !validID(worker) || seen[worker] {
 			return false
 		}
 		seen[worker] = true

@@ -252,9 +252,9 @@ function HealthList({ open }: { open: HealthIssue[] }) {
   const byID = new Map(open.map((issue) => [issue.id, issue]));
   for (const issue of recent) {
     const current = byID.get(issue.id);
-    // A retained resolution supersedes the same open banner row, even in the
-    // Open filter. Other history rows are not a source of open membership.
-    if (status === 'open' && (!current || issue.state !== 'resolved')) continue;
+    // History may update an existing Open row, but only the banner read
+    // supplies Open membership. A retained resolution removes the exact row.
+    if (status === 'open' && !current) continue;
     byID.set(issue.id, mergeIssueSnapshots(issue, current));
   }
   const issues = Array.from(byID.values()).filter((issue) => status === 'all' || issue.state === status);
@@ -305,30 +305,77 @@ function isTemporaryHealthReadError(error: unknown): boolean {
       error.status === 0 && ['connection_failed', 'deadline_exceeded'].includes(error.code));
 }
 
-function HealthDetail({ id, open }: { id: string; open?: HealthIssue }) {
+export function healthDetailDisappearanceRefresh() {
+  let observedBanner: number | undefined;
+  let wasOpen = false;
+  let pending = false;
+  let reading = false;
+  let epoch = 0;
+  return {
+    observe(banner: number | undefined, open: boolean, exactSettled: boolean): number | undefined {
+      // A matching resolution or a successful manual refresh ends an armed retry.
+      if (pending && exactSettled) pending = false;
+      if (banner === undefined || banner === observedBanner) return undefined;
+      observedBanner = banner;
+      if (open) {
+        pending = false;
+        wasOpen = true;
+        epoch++;
+        return undefined;
+      }
+      const disappeared = wasOpen;
+      wasOpen = false;
+      if (reading) {
+        if (disappeared) pending = true;
+        return undefined;
+      }
+      if (!disappeared && !pending) return undefined;
+      pending = false;
+      reading = true;
+      return epoch;
+    },
+    finish(attempt: number, temporary: boolean) {
+      reading = false;
+      // Reappearance discards the old retry unless the issue disappeared
+      // again during this read. A successful exact read always clears it.
+      if (attempt === epoch || !temporary) pending = temporary;
+    },
+  };
+}
+
+function HealthDetail({ id, open, bannerRevision }: { id: string; open?: HealthIssue; bannerRevision?: number }) {
   const { session } = useWorkspace();
   const query = useHealthIssue(session, id);
-  const queryClient = useQueryClient();
-  const wasOpen = useRef(Boolean(open));
-  const observedOpen = Boolean(open);
-  useEffect(() => {
-    // The banner is bounded and open-only. Disappearance is not proof of
-    // resolution; ask for the exact issue once instead of polling it in parallel.
-    if (wasOpen.current && !observedOpen) {
-      void queryClient.invalidateQueries({ queryKey: [...healthQueryKey(session), 'issue', id], exact: true });
-    }
-    wasOpen.current = observedOpen;
-  }, [id, observedOpen, queryClient, session]);
-  // History may already have seen the terminal state while both the exact
-  // detail and the banner are still cached as open. Observe that scoped cache
+  const refresh = useRef(healthDetailDisappearanceRefresh());
+  // A scoped history read may have a newer observation or the terminal
+  // receipt before the exact detail or banner refreshes. Observe its cache
   // without enabling the history poll on the detail route.
   const history = useRecentHealthIssues(session, false).data;
-  const resolved = healthVisible(history, session.project.id)
-    ? history?.issues.find((issue) => issue.id === id && issue.state === 'resolved')
+  const matching = healthVisible(history, session.project.id)
+    ? history?.issues.find((issue) => issue.id === id)
     : undefined;
   const issue = query.data
-    ? mergeIssueSnapshots(mergeIssueSnapshots(query.data, open), resolved)
+    ? mergeIssueSnapshots(mergeIssueSnapshots(query.data, open), matching)
     : undefined;
+  const terminalIssue = issue?.state === 'resolved';
+  const { refetch, isSuccess, isError, error } = query;
+  const observedOpen = Boolean(open);
+  useEffect(() => {
+    const state = refresh.current;
+    const terminal = terminalIssue || (isError && !isTemporaryHealthReadError(error));
+    const attempt = state.observe(bannerRevision, observedOpen, terminal || isSuccess);
+    if (attempt === undefined) return;
+    if (terminal) {
+      state.finish(attempt, false);
+      return;
+    }
+    // Banner absence is not proof of resolution. Share any already-running
+    // exact read; retry temporary errors only on a later successful banner poll.
+    void refetch({ cancelRefetch: false }).then(
+      (result) => state.finish(attempt, isTemporaryHealthReadError(result.error)),
+      () => state.finish(attempt, false),
+    );
+  }, [bannerRevision, error, isError, isSuccess, observedOpen, refetch, terminalIssue]);
   const stale = Boolean(issue) && isTemporaryHealthReadError(query.error);
   return (
     <section className="panel">
@@ -358,7 +405,12 @@ export function HealthPage() {
       <ReadState error={stale ? null : visibility.error} loading={visibility.isPending} empty={false}>
         {visible ? (
           issueId ? (
-            <HealthDetail key={issueId} id={issueId} open={visibility.data?.issues.find((issue) => issue.id === issueId)} />
+            <HealthDetail
+              key={JSON.stringify([...healthQueryKey(session), issueId])}
+              id={issueId}
+              open={visibility.data?.issues.find((issue) => issue.id === issueId)}
+              bannerRevision={visibility.isSuccess ? visibility.dataUpdatedAt : undefined}
+            />
           ) : (
             <HealthList open={visibility.data?.issues ?? []} />
           )

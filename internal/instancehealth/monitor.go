@@ -88,7 +88,7 @@ func (m *Monitor) Run(ctx context.Context) <-chan struct{} {
 		defer close(done)
 		timer := time.NewTimer(30 * time.Second)
 		defer timer.Stop()
-		m.reportDelivery(ctx, m.deliverInbox(ctx, m.config.Now().UTC()))
+		m.reportDelivery(ctx, m.deliverInbox(ctx, m.config.Now().UTC(), true))
 		for {
 			select {
 			case <-ctx.Done():
@@ -122,7 +122,7 @@ func (m *Monitor) check(ctx context.Context) (checkErr, inboxErr, pushErr error)
 	if err := m.reconcileDetectors(ctx, now); err != nil {
 		return err, nil, nil
 	}
-	inboxErr = m.deliverInbox(ctx, now)
+	inboxErr = m.deliverInbox(ctx, now, false)
 	pushErr = m.push(ctx, now)
 	return nil, inboxErr, pushErr
 }
@@ -145,7 +145,7 @@ func (m *Monitor) reconcileDetectors(ctx context.Context, now time.Time) error {
 		all := append([]finding{local, stuck, {kind: "unclean_restart", ok: true, resolveAfter: uncleanResolveAfter}}, findings...)
 		// Reported issues are not re-observed here. Escalate them by age
 		// before reconciliation selects due reminders.
-		if _, err = tx.ExecContext(ctx, `UPDATE instance_health_issues SET severity='critical' WHERE state='open' AND severity='warning' AND kind IN ('wake_failed','wake_stuck','controller_fault') AND first_seen_at<=?`, stamp(now.Add(-reportEscalate))); err != nil {
+		if err = escalateReportedIssues(ctx, tx, now); err != nil {
 			return err
 		}
 		if err = reconcileFindings(ctx, tx, now, all); err != nil {
@@ -164,12 +164,23 @@ func (m *Monitor) reconcileDetectors(ctx context.Context, now time.Time) error {
 	return err
 }
 
+func escalateReportedIssues(ctx context.Context, tx *sql.Tx, now time.Time) error {
+	_, err := tx.ExecContext(ctx, `UPDATE instance_health_issues SET severity='critical' WHERE state='open' AND severity='warning' AND kind IN ('wake_failed','wake_stuck','controller_fault') AND first_seen_at<=?`, stamp(now.Add(-reportEscalate)))
+	return err
+}
+
 // deliverInbox commits a bounded due pass with the current roster. A failed
 // fanout rolls back its messages and delivery markers without undoing detectors.
-func (m *Monitor) deliverInbox(ctx context.Context, now time.Time) error {
+func (m *Monitor) deliverInbox(ctx context.Context, now time.Time, startup bool) error {
 	ctx, cancel := context.WithTimeout(ctx, inboxNoticeTimeout)
 	defer cancel()
 	if err := m.store.BackgroundWrite(ctx, func(ctx context.Context, tx *sql.Tx) error {
+		// Startup delivers due reminders before the first detector tick.
+		if startup {
+			if err := escalateReportedIssues(ctx, tx, now); err != nil {
+				return err
+			}
+		}
 		ops, err := readOperators(ctx, tx)
 		if err != nil {
 			return err
@@ -366,17 +377,51 @@ func cgroupMemory(dir string) (uint64, uint64, error) {
 	if err != nil {
 		return 0, 0, err
 	}
-	current, err := read("memory.current")
+	used, err := stableCgroupWorkingSet(func() (uint64, error) {
+		current, err := read("memory.current")
+		if err != nil {
+			return 0, err
+		}
+		return strconv.ParseUint(current, 10, 64)
+	}, func() (uint64, error) {
+		return cgroupCleanFileCache(dir)
+	})
 	if err != nil {
 		return 0, 0, err
 	}
-	used, err := strconv.ParseUint(current, 10, 64)
-	if err != nil {
-		return 0, 0, err
+	return used, limit, nil
+}
+
+// The kernel publishes the counters separately. Pair cache with a stable
+// bracketing usage sample, or leave this detector tick unevaluated.
+func stableCgroupWorkingSet(current, cleanCache func() (uint64, error)) (uint64, error) {
+	for range 2 {
+		used, err := current()
+		if err != nil {
+			return 0, err
+		}
+		clean, err := cleanCache()
+		if err != nil {
+			return 0, err
+		}
+		after, err := current()
+		if err != nil {
+			return 0, err
+		}
+		if used == after {
+			if clean <= used {
+				used -= clean
+			}
+			return used, nil
+		}
 	}
+	return 0, errors.New("memory sample changed during collection")
+}
+
+func cgroupCleanFileCache(dir string) (uint64, error) {
 	stat, err := os.Open(filepath.Join(dir, "memory.stat"))
 	if err != nil {
-		return 0, 0, errors.New("unavailable")
+		return 0, errors.New("unavailable")
 	}
 	defer stat.Close()
 	var file, shmem, dirty, writeback uint64
@@ -400,16 +445,13 @@ func cgroupMemory(dir string) (uint64, uint64, error) {
 		}
 	}
 	if scanner.Err() != nil {
-		return 0, 0, errors.New("unavailable")
+		return 0, errors.New("unavailable")
 	}
 	clean := file
 	for _, retained := range [...]uint64{shmem, dirty, writeback} {
 		clean -= min(clean, retained)
 	}
-	if clean <= used {
-		used -= clean
-	}
-	return used, limit, nil
+	return clean, nil
 }
 
 // Review writers use UTC RFC3339Nano, with no fractional field for whole

@@ -81,3 +81,34 @@ func TestMemoryStreakRestartsAfterUnlimitedSample(t *testing.T) {
 		}
 	}
 }
+
+func TestCgroupMemoryBracketsStatisticsAndBoundsRetry(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		usage    []uint64
+		want     uint64
+		unstable bool
+	}{
+		{"stable", []uint64{1550, 1550}, 1400, false},
+		{"fresh pair after a change", []uint64{1400, 1550, 1550, 1550}, 1400, false},
+		{"inconclusive after both attempts", []uint64{1400, 1550, 1550, 1450}, 0, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var reads, sample int
+			got, err := stableCgroupWorkingSet(func() (uint64, error) {
+				if reads == len(tc.usage) {
+					t.Fatal("sampled usage beyond the attempt bound")
+				}
+				value := tc.usage[reads]
+				reads++
+				return value, nil
+			}, func() (uint64, error) {
+				sample++
+				return 150, nil
+			})
+			if got != tc.want || (err != nil) != tc.unstable || reads != len(tc.usage) || sample != reads/2 {
+				t.Fatalf("used=%d usage reads=%d stats reads=%d err=%v", got, reads, sample, err)
+			}
+		})
+	}
+}
