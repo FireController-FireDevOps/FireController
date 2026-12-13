@@ -79,17 +79,30 @@ func TestConnectorEventCapacityAllowsOrdinaryRefreshAndReadsActiveWorker(t *test
 			first = saved
 		}
 	}
+	// Model normal progress over an unrelated project event with no webhook.
+	var consumed int64
+	if err := s.BackgroundWrite(ctx, func(ctx context.Context, tx *sql.Tx) error {
+		var err error
+		consumed, err = core.AppendEventSequence(ctx, tx, core.Scope{ProjectID: first.ProjectID, PrincipalID: first.PrincipalID},
+			"projects.created", first.ProjectID, 1, map[string]string{"id": first.ProjectID})
+		return err
+	}); err != nil || consumed <= first.After || consumed == 0 {
+		t.Fatalf("ordinary event did not advance the available position: %v", err)
+	}
+	if advanced, err := s.AdvanceConnectorEventSubscription(ctx, first.Key(), consumed); err != nil || !advanced {
+		t.Fatalf("could not advance the original delivery position: %v", err)
+	}
 	renewal := first
 	renewal.ExpiresAt = expires.Add(time.Hour)
 	if err := s.CheckConnectorEventSubscriptionCapacity(ctx, renewal.CredentialID, renewal.ID); err != nil {
 		t.Fatal(err)
 	}
 	saved, err := s.SaveConnectorEventSubscription(ctx, renewal, target)
-	if err != nil || saved.ID != first.ID || saved.After != first.After || !saved.ExpiresAt.Equal(renewal.ExpiresAt) {
+	if err != nil || saved.ID != first.ID || saved.After != consumed || !saved.ExpiresAt.Equal(renewal.ExpiresAt) {
 		t.Fatalf("ordinary refresh did not preserve identity and progress: %v", err)
 	}
 	persisted, found, err := s.ConnectorEventSubscription(ctx, first.Key())
-	if err != nil || !found || persisted.Key() != first.Key() || persisted.After != first.After || !persisted.ExpiresAt.Equal(renewal.ExpiresAt) {
+	if err != nil || !found || persisted.Key() != first.Key() || persisted.After != consumed || !persisted.ExpiresAt.Equal(renewal.ExpiresAt) {
 		t.Fatalf("stored refresh did not preserve identity and progress or renew expiry: found=%t, error=%v", found, err)
 	}
 	if paused, err := s.ConnectorEventWorkerPaused(ctx, persisted); err != nil || paused {

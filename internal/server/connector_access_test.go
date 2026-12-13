@@ -160,7 +160,8 @@ func TestMultiProjectGrantKeepsConcreteAndSoleWildcardSelectors(t *testing.T) {
 	first := f.worker(t, one, "First")
 	second := f.worker(t, one, "Second")
 	f.worker(t, two, "Other")
-	sum := sha256.Sum256([]byte("synthetic-review-multi-project-credential"))
+	const token = "synthetic-review-multi-project-credential"
+	sum := sha256.Sum256([]byte(token))
 	beforeEvents := count(t, f.store, "events")
 	body, err := json.Marshal(map[string]any{"token_sha256": hex.EncodeToString(sum[:]), "projects": []map[string]any{
 		{"project_id": one, "worker_id": first, "additional_worker_ids": []string{second}, "permissions": []string{"read", "write"}},
@@ -180,6 +181,9 @@ func TestMultiProjectGrantKeepsConcreteAndSoleWildcardSelectors(t *testing.T) {
 	if count(t, f.store, "events") != beforeEvents+2 {
 		t.Fatal("expected a grant event per active target")
 	}
+	require(t, request(f.handler, "GET", "/api/v1/projects/"+one+"/workers", token, "", second, ""), http.StatusOK)
+	added := f.worker(t, two, "Added after grant")
+	require(t, request(f.handler, "GET", "/api/v1/projects/"+two+"/workers", token, "", added, ""), http.StatusOK)
 	personal := connectorGrantBody(t, "synthetic-review-multi-project-personal",
 		testConnectorGrant{ProjectID: one, Permissions: []string{"read", "write"}},
 		testConnectorGrant{ProjectID: two, Permissions: []string{"read"}})

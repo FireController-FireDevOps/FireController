@@ -425,12 +425,20 @@ func TestRemoteConnectorWaitDowngradeCancellationAndUncertainReplay(t *testing.T
 		lost <- err
 	}()
 	waitConnectorSignal(t, committed)
+	var originalJobID string
+	if err := f.store.DB().QueryRow(`SELECT id FROM jobs WHERE project_id=? AND title=? AND worker_id=?`,
+		f.project, "Synthetic lost response", f.sender).Scan(&originalJobID); err != nil || originalJobID == "" {
+		t.Fatalf("original write did not commit before response cancellation: %v", err)
+	}
 	cancel()
 	if err := <-lost; !errors.Is(err, context.Canceled) {
 		t.Fatalf("expected lost response from canceled request: %v", err)
 	}
 	var receipt client.JobReceipt
 	decodeResult(t, call(t, cs, params.Name, params.Arguments), &receipt)
+	if receipt.ID != originalJobID {
+		t.Fatal("replay did not return the originally committed job")
+	}
 	var count int
 	if err := f.store.DB().QueryRow(`SELECT count(*) FROM jobs WHERE project_id=? AND title=? AND worker_id=?`, f.project, "Synthetic lost response", f.sender).Scan(&count); err != nil || count != 1 {
 		t.Fatalf("guarded replay duplicated or lost the job: %d %v", count, err)
