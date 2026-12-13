@@ -81,8 +81,8 @@ func TestPackagedPublicBrowserSmoke(t *testing.T) {
 		t.Fatal("public browser fixture identity changed")
 	}
 	health(t, ctx, daemon.address)
-	// A real proxy compresses finite public JSON. Browser Fetch must expose its
-	// decoded bytes while preserving Content-Encoding; SSE remains unbuffered.
+	// Preserve daemon gzip if negotiated; supply a gzip fallback for the
+	// browser proof when the origin responds with identity. SSE stays unbuffered.
 	target, _ := url.Parse("http://" + daemon.address)
 	proxy := httputil.NewSingleHostReverseProxy(target)
 	proxy.FlushInterval = -1
@@ -91,25 +91,11 @@ func TestPackagedPublicBrowserSmoke(t *testing.T) {
 		if response.StatusCode != http.StatusOK || !strings.HasPrefix(response.Request.URL.Path, "/api/v1/public/projects/") || strings.HasSuffix(response.Request.URL.Path, "/events") {
 			return nil
 		}
-		raw, err := io.ReadAll(io.LimitReader(response.Body, (512<<10)+1))
-		_ = response.Body.Close()
-		if err != nil || len(raw) > 512<<10 {
-			return io.ErrUnexpectedEOF
+		gzipEncoded, err := publicBrowserGzipResponse(response)
+		if gzipEncoded {
+			compressed.Add(1)
 		}
-		var body bytes.Buffer
-		writer := gzip.NewWriter(&body)
-		if _, err = writer.Write(raw); err != nil {
-			return err
-		}
-		if err = writer.Close(); err != nil {
-			return err
-		}
-		response.Body = io.NopCloser(bytes.NewReader(body.Bytes()))
-		response.ContentLength = int64(body.Len())
-		response.Header.Set("Content-Encoding", "gzip")
-		response.Header.Set("Content-Length", strconv.Itoa(body.Len()))
-		compressed.Add(1)
-		return nil
+		return err
 	}
 	gateway := httptest.NewServer(proxy)
 	t.Cleanup(func() { gateway.CloseClientConnections(); gateway.Close() })
@@ -214,4 +200,64 @@ func TestPackagedPublicBrowserSmoke(t *testing.T) {
 		t.Fatal("public browser attempted external HTTP or did not exercise compressed public JSON")
 	}
 	t.Logf("public browser passed total=%s desktop=1280 phone=390 fixture_calls=%d public_requests=%d compressed_json=%d private_requests=0 page_writes=0 external_http=0 blocked_engine_requests=%d owned_processes=0", time.Since(started).Round(time.Millisecond), result.FixtureCalls, result.PublicRequests, compressed.Load(), engine.Load())
+}
+
+func publicBrowserGzipResponse(response *http.Response) (bool, error) {
+	if encoding := strings.TrimSpace(response.Header.Get("Content-Encoding")); encoding != "" {
+		return strings.EqualFold(encoding, "gzip"), nil
+	}
+	raw, err := io.ReadAll(io.LimitReader(response.Body, (512<<10)+1))
+	_ = response.Body.Close()
+	if err != nil || len(raw) > 512<<10 {
+		return false, io.ErrUnexpectedEOF
+	}
+	var body bytes.Buffer
+	writer := gzip.NewWriter(&body)
+	if _, err = writer.Write(raw); err != nil {
+		return false, err
+	}
+	if err = writer.Close(); err != nil {
+		return false, err
+	}
+	response.Body = io.NopCloser(bytes.NewReader(body.Bytes()))
+	response.ContentLength = int64(body.Len())
+	response.Header.Set("Content-Encoding", "gzip")
+	response.Header.Set("Content-Length", strconv.Itoa(body.Len()))
+	return true, nil
+}
+
+func TestPublicBrowserGzipResponseKeepsSingleEncoding(t *testing.T) {
+	const payload = `{"name":"Public project"}`
+	for _, originGzip := range []bool{false, true} {
+		response := &http.Response{Header: make(http.Header), Body: io.NopCloser(strings.NewReader(payload))}
+		if originGzip {
+			var body bytes.Buffer
+			writer := gzip.NewWriter(&body)
+			if _, err := io.WriteString(writer, payload); err != nil {
+				t.Fatal(err)
+			}
+			if err := writer.Close(); err != nil {
+				t.Fatal(err)
+			}
+			response.Body = io.NopCloser(&body)
+			response.Header.Set("Content-Encoding", "gzip")
+		}
+		if encoded, err := publicBrowserGzipResponse(response); !encoded || err != nil {
+			t.Fatalf("origin gzip=%t: encoded=%t, error=%v", originGzip, encoded, err)
+		}
+		reader, err := gzip.NewReader(response.Body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		decoded, err := io.ReadAll(reader)
+		if err != nil || string(decoded) != payload {
+			t.Fatalf("origin gzip=%t: decoded payload mismatch (error=%v)", originGzip, err)
+		}
+		if err := reader.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if err := response.Body.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
 }
