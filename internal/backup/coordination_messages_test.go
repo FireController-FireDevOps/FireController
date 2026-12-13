@@ -208,7 +208,7 @@ func TestCoordinationMessagesBackupResealedCorruptionRefused(t *testing.T) {
 	}{
 		{"missing-parent-provenance", `DELETE FROM coordination_import_messages WHERE source_key='root'`, true},
 		{"blob-source-key", `UPDATE coordination_import_messages SET source_key=CAST(source_key AS BLOB) WHERE source_key='root'`, true},
-		{"unexpected-index", `CREATE INDEX arbitrary_message_provenance ON coordination_import_messages(source)`, false},
+		{"unsupported-unique-index", `CREATE UNIQUE INDEX arbitrary_message_provenance ON coordination_import_messages(source, source_key)`, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			bundle := copyBundle(t)
