@@ -11,16 +11,19 @@ process exit.
 
 import argparse
 import base64
+import datetime
 import fcntl
 import hashlib
 import json
 import os
 from pathlib import Path
 import re
+import signal
 import stat
 import struct
 import sys
 import tempfile
+import time
 
 SOURCE = re.compile(r"[0-9a-f]{40}\Z")
 SHA256 = re.compile(r"[0-9a-f]{64}\Z")
@@ -30,6 +33,9 @@ RELEASE_REFERENCE = re.compile(r"/releases/([0-9a-f]{40})/")
 SYSTEMD_FORBIDDEN = set("'\"\\$%")
 LEASE_MODE = 0o640
 MANAGER_FENCE_CONTENT = b"firecontroller-helper-manager-fenced-v1\n"
+RESTORE_PROOF_WAIT_SECONDS = 24 * 60 * 60
+RESTORE_PROOF_ACTIVE_SECONDS = 2 * 60 * 60
+RESTORE_PROOF_GRACE_SECONDS = 5 * 60
 
 
 class GenerationError(RuntimeError):
@@ -140,7 +146,7 @@ def ensure_generation_lease(selector, phase_lock):
     return validate_generation_lease(selector, phase.st_gid)
 
 
-def _acquire_generation_lease(selector, exclusive, phase_gid=None, *, backup_exclusion=False):
+def _acquire_generation_lease(selector, exclusive, phase_gid=None, *, backup_exclusion=False, on_backup_acquired=None):
     path = validate_generation_lease(selector, phase_gid)
     flags = os.O_RDWR if exclusive or backup_exclusion else os.O_RDONLY
     flags |= getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOFOLLOW", 0)
@@ -157,6 +163,8 @@ def _acquire_generation_lease(selector, exclusive, phase_gid=None, *, backup_exc
             # Queue before taking flock so a waiting batch cannot delay deploy.
             region = struct.pack("@hhqqi0q", fcntl.F_WRLCK, os.SEEK_SET, 0, 1, 0)
             fcntl.fcntl(fd, fcntl.F_OFD_SETLKW, region)
+            if on_backup_acquired is not None:
+                on_backup_acquired()
         fcntl.flock(fd, fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH)
         selector_gid = _selector_group(selector)
         if phase_gid is not None and selector_gid != phase_gid:
@@ -616,9 +624,31 @@ def timed_command(duration, argv):
     return ["/usr/bin/timeout", "--kill-after=30s", duration, *argv]
 
 
+def restore_proof_timeout_dropin():
+    seconds = RESTORE_PROOF_WAIT_SECONDS + RESTORE_PROOF_ACTIVE_SECONDS + RESTORE_PROOF_GRACE_SECONDS
+    return f"[Service]\nTimeoutStartSec={seconds}s\n"
+
+
 def launch_restore_proof(selector, releases, script, proof_args):
-    lease_fd = acquire_generation_shared(selector, backup_exclusion=True)
+    custody_at = None
+    active_until = None
+
+    def timed_out(signum, frame):
+        if custody_at is None:
+            raise GenerationError("restore proof timed out waiting for storage custody")
+        raise GenerationError("restore proof timed out preparing the selected helper")
+
+    def acquired():
+        nonlocal custody_at, active_until
+        active_until = time.monotonic() + RESTORE_PROOF_ACTIVE_SECONDS
+        custody_at = datetime.datetime.now(datetime.timezone.utc)
+        signal.setitimer(signal.ITIMER_REAL, RESTORE_PROOF_ACTIVE_SECONDS)
+
+    signal.signal(signal.SIGALRM, timed_out)
+    signal.setitimer(signal.ITIMER_REAL, RESTORE_PROOF_WAIT_SECONDS)
+    lease_fd = None
     try:
+        lease_fd = _acquire_generation_lease(selector, False, backup_exclusion=True, on_backup_acquired=acquired)
         binary = verify_generation(read_record(selector)["current"], releases)
         binary_fd = os.open(binary, os.O_RDONLY | os.O_NOFOLLOW)
         try:
@@ -626,14 +656,22 @@ def launch_restore_proof(selector, releases, script, proof_args):
             # as soon as we drop flock, while the disk exclusion stays held.
             fcntl.flock(lease_fd, fcntl.LOCK_UN)
             os.set_inheritable(binary_fd, True)
-            argv = timed_command("4h", ["/usr/bin/python3", "-I", script,
-                                        "--fcd-fd", str(binary_fd), "--lease-fd", str(lease_fd),
-                                        *proof_args])
+            deadline_at = custody_at + datetime.timedelta(seconds=RESTORE_PROOF_ACTIVE_SECONDS)
+            remaining = active_until - time.monotonic()
+            if remaining <= 0:
+                raise GenerationError("restore proof timed out preparing the selected helper")
+            argv = ["/usr/bin/timeout", f"--kill-after={RESTORE_PROOF_GRACE_SECONDS}s", f"{remaining:.6f}s",
+                    "/usr/bin/python3", "-I", script, "--fcd-fd", str(binary_fd), "--lease-fd", str(lease_fd),
+                    "--custody-acquired-at", custody_at.isoformat(), "--attempt-deadline-at", deadline_at.isoformat(),
+                    *proof_args]
+            signal.setitimer(signal.ITIMER_REAL, 0)
             os.execv(argv[0], argv)
         finally:
             os.close(binary_fd)
     finally:
-        os.close(lease_fd)
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        if lease_fd is not None:
+            os.close(lease_fd)
 
 
 def referenced_sources(text, launcher, selector, releases):

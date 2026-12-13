@@ -12,7 +12,7 @@ IOSchedulingClass=idle
 CPUQuota=50%
 MemoryMax=3G
 TasksMax=64
-TimeoutStartSec=infinity
+# The installer supplies the finite start timeout in 90-restore-proof-timeout.conf.
 NoNewPrivileges=yes
 PrivateTmp=yes
 ProtectSystem=strict

@@ -1,3 +1,4 @@
+import datetime
 import json
 import os
 from pathlib import Path
@@ -18,14 +19,19 @@ import helper_generation as generation
 
 
 INSTANCE = "instance_" + "a" * 32
+INVOCATION_ID = "d" * 32
 OLD, NEW = "b" * 40, "c" * 40
 
 # Observe actual contention before entering the blocking kernel operation.
 OBSERVE_WAIT = """
-import fcntl, pathlib, sys
+import fcntl, os, pathlib, sys
 sys.path.insert(0, sys.argv.pop(1))
 marker = pathlib.Path(sys.argv.pop(1))
 import helper_generation
+if "TEST_CUSTODY_WAIT" in os.environ:
+    helper_generation.RESTORE_PROOF_WAIT_SECONDS = float(os.environ["TEST_CUSTODY_WAIT"])
+if "TEST_ACTIVE_BUDGET" in os.environ:
+    helper_generation.RESTORE_PROOF_ACTIVE_SECONDS = float(os.environ["TEST_ACTIVE_BUDGET"])
 original = fcntl.fcntl
 def observe(fd, command, region):
     if command == fcntl.F_OFD_SETLKW:
@@ -104,7 +110,7 @@ class RestoreProofExclusion(unittest.TestCase):
         path.chmod(0o555)
         return {"source": source, "sha256": generation.sha256(path)}
 
-    def start(self, role):
+    def start(self, role, **fixture_environment):
         marker = self.root / (role + "-waiting")
         common = ["--selector", str(self.selector), "--releases", str(self.releases)]
         if role == "batch":
@@ -116,7 +122,8 @@ class RestoreProofExclusion(unittest.TestCase):
                     "--mirror", str(self.mirror), "--fetch-attempts", "1"]
         process = subprocess.Popen(
             [sys.executable, "-c", OBSERVE_WAIT, str(DEPLOY), str(marker), *args],
-            env={**os.environ, "TEST_ROOT": str(self.root), "FC_OFFSITE_BATCH_ACTIVE_TIMEOUT": "75m"},
+            env={**os.environ, "TEST_ROOT": str(self.root), "FC_OFFSITE_BATCH_ACTIVE_TIMEOUT": "75m",
+                 "INVOCATION_ID": INVOCATION_ID, **fixture_environment},
             start_new_session=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
         )
         self.addCleanup(self.stop, process)
@@ -148,12 +155,49 @@ class RestoreProofExclusion(unittest.TestCase):
         self.wait_for("proof-waiting", proof)
         self.assertFalse(self.work.exists())
         self.assertFalse(self.mirror.exists())
+        before_release = datetime.datetime.now(datetime.timezone.utc)
         (self.root / "batch-continue").touch()
         self.finish(batch)
         self.wait_for("fetch", proof)
+        running = json.loads(self.mirror.read_text())
+        self.assertEqual(running["version"], 2)
+        self.assertEqual(running["state"], "running")
+        self.assertEqual(running["attempt_id"], INVOCATION_ID)
+        self.assertNotIn("completed_at", running)
+        custody = datetime.datetime.fromisoformat(running["custody_acquired_at"].replace("Z", "+00:00"))
+        deadline = datetime.datetime.fromisoformat(running["attempt_deadline_at"].replace("Z", "+00:00"))
+        self.assertGreaterEqual(custody, before_release)
+        self.assertEqual(deadline - custody, datetime.timedelta(hours=2))
+        self.assertEqual(running["last_attempt_at"], running["custody_acquired_at"])
         (self.root / "fetch-continue").touch()
         self.finish(proof)
-        self.assertEqual(json.loads(self.mirror.read_text())["state"], "succeeded")
+        result = json.loads(self.mirror.read_text())
+        self.assertEqual(result["state"], "succeeded")
+        for field in ("attempt_id", "custody_acquired_at", "attempt_deadline_at"):
+            self.assertEqual(result[field], running[field])
+        self.assertEqual(result["completed_at"], result["observed_at"])
+        self.assertEqual(result["last_success_at"], result["completed_at"])
+        self.assertEqual(list(self.work.iterdir()), [])
+
+    def test_custody_wait_expires_without_creating_an_attempt(self):
+        batch = self.start("batch")
+        self.wait_for("batch", batch)
+        proof = self.start("proof", TEST_CUSTODY_WAIT="0.1")
+        _, stderr = proof.communicate(timeout=5)
+        self.assertEqual(proof.returncode, 1)
+        self.assertIn("timed out waiting for storage custody", stderr)
+        self.assertFalse(self.work.exists())
+        self.assertFalse(self.mirror.exists())
+        (self.root / "batch-continue").touch()
+        self.finish(batch)
+
+    def test_active_budget_interrupts_an_unfinished_proof(self):
+        proof = self.start("proof", TEST_ACTIVE_BUDGET="0.5")
+        self.wait_for("fetch", proof)
+        proof.communicate(timeout=5)
+        self.assertEqual(proof.returncode, 124)
+        result = json.loads(self.mirror.read_text())
+        self.assertEqual((result["state"], result["reason"]), ("failed", "proof_interrupted"))
         self.assertEqual(list(self.work.iterdir()), [])
 
     def test_batch_waits_for_proof_but_deploy_can_switch_and_prune(self):
@@ -163,7 +207,7 @@ class RestoreProofExclusion(unittest.TestCase):
         self.wait_for("batch-waiting", batch)
         self.assertFalse((self.root / "batch").exists())
 
-        with deploy_host.flock_wait(self.lease, 0), deploy_host.flock_wait(self.phase, 0):
+        with deploy_host.flock_wait(self.lease), deploy_host.flock_wait(self.phase):
             generation.write_record(self.selector, self.new)
             shutil.rmtree(self.releases / OLD)
 
@@ -173,12 +217,14 @@ class RestoreProofExclusion(unittest.TestCase):
         self.assertEqual(json.loads(self.mirror.read_text())["state"], "succeeded")
         self.assertEqual(self.wait_for("batch", batch), NEW)
         self.assertEqual((self.root / "batch-scratch").read_text(), "[]")
-        with self.assertRaisesRegex(deploy_host.DeployError, "timed out"):
-            deploy_host.flock_wait(self.lease, 0)
+        with self.assertRaisesRegex(deploy_host.DeployError, "another host deploy holds"):
+            deploy_host.flock_wait(self.lease)
         (self.root / "batch-continue").touch()
         self.finish(batch)
 
     def test_terminated_proof_cleans_scratch_before_releasing_batch(self):
+        previous = {"version": 1, "instance_id": INSTANCE, "last_success_at": "2026-12-06T00:00:00Z", "bundle_bytes": 5}
+        self.mirror.write_text(json.dumps(previous))
         proof = self.start("proof")
         self.wait_for("fetch", proof)
         batch = self.start("batch")
@@ -189,6 +235,9 @@ class RestoreProofExclusion(unittest.TestCase):
         result = json.loads(self.mirror.read_text())
         self.assertEqual(result["state"], "failed")
         self.assertEqual(result["reason"], "proof_interrupted")
+        self.assertEqual(result["last_success_at"], previous["last_success_at"])
+        self.assertEqual(result["bundle_bytes"], previous["bundle_bytes"])
+        self.assertEqual(result["completed_at"], result["observed_at"])
         self.wait_for("batch", batch)
         self.assertEqual((self.root / "batch-scratch").read_text(), "[]")
         (self.root / "batch-continue").touch()

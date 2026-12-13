@@ -4,8 +4,8 @@ it inactive into a scratch directory, check SQLite integrity and a few
 representative reads, then delete the scratch copy and write a redacted
 mirror for the daemon (--restore-proof-health-file).
 
-The mirror holds only times, a state, a short reason code and the bundle
-size. It never holds paths, provider names or credentials.
+The mirror holds attempt identity, times, state, a short reason code and
+bundle size. It never holds paths, provider names or credentials.
 """
 import argparse
 import datetime
@@ -21,6 +21,7 @@ import tempfile
 import time
 
 INSTANCE = re.compile(r"^instance_[0-9a-f]{32}$")
+INVOCATION = re.compile(r"[0-9a-f]{32}")
 MIN_FREE_FACTOR = 3  # fetched archive + bundle + restored copy, with margin
 
 
@@ -33,6 +34,16 @@ def stamp(value):
     head, _, frac = value.rstrip("Z").partition(".")
     frac = frac.rstrip("0")
     return head + ("." + frac if frac else "") + "Z"
+
+
+def utc_argument(value):
+    try:
+        instant = datetime.datetime.fromisoformat(value)
+    except ValueError as error:
+        raise argparse.ArgumentTypeError("expected a UTC instant") from error
+    if instant.utcoffset() != datetime.timedelta():
+        raise argparse.ArgumentTypeError("expected a UTC instant")
+    return instant
 
 
 class Failure(Exception):
@@ -123,6 +134,8 @@ def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--fcd-fd", required=True, type=int, help="open helper from the generation launcher")
     p.add_argument("--lease-fd", required=True, type=int, help="open backup exclusion lease from the launcher")
+    p.add_argument("--custody-acquired-at", required=True, type=utc_argument)
+    p.add_argument("--attempt-deadline-at", required=True, type=utc_argument)
     p.add_argument("--config", required=True, help="one offsite destination configuration")
     p.add_argument("--work", required=True, help="private scratch root, emptied after every run")
     p.add_argument("--mirror", required=True, help="redacted result mirror read by the daemon")
@@ -130,26 +143,36 @@ def main(argv=None):
     p.add_argument("--fetch-attempts", type=int, default=3)
     p.add_argument("--retry-seconds", type=int, default=600)
     a = p.parse_args(argv)
+    invocation = os.environ.get("INVOCATION_ID", "")
+    if not INVOCATION.fullmatch(invocation):
+        p.error("expected a systemd invocation ID")
+    if a.attempt_deadline_at <= a.custody_acquired_at:
+        p.error("attempt deadline must follow storage custody acquisition")
     fds = (a.fcd_fd, a.lease_fd)
     previous = read_mirror(a.mirror)
     with open(a.config, encoding="utf-8") as f:
         instance = json.load(f).get("instance_id", "")
     if not INSTANCE.match(instance):
         raise SystemExit("offsite configuration has no instance identity")
-    started = stamp(now())
-    mirror = {"version": 1, "instance_id": instance, "observed_at": started, "state": "running", "last_attempt_at": started}
-    if previous.get("instance_id") == instance and previous.get("last_success_at"):
-        mirror["last_success_at"] = previous["last_success_at"]
-    write_mirror(a.mirror, a.mirror_uid, mirror)
-    os.makedirs(a.work, mode=0o700, exist_ok=True)
+    custody = stamp(a.custody_acquired_at.isoformat().removesuffix("+00:00"))
+    deadline = stamp(a.attempt_deadline_at.isoformat().removesuffix("+00:00"))
+    mirror = {"version": 2, "instance_id": instance, "attempt_id": invocation,
+              "custody_acquired_at": custody, "attempt_deadline_at": deadline,
+              "observed_at": stamp(now()), "state": "running", "last_attempt_at": custody}
+    if previous.get("instance_id") == instance:
+        for field in ("last_success_at", "bundle_bytes"):
+            if field in previous:
+                mirror[field] = previous[field]
     report = {"state": "failed"}
     scratch = None
     try:
         signal.signal(signal.SIGTERM, interrupted)
+        write_mirror(a.mirror, a.mirror_uid, mirror)
+        os.makedirs(a.work, mode=0o700, exist_ok=True)
         scratch = tempfile.mkdtemp(prefix="run-", dir=a.work)
         stat = os.statvfs(a.work)
         free = stat.f_bavail * stat.f_frsize
-        expected = int(previous.get("bundle_bytes") or 0)
+        expected = int(mirror.get("bundle_bytes") or 0)
         report["free_bytes_before"] = free
         if expected and free < expected * MIN_FREE_FACTOR:
             raise Failure("insufficient_disk")
@@ -174,11 +197,9 @@ def main(argv=None):
         if result.get("source_instance_id") != instance or result.get("bundle_id") != summary.get("id"):
             raise Failure("restore_mismatch")
         check_database(os.path.join(restored, "firecontroller.sqlite"))
-        mirror["bundle_bytes"] = tree_bytes(bundle)
         report.update(state="succeeded", bundle_id=summary.get("id"), snapshot_finished_at=summary.get("snapshot_finished_at"),
-                      bundle_bytes=mirror["bundle_bytes"], restored_bytes=tree_bytes(restored), scratch_peak_bytes=tree_bytes(scratch))
+                      bundle_bytes=tree_bytes(bundle), restored_bytes=tree_bytes(restored), scratch_peak_bytes=tree_bytes(scratch))
         mirror["state"] = "succeeded"
-        mirror["last_success_at"] = stamp(now())
     except Failure as failure:
         mirror["state"], mirror["reason"] = "failed", failure.reason
         report["reason"] = failure.reason
@@ -191,7 +212,11 @@ def main(argv=None):
     finally:
         if scratch is not None:
             shutil.rmtree(scratch, ignore_errors=True)
-        mirror["observed_at"] = stamp(now())
+        ended = stamp(now())
+        mirror["observed_at"] = mirror["completed_at"] = ended
+        if mirror["state"] == "succeeded":
+            mirror["last_success_at"] = ended
+            mirror["bundle_bytes"] = report["bundle_bytes"]
         write_mirror(a.mirror, a.mirror_uid, mirror)
     print(json.dumps(report))
     return 0 if mirror["state"] == "succeeded" else 1

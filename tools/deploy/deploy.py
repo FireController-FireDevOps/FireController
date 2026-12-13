@@ -24,6 +24,8 @@ import tarfile
 import tempfile
 import time
 
+import helper_generation
+
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parent.parent
 HOST = None  # required: "host" in the settings file or --host
@@ -471,6 +473,7 @@ def refresh_wake_helper(source, settings=None):
 
 RESTORE_PROOF = ("restore_proof.py", "firecontroller-restore-proof.service", "firecontroller-restore-proof.timer")
 BATCH_QUEUE = "90-restore-proof-queue.conf"
+RESTORE_PROOF_TIMEOUT = "90-restore-proof-timeout.conf"
 HEARTBEAT = ("heartbeat.py", "firecontroller-heartbeat.service", "firecontroller-heartbeat.timer")
 
 
@@ -497,7 +500,8 @@ def install_restore_proof(git, source, tmp, ssh, host, remote, data_root=DATA_RO
             # The unit names its paths and public origin literally; point them at this host.
             unit = local / filename
             unit.write_text(unit.read_text().replace(DATA_ROOT, data_root).replace(HEARTBEAT_URL, url))
-    names = [f for _, f in sources]
+    (local / RESTORE_PROOF_TIMEOUT).write_text(helper_generation.restore_proof_timeout_dropin(), encoding="utf-8")
+    names = [f for _, f in sources] + [RESTORE_PROOF_TIMEOUT]
     run(["scp", "-q", "-o", "BatchMode=yes"] + [str(local / f) for f in names] + [host + ":" + remote + "/"])
     staged = {f: shlex.quote(remote + "/" + f) for f in names}
     tools = shlex.quote(data_root + "/operator-health-tools")
@@ -507,6 +511,7 @@ def install_restore_proof(git, source, tmp, ssh, host, remote, data_root=DATA_RO
         "install -m 0700 " + staged[HEARTBEAT[0]] + " " + shlex.quote(data_root + "/operator-health-tools/heartbeat.py"),
         "install -m 0644 " + " ".join(staged[f] for f in RESTORE_PROOF[1:] + HEARTBEAT[1:]) + " /etc/systemd/system/",
         "install -D -m 0644 " + staged[BATCH_QUEUE] + " /etc/systemd/system/firecontroller-offsite-batch.service.d/" + BATCH_QUEUE,
+        "install -D -m 0644 " + staged[RESTORE_PROOF_TIMEOUT] + " /etc/systemd/system/firecontroller-restore-proof.service.d/" + RESTORE_PROOF_TIMEOUT,
         "systemctl daemon-reload",
         "systemctl enable --now firecontroller-restore-proof.timer firecontroller-heartbeat.timer",
     ])])

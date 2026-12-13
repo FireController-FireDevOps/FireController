@@ -809,12 +809,17 @@ class RestoreProofInstall(unittest.TestCase):
             queue = (root / "restore-proof" / deploy.BATCH_QUEUE).read_text()
             self.assertIn("TimeoutStartSec=infinity", queue)
             self.assertIn("FC_OFFSITE_BATCH_ACTIVE_TIMEOUT=75m", queue)
+            timeout = (root / "restore-proof" / deploy.RESTORE_PROOF_TIMEOUT).read_text()
+            self.assertEqual(timeout, "[Service]\nTimeoutStartSec=93900s\n")
 
         scp = run.call_args_list[-2].args[0]
         self.assertIn(str(root / "restore-proof" / deploy.BATCH_QUEUE), scp)
         install = run.call_args.args[0][-1]
         installed_dropin = "/etc/systemd/system/firecontroller-offsite-batch.service.d/" + deploy.BATCH_QUEUE
         self.assertLess(install.index(installed_dropin), install.index("systemctl daemon-reload"))
+        proof_dropin = "/etc/systemd/system/firecontroller-restore-proof.service.d/" + deploy.RESTORE_PROOF_TIMEOUT
+        self.assertIn(str(root / "restore-proof" / deploy.RESTORE_PROOF_TIMEOUT), scp)
+        self.assertLess(install.index(proof_dropin), install.index("systemctl daemon-reload"))
 
 
 class WakeHelperRefresh(unittest.TestCase):

@@ -216,7 +216,12 @@ func TestInstanceHealthLifecycle(t *testing.T) {
 	}
 	proofFile := filepath.Join(proof, "restore-proof.json")
 	writeProof := func(state string) {
-		value := backuphealth.RestoreProof{Version: 1, InstanceID: f.store.InstanceID(), ObservedAt: now.Format(time.RFC3339Nano), State: state, LastAttemptAt: now.Format(time.RFC3339Nano)}
+		stamp := now.Format(time.RFC3339Nano)
+		value := backuphealth.RestoreProof{
+			Version: 2, InstanceID: f.store.InstanceID(), AttemptID: strings.Repeat("a", 32),
+			ObservedAt: stamp, State: state, LastAttemptAt: stamp, CustodyAcquiredAt: stamp,
+			AttemptDeadlineAt: now.Add(2 * time.Hour).Format(time.RFC3339Nano), CompletedAt: stamp,
+		}
 		if state == "succeeded" {
 			value.LastSuccessAt = value.LastAttemptAt
 		} else {
