@@ -1,6 +1,7 @@
 package reviewexec
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -9,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/benhook1013/FireController/internal/core"
 	"github.com/benhook1013/FireController/internal/reviews"
 )
 
@@ -126,5 +128,126 @@ BEGIN SELECT RAISE(ABORT,'round enrollment rollback'); END`)
 	r := f.request("POST", base+"/queue/edits", f.admin, "second-authority", `{"expected_revision":6,"repository_id":801,"source":"fixture","queue":[],"order":[4]}`)
 	if r.Code != http.StatusConflict || !strings.Contains(r.Body.String(), "execution_queue_membership_required") {
 		t.Fatalf("workspace edit changed canonical membership: %d %s", r.Code, r.Body.String())
+	}
+}
+
+func TestIntegratedDeliveryAuthorityOnlyBootstrapsFromExactOrder(t *testing.T) {
+	open := func(t *testing.T, dir string) *core.Store {
+		t.Helper()
+		store, err := core.Open(context.Background(), dir, reviews.WithIntegratedQueueAuthority())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return store
+	}
+	f := attemptFixtureFromHTTP(t, newHTTPFixtureWithOpener(t, true, open))
+	f.configure(t, attemptProject, "test-capability", 0, false)
+	engine, err := New(f.store, attemptCapabilities, WithExecutionQueuePublication())
+	if err != nil {
+		t.Fatal(err)
+	}
+	mux := http.NewServeMux()
+	engine.Register(mux)
+	reviews.Register(mux, f.store)
+	f.handler = mux
+	base := "/api/v1/projects/" + attemptProject + "/reviews"
+	var revision int64
+	observation := reviews.ObservationRequest{ExpectedRevision: &revision, RepositoryID: 801, Source: "fixture", ObservedAt: stamp(), Queue: []reviews.PullInput{projectionPull(2), projectionPull(4)}}
+	observation.Queue = []reviews.PullInput{projectionPull(4), projectionPull(2)}
+	response := f.request("POST", base+"/observations", f.admin, "misaligned-first-import", encoded(observation))
+	if response.Code != http.StatusConflict {
+		t.Fatalf("misaligned bootstrap: %d %s", response.Code, response.Body.String())
+	}
+	observation.Queue = []reviews.PullInput{projectionPull(2), projectionPull(4)}
+	response = f.request("POST", base+"/observations", f.admin, "exact-first-import", encoded(observation))
+	if response.Code != http.StatusCreated {
+		t.Fatalf("matching bootstrap: %d %s", response.Code, response.Body.String())
+	}
+	before := projectionDigest(t, f, "")
+	revision = 1
+	observation.Queue = []reviews.PullInput{projectionPull(4), projectionPull(2)}
+	response = f.request("POST", base+"/observations", f.admin, "mismatched-order", encoded(observation))
+	if response.Code != http.StatusConflict || before != projectionDigest(t, f, "") {
+		t.Fatalf("observation replaced integrated authority: %d %s", response.Code, response.Body.String())
+	}
+}
+
+func TestFirstExecutionConfigurationPreservesStandaloneDeliveryOrder(t *testing.T) {
+	f := newAttemptFixture(t)
+	engine, err := New(f.store, attemptCapabilities, WithExecutionQueuePublication())
+	if err != nil {
+		t.Fatal(err)
+	}
+	mux := http.NewServeMux()
+	engine.Register(mux)
+	reviews.Register(mux, f.store)
+	f.handler = mux
+	base := "/api/v1/projects/" + attemptProject + "/reviews"
+	var zero int64
+	observation := reviews.ObservationRequest{ExpectedRevision: &zero, RepositoryID: 801, Source: "fixture", ObservedAt: stamp(), Queue: []reviews.PullInput{projectionPull(2), projectionPull(4)}}
+	r := f.request("POST", base+"/observations", f.admin, "standalone-delivery", encoded(observation))
+	if r.Code != http.StatusCreated {
+		t.Fatalf("standalone delivery: %d %s", r.Code, r.Body.String())
+	}
+	before := projectionDigest(t, f, "")
+	config := Configuration{ExpectedRevision: &zero, CapabilityID: "test-capability", Mode: "stacked", Queue: []int64{4, 2}, Channels: []string{"cli"}, Paused: true}
+	r = f.request("POST", base+"/execution/configuration", f.admin, "ordinary-configure-different", encoded(config))
+	if r.Code != http.StatusConflict || !strings.Contains(r.Body.String(), "execution_queue_adoption_required") {
+		t.Fatalf("first configure changed established Delivery order: %d %s", r.Code, r.Body.String())
+	}
+	if before != projectionDigest(t, f, "") || attemptCount(t, f.store, "SELECT count(*) FROM review_execution_config") != 0 {
+		t.Fatal("refused first configure left persisted changes")
+	}
+	config.Queue = []int64{2, 4}
+	r = f.request("POST", base+"/execution/configuration", f.admin, "ordinary-configure-matching", encoded(config))
+	if r.Code != http.StatusCreated || before != projectionDigest(t, f, "") {
+		t.Fatalf("matching first configure did not preserve the exact Delivery snapshot: %d %s", r.Code, r.Body.String())
+	}
+}
+
+func TestQueueAddTaperRequiresInitializedChannelControl(t *testing.T) {
+	f := newAttemptFixture(t)
+	engine, err := New(f.store, attemptCapabilities, WithExecutionQueuePublication())
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.e = engine
+	mux := http.NewServeMux()
+	engine.Register(mux)
+	reviews.Register(mux, f.store)
+	f.handler = mux
+	base := "/api/v1/projects/" + attemptProject + "/reviews"
+	revision := int64(0)
+	cfg := Configuration{ExpectedRevision: &revision, CapabilityID: "test-capability", Mode: "stacked", Queue: []int64{2}, Channels: []string{"cli"}}
+	if r := f.request("POST", base+"/execution/configuration", f.admin, "configure-cli-only", encoded(cfg)); r.Code != http.StatusCreated {
+		t.Fatalf("configure CLI-only: %d %s", r.Code, r.Body.String())
+	}
+
+	taper := int64(3)
+	add := QueueChange{ExpectedConfigurationRevision: 1, PullNumber: 4, Rounds: map[string]QueueAddRound{"hosted": {Taper: &taper}}}
+	before := projectionDigest(t, f, "")
+	r := f.request("POST", base+"/execution/queue/add", f.writer, "hosted-taper", encoded(add))
+	if r.Code != http.StatusConflict || !strings.Contains(r.Body.String(), "review_round_unconfigured") {
+		t.Fatalf("queue add with an absent Hosted control: %d %s", r.Code, r.Body.String())
+	}
+	if after := projectionDigest(t, f, ""); after != before {
+		t.Fatal("refused taper published a new queue projection")
+	}
+	for _, channel := range []string{"cli", "hosted"} {
+		if c := roundRead(t, f, 4, channel); c.Configured {
+			t.Fatalf("refused taper retained a %s control", channel)
+		}
+	}
+
+	add.Rounds = map[string]QueueAddRound{"cli": {Taper: &taper}}
+	r = f.request("POST", base+"/execution/queue/add", f.writer, "cli-taper", encoded(add))
+	if r.Code != http.StatusCreated {
+		t.Fatalf("queue add with a default-initialized CLI control: %d %s", r.Code, r.Body.String())
+	}
+	if c := roundRead(t, f, 4, "cli"); !c.Configured || c.Taper != taper || c.Minimum != 2 || c.Maximum != 6 || c.Closed {
+		t.Fatalf("taper changed the default CLI allocation or closure: %+v", c)
+	}
+	if c := roundRead(t, f, 4, "hosted"); c.Configured {
+		t.Fatal("CLI taper created a Hosted control")
 	}
 }

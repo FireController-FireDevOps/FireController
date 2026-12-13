@@ -198,8 +198,23 @@ func TestTypedMutationsUsePublicScopedAPIAndReceipts(t *testing.T) {
 	if err != nil || unchanged.Outcome != "unchanged" {
 		t.Fatalf("unchanged receipt=%+v err=%v", unchanged, err)
 	}
-	if got := f.eventCount(t) - initialEvents; got != 7 {
-		t.Fatalf("expected one create, two edits, two sends, seen and ack events, got %d", got)
+	if got := f.eventCount(t) - initialEvents; got != 8 {
+		t.Fatalf("expected one create, one ready, two edits, two sends, seen and ack events, got %d", got)
+	}
+	var readyCount, revision int
+	var recipient string
+	var senderFields int
+	if err := f.store.DB().QueryRowContext(t.Context(), `
+		SELECT count(*),coalesce(min(revision),0),
+			coalesce(min(json_extract(payload_json,'$.recipient_worker_id')),''),
+			count(json_type(payload_json,'$.sender_worker_id'))
+		FROM events WHERE project_id=? AND resource_id=? AND event_type='job.ready'`,
+		f.project, created.ID).Scan(&readyCount, &revision, &recipient, &senderFields); err != nil {
+		t.Fatal(err)
+	}
+	if readyCount != 1 || revision != 1 || recipient != f.sender || senderFields != 0 {
+		t.Fatalf("unexpected self-assigned readiness event: count=%d revision=%d recipient=%q sender fields=%d",
+			readyCount, revision, recipient, senderFields)
 	}
 	if f.providerCalls.Load() != 1 {
 		t.Fatalf("ordinary mutations unexpectedly performed provider work: %d", f.providerCalls.Load())

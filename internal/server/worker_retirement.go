@@ -118,7 +118,7 @@ func (a *api) retireWorker(w http.ResponseWriter, r *http.Request) {
 			core.WriteError(w, scopeErr)
 			return
 		}
-		if _, err = a.store.ReplayRetiredConnectorRetirement(r, k); err != nil {
+		if _, err = a.store.ReplayRetiredConnectorRetirement(r, scopeErr, k); err != nil {
 			if retirementAuthorizationFailed(err) {
 				err = scopeErr
 			}
@@ -147,7 +147,7 @@ func (a *api) retireWorker(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	recoverReceipt := func(req *http.Request, original error) {
-		result, err := a.store.ReplayRetiredConnectorRetirement(req, k)
+		result, err := a.store.ReplayRetiredConnectorRetirement(req, original, k)
 		if retirementAuthorizationFailed(err) {
 			err = original
 		}
@@ -188,6 +188,9 @@ func (a *api) retireWorker(w http.ResponseWriter, r *http.Request) {
 				return nil, &core.Error{Code: "worker_retirement_blocked", Message: strings.Join(actions, " "), Status: 409, Details: status.Blockers}
 			}
 			if _, err := tx.ExecContext(ctx, `INSERT INTO worker_retirements(project_id,worker_id,retired_at,actor_id) VALUES(?,?,?,?)`, scope.ProjectID, id, time.Now().UTC().Format(time.RFC3339Nano), scope.PrincipalID); err != nil {
+				return nil, err
+			}
+			if err := core.RetireWorkerEventSubscriptions(ctx, tx, scope.ProjectID, id); err != nil {
 				return nil, err
 			}
 			// The project feed identifies the worker by resource ID; do not

@@ -23,13 +23,25 @@ var workerDisplayOrderSchema = []SchemaObject{
 }
 
 func (s *Store) ensureWorkerDisplayOrder(ctx context.Context) error {
-	return s.EnsureCurrentSchema(ctx, workerDisplayOrderDomain, 1, workerDisplayOrderSchema,
-		func(actual, expected string) bool { return actual == expected }, nil)
+	return s.EnsureCurrentSchemaWithInstall(ctx, workerDisplayOrderDomain, 1, workerDisplayOrderSchema,
+		func(actual, expected string) bool { return actual == expected },
+		func(ctx context.Context, conn *sql.Conn) error {
+			// Presentation v3 already relies on this Core-owned stamp and index.
+			// Installation is still inside the exclusive rollback boundary.
+			version, err := readDomainSchemaVersion(ctx, conn, "schema:project_presentation", 3)
+			if err != nil {
+				return err
+			}
+			if version == 3 {
+				return Fail("schema_invalid", "Installed Presentation requires the stamped worker display name index.", 500)
+			}
+			return nil
+		}, nil)
 }
 
-// ValidateWorkerDisplayOrderIndex rejects a reserved name with other DDL, or
-// a stamped index that is absent.
-func ValidateWorkerDisplayOrderIndex(ctx context.Context, q workerSchemaReader, required bool) error {
+// ValidateWorkerDisplayOrderIndex requires the exact index when present is
+// true and an unoccupied reserved name otherwise.
+func ValidateWorkerDisplayOrderIndex(ctx context.Context, q workerSchemaReader, present bool) error {
 	var matching, exact int
 	err := q.QueryRowContext(ctx, `SELECT count(*), coalesce(sum(
 		CASE WHEN type='index' AND name=? AND tbl_name='workers'
@@ -39,7 +51,7 @@ func ValidateWorkerDisplayOrderIndex(ctx context.Context, q workerSchemaReader, 
 	if err != nil {
 		return storageError(err)
 	}
-	if (matching != 1 || exact != 1) && (required || matching != 0) {
+	if present && (matching != 1 || exact != 1) || !present && matching != 0 {
 		return Fail("schema_invalid", "Worker display name index is unavailable.", 500)
 	}
 	return nil

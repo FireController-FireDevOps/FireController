@@ -108,12 +108,16 @@ func TestRetirementReceiptReaderHasIndependentDeadline(t *testing.T) {
 			}
 			return held
 		}
+		_, denial := s.ScopeForWorkerControl(req)
+		if !IsRetiredConnectorBindingRefusal(denial) {
+			t.Fatalf("expected retired worker refusal: %v", denial)
+		}
 		held := acquirePool()
 		// The caller watchdog avoids deadlock when the recovery deadline is absent.
 		ctx, cancel := context.WithTimeout(t.Context(), 3*retirementReceiptReadTimeout)
 		defer cancel()
 		started := time.Now()
-		_, err = s.ReplayRetiredConnectorRetirement(req.WithContext(ctx), m.Key)
+		_, err = s.ReplayRetiredConnectorRetirement(req.WithContext(ctx), denial, m.Key)
 		var failure *Error
 		if !errors.As(err, &failure) || failure.Code != "overloaded" || ctx.Err() != nil || time.Since(started) != retirementReceiptReadTimeout {
 			t.Fatalf("recovery did not time out independently of the caller: elapsed=%v err=%v caller=%v", time.Since(started), err, ctx.Err())
@@ -123,7 +127,7 @@ func TestRetirementReceiptReaderHasIndependentDeadline(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		replayed, err := s.ReplayRetiredConnectorRetirement(req, m.Key)
+		replayed, err := s.ReplayRetiredConnectorRetirement(req, denial, m.Key)
 		if err != nil || !bytes.Equal(first, replayed) {
 			t.Fatalf("recovery after reader availability did not return the exact receipt: %v", err)
 		}
@@ -133,7 +137,7 @@ func TestRetirementReceiptReaderHasIndependentDeadline(t *testing.T) {
 		// Modeling a caller that advertises its cutoff before signaling
 		// cancellation. The longer watchdog still protects the fixture.
 		parent := retirementAdvertisedDeadline{ctx, started.Add(time.Second)}
-		_, err = s.ReplayRetiredConnectorRetirement(req.WithContext(parent), m.Key)
+		_, err = s.ReplayRetiredConnectorRetirement(req.WithContext(parent), denial, m.Key)
 		if !errors.As(err, &failure) || failure.Code != "overloaded" || parent.Err() != nil || time.Since(started) != time.Second {
 			t.Fatalf("recovery did not own the earlier caller deadline: elapsed=%v err=%v caller=%v", time.Since(started), err, parent.Err())
 		}
@@ -147,7 +151,7 @@ func TestRetirementReceiptReaderHasIndependentDeadline(t *testing.T) {
 		// exhausting the pool, then spend half the shared budget.
 		authenticated := false
 		started = time.Now()
-		_, err = s.replayRetiredConnectorRetirement(req.WithContext(ctx), m.Key, func(r *http.Request) (Scope, error) {
+		_, err = s.replayRetiredConnectorRetirement(req.WithContext(ctx), denial, m.Key, func(r *http.Request) (Scope, error) {
 			scope, err := s.authenticate(r)
 			if err != nil {
 				t.Fatal("the test did not reach receipt lookup", err)
@@ -165,7 +169,7 @@ func TestRetirementReceiptReaderHasIndependentDeadline(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		replayed, err = s.ReplayRetiredConnectorRetirement(req, m.Key)
+		replayed, err = s.ReplayRetiredConnectorRetirement(req, denial, m.Key)
 		if err != nil || !bytes.Equal(first, replayed) {
 			t.Fatalf("recovery after authenticated wait did not return the exact receipt: %v", err)
 		}
@@ -177,7 +181,7 @@ func TestRetirementReceiptReaderHasIndependentDeadline(t *testing.T) {
 		authenticated = false
 		const cancelAfter = 100 * time.Millisecond
 		started = time.Now()
-		_, err = s.replayRetiredConnectorRetirement(req.WithContext(parentCtx), m.Key, func(r *http.Request) (Scope, error) {
+		_, err = s.replayRetiredConnectorRetirement(req.WithContext(parentCtx), denial, m.Key, func(r *http.Request) (Scope, error) {
 			scope, err := s.authenticate(r)
 			if err != nil {
 				t.Fatal("the cancellation test did not reach receipt lookup", err)
@@ -245,13 +249,17 @@ func TestRetiredConnectorRecoversOriginalPeerReceiptAfterThirdPartyRetirement(t 
 		return count
 	}
 	before := receiptCount()
-	recovered, err := s.ReplayRetiredConnectorRetirement(req, m.Key)
+	_, denial := s.ScopeForWorkerControl(req)
+	if !IsRetiredConnectorBindingRefusal(denial) {
+		t.Fatalf("expected retired worker refusal: %v", denial)
+	}
+	recovered, err := s.ReplayRetiredConnectorRetirement(req, denial, m.Key)
 	if err != nil || !bytes.Equal(recovered, first) {
 		t.Fatalf("current original caller lost exact peer receipt after third-party retirement: %v", err)
 	}
 	assertDenied := func(r *http.Request, key string) {
 		t.Helper()
-		body, err := s.ReplayRetiredConnectorRetirement(r, key)
+		body, err := s.ReplayRetiredConnectorRetirement(r, denial, key)
 		receiptCode(t, err, "unauthorized")
 		if len(body) != 0 {
 			t.Fatal("denied lookup returned retained response")

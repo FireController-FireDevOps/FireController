@@ -20,6 +20,7 @@ import (
 
 type historyInvocation struct {
 	operation, id, pageID, key, output, cursor string
+	outputDirectory                            string
 	pulls                                      []int64
 	revision                                   int64
 	limit, waitSeconds                         int
@@ -191,14 +192,31 @@ type historyExportReceipt struct {
 	SHA256       string `json:"sha256"`
 }
 
-func prepareHistoryExport(path string) error {
-	if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
+// historyExportPaths rejects traversal before lexical cleaning. All later
+// operations use this same path and its parent.
+func historyExportPaths(output string) (destination, directory string, ok bool) {
+	for _, component := range strings.Split(filepath.ToSlash(output), "/") {
+		if component == ".." {
+			return "", "", false
+		}
+	}
+	destination = filepath.Clean(output)
+	return destination, filepath.Dir(destination), true
+}
+
+func prepareHistoryExport(h *historyInvocation) error {
+	destination, directory, ok := historyExportPaths(h.output)
+	if !ok {
+		return &client.Error{Code: "export_failed", Message: "The export path contains parent traversal.", Action: "Choose a new absolute output path without parent traversal.", Status: 400}
+	}
+	if _, err := os.Lstat(destination); !errors.Is(err, os.ErrNotExist) {
 		return &client.Error{Code: "export_exists", Message: "The export path exists or is unavailable.", Action: "Choose a new absolute output path; existing files and symlinks are never replaced.", Status: 400}
 	}
-	parent, err := os.Stat(filepath.Dir(path))
+	parent, err := os.Stat(directory)
 	if err != nil || !parent.IsDir() {
 		return &client.Error{Code: "export_failed", Message: "The export directory is unavailable.", Action: "Choose an existing output directory.", Status: 400}
 	}
+	h.output, h.outputDirectory = destination, directory
 	return nil
 }
 
@@ -217,15 +235,13 @@ func exportHistoryPage(ctx context.Context, h *historyInvocation, capture client
 	if err := ctx.Err(); err != nil {
 		return receipt, err
 	}
-	file, err := os.CreateTemp(filepath.Dir(h.output), ".fc-history-*")
+	file, err := createHistoryExportFile(h.outputDirectory)
 	if err != nil {
 		return receipt, failure("export_failed")
 	}
-	defer file.Close()
 	defer os.Remove(file.Name())
-	if err = file.Chmod(0600); err == nil {
-		_, err = file.Write(data)
-	}
+	defer file.Close()
+	_, err = file.Write(data)
 	if err == nil {
 		err = file.Sync()
 	}
@@ -244,7 +260,7 @@ func exportHistoryPage(ctx context.Context, h *historyInvocation, capture client
 	}
 	// The final path now exists. A later durability failure must preserve it.
 	if runtime.GOOS != "windows" {
-		dir, err := os.Open(filepath.Dir(h.output))
+		dir, err := os.Open(h.outputDirectory)
 		if err == nil {
 			err = dir.Sync()
 			_ = dir.Close()

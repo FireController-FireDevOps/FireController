@@ -32,6 +32,9 @@ func TestProjectManagementBackupRejectsResealedAuthorityCorruption(t *testing.T)
 func TestProjectManagementCurrentBundleRestoresInactive(t *testing.T) {
 	f := newRestoreFixture(t)
 	bundle := restoreBundle(t, f)
+	if _, err := Inspect(t.Context(), bundle.Path); err != nil {
+		t.Fatal(err)
+	}
 	dir := filepath.Join(t.TempDir(), "restored")
 	record, err := Restore(t.Context(), bundle.Path, dir)
 	if err != nil || record.State != "inactive" {
@@ -43,10 +46,10 @@ func TestProjectManagementCurrentBundleRestoresInactive(t *testing.T) {
 	}
 	defer db.Close()
 	var live, domains int
-	if err := db.QueryRow("SELECT count(*) FROM credentials WHERE revoked=0").Scan(&live); err != nil || live != 0 {
+	if err := db.QueryRow(`SELECT count(*) FROM credentials WHERE revoked=0`).Scan(&live); err != nil || live != 0 {
 		t.Fatal("copied credentials remained active", live, err)
 	}
-	if err := db.QueryRow("SELECT count(*) FROM metadata WHERE key IN ('schema:project_management','schema:worker_retirements') AND value='1'").Scan(&domains); err != nil || domains != 2 {
+	if err := db.QueryRow(`SELECT count(*) FROM metadata WHERE key IN ('schema:project_management','schema:worker_retirements') AND value='1'`).Scan(&domains); err != nil || domains != 2 {
 		t.Fatal("restore changed the current administration domains", domains, err)
 	}
 }

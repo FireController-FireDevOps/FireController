@@ -63,7 +63,7 @@ func TestCompletedChannelCountsSurviveCurrentRestore(t *testing.T) {
 func assertCompletedBackupCounts(t *testing.T, db *sql.DB) {
 	t.Helper()
 	var version string
-	if err := db.QueryRow("SELECT value FROM metadata WHERE key='schema:reviews'").Scan(&version); err != nil || version != fmt.Sprint(reviews.ReviewTopologySchemaVersion) {
+	if err := db.QueryRow("SELECT value FROM metadata WHERE key='schema:reviews'").Scan(&version); err != nil || version != fmt.Sprint(reviews.ReviewRetirementOwnershipSchemaVersion) {
 		t.Fatal("unexpected reviews version", version, err)
 	}
 	var raw, hosted, cli, subagent, manual int

@@ -46,6 +46,8 @@ type Engine struct {
 	fingerprint  string
 	start        sync.Mutex
 	running      bool
+	stepMu       sync.Mutex
+	activeSteps  map[stepIdentity]context.CancelFunc
 	wake         chan struct{}
 	waitMu       sync.Mutex
 	waiters      map[string]map[*waiter]struct{}
@@ -187,7 +189,7 @@ func (e *Engine) Read(ctx context.Context, scope core.Scope, id string) (Operati
 	if !operationPattern.MatchString(id) {
 		return result, invalid()
 	}
-	err := e.store.ReadForWrite(ctx, scope, func(ctx context.Context, tx *sql.Tx) error {
+	err := e.store.ReadRetainedProject(ctx, scope, func(ctx context.Context, tx *sql.Tx) error {
 		if err := checkBoundWorker(ctx, tx, scope); err != nil {
 			return err
 		}
@@ -243,6 +245,9 @@ func (e *Engine) Change(ctx context.Context, scope core.Scope, id, key, action s
 		return Receipt{ID: id, Revision: expected + 1, State: state}, nil
 	})
 	if err == nil {
+		if action == "cancel" {
+			e.cancelActiveStep(stepIdentity{scope.ProjectID, id, expected})
+		}
 		e.notify(id)
 		e.signal()
 	}

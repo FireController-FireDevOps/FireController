@@ -170,7 +170,7 @@ func (c *Client) CollectHistory(ctx context.Context, key string, selection Histo
 		result.Receipt = &HistoryCollectionReceipt{}
 		return decodeResponse(data, result.Receipt)
 	}
-	err := c.requestBoundedOptions(ctx, http.MethodPost, c.projectPath("history", "collections"), nil, true, key, body, http.StatusAccepted, true, &result, maxResponseBytes, decode, &sourceWaitOptions{seconds: waitSeconds, status: &status})
+	err := c.requestBoundedOptions(ctx, http.MethodPost, c.projectPath("history", "collections"), nil, true, key, body, http.StatusAccepted, true, &result, maxResponseBytes, decode, &sourceWaitOptions{seconds: waitSeconds, status: &status, budget: HistoryCollectionBudget})
 	if err != nil {
 		return HistoryCollectionResult{}, err
 	}
@@ -192,7 +192,7 @@ func (c *Client) HistoryCollection(ctx context.Context, id string, waitSeconds i
 	}
 	var v HistoryCollection
 	var status int
-	if err := c.requestBoundedOptions(ctx, http.MethodGet, c.projectPath("history", "collections", id), nil, true, "", nil, http.StatusOK, false, &v, maxResponseBytes, decodeResponse, &sourceWaitOptions{seconds: waitSeconds, status: &status}); err != nil {
+	if err := c.requestBoundedOptions(ctx, http.MethodGet, c.projectPath("history", "collections", id), nil, true, "", nil, http.StatusOK, false, &v, maxResponseBytes, decodeResponse, &sourceWaitOptions{seconds: waitSeconds, status: &status, budget: HistoryCollectionBudget}); err != nil {
 		return HistoryCollection{}, err
 	}
 	if v.ID != id || !c.validHistoryCollection(v) {

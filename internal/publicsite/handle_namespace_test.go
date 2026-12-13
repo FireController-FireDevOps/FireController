@@ -49,8 +49,8 @@ func TestPublicationRejectsForeignHandleAfterCanonicalStartup(t *testing.T) {
 	if w.Code != http.StatusOK {
 		t.Fatal("available slug failed on fresh store", w.Code, w.Body.String())
 	}
-	// Check the reverse order on the same retained namespace. Both direct
-	// assignment and startup backfill use this shared allocator.
+	// Check the reverse order on the same retained namespace, then restart
+	// with the canonical handles installed.
 	tx, err = f.store.DB().BeginTx(t.Context(), nil)
 	if err != nil {
 		t.Fatal(err)
@@ -64,14 +64,11 @@ func TestPublicationRejectsForeignHandleAfterCanonicalStartup(t *testing.T) {
 	} else {
 		requirePublicationError(t, err, "project_handle_conflict")
 	}
-	if derived, err := core.AssignProjectHandle(t.Context(), tx, f.other, "Unique Public", ""); err != nil || !strings.HasPrefix(derived, manifest.Slug+"-") {
+	derived, err := core.AssignProjectHandle(t.Context(), tx, f.other, "Unique Public", "")
+	if err != nil || !strings.HasPrefix(derived, manifest.Slug+"-") {
 		t.Fatalf("derived handle did not avoid the public slug: %q, %v", derived, err)
 	}
-	// Retain the publication and reopen a predecessor without the handle domain.
-	if _, err := tx.ExecContext(t.Context(), "DROP TABLE project_handles; DELETE FROM metadata WHERE key='schema:project_handles'"); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := tx.ExecContext(t.Context(), "UPDATE projects SET name=? WHERE id=?", "Unique Public", f.other); err != nil {
+	if _, err := tx.ExecContext(t.Context(), "UPDATE projects SET name=? WHERE id=?", "Renamed to a different project", f.other); err != nil {
 		t.Fatal(err)
 	}
 	if err := tx.Commit(); err != nil {
@@ -90,8 +87,12 @@ func TestPublicationRejectsForeignHandleAfterCanonicalStartup(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer reopened.Close()
-	var backfilled string
-	if err := reopened.DB().QueryRowContext(t.Context(), "SELECT handle FROM project_handles WHERE project_id=?", f.other).Scan(&backfilled); err != nil || !strings.HasPrefix(backfilled, manifest.Slug+"-") {
-		t.Fatalf("startup backfill did not avoid the retained public slug: %q, %v", backfilled, err)
+	retained, err := reopened.ProjectHandle(t.Context(), f.other)
+	if err != nil || retained != derived {
+		t.Fatalf("restart did not preserve the derived canonical handle: got %q, want %q, err=%v", retained, derived, err)
+	}
+	resolved, err := reopened.ResolveProjectID(t.Context(), derived)
+	if err != nil || resolved != f.other {
+		t.Fatalf("original handle no longer resolves to the same project: got %q, err=%v", resolved, err)
 	}
 }

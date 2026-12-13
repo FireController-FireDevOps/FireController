@@ -133,7 +133,7 @@ func (s *Store) Mutate(ctx context.Context, scope Scope, m Mutation, fn func(con
 		return response, err
 	}
 	stage = "apply"
-	value, err := fn(ctx, tx)
+	value, err := fn(s.callbackContext(ctx), tx)
 	if deadlineErr := mutationDeadlineError(ctx, time.Now()); deadlineErr != nil {
 		return nil, normalize(deadlineErr)
 	}
@@ -358,11 +358,17 @@ func appendEvent(ctx context.Context, tx *sql.Tx, scope Scope, eventType, resour
 			changes.topics[messageTopic{project: scope.ProjectID, feed: projectFeed}] = struct{}{}
 		}
 		assignment := eventType == "job.assigned" || eventType == "job.unassigned"
-		if assignment || eventType == inboxResyncEvent || eventType == "message.sent" || eventType == "message.seen" || eventType == "message.acknowledged" {
+		if assignment || eventType == "job.ready" || eventType == inboxResyncEvent || eventType == "message.sent" || eventType == "message.seen" || eventType == "message.acknowledged" {
 			var keys map[string]json.RawMessage
 			var worker string
 			if json.Unmarshal(data, &keys) == nil && json.Unmarshal(keys["recipient_worker_id"], &worker) == nil && worker != "" {
 				target := Scope{ProjectID: scope.ProjectID, WorkerID: worker}
+				if eventType == "job.ready" || eventType == "message.sent" {
+					changes.topics[connectorNotificationTopic(target)] = struct{}{}
+				}
+				if eventType == "job.ready" {
+					return result, nil
+				}
 				changes.topics[messageNotificationTopic(target, true, true)] = struct{}{}
 				if !assignment {
 					changes.topics[messageNotificationTopic(target, false, true)] = struct{}{}

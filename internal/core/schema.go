@@ -64,6 +64,40 @@ func (s *Store) EnsureSchemaVersion(ctx context.Context, domain string, current 
 	})
 }
 
+// validateRetainedStartupDomain applies a fresh per-domain budget to an
+// existing base initialization transaction without migrating retained state.
+func (s *Store) validateRetainedStartupDomain(parent context.Context, conn *sql.Conn, domain string, validate func(context.Context, *sql.Conn) error) error {
+	deadline := time.Now().Add(s.schemaMigrationTimeout)
+	if earlier, ok := parent.Deadline(); ok && earlier.Before(deadline) {
+		deadline = earlier
+	}
+	ctx, cancel := context.WithDeadline(mutationDeadlineParent{parent}, deadline)
+	defer cancel()
+
+	if err := mutationDeadlineError(ctx, time.Now()); err != nil {
+		return retainedStartupValidationDeadline(domain, err)
+	}
+	err := validate(ctx, conn)
+	var failure *Error
+	if errors.As(err, &failure) && (failure.Code == "schema_invalid" || failure.Code == "schema_unsupported") {
+		return err
+	}
+	if deadlineErr := mutationDeadlineError(ctx, time.Now()); deadlineErr != nil {
+		return retainedStartupValidationDeadline(domain, deadlineErr)
+	}
+	if classifyStorageOverload(err) == "deadline" {
+		return retainedStartupValidationDeadline(domain, context.DeadlineExceeded)
+	}
+	return err
+}
+
+func retainedStartupValidationDeadline(domain string, err error) error {
+	if errors.Is(err, context.DeadlineExceeded) {
+		return Fail("schema_migration_timeout", "Startup "+domain+" validation exceeded its schema deadline; investigate before restarting.", 500)
+	}
+	return storageError(err)
+}
+
 // withSchemaTransaction applies the startup writer budget and keeps the exclusive
 // transaction out of the pool until its commit or rollback is known.
 func (s *Store) withSchemaTransaction(ctx context.Context, run func(context.Context, *sql.Conn, func() error) error) (resultErr error) {

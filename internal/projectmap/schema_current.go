@@ -16,6 +16,33 @@ func ValidateCurrentSchema(ctx context.Context, q interface {
 	return core.ValidateSchemaObjects(ctx, q, "project_map", projectmapCurrentSchema, SchemaDefinitionsMatch)
 }
 
+// ValidateArchivedCurrentSchema admits the v12 archive layout that predated
+// seven historically optional derived lookup indexes. It is not a startup or activation validator.
+func ValidateArchivedCurrentSchema(ctx context.Context, q mapSchemaReader) error {
+	objects := make([]core.SchemaObject, 0, len(projectmapCurrentSchema))
+	for _, object := range projectmapCurrentSchema {
+		switch object.Name {
+		case "project_map_first_capture_source_revision",
+			"project_map_import_item_source_revision",
+			"project_map_import_membership_source_revision",
+			"project_map_approval_entry_revision",
+			"project_map_approval_source_revision",
+			"project_map_latest_approval_source_revision",
+			"project_map_initial_capture_source_revision":
+			var present bool
+			err := q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name=? COLLATE NOCASE)`, object.Name).Scan(&present)
+			if err != nil {
+				return core.NormalizeStorageError(err)
+			}
+			if !present {
+				continue
+			}
+		}
+		objects = append(objects, object)
+	}
+	return core.ValidateSchemaObjects(ctx, q, "project_map", objects, SchemaDefinitionsMatch)
+}
+
 var projectmapCurrentSchema = []core.SchemaObject{
 	{Type: "table", Name: "job_workstream_history", Table: "job_workstream_history", SQL: `CREATE TABLE job_workstream_history (
  project_id TEXT NOT NULL,

@@ -38,8 +38,12 @@ func (w *historySnapshotWrite) pull(ctx context.Context, tx *sql.Tx, number int6
 	}
 	return w.stageMembership(ctx, tx, spec, []any{number}, version, []any{position}, changedSelection)
 }
-func (w *historySnapshotWrite) retired(ctx context.Context, tx *sql.Tx, number int64, position int, reason string) error {
-	version, err := w.version(ctx, tx, historyRetiredRecord, []any{number}, []any{reason}, false)
+func (w *historySnapshotWrite) retired(ctx context.Context, tx *sql.Tx, number int64, position int, reason string, deliveryOwned bool) error {
+	var provenance int64
+	if deliveryOwned {
+		provenance = 1
+	}
+	version, err := w.version(ctx, tx, historyRetiredRecord, []any{number}, []any{reason, provenance}, false)
 	if err != nil {
 		return err
 	}
@@ -63,30 +67,31 @@ func (w *historySnapshotWrite) observationWithLayout(ctx context.Context, tx *sq
 	physicalWorkerReplay := basisEnabled && req.Source == subagentSource
 	basisEnabled = basisEnabled && !physicalWorkerReplay
 	workerReportPulls := make(map[int64]bool)
-	if len(req.Queue) != 0 {
-		args := make([]any, 0, len(req.Queue)+2)
-		for _, pull := range req.Queue {
+	for batch := range slices.Chunk(req.Queue, maxQueuePulls) {
+		args := make([]any, 0, len(batch)+2)
+		for _, pull := range batch {
 			args = append(args, pull.Number)
 		}
 		args = append(args, w.project, subagentSource)
-		presenceSQL := workerReportPresenceQuery(len(req.Queue))
+		presenceSQL := workerReportPresenceQuery(len(batch))
 		if basisEnabled {
-			presenceSQL = indexedWorkerReportPresenceQuery(len(req.Queue))
+			presenceSQL = indexedWorkerReportPresenceQuery(len(batch))
 			args = args[:len(args)-1]
 		}
 		rows, err := tx.QueryContext(ctx, presenceSQL, args...)
 		if err != nil {
 			return err
 		}
-		defer rows.Close()
 		for rows.Next() {
 			var number int64
 			if err := rows.Scan(&number); err != nil {
+				rows.Close()
 				return err
 			}
 			workerReportPulls[number] = true
 		}
 		if err := rows.Err(); err != nil {
+			rows.Close()
 			return err
 		}
 		if err := rows.Close(); err != nil {
@@ -176,22 +181,33 @@ func (w *historySnapshotWrite) observationWithLayout(ctx context.Context, tx *sq
 		totals[pull.Number] = total
 	}
 	for position, retired := range req.Retired {
-		if err := w.retired(ctx, tx, retired.Number, position, retired.Reason); err != nil {
+		// A repeated observation of a current retirement preserves its origin.
+		// A newly validated Delivery retirement has no prior marker.
+		var priorOwner sql.NullBool
+		err := tx.QueryRowContext(ctx, `SELECT v.delivery_owned FROM review_current_retired c
+ LEFT JOIN review_retired_memberships m ON (m.project_id,m.number,m.start_revision)=(c.project_id,c.number,c.start_revision)
+ LEFT JOIN review_retired_versions v ON (v.project_id,v.number,v.version_revision)=(m.project_id,m.number,m.version_revision)
+ WHERE (c.project_id,c.number)=(?,?)`, w.project, retired.Number).Scan(&priorOwner)
+		if err != nil && err != sql.ErrNoRows {
+			return err
+		}
+		if err == nil && !priorOwner.Valid {
+			return historyInconsistent()
+		}
+		if err := w.retired(ctx, tx, retired.Number, position, retired.Reason, !priorOwner.Valid || priorOwner.Bool); err != nil {
 			return err
 		}
 		keep(historyRetiredRecord, retired.Number)
 	}
 	if stable {
-		delivery := req.Queue
-		if delivery == nil {
-			delivery = []PullInput{}
-		}
 		// Existing Delivery parents and positions are unchanged. Catalog-only
 		// parents and all their child memberships keep their exact intervals.
 		// Close omitted children only inside the incoming Delivery selection.
 		for _, spec := range []historyRecordSpec{historyRunRecord, historyAttemptRecord} {
-			if err := w.closeOmitted(ctx, tx, spec, selected[spec.memberships], delivery, basisEnabled); err != nil {
-				return err
+			for batch := range slices.Chunk(req.Queue, maxQueuePulls) {
+				if err := w.closeOmitted(ctx, tx, spec, selected[spec.memberships], batch, basisEnabled); err != nil {
+					return err
+				}
 			}
 		}
 	} else {
@@ -361,14 +377,15 @@ func (w *historySnapshotWrite) reviewOnlyOmissions(ctx context.Context, tx *sql.
  ),
  catalog AS (
  SELECT c.project_id,c.number,c.position,rmm.version_revision,
- selected.number IS NOT NULL OR (rc.start_revision IS NOT NULL AND ` +
-		deliverySelectedAtRevisionFor("c.project_id", "c.number", "rc.start_revision-1") + `) AS delivered
+ CASE WHEN rc.start_revision IS NOT NULL AND rv.delivery_owned IS NULL THEN NULL
+ ELSE selected.number IS NOT NULL OR rv.delivery_owned IS 1 END AS delivered
  FROM review_current_pulls c
  LEFT JOIN selected ON selected.number=c.number LEFT JOIN review_current_retired rc ON rc.project_id=c.project_id AND rc.number=c.number
- LEFT JOIN review_retired_memberships rmm ON rmm.project_id=rc.project_id AND rmm.number=rc.number AND rmm.start_revision=rc.start_revision
+ LEFT JOIN review_retired_memberships rmm ON (rmm.project_id,rmm.number,rmm.start_revision)=(rc.project_id,rc.number,rc.start_revision)
+ LEFT JOIN review_retired_versions rv ON (rv.project_id,rv.number,rv.version_revision)=(rmm.project_id,rmm.number,rmm.version_revision)
  WHERE c.project_id=?1
  ) SELECT c.number,c.position,c.delivered,c.version_revision FROM catalog c
- WHERE NOT c.delivered OR EXISTS (`
+ WHERE c.delivered IS NULL OR NOT c.delivered OR EXISTS (`
 	args := []any{w.project}
 	if basisEnabled {
 		query += `SELECT 1 FROM review_worker_run_totals t WHERE (t.project_id,t.pull_number)=(c.project_id,c.number)`

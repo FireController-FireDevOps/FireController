@@ -69,6 +69,10 @@ func messageNotificationTopic(scope Scope, assignments, controller bool) message
 	return messageTopic{project: scope.ProjectID, worker: scope.WorkerID, feed: feed, controller: controller}
 }
 
+func connectorNotificationTopic(scope Scope) messageTopic {
+	return messageTopic{project: scope.ProjectID, worker: scope.WorkerID, feed: "internal:connector-attention"}
+}
+
 const assignmentAwareMessageTopic = "events:incoming-messages-with-assignments:"
 
 func (s *Store) addMessageWaiter(scope Scope) (*messageWaiter, func(), error) {

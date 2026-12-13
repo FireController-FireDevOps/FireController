@@ -246,6 +246,9 @@ func (e *Engine) ChangeQueue(ctx context.Context, scope core.Scope, key, action 
 			return nil, err
 		}
 		if action != "restore" && slices.Equal(queue, previous.Queue) {
+			if err := reviews.CheckUnchangedExecutionMembership(ctx, tx, scope.ProjectID, queue); err != nil {
+				return nil, err
+			}
 			return Receipt{ID: scope.ProjectID, State: "unchanged", Revision: revision}, nil
 		}
 		next := previous
@@ -313,6 +316,22 @@ func (e *Engine) changeQueueHTTP(action string) http.HandlerFunc {
 			if bytes.Equal(bytes.TrimSpace(value), []byte("null")) {
 				core.WriteError(w, invalid())
 				return
+			}
+		}
+		if rawRounds, present := fields["rounds"]; present {
+			// Match MCP: explicit null is invalid, while omission retains defaults.
+			var rounds map[string]map[string]json.RawMessage
+			if json.Unmarshal(rawRounds, &rounds) != nil {
+				core.WriteError(w, invalid())
+				return
+			}
+			for _, round := range rounds {
+				for _, value := range round {
+					if bytes.Equal(bytes.TrimSpace(value), []byte("null")) {
+						core.WriteError(w, invalid())
+						return
+					}
+				}
 			}
 		}
 		key, err := core.IdempotencyKey(r, "idempotency_key_required")

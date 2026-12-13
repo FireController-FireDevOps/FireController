@@ -37,13 +37,13 @@ func publishExecutionMembership(ctx context.Context, tx *sql.Tx, scope core.Scop
 	var previousRevision, repository int64
 	err := tx.QueryRowContext(ctx, `SELECT w.snapshot_id,s.observed_at,q.queue_version,COALESCE(w.revision,0),p.github_repository_id
  FROM projects p LEFT JOIN review_workspace w ON w.project_id=p.id
- LEFT JOIN review_snapshots s ON (s.project_id,s.snapshot_id)=(w.project_id,w.snapshot_id)
+ LEFT JOIN review_snapshots s ON (s.project_id,s.snapshot_id,s.revision)=(w.project_id,w.snapshot_id,w.revision)
  LEFT JOIN review_queue_snapshots q ON (q.project_id,q.snapshot_id)=(w.project_id,w.snapshot_id)
  WHERE p.id=?`, scope.ProjectID).Scan(&head, &observed, &priorVersion, &previousRevision, &repository)
 	if err != nil {
 		return false, err
 	}
-	if head.Valid && !priorVersion.Valid {
+	if head.Valid && (!priorVersion.Valid || !observed.Valid) {
 		return false, historyInconsistent()
 	}
 	version, err := RetainQueueMembership(ctx, tx, scope.ProjectID, queue)
@@ -92,12 +92,17 @@ func (w *historySnapshotWrite) stageExecutionMembership(ctx context.Context, tx 
 	entries := make([]entry, 0, len(queue))
 	positions := make([]int, 0, len(queue))
 	selected := make(map[int64]bool, len(queue))
+	priorMembers := queueMembershipSet(prior)
+	pullWithPriorMembership := func(number int64) ([]any, int, error) {
+		selected := priorMembers[number]
+		return retainedTransferPullBodyWithMembership(ctx, w.historyRead(tx), w.project, number, &selected)
+	}
 	var nextPosition int
 	if err := w.scan(ctx, tx, `SELECT COALESCE(MAX(position),-1)+1 FROM review_current_pulls WHERE project_id=?`, []any{w.project}, &nextPosition); err != nil {
 		return err
 	}
 	for _, number := range queue {
-		body, position, err := retainedTransferPullBody(ctx, w.historyRead(tx), w.project, number)
+		body, position, err := pullWithPriorMembership(number)
 		missing := errors.Is(err, sql.ErrNoRows)
 		if err != nil && !missing {
 			return err
@@ -137,33 +142,36 @@ func (w *historySnapshotWrite) stageExecutionMembership(ctx context.Context, tx 
 			return err
 		}
 	}
-	if retirement != nil && (selected[retirement.Number] || !slices.Contains(prior, retirement.Number) || !oneOf(retirement.Reason, "superseded", "defunct")) {
+	if retirement != nil && (selected[retirement.Number] || !priorMembers[retirement.Number] || !oneOf(retirement.Reason, "superseded", "defunct")) {
 		return core.Fail("review_queue_target_missing", "Select a visible PR and explicit retirement reason.", 409)
 	}
 	for _, number := range prior {
 		if selected[number] {
 			continue
 		}
-		body, position, err := retainedTransferPullBody(ctx, w.historyRead(tx), w.project, number)
+		body, position, err := pullWithPriorMembership(number)
 		if err != nil {
 			return err
 		}
-		if retirement != nil && number == retirement.Number {
-			if body[1] == "merged" && retirement.Reason != "superseded" {
-				return core.Fail("review_queue_merged", "Merged PRs stay in completed queue history unless explicitly superseded.", 409)
-			}
+		retiring := retirement != nil && number == retirement.Number
+		if retiring && body[1] == "merged" && retirement.Reason != "superseded" {
+			return core.Fail("review_queue_merged", "Merged PRs stay in completed queue history unless explicitly superseded.", 409)
+		}
+		// Every removed PR becomes catalog-only, including retirements. A
+		// subsequent full observation preserves its retirement and evidence
+		// through the catalog-only path until explicit reactivation.
+		body[13] = int64(0)
+		if err := w.pull(ctx, tx, number, position, body); err != nil {
+			return err
+		}
+		if retiring {
 			var retirementPosition int
 			if err := w.scan(ctx, tx, `SELECT COALESCE(MAX(position),-1)+1 FROM review_current_retired WHERE project_id=?`, []any{w.project}, &retirementPosition); err != nil {
 				return err
 			}
-			if err := w.retired(ctx, tx, number, retirementPosition, retirement.Reason); err != nil {
+			if err := w.retired(ctx, tx, number, retirementPosition, retirement.Reason, false); err != nil {
 				return err
 			}
-			continue
-		}
-		body[13] = int64(0)
-		if err := w.pull(ctx, tx, number, position, body); err != nil {
-			return err
 		}
 	}
 	return nil
@@ -209,6 +217,6 @@ func RetireExecutionPull(ctx context.Context, tx *sql.Tx, scope core.Scope, pull
 	if err != nil {
 		return err
 	}
-	_, err = publishQueueEdit(ctx, tx, scope, req, encoded)
+	_, err = publishQueueEditWithRetirementOwner(ctx, tx, scope, req, encoded, false)
 	return err
 }

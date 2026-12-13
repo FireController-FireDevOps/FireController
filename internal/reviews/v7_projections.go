@@ -248,7 +248,11 @@ func stageReviewTopologyBackfill(ctx context.Context, conn *sql.Tx) error {
 				if change.revision < p.floor {
 					continue
 				}
-				if err := readReviewTopologyAuthority(ctx, conn, p.project, p.pull, change.revision, func(key reviewTopologyKey, num int64) error {
+				var selected bool
+				if err := conn.QueryRowContext(ctx, "SELECT "+deliverySelectedAtRevision, p.project, p.pull, change.revision).Scan(&selected); err != nil {
+					return err
+				}
+				if err := readReviewTopologyAuthority(ctx, conn, p.project, p.pull, change.revision, selected, func(key reviewTopologyKey, num int64) error {
 					_, err := conn.ExecContext(ctx, `INSERT INTO temp.fcd_topology_edges VALUES(?,?,?,?,?,?,?)
  ON CONFLICT(project,kind,repo,ref,revision) DO UPDATE SET claims=claims+excluded.claims,sum_open=sum_open+excluded.sum_open`,
 						p.project, key.kind, key.repo, key.ref, p.revision, change.sign, change.sign*num)

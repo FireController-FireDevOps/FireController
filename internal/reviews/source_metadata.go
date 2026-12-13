@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -180,16 +181,55 @@ func PinSourceMetadata(ctx context.Context, tx *sql.Tx, project string, numbers 
 	if len(numbers) == 0 {
 		return pins, nil
 	}
-	columns := make([]string, len(historyPullRecord.body))
+	selection, err := pinSourceMetadataSelection(ctx, tx, project)
+	if err != nil {
+		return nil, err
+	}
+	if err := pinSourceMetadataBatch(ctx, tx, project, numbers, selection, pins); err != nil {
+		return nil, err
+	}
+	return pins, nil
+}
+
+// Read the exact linked Delivery snapshot at the workspace revision once for
+// the whole pin operation. A workspace without a linked observation keeps
+// the original absent-selection behavior.
+func pinSourceMetadataSelection(ctx context.Context, tx *sql.Tx, project string) (map[int64]bool, error) {
+	var version string
+	var raw []byte
+	err := tx.QueryRowContext(ctx, `SELECT qs.queue_version,v.queue_json
+ FROM review_workspace w
+ CROSS JOIN review_snapshots s ON (s.project_id,s.revision)=(w.project_id,w.revision)
+ CROSS JOIN review_queue_snapshots qs ON (qs.project_id,qs.snapshot_id)=(s.project_id,s.snapshot_id)
+ CROSS JOIN review_queue_versions v ON (v.project_id,v.id)=(qs.project_id,qs.queue_version)
+ WHERE w.project_id=?`, project).Scan(&version, &raw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	numbers, err := decodeQueueMembership(version, raw)
+	if err != nil {
+		return nil, err
+	}
+	selection := make(map[int64]bool, len(numbers))
+	for _, number := range numbers {
+		selection[number] = true
+	}
+	return selection, nil
+}
+
+func pinSourceMetadataBatch(ctx context.Context, tx *sql.Tx, project string, numbers []int64, selection map[int64]bool, pins map[int64]SourceMetadataPin) error {
+	columns := make([]string, len(historyPullFactsRecord.body))
 	body := make([]any, len(columns))
 	var number, start int64
 	var revision sql.NullInt64
 	targets := []any{&number, &start, &revision}
-	for i, column := range historyPullRecord.body {
+	for i, column := range historyPullFactsRecord.body {
 		columns[i] = "v." + column
 		targets = append(targets, &body[i])
 	}
-	columns[len(columns)-1] = deliverySelectedAtRevisionFor("c.project_id", "c.number", "w.revision")
 	rows, err := tx.QueryContext(ctx, `SELECT c.number,c.start_revision,w.revision,`+strings.Join(columns, ",")+`
  FROM json_each(?2) requested
  CROSS JOIN review_current_pulls c ON c.project_id=?1 AND c.number=requested.value
@@ -198,18 +238,18 @@ func PinSourceMetadata(ctx context.Context, tx *sql.Tx, project string, numbers 
  LEFT JOIN review_workspace w ON w.project_id=c.project_id
  WHERE NOT EXISTS(SELECT 1 FROM review_current_retired r WHERE (r.project_id,r.number)=(c.project_id,c.number))`, project, mustJSON(numbers))
 	if err != nil {
-		return nil, err
+		return err
 	}
 	defer rows.Close()
 	for rows.Next() {
 		if err := rows.Scan(targets...); err != nil {
-			return nil, err
+			return err
 		}
 		if err := validateSourceMetadataBody(project, number, body); err != nil {
-			return nil, err
+			return err
 		}
 		if !revision.Valid {
-			return nil, historyInconsistent()
+			return historyInconsistent()
 		}
 		pin := SourceMetadataPin{project: project, number: number, fingerprint: sourceMetadataFingerprint(body), withoutTitle: fingerprintSourceDisplay(body[1:7], body[12]), start: start, revision: revision.Int64}
 		state, stateOK := body[1].(string)
@@ -217,18 +257,38 @@ func PinSourceMetadata(ctx context.Context, tx *sql.Tx, project string, numbers 
 		baseRef, refOK := body[3].(string)
 		baseSHA, baseOK := body[4].(string)
 		raw, rawOK := body[12].(string)
-		selected, selectedOK := body[13].(int64)
-		if !stateOK || !headOK || !refOK || !baseOK || !rawOK || !selectedOK {
-			return nil, historyInconsistent()
+		if !stateOK || !headOK || !refOK || !baseOK || !rawOK {
+			return historyInconsistent()
+		}
+		var selected int64
+		if selection[number] {
+			selected = 1
 		}
 		pin.causal, err = newSourceMetadataCausal(state, head, baseRef, baseSHA, raw, selected)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		pins[number] = pin
 	}
-	if err := rows.Err(); err != nil {
+	return rows.Err()
+}
+
+// PinSelectionSourceMetadata reads the complete validated execution queue in
+// one transaction before provider I/O. The ordinary source-prefix query keeps
+// its per-query bound. Missing pull pins are not synthesized.
+func PinSelectionSourceMetadata(ctx context.Context, tx *sql.Tx, project string, order []int64) (map[int64]SourceMetadataPin, error) {
+	if len(order) <= maxQueuePulls {
+		return PinSourceMetadata(ctx, tx, project, order)
+	}
+	selection, err := pinSourceMetadataSelection(ctx, tx, project)
+	if err != nil {
 		return nil, err
+	}
+	pins := make(map[int64]SourceMetadataPin)
+	for batch := range slices.Chunk(order, maxQueuePulls) {
+		if err := pinSourceMetadataBatch(ctx, tx, project, batch, selection, pins); err != nil {
+			return nil, err
+		}
 	}
 	return pins, nil
 }
@@ -273,6 +333,13 @@ func publishSourceMetadataWithTerminal(ctx context.Context, tx *sql.Tx, scope co
 	if len(pulls) > maxQueuePulls {
 		return SourcePublication{}, validationError("Select a bounded source prefix.")
 	}
+	return publishSourceMetadataSnapshot(ctx, tx, scope, repositoryID, pins, pulls, statuses, providerTimes)
+}
+
+// publishSourceMetadataSnapshot accumulates all validated inputs before any
+// current reference moves. Its SQL reads are per pull; the history writer
+// batches current-reference SQL and advances the revision once.
+func publishSourceMetadataSnapshot(ctx context.Context, tx *sql.Tx, scope core.Scope, repositoryID int64, pins map[int64]SourceMetadataPin, pulls []PullInput, statuses map[int64]SourceStatus, providerTimes map[int64]string) (SourcePublication, error) {
 	var actualRepo int64
 	if err := tx.QueryRowContext(ctx, `SELECT github_repository_id FROM projects WHERE id=?`, scope.ProjectID).Scan(&actualRepo); err != nil {
 		return SourcePublication{}, err
