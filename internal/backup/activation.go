@@ -333,6 +333,15 @@ func validateActivationReviewProjections(ctx context.Context, tx *sql.Tx, versio
 			return unavailable()
 		}
 	}
+	// Topology derives its retained window from the history floors. Prove
+	// those references in the same inactive snapshot before using them.
+	if err := reviews.ValidateHistoryReferences(ctx, tx); err != nil {
+		var failure *core.Error
+		if checkContext(ctx) == nil && errors.As(err, &failure) && failure.Code == "storage_unavailable" {
+			return core.Fail("schema_unsupported", "The restored Reviews history contains inconsistent references.", 409)
+		}
+		return unavailable()
+	}
 	if err := reviews.ValidateReviewTopologyHistory(ctx, tx); err != nil {
 		var failure *core.Error
 		if checkContext(ctx) == nil && errors.As(err, &failure) && failure.Code == "schema_incompatible" {
