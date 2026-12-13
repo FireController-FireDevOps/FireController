@@ -490,6 +490,11 @@ func (w *historySnapshotWrite) applyCurrent(ctx context.Context, tx *sql.Tx, sna
 			}
 		}
 	}
+	// An unchanged observation can skip pull staging. Resolve its prior
+	// Delivery membership while the workspace still points at that snapshot.
+	if err := w.loadPriorQueue(ctx, tx); err != nil {
+		return err
+	}
 	var result sql.Result
 	if previousRevision == 0 {
 		result, err = w.exec(ctx, tx, "INSERT INTO review_workspace(project_id,revision,snapshot_id) VALUES(?,?,?)", w.project, w.revision, snapshot)
@@ -511,7 +516,7 @@ func (w *historySnapshotWrite) applyCurrent(ctx context.Context, tx *sql.Tx, sna
 		}
 	}
 	if reviewsVersion >= ReviewTopologySchemaVersion {
-		if err := w.stageReviewTopology(ctx, tx, previousRevision, keys); err != nil {
+		if err := w.stageReviewTopology(ctx, tx, snapshot, previousRevision, keys); err != nil {
 			return err
 		}
 	}

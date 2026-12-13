@@ -31,20 +31,19 @@ func TestIntegratedFirstObservationPublishesExactLinkedTopology(t *testing.T) {
 	f.handler = mux
 	path := "/api/v1/projects/" + attemptProject + "/reviews"
 	var previousSnapshot string
-	for revision := int64(0); revision < 2; revision++ {
+	for revision := int64(0); revision < 3; revision++ {
 		observation := reviews.ObservationRequest{
 			ExpectedRevision: &revision, RepositoryID: 801, Source: "fixture", ObservedAt: stamp(),
 			Queue: []reviews.PullInput{projectionPull(2), projectionPull(4)},
 		}
 		// The ongoing writer refreshes an enrolled queue; only execution queue
 		// operations can change its members or their order.
-		if revision == 1 {
+		if revision >= 1 {
 			observation.Queue[0].Title = "Updated retained pull"
 		}
-		key := "bootstrap"
-		if revision == 1 {
-			key = "ordinary-next"
-		}
+		// The third payload repeats the prior observation's facts with a
+		// different key and current revision, so it skips ordinary pull staging.
+		key := []string{"bootstrap", "ordinary-next", "ordinary-identical"}[revision]
 		response := f.request("POST", path+"/observations", f.admin, key, encoded(observation))
 		if response.Code != http.StatusCreated {
 			t.Fatalf("observation %d: %d %s", revision, response.Code, response.Body.String())
@@ -63,5 +62,19 @@ func TestIntegratedFirstObservationPublishesExactLinkedTopology(t *testing.T) {
 			t.Fatalf("observation %d did not publish refreshed pull title", revision)
 		}
 		previousSnapshot = queue.SnapshotID
+	}
+	appendPull := QueueChange{ExpectedConfigurationRevision: 1, PullNumber: 6, Position: "last"}
+	response := f.request("POST", path+"/execution/queue/add", f.admin, "ordinary-enroll-next", encoded(appendPull))
+	if response.Code != http.StatusCreated {
+		t.Fatalf("ordinary queue append: %d %s", response.Code, response.Body.String())
+	}
+	var queue reviews.QueueResponse
+	projectionRead(t, f, "/queue", &queue)
+	var order []int64
+	for _, pull := range queue.Items {
+		order = append(order, pull.Number)
+	}
+	if !queue.Configured || queue.SnapshotID == previousSnapshot || !slices.Equal(order, []int64{2, 4, 6}) || queue.Items[0].Title != "Updated retained pull" {
+		t.Fatalf("ordinary queue append changed retained membership/facts: %+v", queue)
 	}
 }
