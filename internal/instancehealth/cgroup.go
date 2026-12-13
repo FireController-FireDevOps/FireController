@@ -46,46 +46,94 @@ func resolveCgroupV2(membership, mounts string) string {
 		return ""
 	}
 
-	dir, bestRoot := "", 0
-	ambiguous := false
+	mountsByID := make(map[string]cgroupMount)
 	scanner := bufio.NewScanner(strings.NewReader(mounts))
 	for scanner.Scan() {
 		fields := strings.Split(scanner.Text(), " ")
 		if len(fields) < 10 {
-			continue
+			return ""
 		}
 		separator := 6
 		for separator < len(fields) && fields[separator] != "-" {
 			separator++
 		}
-		if separator+3 >= len(fields) || fields[separator+1] != "cgroup2" {
-			continue
+		if separator+4 != len(fields) {
+			return ""
 		}
-		root := mountInfoUnescape.Replace(fields[3])
 		point := mountInfoUnescape.Replace(fields[4])
-		if !cleanCgroupPath(root) || !cleanCgroupPath(point) {
-			continue
+		if !cleanCgroupPath(point) || mountsByID[fields[0]].id != "" || fields[0] == "" {
+			return ""
 		}
-		var relative string
-		switch {
-		case group == root:
-		case root == "/":
-			relative = strings.TrimPrefix(group, "/")
-		case strings.HasPrefix(group, root+"/"):
-			relative = strings.TrimPrefix(group, root+"/")
-		default:
-			continue
-		}
-		candidate := path.Join(point, relative)
-		switch {
-		case len(root) > bestRoot:
-			dir, bestRoot, ambiguous = candidate, len(root), false
-		case len(root) == bestRoot && dir != candidate:
-			ambiguous = true
+		mountsByID[fields[0]] = cgroupMount{
+			id: fields[0], parent: fields[1], device: fields[2], point: point,
+			root: mountInfoUnescape.Replace(fields[3]), unified: fields[separator+1] == "cgroup2",
 		}
 	}
-	if scanner.Err() != nil || ambiguous {
+	if scanner.Err() != nil {
+		return ""
+	}
+
+	dir, bestRoot, device := "", "", ""
+	ambiguous := false
+	for _, mount := range mountsByID {
+		if !mount.unified || !cleanCgroupPath(mount.root) || !withinCgroupPath(group, mount.root) {
+			continue
+		}
+		relative := strings.TrimPrefix(strings.TrimPrefix(group, mount.root), "/")
+		candidate := path.Join(mount.point, relative)
+		if !visibleCgroupMount(candidate, mount, mountsByID) {
+			continue
+		}
+		switch {
+		case len(mount.root) > len(bestRoot):
+			dir, bestRoot, device, ambiguous = candidate, mount.root, mount.device, false
+		case len(mount.root) == len(bestRoot):
+			if mount.root != bestRoot || mount.device != device {
+				ambiguous = true
+			} else if candidate < dir {
+				dir = candidate
+			}
+		}
+	}
+	if ambiguous {
 		return ""
 	}
 	return dir
+}
+
+type cgroupMount struct {
+	id, parent, device, point, root string
+	unified                         bool
+}
+
+func withinCgroupPath(child, parent string) bool {
+	return parent == "/" || child == parent || strings.HasPrefix(child, parent+"/")
+}
+
+func visibleCgroupMount(dir string, mount cgroupMount, mounts map[string]cgroupMount) bool {
+	// A covering mount is harmless only if it is already on this mount's
+	// kernel ancestry. A competing or nested mount can change what the
+	// daemon sees at our resolved directory or the three sampled files.
+	ancestors := make(map[string]bool)
+	for current := mount; current.id != ""; current = mounts[current.parent] {
+		if ancestors[current.id] {
+			return false
+		}
+		ancestors[current.id] = true
+		if current.parent == current.id && current.point == "/" {
+			break // The namespace mount tree root may name itself as parent.
+		}
+	}
+	for id, other := range mounts {
+		if ancestors[id] {
+			continue
+		}
+		if withinCgroupPath(dir, other.point) ||
+			other.point == path.Join(dir, "memory.max") ||
+			other.point == path.Join(dir, "memory.current") ||
+			other.point == path.Join(dir, "memory.stat") {
+			return false
+		}
+	}
+	return true
 }

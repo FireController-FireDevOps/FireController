@@ -112,12 +112,12 @@ func (m *Monitor) Check(ctx context.Context) error {
 		if _, err = tx.ExecContext(ctx, `UPDATE instance_health_issues SET severity='critical' WHERE state='open' AND severity='warning' AND kind IN ('wake_failed','wake_stuck','controller_fault') AND first_seen_at<=?`, stamp(now.Add(-reportEscalate))); err != nil {
 			return err
 		}
-		if err = reconcile(ctx, tx, now, all); err != nil {
+		if err = reconcileBeforeReminders(ctx, tx, now, all, func() error {
+			// A running or temporarily unavailable backup report can retain an open
+			// warning without re-observing it. Escalate only issues still open.
+			_, err := tx.ExecContext(ctx, `UPDATE instance_health_issues SET severity='critical' WHERE state='open' AND severity='warning' AND kind IN ('backup_local','backup_offsite') AND first_seen_at<=?`, stamp(now.Add(-backupEscalate)))
 			return err
-		}
-		// A running or temporarily unavailable backup report can retain an open
-		// warning without re-observing it. Escalate the retained issue by age.
-		if _, err = tx.ExecContext(ctx, `UPDATE instance_health_issues SET severity='critical' WHERE state='open' AND severity='warning' AND kind IN ('backup_local','backup_offsite') AND first_seen_at<=?`, stamp(now.Add(-backupEscalate))); err != nil {
+		}); err != nil {
 			return err
 		}
 		return pruneResolved(ctx, tx, now)

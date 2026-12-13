@@ -89,7 +89,7 @@ type ReportResult struct {
 
 const bootstrapCredentialPrefix = "fc_admin_"
 
-var secretLike = regexp.MustCompile(`(?i)[a-z][a-z0-9+.-]*://\S+|[A-Za-z0-9_\-]{24,}`)
+var secretLike = regexp.MustCompile(`(?i)(?:[a-z][a-z0-9+.-]*://|\bmailto:)\S+|[A-Za-z0-9_\-]{24,}`)
 
 // diagnosticCodeLike preserves ordinary letters-only snake_case diagnostic
 // words. Free text does not exempt opaque identifiers or digest-shaped data.

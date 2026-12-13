@@ -109,6 +109,19 @@ describe('Health page', () => {
     expect(render('', true, [open], 'project_home', history)).toContain('The last restore proof failed.');
   });
 
+  it('filters a known resolved banner row from Open without importing other history rows', () => {
+    const settled = { ...open, state: 'resolved' as const, resolved_at: resolved.resolved_at };
+    const other = { ...open, id: 'health_issue_other_open', detail: 'Still open.' };
+    const historyOnly = { ...resolved, state: 'open' as const, detail: 'History-only open issue.' };
+    const history = { issues: [settled, historyOnly], error: new Error('History refresh unavailable') };
+    const html = render('', true, [open, other], 'project_home', history);
+
+    expect(html).toContain('Still open.');
+    expect(html).not.toContain('The last restore proof failed.');
+    expect(html).not.toContain('History-only open issue.');
+    expect(html).not.toContain('This information could not be loaded.');
+  });
+
   it('shows the status, times and detail link in the list', () => {
     const html = render('?status=all', false);
     expect(html).toContain('badge status-blocked">Critical');

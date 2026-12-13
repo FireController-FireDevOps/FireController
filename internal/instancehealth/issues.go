@@ -210,6 +210,12 @@ const operatorIssue = `kind NOT IN ('review_blocked','job_blocked') AND recipien
 // reconcile applies detector findings in one transaction: opens, bumps,
 // escalates, reminds and resolves issues, and sends operator notices.
 func reconcile(ctx context.Context, tx *sql.Tx, now time.Time, findings []finding) error {
+	return reconcileBeforeReminders(ctx, tx, now, findings, nil)
+}
+
+// reconcileBeforeReminders applies optional monitor-only updates after
+// reconciled issues have been resolved and before due reminders are selected.
+func reconcileBeforeReminders(ctx context.Context, tx *sql.Tx, now time.Time, findings []finding, beforeReminders func() error) error {
 	ops, err := readOperators(ctx, tx)
 	if err != nil {
 		return err
@@ -244,6 +250,11 @@ func reconcile(ctx context.Context, tx *sql.Tx, now time.Time, findings []findin
 			if err = resolve(ctx, tx, issue, at, "cleared"); err != nil {
 				return err
 			}
+		}
+	}
+	if beforeReminders != nil {
+		if err = beforeReminders(); err != nil {
+			return err
 		}
 	}
 	return remind(ctx, tx, ops, now)

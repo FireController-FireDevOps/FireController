@@ -22,7 +22,7 @@ func TestRedactKeepsErrorCodesAndDropsTokens(t *testing.T) {
 	}
 }
 
-func TestRedactHierarchicalURIKeepsOrdinaryDiagnosticText(t *testing.T) {
+func TestRedactURIKeepsOrdinaryDiagnosticText(t *testing.T) {
 	const context = "automation_authorization_changed while processing a review"
 	want := context + " at [redacted] then continue"
 	for _, uri := range []string{
@@ -30,6 +30,7 @@ func TestRedactHierarchicalURIKeepsOrdinaryDiagnosticText(t *testing.T) {
 		"fixture+transport://fixture.example/status",
 		"Fixture-Transport.v2://fixture.example/status",
 		"file:///fixture/status",
+		"MAILTO:diagnostics@fixture.example",
 	} {
 		if got := redact(context + " at " + uri + " then continue"); got != want {
 			t.Fatalf("unexpected redacted detail for scheme %q: %q", strings.SplitN(uri, ":", 2)[0], got)

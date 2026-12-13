@@ -15,6 +15,16 @@ func TestResolveCgroupV2DaemonLayouts(t *testing.T) {
 		{"subtree mount", "0::/services/team/fcd\n",
 			"30 22 0:27 /services/team /run/cgroup rw - cgroup2 cgroup rw\n",
 			"/run/cgroup/fcd"},
+		{"equivalent visible mounts", "0::/system.slice/fcd.service\n",
+			"22 22 0:20 / / rw - ext4 root rw\n" +
+				"30 22 0:27 / /sys/fs/cgroup rw - cgroup2 cgroup rw\n" +
+				"31 22 0:27 / /run/cgroup rw - cgroup2 cgroup rw\n",
+			"/run/cgroup/system.slice/fcd.service"},
+		{"visible more specific mount", "0::/services/team/fcd\n",
+			"22 22 0:20 / / rw - ext4 root rw\n" +
+				"30 22 0:27 / /sys/fs/cgroup rw - cgroup2 cgroup rw\n" +
+				"31 22 0:27 /services/team /run/cgroup rw - cgroup2 cgroup rw\n",
+			"/run/cgroup/fcd"},
 		{"container namespace root", "0::/\n",
 			"30 22 0:27 / /sys/fs/cgroup ro - cgroup2 cgroup rw\n",
 			"/sys/fs/cgroup"},

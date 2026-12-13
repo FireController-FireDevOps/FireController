@@ -219,10 +219,12 @@ function HealthList({ open }: { open: HealthIssue[] }) {
   // The bounded all-state read can fill with resolved issues. Keep the open
   // issues from the banner read even when they fall outside that window.
   const byID = new Map(open.map((issue) => [issue.id, issue]));
-  if (status !== 'open') {
-    for (const issue of recent) {
-      byID.set(issue.id, mergeIssueSnapshots(issue, byID.get(issue.id)));
-    }
+  for (const issue of recent) {
+    const current = byID.get(issue.id);
+    // A retained resolution supersedes the same open banner row, even in the
+    // Open filter. Other history rows are not a source of open membership.
+    if (status === 'open' && (!current || issue.state !== 'resolved')) continue;
+    byID.set(issue.id, mergeIssueSnapshots(issue, current));
   }
   const issues = Array.from(byID.values()).filter((issue) => status === 'all' || issue.state === status);
   const detailSearch = status === 'open' ? '' : `?status=${status}`;
