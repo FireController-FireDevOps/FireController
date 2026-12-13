@@ -687,6 +687,8 @@ func TestProjectGrantsDefinitionUsesStoredByteLimit(t *testing.T) {
 	}
 }
 
+const ordinaryUTF16ProjectID = "opaque/雪 🔥"
+
 func TestProjectHandleUTF16StartupKeepsAssignedCanonicalHandle(t *testing.T) {
 	for _, encoding := range []string{"UTF-16le", "UTF-16be"} {
 		t.Run(encoding, func(t *testing.T) {
@@ -717,10 +719,10 @@ func TestProjectHandleUTF16StartupKeepsAssignedCanonicalHandle(t *testing.T) {
 			}
 			handle := strings.Repeat("h", maxProjectHandleBytes)
 			if err := s.BackgroundWrite(ctx, func(ctx context.Context, tx *sql.Tx) error {
-				if _, err := tx.ExecContext(ctx, `INSERT INTO projects VALUES('opaque/é›ª ðŸ”¥','Legacy',1,'owner/legacy')`); err != nil {
+				if _, err := tx.ExecContext(ctx, `INSERT INTO projects VALUES(?,'Legacy',1,'owner/legacy')`, ordinaryUTF16ProjectID); err != nil {
 					return err
 				}
-				_, err := AssignProjectHandle(ctx, tx, "opaque/é›ª ðŸ”¥", "Legacy", handle)
+				_, err := AssignProjectHandle(ctx, tx, ordinaryUTF16ProjectID, "Legacy", handle)
 				return err
 			}); err != nil {
 				s.Close()
@@ -739,7 +741,7 @@ func TestProjectHandleUTF16StartupKeepsAssignedCanonicalHandle(t *testing.T) {
 				t.Fatal("startup refused the assigned handle", err)
 			}
 			defer s.Close()
-			if got, err := s.ProjectHandle(ctx, "opaque/é›ª ðŸ”¥"); err != nil || got != handle {
+			if got, err := s.ProjectHandle(ctx, ordinaryUTF16ProjectID); err != nil || got != handle {
 				t.Fatalf("startup changed the handle: %q, %v", got, err)
 			}
 		})
@@ -803,7 +805,7 @@ func TestStoredProjectIDsRefuseMalformedUTF16(t *testing.T) {
 			if _, err := db.ExecContext(ctx, "PRAGMA encoding='"+codec.name+"'; CREATE TABLE projects(id TEXT PRIMARY KEY)"); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := db.ExecContext(ctx, "INSERT INTO projects VALUES(?)", "opaque/é›ª ðŸ”¥"); err != nil {
+			if _, err := db.ExecContext(ctx, "INSERT INTO projects VALUES(?)", ordinaryUTF16ProjectID); err != nil {
 				t.Fatal(err)
 			}
 			if ok, err := StoredProjectIDsValid(ctx, db); err != nil || !ok {
