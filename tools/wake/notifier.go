@@ -230,6 +230,17 @@ func (n *notifier) fire(ctx context.Context) time.Duration {
 			return routineWakeRecheck
 		}
 		location = locationResult
+		if location.Kind == "codex" && len(n.config.hostWakeSources) != 0 {
+			retirement, err := c.WorkerRetirement(readCtx, c.Identity().WorkerID)
+			if err != nil {
+				log.Printf("worker %s: retirement state unreadable, wake held: %v", w.name(), describe(err))
+				return routineWakeRecheck
+			}
+			if retirement.Retired {
+				n.finish(n.take(), false)
+				return 0
+			}
+		}
 		if location.Kind == "routine" {
 			if pauseErr != nil {
 				log.Printf("worker %s: pause state unreadable, routine wake held: %v", w.name(), describe(pauseErr))

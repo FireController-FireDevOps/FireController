@@ -232,3 +232,9 @@ Add an entry when Ben decides how something should behave. Keep it to: what the 
 
 - **Rule.** The project contact receives red and changed watched-branch CI and verified queued merges into watched branches when the [contact feed](project-roles.md#contact-feed) is enabled. Quiet delivers to the inbox without starting or re-arming a wake. Existing recipients take precedence for the same event.
 - **Pinned by.** `TestWatchedBranchCIAlertsOperators`, `TestContactMergeUsesVerifiedBaseAndPreservesExistingDelivery`, `TestQuietContactFeedIsReadableWithoutWakeDebtAndDoesNotHideUrgentTraffic`, `TestHostWakeAttention` and `TestRemoteConnectorEvents`.
+
+### Retiring a worker archives its local Codex chat
+
+- **Rule.** The [host helper](worker-retirement.md#host-chat-archive) archives the retired worker's local Codex chat once active workers no longer claim it. Restoring the worker unarchives the chat if the helper archived it and the wake claim still matches.
+- **Origin.** Ben, 13 Dec 2026. `34d22adef` introduced guarded retirement. `1a8fd0d19` made wake delivery reopen archived Codex chats.
+- **Pinned by.** `TestCodexRetirementAndRestoreAcrossPolls`.

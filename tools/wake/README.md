@@ -43,6 +43,8 @@ journalctl --user -u fc-wake -f                           # watch wakes
 
 When `systemctl --user` cannot reach the user service manager (on WSL its control socket `$XDG_RUNTIME_DIR/systemd/private` can be replaced by a dead socket file, and Ubuntu has no user D-Bus unless `dbus-user-session` is installed), `install.sh` stops the running helper instead and lets `Restart=always` start the new binary, then confirms the new process. A changed unit file then waits for the next `daemon-reload` or WSL restart.
 
+The manager profile and project checkout settings also enable [Codex archive and unarchive on worker retirement and restoration](../../docs/worker-retirement.md#host-chat-archive).
+
 A routine bound to a claude.ai project chat is not listed at claude.ai/code/routines, so no token can be made for it. List it in `routine_runs` instead (`"*"` covers every routine a worker claims, for a machine that is the only one holding the login): the helper runs it with this machine's Claude Code login (`POST /v1/code/triggers/{id}/run`, read from `~/.claude/.credentials.json`, never refreshed by the helper). Such a routine accepts no caller text, so the chat gets the routine's stored prompt. An expired login raises `wake_failed`; starting Claude Code refreshes it.
 
 ## Start a chat for a new worker

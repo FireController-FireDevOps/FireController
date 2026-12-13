@@ -71,6 +71,13 @@ func main() {
 		wg.Add(1)
 		go func() { defer wg.Done(); listenHostWake(ctx, config, source) }()
 	}
+	if len(config.hostWakeSources) != 0 && len(config.ProjectCheckouts) != 0 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			watchChatRetirements(ctx, config, filepath.Join(home, ".local", "state", "fc-wake", "chat-retirements.json"))
+		}()
+	}
 	log.Printf("watching %d local workers and %d host wake logins as host %s", len(config.Workers), len(config.hostWakeSources), config.Host)
 	wg.Wait()
 }
