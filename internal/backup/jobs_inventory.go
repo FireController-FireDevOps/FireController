@@ -197,6 +197,9 @@ func validateJobsOwnedSchema(ctx context.Context, db sqlReader, versions map[str
 		return invalid()
 	}
 	if version == 0 {
+		if err := jobs.ValidateUninstalledJobsSchema(ctx, db); err != nil {
+			return jobsInventoryReadError(ctx, err)
+		}
 		if err := validateDomainPhysicalSchemaMode(ctx, db, false, []string{jobs.ProgressRetentionIndexSQL}, false, jobsInventoryReadError); err != nil {
 			return err
 		}
