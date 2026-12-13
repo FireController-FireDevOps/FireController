@@ -102,7 +102,7 @@ var authorizationField = regexp.MustCompile(
 	`(?i)(\b(?:Proxy-)?Authorization\b["']?[ \t]*[:=][ \t]*["']?(?:Basic|Bearer)[ \t]+)` + credentialFieldValue,
 )
 var credentialField = regexp.MustCompile(
-	`(?i)(\b(?:token|access[_-]token|refresh[_-]token|id[_-]token|api[_-]key|x-api-key|password|client[ _-]secret)\b["']?[ \t]*[:=][ \t]*)` + credentialFieldValue,
+	`(?i)(\b(?:token|auth[_-]?token|access[_-]token|refresh[_-]token|id[_-]token|api[_-]key|x-api-key|password|client[ _-]secret)\b["']?[ \t]*[:=][ \t]*)` + credentialFieldValue,
 )
 
 var secretLike = regexp.MustCompile(`(?i)(?:[a-z][a-z0-9+.-]*://|\bmailto:)\S+|[A-Za-z0-9_\-]{24,}`)

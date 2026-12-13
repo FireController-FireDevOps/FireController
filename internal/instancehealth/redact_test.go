@@ -122,3 +122,13 @@ func TestRedactClippedQuotedPlaceholders(t *testing.T) {
 		}
 	}
 }
+
+func TestRedactAuthTokenFieldSpellings(t *testing.T) {
+	for _, name := range []string{"authToken", "auth_token", "auth-token"} {
+		input := `{"` + name + `":"placeholder","status":"ready"}`
+		want := `{"` + name + `":[redacted],"status":"ready"}`
+		if got := redact(input); got != want {
+			t.Errorf("redaction failed to retain the diagnostic context for %s", name)
+		}
+	}
+}
