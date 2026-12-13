@@ -190,6 +190,9 @@ func (c *Client) Inbox(ctx context.Context, options PageOptions, filter InboxFil
 	if filter.Unacknowledged {
 		q.Set("unacknowledged", "true")
 	}
+	if filter.Attention {
+		q.Set("attention_rounds", "true")
+	}
 	var value Page[InboxItem]
 	if err = c.get(ctx, c.projectPath("inbox", worker), q, true, &value); err != nil {
 		return Page[InboxItem]{}, err
@@ -208,7 +211,24 @@ func (c *Client) Inbox(ctx context.Context, options PageOptions, filter InboxFil
 }
 
 func (c *Client) validInboxItem(item InboxItem, filter InboxFilter) bool {
-	return validID(item.ID) && validID(item.ConversationID) && validID(item.SenderWorkerID) && item.RecipientWorkerID == c.identity.WorkerID && utf8.RuneCountInString(item.Preview) <= 160 && !(item.Acknowledged && !item.Seen) && cleanText(item.CreatedAt, 64) && (!filter.Unread || !item.Seen) && (!filter.Unacknowledged || !item.Acknowledged)
+	validOrigin := item.OriginKind == "" && validID(item.SenderWorkerID)
+	if filter.Attention && item.OriginKind == "controller" && item.SenderWorkerID == "" {
+		validOrigin = true
+	}
+	return validOrigin && validID(item.ID) && validID(item.ConversationID) && item.RecipientWorkerID == c.identity.WorkerID &&
+		utf8.RuneCountInString(item.Preview) <= 160 && !(item.Acknowledged && !item.Seen) && cleanText(item.CreatedAt, 64) &&
+		(!filter.Unread || !item.Seen) && (!filter.Unacknowledged || !item.Acknowledged) && validInboxAttention(item, filter)
+}
+
+func validInboxAttention(item InboxItem, filter InboxFilter) bool {
+	a := item.Attention
+	if a == nil {
+		return true
+	}
+	return filter.Attention && item.OriginKind == "controller" &&
+		oneReviewOf(a.Kind, "pull_terminal", "automatic_stop", "stop", "capture", "evidence", "health", "rounds") &&
+		a.PullNumber >= 0 && a.PullNumber <= 2147483647 && (a.Lane == "" || oneReviewOf(a.Lane, "cli", "hosted")) &&
+		(a.OperationID == "" || cleanText(a.OperationID, 128)) && (a.EvidenceID == "" || ValidateReviewEvidenceID(a.EvidenceID) == nil)
 }
 func (c *Client) Conversation(ctx context.Context, id string, options PageOptions) (ConversationPage, error) {
 	q, err := pageQuery(options)
@@ -223,7 +243,12 @@ func (c *Client) Conversation(ctx context.Context, id string, options PageOption
 		return ConversationPage{}, invalidResponse()
 	}
 	for _, item := range value.Items {
-		if !validID(item.ID) || item.ConversationID != id || !validID(item.SenderWorkerID) || !validID(item.RecipientWorkerID) || item.ReplyToMessageID != "" && !validID(item.ReplyToMessageID) || strings.TrimSpace(item.Body) == "" || len(item.Body) > 16<<10 || !cleanText(item.CreatedAt, 64) {
+		validOrigin := item.OriginKind == "" && validID(item.SenderWorkerID)
+		if item.OriginKind == "controller" {
+			validOrigin = item.SenderWorkerID == "" && len(value.Items) == 1 && !value.HasMore &&
+				item.ID == value.RootMessageID && item.ReplyToMessageID == ""
+		}
+		if !validOrigin || !validID(item.ID) || item.ConversationID != id || !validID(item.RecipientWorkerID) || item.ReplyToMessageID != "" && !validID(item.ReplyToMessageID) || strings.TrimSpace(item.Body) == "" || len(item.Body) > 16<<10 || !cleanText(item.CreatedAt, 64) {
 			return ConversationPage{}, invalidResponse()
 		}
 	}

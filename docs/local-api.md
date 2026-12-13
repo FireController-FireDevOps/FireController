@@ -97,7 +97,7 @@ A changed progress value advances the job revision and records history atomicall
 | Endpoint | Request or result |
 | --- | --- |
 | `POST /messages` | `{recipient_worker_id, body, reply_to_message_id?}`; compact `{id, conversation_id, outcome}` receipt. |
-| `GET /inbox/{worker_id}` | Compact previews and seen/ack state; optional `unread=true` and `unacknowledged=true` filters. |
+| `GET /inbox/{worker_id}` | Compact previews and seen/ack state; optional `unread=true` and `unacknowledged=true` filters. `attention=true` includes Controller notice subjects. `attention_rounds=true` also includes review round subjects. Retired Controller subjects stay in history and leave the pending filters. |
 | `GET /conversations/{conversation_id}` | Explicit chronological full-body page with root/reply identities. |
 | `POST /messages/{message_id}/seen` | Strict `{}` body; only the selected actual recipient can mark seen. |
 | `POST /messages/{message_id}/ack` | Strict object with optional recipient `worker_id`, defaulting to the acting worker. Acknowledging for another recipient requires current project management and preserves the acting worker. Atomically establishes seen. See [guarded retirement](#project-management-and-guarded-retirement). |

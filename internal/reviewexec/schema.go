@@ -110,7 +110,10 @@ func EnsureSchema(ctx context.Context, store *core.Store) error {
 	if err := ensureDecisionHistorySchema(ctx, store); err != nil {
 		return err
 	}
-	return hostedContinuationSchema(ctx, store)
+	if err := hostedContinuationSchema(ctx, store); err != nil {
+		return err
+	}
+	return EnsureRetainedReviewSchema(ctx, store)
 }
 
 func matchExecutionDDL(actual, expected string) bool {

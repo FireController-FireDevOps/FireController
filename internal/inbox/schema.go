@@ -461,7 +461,7 @@ func EnsureSchema(ctx context.Context, store *core.Store) error {
 			objects[i].SQL = utf16MessageTableSQL(objects[i].SQL)
 		}
 	}
-	return store.EnsureCurrentSchema(ctx, "inbox", WorkerCreationSchemaVersion, objects, matchInboxDDL,
+	if err := store.EnsureCurrentSchema(ctx, "inbox", WorkerCreationSchemaVersion, objects, matchInboxDDL,
 		func(ctx context.Context, conn *sql.Conn) error {
 			if err := ValidateCurrentPhysicalSchema(ctx, conn); err != nil {
 				return err
@@ -474,7 +474,10 @@ func EnsureSchema(ctx context.Context, store *core.Store) error {
 			}
 			return validateOutboxProjection(ctx, conn)
 		},
-		initializeInboxBoundaries)
+		initializeInboxBoundaries); err != nil {
+		return err
+	}
+	return EnsureAttentionSchema(ctx, store)
 }
 
 func matchInboxDDL(actual, expected string) bool {

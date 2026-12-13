@@ -70,6 +70,7 @@ type invocation struct {
 	status       string
 	unread       bool
 	unack        bool
+	attention    bool
 	snapshot     string
 	pullNumber   int64
 	mutation     *mutationInvocation
@@ -358,7 +359,7 @@ func RunContext(ctx context.Context, args []string, env map[string]string, stdou
 	case call.command == "jobs" && call.subcommand == "checklist-history":
 		value, err = service.JobChecklistHistory(requestCtx, call.position[0], client.PageOptions{Limit: call.limit, Cursor: call.cursor})
 	case call.command == "inbox" && call.subcommand == "list":
-		value, err = service.Inbox(requestCtx, client.PageOptions{Limit: call.limit, Cursor: call.cursor}, client.InboxFilter{Unread: call.unread, Unacknowledged: call.unack}, call.worker)
+		value, err = service.Inbox(requestCtx, client.PageOptions{Limit: call.limit, Cursor: call.cursor}, client.InboxFilter{Unread: call.unread, Unacknowledged: call.unack, Attention: call.attention}, call.worker)
 	case call.command == "inbox" && call.subcommand == "snapshot":
 		value, err = service.InboxSnapshot(requestCtx, client.PageOptions{Limit: call.limit, Cursor: call.cursor}, client.InboxFilter{Unread: call.unread, Unacknowledged: call.unack})
 	case call.command == "inbox" && call.subcommand == "wait":
@@ -547,7 +548,7 @@ func parseInvocation(args []string) (invocation, bool) {
 	case "jobs assigned":
 		allowed["--limit"], allowed["--cursor"], allowed["--status"] = true, true, true
 	case "inbox list":
-		allowed["--worker"] = true
+		allowed["--worker"], allowed["--attention"] = true, true
 		allowed["--limit"], allowed["--cursor"], allowed["--unread"], allowed["--unacknowledged"] = true, true, true, true
 	case "inbox snapshot":
 		allowed["--limit"], allowed["--cursor"], allowed["--unread"], allowed["--unacknowledged"] = true, true, true, true
@@ -578,6 +579,11 @@ func parseInvocation(args []string) (invocation, bool) {
 				return call, false
 			}
 			call.includeRetired = true
+		case "--attention":
+			if assigned {
+				return call, false
+			}
+			call.attention = true
 		case "--unread":
 			if assigned {
 				return call, false

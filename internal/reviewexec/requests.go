@@ -295,6 +295,14 @@ func (e *Engine) enqueueRequestInLane(ctx context.Context, tx *sql.Tx, scope cor
 			return Receipt{}, core.Fail("review_selection_inflight", "An automatic Hosted selection already holds this lane; wait for the accepted selection.", 409)
 		}
 	}
+	if r.Channel == "hosted" {
+		if err := e.adoptHostedReplyWaits(ctx, tx, e.sampleExecutionTime().UTC()); err != nil {
+			return Receipt{}, err
+		}
+		if err := requireNoHostedReplyWait(ctx, tx, scope.ProjectID, r.PullNumber, r.HeadSHA); err != nil {
+			return Receipt{}, err
+		}
+	}
 	if err := requireSourceObligationsClear(ctx, tx, scope.ProjectID, r.PullNumber); err != nil {
 		return Receipt{}, err
 	}
