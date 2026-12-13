@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"io"
 	"strconv"
 	"strings"
@@ -145,17 +146,27 @@ func executeHealth(ctx, parent context.Context, c *client.Client, in *healthInvo
 		value, err = c.ReportHealthIssue(ctx, in.key, in.worker, in.id, in.state, in.detail, in.reference)
 	}
 	if err != nil {
+		if in.operation == "test-push" {
+			var failure *client.Error
+			if errors.As(err, &failure) && (failure.OutcomeUnknown || failure.Code == "health_push_failed") {
+				safe := *failure
+				safe.Action = healthTestPushRecovery
+				err = &safe
+			}
+		}
 		return reportClientError(stderr, err, parent)
 	}
 	if healthMutation(in.operation) {
 		recovery := mutationOutputRecovery
 		if in.operation == "test-push" {
-			recovery = "Check the topic for the delivered test notification before retrying. The same key can send another test notification after a minute."
+			recovery = healthTestPushRecovery
 		}
 		return emitMutationReceipt(stdout, stderr, value, recovery)
 	}
 	return emit(stdout, stderr, value)
 }
+
+const healthTestPushRecovery = "Check the topic for the delivered test notification before retrying. The same key can send another test notification after a minute."
 
 func healthMutation(operation string) bool {
 	return operation == "resolve" || operation == "settings-set" || operation == "test-push" || operation == "report"
