@@ -18,6 +18,7 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 )
 
 const (
@@ -30,6 +31,17 @@ const (
 var githubTestActor = statusCreator{ID: 83, Login: "controller-gate[bot]", Type: "Bot"}
 
 var githubTestTime = time.Date(2026, time.December, 3, 1, 0, 0, 0, time.UTC)
+
+func TestGitHubStatusDescriptionSafelyTruncates(t *testing.T) {
+	const prefix = "Held: PR #1 — "
+	long := prefix + strings.Repeat("界", 100)
+	payload := githubStatusPayload("owner/repo", Check{Summary: long})
+	got := payload.Description
+	if len(got) > 140 || !utf8.ValidString(got) || !strings.HasPrefix(got, prefix) ||
+		!strings.HasPrefix(long, strings.TrimSuffix(got, "…")) || !strings.HasSuffix(got, "…") {
+		t.Fatalf("invalid truncated description (%d bytes): %q", len(got), got)
+	}
+}
 
 var githubTestKey = sync.OnceValues(func() (*rsa.PrivateKey, error) {
 	return rsa.GenerateKey(rand.Reader, 2048)

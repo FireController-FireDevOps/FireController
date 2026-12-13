@@ -201,3 +201,9 @@ Add an entry when Ben decides how something should behave. Keep it to: what the 
 - **Rule.** A schema version mismatch in the newest retained managed bundle advances the [local schedule](backups.md#managed-scheduling-and-retention) to startup. The [offsite batch](offsite-backups.md#coordinated-destinations) reports `unchanged` when version mismatch prevents it from selecting a new source.
 - **Why.** A schema-changing deploy can leave the newest local bundle incompatible until the next scheduled snapshot.
 - **Pinned by.** `TestManagedRestartAdvancesDueTimeForRetainedSchemaChange` and `TestBatchSkipsStaleSchemaUntilFreshBackupArrives`.
+
+### B29 The merge gate explains review holds
+
+- **Rule.** The [GitHub merge gate](github-merge-gate.md#what-the-signal-proves) names the front PR and its specific review hold in the published status, including when the final recheck finds the hold.
+- **Why.** A generic failure gives the PR owner no way to tell whether the current comparison needs review or existing review work is still pending.
+- **Pinned by.** `TestMergeGatePublishesSpecificReviewHold`.

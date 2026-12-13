@@ -20,11 +20,12 @@ type gateFixture struct {
 	repo    reviewprovider.Repository
 	pulls   []reviewprovider.MergeGatePull
 
-	badReview int64
-	badCI     int64
-	badThread int64
-	ciReads   []int64
-	statuses  map[string]Check
+	badReview  int64
+	badCI      int64
+	badThread  int64
+	readReview func() ([]string, error)
+	ciReads    []int64
+	statuses   map[string]Check
 }
 
 func newGateFixture() *gateFixture {
@@ -56,6 +57,9 @@ func (f *gateFixture) MergeGateReviewReasons(_ context.Context, _ reviewexec.Mer
 		if plan.Pull.Number == f.badReview {
 			return []string{"review_rounds_pending"}, nil
 		}
+	}
+	if f.readReview != nil {
+		return f.readReview()
 	}
 	return nil, nil
 }
@@ -197,6 +201,47 @@ func TestMergeGateHoldsFrontReviewThreadsAndUnqueued(t *testing.T) {
 			f.reconcile(t, &Reconciler{})
 			if f.statuses[gateSHA("d")].Conclusion == "success" {
 				t.Fatalf("held proof led to a success: %+v", f.statuses)
+			}
+		})
+	}
+}
+
+func TestMergeGatePublishesSpecificReviewHold(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		reasons []string
+		recheck bool
+		readErr error
+		want    string
+	}{
+		{name: "exact comparison", reasons: []string{"review_exact_coverage_missing"}, want: "Held: PR #1 — missing a finalized review for this exact head and base."},
+		{name: "rounds and evidence", reasons: []string{"review_rounds_pending", "review_evidence_pending"}, want: "Held: PR #1 — review rounds are still due, a review result still needs to be recorded."},
+		{name: "running review", reasons: []string{"review_operation_pending"}, want: "Held: PR #1 — a review is running or queued."},
+		{name: "routed findings", reasons: []string{"routed_findings_pending"}, want: "Held: PR #1 — routed findings are waiting."},
+		{name: "source obligations", reasons: []string{"source_obligations_pending"}, want: "Held: PR #1 — review obligations are open."},
+		{name: "configuration changed during recheck", reasons: []string{"review_configuration_changed"}, recheck: true, want: "Held: PR #1 — review configuration or policy changed during proof."},
+		{name: "policy", reasons: []string{"review_policy_unconfigured"}, want: "Held: PR #1 — review policy is missing or incomplete."},
+		{name: "unproven comparison", reasons: []string{"review_comparison_unproven"}, want: "Held: PR #1 — the exact PR comparison is unproven."},
+		{name: "read error", readErr: errors.New("private read diagnostic"), want: "Held: FireController review evidence could not be read."},
+		{name: "recheck error", recheck: true, readErr: errors.New("private read diagnostic"), want: "Held: FireController review evidence could not be reread during proof."},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newGateFixture()
+			reads := 0
+			f.readReview = func() ([]string, error) {
+				reads++
+				if tc.recheck && reads == 1 {
+					return nil, nil
+				}
+				return tc.reasons, tc.readErr
+			}
+			f.reconcile(t, &Reconciler{})
+			published := f.statuses[f.pulls[0].MergeHint]
+			if published.Conclusion != "failure" || githubStatusPayload(f.repo.FullName, published).Description != tc.want {
+				t.Fatalf("published %+v, want failure with %q", published, tc.want)
+			}
+			if _, ok := f.statuses[f.pulls[1].MergeHint]; ok {
+				t.Fatal("the PR behind the front received a status")
 			}
 		})
 	}

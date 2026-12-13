@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/FireController-FireDevOps/FireController/internal/reviewexec"
@@ -145,6 +146,46 @@ func groupBasis(project reviewexec.MergeGateProject, cfg Project, g group) strin
 	return fmt.Sprintf("%x", sha256.Sum256(data))
 }
 
+func reviewHold(ctx context.Context, store ReviewStore, project reviewexec.MergeGateProject, plans []reviewexec.SourcePlan, readFailure string) string {
+	reasons, err := store.MergeGateReviewReasons(ctx, project, plans)
+	if err != nil {
+		return readFailure
+	}
+	if len(reasons) == 0 {
+		return ""
+	}
+
+	messages := make([]string, 0, len(reasons))
+	for _, reason := range reasons {
+		var message string
+		switch reason {
+		case "review_exact_coverage_missing":
+			message = "missing a finalized review for this exact head and base"
+		case "review_rounds_pending":
+			message = "review rounds are still due"
+		case "review_evidence_pending":
+			message = "a review result still needs to be recorded"
+		case "review_operation_pending":
+			message = "a review is running or queued"
+		case "routed_findings_pending":
+			message = "routed findings are waiting"
+		case "source_obligations_pending":
+			message = "review obligations are open"
+		case "review_configuration_changed":
+			message = "review configuration or policy changed during proof"
+		case "review_policy_unconfigured":
+			message = "review policy is missing or incomplete"
+		case "review_comparison_unproven":
+			message = "the exact PR comparison is unproven"
+		default:
+			message = "FireController reported an unrecognized review hold"
+		}
+		messages = append(messages, message)
+	}
+	// Each gate decision covers one front PR, including in stacked queues.
+	return fmt.Sprintf("PR #%d — %s", plans[0].Pull.Number, strings.Join(messages, ", "))
+}
+
 func evaluate(ctx context.Context, store ReviewStore, source Source, project reviewexec.MergeGateProject, repo reviewprovider.Repository, config Project, g group, inventory []reviewprovider.MergeGatePull) groupDecision {
 	d := groupDecision{pulls: g.pulls, held: g.held, basis: groupBasis(project, config, g)}
 	for _, pull := range g.pulls {
@@ -174,9 +215,8 @@ func evaluate(ctx context.Context, store ReviewStore, source Source, project rev
 		return d
 	}
 	d.plans = plans
-	reasons, err := store.MergeGateReviewReasons(ctx, project, d.plans)
-	if err != nil || len(reasons) != 0 {
-		d.held = "FireController review rounds, findings or exact comparison evidence are incomplete"
+	d.held = reviewHold(ctx, store, project, d.plans, "FireController review evidence could not be read")
+	if d.held != "" {
 		return d
 	}
 	top := targetFor(repo, g.pulls[len(g.pulls)-1])
@@ -272,10 +312,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, store ReviewStore, sources f
 			}
 		}
 		if d.held == "" {
-			reasons, err := store.MergeGateReviewReasons(readCtx, project, d.plans)
-			if err != nil || len(reasons) != 0 {
-				d.held = "FireController review evidence changed during proof"
-			}
+			d.held = reviewHold(readCtx, store, project, d.plans, "FireController review evidence could not be reread during proof")
 		}
 		if d.held == "" {
 			for _, check := range d.checks {

@@ -28,12 +28,13 @@ import (
 const CheckName = reviewprovider.MergeGateContext
 
 const (
-	githubOrigin         = "https://api.github.com"
-	githubCallTimeout    = 5 * time.Second
-	githubBodyLimit      = 4 << 20
-	maxUnknownWrites     = 128
-	githubStatusPageSize = 100
-	githubStatusMaxPages = 10
+	githubOrigin                 = "https://api.github.com"
+	githubCallTimeout            = 5 * time.Second
+	githubBodyLimit              = 4 << 20
+	maxUnknownWrites             = 128
+	githubStatusPageSize         = 100
+	githubStatusMaxPages         = 10
+	githubStatusDescriptionLimit = 140
 )
 
 // Check describes the desired state of an owned status on a specific Git commit.
@@ -385,9 +386,13 @@ func githubStatusPayload(repo string, check Check) statusPayload {
 	}
 	identity := sha256.Sum256([]byte(check.ExternalID))
 	summary := strings.Join(strings.Fields(check.Summary), " ")
-	for len(summary) > 140 {
-		_, size := utf8.DecodeLastRuneInString(summary)
-		summary = summary[:len(summary)-size]
+	if len(summary) > githubStatusDescriptionLimit {
+		const ellipsis = "…"
+		end := githubStatusDescriptionLimit - len(ellipsis)
+		for !utf8.RuneStart(summary[end]) {
+			end--
+		}
+		summary = strings.TrimSpace(summary[:end]) + ellipsis
 	}
 	return statusPayload{
 		Context:     CheckName,

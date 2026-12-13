@@ -12,6 +12,8 @@ FireController can publish the GitHub commit status **FireController review gate
 
 A pass uses one bounded open-PR page for each inventory, limits the proof phase to 90 seconds per project, and waits three minutes between cycles. Every 30 seconds between cycles, while any approval is published, a sweep rereads only the open-PR inventory and revokes approvals whose comparison changed, such as a force-pushed front PR. Incomplete passes hold new approvals. The worker uses the configured native source reader and its quota controls. Manual `ci-assess` and `ci-wait` continue reporting their own branch-rule observations, which can include this gate once required.
 
+When FireController review evidence holds a front PR, the GitHub status description names the PR and the specific reason in plain language. This also applies when the final proof recheck finds a hold. A failed evidence read gets a generic read-error message. Descriptions fit GitHub's 140-character limit and are shortened at a UTF-8 character boundary when needed.
+
 ## Configuration
 
 Install a dedicated GitHub App on the selected repositories with **Commit statuses: Read and write**. The App publishes status. Source, executable review and GitHub Actions observation use the private native review catalog already configured for the project. Use owner-private regular files with absolute paths for the JSON config and PEM key. Give the App a unique identity and use one installation per configured daemon. Values below are examples.
