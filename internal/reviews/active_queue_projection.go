@@ -183,6 +183,36 @@ const activeQueueProjectionHistoricalPairs = `SELECT p.position,p.number FROM re
  SELECT 1 FROM review_retired_pulls r WHERE (r.project_id,r.snapshot_id,r.number)=(p.project_id,p.snapshot_id,p.number)
  ) ORDER BY p.position`
 
+// On the exact derived-selection view, expand the pinned membership once
+// instead of rescanning its JSON for every retained pull. IN preserves the
+// original existence predicate, including when a member occurs more than once.
+const activeQueueProjectionDerivedPairs = `SELECT p.position,p.number FROM review_pulls p
+ WHERE p.project_id=?1 AND p.snapshot_id=?2 AND p.state='open' AND p.number IN (
+ SELECT member.value FROM ` + deliveryQueueMembers + `
+ WHERE qs.project_id=?1 AND qs.snapshot_id=?2
+ ) AND NOT EXISTS (
+ SELECT 1 FROM review_retired_pulls r WHERE (r.project_id,r.snapshot_id,r.number)=(p.project_id,p.snapshot_id,p.number)
+ ) ORDER BY p.position`
+
+func activeQueueProjectionReadPairsSQL(ctx context.Context, q HistoryQuery, canonical bool) (string, error) {
+	if canonical {
+		return activeQueueProjectionCanonicalPairs, nil
+	}
+	var ddl string
+	if err := q.QueryRowContext(ctx, `SELECT sql FROM sqlite_schema WHERE type='view' AND name='review_pulls'`).Scan(&ddl); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return activeQueueProjectionHistoricalPairs, nil
+		}
+		return "", err
+	}
+	for _, obj := range reviewsCurrentSchema {
+		if obj.Name == "review_pulls" && sameDDL(ddl, obj.SQL) {
+			return activeQueueProjectionDerivedPairs, nil
+		}
+	}
+	return activeQueueProjectionHistoricalPairs, nil
+}
+
 // The writer has installed these exact references and advanced the workspace
 // in the same transaction. On this path the historical branch of the public
 // read view cannot contribute rows, including in its retirement check.
@@ -593,11 +623,11 @@ func validateActiveQueueProjectionSnapshotLayout(ctx context.Context, tx History
 	if err != nil {
 		return err
 	}
-	eligible := activeQueueProjectionHistoricalPairs
-	if canonical {
-		// Valid only after the caller has independently verified the canonical
-		// queue membership schema, content and legacy position cutoff.
-		eligible = activeQueueProjectionCanonicalPairs
+	// The caller independently verifies any canonical layout, including its
+	// membership and legacy-position cutoff.
+	eligible, err := activeQueueProjectionReadPairsSQL(ctx, tx, canonical)
+	if err != nil {
+		return err
 	}
 	expected, err := readActiveQueuePairs(ctx, tx, eligible, project, snapshot)
 	if err != nil {
