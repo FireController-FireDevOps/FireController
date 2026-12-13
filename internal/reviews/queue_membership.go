@@ -559,60 +559,6 @@ func ValidateQueueMembershipSnapshot(ctx context.Context, q HistoryQuery, config
 	return err
 }
 
-// ValidateCurrentQueueOrder checks shared authority only for projects with both
-// a current Delivery snapshot and an execution configuration. Historical
-// configurations may legitimately refer to a different order.
-func ValidateCurrentQueueOrder(ctx context.Context, q HistoryQuery) error {
-	rows, err := q.QueryContext(ctx, `SELECT c.project_id,
- CASE WHEN typeof(c.body_json)='text' AND octet_length(c.body_json)<=? THEN c.body_json END,
- qs.queue_version, qv.queue_json
- FROM review_workspace w
- JOIN review_execution_config c ON c.project_id=w.project_id AND c.revision=(
-   SELECT max(latest.revision) FROM review_execution_config latest WHERE latest.project_id=w.project_id)
- JOIN review_queue_snapshots qs ON (qs.project_id,qs.snapshot_id)=(w.project_id,w.snapshot_id)
- JOIN review_queue_versions qv ON (qv.project_id,qv.id)=(qs.project_id,qs.queue_version)`, 256<<10)
-	if err != nil {
-		return err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var project, currentVersion string
-		var body sql.NullString
-		var currentQueue []byte
-		if err := rows.Scan(&project, &body, &currentVersion, &currentQueue); err != nil {
-			return err
-		}
-		var fields map[string]json.RawMessage
-		if !body.Valid || strictjson.Validate([]byte(body.String)) != nil || json.Unmarshal([]byte(body.String), &fields) != nil {
-			return ErrQueueMembershipInconsistent
-		}
-		queue := fields["queue"]
-		var version string
-		var configured, current []int64
-		if json.Unmarshal(queue, &version) == nil {
-			// Membership inventory has already validated every version and
-			// reference. The usual exact reference needs no queue expansion.
-			if version == currentVersion {
-				continue
-			}
-			var stored []byte
-			err := q.QueryRowContext(ctx, `SELECT queue_json FROM review_queue_versions WHERE (project_id,id)=(?,?)`, project, version).Scan(&stored)
-			if errors.Is(err, sql.ErrNoRows) {
-				return ErrQueueMembershipInconsistent
-			}
-			if err != nil {
-				return err
-			}
-			queue = stored
-		}
-		if json.Unmarshal(queue, &configured) != nil || configured == nil ||
-			json.Unmarshal(currentQueue, &current) != nil || !slices.Equal(configured, current) {
-			return ErrQueueMembershipInconsistent
-		}
-	}
-	return rows.Err()
-}
-
 type queueMembershipWriter interface {
 	ExecContext(context.Context, string, ...any) (sql.Result, error)
 }
