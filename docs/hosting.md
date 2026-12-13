@@ -67,7 +67,9 @@ A valid large retained history can exceed the default. After diagnosing the fail
 
 Before starting the replacement on a retained installation, the storage owners must supply a supported forward path and verify that it preserves retained state and yields the exact catalog the replacement accepts. A matching base version alone is insufficient: verify the connector credential key, Reviews tables and views, and required domain stamps and definitions. Keep the source writer and review workers stopped. If no supported path is qualified for that source, stop and preserve it rather than trying the replacement, rewriting version markers or modifying the catalog ad hoc.
 
-A fresh database installs the current Project Handles schema. For the supported upgrade, verify on the stopped source that retained projects already have canonical handle bindings under `schema:project_handles=1`; this release does not backfill handles on an unstamped database that already has projects. If that prerequisite cannot be verified, leave the source stopped and preserve it.
+A fresh database installs the current Project Handles schema. For the supported upgrade, verify on the stopped source that retained projects already have canonical handle bindings under `schema:project_handles=1`; this release does not backfill handles on an unstamped database that already has projects. Missing Project Handles metadata or definitions after interrupted initialization is a startup compatibility refusal, not permission to install or repair that domain in place. Leave the source stopped and preserve the database, matching backup tooling and diagnostics; do not start the replacement or activate a restore.
+
+Completing the interrupted initialization with a predecessor is not a supported recovery step on the source. Consider it only on an isolated copy, after a separate qualification proves that the predecessor matches the actual installed v7 catalog and produces a valid forward input. A v6 or standalone compatibility checkpoint does not establish that path. Without that proof, stop rather than rewriting the marker or retrying startup.
 
 ### Comparison proof cutover preflight
 
