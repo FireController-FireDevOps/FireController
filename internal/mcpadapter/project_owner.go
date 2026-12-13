@@ -183,6 +183,14 @@ func ownerManagementArguments(name string, raw json.RawMessage) (arguments, erro
 	case "review_hosted_release":
 		valid = ownerDecode(body, &in.unreadRelease, "expected_revision", "operation_id", "reason") && client.ValidateReleaseUnreadHosted(in.id, in.unreadRelease) == nil
 	case "worker_spawn":
+		if _, supplied := fields["cwd"]; supplied {
+			return args, &Diagnostic{
+				Code:    "invalid_arguments",
+				Message: "The launch host selects the configured checkout for this project.",
+				Action:  "Remove cwd and call again. No request was sent.",
+				Details: map[string]any{"field": "cwd", "reason": "undeclared_field"},
+			}
+		}
 		valid = ownerDecode(body, &in.spawn, "name", "role_brief", "host", "kind") && in.spawn.Valid()
 	case "worker_create":
 		valid = ownerDecode(body, &in.worker, "name") && client.ValidateCreateWorker(in.worker) == nil
