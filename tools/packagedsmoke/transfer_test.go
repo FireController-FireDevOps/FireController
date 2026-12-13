@@ -331,7 +331,7 @@ func TestPackagedTransferSmoke(t *testing.T) {
 		retained.counts["review_queue_versions"] != 1 || retained.counts["review_queue_snapshots"] != 3 {
 		t.Fatal("transfer did not retain one canonical queue version for its three snapshots")
 	}
-	dbURL := url.URL{Scheme: "file", Path: filepath.ToSlash(filepath.Join(data, "firecontroller.sqlite")), RawQuery: "mode=ro"}
+	dbURL := transferQueueSQLiteURI(filepath.ToSlash(filepath.Join(data, "firecontroller.sqlite")))
 	queueDB, err := sql.Open("sqlite", dbURL.String())
 	if err != nil {
 		t.Fatal("transfer canonical queue unavailable", err)
@@ -391,4 +391,23 @@ func TestPackagedTransferSmoke(t *testing.T) {
 		t.Fatal("transfer retried silently, called provider or changed retained state on restart/read/replay")
 	}
 	t.Logf("packaged transfer passed total=%s fc=%x fcd=%x cli_calls=%d max_cli=%s output_bytes=%d application_http=%d previews=3 applies=5 retained_runs=202 retained_attempts=202 source_collisions=true stdout_loss_recovered=true native_authority_unchanged=true external_http=0 owned_processes=0", time.Since(started).Round(time.Millisecond), fcHash, fcdHash, calls, maxCLI.Round(time.Millisecond), outputBytes, requests.Load())
+}
+
+func transferQueueSQLiteURI(path string) url.URL {
+	if !strings.HasPrefix(path, "/") {
+		path = "/" + path
+	}
+	return url.URL{Scheme: "file", Path: path, RawQuery: "mode=ro"}
+}
+
+func TestTransferQueueSQLiteURIPreservesLocalPath(t *testing.T) {
+	for path, expected := range map[string]string{
+		"C:/fixture/data/firecontroller.sqlite": "file:///C:/fixture/data/firecontroller.sqlite?mode=ro",
+		"/fixture space/firecontroller.sqlite":  "file:///fixture%20space/firecontroller.sqlite?mode=ro",
+	} {
+		uri := transferQueueSQLiteURI(path)
+		if uri.Host != "" || uri.String() != expected {
+			t.Fatalf("fixture path escaped the URI path: %s", uri.String())
+		}
+	}
 }
