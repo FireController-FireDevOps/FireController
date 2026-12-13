@@ -6,7 +6,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -43,46 +42,13 @@ func TestPackagedProjectManagementSmoke(t *testing.T) {
 	defer deny.Close()
 	env := []string{"HOME=" + private, "USERPROFILE=" + private, "TMPDIR=" + private, "TEMP=" + private, "TMP=" + private, "PATH=", "HTTP_PROXY=" + deny.URL, "HTTPS_PROXY=" + deny.URL, "NO_PROXY=127.0.0.1,localhost"}
 	data := filepath.Join(private, "source")
-	parent := os.Getenv("FC_ADMIN_PARENT_FIXTURE")
-	project, worker := "", ""
-	if parent != "" {
-		source := filepath.Join(parent, "source")
-		err := filepath.WalkDir(source, func(path string, d fs.DirEntry, err error) error {
-			if err != nil {
-				return err
-			}
-			rel, err := filepath.Rel(source, path)
-			if err != nil {
-				return err
-			}
-			dest := filepath.Join(data, rel)
-			if d.IsDir() {
-				return os.MkdirAll(dest, 0700)
-			}
-			b, err := os.ReadFile(path)
-			if err != nil {
-				return err
-			}
-			return os.WriteFile(dest, b, 0600)
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		var f map[string]string
-		b, err := os.ReadFile(filepath.Join(parent, "fixture.json"))
-		if err != nil || json.Unmarshal(b, &f) != nil {
-			t.Fatal("parent metadata", err)
-		}
-		project, worker = f["project"], f["worker"]
-	} else {
-		bootstrap := startDaemon(t, ctx, filepath.Join(bin, "fcd"), data, env)
-		admin, err := os.ReadFile(filepath.Join(data, "bootstrap-admin.token"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		bootstrap.stop(t)
-		project, worker, _, _ = seedAccess(t, ctx, data, bootstrap.instance, strings.TrimSpace(string(admin)), private)
+	bootstrap := startDaemon(t, ctx, filepath.Join(bin, "fcd"), data, env)
+	admin, err := os.ReadFile(filepath.Join(data, "bootstrap-admin.token"))
+	if err != nil {
+		t.Fatal(err)
 	}
+	bootstrap.stop(t)
+	project, worker, _, _ := seedAccess(t, ctx, data, bootstrap.instance, strings.TrimSpace(string(admin)), private)
 	startProjectDaemon := func() *daemonProcess {
 		return startDaemon(t, ctx, filepath.Join(bin, "fcd"), data, env)
 	}

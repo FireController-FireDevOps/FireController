@@ -180,9 +180,7 @@ Rederivation can exceed the configured deadline even on a valid installation and
 
 The current base catalog includes project management grants and worker retirements. Backup inspection validates their physical definitions, foreign keys and retained records. Inactive restore preserves grant and retirement history and revokes every copied credential.
 
-Focused compatibility proof includes a genuine predecessor-binary bundle, unchanged predecessor rows through startup upgrade, exact predecessor empty-body acknowledgement replay, and resealed authority/retirement corruption rejection before target creation. This does not imply compatibility with unrelated newer integrated domain versions or replace the existing provider-resumption hold.
-
-CI qualification generates the administration compatibility bundle from pinned predecessor commit `383ce8c0bc4505dd89cf5cdec7fb2da1d7e556c8` with `tools/ci/generate-admin-parent-fixture.sh`, then runs the inactive-restore regression with `FC_ADMIN_PARENT_FIXTURE` set. The fixture contains a live synthetic bootstrap credential before restore and neither administration domain. No retained private bundle is committed. Focused SQL-reader tests cancel each administration semantic query deterministically; separate operation-level tests cover canceled inspect, restore, manual and managed creation without publishing or modifying source state.
+CI qualifies inactive restore with a current synthetic bundle. Focused tests cover rejection of resealed authority and retirement corruption, and cancellation during administration validation.
 
 ## Windows backup phase lease
 
