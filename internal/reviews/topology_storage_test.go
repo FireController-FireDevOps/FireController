@@ -306,3 +306,65 @@ func TestReviewCurrentStartupRefusesExtraWitnessIndex(t *testing.T) {
 		})
 	}
 }
+func TestReviewTopologyHistoryIndexedVersionMembership(t *testing.T) {
+	f := newAPIFixture(t)
+	pull := nativePull(1)
+	f.observe(t, reviewRequest(0, []PullInput{pull}), "topology-index-first")
+	fact := sourcePull(1, "Ordinary provider fact")
+	fact.Branches = &PullBranches{701, "feature/one", "develop"}
+	if _, err := sourcePublish(f, sourcePins(t, f, 1), fact); err != nil {
+		t.Fatal(err)
+	}
+	fact.Title = "Ordinary later refresh"
+	if _, err := sourcePublish(f, sourcePins(t, f, 1), fact); err != nil {
+		t.Fatal(err)
+	}
+	f.observe(t, reviewRequest(3, []PullInput{pull, nativePull(2)}), "topology-index-next-version")
+
+	other := *f
+	other.project = "project-review-second"
+	if _, err := f.store.DB().ExecContext(t.Context(), `INSERT INTO projects(id,name,github_repository_id,repository) VALUES('project-review-second','Other test project',702,'owner/other');
+ INSERT INTO project_handles VALUES('project-review-second','project-review-second')`); err != nil {
+		t.Fatal(err)
+	}
+	request := reviewRequest(0, []PullInput{pull})
+	request.RepositoryID = 702
+	other.observe(t, request, "topology-index-other-project")
+
+	var snapshots, versions int
+	if err := f.store.DB().QueryRowContext(t.Context(), `SELECT count(*),count(DISTINCT queue_version) FROM review_queue_snapshots WHERE project_id=?`, f.project).Scan(&snapshots, &versions); err != nil || snapshots != 4 || versions != 2 {
+		t.Fatal("ordinary fixture must reuse and change immutable queue versions", snapshots, versions, err)
+	}
+	if err := EnsureSchema(t.Context(), f.store); err != nil {
+		t.Fatal("current topology failed to reopen across projects", err)
+	}
+	topologyCompareLegacy(t, f, 1, 4)
+	topologyCompareLegacy(t, &other, 1, 1)
+
+	rows, err := f.store.DB().QueryContext(t.Context(), "EXPLAIN QUERY PLAN "+reviewTopologyHistoryEdgesSQL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var plan strings.Builder
+	for rows.Next() {
+		var id, parent, unused int
+		var detail string
+		if err := rows.Scan(&id, &parent, &unused, &detail); err != nil {
+			t.Fatal(err)
+		}
+		fmt.Fprintln(&plan, detail)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"MATERIALIZE referenced_versions", "MATERIALIZE version_members", "SEARCH v USING INDEX sqlite_autoindex_review_queue_versions_1 (project_id=? AND id=?)", "SEARCH snapshot USING INDEX sqlite_autoindex_review_snapshots_2 (project_id=? AND revision=?)", "SEARCH m USING AUTOMATIC COVERING INDEX (project_id=? AND queue_version=? AND lookup_number=?)"} {
+		if !strings.Contains(plan.String(), want) {
+			t.Fatalf("missing %q in historical membership plan:\n%s", want, plan.String())
+		}
+	}
+	if strings.Count(plan.String(), "SCAN member VIRTUAL TABLE") != 1 {
+		t.Fatalf("queue expansion is not a single shared loop:\n%s", plan.String())
+	}
+	t.Log(plan.String())
+}
