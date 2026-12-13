@@ -47,26 +47,26 @@ A routine bound to a claude.ai project chat is not listed at claude.ai/code/rout
 
 ## Start a chat for a new worker
 
-Install or upgrade `fc-wake` before adding a new config field. A managed deploy with `deploy.py` refreshes the installed helper. Then merge `spawn_roots` and the existing manager login into the wake configuration on the launch machine (default `~/.config/firecontroller/wake/config.json`). Run the installed `fc-wake -check` against that config before restarting the user service. The check rejects invalid known values and warns about unknown top-level fields, which the helper ignores. Use the instance and project IDs from the manager's verified `doctor` result.
+Install or upgrade `fc-wake` before adding a new config field. A managed deploy with `deploy.py` refreshes the installed helper. Add `project_checkouts` and the existing manager login to the wake configuration on the launch machine (default `~/.config/firecontroller/wake/config.json`). Run the installed `fc-wake -check` against that config before restarting the user service. The check rejects invalid known values and warns about unknown top-level fields, which the helper ignores. Use the canonical project handles listed by `fc-wake -check`.
 
 ```json
 {
   "host_wake_profiles": ["project-manager"],
-  "spawn_roots": {
-    "instance_ID/project_ID": ["/work/checkouts/project"]
+  "project_checkouts": {
+    "project-handle": "/work/checkouts/project"
   }
 }
 ```
 
-Choose existing canonical directories controlled by the operator. Each root admits that directory and its descendants, including worktrees placed under it. The helper follows resolved paths so a symlink outside the roots cannot redirect a launch. Managers who can enqueue work can start the selected runtime under the local user's normal agent configuration. The host name is a destination selector and the configured profile authenticates the host helper to the project. See [worker spawn](../../docs/worker-wake.md#spawn-a-worker) for the one-call CLI/MCP recipe and launch states.
+Use the existing absolute path of each project’s main checkout. The helper opens Codex and Claude Code chats in that exact directory. Managers who can enqueue work can start the selected runtime under the local user's normal agent configuration. The host name is a destination selector and the configured profile authenticates the host helper to the project. See [worker spawn](../../docs/worker-wake.md#spawn-a-worker) for the one-call CLI/MCP recipe and launch states.
 
-For a manual start of an already provisioned worker, `fc-wake -launch` starts a new chat for a worker, so the human makes no chat and pastes nothing. The first message runs at once; it is normally the worker's onboarding text: who it is, which tools to use, claim wakes with `worker_wake_location_claim`, then read and do its assigned job. See the onboarding skill's "Add a worker for a new chat".
+For a manual start of an already provisioned worker, `fc-wake -launch` starts a new chat for a worker, so the human makes no chat and pastes nothing. The first message runs at once; it is normally the worker's onboarding text: who it is, which tools to use, claim wakes with `worker_wake_location_claim`, then read its assigned job and create a worktree from inside the checkout if it needs to edit the repository. See the onboarding skill's "Add a worker for a new chat".
 
 ```sh
 # Codex: a chat on the shared app-server (codex app-server daemon), shown in the Codex app under its folder's project
-fc-wake -launch -cwd /abs/checkout -name "Worker name" -message-file /private/first-message.txt [-model MODEL] [-effort EFFORT]
+fc-wake -launch -project project-handle -name "Worker name" -message-file /private/first-message.txt [-model MODEL] [-effort EFFORT]
 # Claude Code: a background session with Remote Control, shown in claude.ai/code and the Claude app
-fc-wake -launch -kind claude -permission-mode MODE -cwd /abs/trusted/folder -name "Worker name" -message-file /private/first-message.txt [-model MODEL] [-effort EFFORT]
+fc-wake -launch -kind claude -permission-mode MODE -project project-handle -name "Worker name" -message-file /private/first-message.txt [-model MODEL] [-effort EFFORT]
 ```
 
 It prints `{"kind": ..., "id": ..., "started": true}` once the session is running and exits; the session keeps running. Model, reasoning effort and (Claude) permission mode are fixed when the session starts; omit model and effort for the user's defaults. The first message carries no per-turn overrides and wakes send text only, so nothing later changes the settings.

@@ -71,7 +71,10 @@ func TestProjectOwnerCLIExistingOperationsAndPrivateCredentialHash(t *testing.T)
 	}
 	spawnArgs := []string{"workers", "spawn", "--key", "spawn-cli-worker", "--name", "Launched worker",
 		"--role-brief", "Handle the assigned task.", "--title", "CLI launch", "--brief", "Implement the task.",
-		"--host", "fixture-host", "--kind", "claude", "--cwd", "/work/project", "--permission-mode", "acceptEdits"}
+		"--host", "fixture-host", "--kind", "claude", "--permission-mode", "acceptEdits"}
+	if code, out, stderr := mutationInvoke(t, profiles, "owner", append(slices.Clone(spawnArgs), "--cwd", "/former/checkout")...); code != cli.ExitUsage || out != "" || !strings.Contains(stderr, "invalid_arguments") {
+		t.Fatalf("retired spawn flag accepted: %d, %s, %s", code, out, stderr)
+	}
 	var spawned, replayed workerspawn.Receipt
 	if err := json.Unmarshal([]byte(invoke(spawnArgs...)), &spawned); err != nil || spawned.State != "pending" {
 		t.Fatalf("spawn: %+v, %v", spawned, err)

@@ -176,3 +176,17 @@ Add an entry when Ben decides how something should behave. Keep it to: what the 
 - **Rule.** The [dispatch settings](settings.md) gate new Hosted allowance queries and review posts and new CLI provider processes, including work already preparing. An instance hold vetoes a project override. Existing Hosted requests and running CLI attempts can settle.
 - **Origin.** Ben approved the live settings slice on 12 Dec 2026.
 - **Pinned by.** `TestDispatchHoldBlocksSelectionReservationAndAdmission`, `TestObserveHostedAllowanceStopsPreparingBeforeNewQuery`, `TestObserveHostedAllowanceRecoversIssuedQueryAfterPreparationCancelled`, and the dispatch-hold cases in `TestHostedDriverFinalGuardsPreventReviewPOST` and `TestCLIDriverFinalGuardsPreventProcessStart`.
+
+### B25 Optional review facts sit below the desktop slots
+
+- **Rule:** the desktop [review fact strip](browser-experience.md#default-delivery-homepage) gives optional content full-width lines below the slots and keeps Diff, CI and Merge aligned across rows.
+- **Why:** an observation on one row should leave its PR facts aligned with the rest of the queue.
+- **Origin:** 3d76ddd50 (13 Dec 2026).
+- **Gap:** local Chromium measured the layout with and without the observation badge. The committed row snapshot checks visible text and has no geometry assertions.
+
+### B26 Worker chats start in the project's main checkout
+
+- **Rule:** [worker spawn and manual launch](worker-wake.md#spawn-a-worker) open Codex and Claude Code in the host's configured main checkout for that project. The spawned worker creates its own worktree from there when editing the repository.
+- **Why:** the Codex app groups chats by their launch directory, and workers still need isolated edits.
+- **Origin:** Ben, 13 Dec 2026.
+- **Pinned by:** `tools/wake/worker_spawn_test.go`: `TestWorkerLaunchHostDelivery`; `internal/jobs/worker_spawn_test.go`: `TestWorkerSpawnProvisionClaimAndReplay`.

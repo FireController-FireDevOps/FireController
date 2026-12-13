@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/FireController-FireDevOps/FireController/internal/client"
+	"github.com/FireController-FireDevOps/FireController/internal/core"
 	"github.com/FireController-FireDevOps/FireController/internal/profile"
 )
 
@@ -47,9 +48,9 @@ type Config struct {
 	// HostWakeProfiles opts this helper into one existing project-manager
 	// profile per project. Host claims replace individual worker profiles.
 	HostWakeProfiles []string `json:"host_wake_profiles,omitempty"`
-	// SpawnRoots explicitly admits chat launches beneath canonical roots for one instance/project.
-	SpawnRoots      map[string][]string `json:"spawn_roots,omitempty"`
-	hostWakeSources []profileRef
+	// ProjectCheckouts maps canonical project handles to their main checkout on this host.
+	ProjectCheckouts map[string]string `json:"project_checkouts,omitempty"`
+	hostWakeSources  []profileRef
 
 	Workers []*Worker `json:"-"`
 }
@@ -219,7 +220,12 @@ func (c *Config) validate() error {
 		}
 		c.Host = host
 	}
-	return c.validateSpawnRoots()
+	for handle, dir := range c.ProjectCheckouts {
+		if !core.ValidProjectHandle(handle) || !checkoutDirectoryAvailable(dir) {
+			return fmt.Errorf("%s requires a canonical project handle and an existing absolute checkout directory", projectCheckoutSetting(handle))
+		}
+	}
+	return nil
 }
 
 // discover finds every worker profile under the FireController config

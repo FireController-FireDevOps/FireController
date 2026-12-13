@@ -73,7 +73,9 @@ func TestLoadConfigRejectsInvalidKnownFields(t *testing.T) {
 		`{"settle_seconds":"fast"}`,
 		`{"settle_seconds":-1}`,
 		`{"quiet_hours":{"start":"09:00","end":"18:00","invalid_nested":1}}`,
-		`{"spawn_roots":{"invalid":[]},"host_wake_profiles":["manager"]}`,
+		`{"project_checkouts":{"project-a":[]}}`,
+		`{"project_checkouts":{"project-a":"relative/path"}}`,
+		`{"project_checkouts":{"Not a handle":"/"}}`,
 	} {
 		path := filepath.Join(t.TempDir(), "config.json")
 		if err := os.WriteFile(path, []byte(data), 0o600); err != nil {

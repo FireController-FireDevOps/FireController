@@ -44,7 +44,7 @@ func validWorkerSpawnReceipt(request workerspawn.Request, result workerspawn.Rec
 		return result.Reason == "" && result.ChatID != ""
 	case "failed":
 		switch result.Reason {
-		case "directory_unavailable", "worker_or_job_unavailable", "instance_changed", "host_unavailable":
+		case "directory_unavailable", workerspawn.ProjectCheckoutMissing, "worker_or_job_unavailable", "instance_changed", "host_unavailable":
 			return result.ChatID == ""
 		}
 	case "unknown":

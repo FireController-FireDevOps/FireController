@@ -53,9 +53,8 @@ func registerWorkerSpawn(mux apiroutes.Registrar, store *core.Store, config regi
 
 func spawnWorker(store *core.Store, config registration) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		// Write, like worker creation and job assignment: a launch only runs
-		// on a host whose operator opted the project in with spawn_roots, and
-		// the host's own claim/finish routes stay manager-only.
+		// The launch host selects the checkout. Its claim and finish routes
+		// remain manager-only.
 		scope, err := apiroutes.Authorize(store, r)
 		if err != nil {
 			core.WriteError(w, err)
@@ -161,7 +160,8 @@ func workerFirstMessage(scope core.Scope, result workerspawn.Receipt, req worker
 
 1. Run doctor and read your role brief. Claim wakes for this chat with worker_wake_location_claim. Use kind %s, target %s, and host %q.
 2. Read job %s with job_read. Follow the assigned brief and record progress with job_update using the current revision and an explicit idempotency key.
-3. Complete the job when verified, or record what blocks it, then report the result`, req.Name, result.WorkerID, scope.ProjectID, scope.ProjectID, result.WorkerID, req.Kind, sessionVariable, result.Host, result.JobID)
+3. This chat opened in the project's main checkout. If the job requires repository edits, create your own worktree from inside this checkout and make the edits there.
+4. Complete the job when verified, or record what blocks it, then report the result`, req.Name, result.WorkerID, scope.ProjectID, scope.ProjectID, result.WorkerID, req.Kind, sessionVariable, result.Host, result.JobID)
 	if scope.WorkerID != "" {
 		msg += fmt.Sprintf(" via inbox_send to the worker who spawned you (%s).", scope.WorkerID)
 	} else {
@@ -310,7 +310,7 @@ func finishWorkerLaunch(store *core.Store) http.HandlerFunc {
 		}, func(ctx context.Context, tx *sql.Tx) (any, error) {
 			state := "started"
 			switch req.Reason {
-			case "directory_unavailable":
+			case "directory_unavailable", workerspawn.ProjectCheckoutMissing:
 				state = "failed"
 			case "launch_unconfirmed":
 				state = "unknown"

@@ -14,7 +14,7 @@ func TestWorkerSpawnProvisionClaimAndReplay(t *testing.T) {
 	a, project, writer, _, dispatcher, _, _ := primaryFixture(t)
 	base := "/api/v1/projects/" + project
 	req := workerspawn.Request{Name: "New Claude worker", RoleBrief: "Build the assigned feature.", Title: "Implement a feature",
-		Brief: "Private job brief", Host: "DevHost", Kind: "claude", Cwd: "/trusted/checkout",
+		Brief: "Private job brief", Host: "DevHost", Kind: "claude",
 		Model: "sonnet[1m]", Effort: "high", PermissionMode: "acceptEdits", ExtraInstructions: "Use a worktree."}
 	spawn := func(key string, want int) workerspawn.Receipt {
 		t.Helper()
@@ -96,10 +96,10 @@ func TestWorkerSpawnProvisionClaimAndReplay(t *testing.T) {
 	}
 	launched := acquired.value.Launch
 	if launched == nil || launched.Kind != req.Kind || launched.PermissionMode != req.PermissionMode ||
-		launched.Model != req.Model || launched.Cwd != req.Cwd || launched.Effort != req.Effort {
+		launched.Model != req.Model || launched.Effort != req.Effort {
 		t.Fatal(launched)
 	}
-	for _, expected := range []string{dispatcher, before.WorkerID, before.JobID, project, "doctor", "worker_wake_location_claim", "$CLAUDE_CODE_SESSION_ID", `host "devhost"`, "job_read", "job_update", "inbox_send", req.ExtraInstructions} {
+	for _, expected := range []string{dispatcher, before.WorkerID, before.JobID, project, "doctor", "worker_wake_location_claim", "$CLAUDE_CODE_SESSION_ID", `host "devhost"`, "job_read", "job_update", "create your own worktree from inside this checkout", "inbox_send", req.ExtraInstructions} {
 		if !strings.Contains(launched.Message, expected) {
 			t.Fatalf("first message missing %q", expected)
 		}
@@ -141,7 +141,7 @@ func TestWorkerSpawnExistingJobGuardAndReassignmentBeforeLaunch(t *testing.T) {
 		"expected_revision": 1, "title": "Changed by another worker",
 	}), 200)
 	req := workerspawn.Request{Name: "New Codex worker", RoleBrief: "Handle this job.",
-		JobID: jobID, ExpectedRevision: 1, Kind: "codex", Host: "fixture", Cwd: "/repo"}
+		JobID: jobID, ExpectedRevision: 1, Kind: "codex", Host: "fixture"}
 	progressOK(t, a.call("POST", base+"/workers/spawn", a.admin, "stale", req), 409)
 	req.ExpectedRevision = 2
 	original := a.call("POST", base+"/workers/spawn", a.admin, "existing", req)

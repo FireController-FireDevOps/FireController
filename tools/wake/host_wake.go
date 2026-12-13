@@ -159,17 +159,15 @@ func superviseHostWake(ctx context.Context, config *Config, source profileRef) e
 			go func() {
 				defer wg.Done()
 				defer releaseHostWakeProject(held)
-				if roots := config.SpawnRoots[held]; len(roots) > 0 {
-					done := make(chan struct{})
-					go func() {
-						defer close(done)
-						followWorkerLaunches(projectCtx, config.Host, roots, pc)
-					}()
-					defer func() {
-						stop()
-						<-done
-					}()
-				}
+				done := make(chan struct{})
+				go func() {
+					defer close(done)
+					followWorkerLaunches(projectCtx, config.Host, project.Handle, config.ProjectCheckouts[project.Handle], pc)
+				}()
+				defer func() {
+					stop()
+					<-done
+				}()
 				err := followHostWake(projectCtx, config, identity, pc)
 				ended <- hostWakeEnded{project: project.ID, err: err}
 			}()

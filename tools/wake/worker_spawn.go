@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"strings"
 	"time"
 
 	"github.com/FireController-FireDevOps/FireController/internal/client"
@@ -21,7 +20,7 @@ type workerLaunchService interface {
 	FinishWorkerLaunch(context.Context, string, string, workerspawn.Finish) error
 }
 
-func followWorkerLaunches(ctx context.Context, host string, roots []string, service workerLaunchService) {
+func followWorkerLaunches(ctx context.Context, host, project, checkout string, service workerLaunchService) {
 	missingRoute := false
 	for ctx.Err() == nil {
 		id, err := service.NextWorkerLaunch(ctx, host)
@@ -42,7 +41,7 @@ func followWorkerLaunches(ctx context.Context, host string, roots []string, serv
 		if err == nil {
 			missingRoute = false
 			if id != "" {
-				err = deliverWorkerLaunch(ctx, service, host, id, roots, startWorkerChat)
+				err = deliverWorkerLaunch(ctx, service, host, id, project, checkout, startWorkerChat)
 			}
 		}
 		if err != nil && ctx.Err() == nil {
@@ -54,7 +53,7 @@ func followWorkerLaunches(ctx context.Context, host string, roots []string, serv
 	}
 }
 
-func deliverWorkerLaunch(ctx context.Context, service workerLaunchService, host, id string, roots []string, start func(context.Context, launchRequest) (string, error)) error {
+func deliverWorkerLaunch(ctx context.Context, service workerLaunchService, host, id, project, checkout string, start func(context.Context, launchRequest) (string, error)) error {
 	key := rand.Text()
 	claim, err := service.ClaimWorkerLaunch(ctx, id, host, key)
 	if outcomeUnknown(err) && ctx.Err() == nil {
@@ -65,13 +64,17 @@ func deliverWorkerLaunch(ctx context.Context, service workerLaunchService, host,
 	}
 	launch := claim.Launch
 	result := workerspawn.Finish{Host: host, Claim: key}
-	cwd, permitted := launchDirectory(launch.Cwd, roots)
-	if !permitted {
+	switch {
+	case checkout == "":
+		result.Reason = workerspawn.ProjectCheckoutMissing
+		log.Printf("worker launch %s: configure %s in the wake helper config", id, projectCheckoutSetting(project))
+	case !checkoutDirectoryAvailable(checkout):
 		result.Reason = "directory_unavailable"
-	} else {
+		log.Printf("worker launch %s: checkout at %s is unavailable", id, projectCheckoutSetting(project))
+	default:
 		runCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
 		chat, err := start(runCtx, launchRequest{
-			Kind: launch.Kind, Permission: launch.PermissionMode, Cwd: cwd,
+			Kind: launch.Kind, Permission: launch.PermissionMode, Directory: checkout,
 			Model: launch.Model, Effort: launch.Effort, Name: launch.Name, Message: launch.Message,
 		})
 		cancel()
@@ -101,40 +104,14 @@ func outcomeUnknown(err error) bool {
 	return errors.As(err, &failure) && failure.OutcomeUnknown
 }
 
-func launchDirectory(cwd string, roots []string) (string, bool) {
-	resolved, err := filepath.EvalSymlinks(cwd)
-	if err != nil {
-		return "", false
+func checkoutDirectoryAvailable(dir string) bool {
+	if !filepath.IsAbs(dir) || filepath.Clean(dir) != dir || dir == string(filepath.Separator) {
+		return false
 	}
-	info, err := os.Stat(resolved)
-	if err != nil || !info.IsDir() {
-		return "", false
+	resolved, err := filepath.EvalSymlinks(dir)
+	if err != nil || resolved != dir {
+		return false
 	}
-	for _, root := range roots {
-		if relative, err := filepath.Rel(root, resolved); err == nil && filepath.IsLocal(relative) {
-			return resolved, true
-		}
-	}
-	return "", false
-}
-
-func (c *Config) validateSpawnRoots() error {
-	if len(c.SpawnRoots) != 0 && len(c.HostWakeProfiles) == 0 {
-		return errors.New("spawn_roots requires a host_wake_profiles manager login")
-	}
-	for scope, roots := range c.SpawnRoots {
-		instance, project, found := strings.Cut(scope, "/")
-		if !found || !strings.HasPrefix(instance, "instance_") || !strings.HasPrefix(project, "project_") ||
-			!workerspawn.Token(instance, 128) || !workerspawn.Token(project, 128) || len(roots) == 0 {
-			return errors.New("spawn_roots requires instance_id/project_id keys and at least one directory per project")
-		}
-		for i, root := range roots {
-			resolved, ok := launchDirectory(root, []string{root})
-			if !filepath.IsAbs(root) || filepath.Clean(root) != root || root == string(filepath.Separator) || !ok {
-				return errors.New("spawn_roots directories must exist as absolute canonical paths below the filesystem root")
-			}
-			roots[i] = resolved
-		}
-	}
-	return nil
+	info, err := os.Stat(dir)
+	return err == nil && info.IsDir()
 }

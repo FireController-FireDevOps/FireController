@@ -4,18 +4,18 @@ package workerspawn
 
 import (
 	"math"
-	"path"
 	"strings"
 	"unicode"
 	"unicode/utf8"
 )
 
 const (
-	MaxRoleBrief         = 8 << 10
-	MaxJobBrief          = 32 << 10
-	MaxExtraInstructions = 8 << 10
-	MaxRequestBytes      = 320 << 10
-	HostWaitSeconds      = 4
+	MaxRoleBrief           = 8 << 10
+	MaxJobBrief            = 32 << 10
+	MaxExtraInstructions   = 8 << 10
+	MaxRequestBytes        = 320 << 10
+	HostWaitSeconds        = 4
+	ProjectCheckoutMissing = "project_checkouts_missing"
 )
 
 type Request struct {
@@ -27,7 +27,6 @@ type Request struct {
 	Brief             string `json:"brief,omitempty"`
 	Host              string `json:"host"`
 	Kind              string `json:"kind"`
-	Cwd               string `json:"cwd"`
 	Model             string `json:"model,omitempty"`
 	Effort            string `json:"effort,omitempty"`
 	PermissionMode    string `json:"permission_mode,omitempty"`
@@ -57,7 +56,6 @@ type Receipt struct {
 type Launch struct {
 	Host           string `json:"host"`
 	Kind           string `json:"kind"`
-	Cwd            string `json:"cwd"`
 	Model          string `json:"model,omitempty"`
 	Effort         string `json:"effort,omitempty"`
 	PermissionMode string `json:"permission_mode,omitempty"`
@@ -66,13 +64,12 @@ type Launch struct {
 }
 
 func (r Request) Launch(message string) Launch {
-	return Launch{Host: r.Host, Kind: r.Kind, Cwd: r.Cwd, Model: r.Model, Effort: r.Effort,
+	return Launch{Host: r.Host, Kind: r.Kind, Model: r.Model, Effort: r.Effort,
 		PermissionMode: r.PermissionMode, Name: r.Name, Message: message}
 }
 
 func (l Launch) ValidSettings() bool {
-	if !Token(l.Host, 253) || !path.IsAbs(l.Cwd) ||
-		!text(l.Cwd, 4096, false) || l.Model != "" && !option(l.Model, 128) || l.Effort != "" && !option(l.Effort, 32) {
+	if !Token(l.Host, 253) || l.Model != "" && !option(l.Model, 128) || l.Effort != "" && !option(l.Effort, 32) {
 		return false
 	}
 	switch l.Kind {
@@ -111,7 +108,7 @@ func (f Finish) Valid() bool {
 	switch f.Reason {
 	case "":
 		return f.ChatID != ""
-	case "directory_unavailable":
+	case "directory_unavailable", ProjectCheckoutMissing:
 		return f.ChatID == ""
 	case "launch_unconfirmed":
 		return true

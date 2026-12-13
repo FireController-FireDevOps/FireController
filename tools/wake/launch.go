@@ -17,7 +17,7 @@ import (
 type launchRequest struct {
 	Kind       string // "codex" (default) or "claude"
 	Permission string // Claude Code permission mode (required for claude)
-	Cwd        string // folder the chat works in; the Codex app groups chats by it
+	Directory  string // folder the chat works in; the Codex app groups chats by it
 	Model      string // optional; empty keeps the user's default model
 	Effort     string // optional reasoning effort; empty keeps the default
 	Name       string // chat title shown in the app
@@ -29,11 +29,8 @@ type launchRequest struct {
 // later turns) and returns the thread ID once that turn is running. The
 // app-server keeps running the turn after this client disconnects.
 func launchCodex(ctx context.Context, socket string, req launchRequest) (string, error) {
-	if !filepath.IsAbs(req.Cwd) || strings.TrimSpace(req.Message) == "" || strings.TrimSpace(req.Name) == "" {
-		return "", errors.New("launch needs an absolute -cwd, a -name and a first message")
-	}
-	if info, err := os.Stat(req.Cwd); err != nil || !info.IsDir() {
-		return "", fmt.Errorf("launch folder %s is not a directory", req.Cwd)
+	if strings.TrimSpace(req.Message) == "" || strings.TrimSpace(req.Name) == "" {
+		return "", errors.New("launch needs a -name and a first message")
 	}
 	if _, err := os.Stat(socket); err != nil {
 		return "", fmt.Errorf("no shared Codex app-server at %s (codex app-server daemon)", socket)
@@ -43,7 +40,7 @@ func launchCodex(ctx context.Context, socket string, req launchRequest) (string,
 		return "", err
 	}
 	defer rpc.Close()
-	params := map[string]any{"cwd": req.Cwd, "threadSource": "user"}
+	params := map[string]any{"cwd": req.Directory, "threadSource": "user"}
 	if req.Model != "" {
 		params["model"] = req.Model
 	}
@@ -82,8 +79,8 @@ func launchCodex(ctx context.Context, socket string, req launchRequest) (string,
 // wakes through its messaging socket. Model, effort and permission mode are
 // fixed at start; the first message runs at once.
 func launchClaude(ctx context.Context, req launchRequest) (string, error) {
-	if !filepath.IsAbs(req.Cwd) || strings.TrimSpace(req.Message) == "" || strings.TrimSpace(req.Name) == "" || req.Permission == "" {
-		return "", errors.New("a Claude launch needs an absolute -cwd, a -name, -permission-mode and a first message")
+	if strings.TrimSpace(req.Message) == "" || strings.TrimSpace(req.Name) == "" || req.Permission == "" {
+		return "", errors.New("a Claude launch needs a -name, -permission-mode and a first message")
 	}
 	args := []string{"--bg", "-n", req.Name, "--remote-control", "--permission-mode", req.Permission}
 	if req.Model != "" {
@@ -94,7 +91,7 @@ func launchClaude(ctx context.Context, req launchRequest) (string, error) {
 	}
 	args = append(args, "--", req.Message)
 	cmd := exec.CommandContext(ctx, claudeBinary(), args...)
-	cmd.Dir = req.Cwd
+	cmd.Dir = req.Directory
 	out, err := cmd.CombinedOutput()
 	text := strings.TrimSpace(string(out))
 	// "backgrounded · <id> · <name>" on success; Claude Code refuses folders
@@ -113,7 +110,20 @@ func launchClaude(ctx context.Context, req launchRequest) (string, error) {
 	return "", fmt.Errorf("%w: %s", err, text)
 }
 
-func runLaunch(kind, permission, cwd, model, effort, name, messageFile string) int {
+func projectCheckoutSetting(project string) string {
+	return fmt.Sprintf("project_checkouts[%q]", project)
+}
+
+func runLaunch(config *Config, project, kind, permission, model, effort, name, messageFile string) int {
+	if project == "" {
+		fmt.Fprintln(os.Stderr, "launch: supply -project HANDLE from project_checkouts")
+		return 1
+	}
+	dir := config.ProjectCheckouts[project]
+	if !checkoutDirectoryAvailable(dir) {
+		fmt.Fprintf(os.Stderr, "launch: configure an available checkout at %s\n", projectCheckoutSetting(project))
+		return 1
+	}
 	data, err := os.ReadFile(messageFile)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "launch: %v\n", err)
@@ -121,9 +131,9 @@ func runLaunch(kind, permission, cwd, model, effort, name, messageFile string) i
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
-	req := launchRequest{Kind: kind, Permission: permission, Cwd: cwd, Model: model, Effort: effort, Name: name, Message: string(data)}
+	req := launchRequest{Kind: kind, Permission: permission, Directory: dir, Model: model, Effort: effort, Name: name, Message: string(data)}
 	id, err := startWorkerChat(ctx, req)
-	out, _ := json.Marshal(map[string]any{"kind": kind, "id": id, "name": name, "cwd": cwd, "model": model, "effort": effort, "started": err == nil})
+	out, _ := json.Marshal(map[string]any{"kind": kind, "id": id, "name": name, "project": project, "model": model, "effort": effort, "started": err == nil})
 	fmt.Println(string(out))
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "launch: %v\n", err)

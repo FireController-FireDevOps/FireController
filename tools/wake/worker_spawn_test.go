@@ -48,29 +48,30 @@ func (f *workerLaunchFixture) FinishWorkerLaunch(_ context.Context, _, key strin
 
 func TestWorkerLaunchHostDelivery(t *testing.T) {
 	root := t.TempDir()
-	outside := t.TempDir()
-	escape := filepath.Join(root, "outside")
-	if err := os.Symlink(outside, escape); err != nil {
+	otherCheckout := t.TempDir()
+	replacedCheckout := filepath.Join(root, "replaced")
+	if err := os.Symlink(otherCheckout, replacedCheckout); err != nil {
 		t.Fatal(err)
 	}
 	for _, tc := range []struct {
-		name, kind, mode, cwd, id, reason string
-		err                               error
+		name, kind, mode, checkout, id, reason string
+		err                                    error
 	}{
-		{name: "codex", kind: "codex", cwd: root, id: "chat"},
-		{name: "claude", kind: "claude", mode: "acceptEdits", cwd: root, id: "session"},
-		{name: "uncertain", kind: "codex", cwd: root, id: "partial-thread", reason: "launch_unconfirmed", err: errors.New("turn response lost")},
-		{name: "symlink outside the project", kind: "claude", mode: "plan", cwd: escape, reason: "directory_unavailable"},
+		{name: "codex", kind: "codex", checkout: root, id: "chat"},
+		{name: "claude", kind: "claude", mode: "acceptEdits", checkout: otherCheckout, id: "session"},
+		{name: "uncertain", kind: "codex", checkout: root, id: "partial-thread", reason: "launch_unconfirmed", err: errors.New("turn response lost")},
+		{name: "checkout replaced by a symlink", kind: "claude", mode: "plan", checkout: replacedCheckout, reason: "directory_unavailable"},
+		{name: "missing checkout", kind: "codex", reason: workerspawn.ProjectCheckoutMissing},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := &workerLaunchFixture{launch: workerspawn.Launch{
-				Host: "workstation", Kind: tc.kind, PermissionMode: tc.mode, Cwd: tc.cwd, Model: "fixture-model",
+				Host: "workstation", Kind: tc.kind, PermissionMode: tc.mode, Model: "fixture-model",
 				Effort: "high", Name: "Worker", Message: "First message",
 			}}
 			starts := 0
-			err := deliverWorkerLaunch(t.Context(), f, "workstation", "launch", []string{root}, func(_ context.Context, req launchRequest) (string, error) {
+			err := deliverWorkerLaunch(t.Context(), f, "workstation", "launch", "project-a", tc.checkout, func(_ context.Context, req launchRequest) (string, error) {
 				starts++
-				if req.Kind != tc.kind || req.Permission != tc.mode || req.Cwd != root || req.Model != f.launch.Model ||
+				if req.Kind != tc.kind || req.Permission != tc.mode || req.Directory != tc.checkout || req.Model != f.launch.Model ||
 					req.Effort != f.launch.Effort || req.Name != f.launch.Name || req.Message != f.launch.Message {
 					t.Fatal(req)
 				}
@@ -80,7 +81,11 @@ func TestWorkerLaunchHostDelivery(t *testing.T) {
 				f.result.Claim != f.claims[0] || f.result.ChatID != tc.id || f.result.Reason != tc.reason || !f.result.Valid() {
 				t.Fatalf("result %+v, err %v", f.result, err)
 			}
-			if (tc.cwd == escape && starts != 0) || (tc.cwd != escape && starts != 1) {
+			wantStarts := 0
+			if tc.id != "" {
+				wantStarts = 1
+			}
+			if starts != wantStarts {
 				t.Fatalf("unexpected number of launcher calls: %d", starts)
 			}
 		})
@@ -122,7 +127,7 @@ func TestWorkerLaunchUnavailableRouteBackoffAndRecovery(t *testing.T) {
 				return "", responses[i]
 			},
 		}
-		followWorkerLaunches(ctx, "workstation", nil, f)
+		followWorkerLaunches(ctx, "workstation", "project-a", "", f)
 		if !slices.Equal(times, want) {
 			t.Fatalf("polls at %v, want %v", times, want)
 		}

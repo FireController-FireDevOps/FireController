@@ -265,7 +265,7 @@ func TestRemoteConnectorSDKCatalogBindingAndNativeReplay(t *testing.T) {
 
 	spawn := map[string]any{
 		"name": "Spawned from SDK", "role_brief": "Work on the assigned job.", "title": "Synthetic spawn", "brief": "Check the new job.",
-		"host": "fixture-host", "kind": "codex", "cwd": "/trusted/repo", "idempotency_key": "spawn-through-connector", "as_worker": f.sender,
+		"host": "fixture-host", "kind": "codex", "idempotency_key": "spawn-through-connector", "as_worker": f.sender,
 	}
 	// A write connector spawns like it creates workers; hosts opt in separately.
 	var spawned, repeated workerspawn.Receipt
@@ -273,6 +273,20 @@ func TestRemoteConnectorSDKCatalogBindingAndNativeReplay(t *testing.T) {
 	decodeResult(t, call(t, remote, "worker_spawn", spawn), &repeated)
 	if spawned.State != "pending" || spawned.WorkerID == f.sender || spawned != repeated {
 		t.Fatalf("remote spawn or exact-key replay failed: %+v / %+v", spawned, repeated)
+	}
+
+	launchPath := path + "/wake/launches/" + spawned.LaunchID
+	claim := connectorNative(t, f, "POST", launchPath+"/claim", f.admin, "", "claim-connector-launch",
+		map[string]string{"host": "fixture-host"}, 200)
+	if claim["launch"] == nil {
+		t.Fatal("manager did not receive the queued launch")
+	}
+	connectorNative(t, f, "POST", launchPath+"/finish", f.admin, "", "finish-connector-launch",
+		workerspawn.Finish{Host: "fixture-host", Claim: "claim-connector-launch", Reason: workerspawn.ProjectCheckoutMissing}, 200)
+	decodeResult(t, call(t, remote, "worker_spawn", spawn), &repeated)
+	if repeated.State != "failed" || repeated.Reason != workerspawn.ProjectCheckoutMissing ||
+		repeated.LaunchID != spawned.LaunchID || repeated.ChatID != "" {
+		t.Fatalf("failed launch replay: %+v", repeated)
 	}
 
 	readOnly := core.NewID("synthetic")
