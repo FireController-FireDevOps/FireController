@@ -290,12 +290,15 @@ func ResolveQueueConfiguration(ctx context.Context, q HistoryQuery, project, bod
 	if _, err := hex.DecodeString(version); err != nil {
 		return body, nil
 	}
-	var restored string
+	// Guard SQLite's JSON operators with its own validator. A NULL result
+	// describes local retained data, not a query or context failure.
+	var restored sql.NullString
 	var members []byte
-	err := q.QueryRowContext(ctx, `SELECT queue_json, CASE WHEN json(?1)=?1 THEN json_set(?1, '$.queue', json(queue_json)) ELSE ?1 END FROM review_queue_versions
+	err := q.QueryRowContext(ctx, `SELECT queue_json, CASE WHEN json_valid(?1) AND json_valid(queue_json)
+ THEN CASE WHEN json(?1)=?1 THEN json_set(?1, '$.queue', json(queue_json)) ELSE ?1 END END FROM review_queue_versions
  WHERE project_id=? AND id=?`, body, project, version).Scan(&members, &restored)
-	if errors.Is(err, sql.ErrNoRows) || err == nil && queueMembershipVersion(members) != version {
+	if errors.Is(err, sql.ErrNoRows) || err == nil && (!restored.Valid || queueMembershipVersion(members) != version) {
 		return "", historyInconsistent()
 	}
-	return restored, err
+	return restored.String, err
 }
