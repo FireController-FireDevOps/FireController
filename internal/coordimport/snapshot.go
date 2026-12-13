@@ -143,11 +143,13 @@ func ValidateSnapshot(ctx context.Context, db SnapshotReader) error {
 	state := map[string]int64{}
 	for rows.Next() {
 		var project string
-		var revision int64
-		if err = rows.Scan(&project, &revision); err != nil {
+		var storedRevision any
+		if err = rows.Scan(&project, &storedRevision); err != nil {
 			break
 		}
-		if len(project) > 128 || revision < 1 {
+		// Scanning into int64 directly can coerce another SQLite storage class.
+		revision, integer := storedRevision.(int64)
+		if !integer || len(project) > 128 || revision < 1 {
 			err = conflict()
 			break
 		}
