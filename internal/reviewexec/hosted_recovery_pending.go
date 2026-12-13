@@ -4,7 +4,6 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
-	"github.com/benhook1013/FireController/internal/reviews"
 	"slices"
 )
 
@@ -80,9 +79,12 @@ func (e *Engine) PendingHostedRecovery(ctx context.Context, capabilityID string)
 		if err != nil {
 			return err
 		}
-		candidate.configuration, err = reviews.ResolveQueueConfiguration(ctx, tx, candidate.ProjectID, candidate.configuration)
-		if err != nil {
+		candidate.configuration, err = resolveConfigurationQueue(ctx, tx, candidate.ProjectID, candidate.configuration)
+		if isStoredUnavailable(err, storedConfigurationHistory) {
 			return hostedRecoveryUnavailable()
+		}
+		if err != nil {
+			return err
 		}
 		var configuration Configuration
 		if !identifier.MatchString(candidate.ProjectID) || !hostedObservationID(candidate.AttemptID, "review_attempt_") || a.Revision < 2 || o.Revision < 1 || o.ConfigurationRevision < 1 || len(candidate.configuration) > maxExecutionConfigurationBytes || json.Unmarshal([]byte(candidate.configuration), &configuration) != nil || validateConfigurationShape(configuration) != nil || encoded(configuration) != candidate.configuration || *configuration.ExpectedRevision != o.ConfigurationRevision-1 || configuration.CapabilityID != capabilityID || configuration.Paused || !slices.Contains(configuration.Channels, "hosted") || !slices.Contains(configuration.Queue, o.PullNumber) {

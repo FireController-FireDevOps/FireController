@@ -15,9 +15,14 @@ type SchemaObject struct {
 }
 
 // EnsureCurrentSchema initializes an absent domain and validates the exact
-// current definitions. A previously stamped domain never runs creation SQL
-// or initialization. Any initializer runs before the stamp is committed.
-func (s *Store) EnsureCurrentSchema(ctx context.Context, domain string, current int, objects []SchemaObject, match func(string, string) bool, validate func(context.Context, *sql.Conn) error, initialize ...func(context.Context, *sql.Conn) error) error {
+// current definitions. A previously stamped domain never runs creation SQL.
+func (s *Store) EnsureCurrentSchema(ctx context.Context, domain string, current int, objects []SchemaObject, match func(string, string) bool, validate func(context.Context, *sql.Conn) error) error {
+	return s.EnsureCurrentSchemaWithInstall(ctx, domain, current, objects, match, nil, validate)
+}
+
+// EnsureCurrentSchemaWithInstall runs install only for an absent domain, with
+// its objects already present but its version not yet committed.
+func (s *Store) EnsureCurrentSchemaWithInstall(ctx context.Context, domain string, current int, objects []SchemaObject, match func(string, string) bool, install, validate func(context.Context, *sql.Conn) error) error {
 	return s.withSchemaTransaction(ctx, func(ctx context.Context, conn *sql.Conn, checkTransaction func() error) error {
 		key := "schema:" + domain
 		version, err := readDomainSchemaVersion(ctx, conn, key, current)
@@ -41,8 +46,8 @@ func (s *Store) EnsureCurrentSchema(ctx context.Context, domain string, current 
 					return storageError(err)
 				}
 			}
-			for _, seed := range initialize {
-				if err := seed(ctx, conn); err != nil {
+			if install != nil {
+				if err := install(ctx, conn); err != nil {
 					return NormalizeStorageError(err)
 				}
 			}
