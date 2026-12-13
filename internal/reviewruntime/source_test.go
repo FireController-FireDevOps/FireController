@@ -307,3 +307,67 @@ func TestSourceReadsDoNotCachePartialErrorsAndValidateBeforeReads(t *testing.T) 
 		t.Fatal("errors cached or successes needlessly reread", reader.repositoryCalls, reader.calls)
 	}
 }
+
+func TestPreparationSourceReportsVerifiedReplacementWithoutChangingDispatch(t *testing.T) {
+	for _, channel := range []string{"hosted", "cli"} {
+		t.Run(channel, func(t *testing.T) {
+			f := newCLIDriverFixture(t)
+			o := sourceOperation(f, 2, channel)
+			pull := f.reader.pulls[2]
+			pull.HeadSHA = strings.Repeat("8", 40)
+			f.reader.pulls[2] = pull
+			config := sourceConfiguration("independent", 2)
+			_, _, err := resolvePreparationSource(t.Context(), f.engine, newSourceReads(f.reader), 901, config, o, func(context.Context, reviewexec.Operation) (bool, error) {
+				return true, nil
+			})
+			var changed *reviewexec.IntentSourceChanged
+			if !errors.As(err, &changed) || changed.Source.HeadSHA != pull.HeadSHA || changed.Source.BaseSHA != pull.BaseSHA ||
+				changed.Source.PullNumber != 2 || changed.Source.RepositoryID != 901 || changed.Source.ParentSHA != pull.BaseSHA {
+				t.Fatal(changed, err)
+			}
+			_, _, err = resolveReviewSource(t.Context(), f.engine, newSourceReads(f.reader), 901, config, o)
+			sourceHoldReason(t, err, "target_changed")
+		})
+	}
+}
+
+func TestPreparationSourceKeepsMovedPinnedRequestOnTargetChanged(t *testing.T) {
+	for _, channel := range []string{"hosted", "cli"} {
+		t.Run(channel, func(t *testing.T) {
+			f := newCLIDriverFixture(t)
+			parent := f.reader.pulls[2]
+			parent.HeadRef = "parent-branch"
+			f.reader.pulls[2] = parent
+			target := f.reader.pulls[4]
+			target.HeadSHA, target.BaseSHA, target.BaseRef = strings.Repeat("9", 40), parent.HeadSHA, parent.HeadRef
+			f.reader.pulls[4] = target
+			f.configure(t, "stacked", []int64{2, 4})
+			body, err := f.engine.Enqueue(t.Context(), f.scope(t, f.writer, false), "pinned-"+channel, reviewexec.Request{
+				ExpectedConfigurationRevision: 2, PullNumber: 4, Channel: channel, HeadSHA: target.HeadSHA,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var receipt reviewexec.Receipt
+			if err := json.Unmarshal(body, &receipt); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := f.engine.StartAttempt(t.Context(), f.project, receipt.ID); err != nil {
+				t.Fatal(err)
+			}
+			execution, err := f.engine.ExecutionContext(t.Context(), f.project, receipt.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			o := execution.Operation
+			target.HeadSHA = strings.Repeat("8", 40)
+			f.reader.pulls[4] = target
+			_, _, err = resolvePreparationSource(t.Context(), f.engine, newSourceReads(f.reader), 901,
+				execution.Configuration, o, f.engine.HasAutomaticPreparationLineage)
+			sourceHoldReason(t, err, "target_changed")
+			if f.reader.repositoryCalls != 1 || f.reader.calls[4] != 1 || f.reader.calls[2] != 0 {
+				t.Fatalf("pinned request read replacement parent: repo=%d pulls=%v", f.reader.repositoryCalls, f.reader.calls)
+			}
+		})
+	}
+}

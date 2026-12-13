@@ -229,6 +229,53 @@ func publishedReviewHistoryFloor(ctx context.Context, tx *sql.Tx, project string
 	return recorded, nil
 }
 
+// CountActiveQueueLinksBelowFloor estimates only the link detachments.
+// Garbage collection and its logical writes are intentionally not estimated.
+func CountActiveQueueLinksBelowFloor(ctx context.Context, tx *sql.Tx, project string, floor int64) (int64, error) {
+	if floor < 1 {
+		return 0, historyInconsistent()
+	}
+	enabled, err := Enabled(ctx, tx)
+	if err != nil || !enabled {
+		return 0, err
+	}
+	var links, matching int64
+	err = tx.QueryRowContext(ctx, `SELECT count(*),count(CASE WHEN s.revision IS a.snapshot_revision THEN 1 END)
+ FROM review_active_queue_snapshots a LEFT JOIN review_snapshots s USING(project_id,snapshot_id)
+ WHERE a.project_id=? AND a.snapshot_revision<?`, project, floor).Scan(&links, &matching)
+	if err != nil {
+		return 0, err
+	}
+	if links != matching {
+		return 0, historyInconsistent()
+	}
+	return links, nil
+}
+
+// CountClosedReviewIntervals estimates size and topology deletions for a
+// planned floor without requiring or publishing it. Mutating callers still
+// require the separate committed-floor proof.
+func CountClosedReviewIntervals(ctx context.Context, tx *sql.Tx, project string, floor int64) (size, topology int64, err error) {
+	if floor < 1 {
+		return 0, 0, historyInconsistent()
+	}
+	version, err := reviewProjectionSchemaVersion(ctx, tx)
+	if err != nil || version < 16 {
+		return 0, 0, err
+	}
+	if err = tx.QueryRowContext(ctx, `SELECT count(*) FROM review_size_completions
+ WHERE project_id=? AND end_revision IS NOT NULL AND end_revision<=?`, project, floor).Scan(&size); err != nil {
+		return 0, 0, err
+	}
+	if version >= 17 {
+		if err = tx.QueryRowContext(ctx, `SELECT count(*) FROM review_topology_claims
+ WHERE project_id=? AND end_revision IS NOT NULL AND end_revision<=?`, project, floor).Scan(&topology); err != nil {
+			return 0, 0, err
+		}
+	}
+	return size, topology, nil
+}
+
 // PruneReviewSizeCompletionPageSQL selects a deterministic, bounded page of
 // already invisible closed intervals. A rowid is used only for this exact
 // statement's point deletes; it is not a retained key or a snapshot anchor.

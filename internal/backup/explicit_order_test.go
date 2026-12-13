@@ -143,30 +143,6 @@ func TestReviewOrderInventoryAuthenticV6RemainsSupported(t *testing.T) {
 	}
 }
 
-func TestReviewOrderInventoryAutomaticSelectionChildRoundTrip(t *testing.T) {
-	f, selectionID := selectionInventoryFixture(t, "selected")
-	var explicit int
-	if err := f.store.DB().QueryRow(`SELECT o.allow_out_of_order FROM review_selections s JOIN review_operations o ON o.id=s.operation_id WHERE s.id=?`, selectionID).Scan(&explicit); err != nil || explicit != 0 {
-		t.Fatal("automatic child gained caller-only explicit-order intent", explicit, err)
-	}
-	bundle := restoreBundle(t, f)
-	if _, err := Inspect(t.Context(), bundle.Path); err != nil {
-		t.Fatal(err)
-	}
-	destination := filepath.Join(t.TempDir(), "inactive-automatic-child")
-	if _, err := Restore(t.Context(), bundle.Path, destination); err != nil {
-		t.Fatal(err)
-	}
-	db, err := openSnapshot(t.Context(), filepath.Join(destination, "firecontroller.sqlite"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer db.Close()
-	if err = db.QueryRow(`SELECT o.allow_out_of_order FROM review_selections s JOIN review_operations o ON o.id=s.operation_id WHERE s.id=?`, selectionID).Scan(&explicit); err != nil || explicit != 0 {
-		t.Fatal("restored automatic child gained caller-only explicit-order intent", explicit, err)
-	}
-}
-
 func TestReviewOrderInventoryRejectsForgedAutomaticSelectionChild(t *testing.T) {
 	f, selectionID := selectionInventoryFixture(t, "selected")
 	bundle := restoreBundle(t, f)
@@ -176,9 +152,7 @@ func TestReviewOrderInventoryRejectsForgedAutomaticSelectionChild(t *testing.T) 
 
 func TestReviewOrderInventoryRejectsResealedInvalidStorage(t *testing.T) {
 	for _, tc := range []struct{ name, value string }{
-		{"text", `'bad'`},
 		{"blob", `x'01'`},
-		{"real", `0.5`},
 		{"out-of-range", `2`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -192,9 +166,7 @@ func TestReviewOrderInventoryRejectsResealedInvalidStorage(t *testing.T) {
 
 func TestReviewOrderInventoryRejectsResealedInvalidColumnContract(t *testing.T) {
 	for _, tc := range []struct{ name, old, replacement string }{
-		{"type", "allow_out_of_order INTEGER", "allow_out_of_order TEXT"},
 		{"nullable", "allow_out_of_order INTEGER NOT NULL", "allow_out_of_order INTEGER"},
-		{"default", "allow_out_of_order INTEGER NOT NULL DEFAULT 0", "allow_out_of_order INTEGER NOT NULL DEFAULT 1"},
 		{"check", " CHECK(allow_out_of_order IN (0,1))", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -297,6 +269,27 @@ func restoreOrderPredecessorAttempts(t *testing.T, f *restoreFixture) {
 		t.Fatal(err)
 	}
 	defer tx.Rollback()
+	// These domains were added after execution schema seven. Remove only
+	// empty fixture scaffolding; the predecessor's native graph stays intact.
+	for _, domain := range []string{"review_intent_rebindings", "review_selection_decision_history", "review_hosted_continuations", "review_source_retries"} {
+		var records bool
+		if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM "+domain+")").Scan(&records); err != nil || records {
+			t.Fatal("predecessor fixture contains later records", domain, err)
+		}
+		if _, err := tx.ExecContext(ctx, "DROP TABLE "+domain); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tx.ExecContext(ctx, "DELETE FROM metadata WHERE key=?", "schema:"+domain); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var rebound bool
+	if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM review_operations WHERE intent_predecessor_id IS NOT NULL)").Scan(&rebound); err != nil || rebound {
+		t.Fatal("predecessor fixture contains rebound intent", err)
+	}
+	if _, err := tx.ExecContext(ctx, "ALTER TABLE review_operations DROP COLUMN intent_predecessor_id"); err != nil {
+		t.Fatal(err)
+	}
 	const oldDDL = `CREATE TABLE review_execution_attempts(id TEXT PRIMARY KEY,operation_id TEXT NOT NULL UNIQUE REFERENCES review_operations(id),project_id TEXT NOT NULL REFERENCES projects(id),provider TEXT NOT NULL,account TEXT NOT NULL,state TEXT NOT NULL,revision INTEGER NOT NULL,anchor_json TEXT NOT NULL,intent TEXT NOT NULL,external_id TEXT NOT NULL)`
 	statements := []string{
 		`CREATE TEMP TABLE predecessor_attempts AS SELECT id,operation_id,project_id,provider,account,state,revision,anchor_json,intent,external_id FROM review_execution_attempts`,

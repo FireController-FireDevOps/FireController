@@ -64,12 +64,12 @@ func TestMutationCommandsRecoverReceiptsAndPreserveBoundIdentity(t *testing.T) {
 		t.Fatal("create receipt/replay leaked or changed")
 	}
 	id := created["id"].(string)
-	edit := mutationSuccess(t, path, "sender", "jobs", "edit", id, "--key", "edit-once", "--expect-revision", "1", "--brief", "", "--worker", "", "--status", "blocked")
+	edit := mutationSuccess(t, path, "sender", "jobs", "update", id, "--key", "edit-once", "--expect-revision", "1", "--brief", "", "--worker", "", "--status", "blocked")
 	if edit["revision"] != float64(2) || edit["outcome"] != "updated" {
 		t.Fatal("edit did not advance one revision")
 	}
-	_ = mutationSuccess(t, path, "sender", "jobs", "edit", id, "--key", "edit-once", "--expect-revision", "1", "--brief", "", "--worker", "", "--status", "blocked")
-	code, stdout, stderr := mutationInvoke(t, path, "sender", "jobs", "edit", id, "--key", "stale-edit", "--expect-revision", "1", "--status", "active")
+	_ = mutationSuccess(t, path, "sender", "jobs", "update", id, "--key", "edit-once", "--expect-revision", "1", "--brief", "", "--worker", "", "--status", "blocked")
+	code, stdout, stderr := mutationInvoke(t, path, "sender", "jobs", "update", id, "--key", "stale-edit", "--expect-revision", "1", "--status", "active")
 	if code != cli.ExitConflict || stdout != "" || !strings.Contains(stderr, `"current_revision":2`) || strings.Contains(stderr, "outcome_unknown") {
 		t.Fatalf("stale edit diagnostics: %d %s %s", code, stdout, stderr)
 	}
@@ -102,7 +102,7 @@ func TestMutationCommandsRecoverReceiptsAndPreserveBoundIdentity(t *testing.T) {
 	if reply["conversation_id"] != sent["conversation_id"] {
 		t.Fatal("reply split conversation")
 	}
-	code, stdout, stderr = mutationInvoke(t, path, "other", "jobs", "edit", id, "--key", "foreign-edit", "--expect-revision", "2", "--status", "active")
+	code, stdout, stderr = mutationInvoke(t, path, "other", "jobs", "update", id, "--key", "foreign-edit", "--expect-revision", "2", "--status", "active")
 	if code != cli.ExitService || stdout != "" || !strings.Contains(stderr, "not_found") || strings.Contains(stderr, brief) || strings.Contains(stderr, body) {
 		t.Fatal("cross-project edit or privacy failed")
 	}
@@ -126,9 +126,9 @@ func TestMutationArgumentsFailBeforeProfileCredentialsOrNetwork(t *testing.T) {
 		{"jobs", "create", "--key", "same", "--key", "other", "--title", "Task"},
 		{"jobs", "create", "--key", "bad\nkey", "--title", "Task"},
 		{"jobs", "create", "--key", "same", "--title", " "},
-		{"jobs", "edit", "job-1", "--key", "same", "--expect-revision", "1"},
-		{"jobs", "edit", "job-1", "--key", "same", "--expect-revision", "0", "--brief", ""},
-		{"jobs", "edit", "job-1", "--key", "same", "--expect-revision", "9223372036854775807", "--brief", ""},
+		{"jobs", "update", "job-1", "--key", "same", "--expect-revision", "1"},
+		{"jobs", "update", "job-1", "--key", "same", "--expect-revision", "0", "--brief", ""},
+		{"jobs", "update", "job-1", "--key", "same", "--expect-revision", "9223372036854775807", "--brief", ""},
 		{"inbox", "send", "--key", "same", "--to", "worker-1", "--body", " "},
 		{"inbox", "send", "--key", "same", "--to", "../worker", "--body", "Hello"},
 		{"inbox", "send", "--key", "same", "--to", "worker-1", "--body", string([]byte{0xff})},
@@ -139,9 +139,9 @@ func TestMutationArgumentsFailBeforeProfileCredentialsOrNetwork(t *testing.T) {
 	}
 }
 
-func TestProgressFileCommitsOneCombinedEditAndRejectsInvalidInputLocally(t *testing.T) {
+func TestJobUpdateCommitsOneCombinedEditAndRejectsInvalidInputLocally(t *testing.T) {
 	f := setupServiceFixture(t)
-	project := f.project(t, "progress-file")
+	project := f.project(t, "combined-progress")
 	worker := f.worker(t, project, "Builder")
 	service := httptest.NewServer(f.handler)
 	defer service.Close()
@@ -149,12 +149,7 @@ func TestProgressFileCommitsOneCombinedEditAndRejectsInvalidInputLocally(t *test
 	created := mutationSuccess(t, profiles, "owner", "jobs", "create", "--key", "create", "--title", "Task")
 	job := created["id"].(string)
 	brief, summary, next := strings.Repeat("b", 24<<10), strings.Repeat("s", 6<<10), strings.Repeat("n", 6<<10)
-	progress := encode(t, map[string]any{"summary": summary, "next": next})
-	path := filepath.Join(t.TempDir(), "progress.json")
-	if err := os.WriteFile(path, progress, 0600); err != nil {
-		t.Fatal(err)
-	}
-	args := []string{"jobs", "edit", job, "--key", "combined", "--expect-revision", "1", "--brief", brief, "--progress-file", path}
+	args := []string{"jobs", "update", job, "--key", "combined", "--expect-revision", "1", "--brief", brief, "--progress", summary, "--next", next}
 	for range 2 {
 		if receipt := mutationSuccess(t, profiles, "owner", args...); receipt["revision"] != float64(2) || receipt["outcome"] != "updated" {
 			t.Fatal("combined edit did not retain one finished revision")
@@ -170,12 +165,10 @@ func TestProgressFileCommitsOneCombinedEditAndRejectsInvalidInputLocally(t *test
 		t.Helper()
 		failure(t, append([]string{"--profiles-file", "/missing/private-profile.json"}, args...), nil, cli.ExitUsage, "invalid_arguments")
 	}
-	usage(append(append([]string(nil), args...), "--progress", "{}")...)
-	for _, data := range [][]byte{[]byte(`{"summary":null}`), bytes.Repeat([]byte(" "), (128<<10)+1)} {
-		if err := os.WriteFile(path, data, 0600); err != nil {
-			t.Fatal(err)
-		}
-		usage(args...)
+	usage(append(append([]string(nil), args...), "--progress", "duplicate")...)
+	base := []string{"jobs", "update", job, "--key", "invalid", "--expect-revision", "2"}
+	for _, invalid := range []string{"bad\x00", strings.Repeat("s", (8<<10)+1)} {
+		usage(append(append([]string(nil), base...), "--progress", invalid)...)
 	}
 }
 
@@ -280,7 +273,7 @@ func TestMutationFreeformValuesPreserveLeadingDashes(t *testing.T) {
 					t.Fatal("create changed freeform value bytes")
 				}
 				title, brief := value.title+" edited", value.brief+"\n--literal-after-edit"
-				args = []string{"jobs", "edit", jobID, "--key", key + "-edit", "--expect-revision", "1"}
+				args = []string{"jobs", "update", jobID, "--key", key + "-edit", "--expect-revision", "1"}
 				args = append(args, option("--title", title)...)
 				args = append(args, option("--brief", brief)...)
 				mutationSuccess(t, path, "sender", args...)

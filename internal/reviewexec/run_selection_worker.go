@@ -172,12 +172,14 @@ func (r *runReads) ParentPull(ctx context.Context, repository, branch string) (r
 }
 
 type runChoice struct {
-	state, reason string
-	sourceReason  string
-	prefix        []SourcePlan
-	terminalTimes map[int64]string
-	number        int64
-	head          string
+	selectionOrder         []int64
+	automaticBasisRevision int64
+	state, reason          string
+	sourceReason           string
+	prefix                 []SourcePlan
+	terminalTimes          map[int64]string
+	number                 int64
+	head                   string
 }
 
 // retryRunSelectionLocal retains completed source reads while only retrying
@@ -189,6 +191,9 @@ func retryRunSelectionLocal(ctx context.Context, local func() error) error {
 			return err
 		}
 		err := local()
+		if automaticProjectRefused(err) {
+			return err
+		}
 		var failure *core.Error
 		if !errors.As(err, &failure) || failure.Code != "overloaded" {
 			return err
@@ -230,6 +235,26 @@ func (e *Engine) chooseRunWithSourceBudget(ctx context.Context, r Run, repo int6
 	if len(c.Queue) == 0 {
 		return runChoice{state: "empty", reason: "queue_complete"}, nil
 	}
+	choice := runChoice{state: "empty", reason: "queue_complete"}
+	sourceFailure := func(reason string) runChoice {
+		choice.state, choice.reason, choice.sourceReason = "held", reason, reason
+		return choice
+	}
+	queue := c.Queue
+	if err := retryRunSelectionRead(ctx, func() error {
+		return e.readAdmission(ctx, func(ctx context.Context, tx *sql.Tx) error {
+			var err error
+			choice.automaticBasisRevision, err = retainedAutomaticBasisRevision(ctx, tx, r)
+			if err != nil {
+				return err
+			}
+			queue, err = orderedConfiguredQueue(ctx, tx, r.ProjectID, c)
+			return err
+		})
+	}); err != nil {
+		return runChoice{}, err
+	}
+	choice.selectionOrder = slices.Clone(queue)
 	reads := &runReads{reader: reader, repos: map[int64]reviewprovider.Repository{}, pulls: map[string]map[int64]reviewprovider.Pull{}}
 	source := runSourceBudget{remaining: sourceBudget}
 	var repository reviewprovider.Repository
@@ -239,17 +264,11 @@ func (e *Engine) chooseRunWithSourceBudget(ctx context.Context, r Run, repo int6
 		return err
 	})
 	if err != nil {
-		return runChoice{state: "held", reason: runReason(err), sourceReason: runReason(err)}, nil
+		return sourceFailure(runReason(err)), nil
 	}
 	if repository.ID != repo || !repositoryPattern(repository.FullName) || repository.DefaultBranch == "" {
-		return runChoice{state: "held", reason: "repository_changed", sourceReason: "repository_changed"}, nil
+		return sourceFailure("repository_changed"), nil
 	}
-	choice := runChoice{state: "empty", reason: "queue_complete"}
-	sourceFailure := func(reason string) runChoice {
-		choice.state, choice.reason, choice.sourceReason = "held", reason, reason
-		return choice
-	}
-	queue := c.Queue
 	if index := slices.Index(queue, r.ExpectedPullNumber); index >= 0 {
 		queue = queue[:index+1]
 	}
@@ -423,7 +442,12 @@ func (e *Engine) StartReviewRuns(ctx context.Context, readers map[string]TargetR
 					if workerCtx.Err() != nil {
 						return
 					}
-					worked, err := e.runNext(workerCtx, owned)
+					generated, err := e.coordinateAutomaticHosted(workerCtx, owned)
+					var worked bool
+					if err == nil {
+						worked, err = e.runNext(workerCtx, owned)
+					}
+					worked = worked || generated
 					if err != nil {
 						if workerCtx.Err() != nil {
 							return
@@ -454,6 +478,18 @@ func (e *Engine) StartReviewRuns(ctx context.Context, readers map[string]TargetR
 	}()
 	return done, nil
 }
+
+// A queued automatic Hosted selection has already consumed its planning basis.
+// A busy lane delays that same selection, rather than holding it permanently.
+func isAutomaticHostedSelection(ctx context.Context, tx *sql.Tx, r Run) (bool, error) {
+	if r.Channel != "hosted" {
+		return false, nil
+	}
+	var automatic bool
+	err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM review_automatic_selections WHERE project_id=? AND selection_id=?)`, r.ProjectID, r.ID).Scan(&automatic)
+	return automatic, err
+}
+
 func (e *Engine) runNext(ctx context.Context, readers map[string]TargetReader) (bool, error) {
 	var selected *Run
 	var configuration Configuration
@@ -472,6 +508,10 @@ func (e *Engine) runNext(ctx context.Context, readers map[string]TargetReader) (
  WHERE s.state='queued'
  AND (SELECT count(*) FROM review_operations WHERE state IN ('queued','preparing','posting','active','uncertain'))<?
  AND (SELECT count(*) FROM review_operations o WHERE o.project_id=s.project_id AND o.state IN ('queued','preparing','posting','active','uncertain'))<?
+ AND NOT (s.channel='hosted'
+   AND EXISTS(SELECT 1 FROM review_automatic_selections a WHERE a.project_id=s.project_id AND a.selection_id=s.id)
+   AND EXISTS(SELECT 1 FROM review_operations o WHERE o.project_id=s.project_id AND o.channel='hosted'
+       AND o.state IN ('queued','preparing','posting','active','uncertain')))
  ORDER BY s.created_at,s.id LIMIT 1`, requestGlobalCapacity, requestProjectCapacity).Scan(&project, &id, &expected)
 			if errors.Is(err, sql.ErrNoRows) {
 				return nil
@@ -500,6 +540,13 @@ func (e *Engine) runNext(ctx context.Context, readers map[string]TargetReader) (
 			}
 			if reason == "" && readers[configuration.CapabilityID] == nil {
 				reason = "source_reader_unavailable"
+			}
+			// Recheck inside the writer in case the lane changed since discovery.
+			if reason == "review_inflight" {
+				automatic, err := isAutomaticHostedSelection(ctx, tx, r)
+				if err != nil || automatic {
+					return err
+				}
 			}
 			changed = r.ID
 			if reason != "" {
@@ -532,15 +579,65 @@ func (e *Engine) runNext(ctx context.Context, readers map[string]TargetReader) (
 		return true, nil
 	}
 	if readErr != nil {
+		if automaticProjectRefused(readErr) {
+			changed, err := e.holdRetainedFront(ctx, r)
+			if err == nil && changed {
+				e.notifyOperation(r.ID)
+			}
+			return true, err
+		}
+		var failure *core.Error
+		if errors.As(readErr, &failure) && failure.Code == "local_read_unavailable" {
+			// The basis read exhausted its bounded budget before producing a
+			// usable snapshot. Retry only this exact claimed selection.
+			return false, e.requeueClaimedRun(ctx, r) // ordinary idle delay under contention
+		}
 		return true, readErr
 	}
 	return e.finishRunChoice(ctx, r, repo, metadataPins, choice)
 }
 
+// Reset only the exact claim that could not finish. A different revision
+// may have settled or been cancelled independently and must stay untouched.
+func (e *Engine) requeueClaimedRun(ctx context.Context, r Run) error {
+	return retryRunSelectionLocal(ctx, func() error {
+		return e.store.BackgroundWrite(ctx, func(ctx context.Context, tx *sql.Tx) error {
+			current, err := readRun(ctx, tx, r.ProjectID, r.ID)
+			if err != nil || current.State != "selecting" || current.Revision != r.Revision {
+				return err
+			}
+			return updateRun(ctx, tx, current, "queued", "", "")
+		})
+	})
+}
+
+// Keep this malformed project held without stopping independent projects.
+// Ordinary query and transaction errors still propagate.
+func (e *Engine) holdRetainedFront(ctx context.Context, r Run) (bool, error) {
+	changed := false
+	err := retryRunSelectionLocal(ctx, func() error {
+		changed = false
+		return e.store.BackgroundWrite(ctx, func(ctx context.Context, tx *sql.Tx) error {
+			current, err := readRun(ctx, tx, r.ProjectID, r.ID)
+			if err != nil || current.State != r.State || current.Revision != r.Revision {
+				return err
+			}
+			if err := updateRun(ctx, tx, current, "held", "retained_front_unavailable", ""); err != nil {
+				return err
+			}
+			changed = true
+			return nil
+		})
+	})
+	return changed && err == nil, err
+}
+
 // finishRunChoice validates and records a source selection in one local write.
 func (e *Engine) finishRunChoice(ctx context.Context, r Run, repo int64, metadataPins map[int64]reviews.SourceMetadataPin, choice runChoice) (bool, error) {
+	requeueAfterRollback := false
 	err := retryRunSelectionLocal(ctx, func() error {
-		return e.store.BackgroundWrite(ctx, func(ctx context.Context, tx *sql.Tx) error {
+		frontReadFailed := false
+		err := e.store.BackgroundWrite(ctx, func(ctx context.Context, tx *sql.Tx) (resultErr error) {
 			current, err := readRun(ctx, tx, r.ProjectID, r.ID)
 			if err != nil {
 				return err
@@ -555,8 +652,112 @@ func (e *Engine) finishRunChoice(ctx context.Context, r Run, repo int64, metadat
 			if reason == "" && nowRepo != repo {
 				reason = "repository_changed"
 			}
+			if reason == "review_inflight" {
+				automatic, err := isAutomaticHostedSelection(ctx, tx, current)
+				if err != nil {
+					return err
+				}
+				if automatic {
+					return updateRun(ctx, tx, current, "queued", "", "")
+				}
+			}
 			if reason != "" {
 				return updateRun(ctx, tx, current, "held", reason, "")
+			}
+			if choice.automaticBasisRevision > 0 {
+				revised, err := retainedAutomaticBasisRevision(ctx, tx, r)
+				if err != nil {
+					return err
+				}
+				if revised != choice.automaticBasisRevision {
+					return updateRun(ctx, tx, current, "held", "selection_changed", "")
+				}
+			}
+			if choice.selectionOrder != nil {
+				ordered, err := orderedConfiguredQueue(ctx, tx, r.ProjectID, c)
+				if err != nil {
+					return err
+				}
+				if !slices.Equal(ordered, choice.selectionOrder) {
+					return updateRun(ctx, tx, current, "held", "selection_changed", "")
+				}
+			}
+			defer func() {
+				if resultErr != nil {
+					return
+				}
+				revised, err := retainedAutomaticBasisRevision(ctx, tx, r)
+				if err != nil {
+					resultErr = err
+					return
+				}
+				if revised == 0 || revised != choice.automaticBasisRevision {
+					return
+				}
+				var pull int64
+				var state, reason string
+				if err := tx.QueryRowContext(ctx, `SELECT COALESCE(o.pull_number,0),s.state,s.reason FROM review_selections s LEFT JOIN review_operations o ON o.id=s.operation_id WHERE s.id=? AND s.project_id=?`, r.ID, r.ProjectID).Scan(&pull, &state, &reason); err != nil {
+					resultErr = err
+					return
+				}
+				if state != "queued" && reason != "selection_changed" {
+					// A source or local read failure did not evaluate any newly eligible work.
+					// Keep its hold on the accepted basis without settling a newer one.
+					acceptedOnly := pull == 0 && (reason == "repository_changed" || reason == "local_read_unavailable" || choice.sourceReason != "")
+					resultErr = e.settleAutomaticBasis(ctx, tx, r, pull, acceptedOnly)
+				}
+			}()
+			if choice.state == "held" {
+				for _, plan := range choice.prefix {
+					if choice.sourceReason == "" && plan.SourceReason == "" {
+						continue
+					}
+					pin, known := metadataPins[plan.Pull.Number]
+					if !known {
+						continue
+					}
+					_, continuous, sameDisplay, err := reviews.CheckSourceMetadataPin(ctx, tx, pin)
+					if err != nil {
+						return err
+					}
+					if !continuous || !sameDisplay {
+						return updateRun(ctx, tx, current, "held", "selection_changed", "")
+					}
+				}
+			}
+			// The winner and every earlier verified source decision must
+			// still describe the acquired prefix before publishing it.
+			if choice.state == "selected" && choice.automaticBasisRevision > 0 {
+				for _, plan := range choice.prefix {
+					pin, known := metadataPins[plan.Pull.Number]
+					if !known {
+						// A missing acquisition pin is meaningful only when the
+						// native projection was read. A newly projected predecessor
+						// requires a fresh ordinary selection before publication.
+						if metadataPins != nil && plan.Pull.Number != choice.number {
+							currentPins, err := reviews.PinSourceMetadata(ctx, tx, current.ProjectID, []int64{plan.Pull.Number})
+							if err != nil {
+								return err
+							}
+							if len(currentPins) != 0 {
+								return updateRun(ctx, tx, current, "held", "selection_changed", "")
+							}
+						}
+						continue
+					}
+					currentPin, continuous, sameDisplay, err := reviews.CheckSourceMetadataPin(ctx, tx, pin)
+					if err != nil {
+						return err
+					}
+					// A title edit cannot make a draft predecessor eligible. Leave the
+					// display publication guard unchanged so it keeps the fresher title.
+					if !sameDisplay && plan.SourceReason == "pull_draft" {
+						sameDisplay = pin.SameDisplayExceptTitle(currentPin)
+					}
+					if !continuous || (plan.Pull.Number != choice.number && plan.SourceReason != "" && !sameDisplay) {
+						return updateRun(ctx, tx, current, "held", "selection_changed", "")
+					}
+				}
 			}
 			if err = publishSourcePlans(ctx, tx, core.Scope{ProjectID: current.ProjectID, PrincipalID: current.ActorID, WorkerID: current.WorkerID}, repo, metadataPins, choice.prefix, choice.terminalTimes); err != nil {
 				return err
@@ -573,6 +774,7 @@ func (e *Engine) finishRunChoice(ctx context.Context, r Run, repo int64, metadat
 					// facts rather than dispatch directly from this recheck.
 					_, reason, err := e.runFront(ctx, tx, current, repo, choice.prefix)
 					if err != nil {
+						frontReadFailed = true
 						return err
 					}
 					if reason != choice.reason {
@@ -583,9 +785,15 @@ func (e *Engine) finishRunChoice(ctx context.Context, r Run, repo int64, metadat
 			}
 			front, reason, err := e.runFront(ctx, tx, current, repo, choice.prefix)
 			if err != nil {
+				frontReadFailed = true
 				return err
 			}
 			if reason != "" {
+				if choice.state == "selected" && choice.automaticBasisRevision > 0 && len(choice.prefix) < len(choice.selectionOrder) {
+					// The winner no longer qualifies. We have not read the
+					// rest of this queue, so do not consume the newer front.
+					return updateRun(ctx, tx, current, "held", "selection_changed", "")
+				}
 				return updateRun(ctx, tx, current, "held", reason, "")
 			}
 			if front != choice.number {
@@ -596,6 +804,21 @@ func (e *Engine) finishRunChoice(ctx context.Context, r Run, repo int64, metadat
 			}
 			if !slices.Contains(c.Queue, choice.number) {
 				return updateRun(ctx, tx, current, "held", "configuration_changed", "")
+			}
+			if choice.automaticBasisRevision > 0 {
+				for _, plan := range choice.prefix {
+					if plan.Pull.Number != choice.number {
+						continue
+					}
+					matched, err := automaticSourceProjectionMatches(ctx, tx, r.ProjectID, plan)
+					if err != nil {
+						return err
+					}
+					if !matched {
+						return updateRun(ctx, tx, current, "held", "selection_changed", "")
+					}
+					break
+				}
 			}
 			// This scope is trusted attribution only, following the current checks above.
 			attribution := core.Scope{ProjectID: current.ProjectID, PrincipalID: current.ActorID, WorkerID: current.WorkerID}
@@ -625,9 +848,53 @@ func (e *Engine) finishRunChoice(ctx context.Context, r Run, repo int64, metadat
 			if _, err = tx.ExecContext(ctx, `RELEASE review_selection_child`); err != nil {
 				return err
 			}
-			return updateRun(ctx, tx, current, "selected", "", receipt.ID)
+			continuation, err := continuationForSelection(ctx, tx, current.ProjectID, current.ID)
+			if err != nil {
+				return err
+			}
+			if continuation != nil {
+				result, err := tx.ExecContext(ctx, `UPDATE review_hosted_continuations SET child_operation=? WHERE project_id=? AND child_selection=? AND child_operation IS NULL`, receipt.ID, current.ProjectID, current.ID)
+				if err != nil {
+					return err
+				}
+				changed, err := result.RowsAffected()
+				if err != nil {
+					return err
+				}
+				if changed != 1 {
+					return conflict()
+				}
+			}
+			if err := updateRun(ctx, tx, current, "selected", "", receipt.ID); err != nil {
+				return err
+			}
+
+			return nil
 		})
+		// The callback returned before enqueueing a child, and BackgroundWrite
+		// has rolled back. Do not retry this stale selection on overload.
+		// Admission and commit errors do not set frontReadFailed.
+		var storageFailure *core.Error
+		if err != nil && frontReadFailed && !automaticProjectRefused(err) &&
+			errors.As(core.NormalizeStorageError(err), &storageFailure) && storageFailure.Code == "overloaded" {
+			requeueAfterRollback = true
+			return nil
+		}
+		return err
 	})
+	if requeueAfterRollback {
+		if err := ctx.Err(); err != nil {
+			return true, err
+		}
+		return false, e.requeueClaimedRun(ctx, r)
+	}
+	if automaticProjectRefused(err) {
+		changed, holdErr := e.holdRetainedFront(ctx, r)
+		if !changed {
+			return true, holdErr
+		}
+		err = holdErr
+	}
 	if err == nil {
 		e.notifyOperation(r.ID)
 		select {

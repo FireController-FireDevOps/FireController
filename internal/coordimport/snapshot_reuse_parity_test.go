@@ -70,7 +70,27 @@ func TestSnapshotReuseValidCorruptAndCancellationParity(t *testing.T) {
 		{"job-original", "UPDATE job_history SET state_json='{}' WHERE revision=1", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			tx, err := f.store.DB().BeginTx(t.Context(), nil)
+			db := f.store.DB()
+			if tc.valid {
+				var ordinal int
+				var name, path string
+				if err := db.QueryRowContext(t.Context(), "PRAGMA database_list").Scan(&ordinal, &name, &path); err != nil || name != "main" || path == "" {
+					t.Fatal("cannot locate private synthetic snapshot", name, err)
+				}
+				dsn, err := fixturestore.ExistingDatabaseURI(path)
+				if err != nil {
+					t.Fatal("resolve private synthetic snapshot", err)
+				}
+				if !strings.HasSuffix(dsn, "?mode=rw") {
+					t.Fatal("unexpected snapshot URI mode")
+				}
+				db, err = sql.Open("sqlite", strings.TrimSuffix(dsn, "?mode=rw")+"?mode=ro")
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer db.Close()
+			}
+			tx, err := db.BeginTx(t.Context(), nil)
 			if err != nil {
 				t.Fatal(err)
 			}

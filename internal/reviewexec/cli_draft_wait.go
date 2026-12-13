@@ -88,8 +88,18 @@ func (e *Engine) checkCLIDraft(ctx context.Context, o Operation, drivers map[str
 		if current.State != "queued" || current.Revision != o.Revision {
 			return conflict()
 		}
-		if err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM review_selections WHERE project_id=? AND operation_id=?)`, o.ProjectID, o.ID).Scan(&selected); err != nil || selected {
+		if err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM review_selections WHERE project_id=? AND operation_id=?)`, o.ProjectID, o.ID).Scan(&selected); err != nil {
 			return err
+		}
+		if !selected {
+			automatic, err := automaticOperationSelection(ctx, tx, current)
+			if err != nil {
+				return err
+			}
+			selected = automatic != ""
+		}
+		if selected && !waiting {
+			return nil
 		}
 		execution, err = e.currentExecutionContext(ctx, tx, current)
 		return err
@@ -110,7 +120,7 @@ func (e *Engine) checkCLIDraft(ctx context.Context, o Operation, drivers map[str
 		}
 		return false, false, false, err
 	}
-	if selected {
+	if selected && !waiting {
 		return true, false, false, nil
 	}
 	registered := drivers[execution.Configuration.CapabilityID]
@@ -142,7 +152,7 @@ func (e *Engine) checkCLIDraft(ctx context.Context, o Operation, drivers map[str
 		return true, false, true, nil
 	}
 	if !e.claimDraftProbe(o.ID) {
-		return false, false, true, nil
+		return false, false, !selected, nil
 	}
 	readCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
@@ -151,31 +161,31 @@ func (e *Engine) checkCLIDraft(ctx context.Context, o Operation, drivers map[str
 		// claimDraftProbe bounds these diagnostics to one probe per operation
 		// every 30 seconds. Never log provider bodies or credential details.
 		slog.WarnContext(readCtx, "CLI draft source probe failed", "operation_id", o.ID, "provider_operation", "repository", "reason", lifecycleErrorCode(err))
-		return false, false, true, nil
+		return false, false, !selected, nil
 	}
 	if repo.ID != execution.RepositoryID || !repository.MatchString(repo.FullName) {
-		return false, false, true, e.recordCLIDraftDecision(ctx, o, "repository_changed")
+		return false, false, !selected, e.recordCLIDraftDecision(ctx, o, "repository_changed")
 	}
 	pull, err := reader.Pull(readCtx, repo.FullName, o.PullNumber)
 	if err != nil {
 		slog.WarnContext(readCtx, "CLI draft source probe failed", "operation_id", o.ID, "provider_operation", "pull", "reason", lifecycleErrorCode(err))
-		return false, false, true, nil
+		return false, false, !selected, nil
 	}
 	if !sameTarget(pull, execution.RepositoryID, o.PullNumber) || pull.HeadSHA != o.HeadSHA || pull.State != "open" || pull.Merged {
 		reason := "target_changed"
 		if obsolete := obsoleteTargetReason(pull, execution.RepositoryID, o.PullNumber, o.HeadSHA); obsolete != "" {
 			reason = obsolete
 		}
-		return false, false, true, e.recordCLIDraftDecision(ctx, o, reason)
+		return false, false, !selected, e.recordCLIDraftDecision(ctx, o, reason)
 	}
 	if pull.IsDraft == nil {
 		slog.WarnContext(readCtx, "CLI draft source probe failed", "operation_id", o.ID, "provider_operation", "pull", "reason", "draft_state_unknown")
-		return false, false, true, nil
+		return false, false, !selected, nil
 	}
 	if *pull.IsDraft {
 		return false, false, false, nil
 	}
-	return true, true, true, nil
+	return true, true, !selected, nil
 }
 
 func (e *Engine) recordCLIDraftDecision(ctx context.Context, o Operation, reason string) error {
@@ -251,5 +261,76 @@ func historicalCLIDraftOperation(ctx context.Context, q EvidenceQuery, o Operati
 	if err == nil && record.Observation.Remaining <= 0 {
 		return Operation{}, false, waitUnavailable()
 	}
+	return o, true, nil
+}
+
+func historicalUnusedPreparationOperation(ctx context.Context, q EvidenceQuery, o Operation, a Attempt) (Operation, bool, error) {
+	var reason string
+	if err := q.QueryRowContext(ctx, `SELECT reason FROM review_execution_transitions WHERE attempt_id=? AND revision=?`, a.ID, a.Revision).Scan(&reason); err != nil {
+		return Operation{}, false, err
+	}
+	stopped := reason == "supervisor_stopping"
+	if reason == cliDraftWait {
+		return historicalCLIDraftOperation(ctx, q, o, a)
+	}
+	transient := transientCLISourceReason(reason) && o.Channel == "cli"
+	gated := reason == sourceGateReason
+	if !gated && !transient && !stopped && reason != "pull_scheduling_paused" && reason != "automation_authorization_changed" {
+		return Operation{}, false, nil
+	}
+	expectedState := "held"
+	if stopped {
+		expectedState = "cancelled"
+	}
+	if a.OperationID != o.ID || a.ProjectID != o.ProjectID || a.ID == o.AttemptID || a.State != expectedState || a.Revision != 2 || a.Anchor != nil || a.Intent != "" || a.ExternalID != "" {
+		return Operation{}, false, waitUnavailable()
+	}
+	if transient || stopped {
+		root := o.ID
+		lineage, err := readIntentLineage(ctx, q, o.ProjectID, o.ID)
+		if err != nil {
+			return Operation{}, false, err
+		}
+		if lineage != nil {
+			root = lineage.RootOperationID
+		}
+		var automatic bool
+		if err := q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM review_selections s
+			JOIN review_automatic_selections r ON r.selection_id=s.id AND r.project_id=s.project_id
+			WHERE s.operation_id=? AND s.project_id=? AND s.channel=? AND s.state='selected')`, root, o.ProjectID, o.Channel).Scan(&automatic); err != nil {
+			return Operation{}, false, err
+		}
+		if !automatic {
+			return Operation{}, false, waitUnavailable()
+		}
+	}
+	var startedAt, heldAt string
+	var occupied bool
+	err := q.QueryRowContext(ctx, `SELECT first.created_at, last.created_at,
+		EXISTS(SELECT 1 FROM review_execution_transitions WHERE attempt_id=first.attempt_id AND revision NOT IN (1,2))
+		OR EXISTS(SELECT 1 FROM review_execution_reservations WHERE attempt_id=first.attempt_id)
+		OR EXISTS(SELECT 1 FROM review_execution_evidence WHERE attempt_id=first.attempt_id)
+		OR (? AND (EXISTS(SELECT 1 FROM review_cli_preflight WHERE attempt_id=first.attempt_id)
+        OR EXISTS(SELECT 1 FROM review_hosted_preflight WHERE attempt_id=first.attempt_id)
+        OR EXISTS(SELECT 1 FROM review_hosted_allowance_queries WHERE attempt_id=first.attempt_id)
+        OR EXISTS(SELECT 1 FROM review_hosted_observations WHERE attempt_id=first.attempt_id)))
+		FROM review_execution_transitions first
+		JOIN review_execution_transitions last ON last.attempt_id=first.attempt_id AND last.revision=2
+		WHERE first.attempt_id=? AND first.revision=1 AND first.state='preparing' AND first.reason='preparing'
+		AND last.state=? AND first.external_id='' AND last.external_id=''`, transient || stopped, a.ID, a.State).Scan(&startedAt, &heldAt, &occupied)
+	if err != nil {
+		return Operation{}, false, err
+	}
+	started, validStart := attemptRecordedTime(startedAt)
+	held, validHold := attemptRecordedTime(heldAt)
+	if occupied || !validStart || !validHold || held.Before(started) {
+		return Operation{}, false, waitUnavailable()
+	}
+	if gated {
+		if err := validateUnusedSourceGateFacts(ctx, q, a.ID); err != nil {
+			return Operation{}, false, err
+		}
+	}
+	o.AttemptID, o.State, o.Reason, o.Wait = a.ID, a.State, reason, nil
 	return o, true, nil
 }

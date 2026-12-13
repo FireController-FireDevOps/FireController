@@ -204,14 +204,42 @@ func TestBackupScheduleFailureKeepsReadinessAndRestartDisables(t *testing.T) {
 	select {
 	case <-stdout.ready:
 	case code := <-done:
-		t.Fatalf("schedule prevented serving code=%d diagnostics=%s", code, stderr.String())
+		t.Fatalf("schedule prevented serving code=%d", code)
 	case <-time.After(10 * time.Second):
 		t.Fatal("startup deadline")
 	}
-	select {
-	case <-stderr.ready:
-	case <-time.After(10 * time.Second):
-		t.Fatal("missing managed destination failure")
+	hasBackupFailure := func(final bool) bool {
+		t.Helper()
+		snapshot := stderr.String()
+		lines := strings.Split(snapshot, "\n")
+		if final && lines[len(lines)-1] != "" {
+			t.Fatal("incomplete daemon diagnostic")
+		}
+		found := false
+		for _, line := range lines[:len(lines)-1] {
+			var diagnostic struct {
+				Error struct {
+					Code string `json:"code"`
+				} `json:"error"`
+			}
+			if json.Unmarshal([]byte(line), &diagnostic) != nil || diagnostic.Error.Code == "" ||
+				strings.Contains(line, destination) || strings.Contains(line, source) {
+				t.Fatal("attempt diagnostic reflected paths or invalid JSON")
+			}
+			found = found || diagnostic.Error.Code == "backup_unavailable"
+		}
+		return found
+	}
+	timer := time.NewTimer(10 * time.Second)
+	defer timer.Stop()
+	poll := time.NewTicker(10 * time.Millisecond)
+	defer poll.Stop()
+	for !hasBackupFailure(false) {
+		select {
+		case <-poll.C:
+		case <-timer.C:
+			t.Fatal("missing managed destination failure")
+		}
 	}
 	var started map[string]string
 	if err := json.Unmarshal([]byte(stdout.String()), &started); err != nil {
@@ -231,17 +259,18 @@ func TestBackupScheduleFailureKeepsReadinessAndRestartDisables(t *testing.T) {
 	if response.StatusCode != http.StatusOK {
 		t.Fatal("attempt failure stopped readiness")
 	}
-	if !json.Valid([]byte(stderr.String())) || strings.Contains(stderr.String(), destination) || strings.Contains(stderr.String(), source) {
-		t.Fatal("attempt diagnostic reflected paths or invalid JSON")
-	}
+
 	cancel()
 	select {
 	case code := <-done:
 		if code != 0 {
-			t.Fatal("schedule cancellation failed", code, stderr.String())
+			t.Fatal("schedule cancellation failed", code)
 		}
 	case <-time.After(15 * time.Second):
 		t.Fatal("owned worker did not settle")
+	}
+	if !hasBackupFailure(true) {
+		t.Fatal("missing managed destination failure after shutdown")
 	}
 	status := runBackupResult(t, "backup-status", "--data-dir", source)
 	var facts struct {
