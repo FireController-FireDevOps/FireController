@@ -17,6 +17,12 @@ type SchemaObject struct {
 // EnsureCurrentSchema initializes an absent domain and validates the exact
 // current definitions. A previously stamped domain never runs creation SQL.
 func (s *Store) EnsureCurrentSchema(ctx context.Context, domain string, current int, objects []SchemaObject, match func(string, string) bool, validate func(context.Context, *sql.Conn) error) error {
+	return s.EnsureCurrentSchemaWithInstall(ctx, domain, current, objects, match, nil, validate)
+}
+
+// EnsureCurrentSchemaWithInstall runs install only for an absent domain, with
+// its objects already present but its version not yet committed.
+func (s *Store) EnsureCurrentSchemaWithInstall(ctx context.Context, domain string, current int, objects []SchemaObject, match func(string, string) bool, install, validate func(context.Context, *sql.Conn) error) error {
 	return s.withSchemaTransaction(ctx, func(ctx context.Context, conn *sql.Conn, checkTransaction func() error) error {
 		key := "schema:" + domain
 		version, err := readDomainSchemaVersion(ctx, conn, key, current)
@@ -38,6 +44,11 @@ func (s *Store) EnsureCurrentSchema(ctx context.Context, domain string, current 
 			for _, object := range objects {
 				if _, err := conn.ExecContext(ctx, object.SQL); err != nil {
 					return storageError(err)
+				}
+			}
+			if install != nil {
+				if err := install(ctx, conn); err != nil {
+					return NormalizeStorageError(err)
 				}
 			}
 			if _, err := conn.ExecContext(ctx, "INSERT INTO metadata(key,value) VALUES(?,?)", key, strconv.Itoa(current)); err != nil {
