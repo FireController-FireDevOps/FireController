@@ -355,9 +355,11 @@ func (m *Monitor) memoryWithCgroup(resolve func() string) finding {
 		m.memoryHigh = 0
 		return f
 	}
-	m.memoryHigh++
+	if m.memoryHigh < memoryWarnTicks {
+		m.memoryHigh++
+	}
 	if m.memoryHigh >= memoryWarnTicks {
-		f.problems = append(f.problems, observation{kind: "memory_high", severity: "warning", detail: fmt.Sprintf("Controller memory working set is %.0f%% of its limit (%d of %d MiB) for %d checks.", percent, used>>20, limit>>20, m.memoryHigh)})
+		f.problems = append(f.problems, observation{kind: "memory_high", severity: "warning", detail: fmt.Sprintf("Controller memory working set is %.0f%% of its limit (%d of %d MiB) for at least %d checks.", percent, used>>20, limit>>20, memoryWarnTicks)})
 	} else {
 		f.keep[""] = true
 	}

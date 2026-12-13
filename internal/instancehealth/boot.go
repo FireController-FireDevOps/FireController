@@ -122,6 +122,19 @@ func (b *Boot) ReportPrevious(ctx context.Context) error {
 		if recent > 1 {
 			detail += fmt.Sprintf(" %d unclean starts in the last hour.", recent)
 		}
+		// A discrete restart observation after a quiet window starts a
+		// new episode, even if no monitor ran to close the old one.
+		open, err := openIssues(ctx, tx, "unclean_restart")
+		if err != nil {
+			return err
+		}
+		for _, issue := range open {
+			if issue.Subject == "" && b.started.Sub(parse(issue.LastSeenAt)) >= uncleanResolveAfter {
+				if err := resolve(ctx, tx, issue, stamp(b.started), "cleared"); err != nil {
+					return err
+				}
+			}
+		}
 		return reconcileFindings(ctx, tx, b.started, []finding{{kind: "unclean_restart", ok: true, problems: []observation{{kind: "unclean_restart", severity: severity, detail: detail, repeat: true}}, resolveAfter: uncleanResolveAfter}})
 	})
 	if err == nil {

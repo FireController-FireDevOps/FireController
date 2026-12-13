@@ -652,3 +652,93 @@ func TestClearPushKeepsResolutionNotePrivateAndRecordsAcceptance(t *testing.T) {
 		t.Fatalf("private note or post-acceptance marker not retained: pushed=%q err=%v", pushedAt, err)
 	}
 }
+
+func TestBootStartsNewUncleanEpisodeAfterQuietWindow(t *testing.T) {
+	f := setup(t)
+	ctx := t.Context()
+	start := time.Date(2026, 12, 4, 10, 0, 0, 0, time.UTC)
+	record := func(at time.Time) *instancehealth.Boot {
+		t.Helper()
+		boot, err := instancehealth.RecordBoot(ctx, f.store, at, instancehealth.BootServing)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := boot.ReportPrevious(ctx); err != nil {
+			t.Fatal(err)
+		}
+		return boot
+	}
+	record(start)
+	record(start.Add(time.Minute))
+	key := "unclean_restart/open"
+	first := issues(t, f.store)[key]
+	within := start.Add(2 * time.Minute)
+	boot := record(within)
+	if got := issues(t, f.store)[key]; got.ID == "" || got.ID != first.ID || got.Occurrences != 2 {
+		t.Fatalf("nearby restarts did not share an episode: %+v", got)
+	}
+	if err := boot.CleanShutdown(ctx, within); err != nil {
+		t.Fatal(err)
+	}
+	record(within.Add(24*time.Hour - time.Minute))
+	record(within.Add(24 * time.Hour))
+	got := issues(t, f.store)
+	if fresh := got[key]; fresh.ID == "" || fresh.ID == first.ID || fresh.Occurrences != 1 || fresh.Reminders != 0 || fresh.NotifiedAt != "" {
+		t.Fatalf("late restart did not open a fresh episode: %+v", fresh)
+	}
+	if closed := got["unclean_restart/resolved"]; closed.ID != first.ID || closed.Occurrences != 2 {
+		t.Fatalf("old episode was not retained as resolved: %+v", closed)
+	}
+}
+
+func TestSteadyMemoryIssueUsesHourlyWriteInterval(t *testing.T) {
+	f := setup(t)
+	ctx := t.Context()
+	now := time.Date(2026, 12, 4, 10, 0, 0, 0, time.UTC)
+	dir := t.TempDir()
+	write := func(name, value string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(value), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("memory.max", "104857600")
+	write("memory.current", "94371840")
+	write("memory.stat", "anon 94371840\n")
+	m := instancehealth.New(f.store, instancehealth.Config{
+		DataDir: filepath.Join(f.dir, "unavailable-disk-sample"), CgroupDir: dir, Now: func() time.Time { return now },
+	})
+	tick := func(after time.Duration) {
+		t.Helper()
+		now = now.Add(after)
+		if err := m.Check(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for range 3 {
+		tick(5 * time.Minute)
+	}
+	key := "memory_high/open"
+	first := issues(t, f.store)[key]
+	if first.ID == "" || first.Occurrences != 1 {
+		t.Fatalf("memory episode did not open: %+v", first)
+	}
+	tick(5 * time.Minute)
+	if got := issues(t, f.store)[key]; got.ID != first.ID || got.Occurrences != 1 {
+		t.Fatalf("steady sample defeated write throttle: %+v", got)
+	}
+	tick(55 * time.Minute)
+	if got := issues(t, f.store)[key]; got.Occurrences != 2 {
+		t.Fatalf("hourly observation did not persist: %+v", got)
+	}
+	write("memory.current", "95420416")
+	tick(5 * time.Minute)
+	if got := issues(t, f.store)[key]; got.Occurrences != 3 {
+		t.Fatalf("changed measurement did not persist promptly: %+v", got)
+	}
+	write("memory.current", "52428800")
+	tick(5 * time.Minute)
+	if got := issues(t, f.store)["memory_high/resolved"]; got.ID != first.ID {
+		t.Fatalf("recovery did not resolve the existing episode: %+v", got)
+	}
+}
