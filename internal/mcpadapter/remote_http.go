@@ -262,7 +262,7 @@ func NewRemoteHandler(lifetime context.Context, store *core.Store, c RemoteConfi
 			return
 		}
 		versions := r.Header.Values("Mcp-Protocol-Version")
-		if len(versions) > 1 || len(versions) == 1 && !slices.Contains(remoteProtocolVersions, versions[0]) {
+		if len(versions) > 1 || len(versions) == 1 && versions[0] == "" {
 			core.WriteError(w, core.Fail("validation_failed", "Select a supported MCP protocol version.", http.StatusBadRequest))
 			return
 		}
@@ -369,6 +369,21 @@ func readRemoteEnvelope(w http.ResponseWriter, r *http.Request, version string) 
 		"events/list", "events/subscribe", "events/unsubscribe":
 		allowed = true
 	}
+	if version != "" && !slices.Contains(remoteProtocolVersions, version) {
+		// Qualify only an authenticated, well-formed modern-style call for
+		// negotiation. Neither an untrusted version nor selector is echoed.
+		parsed, dateErr := time.Parse(time.DateOnly, version)
+		if dateErr == nil && parsed.Format(time.DateOnly) == version &&
+			request.IsCall() && allowed && matchingMCPHeaders(r.Header, request) &&
+			matchingDeclaredProtocolVersion(version, request.Params) {
+			if !validateRemotePOSTMedia(w, r.Header) || writeRemoteEnvelopeErrorWithData(w, body, http.StatusBadRequest,
+				-32022, "Unsupported MCP protocol version.", map[string]any{"supported": remoteProtocolVersions}) {
+				return "", nil, false
+			}
+		}
+		core.WriteError(w, core.Fail("validation_failed", "Select a supported MCP protocol version.", http.StatusBadRequest))
+		return "", nil, false
+	}
 	modern := version == "2026-07-28"
 	if !allowed && (!modern || !request.IsCall()) {
 		core.WriteError(w, core.Fail("method_not_allowed", unavailable, http.StatusBadRequest))
@@ -401,52 +416,72 @@ func readRemoteEnvelope(w http.ResponseWriter, r *http.Request, version string) 
 }
 
 func writeRemoteEnvelopeError(w http.ResponseWriter, body []byte, status, code int, message string) bool {
+	return writeRemoteEnvelopeErrorWithData(w, body, status, code, message, nil)
+}
+
+func writeRemoteEnvelopeErrorWithData(w http.ResponseWriter, body []byte, status, code int, message string, data map[string]any) bool {
 	// Preserve the original JSON-RPC id's wire value.
-	var envelope struct {
-		ID json.RawMessage `json:"id"`
-	}
-	if json.Unmarshal(body, &envelope) != nil {
+	var envelope map[string]json.RawMessage
+	if json.Unmarshal(body, &envelope) != nil || len(envelope["id"]) == 0 {
 		return false
+	}
+	failure := map[string]any{"code": code, "message": message}
+	if data != nil {
+		failure["data"] = data
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(map[string]any{
 		"jsonrpc": "2.0",
-		"id":      envelope.ID,
-		"error":   &jsonrpc.Error{Code: int64(code), Message: message},
+		"id":      envelope["id"],
+		"error":   failure,
 	})
 	return true
 }
 
-// Leave omitted metadata to the negotiated protocol and SDK. Refuse only
-// an explicit disagreement here, without echoing either private value.
-func conflictingProtocolVersion(header string, raw json.RawMessage) bool {
-	var params struct {
-		Meta map[string]json.RawMessage `json:"_meta"`
+// Match the SDK's case-sensitive object keys, not encoding/json's struct
+// field matching. Omitted metadata remains valid for legacy requests.
+func remoteDeclaredProtocolVersion(raw json.RawMessage) (string, bool, error) {
+	var params map[string]json.RawMessage
+	if len(raw) == 0 {
+		return "", false, nil
 	}
-	if json.Unmarshal(raw, &params) != nil {
-		return false
+	if err := json.Unmarshal(raw, &params); err != nil {
+		return "", false, err
+	}
+	metadata, present := params["_meta"]
+	if !present {
+		return "", false, nil
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(metadata, &fields); err != nil {
+		return "", false, err
+	}
+	value, present := fields[mcp.MetaKeyProtocolVersion]
+	if !present {
+		return "", false, nil
 	}
 	var version string
-	return json.Unmarshal(params.Meta[mcp.MetaKeyProtocolVersion], &version) == nil &&
-		version != "" && version != header
+	err := json.Unmarshal(value, &version)
+	return version, true, err
+}
+
+func conflictingProtocolVersion(header string, raw json.RawMessage) bool {
+	version, present, err := remoteDeclaredProtocolVersion(raw)
+	return err != nil || present && version != header
+}
+
+func matchingDeclaredProtocolVersion(header string, raw json.RawMessage) bool {
+	version, present, err := remoteDeclaredProtocolVersion(raw)
+	return err == nil && present && version != "" && version == header
 }
 
 // Events are handled before the SDK, so mirror its modern protocol-envelope
 // selection here instead of letting an older header choose the legacy path.
 func matchingEventProtocolVersion(header string, raw json.RawMessage) bool {
-	var params struct {
-		Meta map[string]json.RawMessage `json:"_meta"`
-	}
-	if len(raw) > 0 && json.Unmarshal(raw, &params) != nil {
-		return false
-	}
-	body, present := params.Meta[mcp.MetaKeyProtocolVersion]
-	if !present {
-		return header != "2026-07-28"
-	}
-	var declared string
-	return json.Unmarshal(body, &declared) == nil && declared != "" && declared == header
+	version, present, err := remoteDeclaredProtocolVersion(raw)
+	return err == nil && (!present && header != "2026-07-28" ||
+		present && version != "" && version == header)
 }
 
 // Events bypass the SDK dispatcher but use the same stateless HTTP media
