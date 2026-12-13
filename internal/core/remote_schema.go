@@ -8,7 +8,8 @@ import (
 )
 
 const OAuthDomain = "oauth"
-const RemoteSchemaVersion = 1
+const RemoteSchemaVersion = 1 // OAuth only
+const ConnectorEventsSchemaVersion = 2
 
 var oauthSchema = []SchemaObject{
 	{Type: "table", Name: "oauth_clients", Table: "oauth_clients", SQL: `CREATE TABLE oauth_clients(client_id TEXT PRIMARY KEY,secret_sha256 TEXT NOT NULL,auth_method TEXT NOT NULL CHECK(auth_method IN('none','client_secret_post','client_secret_basic')),client_name TEXT NOT NULL,redirect_uris_json TEXT NOT NULL,created_at TEXT NOT NULL)`},
@@ -21,6 +22,7 @@ var oauthSchema = []SchemaObject{
 var connectorEventsSchema = []SchemaObject{
 	{Type: "table", Name: "connector_event_subscriptions", Table: "connector_event_subscriptions", SQL: `CREATE TABLE connector_event_subscriptions(
  id TEXT PRIMARY KEY,
+ creation_id TEXT NOT NULL UNIQUE CHECK (creation_id <> ''),
  credential_id TEXT NOT NULL REFERENCES credentials(id),
  project_id TEXT NOT NULL,
  worker_id TEXT NOT NULL,
@@ -46,7 +48,7 @@ func (s *Store) EnsureOAuthSchema(ctx context.Context) error {
 }
 
 func (s *Store) EnsureConnectorEventsSchema(ctx context.Context) error {
-	return s.EnsureCurrentSchema(ctx, ConnectorEventsDomain, RemoteSchemaVersion, connectorEventsSchema, remoteSchemaMatch, nil)
+	return s.EnsureCurrentSchema(ctx, ConnectorEventsDomain, ConnectorEventsSchemaVersion, connectorEventsSchema, remoteSchemaMatch, nil)
 }
 
 // OAuthSchemaInstalled distinguishes an entirely absent optional domain from

@@ -12,14 +12,9 @@ import (
 	"unicode/utf8"
 )
 
-// Watched branches are the branches of a project's repository whose CI the
-// instance health monitor watches: a red head opens a branch_ci_failed issue
-// for the operators. The project manager picks them at project setup and can
-// replace them later; nothing is added automatically. See
-// docs/instance-health.md#watched-branch-ci.
-
-// MaxWatchedBranches bounds one project's list; each costs a few GitHub
-// reads every health check.
+// MaxWatchedBranches bounds a project's stored branch selections.
+// This slice stores selections and revisions only; it does not poll GitHub
+// or raise branch CI health issues.
 const MaxWatchedBranches = 10
 
 // WatchedBranches is one project's current list. Revision 0 means never set.

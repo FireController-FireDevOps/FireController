@@ -205,20 +205,44 @@ func loopback(host string) bool {
 // matchRedirect requires exact equality, except that a loopback HTTP redirect
 // may use any port (RFC 8252 section 7.3).
 func matchRedirect(registered []string, presented string) bool {
-	p, err := url.Parse(presented)
-	if err != nil {
+	if !validRedirect(presented) {
 		return false
 	}
+	key, loopback := loopbackRedirectKey(presented)
 	for _, candidate := range registered {
 		if candidate == presented {
 			return true
 		}
-		c, err := url.Parse(candidate)
-		if err == nil && c.Scheme == "http" && p.Scheme == "http" && loopback(c.Hostname()) && c.Hostname() == p.Hostname() && c.Path == p.Path && c.RawQuery == p.RawQuery {
-			return true
+		if loopback && validRedirect(candidate) {
+			if other, ok := loopbackRedirectKey(candidate); ok && key == other {
+				return true
+			}
 		}
 	}
 	return false
+}
+
+// loopbackRedirectKey compares original URI text, removing only the parsed
+// port. It does not normalize the scheme, host, escaping, path or query.
+func loopbackRedirectKey(raw string) (string, bool) {
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme != "http" || !loopback(u.Hostname()) {
+		return "", false
+	}
+	start := strings.Index(raw, "://")
+	if start < 0 {
+		return "", false
+	}
+	start += 3
+	end := len(raw)
+	if at := strings.IndexAny(raw[start:], "/?"); at >= 0 {
+		end = start + at
+	}
+	authority := raw[start:end]
+	if port := u.Port(); port != "" {
+		authority = strings.TrimSuffix(authority, ":"+port)
+	}
+	return raw[:start] + authority + raw[end:], true
 }
 
 func (s *Server) allowRegistration() bool {
@@ -335,6 +359,14 @@ func (s *Server) validResource(value string) bool {
 	return value == s.resource || value == s.resource+"/"
 }
 
+func validS256Challenge(value string) bool {
+	if len(value) != base64.RawURLEncoding.EncodedLen(sha256.Size) {
+		return false
+	}
+	digest, err := base64.RawURLEncoding.Strict().DecodeString(value)
+	return err == nil && len(digest) == sha256.Size
+}
+
 func (s *Server) parseAuthorization(ctx context.Context, q url.Values) (authorizationRequest, *requestFailure) {
 	for key, values := range q {
 		if len(values) != 1 {
@@ -362,7 +394,7 @@ func (s *Server) parseAuthorization(ctx context.Context, q url.Values) (authoriz
 	if q.Get("response_type") != "code" {
 		return req, &requestFailure{true, "unsupported_response_type", "Only the code response type is supported."}
 	}
-	if q.Get("code_challenge_method") != "S256" || !pkceValue.MatchString(q.Get("code_challenge")) {
+	if q.Get("code_challenge_method") != "S256" || !validS256Challenge(q.Get("code_challenge")) {
 		return req, &requestFailure{true, "invalid_request", "PKCE with code_challenge_method S256 is required."}
 	}
 	req.challenge = q.Get("code_challenge")

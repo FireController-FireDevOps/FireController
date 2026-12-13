@@ -86,19 +86,21 @@ type ConnectorBinding struct {
 	Workers   []string
 	write     bool
 	manage    bool
+	identity  nativeBearerIdentity
 }
 
 // ConnectorAccess contains only currently usable bindings. MultiProject is based
 // on all retained bindings, so losing access cannot restore legacy routing.
 type ConnectorAccess struct {
-	Bindings     []ConnectorBinding
-	MultiProject bool
-	MultiWorker  bool
+	Bindings         []ConnectorBinding
+	MultiProject     bool
+	MultiWorker      bool
+	expectedIdentity string
 }
 
 // SameRoster compares the exact admitted project roster and permission pins.
 func (access ConnectorAccess) SameRoster(other ConnectorAccess) bool {
-	return access.MultiProject == other.MultiProject && access.MultiWorker == other.MultiWorker &&
+	return access.expectedIdentity == other.expectedIdentity && access.MultiProject == other.MultiProject && access.MultiWorker == other.MultiWorker &&
 		slices.EqualFunc(access.Bindings, other.Bindings, func(a, b ConnectorBinding) bool {
 			return a.ProjectID == b.ProjectID && a.WorkerID == b.WorkerID &&
 				a.write == b.write && a.manage == b.manage && slices.Equal(a.Workers, b.Workers)
@@ -110,6 +112,9 @@ func (access ConnectorAccess) SameRoster(other ConnectorAccess) bool {
 func (s *Store) CurrentConnectorAccess(ctx context.Context, token string) (ConnectorAccess, error) {
 	return s.connectorAccess(ctx, token)
 }
+// ExpectedIdentity returns the request-local compare-only precondition for
+// this admitted connector. It must never be returned in tool discovery.
+func (a ConnectorAccess) ExpectedIdentity() string { return a.expectedIdentity }
 
 type bearerCredential struct {
 	id, principal string
@@ -217,43 +222,73 @@ func (s *Store) AuthenticateConnector(r *http.Request) (ConnectorAccess, string,
 // ReauthorizeConnector checks the original binding and its current access
 // before returning a tool result to the authenticated caller.
 func (s *Store) ReauthorizeConnector(ctx context.Context, token string, binding ConnectorBinding) error {
-	c, err := currentCredential(ctx, s.db, bearerHash(token))
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return storageError(err)
+	}
+	defer tx.Rollback()
+	c, pin, err := resolveNativeBearer(ctx, tx, tokenHash(token), strings.HasPrefix(token, OAuthAccessPrefix))
 	if err != nil {
 		return err
 	}
-	current, err := currentConnectorAccess(ctx, s.db, c, binding.ProjectID, binding.WorkerID)
-	if err != nil {
-		return err
-	}
-	// A long tool may need more than read access. A reduction in any original
-	// permission invalidates its pending response, even if read access remains.
-	if current.ProjectID != binding.ProjectID || current.WorkerID != binding.WorkerID || binding.write && !current.write || binding.manage && !current.manage {
+	if pin != binding.identity {
 		return invalidBearer()
+	}
+	workers := []string{binding.WorkerID}
+	if binding.WorkerID == "" {
+		workers = binding.Workers
+	}
+	if len(workers) == 0 {
+		return invalidBearer()
+	}
+	for _, worker := range workers {
+		current, err := currentConnectorAccess(ctx, tx, c, binding.ProjectID, worker)
+		if err != nil {
+			return err
+		}
+		// A downgrade invalidates the originally admitted tool or discovery.
+		if current.ProjectID != binding.ProjectID || current.WorkerID != worker || binding.write && !current.write || binding.manage && !current.manage {
+			return invalidBearer()
+		}
 	}
 	return nil
 }
 
 func (s *Store) connectorAccess(ctx context.Context, token string) (ConnectorAccess, error) {
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return ConnectorAccess{}, storageError(err)
+	}
+	defer tx.Rollback()
+	c, pin, err := resolveNativeBearer(ctx, tx, tokenHash(token), strings.HasPrefix(token, OAuthAccessPrefix))
+	if err != nil {
+		return ConnectorAccess{}, err
+	}
+	if c.admin || !c.connector {
+		return ConnectorAccess{}, invalidBearer()
+	}
+	return s.connectorAccessForIdentity(ctx, tx, c, pin)
+}
+
+func (s *Store) connectorAccessForIdentity(ctx context.Context, tx *sql.Tx, c bearerCredential, pin nativeBearerIdentity) (ConnectorAccess, error) {
 	// Count distinct retained projects before filtering live grants. Retired
 	// workers and revoked project grants cannot change the connector mode.
-	condition, arguments := credentialMatch(bearerHash(token))
-	arguments = append(arguments, maxActingWorkers, MaxConnectorProjects*maxActingWorkers+1)
-	rows, err := s.db.QueryContext(ctx, `WITH available AS (
+	rows, err := tx.QueryContext(ctx, `WITH available AS (
 		SELECT b.project_id,w.id,g.can_write,g.can_manage,
 		(SELECT count(DISTINCT all_bindings.project_id) FROM connector_credentials all_bindings WHERE all_bindings.credential_id=c.id) AS project_count,
 		row_number() OVER (PARTITION BY b.project_id ORDER BY w.id) AS worker_order
 		FROM credentials c JOIN connector_credentials b ON b.credential_id=c.id
 		JOIN grants g ON g.credential_id=b.credential_id AND g.project_id=b.project_id
 		JOIN workers w ON w.project_id=b.project_id AND (w.id=b.worker_id OR b.worker_id='*')
-		WHERE `+condition+` AND c.revoked=0 AND c.is_admin=0 AND g.can_read=1
+		WHERE c.id=? AND c.revoked=0 AND c.is_admin=0 AND g.can_read=1
 		AND NOT EXISTS(SELECT 1 FROM worker_retirements r WHERE r.project_id=w.project_id AND r.worker_id=w.id)
 	) SELECT project_id,id,can_write,can_manage,project_count FROM available
-	WHERE worker_order<=? ORDER BY project_id,id LIMIT ?`, arguments...)
+	WHERE worker_order<=? ORDER BY project_id,id LIMIT ?`, c.id, maxActingWorkers, MaxConnectorProjects*maxActingWorkers+1)
 	if err != nil {
 		return ConnectorAccess{}, storageError(err)
 	}
 	defer rows.Close()
-	var access ConnectorAccess
+	access := ConnectorAccess{expectedIdentity: s.connectorIdentity(pin)}
 	for rows.Next() {
 		var project, worker string
 		var write, manage bool
@@ -265,7 +300,7 @@ func (s *Store) connectorAccess(ctx context.Context, token string) (ConnectorAcc
 			if n == MaxConnectorProjects || totalProjects > MaxConnectorProjects {
 				return ConnectorAccess{}, invalidBearer()
 			}
-			access.Bindings = append(access.Bindings, ConnectorBinding{ProjectID: project, write: write, manage: manage})
+			access.Bindings = append(access.Bindings, ConnectorBinding{ProjectID: project, write: write, manage: manage, identity: pin})
 		}
 		binding := &access.Bindings[len(access.Bindings)-1]
 		binding.Workers = append(binding.Workers, worker)

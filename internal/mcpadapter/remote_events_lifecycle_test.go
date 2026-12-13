@@ -52,7 +52,7 @@ func TestEventStartupResumesWhenStorageRecovers(t *testing.T) {
 			return nil, errors.New("temporarily unavailable")
 		}
 		return []core.ConnectorEventSubscription{{ID: "existing"}}, nil
-	}, func(id string) { started = append(started, id) })
+	}, func(key core.ConnectorEventKey) { started = append(started, key.ID) })
 	if attempts != 2 || len(started) != 1 || started[0] != "existing" {
 		t.Fatalf("attempts = %d; resumed = %v", attempts, started)
 	}

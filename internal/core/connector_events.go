@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"strings"
 	"time"
 )
 
@@ -22,31 +23,48 @@ const maxEventSubscriptionsPerCredential = 8
 // no expiry. After is the last project event sequence already delivered.
 type ConnectorEventSubscription struct {
 	ID, CredentialID, PrincipalID, ProjectID, WorkerID string
+	CreationID                                         string
 	Name, Arguments, CallbackURL                       string
 	Secret, PreviousSecret                             string
 	RotatedAt, ExpiresAt                               time.Time
 	After                                              int64
 }
 
+// ConnectorEventKey identifies one stored creation, not just its public subscription ID.
+type ConnectorEventKey struct{ CredentialID, ID, CreationID string }
+
+func (sub ConnectorEventSubscription) Key() ConnectorEventKey {
+	return ConnectorEventKey{CredentialID: sub.CredentialID, ID: sub.ID, CreationID: sub.CreationID}
+}
+
 // ConnectorEventTarget is the credential, project and worker an events
 // request may subscribe for.
 type ConnectorEventTarget struct {
 	CredentialID, PrincipalID, ProjectID, WorkerID string
+	identity                                       nativeBearerIdentity
 }
 
 // ConnectorEventTarget resolves a project reference and optional worker for
 // the presented connector bearer. With several workers the worker is required.
-func (s *Store) ConnectorEventTarget(ctx context.Context, token, project, worker string) (ConnectorEventTarget, error) {
-	credential, err := currentCredential(ctx, s.db, bearerHash(token))
+func (s *Store) ConnectorEventTarget(ctx context.Context, token, expected, project, worker string) (ConnectorEventTarget, error) {
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return ConnectorEventTarget{}, storageError(err)
+	}
+	defer tx.Rollback()
+	credential, pin, err := resolveNativeBearer(ctx, tx, tokenHash(token), strings.HasPrefix(token, OAuthAccessPrefix))
 	if err != nil {
 		return ConnectorEventTarget{}, err
 	}
-	projectID, err := s.resolveProjectID(ctx, project, false)
+	if !credential.connector || !s.matchesConnectorIdentity(pin, expected) {
+		return ConnectorEventTarget{}, invalidBearer()
+	}
+	projectID, err := resolveProjectIDIn(ctx, tx, project, false)
 	if err != nil {
 		return ConnectorEventTarget{}, err
 	}
 	if worker == "" {
-		access, err := s.connectorAccess(ctx, token)
+		access, err := s.connectorAccessForIdentity(ctx, tx, credential, pin)
 		if err != nil {
 			return ConnectorEventTarget{}, err
 		}
@@ -60,7 +78,7 @@ func (s *Store) ConnectorEventTarget(ctx context.Context, token, project, worker
 			}
 		}
 	}
-	_, err = currentConnectorAccess(ctx, s.db, credential, projectID, worker)
+	_, err = currentConnectorAccess(ctx, tx, credential, projectID, worker)
 	if err != nil {
 		var failure *Error
 		if errors.As(err, &failure) && failure.Status == http.StatusUnauthorized {
@@ -68,7 +86,25 @@ func (s *Store) ConnectorEventTarget(ctx context.Context, token, project, worker
 		}
 		return ConnectorEventTarget{}, err
 	}
-	return ConnectorEventTarget{CredentialID: credential.id, PrincipalID: credential.principal, ProjectID: projectID, WorkerID: worker}, nil
+	return ConnectorEventTarget{CredentialID: credential.id, PrincipalID: credential.principal, ProjectID: projectID, WorkerID: worker, identity: pin}, nil
+}
+
+// recheckConnectorEventTarget preserves the admitted request identity after
+// callback verification. Durable subscriptions do not retain this pin.
+func recheckConnectorEventTarget(ctx context.Context, tx *sql.Tx, target ConnectorEventTarget) error {
+	expected := target.identity
+	if expected.digest == "" || expected.credentialID != target.CredentialID || expected.principalID != target.PrincipalID {
+		return invalidBearer()
+	}
+	credential, current, err := resolveNativeBearer(ctx, tx, expected.digest, expected.checkOAuth)
+	if err != nil {
+		return err
+	}
+	if current != expected {
+		return invalidBearer()
+	}
+	_, err = currentConnectorAccess(ctx, tx, credential, target.ProjectID, target.WorkerID)
+	return err
 }
 
 func eventTime(value string) (time.Time, error) {
@@ -85,12 +121,12 @@ func eventTimeText(t time.Time) string {
 	return t.UTC().Format(time.RFC3339Nano)
 }
 
-const subscriptionColumns = `s.id,s.credential_id,c.principal_id,s.project_id,s.worker_id,s.event_name,s.arguments_json,s.callback_url,s.secret,s.previous_secret,s.rotated_at,s.expires_at,s.after_sequence`
+const subscriptionColumns = `s.id,s.creation_id,s.credential_id,c.principal_id,s.project_id,s.worker_id,s.event_name,s.arguments_json,s.callback_url,s.secret,s.previous_secret,s.rotated_at,s.expires_at,s.after_sequence`
 
 func scanSubscription(row interface{ Scan(...any) error }) (ConnectorEventSubscription, error) {
 	var sub ConnectorEventSubscription
 	var rotated, expires string
-	if err := row.Scan(&sub.ID, &sub.CredentialID, &sub.PrincipalID, &sub.ProjectID, &sub.WorkerID, &sub.Name, &sub.Arguments, &sub.CallbackURL, &sub.Secret, &sub.PreviousSecret, &rotated, &expires, &sub.After); err != nil {
+	if err := row.Scan(&sub.ID, &sub.CreationID, &sub.CredentialID, &sub.PrincipalID, &sub.ProjectID, &sub.WorkerID, &sub.Name, &sub.Arguments, &sub.CallbackURL, &sub.Secret, &sub.PreviousSecret, &rotated, &expires, &sub.After); err != nil {
 		return sub, err
 	}
 	var err error
@@ -129,9 +165,15 @@ func checkConnectorEventSubscriptionCapacity(ctx context.Context, q querier, cre
 // subscription starts at the project's current event head, so it never
 // delivers history. A refresh keeps the delivery position; a changed secret
 // keeps the old one for signing during rotation.
-func (s *Store) SaveConnectorEventSubscription(ctx context.Context, sub ConnectorEventSubscription) (ConnectorEventSubscription, error) {
+func (s *Store) SaveConnectorEventSubscription(ctx context.Context, sub ConnectorEventSubscription, target ConnectorEventTarget) (ConnectorEventSubscription, error) {
+	if sub.CredentialID != target.CredentialID || sub.PrincipalID != target.PrincipalID || sub.ProjectID != target.ProjectID || sub.WorkerID != target.WorkerID {
+		return ConnectorEventSubscription{}, invalidBearer()
+	}
 	var saved ConnectorEventSubscription
 	err := s.BackgroundWrite(ctx, func(ctx context.Context, tx *sql.Tx) error {
+		if err := recheckConnectorEventTarget(ctx, tx, target); err != nil {
+			return err
+		}
 		now := time.Now().UTC()
 		current, err := scanSubscription(tx.QueryRowContext(ctx, `SELECT `+subscriptionColumns+` FROM connector_event_subscriptions s JOIN credentials c ON c.id=s.credential_id WHERE s.id=?`, sub.ID))
 		switch {
@@ -142,16 +184,20 @@ func (s *Store) SaveConnectorEventSubscription(ctx context.Context, sub Connecto
 			if err := tx.QueryRowContext(ctx, "SELECT coalesce(max(sequence),0) FROM events WHERE project_id=?", sub.ProjectID).Scan(&sub.After); err != nil {
 				return err
 			}
+			sub.CreationID = NewID("evsub")
 			sub.PreviousSecret, sub.RotatedAt = "", now
-			_, err = tx.ExecContext(ctx, `INSERT INTO connector_event_subscriptions(id,credential_id,project_id,worker_id,event_name,arguments_json,callback_url,secret,previous_secret,rotated_at,expires_at,after_sequence,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-				sub.ID, sub.CredentialID, sub.ProjectID, sub.WorkerID, sub.Name, sub.Arguments, sub.CallbackURL, sub.Secret, "", eventTimeText(now), eventTimeText(sub.ExpiresAt), sub.After, eventTimeText(now), eventTimeText(now))
+			_, err = tx.ExecContext(ctx, `INSERT INTO connector_event_subscriptions(id,creation_id,credential_id,project_id,worker_id,event_name,arguments_json,callback_url,secret,previous_secret,rotated_at,expires_at,after_sequence,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+				sub.ID, sub.CreationID, sub.CredentialID, sub.ProjectID, sub.WorkerID, sub.Name, sub.Arguments, sub.CallbackURL, sub.Secret, "", eventTimeText(now), eventTimeText(sub.ExpiresAt), sub.After, eventTimeText(now), eventTimeText(now))
 			if err != nil {
 				return err
 			}
 		case err != nil:
 			return err
 		default:
-			sub.After = current.After
+			if sub.CredentialID != current.CredentialID || sub.ProjectID != current.ProjectID || sub.WorkerID != current.WorkerID {
+				return ErrConnectorEventAccess
+			}
+			sub.CreationID, sub.After = current.CreationID, current.After
 			sub.PreviousSecret, sub.RotatedAt = current.PreviousSecret, current.RotatedAt
 			if current.Secret != sub.Secret {
 				sub.PreviousSecret, sub.RotatedAt = current.Secret, now
@@ -165,6 +211,102 @@ func (s *Store) SaveConnectorEventSubscription(ctx context.Context, sub Connecto
 		return nil
 	})
 	return saved, err
+}
+
+// UnsubscribeConnectorEvent resolves the credential's saved target, not the
+// current roster's default worker. Selection and exact deletion share a writer.
+func (s *Store) UnsubscribeConnectorEvent(ctx context.Context, token, expected, project, worker, name, callback string) (ConnectorEventKey, error) {
+	var removed ConnectorEventKey
+	err := s.BackgroundWrite(ctx, func(ctx context.Context, tx *sql.Tx) error {
+		credential, pin, err := resolveNativeBearer(ctx, tx, tokenHash(token), strings.HasPrefix(token, OAuthAccessPrefix))
+		if err != nil {
+			return connectorEventUnsubscribeAccessError(err)
+		}
+		if !credential.connector || !s.matchesConnectorIdentity(pin, expected) {
+			return nil
+		}
+		projectID, err := resolveProjectIDIn(ctx, tx, project, false)
+		if err != nil {
+			return err
+		}
+		key, savedWorker, err := selectConnectorEventUnsubscribe(ctx, tx, credential.id, projectID, worker, name, callback)
+		if err != nil || key.ID == "" {
+			return err
+		}
+		if _, err = currentConnectorAccess(ctx, tx, credential, projectID, savedWorker); err != nil {
+			return connectorEventUnsubscribeAccessError(err)
+		}
+		result, err := tx.ExecContext(ctx, `DELETE FROM connector_event_subscriptions WHERE id=? AND credential_id=? AND creation_id=?`, key.ID, key.CredentialID, key.CreationID)
+		if err != nil {
+			return err
+		}
+		deleted, err := result.RowsAffected()
+		if err != nil {
+			return err
+		}
+		if deleted != 1 {
+			return Fail("storage_unavailable", "The subscription could not be removed; retry later.", http.StatusServiceUnavailable)
+		}
+		removed = key
+		return nil
+	})
+	if err != nil {
+		return ConnectorEventKey{}, err
+	}
+	return removed, nil
+}
+
+// Lost connector authority remains an idempotent no-op; storage uncertainty
+// must propagate so the caller can retry rather than assume cancellation.
+func connectorEventUnsubscribeAccessError(err error) error {
+	var failure *Error
+	if errors.As(err, &failure) && (failure.Status == http.StatusUnauthorized || failure.Status == http.StatusForbidden) {
+		return nil
+	}
+	return err
+}
+
+func selectConnectorEventUnsubscribe(ctx context.Context, tx *sql.Tx, credential, project, worker, name, callback string) (ConnectorEventKey, string, error) {
+	query := `SELECT id,creation_id,worker_id FROM connector_event_subscriptions
+ WHERE credential_id=? AND project_id=? AND event_name=? AND callback_url=?`
+	args := []any{credential, project, name, callback}
+	if worker != "" {
+		query += " AND worker_id=?"
+		args = append(args, worker)
+	}
+	rows, err := tx.QueryContext(ctx, query+" LIMIT 2", args...)
+	if err != nil {
+		return ConnectorEventKey{}, "", err
+	}
+	defer rows.Close()
+	var key ConnectorEventKey
+	var savedWorker string
+	if !rows.Next() {
+		return key, "", rows.Err()
+	}
+	key.CredentialID = credential
+	if err := rows.Scan(&key.ID, &key.CreationID, &savedWorker); err != nil {
+		return ConnectorEventKey{}, "", err
+	}
+	if rows.Next() {
+		if worker == "" {
+			return ConnectorEventKey{}, "", Fail("validation_failed", "This subscription matches several workers; name worker_id.", http.StatusBadRequest)
+		}
+		return ConnectorEventKey{}, "", Fail("storage_unavailable", "The subscription could not be resolved; retry later.", http.StatusServiceUnavailable)
+	}
+	return key, savedWorker, rows.Err()
+}
+
+// DeleteConnectorEventSubscriptionForTarget authorizes and removes an
+// explicit unsubscribe in the same transaction.
+func (s *Store) DeleteConnectorEventSubscriptionForTarget(ctx context.Context, target ConnectorEventTarget, id string) error {
+	return s.BackgroundWrite(ctx, func(ctx context.Context, tx *sql.Tx) error {
+		if err := recheckConnectorEventTarget(ctx, tx, target); err != nil {
+			return err
+		}
+		_, err := tx.ExecContext(ctx, "DELETE FROM connector_event_subscriptions WHERE id=? AND credential_id=? AND project_id=? AND worker_id=?", id, target.CredentialID, target.ProjectID, target.WorkerID)
+		return err
+	})
 }
 
 // DeleteConnectorEventSubscription removes a subscription owned by the
@@ -197,10 +339,10 @@ func (s *Store) ConnectorEventSubscriptions(ctx context.Context) ([]ConnectorEve
 	return result, nil
 }
 
-// ConnectorEventSubscriptionByID reads one subscription; ok is false when it
-// no longer exists.
-func (s *Store) ConnectorEventSubscriptionByID(ctx context.Context, id string) (ConnectorEventSubscription, bool, error) {
-	sub, err := scanSubscription(s.db.QueryRowContext(ctx, `SELECT `+subscriptionColumns+` FROM connector_event_subscriptions s JOIN credentials c ON c.id=s.credential_id WHERE s.id=?`, id))
+const exactSubscription = "s.id=? AND s.credential_id=? AND s.creation_id=?"
+
+func readConnectorEventSubscription(ctx context.Context, q querier, key ConnectorEventKey) (ConnectorEventSubscription, bool, error) {
+	sub, err := scanSubscription(q.QueryRowContext(ctx, `SELECT `+subscriptionColumns+` FROM connector_event_subscriptions s JOIN credentials c ON c.id=s.credential_id WHERE `+exactSubscription, key.ID, key.CredentialID, key.CreationID))
 	if errors.Is(err, sql.ErrNoRows) {
 		return sub, false, nil
 	}
@@ -210,17 +352,94 @@ func (s *Store) ConnectorEventSubscriptionByID(ctx context.Context, id string) (
 	return sub, true, nil
 }
 
-// AdvanceConnectorEventSubscription records delivery through after.
-func (s *Store) AdvanceConnectorEventSubscription(ctx context.Context, id string, after int64) error {
-	return s.BackgroundWrite(ctx, func(ctx context.Context, tx *sql.Tx) error {
-		_, err := tx.ExecContext(ctx, `UPDATE connector_event_subscriptions SET after_sequence=max(after_sequence,?),updated_at=? WHERE id=?`, after, eventTimeText(time.Now()), id)
+func (s *Store) ConnectorEventSubscription(ctx context.Context, key ConnectorEventKey) (ConnectorEventSubscription, bool, error) {
+	return readConnectorEventSubscription(ctx, s.db, key)
+}
+
+// ConnectorEventDelivery checks exact creation, current authorization and pause
+// in one read snapshot before a delivery attempt.
+func (s *Store) ConnectorEventDelivery(ctx context.Context, expected ConnectorEventSubscription) (ConnectorEventSubscription, bool, bool, error) {
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return ConnectorEventSubscription{}, false, false, storageError(err)
+	}
+	defer tx.Rollback()
+	current, ok, err := readConnectorEventSubscription(ctx, tx, expected.Key())
+	if err != nil || !ok {
+		return current, ok, false, err
+	}
+	if current.PrincipalID != expected.PrincipalID {
+		return current, true, false, ErrConnectorEventAccess
+	}
+	paused, err := connectorEventWorkerPaused(ctx, tx, current)
+	return current, true, paused, err
+}
+
+type ConnectorEventDropReason uint8
+
+const (
+	ConnectorEventExpired ConnectorEventDropReason = iota + 1
+	ConnectorEventAccessLost
+	ConnectorEventCallbackGone
+)
+
+// DropConnectorEventSubscription applies a dispatcher decision only to the same
+// creation. Expiry and access loss are rechecked in the deleting transaction.
+func (s *Store) DropConnectorEventSubscription(ctx context.Context, key ConnectorEventKey, reason ConnectorEventDropReason, now time.Time) (bool, error) {
+	gone := false
+	err := s.BackgroundWrite(ctx, func(ctx context.Context, tx *sql.Tx) error {
+		sub, ok, err := readConnectorEventSubscription(ctx, tx, key)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			gone = true
+			return nil
+		}
+		switch reason {
+		case ConnectorEventExpired:
+			if sub.ExpiresAt.IsZero() || now.Before(sub.ExpiresAt) {
+				return nil
+			}
+		case ConnectorEventAccessLost:
+			_, err := connectorEventWorkerPaused(ctx, tx, sub)
+			if !errors.Is(err, ErrConnectorEventAccess) {
+				return err
+			}
+		case ConnectorEventCallbackGone:
+		default:
+			return errors.New("unknown connector event drop reason")
+		}
+		_, err = tx.ExecContext(ctx, `DELETE FROM connector_event_subscriptions WHERE id=? AND credential_id=? AND creation_id=?`, key.ID, key.CredentialID, key.CreationID)
+		gone = err == nil
 		return err
 	})
+	return gone && err == nil, err
+}
+
+// AdvanceConnectorEventSubscription commits progress on one creation. A false
+// result with no error means that creation is no longer present.
+func (s *Store) AdvanceConnectorEventSubscription(ctx context.Context, key ConnectorEventKey, after int64) (bool, error) {
+	var matched int64
+	err := s.BackgroundWrite(ctx, func(ctx context.Context, tx *sql.Tx) error {
+		result, err := tx.ExecContext(ctx, `UPDATE connector_event_subscriptions SET after_sequence=max(after_sequence,?),updated_at=? WHERE id=? AND credential_id=? AND creation_id=?`, after, eventTimeText(time.Now()), key.ID, key.CredentialID, key.CreationID)
+		if err != nil {
+			return err
+		}
+		matched, err = result.RowsAffected()
+		return err
+	})
+	return matched == 1 && err == nil, err
 }
 
 // ErrConnectorEventAccess means the subscription's credential can no longer
 // act as its worker; the subscription should be dropped.
 var ErrConnectorEventAccess = errors.New("connector event access revoked")
+
+// ErrConnectorEventCreationGone means an observed creation no longer exists.
+var ErrConnectorEventCreationGone = errors.New("connector event creation gone")
 
 // ConnectorAttention is one wake-worthy event for a subscribed worker: a new
 // message or a job of theirs becoming ready to start.
@@ -288,6 +507,17 @@ func (s *Store) ConnectorWorkerAttention(ctx context.Context, sub ConnectorEvent
 		return nil, 0, false, storageError(err)
 	}
 	defer tx.Rollback()
+	current, ok, err := readConnectorEventSubscription(ctx, tx, sub.Key())
+	if err != nil {
+		return nil, 0, false, err
+	}
+	if !ok {
+		return nil, 0, false, ErrConnectorEventCreationGone
+	}
+	if current.PrincipalID != sub.PrincipalID {
+		return nil, 0, false, ErrConnectorEventAccess
+	}
+	sub = current
 	paused, err = connectorEventWorkerPaused(ctx, tx, sub)
 	if err != nil {
 		return nil, 0, false, err

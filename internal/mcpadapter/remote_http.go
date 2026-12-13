@@ -184,7 +184,7 @@ func NewRemoteHandler(lifetime context.Context, store *core.Store, c RemoteConfi
 			return
 		}
 		if strings.HasPrefix(method, "events/") {
-			remote.events.serveEvents(w, ctx, method, body, token)
+			remote.events.serveEvents(w, ctx, method, body, token, access.ExpectedIdentity())
 			return
 		}
 		request := &connectorRequest{

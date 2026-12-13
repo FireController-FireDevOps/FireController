@@ -43,6 +43,7 @@ type Client struct {
 	transport             *http.Transport
 	borrowedTransport     bool
 	sessionID             string
+	expectedConnector     string
 }
 
 func New(ctx context.Context, binding profile.Binding) (*Client, error) {
@@ -62,21 +63,21 @@ func newClient(ctx context.Context, binding profile.Binding, pool *TransportPool
 	if err != nil {
 		return nil, err
 	}
-	return connect(ctx, identity, base, token, binding.CredentialFile, pool)
+	return connect(ctx, identity, base, token, binding.CredentialFile, "", pool)
 }
 
 // NewConnector uses a request-owned bearer and the daemon's bound loopback
 // listener. The returned tool context keeps the externally visible identity.
-func NewConnector(ctx context.Context, identity profile.Context, destination, token string, pool *TransportPool) (*Client, error) {
+func NewConnector(ctx context.Context, identity profile.Context, destination, token, expectedConnector string, pool *TransportPool) (*Client, error) {
 	base, err := url.Parse(destination)
 	if err != nil || !safeURL(base, destination) || base.Scheme != "http" || !net.ParseIP(base.Hostname()).IsLoopback() || base.Port() == "" || base.Path != "" ||
-		token == "" || !cleanText(identity.Profile, 256) || !validID(identity.InstanceID) || !validID(identity.ProjectID) || !validID(identity.WorkerID) {
+		token == "" || len(expectedConnector) != 64 || !cleanText(identity.Profile, 256) || !validID(identity.InstanceID) || !validID(identity.ProjectID) || !validID(identity.WorkerID) {
 		return nil, fail("binding_invalid", "The connector requires explicit identities and a loopback service address.", "Check the connector binding.", 0)
 	}
-	return connect(ctx, identity, base, token, "", pool)
+	return connect(ctx, identity, base, token, "", expectedConnector, pool)
 }
 
-func connect(ctx context.Context, identity profile.Context, base *url.URL, token, credentialFile string, pool *TransportPool) (*Client, error) {
+func connect(ctx context.Context, identity profile.Context, base *url.URL, token, credentialFile, expectedConnector string, pool *TransportPool) (*Client, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, contextError(err)
 	}
@@ -91,7 +92,7 @@ func connect(ctx context.Context, identity profile.Context, base *url.URL, token
 			return nil, err
 		}
 	}
-	c := &Client{identity: identity, base: base, token: token, credentialFile: credentialFile, transport: transport, borrowedTransport: pool != nil, sessionID: sessionID, http: &http.Client{Transport: transport, Timeout: requestTimeout, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
+	c := &Client{identity: identity, base: base, token: token, credentialFile: credentialFile, expectedConnector: expectedConnector, transport: transport, borrowedTransport: pool != nil, sessionID: sessionID, http: &http.Client{Transport: transport, Timeout: requestTimeout, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
 	var instance struct {
 		InstanceID string `json:"instance_id"`
 	}
@@ -128,6 +129,13 @@ func newSessionID() string {
 	var id [16]byte
 	rand.Read(id[:])
 	return hex.EncodeToString(id[:])
+}
+
+func (c *Client) setBearerHeaders(r *http.Request) {
+	r.Header.Set("Authorization", "Bearer "+c.token)
+	if c.expectedConnector != "" {
+		r.Header.Set("X-FC-Expected-Connector", c.expectedConnector)
+	}
 }
 
 func (c *Client) setScopeHeaders(r *http.Request) {
@@ -442,7 +450,7 @@ func (c *Client) requestWithCapabilities(ctx context.Context, method string, seg
 		r.GetBody = nil
 	}
 	r.Header.Set("Accept", "application/json")
-	r.Header.Set("Authorization", "Bearer "+c.token)
+	c.setBearerHeaders(r)
 	r.Header.Set("X-FC-Instance", c.identity.InstanceID)
 	// Assessment facts are optional retained data, not a wait or watch handshake.
 	if ciAssessmentFacts {

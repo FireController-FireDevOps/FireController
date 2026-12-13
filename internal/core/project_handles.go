@@ -439,18 +439,22 @@ func (s *Store) resolveRequestProjectID(r *http.Request, reference string) (stri
 }
 
 func (s *Store) resolveProjectID(ctx context.Context, reference string, allowPublicationAlias bool) (string, error) {
+	return resolveProjectIDIn(ctx, s.db, reference, allowPublicationAlias)
+}
+
+func resolveProjectIDIn(ctx context.Context, q projectHandleReader, reference string, allowPublicationAlias bool) (string, error) {
 	if reference == "" {
 		return "", nil
 	}
 	var id string
-	err := s.db.QueryRowContext(ctx, `SELECT id FROM projects WHERE id=?`, reference).Scan(&id)
+	err := q.QueryRowContext(ctx, `SELECT id FROM projects WHERE id=?`, reference).Scan(&id)
 	if err == nil {
 		return id, nil
 	}
 	if !errors.Is(err, sql.ErrNoRows) {
 		return "", storageError(err)
 	}
-	err = s.db.QueryRowContext(ctx, `SELECT project_id FROM project_handles WHERE handle=?`, reference).Scan(&id)
+	err = q.QueryRowContext(ctx, `SELECT project_id FROM project_handles WHERE handle=?`, reference).Scan(&id)
 	if err != nil {
 		if !errors.Is(err, sql.ErrNoRows) {
 			return "", storageError(err)
@@ -461,14 +465,14 @@ func (s *Store) resolveProjectID(ctx context.Context, reference string, allowPub
 	if !allowPublicationAlias {
 		return reference, nil
 	}
-	installed, err := projectPublicationTableInstalled(ctx, s.db)
+	installed, err := projectPublicationTableInstalled(ctx, q)
 	if err != nil {
 		return "", storageError(err)
 	}
 	if !installed {
 		return reference, nil
 	}
-	err = s.db.QueryRowContext(ctx, `SELECT project_id FROM project_publications WHERE slug=? AND enabled=1`, reference).Scan(&id)
+	err = q.QueryRowContext(ctx, `SELECT project_id FROM project_publications WHERE slug=? AND enabled=1`, reference).Scan(&id)
 	if errors.Is(err, sql.ErrNoRows) {
 		return reference, nil
 	}

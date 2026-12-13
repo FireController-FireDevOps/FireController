@@ -227,7 +227,7 @@ func connectorToolServer(stdioBinding profile.Binding, remote *remoteMCP, multiP
 						return resultFailure(diagnostic("overloaded", "Remote tool wait capacity is occupied.", "Retry the selected call later with its original arguments and key.")), nil
 					}
 				}
-				service, err = client.NewConnector(ctx, connector.identity, remote.destination, connector.token, remote.pool)
+				service, err = client.NewConnector(ctx, connector.identity, remote.destination, connector.token, connector.access.ExpectedIdentity(), remote.pool)
 			}
 			if err != nil {
 				return resultFailure(err), nil

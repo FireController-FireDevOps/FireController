@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"fmt"
+	"net/http/httptest"
 	"path/filepath"
 	"testing"
 	"time"
@@ -47,7 +48,13 @@ func TestConnectorEventCapacityAllowsOrdinaryRefreshAndReadsActiveWorker(t *test
 	}); err != nil {
 		t.Fatal(err)
 	}
-	target, err := s.ConnectorEventTarget(ctx, token, "project-00", "worker")
+	request := httptest.NewRequest("POST", "/mcp", nil).WithContext(ctx)
+	request.Header.Set("Authorization", "Bearer "+token)
+	access, present, err := s.AuthenticateConnector(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	target, err := s.ConnectorEventTarget(ctx, present, access.ExpectedIdentity(), "project-00", "worker")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -64,7 +71,7 @@ func TestConnectorEventCapacityAllowsOrdinaryRefreshAndReadsActiveWorker(t *test
 		if err := s.CheckConnectorEventSubscriptionCapacity(ctx, sub.CredentialID, sub.ID); err != nil {
 			t.Fatal(err)
 		}
-		saved, err := s.SaveConnectorEventSubscription(ctx, sub)
+		saved, err := s.SaveConnectorEventSubscription(ctx, sub, target)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -77,7 +84,7 @@ func TestConnectorEventCapacityAllowsOrdinaryRefreshAndReadsActiveWorker(t *test
 	if err := s.CheckConnectorEventSubscriptionCapacity(ctx, renewal.CredentialID, renewal.ID); err != nil {
 		t.Fatal(err)
 	}
-	saved, err := s.SaveConnectorEventSubscription(ctx, renewal)
+	saved, err := s.SaveConnectorEventSubscription(ctx, renewal, target)
 	if err != nil || saved.ID != first.ID || saved.After != first.After || !saved.ExpiresAt.Equal(renewal.ExpiresAt) {
 		t.Fatalf("ordinary refresh did not preserve identity and progress: %v", err)
 	}
