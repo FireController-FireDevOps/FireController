@@ -303,11 +303,12 @@ try {
   await expect.poll(() => {
     const url = new URL(current.page.url());
     return url.pathname + url.hash;
-  }).toBe(`${current.home}#review-queue`);
+  }).toBe(reviewPath);
   const queue = current.page.locator('#review-queue');
+  await expect(current.page.locator('.delivery-lanes')).toHaveCount(0);
   await expect(queue.locator('.review-queue-row')).toHaveCount(5);
   need(JSON.stringify(await queue.locator('.review-queue-row').evaluateAll(rows=>rows.map(row=>row.id))) === JSON.stringify(['review-pr-204','review-pr-203','review-pr-206','review-pr-123','review-pr-205']));
-  await expect(queue.locator('.review-count-key')).toContainText('last 48 hours and the latest two known merges');
+  await expect(queue.locator('.review-count-key')).toContainText('last 48 hours and the latest two stay here');
   const provenance = queue.locator('.review-technical-details');
   need(await provenance.getAttribute('open') === null);
   need(await provenance.locator('dl').isVisible() === false && !(await provenance.innerText()).includes('As of'));
@@ -343,9 +344,15 @@ try {
   await expect(attentionToggle).toHaveAttribute('aria-expanded','false');
   await expect(attention.locator('.review-routed-attention-reason')).toBeHidden();
   await current.page.setViewportSize({width:1440,height:900});
+  const projectTabs = current.page.getByRole('navigation', {name:'Project navigation'});
+  await projectTabs.getByRole('link', {name:'Delivery',exact:true}).click();
+  await expect(current.page.locator('.delivery-lane-heading')).toHaveCount(3);
+  await expect(queue).toHaveCount(0);
   const workerHeads = await current.page.locator('.delivery-lane-heading').evaluateAll(heads=>heads.slice(0,3).map(head=>({height:head.getBoundingClientRect().height,nameTop:head.querySelector('h3').getBoundingClientRect().top-head.getBoundingClientRect().top,paused:!!head.querySelector('.worker-presence-paused > summary')})));
   need(workerHeads.length===3 && workerHeads[0].paused);
   need(workerHeads.every(head=>Math.abs(head.height-workerHeads[0].height)<1 && Math.abs(head.nameTop-workerHeads[0].nameTop)<1));
+  await projectTabs.getByRole('link', {name:'Review queue',exact:true}).click();
+  await expect(queue.locator('.review-queue-row')).toHaveCount(5);
   if (config.proof_directory) for (const width of [1440,390]) {
     await current.page.setViewportSize({width,height:900});
     need(await current.page.evaluate(()=>document.documentElement.scrollWidth <= innerWidth));
@@ -498,6 +505,7 @@ try {
   for (const [width, hash] of [[1440,'#review-queue-head'],[390,'#review-queue'],[320,'#review-queue']]) {
     await current.page.setViewportSize({width,height:900});
     await current.page.goto(`${config.origin}${current.home}${hash}`);
+    await expect(current.page).toHaveURL(`${config.origin}${current.home}/reviews${hash}`);
     await expect(queue.locator('.review-queue-row')).toHaveCount(3);
     await expect(queue.getByRole('heading', {name:'Routed Findings',exact:true})).toBeVisible();
     let movedChecked = false;

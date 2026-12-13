@@ -15,7 +15,6 @@ vi.mock('./public-site', async (original) => ({
 vi.mock('./delivery', async (original) => ({
   ...(await original<typeof import('./delivery')>()),
   DeliveryHero: ({ children }: { children: React.ReactNode }) => <div data-private-hero>{children}</div>,
-  DeliveryWork: () => <div data-shared-work>Current workers and jobs</div>,
 }));
 vi.mock('./review-workspace', async (original) => ({
   ...(await original<typeof import('./review-workspace')>()),

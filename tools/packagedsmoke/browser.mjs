@@ -33,7 +33,6 @@ let sendStatus = 0, replyStatus = 0, conversationMatch = false;
 let lastHTTPStatus = 0;
 let lastAllowWrites = false, lastCanEditPresentation = false;
 let reloadLayout = {};
-let reloadDeliveryHeld = false, reloadDeliverySettled = 0;
 let renewalProof = { renewal_response_received:false, renewal_response_ok:false, current_read_ok:false, current_shape_valid:false, current_identity_matches:false, current_read_only:false, current_expiry_valid:false, current_expiry_nondecreasing:false, storage_matches_current:false };
 let failureSnapshot = async () => ({});
 let diagnostics = () => ({});
@@ -70,6 +69,7 @@ try {
   // The canonical fixture handle is separate from its immutable API identity.
   const handle = 'packaged-smoke';
   const home = '/projects/' + handle;
+  const reviewsPath = home + '/reviews';
   const bindingKey = 'firecontroller.browser-session.v1';
   const loginAuthority = async (loginResponse, allowWrites, canEditPresentation) => {
     const posted = loginResponse.request().postDataJSON();
@@ -100,7 +100,7 @@ try {
     const rect = selector => {const node=document.querySelector(selector);if(!node)return null;const box=node.getBoundingClientRect();return {top:box.top,bottom:box.bottom,left:box.left,right:box.right,height:box.height};};
     const target=document.querySelector('#review-pr-32');
     return {hash_matches:location.hash==='#review-queue-head',scroll_y:scrollY,scroll_height:document.documentElement.scrollHeight,viewport_height:innerHeight,margin:target?parseFloat(getComputedStyle(target).scrollMarginTop):0,target:rect('#review-pr-32'),header:rect('.mast'),hero:rect('.delivery-merge-head'),queue:rect('#review-queue')};
-  }),run_reads:reviewRunReads,delivery_reads:deliveryReads,delivery_held:reloadDeliveryHeld,delivery_settled:reloadDeliverySettled});
+  }),run_reads:reviewRunReads,delivery_reads:deliveryReads});
 
   failureSnapshot = async () => {
     const screenshot = path => page.screenshot({path,mask:[page.locator('input,textarea,code,.full-text,.message-preview')],timeout:2000});
@@ -958,6 +958,8 @@ try {
   beginPhase('live-reviews');
   checkpoint = 'reviews-open';
   await page.getByRole('navigation', {name:'Project navigation'}).getByRole('link', {name:'Review queue', exact:true}).click();
+  await expect(page).toHaveURL(config.origin + reviewsPath);
+  await expect(page.locator('.delivery-lanes')).toHaveCount(0);
   checkpoint = 'unconfigured';
   await page.locator('#review-queue').getByRole('heading', {name:'No review queue yet', exact:true}).waitFor();
   const pull = (number, state, title) => ({number, title, state, head_sha:'a'.repeat(40), base_ref:'main', base_sha:'b'.repeat(40), ci_state:'unknown', mergeability:'unknown', complete:true, runs:[], attempts:[]});
@@ -1017,8 +1019,9 @@ try {
   await page.getByRole('navigation', {name:'Project navigation'}).getByRole('link', {name:'Delivery', exact:true}).click();
   const fallbackHero = page.getByRole('region', {name:'Review queue head', exact:true});
   await fallbackHero.getByRole('heading', {name:'Queue head not determined', exact:true}).waitFor();
+  await expect(page.locator('#review-queue')).toHaveCount(0);
   const fallbackJump = fallbackHero.getByRole('link', {name:'Jump to review queue', exact:true});
-  await expect(fallbackJump).toHaveAttribute('href', `${home}#review-queue-head`);
+  await expect(fallbackJump).toHaveAttribute('href', `${reviewsPath}#review-queue-head`);
   const fallbackPosition = async () => {
     const geometry = await page.locator('#review-queue').evaluate(element => {
       const box = element.getBoundingClientRect(), mast = document.querySelector('.mast').getBoundingClientRect();
@@ -1034,9 +1037,9 @@ try {
     checkpoint = 'fallback-first-jump';
     const fallbackPage = await page.evaluate(() => ({origin:performance.timeOrigin, session:sessionStorage.getItem('firecontroller.browser-session.v1')}));
     await page.evaluate(() => window.scrollTo(0, 0));
-    await expect.poll(fallbackPosition).toBe(false);
+    if (await page.locator('#review-queue').count()) await expect.poll(fallbackPosition).toBe(false);
     await fallbackJump.click();
-    await expect.poll(() => new URL(page.url()).hash).toBe('#review-queue-head');
+    await expect(page).toHaveURL(config.origin + reviewsPath + '#review-queue-head');
     await expect.poll(fallbackPosition).toBe(true);
     need(fallbackGeometry.scroll > 2);
     const fallbackKey = await page.evaluate(() => history.state.key);
@@ -1050,7 +1053,7 @@ try {
     await fallbackJump.click();
     await expect.poll(() => page.evaluate(() => history.state.key)).not.toBe(fallbackKey);
     need(typeof await page.evaluate(() => history.state.key) === 'string');
-    need(new URL(page.url()).pathname === home && new URL(page.url()).hash === '#review-queue-head');
+    need(new URL(page.url()).pathname === reviewsPath && new URL(page.url()).hash === '#review-queue-head');
     await expect.poll(fallbackPosition).toBe(true);
     need(JSON.stringify(await page.evaluate(() => ({origin:performance.timeOrigin, session:sessionStorage.getItem('firecontroller.browser-session.v1')}))) === JSON.stringify(fallbackPage));
   }
@@ -1165,6 +1168,11 @@ try {
   need(await page.locator('.review-state-merged').filter({hasText:'Merged'}).count() === 1);
   checkpoint = 'delivery-queue';
   await page.getByRole('navigation', {name:'Project navigation'}).getByRole('link', {name:'Delivery', exact:true}).click();
+  await expect(page.locator('.delivery-lanes')).toBeVisible();
+  await expect(page.locator('#review-queue')).toHaveCount(0);
+  await page.getByRole('navigation', {name:'Project navigation'}).getByRole('link', {name:'Review queue', exact:true}).click();
+  await expect(page).toHaveURL(config.origin + reviewsPath);
+  await expect(page.locator('.delivery-lanes')).toHaveCount(0);
   checkpoint = 'queue-heading';
   const deliveryQueue = page.locator('#review-queue');
   await expect(deliveryQueue.getByRole('heading', {name:'Review queue', exact:true})).toBeVisible();
@@ -1202,7 +1210,7 @@ try {
   }
   checkpoint = 'queue-jump-link';
   const jump = hero.getByRole('link', {name:'Jump to review queue', exact:true});
-  await expect(jump).toHaveAttribute('href', `${home}#review-queue-head`);
+  await expect(jump).toHaveAttribute('href', `${reviewsPath}#review-queue-head`);
   await expect(jump).toHaveText('Review queue ↗');
   need(await jump.locator('*').count() === 0);
   const jumpStyle = await jump.evaluate(element => { const style = getComputedStyle(element); return {color:style.color, weight:style.fontWeight, family:style.fontFamily, decoration:style.textDecorationLine}; });
@@ -1475,7 +1483,7 @@ try {
   await expect.poll(() => {
     const url = new URL(page.url());
     return url.pathname + url.hash;
-  }).toBe(home + '#review-queue');
+  }).toBe(reviewsPath);
   checkpoint = 'reload-head-spa';
   await page.getByRole('navigation', {name:'Project navigation'}).getByRole('link', {name:'Delivery', exact:true}).click();
   await jump.click();
@@ -1485,21 +1493,13 @@ try {
   beginPhase('reload');
   checkpoint = 'reload-before';
   const renewalResponsePromise = page.waitForResponse(value => value.request().method() === 'POST' && new URL(value.url()).pathname === prefix + '/browser-session/renew');
-  // Hold only the existing reload queue request: the hash must survive before
-  // any target row exists, then scroll after its ordinary async response.
+  // The hash survives while the queue read is held and scrolls to its
+  // destination once the response arrives.
   let releaseReloadQueue, reloadQueueHeld = false;
   const reloadQueueGate = new Promise(resolve => { releaseReloadQueue = resolve; });
   const queuePattern = config.origin + prefix + '/reviews/queue?*';
   const holdReloadQueue = async route => { if (route.request().method() === 'GET') { reloadQueueHeld = true; await reloadQueueGate; } await route.fallback(); };
-  const deliveryPattern = url => url.origin===config.origin && url.pathname===prefix+'/delivery';
-  let releaseReloadDelivery;
-  const reloadDeliveryGate = new Promise(resolve => {releaseReloadDelivery=resolve;});
-  const holdReloadDelivery = async route => {
-    if(route.request().method()==='GET'){reloadDeliveryHeld=true;await reloadDeliveryGate;}
-    await route.fallback();
-  };
-  await page.route(deliveryPattern,holdReloadDelivery);
-  const reloadDeliveryResponse = page.waitForResponse(value=>value.request().method()==='GET'&&new URL(value.url()).pathname===prefix+'/delivery').catch(()=>undefined);
+  const deliveryReadsBeforeReload = deliveryReads;
   await page.route(queuePattern, holdReloadQueue);
   const reloadQueueResponsePromise = page.waitForResponse(value => value.request().method() === 'GET' && new URL(value.url()).pathname === prefix + '/reviews/queue');
   try {
@@ -1523,25 +1523,16 @@ try {
     need((await reloadQueueResponsePromise).status() === 200);
     checkpoint = 'reload-queue-unroute';
     await page.unroute(queuePattern, holdReloadQueue);
-    checkpoint = 'reload-delivery-held';
-    await expect.poll(()=>reloadDeliveryHeld).toBe(true);
-    checkpoint = 'reload-initial-alignment';
-    await expect.poll(headJumpPosition).toEqual(expectedHeadPosition);
-    reloadLayout.before_delivery=await reloadGeometry();
-    if(config.diagnostic_directory){await fs.mkdir(config.diagnostic_directory,{recursive:true,mode:0o700});await fs.writeFile(config.diagnostic_directory+'/reload-layout.json',JSON.stringify(reloadLayout),{mode:0o600});}
-    releaseReloadDelivery();
-    checkpoint = 'reload-delivery-response';
-    need((await reloadDeliveryResponse)?.status()===200);reloadDeliverySettled++;
-    checkpoint = 'reload-delivery-rendered';
-    await expect(page.locator('.delivery-lane[aria-label="Inspector jobs"]').getByRole('link',{name:'Inspector active work',exact:true})).toBeVisible();
-    reloadLayout.after_delivery=await reloadGeometry();
-    if(config.diagnostic_directory){await fs.mkdir(config.diagnostic_directory,{recursive:true,mode:0o700});await fs.writeFile(config.diagnostic_directory+'/reload-layout.json',JSON.stringify(reloadLayout),{mode:0o600});}
     checkpoint = 'reload-head-position';
     await expect.poll(headJumpPosition).toEqual(expectedHeadPosition);
+    reloadLayout.queue_ready=await reloadGeometry();
+    if(config.diagnostic_directory){await fs.mkdir(config.diagnostic_directory,{recursive:true,mode:0o700});await fs.writeFile(config.diagnostic_directory+'/reload-layout.json',JSON.stringify(reloadLayout),{mode:0o600});}
+    checkpoint = 'reload-queue-only';
+    await expect(page.locator('.delivery-lanes')).toHaveCount(0);
+    need(deliveryReads === deliveryReadsBeforeReload);
   } finally {
-    releaseReloadQueue();releaseReloadDelivery();
+    releaseReloadQueue();
     await page.unroute(queuePattern,holdReloadQueue);
-    await page.unroute(deliveryPattern,holdReloadDelivery);
   }
   checkpoint = 'reload-heading-visible';
   await expect.poll(() => sessionRenewals, {timeout:5000}).toBe(1);

@@ -6,6 +6,10 @@ import type { ReviewPullSummary, ReviewQueue } from './types';
 export const reviewQueueHeadHash = '#review-queue-head';
 export const ReviewFragmentNavigation = createContext({ follow: false, canFollow: (): boolean => false });
 
+export function isReviewQueueFragment(hash: string): boolean {
+  return hash === '#review-queue' || hash === reviewQueueHeadHash || /^#review-pr-[1-9][0-9]*$/u.test(hash);
+}
+
 export function useReviewFragmentNavigation() {
   const location = useLocation();
   const navigation = useNavigationType();
@@ -106,12 +110,16 @@ export function useReviewQueueJump(
 ): void {
   const lastJump = useRef('');
   const jumpToHead = current && hash === reviewQueueHeadHash;
+  const jumpToHeading = hash === '#review-queue';
   useEffect(() => {
-    const target = jumpToHead
-      ? unavailable
-        ? 'review-queue'
-        : reviewQueueHeadTarget(queue)
-      : reviewQueueHashTarget(queue?.configured ? queue.items : undefined, hash);
+    if (jumpToHeading && !queue && !unavailable) return;
+    const target = jumpToHeading
+      ? 'review-queue'
+      : jumpToHead
+        ? unavailable
+          ? 'review-queue'
+          : reviewQueueHeadTarget(queue)
+        : reviewQueueHashTarget(queue?.configured ? queue.items : undefined, hash);
     if (!target || restoringPosition) return;
     // Resolve once per navigation; background observations must not move a reader.
     const jump = `${entryKey}:${jumpToHead ? reviewQueueHeadHash : target}`;
@@ -125,7 +133,7 @@ export function useReviewQueueJump(
       }
     });
     return () => cancelAnimationFrame(frame);
-  }, [queue, hash, entryKey, restoringPosition, jumpToHead, unavailable, canFollow]);
+  }, [queue, hash, entryKey, restoringPosition, jumpToHeading, jumpToHead, unavailable, canFollow]);
 }
 
 // Pagination is deliberate navigation, unlike background queue observations.

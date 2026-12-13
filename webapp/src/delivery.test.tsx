@@ -6,7 +6,6 @@ import {
   Delivery,
   DeliveryHero,
   DeliveryLanes,
-  DeliveryWork,
   MergeHeadContent,
   deliveryQuery,
   deliveryReviewQuery,
@@ -209,7 +208,7 @@ describe('bounded Delivery board', () => {
           <WorkspaceContext.Provider
             value={{ session, key, home, selectWorker: () => {}, fail: () => {}, ready: false }}
           >
-            <DeliveryWork />
+            <Delivery />
           </WorkspaceContext.Provider>
         </QueryClientProvider>,
       );
@@ -636,8 +635,8 @@ describe('stored merge head and review summaries', () => {
     expect(head).not.toContain('Observed CI');
     expect(head).not.toContain('First open PR');
     expect(head).not.toContain('runs ·');
-    expect(partial).toContain(`href="${home}#review-queue-head"`);
-    expect(head).toContain(`href="${home}#review-queue-head"`);
+    expect(partial).toContain(`href="${home}/reviews#review-queue-head"`);
+    expect(head).toContain(`href="${home}/reviews#review-queue-head"`);
     expect(head).toContain('>Review queue ↗</a>');
     expect(head).not.toContain('delivery-link-arrow');
     expect(head).not.toMatch(/Ready to merge|Taper|Closed review/u);
@@ -654,7 +653,7 @@ describe('stored merge head and review summaries', () => {
   });
   it('keeps the head jump dynamic even when the current head is unknown', () => {
     const html = markup(<MergeHeadContent queue={queue([pull(1, 'unknown'), pull(2, 'open')])} home={home} />);
-    expect(html).toContain(`href="${home}#review-queue-head"`);
+    expect(html).toContain(`href="${home}/reviews#review-queue-head"`);
     expect(html).toContain('Queue head not determined');
   });
   it('rereads cached current data before a head navigation can resolve it', async () => {
@@ -803,7 +802,7 @@ describe('stored merge head and review summaries', () => {
       }
     }
   });
-  it('renders both independently paged board and overview from retained data without starting another read', () => {
+  it('renders the paged board and shared hero without embedding the full queue or starting another read', () => {
     const api = { delivery: vi.fn(), reviewQueue: vi.fn() };
     const session = {
       project: { id: 'project_one', repository: 'example/project' },
@@ -829,7 +828,9 @@ describe('stored merge head and review summaries', () => {
       expect(html).not.toContain('Next delivery workers');
       expect(html).not.toContain('Next delivery jobs');
       expect(html).toContain('Load more work');
-      expect(html).toContain('review-queue-title');
+      expect(html).toContain('aria-label="Review queue head"');
+      expect(html).toContain(`href="${home}/reviews#review-queue-head"`);
+      expect(html).not.toContain('review-queue-title');
       expect(html).toContain('Owner outside this worker page');
       expect(html).toContain('Manage jobs');
       expect(html).toContain('href="/projects/project_one/jobs"');

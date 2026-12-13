@@ -177,9 +177,6 @@
 .delivery-pages .pager {
   border: 0;
 }
-.delivery-reviews {
-  margin-top: 34px;
-}
 .delivery-review-list {
   display: grid;
   gap: 14px;
@@ -285,9 +282,6 @@
 }
 .delivery-more .delivery-page-note {
   margin: 0;
-}
-.delivery-reviews {
-  scroll-margin-top: var(--review-anchor-clearance, 100px);
 }
 .review-freshness {
   display: flex;

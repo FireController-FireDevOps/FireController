@@ -61,7 +61,11 @@ import { applyPresentationRoot } from './presentation';
 import { PresentationContext, usePresentation, useProjectHeading } from './presentation-context';
 import { isCurrentProjectView, refreshProjectMetadata } from './project-metadata';
 import { startMetadataAttempt } from './metadata-recovery';
-import { ReviewFragmentNavigation, reviewQueueHeadHash, useReviewFragmentNavigation } from './review-queue-navigation';
+import {
+  ReviewFragmentNavigation,
+  isReviewQueueFragment,
+  useReviewFragmentNavigation,
+} from './review-queue-navigation';
 import { RestoringReadingPosition, useReadingPosition } from './reading-position';
 import { createAppearanceAcceptor, refreshProjectView } from './appearance-refresh';
 import type { Presentation } from './types';
@@ -1427,11 +1431,13 @@ export function Workspace({
   const health = useHealthBannerIssues(session);
   const location = useLocation();
   const pathname = location.pathname;
+  const reviewsPath = `${home}/reviews`;
+  const openedQueue = pathname === reviewsPath;
   const readingRoot = useRef<HTMLElement>(null);
   const navigationType = useNavigationType();
   const { follow: followReviewFragment } = useContext(ReviewFragmentNavigation);
-  const queueFragment =
-    pathname === home && (location.hash === '#review-queue' || location.hash === reviewQueueHeadHash);
+  const queueFragment = (pathname === home || openedQueue) && isReviewQueueFragment(location.hash);
+  const legacyQueueLink = pathname === home && queueFragment;
   const restoringPosition = useReadingPosition(
     readingRoot,
     JSON.stringify([
@@ -1444,7 +1450,7 @@ export function Workspace({
     ]),
     navigationType === 'POP' && !(followReviewFragment && queueFragment),
   );
-  const reviewsSelected = queueFragment || pathname.startsWith(`${home}/reviews`);
+  const reviewsSelected = legacyQueueLink || openedQueue || pathname.startsWith(`${reviewsPath}/`);
   const publicPreview = pathname === `${home}/project` && new URLSearchParams(location.search).get('view') === 'public';
   const inboxArea = pathname === `${home}/inbox` || pathname.startsWith(`${home}/inbox/`);
   const [live, setLive] = useState<LiveStatus>('connecting');
@@ -1561,7 +1567,7 @@ export function Workspace({
               Delivery
             </Link>
             <Link
-              to={`${home}#review-queue`}
+              to={reviewsPath}
               className={reviewsSelected ? 'active' : undefined}
               aria-current={reviewsSelected ? 'location' : undefined}
             >
@@ -1609,7 +1615,16 @@ export function Workspace({
             )}
             <div className="main-content">
               <Routes>
-                <Route path="/projects/:projectId" element={<Delivery />} />
+                <Route
+                  path="/projects/:projectId"
+                  element={
+                    legacyQueueLink ? (
+                      <Navigate replace to={{ pathname: reviewsPath, search: location.search, hash: location.hash }} />
+                    ) : (
+                      <Delivery />
+                    )
+                  }
+                />
                 <Route path="/projects/:projectId/project" element={<ProjectPage />} />
                 <Route path="/projects/:projectId/published/history/:revision" element={<ProjectPublishedHistory />} />
                 <Route path="/projects/:projectId/jobs" element={<Jobs />} />

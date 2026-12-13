@@ -60,6 +60,9 @@
 .review-queue-group > .review-queue {
   grid-column: 2;
 }
+#review-queue {
+  scroll-margin-top: var(--review-anchor-clearance, 100px);
+}
 .review-queue > li.review-queue-row {
   color: var(--fc-surface_text, #242832);
   scroll-margin-top: var(--review-anchor-clearance, 130px);

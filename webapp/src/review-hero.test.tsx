@@ -237,7 +237,7 @@ describe('merge-head recent review rounds', () => {
       expect(value).toContain('review-additions">+20');
       expect(value).toContain('review-deletions">−4');
     }
-    expect(hero).toContain('href="/projects/project#review-queue-head"');
+    expect(hero).toContain('href="/projects/project/reviews#review-queue-head"');
     expect(hero).toContain('>Review queue ↗</a>');
     expect(hero).not.toContain('Review history ↗');
     expect(normal).toContain('Review history ↗');

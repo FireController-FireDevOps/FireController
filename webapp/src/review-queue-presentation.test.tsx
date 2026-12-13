@@ -1295,7 +1295,7 @@ describe('truthful stored review presentation', () => {
       updated_at: '',
       review_groups: [{ title: 'Foundation <literal>', pull_numbers: [1, 3] }],
     };
-    const html = markup(<ReviewQueueView embedded />, queue([pull(1, 'merged'), pull(2), pull(3)]), presentation);
+    const html = markup(<ReviewQueueView />, queue([pull(1, 'merged'), pull(2), pull(3)]), presentation);
     expect(html).toContain('id="review-pr-1"');
     expect(html).toContain('id="review-pr-2"');
     expect(html).toContain('id="review-pr-3"');

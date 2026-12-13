@@ -1068,7 +1068,7 @@ export function reviewQueueQuery(
     ...(fresh ? { refetchOnMount: 'always' as const } : {}),
   };
 }
-export function ReviewQueueView({ embedded = false, history = false }: { embedded?: boolean; history?: boolean }) {
+export function ReviewQueueView({ history = false }: { history?: boolean }) {
   // Each view has its own opaque cursor/snapshot lifetime, including navigation
   // between routes that reuse this component type.
   const location = useLocation();
@@ -1080,24 +1080,13 @@ export function ReviewQueueView({ embedded = false, history = false }: { embedde
   return (
     <ReviewQueueWindow
       key={`${history ? 'merged' : 'recent'}:${jumpToHead ? location.key : ''}`}
-      embedded={embedded}
       history={history}
       jumpToHead={jumpToHead}
       hash={hash}
     />
   );
 }
-function ReviewQueueWindow({
-  embedded,
-  history,
-  jumpToHead,
-  hash,
-}: {
-  embedded: boolean;
-  history: boolean;
-  jumpToHead: boolean;
-  hash: string;
-}) {
+function ReviewQueueWindow({ history, jumpToHead, hash }: { history: boolean; jumpToHead: boolean; hash: string }) {
   const label = useProjectHeading('reviews');
   const location = useLocation();
   const { canFollow } = useContext(ReviewFragmentNavigation);
@@ -1222,7 +1211,6 @@ function ReviewQueueWindow({
       id="review-queue"
       data-reading-region="reviews"
       data-reading-ready={!query.isPending}
-      className={embedded ? 'delivery-reviews' : ''}
       aria-labelledby="review-queue-title"
     >
       <div className="delivery-section-heading tab-heading">
@@ -1241,7 +1229,7 @@ function ReviewQueueWindow({
           {page?.configured && <ReviewQueueTechnicalDetails value={page} />}
         </div>
       </div>
-      <div className={embedded ? undefined : 'panel review-page-body'}>
+      <div className="panel review-page-body">
         <>
           {windowNotice && (
             <p className="notice" role="status">
@@ -1264,7 +1252,7 @@ function ReviewQueueWindow({
                   <section
                     id="review-queue-list"
                     data-reading-anchor="review-queue-list"
-                    className={embedded ? 'panel review-queue-panel' : 'review-queue-panel'}
+                    className="review-queue-panel"
                   >
                     {sections.map((section, sectionIndex) => (
                       <section
@@ -1639,7 +1627,7 @@ export function ReviewPullView() {
   const currentFronts = value ? currentReviewFronts(value.snapshot_id, [value.pull], fronts.data) : undefined;
   const channels = fronts.data?.configured ? fronts.data.channels.map((channel) => channel.channel) : undefined;
   const queueLink = (
-    <Link className="review-details-link" to={`${home}${reviewQueueHeadHash}`}>
+    <Link className="review-details-link" to={`${home}/reviews${reviewQueueHeadHash}`}>
       Review queue ↗
     </Link>
   );

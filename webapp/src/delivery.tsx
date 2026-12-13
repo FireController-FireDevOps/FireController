@@ -2,12 +2,12 @@ import { useReloadWindow, validWindowDepth } from './reload-window';
 import { usePresentation, useProjectHeading } from './presentation-context';
 import { useWorkerPresence, WorkerPresenceView } from './worker-presence-view';
 import type { WorkerPresence } from './worker-presence';
-import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useSyncExternalStore, type ReactNode } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useSyncExternalStore, type ReactNode } from 'react';
 import { Link, useLocation, useNavigationType } from 'react-router';
 import { useQuery } from '@tanstack/react-query';
 import { ReadState, signalFor, useWorkspace, type Session } from './workspace';
 import type { DeliverySnapshot, ReviewQueue } from './types';
-import { ReviewQueueView, ReviewQueueRow, reviewQueueQuery } from './review-workspace';
+import { ReviewQueueRow, reviewQueueQuery } from './review-workspace';
 import { DeliveryBoardArchive } from './delivery-board';
 import { RelativeTime } from './relative-time';
 import { EditorialMarkdown } from './editorial-markdown';
@@ -18,8 +18,7 @@ import type { ReviewProgressItem } from './review-progress';
 import { currentReviewFronts, type ReviewFronts } from './review-fronts';
 import { useReviewFronts } from './review-fronts-view';
 import { useReviewQueueFrame } from './review-frame-view';
-import { ReviewFragmentNavigation, reviewQueueHeadHash, selectMergeHead } from './review-queue-navigation';
-import { RestoringReadingPosition, scrollToReadingTarget } from './reading-position';
+import { reviewQueueHeadHash, selectMergeHead } from './review-queue-navigation';
 
 export { selectMergeHead } from './review-queue-navigation';
 
@@ -268,7 +267,11 @@ export function MergeHeadContent({
   if (head.state === 'none' || (head.state === 'unknown' && head.reason === 'unconfigured')) return null;
   const currentFronts = currentReviewFronts(queue.snapshot_id, queue.items, fronts);
   const jump = (
-    <Link className="review-details-link" to={`${home}${reviewQueueHeadHash}`} aria-label="Jump to review queue">
+    <Link
+      className="review-details-link"
+      to={`${home}/reviews${reviewQueueHeadHash}`}
+      aria-label="Jump to review queue"
+    >
       Review queue ↗
     </Link>
   );
@@ -286,7 +289,7 @@ export function MergeHeadContent({
             channels={channels ?? (fronts?.configured ? fronts.channels.map((channel) => channel.channel) : undefined)}
             footer={jump}
             anchor={false}
-            // The hero is a summary; the queue below holds the scheduling controls.
+            // The standalone queue holds the scheduling controls.
             scheduling={false}
           />
         </ul>
@@ -349,11 +352,9 @@ export function DeliveryHero({ children }: { children: ReactNode }) {
     </div>
   );
 }
-export function DeliveryWork() {
+export function Delivery() {
   const { session, key, home } = useWorkspace();
   const location = useLocation();
-  const restoringPosition = useContext(RestoringReadingPosition);
-  const { follow: followReviewFragment, canFollow } = useContext(ReviewFragmentNavigation);
   const query = useQuery(deliveryQuery(session, key));
   const scope = JSON.stringify([
     session.instanceId,
@@ -399,16 +400,6 @@ export function DeliveryWork() {
       cancel();
     };
   }, [archive, session.controller]);
-  useEffect(() => {
-    if (followReviewFragment && !restoringPosition && !query.isPending && location.hash === '#review-queue') {
-      const frame = requestAnimationFrame(() => {
-        if (!canFollow()) return;
-        const target = document.getElementById('review-queue');
-        if (target) scrollToReadingTarget(target);
-      });
-      return () => cancelAnimationFrame(frame);
-    }
-  }, [canFollow, followReviewFragment, location.hash, location.key, query.isPending, restoringPosition]);
   const value = board.value ?? query.data;
   const contact = useWorkerPresence(value?.workers.items.map((worker) => worker.id) ?? []);
   const more = Boolean(value && (value.workers.has_more || value.jobs.has_more));
@@ -453,13 +444,5 @@ export function DeliveryWork() {
         )}
       </ReadState>
     </section>
-  );
-}
-export function Delivery() {
-  return (
-    <>
-      <DeliveryWork />
-      <ReviewQueueView embedded />
-    </>
   );
 }
