@@ -2,7 +2,24 @@ import { describe, expect, it, vi } from 'vitest';
 import { ApiError } from './api';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { MemoryRouter } from 'react-router';
-import { CapturedComparisonRefusal, CapturedComparisonResult, JobOwnerAttribution, projectOptionLabels, restoredWorker, WorkspaceHealthStatus } from './App';
+import { CapturedComparisonRefusal, CapturedComparisonResult, JobOwnerAttribution, projectOptionLabels, restoredWorker, WorkspaceHealthStatus, forwardTerminalHealthFailure } from './App';
+
+describe('health poll session ownership', () => {
+  it('forwards an authoritative terminal failure only to the active owner', () => {
+    const fail = vi.fn();
+    const session = new AbortController();
+    const temporary = new ApiError('store_unavailable', 'Synthetic temporary health failure', 503);
+    const ended = new ApiError('unauthorized', 'Synthetic ended session', 401);
+    forwardTerminalHealthFailure(undefined, session.signal, fail);
+    forwardTerminalHealthFailure(temporary, session.signal, fail);
+    expect(fail).not.toHaveBeenCalled();
+    forwardTerminalHealthFailure(ended, session.signal, fail);
+    expect(fail).toHaveBeenCalledExactlyOnceWith(ended);
+    session.abort();
+    forwardTerminalHealthFailure(ended, session.signal, fail);
+    expect(fail).toHaveBeenCalledTimes(1);
+  });
+});
 
 describe('captured comparison refusal presentation', () => {
   it('explains the repository binding refusal without suggesting a refresh', () => {

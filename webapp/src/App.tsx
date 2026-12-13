@@ -417,6 +417,10 @@ export async function refreshVisibleProjectData(client: QueryClient, key: QueryK
   }
 }
 
+export function forwardTerminalHealthFailure(error: unknown, signal: AbortSignal, fail: (error: unknown) => void) {
+  if (!signal.aborted && terminal(error)) fail(error);
+}
+
 export function WorkspaceHealthStatus({ list, projectID, failed, accessEnded = false }: {
   list: ReturnType<typeof useHealthBannerIssues>['data'];
   projectID: string;
@@ -457,6 +461,9 @@ function Workspace({ session, metadataStatus, reconnectProjectUpdates, selectWor
   useEffect(() => { failRef.current = fail; }, [fail]);
   useLayoutEffect(() => { metadataRef.current = { status: metadataStatus, reconnect: reconnectProjectUpdates }; }, [metadataStatus, reconnectProjectUpdates]);
   const onFailure = useCallback((error: unknown) => failRef.current(error), []);
+  useEffect(() => {
+    forwardTerminalHealthFailure(health.error, session.controller.signal, onFailure);
+  }, [health.error, session.controller, onFailure]);
   useEffect(() => {
     if (!session.worker) return;
     const controller = new AbortController();
