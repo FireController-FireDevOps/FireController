@@ -158,9 +158,18 @@ function validConfig(v: unknown, implicit = false): v is PresentationConfig {
     if (!Object.hasOwn(defaults.theme, key) || typeof value !== 'string' || !/^#[0-9a-f]{6}$/u.test(value))
       return false;
   if (!validContrast(v.theme)) return false;
+  // Match the Go Config size limit after omitempty; a clear can explicitly
+  // send an empty list or zero without adding bytes to the stored settings.
+  const { review_groups, worker_order, suggested_max_pr_files, ...required } = v;
+  const canonical = {
+    ...required,
+    ...(Array.isArray(review_groups) && review_groups.length ? { review_groups } : {}),
+    ...(Array.isArray(worker_order) && worker_order.length ? { worker_order } : {}),
+    ...(suggested_max_pr_files ? { suggested_max_pr_files } : {}),
+  };
   return (
     encoder.encode(
-      JSON.stringify(v).replace(/[<>&\u2028\u2029]/gu, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`),
+      JSON.stringify(canonical).replace(/[<>&\u2028\u2029]/gu, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`),
     ).length <=
     16 << 10
   );

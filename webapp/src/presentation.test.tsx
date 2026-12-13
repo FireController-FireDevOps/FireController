@@ -82,6 +82,22 @@ describe('project appearance and metadata boundary', () => {
     expect(validPresentationConfig({ ...config, theme: { surface_text: '#f7f6f3' } })).toBe(false);
     expect(validPresentationConfig({ ...config, headings: { jobs: 'Untrusted\nheading' } })).toBe(false);
   });
+  it('uses the stored size when clearing defaults in a maximum-sized appearance configuration', () => {
+    const config = {
+      name: 'P'.repeat(200),
+      brand_name: 'B'.repeat(120),
+      tagline: 'T'.repeat(120),
+      headings: Object.fromEntries(Object.keys(presentationDefaults.headings).map((key) => [key, 'A'.repeat(240)])),
+      theme: {},
+      worker_order: Array.from({ length: 100 }, (_, i) => `worker_${String(i).padStart(3, '0')}`.padEnd(128, 'A')),
+    };
+    config.headings.jobs = '&'.repeat(96) + 'A'.repeat(144);
+    const stored = JSON.stringify(config).replaceAll('&', '\\u0026');
+    expect(new TextEncoder().encode(stored).length).toBe(16 << 10);
+    expect(validPresentationConfig(config)).toBe(true);
+    expect(validPresentationConfig({ ...config, review_groups: [], suggested_max_pr_files: 0 })).toBe(true);
+    expect(validPresentationConfig({ ...config, suggested_max_pr_files: 80 })).toBe(false);
+  });
   it('validates bounded project queue groups without changing queue or review rules', () => {
     const config = {
       name: 'Project',
