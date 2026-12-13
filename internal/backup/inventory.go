@@ -692,10 +692,10 @@ func validateOAuthWritableIndexes(ctx context.Context, db sqlReader) error {
 }
 
 func validateSchema(ctx context.Context, db sqlReader, allowInactive bool) (map[string]int, error) {
-	return validateSchemaMode(ctx, db, allowInactive, false)
+	return validateSchemaMode(ctx, db, allowInactive, false, nil)
 }
 
-func validateSchemaMode(ctx context.Context, db sqlReader, allowInactive, historicalOffline bool) (map[string]int, error) {
+func validateSchemaMode(ctx context.Context, db sqlReader, allowInactive, historicalOffline bool, storedV17Result *bool) (map[string]int, error) {
 	var version int
 	if err := db.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&version); err != nil {
 		return nil, schemaInventoryError(ctx)
@@ -791,6 +791,19 @@ func validateSchemaMode(ctx context.Context, db sqlReader, allowInactive, histor
 	if err := instancehealth.ValidateCatalog(ctx, db, healthVersion != 0); err != nil {
 		return nil, validatedSchemaInventoryError(ctx, err)
 	}
+	reviewVersion := versions["reviews"]
+	// Select the lineage once in this snapshot. Optional queue objects
+	// are not a discriminator for the retained stored-selection layout.
+	storedV17 := false
+	if historicalOffline && reviewVersion == reviews.ReviewTopologySchemaVersion {
+		storedV17, err = historyInventoryHasDeliverySelection(ctx, db, reviewVersion)
+		if err != nil {
+			return nil, err
+		}
+	}
+	if storedV17Result != nil {
+		*storedV17Result = storedV17
+	}
 	if version := versions[reviews.QueueMembershipDomain]; version != 0 {
 		if version != 2 {
 			return nil, invalid()
@@ -799,9 +812,8 @@ func validateSchemaMode(ctx context.Context, db sqlReader, allowInactive, histor
 			return nil, validatedSchemaInventoryError(ctx, err)
 		}
 	} else {
-		// Both retained v17 and current v18 derive selection from the queue.
-		// Older layouts with stored selection do not require this namespace.
-		if versions["reviews"] >= reviews.ReviewTopologySchemaVersion {
+		// The stored-selection v17 lineage retains optional queue storage.
+		if reviewVersion >= reviews.ReviewTopologySchemaVersion && !storedV17 {
 			return nil, invalid()
 		}
 		if err := reviews.ValidateAbsentQueueMembershipSchema(ctx, db); err != nil {
@@ -1161,7 +1173,7 @@ func validateSchemaMode(ctx context.Context, db sqlReader, allowInactive, histor
 	if err = validateJobsOwnedSchema(ctx, db, versions); err != nil {
 		return nil, err
 	}
-	if err = validateTriggers(ctx, db, versions["reviews"], versions["review_comparison"], versions["review_route_policy"], versions["review_adoption_obligations"], versions["inbox"], versions["project_presentation"], versions[reviews.QueueWindowCacheDomain], connectorDefinitions, versions[jobs.AssignmentProvenanceDomain], versions["review_applicability"], versions["review_evidence"]); err != nil {
+	if err = validateTriggers(ctx, db, storedV17, versions["reviews"], versions["review_comparison"], versions["review_route_policy"], versions["review_adoption_obligations"], versions["inbox"], versions["project_presentation"], versions[reviews.QueueWindowCacheDomain], connectorDefinitions, versions[jobs.AssignmentProvenanceDomain], versions["review_applicability"], versions["review_evidence"]); err != nil {
 		if contextErr := checkContext(ctx); contextErr != nil {
 			return nil, contextErr
 		}
@@ -1170,9 +1182,12 @@ func validateSchemaMode(ctx context.Context, db sqlReader, allowInactive, histor
 	if err = validateRetentionMetadata(ctx, db, versions["reviews"]); err != nil {
 		return nil, err
 	}
-	delivery, err := historyInventoryHasDeliverySelection(ctx, db, versions["reviews"])
-	if err != nil {
-		return nil, err
+	delivery := storedV17
+	if reviewVersion < reviews.ReviewTopologySchemaVersion {
+		delivery, err = historyInventoryHasDeliverySelection(ctx, db, reviewVersion)
+		if err != nil {
+			return nil, err
+		}
 	}
 	if err = validateHistoryViewsForLayout(ctx, db, versions["reviews"], delivery); err != nil {
 		return nil, err
@@ -1191,7 +1206,7 @@ func validateSchemaMode(ctx context.Context, db sqlReader, allowInactive, histor
 	}
 	switch versions["reviews"] {
 	case reviews.ReviewTopologySchemaVersion:
-		if err := reviews.ValidateTopologyV17Schema(ctx, db); err != nil {
+		if err := reviews.ValidateTopologyV17Schema(ctx, db, storedV17); err != nil {
 			return nil, validatedSchemaInventoryError(ctx, err)
 		}
 	case reviews.ReviewRetirementOwnershipSchemaVersion:
@@ -1840,7 +1855,8 @@ func validateSnapshotContentMode(ctx context.Context, dataDir string, m Manifest
 	}
 	defer tx.Rollback()
 	diagnostics.next(validationSchema)
-	versions, err := validateSchemaMode(ctx, tx, allowInactive, historicalOffline)
+	var storedV17 bool
+	versions, err := validateSchemaMode(ctx, tx, allowInactive, historicalOffline, &storedV17)
 	if err != nil {
 		return err
 	}
@@ -1919,7 +1935,12 @@ func validateSnapshotContentMode(ctx context.Context, dataDir string, m Manifest
 		// The first history check above already proved the retained floors
 		// and the authoritative membership intervals used by this check.
 		{reviews.ReviewSizeCompletionSchemaVersion, reviews.ValidateReviewSizeCompletion},
-		{reviews.ReviewTopologySchemaVersion, reviews.ValidateReviewTopologyHistory},
+		{reviews.ReviewTopologySchemaVersion, func(ctx context.Context, q reviews.HistoryQuery) error {
+			if storedV17 {
+				return nil // validated separately below with typed read-error classification
+			}
+			return reviews.ValidateReviewTopologyHistory(ctx, q)
+		}},
 	} {
 		if versions["reviews"] < check.since {
 			continue
@@ -1929,6 +1950,15 @@ func validateSnapshotContentMode(ctx context.Context, dataDir string, m Manifest
 				return unavailable()
 			}
 			return invalid()
+		}
+	}
+	if storedV17 {
+		if err := reviews.ValidateStoredSelectionV17TopologyHistory(ctx, tx); err != nil {
+			var failure *core.Error
+			if errors.As(err, &failure) && failure.Code == "schema_incompatible" {
+				return schemaInventoryError(ctx)
+			}
+			return &schemaInventoryReadFailure{classification: unavailable(), cause: err}
 		}
 	}
 	if err := validateExternalHostedIdentityContent(ctx, tx, versions[reviews.ExternalHostedIdentityDomain]); err != nil {
@@ -2171,7 +2201,7 @@ func validateSnapshotContentMode(ctx context.Context, dataDir string, m Manifest
 			return schemaInventoryError(ctx)
 		}
 	}
-	if versions["reviews"] >= reviews.ReviewTopologySchemaVersion {
+	if versions["reviews"] >= reviews.ReviewTopologySchemaVersion && !storedV17 {
 		if err := validateDeliverySnapshotLinkInventory(ctx, tx); err != nil {
 			return err
 		}
@@ -2388,7 +2418,7 @@ func validateObservationReferences(ctx context.Context, db sqlReader, refs map[s
 // Historical reviews and native derived domains own exact triggers.
 // Exact text and table binding are required; inspection never executes custom
 // trigger programs, and restore must reject them before rotating credentials.
-func validateTriggers(ctx context.Context, db sqlReader, reviewVersion, comparisonVersion, routePolicyVersion, adoptionVersion, inboxVersion, presentationVersion, queueWindowVersion int, connectorDefinitions []string, assignmentVersion, applicabilityVersion, evidenceVersion int) error {
+func validateTriggers(ctx context.Context, db sqlReader, storedV17 bool, reviewVersion, comparisonVersion, routePolicyVersion, adoptionVersion, inboxVersion, presentationVersion, queueWindowVersion int, connectorDefinitions []string, assignmentVersion, applicabilityVersion, evidenceVersion int) error {
 	expected := map[string]string{}
 	expectedTables := map[string]string{}
 	if reviewVersion >= 2 && reviewVersion <= 3 {
@@ -2426,7 +2456,11 @@ func validateTriggers(ctx context.Context, db sqlReader, reviewVersion, comparis
 		nativeDefinitions = append(nativeDefinitions, presentation.ActiveWorkerDisplaySchemaSQL()...)
 	}
 	if queueWindowVersion > 0 {
-		nativeDefinitions = append(nativeDefinitions, reviews.QueueWindowCacheSchemaSQL()...)
+		if storedV17 {
+			nativeDefinitions = append(nativeDefinitions, reviews.QueueWindowCacheSchemaSQLStoredV17()...)
+		} else {
+			nativeDefinitions = append(nativeDefinitions, reviews.QueueWindowCacheSchemaSQL()...)
+		}
 	}
 	if applicabilityVersion > 0 {
 		nativeDefinitions = append(nativeDefinitions, reviewexec.ApplicabilitySchemaSQL()...)
@@ -2782,7 +2816,7 @@ func historyDefinitionSQL(definition string) string {
 }
 
 func historyInventoryHasDeliverySelection(ctx context.Context, db sqlReader, version int) (bool, error) {
-	if version != 11 {
+	if version != 11 && version != reviews.ReviewTopologySchemaVersion {
 		return version >= 12 && version < reviews.ReviewTopologySchemaVersion, nil
 	}
 	var definition sql.NullString
@@ -2791,6 +2825,16 @@ func historyInventoryHasDeliverySelection(ctx context.Context, db sqlReader, ver
 	}
 	if !definition.Valid {
 		return false, invalid()
+	}
+	if version == reviews.ReviewTopologySchemaVersion {
+		switch historyDefinitionSQL(definition.String) {
+		case historyDefinitionSQL(reviews.HistorySchemaSQLWithStoredSelection()[0]):
+			return true, nil
+		case historyDefinitionSQL(reviews.HistorySchemaSQLV17()[0]):
+			return false, nil
+		default:
+			return false, invalid()
+		}
 	}
 	switch historyDefinitionSQL(definition.String) {
 	case historyDefinitionSQL(reviews.HistorySchemaSQLV10()[0]):
@@ -2826,7 +2870,7 @@ func validateHistoryViewsForLayout(ctx context.Context, db sqlReader, reviewVers
 	if reviewVersion >= 14 {
 		expected = reviews.HistoryReadViewSQLWithStoredSelection()
 	}
-	if reviewVersion >= reviews.ReviewTopologySchemaVersion {
+	if reviewVersion >= reviews.ReviewTopologySchemaVersion && !delivery {
 		expected = reviews.HistoryReadViewSQL()
 	}
 
@@ -2888,7 +2932,7 @@ func validateHistoryPhysicalSchemaForLayout(ctx context.Context, db sqlReader, v
 	if version >= 15 {
 		definitions = reviews.HistorySchemaSQLWithStoredSelection()
 	}
-	if version >= reviews.ReviewTopologySchemaVersion {
+	if version >= reviews.ReviewTopologySchemaVersion && !delivery {
 		definitions = reviews.HistorySchemaSQLV17()
 	}
 	if version >= reviews.ReviewRetirementOwnershipSchemaVersion {
