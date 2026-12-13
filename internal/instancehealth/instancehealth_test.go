@@ -503,6 +503,10 @@ func TestOffsiteBackupKeepsOneEpisodeThroughUnavailableReports(t *testing.T) {
 		if err := f.store.DB().QueryRowContext(t.Context(), "SELECT state FROM instance_health_issues WHERE id=?", id).Scan(&state); err != nil || state != want {
 			t.Fatal("offsite issue state", state, want, err)
 		}
+		var episodes int
+		if err := f.store.DB().QueryRowContext(t.Context(), "SELECT count(*) FROM instance_health_issues WHERE kind='backup_offsite' AND subject=?", subject).Scan(&episodes); err != nil || episodes != 1 {
+			t.Fatalf("offsite mirror episode count = %d, want 1: %v", episodes, err)
+		}
 	}
 	assertState("open")
 	now = now.Add(65 * time.Minute)
