@@ -26,7 +26,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/FireController-FireDevOps/FireController/internal/client"
 	"github.com/FireController-FireDevOps/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/jobblocker"
 	"github.com/FireController-FireDevOps/FireController/internal/server"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -510,10 +512,12 @@ func TestPackagedSmoke(t *testing.T) {
 	if cliDetached.Items[0].LastSeenAt.Before(*cliContact.Items[0].LastSeenAt) || streams.Load() != 2 || applicationWrites.Load() != waitWrites {
 		t.Fatal("CLI wait/contact changed stream/write workload or lost contact")
 	}
-	// One normal update replaces the old narrative/checkpoint choice. Exercise
-	// actual CLI and MCP partial writes, then recover the original CLI key after
-	// a later MCP revision without creating another history entry.
-	progressArgs := []string{"jobs", "update", created.ID, "--expect-revision", "1", "--status", "blocked", "--progress", "Actual packaged progress", "--next", "Continue through MCP", "--blocker", "Synthetic dependency", "--key", "packaged-unified-progress"}
+	// Add a typed blocker through the CLI and clear it through MCP. Recover
+	// the original CLI receipt after the later revision without editing history.
+	const blockerText = "Synthetic dependency"
+	progressArgs := []string{"jobs", "update", created.ID, "--expect-revision", "1",
+		"--progress", "Actual packaged progress", "--next", "Continue through MCP",
+		"--add-blocker", `{"kind":"text","text":"` + blockerText + `"}`, "--key", "packaged-unified-progress"}
 	progressReceipt := cli(profileFile, "builder", progressArgs...)
 	var progressResult struct {
 		Revision int64  `json:"revision"`
@@ -523,26 +527,27 @@ func TestPackagedSmoke(t *testing.T) {
 	if progressResult.Revision != 2 || progressResult.Outcome != "updated" || len(progressReceipt) > 512 {
 		t.Fatal("unified CLI update did not return a compact completed result")
 	}
-	callTool(ctx, "job_update", map[string]any{"job_id": created.ID, "expected_revision": 2, "idempotency_key": "packaged-unified-mcp", "status": "active", "progress": map[string]any{"next": "Ready to resume", "blocker": "", "evidence": []string{"test:packaged"}}})
+	var blocked client.Job
+	decode(t, cli(profileFile, "builder", "jobs", "read", created.ID), &blocked)
+	if blocked.Revision != 2 || blocked.Status != "blocked" || len(blocked.Blockers) != 1 ||
+		blocked.Blockers[0].ID == "" || blocked.Blockers[0].Target() != (jobblocker.Input{Kind: jobblocker.Text, Text: blockerText}) {
+		t.Fatal("packaged CLI update did not retain the typed blocker")
+	}
+	callTool(ctx, "job_update", map[string]any{
+		"job_id": created.ID, "expected_revision": 2, "idempotency_key": "packaged-unified-mcp",
+		"clear_blocker": map[string]any{"id": blocked.Blockers[0].ID, "reason": "Synthetic dependency resolved"},
+		"progress":      map[string]any{"next": "Ready to resume", "evidence": []string{"test:packaged"}},
+	})
 	if !bytes.Equal(progressReceipt, cli(profileFile, "builder", progressArgs...)) {
 		t.Fatal("original update key did not replay after later progress")
 	}
 	job = cli(profileFile, "builder", "jobs", "read", created.ID)
-	var current struct {
-		Revision int64 `json:"revision"`
-		Progress struct {
-			Summary, Next, Blocker string
-			Evidence               []string
-		} `json:"progress"`
-		Checklist struct {
-			Total int `json:"total"`
-		} `json:"checklist"`
-		Notes struct {
-			Items []json.RawMessage `json:"items"`
-		} `json:"notes"`
-	}
+	var current client.Job
 	decode(t, job, &current)
-	if current.Revision != 3 || current.Progress.Summary != "Actual packaged progress" || current.Progress.Next != "Ready to resume" || current.Progress.Blocker != "" || len(current.Progress.Evidence) != 1 || current.Checklist.Total != 0 || current.Notes.Items == nil {
+	if current.Revision != 3 || current.Status != "active" || current.Blockers == nil || len(current.Blockers) != 0 ||
+		current.Progress.Summary != "Actual packaged progress" || current.Progress.Next != "Ready to resume" ||
+		len(current.Progress.Evidence) != 1 || current.Progress.Evidence[0] != "test:packaged" ||
+		current.Checklist.Total != 0 || current.Notes.Items == nil {
 		t.Fatal("default job read lost current unified working state")
 	}
 	var fields map[string]json.RawMessage

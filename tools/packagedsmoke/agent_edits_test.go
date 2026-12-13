@@ -25,6 +25,7 @@ import (
 	"time"
 
 	"github.com/FireController-FireDevOps/FireController/internal/client"
+	"github.com/FireController-FireDevOps/FireController/internal/jobblocker"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -167,8 +168,10 @@ func TestPackagedAgentEditsSmoke(t *testing.T) {
 	decode(t, created, &receipt)
 	jobID := receipt.ID
 	updatedBrief := brief + "\nMore context\n"
-	update := call("jobs", "update", jobID, "--expect-revision", "1", "--brief-file", file("updated-brief.md", updatedBrief), "--progress-file", file("progress.md", progress), "--next-file", file("next.md", next), "--blocker-file", file("blocker.md", blocker), "--key", "agent-progress")
-	if !bytes.Equal(update, call("jobs", "update", jobID, "--expect-revision", "1", "--brief", updatedBrief, "--progress", progress, "--next", next, "--blocker", blocker, "--key", "agent-progress")) {
+	typedBlocker := jobblocker.Input{Kind: jobblocker.Text, Text: blocker}
+	blockerJSON, _ := json.Marshal(typedBlocker)
+	update := call("jobs", "update", jobID, "--expect-revision", "1", "--brief-file", file("updated-brief.md", updatedBrief), "--progress-file", file("progress.md", progress), "--next-file", file("next.md", next), "--add-blocker", string(blockerJSON), "--key", "agent-progress")
+	if !bytes.Equal(update, call("jobs", "update", jobID, "--expect-revision", "1", "--brief", updatedBrief, "--progress", progress, "--next", next, "--add-blocker", string(blockerJSON), "--key", "agent-progress")) {
 		t.Fatal("file/inline progress replay changed")
 	}
 	var original client.JobHistoryEntry
@@ -180,9 +183,12 @@ func TestPackagedAgentEditsSmoke(t *testing.T) {
 	encoded, _ := json.Marshal(items)
 	call("jobs", "checklist-set", jobID, "--expect-revision", "2", "--expect-checklist-revision", "0", "--items-file", file("checklist.json", string(encoded)), "--key", "agent-plan")
 	decode(t, call("jobs", "read", jobID), &job)
-	if job.Brief != updatedBrief || job.Progress.Summary != progress || job.Progress.Next != next || job.Progress.Blocker != blocker || job.Checklist.Revision != 1 || job.Checklist.Completed != 1 || !reflect.DeepEqual(job.Checklist.Remaining, items[1:]) {
+	if job.Brief != updatedBrief || job.Progress.Summary != progress || job.Progress.Next != next ||
+		job.Status != "blocked" || len(job.Blockers) != 1 || job.Blockers[0].Target() != typedBlocker ||
+		job.Checklist.Revision != 1 || job.Checklist.Completed != 1 || !reflect.DeepEqual(job.Checklist.Remaining, items[1:]) {
 		t.Fatal("default job read lost exact text or remaining plan")
 	}
+	retainedBlocker := job.Blockers[0]
 	// A newer unrelated progress edit must not invalidate the checklist guard.
 	call("jobs", "update", jobID, "--expect-revision", strconv.FormatInt(job.Revision, 10), "--progress", "Newer unrelated progress", "--key", "agent-newer-progress")
 	args := []string{"jobs", "checklist-item", jobID, "next", "--done", "true", "--expect-checklist-revision", "1", "--key", "agent-tick"}
@@ -257,7 +263,9 @@ func TestPackagedAgentEditsSmoke(t *testing.T) {
 	decode(t, call("jobs", "read", jobID), &job)
 	var checklist client.Checklist
 	decode(t, call("jobs", "checklist", jobID), &checklist)
-	if job.Progress.Summary != "Newer unrelated progress" || job.Brief != updatedBrief || job.Progress.Next != next || job.Progress.Blocker != blocker || job.Checklist.Revision != 3 || checklist.Revision != 3 || !reflect.DeepEqual(checklist.Items, items) {
+	if job.Progress.Summary != "Newer unrelated progress" || job.Brief != updatedBrief || job.Progress.Next != next ||
+		job.Status != "blocked" || len(job.Blockers) != 1 || job.Blockers[0] != retainedBlocker ||
+		job.Checklist.Revision != 3 || checklist.Revision != 3 || !reflect.DeepEqual(checklist.Items, items) {
 		t.Fatal("item edit lost completed text, order or unrelated newer progress")
 	}
 	if external.Load() != 0 || itemPatches.Load() != 5 || threadGets.Load() != 0 {
