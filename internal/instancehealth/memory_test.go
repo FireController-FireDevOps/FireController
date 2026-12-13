@@ -147,3 +147,30 @@ func TestMemorySamplesCurrentCgroupAndPreservesExplicitOverride(t *testing.T) {
 		t.Fatalf("explicit override did not sample: %+v", got)
 	}
 }
+
+func TestCgroupMemoryRequiresStableLimit(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		after string
+		ok    bool
+	}{
+		{"steady", "1024", true},
+		{"lowered", "512", false},
+		{"unlimited", "max", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			maximum := "1024"
+			reads := 0
+			used, limit, err := cgroupMemoryWithinStableLimit(func() (string, error) {
+				reads++
+				return maximum, nil
+			}, func() (uint64, error) {
+				maximum = tc.after
+				return 480, nil
+			})
+			if reads != 2 || (err == nil) != tc.ok || tc.ok && (used != 480 || limit != 1024) || !tc.ok && (used != 0 || limit != 0) {
+				t.Fatalf("reads=%d used=%d limit=%d err=%v", reads, used, limit, err)
+			}
+		})
+	}
+}

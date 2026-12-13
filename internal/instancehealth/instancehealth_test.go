@@ -269,7 +269,7 @@ func TestInstanceHealthLifecycle(t *testing.T) {
 	if got["backup_local/resolved"].State != "resolved" || got["unclean_restart/resolved"].State != "resolved" || got["memory_high/open"].Reminders != 1 {
 		t.Fatal("resolve or reminder wrong", got)
 	}
-	if pushes.Load() != 2 || lastTitle.Load() != "FireController cleared: backup_local|default" {
+	if pushes.Load() != 2 || lastTitle.Load() != "FireController cleared: backup_local ("+got["backup_local/resolved"].ID+")|default" {
 		t.Fatal("clear push wrong", pushes.Load(), lastTitle.Load())
 	}
 	bodies := strings.Join(pending(t, f.store, f.operator), "\n")
@@ -574,7 +574,7 @@ func TestPushPrioritizesDaemonIssuesAndSkipsResolvedQueueEntries(t *testing.T) {
 		titlesMu.Lock()
 		titles = append(titles, title)
 		titlesMu.Unlock()
-		if title == "FireController critical: restore_proof:first" {
+		if title == "FireController critical: restore_proof:first ("+first+")" {
 			path := "/api/v1/projects/" + f.home + "/health/issues/" + resolvedDuringSend + "/resolve"
 			response := f.do(http.MethodPost, path, f.admin, "", map[string]string{"note": "recovered"})
 			if response.Code != http.StatusOK {
@@ -590,7 +590,7 @@ func TestPushPrioritizesDaemonIssuesAndSkipsResolvedQueueEntries(t *testing.T) {
 	titlesMu.Lock()
 	defer titlesMu.Unlock()
 	sent := titles
-	if len(sent) != 2 || sent[0] != "FireController critical: restore_proof:first" || sent[1] != "FireController critical: controller_fault:reported" {
+	if len(sent) != 2 || sent[0] != "FireController critical: restore_proof:first ("+first+")" || sent[1] != "FireController critical: controller_fault:reported ("+reported+")" {
 		t.Fatal("push order or queued issue recheck failed", sent)
 	}
 }
@@ -616,13 +616,14 @@ func TestClearPushKeepsResolutionNotePrivateAndRecordsAcceptance(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	var body string
+	var body, title string
 	client := &http.Client{Transport: captureHealthPush(func(r *http.Request) (*http.Response, error) {
 		raw, err := io.ReadAll(r.Body)
 		if err != nil {
 			return nil, err
 		}
 		body = string(raw)
+		title = r.Header.Get("Title")
 		cancel()
 		return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody}, nil
 	})}
@@ -635,6 +636,9 @@ func TestClearPushKeepsResolutionNotePrivateAndRecordsAcceptance(t *testing.T) {
 	}
 	if want := "Resolved " + at + ". Issue " + id + "."; body != want {
 		t.Fatalf("clear notice did not match its public fields: %q", body)
+	}
+	if want := "FireController cleared: restore_proof:fixture (" + id + ")"; title != want {
+		t.Fatalf("clear title did not identify its episode: %q", title)
 	}
 	var stored, pushedAt string
 	if err := f.store.DB().QueryRowContext(t.Context(), `SELECT resolution_note,clear_pushed_at FROM instance_health_issues WHERE id=?`, id).Scan(&stored, &pushedAt); err != nil || stored != note || pushedAt != at {

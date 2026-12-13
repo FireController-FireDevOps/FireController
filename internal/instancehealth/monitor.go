@@ -378,7 +378,22 @@ func cgroupMemory(dir string) (uint64, uint64, error) {
 		}
 		return strings.TrimSpace(string(body)), nil
 	}
-	maximum, err := read("memory.max")
+	return cgroupMemoryWithinStableLimit(func() (string, error) { return read("memory.max") }, func() (uint64, error) {
+		return stableCgroupWorkingSet(func() (uint64, error) {
+			current, err := read("memory.current")
+			if err != nil {
+				return 0, err
+			}
+			return strconv.ParseUint(current, 10, 64)
+		}, func() (uint64, error) {
+			return cgroupCleanFileCache(dir)
+		})
+	})
+}
+
+// Bracket the bounded working-set read without adding another retry budget.
+func cgroupMemoryWithinStableLimit(maximumReading func() (string, error), workingSet func() (uint64, error)) (uint64, uint64, error) {
+	maximum, err := maximumReading()
 	if err != nil || maximum == "max" {
 		return 0, 0, errors.New("unlimited")
 	}
@@ -386,17 +401,13 @@ func cgroupMemory(dir string) (uint64, uint64, error) {
 	if err != nil {
 		return 0, 0, err
 	}
-	used, err := stableCgroupWorkingSet(func() (uint64, error) {
-		current, err := read("memory.current")
-		if err != nil {
-			return 0, err
-		}
-		return strconv.ParseUint(current, 10, 64)
-	}, func() (uint64, error) {
-		return cgroupCleanFileCache(dir)
-	})
+	used, err := workingSet()
 	if err != nil {
 		return 0, 0, err
+	}
+	after, err := maximumReading()
+	if err != nil || after != maximum {
+		return 0, 0, errors.New("memory limit changed or became unavailable during collection")
 	}
 	return used, limit, nil
 }
@@ -494,7 +505,7 @@ func stuckOperations(ctx context.Context, tx *sql.Tx, now time.Time, recoveryAft
 			if err = rows.Scan(&id, &pull, &channel, &state, &updated); err != nil {
 				return err
 			}
-			f.problems = append(f.problems, observation{kind: "stuck_review_operation", subject: id, severity: "warning", detail: fmt.Sprintf("Review operation for PR #%d (%s) has been %s with no change since %s and no live observer activity.", pull, channel, state, updated)})
+			f.problems = append(f.problems, observation{kind: "stuck_review_operation", subject: id, severity: "warning", detail: fmt.Sprintf("Review operation for PR #%d (%s) is %s, with no recent operation update or attempt transition (last operation update: %s).", pull, channel, state, updated)})
 		}
 		return rows.Err()
 	}
@@ -599,10 +610,11 @@ func (m *Monitor) push(ctx context.Context, now time.Time) error {
 		if issue.ID == "" {
 			continue
 		}
-		title, priority, body := "FireController critical: "+issue.Name(), "urgent", issue.Detail+" Issue "+issue.ID+" opened "+issue.FirstSeenAt+"."
+		episode := issue.Name() + " (" + issue.ID + ")"
+		title, priority, body := "FireController critical: "+episode, "urgent", issue.Detail+" Issue "+issue.ID+" opened "+issue.FirstSeenAt+"."
 		column := "last_push_at"
 		if issue.State == "resolved" {
-			title, priority, body, column = "FireController cleared: "+issue.Name(), "default", "Resolved "+issue.ResolvedAt+". Issue "+issue.ID+".", "clear_pushed_at"
+			title, priority, body, column = "FireController cleared: "+episode, "default", "Resolved "+issue.ResolvedAt+". Issue "+issue.ID+".", "clear_pushed_at"
 		}
 		if err := m.config.Pusher.Send(ctx, title, priority, body); err != nil {
 			failed = ErrScheduledPush
