@@ -767,10 +767,12 @@ func validateSchemaMode(ctx context.Context, db sqlReader, allowInactive, histor
 	if version < 6 && workerDisplayOrderStamped {
 		return nil, invalid()
 	}
-	// Core installs this reserved index after the base migration. Refuse
-	// namespace collisions in older snapshots before restoring them too.
-	// Current Presentation requires the index even before Core stamps adoption.
-	if err := core.ValidateWorkerDisplayOrderIndex(ctx, db, workerDisplayOrderStamped || versions["project_presentation"] >= 3); err != nil {
+	// Presentation depends on Core's installed index. Its DDL alone does not
+	// establish ownership; the current daemon does not adopt an unstamped index.
+	if versions["project_presentation"] >= 3 && !workerDisplayOrderStamped {
+		return nil, invalid()
+	}
+	if err := core.ValidateWorkerDisplayOrderIndex(ctx, db, workerDisplayOrderStamped); err != nil {
 		return nil, schemaInventoryError(ctx)
 	}
 	if inboxVersion := versions["inbox"]; inboxVersion != 0 && inboxVersion != inbox.WorkerCreationSchemaVersion {
