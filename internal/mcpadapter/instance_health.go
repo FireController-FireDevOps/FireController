@@ -137,8 +137,13 @@ func executeHealthTool(ctx context.Context, service *client.Client, call *health
 func healthDefinitions() []definition {
 	issue := map[string]any{"type": "string", "pattern": "^health_issue_[0-9a-f]{32}$"}
 	key := map[string]any{"type": "string", "minLength": 1, "maxLength": 128}
-	entity := func(prefix string) map[string]any {
-		return map[string]any{"type": "string", "pattern": "^" + prefix + "_[0-9a-f]{32}$"}
+	// JSON Schema bounds characters; runtime also enforces the 128 UTF-8 byte
+	// limit and checks that the administrator can select the existing project.
+	project := map[string]any{
+		"type": "string", "minLength": 1, "maxLength": 128,
+		"pattern":     "^[^/\\\\%?#\\x00-\\x20\\x7f-\\x9f\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+$",
+		"not":         map[string]any{"enum": []string{".", ".."}},
+		"description": "Canonical or retained project identifier, at most 128 UTF-8 bytes.",
 	}
 	object := func(properties map[string]any, required ...string) map[string]any {
 		schema := map[string]any{"type": "object", "additionalProperties": false, "properties": properties}
@@ -152,7 +157,7 @@ func healthDefinitions() []definition {
 		{"health_issue_read", "Read one instance health issue with its detail, notice and push times. Read-only.", object(map[string]any{"issue_id": issue}, "issue_id")},
 		{"health_issue_resolve", "Close one open instance health issue by hand with a short note, for kinds that do not clear themselves.", object(map[string]any{"issue_id": issue, "note": map[string]any{"type": "string", "minLength": 1, "maxLength": 300}, "idempotency_key": key}, "issue_id", "note", "idempotency_key")},
 		{"health_settings_read", "Read the operations home project, its operator workers and whether a phone push topic is configured. Read-only.", object(map[string]any{})},
-		{"health_settings_replace", "Replace the operations home project and its operator workers (at most 16, all in that project). Instance administrators only.", object(map[string]any{"home_project": entity("project"), "operators": map[string]any{"type": "array", "maxItems": 16, "items": map[string]any{"type": "string", "minLength": 1, "maxLength": 4096}}, "idempotency_key": key}, "home_project", "idempotency_key")},
+		{"health_settings_replace", "Replace the operations home project and its operator workers (at most 16, all in that project). Instance administrators only.", object(map[string]any{"home_project": project, "operators": map[string]any{"type": "array", "maxItems": 16, "items": map[string]any{"type": "string", "minLength": 1, "maxLength": 4096}}, "idempotency_key": key}, "home_project", "idempotency_key")},
 		{"health_issue_report", "Tell whoever runs this FireController about a problem, from any project. Use kind controller_fault when FireController itself misbehaves: a wrong or missing import, a recovery or command refused when the facts say it should work, an internal error, or access the agent lacks (a connector grant or credential). Put the operation, attempt or other FireController ID in reference and the error code plus key facts in detail. Do not message a worker for this. wake_failed and wake_stuck are for the wake helper. A repeated open of the same kind and reference only bumps the one open issue; resolved closes it. Warning, critical after 24 hours open.", object(map[string]any{"kind": map[string]any{"type": "string", "enum": []string{"controller_fault", "wake_failed", "wake_stuck"}}, "state": map[string]any{"type": "string", "enum": []string{"open", "resolved"}}, "detail": map[string]any{"type": "string", "maxLength": 300}, "reference": map[string]any{"type": "string", "pattern": "^[a-z]+(_[a-z]+)*_[0-9a-f]{32}$"}, "idempotency_key": key}, "kind", "state", "idempotency_key")},
 		{"health_test_push", "Send one 'FireController test alert' phone push to the configured topic, at most one attempt per minute per daemon process. Restarting the daemon resets the cooldown.", object(map[string]any{"idempotency_key": key}, "idempotency_key")},
 	}

@@ -263,17 +263,21 @@ func (m *Monitor) disk() finding {
 
 func (m *Monitor) memory() finding {
 	f := finding{kind: "memory_high", keep: map[string]bool{}}
-	if m.config.CgroupDir == "" {
-		return f
+	var used, limit uint64
+	var err error
+	if m.config.CgroupDir != "" {
+		used, limit, err = cgroupMemory(m.config.CgroupDir)
 	}
-	used, limit, err := cgroupMemory(m.config.CgroupDir)
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	if err != nil || limit == 0 {
+		// A gap breaks the consecutive-sample streak, but an unevaluated
+		// finding must leave any existing issue open.
+		m.memoryHigh = 0
 		return f
 	}
 	f.ok = true
 	percent := float64(used) * 100 / float64(limit)
-	m.mu.Lock()
-	defer m.mu.Unlock()
 	if percent <= memoryWarnPercent {
 		m.memoryHigh = 0
 		return f

@@ -51,3 +51,33 @@ func TestCgroupMemoryWithUnavailableStatistics(t *testing.T) {
 		t.Fatal("available statistics did not restore usable sampling", used, limit, err)
 	}
 }
+
+func TestMemoryStreakRestartsAfterUnlimitedSample(t *testing.T) {
+	dir := t.TempDir()
+	write := func(name, value string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(value), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("memory.max", "1610")
+	write("memory.current", "1587")
+	write("memory.stat", "anon 1587\n")
+	m := &Monitor{config: Config{CgroupDir: dir}}
+	for i := 1; i < memoryWarnTicks; i++ {
+		if sample := m.memory(); !sample.ok || !sample.keep[""] || len(sample.problems) != 0 {
+			t.Fatalf("high sample %d before streak: %+v", i, sample)
+		}
+	}
+	write("memory.max", "max")
+	if sample := m.memory(); sample.ok || m.memoryHigh != 0 {
+		t.Fatalf("unlimited sample must be unevaluated and break the streak: %+v", sample)
+	}
+	write("memory.max", "1610")
+	for i := 1; i <= memoryWarnTicks; i++ {
+		sample := m.memory()
+		if !sample.ok || (len(sample.problems) == 1) != (i == memoryWarnTicks) || sample.keep[""] != (i < memoryWarnTicks) {
+			t.Fatalf("high sample %d of the new streak: %+v", i, sample)
+		}
+	}
+}

@@ -11,9 +11,11 @@ The daemon checks after 30 seconds and then every five minutes. It records a boo
 | Local or offsite backup | Failed, overdue, or unknown for more than an hour. Critical after 24 hours open. | Backup health recovers. A running retry preserves the existing issue. |
 | Unclean restart | The previous start ended without a clean shutdown. Three unclean starts in one hour are critical. | 24 hours without a new unclean start. |
 | Stuck review operation | An operation stays preparing, posting, active or uncertain for two hours with no operation update or attempt transition in that window. Each scan examines at most 50 matching operations. | The operation leaves the checked states or shows recent activity. |
-| Low disk space | The data filesystem has less than 15% free. Less than 5% is critical. | Free space reaches 15%. |
+| Low disk space | On supported Unix builds, the data filesystem has less than 15% free. Less than 5% is critical. | Free space reaches 15%. |
 | High memory use | Cgroup v2 usage, less reclaimable file cache, exceeds 85% of the limit for three checks. | Usage falls to 85% or less. |
 | Worker wake or controller fault | A project writer reports `wake_failed`, `wake_stuck` or `controller_fault`. A report is critical after 24 hours open. | The reporter clears the issue or an operator resolves it. |
+
+Native Windows does not sample free disk space. An unavailable sample neither opens nor clears a disk issue; no disk alert on an unsupported build does not establish that the volume is healthy. Monitor free disk space separately on Windows.
 
 Offsite checks track each configured report file separately across label changes, duplicate labels and unreadable reports. Readable reports supply a display label in the issue detail.
 
@@ -29,7 +31,7 @@ The **Health** tab appears in the operations home project for callers with acces
 
 Operators get one inbox notice on open and up to three reminders, at least 24 hours apart. Older notices stay pending until acknowledged. Resolution updates the issue without sending another inbox message. On each wake, operators review their inbox and the open issue list, then acknowledge the notices they have handled.
 
-When configured, critical issues push at urgent priority on open and at most daily thereafter. An issue that was pushed is eligible for one clear notification when it resolves. A failed delivery remains eligible for retry on later checks; an unsent clear notification is no longer retried once the issue has been resolved for more than seven days. The daemon accepts these optional flags:
+When configured, critical issues push at urgent priority on open and at most daily thereafter once delivery is recorded. An issue with a recorded critical push is eligible for a clear notification when it resolves. A failed delivery remains eligible for retry on later checks; an unrecorded clear notification is no longer retried once the issue has been resolved for more than seven days. If ntfy accepts a critical or clear notification but the controller cannot record that delivery, a later check may send it again. The daemon accepts these optional flags:
 
 - `--health-push-url-file` reads one HTTPS ntfy topic URL from an owner-private file. The service never returns or logs the URL.
 - `--backup-offsite-health-file` reads one redacted offsite status file. Repeat it for up to eight mirrors.

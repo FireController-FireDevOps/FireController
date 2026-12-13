@@ -206,10 +206,27 @@ func (c *Client) ReplaceHealthSettings(ctx context.Context, key string, request 
 	if err := c.mutate(ctx, http.MethodPut, c.projectPath("health", "settings"), key, request, http.StatusOK, &result); err != nil {
 		return HealthSettings{}, err
 	}
-	if result.OperationsHomeProjectID != request.OperationsHomeProjectID || len(result.Operators) != len(request.Operators) {
+	if !matchesHealthSettingsReceipt(request, result) {
 		return HealthSettings{}, unknownMutation("invalid_response", "The service returned invalid health settings; the outcome is unknown.", http.StatusOK)
 	}
 	return result, nil
+}
+
+func matchesHealthSettingsReceipt(request ReplaceHealthSettingsRequest, result HealthSettings) bool {
+	if result.OperationsHomeProjectID != request.OperationsHomeProjectID || result.Operators == nil || len(result.Operators) != len(request.Operators) {
+		return false
+	}
+	expected := make(map[string]bool, len(request.Operators))
+	for _, worker := range request.Operators {
+		expected[worker] = true
+	}
+	for _, operator := range result.Operators {
+		if operator.ProjectID != request.OperationsHomeProjectID || !expected[operator.WorkerID] {
+			return false
+		}
+		delete(expected, operator.WorkerID)
+	}
+	return len(expected) == 0
 }
 
 // HealthTestPushRecovery applies to this delivery, which has no replay receipt.
@@ -221,7 +238,11 @@ func (c *Client) HealthTestPush(ctx context.Context, key string) (map[string]str
 		return nil, mutationValidation()
 	}
 	var result map[string]string
-	if err := c.mutate(ctx, http.MethodPost, c.projectPath("health", "test-push"), key, map[string]string{}, http.StatusOK, &result); err != nil {
+	err := c.mutate(ctx, http.MethodPost, c.projectPath("health", "test-push"), key, map[string]string{}, http.StatusOK, &result)
+	if err == nil && result["outcome"] != "sent" {
+		err = unknownMutation("invalid_response", "The service did not confirm test notification delivery; its outcome is unknown.", http.StatusOK)
+	}
+	if err != nil {
 		var failure *Error
 		if errors.As(err, &failure) && (failure.OutcomeUnknown || failure.Code == "health_push_failed") {
 			safe := *failure

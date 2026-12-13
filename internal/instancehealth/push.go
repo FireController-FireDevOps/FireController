@@ -14,7 +14,8 @@ import (
 )
 
 const (
-	pushTimeout     = 10 * time.Second
+	// Leave time for the caller to return status within the daemon write deadline.
+	pushTimeout     = 5 * time.Second
 	pushRepeatAfter = 24 * time.Hour
 	maxPushURLBytes = 512
 )
@@ -81,8 +82,8 @@ func (p *Pusher) Send(ctx context.Context, title, priority, body string) error {
 	if err != nil {
 		return errPushFailed
 	}
-	defer response.Body.Close()
-	_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, 4096))
+	// The status alone decides acceptance; provider text is never consumed.
+	_ = response.Body.Close()
 	if response.StatusCode < 200 || response.StatusCode > 299 {
 		return errPushFailed
 	}

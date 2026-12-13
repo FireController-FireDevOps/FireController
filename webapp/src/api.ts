@@ -1123,7 +1123,7 @@ export class Api {
     const value = await this.finiteGet(withQuery(this.projectRoute('health/issues'), query), signal, worker);
     if (!record(value) || !keys(value, ['visible', 'operators_configured', 'issues'], ['operations_home_project_id', 'open_count', 'open_critical_count'])
       || typeof value.visible !== 'boolean' || typeof value.operators_configured !== 'boolean'
-      || value.operations_home_project_id !== undefined && !id(value.operations_home_project_id)
+      || value.operations_home_project_id !== undefined && !sessionProjectIdentity(value.operations_home_project_id)
       || !Array.isArray(value.issues) || value.issues.length > 100 || !value.issues.every(validHealthIssue)
       || (value.open_count !== undefined || value.open_critical_count !== undefined)
         && (!nonnegative(value.open_count) || !nonnegative(value.open_critical_count) || value.open_critical_count > value.open_count)
