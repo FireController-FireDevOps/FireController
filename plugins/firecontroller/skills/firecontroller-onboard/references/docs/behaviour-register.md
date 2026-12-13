@@ -36,7 +36,7 @@ Add an entry when Ben decides how something should behave. Keep it to: what the 
 - **Rule:** stacked PRs merge one at a time from the front. The merge gate judges each queue's front PR on its own, not the stack as a whole.
 - **Why:** Ben merges slices one at a time; judging the whole stack blocked the front PR on work behind it.
 - **Origin:** 2aff5903 (11 Dec 2026).
-- **Pinned by:** `internal/mergegate/gate_test.go`: `TestMergeGateJudgesOnlyTheFrontPROnItsOwn`, `TestMergeGateHoldsFrontReviewThreadsAndUnqueued`.
+- **Pinned by:** `internal/mergegate/gate_test.go`: `TestMergeGateJudgesOnlyTheFrontPROnItsOwn`, `TestMergeGateHoldsIncompleteReviewAndUnqueued`.
 
 ### B05 GUI times are relative
 
@@ -118,7 +118,7 @@ Add an entry when Ben decides how something should behave. Keep it to: what the 
 
 ### B16 PR race scope follows changed packages and reverse dependencies
 
-- **Rule:** eligible PRs with a qualified base run race tests for changed Go packages and their transitive reverse dependencies. Unqualified selections fall back to full race. Every `develop` push and PR into `main` runs all twelve shards. The required `validate` check on a main-bound PR requires full race on its merge. [CI selection](https://github.com/FireController-FireDevOps/FireController/blob/087007e83738fa8c3b10d3d05ed7718bbc2ac729/tools/ci/README.md#go-race-scope) defines eligibility.
+- **Rule:** eligible PRs with a qualified base run race tests for changed Go packages and their transitive reverse dependencies. Unqualified selections fall back to full race. Every `develop` push and PR into `main` runs all twelve shards. The required `validate` check on a main-bound PR requires full race on its merge. [CI selection](https://github.com/FireController-FireDevOps/FireController/blob/63dc0fa83c795bb13ebb1b239863710325fc665d/tools/ci/README.md#go-race-scope) defines eligibility.
 - **Why:** isolated changes use fewer race runner-minutes while full race still gates `main` and catches unrelated packages on `develop`.
 - **Origin:** Ben approved the scope on 12 Dec 2026. This narrows the PR suite introduced in `9f6e2733f` and requires full race where the `01f2eda33` stand-in, `b2a6a10e3` website selection or `8e7b8e1c4` documentation selection could previously avoid it.
 - **Pinned by:** `tools/ci/test_go_tests.py` checks the two-tree reverse closure and fallback. `tools/ci/test_development_checks.py` exercises the required validation gate.
@@ -214,3 +214,10 @@ Add an entry when Ben decides how something should behave. Keep it to: what the 
 - **Why.** Updating the comparison does not reopen reviews that the queue already shows as done.
 - **Origin.** Ben, 13 Dec 2026.
 - **Pinned by.** `TestMergeGateUsesLaneCompletionAcrossComparisonChanges`.
+
+### B31 The merge gate checks review lanes and native CI
+
+- **Rule.** The [merge gate](github-merge-gate.md#what-the-signal-proves) evaluates a front PR's review lanes by PR number and its native CI for the verified test merge. When front PRs share a test-merge SHA, a single GitHub status reports their combined result.
+- **Why.** The gate follows review progress in the queue and the native CI result for the comparison GitHub may merge.
+- **Origin.** Ben, 13 Dec 2026.
+- **Pinned by.** `TestMergeGatePublishesOneStatusForSharedTestMerge` and `TestMergeGateJudgesOnlyTheFrontPROnItsOwn`.
