@@ -10,7 +10,7 @@ import (
 
 func TestCollectionQuietWaitSurvivesReadAdmission(t *testing.T) {
 	t.Run("retry-before-deadline", func(t *testing.T) { testCollectionWaitAdmission(t, 5*time.Second, false) })
-	t.Run("one-final-read-after-deadline", func(t *testing.T) { testCollectionWaitAdmission(t, 2050*time.Millisecond, true) })
+	t.Run("one-final-read-after-deadline", func(t *testing.T) { testCollectionWaitAdmission(t, 100*time.Millisecond, true) })
 }
 
 func testCollectionWaitAdmission(t *testing.T, duration time.Duration, wantFinal bool) {
@@ -37,6 +37,8 @@ func testCollectionWaitAdmission(t *testing.T, duration time.Duration, wantFinal
 		value, err := e.waitWithReadAdmission(ctx, scope, receipt.ID, duration, func(ctx context.Context, deadline time.Time, read func(context.Context) error) error {
 			if deadline.IsZero() {
 				finalRead <- struct{}{}
+			} else if actual, ok := ctx.Deadline(); !ok || !actual.Equal(deadline) {
+				t.Errorf("observation read context deadline = %v, want %v", actual, deadline)
 			}
 			attempts := 0
 			err := core.RetryReadAdmission(ctx, deadline, func(ctx context.Context) error {

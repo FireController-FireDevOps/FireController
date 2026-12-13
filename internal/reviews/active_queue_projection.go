@@ -85,6 +85,9 @@ func ValidateInstalledActiveQueueProjectionSchema(ctx context.Context, store *co
 	if err := core.ValidateSchemaObjects(ctx, tx, ActiveQueueProjectionDomain, activeQueueCurrentSchema(), sameDDL); err != nil {
 		return err
 	}
+	if err := validateActiveQueueTreeLayout(ctx, tx, true); err != nil {
+		return core.NormalizeStorageError(err)
+	}
 	return core.NormalizeStorageError(validateActiveQueueProjectionObjects(ctx, tx, 3))
 }
 

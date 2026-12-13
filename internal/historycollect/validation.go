@@ -204,7 +204,9 @@ func validateOperationPages(ctx context.Context, tx *sql.Tx, r retainedOperation
 	if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM history_collection_seen WHERE project_id=? AND collection_id=?`, r.ProjectID, r.ID).Scan(&seenCount); err != nil {
 		return err
 	}
-	if pages != r.PageCount || records != r.RecordCount || seenCount != records || r.PassNumber < pass {
+	// Enqueue starts at 1; each committed page requires its own claim and
+	// capture revisions. Recovery and explicit actions may add more.
+	if pages != r.PageCount || pages > (r.Revision-1)/2 || records != r.RecordCount || seenCount != records || r.PassNumber < pass {
 		return storageError()
 	}
 	if previous == nil {

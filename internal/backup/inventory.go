@@ -726,10 +726,8 @@ func validateSchemaMode(ctx context.Context, db sqlReader, allowInactive, histor
 	if err != nil {
 		return nil, invalid()
 	}
-	if versions[historycollect.Domain] != 0 {
-		if err := historycollect.ValidateCatalog(ctx, db); err != nil {
-			return nil, validatedSchemaInventoryError(ctx, err)
-		}
+	if err := historycollect.ValidateCatalog(ctx, db, versions[historycollect.Domain] != 0); err != nil {
+		return nil, validatedSchemaInventoryError(ctx, err)
 	}
 	if versions[core.OAuthDomain] != 0 {
 		if err := core.ValidateOAuthSchema(ctx, db); err != nil {

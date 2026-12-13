@@ -14,6 +14,8 @@ import (
 	"github.com/benhook1013/FireController/internal/strictjson"
 )
 
+const defaultHistoryEnqueueWaitSeconds = 2
+
 type existingManagementInput struct {
 	Document         json.RawMessage `json:"document,omitempty"`
 	Changes          json.RawMessage `json:"changes,omitempty"`
@@ -58,7 +60,7 @@ var existingManagementSpecs = []existingManagementSpec{
 	{"review_import_apply", "Apply the exact previewed native review-import document with preview_sha256 and explicit key. Requires project management or instance administration; retains original evidence and existing admission guards.", []string{"document", "preview_sha256", "idempotency_key"}, []string{"document", "preview_sha256", "idempotency_key"}, true, true, false},
 	{"review_transfer_preview", "Preview one bounded additive native review-history transfer without applying it; no lifetime-project export or provider work. Requires project management or instance administration.", []string{"document"}, []string{"document"}, false, false, false},
 	{"review_transfer_apply", "Apply the exact previewed additive native review-history transfer with preview_sha256 and explicit key; does not reset controls or manufacture completion credit. Requires project management or instance administration.", []string{"document", "preview_sha256", "idempotency_key"}, []string{"document", "preview_sha256", "idempotency_key"}, true, true, false},
-	{"history_collection_enqueue", "Queue bounded GitHub history collection for explicit pull_numbers. This reads provider history; it does not request reviews or enroll PRs. Optional wait_seconds (0-50) returns existing progress/receipt without blind retries.", []string{"pull_numbers", "wait_seconds", "idempotency_key"}, []string{"pull_numbers", "idempotency_key"}, true, false, true},
+	{"history_collection_enqueue", "Queue bounded GitHub history collection for explicit pull_numbers. This reads provider history; it does not request reviews or enroll PRs. Optional wait_seconds (0-50, default 2; 0 is immediate) returns existing progress/receipt without blind retries.", []string{"pull_numbers", "wait_seconds", "idempotency_key"}, []string{"pull_numbers", "idempotency_key"}, true, false, true},
 	{"history_collection_read", "Read one existing history collection, optionally waiting up to 50 seconds. No new provider collection is queued by this read.", []string{"collection_id", "wait_seconds"}, []string{"collection_id"}, false, false, false},
 	{"history_collection_resume", "Resume one existing history collection with its current expected_revision and explicit key. Continues authorized provider reads; no review request or automatic PR enrollment.", []string{"collection_id", "expected_revision", "idempotency_key"}, []string{"collection_id", "expected_revision", "idempotency_key"}, true, false, true},
 	{"history_collection_cancel", "Cancel one existing history collection with its current expected_revision and explicit key; retains already captured history.", []string{"collection_id", "expected_revision", "idempotency_key"}, []string{"collection_id", "expected_revision", "idempotency_key"}, true, true, false},
@@ -116,6 +118,9 @@ func existingManagementDefinitions() []definition {
 				p = map[string]any{"type": "integer", "minimum": 1, "maximum": 100}
 			case "wait_seconds":
 				p = map[string]any{"type": "integer", "minimum": 0, "maximum": maxToolWaitSeconds}
+				if s.name == "history_collection_enqueue" {
+					p["default"] = defaultHistoryEnqueueWaitSeconds
+				}
 			case "preview_sha256":
 				p = map[string]any{"type": "string", "pattern": "^[a-f0-9]{64}$"}
 			case "cursor":
@@ -234,6 +239,9 @@ func parseExistingManagementArguments(name string, raw json.RawMessage) (*existi
 	case "review_transfer_apply":
 		err = client.ValidateReviewTransferApply(in.IdempotencyKey, in.PreviewSHA256, in.Document)
 	case "history_collection_enqueue":
+		if _, present := fields["wait_seconds"]; !present {
+			in.WaitSeconds = defaultHistoryEnqueueWaitSeconds
+		}
 		err = client.ValidateHistorySelection(client.HistorySelection{PullNumbers: in.PullNumbers})
 	case "history_collection_resume", "history_collection_cancel":
 		if in.ExpectedRevision == nil || *in.ExpectedRevision < 1 {

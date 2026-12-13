@@ -222,7 +222,7 @@ func RunContext(ctx context.Context, args []string, env map[string]string, stdou
 		timeout = client.ReviewOperationBudget(call.reviewRun.waitSeconds)
 	}
 	if call.history != nil && (call.subcommand == "collect" || call.subcommand == "collection") {
-		timeout = client.HistoryCollectionBudget(call.history.waitSeconds)
+		timeout = client.HistoryCollectionBudget(call.history.waitSeconds) + 2*serviceTimeout
 	}
 	// Identity recovery gets up to ten seconds; operations keep their own limits.
 	timeout = max(timeout, 3*serviceTimeout)
