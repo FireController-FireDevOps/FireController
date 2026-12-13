@@ -94,8 +94,8 @@ func deliverCodex(ctx context.Context, thread, text string) error {
 		return fmt.Errorf("%w: an earlier wake is still queued for this chat", errBusy)
 	}
 	// The runtime may echo part of the digest in its diagnostics.
-	if err := exec.CommandContext(ctx, "codex", "queue", "--thread", thread, "--message", text).Run(); err != nil {
-		return fmt.Errorf("codex queue: %w", err)
+	if err := queueCodex(ctx, thread, text); err != nil {
+		return err
 	}
 	// The queue is the one copy of the wake: whichever process runs it removes
 	// it, so loading the chat cannot run it twice, and Codex still runs it
@@ -104,6 +104,23 @@ func deliverCodex(ctx context.Context, thread, text string) error {
 		log.Printf("codex: could not load idle chat %s on the shared app-server, the wake waits for the chat to open: %v", thread, err)
 	} else if resumed {
 		log.Printf("codex: loaded idle chat %s on the shared app-server to run its wake", thread)
+	}
+	return nil
+}
+
+// queueCodex queues the wake on the thread. An archived chat is unarchived
+// and queued again, so archiving a worker's chat never stops its wakes.
+func queueCodex(ctx context.Context, thread, text string) error {
+	out, err := exec.CommandContext(ctx, "codex", "queue", "--thread", thread, "--message", text).CombinedOutput()
+	if err != nil && bytes.Contains(out, []byte("is archived")) {
+		if uerr := exec.CommandContext(ctx, "codex", "unarchive", thread).Run(); uerr != nil {
+			return fmt.Errorf("codex unarchive: %w", uerr)
+		}
+		log.Printf("codex: unarchived chat %s to deliver its wake", thread)
+		out, err = exec.CommandContext(ctx, "codex", "queue", "--thread", thread, "--message", text).CombinedOutput()
+	}
+	if err != nil {
+		return fmt.Errorf("codex queue: %w", err)
 	}
 	return nil
 }
