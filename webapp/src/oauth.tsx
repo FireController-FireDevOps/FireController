@@ -61,7 +61,12 @@ async function call<T>(path: string, init?: RequestInit): Promise<T> {
   } catch {
     throw new PageError('FireController could not be reached. Check your connection and try again.', 0);
   }
-  const text = await response.text();
+  let text: string;
+  try {
+    text = await response.text();
+  } catch {
+    throw new PageError('FireController could not finish sending the response. Check your connection and try again.', response.status);
+  }
   let body: unknown;
   try {
     body = text ? JSON.parse(text) : {};
@@ -350,6 +355,7 @@ function WorkerPicker({
   retainedNames = [],
   cursor,
   loadPage,
+  onUnauthorized,
   all,
   chosen,
   disabled,
@@ -360,6 +366,7 @@ function WorkerPicker({
   retainedNames?: string[];
   cursor?: string;
   loadPage: (cursor: string) => Promise<WorkerOptionsPage>;
+  onUnauthorized?: (error: PageError) => void;
   all: boolean;
   chosen: string[];
   disabled?: boolean;
@@ -369,6 +376,8 @@ function WorkerPicker({
   const [paging, setPaging] = useState(false);
   const [pageError, setPageError] = useState('');
   const remembered = useRef(new Map<string, string>());
+  const pageOwner = useRef(new ViewOwnership()).current;
+  useLayoutEffect(() => () => pageOwner.invalidate(), [pageOwner]);
   const loaded = page?.workers ?? workers;
   const next = page ? page.cursor : cursor;
   const retained = retainedWorkerChoices(chosen, loaded, retainedIDs, retainedNames)
@@ -387,12 +396,19 @@ function WorkerPicker({
     keepSelectedLabels();
     setPageError('');
     setPaging(true);
+    const owner = pageOwner.capture();
     try {
-      setPage(await loadPage(next));
+      const value = await loadPage(next);
+      if (pageOwner.owns(owner)) setPage(value);
     } catch (error) {
-      setPageError((error as PageError).message);
+      if (!pageOwner.owns(owner)) return;
+      if (error instanceof PageError && error.status === 401 && onUnauthorized) {
+        onUnauthorized(error);
+      } else {
+        setPageError((error as Error).message);
+      }
     } finally {
-      setPaging(false);
+      if (pageOwner.owns(owner)) setPaging(false);
     }
   }
 
@@ -510,6 +526,7 @@ function AppProjectWorkers({
       if (sessionOwner.owns(session)) setBusy(false);
     }
   }
+  const pageSession = sessionOwner.capture();
   const names = project.all_workers ? 'All workers, including new ones' : [...project.worker_names].sort().join(', ');
   const maxIndividualWorkers = 16; // Mirrors the server connector worker limit.
   const overWorkerLimit = !all && chosen.length > maxIndividualWorkers;
@@ -550,7 +567,9 @@ function AppProjectWorkers({
   return (
     <>
       <tr>
-        <th scope="row">{project.name}</th>
+        <th scope="row">
+          {project.name} <small className="muted">({project.handle})</small>
+        </th>
         <td data-label="Acts as">{names}</td>
         <td data-label="Access">
           {{ none: 'No access', read: 'Read only', write: 'Read and write' }[project.access]}
@@ -576,6 +595,9 @@ function AppProjectWorkers({
                 loadPage={(cursor) => call<WorkerOptionsPage>(
                   `${endpoint}?cursor=${encodeURIComponent(cursor)}`,
                 )}
+                onUnauthorized={(error) => {
+                  if (sessionOwner.owns(pageSession)) onFailure(error);
+                }}
                 all={all}
                 chosen={chosen}
                 disabled={busy || awaitingRefresh}
