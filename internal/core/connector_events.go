@@ -188,12 +188,43 @@ func checkConnectorEventSubscriptionCapacity(ctx context.Context, q eventSubscri
 	return expired, nil
 }
 
+// ConnectorEventSaveWitness binds asynchronous callback verification to the
+// exact existing subscription creation (or its absence) observed beforehand.
+type ConnectorEventSaveWitness struct {
+	id, credential, creation string
+}
+
+func (s *Store) InspectConnectorEventSave(ctx context.Context, target ConnectorEventTarget, id string) (ConnectorEventSaveWitness, error) {
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	witness := ConnectorEventSaveWitness{id: id, credential: target.CredentialID}
+	err := s.db.QueryRowContext(ctx, `SELECT creation_id FROM connector_event_subscriptions
+		WHERE id=? AND credential_id=? AND project_id=? AND worker_id=?`, id, target.CredentialID, target.ProjectID, target.WorkerID).Scan(&witness.creation)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return ConnectorEventSaveWitness{}, storageError(err)
+	}
+	return witness, nil
+}
+
 // SaveConnectorEventSubscription creates or refreshes a subscription. A new
 // subscription starts at the project's current event head, so it never
 // delivers history. An expired row is replaced as a new creation. An active
 // refresh keeps the delivery position; a changed secret
 // keeps the old one for signing during rotation.
 func (s *Store) SaveConnectorEventSubscription(ctx context.Context, sub ConnectorEventSubscription, target ConnectorEventTarget) (ConnectorEventSubscription, error) {
+	witness, err := s.InspectConnectorEventSave(ctx, target, sub.ID)
+	if err != nil {
+		return ConnectorEventSubscription{}, err
+	}
+	return s.SaveVerifiedConnectorEventSubscription(ctx, sub, target, witness)
+}
+
+// SaveVerifiedConnectorEventSubscription rechecks access and the preliminary
+// creation witness after the caller's potentially slow callback verification.
+func (s *Store) SaveVerifiedConnectorEventSubscription(ctx context.Context, sub ConnectorEventSubscription, target ConnectorEventTarget, witness ConnectorEventSaveWitness) (ConnectorEventSubscription, error) {
+	if witness.id != sub.ID || witness.credential != target.CredentialID {
+		return ConnectorEventSubscription{}, invalidBearer()
+	}
 	if sub.CredentialID != target.CredentialID || sub.PrincipalID != target.PrincipalID || sub.ProjectID != target.ProjectID || sub.WorkerID != target.WorkerID {
 		return ConnectorEventSubscription{}, invalidBearer()
 	}
@@ -210,6 +241,9 @@ func (s *Store) SaveConnectorEventSubscription(ctx context.Context, sub Connecto
 		}
 		if !missing && (sub.CredentialID != current.CredentialID || sub.ProjectID != current.ProjectID || sub.WorkerID != current.WorkerID) {
 			return ErrConnectorEventAccess
+		}
+		if current.CreationID != witness.creation {
+			return Fail("event_subscription_changed", "The webhook subscription changed during callback verification. Start a new subscribe request.", http.StatusConflict)
 		}
 		if !missing && !current.ExpiresAt.IsZero() && !now.Before(current.ExpiresAt) {
 			// An expired subscription must not carry its old cursor or secret
@@ -245,9 +279,8 @@ func (s *Store) SaveConnectorEventSubscription(ctx context.Context, sub Connecto
 		} else {
 			sub.CreationID, sub.After = current.CreationID, current.After
 			sub.DeliveryRevision = current.DeliveryRevision + 1
-			sub.PreviousSecret, sub.RotatedAt = current.PreviousSecret, current.RotatedAt
-			if current.Secret != sub.Secret {
-				sub.PreviousSecret, sub.RotatedAt = current.Secret, now
+			if err = applyConnectorEventSigningRefresh(&sub, current, now); err != nil {
+				return err
 			}
 			if _, err = tx.ExecContext(ctx, `UPDATE connector_event_subscriptions SET secret=?,previous_secret=?,rotated_at=?,expires_at=?,updated_at=?,delivery_revision=? WHERE id=?`,
 				sub.Secret, sub.PreviousSecret, eventTimeText(sub.RotatedAt), eventTimeText(sub.ExpiresAt), eventTimeText(now), sub.DeliveryRevision, sub.ID); err != nil {
@@ -314,32 +347,41 @@ func connectorEventUnsubscribeAccessError(err error) error {
 }
 
 func selectConnectorEventUnsubscribe(ctx context.Context, tx *sql.Tx, credential, project, worker, name, callback string) (ConnectorEventKey, string, error) {
-	query := `SELECT id,creation_id,worker_id FROM connector_event_subscriptions
+	query := `SELECT id,creation_id,worker_id,expires_at FROM connector_event_subscriptions
  WHERE credential_id=? AND project_id=? AND event_name=? AND callback_url=?`
 	args := []any{credential, project, name, callback}
 	if worker != "" {
 		query += " AND worker_id=?"
 		args = append(args, worker)
 	}
-	rows, err := tx.QueryContext(ctx, query+" LIMIT 2", args...)
+	rows, err := tx.QueryContext(ctx, query, args...)
 	if err != nil {
 		return ConnectorEventKey{}, "", err
 	}
 	defer rows.Close()
+	now := time.Now()
 	var key ConnectorEventKey
 	var savedWorker string
-	if !rows.Next() {
-		return key, "", rows.Err()
-	}
-	key.CredentialID = credential
-	if err := rows.Scan(&key.ID, &key.CreationID, &savedWorker); err != nil {
-		return ConnectorEventKey{}, "", err
-	}
-	if rows.Next() {
-		if worker == "" {
-			return ConnectorEventKey{}, "", Fail("validation_failed", "This subscription matches several workers; name worker_id.", http.StatusBadRequest)
+	for rows.Next() {
+		candidate := ConnectorEventKey{CredentialID: credential}
+		var matchWorker, expires string
+		if err := rows.Scan(&candidate.ID, &candidate.CreationID, &matchWorker, &expires); err != nil {
+			return ConnectorEventKey{}, "", err
 		}
-		return ConnectorEventKey{}, "", Fail("storage_unavailable", "The subscription could not be resolved; retry later.", http.StatusServiceUnavailable)
+		end, err := eventTime(expires)
+		if err != nil {
+			return ConnectorEventKey{}, "", storageError(err)
+		}
+		if !end.IsZero() && !now.Before(end) {
+			continue
+		}
+		if key.ID != "" {
+			if worker == "" {
+				return ConnectorEventKey{}, "", Fail("validation_failed", "This subscription matches several workers; name worker_id.", http.StatusBadRequest)
+			}
+			return ConnectorEventKey{}, "", Fail("storage_unavailable", "The subscription could not be resolved; retry later.", http.StatusServiceUnavailable)
+		}
+		key, savedWorker = candidate, matchWorker
 	}
 	return key, savedWorker, rows.Err()
 }
@@ -485,7 +527,7 @@ func (s *Store) DropConnectorEventDelivery(ctx context.Context, attempted Connec
 func (s *Store) AdvanceConnectorEventSubscription(ctx context.Context, key ConnectorEventKey, after int64) (bool, error) {
 	var matched int64
 	err := s.BackgroundWrite(ctx, func(ctx context.Context, tx *sql.Tx) error {
-		result, err := tx.ExecContext(ctx, `UPDATE connector_event_subscriptions SET after_sequence=max(after_sequence,?),updated_at=? WHERE id=? AND credential_id=? AND creation_id=? AND pending_id=''`, after, eventTimeText(time.Now()), key.ID, key.CredentialID, key.CreationID)
+		result, err := tx.ExecContext(ctx, `UPDATE connector_event_subscriptions AS s SET after_sequence=max(after_sequence,?),updated_at=? WHERE id=? AND credential_id=? AND creation_id=? AND pending_id='' AND `+connectorEventLiveRead, after, eventTimeText(time.Now()), key.ID, key.CredentialID, key.CreationID)
 		if err != nil {
 			return err
 		}

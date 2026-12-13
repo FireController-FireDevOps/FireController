@@ -44,7 +44,6 @@ const (
 	eventVerificationTTL   = 24 * time.Hour
 	eventVerificationLimit = 1024
 	eventStorageRetry      = 30 * time.Second
-	eventRotationOverlap   = 24 * time.Hour
 	eventDeliveryTimeout   = 10 * time.Second
 	eventPageLimit         = 100
 	eventIDsInPayload      = 10
@@ -241,16 +240,20 @@ func (d *eventDispatcher) subscribe(ctx context.Context, raw json.RawMessage, to
 	if err := d.store.CheckConnectorEventSubscriptionCapacity(ctx, target.CredentialID, id); err != nil {
 		return nil, eventTargetFailure(err)
 	}
+	witness, err := d.store.InspectConnectorEventSave(ctx, target, id)
+	if err != nil {
+		return nil, eventTargetFailure(err)
+	}
 	if err := d.verify(ctx, target.CredentialID, params.Delivery.URL, params.Delivery.Secret, id); err != nil {
 		return nil, &rpcError{code: -32015, message: "The callback endpoint failed verification.", data: map[string]string{"reason": err.Error()}}
 	}
 	expires := d.now().Add(ttl).UTC()
 	d.lifecycle.Lock()
 	defer d.lifecycle.Unlock()
-	saved, err := d.store.SaveConnectorEventSubscription(ctx, core.ConnectorEventSubscription{
+	saved, err := d.store.SaveVerifiedConnectorEventSubscription(ctx, core.ConnectorEventSubscription{
 		ID: id, CredentialID: target.CredentialID, PrincipalID: target.PrincipalID, ProjectID: target.ProjectID, WorkerID: target.WorkerID,
 		Name: attentionEvent, Arguments: string(params.Arguments), CallbackURL: params.Delivery.URL, Secret: params.Delivery.Secret, ExpiresAt: expires,
-	}, target)
+	}, target, witness)
 	if err != nil {
 		return nil, eventTargetFailure(err)
 	}
@@ -628,8 +631,11 @@ func (d *eventDispatcher) buildPendingEvent(ctx context.Context, sub core.Connec
 func (d *eventDispatcher) deliverPending(ctx context.Context, sub core.ConnectorEventSubscription, frozen core.ConnectorEventPending) bool {
 	key := sub.Key()
 	for ctx.Err() == nil {
-		now := d.now()
-		current, state, due, err := d.store.ReserveConnectorEventAttempt(ctx, sub, frozen, now, eventRetryDelays)
+		var now time.Time
+		current, state, due, err := d.store.ReserveConnectorEventAttempt(ctx, sub, frozen, func() time.Time {
+			now = d.now()
+			return now
+		}, eventRetryDelays)
 		if errors.Is(err, core.ErrConnectorEventAccess) {
 			gone, dropErr := d.store.DropConnectorEventSubscription(ctx, key, core.ConnectorEventAccessLost, d.now())
 			if gone {
@@ -735,7 +741,7 @@ func signWebhook(secrets []string, id string, timestamp int64, body []byte) stri
 
 func (d *eventDispatcher) signingSecrets(sub core.ConnectorEventSubscription) []string {
 	secrets := []string{sub.Secret}
-	if sub.PreviousSecret != "" && d.now().Before(sub.RotatedAt.Add(eventRotationOverlap)) {
+	if sub.ConnectorEventPreviousSigningKeyActive(d.now()) {
 		secrets = append(secrets, sub.PreviousSecret)
 	}
 	return secrets

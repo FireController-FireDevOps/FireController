@@ -236,7 +236,13 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) (exitCode
 		diagnosticError(stderr, err)
 		return 3
 	}
-	mux := newDaemonRoutes(ctx, store, execution, server.WithRepositoryResolver(resolver), server.WithBrowser(webui.Handler(remoteMCP.Origin != "")))
+	var oauthServer *oauth.Server
+	var acceptsOAuthHost func(string) bool
+	if remoteMCP.Origin != "" {
+		oauthServer = oauth.New(store, remoteMCP.Origin)
+		acceptsOAuthHost = oauthServer.AcceptsHost
+	}
+	mux := newDaemonRoutes(ctx, store, execution, server.WithRepositoryResolver(resolver), server.WithBrowser(webui.Handler(acceptsOAuthHost)))
 	var listenConfig net.ListenConfig
 	listener, err := listenConfig.Listen(ctx, "tcp", address)
 	if err != nil {
@@ -256,7 +262,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) (exitCode
 		}
 		defer closeRemote()
 		mux.Handle("/mcp", handler)
-		oauth.New(store, remoteMCP.Origin).Register(mux)
+		oauthServer.Register(mux)
 	}
 
 	reviewCtx, cancelReviews := context.WithCancel(ctx)

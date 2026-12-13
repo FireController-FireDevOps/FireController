@@ -48,9 +48,9 @@ func (s *Store) ConnectorEventPending(ctx context.Context, key ConnectorEventKey
 func (s *Store) StageConnectorEventPending(ctx context.Context, key ConnectorEventKey, p ConnectorEventPending) (bool, error) {
 	var matched int64
 	err := s.BackgroundWrite(ctx, func(ctx context.Context, tx *sql.Tx) error {
-		r, err := tx.ExecContext(ctx, `UPDATE connector_event_subscriptions
+		r, err := tx.ExecContext(ctx, `UPDATE connector_event_subscriptions AS s
 			SET pending_id=?,pending_body=?,pending_through=?
-			WHERE `+exactPendingSubscription+` AND after_sequence=? AND pending_id=''`,
+			WHERE `+exactPendingSubscription+` AND after_sequence=? AND pending_id='' AND `+connectorEventLiveRead,
 			p.ID, p.Body, p.Through, key.ID, key.CredentialID, key.CreationID, p.Prior)
 		if err != nil {
 			return err
@@ -74,7 +74,7 @@ const (
 
 // ReserveConnectorEventAttempt verifies current authority, expiry and pause in
 // the same writer snapshot that reserves the attempt and its retry budget.
-func (s *Store) ReserveConnectorEventAttempt(ctx context.Context, expected ConnectorEventSubscription, pending ConnectorEventPending, now time.Time, retryDelays [ConnectorEventMaxAttempts - 1]time.Duration) (ConnectorEventSubscription, ConnectorEventAttemptState, time.Time, error) {
+func (s *Store) ReserveConnectorEventAttempt(ctx context.Context, expected ConnectorEventSubscription, pending ConnectorEventPending, clock func() time.Time, retryDelays [ConnectorEventMaxAttempts - 1]time.Duration) (ConnectorEventSubscription, ConnectorEventAttemptState, time.Time, error) {
 	var current ConnectorEventSubscription
 	state := ConnectorEventAttemptGone
 	var due time.Time
@@ -93,6 +93,9 @@ func (s *Store) ReserveConnectorEventAttempt(ctx context.Context, expected Conne
 		if err != nil {
 			return err
 		}
+		// The writer slot may have been queued. Only its own current time
+		// can decide expiry or consume the persisted attempt budget.
+		now := clock()
 		if !current.ExpiresAt.IsZero() && !now.Before(current.ExpiresAt) {
 			state = ConnectorEventAttemptExpired
 			return nil
@@ -137,9 +140,9 @@ func (s *Store) ReserveConnectorEventAttempt(ctx context.Context, expected Conne
 func (s *Store) SettleConnectorEventPending(ctx context.Context, key ConnectorEventKey, p ConnectorEventPending) (bool, error) {
 	var matched int64
 	err := s.BackgroundWrite(ctx, func(ctx context.Context, tx *sql.Tx) error {
-		r, err := tx.ExecContext(ctx, `UPDATE connector_event_subscriptions
+		r, err := tx.ExecContext(ctx, `UPDATE connector_event_subscriptions AS s
 			SET after_sequence=pending_through,updated_at=?,pending_id='',pending_body='',pending_through=0,pending_attempts=0,pending_next_at=''
-			WHERE `+exactPendingSubscription+` AND pending_id=? AND after_sequence=? AND pending_through=?`,
+			WHERE `+exactPendingSubscription+` AND pending_id=? AND after_sequence=? AND pending_through=? AND `+connectorEventLiveRead,
 			eventTimeText(time.Now()), key.ID, key.CredentialID, key.CreationID, p.ID, p.Prior, p.Through)
 		if err != nil {
 			return err

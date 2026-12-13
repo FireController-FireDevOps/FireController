@@ -260,7 +260,24 @@ func readRemoteEnvelope(w http.ResponseWriter, r *http.Request, version string) 
 	// modern method and tool selectors here so the refusal stays generic.
 	if (strings.HasPrefix(request.Method, "events/") && !matchingEventProtocolVersion(version, request.Params)) ||
 		(version == "2026-07-28" && !matchingMCPHeaders(r.Header, request)) {
-		core.WriteError(w, core.Fail("validation_failed", "The MCP selectors must match the request.", http.StatusBadRequest))
+		const detail = "The MCP selectors must match the request."
+		if version == "2026-07-28" && request.IsCall() {
+			// Decode the original ID as raw JSON so its wire value is echoed unchanged.
+			var envelope struct {
+				ID json.RawMessage `json:"id"`
+			}
+			if json.Unmarshal(body, &envelope) == nil {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusBadRequest)
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"jsonrpc": "2.0",
+					"id":      envelope.ID,
+					"error":   &jsonrpc.Error{Code: -32020, Message: detail},
+				})
+				return "", nil, false
+			}
+		}
+		core.WriteError(w, core.Fail("validation_failed", detail, http.StatusBadRequest))
 		return "", nil, false
 	}
 	r.Body = io.NopCloser(bytes.NewReader(body))

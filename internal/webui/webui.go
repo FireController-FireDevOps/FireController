@@ -24,7 +24,7 @@ const contentSecurityPolicy = "default-src 'self'; connect-src 'self'; script-sr
 var bundledHash = regexp.MustCompile(`-[A-Za-z0-9_-]{8}\.[a-z0-9]+$`)
 
 // Handler serves the compiled browser without access to the host filesystem.
-func Handler(oauthEnabled bool) http.Handler {
+func Handler(acceptsOAuthHost func(string) bool) http.Handler {
 	files, err := fs.Sub(assets, "assets")
 	if err != nil {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -32,10 +32,10 @@ func Handler(oauthEnabled bool) http.Handler {
 			writeError(w, r, "browser_unavailable", "The browser build is unavailable.", http.StatusServiceUnavailable)
 		})
 	}
-	return handlerFS(files, oauthEnabled)
+	return handlerFS(files, acceptsOAuthHost)
 }
 
-func handlerFS(files fs.FS, oauthEnabled bool) http.Handler {
+func handlerFS(files fs.FS, acceptsOAuthHost func(string) bool) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		securityHeaders(w)
 		path := r.URL.Path
@@ -73,7 +73,7 @@ func handlerFS(files fs.FS, oauthEnabled bool) http.Handler {
 			}
 			return
 		}
-		if name == "index.html" && oauthEnabled {
+		if name == "index.html" && acceptsOAuthHost != nil && acceptsOAuthHost(r.Host) {
 			data = bytes.Replace(data, []byte("</head>"), []byte(`<meta name="firecontroller-connected-apps" content="enabled"></head>`), 1)
 		}
 		w.Header().Set("Content-Type", contentType)

@@ -190,6 +190,9 @@ func (a *api) retireWorker(w http.ResponseWriter, r *http.Request) {
 			if _, err := tx.ExecContext(ctx, `INSERT INTO worker_retirements(project_id,worker_id,retired_at,actor_id) VALUES(?,?,?,?)`, scope.ProjectID, id, time.Now().UTC().Format(time.RFC3339Nano), scope.PrincipalID); err != nil {
 				return nil, err
 			}
+			if err := core.RetireWorkerEventSubscriptions(ctx, tx, scope.ProjectID, id); err != nil {
+				return nil, err
+			}
 			// The project feed identifies the worker by resource ID; do not
 			// duplicate an admitted retained identity in the bounded payload.
 			if err := core.AppendEvent(ctx, tx, scope, "workers.retired", id, 2, struct{}{}); err != nil {

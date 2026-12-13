@@ -38,7 +38,7 @@ func TestConnectorEventsCreationAndRefreshBackup(t *testing.T) {
 	}
 	sub := core.ConnectorEventSubscription{
 		ID: "sub_fixture", CredentialID: target.CredentialID, PrincipalID: target.PrincipalID, ProjectID: target.ProjectID, WorkerID: target.WorkerID,
-		Name: "worker.attention", Arguments: "{}", CallbackURL: "https://fixture.invalid/events",
+		Name: "worker.attention", Arguments: "{}", CallbackURL: "https://fixture.invalid/events", Secret: "first fixture signing key",
 		ExpiresAt: time.Now().Add(time.Hour),
 	}
 	first, err := f.store.SaveConnectorEventSubscription(ctx, sub, target)
@@ -142,6 +142,12 @@ func TestConnectorEventsCreationAndRefreshBackup(t *testing.T) {
 	if err != nil || !ok || paused {
 		t.Fatalf("resumed creation: present=%v paused=%v err=%v", ok, paused, err)
 	}
+	rotation := recreated
+	rotation.Secret = "second fixture signing key"
+	rotated, err := f.store.SaveConnectorEventSubscription(ctx, rotation, target)
+	if err != nil || rotated.Key() != recreated.Key() || !rotated.ConnectorEventPreviousSigningKeyActive(time.Now()) {
+		t.Fatalf("ordinary active signing overlap was not stored: %v", err)
+	}
 	// Collect two ordinary events beyond the existing cursor. The frozen
 	// acknowledgment models the first visible item and a trailing suppressed
 	// item, which must also advance the examined head.
@@ -163,7 +169,7 @@ func TestConnectorEventsCreationAndRefreshBackup(t *testing.T) {
 	}
 	now := time.Now()
 	delays := [core.ConnectorEventMaxAttempts - 1]time.Duration{10 * time.Second, time.Minute, 5 * time.Minute, 15 * time.Minute}
-	if _, state, _, err := f.store.ReserveConnectorEventAttempt(ctx, current, pending, now, delays); err != nil || state != core.ConnectorEventAttemptReady {
+	if _, state, _, err := f.store.ReserveConnectorEventAttempt(ctx, current, pending, func() time.Time { return now }, delays); err != nil || state != core.ConnectorEventAttemptReady {
 		t.Fatalf("ordinary first reservation: state=%v error=%v", state, err)
 	}
 	// Local positive acknowledgment followed by loss of process before its
@@ -180,15 +186,29 @@ func TestConnectorEventsCreationAndRefreshBackup(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer reopened.Close()
+	retainedRotation, ok, err := reopened.ConnectorEventSubscription(ctx, rotated.Key())
+	if err != nil || !ok || !retainedRotation.RotatedAt.Equal(rotated.RotatedAt) ||
+		!retainedRotation.ConnectorEventPreviousSigningKeyActive(rotated.RotatedAt.Add(24*time.Hour-time.Nanosecond)) ||
+		retainedRotation.ConnectorEventPreviousSigningKeyActive(rotated.RotatedAt.Add(24*time.Hour)) {
+		t.Fatalf("ordinary reopened signing overlap changed: found=%t err=%v", ok, err)
+	}
 	resumed, ok, err := reopened.ConnectorEventPending(ctx, recreated.Key())
 	if err != nil || !ok || resumed.ID != pending.ID || resumed.Body != pending.Body || resumed.Through != through || resumed.Prior != pending.Prior || resumed.Attempts != 1 || !resumed.NextAt.Equal(now.Add(delays[0])) {
 		t.Fatalf("reopened pending did not preserve its envelope or budget: found=%v error=%v attempts=%d", ok, err, resumed.Attempts)
 	}
-	if _, state, _, err := reopened.ReserveConnectorEventAttempt(ctx, current, resumed, now, delays); err != nil || state != core.ConnectorEventAttemptWait {
+	if _, state, _, err := reopened.ReserveConnectorEventAttempt(ctx, current, resumed, func() time.Time { return now }, delays); err != nil || state != core.ConnectorEventAttemptWait {
 		t.Fatalf("reopened attempt must preserve its due time: state=%v error=%v", state, err)
 	}
-	if _, state, _, err := reopened.ReserveConnectorEventAttempt(ctx, current, resumed, resumed.NextAt, delays); err != nil || state != core.ConnectorEventAttemptReady {
+	if _, state, _, err := reopened.ReserveConnectorEventAttempt(ctx, current, resumed, func() time.Time { return resumed.NextAt }, delays); err != nil || state != core.ConnectorEventAttemptReady {
 		t.Fatalf("reopened attempt at its stored due time: state=%v error=%v", state, err)
+	}
+	// The ordinary subscription ends at its expiry boundary without
+	// consuming another attempt, even though a pending envelope still exists.
+	if _, state, _, err := reopened.ReserveConnectorEventAttempt(ctx, current, resumed, func() time.Time { return current.ExpiresAt }, delays); err != nil || state != core.ConnectorEventAttemptExpired {
+		t.Fatalf("expired subscription consumed a reservation: state=%v error=%v", state, err)
+	}
+	if unchanged, ok, err := reopened.ConnectorEventPending(ctx, recreated.Key()); err != nil || !ok || unchanged.Attempts != 2 {
+		t.Fatalf("expiry changed the ordinary pending budget: found=%t attempts=%d error=%v", ok, unchanged.Attempts, err)
 	}
 	if ok, err := reopened.SettleConnectorEventPending(ctx, recreated.Key(), resumed); err != nil || !ok {
 		t.Fatalf("ordinary acknowledgment settlement: found=%v error=%v", ok, err)

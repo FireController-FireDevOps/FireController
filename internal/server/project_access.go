@@ -280,6 +280,11 @@ func (a *api) addCredential(w http.ResponseWriter, r *http.Request) {
 		case err == nil && (read == 1 || write == 1 || manage == 1):
 			return nil, core.Fail("credential_already_granted", "This credential already has access here; change it with the permissions update instead.", 409)
 		case err == nil:
+			// The previous grant was withdrawn. Retire any stale events
+			// retained from before this lifecycle check, before regrant.
+			if err = core.RetireLostConnectorEventSubscriptions(ctx, tx, id, scope.ProjectID); err != nil {
+				return nil, err
+			}
 			// A revoked grant row comes back to life with the new permissions.
 			if _, err = tx.ExecContext(ctx, `DELETE FROM connector_credentials WHERE credential_id=? AND project_id=?`, id, scope.ProjectID); err != nil {
 				return nil, err

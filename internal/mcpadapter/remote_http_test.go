@@ -57,6 +57,11 @@ func (w *remoteWaitReadyWriter) Flush() {
 
 func connectorFixture(t *testing.T) (*mutationAPI, *httptest.Server, <-chan struct{}, <-chan struct{}, <-chan struct{}) {
 	t.Helper()
+	return connectorFixtureWithWriteTimeout(t, 2*time.Second)
+}
+
+func connectorFixtureWithWriteTimeout(t *testing.T, writeTimeout time.Duration) (*mutationAPI, *httptest.Server, <-chan struct{}, <-chan struct{}, <-chan struct{}) {
+	t.Helper()
 	f := mutationFixture(t)
 	if err := f.store.EnsureConnectorEventsSchema(t.Context()); err != nil {
 		t.Fatal(err)
@@ -84,7 +89,7 @@ func connectorFixture(t *testing.T) (*mutationAPI, *httptest.Server, <-chan stru
 			}
 		}
 	}))
-	s.Config.WriteTimeout = 2 * time.Second
+	s.Config.WriteTimeout = writeTimeout
 	handler, closeRemote, err := mcpadapter.NewRemoteHandler(t.Context(), f.store, mcpadapter.RemoteConfig{Origin: connectorOrigin, AllowedOrigins: []string{"https://client.example.test"}}, s.Listener.Addr().String())
 	if err != nil {
 		t.Fatal(err)
@@ -360,7 +365,8 @@ func waitConnectorSignal(t *testing.T, ch <-chan struct{}) {
 }
 
 func TestRemoteConnectorWaitDowngradeCancellationAndUncertainReplay(t *testing.T) {
-	f, service, ready, detached, committed := connectorFixture(t)
+	const writeTimeout = time.Second
+	f, service, ready, detached, committed := connectorFixtureWithWriteTimeout(t, writeTimeout)
 	bearer := core.NewID("synthetic")
 	grant := connectorGrant(t, f, bearer, f.sender, "grant-waiter", []string{"read", "write"}, 200)
 	path := "/api/v1/projects/" + f.project
@@ -392,7 +398,7 @@ func TestRemoteConnectorWaitDowngradeCancellationAndUncertainReplay(t *testing.T
 	}
 	waiting := wait(t.Context())
 	// Wait for longer than the daemon's ordinary whole-response deadline.
-	time.Sleep(600 * time.Millisecond)
+	time.Sleep(writeTimeout + 300*time.Millisecond)
 	decodeResult(t, call(t, cs, "inbox_snapshot", nil), &snapshot)
 	connectorNative(t, f, "PUT", path+"/credentials/"+grant["id"].(string), f.admin, "", "downgrade-waiter",
 		map[string]any{"expected_permissions": []string{"read", "write"}, "permissions": []string{"read"}}, 200)

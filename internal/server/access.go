@@ -256,6 +256,9 @@ func (a *api) revoke(w http.ResponseWriter, r *http.Request) {
 			if _, err = tx.ExecContext(ctx, "UPDATE credentials SET revoked=1 WHERE id=? AND NOT EXISTS(SELECT 1 FROM grants WHERE credential_id=? AND (can_read=1 OR can_write=1 OR can_manage=1))", id, id); err != nil {
 				return nil, err
 			}
+			if err = core.RetireLostConnectorEventSubscriptions(ctx, tx, id, scope.ProjectID); err != nil {
+				return nil, err
+			}
 			if err = core.AppendEvent(ctx, tx, scope, "credentials.revoked", id, 1, map[string]string{"id": id}); err != nil {
 				return nil, err
 			}
@@ -356,6 +359,9 @@ func (a *api) replaceConnectorWorkers(w http.ResponseWriter, r *http.Request) {
 				if err = core.BindConnectorCredential(ctx, tx, id, scope.ProjectID, worker); err != nil {
 					return nil, err
 				}
+			}
+			if err = core.RetireLostConnectorEventSubscriptions(ctx, tx, id, scope.ProjectID); err != nil {
+				return nil, err
 			}
 			if err = core.AppendEvent(ctx, tx, scope, "credentials.connector_workers_changed", id, 1, map[string]any{"id": id, "previous_workers": current, "workers": workers}); err != nil {
 				return nil, err

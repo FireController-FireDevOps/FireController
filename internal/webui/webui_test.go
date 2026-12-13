@@ -26,7 +26,7 @@ func browserFixture() http.Handler {
 		"assets/.hidden.js":            {Data: []byte("private hidden fixture")},
 		"assets/nested/index.js":       {Data: []byte("export const nested = true;")},
 		"package.json":                 {Data: []byte("private root package fixture")},
-	}, false)
+	}, nil)
 }
 
 func request(t *testing.T, handler http.Handler, method, path string) *httptest.ResponseRecorder {
@@ -149,7 +149,7 @@ func TestBrowserMethodsAndMissingBuildAreSafe(t *testing.T) {
 	if w.Code != 404 || w.Body.Len() != 0 || w.Header().Get("Content-Type") != "application/json" || w.Header().Get("X-Request-ID") == "" {
 		t.Fatal("HEAD error wrote content or omitted safe metadata")
 	}
-	assertJSONError(t, request(t, handlerFS(fstest.MapFS{}, false), http.MethodGet, "/projects/p"), http.StatusServiceUnavailable, "browser_unavailable")
+	assertJSONError(t, request(t, handlerFS(fstest.MapFS{}, nil), http.MethodGet, "/projects/p"), http.StatusServiceUnavailable, "browser_unavailable")
 }
 
 func TestPublicHandlerUsesEmbeddedBuild(t *testing.T) {
@@ -184,12 +184,24 @@ func TestPublicProjectRoutesRemainExactAndServeNoProjectData(t *testing.T) {
 func TestConnectedAppsCapabilityMatchesBrowserShellConfiguration(t *testing.T) {
 	files := fstest.MapFS{"index.html": {Data: []byte("<html><head></head><body>Fixture</body></html>")}}
 	const marker = "firecontroller-connected-apps"
-	for _, enabled := range []bool{false, true} {
-		browser := handlerFS(files, enabled)
+	const host = "fc.example"
+	for _, tc := range []struct {
+		accept func(string) bool
+		host   string
+		show   bool
+	}{
+		{nil, host, false},
+		{func(value string) bool { return value == host }, host, true},
+		{func(value string) bool { return value == host }, "127.0.0.1:4321", false},
+	} {
+		browser := handlerFS(files, tc.accept)
 		for _, path := range []string{"/projects/fixture", "/oauth/apps"} {
-			w := request(t, browser, http.MethodGet, path)
-			if w.Code != http.StatusOK || strings.Contains(w.Body.String(), marker) != enabled {
-				t.Fatalf("browser capability does not match route configuration for %s", path)
+			w := httptest.NewRecorder()
+			r := httptest.NewRequest(http.MethodGet, path, nil)
+			r.Host = tc.host
+			browser.ServeHTTP(w, r)
+			if w.Code != http.StatusOK || strings.Contains(w.Body.String(), marker) != tc.show {
+				t.Fatalf("browser capability does not match route configuration for %s%s", tc.host, path)
 			}
 		}
 	}

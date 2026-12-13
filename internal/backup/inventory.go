@@ -671,16 +671,16 @@ func validateProjectUpsertKeys(ctx context.Context, db sqlReader) error {
 	return nil
 }
 
-// Inline primary/unique constraints are pinned by the authored table DDL.
-// Additional explicit indexes may only be ordinary non-unique lookups.
-func validateOAuthWritableIndexes(ctx context.Context, db sqlReader) error {
-	for _, table := range []string{"oauth_clients", "oauth_grants", "oauth_access_tokens"} {
+// Only tables whose exact DDL was already validated may keep schema-declared
+// UNIQUE constraints. Extra indexes are limited to ordinary non-unique lookups.
+func validateWritableIndexes(ctx context.Context, db sqlReader, allowDeclaredUnique bool, tables ...string) error {
+	for _, table := range tables {
 		var incompatible bool
 		err := db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM pragma_index_list(?) i
-			WHERE i.origin='c' AND (i."unique"=1 OR i.partial=1
+			WHERE (i.origin='u' AND NOT ?) OR (i.origin='c' AND (i."unique"=1 OR i.partial=1
 			OR EXISTS(SELECT 1 FROM pragma_index_xinfo(i.name) WHERE key=1
-				AND (cid<0 OR coll IS NULL OR coll COLLATE NOCASE NOT IN ('BINARY','NOCASE','RTRIM')))))`,
-			table).Scan(&incompatible)
+				AND (cid<0 OR coll IS NULL OR coll COLLATE NOCASE NOT IN ('BINARY','NOCASE','RTRIM'))))))`,
+			table, allowDeclaredUnique).Scan(&incompatible)
 		if err != nil {
 			return validatedSchemaInventoryError(ctx, err)
 		}
@@ -768,12 +768,15 @@ func validateSchemaMode(ctx context.Context, db sqlReader, allowInactive, histor
 	if err := validateProjectUpsertKeys(ctx, db); err != nil {
 		return nil, err
 	}
+	if err := validateWritableIndexes(ctx, db, false, "credential_labels", "project_watched_branches"); err != nil {
+		return nil, err
+	}
 	oauthInstalled := versions[core.OAuthDomain] != 0
 	if err := core.ValidateOAuthCatalog(ctx, db, oauthInstalled); err != nil {
 		return nil, validatedSchemaInventoryError(ctx, err)
 	}
 	if oauthInstalled {
-		if err := validateOAuthWritableIndexes(ctx, db); err != nil {
+		if err := validateWritableIndexes(ctx, db, true, "oauth_clients", "oauth_grants", "oauth_access_tokens"); err != nil {
 			return nil, err
 		}
 	}
@@ -783,6 +786,11 @@ func validateSchemaMode(ctx context.Context, db sqlReader, allowInactive, histor
 	}
 	if err := core.ValidateConnectorEventsCatalog(ctx, db, eventsVersion != 0); err != nil {
 		return nil, validatedSchemaInventoryError(ctx, err)
+	}
+	if eventsVersion != 0 {
+		if err := validateWritableIndexes(ctx, db, true, "connector_event_subscriptions"); err != nil {
+			return nil, err
+		}
 	}
 	healthVersion := versions[instancehealth.Domain]
 	if healthVersion != 0 && healthVersion != instancehealth.SchemaVersion {

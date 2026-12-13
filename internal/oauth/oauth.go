@@ -31,7 +31,7 @@ import (
 
 const (
 	codeTTL          = 5 * time.Minute
-	codeLimit        = 256
+	codeLimit        = core.OAuthPendingCodeLimit
 	formBytes        = 16 << 10
 	registrationRate = 30 // per hour, instance-wide
 	scopeName        = "mcp"
@@ -50,10 +50,13 @@ type Server struct {
 	resource string
 	host     string
 
-	mu            sync.Mutex
-	codes         map[string]pendingCode
-	registrations []time.Time
-	now           func() time.Time
+	// Registration and final approval publication share this guard; the code
+	// mutex is never held during database work or grant issuance.
+	clientLifecycle sync.Mutex
+	mu              sync.Mutex
+	codes           map[string]pendingCode
+	registrations   []time.Time
+	now             func() time.Time
 }
 
 type pendingCode struct {
@@ -61,6 +64,12 @@ type pendingCode struct {
 	approver                                   core.OAuthApprover
 	selections                                 []core.OAuthSelection
 	expires                                    time.Time
+	inFlight                                   bool
+}
+
+// AcceptsHost reports whether the OAuth browser API is served on host.
+func (s *Server) AcceptsHost(host string) bool {
+	return strings.EqualFold(host, s.host)
 }
 
 // New serves OAuth for the remote MCP resource at origin + "/mcp".
@@ -85,9 +94,11 @@ func (s *Server) Register(mux apiroutes.Registrar) {
 	private.HandleFunc("/oauth/token", s.public(s.token))
 	private.HandleFunc("/oauth/revoke", s.public(s.revoke))
 	private.HandleFunc("GET /api/v1/oauth/authorization", s.browser(s.describe))
+	private.HandleFunc("GET /api/v1/oauth/authorization/projects/{project_id}/workers", s.browser(s.consentWorkerOptions))
 	private.HandleFunc("POST /api/v1/oauth/authorization", s.browser(s.decide))
 	private.HandleFunc("GET /api/v1/oauth/apps", s.browser(s.apps))
 	private.HandleFunc("DELETE /api/v1/oauth/apps/{grant_id}", s.browser(s.disconnect))
+	private.HandleFunc("GET /api/v1/oauth/apps/{grant_id}/projects/{project_id}/workers", s.browser(s.appWorkerOptions))
 	private.HandleFunc("PUT /api/v1/oauth/apps/{grant_id}/projects/{project_id}/workers", s.browser(s.changeWorkers))
 }
 
@@ -115,7 +126,7 @@ func (s *Server) public(next func(http.ResponseWriter, *http.Request)) http.Hand
 func (s *Server) browser(next func(http.ResponseWriter, *http.Request)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
-		if !strings.EqualFold(r.Host, s.host) {
+		if !s.AcceptsHost(r.Host) {
 			core.WriteError(w, core.Fail("not_found", "This authorization server is unavailable on this host.", 404))
 			return
 		}
@@ -183,6 +194,13 @@ func validRedirect(raw string) bool {
 	if err != nil || u.Fragment != "" || strings.Contains(raw, "#") || u.User != nil {
 		return false
 	}
+	if u.Scheme == "http" || u.Scheme == "https" {
+		if port := u.Port(); port != "" {
+			if _, err := strconv.ParseUint(port, 10, 16); err != nil {
+				return false
+			}
+		}
+	}
 	// Callbacks cannot predeclare fields owned by an authorization response.
 	query, err := url.ParseQuery(u.RawQuery)
 	if err != nil {
@@ -195,7 +213,7 @@ func validRedirect(raw string) bool {
 	}
 	switch u.Scheme {
 	case "https":
-		return u.Host != "" && u.Opaque == ""
+		return u.Hostname() != "" && u.Opaque == ""
 	case "http":
 		return loopback(u.Hostname()) && u.Opaque == ""
 	case "javascript", "data", "file", "vbscript", "about", "blob", "ws", "wss", "ftp", "mailto", "tel", "sms":
@@ -255,22 +273,28 @@ func loopbackRedirectKey(raw string) (string, bool) {
 	return raw[:start] + authority + raw[end:], true
 }
 
-func (s *Server) allowRegistration() bool {
+func (s *Server) registrationRetryAfter() int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	cutoff := s.now().Add(-time.Hour)
+	now := s.now()
+	cutoff := now.Add(-time.Hour)
+	var oldest time.Time
 	kept := s.registrations[:0]
 	for _, at := range s.registrations {
 		if at.After(cutoff) {
 			kept = append(kept, at)
+			if oldest.IsZero() || at.Before(oldest) {
+				oldest = at
+			}
 		}
 	}
 	s.registrations = kept
 	if len(kept) >= registrationRate {
-		return false
+		wait := oldest.Sub(cutoff)
+		return int((wait-1)/time.Second) + 1
 	}
-	s.registrations = append(s.registrations, s.now())
-	return true
+	s.registrations = append(s.registrations, now)
+	return 0
 }
 
 func (s *Server) registerClient(w http.ResponseWriter, r *http.Request) {
@@ -328,12 +352,12 @@ func (s *Server) registerClient(w http.ResponseWriter, r *http.Request) {
 		oauthError(w, 400, "invalid_client_metadata", "Use a client_name of at most 80 printable characters.")
 		return
 	}
-	if !s.allowRegistration() {
-		w.Header().Set("Retry-After", "600")
+	if seconds := s.registrationRetryAfter(); seconds != 0 {
+		w.Header().Set("Retry-After", strconv.Itoa(seconds))
 		oauthError(w, http.StatusTooManyRequests, "temporarily_unavailable", "Too many client registrations; try again later.")
 		return
 	}
-	client, secret, err := s.store.RegisterOAuthClient(r.Context(), name, method, body.RedirectURIs)
+	client, secret, err := s.registerRetainingCodes(r.Context(), name, method, body.RedirectURIs)
 	if err != nil {
 		oauthError(w, http.StatusServiceUnavailable, "temporarily_unavailable", "Client registration is unavailable.")
 		return
@@ -365,6 +389,22 @@ type requestFailure struct {
 	code, about string
 }
 
+// Only backend-wide lookup failures are retryable. A damaged individual
+// registration still takes the same non-disclosing path as an unknown ID.
+func oauthClientLookupUnavailable(err error) bool {
+	var failure *core.Error
+	return errors.As(err, &failure) && (failure.Code == "overloaded" || failure.Code == "storage_unavailable")
+}
+
+const oauthClientUnavailableMessage = "Client registration lookup is temporarily unavailable."
+
+func (f *requestFailure) consentError() error {
+	if f.code == "temporarily_unavailable" {
+		return core.Fail(f.code, f.about, http.StatusServiceUnavailable)
+	}
+	return core.Fail("invalid_authorization_request", f.about, http.StatusBadRequest)
+}
+
 func (s *Server) validResource(value string) bool {
 	return value == s.resource || value == s.resource+"/"
 }
@@ -386,6 +426,9 @@ func (s *Server) parseAuthorization(ctx context.Context, q url.Values) (authoriz
 	var req authorizationRequest
 	client, err := s.store.LookupOAuthClient(ctx, q.Get("client_id"))
 	if err != nil {
+		if oauthClientLookupUnavailable(err) {
+			return req, &requestFailure{false, "temporarily_unavailable", oauthClientUnavailableMessage}
+		}
 		return req, &requestFailure{false, "invalid_client", "This app is not registered with FireController. Start the connection again from the app."}
 	}
 	req.client = client
@@ -464,7 +507,7 @@ func (s *Server) describe(w http.ResponseWriter, r *http.Request) {
 	}
 	req, failure := s.parseAuthorization(r.Context(), query)
 	if failure != nil && !failure.redirect {
-		core.WriteError(w, core.Fail("invalid_authorization_request", failure.about, 400))
+		core.WriteError(w, failure.consentError())
 		return
 	}
 	_, projects, err := s.store.OAuthConsentProjects(r)
@@ -514,13 +557,12 @@ func (s *Server) decide(w http.ResponseWriter, r *http.Request) {
 	}
 	req, failure := s.parseAuthorization(r.Context(), query)
 	if failure != nil && !failure.redirect {
-		core.WriteError(w, core.Fail("invalid_authorization_request", failure.about, 400))
+		core.WriteError(w, failure.consentError())
 		return
 	}
 	// The sign-in must be current for either answer, so a cross-site page
 	// cannot use this endpoint to bounce a person through a denial.
-	approver, projects, err := s.store.OAuthConsentProjects(r)
-	if err != nil {
+	if _, err := s.store.OAuthConsentApprover(r, nil); err != nil {
 		core.WriteError(w, err)
 		return
 	}
@@ -545,7 +587,8 @@ func (s *Server) decide(w http.ResponseWriter, r *http.Request) {
 		}
 		selections = append(selections, core.OAuthSelection{ProjectID: choice.ProjectID, WorkerID: choice.WorkerID, AdditionalWorkerIDs: choice.AdditionalWorkerIDs, Write: choice.Access == "write"})
 	}
-	if err := core.CheckOAuthSelections(projects, selections); err != nil {
+	approver, err := s.store.OAuthConsentApprover(r, selections)
+	if err != nil {
 		core.WriteError(w, err)
 		return
 	}
@@ -554,8 +597,8 @@ func (s *Server) decide(w http.ResponseWriter, r *http.Request) {
 		core.WriteError(w, err)
 		return
 	}
-	if !s.storeCode(digest(code), pendingCode{clientID: req.client.ID, redirectURI: req.redirectURI, challenge: req.challenge, resource: req.resource, approver: approver, selections: selections, expires: s.now().Add(codeTTL)}) {
-		core.WriteError(w, core.Fail("overloaded", "Too many pending approvals; try again shortly.", 503))
+	if err := s.publishCode(r.Context(), digest(code), pendingCode{clientID: req.client.ID, redirectURI: req.redirectURI, challenge: req.challenge, resource: req.resource, approver: approver, selections: selections}); err != nil {
+		core.WriteError(w, err)
 		return
 	}
 	core.WriteJSON(w, 200, map[string]string{"redirect_to": s.redirectWith(req, url.Values{"code": {code}})})
@@ -574,30 +617,104 @@ func digest(value string) string {
 	return string(sum[:])
 }
 
-func (s *Server) storeCode(key string, code pendingCode) bool {
+func (s *Server) publishCode(ctx context.Context, key string, code pendingCode) error {
+	s.clientLifecycle.Lock()
+	defer s.clientLifecycle.Unlock()
+	// The initial consent check may predate registration reclamation. The
+	// registered ID is immutable and cannot disappear between here and pinning.
+	if _, err := s.store.LookupOAuthClient(ctx, code.clientID); err != nil {
+		var failure *core.Error
+		if errors.As(err, &failure) && failure.Code == "not_found" {
+			return core.Fail("invalid_authorization_request", "The OAuth client is no longer registered.", 400)
+		}
+		return err
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	now := s.now()
-	for k, pending := range s.codes {
-		if !pending.expires.After(now) {
-			delete(s.codes, k)
-		}
+	s.pruneCodesLocked(now)
+	if _, exists := s.codes[key]; exists || len(s.codes) >= codeLimit {
+		return core.Fail("overloaded", "Too many pending approvals; try again shortly.", 503)
 	}
-	if len(s.codes) >= codeLimit {
-		return false
-	}
+	code.expires = now.Add(codeTTL)
 	s.codes[key] = code
-	return true
+	return nil
 }
 
-// takeCode removes the code on first presentation, so a replay always fails.
-func (s *Server) takeCode(code string) (pendingCode, bool) {
+func (s *Server) pruneCodesLocked(now time.Time) {
+	for key, code := range s.codes {
+		if !code.inFlight && !code.expires.After(now) {
+			delete(s.codes, key)
+		}
+	}
+}
+
+func (s *Server) protectedClients() []string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	key := digest(code)
-	pending, ok := s.codes[key]
+	s.pruneCodesLocked(s.now())
+	seen := make(map[string]struct{}, len(s.codes))
+	clients := make([]string, 0, len(s.codes))
+	for _, code := range s.codes {
+		if _, known := seen[code.clientID]; !known {
+			seen[code.clientID] = struct{}{}
+			clients = append(clients, code.clientID)
+		}
+	}
+	return clients
+}
+
+func (s *Server) registerRetainingCodes(ctx context.Context, name, method string, redirects []string) (core.OAuthClient, string, error) {
+	s.clientLifecycle.Lock()
+	defer s.clientLifecycle.Unlock()
+	return s.store.RegisterOAuthClient(ctx, name, method, redirects, s.protectedClients()...)
+}
+
+func (s *Server) reserveCode(key string) (pendingCode, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	code, ok := s.codes[key]
+	if !ok || code.inFlight || !code.expires.After(s.now()) {
+		return pendingCode{}, false
+	}
+	code.inFlight = true
+	s.codes[key] = code
+	return code, true
+}
+
+func (s *Server) finishCode(key string, notAdmitted bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	code, ok := s.codes[key]
+	if !ok || !code.inFlight {
+		return
+	}
+	if notAdmitted && code.expires.After(s.now()) {
+		code.inFlight = false
+		s.codes[key] = code
+		return
+	}
 	delete(s.codes, key)
-	return pending, ok && pending.expires.After(s.now())
+}
+
+func (s *Server) exchangeAuthorizationCode(ctx context.Context, clientID string, form url.Values) (tokens core.OAuthTokens, err error) {
+	key := digest(form.Get("code"))
+	pending, found := s.reserveCode(key)
+	if !found {
+		return tokens, invalidAuthorizationCode()
+	}
+	defer func() { s.finishCode(key, core.OAuthGrantNotAdmitted(err)) }()
+	verifier := form.Get("code_verifier")
+	challenge := sha256.Sum256([]byte(verifier))
+	if pending.clientID != clientID || pending.redirectURI != form.Get("redirect_uri") && form.Get("redirect_uri") != "" ||
+		!pkceValue.MatchString(verifier) || subtle.ConstantTimeCompare([]byte(base64.RawURLEncoding.EncodeToString(challenge[:])), []byte(pending.challenge)) != 1 {
+		return tokens, invalidAuthorizationCode()
+	}
+	return s.store.IssueOAuthGrant(ctx, pending.approver, clientID, pending.selections)
+}
+
+func invalidAuthorizationCode() error {
+	return core.Fail("invalid_grant", "The authorization code is invalid, expired or already used.", 400)
 }
 
 // authenticateClient applies the client's registered token endpoint method.
@@ -622,6 +739,10 @@ func (s *Server) authenticateClient(w http.ResponseWriter, r *http.Request, form
 	}
 	client, err := s.store.LookupOAuthClient(r.Context(), id)
 	if err != nil {
+		if oauthClientLookupUnavailable(err) {
+			oauthError(w, http.StatusServiceUnavailable, "temporarily_unavailable", oauthClientUnavailableMessage)
+			return core.OAuthClient{}, false
+		}
 		return fail(basic)
 	}
 	switch client.AuthMethod {
@@ -688,15 +809,7 @@ func (s *Server) token(w http.ResponseWriter, r *http.Request) {
 	var err error
 	switch form.Get("grant_type") {
 	case "authorization_code":
-		pending, found := s.takeCode(form.Get("code"))
-		verifier := form.Get("code_verifier")
-		challenge := sha256.Sum256([]byte(verifier))
-		if !found || pending.clientID != client.ID || pending.redirectURI != form.Get("redirect_uri") && form.Get("redirect_uri") != "" ||
-			!pkceValue.MatchString(verifier) || subtle.ConstantTimeCompare([]byte(base64.RawURLEncoding.EncodeToString(challenge[:])), []byte(pending.challenge)) != 1 {
-			oauthError(w, 400, "invalid_grant", "The authorization code is invalid, expired or already used.")
-			return
-		}
-		tokens, err = s.store.IssueOAuthGrant(r.Context(), pending.approver, client.ID, pending.selections)
+		tokens, err = s.exchangeAuthorizationCode(r.Context(), client.ID, form)
 	case "refresh_token":
 		tokens, err = s.store.RefreshOAuthGrant(r.Context(), client.ID, form.Get("refresh_token"))
 	default:
@@ -753,17 +866,62 @@ func (s *Server) apps(w http.ResponseWriter, r *http.Request) {
 	core.WriteJSON(w, 200, page)
 }
 
+func (s *Server) consentWorkerOptions(w http.ResponseWriter, r *http.Request) {
+	query, err := core.QueryKeys(r, "validation_failed", "request", "cursor")
+	if err != nil {
+		core.WriteError(w, err)
+		return
+	}
+	if len(query["request"]) != 1 || len(query["cursor"]) > 1 {
+		core.WriteError(w, core.Fail("validation_failed", "Provide one authorization request and at most one worker cursor.", 400))
+		return
+	}
+	values, err := parseAuthorizationQuery(query.Get("request"))
+	if err != nil {
+		core.WriteError(w, err)
+		return
+	}
+	if _, failure := s.parseAuthorization(r.Context(), values); failure != nil {
+		core.WriteError(w, core.Fail("invalid_authorization_request", failure.about, 400))
+		return
+	}
+	s.writeWorkerOptions(w, r, "", query.Get("cursor"))
+}
+
+func (s *Server) appWorkerOptions(w http.ResponseWriter, r *http.Request) {
+	query, err := core.QueryKeys(r, "validation_failed", "cursor")
+	if err != nil {
+		core.WriteError(w, err)
+		return
+	}
+	if len(query["cursor"]) > 1 {
+		core.WriteError(w, core.Fail("validation_failed", "Provide at most one worker cursor.", 400))
+		return
+	}
+	s.writeWorkerOptions(w, r, r.PathValue("grant_id"), query.Get("cursor"))
+}
+
+func (s *Server) writeWorkerOptions(w http.ResponseWriter, r *http.Request, appID, cursor string) {
+	page, err := s.store.OAuthWorkerOptions(r, appID, r.PathValue("project_id"), cursor)
+	if err != nil {
+		core.WriteError(w, err)
+		return
+	}
+	core.WriteJSON(w, 200, page)
+}
+
 func (s *Server) changeWorkers(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		All       bool     `json:"all"`
-		WorkerIDs []string `json:"worker_ids"`
+		All               bool     `json:"all"`
+		WorkerIDs         []string `json:"worker_ids"`
+		ExpectedWorkerIDs []string `json:"expected_worker_ids"`
 	}
 	if err := core.ReadJSON(w, r, &body); err != nil {
 		core.WriteError(w, err)
 		return
 	}
 	id, project := r.PathValue("grant_id"), r.PathValue("project_id")
-	if err := s.store.ChangeOAuthAppWorkers(r, id, project, body.All, body.WorkerIDs); err != nil {
+	if err := s.store.ChangeOAuthAppWorkers(r, id, project, body.All, body.ExpectedWorkerIDs, body.WorkerIDs); err != nil {
 		core.WriteError(w, err)
 		return
 	}

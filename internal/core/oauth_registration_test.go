@@ -75,7 +75,7 @@ func TestOAuthRegistrationReclaimsOnlyOldestInactiveClient(t *testing.T) {
 	if _, err := store.LookupOAuthClient(ctx, registered.ID); err != nil {
 		t.Fatal(err)
 	}
-	var keep, retainedCredentials, closedGrants, oldTokens, audit, count, otherGrants int
+	var keep, retainedCredentials, closedGrants, oldTokens, audit, count, otherGrants, liveAccess, liveRefresh int
 	if err := db.QueryRowContext(ctx, `SELECT
 		(SELECT count(*) FROM oauth_clients WHERE client_id IN('client-001','client-002','client-004')),
 		(SELECT count(*) FROM credentials WHERE id='credential-fixture-3' AND revoked=1),
@@ -83,8 +83,14 @@ func TestOAuthRegistrationReclaimsOnlyOldestInactiveClient(t *testing.T) {
 		(SELECT count(*) FROM oauth_access_tokens WHERE grant_id='grant-fixture-3'),
 		(SELECT count(*) FROM events WHERE event_type='credentials.revoked' AND resource_id='credential-fixture-3'),
 		(SELECT count(*) FROM oauth_clients),
-		(SELECT count(*) FROM oauth_grants WHERE client_id IN ('client-001','client-002'))`).
-		Scan(&keep, &retainedCredentials, &closedGrants, &oldTokens, &audit, &count, &otherGrants); err != nil {
+		(SELECT count(*) FROM oauth_grants WHERE client_id IN ('client-001','client-002')),
+		(SELECT count(*) FROM oauth_access_tokens a JOIN oauth_grants g ON g.id=a.grant_id
+		 JOIN credentials c ON c.id=g.credential_id
+		 WHERE g.client_id='client-001' AND g.revoked=0 AND c.revoked=0 AND a.expires_at>?),
+		(SELECT count(*) FROM oauth_grants g JOIN credentials c ON c.id=g.credential_id
+		 WHERE g.client_id='client-002' AND g.revoked=0 AND c.revoked=0 AND g.refresh_expires_at>?)`,
+		ReceiptTimestamp(now), ReceiptTimestamp(now)).
+		Scan(&keep, &retainedCredentials, &closedGrants, &oldTokens, &audit, &count, &otherGrants, &liveAccess, &liveRefresh); err != nil {
 		t.Fatal(err)
 	}
 	if keep != 3 || retainedCredentials != 1 || closedGrants != 0 || oldTokens != 0 ||
@@ -92,8 +98,46 @@ func TestOAuthRegistrationReclaimsOnlyOldestInactiveClient(t *testing.T) {
 		t.Fatalf("registration GC: preserved=%d credential=%d grants=%d tokens=%d audit=%d count=%d protectedGrants=%d",
 			keep, retainedCredentials, closedGrants, oldTokens, audit, count, otherGrants)
 	}
+	if liveAccess != 1 || liveRefresh != 1 {
+		t.Fatalf("registration reclamation changed protected authority: live access=%d live refresh=%d", liveAccess, liveRefresh)
+	}
 	var selected string
 	if err := db.QueryRowContext(ctx, `SELECT client_id FROM oauth_clients WHERE client_id='client-003'`).Scan(&selected); err != sql.ErrNoRows {
 		t.Fatalf("oldest inactive registration survived: %v", err)
+	}
+}
+
+func TestOAuthRegistrationRetainsAnApprovedInactiveClient(t *testing.T) {
+	ctx := t.Context()
+	store, err := Open(ctx, filepath.Join(t.TempDir(), "private"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	if err := store.EnsureOAuthSchema(ctx); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	for i := range oauthClientLimit {
+		id := fmt.Sprintf("ordinary-client-%03d", i)
+		if _, err := store.DB().ExecContext(ctx, `INSERT INTO oauth_clients
+			VALUES(?,'','none','Fixture','["https://fixture.example/return"]',?)`,
+			id, ReceiptTimestamp(now.Add(time.Duration(i-oauthClientLimit)*time.Minute))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const approved = "ordinary-client-000"
+	created, _, err := store.RegisterOAuthClient(ctx, "New fixture", "none", []string{"https://fixture.example/return"}, approved)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{approved, created.ID} {
+		if _, err := store.LookupOAuthClient(ctx, id); err != nil {
+			t.Fatal("approved and newly registered clients should remain:", err)
+		}
+	}
+	var count int
+	if err := store.DB().QueryRowContext(ctx, `SELECT count(*) FROM oauth_clients`).Scan(&count); err != nil || count != oauthClientLimit {
+		t.Fatal("normal capacity reclamation did not keep the registration bound:", count, err)
 	}
 }
