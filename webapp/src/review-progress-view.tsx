@@ -118,16 +118,17 @@ function laneSummary(value: ReviewRoundProgress, queued: boolean, showingFixes: 
       text: value.dry >= value.taper ? 'Clean streak target met' : `Clean streak ${value.dry}/${value.taper}`,
       detail: `${value.dry} reviews in a row with no accepted findings. This can end reviews once the minimum is met.`,
     });
+  let awaitingResult: { text: string } | undefined;
   if (value.pending_execution !== undefined && value.pending_adjudication !== undefined) {
-    if (!queued && !value.wait && value.pending_execution > 0)
-      rest.push({
-        text: `${value.pending_execution} awaiting review result`,
-      });
+    if (!queued && !value.wait && value.pending_execution > 0) {
+      awaitingResult = { text: `${value.pending_execution} awaiting review result` };
+      rest.push(awaitingResult);
+    }
     if (!showingAdjudication && value.pending_adjudication > 0)
       rest.push({ text: `${value.pending_adjudication} awaiting adjudication` });
   } else if (!queued && !value.wait && value.pending > 0) rest.push({ text: `${value.pending} review pending` });
   // A met limit reads as done; a manual close is idle.
-  return { stopped: !!stopReason && roundProgressStop(value) !== 'closed', lead, leadDetail, rest };
+  return { stopped: !!stopReason && roundProgressStop(value) !== 'closed', lead, leadDetail, rest, awaitingResult };
 }
 
 /**
@@ -156,7 +157,7 @@ export function ReviewProgressView({
   after?: { text: string; detail: string }[];
 }) {
   const showingFixes = fixesDue !== undefined && fixesDue > 0;
-  const currentStatus = adjudication ? (
+  const explicitStatus = adjudication ? (
     <span>{adjudication}</span>
   ) : showingFixes ? (
     <span>
@@ -166,11 +167,17 @@ export function ReviewProgressView({
     status
   );
   const summary = value?.configured ? laneSummary(value, queued, showingFixes, !!adjudication) : undefined;
+  const promoted = !explicitStatus ? summary?.awaitingResult : undefined;
+  const currentStatus = explicitStatus || (promoted && <span>{promoted.text}</span>);
   if (!summary && !currentStatus) return null;
   const channel = value?.channel ?? 'lane';
   const line2 = summary
     ? currentStatus
-      ? [{ text: summary.lead, detail: summary.leadDetail }, ...after, ...summary.rest]
+      ? [
+          { text: summary.lead, detail: summary.leadDetail },
+          ...after,
+          ...summary.rest.filter((part) => part !== promoted),
+        ]
       : [...after, ...summary.rest]
     : after;
   // The old stop detail sits with line 1 when line 1 is the round summary.

@@ -738,7 +738,7 @@ it('keeps a pill for every started attempt, even without a lane hold or with the
 it('keeps a verified Hosted request visible while scheduled observation takes over', () => {
   const requested = { ...attempt, channel: 'hosted' as const, source_run_id: '', trigger_id: '42' };
   const pending = { ...requested, state: 'uncertain' as const, reason: 'hosted_observation_pending' };
-  const current = { ...progress, channel: 'hosted' as const };
+  const current = { ...progress, channel: 'hosted' as const, pending: 1, pending_execution: 1 };
   const render = (
     holder: ReviewAttemptSummary,
     activity_evidence?: ReviewRoundProgress['activity_evidence'],
@@ -786,6 +786,10 @@ it('keeps a verified Hosted request visible while scheduled observation takes ov
   expect(render(pending, processing)).toContain('review-pill-status">Running');
   const observedAt = '2026-11-15T05:35:11Z';
   const running = render(pending, { ...processing, observed_at: observedAt }, submission);
+  expect(running).toContain(
+    '<span class="review-lane-state-label review-progress-state"><span>1 awaiting review result</span></span>',
+  );
+  expect(running).toContain('1 to 5 further reviews · Clean streak 0/2');
   expect(running).toContain(`dateTime="${observedAt}" title="Assumed start (CodeRabbit activity seen): `);
   expect(running).not.toContain(`dateTime="${submission.submitted_at}"`);
   expect(render({ ...pending, reason: 'trigger_post_unproven' })).toContain('review-pill-status">Needs attention');

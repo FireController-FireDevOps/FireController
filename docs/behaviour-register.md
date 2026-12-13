@@ -238,3 +238,9 @@ Add an entry when Ben decides how something should behave. Keep it to: what the 
 - **Rule.** The [host helper](worker-retirement.md#host-chat-archive) archives the retired worker's local Codex chat once active workers no longer claim it. Restoring the worker unarchives the chat if the helper archived it and the wake claim still matches.
 - **Origin.** Ben, 13 Dec 2026. `34d22adef` introduced guarded retirement. `1a8fd0d19` made wake delivery reopen archived Codex chats.
 - **Pinned by.** `TestCodexRetirementAndRestoreAcrossPolls`.
+
+### Pending review results lead the lane status box
+
+- **Rule.** When a [review lane](browser-experience.md) has a pending execution count and no current status, adjudication or fixes label, the first line shows the awaiting-result count and the second line shows the round allowance and its details.
+- **Origin.** Ben, 13 Dec 2026.
+- **Pinned by.** `webapp/src/review-three-line-pill.test.tsx` checks a verified Hosted request after it starts running.

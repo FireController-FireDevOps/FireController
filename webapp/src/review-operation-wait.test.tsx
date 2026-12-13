@@ -63,8 +63,24 @@ describe('retained automatic review waiting', () => {
       <ReviewProgressView value={{ ...progress, pending: 2, pending_adjudication: 1 }} />,
     );
     expect(adjudication).toContain('1 awaiting adjudication');
-    const active = renderToStaticMarkup(<ReviewProgressView value={{ ...progress, wait: undefined }} />);
-    expect(active).toContain('1 awaiting review result');
+    const pending = { ...progress, wait: undefined };
+    const active = renderToStaticMarkup(<ReviewProgressView value={pending} />);
+    expect(active).toContain(
+      '<span class="review-lane-state-label review-progress-state"><span>1 awaiting review result</span></span>',
+    );
+    expect(active).toContain('1 to 2 further reviews · Clean streak 0/2');
+    expect(active).toContain('1 of 4 rounds used and 1 pending, at least 2 required.');
+    for (const [props, label] of [
+      [{ status: <span>Running</span> }, 'Running'],
+      [{ adjudication: '1 review to adjudicate' }, '1 review to adjudicate'],
+      [{ fixesDue: 1 }, '1 fix due'],
+    ] as const) {
+      const withStatus = renderToStaticMarkup(<ReviewProgressView value={pending} {...props} />);
+      expect(withStatus).toContain(
+        `<span class="review-lane-state-label review-progress-state"><span>${label}</span></span>`,
+      );
+      expect(withStatus).toContain('Clean streak 0/2 · 1 awaiting review result');
+    }
   });
   it('shows CLI quota waiting with the next recheck as the best-guess resume time', () => {
     vi.useFakeTimers();
