@@ -19,6 +19,11 @@ func TestManagedPhaseLeaseBlocksGrowthAndReleases(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// TempDir's numbered child inherits the process umask. The lease
+	// requires a parent that cannot be replaced by another group member.
+	if err := os.Chmod(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
 	p := filepath.Join(dir, "phase.lock")
 	if e := os.WriteFile(p, nil, 0600); e != nil {
 		t.Fatal(e)
