@@ -32,7 +32,26 @@ var queueMembershipSchema = []core.SchemaObject{
 }
 
 func ValidateQueueMembershipSchema(ctx context.Context, q HistoryQuery) error {
-	return core.ValidateSchemaObjects(ctx, q, QueueMembershipDomain, queueMembershipSchema, sameDDL)
+	if err := core.ValidateSchemaObjects(ctx, q, QueueMembershipDomain, queueMembershipSchema, sameDDL); err != nil {
+		return err
+	}
+	return validateQueueMembershipIndexes(ctx, q)
+}
+
+// Canonical storage owns only the two composite primary keys. Additional
+// uniqueness can refuse a legitimate queue version or snapshot link.
+func validateQueueMembershipIndexes(ctx context.Context, q HistoryQuery) error {
+	var additional bool
+	err := q.QueryRowContext(ctx, `SELECT
+ EXISTS(SELECT 1 FROM pragma_index_list('review_queue_versions') WHERE "unique"=1 AND origin<>'pk')
+ OR EXISTS(SELECT 1 FROM pragma_index_list('review_queue_snapshots') WHERE "unique"=1 AND origin<>'pk')`).Scan(&additional)
+	if err != nil {
+		return err
+	}
+	if additional {
+		return core.Fail("schema_invalid", "Queue membership storage has an additional unique index.", 500)
+	}
+	return nil
 }
 
 // ValidateAbsentQueueMembershipSchema checks that the absent domain can be installed.
@@ -50,7 +69,8 @@ func ValidateAbsentQueueMembershipSchema(ctx context.Context, q HistoryQuery) er
 }
 
 func EnsureQueueMembershipSchema(ctx context.Context, store *core.Store) error {
-	return store.EnsureCurrentSchema(ctx, QueueMembershipDomain, 2, queueMembershipSchema, sameDDL, nil)
+	return store.EnsureCurrentSchema(ctx, QueueMembershipDomain, 2, queueMembershipSchema, sameDDL,
+		func(ctx context.Context, conn *sql.Conn) error { return validateQueueMembershipIndexes(ctx, conn) })
 }
 
 // RetainQueueMembership deduplicates immutable orders within a project.
