@@ -68,14 +68,17 @@ func (e *Engine) waitRunState(ctx context.Context, scope core.Scope, id string, 
 		}
 		return state, terminal, err
 	}
-	budget, cancel := context.WithDeadline(ctx, deadline)
+	budget, cancel := context.WithDeadlineCause(ctx, deadline, errOperationWaitWindow)
 	defer cancel()
 	run, terminal, err := e.WaitRun(budget, scope, id, seconds)
 	if err == nil && terminal && run.State == "selected" {
 		_, _, err = e.WaitOperation(budget, scope, run.OperationID, seconds)
 	}
 	if err != nil {
-		if errors.Is(budget.Err(), context.DeadlineExceeded) && ctx.Err() == nil || waitCapacityError(err) {
+		// A nested read can reach the deadline before the budget context
+		// publishes cancellation. Recheck using the outer request context.
+		expired := errors.Is(context.Cause(budget), errOperationWaitWindow) || !time.Now().Before(deadline)
+		if ctx.Err() == nil && (expired || waitCapacityError(err)) {
 			return read()
 		}
 		return RunState{}, false, err
