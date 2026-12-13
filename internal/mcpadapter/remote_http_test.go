@@ -80,6 +80,27 @@ func TestRemoteConfigRequiresCanonicalHostAndServicePortSpelling(t *testing.T) {
 	}
 }
 
+func TestRemoteConfigUsesBrowserSerializedUnbracketedHosts(t *testing.T) {
+	cfg := mcpadapter.RemoteConfig{
+		Origin:         "https://192.0.2.1",
+		AllowedOrigins: []string{"https://xn--bcher-kva.example", "https://client.example.test."},
+	}
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("browser-serialized hosts must be accepted: %v", err)
+	}
+	cfg.AllowedOrigins = []string{"https://192.0.2.1.:8443"}
+	if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "https://192.0.2.1:8443") {
+		t.Fatalf("expected the browser's IPv4 spelling: %v", err)
+	}
+	cfg.AllowedOrigins = nil
+	for _, origin := range []string{"https://192.0.513", "https://b\u00fccher.example"} {
+		cfg.Origin = origin
+		if err := cfg.Validate(); err == nil {
+			t.Fatalf("configured spelling differs from the browser origin: %s", origin)
+		}
+	}
+}
+
 type connectorTestTransport struct {
 	next  http.RoundTripper
 	token string

@@ -95,12 +95,41 @@ func canonicalHTTPSOriginSpelling(origin string) string {
 			host = fmt.Sprintf("::ffff:%x:%x", uint16(bytes[12])<<8|uint16(bytes[13]), uint16(bytes[14])<<8|uint16(bytes[15]))
 		}
 		host = "[" + host + "]"
+	} else {
+		host, _ = canonicalUnbracketedHTTPSHost(host)
 	}
 	if port := u.Port(); port != "" {
 		value, _ := strconv.ParseUint(port, 10, 16)
 		host += ":" + strconv.FormatUint(value, 10)
 	}
 	return "https://" + host
+}
+
+// canonicalUnbracketedHTTPSHost requires domains in their browser-serialized
+// ASCII form (A-labels for internationalized names). Numeric hosts use exact
+// dotted decimal, not the alternate spellings accepted by a URL parser.
+func canonicalUnbracketedHTTPSHost(host string) (string, bool) {
+	for _, r := range host {
+		if r >= 128 {
+			return "", false
+		}
+	}
+	trimmed := strings.TrimSuffix(host, ".")
+	last := trimmed[strings.LastIndexByte(trimmed, '.')+1:]
+	if last == "" {
+		return "", false
+	}
+	decimal := strings.Trim(last, "0123456789") == ""
+	hexadecimal := strings.HasPrefix(last, "0x") &&
+		strings.Trim(last[2:], "0123456789abcdef") == ""
+	if !decimal && !hexadecimal {
+		return host, true
+	}
+	ip, err := netip.ParseAddr(trimmed)
+	if err != nil || !ip.Is4() {
+		return "", false
+	}
+	return ip.String(), true
 }
 
 func validHTTPSOrigin(origin string) bool {
@@ -116,6 +145,8 @@ func validHTTPSOrigin(origin string) bool {
 		if err != nil || !ip.Is6() || ip.Zone() != "" {
 			return false
 		}
+	} else if _, ok := canonicalUnbracketedHTTPSHost(strings.ToLower(u.Hostname())); !ok {
+		return false
 	}
 	if port := u.Port(); port != "" {
 		value, err := strconv.ParseUint(port, 10, 16)
