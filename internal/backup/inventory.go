@@ -636,6 +636,10 @@ func validateJobUpdateIdentity(ctx context.Context, db sqlReader) error {
 }
 
 func validateSchema(ctx context.Context, db sqlReader, allowInactive bool) (map[string]int, error) {
+	return validateSchemaMode(ctx, db, allowInactive, false)
+}
+
+func validateSchemaMode(ctx context.Context, db sqlReader, allowInactive, historicalOffline bool) (map[string]int, error) {
 	var version int
 	if err := db.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&version); err != nil {
 		return nil, schemaInventoryError(ctx)
@@ -734,6 +738,8 @@ func validateSchema(ctx context.Context, db sqlReader, allowInactive bool) (map[
 		if err := reviews.ValidateQueueMembershipSchema(ctx, db); err != nil {
 			return nil, validatedSchemaInventoryError(ctx, err)
 		}
+	} else if err := reviews.ValidateAbsentQueueMembershipSchema(ctx, db); err != nil {
+		return nil, validatedSchemaInventoryError(ctx, err)
 	}
 	if err := core.ValidateEventAssignmentIndex(ctx, db, versions["event_assignment_index"] > 0); err != nil {
 		return nil, validatedSchemaInventoryError(ctx, err)
@@ -922,7 +928,13 @@ func validateSchema(ctx context.Context, db sqlReader, allowInactive bool) (map[
 		return nil, invalid()
 	}
 	if mapVersion == projectmap.CurrentSchemaVersion {
-		if err := projectmap.ValidateCurrentSchema(ctx, db); err != nil {
+		var err error
+		if historicalOffline {
+			err = projectmap.ValidateArchivedCurrentSchema(ctx, db)
+		} else {
+			err = projectmap.ValidateCurrentSchema(ctx, db)
+		}
+		if err != nil {
 			return nil, validatedSchemaInventoryError(ctx, err)
 		}
 		if err := projectmap.ValidateCurrentImportWriteIndexes(ctx, db); err != nil {
@@ -1754,7 +1766,16 @@ func validateSnapshot(ctx context.Context, dataDir string, m Manifest) error {
 
 // allowInactive is solely for Restore's post-transaction validation after its
 // own exact inactive-marker/new-identity/revocation verification.
-func validateSnapshotContent(ctx context.Context, dataDir string, m Manifest, allowInactive bool) (resultErr error) {
+func validateSnapshotContent(ctx context.Context, dataDir string, m Manifest, allowInactive bool) error {
+	return validateSnapshotContentMode(ctx, dataDir, m, allowInactive, false)
+}
+
+// Historical compatibility is read/copy-only; allowInactive is not a proxy for it.
+func validateArchivedSnapshot(ctx context.Context, dataDir string, m Manifest, allowInactive bool) error {
+	return validateSnapshotContentMode(ctx, dataDir, m, allowInactive, true)
+}
+
+func validateSnapshotContentMode(ctx context.Context, dataDir string, m Manifest, allowInactive, historicalOffline bool) (resultErr error) {
 	diagnostics := beginValidationDiagnostics(ctx)
 	defer func() { diagnostics.finish(resultErr) }()
 	db, err := openSnapshot(ctx, filepath.Join(dataDir, "firecontroller.sqlite"))
@@ -1768,7 +1789,7 @@ func validateSnapshotContent(ctx context.Context, dataDir string, m Manifest, al
 	}
 	defer tx.Rollback()
 	diagnostics.next(validationSchema)
-	versions, err := validateSchema(ctx, tx, allowInactive)
+	versions, err := validateSchemaMode(ctx, tx, allowInactive, historicalOffline)
 	if err != nil {
 		return err
 	}
@@ -2099,10 +2120,8 @@ func validateSnapshotContent(ctx context.Context, dataDir string, m Manifest, al
 			return schemaInventoryError(ctx)
 		}
 	}
-	if versions[reviews.QueueMembershipDomain] > 0 {
-		if err := reviews.ValidateQueueMembershipSnapshot(ctx, tx, versions["review_execution"] > 0); err != nil {
-			return schemaInventoryError(ctx)
-		}
+	if err := validateQueueMembershipInventory(ctx, tx, versions[reviews.QueueMembershipDomain] > 0, versions["review_execution"] > 0); err != nil {
+		return err
 	}
 	// Even a database without this optional ledger must not claim a
 	// retry in its existing execution history.
@@ -3350,6 +3369,22 @@ func coordinationImportInventoryError(ctx context.Context, err error) error {
 		return unavailable()
 	}
 	return invalid()
+}
+
+func validateQueueMembershipInventory(ctx context.Context, db sqlReader, stamped, configurations bool) error {
+	var err error
+	if stamped {
+		err = reviews.ValidateQueueMembershipSnapshot(ctx, db, configurations)
+	} else if configurations {
+		err = reviews.ValidateInlineQueueConfigurationSnapshot(ctx, db)
+	}
+	if errors.Is(err, reviews.ErrQueueMembershipInconsistent) {
+		return schemaInventoryError(ctx)
+	}
+	if err != nil {
+		return unavailable()
+	}
+	return nil
 }
 
 func schemaInventoryError(ctx context.Context) error {
