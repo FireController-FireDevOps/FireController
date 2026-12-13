@@ -850,6 +850,14 @@ func TestConnectorCredentialStartupChecksCurrentLayout(t *testing.T) {
 				UPDATE credentials SET revoked=1 WHERE id='connector';`+change, tokenHash(revokedToken)); err != nil {
 				t.Fatal(err)
 			}
+			var triggerBefore string
+			const triggerDefinition = "SELECT sql FROM sqlite_schema WHERE type='trigger' AND name='connector_binding_update'"
+			checkTrigger := strings.Contains(change, "DROP TRIGGER")
+			if checkTrigger {
+				if err := s.DB().QueryRowContext(ctx, triggerDefinition).Scan(&triggerBefore); err != nil {
+					t.Fatal(err)
+				}
+			}
 			if err = s.Close(); err != nil {
 				t.Fatal(err)
 			}
@@ -874,6 +882,15 @@ func TestConnectorCredentialStartupChecksCurrentLayout(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer db.Close()
+			if checkTrigger {
+				var triggerAfter string
+				if err := db.QueryRowContext(ctx, triggerDefinition).Scan(&triggerAfter); err != nil {
+					t.Fatal(err)
+				}
+				if triggerAfter != triggerBefore {
+					t.Fatal("refused startup changed the retained trigger definition")
+				}
+			}
 			var version, count int
 			if err := db.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); err != nil || version != wantVersion {
 				t.Fatalf("base version = %d, want %d: %v", version, wantVersion, err)

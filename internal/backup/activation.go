@@ -330,6 +330,23 @@ func validateActivationReviewProjections(ctx context.Context, tx *sql.Tx, versio
 		}
 		return unavailable()
 	}
+	// Readiness proves each required link exists, not that the immutable
+	// membership body and the retained topology agree with that link.
+	if versions[reviews.QueueMembershipDomain] != 0 {
+		if err := reviews.ValidateQueueMembershipSnapshot(ctx, tx, versions["review_execution"] != 0); err != nil {
+			if checkContext(ctx) == nil && errors.Is(err, reviews.ErrQueueMembershipInconsistent) {
+				return core.Fail("schema_unsupported", "A restored Delivery queue disagrees with retained membership.", 409)
+			}
+			return unavailable()
+		}
+	}
+	if err := reviews.ValidateReviewTopologyHistory(ctx, tx); err != nil {
+		var failure *core.Error
+		if checkContext(ctx) == nil && errors.As(err, &failure) && failure.Code == "schema_incompatible" {
+			return core.Fail("schema_unsupported", "The restored Reviews topology disagrees with retained history.", 409)
+		}
+		return unavailable()
+	}
 	for _, projection := range []struct {
 		domain   string
 		validate func(context.Context, reviews.HistoryQuery) error
