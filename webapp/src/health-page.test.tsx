@@ -2,10 +2,10 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { MemoryRouter, Route, Routes } from 'react-router';
 import { describe, expect, it, vi } from 'vitest';
-import type { HealthIssue, HealthIssueList } from './api';
+import { ApiError, type HealthIssue, type HealthIssueDetail, type HealthIssueList } from './api';
 import { BrowserActionMemory } from './browser-actions';
 import { healthQueryKey } from './health-banner';
-import { HealthPage } from './health-page';
+import { applyConfirmedHealthResolution, HealthPage } from './health-page';
 import { WorkspaceContext, type Session } from './workspace';
 
 const open: HealthIssue = {
@@ -32,7 +32,15 @@ const resolved: HealthIssue = {
   resolution_note: 'The next upload finished.',
 };
 
-function render(path: string, writes = true, issues = [open, resolved], project = 'project_home') {
+function render(
+  path: string,
+  writes = true,
+  issues = [open, resolved],
+  project = 'project_home',
+  history?: HealthIssue[],
+  exact?: HealthIssueDetail,
+  staleBanner = false,
+) {
   const client = new QueryClient();
   const session = {
     api: { browserCapabilities: { allow_writes: writes } },
@@ -49,8 +57,17 @@ function render(path: string, writes = true, issues = [open, resolved], project 
     issues: [...issues],
   };
   client.setQueryData([...key, 'banner'], { ...list, issues: issues.filter((issue) => issue.state === 'open') });
-  client.setQueryData([...key, 'recent'], list);
+  client.setQueryData([...key, 'recent'], { ...list, issues: history ?? list.issues });
   client.setQueryData([...key, 'issue', resolved.id], resolved);
+  if (exact) client.setQueryData([...key, 'issue', exact.id], exact);
+  if (staleBanner)
+    client
+      .getQueryCache()
+      .find({ queryKey: [...key, 'banner'] })
+      ?.setState({
+        status: 'error',
+        error: new ApiError('storage_unavailable', 'Try again.', 503),
+      });
   try {
     return renderToStaticMarkup(
       <QueryClientProvider client={client}>
@@ -100,6 +117,59 @@ describe('Health page', () => {
     expect(html).toContain('<strong>Resolved</strong> <time');
     expect(html).toContain('The next upload finished.');
     expect(html).not.toContain('Branch CI is red');
+  });
+
+  it('uses newer matching history in Open and detail without losing develop triage', () => {
+    const older = { ...open, kind: 'controller_fault', severity: 'warning' as const };
+    const newer = {
+      ...older,
+      severity: 'critical' as const,
+      last_seen_at: '2026-12-12T09:10:00Z',
+      detail: 'Current critical evidence.',
+    };
+    const unrelated = { ...resolved, state: 'open' as const, detail: 'History-only issue.' };
+    const exact = {
+      ...older,
+      triage: {
+        likely_cause: 'Expected exact-detail triage.',
+        github_answers: [],
+        review_answers: [],
+        deploys: [],
+        earlier_this_week: [],
+        log_lines: [],
+      },
+    };
+    const history = [newer, unrelated];
+    const list = render('', false, [older], 'project_home', history, undefined, true);
+    const detail = render(`/${open.id}`, false, [older], 'project_home', history, exact);
+    for (const html of [list, detail]) {
+      expect(html).toContain('badge status-blocked">Critical');
+      expect(html).toContain(newer.detail);
+      expect(html).not.toContain(unrelated.detail);
+      expect(html).not.toContain(older.detail);
+    }
+    expect(detail).toContain(exact.triage.likely_cause);
+    const terminal = { ...exact, state: 'resolved' as const, resolution_note: 'Confirmed resolution.' };
+    const terminalDetail = render(`/${open.id}`, false, [older], 'project_home', history, terminal);
+    expect(terminalDetail).toContain('Confirmed resolution.');
+    expect(terminalDetail).not.toContain(newer.detail);
+  });
+
+  it('stores confirmed resolution in existing caches without changing other banner fields', () => {
+    const list: HealthIssueList = {
+      visible: true,
+      operations_home_project_id: 'project_home',
+      operators_configured: true,
+      issues: [open],
+      stuck_work: [],
+    };
+    const receipt = { ...open, state: 'resolved' as const, resolved_at: resolved.resolved_at };
+    expect(applyConfirmedHealthResolution(list, 'project_home', receipt, true)).toEqual({ ...list, issues: [] });
+    expect(applyConfirmedHealthResolution(list, 'project_home', receipt, false)).toEqual({
+      ...list,
+      issues: [receipt],
+    });
+    expect(applyConfirmedHealthResolution(list, 'another_project', receipt, true)).toBe(list);
   });
 
   it('shows an empty state and keeps the page scoped to the operations home project', () => {

@@ -184,6 +184,7 @@ jobs:
           FC_REQUIRE_BROWSER_BUILD: "1"
         run: |
           go test -count=1 ./internal/webui
+          test "$(git ls-files -- internal/webui/assets)" = "internal/webui/assets/.gitkeep"
           git diff --exit-code -- internal/webui/assets
 
   linux:

@@ -649,6 +649,9 @@ func (e *Engine) processNext(ctx context.Context, drivers map[string]Driver) err
 				if errors.As(replaceErr, &refusal) && refusal.Status >= 400 && refusal.Status < 500 {
 					return e.finishPreparation(a, "held", preparationReason(replaceErr))
 				}
+				if refusal != nil && refusal.Code == "review_persistence_failed" {
+					return refusal
+				}
 				return persistenceFailureAt("intent_rebind", replaceErr, o.ID, a.ID)
 			}
 			var recoverable *PreparationRecoveryError

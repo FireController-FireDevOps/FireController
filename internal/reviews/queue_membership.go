@@ -16,7 +16,7 @@ func EnsureQueueMembershipSchema(ctx context.Context, store *core.Store) error {
 }
 
 // RetainQueueMembership deduplicates immutable orders within a project.
-func RetainQueueMembership(ctx context.Context, q queueMembershipWriter, project string, numbers []int64) (string, error) {
+func RetainQueueMembership(ctx context.Context, q queueMembershipQueryWriter, project string, numbers []int64) (string, error) {
 	if numbers == nil {
 		numbers = []int64{}
 	}
@@ -33,9 +33,25 @@ func RetainQueueMembership(ctx context.Context, q queueMembershipWriter, project
 	}
 	hash := sha256.Sum256(body)
 	id := hex.EncodeToString(hash[:])
-	if _, err = q.ExecContext(ctx, `INSERT INTO review_queue_versions(project_id,id,queue_json) VALUES(?,?,?)
- ON CONFLICT(project_id,id) DO NOTHING`, project, id, string(body)); err != nil {
+	result, err := q.ExecContext(ctx, `INSERT INTO review_queue_versions(project_id,id,queue_json) VALUES(?,?,?)
+ ON CONFLICT(project_id,id) DO NOTHING`, project, id, string(body))
+	if err != nil {
 		return "", err
+	}
+	count, err := result.RowsAffected()
+	if err != nil {
+		return "", err
+	}
+	if count == 0 {
+		var retained string
+		err = q.QueryRowContext(ctx, `SELECT queue_json FROM review_queue_versions
+ WHERE project_id=? AND id=?`, project, id).Scan(&retained)
+		if errors.Is(err, sql.ErrNoRows) || err == nil && retained != string(body) {
+			return "", historyInconsistent()
+		}
+		if err != nil {
+			return "", err
+		}
 	}
 	return id, nil
 }

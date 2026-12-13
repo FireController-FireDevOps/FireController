@@ -1,7 +1,8 @@
 import { useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useParams, useSearchParams } from 'react-router';
-import type { HealthIssue, HealthTriage } from './api';
+import { ApiError, type HealthIssue, type HealthIssueDetail, type HealthIssueList, type HealthTriage } from './api';
+import { terminalBrowserSession } from './browser-session';
 import { ActionNotice, useBrowserAction } from './browser-actions';
 import {
   FaultTriage,
@@ -80,13 +81,20 @@ function Resolve({ issue }: { issue: HealthIssue }) {
   const action = useBrowserAction<string, HealthIssue>(
     JSON.stringify([worker, 'resolve health issue', issue.id]),
     (note, key, signal) => session.api.resolveHealthIssue(issue.id, note, worker, key, signal),
-    (resolved) => {
+    async (resolved) => {
       const queryKey = healthQueryKey(session);
-      queryClient.setQueryData([...queryKey, 'issue', issue.id], (previous: HealthIssue | undefined) => ({
+      await queryClient.cancelQueries({ queryKey });
+      if (session.controller.signal.aborted) return;
+      queryClient.setQueryData([...queryKey, 'issue', issue.id], (previous?: HealthIssueDetail) => ({
         ...previous,
-        ...resolved,
+        ...mergeIssueSnapshots(resolved, previous),
       }));
-      return queryClient.invalidateQueries({ queryKey });
+      for (const scope of ['banner', 'recent'] as const) {
+        queryClient.setQueryData([...queryKey, scope], (list?: HealthIssueList) =>
+          applyConfirmedHealthResolution(list, session.project.id, resolved, scope === 'banner'),
+        );
+      }
+      await queryClient.invalidateQueries({ queryKey });
     },
   );
   if (issue.state === 'resolved' && !action.locked) return null;
@@ -111,7 +119,7 @@ function Resolve({ issue }: { issue: HealthIssue }) {
         disabled={action.busy || action.done || (!action.locked && (!trimmedNote || invalidNote))}
         onClick={() => void action.run(trimmedNote)}
       >
-        {action.busy ? 'Resolving…' : action.locked ? 'Retry exact resolution' : 'Resolve issue'}
+        {action.busy ? 'Resolvingâ€¦' : action.locked ? 'Retry exact resolution' : 'Resolve issue'}
       </button>
       {invalidNote && <p role="alert">Use one line of up to 300 bytes.</p>}
       <ActionNotice error={action.error} done={action.done} />
@@ -179,22 +187,74 @@ function Row({ issue, href, triage }: { issue: HealthIssue; href?: string; triag
   );
 }
 
-function HealthList({ open }: { open: HealthIssue[] }) {
-  const { home, session } = useWorkspace();
-  const [search, setSearch] = useSearchParams();
-  const selected = search.get('status');
-  const status = selected === 'all' || selected === 'resolved' ? selected : 'open';
-  const query = useQuery({
+function latestDeliveryTime(a?: string, b?: string): string | undefined {
+  if (!a || !b) return a || b;
+  return Date.parse(a) >= Date.parse(b) ? a : b;
+}
+
+function mergeIssueSnapshots(candidate: HealthIssue, current?: HealthIssue): HealthIssue {
+  if (!current || candidate.id !== current.id) return candidate;
+  const candidateTime = Date.parse(candidate.last_seen_at);
+  const currentTime = Date.parse(current.last_seen_at);
+  // An issue ID is never reopened; later incidents receive new IDs.
+  let preferred = candidate.severity === current.severity || candidate.severity === 'critical';
+  if (candidate.state !== current.state) preferred = candidate.state === 'resolved';
+  else if (candidateTime > currentTime || candidateTime < currentTime) preferred = candidateTime > currentTime;
+  else if (candidate.occurrences !== current.occurrences) preferred = candidate.occurrences > current.occurrences;
+  return {
+    ...(preferred ? candidate : current),
+    notified_at: latestDeliveryTime(candidate.notified_at, current.notified_at),
+    reminders: Math.max(candidate.reminders, current.reminders),
+    last_push_at: latestDeliveryTime(candidate.last_push_at, current.last_push_at),
+  };
+}
+
+export function applyConfirmedHealthResolution(
+  list: HealthIssueList | undefined,
+  projectID: string,
+  resolved: HealthIssue,
+  openOnly: boolean,
+): HealthIssueList | undefined {
+  if (
+    !list ||
+    !healthVisible(list, projectID) ||
+    resolved.state !== 'resolved' ||
+    !list.issues.some((issue) => issue.id === resolved.id)
+  )
+    return list;
+  return {
+    ...list,
+    issues: openOnly
+      ? list.issues.filter((issue) => issue.id !== resolved.id)
+      : list.issues.map((issue) => (issue.id === resolved.id ? mergeIssueSnapshots(resolved, issue) : issue)),
+  };
+}
+
+function useRecentHealthIssues(session: ReturnType<typeof useWorkspace>['session'], enabled: boolean) {
+  return useQuery({
+    enabled,
     queryKey: [...healthQueryKey(session), 'recent'],
     queryFn: ({ signal }) => session.api.healthIssues(signal, session.worker?.id, true),
     staleTime: 60000,
     refetchInterval: 120000,
     retry: false,
   });
+}
+
+function HealthList({ open }: { open: HealthIssue[] }) {
+  const { home, session } = useWorkspace();
+  const [search, setSearch] = useSearchParams();
+  const selected = search.get('status');
+  const status = selected === 'all' || selected === 'resolved' ? selected : 'open';
+  const query = useRecentHealthIssues(session, status !== 'open');
   const recent = healthVisible(query.data, session.project.id) ? (query.data?.issues ?? []) : [];
-  // The bounded all-state read can fill with resolved issues. Keep the open
-  // issues from the banner read even when they fall outside that window.
-  const byID = new Map([...open, ...recent].map((issue) => [issue.id, issue]));
+  // History can change a matching Open row, but cannot add Open membership.
+  const byID = new Map(open.map((issue) => [issue.id, issue]));
+  for (const issue of recent) {
+    const current = byID.get(issue.id);
+    if (status === 'open' && !current) continue;
+    byID.set(issue.id, mergeIssueSnapshots(issue, current));
+  }
   const issues = Array.from(byID.values()).filter((issue) => status === 'all' || issue.state === status);
   const detailSearch = status === 'open' ? '' : `?status=${status}`;
   return (
@@ -217,7 +277,11 @@ function HealthList({ open }: { open: HealthIssue[] }) {
         </label>
       </div>
       <section className="panel">
-        <ReadState error={query.error} loading={query.isPending} empty={issues.length === 0}>
+        <ReadState
+          error={status === 'open' ? null : query.error}
+          loading={status !== 'open' && query.isPending}
+          empty={issues.length === 0}
+        >
           <ul className="job-list">
             {issues.map((issue) => (
               <Row
@@ -233,13 +297,33 @@ function HealthList({ open }: { open: HealthIssue[] }) {
   );
 }
 
-function HealthDetail({ id }: { id: string }) {
+function isTemporaryHealthReadError(error: unknown): boolean {
+  return (
+    error instanceof ApiError &&
+    !terminalBrowserSession(error) &&
+    ((error.status >= 500 && error.status < 600) ||
+      (error.status === 0 && ['connection_failed', 'deadline_exceeded'].includes(error.code)))
+  );
+}
+
+function HealthDetail({ id, open }: { id: string; open?: HealthIssue }) {
   const { session } = useWorkspace();
   const query = useHealthIssue(session, id);
+  const history = useRecentHealthIssues(session, false).data;
+  const matching = healthVisible(history, session.project.id)
+    ? history?.issues.find((issue) => issue.id === id)
+    : undefined;
+  const issue = query.data ? mergeIssueSnapshots(mergeIssueSnapshots(query.data, open), matching) : undefined;
+  const stale = Boolean(issue) && isTemporaryHealthReadError(query.error);
   return (
     <section className="panel">
-      <ReadState error={query.error} loading={query.isPending} empty={!query.data}>
-        <ul className="job-list">{query.data && <Row issue={query.data} triage={query.data.triage} />}</ul>
+      {stale && (
+        <p className="notice" role="status">
+          Could not refresh this issue. Showing the last known details.
+        </p>
+      )}
+      <ReadState error={stale ? null : query.error} loading={query.isPending} empty={!issue}>
+        <ul className="job-list">{issue && <Row issue={issue} triage={query.data?.triage} />}</ul>
       </ReadState>
     </section>
   );
@@ -251,6 +335,7 @@ export function HealthPage() {
   const [search] = useSearchParams();
   const visibility = useHealthBannerIssues(session);
   const visible = healthVisible(visibility.data, session.project.id);
+  const stale = visible && isTemporaryHealthReadError(visibility.error);
   const filter = search.get('status');
   const back = `${home}/health${filter === 'all' || filter === 'resolved' ? `?status=${filter}` : ''}`;
   return (
@@ -259,10 +344,19 @@ export function HealthPage() {
         <h2>{issueId ? <Link to={back}>Health</Link> : 'Health'}</h2>
         <p>Instance health issues: open now and resolved in the last 90 days.</p>
       </div>
-      <ReadState error={visibility.error} loading={visibility.isPending} empty={false}>
+      {stale && (
+        <p className="notice" role="status">
+          Could not refresh health issues. Showing the last known list.
+        </p>
+      )}
+      <ReadState error={stale ? null : visibility.error} loading={visibility.isPending} empty={false}>
         {visible ? (
           issueId ? (
-            <HealthDetail key={issueId} id={issueId} />
+            <HealthDetail
+              key={issueId}
+              id={issueId}
+              open={visibility.data?.issues.find((issue) => issue.id === issueId)}
+            />
           ) : (
             <HealthList open={visibility.data?.issues ?? []} />
           )

@@ -116,6 +116,10 @@
 .oauth-page .oauth-apps > p.muted:last-child {
   margin-bottom: 0;
 }
+.oauth-grant-table-scroll {
+  min-width: 0;
+  overflow-x: auto;
+}
 .oauth-grant-table {
   width: 100%;
   border-collapse: collapse;
@@ -176,37 +180,8 @@
   .oauth-project-options {
     margin-left: 0;
   }
-  .oauth-grant-table thead {
-    display: none;
-  }
-  .oauth-grant-table tr {
-    display: grid;
-    grid-template-columns: auto 1fr;
-    gap: 2px 12px;
-    padding: 8px 0;
-    border-top: 1px solid var(--fc-surface_border, #ded8d0);
-  }
-  .oauth-grant-table tr.oauth-grant-edit {
-    border-top: 0;
-    padding-top: 0;
-  }
-  .oauth-grant-table th,
-  .oauth-grant-table td {
-    border: 0;
-    padding: 0;
-    text-align: left;
-  }
-  .oauth-grant-table tbody th,
-  .oauth-grant-table td:last-child {
-    grid-column: 1/-1;
-    text-align: left;
-  }
-  .oauth-grant-table td[data-label]::before {
-    content: attr(data-label);
-    color: var(--fc-surface_muted, #5e535d);
-  }
-  .oauth-grant-table td[data-label] {
-    display: contents;
+  .oauth-grant-table {
+    min-width: 28rem;
   }
 }
 .oauth-page .oauth-workers {

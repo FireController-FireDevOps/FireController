@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/FireController-FireDevOps/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/inbox"
 )
 
 type ActivationRequest struct{ ExpectedInstanceID, FencedPredecessorID, AdminTokenFile string }
@@ -240,6 +241,13 @@ func Activate(ctx context.Context, dataDir string, in ActivationRequest) (Activa
 	}
 	if err == nil {
 		err = checkActivationRequest(ctx, tx, status, in, hash)
+	}
+	// Exact current schema does not establish retained Inbox origin evidence.
+	// Validate it in this read-only snapshot before opening the activation store.
+	if err == nil && status.State == "inactive" {
+		if snapshotErr := inbox.ValidateSnapshot(ctx, tx); snapshotErr != nil {
+			err = classifySnapshotCheck(ctx)
+		}
 	}
 	tx.Rollback()
 	db.Close()

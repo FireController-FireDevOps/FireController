@@ -374,7 +374,9 @@ function AppProjectWorkers({
   return (
     <>
       <tr>
-        <th scope="row">{project.name}</th>
+        <th scope="row">
+          {project.name} <small className="muted">({project.handle})</small>
+        </th>
         <td data-label="Acts as">{names}</td>
         <td data-label="Access">{project.access === 'write' ? 'Read and write' : 'Read only'}</td>
         <td>
@@ -470,7 +472,7 @@ export function ConnectedApps() {
             {apps.map((app) => (
               <li key={app.id}>
                 <div className="oauth-app-head">
-                  <span>
+                  <span id={`oauth-app-name-${app.id}`}>
                     <strong>{app.client_name}</strong> <small className="muted">returns to {app.redirect_host}</small>
                   </span>
                   {app.can_disconnect ? (
@@ -481,29 +483,36 @@ export function ConnectedApps() {
                     <small className="muted">Covers a project you do not manage</small>
                   )}
                 </div>
-                <table className="oauth-grant-table">
-                  <thead>
-                    <tr>
-                      <th scope="col">Project</th>
-                      <th scope="col">Acts as</th>
-                      <th scope="col">Access</th>
-                      <th scope="col">
-                        <span className="visually-hidden">Actions</span>
-                      </th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {app.projects.map((project) => (
-                      <AppProjectWorkers
-                        key={project.project_id}
-                        app={app}
-                        project={project}
-                        onChanged={load}
-                        onFailure={setFailure}
-                      />
-                    ))}
-                  </tbody>
-                </table>
+                <div
+                  className="oauth-grant-table-scroll"
+                  role="region"
+                  aria-labelledby={`oauth-app-name-${app.id}`}
+                  tabIndex={0}
+                >
+                  <table className="oauth-grant-table" aria-labelledby={`oauth-app-name-${app.id}`}>
+                    <thead>
+                      <tr>
+                        <th scope="col">Project</th>
+                        <th scope="col">Acts as</th>
+                        <th scope="col">Access</th>
+                        <th scope="col">
+                          <span className="visually-hidden">Actions</span>
+                        </th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {app.projects.map((project) => (
+                        <AppProjectWorkers
+                          key={project.project_id}
+                          app={app}
+                          project={project}
+                          onChanged={load}
+                          onFailure={setFailure}
+                        />
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
                 <p className="oauth-app-times">
                   <small className="muted" title={when(app.created_at)}>
                     Approved <RelativeTime value={app.created_at} />
