@@ -116,11 +116,18 @@ func TestConnectorReauthorizationSoleAndExplicitWorkersPositive(t *testing.T) {
 		t.Fatal(err)
 	}
 	multiple := multiConnectorAccess(t, s).Bindings[0]
-	for _, worker := range multiple.Workers {
+	wantWorkers := []string{"other-worker", "worker"}
+	if !reflect.DeepEqual(multiple.Workers, wantWorkers) {
+		t.Fatalf("current worker roster = %v, want %v", multiple.Workers, wantWorkers)
+	}
+	for _, worker := range wantWorkers {
 		explicit := multiple
 		explicit.WorkerID = worker
+		// An explicit choice uses the current binding, not the earlier
+		// discovery snapshot that only listed the first worker.
+		explicit.Workers = only.Workers
 		if err := s.ReauthorizeConnector(ctx, multiConnectorToken, explicit); err != nil {
-			t.Fatalf("current explicitly named worker: %v", err)
+			t.Fatalf("current explicitly named worker %q: %v", worker, err)
 		}
 	}
 }

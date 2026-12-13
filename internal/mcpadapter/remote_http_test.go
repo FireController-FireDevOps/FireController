@@ -52,6 +52,14 @@ func TestRemoteConfigAcceptsHTTPSOriginsWithExplicitServicePorts(t *testing.T) {
 	if err := cfg.Validate(); err != nil {
 		t.Fatalf("canonical default origin needs no explicit port: %v", err)
 	}
+	cfg.AllowedOrigins = []string{"https://client.example.test:443"}
+	if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "from allowed origins") {
+		t.Fatalf("explicit default allowed port should explain how to configure allowed origins: %v", err)
+	}
+	cfg.AllowedOrigins = []string{"https://client.example.test"}
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("browser-compatible allowed origin: %v", err)
+	}
 }
 
 type connectorTestTransport struct {

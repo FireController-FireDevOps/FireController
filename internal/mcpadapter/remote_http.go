@@ -48,16 +48,25 @@ func (c RemoteConfig) Validate() error {
 	if !validHTTPSOrigin(c.Origin) || len(c.AllowedOrigins) > 8 {
 		return invalid
 	}
-	canonical, _ := url.Parse(c.Origin) // Already validated above.
-	if port, _ := strconv.ParseUint(canonical.Port(), 10, 16); port == 443 {
+	if explicitDefaultHTTPSPort(c.Origin) {
 		return errors.New("Omit the default HTTPS port (:443) from the canonical origin.")
 	}
 	for _, origin := range c.AllowedOrigins {
 		if !validHTTPSOrigin(origin) {
 			return invalid
 		}
+		if explicitDefaultHTTPSPort(origin) {
+			return errors.New("Omit the default HTTPS port (:443) from allowed origins.")
+		}
 	}
 	return nil
+}
+
+// explicitDefaultHTTPSPort receives an origin already parsed by validHTTPSOrigin.
+func explicitDefaultHTTPSPort(origin string) bool {
+	u, _ := url.Parse(origin)
+	port, _ := strconv.ParseUint(u.Port(), 10, 16)
+	return port == 443
 }
 
 func validHTTPSOrigin(origin string) bool {

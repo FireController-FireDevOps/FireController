@@ -486,7 +486,7 @@ function AppProjectWorkers({
       setRoster(page);
       setEditing(true);
     } catch (error) {
-      onFailure(error as PageError);
+      if (openedOn === rowRevision.current) onFailure(error as PageError);
     } finally {
       setBusy(false);
     }
