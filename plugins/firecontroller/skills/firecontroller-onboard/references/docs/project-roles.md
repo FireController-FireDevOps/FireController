@@ -31,6 +31,16 @@ Any other lowercase slug (a letter, then letters, digits or hyphens, at most 63)
 
 The message is stored to the resolved worker, so wakes and receipts work as usual, and the send receipt names it in `recipient_worker_id`. Nothing is sent when the role is vacant or its holder retired (`409 no_role_holder`), the job is unassigned (`409 job_unassigned`) or missing (`404`). A paused holder still receives: pause stops new work, not messages. Messaging a job is the way to hand off or ask about it. A job note wakes nobody.
 
+### Contact feed
+
+Project managers can set [`settings.contact.feed`](settings.md) to `on` for inbox notices with normal wakes, or `quiet` for inbox notices without wakes. The default is `off`. FireController resolves the contact at publication and creates no backlog for a vacancy.
+
+- A watched branch turning red produces one notice with the branch and failed checks. A changed failure set replaces it. A green head or removing the branch from the watched list withdraws it. The operators continue to receive [instance health alerts](instance-health.md#watched-branch-ci) under their own policy.
+- A verified merge of a queued PR produces one notice when its actual merge base is in the project's explicit watched branch list. The feed skips first observations of already-terminal PRs and applies the contact's explicit PR mute. Existing review or operator delivery to the contact takes precedence for the same transition.
+- The ordinary [job blocker](job-state.md#blocker-notices) and [project address](#addressing) routes continue to deliver under their existing policy.
+
+The [inbox wake digest](worker-wake.md#wake-rule) and [agent inbox summary](agent-client.md#agent-inbox-summary) group pending feed notices by branch, with an overflow count. The wake helper, its startup scan, inbox reminders and hosted MCP wakes exclude quiet feed notices. Ordinary inbox reads include them.
+
 ### Retirement
 
 Retiring a worker does not move its roles. They show as `vacant_holder_retired`, and in the same transaction the contact holder gets one Controller notice listing them. No notice is sent when the retired worker was the contact itself or no contact is set.

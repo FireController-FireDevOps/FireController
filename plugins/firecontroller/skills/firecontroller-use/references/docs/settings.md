@@ -1,6 +1,6 @@
 # Operator settings
 
-Typed operator settings control review admission, job quiet checks and launch receipt deadlines. A descriptor names the key, value type and bounds, default, valid scopes, effect boundary and required authority. Current values include their effective source, whether an instance veto applies, and each scope's stored value and revision.
+Typed operator settings control review admission, job quiet checks, launch receipt deadlines, and contact notifications. A descriptor names the key, value type and bounds, default, valid scopes, effect boundary and required authority. Current values include their effective source, whether an instance veto applies, and each scope's stored value and revision.
 
 | Key | Values | Default | Effect |
 | --- | --- | --- | --- |
@@ -9,8 +9,9 @@ Typed operator settings control review admission, job quiet checks and launch re
 | `settings.review.cli_dispatch` | `on`, `hold` | `on` | `hold` stops new CLI provider processes, including allowance checks. Running attempts settle normally. |
 | `settings.jobs.quiet_timeout_seconds` | 1–2592000 seconds | 7200 | Default age for active work to become quiet. A per-job setting takes precedence. |
 | `settings.workers.launch_deadline_seconds` | 1–2592000 seconds | 600 | Time from queuing a new launch to receipt. Existing deadlines stay fixed. |
+| `settings.contact.feed` | `off`, `on`, `quiet` | `off` | Project-only [contact feed](project-roles.md#contact-feed). `on` wakes the contact. `quiet` delivers to the inbox. |
 
-These settings accept instance and project overrides. The project value wins when present, followed by the instance value and the built-in default. An explicit instance `off` or `hold` vetoes a project `on` for its key. With neither override, existing defaults apply. Review dispatch checks holds when selecting and reserving attempts, in admission transactions, and at the provider boundary. An operation held before admission can remain queued for release. If the final check refuses an attempt after the admission journal was committed, that attempt records `review_dispatch_held` as a known stop before the provider action. GitHub observation, reply watchers and recovery can continue during either hold. The browser shows effective dispatch holds on Delivery and Reviews.
+The review, job and worker settings accept instance and project overrides. The project value wins when present, followed by the instance value and the built-in default. An explicit instance `off` or `hold` vetoes a project `on` for its key. With neither override, existing defaults apply. Review dispatch checks holds when selecting and reserving attempts, in admission transactions, and at the provider boundary. An operation held before admission can remain queued for release. If the final check refuses an attempt after the admission journal was committed, that attempt records `review_dispatch_held` as a known stop before the provider action. GitHub observation, reply watchers and recovery can continue during either hold. The browser shows effective dispatch holds on Delivery and Reviews.
 
 The existing [routine wake interval](worker-wake.md#routine-wake-interval) uses a project-only worker key handled by the same store and explicit key routes.
 
