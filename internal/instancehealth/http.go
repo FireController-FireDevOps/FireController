@@ -88,7 +88,7 @@ type ReportResult struct {
 
 const bootstrapCredentialPrefix = "fc_admin_"
 
-var secretLike = regexp.MustCompile(`(?i)https?://\S+|[A-Za-z0-9_\-]{24,}`)
+var secretLike = regexp.MustCompile(`(?i)[a-z][a-z0-9+.-]*://\S+|[A-Za-z0-9_\-]{24,}`)
 
 // identifierLike are FireController IDs, lowercase commit or capture digests
 // and snake_case error or reason codes (letters only, such as

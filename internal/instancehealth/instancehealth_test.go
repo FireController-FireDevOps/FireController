@@ -184,8 +184,9 @@ func TestInstanceHealthLifecycle(t *testing.T) {
 		lastTitle.Store(r.Header.Get("Title") + "|" + r.Header.Get("Priority"))
 	}))
 	defer receiver.Close()
+	// This lifecycle test is independent of the host volume's disk pressure.
 	monitor := func() *instancehealth.Monitor {
-		return instancehealth.New(f.store, instancehealth.Config{DataDir: f.dir, CgroupDir: cgroup, LocalBackup: func(context.Context, *sql.Tx) (backuphealth.LocalRecord, error) {
+		return instancehealth.New(f.store, instancehealth.Config{DataDir: filepath.Join(f.dir, "unavailable-disk-sample"), CgroupDir: cgroup, LocalBackup: func(context.Context, *sql.Tx) (backuphealth.LocalRecord, error) {
 			record := backuphealth.LocalRecord{Configured: true, State: backupState, Interval: time.Hour, Timeout: time.Minute}
 			switch backupState {
 			case "running":

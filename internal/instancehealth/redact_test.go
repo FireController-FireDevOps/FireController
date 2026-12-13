@@ -21,3 +21,18 @@ func TestRedactKeepsErrorCodesAndDropsTokens(t *testing.T) {
 		}
 	}
 }
+
+func TestRedactHierarchicalURIKeepsOrdinaryIdentifiers(t *testing.T) {
+	const context = "automation_authorization_changed review_operation_0123456789abcdef0123456789abcdef"
+	want := context + " at [redacted] then continue"
+	for _, uri := range []string{
+		"https://fixture.example/status",
+		"fixture+transport://fixture.example/status",
+		"Fixture-Transport.v2://fixture.example/status",
+		"file:///fixture/status",
+	} {
+		if got := redact(context + " at " + uri + " then continue"); got != want {
+			t.Fatalf("unexpected redacted detail for scheme %q: %q", strings.SplitN(uri, ":", 2)[0], got)
+		}
+	}
+}

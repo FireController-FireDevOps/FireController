@@ -33,3 +33,21 @@ func TestCgroupMemoryLeavesOutReclaimableFileCache(t *testing.T) {
 		}
 	}
 }
+
+func TestCgroupMemoryWithUnavailableStatistics(t *testing.T) {
+	dir := t.TempDir()
+	for name, value := range map[string]string{"memory.max": "1610", "memory.current": "1587"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(value), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, _, err := cgroupMemory(dir); err == nil {
+		t.Fatal("missing optional cgroup statistics presented as a complete memory sample")
+	}
+	if err := os.WriteFile(filepath.Join(dir, "memory.stat"), []byte("file 1305\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if used, limit, err := cgroupMemory(dir); err != nil || used != 282 || limit != 1610 {
+		t.Fatal("available statistics did not restore usable sampling", used, limit, err)
+	}
+}

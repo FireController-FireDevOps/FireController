@@ -304,35 +304,40 @@ func cgroupMemory(dir string) (uint64, uint64, error) {
 	if err != nil {
 		return 0, 0, err
 	}
-	if stat, err := os.Open(filepath.Join(dir, "memory.stat")); err == nil {
-		var file, shmem, dirty, writeback uint64
-		scanner := bufio.NewScanner(stat)
-		for lines := 0; scanner.Scan() && lines < 64; lines++ {
-			name, value, _ := strings.Cut(scanner.Text(), " ")
-			switch name {
-			case "file", "shmem", "file_dirty", "file_writeback":
-				if n, err := strconv.ParseUint(value, 10, 64); err == nil {
-					switch name {
-					case "file":
-						file = n
-					case "shmem":
-						shmem = n
-					case "file_dirty":
-						dirty = n
-					case "file_writeback":
-						writeback = n
-					}
+	stat, err := os.Open(filepath.Join(dir, "memory.stat"))
+	if err != nil {
+		return 0, 0, errors.New("unavailable")
+	}
+	defer stat.Close()
+	var file, shmem, dirty, writeback uint64
+	scanner := bufio.NewScanner(stat)
+	for lines := 0; scanner.Scan() && lines < 64; lines++ {
+		name, value, _ := strings.Cut(scanner.Text(), " ")
+		switch name {
+		case "file", "shmem", "file_dirty", "file_writeback":
+			if n, err := strconv.ParseUint(value, 10, 64); err == nil {
+				switch name {
+				case "file":
+					file = n
+				case "shmem":
+					shmem = n
+				case "file_dirty":
+					dirty = n
+				case "file_writeback":
+					writeback = n
 				}
 			}
 		}
-		stat.Close()
-		clean := file
-		for _, retained := range [...]uint64{shmem, dirty, writeback} {
-			clean -= min(clean, retained)
-		}
-		if clean <= used {
-			used -= clean
-		}
+	}
+	if scanner.Err() != nil {
+		return 0, 0, errors.New("unavailable")
+	}
+	clean := file
+	for _, retained := range [...]uint64{shmem, dirty, writeback} {
+		clean -= min(clean, retained)
+	}
+	if clean <= used {
+		used -= clean
 	}
 	return used, limit, nil
 }
@@ -343,22 +348,34 @@ func stuckOperations(ctx context.Context, tx *sql.Tx, now time.Time) (finding, e
 	cutoff := stamp(now.Add(-stuckAfter))
 	const inactive = `o.state IN ('preparing','posting','active','uncertain') AND o.updated_at<?
  AND NOT EXISTS(SELECT 1 FROM review_execution_transitions t WHERE t.attempt_id=o.attempt_id AND t.created_at>=?)`
-	rows, err := tx.QueryContext(ctx, `SELECT o.id,o.pull_number,o.channel,o.state,o.updated_at FROM review_operations o INDEXED BY review_operations_pending
- WHERE `+inactive+` ORDER BY o.state,o.created_at LIMIT ?`, cutoff, cutoff, stuckLimit)
-	if err != nil {
+	const tracked = `EXISTS(SELECT 1 FROM instance_health_issues i
+ WHERE i.state='open' AND i.kind='stuck_review_operation' AND i.subject=o.id)`
+	read := func(trackedFilter string, limit int) error {
+		rows, err := tx.QueryContext(ctx, `SELECT o.id,o.pull_number,o.channel,o.state,o.updated_at FROM review_operations o INDEXED BY review_operations_pending
+ WHERE `+inactive+` AND `+trackedFilter+` ORDER BY o.state,o.created_at,o.id LIMIT ?`, cutoff, cutoff, limit)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var id, channel, state, updated string
+			var pull int64
+			if err = rows.Scan(&id, &pull, &channel, &state, &updated); err != nil {
+				return err
+			}
+			f.problems = append(f.problems, observation{kind: "stuck_review_operation", subject: id, severity: "warning", detail: fmt.Sprintf("Review operation for PR #%d (%s) has been %s with no change since %s and no live observer activity.", pull, channel, state, updated)})
+		}
+		return rows.Err()
+	}
+	// Discover untracked operations first without sorting all pending rows by
+	// tracking status. Fill unused slots with tracked observations as before.
+	if err := read("NOT "+tracked, stuckLimit); err != nil {
 		return f, err
 	}
-	defer rows.Close()
-	for rows.Next() {
-		var id, channel, state, updated string
-		var pull int64
-		if err = rows.Scan(&id, &pull, &channel, &state, &updated); err != nil {
+	if remaining := stuckLimit - len(f.problems); remaining > 0 {
+		if err := read(tracked, remaining); err != nil || len(f.problems) < stuckLimit {
 			return f, err
 		}
-		f.problems = append(f.problems, observation{kind: "stuck_review_operation", subject: id, severity: "warning", detail: fmt.Sprintf("Review operation for PR #%d (%s) has been %s with no change since %s and no live observer activity.", pull, channel, state, updated)})
-	}
-	if err := rows.Err(); err != nil || len(f.problems) < stuckLimit {
-		return f, err
 	}
 	// Recheck the same bounded set of tracked issues that reconcile can
 	// resolve, including operations excluded by the discovery limit.
