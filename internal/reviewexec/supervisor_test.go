@@ -1927,3 +1927,56 @@ func TestAutomaticUnusedPreparationRoundTripsAsHistory(t *testing.T) {
 		})
 	}
 }
+
+func TestAutomaticHostedSelectionWaitsForEarlierQueuedIntent(t *testing.T) {
+	f := selectionFixtureWithQueue(t, []int64{2, 4})
+	zero, enabled := int64(0), true
+	scope := selectionScope(t, f, attemptProject, f.writer, "write")
+	if _, err := f.e.ConfigureScheduling(t.Context(), scope, "enable-hosted-intent-wait", SchedulingRequest{ExpectedRevision: &zero, AutomaticHosted: &enabled}); err != nil {
+		t.Fatal(err)
+	}
+	reader := &refreshTestReader{}
+	readers := map[string]TargetReader{"test-capability": reader}
+	accept := func() {
+		t.Helper()
+		var plan *automaticProjectPlan
+		if err := f.e.readAdmission(t.Context(), func(ctx context.Context, tx *sql.Tx) error {
+			var err error
+			plan, err = f.e.planAutomaticProject(ctx, tx, attemptProject, "hosted", readers)
+			return err
+		}); err != nil || plan == nil {
+			t.Fatalf("Hosted plan = %+v, err = %v", plan, err)
+		}
+		if worked, err := f.e.acceptAutomaticProject(t.Context(), attemptProject, "hosted", readers, plan); !worked || err != nil {
+			t.Fatalf("Hosted acceptance = %v, err = %v", worked, err)
+		}
+	}
+	accept()
+	selectionNext(t, f, reader)
+	var priorID string
+	var revision int64
+	if err := f.store.DB().QueryRowContext(t.Context(), "SELECT id,revision FROM review_operations WHERE project_id=? AND pull_number=2 AND state='queued'", attemptProject).Scan(&priorID, &revision); err != nil {
+		t.Fatal(err)
+	}
+
+	accept()
+	var selectionID string
+	if err := f.store.DB().QueryRowContext(t.Context(), "SELECT id FROM review_selections WHERE project_id=? AND channel='hosted' AND state='queued'", attemptProject).Scan(&selectionID); err != nil {
+		t.Fatal(err)
+	}
+	if worked, err := f.e.runNext(t.Context(), readers); worked || err != nil {
+		t.Fatalf("worker changed a selection behind existing Hosted work: worked=%v err=%v", worked, err)
+	}
+	if _, err := f.e.ControlOperation(t.Context(), scope, "cancel-earlier-hosted", priorID, OperationControl{ExpectedRevision: revision, Action: "cancel"}); err != nil {
+		t.Fatal(err)
+	}
+	selectionNext(t, f, reader)
+	var state string
+	var pull int64
+	if err := f.store.DB().QueryRowContext(t.Context(), "SELECT s.state, o.pull_number FROM review_selections s JOIN review_operations o ON o.id=s.operation_id WHERE s.id=?", selectionID).Scan(&state, &pull); err != nil {
+		t.Fatal(err)
+	}
+	if state != "selected" || pull != 4 {
+		t.Fatalf("original waiting selection state=%q pull=%d, want selected pull 4", state, pull)
+	}
+}
