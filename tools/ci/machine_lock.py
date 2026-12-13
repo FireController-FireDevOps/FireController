@@ -32,9 +32,9 @@ REPORT_SECONDS = 60
 def lock_path():
     configured = os.environ.get(ENV_PATH, "").strip()
     if configured:
-        return Path(configured)
+        return Path(configured).resolve()
     cache = os.environ.get("XDG_CACHE_HOME", "").strip() or str(Path.home() / ".cache")
-    return Path(cache) / "firecontroller" / "heavy-work.lock"
+    return (Path(cache) / "firecontroller" / "heavy-work.lock").resolve()
 
 
 def disabled():

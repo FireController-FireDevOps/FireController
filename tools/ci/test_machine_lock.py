@@ -1,3 +1,4 @@
+import json
 import os
 import subprocess
 import sys
@@ -39,6 +40,34 @@ class MachineLockTest(unittest.TestCase):
         _, err = proc.communicate(timeout=10)
         self.assertEqual(proc.returncode, 0)
         self.assertNotIn("busy", err)
+
+    def test_nested_relative_paths_use_actual_lock_files(self):
+        if not sys.platform.startswith("linux"):
+            self.skipTest("develop lock ancestry uses /proc")
+        parent = Path(self.dir.name).resolve()
+        original, other = parent / "original", parent / "other"
+        original.mkdir()
+        other.mkdir()
+        nested = (
+            "import json, os, subprocess, sys; from pathlib import Path; "
+            "tool, other = sys.argv[1:]; "
+            "read = 'from pathlib import Path; import sys; print(Path(sys.argv[1]).read_text().strip())'; "
+            "env = dict(os.environ, FIRECONTROLLER_MACHINE_LOCK_PATH='heavy.lock'); "
+            "subprocess.run([sys.executable, tool, 'run', '--', sys.executable, '-c', read, 'heavy.json'], "
+            "cwd=other, env=env, check=True, timeout=10); "
+            "env['FIRECONTROLLER_MACHINE_LOCK_PATH']='../original/heavy.lock'; "
+            "subprocess.run([sys.executable, tool, 'run', '--', sys.executable, '-c', read, '../original/heavy.json'], "
+            "cwd=other, env=env, check=True, timeout=10)"
+        )
+        self.env["FIRECONTROLLER_MACHINE_LOCK_PATH"] = "heavy.lock"
+        outer = self.run_tool("run", "--", sys.executable, "-c", nested, str(TOOL.resolve()), str(other), cwd=original)
+        out, err = outer.communicate(timeout=25)
+        self.assertEqual(outer.returncode, 0, err)
+        distinct, same = map(json.loads, out.splitlines())
+        self.assertEqual(distinct["cwd"], str(other))
+        self.assertNotEqual(distinct["pid"], outer.pid)
+        self.assertEqual(same["cwd"], str(original))
+        self.assertEqual(same["pid"], outer.pid)
 
     def test_status_and_exit_code(self):
         proc = self.run_tool("run", "--", "sh", "-c", "exit 3")
