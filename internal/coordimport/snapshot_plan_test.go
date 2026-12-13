@@ -149,3 +149,37 @@ func TestSnapshotItemByteCostKeepsCanonicalMessageEscapes(t *testing.T) {
 		})
 	}
 }
+
+func TestSnapshotJobMappingInitialGuardSeeksProjectKey(t *testing.T) {
+	s, err := core.Open(t.Context(), filepath.Join(t.TempDir(), "private"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if err = EnsureSchema(t.Context(), s); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := s.DB().QueryContext(t.Context(), "EXPLAIN QUERY PLAN "+snapshotJobMappingEmptyProjectSQL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var seek bool
+	for rows.Next() {
+		var id, parent, aux int
+		var detail string
+		if err = rows.Scan(&id, &parent, &aux, &detail); err != nil {
+			t.Fatal(err)
+		}
+		if strings.HasPrefix(detail, "SCAN coordination_import_records") || strings.Contains(detail, "TEMP B-TREE") {
+			t.Fatalf("mapping preflight scanned or sorted the table: %s", detail)
+		}
+		seek = seek || strings.HasPrefix(detail, "SEARCH coordination_import_records") && strings.Contains(detail, "(project_id=?)")
+	}
+	if err = rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	if !seek {
+		t.Fatal("mapping preflight did not seek on its leftmost key")
+	}
+}

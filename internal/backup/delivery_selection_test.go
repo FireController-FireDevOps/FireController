@@ -1,6 +1,7 @@
 package backup
 
 import (
+	"database/sql"
 	"net/http"
 	"path/filepath"
 	"strings"
@@ -49,4 +50,78 @@ func TestReviewOnlyIdentityBackupRestorePreservesSelectionAndEvidence(t *testing
 	}
 	_, err = Create(t.Context(), f.store, f.dir, filepath.Join(t.TempDir(), "refused"))
 	backupCode(t, err, "backup_invalid")
+}
+
+// Keep this happy path independent of the missing-link refusal case above.
+func TestDeliveryQueueAuthorityBackupRestorePreservesBothOrders(t *testing.T) {
+	f := historyInventoryAPIFixture(t)
+	makePull := func(number int64, title string) reviews.PullInput {
+		return reviews.PullInput{Number: number, Title: title, State: "open", HeadSHA: strings.Repeat("a", 40),
+			BaseRef: "main", BaseSHA: strings.Repeat("b", 40), CIState: "pending", Mergeability: "unknown", Complete: true}
+	}
+	first, second := makePull(17, "First pull"), makePull(4, "Second pull")
+	zero, one := int64(0), int64(1)
+	req := reviews.ObservationRequest{ExpectedRevision: &zero, RepositoryID: 991, Source: "queue-order-backup-proof",
+		ObservedAt: "2026-01-01T00:00:00Z", Queue: []reviews.PullInput{first, second}}
+	path := "/api/v1/projects/" + f.project + "/reviews/observations"
+	f.request(t, http.MethodPost, path, req)
+	req.ExpectedRevision, req.ObservedAt = &one, "2026-01-01T00:01:00Z"
+	req.Queue = []reviews.PullInput{second, first}
+	f.request(t, http.MethodPost, path, req)
+
+	const orders = `SELECT v.queue_json FROM review_snapshots s
+ JOIN review_queue_snapshots q USING(project_id,snapshot_id)
+ JOIN review_queue_versions v ON (v.project_id,v.id)=(q.project_id,q.queue_version)
+ WHERE s.project_id=? AND s.revision IN (1,2) ORDER BY s.revision`
+	assertOrders := func(db *sql.DB) {
+		t.Helper()
+		rows, err := db.QueryContext(t.Context(), orders, f.project)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer rows.Close()
+		var got []string
+		for rows.Next() {
+			var order string
+			if err := rows.Scan(&order); err != nil {
+				t.Fatal(err)
+			}
+			got = append(got, order)
+		}
+		if err := rows.Err(); err != nil {
+			t.Fatal(err)
+		}
+		if len(got) != 2 || got[0] != "[17,4]" || got[1] != "[4,17]" {
+			t.Fatalf("unexpected authoritative Delivery queues: %v", got)
+		}
+	}
+	assertOrders(f.store.DB())
+	if err := ValidateSource(t.Context(), f.dir); err != nil {
+		t.Fatal("linked source did not pass read-only backup preflight", err)
+	}
+	before := backupRows(t, f.store.DB())
+	bundle := restoreBundle(t, f)
+	destination := filepath.Join(t.TempDir(), "inactive")
+	if _, err := Restore(t.Context(), bundle.Path, destination); err != nil {
+		t.Fatal(err)
+	}
+	db, err := openSnapshot(t.Context(), filepath.Join(destination, "firecontroller.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	assertOrders(db)
+	for _, number := range []int{17, 4} {
+		var selected int
+		if err := db.QueryRowContext(t.Context(), `SELECT delivery_selected FROM review_workspace w
+			JOIN review_pulls p USING(project_id,snapshot_id) WHERE w.project_id=? AND p.number=?`, f.project, number).Scan(&selected); err != nil || selected != 1 {
+			t.Fatalf("restored queued pull %d selected=%d, err=%v", number, selected, err)
+		}
+	}
+	after := backupRows(t, db)
+	for _, table := range []string{"review_queue_snapshots", "review_queue_versions"} {
+		if before[table] == "" || before[table] != after[table] {
+			t.Fatal("restore changed retained queue authority", table)
+		}
+	}
 }

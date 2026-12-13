@@ -2,6 +2,7 @@ package server
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/cookiejar"
@@ -108,15 +109,19 @@ func testBrowserSessionResponseCookies(t *testing.T, renew bool) {
 		cookies = append(cookies, c)
 	}
 	if renew {
-		// Advance past the login cookie's whole-second expiry resolution.
+		// Give the replacement a shorter Max-Age at the same signed deadline.
 		time.Sleep(2 * time.Second)
 		w, out := serve(t, a.renewBrowserSession, request(http.MethodPost, "source", "/renew", sourceID, `{}`, cookies...))
 		got := w.Result().Cookies()
 		if len(w.Header().Values("Set-Cookie")) != 1 || len(got) != 1 {
 			t.Fatal("renewal did not emit exactly one replacement cookie")
 		}
-		if !got[0].Expires.Equal(source.Expires) || got[0].Value == source.Value {
-			t.Fatal("renewal must replace the cookie envelope and retain its original absolute expiry")
+		if got[0].Value == source.Value {
+			t.Fatal("renewal must replace the cookie envelope")
+		}
+		if !got[0].Expires.Equal(source.Expires) || got[0].MaxAge != source.MaxAge-2 {
+			t.Fatalf("renewal changed the signed deadline or used the wrong remaining lifetime: expiry %s, Max-Age %d; want %s, %d",
+				got[0].Expires, got[0].MaxAge, source.Expires, source.MaxAge-2)
 		}
 		checkCookie(t, got[0], out, sourceID, "source")
 	} else {
@@ -174,5 +179,46 @@ func testBrowserSessionResponseCookies(t *testing.T, renew bool) {
 		if current.SessionID != sourceID || current.ProjectID != "source" {
 			t.Fatal("switch invalidated the source session")
 		}
+	}
+}
+
+// Confirm project-admin grant attenuation without credential or transport fixtures.
+func TestConnectorGrantCreationManagementPolicy(t *testing.T) {
+	t.Run("ordinary manager grant remains allowed", func(t *testing.T) {
+		if err := validateNewConnectorManagement(false, 0, 1); err != nil {
+			t.Fatal(err)
+		}
+	})
+	t.Run("worker binding admits its regular permission scope", func(t *testing.T) {
+		if err := validateNewConnectorManagement(true, 0, 0); err != nil {
+			t.Fatal(err)
+		}
+	})
+	t.Run("management requires the ordinary manager grant", func(t *testing.T) {
+		requireConnectorManagementValidation(t, validateNewConnectorManagement(true, 0, 1))
+	})
+}
+
+func TestConnectorGrantReplacementManagementPolicy(t *testing.T) {
+	t.Run("preserves existing effective management", func(t *testing.T) {
+		if err := validateNewConnectorManagement(true, 1, 1); err != nil {
+			t.Fatal(err)
+		}
+	})
+	t.Run("permits reduction", func(t *testing.T) {
+		if err := validateNewConnectorManagement(true, 1, 0); err != nil {
+			t.Fatal(err)
+		}
+	})
+	t.Run("cannot add management to an existing binding", func(t *testing.T) {
+		requireConnectorManagementValidation(t, validateNewConnectorManagement(true, 0, 1))
+	})
+}
+
+func requireConnectorManagementValidation(t *testing.T, err error) {
+	t.Helper()
+	var failure *core.Error
+	if !errors.As(err, &failure) || failure.Status != http.StatusBadRequest || failure.Code != "validation_failed" {
+		t.Fatalf("expected the management policy validation error, got %v", err)
 	}
 }

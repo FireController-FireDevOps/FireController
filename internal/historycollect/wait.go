@@ -71,18 +71,22 @@ func (e *Engine) acceptedWaitDetached(ctx context.Context, scope core.Scope, id 
 // read cannot be missed. Cancellation detaches only this waiter. The operation
 // remains durable and reads recheck current project write and worker binding.
 func (e *Engine) Wait(ctx context.Context, scope core.Scope, id string, duration time.Duration) (Operation, error) {
+	return e.waitWithReadAdmission(ctx, scope, id, duration, core.RetryReadAdmission)
+}
+
+func (e *Engine) waitWithReadAdmission(ctx context.Context, scope core.Scope, id string, duration time.Duration, retryRead func(context.Context, time.Time, func(context.Context) error) error) (Operation, error) {
 	if ctx == nil || !operationPattern.MatchString(id) || scope.PrincipalID == "" || duration < 0 || duration > 900*time.Second {
 		return Operation{}, invalid()
 	}
 	deadline := time.Now().Add(duration)
 	waitCtx, cleanup := e.waitContext(ctx)
 	defer cleanup()
-	read := func(retryUntil time.Time) (Operation, error) {
+	read := func(attemptCtx context.Context, retryUntil time.Time) (Operation, error) {
 		if waitCtx.Err() != nil {
 			return Operation{}, waitCanceled(waitCtx)
 		}
 		var value Operation
-		err := core.RetryReadAdmission(waitCtx, retryUntil, func(readCtx context.Context) error {
+		err := retryRead(attemptCtx, retryUntil, func(readCtx context.Context) error {
 			var readErr error
 			value, readErr = e.Read(readCtx, scope, id)
 			return readErr
@@ -93,7 +97,7 @@ func (e *Engine) Wait(ctx context.Context, scope core.Scope, id string, duration
 		return value, err
 	}
 	if duration == 0 {
-		return read(time.Time{})
+		return read(waitCtx, time.Time{})
 	}
 	if waitCtx.Err() != nil {
 		return Operation{}, waitCanceled(waitCtx)
@@ -124,14 +128,20 @@ func (e *Engine) Wait(ctx context.Context, scope core.Scope, id string, duration
 			delete(e.principals, w.principal)
 		}
 	}()
-	timer := time.NewTimer(time.Until(deadline))
-	defer timer.Stop()
+	// The selected wait bounds each pending read as well as retry starts.
+	// On observation expiry only, a single fresh read uses the ordinary
+	// response headroom, still under caller and service lifetime authority.
+	observationCtx, cancelObservation := context.WithDeadline(waitCtx, deadline)
+	defer cancelObservation()
 	for {
-		value, err := read(deadline)
+		value, err := read(observationCtx, deadline)
+		if waitCtx.Err() != nil {
+			return Operation{}, waitCanceled(waitCtx)
+		}
+		if observationCtx.Err() != nil || !time.Now().Before(deadline) && core.IsReadAdmissionOverload(err) {
+			return read(waitCtx, time.Time{})
+		}
 		if err != nil {
-			if core.IsReadAdmissionOverload(err) && !time.Now().Before(deadline) {
-				return read(time.Time{})
-			}
 			return Operation{}, err
 		}
 		if value.State == "completed" || value.State == "paused" || value.State == "canceled" {
@@ -143,8 +153,8 @@ func (e *Engine) Wait(ctx context.Context, scope core.Scope, id string, duration
 		select {
 		case <-waitCtx.Done():
 			return Operation{}, waitCanceled(waitCtx)
-		case <-timer.C:
-			return read(time.Time{})
+		case <-observationCtx.Done():
+			return read(waitCtx, time.Time{})
 		case <-w.changed:
 		}
 	}

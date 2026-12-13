@@ -29,6 +29,7 @@ const schemaVersion = BaseSchemaVersion
 type OpenOption func(*storeOptions) error
 
 type storeOptions struct {
+	transactionContext     func(context.Context) context.Context
 	schemaMigrationTimeout time.Duration
 }
 
@@ -44,22 +45,38 @@ func WithSchemaMigrationTimeout(timeout time.Duration) OpenOption {
 	}
 }
 
+// WithTransactionContext installs a trusted decorator for repository callbacks.
+func WithTransactionContext(decorate func(context.Context) context.Context) OpenOption {
+	return func(options *storeOptions) error {
+		options.transactionContext = decorate
+		return nil
+	}
+}
+
 type Store struct {
-	db                *sql.DB
-	writer            *sql.DB
-	admission         chan struct{}
-	instanceID        string
-	signingKey        []byte
-	eventMu           sync.Mutex
-	eventGroups       map[messageTopic]map[*messageWaiter]struct{}
-	eventCount        int
-	principalWaiters  map[string]int
-	workerContact     workerContactState
-	readerPool        readerPoolReport
-	assignmentProofs  assignmentExpiryProofCache
-	inboxSuffixProofs inboxSuffixExpiryProofCache
+	transactionContext func(context.Context) context.Context
+	db                 *sql.DB
+	writer             *sql.DB
+	admission          chan struct{}
+	instanceID         string
+	signingKey         []byte
+	eventMu            sync.Mutex
+	eventGroups        map[messageTopic]map[*messageWaiter]struct{}
+	eventCount         int
+	principalWaiters   map[string]int
+	workerContact      workerContactState
+	readerPool         readerPoolReport
+	assignmentProofs   assignmentExpiryProofCache
+	inboxSuffixProofs  inboxSuffixExpiryProofCache
 
 	schemaMigrationTimeout time.Duration
+}
+
+func (s *Store) callbackContext(ctx context.Context) context.Context {
+	if s.transactionContext != nil {
+		return s.transactionContext(ctx)
+	}
+	return ctx
 }
 
 func (s *Store) InstanceID() string { return s.instanceID }
@@ -114,7 +131,7 @@ func Open(ctx context.Context, dataDir string, options ...OpenOption) (*Store, e
 		return nil, Fail("storage_unavailable", "The database could not be opened.", 500)
 	}
 	writer.SetMaxOpenConns(1)
-	s := &Store{writer: writer, admission: make(chan struct{}, 1), workerContact: newWorkerContactState(time.Now()), schemaMigrationTimeout: configuration.schemaMigrationTimeout}
+	s := &Store{transactionContext: configuration.transactionContext, writer: writer, admission: make(chan struct{}, 1), workerContact: newWorkerContactState(time.Now()), schemaMigrationTimeout: configuration.schemaMigrationTimeout}
 	if err = s.initialize(ctx, dataDir); err != nil {
 		_ = writer.Close()
 		return nil, err
@@ -134,10 +151,6 @@ func Open(ctx context.Context, dataDir string, options ...OpenOption) (*Store, e
 		return nil, storageError(err)
 	}
 	s.readerPool.observe(s.db, time.Now)
-	if err = s.ensureProjectHandles(ctx); err != nil {
-		_ = s.Close()
-		return nil, err
-	}
 	if err = s.ensureWorkerDisplayOrder(ctx); err != nil {
 		_ = s.Close()
 		return nil, err
@@ -168,6 +181,21 @@ func databaseURL(absolute string) url.URL {
 	return url.URL{Scheme: "file", Path: path}
 }
 
+// Use the same catalog probe before pointer-map configuration and inside
+// the exclusive bootstrap transaction. A nonzero application ID marks a file
+// even if its catalog is empty. FireController does not set that marker.
+func inspectBaseCatalog(ctx context.Context, conn *sql.Conn) (version int, fresh bool, err error) {
+	if err = conn.QueryRowContext(ctx, "PRAGMA main.user_version").Scan(&version); err != nil || version != 0 {
+		return version, false, err
+	}
+	var applicationID int64
+	if err = conn.QueryRowContext(ctx, "PRAGMA main.application_id").Scan(&applicationID); err != nil || applicationID != 0 {
+		return version, false, err
+	}
+	err = conn.QueryRowContext(ctx, "SELECT NOT EXISTS(SELECT 1 FROM main.sqlite_schema)").Scan(&fresh)
+	return version, fresh, err
+}
+
 func (s *Store) initialize(ctx context.Context, dir string) error {
 	conn, err := s.writer.Conn(ctx)
 	if err != nil {
@@ -176,13 +204,21 @@ func (s *Store) initialize(ctx context.Context, dir string) error {
 	defer conn.Close()
 	// Configure pointer maps before the fresh database creates its first table.
 	// The setting takes effect outside a transaction.
-	var fresh bool
-	if err = conn.QueryRowContext(ctx, "SELECT user_version=0 AND NOT EXISTS(SELECT 1 FROM sqlite_schema) FROM pragma_user_version").Scan(&fresh); err != nil {
+	probedVersion, fresh, err := inspectBaseCatalog(ctx, conn)
+	if err != nil {
 		return storageError(err)
 	}
 	if fresh {
-		if _, err = conn.ExecContext(ctx, "PRAGMA auto_vacuum=INCREMENTAL"); err != nil {
+		// An empty catalog can still have an allocated header. Do not
+		// change that file's mode before an exclusive bootstrap can commit.
+		var pages int
+		if err = conn.QueryRowContext(ctx, "PRAGMA main.page_count").Scan(&pages); err != nil {
 			return storageError(err)
+		}
+		if pages == 0 {
+			if _, err = conn.ExecContext(ctx, "PRAGMA main.auto_vacuum=INCREMENTAL"); err != nil {
+				return storageError(err)
+			}
 		}
 	}
 	if _, err = conn.ExecContext(ctx, "BEGIN EXCLUSIVE"); err != nil {
@@ -194,26 +230,27 @@ func (s *Store) initialize(ctx context.Context, dir string) error {
 			_, _ = conn.ExecContext(context.Background(), "ROLLBACK")
 		}
 	}()
-	var version int
-	if err = conn.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); err != nil {
+	version, lockedFresh, err := inspectBaseCatalog(ctx, conn)
+	if err != nil {
 		return storageError(err)
+	}
+	if version != probedVersion || fresh != lockedFresh {
+		return Fail("schema_unsupported", "The database catalog changed during startup; retry with exclusive access to the data directory.", 500)
 	}
 	if version != 0 && version != BaseSchemaVersion {
 		return Fail("schema_unsupported", "The database uses an unsupported FireController base schema.", 500)
 	}
-	if version == BaseSchemaVersion {
-		if err = validateRetainedPublicationNamespace(ctx, conn); err != nil {
-			return err
-		}
-	}
 	if version == 0 {
-		// A fresh schema must not adopt an unrelated unversioned database.
-		var tables int
-		if err = conn.QueryRowContext(ctx, "SELECT count(*) FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%'").Scan(&tables); err != nil {
+		// Bootstrap must not adopt an unrelated unversioned database.
+		if !lockedFresh {
+			return Fail("schema_unsupported", "The unversioned database is not a fresh FireController database.", 500)
+		}
+		var reclamation int
+		if err = conn.QueryRowContext(ctx, "PRAGMA main.auto_vacuum").Scan(&reclamation); err != nil {
 			return storageError(err)
 		}
-		if tables != 0 {
-			return Fail("schema_unsupported", "The unversioned database is not a fresh FireController database.", 500)
+		if reclamation != 2 {
+			return Fail("storage_unavailable", "SQLite could not enable incremental reclamation before bootstrap; use a pristine database file.", 500)
 		}
 		// Bootstrap only initializes a new database. An existing credential is
 		// never rotated or replaced from the token file during startup.
@@ -235,14 +272,30 @@ func (s *Store) initialize(ctx context.Context, dir string) error {
 				return storageError(err)
 			}
 		}
-		if _, err = conn.ExecContext(ctx, "INSERT INTO metadata(key,value) VALUES('instance_id',?),('signing_key',?),('schema:project_management','1'),('schema:worker_retirements','1')", NewID("instance"), hex.EncodeToString(key)); err != nil {
+		if _, err = conn.ExecContext(ctx, projectHandleTableDDL); err != nil {
+			return storageError(err)
+		}
+		if _, err = conn.ExecContext(ctx, "INSERT INTO metadata(key,value) VALUES('instance_id',?),('signing_key',?),('schema:project_management','1'),('schema:worker_retirements','1'),('schema:project_handles','1')", NewID("instance"), hex.EncodeToString(key)); err != nil {
 			return storageError(err)
 		}
 		if _, err = conn.ExecContext(ctx, "INSERT INTO credentials(id,principal_id,token_sha256,is_admin,revoked) VALUES(?,?,?,1,0)", NewID("credential"), NewID("principal"), tokenHash(token)); err != nil {
 			return storageError(err)
 		}
 	}
-	if err = validateAdministrationSchema(ctx, conn); err != nil {
+	if version == BaseSchemaVersion {
+		err = s.validateRetainedStartupDomain(ctx, conn, "administration", validateAdministrationSchema)
+	} else {
+		err = validateAdministrationSchema(ctx, conn)
+	}
+	if err != nil {
+		return err
+	}
+	if version == BaseSchemaVersion {
+		err = s.validateRetainedStartupDomain(ctx, conn, "project handle", validateProjectHandleLayout)
+	} else {
+		err = validateProjectHandleLayout(ctx, conn)
+	}
+	if err != nil {
 		return err
 	}
 	var key string
@@ -394,10 +447,14 @@ func storageError(err error) error {
 
 const writeTimeout = 2 * time.Second
 
+// ProjectArchivesTableDDL is the current bootstrap table definition used by
+// backup inventory to validate the catalog without restricting lookup indexes.
+const ProjectArchivesTableDDL = `CREATE TABLE project_archives(project_id TEXT PRIMARY KEY REFERENCES projects(id),archived_at TEXT NOT NULL,actor_id TEXT NOT NULL)`
+
 var schema = []string{
 	`CREATE TABLE metadata(key TEXT PRIMARY KEY,value TEXT NOT NULL)`,
 	`CREATE TABLE projects(id TEXT PRIMARY KEY,name TEXT NOT NULL,github_repository_id INTEGER NOT NULL UNIQUE CHECK(github_repository_id>0),repository TEXT NOT NULL)`,
-	`CREATE TABLE project_archives(project_id TEXT PRIMARY KEY REFERENCES projects(id),archived_at TEXT NOT NULL,actor_id TEXT NOT NULL)`,
+	ProjectArchivesTableDDL,
 	`CREATE TABLE credential_labels(credential_id TEXT PRIMARY KEY REFERENCES credentials(id),label TEXT NOT NULL CHECK(length(label) BETWEEN 1 AND 80),updated_at TEXT NOT NULL,actor_id TEXT NOT NULL)`,
 	`CREATE TABLE project_watched_branches(project_id TEXT PRIMARY KEY REFERENCES projects(id),branches_json TEXT NOT NULL,revision INTEGER NOT NULL CHECK(revision>=1),actor_id TEXT NOT NULL,updated_at TEXT NOT NULL)`,
 	workersV6Table,

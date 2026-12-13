@@ -408,6 +408,11 @@ func (w *historySnapshotWrite) applyCurrent(ctx context.Context, tx *sql.Tx, sna
 	if previousRevision < 0 || w.revision < 1 || w.revision-1 != previousRevision {
 		return historyInconsistent()
 	}
+	if integratedQueueAuthority(ctx) && w.executionQueueVersion == "" {
+		if _, err := configuredExecutionMembership(ctx, tx, w.project); err != nil {
+			return err
+		}
+	}
 	var recordedRevision int64
 	if err := w.scan(ctx, tx, "SELECT revision FROM review_snapshots WHERE project_id=? AND snapshot_id=?", []any{w.project, snapshot}, &recordedRevision); err != nil {
 		return err
@@ -485,6 +490,11 @@ func (w *historySnapshotWrite) applyCurrent(ctx context.Context, tx *sql.Tx, sna
 			}
 		}
 	}
+	// An unchanged observation can skip pull staging. Resolve its prior
+	// Delivery membership while the workspace still points at that snapshot.
+	if err := w.loadPriorQueue(ctx, tx); err != nil {
+		return err
+	}
 	var result sql.Result
 	if previousRevision == 0 {
 		result, err = w.exec(ctx, tx, "INSERT INTO review_workspace(project_id,revision,snapshot_id) VALUES(?,?,?)", w.project, w.revision, snapshot)
@@ -500,8 +510,13 @@ func (w *historySnapshotWrite) applyCurrent(ctx context.Context, tx *sql.Tx, sna
 	if err := w.linkQueueMembership(ctx, tx, snapshot, previousRevision); err != nil {
 		return err
 	}
+	if integratedQueueAuthority(ctx) {
+		if _, err := configuredExecutionMembership(ctx, tx, w.project); err != nil {
+			return err
+		}
+	}
 	if reviewsVersion >= ReviewTopologySchemaVersion {
-		if err := w.stageReviewTopology(ctx, tx, previousRevision, keys); err != nil {
+		if err := w.stageReviewTopology(ctx, tx, snapshot, previousRevision, keys); err != nil {
 			return err
 		}
 	}

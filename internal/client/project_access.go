@@ -62,7 +62,9 @@ type ProjectCredential struct {
 }
 
 type ProjectCredentialList struct {
-	Items []ProjectCredential `json:"items"`
+	Items   []ProjectCredential `json:"items"`
+	Cursor  string              `json:"cursor,omitempty"`
+	HasMore bool                `json:"has_more"`
 }
 
 type AddProjectCredentialRequest struct {
@@ -76,19 +78,6 @@ type AddProjectCredentialReceipt struct {
 	Outcome     string   `json:"outcome"`
 	Permissions []string `json:"permissions"`
 	WorkerIDs   []string `json:"worker_ids,omitempty"`
-}
-
-// ForProject addresses another project with the same credential and no
-// acting worker, for a manager's setup calls in a project it just created or
-// also manages. The service still checks that the credential may act there.
-func (c *Client) ForProject(project string) (*Client, error) {
-	if !validID(project) {
-		return nil, validation()
-	}
-	copy := *c
-	copy.identity.ProjectID = project
-	copy.identity.WorkerID = ""
-	return &copy, nil
 }
 
 func ValidateCreateProject(r CreateProjectRequest) error {
@@ -163,9 +152,22 @@ func (c *Client) RestoreProject(ctx context.Context, key string) (ProjectArchive
 }
 
 func (c *Client) ProjectCredentials(ctx context.Context) (ProjectCredentialList, error) {
-	var v ProjectCredentialList
-	if err := c.get(ctx, c.projectPath("credentials"), nil, true, &v); err != nil {
+	return c.ProjectCredentialsPage(ctx, "")
+}
+
+// ProjectCredentialsPage follows a server-issued cursor for the same credential and project.
+func (c *Client) ProjectCredentialsPage(ctx context.Context, cursor string) (ProjectCredentialList, error) {
+	query, err := pageQuery(PageOptions{Cursor: cursor})
+	if err != nil {
 		return ProjectCredentialList{}, err
+	}
+	var v ProjectCredentialList
+	if err := c.get(ctx, c.projectPath("credentials"), query, true, &v); err != nil {
+		return ProjectCredentialList{}, err
+	}
+	if v.Items == nil || len(v.Items) > 200 || len(v.Cursor) > 4096 ||
+		v.HasMore != (v.Cursor != "") || (v.HasMore && len(v.Items) != 200) {
+		return ProjectCredentialList{}, invalidResponse()
 	}
 	for _, item := range v.Items {
 		if !validID(item.ID) || item.Kind != "personal" && item.Kind != "connector" {
@@ -227,7 +229,11 @@ func (c *Client) LabelProjectCredential(ctx context.Context, key, id, label stri
 	if err := c.mutate(ctx, http.MethodPut, c.projectPath("credentials", id, "label"), key, body, http.StatusOK, &v); err != nil {
 		return v, err
 	}
-	if v.ID != id || v.Outcome != "labeled" && v.Outcome != "cleared" {
+	want := "labeled"
+	if label == "" {
+		want = "cleared"
+	}
+	if v.ID != id || (v.Outcome != want && v.Outcome != "unchanged") {
 		return CredentialLabelReceipt{}, unknownMutation("invalid_response", "The label receipt was invalid; retain the credential ID, label and key.", 200)
 	}
 	return v, nil

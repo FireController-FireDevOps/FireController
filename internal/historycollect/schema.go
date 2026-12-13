@@ -27,6 +27,18 @@ func EnsureSchema(ctx context.Context, store *core.Store) error {
 
 func ValidateCatalog(ctx context.Context, q interface {
 	QueryRowContext(context.Context, string, ...any) *sql.Row
-}) error {
-	return core.ValidateSchemaObjects(ctx, q, Domain, currentSchema, schemaMatches)
+}, installed bool) error {
+	if installed {
+		return core.ValidateSchemaObjects(ctx, q, Domain, currentSchema, schemaMatches)
+	}
+	for _, object := range currentSchema {
+		var occupied bool
+		if err := q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name=? COLLATE NOCASE)`, object.Name).Scan(&occupied); err != nil {
+			return core.NormalizeStorageError(err)
+		}
+		if occupied {
+			return core.Fail("schema_invalid", "The history collection domain owns an unstamped storage object.", 500)
+		}
+	}
+	return nil
 }

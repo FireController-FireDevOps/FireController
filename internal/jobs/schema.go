@@ -40,8 +40,7 @@ func EnsureSchema(ctx context.Context, store *core.Store) error {
 	if err := store.EnsureCurrentSchema(ctx, ProgressRetentionDomain, 1, progressRetentionSchema, matchJobsDDL, nil); err != nil {
 		return err
 	}
-	return store.EnsureCurrentSchema(ctx, AssignmentProvenanceDomain, 1, assignmentProvenanceSchema, matchJobsDDL,
-		func(ctx context.Context, conn *sql.Conn) error { return validateAssignmentProvenanceLayout(ctx, conn) },
+	return store.EnsureCurrentSchemaWithInstall(ctx, AssignmentProvenanceDomain, 1, assignmentProvenanceSchema, matchJobsDDL,
 		func(ctx context.Context, conn *sql.Conn) error {
 			sequence, err := assignmentEventHighWater(ctx, conn)
 			if err != nil {
@@ -49,7 +48,7 @@ func EnsureSchema(ctx context.Context, store *core.Store) error {
 			}
 			_, err = conn.ExecContext(ctx, `INSERT INTO job_assignment_cutover(singleton,legacy_through_sequence) VALUES(1,?)`, sequence)
 			return err
-		})
+		}, func(ctx context.Context, conn *sql.Conn) error { return validateAssignmentProvenanceLayout(ctx, conn) })
 }
 
 const SchemaVersion = 14
@@ -319,6 +318,27 @@ func matchJobsDDL(actual, expected string) bool {
 	return strings.TrimSpace(actual) == strings.TrimSpace(expected)
 }
 
+// ValidateUninstalledJobsSchema checks the same namespace reserved by current
+// startup for Jobs and its assignment provenance, independent of the SQLite
+// object's type or owning table.
+func ValidateUninstalledJobsSchema(ctx context.Context, q assignmentSchemaReader) error {
+	names := make([]any, 0, len(currentJobsSchema)+len(assignmentProvenanceSchema))
+	for _, objects := range [][]core.SchemaObject{currentJobsSchema, assignmentProvenanceSchema} {
+		for _, object := range objects {
+			names = append(names, object.Name)
+		}
+	}
+	placeholders := strings.TrimSuffix(strings.Repeat("?,", len(names)), ",")
+	var occupied bool
+	if err := q.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name COLLATE NOCASE IN ("+placeholders+"))", names...).Scan(&occupied); err != nil {
+		return err
+	}
+	if occupied {
+		return core.Fail("schema_invalid", "An unstamped jobs schema already has storage objects.", 500)
+	}
+	return nil
+}
+
 func ValidateCurrentJobsSchema(ctx context.Context, q assignmentSchemaReader) error {
 	if err := core.ValidateSchemaObjects(ctx, q, "jobs", currentJobsSchema, matchJobsDDL); err != nil {
 		return err
@@ -446,12 +466,16 @@ func assignmentSchemaInvalid() error {
 
 func requireAssignmentDefinition(ctx context.Context, q assignmentSchemaReader, kind, name, table, ddl string) error {
 	var actual sql.NullString
-	// CAST to BLOB measures the database encoding; canonical DDL can occupy
-	// twice its UTF-8 length on a UTF-16 store. Keep a bounded fetch and compare
-	// the decoded text exactly, without normalizing the definition.
-	err := q.QueryRowContext(ctx, `SELECT CASE WHEN typeof(sql)='text' AND length(CAST(sql AS BLOB))<=? THEN sql END
- FROM sqlite_schema WHERE type=? AND name=? AND tbl_name=?`, 2*len(ddl), kind, name, table).Scan(&actual)
-	if errors.Is(err, sql.ErrNoRows) || err == nil && (!actual.Valid || actual.String != ddl) {
+	var actualName, actualKind, actualTable string
+	var count int
+	// Match the startup validator's entire reserved-name namespace before
+	// checking type and owner. Bound decoded DDL bytes even on UTF-16 stores.
+	err := q.QueryRowContext(ctx, `SELECT name,type,tbl_name,
+ CASE WHEN typeof(sql)='text' AND length(CAST(sql AS BLOB))<=? THEN sql END,count(*) OVER ()
+ FROM sqlite_schema WHERE name=? COLLATE NOCASE`, 2*len(ddl), name).
+		Scan(&actualName, &actualKind, &actualTable, &actual, &count)
+	if errors.Is(err, sql.ErrNoRows) || err == nil && (count != 1 || actualName != name ||
+		actualKind != kind || actualTable != table || !actual.Valid || actual.String != ddl) {
 		return assignmentSchemaInvalid()
 	}
 	return err

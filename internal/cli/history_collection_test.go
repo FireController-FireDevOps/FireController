@@ -97,6 +97,7 @@ type historyCLIService struct {
 	requests                  atomic.Int64
 	pageReads                 atomic.Int64
 	posts                     atomic.Int64
+	lastPostWait              atomic.Value
 	stop                      context.CancelFunc
 	done                      <-chan error
 }
@@ -125,6 +126,7 @@ func historyCLISetup(t *testing.T, p *historyCLIProvider, start bool) *historyCL
 		}
 		if r.Method == "POST" {
 			h.posts.Add(1)
+			h.lastPostWait.Store(r.Header.Get("Prefer"))
 		}
 		f.handler.ServeHTTP(w, r)
 	}))
@@ -185,6 +187,20 @@ func (h *historyCLIService) scope(t *testing.T) core.Scope {
 		t.Fatal(err)
 	}
 	return s
+}
+
+func TestHistoryCollectionCLILeavesRoomForBindingAndExplicitWait(t *testing.T) {
+	h := historyCLISetup(t, &historyCLIProvider{}, true)
+	code, out, stderr := h.invoke(t, "collect", "--pulls", "47", "--key", "budget-history", "--wait", "30")
+	operation := historyCLIJSON[historycollect.Operation](t, code, out, stderr)
+	if operation.State != "completed" || h.lastPostWait.Load() != "wait=30" {
+		t.Fatalf("explicit wait lost before sending; state=%s preference=%v", operation.State, h.lastPostWait.Load())
+	}
+	code, out, stderr = h.invoke(t, "collect", "--pulls", "47", "--key", "budget-history", "--wait", "0")
+	receipt := historyCLIJSON[historycollect.Receipt](t, code, out, stderr)
+	if receipt.ID != operation.ID || receipt.State != "queued" || h.lastPostWait.Load() != "wait=0" {
+		t.Fatalf("immediate exact replay changed; receipt=%+v preference=%v", receipt, h.lastPostWait.Load())
+	}
 }
 
 func TestHistoryCollectionCLIRealCollectionCompactPagesAndPrivateExport(t *testing.T) {

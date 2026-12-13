@@ -1155,3 +1155,60 @@ func TestActiveQueueTreeCollectsOnlyUnreferencedNodesWithinBudget(t *testing.T) 
 		t.Fatalf("collector changed active result: %d %s", page.Code, page.Body.String())
 	}
 }
+
+func TestActiveQueueDerivedPairQueryMatchesHistoricalSelection(t *testing.T) {
+	f := newAPIFixture(t)
+	a, b, c := samplePull(1, "one"), samplePull(2, "two"), samplePull(3, "three")
+	a.State, b.State, c.State = "open", "closed", "open"
+	f.observe(t, reviewRequest(0, []PullInput{a, b, c}), "projection-derived-pairs")
+	ctx, db := t.Context(), f.store.DB()
+	var snapshot string
+	if err := db.QueryRowContext(ctx, "SELECT snapshot_id FROM review_workspace WHERE project_id=?", f.project).Scan(&snapshot); err != nil {
+		t.Fatal(err)
+	}
+	eligible, err := activeQueueProjectionReadPairsSQL(ctx, db, false)
+	if err != nil || eligible != activeQueueProjectionDerivedPairs {
+		t.Fatalf("derived layout query not selected: %v", err)
+	}
+	got, err := readActiveQueuePairs(ctx, db, eligible, f.project, snapshot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, err := readActiveQueuePairs(ctx, db, activeQueueProjectionHistoricalPairs, f.project, snapshot)
+	if err != nil || len(want) != 2 || !reflect.DeepEqual(got, want) {
+		t.Fatalf("derived pairs = %+v, historical = %+v, err=%v", got, want, err)
+	}
+}
+
+func TestActiveQueueProjectionRepeatedSetupRetainsCurrentTree(t *testing.T) {
+	ctx := t.Context()
+	f := newAPIFixture(t)
+	pull := samplePull(1, "ready pull")
+	pull.State = "open"
+	f.observe(t, reviewRequest(0, []PullInput{pull}), "current-projection-tree")
+	rootCount := func() int {
+		t.Helper()
+		var count int
+		if err := f.store.DB().QueryRowContext(ctx,
+			"SELECT count(*) FROM review_active_queue_roots WHERE project_id=?", f.project).Scan(&count); err != nil {
+			t.Fatal(err)
+		}
+		return count
+	}
+	if err := EnsureActiveQueueProjectionSchema(ctx, f.store); err != nil {
+		t.Fatal(err)
+	}
+	roots := rootCount()
+	if roots != 1 {
+		t.Fatalf("fresh setup retained %d roots, want 1", roots)
+	}
+	if err := EnsureActiveQueueProjectionSchema(ctx, f.store); err != nil {
+		t.Fatal(err)
+	}
+	if err := ValidateInstalledActiveQueueProjectionSchema(ctx, f.store); err != nil {
+		t.Fatal(err)
+	}
+	if got := rootCount(); got != roots {
+		t.Fatalf("repeated setup changed root count: got %d, want %d", got, roots)
+	}
+}

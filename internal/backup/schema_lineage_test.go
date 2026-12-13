@@ -1,16 +1,32 @@
 package backup
 
 import (
+	"net/http"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/benhook1013/FireController/internal/reviews"
 )
 
 func TestCurrentReviewSchemaRestorableBackup(t *testing.T) {
-	store, dir := historyInventoryFixture(t)
-	historyInventorySeedPull(t, store)
+	fixture := historyInventoryAPIFixture(t)
+	store, dir := fixture.store, fixture.dir
+	var revision int64
+	fixture.request(t, http.MethodPost, "/api/v1/projects/"+fixture.project+"/reviews/observations",
+		reviews.ObservationRequest{
+			ExpectedRevision: &revision,
+			RepositoryID:     991,
+			Source:           "schema-lineage",
+			ObservedAt:       time.Now().UTC().Format(time.RFC3339Nano),
+			Queue: []reviews.PullInput{{
+				Number: 7, Title: "Retained merged PR", State: "merged", BaseRef: "main",
+				HeadSHA: strings.Repeat("a", 40), BaseSHA: strings.Repeat("b", 40),
+				CIState: "success", Mergeability: "mergeable", Complete: true,
+			}},
+		})
 	const logical = "SELECT project_id, number, version_revision, title, state, head_sha, base_ref, base_sha FROM review_pull_versions ORDER BY project_id,number,version_revision"
 	beforeStartup := restoreRows(t, store.DB(), logical)
 	if len(beforeStartup) == 0 {
@@ -23,8 +39,15 @@ func TestCurrentReviewSchemaRestorableBackup(t *testing.T) {
 		t.Fatalf("startup changed retained pull facts: before %v, after %v", beforeStartup, afterStartup)
 	}
 	versions, err := validateSchema(t.Context(), store.DB(), false)
-	if err != nil || versions["reviews"] != reviews.ReviewTopologySchemaVersion {
+	if err != nil || versions["reviews"] != reviews.ReviewRetirementOwnershipSchemaVersion {
 		t.Fatal("current schema failed independent inventory", versions, err)
+	}
+	// A genuine current catalog is not one of the two historical v17 view
+	// contracts, even though all five older names remain present.
+	for _, storedSelection := range []bool{false, true} {
+		if err := validateHistoryViewsForLayout(t.Context(), store.DB(), reviews.ReviewTopologySchemaVersion, storedSelection); err == nil {
+			t.Fatalf("current queue-order view was accepted as v17 (stored=%v)", storedSelection)
+		}
 	}
 	original := backupRows(t, store.DB())
 	bundle, err := Create(t.Context(), store, dir, filepath.Join(t.TempDir(), "bundles"))
@@ -46,7 +69,7 @@ func TestCurrentReviewSchemaRestorableBackup(t *testing.T) {
 	}
 	defer db.Close()
 	retained := backupRows(t, db)
-	for _, table := range []string{"review_snapshots", "review_workspace", "review_pull_versions", "review_pull_memberships", "review_current_pulls", "review_hosted_discovery_state"} {
+	for _, table := range []string{"review_snapshots", "review_workspace", "review_pull_versions", "review_pull_memberships", "review_current_pulls", "review_hosted_discovery_state", "review_queue_versions", "review_queue_snapshots"} {
 		if retained[table] != original[table] {
 			t.Fatal("restoration changed", table)
 		}

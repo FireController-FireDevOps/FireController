@@ -1351,6 +1351,44 @@ func TestInventoryStartupTableChecksAgreeForProjectAdministration(t *testing.T) 
 	}
 }
 
+func TestProjectMapV12HistoricalLookupIndexesOfflineCopy(t *testing.T) {
+	ctx := t.Context()
+	f := mapImportRestoreFixture(t)
+	bundle := restoreBundle(t, f)
+	mutateBundleSQL(t, bundle.Path, `DROP INDEX project_map_first_capture_source_revision;
+		DROP INDEX project_map_import_item_source_revision;
+		DROP INDEX project_map_import_membership_source_revision;
+		DROP INDEX project_map_approval_entry_revision;
+		DROP INDEX project_map_approval_source_revision;
+		DROP INDEX project_map_latest_approval_source_revision;
+		DROP INDEX project_map_initial_capture_source_revision`)
+	before := restoreTree(t, bundle.Path)
+	if _, err := Inspect(ctx, bundle.Path); err != nil {
+		t.Fatal("inspect historical v12:", err)
+	}
+	dest := filepath.Join(t.TempDir(), "restored")
+	if _, err := Restore(ctx, bundle.Path, dest); err != nil {
+		t.Fatal("copy historical v12:", err)
+	}
+	if !reflect.DeepEqual(before, restoreTree(t, bundle.Path)) {
+		t.Fatal("inspection or copy changed the archive")
+	}
+	db, err := openSnapshot(ctx, filepath.Join(dest, "firecontroller.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	var version string
+	var indexes int
+	if err := db.QueryRowContext(ctx, `SELECT value, (SELECT count(*) FROM sqlite_schema
+		WHERE name IN ('project_map_first_capture_source_revision',
+		'project_map_import_item_source_revision','project_map_import_membership_source_revision',
+		'project_map_approval_entry_revision','project_map_approval_source_revision','project_map_latest_approval_source_revision','project_map_initial_capture_source_revision'))
+		FROM metadata WHERE key='schema:project_map'`).Scan(&version, &indexes); err != nil || version != "12" || indexes != 0 {
+		t.Fatalf("inactive copy rewrote v12: version=%q indexes=%d: %v", version, indexes, err)
+	}
+}
+
 func TestProjectMapBackupApprovalRevisionIndexCompatibility(t *testing.T) {
 	t.Run("pre-index v9", func(t *testing.T) {
 		f, _, _ := mapRestoreFixture(t)
@@ -1575,7 +1613,7 @@ func TestProjectMapBackupMatchesStartupDDLCompatibility(t *testing.T) {
 	})
 }
 
-func TestProjectMapBackupRequiresCurrentFirstCaptureSourceIndex(t *testing.T) {
+func TestProjectMapBackupValidatesPresentFirstCaptureSourceIndex(t *testing.T) {
 	const name = "project_map_first_capture_source_revision"
 	const drop = "DROP INDEX " + name + "; "
 	canonical := projectmap.ImportFirstCaptureSourceRevisionIndexSchemaSQL()
@@ -1584,7 +1622,6 @@ func TestProjectMapBackupRequiresCurrentFirstCaptureSourceIndex(t *testing.T) {
 		invalid    bool
 	}{
 		{"current v12", "", false},
-		{"missing index", drop, true},
 		{"formatting only", drop + strings.Replace(canonical, " ON ", "   \t ON ", 1), false},
 		{"wrong owner", drop + "CREATE INDEX " + name + " ON metadata(key)", true},
 		{"wrong order", drop + strings.Replace(canonical, "source_key,source_revision", "source_revision,source_key", 1), true},

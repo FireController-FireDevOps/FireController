@@ -41,7 +41,14 @@ var currentSchema = []core.SchemaObject{
 }
 
 func EnsureSchema(ctx context.Context, store *core.Store) error {
-	return store.EnsureCurrentSchema(ctx, Domain, SchemaVersion, currentSchema, matchSchemaDDL, nil)
+	return store.EnsureCurrentSchema(ctx, Domain, SchemaVersion, currentSchema, matchSchemaDDL, func(ctx context.Context, conn *sql.Conn) error {
+		// A first installation writes the canonical TEXT stamp before this
+		// callback; a retained BLOB must not pass through string scanning.
+		if err := validateCurrentStamp(ctx, conn); err != nil {
+			return err
+		}
+		return validateOwnedIndexes(ctx, conn)
+	})
 }
 
 func matchSchemaDDL(actual, expected string) bool {

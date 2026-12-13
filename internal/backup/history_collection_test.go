@@ -6,6 +6,8 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -16,6 +18,7 @@ import (
 
 	"github.com/benhook1013/FireController/internal/historycollect"
 	"github.com/benhook1013/FireController/internal/reviewprovider"
+	sqlite3 "modernc.org/sqlite/lib"
 )
 
 // A controlled read-only provider returns genuine typed facts for the engine.
@@ -293,4 +296,30 @@ func TestHistoryCollectionBundleCancellationIsUnavailable(t *testing.T) {
 		t.Fatal("collection validator was not interrupted", err)
 	}
 	backupCode(t, err, "backup_unavailable")
+}
+
+func TestHistoryCollectionInventoryDistinguishesFailedReadFromCorruption(t *testing.T) {
+	db, err := sql.Open("sqlite", ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+
+	ctx := t.Context()
+	tx, err := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Rollback(); err != nil {
+		t.Fatal(err)
+	}
+	if err := historycollect.ValidateSnapshot(ctx, tx); !errors.Is(err, sql.ErrTxDone) {
+		t.Fatalf("snapshot read lost the operational failure: %v", err)
+	} else {
+		backupCode(t, historyCollectionInventoryError(ctx, err), "backup_unavailable")
+	}
+
+	readFailure := fmt.Errorf("snapshot read: %w", coordinationReadFailure(sqlite3.SQLITE_IOERR_READ))
+	backupCode(t, historyCollectionInventoryError(ctx, readFailure), "backup_unavailable")
+	backupCode(t, historyCollectionInventoryError(ctx, coordinationReadFailure(sqlite3.SQLITE_CORRUPT)), "backup_invalid")
 }

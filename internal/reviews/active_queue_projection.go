@@ -40,26 +40,30 @@ func activeQueueProjectionCanonical(ctx context.Context, q HistoryQuery) (bool, 
 // EnsureActiveQueueProjectionSchema installs the current projection and seeds it
 // from retained facts inside the catalog transaction.
 func EnsureActiveQueueProjectionSchema(ctx context.Context, store *core.Store) error {
-	return store.EnsureCurrentSchema(ctx, ActiveQueueProjectionDomain, 3, activeQueueCurrentSchema(), sameDDL,
-		func(ctx context.Context, conn *sql.Conn) error {
-			return validateActiveQueueProjectionObjects(ctx, conn, 3)
-		}, func(ctx context.Context, conn *sql.Conn) error {
-			canonical, err := activeQueueProjectionCanonical(ctx, conn)
+	validate := func(ctx context.Context, conn *sql.Conn) error {
+		if err := validateActiveQueueTreeLayout(ctx, conn, true); err != nil {
+			return err
+		}
+		return validateActiveQueueProjectionObjects(ctx, conn, 3)
+	}
+	seed := func(ctx context.Context, conn *sql.Conn) error {
+		canonical, err := activeQueueProjectionCanonical(ctx, conn)
+		if err != nil {
+			return err
+		}
+		eligible := activeQueueProjectionHistoricalPairs
+		if canonical {
+			eligible = activeQueueProjectionCanonicalPairs
+		}
+		return walkReadableProjectionSnapshots(ctx, conn, func(project, snapshot string) error {
+			pairs, version, err := readActiveQueueProjectionVersion(ctx, conn, project, snapshot, eligible)
 			if err != nil {
 				return err
 			}
-			eligible := activeQueueProjectionHistoricalPairs
-			if canonical {
-				eligible = activeQueueProjectionCanonicalPairs
-			}
-			return walkReadableProjectionSnapshots(ctx, conn, func(project, snapshot string) error {
-				pairs, version, err := readActiveQueueProjectionVersion(ctx, conn, project, snapshot, eligible)
-				if err != nil {
-					return err
-				}
-				return stageActiveQueueTree(ctx, conn, project, snapshot, version, pairs)
-			})
+			return stageActiveQueueTree(ctx, conn, project, snapshot, version, pairs)
 		})
+	}
+	return store.EnsureCurrentSchemaWithInstall(ctx, ActiveQueueProjectionDomain, 3, activeQueueCurrentSchema(), sameDDL, seed, validate)
 }
 
 // ValidateInstalledActiveQueueProjectionSchema checks the optional current
@@ -83,6 +87,9 @@ func ValidateInstalledActiveQueueProjectionSchema(ctx context.Context, store *co
 	}
 	if err := core.ValidateSchemaObjects(ctx, tx, ActiveQueueProjectionDomain, activeQueueCurrentSchema(), sameDDL); err != nil {
 		return err
+	}
+	if err := validateActiveQueueTreeLayout(ctx, tx, true); err != nil {
+		return core.NormalizeStorageError(err)
 	}
 	return core.NormalizeStorageError(validateActiveQueueProjectionObjects(ctx, tx, 3))
 }
@@ -166,6 +173,36 @@ const activeQueueProjectionHistoricalPairs = `SELECT p.position,p.number FROM re
  WHERE p.project_id=?1 AND p.snapshot_id=?2 AND p.state='open' AND p.delivery_selected=1 AND NOT EXISTS (
  SELECT 1 FROM review_retired_pulls r WHERE (r.project_id,r.snapshot_id,r.number)=(p.project_id,p.snapshot_id,p.number)
  ) ORDER BY p.position`
+
+// On the exact derived-selection view, expand the pinned membership once
+// instead of rescanning its JSON for every retained pull. IN preserves the
+// original existence predicate, including when a member occurs more than once.
+const activeQueueProjectionDerivedPairs = `SELECT p.position,p.number FROM review_pulls p
+ WHERE p.project_id=?1 AND p.snapshot_id=?2 AND p.state='open' AND p.number IN (
+ SELECT member.value FROM ` + deliveryQueueMembers + `
+ WHERE qs.project_id=?1 AND qs.snapshot_id=?2
+ ) AND NOT EXISTS (
+ SELECT 1 FROM review_retired_pulls r WHERE (r.project_id,r.snapshot_id,r.number)=(p.project_id,p.snapshot_id,p.number)
+ ) ORDER BY p.position`
+
+func activeQueueProjectionReadPairsSQL(ctx context.Context, q HistoryQuery, canonical bool) (string, error) {
+	if canonical {
+		return activeQueueProjectionCanonicalPairs, nil
+	}
+	var ddl string
+	if err := q.QueryRowContext(ctx, `SELECT sql FROM sqlite_schema WHERE type='view' AND name='review_pulls'`).Scan(&ddl); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return activeQueueProjectionHistoricalPairs, nil
+		}
+		return "", err
+	}
+	for _, obj := range reviewsCurrentSchema {
+		if obj.Name == "review_pulls" && sameDDL(ddl, obj.SQL) {
+			return activeQueueProjectionDerivedPairs, nil
+		}
+	}
+	return activeQueueProjectionHistoricalPairs, nil
+}
 
 // The writer has installed these exact references and advanced the workspace
 // in the same transaction. On this path the historical branch of the public
@@ -584,11 +621,11 @@ func validateActiveQueueProjectionSnapshotLayout(ctx context.Context, tx History
 	if err != nil {
 		return err
 	}
-	eligible := activeQueueProjectionHistoricalPairs
-	if canonical {
-		// Valid only after the caller has independently verified the canonical
-		// queue membership schema, content and legacy position cutoff.
-		eligible = activeQueueProjectionCanonicalPairs
+	// The caller independently verifies any canonical layout, including its
+	// membership and legacy-position cutoff.
+	eligible, err := activeQueueProjectionReadPairsSQL(ctx, tx, canonical)
+	if err != nil {
+		return err
 	}
 	expected, err := readActiveQueuePairs(ctx, tx, eligible, project, snapshot)
 	if err != nil {

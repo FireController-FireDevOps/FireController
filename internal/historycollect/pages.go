@@ -44,7 +44,7 @@ func (e *Engine) Pages(ctx context.Context, scope core.Scope, id string, limit i
 	if !operationPattern.MatchString(id) || limit < 1 || limit > 100 {
 		return out, invalid()
 	}
-	err := e.store.ReadForWrite(ctx, scope, func(ctx context.Context, tx *sql.Tx) error {
+	err := e.store.ReadRetainedProject(ctx, scope, func(ctx context.Context, tx *sql.Tx) error {
 		if err := checkBoundWorker(ctx, tx, scope); err != nil {
 			return err
 		}
@@ -101,7 +101,7 @@ func (e *Engine) Capture(ctx context.Context, scope core.Scope, id, pageID strin
 	if !operationPattern.MatchString(id) || !pagePattern.MatchString(pageID) {
 		return out, invalid()
 	}
-	err := e.store.ReadForWrite(ctx, scope, func(ctx context.Context, tx *sql.Tx) error {
+	err := e.store.ReadRetainedProject(ctx, scope, func(ctx context.Context, tx *sql.Tx) error {
 		if err := checkBoundWorker(ctx, tx, scope); err != nil {
 			return err
 		}

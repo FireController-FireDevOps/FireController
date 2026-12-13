@@ -436,6 +436,30 @@ func TestPullDetailLegacyDeliveryVetoUsesExactSourceSnapshot(t *testing.T) {
 	}
 }
 
+func TestPullDetailOmitsCataloguedParentOutsideDeliveryQueue(t *testing.T) {
+	f := newAPIFixture(t)
+	child := nativePull(2)
+	child.State, child.BaseRef = "open", "feature"
+	f.observe(t, reviewRequest(0, []PullInput{child}), "unqueued-topology-child")
+	subagentRecord(t, f, subagentWriter(t, f), importBase(f)+"/subagent-reports", "unqueued-topology-parent", subagentInput())
+	parent := nativePull(7)
+	parent.State, parent.BaseRef = "open", "develop"
+	parent.Branches = &PullBranches{HeadRepositoryID: 701, HeadRef: "feature", DeliveryRef: "develop"}
+	child.Branches = &PullBranches{HeadRepositoryID: 701, HeadRef: "child", DeliveryRef: "develop"}
+	observed := publishTopologyFacts(t, f, parent, child)
+	var queue QueueResponse
+	nativeRead(t, f, "/queue?limit=5", &queue)
+	if queue.SnapshotID != observed.ID || len(queue.Items) != 1 || queue.Items[0].Number != child.Number {
+		t.Fatalf("expected only the child to be enrolled: %+v", queue.Items)
+	}
+	if got := metadataRead(t, f, parent.Number, observed.ID); got.Pull.State != "open" {
+		t.Fatalf("expected an open catalogued parent: %+v", got.Pull)
+	}
+	if got := metadataRead(t, f, child.Number, observed.ID); got.Pull.ParentPullNumber != 0 || got.Pull.ParentBaseMoved {
+		t.Fatalf("unenrolled parent appeared in child detail: %+v", got.Pull)
+	}
+}
+
 func TestPullDetailIndexedTopologyPreservesPinnedEligibleParent(t *testing.T) {
 	f := newAPIFixture(t)
 	parent, child, peer := nativePull(1), nativePull(2), nativePull(3)

@@ -121,6 +121,64 @@ func TestCollectionWaitSubscribeBeforeFirstReadAndCommittedWake(t *testing.T) {
 	}
 }
 
+func TestCollectionWaitNotificationBeforeWaiterObservesPending(t *testing.T) {
+	f := newCollectionStoreFixture(t)
+	project, worker := f.project(t, "selected/repository")
+	scope := f.scope(t, project, worker, f.admin)
+	e := f.engine(t)
+	receipt := f.enqueue(t, scope, "pending-before-observed", Selection{[]int64{47}})
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	pending, release := make(chan struct{}), make(chan struct{})
+	result := make(chan collectionWaitResult, 1)
+	go func() {
+		first := true
+		o, err := e.waitWithReadAdmission(ctx, scope, receipt.ID, 5*time.Second, func(ctx context.Context, deadline time.Time, read func(context.Context) error) error {
+			err := core.RetryReadAdmission(ctx, deadline, read)
+			if first && err == nil {
+				first = false
+				close(pending)
+				select {
+				case <-ctx.Done():
+					return ctx.Err()
+				case <-release:
+				}
+			}
+			return err
+		})
+		result <- collectionWaitResult{o, err}
+	}()
+	select {
+	case <-pending:
+	case got := <-result:
+		t.Fatalf("wait ended before reading the pending operation: %v", got.err)
+	case <-time.After(2 * time.Second):
+		t.Fatal("wait did not finish its initial read")
+	}
+	e.waitMu.Lock()
+	registered, observed := len(e.waiters[receipt.ID]), false
+	for w := range e.waiters[receipt.ID] {
+		observed = observed || w.observed
+	}
+	e.waitMu.Unlock()
+	if registered != 1 || observed {
+		t.Fatal("waiter must be subscribed but not yet marked observed")
+	}
+	if _, err := e.Change(t.Context(), scope, receipt.ID, "cancel-before-observed", "cancel", 1); err != nil {
+		t.Fatal(err)
+	}
+	close(release)
+	select {
+	case got := <-result:
+		if got.err != nil || got.operation.State != "canceled" || got.operation.Revision != 2 {
+			t.Fatal("postcommit notification did not yield the terminal operation", got.err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("wait missed the notification sent before it marked the read observed")
+	}
+	collectionWaitCount(t, e, 0)
+}
+
 func TestCollectionWaitCancellationAndRevocationDetachWithoutActionChange(t *testing.T) {
 	for _, revoke := range []bool{false, true} {
 		name := "cancellation"

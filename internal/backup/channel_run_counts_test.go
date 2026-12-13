@@ -21,7 +21,7 @@ func TestChannelRunCountsCanonicalSchema(t *testing.T) {
 		}
 	}
 	var version int
-	if err := store.DB().QueryRow(`SELECT value FROM metadata WHERE key='schema:reviews'`).Scan(&version); err != nil || version != reviews.ReviewTopologySchemaVersion {
+	if err := store.DB().QueryRow(`SELECT value FROM metadata WHERE key='schema:reviews'`).Scan(&version); err != nil || version != reviews.ReviewRetirementOwnershipSchemaVersion {
 		t.Fatal("current reviews schema", version, err)
 	}
 	if err := validateHistoryPhysicalSchema(t.Context(), store.DB(), version, true, true); err != nil {

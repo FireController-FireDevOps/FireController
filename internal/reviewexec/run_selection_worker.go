@@ -478,6 +478,18 @@ func (e *Engine) StartReviewRuns(ctx context.Context, readers map[string]TargetR
 	}()
 	return done, nil
 }
+
+// A queued automatic Hosted selection has already consumed its planning basis.
+// A busy lane delays that same selection, rather than holding it permanently.
+func isAutomaticHostedSelection(ctx context.Context, tx *sql.Tx, r Run) (bool, error) {
+	if r.Channel != "hosted" {
+		return false, nil
+	}
+	var automatic bool
+	err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM review_automatic_selections WHERE project_id=? AND selection_id=?)`, r.ProjectID, r.ID).Scan(&automatic)
+	return automatic, err
+}
+
 func (e *Engine) runNext(ctx context.Context, readers map[string]TargetReader) (bool, error) {
 	var selected *Run
 	var configuration Configuration
@@ -496,6 +508,10 @@ func (e *Engine) runNext(ctx context.Context, readers map[string]TargetReader) (
  WHERE s.state='queued'
  AND (SELECT count(*) FROM review_operations WHERE state IN ('queued','preparing','posting','active','uncertain'))<?
  AND (SELECT count(*) FROM review_operations o WHERE o.project_id=s.project_id AND o.state IN ('queued','preparing','posting','active','uncertain'))<?
+ AND NOT (s.channel='hosted'
+   AND EXISTS(SELECT 1 FROM review_automatic_selections a WHERE a.project_id=s.project_id AND a.selection_id=s.id)
+   AND EXISTS(SELECT 1 FROM review_operations o WHERE o.project_id=s.project_id AND o.channel='hosted'
+       AND o.state IN ('queued','preparing','posting','active','uncertain')))
  ORDER BY s.created_at,s.id LIMIT 1`, requestGlobalCapacity, requestProjectCapacity).Scan(&project, &id, &expected)
 			if errors.Is(err, sql.ErrNoRows) {
 				return nil
@@ -507,8 +523,8 @@ func (e *Engine) runNext(ctx context.Context, readers map[string]TargetReader) (
 		return false, err
 	}
 	err = retryRunSelectionLocal(ctx, func() error {
-		// A rolled-back claim cannot retain a selected pointer or notification.
-		selected, changed = nil, ""
+		// A rolled-back claim cannot retain pins, a selected pointer or notification.
+		selected, changed, metadataPins = nil, "", nil
 		return e.store.BackgroundWrite(ctx, func(ctx context.Context, tx *sql.Tx) error {
 			r, err := readRun(ctx, tx, project, id)
 			if err != nil {
@@ -525,12 +541,19 @@ func (e *Engine) runNext(ctx context.Context, readers map[string]TargetReader) (
 			if reason == "" && readers[configuration.CapabilityID] == nil {
 				reason = "source_reader_unavailable"
 			}
+			// Recheck inside the writer in case the lane changed since discovery.
+			if reason == "review_inflight" {
+				automatic, err := isAutomaticHostedSelection(ctx, tx, r)
+				if err != nil || automatic {
+					return err
+				}
+			}
 			changed = r.ID
 			if reason != "" {
 				return updateRun(ctx, tx, r, "held", reason, "")
 			}
 			if e.publishAttempt != nil {
-				metadataPins, err = reviews.PinSourceMetadata(ctx, tx, r.ProjectID, configuration.Queue)
+				metadataPins, err = reviews.PinSelectionSourceMetadata(ctx, tx, r.ProjectID, configuration.Queue)
 				if err != nil {
 					return err
 				}
@@ -628,6 +651,15 @@ func (e *Engine) finishRunChoice(ctx context.Context, r Run, repo int64, metadat
 			}
 			if reason == "" && nowRepo != repo {
 				reason = "repository_changed"
+			}
+			if reason == "review_inflight" {
+				automatic, err := isAutomaticHostedSelection(ctx, tx, current)
+				if err != nil {
+					return err
+				}
+				if automatic {
+					return updateRun(ctx, tx, current, "queued", "", "")
+				}
 			}
 			if reason != "" {
 				return updateRun(ctx, tx, current, "held", reason, "")
@@ -727,7 +759,7 @@ func (e *Engine) finishRunChoice(ctx context.Context, r Run, repo int64, metadat
 					}
 				}
 			}
-			if err = publishSourcePlans(ctx, tx, core.Scope{ProjectID: current.ProjectID, PrincipalID: current.ActorID, WorkerID: current.WorkerID}, repo, metadataPins, choice.prefix, choice.terminalTimes); err != nil {
+			if err = publishSourcePlans(ctx, tx, core.Scope{ProjectID: current.ProjectID, PrincipalID: current.ActorID, WorkerID: current.WorkerID}, repo, metadataPins, choice.selectionOrder, choice.prefix, choice.terminalTimes); err != nil {
 				return err
 			}
 			if err = writeFrontFrame(ctx, tx, current, repo, c, choice); err != nil {

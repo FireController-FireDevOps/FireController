@@ -88,18 +88,22 @@ func TestBrowserProjectSwitchOptInFrozenCredentialDiscoveryAndLegacyWire(t *test
 		t.Fatal(err)
 	}
 	if got := slices.Sorted(maps.Keys(wire)); !slices.Equal(got, []string{"allow_writes", "can_edit_presentation", "expires_at", "instance_id", "project_id", "session_id"}) {
-		t.Fatalf("legacy response keys changed: %v", got)
+		t.Fatalf("opt-out response keys changed: %v", got)
 	}
 	var claimsWire map[string]any
 	if err := s.browserSessionCodec().Decode(legacyCookie.Name, legacyCookie.Value, &claimsWire); err != nil {
 		t.Fatal(err)
 	}
-	if got := slices.Sorted(maps.Keys(claimsWire)); !slices.Equal(got, []string{"allow_writes", "can_edit_presentation", "credential_hash", "expires_at", "instance_id", "project_id", "session_id"}) {
-		t.Fatalf("legacy encrypted keys changed: %v", got)
+	if got := slices.Sorted(maps.Keys(claimsWire)); !slices.Equal(got, []string{"allow_writes", "can_edit_presentation", "credential_hash", "expires_at", "instance_id", "project_id", "session_id", "si"}) {
+		t.Fatalf("opt-out encrypted keys changed: %v", got)
 	}
-	// Reproduce a pre-capability cookie, with all new fields absent.
+	if si, ok := claimsWire["si"].(float64); !ok || si < 1 || si > 1_000_000_000 || si != float64(int32(si)) {
+		t.Fatal("new opt-out cookie lacks a valid signed sign-in subsecond")
+	}
+	// Model a retained cookie from before capabilities and sign-in ordering.
 	delete(claimsWire, "allow_writes")
 	delete(claimsWire, "can_edit_presentation")
+	delete(claimsWire, "si")
 	old := *legacyCookie
 	old.Value, err = s.browserSessionCodec().Encode(old.Name, claimsWire)
 	if err != nil {
@@ -935,7 +939,7 @@ func TestBrowserProjectDiscoveryRetainedUTF16IDsAndDisplayNames(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = db.ExecContext(t.Context(), "PRAGMA encoding='UTF-16le'; CREATE TABLE fixture_encoding(x); DROP TABLE fixture_encoding")
+	_, err = db.ExecContext(t.Context(), "PRAGMA encoding='UTF-16le'; PRAGMA auto_vacuum=INCREMENTAL; CREATE TABLE fixture_encoding(x); DROP TABLE fixture_encoding")
 	closeErr := db.Close()
 	if err != nil || closeErr != nil {
 		t.Fatalf("initialize UTF-16 database: %v, %v", err, closeErr)

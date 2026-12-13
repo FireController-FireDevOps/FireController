@@ -25,7 +25,7 @@ func TestCurrentSchemaKeepsInBudgetUTF16CatalogDefinitions(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if _, err = db.ExecContext(ctx, "PRAGMA encoding='"+encoding+"'; CREATE TABLE fixture_encoding(x); DROP TABLE fixture_encoding"); err != nil {
+			if _, err = db.ExecContext(ctx, "PRAGMA encoding='"+encoding+"'; PRAGMA auto_vacuum=INCREMENTAL; CREATE TABLE fixture_encoding(x); DROP TABLE fixture_encoding"); err != nil {
 				db.Close()
 				t.Fatal(err)
 			}
@@ -100,7 +100,8 @@ func TestRetainedProjectBareColumnByteCountsKeepOrdinaryUTF16Chunks(t *testing.T
 			if _, err = db.ExecContext(ctx, "PRAGMA encoding='"+encoding+"'; CREATE TABLE projects(id TEXT PRIMARY KEY,name TEXT)"); err != nil {
 				t.Fatal(err)
 			}
-			id := "One" + strings.Repeat(" ", 2044) + "雪🔥 Branch"
+			// Put the high surrogate in the last code unit of the first chunk.
+			id := "One" + strings.Repeat(" ", 2043) + "雪🔥 Branch"
 			if _, err = db.ExecContext(ctx, `INSERT INTO projects VALUES(?,'Seed project')`, id); err != nil {
 				t.Fatal(err)
 			}
