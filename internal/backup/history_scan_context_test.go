@@ -156,7 +156,7 @@ func TestSchemaInventoryReadFailuresKeepTypedCause(t *testing.T) {
 			return validateHistoryViews(ctx, q, versions["reviews"] > 0)
 		},
 		"physical reservations": func(ctx context.Context, q sqlReader) error {
-			return validateReservationScopeSchema(ctx, q, versions["review_execution"])
+			return validateReservationScopeSchema(ctx, q)
 		},
 	}
 	for name, validate := range validators {

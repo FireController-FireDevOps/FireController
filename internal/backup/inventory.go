@@ -1284,20 +1284,15 @@ func validateSchema(ctx context.Context, db sqlReader, allowInactive bool) (map[
 			return nil, err
 		}
 	}
-	if version := versions["review_scheduling"]; version > 0 {
+	if versions["review_scheduling"] > 0 {
 		if versions["review_selection"] == 0 || versions["review_execution"] == 0 {
 			return nil, invalid()
 		}
-		definitions := reviewexec.SchedulingSchemaSQL()
-		if version >= 2 {
-			definitions = reviewexec.SchedulingSchemaV2SQL()
-		}
-		if err := validateRetainedReviewLayout(ctx, db, definitions, "review_scheduling", "review_pull_scheduling", "review_automatic_selections"); err != nil {
+		if err := validateRetainedReviewLayout(ctx, db, reviewexec.SchedulingSchemaSQL(), "review_scheduling", "review_pull_scheduling", "review_automatic_selections"); err != nil {
 			return nil, err
 		}
 	} else {
-		// These names belong to the optional scheduling migration even
-		// before it runs. Restore must not accept a foreign occupant.
+		// Reserve the current scheduling names even when the domain is absent.
 		var occupied bool
 		if err := db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE lower(name) IN (
 			'review_scheduling','review_pull_scheduling','review_automatic_selections',
@@ -1306,7 +1301,7 @@ func validateSchema(ctx context.Context, db sqlReader, allowInactive bool) (map[
 		}
 	}
 	if versions["review_intent_rebindings"] == 0 {
-		// Startup installs these exact schema objects for authentic predecessors.
+		// Reserve the current rebinding objects when the domain is absent.
 		var occupied bool
 		if err := db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE lower(name) IN (
 			'review_intent_rebindings','review_intent_root'))`).Scan(&occupied); err != nil || occupied {
@@ -1317,7 +1312,7 @@ func validateSchema(ctx context.Context, db sqlReader, allowInactive bool) (map[
 		domain      string
 		definitions []string
 	}{
-		{"review_source_retries", reviewexec.SourceRetrySchemaStatements(versions["review_source_retries"])},
+		{"review_source_retries", reviewexec.SourceRetrySchemaStatements()},
 		{"review_intent_rebindings", reviewexec.IntentRebindingSchemaStatements()},
 		{"review_selection_decision_history", reviewexec.DecisionHistorySchemaStatements()},
 		{"review_hosted_continuations", reviewexec.HostedContinuationSchemaStatements()},
@@ -1648,12 +1643,12 @@ func validateSchema(ctx context.Context, db sqlReader, allowInactive bool) (map[
 			}
 		}
 		if name == "review_execution_reservations" && versions[spec.domain] >= 10 {
-			if err = validateReservationScopeSchema(ctx, db, versions[spec.domain]); err != nil {
+			if err = validateReservationScopeSchema(ctx, db); err != nil {
 				return nil, err
 			}
 		}
 		if name == "review_operations" && versions[spec.domain] >= 7 {
-			if err = validateReviewOrderPhysicalSchema(ctx, db, versions[spec.domain]); err != nil {
+			if err = validateReviewOrderPhysicalSchema(ctx, db); err != nil {
 				if contextErr := checkContext(ctx); contextErr != nil {
 					return nil, contextErr
 				}
@@ -1734,10 +1729,9 @@ func validateExternalHostedIdentityContent(ctx context.Context, db reviews.Histo
 	return nil
 }
 
-// The operational proof column and its semantics were first installed in
-// reviews v13. Older canonical snapshots must not be queried for this column.
+// Operational proof belongs to the current review history catalog.
 func validateReviewOperationalProofSnapshot(ctx context.Context, db reviews.HistoryQuery, version int) error {
-	if version < 13 {
+	if version == 0 {
 		return nil
 	}
 	if err := reviews.ValidateOperationalProofHistory(ctx, db); err != nil {
