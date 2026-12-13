@@ -51,7 +51,15 @@ func TestJobBlockerNotices(t *testing.T) {
 			t.Fatal(w.Code, w.Body.String())
 		}
 	}
-	progress := func(reason string) map[string]string { return map[string]string{"blocker": reason} }
+	blocker := func(reason string) map[string]string { return map[string]string{"kind": "text", "text": reason} }
+	firstBlocker := func(job string) string {
+		t.Helper()
+		var id string
+		if err := f.store.DB().QueryRow(`SELECT id FROM job_typed_blockers WHERE project_id=? AND job_id=? ORDER BY id LIMIT 1`, f.other, job).Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
 	notices := func(worker, job string, want int) {
 		t.Helper()
 		got := 0
@@ -83,12 +91,12 @@ WHERE m.project_id=? AND m.recipient_worker_id=? AND instr(m.body,?)>0`, f.other
 	t.Run("open dedupe remind clear and complete", func(t *testing.T) {
 		job := newJob(creator, "active")
 		start := time.Now().UTC()
-		edit(job, 1, setter, map[string]any{"progress": progress("Private blocker text")})
+		edit(job, 1, setter, map[string]any{"add_blocker": blocker("Private blocker text")})
 		notices(creator, job, 1)
 		count(creator, job, 1)
 		count(setter, job, 0)
 		count(contact, job, 0)
-		edit(job, 2, setter, map[string]any{"status": "blocked", "progress": progress("New blocker wording")})
+		edit(job, 2, setter, map[string]any{"status": "blocked", "progress": map[string]string{"next": "Wait for the answer"}})
 		count(creator, job, 1)
 		now := start
 		m := instancehealth.New(f.store, instancehealth.Config{DataDir: f.dir, Now: func() time.Time { return now }, LocalBackup: func(context.Context, *sql.Tx) (backuphealth.LocalRecord, error) {
@@ -111,11 +119,11 @@ WHERE m.project_id=? AND m.recipient_worker_id=? AND instr(m.body,?)>0`, f.other
 		tick(5*time.Hour + 2*time.Minute)
 		count(creator, job, 3)
 		notices(creator, job, 1)
-		edit(job, 3, setter, map[string]any{"progress": progress("")})
+		edit(job, 3, setter, map[string]any{"clear_blocker": map[string]string{"id": firstBlocker(job)}})
 		notices(creator, job, 0)
 		tick(10 * time.Hour)
 		count(creator, job, 3)
-		edit(job, 4, setter, map[string]any{"progress": progress("Another problem")})
+		edit(job, 4, setter, map[string]any{"add_blocker": blocker("Another problem")})
 		count(creator, job, 4)
 		notices(creator, job, 1)
 		edit(job, 5, setter, map[string]any{"status": "completed"})
@@ -131,7 +139,7 @@ WHERE m.project_id=? AND m.recipient_worker_id=? AND instr(m.body,?)>0`, f.other
 
 	t.Run("dependency only is quiet", func(t *testing.T) {
 		prerequisite, job := newJob(creator, "active"), newJob(creator, "active")
-		edit(job, 1, setter, map[string]any{"blocked_by": []string{prerequisite}})
+		edit(job, 1, setter, map[string]any{"add_blocker": map[string]string{"kind": "job", "job_id": prerequisite}})
 		w := f.do(http.MethodGet, project+"/jobs/"+job+"/status", token, setter, nil)
 		if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"status":"blocked"`) {
 			t.Fatal(w.Code, w.Body.String())
@@ -144,7 +152,7 @@ WHERE m.project_id=? AND m.recipient_worker_id=? AND instr(m.body,?)>0`, f.other
 
 	t.Run("explicit blocked status with a parked reason", func(t *testing.T) {
 		job := newJob(creator, "parked")
-		edit(job, 1, setter, map[string]any{"progress": progress("Wait for a decision")})
+		edit(job, 1, setter, map[string]any{"add_blocker": blocker("Wait for a decision")})
 		count(creator, job, 0)
 		edit(job, 2, setter, map[string]any{"status": "blocked"})
 		count(creator, job, 1)
@@ -162,7 +170,7 @@ WHERE m.project_id=? AND m.recipient_worker_id=? AND instr(m.body,?)>0`, f.other
 			{"contact set their own blocker", newJob(contact, "active"), contact, ""},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
-				edit(tc.job, 1, tc.actor, map[string]any{"status": "blocked", "progress": progress("Need a decision")})
+				edit(tc.job, 1, tc.actor, map[string]any{"status": "blocked", "add_blocker": blocker("Need a decision")})
 				count(tc.actor, tc.job, 0)
 				count(retired, tc.job, 0)
 				if tc.recipient != "" {

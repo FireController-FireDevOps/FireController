@@ -99,7 +99,7 @@ func TestWorkerSpawnProvisionClaimAndReplay(t *testing.T) {
 		launched.Model != req.Model || launched.Effort != req.Effort {
 		t.Fatal(launched)
 	}
-	for _, expected := range []string{dispatcher, before.WorkerID, before.JobID, project, "doctor", "worker_wake_location_claim", "$CLAUDE_CODE_SESSION_ID", `host "devhost"`, "job_read", "job_update", "create your own worktree from inside this checkout", "inbox_send", req.ExtraInstructions} {
+	for _, expected := range []string{dispatcher, before.WorkerID, before.JobID, project, "doctor", "worker_wake_location_claim", "$CLAUDE_CODE_SESSION_ID", `host "devhost"`, "job_read", "job_update", "worker_startup_receipt", before.LaunchID, "create your own worktree from inside this checkout", "inbox_send", req.ExtraInstructions} {
 		if !strings.Contains(launched.Message, expected) {
 			t.Fatalf("first message missing %q", expected)
 		}
@@ -119,6 +119,14 @@ func TestWorkerSpawnProvisionClaimAndReplay(t *testing.T) {
 	progressOK(t, a.callWorker("PUT", wake, writer, before.WorkerID, "claim-before-finish", map[string]string{
 		"kind": "claude", "host": "devhost", "target": finish.ChatID,
 	}), 200)
+	receiptPath := base + "/workers/launches/" + before.LaunchID + "/startup-receipt"
+	progressOK(t, a.callWorker("POST", receiptPath, writer, dispatcher, "wrong-worker-startup", struct{}{}), 404)
+	startup := a.callWorker("POST", receiptPath, writer, before.WorkerID, "startup", struct{}{})
+	progressOK(t, startup, 200)
+	replay := a.callWorker("POST", receiptPath, writer, before.WorkerID, "startup", struct{}{})
+	if replay.Code != 200 || startup.Body.String() != replay.Body.String() {
+		t.Fatal("startup exact-key replay changed outcome")
+	}
 	var location client.WakeLocation
 	decodeResponse(t, a.call("GET", wake, writer, "", nil), &location)
 	if location.Kind != "claude" || location.Target != finish.ChatID || !location.HostWake {

@@ -24,7 +24,7 @@ func TestJobStatusBoundedAuthorizedReadAndConservation(t *testing.T) {
 	for i := range refs {
 		refs[i] = fmt.Sprintf("private-evidence-%d-", i) + strings.Repeat("e", 480)
 	}
-	progressOK(t, a.call("PATCH", base, token, "status-large", map[string]any{"expected_revision": 1, "title": strings.Repeat("<", 240), "brief": strings.Repeat("PRIVATE-BRIEF", 2500), "worker_id": worker, "status": "blocked", "progress": map[string]any{"summary": strings.Repeat("<", 5000), "next": strings.Repeat("<", 3000), "blocker": strings.Repeat("<", 1000), "evidence": refs}}), 200)
+	progressOK(t, a.call("PATCH", base, token, "status-large", map[string]any{"expected_revision": 1, "title": strings.Repeat("<", 240), "brief": strings.Repeat("PRIVATE-BRIEF", 2500), "worker_id": worker, "add_blocker": map[string]any{"kind": "text", "text": strings.Repeat("<", 1000)}, "progress": map[string]any{"summary": strings.Repeat("<", 5000), "next": strings.Repeat("<", 3000), "evidence": refs}}), 200)
 	readOnly := a.grant(project, "status-reader", "read")
 	other := a.createProject("status-other", "example/status-other")
 	foreign := a.grant(other, "status-foreign", "read")
@@ -57,7 +57,7 @@ func TestJobStatusBoundedAuthorizedReadAndConservation(t *testing.T) {
 	if len(full.Brief) != 32500 || len(full.Progress.Summary) != 5000 || !reflect.DeepEqual(full.Progress.Evidence, refs) {
 		t.Fatal("compact read changed full job")
 	}
-	progressOK(t, a.call("PATCH", base, token, "status-unicode", map[string]any{"expected_revision": 2, "progress": map[string]any{"summary": strings.Repeat("a", 1023) + "雪", "next": strings.Repeat("雪", 171), "blocker": ""}}), 200)
+	progressOK(t, a.call("PATCH", base, token, "status-unicode", map[string]any{"expected_revision": 2, "clear_blocker": map[string]any{"id": full.Blockers[0].ID}, "progress": map[string]any{"summary": strings.Repeat("a", 1023) + "雪", "next": strings.Repeat("雪", 171)}}), 200)
 	response = a.call("GET", base+"/status", token, "", nil)
 	progressOK(t, response, 200)
 	var unicodeStatus client.JobStatus
@@ -87,7 +87,7 @@ func TestJobStatusCoherentDuringAtomicUpdates(t *testing.T) {
 		defer close(done)
 		for revision := int64(1); revision <= 20; revision++ {
 			marker := fmt.Sprintf("state-%d", revision+1)
-			r := a.call("PATCH", base, token, marker, map[string]any{"expected_revision": revision, "title": marker, "progress": map[string]any{"summary": marker, "next": marker, "blocker": marker}})
+			r := a.call("PATCH", base, token, marker, map[string]any{"expected_revision": revision, "title": marker, "progress": map[string]any{"summary": marker, "next": marker}})
 			if revision == 1 {
 				started <- r.Code == 200
 			}
@@ -109,7 +109,7 @@ func TestJobStatusCoherentDuringAtomicUpdates(t *testing.T) {
 			t.Fatal("invalid status JSON")
 		}
 		marker := fmt.Sprintf("state-%d", out.Revision)
-		if out.Revision < 2 || out.Title != marker || out.ProgressSummary != marker || out.Next != marker || out.Blocker != marker {
+		if out.Revision < 2 || out.Title != marker || out.ProgressSummary != marker || out.Next != marker || out.Blocker != "" {
 			t.Fatal("mixed or stale job/progress snapshot", out)
 		}
 		select {
@@ -140,8 +140,8 @@ func TestJobStatusWorstEscapedEnvelope(t *testing.T) {
 	a, _, token, worker, base := progressFixture(t)
 	// Drive the real response serializer with maximal escaped title and
 	// previews. The legitimate identifiers do not need escaping.
-	progress := map[string]any{"summary": strings.Repeat("<", 1025), "next": strings.Repeat("<", 513), "blocker": strings.Repeat("<", 513)}
-	progressOK(t, a.call("PATCH", base, token, "max-escaped", map[string]any{"expected_revision": 1, "title": strings.Repeat("<", 240), "worker_id": worker, "status": "completed", "progress": progress}), 200)
+	progress := map[string]any{"summary": strings.Repeat("<", 1025), "next": strings.Repeat("<", 513)}
+	progressOK(t, a.call("PATCH", base, token, "max-escaped", map[string]any{"expected_revision": 1, "title": strings.Repeat("<", 240), "worker_id": worker, "add_blocker": map[string]any{"kind": "text", "text": strings.Repeat("<", 513)}, "progress": progress}), 200)
 	response := a.call("GET", base+"/status", token, "", nil)
 	progressOK(t, response, 200)
 	var status client.JobStatus

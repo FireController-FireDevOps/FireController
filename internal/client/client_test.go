@@ -20,6 +20,7 @@ import (
 
 	"github.com/FireController-FireDevOps/FireController/internal/client"
 	"github.com/FireController-FireDevOps/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/jobblocker"
 	"github.com/FireController-FireDevOps/FireController/internal/profile"
 	"github.com/FireController-FireDevOps/FireController/internal/server"
 )
@@ -105,7 +106,7 @@ func newClient(t *testing.T, server *httptest.Server) *client.Client {
 
 func TestBoundReadsPreservePrefixHeadersQueriesAndTypedFields(t *testing.T) {
 	var calls atomic.Int64
-	job := client.Job{ID: "job:one", ProjectID: "project-one", Title: "title", Brief: "explicit full brief", WorkerID: "worker-one", Status: "active", Revision: 2, CreatedAt: "2026-10-15T00:00:00Z", UpdatedAt: "2026-10-15T00:01:00Z", Progress: client.Progress{Evidence: []string{}}, Checklist: client.JobChecklistSummary{Remaining: []client.ChecklistItem{}}, Notes: client.Page[client.NoteSummary]{Items: []client.NoteSummary{}}}
+	job := client.Job{ID: "job:one", ProjectID: "project-one", Title: "title", Brief: "explicit full brief", WorkerID: "worker-one", Status: "active", Revision: 2, CreatedAt: "2026-10-15T00:00:00Z", UpdatedAt: "2026-10-15T00:01:00Z", Progress: client.Progress{Evidence: []string{}}, Blockers: []jobblocker.Entry{}, Checklist: client.JobChecklistSummary{Remaining: []client.ChecklistItem{}}, Notes: client.Page[client.NoteSummary]{Items: []client.NoteSummary{}}}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
 		if r.Method != "GET" || r.Header.Get("Authorization") != "Bearer "+testToken || r.Header.Get("X-FC-Instance") != "instance-one" {

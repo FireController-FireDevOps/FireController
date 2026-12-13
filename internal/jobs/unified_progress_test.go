@@ -26,6 +26,10 @@ type workingProgress struct {
 	Evidence []string `json:"evidence"`
 }
 type workingJob struct {
+	Blockers []struct {
+		ID   string
+		Text string
+	} `json:"blockers"`
 	jobValue
 	Progress  workingProgress `json:"progress"`
 	Checklist struct {
@@ -77,12 +81,12 @@ func TestUnifiedProgressPartialClearNoopReplayAndSingleJobRevision(t *testing.T)
 	if initial.Progress.Evidence == nil || initial.Progress.Summary != "" || initial.Checklist.Remaining == nil || initial.Notes.Items == nil {
 		t.Fatal("default read omitted explicit empty collections")
 	}
-	req := map[string]any{"expected_revision": 1, "status": "blocked", "worker_id": worker, "brief": "Private definition", "progress": map[string]any{"summary": "  Current <literal> 雪\n", "next": "continue", "blocker": "waiting", "evidence": []string{"ref-one"}}}
+	req := map[string]any{"expected_revision": 1, "status": "blocked", "worker_id": worker, "brief": "Private definition", "add_blocker": map[string]any{"kind": "text", "text": "waiting"}, "progress": map[string]any{"summary": "  Current <literal> 雪\n", "next": "continue", "evidence": []string{"ref-one"}}}
 	first := a.callWorker("PATCH", base, token, worker, "one-working-write", req)
 	progressOK(t, first, 200)
 	current := readWorking(t, a, base, token)
 	if current.Revision != 2 || current.Status != "blocked" || current.WorkerID != worker || current.Progress.Next != "continue" || current.Progress.Summary != "  Current <literal> 雪\n" ||
-		current.Progress.Blocker != "waiting" || !reflect.DeepEqual(current.Progress.Evidence, []string{"ref-one"}) {
+		len(current.Blockers) != 1 || current.Blockers[0].Text != "waiting" || !reflect.DeepEqual(current.Progress.Evidence, []string{"ref-one"}) {
 		t.Fatal("atomic job/progress update changed supplied bytes")
 	}
 	if bytes.Contains(first.Body.Bytes(), []byte("literal")) {
@@ -93,10 +97,10 @@ func TestUnifiedProgressPartialClearNoopReplayAndSingleJobRevision(t *testing.T)
 	if replay.Code != 200 || replay.Body.String() != first.Body.String() || !reflect.DeepEqual(state, contextState(t, a)) {
 		t.Fatal("replay repeated a write")
 	}
-	clear := a.call("PATCH", base, token, "clear", map[string]any{"expected_revision": 2, "progress": map[string]any{"next": "", "blocker": "", "evidence": []string{}}})
+	clear := a.call("PATCH", base, token, "clear", map[string]any{"expected_revision": 2, "clear_blocker": map[string]any{"id": current.Blockers[0].ID}, "progress": map[string]any{"next": "", "evidence": []string{}}})
 	progressOK(t, clear, 200)
 	current = readWorking(t, a, base, token)
-	if current.Revision != 3 || current.Progress.Summary != initialProgressSummary() || current.Progress.Next != "" || current.Progress.Blocker != "" || current.Progress.Evidence == nil || len(current.Progress.Evidence) != 0 {
+	if current.Revision != 3 || current.Progress.Summary != initialProgressSummary() || current.Progress.Next != "" || len(current.Blockers) != 0 || current.Progress.Evidence == nil || len(current.Progress.Evidence) != 0 {
 		t.Fatal("partial clear lost summary or retained cleared values")
 	}
 	before := contextState(t, a)
@@ -148,7 +152,7 @@ func TestUnifiedProgressStrictFieldsBoundsRollbackAndScope(t *testing.T) {
 		a.mux.ServeHTTP(w, r)
 		progressOK(t, w, 400)
 	}
-	for i, patch := range []map[string]any{{"summary": strings.Repeat("x", 8193)}, {"next": strings.Repeat("x", 8193)}, {"blocker": strings.Repeat("x", 4097)}, {"evidence": []string{" "}}, {"evidence": []string{strings.Repeat("x", 1025)}}, {"summary": "x\x00"}, {"summary": strings.Repeat("x", 8192), "next": strings.Repeat("y", 8192), "blocker": "z"}} {
+	for i, patch := range []map[string]any{{"summary": strings.Repeat("x", 8193)}, {"next": strings.Repeat("x", 8193)}, {"blocker": strings.Repeat("x", 4097)}, {"evidence": []string{" "}}, {"evidence": []string{strings.Repeat("x", 1025)}}, {"summary": "x\x00"}, {"summary": strings.Repeat("x", 8192), "next": strings.Repeat("y", 8192), "evidence": []string{"z"}}} {
 		progressOK(t, a.call("PATCH", base, token, fmt.Sprint("bounds-", i), map[string]any{"expected_revision": 1, "progress": patch}), 400)
 	}
 	other := a.createProject("other-working", "example/other-working")
@@ -223,7 +227,7 @@ func TestUnifiedProgressListsHaveBoundedUTF8PreviewsAndNoEvidence(t *testing.T) 
 	want := strings.Repeat("a", 239)
 	summary := want + "雪suffix"
 	blocker := strings.Repeat("b", 241)
-	progressOK(t, a.call("PATCH", base, token, "preview", map[string]any{"expected_revision": 1, "progress": map[string]any{"summary": summary, "next": "Actual next", "blocker": blocker, "evidence": []string{"PRIVATE evidence"}}}), 200)
+	progressOK(t, a.call("PATCH", base, token, "preview", map[string]any{"expected_revision": 1, "add_blocker": map[string]any{"kind": "text", "text": blocker}, "progress": map[string]any{"summary": summary, "next": "Actual next", "evidence": []string{"PRIVATE evidence"}}}), 200)
 	for _, path := range []string{"/api/v1/projects/" + p + "/jobs", "/api/v1/projects/" + p + "/delivery"} {
 		r := a.call("GET", path, token, "", nil)
 		progressOK(t, r, 200)
@@ -462,7 +466,7 @@ func TestUnifiedDefaultJobReadIsOneSnapshotDuringAssignmentAndProgressChanges(t 
 func TestUnifiedProgressMaximumCombinedEscapedPatchAndEncodedLimit(t *testing.T) {
 	a, _, token, _, base := progressFixture(t)
 	brief, summary, next := strings.Repeat("<", 32768), strings.Repeat("<", 8192), strings.Repeat("<", 8192)
-	req := map[string]any{"expected_revision": 1, "brief": brief, "progress": map[string]any{"summary": summary, "next": next, "blocker": "", "evidence": []string{}}}
+	req := map[string]any{"expected_revision": 1, "brief": brief, "progress": map[string]any{"summary": summary, "next": next, "evidence": []string{}}}
 	encoded, err := json.Marshal(req)
 	if err != nil || len(encoded) <= 256<<10 || len(encoded) > 384<<10 {
 		t.Fatal("fixture did not exercise larger encoded PATCH bound", len(encoded), err)

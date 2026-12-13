@@ -132,6 +132,7 @@ type Attempt struct {
 }
 
 type Engine struct {
+	pullBlockerObserver      pullBlockerObserver
 	actionsDiagnosticMu      sync.Mutex
 	actionsDiagnosticQueue   chan *actionsDiagnosticRequest
 	actionsDiagnosticActive  bool

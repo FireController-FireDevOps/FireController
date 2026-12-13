@@ -51,7 +51,7 @@ func operationHelp(operation string) (operationHelpResponse, bool) {
 	switch operation {
 	case "workers help":
 		out.Usage = "<bound launcher> workers help"
-		out.Optional = []string{"workers create --help", "workers spawn --help", "workers retirement --help", "workers retire --help", "workers restore --help", "workers wake-claim --help", "workers wake-clear --help", "workers list --help", "workers pause-state --help", "workers pause --help", "workers resume --help", "workers pause-history --help", "workers role --help", "workers role-set --help"}
+		out.Optional = []string{"workers create --help", "workers spawn --help", "workers startup-receipt --help", "workers retirement --help", "workers retire --help", "workers restore --help", "workers wake-claim --help", "workers wake-clear --help", "workers list --help", "workers pause-state --help", "workers pause --help", "workers resume --help", "workers pause-history --help", "workers role --help", "workers role-set --help"}
 		out.Semantics = []string{"Worker discovery stays in the bound project. Pause reads and changes target the bound worker, independently of job status, primary focus and review execution.", "All help is local; no profile, credential or network reads."}
 		out.Example = "<bound launcher> workers list --help"
 		out.Documentation = "docs/worker-pause.md"
@@ -675,8 +675,8 @@ func operationHelp(operation string) (operationHelpResponse, bool) {
 	case "jobs update":
 		out.Usage = "<bound launcher> jobs update JOB_ID --expect-revision N --key KEY [changes]"
 		out.Required = []string{"JOB_ID", "--expect-revision N", "--key KEY", "at least one optional edit"}
-		out.Optional = []string{"--title TEXT", "--brief TEXT | --brief-file PATH", "--worker WORKER_ID", "--status active|blocked|parked|completed", "--progress TEXT | --progress-file PATH", "--next TEXT | --next-file PATH", "--blocker TEXT | --blocker-file PATH", "--evidence REF (repeat up to 10)", "--blocked-by JOB_ID (repeat up to 20)"}
-		out.Semantics = []string{guard, "Empty --brief, --worker, --progress, --next or --blocker clears that field; title cannot be empty. A sole --evidence '' clears evidence; otherwise supplied evidence replaces the complete reference list. History is automatic.", "Each --blocked-by value is one literal job ID, not a comma-separated list or file. Supplied values replace the complete dependency list; omission preserves it. A sole --blocked-by \"\" clears dependencies; empty values mixed with other values are invalid. Dependencies do not change job status.", "Text files preserve exact UTF-8; each conflicts with its matching inline flag. Use regular owner-private files. Brief: 32 KiB; progress/next: 8 KiB each; blocker: 4 KiB; combined progress including evidence: 16 KiB. Empty files clear valid fields.", recovery}
+		out.Optional = []string{"--title TEXT", "--brief TEXT | --brief-file PATH", "--worker WORKER_ID", "--status active|blocked|parked|completed", "--progress TEXT | --progress-file PATH", "--next TEXT | --next-file PATH", "--evidence REF (repeat up to 10)", "--add-blocker JSON", "--clear-blocker BLOCKER_ID", "--clear-reason TEXT", "--quiet-timeout-seconds SECONDS"}
+		out.Semantics = []string{guard, "Use --add-blocker with one JSON object containing kind and its target. Read the job for live blocker IDs. --clear-blocker removes one ID. Record the answer for person blockers or a reason when cancelling an automatic blocker.", "Zero quiet-timeout seconds restores the project default. A sole empty --evidence value clears evidence. Text files preserve exact UTF-8 and conflict with the corresponding inline flag.", recovery}
 		out.Example = "<bound launcher> jobs update JOB_ID --expect-revision 3 --key job-next-1 --next 'Run focused validation'"
 		out.Documentation = "docs/job-state.md"
 	case "notes list":

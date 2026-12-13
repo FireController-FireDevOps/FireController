@@ -24,7 +24,6 @@ func TestPrivateTextFileSizeDiagnosticReportsExactBytesBeforeProfileAccess(t *te
 		{"--body-file", 16384, []string{"inbox", "send", "--to", "worker-1", "--key", "size-key"}},
 		{"--progress-file", 8192, []string{"jobs", "update", "job-1", "--expect-revision", "1", "--key", "size-key"}},
 		{"--next-file", 8192, []string{"jobs", "update", "job-1", "--expect-revision", "1", "--key", "size-key"}},
-		{"--blocker-file", 4096, []string{"jobs", "update", "job-1", "--expect-revision", "1", "--key", "size-key"}},
 	} {
 		for _, extra := range []int{1, 915} {
 			for _, multibyte := range []bool{false, true} {
@@ -83,7 +82,6 @@ func TestPrivateTextFileSizeDiagnosticAcceptsExactUTF8ByteBoundaries(t *testing.
 		{"--body-file", 16384, []string{"inbox", "send", "--to", "worker-1", "--key", "boundary-key"}},
 		{"--progress-file", 8192, []string{"jobs", "update", "job-1", "--expect-revision", "1", "--key", "boundary-key"}},
 		{"--next-file", 8192, []string{"jobs", "update", "job-1", "--expect-revision", "1", "--key", "boundary-key"}},
-		{"--blocker-file", 4096, []string{"jobs", "update", "job-1", "--expect-revision", "1", "--key", "boundary-key"}},
 	} {
 		t.Run(spec.args[0]+"-"+spec.args[1]+"/"+spec.flag, func(t *testing.T) {
 			body := strings.Repeat("π", spec.limit/2)

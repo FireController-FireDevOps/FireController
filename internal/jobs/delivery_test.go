@@ -98,7 +98,8 @@ func TestDeliveryCardsProjectsOnlyWireFieldsAndPreservesDefault(t *testing.T) {
 	current := readWorking(t, a, jobPath, token)
 	progressOK(t, a.call("PATCH", jobPath, token, "cards-progress", map[string]any{
 		"expected_revision": current.Revision, "worker_id": worker, "brief": strings.Repeat("PRIVATE standing brief ", 20),
-		"progress": map[string]any{"summary": strings.Repeat("雪", 100), "next": "Run focused proof", "blocker": "Awaiting evidence", "evidence": []string{"PRIVATE evidence"}},
+		"add_blocker": map[string]any{"kind": "text", "text": "Awaiting evidence"},
+		"progress":    map[string]any{"summary": strings.Repeat("雪", 100), "next": "Run focused proof", "evidence": []string{"PRIVATE evidence"}},
 	}), http.StatusOK)
 	current = readWorking(t, a, jobPath, token)
 	progressOK(t, a.callWorker("PUT", jobPath+"/summary", token, worker, "cards-summary", summaryBody(current.Revision, 0, "PRIVATE audience title", "PRIVATE audience body")), http.StatusOK)

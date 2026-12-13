@@ -9,8 +9,10 @@ func seedUnifiedJobProgress(t *testing.T, f *restoreFixture) string {
 	t.Helper()
 	id := restoreRows(t, f.store.DB(), `SELECT id FROM jobs LIMIT 1`)[0][0].(string)
 	path := "/api/v1/projects/" + f.project + "/jobs/" + id
-	f.request(t, "PATCH", path, map[string]any{"expected_revision": 1, "status": "blocked", "progress": map[string]any{"summary": "Verified current work <literal> 雪", "next": "Wait for the selected dependency", "blocker": "Dependency remains open", "evidence": []string{"commit:synthetic", "test:focused"}}})
-	f.request(t, "PATCH", path, map[string]any{"expected_revision": 2, "progress": map[string]any{"summary": "Dependency resolved", "next": "Run the actual workload", "blocker": "", "evidence": []string{}}})
+	f.request(t, "PATCH", path, map[string]any{"expected_revision": 1, "add_blocker": map[string]any{"kind": "text", "text": "Dependency remains open"}, "progress": map[string]any{"summary": "Verified current work <literal> 雪", "next": "Wait for the selected dependency", "evidence": []string{"commit:synthetic", "test:focused"}}})
+	detail := f.request(t, "GET", path, nil)
+	blocker := detail["blockers"].([]any)[0].(map[string]any)["id"].(string)
+	f.request(t, "PATCH", path, map[string]any{"expected_revision": 2, "clear_blocker": map[string]any{"id": blocker}, "progress": map[string]any{"summary": "Dependency resolved", "next": "Run the actual workload", "evidence": []string{}}})
 	return id
 }
 

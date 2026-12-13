@@ -36,6 +36,8 @@ const note: NoteSummary = {
   body_truncated: false,
 };
 const job: Job = {
+  blockers: [],
+  quiet_timeout_seconds: 0,
   id: 'job_one',
   project_id: project.id,
   title: 'Current task',

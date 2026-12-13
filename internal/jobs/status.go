@@ -80,7 +80,11 @@ func readJobStatusSnapshot(ctx context.Context, db queryer, project, id string, 
 	}
 	out.ProgressSummary, out.ProgressTruncated = statusPrefix(p.Summary, 1024)
 	out.Next, out.NextTruncated = statusPrefix(p.Next, 512)
-	out.Blocker, out.BlockerTruncated = statusPrefix(p.Blocker, 512)
+	var blocker string
+	if err = db.QueryRowContext(ctx, `SELECT `+blockerPreviewSQL("?1", "?2"), project, id).Scan(&blocker); err != nil {
+		return err
+	}
+	out.Blocker, out.BlockerTruncated = statusPrefix(blocker, 512)
 	out.EvidenceCount = len(p.Evidence)
 	return nil
 }

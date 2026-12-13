@@ -65,6 +65,7 @@ Startup upgrades older base schemas in one exclusive transaction, preserving rec
 | `GET /api/v1/projects/{project_id}` | Scoped project detail. |
 | `POST /api/v1/projects/{project_id}/workers` | Scoped write sends `{name}`; returns compact worker receipt. |
 | `POST /api/v1/projects/{project_id}/workers/spawn` | A project writer creates a worker, sets its role, assigns one active job and queues a host launch. See [worker spawn](worker-wake.md#spawn-a-worker). |
+| `POST /api/v1/projects/{project_id}/workers/launches/{launch_id}/startup-receipt` | The spawned worker confirms startup after claiming wakes. Use an empty JSON object and an explicit idempotency key. |
 | `GET /api/v1/projects/{project_id}/workers` | Scoped bounded worker page, configured pins first then alphabetical name/ID order; see [worker ordering](project-presentation.md#worker-ordering). |
 | `GET /api/v1/projects/{project_id}/workers/{worker_id}` | Scoped worker detail. |
 | `GET/PUT /api/v1/projects/{project_id}/vars...` | [Operator variables](operator-variables.md): effective list, one key, guarded or last-write-wins administrator writes and per-scope history. |

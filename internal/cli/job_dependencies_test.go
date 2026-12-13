@@ -2,7 +2,6 @@ package cli_test
 
 import (
 	"encoding/json"
-	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -36,28 +35,16 @@ func TestJobDependenciesCLITransport(t *testing.T) {
 	}))
 	defer service.Close()
 	profiles := mutationProfiles(t, f, service.URL, map[string][2]string{"builder": {project, worker}})
-	var maxFlags, maxIDs []string
-	for i := 0; i < 20; i++ {
-		id := fmt.Sprintf("job-%02d", i)
-		maxFlags = append(maxFlags, "--blocked-by", id)
-		maxIDs = append(maxIDs, id)
-	}
-	maxJSON, err := json.Marshal(maxIDs)
-	if err != nil {
-		t.Fatal(err)
-	}
 	for _, test := range []struct {
 		name  string
 		flags []string
 		body  string
 	}{
 		{"omitted", []string{"--next", "Continue"}, `{"expected_revision":7,"progress":{"next":"Continue"}}`},
-		{"replace", []string{"--blocked-by", "job-first", "--blocked-by=job-second"}, `{"expected_revision":7,"blocked_by":["job-first","job-second"]}`},
-		{"clear", []string{"--blocked-by", ""}, `{"expected_revision":7,"blocked_by":[]}`},
-		{"clear-assigned", []string{"--blocked-by="}, `{"expected_revision":7,"blocked_by":[]}`},
-		{"literal", []string{"--blocked-by", "job-first,job-second", "--blocked-by", "@jobs.json"}, `{"expected_revision":7,"blocked_by":["job-first,job-second","@jobs.json"]}`},
-		{"maximum", maxFlags, `{"expected_revision":7,"blocked_by":` + string(maxJSON) + `}`},
-		{"combined", []string{"--blocked-by", "job-first", "--evidence", "proof:one", "--status", "blocked"}, `{"expected_revision":7,"blocked_by":["job-first"],"status":"blocked","progress":{"evidence":["proof:one"]}}`},
+		{"job", []string{"--add-blocker", `{"kind":"job","job_id":"job-first"}`}, `{"expected_revision":7,"add_blocker":{"kind":"job","job_id":"job-first"}}`},
+		{"ci", []string{`--add-blocker={"kind":"ci","pull_number":42}`}, `{"expected_revision":7,"add_blocker":{"kind":"ci","pull_number":42}}`},
+		{"clear", []string{"--clear-blocker", "blocker-one", "--clear-reason", "Yes"}, `{"expected_revision":7,"clear_blocker":{"id":"blocker-one","reason":"Yes"}}`},
+		{"quiet", []string{"--quiet-timeout-seconds", "3600", "--evidence", "proof:one"}, `{"expected_revision":7,"quiet_timeout_seconds":3600,"progress":{"evidence":["proof:one"]}}`},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			args := append([]string{"jobs", "update", "job-target", "--expect-revision", "7", "--key", "dependency-key"}, test.flags...)
@@ -88,23 +75,16 @@ func TestJobDependenciesCLITransport(t *testing.T) {
 func TestJobDependenciesCLIInvalidBeforeCredentials(t *testing.T) {
 	base := []string{"jobs", "update", "job-target", "--expect-revision", "7", "--key", "dependency-key"}
 	cases := [][]string{
-		{"--blocked-by"},
-		{"--blocked-by", "", "--blocked-by", "job-first"},
-		{"--blocked-by", "job-first", "--blocked-by", ""},
-		{"--blocked-by", "", "--blocked-by", ""},
-		{"--blocked-by", " job-first"},
-		{"--blocked-by", "job/first"},
-		{"--blocked-by", "bad\x00"},
-		{"--blocked-by", "bad\xff"},
-		{"--blocked-by", strings.Repeat("x", 129)},
-		{"--blocked-by", "job-first", "--expect-revision", "8"},
-		{"--blocked-by", "job-first", "--key", "other-key"},
+		{"--add-blocker"},
+		{"--blocked-by", "job-first"},
+		{"--add-blocker", `{"kind":"ci","pull_number":0}`},
+		{"--add-blocker", `{"kind":"text","text":""}`},
+		{"--add-blocker", `{"kind":"person","text":"A question"}`},
+		{"--add-blocker", `{"kind":"job","job_id":"job-first","text":"extra"}`},
+		{"--add-blocker", `{"kind":"job","job_id":"job-first"}`, "--clear-blocker", "blocker-one"},
+		{"--clear-reason", "Reason"},
+		{"--quiet-timeout-seconds", "-1"},
 	}
-	var tooMany []string
-	for i := 0; i < 21; i++ {
-		tooMany = append(tooMany, "--blocked-by", fmt.Sprintf("job-%02d", i))
-	}
-	cases = append(cases, tooMany)
 	for _, flags := range cases {
 		args := append(append([]string{}, base...), flags...)
 		code, out, diagnostic := run(append([]string{"--profile", "absent", "--profiles-file", "/missing/profiles.json"}, args...), nil)
@@ -113,10 +93,10 @@ func TestJobDependenciesCLIInvalidBeforeCredentials(t *testing.T) {
 		}
 	}
 	for _, args := range [][]string{
-		{"jobs", "update", "job-target", "--blocked-by", "job-first", "--key", "key"},
-		{"jobs", "update", "job-target", "--blocked-by", "job-first", "--expect-revision", "7"},
-		{"jobs", "update", "job-target", "--blocked-by", "job-first", "--expect-revision", "0", "--key", "key"},
-		{"jobs", "update", "job-target", "--blocked-by", "job-first", "--expect-revision", "9223372036854775807", "--key", "key"},
+		{"jobs", "update", "job-target", "--add-blocker", `{"kind":"job","job_id":"job-first"}`, "--key", "key"},
+		{"jobs", "update", "job-target", "--add-blocker", `{"kind":"job","job_id":"job-first"}`, "--expect-revision", "7"},
+		{"jobs", "update", "job-target", "--add-blocker", `{"kind":"job","job_id":"job-first"}`, "--expect-revision", "0", "--key", "key"},
+		{"jobs", "update", "job-target", "--add-blocker", `{"kind":"job","job_id":"job-first"}`, "--expect-revision", "9223372036854775807", "--key", "key"},
 	} {
 		code, out, diagnostic := run(append([]string{"--profile", "absent", "--profiles-file", "/missing/profiles.json"}, args...), nil)
 		if code != cli.ExitUsage || out != "" || !strings.Contains(diagnostic, "invalid_arguments") {
@@ -138,7 +118,7 @@ func TestJobDependenciesCLIOfflineHelp(t *testing.T) {
 		t.Fatal(err)
 	}
 	text := strings.Join(help.Optional, " ") + " " + strings.Join(help.Semantics, " ")
-	for _, want := range []string{"--blocked-by JOB_ID (repeat up to 20)", "literal job ID", "omission preserves", `--blocked-by ""`, "mixed with other values are invalid", "do not change job status"} {
+	for _, want := range []string{"--add-blocker JSON", "--clear-blocker BLOCKER_ID", "--clear-reason TEXT", "--quiet-timeout-seconds SECONDS"} {
 		if !strings.Contains(text, want) {
 			t.Errorf("help missing %q", want)
 		}

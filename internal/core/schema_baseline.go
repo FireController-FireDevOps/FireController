@@ -12,7 +12,7 @@ package core
 // InboxWakePendingIndexSQL keeps periodic inbox summaries off acknowledged history.
 const InboxWakePendingIndexSQL = `CREATE INDEX inbox_wake_pending ON inbox_messages(project_id,recipient_worker_id,sequence) WHERE outbox_state IN (1,2)`
 
-const instanceHealthIssuesTable = `CREATE TABLE instance_health_issues (id TEXT PRIMARY KEY,kind TEXT NOT NULL CHECK(kind IN ('backup_local','backup_offsite','unclean_restart','stuck_review_operation','disk_low','memory_high','restore_proof','wake_failed','wake_stuck','controller_fault','review_blocked','branch_ci_failed','job_blocked')),subject TEXT NOT NULL CHECK(length(CAST(subject AS BLOB))<=160),severity TEXT NOT NULL CHECK(severity IN ('warning','critical')),state TEXT NOT NULL CHECK(state IN ('open','resolved')),first_seen_at TEXT NOT NULL,last_seen_at TEXT NOT NULL,occurrences INTEGER NOT NULL CHECK(occurrences>=1),detail TEXT NOT NULL CHECK(length(CAST(detail AS BLOB))<=400),resolved_at TEXT NOT NULL,resolution_note TEXT NOT NULL CHECK(length(CAST(resolution_note AS BLOB))<=400),notified_at TEXT NOT NULL,reminders INTEGER NOT NULL CHECK(reminders BETWEEN 0 AND 3),last_reminder_at TEXT NOT NULL,last_push_at TEXT NOT NULL,clear_pushed_at TEXT NOT NULL,project_id TEXT NOT NULL DEFAULT '',recipient TEXT NOT NULL DEFAULT '',escalated_at TEXT NOT NULL DEFAULT '',excluded_worker TEXT NOT NULL DEFAULT '',CHECK((state='open')=(resolved_at='')),CHECK((project_id='')=(recipient='')))`
+const instanceHealthIssuesTable = `CREATE TABLE instance_health_issues (id TEXT PRIMARY KEY,kind TEXT NOT NULL CHECK(kind IN ('backup_local','backup_offsite','unclean_restart','stuck_review_operation','disk_low','memory_high','restore_proof','wake_failed','wake_stuck','controller_fault','review_blocked','branch_ci_failed','job_blocked','job_quiet','worker_startup_missing')),subject TEXT NOT NULL CHECK(length(CAST(subject AS BLOB))<=160),severity TEXT NOT NULL CHECK(severity IN ('warning','critical')),state TEXT NOT NULL CHECK(state IN ('open','resolved')),first_seen_at TEXT NOT NULL,last_seen_at TEXT NOT NULL,occurrences INTEGER NOT NULL CHECK(occurrences>=1),detail TEXT NOT NULL CHECK(length(CAST(detail AS BLOB))<=400),resolved_at TEXT NOT NULL,resolution_note TEXT NOT NULL CHECK(length(CAST(resolution_note AS BLOB))<=400),notified_at TEXT NOT NULL,reminders INTEGER NOT NULL CHECK(reminders BETWEEN 0 AND 3),last_reminder_at TEXT NOT NULL,last_push_at TEXT NOT NULL,clear_pushed_at TEXT NOT NULL,project_id TEXT NOT NULL DEFAULT '',recipient TEXT NOT NULL DEFAULT '',escalated_at TEXT NOT NULL DEFAULT '',excluded_worker TEXT NOT NULL DEFAULT '',CHECK((state='open')=(resolved_at='')),CHECK((project_id='')=(recipient='')))`
 
 const jobCreatorEventIndex = `CREATE INDEX job_creator_event ON events(project_id,resource_id) WHERE event_type='job.created' AND revision=1`
 
@@ -224,15 +224,11 @@ var baselineSchema = []string{
 )`,
 	`CREATE TABLE job_progress(project_id TEXT NOT NULL,job_id TEXT NOT NULL,job_revision INTEGER NOT NULL CHECK(job_revision>=1),summary TEXT NOT NULL,next TEXT NOT NULL,blocker TEXT NOT NULL,evidence_json TEXT NOT NULL,PRIMARY KEY(project_id,job_id),FOREIGN KEY(project_id,job_id) REFERENCES jobs(project_id,id) ON DELETE CASCADE)`,
 	`CREATE TABLE job_progress_history(sequence INTEGER PRIMARY KEY AUTOINCREMENT,id TEXT NOT NULL UNIQUE,project_id TEXT NOT NULL,job_id TEXT NOT NULL,job_revision INTEGER NOT NULL CHECK(job_revision>=1),actor_id TEXT NOT NULL,worker_id TEXT NOT NULL,summary TEXT NOT NULL,next TEXT NOT NULL,blocker TEXT NOT NULL,evidence_json TEXT NOT NULL,created_at TEXT NOT NULL,FOREIGN KEY(project_id,job_id) REFERENCES jobs(project_id,id) ON DELETE CASCADE)`,
-	`CREATE TABLE job_blockers (
- project_id TEXT NOT NULL,
- job_id TEXT NOT NULL,
- blocker_job_id TEXT NOT NULL,
- PRIMARY KEY (project_id,job_id,blocker_job_id),
- CHECK (job_id <> blocker_job_id),
- FOREIGN KEY (project_id,job_id) REFERENCES jobs(project_id,id) ON DELETE CASCADE,
- FOREIGN KEY (project_id,blocker_job_id) REFERENCES jobs(project_id,id) ON DELETE CASCADE
-)`,
+	JobTypedBlockersSQL,
+	JobTypedBlockerTargetsSQL,
+	JobWaitClockSQL,
+	WorkerStartupSQL,
+	WorkerStartupDueSQL,
 	`CREATE TABLE worker_wake_locations (
  project_id TEXT NOT NULL,
  worker_id TEXT NOT NULL,
@@ -1002,7 +998,6 @@ var baselineSchema = []string{
 	`CREATE INDEX notes_project_worker_created ON notes(project_id,worker_id,created_at DESC,id DESC)`,
 	`CREATE INDEX notes_project_job_created ON notes(project_id,job_id,created_at DESC,id DESC)`,
 	`CREATE INDEX job_progress_history_project_job_sequence ON job_progress_history(project_id,job_id,sequence DESC)`,
-	`CREATE INDEX job_blockers_project_blocker ON job_blockers(project_id,blocker_job_id)`,
 	`CREATE INDEX jobs_project_worker_status_order ON jobs(project_id,worker_id,status,id)`,
 	`CREATE INDEX job_progress_history_retention ON job_progress_history(project_id,job_id,job_revision,COALESCE(unixepoch(substr(created_at,1,19)||substr(created_at,-(CASE WHEN substr(created_at,-1)='Z' THEN 1 ELSE 6 END))),253402300800) DESC,CAST(substr((CASE WHEN substr(created_at,20,1)='.' THEN substr(created_at,21,length(created_at)-20-(CASE WHEN substr(created_at,-1)='Z' THEN 1 ELSE 6 END)) ELSE '' END)||'000000000',1,9) AS INTEGER) DESC)`,
 	`CREATE INDEX project_map_entries_order ON project_map_entries(project_id,archived,id)`,
@@ -1258,9 +1253,9 @@ var baselineDomainVersions = map[string]int{
 	"history_collection":                1,
 	"inbox":                             7,
 	"inbox_attention":                   4,
-	"instance_health":                   6,
+	"instance_health":                   7,
 	"job_progress_retention":            1,
-	"jobs":                              14,
+	"jobs":                              15,
 	"managed_backup_publications":       1,
 	"managed_backup_unusable":           1,
 	"managed_backups":                   1,
@@ -1325,4 +1320,14 @@ var InstanceHealthJobBlockerStep = []string{
 	`CREATE UNIQUE INDEX instance_health_issues_open ON instance_health_issues(kind,subject) WHERE state='open'`,
 	`CREATE INDEX instance_health_issues_recent ON instance_health_issues(state,last_seen_at)`,
 	jobCreatorEventIndex,
+}
+
+// InstanceHealthJobAttentionStep adds the quiet work and launch condition kinds.
+var InstanceHealthJobAttentionStep = []string{
+	`ALTER TABLE instance_health_issues RENAME TO instance_health_issues_v6`,
+	instanceHealthIssuesTable,
+	`INSERT INTO instance_health_issues SELECT * FROM instance_health_issues_v6`,
+	`DROP TABLE instance_health_issues_v6`,
+	`CREATE UNIQUE INDEX instance_health_issues_open ON instance_health_issues(kind,subject) WHERE state='open'`,
+	`CREATE INDEX instance_health_issues_recent ON instance_health_issues(state,last_seen_at)`,
 }

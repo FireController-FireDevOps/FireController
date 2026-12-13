@@ -198,7 +198,7 @@ func TestReadyEventsOnlyForActiveAssignedJobs(t *testing.T) {
 
 	blocker := create("create-blocker", map[string]any{"title": "First"})
 	dependent := create("create-dependent", map[string]any{"title": "Then", "status": "parked"})
-	edit(first, "block", dependent, 1, map[string]any{"blocked_by": []string{blocker}, "worker_id": second, "status": "active"})
+	edit(first, "block", dependent, 1, map[string]any{"add_blocker": map[string]any{"kind": "job", "job_id": blocker}, "worker_id": second, "status": "active"})
 	want("assigned while blocked", go1, go2, go3)
 	edit(first, "finish", blocker, 1, map[string]any{"status": "completed"})
 	want("released by its last blocker", go1, go2, go3, dependent+"@3->"+second)

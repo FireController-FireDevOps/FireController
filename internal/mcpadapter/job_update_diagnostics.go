@@ -20,11 +20,11 @@ func invalidJobUpdatePatch(fields map[string]json.RawMessage) *Diagnostic {
 	}
 	for name := range fields {
 		switch name {
-		case "expected_revision", "title", "brief", "worker_id", "status", "progress":
-		case "summary", "next", "blocker", "evidence":
+		case "expected_revision", "title", "brief", "worker_id", "status", "progress", "add_blocker", "clear_blocker", "quiet_timeout_seconds":
+		case "summary", "next", "evidence":
 			return jobUpdateDiagnostic("progress."+name, "Put this member inside the progress object, not at the top level.")
 		default:
-			return jobUpdateDiagnostic("job_update", "Only title, brief, worker_id, status and progress are editable; progress contains summary, next, blocker and evidence.")
+			return jobUpdateDiagnostic("job_update", "Use declared job fields. Manage typed waits with add_blocker or clear_blocker.")
 		}
 	}
 	for _, rule := range []struct {
@@ -66,18 +66,18 @@ func invalidJobUpdatePatch(fields map[string]json.RawMessage) *Diagnostic {
 	if raw, present := fields["progress"]; present {
 		var progress map[string]json.RawMessage
 		if json.Unmarshal(raw, &progress) != nil || len(progress) == 0 {
-			return jobUpdateDiagnostic("progress", "Use a nonempty object containing only the changed summary, next, blocker or evidence members.")
+			return jobUpdateDiagnostic("progress", "Use a nonempty object containing only the changed summary, next or evidence members.")
 		}
 		total := 0
 		for name := range progress {
-			if name != "summary" && name != "next" && name != "blocker" && name != "evidence" {
-				return jobUpdateDiagnostic("progress", "Only summary, next, blocker and evidence are supported; omit unchanged members.")
+			if name != "summary" && name != "next" && name != "evidence" {
+				return jobUpdateDiagnostic("progress", "Only summary, next and evidence are supported; omit unchanged members.")
 			}
 		}
 		for _, rule := range []struct {
 			name string
 			max  int
-		}{{"summary", 8 << 10}, {"next", 8 << 10}, {"blocker", 4 << 10}} {
+		}{{"summary", 8 << 10}, {"next", 8 << 10}} {
 			value, present := progress[rule.name]
 			if !present {
 				continue
@@ -87,9 +87,6 @@ func invalidJobUpdatePatch(fields map[string]json.RawMessage) *Diagnostic {
 				return jobUpdateDiagnostic("progress."+rule.name, "Use a string; an empty string clears this member.")
 			}
 			if len(text) > rule.max {
-				if rule.max == 4<<10 {
-					return jobUpdateDiagnostic("progress.blocker", "Use at most 4096 UTF-8 bytes.")
-				}
 				return jobUpdateDiagnostic("progress."+rule.name, "Use at most 8192 UTF-8 bytes.")
 			}
 			for _, r := range text {

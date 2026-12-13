@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/FireController-FireDevOps/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/jobblocker"
 )
 
 func jobHistoryUnavailable() error {
@@ -33,13 +34,41 @@ func validStoredJobHistory(item historyEntry, projectID, jobID string) bool {
 		if json.Unmarshal(raw, &nested) != nil {
 			return false
 		}
-		for _, name := range []string{"summary", "next", "blocker", "evidence"} {
+		for _, name := range []string{"summary", "next", "evidence"} {
 			value, ok := nested[name]
 			if !ok || strings.TrimSpace(string(value)) == "null" {
 				return false
 			}
 		}
 		delete(fields, "progress")
+	}
+	if raw, ok := fields["blockers"]; ok {
+		var blockers []jobblocker.Entry
+		if json.Unmarshal(raw, &blockers) != nil || len(blockers) > jobblocker.MaxEntries+1 {
+			return false
+		}
+		seen := map[string]bool{}
+		for _, blocker := range blockers {
+			if !blocker.Valid() || seen[blocker.ID] {
+				return false
+			}
+			seen[blocker.ID] = true
+		}
+		delete(fields, "blockers")
+	}
+	if raw, ok := fields["quiet_timeout_seconds"]; ok {
+		var timeout int
+		if json.Unmarshal(raw, &timeout) != nil || timeout < 0 || timeout > jobblocker.MaxQuietSeconds {
+			return false
+		}
+		delete(fields, "quiet_timeout_seconds")
+	}
+	if raw, ok := fields["cleared_blocker"]; ok {
+		var clear jobblocker.Resolution
+		if rejectNullFields(raw, &clear) != nil || !clear.Blocker.Valid() || clear.Outcome == "" {
+			return false
+		}
+		delete(fields, "cleared_blocker")
 	}
 	flat, err := json.Marshal(fields)
 	var state job

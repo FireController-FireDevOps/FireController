@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"regexp"
 	"strconv"
 
@@ -17,7 +18,9 @@ import (
 type StuckWork struct {
 	ProjectID   string `json:"project_id"`
 	ProjectName string `json:"project_name"`
-	PullNumber  int64  `json:"pull_number"`
+	PullNumber  int64  `json:"pull_number,omitempty"`
+	JobID       string `json:"job_id,omitempty"`
+	Kind        string `json:"kind,omitempty"`
 	Detail      string `json:"detail"`
 	Since       string `json:"since"`
 	Reminders   int    `json:"reminders"`
@@ -95,7 +98,41 @@ func readStuckWork(ctx context.Context, tx *sql.Tx) ([]StuckWork, error) {
 			out = append(out, w)
 		}
 	}
-	return out, nil
+	return appendStuckJobs(ctx, tx, out)
+}
+
+func appendStuckJobs(ctx context.Context, tx *sql.Tx, out []StuckWork) ([]StuckWork, error) {
+	rows, err := tx.QueryContext(ctx, `WITH waits AS (
+		SELECT kind,substr(subject,1,instr(subject,'/')-1) AS project,
+		       substr(subject,instr(subject,'/')+1) AS resource, first_seen_at,reminders,recipient
+		FROM instance_health_issues WHERE state='open' AND kind IN ('job_quiet','worker_startup_missing')
+	)
+	SELECT w.project,p.name,j.id,j.title,w.kind,w.first_seen_at,w.reminders,w.recipient=''
+	FROM waits w JOIN projects p ON p.id=w.project
+	LEFT JOIN worker_launches l ON l.project_id=w.project AND l.id=w.resource AND w.kind='worker_startup_missing'
+	JOIN jobs j ON j.project_id=w.project AND j.id=CASE WHEN w.kind='job_quiet' THEN w.resource ELSE l.job_id END
+	WHERE NOT EXISTS(SELECT 1 FROM project_archives a WHERE a.project_id=w.project)
+	ORDER BY w.first_seen_at,j.id LIMIT 50`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var work StuckWork
+		var title string
+		if err = rows.Scan(&work.ProjectID, &work.ProjectName, &work.JobID, &title,
+			&work.Kind, &work.Since, &work.Reminders, &work.Unowned); err != nil {
+			return nil, err
+		}
+		label := "No recent progress"
+		if work.Kind == workerStartupKind {
+			label = "Startup receipt missing"
+		}
+		work.Detail = fmt.Sprintf("%s · %s: %s.", work.ProjectName, title, label)
+		out = append(out, work)
+	}
+	return out, rows.Err()
+
 }
 
 type queuedPull struct {

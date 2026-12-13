@@ -156,6 +156,9 @@ func (e *Engine) observeLifecycle(ctx context.Context, target lifecycleTarget, s
 					return err
 				}
 				_, err = reviews.PublishSourceStatus(ctx, tx, core.Scope{ProjectID: target.project, PrincipalID: "service-lifecycle-sync"}, target.repository, pins, []reviews.SourceStatus{{Pull: display, Mergeability: mergeability, MergeStateStatus: mergeState, AutoMerge: sourceAutoMerge(pull), AutoMergeObserved: true}})
+				if err == nil {
+					err = e.settleObservedPullBlockers(ctx, tx, target, gen, display.State, "")
+				}
 				if err == nil && display.State == "open" {
 					retired, retireErr := e.retireMovedAutomatic(ctx, tx, target.project, target.number, pull.HeadSHA, observedAt)
 					if err = retireErr; retired > 0 {
@@ -198,6 +201,7 @@ func (e *Engine) observeLifecycle(ctx context.Context, target lifecycleTarget, s
 	// CI is less frequent than lifecycle reads. Same-comparison retained status
 	// is not refreshed by a cheap poll; a new head always requires fresh evidence.
 	collectCI := state == "open" && (target.forceCI || target.due.ciHead != head || target.due.ciBaseSHA != pull.BaseSHA || target.due.ciBaseRef != pull.BaseRef || !s.options.Now().Before(target.due.ci))
+	ciProof := ""
 	if collectCI {
 		// Retain an existing webhook alias on failed collection only for the same comparison.
 		if target.due.ciHead != head || target.due.ciBaseSHA != pull.BaseSHA || target.due.ciBaseRef != pull.BaseRef {
@@ -244,6 +248,9 @@ func (e *Engine) observeLifecycle(ctx context.Context, target lifecycleTarget, s
 				ciReason = "ci_unproven"
 			}
 			ciState = sourceCIQueueState(observation.State)
+			if observation.State == "satisfied" {
+				ciProof = jobBlockerCIProof(plan, observation)
+			}
 			if CIWaitingForRequiredWorkflow(observation) {
 				ciState, ciReason = "pending", "ci_required_check_awaiting_workflow"
 			}
@@ -291,6 +298,9 @@ func (e *Engine) observeLifecycle(ctx context.Context, target lifecycleTarget, s
 			}
 			_, err = reviews.PublishSourceStatus(ctx, tx, core.Scope{ProjectID: target.project, PrincipalID: "service-lifecycle-sync"}, target.repository, target.pins, []reviews.SourceStatus{{Pull: display, CIState: ciState, Mergeability: mergeability, MergeStateStatus: mergeState, AutoMerge: sourceAutoMerge(pull), AutoMergeObserved: true}})
 			if err != nil {
+				return err
+			}
+			if err = e.settleObservedPullBlockers(ctx, tx, target, gen, display.State, ciProof); err != nil {
 				return err
 			}
 			published = true
@@ -417,6 +427,15 @@ func (e *Engine) lifecycleBinding(ctx context.Context, tx *sql.Tx, target lifecy
 	cap, ok := e.capabilities[c.CapabilityID]
 	if !ok || repo != target.repository || cap.Fingerprint != target.fingerprint || !sameSourceConfiguration(c, target.configuration) {
 		return false, nil
+	}
+	if target.blockerOnly {
+		var live bool
+		err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM job_typed_blockers b
+		JOIN jobs j ON j.project_id=b.project_id AND j.id=b.job_id
+		WHERE b.project_id=? AND b.target_repository=? AND b.target_pull=? AND b.kind=? AND j.status<>'completed'
+		AND NOT EXISTS(SELECT 1 FROM project_archives a WHERE a.project_id=b.project_id))`,
+			target.project, target.repository, target.number, lifecycleBlockerKind(target.lane)).Scan(&live)
+		return live, err
 	}
 	var visible bool
 	if err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM review_current_pulls p WHERE p.project_id=? AND p.number=? AND NOT EXISTS(SELECT 1 FROM review_current_retired r WHERE r.project_id=p.project_id AND r.number=p.number))`, target.project, target.number).Scan(&visible); err != nil {

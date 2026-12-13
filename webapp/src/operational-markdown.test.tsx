@@ -38,6 +38,8 @@ function renderJob(brief: string) {
   const client = new QueryClient();
   const key = ['fc', 'connection_one', 'instance_one', 'project_one', ''] as const;
   const job: Job = {
+    blockers: [],
+    quiet_timeout_seconds: 0,
     id: 'job_one',
     project_id: 'project_one',
     title: 'Current job',

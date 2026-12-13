@@ -9,6 +9,7 @@ import (
 
 	"github.com/FireController-FireDevOps/FireController/internal/coordimportmodel"
 	"github.com/FireController-FireDevOps/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/jobblocker"
 )
 
 // PreparedJob is an explicitly selected historical snapshot. SourceRevision and
@@ -116,5 +117,30 @@ func InsertPreparedJob(ctx context.Context, tx *sql.Tx, projectID, jobID string,
 	if err := seedPreparedProgress(ctx, tx, current, checkpointIDs, item.Checkpoints); err != nil {
 		return err
 	}
-	return appendHistory(ctx, tx, core.Scope{PrincipalID: "imported-history"}, current)
+	p, _, err := readProgress(ctx, tx, projectID, jobID, current.Revision)
+	if err != nil {
+		return err
+	}
+	if strings.TrimSpace(p.Blocker) != "" && current.Status != "completed" {
+		if err = addJobBlocker(ctx, tx, current, nil, jobblocker.Input{Kind: jobblocker.Text, Text: p.Blocker}); err != nil {
+			return err
+		}
+		if current.Status == "active" {
+			current.Status = "blocked"
+			if _, err = tx.ExecContext(ctx, `UPDATE jobs SET status=? WHERE project_id=? AND id=?`, current.Status, projectID, jobID); err != nil {
+				return err
+			}
+		}
+	}
+	if p.Blocker != "" {
+		if _, err = tx.ExecContext(ctx, `UPDATE job_progress SET blocker='' WHERE project_id=? AND job_id=?`, projectID, jobID); err != nil {
+			return err
+		}
+		p.Blocker = ""
+	}
+	blockers, err := readBlockers(ctx, tx, projectID, jobID)
+	if err != nil {
+		return err
+	}
+	return appendBlockerHistory(ctx, tx, core.Scope{PrincipalID: "imported-history"}, current, p, blockers, 0, nil)
 }

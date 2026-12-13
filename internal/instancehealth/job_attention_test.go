@@ -1,0 +1,107 @@
+package instancehealth_test
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"net/http"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/FireController-FireDevOps/FireController/internal/backuphealth"
+	"github.com/FireController-FireDevOps/FireController/internal/client"
+	"github.com/FireController-FireDevOps/FireController/internal/instancehealth"
+	"github.com/FireController-FireDevOps/FireController/internal/jobs"
+	"github.com/FireController-FireDevOps/FireController/internal/workerspawn"
+)
+
+func TestJobQuietAndLaunchAttention(t *testing.T) {
+	f := setup(t)
+	jobs.Register(f.mux, f.store, jobs.WithBlockerCondition(instancehealth.UpdateJobBlocker))
+	project := "/api/v1/projects/" + f.other
+	creator := f.create(project+"/workers", map[string]any{"name": "Creator"})
+	launcher := f.create(project+"/workers", map[string]any{"name": "Launcher"})
+	require := func(method, path, token, worker string, input, out any, want int) {
+		t.Helper()
+		r := f.do(method, path, token, worker, input)
+		if r.Code != want || out != nil && json.Unmarshal(r.Body.Bytes(), out) != nil {
+			t.Fatalf("%s %s: %d, expected %d: %s", method, path, r.Code, want, r.Body.String())
+		}
+	}
+	const token = "synthetic-job-attention-worker-token"
+	f.grant(f.other, token, "read", "write")
+	health := "/api/v1/projects/" + f.home + "/health"
+	require(http.MethodPut, health+"/settings", f.admin, "", map[string]any{"operations_home_project_id": f.home, "operators": []string{f.operator}}, nil, 200)
+	var quiet, waiting client.JobReceipt
+	require(http.MethodPost, project+"/jobs", token, creator, map[string]any{"title": "Quiet example", "worker_id": launcher}, &quiet, 201)
+	require(http.MethodPost, project+"/jobs", token, creator, map[string]any{"title": "Waiting example", "worker_id": launcher}, &waiting, 201)
+	require(http.MethodPatch, project+"/jobs/"+quiet.ID, token, creator, map[string]any{"expected_revision": 1, "quiet_timeout_seconds": 1800}, nil, 200)
+	require(http.MethodPatch, project+"/jobs/"+waiting.ID, token, creator, map[string]any{"expected_revision": 1, "quiet_timeout_seconds": 1800, "add_blocker": map[string]any{"kind": "text", "text": "Waiting for a decision"}}, nil, 200)
+	var launch workerspawn.Receipt
+	require(http.MethodPost, project+"/workers/spawn", token, launcher, workerspawn.Request{Name: "Spawned", RoleBrief: "Run assigned work", Title: "Launch example", Brief: "Scope", Host: "fixture", Kind: "codex"}, &launch, 200)
+	start := time.Now().UTC()
+	now := start
+	m := instancehealth.New(f.store, instancehealth.Config{DataDir: f.dir, Now: func() time.Time { return now }, LocalBackup: func(context.Context, *sql.Tx) (backuphealth.LocalRecord, error) {
+		return backuphealth.LocalRecord{}, nil
+	}})
+	tick := func(age time.Duration) {
+		t.Helper()
+		now = start.Add(age)
+		if err := m.Check(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	active := func(owner, content string) int {
+		t.Helper()
+		count := 0
+		for _, body := range pending(t, f.store, owner) {
+			if strings.Contains(body, content) {
+				count++
+			}
+		}
+		return count
+	}
+	tick(9 * time.Minute)
+	if active(launcher, launch.JobID) != 0 {
+		t.Fatal("startup notice before deadline")
+	}
+	tick(11 * time.Minute)
+	if active(launcher, launch.JobID) != 1 || active(creator, launch.JobID) != 0 {
+		t.Fatal("startup notice not routed to launcher")
+	}
+	tick(31 * time.Minute)
+	if active(creator, quiet.ID) != 1 || active(creator, waiting.ID) != 0 {
+		t.Fatal("quiet notice was missed or a legitimate wait was flagged")
+	}
+	var list instancehealth.IssueList
+	require(http.MethodGet, health+"/issues?stuck_work=true", f.admin, "", nil, &list, 200)
+	if len(list.StuckWork) != 2 || active(f.operator, quiet.ID) != 0 || active(f.operator, launch.JobID) != 0 {
+		t.Fatalf("work conditions left the owner/stuck-work surfaces: %+v", list)
+	}
+	for _, issue := range list.Issues {
+		if issue.Kind == "job_quiet" || issue.Kind == "worker_startup_missing" {
+			t.Fatal("work condition entered fault list")
+		}
+	}
+	tick(92 * time.Minute)
+	var reminders int
+	if err := f.store.DB().QueryRow(`SELECT reminders FROM instance_health_issues WHERE kind='job_quiet' AND subject=?`, f.other+"/"+quiet.ID).Scan(&reminders); err != nil || reminders != 1 {
+		t.Fatalf("first quiet reminder = %d: %v", reminders, err)
+	}
+	startup := project + "/workers/launches/" + launch.LaunchID + "/startup-receipt"
+	require(http.MethodPost, startup, token, creator, struct{}{}, nil, 404)
+	require(http.MethodPost, startup, token, launch.WorkerID, struct{}{}, nil, 409)
+	require(http.MethodPut, project+"/workers/"+launch.WorkerID+"/wake-location", token, launch.WorkerID, map[string]any{"kind": "codex", "host": "fixture", "target": "thread-fixture"}, nil, 200)
+	require(http.MethodPost, startup, token, launch.WorkerID, struct{}{}, nil, 200)
+	require(http.MethodPatch, project+"/jobs/"+quiet.ID, token, creator, map[string]any{"expected_revision": 2, "status": "parked", "progress": map[string]any{"summary": "Resumed and handed over"}}, nil, 200)
+	tick(95 * time.Minute)
+	if active(launcher, launch.JobID) != 0 || active(creator, quiet.ID) != 0 {
+		t.Fatal("recovery left pending reminders")
+	}
+	list = instancehealth.IssueList{}
+	require(http.MethodGet, health+"/issues?stuck_work=true", f.admin, "", nil, &list, 200)
+	if len(list.StuckWork) > 0 {
+		t.Fatal("recovery left stuck work", list.StuckWork)
+	}
+}

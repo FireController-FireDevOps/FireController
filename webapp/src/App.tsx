@@ -73,6 +73,7 @@ import { HealthPage } from './health-page';
 import { DispatchHoldNotice } from './review-operator-settings';
 import type {
   ChecklistItem,
+  JobBlocker,
   JobIdentity,
   JobProgress,
   JobProgressEntry,
@@ -1978,6 +1979,7 @@ export function JobDetail() {
               </dl>
             </section>
             <JobWorkstreamPanel key={`workstream-${jobId}`} jobId={jobId} />
+            <JobBlockersContent blockers={job.blockers} />
             <JobProgressPanel
               key={jobId}
               jobId={jobId}
@@ -2126,6 +2128,33 @@ function JobChecklistHistory({
     </div>
   );
 }
+export function JobBlockersContent({ blockers }: { blockers: JobBlocker[] }) {
+  if (!blockers.length) return null;
+  return (
+    <section className="panel brief" aria-label="Job blockers">
+      <h3>Blockers</h3>
+      <ul>
+        {blockers.map((blocker) => (
+          <li key={blocker.id}>
+            {blocker.kind === 'job' && (
+              <>
+                Job <code>{blocker.job_id}</code> must complete
+              </>
+            )}
+            {blocker.kind === 'pr_merged' && <>PR #{blocker.pull_number} must merge</>}
+            {blocker.kind === 'ci' && <>Required CI for PR #{blocker.pull_number}</>}
+            {blocker.kind === 'person' && (
+              <>
+                Waiting for <code>{blocker.worker_id}</code> to answer
+              </>
+            )}
+            {blocker.text && <EditorialMarkdown>{blocker.text}</EditorialMarkdown>}
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+}
 export function JobProgressContent({ progress, status }: { progress: JobProgress; status?: JobIdentity['status'] }) {
   const parked = status === 'parked';
   return (
@@ -2136,10 +2165,10 @@ export function JobProgressContent({ progress, status }: { progress: JobProgress
       <div className="job-progress-field">
         <strong>Next:</strong> <EditorialMarkdown>{progress.next || 'None recorded.'}</EditorialMarkdown>
       </div>
-      {(!parked || progress.blocker) && (
+      {progress.blocker && (
         <div className="job-progress-field">
           <strong>{parked ? 'Parked reason:' : 'Blocker:'}</strong>{' '}
-          <EditorialMarkdown>{progress.blocker || 'None'}</EditorialMarkdown>
+          <EditorialMarkdown>{progress.blocker}</EditorialMarkdown>
         </div>
       )}
       <div>

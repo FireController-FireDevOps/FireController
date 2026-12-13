@@ -62,6 +62,42 @@ describe('health banner', () => {
     expect(text).toContain('10h 0m ago');
   });
 
+  it('shows quiet jobs and startup checks in stuck work without a fault banner', () => {
+    const since = new Date(Date.now() - 2 * 3600000).toISOString();
+    const list: HealthIssueList = {
+      visible: true,
+      operations_home_project_id: 'project_home',
+      operators_configured: true,
+      issues: [],
+      stuck_work: [
+        {
+          project_id: 'project_x',
+          project_name: 'Demo',
+          job_id: 'job_one',
+          kind: 'job_quiet',
+          detail: 'Demo · Ready daily report: No recent progress.',
+          since,
+          reminders: 1,
+        },
+        {
+          project_id: 'project_x',
+          project_name: 'Demo',
+          job_id: 'job_two',
+          kind: 'worker_startup_missing',
+          detail: 'Demo · Update help: Startup receipt missing.',
+          since,
+          reminders: 0,
+        },
+      ],
+    };
+    const html = renderToStaticMarkup(<HealthBannerView list={list} projectID="project_home" />);
+    expect(html).toContain('2 stuck work items');
+    expect(html).toContain('No recent progress.');
+    expect(html).toContain('Startup receipt missing.');
+    expect(html).not.toContain('instance health issue');
+    expect(html).not.toContain('job_one');
+  });
+
   it('keeps only an offsite backup label as subject', () => {
     expect(healthIssueLabel({ kind: 'backup_offsite', subject: 'b2' })).toBe('Offsite backup (b2)');
     expect(healthIssueLabel({ kind: 'wake_failed', subject: 'project_x/worker_y' })).toBe('Worker wake failed');

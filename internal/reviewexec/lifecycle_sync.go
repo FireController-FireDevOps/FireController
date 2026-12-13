@@ -170,6 +170,7 @@ type lifecycleSchedule struct {
 	options                      LifecycleSyncOptions
 }
 type lifecycleTarget struct {
+	blockerOnly        bool
 	cohortOwned        bool
 	ciPreparedBatch    bool
 	prepared           *lifecyclePrepared
@@ -390,21 +391,35 @@ func (e *Engine) claimLifecycleMember(ctx context.Context, readers map[string]Ta
 			continue
 		}
 		var numbers []int64
+		blockerOnly := map[int64]bool{}
+		applicable := map[int64]bool{}
 		err = e.readAdmission(ctx, func(ctx context.Context, tx *sql.Tx) error {
-			rows, err := tx.QueryContext(ctx, `SELECT c.number FROM json_each(?2) q
- JOIN review_current_pulls c ON c.project_id=?1 AND c.number=q.value
- WHERE NOT EXISTS (SELECT 1 FROM review_current_retired r WHERE r.project_id=c.project_id AND r.number=c.number)
- ORDER BY q.key`, p.id, encoded(p.config.Queue))
+			rows, err := tx.QueryContext(ctx, `WITH queued AS (
+	SELECT c.number,q.key FROM json_each(?2) q JOIN review_current_pulls c ON c.project_id=?1 AND c.number=q.value
+	WHERE NOT EXISTS (SELECT 1 FROM review_current_retired r WHERE r.project_id=c.project_id AND r.number=c.number)
+), waiting AS (
+	SELECT b.target_pull AS number,max(b.kind=?5) AS usable FROM job_typed_blockers b
+	JOIN jobs j ON j.project_id=b.project_id AND j.id=b.job_id
+	WHERE ?3 AND b.project_id=?1 AND b.target_repository=?4 AND b.kind IN ('pr_merged','ci') AND j.status<>'completed'
+	AND NOT EXISTS(SELECT 1 FROM project_archives a WHERE a.project_id=b.project_id)
+	GROUP BY b.target_pull
+)
+SELECT number,0 AS standalone,key,1 AS usable FROM queued
+UNION ALL SELECT number,1,number,usable FROM waiting WHERE number NOT IN (SELECT number FROM queued)
+ORDER BY standalone,key`, p.id, encoded(p.config.Queue), e.pullBlockerObserver != nil, p.repository, lifecycleBlockerKind(lane))
 			if err != nil {
 				return err
 			}
 			defer rows.Close()
 			for rows.Next() {
-				var n int64
-				if err = rows.Scan(&n); err != nil {
+				var n, order int64
+				var standalone, usable bool
+				if err = rows.Scan(&n, &standalone, &order, &usable); err != nil {
 					return err
 				}
 				numbers = append(numbers, n)
+				blockerOnly[n] = standalone
+				applicable[n] = usable
 			}
 			return rows.Err()
 		})
@@ -431,8 +446,11 @@ func (e *Engine) claimLifecycleMember(ctx context.Context, readers map[string]Ta
 		var ordinaryDue bool
 		for offset := range len(numbers) {
 			n := numbers[(start+offset)%len(numbers)]
+			if !applicable[n] {
+				continue
+			}
 			d := s.due[lifecycleKey{p.id, n}]
-			if owner != nil && (n == owner.number || lane == lifecycleEnrichment && !periodicCohortDue(d, now) || lane == lifecycleMetadata && !periodicMetadataDue(d, now)) {
+			if owner != nil && (blockerOnly[n] || n == owner.number || lane == lifecycleEnrichment && !periodicCohortDue(d, now) || lane == lifecycleMetadata && !periodicMetadataDue(d, now)) {
 				continue
 			}
 			next := d.next
@@ -476,17 +494,20 @@ func (e *Engine) claimLifecycleMember(ctx context.Context, readers map[string]Ta
 			return false
 		}
 		var frontierReady bool
-		err = e.readAdmission(ctx, func(ctx context.Context, tx *sql.Tx) error {
-			if err := pin(ctx, tx); err != nil || len(pins) == 0 || !checkFrontier {
+		err = nil
+		if !blockerOnly[number] {
+			err = e.readAdmission(ctx, func(ctx context.Context, tx *sql.Tx) error {
+				if err := pin(ctx, tx); err != nil || len(pins) == 0 || !checkFrontier {
+					return err
+				}
+				var err error
+				frontierReady, err = reviews.ExternalHostedFrontierReady(ctx, tx, p.id, p.repository, number)
+				if refuseFrontier(err) {
+					return nil
+				}
 				return err
-			}
-			var err error
-			frontierReady, err = reviews.ExternalHostedFrontierReady(ctx, tx, p.id, p.repository, number)
-			if refuseFrontier(err) {
-				return nil
-			}
-			return err
-		})
+			})
+		}
 		if err == nil && len(pins) > 0 && checkFrontier && !frontierReady && hostedRefusal == "" {
 			err = e.store.BackgroundWrite(ctx, func(ctx context.Context, tx *sql.Tx) error {
 				if err := pin(ctx, tx); err != nil || len(pins) == 0 {
@@ -519,7 +540,7 @@ func (e *Engine) claimLifecycleMember(ctx context.Context, readers map[string]Ta
 			return nil, err
 		}
 
-		if len(pins) == 0 {
+		if len(pins) == 0 && !blockerOnly[number] {
 			continue
 		}
 		s.mu.Lock()
@@ -529,7 +550,7 @@ func (e *Engine) claimLifecycleMember(ctx context.Context, readers map[string]Ta
 			s.mu.Unlock()
 			continue
 		}
-		if hinted && lane == lifecycleEnrichment && due.hints[lane].head != comparison.head {
+		if hinted && !blockerOnly[number] && lane == lifecycleEnrichment && due.hints[lane].head != comparison.head {
 			// The CI event selected an older stored head. Do not spend reads on
 			// a later comparison merely because that event was queued first.
 			key := lifecycleKey{p.id, number}
@@ -559,7 +580,7 @@ func (e *Engine) claimLifecycleMember(ctx context.Context, readers map[string]Ta
 			s.watchTurn = true
 		}
 		s.mu.Unlock()
-		return &lifecycleTarget{project: p.id, account: account, repository: p.repository, repositoryName: p.repositoryName, number: number, configuration: p.config, fingerprint: cap.Fingerprint, hostedRefusal: hostedRefusal, pins: pins, reader: readers[p.config.CapabilityID], due: due, lane: lane, comparison: comparison, wakeComparison: lifecycleComparison{head: due.head, baseSHA: due.baseSHA, baseRef: due.baseRef}, hintGeneration: generation, forceCI: hinted && lane == lifecycleEnrichment, ciOnly: hinted && lane == lifecycleEnrichment && !ordinaryDue}, nil
+		return &lifecycleTarget{blockerOnly: blockerOnly[number], project: p.id, account: account, repository: p.repository, repositoryName: p.repositoryName, number: number, configuration: p.config, fingerprint: cap.Fingerprint, hostedRefusal: hostedRefusal, pins: pins, reader: readers[p.config.CapabilityID], due: due, lane: lane, comparison: comparison, wakeComparison: lifecycleComparison{head: due.head, baseSHA: due.baseSHA, baseRef: due.baseRef}, hintGeneration: generation, forceCI: hinted && lane == lifecycleEnrichment, ciOnly: hinted && lane == lifecycleEnrichment && !ordinaryDue}, nil
 	}
 	if owner == nil && lane == lifecycleEnrichment && !watchFirst {
 		target, err := e.claimCIWatch(ctx, readers, s)

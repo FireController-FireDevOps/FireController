@@ -7,11 +7,14 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/FireController-FireDevOps/FireController/internal/apiroutes"
 	"github.com/FireController-FireDevOps/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/opvars"
+	"github.com/FireController-FireDevOps/FireController/internal/settingsmodel"
 	"github.com/FireController-FireDevOps/FireController/internal/workerspawn"
 )
 
@@ -45,6 +48,7 @@ const (
 func registerWorkerSpawn(mux apiroutes.Registrar, store *core.Store, config registration) {
 	const project = "/api/v1/projects/{project_id}"
 	apiroutes.Client(mux).HandleFunc("POST "+project+"/workers/spawn", spawnWorker(store, config))
+	apiroutes.Client(mux).HandleFunc("POST "+project+"/workers/launches/{launch_id}/startup-receipt", workerStartupReceipt(store))
 	host := apiroutes.Private(mux)
 	host.HandleFunc("GET "+project+"/wake/launches/next", nextWorkerLaunch(store))
 	host.HandleFunc("POST "+project+"/wake/launches/{launch_id}/claim", claimWorkerLaunch(store))
@@ -144,8 +148,21 @@ func provisionWorkerLaunch(ctx context.Context, tx *sql.Tx, instance string, sco
 	if err != nil {
 		return result, err
 	}
+	setting, err := opvars.ReadSetting(ctx, tx, scope.ProjectID, settingsmodel.WorkerLaunchDeadline)
+	if err != nil {
+		return result, err
+	}
+	deadlineSeconds, err := strconv.ParseInt(setting.Value, 10, 64)
+	if err != nil {
+		return result, err
+	}
+	now := time.Now().Unix()
 	if _, err := tx.ExecContext(ctx, `INSERT INTO worker_launches(project_id,id,instance_id,worker_id,job_id,host,kind,state,launch_json,created_unix)
-		VALUES(?,?,?,?,?,?,?,'pending',?,?)`, scope.ProjectID, result.LaunchID, instance, worker, assigned.ID, req.Host, req.Kind, string(payload), time.Now().Unix()); err != nil {
+		VALUES(?,?,?,?,?,?,?,'pending',?,?)`, scope.ProjectID, result.LaunchID, instance, worker, assigned.ID, req.Host, req.Kind, string(payload), now); err != nil {
+		return result, err
+	}
+	if _, err = tx.ExecContext(ctx, `INSERT INTO worker_startup_receipts(project_id,launch_id,launcher_worker_id,deadline_unix)
+		VALUES(?,?,?,?)`, scope.ProjectID, result.LaunchID, scope.WorkerID, now+deadlineSeconds); err != nil {
 		return result, err
 	}
 	return result, core.AppendEvent(ctx, tx, scope, core.WorkerLaunchQueuedEvent, result.LaunchID, 1, struct{}{})
@@ -159,9 +176,10 @@ func workerFirstMessage(scope core.Scope, result workerspawn.Receipt, req worker
 	msg := fmt.Sprintf(`You are the FireController worker %q (%s) in project %s. On every FireController MCP call, use project %q and as_worker %q. Other workers' connectors or configuration entries in this environment are not yours.
 
 1. Run doctor and read your role brief. Claim wakes for this chat with worker_wake_location_claim. Use kind %s, target %s, and host %q.
-2. Read job %s with job_read. Follow the assigned brief and record progress with job_update using the current revision and an explicit idempotency key.
-3. This chat opened in the project's main checkout. If the job requires repository edits, create your own worktree from inside this checkout and make the edits there.
-4. Complete the job when verified, or record what blocks it, then report the result`, req.Name, result.WorkerID, scope.ProjectID, scope.ProjectID, result.WorkerID, req.Kind, sessionVariable, result.Host, result.JobID)
+2. After claiming wakes, call worker_startup_receipt for launch %s with an explicit idempotency key.
+3. Read job %s with job_read. Follow the assigned brief and record progress with job_update using the current revision and an explicit idempotency key.
+4. This chat opened in the project's main checkout. If the job requires repository edits, create your own worktree from inside this checkout and make the edits there.
+5. Complete the job when verified, or record what blocks it, then report the result`, req.Name, result.WorkerID, scope.ProjectID, scope.ProjectID, result.WorkerID, req.Kind, sessionVariable, result.Host, result.LaunchID, result.JobID)
 	if scope.WorkerID != "" {
 		msg += fmt.Sprintf(" via inbox_send to the worker who spawned you (%s).", scope.WorkerID)
 	} else {

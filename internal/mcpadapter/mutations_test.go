@@ -397,7 +397,7 @@ func TestSettingsMCPReadsAndSetsBoundScope(t *testing.T) {
 	}
 	var catalog settingsmodel.Catalog
 	decodeResult(t, call(t, ordinary, "setting_list", map[string]any{}), &catalog)
-	if len(catalog.Settings) != 3 {
+	if len(catalog.Settings) != 5 {
 		t.Fatal(catalog)
 	}
 	reset := map[string]any{"key": key, "scope": "instance", "expected_revision": 1, "idempotency_key": "setting-reset"}

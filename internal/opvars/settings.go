@@ -81,7 +81,7 @@ func ReadSetting(ctx context.Context, tx *sql.Tx, project, key string) (settings
 func listSettingsHandler(store *core.Store) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if _, _, ok := readScope(store, w, r); ok {
-			respond(w, settingsmodel.Catalog{Settings: settingsmodel.ReviewSettings()}, nil)
+			respond(w, settingsmodel.Catalog{Settings: settingsmodel.Settings()}, nil)
 		}
 	}
 }

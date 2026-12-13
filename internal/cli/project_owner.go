@@ -33,7 +33,7 @@ type ownerManagementInvocation struct {
 
 func ownerManagementOperation(operation string) bool {
 	switch operation {
-	case "reviews operation-control", "reviews policy", "reviews policy-configure", "reviews execution-configure", "reviews attempt-settle", "reviews hosted-recover", "reviews hosted-release", "workers create", "workers spawn", "workers retirement", "workers retire", "credentials grant", "credentials revoke", "credentials update":
+	case "reviews operation-control", "reviews policy", "reviews policy-configure", "reviews execution-configure", "reviews attempt-settle", "reviews hosted-recover", "reviews hosted-release", "workers create", "workers spawn", "workers startup-receipt", "workers retirement", "workers retire", "credentials grant", "credentials revoke", "credentials update":
 		return true
 	}
 	return false
@@ -101,7 +101,7 @@ func parseOwnerManagement(operation string, args []string) (*ownerManagementInvo
 			return nil, false
 		}
 	}
-	idRequired := operation == "workers retire" || operation == "reviews attempt-settle" || operation == "reviews hosted-recover" || operation == "reviews hosted-release" || operation == "credentials revoke" || operation == "credentials update"
+	idRequired := operation == "workers startup-receipt" || operation == "workers retire" || operation == "reviews attempt-settle" || operation == "reviews hosted-recover" || operation == "reviews hosted-release" || operation == "credentials revoke" || operation == "credentials update"
 	if idRequired {
 		if len(positions) != 1 || !validResourceID(positions[0]) {
 			return nil, false
@@ -256,6 +256,8 @@ func executeOwnerManagement(ctx, parent context.Context, c *client.Client, in *o
 		v, err = c.RetireWorker(ctx, in.key, in.id)
 	case "workers spawn":
 		v, err = c.SpawnWorker(ctx, in.key, in.spawn)
+	case "workers startup-receipt":
+		v, err = c.WorkerStartupReceipt(ctx, in.key, in.id)
 	case "workers create":
 		v, err = c.CreateWorker(ctx, in.key, in.worker)
 	case "credentials grant":

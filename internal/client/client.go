@@ -844,7 +844,7 @@ func (c *Client) serviceError(data []byte, status int) (*Error, bool) {
 	case status == http.StatusBadRequest && result.Code == "empty_edit":
 		result.Message = "The edit changed no fields."
 		result.Action = "Supply at least one field to change."
-	case status == http.StatusBadRequest && result.Code == "invalid_blocked_by":
+	case status == http.StatusBadRequest && result.Code == "invalid_job_blocker":
 		result.Message = "The blocked-by list is invalid."
 		result.Action = "List at most 20 other existing job IDs in this project, without the job itself or a cycle."
 	case status == http.StatusGone && result.Code == "job_append_retired":

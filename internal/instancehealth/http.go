@@ -346,7 +346,7 @@ func readIssue(store *core.Store) http.HandlerFunc {
 			if _, err := visible(ctx, tx, scope); err != nil {
 				return err
 			}
-			issue, err = scanIssue(tx.QueryRowContext(ctx, `SELECT `+issueColumns+` FROM instance_health_issues WHERE id=? AND kind<>?`, id, jobBlockedKind))
+			issue, err = scanIssue(tx.QueryRowContext(ctx, `SELECT `+issueColumns+` FROM instance_health_issues WHERE id=? AND kind NOT IN (?,?,?)`, id, jobBlockedKind, jobQuietKind, workerStartupKind))
 			if errors.Is(err, sql.ErrNoRows) {
 				return core.Fail("not_found", "The health issue is unavailable.", 404)
 			}
@@ -387,7 +387,7 @@ func resolveIssue(store *core.Store) http.HandlerFunc {
 			if _, err := visible(ctx, tx, scope); err != nil {
 				return nil, err
 			}
-			issue, err := scanIssue(tx.QueryRowContext(ctx, `SELECT `+issueColumns+` FROM instance_health_issues WHERE id=? AND kind<>?`, id, jobBlockedKind))
+			issue, err := scanIssue(tx.QueryRowContext(ctx, `SELECT `+issueColumns+` FROM instance_health_issues WHERE id=? AND kind NOT IN (?,?,?)`, id, jobBlockedKind, jobQuietKind, workerStartupKind))
 			if errors.Is(err, sql.ErrNoRows) {
 				return nil, core.Fail("not_found", "The health issue is unavailable.", 404)
 			}

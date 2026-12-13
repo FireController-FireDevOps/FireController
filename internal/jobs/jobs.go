@@ -19,6 +19,7 @@ import (
 
 	"github.com/FireController-FireDevOps/FireController/internal/apiroutes"
 	"github.com/FireController-FireDevOps/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/jobblocker"
 )
 
 const (
@@ -132,13 +133,15 @@ type createRequest struct {
 }
 
 type editRequest struct {
-	ExpectedRevision int64          `json:"expected_revision"`
-	Progress         *progressPatch `json:"progress,omitempty"`
-	Title            *string        `json:"title"`
-	Brief            *string        `json:"brief"`
-	WorkerID         *string        `json:"worker_id"`
-	Status           *string        `json:"status"`
-	BlockedBy        *[]string      `json:"blocked_by,omitempty"`
+	ExpectedRevision    int64             `json:"expected_revision"`
+	Progress            *progressPatch    `json:"progress,omitempty"`
+	Title               *string           `json:"title"`
+	Brief               *string           `json:"brief"`
+	WorkerID            *string           `json:"worker_id"`
+	Status              *string           `json:"status"`
+	AddBlocker          *jobblocker.Input `json:"add_blocker,omitempty"`
+	ClearBlocker        *jobblocker.Clear `json:"clear_blocker,omitempty"`
+	QuietTimeoutSeconds *int              `json:"quiet_timeout_seconds,omitempty"`
 }
 
 type receipt struct {
@@ -336,7 +339,7 @@ func listJobs(store *core.Store) http.HandlerFunc {
 			query += ` ORDER BY id LIMIT ?`
 			args = append(args, limit+1)
 		}
-		query = `WITH selected AS (` + query + `) SELECT s.id,s.title,s.worker_id,s.status,s.revision,CASE WHEN typeof(p.summary)='text' AND length(CAST(p.summary AS BLOB))<=8192 THEN p.summary END,CASE WHEN typeof(p.blocker)='text' AND length(CAST(p.blocker AS BLOB))<=4096 THEN p.blocker END,p.job_revision FROM selected s LEFT JOIN job_progress p ON p.project_id=s.project_id AND p.job_id=s.id`
+		query = `WITH selected AS (` + query + `) SELECT s.id,s.title,s.worker_id,s.status,s.revision,CASE WHEN typeof(p.summary)='text' AND length(CAST(p.summary AS BLOB))<=8192 THEN p.summary END,` + blockerPreviewSQL("s.project_id", "s.id") + `,p.job_revision FROM selected s LEFT JOIN job_progress p ON p.project_id=s.project_id AND p.job_id=s.id`
 		if status == "open" {
 			query += ` ORDER BY s.status,s.id`
 		} else {
@@ -454,7 +457,11 @@ func editJob(store *core.Store, config registration) http.HandlerFunc {
 
 func applyJobEdit(ctx context.Context, tx *sql.Tx, scope core.Scope, jobID string, req editRequest, config registration) (receipt, error) {
 	// Existing receipts replay before this callback, including historical empty patches.
-	if p := req.Progress; p != nil && p.Summary == nil && p.Next == nil && p.Blocker == nil && p.Evidence == nil {
+	return applyJobChange(ctx, tx, scope, jobID, req, config, nil)
+}
+
+func applyJobChange(ctx context.Context, tx *sql.Tx, scope core.Scope, jobID string, req editRequest, config registration, resolution *jobblocker.Resolution) (receipt, error) {
+	if p := req.Progress; p != nil && p.Summary == nil && p.Next == nil && p.Evidence == nil {
 		return receipt{}, core.Fail("empty_edit", "progress must include at least one editable field", http.StatusBadRequest)
 	}
 	current, err := readJob(ctx, tx, scope.ProjectID, jobID)
@@ -485,33 +492,53 @@ func applyJobEdit(ctx context.Context, tx *sql.Tx, scope core.Scope, jobID strin
 	if req.Status != nil {
 		next.Status = *req.Status
 	}
-	blockersChanged := false
-	var blockers []string
-	if req.BlockedBy != nil {
-		if blockers, err = normalizeBlockers(ctx, tx, scope.ProjectID, jobID, *req.BlockedBy); err != nil {
+	before, err := readBlockers(ctx, tx, scope.ProjectID, jobID)
+	if err != nil {
+		return receipt{}, err
+	}
+	entries := before
+	switch {
+	case req.AddBlocker != nil:
+		if err = addJobBlocker(ctx, tx, next, before, *req.AddBlocker); err != nil {
 			return receipt{}, err
 		}
-		existing, err := readBlockers(ctx, tx, scope.ProjectID, jobID)
-		if err != nil {
+		if entries, err = readBlockers(ctx, tx, scope.ProjectID, jobID); err != nil {
 			return receipt{}, err
 		}
-		blockersChanged = !slices.Equal(existing, blockers)
-		if blockersChanged {
-			if err := replaceBlockers(ctx, tx, scope.ProjectID, jobID, blockers); err != nil {
+	case req.ClearBlocker != nil:
+		index := slices.IndexFunc(before, func(b jobblocker.Entry) bool { return b.ID == req.ClearBlocker.ID })
+		if index < 0 {
+			return receipt{}, core.Fail("not_found", "This job has no live blocker with that ID.", http.StatusNotFound)
+		}
+		if resolution == nil {
+			resolution, err = manualBlockerResolution(before[index], *req.ClearBlocker)
+			if err != nil {
 				return receipt{}, err
 			}
+		} else {
+			resolution.Blocker = before[index]
 		}
-	}
-	// An active job with an open blocker is shown as blocked.
-	if next.Status == "active" {
-		open, err := openBlockers(ctx, tx, scope.ProjectID, jobID)
-		if err != nil {
+		if _, err = tx.ExecContext(ctx, `DELETE FROM job_typed_blockers WHERE project_id=? AND job_id=? AND id=?`,
+			scope.ProjectID, jobID, req.ClearBlocker.ID); err != nil {
 			return receipt{}, err
 		}
-		if open > 0 {
-			next.Status = "blocked"
-		}
+		entries = slices.Delete(slices.Clone(before), index, index+1)
 	}
+	finalClear := len(before) > 0 && len(entries) == 0
+	if next.Status == "active" && len(entries) > 0 {
+		next.Status = "blocked"
+	} else if finalClear && req.Status == nil && next.Status == "blocked" {
+		next.Status = "active"
+	}
+	previousTimeout, err := readQuietTimeout(ctx, tx, scope.ProjectID, jobID)
+	if err != nil {
+		return receipt{}, err
+	}
+	timeout := previousTimeout
+	if req.QuietTimeoutSeconds != nil {
+		timeout = *req.QuietTimeoutSeconds
+	}
+	progressChanged := !reflect.DeepEqual(previousProgress, nextProgress)
 	if next.WorkerID != "" {
 		checkWorker := core.CheckWorker
 		if next.WorkerID != current.WorkerID || next.Status != "completed" {
@@ -521,7 +548,7 @@ func applyJobEdit(ctx context.Context, tx *sql.Tx, scope core.Scope, jobID strin
 			return receipt{}, err
 		}
 	}
-	if next == current && !blockersChanged && reflect.DeepEqual(previousProgress, nextProgress) {
+	if next == current && len(before) == len(entries) && !progressChanged && timeout == previousTimeout {
 		return receipt{ID: current.ID, Revision: current.Revision, Outcome: "unchanged"}, nil
 	}
 	if current.Revision == math.MaxInt64 {
@@ -549,12 +576,25 @@ func applyJobEdit(ctx context.Context, tx *sql.Tx, scope core.Scope, jobID strin
 		}
 		return receipt{}, revisionConflict(latest.Revision)
 	}
-	if !reflect.DeepEqual(previousProgress, nextProgress) {
+	if progressChanged {
 		if err := storeProgress(ctx, tx, next, nextProgress, core.NewID("job_progress"), scope.PrincipalID, scope.WorkerID, next.UpdatedAt); err != nil {
 			return receipt{}, err
 		}
 	}
-	if err := appendHistory(ctx, tx, scope, next); err != nil {
+	resetQuiet := next.Status == "active" && (progressChanged || finalClear || next.WorkerID != current.WorkerID || current.Status != "active")
+	if resetQuiet || timeout != previousTimeout {
+		quietSince := int64(0)
+		if resetQuiet {
+			quietSince = time.Now().Unix()
+		}
+		if _, err = tx.ExecContext(ctx, `INSERT INTO job_wait_clocks(project_id,job_id,quiet_since_unix,quiet_timeout_seconds)
+			VALUES(?,?,?,?) ON CONFLICT(project_id,job_id) DO UPDATE SET
+			quiet_since_unix=CASE WHEN excluded.quiet_since_unix>0 THEN excluded.quiet_since_unix ELSE job_wait_clocks.quiet_since_unix END,
+			quiet_timeout_seconds=excluded.quiet_timeout_seconds`, scope.ProjectID, jobID, quietSince, timeout); err != nil {
+			return receipt{}, err
+		}
+	}
+	if err := appendBlockerHistory(ctx, tx, scope, next, nextProgress, entries, timeout, resolution); err != nil {
 		return receipt{}, err
 	}
 	if err := core.AppendEvent(ctx, tx, scope, "job.updated", next.ID, next.Revision,
@@ -567,24 +607,22 @@ func applyJobEdit(ctx context.Context, tx *sql.Tx, scope core.Scope, jobID strin
 	if err := appendReadyEvent(ctx, tx, scope, current.WorkerID, current.Status, next); err != nil {
 		return receipt{}, err
 	}
+	if finalClear && next.Status == "active" {
+		if err := recordUnblockMessage(ctx, tx, scope, next, resolution); err != nil {
+			return receipt{}, err
+		}
+	}
 	if config.blockerCondition != nil {
-		hadBlocker := hasPersonBlocker(current, previousProgress)
-		hasBlocker := hasPersonBlocker(next, nextProgress)
-		explicitlyBlocked := req.Status != nil && *req.Status == "blocked" && current.Status != "blocked"
-		switch {
-		case hasBlocker && (strings.TrimSpace(previousProgress.Blocker) == "" || explicitlyBlocked):
-			if err := config.blockerCondition(ctx, tx, scope, next.ID, true); err != nil {
-				return receipt{}, err
-			}
-		case hadBlocker && !hasBlocker:
-			if err := config.blockerCondition(ctx, tx, scope, next.ID, false); err != nil {
+		hadWait, hasWait := hasOwnerWait(current, before), hasOwnerWait(next, entries)
+		if hadWait != hasWait {
+			if err := config.blockerCondition(ctx, tx, scope, next.ID, hasWait); err != nil {
 				return receipt{}, err
 			}
 		}
 	}
 	projection := config.publicProjection
 	if current.Status != "completed" && next.Status == "completed" {
-		if err := releaseDependents(ctx, tx, scope, next.ID, projection); err != nil {
+		if err := releaseDependents(ctx, tx, scope, next.ID, config); err != nil {
 			return receipt{}, err
 		}
 	}
@@ -594,11 +632,6 @@ func applyJobEdit(ctx context.Context, tx *sql.Tx, scope core.Scope, jobID strin
 		}
 	}
 	return receipt{ID: next.ID, Revision: next.Revision, Outcome: "updated"}, nil
-}
-
-// Parked jobs use the blocker field for their deferral reason.
-func hasPersonBlocker(item job, p progress) bool {
-	return (item.Status == "active" || item.Status == "blocked") && strings.TrimSpace(p.Blocker) != ""
 }
 
 func jobHistory(store *core.Store) http.HandlerFunc {
@@ -722,10 +755,17 @@ func appendHistory(ctx context.Context, tx *sql.Tx, scope core.Scope, item job) 
 	if err != nil {
 		return err
 	}
+	return appendBlockerHistory(ctx, tx, scope, item, p, nil, 0, nil)
+}
+
+func appendBlockerHistory(ctx context.Context, tx *sql.Tx, scope core.Scope, item job, p progress, entries []jobblocker.Entry, timeout int, resolution *jobblocker.Resolution) error {
 	state, err := json.Marshal(struct {
 		job
-		Progress progress `json:"progress"`
-	}{item, p})
+		Progress            progress               `json:"progress"`
+		Blockers            []jobblocker.Entry     `json:"blockers,omitempty"`
+		QuietTimeoutSeconds int                    `json:"quiet_timeout_seconds,omitempty"`
+		ClearedBlocker      *jobblocker.Resolution `json:"cleared_blocker,omitempty"`
+	}{item, p, entries, timeout, resolution})
 	if err != nil {
 		return core.Fail("internal_error", "could not record job history", http.StatusInternalServerError)
 	}
@@ -754,7 +794,7 @@ func validateEdit(req editRequest) error {
 	if req.ExpectedRevision < 1 {
 		return core.Fail("invalid_revision", "expected_revision must be at least 1", http.StatusBadRequest)
 	}
-	if req.Title == nil && req.Brief == nil && req.WorkerID == nil && req.Status == nil && req.Progress == nil && req.BlockedBy == nil {
+	if req.Title == nil && req.Brief == nil && req.WorkerID == nil && req.Status == nil && req.Progress == nil && req.AddBlocker == nil && req.ClearBlocker == nil && req.QuietTimeoutSeconds == nil {
 		return core.Fail("empty_edit", "at least one editable field is required", http.StatusBadRequest)
 	}
 	if req.Title != nil && (*req.Title == "" || len(*req.Title) > maxTitle) {
@@ -765,6 +805,13 @@ func validateEdit(req editRequest) error {
 	}
 	if req.Status != nil && !validStatuses[*req.Status] {
 		return core.Fail("invalid_status", "status is not supported", http.StatusBadRequest)
+	}
+	if req.AddBlocker != nil && (req.ClearBlocker != nil || !req.AddBlocker.Valid()) ||
+		req.ClearBlocker != nil && !req.ClearBlocker.Valid() {
+		return invalidBlocker("Supply one valid blocker to add or clear.")
+	}
+	if req.QuietTimeoutSeconds != nil && (*req.QuietTimeoutSeconds < 0 || *req.QuietTimeoutSeconds > jobblocker.MaxQuietSeconds) {
+		return invalidBlocker("Use quiet_timeout_seconds from 0 through 2592000.")
 	}
 	return nil
 }

@@ -16,6 +16,9 @@ const (
 	Off            = "off"
 	Hold           = "hold"
 
+	JobQuietTimeout      = Prefix + "jobs.quiet_timeout_seconds"
+	WorkerLaunchDeadline = Prefix + "workers.launch_deadline_seconds"
+
 	RoutineWakeIntervalPrefix = Prefix + "wake.routine_interval_seconds."
 	RoutineWakeDefaultSeconds = 900
 	RoutineWakeMaxSeconds     = 24 * 60 * 60
@@ -63,6 +66,16 @@ func ReviewSettings() []Descriptor {
 	return out
 }
 
+// Settings lists the finite registry. Worker-specific settings are looked up by key.
+func Settings() []Descriptor {
+	out := ReviewSettings()
+	for _, key := range []string{JobQuietTimeout, WorkerLaunchDeadline} {
+		setting, _ := Lookup(key)
+		out = append(out, setting)
+	}
+	return out
+}
+
 func (setting reviewDescriptor) descriptor() Descriptor {
 	return Descriptor{
 		Key: setting.key, Description: setting.description, Type: "enum", Default: setting.defaultValue,
@@ -78,6 +91,21 @@ func Lookup(key string) (Descriptor, bool) {
 		if setting.key == key {
 			return setting.descriptor(), true
 		}
+	}
+	var description, defaultValue, boundary string
+	switch key {
+	case JobQuietTimeout:
+		description, defaultValue, boundary = "Seconds before an active job without a blocker is quiet.", "7200", "before_quiet_work_check"
+	case WorkerLaunchDeadline:
+		description, defaultValue, boundary = "Seconds for a spawned worker to claim its wake and send its startup receipt.", "600", "before_worker_launch_queued"
+	}
+	if defaultValue != "" {
+		return Descriptor{
+			Key: key, Type: "integer", Description: description, Default: defaultValue, Values: []string{},
+			Scopes: []string{"instance", "project"}, ReadAuthority: "project_read",
+			WriteAuthority: map[string]string{"instance": "instance_admin", "project": "project_admin"},
+			Effect:         "live", EffectBoundary: boundary, MaxSeconds: 30 * 24 * 60 * 60,
+		}, true
 	}
 	worker, found := strings.CutPrefix(key, RoutineWakeIntervalPrefix)
 	id, validPrefix := strings.CutPrefix(worker, "worker_")
@@ -95,7 +123,7 @@ func Lookup(key string) (Descriptor, bool) {
 func (d Descriptor) ValidValue(value string) bool {
 	if d.MaxSeconds > 0 {
 		seconds, err := strconv.Atoi(value)
-		return err == nil && seconds >= 0 && seconds <= d.MaxSeconds && strconv.Itoa(seconds) == value
+		return err == nil && (seconds > 0 || seconds == 0 && d.WorkerID != "") && seconds <= d.MaxSeconds && strconv.Itoa(seconds) == value
 	}
 	return slices.Contains(d.Values, value)
 }

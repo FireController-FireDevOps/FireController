@@ -17,7 +17,7 @@ func TestJobStatusCLICompactSingleRead(t *testing.T) {
 	project := f.project(t, "status-cli")
 	worker := f.worker(t, project, "Builder")
 	job := f.call(t, "POST", "/api/v1/projects/"+project+"/jobs", f.admin, worker, map[string]any{"title": "Current task", "brief": "Private resume definition"})["id"].(string)
-	f.call(t, "PATCH", "/api/v1/projects/"+project+"/jobs/"+job, f.admin, worker, map[string]any{"expected_revision": 1, "progress": map[string]any{"summary": strings.Repeat("雪", 400), "next": "continue", "blocker": "waiting", "evidence": []string{"private-reference"}}})
+	f.call(t, "PATCH", "/api/v1/projects/"+project+"/jobs/"+job, f.admin, worker, map[string]any{"expected_revision": 1, "add_blocker": map[string]any{"kind": "text", "text": "waiting"}, "progress": map[string]any{"summary": strings.Repeat("雪", 400), "next": "continue", "evidence": []string{"private-reference"}}})
 	var reads atomic.Int64
 	service := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasPrefix(r.URL.Path, "/api/v1/projects/"+project+"/jobs/") {

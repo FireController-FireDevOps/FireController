@@ -40,7 +40,6 @@ func TestPrivateTextFilePermissionsDiagnosticBeforeProfileAndNetwork(t *testing.
 		{"--brief-file", []string{"jobs", "update", "job-1", "--expect-revision", "1", "--key", "original-key"}},
 		{"--progress-file", []string{"jobs", "update", "job-1", "--expect-revision", "1", "--key", "original-key"}},
 		{"--next-file", []string{"jobs", "update", "job-1", "--expect-revision", "1", "--key", "original-key"}},
-		{"--blocker-file", []string{"jobs", "update", "job-1", "--expect-revision", "1", "--key", "original-key"}},
 	} {
 		for _, mode := range []os.FileMode{0644, 0640, 0604, 0610, 0601, 0666} {
 			t.Run(spec.args[0]+"-"+spec.args[1]+"-"+spec.flag+fmt.Sprintf("-%04o", mode), func(t *testing.T) {

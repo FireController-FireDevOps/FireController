@@ -34,7 +34,6 @@ func TestPrivateTextFileAccessDiagnosticBeforeProfileAndNetwork(t *testing.T) {
 		{"--brief-file", []string{"jobs", "update", "job-1", "--expect-revision", "1", "--key", "PRIVATE_ORIGINAL_KEY"}},
 		{"--progress-file", []string{"jobs", "update", "job-1", "--expect-revision", "1", "--key", "PRIVATE_ORIGINAL_KEY"}},
 		{"--next-file", []string{"jobs", "update", "job-1", "--expect-revision", "1", "--key", "PRIVATE_ORIGINAL_KEY"}},
-		{"--blocker-file", []string{"jobs", "update", "job-1", "--expect-revision", "1", "--key", "PRIVATE_ORIGINAL_KEY"}},
 		{"--body-file", []string{"inbox", "send", "--to", "worker-1", "--key", "PRIVATE_ORIGINAL_KEY"}},
 	} {
 		for _, kind := range []string{"missing", "unreadable"} {

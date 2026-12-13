@@ -259,6 +259,7 @@ These rows cover classified Client, Private and Public registrations, including 
 | `POST /api/v1/projects/{project_id}/wake/launches/{launch_id}/claim` | private | manager | Native bearer only. |
 | `POST /api/v1/projects/{project_id}/wake/launches/{launch_id}/finish` | private | manager | Native bearer only. |
 | `POST /api/v1/projects/{project_id}/workers` | client | write | |
+| `POST /api/v1/projects/{project_id}/workers/launches/{launch_id}/startup-receipt` | client | write | |
 | `POST /api/v1/projects/{project_id}/workers/spawn` | client | write | |
 | `POST /api/v1/projects/{project_id}/workers/{worker_id}/rename` | private | write | |
 | `POST /api/v1/projects/{project_id}/workers/{worker_id}/restore` | client | write | |
@@ -499,6 +500,7 @@ Tools that call the service inherit native authorization. The MCP read-only anno
 | `worker_role_read` | read | |
 | `worker_role_replace` | write | |
 | `worker_spawn` | write | |
+| `worker_startup_receipt` | write | |
 | `worker_wake_location_claim` | write | |
 | `worker_wake_location_clear` | write | |
 | `worker_wake_location_read` | read | |

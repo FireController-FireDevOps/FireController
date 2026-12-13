@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link } from 'react-router';
-import { ApiError } from './api';
+import { ApiError, validSettingValue } from './api';
 import type { SettingDescriptor, SettingDetail, SettingScope } from './api';
 import { ActionNotice, useBrowserAction } from './browser-actions';
 import { Pager, ReadState, signalFor, usePaging, useWorkspace } from './workspace';
@@ -10,6 +10,8 @@ const hostedDispatch = 'settings.review.hosted_dispatch';
 const cliDispatch = 'settings.review.cli_dispatch';
 const labels: Record<string, string> = {
   'settings.review.auto_restack': 'Auto-restack',
+  'settings.jobs.quiet_timeout_seconds': 'Quiet job threshold',
+  'settings.workers.launch_deadline_seconds': 'Worker startup deadline',
   [hostedDispatch]: 'Hosted dispatch',
   [cliDispatch]: 'CLI dispatch',
 };
@@ -59,8 +61,8 @@ export function ReviewOperatorSettings() {
     staleTime: Infinity,
   });
   return (
-    <section className="panel operator-settings" aria-label="Review settings">
-      <h3>Review settings</h3>
+    <section className="panel operator-settings" aria-label="Operator settings">
+      <h3>Operator settings</h3>
       {session.api.browserCapabilities.can_edit_presentation && (!session.worker || session.worker.retired) && (
         <p className="field-note">
           Choose an active worker in <Link to={`${home}/inbox`}>Inbox</Link> to edit these settings.
@@ -136,7 +138,12 @@ function SettingControls({ detail, title, reload }: { detail: SettingDetail; tit
   return (
     <>
       <p>
-        Effective <strong>{detail.value}</strong> ({detail.scope}).
+        Effective{' '}
+        <strong>
+          {detail.value}
+          {detail.descriptor.type === 'integer' && ' seconds'}
+        </strong>{' '}
+        ({detail.scope}).
         {detail.scope !== 'default' && ` Default ${detail.descriptor.default}.`}
         {detail.vetoed && ' The instance setting overrides this project.'}
       </p>
@@ -148,20 +155,36 @@ function SettingControls({ detail, title, reload }: { detail: SettingDetail; tit
         <div className="recipient-actions">
           <label>
             Project value
-            <select
-              aria-label={`${title} project value`}
-              value={proposed.value}
-              disabled={action.locked}
-              onChange={(event) => setDraft({ value: event.target.value, revision: detail.project.revision })}
-            >
-              {detail.descriptor.values.map((value) => (
-                <option key={value}>{value}</option>
-              ))}
-            </select>
+            {detail.descriptor.type === 'integer' ? (
+              <input
+                aria-label={`${title} project value in seconds`}
+                type="number"
+                min={1}
+                max={detail.descriptor.max_seconds}
+                value={proposed.value}
+                disabled={action.locked}
+                onChange={(event) => setDraft({ value: event.target.value, revision: detail.project.revision })}
+              />
+            ) : (
+              <select
+                aria-label={`${title} project value`}
+                value={proposed.value}
+                disabled={action.locked}
+                onChange={(event) => setDraft({ value: event.target.value, revision: detail.project.revision })}
+              >
+                {detail.descriptor.values.map((value) => (
+                  <option key={value}>{value}</option>
+                ))}
+              </select>
+            )}
           </label>
           <button
             type="button"
-            disabled={action.locked || detail.project.value === proposed.value}
+            disabled={
+              action.locked ||
+              detail.project.value === proposed.value ||
+              !validSettingValue(detail.descriptor, proposed.value)
+            }
             onClick={() => void action.run({ worker, ...proposed })}
           >
             Save project value

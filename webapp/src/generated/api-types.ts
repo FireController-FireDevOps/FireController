@@ -97,10 +97,19 @@ export interface JobSummary {
   blocker_truncated: boolean;
 }
 
+export interface JobBlocker {
+  id: string;
+  kind: string;
+  job_id?: string;
+  pull_number?: number;
+  worker_id?: string;
+  text?: string;
+}
+
 export interface JobProgress {
   summary: string;
   next: string;
-  blocker: string;
+  blocker?: string;
   evidence: string[];
 }
 
@@ -136,7 +145,8 @@ export interface Job {
   progress: JobProgress;
   checklist: JobChecklistSummary;
   notes: NotePage;
-  blocked_by?: string[];
+  blockers: JobBlocker[];
+  quiet_timeout_seconds: number;
 }
 
 export interface JobPublicSummary {
@@ -1226,10 +1236,11 @@ export const apiShapes = {
   InboxItemAttention: { kind: 's', pull_number: '?i', lane: '?s', operation_id: '?s', evidence_id: '?s', inactive: '?b' },
   InboxPage: { items: '[]@InboxItem', cursor: '?s', has_more: 'b' },
   InboxSnapshot: { inbox: '@InboxPage', event_cursor: 's' },
-  Job: { id: 's', project_id: 's', title: 's', brief: 's', worker_id: 's', status: 's', revision: 'i', created_at: 's', updated_at: 's', progress: '@JobProgress', checklist: '@JobChecklistSummary', notes: '@NotePage', blocked_by: '?[]s' },
+  Job: { id: 's', project_id: 's', title: 's', brief: 's', worker_id: 's', status: 's', revision: 'i', created_at: 's', updated_at: 's', progress: '@JobProgress', checklist: '@JobChecklistSummary', notes: '@NotePage', blockers: '[]@JobBlocker', quiet_timeout_seconds: 'i' },
+  JobBlocker: { id: 's', kind: 's', job_id: '?s', pull_number: '?i', worker_id: '?s', text: '?s' },
   JobChecklist: { job_id: 's', job_revision: 'i', revision: 'i', items: '[]@ChecklistItem' },
   JobChecklistSummary: { revision: 'i', remaining: '[]@ChecklistItem', completed: 'i', total: 'i' },
-  JobProgress: { summary: 's', next: 's', blocker: 's', evidence: '[]s' },
+  JobProgress: { summary: 's', next: 's', blocker: '?s', evidence: '[]s' },
   JobProgressEntry: { id: 's', project_id: 's', job_id: 's', job_revision: 'i', sequence: 'i', actor_id: 's', worker_id: 's', progress: '@JobProgress', created_at: 's' },
   JobPublicSummary: { job_id: 's', job_revision: 'i', revision: 'i', title: 's', body: 's' },
   JobSummary: { id: 's', title: 's', worker_id: 's', status: 's', revision: 'i', progress_summary: 's', blocker: 's', progress_truncated: 'b', blocker_truncated: 'b' },
@@ -1351,6 +1362,7 @@ export interface ApiShapeTypes {
   InboxPage: InboxPage;
   InboxSnapshot: InboxSnapshot;
   Job: Job;
+  JobBlocker: JobBlocker;
   JobChecklist: JobChecklist;
   JobChecklistSummary: JobChecklistSummary;
   JobProgress: JobProgress;

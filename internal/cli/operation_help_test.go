@@ -285,7 +285,7 @@ func TestOperationHelpAdvertisedEditsReachExistingSemantics(t *testing.T) {
 	for _, edit := range [][]string{
 		{"--title", "A useful title"}, {"--brief", ""}, {"--worker", worker}, {"--worker", ""},
 		{"--status", "active"}, {"--status", "blocked"}, {"--status", "parked"}, {"--status", "completed"},
-		{"--progress", ""}, {"--next", ""}, {"--blocker", ""}, {"--evidence", ""},
+		{"--progress", ""}, {"--next", ""}, {"--evidence", ""},
 		{"--evidence", "first", "--evidence", "second"},
 	} {
 		args := append([]string{"jobs", "update", job, "--expect-revision", "2", "--key", "edit"}, edit...)

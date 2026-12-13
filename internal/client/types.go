@@ -1,6 +1,8 @@
 // Package client provides explicitly bound service calls.
 package client
 
+import "github.com/FireController-FireDevOps/FireController/internal/jobblocker"
+
 type Error struct {
 	Code           string `json:"code"`
 	Message        string `json:"message"`
@@ -21,14 +23,15 @@ type CreateJobRequest struct {
 }
 
 type UpdateJobRequest struct {
-	ExpectedRevision int64          `json:"expected_revision"`
-	Title            *string        `json:"title,omitempty"`
-	Brief            *string        `json:"brief,omitempty"`
-	WorkerID         *string        `json:"worker_id,omitempty"`
-	Status           *string        `json:"status,omitempty"`
-	Progress         *ProgressPatch `json:"progress,omitempty"`
-	// BlockedBy replaces the job ids that block this job; an empty list clears it.
-	BlockedBy *[]string `json:"blocked_by,omitempty"`
+	ExpectedRevision    int64             `json:"expected_revision"`
+	Title               *string           `json:"title,omitempty"`
+	Brief               *string           `json:"brief,omitempty"`
+	WorkerID            *string           `json:"worker_id,omitempty"`
+	Status              *string           `json:"status,omitempty"`
+	Progress            *ProgressPatch    `json:"progress,omitempty"`
+	AddBlocker          *jobblocker.Input `json:"add_blocker,omitempty"`
+	ClearBlocker        *jobblocker.Clear `json:"clear_blocker,omitempty"`
+	QuietTimeoutSeconds *int              `json:"quiet_timeout_seconds,omitempty"`
 }
 
 type SendMessageRequest struct {
@@ -93,35 +96,38 @@ type JobSummary struct {
 	BlockerTruncated  bool   `json:"blocker_truncated"`
 }
 type Job struct {
-	ID        string              `json:"id"`
-	ProjectID string              `json:"project_id"`
-	Title     string              `json:"title"`
-	Brief     string              `json:"brief"`
-	WorkerID  string              `json:"worker_id"`
-	Status    string              `json:"status"`
-	Revision  int64               `json:"revision"`
-	CreatedAt string              `json:"created_at"`
-	UpdatedAt string              `json:"updated_at"`
-	Progress  Progress            `json:"progress"`
-	Checklist JobChecklistSummary `json:"checklist"`
-	Notes     Page[NoteSummary]   `json:"notes"`
-	// BlockedBy lists job ids this job waits on; absent from older servers.
-	BlockedBy []string `json:"blocked_by,omitempty"`
+	ID                  string              `json:"id"`
+	ProjectID           string              `json:"project_id"`
+	Title               string              `json:"title"`
+	Brief               string              `json:"brief"`
+	WorkerID            string              `json:"worker_id"`
+	Status              string              `json:"status"`
+	Revision            int64               `json:"revision"`
+	CreatedAt           string              `json:"created_at"`
+	UpdatedAt           string              `json:"updated_at"`
+	Progress            Progress            `json:"progress"`
+	Checklist           JobChecklistSummary `json:"checklist"`
+	Notes               Page[NoteSummary]   `json:"notes"`
+	Blockers            []jobblocker.Entry  `json:"blockers"`
+	QuietTimeoutSeconds int                 `json:"quiet_timeout_seconds"`
 }
 
 // JobState is immutable job history. Older source states may lack progress;
 // that absence does not describe the current job.
 type JobState struct {
-	ID        string    `json:"id"`
-	ProjectID string    `json:"project_id"`
-	Title     string    `json:"title"`
-	Brief     string    `json:"brief"`
-	WorkerID  string    `json:"worker_id"`
-	Status    string    `json:"status"`
-	Revision  int64     `json:"revision"`
-	CreatedAt string    `json:"created_at"`
-	UpdatedAt string    `json:"updated_at"`
-	Progress  *Progress `json:"progress,omitempty"`
+	ID                  string                 `json:"id"`
+	ProjectID           string                 `json:"project_id"`
+	Title               string                 `json:"title"`
+	Brief               string                 `json:"brief"`
+	WorkerID            string                 `json:"worker_id"`
+	Status              string                 `json:"status"`
+	Revision            int64                  `json:"revision"`
+	CreatedAt           string                 `json:"created_at"`
+	UpdatedAt           string                 `json:"updated_at"`
+	Progress            *Progress              `json:"progress,omitempty"`
+	Blockers            []jobblocker.Entry     `json:"blockers,omitempty"`
+	QuietTimeoutSeconds int                    `json:"quiet_timeout_seconds,omitempty"`
+	ClearedBlocker      *jobblocker.Resolution `json:"cleared_blocker,omitempty"`
 }
 type JobHistoryEntry struct {
 	Revision  int64    `json:"revision"`

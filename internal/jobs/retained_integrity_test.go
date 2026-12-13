@@ -194,10 +194,10 @@ func TestRetainedBlockerValidationSeparatesMissingJobFromStorageFailure(t *testi
 	var blocker receipt
 	decodeResponse(t, create, &blocker)
 	attempt := func(key, id string) *testResponse {
-		r := a.call("PATCH", base, token, key, map[string]any{"expected_revision": 1, "blocked_by": []string{id}})
+		r := a.call("PATCH", base, token, key, map[string]any{"expected_revision": 1, "add_blocker": map[string]any{"kind": "job", "job_id": id}})
 		return &testResponse{r.Code, r.Body.String()}
 	}
-	if missing := attempt("blocked-by-missing", "missing-job"); missing.code != 400 || !strings.Contains(missing.body, "invalid_blocked_by") {
+	if missing := attempt("blocked-by-missing", "missing-job"); missing.code != 400 || !strings.Contains(missing.body, "invalid_job_blocker") {
 		t.Fatalf("missing blocker did not return a useful invalid-blocker error: %+v", missing)
 	}
 	// The synthetic retained SQLite row exists, but cannot be decoded by
@@ -206,7 +206,7 @@ func TestRetainedBlockerValidationSeparatesMissingJobFromStorageFailure(t *testi
 		t.Fatal(err)
 	}
 	before := contextState(t, a)
-	if invalid := attempt("blocked-by-damaged", blocker.ID); invalid.code != 500 || strings.Contains(invalid.body, "invalid_blocked_by") {
+	if invalid := attempt("blocked-by-damaged", blocker.ID); invalid.code != 500 || strings.Contains(invalid.body, "invalid_job_blocker") {
 		t.Fatalf("damaged blocker row did not report storage failure: %+v", invalid)
 	}
 	after := contextState(t, a)

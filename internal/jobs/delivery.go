@@ -255,7 +255,7 @@ func readDeliveryJobs(ctx context.Context, tx *sql.Tx, project, afterStatus, aft
 	query := `WITH candidates AS (` + strings.Join(branches, ` UNION ALL `) + `),
 		selected AS (SELECT id,status FROM candidates ORDER BY status,id LIMIT ?)
 		SELECT j.id,j.title,COALESCE(j.worker_id,''),COALESCE(w.name,''),j.status,j.revision,j.brief,j.updated_at,
-		p.job_revision,CASE WHEN typeof(p.summary)='text' AND length(CAST(p.summary AS BLOB))<=8192 THEN p.summary END,CASE WHEN typeof(p.next)='text' AND length(CAST(p.next AS BLOB))<=8192 THEN p.next END,CASE WHEN typeof(p.blocker)='text' AND length(CAST(p.blocker AS BLOB))<=4096 THEN p.blocker END,
+		p.job_revision,CASE WHEN typeof(p.summary)='text' AND length(CAST(p.summary AS BLOB))<=8192 THEN p.summary END,CASE WHEN typeof(p.next)='text' AND length(CAST(p.next AS BLOB))<=8192 THEN p.next END,` + blockerPreviewSQL("j.project_id", "j.id") + `,
 		l.revision,l.job_revision,l.items_json,l.created_at,
 		s.revision,s.title,s.body
 		FROM selected x JOIN jobs j ON j.project_id=? AND j.id=x.id

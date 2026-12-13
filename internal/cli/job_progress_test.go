@@ -39,13 +39,13 @@ func TestUnifiedJobCommandsPartialClearReplayAndExplicitArchive(t *testing.T) {
 	if json.Unmarshal([]byte(invoke("jobs", "read", job)), &current) != nil || current.Progress.Summary != "-- literal progress\n<text>" || current.Progress.Next != "Next" || current.Brief != "Standing brief" || current.Notes.Items == nil || current.Checklist.Remaining == nil {
 		t.Fatal("default detail not complete")
 	}
-	invoke("jobs", "update", job, "--expect-revision", "2", "--key", "clear-evidence", "--evidence=", "--blocker", "Blocked")
+	invoke("jobs", "update", job, "--expect-revision", "2", "--key", "clear-evidence", "--evidence=", "--add-blocker", `{"kind":"text","text":"Blocked"}`)
 	invoke("jobs", "update", job, "--expect-revision", "3", "--key", "clear-summary", "--progress=", "--next=")
-	if json.Unmarshal([]byte(invoke("jobs", "read", job)), &current) != nil || current.Progress.Summary != "" || current.Progress.Next != "" || current.Progress.Blocker != "Blocked" || len(current.Progress.Evidence) != 0 {
+	if json.Unmarshal([]byte(invoke("jobs", "read", job)), &current) != nil || current.Progress.Summary != "" || current.Progress.Next != "" || len(current.Blockers) != 1 || current.Blockers[0].Text != "Blocked" || len(current.Progress.Evidence) != 0 {
 		t.Fatal("partial clear lost omitted blocker")
 	}
 	var noop client.JobReceipt
-	if json.Unmarshal([]byte(invoke("jobs", "update", job, "--expect-revision", "4", "--key", "noop", "--blocker", "Blocked")), &noop) != nil || noop.Revision != 4 || noop.Outcome != "unchanged" {
+	if json.Unmarshal([]byte(invoke("jobs", "update", job, "--expect-revision", "4", "--key", "noop", "--next", "")), &noop) != nil || noop.Revision != 4 || noop.Outcome != "unchanged" {
 		t.Fatal("noop changed revision")
 	}
 	var history client.Page[client.ProgressHistoryEntry]
@@ -75,7 +75,7 @@ func TestUnifiedJobCommandsPartialClearReplayAndExplicitArchive(t *testing.T) {
 	if json.Unmarshal([]byte(invoke("jobs", "update", job, "--expect-revision", "4", "--key", "complete", "--status", "completed")), &closed) != nil || closed.Revision != 5 || closed.Outcome != "updated" {
 		t.Fatal("status-only guarded update did not return revised receipt", closed)
 	}
-	if json.Unmarshal([]byte(invoke("jobs", "read", job)), &current) != nil || current.Status != "completed" || current.Progress.Blocker != "Blocked" {
+	if json.Unmarshal([]byte(invoke("jobs", "read", job)), &current) != nil || current.Status != "completed" || len(current.Blockers) != 1 || current.Blockers[0].Text != "Blocked" {
 		t.Fatal("status-only update lost prior progress or did not complete", current)
 	}
 	if f.resolverHit.Load() != 1 {

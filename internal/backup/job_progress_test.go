@@ -15,8 +15,8 @@ func TestJobProgressBackupRoundTripPreservesIndependentHistory(t *testing.T) {
 	f.request(t, "PUT", base+"/checklist", map[string]any{"expected_job_revision": 2, "expected_revision": 0, "items": []map[string]any{{"id": "stable-one", "text": "Initial plan", "done": false}, {"id": "stable-two", "text": "Next plan", "done": true}}})
 	f.request(t, "PUT", base+"/checklist", map[string]any{"expected_job_revision": 2, "expected_revision": 1, "items": []map[string]any{{"id": "stable-two", "text": "Next plan", "done": false}}})
 	blocker := f.request(t, "POST", "/api/v1/projects/"+f.project+"/jobs", map[string]any{"title": "Retained prerequisite", "status": "active"})["id"].(string)
-	f.request(t, "PATCH", base, map[string]any{"expected_revision": 2, "blocked_by": []string{blocker}})
-	if edges := restoreRows(t, f.store.DB(), `SELECT 1 FROM job_blockers`); len(edges) != 1 {
+	f.request(t, "PATCH", base, map[string]any{"expected_revision": 2, "add_blocker": map[string]any{"kind": "job", "job_id": blocker}})
+	if edges := restoreRows(t, f.store.DB(), `SELECT 1 FROM job_typed_blockers`); len(edges) != 1 {
 		t.Fatal("round trip requires a real persisted dependency")
 	}
 	for _, table := range []string{"job_progress", "job_progress_history"} {
@@ -26,7 +26,7 @@ func TestJobProgressBackupRoundTripPreservesIndependentHistory(t *testing.T) {
 			t.Fatal("expected retained progress missing", table, err)
 		}
 	}
-	tables := []string{"jobs", "job_blockers", "job_history", "job_progress", "job_progress_history", "job_checkpoints", "job_updates", "job_checklists", "job_checklist_history", "events", "receipts"}
+	tables := []string{"jobs", "job_typed_blockers", "job_history", "job_progress", "job_progress_history", "job_checkpoints", "job_updates", "job_checklists", "job_checklist_history", "events", "receipts"}
 	original := map[string][][]any{}
 	for _, name := range tables {
 		original[name] = restoreRows(t, f.store.DB(), `SELECT * FROM `+name)

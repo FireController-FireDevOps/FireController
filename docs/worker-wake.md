@@ -37,6 +37,10 @@ The opted-in helper waits on the project queue for its hostname. If the server d
 
 The first message gives the new worker its exact project and worker selectors. It asks the chat to run `doctor`, read the role brief, claim wakes, read the job, track progress, create its own worktree from inside the checkout when editing the repository, complete verified work and report to the requesting worker. For a request without an acting worker the report goes to the project's contact role.
 
+The spawned worker claims its wake location and then sends a startup receipt using `worker_startup_receipt` or `fc workers startup-receipt LAUNCH_ID --key KEY`. The receipt must come from that worker and match its self-claimed runtime and launch host. The host's own launch result records whether the runtime acknowledged the chat. The worker's receipt proves the chat reached FireController.
+
+The deadline starts when the launch request is queued and defaults to ten minutes. The [typed launch setting](settings.md) applies to new requests. If the receipt is still missing at the next monitor check after the deadline, the launcher receives an inbox notice, with job creator or project contact as fallback. A valid late receipt, reassignment, or a stopped job clears the condition. See [stuck work](instance-health.md#stuck-work).
+
 ## Waking
 
 A wake helper on a machine watches the workers whose profiles it holds, through each worker's own [incoming-message stream](message-events.md#persistent-transport). On a message, or a job of that worker becoming ready to start (`job.ready`: active; see [message events](message-events.md)), it reads the worker's pause state and wake location. It wakes a `codex` or `claude` chat only when the host is its own machine, and a `routine` only when it holds that routine's token or lists it in `routine_runs` (run with the machine's Claude Code login; see `tools/wake/README.md`), so helpers on several machines never compete for one worker. A paused worker is not woken. The wake text asks the agent to read its inbox and assigned jobs. Quoted message previews are excerpts from the inbox. Delivery changes no message state.

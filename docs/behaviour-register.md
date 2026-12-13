@@ -26,7 +26,7 @@ Add an entry when Ben decides how something should behave. Keep it to: what the 
 
 ### B03 The health banner shows real faults only
 
-- **Rule:** the health list, banner and phone pushes show real faults. Agent work waits (owned conditions) stay off them. The one exception is an opt-in, non-critical "stuck work" line for an owned wait on a front-of-queue PR that has had at least 3 reminders.
+- **Rule:** the health list, banner and phone pushes show real faults. Agent work waits (owned conditions) stay off them. The opt-in, non-critical "stuck work" line includes eligible front-of-queue PR waits and overdue job or launch conditions.
 - **Why:** a banner full of normal waits hides the faults that need Ben.
 - **Origin:** a375cfd0 (11 Dec 2026).
 - **Pinned by:** `internal/instancehealth/instancehealth_test.go`: `TestFaultStopAlertsOnlyForRealFaults`, `TestBlockedReviewRemindsOnlyTheOwner`; `webapp/src/health-banner.test.tsx`: "shows front-of-queue stuck work as its own non-critical line, without health issues".
@@ -138,7 +138,7 @@ Add an entry when Ben decides how something should behave. Keep it to: what the 
 
 ### B19 A person-facing job blocker alerts the job creator
 
-- **Rule:** a newly recorded blocker on active or blocked work sends one inbox notice to the creator or, if the creator cannot be notified, the project contact. The worker who set the blocker is excluded. Dependency-only waits stay quiet. Repeated edits share the owned-condition schedule in B02. Clearing the blocker, parking or completing the job withdraws its pending notice.
+- **Rule:** a newly recorded person or text blocker on actionable work sends one inbox notice to the creator or, if the creator cannot be notified, the project contact. The worker who set the blocker is excluded. Dependency-only waits stay quiet. Repeated edits share the owned-condition schedule in B02. Clearing the last person-facing blocker, parking or completing the job withdraws its pending notice.
 - **Why:** a worker waiting for a decision can go idle while the person who can unblock it remains unaware.
 - **Origin:** Ben, 12 Dec 2026.
 - **Pinned by:** `internal/instancehealth/job_blocker_test.go`: `TestJobBlockerNotices`.
@@ -221,3 +221,9 @@ Add an entry when Ben decides how something should behave. Keep it to: what the 
 - **Why.** The gate follows review progress in the queue and the native CI result for the comparison GitHub may merge.
 - **Origin.** Ben, 13 Dec 2026.
 - **Pinned by.** `TestMergeGatePublishesOneStatusForSharedTestMerge` and `TestMergeGateJudgesOnlyTheFrontPROnItsOwn`.
+
+### Typed job waits and missing work
+
+- **Rule.** Typed blockers clear by identity. The last clear makes actionable work ready and sends one durable inbox notice. Overdue launch receipts and quiet jobs use owned notices and the separate stuck-work display.
+- **Origin.** Ben, 13 Dec 2026. Job dependencies originated in `c737523da`, creator notices in `3a8fdd6f9`, stuck-work visibility in `a375cfd00` and worker launches in `9a57d1a98`.
+- **Pinned by.** `TestJobBlockersBlockAndReleaseOnCompletion`, `TestPullBlockersFollowVerifiedPRFacts` and `TestJobQuietAndLaunchAttention`.

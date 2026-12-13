@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/FireController-FireDevOps/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/jobs"
 	"github.com/FireController-FireDevOps/FireController/internal/reviewexec"
 	"github.com/FireController-FireDevOps/FireController/internal/reviewprocess"
 	"github.com/FireController-FireDevOps/FireController/internal/reviewprovider"
@@ -56,6 +57,7 @@ func buildReviewExecution(store *core.Store, dataDir string, catalog reviewrunti
 	options = append(options, reviewexec.WithCLIExhaustionRecovery(recoveryStore))
 	// Successor PID 1 is not proof about the predecessor's CLI processes.
 	// Retained runner evidence, not the replacement topology, can free capacity.
+	options = append(options, reviewexec.WithPullBlockerObserver(jobs.ObservePullBlockers(refreshJobPublication)))
 	engine, err := reviewexec.New(store, capabilities, options...)
 	if err != nil {
 		return nil, nil, nil, err

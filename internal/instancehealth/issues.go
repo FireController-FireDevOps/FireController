@@ -193,6 +193,7 @@ func reconcile(ctx context.Context, tx *sql.Tx, now time.Time, findings []findin
 		return err
 	}
 	var verifiedIdle []string
+	var verifiedJobAttention []string
 	for _, f := range findings {
 		if !f.ok {
 			continue
@@ -202,6 +203,9 @@ func reconcile(ctx context.Context, tx *sql.Tx, now time.Time, findings []findin
 			present[o.subject] = true
 			if isReviewIdle(o.kind, o.subject) {
 				verifiedIdle = append(verifiedIdle, o.subject)
+			}
+			if o.kind == jobQuietKind || o.kind == workerStartupKind {
+				verifiedJobAttention = append(verifiedJobAttention, o.subject)
 			}
 			if err = observe(ctx, tx, ops, now, o); err != nil {
 				return err
@@ -227,7 +231,7 @@ func reconcile(ctx context.Context, tx *sql.Tx, now time.Time, findings []findin
 			}
 		}
 	}
-	return remind(ctx, tx, ops, now, verifiedIdle)
+	return remind(ctx, tx, ops, now, verifiedIdle, verifiedJobAttention)
 }
 
 func openIssues(ctx context.Context, tx *sql.Tx, kind string) ([]Issue, error) {
@@ -323,7 +327,7 @@ const (
 // operatorIssue excludes agent work waits from every operator surface: the
 // issue list and banner, operator notices and pushes. review_blocked is the
 // owned-condition kind; an owned row of any kind is excluded as well.
-const operatorIssue = `kind NOT IN ('review_blocked','job_blocked') AND recipient=''`
+const operatorIssue = `kind NOT IN ('review_blocked','job_blocked','job_quiet','worker_startup_missing') AND recipient=''`
 
 // retireOwnedEscalations migrates rows from the removed 24-hour escalation
 // (9c903ab6): an escalated owned condition drops back to a warning and its
@@ -354,7 +358,7 @@ func retireOwnedEscalations(ctx context.Context, tx *sql.Tx, ops operators, at s
 // notifyIssue sends an issue's open or reminder notice to whoever it is
 // currently for: its owner, or the operators.
 func notifyIssue(ctx context.Context, tx *sql.Tx, ops operators, issue Issue, key string, now time.Time) (bool, error) {
-	if issue.Kind == "review_blocked" && issue.Recipient == "" {
+	if issue.Recipient == "" && (issue.Kind == "review_blocked" || issue.Kind == jobQuietKind || issue.Kind == workerStartupKind) {
 		return false, nil // An unowned work wait is shown as stuck work only.
 	}
 	if issue.Recipient == "" {
@@ -381,6 +385,9 @@ func ownerNoticeBody(issue Issue, key string, now time.Time) string {
 	if key != "open" {
 		lead = fmt.Sprintf("FireController reminder: still blocked after %s.", duration(now.Sub(parse(issue.FirstSeenAt))))
 	}
+	if issue.Kind == jobQuietKind || issue.Kind == workerStartupKind {
+		return fmt.Sprintf("FireController: %s This notice repeats after one hour, then every four hours until the condition clears.", issue.Detail)
+	}
 	if issue.Kind == jobBlockedKind {
 		return fmt.Sprintf("%s %s FireController reminds you after one hour, then every four hours until the condition clears.", lead, issue.Detail)
 	}
@@ -388,8 +395,8 @@ func ownerNoticeBody(issue Issue, key string, now time.Time) string {
 }
 
 // remind sends due first notices, reminders and escalations.
-func remind(ctx context.Context, tx *sql.Tx, ops operators, now time.Time, verifiedIdle []string) error {
-	if err := remindOwners(ctx, tx, ops, now, verifiedIdle); err != nil {
+func remind(ctx context.Context, tx *sql.Tx, ops operators, now time.Time, verifiedIdle []string, verifiedJobAttention ...[]string) error {
+	if err := remindOwners(ctx, tx, ops, now, verifiedIdle, verifiedJobAttention...); err != nil {
 		return err
 	}
 	if len(ops.workers) == 0 {
@@ -431,7 +438,7 @@ func remind(ctx context.Context, tx *sql.Tx, ops operators, now time.Time, verif
 
 // remindOwners runs the owned-condition schedule. A reminder counter only
 // grows while its condition stays open, so each notice key is used once.
-func remindOwners(ctx context.Context, tx *sql.Tx, ops operators, now time.Time, verifiedIdle []string) error {
+func remindOwners(ctx context.Context, tx *sql.Tx, ops operators, now time.Time, verifiedIdle []string, verifiedJobAttention ...[]string) error {
 	// A bounded/uncertain monitor pass retains the row silently. Repeated
 	// notices require affirmative debt and owner proof from this very
 	// reconciliation, not merely an old open row.
@@ -439,12 +446,21 @@ func remindOwners(ctx context.Context, tx *sql.Tx, ops operators, now time.Time,
 	if err != nil {
 		return err
 	}
+	var verified []string
+	if len(verifiedJobAttention) > 0 {
+		verified = verifiedJobAttention[0]
+	}
+	jobKeys, err := json.Marshal(verified)
+	if err != nil {
+		return err
+	}
 	rows, err := tx.QueryContext(ctx, `SELECT `+issueColumns+` FROM instance_health_issues WHERE state='open' AND recipient<>'' AND (notified_at=''
  OR reminders=0 AND max(notified_at,last_reminder_at)<=? OR reminders>0 AND max(notified_at,last_reminder_at)<=?)
  AND (kind<>'job_blocked' OR NOT EXISTS(SELECT 1 FROM project_archives a WHERE a.project_id=instance_health_issues.project_id))
  AND (kind<>'review_blocked' OR subject NOT LIKE 'owner-idle PR #%'
- OR subject IN (SELECT value FROM json_each(?))) ORDER BY first_seen_at LIMIT 50`,
-		stamp(now.Add(-ownerFirstReminder)), stamp(now.Add(-ownerReminderEvery)), string(idleKeys))
+ OR subject IN (SELECT value FROM json_each(?)))
+ AND (kind NOT IN ('job_quiet','worker_startup_missing') OR subject IN (SELECT value FROM json_each(?))) ORDER BY first_seen_at LIMIT 50`,
+		stamp(now.Add(-ownerFirstReminder)), stamp(now.Add(-ownerReminderEvery)), string(idleKeys), string(jobKeys))
 	if err != nil {
 		return err
 	}

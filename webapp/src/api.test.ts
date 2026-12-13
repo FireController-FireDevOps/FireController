@@ -26,7 +26,9 @@ const job = {
   ...jobIdentity,
   project_id: 'project_one',
   brief: 'private brief',
-  progress: { summary: '', next: '', blocker: '', evidence: [] },
+  progress: { summary: '', next: '', evidence: [] },
+  blockers: [],
+  quiet_timeout_seconds: 0,
   checklist: { revision: 0, remaining: [], completed: 0, total: 0 },
   notes: { items: [], has_more: false },
   created_at: '2026-10-15T12:00:00Z',
@@ -1326,11 +1328,14 @@ describe('Api binding and bounded reads', () => {
       client.close();
     }
   });
-  it('accepts job details with native blocker IDs and older results without them', async () => {
+  it('accepts job details with typed blockers', async () => {
     setupLocation();
     const client = api();
     await connect(client);
-    for (const detail of [job, { ...job, blocked_by: [] }, { ...job, blocked_by: ['job_alpha', 'job_beta'] }]) {
+    for (const detail of [
+      job,
+      { ...job, blockers: [{ id: 'blocker_one', kind: 'job', job_id: 'job_alpha' }], quiet_timeout_seconds: 3600 },
+    ]) {
       vi.stubGlobal(
         'fetch',
         vi.fn(async () => json(detail)),
@@ -1339,7 +1344,7 @@ describe('Api binding and bounded reads', () => {
     }
     client.close();
   });
-  it.each([{ blocked_by: null }, { blocked_by: 'job_other' }, { blocked_by: [1] }])(
+  it.each([{ blockers: null }, { blockers: 'job_other' }, { blockers: [1] }, { quiet_timeout_seconds: '60' }])(
     'rejects invalid job detail fields %j',
     async (change) => {
       setupLocation();

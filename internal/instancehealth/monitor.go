@@ -67,8 +67,9 @@ type Config struct {
 
 // Monitor runs the periodic health detectors on one goroutine.
 type Monitor struct {
-	store  *core.Store
-	config Config
+	quietProject string
+	store        *core.Store
+	config       Config
 
 	mu                   sync.Mutex
 	unknownSince         map[string]time.Time
@@ -155,6 +156,11 @@ func (m *Monitor) Check(ctx context.Context) error {
 			blocked.keep[subject] = true
 		}
 		all := append([]finding{local, stuck, blocked, {kind: "unclean_restart", ok: true, resolveAfter: uncleanResolveAfter}}, findings...)
+		jobAttention, err := m.findJobAttention(ctx, tx, now)
+		if err != nil {
+			return err
+		}
+		all = append(all, jobAttention...)
 		if err = reconcile(ctx, tx, now, all); err != nil {
 			return err
 		}

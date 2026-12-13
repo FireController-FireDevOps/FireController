@@ -56,6 +56,11 @@ func ownerManagementHelp(operation string) (operationHelpResponse, bool) {
 			out.Semantics = append(out.Semantics, "Read-only preview reports exact counts and up to 20 IDs each for unfinished jobs, pending notes and messages to forward.")
 		}
 		out.Documentation = "docs/worker-retirement.md"
+	case "workers startup-receipt":
+		out.Usage += " LAUNCH_ID --key KEY"
+		out.Required = []string{"LAUNCH_ID", "--key KEY"}
+		out.Semantics = []string{"Confirm startup as the spawned worker after claiming this session's wake location on the launch host."}
+		out.Documentation = "docs/worker-wake.md#spawn-a-worker"
 	case "workers spawn":
 		out.Usage += " --key KEY --name NAME --role-brief TEXT --host HOST --kind codex|claude (--job JOB_ID --expect-revision N | --title TITLE --brief TEXT)"
 		out.Required = []string{"--key KEY", "--name NAME", "--role-brief TEXT or --role-brief-file PATH", "--host HOST", "--kind codex|claude", "--job JOB_ID and --expect-revision N, or --title TITLE and --brief TEXT (or --brief-file PATH)", "--permission-mode MODE (Claude Code only)"}

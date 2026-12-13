@@ -113,3 +113,18 @@ func (c *Client) FinishWorkerLaunch(ctx context.Context, id, key string, result 
 	}
 	return c.mutate(ctx, http.MethodPost, c.projectPath("wake", "launches", id, "finish"), key, result, http.StatusOK, &struct{}{})
 }
+
+// WorkerStartupReceipt confirms a caller's own wake-claimed launch.
+func (c *Client) WorkerStartupReceipt(ctx context.Context, key, launchID string) (JobReceipt, error) {
+	if !validMutationKey(key) || !validID(launchID) {
+		return JobReceipt{}, mutationValidation()
+	}
+	var result JobReceipt
+	if err := c.mutate(ctx, http.MethodPost, c.projectPath("workers", "launches", launchID, "startup-receipt"), key, struct{}{}, http.StatusOK, &result); err != nil {
+		return JobReceipt{}, err
+	}
+	if result.ID != launchID || result.Revision != 1 || result.Outcome != "updated" && result.Outcome != "unchanged" {
+		return JobReceipt{}, unknownMutation("invalid_response", "The startup receipt was invalid; retain the original request and key.", http.StatusOK)
+	}
+	return result, nil
+}

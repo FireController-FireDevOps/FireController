@@ -239,6 +239,7 @@ func TestDiscoveryAndLocalContextAcrossSDKProtocolVersions(t *testing.T) {
 			expected["review_subagent_record"], expected["review_subagent_read"], expected["review_subagent_update"] = true, true, true
 			expected["health_issues_list"], expected["health_issue_read"], expected["health_issue_resolve"] = true, true, true
 			expected["health_settings_read"], expected["health_settings_replace"], expected["health_test_push"], expected["health_issue_report"] = true, true, true, true
+			expected["worker_startup_receipt"] = true
 			for name := range managementDiscoveryContract {
 				expected[name] = true
 			}
@@ -257,7 +258,7 @@ func TestDiscoveryAndLocalContextAcrossSDKProtocolVersions(t *testing.T) {
 			writes["inbox_ack_batch"], writes["inbox_seen_batch"], writes["batch"] = true, true, true
 			writes["review_scheduling_configure"], writes["review_pull_scheduling_update"] = true, true
 			writes["note_create"], writes["note_update"] = true, true
-			writes["job_summary_set"] = true
+			writes["job_summary_set"], writes["worker_startup_receipt"] = true, true
 			for _, name := range []string{"item_upsert", "item_update", "item_links_change", "tracking_batch", "milestone_upsert", "milestone_update"} {
 				writes[name] = true
 			}

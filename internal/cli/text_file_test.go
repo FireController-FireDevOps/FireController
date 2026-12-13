@@ -51,25 +51,25 @@ func TestPrivateTextFilesPreserveBytesAndReplayAcrossInlineForms(t *testing.T) {
 	if len(items) != 1 || items[0].(map[string]any)["body"] != body {
 		t.Fatal("message bytes changed or replay duplicated")
 	}
-	progress, next, blocker := "  Working π\n", "\nNext step\t\n", "  Waiting\n"
+	progress, next := "  Working π\n", "\nNext step\t\n"
 	updatedBrief := brief + "\nMore details\n"
-	fileArgs := []string{"jobs", "update", job, "--expect-revision", "1", "--key", "edit-file", "--brief-file", privateTextFixture(t, updatedBrief), "--progress-file", privateTextFixture(t, progress), "--next-file", privateTextFixture(t, next), "--blocker-file", privateTextFixture(t, blocker)}
+	fileArgs := []string{"jobs", "update", job, "--expect-revision", "1", "--key", "edit-file", "--brief-file", privateTextFixture(t, updatedBrief), "--progress-file", privateTextFixture(t, progress), "--next-file", privateTextFixture(t, next)}
 	edit := mutationSuccess(t, profiles, "builder", fileArgs...)
-	inlineArgs := []string{"jobs", "update", job, "--expect-revision", "1", "--key", "edit-file", "--brief", updatedBrief, "--progress", progress, "--next", next, "--blocker", blocker}
+	inlineArgs := []string{"jobs", "update", job, "--expect-revision", "1", "--key", "edit-file", "--brief", updatedBrief, "--progress", progress, "--next", next}
 	replay := mutationSuccess(t, profiles, "builder", inlineArgs...)
 	if fmt.Sprint(edit) != fmt.Sprint(replay) {
 		t.Fatal("file/inline patch changed request identity")
 	}
 	code, out, err := mutationInvoke(t, profiles, "builder", "jobs", "read", job)
 	var current client.Job
-	if code != cli.ExitSuccess || err != "" || json.Unmarshal([]byte(out), &current) != nil || current.Brief != updatedBrief || current.Progress.Summary != progress || current.Progress.Next != next || current.Progress.Blocker != blocker {
+	if code != cli.ExitSuccess || err != "" || json.Unmarshal([]byte(out), &current) != nil || current.Brief != updatedBrief || current.Progress.Summary != progress || current.Progress.Next != next {
 		t.Fatalf("file patch lost bytes: %d %s %s", code, out, err)
 	}
 	empty := privateTextFixture(t, "")
-	mutationSuccess(t, profiles, "builder", "jobs", "update", job, "--expect-revision", "2", "--key", "clear-files", "--brief-file", empty, "--progress-file", empty, "--next-file", empty, "--blocker-file", empty)
+	mutationSuccess(t, profiles, "builder", "jobs", "update", job, "--expect-revision", "2", "--key", "clear-files", "--brief-file", empty, "--progress-file", empty, "--next-file", empty)
 	state := f.call(t, "GET", "/api/v1/projects/"+project+"/jobs/"+job, f.admin, "", nil)
 	p := state["progress"].(map[string]any)
-	if state["brief"] != "" || p["summary"] != "" || p["next"] != "" || p["blocker"] != "" {
+	if state["brief"] != "" || p["summary"] != "" || p["next"] != "" {
 		t.Fatal("empty files did not clear")
 	}
 	blank := mutationSuccess(t, profiles, "builder", "jobs", "create", "--title", "Empty brief", "--brief-file", empty, "--key", "empty-create")
@@ -96,7 +96,7 @@ func TestPrivateTextFilesRejectInvalidInputBeforeProfileAccess(t *testing.T) {
 		{"inbox", "send", "--to", "worker-1", "--body", "inline", "--body-file", missing, "--key", "k"},
 		{"jobs", "create", "--title", "Job", "--brief", "", "--brief-file", missing, "--key", "k"},
 	}
-	for _, flag := range []string{"brief", "progress", "next", "blocker"} {
+	for _, flag := range []string{"brief", "progress", "next"} {
 		cases = append(cases, []string{"jobs", "update", "job-1", "--expect-revision", "1", "--key", "k", "--" + flag, "", "--" + flag + "-file", missing})
 		cases = append(cases, []string{"jobs", "update", "job-1", "--expect-revision", "1", "--key", "k", "--" + flag + "-file", invalidUTF8})
 		cases = append(cases, []string{"jobs", "update", "job-1", "--expect-revision", "1", "--key", "k", "--" + flag + "-file", missing, "--" + flag + "-file", missing})
@@ -115,7 +115,7 @@ func TestPrivateTextFileBoundsAndFileTypes(t *testing.T) {
 	for _, spec := range []struct {
 		flag  string
 		limit int
-	}{{"body", 16 << 10}, {"brief", 32 << 10}, {"progress", 8 << 10}, {"next", 8 << 10}, {"blocker", 4 << 10}} {
+	}{{"body", 16 << 10}, {"brief", 32 << 10}, {"progress", 8 << 10}, {"next", 8 << 10}} {
 		for _, size := range []int{spec.limit, spec.limit + 1} {
 			file := privateTextFixture(t, strings.Repeat("x", size))
 			var args []string
@@ -139,12 +139,12 @@ func TestPrivateTextFileBoundsAndFileTypes(t *testing.T) {
 	}
 	// An empty file must not consume budget while the remaining inline fields
 	// exactly fill the combined limit.
-	code, _, err := run([]string{"jobs", "update", "job-1", "--expect-revision", "1", "--key", "k", "--progress", strings.Repeat("p", 8<<10), "--next", strings.Repeat("n", 8<<10), "--blocker-file", privateTextFixture(t, "")}, nil)
+	code, _, err := run([]string{"jobs", "update", "job-1", "--expect-revision", "1", "--key", "k", "--progress", strings.Repeat("p", 8<<10), "--next", strings.Repeat("n", 8<<10)}, nil)
 	if code != cli.ExitConfig {
 		t.Fatalf("valid empty file falsely consumed combined budget: %d %s", code, err)
 	}
 	// Partial progress still obeys the combined 16 KiB validator before connection.
-	failure(t, []string{"jobs", "update", "job-1", "--expect-revision", "1", "--key", "k", "--progress-file", privateTextFixture(t, strings.Repeat("p", 8<<10)), "--next-file", privateTextFixture(t, strings.Repeat("n", 8<<10)), "--blocker-file", privateTextFixture(t, "b")}, nil, cli.ExitUsage, "invalid_arguments")
+	failure(t, []string{"jobs", "update", "job-1", "--expect-revision", "1", "--key", "k", "--progress-file", privateTextFixture(t, strings.Repeat("p", 8<<10)), "--next-file", privateTextFixture(t, strings.Repeat("n", 8<<10)), "--evidence", "b"}, nil, cli.ExitUsage, "invalid_arguments")
 	good := privateTextFixture(t, "Private text")
 	paths := []string{t.TempDir()}
 	if runtime.GOOS != "windows" {

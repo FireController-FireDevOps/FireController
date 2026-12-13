@@ -232,6 +232,8 @@ export function withBrowserCookieLock<T>(
 
 export type SettingScope = 'instance' | 'project';
 export type SettingDescriptor = {
+  type?: 'enum' | 'integer';
+  max_seconds?: number;
   key: string;
   description: string;
   default: string;
@@ -461,7 +463,7 @@ function withQuery(path: string, query: URLSearchParams): string {
 }
 // A page that says it has more must carry the cursor to fetch it.
 function validSettingKey(value: unknown): value is string {
-  return typeof value === 'string' && /^settings\.review\.[a-z0-9_]{1,48}$/.test(value);
+  return typeof value === 'string' && /^settings\.(?:review|jobs|workers)\.[a-z0-9_]{1,48}$/.test(value);
 }
 
 function validSettingDescriptor(value: unknown): value is SettingDescriptor {
@@ -471,11 +473,27 @@ function validSettingDescriptor(value: unknown): value is SettingDescriptor {
     typeof value.description === 'string' &&
     typeof value.default === 'string' &&
     Array.isArray(value.values) &&
-    value.values.includes(value.default) &&
     value.values.every((option) => boundedText(option, 240)) &&
+    (value.type === 'integer'
+      ? value.values.length === 0 &&
+        typeof value.max_seconds === 'number' &&
+        Number.isSafeInteger(value.max_seconds) &&
+        value.max_seconds > 0 &&
+        validSettingSeconds(value.default, value.max_seconds)
+      : (value.type === undefined || value.type === 'enum') && value.values.includes(value.default)) &&
     Array.isArray(value.scopes) &&
     value.scopes.every((scope) => scope === 'instance' || scope === 'project')
   );
+}
+
+function validSettingSeconds(value: string, maximum: number) {
+  return /^[1-9][0-9]*$/.test(value) && Number(value) <= maximum;
+}
+
+export function validSettingValue(descriptor: SettingDescriptor, value: string) {
+  return descriptor.type === 'integer'
+    ? validSettingSeconds(value, descriptor.max_seconds ?? 0)
+    : descriptor.values.includes(value);
 }
 
 function settingRevision(value: unknown): value is number {
@@ -823,11 +841,12 @@ export interface HealthIssueList {
 export interface StuckWork {
   project_id: string;
   project_name: string;
-  pull_number: number;
+  pull_number?: number;
+  job_id?: string;
+  kind?: 'job_quiet' | 'worker_startup_missing';
   detail: string;
   since: string;
   reminders: number;
-  // No review owner: nobody is reminded, so it is listed at once.
   unowned?: boolean;
 }
 function healthIssueID(value: unknown): value is string {
@@ -868,7 +887,10 @@ function validHealthIssueList(value: unknown): value is HealthIssueList {
             Boolean(item) &&
             typeof work.project_id === 'string' &&
             typeof work.project_name === 'string' &&
-            typeof work.pull_number === 'number' &&
+            ((typeof work.pull_number === 'number' && work.pull_number > 0 && work.job_id === undefined) ||
+              (typeof work.job_id === 'string' &&
+                work.pull_number === undefined &&
+                (work.kind === 'job_quiet' || work.kind === 'worker_startup_missing'))) &&
             typeof work.detail === 'string' &&
             typeof work.since === 'string' &&
             typeof work.reminders === 'number' &&
@@ -1626,7 +1648,7 @@ export class Api {
       !id(worker) ||
       !validSettingDescriptor(descriptor) ||
       !descriptor.scopes.includes('project') ||
-      (value !== null && !descriptor.values.includes(value)) ||
+      (value !== null && !validSettingValue(descriptor, value)) ||
       !settingRevision(revision) ||
       revision >= Number.MAX_SAFE_INTEGER ||
       !mutationKey(mutation)
@@ -3307,14 +3329,14 @@ export class Api {
   }
 
   async setting(name: string, signal?: AbortSignal): Promise<SettingDetail> {
-    if (!validSettingKey(name)) throw new ApiError('invalid_request', 'Select a review setting.');
+    if (!validSettingKey(name)) throw new ApiError('invalid_request', 'Select an operator setting.');
     const value = await this.finiteGet(this.projectRoute(`settings/${encodeURIComponent(name)}`), signal);
     if (
       !record(value) ||
       !validSettingDescriptor(value.descriptor) ||
       value.descriptor.key !== name ||
-      !value.descriptor.values.includes(String(value.value)) ||
       typeof value.value !== 'string' ||
+      !validSettingValue(value.descriptor, value.value) ||
       (value.scope !== 'default' && value.scope !== 'instance' && value.scope !== 'project') ||
       typeof value.vetoed !== 'boolean' ||
       !validSettingScopeValue(value.instance) ||
@@ -3330,7 +3352,7 @@ export class Api {
     options: PageOptions,
     signal?: AbortSignal,
   ): Promise<Page<SettingRevision>> {
-    if (!validSettingKey(name)) throw new ApiError('invalid_request', 'Select a review setting.');
+    if (!validSettingKey(name)) throw new ApiError('invalid_request', 'Select an operator setting.');
     const query = pageOptions(options);
     query.set('scope', scope);
     const value = await this.finiteGet(

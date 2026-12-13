@@ -59,16 +59,31 @@ export function HealthBannerView({
 }
 
 function StuckWorkLine({ stuck }: { stuck: StuckWork[] }) {
+  const hasJobs = stuck.some((work) => work.job_id);
+  const count = stuck.length;
+  const label = hasJobs
+    ? `${count} stuck work ${count === 1 ? 'item' : 'items'}`
+    : count === 1
+      ? '1 PR has stuck work'
+      : `${count} PRs have stuck work`;
   return (
     <details className="health-banner stuck-work" role="status">
-      <summary>{stuck.length === 1 ? '1 PR has stuck work' : `${stuck.length} PRs have stuck work`}</summary>
+      <summary>{label}</summary>
       <ul>
         {stuck.map((work) => (
-          <li key={`${work.project_id}#${work.pull_number}`}>
+          <li key={`${work.project_id}/${work.kind ?? 'pr'}/${work.job_id ?? work.pull_number}`}>
             {work.detail}{' '}
             <span className="health-banner-meta">
-              Blocked since <RelativeTime value={work.since} />
-              {work.unowned ? '; no review owner to remind.' : `; owner reminded ${work.reminders}+ times.`}
+              {work.job_id ? 'Flagged' : 'Blocked since'} <RelativeTime value={work.since} />
+              {work.unowned
+                ? work.job_id
+                  ? '; no recipient available.'
+                  : '; no review owner to remind.'
+                : work.reminders > 0
+                  ? work.job_id
+                    ? `; ${work.reminders >= 3 ? '3+' : work.reminders} ${work.reminders === 1 ? 'reminder' : 'reminders'} sent.`
+                    : `; owner reminded ${work.reminders}+ times.`
+                  : ''}
             </span>
           </li>
         ))}

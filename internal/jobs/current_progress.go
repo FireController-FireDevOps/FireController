@@ -12,19 +12,19 @@ import (
 
 	"github.com/FireController-FireDevOps/FireController/internal/apiroutes"
 	"github.com/FireController-FireDevOps/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/jobblocker"
 	"github.com/FireController-FireDevOps/FireController/internal/strictjson"
 )
 
 type progress struct {
 	Summary  string   `json:"summary"`
 	Next     string   `json:"next"`
-	Blocker  string   `json:"blocker"`
+	Blocker  string   `json:"blocker,omitempty"`
 	Evidence []string `json:"evidence"`
 }
 type progressPatch struct {
 	Summary  *string   `json:"summary,omitempty"`
 	Next     *string   `json:"next,omitempty"`
-	Blocker  *string   `json:"blocker,omitempty"`
 	Evidence *[]string `json:"evidence,omitempty"`
 }
 
@@ -345,9 +345,6 @@ func applyProgressPatch(p progress, patch *progressPatch) progress {
 	if patch.Next != nil {
 		p.Next = *patch.Next
 	}
-	if patch.Blocker != nil {
-		p.Blocker = *patch.Blocker
-	}
 	if patch.Evidence != nil {
 		p.Evidence = append([]string{}, (*patch.Evidence)...)
 	}
@@ -362,10 +359,11 @@ type remainingChecklist struct {
 }
 type currentJob struct {
 	job
-	Progress  progress           `json:"progress"`
-	Checklist remainingChecklist `json:"checklist"`
-	Notes     notePage           `json:"notes"`
-	BlockedBy []string           `json:"blocked_by"`
+	Progress            progress           `json:"progress"`
+	Checklist           remainingChecklist `json:"checklist"`
+	Notes               notePage           `json:"notes"`
+	Blockers            []jobblocker.Entry `json:"blockers"`
+	QuietTimeoutSeconds int                `json:"quiet_timeout_seconds"`
 }
 
 func readCurrentJob(ctx context.Context, tx *sql.Tx, store *core.Store, scope core.Scope, id string) (currentJob, error) {
@@ -378,13 +376,17 @@ func readCurrentJob(ctx context.Context, tx *sql.Tx, store *core.Store, scope co
 	if !validContextJob(result.job) {
 		return result, contextUnavailable()
 	}
-	if result.BlockedBy, err = readBlockers(ctx, tx, scope.ProjectID, id); err != nil {
+	if result.Blockers, err = readBlockers(ctx, tx, scope.ProjectID, id); err != nil {
+		return result, err
+	}
+	if result.QuietTimeoutSeconds, err = readQuietTimeout(ctx, tx, scope.ProjectID, id); err != nil {
 		return result, err
 	}
 	result.Progress, _, err = readProgress(ctx, tx, scope.ProjectID, id, result.Revision)
 	if err != nil {
 		return result, err
 	}
+	result.Progress.Blocker = ""
 	revision, items, err := readChecklist(ctx, tx, scope.ProjectID, id)
 	if err != nil {
 		return result, err

@@ -535,15 +535,17 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) (exitCode
 	return 0
 }
 
+func refreshJobPublication(ctx context.Context, tx *sql.Tx, project, job string) error {
+	return publicsite.RefreshForJob(ctx, tx, project, job, reviews.PublicSiteReviewFacts)
+}
+
 // newDaemonRoutes is the shared production composition, also exercised without
 // listeners, background workers, provider credentials or provider calls in tests.
 func newDaemonRoutes(ctx context.Context, store *core.Store, execution *reviewexec.Engine, collection *historycollect.Engine, hook http.Handler, monitor *instancehealth.Monitor, options ...server.Option) *apiroutes.Recorder {
 	mux := apiroutes.New()
 	server.Register(mux, store, options...)
 	apiroutes.RegisterIndex(mux, store)
-	jobs.Register(mux, store, jobs.WithPublicProjection(func(ctx context.Context, tx *sql.Tx, project, job string) error {
-		return publicsite.RefreshForJob(ctx, tx, project, job, reviews.PublicSiteReviewFacts)
-	}), jobs.WithBlockerCondition(instancehealth.UpdateJobBlocker))
+	jobs.Register(mux, store, jobs.WithPublicProjection(refreshJobPublication), jobs.WithBlockerCondition(instancehealth.UpdateJobBlocker))
 	projectmap.Register(mux, store)
 	tracking.Register(mux, store)
 	presentation.Register(mux, store)

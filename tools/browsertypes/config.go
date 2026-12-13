@@ -50,10 +50,11 @@ var roots = []root{
 
 	// Jobs.
 	{TS: "JobSummary", Pkg: "internal/jobs", Go: "compactJob", Fields: map[string]string{"status": "JobStatus"}},
+	{TS: "JobBlocker", Pkg: "internal/jobblocker", Go: "Entry"},
 	{TS: "JobProgress", Pkg: "internal/jobs", Go: "progress"},
 	{TS: "JobProgressEntry", Pkg: "internal/jobs", Go: "progressEntry"},
 	{TS: "JobChecklistSummary", Pkg: "internal/jobs", Go: "remainingChecklist"},
-	{TS: "Job", Pkg: "internal/jobs", Go: "currentJob", Fields: map[string]string{"status": "JobStatus", "blocked_by": "?"}},
+	{TS: "Job", Pkg: "internal/jobs", Go: "currentJob", Fields: map[string]string{"status": "JobStatus"}},
 	{TS: "JobPublicSummary", Pkg: "internal/jobs", Go: "Summary"},
 	{TS: "Checkpoint", Pkg: "internal/jobs", Go: "fullCheckpoint"},
 	{TS: "LatestCheckpoint", Pkg: "internal/jobs", Go: "latestCheckpointResponse"},
