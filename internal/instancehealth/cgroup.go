@@ -5,6 +5,7 @@ import (
 	"os"
 	"path"
 	"runtime"
+	"slices"
 	"strings"
 )
 
@@ -21,7 +22,13 @@ func daemonCgroupDir() string {
 	if err != nil {
 		return ""
 	}
-	return resolveCgroupV2(string(membership), string(mounts))
+	return resolveCgroupV2(string(membership), string(mounts), func(file string) bool {
+		f, err := os.Open(file)
+		if err != nil {
+			return false
+		}
+		return f.Close() == nil
+	})
 }
 
 var mountInfoUnescape = strings.NewReplacer(`\040`, " ", `\011`, "\t", `\012`, "\n", `\134`, "\\")
@@ -30,7 +37,9 @@ func cleanCgroupPath(value string) bool {
 	return strings.HasPrefix(value, "/") && path.Clean(value) == value
 }
 
-func resolveCgroupV2(membership, mounts string) string {
+var cgroupMemoryFiles = [...]string{"memory.max", "memory.current", "memory.stat"}
+
+func resolveCgroupV2(membership, mounts string, canOpen func(string) bool) string {
 	group := ""
 	for _, line := range strings.Split(membership, "\n") {
 		if !strings.HasPrefix(line, "0::") {
@@ -88,7 +97,8 @@ func resolveCgroupV2(membership, mounts string) string {
 			mountsByPath[key] = mount.id
 		}
 	}
-	dir, bestRoot, device := "", "", ""
+	bestRoot, device := "", ""
+	var aliases []string
 	ambiguous := false
 	for _, mount := range mountsByID {
 		if !mount.unified || !cleanCgroupPath(mount.root) || !withinCgroupPath(group, mount.root) {
@@ -101,19 +111,32 @@ func resolveCgroupV2(membership, mounts string) string {
 		}
 		switch {
 		case len(mount.root) > len(bestRoot):
-			dir, bestRoot, device, ambiguous = candidate, mount.root, mount.device, false
+			bestRoot, device, ambiguous = mount.root, mount.device, false
+			aliases = append(aliases[:0], candidate)
 		case len(mount.root) == len(bestRoot):
 			if mount.root != bestRoot || mount.device != device {
 				ambiguous = true
-			} else if candidate < dir {
-				dir = candidate
+			} else {
+				aliases = append(aliases, candidate)
 			}
 		}
 	}
 	if ambiguous {
 		return ""
 	}
-	return dir
+	// Accessibility chooses only among equivalent visible aliases. It
+	// cannot disambiguate different devices or admit a less specific root.
+	slices.Sort(aliases)
+alias:
+	for _, dir := range aliases {
+		for _, file := range cgroupMemoryFiles {
+			if !canOpen(path.Join(dir, file)) {
+				continue alias
+			}
+		}
+		return dir
+	}
+	return ""
 }
 
 type cgroupMount struct {
@@ -160,7 +183,7 @@ func visibleCgroupMount(dir, want string, mounts map[mountPath]string) bool {
 	if current != want {
 		return false
 	}
-	for _, file := range []string{"memory.max", "memory.current", "memory.stat"} {
+	for _, file := range cgroupMemoryFiles {
 		if mount, ok := cross(current, path.Join(dir, file)); !ok || mount != current {
 			return false
 		}

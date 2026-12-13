@@ -1,6 +1,9 @@
 package instancehealth
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestResolveCgroupV2DaemonLayouts(t *testing.T) {
 	for _, fixture := range []struct {
@@ -42,8 +45,34 @@ func TestResolveCgroupV2DaemonLayouts(t *testing.T) {
 			"/sys/fs/cgroup"},
 	} {
 		t.Run(fixture.name, func(t *testing.T) {
-			if got := resolveCgroupV2(fixture.membership, fixture.mounts); got != fixture.want {
+			if got := resolveCgroupV2(fixture.membership, fixture.mounts, func(string) bool { return true }); got != fixture.want {
 				t.Fatalf("daemon cgroup = %q, want %q", got, fixture.want)
+			}
+		})
+	}
+}
+
+func TestResolveCgroupV2UsesReadableAliasWithoutChangingMountIdentity(t *testing.T) {
+	const membership = "0::/team/fcd\n"
+	const root = "22 22 0:20 / / rw - ext4 root rw\n"
+	const first = "30 22 0:27 /team /private/cgroup rw - cgroup2 cgroup rw\n"
+	const second = "31 22 0:27 /team /sys/fs/cgroup rw - cgroup2 cgroup rw\n"
+	const broad = "32 22 0:27 / /run/cgroup rw - cgroup2 cgroup rw\n"
+	const covered = "33 31 0:20 /fixture /sys/fs/cgroup/fcd/memory.stat ro - ext4 root ro\n"
+	for _, tc := range []struct {
+		name, mounts, want string
+	}{
+		{"readable equivalent", root + first + second + broad, "/sys/fs/cgroup/fcd"},
+		{"no less specific fallback", root + first + broad, ""},
+		{"refuse visible overmount", root + first + second + broad + covered, ""},
+		{"keep ambiguous devices", root + first + strings.Replace(second, "0:27", "0:28", 1) + broad, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			canOpen := func(filename string) bool {
+				return filename != "/private/cgroup/fcd/memory.stat"
+			}
+			if got := resolveCgroupV2(membership, tc.mounts, canOpen); got != tc.want {
+				t.Fatalf("daemon cgroup = %q, want %q", got, tc.want)
 			}
 		})
 	}
