@@ -309,6 +309,20 @@ func ValidateUninstalledSchema(ctx context.Context, q queryer) error {
 	if occupied {
 		return workerCreationInvalid()
 	}
+	return validateUninstalledMessageAllocator(ctx, q)
+}
+
+// The core events table supplies sqlite_sequence even before Inbox has been
+// installed. A clean Inbox first install has no allocator row of its own.
+func validateUninstalledMessageAllocator(ctx context.Context, q queryer) error {
+	var occupied bool
+	err := q.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM sqlite_sequence WHERE name='inbox_messages')").Scan(&occupied)
+	if err != nil {
+		return normalizeInboxSchemaReadError(err)
+	}
+	if occupied {
+		return workerCreationInvalid()
+	}
 	return nil
 }
 
@@ -507,6 +521,11 @@ func matchInboxDDL(actual, expected string) bool {
 }
 
 func initializeInboxBoundaries(ctx context.Context, conn *sql.Conn) error {
+	// The installer has only created empty tables; it has not inserted a
+	// message or otherwise taken ownership of an allocator row.
+	if err := validateUninstalledMessageAllocator(ctx, conn); err != nil {
+		return err
+	}
 	events, err := inboxEventHighWater(ctx, conn)
 	if err != nil {
 		return err

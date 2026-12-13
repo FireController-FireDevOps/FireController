@@ -90,3 +90,19 @@ func TestJobsSchemaInventoryAcceptsCleanAbsentAndCurrentJobs(t *testing.T) {
 		t.Fatal("current Jobs domain", err)
 	}
 }
+
+func TestAbsentJobsReservesAssignmentProvenanceNamesAcrossKinds(t *testing.T) {
+	ctx := t.Context()
+	s, err := core.Open(ctx, filepath.Join(t.TempDir(), "fresh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if err := validateJobsOwnedSchema(ctx, s.DB(), map[string]int{}); err != nil {
+		t.Fatal("clean absent Jobs domain", err)
+	}
+	if _, err := s.DB().ExecContext(ctx, "CREATE INDEX JOB_ASSIGNMENT_PROVENANCE_EVENT ON projects(id)"); err != nil {
+		t.Fatal(err)
+	}
+	backupCode(t, validateJobsOwnedSchema(ctx, s.DB(), map[string]int{}), "backup_invalid")
+}

@@ -319,11 +319,14 @@ func matchJobsDDL(actual, expected string) bool {
 }
 
 // ValidateUninstalledJobsSchema checks the same namespace reserved by current
-// startup, independent of the SQLite object's type or owning table.
+// startup for Jobs and its assignment provenance, independent of the SQLite
+// object's type or owning table.
 func ValidateUninstalledJobsSchema(ctx context.Context, q assignmentSchemaReader) error {
-	names := make([]any, 0, len(currentJobsSchema))
-	for _, object := range currentJobsSchema {
-		names = append(names, object.Name)
+	names := make([]any, 0, len(currentJobsSchema)+len(assignmentProvenanceSchema))
+	for _, objects := range [][]core.SchemaObject{currentJobsSchema, assignmentProvenanceSchema} {
+		for _, object := range objects {
+			names = append(names, object.Name)
+		}
 	}
 	placeholders := strings.TrimSuffix(strings.Repeat("?,", len(names)), ",")
 	var occupied bool
