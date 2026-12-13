@@ -20,3 +20,18 @@ func EnsureRolesSchema(ctx context.Context, store *core.Store) error {
 func ValidateRolesSchema(ctx context.Context, q queryer) error {
 	return core.ValidateSchemaObjects(ctx, q, RolesDomain, currentRolesSchema, matchInboxDDL)
 }
+
+// ValidateAbsentRolesSchema checks the same reserved names as first startup,
+// across all SQLite object kinds. It does not install or alter the domain.
+func ValidateAbsentRolesSchema(ctx context.Context, q queryer) error {
+	for _, object := range currentRolesSchema {
+		var occupied bool
+		if err := q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name=? COLLATE NOCASE)`, object.Name).Scan(&occupied); err != nil {
+			return err
+		}
+		if occupied {
+			return core.Fail("schema_invalid", "An unstamped project_roles schema already has storage objects.", 500)
+		}
+	}
+	return nil
+}
