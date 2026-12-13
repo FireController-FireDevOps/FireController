@@ -33,10 +33,11 @@ type ParsedReview struct {
 	CoverageLimits   []string `json:"coverage_limits,omitempty"`
 }
 
-// CLIUnreviewedFilesLimit is the retained marker for a CodeRabbit warning terminal.
+// Retained diagnostics for incomplete CodeRabbit CLI reviews.
 const (
-	CLIUnreviewedFilesLimit = "CodeRabbit reported unreviewed files."
-	CLIIdentityTimeoutLimit = "CodeRabbit provider identity verification timed out."
+	CLIUnreviewedFilesLimit    = "CodeRabbit reported unreviewed files."
+	CLIUnverifiedFindingsLimit = "CodeRabbit reported unverified findings."
+	CLIIdentityTimeoutLimit    = "CodeRabbit provider identity verification timed out."
 )
 
 // MaxFindingTitleBytes retains full provider titles under a bounded shared budget.
@@ -180,15 +181,22 @@ func parseCLIReview(capture []byte, exitCode int, expected CLIContext, bindWorks
 			}
 			if text["outcome"] == "completed_with_warnings" {
 				_, countPresent := fields["findings"]
-				var unreviewed int64
-				raw, unreviewedPresent := fields["unreviewedFileCount"]
 				if contexts != 1 || !contextValid || findingsBeforeContext ||
-					!countPresent || numbers["findings"] != int64(len(result.Findings)) ||
-					!unreviewedPresent || json.Unmarshal(raw, &unreviewed) != nil || unreviewed < 1 {
+					!countPresent || numbers["findings"] != int64(len(result.Findings)) {
+					return invalid()
+				}
+				if raw, present := fields["unreviewedFileCount"]; present {
+					var unreviewed int64
+					if json.Unmarshal(raw, &unreviewed) != nil || unreviewed < 1 {
+						return invalid()
+					}
+					result.CoverageLimits = []string{CLIUnreviewedFilesLimit}
+				} else if text["message"] == "Review completed with unverified findings" && len(files) > 0 {
+					result.CoverageLimits = []string{CLIUnverifiedFindingsLimit}
+				} else {
 					return invalid()
 				}
 				result.ReportedFindings, result.ReviewedFiles = numbers["findings"], files
-				result.CoverageLimits = []string{CLIUnreviewedFilesLimit}
 			}
 			if terminal == "completed" {
 				_, countPresent := fields["findings"]

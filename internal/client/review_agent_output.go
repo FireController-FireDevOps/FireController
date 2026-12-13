@@ -17,8 +17,7 @@ func AgentReviewRuns(value ReviewRuns) ReviewRunsOutput {
 	return ReviewRunsOutput{value.ProjectID, value.Revision, value.SnapshotID, value.Items, value.Cursor, value.HasMore}
 }
 
-// Scheduled observation owns this issued Hosted trigger. Preserve uncertainty
-// and every original identity; the caller need not escalate an ordinary gap.
+// AgentReviewOperationStatus adds CLI and MCP guidance to the original status.
 func AgentReviewOperationStatus(value ReviewOperationStatus) ReviewOperationStatusOutput {
 	if value.State == "held" && value.Reason == "external_hosted_pending" {
 		value.NextAction = "settle_external_hosted"
@@ -42,6 +41,14 @@ func AgentReviewOperationStatus(value ReviewOperationStatus) ReviewOperationStat
 		value.NextAction = "retry_later_with_new_request"
 	}
 	hint := agentReviewOperationDiagnostic(value.Channel, value.State, value.Reason)
+	if value.Channel == "cli" && value.State == "uncertain" && value.Stage == "uncertain" && value.NextAction == "contact_controller_owner" &&
+		value.AttemptID != "" && value.EvidenceID != "" && value.SettlementTarget != nil {
+		switch value.Reason {
+		case "capture_invalid", "coverage_incomplete", "execution_interrupted":
+			value.NextAction = "settle_attempt"
+			hint = &ReviewOperationDiagnostic{"The original CLI attempt has retained evidence and remains uncertain.", "Verify started=true and exited=true in the original private capture. Only after confirming exit, use review_attempt_settle with the settlement_target guards and external_action_stopped=true. Settlement earns no review credit."}
+		}
+	}
 	if attribution := hostedAttributionWindowDiagnostic(value.Channel, value.State, value.AttemptID, value.EvidenceID, value.Observer); attribution != nil {
 		hint = attribution
 		if value.Wait == nil && value.PendingEvidence == nil && (value.NextAction == "wait" || value.NextAction == "wait_for_observation") {
@@ -274,6 +281,9 @@ func agentReviewOperationDiagnostic(channel, state, reason string) *ReviewOperat
 	}
 	if channel == "hosted" && state == "active" && (reason == "trigger_recovered" || reason == "trigger_recorded" || reason == "trigger_posted") {
 		return &ReviewOperationDiagnostic{"The original Hosted review trigger was confirmed on GitHub. This proves delivery, not that CodeRabbit started or is still running. updated_at records a local state transition, not provider start or the last observation; pending observations need not change it.", "Keep the existing observer for this operation and use a bounded status wait while continuing other work. The service's driver/recovery path observes the same trigger without reposting. Use observer.last_check_at and observer.last_source_at for actual check freshness when available; observer.next_check_at is the current schedule, not an exact deadline or provider-start/finish ETA. Follow stage and evidence_id as results arrive; do not request another review, reset controls or infer a stuck provider from this reason's age alone."}
+	}
+	if channel == "cli" && state == "failed" && reason == "cli_provider_reported_unverified_findings" {
+		return &ReviewOperationDiagnostic{"CodeRabbit reported unverified findings. This review earned no round credit.", "Inspect the retained evidence and handle any findings. Retrying the same comparison requires an explicit authorized request."}
 	}
 	if channel == "cli" && state == "failed" && reason == "cli_provider_identity_timeout" {
 		return &ReviewOperationDiagnostic{"The CodeRabbit CLI started, then reported a provider identity verification timeout. No completed round was recorded.", "Check for an existing request on the current comparison before requesting another review."}

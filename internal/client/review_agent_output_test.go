@@ -30,6 +30,37 @@ func TestAgentOperationExplainsCLIProviderIdentityTimeout(t *testing.T) {
 	}
 }
 
+func TestAgentOperationCLISettlementRequiresRetainedEvidenceAndGuards(t *testing.T) {
+	warning := ReviewOperationStatus{Channel: "cli", State: "failed", Reason: "cli_provider_reported_unverified_findings", NextAction: "read_diagnostics"}
+	if out := AgentReviewOperationStatus(warning); out.ReviewOperationStatus != warning || out.Diagnostic == nil || !strings.Contains(out.Diagnostic.Explanation, "unverified findings") {
+		t.Fatal("terminal warning needs inspection without settlement", out)
+	}
+	base := ReviewOperationStatus{Channel: "cli", State: "uncertain", Stage: "uncertain", Reason: "capture_invalid",
+		AttemptID: "attempt", EvidenceID: "evidence", NextAction: "contact_controller_owner",
+		SettlementTarget: &ReviewSettlementTarget{AttemptRevision: 3, RepositoryID: 1, HeadSHA: strings.Repeat("a", 40)}}
+	for _, reason := range []string{"capture_invalid", "coverage_incomplete", "execution_interrupted"} {
+		status := base
+		status.Reason = reason
+		out := AgentReviewOperationStatus(status)
+		status.NextAction = "settle_attempt"
+		if out.ReviewOperationStatus != status || out.Diagnostic == nil || !strings.Contains(out.Diagnostic.NextAction, "exited=true") {
+			t.Fatal("missing guarded settlement guidance", out)
+		}
+	}
+	for _, change := range []func(*ReviewOperationStatus){
+		func(v *ReviewOperationStatus) { v.Channel = "hosted" },
+		func(v *ReviewOperationStatus) { v.Reason = "source_unavailable" },
+		func(v *ReviewOperationStatus) { v.EvidenceID = "" },
+		func(v *ReviewOperationStatus) { v.SettlementTarget = nil },
+	} {
+		status := base
+		change(&status)
+		if out := AgentReviewOperationStatus(status); out.NextAction != status.NextAction || out.Diagnostic != nil {
+			t.Fatal("unexpected settlement guidance", out)
+		}
+	}
+}
+
 func TestAgentOperationExplainsIncomingRoutesHold(t *testing.T) {
 	status := ReviewOperationStatus{ID: "original", AttemptID: "original_attempt", Channel: "hosted", State: "held", Reason: "routed_findings_pending"}
 	full := ReviewOperation{ID: status.ID, AttemptID: status.AttemptID, Channel: status.Channel, State: status.State, Reason: status.Reason}

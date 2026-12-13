@@ -10,6 +10,14 @@ Read `reviews operations --pr PR --channel CHANNEL --status pending` and current
 - Posting, active or uncertain work may already have spent allowance. Use supported original-operation observation/recovery, not a new request or direct provider comment. After an uncertain tool response, recover the same key and arguments first.
 - A terminal failed or held operation does not resume by replaying its ordinary request key. A decoder repair can help new or still-recoverable observations; an already released `hosted_finished_incomplete` attempt needs the separate supported recovery action below. Preserve the original record and captures rather than manufacture completion or taper credit.
 
+## Settle an ended CLI attempt
+
+For an uncertain CLI `capture_invalid`, `coverage_incomplete` or `execution_interrupted`, read `review_operation_read` and its retained evidence. Verify the original private capture matches the attempt and digest and shows both `started=true` and `exited=true`. If you lack access, ask the operator to verify exit. Keep the hold until confirmed.
+
+With project write authority, call [`review_attempt_settle`](../../../docs/hosted-settlement.md) with `attempt_id`, `external_action_stopped=true`, a reason, evidence reference and fresh key. Copy `settlement_target.attempt_revision` to `expected_revision` and its repository ID, head SHA and external ID (even if empty) to the corresponding `expected_*` fields. Report `controller_fault` with the operation ID only if settlement is refused.
+
+After `cli_partial_settled`, handle any retained findings. Automatic CLI can pick up a changed comparison. To retry the same comparison, check for pending work and make one explicit authorized request.
+
 ## Recover the original result before spending another round
 
 When asked to recover an original result, inspect that attempt's latest indexed immutable post-trigger capture, its qualifying pre-trigger baseline and original comparison before considering a fresh review. Mutable GitHub content or a newly completed replacement cannot stand in for the original evidence. A still-recoverable `hosted_finished_inventory_unproven` attempt follows ordinary original-operation recovery; a released terminal failure does not.

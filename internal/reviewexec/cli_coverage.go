@@ -98,11 +98,11 @@ func partialCLIComparisonExists(ctx context.Context, q EvidenceQuery, project st
 	err := q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1`+partialCLIResults+`
  AND (o.reason IN('coverage_incomplete','coverage_partial','cli_partial_settled') OR json_array_length(e.body_json,'$.capture.review.Findings')>0
  OR (o.reason='capture_retained' AND json_extract(e.body_json,'$.capture.review.Outcome')='failed'
- AND json_extract(e.body_json,'$.capture.review.coverage_limits[0]')=?))
+ AND json_extract(e.body_json,'$.capture.review.coverage_limits[0]') IN (?,?)))
  AND o.head_sha=? AND json_extract(e.body_json,'$.anchor.repository_id')=?
  AND json_extract(e.body_json,'$.anchor.base_sha')=? AND json_extract(e.body_json,'$.anchor.base_ref')=?
  AND json_extract(e.body_json,'$.anchor.parent_sha')=? AND json_extract(e.body_json,'$.anchor.parent_pull_number')=?)`,
-		project, number, reviewprovider.CLIUnreviewedFilesLimit, head, repo, base, ref, parent, parentNumber).Scan(&exists)
+		project, number, reviewprovider.CLIUnreviewedFilesLimit, reviewprovider.CLIUnverifiedFindingsLimit, head, repo, base, ref, parent, parentNumber).Scan(&exists)
 	return exists, err
 }
 

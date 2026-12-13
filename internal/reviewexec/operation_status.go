@@ -168,8 +168,10 @@ func operationStatusEvidence(ctx context.Context, tx *sql.Tx, o Operation) (oper
  CASE WHEN json_type(e.body_json,'$.recorded_at')='text' AND length(CAST(json_extract(e.body_json,'$.recorded_at') AS BLOB))<=64 THEN json_extract(e.body_json,'$.recorded_at') END,
  CASE WHEN e.id IS NULL THEN NULL WHEN json_type(e.body_json,'$.capture.hosted')='object' THEN 1 WHEN json_type(e.body_json,'$.capture.hosted') IS NULL OR json_type(e.body_json,'$.capture.hosted')='null' THEN 0 ELSE -1 END,
  CASE WHEN ? THEN CASE json_extract(e.body_json,'$.capture.review.coverage_limits[0]')
- WHEN ? THEN 'cli_provider_reported_unreviewed_files' WHEN ? THEN 'cli_provider_identity_timeout' END END
- FROM review_execution_attempts a LEFT JOIN review_execution_evidence e ON e.attempt_id=a.id WHERE a.project_id=? AND a.id=?`, o.Channel == "cli" && o.State == "failed" && o.Reason == "capture_retained", reviewprovider.CLIUnreviewedFilesLimit, reviewprovider.CLIIdentityTimeoutLimit, o.ProjectID, o.AttemptID).Scan(&attemptOperation, &attemptProject, &attemptRevision, &externalID, &attemptAnchor, &id, &project, &operation, &attempt, &bodyID, &bodyProject, &bodyOperation, &bodyAttempt, &anchor, &expected, &fingerprint, &outcome, &complete, &finished, &recorded, &hosted, &cliFailure)
+ WHEN ? THEN 'cli_provider_reported_unreviewed_files'
+ WHEN ? THEN 'cli_provider_reported_unverified_findings'
+ WHEN ? THEN 'cli_provider_identity_timeout' END END
+ FROM review_execution_attempts a LEFT JOIN review_execution_evidence e ON e.attempt_id=a.id WHERE a.project_id=? AND a.id=?`, o.Channel == "cli" && o.State == "failed" && o.Reason == "capture_retained", reviewprovider.CLIUnreviewedFilesLimit, reviewprovider.CLIUnverifiedFindingsLimit, reviewprovider.CLIIdentityTimeoutLimit, o.ProjectID, o.AttemptID).Scan(&attemptOperation, &attemptProject, &attemptRevision, &externalID, &attemptAnchor, &id, &project, &operation, &attempt, &bodyID, &bodyProject, &bodyOperation, &bodyAttempt, &anchor, &expected, &fingerprint, &outcome, &complete, &finished, &recorded, &hosted, &cliFailure)
 	if errors.Is(err, sql.ErrNoRows) {
 		return operationEvidenceFacts{}, adjudicationStorageError()
 	}

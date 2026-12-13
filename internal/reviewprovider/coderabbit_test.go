@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"strconv"
 	"strings"
 	"testing"
@@ -207,6 +208,24 @@ func TestCLIReviewCompletedWithWarningsRetainsPartialFindings(t *testing.T) {
 	requireCLIInvalid(t, cliJSONLines(t, cliFindingEvent(), terminal), 1, syntheticCLIContext)
 	terminal["unreviewedFileCount"] = nil
 	requireCLIInvalid(t, cliJSONLines(t, cliContextEvent(), cliFindingEvent(), terminal), 1, syntheticCLIContext)
+
+	// The CLI can exit successfully with all paths listed but findings unverified.
+	terminal = cliCompleteEvent(0)
+	terminal["outcome"] = "completed_with_warnings"
+	terminal["message"] = "Review completed with unverified findings"
+	got, err := ParseCLIReview(cliJSONLines(t, cliContextEvent(), terminal), 0, syntheticCLIContext)
+	if err != nil || got.Outcome != "failed" || got.Complete || len(got.Findings) != 0 ||
+		len(got.ReviewedFiles) != 1 || got.ReviewedFiles[0] != "src/example.go" ||
+		len(got.CoverageLimits) != 1 || got.CoverageLimits[0] != CLIUnverifiedFindingsLimit {
+		t.Fatalf("unverified findings warning lost evidence or gained credit: %+v, %v", got, err)
+	}
+	requireCLIInvalid(t, cliJSONLines(t, cliContextEvent(), cliFindingEvent(), terminal), 0, syntheticCLIContext)
+	requireCLIInvalid(t, cliJSONLines(t, terminal), 0, syntheticCLIContext)
+	for key, bad := range map[string]any{"message": "Review completed with warnings", "reviewedFiles": []string{}, "unreviewedFileCount": 0} {
+		invalid := maps.Clone(terminal)
+		invalid[key] = bad
+		requireCLIInvalid(t, cliJSONLines(t, cliContextEvent(), invalid), 0, syntheticCLIContext)
+	}
 }
 
 func TestCLIReviewStrictJSONUnicodeAndKnownTypes(t *testing.T) {

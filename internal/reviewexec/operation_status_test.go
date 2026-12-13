@@ -114,7 +114,7 @@ func TestOperationStatusMissingAndIncompleteEvidenceDoNotInventCoverage(t *testi
 }
 
 func TestOperationStatusExplainsRetainedCLIFailure(t *testing.T) {
-	for _, marker := range []string{"", reviewprovider.CLIUnreviewedFilesLimit, reviewprovider.CLIIdentityTimeoutLimit} {
+	for _, marker := range []string{"", reviewprovider.CLIUnreviewedFilesLimit, reviewprovider.CLIUnverifiedFindingsLimit, reviewprovider.CLIIdentityTimeoutLimit} {
 		f, a, in := evidenceFixture(t, "cli", true)
 		in.Review = reviewprovider.ParsedReview{Outcome: "failed", ReviewedFiles: []string{}, Findings: []reviewprovider.ParsedFinding{}}
 		want := "capture_retained"
@@ -124,6 +124,9 @@ func TestOperationStatusExplainsRetainedCLIFailure(t *testing.T) {
 		switch marker {
 		case reviewprovider.CLIUnreviewedFilesLimit:
 			want = "cli_provider_reported_unreviewed_files"
+		case reviewprovider.CLIUnverifiedFindingsLimit:
+			want = "cli_provider_reported_unverified_findings"
+			in.Review.ReviewedFiles = []string{"src/example.go"}
 		case reviewprovider.CLIIdentityTimeoutLimit:
 			want = "cli_provider_identity_timeout"
 		}
@@ -143,7 +146,7 @@ func TestOperationStatusExplainsRetainedCLIFailure(t *testing.T) {
 		err = f.e.readAdmission(t.Context(), func(ctx context.Context, tx *sql.Tx) error {
 			for _, head := range []string{anchor.CandidateSHA, strings.Repeat("f", 40)} {
 				got, err := partialCLIComparisonExists(ctx, tx, attemptProject, anchor.RepositoryID, anchor.PullNumber, head, anchor.BaseSHA, anchor.BaseRef, anchor.ParentSHA, anchor.ParentPullNumber)
-				if err != nil || got != (marker == reviewprovider.CLIUnreviewedFilesLimit && head == anchor.CandidateSHA) {
+				if err != nil || got != ((marker == reviewprovider.CLIUnreviewedFilesLimit || marker == reviewprovider.CLIUnverifiedFindingsLimit) && head == anchor.CandidateSHA) {
 					t.Fatal("automatic retry guard", head, got, err)
 				}
 			}
