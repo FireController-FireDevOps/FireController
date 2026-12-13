@@ -522,17 +522,19 @@ func matchingMCPHeaders(headers http.Header, request *jsonrpc.Request) bool {
 	default:
 		return true
 	}
-	var params struct {
-		Name string `json:"name"`
-		URI  string `json:"uri"`
-	}
+	// Match the SDK's exact field lookup before forwarding a selector.
+	var params map[string]json.RawMessage
 	names := headers.Values("Mcp-Name")
 	if len(names) != 1 || names[0] == "" || json.Unmarshal(request.Params, &params) != nil {
 		return false
 	}
-	expected := params.Name
+	field := "name"
 	if request.Method == "resources/read" {
-		expected = params.URI
+		field = "uri"
+	}
+	var expected string
+	if json.Unmarshal(params[field], &expected) != nil || expected == "" {
+		return false
 	}
 	name := names[0]
 	if encoded, ok := strings.CutPrefix(name, "=?base64?"); ok && strings.HasSuffix(encoded, "?=") {
