@@ -6,7 +6,6 @@ import (
 	"errors"
 	"reflect"
 	"slices"
-	"strings"
 	"sync"
 	"time"
 
@@ -238,6 +237,8 @@ func (e *Engine) claimLifecycle(ctx context.Context, readers map[string]TargetRe
 	return e.claimLifecycleLane(ctx, readers, s, lifecycleMetadata)
 }
 
+const lifecycleScanWindow = 100
+
 func (e *Engine) claimLifecycleLane(ctx context.Context, readers map[string]TargetReader, s *lifecycleSchedule, lane lifecycleLane) (*lifecycleTarget, error) {
 	select {
 	case s.claim <- struct{}{}:
@@ -320,15 +321,23 @@ func (e *Engine) claimLifecycleLane(ctx context.Context, readers map[string]Targ
 		if busy {
 			continue
 		}
+		// Traverse the validated durable order in bounded windows. Passing only
+		// the window keys keeps the catalog lookup bounded even for a large queue.
+		queue := p.config.Queue
+		s.mu.Lock()
+		pullCursor := s.lanes[lane].lastPull[p.id]
+		s.mu.Unlock()
+		start := slices.Index(queue, pullCursor) + 1
+		window := make([]int64, min(len(queue), lifecycleScanWindow))
+		for offset := range window {
+			window[offset] = queue[(start+offset)%len(queue)]
+		}
 		var numbers []int64
 		err = e.readAdmission(ctx, func(ctx context.Context, tx *sql.Tx) error {
-			args := []any{p.id}
-			slots := make([]string, len(p.config.Queue))
-			for i, n := range p.config.Queue {
-				slots[i] = "?"
-				args = append(args, n)
-			}
-			rows, err := tx.QueryContext(ctx, `SELECT c.number FROM review_current_pulls c WHERE c.project_id=? AND c.number IN (`+strings.Join(slots, ",")+`) AND NOT EXISTS (SELECT 1 FROM review_current_retired r WHERE r.project_id=c.project_id AND r.number=c.number) ORDER BY c.position LIMIT 100`, args...)
+			rows, err := tx.QueryContext(ctx, `SELECT c.number FROM json_each(?2) ordered
+ JOIN review_current_pulls c ON (c.project_id,c.number)=(?1,ordered.value)
+ WHERE NOT EXISTS (SELECT 1 FROM review_current_retired r WHERE (r.project_id,r.number)=(c.project_id,c.number))
+ ORDER BY ordered.key`, p.id, encoded(window))
 			if err != nil {
 				return err
 			}
@@ -348,21 +357,30 @@ func (e *Engine) claimLifecycleLane(ctx context.Context, readers map[string]Targ
 		s.mu.Lock()
 		// A different lane may still finish an observation for a PR removed
 		// from this snapshot. Preserve its hint generation until all project
-		// claims finish; otherwise completion recreates done without wanted.
+		// claims finish. Outside this window, configured PRs remain eligible.
 		if !s.lanes[lifecycleMetadata].projects[p.id] && !s.lanes[lifecycleEnrichment].projects[p.id] {
+			configured := make(map[int64]bool, len(queue))
+			for _, n := range queue {
+				configured[n] = true
+			}
+			absent := make(map[int64]bool, len(window)-len(numbers))
+			for _, n := range window {
+				absent[n] = true
+			}
+			for _, n := range numbers {
+				delete(absent, n)
+			}
 			for k := range s.due {
-				if k.project == p.id && !slices.Contains(numbers, k.number) {
+				if k.project == p.id && (!configured[k.number] || absent[k.number]) {
 					delete(s.due, k)
 				}
 			}
 		}
-		start := slices.Index(numbers, s.lanes[lane].lastPull[p.id]) + 1
 		var number int64
 		var due lifecycleDue
 		var hinted bool
 		var ordinaryDue bool
-		for offset := range len(numbers) {
-			n := numbers[(start+offset)%len(numbers)]
+		for _, n := range numbers {
 			d := s.due[lifecycleKey{p.id, n}]
 			next := d.next
 			changed := false
@@ -379,6 +397,13 @@ func (e *Engine) claimLifecycleLane(ctx context.Context, readers map[string]Targ
 				break
 			}
 		}
+		// An idle window must advance too, or a due member beyond it still
+		// starves. On a hit, resume immediately after the selected member.
+		cursor := number
+		if cursor == 0 && len(window) > 0 {
+			cursor = window[len(window)-1]
+		}
+		s.lanes[lane].lastPull[p.id] = cursor
 		s.mu.Unlock()
 		if number == 0 {
 			continue
@@ -419,7 +444,6 @@ func (e *Engine) claimLifecycleLane(ctx context.Context, readers map[string]Targ
 			if ctx.Err() == nil && lifecycleStoredStateCode(err, p.id, number) != "" {
 				s.holdStoredState(p.id, number, lane, lifecycleComparison{head: due.head, baseSHA: due.baseSHA, baseRef: due.baseRef, state: due.state}, err)
 				s.mu.Lock()
-				s.lanes[lane].lastPull[p.id] = number
 				if hinted {
 					// This failed claim consumed only its selected hint. Leaving it
 					// pending would bypass the malformed target's retry cadence.
@@ -468,7 +492,6 @@ func (e *Engine) claimLifecycleLane(ctx context.Context, readers map[string]Targ
 		}
 		s.lanes[lane].projects[p.id] = true
 		s.lanes[lane].accounts[account] = true
-		s.lanes[lane].lastPull[p.id] = number
 		if lane == lifecycleEnrichment {
 			// Idle workers cannot spend the next watch's turn while another
 			// claim owns its project/account. Only admitted work advances it.
