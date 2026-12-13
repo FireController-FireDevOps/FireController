@@ -89,19 +89,25 @@ func StoredProjectIDsValid(ctx context.Context, q interface {
 }
 
 func validUTF16ProjectID(id []byte, order binary.ByteOrder) bool {
-	if len(id) == 0 || len(id)%2 != 0 {
-		return false
+	pendingLow, valid := validateUTF16ProjectIDChunk(id, order, false)
+	return len(id) != 0 && valid && !pendingLow
+}
+
+// validateUTF16ProjectIDChunk checks complete code units, retaining a high
+// surrogate for the next chunk. Callers check nonempty input and completion.
+func validateUTF16ProjectIDChunk(id []byte, order binary.ByteOrder, pendingLow bool) (bool, bool) {
+	if len(id)%2 != 0 {
+		return false, false
 	}
-	pendingLow := false
 	for offset := 0; offset < len(id); offset += 2 {
 		unit := order.Uint16(id[offset:])
 		low := 0xdc00 <= unit && unit <= 0xdfff
 		if pendingLow != low {
-			return false
+			return false, false
 		}
 		pendingLow = 0xd800 <= unit && unit <= 0xdbff
 	}
-	return !pendingLow
+	return pendingLow, true
 }
 
 // ProjectHandleTableValid is the shared startup and backup physical layout test.

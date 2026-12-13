@@ -1683,6 +1683,11 @@ func ValidateSource(ctx context.Context, dataDir string) error {
 	if err != nil {
 		return err
 	}
+	if versions["reviews"] >= reviews.ReviewRetirementOwnershipSchemaVersion {
+		if err := validateDeliverySnapshotLinkInventory(ctx, tx); err != nil {
+			return err
+		}
+	}
 	if err := validateExternalHostedIdentityContent(ctx, tx, versions[reviews.ExternalHostedIdentityDomain]); err != nil {
 		return err
 	}
@@ -1695,6 +1700,17 @@ func ValidateSource(ctx context.Context, dataDir string) error {
 	var identity, key string
 	if tx.QueryRowContext(ctx, `SELECT value FROM metadata WHERE key='instance_id'`).Scan(&identity) != nil || !instanceID.MatchString(identity) || tx.QueryRowContext(ctx, `SELECT value FROM metadata WHERE key='signing_key'`).Scan(&key) != nil || !digest.MatchString(key) {
 		return invalid()
+	}
+	return nil
+}
+
+func validateDeliverySnapshotLinkInventory(ctx context.Context, db reviews.HistoryQuery) error {
+	err := reviews.ValidateDeliverySnapshotLinks(ctx, db)
+	if errors.Is(err, reviews.ErrQueueMembershipInconsistent) {
+		return schemaInventoryError(ctx)
+	}
+	if err != nil {
+		return unavailable()
 	}
 	return nil
 }
@@ -2107,10 +2123,8 @@ func validateSnapshotContentMode(ctx context.Context, dataDir string, m Manifest
 		}
 	}
 	if versions["reviews"] >= reviews.ReviewTopologySchemaVersion {
-		if err := reviews.ValidateDeliverySnapshotLinks(ctx, tx); errors.Is(err, reviews.ErrQueueMembershipInconsistent) {
-			return schemaInventoryError(ctx)
-		} else if err != nil {
-			return unavailable()
+		if err := validateDeliverySnapshotLinkInventory(ctx, tx); err != nil {
+			return err
 		}
 	}
 	if err := validateQueueMembershipInventory(ctx, tx, versions[reviews.QueueMembershipDomain] > 0, versions["review_execution"] > 0); err != nil {

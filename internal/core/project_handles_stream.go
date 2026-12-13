@@ -128,18 +128,12 @@ func walkWideProjectID(ctx context.Context, q retainedProjectChunkReader, rowID 
 		if err := rows.Scan(&chunk); err != nil {
 			return false, err
 		}
-		if len(chunk)%2 != 0 {
+		var valid bool
+		pending, valid = validateUTF16ProjectIDChunk(chunk, order, pending)
+		if !valid {
 			return false, nil
 		}
 		seen = seen || len(chunk) != 0
-		for i := 0; i < len(chunk); i += 2 {
-			unit := order.Uint16(chunk[i:])
-			low := unit >= 0xdc00 && unit <= 0xdfff
-			if pending != low {
-				return false, nil
-			}
-			pending = unit >= 0xd800 && unit <= 0xdbff
-		}
 	}
 	err = rows.Err()
 	return err == nil && seen && !pending, err

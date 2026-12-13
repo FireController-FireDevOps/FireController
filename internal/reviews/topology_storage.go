@@ -289,13 +289,51 @@ func readReviewTopologyPage[T any](ctx context.Context, q HistoryQuery, query st
 	return page, rows.Err()
 }
 
-// Materialize referenced queue versions once, then use a membership semi-join.
-// Numeric affinity permits the transient composite search to include the pull
-// number; the original raw-value equality remains a required predicate.
-const reviewTopologyHistoryEdgesSQL = `WITH windows AS (
+// Materialize each linked queue version once. Validate selection transitions
+// independently of facts and retirement intervals; a reorder changes no set.
+// Numeric affinity allows indexed member searches without losing raw equality.
+const reviewTopologySelectionBoundariesSQL = `WITH windows AS (
  SELECT project_id,COALESCE((SELECT CAST(value AS INTEGER) FROM metadata WHERE key='` + core.ReviewHistoryFloorPrefix + `'||w.project_id),1) AS floor
  FROM review_workspace w
- ), relevant AS (
+ ), links AS MATERIALIZED (
+ SELECT w.project_id,s.revision,q.queue_version
+ FROM windows w CROSS JOIN review_snapshots s ON s.project_id=w.project_id AND s.revision>=w.floor
+ LEFT JOIN review_queue_snapshots q ON (q.project_id,q.snapshot_id)=(s.project_id,s.snapshot_id)
+ ), ordered_links AS (
+ SELECT project_id,revision,queue_version,
+ LAG(queue_version) OVER scope AS prior_version,LAG(revision) OVER scope AS prior_revision
+ FROM links WINDOW scope AS (PARTITION BY project_id ORDER BY revision)
+ ), transitions AS MATERIALIZED (
+ SELECT project_id,revision,prior_version,queue_version
+ FROM ordered_links WHERE prior_revision IS NOT NULL AND prior_version IS NOT queue_version
+ ), pairs AS MATERIALIZED (
+ SELECT DISTINCT project_id,prior_version,queue_version FROM transitions
+ ), directions AS (
+ SELECT project_id,prior_version,queue_version,prior_version AS present_version,queue_version AS absent_version FROM pairs
+ UNION ALL
+ SELECT project_id,prior_version,queue_version,queue_version,prior_version FROM pairs
+ ), referenced_versions AS MATERIALIZED (
+ SELECT DISTINCT project_id,queue_version FROM links WHERE queue_version IS NOT NULL
+ ), version_members AS MATERIALIZED (
+ SELECT ref.project_id,ref.queue_version,CAST(member.value AS NUMERIC) AS lookup_number,member.value AS number
+ FROM referenced_versions ref
+ CROSS JOIN review_queue_versions v ON (v.project_id,v.id)=(ref.project_id,ref.queue_version)
+ CROSS JOIN json_each(v.queue_json) member
+ ), version_deltas AS MATERIALIZED (
+ SELECT d.project_id,d.prior_version,d.queue_version,m.number
+ FROM directions d
+ CROSS JOIN version_members m ON (m.project_id,m.queue_version)=(d.project_id,d.present_version)
+ WHERE NOT EXISTS (
+ SELECT 1 FROM version_members other
+ WHERE (other.project_id,other.queue_version,other.lookup_number)=(d.project_id,d.absent_version,m.lookup_number)
+ AND other.number=m.number)
+ ), selection_boundaries AS (
+ SELECT t.project_id,d.number,t.revision FROM transitions t
+ CROSS JOIN version_deltas d ON d.project_id=t.project_id
+ AND d.prior_version IS t.prior_version AND d.queue_version IS t.queue_version
+ )`
+
+const reviewTopologyHistoryEdgesSQL = reviewTopologySelectionBoundariesSQL + `, relevant AS (
  SELECT m.project_id,number,max(start_revision,w.floor) AS lo,end_revision AS hi
  FROM review_pull_memberships m JOIN windows w USING(project_id) WHERE m.end_revision IS NULL OR m.end_revision>w.floor
  UNION ALL
@@ -304,6 +342,7 @@ const reviewTopologyHistoryEdgesSQL = `WITH windows AS (
  ), boundaries AS (
  SELECT project_id,number,lo AS revision FROM relevant
  UNION SELECT project_id,number,hi FROM relevant WHERE hi IS NOT NULL
+ UNION SELECT project_id,number,revision FROM selection_boundaries
  ), slices AS (
  SELECT project_id,number,revision AS lo,
  LEAD(revision) OVER (PARTITION BY project_id,number ORDER BY revision) AS hi
@@ -328,13 +367,6 @@ const reviewTopologyHistoryEdgesSQL = `WITH windows AS (
  SELECT max(prior.start_revision) FROM review_retired_memberships prior
  WHERE (prior.project_id,prior.number)=(s.project_id,s.number) AND prior.start_revision<=s.lo))
  AND (r.end_revision IS NULL OR r.end_revision>s.lo))
- ), referenced_versions AS MATERIALIZED (
- SELECT DISTINCT project_id,queue_version FROM candidates
- ), version_members AS MATERIALIZED (
- SELECT ref.project_id,ref.queue_version,CAST(member.value AS NUMERIC) AS lookup_number,member.value AS number
- FROM referenced_versions ref
- CROSS JOIN review_queue_versions v ON (v.project_id,v.id)=(ref.project_id,ref.queue_version)
- CROSS JOIN json_each(v.queue_json) member
  ), visible AS MATERIALIZED (
  SELECT c.* FROM candidates c WHERE EXISTS (
  SELECT 1 FROM version_members m WHERE (m.project_id,m.queue_version,m.lookup_number)=(c.project_id,c.queue_version,c.number) AND m.number=c.number)
@@ -353,7 +385,8 @@ const reviewTopologyHistoryEdgesSQL = `WITH windows AS (
  HAVING sum(claims)<>0 OR sum(open_sum)<>0 LIMIT 1`
 
 // ValidateReviewTopologyHistory compares retained intervals with independent
-// half-open slices derived from pull and retirement boundaries. Call only after checking the current topology layout; backup also proves
+// half-open slices derived from pull, retirement and queue selection boundaries.
+// Call only after checking the current topology layout; backup also proves
 // the independently retained metadata and floors before this validation. This read-only
 // maintenance check visits boundaries, not every pull in every snapshot.
 func ValidateReviewTopologyHistory(ctx context.Context, db HistoryQuery) error {
