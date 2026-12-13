@@ -30,7 +30,7 @@ The **Health** tab appears in the operations home project for callers with acces
 
 Operators get one inbox notice on open and up to three reminders, at least 24 hours apart. Older notices stay pending until acknowledged. Resolution updates the issue without sending another inbox message. On each wake, operators review their inbox and the open issue list, then acknowledge the notices they have handled.
 
-When configured, critical issues push at urgent priority on open and at most daily thereafter. A resolved issue that was pushed gets one clear notification. A failed delivery is retried on the next check. The daemon accepts these optional flags:
+When configured, critical issues push at urgent priority on open and at most daily thereafter. An issue that was pushed is eligible for one clear notification when it resolves. A failed delivery remains eligible for retry on later checks; an unsent clear notification is no longer retried once the issue has been resolved for more than seven days. The daemon accepts these optional flags:
 
 - `--health-push-url-file` reads one HTTPS ntfy topic URL from an owner-private file. The service never returns or logs the URL.
 - `--backup-offsite-health-file` reads one redacted offsite status file. Repeat it for up to eight mirrors.
