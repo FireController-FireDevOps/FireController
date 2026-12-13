@@ -94,11 +94,26 @@ func parseHealth(operation string, args []string) (*healthInvocation, bool) {
 	}
 	in.note, in.key, in.settings.OperationsHomeProjectID = values["--note"], values["--key"], values["--home"]
 	in.state, in.detail, in.worker, in.reference = values["--state"], values["--detail"], values["--worker"], values["--reference"]
-	if operation == "report" && in.state != "open" && in.state != "resolved" {
+	if healthMutation(operation) && !validMutationKey(in.key) {
 		return nil, false
 	}
-	if healthMutation(operation) && !validMutationKey(in.key) || operation == "resolve" && in.note == "" || operation == "settings-set" && in.settings.OperationsHomeProjectID == "" {
-		return nil, false
+	switch operation {
+	case "read":
+		if !client.ValidHealthIssueID(in.id) {
+			return nil, false
+		}
+	case "resolve":
+		if !client.ValidHealthResolution(in.id, in.note) {
+			return nil, false
+		}
+	case "settings-set":
+		if !in.settings.Valid() {
+			return nil, false
+		}
+	case "report":
+		if !client.ValidHealthReport(in.id, in.state, in.detail, in.reference) || in.worker != "" && !client.ValidID(in.worker) {
+			return nil, false
+		}
 	}
 	if v, ok := values["--limit"]; ok {
 		n, err := strconv.Atoi(v)
@@ -131,6 +146,13 @@ func executeHealth(ctx, parent context.Context, c *client.Client, in *healthInvo
 	}
 	if err != nil {
 		return reportClientError(stderr, err, parent)
+	}
+	if healthMutation(in.operation) {
+		recovery := mutationOutputRecovery
+		if in.operation == "test-push" {
+			recovery = "Check the topic for the delivered test notification before retrying. The same key can send another test notification after a minute."
+		}
+		return emitMutationReceipt(stdout, stderr, value, recovery)
 	}
 	return emit(stdout, stderr, value)
 }

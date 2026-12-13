@@ -8,13 +8,15 @@ The daemon checks after 30 seconds and then every five minutes. It records a boo
 
 | Issue | Opens | Clears |
 | --- | --- | --- |
-| Local or offsite backup | Failed, overdue, or unknown for more than an hour. Critical after 24 hours open. | Backup health recovers. |
+| Local or offsite backup | Failed, overdue, or unknown for more than an hour. Critical after 24 hours open. | Backup health recovers. A running retry preserves the existing issue. |
 | Unclean restart | The previous start ended without a clean shutdown. Three unclean starts in one hour are critical. | 24 hours without a new unclean start. |
 | Stuck review operation | An operation stays preparing, posting, active or uncertain for two hours with no operation update or attempt transition in that window. Each scan examines at most 50 matching operations. | The operation leaves the checked states or shows recent activity. |
 | Low disk space | The data filesystem has less than 15% free. Less than 5% is critical. | Free space reaches 15%. |
 | High memory use | Cgroup v2 usage, less reclaimable file cache, exceeds 85% of the limit for three checks. | Usage falls to 85% or less. |
-| Restore proof | The optional mirror has no result for this instance, the last success is more than eight days old, or the latest proof failed. Failures are critical. | A recent successful proof. |
+| Restore proof | The optional mirror has no result for this instance, the last success is more than eight days old, or the latest proof failed. Failures are critical. | A recent successful proof. A running retry preserves the existing issue. |
 | Worker wake or controller fault | A project writer reports `wake_failed`, `wake_stuck` or `controller_fault`. A report is critical after 24 hours open. | The reporter clears the issue or an operator resolves it. |
+
+Offsite checks track each configured report file separately across label changes, duplicate labels and unreadable reports. Readable reports supply a display label in the issue detail.
 
 A local backup becomes overdue after its interval, its attempt timeout, 40 minutes of shared phase lease allowance and five minutes of reporter grace.
 
@@ -22,7 +24,7 @@ An open issue is unique by kind and subject. Ordinary checks update its last obs
 
 ## Operators
 
-The instance administrator selects an operations home project and up to 16 distinct active workers in that project. Instance administrators can read and resolve from any accessible project. Operators and project managers can do so in the operations home project with the corresponding project read or write grant.
+The instance administrator selects an operations home project and up to 16 distinct active workers in that project. Instance administrators can read and resolve from any accessible project. An operator uses a connector credential bound to their worker. Operators and project managers can access health in the operations home project with the corresponding project read or write grant. Resolution and settings receipts require current health access on replay.
 
 The **Health** tab appears in the operations home project for callers with access. It defaults to open issues, keeps the All issues and Resolved filters in the URL, and links to issue details with copyable handoff text. Users with browser write access can resolve an issue by selecting a worker and entering a note.
 
@@ -38,7 +40,7 @@ When configured, critical issues push at urgent priority on open and at most dai
 
 The project health API below `/api/v1/projects/{project_id}/health` exposes `issues`, `issues/{issue_id}`, `issues/{issue_id}/resolve`, `settings` and `test-push`. The issue list returns `visible: false` with an empty list to an authenticated project reader without health access. A test push is an external delivery limited to once a minute. Reusing a request key after that interval can send another test notification.
 
-Project writers can report a worker fault with `PUT /api/v1/projects/{project_id}/workers/{worker_id}/health-issues/{kind}` and an idempotency key. The body takes `state` (`open` or `resolved`) and optional short `detail`. A `controller_fault` may include a FireController ID as `reference` to track separate faults. URL and token-like values are redacted before storage and notification.
+Project writers can report a worker fault with `PUT /api/v1/projects/{project_id}/workers/{worker_id}/health-issues/{kind}` and an idempotency key. The body takes `state` (`open` or `resolved`) and optional short `detail`. A `controller_fault` may include a FireController ID as `reference` to track separate faults. URL and token-like values are redacted before storage and notification. Each project can have up to 20 open controller faults and open up to 20 episodes in a rolling 24-hour window. Updates and resolutions remain available at the limit. Due pushes for daemon-detected issues take priority over worker reports.
 
 Use `fc health --help` to find the list, read, resolve, settings, test and report commands. The bound MCP server exposes `health_issues_list`, `health_issue_read`, `health_issue_resolve`, `health_settings_read`, `health_settings_replace`, `health_test_push` and `health_issue_report`.
 

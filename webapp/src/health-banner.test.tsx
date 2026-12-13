@@ -34,9 +34,9 @@ describe('health banner', () => {
     expect(text).toContain('3h 0m ago');
   });
 
-  it('keeps only an offsite backup label as subject', () => {
-    expect(healthIssueLabel({ kind: 'backup_offsite', subject: 'b2' })).toBe('Offsite backup (b2)');
-    expect(healthIssueLabel({ kind: 'wake_failed', subject: 'project_x/worker_y' })).toBe('Worker wake failed');
-    expect(healthIssueLabel({ kind: 'something_new', subject: '' })).toBe('Instance issue');
+  it('labels issue kinds without using their subject', () => {
+    expect(healthIssueLabel({ kind: 'backup_offsite' })).toBe('Offsite backup');
+    expect(healthIssueLabel({ kind: 'wake_failed' })).toBe('Worker wake failed');
+    expect(healthIssueLabel({ kind: 'something_new' })).toBe('Instance issue');
   });
 });

@@ -16,6 +16,8 @@ func TestCgroupMemoryLeavesOutReclaimableFileCache(t *testing.T) {
 		{"anon 179\nfile 1305\nactive_file 1105\ninactive_file 200\nshmem 0\n", 282},
 		{"anon 100\nfile 700\nshmem 300\n", 1187},
 		{"anon 800\n", 1587},
+		{"file 1587\nshmem 0\n", 0},
+		{"file 1588\nshmem 0\n", 1587},
 	} {
 		dir := t.TempDir()
 		for name, value := range map[string]string{"memory.max": "1610", "memory.current": "1587", "memory.stat": c.stat} {

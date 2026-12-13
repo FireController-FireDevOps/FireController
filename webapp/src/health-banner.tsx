@@ -16,11 +16,8 @@ const healthLabels: Record<string, string> = {
   controller_fault: 'Reported controller fault',
 };
 
-// A plain label: never the raw kind or an internal ID. Only an offsite
-// backup's subject is a human label chosen by the operator.
-export function healthIssueLabel(issue: Pick<HealthIssue, 'kind' | 'subject'>): string {
-  const label = healthLabels[issue.kind] ?? 'Instance issue';
-  return issue.kind === 'backup_offsite' && issue.subject ? `${label} (${issue.subject})` : label;
+export function healthIssueLabel(issue: Pick<HealthIssue, 'kind'>): string {
+  return healthLabels[issue.kind] ?? 'Instance issue';
 }
 
 export function healthVisible(list: HealthIssueList | undefined, projectID: string): boolean {

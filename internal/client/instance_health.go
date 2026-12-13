@@ -10,7 +10,7 @@ import (
 )
 
 var healthIssueID = regexp.MustCompile(`^health_issue_[0-9a-f]{32}$`)
-var healthEntityID = regexp.MustCompile(`^(project|worker)_[0-9a-f]{32}$`)
+var healthProjectID = regexp.MustCompile(`^project_[0-9a-f]{32}$`)
 
 // healthReference is one FireController ID naming what a controller_fault is about.
 var healthReference = regexp.MustCompile(`^[a-z]+(_[a-z]+)*_[0-9a-f]{32}$`)
@@ -58,6 +58,34 @@ type ReplaceHealthSettingsRequest struct {
 	Operators               []string `json:"operators"`
 }
 
+func ValidHealthIssueID(id string) bool { return healthIssueID.MatchString(id) }
+
+func ValidHealthResolution(id, note string) bool {
+	return ValidHealthIssueID(id) && cleanText(note, 300)
+}
+
+func (r ReplaceHealthSettingsRequest) Valid() bool {
+	if !healthProjectID.MatchString(r.OperationsHomeProjectID) || len(r.Operators) > 16 {
+		return false
+	}
+	seen := make(map[string]bool, len(r.Operators))
+	for _, worker := range r.Operators {
+		if !ValidID(worker) || seen[worker] {
+			return false
+		}
+		seen[worker] = true
+	}
+	return true
+}
+
+// ValidHealthReport validates explicit report arguments. The client checks
+// the actual worker separately after substituting its bound worker if needed.
+func ValidHealthReport(kind, state, detail, reference string) bool {
+	return (kind == "wake_failed" || kind == "wake_stuck" || kind == "controller_fault") &&
+		(state == "open" || state == "resolved") && len(detail) <= 2000 &&
+		(reference == "" || kind == "controller_fault" && healthReference.MatchString(reference) && !strings.HasPrefix(reference, "fc_admin_"))
+}
+
 func validHealthIssue(i HealthIssue) bool {
 	return healthIssueID.MatchString(i.ID) && i.Kind != "" && (i.Severity == "warning" || i.Severity == "critical") && (i.State == "open" || i.State == "resolved") && i.Occurrences >= 1
 }
@@ -93,7 +121,7 @@ func (c *Client) HealthIssues(ctx context.Context, all bool, limit int) (HealthI
 }
 
 func (c *Client) HealthIssue(ctx context.Context, id string) (HealthIssue, error) {
-	if !healthIssueID.MatchString(id) {
+	if !ValidHealthIssueID(id) {
 		return HealthIssue{}, validation()
 	}
 	var result HealthIssue
@@ -109,7 +137,7 @@ func (c *Client) HealthIssue(ctx context.Context, id string) (HealthIssue, error
 
 // ResolveHealthIssue closes one open issue with a short note.
 func (c *Client) ResolveHealthIssue(ctx context.Context, key, id, note string) (HealthIssue, error) {
-	if !validMutationKey(key) || !healthIssueID.MatchString(id) || strings.TrimSpace(note) == "" || strings.TrimSpace(note) != note || len(note) > 300 {
+	if !validMutationKey(key) || !ValidHealthResolution(id, note) {
 		return HealthIssue{}, mutationValidation()
 	}
 	var result HealthIssue
@@ -136,11 +164,7 @@ func (c *Client) HealthSettings(ctx context.Context) (HealthSettings, error) {
 // ReplaceHealthSettings sets the operations home project and its operator
 // workers. It needs an instance administrator.
 func (c *Client) ReplaceHealthSettings(ctx context.Context, key string, request ReplaceHealthSettingsRequest) (HealthSettings, error) {
-	valid := validMutationKey(key) && healthEntityID.MatchString(request.OperationsHomeProjectID) && strings.HasPrefix(request.OperationsHomeProjectID, "project_") && len(request.Operators) <= 16
-	for _, worker := range request.Operators {
-		valid = valid && healthEntityID.MatchString(worker) && strings.HasPrefix(worker, "worker_")
-	}
-	if !valid {
+	if !validMutationKey(key) || !request.Valid() {
 		return HealthSettings{}, mutationValidation()
 	}
 	if request.Operators == nil {
@@ -181,7 +205,7 @@ func (c *Client) ReportHealthIssue(ctx context.Context, key, worker, kind, state
 	if worker == "" {
 		worker = c.identity.WorkerID
 	}
-	if !validMutationKey(key) || !healthEntityID.MatchString(worker) || !strings.HasPrefix(worker, "worker_") || kind != "wake_failed" && kind != "wake_stuck" && kind != "controller_fault" || state != "open" && state != "resolved" || len(detail) > 2000 || reference != "" && (kind != "controller_fault" || !healthReference.MatchString(reference)) {
+	if !validMutationKey(key) || !ValidID(worker) || !ValidHealthReport(kind, state, detail, reference) {
 		return HealthReport{}, mutationValidation()
 	}
 	body := map[string]string{"state": state, "detail": detail}

@@ -164,6 +164,31 @@ func noticeBody(issue Issue, lead string) string {
 	return short(fmt.Sprintf("FireController health %s: [%s] %s. %s First seen %s. Read it with health_issue_read %s (CLI: fc health read %s); close a kind that does not clear itself with health_issue_resolve.", lead, issue.Severity, issue.Name(), issue.Detail, issue.FirstSeenAt, issue.ID, issue.ID), 2000)
 }
 
+// New controller fault episodes can fan out to every instance operator.
+// Keep each project's open and daily episodes bounded while letting it
+// update or resolve anything it already reported.
+func checkFaultReportBudget(ctx context.Context, tx *sql.Tx, project, subject string, now time.Time) error {
+	const maxFaultEpisodes = 20
+	const projectRange = `kind='controller_fault' AND subject>=? AND subject<?`
+	start, end := project+"/", project+"0" // '/' and '0' are consecutive in SQLite's binary order.
+	cutoff := stamp(now.Add(-24 * time.Hour))
+	var blocked bool
+	err := tx.QueryRowContext(ctx, `SELECT NOT EXISTS(
+  SELECT 1 FROM instance_health_issues WHERE state='open' AND kind='controller_fault' AND subject=?
+ ) AND (EXISTS(
+  SELECT 1 FROM instance_health_issues WHERE state='open' AND `+projectRange+` LIMIT 1 OFFSET ?
+ ) OR EXISTS(
+  SELECT 1 FROM instance_health_issues WHERE state IN ('open','resolved') AND last_seen_at>=? AND first_seen_at>=? AND `+projectRange+` LIMIT 1 OFFSET ?
+ ))`, subject, start, end, maxFaultEpisodes-1, cutoff, cutoff, start, end, maxFaultEpisodes-1).Scan(&blocked)
+	if err != nil {
+		return err
+	}
+	if blocked {
+		return core.Fail("rate_limited", "This project has reached the open or 24-hour controller fault report limit. Existing reports can still be updated or resolved.", 429)
+	}
+	return nil
+}
+
 // Existing owned work stays outside operator health reads, reminders and pushes.
 const operatorIssue = `kind NOT IN ('review_blocked','job_blocked') AND recipient=''`
 
@@ -302,8 +327,12 @@ func remind(ctx context.Context, tx *sql.Tx, ops operators, now time.Time) error
 			continue
 		}
 		n := issue.Reminders + 1
-		if _, err := notify(ctx, tx, ops, issue, fmt.Sprintf("reminder:%d", n), noticeBody(issue, fmt.Sprintf("reminder %d of %d, still open", n, maxReminders))); err != nil {
+		sent, err := notify(ctx, tx, ops, issue, fmt.Sprintf("reminder:%d", n), noticeBody(issue, fmt.Sprintf("reminder %d of %d, still open", n, maxReminders)))
+		if err != nil {
 			return err
+		}
+		if !sent {
+			continue
 		}
 		if _, err = tx.ExecContext(ctx, `UPDATE instance_health_issues SET reminders=?,last_reminder_at=? WHERE id=?`, n, at, issue.ID); err != nil {
 			return err

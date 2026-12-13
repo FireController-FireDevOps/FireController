@@ -38,6 +38,11 @@ type fixture struct {
 
 func (f *fixture) do(method, path, token, worker string, body any) *httptest.ResponseRecorder {
 	f.t.Helper()
+	return f.doKey(method, path, token, worker, core.NewID("test"), body)
+}
+
+func (f *fixture) doKey(method, path, token, worker, key string, body any) *httptest.ResponseRecorder {
+	f.t.Helper()
 	var data []byte
 	if body != nil {
 		data, _ = json.Marshal(body)
@@ -48,7 +53,7 @@ func (f *fixture) do(method, path, token, worker string, body any) *httptest.Res
 		r.Header.Set("X-FC-Worker", worker)
 	}
 	if method != http.MethodGet {
-		r.Header.Set("Idempotency-Key", core.NewID("test"))
+		r.Header.Set("Idempotency-Key", key)
 		r.Header.Set("Content-Type", "application/json")
 	}
 	w := httptest.NewRecorder()
@@ -68,9 +73,19 @@ func (f *fixture) create(path string, body any) string {
 	return out.ID
 }
 
-func (f *fixture) grant(project, token string, permissions ...string) {
+func (f *fixture) grant(project, token string, permissions ...string) string {
 	sum := sha256.Sum256([]byte(token))
-	f.create("/api/v1/projects/"+project+"/credentials", map[string]any{"token_sha256": hex.EncodeToString(sum[:]), "permissions": permissions})
+	return f.create("/api/v1/projects/"+project+"/credentials", map[string]any{"token_sha256": hex.EncodeToString(sum[:]), "permissions": permissions})
+}
+
+func (f *fixture) grantConnector(worker, token string, permissions ...string) {
+	f.t.Helper()
+	id := f.grant(f.home, token, permissions...)
+	if err := f.store.BackgroundWrite(f.t.Context(), func(ctx context.Context, tx *sql.Tx) error {
+		return core.BindConnectorCredential(ctx, tx, id, f.home, worker)
+	}); err != nil {
+		f.t.Fatal(err)
+	}
 }
 
 func setup(t *testing.T) *fixture {
@@ -157,10 +172,13 @@ func TestInstanceHealthLifecycle(t *testing.T) {
 	proofFile := filepath.Join(proof, "restore-proof.json")
 	writeProof := func(state string) {
 		value := backuphealth.RestoreProof{Version: 1, InstanceID: f.store.InstanceID(), ObservedAt: now.Format(time.RFC3339Nano), State: state, LastAttemptAt: now.Format(time.RFC3339Nano)}
-		if state == "succeeded" {
+		switch state {
+		case "succeeded":
 			value.LastSuccessAt = value.LastAttemptAt
-		} else {
+		case "failed":
 			value.Reason = "restore_failed"
+		case "running":
+			value.LastSuccessAt = now.Add(-time.Hour).Format(time.RFC3339Nano)
 		}
 		raw, _ := json.Marshal(value)
 		if err := os.WriteFile(proofFile, raw, 0600); err != nil {
@@ -224,8 +242,9 @@ func TestInstanceHealthLifecycle(t *testing.T) {
 	if err := m.Check(t.Context()); err != nil || pushes.Load() != 1 || issues(t, f.store)["restore_proof/open"].LastPushAt == "" {
 		t.Fatal("push was not retried on the next check", err, pushes.Load())
 	}
-	if err := m.Check(t.Context()); err != nil || pushes.Load() != 1 {
-		t.Fatal("pushed again within a day", err, pushes.Load())
+	writeProof("running")
+	if err := m.Check(t.Context()); err != nil || pushes.Load() != 1 || issues(t, f.store)["restore_proof/open"].Severity != "critical" {
+		t.Fatal("running retry should keep the critical issue and avoid a second push", err, pushes.Load())
 	}
 	if _, open := issues(t, f.store)["memory_high/open"]; !open {
 		t.Fatal("memory not warned after three high checks")
@@ -253,34 +272,51 @@ func TestInstanceHealthLifecycle(t *testing.T) {
 		t.Fatal("unexpected resolution or reminder notice", bodies)
 	}
 
-	// Visibility: operator worker and home managers see issues; a manager of
-	// another project does not; an instance administrator does anywhere.
+	// Connection authority, project management and instance administration
+	// each apply on the project's authorized snapshot.
+	operatorToken, observerToken, projectReader := "synthetic-operator-connector", "synthetic-observer-connector", "synthetic-home-reader"
+	f.grantConnector(f.operator, operatorToken, "read", "write")
+	f.grantConnector(f.observer, observerToken, "read")
+	f.grant(f.home, projectReader, "read")
 	for _, c := range []struct {
 		path, token, worker string
-		want                int
+		visible             bool
 	}{
-		{base + "/issues?state=all", f.admin, "", http.StatusOK},
-		{base + "/issues", manager, "", http.StatusOK},
-		{"/api/v1/projects/" + f.other + "/health/issues", outsider, "", http.StatusOK},
-		{"/api/v1/projects/" + f.other + "/health/issues", f.admin, "", http.StatusOK},
+		{base + "/issues?state=all", f.admin, "", true},
+		{base + "/issues", manager, "", true},
+		{base + "/issues", operatorToken, f.operator, true},
+		{base + "/issues", observerToken, f.observer, false},
+		{base + "/issues", projectReader, f.operator, false},
+		{"/api/v1/projects/" + f.other + "/health/issues", outsider, "", false},
+		{"/api/v1/projects/" + f.other + "/health/issues", f.admin, "", true},
 	} {
-		if w := f.do(http.MethodGet, c.path, c.token, c.worker, nil); w.Code != c.want {
-			t.Fatal(c.path, w.Code, w.Body.String())
+		w := f.do(http.MethodGet, c.path, c.token, c.worker, nil)
+		var list instancehealth.IssueList
+		if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &list) != nil || list.Visible != c.visible ||
+			c.visible && len(list.Issues) == 0 || !c.visible && (len(list.Issues) != 0 || list.OperationsHomeProjectID != "") {
+			t.Fatalf("list visibility for %q = %d %s, want visible=%t", c.token, w.Code, w.Body.String(), c.visible)
 		}
-	}
-	var hidden instancehealth.IssueList
-	outsiderPath := "/api/v1/projects/" + f.other + "/health/issues"
-	if w := f.do(http.MethodGet, outsiderPath, outsider, "", nil); json.Unmarshal(w.Body.Bytes(), &hidden) != nil || hidden.Visible || len(hidden.Issues) != 0 || hidden.OperationsHomeProjectID != "" {
-		t.Fatal("outside project learned health data", w.Code, w.Body.String())
 	}
 
 	var list instancehealth.IssueList
 	if w := f.do(http.MethodGet, base+"/issues", manager, "", nil); json.Unmarshal(w.Body.Bytes(), &list) != nil || list.OperationsHomeProjectID != f.home || len(list.Issues) != 1 || list.Issues[0].Kind != "memory_high" {
 		t.Fatal("open list wrong", w.Body.String())
 	}
-	w := f.do(http.MethodPost, base+"/issues/"+list.Issues[0].ID+"/resolve", manager, "", map[string]string{"note": "limit raised"})
+	resolve := base + "/issues/" + list.Issues[0].ID + "/resolve"
+	note, key := map[string]string{"note": "limit raised"}, "resolve-memory"
+	w := f.doKey(http.MethodPost, resolve, operatorToken, f.operator, key, note)
 	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "closed manually: limit raised") {
 		t.Fatal("manual resolve", w.Code, w.Body.String())
+	}
+	if replay := f.doKey(http.MethodPost, resolve, operatorToken, f.operator, key, note); replay.Code != http.StatusOK || replay.Body.String() != w.Body.String() {
+		t.Fatal("authorized resolution replay changed", replay.Code, replay.Body.String())
+	}
+	settings["operators"] = []string{f.observer}
+	if w := f.do(http.MethodPut, base+"/settings", f.admin, "", settings); w.Code != http.StatusOK {
+		t.Fatal(w.Code, w.Body.String())
+	}
+	if w := f.doKey(http.MethodPost, resolve, operatorToken, f.operator, key, note); w.Code != http.StatusForbidden {
+		t.Fatal("removed operator recovered a resolution receipt", w.Code, w.Body.String())
 	}
 }
 
@@ -298,7 +334,7 @@ func TestControllerFaultReachesOperatorsFromAnyProject(t *testing.T) {
 	report := "/api/v1/projects/" + f.other + "/workers/" + worker + "/health-issues/controller_fault"
 	operation, capture := "review_operation_"+strings.Repeat("ab", 16), strings.Repeat("7", 64)
 	before := len(pending(t, f.store, f.operator))
-	detail := "hosted_retained_recovery_unproven for " + operation + " capture " + capture + " token=ABCdefGHIjklMNOpqrSTUvwxYZ0123"
+	detail := "hosted_retained_recovery_unproven for " + operation + " capture " + capture + " token=ABCdefGHIjklMNOpqrSTUvwxYZ0123 bootstrap=" + f.admin
 	for i := 0; i < 2; i++ {
 		if w := f.do(http.MethodPut, report, reporter, worker, map[string]string{"state": "open", "detail": detail, "reference": operation}); w.Code != http.StatusOK {
 			t.Fatal("fault open", w.Code, w.Body.String())
@@ -309,10 +345,175 @@ func TestControllerFaultReachesOperatorsFromAnyProject(t *testing.T) {
 		t.Fatal("expected one notice", len(notices)-before)
 	}
 	last := notices[len(notices)-1]
-	if !strings.Contains(last, "controller_fault:"+f.other+"/"+worker+"/"+operation) || !strings.Contains(last, capture) || strings.Contains(last, "ABCdefGHI") {
+	if !strings.Contains(last, "controller_fault:"+f.other+"/"+worker+"/"+operation) || !strings.Contains(last, capture) || strings.Contains(last, "ABCdefGHI") || strings.Contains(last, f.admin) {
 		t.Fatal("notice lost the IDs or kept a secret", last)
 	}
 	if w := f.do(http.MethodPut, report, reporter, worker, map[string]string{"state": "open", "detail": "another", "reference": "review_attempt_" + strings.Repeat("cd", 16)}); w.Code != http.StatusOK || len(pending(t, f.store, f.operator)) != before+2 {
 		t.Fatal("a different reference must be its own issue", w.Code, w.Body.String())
+	}
+}
+
+func TestBootRetainsAndReportsThePreviousStartAcrossClockRollback(t *testing.T) {
+	f := setup(t)
+	now := time.Date(2026, 12, 4, 10, 0, 0, 0, time.UTC)
+	for i := range 50 {
+		at := now.Add(time.Duration(i+20) * time.Minute)
+		boot, err := instancehealth.RecordBoot(t.Context(), f.store, at, instancehealth.BootServing)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err = boot.CleanShutdown(t.Context(), at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	unclean, err := instancehealth.RecordBoot(t.Context(), f.store, now, instancehealth.BootSchemas)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = unclean.SetStage(t.Context(), instancehealth.BootBackups); err != nil {
+		t.Fatal(err)
+	}
+	successor, err := instancehealth.RecordBoot(t.Context(), f.store, now.Add(time.Minute), instancehealth.BootServing)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = successor.ReportPrevious(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	var detail string
+	if err = f.store.DB().QueryRowContext(t.Context(), "SELECT detail FROM instance_health_issues WHERE kind='unclean_restart' AND state='open'").Scan(&detail); err != nil || !strings.Contains(detail, string(instancehealth.BootBackups)) {
+		t.Fatal("the unclean predecessor should be retained with its last phase", detail, err)
+	}
+	var count int
+	if err = f.store.DB().QueryRowContext(t.Context(), "SELECT count(*) FROM instance_boots").Scan(&count); err != nil || count != 50 {
+		t.Fatal("boot retention changed", count, err)
+	}
+}
+
+func TestOffsiteBackupKeepsOneEpisodeThroughUnavailableReports(t *testing.T) {
+	f := setup(t)
+	now := time.Date(2026, 12, 4, 10, 0, 0, 0, time.UTC)
+	paths := []string{filepath.Join(f.dir, "mirror-a.json"), filepath.Join(f.dir, "mirror-b.json")}
+	writeMirror := func(path, state string, observed time.Time) {
+		t.Helper()
+		at := observed.Format(time.RFC3339Nano)
+		mirror := backuphealth.Mirror{Version: 1, InstanceID: f.store.InstanceID(), Label: "Nightly", MaxAgeSeconds: 86400, ObservedAt: at, LastSnapshotAt: at, LastAttemptAt: at, AttemptState: state}
+		raw, err := json.Marshal(mirror)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err = os.WriteFile(path, raw, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	monitor := instancehealth.New(f.store, instancehealth.Config{DataDir: f.dir, OffsiteFiles: paths, Now: func() time.Time { return now }})
+	writeMirror(paths[0], "failed", now)
+	writeMirror(paths[1], "complete", now)
+	check := func() {
+		t.Helper()
+		if err := monitor.Check(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check()
+	var id, subject, detail string
+	if err := f.store.DB().QueryRowContext(t.Context(), "SELECT id,subject,detail FROM instance_health_issues WHERE kind='backup_offsite' AND state='open'").Scan(&id, &subject, &detail); err != nil || !strings.Contains(detail, "Nightly") || strings.Contains(subject, paths[0]) {
+		t.Fatal("failed report not tracked independently of the healthy same-label report", id, subject, detail, err)
+	}
+	if err := os.Remove(paths[0]); err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(5 * time.Minute)
+	check()
+	assertState := func(want string) {
+		t.Helper()
+		var state string
+		if err := f.store.DB().QueryRowContext(t.Context(), "SELECT state FROM instance_health_issues WHERE id=?", id).Scan(&state); err != nil || state != want {
+			t.Fatal("offsite issue state", state, want, err)
+		}
+	}
+	assertState("open")
+	now = now.Add(65 * time.Minute)
+	writeMirror(paths[1], "complete", now)
+	check()
+	assertState("open")
+	writeMirror(paths[0], "running", now)
+	check()
+	assertState("open")
+	writeMirror(paths[0], "complete", now)
+	check()
+	assertState("resolved")
+}
+
+func TestControllerFaultBudgetSurvivesResolutionAndIsPerProject(t *testing.T) {
+	f := setup(t)
+	makeReportPath := func(project, worker string) string {
+		return "/api/v1/projects/" + project + "/workers/" + worker + "/health-issues/controller_fault"
+	}
+	path := makeReportPath(f.home, f.operator)
+	report := func(methodPath, state, reference string, want int) {
+		t.Helper()
+		w := f.do(http.MethodPut, methodPath, f.admin, "", map[string]string{"state": state, "reference": reference})
+		if w.Code != want {
+			t.Fatalf("%s %s returned %d, want %d: %s", state, reference, w.Code, want, w.Body.String())
+		}
+	}
+	first := core.NewID("review_operation")
+	report(path, "open", first, http.StatusOK)
+	for range 19 {
+		report(path, "open", core.NewID("review_operation"), http.StatusOK)
+	}
+	next := core.NewID("review_operation")
+	report(path, "open", next, http.StatusTooManyRequests)
+	report(path, "open", first, http.StatusOK)
+	report(path, "resolved", first, http.StatusOK)
+	report(path, "open", next, http.StatusTooManyRequests)
+	otherWorker := f.create("/api/v1/projects/"+f.other+"/workers", map[string]string{"name": "Other reporter"})
+	report(makeReportPath(f.other, otherWorker), "open", next, http.StatusOK)
+}
+
+func TestPushPrioritizesDaemonIssuesAndSkipsResolvedQueueEntries(t *testing.T) {
+	f := setup(t)
+	now := time.Now().UTC()
+	first := "health_issue_" + strings.Repeat("1", 32)
+	resolvedDuringSend := "health_issue_" + strings.Repeat("2", 32)
+	reported := "health_issue_" + strings.Repeat("0", 32)
+	for _, i := range []struct{ id, kind, subject string }{
+		{first, "restore_proof", "first"},
+		{resolvedDuringSend, "restore_proof", "second"},
+		{reported, "controller_fault", "reported"},
+	} {
+		_, err := f.store.DB().ExecContext(t.Context(), `INSERT INTO instance_health_issues
+ (id,kind,subject,severity,state,first_seen_at,last_seen_at,occurrences,detail,resolved_at,resolution_note,notified_at,reminders,last_reminder_at,last_push_at,clear_pushed_at)
+ VALUES (?,?,?,'critical','open',?,?,1,'details','','','',0,'','','')`,
+			i.id, i.kind, i.subject, core.ReceiptTimestamp(now), core.ReceiptTimestamp(now))
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	titles := make(chan string, 3)
+	receiver := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		title := r.Header.Get("Title")
+		titles <- title
+		if title == "FireController critical: restore_proof:first" {
+			path := "/api/v1/projects/" + f.home + "/health/issues/" + resolvedDuringSend + "/resolve"
+			response := f.do(http.MethodPost, path, f.admin, "", map[string]string{"note": "recovered"})
+			if response.Code != http.StatusOK {
+				t.Errorf("resolving a queued alert returned %d", response.Code)
+			}
+		}
+	}))
+	defer receiver.Close()
+	monitor := instancehealth.New(f.store, instancehealth.Config{Pusher: instancehealth.NewPusher(receiver.URL, receiver.Client()), Now: func() time.Time { return now }})
+	if err := monitor.Check(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	close(titles)
+	var sent []string
+	for title := range titles {
+		sent = append(sent, title)
+	}
+	if len(sent) != 2 || sent[0] != "FireController critical: restore_proof:first" || sent[1] != "FireController critical: controller_fault:reported" {
+		t.Fatal("push order or queued issue recheck failed", sent)
 	}
 }

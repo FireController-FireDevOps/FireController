@@ -303,10 +303,7 @@ func RunContext(ctx context.Context, args []string, env map[string]string, stdou
 		if err != nil {
 			return reportClientError(stderr, err, ctx)
 		}
-		if err := json.NewEncoder(stdout).Encode(value); err != nil {
-			return reportDetails(stderr, ExitConfig, diagnostic{Code: "output_failed", Message: "The mutation receipt could not be written.", Action: "Recover by retrying the exact same key, request and bound instance; do not create a replacement key.", OutcomeUnknown: true})
-		}
-		return ExitSuccess
+		return emitMutationReceipt(stdout, stderr, value, mutationOutputRecovery)
 	}
 	var value any
 	switch {
@@ -684,6 +681,24 @@ func reportDetails(stderr io.Writer, exitCode int, value diagnostic) int {
 		Error diagnostic `json:"error"`
 	}{value})
 	return exitCode
+}
+
+const mutationOutputRecovery = "Recover by retrying the exact same key, request and bound instance; do not create a replacement key."
+
+func emitMutationReceipt(stdout, stderr io.Writer, value any, recovery string) int {
+	encoded, err := json.Marshal(value)
+	if err == nil {
+		encoded = append(encoded, '\n')
+		var written int
+		written, err = stdout.Write(encoded)
+		if err == nil && written != len(encoded) {
+			err = io.ErrShortWrite
+		}
+	}
+	if err != nil {
+		return reportDetails(stderr, ExitConfig, diagnostic{Code: "output_failed", Message: "The mutation receipt could not be written.", Action: recovery, OutcomeUnknown: true})
+	}
+	return ExitSuccess
 }
 
 func emit(stdout, stderr io.Writer, value any) int {

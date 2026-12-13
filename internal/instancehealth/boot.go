@@ -54,7 +54,7 @@ func RecordBoot(ctx context.Context, store *core.Store, now time.Time, stage Boo
 		if _, err := tx.ExecContext(ctx, `INSERT INTO metadata(key,value) VALUES(?,?)`, bootStagePrefix+boot.id, stage); err != nil {
 			return err
 		}
-		const oldBoots = `SELECT id FROM instance_boots ORDER BY started_at DESC,rowid DESC LIMIT -1 OFFSET ?`
+		const oldBoots = `SELECT id FROM instance_boots ORDER BY rowid DESC LIMIT -1 OFFSET ?`
 		if _, err := tx.ExecContext(ctx, `DELETE FROM metadata WHERE key IN (SELECT ?||id FROM (`+oldBoots+`))`, bootStagePrefix, keepBoots); err != nil {
 			return err
 		}
@@ -87,7 +87,7 @@ func (b *Boot) ReportPrevious(ctx context.Context) error {
 			SELECT b.started_at,b.clean_shutdown,coalesce(m.value,'')
 			FROM instance_boots b LEFT JOIN metadata m ON m.key=?||b.id
 			WHERE b.instance_id=? AND b.rowid<(SELECT rowid FROM instance_boots WHERE id=?)
-			ORDER BY b.started_at DESC,b.rowid DESC LIMIT 1`, bootStagePrefix, b.store.InstanceID(), b.id).Scan(&previous, &clean, &stage)
+			ORDER BY b.rowid DESC LIMIT 1`, bootStagePrefix, b.store.InstanceID(), b.id).Scan(&previous, &clean, &stage)
 		if errors.Is(err, sql.ErrNoRows) || err == nil && clean {
 			return nil
 		}

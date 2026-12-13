@@ -182,7 +182,7 @@ function HealthList({ open }: { open: HealthIssue[] }) {
   const recent = healthVisible(query.data, session.project.id) ? (query.data?.issues ?? []) : [];
   // The bounded all-state read can fill with resolved issues. Keep the open
   // issues from the banner read even when they fall outside that window.
-  const byID = new Map([...open, ...recent].map((issue) => [issue.id, issue]));
+  const byID = new Map((status === 'open' ? open : [...open, ...recent]).map((issue) => [issue.id, issue]));
   const issues = Array.from(byID.values()).filter((issue) => status === 'all' || issue.state === status);
   const detailSearch = status === 'open' ? '' : `?status=${status}`;
   return (
@@ -205,7 +205,11 @@ function HealthList({ open }: { open: HealthIssue[] }) {
         </label>
       </div>
       <section className="panel">
-        <ReadState error={query.error} loading={status !== 'open' && query.isPending} empty={issues.length === 0}>
+        <ReadState
+          error={status === 'open' ? null : query.error}
+          loading={status !== 'open' && query.isPending}
+          empty={issues.length === 0}
+        >
           <ul className="job-list">
             {issues.map((issue) => (
               <Row

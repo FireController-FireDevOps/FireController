@@ -3,6 +3,7 @@ package instancehealth
 import (
 	"bufio"
 	"context"
+	"crypto/sha256"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -131,17 +132,23 @@ func (m *Monitor) backupFinding(f *finding, kind, subject string, row backupheal
 	if row.State != "unknown" {
 		delete(m.unknownSince, key)
 	}
+	detail := backupDetail(row, now)
+	if kind == "backup_offsite" && row.Label != "" {
+		detail = redact(row.Label) + ": " + detail
+	}
 	switch row.State {
-	case "healthy", "running", "unconfigured":
+	case "healthy", "unconfigured":
+	case "running":
+		f.keep[subject] = true
 	case "failed", "overdue":
-		f.problems = append(f.problems, observation{kind: kind, subject: subject, severity: "warning", escalate: backupEscalate, detail: backupDetail(row, now)})
+		f.problems = append(f.problems, observation{kind: kind, subject: subject, severity: "warning", escalate: backupEscalate, detail: detail})
 	default:
 		since, seen := m.unknownSince[key]
 		if !seen {
 			m.unknownSince[key], since = now, now
 		}
 		if now.Sub(since) > unknownGrace {
-			f.problems = append(f.problems, observation{kind: kind, subject: subject, severity: "warning", escalate: backupEscalate, detail: backupDetail(row, now) + " Status has been unavailable for " + duration(now.Sub(since)) + "."})
+			f.problems = append(f.problems, observation{kind: kind, subject: subject, severity: "warning", escalate: backupEscalate, detail: detail + " Status has been unavailable for " + duration(now.Sub(since)) + "."})
 		} else {
 			f.keep[subject] = true
 		}
@@ -185,14 +192,15 @@ func (m *Monitor) offsite(now time.Time) finding {
 	if backuphealth.ValidateFiles(m.config.OffsiteFiles) != nil {
 		return finding{kind: "backup_offsite"}
 	}
-	for i, path := range m.config.OffsiteFiles {
+	for _, path := range m.config.OffsiteFiles {
 		row := backuphealth.Unknown()
-		subject := "report " + strconv.Itoa(i+1)
 		if mirror, err := backuphealth.ReadMirror(path); err == nil {
 			row = backuphealth.Offsite(mirror, m.store.InstanceID(), now)
-			subject = mirror.Label
 		}
-		m.backupFinding(&f, "backup_offsite", subject, row, now)
+		// A report's label can change or be duplicated. Hash the configured
+		// path to retain identity without storing or publishing the path.
+		source := sha256.Sum256([]byte(path))
+		m.backupFinding(&f, "backup_offsite", fmt.Sprintf("report %x", source[:8]), row, now)
 	}
 	return f
 }
@@ -200,12 +208,16 @@ func (m *Monitor) offsite(now time.Time) finding {
 func (m *Monitor) restoreProof(now time.Time) finding {
 	f := finding{kind: "restore_proof", ok: true, keep: map[string]bool{}}
 	proof, err := backuphealth.ReadRestoreProof(m.config.RestoreProofFile)
-	if err != nil || proof.InstanceID != m.store.InstanceID() {
+	if err != nil || proof.InstanceID != m.store.InstanceID() || parse(proof.ObservedAt).After(now) {
 		f.problems = append(f.problems, observation{kind: "restore_proof", severity: "warning", detail: "No restore proof result is available for this instance; run firecontroller-restore-proof.service on the host."})
 		return f
 	}
 	if proof.State == "failed" {
 		f.problems = append(f.problems, observation{kind: "restore_proof", severity: "critical", detail: fmt.Sprintf("The last restore proof, %s, failed (%s). Last success %s.", ago(now, proof.LastAttemptAt), proof.Reason, ago(now, proof.LastSuccessAt))})
+		return f
+	}
+	if proof.State == "running" {
+		f.keep[""] = true
 		return f
 	}
 	if success := parse(proof.LastSuccessAt); success.IsZero() || now.Sub(success) > restoreProofMaxAge {
@@ -334,7 +346,7 @@ func cgroupMemory(dir string) (uint64, uint64, error) {
 			}
 		}
 		stat.Close()
-		if file > shmem && file-shmem < used {
+		if file > shmem && file-shmem <= used {
 			used -= file - shmem
 		}
 	}
@@ -344,11 +356,11 @@ func cgroupMemory(dir string) (uint64, uint64, error) {
 // stuckOperations reads only the pending-state index and per-operation keys.
 func stuckOperations(ctx context.Context, tx *sql.Tx, now time.Time) (finding, error) {
 	f := finding{kind: "stuck_review_operation", ok: true}
-	cutoff := now.Add(-stuckAfter)
+	cutoff := stamp(now.Add(-stuckAfter))
+	const inactive = `o.state IN ('preparing','posting','active','uncertain') AND o.updated_at<?
+ AND NOT EXISTS(SELECT 1 FROM review_execution_transitions t WHERE t.attempt_id=o.attempt_id AND t.created_at>=?)`
 	rows, err := tx.QueryContext(ctx, `SELECT o.id,o.pull_number,o.channel,o.state,o.updated_at FROM review_operations o INDEXED BY review_operations_pending
- WHERE o.state IN ('preparing','posting','active','uncertain') AND o.updated_at<?
- AND NOT EXISTS(SELECT 1 FROM review_execution_transitions t WHERE t.attempt_id=o.attempt_id AND t.created_at>=?)
- ORDER BY o.state,o.created_at LIMIT ?`, stamp(cutoff), stamp(cutoff), stuckLimit)
+ WHERE `+inactive+` ORDER BY o.state,o.created_at LIMIT ?`, cutoff, cutoff, stuckLimit)
 	if err != nil {
 		return f, err
 	}
@@ -361,21 +373,25 @@ func stuckOperations(ctx context.Context, tx *sql.Tx, now time.Time) (finding, e
 		}
 		f.problems = append(f.problems, observation{kind: "stuck_review_operation", subject: id, severity: "warning", detail: fmt.Sprintf("Review operation for PR #%d (%s) has been %s with no change since %s and no live observer activity.", pull, channel, state, updated)})
 	}
-	// A capped read cannot prove that an omitted open operation recovered.
-	if len(f.problems) == stuckLimit {
-		if err := rows.Close(); err != nil {
-			return f, err
-		}
-		f.keep = map[string]bool{}
-		open, err := openIssues(ctx, tx, f.kind)
+	if err := rows.Err(); err != nil || len(f.problems) < stuckLimit {
+		return f, err
+	}
+	// Recheck the same bounded set of tracked issues that reconcile can
+	// resolve, including operations excluded by the discovery limit.
+	open, err := openIssues(ctx, tx, f.kind)
+	if err != nil {
+		return f, err
+	}
+	f.keep = make(map[string]bool, len(open))
+	for _, issue := range open {
+		var stillStuck bool
+		err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM review_operations o WHERE o.id=? AND `+inactive+`)`, issue.Subject, cutoff, cutoff).Scan(&stillStuck)
 		if err != nil {
 			return f, err
 		}
-		for _, issue := range open {
-			f.keep[issue.Subject] = true
-		}
+		f.keep[issue.Subject] = stillStuck
 	}
-	return f, rows.Err()
+	return f, nil
 }
 
 // push sends due critical pushes and clear notices. A failed push leaves
@@ -384,38 +400,51 @@ func (m *Monitor) push(ctx context.Context, now time.Time) error {
 	if m.config.Pusher == nil {
 		return nil
 	}
-	type due struct {
-		issue Issue
-		clear bool
-	}
-	var pending []due
+	const due = operatorIssue + ` AND (state='open' AND severity='critical' AND (last_push_at='' OR last_push_at<=?)
+ OR state='resolved' AND last_push_at<>'' AND clear_pushed_at='' AND resolved_at>=?)`
+	repeatCutoff, clearCutoff := stamp(now.Add(-pushRepeatAfter)), stamp(now.Add(-7*24*time.Hour))
+	var pending []Issue
 	err := m.store.BackgroundWrite(ctx, func(ctx context.Context, tx *sql.Tx) error {
-		rows, err := tx.QueryContext(ctx, `SELECT `+issueColumns+`,clear_pushed_at FROM instance_health_issues
- WHERE `+operatorIssue+` AND (state='open' AND severity='critical' AND (last_push_at='' OR last_push_at<=?)
- OR state='resolved' AND last_push_at<>'' AND clear_pushed_at='' AND resolved_at>=?) LIMIT 20`, stamp(now.Add(-pushRepeatAfter)), stamp(now.Add(-7*24*time.Hour)))
+		rows, err := tx.QueryContext(ctx, `SELECT `+issueColumns+` FROM instance_health_issues WHERE `+due+`
+ ORDER BY kind IN ('wake_failed','wake_stuck','controller_fault'),last_push_at,id LIMIT 20`, repeatCutoff, clearCutoff)
 		if err != nil {
 			return err
 		}
 		defer rows.Close()
 		for rows.Next() {
-			var i Issue
-			var cleared string
-			if err = rows.Scan(&i.ID, &i.Kind, &i.Subject, &i.Severity, &i.State, &i.FirstSeenAt, &i.LastSeenAt, &i.Occurrences, &i.Detail, &i.ResolvedAt, &i.ResolutionNote, &i.NotifiedAt, &i.Reminders, &i.LastReminderAt, &i.LastPushAt, &cleared); err != nil {
+			issue, err := scanIssue(rows)
+			if err != nil {
 				return err
 			}
-			pending = append(pending, due{i, i.State == "resolved"})
+			pending = append(pending, issue)
 		}
 		return rows.Err()
 	})
-	if err != nil || len(pending) == 0 {
+	if err != nil {
 		return err
 	}
 	var failed error
-	for _, item := range pending {
-		title, priority, body := "FireController critical: "+item.issue.Name(), "urgent", item.issue.Detail+" Issue "+item.issue.ID+" opened "+item.issue.FirstSeenAt+"."
+	for _, queued := range pending {
+		var issue Issue
+		err := m.store.BackgroundWrite(ctx, func(ctx context.Context, tx *sql.Tx) error {
+			var err error
+			issue, err = scanIssue(tx.QueryRowContext(ctx, `SELECT `+issueColumns+` FROM instance_health_issues
+ WHERE id=? AND state=? AND `+due, queued.ID, queued.State, repeatCutoff, clearCutoff))
+			if errors.Is(err, sql.ErrNoRows) {
+				return nil
+			}
+			return err
+		})
+		if err != nil {
+			return err
+		}
+		if issue.ID == "" {
+			continue
+		}
+		title, priority, body := "FireController critical: "+issue.Name(), "urgent", issue.Detail+" Issue "+issue.ID+" opened "+issue.FirstSeenAt+"."
 		column := "last_push_at"
-		if item.clear {
-			title, priority, body, column = "FireController cleared: "+item.issue.Name(), "default", "Resolved "+item.issue.ResolvedAt+" ("+item.issue.ResolutionNote+"). Issue "+item.issue.ID+".", "clear_pushed_at"
+		if issue.State == "resolved" {
+			title, priority, body, column = "FireController cleared: "+issue.Name(), "default", "Resolved "+issue.ResolvedAt+" ("+issue.ResolutionNote+"). Issue "+issue.ID+".", "clear_pushed_at"
 		}
 		if err := m.config.Pusher.Send(ctx, title, priority, body); err != nil {
 			failed = err
@@ -423,7 +452,7 @@ func (m *Monitor) push(ctx context.Context, now time.Time) error {
 		}
 		at := stamp(m.config.Now())
 		if err := m.store.BackgroundWrite(ctx, func(ctx context.Context, tx *sql.Tx) error {
-			_, err := tx.ExecContext(ctx, `UPDATE instance_health_issues SET `+column+`=? WHERE id=?`, at, item.issue.ID)
+			_, err := tx.ExecContext(ctx, `UPDATE instance_health_issues SET `+column+`=? WHERE id=?`, at, issue.ID)
 			return err
 		}); err != nil {
 			return err

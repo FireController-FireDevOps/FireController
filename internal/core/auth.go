@@ -63,6 +63,23 @@ func IsInstanceAdministrator(ctx context.Context, tx *sql.Tx, scope Scope) (bool
 	return credential.principal == scope.PrincipalID && credential.admin && !credential.connector, nil
 }
 
+// IsBoundConnectorWorker checks worker authority on an already authorized
+// transaction. Worker attribution on an ordinary bearer confers no authority.
+func IsBoundConnectorWorker(ctx context.Context, tx *sql.Tx, scope Scope) (bool, error) {
+	if scope.WorkerID == "" {
+		return false, nil
+	}
+	var bound bool
+	err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM credentials c
+ JOIN connector_credentials b ON b.credential_id=c.id
+ WHERE c.token_sha256=? AND c.principal_id=? AND c.revoked=0 AND b.project_id=? AND b.worker_id=?)`,
+		scope.tokenHash, scope.PrincipalID, scope.ProjectID, scope.WorkerID).Scan(&bound)
+	if err != nil {
+		return false, storageError(err)
+	}
+	return bound, nil
+}
+
 // Authenticate validates a current credential for instance identity inspection.
 // Project data still requires Scope and administrative actions AdminScope.
 func (s *Store) Authenticate(r *http.Request) (Scope, error) { return s.authenticate(r) }

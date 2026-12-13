@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"net/url"
 	"regexp"
 	"strconv"
 	"strings"
@@ -85,6 +86,8 @@ type ReportResult struct {
 	Issue   *Issue `json:"issue,omitempty"`
 }
 
+const bootstrapCredentialPrefix = "fc_admin_"
+
 var secretLike = regexp.MustCompile(`(?i)https?://\S+|[A-Za-z0-9_\-]{24,}`)
 
 // identifierLike are FireController IDs, lowercase commit or capture digests
@@ -95,8 +98,8 @@ var identifierLike = regexp.MustCompile(`^([a-z]+(_[a-z]+)*_[0-9a-f]{32}|[0-9a-f
 
 // redact bounds reported text and drops URLs and token-like strings.
 func redact(value string) string {
-	return short(secretLike.ReplaceAllStringFunc(short(value, 600), func(match string) string {
-		if identifierLike.MatchString(match) {
+	return short(secretLike.ReplaceAllStringFunc(value, func(match string) string {
+		if identifierLike.MatchString(match) && !strings.HasPrefix(match, bootstrapCredentialPrefix) {
 			return match
 		}
 		return "[redacted]"
@@ -114,8 +117,8 @@ func reportIssue(store *core.Store) http.HandlerFunc {
 			core.WriteError(w, err)
 			return
 		}
-		if !ReportedKinds[kind] || !entityIDPattern.MatchString(worker) || !strings.HasPrefix(worker, "worker_") || body.State != "open" && body.State != "resolved" || len(body.Detail) > 2000 || body.Reference != "" && (kind != "controller_fault" || !referencePattern.MatchString(body.Reference)) {
-			core.WriteError(w, core.Fail("validation_failed", "Report kind wake_failed, wake_stuck or controller_fault for a worker_ identity with state open or resolved and a short detail; only controller_fault takes a reference, one FireController ID.", 400))
+		if !ReportedKinds[kind] || core.ValidateRetainedWorkerID(worker) != nil || body.State != "open" && body.State != "resolved" || len(body.Detail) > 2000 || body.Reference != "" && (kind != "controller_fault" || (!referencePattern.MatchString(body.Reference) || strings.HasPrefix(body.Reference, bootstrapCredentialPrefix))) {
+			core.WriteError(w, core.Fail("validation_failed", "Report kind wake_failed, wake_stuck or controller_fault for a worker identity with state open or resolved and a short detail; only controller_fault takes a reference, one FireController ID.", 400))
 			return
 		}
 		key, err := core.IdempotencyKey(r, "idempotency_key_required")
@@ -128,7 +131,7 @@ func reportIssue(store *core.Store) http.HandlerFunc {
 			core.WriteError(w, err)
 			return
 		}
-		subject := scope.ProjectID + "/" + worker
+		subject := scope.ProjectID + "/" + url.PathEscape(worker)
 		if body.Reference != "" {
 			subject += "/" + body.Reference
 		}
@@ -142,6 +145,11 @@ func reportIssue(store *core.Store) http.HandlerFunc {
 			}
 			now := time.Now().UTC()
 			if body.State == "open" {
+				if kind == "controller_fault" {
+					if err := checkFaultReportBudget(ctx, tx, scope.ProjectID, subject, now); err != nil {
+						return nil, err
+					}
+				}
 				detail := redact(body.Detail)
 				if detail == "" && kind == "controller_fault" {
 					detail = "Reported without detail."
@@ -203,12 +211,18 @@ func visible(ctx context.Context, store *core.Store, tx *sql.Tx, scope core.Scop
 		return "", err
 	}
 	if home != "" && home == scope.ProjectID {
-		var operator bool
-		if err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM instance_operators WHERE project_id=? AND worker_id=?)`, home, scope.WorkerID).Scan(&operator); err != nil {
+		bound, err := core.IsBoundConnectorWorker(ctx, tx, scope)
+		if err != nil {
 			return "", err
 		}
-		if operator && scope.WorkerID != "" {
-			return home, nil
+		if bound {
+			var operator bool
+			if err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM instance_operators WHERE project_id=? AND worker_id=?)`, home, scope.WorkerID).Scan(&operator); err != nil {
+				return "", err
+			}
+			if operator {
+				return home, nil
+			}
 		}
 		if err = store.RequireProjectManagementTx(ctx, tx, scope); err == nil {
 			return home, nil
@@ -349,10 +363,11 @@ func resolveIssue(store *core.Store) http.HandlerFunc {
 			core.WriteError(w, err)
 			return
 		}
-		raw, err := store.Mutate(r.Context(), scope, core.Mutation{Operation: "instance.health.resolve", Target: id, Key: key, Request: body}, func(ctx context.Context, tx *sql.Tx) (any, error) {
-			if _, err := visible(ctx, store, tx, scope); err != nil {
-				return nil, err
-			}
+		mutation := core.Mutation{Operation: "instance.health.resolve", Target: id, Key: key, Request: body, Authorize: func(ctx context.Context, tx *sql.Tx) error {
+			_, err := visible(ctx, store, tx, scope)
+			return err
+		}}
+		raw, err := store.Mutate(r.Context(), scope, mutation, func(ctx context.Context, tx *sql.Tx) (any, error) {
 			issue, err := scanIssue(tx.QueryRowContext(ctx, `SELECT `+issueColumns+` FROM instance_health_issues WHERE id=? AND `+operatorIssue, id))
 			if errors.Is(err, sql.ErrNoRows) {
 				return nil, core.Fail("not_found", "The health issue is unavailable.", 404)
@@ -428,11 +443,11 @@ func writeSettings(store *core.Store, monitor *Monitor) http.HandlerFunc {
 		valid := entityIDPattern.MatchString(body.OperationsHomeProjectID) && strings.HasPrefix(body.OperationsHomeProjectID, "project_") && len(body.Operators) <= maxOperators
 		seen := map[string]bool{}
 		for _, worker := range body.Operators {
-			valid = valid && entityIDPattern.MatchString(worker) && strings.HasPrefix(worker, "worker_") && !seen[worker]
+			valid = valid && core.ValidateRetainedWorkerID(worker) == nil && !seen[worker]
 			seen[worker] = true
 		}
 		if !valid {
-			core.WriteError(w, core.Fail("validation_failed", "Use an operations home project_ identity and at most 16 distinct worker_ identities in it.", 400))
+			core.WriteError(w, core.Fail("validation_failed", "Use an operations home project_ identity and at most 16 distinct worker identities in it.", 400))
 			return
 		}
 		key, err := core.IdempotencyKey(r, "idempotency_key_required")
@@ -445,14 +460,15 @@ func writeSettings(store *core.Store, monitor *Monitor) http.HandlerFunc {
 			core.WriteError(w, err)
 			return
 		}
-		raw, err := store.Mutate(r.Context(), scope, core.Mutation{Operation: "instance.health.settings", Target: "instance", Key: key, Request: body}, func(ctx context.Context, tx *sql.Tx) (any, error) {
+		mutation := core.Mutation{Operation: "instance.health.settings", Target: "instance", Key: key, Request: body, Authorize: func(ctx context.Context, tx *sql.Tx) error {
 			admin, err := core.IsInstanceAdministrator(ctx, tx, scope)
-			if err != nil {
-				return nil, err
+			if err == nil && !admin {
+				return adminRequired()
 			}
-			if !admin {
-				return nil, adminRequired()
-			}
+			return err
+		}}
+		raw, err := store.Mutate(r.Context(), scope, mutation, func(ctx context.Context, tx *sql.Tx) (any, error) {
+			var err error
 			var exists bool
 			if err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM projects WHERE id=?)`, body.OperationsHomeProjectID).Scan(&exists); err != nil {
 				return nil, err

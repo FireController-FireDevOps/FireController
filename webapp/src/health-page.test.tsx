@@ -25,14 +25,21 @@ const resolved: HealthIssue = {
   ...open,
   id: 'health_issue_abcdef0123456789abcdef0123456789',
   kind: 'backup_offsite',
-  subject: 'Backblaze',
+  subject: 'report f81f9c6f3fac5f93',
+  detail: 'Backblaze: State failed.',
   severity: 'warning',
   state: 'resolved',
   resolved_at: '2026-12-12T10:00:00Z',
   resolution_note: 'The next upload finished.',
 };
 
-function render(path: string, writes = true, issues = [open, resolved], project = 'project_home') {
+function render(
+  path: string,
+  writes = true,
+  issues = [open, resolved],
+  project = 'project_home',
+  history?: { issues: HealthIssue[]; error?: Error },
+) {
   const client = new QueryClient();
   const session = {
     api: { browserCapabilities: { allow_writes: writes } },
@@ -49,7 +56,11 @@ function render(path: string, writes = true, issues = [open, resolved], project 
     issues: [...issues],
   };
   client.setQueryData([...key, 'banner'], { ...list, issues: issues.filter((issue) => issue.state === 'open') });
-  client.setQueryData([...key, 'recent'], list);
+  const recentKey = [...key, 'recent'];
+  client.setQueryData(recentKey, { ...list, issues: history?.issues ?? list.issues });
+  if (history?.error) {
+    client.getQueryCache().find({ queryKey: recentKey })?.setState({ error: history.error, status: 'error' });
+  }
   client.setQueryData([...key, 'issue', resolved.id], resolved);
   client.setQueryData([...key, 'issue', open.id], open);
   try {
@@ -78,9 +89,16 @@ describe('Health page', () => {
   ])('filters issue states from the URL (%s)', (path, showOpen, showResolved) => {
     const html = render(path);
     expect(html.includes('Restore proof')).toBe(showOpen);
-    expect(html.includes('Offsite backup (Backblaze)')).toBe(showResolved);
+    expect(html.includes('Backblaze: State failed.')).toBe(showResolved);
+    expect(html).not.toContain('f81f9c6f3fac5f93');
     expect(html).not.toContain('restore_proof');
     expect(html).not.toContain('backup_offsite');
+  });
+
+  it('ignores retained history rows and errors when viewing open issues', () => {
+    const history = { issues: [open], error: new Error('History unavailable') };
+    expect(render('', true, [resolved], 'project_home', history)).toContain('Nothing here yet.');
+    expect(render('', true, [open], 'project_home', history)).toContain('The last restore proof failed.');
   });
 
   it('shows the status, times and detail link in the list', () => {
