@@ -108,7 +108,7 @@ func (s *Store) read(ctx context.Context, scope Scope, permission string, fn fun
 	if err != nil {
 		return err
 	}
-	err = fn(ctx, tx)
+	err = fn(s.callbackContext(ctx), tx)
 	cancellation = ctx.Err()
 	if preview {
 		cancellation = mutationDeadlineError(ctx, time.Now())

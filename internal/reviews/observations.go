@@ -9,6 +9,7 @@ import (
 	"errors"
 	"net/http"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -37,6 +38,12 @@ func validateObservation(req *ObservationRequest) error {
 // A trusted recovery may carry forward an already admitted observation time.
 // It still checks the timestamp's shape and every ordinary record invariant.
 func validateObservationWithRetainedTime(req *ObservationRequest, retainedTime bool) error {
+	return validateObservationShape(req, retainedTime, false)
+}
+
+// Full HTTP normalization can establish bounded document shape before the
+// destination transaction proves authority for a larger ordered membership.
+func validateObservationShape(req *ObservationRequest, retainedTime, allowFullMembership bool) error {
 	if req.ExpectedRevision == nil || *req.ExpectedRevision < 0 || req.RepositoryID <= 0 || !validText(req.Source, 128, true) {
 		return validationError("Provide an expected revision, repository identity and bounded source label.")
 	}
@@ -50,7 +57,7 @@ func validateObservationWithRetainedTime(req *ObservationRequest, retainedTime b
 	if req.Retired == nil {
 		req.Retired = []RetiredPull{}
 	}
-	return validateObservationContent(req.Queue, req.Retired, true)
+	return validateObservationRecordShape(req.Queue, req.Retired, true, false, allowFullMembership)
 }
 
 // validateObservationContent shares record admission without inventing retained
@@ -64,8 +71,16 @@ func validateObservationContent(queue []PullInput, retirements []RetiredPull, re
 // Its admission checks equality with exact retained rows and its writer skips
 // the entire group; this does not authorize another producer to write proof.
 func validateObservationRecords(queue []PullInput, retirements []RetiredPull, requireIncludedLinks, compareRetainedObserver bool) error {
-	if len(queue) > maxQueuePulls || len(retirements) > maxQueuePulls {
-		return validationError("The observation exceeds the bounded queue or retirement count.")
+	return validateObservationRecordShape(queue, retirements, requireIncludedLinks, compareRetainedObserver, false)
+}
+
+func boundedObservationCount() error {
+	return validationError("The observation exceeds the bounded queue or retirement count.")
+}
+
+func validateObservationRecordShape(queue []PullInput, retirements []RetiredPull, requireIncludedLinks, compareRetainedObserver, allowFullMembership bool) error {
+	if !allowFullMembership && len(queue) > maxQueuePulls || len(retirements) > maxQueuePulls {
+		return boundedObservationCount()
 	}
 	var runCount, attemptCount, findingCount int
 	pullNumbers := make(map[int64]struct{}, len(queue))
@@ -320,7 +335,7 @@ func appendObservation(store *core.Store, w http.ResponseWriter, r *http.Request
 		core.WriteError(w, err)
 		return
 	}
-	requestBytes, err := normalizeObservation(&req)
+	requestBytes, err := normalizeFullObservation(&req)
 	if err != nil {
 		core.WriteError(w, err)
 		return
@@ -341,7 +356,15 @@ func appendObservation(store *core.Store, w http.ResponseWriter, r *http.Request
 // normalizeObservation is the canonical normalization used by direct and guided
 // imports. In particular, retain source text, timestamp spelling and array order.
 func normalizeObservation(req *ObservationRequest) ([]byte, error) {
-	if err := validateObservation(req); err != nil {
+	return normalizeObservationShape(req, false)
+}
+
+func normalizeFullObservation(req *ObservationRequest) ([]byte, error) {
+	return normalizeObservationShape(req, true)
+}
+
+func normalizeObservationShape(req *ObservationRequest, allowFullMembership bool) ([]byte, error) {
+	if err := validateObservationShape(req, false, allowFullMembership); err != nil {
 		return nil, err
 	}
 	body, err := json.Marshal(req)
@@ -370,6 +393,20 @@ func recordObservation(ctx context.Context, store *core.Store, scope core.Scope,
 			return nil, err
 		}
 		write := newHistorySnapshotWrite(scope.ProjectID, nextRevision)
+		if integratedQueueAuthority(ctx) && currentRevision == 0 {
+			members, err := retainedExecutionMembership(ctx, tx, scope.ProjectID)
+			if err != nil {
+				return nil, err
+			}
+			write.configuredMembershipRead = true
+			if members != nil {
+				write.bootstrapExecutionMembership = true
+				write.configuredMembers = make(map[int64]bool, len(members))
+				for _, member := range members {
+					write.configuredMembers[member] = true
+				}
+			}
+		}
 		if !unchanged {
 			if err := write.observationWithLayout(ctx, tx, req, stable); err != nil {
 				return nil, err
@@ -397,6 +434,10 @@ func admitObservation(ctx context.Context, tx *sql.Tx, projectID string, req Obs
 }
 
 func admitObservationWithRepeat(ctx context.Context, tx *sql.Tx, projectID string, req ObservationRequest) (int64, bool, bool, error) {
+	large := len(req.Queue) > maxQueuePulls
+	if large && !integratedQueueAuthority(ctx) {
+		return 0, false, false, boundedObservationCount()
+	}
 	var repositoryID int64
 	if err := tx.QueryRowContext(ctx, "SELECT github_repository_id FROM projects WHERE id=?", projectID).Scan(&repositoryID); err != nil {
 		return 0, false, false, err
@@ -420,6 +461,22 @@ func admitObservationWithRepeat(ctx context.Context, tx *sql.Tx, projectID strin
 	if currentRevision == int64(^uint64(0)>>1) {
 		return 0, false, false, core.Fail("revision_exhausted", "The review workspace revision cannot advance further.", http.StatusConflict)
 	}
+	configured, err := observationQueueAuthority(ctx, tx, projectID, currentRevision)
+	if err != nil {
+		return 0, false, false, err
+	}
+	if large && configured == nil {
+		return 0, false, false, boundedObservationCount()
+	}
+	if configured != nil {
+		order := make([]int64, 0, len(req.Queue))
+		for _, pull := range req.Queue {
+			order = append(order, pull.Number)
+		}
+		if !slices.Equal(order, configured) {
+			return 0, false, false, executionOwnsQueue()
+		}
+	}
 	observed, _ := parseTimestamp(req.ObservedAt, true)
 	if currentObserved != "" {
 		previous, parseErr := parseTimestamp(currentObserved, true)
@@ -436,6 +493,13 @@ func admitObservationWithRepeat(ctx context.Context, tx *sql.Tx, projectID strin
 		previousPulls, previouslyRetired, retiredOrder, positionsMatch, err := queueNumbersForSnapshot(ctx, tx, projectID, currentSnapshot)
 		if err != nil {
 			return 0, false, false, err
+		}
+		if configured != nil {
+			for _, retired := range req.Retired {
+				if reason, retained := previouslyRetired[retired.Number]; retained && reason != retired.Reason {
+					return 0, false, false, executionOwnsQueue()
+				}
+			}
 		}
 		if err := validateRetirements(previousPulls, previouslyRetired, req.Queue, req.Retired); err != nil {
 			return 0, false, false, err
@@ -528,13 +592,13 @@ func matchesAdjacentDeliveryPayload(req ObservationRequest, revision int64, obse
 // Queue edits retain retired parents for detail/history. Full replacement only
 // requires reasons for newly hidden visible entries, while current retirement
 // markers remain valid explicit targets even after their parent was omitted.
-func queueNumbersForSnapshot(ctx context.Context, tx *sql.Tx, projectID, snapshotID string) ([]int64, map[int64]bool, []int64, bool, error) {
-	retired := make(map[int64]bool)
+func queueNumbersForSnapshot(ctx context.Context, tx *sql.Tx, projectID, snapshotID string) ([]int64, map[int64]string, []int64, bool, error) {
+	retired := make(map[int64]string)
 	if snapshotID == "" {
 		return []int64{}, retired, nil, true, nil
 	}
-	rows, err := tx.QueryContext(ctx, `SELECT number,0,position FROM review_pulls WHERE project_id=? AND snapshot_id=? AND delivery_selected=1
- UNION ALL SELECT number,1,position FROM review_retired_pulls WHERE project_id=? AND snapshot_id=? ORDER BY 2,3`, projectID, snapshotID, projectID, snapshotID)
+	rows, err := tx.QueryContext(ctx, `SELECT number,0,position,'' FROM review_pulls WHERE project_id=? AND snapshot_id=? AND delivery_selected=1
+ UNION ALL SELECT number,1,position,reason FROM review_retired_pulls WHERE project_id=? AND snapshot_id=? ORDER BY 2,3`, projectID, snapshotID, projectID, snapshotID)
 	if err != nil {
 		return nil, nil, nil, false, err
 	}
@@ -545,13 +609,14 @@ func queueNumbersForSnapshot(ctx context.Context, tx *sql.Tx, projectID, snapsho
 	for rows.Next() {
 		var number, position int64
 		var isRetired bool
-		if err := rows.Scan(&number, &isRetired, &position); err != nil {
+		var reason string
+		if err := rows.Scan(&number, &isRetired, &position, &reason); err != nil {
 			return nil, nil, nil, false, err
 		}
 		if isRetired {
 			dense = dense && position == int64(len(retiredOrder))
 			retiredOrder = append(retiredOrder, number)
-			retired[number] = true
+			retired[number] = reason
 		} else {
 			out = append(out, number)
 		}
@@ -559,7 +624,7 @@ func queueNumbersForSnapshot(ctx context.Context, tx *sql.Tx, projectID, snapsho
 	return out, retired, retiredOrder, dense, rows.Err()
 }
 
-func validateRetirements(previous []int64, previouslyRetired map[int64]bool, queue []PullInput, retired []RetiredPull) error {
+func validateRetirements(previous []int64, previouslyRetired map[int64]string, queue []PullInput, retired []RetiredPull) error {
 	queued := make(map[int64]struct{}, len(queue))
 	for _, pull := range queue {
 		queued[pull.Number] = struct{}{}
@@ -576,7 +641,8 @@ func validateRetirements(previous []int64, previouslyRetired map[int64]bool, que
 		previousSet[number] = struct{}{}
 		_, remains := queued[number]
 		_, noted := retiredSet[number]
-		if !remains && !noted && !previouslyRetired[number] {
+		_, wasRetired := previouslyRetired[number]
+		if !remains && !noted && !wasRetired {
 			return validationError("Every removed queue entry requires an explicit retirement reason.")
 		}
 	}

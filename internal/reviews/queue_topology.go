@@ -205,8 +205,8 @@ func readQueueNodes(ctx context.Context, tx *sql.Tx, project, snapshot string) (
 	if err := tx.QueryRowContext(ctx, `SELECT repository_id FROM review_snapshots WHERE project_id=? AND snapshot_id=?`, project, snapshot).Scan(&repository); err != nil {
 		return nil, 0, err
 	}
-	rows, err := tx.QueryContext(ctx, `SELECT p.number,p.position,p.state,p.head_sha,p.base_ref,p.base_sha,p.metadata_json FROM review_pulls p
-	WHERE p.project_id=? AND p.snapshot_id=? AND p.delivery_selected=1 AND NOT EXISTS(
+	rows, err := tx.QueryContext(ctx, `SELECT p.number,p.position,p.state,p.head_sha,p.base_ref,p.base_sha,p.metadata_json FROM `+deliveryQueueFacts+` p
+	WHERE p.project_id=? AND p.snapshot_id=? AND NOT EXISTS(
 	SELECT 1 FROM review_retired_pulls r WHERE r.project_id=p.project_id AND r.snapshot_id=p.snapshot_id AND r.number=p.number) ORDER BY p.position`, project, snapshot)
 	if err != nil {
 		return nil, 0, err
@@ -325,19 +325,20 @@ func readDetailTopologyClaim(ctx context.Context, tx *sql.Tx, meta snapshotMeta,
 	return counts, nil
 }
 
-const detailTopologyParentSQL = `SELECT v.state,v.head_sha,v.base_sha,v.metadata_json
+const detailTopologyParentSQL = `SELECT v.state,v.head_sha,v.base_sha,v.metadata_json,
+ EXISTS(SELECT 1 FROM ` + deliveryQueueMembers + ` WHERE (qs.project_id,qs.snapshot_id,member.value)=(?1,?4,?2)),
+ EXISTS (
+  SELECT 1 FROM (
+   SELECT end_revision FROM review_retired_memberships
+   WHERE project_id=?1 AND number=?2 AND start_revision<=?3 ORDER BY start_revision DESC LIMIT 1
+  ) AS retired WHERE retired.end_revision IS NULL OR retired.end_revision>?3
+ )
  FROM (
   SELECT version_revision,end_revision FROM review_pull_memberships
   WHERE project_id=?1 AND number=?2 AND start_revision<=?3 ORDER BY start_revision DESC LIMIT 1
  ) AS p
  JOIN review_pull_versions v ON (v.project_id,v.number,v.version_revision)=(?1,?2,p.version_revision)
- WHERE (p.end_revision IS NULL OR p.end_revision>?3) AND v.delivery_selected=1
- AND NOT EXISTS (
-  SELECT 1 FROM (
-   SELECT end_revision FROM review_retired_memberships
-   WHERE project_id=?1 AND number=?2 AND start_revision<=?3 ORDER BY start_revision DESC LIMIT 1
-  ) AS retired WHERE retired.end_revision IS NULL OR retired.end_revision>?3
- )`
+ WHERE (p.end_revision IS NULL OR p.end_revision>?3)`
 
 // readDetailParent resolves the displayed relationship from the selected
 // snapshot, without loading any unrelated pull. The project-wide v17 stamp
@@ -371,7 +372,9 @@ func readDetailParent(ctx context.Context, tx *sql.Tx, meta snapshotMeta, child 
 
 	parent := queueNode{number: claim.sum}
 	var raw string
-	err = tx.QueryRowContext(ctx, detailTopologyParentSQL, meta.ProjectID, parent.number, meta.Revision).Scan(&parent.state, &parent.headSHA, &parent.baseSHA, &raw)
+	var selected, retired bool
+	err = tx.QueryRowContext(ctx, detailTopologyParentSQL, meta.ProjectID, parent.number, meta.Revision, meta.SnapshotID).
+		Scan(&parent.state, &parent.headSHA, &parent.baseSHA, &raw, &selected, &retired)
 	if errors.Is(err, sql.ErrNoRows) {
 		return queueNode{}, historyInconsistent()
 	}
@@ -385,6 +388,10 @@ func readDetailParent(ctx context.Context, tx *sql.Tx, meta snapshotMeta, child 
 	p := parent.metadata.Branches
 	if parent.state != "open" || p == nil || p.HeadRepositoryID != meta.RepositoryID || p.HeadRef != child.base {
 		return queueNode{}, historyInconsistent()
+	}
+	// An intact catalog claim need not belong to the selected Delivery queue.
+	if !selected || retired {
+		return queueNode{}, nil
 	}
 	return parent, nil
 }

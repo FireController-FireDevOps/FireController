@@ -350,7 +350,7 @@ func TestQueueWindowEmptyAndZeroHead(t *testing.T) {
 	}
 	open := samplePull(1, "open head at zero")
 	open.State = "open"
-	f.observe(t, reviewRequest(0, []PullInput{open}), "zero-head")
+	snapshot := f.observe(t, reviewRequest(0, []PullInput{open}), "zero-head")["id"].(string)
 	page := windowRead(t, f, "?view=recent")
 	if len(page.Items) != 1 || page.HeadPosition == nil || *page.HeadPosition != 0 || page.Items[0].QueuePosition == nil || *page.Items[0].QueuePosition != 0 {
 		t.Fatal("zero is known placement, not missing", page)
@@ -358,6 +358,15 @@ func TestQueueWindowEmptyAndZeroHead(t *testing.T) {
 	page = windowRead(t, f, "?view=merged")
 	if !page.Configured || len(page.Items) != 0 || page.HasMore || page.HeadPosition != nil {
 		t.Fatal("empty merged history claimed a head position", page)
+	}
+	if _, err := f.store.DB().Exec(`DELETE FROM review_queue_snapshots WHERE project_id=? AND snapshot_id=?`, f.project, snapshot); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{"/queue", "/queue?view=recent", "/queue/active", "/pulls/1"} {
+		result := f.call(http.MethodGet, importBase(f)+path, f.readToken, "", nil)
+		if result.Code != http.StatusInternalServerError || !strings.Contains(result.Body.String(), "storage_unavailable") {
+			t.Errorf("%s treated a missing membership link as an empty queue: %d %s", path, result.Code, result.Body.String())
+		}
 	}
 }
 

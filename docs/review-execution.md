@@ -84,6 +84,16 @@ The service obtains source through the verified project repository and creates i
 
 One service process supervises two global work slots. Startup validates driver bindings and commits interrupted-attempt recovery before accepting HTTP requests; asynchronous worker completion has a single retained result. Shutdown cancels owned work and waits within a finite budget before closing storage. Account and exact-target reservations allow at most one active action per provider account and channel and exclude another action against the same repository, PR and channel. Finite deadlines bound each action. One project can occupy both slots; per-project scheduling fairness is not implemented. Coordination remains usable when provider work is slow or unavailable. Multiple active service replicas and remote executors remain outside this delivery.
 
+### Queue membership
+
+Execution configuration and Delivery snapshots reference the same immutable ordered membership. Configuration changes, default controls, explicit retirement, the visible snapshot, and the mutation receipt commit in one transaction. New enrollment creates an `unknown` PR placeholder until verified metadata arrives. Removing enrollment preserves retained PR evidence and any earlier snapshot. A pause-only or channel-only change with the same membership leaves the Delivery snapshot in place.
+
+Project writers use `fc reviews queue-add`, `queue-move`, `queue-remove`, `queue-restore`, or `queue-reorder`. Each uses `--expect-config` from `fc reviews execution` and an explicit `--key`. The matching MCP tools are `review_queue_add`, `review_queue_move`, `review_queue_remove`, `review_queue_restore`, and `review_queue_reorder`. These operations do local work only.
+
+Add appends by default and can apply initial round grants, taper, and closure in that order. Move requires a destination. Add, move, and restore accept a `before` or `after` anchor or `first` or `last`. Reorder accepts two to one hundred enrolled PRs and replaces their selected slots in the requested order. Remove takes `superseded` or `defunct`. A merged PR requires `superseded`. A pending review operation refuses removal and returns its operation ID. Restore deliberately reenrolls an explicitly retired PR. Removing the last member keeps an empty configured queue.
+
+Scheduling has no fixed PR count ceiling. The full configuration request remains bounded to 256 KiB. [Workspace metadata and history writes](review-workspace.md#selected-queue-edits) preserve the configured membership.
+
 ## Admission and provider boundaries
 
 Resolve the selected project repository by its stable identity and obtain its current canonical name. Refresh the selected PR and the predecessor/default-base facts required by the configured queue; do not refresh unrelated queue members or recapture completed evidence on every request. Cached observations retain time and completeness. Provider pagination must terminate completely before a collection can support admission.

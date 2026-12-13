@@ -15,6 +15,9 @@ func compatibleQueuedConfiguration(ctx context.Context, tx *sql.Tx, o Operation,
 		return false, nil
 	}
 	if revision == o.ConfigurationRevision && len(parents) == 0 {
+		if !slices.Contains(current.Queue, o.PullNumber) {
+			return false, newStoredUnavailable(storedConfigurationHistory, "Stored execution configuration is unavailable.")
+		}
 		return true, nil
 	}
 	rows, err := tx.QueryContext(ctx, `SELECT revision,body_json FROM review_execution_config WHERE project_id=? AND revision BETWEEN ? AND ? ORDER BY revision`, o.ProjectID, o.ConfigurationRevision, revision)
@@ -39,7 +42,7 @@ func compatibleQueuedConfiguration(ctx context.Context, tx *sql.Tx, o Operation,
 				return false, err
 			}
 		}
-		if !revisionOK || !bodyOK || n != expected || len(body) > 8192 || strictjson.Decode([]byte(body), &c) != nil || validateConfigurationShape(c) != nil || c.ExpectedRevision == nil || *c.ExpectedRevision != n-1 {
+		if !revisionOK || !bodyOK || n != expected || len(body) > maxExecutionConfigurationBytes || strictjson.Decode([]byte(body), &c) != nil || validateConfigurationShape(c) != nil || c.ExpectedRevision == nil || *c.ExpectedRevision != n-1 {
 			return false, newStoredUnavailable(storedConfigurationHistory, "Stored source refresh is unavailable.")
 		}
 		expected++
@@ -50,6 +53,9 @@ func compatibleQueuedConfiguration(ctx context.Context, tx *sql.Tx, o Operation,
 		}
 		index := slices.Index(c.Queue, o.PullNumber)
 		if index < 0 {
+			if n == o.ConfigurationRevision {
+				return false, newStoredUnavailable(storedConfigurationHistory, "Stored execution configuration is unavailable.")
+			}
 			return false, nil
 		}
 		if n == o.ConfigurationRevision {

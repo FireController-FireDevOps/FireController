@@ -12,6 +12,28 @@ import (
 )
 
 func (w *historySnapshotWrite) pull(ctx context.Context, tx *sql.Tx, number int64, position int, body []any) error {
+	if w.executionQueueVersion == "" {
+		if !w.configuredMembershipRead {
+			members, err := configuredExecutionMembership(ctx, w.historyRead(tx), w.project)
+			if err != nil {
+				return err
+			}
+			if members != nil {
+				w.configuredMembers = make(map[int64]bool, len(members))
+				for _, member := range members {
+					w.configuredMembers[member] = true
+				}
+			}
+			w.configuredMembershipRead = true
+		}
+		if w.configuredMembers != nil {
+			if w.configuredMembers[number] {
+				body[13] = int64(1)
+			} else {
+				body[13] = int64(0)
+			}
+		}
+	}
 	version, err := w.version(ctx, tx, historyPullRecord, []any{number}, body, false)
 	if err != nil {
 		return err
@@ -43,30 +65,31 @@ func (w *historySnapshotWrite) observationWithLayout(ctx context.Context, tx *sq
 	physicalWorkerReplay := basisEnabled && req.Source == subagentSource
 	basisEnabled = basisEnabled && !physicalWorkerReplay
 	workerReportPulls := make(map[int64]bool)
-	if len(req.Queue) != 0 {
-		args := make([]any, 0, len(req.Queue)+2)
-		for _, pull := range req.Queue {
+	for batch := range slices.Chunk(req.Queue, maxQueuePulls) {
+		args := make([]any, 0, len(batch)+2)
+		for _, pull := range batch {
 			args = append(args, pull.Number)
 		}
 		args = append(args, w.project, subagentSource)
-		presenceSQL := workerReportPresenceQuery(len(req.Queue))
+		presenceSQL := workerReportPresenceQuery(len(batch))
 		if basisEnabled {
-			presenceSQL = indexedWorkerReportPresenceQuery(len(req.Queue))
+			presenceSQL = indexedWorkerReportPresenceQuery(len(batch))
 			args = args[:len(args)-1]
 		}
 		rows, err := tx.QueryContext(ctx, presenceSQL, args...)
 		if err != nil {
 			return err
 		}
-		defer rows.Close()
 		for rows.Next() {
 			var number int64
 			if err := rows.Scan(&number); err != nil {
+				rows.Close()
 				return err
 			}
 			workerReportPulls[number] = true
 		}
 		if err := rows.Err(); err != nil {
+			rows.Close()
 			return err
 		}
 		if err := rows.Close(); err != nil {
@@ -162,16 +185,14 @@ func (w *historySnapshotWrite) observationWithLayout(ctx context.Context, tx *sq
 		keep(historyRetiredRecord, retired.Number)
 	}
 	if stable {
-		delivery := req.Queue
-		if delivery == nil {
-			delivery = []PullInput{}
-		}
 		// Existing Delivery parents and positions are unchanged. Catalog-only
 		// parents and all their child memberships keep their exact intervals.
 		// Close omitted children only inside the incoming Delivery selection.
 		for _, spec := range []historyRecordSpec{historyRunRecord, historyAttemptRecord} {
-			if err := w.closeOmitted(ctx, tx, spec, selected[spec.memberships], delivery, basisEnabled); err != nil {
-				return err
+			for batch := range slices.Chunk(req.Queue, maxQueuePulls) {
+				if err := w.closeOmitted(ctx, tx, spec, selected[spec.memberships], batch, basisEnabled); err != nil {
+					return err
+				}
 			}
 		}
 	} else {

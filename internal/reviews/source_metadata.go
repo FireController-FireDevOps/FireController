@@ -8,7 +8,9 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/benhook1013/FireController/internal/core"
@@ -176,29 +178,40 @@ func PinSourceMetadata(ctx context.Context, tx *sql.Tx, project string, numbers 
 		return nil, validationError("Select a bounded source prefix.")
 	}
 	pins := make(map[int64]SourceMetadataPin, len(numbers))
-	for _, n := range numbers {
-		var retired bool
-		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM review_current_retired WHERE project_id=? AND number=?)`, project, n).Scan(&retired); err != nil {
+	if len(numbers) == 0 {
+		return pins, nil
+	}
+	columns := make([]string, len(historyPullRecord.body))
+	body := make([]any, len(columns))
+	var number, start int64
+	var revision sql.NullInt64
+	targets := []any{&number, &start, &revision}
+	for i, column := range historyPullRecord.body {
+		columns[i] = "v." + column
+		targets = append(targets, &body[i])
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT c.number,c.start_revision,w.revision,`+strings.Join(columns, ",")+`
+ FROM json_each(?2) requested
+ CROSS JOIN review_current_pulls c ON c.project_id=?1 AND c.number=requested.value
+ CROSS JOIN review_pull_memberships m ON (m.project_id,m.number,m.start_revision,m.position)=(c.project_id,c.number,c.start_revision,c.position)
+ CROSS JOIN review_pull_versions v ON (v.project_id,v.number,v.version_revision)=(m.project_id,m.number,m.version_revision)
+ LEFT JOIN review_workspace w ON w.project_id=c.project_id
+ WHERE NOT EXISTS(SELECT 1 FROM review_current_retired r WHERE (r.project_id,r.number)=(c.project_id,c.number))`, project, mustJSON(numbers))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		if err := rows.Scan(targets...); err != nil {
 			return nil, err
 		}
-		if retired {
-			continue
-		}
-		body, _, err := retainedTransferPullBody(ctx, tx, project, n)
-		if errors.Is(err, sql.ErrNoRows) {
-			continue
-		}
-		if err != nil {
+		if err := validateSourceMetadataBody(project, number, body); err != nil {
 			return nil, err
 		}
-		if err := validateSourceMetadataBody(project, n, body); err != nil {
-			return nil, err
+		if !revision.Valid {
+			return nil, historyInconsistent()
 		}
-		pin := SourceMetadataPin{project: project, number: n, fingerprint: sourceMetadataFingerprint(body), withoutTitle: fingerprintSourceDisplay(body[1:7], body[12])}
-		if err := tx.QueryRowContext(ctx, `SELECT c.start_revision,w.revision FROM review_current_pulls c
- JOIN review_workspace w ON w.project_id=c.project_id WHERE c.project_id=? AND c.number=?`, project, n).Scan(&pin.start, &pin.revision); err != nil {
-			return nil, err
-		}
+		pin := SourceMetadataPin{project: project, number: number, fingerprint: sourceMetadataFingerprint(body), withoutTitle: fingerprintSourceDisplay(body[1:7], body[12]), start: start, revision: revision.Int64}
 		state, stateOK := body[1].(string)
 		head, headOK := body[2].(string)
 		baseRef, refOK := body[3].(string)
@@ -212,7 +225,30 @@ func PinSourceMetadata(ctx context.Context, tx *sql.Tx, project string, numbers 
 		if err != nil {
 			return nil, err
 		}
-		pins[n] = pin
+		pins[number] = pin
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return pins, nil
+}
+
+// PinSelectionSourceMetadata reads the complete validated execution queue in
+// one transaction before provider I/O. The ordinary source-prefix query keeps
+// its per-query bound. Missing pull pins are not synthesized.
+func PinSelectionSourceMetadata(ctx context.Context, tx *sql.Tx, project string, order []int64) (map[int64]SourceMetadataPin, error) {
+	if len(order) <= maxQueuePulls {
+		return PinSourceMetadata(ctx, tx, project, order)
+	}
+	pins := make(map[int64]SourceMetadataPin)
+	for batch := range slices.Chunk(order, maxQueuePulls) {
+		current, err := PinSourceMetadata(ctx, tx, project, batch)
+		if err != nil {
+			return nil, err
+		}
+		for number, pin := range current {
+			pins[number] = pin
+		}
 	}
 	return pins, nil
 }
@@ -257,6 +293,13 @@ func publishSourceMetadataWithTerminal(ctx context.Context, tx *sql.Tx, scope co
 	if len(pulls) > maxQueuePulls {
 		return SourcePublication{}, validationError("Select a bounded source prefix.")
 	}
+	return publishSourceMetadataSnapshot(ctx, tx, scope, repositoryID, pins, pulls, statuses, providerTimes)
+}
+
+// publishSourceMetadataSnapshot accumulates all validated inputs before any
+// current reference moves. Its SQL reads are per pull; the history writer
+// batches current-reference SQL and advances the revision once.
+func publishSourceMetadataSnapshot(ctx context.Context, tx *sql.Tx, scope core.Scope, repositoryID int64, pins map[int64]SourceMetadataPin, pulls []PullInput, statuses map[int64]SourceStatus, providerTimes map[int64]string) (SourcePublication, error) {
 	var actualRepo int64
 	if err := tx.QueryRowContext(ctx, `SELECT github_repository_id FROM projects WHERE id=?`, scope.ProjectID).Scan(&actualRepo); err != nil {
 		return SourcePublication{}, err

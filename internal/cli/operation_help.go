@@ -1,6 +1,9 @@
 package cli
 
-import "io"
+import (
+	"io"
+	"strings"
+)
 
 type operationHelpResponse struct {
 	Usage         string            `json:"usage"`
@@ -15,6 +18,9 @@ type operationHelpResponse struct {
 }
 
 func emitOperationHelp(operation string, stdout, stderr io.Writer) int {
+	if command, ok := strings.CutPrefix(operation, "reviews "); ok && isReviewQueueChangeCommand(command) {
+		return emitReviewQueueChangeHelp(command, stdout, stderr)
+	}
 	if help, ok := ownerManagementHelp(operation); ok {
 		return emit(stdout, stderr, help)
 	}
@@ -48,4 +54,27 @@ func emitOperationHelp(operation string, stdout, stderr io.Writer) int {
 		Semantics     string `json:"semantics"`
 		Documentation string `json:"documentation"`
 	}{usage, semantics, documentation})
+}
+
+func emitReviewQueueChangeHelp(command string, stdout, stderr io.Writer) int {
+	const destination = " [--before PR | --after PR | --first | --last]"
+	var selection string
+	switch command {
+	case "queue-add":
+		selection = " PR" + destination + " [--review-closed] [--hosted-max N [--hosted-min N]] [--hosted-taper N] [--hosted-closed] [--cli-max N [--cli-min N]] [--cli-taper N] [--cli-closed]"
+	case "queue-move":
+		selection = " PR (--before PR | --after PR | --first | --last)"
+	case "queue-remove":
+		selection = " PR --reason superseded|defunct"
+	case "queue-restore":
+		selection = " PR" + destination
+	case "queue-reorder":
+		selection = " --order PR,PR[,PR...]"
+	}
+	return emit(stdout, stderr, operationHelpResponse{
+		Usage:         "<bound launcher> reviews " + command + selection + " --expect-config N --key KEY",
+		Required:      []string{"Current execution configuration revision", "Explicit idempotency key"},
+		Semantics:     []string{"Updates scheduling and Delivery in one transaction. The action makes no provider calls and requests no review.", "Read reviews execution for the current revision. Preserve exact arguments, key and binding after an unknown outcome."},
+		Documentation: "docs/review-execution.md#queue-membership",
+	})
 }

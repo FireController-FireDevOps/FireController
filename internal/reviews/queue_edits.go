@@ -10,6 +10,7 @@ import (
 	"io"
 	"math"
 	"net/http"
+	"slices"
 	"sort"
 	"time"
 
@@ -211,6 +212,20 @@ func publishQueueEdit(ctx context.Context, tx *sql.Tx, scope core.Scope, req Que
 	}
 	if revision == math.MaxInt64 {
 		return Receipt{}, core.Fail("revision_exhausted", "The review workspace revision cannot advance further.", http.StatusConflict)
+	}
+	configured, err := configuredExecutionMembership(ctx, tx, scope.ProjectID)
+	if err != nil {
+		return Receipt{}, err
+	}
+	if configured != nil {
+		if len(req.Order)+len(req.Retired) != 0 {
+			return Receipt{}, executionOwnsQueue()
+		}
+		for _, pull := range req.Queue {
+			if !slices.Contains(configured, pull.Number) {
+				return Receipt{}, executionOwnsQueue()
+			}
+		}
 	}
 	next := revision + 1
 	id := core.NewID("review_snapshot")

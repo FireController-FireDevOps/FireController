@@ -314,7 +314,7 @@ func sourceConfiguration(ctx context.Context, tx *sql.Tx, project string, revisi
 			return c, err
 		}
 	}
-	if !ok || len(body) > 8192 || strictjson.Decode([]byte(body), &c) != nil || validateConfigurationShape(c) != nil {
+	if !ok || len(body) > maxExecutionConfigurationBytes || strictjson.Decode([]byte(body), &c) != nil || validateConfigurationShape(c) != nil {
 		return c, newStoredUnavailable(storedConfigurationHistory, "Stored source refresh is unavailable.")
 	}
 	return c, nil

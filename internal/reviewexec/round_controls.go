@@ -206,114 +206,120 @@ func (e *Engine) ConfigureRoundControl(ctx context.Context, scope core.Scope, ke
 	}
 	target := fmt.Sprintf("%d/%s", pull, channel)
 	return e.store.Mutate(ctx, scope, core.Mutation{Operation: "reviews.rounds.configure", Target: target, Key: key, Request: input}, func(ctx context.Context, tx *sql.Tx) (any, error) {
-		c, err := readRoundRecord(ctx, tx, scope.ProjectID, pull, channel)
+		return applyRoundControl(ctx, tx, scope, pull, channel, input)
+	})
+}
+
+func applyRoundControl(ctx context.Context, tx *sql.Tx, scope core.Scope, pull int64, channel string, input RoundControlRequest) (any, error) {
+	target := fmt.Sprintf("%d/%s", pull, channel)
+	previous := *input.ExpectedRevision
+	c, err := readRoundRecord(ctx, tx, scope.ProjectID, pull, channel)
+	if err != nil {
+		return nil, err
+	}
+	if c.Revision != previous {
+		return nil, &core.Error{Code: "review_round_revision_conflict", Message: "Reload the current review round control before changing it.", Status: 409, Details: map[string]int64{"current_revision": c.Revision}}
+	}
+	if c.Revision == math.MaxInt64 {
+		return nil, roundDenied("review_round_revision_exhausted", "The retained round control cannot advance.")
+	}
+	if input.Action == "taper" && !c.Configured {
+		return nil, roundDenied("review_round_unconfigured", "This PR review channel has no round control to update.")
+	}
+	if input.Action == "taper" && c.Taper == *input.Taper {
+		return RoundControlReceipt{PullNumber: pull, Channel: channel, Revision: c.Revision, Epoch: c.Epoch, Outcome: "taper_updated"}, nil
+	}
+	at := stamp()
+	if !c.Configured {
+		c.Configured = true
+		c.CreatedAt = at
+		c.Taper = roundTaper(channel)
+		c.Epoch = 1
+	}
+	c.Revision++
+	c.ActorID = scope.PrincipalID
+	c.UpdatedAt = at
+	if input.Action == "grant" {
+		if c.Used > roundSafeInteger-*input.Maximum {
+			return nil, roundDenied("review_round_capacity", "The cumulative review limit cannot advance safely.")
+		}
+		// Closing an unconfigured pair can precede its first grant, so this
+		// guard must not depend on Configured or the placeholder grant revision.
+		unbound, err := roundUnboundOccupied(ctx, tx, c)
 		if err != nil {
 			return nil, err
 		}
-		if c.Revision != previous {
-			return nil, &core.Error{Code: "review_round_revision_conflict", Message: "Reload the current review round control before changing it.", Status: 409, Details: map[string]int64{"current_revision": c.Revision}}
+		if unbound {
+			return nil, roundDenied("review_round_inflight", "Finish or settle review work accepted without a round grant before granting additional rounds.")
 		}
-		if c.Revision == math.MaxInt64 {
-			return nil, roundDenied("review_round_revision_exhausted", "The retained round control cannot advance.")
-		}
-		if input.Action == "taper" && !c.Configured {
-			return nil, roundDenied("review_round_unconfigured", "This PR review channel has no round control to update.")
-		}
-		if input.Action == "taper" && c.Taper == *input.Taper {
-			return RoundControlReceipt{PullNumber: pull, Channel: channel, Revision: c.Revision, Epoch: c.Epoch, Outcome: "taper_updated"}, nil
-		}
-		at := stamp()
-		if !c.Configured {
-			c.Configured = true
-			c.CreatedAt = at
-			c.Taper = roundTaper(channel)
-			c.Epoch = 1
-		}
-		c.Revision++
-		c.ActorID = scope.PrincipalID
-		c.UpdatedAt = at
-		if input.Action == "grant" {
-			if c.Used > roundSafeInteger-*input.Maximum {
-				return nil, roundDenied("review_round_capacity", "The cumulative review limit cannot advance safely.")
-			}
-			// Closing an unconfigured pair can precede its first grant, so this
-			// guard must not depend on Configured or the placeholder grant revision.
-			unbound, err := roundUnboundOccupied(ctx, tx, c)
+		if !c.cumulative {
+			c.Dry, err = cumulativeLegacyDry(ctx, tx, c)
 			if err != nil {
 				return nil, err
 			}
-			if unbound {
-				return nil, roundDenied("review_round_inflight", "Finish or settle review work accepted without a round grant before granting additional rounds.")
-			}
-			if !c.cumulative {
-				c.Dry, err = cumulativeLegacyDry(ctx, tx, c)
-				if err != nil {
-					return nil, err
-				}
-			}
-			c.cumulative = true
-			occupied, err := roundOccupied(ctx, tx, c, "")
+		}
+		c.cumulative = true
+		occupied, err := roundOccupied(ctx, tx, c, "")
+		if err != nil {
+			return nil, err
+		}
+		if occupied > *input.Maximum {
+			return nil, roundDenied("review_round_inflight", "The requested maximum is below review work already underway.")
+		}
+		c.Minimum, c.Maximum = c.Used+*input.Minimum, c.Used+*input.Maximum
+		c.MaximumUnbounded = false
+		c.Closed = false
+		c.grantRevision = c.Revision
+		c.cumulative = true
+		// An explicit additional grant reopens discovery without erasing its
+		// earned streak or raising the requested minimum. The immutable grant's
+		// Used boundary distinguishes reopening from a newly earned completion.
+		c.Tapered = false
+	} else if input.Action == "taper" {
+		if !c.cumulative {
+			c.Dry, err = cumulativeLegacyDry(ctx, tx, c)
 			if err != nil {
 				return nil, err
 			}
-			if occupied > *input.Maximum {
-				return nil, roundDenied("review_round_inflight", "The requested maximum is below review work already underway.")
-			}
-			c.Minimum, c.Maximum = c.Used+*input.Minimum, c.Used+*input.Maximum
-			c.MaximumUnbounded = false
-			c.Closed = false
+		}
+		var original string
+		if err = tx.QueryRowContext(ctx, `SELECT body_json FROM review_round_changes WHERE project_id=? AND pull_number=? AND channel=? AND revision=? AND epoch=?`, c.ProjectID, c.PullNumber, c.Channel, c.grantRevision, c.Epoch).Scan(&original); err != nil {
+			return nil, err
+		}
+		bound, _, err := decodeRoundHistory(original)
+		if err != nil {
+			return nil, err
+		}
+		c.Taper = *input.Taper
+		c.cumulative, c.taperSet = true, true
+		c.Tapered = effectiveRoundTapered(c) && roundTaperBoundary(bound, c.Used)
+	} else {
+		if c.grantRevision == 0 {
 			c.grantRevision = c.Revision
-			c.cumulative = true
-			// An explicit additional grant reopens discovery without erasing its
-			// earned streak or raising the requested minimum. The immutable grant's
-			// Used boundary distinguishes reopening from a newly earned completion.
-			c.Tapered = false
-		} else if input.Action == "taper" {
-			if !c.cumulative {
-				c.Dry, err = cumulativeLegacyDry(ctx, tx, c)
-				if err != nil {
-					return nil, err
-				}
-			}
-			var original string
-			if err = tx.QueryRowContext(ctx, `SELECT body_json FROM review_round_changes WHERE project_id=? AND pull_number=? AND channel=? AND revision=? AND epoch=?`, c.ProjectID, c.PullNumber, c.Channel, c.grantRevision, c.Epoch).Scan(&original); err != nil {
-				return nil, err
-			}
-			bound, _, err := decodeRoundHistory(original)
-			if err != nil {
-				return nil, err
-			}
-			c.Taper = *input.Taper
-			c.cumulative, c.taperSet = true, true
-			c.Tapered = effectiveRoundTapered(c) && roundTaperBoundary(bound, c.Used)
-		} else {
-			if c.grantRevision == 0 {
-				c.grantRevision = c.Revision
-				c.Minimum, c.Maximum = 0, 1
-			}
-			c.Closed = true
+			c.Minimum, c.Maximum = 0, 1
 		}
-		if !validRoundControl(c.RoundControl) {
-			return nil, roundUnavailable()
-		}
-		if _, err = tx.ExecContext(ctx, `INSERT INTO review_round_changes(project_id,pull_number,channel,revision,epoch,action,body_json,worker_id) VALUES(?,?,?,?,?,?,?,?)`, c.ProjectID, c.PullNumber, c.Channel, c.Revision, c.Epoch, input.Action, encodeRoundHistory(c.RoundControl, c.cumulative), scope.WorkerID); err != nil {
-			return nil, err
-		}
-		if err = storeRoundRecord(ctx, tx, c); err != nil {
-			return nil, err
-		}
+		c.Closed = true
+	}
+	if !validRoundControl(c.RoundControl) {
+		return nil, roundUnavailable()
+	}
+	if _, err = tx.ExecContext(ctx, `INSERT INTO review_round_changes(project_id,pull_number,channel,revision,epoch,action,body_json,worker_id) VALUES(?,?,?,?,?,?,?,?)`, c.ProjectID, c.PullNumber, c.Channel, c.Revision, c.Epoch, input.Action, encodeRoundHistory(c.RoundControl, c.cumulative), scope.WorkerID); err != nil {
+		return nil, err
+	}
+	if err = storeRoundRecord(ctx, tx, c); err != nil {
+		return nil, err
+	}
 
-		if err = core.AppendEvent(ctx, tx, scope, "reviews.rounds_configured", target, c.Revision, map[string]any{"pull_number": pull, "channel": channel, "revision": c.Revision}); err != nil {
-			return nil, err
-		}
-		outcome := "granted"
-		if input.Action == "close" {
-			outcome = "closed"
-		} else if input.Action == "taper" {
-			outcome = "taper_updated"
-		}
-		return RoundControlReceipt{PullNumber: pull, Channel: channel, Revision: c.Revision, Epoch: c.Epoch, Outcome: outcome}, nil
-	})
+	if err = core.AppendEvent(ctx, tx, scope, "reviews.rounds_configured", target, c.Revision, map[string]any{"pull_number": pull, "channel": channel, "revision": c.Revision}); err != nil {
+		return nil, err
+	}
+	outcome := "granted"
+	if input.Action == "close" {
+		outcome = "closed"
+	} else if input.Action == "taper" {
+		outcome = "taper_updated"
+	}
+	return RoundControlReceipt{PullNumber: pull, Channel: channel, Revision: c.Revision, Epoch: c.Epoch, Outcome: outcome}, nil
 }
 
 func checkRoundOpen(c RoundControl) error {
