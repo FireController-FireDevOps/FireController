@@ -2905,7 +2905,7 @@ func validateHistoryViewsForLayout(ctx context.Context, db sqlReader, reviewVers
 		expected = reviews.HistoryReadViewSQL()
 	}
 
-	rows, err := db.QueryContext(ctx, `SELECT CASE WHEN length(CAST(name AS BLOB))<=128 THEN name ELSE NULL END,CASE WHEN length(CAST(sql AS BLOB))<=16384 THEN sql ELSE NULL END FROM sqlite_schema WHERE type='view' LIMIT 6`)
+	rows, err := db.QueryContext(ctx, `SELECT CASE WHEN length(CAST(name AS BLOB))<=128 THEN name ELSE NULL END,CASE WHEN length(CAST(sql AS BLOB))<=16384 THEN sql ELSE NULL END FROM sqlite_schema WHERE type='view' LIMIT ?`, len(expected)+1)
 	if err != nil {
 		return classifySchemaInventoryRead(ctx, err)
 	}

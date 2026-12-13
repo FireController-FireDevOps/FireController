@@ -24,7 +24,8 @@ func TestReviewRunCLIIdentityFloorForDefaultAndShortWaits(t *testing.T) {
 		for _, wait := range []string{"default", "0", "2", "cancel-before", "cancel-after", "earlier-deadline", "reduced-budget"} {
 			t.Run(command+"/"+wait, func(t *testing.T) {
 				t.Parallel()
-				var identities, operations, commandDeadline, identityReturned atomic.Int64
+				var identities, operations atomic.Int64
+				var commandDeadline, identityReturned atomic.Pointer[time.Time]
 				ctx, cancel := context.WithCancel(t.Context())
 				defer cancel()
 
@@ -44,7 +45,8 @@ func TestReviewRunCLIIdentityFloorForDefaultAndShortWaits(t *testing.T) {
 							http.Error(w, "synthetic gateway restart", http.StatusServiceUnavailable)
 							return
 						} // Six attempts consume 5.75 seconds of bounded identity backoff, above the ordinary five-second limit.
-						identityReturned.Store(time.Now().UnixNano())
+						returnedAt := time.Now()
+						identityReturned.Store(&returnedAt)
 						f.handler.ServeHTTP(w, r)
 						return
 					}
@@ -53,13 +55,13 @@ func TestReviewRunCLIIdentityFloorForDefaultAndShortWaits(t *testing.T) {
 					// interfaces reserve five seconds for the operation response, so
 					// a short selected wait can legitimately shrink before dispatch.
 					requested, _ := strconv.Atoi(selected)
-					remaining := time.Until(time.Unix(0, commandDeadline.Load())) - 5*time.Second
+					remaining := time.Until(*commandDeadline.Load()) - 5*time.Second
 					margin := 250 * time.Millisecond
 					minimum := min(requested, int(max(0, remaining-margin)/time.Second))
 					// The calculation occurs after the identity response and before
 					// this request arrives. Bracket that interval rather than making
 					// server scheduling delay part of the expected wait.
-					beforeDispatch := time.Duration(commandDeadline.Load()-identityReturned.Load()) - 5*time.Second
+					beforeDispatch := commandDeadline.Load().Sub(*identityReturned.Load()) - 5*time.Second
 					maximum := min(requested, int(max(0, beforeDispatch+margin)/time.Second))
 					prefer := r.Header.Get("Prefer")
 					actual, err := strconv.Atoi(strings.TrimPrefix(prefer, "wait="))
@@ -115,7 +117,7 @@ func TestReviewRunCLIIdentityFloorForDefaultAndShortWaits(t *testing.T) {
 				if parent, ok := ctx.Deadline(); ok && parent.Before(deadline) {
 					deadline = parent
 				}
-				commandDeadline.Store(deadline.UnixNano())
+				commandDeadline.Store(&deadline)
 				code := cli.RunContext(ctx, args, map[string]string{"FC_PROFILE": "builder"}, &out, &diagnostic)
 				if wait == "earlier-deadline" {
 					if code == cli.ExitSuccess || operations.Load() != 0 || !strings.Contains(diagnostic.String(), "deadline_exceeded") || strings.Contains(diagnostic.String(), "outcome_unknown") {
