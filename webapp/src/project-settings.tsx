@@ -46,6 +46,15 @@ export function decodePresentationDraft(draft: PresentationDraft): BrowserPresen
   } catch {
     throw new ApiError('invalid_request', 'Use JSON objects for heading and theme overrides.');
   }
+  // Match server-side input normalization without relaxing snapshot checks.
+  if (typeof theme === 'object' && theme !== null && !Array.isArray(theme)) {
+    theme = Object.fromEntries(
+      Object.entries(theme).map(([token, color]) => [
+        token,
+        typeof color === 'string' && color.length === 7 && /^#[0-9A-Fa-f]{6}$/u.test(color) ? color.toLowerCase() : color,
+      ]),
+    );
+  }
   const value = {
     name: draft.name,
     brand_name: draft.brand_name,

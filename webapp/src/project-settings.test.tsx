@@ -165,6 +165,13 @@ describe('browser connection and appearance input', () => {
     }
     expect(decodePresentationDraft({ ...draft, review_groups: [] }).review_groups).toEqual([]);
   });
+  it('normalizes supported uppercase merged colors in appearance drafts', () => {
+    const draft = presentationDraft({ name: 'Project', brand_name: 'Brand', tagline: 'Workspace', headings: {}, theme: {} });
+    const theme = '{"merged_background":"#F2EBF8","merged_text":"#392451","merged_rail":"#7042A0","merged_rail_text":"#FFFFFF"}';
+    expect(decodePresentationDraft({ ...draft, theme }).theme).toEqual({
+      merged_background: '#f2ebf8', merged_text: '#392451', merged_rail: '#7042a0', merged_rail_text: '#ffffff',
+    });
+  });
   it('rejects unknown fields, scalar/null objects, executable CSS, invalid contrast and oversized input locally', () => {
     const valid = presentationDraft({
       name: 'Project',
