@@ -252,7 +252,7 @@ def run_pinned(a, head, args, ensure_queued):
     with tempfile.TemporaryDirectory(prefix="fc-deploy-source-") as work:
         tree = Path(work) / "FireController"
         tmp = Path(work) / "build"
-        tmp.mkdir()
+        tmp.mkdir(mode=0o700)  # generation_package.py refuses a group- or world-readable output parent
         added = False
         try:
             with local_machine_lock().held("deploy.py " + " ".join(args)):
