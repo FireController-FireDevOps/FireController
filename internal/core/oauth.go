@@ -539,6 +539,13 @@ func (s *Store) IssueOAuthGrant(ctx context.Context, approver OAuthApprover, cli
 				return err
 			}
 		}
+		eligible, err := oauthGrantHasActiveWorker(ctx, tx, id)
+		if err != nil {
+			return err
+		}
+		if !eligible {
+			return Fail("invalid_grant", "Select a project with an active worker covered by this connection.", 400)
+		}
 		stamp := ReceiptTimestamp(now)
 		if _, err := tx.ExecContext(ctx, `INSERT INTO oauth_grants(id,client_id,credential_id,refresh_sha256,previous_refresh_sha256,rotated_at,refresh_expires_at,created_at,last_used_at,revoked) VALUES(?,?,?,?,'',?,?,?,?,0)`,
 			grant, clientID, id, tokenHash(tokens.Refresh), stamp, ReceiptTimestamp(now.Add(OAuthRefreshTTL)), stamp, stamp); err != nil {
@@ -555,6 +562,21 @@ func (s *Store) IssueOAuthGrant(ctx context.Context, approver OAuthApprover, cli
 	// passing time spent waiting for issuance on to the client as lifetime.
 	tokens.ExpiresIn = oauthAccessLifetimeSeconds(now.Add(OAuthAccessTTL), time.Now())
 	return tokens, nil
+}
+
+// oauthGrantHasActiveWorker checks the bound credential, not just whether a
+// selected project has workers. Wildcards can become active later, but an
+// OAuth token pair must be usable somewhere in its selected scope now.
+func oauthGrantHasActiveWorker(ctx context.Context, tx *sql.Tx, credential string) (bool, error) {
+	var eligible bool
+	err := tx.QueryRowContext(ctx, `SELECT EXISTS(
+			SELECT 1 FROM grants g JOIN connector_credentials b
+			ON (b.project_id,b.credential_id)=(g.project_id,g.credential_id)
+			JOIN workers w ON w.project_id=b.project_id AND (w.id=b.worker_id OR b.worker_id='*')
+			WHERE g.credential_id=? AND g.can_read=1
+			AND NOT EXISTS(SELECT 1 FROM worker_retirements r WHERE (r.project_id,r.worker_id)=(w.project_id,w.id))
+		)`, credential).Scan(&eligible)
+	return eligible, err
 }
 
 var errOAuthGrant = Fail("invalid_grant", "The refresh token is invalid, expired or revoked.", 400)
@@ -640,14 +662,7 @@ func (s *Store) RefreshOAuthGrant(ctx context.Context, clientID, refresh string)
 		}
 		// Check eligibility in this same writer transaction before issuing or
 		// recovering a pair, without altering independently verified replay handling.
-		var eligible bool
-		err = tx.QueryRowContext(ctx, `SELECT EXISTS(
-			SELECT 1 FROM grants g JOIN connector_credentials b
-			ON (b.project_id,b.credential_id)=(g.project_id,g.credential_id)
-			JOIN workers w ON w.project_id=b.project_id AND (w.id=b.worker_id OR b.worker_id='*')
-			WHERE g.credential_id=? AND g.can_read=1
-			AND NOT EXISTS(SELECT 1 FROM worker_retirements r WHERE (r.project_id,r.worker_id)=(w.project_id,w.id))
-		)`, credential).Scan(&eligible)
+		eligible, err := oauthGrantHasActiveWorker(ctx, tx, credential)
 		if err != nil {
 			return err
 		}
