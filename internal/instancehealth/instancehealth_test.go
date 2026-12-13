@@ -469,6 +469,61 @@ func TestBootCountsRecentUncleanStartsAcrossCleanRestarts(t *testing.T) {
 	}
 }
 
+func TestHealthGETRetainsCapturedBrowserManagement(t *testing.T) {
+	f := setup(t)
+	const origin = "https://fixture.example.test"
+	base := "/api/v1/projects/" + f.home
+	w := f.do(http.MethodPut, base+"/health/settings", f.admin, "", map[string]any{
+		"operations_home_project_id": f.home, "operators": []string{f.operator},
+	})
+	if w.Code != http.StatusOK {
+		t.Fatalf("could not set ordinary health fixture: %d", w.Code)
+	}
+	for _, tc := range []struct {
+		name, token string
+		permission  []string
+		manager     bool
+	}{
+		{"manager", "synthetic-health-browser-manager", []string{"read", "write", "manage"}, true},
+		{"reader", "synthetic-health-browser-reader", []string{"read"}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f.grant(f.home, tc.token, tc.permission...)
+			connect := httptest.NewRequest(http.MethodPost, origin+base+"/browser-session", nil)
+			connect.SetPathValue("project_id", f.home)
+			connect.Header.Set("Authorization", "Bearer "+tc.token)
+			connect.Header.Set("X-FC-Instance", f.store.InstanceID())
+			session, cookie, err := f.store.CreateBrowserSessionWithOptions(connect, strings.Repeat("a", 32), tc.manager, false)
+			if err != nil || cookie == nil || session.CanEditPresentation != tc.manager {
+				t.Fatal("fixture did not capture the assigned browser management")
+			}
+			get := func(path string) *httptest.ResponseRecorder {
+				t.Helper()
+				request := httptest.NewRequest(http.MethodGet, origin+base+path, nil)
+				request.Header.Set("X-FC-Browser-Session", session.SessionID)
+				request.Header.Set("X-FC-Instance", f.store.InstanceID())
+				request.AddCookie(cookie)
+				response := httptest.NewRecorder()
+				f.mux.ServeHTTP(response, request)
+				return response
+			}
+			var list instancehealth.IssueList
+			response := get("/health/issues")
+			if response.Code != http.StatusOK || json.Unmarshal(response.Body.Bytes(), &list) != nil || list.Visible != tc.manager {
+				t.Fatalf("unexpected health listing for assigned %s: %d", tc.name, response.Code)
+			}
+			if tc.manager {
+				var settings instancehealth.Settings
+				response = get("/health/settings")
+				if response.Code != http.StatusOK || json.Unmarshal(response.Body.Bytes(), &settings) != nil ||
+					settings.OperationsHomeProjectID != f.home || len(settings.Operators) != 1 {
+					t.Fatalf("captured manager could not read expected health settings: %d", response.Code)
+				}
+			}
+		})
+	}
+}
+
 func TestOffsiteBackupKeepsOneEpisodeThroughUnavailableReports(t *testing.T) {
 	f := setup(t)
 	now := time.Date(2026, 12, 4, 10, 0, 0, 0, time.UTC)
