@@ -1,11 +1,17 @@
 package instancehealth
 
 import (
+	"context"
 	"database/sql"
+	"errors"
 	"fmt"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 	"unicode/utf8"
+
+	"github.com/benhook1013/FireController/internal/core"
 )
 
 func TestFixedReviewTimestampKeepsUTCNanosecondPrecision(t *testing.T) {
@@ -35,6 +41,51 @@ func TestPushTitleRetainsEpisodeIDWithinMaximumBytes(t *testing.T) {
 			if !strings.HasPrefix(got, prefix+"controller_fault:") || !strings.HasSuffix(got, " ("+id+")") || len(got) > pushTitleLimit || !utf8.ValidString(got) {
 				t.Fatalf("title lost episode identity or exceeded bound: %q", got)
 			}
+		}
+	}
+}
+
+func TestStartupHealthStateSurvivesCanceledInboxWrite(t *testing.T) {
+	ctx := t.Context()
+	store, err := core.Open(ctx, filepath.Join(t.TempDir(), "private"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	if err := EnsureSchema(ctx, store); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 12, 4, 10, 0, 0, 0, time.UTC)
+	then := now.Add(-48 * time.Hour)
+	if err := store.BackgroundWrite(ctx, func(ctx context.Context, tx *sql.Tx) error {
+		for _, kind := range []string{"unclean_restart", "controller_fault"} {
+			if err := observe(ctx, tx, then, observation{kind: kind, severity: "warning", detail: "ordinary health notice"}, nil); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	monitor := New(store, Config{})
+	if err := monitor.reconcileStartupHealth(ctx, now); err != nil {
+		t.Fatal(err)
+	}
+	stopped, cancel := context.WithCancel(ctx)
+	cancel()
+	if err := monitor.writeInbox(stopped, now, true); !errors.Is(err, ErrScheduledInbox) {
+		t.Fatalf("canceled Inbox write = %v", err)
+	}
+	for _, want := range []struct{ kind, state, severity string }{
+		{"unclean_restart", "resolved", "warning"},
+		{"controller_fault", "open", "critical"},
+	} {
+		var state, severity, notified string
+		var reminders int
+		err := store.DB().QueryRowContext(ctx, `SELECT state,severity,notified_at,reminders
+		  FROM instance_health_issues WHERE kind=?`, want.kind).Scan(&state, &severity, &notified, &reminders)
+		if err != nil || state != want.state || severity != want.severity || notified != "" || reminders != 0 {
+			t.Fatalf("%s: state=%q severity=%q notified=%q reminders=%d err=%v", want.kind, state, severity, notified, reminders, err)
 		}
 	}
 }

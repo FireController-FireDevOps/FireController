@@ -167,22 +167,32 @@ func escalateReportedIssues(ctx context.Context, tx *sql.Tx, now time.Time) erro
 	return err
 }
 
+// reconcileStartupHealth commits state before the startup publication
+// transaction. Boot may have had no unclean predecessor to reconcile.
+func (m *Monitor) reconcileStartupHealth(ctx context.Context, now time.Time) error {
+	return m.store.BackgroundWrite(ctx, func(ctx context.Context, tx *sql.Tx) error {
+		if err := reconcileFindings(ctx, tx, now, []finding{{kind: "unclean_restart", ok: true, resolveAfter: uncleanResolveAfter}}); err != nil {
+			return err
+		}
+		return escalateReportedIssues(ctx, tx, now)
+	})
+}
+
 // deliverInbox commits a bounded due pass with the current roster. A failed
 // fanout rolls back its messages and delivery markers without undoing detectors.
 func (m *Monitor) deliverInbox(ctx context.Context, now time.Time, startup bool) error {
 	ctx, cancel := context.WithTimeout(ctx, inboxNoticeTimeout)
 	defer cancel()
-	if err := m.store.BackgroundWrite(ctx, func(ctx context.Context, tx *sql.Tx) error {
-		// Expire restart episodes before selecting startup reminders. Boot
-		// may have had no unclean predecessor to observe and reconcile.
-		if startup {
-			if err := reconcileFindings(ctx, tx, now, []finding{{kind: "unclean_restart", ok: true, resolveAfter: uncleanResolveAfter}}); err != nil {
-				return err
-			}
-			if err := escalateReportedIssues(ctx, tx, now); err != nil {
-				return err
-			}
+	if startup {
+		if err := m.reconcileStartupHealth(ctx, now); err != nil {
+			return errors.Join(ErrScheduledInbox, err)
 		}
+	}
+	return m.writeInbox(ctx, now, startup)
+}
+
+func (m *Monitor) writeInbox(ctx context.Context, now time.Time, startup bool) error {
+	if err := m.store.BackgroundWrite(ctx, func(ctx context.Context, tx *sql.Tx) error {
 		ops, err := readOperators(ctx, tx)
 		if err != nil {
 			return err
