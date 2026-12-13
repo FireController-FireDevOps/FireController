@@ -127,6 +127,9 @@ func issues(t *testing.T, store *core.Store) map[string]instancehealth.Issue {
 		}
 		out[i.Name()+"/"+i.State] = i
 	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
 	return out
 }
 
@@ -145,6 +148,9 @@ func pending(t *testing.T, store *core.Store, worker string) []string {
 			t.Fatal(err)
 		}
 		out = append(out, body)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
 	}
 	return out
 }

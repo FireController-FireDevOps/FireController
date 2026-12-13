@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -82,4 +83,42 @@ func checkEscalationBeforeReminder(t *testing.T, startup bool) {
 		}
 	}
 	t.Fatal("critical controller-fault reminder missing")
+}
+
+func TestReportedEscalationSurvivesEarlierRepeatAndResetsOnNewEpisode(t *testing.T) {
+	f := setup(t)
+	path := "/api/v1/projects/" + f.home + "/workers/" + f.observer + "/health-issues/controller_fault"
+	report := func(state, detail string) instancehealth.ReportResult {
+		t.Helper()
+		w := f.do(http.MethodPut, path, f.admin, f.observer, map[string]string{"state": state, "detail": detail})
+		var result instancehealth.ReportResult
+		if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &result) != nil || result.Issue == nil {
+			t.Fatalf("ordinary health report %q: status %d", state, w.Code)
+		}
+		return result
+	}
+	first := report("open", "An ordinary reported fault.").Issue
+	start, err := time.Parse(time.RFC3339Nano, first.FirstSeenAt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first.Severity != "warning" {
+		t.Fatalf("new issue severity = %q", first.Severity)
+	}
+	monitor := instancehealth.New(f.store, instancehealth.Config{
+		DataDir: filepath.Join(f.dir, "unavailable-disk-sample"),
+		Now:     func() time.Time { return start.Add(24 * time.Hour) },
+	})
+	if err := monitor.Check(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	repeated := report("open", "The same fault remains open.").Issue
+	if repeated.ID != first.ID || repeated.Severity != "critical" {
+		t.Fatalf("earlier repeat lost the open issue's escalation: %+v", repeated)
+	}
+	report("resolved", "Cleared.")
+	next := report("open", "An ordinary new episode.").Issue
+	if next.ID == first.ID || next.Severity != "warning" {
+		t.Fatalf("new episode inherited previous escalation: %+v", next)
+	}
 }

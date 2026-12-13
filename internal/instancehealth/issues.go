@@ -308,7 +308,10 @@ func observe(ctx context.Context, tx *sql.Tx, now time.Time, o observation, firs
 		return err
 	}
 	severity := o.severity
-	if severity == "warning" && o.escalate > 0 && now.Sub(parse(issue.FirstSeenAt)) > o.escalate {
+	// Explicit reports start at warning and remain critical once escalated
+	// for this episode, even if the wall clock moves backward.
+	if severity == "warning" && o.escalate > 0 &&
+		(ReportedKinds[o.kind] && issue.Severity == "critical" || now.Sub(parse(issue.FirstSeenAt)) > o.escalate) {
 		severity = "critical"
 	}
 	changed := severity != issue.Severity || o.detail != issue.Detail

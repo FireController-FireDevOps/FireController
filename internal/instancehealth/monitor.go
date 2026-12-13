@@ -392,8 +392,9 @@ func cgroupMemory(dir string) (uint64, uint64, error) {
 	return used, limit, nil
 }
 
-// The kernel publishes the counters separately. Pair cache with a stable
-// bracketing usage sample, or leave this detector tick unevaluated.
+// The kernel publishes the live counters separately. Accept at most one
+// base page of movement and use the smaller reading so a rising or falling
+// counter cannot inflate the estimate. Larger changes get one fresh attempt.
 func stableCgroupWorkingSet(current, cleanCache func() (uint64, error)) (uint64, error) {
 	for range 2 {
 		used, err := current()
@@ -408,12 +409,14 @@ func stableCgroupWorkingSet(current, cleanCache func() (uint64, error)) (uint64,
 		if err != nil {
 			return 0, err
 		}
-		if used == after {
-			if clean <= used {
-				used -= clean
-			}
-			return used, nil
+		low, high := min(used, after), max(used, after)
+		if high-low > uint64(os.Getpagesize()) || high != low && clean > low {
+			continue
 		}
+		if clean <= low {
+			low -= clean
+		}
+		return low, nil
 	}
 	return 0, errors.New("memory sample changed during collection")
 }

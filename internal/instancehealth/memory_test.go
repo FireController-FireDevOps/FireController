@@ -83,6 +83,8 @@ func TestMemoryStreakRestartsAfterUnlimitedSample(t *testing.T) {
 }
 
 func TestCgroupMemoryBracketsStatisticsAndBoundsRetry(t *testing.T) {
+	page := uint64(os.Getpagesize())
+	base := uint64(1 << 24)
 	for _, tc := range []struct {
 		name     string
 		usage    []uint64
@@ -90,8 +92,11 @@ func TestCgroupMemoryBracketsStatisticsAndBoundsRetry(t *testing.T) {
 		unstable bool
 	}{
 		{"stable", []uint64{1550, 1550}, 1400, false},
-		{"fresh pair after a change", []uint64{1400, 1550, 1550, 1550}, 1400, false},
-		{"inconclusive after both attempts", []uint64{1400, 1550, 1550, 1450}, 0, true},
+		{"small increase", []uint64{base, base + page}, base - 150, false},
+		{"small decrease", []uint64{base + page, base}, base - 150, false},
+		{"fresh pair after a change", []uint64{base, base + page + 1, base, base}, base - 150, false},
+		{"inconclusive after both attempts", []uint64{base, base + page + 1, base + page + 1, base}, 0, true},
+		{"contradictory cache during movement", []uint64{100, 101, 101, 100}, 0, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var reads, sample int
