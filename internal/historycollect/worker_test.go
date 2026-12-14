@@ -894,6 +894,20 @@ func TestCollectionWorkerQueuedContinuationRestartStartsNewPass(t *testing.T) {
 		collectionJoin(t, done)
 		t.Fatal("queued provider continuation was reused after restart")
 	}
+	if current.Revision != before.Revision+2 {
+		t.Fatalf("expected one queued recovery and one outstanding claim, got revision %d after %d", current.Revision, before.Revision)
+	}
+	{
+		tx, err := f.store.DB().BeginTx(t.Context(), &sql.TxOptions{ReadOnly: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		checkErr := ValidateSnapshot(t.Context(), tx)
+		closeErr := tx.Rollback()
+		if checkErr != nil || closeErr != nil {
+			t.Fatalf("genuine recovered continuation must remain admissible: %v / %v", checkErr, closeErr)
+		}
+	}
 	if !collectionEventRevision(t, f.store, r.ID, before.Revision+1) {
 		releaseGate()
 		cancel()
@@ -1200,6 +1214,33 @@ func TestCollectionWorkerRetriesTransientStartupRecovery(t *testing.T) {
 			t.Fatalf("recovered work did not finish: %+v", current)
 		case <-time.After(time.Millisecond):
 		}
+	}
+}
+
+func TestCollectionSnapshotAcceptsFirstCancelAndPreClaimPause(t *testing.T) {
+	f, e, scope, r := collectionWorkerSetup(t, Selection{[]int64{47}})
+	if _, err := e.Change(t.Context(), scope, r.ID, "ordinary-cancel", "cancel", r.Revision); err != nil {
+		t.Fatal(err)
+	}
+	pending := f.enqueue(t, scope, "ordinary-preclaim-pause", Selection{[]int64{48}})
+	reconfigured, err := New(f.store, f.provider, strings.Repeat("b", 64))
+	if err != nil {
+		t.Fatal(err)
+	}
+	collectionAdvance(t, reconfigured)
+	for id, state := range map[string]string{r.ID: "canceled", pending.ID: "paused"} {
+		got := collectionWorkerRead(t, reconfigured, scope, id)
+		if got.State != state || got.Revision != 2 || !validRepositoryID(got.RepositoryID) {
+			t.Fatalf("unexpected ordinary %s checkpoint: %+v", state, got)
+		}
+	}
+	tx, err := f.store.DB().BeginTx(t.Context(), &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	if err := ValidateSnapshot(t.Context(), tx); err != nil {
+		t.Fatalf("ordinary cancellation and pre-claim pause did not validate: %v", err)
 	}
 }
 

@@ -93,7 +93,7 @@ func ValidateSnapshot(ctx context.Context, tx *sql.Tx) error {
 		if err != nil {
 			return err
 		}
-		if !operationPattern.MatchString(id) || r.RepositoryID < 1 || r.actor == "" || r.worker == "" || !validTime(r.CreatedAt) || !validTime(r.UpdatedAt) {
+		if !operationPattern.MatchString(id) || !validRepositoryID(r.RepositoryID) || r.actor == "" || r.worker == "" || !validTime(r.CreatedAt) || !validTime(r.UpdatedAt) {
 			return storageError()
 		}
 		var repositoryID int64
@@ -104,10 +104,6 @@ func ValidateSnapshot(ctx context.Context, tx *sql.Tx) error {
 			return storageError()
 		}
 		if r.Revision == math.MaxInt64 && !terminalCollectionState(r.State) {
-			return storageError()
-		}
-		// A running collection has committed at least one claim after enqueue.
-		if r.State == "running" && r.Revision < 2 {
 			return storageError()
 		}
 		if r.State == "queued" || r.State == "running" {
@@ -144,7 +140,7 @@ func ValidateSnapshot(ctx context.Context, tx *sql.Tx) error {
 }
 
 func validateOperationPages(ctx context.Context, tx *sql.Tx, r retainedOperation) error {
-	rows, err := tx.QueryContext(ctx, `SELECT id,sequence,pass_number,reader_fingerprint,pull_number,resource,page_number,record_count,body_sha256,CASE WHEN typeof(body_json)='text' AND length(CAST(body_json AS BLOB))<=? THEN body_json END,created_at FROM history_collection_pages WHERE project_id=? AND collection_id=? ORDER BY sequence`, maxCaptureBytes, r.ProjectID, r.ID)
+	rows, err := tx.QueryContext(ctx, `SELECT id,sequence,pass_number,reader_fingerprint,pull_number,resource,page_number,record_count,body_sha256,`+boundedCaptureBodySQL+`,created_at FROM history_collection_pages WHERE project_id=? AND collection_id=? ORDER BY sequence`, maxCaptureBytes, r.ProjectID, r.ID)
 	if err != nil {
 		return err
 	}
@@ -156,7 +152,7 @@ func validateOperationPages(ctx context.Context, tx *sql.Tx, r retainedOperation
 		return err
 	}
 	defer seen.Close()
-	var pages, records, pass, capturedPassAdvances int64
+	var pages, records, pass, capturedPassAdvances, queuedRecoveries int64
 	var previous *Capture
 	var previousPosition Position
 	var previousReader string
@@ -170,7 +166,7 @@ func validateOperationPages(ctx context.Context, tx *sql.Tx, r retainedOperation
 		if err := rows.Scan(&item.ID, &item.Sequence, &item.PassNumber, &reader, &item.PullNumber, &item.Resource, &item.Page, &item.Count, &item.SHA256, &stored, &item.CreatedAt); err != nil {
 			return err
 		}
-		if !stored.Valid {
+		if !stored.Valid || len(stored.String) > maxCaptureBytes {
 			return storageError()
 		}
 		body := []byte(stored.String)
@@ -201,6 +197,11 @@ func validateOperationPages(ctx context.Context, tx *sql.Tx, r retainedOperation
 					return storageError()
 				}
 			} else {
+				// Startup can reset an already queued later page in one
+				// revision, without a separate claim or pause.
+				if expected.Page > 1 {
+					queuedRecoveries++
+				}
 				expected.Page = 1
 				if position != expected {
 					return storageError()
@@ -236,15 +237,25 @@ func validateOperationPages(ctx context.Context, tx *sql.Tx, r retainedOperation
 		return storageError()
 	}
 	// Other pass advances need separate revisions for resume or restart.
-	// A running checkpoint also needs its own outstanding claim, beyond
-	// the claims already counted for committed pages. The bounded page
-	// count makes the multiplication safe.
+	// A running checkpoint needs its own outstanding claim, and a paused
+	// or canceled checkpoint needs its state transition. A binding change
+	// can pause a queued collection before any claim, so do not require
+	// a separate claim for pause or cancellation.
 	remaining := r.Revision - 1 - 2*pages
-	if r.State == "running" {
+	switch r.State {
+	case "running", "paused", "canceled":
 		remaining--
+	}
+	if r.PassNumber > pass && previous != nil && previous.Next != nil && previous.Next.Page > 1 {
+		queuedRecoveries++
 	}
 	otherPassAdvances := r.PassNumber - 1 - capturedPassAdvances
 	if otherPassAdvances < 0 || otherPassAdvances > remaining {
+		return storageError()
+	}
+	// Charge the extra claim or pause when no queued continuation could
+	// explain the restart. Compare the remainder to avoid overflow.
+	if otherPassAdvances-min(otherPassAdvances, queuedRecoveries) > remaining-otherPassAdvances {
 		return storageError()
 	}
 	if previous == nil {

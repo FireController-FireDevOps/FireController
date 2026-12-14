@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -203,4 +204,140 @@ func TestHistoryCaptureCompletesAfterOrdinaryRequestBudget(t *testing.T) {
 			t.Fatalf("ordinary capture with an earlier caller deadline: %v", err)
 		}
 	})
+}
+
+type historyPhaseReader func([]byte) (int, error)
+
+func (f historyPhaseReader) Read(p []byte) (int, error) { return f(p) }
+
+func TestHistoryCaptureSetupAndBodyTimeoutIndependently(t *testing.T) {
+	for _, tc := range []struct {
+		name                   string
+		headers, body, elapsed time.Duration
+		headerReturned         bool
+	}{
+		{"setup", 11 * time.Second, 0, 10 * time.Second, false},
+		{"body", time.Second, 11 * time.Second, 11 * time.Second, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				const id = "history_collection_0123456789abcdef0123456789abcdef"
+				const page = "history_page_0123456789abcdef0123456789abcdef"
+				base, err := url.Parse("https://synthetic.invalid")
+				if err != nil {
+					t.Fatal(err)
+				}
+				c := &Client{base: base, token: "synthetic-private-credential",
+					identity: profile.Context{InstanceID: "instance-one", ProjectID: "project-one", WorkerID: "worker-one"}}
+				body, err := json.Marshal(HistoryCapture{Version: 1, RepositoryID: 42, RepositoryName: "owner/project",
+					PullNumber: 47, Resource: "issue_comments", Page: 1, CollectedAt: "2026-10-17T00:00:00Z", Facts: json.RawMessage("[]")})
+				if err != nil {
+					t.Fatal(err)
+				}
+				var headersReturned, bodyRead bool
+				wait := func(ctx context.Context, d time.Duration) error {
+					select {
+					case <-ctx.Done():
+						return ctx.Err()
+					case <-time.After(d):
+						return nil
+					}
+				}
+				c.http = &http.Client{Timeout: requestTimeout, Transport: identityBootstrapTransport(func(r *http.Request) (*http.Response, error) {
+					if r.Method != http.MethodGet || r.URL.Path != "/api/v1/projects/project-one/history/collections/"+id+"/pages/"+page {
+						t.Error("unexpected History capture request")
+					}
+					if err := wait(r.Context(), tc.headers); err != nil {
+						return nil, err
+					}
+					headersReturned = true
+					reader := bytes.NewReader(body)
+					return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"application/json"}},
+						Body: io.NopCloser(historyPhaseReader(func(p []byte) (int, error) {
+							if !bodyRead {
+								bodyRead = true
+								if err := wait(r.Context(), tc.body); err != nil {
+									return 0, err
+								}
+							}
+							return reader.Read(p)
+						}))}, nil
+				})}
+				start := time.Now()
+				_, err = c.HistoryCapture(t.Context(), id, page)
+				var failure *Error
+				if !errors.As(err, &failure) || failure.Code != "deadline_exceeded" || time.Since(start) != tc.elapsed ||
+					headersReturned != tc.headerReturned || bodyRead != tc.headerReturned {
+					t.Fatalf("phase outcome: %v elapsed=%s headers=%t body_read=%t", err, time.Since(start), headersReturned, bodyRead)
+				}
+			})
+		})
+	}
+}
+
+func TestHistoryEnqueueBudgetAccommodatesWriterAndFinalRead(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		parent     time.Duration
+		wantWait   string
+		wantBudget time.Duration
+	}{
+		{"full wait", 0, "wait=2", 12 * time.Second},
+		{"earlier caller", 11 * time.Second, "wait=1", 11 * time.Second},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				const id = "history_collection_0123456789abcdef0123456789abcdef"
+				const key = "ordinary-enqueue-key"
+				const body = `{"id":"history_collection_0123456789abcdef0123456789abcdef","revision":1,"state":"queued"}`
+				base, err := url.Parse("http://synthetic.invalid")
+				if err != nil {
+					t.Fatal(err)
+				}
+				ctx := t.Context()
+				if tc.parent > 0 {
+					var cancel context.CancelFunc
+					ctx, cancel = context.WithTimeout(ctx, tc.parent)
+					defer cancel()
+				}
+				transport := &http.Transport{
+					ResponseHeaderTimeout: requestTimeout,
+					Proxy: func(r *http.Request) (*url.URL, error) {
+						if r.Method != http.MethodPost || r.Header.Get("Prefer") != tc.wantWait || r.Header.Get("Idempotency-Key") != key {
+							t.Error("unexpected History enqueue wait or receipt key")
+						}
+						deadline, ok := r.Context().Deadline()
+						if !ok || time.Until(deadline) != tc.wantBudget {
+							t.Errorf("enqueue request budget = %s, want %s", time.Until(deadline), tc.wantBudget)
+						}
+						return nil, nil
+					},
+					DialContext: func(context.Context, string, string) (net.Conn, error) {
+						consumer, producer := net.Pipe()
+						go func() {
+							defer producer.Close()
+							r, err := http.ReadRequest(bufio.NewReader(producer))
+							if err != nil {
+								t.Errorf("read synthetic enqueue request: %v", err)
+								return
+							}
+							_, _ = io.Copy(io.Discard, r.Body)
+							_ = r.Body.Close()
+							time.Sleep(8 * time.Second)
+							_, _ = io.WriteString(producer, fmt.Sprintf("HTTP/1.1 202 Accepted\r\nContent-Type: application/json\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s", len(body), body))
+						}()
+						return consumer, nil
+					},
+				}
+				defer transport.CloseIdleConnections()
+				c := &Client{base: base, token: "synthetic-private-credential",
+					identity:  profile.Context{InstanceID: "instance-one", ProjectID: "project-one", WorkerID: "worker-one"},
+					transport: transport, http: &http.Client{Transport: transport}}
+				got, err := c.CollectHistory(ctx, key, HistorySelection{PullNumbers: []int64{47}}, 2)
+				if err != nil || got.Receipt == nil || got.Receipt.ID != id || got.Operation != nil {
+					t.Fatalf("enqueue result: %+v, error=%v", got, err)
+				}
+			})
+		})
+	}
 }

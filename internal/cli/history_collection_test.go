@@ -517,3 +517,21 @@ func TestHistoryCollectionCLIExportPreflightBeforeCredentialsOrNetwork(t *testin
 		t.Fatal("preflight altered existing file")
 	}
 }
+
+func TestHistoryCollectionCLIAlreadyCanceledBeforeExportPreflight(t *testing.T) {
+	dir := t.TempDir()
+	destination := filepath.Join(dir, "existing.json")
+	if err := os.WriteFile(destination, []byte("ordinary fixture"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	var out, diagnostic bytes.Buffer
+	id := "history_collection_" + strings.Repeat("a", 32)
+	page := "history_page_" + strings.Repeat("b", 32)
+	code := cli.RunContext(ctx, []string{"--profiles-file", filepath.Join(dir, "unused-profiles.json"), "history", "export-page", id, page, "--output", destination}, nil, &out, &diagnostic)
+	var message struct{ Error struct{ Code string } }
+	if code != cli.ExitCancelled || out.Len() != 0 || json.Unmarshal(diagnostic.Bytes(), &message) != nil || message.Error.Code != "cancelled" {
+		t.Fatalf("already cancelled status = %d, diagnostic = %q", code, diagnostic.String())
+	}
+}

@@ -189,3 +189,54 @@ func TestOAuthAppWorkerSelectionKeepsLiveGrantAndExpectedSet(t *testing.T) {
 		})
 	}
 }
+
+func TestRetainedProjectWriterCredentialSurvivesOrdinaryOAuthRotation(t *testing.T) {
+	ctx := t.Context()
+	store, err := Open(ctx, filepath.Join(t.TempDir(), "private"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	if err := store.EnsureOAuthSchema(ctx); err != nil {
+		t.Fatal(err)
+	}
+	db := store.DB()
+	if _, err := db.ExecContext(ctx, `
+		INSERT INTO projects(id,name,github_repository_id,repository) VALUES('fixture-project','Fixture',701,'fixture/repo');
+		INSERT INTO workers(project_id,id,name) VALUES('fixture-project','fixture-worker','Fixture worker');`); err != nil {
+		t.Fatal(err)
+	}
+	var approver OAuthApprover
+	if err := db.QueryRowContext(ctx, `SELECT principal_id,token_sha256 FROM credentials WHERE is_admin=1 AND revoked=0`).
+		Scan(&approver.principal, &approver.credentialHash); err != nil {
+		t.Fatal(err)
+	}
+	client, _, err := store.RegisterOAuthClient(ctx, "Fixture", "none", []string{"https://fixture.example/return"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	scope := Scope{ProjectID: "fixture-project", WorkerID: "fixture-worker"}
+	tokens, err := store.IssueOAuthGrant(ctx, approver, client.ID, []OAuthSelection{{ProjectID: scope.ProjectID, WorkerID: scope.WorkerID, Write: true}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.QueryRowContext(ctx, `SELECT c.principal_id FROM credentials c JOIN oauth_grants g ON g.credential_id=c.id WHERE g.client_id=?`, client.ID).Scan(&scope.PrincipalID); err != nil {
+		t.Fatal(err)
+	}
+	check := func() {
+		t.Helper()
+		tx, err := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback()
+		if allowed, err := RetainedProjectWriterCredential(ctx, tx, scope); err != nil || !allowed {
+			t.Fatalf("ordinary live OAuth writer not admitted: %v", err)
+		}
+	}
+	check()
+	if _, err := store.RefreshOAuthGrant(ctx, client.ID, tokens.Refresh); err != nil {
+		t.Fatal(err)
+	}
+	check()
+}

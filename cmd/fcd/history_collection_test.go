@@ -187,7 +187,9 @@ func TestHistoryCollectionDaemonRecoveryHoldIgnoresOptInAndCredentialCatalog(t *
 		t.Fatal("fixture is not a genuine provider-held recovery")
 	}
 	before := activationWorkRows(t, f.dir)
-	base, stop := activationStart(t, f, "--history-collection")
+	base, stop := historyCollectionDaemonStart(t, f, "--history-collection",
+		"--review-catalog", filepath.Join(f.dir, "must-not-read-catalog"),
+		"--github-token-file", filepath.Join(f.dir, "must-not-read-token"))
 	status, response := activationHTTP(t, base, "POST", "/api/v1/projects/"+f.project+"/history/collections", f.token, f.instance, f.worker, map[string]any{"pull_numbers": []int{47}})
 	if status != 409 || response["error"].(map[string]any)["code"] != "collection_unavailable" {
 		t.Fatal("provider-held history admitted acquisition", status)
