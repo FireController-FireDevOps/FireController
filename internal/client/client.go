@@ -702,8 +702,7 @@ func (c *Client) serviceWaitError(data []byte, status int, historyRead, historyP
 	result.RequestID = value.RequestID
 	result.Details = c.safeDetails(value.Error.Details, result.Code)
 	if historyPost && result.Code == "collection_unavailable" {
-		result.Message = "History acquisition is unavailable: it may be disabled or held by recovery."
-		result.Action = "Check the daemon’s History acquisition setting and any active recovery hold."
+		setHistoryAcquisitionHint(result)
 	}
 	if result.Code == "worker_retirement_blocked" {
 		if blockers, ok := result.Details.(WorkerRetirementBlockers); ok {

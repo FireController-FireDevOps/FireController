@@ -117,6 +117,39 @@ func TestCollectionHTTPDefaultWaitReturnsCommittedUsefulResult(t *testing.T) {
 	}
 }
 
+func TestCollectionHTTPObservationExpiryReturnsStoredReceipt(t *testing.T) {
+	h := newCollectionHTTPFixture(t)
+	const key, selection = "ordinary-expiry", `{"pull_numbers":[12]}`
+	start := time.Now()
+	body, headers := collectionHTTPDo(t, h.request(t, "POST", h.path(), key, selection, "wait=1"), http.StatusAccepted)
+	if time.Since(start) < time.Second || headers.Get("Preference-Applied") != "wait=1" {
+		t.Fatal("the observation did not receive its normal wait window")
+	}
+	receipt := collectionHTTPReceipt(t, body)
+	var stored string
+	if err := h.f.store.DB().QueryRowContext(t.Context(), `SELECT response_json FROM receipts
+	 WHERE operation='history.collect' AND key=? AND project_id=?`, key, h.project).Scan(&stored); err != nil {
+		t.Fatal(err)
+	}
+	if strings.TrimSpace(string(body)) != stored {
+		t.Fatal("expired POST did not return the exact committed receipt")
+	}
+	scope := h.f.scope(t, h.project, h.worker, h.f.admin)
+	if operation := collectionStoreRead(t, h.e, scope, receipt.ID); operation.State != "queued" || operation.Revision != receipt.Revision {
+		t.Fatalf("observation changed the queued operation: %+v", operation)
+	}
+	finished := collectionDrain(t, h.e, scope, receipt.ID)
+	if finished.State != "completed" {
+		t.Fatalf("ordinary collection after observation expiry did not complete: %+v", finished)
+	}
+	read, _ := collectionHTTPDo(t, h.request(t, "GET", h.path()+"/"+receipt.ID, "", "", "wait=0"), http.StatusOK)
+	var operation Operation
+	if err := json.Unmarshal(read, &operation); err != nil || operation.ID != receipt.ID ||
+		operation.State != finished.State || operation.Revision != finished.Revision {
+		t.Fatalf("GET did not observe the durable worker result: %+v, %v", operation, err)
+	}
+}
+
 func TestCollectionHTTPCapacityFallbackReturnsOriginalReceipt(t *testing.T) {
 	h := newCollectionHTTPFixture(t)
 	const selection = `{"pull_numbers":[12]}`
@@ -660,5 +693,21 @@ func TestCaptureHTTPHasDedicatedWriteBudget(t *testing.T) {
 		}
 	default:
 		t.Fatal("capture route did not extend its real HTTP write deadline")
+	}
+}
+
+func TestCollectionHTTPExplainsPageLimitAndRequiredRevision(t *testing.T) {
+	h := newCollectionHTTPFixture(t)
+	queued, _ := collectionHTTPDo(t, h.request(t, "POST", h.path(), "ordinary-collect", `{"pull_numbers":[47]}`, "wait=0"), 202)
+	id := collectionHTTPReceipt(t, queued).ID
+	for _, limit := range []string{"101", "01"} {
+		body, _ := collectionHTTPDo(t, h.request(t, "GET", h.path()+"/"+id+"/pages?limit="+limit, "", ""), 400)
+		if !strings.Contains(string(body), "limit as an integer from 1 to 100") {
+			t.Fatalf("unhelpful page limit error: %s", body)
+		}
+	}
+	body, _ := collectionHTTPDo(t, h.request(t, "POST", h.path()+"/"+id+"/cancel", "ordinary-cancel", `{}`), 400)
+	if !strings.Contains(string(body), "send it as expected_revision") {
+		t.Fatalf("unhelpful missing revision error: %s", body)
 	}
 }
