@@ -19,6 +19,15 @@ const hostWakeEligible = ` FROM worker_host_wake_claims h
  AND NOT EXISTS(SELECT 1 FROM worker_retirements r WHERE r.project_id=h.project_id AND r.worker_id=h.worker_id)
  AND NOT EXISTS(SELECT 1 FROM worker_pause_state p WHERE p.project_id=h.project_id AND p.worker_id=h.worker_id AND p.paused<>0)`
 
+// Event writers use UTC RFC3339Nano (no fractional field for whole seconds
+// and no trailing fractional zeroes). Normalize once in the comparison to
+// retain exact nanoseconds without SQLite's date rounding.
+const hostWakeFreshEvent = `(substr(e.created_at,1,19)||'.'||substr(rtrim(substr(e.created_at,21),'Z')||'000000000',1,9)||'Z')>=?`
+
+func hostWakeCutoff(now time.Time) string {
+	return core.ReceiptTimestamp(now.Add(-7 * 24 * time.Hour))
+}
+
 const hostWakeLiveEvent = ` AND (e.event_type='message.sent' AND EXISTS (
     SELECT 1 FROM inbox_messages m WHERE m.project_id=e.project_id AND m.id=e.resource_id
     AND m.recipient_worker_id=c.worker_id AND NOT EXISTS (
@@ -116,7 +125,7 @@ func getHostWakeClaim(store *core.Store) http.HandlerFunc {
 			err := tx.QueryRowContext(ctx, `WITH eligible AS (SELECT h.worker_id,h.generation,l.kind,l.target`+hostWakeEligible+` AND h.worker_id=? AND h.generation=?)
  SELECT c.worker_id,c.generation,c.kind,c.target FROM eligible c JOIN events e
  ON e.project_id=? AND e.sequence=? AND json_extract(e.payload_json,'$.recipient_worker_id')=c.worker_id
- WHERE e.created_at>=?`+hostWakeLiveEvent, scope.ProjectID, host, worker, generation, scope.ProjectID, sequence, time.Now().UTC().Add(-7*24*time.Hour).Format(time.RFC3339Nano)).Scan(&claim.WorkerID, &claim.ClaimGeneration, &claim.Kind, &claim.Target)
+ WHERE `+hostWakeFreshEvent+hostWakeLiveEvent, scope.ProjectID, host, worker, generation, scope.ProjectID, sequence, hostWakeCutoff(time.Now())).Scan(&claim.WorkerID, &claim.ClaimGeneration, &claim.Kind, &claim.Target)
 			if errors.Is(err, sql.ErrNoRows) || err == nil && !validWakeClaim(wakeLocationClaim{Kind: claim.Kind, Host: host, Target: claim.Target}) {
 				return core.Fail("wake_claim_unavailable", "The current host wake claim is unavailable.", 404)
 			}
@@ -151,9 +160,8 @@ func readHostWakeAttention(ctx context.Context, store *core.Store, scope core.Sc
  SELECT e.sequence,e.event_type,c.worker_id,c.generation,c.kind,c.target FROM events e
  JOIN eligible c ON c.worker_id=json_extract(e.payload_json,'$.recipient_worker_id')
  WHERE e.project_id=? AND e.sequence>? AND e.sequence<=? AND e.sequence>c.generation
- AND e.created_at>=?
-`+hostWakeLiveEvent+`
- ORDER BY e.sequence LIMIT ?`, scope.ProjectID, host, scope.ProjectID, after, head, time.Now().UTC().Add(-7*24*time.Hour).Format(time.RFC3339Nano), limit+1)
+ AND `+hostWakeFreshEvent+hostWakeLiveEvent+`
+ ORDER BY e.sequence LIMIT ?`, scope.ProjectID, host, scope.ProjectID, after, head, hostWakeCutoff(time.Now()), limit+1)
 			if err != nil {
 				return err
 			}
