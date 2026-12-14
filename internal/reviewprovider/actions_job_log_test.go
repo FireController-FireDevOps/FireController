@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -130,7 +131,15 @@ func logStorage(t *testing.T, log string, slowHead bool) (*GitHub, func()) {
 			http.Redirect(w, r, server.URL+"/storage/job-logs.txt", http.StatusFound)
 		case "/storage/job-logs.txt":
 			if slowHead && strings.HasPrefix(r.Header.Get("Range"), "bytes=0-") {
-				w.Header().Set("Content-Range", fmt.Sprintf("bytes 0-%d/%d", 999, len(log)))
+				// Declare the full requested head interval, then send only a
+				// prefix. The reader must reach its deadline, not range EOF.
+				through, err := strconv.Atoi(strings.TrimPrefix(r.Header.Get("Range"), "bytes=0-"))
+				if err != nil || through < 1000 || through >= len(log) {
+					t.Errorf("expected a head range larger than the delivered prefix, got %q", r.Header.Get("Range"))
+					http.Error(w, "bad fixture range", http.StatusBadRequest)
+					return
+				}
+				w.Header().Set("Content-Range", fmt.Sprintf("bytes 0-%d/%d", through, len(log)))
 				w.WriteHeader(http.StatusPartialContent)
 				_, _ = w.Write([]byte(log[:1000]))
 				w.(http.Flusher).Flush()
@@ -177,7 +186,11 @@ func TestReadActionsJobLogReturnsTheEndAndAResumeOffsetWhenTheStartIsSlow(t *tes
 	log := strings.Repeat("2026-12-07T23:40:00Z early line\n", 100000) + "##[error]Process completed with exit code 1.\n"
 	g, stop := logStorage(t, log, true)
 	defer stop()
+	started := time.Now()
 	got, err := g.ReadActionsJobLog(t.Context(), "owner/repo", 20, 77, -1, -1)
+	if elapsed := time.Since(started); elapsed < jobLogReadLimit {
+		t.Fatalf("head read returned before the overall deadline: %s", elapsed)
+	}
 	if err != nil || got.Failures != 1 || len(got.Excerpts) != 1 || got.ResumeOffset != int64(strings.LastIndexByte(log[:1000], '\n')+1) || got.TotalBytes != int64(len(log)) {
 		t.Fatal(got.Failures, len(got.Excerpts), got.ResumeOffset, got.TotalBytes, err)
 	}
