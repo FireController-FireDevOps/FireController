@@ -463,7 +463,7 @@ func TestReviewTopologyHistoryIndexedVersionMembership(t *testing.T) {
 		t.Fatal("current topology failed to reopen at its committed floor", err)
 	}
 
-	rows, err := f.store.DB().QueryContext(t.Context(), "EXPLAIN QUERY PLAN "+reviewTopologyHistoryEdgesSQL)
+	rows, err := f.store.DB().QueryContext(t.Context(), "EXPLAIN QUERY PLAN "+reviewTopologyHistoryEdgesSQL, f.project)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -292,9 +292,11 @@ func readReviewTopologyPage[T any](ctx context.Context, q HistoryQuery, query st
 // Materialize each linked queue version once. Validate selection transitions
 // independently of facts and retirement intervals; a reorder changes no set.
 // Numeric affinity allows indexed member searches without losing raw equality.
-const reviewTopologySelectionBoundariesSQL = `WITH windows AS (
+const reviewTopologyWindowsSQL = `WITH windows AS (
  SELECT project_id,COALESCE((SELECT CAST(value AS INTEGER) FROM metadata WHERE key='` + core.ReviewHistoryFloorPrefix + `'||w.project_id),1) AS floor
- FROM review_workspace w
+ FROM review_workspace w`
+
+const reviewTopologySelectionSQL = `
  ), links AS MATERIALIZED (
  SELECT w.project_id,s.revision,q.queue_version
  FROM windows w CROSS JOIN review_snapshots s ON s.project_id=w.project_id AND s.revision>=w.floor
@@ -333,9 +335,11 @@ const reviewTopologySelectionBoundariesSQL = `WITH windows AS (
  AND d.prior_version IS t.prior_version AND d.queue_version IS t.queue_version
  )`
 
+const reviewTopologySelectionBoundariesSQL = reviewTopologyWindowsSQL + reviewTopologySelectionSQL
+
 // Emit both endpoints in one pass so SQLite can stream the intervals into
 // the boundary aggregate without materializing the full interval set.
-const reviewTopologyHistoryEdgesSQL = reviewTopologySelectionBoundariesSQL + `, relevant AS (
+const reviewTopologyHistoryEdgesSQL = reviewTopologyWindowsSQL + ` WHERE w.project_id=?1` + reviewTopologySelectionSQL + `, relevant AS (
  SELECT m.project_id,number,max(start_revision,w.floor) AS lo,end_revision AS hi
  FROM review_pull_memberships m JOIN windows w USING(project_id) WHERE m.end_revision IS NULL OR m.end_revision>w.floor
  UNION ALL
@@ -391,10 +395,17 @@ const reviewTopologyHistoryEdgesSQL = reviewTopologySelectionBoundariesSQL + `, 
 // the independently retained metadata and floors before this validation. This read-only
 // maintenance check visits boundaries, not every pull in every snapshot.
 func ValidateReviewTopologyHistory(ctx context.Context, db HistoryQuery) error {
-	return validateReviewTopologyHistory(ctx, db, reviewTopologyHistoryEdgesSQL)
-}
-
-func validateReviewTopologyHistory(ctx context.Context, db HistoryQuery, edges string) error {
+	check := func(query string, args ...any) error {
+		var invalidRow int
+		err := db.QueryRowContext(ctx, query, args...).Scan(&invalidRow)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		return core.Fail("schema_incompatible", "The retained review topology does not match pull and retirement history; no changes were applied.", 500)
+	}
 	for _, query := range []string{
 		`SELECT 1 FROM review_topology_claims c LEFT JOIN review_workspace w USING(project_id)
  WHERE w.project_id IS NULL OR c.start_revision>w.revision OR c.end_revision>w.revision LIMIT 1`,
@@ -407,17 +418,31 @@ func validateReviewTopologyHistory(ctx context.Context, db HistoryQuery, edges s
  prior_end IS NULL OR prior_end>start_revision
  OR (prior_end=start_revision AND prior_count=claims AND prior_sum=sum_open_pull_numbers)
  ) LIMIT 1`,
-		edges,
 	} {
-		var invalidRow int
-		err := db.QueryRowContext(ctx, query).Scan(&invalidRow)
-		if errors.Is(err, sql.ErrNoRows) {
-			continue
+		if err := check(query); err != nil {
+			return err
 		}
+	}
+	// Project identity is part of every boundary key. Verify one project at
+	// a time so SQLite can release its temporary sort storage between projects.
+	var after sql.NullString
+	for {
+		projects, err := readReviewTopologyPage(ctx, db,
+			`SELECT project_id FROM review_workspace
+ WHERE project_id>=COALESCE(?1,'') AND (?1 IS NULL OR project_id>?1)
+ ORDER BY project_id LIMIT ?2`,
+			func(project *string) []any { return []any{project} }, after)
 		if err != nil {
 			return err
 		}
-		return core.Fail("schema_incompatible", "The retained review topology does not match pull and retirement history; no changes were applied.", 500)
+		for _, project := range projects {
+			if err := check(reviewTopologyHistoryEdgesSQL, project); err != nil {
+				return err
+			}
+			after = sql.NullString{String: project, Valid: true}
+		}
+		if len(projects) < reviewTopologyPage {
+			return nil
+		}
 	}
-	return nil
 }
