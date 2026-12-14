@@ -1,0 +1,69 @@
+# Instance health
+
+The controller records instance faults and sends notices to the operators of one operations home project. It can also send critical alerts to a private ntfy topic. External monitoring of `/readyz` covers a controller that cannot send its own alerts.
+
+## Checks
+
+After starting HTTP serving, the daemon begins an asynchronous inbox notice pass. The first detector check begins after 30 seconds, then checks repeat every five minutes. Startup records the restart issue before serving but does not wait for inbox delivery. Each detector check commits issue state before independently attempting inbox and phone notifications. The daemon records a boot after opening the guarded database and before daemon schema and managed backup setup. A clean shutdown marks the boot after the daemon workers have joined. A failed startup keeps the last recorded phase. Previous-instance boots do not count after a restore.
+
+| Issue | Opens | Clears |
+| --- | --- | --- |
+| Local or offsite backup | Failed, overdue, or unknown for more than an hour. Critical after 24 hours open. | Backup health recovers. A running retry preserves the existing issue. |
+| Unclean restart | The previous start ended without a clean shutdown. Three unclean starts in one hour are critical. | 24 hours without a new unclean start. |
+| Stuck review operation | An operation stays preparing, posting, active or uncertain for two hours with no operation update or attempt transition in that window. Each scan examines at most 50 matching operations. | The operation leaves the checked states or shows recent activity. |
+| Low disk space | On supported Unix builds, the data filesystem has less than 15% free. Less than 5% is critical. | Free space reaches 15%. |
+| High memory use | In the daemon's own Linux cgroup v2, usage less reclaimable file cache exceeds 85% of a finite local limit for three checks. | Usage falls to 85% or less. |
+| Worker wake or controller fault | A project writer reports `wake_failed`, `wake_stuck` or `controller_fault`. A report is critical after 24 hours open. | The reporter clears the issue or an operator resolves it. |
+
+Native Windows does not sample free disk space. An unavailable sample neither opens nor clears a disk issue; no disk alert on an unsupported build does not establish that the volume is healthy. Monitor free disk space separately on Windows.
+
+The built-in memory check reads only the daemon's own cgroup, not its ancestors. A local `memory.max=max` means no limit is set at that level, not that the daemon is free from an ancestor limit. A missing, unlimited or unavailable local sample resets the consecutive-check streak but does not clear an existing issue. When the effective limit is set above the daemon's cgroup, or that hierarchy is not visible to the daemon, monitor it externally. Compare usage and limit from the same limiting cgroup.
+
+Offsite checks track each configured report file separately across label changes, duplicate labels and unreadable reports. Readable reports supply a display label in the issue detail.
+
+A local backup becomes overdue after its interval, its attempt timeout, 40 minutes of shared phase lease allowance and five minutes of reporter grace.
+
+An open issue is unique by kind and subject. Ordinary checks update its last observation on a change or at most once an hour. Resolved issues are retained for 90 days. The `instance_health` domain is included in [backups](backups.md).
+
+## Operators
+
+The instance administrator selects an operations home project and up to 16 distinct active workers in that project. Instance administrators using a bearer client can read and resolve from any accessible project. A browser session needs a current, explicit management grant for the connected operations home project; its backing credential's instance-admin authority does not apply. An operator uses a connector credential bound to their worker. Operators and project managers can access health in the operations home project with the corresponding project read or write grant. Resolution and settings receipts require current health access on replay.
+
+The **Health** tab appears in the operations home project for callers with access. It defaults to open issues, keeps the All issues and Resolved filters in the URL, and links to issue details with copyable handoff text. Users with browser write access can resolve an issue by selecting a worker and entering a note.
+
+Operators are eligible for one Inbox notice on open and up to three reminders, at least 24 hours apart. The scheduled pass checks up to 50 due issues against the current roster of up to 16 operators in one transaction. A publication failure rolls back all notices and delivery markers from that pass, without rolling back detector state or blocking ntfy delivery. Later passes retry with the same notice keys while issues remain open; an issue that resolves before a pass succeeds may have no opening notice. Explicit worker reports are unchanged. Older notices stay pending until acknowledged. Resolution updates the issue without sending another inbox message. On each wake, operators review their inbox and the open issue list, then acknowledge the notices they have handled. Replacing the operator roster does not reset notices or reminders already recorded for an issue. Incoming operators should review the open Health list at handoff even if their Inbox is empty.
+
+When configured, critical issues push at urgent priority on open and at most daily thereafter once delivery is recorded. An issue with a recorded critical push is eligible for a clear notification when it resolves. A failed delivery remains eligible for retry on later checks; an unrecorded clear notification is no longer retried once the issue has been resolved for more than seven days. If ntfy accepts a critical or clear notification but the controller cannot record that delivery, a later check may send it again. The daemon accepts these optional flags:
+
+- `--health-push-url-file` reads one HTTPS ntfy topic URL from an owner-private regular file. The topic URL is secret and is never returned or logged. On Windows, before enabling this option, the administrator must verify that the file and its containing path are private to the daemon account, including inherited permissions. fcd does not verify Windows ACLs. If you cannot verify privacy, leave the option unset.
+- `--backup-offsite-health-file` reads one redacted offsite status file. Repeat it for up to eight mirrors. Before enabling a mirror on Windows, verify effective ACLs on both the file and its parent directory, including inherited permissions. Only the authorized backup reporter and trusted administrators should be able to write or replace the file; the daemon needs read access. fcd checks that the input is a regular file and validates the report, but it does not verify Windows ACLs or authenticate the writer. On Unix it also rejects group or other access bits on the file. If you cannot verify the Windows writer boundary, leave the option unset.
+
+## API and clients
+
+The project health API below `/api/v1/projects/{project_id}/health` exposes `issues`, `issues/{issue_id}`, `issues/{issue_id}/resolve`, `settings` and `test-push`. The issue list returns `visible: false` with an empty list to an authenticated project reader without health access. The list defaults to `state=open`. A bounded `state=all` request includes both states but returns resolved issues first, newest observation first within each state; it can omit open issues when resolved history fills the limit. Use `state=open` for current open issues. A test push is an external delivery limited to one attempt per minute per daemon process and is an exception to the [ordinary mutation retry guidance](local-api.md). Restarting the daemon resets the cooldown. If the outcome is unclear, check the notification topic before retrying. The same key can send another notification, even within a minute if the daemon restarted.
+
+Project writers can report a worker fault with `PUT /api/v1/projects/{project_id}/workers/{worker_id}/health-issues/{kind}` and an idempotency key. The body takes `state` (`open` or `resolved`) and optional short `detail`. A `controller_fault` may include a FireController ID as `reference` to track separate faults. URLs and opaque token-like text, including bare digests, are redacted before report storage and notification. Use the structured reference to identify the issue. Manual resolution notes use the same redaction before storage and in the response; they are not included in the clear push. Each project can have up to 20 open controller faults and open up to 20 episodes in a rolling 24-hour window. Updates and resolutions remain available at the limit. Due pushes for daemon-detected issues take priority over worker reports.
+
+The bound health-report client supports current worker IDs. Some retained IDs are not supported by that client and need a separate compatibility decision.
+
+Report identity is separate from its shortened display label and is bound to the exact project, worker, report kind and reference. The Health v7 startup migration retains an earlier report and its replay receipts only when retained evidence proves its owner. An unproved open report is closed and a replay of an unproved receipt returns `health_report_receipt_expired` without submitting the report again. Use an updated CLI for receipt validation after the cutover.
+
+Use `fc health --help` to see the supported argument syntax. Run these commands from the intended bound profile:
+
+```text
+fc health list [--all] [--limit N]
+fc health read ISSUE_ID
+fc health resolve ISSUE_ID --note TEXT --key KEY
+fc health settings
+fc health settings-set --home PROJECT_ID [--operator WORKER_ID]... --key KEY
+fc health test-push --key KEY
+fc health report KIND --state open|resolved [--detail TEXT] [--reference ID] [--worker WORKER_ID] --key KEY
+```
+
+The list defaults to open issues and a limit of 50 (range 1–100). `settings-set` replaces the full operator roster; omit `--operator` to set an empty roster. Use up to 16 distinct active workers. For reports, `KIND` is `wake_failed`, `wake_stuck` or `controller_fault`; only `controller_fault` takes `--reference`. If `--worker` is omitted, the client uses its bound worker. See the test-push retry exception above.
+
+The bound MCP server exposes `health_issues_list`, `health_issue_read`, `health_issue_resolve`, `health_settings_read`, `health_settings_replace`, `health_test_push` and `health_issue_report`.
+
+## Remaining delivery
+
+Host-side restore and heartbeat automation, inbox notice supersession, owned work conditions, watched-branch CI and controller fault triage are later slices. The current monitor reads existing facts and reports faults. It has no host scheduler or provider execution role.

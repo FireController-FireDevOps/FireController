@@ -70,6 +70,13 @@ func continuationBasis(c *hostedContinuation) string {
 // ValidateHostedContinuationsSnapshot validates provenance and links without
 // requiring live authorization (revocation is a legitimate retained state).
 func ValidateHostedContinuationsSnapshot(ctx context.Context, tx *sql.Tx) error {
+	return ValidateHostedContinuationsSnapshotForCatalog(ctx, tx, false)
+}
+
+// ValidateHostedContinuationsSnapshotForCatalog accepts prune markers only
+// when the caller has validated the installed pruning domain and its rows in
+// this same read transaction. Older catalogs have no optional prune domain.
+func ValidateHostedContinuationsSnapshotForCatalog(ctx context.Context, tx *sql.Tx, pruneDomain bool) error {
 	rows, err := tx.QueryContext(ctx, `SELECT `+continuationColumns+` FROM review_hosted_continuations`)
 	if err != nil {
 		return err
@@ -103,7 +110,14 @@ func ValidateHostedContinuationsSnapshot(ctx context.Context, tx *sql.Tx) error 
 		if c.Child == "" && (a.Revision != c.Revision || o.State != "failed" || o.Reason != HostedFinishedIncompleteReason) {
 			return waitUnavailable()
 		}
-		if err := validateHostedContinuationObservations(ctx, tx, a, o); err != nil {
+		var through int64
+		if pruneDomain && c.Child != "" {
+			through, err = hostedObservationsPrunedThrough(ctx, tx, c.Root)
+			if err != nil {
+				return err
+			}
+		}
+		if err := validateHostedContinuationObservationSuffix(ctx, tx, a, o, through); err != nil {
 			var failure *core.Error
 			if errors.As(err, &failure) && failure.Code == "review_settlement_unavailable" {
 				return waitUnavailable()

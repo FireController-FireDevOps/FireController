@@ -64,6 +64,23 @@ func IsInstanceAdministrator(ctx context.Context, tx *sql.Tx, scope Scope) (bool
 	return credential.principal == scope.PrincipalID && credential.admin && !credential.connector, nil
 }
 
+// IsBoundConnectorWorker checks worker authority on an already authorized
+// transaction. Worker attribution on an ordinary bearer confers no authority.
+func IsBoundConnectorWorker(ctx context.Context, tx *sql.Tx, scope Scope) (bool, error) {
+	if scope.WorkerID == "" {
+		return false, nil
+	}
+	var bound bool
+	err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM credentials c
+ JOIN connector_credentials b ON b.credential_id=c.id
+ WHERE c.token_sha256=? AND c.principal_id=? AND c.revoked=0 AND b.project_id=? AND b.worker_id=?)`,
+		scope.tokenHash, scope.PrincipalID, scope.ProjectID, scope.WorkerID).Scan(&bound)
+	if err != nil {
+		return false, storageError(err)
+	}
+	return bound, nil
+}
+
 // Authenticate validates a current credential for instance identity inspection.
 // Project data still requires Scope and administrative actions AdminScope.
 func (s *Store) Authenticate(r *http.Request) (Scope, error) { return s.authenticate(r) }
@@ -190,6 +207,21 @@ func (s *Store) checkExpectedInstance(r *http.Request) error {
 	return nil
 }
 
+// BrowserSession reports whether this scope is attenuated to a browser project.
+func (scope Scope) BrowserSession() bool { return scope.sessionProject != "" || scope.readOnly }
+
+// RequireScopedProjectManagementTx rechecks a same-project management grant.
+// Browser sessions require an explicit grant even for a backing instance admin.
+func (s *Store) RequireScopedProjectManagementTx(ctx context.Context, tx *sql.Tx, scope Scope, readProjection bool) error {
+	if scope.ProjectID == "" {
+		return Fail("forbidden", "Project management permission is required.", 403)
+	}
+	if readProjection {
+		return s.authorize(ctx, tx, scope, "manage_read")
+	}
+	return s.authorize(ctx, tx, scope, "manage_write_scoped")
+}
+
 func (s *Store) authorize(ctx context.Context, q querier, scope Scope, permission string) error {
 	// Request admission used to read permissions through the shared database
 	// handle. A pinned identity and those permissions must share a snapshot.
@@ -211,11 +243,13 @@ func (s *Store) authorize(ctx context.Context, q querier, scope Scope, permissio
 			permission = "write"
 		}
 	}
-	if scope.sessionProject != "" || scope.readOnly {
+	scopedManagement := permission == "manage_read" || permission == "manage_write_scoped"
+	requiresManagement := permission == "admin" || scopedManagement
+	if scope.BrowserSession() {
 		if scope.expiresAt.IsZero() || !time.Now().Before(scope.expiresAt) {
 			return Fail("unauthorized", "The browser session has expired; connect again.", 401)
 		}
-		if scope.sessionProject == "" || scope.ProjectID != scope.sessionProject || scope.readOnly && permission != "read" || permission == "admin" && !scope.sessionManage {
+		if scope.sessionProject == "" || scope.ProjectID != scope.sessionProject || scope.readOnly && permission != "read" && permission != "manage_read" || requiresManagement && !scope.sessionManage {
 			return Fail("forbidden", "The browser session does not permit this project operation.", 403)
 		}
 	}
@@ -255,7 +289,7 @@ func (s *Store) authorize(ctx context.Context, q querier, scope Scope, permissio
 		}
 		// Validate the worker on the same snapshot as the grant. An earlier
 		// worker match alone is not authority for a later binding.
-		if binding.WorkerID != scope.WorkerID || permission == "write" && !binding.write || permission == "admin" && (!binding.write || !binding.manage) {
+		if binding.WorkerID != scope.WorkerID || permission == "write" && !binding.write || requiresManagement && (!binding.write || !binding.manage) {
 			return Fail("forbidden", "The credential does not grant this project operation.", 403)
 		}
 		// currentConnectorAccess already requires an active bound worker.
@@ -274,10 +308,10 @@ func (s *Store) authorize(ctx context.Context, q querier, scope Scope, permissio
 		} else if err != nil {
 			return storageError(err)
 		}
-		if !credential.admin {
+		if !credential.admin || scopedManagement && scope.BrowserSession() {
 			var read, write, manage int
 			err = q.QueryRowContext(ctx, "SELECT can_read,can_write,can_manage FROM grants WHERE credential_id=? AND project_id=?", credential.id, scope.ProjectID).Scan(&read, &write, &manage)
-			if errors.Is(err, sql.ErrNoRows) || (err == nil && (read != 1 || permission == "write" && write != 1 || permission == "admin" && (manage != 1 || write != 1))) {
+			if errors.Is(err, sql.ErrNoRows) || (err == nil && (read != 1 || permission == "write" && write != 1 || requiresManagement && (manage != 1 || write != 1))) {
 				return Fail("forbidden", "The credential does not grant this project operation.", 403)
 			}
 			if err != nil {

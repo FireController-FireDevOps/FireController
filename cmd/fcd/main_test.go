@@ -63,6 +63,7 @@ func awaitDaemonListening(t *testing.T, cancel context.CancelFunc, stdout, stder
 		cancel()
 		select {
 		case code := <-done:
+			*joined = true
 			t.Fatalf("daemon did not announce listening after %s: canceled with code=%d diagnostics=%s", time.Since(start), code, stderr.String())
 		case <-time.After(6 * time.Second):
 			t.Fatalf("daemon did not announce listening and did not stop after cancellation: diagnostics=%s", stderr.String())
@@ -181,6 +182,7 @@ func TestExecutableBootIdentityAndGracefulRestart(t *testing.T) {
 		}
 		for _, route := range []string{
 			"/api/v1/projects/untrusted/jobs",
+			"/api/v1/projects/untrusted/health/issues",
 			"/api/v1/projects/untrusted/inbox/untrusted",
 			"/api/v1/projects/untrusted/reviews/queue",
 			"/api/v1/projects/untrusted/reviews/operations/review_operation_" + strings.Repeat("a", 32),
@@ -615,7 +617,7 @@ func TestDaemonRouteIndex(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	mux := newDaemonRoutes(ctx, store, execution, server.WithBrowser(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	mux := newDaemonRoutes(ctx, store, execution, nil, server.WithBrowser(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusTeapot)
 	})))
 	request := func(path, credential string) *httptest.ResponseRecorder {
@@ -673,6 +675,8 @@ func TestDaemonRouteIndex(t *testing.T) {
 		{Method: "GET", Path: "/api/v1"},
 		{Method: "GET", Path: "/api/v1/instance"},
 		{Method: "GET", Path: "/api/v1/projects/{project_id}/jobs"},
+		{Method: "GET", Path: "/api/v1/projects/{project_id}/health/issues"},
+		{Method: "PUT", Path: "/api/v1/projects/{project_id}/workers/{worker_id}/health-issues/{kind}"},
 		{Method: "GET", Path: "/api/v1/projects/{project_id}/presentation"},
 		{Method: "GET", Path: "/api/v1/projects/{project_id}/map/entries"},
 		{Method: "GET", Path: "/api/v1/projects/{project_id}/reviews/activity"},

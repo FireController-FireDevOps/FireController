@@ -12,9 +12,15 @@ import (
 func TestHistoryCollectionCLIWindowsExportDoesNotInheritReadAccess(t *testing.T) {
 	h := historyCLISetup(t, &historyCLIProvider{}, true)
 	code, out, stderr := h.invoke(t, "collect", "--pulls", "47", "--key", "export-windows")
-	operation := historyCLIJSON[historycollect.Operation](t, code, out, stderr)
+	operation := h.awaitStopped(t, historyCLIJSON[historycollect.Operation](t, code, out, stderr))
+	if operation.State != "completed" {
+		t.Fatalf("collection did not complete: %s", operation.State)
+	}
 	code, out, stderr = h.invoke(t, "pages", operation.ID)
 	pages := historyCLIJSON[historycollect.PageList](t, code, out, stderr)
+	if len(pages.Items) == 0 {
+		t.Fatal("completed collection retained no pages")
+	}
 
 	dir := t.TempDir()
 	user, err := windows.GetCurrentProcessToken().GetTokenUser()

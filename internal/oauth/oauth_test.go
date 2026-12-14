@@ -632,8 +632,19 @@ func TestOAuthWorkerOptionsRetainAndEditWorkerBeyondFirstPage(t *testing.T) {
 	if len(described["workers"].([]any)) != 200 {
 		t.Fatal("consent prefix is not bounded")
 	}
+	otherAuth := authorizeQuery(client, map[string]string{"state": "independent-consent"})
+	otherView := get("/api/v1/oauth/authorization?" + otherAuth)
+	originalWitness := view["consent_context"].(string)
+	otherWitness := otherView["consent_context"].(string)
+	if len(originalWitness) != 43 || len(otherWitness) != 43 || originalWitness == otherWitness {
+		t.Fatal("independently reviewed requests did not receive distinct bounded witnesses")
+	}
+	other := redirectParams(t, f.decideWithConsent(otherAuth, "deny", `[]`, otherWitness, true))
+	if other.Get("error") != "access_denied" || other.Get("state") != "independent-consent" || other.Has("code") {
+		t.Fatal("authorized denial did not preserve its own request state")
+	}
 	cursor := described["worker_cursor"].(string)
-	values := url.Values{"request": {auth}, "cursor": {cursor}, "consent_context": {view["consent_context"].(string)}}
+	values := url.Values{"request": {auth}, "cursor": {cursor}, "consent_context": {originalWitness}}
 	tail := get("/api/v1/oauth/authorization/projects/managed/workers?" + values.Encode())
 	if workers := tail["workers"].([]any); len(workers) != 1 || workers[0].(map[string]any)["id"] != last || tail["cursor"] != nil {
 		t.Fatal("consent continuation did not return exact worker 201")

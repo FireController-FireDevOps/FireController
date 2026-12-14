@@ -17,6 +17,7 @@ import (
 
 	"github.com/benhook1013/FireController/internal/backup"
 	"github.com/benhook1013/FireController/internal/core"
+	"github.com/benhook1013/FireController/internal/instancehealth"
 )
 
 const installedSchemaVersion = 7
@@ -116,6 +117,9 @@ func upgradeInstalledV7(ctx context.Context, dir string, budget time.Duration, o
 	}
 	if err = applyV7Catalog(ctx, tx, template.DB(), source, target); err != nil {
 		return core.NormalizeStorageError(err)
+	}
+	if err = instancehealth.BackfillInstalledV7ReportIdentity(ctx, tx); err != nil {
+		return err
 	}
 	if err = prepareV7RetainedData(ctx, tx, template.DB()); err != nil {
 		return core.NormalizeStorageError(err)

@@ -1,9 +1,12 @@
 package mcpadapter
 
 import (
+	"context"
 	"encoding/json"
 	"strings"
 	"testing"
+	"testing/synctest"
+	"time"
 )
 
 func TestExistingManagementSchemasAndMalformedInputsStayLocal(t *testing.T) {
@@ -112,4 +115,71 @@ func TestPresentationReplacementRejectsExplicitNullConfig(t *testing.T) {
 	if err != nil || args.presentation.ExpectedRevision != 7 || args.presentation.Presentation.BrandName != "Custom" {
 		t.Fatal("valid replacement changed", args, err)
 	}
+}
+
+func TestHistoryMCPManagementFitsLiveWaitAfterBootstrap(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		for _, tc := range []struct {
+			name       string
+			reserve    time.Duration
+			wantBudget time.Duration
+			wantAtCap  int
+		}{
+			{"history_collection_enqueue", 10 * time.Second, 22 * time.Second, 36},
+			{"history_collection_read", 8 * time.Second, 20 * time.Second, 38},
+		} {
+			args := &existingManagementArgs{name: tc.name, input: existingManagementInput{WaitSeconds: 50}}
+			if got := existingManagementBudget(args); got != 55*time.Second {
+				t.Fatalf("%s total budget = %s, want 55s", tc.name, got)
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), 55*time.Second)
+			time.Sleep(9 * time.Second)
+			if got := existingHistoryWaitSeconds(ctx, args.input.WaitSeconds, tc.reserve); got != tc.wantAtCap {
+				t.Fatalf("%s forwarded wait = %ds, want %ds after 9s bootstrap", tc.name, got, tc.wantAtCap)
+			}
+			cancel()
+
+			args.input.WaitSeconds = 2
+			if got := existingManagementBudget(args); got != tc.wantBudget {
+				t.Fatalf("%s default wait budget = %s, want %s", tc.name, got, tc.wantBudget)
+			}
+			ctx, cancel = context.WithTimeout(t.Context(), existingManagementBudget(args))
+			time.Sleep(9 * time.Second)
+			if got := existingHistoryWaitSeconds(ctx, 2, tc.reserve); got != 2 {
+				t.Fatalf("%s shortened a fitting wait to %ds", tc.name, got)
+			}
+			cancel()
+
+			args.input.WaitSeconds = 0
+			if got := existingManagementBudget(args); got != 15*time.Second {
+				t.Fatalf("%s zero wait budget = %s", tc.name, got)
+			}
+			if got := existingHistoryWaitSeconds(t.Context(), 0, tc.reserve); got != 0 {
+				t.Fatalf("%s made an explicit zero wait for %ds", tc.name, got)
+			}
+		}
+	})
+}
+
+func TestHistoryMCPCaptureBudgetRetainsBodyAndCallerLimit(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		args := &existingManagementArgs{name: "history_collection_capture_read"}
+		if got := existingManagementBudget(args); got != 30*time.Second {
+			t.Fatalf("capture command budget = %s, want 30s", got)
+		}
+		for _, parentLimit := range []time.Duration{17 * time.Second, 45 * time.Second} {
+			parent, stop := context.WithTimeout(t.Context(), parentLimit)
+			ctx, cancel := context.WithTimeout(parent, existingManagementBudget(args))
+			time.Sleep(13 * time.Second) // local identity + initial response phases
+			if d, _ := ctx.Deadline(); time.Until(d) != min(30*time.Second, parentLimit)-13*time.Second {
+				t.Fatalf("capture body deadline does not honor phase and parent budgets: %v", d)
+			}
+			time.Sleep(3 * time.Second)
+			if ctx.Err() != nil {
+				t.Fatalf("capture body that fits both budgets expired: %v", ctx.Err())
+			}
+			cancel()
+			stop()
+		}
+	})
 }

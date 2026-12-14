@@ -49,46 +49,58 @@ func HostedUnreadComments(record HostedCaptureRecord) []reviewexec.HostedUnreadC
 		}
 		return t.UTC().Format(time.RFC3339Nano)
 	}
-	var out []reviewexec.HostedUnreadComment
-	add := func(c reviewexec.HostedUnreadComment, body string) {
+	type datedComment struct {
+		comment reviewexec.HostedUnreadComment
+		created time.Time
+	}
+	var comments []datedComment
+	add := func(c reviewexec.HostedUnreadComment, created time.Time, body string) {
+		c.CreatedAt = stamp(created)
 		c.Body, c.Truncated = clipUnread(body)
-		out = append(out, c)
+		comments = append(comments, datedComment{c, created})
 	}
 	snapshot := record.Snapshot
 	for _, c := range snapshot.IssueComments {
 		if mine(c.Author) && !c.UpdatedAt.Before(since) {
-			add(reviewexec.HostedUnreadComment{Kind: "pr_comment", CommentID: c.ID, CreatedAt: stamp(c.CreatedAt), UpdatedAt: stamp(c.UpdatedAt)}, c.Body)
+			add(reviewexec.HostedUnreadComment{Kind: "pr_comment", CommentID: c.ID, UpdatedAt: stamp(c.UpdatedAt)}, c.CreatedAt, c.Body)
 		}
 	}
 	for _, r := range snapshot.Reviews {
 		if mine(r.Author) && !r.SubmittedAt.Before(since) && r.Body != "" {
-			add(reviewexec.HostedUnreadComment{Kind: "review", CommentID: r.ID, ReviewID: r.ID, CreatedAt: stamp(r.SubmittedAt)}, r.Body)
+			add(reviewexec.HostedUnreadComment{Kind: "review", CommentID: r.ID, ReviewID: r.ID}, r.SubmittedAt, r.Body)
 		}
 	}
 	for _, c := range snapshot.ReviewComments {
 		if !mine(c.Author) || c.InReplyToID != 0 || c.CreatedAt.Before(since) {
 			continue
 		}
-		item := reviewexec.HostedUnreadComment{Kind: "inline", CommentID: c.ID, ReviewID: c.ReviewID, Path: c.Path, CreatedAt: stamp(c.CreatedAt), UpdatedAt: stamp(c.UpdatedAt)}
-		if line := firstLine(c.Line, c.OriginalLine); line != nil {
+		item := reviewexec.HostedUnreadComment{Kind: "inline", CommentID: c.ID, ReviewID: c.ReviewID, Path: c.Path, UpdatedAt: stamp(c.UpdatedAt)}
+		// Unread comments are returned against the operation's original head.
+		start, line := c.OriginalStartLine, c.OriginalLine
+		if start == nil && line == nil {
+			start, line = c.StartLine, c.Line
+		}
+		if line != nil {
 			item.Line = *line
 		}
-		if start := firstLine(c.StartLine, c.OriginalStartLine); start != nil {
+		if start != nil {
 			item.StartLine = *start
 		}
-		add(item, c.Body)
+		add(item, c.CreatedAt, c.Body)
 	}
-	sort.SliceStable(out, func(i, j int) bool { return out[i].CreatedAt < out[j].CreatedAt })
-	return out
-}
-
-func firstLine(values ...*int64) *int64 {
-	for _, v := range values {
-		if v != nil {
-			return v
+	sort.SliceStable(comments, func(i, j int) bool {
+		left, right := comments[i].created, comments[j].created
+		// Keep unspecified timestamps first, as with the original empty wire value.
+		if left.IsZero() || right.IsZero() {
+			return left.IsZero() && !right.IsZero()
 		}
+		return left.Before(right)
+	})
+	var out []reviewexec.HostedUnreadComment
+	for _, item := range comments {
+		out = append(out, item.comment)
 	}
-	return nil
+	return out
 }
 
 func clipUnread(body string) (string, bool) {

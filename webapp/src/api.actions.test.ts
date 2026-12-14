@@ -71,6 +71,28 @@ describe('finite explicit cookie actions', () => {
     expect((await api.sendMessage('worker_one', 'worker_two', 'Exact\nmessage', 'msg_parent', 'key-1')).outcome).toBe('sent');
     await api.markMessageSeen('worker_one', 'msg_one', 'key-2'); await api.acknowledgeMessage('worker_one', 'msg_one', 'key-3'); await api.replacePresentation('worker_one', appearance, 3, 'key-4'); expect(writes).toBe(4);
   });
+  it('accepts the escaped full health resolution receipt in one request', async () => {
+    const api = await connected();
+    const issueID = 'health_issue_' + 'a'.repeat(32), at = '2026-01-01T00:00:00Z';
+    const note = '<'.repeat(300);
+    const receipt = {
+      id: issueID, kind: 'controller_fault', subject: 's'.repeat(160), severity: 'warning', state: 'resolved',
+      first_seen_at: at, last_seen_at: at, occurrences: 1, detail: '<'.repeat(300),
+      notified_at: at, resolved_at: at, resolution_note: note, reminders: 1, last_reminder_at: at, last_push_at: at
+    };
+    // Go's JSON encoder expands each of these ASCII characters to six bytes.
+    const body = JSON.stringify(receipt).replace(/</gu, '\\u003c');
+    expect(new TextEncoder().encode(body).byteLength).toBeGreaterThan(4096);
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init: RequestInit) => {
+      expect(new URL(String(input)).pathname).toBe('/api/v1/projects/project_one/health/issues/' + issueID + '/resolve');
+      expect(new Headers(init.headers).get('Idempotency-Key')).toBe('original-key');
+      expect(JSON.parse(String(init.body))).toEqual({ note });
+      return new Response(body, { status: 200, headers: { 'content-type': 'application/json' } });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    await expect(api.resolveHealthIssue(issueID, note, 'worker_one', 'original-key')).resolves.toEqual(receipt);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
   it('rejects invalid action arguments before connecting or fetching', async () => {
     const api = new Api('private-test-token', project.id); clients.push(api); const fetchMock = vi.fn(); vi.stubGlobal('fetch', fetchMock);
     for (const invoke of [() => api.sendMessage('../worker', 'worker_two', 'body', '', 'key'), () => api.sendMessage('worker_one', 'worker_two', ' '.repeat(2), '', 'key'), () => api.sendMessage('worker_one', 'worker_two', 'x'.repeat((16 << 10) + 1), '', 'key'), () => api.sendMessage('worker_one', 'worker_two', 'body', '', ' key'), () => api.markMessageSeen('worker_one', '../message', 'key'), () => api.replacePresentation('worker_one', { ...config, theme: { surface_text: '#f7f6f3' } }, 1, 'key'), () => api.replacePresentation('worker_one', config, -1, 'key')]) await expect(invoke()).rejects.toMatchObject({ code: 'invalid_request', outcomeUnknown: false });
