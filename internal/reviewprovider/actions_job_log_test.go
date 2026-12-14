@@ -522,13 +522,100 @@ func TestReadActionsJobLogDoesNotFillTailAcrossGap(t *testing.T) {
 
 func TestJobLogTextBoundsRepairedUTF8(t *testing.T) {
 	data := []byte(strings.Repeat("\xffa", JobLogLineBytes/2))
-	got := jobLogText(data)
+	got := jobLogText(data, true)
 	if !utf8.ValidString(got) || !strings.HasSuffix(got, "…") || len(got) > JobLogLineBytes+len("…") {
 		t.Fatalf("valid=%v suffix=%v bytes=%d", utf8.ValidString(got), strings.HasSuffix(got, "…"), len(got))
 	}
 	plain := strings.Repeat("a", JobLogLineBytes)
-	if got := jobLogText([]byte(plain)); got != plain {
+	if got := jobLogText([]byte(plain), true); got != plain {
 		t.Fatalf("exactly sized ASCII was shortened: %d", len(got))
+	}
+}
+
+func TestScanActionsJobLogMarksCappedPreviewBeforeCarriageReturns(t *testing.T) {
+	log := "first\r\n" + "a" + strings.Repeat("\r", 799) + "b\n"
+	for _, offset := range []int64{-1, 0} {
+		got, err := ScanActionsJobLog(strings.NewReader(log), offset)
+		if err != nil {
+			t.Fatal(err)
+		}
+		lines := got.Tail
+		if offset >= 0 {
+			lines = got.Page
+		}
+		if len(lines) != 2 || lines[0].Text != "first" ||
+			!strings.HasSuffix(lines[1].Text, "…") || lines[1].Offset != int64(len("first\r\n")) ||
+			len(lines[1].Text) > JobLogLineBytes+len("…") {
+			t.Fatalf("offset=%d lines=%+v", offset, lines)
+		}
+	}
+}
+
+func TestReadActionsJobLogRetainsCompleteFirstSuffixLine(t *testing.T) {
+	failure := "##[error] first line of suffix\n"
+	fromBoundary := failure + strings.Repeat("x", jobLogTailBytes-len(failure)-1) + "\n"
+	for _, boundary := range []bool{true, false} {
+		t.Run(fmt.Sprintf("boundary=%t", boundary), func(t *testing.T) {
+			head := "first head line\n"
+			if !boundary {
+				head += "z"
+			}
+			log := head + fromBoundary
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if strings.HasPrefix(r.Header.Get("Range"), "bytes=0-") {
+					http.Error(w, "head unavailable", http.StatusServiceUnavailable)
+					return
+				}
+				http.ServeContent(w, r, "job.log", time.Time{}, strings.NewReader(log))
+			}))
+			defer server.Close()
+			got, err := readJobLogExcerpt(t.Context(), mustURL(t, server.URL))
+			if err != nil || got.ResumeOffset != 0 || got.TotalBytes != int64(len(log)) {
+				t.Fatalf("result=%+v err=%v", got, err)
+			}
+			if boundary {
+				if got.Failures != 1 || len(got.Tail) < 1 || got.Tail[0].Offset != int64(len(head)) ||
+					got.Tail[0].Text != strings.TrimSuffix(failure, "\n") {
+					t.Fatalf("complete first suffix line was lost: %+v", got)
+				}
+			} else if got.Failures != 0 || len(got.Tail) != 1 ||
+				got.Tail[0].Offset != int64(len(head)+len(failure)) {
+				t.Fatalf("leading suffix fragment was treated as a line: %+v", got)
+			}
+		})
+	}
+}
+
+func TestReadActionsJobLogSuffixDeadlineAcceptsOnlyConfirmedEmptyHead(t *testing.T) {
+	old := jobLogTailLimit
+	jobLogTailLimit = 60 * time.Millisecond
+	t.Cleanup(func() { jobLogTailLimit = old })
+	for _, confirmed := range []bool{true, false} {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if strings.HasPrefix(r.Header.Get("Range"), "bytes=-") {
+				<-r.Context().Done()
+				return
+			}
+			if confirmed {
+				w.Header().Set("Content-Range", "bytes */0")
+				w.WriteHeader(http.StatusRequestedRangeNotSatisfiable)
+				fmt.Fprint(w, "Error: this is not a log line\n")
+				return
+			}
+			w.WriteHeader(http.StatusOK)
+			w.(http.Flusher).Flush() // EOF, but no advertised length
+		}))
+		ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+		got, err := readJobLogExcerpt(ctx, mustURL(t, server.URL))
+		cancel()
+		server.Close()
+		if confirmed {
+			if err != nil || got.TotalLines != 0 || got.TotalBytes != 0 || got.ResumeOffset != -1 {
+				t.Fatalf("confirmed empty result=%+v err=%v", got, err)
+			}
+		} else if err == nil {
+			t.Fatalf("accepted unconfirmed zero-length stream: %+v", got)
+		}
 	}
 }
 
@@ -609,6 +696,54 @@ func TestReadActionsJobLogRejectsPartialIntervalsOutsideRequestedWindow(t *testi
 		if err == nil {
 			t.Errorf("accepted out-of-bounds partial interval (suffix=%v)", suffix)
 		}
+	}
+}
+
+func TestReadActionsJobLogProbesChunkedFullResponseForExplicitTail(t *testing.T) {
+	const finalFailure = "##[error] final failure"
+	log := strings.Repeat("ordinary log line\n", jobLogTailBytes/10) + finalFailure + "\n"
+	for _, ranged := range []bool{true, false} {
+		t.Run(fmt.Sprintf("absolute-range=%t", ranged), func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				requestedRange := r.Header.Get("Range")
+				if strings.HasPrefix(requestedRange, "bytes=-") {
+					// Flush before writing to force an unknown response length.
+					w.WriteHeader(http.StatusOK)
+					w.(http.Flusher).Flush()
+					if ranged {
+						// This slow full stream cannot yield the failure in
+						// time. The exact absolute tail request can.
+						<-r.Context().Done()
+						return
+					}
+					fmt.Fprint(w, "ordinary fallback line\n")
+					return
+				}
+				if !ranged {
+					if requestedRange != "bytes=0-0" {
+						t.Errorf("unexpected fallback range %q", requestedRange)
+					}
+					fmt.Fprint(w, "Error: must not scan the ignored probe\n")
+					return
+				}
+				http.ServeContent(w, r, "job.log", time.Time{}, strings.NewReader(log))
+			}))
+			defer server.Close()
+			got, err := readJobLogExcerpt(t.Context(), mustURL(t, server.URL))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !ranged {
+				if got.Failures != 0 || len(got.Tail) != 1 || got.Tail[0].Text != "ordinary fallback line" {
+					t.Fatalf("fallback scanned the wrong response: %+v", got)
+				}
+				return
+			}
+			if got.Failures != 1 || got.TotalBytes != int64(len(log)) || got.ResumeOffset != -1 ||
+				len(got.Tail) == 0 || got.Tail[len(got.Tail)-1].Text != finalFailure {
+				t.Fatalf("explicit tail missing final error: %+v", got)
+			}
+		})
 	}
 }
 
