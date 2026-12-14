@@ -3,6 +3,7 @@ package reviewprovider
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -186,6 +187,11 @@ func TestActionsLivenessRefusesIncompletePaginationWithoutPartialFacts(t *testin
 				page, _ := strconv.Atoi(r.URL.Query().Get("page"))
 				rows := []map[string]any{livenessRun(int64(page), status)}
 				total := 2
+				if mode == "third_page" {
+					// Each of the first two pages adds one distinct row; the
+					// third link is consistent with total_count, not a count error.
+					total = 3
+				}
 				if page == 1 {
 					link := fmt.Sprintf("<%s%s?page=2&per_page=100&status=queued>; rel=next", origin, headRunsPath)
 					switch mode {
@@ -208,7 +214,6 @@ func TestActionsLivenessRefusesIncompletePaginationWithoutPartialFacts(t *testin
 					case "duplicate_page":
 						rows = []map[string]any{livenessRun(1, status)}
 					case "third_page":
-						total = 2
 						w.Header().Set("Link", fmt.Sprintf("<%s%s?page=3&per_page=100&status=queued>; rel=next", origin, headRunsPath))
 					}
 				}
@@ -220,12 +225,22 @@ func TestActionsLivenessRefusesIncompletePaginationWithoutPartialFacts(t *testin
 			if err == nil || !reflect.DeepEqual(got, ActionsLiveness{}) || calls > 2 {
 				t.Fatal("incomplete scan credited or request bound exceeded", got, err, calls)
 			}
+			if mode == "third_page" {
+				var failure *Error
+				if calls != 2 || !errors.As(err, &failure) || failure.Code != "provider_inventory_incomplete" {
+					t.Fatalf("third-page refusal did not reach page cap: calls=%d err=%v", calls, err)
+				}
+			}
 		})
 	}
 }
 
 func TestActionsLivenessUsesOneDeadlineAcrossStatusesAndCooperativeCancellation(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/repositories/20" {
+			fmt.Fprint(w, `{"id":20,"full_name":"owner/repo","default_branch":"main"}`)
+			return
+		}
 		_ = json.NewEncoder(w).Encode(headRunEnvelope([]map[string]any{}, 0))
 	}))
 	defer server.Close()
@@ -250,7 +265,7 @@ func TestActionsLivenessUsesOneDeadlineAcrossStatusesAndCooperativeCancellation(
 	})
 	before := time.Now()
 	got, err := g.ObserveActionsLiveness(t.Context(), "owner/repo", 20, time.Hour)
-	if err != nil || len(got.Runs) != 0 || len(deadlines) != 5 {
+	if err != nil || len(got.Runs) != 0 || len(deadlines) != 6 {
 		t.Fatal(got, err, deadlines)
 	}
 	for _, d := range deadlines {
@@ -323,5 +338,54 @@ func TestActionsLivenessCancelledCallerAndInvalidIdentityMakeNoRequests(t *testi
 	}
 	if calls.Load() != 0 {
 		t.Fatal("invalid selector/cancelled caller reached provider", calls.Load())
+	}
+}
+
+func TestActionsLivenessEmptyInventoryRequiresRepositoryIdentity(t *testing.T) {
+	for _, tc := range []struct {
+		name, body string
+		status     int
+		want       bool
+	}{
+		{"verified", `{"id":20,"full_name":"Owner/Repo","default_branch":"main"}`, 200, true},
+		{"wrong ID", `{"id":21,"full_name":"owner/repo","default_branch":"main"}`, 200, false},
+		{"wrong name", `{"id":20,"full_name":"owner/unrelated","default_branch":"main"}`, 200, false},
+		{"missing repository", "", 404, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			scans, lookups := 0, 0
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodGet {
+					t.Error(r.Method)
+				}
+				switch r.URL.Path {
+				case headRunsPath:
+					scans++
+					_ = json.NewEncoder(w).Encode(headRunEnvelope([]map[string]any{}, 0))
+				case "/repositories/20":
+					lookups++
+					if r.URL.RawQuery != "" {
+						t.Error(r.URL)
+					}
+					w.WriteHeader(tc.status)
+					fmt.Fprint(w, tc.body)
+				default:
+					t.Error("unexpected path", r.URL)
+					w.WriteHeader(404)
+				}
+			}))
+			defer server.Close()
+			got, err := testGitHub(server, "").ObserveActionsLiveness(t.Context(), "owner/repo", 20, time.Hour)
+			if scans != 5 || lookups != 1 {
+				t.Fatalf("unexpected calls: scans=%d lookups=%d", scans, lookups)
+			}
+			if tc.want {
+				if err != nil || got.Repository != "owner/repo" || got.RepositoryID != 20 || got.Runs == nil || len(got.Runs) != 0 || got.ObservedAt.IsZero() {
+					t.Fatal(got, err)
+				}
+			} else if err == nil || !reflect.DeepEqual(got, ActionsLiveness{}) {
+				t.Fatal("unbound empty inventory credited", got, err)
+			}
+		})
 	}
 }
