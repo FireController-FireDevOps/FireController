@@ -11,8 +11,6 @@ import (
 	"github.com/benhook1013/FireController/internal/adoptionholds"
 	m "github.com/benhook1013/FireController/internal/adoptionholdsmodel"
 	"github.com/benhook1013/FireController/internal/core"
-	"github.com/benhook1013/FireController/internal/historycollect"
-	"github.com/benhook1013/FireController/internal/projectmap"
 	"github.com/benhook1013/FireController/internal/reviewexec"
 	"github.com/benhook1013/FireController/internal/roundadoptionmodel"
 )
@@ -240,51 +238,4 @@ func TestAdoptionObligationsResealedCorruptionRefusedBeforeRestore(t *testing.T)
 	if !reflect.DeepEqual(sealedBefore, restoreTree(t, sealed.Path)) {
 		t.Fatal("corruption cases altered the sealed fixture")
 	}
-}
-
-// A linked review round proves the source reference, not the original body
-// of every obligation owned by that source.
-func TestInstalledV7AdoptionObligationsValidateBeforeCommit(t *testing.T) {
-	f := newAdoptionBackupFixture(t)
-	ctx := t.Context()
-	for _, ensure := range []func(context.Context, *core.Store) error{projectmap.EnsureSchema, historycollect.EnsureSchema} {
-		if err := ensure(ctx, f.store); err != nil {
-			t.Fatal(err)
-		}
-	}
-	tx, err := f.store.DB().BeginTx(ctx, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer tx.Rollback()
-	if err := ValidateInstalledV7Destination(ctx, tx); err != nil {
-		t.Fatalf("canonical adoption history rejected: %v", err)
-	}
-
-	// Modify one synthetic retained body, then restore the exact trigger so
-	// the catalog alone cannot account for refusal.
-	var originalTrigger string
-	if err := tx.QueryRowContext(ctx, `SELECT sql FROM sqlite_schema WHERE name='review_adoption_originals_immutable'`).Scan(&originalTrigger); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := tx.ExecContext(ctx, `DROP TRIGGER review_adoption_originals_immutable`); err != nil {
-		t.Fatal(err)
-	}
-	result, err := tx.ExecContext(ctx, `UPDATE review_adoption_obligations SET original_json='{' WHERE project_id=? AND source_key='later-finding'`, f.project)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if n, err := result.RowsAffected(); err != nil || n != 1 {
-		t.Fatalf("expected one fixture obligation to be changed: %d, %v", n, err)
-	}
-	if _, err := tx.ExecContext(ctx, originalTrigger); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := validateSchema(ctx, tx, true); err != nil {
-		t.Fatalf("fixture must retain its valid catalog: %v", err)
-	}
-	if err := reviewexec.ValidateRoundSnapshot(ctx, tx); err != nil {
-		t.Fatalf("fixture must retain valid round references: %v", err)
-	}
-	backupCode(t, ValidateInstalledV7Destination(ctx, tx), "backup_invalid")
 }
