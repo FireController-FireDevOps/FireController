@@ -30,13 +30,14 @@ func testCollectionWaitAdmission(t *testing.T, duration time.Duration, wantFinal
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	beforeWait := f.store.DB().Stats().WaitCount
-	finalRead := make(chan struct{}, 1)
+	finalRead := make(chan bool, 1)
 	recovered := make(chan struct{}, 1)
 	done := make(chan collectionWaitResult, 1)
 	go func() {
+		budgetedReadQueued := false
 		value, err := e.waitWithReadAdmission(ctx, scope, receipt.ID, duration, func(ctx context.Context, deadline time.Time, read func(context.Context) error) error {
 			if deadline.IsZero() {
-				finalRead <- struct{}{}
+				finalRead <- budgetedReadQueued
 			} else if actual, ok := ctx.Deadline(); !ok || !actual.Equal(deadline) {
 				t.Errorf("observation read context deadline = %v, want %v", actual, deadline)
 			}
@@ -45,6 +46,10 @@ func testCollectionWaitAdmission(t *testing.T, duration time.Duration, wantFinal
 				attempts++
 				return read(ctx)
 			})
+			if !deadline.IsZero() && err != nil && attempts > 0 &&
+				f.store.DB().Stats().WaitCount > beforeWait {
+				budgetedReadQueued = true
+			}
 			if err == nil && !deadline.IsZero() && attempts > 1 {
 				recovered <- struct{}{}
 			}
@@ -60,7 +65,10 @@ func testCollectionWaitAdmission(t *testing.T, duration time.Duration, wantFinal
 		// Keep the pool held until Wait itself selects the unbudgeted
 		// final-read branch, not merely until another attempt starts.
 		select {
-		case <-finalRead:
+		case budgetedReadQueued := <-finalRead:
+			if !budgetedReadQueued {
+				t.Fatal("wait selected its final read before a budgeted read queued and returned")
+			}
 		case got := <-done:
 			t.Fatalf("wait ended without a final read: %v", got.err)
 		case <-timeout.C:
