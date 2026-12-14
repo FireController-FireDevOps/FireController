@@ -130,7 +130,7 @@ func logStorage(t *testing.T, log string, slowHead bool) (*GitHub, func()) {
 			http.Redirect(w, r, server.URL+"/storage/job-logs.txt", http.StatusFound)
 		case "/storage/job-logs.txt":
 			if slowHead && strings.HasPrefix(r.Header.Get("Range"), "bytes=0-") {
-				w.Header().Set("Content-Range", fmt.Sprintf("bytes 0-%d/%d", len(log)/2, len(log)))
+				w.Header().Set("Content-Range", fmt.Sprintf("bytes 0-%d/%d", 999, len(log)))
 				w.WriteHeader(http.StatusPartialContent)
 				_, _ = w.Write([]byte(log[:1000]))
 				w.(http.Flusher).Flush()
@@ -549,5 +549,79 @@ func TestReadActionsJobLogSuffixDeadlineStillAllowsBoundedHead(t *testing.T) {
 		} else if err == nil {
 			t.Fatal("two failed reads returned success")
 		}
+	}
+}
+
+func TestReadActionsJobLogRejectsPartialIntervalsOutsideRequestedWindow(t *testing.T) {
+	for _, suffix := range []bool{false, true} {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Range", fmt.Sprintf("bytes 0-%d/%d", 4<<20-1, 4<<20))
+			w.WriteHeader(http.StatusPartialContent)
+			fmt.Fprint(w, "not the requested interval\n")
+		}))
+		location := mustURL(t, server.URL)
+		var err error
+		if suffix {
+			_, err = readJobLogExcerpt(t.Context(), location)
+		} else {
+			_, err = readJobLogPage(t.Context(), location, 0)
+		}
+		server.Close()
+		if err == nil {
+			t.Errorf("accepted out-of-bounds partial interval (suffix=%v)", suffix)
+		}
+	}
+}
+
+func TestReadActionsJobLogNeverScansExplicitSuffix416ErrorBody(t *testing.T) {
+	for _, total := range []int{0, 1 << 20} {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if strings.HasPrefix(r.Header.Get("Range"), "bytes=-") {
+				w.Header().Set("Content-Length", fmt.Sprint(5<<20))
+				w.WriteHeader(http.StatusOK)
+				w.(http.Flusher).Flush()
+				return
+			}
+			w.Header().Set("Content-Range", fmt.Sprintf("bytes */%d", total))
+			w.WriteHeader(http.StatusRequestedRangeNotSatisfiable)
+			fmt.Fprint(w, "Error: storage status\nNot a job log\n")
+		}))
+		got, err := readJobLogExcerpt(t.Context(), mustURL(t, server.URL))
+		server.Close()
+		if (err != nil) != (total != 0) || got.TotalLines != 0 || len(got.Tail) != 0 || got.ScannedBytes != 0 {
+			t.Errorf("total=%d log=%+v err=%v", total, got, err)
+		}
+	}
+}
+
+func TestReadActionsJobLogRejectsInitialScanWithNoWholeLineAtCap(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Length", fmt.Sprint(jobLogStreamLimit+8))
+		w.WriteHeader(http.StatusOK) // storage does not support ranges
+		w.(http.Flusher).Flush()
+		if strings.HasPrefix(r.Header.Get("Range"), "bytes=-") {
+			return // Only the length is needed before the explicit tail request.
+		}
+		_, _ = io.CopyN(w, jobLogPadding{}, jobLogStreamLimit+8)
+	}))
+	defer server.Close()
+	if _, err := readJobLogExcerpt(t.Context(), mustURL(t, server.URL)); err == nil ||
+		!strings.Contains(err.Error(), "bounded excerpt read") {
+		t.Fatalf("err=%v", err)
+	}
+}
+
+func TestReadActionsJobLogKeepsUnterminatedLongFinalLineAtVerifiedEOF(t *testing.T) {
+	log := jobLogFixture(50, nil) + "##[error] final failure " + strings.Repeat("x", jobLogTailBytes+100)
+	want, err := ScanActionsJobLog(strings.NewReader(log), -1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	g, stop := logStorage(t, log, false)
+	defer stop()
+	got, err := g.ReadActionsJobLog(t.Context(), "owner/repo", 20, 77, -1, -1)
+	if err != nil || got.ResumeOffset != -1 || got.ScannedBytes != int64(len(log)) ||
+		got.Failures != 1 || !slices.Equal(got.Tail, want.Tail) {
+		t.Fatalf("resume=%d scanned=%d failures=%d tail=%d err=%v", got.ResumeOffset, got.ScannedBytes, got.Failures, len(got.Tail), err)
 	}
 }

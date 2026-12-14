@@ -334,7 +334,7 @@ func jobLogRange(ctx context.Context, location *url.URL, spec string) (*http.Res
 		return response, 0, response.ContentLength, response.ContentLength, nil
 	case http.StatusPartialContent, http.StatusRequestedRangeNotSatisfiable:
 		start, end, total, ok := contentRange(response.Header.Get("Content-Range"))
-		if ok && ((response.StatusCode == http.StatusPartialContent && start < end) ||
+		if ok && ((response.StatusCode == http.StatusPartialContent && start < end && validPartialJobLogRange(spec, start, end, total)) ||
 			(response.StatusCode == http.StatusRequestedRangeNotSatisfiable && start == end && validUnsatisfiedJobLogRange(spec, total))) {
 			if response.StatusCode == http.StatusPartialContent {
 				response.Body = &jobLogRangeBody{body: response.Body, remaining: end - start}
@@ -346,6 +346,33 @@ func jobLogRange(ctx context.Context, location *url.URL, spec string) (*http.Res
 	}
 	response.Body.Close()
 	return nil, 0, 0, 0, statusError(response, false)
+}
+
+// validPartialJobLogRange checks that a provider's advertised byte window
+// fits inside the range we requested. The scanner's independent cap still
+// applies to open-ended ranges and responses without range support.
+func validPartialJobLogRange(spec string, start, end, total int64) bool {
+	span, ok := strings.CutPrefix(spec, "bytes=")
+	if !ok {
+		return false
+	}
+	first, last, ok := strings.Cut(span, "-")
+	if !ok {
+		return false
+	}
+	if first == "" {
+		length, err := strconv.ParseInt(last, 10, 64)
+		return err == nil && length > 0 && start >= max(0, total-length)
+	}
+	from, err := strconv.ParseInt(first, 10, 64)
+	if err != nil || start != from {
+		return false
+	}
+	if last == "" {
+		return true
+	}
+	through, err := strconv.ParseInt(last, 10, 64)
+	return err == nil && end-1 <= through
 }
 
 // validUnsatisfiedJobLogRange checks only the range forms generated above:
@@ -470,9 +497,18 @@ func readJobLogExcerpt(ctx context.Context, location *url.URL) (ActionsJobLog, e
 		// Azure Blob storage ignores suffix ranges and sends the whole log; ask
 		// again for the explicit last bytes now that the size is known.
 		response.Body.Close()
-		response, start, rangeEnd, total, err = jobLogRange(tailCtx, location, "bytes="+strconv.FormatInt(total-jobLogTailBytes, 10)+"-")
+		response, start, rangeEnd, total, err = jobLogRange(tailCtx, location, "bytes="+strconv.FormatInt(total-jobLogTailBytes, 10)+"-"+strconv.FormatInt(total-1, 10))
 		if err != nil {
 			return readJobLogHeadAfterTailTimeout(ctx, tailCtx, location, err)
+		}
+		if response.StatusCode == http.StatusRequestedRangeNotSatisfiable {
+			response.Body.Close()
+			if total == 0 {
+				return ActionsJobLog{NextOffset: -1, ResumeOffset: -1}, nil
+			}
+			// The document changed after storage advertised its old size.
+			// Do not treat a storage diagnostic body as log output.
+			return ActionsJobLog{}, invalidResponse(false, response.StatusCode)
 		}
 	}
 	if response.StatusCode == http.StatusOK {
@@ -489,6 +525,9 @@ func readJobLogExcerpt(ctx context.Context, location *url.URL) (ActionsJobLog, e
 	out := tail
 	out.TotalBytes, out.ResumeOffset = total, -1
 	if start == 0 {
+		if out.Truncated && out.TotalLines == 0 {
+			return ActionsJobLog{}, providerError("provider_response_too_large", "A complete log line did not fit in the bounded excerpt read.", response.StatusCode, 0, false)
+		}
 		if err != nil || out.Truncated || tailEnd < total {
 			out.ResumeOffset = tailEnd
 		}
@@ -499,15 +538,19 @@ func readJobLogExcerpt(ctx context.Context, location *url.URL) (ActionsJobLog, e
 	head := ActionsJobLog{}
 	headEnd := int64(0)
 	if ctx.Err() == nil && tail.scanFrom > 0 {
-		response, headStart, _, _, rangeErr := jobLogRange(ctx, location, "bytes=0-"+strconv.FormatInt(tail.scanFrom-1, 10))
+		response, headStart, headRangeEnd, headTotal, rangeErr := jobLogRange(ctx, location, "bytes=0-"+strconv.FormatInt(tail.scanFrom-1, 10))
 		if rangeErr == nil {
 			if headStart == 0 && response.StatusCode != http.StatusRequestedRangeNotSatisfiable {
-				head, headEnd, _ = scanJobLog(io.LimitReader(response.Body, tail.scanFrom), 0, -1, false, true, false)
+				cutLast := tail.scanFrom != total || headRangeEnd != total || headTotal != total
+				head, headEnd, _ = scanJobLog(io.LimitReader(response.Body, tail.scanFrom), 0, -1, false, cutLast, false)
 			}
 			response.Body.Close()
 		}
 	}
 	if headEnd < tail.scanFrom {
+		if head.Truncated && head.TotalLines == 0 && out.TotalLines == 0 {
+			return ActionsJobLog{}, providerError("provider_response_too_large", "A complete log line did not fit in the bounded excerpt read.", response.StatusCode, 0, false)
+		}
 		out.ResumeOffset = headEnd
 	} else if err != nil || out.Truncated || tailEnd < total {
 		out.ResumeOffset = tailEnd
