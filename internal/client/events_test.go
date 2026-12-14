@@ -2,6 +2,7 @@ package client_test
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -164,5 +165,16 @@ func TestMessageEventClientKeepsFirstSnapshotCursorAcrossInboxContinuation(t *te
 	later, err := c.MessageEvents(t.Context(), older.EventCursor, 1, 0)
 	if err != nil || len(later.Items) != 0 {
 		t.Fatalf("later watermark should start after the arrival, got %+v err=%v", later, err)
+	}
+}
+
+func TestInboxSnapshotRejectsControllerAttentionWithoutRequest(t *testing.T) {
+	// A locally rejected filter does not need a configured transport.
+	c := new(client.Client)
+	_, err := c.InboxSnapshot(t.Context(), client.PageOptions{}, client.InboxFilter{Attention: true})
+	var failure *client.Error
+	if !errors.As(err, &failure) || failure.Code != "validation_failed" ||
+		!strings.Contains(failure.Message, "attention filter") {
+		t.Fatalf("unsupported attention snapshot: %v", err)
 	}
 }

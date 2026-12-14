@@ -44,9 +44,16 @@ type PageList struct {
 
 // Pages pins its first upper sequence in the signed continuation. New captures
 // do not move that archive selection or trigger automatic page expansion.
+func invalidPageLimit() error {
+	return core.Fail("validation_failed", "Specify a limit as an integer from 1 to 100.", 400)
+}
+
 func (e *Engine) Pages(ctx context.Context, scope core.Scope, id string, limit int, cursor string) (PageList, error) {
 	out := PageList{Items: []PageSummary{}}
-	if !operationPattern.MatchString(id) || limit < 1 || limit > 100 {
+	if limit < 1 || limit > 100 {
+		return out, invalidPageLimit()
+	}
+	if !operationPattern.MatchString(id) {
 		return out, invalid()
 	}
 	err := e.store.ReadRetainedProject(ctx, scope, func(ctx context.Context, tx *sql.Tx) error {

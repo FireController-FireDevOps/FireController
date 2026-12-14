@@ -365,7 +365,7 @@ func (e *Engine) enqueueRequestInLane(ctx context.Context, tx *sql.Tx, scope cor
 		if err := e.adoptHostedReplyWaitsFor(ctx, tx, e.sampleExecutionTime().UTC(), scope.ProjectID, r.PullNumber, ""); err != nil {
 			return Receipt{}, err
 		}
-		if err := e.requireNoHostedReplyWait(ctx, tx, scope.ProjectID, r.PullNumber, r.HeadSHA); err != nil {
+		if err := e.requireNoHostedReplyWait(ctx, tx, scope.ProjectID, r.PullNumber); err != nil {
 			return Receipt{}, err
 		}
 	}

@@ -211,6 +211,11 @@ func (c *Client) HistoryCollection(ctx context.Context, id string, waitSeconds i
 	}
 	return v, nil
 }
+func setHistoryAcquisitionHint(failure *Error) {
+	failure.Message = "History acquisition is unavailable: it may be disabled or held by recovery."
+	failure.Action = "Check the daemon's History acquisition setting and any active recovery hold."
+}
+
 func (c *Client) ChangeHistoryCollection(ctx context.Context, id, action, key string, expectedRevision int64) (HistoryCollectionReceipt, error) {
 	if ValidateHistoryCollectionID(id) != nil || !oneReviewOf(action, "resume", "cancel") || !validMutationKey(key) || expectedRevision < 1 || expectedRevision == math.MaxInt64 {
 		return HistoryCollectionReceipt{}, mutationValidation()
@@ -221,6 +226,11 @@ func (c *Client) ChangeHistoryCollection(ctx context.Context, id, action, key st
 	var v HistoryCollectionReceipt
 	if err := c.request(ctx, http.MethodPost, c.projectPath("history", "collections", id, action), nil, true, key, body, http.StatusOK, true, &v); err != nil {
 		var failure *Error
+		if action == "resume" && errors.As(err, &failure) && failure.Status == http.StatusConflict && failure.Code == "collection_unavailable" && !failure.OutcomeUnknown {
+			hint := *failure
+			setHistoryAcquisitionHint(&hint)
+			return HistoryCollectionReceipt{}, &hint
+		}
 		if errors.As(err, &failure) && failure.Status == http.StatusConflict && failure.Code == "revision_conflict" && !failure.OutcomeUnknown {
 			hint := *failure
 			hint.Action = "Read the current state and revision of this collection, then decide whether the action is still appropriate."
@@ -305,6 +315,13 @@ func (c *Client) HistoryCapture(ctx context.Context, id, pageID string) (History
 		return nil
 	}
 	if err := c.requestWithTimeout(ctx, http.MethodGet, c.projectPath("history", "collections", id, "pages", pageID), nil, true, "", nil, http.StatusOK, false, &v, (8<<20)+16384, decode, nil, historyCaptureSetupTimeout, historyCaptureBodyTimeout); err != nil {
+		var refusal *Error
+		if errors.As(err, &refusal) && refusal.Status == http.StatusServiceUnavailable && refusal.Code == "capture_busy" && !refusal.OutcomeUnknown {
+			hint := *refusal
+			hint.Message = "History capture transfers are busy."
+			hint.Action = "Wait briefly, then retry the same capture read or export once."
+			return HistoryCapture{}, &hint
+		}
 		return HistoryCapture{}, err
 	}
 	if !c.validHistoryCapture(v) {

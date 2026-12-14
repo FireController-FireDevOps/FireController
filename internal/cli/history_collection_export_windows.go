@@ -2,7 +2,7 @@ package cli
 
 import (
 	"crypto/rand"
-	"errors"
+
 	"os"
 	"path/filepath"
 	"strings"
@@ -48,7 +48,7 @@ func createHistoryExportFile(dir string) (*os.File, error) {
 	var flags uint32
 	err = windows.GetVolumeInformationByHandle(handle, nil, 0, nil, nil, &flags, nil, 0)
 	if err == nil && flags&windows.FILE_PERSISTENT_ACLS == 0 {
-		err = errors.New("export volume does not enforce file ACLs")
+		err = errHistoryExportVolumeACL
 	}
 	if err != nil {
 		_ = windows.CloseHandle(handle)

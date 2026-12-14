@@ -46,6 +46,9 @@ type MessageEventPage struct {
 // InboxSnapshot reads one compact page and its scoped message-feed cursor.
 // It does not fetch additional pages or change seen/acknowledged state.
 func (c *Client) InboxSnapshot(ctx context.Context, options PageOptions, filter InboxFilter) (InboxSnapshot, error) {
+	if filter.Attention {
+		return InboxSnapshot{}, fail("validation_failed", "Inbox snapshots do not support the Controller attention filter.", "Use the controller-attention conversation list for Controller notices, or request an ordinary inbox snapshot.", 0)
+	}
 	q, err := pageQuery(options)
 	if err != nil {
 		return InboxSnapshot{}, err

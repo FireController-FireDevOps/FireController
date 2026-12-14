@@ -111,8 +111,9 @@ func (e *Engine) evaluateFront(ctx context.Context, q *sql.Tx, r Run, repo int64
 				return evaluatedFront{}, err
 			}
 			// An unconfigured diagnostic front retains the historical hold.
-		} else if hold := policy.Policy.BlockReviewsOnIncomingFindings; hold != nil {
-			blockIncoming = *hold
+		} else {
+			hold := policy.Policy.BlockReviewsOnIncomingFindings
+			blockIncoming = hold != nil && *hold
 		}
 	}
 	byNumber := map[int64]*SourcePlan{}
