@@ -29,12 +29,14 @@ import (
 type reviewControlsRPCDrain struct {
 	mu                  sync.Mutex
 	pending             map[string]struct{}
+	cancelled           map[string]struct{}
+	observed            map[string]int
 	changed             chan struct{}
 	requests, responses []byte
 }
 
 func newReviewControlsRPCDrain() *reviewControlsRPCDrain {
-	return &reviewControlsRPCDrain{pending: make(map[string]struct{}), changed: make(chan struct{})}
+	return &reviewControlsRPCDrain{pending: make(map[string]struct{}), cancelled: make(map[string]struct{}), observed: make(map[string]int), changed: make(chan struct{})}
 }
 
 func (d *reviewControlsRPCDrain) observe(p []byte, request bool) {
@@ -65,6 +67,7 @@ func (d *reviewControlsRPCDrain) observe(p []byte, request bool) {
 			var id bytes.Buffer
 			if json.Compact(&id, message.Params.RequestID) == nil {
 				delete(d.pending, id.String())
+				d.cancelled[id.String()] = struct{}{}
 				close(d.changed)
 				d.changed = make(chan struct{})
 			}
@@ -80,6 +83,7 @@ func (d *reviewControlsRPCDrain) observe(p []byte, request bool) {
 		if request {
 			d.pending[id.String()] = struct{}{}
 		} else {
+			d.observed[id.String()]++
 			delete(d.pending, id.String())
 		}
 		close(d.changed)
@@ -464,26 +468,6 @@ func TestReviewControlsCanceledContextStopsBeforeCredentialAndHTTP(t *testing.T)
 	}
 }
 
-// The MCP specification gives a cancelled request no response. The adapter must
-// still release its owned HTTP call and exit cleanly once input closes. A
-// canceled call's would-be response is an isError tool result.
-type reviewControlsResultRecorder struct {
-	io.Writer
-	errors atomic.Int32
-}
-
-func (w *reviewControlsResultRecorder) Write(p []byte) (int, error) {
-	var message struct {
-		Result struct {
-			IsError bool `json:"isError"`
-		} `json:"result"`
-	}
-	if json.Unmarshal(p, &message) == nil && message.Result.IsError {
-		w.errors.Add(1)
-	}
-	return w.Writer.Write(p)
-}
-
 func TestReviewControlsStdioCanceledCallReleasesHTTPWithoutResponse(t *testing.T) {
 	binding := localContext()
 	entered, released := make(chan struct{}), make(chan struct{})
@@ -508,11 +492,10 @@ func TestReviewControlsStdioCanceledCallReleasesHTTPWithoutResponse(t *testing.T
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	drain := newReviewControlsRPCDrain()
-	recorder := &reviewControlsResultRecorder{Writer: outW}
 	var stderr bytes.Buffer
 	done := make(chan int, 1)
 	go func() {
-		code := mcpadapter.Run(ctx, []string{"--profile", "chosen", "--profiles-file", path}, nil, inR, &reviewControlsRPCWriter{Writer: recorder, drain: drain}, &stderr)
+		code := mcpadapter.Run(ctx, []string{"--profile", "chosen", "--profiles-file", path}, nil, inR, &reviewControlsRPCWriter{Writer: outW, drain: drain}, &stderr)
 		outW.Close()
 		done <- code
 	}()
@@ -570,8 +553,15 @@ func TestReviewControlsStdioCanceledCallReleasesHTTPWithoutResponse(t *testing.T
 	case <-ctx.Done():
 		t.Fatal("stdio session leaked")
 	}
-	if n := recorder.errors.Load(); n != 0 {
-		t.Fatalf("canceled call wrote %d responses", n)
+	drain.mu.Lock()
+	defer drain.mu.Unlock()
+	if len(drain.cancelled) != 1 {
+		t.Fatal("expected one wire cancellation")
+	}
+	for id := range drain.cancelled {
+		if n := drain.observed[id]; n != 0 {
+			t.Fatalf("canceled call wrote %d responses", n)
+		}
 	}
 }
 

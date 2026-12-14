@@ -22,8 +22,8 @@ func CompressJSON(next http.Handler) http.Handler {
 		writer := &jsonGzipWriter{ResponseWriter: w, head: r.Method == http.MethodHead, wantsGzip: AcceptsGzip(r.Header.Values("Accept-Encoding"))}
 		defer writer.close()
 		next.ServeHTTP(writer, r)
-		if writer.head && !writer.decided {
-			writer.WriteHeader(http.StatusOK)
+		if !writer.decided {
+			writer.decide(http.StatusOK)
 		}
 	})
 }
@@ -44,7 +44,9 @@ func (w *jsonGzipWriter) decide(status int) {
 	w.decided = true
 	header := w.Header()
 	media, _, _ := mime.ParseMediaType(header.Get("Content-Type"))
-	if media != "application/json" || header.Get("Content-Encoding") != "" || status < 200 || status == http.StatusNoContent || status == http.StatusResetContent {
+	// A 304 may omit Content-Type; without it, conservatively preserve
+	// selection by Accept-Encoding rather than change the cached variant key.
+	if (media != "application/json" && !(status == http.StatusNotModified && header.Get("Content-Type") == "")) || header.Get("Content-Encoding") != "" || status < 200 || status == http.StatusNoContent || status == http.StatusResetContent {
 		return
 	}
 	if status == http.StatusPartialContent || header.Get("Content-Range") != "" || strings.HasPrefix(strings.TrimSpace(header.Get("ETag")), `"`) {
@@ -73,7 +75,7 @@ func (w *jsonGzipWriter) WriteHeader(status int) {
 
 func (w *jsonGzipWriter) Write(data []byte) (int, error) {
 	if !w.decided {
-		w.WriteHeader(http.StatusOK)
+		w.decide(http.StatusOK)
 	}
 	// Let the real server sniff and measure identity responses. It
 	// suppresses HEAD bodies itself, including when content is untyped.

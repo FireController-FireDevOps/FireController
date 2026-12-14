@@ -178,6 +178,7 @@ func TestCompressJSONConditionalResponseRetainsNegotiatedVary(t *testing.T) {
 				w.Header().Set("ETag", tag)
 				w.Header().Add("Vary", "Origin")
 				if r.Header.Get("If-None-Match") == tag {
+					w.Header().Del("Content-Type")
 					w.WriteHeader(http.StatusNotModified)
 					return
 				}
@@ -291,5 +292,23 @@ func TestAcceptsGzipQuality(t *testing.T) {
 				t.Errorf("AcceptsGzip(%q) = %t, want %t", tc.fields, got, tc.want)
 			}
 		})
+	}
+}
+
+func TestCompressJSONImplicitEmptyGETAndHEADNegotiateEqually(t *testing.T) {
+	h := CompressJSON(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+	}))
+	for _, method := range []string{http.MethodGet, http.MethodHead} {
+		req := httptest.NewRequest(method, "/", nil)
+		req.Header.Set("Accept-Encoding", "gzip")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if got := rec.Result(); got.StatusCode != http.StatusOK || got.Header.Get("Content-Encoding") != "gzip" || got.Header.Get("Vary") != "Accept-Encoding" {
+			t.Fatalf("%s implicit JSON response lost negotiation: %+v", method, got.Header)
+		}
+		if method == http.MethodHead && rec.Body.Len() != 0 {
+			t.Fatal("HEAD emitted a body")
+		}
 	}
 }

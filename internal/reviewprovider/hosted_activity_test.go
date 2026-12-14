@@ -582,3 +582,19 @@ func TestHostedActivitySeparatesSameHeadReviewChecks(t *testing.T) {
 		t.Fatal("stale settled check still holds admission", got)
 	}
 }
+
+func TestHostedActivitySelectedActiveCheckClearsConclusion(t *testing.T) {
+	completed := activityCheck(1, "completed")
+	completed["conclusion"] = "success"
+	active := activityCheck(2, "in_progress")
+	active["conclusion"] = nil
+	rows := []map[string]any{completed, active}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(activityPayload("check_run", rows, len(rows)))
+	}))
+	defer server.Close()
+	got, err := testGitHub(server, "").ObserveHostedActivity(t.Context(), "owner/repo", activityHead, activitySelector("check_run"))
+	if err != nil || got.State != "active" || got.SourceID != 2 || got.Conclusion != "" {
+		t.Fatal(got, err)
+	}
+}

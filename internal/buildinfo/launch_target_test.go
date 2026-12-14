@@ -2,6 +2,7 @@ package buildinfo
 
 import (
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -19,10 +20,10 @@ func TestLaunchTargetReadsOnlyBoundedExecutableProvenance(t *testing.T) {
 	commit := strings.Repeat("a", 40)
 	metadata := &debug.BuildInfo{Path: "github.com/benhook1013/FireController/cmd/fcmcp", Settings: []debug.BuildSetting{{Key: "vcs.revision", Value: commit}, {Key: "vcs.modified", Value: "false"}}}
 	reads := 0
-	read := func(got string) (*debug.BuildInfo, error) {
+	read := func(got io.ReaderAt) (*debug.BuildInfo, error) {
 		reads++
-		if got != path {
-			t.Fatal("selected another launch path")
+		if body, err := io.ReadAll(io.NewSectionReader(got, 0, 1<<20)); err != nil || string(body) != "synthetic metadata fixture" {
+			t.Fatal("selected another launch file")
 		}
 		return metadata, nil
 	}
@@ -50,7 +51,7 @@ func TestLaunchTargetReadsOnlyBoundedExecutableProvenance(t *testing.T) {
 			t.Fatal("invented provenance from unrelated or unknown target")
 		}
 	}
-	if _, ok := launchTarget(path, func(string) (*debug.BuildInfo, error) { return nil, errors.New("PRIVATE_PATH_ERROR") }); ok {
+	if _, ok := launchTarget(path, func(io.ReaderAt) (*debug.BuildInfo, error) { return nil, errors.New("PRIVATE_PATH_ERROR") }); ok {
 		t.Fatal("failed metadata read became available")
 	}
 	if runtime.GOOS != "windows" {
@@ -98,11 +99,8 @@ func TestLaunchTargetPreservesStableDirectoryLink(t *testing.T) {
 		t.Fatal(err)
 	}
 	path := filepath.Join(link, "bin", "fc")
-	read := func(selected string) (*debug.BuildInfo, error) {
-		if selected != path {
-			t.Fatal("resolved away the stable launch path")
-		}
-		body, err := os.ReadFile(selected)
+	read := func(selected io.ReaderAt) (*debug.BuildInfo, error) {
+		body, err := io.ReadAll(io.NewSectionReader(selected, 0, 1<<20))
 		if err != nil {
 			return nil, err
 		}
@@ -131,9 +129,9 @@ func TestLaunchTargetPreservesStableDirectoryLink(t *testing.T) {
 	if err := os.Symlink(filepath.Join("two", "bin", "fc"), finalLink); err != nil {
 		t.Fatal(err)
 	}
-	got, ok := launchTarget(finalLink, func(selected string) (*debug.BuildInfo, error) {
-		if selected != finalLink {
-			t.Fatal("resolved away stable binary link")
+	got, ok := launchTarget(finalLink, func(selected io.ReaderAt) (*debug.BuildInfo, error) {
+		if body, err := io.ReadAll(io.NewSectionReader(selected, 0, 1<<20)); err != nil || string(body) != "two" {
+			t.Fatal("selected another binary link target")
 		}
 		return &debug.BuildInfo{Path: "github.com/benhook1013/FireController/cmd/fc", Settings: []debug.BuildSetting{{Key: "vcs.revision", Value: second.Revision}, {Key: "vcs.modified", Value: "false"}}}, nil
 	})
