@@ -91,9 +91,9 @@ func TestWatchedBranchSameWorkflowPreservesDistinctChecksAndStableNotice(t *test
 	sameWorkflow := reviewprovider.CICheckRun{ID: 2, SuiteID: 10, Name: "test", Status: "completed", Conclusion: "success"}
 	otherWorkflow := reviewprovider.CICheckRun{ID: 3, SuiteID: 20, Name: "test", Status: "completed", Conclusion: "success"}
 	runs := map[int64]reviewprovider.ActionsHeadRun{10: {CheckSuiteID: 10, WorkflowID: 100}, 20: {CheckSuiteID: 20, WorkflowID: 200}}
-	before := verdictOf(reviewprovider.CIResultInventory{Checks: []reviewprovider.CICheckRun{failed}}, map[int64]reviewprovider.ActionsHeadRun{10: runs[10]})
+	before := verdictOf(reviewprovider.CIResultInventory{Checks: []reviewprovider.CICheckRun{failed, sameWorkflow}}, map[int64]reviewprovider.ActionsHeadRun{10: runs[10]})
 	after := verdictOf(reviewprovider.CIResultInventory{Checks: []reviewprovider.CICheckRun{failed, sameWorkflow, otherWorkflow}}, runs)
-	if after.pending || after.checks != 3 || len(after.failed) != 1 || slices.Equal(before.failed, after.failed) ||
+	if after.pending || after.checks != 3 || len(after.failed) != 1 ||
 		!sameBranchFailures(branchState{Failed: before.failed, FailedIDs: before.ids}, branchState{Failed: after.failed, FailedIDs: after.ids}) {
 		t.Fatalf("distinct job verdict or stable failure identity lost: before=%+v after=%+v", before, after)
 	}
@@ -197,7 +197,37 @@ func TestWatchedBranchWorkflowFailureWithoutCheckAndCanceledOnlyDoNotBecomeGreen
 		t.Fatalf("cancelled-only branch is neither passing nor failed: %+v", v)
 	}
 	inv.Statuses = []reviewprovider.CICommitStatus{{ID: 4, Context: "verified", State: "success"}}
-	if v := verdictOf(inv, runs); !v.passed || v.pending || len(v.failed) != 0 {
-		t.Fatalf("independent current success not recognized: %+v", v)
+	if v := verdictOf(inv, runs); !v.passed || !v.pending || len(v.failed) != 0 {
+		t.Fatalf("independent success must not clear cancelled workflow: %+v", v)
+	}
+}
+
+func TestWatchedBranchDistinguishesWhichSameNameJobFailed(t *testing.T) {
+	run := reviewprovider.ActionsHeadRun{CheckSuiteID: 10, WorkflowID: 100, Status: "completed"}
+	workflows := map[int64]reviewprovider.ActionsHeadRun{10: run}
+	makeVerdict := func(a, b string) branchState {
+		v := verdictOf(reviewprovider.CIResultInventory{Checks: []reviewprovider.CICheckRun{
+			{ID: 1, SuiteID: 10, Name: "test", Status: "completed", Conclusion: a},
+			{ID: 2, SuiteID: 10, Name: "test", Status: "completed", Conclusion: b},
+		}}, workflows)
+		return branchState{Failed: v.failed, FailedIDs: v.ids}
+	}
+	first, second := makeVerdict("failure", "success"), makeVerdict("success", "failure")
+	if sameBranchFailures(first, second) || !sameBranchFailures(first, makeVerdict("failure", "success")) {
+		t.Fatalf("same-name failed check changed: first=%+v second=%+v", first, second)
+	}
+}
+
+func TestWatchedBranchCancelledWorkflowKeepsKnownRed(t *testing.T) {
+	runs := map[int64]reviewprovider.ActionsHeadRun{
+		10: {CheckSuiteID: 10, WorkflowID: 100, Status: "completed", Conclusion: "cancelled"},
+	}
+	checks := []reviewprovider.CICheckRun{
+		{ID: 1, SuiteID: 10, Name: "passing job", Status: "completed", Conclusion: "success"},
+		{ID: 2, SuiteID: 10, Name: "failed job", Status: "completed", Conclusion: "failure"},
+	}
+	v := verdictOf(reviewprovider.CIResultInventory{Checks: checks}, runs)
+	if !v.pending || !v.passed || !slices.Equal(v.failed, []string{"failed job"}) {
+		t.Fatalf("cancelled workflow must retain verified red and block green: %+v", v)
 	}
 }

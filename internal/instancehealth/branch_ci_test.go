@@ -357,3 +357,49 @@ func TestWatchedBranchReportsChecklessStartupFailureAndRetainsThroughCancellatio
 	p.head, p.workflowConclusion = strings.Repeat("d", 40), "success"
 	check("resolved")
 }
+
+type movingGreenAttemptFixture struct {
+	branchFixture
+	inventoryReads, moveOnRead int
+}
+
+func (f *movingGreenAttemptFixture) ActionsRunsForHead(ctx context.Context, repo string, id int64, head string) (reviewprovider.ActionsHeadInventory, error) {
+	inv, err := f.branchFixture.ActionsRunsForHead(ctx, repo, id, head)
+	f.inventoryReads++
+	if f.inventoryReads == f.moveOnRead {
+		inv.Runs[0].RunAttempt = 2
+		inv.Runs[0].Status = "queued"
+	}
+	return inv, err
+}
+
+func TestWatchedBranchConfirmsGreenAttemptEvenWithoutHeadMovement(t *testing.T) {
+	f := setup(t)
+	if _, err := f.store.DB().Exec(`INSERT INTO project_watched_branches VALUES(?, '["develop"]',1,'test','2026-01-01T00:00:00Z')`, f.home); err != nil {
+		t.Fatal(err)
+	}
+	p := &movingGreenAttemptFixture{branchFixture: branchFixture{head: strings.Repeat("a", 40), red: true}, moveOnRead: 3}
+	m := instancehealth.New(f.store, instancehealth.Config{
+		BranchCI: func(context.Context, string) instancehealth.BranchCIReader { return p },
+	})
+	check := func(reads int, state string) {
+		t.Helper()
+		if err := m.Check(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if p.inventoryReads != reads {
+			t.Fatalf("inventory reads=%d want=%d", p.inventoryReads, reads)
+		}
+		for _, issue := range issues(t, f.store) {
+			if issue.Kind == "branch_ci_failed" && issue.State == state {
+				return
+			}
+		}
+		t.Fatalf("no branch issue in state %s", state)
+	}
+	check(1, "open") // Verified red needs no extra attempt inventory.
+	p.red = false
+	p.workflowConclusion = "success"
+	check(3, "open")     // Attempt 2 queues on the same SHA during confirmation.
+	check(5, "resolved") // An unchanged passing inventory can clear it.
+}

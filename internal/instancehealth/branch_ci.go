@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"sort"
 	"strings"
@@ -73,6 +74,41 @@ func hasUnattributedBranchPush(runs reviewprovider.ActionsHeadInventory) bool {
 		}
 	}
 	return false
+}
+
+// Confirm only candidate green observations with one more bounded inventory
+// read. A rerun can move the selected workflow attempt without moving the SHA.
+func confirmGreenBranchAttempts(ctx context.Context, reader BranchCIReader, repository string, repositoryID int64, head, branch string, used map[int64]reviewprovider.ActionsHeadRun) bool {
+	runs, err := reader.ActionsRunsForHead(ctx, repository, repositoryID, head)
+	if err != nil || runs.RepositoryID != repositoryID || !strings.EqualFold(runs.Repository, repository) ||
+		runs.HeadSHA != head || hasUnattributedBranchPush(runs) {
+		return false
+	}
+	_, current, bound := ownChecks(reviewprovider.CIResultInventory{}, runs, branch)
+	return bound && maps.EqualFunc(selectedBranchAttempts(used), selectedBranchAttempts(current), sameBranchAttempt)
+}
+
+type branchAttemptKey struct{ workflow, fallbackSuite int64 }
+
+func selectedBranchAttempts(runs map[int64]reviewprovider.ActionsHeadRun) map[branchAttemptKey]reviewprovider.ActionsHeadRun {
+	selected := map[branchAttemptKey]reviewprovider.ActionsHeadRun{}
+	for suite, run := range runs {
+		key := branchAttemptKey{workflow: run.WorkflowID}
+		if key.workflow <= 0 {
+			key.fallbackSuite = suite
+		}
+		if prior, ok := selected[key]; !ok || newerBranchRun(run, prior) {
+			selected[key] = run
+		}
+	}
+	return selected
+}
+
+func sameBranchAttempt(a, b reviewprovider.ActionsHeadRun) bool {
+	return a.ID == b.ID && a.CheckSuiteID == b.CheckSuiteID && a.WorkflowID == b.WorkflowID &&
+		a.RunNumber == b.RunNumber && a.RunAttempt == b.RunAttempt && a.RepositoryID == b.RepositoryID &&
+		strings.EqualFold(a.Repository, b.Repository) && a.HeadSHA == b.HeadSHA && a.HeadBranch == b.HeadBranch &&
+		a.Event == b.Event && a.Status == b.Status && a.Conclusion == b.Conclusion && a.UpdatedAt.Equal(b.UpdatedAt)
 }
 
 type branchAttemptReader interface {
@@ -216,7 +252,7 @@ func verdictOf(inv reviewprovider.CIResultInventory, workflows map[int64]reviewp
 	pending := false
 	for _, workflow := range workflows {
 		if workflow.WorkflowID <= 0 {
-			pending = pending || workflow.Status != "" && workflow.Status != "completed"
+			pending = pending || workflow.Conclusion == "cancelled" || workflow.Status != "" && workflow.Status != "completed"
 			continue
 		}
 		if prior, ok := latestWorkflow[workflow.WorkflowID]; !ok || newerBranchRun(workflow, prior) {
@@ -224,7 +260,7 @@ func verdictOf(inv reviewprovider.CIResultInventory, workflows map[int64]reviewp
 		}
 	}
 	for _, workflow := range latestWorkflow {
-		pending = pending || workflow.Status != "" && workflow.Status != "completed"
+		pending = pending || workflow.Conclusion == "cancelled" || workflow.Status != "" && workflow.Status != "completed"
 	}
 	observedSuites := map[int64]bool{}
 	failedSuites := map[int64]bool{}
@@ -298,6 +334,10 @@ func verdictOf(inv reviewprovider.CIResultInventory, workflows map[int64]reviewp
 			id := stableID(key)
 			if !key.status && identities[id] > 1 {
 				name = fmt.Sprintf("%s [check %d]", name, key.checkID)
+				// GitHub exposes check run IDs but no stable logical matrix
+				// cell for this ambiguous name. A different observed failing
+				// check is a new failure rather than an identical notice.
+				id = fmt.Sprintf("ambiguous-check:%d:%s", key.checkID, id)
 			}
 			v.failed = append(v.failed, name)
 			v.ids = append(v.ids, id)
@@ -462,12 +502,16 @@ func (m *Monitor) branchCI(ctx context.Context) finding {
 			continue
 		}
 		inv, complete := qualifyBranchReruns(ctx, reader, inv, workflows)
+		v := verdictOf(inv, workflows)
+		v.pending = v.pending || !complete || hasUnattributedBranchPush(runs)
+		if len(v.failed) == 0 && !v.pending && v.passed &&
+			!confirmGreenBranchAttempts(ctx, reader, w.Repository, w.RepositoryID, head, branch, workflows) {
+			v.pending = true
+		}
 		if latest, err := reader.BranchHead(ctx, w.Repository, branch); err != nil || latest != head {
 			f.keep[branchHealthSubject(subject)] = true
 			continue
 		}
-		v := verdictOf(inv, workflows)
-		v.pending = v.pending || !complete || hasUnattributedBranchPush(runs)
 		state := branchStateForRepository(states[subject], w.RepositoryID)
 		switch {
 		case len(v.failed) > 0:
