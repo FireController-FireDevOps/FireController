@@ -390,8 +390,7 @@ func TestProjectMapBackupRequiresVersionedLatestOccurrenceCatalog(t *testing.T) 
 	_, err := Inspect(ctx, bundle.Path)
 	backupCode(t, err, "backup_invalid")
 
-	mutateBundleSQL(t, bundle.Path, `DROP TABLE project_map_import_latest_occurrences;
-		CREATE INDEX PROJECT_MAP_IMPORT_LATEST_OCCURRENCE_SOURCE_REVISION ON metadata(key)`)
+	mutateBundleSQL(t, bundle.Path, `CREATE INDEX PROJECT_MAP_IMPORT_LATEST_OCCURRENCE_SOURCE_REVISION ON metadata(key)`)
 	_, err = Inspect(ctx, bundle.Path)
 	backupCode(t, err, "backup_invalid")
 }
