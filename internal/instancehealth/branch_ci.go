@@ -64,12 +64,25 @@ func ownChecks(inv reviewprovider.CIResultInventory, runs reviewprovider.Actions
 	return inv, push, true
 }
 
+// A push without branch attribution cannot prove a watched branch failed,
+// but it also cannot be treated as a different branch when proving recovery.
+func hasUnattributedBranchPush(runs reviewprovider.ActionsHeadInventory) bool {
+	for _, run := range runs.Runs {
+		if run.Event == "push" && run.HeadBranch == "" {
+			return true
+		}
+	}
+	return false
+}
+
 type branchAttemptReader interface {
 	ObserveActionsRunAttempt(context.Context, string, int64, int64, int64) (reviewprovider.ActionsRunObservation, error)
 }
 
 // A rerun can retain its suite ID while the all-checks feed contains old jobs.
 // Replace facts only with exact-attempt jobs validated against the same live run.
+// An unavailable attempt invalidates just that workflow: retain other exact
+// failures but mark the combined result incomplete for recovery.
 func qualifyBranchReruns(ctx context.Context, reader BranchCIReader, inv reviewprovider.CIResultInventory, workflows map[int64]reviewprovider.ActionsHeadRun) (reviewprovider.CIResultInventory, bool) {
 	latest := map[int64]reviewprovider.ActionsHeadRun{}
 	for _, run := range workflows {
@@ -78,6 +91,15 @@ func qualifyBranchReruns(ctx context.Context, reader BranchCIReader, inv reviewp
 		}
 	}
 	replacements := map[int64][]reviewprovider.CICheckRun{}
+	complete := true
+	unavailable := func(run reviewprovider.ActionsHeadRun) {
+		complete = false
+		// Drop stale indexed jobs and do not synthesize a failure from the
+		// aggregate conclusion of an attempt we could not qualify.
+		replacements[run.CheckSuiteID] = nil
+		run.Status, run.Conclusion = "unknown", ""
+		workflows[run.CheckSuiteID] = run
+	}
 	for _, run := range latest {
 		if run.RunAttempt <= 1 {
 			continue
@@ -88,7 +110,8 @@ func qualifyBranchReruns(ctx context.Context, reader BranchCIReader, inv reviewp
 		}
 		attemptReader, ok := reader.(branchAttemptReader)
 		if !ok {
-			return inv, false
+			unavailable(run)
+			continue
 		}
 		a, err := attemptReader.ObserveActionsRunAttempt(ctx, run.Repository, run.RepositoryID, run.ID, run.RunAttempt)
 		r := a.Run
@@ -96,7 +119,8 @@ func qualifyBranchReruns(ctx context.Context, reader BranchCIReader, inv reviewp
 			r.RunNumber != run.RunNumber || r.RunAttempt != run.RunAttempt || r.RepositoryID != run.RepositoryID ||
 			!strings.EqualFold(r.Repository, run.Repository) || r.HeadSHA != run.HeadSHA || r.Event != run.Event ||
 			r.Status != run.Status || r.Conclusion != run.Conclusion || (len(a.Jobs) == 0 && !branchFailure(run.Conclusion)) {
-			return inv, false
+			unavailable(run)
+			continue
 		}
 		checks := make([]reviewprovider.CICheckRun, 0, len(a.Jobs))
 		for _, job := range a.Jobs {
@@ -120,7 +144,7 @@ func qualifyBranchReruns(ctx context.Context, reader BranchCIReader, inv reviewp
 		checks = append(checks, c...)
 	}
 	inv.Checks = checks
-	return inv, true
+	return inv, complete
 }
 
 // branchVerdict is one head's CI: red names the failed checks; pending means
@@ -315,6 +339,31 @@ func branchStateForRepository(state branchState, repositoryID int64) branchState
 	return state
 }
 
+// While evidence is incomplete, publish only sets which do not claim any
+// previously reported failure has recovered. The issue itself can still show
+// every verified red result. Existing state stores independently sorted IDs
+// and labels, so guessing a merged set would mispair labels or duplicate jobs.
+func withBranchFailureVerdict(state branchState, v branchVerdict) branchState {
+	if v.pending && len(state.Failed) > 0 {
+		before, after := state.FailedIDs, v.ids
+		if len(before) == 0 || len(after) == 0 {
+			before, after = state.Failed, v.failed
+		}
+		count := map[string]int{}
+		for _, id := range after {
+			count[id]++
+		}
+		for _, id := range before {
+			if count[id] == 0 {
+				return state
+			}
+			count[id]--
+		}
+	}
+	state.Failed, state.FailedIDs = v.failed, v.ids
+	return state
+}
+
 func sameBranchFailures(a, b branchState) bool {
 	if a.RepositoryID != 0 && a.RepositoryID != b.RepositoryID {
 		return false
@@ -408,25 +457,23 @@ func (m *Monitor) branchCI(ctx context.Context) finding {
 			continue
 		}
 		inv, workflows, bound := ownChecks(inv, runs, branch)
-		if bound {
-			inv, bound = qualifyBranchReruns(ctx, reader, inv, workflows)
-		}
 		if !bound {
 			f.keep[branchHealthSubject(subject)] = true
 			continue
 		}
+		inv, complete := qualifyBranchReruns(ctx, reader, inv, workflows)
 		if latest, err := reader.BranchHead(ctx, w.Repository, branch); err != nil || latest != head {
 			f.keep[branchHealthSubject(subject)] = true
 			continue
 		}
 		v := verdictOf(inv, workflows)
+		v.pending = v.pending || !complete || hasUnattributedBranchPush(runs)
 		state := branchStateForRepository(states[subject], w.RepositoryID)
 		switch {
 		case len(v.failed) > 0:
 			// A new failure set while already red is a new break: tell
 			// the operators again (7e26126 then a474836, 12 Dec 2026).
-			state.Failed = v.failed
-			state.FailedIDs = v.ids
+			state = withBranchFailureVerdict(state, v)
 			redHeads[subject] = head
 			f.problems = append(f.problems, observation{kind: branchCIKind, subject: branchHealthSubject(subject), severity: "warning", escalate: branchCIEscalate, detail: branchDetail(w, branch, head, state.Green, v.failed)})
 		case v.pending || !v.passed:
