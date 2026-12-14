@@ -95,6 +95,41 @@ func confirmGreenBranchAttempts(ctx context.Context, reader BranchCIReader, repo
 	return bound && maps.EqualFunc(selectedBranchAttempts(used), selectedBranchAttempts(current), sameBranchAttempt)
 }
 
+// Confirm red Actions evidence independently per selected workflow. A queued
+// rerun invalidates that workflow's older checks, not a stable companion failure.
+func confirmRedBranchAttempts(ctx context.Context, reader BranchCIReader, repository string, repositoryID int64, head, branch string, used map[int64]reviewprovider.ActionsHeadRun, inv reviewprovider.CIResultInventory, qualified map[int64]reviewprovider.ActionsHeadRun) (reviewprovider.CIResultInventory, map[int64]reviewprovider.ActionsHeadRun, bool) {
+	if len(used) == 0 {
+		return inv, qualified, false
+	}
+	runs, err := reader.ActionsRunsForHead(ctx, repository, repositoryID, head)
+	var current map[branchAttemptKey]reviewprovider.ActionsHeadRun
+	if err == nil && runs.RepositoryID == repositoryID && strings.EqualFold(runs.Repository, repository) && runs.HeadSHA == head {
+		if _, bound, ok := ownChecks(reviewprovider.CIResultInventory{}, runs, branch); ok {
+			current = selectedBranchAttempts(bound)
+		}
+	}
+	previous := selectedBranchAttempts(used)
+	changed := false
+	for suite, run := range used {
+		key := branchAttemptKey{workflow: run.WorkflowID}
+		if key.workflow <= 0 {
+			key.fallbackSuite = suite
+		}
+		confirmed, ok := current[key]
+		if !ok || !sameBranchAttempt(previous[key], confirmed) {
+			delete(qualified, suite)
+			changed = true
+		}
+	}
+	if changed {
+		inv.Checks = slices.DeleteFunc(inv.Checks, func(c reviewprovider.CICheckRun) bool {
+			_, retained := qualified[c.SuiteID]
+			return !retained
+		})
+	}
+	return inv, qualified, changed
+}
+
 // External commit statuses can move independently of Actions attempts and
 // the branch SHA. Reconfirm even an empty status set: a new context may
 // have appeared while the branch and its Actions runs stayed unchanged.
@@ -103,19 +138,21 @@ func confirmGreenBranchStatuses(ctx context.Context, reader BranchCIReader, repo
 	if err != nil || current.HeadSHA != head || !strings.EqualFold(current.Repository, repository) {
 		return false
 	}
-	latest := func(statuses []reviewprovider.CICommitStatus) map[string]reviewprovider.CICommitStatus {
-		selected := make(map[string]reviewprovider.CICommitStatus)
-		for _, status := range statuses {
-			prior, ok := selected[status.Context]
-			if !ok || status.UpdatedAt.After(prior.UpdatedAt) || status.UpdatedAt.Equal(prior.UpdatedAt) && status.ID > prior.ID {
-				selected[status.Context] = status
-			}
-		}
-		return selected
-	}
-	return maps.EqualFunc(latest(used), latest(current.Statuses), func(a, b reviewprovider.CICommitStatus) bool {
+	return maps.EqualFunc(latestBranchStatuses(used), latestBranchStatuses(current.Statuses), func(a, b reviewprovider.CICommitStatus) bool {
 		return a.ID == b.ID && a.State == b.State && a.UpdatedAt.Equal(b.UpdatedAt)
 	})
+}
+
+func latestBranchStatuses(statuses []reviewprovider.CICommitStatus) map[string]reviewprovider.CICommitStatus {
+	selected := make(map[string]reviewprovider.CICommitStatus)
+	for _, status := range statuses {
+		key := strings.ToLower(status.Context)
+		prior, ok := selected[key]
+		if !ok || status.UpdatedAt.After(prior.UpdatedAt) || status.UpdatedAt.Equal(prior.UpdatedAt) && status.ID > prior.ID {
+			selected[key] = status
+		}
+	}
+	return selected
 }
 
 type branchAttemptKey struct{ workflow, fallbackSuite int64 }
@@ -162,6 +199,10 @@ func branchAttemptContext(ctx context.Context) (context.Context, context.CancelF
 }
 
 func qualifyBranchReruns(ctx context.Context, reader BranchCIReader, inv reviewprovider.CIResultInventory, workflows map[int64]reviewprovider.ActionsHeadRun) (reviewprovider.CIResultInventory, bool) {
+	return qualifyBranchRerunsWithWitnesses(ctx, reader, inv, workflows, nil, nil)
+}
+
+func qualifyBranchRerunsWithWitnesses(ctx context.Context, reader BranchCIReader, inv reviewprovider.CIResultInventory, workflows map[int64]reviewprovider.ActionsHeadRun, get func(reviewprovider.ActionsHeadRun) ([]reviewprovider.CICheckRun, bool), keep func(reviewprovider.ActionsHeadRun, []reviewprovider.CICheckRun)) (reviewprovider.CIResultInventory, bool) {
 	latest := map[int64]reviewprovider.ActionsHeadRun{}
 	for _, run := range workflows {
 		if prior, ok := latest[run.WorkflowID]; !ok || newerBranchRun(run, prior) {
@@ -186,6 +227,12 @@ func qualifyBranchReruns(ctx context.Context, reader BranchCIReader, inv reviewp
 			replacements[run.CheckSuiteID] = nil
 			continue
 		}
+		if get != nil {
+			if checks, ok := get(run); ok {
+				replacements[run.CheckSuiteID] = checks
+				continue
+			}
+		}
 		attemptReader, ok := reader.(branchAttemptReader)
 		if !ok || ctx.Err() != nil {
 			unavailable(run)
@@ -208,6 +255,14 @@ func qualifyBranchReruns(ctx context.Context, reader BranchCIReader, inv reviewp
 			})
 		}
 		replacements[run.CheckSuiteID] = checks
+		// Persist no failure or liveness estimate in the continuation cache.
+		// A witness captures immutable completed jobs only, and reuse still
+		// requires exact fresh inventory and normal green confirmation.
+		if keep != nil && !run.UpdatedAt.IsZero() && r.UpdatedAt.Equal(run.UpdatedAt) && run.Conclusion == "success" && len(checks) > 0 && !slices.ContainsFunc(checks, func(c reviewprovider.CICheckRun) bool {
+			return c.Status != "completed" || branchFailure(c.Conclusion)
+		}) {
+			keep(run, checks)
+		}
 	}
 	if len(replacements) == 0 {
 		return inv, true
@@ -332,8 +387,15 @@ func verdictOf(inv reviewprovider.CIResultInventory, workflows map[int64]reviewp
 			pending = true
 		}
 	}
-	for _, s := range inv.Statuses {
-		keep(identity{name: s.Context, status: true}, run{at: s.UpdatedAt, id: s.ID, fail: s.State == "failure" || s.State == "error", passed: s.State == "success", done: s.State != "pending"})
+	statuses := latestBranchStatuses(inv.Statuses)
+	for contextKey, s := range statuses {
+		keep(identity{name: contextKey, status: true}, run{at: s.UpdatedAt, id: s.ID, fail: s.State == "failure" || s.State == "error", passed: s.State == "success", done: s.State != "pending"})
+	}
+	displayName := func(key identity) string {
+		if key.status {
+			return statuses[key.name].Context
+		}
+		return key.name
 	}
 	names := map[string]int{}
 	identities := map[string]int{}
@@ -350,7 +412,7 @@ func verdictOf(inv reviewprovider.CIResultInventory, workflows map[int64]reviewp
 		}
 	}
 	for key := range newest {
-		names[key.name]++
+		names[displayName(key)]++
 		identities[stableID(key)]++
 	}
 	v := branchVerdict{pending: pending}
@@ -362,7 +424,7 @@ func verdictOf(inv reviewprovider.CIResultInventory, workflows map[int64]reviewp
 		}
 		v.passed = v.passed || r.passed
 		if r.fail {
-			name := key.name
+			name := displayName(key)
 			// Keep the familiar short label unless two identities share it.
 			if names[name] > 1 {
 				switch {
@@ -649,7 +711,9 @@ func (m *Monitor) branchCI(ctx context.Context) (finding, error) {
 			continue
 		}
 		attemptCtx, cancelAttempts := branchAttemptContext(ctx)
-		inv, complete := qualifyBranchReruns(attemptCtx, reader, inv, workflows)
+		observedWorkflows := maps.Clone(workflows)
+		get, keep := m.branchAttemptWitnesses(reader, subject, w.Repository)
+		inv, complete := qualifyBranchRerunsWithWitnesses(attemptCtx, reader, inv, workflows, get, keep)
 		cancelAttempts()
 		v := verdictOf(inv, workflows)
 		v.pending = v.pending || !complete || hasUnattributedBranchPush(runs)
@@ -658,11 +722,21 @@ func (m *Monitor) branchCI(ctx context.Context) (finding, error) {
 			continue
 		}
 		// Confirm after rechecking head and repository: a rerun may have queued during either read.
-		if len(v.failed) == 0 && !v.pending && v.passed {
+		if len(v.failed) > 0 && len(observedWorkflows) > 0 {
+			confirmed, confirmedWorkflows, changed := confirmRedBranchAttempts(ctx, reader, w.Repository, w.RepositoryID, head, branch, observedWorkflows, inv, workflows)
+			if changed {
+				v = verdictOf(confirmed, confirmedWorkflows)
+				v.pending = true
+			}
+			if latest, err := reader.BranchHead(ctx, w.Repository, branch); err != nil || latest != head {
+				f.keep[branchHealthSubject(subject)] = true
+				continue
+			}
+		} else if len(v.failed) == 0 && !v.pending && v.passed {
 			if !confirmGreenBranchStatuses(ctx, reader, w.Repository, head, inv.Statuses) ||
 				!confirmGreenBranchAttempts(ctx, reader, w.Repository, w.RepositoryID, head, branch, workflows) {
 				v.pending = true
-			} else if latest, err := reader.BranchHead(ctx, w.Repository, branch); err != nil || latest != head {
+			} else if latest, err := reader.BranchHead(ctx, w.Repository, branch); err != nil || latest != head || !repositoryMatches() {
 				v.pending = true
 			}
 		}
@@ -791,6 +865,11 @@ func reconcileBranchStates(ctx context.Context, tx *sql.Tx, f *finding, isolated
 	}
 	currentWatches, err := core.AllWatchedBranches(ctx, tx)
 	if err != nil {
+		return err
+	}
+	// The current watch set is authoritative even when a contact failure
+	// rolled back the branch-state row or collection used an older watch.
+	if err := resolveUnwatchedBranchIssues(ctx, tx, currentWatches, now); err != nil {
 		return err
 	}
 	// A changed watch selection invalidates only that project's observed
@@ -922,6 +1001,12 @@ func persistBranchSubject(ctx context.Context, tx *sql.Tx, subject string, upser
 		return branchContactError{err}
 	}
 	if worker == "" {
+		// A committed intervening failure set retires the old occurrence
+		// even if there is no eligible recipient for this transition.
+		_, err := advanceBranchContactCursor(ctx, tx, subject)
+		if err != nil {
+			return branchContactError{err}
+		}
 		return nil
 	}
 	health := branchHealthSubject(subject)
@@ -951,13 +1036,8 @@ func persistBranchSubject(ctx context.Context, tx *sql.Tx, subject string, upser
 		}
 	}
 	scope := core.Scope{ProjectID: project, PrincipalID: servicePrincipal}
-	// Keep this cursor across recovery and unwatching. The notice and
-	// cursor share the branch transition's rollback and commit.
-	var revision string
-	if err := tx.QueryRowContext(ctx, `INSERT INTO metadata(key,value) VALUES(?, '1')
- ON CONFLICT(key) DO UPDATE SET value=CAST(value AS INTEGER)+1
- WHERE CAST(value AS INTEGER)<9223372036854775807 RETURNING value`,
-		branchContactCursorKey(subject)).Scan(&revision); err != nil {
+	revision, err := advanceBranchContactCursor(ctx, tx, subject)
+	if err != nil {
 		return branchContactError{err}
 	}
 	id, err := inbox.PublishContactRed(ctx, tx, scope, worker, branch, redHeads[subject], "revision:"+revision, failed, overflow)
@@ -968,6 +1048,17 @@ func persistBranchSubject(ctx context.Context, tx *sql.Tx, subject string, upser
 		openings[health] = branchOpening{project, worker}
 	}
 	return nil
+}
+
+// Keep this cursor across recovery and unwatching. Advancement and any
+// notice share the enclosing branch transition's rollback and commit.
+func advanceBranchContactCursor(ctx context.Context, tx *sql.Tx, subject string) (string, error) {
+	var revision string
+	err := tx.QueryRowContext(ctx, `INSERT INTO metadata(key,value) VALUES(?, '1')
+ ON CONFLICT(key) DO UPDATE SET value=CAST(value AS INTEGER)+1
+ WHERE CAST(value AS INTEGER)<9223372036854775807 RETURNING value`,
+		branchContactCursorKey(subject)).Scan(&revision)
+	return revision, err
 }
 
 // branchDetail is the one message for every project's red branch: the red

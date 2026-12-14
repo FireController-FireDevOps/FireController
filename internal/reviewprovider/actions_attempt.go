@@ -9,6 +9,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 )
 
 type ActionsJob struct {
@@ -320,6 +322,12 @@ func normalizeActionsJob(raw githubActionsJob, repository string, run githubActi
 		return ActionsJob{}, false
 	}
 	job.Conclusion = conclusion
+	if diagnostic {
+		job.Name, valid = NormalizeActionsDiagnosticJobLabel(job.Name)
+		if !valid {
+			return ActionsJob{}, false
+		}
+	}
 	prefix := githubAPIURL + "/repos/" + repository + "/check-runs/"
 	if !strings.HasPrefix(raw.CheckRunURL, prefix) {
 		return ActionsJob{}, false
@@ -352,4 +360,27 @@ func normalizeActionsJob(raw githubActionsJob, repository string, run githubActi
 		return ActionsJob{}, false
 	}
 	return job, true
+}
+
+// NormalizeActionsDiagnosticJobLabel converts line formatting to spaces for
+// diagnostic display only. Exact provider job identity remains the numeric ID.
+func NormalizeActionsDiagnosticJobLabel(name string) (string, bool) {
+	if len(name) > 255 || !utf8.ValidString(name) {
+		return "", false
+	}
+	name = actionsDiagnosticLabelSpacing.Replace(name)
+	if !ValidActionsDiagnosticJobLabel(name) {
+		return "", false
+	}
+	return name, true
+}
+
+var actionsDiagnosticLabelSpacing = strings.NewReplacer("\r\n", " ", "\r", " ", "\n", " ", "\t", " ", "\u2028", " ", "\u2029", " ")
+
+// ValidActionsDiagnosticJobLabel enforces the single-line wire format.
+func ValidActionsDiagnosticJobLabel(name string) bool {
+	return len(name) <= 255 && utf8.ValidString(name) && strings.TrimSpace(name) != "" &&
+		strings.IndexFunc(name, func(r rune) bool {
+			return unicode.IsControl(r) || r == '\u2028' || r == '\u2029'
+		}) < 0
 }

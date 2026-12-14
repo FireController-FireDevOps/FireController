@@ -4,10 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
-	"strings"
 	"time"
-	"unicode"
-	"unicode/utf8"
+
+	"github.com/benhook1013/FireController/internal/reviewprovider"
 )
 
 type ActionsRunDiagnosticOptions struct {
@@ -104,9 +103,6 @@ func actionsRunPriority(status string) int {
 	}
 	return 1
 }
-func actionsRunJobName(name string) bool {
-	return len(name) <= 255 && utf8.ValidString(name) && strings.TrimSpace(name) != "" && strings.IndexFunc(name, unicode.IsControl) < 0
-}
 func actionsRunOptionalTime(value string) (time.Time, error) {
 	if value == "" {
 		return time.Time{}, nil
@@ -131,7 +127,7 @@ func validActionsRunDiagnostic(out ActionsRunDiagnostic, project string, o Actio
 		start, a := actionsRunOptionalTime(job.StartedAt)
 		end, b := actionsRunOptionalTime(job.CompletedAt)
 		priority := actionsRunPriority(job.Status)
-		if job.ID <= 0 || job.CheckRunID <= 0 || ids[job.ID] || checks[job.CheckRunID] || !actionsRunJobName(job.Name) || !actionsRunState(job.Status, job.Conclusion) || a != nil || b != nil || job.Status == "in_progress" && start.IsZero() || (job.Status == "completed") != !end.IsZero() || !start.IsZero() && !end.IsZero() && end.Before(start) && !(job.Status == "completed" && (job.Conclusion == "skipped" || job.Conclusion == "cancelled")) || end.After(observed.Add(5*time.Second)) || priority < previousPriority || priority == previousPriority && job.ID <= previousID {
+		if job.ID <= 0 || job.CheckRunID <= 0 || ids[job.ID] || checks[job.CheckRunID] || !reviewprovider.ValidActionsDiagnosticJobLabel(job.Name) || !actionsRunState(job.Status, job.Conclusion) || a != nil || b != nil || job.Status == "in_progress" && start.IsZero() || (job.Status == "completed") != !end.IsZero() || !start.IsZero() && !end.IsZero() && end.Before(start) && !(job.Status == "completed" && (job.Conclusion == "skipped" || job.Conclusion == "cancelled")) || end.After(observed.Add(5*time.Second)) || priority < previousPriority || priority == previousPriority && job.ID <= previousID {
 			return false
 		}
 		ids[job.ID], checks[job.CheckRunID] = true, true

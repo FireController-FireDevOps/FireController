@@ -501,8 +501,8 @@ func readRoundGrant(ctx context.Context, q EvidenceQuery, project string, pull i
 }
 
 // completeRoundControl credits a bound native capture with verified finalized
-// source counts, including a usable partial CLI capture. Pending accepted fixes
-// do not erase a round.
+// source counts. Finalized incomplete captures preserve findings but do not
+// earn new credit. Pending accepted fixes do not erase a round.
 // The caller already owns the evidence mutation; it must roll back on error.
 func completeRoundControl(ctx context.Context, tx *sql.Tx, project, operationID string) error {
 	var pull, epoch, grant int64

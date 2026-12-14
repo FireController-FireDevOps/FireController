@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"database/sql"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -303,6 +304,38 @@ func recoverableBranchIssues(ctx context.Context, tx *sql.Tx, after string) ([]I
 	return out, next, nil
 }
 
+// Match the retained health subject, including its bounded hashed spelling
+// for long branch names, rather than trying to decode it from issue text.
+func watchedBranchHealthSubjects(watches []core.ProjectBranchWatch) string {
+	subjects := make([]string, 0)
+	for _, watch := range watches {
+		for _, branch := range watch.Branches {
+			subjects = append(subjects, branchHealthSubject(branchSubject(watch.ProjectID, branch)))
+		}
+	}
+	raw, _ := json.Marshal(subjects)
+	return string(raw)
+}
+
+func resolveUnwatchedBranchIssues(ctx context.Context, tx *sql.Tx, watches []core.ProjectBranchWatch, now time.Time) error {
+	// Only the detector's own open project episodes are authoritatively
+	// reconciled here. Human reports and unattributed rows are not inferred
+	// to be former watches. Keep existing contact occurrence cursors.
+	const ownedUnwatched = `state='open' AND kind='branch_ci_failed' AND report_identity=''
+ AND EXISTS(SELECT 1 FROM projects p WHERE p.id=substr(subject,1,instr(subject,' ')-1))
+ AND instr(subject,' ')<length(subject) AND instr(substr(subject,instr(subject,' ')+1),' ')=0
+ AND subject NOT IN (SELECT value FROM json_each(?))`
+	subjects := watchedBranchHealthSubjects(watches)
+	_, err := tx.ExecContext(ctx, `WITH expired AS MATERIALIZED (SELECT subject FROM instance_health_issues WHERE `+ownedUnwatched+`)
+ DELETE FROM metadata WHERE key IN (SELECT ? || subject FROM expired UNION ALL SELECT ? || subject FROM expired)`,
+		subjects, branchOpeningKey(""), branchOperatorOpeningKey(""))
+	if err != nil {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, `UPDATE instance_health_issues SET state='resolved',resolved_at=?,resolution_note='cleared' WHERE `+ownedUnwatched, stamp(now), subjects)
+	return err
+}
+
 func openBranchEpisode(ctx context.Context, tx *sql.Tx, subject string) (Issue, error) {
 	issue, err := scanIssue(tx.QueryRowContext(ctx, `SELECT `+issueColumns+` FROM instance_health_issues
  WHERE state='open' AND kind=? AND subject=? AND report_identity=''`, branchCIKind, subject))
@@ -416,11 +449,7 @@ func (h healthDelivery) where() string {
 	}
 }
 
-func remind(ctx context.Context, tx *sql.Tx, ops operators, now time.Time, startup bool) error {
-	return remindFor(ctx, tx, ops, now, startup, allDelivery)
-}
-
-func remindFor(ctx context.Context, tx *sql.Tx, ops operators, now time.Time, startup bool, filter healthDelivery) error {
+func remindFor(ctx context.Context, tx *sql.Tx, ops operators, now time.Time, startup bool, filter healthDelivery, isolated *[]error) error {
 	if len(ops.workers) == 0 {
 		return nil
 	}
@@ -431,7 +460,19 @@ func remindFor(ctx context.Context, tx *sql.Tx, ops operators, now time.Time, st
 		// restart issues. Other detectors need a fresh reconciliation.
 		scope += ` AND kind IN ('unclean_restart','wake_failed','wake_stuck','controller_fault')`
 	}
-	rows, err := tx.QueryContext(ctx, `SELECT `+issueColumns+` FROM instance_health_issues WHERE state='open' AND `+scope+` AND (notified_at='' OR reminders<? AND max(notified_at,last_reminder_at)<=?) LIMIT 50`, maxReminders, cutoff)
+	var args []any
+	if !startup && filter != nonBranchDelivery {
+		watches, err := core.AllWatchedBranches(ctx, tx)
+		if err != nil {
+			return err
+		}
+		// The watch can change between reconciliation and delivery. Recheck
+		// under the writer transaction, before claiming any due notices.
+		scope += ` AND (kind!='branch_ci_failed' OR subject IN (SELECT value FROM json_each(?)))`
+		args = append(args, watchedBranchHealthSubjects(watches))
+	}
+	args = append(args, maxReminders, cutoff)
+	rows, err := tx.QueryContext(ctx, `SELECT `+issueColumns+` FROM instance_health_issues WHERE state='open' AND `+scope+` AND (notified_at='' OR reminders<? AND max(notified_at,last_reminder_at)<=?) LIMIT 50`, args...)
 	if err != nil {
 		return err
 	}
@@ -453,31 +494,41 @@ func remindFor(ctx context.Context, tx *sql.Tx, ops operators, now time.Time, st
 	}
 	at := stamp(now)
 	for _, issue := range due {
-		if issue.NotifiedAt == "" {
-			sent, err := notify(ctx, tx, ops, issue, "open", noticeBody(issue, "issue opened"))
-			if err != nil {
-				return err
-			}
-			if sent {
-				if _, err = tx.ExecContext(ctx, `UPDATE instance_health_issues SET notified_at=? WHERE id=?`, at, issue.ID); err != nil {
-					return err
-				}
-			}
-			continue
-		}
-		n := issue.Reminders + 1
-		sent, err := notify(ctx, tx, ops, issue, fmt.Sprintf("reminder:%d", n), noticeBody(issue, fmt.Sprintf("reminder %d of %d, still open", n, maxReminders)))
-		if err != nil {
+		if _, err = tx.ExecContext(ctx, "SAVEPOINT health_inbox_issue"); err != nil {
 			return err
 		}
-		if !sent {
-			continue
+		if err = deliverDueIssue(ctx, tx, ops, issue, at); err != nil {
+			if ctx.Err() != nil {
+				return err
+			}
+			if _, rollbackErr := tx.ExecContext(ctx, "ROLLBACK TO health_inbox_issue"); rollbackErr != nil {
+				return errors.Join(err, rollbackErr)
+			}
+			*isolated = append(*isolated, fmt.Errorf("health Inbox issue %s: %w", issue.ID, err))
 		}
-		if _, err = tx.ExecContext(ctx, `UPDATE instance_health_issues SET reminders=?,last_reminder_at=? WHERE id=?`, n, at, issue.ID); err != nil {
+		if _, err = tx.ExecContext(ctx, "RELEASE health_inbox_issue"); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+func deliverDueIssue(ctx context.Context, tx *sql.Tx, ops operators, issue Issue, at string) error {
+	if issue.NotifiedAt == "" {
+		sent, err := notify(ctx, tx, ops, issue, "open", noticeBody(issue, "issue opened"))
+		if err != nil || !sent {
+			return err
+		}
+		_, err = tx.ExecContext(ctx, `UPDATE instance_health_issues SET notified_at=? WHERE id=?`, at, issue.ID)
+		return err
+	}
+	n := issue.Reminders + 1
+	sent, err := notify(ctx, tx, ops, issue, fmt.Sprintf("reminder:%d", n), noticeBody(issue, fmt.Sprintf("reminder %d of %d, still open", n, maxReminders)))
+	if err != nil || !sent {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, `UPDATE instance_health_issues SET reminders=?,last_reminder_at=? WHERE id=?`, n, at, issue.ID)
+	return err
 }
 
 // pruneResolved drops old resolved rows in one bounded batch.

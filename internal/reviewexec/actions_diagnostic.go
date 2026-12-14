@@ -202,7 +202,7 @@ func (e *Engine) observeActionsRead(ctx context.Context, scope core.Scope, reque
 		if err != nil {
 			return actionsDiagnosticAnswer{}, err
 		}
-		if current != binding {
+		if ctx.Err() != nil || current != binding {
 			return actionsDiagnosticAnswer{}, actionsDiagnosticUnavailable()
 		}
 		return answer, nil
@@ -272,7 +272,14 @@ func (e *Engine) reserveActionsDiagnosticProject(ctx, worker context.Context, re
 
 func (e *Engine) collectActionsDiagnostic(worker context.Context, readers map[string]TargetReader, schedule *sourceRefreshSchedule, request *actionsDiagnosticRequest) {
 	answer := actionsDiagnosticAnswer{err: actionsDiagnosticUnavailable()}
-	defer func() { e.finishActionsDiagnostic(request, answer) }()
+	defer func() {
+		// The child context is also canceled by our own deferred cleanup.
+		// Use the original lifetimes to fence a completed projection.
+		if answer.err == nil && (worker.Err() != nil || request.ctx.Err() != nil) {
+			answer = actionsDiagnosticAnswer{err: actionsDiagnosticUnavailable()}
+		}
+		e.finishActionsDiagnostic(request, answer)
+	}()
 	// The queue can win the worker's select even after shutdown.
 	if worker.Err() != nil {
 		return
@@ -323,7 +330,7 @@ func (e *Engine) collectActionsDiagnostic(worker context.Context, readers map[st
 			answer.err = actionsDiagnosticProviderFailure(readErr)
 			return
 		}
-		if ctx.Err() != nil {
+		if worker.Err() != nil || ctx.Err() != nil {
 			return
 		}
 		answer.log, answer.err = projectActionsJobLog(request, facts)
@@ -339,7 +346,7 @@ func (e *Engine) collectActionsDiagnostic(worker context.Context, readers map[st
 			answer.err = actionsDiagnosticProviderFailure(readErr)
 			return
 		}
-		if ctx.Err() != nil {
+		if worker.Err() != nil || ctx.Err() != nil {
 			return
 		}
 		answer.run, answer.err = projectActionsRunDiagnostic(request, facts)
@@ -354,7 +361,7 @@ func (e *Engine) collectActionsDiagnostic(worker context.Context, readers map[st
 		answer.err = actionsDiagnosticProviderFailure(err)
 		return
 	}
-	if ctx.Err() != nil {
+	if worker.Err() != nil || ctx.Err() != nil {
 		return
 	}
 	answer.facts, answer.err = projectActionsDiagnostic(request, facts)

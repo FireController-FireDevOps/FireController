@@ -1,0 +1,82 @@
+package instancehealth_test
+
+import (
+	"context"
+	"strings"
+	"testing"
+
+	"github.com/benhook1013/FireController/internal/instancehealth"
+	"github.com/benhook1013/FireController/internal/reviewprovider"
+)
+
+type statusRepositoryFixture struct {
+	branchFixture
+	statuses             []reviewprovider.CICommitStatus
+	confirmationStatuses []reviewprovider.CICommitStatus
+	statusReads          int
+	replaceOnActionsRead int
+	actionsReads         int
+}
+
+func (p *statusRepositoryFixture) CIResults(_ context.Context, repo, head string) (reviewprovider.CIResultInventory, error) {
+	p.statusReads++
+	statuses := p.statuses
+	if p.confirmationStatuses != nil && p.statusReads%2 == 0 {
+		statuses = p.confirmationStatuses
+	}
+	return reviewprovider.CIResultInventory{Repository: repo, HeadSHA: head, Statuses: statuses}, nil
+}
+
+func (p *statusRepositoryFixture) ActionsRunsForHead(ctx context.Context, repo string, id int64, head string) (reviewprovider.ActionsHeadInventory, error) {
+	p.actionsReads++
+	if p.actionsReads == p.replaceOnActionsRead {
+		p.repositoryID = 999
+	}
+	return p.branchFixture.ActionsRunsForHead(ctx, repo, id, head)
+}
+
+func TestWatchedBranchStatusContextAndFinalRepositoryBinding(t *testing.T) {
+	f := setup(t)
+	if _, err := f.store.DB().Exec(`INSERT INTO project_watched_branches VALUES(?, '["develop"]',1,'test','2026-01-01T00:00:00Z')`, f.home); err != nil {
+		t.Fatal(err)
+	}
+	old := reviewprovider.CICommitStatus{ID: 1, Context: "Build", State: "failure"}
+	good := reviewprovider.CICommitStatus{ID: 2, Context: "build", State: "success"}
+	other := reviewprovider.CICommitStatus{ID: 3, Context: "OtherCi", State: "failure"}
+	p := &statusRepositoryFixture{branchFixture: branchFixture{head: strings.Repeat("a", 40), statusOnly: true}, statuses: []reviewprovider.CICommitStatus{old}}
+	m := instancehealth.New(f.store, instancehealth.Config{BranchCI: func(context.Context, string) instancehealth.BranchCIReader { return p }})
+	check := func(want, detail string) {
+		t.Helper()
+		p.statusReads = 0
+		if err := m.Check(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		for _, issue := range issues(t, f.store) {
+			if issue.Kind == "branch_ci_failed" && issue.State == want {
+				if detail != "" {
+					var state string
+					err := f.store.DB().QueryRow(`SELECT value FROM metadata WHERE key=?`, "instance_health:branch_ci:"+f.home+" develop").Scan(&state)
+					if err != nil || !strings.Contains(state, `"`+detail+`"`) {
+						t.Fatalf("want provider spelling %q, got %s, err=%v", detail, state, err)
+					}
+				}
+				return
+			}
+		}
+		t.Fatalf("no branch warning in state %s", want)
+	}
+	check("open", "Build")
+	p.statuses = []reviewprovider.CICommitStatus{good, old, other}
+	check("open", "OtherCi")
+	p.statuses = []reviewprovider.CICommitStatus{good, old}
+	// The confirmation's same latest record uses provider spelling, but
+	// neither that spelling nor the older Build failure is a second context.
+	p.confirmationStatuses = []reviewprovider.CICommitStatus{{ID: 2, Context: "BUILD", State: "success"}}
+	p.replaceOnActionsRead = p.actionsReads + 2
+	check("open", "")
+	if p.repositoryID != 999 {
+		t.Fatal("fixture failed to move same-SHA repository during confirmation")
+	}
+	p.repositoryID = 0
+	check("resolved", "")
+}
