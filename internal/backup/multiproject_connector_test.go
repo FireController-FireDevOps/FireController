@@ -146,7 +146,7 @@ func TestConnectorBackupRejectsResealedSchemaAndBindingCorruption(t *testing.T) 
 	f, credential := connectorBackupFixture(t, core.MaxConnectorProjects)
 	bundle := restoreBundle(t, f)
 	cases := []struct{ name, statement string }{
-		{"future_base", `PRAGMA user_version=7`},
+		{"future_base", `PRAGMA user_version=99`},
 		{"wrong_base_layout", fmt.Sprintf(`PRAGMA user_version=%d`, core.BaseSchemaVersion-1)},
 		{"missing_table", `DROP TABLE connector_credentials`},
 		{"extra_index", `CREATE INDEX connector_extra ON connector_credentials(worker_id)`},

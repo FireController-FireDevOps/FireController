@@ -8,22 +8,20 @@ import (
 	"github.com/benhook1013/FireController/internal/projectmap"
 )
 
-func TestProjectMapBackupReservesPredecessorEditorialIndexName(t *testing.T) {
+func TestProjectMapBackupReservesEditorialIndexName(t *testing.T) {
 	f := newRestoreFixture(t)
 	ctx := t.Context()
-	// Frozen Project Map v1 writer DDL, before the v3 section table rebuild
-	// and the editorial index. A bare stamp change would not produce v1.
-	if err := f.store.EnsureSchema(ctx, "project_map", []string{projectMapV1CompactListFixture}); err != nil {
+	if err := projectmap.EnsureSchema(ctx, f.store); err != nil {
 		t.Fatal(err)
 	}
 	bundle := restoreBundle(t, f)
 	if _, err := Inspect(ctx, bundle.Path); err != nil {
-		t.Fatal("canonical v1 with free index name should inspect", err)
+		t.Fatal("canonical current index should inspect", err)
 	}
 	if _, err := Restore(ctx, bundle.Path, filepath.Join(t.TempDir(), "valid")); err != nil {
-		t.Fatal("canonical v1 with free index name should restore", err)
+		t.Fatal("canonical current index should restore", err)
 	}
-	mutateBundleSQL(t, bundle.Path, `CREATE INDEX Project_Map_Entries_Editorial_Order ON metadata(key)`)
+	mutateBundleSQL(t, bundle.Path, `DROP INDEX project_map_entries_editorial_order; CREATE INDEX Project_Map_Entries_Editorial_Order ON metadata(key)`)
 	_, err := Inspect(ctx, bundle.Path)
 	backupCode(t, err, "backup_invalid")
 	dest := filepath.Join(t.TempDir(), "invalid")
