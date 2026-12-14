@@ -80,8 +80,14 @@ func TestWatchedBranchContactFeedUsesExactOwnPushAndNotifiesOnce(t *testing.T) {
 			t.Fatal(err)
 		}
 		var count int
-		if err := f.store.DB().QueryRow(`SELECT COUNT(*) FROM inbox_messages WHERE project_id=? AND recipient_worker_id=? AND origin_kind='controller' AND body LIKE 'Branch develop is red%real check.%'`, f.home, f.observer).Scan(&count); err != nil || count != wantNotices {
+		if err := f.store.DB().QueryRow(`SELECT COUNT(*) FROM inbox_messages WHERE project_id=? AND recipient_worker_id=? AND origin_kind='controller' AND body LIKE 'Branch develop is red%'`, f.home, f.observer).Scan(&count); err != nil || count != wantNotices {
 			t.Fatalf("contact messages=%d want=%d err=%v", count, wantNotices, err)
+		}
+		if count > 0 {
+			var own int
+			if err := f.store.DB().QueryRow(`SELECT COUNT(*) FROM inbox_messages WHERE project_id=? AND recipient_worker_id=? AND origin_kind='controller' AND body LIKE 'Branch develop is red%real check.%' AND body NOT LIKE '%PR check%' AND body NOT LIKE '%other branch check%'`, f.home, f.observer).Scan(&own); err != nil || own != count {
+				t.Fatalf("own branch notices=%d total=%d err=%v", own, count, err)
+			}
 		}
 		for _, issue := range issues(t, f.store) {
 			if issue.Kind == "branch_ci_failed" && issue.State == wantState {

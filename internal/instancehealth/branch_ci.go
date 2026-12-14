@@ -64,10 +64,70 @@ func ownChecks(inv reviewprovider.CIResultInventory, runs reviewprovider.Actions
 	return inv, push, true
 }
 
+type branchAttemptReader interface {
+	ObserveActionsRunAttempt(context.Context, string, int64, int64, int64) (reviewprovider.ActionsRunObservation, error)
+}
+
+// A rerun can retain its suite ID while the all-checks feed contains old jobs.
+// Replace facts only with exact-attempt jobs validated against the same live run.
+func qualifyBranchReruns(ctx context.Context, reader BranchCIReader, inv reviewprovider.CIResultInventory, workflows map[int64]reviewprovider.ActionsHeadRun) (reviewprovider.CIResultInventory, bool) {
+	latest := map[int64]reviewprovider.ActionsHeadRun{}
+	for _, run := range workflows {
+		if prior, ok := latest[run.WorkflowID]; !ok || newerBranchRun(run, prior) {
+			latest[run.WorkflowID] = run
+		}
+	}
+	replacements := map[int64][]reviewprovider.CICheckRun{}
+	for _, run := range latest {
+		if run.RunAttempt <= 1 {
+			continue
+		}
+		if run.Status != "completed" {
+			replacements[run.CheckSuiteID] = nil
+			continue
+		}
+		attemptReader, ok := reader.(branchAttemptReader)
+		if !ok {
+			return inv, false
+		}
+		a, err := attemptReader.ObserveActionsRunAttempt(ctx, run.Repository, run.RepositoryID, run.ID, run.RunAttempt)
+		r := a.Run
+		if err != nil || r.ID != run.ID || r.CheckSuiteID != run.CheckSuiteID || r.WorkflowID != run.WorkflowID ||
+			r.RunNumber != run.RunNumber || r.RunAttempt != run.RunAttempt || r.RepositoryID != run.RepositoryID ||
+			!strings.EqualFold(r.Repository, run.Repository) || r.HeadSHA != run.HeadSHA || r.Event != run.Event ||
+			r.Status != run.Status || r.Conclusion != run.Conclusion || len(a.Jobs) == 0 {
+			return inv, false
+		}
+		checks := make([]reviewprovider.CICheckRun, 0, len(a.Jobs))
+		for _, job := range a.Jobs {
+			checks = append(checks, reviewprovider.CICheckRun{
+				ID: job.CheckRunID, SuiteID: run.CheckSuiteID, Name: job.Name, HeadSHA: job.HeadSHA,
+				Status: job.Status, Conclusion: job.Conclusion, StartedAt: job.StartedAt, CompletedAt: job.CompletedAt,
+			})
+		}
+		replacements[run.CheckSuiteID] = checks
+	}
+	if len(replacements) == 0 {
+		return inv, true
+	}
+	checks := make([]reviewprovider.CICheckRun, 0, len(inv.Checks))
+	for _, c := range inv.Checks {
+		if _, ok := replacements[c.SuiteID]; !ok {
+			checks = append(checks, c)
+		}
+	}
+	for _, c := range replacements {
+		checks = append(checks, c...)
+	}
+	inv.Checks = checks
+	return inv, true
+}
+
 // branchVerdict is one head's CI: red names the failed checks; pending means
 // not every check finished; neither with no checks means unknown.
 type branchVerdict struct {
 	failed  []string
+	ids     []string
 	pending bool
 	checks  int
 }
@@ -85,6 +145,10 @@ func newerBranchRun(a, b reviewprovider.ActionsHeadRun) bool {
 	return a.CheckSuiteID > b.CheckSuiteID
 }
 
+func branchFailure(conclusion string) bool {
+	return conclusion == "failure" || conclusion == "timed_out" || conclusion == "startup_failure" || conclusion == "action_required"
+}
+
 // verdictOf judges the newest run of each check and the newest state of each
 // commit status on one head. Cancelled, skipped and neutral are not failures:
 // a superseded push cancels its runs.
@@ -100,6 +164,7 @@ func verdictOf(inv reviewprovider.CIResultInventory, workflows map[int64]reviewp
 		name            string
 		workflow, suite int64
 		status          bool
+		checkID         int64
 	}
 	newest := map[identity]run{}
 	keep := func(key identity, r run) {
@@ -134,21 +199,43 @@ func verdictOf(inv reviewprovider.CIResultInventory, workflows map[int64]reviewp
 	for _, workflow := range latestWorkflow {
 		pending = pending || workflow.Status != "" && workflow.Status != "completed"
 	}
+	observedSuites := map[int64]bool{}
 	for _, c := range inv.Checks {
 		workflow := workflows[c.SuiteID]
-		key := identity{name: c.Name, workflow: workflow.WorkflowID}
+		if current, ok := latestWorkflow[workflow.WorkflowID]; ok && newerBranchRun(current, workflow) {
+			continue
+		}
+		observedSuites[c.SuiteID] = true
+		key := identity{name: c.Name, workflow: workflow.WorkflowID, checkID: c.ID}
 		if key.workflow <= 0 {
 			key.suite = c.SuiteID
 		}
-		fail := c.Conclusion == "failure" || c.Conclusion == "timed_out" || c.Conclusion == "startup_failure" || c.Conclusion == "action_required"
+		fail := branchFailure(c.Conclusion)
 		keep(key, run{workflow: workflow, id: c.ID, fail: fail, done: c.Status == "completed"})
+	}
+	for _, workflow := range latestWorkflow {
+		if !observedSuites[workflow.CheckSuiteID] || branchFailure(workflow.Conclusion) {
+			pending = true
+		}
 	}
 	for _, s := range inv.Statuses {
 		keep(identity{name: s.Context, status: true}, run{at: s.UpdatedAt, id: s.ID, fail: s.State == "failure" || s.State == "error", done: s.State != "pending"})
 	}
 	names := map[string]int{}
+	identities := map[string]int{}
+	stableID := func(key identity) string {
+		switch {
+		case key.status:
+			return "status:" + key.name
+		case key.workflow > 0:
+			return fmt.Sprintf("workflow:%d:%s", key.workflow, key.name)
+		default:
+			return fmt.Sprintf("suite:%d:%s", key.suite, key.name)
+		}
+	}
 	for key := range newest {
 		names[key.name]++
+		identities[stableID(key)]++
 	}
 	v := branchVerdict{pending: pending}
 	for key, r := range newest {
@@ -170,10 +257,16 @@ func verdictOf(inv reviewprovider.CIResultInventory, workflows map[int64]reviewp
 					name = fmt.Sprintf("%s (check suite %d)", name, key.suite)
 				}
 			}
+			id := stableID(key)
+			if !key.status && identities[id] > 1 {
+				name = fmt.Sprintf("%s [check %d]", name, key.checkID)
+			}
 			v.failed = append(v.failed, name)
+			v.ids = append(v.ids, id)
 		}
 	}
 	sort.Strings(v.failed)
+	sort.Strings(v.ids)
 	return v
 }
 
@@ -194,8 +287,17 @@ const branchStatePrefix = "instance_health:branch_ci:"
 // branchState is one watched branch's last head seen green and the failed
 // checks of its current red streak (empty while not red).
 type branchState struct {
-	Green  string   `json:"green,omitempty"`
-	Failed []string `json:"failed,omitempty"`
+	Green     string   `json:"green,omitempty"`
+	Failed    []string `json:"failed,omitempty"`
+	FailedIDs []string `json:"failed_ids,omitempty"`
+}
+
+func sameBranchFailures(a, b branchState) bool {
+	// Rows written before stable identity tracking have display labels only.
+	if len(a.FailedIDs) == 0 || len(b.FailedIDs) == 0 {
+		return slices.Equal(a.Failed, b.Failed)
+	}
+	return slices.Equal(a.FailedIDs, b.FailedIDs)
 }
 
 // branchCI reads every watched branch head and returns the branch_ci_failed
@@ -283,6 +385,9 @@ func (m *Monitor) branchCI(ctx context.Context) finding {
 			}
 			var bound bool
 			inv, workflows, bound = ownChecks(inv, runs, branch)
+			if bound {
+				inv, bound = qualifyBranchReruns(ctx, reader, inv, workflows)
+			}
 			if !bound {
 				f.keep[branchHealthSubject(subject)] = true
 				continue
@@ -299,6 +404,7 @@ func (m *Monitor) branchCI(ctx context.Context) finding {
 			// A new failure set while already red is a new break: tell
 			// the operators again (7e26126 then a474836, 12 Dec 2026).
 			state.Failed = v.failed
+			state.FailedIDs = v.ids
 			redHeads[subject] = head
 			f.problems = append(f.problems, observation{kind: branchCIKind, subject: branchHealthSubject(subject), severity: "warning", escalate: branchCIEscalate, detail: branchDetail(w, branch, head, state.Green, v.failed)})
 		case v.pending || v.checks == 0:
@@ -458,7 +564,7 @@ func persistBranchProject(ctx context.Context, tx *sql.Tx, ops operators, projec
 		var before branchState
 		_ = json.Unmarshal([]byte(stored[subject]), &before)
 		failed := states[subject].Failed
-		if slices.Equal(before.Failed, failed) {
+		if sameBranchFailures(before, states[subject]) {
 			continue
 		}
 		if len(failed) == 0 {

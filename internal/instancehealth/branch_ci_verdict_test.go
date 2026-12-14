@@ -1,6 +1,7 @@
 package instancehealth
 
 import (
+	"context"
 	"slices"
 	"testing"
 	"time"
@@ -51,7 +52,7 @@ func TestWatchedBranchVerdictPrefersCurrentRunAndUntimedCheck(t *testing.T) {
 	old := reviewprovider.ActionsHeadRun{CheckSuiteID: 10, WorkflowID: 100, RunNumber: 10, RunAttempt: 1, Status: "completed"}
 	newer := reviewprovider.ActionsHeadRun{CheckSuiteID: 20, WorkflowID: 100, RunNumber: 11, RunAttempt: 1, Status: "completed"}
 	got := verdictOf(checks, map[int64]reviewprovider.ActionsHeadRun{10: old})
-	if !got.pending || got.checks != 1 || len(got.failed) != 0 {
+	if !got.pending || got.checks != 2 || len(got.failed) != 0 {
 		t.Fatalf("new pending check was lost: %+v", got)
 	}
 	checks.Checks[1] = reviewprovider.CICheckRun{ID: 2, SuiteID: 20, Name: "test", Status: "completed", Conclusion: "action_required", CompletedAt: now.Add(-time.Minute)}
@@ -82,5 +83,56 @@ func TestWatchedBranchReadOrderDoesNotStarveTail(t *testing.T) {
 		if len(got) != 3 || got[0].branch != want {
 			t.Fatalf("next first read = %+v, want %q", got, want)
 		}
+	}
+}
+
+func TestWatchedBranchSameWorkflowPreservesDistinctChecksAndStableNotice(t *testing.T) {
+	failed := reviewprovider.CICheckRun{ID: 1, SuiteID: 10, Name: "test", Status: "completed", Conclusion: "failure"}
+	sameWorkflow := reviewprovider.CICheckRun{ID: 2, SuiteID: 10, Name: "test", Status: "completed", Conclusion: "success"}
+	otherWorkflow := reviewprovider.CICheckRun{ID: 3, SuiteID: 20, Name: "test", Status: "completed", Conclusion: "success"}
+	runs := map[int64]reviewprovider.ActionsHeadRun{10: {CheckSuiteID: 10, WorkflowID: 100}, 20: {CheckSuiteID: 20, WorkflowID: 200}}
+	before := verdictOf(reviewprovider.CIResultInventory{Checks: []reviewprovider.CICheckRun{failed}}, map[int64]reviewprovider.ActionsHeadRun{10: runs[10]})
+	after := verdictOf(reviewprovider.CIResultInventory{Checks: []reviewprovider.CICheckRun{failed, sameWorkflow, otherWorkflow}}, runs)
+	if after.pending || after.checks != 3 || len(after.failed) != 1 || slices.Equal(before.failed, after.failed) ||
+		!sameBranchFailures(branchState{Failed: before.failed, FailedIDs: before.ids}, branchState{Failed: after.failed, FailedIDs: after.ids}) {
+		t.Fatalf("distinct job verdict or stable failure identity lost: before=%+v after=%+v", before, after)
+	}
+}
+
+type exactBranchAttemptFixture struct {
+	BranchCIReader
+	observed reviewprovider.ActionsRunObservation
+}
+
+func (f exactBranchAttemptFixture) ObserveActionsRunAttempt(_ context.Context, _ string, _, _, _ int64) (reviewprovider.ActionsRunObservation, error) {
+	return f.observed, nil
+}
+
+func TestWatchedBranchDoesNotUseOldCheckForCompletedRerun(t *testing.T) {
+	for _, conclusion := range []string{"failure", "success"} {
+		t.Run(conclusion, func(t *testing.T) {
+			stale := reviewprovider.CIResultInventory{Checks: []reviewprovider.CICheckRun{
+				{ID: 1, SuiteID: 10, Name: "test", Status: "completed", Conclusion: "success"},
+			}}
+			run := reviewprovider.ActionsHeadRun{
+				ID: 10, CheckSuiteID: 10, WorkflowID: 100, RunNumber: 20, RunAttempt: 2,
+				RepositoryID: 1, Repository: "owner/repo", HeadSHA: "head", Event: "push",
+				Status: "completed", Conclusion: conclusion,
+			}
+			runs := map[int64]reviewprovider.ActionsHeadRun{10: run}
+			p := exactBranchAttemptFixture{observed: reviewprovider.ActionsRunObservation{Run: run, Jobs: []reviewprovider.ActionsJob{
+				{ID: 2, CheckRunID: 2, Name: "test", HeadSHA: "head", Status: "completed", Conclusion: conclusion},
+			}}}
+			inv, ok := qualifyBranchReruns(t.Context(), p, stale, runs)
+			v := verdictOf(inv, runs)
+			if !ok || v.checks != 1 || (len(v.failed) == 1) != (conclusion == "failure") || (conclusion == "success" && v.pending) ||
+				len(inv.Checks) != 1 || inv.Checks[0].ID != 2 {
+				t.Fatalf("exact attempt not used: ok=%t verdict=%+v", ok, v)
+			}
+			p.observed.Run.RunAttempt = 3
+			if _, ok := qualifyBranchReruns(t.Context(), p, stale, runs); ok {
+				t.Fatal("moved attempt accepted")
+			}
+		})
 	}
 }
