@@ -350,8 +350,8 @@ func projectActionsDiagnostic(request *actionsDiagnosticRequest, facts reviewpro
 		}
 		seen[run.ID] = true
 		numbers[[2]int64{run.WorkflowID, run.RunNumber}] = true
-		// The provider flag is assessed at scan start. A run may cross the
-		// threshold during the scan; count it at our reported observation.
+		// Independently assess the diagnostic threshold against the provider's
+		// completion observation, not the request start.
 		aged := facts.ObservedAt.Sub(run.UpdatedAt) >= time.Duration(request.age)*time.Hour
 		if run.Aged && !aged {
 			return ActionsDiagnostic{}, actionsDiagnosticUnavailable()

@@ -19,7 +19,7 @@ func TestBranchRepositoryReadsIndependentLiveIdentity(t *testing.T) {
 		_, _ = io.WriteString(w, `{"id":101,"full_name":"Owner/Repo","default_branch":"main"}`)
 	}))
 	defer service.Close()
-	g := &GitHub{baseURL: service.URL, httpClient: service.Client()}
+	g := testGitHub(service, "branch-identity-test-token")
 	for range 2 {
 		got, err := g.BranchRepository(t.Context(), "owner/repo")
 		if err != nil || got.ID != 101 || got.FullName != "Owner/Repo" {
