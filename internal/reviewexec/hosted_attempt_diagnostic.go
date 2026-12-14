@@ -46,11 +46,29 @@ func (e *Engine) readHostedAttemptDiagnosticHTTP(w http.ResponseWriter, r *http.
 		if err != nil {
 			return err
 		}
-		if o.Channel != "hosted" || o.PullNumber != number || o.AttemptID != id {
+		if o.Channel != "hosted" || o.PullNumber != number {
 			return core.Fail("not_found", "The Hosted review attempt is unavailable for this PR.", 404)
 		}
 		if !sha.MatchString(o.HeadSHA) {
 			return adjudicationStorageError()
+		}
+		if o.AttemptID != id {
+			var detachedCooldown bool
+			if a.State == "held" {
+				err := tx.QueryRowContext(ctx, `SELECT EXISTS(
+ SELECT 1 FROM review_execution_transitions
+ WHERE attempt_id=? AND revision=? AND state='held' AND reason='hosted_allowance_cooldown')`, a.ID, a.Revision).Scan(&detachedCooldown)
+				if err != nil {
+					return err
+				}
+			}
+			if !detachedCooldown {
+				return core.Fail("not_found", "The Hosted review attempt is unavailable for this PR.", 404)
+			}
+			// An allowance hold did not start a review. Never project the
+			// replacement attempt's state or observer onto the selected row.
+			value = hostedAttemptDiagnostic{AttemptID: a.ID, PullNumber: number, HeadSHA: o.HeadSHA, State: "not_observed"}
+			return nil
 		}
 		value = projectHostedAttemptDiagnostic(o, e.observerStatus(o))
 		return nil

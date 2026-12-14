@@ -10,11 +10,9 @@ on:
 permissions:
   contents: read
 
-# A rerun of a pull request run (rerun-ci-on-base-change.yml, or a manual
-# rerun) tests the current merge with the base, not the event's old merge
-# commit, and selects full checks.
-env:
-  CHECKOUT_REF: ${{ github.event_name == 'pull_request' && github.run_attempt != '1' && format('refs/pull/{0}/merge', github.event.pull_request.number) || '' }}
+# Every job checks out the immutable event commit, including on partial
+# reruns that retain other jobs' results. A new base needs a fresh PR event:
+# rerunning an existing run cannot change the comparison it validates.
 
 # New PR revisions cancel superseded work. Let an admitted push finish so each branch gets a verdict.
 concurrency:
@@ -37,7 +35,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-          ref: ${{ env.CHECKOUT_REF }}
+          ref: ${{ github.sha }}
       - name: Select checks against a successfully qualified source
         id: select
         env:
@@ -46,13 +44,29 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
           SOURCE_REF: ${{ github.ref }}
           PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
           set -euo pipefail
+          if ! [[ "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ ]] || [ "$(git rev-parse HEAD)" != "$GITHUB_SHA" ]; then
+            echo 'Checkout does not match the immutable workflow event commit.' >&2
+            exit 1
+          fi
+          if [ "$EVENT_NAME" = pull_request ]; then
+            # Raw commit headers retain the parents even for a shallow checkout.
+            # Do not qualify results against a different PR head or base.
+            commit="$(git cat-file commit "$GITHUB_SHA")"
+            parents="$(awk '/^$/ {exit} /^parent / {print $2}' <<<"$commit")"
+            if ! [[ "$PR_BASE_SHA" =~ ^[0-9a-f]{40}$ && "$PR_HEAD_SHA" =~ ^[0-9a-f]{40}$ ]] ||
+               [ "$parents" != "$(printf '%s\n%s' "$PR_BASE_SHA" "$PR_HEAD_SHA")" ]; then
+              echo 'The event merge commit does not match the recorded PR base and head; use a fresh PR event.' >&2
+              exit 1
+            fi
+          fi
           base=''
           if [ "$EVENT_NAME" = push ] && { [ "$SOURCE_REF" = refs/heads/develop ] || [ "$SOURCE_REF" = refs/heads/main ]; }; then
             # The latest successful push run on the same branch.
             base="$(timeout 20s gh api "repos/$GH_REPO/actions/workflows/ci.yml/runs?branch=${SOURCE_REF#refs/heads/}&event=push&status=success&per_page=1" --jq '.workflow_runs[0].head_sha // empty' 2>/dev/null || true)"
-          elif [ "$EVENT_NAME" = pull_request ] && [ -z "${CHECKOUT_REF:-}" ] && [[ "$PR_BASE_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+          elif [ "$EVENT_NAME" = pull_request ]; then
             # The PR merge commit against its base tip, only when a push run
             # already succeeded for exactly that base commit.
             found="$(timeout 20s gh api "repos/$GH_REPO/actions/workflows/ci.yml/runs?event=push&status=success&head_sha=$PR_BASE_SHA&per_page=1" --jq '.workflow_runs[0].head_sha // empty' 2>/dev/null || true)"
@@ -125,7 +139,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-          ref: ${{ env.CHECKOUT_REF }}
+          ref: ${{ github.sha }}
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: 26
@@ -165,7 +179,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-          ref: ${{ env.CHECKOUT_REF }}
+          ref: ${{ github.sha }}
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
           go-version-file: go.mod
@@ -208,7 +222,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-          ref: ${{ env.CHECKOUT_REF }}
+          ref: ${{ github.sha }}
           fetch-depth: 0
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
@@ -284,7 +298,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-          ref: ${{ env.CHECKOUT_REF }}
+          ref: ${{ github.sha }}
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
           go-version-file: go.mod

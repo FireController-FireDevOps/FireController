@@ -142,6 +142,37 @@ func TestJobsInventoryCreateInspectInactiveRestore(t *testing.T) {
 	}
 }
 
+func TestInstalledV7ProgressBoundaryPreservesBlockerClearing(t *testing.T) {
+	f, id := jobsInventoryFixture(t)
+	ctx := t.Context()
+	tx, err := f.store.DB().BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, `UPDATE job_progress_history SET blocker='Retained predecessor blocker' WHERE job_id=?`, id); err != nil {
+		t.Fatal(err)
+	}
+	if err := jobs.ValidateHistorySnapshot(ctx, tx); err == nil {
+		t.Fatal("ordinary history accepted a mismatched blocker")
+	}
+	if err := jobs.RecordInstalledV7ProgressBoundary(ctx, tx); err != nil {
+		t.Fatal(err)
+	}
+	if err := jobs.ValidateHistorySnapshot(ctx, tx); err != nil {
+		t.Fatal("inherited blocker clearing was unavailable:", err)
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO job_progress_history
+	 (id,project_id,job_id,job_revision,actor_id,worker_id,summary,next,blocker,evidence_json,created_at)
+	 SELECT 'job_progress_post_cutover',project_id,job_id,job_revision,actor_id,worker_id,summary,next,blocker,evidence_json,created_at
+	 FROM job_progress_history WHERE job_id=?`, id); err != nil {
+		t.Fatal(err)
+	}
+	if err := jobs.ValidateHistorySnapshot(ctx, tx); err == nil {
+		t.Fatal("the installed boundary accepted a later divergent archive row")
+	}
+}
+
 func TestJobsInventoryDoesNotAdmitMissingOwnedIndexOrFutureStamp(t *testing.T) {
 	f, _ := jobsInventoryFixture(t)
 	bundle := restoreBundle(t, f)

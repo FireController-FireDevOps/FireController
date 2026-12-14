@@ -6,6 +6,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -16,17 +17,42 @@ const architectureKind = "architecture"
 var architectureHeader = regexp.MustCompile(`^### Architecture review \(([1-9][0-9]{0,2})\)$`)
 var architectureBadge = regexp.MustCompile(`^<sub><picture><source media="\(prefers-color-scheme: dark\)" srcset="https://[^"<>\s]+" /><source media="\(prefers-color-scheme: light\)" srcset="https://[^"<>\s]+" /><img width="[1-9][0-9]{0,2}" height="[1-9][0-9]{0,2}" alt="(Trivial|Minor|Major|Critical)" src="https://[^"<>\s]+" /></picture></sub> (.+)$`)
 
+// Architecture markers have authority at review-body level only. In
+// particular, a details prompt can contain verbatim review-shaped examples.
+// Track Markdown HTML block containers; inline badge markup is not a scope.
+var architectureHTMLScope = regexp.MustCompile(`(?i)<(/?)(address|article|aside|blockquote|body|caption|center|dd|details|dialog|div|dl|dt|fieldset|figure|figcaption|footer|form|h[1-6]|header|hgroup|html|iframe|li|main|menu|nav|noembed|noframes|ol|p|script|section|style|summary|table|template|tbody|td|tfoot|th|thead|tr|ul)(?:[ \t][^<>]*)?>`)
+
+func startsArchitectureHTMLScope(text string) bool {
+	match := architectureHTMLScope.FindStringIndex(text)
+	return match != nil && match[0] == 0
+}
+
 type architectureRow struct {
 	severity, detail string
 	start, end       int
 }
 
-func readArchitectureRows(lines []findingLine) (rows []architectureRow, header int, valid bool) {
-	header, expected, rowStart := -1, -1, -1
-	var detail []string
+func readArchitectureRows(body string, lines []findingLine) (rows []architectureRow, header int, valid bool) {
+	header, expected, rowStart, detailStart := -1, -1, -1, -1
 	var severity string
+	var scope []string
 	for i, line := range lines {
 		if line.hidden || line.quote != 0 || line.text == "" {
+			continue
+		}
+		nested := len(scope) != 0
+		if strings.HasPrefix(line.text, "<") && (nested || startsArchitectureHTMLScope(line.text)) {
+			for _, tag := range architectureHTMLScope.FindAllStringSubmatch(line.text, -1) {
+				nested = true
+				name := strings.ToLower(tag[2])
+				if tag[1] != "/" {
+					scope = append(scope, name)
+				} else if len(scope) > 0 && scope[len(scope)-1] == name {
+					scope = scope[:len(scope)-1]
+				}
+			}
+		}
+		if nested {
 			continue
 		}
 		if strings.HasPrefix(line.text, "### Architecture review") {
@@ -43,36 +69,35 @@ func readArchitectureRows(lines []findingLine) (rows []architectureRow, header i
 			if header < 0 || rowStart >= 0 {
 				return nil, -1, false
 			}
-			rowStart = i
-			detail = nil
+			rowStart, detailStart = i, -1
 			severity = ""
 		case architectureEnd:
-			if rowStart < 0 || severity == "" {
+			if rowStart < 0 || detailStart < 0 {
 				return nil, -1, false
 			}
-			body := strings.Join(detail, "\n")
-			if !validBody(body) || len(body) > 16<<10 {
+			// Remove only the delimiter right before the end marker. Hidden
+			// examples, quoted prose, and blank lines are still retained detail.
+			detail := strings.TrimSuffix(strings.TrimSuffix(body[detailStart:line.start], "\n"), "\r")
+			if len(detail) > 16<<10 || !validBody(detail) {
 				return nil, -1, false
 			}
-			rows = append(rows, architectureRow{severity: severity, detail: body, start: rowStart, end: i})
+			rows = append(rows, architectureRow{severity: severity, detail: detail, start: rowStart, end: i})
 			rowStart = -1
 		default:
 			if rowStart < 0 {
 				continue
 			}
-			if severity == "" {
-				m := architectureBadge.FindStringSubmatch(line.text)
+			if detailStart < 0 {
+				m := architectureBadge.FindStringSubmatchIndex(line.text)
 				if m == nil {
 					return nil, -1, false
 				}
-				severity = m[1]
-				detail = append(detail, m[2])
-			} else {
-				// Nested finding markers or tags are ambiguous, not separate authority.
-				if strings.Contains(line.text, "cr-comment") || strings.Contains(line.text, "actionable-architecture-row") {
-					return nil, -1, false
-				}
-				detail = append(detail, line.text)
+				severity = line.text[m[2]:m[3]]
+				raw := body[line.start:line.end]
+				detailStart = line.start + len(raw) - len(strings.TrimLeftFunc(raw, unicode.IsSpace)) + m[4]
+			} else if strings.Contains(line.text, "cr-comment") || strings.Contains(line.text, "actionable-architecture-row") {
+				// Additional visible finding markers at row level are ambiguous.
+				return nil, -1, false
 			}
 		}
 	}
@@ -91,6 +116,7 @@ func (d *findingDecoder) addArchitecture(row architectureRow, reviewID int64) {
 		return
 	}
 	title, _, _ := strings.Cut(row.detail, "\n")
+	title = strings.TrimSuffix(title, "\r")
 	if len(title) > 470 {
 		for len(title) > 470 {
 			_, n := utf8.DecodeLastRuneInString(title)

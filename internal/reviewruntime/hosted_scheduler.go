@@ -7,7 +7,6 @@ import (
 
 	"github.com/benhook1013/FireController/internal/core"
 	"github.com/benhook1013/FireController/internal/reviewexec"
-	"github.com/benhook1013/FireController/internal/reviewprovider"
 )
 
 const hostedRecoveryInterval = 15 * time.Second
@@ -65,6 +64,7 @@ func (d *HostedDriver) recoveryLoop(ctx context.Context) (failure error) {
 			candidate = nil
 		}
 		delay := hostedRecoveryInterval
+		var optionalRetryAfter int64
 		normal := candidate == nil && err == nil
 		if candidate != nil {
 			lastCheck = d.engine.BeginHostedObserver(d.capability.ID, candidate.ProjectID, candidate.OperationID, candidate.AttemptID)
@@ -84,6 +84,7 @@ func (d *HostedDriver) recoveryLoop(ctx context.Context) (failure error) {
 					// finite reference journal. Keep their cadence on bounded backoff;
 					// only completion or no candidate restores the idle interval.
 					reason = hostedRecoveryObserverReason(observed.Reason, err)
+					optionalRetryAfter = observed.retryAfterSeconds
 					normal = err == nil && observed.State == "completed"
 				}
 			}
@@ -101,11 +102,9 @@ func (d *HostedDriver) recoveryLoop(ctx context.Context) (failure error) {
 				backoff = min(backoff*2, hostedRecoveryBackoffMaximum)
 			}
 			delay = backoff
-			var providerError *reviewprovider.Error
-			if errors.As(err, &providerError) && providerError.RetryAfterSeconds > 0 {
-				retry := time.Duration(min(providerError.RetryAfterSeconds, int64(hostedRecoveryRetryMaximum/time.Second))) * time.Second
-				delay = max(delay, retry)
-			}
+			retryAfter := max(hostedRecoveryRetryAfter(err), optionalRetryAfter)
+			retry := time.Duration(min(retryAfter, int64(hostedRecoveryRetryMaximum/time.Second))) * time.Second
+			delay = max(delay, retry)
 		}
 		if candidate != nil || err != nil && lastCheck != nil {
 			d.engine.ScheduleHostedObserver(lastCheck, time.Now().UTC().Add(delay))

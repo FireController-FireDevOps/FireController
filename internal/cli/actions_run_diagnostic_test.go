@@ -25,3 +25,11 @@ func TestActionsRunDiagnosticCLISelectorsAndOfflineHelp(t *testing.T) {
 		t.Fatal(code, out.String(), diag.String())
 	}
 }
+
+func TestActionsJobLogHelpIsOffline(t *testing.T) {
+	var out, diag bytes.Buffer
+	code := RunContext(t.Context(), []string{"--profiles-file", "/missing", "reviews", "actions-job-log", "--help"}, nil, &out, &diag)
+	if code != 0 || diag.Len() != 0 || !strings.Contains(out.String(), "actions-job-log --job ID") || !strings.Contains(out.String(), "--scan-from") {
+		t.Fatal(code, out.String(), diag.String())
+	}
+}

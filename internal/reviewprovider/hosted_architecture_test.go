@@ -36,3 +36,80 @@ func TestHostedArchitectureBodyFindingIsRetained(t *testing.T) {
 		}
 	}
 }
+
+func TestHostedArchitectureKeepsCompleteDetailWithinBound(t *testing.T) {
+	detail := "\n\n> Quoted explanation\n\n```text\n  keep this example\n```\n\nLast paragraph."
+	const title = "Give the settings example a clearer title"
+	body := strings.Join([]string{"### Architecture review (1)", architectureStart, architectureFixtureBadge + detail, architectureEnd}, "\n")
+	decode := func(text string) HostedFindingInventory {
+		review := HostedReview{ID: 7, Body: text}
+		return decodeHostedFindings(HostedPublication{State: "attributed", Batches: []HostedReview{review}, EligibleReviews: []HostedReview{review}})
+	}
+	got := decode(body)
+	if !got.Complete || len(got.Findings) != 1 || got.Findings[0].Detail != title+detail {
+		t.Fatalf("did not retain complete detail: %+v", got)
+	}
+	large := strings.Replace(body, "keep this example", strings.Repeat("x", 16<<10), 1)
+	if got := decode(large); got.Complete || len(got.Findings) != 0 {
+		t.Fatalf("oversized detail was retained as complete: %+v", got)
+	}
+}
+
+func TestHostedArchitecturePromptExamplesAreNotAuthoritative(t *testing.T) {
+	row := strings.Join([]string{"### Architecture review (1)", architectureStart, architectureFixtureBadge, architectureEnd}, "\n")
+	prompt := "<details>\n<summary>🤖 Prompt to fix review comments</summary>\n\n" + row + "\n\n</details>"
+	for _, tc := range []struct {
+		body     string
+		want     int
+		complete bool
+	}{
+		{prompt, 0, true},
+		{prompt + "\n\n" + row, 1, true},
+		{"<div>\n" + row + "\n</div>", 0, false},
+	} {
+		review := HostedReview{ID: 7, Body: tc.body}
+		p := HostedPublication{State: "attributed", Batches: []HostedReview{review}, EligibleReviews: []HostedReview{review}}
+		got := decodeHostedFindings(p)
+		if got.Complete != tc.complete || len(got.Findings) != tc.want || publicationSummaryOnly(p) != (tc.want != 0) {
+			t.Fatalf("nested example changed finding authority: %+v", got)
+		}
+	}
+}
+
+func TestHostedArchitectureInExtraEligibleReviewCannotDisappear(t *testing.T) {
+	primaryBody := strings.Join([]string{"### Architecture review (1)", architectureStart, architectureFixtureBadge, architectureEnd}, "\n")
+	extraBody := strings.Replace(primaryBody, "settings example", "queue example", 1)
+	primary := HostedReview{ID: 7, Body: primaryBody}
+	for _, tc := range []struct {
+		name     string
+		body     string
+		want     int
+		complete bool
+	}{
+		{"exact top-level row", extraBody, 2, true},
+		{"wrong row count", strings.Replace(extraBody, "review (1)", "review (2)", 1), 1, false},
+		{"missing end", strings.Replace(extraBody, architectureEnd, "", 1), 1, false},
+		{"unrecognizable severity", strings.Replace(extraBody, "Minor", "Other", 1), 1, false},
+		{"orphan row", strings.TrimPrefix(extraBody, "### Architecture review (1)\n"), 1, false},
+		{"nested prompt example", "<details>\n<summary>🤖 Prompt to fix review comments</summary>\n\n" + extraBody + "\n\n</details>", 1, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			extra := HostedReview{ID: 8, Body: tc.body}
+			p := HostedPublication{
+				State: "attributed", Batches: []HostedReview{primary},
+				EligibleReviews: []HostedReview{primary, extra},
+			}
+			got := decodeHostedFindings(p)
+			if got.Complete != tc.complete || len(got.Findings) != tc.want || publicationSummaryOnly(p) != tc.complete {
+				t.Fatalf("unexpected inventory: %+v", got)
+			}
+			if tc.want == 2 {
+				f := got.Findings[1]
+				if f.Kind != architectureKind || f.ReviewID != extra.ID || f.SourceKey != "hosted-review:8:architecture:"+f.Fingerprint ||
+					!strings.Contains(f.Detail, "queue example") {
+					t.Fatalf("extra finding lost review identity: %+v", f)
+				}
+			}
+		})
+	}
+}

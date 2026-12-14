@@ -270,6 +270,13 @@ func sameCIResults(a, b CIResultInventory) bool {
 func sameCIActions(a, b ActionsHeadInventory) bool {
 	a.ObservedAt, b.ObservedAt = time.Time{}, time.Time{}
 	a.Runs, b.Runs = slices.Clone(a.Runs), slices.Clone(b.Runs)
+	// Branch attribution is only used by the watched-branch health read.
+	for i := range a.Runs {
+		a.Runs[i].HeadBranch = ""
+	}
+	for i := range b.Runs {
+		b.Runs[i].HeadBranch = ""
+	}
 	slices.SortFunc(a.Runs, func(a, b ActionsHeadRun) int { return compareCIID(a.ID, b.ID) })
 	slices.SortFunc(b.Runs, func(a, b ActionsHeadRun) int { return compareCIID(a.ID, b.ID) })
 	return reflect.DeepEqual(a, b)

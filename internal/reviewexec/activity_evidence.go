@@ -16,15 +16,21 @@ import (
 // ActivityEvidence is private diagnostic evidence, never review admission,
 // completion, current liveness or a Hosted execution start time.
 type ActivityEvidence struct {
-	AttemptID        string `json:"attempt_id"`
-	HeadSHA          string `json:"head_sha"`
-	Kind             string `json:"kind"`
-	ObservedAt       string `json:"observed_at"`
-	ProcessStartedAt string `json:"process_started_at,omitempty"`
-	CommentUpdatedAt string `json:"comment_updated_at,omitempty"`
-	SourceCommentID  int64  `json:"source_comment_id,omitempty"`
-	ProviderRunID    string `json:"provider_run_id,omitempty"`
-	TriggerID        string `json:"trigger_id,omitempty"`
+	AttemptID            string `json:"attempt_id"`
+	HeadSHA              string `json:"head_sha"`
+	Kind                 string `json:"kind"`
+	ObservedAt           string `json:"observed_at"`
+	ProcessStartedAt     string `json:"process_started_at,omitempty"`
+	CommentUpdatedAt     string `json:"comment_updated_at,omitempty"`
+	SourceCommentID      int64  `json:"source_comment_id,omitempty"`
+	ProviderRunID        string `json:"provider_run_id,omitempty"`
+	TriggerID            string `json:"trigger_id,omitempty"`
+	CheckRunID           int64  `json:"check_run_id,omitempty"`
+	CheckStartedAt       string `json:"check_started_at,omitempty"`
+	CheckFinishedAt      string `json:"check_finished_at,omitempty"`
+	CheckStopped         bool   `json:"check_stopped,omitempty"`
+	PublicationRetained  bool   `json:"publication_retained,omitempty"`
+	EndedWithoutResultAt string `json:"ended_without_result_at,omitempty"`
 }
 
 var activityProviderRun = regexp.MustCompile(`^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$`)
@@ -37,22 +43,53 @@ func validActivityEvidence(v ActivityEvidence) bool {
 	if !ok || !identifier.MatchString(v.AttemptID) || !sha.MatchString(v.HeadSHA) {
 		return false
 	}
+	check := v.CheckRunID > 0
+	if v.EndedWithoutResultAt != "" {
+		ended, ok := hostedObservationTime(v.EndedWithoutResultAt)
+		started, _ := hostedObservationTime(v.CheckStartedAt)
+		if !ok || !check || !ended.After(started) || v.CheckFinishedAt != "" {
+			return false
+		}
+	}
+	if check {
+		started, valid := hostedObservationTime(v.CheckStartedAt)
+		observed, _ := hostedObservationTime(v.ObservedAt)
+		if !valid || started.After(observed) && v.Kind == "hosted_check_observed" {
+			return false
+		}
+		if v.CheckFinishedAt != "" {
+			finished, valid := hostedObservationTime(v.CheckFinishedAt)
+			if !valid || finished.Before(started) {
+				return false
+			}
+		} else if v.CheckStopped {
+			return false
+		}
+	} else if v.CheckStartedAt != "" || v.CheckFinishedAt != "" || v.CheckStopped || v.CheckRunID != 0 {
+		return false
+	}
 	switch v.Kind {
 	case "cli_process_spawned":
-		return v.ProcessStartedAt == v.ObservedAt && v.CommentUpdatedAt == "" && v.SourceCommentID == 0 && v.ProviderRunID == "" && v.TriggerID == ""
+		return !check && !v.PublicationRetained && v.ProcessStartedAt == v.ObservedAt && v.CommentUpdatedAt == "" && v.SourceCommentID == 0 && v.ProviderRunID == "" && v.TriggerID == ""
 	case "hosted_processing_observed":
 		updated, valid := hostedObservationTime(v.CommentUpdatedAt)
 		observed, _ := hostedObservationTime(v.ObservedAt)
-		trigger, triggerErr := strconv.ParseInt(v.TriggerID, 10, 64)
-		return valid && triggerErr == nil && trigger > 0 && strconv.FormatInt(trigger, 10) == v.TriggerID && !updated.After(observed) && v.ProcessStartedAt == "" && v.SourceCommentID > 0 && activityProviderRun.MatchString(v.ProviderRunID)
+		return valid && activityTrigger(v.TriggerID) && !updated.After(observed) && v.ProcessStartedAt == "" && v.SourceCommentID > 0 && activityProviderRun.MatchString(v.ProviderRunID)
+	case "hosted_check_observed":
+		return check && activityTrigger(v.TriggerID) && v.ProcessStartedAt == "" && v.CommentUpdatedAt == "" && v.SourceCommentID == 0 && v.ProviderRunID == ""
 	}
 	return false
+}
+
+func activityTrigger(id string) bool {
+	trigger, err := strconv.ParseInt(id, 10, 64)
+	return err == nil && trigger > 0 && strconv.FormatInt(trigger, 10) == id
 }
 
 // RecordActivityEvidence retains the first matched signal, idempotently. It is
 // called only by the native runtime at a proven spawn or parsed observation.
 func (e *Engine) RecordActivityEvidence(ctx context.Context, project, attemptID string, v ActivityEvidence) error {
-	if !identifier.MatchString(project) || attemptID != v.AttemptID || !validActivityEvidence(v) {
+	if !identifier.MatchString(project) || attemptID != v.AttemptID || v.CheckRunID != 0 || v.PublicationRetained || !validActivityEvidence(v) {
 		return invalid()
 	}
 	return e.store.BackgroundWrite(ctx, func(ctx context.Context, tx *sql.Tx) error {
@@ -105,7 +142,7 @@ func readActivityEvidence(ctx context.Context, tx *sql.Tx, project string, numbe
 		return nil, err
 	}
 	var v ActivityEvidence
-	if !body.Valid || !decodeActivityEvidence(body.String, &v) || !validActivityEvidence(v) || v.AttemptID != attemptID || v.HeadSHA != head || channel == "cli" && v.Kind != "cli_process_spawned" || channel == "hosted" && (v.Kind != "hosted_processing_observed" || v.TriggerID != external) {
+	if !body.Valid || !decodeActivityEvidence(body.String, &v) || !validActivityEvidence(v) || v.AttemptID != attemptID || v.HeadSHA != head || channel == "cli" && v.Kind != "cli_process_spawned" || channel == "hosted" && (v.Kind != "hosted_processing_observed" && v.Kind != "hosted_check_observed" || v.TriggerID != external) {
 		return nil, hostedObservationUnavailable()
 	}
 	return &v, nil
@@ -138,7 +175,7 @@ func ValidateActivityEvidenceSnapshot(ctx context.Context, tx *sql.Tx) error {
 			return err
 		}
 		var v ActivityEvidence
-		if !body.Valid || !decodeActivityEvidence(body.String, &v) || !validActivityEvidence(v) || !boundary.Valid || !activityAfterBoundary(v, boundary.String) || v.AttemptID != id || project != owner || v.HeadSHA != head || channel == "cli" && v.Kind != "cli_process_spawned" || channel == "hosted" && (v.Kind != "hosted_processing_observed" || v.TriggerID != external) {
+		if !body.Valid || !decodeActivityEvidence(body.String, &v) || !validActivityEvidence(v) || !boundary.Valid || !activityAfterBoundary(v, boundary.String) || v.AttemptID != id || project != owner || v.HeadSHA != head || channel == "cli" && v.Kind != "cli_process_spawned" || channel == "hosted" && (v.Kind != "hosted_processing_observed" && v.Kind != "hosted_check_observed" || v.TriggerID != external) {
 			return hostedObservationUnavailable()
 		}
 	}

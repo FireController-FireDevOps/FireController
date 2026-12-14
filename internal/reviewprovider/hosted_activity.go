@@ -161,6 +161,9 @@ func (g *GitHub) ObserveHostedActivity(ctx context.Context, repository, head str
 		if r.Status == "in_progress" && slices.Contains(selector.EndedCheckIDs, r.ID) {
 			continue
 		}
+		if selector.CheckID != 0 && r.ID != selector.CheckID {
+			continue
+		}
 		// A complete inventory still validates identities and contradictions
 		// above; lifecycle detail applies only to this exact selected surface.
 		var start, finish time.Time
@@ -176,13 +179,17 @@ func (g *GitHub) ObserveHostedActivity(ctx context.Context, repository, head str
 			}
 		}
 		if !selector.TriggerAt.IsZero() {
-			if selector.CheckID != 0 && r.ID != selector.CheckID ||
-				selector.CheckID == 0 && (start.IsZero() || start.Before(selector.TriggerAt) || !selector.StartedBefore.IsZero() && !start.Before(selector.StartedBefore)) {
+			if selector.CheckID == 0 && (start.IsZero() || start.Before(selector.TriggerAt) || !selector.StartedBefore.IsZero() && !start.Before(selector.StartedBefore)) {
 				continue
 			}
 			if matched {
 				return HostedActivity{State: "unproven", Reason: "activity_ambiguous", ObservedAt: observed}, nil
 			}
+		}
+		// Conclusion is optional lifecycle detail, not part of the inventory
+		// identity. Bound it on this selected surface before copying it.
+		if r.Conclusion != nil && !validIdentifierText(*r.Conclusion, 64) {
+			return HostedActivity{State: "unproven", Reason: "activity_not_proven"}, invalidResponse(false, http.StatusOK)
 		}
 		isActive := false
 		switch r.Status {

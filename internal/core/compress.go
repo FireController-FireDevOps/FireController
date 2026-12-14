@@ -43,17 +43,21 @@ func (w *jsonGzipWriter) decide(status int) {
 	}
 	w.decided = true
 	header := w.Header()
-	media, _, _ := mime.ParseMediaType(header.Get("Content-Type"))
-	// A 304 may omit Content-Type; without it, conservatively preserve
-	// selection by Accept-Encoding rather than change the cached variant key.
-	if (media != "application/json" && !(status == http.StatusNotModified && header.Get("Content-Type") == "")) || header.Get("Content-Encoding") != "" || status < 200 || status == http.StatusNoContent || status == http.StatusResetContent {
+	contentType := header.Get("Content-Type")
+	media, _, _ := mime.ParseMediaType(contentType)
+	// A 304 or an If-Range 206 may omit Content-Type even when the full
+	// response negotiates JSON. Preserve its variant key without encoding it.
+	untypedConditional := contentType == "" && (status == http.StatusNotModified || status == http.StatusPartialContent)
+	if (media != "application/json" && !untypedConditional) || header.Get("Content-Encoding") != "" || status < 200 || status == http.StatusNoContent || status == http.StatusResetContent {
 		return
 	}
-	if status == http.StatusPartialContent || header.Get("Content-Range") != "" || strings.HasPrefix(strings.TrimSpace(header.Get("ETag")), `"`) {
+	if strings.HasPrefix(strings.TrimSpace(header.Get("ETag")), `"`) || (status != http.StatusPartialContent && header.Get("Content-Range") != "") {
 		return
 	}
+	// An eligible JSON 206 keeps the cache key of its full representation,
+	// but its byte offsets and identity body must never be transformed.
 	header.Add("Vary", "Accept-Encoding")
-	if status == http.StatusNotModified || !w.wantsGzip {
+	if status == http.StatusPartialContent || status == http.StatusNotModified || !w.wantsGzip {
 		return
 	}
 	header.Set("Content-Encoding", "gzip")
@@ -76,6 +80,11 @@ func (w *jsonGzipWriter) WriteHeader(status int) {
 func (w *jsonGzipWriter) Write(data []byte) (int, error) {
 	if !w.decided {
 		w.decide(http.StatusOK)
+		if w.headGzip {
+			// The discarded body will not cause the underlying writer to
+			// commit the implicit status for us.
+			w.ResponseWriter.WriteHeader(http.StatusOK)
+		}
 	}
 	// Let the real server sniff and measure identity responses. It
 	// suppresses HEAD bodies itself, including when content is untyped.

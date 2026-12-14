@@ -36,13 +36,11 @@ func selectRunDetailPage(store *core.Store, scope core.Scope, q url.Values, runI
 		}
 	}
 	page := runDetailPage{limit: limit, filter: "reviews.run-detail:v1:" + runID + ":" + strconv.Itoa(limit)}
-	if !q.Has("cursor") {
+	cursor := q.Get("cursor")
+	if cursor == "" {
 		return page, snapshot, 0, nil
 	}
-	if q.Get("cursor") == "" {
-		return invalid()
-	}
-	after, err := store.ParseCursor(scope, page.filter, q.Get("cursor"))
+	after, err := store.ParseCursor(scope, page.filter, cursor)
 	if err != nil {
 		return runDetailPage{}, "", 0, err
 	}

@@ -58,16 +58,21 @@ type Monitor struct {
 	store  *core.Store
 	config Config
 
-	mu           sync.Mutex
-	unknownSince map[string]time.Time
-	memoryHigh   int
-	memoryDir    string
-	lastTestPush time.Time
+	mu              sync.Mutex
+	unknownSince    map[string]time.Time
+	memoryHigh      int
+	memoryDir       string
+	lastTestPush    time.Time
+	branchNext      uint64 // rotates the first provider read across budget-limited passes
+	branchWitnesses branchAttemptWitnessCache
 
 	// Serialize recovery pagination and publish its checkpoint only after
 	// detector reconciliation commits.
 	recoveryMu    sync.Mutex
 	recoveryAfter string
+
+	branchReconcileMu   sync.Mutex
+	branchRecoveryAfter string
 }
 
 func New(store *core.Store, config Config) *Monitor {
@@ -121,16 +126,87 @@ func (m *Monitor) check(ctx context.Context) (checkErr, inboxErr, pushErr error)
 	if err := m.reconcileDetectors(ctx, now); err != nil {
 		return err, nil, nil
 	}
-	inboxErr = m.deliverInbox(ctx, now, false)
-	pushErr = m.push(ctx, now)
-	return nil, inboxErr, pushErr
+	// Deliver unrelated issues before any remote branch polling. Keep
+	// branch delivery after its separately committed observation.
+	inboxErr = m.deliverInboxFor(ctx, now, false, nonBranchDelivery)
+	pushErr = m.pushFor(ctx, now, nonBranchDelivery)
+	if m.config.BranchCI != nil && m.branchReconcileMu.TryLock() {
+		defer m.branchReconcileMu.Unlock()
+		var branchCommitted bool
+		branchCommitted, checkErr = m.reconcileBranchDetector(ctx, now)
+		if branchCommitted {
+			inboxErr = errors.Join(inboxErr, m.deliverInboxFor(ctx, now, false, branchDelivery))
+			pushErr = errors.Join(pushErr, m.pushFor(ctx, now, branchDelivery))
+		}
+	}
+	return checkErr, inboxErr, pushErr
+}
+
+func (m *Monitor) reconcileBranchDetector(ctx context.Context, now time.Time) (bool, error) {
+	f, err := m.branchCI(ctx)
+	if err != nil {
+		return false, err
+	}
+	var isolated []error
+	var recoveryNext string
+	err = m.store.BackgroundWrite(ctx, func(ctx context.Context, tx *sql.Tx) error {
+		openings := map[string]branchOpening{}
+		transitions := map[string]branchOperatorOpening{}
+		if err := reconcileBranchStates(ctx, tx, &f, &isolated, openings, transitions, now); err != nil {
+			return err
+		}
+		var err error
+		f.recovered, recoveryNext, err = recoverableBranchIssues(ctx, tx, m.branchRecoveryAfter)
+		if err != nil {
+			return err
+		}
+		if err := reconcileFindings(ctx, tx, now, []finding{f}); err != nil {
+			return err
+		}
+		for subject, transition := range transitions {
+			issue, err := openBranchEpisode(ctx, tx, subject)
+			if err != nil {
+				return err
+			}
+			if issue.ID == "" {
+				continue
+			}
+			old, err := readBranchOperatorOpening(ctx, tx, subject)
+			if err != nil {
+				return err
+			}
+			if old.Issue == issue.ID && (len(old.Delivered) > 0 || issue.NotifiedAt != "") {
+				continue
+			}
+			// A prior contact receipt covers this opening only while its
+			// exact failure occurrence is still the one awaiting delivery.
+			// Invalidate it before recording a successfully sent new receipt.
+			if old.Issue == issue.ID && old.Transition != transition.Transition {
+				if _, err := tx.ExecContext(ctx, `DELETE FROM metadata WHERE key=?`, branchOpeningKey(subject)); err != nil {
+					return err
+				}
+			}
+			transition.Issue = issue.ID
+			transition.ContactCursor, err = branchContactCursor(ctx, tx, transition.contactSubject)
+			if err != nil {
+				return err
+			}
+			if err := writeBranchOperatorOpening(ctx, tx, subject, transition); err != nil {
+				return err
+			}
+		}
+		return recordBranchOpenings(ctx, tx, openings)
+	})
+	if err == nil {
+		m.branchRecoveryAfter = recoveryNext
+	}
+	// An isolated contact failure can coexist with a committed issue. Only
+	// the failed detector commit makes branch delivery unsafe this pass.
+	return err == nil, errors.Join(append(isolated, err)...)
 }
 
 func (m *Monitor) reconcileDetectors(ctx context.Context, now time.Time) error {
 	findings := []finding{m.offsite(now), m.disk(), m.memory()}
-	if m.config.BranchCI != nil {
-		findings = append(findings, m.branchCI(ctx))
-	}
 	m.recoveryMu.Lock()
 	defer m.recoveryMu.Unlock()
 	var recoveryNext string
@@ -149,17 +225,6 @@ func (m *Monitor) reconcileDetectors(ctx context.Context, now time.Time) error {
 		// before reconciliation selects due reminders.
 		if err = escalateReportedIssues(ctx, tx, now); err != nil {
 			return err
-		}
-		for i := range all {
-			if all[i].branches != nil {
-				ops, err := readOperators(ctx, tx)
-				if err != nil {
-					return err
-				}
-				if err = reconcileBranchStates(ctx, tx, ops, &all[i], now); err != nil {
-					return err
-				}
-			}
 		}
 		if err = reconcileFindings(ctx, tx, now, all); err != nil {
 			return err
@@ -196,6 +261,10 @@ func (m *Monitor) reconcileStartupHealth(ctx context.Context, now time.Time) err
 // deliverInbox commits a bounded due pass with the current roster. A failed
 // fanout rolls back its messages and delivery markers without undoing detectors.
 func (m *Monitor) deliverInbox(ctx context.Context, now time.Time, startup bool) error {
+	return m.deliverInboxFor(ctx, now, startup, allDelivery)
+}
+
+func (m *Monitor) deliverInboxFor(ctx context.Context, now time.Time, startup bool, filter healthDelivery) error {
 	ctx, cancel := context.WithTimeout(ctx, inboxNoticeTimeout)
 	defer cancel()
 	if startup {
@@ -203,18 +272,27 @@ func (m *Monitor) deliverInbox(ctx context.Context, now time.Time, startup bool)
 			return errors.Join(ErrScheduledInbox, err)
 		}
 	}
-	return m.writeInbox(ctx, now, startup)
+	return m.writeInboxFor(ctx, now, startup, filter)
 }
 
 func (m *Monitor) writeInbox(ctx context.Context, now time.Time, startup bool) error {
+	return m.writeInboxFor(ctx, now, startup, allDelivery)
+}
+
+func (m *Monitor) writeInboxFor(ctx context.Context, now time.Time, startup bool, filter healthDelivery) error {
+	var isolated []error
 	if err := m.store.BackgroundWrite(ctx, func(ctx context.Context, tx *sql.Tx) error {
 		ops, err := readOperators(ctx, tx)
 		if err != nil {
 			return err
 		}
-		return remind(ctx, tx, ops, now, startup)
+		// Per-issue failures are reported only after successful sibling writes commit.
+		return remindFor(ctx, tx, ops, now, startup, filter, &isolated)
 	}); err != nil {
 		return errors.Join(ErrScheduledInbox, err)
+	}
+	if len(isolated) != 0 {
+		return errors.Join(ErrScheduledInbox, errors.Join(isolated...))
 	}
 	return nil
 }
@@ -594,10 +672,14 @@ func stuckRecoveryPage(ctx context.Context, tx *sql.Tx, kind, after string) ([]I
 // push sends due critical pushes and clear notices. A failed push leaves
 // last_push_at unchanged so the next tick retries.
 func (m *Monitor) push(ctx context.Context, now time.Time) error {
+	return m.pushFor(ctx, now, allDelivery)
+}
+
+func (m *Monitor) pushFor(ctx context.Context, now time.Time, filter healthDelivery) error {
 	if m.config.Pusher == nil {
 		return nil
 	}
-	const due = operatorIssue + ` AND (state='open' AND severity='critical' AND (last_push_at='' OR last_push_at<=?)
+	due := operatorIssue + filter.where() + ` AND (state='open' AND severity='critical' AND (last_push_at='' OR last_push_at<=?)
  OR state='resolved' AND last_push_at<>'' AND clear_pushed_at='' AND resolved_at>=?)`
 	const clearRetryWindow = 7 * 24 * time.Hour
 	repeatCutoff, clearCutoff := stamp(now.Add(-pushRepeatAfter)), stamp(now.Add(-clearRetryWindow))

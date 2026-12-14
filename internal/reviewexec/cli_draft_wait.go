@@ -264,6 +264,20 @@ func historicalCLIDraftOperation(ctx context.Context, q EvidenceQuery, o Operati
 	return o, true, nil
 }
 
+// The installed writer used these reasons for preparations it could retry
+// before creating provider evidence. Keep their retained journal readable.
+func retainedTransientPreparation(channel, reason string) bool {
+	switch reason {
+	case transientCLISourceHold, "preparation_source_resolution_overloaded":
+		return validChannel(channel)
+	case legacyCLISourceHold, "allowance_provider_lookup_failed", "allowance_timeout":
+		return channel == "cli"
+	case "hosted_chat_cooldown":
+		return channel == "hosted"
+	}
+	return false
+}
+
 func historicalUnusedPreparationOperation(ctx context.Context, q EvidenceQuery, o Operation, a Attempt) (Operation, bool, error) {
 	var reason string
 	if err := q.QueryRowContext(ctx, `SELECT reason FROM review_execution_transitions WHERE attempt_id=? AND revision=?`, a.ID, a.Revision).Scan(&reason); err != nil {
@@ -273,7 +287,7 @@ func historicalUnusedPreparationOperation(ctx context.Context, q EvidenceQuery, 
 	if reason == cliDraftWait {
 		return historicalCLIDraftOperation(ctx, q, o, a)
 	}
-	transient := transientCLISourceReason(reason) && o.Channel == "cli"
+	transient := retainedTransientPreparation(o.Channel, reason)
 	gated := reason == sourceGateReason
 	if !gated && !transient && !stopped && reason != "pull_scheduling_paused" && reason != "automation_authorization_changed" {
 		return Operation{}, false, nil

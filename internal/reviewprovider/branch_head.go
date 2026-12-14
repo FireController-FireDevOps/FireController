@@ -7,6 +7,33 @@ import (
 	"strings"
 )
 
+// BranchRepository resolves the live repository selected by the same name
+// used for a watched branch's reads, independently of Actions run metadata.
+func (g *GitHub) BranchRepository(ctx context.Context, repository string) (Repository, error) {
+	if ctx == nil || !validRepositorySelector(repository) {
+		return Repository{}, invalidSelector()
+	}
+	if g == nil || g.httpClient == nil || !validBaseURL(g.baseURL) {
+		return Repository{}, providerError("provider_unavailable", "The provider adapter is unavailable.", 0, 0, false)
+	}
+	data, headers, status, err := g.requestBytesWithConditional(ctx, http.MethodGet, "/repos/"+repository, nil, nil, false)
+	if err != nil {
+		return Repository{}, err
+	}
+	if status != http.StatusOK {
+		return Repository{}, statusError(&http.Response{StatusCode: status, Header: headers}, false)
+	}
+	var raw githubRepository
+	if decodeProviderJSON(data, &raw) != nil {
+		return Repository{}, invalidResponse(false, status)
+	}
+	resolved, err := normalizeRepository(raw, 0)
+	if err != nil || !strings.EqualFold(resolved.FullName, repository) {
+		return Repository{}, invalidResponse(false, http.StatusOK)
+	}
+	return resolved, nil
+}
+
 // BranchHead reads one exact branch's current commit without mutation.
 func (g *GitHub) BranchHead(ctx context.Context, repository, branch string) (string, error) {
 	if ctx == nil || !validRepositorySelector(repository) || !validRequiredBranch(branch) {

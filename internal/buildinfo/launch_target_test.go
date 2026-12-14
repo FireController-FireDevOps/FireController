@@ -18,7 +18,10 @@ func TestLaunchTargetReadsOnlyBoundedExecutableProvenance(t *testing.T) {
 		t.Fatal(err)
 	}
 	commit := strings.Repeat("a", 40)
-	metadata := &debug.BuildInfo{Path: "github.com/benhook1013/FireController/cmd/fcmcp", Settings: []debug.BuildSetting{{Key: "vcs.revision", Value: commit}, {Key: "vcs.modified", Value: "false"}}}
+	validMetadata := func() *debug.BuildInfo {
+		return &debug.BuildInfo{Path: "github.com/benhook1013/FireController/cmd/fcmcp", Settings: []debug.BuildSetting{{Key: "vcs.revision", Value: commit}, {Key: "vcs.modified", Value: "false"}}}
+	}
+	metadata := validMetadata()
 	reads := 0
 	read := func(got io.ReaderAt) (*debug.BuildInfo, error) {
 		reads++
@@ -43,14 +46,25 @@ func TestLaunchTargetReadsOnlyBoundedExecutableProvenance(t *testing.T) {
 	if _, ok := launchTarget(directory, read); ok {
 		t.Fatal("directory became executable provenance")
 	}
-	for _, mutate := range []func(){func() { metadata.Path = "unrelated/cmd/fcmcp" }, func() { metadata.Settings = nil }, func() {
-		metadata.Settings = []debug.BuildSetting{{Key: "vcs.revision", Value: "PRIVATE_INVALID_VALUE"}}
-	}} {
-		mutate()
-		if _, ok := launchTarget(path, read); ok {
-			t.Fatal("invented provenance from unrelated or unknown target")
-		}
+	rejectionCases := []struct {
+		name   string
+		mutate func(*debug.BuildInfo)
+	}{
+		{"unrelated package", func(info *debug.BuildInfo) { info.Path = "unrelated/cmd/fcmcp" }},
+		{"missing revision", func(info *debug.BuildInfo) { info.Settings = info.Settings[1:] }},
+		{"invalid revision", func(info *debug.BuildInfo) { info.Settings[0].Value = "PRIVATE_INVALID_VALUE" }},
 	}
+	for _, tc := range rejectionCases {
+		t.Run(tc.name, func(t *testing.T) {
+			metadata = validMetadata()
+			tc.mutate(metadata)
+			before := reads
+			if got, ok := launchTarget(path, read); ok || reads != before+1 {
+				t.Fatalf("expected metadata read and rejection, got %+v, ok=%v, reads=%d", got, ok, reads-before)
+			}
+		})
+	}
+
 	if _, ok := launchTarget(path, func(io.ReaderAt) (*debug.BuildInfo, error) { return nil, errors.New("PRIVATE_PATH_ERROR") }); ok {
 		t.Fatal("failed metadata read became available")
 	}

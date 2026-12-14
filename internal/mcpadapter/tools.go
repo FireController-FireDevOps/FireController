@@ -238,7 +238,7 @@ func connectorToolServer(stdioBinding profile.Binding, remote *remoteMCP, multiP
 			}
 			timeout := 5 * time.Second
 			if actionsReadTool(tool.name) {
-				timeout = client.ActionsDiagnosticBudget
+				timeout = client.ActionsDiagnosticCommandBudget()
 			}
 			if tool.name == "wait_for_ci" {
 				timeout = toolCallBudget(tool.name, args)

@@ -15,17 +15,20 @@ import (
 	"strings"
 	"time"
 
+	sqlite3 "modernc.org/sqlite/lib"
+
 	"github.com/benhook1013/FireController/internal/backup"
 	"github.com/benhook1013/FireController/internal/core"
+	"github.com/benhook1013/FireController/internal/inbox"
 	"github.com/benhook1013/FireController/internal/instancehealth"
 )
 
 const installedSchemaVersion = 7
 
 // This is the structural fingerprint of a fresh v7 catalog made by the
-// installed writer at afae585e4. Application data is absent from the fingerprint.
-const installedV7Catalog = "750c3e08763fa354a3280de3a6740caba7a1f73faac68e2c6ac6335325b16137"
-const installedV7Stamps = "f546ca729e460fc891b1f9082fbb09b8cddf8259fee873f09ef491cfa03af1f1"
+// installed writers at 606d0fa9e and 7f00cb8f. Application data is absent from the fingerprint.
+const installedV7Catalog = "4bfdec4ca702358053d42f36c29885dff124f2dbe6c16f1466b3cc346f139f00"
+const installedV7Stamps = "ee267eff4726c4ab8b73c03107c3c63f089f163589ad2736713eacfa6f173cd4"
 
 type catalogObject struct {
 	kind, name, table, ddl string
@@ -36,7 +39,12 @@ type catalogReader interface {
 	QueryRowContext(context.Context, string, ...any) *sql.Row
 }
 
-func upgradeInstalledV7(ctx context.Context, dir string, budget time.Duration, option core.OpenOption) error {
+var errV7CutoverBudget = errors.New("installed v7 cutover budget expired")
+
+func upgradeInstalledV7(ctx context.Context, dir string, budget time.Duration, option core.OpenOption) (resultErr error) {
+	if err := core.CheckPrivateDataDirectory(dir); err != nil {
+		return err
+	}
 	path, err := filepath.Abs(filepath.Join(dir, "firecontroller.sqlite"))
 	if err != nil {
 		return v7Invalid("The installed database path is unavailable.")
@@ -45,25 +53,27 @@ func upgradeInstalledV7(ctx context.Context, dir string, budget time.Duration, o
 	if err != nil || !info.Mode().IsRegular() || runtime.GOOS != "windows" && info.Mode().Perm()&0077 != 0 {
 		return v7Invalid("The installed database file is unavailable or unsafe.")
 	}
-	reader, err := openCutoverDB(path, "ro")
-	if err != nil {
-		return core.NormalizeStorageError(err)
+	version, err := probeCutoverVersion(ctx, path, "ro")
+	var coded interface{ Code() int }
+	if errors.As(err, &coded) && coded.Code() == sqlite3.SQLITE_READONLY_ROLLBACK {
+		// The private-file checks above passed. Let SQLite recover a hot
+		// rollback journal through an existing-file writable connection.
+		// The exclusive transition below still rechecks version and catalog.
+		version, err = probeCutoverVersion(ctx, path, "rw")
 	}
-	var version int
-	err = reader.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version)
-	err = errors.Join(err, reader.Close())
 	if err != nil {
 		return core.NormalizeStorageError(err)
 	}
 	if version != installedSchemaVersion {
 		return nil
 	}
-	ctx, cancel := context.WithTimeout(ctx, budget)
+	parent := ctx
+	ctx, cancel := context.WithTimeoutCause(parent, budget, errV7CutoverBudget)
 	defer cancel()
 
 	staging, err := os.MkdirTemp("", "firecontroller-v7-catalog-")
 	if err != nil {
-		return v7Invalid("The current catalog could not be prepared for the v7 transition.")
+		return core.Fail("storage_unavailable", "The v7 transition catalog template directory could not be created.", 500)
 	}
 	defer os.RemoveAll(staging)
 	template, err := core.Open(ctx, staging, option)
@@ -80,13 +90,26 @@ func upgradeInstalledV7(ctx context.Context, dir string, budget time.Duration, o
 		return core.NormalizeStorageError(err)
 	}
 	defer db.Close()
-	tx, err := db.BeginTx(ctx, nil)
+	conn, err := db.Conn(ctx)
 	if err != nil {
 		return core.NormalizeStorageError(err)
 	}
-	defer tx.Rollback()
-	if err = tx.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); err != nil {
+	defer conn.Close()
+	tx, err := conn.BeginTx(ctx, nil)
+	if err != nil {
 		return core.NormalizeStorageError(err)
+	}
+	var nativeRollback bool
+	defer func() {
+		// ErrTxDone alone cannot confirm rollback; a native SQLite veto can.
+		var rollbackErr error
+		if !nativeRollback {
+			rollbackErr = tx.Rollback()
+		}
+		resultErr = finishV7CutoverError(parent, ctx, resultErr, rollbackErr)
+	}()
+	if err = tx.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); err != nil {
+		return preserveV7CutoverStorageError(err)
 	}
 	if version == core.BaseSchemaVersion {
 		return nil
@@ -96,14 +119,14 @@ func upgradeInstalledV7(ctx context.Context, dir string, budget time.Duration, o
 	}
 	source, err := readCutoverCatalog(ctx, tx)
 	if err != nil {
-		return core.NormalizeStorageError(err)
+		return preserveV7CutoverStorageError(err)
 	}
 	if cutoverCatalogFingerprint(source) != installedV7Catalog {
 		return v7Invalid("The installed database does not match the supported v7 catalog.")
 	}
 	stamps, err := readCutoverStamps(ctx, tx)
 	if err != nil {
-		return core.NormalizeStorageError(err)
+		return preserveV7CutoverStorageError(err)
 	}
 	if cutoverStampFingerprint(stamps) != installedV7Stamps {
 		return v7Invalid("The installed database does not have the supported v7 domain stamps.")
@@ -114,33 +137,92 @@ func upgradeInstalledV7(ctx context.Context, dir string, budget time.Duration, o
 	if err = validateV7HostedReservations(ctx, tx); err != nil {
 		return err
 	}
+	if err = validateV7InboxReports(ctx, tx); err != nil {
+		return err
+	}
 	target, err := readCutoverCatalog(ctx, template.DB())
 	if err != nil {
-		return core.NormalizeStorageError(err)
+		return preserveV7CutoverStorageError(err)
 	}
 	if err = applyV7Catalog(ctx, tx, template.DB(), source, target); err != nil {
-		return core.NormalizeStorageError(err)
+		return preserveV7CutoverStorageError(err)
 	}
 	if err = instancehealth.BackfillInstalledV7ReportIdentity(ctx, tx); err != nil {
 		return err
 	}
 	if err = prepareV7RetainedData(ctx, tx, template.DB()); err != nil {
-		return core.NormalizeStorageError(err)
+		return preserveV7CutoverStorageError(err)
 	}
 	var violation bool
 	if err = tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM pragma_foreign_key_check)").Scan(&violation); err != nil {
-		return core.NormalizeStorageError(err)
+		return preserveV7CutoverStorageError(err)
 	}
 	if violation {
 		return v7Invalid("The transitioned catalog contains invalid retained relationships.")
 	}
 	if _, err = tx.ExecContext(ctx, fmt.Sprintf("PRAGMA user_version=%d", core.BaseSchemaVersion)); err != nil {
-		return core.NormalizeStorageError(err)
+		return preserveV7CutoverStorageError(err)
 	}
 	if err = backup.ValidateInstalledV7Destination(ctx, tx); err != nil {
+		if ctx.Err() != nil && v7CutoverBackupInterrupted(err) {
+			return core.NormalizeStorageError(ctx.Err())
+		}
 		return err
 	}
-	return core.NormalizeStorageError(tx.Commit())
+	nativeRollback, err = core.CommitSchemaTransaction(ctx, conn, tx)
+	if errors.Is(err, context.DeadlineExceeded) {
+		return err // Pin the SQLite deadline decision even before the timer publishes its cause.
+	}
+	return preserveV7CutoverStorageError(err)
+}
+
+func preserveV7CutoverStorageError(err error) error {
+	if errors.Is(err, sql.ErrTxDone) {
+		return err
+	}
+	return core.NormalizeStorageError(err)
+}
+
+func finishV7CutoverError(parent, ctx context.Context, resultErr, rollbackErr error) error {
+	if !v7OwnCutoverDeadline(parent, ctx, resultErr) || !v7CutoverDeadlineError(resultErr) {
+		if errors.Is(resultErr, sql.ErrTxDone) || errors.Is(resultErr, context.DeadlineExceeded) {
+			return core.NormalizeStorageError(resultErr)
+		}
+		return resultErr
+	}
+	message := "The installed v7 cutover exceeded its schema deadline and was rolled back. Investigate before restarting."
+	if rollbackErr != nil {
+		message = "The installed v7 cutover exceeded its schema deadline and rollback could not be confirmed. Investigate before restarting."
+	}
+	return core.Fail("schema_migration_timeout", message, 500)
+}
+
+func v7OwnCutoverDeadline(parent, ctx context.Context, err error) bool {
+	if parent.Err() != nil {
+		return false
+	}
+	if errors.Is(context.Cause(ctx), errV7CutoverBudget) {
+		return true
+	}
+	// A guard may observe the absolute deadline before Go's timer signals it.
+	// If the effective deadline belongs to the parent, retain that distinction.
+	if !errors.Is(err, context.DeadlineExceeded) || ctx.Err() != nil {
+		return false
+	}
+	deadline, ok := ctx.Deadline()
+	pdeadline, parentHasDeadline := parent.Deadline()
+	return ok && (!parentHasDeadline || deadline.Before(pdeadline)) && !time.Now().Before(deadline)
+}
+
+func v7CutoverBackupInterrupted(err error) bool {
+	var failure *core.Error
+	return errors.As(err, &failure) && failure.Code == "backup_unavailable"
+}
+
+func v7CutoverDeadlineError(err error) bool {
+	var failure *core.Error
+	return errors.Is(err, context.DeadlineExceeded) || errors.Is(err, sql.ErrTxDone) ||
+		errors.As(err, &failure) && failure.Code == "overloaded"
 }
 
 func validateV7OAuthDigests(ctx context.Context, tx *sql.Tx) error {
@@ -180,7 +262,32 @@ func validateV7HostedReservations(ctx context.Context, tx *sql.Tx) error {
 	return nil
 }
 
+// The destination writer uses the report workflow. Keep the installed columns
+// but refuse a source whose question workflow would require a newer writer.
+func validateV7InboxReports(ctx context.Context, tx *sql.Tx) error {
+	questions, err := inbox.HasNonReportMessages(ctx, tx)
+	if err != nil {
+		return core.NormalizeStorageError(err)
+	}
+	if questions {
+		return v7Invalid("The installed database contains Inbox questions that this service cannot preserve operationally.")
+	}
+	return nil
+}
+
 func v7Invalid(message string) error { return core.Fail("schema_unsupported", message, 500) }
+
+// probeCutoverVersion leaves driver errors intact so the caller can distinguish
+// SQLite's exact hot-journal refusal from a generic read-only or storage error.
+func probeCutoverVersion(ctx context.Context, path, mode string) (int, error) {
+	db, err := openCutoverDB(path, mode)
+	if err != nil {
+		return 0, err
+	}
+	var version int
+	err = db.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version)
+	return version, errors.Join(err, db.Close())
+}
 
 func openCutoverDB(path, mode string) (*sql.DB, error) {
 	path = filepath.ToSlash(path)

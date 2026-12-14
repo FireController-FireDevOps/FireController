@@ -857,15 +857,19 @@ func (d *findingDecoder) followupOutside(body string, lines []findingLine, start
 }
 
 func (d *findingDecoder) summary(review HostedReview, selected bool) {
-	if !selected && !strings.Contains(review.Body, "cr-comment") && !strings.Contains(review.Body, "Outside diff range comments") && !strings.Contains(review.Body, "Duplicate comments") && !strings.Contains(review.Body, "Additional comments") {
+	// Eligible reviews without a batch marker can still carry findings.
+	// This is only a cheap probe; the architecture parser establishes scope.
+	hasArchitecture := strings.Contains(review.Body, "### Architecture review") ||
+		strings.Contains(review.Body, "actionable-architecture-row")
+	if !selected && !hasArchitecture && !strings.Contains(review.Body, "cr-comment") && !strings.Contains(review.Body, "Outside diff range comments") && !strings.Contains(review.Body, "Duplicate comments") && !strings.Contains(review.Body, "Additional comments") {
 		return
 	}
 	lines, sound := findingLines(review.Body)
 	if !sound {
 		d.fail("summary_format_unsupported")
 	}
-	if selected {
-		rows, header, ok := readArchitectureRows(lines)
+	if selected || hasArchitecture {
+		rows, header, ok := readArchitectureRows(review.Body, lines)
 		if !ok {
 			d.fail("architecture_format_unsupported")
 			return

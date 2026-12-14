@@ -465,6 +465,12 @@ func (e *Engine) advanceGuardedWithWrite(ctx context.Context, project, id string
 			return err
 		}
 		if externalID != "" {
+			if o.Channel == "hosted" && a.ExternalID == "" {
+				at, err = installedLateHostedIssuanceStamp(ctx, tx, o.ID, at)
+				if err != nil {
+					return err
+				}
+			}
 			a.ExternalID = externalID
 		}
 		if a.State == "posting" && state == "active" && a.ExternalID == "" {

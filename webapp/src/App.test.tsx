@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { ApiError } from './api';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { MemoryRouter } from 'react-router';
-import { CapturedComparisonRefusal, CapturedComparisonResult, JobOwnerAttribution, projectOptionLabels, restoredWorker, WorkspaceHealthStatus, forwardTerminalHealthFailure } from './App';
+import { ArchivedHostedAttemptControl, CapturedComparisonRefusal, CapturedComparisonResult, JobOwnerAttribution, projectOptionLabels, restoredWorker, WorkspaceHealthStatus, forwardTerminalHealthFailure } from './App';
 
 describe('health poll session ownership', () => {
   it('forwards an authoritative terminal failure only to the active owner', () => {
@@ -39,9 +39,16 @@ describe('captured comparison refusal presentation', () => {
 });
 
 
-const assessmentContext = vi.hoisted(() => ({ data: {} as Record<string, unknown> }));
-vi.mock('@tanstack/react-query', async importOriginal => ({ ...await importOriginal<object>(), useQuery: () => ({ data: assessmentContext.data, isPending: false }) }));
-vi.mock('./workspace', async importOriginal => ({ ...await importOriginal<object>(), useWorkspace: () => ({ session: {}, key: ['test'] }), ReadState: ({ children }: { children: React.ReactNode }) => <>{children}</> }));
+const assessmentContext = vi.hoisted(() => ({
+  data: {} as Record<string, unknown>,
+  diagnostic: vi.fn(),
+  query: vi.fn(),
+}));
+vi.mock('@tanstack/react-query', async importOriginal => ({ ...await importOriginal<object>(), useQuery: (options: unknown) => {
+  assessmentContext.query(options);
+  return { data: assessmentContext.data, isPending: false };
+} }));
+vi.mock('./workspace', async importOriginal => ({ ...await importOriginal<object>(), useWorkspace: () => ({ session: { api: { hostedAttemptDiagnostic: assessmentContext.diagnostic }, controller: new AbortController() }, key: ['test'] }), ReadState: ({ children }: { children: React.ReactNode }) => <>{children}</> }));
 describe('carried captured assessment presentation', () => {
   it.each([false, true])('shows carried holds and configured round completion %s', complete => {
     assessmentContext.data = { state: 'held', source_obligations_pending: 2, incoming_routes_pending: 1, policy_revision: 1, anchor: { pull_number: 7 }, channels: [{ channel: 'hosted', covered: true, pending: false, rounds_configured: true, rounds_complete: complete }] };
@@ -154,5 +161,48 @@ describe('workspace health status', () => {
     expect(incoming).toContain(region + '1 instance health issue is open (critical)</p>');
     expect(incoming).toContain('<details');
     expect(incoming).not.toContain('temporarily unavailable');
+  });
+});
+
+describe('retained Hosted attempt diagnostics', () => {
+  const head = 'a'.repeat(40);
+  const attemptId = `review_attempt_${'1'.repeat(32)}`;
+  const attempt = {
+    source: 'native-executor', source_attempt_id: attemptId, channel: 'hosted', head_sha: head,
+    state: 'cancelled', started_at: '', finished_at: '', duration_seconds: null,
+    source_run_id: '', trigger_id: '', provider_review_id: '',
+  } as const;
+  it('does not query a closed diagnostic or offer control on imported and non-Hosted rows', () => {
+    assessmentContext.query.mockClear();
+    const props = { number: 192, snapshot: 'historical-snapshot', observedHead: head, selected: false, onSelect: vi.fn() };
+    expect(renderToStaticMarkup(<ArchivedHostedAttemptControl {...props} attempt={attempt} />)).toContain('aria-expanded="false"');
+    expect(renderToStaticMarkup(<ArchivedHostedAttemptControl {...props} selected attempt={{...attempt, source: 'imported'}} />)).toBe('');
+    expect(renderToStaticMarkup(<ArchivedHostedAttemptControl {...props} selected attempt={{...attempt, channel: 'cli'}} />)).toBe('');
+    expect(renderToStaticMarkup(<ArchivedHostedAttemptControl {...props} selected attempt={{...attempt, head_sha: ''}} />)).toBe('');
+    expect(assessmentContext.query).not.toHaveBeenCalled();
+  });
+  it('does not label same-head or unknown-head attempts as different', () => {
+    const props = { number: 192, snapshot: 'historical-snapshot', attempt, selected: false, onSelect: vi.fn() };
+    for (const observedHead of [head, '']) {
+      expect(renderToStaticMarkup(<ArchivedHostedAttemptControl {...props} observedHead={observedHead} />))
+        .not.toContain('Different observed head');
+    }
+  });
+  it('loads the selected historical head and labels abandonment without assuming provider stop', async () => {
+    assessmentContext.query.mockClear();
+    assessmentContext.diagnostic.mockClear();
+    assessmentContext.data = { attempt_id: attemptId, pull_number: 192, head_sha: head, state: 'abandoned_locally' };
+    const html = renderToStaticMarkup(<ArchivedHostedAttemptControl number={192} snapshot="historical-snapshot" observedHead={'b'.repeat(40)} attempt={attempt} selected onSelect={vi.fn()} />);
+    expect(html).toContain('Different observed head');
+    expect(html).toContain('Abandoned locally');
+    expect(html).toContain('current status is unknown');
+    expect(assessmentContext.query).toHaveBeenCalledOnce();
+    const [options] = assessmentContext.query.mock.calls[0];
+    expect(options).toMatchObject({
+      queryKey: ['test', 'reviews', 'historical-snapshot', 'pull', 192, 'archived-hosted-observation', attemptId, head],
+      retry: false, refetchOnWindowFocus: false, refetchOnReconnect: false,
+    });
+    await options.queryFn({ signal: new AbortController().signal });
+    expect(assessmentContext.diagnostic).toHaveBeenCalledExactlyOnceWith(192, attemptId, head, expect.any(AbortSignal));
   });
 });

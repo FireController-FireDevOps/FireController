@@ -1,0 +1,86 @@
+package instancehealth
+
+import (
+	"context"
+	"testing"
+	"time"
+
+	"github.com/benhook1013/FireController/internal/reviewprovider"
+)
+
+type boundedSweepReader struct {
+	BranchCIReader
+	revision int64
+	runs     map[int64]reviewprovider.ActionsHeadRun
+	reads    int
+	stop     context.CancelFunc
+}
+
+func (r *boundedSweepReader) BranchSourceAuthority() (string, int64) {
+	return "synthetic-source", r.revision
+}
+
+func (r *boundedSweepReader) ObserveActionsRunAttempt(_ context.Context, _ string, _, runID, _ int64) (reviewprovider.ActionsRunObservation, error) {
+	r.reads++
+	run := r.runs[runID]
+	if r.stop != nil {
+		r.stop()
+	}
+	return reviewprovider.ActionsRunObservation{Run: run, Jobs: []reviewprovider.ActionsJob{
+		{CheckRunID: runID, HeadSHA: run.HeadSHA, Name: "build", Status: "completed", Conclusion: "success"},
+	}}, nil
+}
+
+func TestBranchAttemptWitnessesContinueExactBoundedSweepAcrossPolls(t *testing.T) {
+	p := &boundedSweepReader{revision: 1, runs: make(map[int64]reviewprovider.ActionsHeadRun)}
+	for i := int64(1); i <= 3; i++ {
+		p.runs[i] = reviewprovider.ActionsHeadRun{
+			ID: i, CheckSuiteID: i, WorkflowID: i, RunNumber: 1, RunAttempt: 2, RepositoryID: 5,
+			Repository: "example/repo", HeadSHA: "head", HeadBranch: "develop", Event: "push", Status: "completed", Conclusion: "success", UpdatedAt: time.Date(2026, 12, 14, 13, 0, 0, 0, time.UTC),
+		}
+	}
+	m := &Monitor{}
+	check := func(want bool) {
+		t.Helper()
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		p.stop = cancel // only the first missing exact read fits this poll
+		workflows := make(map[int64]reviewprovider.ActionsHeadRun)
+		for _, run := range p.runs {
+			workflows[run.CheckSuiteID] = run
+		}
+		get, keep := m.branchAttemptWitnesses(p, "project/develop", "example/repo")
+		got, complete := qualifyBranchRerunsWithWitnesses(ctx, p, reviewprovider.CIResultInventory{}, workflows, get, keep)
+		if complete != want || want && len(got.Checks) != 3 {
+			t.Fatalf("complete=%t, checks=%d, want complete=%t", complete, len(got.Checks), want)
+		}
+	}
+	check(false)
+	check(false)
+	check(true)
+	check(true)
+	if p.reads != 3 {
+		t.Fatalf("exact reads=%d, want one per unchanged attempt", p.reads)
+	}
+	// Same SHA and same attempt ordinal are insufficient if inventory moved.
+	run := p.runs[1]
+	run.UpdatedAt = run.UpdatedAt.Add(time.Second)
+	p.runs[1] = run
+	check(true)
+	if p.reads != 4 {
+		t.Fatalf("moved attempt did not require fresh jobs: reads=%d", p.reads)
+	}
+	p.revision++
+	check(false)
+	if p.reads != 5 {
+		t.Fatalf("source revision change did not reset acquisition: reads=%d", p.reads)
+	}
+	for k, entry := range m.branchWitnesses.values {
+		entry.recorded = time.Now().Add(-branchWitnessTTL)
+		m.branchWitnesses.values[k] = entry
+	}
+	check(false)
+	if p.reads != 6 {
+		t.Fatalf("expired witnesses were reused: reads=%d", p.reads)
+	}
+}

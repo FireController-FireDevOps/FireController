@@ -211,8 +211,18 @@ func TestInstalledV7TopologyBackfillsQueueOnlyChanges(t *testing.T) {
 	if _, err := tx.ExecContext(t.Context(), "DELETE FROM review_topology_claims WHERE project_id=?", f.project); err != nil {
 		t.Fatal(err)
 	}
+	var tempPagesBefore, tempPagesAfter int64
+	if err := tx.QueryRowContext(t.Context(), "PRAGMA temp.page_count").Scan(&tempPagesBefore); err != nil {
+		t.Fatal(err)
+	}
 	if err := backfillReviewTopology(t.Context(), tx); err != nil {
 		t.Fatal(err)
+	}
+	if err := tx.QueryRowContext(t.Context(), "PRAGMA temp.page_count").Scan(&tempPagesAfter); err != nil {
+		t.Fatal(err)
+	}
+	if tempPagesAfter != tempPagesBefore {
+		t.Fatalf("topology scratch grew SQLite TEMP from %d to %d pages", tempPagesBefore, tempPagesAfter)
 	}
 	if err := ValidateReviewTopologyHistory(t.Context(), tx); err != nil {
 		t.Fatal(err)
@@ -453,7 +463,7 @@ func TestReviewTopologyHistoryIndexedVersionMembership(t *testing.T) {
 		t.Fatal("current topology failed to reopen at its committed floor", err)
 	}
 
-	rows, err := f.store.DB().QueryContext(t.Context(), "EXPLAIN QUERY PLAN "+reviewTopologyHistoryEdgesSQL)
+	rows, err := f.store.DB().QueryContext(t.Context(), "EXPLAIN QUERY PLAN "+reviewTopologyHistoryEdgesSQL, f.project)
 	if err != nil {
 		t.Fatal(err)
 	}
