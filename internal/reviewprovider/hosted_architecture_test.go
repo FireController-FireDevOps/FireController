@@ -87,6 +87,10 @@ func TestHostedArchitectureInExtraEligibleReviewCannotDisappear(t *testing.T) {
 		complete bool
 	}{
 		{"exact top-level row", extraBody, 2, true},
+		{"details implicitly closes terminal child paragraph", "<details>\n<p>Example\n" + extraBody + "\n</details>\n\n" + extraBody, 2, true},
+		{"mismatched close cannot pop paragraph or details", "<details>\n<p>Example\n</div>\n</unknown>\n" + extraBody, 1, false},
+		{"details cannot skip a required inner close", "<details>\n<div>\n<p>Example\n</details>\n" + extraBody, 1, true},
+		{"outer details stays open when inner details closes", "<details>\n<details>\n<p>Example\n</details>\n" + extraBody, 1, false},
 		{"top-level row after prose closes block", "<p>Intro\ncontinued</p>\n\n" + extraBody, 2, true},
 		{"mismatched suffix leaves prompt open", "<details>Intro\ncontinued</p>\n\n" + extraBody + "\n</details>", 1, true},
 		{"inner suffix leaves outer prompt open", "<details><p>Intro\ncontinued</p>\n\n" + extraBody + "\n</details>", 1, true},
