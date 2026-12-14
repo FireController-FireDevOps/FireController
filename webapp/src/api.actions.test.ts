@@ -133,6 +133,13 @@ describe('verified browser action capabilities', () => {
 describe('finite explicit cookie actions', () => {
   it('binds worker, project, session, instance and original key without bearer or spoofed Origin', async () => {
     const api = await connected();
+    const appearance = {
+      ...config,
+      name: 'Renamed',
+      review_groups: [{ title: 'Checkpoint', pull_numbers: [135] }],
+      worker_order: ['worker_two', 'worker_one'],
+      suggested_max_pr_files: 75,
+    };
     let writes = 0;
     vi.stubGlobal(
       'fetch',
@@ -154,7 +161,7 @@ describe('finite explicit cookie actions', () => {
         const body = JSON.parse(String(init.body));
         if (url.pathname.endsWith('/presentation')) {
           expect(init.method).toBe('PUT');
-          expect(body).toEqual({ expected_revision: 3, presentation: config });
+          expect(body).toEqual({ expected_revision: 3, presentation: appearance });
           return json({ project_id: project.id, revision: 4, outcome: 'updated' });
         }
         expect(init.method).toBe('POST');
@@ -179,7 +186,7 @@ describe('finite explicit cookie actions', () => {
     );
     await api.markMessageSeen('worker_one', 'msg_one', 'key-2');
     await api.acknowledgeMessage('worker_one', 'msg_one', 'key-3');
-    await api.replacePresentation('worker_one', config, 3, 'key-4');
+    await api.replacePresentation('worker_one', appearance, 3, 'key-4');
     expect(writes).toBe(4);
   });
   it('rejects invalid action arguments before connecting or fetching', async () => {

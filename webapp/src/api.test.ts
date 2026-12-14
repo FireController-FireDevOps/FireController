@@ -1337,6 +1337,7 @@ describe('Api binding and bounded reads', () => {
     for (const detail of [
       job,
       { ...job, blockers: [{ id: 'blocker_one', kind: 'job', job_id: 'job_alpha' }], quiet_timeout_seconds: 3600 },
+      { ...job, blockers: [{ id: 'blocker_retained', kind: 'job', job_id: 'legacy.job' }] },
     ]) {
       vi.stubGlobal(
         'fetch',
