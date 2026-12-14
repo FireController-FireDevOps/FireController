@@ -28,6 +28,16 @@ const InboxContactNoticeTableSQL = `CREATE TABLE inbox_contact_notices (
 
 const InboxContactActiveBranchIndexSQL = `CREATE INDEX inbox_contact_active_branch ON inbox_contact_notices(project_id,branch) WHERE kind='branch_red' AND inactive=0`
 
+const (
+	inboxMessageKindColumn   = `kind TEXT NOT NULL DEFAULT 'report'`
+	inboxQuestionStateColumn = `question_state TEXT NOT NULL DEFAULT ''`
+	inboxCloseReasonColumn   = `close_reason TEXT NOT NULL DEFAULT '' CHECK((kind='report' AND question_state='' AND close_reason='') OR
+       (kind='question' AND origin_kind='worker' AND ((question_state IN ('open','answered') AND close_reason='') OR
+        (question_state='closed' AND length(CAST(close_reason AS BLOB)) BETWEEN 1 AND 512 AND trim(close_reason)<>''))))`
+	InboxSenderUnacknowledgedWhere    = `origin_kind='worker' AND (outbox_state<2 OR (outbox_state=2 AND kind='question'))`
+	InboxSenderUnacknowledgedIndexSQL = `CREATE INDEX inbox_sender_unacknowledged_page ON inbox_messages(project_id,sender_worker_id,sequence) WHERE ` + InboxSenderUnacknowledgedWhere
+)
+
 const instanceHealthIssuesTable = `CREATE TABLE instance_health_issues (id TEXT PRIMARY KEY,kind TEXT NOT NULL CHECK(kind IN ('backup_local','backup_offsite','unclean_restart','stuck_review_operation','disk_low','memory_high','restore_proof','wake_failed','wake_stuck','controller_fault','review_blocked','branch_ci_failed','job_blocked','job_quiet','worker_startup_missing','deploy_wait')),subject TEXT NOT NULL CHECK(length(CAST(subject AS BLOB))<=160),severity TEXT NOT NULL CHECK(severity IN ('warning','critical')),state TEXT NOT NULL CHECK(state IN ('open','resolved')),first_seen_at TEXT NOT NULL,last_seen_at TEXT NOT NULL,occurrences INTEGER NOT NULL CHECK(occurrences>=1),detail TEXT NOT NULL CHECK(length(CAST(detail AS BLOB))<=400),resolved_at TEXT NOT NULL,resolution_note TEXT NOT NULL CHECK(length(CAST(resolution_note AS BLOB))<=400),notified_at TEXT NOT NULL,reminders INTEGER NOT NULL CHECK(reminders BETWEEN 0 AND 3),last_reminder_at TEXT NOT NULL,last_push_at TEXT NOT NULL,clear_pushed_at TEXT NOT NULL,project_id TEXT NOT NULL DEFAULT '',recipient TEXT NOT NULL DEFAULT '',escalated_at TEXT NOT NULL DEFAULT '',excluded_worker TEXT NOT NULL DEFAULT '',CHECK((state='open')=(resolved_at='')),CHECK((project_id='')=(recipient='')))`
 
 const jobCreatorEventIndex = `CREATE INDEX job_creator_event ON events(project_id,resource_id) WHERE event_type='job.created' AND revision=1`
@@ -469,16 +479,10 @@ var baselineSchema = []string{
  conversation_id TEXT NOT NULL,
  sender_worker_id TEXT,
  origin_kind TEXT NOT NULL DEFAULT 'worker' CHECK((origin_kind='worker' AND sender_worker_id IS NOT NULL) OR (origin_kind='controller' AND sender_worker_id IS NULL AND reply_to_message_id IS NULL)),
- kind TEXT NOT NULL DEFAULT 'report',
- question_state TEXT NOT NULL DEFAULT '',
- close_reason TEXT NOT NULL DEFAULT '',
  recipient_worker_id TEXT NOT NULL,
  reply_to_message_id TEXT,
  body TEXT NOT NULL CHECK(length(CAST(body AS BLOB)) BETWEEN 1 AND 16384),
- created_at TEXT NOT NULL, outbox_state INTEGER NOT NULL DEFAULT 0 CHECK(outbox_state BETWEEN 0 AND 3),
- CHECK((kind='report' AND question_state='' AND close_reason='') OR
-       (kind='question' AND origin_kind='worker' AND ((question_state IN ('open','answered') AND close_reason='') OR
-        (question_state='closed' AND length(CAST(close_reason AS BLOB)) BETWEEN 1 AND 512 AND trim(close_reason)<>'')))),
+ created_at TEXT NOT NULL, outbox_state INTEGER NOT NULL DEFAULT 0 CHECK(outbox_state BETWEEN 0 AND 3), ` + inboxMessageKindColumn + `, ` + inboxQuestionStateColumn + `, ` + inboxCloseReasonColumn + `,
  UNIQUE(project_id,id),
  FOREIGN KEY(project_id,conversation_id) REFERENCES inbox_conversations(project_id,id),
  FOREIGN KEY(project_id,sender_worker_id) REFERENCES workers(project_id,id),
@@ -1036,7 +1040,7 @@ var baselineSchema = []string{
 	`CREATE INDEX inbox_conversation_page ON inbox_messages(project_id,conversation_id,sequence)`,
 	`CREATE INDEX inbox_sender_page ON inbox_messages(project_id,sender_worker_id,sequence)`,
 	`CREATE INDEX inbox_sender_unread_page ON inbox_messages(project_id,sender_worker_id,sequence) WHERE origin_kind='worker' AND outbox_state<2`,
-	`CREATE INDEX inbox_sender_unacknowledged_page ON inbox_messages(project_id,sender_worker_id,sequence) WHERE origin_kind='worker' AND (outbox_state<2 OR (outbox_state=2 AND kind='question'))`,
+	InboxSenderUnacknowledgedIndexSQL,
 	`CREATE INDEX inbox_conversation_roots ON inbox_messages(project_id,conversation_id) WHERE reply_to_message_id IS NULL`,
 	`CREATE INDEX inbox_recipient_worker_page ON inbox_messages(project_id,recipient_worker_id,sequence) WHERE origin_kind='worker'`,
 	`CREATE INDEX inbox_attention_observed_snapshot ON events(project_id,resource_id,revision) WHERE event_type='review.observed'`,
@@ -1330,6 +1334,16 @@ var baselineDomainVersions = map[string]int{
 	"review_source_retries":             2,
 	"reviews":                           14,
 	"worker_retirements":                1,
+}
+
+// InboxMessageKindStep upgrades inbox v8 to v9. Existing messages take report
+// defaults. The additions leave message IDs, reply links and receipts intact.
+var InboxMessageKindStep = []string{
+	`ALTER TABLE inbox_messages ADD COLUMN ` + inboxMessageKindColumn,
+	`ALTER TABLE inbox_messages ADD COLUMN ` + inboxQuestionStateColumn,
+	`ALTER TABLE inbox_messages ADD COLUMN ` + inboxCloseReasonColumn,
+	`DROP INDEX inbox_sender_unacknowledged_page`,
+	InboxSenderUnacknowledgedIndexSQL,
 }
 
 // InstanceHealthJobBlockerStep upgrades the live instance_health 5 to 6

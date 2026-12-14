@@ -8,9 +8,9 @@ import (
 
 const (
 	outboxUnreadWhere            = "origin_kind='worker' AND outbox_state<2"
-	outboxUnacknowledgedWhere    = "origin_kind='worker' AND (outbox_state<2 OR (outbox_state=2 AND kind='question'))"
+	outboxUnacknowledgedWhere    = core.InboxSenderUnacknowledgedWhere
 	outboxUnreadIndexSQL         = "CREATE INDEX inbox_sender_unread_page ON inbox_messages(project_id,sender_worker_id,sequence) WHERE " + outboxUnreadWhere
-	outboxUnacknowledgedIndexSQL = "CREATE INDEX inbox_sender_unacknowledged_page ON inbox_messages(project_id,sender_worker_id,sequence) WHERE " + outboxUnacknowledgedWhere
+	outboxUnacknowledgedIndexSQL = core.InboxSenderUnacknowledgedIndexSQL
 	outboxRefreshNew             = "UPDATE inbox_messages SET outbox_state=CASE WHEN NEW.acknowledged=1 THEN 3 WHEN NEW.seen=1 THEN 2 ELSE 1 END WHERE project_id=NEW.project_id AND id=NEW.message_id AND recipient_worker_id=NEW.worker_id;"
 	outboxClearOld               = "UPDATE inbox_messages SET outbox_state=0 WHERE project_id=OLD.project_id AND id=OLD.message_id AND recipient_worker_id=OLD.worker_id"
 	outboxInsertTriggerSQL       = "CREATE TRIGGER inbox_outbox_receipt_insert AFTER INSERT ON inbox_recipient_state BEGIN " + outboxRefreshNew + " END"
@@ -20,7 +20,7 @@ const (
 )
 
 func EnsureSchema(ctx context.Context, store *core.Store) error {
-	err := store.EnsureSchema(ctx, "inbox")
+	err := store.EnsureSchema(ctx, "inbox", core.InboxMessageKindStep)
 	if err != nil {
 		return err
 	}

@@ -55,18 +55,40 @@ func TestMigrateWakeSchemasMatchesBackupSource(t *testing.T) {
 	}
 	defer db.Close()
 	if _, err := db.Exec(`ALTER TABLE connector_event_subscriptions DROP COLUMN last_reminder_at;
-		UPDATE metadata SET value='1' WHERE key='schema:connector_events'`); err != nil {
+		UPDATE metadata SET value='1' WHERE key='schema:connector_events';
+		DROP INDEX inbox_sender_unacknowledged_page;
+		ALTER TABLE inbox_messages DROP COLUMN close_reason;
+		ALTER TABLE inbox_messages DROP COLUMN question_state;
+		ALTER TABLE inbox_messages DROP COLUMN kind;
+		CREATE INDEX inbox_sender_unacknowledged_page ON inbox_messages(project_id,sender_worker_id,sequence)
+		WHERE origin_kind='worker' AND outbox_state<3;
+		UPDATE metadata SET value='8' WHERE key='schema:inbox';
+		INSERT INTO projects(id,name,github_repository_id,repository)
+		VALUES('project_fixture','Fixture',1,'example/fixture');
+		INSERT INTO workers(project_id,id,name)
+		VALUES('project_fixture','worker_author','Author'),('project_fixture','worker_reader','Reader');
+		INSERT INTO inbox_conversations(project_id,id,root_message_id)
+		VALUES('project_fixture','conversation_fixture','message_root');
+		INSERT INTO inbox_messages(project_id,id,conversation_id,sender_worker_id,recipient_worker_id,reply_to_message_id,body,created_at)
+		VALUES('project_fixture','message_root','conversation_fixture','worker_author','worker_reader',NULL,'Original','2026-12-13T00:00:00Z'),
+		      ('project_fixture','message_reply','conversation_fixture','worker_reader','worker_author','message_root','Reply','2026-12-13T00:01:00Z');
+		INSERT INTO inbox_recipient_state(project_id,message_id,worker_id,seen,acknowledged,revision)
+		VALUES('project_fixture','message_root','worker_reader',1,1,3),
+		      ('project_fixture','message_reply','worker_author',0,0,1)`); err != nil {
 		t.Fatal(err)
 	}
 	migrate()
-
-	// Inbox v9 is baseline-only. Rehearsal must reject an older inbox schema.
-	if _, err := db.Exec(`UPDATE metadata SET value='8' WHERE key='schema:inbox'`); err != nil {
-		t.Fatal(err)
-	}
-	var stdout, stderr bytes.Buffer
-	if code := run(t.Context(), []string{"migrate", "--data-dir", dir, "--validate-source"}, &stdout, &stderr); code != 3 || !strings.Contains(stderr.String(), `"code":"schema_unsupported"`) {
-		t.Fatalf("older inbox schema: code %d diagnostics %s", code, stderr.String())
+	migrate()
+	var version string
+	var preserved int
+	if err := db.QueryRow(`SELECT
+		(SELECT value FROM metadata WHERE key='schema:inbox'),
+		(SELECT count(*) FROM inbox_messages m JOIN inbox_recipient_state s
+		 ON s.project_id=m.project_id AND s.message_id=m.id AND s.worker_id=m.recipient_worker_id
+		 WHERE m.kind='report' AND m.question_state='' AND m.close_reason='' AND
+		 ((m.id='message_root' AND m.body='Original' AND m.reply_to_message_id IS NULL AND m.outbox_state=3 AND s.seen=1 AND s.acknowledged=1 AND s.revision=3) OR
+		  (m.id='message_reply' AND m.body='Reply' AND m.reply_to_message_id='message_root' AND m.outbox_state=1 AND s.seen=0 AND s.acknowledged=0 AND s.revision=1)))`).Scan(&version, &preserved); err != nil || version != "9" || preserved != 2 {
+		t.Fatalf("upgraded inbox v%s preserved %d reports with receipts: %v", version, preserved, err)
 	}
 }
 
