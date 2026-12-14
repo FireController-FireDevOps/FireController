@@ -75,3 +75,41 @@ func TestHostedArchitecturePromptExamplesAreNotAuthoritative(t *testing.T) {
 		}
 	}
 }
+
+func TestHostedArchitectureInExtraEligibleReviewCannotDisappear(t *testing.T) {
+	primaryBody := strings.Join([]string{"### Architecture review (1)", architectureStart, architectureFixtureBadge, architectureEnd}, "\n")
+	extraBody := strings.Replace(primaryBody, "settings example", "queue example", 1)
+	primary := HostedReview{ID: 7, Body: primaryBody}
+	for _, tc := range []struct {
+		name     string
+		body     string
+		want     int
+		complete bool
+	}{
+		{"exact top-level row", extraBody, 2, true},
+		{"wrong row count", strings.Replace(extraBody, "review (1)", "review (2)", 1), 1, false},
+		{"missing end", strings.Replace(extraBody, architectureEnd, "", 1), 1, false},
+		{"unrecognizable severity", strings.Replace(extraBody, "Minor", "Other", 1), 1, false},
+		{"orphan row", strings.TrimPrefix(extraBody, "### Architecture review (1)\n"), 1, false},
+		{"nested prompt example", "<details>\n<summary>🤖 Prompt to fix review comments</summary>\n\n" + extraBody + "\n\n</details>", 1, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			extra := HostedReview{ID: 8, Body: tc.body}
+			p := HostedPublication{
+				State: "attributed", Batches: []HostedReview{primary},
+				EligibleReviews: []HostedReview{primary, extra},
+			}
+			got := decodeHostedFindings(p)
+			if got.Complete != tc.complete || len(got.Findings) != tc.want || publicationSummaryOnly(p) != tc.complete {
+				t.Fatalf("unexpected inventory: %+v", got)
+			}
+			if tc.want == 2 {
+				f := got.Findings[1]
+				if f.Kind != architectureKind || f.ReviewID != extra.ID || f.SourceKey != "hosted-review:8:architecture:"+f.Fingerprint ||
+					!strings.Contains(f.Detail, "queue example") {
+					t.Fatalf("extra finding lost review identity: %+v", f)
+				}
+			}
+		})
+	}
+}
