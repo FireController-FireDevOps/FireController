@@ -328,6 +328,33 @@ func TestHostedSchedulerProviderBackoffCapsAndHonorsRetryAfter(t *testing.T) {
 	schedulerDone(t, done, false)
 }
 
+type hostedDispatchActivityProvider struct {
+	*driverHostedProvider
+	originalChecks int
+}
+
+func (p *hostedDispatchActivityProvider) ObserveHostedActivity(ctx context.Context, repo, head string, selector reviewprovider.HostedActivitySelector) (reviewprovider.HostedActivity, error) {
+	if !selector.TriggerAt.IsZero() {
+		p.originalChecks++
+		return reviewprovider.HostedActivity{}, &reviewprovider.Error{Code: "provider_rate_limited", RetryAfterSeconds: 3600}
+	}
+	return p.driverHostedProvider.ObserveHostedActivity(ctx, repo, head, selector)
+}
+
+func TestHostedDispatchLeavesOptionalActivityToRecovery(t *testing.T) {
+	f := newHostedDriverFixture(t)
+	op, attempt := f.prepareHosted(t)
+	f.hosted.capability.Hosted.ProgressMode = "check_run"
+	f.hosted.capability.Hosted.ProgressAppID = 17
+	f.provider.partial = true
+	provider := &hostedDispatchActivityProvider{driverHostedProvider: f.provider}
+	f.hosted.provider = provider
+	result, err := f.hosted.Dispatch(t.Context(), op, attempt, f.callback(t, &attempt))
+	if err != nil || result.State != "uncertain" || f.provider.observations != 1 || f.provider.reviews != 1 || provider.originalChecks != 0 {
+		t.Fatalf("dispatch states or reads changed: result=%+v err=%v observations=%d reviews=%d original checks=%d", result, err, f.provider.observations, f.provider.reviews, provider.originalChecks)
+	}
+}
+
 func TestHostedSchedulerRetainsOptionalActivityRetryFloor(t *testing.T) {
 	f, attempt, provider := schedulerUncertainFixture(t)
 	f.hosted.capability.Hosted.ProgressMode = "check_run"
