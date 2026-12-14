@@ -405,8 +405,19 @@ func TestHistoryCollectionClientCaptureBoundsAndUntrustedFacts(t *testing.T) {
 func TestHistoryCollectionClientRejectsMalformedPageAndAction(t *testing.T) {
 	summary := client.HistoryPageSummary{ID: collectionPageID, Sequence: 1, PassNumber: 1, PullNumber: 47, Resource: "pull", Page: 1, Count: 1, SHA256: strings.Repeat("b", 64), CreatedAt: "2026-10-17T00:00:00Z"}
 	for name, change := range map[string]func(*client.HistoryPageList){
-		"null":           func(v *client.HistoryPageList) { v.Items = nil },
-		"duplicate":      func(v *client.HistoryPageList) { v.Items = append(v.Items, summary) },
+		"null": func(v *client.HistoryPageList) { v.Items = nil },
+		"duplicate": func(v *client.HistoryPageList) {
+			next := summary
+			next.Sequence++
+			next.Resource = "reviews"
+			v.Items = append(v.Items, next)
+		},
+		"non-increasing-sequence": func(v *client.HistoryPageList) {
+			next := summary
+			next.ID = "history_page_1123456789abcdef0123456789abcdef"
+			next.Resource = "reviews"
+			v.Items = append(v.Items, next)
+		},
 		"wrong-pull":     func(v *client.HistoryPageList) { v.Items[0].PullNumber = 0 },
 		"wrong-digest":   func(v *client.HistoryPageList) { v.Items[0].SHA256 = "a" },
 		"pull-count":     func(v *client.HistoryPageList) { v.Items[0].Count = 0 },
@@ -530,6 +541,32 @@ func TestHistoryCollectionClientReportsOrdinaryWaitRefusal(t *testing.T) {
 			details, _ := failure.Details.(map[string]any)
 			if details["reason"] != tc.reason || !strings.Contains(failure.Action, tc.action) {
 				t.Fatal("History wait diagnostic did not explain the bounded recovery")
+			}
+		})
+	}
+}
+
+func TestHistoryCollectionControlRevisionConflictRecommendsCurrentRead(t *testing.T) {
+	for _, action := range []string{"cancel", "resume"} {
+		t.Run(action, func(t *testing.T) {
+			var calls atomic.Int64
+			c := historyClient(t, func(w http.ResponseWriter, r *http.Request) {
+				calls.Add(1)
+				if r.Method != http.MethodPost || r.URL.Path != "/api/v1/projects/project-one/history/collections/"+collectionID+"/"+action {
+					t.Error("stale control unexpectedly caused a follow-up request")
+				}
+				write(w, http.StatusConflict, map[string]any{
+					"error":      map[string]any{"code": "revision_conflict", "message": "Read the current collection.", "details": map[string]any{"current_revision": 7}},
+					"request_id": "request-one",
+				})
+			})
+			_, err := c.ChangeHistoryCollection(t.Context(), collectionID, action, "ordinary-key", 6)
+			var refusal *client.Error
+			if !errors.As(err, &refusal) || refusal.Status != http.StatusConflict || refusal.Code != "revision_conflict" ||
+				refusal.OutcomeUnknown || refusal.RequestID != "request-one" ||
+				refusal.Action != "Read the current state and revision of this collection, then decide whether the action is still appropriate." ||
+				!reflect.DeepEqual(refusal.Details, map[string]any{"current_revision": int64(7)}) || calls.Load() != 1 {
+				t.Fatalf("unexpected stale control result: %+v; calls=%d", refusal, calls.Load())
 			}
 		})
 	}

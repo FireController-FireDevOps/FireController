@@ -145,6 +145,9 @@ func recoverInterrupted(ctx context.Context, tx *sql.Tx) error {
 		if err != nil {
 			return err
 		}
+		if !collectionRevisionHasHeadroom(r.Revision, "queued") {
+			return storageError()
+		}
 		result, err := tx.ExecContext(ctx, `UPDATE history_collections SET state='queued',revision=revision+1,position_json=json_set(position_json,'$.page',1),pass_number=pass_number+1,reason='',updated_at=? WHERE project_id=? AND id=? AND revision=? AND (state='running' OR (state='queued' AND json_extract(position_json,'$.page')>1))`, stamp(), r.ProjectID, r.ID, r.Revision)
 		if err != nil {
 			return err
@@ -206,6 +209,9 @@ func (e *Engine) binding(ctx context.Context, tx *sql.Tx, r retainedOperation) (
 }
 
 func transition(ctx context.Context, tx *sql.Tx, r retainedOperation, state, reason string) error {
+	if !collectionRevisionHasHeadroom(r.Revision, state) {
+		return storageError()
+	}
 	result, err := tx.ExecContext(ctx, `UPDATE history_collections SET state=?,reason=?,revision=revision+1,updated_at=? WHERE project_id=? AND id=? AND state=? AND revision=?`, state, reason, stamp(), r.ProjectID, r.ID, r.State, r.Revision)
 	if err != nil {
 		return err
@@ -302,10 +308,16 @@ func (e *Engine) advance(ctx context.Context) (bool, error) {
 	if activeCtx.Err() != nil {
 		return true, nil
 	}
-	body, _ := json.Marshal(capture)
-	ids, identityErr := captureIdentities(capture)
+	var body []byte
+	var ids []string
 	if readErr == nil {
-		readErr = identityErr
+		var encodeErr error
+		body, encodeErr = json.Marshal(capture)
+		if encodeErr != nil || len(body) > maxCaptureBytes {
+			readErr = core.Fail("collection_source_invalid", "The encoded collection capture is invalid or too large.", 502)
+		} else {
+			ids, readErr = captureIdentities(capture)
+		}
 	}
 	// Retry local writer contention with the already captured response. This
 	// never repeats a provider GET merely because SQLite is temporarily busy.
@@ -404,6 +416,13 @@ func commitCapture(ctx context.Context, tx *sql.Tx, r retainedOperation, c Captu
 		if exists {
 			return transition(ctx, tx, r, "paused", "source_changed")
 		}
+	}
+	nextState := "completed"
+	if c.Next != nil {
+		nextState = "queued"
+	}
+	if !collectionRevisionHasHeadroom(r.Revision, nextState) {
+		return storageError()
 	}
 	pageID, at := core.NewID("history_page"), stamp()
 	hash := sha256.Sum256(body)

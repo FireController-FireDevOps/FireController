@@ -326,6 +326,10 @@ func TestHistoryCollectionCLIShortOutputRecoveryAndGuardedCancel(t *testing.T) {
 	}
 	code, out, diagnostic := h.invoke(t, "collect", "--pulls", "47", "--key", "lost-output", "--wait", "0")
 	r := historyCLIJSON[historycollect.Receipt](t, code, out, diagnostic)
+	if !strings.Contains(stderr.String(), `"details":{"operation_id":"`+r.ID+`"}`) ||
+		!strings.Contains(stderr.String(), "the exact same key, request and binding") {
+		t.Fatal("output failure did not preserve the validated ID and exact replay advice")
+	}
 	var count int
 	h.f.store.DB().QueryRow(`SELECT count(*) FROM history_collections`).Scan(&count)
 	if count != 1 || h.p.calls.Load() != 0 {

@@ -25,3 +25,13 @@ func TestHistoryParsePreservesOrdinaryCursorAndIncrementableRevision(t *testing.
 		})
 	}
 }
+
+func TestHistoryParseDistinguishesSeparateOptionFromExplicitKey(t *testing.T) {
+	if _, ok := parseHistory("collect", []string{"--pulls", "47", "--key", "--wait"}); ok {
+		t.Fatal("the next option was consumed as the missing key")
+	}
+	invocation, ok := parseHistory("collect", []string{"--pulls", "47", "--key=--wait", "--wait", "0"})
+	if !ok || invocation.key != "--wait" || invocation.waitSeconds != 0 {
+		t.Fatal("the explicit option-like key or wait value was not preserved")
+	}
+}

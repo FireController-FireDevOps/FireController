@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"math"
 	"regexp"
 	"sync"
 	"time"
@@ -205,6 +206,15 @@ func (e *Engine) Read(ctx context.Context, scope core.Scope, id string) (Operati
 	return result, err
 }
 
+// Terminal collections never advance again and may consume the last revision.
+func terminalCollectionState(state string) bool {
+	return state == "completed" || state == "canceled"
+}
+
+func collectionRevisionHasHeadroom(revision int64, nextState string) bool {
+	return revision < math.MaxInt64 && (terminalCollectionState(nextState) || revision < math.MaxInt64-1)
+}
+
 // Change is a guarded explicit local action. Resume starts a new retained pass
 // at page one of the unfinished resource; cancellation never erases captures.
 func (e *Engine) Change(ctx context.Context, scope core.Scope, id, key, action string, expected int64) (json.RawMessage, error) {
@@ -239,6 +249,9 @@ func (e *Engine) Change(ctx context.Context, scope core.Scope, id, key, action s
 			}
 			state, pass, fingerprint = "queued", pass+1, e.fingerprint
 			r.Position.Page = 1
+		}
+		if !collectionRevisionHasHeadroom(r.Revision, state) {
+			return nil, storageError()
 		}
 		position, _ := json.Marshal(r.Position)
 		if _, err := tx.ExecContext(ctx, `UPDATE history_collections SET state=?,revision=revision+1,reason='',position_json=?,pass_number=?,reader_fingerprint=?,updated_at=? WHERE project_id=? AND id=? AND revision=?`, state, string(position), pass, fingerprint, stamp(), scope.ProjectID, id, expected); err != nil {

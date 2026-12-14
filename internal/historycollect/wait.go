@@ -75,36 +75,52 @@ func (e *Engine) Wait(ctx context.Context, scope core.Scope, id string, duration
 	return value, err
 }
 
-func (e *Engine) waitWithReadAdmission(ctx context.Context, scope core.Scope, id string, duration time.Duration, retryRead func(context.Context, time.Time, func(context.Context) error) error) (Operation, bool, error) {
+// The default uses Go's monotonic clock. Tests can expire the observation
+// independently of the caller and service lifetime after a read joins the pool.
+type waitObservationClock struct {
+	now          func() time.Time
+	withDeadline func(context.Context, time.Time) (context.Context, context.CancelFunc)
+}
+
+func (e *Engine) waitWithReadAdmission(ctx context.Context, scope core.Scope, id string, duration time.Duration, retryRead func(context.Context, time.Time, func(context.Context) error) error, clocks ...waitObservationClock) (Operation, bool, error) {
 	if ctx == nil || !operationPattern.MatchString(id) || scope.PrincipalID == "" || duration < 0 || duration > 900*time.Second {
 		return Operation{}, false, invalid()
 	}
-	deadline := time.Now().Add(duration)
+	clock := waitObservationClock{now: time.Now, withDeadline: context.WithDeadline}
+	if len(clocks) != 0 {
+		clock = clocks[0]
+	}
+	deadline := clock.now().Add(duration)
 	waitCtx, cleanup := e.waitContext(ctx)
 	defer cleanup()
-	read := func(attemptCtx context.Context, retryUntil time.Time) (Operation, error) {
+	read := func(attemptCtx context.Context, retryUntil time.Time) (Operation, time.Time, error) {
 		if waitCtx.Err() != nil {
-			return Operation{}, waitCanceled(waitCtx)
+			return Operation{}, time.Time{}, waitCanceled(waitCtx)
 		}
 		var value Operation
+		var finished time.Time
 		err := retryRead(attemptCtx, retryUntil, func(readCtx context.Context) error {
 			var readErr error
 			value, readErr = e.Read(readCtx, scope, id)
+			finished = clock.now()
 			return readErr
 		})
 		if waitCtx.Err() != nil {
-			return Operation{}, waitCanceled(waitCtx)
+			return Operation{}, time.Time{}, waitCanceled(waitCtx)
 		}
-		return value, err
+		if err != nil || finished.IsZero() {
+			finished = clock.now()
+		}
+		return value, finished, err
 	}
 	// A current read after observation expiry is still required for
 	// authorization, but it cannot supply an in-budget terminal result.
 	readAfterExpiry := func() (Operation, bool, error) {
-		value, err := read(waitCtx, time.Time{})
+		value, _, err := read(waitCtx, time.Time{})
 		return value, true, err
 	}
 	if duration == 0 {
-		value, err := read(waitCtx, time.Time{})
+		value, _, err := read(waitCtx, time.Time{})
 		return value, false, err
 	}
 	if waitCtx.Err() != nil {
@@ -139,21 +155,23 @@ func (e *Engine) waitWithReadAdmission(ctx context.Context, scope core.Scope, id
 	// The selected wait bounds each pending read as well as retry starts.
 	// On observation expiry only, a single fresh read uses the ordinary
 	// response headroom, still under caller and service lifetime authority.
-	observationCtx, cancelObservation := context.WithDeadline(waitCtx, deadline)
+	observationCtx, cancelObservation := clock.withDeadline(waitCtx, deadline)
 	defer cancelObservation()
 	for {
-		value, err := read(observationCtx, deadline)
+		value, finished, err := read(observationCtx, deadline)
 		if waitCtx.Err() != nil {
 			return Operation{}, false, waitCanceled(waitCtx)
 		}
-		if observationCtx.Err() != nil || !time.Now().Before(deadline) && core.IsReadAdmissionOverload(err) {
+		inBudget := finished.Before(deadline)
+		terminal := value.State == "completed" || value.State == "paused" || value.State == "canceled"
+		if err == nil && inBudget && terminal {
+			return value, false, nil
+		}
+		if observationCtx.Err() != nil || !inBudget && (err == nil || core.IsReadAdmissionOverload(err)) {
 			return readAfterExpiry()
 		}
 		if err != nil {
 			return Operation{}, false, err
-		}
-		if value.State == "completed" || value.State == "paused" || value.State == "canceled" {
-			return value, false, nil
 		}
 		e.waitMu.Lock()
 		w.observed = true

@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
+	"math"
 	"time"
 
 	"github.com/benhook1013/FireController/internal/reviewprovider"
@@ -100,6 +101,13 @@ func ValidateSnapshot(ctx context.Context, tx *sql.Tx) error {
 			return err
 		}
 		if repositoryID != r.RepositoryID {
+			return storageError()
+		}
+		if r.Revision == math.MaxInt64 && !terminalCollectionState(r.State) {
+			return storageError()
+		}
+		// A running collection has committed at least one claim after enqueue.
+		if r.State == "running" && r.Revision < 2 {
 			return storageError()
 		}
 		if r.State == "queued" || r.State == "running" {

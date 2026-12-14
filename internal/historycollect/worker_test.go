@@ -1000,6 +1000,18 @@ func TestCollectionWorkerRecoveryEventFailureRollsBackAndRetries(t *testing.T) {
 
 func TestCollectionWorkerPageOneStartupHasOnlyClaimEvent(t *testing.T) {
 	f, e, scope, r := collectionWorkerSetup(t, Selection{[]int64{47}})
+	checkSnapshot := func(phase string) {
+		t.Helper()
+		tx, err := f.store.DB().BeginTx(t.Context(), &sql.TxOptions{ReadOnly: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback()
+		if err := ValidateSnapshot(t.Context(), tx); err != nil {
+			t.Fatalf("ordinary %s snapshot was refused: %v", phase, err)
+		}
+	}
+	checkSnapshot("initial queued")
 	entered, release := make(chan struct{}), make(chan struct{})
 	f.provider.after = func(call stepCall) error {
 		if call.resource == "pull" {
@@ -1030,6 +1042,7 @@ func TestCollectionWorkerPageOneStartupHasOnlyClaimEvent(t *testing.T) {
 	if current.State != "running" || current.Revision != 2 || current.Position != Start() || current.PageCount != 0 || !collectionEventRevision(t, f.store, r.ID, 2) {
 		t.Fatal("ordinary queued page-one startup invented or omitted a transition")
 	}
+	checkSnapshot("first claim")
 	var events int
 	if err := f.store.DB().QueryRow(`SELECT count(*) FROM events WHERE resource_id=?`, r.ID).Scan(&events); err != nil {
 		t.Fatal(err)

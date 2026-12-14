@@ -2,6 +2,7 @@ package client
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -9,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -32,61 +34,159 @@ func TestHistoryTransportBudgetKeepsDomainHeadroom(t *testing.T) {
 }
 
 func TestHistoryTransportBudgetReachesHTTPRead(t *testing.T) {
+	for _, tc := range []struct {
+		name                         string
+		wait                         int
+		headerLimit, arrival, budget time.Duration
+	}{
+		{"short request budget", 2, requestTimeout, 6 * time.Second, 7 * time.Second},
+		{"production header limit", 15, newTransport().ResponseHeaderTimeout, 12 * time.Second, 20 * time.Second},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				const id = "history_collection_0123456789abcdef0123456789abcdef"
+				base, err := url.Parse("http://synthetic.invalid")
+				if err != nil {
+					t.Fatal(err)
+				}
+				c := &Client{
+					base:     base,
+					token:    "synthetic-private-credential",
+					identity: profile.Context{InstanceID: "instance-one", ProjectID: "project-one", WorkerID: "worker-one"},
+				}
+				body, err := json.Marshal(HistoryCollection{
+					ID: id, ProjectID: "project-one", RepositoryID: 42, State: "queued", Revision: 1,
+					Selection: HistorySelection{PullNumbers: []int64{47}},
+					Position:  HistoryPosition{Resource: "pull", Page: 1}, PassNumber: 1,
+					CreatedAt: "2026-10-17T00:00:00Z", UpdatedAt: "2026-10-17T00:00:00Z",
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				calls := 0
+				transport := &http.Transport{
+					ResponseHeaderTimeout: tc.headerLimit,
+					// Proxy is an observation point on the real request, including
+					// when the client clones its transport for a longer wait.
+					Proxy: func(r *http.Request) (*url.URL, error) {
+						calls++
+						if r.Method != http.MethodGet || r.URL.Path != "/api/v1/projects/project-one/history/collections/"+id || r.Header.Get("Prefer") != fmt.Sprintf("wait=%d", tc.wait) {
+							t.Error("unexpected History operation request")
+						}
+						deadline, ok := r.Context().Deadline()
+						if !ok || time.Until(deadline) != tc.budget {
+							t.Errorf("HTTP request budget = %s, want %s", time.Until(deadline), tc.budget)
+						}
+						return nil, nil
+					},
+					DialContext: func(context.Context, string, string) (net.Conn, error) {
+						consumer, producer := net.Pipe()
+						go func() {
+							defer producer.Close()
+							request, err := http.ReadRequest(bufio.NewReader(producer))
+							if err != nil {
+								t.Errorf("read synthetic History request: %v", err)
+								return
+							}
+							defer request.Body.Close()
+							time.Sleep(tc.arrival)
+							_, _ = io.WriteString(producer, fmt.Sprintf("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s", len(body), body))
+						}()
+						return consumer, nil
+					},
+				}
+				defer transport.CloseIdleConnections()
+				c.transport, c.http = transport, &http.Client{Transport: transport}
+				got, err := c.HistoryCollection(t.Context(), id, tc.wait)
+				if err != nil || calls != 1 || got.ID != id || got.State != "queued" {
+					t.Fatalf("read result: %+v, calls=%d, error=%v", got, calls, err)
+				}
+			})
+		})
+	}
+}
+
+const historyTestMiB = 1 << 20
+
+type pacedHistoryCaptureBody struct {
+	ctx         context.Context
+	body        *bytes.Reader
+	leftInChunk int
+}
+
+func (r *pacedHistoryCaptureBody) Read(p []byte) (int, error) {
+	if r.body.Len() == 0 {
+		return 0, io.EOF
+	}
+	if r.leftInChunk == 0 {
+		select {
+		case <-r.ctx.Done():
+			return 0, r.ctx.Err()
+		case <-time.After(time.Second):
+		}
+		r.leftInChunk = historyTestMiB
+	}
+	n, err := r.body.Read(p[:min(len(p), r.leftInChunk)])
+	r.leftInChunk -= n
+	return n, err
+}
+
+func TestHistoryCaptureCompletesAfterOrdinaryRequestBudget(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		const id = "history_collection_0123456789abcdef0123456789abcdef"
-		base, err := url.Parse("http://synthetic.invalid")
+		const page = "history_page_0123456789abcdef0123456789abcdef"
+		base, err := url.Parse("https://synthetic.invalid")
 		if err != nil {
 			t.Fatal(err)
 		}
+		type ordinaryComment struct {
+			ID     int
+			Body   string
+			Author map[string]any
+		}
+		comments := make([]ordinaryComment, 100)
+		for i := range comments {
+			comments[i] = ordinaryComment{ID: i + 1, Body: strings.Repeat("normal review discussion. ", 2450), Author: map[string]any{"ID": 7, "Login": "reviewer", "Kind": "User"}}
+		}
+		facts, err := json.Marshal(comments)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, err := json.Marshal(HistoryCapture{
+			Version: 1, RepositoryID: 42, RepositoryName: "owner/project", PullNumber: 47,
+			Resource: "issue_comments", Page: 1, CollectedAt: "2026-10-17T00:00:00Z",
+			Count: len(comments), Facts: facts,
+		})
+		if err != nil || len(body) <= 6*historyTestMiB || len(body) >= 8*historyTestMiB {
+			t.Fatalf("unexpected ordinary capture size %d: %v", len(body), err)
+		}
+		const token = "synthetic-private-credential"
 		c := &Client{
-			base:     base,
-			token:    "synthetic-private-credential",
+			base: base, token: token,
 			identity: profile.Context{InstanceID: "instance-one", ProjectID: "project-one", WorkerID: "worker-one"},
 		}
-		body, err := json.Marshal(HistoryCollection{
-			ID: id, ProjectID: "project-one", RepositoryID: 42, State: "queued", Revision: 1,
-			Selection: HistorySelection{PullNumbers: []int64{47}},
-			Position:  HistoryPosition{Resource: "pull", Page: 1}, PassNumber: 1,
-			CreatedAt: "2026-10-17T00:00:00Z", UpdatedAt: "2026-10-17T00:00:00Z",
-		})
-		if err != nil {
-			t.Fatal(err)
+		wantBudget := 10 * time.Second
+		c.http = &http.Client{Timeout: requestTimeout, Transport: identityBootstrapTransport(func(r *http.Request) (*http.Response, error) {
+			if r.Method != http.MethodGet || r.URL.Path != "/api/v1/projects/project-one/history/collections/"+id+"/pages/"+page ||
+				r.Header.Get("Authorization") != "Bearer "+token || r.Header.Get("X-FC-Worker") != "worker-one" || r.Header.Get("Prefer") != "" {
+				t.Error("unexpected History Capture request")
+			}
+			deadline, ok := r.Context().Deadline()
+			if !ok || time.Until(deadline) != wantBudget {
+				t.Errorf("capture request budget = %s, want %s", time.Until(deadline), wantBudget)
+			}
+			return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(&pacedHistoryCaptureBody{ctx: r.Context(), body: bytes.NewReader(body)})}, nil
+		})}
+		start := time.Now()
+		got, err := c.HistoryCapture(t.Context(), id, page)
+		if err != nil || !bytes.Equal(got.Facts, facts) || time.Since(start) <= requestTimeout {
+			t.Fatalf("capture did not complete past ordinary timeout: count=%d elapsed=%s err=%v", got.Count, time.Since(start), err)
 		}
-		calls := 0
-		transport := &http.Transport{
-			// Proxy is an observation point on the real request, including
-			// when the client clones its transport for a longer wait.
-			Proxy: func(r *http.Request) (*url.URL, error) {
-				calls++
-				if r.Method != http.MethodGet || r.URL.Path != "/api/v1/projects/project-one/history/collections/"+id || r.Header.Get("Prefer") != "wait=2" {
-					t.Error("unexpected History operation request")
-				}
-				deadline, ok := r.Context().Deadline()
-				if !ok || time.Until(deadline) != 7*time.Second {
-					t.Errorf("HTTP request budget = %s, want 7s", time.Until(deadline))
-				}
-				return nil, nil
-			},
-			DialContext: func(context.Context, string, string) (net.Conn, error) {
-				consumer, producer := net.Pipe()
-				go func() {
-					defer producer.Close()
-					request, err := http.ReadRequest(bufio.NewReader(producer))
-					if err != nil {
-						t.Errorf("read synthetic History request: %v", err)
-						return
-					}
-					defer request.Body.Close()
-					_, _ = io.WriteString(producer, fmt.Sprintf("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s", len(body), body))
-				}()
-				return consumer, nil
-			},
-		}
-		defer transport.CloseIdleConnections()
-		c.transport, c.http = transport, &http.Client{Transport: transport}
-		got, err := c.HistoryCollection(t.Context(), id, 2)
-		if err != nil || calls != 1 || got.ID != id || got.State != "queued" {
-			t.Fatalf("read result: %+v, calls=%d, error=%v", got, calls, err)
+		wantBudget = 9 * time.Second
+		ctx, cancel := context.WithTimeout(t.Context(), wantBudget)
+		defer cancel()
+		if got, err := c.HistoryCapture(ctx, id, page); err != nil || !bytes.Equal(got.Facts, facts) {
+			t.Fatalf("ordinary capture with an earlier caller deadline: %v", err)
 		}
 	})
 }
