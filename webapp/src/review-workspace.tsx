@@ -967,16 +967,15 @@ export function ReviewQueueRow({
   // Above 900px the Scheduling block sits in a column left of the card. At
   // 900px or less the same grouped controls move inside the card.
   const inCard = useInCardSchedule();
-  const schedule = scheduling &&
-    (pull.state === 'open' || (pull.state === 'merged' && session.api.browserCapabilities?.allow_writes === true)) && (
-      <ReviewPullScheduleBlock
-        number={pull.number}
-        channels={scheduleChannels}
-        progress={roundsProgress}
-        runCounts={pull.run_counts}
-        merge={{ pull, reviewClosed: badge?.kind === 'closed' }}
-      />
-    );
+  const schedule = scheduling && pull.state === 'open' && (
+    <ReviewPullScheduleBlock
+      number={pull.number}
+      channels={scheduleChannels}
+      progress={roundsProgress}
+      runCounts={pull.run_counts}
+      merge={{ pull, reviewClosed: badge?.kind === 'closed' }}
+    />
+  );
   // A lane the project's review setup leaves out, with nothing recorded, is not shown.
   const hiddenChannels = (['hosted', 'cli'] as const).filter(
     (channel) =>

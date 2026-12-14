@@ -216,9 +216,8 @@ describe('per-card Scheduling block', () => {
         },
       }),
     ).toMatch(/aria-pressed="true"[^>]*>Auto-merge on<\/button>/);
-    expect(render(true, { ...pull, state: 'merged' })).toMatch(
-      /title="This PR is merged\." disabled="">Merged<\/button>/,
-    );
+    expect(render(true, { ...pull, state: 'merged' })).toBe('');
+    expect(render(true, { ...pull, state: 'merged' }, false)).toBe('');
     expect(render(true, pull, false)).not.toContain('review-merge-toggle');
     for (const [state, unavailable_action, action, label] of [
       ['pending', 'enable', 'turn on auto-merge for', 'Auto-merge'],

@@ -880,7 +880,6 @@ function ReviewPullMergeControl({ pull, reviewClosed }: PullMergeControl) {
     refresh,
   );
   const armed = Boolean(pull.merge_status?.auto_merge);
-  const merged = pull.state === 'merged';
   const intent = armed ? 'disable' : pull.merge_status?.state === 'ready' ? 'merge' : 'enable';
   const unavailableReason =
     !action.retained && pull.merge_status?.unavailable_action === intent
@@ -890,20 +889,18 @@ function ReviewPullMergeControl({ pull, reviewClosed }: PullMergeControl) {
           merge: 'GitHub does not allow the configured credential to merge this PR.',
         }[intent]
       : undefined;
-  const reason = merged
-    ? 'This PR is merged.'
-    : !reviewClosed
-      ? 'Reviews must be closed before using this control.'
-      : !/^[0-9a-f]{40}$/u.test(pull.head_sha) || !pull.base_ref
-        ? 'The current PR head or base is unavailable.'
-        : unavailableReason;
-  const label = merged ? 'Merged' : armed ? 'Auto-merge on' : intent === 'merge' ? 'Merge' : 'Auto-merge';
+  const reason = !reviewClosed
+    ? 'Reviews must be closed before using this control.'
+    : !/^[0-9a-f]{40}$/u.test(pull.head_sha) || !pull.base_ref
+      ? 'The current PR head or base is unavailable.'
+      : unavailableReason;
+  const label = armed ? 'Auto-merge on' : intent === 'merge' ? 'Merge' : 'Auto-merge';
   return (
     <>
       <button
         type="button"
         className="review-priority-toggle review-merge-toggle"
-        aria-pressed={!merged && intent !== 'merge' ? armed : undefined}
+        aria-pressed={intent !== 'merge' ? armed : undefined}
         title={reason ?? (armed ? 'Turn off GitHub auto-merge' : label)}
         disabled={Boolean(reason) || action.busy}
         onClick={() =>
@@ -912,7 +909,7 @@ function ReviewPullMergeControl({ pull, reviewClosed }: PullMergeControl) {
           )
         }
       >
-        {action.busy ? 'Saving…' : action.locked && !merged ? 'Retry action' : label}
+        {action.busy ? 'Saving…' : action.locked ? 'Retry action' : label}
       </button>
       {action.error instanceof ApiError &&
       !action.error.outcomeUnknown &&
@@ -948,15 +945,7 @@ export function ReviewPullScheduleBlock({
 }) {
   const { session } = useWorkspace();
   const writer = session.api.browserCapabilities?.allow_writes === true;
-  if (merge?.pull.state === 'merged') {
-    return writer ? (
-      <section className="review-pull-schedule" aria-label={`Scheduling for PR #${number}`}>
-        <div className="review-split">
-          <ReviewPullMergeControl {...merge} />
-        </div>
-      </section>
-    ) : null;
-  }
+  if (merge?.pull.state === 'merged') return null;
   // Read-only viewers have no controls; the pause state still shows.
   if (!writer)
     return (
