@@ -129,7 +129,7 @@ func validReviewRoute(r ReviewRoute) bool {
 		if r.Reason != "" || r.ActorID != "" || r.DecidedAt != "" || r.FixSHA != "" {
 			return false
 		}
-	case "accepted", "rejected":
+	case "accepted", "rejected", "deferred":
 		decided, ok := routeTimestamp(r.DecidedAt)
 		if !ok || decided.Before(created) || decided.After(updated) || !identifier.MatchString(r.ActorID) || strings.TrimSpace(r.Reason) == "" {
 			return false
@@ -139,7 +139,7 @@ func validReviewRoute(r ReviewRoute) bool {
 	}
 	if r.FixSHA != "" {
 		fixed, ok := routeTimestamp(r.FixedAt)
-		if !validRoutePull(r.TargetPullNumber) || r.Disposition != "accepted" || r.State != "active" || !sha.MatchString(r.FixSHA) || strings.TrimSpace(r.ProofNote) == "" || !ok || fixed.Before(created) || fixed.After(updated) {
+		if r.Disposition != "accepted" || r.State != "active" || !sha.MatchString(r.FixSHA) || strings.TrimSpace(r.ProofNote) == "" || !ok || fixed.Before(created) || fixed.After(updated) {
 			return false
 		}
 	} else if r.ProofNote != "" || r.FixedAt != "" {
@@ -327,7 +327,7 @@ func (e *Engine) CreateFindingRoute(ctx context.Context, scope core.Scope, key, 
 			return nil, invalid()
 		}
 		f := &state.Findings[request.Finding]
-		if f.FixSHA != "" {
+		if f.FixSHA != "" || f.OperationalProof != nil {
 			return nil, conflict()
 		}
 		at := e.routeStamp("")

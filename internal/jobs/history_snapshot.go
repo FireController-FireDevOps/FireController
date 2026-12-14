@@ -4,7 +4,9 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"reflect"
+	"strconv"
 
 	"github.com/benhook1013/FireController/internal/core"
 )
@@ -24,6 +26,34 @@ func fitsRetainedHistoryState(stateBytes, projectBytes int) bool {
 	// Check the allowance by division to avoid overflow on either platform.
 	extra := stateBytes - maxJobContext
 	return extra <= 0 || (extra-1)/6 < projectBytes
+}
+
+const installedV7ProgressBoundary = "jobs:installed_v7_progress_through_sequence"
+
+// The installed typed-blocker migration kept the original progress archive
+// and wrote a separate blocker-clear entry without a new job revision.
+func RecordInstalledV7ProgressBoundary(ctx context.Context, tx *sql.Tx) error {
+	_, err := tx.ExecContext(ctx, `INSERT INTO metadata(key,value) VALUES(?,CAST(
+	 COALESCE((SELECT seq FROM sqlite_sequence WHERE name='job_progress_history'),0) AS TEXT))`, installedV7ProgressBoundary)
+	return err
+}
+
+func readInstalledV7ProgressBoundary(ctx context.Context, q historySnapshotReader) (int64, error) {
+	var raw string
+	var last int64
+	err := q.QueryRowContext(ctx, `SELECT value,COALESCE((SELECT seq FROM sqlite_sequence WHERE name='job_progress_history'),0)
+	 FROM metadata WHERE key=?`, installedV7ProgressBoundary).Scan(&raw, &last)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	through, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil || through < 0 || through > last || strconv.FormatInt(through, 10) != raw {
+		return 0, jobHistoryUnavailable()
+	}
+	return through, nil
 }
 
 // ValidateHistorySnapshot inspects every retained row without requiring that
@@ -151,6 +181,10 @@ func ValidateHistorySnapshot(ctx context.Context, q historySnapshotReader) error
 // comparing attribution so a mismatch cannot look like pruning. Check only
 // retained overlaps because either archive may be pruned independently.
 func validateRetainedProgressOverlap(ctx context.Context, q historySnapshotReader) error {
+	legacyThrough, err := readInstalledV7ProgressBoundary(ctx, q)
+	if err != nil {
+		return err
+	}
 	// Scan the progress archive once and probe job history by its composite
 	// primary key; this also works on backups before the progress retention index.
 	rows, err := q.QueryContext(ctx, `SELECT
@@ -159,18 +193,20 @@ func validateRetainedProgressOverlap(ctx context.Context, q historySnapshotReade
 		CASE WHEN typeof(p.next)='text' AND octet_length(p.next)<=8192*octet_length('a') THEN p.next END,
 		CASE WHEN typeof(p.blocker)='text' AND octet_length(p.blocker)<=4096*octet_length('a') THEN p.blocker END,
 		CASE WHEN typeof(p.evidence_json)='text' AND octet_length(p.evidence_json)<=65536*octet_length('a') THEN p.evidence_json END,
-		h.actor_id=p.actor_id AND h.created_at=p.created_at
+		h.actor_id=p.actor_id AND h.created_at=p.created_at,
+		p.sequence<=?, p.actor_id='service-job-schema' AND p.worker_id='' AND p.blocker=''
+		AND rtrim(p.created_at,'Z')>=rtrim(h.created_at,'Z')
 		FROM job_progress_history p
 		CROSS JOIN job_history h ON h.project_id=p.project_id AND h.job_id=p.job_id AND h.revision=p.job_revision
-		WHERE p.job_revision>1`, maxJobContext)
+		WHERE p.job_revision>1`, maxJobContext, legacyThrough)
 	if err != nil {
 		return err
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var state, summary, next, blocker, evidence sql.NullString
-		var attributionMatches bool
-		if err := rows.Scan(&state, &summary, &next, &blocker, &evidence, &attributionMatches); err != nil {
+		var attributionMatches, installed, serviceClear bool
+		if err := rows.Scan(&state, &summary, &next, &blocker, &evidence, &attributionMatches, &installed, &serviceClear); err != nil {
 			return err
 		}
 		var snapshot struct {
@@ -184,11 +220,20 @@ func validateRetainedProgressOverlap(ctx context.Context, q historySnapshotReade
 		if snapshot.Progress == nil {
 			continue // legacy snapshot, not an exact copy of migrated progress
 		}
-		if !attributionMatches || !summary.Valid || !next.Valid || !blocker.Valid || !evidence.Valid {
+		if !summary.Valid || !next.Valid || !blocker.Valid || !evidence.Valid {
 			return jobHistoryUnavailable()
 		}
 		archived, err := decodeProgress(summary.String, next.String, blocker.String, evidence.String)
-		if err != nil || !reflect.DeepEqual(*snapshot.Progress, archived) {
+		if err != nil {
+			return jobHistoryUnavailable()
+		}
+		if installed && (serviceClear || attributionMatches && snapshot.Progress.Blocker == "") {
+			// The predecessor could clear the current snapshot in place and
+			// keep the old archive entry, or append a separate clearing entry.
+			snapshot.Progress.Blocker, archived.Blocker = "", ""
+			attributionMatches = true
+		}
+		if !attributionMatches || !reflect.DeepEqual(*snapshot.Progress, archived) {
 			return jobHistoryUnavailable()
 		}
 	}
