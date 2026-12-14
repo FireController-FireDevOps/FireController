@@ -35,9 +35,10 @@ func testReadyEventLastBlocker(t *testing.T, self bool) {
 		return value.ID
 	}
 	blocker := create("create-ready-blocker", "Blocker", "active", "")
+	last := create("create-ready-last", "Last blocker", "active", "")
 	job := create("create-ready-dependent", "Dependent", "parked", assigned)
 	noteOK(t, a.callWorker("PATCH", path+"/"+job, token, acting, "block-ready-dependent", map[string]any{
-		"expected_revision": 1, "status": "active", "blocked_by": []string{blocker},
+		"expected_revision": 1, "status": "active", "blocked_by": []string{blocker, last},
 	}), 200)
 	watch := func(worker string) <-chan struct{} {
 		t.Helper()
@@ -50,13 +51,28 @@ func testReadyEventLastBlocker(t *testing.T, self bool) {
 	}
 	ready, unrelated := watch(assigned), watch(other)
 	body := map[string]any{"expected_revision": 1, "status": "completed"}
-	noteOK(t, a.callWorker("PATCH", path+"/"+blocker, token, acting, "release-ready-dependent", body), 200)
+	noteOK(t, a.callWorker("PATCH", path+"/"+blocker, token, acting, "complete-first-ready-blocker", body), 200)
+	current := a.callWorker("GET", path+"/"+job, token, acting, "", nil)
+	noteOK(t, current, 200)
+	var dependent struct {
+		Status string `json:"status"`
+	}
+	if err := json.Unmarshal(current.Body.Bytes(), &dependent); err != nil || dependent.Status != "blocked" {
+		t.Fatalf("dependent released with another blocker still open: %q, %v", dependent.Status, err)
+	}
+	var early int
+	if err := a.store.DB().QueryRowContext(t.Context(),
+		"SELECT count(*) FROM events WHERE project_id=? AND resource_id=? AND event_type='job.ready'",
+		project, job).Scan(&early); err != nil || early != 0 {
+		t.Fatalf("first blocker emitted readiness: count=%d, err=%v", early, err)
+	}
+	noteOK(t, a.callWorker("PATCH", path+"/"+last, token, acting, "release-ready-dependent", body), 200)
 	select {
 	case <-ready:
 	case <-time.After(time.Second):
 		t.Fatal("committed readiness did not hint its worker")
 	}
-	noteOK(t, a.callWorker("PATCH", path+"/"+blocker, token, acting, "release-ready-dependent", body), 200)
+	noteOK(t, a.callWorker("PATCH", path+"/"+last, token, acting, "release-ready-dependent", body), 200)
 	select {
 	case <-unrelated:
 		t.Fatal("readiness hinted an unrelated worker")
