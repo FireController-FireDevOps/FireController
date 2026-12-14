@@ -131,6 +131,8 @@ Controller notifications are one-way root reports with optional wire `origin_kin
 | `POST /messages/{message_id}/ack` | `{}` acknowledges a report and marks it seen. `{close_reason}` closes a question as obsolete and returns outcome `closed`. |
 | `POST /messages/seen`, `POST /messages/ack` | Select `message_ids` (1–500 distinct IDs) or `through_message_id` (pending messages through that ID, in delivery order, up to 500 per call). Open questions are skipped. The receipt adds `skipped` and `skipped_ids` when applicable. The standard receipt fields are `changed`, `unchanged`, `ids`, `more` and `outcome`. Use a new key when continuing a `more` receipt. |
 
+For Controller-origin inbox reads, add `attention=true` to include structured attention subjects on matching Controller items. Also add `attention_rounds=true` to include review-round subjects; without it, those notices can still appear as ordinary Controller messages. These flags enrich previews only; they do not return full message bodies or change receipts.
+
 `GET /inbox/{worker_id}?summary=true` includes the [pending inbox summary](agent-client.md#agent-inbox-summary) when the selected worker is the authenticated acting worker and the request opts into the Controller inbox origin. The summary and message page come from the same snapshot.
 
 Sender, recipient and reply references must belong to the selected project. Body is nonblank UTF-8, bounded to 16 KiB. Inbox previews contain at most 160 Unicode runes with explicit `preview_truncated`. Replies preserve conversation identity, and pages use a durable insertion sequence rather than timestamp ordering alone.
