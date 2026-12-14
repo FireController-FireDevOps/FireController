@@ -129,8 +129,27 @@ func RetainHosted(ctx context.Context, captures *HostedCaptureStore, engine *rev
 	if submitted := publication.SubmittedReview; submitted != nil {
 		metadata.SubmittedReview = &reviewexec.HostedSubmittedReviewMetadata{ProviderRunID: submitted.ProviderRunID, AcknowledgementCommentID: submitted.Acknowledgement.ID}
 	}
+	seenReviewIDs := make(map[int64]bool, len(publication.Batches))
 	for _, batch := range publication.Batches {
 		metadata.ReviewIDs = append(metadata.ReviewIDs, batch.ID)
+		seenReviewIDs[batch.ID] = true
+	}
+	// The marked publication still owns comparison proof. Only retain extra
+	// provider/head/trigger-window eligible reviews that supplied decoded
+	// architecture findings, not every review observed in that window.
+	if publication.PublicationID != "" && publication.ProviderAttemptID != "" {
+		contributors := make(map[int64]bool)
+		for _, finding := range inventory.Findings {
+			if finding.Kind == "architecture" {
+				contributors[finding.ReviewID] = true
+			}
+		}
+		for _, eligible := range publication.EligibleReviews {
+			if contributors[eligible.ID] && !seenReviewIDs[eligible.ID] {
+				metadata.ReviewIDs = append(metadata.ReviewIDs, eligible.ID)
+				seenReviewIDs[eligible.ID] = true
+			}
+		}
 	}
 	for _, finding := range inventory.Findings {
 		plain := reviewprovider.ParsedFinding{Title: finding.Title, Detail: finding.Detail, Severity: finding.Severity, Path: finding.Path}

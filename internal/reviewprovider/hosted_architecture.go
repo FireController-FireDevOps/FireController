@@ -41,7 +41,9 @@ func readArchitectureRows(body string, lines []findingLine) (rows []architecture
 			continue
 		}
 		nested := len(scope) != 0
-		if strings.HasPrefix(line.text, "<") && (nested || startsArchitectureHTMLScope(line.text)) {
+		// A block already open can close after prose, but its closing line
+		// remains nested. Outside a block, inline tags cannot open a scope.
+		if nested || startsArchitectureHTMLScope(line.text) {
 			for _, tag := range architectureHTMLScope.FindAllStringSubmatch(line.text, -1) {
 				nested = true
 				name := strings.ToLower(tag[2])

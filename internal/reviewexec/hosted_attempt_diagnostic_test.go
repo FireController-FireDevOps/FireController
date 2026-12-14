@@ -103,3 +103,36 @@ func TestHostedAttemptDiagnosticRetainsDetachedCooldown(t *testing.T) {
 		t.Fatal("replacement is a separate preparation", got)
 	}
 }
+
+func TestHostedAttemptDiagnosticRetainsDetachedUnqueriedRetry(t *testing.T) {
+	f, original, in, now := queuedCooldown(t)
+	*now = in.Observation.RetryNotBefore
+	retry := f.start(t, attemptProject, Receipt{ID: original.OperationID})
+	if err := f.e.RecoverInterrupted(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	check := func(path string, status int) {
+		t.Helper()
+		r := httptest.NewRequest(http.MethodGet, "/api/v1/projects/"+attemptProject+"/reviews/pulls/"+path+"/hosted-attempt/"+retry.ID, nil)
+		r.Header.Set("Authorization", "Bearer "+f.reader)
+		w := httptest.NewRecorder()
+		f.handler.ServeHTTP(w, r)
+		if w.Code != status {
+			t.Fatal(w.Code, w.Body.String())
+		}
+		if status == http.StatusOK {
+			var got hostedAttemptDiagnostic
+			want := hostedAttemptDiagnostic{AttemptID: retry.ID, PullNumber: 2, HeadSHA: in.Anchor.CandidateSHA, State: "not_observed"}
+			if json.Unmarshal(w.Body.Bytes(), &got) != nil || got != want || w.Header().Get("Cache-Control") != "no-store" {
+				t.Fatal(w.Body.String())
+			}
+		}
+	}
+	check("2", http.StatusOK)
+	check("1", http.StatusNotFound)
+	replacement := f.start(t, attemptProject, Receipt{ID: original.OperationID})
+	if replacement.ID == retry.ID {
+		t.Fatal("replacement reused interrupted attempt")
+	}
+	check("2", http.StatusOK)
+}

@@ -39,6 +39,11 @@ func TestBranchAttemptWitnessesContinueExactBoundedSweepAcrossPolls(t *testing.T
 			Repository: "example/repo", HeadSHA: "head", HeadBranch: "develop", Event: "push", Status: "completed", Conclusion: "success", UpdatedAt: time.Date(2026, 12, 14, 13, 0, 0, 0, time.UTC),
 		}
 	}
+	for _, i := range []int64{2, 3} {
+		run := p.runs[i]
+		run.Conclusion = "neutral"
+		p.runs[i] = run
+	}
 	m := &Monitor{}
 	check := func(want bool) {
 		t.Helper()
@@ -51,7 +56,7 @@ func TestBranchAttemptWitnessesContinueExactBoundedSweepAcrossPolls(t *testing.T
 		}
 		get, keep := m.branchAttemptWitnesses(p, "project/develop", "example/repo")
 		got, complete := qualifyBranchRerunsWithWitnesses(ctx, p, reviewprovider.CIResultInventory{}, workflows, get, keep)
-		if complete != want || want && len(got.Checks) != 3 {
+		if complete != want || want && (len(got.Checks) != 3 || !verdictOf(got, workflows).passed) {
 			t.Fatalf("complete=%t, checks=%d, want complete=%t", complete, len(got.Checks), want)
 		}
 	}
@@ -61,6 +66,12 @@ func TestBranchAttemptWitnessesContinueExactBoundedSweepAcrossPolls(t *testing.T
 	check(true)
 	if p.reads != 3 {
 		t.Fatalf("exact reads=%d, want one per unchanged attempt", p.reads)
+	}
+	neutral := p.runs[2]
+	if verdictOf(reviewprovider.CIResultInventory{Checks: []reviewprovider.CICheckRun{
+		{ID: neutral.ID, SuiteID: neutral.CheckSuiteID, Status: "completed", Conclusion: "success"},
+	}}, map[int64]reviewprovider.ActionsHeadRun{neutral.CheckSuiteID: neutral}).passed {
+		t.Fatal("neutral attempt supplied the passing result")
 	}
 	// Same SHA and same attempt ordinal are insufficient if inventory moved.
 	run := p.runs[1]

@@ -87,6 +87,9 @@ func TestHostedArchitectureInExtraEligibleReviewCannotDisappear(t *testing.T) {
 		complete bool
 	}{
 		{"exact top-level row", extraBody, 2, true},
+		{"top-level row after prose closes block", "<p>Intro\ncontinued</p>\n\n" + extraBody, 2, true},
+		{"mismatched suffix leaves prompt open", "<details>Intro\ncontinued</p>\n\n" + extraBody + "\n</details>", 1, true},
+		{"inner suffix leaves outer prompt open", "<details><p>Intro\ncontinued</p>\n\n" + extraBody + "\n</details>", 1, true},
 		{"wrong row count", strings.Replace(extraBody, "review (1)", "review (2)", 1), 1, false},
 		{"missing end", strings.Replace(extraBody, architectureEnd, "", 1), 1, false},
 		{"unrecognizable severity", strings.Replace(extraBody, "Minor", "Other", 1), 1, false},
