@@ -421,11 +421,18 @@ func TestHistoryCollectionClientRejectsMalformedPageAndAction(t *testing.T) {
 			next.Resource = "reviews"
 			v.Items = append(v.Items, next)
 		},
-		"wrong-pull":     func(v *client.HistoryPageList) { v.Items[0].PullNumber = 0 },
-		"wrong-digest":   func(v *client.HistoryPageList) { v.Items[0].SHA256 = "a" },
-		"pull-count":     func(v *client.HistoryPageList) { v.Items[0].Count = 0 },
-		"missing-cursor": func(v *client.HistoryPageList) { v.HasMore = true },
-		"extra-cursor":   func(v *client.HistoryPageList) { v.Cursor = "cursor" },
+		"wrong-pull":   func(v *client.HistoryPageList) { v.Items[0].PullNumber = 0 },
+		"wrong-digest": func(v *client.HistoryPageList) { v.Items[0].SHA256 = "a" },
+		"pull-count":   func(v *client.HistoryPageList) { v.Items[0].Count = 0 },
+		"missing-cursor": func(v *client.HistoryPageList) {
+			next := summary
+			next.ID = "history_page_1123456789abcdef0123456789abcdef"
+			next.Sequence++
+			next.Resource = "reviews"
+			v.Items = append(v.Items, next)
+			v.HasMore = true
+		},
+		"extra-cursor": func(v *client.HistoryPageList) { v.Cursor = "cursor" },
 	} {
 		t.Run(name, func(t *testing.T) {
 			v := client.HistoryPageList{Items: []client.HistoryPageSummary{summary}}
@@ -608,5 +615,34 @@ func TestHistoryCollectionResumeExplainsUnavailableAcquisition(t *testing.T) {
 	var refusal *client.Error
 	if !errors.As(err, &refusal) || !strings.Contains(refusal.Action, "acquisition setting") || !strings.Contains(refusal.Action, "recovery hold") {
 		t.Fatalf("unexpected resume acquisition diagnostic: %v", err)
+	}
+}
+
+func TestHistoryCaptureBusyAdvisesOneManualRetry(t *testing.T) {
+	for _, code := range []string{"capture_busy", "storage_unavailable"} {
+		t.Run(code, func(t *testing.T) {
+			var calls atomic.Int64
+			c := historyClient(t, func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodGet {
+					t.Error("expected capture read")
+				}
+				calls.Add(1)
+				w.Header().Set("Retry-After", "1")
+				write(w, http.StatusServiceUnavailable, map[string]any{
+					"request_id": "capture-request",
+					"error":      map[string]any{"code": code, "message": "The request was refused."},
+				})
+			})
+			_, err := c.HistoryCapture(t.Context(), collectionID, collectionPageID)
+			historyError(t, err, code, false)
+			var failure *client.Error
+			if !errors.As(err, &failure) || failure.RequestID != "capture-request" || calls.Load() != 1 {
+				t.Fatalf("unexpected capture refusal: %v; calls=%d", err, calls.Load())
+			}
+			gotHint := strings.Contains(failure.Action, "retry the same capture read or export once")
+			if gotHint != (code == "capture_busy") {
+				t.Fatalf("unexpected capture action for %s: %s", code, failure.Action)
+			}
+		})
 	}
 }

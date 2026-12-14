@@ -255,6 +255,11 @@ func (e *Engine) changeHTTP(action string) http.HandlerFunc {
 			core.WriteError(w, err)
 			return
 		}
+		// Reserve both writer phases and response time after reading the body.
+		if err := responseDeadline(w, 0, 5*time.Second); err != nil {
+			core.WriteError(w, err)
+			return
+		}
 		value, err := e.Change(r.Context(), scope, r.PathValue("collection_id"), key, action, *request.ExpectedRevision)
 		if err != nil {
 			core.WriteError(w, err)
