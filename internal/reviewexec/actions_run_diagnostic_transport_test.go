@@ -18,6 +18,11 @@ import (
 // is controlled; this does not claim a packaged/live GitHub qualification.
 func TestActionsRunDiagnosticActualSDKCLIWorkerRead(t *testing.T) {
 	f, _, reader := runDiagnosticSetup(t)
+	reader.readRun = func(_ context.Context, repo string, id, runID, attempt int64) (reviewprovider.ActionsRunObservation, error) {
+		facts := diagnosticRunFacts(repo, id, runID, attempt)
+		facts.Jobs[2].Name = "executing\tlinux\r\nunit"
+		return facts, nil
+	}
 	session, path := actionsTransportHarness(t, f, reader)
 	before := actionsTransportNativeCounts(t, f)
 	result, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: "actions_run_read", Arguments: map[string]any{"run_id": 50, "run_attempt": 2, "limit": 1}})
@@ -26,13 +31,13 @@ func TestActionsRunDiagnosticActualSDKCLIWorkerRead(t *testing.T) {
 	}
 	raw, _ := json.Marshal(result.StructuredContent)
 	var observed client.ActionsRunDiagnostic
-	if err := json.Unmarshal(raw, &observed); err != nil || observed.ProjectID != attemptProject || observed.RepositoryID != 801 || observed.Total != 3 || observed.Omitted != 2 || len(observed.Jobs) != 1 || observed.Run.RunAttempt != 2 {
+	if err := json.Unmarshal(raw, &observed); err != nil || observed.ProjectID != attemptProject || observed.RepositoryID != 801 || observed.Total != 3 || observed.Omitted != 2 || len(observed.Jobs) != 1 || observed.Jobs[0].ID != 1 || observed.Jobs[0].Name != "executing linux unit" || observed.Run.RunAttempt != 2 {
 		t.Fatal(string(raw), err)
 	}
 	var out, diag bytes.Buffer
 	code := cli.RunContext(t.Context(), []string{"--profiles-file", path, "--profile", "chosen", "reviews", "actions-run", "--run", "50", "--attempt", "2"}, nil, &out, &diag)
 	var command client.ActionsRunDiagnostic
-	if code != 0 || diag.Len() != 0 || json.Unmarshal(out.Bytes(), &command) != nil || command.ProjectID != observed.ProjectID || command.Total != 3 || command.Pending != 1 || command.Running != 1 || command.Completed != 1 || command.Limit != 10 || command.Omitted != 0 {
+	if code != 0 || diag.Len() != 0 || json.Unmarshal(out.Bytes(), &command) != nil || command.ProjectID != observed.ProjectID || command.Total != 3 || command.Pending != 1 || command.Running != 1 || command.Completed != 1 || command.Limit != 10 || command.Omitted != 0 || len(command.Jobs) != 3 || command.Jobs[0].ID != observed.Jobs[0].ID || command.Jobs[0].Name != observed.Jobs[0].Name {
 		t.Fatal(code, out.String(), diag.String())
 	}
 	for _, raw := range []string{

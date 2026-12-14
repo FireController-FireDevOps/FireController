@@ -304,6 +304,7 @@ func TestObserveActionsRunAttemptPreservesReversedCancelledJobTimestamps(t *test
 					job := actionsJobFixture(77)
 					job["status"], job["conclusion"] = "completed", conclusion
 					job["started_at"], job["completed_at"] = start, end
+					job["name"] = "build\tlinux\r\nstep"
 					_ = json.NewEncoder(w).Encode(actionsEnvelope("jobs", []map[string]any{job}, 1))
 				default:
 					http.NotFound(w, r)
@@ -313,7 +314,7 @@ func TestObserveActionsRunAttemptPreservesReversedCancelledJobTimestamps(t *test
 			github := testGitHub(server, "")
 			got, err := github.ObserveActionsRunAttempt(t.Context(), "owner/repo", 20, 50, 2)
 			if conclusion == "cancelled" {
-				if err != nil || len(got.Jobs) != 1 || got.Jobs[0].Conclusion != conclusion ||
+				if err != nil || len(got.Jobs) != 1 || got.Jobs[0].Conclusion != conclusion || got.Jobs[0].Name != "build linux step" ||
 					got.Jobs[0].StartedAt.Format(time.RFC3339) != start || got.Jobs[0].CompletedAt.Format(time.RFC3339) != end {
 					t.Fatal("cancelled provider facts not preserved", got, err)
 				}

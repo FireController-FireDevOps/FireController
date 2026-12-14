@@ -64,14 +64,14 @@ The list defaults to open issues and a limit of 50 (range 1–100). `settings-se
 
 The bound MCP server exposes `health_issues_list`, `health_issue_read`, `health_issue_resolve`, `health_settings_read`, `health_settings_replace`, `health_test_push` and `health_issue_report`.
 
-## Remaining delivery
-
-Host-side restore and heartbeat automation, inbox notice supersession, owned work conditions, watched-branch CI and controller fault triage are later slices. The current monitor reads existing facts and reports faults. It has no host scheduler or provider execution role.
-
-### Watched-branch CI
+## Watched-branch CI
 
 The monitor observes the exact head of each configured watched branch through its project's current review read capability. It attributes Actions check runs only to push suites naming that branch and commit; a PR validation or a workflow callback sharing the commit cannot make the watched branch red. Project commit statuses are also read. Unavailable, pending, and moved-head observations do not clear an open warning.
 
 A new or changed failure set generates one Controller-origin Inbox message for the current active project contact, unless that worker already receives the operator notice in the same project. The Inbox message records what was observed; current state and recovery remain in instance health. No contact means no contact message. A contact lookup or publication failure rolls back only that branch's contact state and is reported separately. The observed health issue remains available to operators and phone delivery; other watches still progress. Later checks retry the contact handoff if the branch is still red. A recovered branch is not re-alerted solely to replay an undelivered contact notice. This observation does not change branch protection, required CI decisions, or review scheduling.
 
 Before rolling back to a build without watched-branch CI, have an operator verify and close stale watched-branch issues through the authorized Health interface before stopping the current daemon, where possible. This cleanup is best effort: a watched-branch observation already in flight can still open a successor issue after closure and before shutdown. If rollback has already happened, verify current CI independently and resolve stale watched-branch issues before relying on scheduled health notifications. The older detector does not recover this issue kind automatically and does not honor the contact-opening deduplication receipt; a retained pending warning can still generate an operator notice or configured critical push. Closing an issue does not retract a notice that already went out.
+
+## Remaining delivery
+
+Host-side restore and heartbeat automation, inbox notice supersession, owned work conditions and controller fault triage are later slices. The current monitor reads existing facts and reports faults. It has no host scheduler or provider execution role.
