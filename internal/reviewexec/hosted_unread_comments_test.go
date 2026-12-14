@@ -37,3 +37,12 @@ func TestReadUnreadHostedShowsTheRawReview(t *testing.T) {
 		t.Fatalf("released view = %+v, %v", got, err)
 	}
 }
+
+func TestHostedUnreadGuidanceReflectsCaptureRelease(t *testing.T) {
+	if got := hostedUnreadGuidance(false); got != hostedUnreadNextAction {
+		t.Fatalf("unreleased guidance changed: %q", got)
+	}
+	if got := hostedUnreadGuidance(true); got != "The capture hold was already released. No release action is needed." {
+		t.Fatalf("released guidance = %q", got)
+	}
+}
