@@ -299,4 +299,17 @@ func TestControllerAttentionKeepsHistoryWhileSupersedingPendingNotice(t *testing
 	if pending.Code != http.StatusOK || strings.Contains(pending.Body.String(), old) || !strings.Contains(pending.Body.String(), current) {
 		t.Fatal("pending inbox did not select only the newest notice", pending.Code, pending.Body.String())
 	}
+
+	var replay string
+	if err := f.store.BackgroundWrite(t.Context(), func(ctx context.Context, tx *sql.Tx) error {
+		var err error
+		replay, err = inbox.PublishHealthNotice(ctx, tx, scope, "old-health", f.recipient, "First warning", "health_issue_synthetic", true)
+		return err
+	}); err != nil || replay != old {
+		t.Fatalf("exact replay changed the original notice identity: %v", err)
+	}
+	got := controllerRead(t, f, path+"?attention=true&unacknowledged=true", true)
+	if got.Code != http.StatusOK || strings.Contains(got.Body.String(), old) || !strings.Contains(got.Body.String(), current) {
+		t.Fatal("replay did not retain the newer notice in the pending inbox", got.Code)
+	}
 }
