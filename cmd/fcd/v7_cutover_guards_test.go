@@ -36,6 +36,38 @@ func TestV7CutoverClassifiesTransactionDoneAfterOwnDeadline(t *testing.T) {
 	}
 }
 
+func TestV7CutoverPreservesFirstCancellationAcrossRollback(t *testing.T) {
+	for _, tt := range []struct {
+		name               string
+		budget             time.Duration
+		waitForOwnDeadline bool
+		result             error
+		rollback           error
+		code               string
+		message            string
+	}{
+		{"own deadline before shutdown", 0, true, context.DeadlineExceeded, nil, "schema_migration_timeout", "was rolled back"},
+		{"own deadline before shutdown with unconfirmed rollback", 0, true, sql.ErrTxDone, sql.ErrTxDone, "schema_migration_timeout", "rollback could not be confirmed"},
+		{"shutdown before database/sql commit", time.Hour, false, sql.ErrTxDone, sql.ErrTxDone, "overloaded", "deadline or cancellation"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			parent, stop := context.WithCancel(t.Context())
+			defer stop()
+			ctx, cancel := context.WithTimeoutCause(parent, tt.budget, errV7CutoverBudget)
+			defer cancel()
+			if tt.waitForOwnDeadline {
+				<-ctx.Done()
+			}
+			stop()
+			got := finishV7CutoverError(parent, ctx, tt.result, tt.rollback)
+			var failure *core.Error
+			if !errors.As(got, &failure) || failure.Code != tt.code || !strings.Contains(failure.Message, tt.message) {
+				t.Fatalf("cutover classification = %v, want %s containing %q", got, tt.code, tt.message)
+			}
+		})
+	}
+}
+
 func TestV7CutoverRefusesSharedDirectoryBeforeChangingDatabase(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("Unix permission bits are not checked on Windows")
