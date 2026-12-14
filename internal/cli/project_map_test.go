@@ -215,11 +215,19 @@ func TestProjectMapCommandsSectionAndPosition(t *testing.T) {
 	if code != 0 || diagnostic != "" || json.Unmarshal([]byte(out), &current) != nil || current.Position != 27 || current.Kind != "section" || current.Description != content["description"] {
 		t.Fatal(code, out, diagnostic)
 	}
-	code, out, diagnostic = mutationInvoke(t, path, "chosen", "map", "list", "--kind", "section")
-	var page client.Page[client.ProjectMapSummary]
-	if code != 0 || diagnostic != "" || json.Unmarshal([]byte(out), &page) != nil || len(page.Items) != 1 || page.Items[0].ID != receipt.ID {
-		t.Fatal(code, out, diagnostic)
-	}
+	t.Run("kind_filter", func(t *testing.T) {
+		other := mapCLIFile(t, map[string]any{"kind": "workstream", "title": "Build pipeline"})
+		code, out, diagnostic := mutationInvoke(t, path, "chosen", "map", "create", "--file", other, "--key", "section-cli-other-kind")
+		var alternate client.ProjectMapReceipt
+		if code != 0 || diagnostic != "" || json.Unmarshal([]byte(out), &alternate) != nil || alternate.ID == "" || alternate.ID == receipt.ID {
+			t.Fatal(code, out, diagnostic)
+		}
+		code, out, diagnostic = mutationInvoke(t, path, "chosen", "map", "list", "--kind", "section")
+		var page client.Page[client.ProjectMapSummary]
+		if code != 0 || diagnostic != "" || json.Unmarshal([]byte(out), &page) != nil || len(page.Items) != 1 || page.Items[0].ID != receipt.ID {
+			t.Fatal(code, out, diagnostic)
+		}
+	})
 	for _, position := range []any{nil, -1, 1000001} {
 		content["position"] = position
 		bad := mapCLIFile(t, content)
