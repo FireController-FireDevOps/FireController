@@ -117,6 +117,26 @@ func TestCollectionHTTPDefaultWaitReturnsCommittedUsefulResult(t *testing.T) {
 	}
 }
 
+func TestCollectionHTTPCapacityFallbackReturnsOriginalReceipt(t *testing.T) {
+	h := newCollectionHTTPFixture(t)
+	const selection = `{"pull_numbers":[12]}`
+	body, _ := collectionHTTPDo(t, h.request(t, "POST", h.path(), "capacity-replay", selection, "wait=0"), 202)
+	accepted := collectionHTTPReceipt(t, body)
+	scope := h.f.scope(t, h.project, h.worker, h.f.admin)
+	if op := collectionDrain(t, h.e, scope, accepted.ID); op.State != "completed" {
+		t.Fatalf("ordinary collection did not complete: %+v", op)
+	}
+	// Model the existing principal wait capacity without starting eight
+	// unrelated wait goroutines; the fallback reads the genuine operation.
+	h.e.waitMu.Lock()
+	h.e.principals[scope.PrincipalID] = 8
+	h.e.waitMu.Unlock()
+	replay, headers := collectionHTTPDo(t, h.request(t, "POST", h.path(), "capacity-replay", selection, "wait=1"), 202)
+	if string(replay) != string(body) || headers.Get("Preference-Applied") != "wait=1" {
+		t.Fatal("capacity fallback replaced the original receipt or preference")
+	}
+}
+
 func TestCollectionHTTPTerminalWaitSeesCommittedPage(t *testing.T) {
 	h := newCollectionHTTPFixture(t)
 	ctx, cancel := context.WithCancel(t.Context())

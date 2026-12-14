@@ -235,11 +235,16 @@ func validateOperationPages(ctx context.Context, tx *sql.Tx, r retainedOperation
 	if pages != r.PageCount || pages > (r.Revision-1)/2 || records != r.RecordCount || seenCount != records || r.PassNumber < pass {
 		return storageError()
 	}
-	// Any other pass advances use separate revisions for resume or restart
-	// recovery. Compute the remaining budget only after bounding the page
-	// count so the multiplication cannot overflow.
+	// Other pass advances need separate revisions for resume or restart.
+	// A running checkpoint also needs its own outstanding claim, beyond
+	// the claims already counted for committed pages. The bounded page
+	// count makes the multiplication safe.
+	remaining := r.Revision - 1 - 2*pages
+	if r.State == "running" {
+		remaining--
+	}
 	otherPassAdvances := r.PassNumber - 1 - capturedPassAdvances
-	if otherPassAdvances < 0 || otherPassAdvances > r.Revision-1-2*pages {
+	if otherPassAdvances < 0 || otherPassAdvances > remaining {
 		return storageError()
 	}
 	if previous == nil {

@@ -1203,6 +1203,57 @@ func TestCollectionWorkerRetriesTransientStartupRecovery(t *testing.T) {
 	}
 }
 
+func TestCollectionSnapshotAcceptsQueuedAndClaimedContinuation(t *testing.T) {
+	f, e, scope, r := collectionWorkerSetup(t, Selection{[]int64{47}})
+	collectionAdvance(t, e)
+	check := func(state string, revision int64) {
+		t.Helper()
+		op := collectionWorkerRead(t, e, scope, r.ID)
+		if op.State != state || op.Revision != revision || op.PageCount != 1 || op.Position != (Position{0, "reviews", 1}) {
+			t.Fatalf("ordinary %s continuation differs: %+v", state, op)
+		}
+		tx, err := f.store.DB().BeginTx(t.Context(), &sql.TxOptions{ReadOnly: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback()
+		if err := ValidateSnapshot(t.Context(), tx); err != nil {
+			t.Fatalf("ordinary %s continuation did not validate: %v", state, err)
+		}
+	}
+	check("queued", 3)
+	entered, release := make(chan struct{}), make(chan struct{})
+	f.provider.after = func(call stepCall) error {
+		if call.resource == "reviews" {
+			close(entered)
+			<-release
+		}
+		return nil
+	}
+	done := make(chan error, 1)
+	go func() {
+		_, err := e.advance(t.Context())
+		done <- err
+	}()
+	defer func() {
+		close(release)
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Error(err)
+			}
+		case <-time.After(2 * time.Second):
+			t.Error("ordinary continuation did not exit")
+		}
+	}()
+	select {
+	case <-entered:
+	case <-time.After(time.Second):
+		t.Fatal("ordinary reviews continuation never started")
+	}
+	check("running", 4)
+}
+
 func TestCollectionSourcePageOneRetainsEachResourceInItsOwnPass(t *testing.T) {
 	f, e, scope, r := collectionWorkerSetup(t, Selection{[]int64{47}})
 	for i, want := range []struct {
