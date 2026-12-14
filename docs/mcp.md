@@ -84,6 +84,7 @@ Startup validates configuration without opening the credential or contacting the
 | `map_entry_history` | Required entry_id and optional limit/cursor; compact newest-first revision summaries. |
 | `map_entry_revision_read` | Required entry_id/revision; one complete immutable editorial snapshot. |
 | `map_entry_create` | Required idempotency_key/entry; create one bounded workstream, return point or section. |
+| `map_entry_update` | Required idempotency key, entry ID, expected revision and selected changes. Omitted fields are preserved. |
 | `map_entry_replace` | Required idempotency_key/entry_id/expected_revision/entry; full guarded replacement, preserving retained phase IDs; include the current position to keep it. |
 | `job_workstream_read` | Required job_id; independent association revision and captured-at-association title. |
 | `job_workstream_replace` | Required idempotency_key/job_id/expected_revision/workstream_id; select a scoped active workstream or explicitly clear with empty text. |

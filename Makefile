@@ -94,7 +94,7 @@ browser-build:
 
 # Requires the actual outputs from make build; no implicit rebuild.
 smoke:
-	$(GO) test -v -tags=packaged_smoke -run '^TestPackagedProjectManagementSmoke$$' -count=1 -timeout=60s ./tools/packagedsmoke
+	$(GO) test -v -tags=packaged_smoke -run '^TestPackaged(ProjectManagementSmoke|TextAuthoringSmoke)$$' -count=1 -timeout=60s ./tools/packagedsmoke
 	$(GO) test -v -vet=all -tags=packaged_smoke -run '^TestPackagedSmoke$$' -count=1 -timeout=60s ./tools/packagedsmoke
 	$(GO) test -tags=packaged_smoke -run '^TestPackagedRetainedStateRestartSmoke$$' -count=1 -timeout=60s ./tools/packagedsmoke
 
@@ -102,7 +102,7 @@ smoke:
 browser-smoke:
 	@test "$$($(GO) env GOOS)" = linux || { printf '%s\n' 'browser-smoke requires Linux' >&2; exit 1; }
 	$(GO) test -tags=packaged_smoke -run '^Test(PackagedBrowserSmoke|BrowserFailureDiagnosticsRetained)$$' -count=1 -timeout=60s ./tools/packagedsmoke
-	$(GO) test -tags=packaged_smoke -run '^TestPackagedPublicBrowserSmoke$$' -count=1 -timeout=60s ./tools/packagedsmoke
+	$(GO) test -tags=packaged_smoke -run '^TestPackaged(PublicBrowserSmoke|EditorialBrowserSmoke)$$' -count=1 -timeout=60s ./tools/packagedsmoke
 
 # Requires built fcd and an explicit rclone binary; uses disposable loopback S3.
 .PHONY: offsite-smoke
