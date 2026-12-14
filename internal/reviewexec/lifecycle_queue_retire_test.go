@@ -3,6 +3,7 @@ package reviewexec
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"testing"
 	"time"
 )
@@ -145,5 +146,89 @@ func checkLifecycleOpenIntent(t *testing.T, automatic bool) {
 	lineage, err := readIntentLineage(t.Context(), f.store.DB(), attemptProject, next.ID)
 	if err != nil || lineage == nil || lineage.RootOperationID != old.ID || lineage.CLIExhaustions != 1 || lineage.NotBefore != old.Wait.RetryNotBefore {
 		t.Fatalf("retry floor or accounting lost: %v %v", lineage, err)
+	}
+}
+
+func TestLifecycleRetirementUsesExactSubMillisecondBoundary(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		offset time.Duration
+	}{{"strictly before", -time.Nanosecond}, {"equal", 0}, {"strictly after", time.Nanosecond}} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := supervisorFixture(t)
+			observed := time.Now().UTC().Add(-time.Second).Truncate(time.Millisecond).Add(200 * time.Microsecond)
+			queued := f.enqueue(t, attemptProject, "precision-queued", "cli", 2, 1)
+			stamp := observed.Add(tc.offset).Format(time.RFC3339Nano)
+			if _, err := f.store.DB().ExecContext(t.Context(), `UPDATE review_operations SET created_at=?,updated_at=? WHERE id=?`, stamp, stamp, queued.ID); err != nil {
+				t.Fatal(err)
+			}
+			var ids []string
+			if err := f.store.BackgroundWrite(t.Context(), func(ctx context.Context, tx *sql.Tx) error {
+				var err error
+				ids, err = f.e.retireLifecycleQueued(ctx, tx, attemptProject, 2, "merged", observed.Format(time.RFC3339Nano))
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if tc.offset < 0 {
+				if len(ids) != 1 || ids[0] != queued.ID {
+					t.Fatalf("expected strictly older operation %q; got %v", queued.ID, ids)
+				}
+			} else if got := cliWaitRead(t, f, queued.ID); len(ids) != 0 || got.State != "queued" {
+				t.Fatalf("touched exact/later boundary: %v, %+v", ids, got)
+			}
+		})
+	}
+}
+
+func TestLifecycleRetirementSeparatesIdentityRefusalFromOperationalFailure(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		readErr error
+		skip    bool
+	}{
+		{"stored identity refusal", newStoredUnavailable(storedOperationIdentity, "test retained identity refusal"), true},
+		{"storage failure", errors.New("test operational storage failure"), false},
+		{"cancelled read", context.Canceled, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := supervisorFixture(t)
+			refused := f.enqueue(t, attemptProject, "identity-refused", "hosted", 2, 1)
+			healthy := f.enqueue(t, attemptProject, "identity-healthy", "cli", 2, 1)
+			read := func(ctx context.Context, q EvidenceQuery, project, id string) (Operation, error) {
+				if id == refused.ID {
+					return Operation{ID: id, ProjectID: project}, tc.readErr
+				}
+				return readOperationWithWait(ctx, q, project, id)
+			}
+			var retired []string
+			var retirementErr error
+			err := f.store.BackgroundWrite(t.Context(), func(ctx context.Context, tx *sql.Tx) error {
+				if _, err := tx.ExecContext(ctx, `INSERT INTO metadata(key,value) VALUES('synthetic-lifecycle-status','verified')`); err != nil {
+					return err
+				}
+				retired, retirementErr = f.e.retireLifecycleCandidates(ctx, tx, attemptProject, []string{refused.ID, healthy.ID}, "target_closed", read)
+				return retirementErr
+			})
+			wantState, wantMarker := "queued", 0
+			if tc.skip {
+				if err != nil || len(retired) != 1 || retired[0] != healthy.ID {
+					t.Fatalf("typed refusal held the healthy withdrawal: %v, %v", retired, err)
+				}
+				wantState, wantMarker = "cancelled", 1
+			} else if err == nil || !errors.Is(retirementErr, tc.readErr) || len(retired) != 0 {
+				t.Fatalf("operational error not propagated: %v, retirement=%v, transaction=%v", retired, retirementErr, err)
+			}
+			var marker int
+			if err := f.store.DB().QueryRow(`SELECT count(*) FROM metadata WHERE key='synthetic-lifecycle-status'`).Scan(&marker); err != nil || marker != wantMarker {
+				t.Fatalf("unexpected publication marker %d, %v", marker, err)
+			}
+			if got := cliWaitRead(t, f, healthy.ID); got.State != wantState {
+				t.Fatalf("healthy operation state=%s, want %s", got.State, wantState)
+			}
+			if got := cliWaitRead(t, f, refused.ID); got.State != "queued" || got.Reason != "" {
+				t.Fatalf("unreadable candidate was falsely withdrawn: %v", got)
+			}
+		})
 	}
 }

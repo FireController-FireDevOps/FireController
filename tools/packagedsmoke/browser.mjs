@@ -513,8 +513,10 @@ try {
   await page.getByRole('link', {name:'Retained merged smoke PR', exact:true}).waitFor();
   const finished = new Date().toISOString();
   const run = {source_run_id:'live-hosted-round', channel:'hosted', head_sha:open.head_sha, reviewer:'Synthetic reviewer', scope:'Synthetic comparison', outcome:'completed', attributable:true, complete:true, started_at:finished, finished_at:finished, found:0, accepted:0, routed:0, finalized:true, coverage_limits:[], findings:[]};
+  // Terminal-only rows make page two scrollable without extra fixture writes.
+  const extraFinished = Array.from({length:36}, (_, i) => pull(101 + i, 'closed', `Finished history fixture ${i + 1}`));
   checkpoint = 'reviews-update-write';
-  await write('POST', '/reviews/observations', observation(1, [merged, {...open, title:'Live review updated', runs:[run]}, closed]), 201);
+  await write('POST', '/reviews/observations', observation(1, [merged, {...open, title:'Live review updated', runs:[run]}, closed, ...extraFinished]), 201);
   checkpoint = 'reviews-updated-open';
   await page.getByRole('link', {name:'Live review updated', exact:true}).waitFor();
   checkpoint = 'reviews-updated-retained';
@@ -529,8 +531,55 @@ try {
   need(await page.getByRole('link', {name:closed.title, exact:true}).count() === 0);
   checkpoint = 'reviews-finished-and-back';
   await page.getByRole('link', {name:'Finished PR history', exact:true}).click();
-  await page.getByRole('link', {name:closed.title, exact:true}).waitFor();
-  need(await page.getByRole('link', {name:'Live review updated', exact:true}).count() === 0);
+  checkpoint = 'reviews-finished-page-fixture';
+  const queueTitles = () => page.locator('.review-queue h3 a').allTextContents();
+  const nextQueue = page.getByRole('button', {name:'Next review queue', exact:true});
+  const previousQueue = page.getByRole('button', {name:'Previous review queue', exact:true});
+  await expect(nextQueue).toBeEnabled();
+  const firstTitles = await queueTitles();
+  need(firstTitles.length === 20);
+  await nextQueue.click();
+  await expect(previousQueue).toBeEnabled();
+  const secondTitles = await queueTitles();
+  need(secondTitles.length === 18 && secondTitles.every(title => !firstTitles.includes(title)));
+  const finishedTitles = [...firstTitles, ...secondTitles];
+  need(finishedTitles.includes(closed.title) && !finishedTitles.includes('Live review updated'));
+
+  checkpoint = 'reviews-finished-project-pop-scroll';
+  const finishedURL = page.url();
+  // Disable native restoration so only application-owned restoration can
+  // satisfy the scroll assertion. Dispatch the nav link without Playwright's
+  // implicit scroll-into-view, which would overwrite the outgoing offset.
+  const expectedScroll = 320;
+  await page.evaluate(y => { history.scrollRestoration = 'manual'; window.scrollTo(0, y); }, expectedScroll);
+  await expect.poll(() => page.evaluate(() => window.scrollY)).toBe(expectedScroll);
+  await page.getByRole('navigation', {name:'Project navigation'}).getByRole('link', {name:'Notes', exact:true}).evaluate(link => link.click());
+  await page.waitForURL(config.origin + home + '/notes');
+  await page.evaluate(() => window.scrollTo(0, 0));
+  await page.goBack();
+  await page.waitForURL(finishedURL);
+  await expect(previousQueue).toBeEnabled();
+  assert.deepEqual(await queueTitles(), secondTitles);
+  await expect.poll(() => page.evaluate(() => window.scrollY)).toBe(expectedScroll);
+  await page.goForward();
+  await page.waitForURL(config.origin + home + '/notes');
+  await page.evaluate(() => window.scrollTo(0, 0));
+  await page.goBack();
+  await page.waitForURL(finishedURL);
+  await expect(previousQueue).toBeEnabled();
+  assert.deepEqual(await queueTitles(), secondTitles);
+  await expect.poll(() => page.evaluate(() => window.scrollY)).toBe(expectedScroll);
+
+  checkpoint = 'reviews-finished-pop-cursors';
+  await page.goBack();
+  await page.getByRole('link', {name:'Live review updated', exact:true}).waitFor();
+  await page.goForward();
+  await page.waitForURL(finishedURL);
+  await expect(previousQueue).toBeEnabled();
+  assert.deepEqual(await queueTitles(), secondTitles);
+  await previousQueue.click();
+  await expect(nextQueue).toBeEnabled();
+  assert.deepEqual(await queueTitles(), firstTitles);
   await page.goBack();
   await page.getByRole('link', {name:'Live review updated', exact:true}).waitFor();
   checkpoint = 'reviews-worker-selection';
