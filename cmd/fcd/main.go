@@ -74,7 +74,6 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) (exitCode
 		return backuphealth.ValidateFiles(backupHealthFiles)
 	})
 	healthPushFile := flags.String("health-push-url-file", "", "optional owner-private regular file holding one secret HTTPS ntfy topic URL; on Windows the administrator must verify that the file and its containing path are private to the daemon account, including inherited permissions (fcd does not verify Windows ACLs; leave unset if unverified)")
-	convertVacuum := flags.Bool("convert-incremental-vacuum", false, "opt into rebuilding an existing SQLite database for incremental reclamation before listening; provision temporary disk space first")
 	backupTimeout := flags.Duration("backup-timeout", 0, "managed attempt deadline, default 5m and maximum 24h")
 	schemaMigrationTimeout := flags.String("schema-migration-timeout", core.DefaultSchemaMigrationTimeout.String(), "startup deadline per domain schema including backfill, positive and at most 24h (does not change live write deadlines)")
 	if err := flags.Parse(args); err != nil {
@@ -242,14 +241,6 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) (exitCode
 	if err = backup.EnsureManagedSchema(ctx, store); err != nil {
 		diagnosticError(stderr, err)
 		return 3
-	}
-	incrementalReady, err := store.PrepareIncrementalVacuum(ctx, *convertVacuum || errors.Is(existingErr, os.ErrNotExist))
-	if err != nil {
-		diagnosticError(stderr, err)
-		return 3
-	}
-	if !incrementalReady {
-		diagnostic(stderr, "incremental_vacuum_not_enabled", "The existing database is not configured for incremental reclamation. With a verified backup and temporary disk space, use --convert-incremental-vacuum during maintenance.")
 	}
 	backupManager, err := backup.NewManager(store, *dataDir, schedule)
 	if err != nil {

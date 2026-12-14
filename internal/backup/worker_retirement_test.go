@@ -3,7 +3,6 @@ package backup
 import (
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 
 	"github.com/benhook1013/FireController/internal/core"
@@ -132,45 +131,6 @@ func TestWorkerNameInventoryRejectsMalformedV6Bundles(t *testing.T) {
 		t.Fatal(err)
 	}
 	backupCode(t, ValidateSource(t.Context(), f.dir), "backup_invalid")
-}
-
-func TestWorkerNameInventoryAcceptsQuotedV6WithoutRetirements(t *testing.T) {
-	f, _ := retirementBackupFixture(t)
-	bundle := restoreBundle(t, f)
-	selected := restoreModifiedBundle(t, bundle, `DROP TABLE worker_retirements; DELETE FROM metadata WHERE key='schema:worker_retirements';
-		PRAGMA writable_schema=ON;
-		UPDATE sqlite_schema SET sql=replace(sql,'CREATE TABLE workers(','CREATE TABLE "workers"(') WHERE type='table' AND name='workers';
-		PRAGMA writable_schema=OFF`)
-	proof := func() {
-		t.Helper()
-		db, err := openSnapshot(t.Context(), filepath.Join(selected, "firecontroller.sqlite"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer db.Close()
-		var ddl string
-		if err := db.QueryRow(`SELECT sql FROM sqlite_schema WHERE type='table' AND name='workers'`).Scan(&ddl); err != nil || !strings.HasPrefix(ddl, `CREATE TABLE "workers"(`) {
-			t.Fatal("fixture did not retain quoted workers DDL", err)
-		}
-	}
-	proof()
-	if _, err := Inspect(t.Context(), selected); err != nil {
-		t.Fatal(err)
-	}
-	dest := filepath.Join(t.TempDir(), "inactive")
-	if _, err := Restore(t.Context(), selected, dest); err != nil {
-		t.Fatal(err)
-	}
-	db, err := openSnapshot(t.Context(), filepath.Join(dest, "firecontroller.sqlite"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer db.Close()
-	var hasRetirements bool
-	if err := db.QueryRow(`SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='worker_retirements')
-		OR EXISTS(SELECT 1 FROM metadata WHERE key='schema:worker_retirements')`).Scan(&hasRetirements); err != nil || hasRetirements {
-		t.Fatal("inactive restore added the optional retirement domain", hasRetirements, err)
-	}
 }
 
 func retirementBackup(t *testing.T) (*restoreFixture, string, Summary) {

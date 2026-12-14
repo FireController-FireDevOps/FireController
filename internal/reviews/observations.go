@@ -398,12 +398,13 @@ func recordObservation(ctx context.Context, store *core.Store, scope core.Scope,
 			if err != nil {
 				return nil, err
 			}
-			write.configuredMembershipRead = true
 			if members != nil {
-				write.bootstrapExecutionMembership = true
-				write.configuredMembers = make(map[int64]bool, len(members))
-				for _, member := range members {
-					write.configuredMembers[member] = true
+				// Admission already required exactly this complete ordered observation.
+				// Bind that verified configured selection directly; there is no prior
+				// Delivery snapshot whose membership the topology writer could reuse.
+				write.executionQueueVersion, err = RetainQueueMembership(ctx, tx, scope.ProjectID, members)
+				if err != nil {
+					return nil, err
 				}
 			}
 		}
@@ -597,8 +598,13 @@ func queueNumbersForSnapshot(ctx context.Context, tx *sql.Tx, projectID, snapsho
 	if snapshotID == "" {
 		return []int64{}, retired, nil, true, nil
 	}
-	rows, err := tx.QueryContext(ctx, `SELECT number,0,position,'' FROM review_pulls WHERE project_id=? AND snapshot_id=? AND delivery_selected=1
- UNION ALL SELECT number,1,position,reason FROM review_retired_pulls WHERE project_id=? AND snapshot_id=? ORDER BY 2,3`, projectID, snapshotID, projectID, snapshotID)
+	rows, err := tx.QueryContext(ctx, `WITH delivery_members AS MATERIALIZED (
+ SELECT DISTINCT member.value AS number FROM `+deliveryQueueMembers+`
+ WHERE (qs.project_id,qs.snapshot_id)=(?1,?2)
+ )
+ SELECT p.number,0,p.position,'' FROM delivery_members dm
+ CROSS JOIN review_pulls p ON (p.project_id,p.snapshot_id,p.number)=(?1,?2,dm.number)
+ UNION ALL SELECT number,1,position,reason FROM review_retired_pulls WHERE project_id=?1 AND snapshot_id=?2 ORDER BY 2,3`, projectID, snapshotID)
 	if err != nil {
 		return nil, nil, nil, false, err
 	}

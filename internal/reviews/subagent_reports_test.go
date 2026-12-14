@@ -329,7 +329,7 @@ func removeOperationalProofForLegacyFixture(t *testing.T, store *core.Store) {
 func removeDeliverySelectionForLegacyFixture(t *testing.T, store *core.Store) {
 	t.Helper()
 	removeOperationalProofForLegacyFixture(t, store)
-	for _, statement := range []string{`DROP VIEW review_pulls`, `ALTER TABLE review_pull_versions DROP COLUMN delivery_selected`, HistoryReadViewSQLV10()["review_pulls"]} {
+	for _, statement := range []string{`DROP VIEW review_pulls`, HistoryReadViewSQLV10()["review_pulls"]} {
 		if _, err := store.DB().Exec(statement); err != nil {
 			t.Fatal(err)
 		}
@@ -381,7 +381,7 @@ func TestSubagentFirstUseRetainedOutsideDeliveryAndLaterEnrollment(t *testing.T)
 			// Parent current metadata is honestly unknown, rather than the reviewed head.
 			var selected int
 			var head, prState string
-			if err := f.store.DB().QueryRow(`SELECT delivery_selected,head_sha,state FROM review_pull_versions WHERE project_id=? AND number=99`, f.project).Scan(&selected, &head, &prState); err != nil || selected != 0 || head != "" || prState != "unknown" {
+			if err := f.store.DB().QueryRow(`SELECT delivery_selected,head_sha,state FROM review_workspace w JOIN review_pulls p USING(project_id,snapshot_id) WHERE w.project_id=? AND p.number=99`, f.project).Scan(&selected, &head, &prState); err != nil || selected != 0 || head != "" || prState != "unknown" {
 				t.Fatal("invented source facts", err, selected, head, prState)
 			}
 			update := SubagentUpdateRequest{ExpectedRevision: &state.Revision, Decisions: []SubagentDecisionInput{{Finding: 0, Disposition: "accepted", Reason: "verified"}}, Finalize: true}
@@ -437,7 +437,7 @@ func TestSubagentFirstUseRetainedOutsideDeliveryAndLaterEnrollment(t *testing.T)
 				t.Fatal("enrollment changed retained review")
 			}
 			var visible int
-			if err := f.store.DB().QueryRow(`SELECT v.delivery_selected FROM review_current_pulls c JOIN review_pull_memberships m ON m.project_id=c.project_id AND m.number=c.number AND m.start_revision=c.start_revision JOIN review_pull_versions v ON v.project_id=m.project_id AND v.number=m.number AND v.version_revision=m.version_revision WHERE c.project_id=? AND c.number=99`, f.project).Scan(&visible); err != nil || visible != 1 {
+			if err := f.store.DB().QueryRow(`SELECT delivery_selected FROM review_workspace w JOIN review_pulls p USING(project_id,snapshot_id) WHERE w.project_id=? AND p.number=99`, f.project).Scan(&visible); err != nil || visible != 1 {
 				t.Fatal("not enrolled", visible, err)
 			}
 		})
@@ -681,7 +681,7 @@ func TestSubagentReportFollowsPullThroughDeliveryPlacement(t *testing.T) {
 		}
 		var selected, complete bool
 		var runs int64
-		if err := f.store.DB().QueryRow(`SELECT v.delivery_selected,v.run_count,v.complete FROM review_current_pulls c JOIN review_pull_memberships m ON m.project_id=c.project_id AND m.number=c.number AND m.start_revision=c.start_revision JOIN review_pull_versions v ON v.project_id=m.project_id AND v.number=m.number AND v.version_revision=m.version_revision WHERE c.project_id=? AND c.number=7`, f.project).Scan(&selected, &runs, &complete); err != nil || selected != wantSelected || runs != wantRuns || complete != wantSelected {
+		if err := f.store.DB().QueryRow(`SELECT delivery_selected,run_count,complete FROM review_workspace w JOIN review_pulls p USING(project_id,snapshot_id) WHERE w.project_id=? AND p.number=7`, f.project).Scan(&selected, &runs, &complete); err != nil || selected != wantSelected || runs != wantRuns || complete != wantSelected {
 			t.Fatalf("Delivery=%v runs=%d complete=%v, want %v, %d, %v; err=%v", selected, runs, complete, wantSelected, wantRuns, wantSelected, err)
 		}
 		assertCurrentSummaryReduction(t, f, 7)

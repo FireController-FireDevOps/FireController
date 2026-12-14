@@ -23,7 +23,7 @@ func retentionInventoryIndexNames() []string {
 func assertRetentionIndexInventory(t *testing.T, db *sql.DB, installed bool) {
 	t.Helper()
 	var version string
-	if err := db.QueryRow(`SELECT value FROM metadata WHERE key='schema:reviews'`).Scan(&version); err != nil || version != strconv.Itoa(reviews.ReviewTopologySchemaVersion) {
+	if err := db.QueryRow(`SELECT value FROM metadata WHERE key='schema:reviews'`).Scan(&version); err != nil || version != strconv.Itoa(reviews.ReviewRetirementOwnershipSchemaVersion) {
 		t.Fatal("retention indexes must not change the current review schema", version, err)
 	}
 	want := 0

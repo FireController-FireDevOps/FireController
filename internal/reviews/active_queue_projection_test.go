@@ -258,6 +258,10 @@ func TestActiveQueueProjectionCandidateBackfillAndPinnedSeek(t *testing.T) {
 	  FROM review_snapshots WHERE project_id=? AND snapshot_id=?`, checkpoint, project, factOnly); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := tx.Exec(`INSERT INTO review_queue_snapshots(project_id,snapshot_id,queue_version)
+	  SELECT project_id,?,queue_version FROM review_queue_snapshots WHERE project_id=? AND snapshot_id=?`, checkpoint, project, factOnly); err != nil {
+		t.Fatal(err)
+	}
 	w := newHistorySnapshotWrite(project, 4)
 	w.pending["run-only"] = historyCurrentChange{spec: historyRunRecord}
 	if err := stageActiveQueueProjectionFromWriter(ctx, tx, w, checkpoint, 3); err != nil {
@@ -990,7 +994,7 @@ func TestReviewTopologyPruneUsesSharedExactCommittedFloorBudget(t *testing.T) {
 }
 
 func TestActiveQueueTreeMigratesExactV2CursorAndBoundsRealWrite(t *testing.T) {
-	f := newAPIFixture(t)
+	f := newLargeProjectionAPIFixture(t)
 	ctx := t.Context()
 	if err := f.store.EnsureSchema(ctx, ActiveQueueProjectionDomain, activeQueueProjectionDDL, activeQueueProjectionRevisionMigration()); err != nil {
 		t.Fatal(err)
@@ -1241,5 +1245,29 @@ func TestActiveQueueTreeCollectsOnlyUnreferencedNodesWithinBudget(t *testing.T) 
 	var out ActiveQueueResponse
 	if page.Code != 200 || json.Unmarshal(page.Body.Bytes(), &out) != nil || len(out.Items) != 1 || out.Items[0].Number != 1 || out.HasMore {
 		t.Fatalf("collector changed active result: %d %s", page.Code, page.Body.String())
+	}
+}
+
+func TestActiveQueueDerivedPairQueryMatchesHistoricalSelection(t *testing.T) {
+	f := newAPIFixture(t)
+	a, b, c := samplePull(1, "one"), samplePull(2, "two"), samplePull(3, "three")
+	a.State, b.State, c.State = "open", "closed", "open"
+	f.observe(t, reviewRequest(0, []PullInput{a, b, c}), "projection-derived-pairs")
+	ctx, db := t.Context(), f.store.DB()
+	var snapshot string
+	if err := db.QueryRowContext(ctx, "SELECT snapshot_id FROM review_workspace WHERE project_id=?", f.project).Scan(&snapshot); err != nil {
+		t.Fatal(err)
+	}
+	eligible, err := activeQueueProjectionReadPairsSQL(ctx, db, false)
+	if err != nil || eligible != activeQueueProjectionDerivedPairs {
+		t.Fatalf("derived layout query not selected: %v", err)
+	}
+	got, err := readActiveQueuePairs(ctx, db, eligible, f.project, snapshot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, err := readActiveQueuePairs(ctx, db, activeQueueProjectionHistoricalPairs, f.project, snapshot)
+	if err != nil || len(want) != 2 || !reflect.DeepEqual(got, want) {
+		t.Fatalf("derived pairs = %+v, historical = %+v, err=%v", got, want, err)
 	}
 }

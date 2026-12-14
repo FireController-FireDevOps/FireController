@@ -141,6 +141,9 @@ func TestSourceMetadataMergedDateHeadChangesAndRetirement(t *testing.T) {
 		t.Fatal("actual merge or known zero lost", got)
 	}
 	pins := sourcePins(t, f, 2)
+	if len(pins) != 1 || pins[2].causal.deliverySelected != 1 {
+		t.Fatal("selected pull lost its exact Delivery pin")
+	}
 	if w := queueEditHTTP(f, queueEditRequest(3, nil, []RetiredPull{{Number: 2, Reason: "superseded"}}), "source-retire"); w.Code != 201 {
 		t.Fatal(w.Code, w.Body.String())
 	}

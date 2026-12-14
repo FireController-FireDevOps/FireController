@@ -63,6 +63,7 @@ func awaitDaemonListening(t *testing.T, cancel context.CancelFunc, stdout, stder
 		cancel()
 		select {
 		case code := <-done:
+			*joined = true
 			t.Fatalf("daemon did not announce listening after %s: canceled with code=%d diagnostics=%s", time.Since(start), code, stderr.String())
 		case <-time.After(6 * time.Second):
 			t.Fatalf("daemon did not announce listening and did not stop after cancellation: diagnostics=%s", stderr.String())
@@ -83,8 +84,8 @@ func awaitDaemonListening(t *testing.T, cancel context.CancelFunc, stdout, stder
 
 func TestExecutableBootIdentityAndGracefulRestart(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "private")
-	// Seed a pre-conversion database. The daemon must convert it before
-	// announcing readiness and retain the existing instance on restart.
+	// The base catalog supplies incremental reclamation from the first open.
+	// The daemon retains the seeded instance through both starts.
 	original, err := core.Open(t.Context(), dir)
 	if err != nil {
 		t.Fatal(err)
@@ -93,8 +94,8 @@ func TestExecutableBootIdentityAndGracefulRestart(t *testing.T) {
 	var originalMode int
 	err = original.DB().QueryRowContext(t.Context(), "PRAGMA auto_vacuum").Scan(&originalMode)
 	closeErr := original.Close()
-	if err != nil || closeErr != nil || originalMode != 0 {
-		t.Fatalf("expected legacy NONE database: mode=%d, query=%v, close=%v", originalMode, err, closeErr)
+	if err != nil || closeErr != nil || originalMode != 2 {
+		t.Fatalf("expected incremental reclamation on initialization: mode=%d, query=%v, close=%v", originalMode, err, closeErr)
 	}
 	for startIndex, listen := range []string{"127.0.0.1:0", "localhost:0"} {
 		ctx, cancel := context.WithCancel(t.Context())
@@ -120,7 +121,7 @@ func TestExecutableBootIdentityAndGracefulRestart(t *testing.T) {
 		}
 		startedAt := time.Now()
 		go func() {
-			done <- run(ctx, []string{"--data-dir", dir, "--listen", listen, "--convert-incremental-vacuum"}, stdout, stderr)
+			done <- run(ctx, []string{"--data-dir", dir, "--listen", listen}, stdout, stderr)
 		}()
 		select {
 		case <-stdout.ready:

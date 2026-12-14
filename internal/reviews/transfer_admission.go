@@ -274,6 +274,12 @@ func planTransferPull(ctx context.Context, tx HistoryQuery, project, snapshot st
 // its indexed references directly rather than preparing the historical UNION
 // view for every selected record.
 func retainedTransferPullBody(ctx context.Context, tx HistoryQuery, project string, number int64) ([]any, int, error) {
+	return retainedTransferPullBodyWithMembership(ctx, tx, project, number, nil)
+}
+
+// A bulk caller may supply the already verified membership of the currently
+// pinned workspace. Other callers still read membership for their exact row.
+func retainedTransferPullBodyWithMembership(ctx context.Context, tx HistoryQuery, project string, number int64, selected *bool) ([]any, int, error) {
 	body := make([]any, len(historyPullRecord.body))
 	targets := make([]any, 0, len(body)+1)
 	for i := range body {
@@ -285,6 +291,17 @@ func retainedTransferPullBody(ctx context.Context, tx HistoryQuery, project stri
 	for i, column := range historyPullRecord.body {
 		columns[i] = "v." + column
 	}
-	err := tx.QueryRowContext(ctx, "SELECT "+strings.Join(columns, ",")+`,c.position FROM review_current_pulls c CROSS JOIN review_pull_memberships m ON m.project_id=c.project_id AND m.number=c.number AND m.start_revision=c.start_revision AND m.position=c.position CROSS JOIN review_pull_versions v ON v.project_id=m.project_id AND v.number=m.number AND v.version_revision=m.version_revision WHERE c.project_id=? AND c.number=?`, project, number).Scan(targets...)
+	args := []any{project, number}
+	if selected == nil {
+		columns[len(columns)-1] = deliverySelectedAtRevisionFor("c.project_id", "c.number", "w.revision")
+	} else {
+		columns[len(columns)-1] = "?3"
+		member := int64(0)
+		if *selected {
+			member = 1
+		}
+		args = append(args, member)
+	}
+	err := tx.QueryRowContext(ctx, "SELECT "+strings.Join(columns, ",")+`,c.position FROM review_current_pulls c CROSS JOIN review_pull_memberships m ON m.project_id=c.project_id AND m.number=c.number AND m.start_revision=c.start_revision AND m.position=c.position CROSS JOIN review_pull_versions v ON v.project_id=m.project_id AND v.number=m.number AND v.version_revision=m.version_revision JOIN review_workspace w ON w.project_id=c.project_id WHERE c.project_id=?1 AND c.number=?2`, args...).Scan(targets...)
 	return body, position, err
 }

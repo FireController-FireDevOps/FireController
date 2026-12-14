@@ -274,7 +274,7 @@ func setupAPIWithEncoding(t *testing.T, encoding string) *testAPI {
 		if err != nil {
 			t.Fatal(err)
 		}
-		_, initErr := db.ExecContext(ctx, "PRAGMA encoding='"+encoding+"'; CREATE TABLE fixture_encoding(x); DROP TABLE fixture_encoding")
+		_, initErr := db.ExecContext(ctx, "PRAGMA encoding='"+encoding+"'; PRAGMA auto_vacuum=INCREMENTAL; CREATE TABLE fixture_encoding(x); DROP TABLE fixture_encoding")
 		if err := db.Close(); initErr != nil || err != nil {
 			t.Fatal(initErr, err)
 		}

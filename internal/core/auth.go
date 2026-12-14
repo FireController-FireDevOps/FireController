@@ -41,9 +41,10 @@ func CheckProjectAdministrator(ctx context.Context, tx *sql.Tx, project, princip
 	err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM credentials c
         LEFT JOIN connector_credentials b ON b.credential_id=c.id
         WHERE c.principal_id=? AND c.revoked=0
-        AND (b.credential_id IS NULL OR (c.is_admin=0 AND b.project_id=? AND b.worker_id=? AND NOT EXISTS(
-            SELECT 1 FROM worker_retirements r WHERE r.project_id=b.project_id AND r.worker_id=b.worker_id)))
-        AND (c.is_admin=1 OR EXISTS(SELECT 1 FROM grants g WHERE g.credential_id=c.id AND g.project_id=? AND g.can_read=1 AND g.can_write=1 AND g.can_manage=1)))`, principal, project, worker, project).Scan(&allowed)
+        AND (b.credential_id IS NULL OR (c.is_admin=0 AND b.project_id=? AND b.worker_id IN (?,'*') AND EXISTS(
+            SELECT 1 FROM workers w WHERE w.project_id=b.project_id AND w.id=? AND NOT EXISTS(
+            SELECT 1 FROM worker_retirements r WHERE r.project_id=w.project_id AND r.worker_id=w.id))))
+        AND (c.is_admin=1 OR EXISTS(SELECT 1 FROM grants g WHERE g.credential_id=c.id AND g.project_id=? AND g.can_read=1 AND g.can_write=1 AND g.can_manage=1)))`, principal, project, worker, worker, project).Scan(&allowed)
 	if err != nil {
 		return err
 	}
@@ -248,17 +249,17 @@ func (s *Store) authorize(ctx context.Context, q querier, scope Scope, permissio
 		return Fail("forbidden", "The project automation authorization is no longer current.", 403)
 	}
 	if credential.connector {
-		if scope.sessionProject != "" {
+		if scope.sessionProject != "" || scope.WorkerID == "" {
 			return Fail("forbidden", "The credential does not grant this project operation.", 403)
 		}
 		var matches bool
-		if err := q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM connector_credentials WHERE credential_id=? AND project_id=? AND worker_id=?)`, credential.id, scope.ProjectID, scope.WorkerID).Scan(&matches); err != nil {
+		if err := q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM connector_credentials WHERE credential_id=? AND project_id=? AND worker_id IN (?,'*'))`, credential.id, scope.ProjectID, scope.WorkerID).Scan(&matches); err != nil {
 			return storageError(err)
 		}
 		if !matches {
 			return Fail("forbidden", "The credential does not grant this project operation.", 403)
 		}
-		binding, err := currentConnectorAccess(ctx, q, credential, scope.ProjectID)
+		binding, err := currentConnectorAccess(ctx, q, credential, scope.ProjectID, scope.WorkerID)
 		if err != nil {
 			return err
 		}

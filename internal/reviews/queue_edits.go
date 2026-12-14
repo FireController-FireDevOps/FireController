@@ -191,6 +191,10 @@ func editQueue(store *core.Store) http.HandlerFunc {
 }
 
 func publishQueueEdit(ctx context.Context, tx *sql.Tx, scope core.Scope, req QueueEditRequest, body []byte) (Receipt, error) {
+	return publishQueueEditWithRetirementOwner(ctx, tx, scope, req, body, true)
+}
+
+func publishQueueEditWithRetirementOwner(ctx context.Context, tx *sql.Tx, scope core.Scope, req QueueEditRequest, body []byte, deliveryOwned bool) (Receipt, error) {
 	var repository int64
 	if err := tx.QueryRowContext(ctx, `SELECT github_repository_id FROM projects WHERE id=?`, scope.ProjectID).Scan(&repository); err != nil {
 		return Receipt{}, err
@@ -325,9 +329,7 @@ func publishQueueEdit(ctx context.Context, tx *sql.Tx, scope core.Scope, req Que
 	for _, selected := range req.Retired {
 		var exists, alreadyRetired bool
 		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM review_current_pulls c
- JOIN review_pull_memberships m ON (m.project_id,m.number,m.start_revision)=(c.project_id,c.number,c.start_revision)
- JOIN review_pull_versions v ON (v.project_id,v.number,v.version_revision)=(m.project_id,m.number,m.version_revision)
- WHERE c.project_id=? AND c.number=? AND v.delivery_selected=1)`, scope.ProjectID, selected.Number).Scan(&exists); err != nil {
+ WHERE c.project_id=?1 AND c.number=?2 AND `+deliverySelectedAtRevision+`)`, scope.ProjectID, selected.Number, revision).Scan(&exists); err != nil {
 			return Receipt{}, err
 		}
 		if !exists {
@@ -339,7 +341,7 @@ func publishQueueEdit(ctx context.Context, tx *sql.Tx, scope core.Scope, req Que
 		if alreadyRetired {
 			return Receipt{}, validationError("A retirement must target a currently visible pull request.")
 		}
-		if err := write.retired(ctx, tx, selected.Number, nextRetired, selected.Reason); err != nil {
+		if err := write.retired(ctx, tx, selected.Number, nextRetired, selected.Reason, deliveryOwned); err != nil {
 			return Receipt{}, err
 		}
 		nextRetired++

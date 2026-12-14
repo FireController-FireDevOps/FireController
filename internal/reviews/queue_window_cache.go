@@ -175,6 +175,16 @@ const queueWindowEpochKey = "review:queue_window_epoch"
 // same SQLite transaction as retained facts, so readers pin both together
 // and never reuse a plan after an implicated write.
 func QueueWindowCacheSchemaSQL() []string {
+	return queueWindowCacheSchemaSQL(false)
+}
+
+// QueueWindowCacheSchemaSQLStoredV17 preserves the exact invalidation trigger
+// for an already identified stored-selection archive. Startup never uses it.
+func QueueWindowCacheSchemaSQLStoredV17() []string {
+	return queueWindowCacheSchemaSQL(true)
+}
+
+func queueWindowCacheSchemaSQL(storedV17 bool) []string {
 	const invalidate = ` BEGIN INSERT INTO metadata(key,value) VALUES('review:queue_window_epoch',lower(hex(randomblob(16))))
  ON CONFLICT(key) DO UPDATE SET value=excluded.value; END;`
 	var ddl []string
@@ -183,7 +193,10 @@ func QueueWindowCacheSchemaSQL() []string {
 		// selected page; they do not change the cached eligibility or order.
 		fields := "project_id,number,version_revision"
 		if table == "review_pull_versions" {
-			fields += ",state,head_sha,base_ref,base_sha,metadata_json,delivery_selected"
+			fields += ",state,head_sha,base_ref,base_sha,metadata_json"
+			if storedV17 {
+				fields += ",delivery_selected"
+			}
 		}
 		ddl = append(ddl,
 			"CREATE TRIGGER "+table+"_window_update AFTER UPDATE OF "+fields+" ON "+table+invalidate,

@@ -8,7 +8,6 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"reflect"
 	"strings"
 	"testing"
 )
@@ -77,7 +76,7 @@ func TestProjectManagementScopeCannotEscapeOrSurviveDowngrade(t *testing.T) {
 	}
 }
 
-func TestProjectManagementMigrationPreservesExistingGrantsWithoutElevation(t *testing.T) {
+func TestProjectManagementStartupPreservesExistingGrantsWithoutElevation(t *testing.T) {
 	ctx := context.Background()
 	dir := filepath.Join(t.TempDir(), "private")
 	s, err := Open(ctx, dir)
@@ -88,8 +87,6 @@ func TestProjectManagementMigrationPreservesExistingGrantsWithoutElevation(t *te
 		`INSERT INTO projects VALUES('one','One',1,'owner/one'); INSERT INTO project_handles VALUES('one','one')`,
 		`INSERT INTO credentials VALUES('writer','principal-writer','` + tokenHash("synthetic-writer") + `',0,0)`,
 		`INSERT INTO grants(credential_id,project_id,can_read,can_write) VALUES('writer','one',1,1)`,
-		`DELETE FROM metadata WHERE key='schema:project_management'`,
-		`ALTER TABLE grants DROP COLUMN can_manage`,
 	} {
 		if _, err = s.DB().Exec(q); err != nil {
 			t.Fatal(err)
@@ -109,165 +106,6 @@ func TestProjectManagementMigrationPreservesExistingGrantsWithoutElevation(t *te
 	}
 	if _, err = s.DB().Exec(`UPDATE grants SET can_read=0,can_manage=1 WHERE credential_id='writer'`); err == nil {
 		t.Fatal("management without read/write was stored")
-	}
-}
-
-func TestAdministrationMigrationChecksBothVersionsBeforeChangingSchema(t *testing.T) {
-	for _, first := range []string{"project_management", "worker_retirements"} {
-		t.Run(first, func(t *testing.T) {
-			s, err := Open(t.Context(), filepath.Join(t.TempDir(), "private"))
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer s.Close()
-			other, drop, table, ensure := "worker_retirements", "ALTER TABLE grants DROP COLUMN can_manage", "grants", s.ensureProjectManagement
-			if first == "worker_retirements" {
-				other, drop, table, ensure = "project_management", "DROP TABLE worker_retirements", "worker_retirements", s.ensureWorkerRetirements
-			}
-			if _, err := s.DB().Exec("DELETE FROM metadata WHERE key=?;"+drop, "schema:"+first); err != nil {
-				t.Fatal(err)
-			}
-			if _, err := s.DB().Exec("UPDATE metadata SET value='2' WHERE key=?", "schema:"+other); err != nil {
-				t.Fatal(err)
-			}
-			count := func() int {
-				t.Helper()
-				var n int
-				query := "SELECT count(*) FROM sqlite_schema WHERE type='table' AND name=?"
-				if first == "project_management" {
-					query = "SELECT count(*) FROM pragma_table_info(?) WHERE name='can_manage'"
-				}
-				if err := s.DB().QueryRow(query, table).Scan(&n); err != nil {
-					t.Fatal(err)
-				}
-				return n
-			}
-			if count() != 0 {
-				t.Fatal("fixture already has target schema")
-			}
-			browserCoreCode(t, ensure(t.Context()), "schema_unsupported")
-			var versionRows int
-			if err := s.DB().QueryRow("SELECT count(*) FROM metadata WHERE key=?", "schema:"+first).Scan(&versionRows); err != nil || versionRows != 0 || count() != 0 {
-				t.Fatalf("refusal changed the target schema or metadata: rows=%d err=%v", versionRows, err)
-			}
-		})
-	}
-}
-
-func TestAdministrationRejectsIncompatibleUnstampedGrantsBeforeMigration(t *testing.T) {
-	s, err := Open(t.Context(), filepath.Join(t.TempDir(), "private"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer s.Close()
-	for _, statement := range []string{
-		`DELETE FROM metadata WHERE key='schema:project_management'`,
-		`ALTER TABLE grants DROP COLUMN can_manage`,
-		`ALTER TABLE grants ADD COLUMN unrelated TEXT`,
-	} {
-		if _, err := s.DB().Exec(statement); err != nil {
-			t.Fatal(err)
-		}
-	}
-	browserCoreCode(t, s.ensureProjectManagement(t.Context()), "schema_invalid")
-	var stamped, added bool
-	if err := s.DB().QueryRow(`SELECT EXISTS(SELECT 1 FROM metadata WHERE key='schema:project_management'),
-		EXISTS(SELECT 1 FROM pragma_table_xinfo('grants') WHERE name='can_manage')`).Scan(&stamped, &added); err != nil || stamped || added {
-		t.Fatalf("refusal changed retained schema or metadata: stamped=%v added=%v err=%v", stamped, added, err)
-	}
-}
-
-func TestProjectManagementMigrationChecksActualGrantsDefinitionBeforeCommit(t *testing.T) {
-	for _, tc := range []struct {
-		name      string
-		size      int
-		fits      bool
-		uppercase bool
-	}{
-		{"space for column", 16000, true, false},
-		{"uppercase table with space for column", 16000, true, true},
-		{"no space for column", 16384, false, false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			ctx := t.Context()
-			dir := filepath.Join(t.TempDir(), "private")
-			s, err := Open(ctx, dir)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer func() { _ = s.Close() }()
-			legacy := projectLegacyGrantsTable
-			if tc.uppercase {
-				legacy = strings.Replace(legacy, "CREATE TABLE grants(", `CREATE TABLE "GRANTS"(`, 1)
-			}
-			legacy = strings.Replace(legacy, "credential_id TEXT", "credential_id "+strings.Repeat(" ", tc.size-len(legacy))+"TEXT", 1)
-			for _, statement := range []string{
-				`INSERT INTO projects VALUES('one','One',1,'owner/one'); INSERT INTO project_handles VALUES('one','one')`,
-				`INSERT INTO credentials VALUES('writer','principal-writer','` + tokenHash("synthetic-writer") + `',0,0)`,
-				`DROP TABLE grants`, legacy,
-				`INSERT INTO grants VALUES('writer','one',1,1)`,
-				`DELETE FROM metadata WHERE key='schema:project_management'`,
-			} {
-				if _, err := s.DB().ExecContext(ctx, statement); err != nil {
-					t.Fatal(err)
-				}
-			}
-			var before string
-			if err := s.DB().QueryRowContext(ctx, boundedProjectGrantsDefinition).Scan(&before); err != nil ||
-				len(before) != tc.size || (tc.uppercase && !strings.HasPrefix(before, `CREATE TABLE "GRANTS"(`)) || !ProjectGrantsDefinitionMatches(before, false) {
-				t.Fatalf("fixture normalization or retained size differs: bytes=%d, err=%v", len(before), err)
-			}
-			err = s.ensureProjectManagement(ctx)
-			if tc.fits {
-				if err != nil {
-					t.Fatal(err)
-				}
-				var manage int
-				if err := s.DB().QueryRowContext(ctx, `SELECT can_manage FROM grants WHERE credential_id='writer'`).Scan(&manage); err != nil || manage != 0 {
-					t.Fatalf("existing writer did not retain default management grant: manage=%d, err=%v", manage, err)
-				}
-				if err := s.Close(); err != nil {
-					t.Fatal(err)
-				}
-				reopened, err := Open(ctx, dir)
-				if err != nil {
-					t.Fatal(err)
-				}
-				defer reopened.Close()
-				return
-			}
-			browserCoreCode(t, err, "schema_invalid")
-			var after string
-			var stamped bool
-			var count int
-			if err := s.DB().QueryRowContext(ctx, `SELECT
-				(SELECT sql FROM sqlite_schema WHERE name='grants' AND type='table'),
-				EXISTS(SELECT 1 FROM metadata WHERE key='schema:project_management'),
-				(SELECT count(*) FROM grants WHERE credential_id='writer' AND can_read=1 AND can_write=1)`).Scan(&after, &stamped, &count); err != nil ||
-				after != before || stamped || count != 1 {
-				t.Fatalf("refusal changed the schema, version, or existing grant: stamp=%v, rows=%d, err=%v", stamped, count, err)
-			}
-		})
-	}
-}
-
-func TestCurrentAdministrationMigrationStillChecksCompanionVersion(t *testing.T) {
-	for _, target := range []string{"project_management", "worker_retirements"} {
-		t.Run(target, func(t *testing.T) {
-			s, err := Open(t.Context(), filepath.Join(t.TempDir(), "private"))
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer s.Close()
-			companion, ensure := "worker_retirements", s.ensureProjectManagement
-			if target == "worker_retirements" {
-				companion, ensure = "project_management", s.ensureWorkerRetirements
-			}
-			if _, err := s.DB().Exec("UPDATE metadata SET value='2' WHERE key=?", "schema:"+companion); err != nil {
-				t.Fatal(err)
-			}
-			browserCoreCode(t, ensure(t.Context()), "schema_unsupported")
-		})
 	}
 }
 
@@ -314,8 +152,6 @@ func assertStartupRejectsStampedGrants(t *testing.T, addColumn string) {
 		t.Fatal(err)
 	}
 	for _, statement := range []string{
-		`DROP TABLE worker_retirements`,
-		`DELETE FROM metadata WHERE key='schema:worker_retirements'`,
 		`ALTER TABLE grants DROP COLUMN can_manage`,
 	} {
 		if _, err := store.DB().ExecContext(ctx, statement); err != nil {
@@ -345,12 +181,12 @@ func assertStartupRejectsStampedGrants(t *testing.T, addColumn string) {
 	var count int
 	if err := db.QueryRowContext(ctx, `SELECT
 		(SELECT count(*) FROM sqlite_schema WHERE name='worker_retirements') +
-		(SELECT count(*) FROM metadata WHERE key='schema:worker_retirements')`).Scan(&count); err != nil || count != 0 {
-		t.Fatalf("companion migration advanced after schema refusal: count=%d, err=%v", count, err)
+		(SELECT count(*) FROM metadata WHERE key='schema:worker_retirements')`).Scan(&count); err != nil || count != 2 {
+		t.Fatalf("worker retirement catalog changed after schema refusal: count=%d, err=%v", count, err)
 	}
 }
 
-func TestAdministrationStartupRefusalLeavesLegacyBaseUnchanged(t *testing.T) {
+func TestAdministrationStartupRefusalLeavesCurrentBaseUnchanged(t *testing.T) {
 	for _, tc := range []struct {
 		name, change, code string
 	}{
@@ -368,16 +204,9 @@ func TestAdministrationStartupRefusalLeavesLegacyBaseUnchanged(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			for _, statement := range []string{
-				"ALTER TABLE receipts DROP COLUMN created_at",
-				"DROP TABLE connector_credentials",
-				"PRAGMA user_version=2",
-				tc.change,
-			} {
-				if _, err := store.DB().ExecContext(ctx, statement); err != nil {
-					_ = store.Close()
-					t.Fatalf("prepare predecessor: %s: %v", statement, err)
-				}
+			if _, err := store.DB().ExecContext(ctx, tc.change); err != nil {
+				_ = store.Close()
+				t.Fatal(err)
 			}
 			if err := store.Close(); err != nil {
 				t.Fatal(err)
@@ -393,34 +222,32 @@ func TestAdministrationStartupRefusalLeavesLegacyBaseUnchanged(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer db.Close()
-			var version, upgradedObjects int
+			var version, baseObjects int
 			if err := db.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); err != nil {
 				t.Fatal(err)
 			}
 			if err := db.QueryRowContext(ctx, `SELECT
        (SELECT count(*) FROM pragma_table_info('receipts') WHERE name='created_at') +
-       (SELECT count(*) FROM sqlite_schema WHERE type='table' AND name='connector_credentials')`).Scan(&upgradedObjects); err != nil {
+       (SELECT count(*) FROM sqlite_schema WHERE type='table' AND name='connector_credentials')`).Scan(&baseObjects); err != nil {
 				t.Fatal(err)
 			}
-			if version != 2 || upgradedObjects != 0 {
-				t.Fatalf("refused open changed the base schema: version=%d upgrade objects=%d", version, upgradedObjects)
+			if version != BaseSchemaVersion || baseObjects != 2 {
+				t.Fatalf("refused open changed the base schema: version=%d base objects=%d", version, baseObjects)
 			}
 		})
 	}
 }
 
-func TestAdministrationStartupRejectsOversizedLegacyGrantBeforeBaseUpgrade(t *testing.T) {
+func TestAdministrationStartupRefusesOversizedRetainedGrant(t *testing.T) {
 	for _, tc := range []struct {
-		version, bytesPerCharacter int
-		encoding                   string
+		bytesPerCharacter int
+		encoding          string
 	}{
-		{2, 1, "UTF-8"},
-		{5, 1, "UTF-8"},
-		{5, 2, "UTF-16le"},
-		{5, 2, "UTF-16be"},
+		{1, "UTF-8"},
+		{2, "UTF-16le"},
+		{2, "UTF-16be"},
 	} {
-		t.Run(fmt.Sprintf("v%d-%s", tc.version, tc.encoding), func(t *testing.T) {
-			version := tc.version
+		t.Run(tc.encoding, func(t *testing.T) {
 			ctx := t.Context()
 			dir := t.TempDir()
 			if err := os.Chmod(dir, 0700); err != nil {
@@ -430,8 +257,8 @@ func TestAdministrationStartupRejectsOversizedLegacyGrantBeforeBaseUpgrade(t *te
 			if err := os.WriteFile(path, nil, 0600); err != nil {
 				t.Fatal(err)
 			}
-			legacy := strings.Replace(projectLegacyGrantsTable, "credential_id TEXT",
-				"credential_id "+strings.Repeat(" ", maxProjectGrantsDefinitionBytes/tc.bytesPerCharacter-len(projectLegacyGrantsTable))+"TEXT", 1)
+			oversized := strings.Replace(projectManageGrantsTableV1, "credential_id TEXT",
+				"credential_id "+strings.Repeat(" ", maxProjectGrantsDefinitionBytes/tc.bytesPerCharacter-len(projectManageGrantsTableV1)+1)+"TEXT", 1)
 			db, err := sql.Open("sqlite", path)
 			if err != nil {
 				t.Fatal(err)
@@ -445,36 +272,38 @@ func TestAdministrationStartupRejectsOversizedLegacyGrantBeforeBaseUpgrade(t *te
 			}
 			exec("PRAGMA encoding='" + tc.encoding + "'")
 			for _, statement := range schema {
-				switch statement {
-				case workersV6NameIndex:
-					continue
-				case workersV6Table:
-					statement = predecessorWorkerTable
-				case projectLegacyGrantsTable:
-					statement = legacy
-				}
-				if version == 2 && strings.HasPrefix(statement, "CREATE TABLE receipts(") {
-					statement = strings.Replace(statement, ",created_at TEXT NOT NULL DEFAULT ''", "", 1)
+				if statement == projectManageGrantsTableV1 {
+					statement = oversized
 				}
 				exec(statement)
 			}
-			if version == 5 {
-				for _, statement := range ConnectorCredentialSchemaSQL() {
-					exec(statement)
-				}
+			for _, statement := range ConnectorCredentialSchemaSQL() {
+				exec(statement)
 			}
-			exec(`INSERT INTO metadata VALUES('instance_id','fixture-instance'),('signing_key',?)`, strings.Repeat("ab", 32))
+			exec(`INSERT INTO metadata VALUES('instance_id','fixture-instance'),('signing_key',?),('schema:project_management','1'),('schema:worker_retirements','1')`, strings.Repeat("ab", 32))
 			exec(`INSERT INTO projects VALUES('fixture-project','Fixture',1,'owner/fixture')`)
+			exec(projectHandleTableDDL)
+			exec(`INSERT INTO project_handles VALUES('fixture-project','fixture-project')`)
+			exec(`INSERT INTO metadata VALUES('schema:project_handles','1')`)
+			conn, err := db.Conn(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			handleErr := validateProjectHandleLayout(ctx, conn)
+			conn.Close()
+			if handleErr != nil {
+				t.Fatalf("oversized grants fixture must have a valid retained handle domain: %v", handleErr)
+			}
 			exec(`INSERT INTO workers VALUES('fixture-project','fixture-worker','Fixture')`)
 			exec(`INSERT INTO credentials VALUES('fixture-credential','fixture-principal','fixture-token',0,0)`)
-			exec(`INSERT INTO grants VALUES('fixture-credential','fixture-project',1,1)`)
-			exec(fmt.Sprintf("PRAGMA user_version=%d", version))
+			exec(`INSERT INTO grants(credential_id,project_id,can_read,can_write) VALUES('fixture-credential','fixture-project',1,1)`)
+			exec(fmt.Sprintf("PRAGMA user_version=%d", BaseSchemaVersion))
 			var before, encoding string
 			var actualBytes int
 			if err := db.QueryRowContext(ctx, `SELECT sql,length(CAST(sql AS BLOB)),(SELECT encoding FROM pragma_encoding)
 				FROM sqlite_schema WHERE name='grants'`).Scan(&before, &actualBytes, &encoding); err != nil ||
-				actualBytes != maxProjectGrantsDefinitionBytes || !strings.EqualFold(encoding, tc.encoding) || !ProjectGrantsDefinitionMatches(before, false) {
-				t.Fatalf("fixture isn't a recognized legacy grant definition at the byte limit: %v", err)
+				actualBytes <= maxProjectGrantsDefinitionBytes || !strings.EqualFold(encoding, tc.encoding) || !ProjectGrantsDefinitionMatches(before) {
+				t.Fatalf("fixture must have current grant syntax above the stored byte limit: %v", err)
 			}
 
 			s, err := Open(ctx, dir)
@@ -499,212 +328,13 @@ func TestAdministrationStartupRejectsOversizedLegacyGrantBeforeBaseUpgrade(t *te
 				Scan(&timestamps, &connectors, &newWorkerIndexes, &domainObjects, &stamps, &grants, &workerSQL, &grantSQL); err != nil {
 				t.Fatal(err)
 			}
-			wantBaseObjects := 0
-			if version == 5 {
-				wantBaseObjects = 1
-			}
-			if afterVersion != version || timestamps != wantBaseObjects || connectors != wantBaseObjects ||
-				newWorkerIndexes != 0 || domainObjects != 0 || stamps != 0 || grants != 1 ||
-				workerSQL != predecessorWorkerTable || grantSQL != before {
-				t.Fatalf("refused startup changed v%d base schema, administration metadata, or grants: version=%d, timestamps=%d, connectors=%d, new worker indexes=%d, domain objects=%d, stamps=%d, grants=%d",
-					version, afterVersion, timestamps, connectors, newWorkerIndexes, domainObjects, stamps, grants)
+			if afterVersion != BaseSchemaVersion || timestamps != 1 || connectors != 1 ||
+				newWorkerIndexes != 1 || domainObjects != 2 || stamps != 3 || grants != 1 ||
+				workerSQL != workersV6Table || grantSQL != before {
+				t.Fatalf("refused startup changed base schema or grants: version=%d, timestamps=%d, connectors=%d, worker indexes=%d, domain objects=%d, stamps=%d, grants=%d",
+					afterVersion, timestamps, connectors, newWorkerIndexes, domainObjects, stamps, grants)
 			}
 		})
-	}
-}
-
-func TestProjectHandleStartupBackfillStableAndIdempotent(t *testing.T) {
-	registerCleanup := func(store *Store) {
-		t.Cleanup(func() { _ = store.Close() })
-	}
-	ctx := context.Background()
-	dir := filepath.Join(t.TempDir(), "private")
-	s, err := Open(ctx, dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	registerCleanup(s)
-	if _, err = s.DB().Exec(`DROP TABLE project_handles; DELETE FROM metadata WHERE key='schema:project_handles';
-		INSERT INTO projects(id,name,github_repository_id,repository) VALUES
-		('project_a','FireMUD',1,'owner/one'),('project_b','FireController',2,'owner/two'),('project_c','FireMUD',3,'owner/three'),('project_d','雪',4,'owner/four');
-		CREATE TABLE project_publications(project_id TEXT PRIMARY KEY REFERENCES projects(id),slug TEXT NOT NULL UNIQUE,enabled INTEGER NOT NULL CHECK(enabled IN (0,1)));
-		INSERT INTO project_publications(project_id,slug,enabled) VALUES('project_a','firemud',1),('project_d','firecontroller',1)`); err != nil {
-		t.Fatal(err)
-	}
-	if err = s.Close(); err != nil {
-		t.Fatal(err)
-	}
-	s, err = Open(ctx, dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	registerCleanup(s)
-	read := func() [][2]string {
-		rows, err := s.DB().Query(`SELECT project_id,handle FROM project_handles ORDER BY project_id`)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer rows.Close()
-		var values [][2]string
-		for rows.Next() {
-			var value [2]string
-			if err = rows.Scan(&value[0], &value[1]); err != nil {
-				t.Fatal(err)
-			}
-			values = append(values, value)
-		}
-		return values
-	}
-	first := read()
-	if len(first) != 4 || first[0] != [2]string{"project_a", "firemud"} || first[1] != [2]string{"project_b", "firecontroller-2d894453"} || first[2] != [2]string{"project_c", "firemud-14c85f18"} || first[3] != [2]string{"project_d", "project-756743e9"} {
-		t.Fatalf("incorrect deterministic backfill: %#v", first)
-	}
-	if err = s.Close(); err != nil {
-		t.Fatal(err)
-	}
-	s, err = Open(ctx, dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer s.Close()
-	if second := read(); !reflect.DeepEqual(first, second) {
-		t.Fatalf("restart changed handles: before=%#v after=%#v", first, second)
-	}
-	var version string
-	if err = s.DB().QueryRow(`SELECT value FROM metadata WHERE key='schema:project_handles'`).Scan(&version); err != nil || version != "1" {
-		t.Fatalf("wrong handle schema version: %q %v", version, err)
-	}
-}
-
-func TestProjectHandleStartupBackfillPreservesOrderWithLargeRetainedNames(t *testing.T) {
-	const firstCollision = 128
-	ctx := t.Context()
-	dir := filepath.Join(t.TempDir(), "private")
-	s, err := Open(ctx, dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := s.DB().ExecContext(ctx, `DROP TABLE project_handles;
-		DELETE FROM metadata WHERE key='schema:project_handles';
-		WITH RECURSIVE seed(n) AS (VALUES (1) UNION ALL SELECT n+1 FROM seed WHERE n<?)
-		INSERT INTO projects(id,name,github_repository_id,repository)
-		SELECT printf('id-%04d',n),CASE WHEN n>=? THEN 'Shared Name ' || CASE WHEN n%2=0 THEN printf('%.*c',262144,' ') ELSE '' END ELSE printf('Project %04d',n) END,
-			n,printf('owner/project-%04d',n) FROM seed`, firstCollision+2, firstCollision); err != nil {
-		_ = s.Close()
-		t.Fatal(err)
-	}
-	if err := s.Close(); err != nil {
-		t.Fatal(err)
-	}
-	s, err = Open(ctx, dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer s.Close()
-	var count int
-	if err := s.DB().QueryRowContext(ctx, `SELECT count(*) FROM project_handles`).Scan(&count); err != nil ||
-		count != firstCollision+2 {
-		t.Fatalf("missing handled projects: got count %d: %v", count, err)
-	}
-	for i := 0; i < 3; i++ {
-		id := fmt.Sprintf("id-%04d", firstCollision+i)
-		want := "shared-name"
-		if i != 0 {
-			want = suffixedProjectHandle(want, id, 0)
-		}
-		got, err := s.ProjectHandle(ctx, id)
-		if err != nil || got != want {
-			t.Fatalf("handle for %q = %q; want %q: %v", id, got, want, err)
-		}
-	}
-}
-
-func TestProjectHandleMigrationFallbackSkipsOrdinaryReservation(t *testing.T) {
-	ctx := t.Context()
-	store, err := Open(ctx, filepath.Join(t.TempDir(), "private"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer store.Close()
-	name := strings.Repeat("long-name-", 30)
-	base := derivedProjectHandle(name, "project_second")
-	alreadyReserved := migrationFallbackHandle(base, "project_second", 0)
-	err = store.BackgroundWrite(ctx, func(ctx context.Context, tx *sql.Tx) error {
-		if _, err := tx.ExecContext(ctx, `INSERT INTO projects(id,name,github_repository_id,repository) VALUES
-			('project_first','First',1,'owner/first'),('project_second','Second',2,'owner/second')`); err != nil {
-			return err
-		}
-		if _, err := AssignProjectHandle(ctx, tx, "project_first", "First", alreadyReserved); err != nil {
-			return err
-		}
-		got, err := assignMigrationFallbackHandle(ctx, tx, "project_second", name)
-		if err != nil || got != migrationFallbackHandle(base, "project_second", 1) ||
-			got == alreadyReserved || len(got) != maxProjectHandleBytes || !ValidProjectHandle(got) {
-			t.Fatalf("fallback = %q, %v", got, err)
-		}
-		return nil
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	canceled, stop := context.WithCancel(ctx)
-	stop()
-	if _, err := assignMigrationFallbackHandle(canceled, nil, "project_second", name); !errors.Is(err, context.Canceled) {
-		t.Fatalf("canceled fallback must not query: %v", err)
-	}
-}
-
-func TestProjectHandleStartupUsesMigrationFallback(t *testing.T) {
-	ctx := t.Context()
-	dir := filepath.Join(t.TempDir(), "private")
-	s, err := Open(ctx, dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	const id, name = "zzzz-target", "Bounded shared address"
-	base := derivedProjectHandle(name, id)
-	ids := []string{base}
-	for attempt := range 1024 {
-		ids = append(ids, suffixedProjectHandle(base, id, attempt))
-	}
-	// Reserve the first fallback as well. These preexisting, opaque project
-	// IDs are addresses even before the handle domain has been installed.
-	ids = append(ids, migrationFallbackHandle(base, id, 0))
-	want := map[string]string{}
-	if err := s.BackgroundWrite(ctx, func(ctx context.Context, tx *sql.Tx) error {
-		if _, err := tx.ExecContext(ctx, `DROP TABLE project_handles; DELETE FROM metadata WHERE key='schema:project_handles'`); err != nil {
-			return err
-		}
-		for i, blocked := range ids {
-			if _, duplicate := want[blocked]; duplicate {
-				continue
-			}
-			reservation := fmt.Sprintf("Reservation %04d", i)
-			if _, err := tx.ExecContext(ctx, "INSERT INTO projects VALUES(?,?,?,?)", blocked, reservation, i+1, "fixture/"+blocked); err != nil {
-				return err
-			}
-			want[blocked] = derivedProjectHandle(reservation, blocked)
-		}
-		_, err := tx.ExecContext(ctx, "INSERT INTO projects VALUES(?,?,?,?)", id, name, len(ids)+1, "fixture/target")
-		return err
-	}); err != nil {
-		s.Close()
-		t.Fatal(err)
-	}
-	if err := s.Close(); err != nil {
-		t.Fatal(err)
-	}
-	s, err = Open(ctx, dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer s.Close()
-	want[id] = migrationFallbackHandle(base, id, 1)
-	for projectID, expected := range want {
-		got, err := s.ProjectHandle(ctx, projectID)
-		if err != nil || got != expected {
-			t.Fatalf("startup assigned %q to %s, want %q: %v", got, projectID, expected, err)
-		}
 	}
 }
 
@@ -780,7 +410,7 @@ func TestProjectHandleSyntax(t *testing.T) {
 			t.Fatalf("valid handle refused: %q", value)
 		}
 	}
-	for _, value := range []string{"", "FireMUD", "-start", "end-", "two words", "under_score", "雪"} {
+	for _, value := range []string{"", "FireMUD", "-start", "end-", "two words", "under_score", "é›ª"} {
 		if ValidProjectHandle(value) {
 			t.Fatalf("invalid handle accepted: %q", value)
 		}
@@ -903,40 +533,16 @@ func TestProjectHandleStartupValidatesRetainedAddresses(t *testing.T) {
 	}
 }
 
-func TestProjectHandleMigrationRejectsInvalidStoredIdentityWithoutStamping(t *testing.T) {
-	for _, tc := range []struct {
-		name, kind string
-		id         any
-	}{
-		{"null", "null", nil},
-		{"empty text", "text", ""},
-		{"blob", "blob", []byte("legacy-id")},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			ctx := t.Context()
-			s, err := Open(ctx, filepath.Join(t.TempDir(), "private"))
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer s.Close()
-			if _, err = s.DB().ExecContext(ctx, `DROP TABLE project_handles; DELETE FROM metadata WHERE key='schema:project_handles';
-				INSERT INTO projects VALUES(?,'Legacy',1,'owner/legacy')`, tc.id); err != nil {
-				t.Fatal(err)
-			}
-			browserCoreCode(t, s.ensureProjectHandles(ctx), "schema_invalid")
-			var kind string
-			var table, stamp bool
-			if err = s.DB().QueryRowContext(ctx, `SELECT (SELECT typeof(id) FROM projects),
-				EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='project_handles'),
-				EXISTS(SELECT 1 FROM metadata WHERE key='schema:project_handles')`).Scan(&kind, &table, &stamp); err != nil ||
-				kind != tc.kind || table || stamp {
-				t.Fatalf("refused handle migration changed retained identity or stamped a layout: type=%q, table=%t, stamp=%t, err=%v", kind, table, stamp, err)
-			}
-		})
-	}
+func validateCurrentProjectHandleFixture(ctx context.Context, s *Store) error {
+	return s.withSchemaTransaction(ctx, func(ctx context.Context, conn *sql.Conn, checkTransaction func() error) error {
+		if err := validateProjectHandleLayout(ctx, conn); err != nil {
+			return err
+		}
+		return checkTransaction()
+	})
 }
 
-func TestProjectHandleMigrationRejectsUnstampedNamespace(t *testing.T) {
+func TestProjectHandleInitializationRejectsUnstampedNamespace(t *testing.T) {
 	for _, tc := range []struct {
 		kind      string
 		statement string
@@ -947,7 +553,8 @@ func TestProjectHandleMigrationRejectsUnstampedNamespace(t *testing.T) {
 	} {
 		t.Run(tc.kind, func(t *testing.T) {
 			ctx := t.Context()
-			s, err := Open(ctx, filepath.Join(t.TempDir(), "private"))
+			dir := filepath.Join(t.TempDir(), "private")
+			s, err := Open(ctx, dir)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -959,14 +566,30 @@ func TestProjectHandleMigrationRejectsUnstampedNamespace(t *testing.T) {
 			if _, err = s.DB().ExecContext(ctx, tc.statement); err != nil {
 				t.Fatal(err)
 			}
-			browserCoreCode(t, s.ensureProjectHandles(ctx), "schema_invalid")
-			var kind string
+			var before string
+			if err = s.DB().QueryRowContext(ctx, `SELECT sql FROM sqlite_schema WHERE name='project_handles' COLLATE NOCASE`).Scan(&before); err != nil {
+				t.Fatal(err)
+			}
+			if err = s.Close(); err != nil {
+				t.Fatal(err)
+			}
+			reopened, err := Open(ctx, dir)
+			if reopened != nil {
+				_ = reopened.Close()
+			}
+			browserCoreCode(t, err, "schema_invalid")
+			db, err := sql.Open("sqlite", filepath.Join(dir, "firecontroller.sqlite"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer db.Close()
+			var kind, after string
 			var stamp bool
-			if err = s.DB().QueryRowContext(ctx, `SELECT type,
+			if err = db.QueryRowContext(ctx, `SELECT type, sql,
 				EXISTS(SELECT 1 FROM metadata WHERE key='schema:project_handles')
-				FROM sqlite_schema WHERE name='project_handles' COLLATE NOCASE`).Scan(&kind, &stamp); err != nil ||
-				kind != tc.kind || stamp {
-				t.Fatalf("refused handle migration changed the retained object or stamp: type=%q, stamp=%t, err=%v", kind, stamp, err)
+				FROM sqlite_schema WHERE name='project_handles' COLLATE NOCASE`).Scan(&kind, &after, &stamp); err != nil ||
+				kind != tc.kind || after != before || stamp {
+				t.Fatalf("refused handle initialization changed the retained object or stamp: type=%q, stamp=%t, err=%v", kind, stamp, err)
 			}
 		})
 	}
@@ -990,7 +613,7 @@ func TestProjectHandlesRejectIncompatibleStampedStartup(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer s.Close()
-			if err := s.ensureProjectHandles(t.Context()); err != nil {
+			if err := validateCurrentProjectHandleFixture(t.Context(), s); err != nil {
 				t.Fatal("canonical schema was not accepted", err)
 			}
 			if tc.sideEffect != "" {
@@ -1023,16 +646,15 @@ func TestProjectHandlesRejectIncompatibleStampedStartup(t *testing.T) {
 	}
 }
 
-func TestProjectGrantsDefinitionRequiresHeadroomOnlyForPredecessor(t *testing.T) {
-	legacyLimit := maxProjectGrantsDefinitionBytes - len(", "+projectManageGrantColumnV1)
+func TestProjectGrantsDefinitionUsesStoredByteLimit(t *testing.T) {
 	for _, tc := range []struct {
 		name, definition string
 		size             int
-		stamped, valid   bool
+		valid            bool
 	}{
-		{"legacy exact headroom", projectLegacyGrantsTable, legacyLimit, false, true},
-		{"legacy one byte short", projectLegacyGrantsTable, legacyLimit + 1, false, false},
-		{"stamped exact stored limit", projectManageGrantsTableV1, maxProjectGrantsDefinitionBytes, true, true},
+
+		{"stamped exact stored limit", projectManageGrantsTableV1, maxProjectGrantsDefinitionBytes, true},
+		{"current stored limit exceeded", projectManageGrantsTableV1, maxProjectGrantsDefinitionBytes + 1, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			// Create only normal canonical SQL with equivalent whitespace.
@@ -1053,7 +675,7 @@ func TestProjectGrantsDefinitionRequiresHeadroomOnlyForPredecessor(t *testing.T)
 			if err = db.QueryRowContext(ctx, "SELECT length(CAST(sql AS BLOB)) FROM sqlite_schema WHERE name='grants'").Scan(&stored); err != nil || stored != tc.size {
 				t.Fatalf("fixture stored %d bytes, want %d: %v", stored, tc.size, err)
 			}
-			err = ValidateProjectGrantsDefinition(ctx, db, tc.stamped)
+			err = ValidateProjectGrantsDefinition(ctx, db)
 			if tc.valid {
 				if err != nil {
 					t.Fatal("supported layout refused", err)
@@ -1063,12 +685,9 @@ func TestProjectGrantsDefinitionRequiresHeadroomOnlyForPredecessor(t *testing.T)
 			browserCoreCode(t, err, "schema_invalid")
 		})
 	}
-	t.Run("stored SQL withheld by catalog byte limit", func(t *testing.T) {
-		// The bounded catalog reader substitutes NULL for an over-limit
-		// definition. Do not model it as a valid decoded input.
-		browserCoreCode(t, checkProjectGrantsDefinition(sql.NullString{}, true), "schema_invalid")
-	})
 }
+
+const ordinaryUTF16ProjectID = "opaque/雪 🔥"
 
 func TestProjectHandleUTF16StartupKeepsAssignedCanonicalHandle(t *testing.T) {
 	for _, encoding := range []string{"UTF-16le", "UTF-16be"} {
@@ -1087,7 +706,7 @@ func TestProjectHandleUTF16StartupKeepsAssignedCanonicalHandle(t *testing.T) {
 				t.Fatal(err)
 			}
 			// SQLite persists its encoding only after the first schema write.
-			if _, err := db.ExecContext(ctx, "PRAGMA encoding='"+encoding+"'; CREATE TABLE fixture_encoding(x); DROP TABLE fixture_encoding"); err != nil {
+			if _, err := db.ExecContext(ctx, "PRAGMA encoding='"+encoding+"'; PRAGMA auto_vacuum=INCREMENTAL; CREATE TABLE fixture_encoding(x); DROP TABLE fixture_encoding"); err != nil {
 				db.Close()
 				t.Fatal(err)
 			}
@@ -1100,10 +719,10 @@ func TestProjectHandleUTF16StartupKeepsAssignedCanonicalHandle(t *testing.T) {
 			}
 			handle := strings.Repeat("h", maxProjectHandleBytes)
 			if err := s.BackgroundWrite(ctx, func(ctx context.Context, tx *sql.Tx) error {
-				if _, err := tx.ExecContext(ctx, `INSERT INTO projects VALUES('opaque/雪 🔥','Legacy',1,'owner/legacy')`); err != nil {
+				if _, err := tx.ExecContext(ctx, `INSERT INTO projects VALUES(?,'Legacy',1,'owner/legacy')`, ordinaryUTF16ProjectID); err != nil {
 					return err
 				}
-				_, err := AssignProjectHandle(ctx, tx, "opaque/雪 🔥", "Legacy", handle)
+				_, err := AssignProjectHandle(ctx, tx, ordinaryUTF16ProjectID, "Legacy", handle)
 				return err
 			}); err != nil {
 				s.Close()
@@ -1122,7 +741,7 @@ func TestProjectHandleUTF16StartupKeepsAssignedCanonicalHandle(t *testing.T) {
 				t.Fatal("startup refused the assigned handle", err)
 			}
 			defer s.Close()
-			if got, err := s.ProjectHandle(ctx, "opaque/雪 🔥"); err != nil || got != handle {
+			if got, err := s.ProjectHandle(ctx, ordinaryUTF16ProjectID); err != nil || got != handle {
 				t.Fatalf("startup changed the handle: %q, %v", got, err)
 			}
 		})
@@ -1186,7 +805,7 @@ func TestStoredProjectIDsRefuseMalformedUTF16(t *testing.T) {
 			if _, err := db.ExecContext(ctx, "PRAGMA encoding='"+codec.name+"'; CREATE TABLE projects(id TEXT PRIMARY KEY)"); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := db.ExecContext(ctx, "INSERT INTO projects VALUES(?)", "opaque/雪 🔥"); err != nil {
+			if _, err := db.ExecContext(ctx, "INSERT INTO projects VALUES(?)", ordinaryUTF16ProjectID); err != nil {
 				t.Fatal(err)
 			}
 			if ok, err := StoredProjectIDsValid(ctx, db); err != nil || !ok {
@@ -1207,7 +826,7 @@ func TestStoredProjectIDsRefuseMalformedUTF16(t *testing.T) {
 	}
 }
 
-func TestConnectorCredentialUpgradeChecksV4Layout(t *testing.T) {
+func TestConnectorCredentialStartupChecksCurrentLayout(t *testing.T) {
 	for _, change := range []string{
 		"",
 		"ALTER TABLE connector_credentials ADD COLUMN retained_value TEXT NOT NULL DEFAULT 'retained'",
@@ -1221,21 +840,23 @@ func TestConnectorCredentialUpgradeChecksV4Layout(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer s.Close()
-			if _, err = s.DB().ExecContext(ctx, "DROP TABLE connector_credentials;"+frozenConnectorCredentialV4DDL); err != nil {
-				t.Fatal(err)
-			}
-			const revokedToken = "synthetic-v4-revoked-connector"
+			const revokedToken = "synthetic-retained-revoked-connector"
 			if _, err = s.DB().ExecContext(ctx, `INSERT INTO projects VALUES('one','One',1,'owner/one');
 				INSERT INTO project_handles VALUES('one','one');
 				INSERT INTO workers VALUES('one','worker','Worker');
 				INSERT INTO credentials VALUES('connector','principal-connector',?,0,0);
 				INSERT INTO grants(credential_id,project_id,can_read,can_write) VALUES('connector','one',1,1);
 				INSERT INTO connector_credentials VALUES('connector','one','worker');
-				UPDATE credentials SET revoked=1 WHERE id='connector';
-				DROP INDEX workers_project_display_name;
-				DELETE FROM metadata WHERE key='schema:worker_display_order';
-				PRAGMA user_version=4;`+change, tokenHash(revokedToken)); err != nil {
+				UPDATE credentials SET revoked=1 WHERE id='connector';`+change, tokenHash(revokedToken)); err != nil {
 				t.Fatal(err)
+			}
+			var triggerBefore string
+			const triggerDefinition = "SELECT sql FROM sqlite_schema WHERE type='trigger' AND name='connector_binding_update'"
+			checkTrigger := strings.Contains(change, "DROP TRIGGER")
+			if checkTrigger {
+				if err := s.DB().QueryRowContext(ctx, triggerDefinition).Scan(&triggerBefore); err != nil {
+					t.Fatal(err)
+				}
 			}
 			if err = s.Close(); err != nil {
 				t.Fatal(err)
@@ -1247,7 +868,7 @@ func TestConnectorCredentialUpgradeChecksV4Layout(t *testing.T) {
 			wantVersion := schemaVersion
 			if change == "" {
 				if err != nil {
-					t.Fatal("canonical predecessor rejected", err)
+					t.Fatal("canonical current schema rejected", err)
 				}
 				request := httptest.NewRequest("POST", "/mcp", nil)
 				request.Header.Set("Authorization", "Bearer "+revokedToken)
@@ -1255,13 +876,21 @@ func TestConnectorCredentialUpgradeChecksV4Layout(t *testing.T) {
 				browserCoreCode(t, authErr, "unauthorized")
 			} else {
 				browserCoreCode(t, err, "schema_invalid")
-				wantVersion = 4
 			}
 			db, err := sql.Open("sqlite", filepath.Join(dir, "firecontroller.sqlite"))
 			if err != nil {
 				t.Fatal(err)
 			}
 			defer db.Close()
+			if checkTrigger {
+				var triggerAfter string
+				if err := db.QueryRowContext(ctx, triggerDefinition).Scan(&triggerAfter); err != nil {
+					t.Fatal(err)
+				}
+				if triggerAfter != triggerBefore {
+					t.Fatal("refused startup changed the retained trigger definition")
+				}
+			}
 			var version, count int
 			if err := db.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); err != nil || version != wantVersion {
 				t.Fatalf("base version = %d, want %d: %v", version, wantVersion, err)
@@ -1274,7 +903,7 @@ func TestConnectorCredentialUpgradeChecksV4Layout(t *testing.T) {
 			if strings.Contains(change, "retained_value") {
 				var retained string
 				if err := db.QueryRowContext(ctx, "SELECT retained_value FROM connector_credentials").Scan(&retained); err != nil || retained != "retained" {
-					t.Fatalf("refused migration discarded data: %q: %v", retained, err)
+					t.Fatalf("refused startup discarded data: %q: %v", retained, err)
 				}
 			}
 		})
@@ -1282,25 +911,19 @@ func TestConnectorCredentialUpgradeChecksV4Layout(t *testing.T) {
 }
 
 func TestProjectGrantsDefinitionMatchesEquivalentQuotedIdentifiers(t *testing.T) {
-	for _, current := range []bool{false, true} {
-		definition := projectLegacyGrantsTable
-		if current {
-			definition = projectManageGrantsTableV1
-		}
-		quoted := strings.NewReplacer("credential_id", `"CrEdEnTiAl_Id"`,
-			"project_id", "[project_id]", "credentials", "`credentials`").Replace(definition)
-		if !ProjectGrantsDefinitionMatches(quoted, current) {
-			t.Fatal("equivalent identifier quoting rejected")
-		}
-		for _, extra := range []string{
-			strings.Replace(quoted, "TEXT", `"TEXT"`, 1),
-			strings.Replace(quoted, `"CrEdEnTiAl_Id"`, "'credential_id'", 1),
-			strings.Replace(quoted, "NOT NULL", "NOTNULL", 1),
-			strings.Replace(quoted, "REFERENCES", "COLLATE NOCASE REFERENCES", 1),
-		} {
-			if ProjectGrantsDefinitionMatches(extra, current) {
-				t.Fatal("different token or constraint accepted")
-			}
+	quoted := strings.NewReplacer("credential_id", `"CrEdEnTiAl_Id"`,
+		"project_id", "[project_id]", "credentials", "`credentials`").Replace(projectManageGrantsTableV1)
+	if !ProjectGrantsDefinitionMatches(quoted) {
+		t.Fatal("equivalent identifier quoting rejected")
+	}
+	for _, extra := range []string{
+		strings.Replace(quoted, "TEXT", `"TEXT"`, 1),
+		strings.Replace(quoted, `"CrEdEnTiAl_Id"`, "'credential_id'", 1),
+		strings.Replace(quoted, "NOT NULL", "NOTNULL", 1),
+		strings.Replace(quoted, "REFERENCES", "COLLATE NOCASE REFERENCES", 1),
+	} {
+		if ProjectGrantsDefinitionMatches(extra) {
+			t.Fatal("different token or constraint accepted")
 		}
 	}
 }

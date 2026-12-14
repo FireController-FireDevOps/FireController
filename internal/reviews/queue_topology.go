@@ -353,7 +353,7 @@ func readDetailParent(ctx context.Context, tx *sql.Tx, meta snapshotMeta, child 
 	}
 	var schema string
 	err := tx.QueryRowContext(ctx, `SELECT value FROM metadata WHERE key='schema:reviews'`).Scan(&schema)
-	if errors.Is(err, sql.ErrNoRows) || err == nil && (schema != strconv.Itoa(ReviewTopologySchemaVersion) || meta.Revision < 1 || meta.RepositoryID < 1) {
+	if errors.Is(err, sql.ErrNoRows) || err == nil && (schema != strconv.Itoa(ReviewRetirementOwnershipSchemaVersion) || meta.Revision < 1 || meta.RepositoryID < 1) {
 		return queueNode{}, historyInconsistent()
 	}
 	if err != nil {
@@ -510,7 +510,8 @@ func executionMergedAnchors(ctx context.Context, tx *sql.Tx, project string, rep
  JOIN review_pull_memberships m USING(project_id,number,start_revision)
  JOIN review_pull_versions v USING(project_id,number,version_revision)
  JOIN review_snapshots s ON s.project_id=v.project_id AND s.revision=v.version_revision
- WHERE p.project_id=? AND p.number=? AND v.state='merged' AND v.delivery_selected=1 AND s.repository_id=?
+ WHERE p.project_id=? AND p.number=? AND v.state='merged' AND s.repository_id=?
+ AND `+deliverySelectedAtRevisionFor("p.project_id", "p.number", "(SELECT revision FROM review_workspace WHERE project_id=p.project_id)")+`
  AND NOT EXISTS(SELECT 1 FROM review_current_retired r WHERE r.project_id=p.project_id AND r.number=p.number)`,
 			project, number, repository).Scan(&base, &raw)
 		if errors.Is(err, sql.ErrNoRows) {
@@ -542,14 +543,23 @@ func OrderedExecutionQueue(ctx context.Context, tx *sql.Tx, project string, conf
 	if err != nil {
 		return nil, err
 	}
-	rows, err := tx.QueryContext(ctx, `SELECT q.value,v.state,v.base_ref,v.metadata_json,project.github_repository_id,s.repository_id
-	FROM json_each(?) q CROSS JOIN projects project
+	// Use an uncorrelated membership set for the current workspace. SQLite
+	// can look up numbers without expanding the linked queue for each row.
+	rows, err := tx.QueryContext(ctx, `WITH delivery_members AS MATERIALIZED (
+	SELECT DISTINCT member.value AS number FROM review_workspace w
+	CROSS JOIN review_snapshots snapshot ON (snapshot.project_id,snapshot.revision)=(w.project_id,w.revision)
+	CROSS JOIN `+deliveryQueueMembers+`
+	WHERE w.project_id=?2 AND (qs.project_id,qs.snapshot_id)=(snapshot.project_id,snapshot.snapshot_id)
+	)
+	SELECT q.value,v.state,v.base_ref,v.metadata_json,project.github_repository_id,s.repository_id
+	FROM json_each(?1) q CROSS JOIN projects project
 	LEFT JOIN review_current_pulls p ON p.project_id=project.id AND p.number=q.value
 	AND NOT EXISTS(SELECT 1 FROM review_current_retired r WHERE r.project_id=p.project_id AND r.number=p.number)
 	LEFT JOIN review_pull_memberships m ON m.project_id=p.project_id AND m.number=p.number AND m.start_revision=p.start_revision
-	LEFT JOIN review_pull_versions v ON v.project_id=m.project_id AND v.number=m.number AND v.version_revision=m.version_revision AND v.delivery_selected=1
+	LEFT JOIN review_pull_versions v ON v.project_id=m.project_id AND v.number=m.number AND v.version_revision=m.version_revision
+	AND p.number IN (SELECT number FROM delivery_members)
 	LEFT JOIN review_snapshots s ON s.project_id=v.project_id AND s.revision=v.version_revision
-	WHERE project.id=? ORDER BY q.key`, string(selected), project)
+	WHERE project.id=?2 ORDER BY q.key`, string(selected), project)
 	if err != nil {
 		return nil, err
 	}

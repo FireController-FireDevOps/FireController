@@ -12,7 +12,10 @@ import (
 // EnsureSchema creates the fixed reviews read-model schema during startup.
 // Request handlers never perform DDL or compatibility migrations.
 func EnsureSchema(ctx context.Context, store *core.Store) error {
-	if err := store.EnsureCurrentSchema(ctx, "reviews", ReviewTopologySchemaVersion, reviewsCurrentSchema,
+	if err := EnsureQueueMembershipSchema(ctx, store); err != nil {
+		return err
+	}
+	if err := store.EnsureCurrentSchema(ctx, "reviews", ReviewRetirementOwnershipSchemaVersion, reviewsCurrentSchema,
 		sameDDL, validateCurrentReviews); err != nil {
 		return err
 	}
@@ -38,9 +41,6 @@ func EnsureSchema(ctx context.Context, store *core.Store) error {
 		return err
 	}
 	if err := ensureExternalHostedIdentitySchema(ctx, store); err != nil {
-		return err
-	}
-	if err := EnsureQueueMembershipSchema(ctx, store); err != nil {
 		return err
 	}
 	return EnsureNotificationSchema(ctx, store)

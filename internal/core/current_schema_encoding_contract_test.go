@@ -1,7 +1,9 @@
 package core
 
 import (
+	"context"
 	"database/sql"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -25,7 +27,7 @@ func TestCurrentSchemaKeepsInBudgetUTF16CatalogDefinitions(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if _, err = db.ExecContext(ctx, "PRAGMA encoding='"+encoding+"'; CREATE TABLE fixture_encoding(x); DROP TABLE fixture_encoding"); err != nil {
+			if _, err = db.ExecContext(ctx, "PRAGMA encoding='"+encoding+"'; PRAGMA auto_vacuum=INCREMENTAL; CREATE TABLE fixture_encoding(x); DROP TABLE fixture_encoding"); err != nil {
 				db.Close()
 				t.Fatal(err)
 			}
@@ -77,10 +79,10 @@ func TestCurrentSchemaKeepsInBudgetUTF16CatalogDefinitions(t *testing.T) {
 					t.Fatalf("startup did not preserve the exact definition of %s: %v", name, err)
 				}
 			}
-			if err = ValidateProjectGrantsDefinition(ctx, reopened.DB(), true); err != nil {
+			if err = ValidateProjectGrantsDefinition(ctx, reopened.DB()); err != nil {
 				t.Fatal(err)
 			}
-			if err = ValidateRetainedReceiptSchema(ctx, reopened.DB(), schemaVersion); err != nil {
+			if err = ValidateRetainedReceiptSchema(ctx, reopened.DB()); err != nil {
 				t.Fatal(err)
 			}
 		})
@@ -100,19 +102,50 @@ func TestRetainedProjectBareColumnByteCountsKeepOrdinaryUTF16Chunks(t *testing.T
 			if _, err = db.ExecContext(ctx, "PRAGMA encoding='"+encoding+"'; CREATE TABLE projects(id TEXT PRIMARY KEY,name TEXT)"); err != nil {
 				t.Fatal(err)
 			}
-			name := "One" + strings.Repeat(" ", 2044) + "雪🔥 Branch"
-			if _, err = db.ExecContext(ctx, `INSERT INTO projects VALUES('retained',?)`, name); err != nil {
+			// Put the high surrogate in the last code unit of the first chunk.
+			id := "One" + strings.Repeat(" ", 2043) + "雪🔥 Branch"
+			if _, err = db.ExecContext(ctx, `INSERT INTO projects VALUES(?,'Seed project')`, id); err != nil {
 				t.Fatal(err)
 			}
 			var stored, metadata int
-			if err = db.QueryRowContext(ctx, `SELECT length(CAST(name AS BLOB)),octet_length(name) FROM projects`).Scan(&stored, &metadata); err != nil || stored != metadata || stored <= projectHandleChunkBytes {
+			if err = db.QueryRowContext(ctx, `SELECT length(CAST(id AS BLOB)),octet_length(id) FROM projects`).Scan(&stored, &metadata); err != nil || stored != metadata || stored <= projectHandleChunkBytes {
 				t.Fatal("fixture did not exercise equivalent wide byte counts", stored, metadata, err)
 			}
-			verifyProjectHandleChunkParity(t, db, encoding)
+			// Fill exactly one batch with ordinary keys after the wide one.
+			// If the continuation skips any row the short page ends before
+			// the validator can emit a further seek from the last key.
+			for i := 0; i < projectHandleIDScanBatchSize-1; i++ {
+				if _, err := db.ExecContext(ctx, `INSERT INTO projects VALUES(?,'Ordinary project')`,
+					fmt.Sprintf("next-%04d", i)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, err := db.ExecContext(ctx, `INSERT INTO projects VALUES(?,'Successor')`, ordinaryUTF16ProjectID); err != nil {
+				t.Fatal(err)
+			}
+			reader := &retainedProjectContinuationReader{DB: db}
 			order := retainedProjectByteOrder(encoding)
-			if valid, err := validateRetainedUTF16ProjectIDs(ctx, db, order); err != nil || !valid {
-				t.Fatal("ordinary current project validation failed", valid, err)
+			if valid, err := validateRetainedUTF16ProjectIDs(ctx, reader, order); err != nil || !valid || reader.lastSeek != ordinaryUTF16ProjectID {
+				t.Fatal("ordinary project validation did not resume after the wide key", valid, reader.lastSeek, err)
 			}
 		})
 	}
+}
+
+// Witness a read after the wide-key chunk scan without relying on SQLite's
+// plan or manufacturing invalid retained identities.
+type retainedProjectContinuationReader struct {
+	*sql.DB
+	wideRead bool
+	lastSeek string
+}
+
+func (r *retainedProjectContinuationReader) QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error) {
+	if r.wideRead && strings.Contains(query, "WHERE p.id>?") && len(args) == 4 {
+		r.lastSeek, _ = args[2].(string)
+	}
+	if strings.Contains(query, "WITH RECURSIVE offsets") {
+		r.wideRead = true
+	}
+	return r.DB.QueryContext(ctx, query, args...)
 }

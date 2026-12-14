@@ -21,7 +21,7 @@ func TestChannelRunCountsCanonicalSchema(t *testing.T) {
 		}
 	}
 	var version int
-	if err := store.DB().QueryRow(`SELECT value FROM metadata WHERE key='schema:reviews'`).Scan(&version); err != nil || version != reviews.ReviewTopologySchemaVersion {
+	if err := store.DB().QueryRow(`SELECT value FROM metadata WHERE key='schema:reviews'`).Scan(&version); err != nil || version != reviews.ReviewRetirementOwnershipSchemaVersion {
 		t.Fatal("current reviews schema", version, err)
 	}
 	if err := validateHistoryPhysicalSchema(t.Context(), store.DB(), version, true, true); err != nil {
@@ -138,15 +138,9 @@ func testAuthenticChannelCountSchemaBackup(t *testing.T, version int) {
 func removeChannelRunCountsForLegacyFixture(t *testing.T, store *core.Store) {
 	t.Helper()
 	removeOperationalProofForLegacyFixture(t, store)
-	var selected int
-	if err := store.DB().QueryRow(`SELECT count(*) FROM pragma_table_info('review_pull_versions') WHERE name='delivery_selected'`).Scan(&selected); err != nil {
-		t.Fatal(err)
-	}
-	if selected != 0 {
-		for _, statement := range []string{`DROP VIEW review_pulls`, `ALTER TABLE review_pull_versions DROP COLUMN delivery_selected`, reviews.HistoryReadViewSQLV10()["review_pulls"]} {
-			if _, err := store.DB().Exec(statement); err != nil {
-				t.Fatal(err)
-			}
+	for _, statement := range []string{`DROP VIEW review_pulls`, reviews.HistoryReadViewSQLV10()["review_pulls"]} {
+		if _, err := store.DB().Exec(statement); err != nil {
+			t.Fatal(err)
 		}
 	}
 

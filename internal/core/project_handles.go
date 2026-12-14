@@ -21,34 +21,15 @@ func ValidRetainedProjectID(value string) bool {
 	return value != "" && len(value) <= 128 && utf8.ValidString(value) && value != "." && value != ".." && !strings.ContainsAny(value, "/\\%?#") && strings.IndexFunc(value, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }) < 0
 }
 
-var projectHandleSchema = [][]string{{
-	`CREATE TABLE project_handles(project_id TEXT PRIMARY KEY REFERENCES projects(id),handle TEXT NOT NULL UNIQUE CHECK(length(handle) BETWEEN 1 AND 63 AND handle=lower(handle) AND handle NOT GLOB '*[^a-z0-9-]*' AND substr(handle,1,1)<>'-' AND substr(handle,-1,1)<>'-'))`,
-}}
+const projectHandleTableDDL = `CREATE TABLE project_handles(project_id TEXT PRIMARY KEY REFERENCES projects(id),handle TEXT NOT NULL UNIQUE CHECK(length(handle) BETWEEN 1 AND 63 AND handle=lower(handle) AND handle NOT GLOB '*[^a-z0-9-]*' AND substr(handle,1,1)<>'-' AND substr(handle,-1,1)<>'-'))`
 
-func (s *Store) ensureProjectHandles(ctx context.Context) error {
-	return s.EnsureSchemaWithCompatibility(ctx, "project_handles", projectHandleSchema, validateProjectHandleLayout, backfillProjectHandles)
-}
-
-func validateProjectHandleLayout(ctx context.Context, conn *sql.Conn, version int) error {
-	if version == 0 {
-		var occupied bool
-		if err := conn.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sqlite_schema
-			WHERE name='project_handles' COLLATE NOCASE AND type IN ('table','index','view'))`).Scan(&occupied); err != nil {
-			return storageError(err)
-		}
-		if occupied {
-			return Fail("schema_invalid", "The unstamped project handle namespace is already in use.", 500)
-		}
-		// The earlier storage schema permits opaque text identities. Invalid
-		// SQLite storage classes cannot survive string scanning and rebinding.
-		valid, err := StoredProjectHandlePredecessorValid(ctx, conn)
-		if err != nil {
-			return storageError(err)
-		}
-		if !valid {
-			return Fail("schema_invalid", "The retained project identities or names are invalid.", 500)
-		}
-		return validateRetainedPublicationNamespace(ctx, conn)
+func validateProjectHandleLayout(ctx context.Context, conn *sql.Conn) error {
+	version, err := readDomainSchemaVersion(ctx, conn, "schema:project_handles", 1)
+	if err != nil {
+		return err
+	}
+	if version != 1 {
+		return Fail("schema_invalid", "The installed project handle schema version is missing.", 500)
 	}
 	valid, err := ProjectHandleTableValid(ctx, conn)
 	if err != nil {
@@ -78,25 +59,10 @@ func validateProjectHandleLayout(ctx context.Context, conn *sql.Conn, version in
 	return nil
 }
 
-// StoredProjectHandlePredecessorValid checks the inputs required by the
-// unstamped domain's backfill. A NULL project name cannot be scanned into the
-// handle generator's string; an empty name is supported.
-func StoredProjectHandlePredecessorValid(ctx context.Context, q interface {
-	projectHandleReader
-	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
-}) (bool, error) {
-	var valid bool
-	err := q.QueryRowContext(ctx, "SELECT NOT EXISTS(SELECT 1 FROM projects WHERE name IS NULL)").Scan(&valid)
-	if err != nil || !valid {
-		return valid, err
-	}
-	return StoredProjectIDsValid(ctx, q)
-}
-
 const invalidStoredProjectID = `typeof(id)<>'text' OR length(CAST(id AS BLOB))=0`
 
-// StoredProjectIDsValid checks the storage class and representation needed
-// before backfill reads and rebinds opaque identities. Validate UTF-16 bytes
+// StoredProjectIDsValid checks the storage class and encoding of retained identities.
+// Validate UTF-16 bytes
 // before SQLite converts them for the Go driver: decoded replacement scalars
 // cannot represent an invalid retained key when it is rebound.
 func StoredProjectIDsValid(ctx context.Context, q interface {
@@ -115,37 +81,38 @@ func StoredProjectIDsValid(ctx context.Context, q interface {
 	if err != nil || !valid {
 		return valid, err
 	}
-	var order binary.ByteOrder
-	switch encoding {
-	case "UTF-16le":
-		order = binary.LittleEndian
-	case "UTF-16be":
-		order = binary.BigEndian
-	default:
+	order := retainedProjectByteOrder(encoding)
+	if order == nil {
 		return true, nil
 	}
 	return validateRetainedUTF16ProjectIDs(ctx, q, order)
 }
 
 func validUTF16ProjectID(id []byte, order binary.ByteOrder) bool {
-	if len(id) == 0 || len(id)%2 != 0 {
-		return false
+	pendingLow, valid := validateUTF16ProjectIDChunk(id, order, false)
+	return len(id) != 0 && valid && !pendingLow
+}
+
+// validateUTF16ProjectIDChunk checks complete code units, retaining a high
+// surrogate for the next chunk. Callers check nonempty input and completion.
+func validateUTF16ProjectIDChunk(id []byte, order binary.ByteOrder, pendingLow bool) (bool, bool) {
+	if len(id)%2 != 0 {
+		return false, false
 	}
-	pendingLow := false
 	for offset := 0; offset < len(id); offset += 2 {
 		unit := order.Uint16(id[offset:])
 		low := 0xdc00 <= unit && unit <= 0xdfff
 		if pendingLow != low {
-			return false
+			return false, false
 		}
 		pendingLow = 0xd800 <= unit && unit <= 0xdbff
 	}
-	return !pendingLow
+	return pendingLow, true
 }
 
 // ProjectHandleTableValid is the shared startup and backup physical layout test.
 func ProjectHandleTableValid(ctx context.Context, q projectHandleReader) (bool, error) {
-	return exactTableWithoutSideEffects(ctx, q, "project_handles", projectHandleSchema[0][0])
+	return exactTableWithoutSideEffects(ctx, q, "project_handles", projectHandleTableDDL)
 }
 
 // ProjectHandleBindingsValid checks the one-to-one bindings of the canonical
@@ -220,23 +187,6 @@ func ProjectPublicationIDsAvailable(ctx context.Context, q projectHandleReader) 
 	return available, err
 }
 
-func validateRetainedPublicationNamespace(ctx context.Context, conn *sql.Conn) error {
-	publications, err := retainedProjectPublicationTableInstalled(ctx, conn)
-	if err != nil {
-		return err
-	}
-	if publications {
-		available, err := ProjectPublicationIDsAvailable(ctx, conn)
-		if err != nil {
-			return storageError(err)
-		}
-		if !available {
-			return Fail("schema_invalid", "A retained publication slug conflicts with another project identity.", 500)
-		}
-	}
-	return nil
-}
-
 // The live resolver and reservation path use any physically installed
 // publication table, including predecessors that did not stamp the domain.
 func projectPublicationTableInstalled(ctx context.Context, q projectHandleReader) (bool, error) {
@@ -265,178 +215,9 @@ func retainedProjectPublicationTableInstalled(ctx context.Context, q projectHand
 }
 
 const (
-	projectHandleBackfillBatchSize   = 128
-	projectHandleBackfillInlineBytes = 4096
-	projectHandleChunkBytes          = 4096
+	projectHandleIDScanBatchSize = 128
+	projectHandleChunkBytes      = 4096
 )
-
-func backfillProjectHandles(ctx context.Context, conn *sql.Conn) error {
-	return backfillProjectHandlesOn(ctx, conn)
-}
-
-func backfillProjectHandlesOn(ctx context.Context, conn retainedProjectBackfill) error {
-	type project struct {
-		id, nameKind string
-		name         sql.NullString
-		bound        bool
-	}
-	available, err := retainedProjectRowIDAvailable(ctx, conn)
-	if err != nil {
-		return err
-	}
-	if !available {
-		return Fail("schema_invalid", "The retained projects table does not have the required rowid layout.", 500)
-	}
-	var position retainedProjectPosition
-	var encoding string
-	readEncoding := func() error {
-		if encoding != "" {
-			return nil
-		}
-		return conn.QueryRowContext(ctx, `PRAGMA encoding`).Scan(&encoding)
-	}
-	for {
-		tail, args := position.seek()
-		// Keep a bounded ID as the keyset cursor even if its name needs
-		// chunking. An oversized ID uses its hidden rowid to resume.
-		small := `length(CAST(p.id AS BLOB))+length(CAST(p.name AS BLOB))<=?`
-		rows, err := conn.QueryContext(ctx, `SELECT CASE WHEN length(CAST(p.id AS BLOB))<=? THEN p.id END,
-			CASE WHEN `+small+` THEN p.name END, typeof(p.name),
-			EXISTS(SELECT 1 FROM project_handles WHERE project_id=p.id),p._rowid_`+
-			tail, append(append([]any{projectHandleBackfillInlineBytes, projectHandleBackfillInlineBytes}, args...), projectHandleBackfillBatchSize)...)
-		if err != nil {
-			return err
-		}
-		var batch []project
-		var large bool
-		var rowID int64
-		for rows.Next() {
-			var id, name sql.NullString
-			var nameKind string
-			var bound bool
-			if err := rows.Scan(&id, &name, &nameKind, &bound, &rowID); err != nil {
-				rows.Close()
-				return err
-			}
-			if !id.Valid {
-				large = true
-				break
-			}
-			batch = append(batch, project{id.String, nameKind, name, bound})
-		}
-		err = rows.Err()
-		rows.Close()
-		if err != nil {
-			return err
-		}
-		for _, item := range batch {
-			if !item.bound {
-				var base string
-				if item.name.Valid {
-					base = derivedProjectHandle(item.name.String, item.id)
-				} else {
-					if err := readEncoding(); err != nil {
-						return err
-					}
-					d, err := wideProjectHandleDerivation(ctx, conn, retainedProjectLocator{id: &item.id}, item.nameKind, encoding)
-					if err != nil {
-						return err
-					}
-					base = d.value(item.id)
-				}
-				if err := backfillProjectHandleBase(ctx, conn, item.id, base); err != nil {
-					return err
-				}
-			}
-			position.advance(item.id, sql.NullInt64{})
-		}
-		if large {
-			if err := readEncoding(); err != nil {
-				return err
-			}
-			if err := backfillWideProjectHandle(ctx, conn, retainedProjectLocator{rowID: rowID}, encoding); err != nil {
-				return err
-			}
-			position.advance("", sql.NullInt64{Int64: rowID, Valid: true})
-		} else if len(batch) < projectHandleBackfillBatchSize {
-			return nil
-		}
-	}
-}
-
-func readProjectHandleChunks(id string, order binary.ByteOrder, read func(int64, int) ([]byte, error)) (string, error) {
-	handle, err := readProjectHandleDerivation(order, read)
-	if err != nil {
-		return "", err
-	}
-	return handle.value(id), nil
-}
-
-func readProjectHandleDerivation(order binary.ByteOrder, read func(int64, int) ([]byte, error)) (projectHandleDerivation, error) {
-	const chunkSize = projectHandleChunkBytes
-	var handle projectHandleDerivation
-	var pending [utf8.UTFMax]byte
-	var nPending int
-	for offset := int64(1); ; offset += chunkSize {
-		chunk, err := read(offset, chunkSize)
-		if err != nil {
-			return projectHandleDerivation{}, err
-		}
-		last := len(chunk) < chunkSize
-		data := chunk
-		if nPending != 0 {
-			data = append(pending[:nPending:nPending], chunk...)
-		}
-		for len(data) != 0 {
-			var r rune
-			var size int
-			if order == nil {
-				if !last && !utf8.FullRune(data) {
-					break
-				}
-				r, size = utf8.DecodeRune(data)
-			} else {
-				if len(data) < 2 { // SQLite drops any final partial code unit.
-					break
-				}
-				r, size = rune(order.Uint16(data)), 2
-				if r >= 0xd800 && r < 0xe000 {
-					if !last && len(data) < 4 {
-						break
-					}
-					// Match SQLite's UTF-16-to-UTF-8 translation: any
-					// surrogate takes the following unit when present,
-					// even in malformed retained text. The translated
-					// scalar never contributes an ASCII handle character.
-					if len(data) >= 4 {
-						size = 4
-					}
-					r = utf8.RuneError
-				}
-			}
-			if handle.add(r) {
-				return handle, nil
-			}
-			data = data[size:]
-		}
-		if last {
-			return handle, nil
-		}
-		nPending = copy(pending[:], data)
-	}
-}
-
-func backfillProjectHandleBase(ctx context.Context, conn projectHandleQuerier, id, base string) error {
-	_, err := assignDerivedProjectHandle(ctx, conn, id, base)
-	var conflict *Error
-	if !errors.As(err, &conflict) || conflict.Code != "project_handle_conflict" {
-		return err
-	}
-	// Preserve all earlier automatic assignments. For a predecessor store,
-	// continue rather than making the routine creation bound a failure.
-	_, err = assignMigrationFallbackHandleBase(ctx, conn, id, base)
-	return err
-}
 
 // ValidProjectHandle is the public syntax shared by project creation and URL
 // consumers. Handles are canonical lowercase ASCII path segments.
@@ -553,42 +334,6 @@ func assignDerivedProjectHandle(ctx context.Context, q projectHandleQuerier, pro
 		}
 	}
 	return "", Fail("project_handle_conflict", "A unique project handle could not be allocated.", 409)
-}
-
-func migrationFallbackHandle(base, projectID string, ordinal uint64) string {
-	// Fixed-width ordinals keep candidates distinct for this project, even
-	// when the base has to be shortened. Retained IDs/handles/slugs still
-	// share the authoritative insertion check.
-	suffix := fmt.Sprintf("-m%s-%016x", stableHandleSuffix(projectID, 0), ordinal)
-	if len(base)+len(suffix) > maxProjectHandleBytes {
-		base = strings.TrimRight(base[:maxProjectHandleBytes-len(suffix)], "-")
-	}
-	return base + suffix
-}
-
-func assignMigrationFallbackHandle(ctx context.Context, q projectHandleQuerier, projectID, name string) (string, error) {
-	return assignMigrationFallbackHandleBase(ctx, q, projectID, derivedProjectHandle(name, projectID))
-}
-
-func assignMigrationFallbackHandleBase(ctx context.Context, q projectHandleQuerier, projectID, base string) (string, error) {
-	// Only older schema backfill uses this branch, inside the existing
-	// exclusive startup transaction and schema migration deadline.
-	for ordinal := uint64(0); ; ordinal++ {
-		if err := ctx.Err(); err != nil {
-			return "", err
-		}
-		handle := migrationFallbackHandle(base, projectID, ordinal)
-		assigned, err := insertProjectHandle(ctx, q, projectID, handle)
-		if err != nil {
-			return "", err
-		}
-		if assigned {
-			return handle, nil
-		}
-		if ordinal == ^uint64(0) {
-			return "", Fail("project_handle_conflict", "A unique project handle could not be allocated.", 409)
-		}
-	}
 }
 
 // An unavailable candidate yields zero rows, not a SQLite error. The caller

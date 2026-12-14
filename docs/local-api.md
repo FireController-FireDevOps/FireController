@@ -38,7 +38,7 @@ With the exact same-origin Origin, matching instance and selected session, POST 
 
 Every mutation requires one `Idempotency-Key` of at most 128 bytes. Retain the same key, normalized request and worker attribution when retrying an uncertain outcome. Exact replay returns the original receipt after checking current access; it does not report current resource state. Changed request or worker under that key conflicts. A new key creates a new mutation and enforces the current revision where required. Revoked credentials cannot replay old receipts.
 
-Receipt keys include their originating instance. Startup upgrades base schema version one to version two in one exclusive transaction, preserving existing receipt fingerprints and response bytes; retained restore metadata identifies the predecessor for supported inactive copies. Reads and writes use the current instance's receipt namespace. This does not activate an inactive restore or permit an adapter to relabel an old retry after rebind; [restore](backups.md#inactive-restore) owns that boundary.
+Receipt keys include their originating instance. Startup validates the current receipt catalog and does not migrate base schema version one; retained restore metadata identifies the predecessor for supported inactive copies. Reads and writes use the current instance's receipt namespace. This does not activate an inactive restore or permit an adapter to relabel an old retry after rebind; [restore](backups.md#inactive-restore) owns that boundary.
 
 ## Project and worker setup
 
@@ -120,7 +120,7 @@ See [development proof](development.md) for executed checks and unproven boundar
 
 ## Domain schema startup
 
-Jobs and inbox schemas have separate ordered migration versions stored in instance metadata. Startup applies only missing migrations under the same exclusive transaction as their version records and refuses a newer domain version before running its DDL. Failed migrations roll back their schema changes and version updates together. The original unversioned domain tables enter this sequence at version zero using their idempotent initial DDL; this does not validate an arbitrarily modified database. Use a compatible binary for a newer schema rather than deleting version records. Migration checks run before serving requests, never during ordinary reads or writes.
+Jobs and Inbox have separate schema version records. Startup installs their current schemas where initialization is supported and validates existing catalogs before serving. It does not migrate older Jobs or Inbox layouts into the current catalog. A failed domain transaction rolls back its schema changes and version update together. Use the [retained catalog cutover procedure](hosting.md#retained-catalog-cutover-prerequisite) for existing data; do not rewrite version records. These checks never run during ordinary reads or writes.
 
 The [native review workspace](review-workspace.md) owns observation appends for project managers and instance administrators, and project-scoped queue/PR/run read routes. [Prepared review import](review-import.md) adds an explicit preview/apply flow for administrators and project managers with `manage` permission against that same observation transaction. Queue/PR/run reads and import preview read indexed stored evidence; observation and apply are guarded writes. None of these handlers performs provider refresh or job/message effects.
 

@@ -32,9 +32,9 @@ func historyPhysicalFixture(t *testing.T) *apiFixture {
 		t.Fatal(err)
 	}
 	for _, number := range []int{1, 2} {
-		historyPhysicalExec(t, f, `INSERT INTO review_pull_versions(project_id,number,version_revision,title,state,head_sha,base_ref,base_sha,ci_state,mergeability,complete,run_count,attempt_count,recent_runs_json,latest_attempts_json,metadata_json,delivery_selected) VALUES(?,?,1,'Retained','','','','','','',1,0,0,'[]','[]','{}',1)`, f.project, number)
+		historyPhysicalExec(t, f, `INSERT INTO review_pull_versions(project_id,number,version_revision,title,state,head_sha,base_ref,base_sha,ci_state,mergeability,complete,run_count,attempt_count,recent_runs_json,latest_attempts_json,metadata_json) VALUES(?,?,1,'Retained','','','','','','',1,0,0,'[]','[]','{}')`, f.project, number)
 	}
-	historyPhysicalExec(t, f, `INSERT INTO review_pull_versions(project_id,number,version_revision,title,state,head_sha,base_ref,base_sha,ci_state,mergeability,complete,run_count,attempt_count,recent_runs_json,latest_attempts_json,metadata_json,delivery_selected) VALUES(?,1,3,'Changed','','','','','','',1,0,0,'[]','[]','{}',1)`, f.project)
+	historyPhysicalExec(t, f, `INSERT INTO review_pull_versions(project_id,number,version_revision,title,state,head_sha,base_ref,base_sha,ci_state,mergeability,complete,run_count,attempt_count,recent_runs_json,latest_attempts_json,metadata_json) VALUES(?,1,3,'Changed','','','','','','',1,0,0,'[]','[]','{}')`, f.project)
 	for _, run := range []struct {
 		id, source    string
 		version, pull int
@@ -48,9 +48,9 @@ func historyPhysicalFixture(t *testing.T) *apiFixture {
 		historyPhysicalExec(t, f, `INSERT INTO review_attempt_versions VALUES(?,?,'shared-attempt',?,?,'cli','','completed','','',NULL,'shared-source-id','','','')`, f.project, attempt.source, attempt.version, attempt.pull)
 	}
 	for _, number := range []int{8, 9} {
-		historyPhysicalExec(t, f, `INSERT INTO review_retired_versions VALUES(?,?,1,'defunct')`, f.project, number)
+		historyPhysicalExec(t, f, `INSERT INTO review_retired_versions VALUES(?,?,1,'defunct',1)`, f.project, number)
 	}
-	historyPhysicalExec(t, f, `INSERT INTO review_retired_versions VALUES(?,8,3,'superseded')`, f.project)
+	historyPhysicalExec(t, f, `INSERT INTO review_retired_versions VALUES(?,8,3,'superseded',1)`, f.project)
 	for _, version := range []int{1, 3} {
 		pull := 1
 		if version == 3 {
@@ -95,7 +95,7 @@ func TestHistoryPhysicalSchemaExactVersionsAndHistoricalMembership(t *testing.T)
 	f := historyPhysicalFixture(t)
 	historyPhysicalMemberships(t, f)
 	var schema string
-	if err := f.store.DB().QueryRow(`SELECT value FROM metadata WHERE key='schema:reviews'`).Scan(&schema); err != nil || schema != fmt.Sprint(ReviewTopologySchemaVersion) {
+	if err := f.store.DB().QueryRow(`SELECT value FROM metadata WHERE key='schema:reviews'`).Scan(&schema); err != nil || schema != fmt.Sprint(ReviewRetirementOwnershipSchemaVersion) {
 		t.Fatal("physical declarations changed legacy schema version", schema, err)
 	}
 	var tables int
@@ -147,14 +147,46 @@ func TestHistoryPhysicalSchemaExactVersionsAndHistoricalMembership(t *testing.T)
 	}
 }
 
+func TestHistoryPhysicalSchemaPullVersionOwnsExactProjectSnapshot(t *testing.T) {
+	f := newAPIFixture(t)
+	rows, err := f.store.DB().QueryContext(t.Context(), `SELECT id, seq, "from", "to"
+FROM pragma_foreign_key_list('review_pull_versions')
+WHERE "table" = 'review_snapshots' ORDER BY id, seq`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	want := [][2]string{{"project_id", "project_id"}, {"version_revision", "revision"}}
+	var fkID int
+	for i, mapping := range want {
+		var id, part int
+		var from, to string
+		if !rows.Next() {
+			t.Fatalf("missing owning-snapshot foreign key component %d: %v", i, rows.Err())
+		}
+		if err = rows.Scan(&id, &part, &from, &to); err != nil {
+			t.Fatal(err)
+		}
+		if i == 0 {
+			fkID = id
+		}
+		if id != fkID || part != i || [2]string{from, to} != mapping {
+			t.Fatalf("unexpected owning-snapshot foreign key component %d: %s to %s", i, from, to)
+		}
+	}
+	if rows.Next() || rows.Err() != nil {
+		t.Fatalf("unexpected additional owning-snapshot foreign key entry: %v", rows.Err())
+	}
+}
+
 func TestHistoryPhysicalSchemaRejectsForeignAndFutureReferences(t *testing.T) {
 	f := historyPhysicalFixture(t)
 	tests := []struct {
 		name, sql string
 		args      []any
 	}{
-		{"version-owner-project", `INSERT INTO review_pull_versions(project_id,number,version_revision,title,state,head_sha,base_ref,base_sha,ci_state,mergeability,complete,run_count,attempt_count,recent_runs_json,latest_attempts_json,metadata_json,delivery_selected) SELECT 'history-other',number,version_revision,title,state,head_sha,base_ref,base_sha,ci_state,mergeability,complete,run_count,attempt_count,recent_runs_json,latest_attempts_json,metadata_json,delivery_selected FROM review_pull_versions WHERE project_id=? AND number=1 AND version_revision=1`, []any{f.project}},
-		{"version-owning-snapshot", `INSERT INTO review_retired_versions VALUES(?,10,9,'defunct')`, []any{f.project}},
+		// The complete pull-version owner FK is asserted by TestHistoryPhysicalSchemaPullVersionOwnsExactProjectSnapshot.
+		{"version-owning-snapshot", `INSERT INTO review_retired_versions VALUES(?,10,9,'defunct',1)`, []any{f.project}},
 		{"finding-owner-pr", `UPDATE review_finding_versions SET pull_number=2 WHERE project_id=? AND run_id='run-one' AND run_version_revision=1`, []any{f.project}},
 		{"finding-exact-version", `UPDATE review_finding_versions SET run_version_revision=2 WHERE project_id=? AND run_id='run-one' AND run_version_revision=1`, []any{f.project}},
 		{"finding-project", `UPDATE review_finding_versions SET project_id='history-other' WHERE project_id=? AND run_version_revision=1`, []any{f.project}},
@@ -355,7 +387,7 @@ func TestReviewSnapshotReferenceIndexes(t *testing.T) {
 
 	f := newAPIFixture(t)
 
-	for key, want := range map[string]string{"schema:reviews": fmt.Sprint(ReviewTopologySchemaVersion), "schema:review_retention_indexes": "1"} {
+	for key, want := range map[string]string{"schema:reviews": fmt.Sprint(ReviewRetirementOwnershipSchemaVersion), "schema:review_retention_indexes": "1"} {
 		var got string
 		if err := f.store.DB().QueryRowContext(t.Context(), `SELECT value FROM metadata WHERE key=?`, key).Scan(&got); err != nil || got != want {
 			t.Fatalf("%s = %q, want %q: %v", key, got, want, err)

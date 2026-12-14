@@ -935,7 +935,7 @@ func TestBrowserProjectDiscoveryRetainedUTF16IDsAndDisplayNames(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = db.ExecContext(t.Context(), "PRAGMA encoding='UTF-16le'; CREATE TABLE fixture_encoding(x); DROP TABLE fixture_encoding")
+	_, err = db.ExecContext(t.Context(), "PRAGMA encoding='UTF-16le'; PRAGMA auto_vacuum=INCREMENTAL; CREATE TABLE fixture_encoding(x); DROP TABLE fixture_encoding")
 	closeErr := db.Close()
 	if err != nil || closeErr != nil {
 		t.Fatalf("initialize UTF-16 database: %v, %v", err, closeErr)

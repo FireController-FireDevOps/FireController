@@ -74,9 +74,8 @@ func TestIntegratedExecutionRetirementSurvivesUnrelatedFullObservation(t *testin
 	assertParent := func(want int64) {
 		t.Helper()
 		var selected int64
-		if err := f.store.DB().QueryRow(`SELECT v.delivery_selected FROM review_current_pulls p
- JOIN review_pull_memberships m ON (m.project_id,m.number,m.start_revision)=(p.project_id,p.number,p.start_revision)
- JOIN review_pull_versions v ON (v.project_id,v.number,v.version_revision)=(m.project_id,m.number,m.version_revision)
+		if err := f.store.DB().QueryRow(`SELECT p.delivery_selected FROM review_workspace w
+ JOIN review_pulls p ON (p.project_id,p.snapshot_id)=(w.project_id,w.snapshot_id)
  WHERE p.project_id=? AND p.number=?`, attemptProject, retiredNumber).Scan(&selected); err != nil || selected != want {
 			t.Fatalf("retained pull selection = %d, want %d: %v", selected, want, err)
 		}

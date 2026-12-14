@@ -17,12 +17,6 @@ import (
 
 const workerRetirementsV1Table = `CREATE TABLE worker_retirements(project_id TEXT NOT NULL REFERENCES projects(id),worker_id TEXT NOT NULL,retired_at TEXT NOT NULL,actor_id TEXT NOT NULL,PRIMARY KEY(project_id,worker_id),FOREIGN KEY(project_id,worker_id) REFERENCES workers(project_id,id))`
 
-func (s *Store) ensureWorkerRetirements(ctx context.Context) error {
-	return s.EnsureSchemaWithCompatibility(ctx, "worker_retirements", [][]string{{
-		workerRetirementsV1Table,
-	}}, checkAdministrationVersions, nil)
-}
-
 // CheckActiveWorker is for new coordination targets. CheckWorker and ordinary
 // authorization intentionally retain access to historical worker identities.
 func CheckActiveWorker(ctx context.Context, tx *sql.Tx, projectID, workerID string) error {
@@ -133,14 +127,14 @@ func (s *Store) replayRetiredConnectorRetirement(r *http.Request, key string, au
 		CASE WHEN typeof(r.retired_at)='text' AND octet_length(r.retired_at)<=30*octet_length('a') THEN r.retired_at ELSE '' END,
 		CASE WHEN typeof(r.actor_id)='text' AND octet_length(r.actor_id)<=256*octet_length('a') THEN r.actor_id ELSE '' END
 		FROM credentials c
-		JOIN connector_credentials b ON b.credential_id=c.id AND b.project_id=? AND b.worker_id=?
-		JOIN workers w ON w.project_id=b.project_id AND w.id=b.worker_id
+		JOIN connector_credentials b ON b.credential_id=c.id AND b.project_id=? AND b.worker_id IN (?,'*')
+		JOIN workers w ON w.project_id=b.project_id AND w.id=?
 		JOIN grants g ON g.credential_id=c.id AND g.project_id=b.project_id AND g.can_read=1 AND g.can_write=1
-		JOIN worker_retirements r ON r.project_id=b.project_id AND r.worker_id=b.worker_id
+		JOIN worker_retirements r ON r.project_id=w.project_id AND r.worker_id=w.id
 		JOIN receipts x ON x.instance_id=? AND x.principal_id=c.principal_id AND x.project_id=b.project_id
 			AND x.operation=? AND x.target=? AND x.key=? AND x.fingerprint=?
 		WHERE c.token_sha256=? AND c.principal_id=? AND c.revoked=0 AND c.is_admin=0`,
-		maxMutationReceiptResponseBytes, scope.ProjectID, scope.WorkerID, s.instanceID, operation, target, key, fingerprint, scope.tokenHash, scope.PrincipalID).Scan(&response, &retiredAt, &retiredBy)
+		maxMutationReceiptResponseBytes, scope.ProjectID, scope.WorkerID, scope.WorkerID, s.instanceID, operation, target, key, fingerprint, scope.tokenHash, scope.PrincipalID).Scan(&response, &retiredAt, &retiredBy)
 	if deadlineErr := mutationDeadlineError(ctx, time.Now()); deadlineErr != nil {
 		return nil, storageError(deadlineErr)
 	}
@@ -199,13 +193,14 @@ func (s *Store) replayRetiredConnectorWorkerSetting(r *http.Request, operation, 
 		CASE WHEN typeof(r.retired_at)='text' AND octet_length(r.retired_at)<=30*octet_length('a') THEN r.retired_at ELSE '' END,
 		CASE WHEN typeof(r.actor_id)='text' AND octet_length(r.actor_id)<=256*octet_length('a') THEN r.actor_id ELSE '' END
 		FROM credentials c
-		JOIN connector_credentials b ON b.credential_id=c.id AND b.project_id=? AND b.worker_id=?
+		JOIN connector_credentials b ON b.credential_id=c.id AND b.project_id=? AND b.worker_id IN (?,'*')
+		JOIN workers w ON w.project_id=b.project_id AND w.id=?
 		JOIN grants g ON g.credential_id=c.id AND g.project_id=b.project_id AND g.can_read=1 AND g.can_write=1
-		JOIN worker_retirements r ON r.project_id=b.project_id AND r.worker_id=b.worker_id
+		JOIN worker_retirements r ON r.project_id=w.project_id AND r.worker_id=w.id
 		JOIN receipts x ON x.instance_id=? AND x.principal_id=c.principal_id AND x.project_id=b.project_id
 			AND x.operation=? AND x.target=? AND x.key=? AND (? OR x.fingerprint=?)
 		WHERE c.token_sha256=? AND c.principal_id=? AND c.revoked=0 AND c.is_admin=0`,
-		request == nil, maxMutationReceiptResponseBytes, scope.ProjectID, scope.WorkerID, s.instanceID, operation, target, key,
+		request == nil, maxMutationReceiptResponseBytes, scope.ProjectID, scope.WorkerID, scope.WorkerID, s.instanceID, operation, target, key,
 		request == nil, fingerprint, scope.tokenHash, scope.PrincipalID).Scan(&response, &retiredAt, &retiredBy)
 	if deadlineErr := mutationDeadlineError(ctx, time.Now()); deadlineErr != nil {
 		return nil, storageError(deadlineErr)

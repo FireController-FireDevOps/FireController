@@ -10,13 +10,8 @@ import (
 func TestInventoryWorkerNamesFollowDestinationCollation(t *testing.T) {
 	f := newRestoreFixture(t)
 	bundle := restoreBundle(t, f)
-	// A predecessor's name column may default to NOCASE while its declared
-	// uniqueness constraint compares names using the destination's BINARY.
-	mutateBundleSQL(t, bundle.Path, `PRAGMA foreign_keys=OFF; PRAGMA legacy_alter_table=ON;
-		CREATE TABLE predecessor_workers(project_id TEXT NOT NULL REFERENCES projects(id),id TEXT NOT NULL,name TEXT /* retained worker label */ COLLATE NOCASE NOT NULL,PRIMARY KEY(project_id,id),UNIQUE(project_id,name COLLATE BINARY));
-		INSERT INTO predecessor_workers SELECT project_id,id,'Gameplay' FROM workers;
-		INSERT INTO predecessor_workers VALUES(?,'worker-case-variant','gameplay');
-		DROP TABLE workers; ALTER TABLE predecessor_workers RENAME TO "WORKERS"; DELETE FROM metadata WHERE key='schema:worker_display_order'; PRAGMA user_version=5;`, f.project)
+	mutateBundleSQL(t, bundle.Path, `UPDATE workers SET name='Gameplay';
+		INSERT INTO workers VALUES(?,'worker-case-variant','gameplay');`, f.project)
 	if _, err := Inspect(t.Context(), bundle.Path); err != nil {
 		t.Fatal(err)
 	}
@@ -50,11 +45,10 @@ func TestInventoryProjectGrantsAllowEquivalentIdentifierCase(t *testing.T) {
 	f := newRestoreFixture(t)
 	bundle := restoreBundle(t, f)
 	mutateBundleSQL(t, bundle.Path, `PRAGMA foreign_keys=OFF;
-		CREATE TEMP TABLE predecessor_grants AS SELECT credential_id,project_id,can_read,can_write FROM grants;
+		CREATE TEMP TABLE predecessor_grants AS SELECT credential_id,project_id,can_read,can_write,can_manage FROM grants;
 		DROP TABLE grants;
-		CREATE TABLE "GRANTS"(CREDENTIAL_ID TEXT NOT NULL REFERENCES CREDENTIALS(ID),PROJECT_ID TEXT NOT NULL REFERENCES PROJECTS(ID),CAN_READ INTEGER NOT NULL CHECK(CAN_READ IN(0,1)),CAN_WRITE INTEGER NOT NULL CHECK(CAN_WRITE IN(0,1)),PRIMARY KEY(CREDENTIAL_ID,PROJECT_ID));
-		INSERT INTO grants SELECT * FROM predecessor_grants;
-		DELETE FROM metadata WHERE key='schema:project_management';`)
+		CREATE TABLE "GRANTS"(CREDENTIAL_ID TEXT NOT NULL REFERENCES CREDENTIALS(ID),PROJECT_ID TEXT NOT NULL REFERENCES PROJECTS(ID),CAN_READ INTEGER NOT NULL CHECK(CAN_READ IN(0,1)),CAN_WRITE INTEGER NOT NULL CHECK(CAN_WRITE IN(0,1)),CAN_MANAGE INTEGER NOT NULL DEFAULT 0 CHECK(CAN_MANAGE IN(0,1) AND (CAN_MANAGE=0 OR (CAN_READ=1 AND CAN_WRITE=1))),PRIMARY KEY(CREDENTIAL_ID,PROJECT_ID));
+		INSERT INTO grants SELECT * FROM predecessor_grants;`)
 	if _, err := Inspect(t.Context(), bundle.Path); err != nil {
 		t.Fatal(err)
 	}
@@ -77,7 +71,7 @@ func TestInventoryProjectGrantsAllowEquivalentIdentifierCase(t *testing.T) {
 	defer db.Close()
 	var definition string
 	if err := db.QueryRow(`SELECT sql FROM sqlite_schema WHERE name='GRANTS' AND type='table'`).Scan(&definition); err != nil || !strings.HasPrefix(definition, `CREATE TABLE "GRANTS"(`) {
-		t.Fatalf("migration did not preserve the supported table spelling: %v", err)
+		t.Fatalf("restore did not preserve the supported table spelling: %v", err)
 	}
 	var grants, management int
 	if err := db.QueryRow(`SELECT count(*), coalesce(sum(can_manage),0) FROM grants WHERE project_id=? AND can_read=1 AND can_write=1`, f.project).Scan(&grants, &management); err != nil || grants != 1 || management != 0 {

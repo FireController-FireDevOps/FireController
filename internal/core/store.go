@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"database/sql"
+	"database/sql/driver"
 	"encoding/hex"
 	"errors"
 	"net/url"
@@ -20,7 +21,10 @@ import (
 )
 
 // Version five fences older binaries that assume one connector project binding.
-const schemaVersion = 6
+// BaseSchemaVersion is the current base catalog shared with backup admission.
+const BaseSchemaVersion = 6
+
+const schemaVersion = BaseSchemaVersion
 
 // OpenOption configures a store before it opens or creates any files.
 type OpenOption func(*storeOptions) error
@@ -28,6 +32,7 @@ type OpenOption func(*storeOptions) error
 type storeOptions struct {
 	transactionContext     func(context.Context) context.Context
 	schemaMigrationTimeout time.Duration
+	foregroundWorkTimeout  time.Duration
 }
 
 // WithSchemaMigrationTimeout sets the budget for each exclusive startup domain
@@ -67,6 +72,7 @@ type Store struct {
 	inboxSuffixProofs  inboxSuffixExpiryProofCache
 
 	schemaMigrationTimeout time.Duration
+	foregroundWorkTimeout  time.Duration
 }
 
 func (s *Store) callbackContext(ctx context.Context) context.Context {
@@ -84,7 +90,10 @@ func (s *Store) Close() error {
 }
 
 func Open(ctx context.Context, dataDir string, options ...OpenOption) (*Store, error) {
-	configuration := storeOptions{schemaMigrationTimeout: DefaultSchemaMigrationTimeout}
+	configuration := storeOptions{
+		schemaMigrationTimeout: DefaultSchemaMigrationTimeout,
+		foregroundWorkTimeout:  writeTimeout,
+	}
 	for _, option := range options {
 		if option == nil {
 			return nil, Fail("configuration_invalid", "A store open option is invalid.", 500)
@@ -128,7 +137,14 @@ func Open(ctx context.Context, dataDir string, options ...OpenOption) (*Store, e
 		return nil, Fail("storage_unavailable", "The database could not be opened.", 500)
 	}
 	writer.SetMaxOpenConns(1)
-	s := &Store{transactionContext: configuration.transactionContext, writer: writer, admission: make(chan struct{}, 1), workerContact: newWorkerContactState(time.Now()), schemaMigrationTimeout: configuration.schemaMigrationTimeout}
+	s := &Store{
+		transactionContext:     configuration.transactionContext,
+		writer:                 writer,
+		admission:              make(chan struct{}, 1),
+		workerContact:          newWorkerContactState(time.Now()),
+		schemaMigrationTimeout: configuration.schemaMigrationTimeout,
+		foregroundWorkTimeout:  configuration.foregroundWorkTimeout,
+	}
 	if err = s.initialize(ctx, dataDir); err != nil {
 		_ = writer.Close()
 		return nil, err
@@ -148,18 +164,6 @@ func Open(ctx context.Context, dataDir string, options ...OpenOption) (*Store, e
 		return nil, storageError(err)
 	}
 	s.readerPool.observe(s.db, time.Now)
-	if err = s.ensureProjectHandles(ctx); err != nil {
-		_ = s.Close()
-		return nil, err
-	}
-	if err = s.ensureProjectManagement(ctx); err != nil {
-		_ = s.Close()
-		return nil, err
-	}
-	if err = s.ensureWorkerRetirements(ctx); err != nil {
-		_ = s.Close()
-		return nil, err
-	}
 	if err = s.ensureWorkerDisplayOrder(ctx); err != nil {
 		_ = s.Close()
 		return nil, err
@@ -190,31 +194,45 @@ func databaseURL(absolute string) url.URL {
 	return url.URL{Scheme: "file", Path: path}
 }
 
+// Use the same catalog probe before pointer-map configuration and inside
+// the exclusive bootstrap transaction. A nonzero application ID marks a file
+// even if its catalog is empty. FireController does not set that marker.
+func inspectBaseCatalog(ctx context.Context, conn *sql.Conn) (version int, fresh bool, err error) {
+	if err = conn.QueryRowContext(ctx, "PRAGMA main.user_version").Scan(&version); err != nil || version != 0 {
+		return version, false, err
+	}
+	var applicationID int64
+	if err = conn.QueryRowContext(ctx, "PRAGMA main.application_id").Scan(&applicationID); err != nil || applicationID != 0 {
+		return version, false, err
+	}
+	err = conn.QueryRowContext(ctx, "SELECT NOT EXISTS(SELECT 1 FROM main.sqlite_schema)").Scan(&fresh)
+	return version, fresh, err
+}
+
 func (s *Store) initialize(ctx context.Context, dir string) (resultErr error) {
 	conn, err := s.writer.Conn(ctx)
 	if err != nil {
 		return storageError(err)
 	}
 	defer conn.Close()
-	var openedVersion int
-	if err := conn.QueryRowContext(ctx, "PRAGMA user_version").Scan(&openedVersion); err != nil {
+	// Configure pointer maps before the fresh database creates its first table.
+	// The setting takes effect outside a transaction.
+	probedVersion, fresh, err := inspectBaseCatalog(ctx, conn)
+	if err != nil {
 		return storageError(err)
 	}
-	rebuildWorkers := openedVersion > 0 && openedVersion < 6
-	if rebuildWorkers {
-		// SQLite's table-rebuild procedure keeps the original parent name
-		// for referencing foreign keys. Disable enforcement on this startup
-		// connection before the transaction and check every FK before commit.
-		if _, err := conn.ExecContext(ctx, "PRAGMA foreign_keys=OFF"); err != nil {
+	if fresh {
+		// An empty catalog can still have an allocated header. Do not
+		// change that file's mode before an exclusive bootstrap can commit.
+		var pages int
+		if err = conn.QueryRowContext(ctx, "PRAGMA main.page_count").Scan(&pages); err != nil {
 			return storageError(err)
 		}
-		defer func() {
-			pragmaCtx, cancel := context.WithTimeout(context.Background(), time.Second)
-			defer cancel()
-			if _, err := conn.ExecContext(pragmaCtx, "PRAGMA foreign_keys=ON"); err != nil && resultErr == nil {
-				resultErr = storageError(err)
+		if pages == 0 {
+			if _, err = conn.ExecContext(ctx, "PRAGMA main.auto_vacuum=INCREMENTAL"); err != nil {
+				return storageError(err)
 			}
-		}()
+		}
 	}
 	if _, err = conn.ExecContext(ctx, "BEGIN EXCLUSIVE"); err != nil {
 		return storageError(err)
@@ -222,52 +240,39 @@ func (s *Store) initialize(ctx context.Context, dir string) (resultErr error) {
 	committed := false
 	defer func() {
 		if !committed {
-			_, _ = conn.ExecContext(context.Background(), "ROLLBACK")
+			_, rollbackErr := conn.ExecContext(context.Background(), "ROLLBACK")
+			if rollbackErr != nil {
+				// An unmanaged SQL transaction without confirmed rollback
+				// must not be returned to the pool.
+				_ = conn.Raw(func(any) error { return driver.ErrBadConn })
+			}
+			var timeout *retainedStartupTimeout
+			if errors.As(resultErr, &timeout) {
+				resultErr = timeout.afterRollback(rollbackErr)
+			}
 		}
 	}()
-	var version int
-	if err = conn.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); err != nil {
+	version, lockedFresh, err := inspectBaseCatalog(ctx, conn)
+	if err != nil {
 		return storageError(err)
 	}
-	if version < 0 {
-		return Fail("schema_unsupported", "The database schema has an invalid version.", 500)
+	if version != probedVersion || fresh != lockedFresh {
+		return Fail("schema_unsupported", "The database catalog changed during startup; retry with exclusive access to the data directory.", 500)
 	}
-	if version > schemaVersion {
-		return Fail("schema_unsupported", "The database schema is newer than this service; use a compatible binary.", 500)
-	}
-	if openedVersion != version {
-		return Fail("schema_unsupported", "The database schema changed while the service was opening it.", 500)
-	}
-	if version > 0 {
-		// Refuse incompatible retained administration layouts before committing
-		// any base upgrade. Observe the version and physical layout together
-		// under the same exclusive transaction as the migration.
-		if err = checkAdministrationVersions(ctx, conn, version); err != nil {
-			return err
-		}
-		handleVersion, err := readDomainSchemaVersion(ctx, conn, "schema:project_handles", len(projectHandleSchema))
-		if err != nil {
-			return err
-		}
-		if version < schemaVersion {
-			if err = validateProjectHandleLayout(ctx, conn, handleVersion); err != nil {
-				return err
-			}
-		}
-		if version == schemaVersion || handleVersion > 0 {
-			if err = validateRetainedPublicationNamespace(ctx, conn); err != nil {
-				return err
-			}
-		}
+	if version != 0 && version != BaseSchemaVersion {
+		return Fail("schema_unsupported", "The database uses an unsupported FireController base schema.", 500)
 	}
 	if version == 0 {
-		// A fresh schema must not adopt an unrelated unversioned database.
-		var tables int
-		if err = conn.QueryRowContext(ctx, "SELECT count(*) FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'").Scan(&tables); err != nil {
+		// Bootstrap must not adopt an unrelated unversioned database.
+		if !lockedFresh {
+			return Fail("schema_unsupported", "The unversioned database is not a fresh FireController database.", 500)
+		}
+		var reclamation int
+		if err = conn.QueryRowContext(ctx, "PRAGMA main.auto_vacuum").Scan(&reclamation); err != nil {
 			return storageError(err)
 		}
-		if tables != 0 {
-			return Fail("schema_unsupported", "The unversioned database is not a fresh FireController database.", 500)
+		if reclamation != 2 {
+			return Fail("storage_unavailable", "SQLite could not enable incremental reclamation before bootstrap; use a pristine database file.", 500)
 		}
 		// Bootstrap only initializes a new database. An existing credential is
 		// never rotated or replaced from the token file during startup.
@@ -284,12 +289,36 @@ func (s *Store) initialize(ctx context.Context, dir string) (resultErr error) {
 				return storageError(err)
 			}
 		}
-		if _, err = conn.ExecContext(ctx, "INSERT INTO metadata(key,value) VALUES('instance_id',?),('signing_key',?)", NewID("instance"), hex.EncodeToString(key)); err != nil {
+		for _, statement := range ConnectorCredentialSchemaSQL() {
+			if _, err = conn.ExecContext(ctx, statement); err != nil {
+				return storageError(err)
+			}
+		}
+		if _, err = conn.ExecContext(ctx, projectHandleTableDDL); err != nil {
+			return storageError(err)
+		}
+		if _, err = conn.ExecContext(ctx, "INSERT INTO metadata(key,value) VALUES('instance_id',?),('signing_key',?),('schema:project_management','1'),('schema:worker_retirements','1'),('schema:project_handles','1')", NewID("instance"), hex.EncodeToString(key)); err != nil {
 			return storageError(err)
 		}
 		if _, err = conn.ExecContext(ctx, "INSERT INTO credentials(id,principal_id,token_sha256,is_admin,revoked) VALUES(?,?,?,1,0)", NewID("credential"), NewID("principal"), tokenHash(token)); err != nil {
 			return storageError(err)
 		}
+	}
+	if version == BaseSchemaVersion {
+		err = s.validateRetainedStartupDomain(ctx, conn, "administration", validateAdministrationSchema)
+	} else {
+		err = validateAdministrationSchema(ctx, conn)
+	}
+	if err != nil {
+		return err
+	}
+	if version == BaseSchemaVersion {
+		err = s.validateRetainedStartupDomain(ctx, conn, "project handle", validateProjectHandleLayout)
+	} else {
+		err = validateProjectHandleLayout(ctx, conn)
+	}
+	if err != nil {
+		return err
 	}
 	var key string
 	if err = conn.QueryRowContext(ctx, "SELECT value FROM metadata WHERE key='instance_id'").Scan(&s.instanceID); err != nil {
@@ -302,43 +331,17 @@ func (s *Store) initialize(ctx context.Context, dir string) (resultErr error) {
 	if err != nil || len(s.signingKey) != 32 || s.instanceID == "" {
 		return Fail("schema_invalid", "Required instance metadata is invalid.", 500)
 	}
-	if version == 1 {
-		if err = migrateReceiptOrigins(ctx, conn, s.instanceID); err != nil {
-			return err
-		}
-	}
-	if version == 1 || version == 2 {
-		if err = migrateReceiptTimestamps(ctx, conn, time.Now()); err != nil {
-			return err
-		}
-	}
-	if err = ValidateRetainedReceiptSchema(ctx, conn, schemaVersion); err != nil {
+	if err = ValidateRetainedReceiptSchema(ctx, conn); err != nil {
 		return err
 	}
-	if version < 4 {
-		for _, statement := range ConnectorCredentialSchemaSQL() {
-			if _, err = conn.ExecContext(ctx, statement); err != nil {
-				return storageError(err)
-			}
-		}
-	} else if version == 4 {
-		if err = migrateConnectorCredentials(ctx, conn); err != nil {
-			return err
-		}
-	}
-	if rebuildWorkers {
-		if err = migrateWorkerNames(ctx, conn); err != nil {
-			return err
-		}
-	}
-	if err = validateConnectorCredentialSchema(ctx, conn, schemaVersion); err != nil {
+	if err = validateConnectorCredentialSchema(ctx, conn); err != nil {
 		return err
 	}
 	if err = ValidateWorkerSchemaV6(ctx, conn); err != nil {
 		return err
 	}
-	if version < schemaVersion {
-		if _, err = conn.ExecContext(ctx, "PRAGMA user_version="+strconv.Itoa(schemaVersion)); err != nil {
+	if version == 0 {
+		if _, err = conn.ExecContext(ctx, "PRAGMA user_version="+strconv.Itoa(BaseSchemaVersion)); err != nil {
 			return storageError(err)
 		}
 	}
@@ -401,112 +404,6 @@ func commitBaseSchema(ctx context.Context, conn *sql.Conn) error {
 		return storageError(err)
 	}
 	return nil
-}
-
-// migrateConnectorCredentials shares initialize's exclusive transaction. Copy
-// historical bindings, including revoked credentials, before installing the
-// insert guard that rejects new bindings for revoked credentials.
-func migrateConnectorCredentials(ctx context.Context, conn *sql.Conn) error {
-	if err := validateConnectorCredentialSchema(ctx, conn, 4); err != nil {
-		return err
-	}
-	objects := ConnectorCredentialSchemaSQL()
-	statements := []string{
-		"DROP TRIGGER connector_binding_update",
-		"DROP TRIGGER connector_binding_delete",
-		"DROP TRIGGER connector_binding_insert",
-		"ALTER TABLE connector_credentials RENAME TO connector_credentials_v4",
-		objects[0],
-		"INSERT INTO connector_credentials(credential_id,project_id,worker_id) SELECT credential_id,project_id,worker_id FROM connector_credentials_v4",
-		"DROP TABLE connector_credentials_v4",
-	}
-	statements = append(statements, objects[1:]...)
-	for _, statement := range statements {
-		if _, err := conn.ExecContext(ctx, statement); err != nil {
-			return storageError(err)
-		}
-	}
-	return nil
-}
-
-// migrateReceiptOrigins runs inside initialize's exclusive transaction. Inactive
-// restores retain predecessor receipt origins; this never activates a restore.
-func migrateReceiptOrigins(ctx context.Context, conn *sql.Conn, instance string) error {
-	origin := instance
-	rows, err := conn.QueryContext(ctx, "SELECT key,value FROM metadata WHERE key GLOB 'restore:*' LIMIT 7")
-	if err != nil {
-		return storageError(err)
-	}
-	metadata := make(map[string]string)
-	for rows.Next() {
-		var key, value string
-		if err = rows.Scan(&key, &value); err != nil {
-			rows.Close()
-			return storageError(err)
-		}
-		metadata[key] = value
-	}
-	err = rows.Err()
-	rows.Close()
-	if err != nil {
-		return storageError(err)
-	}
-	if len(metadata) != 0 {
-		start, startErr := time.Parse(time.RFC3339Nano, metadata["restore:snapshot_started_at"])
-		finish, finishErr := time.Parse(time.RFC3339Nano, metadata["restore:snapshot_finished_at"])
-		sequence, sequenceErr := strconv.ParseInt(metadata["restore:event_sequence"], 10, 64)
-		origin = metadata["restore:source_instance_id"]
-		// Six required fields also exclude any unknown restore metadata. Current
-		// supported restore output has exactly this inactive provenance shape.
-		if len(metadata) != 6 || metadata["restore:state"] != "inactive" || !receiptOriginID(origin, "instance_") || origin == instance || !receiptOriginID(metadata["restore:bundle_id"], "backup_") ||
-			startErr != nil || finishErr != nil || start.IsZero() || finish.IsZero() || finish.Before(start) || metadata["restore:snapshot_started_at"] != start.UTC().Format(time.RFC3339Nano) || metadata["restore:snapshot_finished_at"] != finish.UTC().Format(time.RFC3339Nano) ||
-			sequenceErr != nil || sequence < 0 || strconv.FormatInt(sequence, 10) != metadata["restore:event_sequence"] {
-			return Fail("schema_invalid", "Restored receipt origin metadata is unavailable or invalid.", 500)
-		}
-	}
-	if _, err = conn.ExecContext(ctx, "CREATE TABLE receipts_v2"+receiptV2Columns); err != nil {
-		return storageError(err)
-	}
-	if _, err = conn.ExecContext(ctx, `INSERT INTO receipts_v2(instance_id,principal_id,project_id,operation,target,key,fingerprint,response_json) SELECT ?,principal_id,project_id,operation,target,key,fingerprint,response_json FROM receipts`, origin); err != nil {
-		return storageError(err)
-	}
-	for _, statement := range []string{"DROP TABLE receipts", "ALTER TABLE receipts_v2 RENAME TO receipts", "PRAGMA user_version=2"} {
-		if _, err = conn.ExecContext(ctx, statement); err != nil {
-			return storageError(err)
-		}
-	}
-	return nil
-}
-
-// migrateReceiptTimestamps shares initialize's exclusive transaction with the
-// origin migration. Existing receipts all receive the same migration timestamp.
-func migrateReceiptTimestamps(ctx context.Context, conn *sql.Conn, migratedAt time.Time) error {
-	// The backfill writes every retained v2 row. Refuse unsupported schema
-	// objects before any backfill statement can invoke a retained trigger.
-	if err := ValidateRetainedReceiptSchema(ctx, conn, 2); err != nil {
-		return err
-	}
-	if _, err := conn.ExecContext(ctx, "ALTER TABLE receipts ADD COLUMN "+receiptTimestampDefinition); err != nil {
-		return storageError(err)
-	}
-	if _, err := conn.ExecContext(ctx, "UPDATE receipts SET created_at=?", ReceiptTimestamp(migratedAt)); err != nil {
-		return storageError(err)
-	}
-	return nil
-}
-
-func receiptOriginID(value, prefix string) bool {
-	if !strings.HasPrefix(value, prefix) || len(value) != len(prefix)+32 {
-		return false
-	}
-	for _, r := range value[len(prefix):] {
-		if r < '0' || r > '9' {
-			if r < 'a' || r > 'f' {
-				return false
-			}
-		}
-	}
-	return true
 }
 
 func bootstrapToken(dir string) (string, error) {
@@ -578,7 +475,8 @@ var schema = []string{
 	workersV6Table,
 	workersV6NameIndex,
 	`CREATE TABLE credentials(id TEXT PRIMARY KEY,principal_id TEXT NOT NULL UNIQUE,token_sha256 TEXT NOT NULL UNIQUE,is_admin INTEGER NOT NULL CHECK(is_admin IN(0,1)),revoked INTEGER NOT NULL CHECK(revoked IN(0,1)))`,
-	projectLegacyGrantsTable,
+	projectManageGrantsTableV1,
+	workerRetirementsV1Table,
 	receiptCurrentTable,
 	`CREATE TABLE events(sequence INTEGER PRIMARY KEY AUTOINCREMENT,project_id TEXT NOT NULL REFERENCES projects(id),event_type TEXT NOT NULL,resource_id TEXT NOT NULL,revision INTEGER NOT NULL,actor_id TEXT NOT NULL,payload_json TEXT NOT NULL,created_at TEXT NOT NULL)`,
 	`CREATE INDEX events_project_sequence ON events(project_id,sequence)`,

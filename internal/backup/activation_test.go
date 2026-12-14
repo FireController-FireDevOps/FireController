@@ -128,41 +128,6 @@ func TestProviderResumptionCancellationAtSQLiteCommitDecision(t *testing.T) {
 	}
 }
 
-func TestActivationPreservesGrantsWithEquivalentPredecessorFormatting(t *testing.T) {
-	source := newRestoreFixture(t)
-	bundle := restoreBundle(t, source)
-	mutateBundleSQL(t, bundle.Path, `DELETE FROM metadata WHERE key='schema:project_management';
-		ALTER TABLE grants DROP COLUMN can_manage;
-		PRAGMA writable_schema=ON;
-		UPDATE sqlite_schema SET sql=replace(sql,'grants(','grants (') WHERE name='grants';
-		PRAGMA writable_schema=OFF`)
-	dir := filepath.Join(t.TempDir(), "inactive")
-	restored, err := Restore(t.Context(), bundle.Path, dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	tokenFile := filepath.Join(t.TempDir(), "admin.token")
-	if err = os.WriteFile(tokenFile, []byte("synthetic-fresh-activation-token-9876543210\n"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	before := activationRows(t, dir)["grants"]
-	summary, err := Activate(t.Context(), dir, ActivationRequest{
-		ExpectedInstanceID: restored.InstanceID, FencedPredecessorID: restored.SourceInstanceID, AdminTokenFile: tokenFile,
-	})
-	if err != nil || !summary.ProvidersHeld {
-		t.Fatal("compatible local activation did not retain the provider hold", summary, err)
-	}
-	after := activationRows(t, dir)["grants"]
-	if len(before) == 0 || len(before) != len(after) {
-		t.Fatal("predecessor grant rows were not retained")
-	}
-	for i, row := range after {
-		if len(row) != 5 || !reflect.DeepEqual(row[:4], before[i]) || row[4] != int64(0) {
-			t.Fatal("predecessor grant changed or gained management permission")
-		}
-	}
-}
-
 func TestActivationPreservesHistoryRotatesAccessAndReplaysReadOnly(t *testing.T) {
 	f := activationTestFixture(t)
 	before := activationRows(t, f.dir)
@@ -456,52 +421,6 @@ func TestRecoveryStatusStrictMetadataAndRetainedClock(t *testing.T) {
 		}
 		// Restore only this test's deliberately altered fields between cases.
 		activationExec(t, f.dir, `DELETE FROM metadata WHERE key='restore:extra';INSERT INTO metadata(key,value) VALUES('restore:provider_state','held') ON CONFLICT(key) DO UPDATE SET value=excluded.value;INSERT INTO metadata(key,value) VALUES('restore:activation_credential_id',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value;UPDATE metadata SET value=? WHERE key='restore:activated_at';UPDATE credentials SET is_admin=1 WHERE id=?`, summary.CredentialID, summary.ActivatedAt, summary.CredentialID)
-	}
-}
-
-func TestActivationMigratesV1ReceiptOriginsWithoutRewritingHistory(t *testing.T) {
-	source, db := receiptOriginSource(t, 1)
-	db.Close()
-	bundle, err := CreateFromDirectory(t.Context(), source.dir, filepath.Join(t.TempDir(), "bundles"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	dir := filepath.Join(t.TempDir(), "inactive")
-	restored, err := Restore(t.Context(), bundle.Path, dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	before := activationRows(t, dir)
-	token := filepath.Join(t.TempDir(), "fresh.token")
-	if err := os.WriteFile(token, []byte("synthetic-fresh-activation-token-1234567890"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	started := time.Now()
-	_, err = Activate(t.Context(), dir, ActivationRequest{ExpectedInstanceID: restored.InstanceID, FencedPredecessorID: restored.SourceInstanceID, AdminTokenFile: token})
-	if err != nil {
-		t.Fatal(err)
-	}
-	finished := time.Now()
-	after := activationRows(t, dir)
-	if len(before["receipts"]) < 2 || len(before["receipts"]) != len(after["receipts"]) {
-		t.Fatal("v1 receipts lost")
-	}
-	var migrationStamp string
-	for i, row := range after["receipts"] {
-		if len(row) != len(before["receipts"][i])+2 || row[0] != source.store.InstanceID() ||
-			!reflect.DeepEqual(row[1:len(row)-1], before["receipts"][i]) {
-			t.Fatal("v1 predecessor receipts relabeled or rewritten")
-		}
-		stamp, ok := row[len(row)-1].(string)
-		parsed, err := time.Parse(time.RFC3339Nano, stamp)
-		if !ok || err != nil || stamp != core.ReceiptTimestamp(parsed) || parsed.Before(started) || parsed.After(finished) {
-			t.Fatal("v1 receipt timestamp was not canonical and taken during this migration", stamp, err)
-		}
-		if i == 0 {
-			migrationStamp = stamp
-		} else if stamp != migrationStamp {
-			t.Fatal("v1 receipts did not share the migration timestamp", stamp, migrationStamp)
-		}
 	}
 }
 

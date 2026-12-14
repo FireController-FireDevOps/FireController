@@ -89,6 +89,56 @@ func (s *Store) EnsureSchemaWithCompatibility(ctx context.Context, domain string
 	})
 }
 
+// validateRetainedStartupDomain applies a fresh per-domain budget to an
+// existing base initialization transaction without migrating retained state.
+func (s *Store) validateRetainedStartupDomain(parent context.Context, conn *sql.Conn, domain string, validate func(context.Context, *sql.Conn) error) error {
+	deadline := time.Now().Add(s.schemaMigrationTimeout)
+	if earlier, ok := parent.Deadline(); ok && earlier.Before(deadline) {
+		deadline = earlier
+	}
+	ctx, cancel := context.WithDeadline(mutationDeadlineParent{parent}, deadline)
+	defer cancel()
+
+	if err := mutationDeadlineError(ctx, time.Now()); err != nil {
+		return retainedStartupValidationDeadline(domain, err)
+	}
+	err := validate(ctx, conn)
+	var failure *Error
+	if errors.As(err, &failure) && (failure.Code == "schema_invalid" || failure.Code == "schema_unsupported") {
+		return err
+	}
+	if deadlineErr := mutationDeadlineError(ctx, time.Now()); deadlineErr != nil {
+		return retainedStartupValidationDeadline(domain, deadlineErr)
+	}
+	if classifyStorageOverload(err) == "deadline" {
+		return retainedStartupValidationDeadline(domain, context.DeadlineExceeded)
+	}
+	return err
+}
+
+// The domain validator does not own the base transaction. Defer the operator
+// diagnostic until its owner attempts rollback.
+type retainedStartupTimeout struct{ domain string }
+
+func (e *retainedStartupTimeout) Error() string {
+	return "retained startup validation deadline exceeded"
+}
+
+func (e *retainedStartupTimeout) afterRollback(err error) error {
+	outcome := "was rolled back"
+	if err != nil {
+		outcome = "rollback could not be confirmed"
+	}
+	return Fail("schema_migration_timeout", "Startup "+e.domain+" validation exceeded its schema deadline; "+outcome+". Investigate before restarting.", 500)
+}
+
+func retainedStartupValidationDeadline(domain string, err error) error {
+	if errors.Is(err, context.DeadlineExceeded) {
+		return &retainedStartupTimeout{domain: domain}
+	}
+	return storageError(err)
+}
+
 // withSchemaTransaction applies the startup writer budget and keeps the exclusive
 // transaction out of the pool until its commit or rollback is known.
 func (s *Store) withSchemaTransaction(ctx context.Context, run func(context.Context, *sql.Conn, func() error) error) (resultErr error) {

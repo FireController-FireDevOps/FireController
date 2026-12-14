@@ -52,9 +52,6 @@ func TestRetentionPreservesExactMutationReceipt(t *testing.T) {
 	if err = jobs.EnsureSchema(ctx, store); err != nil {
 		t.Fatal(err)
 	}
-	if err = store.EnsureIncrementalVacuum(ctx); err != nil {
-		t.Fatal(err)
-	}
 	if _, err = store.DB().ExecContext(ctx, `CREATE TABLE review_selection_decision_history(sequence INTEGER PRIMARY KEY,last_seen_at TEXT NOT NULL)`); err != nil {
 		t.Fatal(err)
 	}

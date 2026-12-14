@@ -36,15 +36,18 @@ type historySnapshotWrite struct {
 	replacementTotals map[int64]summaryTotals
 	reads             *historyReads
 	// Initial transfer proves current and historical rows absent in this transaction.
-	pristineTransfer             bool
-	executionQueueVersion        string
-	configuredMembershipRead     bool
-	bootstrapExecutionMembership bool
-	configuredMembers            map[int64]bool
+	pristineTransfer      bool
+	executionQueueVersion string
+	priorQueueLoaded      bool
+	priorQueueVersion     string
+	priorQueueMembers     map[int64]bool
+	priorQueueConfigured  bool
+	selectedPulls         map[int64]bool
+	queuePlacementChanged bool
 }
 
 func newHistorySnapshotWrite(project string, revision int64) *historySnapshotWrite {
-	return &historySnapshotWrite{project: project, revision: revision, pending: map[string]historyCurrentChange{}}
+	return &historySnapshotWrite{project: project, revision: revision, pending: map[string]historyCurrentChange{}, selectedPulls: map[int64]bool{}}
 }
 
 func (w *historySnapshotWrite) historyRead(tx *sql.Tx) HistoryQuery {
@@ -307,6 +310,10 @@ func (w *historySnapshotWrite) versionAgainst(ctx context.Context, tx *sql.Tx, s
 }
 
 func (w *historySnapshotWrite) membership(ctx context.Context, tx *sql.Tx, spec historyRecordSpec, keys []any, version int64, placement []any) error {
+	return w.stageMembership(ctx, tx, spec, keys, version, placement, false)
+}
+
+func (w *historySnapshotWrite) stageMembership(ctx context.Context, tx *sql.Tx, spec historyRecordSpec, keys []any, version int64, placement []any, membershipChanged bool) error {
 	if len(keys) != len(spec.keys) || len(placement) != len(spec.placement) || version < 1 || version > w.revision {
 		return historyInconsistent()
 	}
@@ -336,7 +343,7 @@ func (w *historySnapshotWrite) membership(ctx context.Context, tx *sql.Tx, spec 
 			if previous < 1 || previous > w.revision {
 				return historyInconsistent()
 			}
-			if previousVersion == version && reflect.DeepEqual(stored, placement) {
+			if previousVersion == version && reflect.DeepEqual(stored, placement) && !membershipChanged {
 				return nil
 			}
 			if previous == w.revision {
@@ -401,7 +408,7 @@ func (w *historySnapshotWrite) applyCurrent(ctx context.Context, tx *sql.Tx, sna
 	if previousRevision < 0 || w.revision < 1 || w.revision-1 != previousRevision {
 		return historyInconsistent()
 	}
-	if integratedQueueAuthority(ctx) && w.executionQueueVersion == "" && !w.bootstrapExecutionMembership {
+	if integratedQueueAuthority(ctx) && w.executionQueueVersion == "" {
 		if _, err := configuredExecutionMembership(ctx, tx, w.project); err != nil {
 			return err
 		}
@@ -431,11 +438,6 @@ func (w *historySnapshotWrite) applyCurrent(ctx context.Context, tx *sql.Tx, sna
 	}
 	if reviewsVersion >= ReviewSizeCompletionSchemaVersion {
 		if err := w.stageReviewSizeCompletion(ctx, tx, previousRevision, keys); err != nil {
-			return err
-		}
-	}
-	if reviewsVersion >= ReviewTopologySchemaVersion {
-		if err := w.stageReviewTopology(ctx, tx, previousRevision, keys); err != nil {
 			return err
 		}
 	}
@@ -488,6 +490,11 @@ func (w *historySnapshotWrite) applyCurrent(ctx context.Context, tx *sql.Tx, sna
 			}
 		}
 	}
+	// An unchanged observation can skip pull staging. Resolve its prior
+	// Delivery membership while the workspace still points at that snapshot.
+	if err := w.loadPriorQueue(ctx, tx); err != nil {
+		return err
+	}
 	var result sql.Result
 	if previousRevision == 0 {
 		result, err = w.exec(ctx, tx, "INSERT INTO review_workspace(project_id,revision,snapshot_id) VALUES(?,?,?)", w.project, w.revision, snapshot)
@@ -505,6 +512,11 @@ func (w *historySnapshotWrite) applyCurrent(ctx context.Context, tx *sql.Tx, sna
 	}
 	if integratedQueueAuthority(ctx) {
 		if _, err := configuredExecutionMembership(ctx, tx, w.project); err != nil {
+			return err
+		}
+	}
+	if reviewsVersion >= ReviewTopologySchemaVersion {
+		if err := w.stageReviewTopology(ctx, tx, snapshot, previousRevision, keys); err != nil {
 			return err
 		}
 	}

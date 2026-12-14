@@ -1373,28 +1373,6 @@ func TestInventoryStoredProjectIDPreservesOrdinaryUnicodeAcrossEncodings(t *test
 	}
 }
 
-func TestUnstampedHandlePredecessorRequiresProjectNameButAcceptsEmpty(t *testing.T) {
-	ctx := t.Context()
-	db, err := sql.Open("sqlite", filepath.Join(t.TempDir(), "private.sqlite"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer db.Close()
-	if _, err := db.ExecContext(ctx, `CREATE TABLE projects(id TEXT PRIMARY KEY NOT NULL, name TEXT);
-		INSERT INTO projects VALUES('retained',NULL)`); err != nil {
-		t.Fatal(err)
-	}
-	if ok, err := core.StoredProjectHandlePredecessorValid(ctx, db); err != nil || ok {
-		t.Fatalf("NULL predecessor name: valid=%v err=%v", ok, err)
-	}
-	if _, err := db.ExecContext(ctx, "UPDATE projects SET name=''"); err != nil {
-		t.Fatal(err)
-	}
-	if ok, err := core.StoredProjectHandlePredecessorValid(ctx, db); err != nil || !ok {
-		t.Fatalf("empty predecessor name: valid=%v err=%v", ok, err)
-	}
-}
-
 func TestInventoryStartupTableChecksAgreeForProjectAdministration(t *testing.T) {
 	ctx := t.Context()
 	dir := filepath.Join(t.TempDir(), "private")
@@ -1411,16 +1389,12 @@ func TestInventoryStartupTableChecksAgreeForProjectAdministration(t *testing.T) 
 		valid        bool
 	}{
 		{name: "canonical", valid: true},
-		{name: "unstamped opaque text ID", change: `DROP TABLE project_handles;
-			DELETE FROM metadata WHERE key='schema:project_handles';
-			INSERT INTO projects VALUES(?,'Legacy',1,'owner/legacy')`, args: []any{"retained/project name"}, valid: true},
-		{name: "unstamped Unicode text ID", change: `DROP TABLE project_handles;
-			DELETE FROM metadata WHERE key='schema:project_handles';
-			INSERT INTO projects VALUES(?,'Legacy',1,'owner/legacy')`,
-			args: []any{"retained/雪 name"}, valid: true},
-		{name: "unstamped non-text ID", change: `DROP TABLE project_handles;
-			DELETE FROM metadata WHERE key='schema:project_handles';
-			INSERT INTO projects VALUES(?,'Legacy',1,'owner/legacy')`, args: []any{[]byte("retained/project name")}},
+		{name: "opaque text ID", change: `INSERT INTO projects VALUES(?,'Retained',1,'owner/retained');
+			INSERT INTO project_handles SELECT id,'retained-handle' FROM projects`, args: []any{"retained/project name"}, valid: true},
+		{name: "Unicode text ID", change: `INSERT INTO projects VALUES(?,'Retained',1,'owner/retained');
+			INSERT INTO project_handles SELECT id,'retained-handle' FROM projects`, args: []any{"retained/雪 name"}, valid: true},
+		{name: "non-text ID", change: `INSERT INTO projects VALUES(?,'Retained',1,'owner/retained');
+			INSERT INTO project_handles SELECT id,'retained-handle' FROM projects`, args: []any{[]byte("retained/project name")}},
 		{name: "handle table SQL with trailing space", change: `PRAGMA writable_schema=ON;
 			UPDATE sqlite_schema SET sql=sql || ' ' WHERE name='project_handles';
 			PRAGMA writable_schema=OFF`},
@@ -1453,9 +1427,9 @@ func TestInventoryStartupTableChecksAgreeForProjectAdministration(t *testing.T) 
 					t.Fatal("startup refused supported layout", err)
 				}
 				defer started.Close()
-				if strings.HasPrefix(tc.name, "unstamped") {
-					if _, err := started.ProjectHandle(ctx, tc.args[0].(string)); err != nil {
-						t.Fatal("startup did not backfill the original opaque identity", err)
+				if len(tc.args) != 0 {
+					if handle, err := started.ProjectHandle(ctx, tc.args[0].(string)); err != nil || handle != "retained-handle" {
+						t.Fatalf("startup changed the handle of a retained identity: %q %v", handle, err)
 					}
 				}
 			} else {
@@ -2273,124 +2247,6 @@ func TestReceiptBackupRejectsUnexpectedUniqueness(t *testing.T) {
 
 // triggerInventoryReader cancels the validation at its trigger inventory query.
 // A retained base-version snapshot must not be pronounced restorable if one of
-// its unrelated schema objects occupies a name required by a later migration.
-func TestInventoryBaseMigrationNamespace(t *testing.T) {
-	for _, tc := range []struct {
-		name    string
-		version int
-		schema  string
-	}{
-		{"v5 temporary workers name", 5, "CREATE VIEW WORKERS_V6 AS SELECT id FROM workers"},
-		{"v5 surviving worker index name", 5, "CREATE INDEX WORKERS_PROJECT_NAME ON projects(name)"},
-		{"v4 temporary connector name as index", 4, "CREATE INDEX CONNECTOR_CREDENTIALS_V4 ON projects(name)"},
-		{"v3 connector table name as index", 3, "CREATE INDEX CONNECTOR_CREDENTIALS ON projects(name)"},
-		{"v3 connector table name as view", 3, "CREATE VIEW connector_credentials AS SELECT id FROM projects"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			f := newRestoreFixture(t)
-			bundle := restoreBundle(t, f)
-			// Reconstruct the actual old worker layout without rebuilding
-			// unrelated retained components. Version 3 predates connectors.
-			old := `PRAGMA foreign_keys=OFF; PRAGMA legacy_alter_table=ON;
-				CREATE TABLE predecessor_workers(project_id TEXT NOT NULL REFERENCES projects(id),id TEXT NOT NULL,name TEXT NOT NULL,PRIMARY KEY(project_id,id),UNIQUE(project_id,name));
-				INSERT INTO predecessor_workers SELECT project_id,id,name FROM workers;
-				DROP TABLE workers; ALTER TABLE predecessor_workers RENAME TO workers; DELETE FROM metadata WHERE key='schema:worker_display_order';`
-			if tc.version <= 4 {
-				old += "DROP TABLE connector_credentials;"
-			}
-			if tc.version == 4 {
-				// Use the versioned connector definitions from the original
-				// writer, including its trigger bodies as stored by SQLite.
-				old += strings.Join(core.ConnectorCredentialV4SchemaSQL(), ";") + ";"
-			}
-			mutateBundleSQL(t, bundle.Path, old+fmt.Sprintf("PRAGMA user_version=%d", tc.version))
-			if _, err := Inspect(t.Context(), bundle.Path); err != nil {
-				t.Fatal("canonical predecessor refused", err)
-			}
-			if tc.version == 5 {
-				mutateBundleSQL(t, bundle.Path, core.WorkerSchemaV6SQL()[1])
-				if _, err := Inspect(t.Context(), bundle.Path); err != nil {
-					t.Fatal("canonical workers-owned index will be removed before recreation", err)
-				}
-				mutateBundleSQL(t, bundle.Path, "DROP INDEX workers_project_name")
-			}
-			mutateBundleSQL(t, bundle.Path, tc.schema)
-			_, err := Inspect(t.Context(), bundle.Path)
-			backupCode(t, err, "backup_invalid")
-		})
-	}
-}
-
-func TestInventoryValidatesWorkerCopyPrerequisitesBeforeV6(t *testing.T) {
-	for _, tc := range []struct {
-		name, record, workerIDCollation, extra string
-		valid                                  bool
-	}{
-		{"valid nullable predecessor", "name", "", "", true},
-		{"explicit binary key", "name", " COLLATE BINARY", "", true},
-		{"incompatible worker key collation", "name", " COLLATE NOCASE", "", false},
-		{"null name", "NULL", "", "", false},
-		{"non-text name", "x'6162'", "", "", false},
-		{"unrecognized uniqueness", "name", "", "CREATE UNIQUE INDEX retained_worker_id ON workers(id);", false},
-		{"unrecognized non-unique index", "name", "", "CREATE INDEX retained_worker_lookup ON workers(id);", false},
-		{"worker-owned trigger", "name", "", "CREATE TRIGGER retained_worker_trigger AFTER INSERT ON WORKERS BEGIN SELECT 1; END;", false},
-		{"canonical lookup index", "name", "", "CREATE INDEX workers_project_name ON workers(project_id,name);", true},
-		{"reserved display index on another table", "name", "", "CREATE INDEX WoRkErS_PrOjEcT_DiSpLaY_NaMe ON projects(name);", false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			f := newRestoreFixture(t)
-			bundle := restoreBundle(t, f)
-			mutateBundleSQL(t, bundle.Path, `PRAGMA foreign_keys=OFF; PRAGMA legacy_alter_table=ON;
- CREATE TABLE predecessor_workers(project_id TEXT NOT NULL REFERENCES projects(id),id TEXT NOT NULL`+tc.workerIDCollation+`,name TEXT,PRIMARY KEY(project_id,id),UNIQUE(project_id,name));
- INSERT INTO predecessor_workers SELECT project_id,id,`+tc.record+` FROM workers;
- DROP TABLE workers; ALTER TABLE predecessor_workers RENAME TO workers; DELETE FROM metadata WHERE key='schema:worker_display_order'; PRAGMA user_version=5;`+tc.extra)
-			_, inspectErr := Inspect(t.Context(), bundle.Path)
-			target := filepath.Join(t.TempDir(), "inactive")
-			restored, restoreErr := Restore(t.Context(), bundle.Path, target)
-			if tc.valid {
-				if inspectErr != nil || restoreErr != nil {
-					t.Fatal("valid predecessor rows did not restore", inspectErr, restoreErr)
-				}
-				token := filepath.Join(t.TempDir(), "activation.token")
-				if err := os.WriteFile(token, []byte("synthetic-backup-worker-migration-token-1234567890"), 0600); err != nil {
-					t.Fatal(err)
-				}
-				if _, err := Activate(t.Context(), target, ActivationRequest{ExpectedInstanceID: restored.InstanceID, FencedPredecessorID: restored.SourceInstanceID, AdminTokenFile: token}); err != nil {
-					t.Fatal("accepted predecessor did not activate", err)
-				}
-				return
-			}
-			backupCode(t, inspectErr, "backup_invalid")
-			backupCode(t, restoreErr, "backup_invalid")
-			if _, err := os.Stat(target); !os.IsNotExist(err) {
-				t.Fatal("refused predecessor created restore destination", err)
-			}
-		})
-	}
-}
-
-func TestInventoryWorkerRetirementUnstampedNamespace(t *testing.T) {
-	f := newRestoreFixture(t)
-	bundle := restoreBundle(t, f)
-	mutateBundleSQL(t, bundle.Path, `DROP TABLE worker_retirements;
- DELETE FROM metadata WHERE key='schema:worker_retirements';`)
-	if _, err := Inspect(t.Context(), bundle.Path); err != nil {
-		t.Fatal("clean unstamped retirement predecessor refused", err)
-	}
-	if _, err := Restore(t.Context(), bundle.Path, filepath.Join(t.TempDir(), "accepted")); err != nil {
-		t.Fatal(err)
-	}
-	mutateBundleSQL(t, bundle.Path, `CREATE INDEX WoRkEr_ReTiReMeNtS ON projects(name)`)
-	_, err := Inspect(t.Context(), bundle.Path)
-	backupCode(t, err, "backup_invalid")
-	target := filepath.Join(t.TempDir(), "refused")
-	_, err = Restore(t.Context(), bundle.Path, target)
-	backupCode(t, err, "backup_invalid")
-	if _, err := os.Stat(target); !os.IsNotExist(err) {
-		t.Fatal("refused namespace created restore destination", err)
-	}
-}
-
 func TestInventoryVersionReadDistinguishesCancellation(t *testing.T) {
 	db, err := sql.Open("sqlite", ":memory:")
 	if err != nil {

@@ -127,82 +127,160 @@ func validQueueMembership(numbers []int64) bool {
 	return true
 }
 
-// Link the exact published selection before advancing any dependent projection.
-func (w *historySnapshotWrite) linkQueueMembership(ctx context.Context, tx *sql.Tx, snapshot string, previousRevision int64) error {
-	if w.executionQueueVersion != "" {
-		_, err := w.exec(ctx, tx, `INSERT INTO review_queue_snapshots(project_id,snapshot_id,queue_version) VALUES(?,?,?)`,
-			w.project, snapshot, w.executionQueueVersion)
+func queueMembershipSet(numbers []int64) map[int64]bool {
+	members := make(map[int64]bool, len(numbers))
+	for _, number := range numbers {
+		members[number] = true
+	}
+	return members
+}
+
+// Load the previous immutable selection once. The first observation has no
+// previous snapshot and establishes its own selection.
+func (w *historySnapshotWrite) loadPriorQueue(ctx context.Context, tx *sql.Tx) error {
+	if w.priorQueueLoaded || w.revision == 1 {
+		return nil
+	}
+	var raw []byte
+	err := w.scan(ctx, tx, `SELECT qv.id,qv.queue_json FROM review_snapshots s
+ JOIN review_queue_snapshots qs USING(project_id,snapshot_id)
+ JOIN review_queue_versions qv ON (qv.project_id,qv.id)=(qs.project_id,qs.queue_version)
+ WHERE (s.project_id,s.revision)=(?,?)`, []any{w.project, w.revision - 1}, &w.priorQueueVersion, &raw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return historyInconsistent()
+	}
+	if err != nil {
 		return err
 	}
-	queueChanged := previousRevision == 0
-	for _, change := range w.pending {
-		if queueChanged {
-			break
+	prior, err := decodeQueueMembership(w.priorQueueVersion, raw)
+	if err != nil {
+		return err
+	}
+	w.priorQueueMembers = queueMembershipSet(prior)
+	if w.executionQueueVersion == "" && integratedQueueAuthority(ctx) {
+		configured, err := configuredExecutionMembership(ctx, w.historyRead(tx), w.project)
+		if err != nil {
+			return err
 		}
-		switch change.spec.current {
-		case historyRetiredRecord.current:
-			queueChanged = true
-		case historyPullRecord.current:
-			// A pull's retained intervals do not overlap. Seek the latest one
-			// first so a review-only or ended row cannot force an archive scan.
-			const placementChanged = `WITH revisions(revision) AS (VALUES(?3),(?4))
- SELECT count(DISTINCT COALESCE((
- SELECT CASE WHEN (m.end_revision IS NULL OR m.end_revision>revisions.revision) AND v.delivery_selected=1
- THEN m.position END
- FROM (
- SELECT project_id,number,version_revision,end_revision,position FROM review_pull_memberships
- WHERE project_id=?1 AND number=?2 AND start_revision<=revisions.revision
- ORDER BY start_revision DESC LIMIT 1
- ) m JOIN review_pull_versions v
- ON (v.project_id,v.number,v.version_revision)=(m.project_id,m.number,m.version_revision)
- ),-1))>1 FROM revisions`
-			if err := w.scan(ctx, tx, placementChanged, []any{w.project, change.keys[0], previousRevision, w.revision}, &queueChanged); err != nil {
+		if configured != nil && !slices.Equal(configured, prior) {
+			return historyInconsistent()
+		}
+		w.priorQueueConfigured = configured != nil
+	} else if w.executionQueueVersion == "" {
+		var installed bool
+		if err := w.scan(ctx, tx, `SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='review_execution_config' AND type='table')`, nil, &installed); err != nil {
+			return err
+		}
+		if installed {
+			err = w.scan(ctx, tx, `SELECT COALESCE((
+ SELECT CASE WHEN json_valid(body_json) THEN json_extract(body_json,'$.queue')=? END
+ FROM review_execution_config WHERE project_id=? ORDER BY revision DESC LIMIT 1),0)`,
+				[]any{w.priorQueueVersion, w.project}, &w.priorQueueConfigured)
+			if err != nil {
 				return err
 			}
 		}
 	}
-	if !queueChanged {
-		result, err := w.exec(ctx, tx, `INSERT INTO review_queue_snapshots(project_id,snapshot_id,queue_version)
- SELECT s.project_id,?1,q.queue_version FROM review_snapshots s
- JOIN review_queue_snapshots q USING(project_id,snapshot_id)
- WHERE s.project_id=?2 AND s.revision=?3`, snapshot, w.project, previousRevision)
-		if err != nil {
+	w.priorQueueLoaded = true
+	return nil
+}
+
+// Link the exact published selection before advancing any dependent projection.
+func (w *historySnapshotWrite) linkQueueMembership(ctx context.Context, tx *sql.Tx, snapshot string, previousRevision int64) error {
+	version := w.executionQueueVersion
+	if version == "" {
+		if err := w.loadPriorQueue(ctx, tx); err != nil {
 			return err
 		}
-		count, err := result.RowsAffected()
-		if err != nil || count == 1 {
-			return err
+		version = w.priorQueueVersion
+		if !w.priorQueueConfigured {
+			queueChanged := previousRevision == 0 || w.queuePlacementChanged
+			for number, selected := range w.selectedPulls {
+				queueChanged = queueChanged || selected != w.priorQueueMembers[number]
+			}
+			for _, change := range w.pending {
+				switch change.spec.current {
+				case historyRetiredRecord.current:
+					number := change.keys[0].(int64)
+					if change.values == nil {
+						if _, touched := w.selectedPulls[number]; !touched {
+							restored, err := w.previouslyEnrolledRetirement(ctx, tx, number)
+							if err != nil {
+								return err
+							}
+							if restored {
+								w.selectedPulls[number] = true
+								queueChanged = true
+							}
+						}
+					} else if w.priorQueueMembers[number] {
+						queueChanged = true
+					}
+				case historyPullRecord.current:
+					if change.values == nil && w.priorQueueMembers[change.keys[0].(int64)] {
+						queueChanged = true
+					}
+				}
+			}
+			if queueChanged {
+				var err error
+				version, err = w.retainStandaloneQueue(ctx, tx)
+				if err != nil {
+					return err
+				}
+			}
 		}
 	}
-	rows, err := tx.QueryContext(ctx, `SELECT c.number FROM review_current_pulls c
- JOIN review_pull_memberships m
- ON (m.project_id,m.number,m.start_revision,m.position)=(c.project_id,c.number,c.start_revision,c.position)
- JOIN review_pull_versions v ON (v.project_id,v.number,v.version_revision)=(m.project_id,m.number,m.version_revision)
- WHERE c.project_id=? AND v.delivery_selected=1 AND NOT EXISTS (
+	_, err := w.exec(ctx, tx, `INSERT INTO review_queue_snapshots(project_id,snapshot_id,queue_version)
+ VALUES(?,?,?)`, w.project, snapshot, version)
+	return err
+}
+
+// Clearing a retirement by itself can reveal an otherwise unchanged parent.
+// A full observation that dropped that parent already removed its current row.
+func (w *historySnapshotWrite) previouslyEnrolledRetirement(ctx context.Context, tx *sql.Tx, number int64) (bool, error) {
+	var selected bool
+	err := w.scan(ctx, tx, `SELECT EXISTS(
+ SELECT 1 FROM review_current_pulls c
+ CROSS JOIN review_retired_memberships r ON (r.project_id,r.number,r.end_revision)=(c.project_id,c.number,?3)
+ JOIN review_retired_versions rv ON (rv.project_id,rv.number,rv.version_revision)=(r.project_id,r.number,r.version_revision)
+ WHERE (c.project_id,c.number)=(?1,?2) AND rv.delivery_owned=1)`, []any{w.project, number, w.revision}, &selected)
+	return selected, err
+}
+
+func (w *historySnapshotWrite) retainStandaloneQueue(ctx context.Context, tx *sql.Tx) (string, error) {
+	selected := make([]int64, 0, len(w.priorQueueMembers)+len(w.selectedPulls))
+	for number := range w.priorQueueMembers {
+		if keep, touched := w.selectedPulls[number]; !touched || keep {
+			selected = append(selected, number)
+		}
+	}
+	for number, keep := range w.selectedPulls {
+		if keep && !w.priorQueueMembers[number] {
+			selected = append(selected, number)
+		}
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT c.number FROM json_each(?1) selected
+ CROSS JOIN review_current_pulls c ON c.project_id=?2 AND c.number=selected.value
+ WHERE NOT EXISTS (
  SELECT 1 FROM review_current_retired r WHERE (r.project_id,r.number)=(c.project_id,c.number)
- ) ORDER BY c.position`, w.project)
+ ) ORDER BY c.position`, mustJSON(selected), w.project)
 	if err != nil {
-		return err
+		return "", err
 	}
 	defer rows.Close()
 	var numbers []int64
 	for rows.Next() {
 		var number int64
 		if err := rows.Scan(&number); err != nil {
-			return err
+			return "", err
 		}
 		numbers = append(numbers, number)
 	}
 	if err := rows.Err(); err != nil {
-		return err
+		return "", err
 	}
-	version, err := RetainQueueMembership(ctx, tx, w.project, numbers)
-	if err != nil {
-		return err
-	}
-	_, err = w.exec(ctx, tx, `INSERT INTO review_queue_snapshots(project_id,snapshot_id,queue_version)
- VALUES(?,?,?)`, w.project, snapshot, version)
-	return err
+	return RetainQueueMembership(ctx, tx, w.project, numbers)
 }
 
 func snapshotExecutionMembership(ctx context.Context, q HistoryQuery, project, snapshot string) ([]int64, error) {
@@ -400,6 +478,21 @@ func CheckExecutionMembershipWrite(ctx context.Context, tx *sql.Tx, project stri
 
 func executionOwnsQueue() error {
 	return core.Fail("execution_queue_membership_required", "Use execution queue operations to change this project's enrolled PRs or their order.", 409)
+}
+
+// ValidateDeliverySnapshotLinks requires a selection for every retained
+// snapshot. A missing link cannot represent a report-only or empty queue.
+func ValidateDeliverySnapshotLinks(ctx context.Context, q HistoryQuery) error {
+	var missing bool
+	err := q.QueryRowContext(ctx, `SELECT EXISTS(
+ SELECT 1 FROM review_snapshots s WHERE NOT EXISTS(
+ SELECT 1 FROM review_queue_snapshots qs
+ JOIN review_queue_versions qv ON (qv.project_id,qv.id)=(qs.project_id,qs.queue_version)
+ WHERE (qs.project_id,qs.snapshot_id)=(s.project_id,s.snapshot_id)))`).Scan(&missing)
+	if err == nil && missing {
+		return ErrQueueMembershipInconsistent
+	}
+	return err
 }
 
 // ErrQueueMembershipInconsistent signals invalid retained content, not a failed

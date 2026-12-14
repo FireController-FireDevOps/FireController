@@ -310,11 +310,7 @@ func activationStart(t *testing.T, f activationCommandFixture, options ...string
 			if code != 0 {
 				t.Fatalf("held shutdown: code=%d", code)
 			}
-			// Restore fixtures may retain their original nonincremental layout.
-			// Permit only the single exact startup advisory, never other stderr.
-			var advisory bytes.Buffer
-			diagnostic(&advisory, "incremental_vacuum_not_enabled", "The existing database is not configured for incremental reclamation. With a verified backup and temporary disk space, use --convert-incremental-vacuum during maintenance.")
-			if got := diagnostics.String(); got != "" && got != advisory.String() {
+			if got := diagnostics.String(); got != "" {
 				t.Fatal("held shutdown emitted unexpected diagnostics")
 			}
 		case <-time.After(8 * time.Second):

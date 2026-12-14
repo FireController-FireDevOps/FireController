@@ -183,14 +183,46 @@ const activeQueueProjectionHistoricalPairs = `SELECT p.position,p.number FROM re
  SELECT 1 FROM review_retired_pulls r WHERE (r.project_id,r.snapshot_id,r.number)=(p.project_id,p.snapshot_id,p.number)
  ) ORDER BY p.position`
 
+// On the exact derived-selection view, expand the pinned membership once
+// instead of rescanning its JSON for every retained pull. IN preserves the
+// original existence predicate, including when a member occurs more than once.
+const activeQueueProjectionDerivedPairs = `SELECT p.position,p.number FROM review_pulls p
+ WHERE p.project_id=?1 AND p.snapshot_id=?2 AND p.state='open' AND p.number IN (
+ SELECT member.value FROM ` + deliveryQueueMembers + `
+ WHERE qs.project_id=?1 AND qs.snapshot_id=?2
+ ) AND NOT EXISTS (
+ SELECT 1 FROM review_retired_pulls r WHERE (r.project_id,r.snapshot_id,r.number)=(p.project_id,p.snapshot_id,p.number)
+ ) ORDER BY p.position`
+
+func activeQueueProjectionReadPairsSQL(ctx context.Context, q HistoryQuery, canonical bool) (string, error) {
+	if canonical {
+		return activeQueueProjectionCanonicalPairs, nil
+	}
+	var ddl string
+	if err := q.QueryRowContext(ctx, `SELECT sql FROM sqlite_schema WHERE type='view' AND name='review_pulls'`).Scan(&ddl); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return activeQueueProjectionHistoricalPairs, nil
+		}
+		return "", err
+	}
+	for _, obj := range reviewsCurrentSchema {
+		if obj.Name == "review_pulls" && sameDDL(ddl, obj.SQL) {
+			return activeQueueProjectionDerivedPairs, nil
+		}
+	}
+	return activeQueueProjectionHistoricalPairs, nil
+}
+
 // The writer has installed these exact references and advanced the workspace
 // in the same transaction. On this path the historical branch of the public
 // read view cannot contribute rows, including in its retirement check.
 const activeQueueProjectionCurrentPairs = `SELECT c.position,c.number FROM review_workspace w
- CROSS JOIN review_current_pulls c ON c.project_id=w.project_id
+ CROSS JOIN ` + deliveryQueueMembers + `
+ CROSS JOIN review_current_pulls c ON (c.project_id,c.number)=(w.project_id,member.value)
  CROSS JOIN review_pull_memberships m ON (m.project_id,m.number,m.start_revision,m.position)=(c.project_id,c.number,c.start_revision,c.position)
  CROSS JOIN review_pull_versions v ON (v.project_id,v.number,v.version_revision)=(m.project_id,m.number,m.version_revision)
- WHERE w.project_id=?1 AND w.snapshot_id=?2 AND v.state='open' AND v.delivery_selected=1 AND NOT EXISTS (
+ WHERE w.project_id=?1 AND w.snapshot_id=?2 AND (qs.project_id,qs.snapshot_id)=(w.project_id,w.snapshot_id)
+ AND v.state='open' AND NOT EXISTS (
  SELECT 1 FROM review_current_retired r WHERE (r.project_id,r.number)=(c.project_id,c.number)
  ) ORDER BY c.position`
 
@@ -374,14 +406,14 @@ const activeQueueProjectionRead = `SELECT position,number FROM review_active_que
 // Exact historical fact read for a single returned pair. Check the immediate
 // interval seek winner rather than walking older membership versions or
 // falling back to workspace current. No valid row means disagreement.
-const activeQueueProjectionFact = `SELECT v.number,v.title,v.head_sha,v.base_ref,v.ci_state,v.mergeability,m.position,v.run_count
+var activeQueueProjectionFact = `SELECT v.number,v.title,v.head_sha,v.base_ref,v.ci_state,v.mergeability,m.position,v.run_count
  FROM review_pull_memberships m JOIN review_pull_versions v
  ON (v.project_id,v.number,v.version_revision)=(m.project_id,m.number,m.version_revision)
  WHERE m.project_id=?1 AND m.number=?2 AND m.start_revision=(
   SELECT i.start_revision FROM review_pull_memberships i WHERE (i.project_id,i.number)=(?1,?2)
     AND i.start_revision<=?3 ORDER BY i.start_revision DESC LIMIT 1)
  AND (m.end_revision IS NULL OR m.end_revision>?3) AND m.position=?4
- AND v.state='open' AND v.delivery_selected=1 AND NOT EXISTS (
+ AND v.state='open' AND ` + deliverySelectedAtRevision + ` AND NOT EXISTS (
   SELECT 1 FROM review_retired_memberships r WHERE r.project_id=?1 AND r.number=?2 AND r.start_revision=(
     SELECT j.start_revision FROM review_retired_memberships j WHERE (j.project_id,j.number)=(?1,?2)
       AND j.start_revision<=?3 ORDER BY j.start_revision DESC LIMIT 1)
@@ -395,7 +427,7 @@ const activeQueueProjectionFact = `SELECT v.number,v.title,v.head_sha,v.base_ref
 var activeQueueProjectionCanonicalFact = strings.Replace(strings.Replace(activeQueueProjectionFact,
 	"v.mergeability,m.position,v.run_count", "v.mergeability,?4,v.run_count", 1),
 	`AND m.position=?4
- AND v.state='open' AND v.delivery_selected=1`,
+ AND v.state='open' AND `+deliverySelectedAtRevision,
 	`AND (NOT ?5 OR m.position=?4)
  AND v.state='open'`, 1)
 
@@ -560,7 +592,7 @@ func activeProjectionPlacement(ctx context.Context, tx *sql.Tx, project string, 
 	 SELECT start_revision FROM review_pull_memberships
 	 WHERE project_id=?1 AND number=?2 AND start_revision<=?3
 	 ORDER BY start_revision DESC LIMIT 1)
-	AND (m.end_revision IS NULL OR m.end_revision>?3) AND v.state='open' AND (?4 OR v.delivery_selected=1)`,
+	AND (m.end_revision IS NULL OR m.end_revision>?3) AND v.state='open' AND (?4 OR `+deliverySelectedAtRevision+`)`,
 		project, number, revision, canonical).Scan(&position)
 	if errors.Is(err, sql.ErrNoRows) {
 		return -1, nil
@@ -591,11 +623,11 @@ func validateActiveQueueProjectionSnapshotLayout(ctx context.Context, tx History
 	if err != nil {
 		return err
 	}
-	eligible := activeQueueProjectionHistoricalPairs
-	if canonical {
-		// Valid only after the caller has independently verified the canonical
-		// queue membership schema, content and legacy position cutoff.
-		eligible = activeQueueProjectionCanonicalPairs
+	// The caller independently verifies any canonical layout, including its
+	// membership and legacy-position cutoff.
+	eligible, err := activeQueueProjectionReadPairsSQL(ctx, tx, canonical)
+	if err != nil {
+		return err
 	}
 	expected, err := readActiveQueuePairs(ctx, tx, eligible, project, snapshot)
 	if err != nil {
