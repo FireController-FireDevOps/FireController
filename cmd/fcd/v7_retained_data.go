@@ -195,6 +195,9 @@ func convertV7QueueVersion(ctx context.Context, tx *sql.Tx, v v7QueueVersion) er
 }
 
 func readV7QueuePositions(ctx context.Context, tx *sql.Tx, v v7QueueVersion) ([]reviewqueueprojection.Pair, error) {
+	if v.count < 0 {
+		return nil, v7Invalid("A retained v7 queue version has a negative member count.")
+	}
 	rows, err := tx.QueryContext(ctx, `SELECT position,number FROM review_active_queue_positions
 		WHERE project_id=? AND version_id=? ORDER BY position`, v.project, v.id)
 	if err != nil {
