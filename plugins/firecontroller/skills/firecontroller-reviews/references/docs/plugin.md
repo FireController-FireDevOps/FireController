@@ -16,7 +16,7 @@ The version is `0.1.<commit count>`, so every new revision is a newer version fo
 
 ## Publishing
 
-With `"plugin": {"branch": "plugin"}` in the [deploy settings](hosting.md#one-command-deploy-and-its-settings), every verified deploy builds the plugin for the deployed revision and pushes it as a new commit on that branch (`remote` defaults to `origin`). The branch holds only the generated marketplace, so plugin skills always match the live server. An unchanged tree pushes nothing. The same deploy then updates this machine's Claude Code and Codex installs of the marketplace. A failure is reported and does not undo the deploy.
+With `"plugin": {"branch": "plugin"}` in the [deploy settings](hosting.md#one-command-deploy-and-its-settings), deploy checks the plugin after verifying the server rollout. It compares the built tree with the published branch using the previous release's generated source and version labels. If the tree differs or the comparison cannot be made, deploy builds with the current labels and pushes to the branch (`remote` defaults to `origin`). The same deploy updates this machine's Claude Code and Codex installs of the marketplace. A failure is reported and does not undo the deploy.
 
 ## Install
 
@@ -29,7 +29,7 @@ claude plugin install firecontroller@firecontroller
 
 Then turn on auto-update for the marketplace (`/plugin`, Marketplaces tab), or set `"autoUpdate": true` on its `extraKnownMarketplaces` entry in `~/.claude/settings.json`. Third-party marketplaces do not auto-update by default. Claude Code refreshes auto-updating marketplaces in the background of an interactive session; `/reload-plugins` or a new session loads the update. `claude plugin update firecontroller@firecontroller` updates at once.
 
-Codex (CLI, app and IDE, on any machine signed in to the account): the skills ride in the operator's account plugin, the App-backed plugin that already carries the FireController connector. With `"codex_account_plugin": "<plugin_id>"` in the deploy settings' `plugin` object, a deploy whose skills or docs changed builds an overlay archive (`package-clients.py account-plugin-archive`: the plugin's name, app and interface kept, version `<major>.<minor>.<commit count>`, the three skills added) and uploads it with one `codex exec` through Plugin Creator's `update_plugin`. That tool must be allowed without a prompt in the deploying machine's `~/.codex/config.toml`:
+Codex (CLI, app and IDE, on any machine signed in to the account): the skills ride in the operator's account plugin, the App-backed plugin that already carries the FireController connector. With `"codex_account_plugin": "<plugin_id>"` in the deploy settings' `plugin` object, deploy builds an overlay archive (`package-clients.py account-plugin-archive`: the plugin's name, app and interface kept, version `<major>.<minor>.<commit count>`, the three skills added). It compares the archive hash using the previous release's labels with the hash recorded after the last successful upload. A differing hash or missing comparison triggers an upload with the current labels through Plugin Creator's `update_plugin`. That tool must be allowed without a prompt in the deploying machine's `~/.codex/config.toml`:
 
 ```toml
 [apps.connector_openai_plugin_creator.tools.update_plugin]

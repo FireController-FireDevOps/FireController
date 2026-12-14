@@ -112,10 +112,10 @@ The combined `job_update` body supports the API's 384 KiB encoded JSON limit, in
 | `note_history` | Required note_id and optional limit/cursor; one compact revision page. |
 | `note_revision_read` | Required note_id/revision; one full immutable note revision. |
 | `outbox_list` | Bound sender’s outgoing handoffs with recipient seen/acknowledged state. Same pagination/status/order selectors as inbox_list; explicit unacknowledged:false includes handled history. |
-| `inbox_delivery_read` | Required message_id; compact current recipient receipt in the bound project. No body, impersonation or receipt writes. |
-| `inbox_list` | Optional limit/cursor/unread/unacknowledged/newest; [Pending inbox summary](agent-client.md#agent-inbox-summary) and pending previews by default, including seen-but-unhandled. Explicit unacknowledged:false includes handled history; newest:true reverses insertion order. Controller notices carry `attention` (kind, pull_number, lane, operation_id, evidence_id) so callers use exact IDs instead of a possibly cut preview. Preserve selection on continuation. No receipt change. |
-| `inbox_thread` | Required conversation_id and optional limit/cursor; explicit full-body conversation page. |
-| `inbox_message_read` | Required message_id; one full selected immutable message, without older conversation bodies or seen/ack changes. |
+| `inbox_delivery_read` | Required message_id; compact current recipient receipt, including question state and any obsolete reason. Leaves receipt state unchanged. |
+| `inbox_list` | Optional limit/cursor/unread/unacknowledged/newest; [Pending inbox summary](agent-client.md#agent-inbox-summary) and pending previews by default, including open questions already seen. Explicit unacknowledged:false includes handled history; newest:true reverses insertion order. Controller notices carry `attention` (kind, pull_number, lane, operation_id, evidence_id) so callers use exact IDs instead of a possibly cut preview. Preserve selection on continuation. No receipt change. |
+| `inbox_thread` | Required conversation_id and optional limit/cursor; explicit full-body conversation page. Applies the [report read rule](local-api.md#durable-messages). |
+| `inbox_message_read` | Required message_id; one full selected message. A write-authorized recipient's report read establishes seen state. |
 | `inbox_snapshot` | Same pending/history selection as inbox_list, plus an explicit event cursor from the same read transaction; no receipt change. |
 | `inbox_events` | Required event cursor; optional limit and wait_ms 0–4000; one bounded incoming-event page. |
 | `wait_for_messages` | Required event cursor; optional limit 1–100 (default 20) and wait_seconds 1–900 (default 180). One new-message event page or quiet timeout over a call-owned persistent stream. |
@@ -185,12 +185,12 @@ The combined `job_update` body supports the API's 384 KiB encoded JSON limit, in
 | `job_checklist_replace` | Required idempotency_key/job_id/expected_job_revision/expected_revision/items; guarded ordered replacement and compact changed/unchanged receipt. |
 | `note_create` | Required idempotency_key/body; optional worker_id/job_id/phase/kind; compact creation receipt. |
 | `note_update` | Required idempotency_key/note_id/expected_revision plus selected scope/kind/body/status/status_reason fields; compact changed/unchanged receipt. |
-| `inbox_send` | Required idempotency_key/recipient_worker_id/body; optional reply_to_message_id; compact message receipt. |
-| `inbox_seen` | Required idempotency_key/message_id; explicit recipient seen transition. |
-| `inbox_ack` | Required idempotency_key and message_id. The bound recipient acknowledges the message and establishes seen state. |
+| `inbox_send` | Required `idempotency_key`, `recipient_worker_id` and `body`. Optional `reply_to_message_id` and `kind` (`report` by default, or `question`). |
+| `inbox_seen` | Required `idempotency_key` and `message_id`. Marks seen and clears a worker report from pending. |
+| `inbox_ack` | Required `idempotency_key` and `message_id`. Acknowledges a report. The recipient supplies `close_reason` to [close a question as obsolete](local-api.md#durable-messages). |
 | `batch` | calls: 1-25 of {tool, arguments}, optional stop_on_error (default true). Runs other non-waiting tools in order with exactly their own arguments, keys and permissions; returns one result per call. No cross-call transaction. |
-| `inbox_ack_batch` | idempotency_key plus message_ids (1-500) or through_message_id (every pending message up to and including it); acknowledges many of your own messages in one call. `more` means repeat with a new key. |
-| `inbox_seen_batch` | idempotency_key plus message_ids (1-500) or through_message_id; marks many of your own messages seen in one call. `more` means repeat with a new key. |
+| `inbox_ack_batch` | `idempotency_key` plus `message_ids` (1–500) or `through_message_id`. Acknowledges messages and reports skipped open questions. `more` means repeat with a new key. |
+| `inbox_seen_batch` | `idempotency_key` plus `message_ids` (1–500) or `through_message_id`. Marks messages seen and reports skipped open questions. `more` means repeat with a new key. |
 | `presentation_replace` | Replace this project's presentation using the native {expected_revision,presentation} document. Requires project management and an explicit key; preserves the normal theme/config validation. |
 | `presentation_history` | Read one presentation history page; no automatic continuation. |
 | `presentation_revision_read` | Read one retained presentation revision. |

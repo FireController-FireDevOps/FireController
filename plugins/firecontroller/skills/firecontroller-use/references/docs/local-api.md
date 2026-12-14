@@ -119,23 +119,29 @@ Statuses are `active`, `parked`, `blocked` and `completed`; creation defaults to
 
 ## Durable messages
 
-Controller notifications are one-way root messages with optional wire `origin_kind:"controller"` and empty `sender_worker_id` (NULL in storage). They use ordinary selected reads and seen/acknowledgment; public replies return `controller_message_one_way` (409). `X-FC-Inbox-Origin: controller-v1` opts readers into Controller data across inbox/context, message/conversation/delivery and event reads. Headerless readers retain the worker-only projection, filtered before paging; inbox cursors bind that selection. After opting in, obtain a fresh snapshot to discover retained unacknowledged notices even if an older worker-only feed cursor already advanced past their events. The [incoming feed](message-events.md) owns transport delivery and acknowledgment semantics.
+Controller notifications are one-way root reports with optional wire `origin_kind:"controller"` and empty `sender_worker_id` (NULL in storage). They follow their existing acknowledgement and supersession lifecycle. Public replies return `controller_message_one_way` (409). `X-FC-Inbox-Origin: controller-v1` opts readers into Controller data across inbox/context, message/conversation/delivery and event reads. Headerless readers retain the worker-only projection, filtered before paging. Inbox cursors bind that selection. After opting in, obtain a fresh snapshot to discover pending notices even if an older worker-only feed cursor already advanced past their events. The [incoming feed](message-events.md) owns transport delivery.
 
 | Endpoint | Request or result |
 | --- | --- |
-| `POST /messages` | `{recipient_worker_id, body, reply_to_message_id?}`; compact `{id, conversation_id, outcome}` receipt. |
+| `POST /messages` | `{recipient_worker_id, body, reply_to_message_id?, kind?}`. Returns the compact `{id, conversation_id, outcome}` receipt. |
 | `GET /inbox/{worker_id}` | Compact previews and seen/ack state; optional `unread=true` and `unacknowledged=true` filters; `newest=true` selects newest-first insertion order. Preserve filters/order with the cursor. |
 | `GET /conversations/{conversation_id}` | Explicit chronological full-body page with root/reply identities. |
-| `POST /messages/{message_id}/seen` | Strict `{}` body; only the selected actual recipient can mark seen. |
-| `GET /messages/{message_id}` | One full immutable message in the bound project; no older conversation bodies or seen/ack changes. |
-| `POST /messages/{message_id}/ack` | Strict `{}` body. The bound recipient acknowledges the message and marks it seen in the same transaction. |
-| `POST /messages/seen`, `POST /messages/ack` | Many of the acting worker's own messages in one transaction: `message_ids` (1-500, distinct) or `through_message_id` (every pending message up to and including it, in delivery order, at most 500 per call). Returns `{changed, unchanged, ids, more, outcome}`; `more` means repeat with a new key. Each changed message gets the same event as the single call. |
+| `POST /messages/{message_id}/seen` | Strict `{}` body. The recipient marks seen. Worker reports then leave the pending inbox. |
+| `GET /messages/{message_id}` | One full message in the bound project. |
+| `POST /messages/{message_id}/ack` | `{}` acknowledges a report and marks it seen. `{close_reason}` closes a question as obsolete and returns outcome `closed`. |
+| `POST /messages/seen`, `POST /messages/ack` | Select `message_ids` (1–500 distinct IDs) or `through_message_id` (pending messages through that ID, in delivery order, up to 500 per call). Open questions are skipped. The receipt adds `skipped` and `skipped_ids` when applicable. The standard receipt fields are `changed`, `unchanged`, `ids`, `more` and `outcome`. Use a new key when continuing a `more` receipt. |
+
+For Controller-origin inbox reads, add `attention=true` to include structured attention subjects on matching Controller items. Also add `attention_rounds=true` to include review-round subjects; without it, those notices can still appear as ordinary Controller messages. These flags enrich previews only; they do not return full message bodies or change receipts.
 
 `GET /inbox/{worker_id}?summary=true` includes the [pending inbox summary](agent-client.md#agent-inbox-summary) when the selected worker is the authenticated acting worker and the request opts into the Controller inbox origin. The summary and message page come from the same snapshot.
 
 Sender, recipient and reply references must belong to the selected project. Body is nonblank UTF-8, bounded to 16 KiB. Inbox previews contain at most 160 Unicode runes with explicit `preview_truncated`. Replies preserve conversation identity, and pages use a durable insertion sequence rather than timestamp ordering alone.
 
-Reads leave seen/ack state unchanged. New-key transitions that are already satisfied return `unchanged`; exact-key replays return their original outcome. Message text, recipient state, compact receipts and event metadata commit atomically. Event payloads do not include message bodies. Project read permission currently allows reading that project's inboxes/conversations; worker selection restricts attribution and recipient transitions, not visibility within an authorized project.
+`kind` is `report` by default. A worker report clears from pending when the bound recipient opens its full message or conversation page with write permission, marks it seen, or acknowledges it. Only acknowledgment sets the acknowledgment receipt. Previews, snapshots, sender reads and read-only credentials leave receipt state unchanged.
+
+Send `kind: "question"` when a reply is needed. A question stays pending after it is seen. The recipient answers it by replying to the question or to a later message in its conversation, with the reply directed to the question's sender. The recipient can instead acknowledge it with a `close_reason` of 1–512 UTF-8 bytes after trimming whitespace. Generic acknowledgment cannot close a question. The question's `question_state` is `open`, `answered` or `closed`. The explicit `close_reason` is visible in the thread and the sender's delivery read.
+
+New-key transitions that are already satisfied return `unchanged`. Exact-key replays return their original outcome. Message text, recipient state, compact receipts and event metadata commit atomically. Event payloads omit message bodies. Project read permission allows reading that project's inboxes and conversations. Worker selection restricts attribution and recipient transitions.
 
 ## Output, limits and errors
 
@@ -175,7 +181,7 @@ The [prepared coordination import](legacy-adoption.md) owns administrator previe
 
 ## Sent handoff discovery
 
-`GET /api/v1/projects/{project_id}/outbox/{worker_id}` reads one bounded page of that sender’s messages, including recipient identity and current recipient seen/acknowledged state. It shares inbox status/order selectors and preview bounds, but signed pagination cursors are direction-specific. `GET /api/v1/projects/{project_id}/messages/{message_id}/delivery` reads `id`, `sender_worker_id`, `recipient_worker_id`, `seen`, `acknowledged` and the optional Controller origin described above. Both require the existing project read authority and perform no writes or provider work; a missing receipt record is unavailable, never invented as unread. Seen remains recipient-only; acknowledgment also permits the explicit project-manager action above without changing the acting worker. Bound CLI/MCP tools select their own sender for discovery and do not require another worker’s connection.
+`GET /api/v1/projects/{project_id}/outbox/{worker_id}` reads one bounded page of that sender’s messages, including recipient identity and current recipient seen/acknowledged state. It shares inbox status/order selectors and preview bounds, with direction-specific cursors. `GET /api/v1/projects/{project_id}/messages/{message_id}/delivery` reads `id`, `sender_worker_id`, `recipient_worker_id`, `seen`, `acknowledged`, optional Controller origin and the [message lifecycle fields](#durable-messages). Both require the existing project read authority and perform no writes or provider work. A missing receipt record is unavailable. Bound CLI/MCP tools select their own sender for discovery.
 
 ## Explicit Actions diagnostic
 

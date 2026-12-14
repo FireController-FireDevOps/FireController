@@ -56,7 +56,9 @@ All HTTP routes below require current project write authority and explicit insta
 | `GET /{collection_id}/pages?limit=N&cursor=CURSOR` | One bounded metadata page. |
 | `GET /{collection_id}/pages/{page_id}` | One explicitly selected capture, bounded to 8 MiB of facts plus envelope overhead. |
 
-The enqueue route also accepts `Prefer: wait=N`. It defaults to two seconds; operation reads default to zero. The client allows the selected wait plus five seconds of transport grace without changing ordinary command budgets. A pending operation receipt is not completion or permission to import anything. No new MCP tools are added for this administrator onboarding boundary.
+The enqueue route also accepts `Prefer: wait=N`. It defaults to two seconds; operation reads default to zero. The client allows the selected wait plus five seconds of transport grace without changing ordinary command budgets. A pending operation receipt is not completion or permission to import anything.
+
+A bound MCP client can enqueue, read, resume and cancel selected collections with the corresponding `history_collection_*` tools. Enqueue and read accept `wait_seconds` up to 900. `history_collection_pages` lists capture metadata; `history_collection_capture_read` reads one explicitly selected capture within the 4 MiB tool-result budget. Neither read starts provider collection.
 
 ## Installed QA boundary
 
