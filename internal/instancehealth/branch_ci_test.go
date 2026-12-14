@@ -21,6 +21,16 @@ type branchFixture struct {
 	readHeads          int
 	checkless          bool
 	workflowConclusion string
+	repositoryID       int64
+	statusOnly         bool
+}
+
+func (f *branchFixture) BranchRepository(_ context.Context, repository string) (reviewprovider.Repository, error) {
+	id := f.repositoryID
+	if id == 0 {
+		id = map[string]int64{"example/home": 101, "example/other": 102}[repository]
+	}
+	return reviewprovider.Repository{ID: id, FullName: repository}, nil
 }
 
 func (f *branchFixture) BranchHead(context.Context, string, string) (string, error) {
@@ -31,6 +41,11 @@ func (f *branchFixture) BranchHead(context.Context, string, string) (string, err
 	return f.head, nil
 }
 func (f *branchFixture) CIResults(_ context.Context, repo, head string) (reviewprovider.CIResultInventory, error) {
+	if f.statusOnly {
+		return reviewprovider.CIResultInventory{Repository: repo, HeadSHA: head, Statuses: []reviewprovider.CICommitStatus{
+			{ID: 1, Context: "external check", State: "success"},
+		}}, nil
+	}
 	if f.checkless {
 		return reviewprovider.CIResultInventory{Repository: repo, HeadSHA: head}, nil
 	}
@@ -52,6 +67,9 @@ func (f *branchFixture) CIResults(_ context.Context, repo, head string) (reviewp
 	}}, nil
 }
 func (f *branchFixture) ActionsRunsForHead(_ context.Context, repo string, id int64, head string) (reviewprovider.ActionsHeadInventory, error) {
+	if f.statusOnly {
+		return reviewprovider.ActionsHeadInventory{Repository: repo, RepositoryID: id, HeadSHA: head, Runs: []reviewprovider.ActionsHeadRun{}}, nil
+	}
 	status := "completed"
 	if f.pending {
 		status = "queued"
@@ -402,4 +420,34 @@ func TestWatchedBranchConfirmsGreenAttemptEvenWithoutHeadMovement(t *testing.T) 
 	p.workflowConclusion = "success"
 	check(3, "open")     // Attempt 2 queues on the same SHA during confirmation.
 	check(5, "resolved") // An unchanged passing inventory can clear it.
+}
+
+func TestWatchedBranchBindsRepositoryIndependentlyOfActionsRuns(t *testing.T) {
+	f := setup(t)
+	if _, err := f.store.DB().Exec(`INSERT INTO project_watched_branches VALUES(?, '["develop"]',1,'test','2026-01-01T00:00:00Z')`, f.home); err != nil {
+		t.Fatal(err)
+	}
+	p := &branchFixture{head: strings.Repeat("a", 40), red: true}
+	m := instancehealth.New(f.store, instancehealth.Config{BranchCI: func(context.Context, string) instancehealth.BranchCIReader { return p }})
+	check := func(wantState string) {
+		t.Helper()
+		if err := m.Check(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		for _, issue := range issues(t, f.store) {
+			if issue.Kind == "branch_ci_failed" && issue.State == wantState {
+				return
+			}
+		}
+		t.Fatalf("no branch issue in state %s", wantState)
+	}
+	check("open")
+	reads := p.readHeads
+	p.repositoryID = 102
+	check("open")
+	if p.readHeads != reads {
+		t.Fatal("ran branch reads before establishing repository identity")
+	}
+	p.repositoryID, p.red, p.statusOnly = 101, false, true
+	check("resolved")
 }

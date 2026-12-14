@@ -28,9 +28,10 @@ const branchCIKind = "branch_ci_failed"
 // stayed red this long, so a flaky check rerun green inside it stays quiet.
 const branchCIEscalate = time.Hour
 
-// BranchCIReader reads a branch head, that commit's CI and its Actions runs.
+// BranchCIReader reads repository identity, a branch head, that commit's CI and its Actions runs.
 // The GitHub source reader of the project's review capability provides all.
 type BranchCIReader interface {
+	BranchRepository(ctx context.Context, repository string) (reviewprovider.Repository, error)
 	BranchHead(ctx context.Context, repository, branch string) (string, error)
 	CIResults(ctx context.Context, repository, head string) (reviewprovider.CIResultInventory, error)
 	ActionsRunsForHead(ctx context.Context, repository string, repositoryID int64, head string) (reviewprovider.ActionsHeadInventory, error)
@@ -527,6 +528,14 @@ func (m *Monitor) branchCI(ctx context.Context) finding {
 			f.keep[branchHealthSubject(subject)] = true
 			continue
 		}
+		repositoryMatches := func() bool {
+			repository, err := reader.BranchRepository(ctx, w.Repository)
+			return err == nil && repository.ID == w.RepositoryID && strings.EqualFold(repository.FullName, w.Repository)
+		}
+		if !repositoryMatches() {
+			f.keep[branchHealthSubject(subject)] = true
+			continue
+		}
 		head, err := reader.BranchHead(ctx, w.Repository, branch)
 		if err != nil || len(head) != 40 {
 			f.keep[branchHealthSubject(subject)] = true
@@ -559,7 +568,7 @@ func (m *Monitor) branchCI(ctx context.Context) finding {
 			!confirmGreenBranchAttempts(ctx, reader, w.Repository, w.RepositoryID, head, branch, workflows) {
 			v.pending = true
 		}
-		if latest, err := reader.BranchHead(ctx, w.Repository, branch); err != nil || latest != head {
+		if latest, err := reader.BranchHead(ctx, w.Repository, branch); err != nil || latest != head || !repositoryMatches() {
 			f.keep[branchHealthSubject(subject)] = true
 			continue
 		}
