@@ -107,6 +107,12 @@ func validateHostedEvidenceMetadata(h *HostedEvidenceMetadata, anchor Anchor, re
 		}
 		fingerprints[source.Fingerprint] = true
 		finding := review.Findings[index]
+		if source.Kind == "architecture" {
+			if source.CommentID != 0 || source.Side != "" || finding.Path != "" || finding.StartLine != 0 || finding.EndLine != 0 || source.SourceKey != "hosted-review:"+strconv.FormatInt(source.ReviewID, 10)+":architecture:"+source.Fingerprint {
+				return invalid()
+			}
+			continue
+		}
 		if finding.Path == "" {
 			return invalid()
 		}

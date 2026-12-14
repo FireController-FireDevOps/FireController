@@ -705,3 +705,28 @@ func TestReviewStandingZeroRejectsSubmittedReviewVariantWire(t *testing.T) {
 	}
 	assertStandingControlInvalid(t, standingControlJSON(t, value))
 }
+
+func TestReviewHostedArchitectureWireRejectsFabricatedLocation(t *testing.T) {
+	for _, bad := range []bool{false, true} {
+		value := sampleHostedControlEvidence()
+		finding := &value.Capture.Findings[0]
+		finding.Path = ""
+		finding.StartLine = 0
+		finding.EndLine = 0
+		finding.Source.Kind = "architecture"
+		finding.Source.Side = ""
+		finding.Source.CommentID = 0
+		finding.Source.SourceKey = fmt.Sprintf("hosted-review:%d:architecture:%s", finding.Source.ReviewID, finding.Source.Fingerprint)
+		if bad {
+			finding.Path = "settings.go"
+		}
+		data, err := json.Marshal(value)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := readControlEvidenceWire(t, data)
+		if bad && err == nil || !bad && (err != nil || !reflect.DeepEqual(got, value)) {
+			t.Fatalf("bad=%v: %v", bad, err)
+		}
+	}
+}

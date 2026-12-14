@@ -113,7 +113,7 @@ func findingLines(body string) ([]findingLine, bool) {
 			if strings.Contains(trimmed, "-->") {
 				comment = false
 			}
-		} else if strings.Contains(trimmed, "<!--") && !strings.HasPrefix(trimmed, "<!-- cr-comment") && !publicationMarker.MatchString(trimmed) {
+		} else if strings.Contains(trimmed, "<!--") && !strings.HasPrefix(trimmed, "<!-- cr-comment") && !publicationMarker.MatchString(trimmed) && trimmed != architectureStart && trimmed != architectureEnd {
 			l.hidden = true
 			comment = !strings.Contains(trimmed[strings.Index(trimmed, "<!--")+4:], "-->")
 		} else if len(trimmed) >= 3 && (trimmed[0] == '`' || trimmed[0] == '~') {
@@ -864,6 +864,22 @@ func (d *findingDecoder) summary(review HostedReview, selected bool) {
 	if !sound {
 		d.fail("summary_format_unsupported")
 	}
+	if selected {
+		rows, header, ok := readArchitectureRows(lines)
+		if !ok {
+			d.fail("architecture_format_unsupported")
+			return
+		}
+		if header >= 0 {
+			lines[header].hidden = true
+		}
+		for _, row := range rows {
+			d.addArchitecture(row, review.ID)
+			for i := row.start; i <= row.end; i++ {
+				lines[i].hidden = true
+			}
+		}
+	}
 	followup, followupItems := false, 0
 	currentPrompt, headingClose := false, -1
 	for i := 0; i < len(lines); i++ {
@@ -980,7 +996,7 @@ func publicationSummaryOnly(publication HostedPublication) bool {
 		return false
 	}
 	for _, finding := range inventory.Findings {
-		if finding.Kind != "outside_diff" && finding.Kind != "additional" {
+		if finding.Kind != "outside_diff" && finding.Kind != "additional" && finding.Kind != architectureKind {
 			return false
 		}
 	}
