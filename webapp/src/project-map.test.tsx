@@ -5,6 +5,7 @@ import { MemoryRouter } from 'react-router';
 import { JobWorkstreamPanel, MapEntryContent, MapSummaryRows, MapHistoryRows, MapRevisionContent, ProjectMap, WorkstreamReferenceContent } from './project-map';
 import type { Page, ProjectMapEntry } from './types';
 import { refreshProjectMetadata } from './project-metadata';
+import { ApiError } from './api';
 import { WorkspaceContext, type Session } from './workspace';
 
 const entry: ProjectMapEntry = { id: 'entry_one', project_id: 'project_one', kind: 'workstream', title: '<script>Literal title</script>', state: 'Deferred', description: 'PRIVATE_DESCRIPTION <img src=x>', where: 'PRIVATE_WHERE', next: 'PRIVATE_NEXT', trigger: '', phases: [{ id: 'proof', name: 'Earlier <phase>', state: 'Earlier <state>', archived: true }], links: [{ label: 'Safe <link>', url: 'https://example.com/path?a=1&b=2' }, { label: 'Unsafe link', url: 'javascript:alert(1)' }], archived: true, revision: 4, created_at: '2026-10-16T00:00:00Z', updated_at: '2026-10-16T01:00:00Z' };
@@ -124,6 +125,57 @@ it('waits for the Project map event refresh before loading more from the refresh
     await observer.fetchNextPage({ cancelRefetch: false });
     expect(render()).toContain('Third section');
     expect(projectMapEditorial.mock.calls.map(([options]) => options.cursor)).toEqual([undefined, 'new-second', 'new-third']);
+  } finally {
+    unsubscribe();
+    client.clear();
+  }
+});
+
+it.each([
+  ['expired credential', new ApiError('unauthorized', 'Unauthorized', 401), 'Access ended. Connect again'],
+  ['revoked read access', new ApiError('forbidden', 'Forbidden', 403), 'Access ended. Connect again'],
+  ['changed instance', new ApiError('instance_mismatch', 'Instance mismatch', 409), 'The service identity changed. Connect again'],
+  ['temporary failure', new ApiError('connection_failed', 'Temporary read failure', 503), ''],
+])('handles a cached Project load-more error: %s', async (_name, failure, terminalNotice) => {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const key = ['workspace', 'project_one'];
+  const queryKey = [...key, 'map-editorial'];
+  const projectMapEditorial = vi.fn(async () => { throw failure; });
+  const session = { api: { projectMapEditorial }, controller: new AbortController() } as unknown as Session;
+  const cached: Page<ProjectMapEntry> = {
+    items: [{ ...entry, id: 'first', title: 'First cached section' }, { ...entry, id: 'second', title: 'Second cached section' }],
+    cursor: 'next-page', has_more: true,
+  };
+  client.setQueryData(queryKey, { pages: [cached], pageParams: [undefined] });
+  const observer = new InfiniteQueryObserver(client, {
+    queryKey, staleTime: Infinity, initialPageParam: undefined as string | undefined,
+    queryFn: projectMapEditorial,
+    getNextPageParam: (result: Page<ProjectMapEntry>) => result.cursor,
+  });
+  const unsubscribe = observer.subscribe(() => {});
+  try {
+    const result = await observer.fetchNextPage({ cancelRefetch: false });
+    expect(result.isFetchNextPageError).toBe(true);
+    expect(result.data?.pages).toEqual([cached]); // Distinguish cached-data failures from initial load.
+    const html = renderToStaticMarkup(<QueryClientProvider client={client}>
+      <WorkspaceContext.Provider value={{ session, key, home, ready: true, fail: vi.fn(), selectWorker: vi.fn() }}>
+        <MemoryRouter><ProjectMap /></MemoryRouter>
+      </WorkspaceContext.Provider>
+    </QueryClientProvider>);
+    if (terminalNotice) {
+      // ReadState's error rendering also schedules its shared fail callback
+      // on the mounted client; no separate metadata read is needed.
+      expect(html).toContain(terminalNotice);
+      expect(html).not.toContain('First cached section');
+      expect(html).not.toContain('Second cached section');
+      expect(html).not.toContain('class="editorial-more"');
+      expect(html).not.toContain('Try again.');
+    } else {
+      expect(html).toContain('First cached section');
+      expect(html).toContain('Second cached section');
+      expect(html).toContain('class="editorial-more"');
+      expect(html).toContain('More Project content could not be loaded. Try again.');
+    }
   } finally {
     unsubscribe();
     client.clear();

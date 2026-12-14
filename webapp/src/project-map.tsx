@@ -3,7 +3,8 @@ import { Link, useParams } from 'react-router';
 import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
 import { Pager, ReadState, signalFor, usePaging, useWorkspace } from './workspace';
 import { useProjectHeading } from './presentation-context';
-import { projectMapURL } from './api';
+import { ApiError, projectMapURL } from './api';
+import { terminalBrowserSession } from './browser-session';
 import { EditorialMarkdown } from './editorial-markdown';
 import type { JobWorkstream, ProjectMapEntry, ProjectMapKind, ProjectMapSummary, ProjectMapHistorySummary, ProjectMapRevision } from './types';
 
@@ -40,7 +41,9 @@ function ProjectEditorial({ label }: { label: string }) {
     getNextPageParam: page => page.has_more ? page.cursor : undefined,
     staleTime: Infinity,
   });
-  const entries = query.data?.pages.flatMap(page => page.items) ?? [];
+  // Let ReadState invoke the workspace reconnect policy even with cached pages.
+  const accessEnded = query.error instanceof ApiError && terminalBrowserSession(query.error);
+  const entries = accessEnded ? [] : (query.data?.pages.flatMap(page => page.items) ?? []);
   // Event refetches replace loaded pages and their cursors together. Even an
   // already-queued click must not supersede that refresh.
   return <>
@@ -51,8 +54,8 @@ function ProjectEditorial({ label }: { label: string }) {
     <ReadState error={entries.length ? undefined : query.error} loading={query.isPending} empty={false}>
       {entries.length ? <div className="project-editorial-body">{entries.map(entry => <ProjectEditorialEntry key={entry.id} entry={entry} />)}</div> : <p className="editorial-empty">No Project content has been added yet.</p>}
     </ReadState>
-    {query.hasNextPage && <div className="editorial-more"><button type="button" disabled={query.fetchStatus !== 'idle'} onClick={() => { void query.fetchNextPage({ cancelRefetch: false }); }}>{query.isFetchingNextPage ? 'Loading more…' : 'Load more Project content'}</button></div>}
-    {query.isFetchNextPageError && <p className="notice" role="alert">More Project content could not be loaded. Try again.</p>}
+    {!accessEnded && query.hasNextPage && <div className="editorial-more"><button type="button" disabled={query.fetchStatus !== 'idle'} onClick={() => { void query.fetchNextPage({ cancelRefetch: false }); }}>{query.isFetchingNextPage ? 'Loading more…' : 'Load more Project content'}</button></div>}
+    {!accessEnded && query.isFetchNextPageError && <p className="notice" role="alert">More Project content could not be loaded. Try again.</p>}
   </>;
 }
 
