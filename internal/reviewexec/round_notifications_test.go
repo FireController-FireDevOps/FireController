@@ -95,3 +95,32 @@ func TestRoundChangeNoticeLimitLoweredBelowTaken(t *testing.T) {
 		t.Fatal("lowered notice", body)
 	}
 }
+
+func TestRoundChangeNoticeRetiresFormerFollower(t *testing.T) {
+	f := roundNoticeFixture(t)
+	ctx := t.Context()
+	admin := f.scope(t, attemptProject, f.admin, true)
+	roundGrant(t, f, 2, "cli", 0, 0, 2, "initial")
+	roundClose(t, f, admin, 1, "close-before-handoff")
+	if all, pending, body := roundNotices(t, f); all != 1 || pending != 1 || !strings.Contains(body, "the lane was closed") {
+		t.Fatalf("old follower should have one pending closure: all=%d pending=%d body=%q", all, pending, body)
+	}
+	const next = "next-lane-owner"
+	roundHook(t, f, func(ctx context.Context, tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO workers(project_id,id,name) VALUES(?,?,?)`, attemptProject, next, "Next lane owner"); err != nil {
+			return err
+		}
+		return reviews.AutoFollow(ctx, tx, core.Scope{ProjectID: attemptProject, WorkerID: next}, 2)
+	})
+	roundGrant(t, f, 2, "cli", 2, 0, 3, "reopen-after-handoff")
+	if all, pending, body := roundNotices(t, f); all != 2 || pending != 1 || !strings.Contains(body, "the lane was closed") {
+		t.Fatalf("old notice should remain in history but only one notice pending: all=%d pending=%d old=%q", all, pending, body)
+	}
+	var body string
+	if err := f.store.DB().QueryRowContext(ctx, `SELECT m.body FROM inbox_messages m JOIN inbox_attention a
+		ON a.project_id=m.project_id AND a.message_id=m.id
+		WHERE a.project_id=? AND a.pull_number=2 AND a.lane='cli' AND a.kind='rounds' AND a.inactive=0
+		AND m.recipient_worker_id=?`, attemptProject, next).Scan(&body); err != nil || !strings.Contains(body, "the lane was reopened") {
+		t.Fatalf("replacement should be pending only for the new follower: body=%q err=%v", body, err)
+	}
+}

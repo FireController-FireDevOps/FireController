@@ -38,6 +38,13 @@ func notifyRoundChange(ctx context.Context, tx *sql.Tx, scope core.Scope, pull i
 	default:
 		return nil
 	}
+	// A new round state supersedes this subject even if the previous
+	// recipient is no longer the follower. Keep the message as history.
+	if _, err := tx.ExecContext(ctx, `UPDATE inbox_attention SET inactive=1
+		WHERE project_id=? AND pull_number=? AND kind=? AND lane=? AND inactive=0`,
+		scope.ProjectID, pull, inbox.AttentionRounds, channel); err != nil {
+		return err
+	}
 	recipient, err := reviews.FollowerNoticeRecipient(ctx, tx, scope.ProjectID, pull, false)
 	if err != nil || recipient == "" || recipient == scope.WorkerID {
 		return err
