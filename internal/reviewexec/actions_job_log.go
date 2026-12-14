@@ -73,24 +73,17 @@ func projectActionsJobLog(request *actionsDiagnosticRequest, facts reviewprovide
 		out.ResumeOffset = &resume
 	}
 	if request.offset >= 0 {
-		out.Page = joinJobLog(facts.Page)
-		if out.Page == nil {
-			out.Page = &ActionsJobLogText{Offset: request.offset}
-		}
-		if facts.NextOffset >= 0 {
-			next := facts.NextOffset
-			out.NextOffset = &next
-		}
-	} else {
-		for _, window := range facts.Excerpts {
-			text := joinJobLog(window)
-			if text == nil {
-				return ActionsJobLog{}, actionsDiagnosticUnavailable()
-			}
-			out.Excerpts = append(out.Excerpts, *text)
-		}
-		out.Tail = joinJobLog(facts.Tail)
+		return fitActionsJobLogPage(out, facts.Page, request.offset, facts.NextOffset)
 	}
+	for _, window := range facts.Excerpts {
+		text := joinJobLog(window)
+		if text == nil {
+			return ActionsJobLog{}, actionsDiagnosticUnavailable()
+		}
+		out.Excerpts = append(out.Excerpts, *text)
+	}
+	out.Tail = joinJobLog(facts.Tail)
+
 	// Trim the earliest excerpts first: the latest failures and the tail are
 	// usually the cause. Their offsets stay listed for paging.
 	for {
@@ -107,4 +100,48 @@ func projectActionsJobLog(request *actionsDiagnosticRequest, facts reviewprovide
 		out.MoreFailures = append([]int64{out.Excerpts[0].Offset}, out.MoreFailures...)
 		out.Excerpts, out.OmittedText = out.Excerpts[1:], out.OmittedText+1
 	}
+}
+
+// Fit the encoded page, not just its displayed text. Budget for the real
+// encoder (including HTML escaping) and the line-offset continuation, plus
+// the newline used by WriteJSON. Keep the provider cursor if all lines fit.
+func fitActionsJobLogPage(out ActionsJobLog, lines []reviewprovider.ActionsJobLogLine, requested, providerNext int64) (ActionsJobLog, error) {
+	candidate := func(n int) ActionsJobLog {
+		page := out
+		page.Page = joinJobLog(lines[:n])
+		if page.Page == nil {
+			page.Page = &ActionsJobLogText{Offset: requested}
+		}
+		next := providerNext
+		if n < len(lines) {
+			next = lines[n].Offset
+		}
+		if next >= 0 {
+			page.NextOffset = &next
+		}
+		return page
+	}
+	fits := func(page ActionsJobLog) bool {
+		raw, err := json.Marshal(page)
+		return err == nil && len(raw)+1 <= ActionsJobLogBytes
+	}
+	if page := candidate(len(lines)); fits(page) {
+		return page, nil
+	}
+	// The full page may omit NextOffset, so test it above. All shortened
+	// candidates include it and grow monotonically as lines are added.
+	best := 0
+	for lo, hi := 1, len(lines)-1; lo <= hi; {
+		mid := lo + (hi-lo)/2
+		if fits(candidate(mid)) {
+			best = mid
+			lo = mid + 1
+		} else {
+			hi = mid - 1
+		}
+	}
+	if best == 0 || lines[best].Offset <= requested {
+		return ActionsJobLog{}, actionsDiagnosticUnavailable()
+	}
+	return candidate(best), nil
 }

@@ -2,6 +2,7 @@ package reviewexec
 
 import (
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -26,5 +27,37 @@ func TestProjectActionsJobLogTrimsEarliestExcerptsToTheAnswerBound(t *testing.T)
 	}
 	if _, err := projectActionsJobLog(request, reviewprovider.ActionsJobLog{JobID: 8}); err == nil {
 		t.Fatal("another job's log was accepted")
+	}
+}
+
+func TestProjectActionsJobLogFitsEncodedPageAtWholeLineBoundary(t *testing.T) {
+	request := &actionsDiagnosticRequest{jobID: 9, offset: 7, binding: actionsDiagnosticBinding{
+		project: "project_x", repository: "owner/repo", repositoryID: 1,
+	}}
+	var rawLines []reviewprovider.ActionsJobLogLine
+	var texts []string
+	for i := range 70 {
+		txt := strings.Repeat("<", reviewprovider.JobLogLineBytes-3) + fmt.Sprintf("%03d", i)
+		texts = append(texts, txt)
+		rawLines = append(rawLines, reviewprovider.ActionsJobLogLine{Offset: int64(7 + i*401), Text: txt})
+	}
+	facts := reviewprovider.ActionsJobLog{JobID: 9, TotalBytes: 100000, Page: rawLines, NextOffset: 35000}
+	first, err := projectActionsJobLog(request, facts)
+	encoded, _ := json.Marshal(first)
+	if err != nil || first.Page == nil || first.NextOffset == nil || len(encoded)+1 > ActionsJobLogBytes {
+		t.Fatalf("encoded=%d page=%v next=%v err=%v", len(encoded), first.Page != nil, first.NextOffset, err)
+	}
+	count := len(strings.Split(first.Page.Text, "\n"))
+	if count < 1 || count >= len(rawLines) || *first.NextOffset != rawLines[count].Offset || first.Page.Offset != request.offset {
+		t.Fatalf("page line count=%d next=%d", count, *first.NextOffset)
+	}
+	request.offset = *first.NextOffset
+	facts.Page = rawLines[count:]
+	second, err := projectActionsJobLog(request, facts)
+	encoded, _ = json.Marshal(second)
+	if err != nil || second.Page == nil || second.NextOffset == nil || *second.NextOffset != facts.NextOffset ||
+		len(encoded)+1 > ActionsJobLogBytes || second.Page.Offset != request.offset ||
+		first.Page.Text+"\n"+second.Page.Text != strings.Join(texts, "\n") {
+		t.Fatalf("second page did not continue exactly: encoded=%d next=%v err=%v", len(encoded), second.NextOffset, err)
 	}
 }
