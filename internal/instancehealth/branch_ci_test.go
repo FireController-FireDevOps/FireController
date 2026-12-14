@@ -13,12 +13,14 @@ import (
 )
 
 type branchFixture struct {
-	head      string
-	name      string
-	red       bool
-	pending   bool
-	moved     bool
-	readHeads int
+	head               string
+	name               string
+	red                bool
+	pending            bool
+	moved              bool
+	readHeads          int
+	checkless          bool
+	workflowConclusion string
 }
 
 func (f *branchFixture) BranchHead(context.Context, string, string) (string, error) {
@@ -29,6 +31,9 @@ func (f *branchFixture) BranchHead(context.Context, string, string) (string, err
 	return f.head, nil
 }
 func (f *branchFixture) CIResults(_ context.Context, repo, head string) (reviewprovider.CIResultInventory, error) {
+	if f.checkless {
+		return reviewprovider.CIResultInventory{Repository: repo, HeadSHA: head}, nil
+	}
 	name := f.name
 	if name == "" {
 		name = "real check"
@@ -36,6 +41,9 @@ func (f *branchFixture) CIResults(_ context.Context, repo, head string) (reviewp
 	result := "success"
 	if f.red {
 		result = "failure"
+	}
+	if f.workflowConclusion == "cancelled" {
+		result = "cancelled"
 	}
 	return reviewprovider.CIResultInventory{Repository: repo, HeadSHA: head, Checks: []reviewprovider.CICheckRun{
 		{ID: 1, SuiteID: 10, Name: name, Status: "completed", Conclusion: result},
@@ -49,7 +57,7 @@ func (f *branchFixture) ActionsRunsForHead(_ context.Context, repo string, id in
 		status = "queued"
 	}
 	return reviewprovider.ActionsHeadInventory{Repository: repo, RepositoryID: id, HeadSHA: head, Runs: []reviewprovider.ActionsHeadRun{
-		{CheckSuiteID: 10, WorkflowID: 100, RunNumber: 10, RunAttempt: 1, Status: status, Event: "push", HeadBranch: "develop"},
+		{CheckSuiteID: 10, WorkflowID: 100, RunNumber: 10, RunAttempt: 1, Status: status, Conclusion: f.workflowConclusion, Event: "push", HeadBranch: "develop"},
 		{CheckSuiteID: 20, Event: "pull_request", HeadBranch: "develop"},
 		{CheckSuiteID: 30, Event: "push", HeadBranch: "other"},
 	}}, nil
@@ -317,4 +325,35 @@ func TestWatchedBranchOpeningReachesContactBeforeRosterReload(t *testing.T) {
 	if err := f.store.DB().QueryRow(`SELECT COUNT(*) FROM inbox_messages WHERE recipient_worker_id=? AND body LIKE '%branch_ci_failed%'`, f.observer).Scan(&n); err != nil || n != 1 {
 		t.Fatalf("other operator notices=%d err=%v", n, err)
 	}
+}
+
+func TestWatchedBranchReportsChecklessStartupFailureAndRetainsThroughCancellation(t *testing.T) {
+	f := setup(t)
+	if err := inbox.EnsureRolesSchema(t.Context(), f.store); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.store.DB().Exec(`INSERT INTO project_watched_branches VALUES(?, '["develop"]',1,'test','2026-01-01T00:00:00Z')`, f.home); err != nil {
+		t.Fatal(err)
+	}
+	p := &branchFixture{head: strings.Repeat("a", 40), checkless: true, workflowConclusion: "startup_failure"}
+	now := time.Date(2026, 12, 14, 10, 0, 0, 0, time.UTC)
+	m := instancehealth.New(f.store, instancehealth.Config{Now: func() time.Time { return now }, BranchCI: func(context.Context, string) instancehealth.BranchCIReader { return p }})
+	check := func(want string) {
+		t.Helper()
+		now = now.Add(time.Minute)
+		if err := m.Check(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		for _, issue := range issues(t, f.store) {
+			if issue.Kind == "branch_ci_failed" && issue.State == want {
+				return
+			}
+		}
+		t.Fatalf("no branch issue in state %s", want)
+	}
+	check("open")
+	p.head, p.checkless, p.workflowConclusion = strings.Repeat("c", 40), false, "cancelled"
+	check("open")
+	p.head, p.workflowConclusion = strings.Repeat("d", 40), "success"
+	check("resolved")
 }

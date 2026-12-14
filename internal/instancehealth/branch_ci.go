@@ -95,7 +95,7 @@ func qualifyBranchReruns(ctx context.Context, reader BranchCIReader, inv reviewp
 		if err != nil || r.ID != run.ID || r.CheckSuiteID != run.CheckSuiteID || r.WorkflowID != run.WorkflowID ||
 			r.RunNumber != run.RunNumber || r.RunAttempt != run.RunAttempt || r.RepositoryID != run.RepositoryID ||
 			!strings.EqualFold(r.Repository, run.Repository) || r.HeadSHA != run.HeadSHA || r.Event != run.Event ||
-			r.Status != run.Status || r.Conclusion != run.Conclusion || len(a.Jobs) == 0 {
+			r.Status != run.Status || r.Conclusion != run.Conclusion || (len(a.Jobs) == 0 && !branchFailure(run.Conclusion)) {
 			return inv, false
 		}
 		checks := make([]reviewprovider.CICheckRun, 0, len(a.Jobs))
@@ -129,6 +129,7 @@ type branchVerdict struct {
 	failed  []string
 	ids     []string
 	pending bool
+	passed  bool
 	checks  int
 }
 
@@ -158,12 +159,14 @@ func verdictOf(inv reviewprovider.CIResultInventory, workflows map[int64]reviewp
 		workflow reviewprovider.ActionsHeadRun
 		id       int64
 		fail     bool
+		passed   bool
 		done     bool
 	}
 	type identity struct {
 		name            string
 		workflow, suite int64
 		status          bool
+		aggregate       bool
 		checkID         int64
 	}
 	newest := map[identity]run{}
@@ -200,6 +203,7 @@ func verdictOf(inv reviewprovider.CIResultInventory, workflows map[int64]reviewp
 		pending = pending || workflow.Status != "" && workflow.Status != "completed"
 	}
 	observedSuites := map[int64]bool{}
+	failedSuites := map[int64]bool{}
 	for _, c := range inv.Checks {
 		workflow := workflows[c.SuiteID]
 		if current, ok := latestWorkflow[workflow.WorkflowID]; ok && newerBranchRun(current, workflow) {
@@ -211,15 +215,22 @@ func verdictOf(inv reviewprovider.CIResultInventory, workflows map[int64]reviewp
 			key.suite = c.SuiteID
 		}
 		fail := branchFailure(c.Conclusion)
-		keep(key, run{workflow: workflow, id: c.ID, fail: fail, done: c.Status == "completed"})
+		done := c.Status == "completed"
+		failedSuites[c.SuiteID] = failedSuites[c.SuiteID] || (done && fail)
+		keep(key, run{workflow: workflow, id: c.ID, fail: fail, passed: c.Conclusion == "success", done: done})
 	}
 	for _, workflow := range latestWorkflow {
-		if !observedSuites[workflow.CheckSuiteID] || branchFailure(workflow.Conclusion) {
+		if workflow.Status == "completed" && branchFailure(workflow.Conclusion) && !failedSuites[workflow.CheckSuiteID] {
+			// A workflow can fail before it creates any jobs. Keep the
+			// workflow-level failure separate from individual job identities.
+			keep(identity{name: fmt.Sprintf("workflow %d (%s)", workflow.WorkflowID, workflow.Conclusion), workflow: workflow.WorkflowID, aggregate: true},
+				run{workflow: workflow, id: workflow.ID, fail: true, done: true})
+		} else if !observedSuites[workflow.CheckSuiteID] {
 			pending = true
 		}
 	}
 	for _, s := range inv.Statuses {
-		keep(identity{name: s.Context, status: true}, run{at: s.UpdatedAt, id: s.ID, fail: s.State == "failure" || s.State == "error", done: s.State != "pending"})
+		keep(identity{name: s.Context, status: true}, run{at: s.UpdatedAt, id: s.ID, fail: s.State == "failure" || s.State == "error", passed: s.State == "success", done: s.State != "pending"})
 	}
 	names := map[string]int{}
 	identities := map[string]int{}
@@ -227,6 +238,8 @@ func verdictOf(inv reviewprovider.CIResultInventory, workflows map[int64]reviewp
 		switch {
 		case key.status:
 			return "status:" + key.name
+		case key.aggregate:
+			return fmt.Sprintf("workflow-result:%d", key.workflow)
 		case key.workflow > 0:
 			return fmt.Sprintf("workflow:%d:%s", key.workflow, key.name)
 		default:
@@ -244,6 +257,7 @@ func verdictOf(inv reviewprovider.CIResultInventory, workflows map[int64]reviewp
 			v.pending = true
 			continue
 		}
+		v.passed = v.passed || r.passed
 		if r.fail {
 			name := key.name
 			// Keep the familiar short label unless two identities share it.
@@ -287,12 +301,24 @@ const branchStatePrefix = "instance_health:branch_ci:"
 // branchState is one watched branch's last head seen green and the failed
 // checks of its current red streak (empty while not red).
 type branchState struct {
-	Green     string   `json:"green,omitempty"`
-	Failed    []string `json:"failed,omitempty"`
-	FailedIDs []string `json:"failed_ids,omitempty"`
+	RepositoryID int64    `json:"repository_id,omitempty"`
+	Green        string   `json:"green,omitempty"`
+	Failed       []string `json:"failed,omitempty"`
+	FailedIDs    []string `json:"failed_ids,omitempty"`
+}
+
+func branchStateForRepository(state branchState, repositoryID int64) branchState {
+	// Legacy state does not prove which repository supplied its green head.
+	if state.RepositoryID != repositoryID {
+		return branchState{RepositoryID: repositoryID}
+	}
+	return state
 }
 
 func sameBranchFailures(a, b branchState) bool {
+	if a.RepositoryID != 0 && a.RepositoryID != b.RepositoryID {
+		return false
+	}
 	// Rows written before stable identity tracking have display labels only.
 	if len(a.FailedIDs) == 0 || len(b.FailedIDs) == 0 {
 		return slices.Equal(a.Failed, b.Failed)
@@ -371,34 +397,30 @@ func (m *Monitor) branchCI(ctx context.Context) finding {
 			f.keep[branchHealthSubject(subject)] = true
 			continue
 		}
-		var workflows map[int64]reviewprovider.ActionsHeadRun
-		if len(inv.Checks)+len(inv.Statuses) > 0 {
-			// Qualify both red and green results using only this branch’s push runs.
-			runs, err := reader.ActionsRunsForHead(ctx, w.Repository, w.RepositoryID, head)
-			if err != nil {
-				f.keep[branchHealthSubject(subject)] = true
-				continue
-			}
-			if runs.RepositoryID != w.RepositoryID || !strings.EqualFold(runs.Repository, w.Repository) || runs.HeadSHA != head {
-				f.keep[branchHealthSubject(subject)] = true
-				continue
-			}
-			var bound bool
-			inv, workflows, bound = ownChecks(inv, runs, branch)
-			if bound {
-				inv, bound = qualifyBranchReruns(ctx, reader, inv, workflows)
-			}
-			if !bound {
-				f.keep[branchHealthSubject(subject)] = true
-				continue
-			}
+		// Qualify both red and green results using only this branch’s push runs.
+		runs, err := reader.ActionsRunsForHead(ctx, w.Repository, w.RepositoryID, head)
+		if err != nil {
+			f.keep[branchHealthSubject(subject)] = true
+			continue
+		}
+		if runs.RepositoryID != w.RepositoryID || !strings.EqualFold(runs.Repository, w.Repository) || runs.HeadSHA != head {
+			f.keep[branchHealthSubject(subject)] = true
+			continue
+		}
+		inv, workflows, bound := ownChecks(inv, runs, branch)
+		if bound {
+			inv, bound = qualifyBranchReruns(ctx, reader, inv, workflows)
+		}
+		if !bound {
+			f.keep[branchHealthSubject(subject)] = true
+			continue
 		}
 		if latest, err := reader.BranchHead(ctx, w.Repository, branch); err != nil || latest != head {
 			f.keep[branchHealthSubject(subject)] = true
 			continue
 		}
 		v := verdictOf(inv, workflows)
-		state := states[subject]
+		state := branchStateForRepository(states[subject], w.RepositoryID)
 		switch {
 		case len(v.failed) > 0:
 			// A new failure set while already red is a new break: tell
@@ -407,10 +429,10 @@ func (m *Monitor) branchCI(ctx context.Context) finding {
 			state.FailedIDs = v.ids
 			redHeads[subject] = head
 			f.problems = append(f.problems, observation{kind: branchCIKind, subject: branchHealthSubject(subject), severity: "warning", escalate: branchCIEscalate, detail: branchDetail(w, branch, head, state.Green, v.failed)})
-		case v.pending || v.checks == 0:
+		case v.pending || !v.passed:
 			f.keep[branchHealthSubject(subject)] = true
 		default:
-			state = branchState{Green: head}
+			state = branchState{RepositoryID: w.RepositoryID, Green: head}
 		}
 		states[subject] = state
 	}

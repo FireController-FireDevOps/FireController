@@ -162,3 +162,42 @@ func TestChangedBranchWatchRefusesOnlyItsOwnObservations(t *testing.T) {
 		}
 	}
 }
+
+func TestBranchGreenBaselineRequiresMatchingRepositoryIdentity(t *testing.T) {
+	old := branchState{RepositoryID: 1, Green: "old green", Failed: []string{"build"}, FailedIDs: []string{"workflow:1:build"}}
+	got := branchStateForRepository(old, 2)
+	if got.RepositoryID != 2 || got.Green != "" || len(got.Failed) != 0 || len(got.FailedIDs) != 0 {
+		t.Fatalf("old state carried to replacement repository: %+v", got)
+	}
+	if branchStateForRepository(branchState{Green: "legacy"}, 2).Green != "" {
+		t.Fatal("legacy state with no trusted repository was reused")
+	}
+	if branchStateForRepository(old, 1).Green != old.Green {
+		t.Fatal("green baseline lost for the same repository")
+	}
+	got.Failed, got.FailedIDs = old.Failed, old.FailedIDs
+	if sameBranchFailures(old, got) {
+		t.Fatal("new repository did not get a distinct red transition")
+	}
+}
+
+func TestWatchedBranchWorkflowFailureWithoutCheckAndCanceledOnlyDoNotBecomeGreen(t *testing.T) {
+	w := reviewprovider.ActionsHeadRun{ID: 1, WorkflowID: 22, CheckSuiteID: 2, Status: "completed", Conclusion: "startup_failure"}
+	runs := map[int64]reviewprovider.ActionsHeadRun{w.CheckSuiteID: w}
+	v := verdictOf(reviewprovider.CIResultInventory{}, runs)
+	if !slices.Equal(v.failed, []string{"workflow 22 (startup_failure)"}) || !slices.Equal(v.ids, []string{"workflow-result:22"}) || v.passed {
+		t.Fatalf("workflow startup failure missing: %+v", v)
+	}
+	w.Conclusion = "cancelled"
+	runs[w.CheckSuiteID] = w
+	inv := reviewprovider.CIResultInventory{Checks: []reviewprovider.CICheckRun{
+		{ID: 3, SuiteID: 2, Name: "compile", Status: "completed", Conclusion: "cancelled"},
+	}}
+	if v := verdictOf(inv, runs); v.passed || len(v.failed) != 0 {
+		t.Fatalf("cancelled-only branch is neither passing nor failed: %+v", v)
+	}
+	inv.Statuses = []reviewprovider.CICommitStatus{{ID: 4, Context: "verified", State: "success"}}
+	if v := verdictOf(inv, runs); !v.passed || v.pending || len(v.failed) != 0 {
+		t.Fatalf("independent current success not recognized: %+v", v)
+	}
+}
