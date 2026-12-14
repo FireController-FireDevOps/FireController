@@ -26,8 +26,12 @@ func (r *boundedSweepReader) ObserveActionsRunAttempt(_ context.Context, _ strin
 	if r.stop != nil {
 		r.stop()
 	}
+	jobConclusion := "success"
+	if run.Conclusion == "skipped" {
+		jobConclusion = "skipped"
+	}
 	return reviewprovider.ActionsRunObservation{Run: run, Jobs: []reviewprovider.ActionsJob{
-		{CheckRunID: runID, HeadSHA: run.HeadSHA, Name: "build", Status: "completed", Conclusion: "success"},
+		{CheckRunID: runID, HeadSHA: run.HeadSHA, Name: "build", Status: "completed", Conclusion: jobConclusion},
 	}}, nil
 }
 
@@ -39,9 +43,9 @@ func TestBranchAttemptWitnessesContinueExactBoundedSweepAcrossPolls(t *testing.T
 			Repository: "example/repo", HeadSHA: "head", HeadBranch: "develop", Event: "push", Status: "completed", Conclusion: "success", UpdatedAt: time.Date(2026, 12, 14, 13, 0, 0, 0, time.UTC),
 		}
 	}
-	for _, i := range []int64{2, 3} {
+	for i, conclusion := range map[int64]string{2: "neutral", 3: "skipped"} {
 		run := p.runs[i]
-		run.Conclusion = "neutral"
+		run.Conclusion = conclusion
 		p.runs[i] = run
 	}
 	m := &Monitor{}
@@ -81,11 +85,12 @@ func TestBranchAttemptWitnessesContinueExactBoundedSweepAcrossPolls(t *testing.T
 	if p.reads != 3 || len(m.branchWitnesses.values) != 3 || m.branchWitnesses.jobs != 3 {
 		t.Fatal("renewal must not issue more exact reads or increase cache usage")
 	}
-	neutral := p.runs[2]
-	if verdictOf(reviewprovider.CIResultInventory{Checks: []reviewprovider.CICheckRun{
-		{ID: neutral.ID, SuiteID: neutral.CheckSuiteID, Status: "completed", Conclusion: "success"},
-	}}, map[int64]reviewprovider.ActionsHeadRun{neutral.CheckSuiteID: neutral}).passed {
-		t.Fatal("neutral attempt supplied the passing result")
+	for _, noPass := range []reviewprovider.ActionsHeadRun{p.runs[2], p.runs[3]} {
+		if verdictOf(reviewprovider.CIResultInventory{Checks: []reviewprovider.CICheckRun{
+			{ID: noPass.ID, SuiteID: noPass.CheckSuiteID, Status: "completed", Conclusion: "success"},
+		}}, map[int64]reviewprovider.ActionsHeadRun{noPass.CheckSuiteID: noPass}).passed {
+			t.Fatalf("%s attempt supplied the passing result", noPass.Conclusion)
+		}
 	}
 	// Same SHA and same attempt ordinal are insufficient if inventory moved.
 	run := p.runs[1]
