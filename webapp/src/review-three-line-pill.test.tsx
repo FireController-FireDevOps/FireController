@@ -860,6 +860,20 @@ it('shows the original attempt as Abandoned without counting it as pending', () 
   expect(html).toContain('CodeRabbit may still return a result.');
   expect(html).not.toContain('review-pill-running');
   expect(html).not.toContain('awaiting review result');
+  const older = {
+    ...completed,
+    id: 'old-run',
+    source_run_id: 'old-run',
+    channel: 'hosted' as const,
+    finished_at: '2026-11-01T00:00:00Z',
+  };
+  const newer = { ...older, id: 'new-run', source_run_id: 'new-run', finished_at: '2026-12-01T00:00:00Z' };
+  sizing.capacity = 2;
+  const mixed = markup([older, newer], [cancelled], current);
+  expect(mixed).toContain('Open hosted run new-run');
+  expect(mixed).not.toContain('Open hosted run old-run');
+  expect(mixed.indexOf('Open hosted run new-run')).toBeLessThan(mixed.indexOf('review-pill-status">Abandoned'));
+  sizing.capacity = 6;
   const replacement = {
     ...cancelled,
     source_attempt_id: `review_attempt_${'c'.repeat(32)}`,

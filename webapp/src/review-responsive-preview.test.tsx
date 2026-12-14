@@ -52,7 +52,7 @@ describe('shared width-sized review previews', () => {
       total: 2,
       recent: [rounds[4], { ...rounds[3], channel: 'hosted' }, rounds[2]],
       enabled: false,
-      shown: [2, 4],
+      shown: [4, 2],
       placeholders: 0,
     },
     {
@@ -220,8 +220,8 @@ describe('shared width-sized review previews', () => {
       [...html.matchAll(/aria-label="Open cli run round_(\d+):/gu)].map((match) => Number(match[1]));
     const client = new QueryClient();
     try {
-      // The stored prefix covers the whole lane: show it oldest to newest.
-      expect(shown(render(client, 2))).toEqual([9, 8]);
+      // The stored prefix covers the whole lane: show it newest to oldest.
+      expect(shown(render(client, 2))).toEqual([8, 9]);
       client.clear();
       // A longer lane reads the timeline view, newest review time first.
       fixture.items = [newer, older, late];
@@ -231,7 +231,7 @@ describe('shared width-sized review previews', () => {
         .getAll()
         .find((query) => query.queryKey.includes('cli'))!;
       expect(query.queryKey).toContain('timeline');
-      expect(shown(html)).toEqual([9, 7, 8]);
+      expect(shown(html)).toEqual([8, 7, 9]);
     } finally {
       client.clear();
     }
@@ -318,7 +318,12 @@ describe('shared width-sized review previews', () => {
           );
           expect(
             [...html.matchAll(/aria-label="Open cli run round_(\d+):/gu)].map((match) => Number(match[1])),
-          ).toEqual(rounds.slice(-shown).map((run) => run.found));
+          ).toEqual(
+            rounds
+              .slice(-shown)
+              .reverse()
+              .map((run) => run.found),
+          );
           expect(html).toContain('12 runs');
           const query = client
             .getQueryCache()

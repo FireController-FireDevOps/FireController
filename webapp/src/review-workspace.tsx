@@ -1860,6 +1860,7 @@ function RunningReviewPill({
   awaitingStart,
   importIncomplete,
   abandoned,
+  abandonedAt,
   stage,
   explanation,
 }: {
@@ -1873,11 +1874,13 @@ function RunningReviewPill({
   awaitingStart?: boolean;
   importIncomplete?: boolean;
   abandoned?: boolean;
+  abandonedAt?: string;
 }) {
   const cli = evidence?.kind === 'cli_process_spawned';
   const ended = abandoned && evidence ? evidence.ended_without_result_at : undefined;
   const date =
     ended ??
+    abandonedAt ??
     (evidence
       ? evidence.kind === 'cli_process_spawned'
         ? evidence.process_started_at
@@ -1888,15 +1891,17 @@ function RunningReviewPill({
   const estimated = !evidence && !!submittedAt;
   const timeLabel = ended
     ? 'Newer CodeRabbit check finished'
-    : evidence
-      ? cli
-        ? 'CLI started'
-        : evidence.kind === 'hosted_check_observed'
-          ? 'CodeRabbit check started'
-          : 'Assumed start (CodeRabbit activity seen)'
-      : awaitingStart
-        ? 'Requested'
-        : 'Estimated start (request submission acknowledged)';
+    : abandonedAt
+      ? 'Abandoned'
+      : evidence
+        ? cli
+          ? 'CLI started'
+          : evidence.kind === 'hosted_check_observed'
+            ? 'CodeRabbit check started'
+            : 'Assumed start (CodeRabbit activity seen)'
+        : awaitingStart
+          ? 'Requested'
+          : 'Estimated start (request submission acknowledged)';
   const timing = date ? `${timeLabel} ${time(date)}` : 'Start time unknown';
   const description =
     ended && evidence
@@ -2290,7 +2295,7 @@ function ReviewLane({
       ? { text: 'Dependency hold', waitingOn: stackWait.pull_number, description: stackWaitDescription(stackWait) }
       : undefined;
   const waitingForParent = laneIdle(parentBaseMoved);
-  const partials = channel === 'cli' ? recentRuns.filter(partialCLIResult).reverse() : [];
+  const partials = channel === 'cli' ? recentRuns.filter(partialCLIResult) : [];
   const completed = runs.filter((run) => run.channel === channel && run.outcome === 'completed');
   const pills = [
     ...completed.map((run) =>
@@ -2301,9 +2306,6 @@ function ReviewLane({
       ? [{ run: returned, snapshot: recentSnapshot }]
       : []),
   ];
-  // Archive pages arrive in review-time order; merged partial CLI results
-  // need the same order.
-  if (partials.length) pills.sort((a, b) => reviewRunTime(a.run) - reviewRunTime(b.run));
   // Only the latest result on the displayed head can supply the lane title.
   // Older obligations remain on their own review pills.
   const currentResult = recentRuns.reduce<ReviewRunSummary | undefined>(
@@ -2525,8 +2527,27 @@ function ReviewLane({
     </span>
   );
   const abandoned = !historical && channel === 'hosted' ? (progress?.abandoned_hosted_activity ?? []) : [];
-  const slots = capacity - Number(attemptPill) - abandoned.length;
-  const visiblePills = slots > 0 ? pills.slice(-slots) : [];
+  const slots = Math.max(0, capacity - Number(attemptPill));
+  const history: (
+    | { time: number; run: ReviewRunSummary; snapshot: string }
+    | { time: number; evidence: ReviewActivityEvidence; abandonedAt?: string }
+  )[] = pills.map(({ run, snapshot }) => ({ time: reviewRunTime(run), run, snapshot }));
+  const attemptEnd = new Map(
+    attempts
+      .filter((item) => item.channel === channel && item.finished_at)
+      .map((item) => [item.source_attempt_id, item.finished_at]),
+  );
+  for (const evidence of abandoned) {
+    const abandonedAt = attemptEnd.get(evidence.attempt_id);
+    const fallback = evidence.kind === 'hosted_check_observed' ? evidence.check_started_at : evidence.observed_at;
+    history.push({
+      time: Date.parse(evidence.ended_without_result_at || abandonedAt || fallback) || 0,
+      evidence,
+      abandonedAt,
+    });
+  }
+  // Both finished and abandoned attempts compete for the same newest-first slots.
+  const visiblePills = history.sort((a, b) => b.time - a.time).slice(0, slots);
   const placeholders = previewPending ? Math.max(0, Math.min(currentTotal, slots) - visiblePills.length) : 0;
   const completedTotal = returned?.outcome === 'completed' ? currentTotal : total;
   return (
@@ -2561,28 +2582,30 @@ function ReviewLane({
             Loading retained rounds
           </span>
         )}
-        {visiblePills.length > 0 || attemptPill || abandoned.length > 0 || placeholders > 0 ? (
+        {visiblePills.length > 0 || attemptPill || placeholders > 0 ? (
           <div className={`review-round-pills review-recent-rounds${sixSlots ? ' review-round-slots' : ''}`}>
+            {visiblePills.map((pill) =>
+              'run' in pill ? (
+                <CompactRunPill
+                  key={pill.run.id}
+                  run={pill.run}
+                  snapshot={pill.snapshot}
+                  head={head}
+                  highlights={highlights}
+                  closedPull={historical}
+                />
+              ) : (
+                <RunningReviewPill
+                  key={pill.evidence.attempt_id}
+                  attemptID={pill.evidence.attempt_id}
+                  evidence={pill.evidence}
+                  channel={channel}
+                  abandoned
+                  abandonedAt={pill.abandonedAt}
+                />
+              ),
+            )}
             <ReviewRoundPlaceholders count={placeholders} />
-            {visiblePills.map(({ run, snapshot }) => (
-              <CompactRunPill
-                key={run.id}
-                run={run}
-                snapshot={snapshot}
-                head={head}
-                highlights={highlights}
-                closedPull={historical}
-              />
-            ))}
-            {abandoned.map((evidence) => (
-              <RunningReviewPill
-                key={evidence.attempt_id}
-                attemptID={evidence.attempt_id}
-                evidence={evidence}
-                channel={channel}
-                abandoned
-              />
-            ))}
             {attemptPill && attempt && (
               <RunningReviewPill
                 key={attempt.source_attempt_id}
@@ -2678,7 +2701,7 @@ function ChannelReviewLane({
     summaryPreview ? laneContentKey(props.recentRuns, number, props.channel, props.total, props.head) : undefined,
   );
   const highlights = useRef(new Map<string, string>()).current;
-  const runs = [...(archive.items.length > 0 ? archive.items : seed)].reverse();
+  const runs = archive.items.length > 0 ? archive.items : seed;
   if (terminal(archive.error))
     return (
       <ReadState error={archive.error} loading={false} empty={false}>
