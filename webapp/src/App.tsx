@@ -1,4 +1,4 @@
-import { hostedAttemptLabel, HostedAttemptObservation } from './hosted-attempt-diagnostic';
+import { hostedAttemptLabel, HostedAttemptObservation, ReviewAttemptState } from './hosted-attempt-diagnostic';
 import { useCallback, useEffect, useMemo, useRef, useState, useLayoutEffect } from 'react';
 import type { FormEvent } from 'react';
 import { Link, NavLink, Route, Routes, matchPath, useBlocker, useLocation, useMatch, useNavigate, useParams, useSearchParams } from 'react-router';
@@ -737,7 +737,7 @@ function ReviewAttempts({ number, snapshot, head, total }: { number:number; snap
   }}><summary>Attempts ({total})</summary>{expanded && <>
     <ReadState error={query.error} loading={query.isPending} empty={!query.data?.items.length}>
       <ul>{query.data?.items.map(attempt => <li key={`${attempt.source}:${attempt.source_attempt_id}`}>
-        <div><span className="review-channel">{attempt.channel}</span><strong>{attempt.state.replaceAll('_', ' ')}</strong></div>
+        <div><span className="review-channel">{attempt.channel}</span><ReviewAttemptState attempt={attempt} head={head} /></div>
         <div><small>Started</small>{attempt.started_at ? time(attempt.started_at) : 'Unknown'}</div>
         <div><small>Duration</small>{attempt.duration_seconds === null ? 'Unknown' : `${attempt.duration_seconds}s`}</div>
         <div><small>Head</small><code>{attempt.head_sha || 'Unknown'}</code></div>
