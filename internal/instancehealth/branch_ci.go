@@ -41,21 +41,24 @@ type BranchCIReader interface {
 // Automatic Dependency Submission failing on a registry 429 (FireMUD develop,
 // 12 Dec 2026), other apps' check runs and any kind GitHub adds later.
 // Commit statuses stay: a project posts them on purpose.
-func ownChecks(inv reviewprovider.CIResultInventory, runs reviewprovider.ActionsHeadInventory, branch string) reviewprovider.CIResultInventory {
-	push := map[int64]bool{}
+func ownChecks(inv reviewprovider.CIResultInventory, runs reviewprovider.ActionsHeadInventory, branch string) (reviewprovider.CIResultInventory, map[int64]int64, bool) {
+	push := map[int64]int64{}
 	for _, r := range runs.Runs {
 		if r.Event == "push" && r.HeadBranch == branch {
-			push[r.CheckSuiteID] = true
+			if prior, found := push[r.CheckSuiteID]; found && prior != r.WorkflowID {
+				return reviewprovider.CIResultInventory{}, nil, false
+			}
+			push[r.CheckSuiteID] = r.WorkflowID
 		}
 	}
 	checks := make([]reviewprovider.CICheckRun, 0, len(inv.Checks))
 	for _, c := range inv.Checks {
-		if push[c.SuiteID] {
+		if _, found := push[c.SuiteID]; found {
 			checks = append(checks, c)
 		}
 	}
 	inv.Checks = checks
-	return inv
+	return inv, push, true
 }
 
 // branchVerdict is one head's CI: red names the failed checks; pending means
@@ -69,15 +72,20 @@ type branchVerdict struct {
 // verdictOf judges the newest run of each check and the newest state of each
 // commit status on one head. Cancelled, skipped and neutral are not failures:
 // a superseded push cancels its runs.
-func verdictOf(inv reviewprovider.CIResultInventory) branchVerdict {
+func verdictOf(inv reviewprovider.CIResultInventory, workflows map[int64]int64) branchVerdict {
 	type run struct {
 		at   time.Time
 		id   int64
 		fail bool
 		done bool
 	}
-	newest := map[string]run{}
-	keep := func(key string, r run) {
+	type identity struct {
+		name            string
+		workflow, suite int64
+		status          bool
+	}
+	newest := map[identity]run{}
+	keep := func(key identity, r run) {
 		if old, ok := newest[key]; !ok || r.at.After(old.at) || r.at.Equal(old.at) && r.id > old.id {
 			newest[key] = r
 		}
@@ -87,15 +95,20 @@ func verdictOf(inv reviewprovider.CIResultInventory) branchVerdict {
 		if c.CompletedAt.After(at) {
 			at = c.CompletedAt
 		}
-		switch c.Conclusion {
-		case "failure", "timed_out", "startup_failure":
-			keep("check:"+c.Name, run{at, c.ID, true, c.Status == "completed"})
-		default:
-			keep("check:"+c.Name, run{at, c.ID, false, c.Status == "completed"})
+		key := identity{name: c.Name, workflow: workflows[c.SuiteID]}
+		if key.workflow <= 0 {
+			// An unavailable workflow ID must not collapse independent suites.
+			key.suite = c.SuiteID
 		}
+		fail := c.Conclusion == "failure" || c.Conclusion == "timed_out" || c.Conclusion == "startup_failure"
+		keep(key, run{at, c.ID, fail, c.Status == "completed"})
 	}
 	for _, s := range inv.Statuses {
-		keep("status:"+s.Context, run{s.UpdatedAt, s.ID, s.State == "failure" || s.State == "error", s.State != "pending"})
+		keep(identity{name: s.Context, status: true}, run{s.UpdatedAt, s.ID, s.State == "failure" || s.State == "error", s.State != "pending"})
+	}
+	names := map[string]int{}
+	for key := range newest {
+		names[key.name]++
 	}
 	var v branchVerdict
 	for key, r := range newest {
@@ -105,7 +118,19 @@ func verdictOf(inv reviewprovider.CIResultInventory) branchVerdict {
 			continue
 		}
 		if r.fail {
-			v.failed = append(v.failed, key[strings.IndexByte(key, ':')+1:])
+			name := key.name
+			// Keep the familiar short label unless two identities share it.
+			if names[name] > 1 {
+				switch {
+				case key.status:
+					name += " (commit status)"
+				case key.workflow > 0:
+					name = fmt.Sprintf("%s (workflow %d)", name, key.workflow)
+				default:
+					name = fmt.Sprintf("%s (check suite %d)", name, key.suite)
+				}
+			}
+			v.failed = append(v.failed, name)
 		}
 	}
 	sort.Strings(v.failed)
@@ -195,8 +220,8 @@ func (m *Monitor) branchCI(ctx context.Context) finding {
 				f.keep[branchHealthSubject(subject)] = true
 				continue
 			}
-			v := verdictOf(inv)
-			if v.checks > 0 {
+			var workflows map[int64]int64
+			if len(inv.Checks)+len(inv.Statuses) > 0 {
 				// Qualify both red and green results using only this branch’s push runs.
 				runs, err := reader.ActionsRunsForHead(ctx, w.Repository, w.RepositoryID, head)
 				if err != nil {
@@ -207,12 +232,18 @@ func (m *Monitor) branchCI(ctx context.Context) finding {
 					f.keep[branchHealthSubject(subject)] = true
 					continue
 				}
-				v = verdictOf(ownChecks(inv, runs, branch))
+				var bound bool
+				inv, workflows, bound = ownChecks(inv, runs, branch)
+				if !bound {
+					f.keep[branchHealthSubject(subject)] = true
+					continue
+				}
 			}
 			if latest, err := reader.BranchHead(ctx, w.Repository, branch); err != nil || latest != head {
 				f.keep[branchHealthSubject(subject)] = true
 				continue
 			}
+			v := verdictOf(inv, workflows)
 			state := states[subject]
 			switch {
 			case len(v.failed) > 0:
