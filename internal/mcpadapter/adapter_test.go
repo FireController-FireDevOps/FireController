@@ -258,6 +258,9 @@ func TestDiscoveryAndLocalContextAcrossSDKProtocolVersions(t *testing.T) {
 			for _, name := range []string{"review_policy_read", "review_policy_configure", "review_execution_configure", "worker_create", "worker_retirement_read", "worker_retire", "project_credential_grant", "project_credential_update", "project_credential_revoke", "presentation_replace", "presentation_history", "presentation_revision_read", "publication_configuration_read", "publication_preview", "publication_apply", "publication_unpublish", "review_import_preview", "review_import_apply", "review_transfer_preview", "review_transfer_apply"} {
 				expected[name] = true
 			}
+			for _, name := range []string{"health_issues_list", "health_issue_read", "health_issue_resolve", "health_settings_read", "health_settings_replace", "health_test_push", "health_issue_report"} {
+				expected[name] = true
+			}
 			if len(first.Tools) != len(expected) {
 				t.Fatalf("first discovery page has %d tools, expected complete inventory of %d", len(first.Tools), len(expected))
 			}
@@ -265,6 +268,7 @@ func TestDiscoveryAndLocalContextAcrossSDKProtocolVersions(t *testing.T) {
 			for _, action := range []string{"add", "move", "remove", "restore", "reorder"} {
 				writes["review_queue_"+action] = true
 			}
+			writes["health_issue_resolve"], writes["health_settings_replace"], writes["health_test_push"], writes["health_issue_report"] = true, true, true, true
 			writes["review_round_adoption_apply"] = true
 			writes["review_obligations_import_apply"] = true
 			writes["review_obligation_retarget"] = true
@@ -296,16 +300,16 @@ func TestDiscoveryAndLocalContextAcrossSDKProtocolVersions(t *testing.T) {
 				if a.ReadOnlyHint != !writes[tool.Name] {
 					t.Errorf("%s readOnlyHint: want %v, got %v", tool.Name, !writes[tool.Name], a.ReadOnlyHint)
 				}
-				if !a.IdempotentHint {
-					t.Errorf("%s idempotentHint: want true, got false", tool.Name)
+				if want := tool.Name != "health_test_push"; a.IdempotentHint != want {
+					t.Errorf("%s idempotentHint: want %v, got %v", tool.Name, want, a.IdempotentHint)
 				}
-				wantDestructive := tool.Name == "review_queue_remove" || tool.Name == "review_operation_control" || tool.Name == "review_policy_configure" || tool.Name == "review_execution_configure" || tool.Name == "worker_retire" || tool.Name == "project_credential_update" || tool.Name == "project_credential_revoke" || tool.Name == "presentation_replace" || tool.Name == "publication_apply" || tool.Name == "publication_unpublish" || tool.Name == "review_import_apply" || tool.Name == "review_transfer_apply" || tool.Name == "review_round_adoption_apply" || tool.Name == "review_obligations_import_apply" || tool.Name == "review_obligation_retarget" || tool.Name == "review_obligation_resolve" || tool.Name == "review_rounds_configure" || tool.Name == "review_queue_edit" || tool.Name == "worker_pause_replace" || tool.Name == "job_primary_replace" || tool.Name == "map_entry_replace" || tool.Name == "job_workstream_replace" || tool.Name == "note_update" || tool.Name == "job_update" || tool.Name == "job_checklist_replace" || tool.Name == "review_finding_decide" || tool.Name == "review_finding_fix" || tool.Name == "review_finding_route" || tool.Name == "review_route_decide" || tool.Name == "review_route_fix"
+				wantDestructive := tool.Name == "health_settings_replace" || tool.Name == "review_queue_remove" || tool.Name == "review_operation_control" || tool.Name == "review_policy_configure" || tool.Name == "review_execution_configure" || tool.Name == "worker_retire" || tool.Name == "project_credential_update" || tool.Name == "project_credential_revoke" || tool.Name == "presentation_replace" || tool.Name == "publication_apply" || tool.Name == "publication_unpublish" || tool.Name == "review_import_apply" || tool.Name == "review_transfer_apply" || tool.Name == "review_round_adoption_apply" || tool.Name == "review_obligations_import_apply" || tool.Name == "review_obligation_retarget" || tool.Name == "review_obligation_resolve" || tool.Name == "review_rounds_configure" || tool.Name == "review_queue_edit" || tool.Name == "worker_pause_replace" || tool.Name == "job_primary_replace" || tool.Name == "map_entry_replace" || tool.Name == "job_workstream_replace" || tool.Name == "note_update" || tool.Name == "job_update" || tool.Name == "job_checklist_replace" || tool.Name == "review_finding_decide" || tool.Name == "review_finding_fix" || tool.Name == "review_finding_route" || tool.Name == "review_route_decide" || tool.Name == "review_route_fix"
 				if a.DestructiveHint == nil {
 					t.Errorf("%s destructiveHint: want %v, got nil", tool.Name, wantDestructive)
 				} else if *a.DestructiveHint != wantDestructive {
 					t.Errorf("%s destructiveHint: want %v, got %v", tool.Name, wantDestructive, *a.DestructiveHint)
 				}
-				wantOpen := tool.Name == "wait_for_ci" || tool.Name == "review_start" || tool.Name == "review_request" || tool.Name == "review_source_refresh" || tool.Name == "review_checkpoint_publish" || tool.Name == "review_checkpoint_recover"
+				wantOpen := tool.Name == "health_test_push" || tool.Name == "wait_for_ci" || tool.Name == "review_start" || tool.Name == "review_request" || tool.Name == "review_source_refresh" || tool.Name == "review_checkpoint_publish" || tool.Name == "review_checkpoint_recover"
 				if a.OpenWorldHint == nil {
 					t.Errorf("%s openWorldHint: want %v, got nil", tool.Name, wantOpen)
 				} else if *a.OpenWorldHint != wantOpen {
@@ -387,6 +391,10 @@ func TestStrictArgumentsFailBeforeCredentialOrHTTP(t *testing.T) {
 	cs := connect(t, adapter(t, path, "alpha"), "")
 	cases := []struct{ name, raw string }{
 		{"doctor", `{"profile":"other"}`}, {"context", `{"project_id":"other"}`}, {"workers_list", `{"limit":1,"limit":2}`}, {"workers_list", `{"Limit":1}`}, {"workers_list", `{"limit":null}`}, {"workers_list", `null`}, {"workers_list", `[]`}, {"workers_list", `{"limit":0}`}, {"workers_list", `{"limit":101}`}, {"workers_list", `{"limit":1.2}`}, {"workers_list", `{"cursor":""}`}, {"jobs_list", `{"worker_id":"../escape"}`}, {"jobs_list", `{"status":"ready"}`}, {"jobs_assigned", `{"worker_id":"other"}`}, {"job_read", `{}`}, {"job_read", `{"job_id":"a/b"}`}, {"job_read", `{"job_id":"bad\ud800"}`}, {"job_history", `{"job_id":"good","cursor":null}`}, {"inbox_list", `{"unread":"true"}`}, {"inbox_list", `{"unread":null}`}, {"inbox_thread", `{"conversation_id":".."}`}, {"inbox_snapshot", `{"unread":"true"}`}, {"inbox_snapshot", `{"cursor":""}`}, {"inbox_snapshot", `{"unacknowledged":null}`}, {"inbox_events", `{}`}, {"inbox_events", `{"cursor":""}`}, {"inbox_events", `{"cursor":null}`}, {"inbox_events", `{"cursor":" padded "}`}, {"inbox_events", `{"cursor":"bad\ncursor"}`}, {"inbox_events", `{"cursor":"cursor","limit":0}`}, {"inbox_events", `{"cursor":"cursor","limit":101}`}, {"inbox_events", `{"cursor":"cursor","wait_ms":-1}`}, {"inbox_events", `{"cursor":"cursor","wait_ms":4001}`}, {"inbox_events", `{"cursor":"cursor","wait_ms":1.2}`}, {"inbox_events", `{"cursor":"cursor","wait_ms":null}`}, {"inbox_events", `{"cursor":"cursor","cursor":"other"}`}, {"workers_list", `{"cursor":"` + strings.Repeat("x", 4097) + `"}`}, {"job_read", `{"job_id":"` + strings.Repeat("x", 129) + `"}`},
+		{"health_issue_read", `{"issue_id":"bad-id"}`},
+		{"health_issue_resolve", `{"issue_id":"health_issue_` + strings.Repeat("a", 32) + `","note":"   ","idempotency_key":"fixture"}`},
+		{"health_settings_replace", `{"home_project":"project_` + strings.Repeat("a", 32) + `","operators":["retained worker","retained worker"],"idempotency_key":"fixture"}`},
+		{"health_issue_report", `{"kind":"wake_failed","state":"open","reference":"job_` + strings.Repeat("a", 32) + `","idempotency_key":"fixture"}`},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name+tc.raw[:min(len(tc.raw), 40)], func(t *testing.T) {

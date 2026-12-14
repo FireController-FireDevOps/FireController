@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/benhook1013/FireController/internal/cli"
+	"github.com/benhook1013/FireController/internal/client"
 	"github.com/benhook1013/FireController/internal/core"
 	"github.com/benhook1013/FireController/internal/inbox"
 	"github.com/benhook1013/FireController/internal/jobs"
@@ -259,6 +260,9 @@ func TestServiceArgumentFailuresPrecedeProfileAndCredentialReads(t *testing.T) {
 		{"jobs", "list", "--status", "unknown", "--profile", "unused", "--profiles-file", missingProfiles},
 		{"jobs", "list", "--cursor", invalidUTF8Cursor, "--profile", "unused", "--profiles-file", missingProfiles},
 		{"inbox", "list", "--unread=true", "--profile", "unused", "--profiles-file", missingProfiles},
+		{"health", "read", "not-an-id", "--profile", "unused", "--profiles-file", missingProfiles},
+		{"health", "resolve", "health_issue_" + strings.Repeat("a", 32), "--note", strings.Repeat("a", 301), "--key", "resolve", "--profile", "unused", "--profiles-file", missingProfiles},
+		{"health", "report", "unknown", "--state", "open", "--key", "report", "--profile", "unused", "--profiles-file", missingProfiles},
 	} {
 		failure(t, args, nil, cli.ExitUsage, "invalid_arguments")
 	}
@@ -820,5 +824,43 @@ func TestReadOptionDashValuesReachTheirExistingFieldValidation(t *testing.T) {
 	}
 	if reads.Load() != 2 || f.resolverHit.Load() != providerCalls {
 		t.Fatal("read values bypassed field validation or performed provider work")
+	}
+}
+
+func TestHealthMutationPreservesOutcomeWhenReceiptOutputFails(t *testing.T) {
+	f := setupServiceFixture(t)
+	project := f.project(t, "health-receipt")
+	worker := f.worker(t, project, "Operator")
+	endpoint := "/api/v1/projects/" + project + "/health"
+	id := "health_issue_" + strings.Repeat("4", 32)
+	service := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case endpoint + "/issues/" + id + "/resolve":
+			if r.Method != http.MethodPost || r.Header.Get("Idempotency-Key") != "resolve-health" {
+				t.Errorf("wrong resolution request: %s", r.Method)
+			}
+			core.WriteJSON(w, http.StatusOK, client.HealthIssue{ID: id, State: "resolved"})
+		case endpoint + "/test-push":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"outcome":"sent"}`))
+		default:
+			f.handler.ServeHTTP(w, r)
+		}
+	}))
+	defer service.Close()
+	profiles := mutationProfiles(t, f, service.URL, map[string][2]string{"operator": {project, worker}})
+	for _, c := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"resolve", id, "--note", "done", "--key", "resolve-health"}, "exact same key"},
+		{[]string{"test-push", "--key", "test-notice"}, "Check the topic"},
+	} {
+		args := append([]string{"--profiles-file", profiles, "--profile", "operator", "health"}, c.args...)
+		var stderr strings.Builder
+		code := cli.RunContext(t.Context(), args, map[string]string{}, roundFailWriter{}, &stderr)
+		if code != cli.ExitConfig || !strings.Contains(stderr.String(), `"outcome_unknown":true`) || !strings.Contains(stderr.String(), c.want) {
+			t.Fatalf("%s: exit %d, diagnostic %s", c.args[0], code, stderr.String())
+		}
 	}
 }

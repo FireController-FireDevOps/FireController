@@ -21,6 +21,7 @@ The [Hosted source foundation](delivery.md#hosted-source-foundation) records the
 - [Browser guide](browser-guide.md): embedded UI, connection privacy and build/proof limits.
 - [Browser coordination views](browser-coordination.md): explicit note/history and worker pause/focus views over the existing read contracts.
 - [Development](development.md): implemented profile-bound CLI reads/mutations, build/check commands, and current proof limits.
+- [Instance health](instance-health.md) covers instance faults, operator notices, settings and alert delivery.
 - [Managed backups](backups.md): verified local bundles, managed scheduling/retention and inactive restore, with activation limits.
 - [Offsite backups](offsite-backups.md): isolated operator transfers, scoped retention and inactive recovery through rclone.
 - [Provider resumption](provider-resumption.md): explicit operator reconciliation, retained-work abandonment and release after restore; implementation and proof status are recorded at that owner.
