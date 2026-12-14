@@ -592,3 +592,21 @@ func TestHistoryCollectionClientExplainsUnavailableAcquisition(t *testing.T) {
 		t.Fatalf("unexpected acquisition diagnostic: %v", err)
 	}
 }
+
+func TestHistoryCollectionResumeExplainsUnavailableAcquisition(t *testing.T) {
+	c := historyClient(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || !strings.HasSuffix(r.URL.Path, "/resume") {
+			t.Error("expected History resume")
+		}
+		write(w, http.StatusConflict, map[string]any{
+			"request_id": "history-unavailable",
+			"error":      map[string]any{"code": "collection_unavailable", "message": "No history reader is configured."},
+		})
+	})
+	_, err := c.ChangeHistoryCollection(t.Context(), collectionID, "resume", "original-key", 4)
+	historyError(t, err, "collection_unavailable", false)
+	var refusal *client.Error
+	if !errors.As(err, &refusal) || !strings.Contains(refusal.Action, "acquisition setting") || !strings.Contains(refusal.Action, "recovery hold") {
+		t.Fatalf("unexpected resume acquisition diagnostic: %v", err)
+	}
+}
