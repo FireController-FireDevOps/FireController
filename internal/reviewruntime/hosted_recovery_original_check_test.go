@@ -1,0 +1,55 @@
+package reviewruntime
+
+import (
+	"context"
+	"errors"
+	"github.com/benhook1013/FireController/internal/reviewexec"
+	"github.com/benhook1013/FireController/internal/reviewprovider"
+	"testing"
+	"time"
+)
+
+type hostedOriginalCheckFixture struct {
+	HostedRecoveryReader
+	observe func(string, string, reviewprovider.HostedActivitySelector) (reviewprovider.HostedActivity, error)
+}
+
+func (f hostedOriginalCheckFixture) ObserveHostedActivity(_ context.Context, repo, head string, sel reviewprovider.HostedActivitySelector) (reviewprovider.HostedActivity, error) {
+	return f.observe(repo, head, sel)
+}
+
+func TestHostedOriginalCheckIsBoundAndDiagnosticOnly(t *testing.T) {
+	at := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	anchor := reviewexec.Anchor{CandidateSHA: "original"}
+	trigger := reviewprovider.HostedTriggerRecovery{State: "adopted", CommentID: 12, CreatedAt: at}
+	selector := reviewprovider.HostedActivitySelector{Mode: "check_run", AppID: 17, CheckID: 10}
+	for _, tc := range []struct {
+		name     string
+		activity reviewprovider.HostedActivity
+		fail     bool
+		want     int64
+	}{
+		{"matched", reviewprovider.HostedActivity{SourceID: 10, State: "active", StartedAt: at, ObservedAt: at.Add(time.Minute)}, false, 10},
+		{"completed", reviewprovider.HostedActivity{SourceID: 10, State: "idle", StartedAt: at, CompletedAt: at.Add(time.Second), ObservedAt: at.Add(time.Minute)}, false, 10},
+		{"replacement", reviewprovider.HostedActivity{SourceID: 11, State: "active", StartedAt: at, ObservedAt: at.Add(time.Minute)}, false, 0},
+		{"older", reviewprovider.HostedActivity{SourceID: 10, State: "active", StartedAt: at.Add(-time.Second), ObservedAt: at.Add(time.Minute)}, false, 0},
+		{"unknown", reviewprovider.HostedActivity{SourceID: 10, State: "unproven", StartedAt: at, ObservedAt: at.Add(time.Minute)}, false, 0},
+		{"unproved finish", reviewprovider.HostedActivity{SourceID: 10, State: "idle", StartedAt: at, ObservedAt: at.Add(time.Minute)}, false, 0},
+		{"provider error", reviewprovider.HostedActivity{SourceID: 10, State: "active", StartedAt: at, ObservedAt: at.Add(time.Minute)}, true, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := hostedOriginalCheckFixture{observe: func(repo, head string, s reviewprovider.HostedActivitySelector) (reviewprovider.HostedActivity, error) {
+				if repo != "owner/repo" || head != anchor.CandidateSHA || s.TriggerAt != at || s.AppID != 17 || s.CheckID != 10 {
+					t.Fatalf("lost original binding: %q %q %+v", repo, head, s)
+				}
+				if tc.fail {
+					return tc.activity, errors.New("fixture failure")
+				}
+				return tc.activity, nil
+			}}
+			if got := hostedOriginalCheck(t.Context(), f, "owner/repo", anchor, trigger, selector); got.SourceID != tc.want {
+				t.Fatalf("got %+v; want source %d", got, tc.want)
+			}
+		})
+	}
+}

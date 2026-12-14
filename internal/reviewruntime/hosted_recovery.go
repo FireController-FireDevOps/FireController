@@ -18,6 +18,29 @@ type HostedRecoveryReader interface {
 	ObserveHosted(context.Context, string, int64) (reviewprovider.HostedPublicationSnapshot, error)
 }
 
+type hostedOriginalCheckReader interface {
+	ObserveHostedActivity(context.Context, string, string, reviewprovider.HostedActivitySelector) (reviewprovider.HostedActivity, error)
+}
+
+func hostedOriginalCheck(ctx context.Context, reader HostedRecoveryReader, repository string, anchor reviewexec.Anchor, trigger reviewprovider.HostedTriggerRecovery, selector reviewprovider.HostedActivitySelector) reviewprovider.HostedActivity {
+	checks, ok := reader.(hostedOriginalCheckReader)
+	if !ok || selector.Mode != "check_run" || trigger.State != "adopted" || trigger.CommentID <= 0 || trigger.CreatedAt.IsZero() {
+		return reviewprovider.HostedActivity{}
+	}
+	selector.TriggerAt = trigger.CreatedAt
+	// Optional diagnostics must not occupy the ordinary recovery budget.
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	got, err := checks.ObserveHostedActivity(ctx, repository, anchor.CandidateSHA, selector)
+	if err != nil || got.SourceID <= 0 || selector.CheckID != 0 && got.SourceID != selector.CheckID || got.StartedAt.Before(trigger.CreatedAt) || got.StartedAt.After(got.ObservedAt) || got.State != "active" && got.State != "idle" {
+		return reviewprovider.HostedActivity{}
+	}
+	if got.State == "idle" && (got.CompletedAt.IsZero() || got.CompletedAt.Before(got.StartedAt) || got.CompletedAt.After(got.ObservedAt)) {
+		return reviewprovider.HostedActivity{}
+	}
+	return got
+}
+
 // RecoveredHosted reports one bounded recovery pass, not policy sufficiency or
 // finalization. Pending findings remain pending after execution completes.
 type RecoveredHosted struct {
@@ -31,14 +54,14 @@ type RecoveredHosted struct {
 // operator capability. It journals source before adoption, publishes complete
 // evidence before settlement, and can resume those local steps after failure.
 // The caller owns scheduling; this function does not poll, repost or spend.
-func RecoverHosted(ctx context.Context, reader HostedRecoveryReader, captures *HostedCaptureStore, engine *reviewexec.Engine, project, attemptID, capabilityID string, postingActor, providerActor reviewprovider.Author) (RecoveredHosted, error) {
-	return observeHostedAttempt(ctx, reader, captures, engine, project, attemptID, capabilityID, postingActor, providerActor, true)
+func RecoverHosted(ctx context.Context, reader HostedRecoveryReader, captures *HostedCaptureStore, engine *reviewexec.Engine, project, attemptID, capabilityID string, postingActor, providerActor reviewprovider.Author, selectors ...reviewprovider.HostedActivitySelector) (RecoveredHosted, error) {
+	return observeHostedAttempt(ctx, reader, captures, engine, project, attemptID, capabilityID, postingActor, providerActor, true, selectors...)
 }
 
 // A live driver leaves terminal settlement to its supervising journal owner.
 // Restart recovery uses the identical observation and publication path, then
 // settles itself because no live supervisor owns that interrupted dispatch.
-func observeHostedAttempt(ctx context.Context, reader HostedRecoveryReader, captures *HostedCaptureStore, engine *reviewexec.Engine, project, attemptID, capabilityID string, postingActor, providerActor reviewprovider.Author, settle bool) (result RecoveredHosted, failure error) {
+func observeHostedAttempt(ctx context.Context, reader HostedRecoveryReader, captures *HostedCaptureStore, engine *reviewexec.Engine, project, attemptID, capabilityID string, postingActor, providerActor reviewprovider.Author, settle bool, selectors ...reviewprovider.HostedActivitySelector) (result RecoveredHosted, failure error) {
 	if ctx == nil || reader == nil || captures == nil || engine == nil {
 		return RecoveredHosted{}, core.Fail("validation_failed", "Use the configured hosted recovery capability.", 400)
 	}
@@ -211,6 +234,14 @@ func observeHostedAttempt(ctx context.Context, reader HostedRecoveryReader, capt
 	captured, err := RetainHosted(ctx, captures, engine, attempt, retained)
 	if err != nil || !captured.Complete {
 		result.Reason = captured.Reason
+		// Optional original-head diagnostics cannot settle review work or turn a
+		// local observation into proof that CodeRabbit is still running.
+		if len(selectors) == 1 && err == nil && captured.Reason == "publication_not_proven" && !captured.publicationFinished {
+			selector := selectors[0]
+			selector.CheckID = engine.HostedObserverOriginalCheckID(check)
+			activity := hostedOriginalCheck(ctx, reader, repository.FullName, anchor, trigger, selector)
+			engine.RecordHostedObserverCheckActivity(check, activity)
+		}
 		if err == nil && captured.rejectionState != "" {
 			result.State = captured.rejectionState
 			if settle {

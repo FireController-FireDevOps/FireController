@@ -80,6 +80,11 @@ func NewHostedDriver(store *core.Store, engine *reviewexec.Engine, capability Op
 	return &HostedDriver{store: store, engine: engine, capability: capability, manager: manager, captures: captures, provider: provider, fetch: manager.Fetch, verify: manager.Verify, wait: waitPreparation, prepared: map[string]*hostedPrepared{}}, nil
 }
 
+func (d *HostedDriver) hostedOriginalCheckSelector() reviewprovider.HostedActivitySelector {
+	settings := d.capability.Hosted
+	return reviewprovider.HostedActivitySelector{Mode: settings.ProgressMode, AppID: settings.ProgressAppID}
+}
+
 func waitPreparation(ctx context.Context, duration time.Duration) error {
 	timer := time.NewTimer(duration)
 	defer timer.Stop()
@@ -339,7 +344,7 @@ func (d *HostedDriver) Dispatch(ctx context.Context, operation reviewexec.Operat
 	// Retain at most one observation while owning a supervisor slot. The
 	// supervisor journals uncertainty; scheduled recovery owns further reads
 	// through the original trigger and reservation, without another post.
-	observed, err := observeHostedAttempt(ctx, d.provider, d.captures, d.engine, operation.ProjectID, attempt.ID, d.capability.ID, prepared.postingActor, d.providerActor(), false)
+	observed, err := observeHostedAttempt(ctx, d.provider, d.captures, d.engine, operation.ProjectID, attempt.ID, d.capability.ID, prepared.postingActor, d.providerActor(), false, d.hostedOriginalCheckSelector())
 	if err == nil {
 		if observed.State == "rate_limited" || observed.State == "failed" {
 			return reviewexec.Result{State: observed.State, Reason: observed.Reason, ExternalID: externalID}, nil

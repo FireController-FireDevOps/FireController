@@ -4,6 +4,21 @@
 
 This contract adds an explicit administrator action for a hosted attempt whose bounded observation journal is full. The administrator HTTP action is implemented. Focused public-route normal/race tests, full combined validation and actual packaged proof pass at the source checkpoint below. Automatic recovery keeps uncertain work reserved; reaching a limit is not evidence that the external action stopped.
 
+## Original-check observation
+
+The optional Hosted observer can report a timestamped GitHub check observation
+against the admitted head after the original issued comment has been recovered.
+It does not use the latest PR head as a substitute. Once a matching check is
+selected, observations during that observer's process lifetime stay bound to
+its exact check ID. A missing, ambiguous, older, or failed read does not invent
+a new observation. These fields are process-local diagnostics, not retained
+completion evidence.
+
+`original_check_state: "active_when_observed"` describes the check at
+`original_check_observed_at`, not current provider liveness.
+`"check_finished"` describes that one check, not the arrival or completeness
+of a review. Neither state changes reservations or grants review credit.
+
 ## Operator responsibility
 
 Before settlement, an administrator independently verifies that the original external action has ended or has been stopped and that no predecessor or other actor will continue it. Identify the original repository, PR, candidate and issued command, and retain an evidence reference. Timeout, an empty observation, a moved head, exhausted capacity, a quota reset or a stopped local daemon does not establish external termination.
