@@ -4,7 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"os/exec"
 	"path/filepath"
+	"syscall"
 	"testing"
 	"time"
 
@@ -244,5 +247,43 @@ func TestFollowInvalidPersistedWakeStopsBeforeOpeningStream(t *testing.T) {
 	})
 	if err == nil || err.Error() != "invalid persisted wake item" {
 		t.Fatalf("invalid journal not reported: %v", err)
+	}
+}
+
+func TestWakeStartFailureRestoresJournalAndClassifiesRetry(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		cause error
+		retry bool
+	}{
+		{"process limit", syscall.EAGAIN, true},
+		{"memory pressure", syscall.ENOMEM, true},
+		{"missing program", exec.ErrNotFound, false},
+		{"denied executable", syscall.EACCES, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path, state, page := persistedTestWake(t)
+			startErr := &os.PathError{Op: "fork/exec", Path: "synthetic-codex", Err: tc.cause}
+			cmd := &exec.Cmd{} // Injection: simulate Start's Process field without launching a process.
+			queue := func(context.Context, string) error {
+				got, err := readState(path)
+				if err != nil || len(got.Pending) != 0 {
+					t.Fatalf("expected durable consumption before attempted enqueue: %+v %v", got, err)
+				}
+				return classifyWakeQueueStartFailure(cmd, startErr)
+			}
+			err := drain(t.Context(), &fakeHostWake{}, "local-host", path, &state, queue)
+			var retry *retryableWakeFollowFailure
+			if !errors.Is(err, errWakeQueueNotStarted) || !errors.Is(err, tc.cause) || errors.As(err, &retry) != tc.retry {
+				t.Fatalf("wrong no-start or retry classification: %v", err)
+			}
+			got, err := readState(path)
+			if err != nil || got.Cursor != page.NextCursor || got.Pending["worker"] != page.Items[0] || state.Pending["worker"] != page.Items[0] {
+				t.Fatalf("proven no-start was lost: %+v %v", got, err)
+			}
+		})
+	}
+	if err := classifyWakeQueueStartFailure(&exec.Cmd{Process: &os.Process{Pid: 42}}, syscall.EAGAIN); errors.Is(err, errWakeQueueNotStarted) {
+		t.Fatalf("existing process accepted as proof of no start: %v", err)
 	}
 }
