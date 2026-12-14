@@ -47,9 +47,32 @@ func TestBranchRecoveryPagesPastPersistentOpenPrefix(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	var open, resolved int
-	if err := store.DB().QueryRow(`SELECT sum(state='open'),sum(state='resolved') FROM instance_health_issues`).Scan(&open, &resolved); err != nil || open != 200 || resolved != 1 {
-		t.Fatalf("prefix or tail result open=%d resolved=%d: %v", open, resolved, err)
+	rows, err := store.DB().QueryContext(ctx, `SELECT subject,state FROM instance_health_issues ORDER BY subject`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	for n := range 201 {
+		var subject, state string
+		if !rows.Next() {
+			t.Fatalf("missing branch-%03d: %v", n, rows.Err())
+		}
+		if err := rows.Scan(&subject, &state); err != nil {
+			t.Fatal(err)
+		}
+		wantSubject, wantState := fmt.Sprintf("branch-%03d", n), "open"
+		if n == 200 {
+			wantState = "resolved"
+		}
+		if subject != wantSubject || state != wantState {
+			t.Fatalf("got %s %s, want %s %s", subject, state, wantSubject, wantState)
+		}
+	}
+	if rows.Next() {
+		t.Fatal("unexpected extra branch issue")
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
 	}
 }
 
