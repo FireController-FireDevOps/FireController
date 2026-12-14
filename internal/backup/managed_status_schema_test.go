@@ -12,6 +12,15 @@ import (
 	"github.com/FireController-FireDevOps/FireController/internal/core"
 )
 
+func TestManagedStatusReadsCurrentUnconfiguredSingletonWithoutWriting(t *testing.T) {
+	f := newRestoreFixture(t)
+	before := backupRows(t, f.store.DB())
+	status, err := ReadStatus(t.Context(), f.dir)
+	if err != nil || status.State != "unconfigured" || !reflect.DeepEqual(before, backupRows(t, f.store.DB())) {
+		t.Fatal("status refused current unconfigured storage or changed retained rows", status, err)
+	}
+}
+
 func TestManagedStatusPreservesRecoveryAndPathRefusals(t *testing.T) {
 	f, m := newManagedFixture(t, 1)
 	if reports := runManaged(t, m, 1); len(reports) != 0 {

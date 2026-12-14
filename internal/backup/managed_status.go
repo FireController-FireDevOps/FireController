@@ -286,6 +286,24 @@ func ReadHealthRecord(ctx context.Context, tx *sql.Tx) (backuphealth.LocalRecord
 	return r, nil
 }
 
+// Managed status is a read-only projection. Validate its owner without
+// requiring the entire backup catalog or reading publication/retention rows.
+func validateManagedStatusSchema(ctx context.Context, reader sqlReader) error {
+	const table = `CREATE TABLE managed_backup_state(singleton INTEGER PRIMARY KEY CHECK(singleton=1),body_json TEXT NOT NULL)`
+	var valid bool
+	err := reader.QueryRowContext(ctx, `SELECT
+		EXISTS(SELECT 1 FROM metadata WHERE key='schema:managed_backups' AND typeof(value)='text' AND value='1')
+		AND EXISTS(SELECT 1 FROM sqlite_schema WHERE name='managed_backup_state' AND type='table' AND tbl_name='managed_backup_state' AND sql=?)`,
+		table).Scan(&valid)
+	if err != nil || ctx.Err() != nil {
+		return unavailable()
+	}
+	if !valid {
+		return invalid()
+	}
+	return nil
+}
+
 func readStoredStatus(ctx context.Context, reader sqlReader) (Status, error) {
 	recovery, err := readRecoveryStatus(ctx, reader)
 	if err != nil {
@@ -293,6 +311,9 @@ func readStoredStatus(ctx context.Context, reader sqlReader) (Status, error) {
 	}
 	if recovery.State == "inactive" {
 		return Status{}, core.Fail("restore_inactive", "The restored installation is inactive; use restore-activate after fencing its predecessor before reading managed backup status.", 409)
+	}
+	if err := validateManagedStatusSchema(ctx, reader); err != nil {
+		return Status{}, err
 	}
 	r, err := loadManaged(ctx, reader)
 	if err != nil {
