@@ -341,3 +341,92 @@ func TestHistoryEnqueueBudgetAccommodatesWriterAndFinalRead(t *testing.T) {
 		})
 	}
 }
+
+func TestHistoryShortWaitKeepsExistingTransportConnection(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const id = "history_collection_0123456789abcdef0123456789abcdef"
+		base := &url.URL{Scheme: "http", Host: "synthetic.invalid"}
+		body, err := json.Marshal(HistoryCollection{
+			ID: id, ProjectID: "project-one", RepositoryID: 42, State: "queued", Revision: 1,
+			Selection: HistorySelection{PullNumbers: []int64{47}},
+			Position:  HistoryPosition{Resource: "pull", Page: 1}, PassNumber: 1,
+			CreatedAt: "2026-10-17T00:00:00Z", UpdatedAt: "2026-10-17T00:00:00Z",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		dials := 0
+		transport := &http.Transport{
+			ResponseHeaderTimeout: newTransport().ResponseHeaderTimeout,
+			DialContext: func(context.Context, string, string) (net.Conn, error) {
+				dials++
+				conn, peer := net.Pipe()
+				go func() {
+					defer peer.Close()
+					reader := bufio.NewReader(peer)
+					for range 2 {
+						req, err := http.ReadRequest(reader)
+						if err != nil {
+							return
+						}
+						req.Body.Close()
+						if _, err := fmt.Fprintf(peer, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n%s", len(body), body); err != nil {
+							return
+						}
+					}
+				}()
+				return conn, nil
+			},
+		}
+		defer transport.CloseIdleConnections()
+		c := &Client{base: base, token: "synthetic-local-only", transport: transport, http: &http.Client{Transport: transport, Timeout: requestTimeout},
+			identity: profile.Context{InstanceID: "instance-one", ProjectID: "project-one", WorkerID: "worker-one"}}
+		for _, wait := range []int{0, 2} {
+			got, err := c.HistoryCollection(t.Context(), id, wait)
+			if err != nil || got.ID != id {
+				t.Fatalf("History read with wait=%d failed: %v", wait, err)
+			}
+		}
+		if dials != 1 {
+			t.Fatalf("bounded short wait opened %d connections, want 1", dials)
+		}
+	})
+}
+
+type countedHistoryReadBody struct {
+	consumed int
+	left     int
+}
+
+func (b *countedHistoryReadBody) Read(p []byte) (int, error) {
+	if b.left == 0 {
+		return 0, io.EOF
+	}
+	n := min(len(p), b.left)
+	for i := range p[:n] {
+		p[i] = ' '
+	}
+	b.left -= n
+	b.consumed += n
+	return n, nil
+}
+
+func (*countedHistoryReadBody) Close() error { return nil }
+
+func TestOrdinaryHistoryCollectionStopsAtResponseLimit(t *testing.T) {
+	const id = "history_collection_0123456789abcdef0123456789abcdef"
+	const limit = 4 << 20
+	body := &countedHistoryReadBody{left: limit + 64}
+	c := &Client{
+		base:     &url.URL{Scheme: "https", Host: "synthetic.invalid"},
+		identity: profile.Context{InstanceID: "instance-one", ProjectID: "project-one", WorkerID: "worker-one"},
+		http: &http.Client{Transport: identityBootstrapTransport(func(r *http.Request) (*http.Response, error) {
+			return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"application/json"}}, Body: body, Request: r}, nil
+		})},
+	}
+	_, err := c.HistoryCollection(t.Context(), id, 0)
+	var failure *Error
+	if !errors.As(err, &failure) || failure.Code != "invalid_response" || body.consumed != limit+1 {
+		t.Fatalf("ordinary History read consumed %d bytes, want %d: %v", body.consumed, limit+1, err)
+	}
+}

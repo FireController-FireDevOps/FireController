@@ -401,8 +401,6 @@ func TestHistoryCollectionClientCaptureBoundsAndUntrustedFacts(t *testing.T) {
 	oversized := historyClient(t, func(w http.ResponseWriter, r *http.Request) { write(w, 200, over) })
 	_, err = oversized.HistoryCapture(t.Context(), collectionID, collectionPageID)
 	historyError(t, err, "invalid_response", false)
-	_, err = oversized.HistoryCollection(t.Context(), collectionID, 0)
-	historyError(t, err, "invalid_response", false)
 	if calls.Load() != 1 {
 		t.Fatal("capture implicitly fetched operation")
 	}
