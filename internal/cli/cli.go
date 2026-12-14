@@ -47,6 +47,7 @@ type options struct {
 }
 
 type invocation struct {
+	actionsJobLog          *client.ActionsJobLogOptions
 	actionsDiagnostic      *client.ActionsDiagnosticOptions
 	actionsRunDiagnostic   *client.ActionsRunDiagnosticOptions
 	history                *historyInvocation
@@ -105,7 +106,7 @@ func RunContext(ctx context.Context, args []string, env map[string]string, stdou
 	call, ok := parseInvocation(args)
 	if !ok {
 		action := "Use fc version, fc context, fc doctor, or a documented service command."
-		if call.command == "reviews" && (call.subcommand == "ci-wait" || call.subcommand == "actions-liveness" || call.subcommand == "actions-run" || call.subcommand == "operations" || call.subcommand == "operation-control" || call.subcommand == "operation" || call.subcommand == "start" || call.subcommand == "run-read") {
+		if call.command == "reviews" && (call.subcommand == "ci-wait" || call.subcommand == "actions-liveness" || call.subcommand == "actions-run" || call.subcommand == "actions-job-log" || call.subcommand == "operations" || call.subcommand == "operation-control" || call.subcommand == "operation" || call.subcommand == "start" || call.subcommand == "run-read") {
 			action = "Use fc reviews " + call.subcommand + " --help."
 		}
 		return report(stderr, ExitUsage, "invalid_arguments", "The command or its arguments are not supported.", action)
@@ -409,7 +410,7 @@ func serviceRequestContext(ctx context.Context, call invocation) (context.Contex
 		timeout = client.HistoryCaptureCommandBudget()
 	}
 	// Identity recovery gets up to ten seconds; operations keep their own limits.
-	if call.actionsDiagnostic != nil || call.actionsRunDiagnostic != nil {
+	if call.actionsDiagnostic != nil || call.actionsRunDiagnostic != nil || call.actionsJobLog != nil {
 		timeout = client.ActionsDiagnosticBudget
 	}
 	timeout = max(timeout, 3*serviceTimeout)

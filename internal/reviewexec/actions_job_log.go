@@ -83,7 +83,11 @@ func projectActionsJobLog(request *actionsDiagnosticRequest, facts reviewprovide
 		}
 	} else {
 		for _, window := range facts.Excerpts {
-			out.Excerpts = append(out.Excerpts, *joinJobLog(window))
+			text := joinJobLog(window)
+			if text == nil {
+				return ActionsJobLog{}, actionsDiagnosticUnavailable()
+			}
+			out.Excerpts = append(out.Excerpts, *text)
 		}
 		out.Tail = joinJobLog(facts.Tail)
 	}

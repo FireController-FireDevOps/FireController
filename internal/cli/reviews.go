@@ -12,6 +12,10 @@ import (
 
 func parseReview(call invocation, args []string) (invocation, bool) {
 	switch call.subcommand {
+	case "actions-job-log":
+		var ok bool
+		call.actionsJobLog, ok = parseActionsJobLog(args)
+		return call, ok
 	case "actions-liveness":
 		var ok bool
 		call.actionsDiagnostic, ok = parseActionsDiagnostic(args)
@@ -185,6 +189,8 @@ func executeReview(ctx context.Context, service *client.Client, call invocation)
 		return client.AgentCIWatch(value), err
 	}
 	switch call.subcommand {
+	case "actions-job-log":
+		return service.ActionsJobLog(ctx, *call.actionsJobLog)
 	case "actions-liveness":
 		return service.ActionsLiveness(ctx, *call.actionsDiagnostic)
 	case "actions-run":
