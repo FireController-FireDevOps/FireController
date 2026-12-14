@@ -406,3 +406,30 @@ func TestActivityHistoricalLocalLabelKeepsNegativeSubminuteOffset(t *testing.T) 
 		t.Fatal("historical offset or UTC boundaries lost precision", b)
 	}
 }
+
+func TestActivityAcceptsIANAZonesAndLinks(t *testing.T) {
+	f := newAPIFixture(t)
+	for _, tt := range []struct{ query, name string }{
+		{"UTC", "UTC"},
+		{"America/New_York", "America/New_York"},
+		{"US/Eastern", "US/Eastern"},
+		{"NZ", "NZ"},
+		{"Etc/GMT%2B5", "Etc/GMT+5"},
+		{"Etc/GMT-3", "Etc/GMT-3"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			got := activityHTTP(t, f, "?hours=1&timezone="+tt.query)
+			if got.Timezone != tt.name {
+				t.Fatalf("timezone = %q; want %q", got.Timezone, tt.name)
+			}
+		})
+	}
+}
+
+func TestActivityWindowAcceptsOrdinaryRFC3339Offsets(t *testing.T) {
+	f := newAPIFixture(t)
+	got := activityHTTP(t, f, "?since=2025-01-01T13:00:00%2B01:00&until=2025-01-01T09:00:00-04:00")
+	if got.Since != "2025-01-01T12:00:00Z" || got.Until != "2025-01-01T13:00:00Z" {
+		t.Fatalf("UTC bounds = %q and %q", got.Since, got.Until)
+	}
+}

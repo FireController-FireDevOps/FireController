@@ -262,3 +262,37 @@ func TestTimelinePaginatesBeforeLegacyTimeBias(t *testing.T) {
 		nativeRead(t, f, path+"&cursor="+url.QueryEscape(cursor), &page)
 	}
 }
+
+func TestTimelinePinnedContinuationExcludesLateRunBelowAnchor(t *testing.T) {
+	f := newAPIFixture(t)
+	p := samplePull(12, "Pinned timeline")
+	p.Runs = []RunInput{
+		timelineFixtureRun("above", "hosted", "", "2026-10-01T00:00:01Z"),
+		timelineFixtureRun("anchor", "manual", "", "2026-10-01T00:00:00.5Z"),
+		timelineFixtureRun("older", "cli", "", "2026-10-01T00:00:00.000000001Z"),
+		timelineFixtureRun("oldest", "hosted", "", "2026-10-01T00:00:00Z"),
+	}
+	f.observe(t, reviewRequest(0, []PullInput{p}), "pinned-timeline-seed")
+	const route = "/pulls/12/runs?view=timeline"
+	var first, original, pinned, current RunsResponse
+	nativeRead(t, f, route+"&limit=2", &first)
+	if len(first.Items) != 2 || first.Items[1].SourceRunID != "anchor" || first.Cursor == "" {
+		t.Fatalf("initial page did not pin the expected anchor: %+v", first)
+	}
+	continuation := route + "&limit=2&cursor=" + url.QueryEscape(first.Cursor)
+	originalBody := nativeRead(t, f, continuation, &original)
+	if len(original.Items) != 2 || original.Items[0].SourceRunID != "older" || original.Items[1].SourceRunID != "oldest" {
+		t.Fatalf("unexpected original continuation: %+v", original)
+	}
+
+	p.Runs = append(p.Runs, timelineFixtureRun("late-below-anchor", "hosted", "", "2026-10-01T00:00:00.25Z"))
+	f.observe(t, reviewRequest(first.Revision, []PullInput{p}), "pinned-timeline-late")
+	nativeRead(t, f, route+"&limit=5", &current)
+	if current.SnapshotID == first.SnapshotID || len(current.Items) != 5 ||
+		current.Items[1].SourceRunID != "anchor" || current.Items[2].SourceRunID != "late-below-anchor" {
+		t.Fatalf("late run must appear immediately below the old anchor in the current timeline: %+v", current)
+	}
+	if got := nativeRead(t, f, continuation, &pinned); string(got) != string(originalBody) || pinned.SnapshotID != first.SnapshotID {
+		t.Fatalf("late run changed the saved continuation: %+v", pinned)
+	}
+}
