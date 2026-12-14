@@ -76,6 +76,9 @@ func run(file, name string) error {
 		return e
 	}
 	defer closeLock()
+	if e = ensureWakeJournalParentDurable(path, syncWakeDirectory); e != nil {
+		return e
+	}
 	state, e := readState(path)
 	if e != nil {
 		return e
