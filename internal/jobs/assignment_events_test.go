@@ -59,6 +59,7 @@ func TestAssignmentEventsOnlyNotifyOtherAffectedWorkers(t *testing.T) {
 	wantKinds := []string{"job.assigned", "job.unassigned", "job.assigned", "job.unassigned"}
 	wantRecipients := []string{second, second, first, first}
 	wantSenders := []string{first, acting, acting, ""}
+	wantRevisions := []int64{3, 5, 5, 6}
 	if len(events) != len(wantKinds) {
 		t.Fatal("ownership changes lost affected workers", events)
 	}
@@ -71,7 +72,7 @@ func TestAssignmentEventsOnlyNotifyOtherAffectedWorkers(t *testing.T) {
 		if wantSenders[i] == "" {
 			wantKeys = 1
 		}
-		if event.Type != wantKinds[i] || event.ResourceID != strings.TrimPrefix(path, "/api/v1/projects/"+project+"/jobs/") || payload["recipient_worker_id"] != wantRecipients[i] || payload["sender_worker_id"] != wantSenders[i] || len(payload) != wantKeys {
+		if event.Type != wantKinds[i] || event.Revision != wantRevisions[i] || event.ResourceID != strings.TrimPrefix(path, "/api/v1/projects/"+project+"/jobs/") || payload["recipient_worker_id"] != wantRecipients[i] || payload["sender_worker_id"] != wantSenders[i] || len(payload) != wantKeys {
 			t.Fatal("assignment payload has wrong ownership or private fields", event, payload)
 		}
 	}

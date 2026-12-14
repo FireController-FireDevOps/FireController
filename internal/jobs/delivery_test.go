@@ -163,6 +163,41 @@ func TestDeliveryCardsProjectsOnlyWireFieldsAndPreservesDefault(t *testing.T) {
 	}
 }
 
+func TestDeliverySummaryRetainsAuthoredJobRevision(t *testing.T) {
+	a, project, token, worker, jobPath := progressFixture(t)
+	original := readWorking(t, a, jobPath, token)
+	progressOK(t, a.callWorker(http.MethodPut, jobPath+"/summary", token, worker, "write-summary", summaryBody(original.Revision, 0, "Audience title", "Audience body")), http.StatusOK)
+	progressOK(t, a.call(http.MethodPatch, jobPath, token, "edit-job-only", map[string]any{
+		"expected_revision": original.Revision,
+		"title":             "Updated private title",
+	}), http.StatusOK)
+
+	response := a.call(http.MethodGet, "/api/v1/projects/"+project+"/delivery?collection=jobs", token, "", nil)
+	progressOK(t, response, http.StatusOK)
+	var result struct {
+		Jobs deliveryPageValue[struct {
+			ID       string `json:"id"`
+			Revision int64  `json:"revision"`
+			Summary  *struct {
+				JobRevision int64  `json:"job_revision"`
+				Revision    int64  `json:"revision"`
+				Title       string `json:"title"`
+				Body        string `json:"body"`
+			} `json:"summary"`
+		}] `json:"jobs"`
+	}
+	decodeResponse(t, response, &result)
+	if len(result.Jobs.Items) != 1 {
+		t.Fatalf("expected one delivery job, got %d", len(result.Jobs.Items))
+	}
+	item := result.Jobs.Items[0]
+	if item.ID != original.ID || item.Revision != original.Revision+1 || item.Summary == nil ||
+		item.Summary.JobRevision != original.Revision || item.Summary.Revision != 1 ||
+		item.Summary.Title != "Audience title" || item.Summary.Body != "Audience body" {
+		t.Fatalf("delivery did not preserve the authored summary and its job revision: %s", response.Body.String())
+	}
+}
+
 func TestDeliveryCardsSelectorsCursorsAndScope(t *testing.T) {
 	a := setupAPI(t)
 	project := a.createProject("delivery-cards", "synthetic/delivery-cards")

@@ -257,7 +257,7 @@ func readDeliveryJobs(ctx context.Context, tx *sql.Tx, project, afterStatus, aft
 		SELECT j.id,j.title,COALESCE(j.worker_id,''),COALESCE(w.name,''),j.status,j.revision,j.brief,j.updated_at,
 		p.job_revision,CASE WHEN typeof(p.summary)='text' AND length(CAST(p.summary AS BLOB))<=8192 THEN p.summary END,CASE WHEN typeof(p.next)='text' AND length(CAST(p.next AS BLOB))<=8192 THEN p.next END,` + blockerPreviewSQL("j.project_id", "j.id") + `,
 		l.revision,l.job_revision,l.items_json,l.created_at,
-		s.revision,s.title,s.body
+		s.revision,s.job_revision,s.title,s.body
 		FROM selected x JOIN jobs j ON j.project_id=? AND j.id=x.id
 		LEFT JOIN workers w ON w.project_id=j.project_id AND w.id=j.worker_id
         LEFT JOIN job_progress p ON p.project_id=j.project_id AND p.job_id=j.id
@@ -278,9 +278,9 @@ func readDeliveryJobs(ctx context.Context, tx *sql.Tx, project, afterStatus, aft
 		var brief string
 		var checklistRevision, checklistJobRevision sql.NullInt64
 		var checklistRaw, checklistAt sql.NullString
-		var summaryRevision sql.NullInt64
+		var summaryRevision, summaryJobRevision sql.NullInt64
 		var summaryTitle, summaryBody sql.NullString
-		if err := rows.Scan(&item.ID, &item.Title, &item.WorkerID, &item.WorkerName, &item.Status, &item.Revision, &brief, &item.UpdatedAt, &progressRevision, &summary, &next, &blocker, &checklistRevision, &checklistJobRevision, &checklistRaw, &checklistAt, &summaryRevision, &summaryTitle, &summaryBody); err != nil {
+		if err := rows.Scan(&item.ID, &item.Title, &item.WorkerID, &item.WorkerName, &item.Status, &item.Revision, &brief, &item.UpdatedAt, &progressRevision, &summary, &next, &blocker, &checklistRevision, &checklistJobRevision, &checklistRaw, &checklistAt, &summaryRevision, &summaryJobRevision, &summaryTitle, &summaryBody); err != nil {
 			return err
 		}
 		if len(page.Items) == limit {
@@ -315,12 +315,12 @@ func readDeliveryJobs(ctx context.Context, tx *sql.Tx, project, afterStatus, aft
 				}
 			}
 		}
-		if summaryRevision.Valid || summaryTitle.Valid || summaryBody.Valid {
-			if !summaryRevision.Valid || summaryRevision.Int64 < 1 || !summaryTitle.Valid || !summaryBody.Valid || !validSummary(summaryTitle.String, summaryBody.String) {
+		if summaryRevision.Valid || summaryJobRevision.Valid || summaryTitle.Valid || summaryBody.Valid {
+			if !summaryRevision.Valid || summaryRevision.Int64 < 1 || !summaryJobRevision.Valid || summaryJobRevision.Int64 < 1 || summaryJobRevision.Int64 > item.Revision || !summaryTitle.Valid || !summaryBody.Valid || !validSummary(summaryTitle.String, summaryBody.String) {
 				return summaryUnavailable()
 			}
 			if summaryTitle.String != "" {
-				item.Summary = &Summary{JobID: item.ID, JobRevision: item.Revision, Revision: summaryRevision.Int64, Title: summaryTitle.String, Body: summaryBody.String}
+				item.Summary = &Summary{JobID: item.ID, JobRevision: summaryJobRevision.Int64, Revision: summaryRevision.Int64, Title: summaryTitle.String, Body: summaryBody.String}
 			}
 		}
 		lastID, lastStatus = item.ID, item.Status
