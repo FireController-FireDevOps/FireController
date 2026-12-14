@@ -279,14 +279,19 @@ func (m *Monitor) writeInbox(ctx context.Context, now time.Time, startup bool) e
 }
 
 func (m *Monitor) writeInboxFor(ctx context.Context, now time.Time, startup bool, filter healthDelivery) error {
+	var isolated []error
 	if err := m.store.BackgroundWrite(ctx, func(ctx context.Context, tx *sql.Tx) error {
 		ops, err := readOperators(ctx, tx)
 		if err != nil {
 			return err
 		}
-		return remindFor(ctx, tx, ops, now, startup, filter)
+		// Per-issue failures are reported only after successful sibling writes commit.
+		return remindFor(ctx, tx, ops, now, startup, filter, &isolated)
 	}); err != nil {
 		return errors.Join(ErrScheduledInbox, err)
+	}
+	if len(isolated) != 0 {
+		return errors.Join(ErrScheduledInbox, errors.Join(isolated...))
 	}
 	return nil
 }

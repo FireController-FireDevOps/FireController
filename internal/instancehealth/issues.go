@@ -416,11 +416,7 @@ func (h healthDelivery) where() string {
 	}
 }
 
-func remind(ctx context.Context, tx *sql.Tx, ops operators, now time.Time, startup bool) error {
-	return remindFor(ctx, tx, ops, now, startup, allDelivery)
-}
-
-func remindFor(ctx context.Context, tx *sql.Tx, ops operators, now time.Time, startup bool, filter healthDelivery) error {
+func remindFor(ctx context.Context, tx *sql.Tx, ops operators, now time.Time, startup bool, filter healthDelivery, isolated *[]error) error {
 	if len(ops.workers) == 0 {
 		return nil
 	}
@@ -453,31 +449,41 @@ func remindFor(ctx context.Context, tx *sql.Tx, ops operators, now time.Time, st
 	}
 	at := stamp(now)
 	for _, issue := range due {
-		if issue.NotifiedAt == "" {
-			sent, err := notify(ctx, tx, ops, issue, "open", noticeBody(issue, "issue opened"))
-			if err != nil {
-				return err
-			}
-			if sent {
-				if _, err = tx.ExecContext(ctx, `UPDATE instance_health_issues SET notified_at=? WHERE id=?`, at, issue.ID); err != nil {
-					return err
-				}
-			}
-			continue
-		}
-		n := issue.Reminders + 1
-		sent, err := notify(ctx, tx, ops, issue, fmt.Sprintf("reminder:%d", n), noticeBody(issue, fmt.Sprintf("reminder %d of %d, still open", n, maxReminders)))
-		if err != nil {
+		if _, err = tx.ExecContext(ctx, "SAVEPOINT health_inbox_issue"); err != nil {
 			return err
 		}
-		if !sent {
-			continue
+		if err = deliverDueIssue(ctx, tx, ops, issue, at); err != nil {
+			if ctx.Err() != nil {
+				return err
+			}
+			if _, rollbackErr := tx.ExecContext(ctx, "ROLLBACK TO health_inbox_issue"); rollbackErr != nil {
+				return errors.Join(err, rollbackErr)
+			}
+			*isolated = append(*isolated, fmt.Errorf("health Inbox issue %s: %w", issue.ID, err))
 		}
-		if _, err = tx.ExecContext(ctx, `UPDATE instance_health_issues SET reminders=?,last_reminder_at=? WHERE id=?`, n, at, issue.ID); err != nil {
+		if _, err = tx.ExecContext(ctx, "RELEASE health_inbox_issue"); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+func deliverDueIssue(ctx context.Context, tx *sql.Tx, ops operators, issue Issue, at string) error {
+	if issue.NotifiedAt == "" {
+		sent, err := notify(ctx, tx, ops, issue, "open", noticeBody(issue, "issue opened"))
+		if err != nil || !sent {
+			return err
+		}
+		_, err = tx.ExecContext(ctx, `UPDATE instance_health_issues SET notified_at=? WHERE id=?`, at, issue.ID)
+		return err
+	}
+	n := issue.Reminders + 1
+	sent, err := notify(ctx, tx, ops, issue, fmt.Sprintf("reminder:%d", n), noticeBody(issue, fmt.Sprintf("reminder %d of %d, still open", n, maxReminders)))
+	if err != nil || !sent {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, `UPDATE instance_health_issues SET reminders=?,last_reminder_at=? WHERE id=?`, n, at, issue.ID)
+	return err
 }
 
 // pruneResolved drops old resolved rows in one bounded batch.
