@@ -136,3 +136,29 @@ func TestWatchedBranchDoesNotUseOldCheckForCompletedRerun(t *testing.T) {
 		})
 	}
 }
+
+func TestChangedBranchWatchRefusesOnlyItsOwnObservations(t *testing.T) {
+	old := []core.ProjectBranchWatch{
+		{ProjectID: "changed", RepositoryID: 1, Repository: "owner/changed", Branches: []string{"old"}},
+		{ProjectID: "stable", RepositoryID: 2, Repository: "owner/stable", Branches: []string{"main"}},
+	}
+	current := []core.ProjectBranchWatch{
+		old[1],
+		{ProjectID: "changed", RepositoryID: 1, Repository: "owner/changed", Branches: []string{"new"}},
+	}
+	f := finding{ok: true, keep: map[string]bool{}, problems: []observation{
+		{subject: "changed old"}, {subject: "stable main"},
+	}}
+	stored := map[string]string{"changed earlier": "previous"}
+	upserts := map[string]string{"changed old": "stale", "stable main": "fresh"}
+	discardStaleBranchObservations(&f, old, current, stored, upserts)
+	if !f.ok || len(f.problems) != 1 || f.problems[0].subject != "stable main" ||
+		len(upserts) != 1 || upserts["stable main"] != "fresh" || f.keep["stable main"] {
+		t.Fatalf("unrelated observation was lost: %+v, %v", f, upserts)
+	}
+	for _, subject := range []string{"changed old", "changed new", "changed earlier"} {
+		if !f.keep[subject] {
+			t.Errorf("changed watch subject %q not retained", subject)
+		}
+	}
+}

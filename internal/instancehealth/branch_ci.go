@@ -447,6 +447,46 @@ type branchFindings struct {
 	stored, redHeads map[string]string
 }
 
+// discardStaleBranchObservations preserves previously known issues and metadata
+// for projects whose watch authority changed during collection.
+func discardStaleBranchObservations(f *finding, observed, current []core.ProjectBranchWatch, stored, upsert map[string]string) {
+	stale := make(map[string]bool)
+	before := make(map[string]core.ProjectBranchWatch, len(observed))
+	for _, watch := range observed {
+		before[watch.ProjectID] = watch
+		stale[watch.ProjectID] = true
+	}
+	for _, watch := range current {
+		old, found := before[watch.ProjectID]
+		stale[watch.ProjectID] = !found || old.RepositoryID != watch.RepositoryID || old.Repository != watch.Repository ||
+			!slices.Equal(old.Branches, watch.Branches)
+	}
+
+	suppress := make(map[string]bool)
+	hold := func(subject string) {
+		h := branchHealthSubject(subject)
+		f.keep[h] = true
+		suppress[h] = true
+		delete(upsert, subject)
+	}
+	for _, list := range [][]core.ProjectBranchWatch{observed, current} {
+		for _, watch := range list {
+			if stale[watch.ProjectID] {
+				for _, branch := range watch.Branches {
+					hold(branchSubject(watch.ProjectID, branch))
+				}
+			}
+		}
+	}
+	for subject := range stored {
+		project, _, _ := strings.Cut(subject, " ")
+		if stale[project] {
+			hold(subject)
+		}
+	}
+	f.problems = slices.DeleteFunc(f.problems, func(p observation) bool { return suppress[p.subject] })
+}
+
 // reconcileBranchStates commits the failure-set transition, the contact
 // notice and the operator alert under the same health reconciliation.
 func reconcileBranchStates(ctx context.Context, tx *sql.Tx, f *finding, isolated *[]error, openings map[string]branchOpening) error {
@@ -480,12 +520,10 @@ func reconcileBranchStates(ctx context.Context, tx *sql.Tx, f *finding, isolated
 	if err != nil {
 		return err
 	}
-	if !slices.EqualFunc(watches, currentWatches, func(a, b core.ProjectBranchWatch) bool {
-		return a.ProjectID == b.ProjectID && a.RepositoryID == b.RepositoryID && a.Repository == b.Repository && slices.Equal(a.Branches, b.Branches)
-	}) {
-		f.ok = false
-		return nil
-	}
+	// A changed watch selection invalidates only that project's observed
+	// state and alerts. Keep those issues while other projects reconcile.
+	discardStaleBranchObservations(f, watches, currentWatches, stored, upsert)
+	drop = slices.DeleteFunc(drop, func(subject string) bool { return f.keep[branchHealthSubject(subject)] })
 	if len(upsert) == 0 && len(drop) == 0 {
 		return nil
 	}
