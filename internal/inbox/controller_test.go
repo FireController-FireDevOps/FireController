@@ -251,3 +251,52 @@ func TestControllerInboxRollbackChangedKeyAndRetiredRecipient(t *testing.T) {
 		t.Fatalf("successful retry should add exactly one event: %d != %d", got, before+1)
 	}
 }
+
+func TestOptedInPendingContextReadsMixedOrigins(t *testing.T) {
+	f := setup(t)
+	sent := f.send(f.a, f.clientA, f.sender, f.recipient, "worker message", "", "")
+	notice := controllerNotice(t, f, "notice", f.recipient, "controller message")
+	scope := pendingContextScope(t, f)
+	err := f.store.Read(t.Context(), scope, func(ctx context.Context, tx *sql.Tx) error {
+		page, cursor, err := inbox.ReadPendingContext(core.WithControllerInbox(ctx, true), tx, f.store, scope, 10)
+		if err != nil {
+			return err
+		}
+		if cursor == "" || page.HasMore || len(page.Items) != 2 ||
+			page.Items[0].ID != sent.ID || page.Items[0].SenderWorkerID != f.sender || page.Items[0].OriginKind != "" ||
+			page.Items[1].ID != notice || page.Items[1].SenderWorkerID != "" || page.Items[1].OriginKind != "controller" {
+			t.Fatalf("unexpected mixed pending projection: %+v", page)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestControllerAttentionKeepsHistoryWhileSupersedingPendingNotice(t *testing.T) {
+	f := setup(t)
+	scope := core.Scope{ProjectID: f.a, PrincipalID: "service-health"}
+	var old, current string
+	if err := f.store.BackgroundWrite(t.Context(), func(ctx context.Context, tx *sql.Tx) error {
+		var err error
+		old, err = inbox.PublishHealthNotice(ctx, tx, scope, "old-health", f.recipient, "First warning", "health_issue_synthetic", true)
+		if err != nil {
+			return err
+		}
+		current, err = inbox.PublishHealthNotice(ctx, tx, scope, "current-health", f.recipient, "Updated warning", "health_issue_synthetic", true)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	path := f.path(f.a, "inbox/"+f.recipient)
+	full := controllerRead(t, f, path+"?attention=true", true)
+	if full.Code != http.StatusOK || !strings.Contains(full.Body.String(), old) || !strings.Contains(full.Body.String(), current) ||
+		!strings.Contains(full.Body.String(), `"inactive":true`) || !strings.Contains(full.Body.String(), `"kind":"health"`) {
+		t.Fatal("subject history was lost", full.Code, full.Body.String())
+	}
+	pending := controllerRead(t, f, path+"?attention=true&unacknowledged=true", true)
+	if pending.Code != http.StatusOK || strings.Contains(pending.Body.String(), old) || !strings.Contains(pending.Body.String(), current) {
+		t.Fatal("pending inbox did not select only the newest notice", pending.Code, pending.Body.String())
+	}
+}
