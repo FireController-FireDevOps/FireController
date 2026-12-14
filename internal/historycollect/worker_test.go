@@ -799,12 +799,13 @@ holdWriter:
 	if pullCalls != 1 {
 		t.Fatalf("writer contention refetched the captured pull page: %d provider calls", pullCalls)
 	}
-	shutdownLock, err := f.store.DB().BeginTx(ctx, nil)
+	// The artificial writer belongs to the test, not the worker lifetime.
+	shutdownLock, err := f.store.DB().BeginTx(t.Context(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer shutdownLock.Rollback()
-	if _, err := shutdownLock.ExecContext(ctx, `UPDATE workers SET name=name WHERE project_id=? AND id=?`, scope.ProjectID, scope.WorkerID); err != nil {
+	if _, err := shutdownLock.ExecContext(t.Context(), `UPDATE workers SET name=name WHERE project_id=? AND id=?`, scope.ProjectID, scope.WorkerID); err != nil {
 		t.Fatal(err)
 	}
 	// Drain refused first-page attempts now that the second provider step is
@@ -833,7 +834,9 @@ drain:
 	case <-time.After(time.Second):
 		t.Fatal("worker did not stop promptly when shutdown canceled the contended commit")
 	}
-	_ = shutdownLock.Rollback() // Canceling ctx may already have rolled it back.
+	if err := shutdownLock.Rollback(); err != nil {
+		t.Fatalf("fixture writer did not remain held through worker shutdown: %v", err)
+	}
 	collectionJoin(t, done)
 	current = collectionWorkerRead(t, e, scope, r.ID)
 	if current.PageCount != 1 || current.State != "running" {

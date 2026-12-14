@@ -82,9 +82,27 @@ func historyCollectionDaemonStart(t *testing.T, f activationCommandFixture, args
 	done := make(chan int, 1)
 	flags := append([]string{"--data-dir", f.dir, "--listen", "127.0.0.1:0"}, args...)
 	go func() { done <- run(ctx, flags, stdout, stderr) }()
+	ready, stopped := false, false
+	stop := func() {
+		if stopped {
+			return
+		}
+		stopped = true
+		cancel()
+		select {
+		case code := <-done:
+			if ready && (code != 0 || stderr.String() != "" || strings.Contains(stdout.String(), f.token)) {
+				t.Fatalf("history daemon/owned worker failed clean shutdown, code=%d", code)
+			}
+		case <-time.After(8 * time.Second):
+			t.Fatal("history daemon/owned worker failed to join")
+		}
+	}
+	t.Cleanup(stop)
 	select {
 	case <-stdout.ready:
 	case code := <-done:
+		stopped = true // The result has already been joined.
 		cancel()
 		t.Fatalf("history daemon exited during startup, code=%d: %s", code, stderr.String())
 	case <-time.After(historyCollectionStartupBudget):
@@ -96,23 +114,7 @@ func historyCollectionDaemonStart(t *testing.T, f activationCommandFixture, args
 		cancel()
 		t.Fatal("history daemon lost identity")
 	}
-	stopped := false
-	stop := func() {
-		if stopped {
-			return
-		}
-		stopped = true
-		cancel()
-		select {
-		case code := <-done:
-			if code != 0 || stderr.String() != "" || strings.Contains(stdout.String(), f.token) {
-				t.Fatalf("history daemon/owned worker failed clean shutdown, code=%d", code)
-			}
-		case <-time.After(8 * time.Second):
-			t.Fatal("history daemon/owned worker failed to join")
-		}
-	}
-	t.Cleanup(stop)
+	ready = true
 	return "http://" + start["address"], stop
 }
 
