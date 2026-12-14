@@ -133,7 +133,7 @@ func (e *Engine) observeLifecycle(ctx context.Context, target lifecycleTarget, s
 				if err != nil || len(publication.InvalidPulls) != 0 {
 					return err
 				}
-				retired, err = e.retireLifecycleQueued(ctx, tx, target.project, target.number, state, head, readStarted)
+				retired, err = e.retireLifecycleQueued(ctx, tx, target.project, target.number, state, readStarted)
 				published = err == nil
 				return err
 			})
