@@ -688,9 +688,16 @@ func ValidateStartupCatalog(ctx context.Context, store *core.Store) error {
 // ValidateInstalledV7Destination checks the current catalog and critical
 // retained read models before the one installed upgrade commits.
 func ValidateInstalledV7Destination(ctx context.Context, tx *sql.Tx) error {
-	versions, err := validateSchema(ctx, tx, false)
+	versions, err := validateSchema(ctx, tx, true)
 	if err != nil {
 		return err
+	}
+	status, err := readRecoveryStatus(ctx, tx)
+	if err != nil {
+		return err
+	}
+	if status.State == "inactive" {
+		return inactiveRestore()
 	}
 	if err = validateAdministrationContent(ctx, tx, versions); err != nil {
 		return err

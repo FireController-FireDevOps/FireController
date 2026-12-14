@@ -28,6 +28,26 @@ import (
 	"github.com/benhook1013/FireController/internal/server"
 )
 
+func TestInstalledV7DestinationRefusesInactiveRecovery(t *testing.T) {
+	f := newRestoreFixture(t)
+	bundle := restoreBundle(t, f)
+	destination := filepath.Join(t.TempDir(), "inactive")
+	if _, err := Restore(t.Context(), bundle.Path, destination); err != nil {
+		t.Fatal(err)
+	}
+	db, err := openSnapshot(t.Context(), filepath.Join(destination, "firecontroller.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	tx, err := db.BeginTx(t.Context(), &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	backupCode(t, ValidateInstalledV7Destination(t.Context(), tx), "restore_inactive")
+}
+
 func resealBundle(t *testing.T, path string, edit func(*Manifest)) {
 	t.Helper()
 	body, err := os.ReadFile(filepath.Join(path, "manifest.json"))
