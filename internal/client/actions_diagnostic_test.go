@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/benhook1013/FireController/internal/client"
 )
@@ -152,5 +153,11 @@ func TestActionsDiagnosticClientDoesNotRetryProviderOrGatewayRefusal(t *testing.
 				t.Fatal("refusal retried, leaked or became uncertain mutation", got, err, calls.Load())
 			}
 		})
+	}
+}
+
+func TestActionsDiagnosticCommandBudgetIncludesIdentity(t *testing.T) {
+	if got, want := client.ActionsDiagnosticCommandBudget(), client.ActionsDiagnosticBudget+10*time.Second; got != want {
+		t.Fatalf("diagnostic command budget = %v, want %v", got, want)
 	}
 }

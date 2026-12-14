@@ -285,3 +285,80 @@ func TestActionsDiagnosticAgeUsesReportedObservationInstant(t *testing.T) {
 		t.Fatalf("an impossible early-positive flag must still be rejected: %+v %v", got, err)
 	}
 }
+
+func TestActionsDiagnosticCancelsUndequeuedPermit(t *testing.T) {
+	f, scope, reader := diagnosticSetup(t)
+	// Activate admission without starting workers so the queue cannot drain.
+	f.e.startActionsDiagnostics()
+	defer f.e.stopActionsDiagnostics()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	result := make(chan error, 1)
+	go func() {
+		_, err := f.e.ObserveActionsDiagnostic(ctx, scope, 24, 10)
+		result <- err
+	}()
+	deadline := time.After(time.Second)
+	for len(f.e.actionsDiagnosticQueue) == 0 {
+		select {
+		case err := <-result:
+			t.Fatalf("diagnostic did not enter queue: %v", err)
+		case <-deadline:
+			t.Fatal("diagnostic queue did not become ready")
+		case <-time.After(time.Millisecond):
+		}
+	}
+	cancel()
+	select {
+	case err := <-result:
+		if err == nil {
+			t.Fatal("canceled call credited a result")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("queued caller did not return")
+	}
+	f.e.actionsDiagnosticMu.Lock()
+	current, pending := f.e.actionsDiagnosticCurrent, len(f.e.actionsDiagnosticQueue)
+	f.e.actionsDiagnosticMu.Unlock()
+	if current != nil || pending != 0 || reader.scans.Load() != 0 {
+		t.Fatal("cancellation stranded a permit or called the provider", pending)
+	}
+}
+
+func TestActionsDiagnosticCancellationRetainsDequeuedPermitUntilFinish(t *testing.T) {
+	f, _, _ := diagnosticSetup(t)
+	e := f.e
+	e.startActionsDiagnostics()
+	defer e.stopActionsDiagnostics()
+	request := &actionsDiagnosticRequest{result: make(chan actionsDiagnosticAnswer, 1)}
+	e.actionsDiagnosticCurrent = request
+	e.actionsDiagnosticQueue <- request
+	owned := <-e.actionsDiagnosticQueue
+	e.cancelQueuedActionsDiagnostic(request)
+	if e.actionsDiagnosticCurrent != owned {
+		t.Fatal("a caller released the worker-owned permit")
+	}
+	e.finishActionsDiagnostic(owned, actionsDiagnosticAnswer{})
+	if e.actionsDiagnosticCurrent != nil {
+		t.Fatal("worker completion did not release its permit")
+	}
+}
+
+func TestActionsDiagnosticYieldsToQueuedSourceRefresh(t *testing.T) {
+	f, scope, reader := diagnosticSetup(t)
+	receipt := refreshEnqueue(t, f, "queued-refresh-takes-priority", refreshRequest())
+	f.e.startActionsDiagnostics()
+	defer f.e.stopActionsDiagnostics()
+	if _, err := f.e.ObserveActionsDiagnostic(t.Context(), scope, 24, 10); err == nil {
+		t.Fatal("diagnostic took precedence over queued durable refresh")
+	} else {
+		var failure *core.Error
+		if !errors.As(err, &failure) || failure.Code != "actions_diagnostic_busy" {
+			t.Fatalf("wrong busy classification: %v", err)
+		}
+	}
+	worked, err := f.e.refreshNext(t.Context(), map[string]TargetReader{"test-capability": reader})
+	if err != nil || !worked || refreshRead(t, f, receipt.ID).State != "completed" || reader.scans.Load() != 0 {
+		t.Fatalf("queued refresh did not retain priority: worked=%v error=%v", worked, err)
+	}
+}

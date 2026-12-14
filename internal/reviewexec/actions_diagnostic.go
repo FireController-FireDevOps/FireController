@@ -101,6 +101,10 @@ func actionsDiagnosticUnavailable() error {
 func actionsDiagnosticBusy() error {
 	return core.Fail("actions_diagnostic_busy", "The bounded source workers or this project's source read are busy; no extra provider work was started.", 503)
 }
+
+// A durable refresh waiting for this project takes precedence over an optional read.
+const actionsDiagnosticRefreshPending = `SELECT EXISTS(SELECT 1 FROM review_source_refreshes WHERE project_id=? AND state IN ('queued','running'))`
+
 func (e *Engine) actionsBinding(ctx context.Context, scope core.Scope) (actionsDiagnosticBinding, bool, error) {
 	var b actionsDiagnosticBinding
 	var busy bool
@@ -124,7 +128,7 @@ func (e *Engine) actionsBinding(ctx context.Context, scope core.Scope) (actionsD
 		if err = tx.QueryRowContext(ctx, `SELECT github_repository_id,repository FROM projects WHERE id=?`, scope.ProjectID).Scan(&b.repositoryID, &b.repository); err != nil {
 			return err
 		}
-		return tx.QueryRowContext(ctx, sourceRefreshProjectBusy, scope.ProjectID).Scan(&busy)
+		return tx.QueryRowContext(ctx, actionsDiagnosticRefreshPending, scope.ProjectID).Scan(&busy)
 	})
 	if err == nil && (b.repositoryID <= 0 || !repository.MatchString(b.repository)) {
 		err = actionsDiagnosticUnavailable()
@@ -148,9 +152,12 @@ func (e *Engine) observeActionsRead(ctx context.Context, scope core.Scope, reque
 	started := time.Now().UTC()
 	ctx, cancel := context.WithTimeout(ctx, actionsDiagnosticBudget)
 	defer cancel()
-	binding, _, err := e.actionsBinding(ctx, scope)
+	binding, busy, err := e.actionsBinding(ctx, scope)
 	if err != nil {
 		return actionsDiagnosticAnswer{}, err
+	}
+	if busy {
+		return actionsDiagnosticAnswer{}, actionsDiagnosticBusy()
 	}
 	request.started, request.ctx, request.scope, request.binding, request.result = started, ctx, scope, binding, make(chan actionsDiagnosticAnswer, 1)
 	e.actionsDiagnosticMu.Lock()
@@ -167,6 +174,7 @@ func (e *Engine) observeActionsRead(ctx context.Context, scope core.Scope, reque
 	e.actionsDiagnosticMu.Unlock()
 	select {
 	case <-ctx.Done():
+		e.cancelQueuedActionsDiagnostic(request)
 		return actionsDiagnosticAnswer{}, actionsDiagnosticUnavailable()
 	case answer := <-request.result:
 		if answer.err != nil {
@@ -182,6 +190,22 @@ func (e *Engine) observeActionsRead(ctx context.Context, scope core.Scope, reque
 		return answer, nil
 	}
 }
+
+// Receiving the sole pending item transfers ownership. If a worker already
+// received it, the caller must not release that worker's permit.
+func (e *Engine) cancelQueuedActionsDiagnostic(request *actionsDiagnosticRequest) {
+	e.actionsDiagnosticMu.Lock()
+	defer e.actionsDiagnosticMu.Unlock()
+	if e.actionsDiagnosticCurrent != request {
+		return
+	}
+	select {
+	case <-e.actionsDiagnosticQueue:
+		e.actionsDiagnosticCurrent = nil
+	default:
+	}
+}
+
 func (e *Engine) startActionsDiagnostics() {
 	e.actionsDiagnosticMu.Lock()
 	defer e.actionsDiagnosticMu.Unlock()
