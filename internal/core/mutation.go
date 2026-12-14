@@ -370,6 +370,7 @@ func appendEvent(ctx context.Context, tx *sql.Tx, scope Scope, eventType, resour
 				target := Scope{ProjectID: scope.ProjectID, WorkerID: worker}
 				if eventType == "job.ready" || eventType == "message.sent" {
 					changes.topics[connectorNotificationTopic(target)] = struct{}{}
+					changes.topics[hostWakeTopic(scope.ProjectID)] = struct{}{}
 				}
 				if eventType == "job.ready" {
 					return result, nil

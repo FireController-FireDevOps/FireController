@@ -1,0 +1,225 @@
+package client
+
+import (
+	"bufio"
+	"context"
+	"errors"
+	"io"
+	"mime"
+	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// WakeLocationClaim identifies this bound worker's own Codex chat.
+type WakeLocationClaim struct {
+	Kind   string `json:"kind"`
+	Host   string `json:"host"`
+	Target string `json:"target"`
+}
+type WakeLocation struct {
+	WakeLocationClaim
+	WorkerID  string `json:"worker_id"`
+	Revision  int64  `json:"revision"`
+	ClaimedAt string `json:"claimed_at"`
+	HostWake  bool   `json:"host_wake"`
+}
+type WakeLocationReceipt struct {
+	ID       string `json:"id"`
+	Revision int64  `json:"revision"`
+	Outcome  string `json:"outcome"`
+}
+
+func wakeToken(value string, max int) bool {
+	if value == "" || len(value) > max {
+		return false
+	}
+	for _, r := range value {
+		if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || strings.ContainsRune("._-:", r)) {
+			return false
+		}
+	}
+	return true
+}
+
+func ValidateWakeLocationClaim(req WakeLocationClaim) error {
+	if req.Kind != "codex" || !wakeToken(req.Host, 253) || !wakeToken(req.Target, 200) || strings.HasPrefix(req.Target, "-") {
+		return mutationValidation()
+	}
+	return nil
+}
+func (c *Client) wakeLocationPath() []string {
+	return c.projectPath("workers", c.identity.WorkerID, "wake-location")
+}
+
+func (c *Client) OwnWakeLocation(ctx context.Context) (WakeLocation, error) {
+	var value WakeLocation
+	if err := c.requestBounded(ctx, http.MethodGet, c.wakeLocationPath(), nil, true, "", nil, 200, false, &value, 8<<10, decodeResponse); err != nil {
+		return WakeLocation{}, err
+	}
+	if value.WorkerID != c.identity.WorkerID || value.Revision < 0 || value.Kind == "codex" && ValidateWakeLocationClaim(value.WakeLocationClaim) != nil {
+		return WakeLocation{}, invalidResponse()
+	}
+	return value, nil
+}
+func (c *Client) ClaimOwnWakeLocation(ctx context.Context, key string, req WakeLocationClaim) (WakeLocationReceipt, error) {
+	var value WakeLocationReceipt
+	if !validMutationKey(key) || ValidateWakeLocationClaim(req) != nil {
+		return value, mutationValidation()
+	}
+	if err := c.mutate(ctx, http.MethodPut, c.wakeLocationPath(), key, req, 200, &value); err != nil {
+		return value, err
+	}
+	if value.ID != c.identity.WorkerID || value.Revision < 1 || value.Outcome != "updated" && value.Outcome != "unchanged" {
+		return WakeLocationReceipt{}, invalidResponse()
+	}
+	return value, nil
+}
+func (c *Client) ClearOwnWakeLocation(ctx context.Context, key string) (WakeLocationReceipt, error) {
+	var value WakeLocationReceipt
+	if !validMutationKey(key) {
+		return value, mutationValidation()
+	}
+	if err := c.mutate(ctx, http.MethodDelete, c.wakeLocationPath(), key, struct{}{}, 200, &value); err != nil {
+		return value, err
+	}
+	if value.ID != c.identity.WorkerID || value.Outcome != "cleared" && value.Outcome != "unchanged" {
+		return WakeLocationReceipt{}, invalidResponse()
+	}
+	return value, nil
+}
+
+type HostWakeClaim struct {
+	WorkerID        string `json:"worker_id"`
+	Kind            string `json:"kind"`
+	Target          string `json:"target"`
+	ClaimGeneration int64  `json:"claim_generation"`
+}
+type HostWakeAttentionItem struct {
+	HostWakeClaim
+	Sequence  int64  `json:"sequence"`
+	EventType string `json:"event_type"`
+}
+type HostWakeAttentionPage struct {
+	Items      []HostWakeAttentionItem `json:"items"`
+	NextCursor string                  `json:"next_cursor"`
+	HasMore    bool                    `json:"has_more"`
+}
+
+func (c *Client) validHostWakeClaim(host string, v HostWakeClaim) bool {
+	return v.ClaimGeneration > 0 && coreIDForHostWake(v.WorkerID) && ValidateWakeLocationClaim(WakeLocationClaim{v.Kind, host, v.Target}) == nil && !c.hasSensitive(&v)
+}
+
+func coreIDForHostWake(v string) bool {
+	return v != "" && len(v) <= 128 && !strings.ContainsAny(v, "/\\%?# \t\r\n")
+}
+
+func (c *Client) HostWakeHead(ctx context.Context, host string) (string, error) {
+	var page HostWakeAttentionPage
+	if !wakeToken(host, 253) {
+		return "", validation()
+	}
+	if err := c.requestBounded(ctx, http.MethodGet, c.projectPath("wake", "attention"), url.Values{"host": {host}, "limit": {"1"}}, true, "", nil, 200, false, &page, 8<<10, decodeResponse); err != nil {
+		return "", err
+	}
+	if page.Items == nil || len(page.Items) != 0 || page.HasMore || !validOpaqueCursor(page.NextCursor) || c.hasSensitive(&page) {
+		return "", invalidResponse()
+	}
+	return page.NextCursor, nil
+}
+func (c *Client) RevalidateHostWake(ctx context.Context, host, worker string, generation, sequence int64) (HostWakeClaim, error) {
+	var v HostWakeClaim
+	if !wakeToken(host, 253) || !coreIDForHostWake(worker) || generation < 1 || sequence <= generation {
+		return v, validation()
+	}
+	q := url.Values{"host": {host}, "generation": {strconv.FormatInt(generation, 10)}, "sequence": {strconv.FormatInt(sequence, 10)}}
+	if err := c.requestBounded(ctx, http.MethodGet, c.projectPath("wake", "claims", worker), q, true, "", nil, 200, false, &v, 8<<10, decodeResponse); err != nil {
+		return v, err
+	}
+	if v.WorkerID != worker || v.ClaimGeneration != generation || !c.validHostWakeClaim(host, v) {
+		return HostWakeClaim{}, invalidResponse()
+	}
+	return v, nil
+}
+
+// StreamHostWake reads one bounded transport of manager-only attention. The
+// caller persists only a cursor for which the callback's work is durable.
+func (c *Client) StreamHostWake(ctx context.Context, host, cursor string, deliver func(HostWakeAttentionPage) error) error {
+	if !wakeToken(host, 253) || !validOpaqueCursor(cursor) || deliver == nil {
+		return validation()
+	}
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	defer cancel()
+	u := *c.base
+	escaped := strings.TrimRight(u.EscapedPath(), "/")
+	for _, segment := range c.projectPath("wake", "attention", "stream") {
+		escaped += "/" + url.PathEscape(segment)
+	}
+	u.Path, _ = url.PathUnescape(escaped)
+	u.RawPath = escaped
+	u.RawQuery = url.Values{"host": {host}, "cursor": {cursor}, "limit": {"50"}}.Encode()
+	r, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
+	if err != nil {
+		return validation()
+	}
+	r.Header.Set("Accept", "text/event-stream")
+	r.Header.Set("X-FC-Instance", c.identity.InstanceID)
+	c.setBearerHeaders(r)
+	c.setScopeHeaders(r)
+	transport := c.transport.Clone()
+	defer transport.CloseIdleConnections()
+	httpClient := *c.http
+	httpClient.Timeout = 0
+	httpClient.Transport = transport
+	res, err := httpClient.Do(r)
+	if err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return messageWaitConnectionFailure("The host wake connection failed.")
+	}
+	defer res.Body.Close()
+	media, _, err := mime.ParseMediaType(res.Header.Get("Content-Type"))
+	if res.StatusCode != 200 {
+		body, e := io.ReadAll(io.LimitReader(res.Body, (64<<10)+1))
+		if e != nil || len(body) > 64<<10 || media != "application/json" {
+			return invalidResponse()
+		}
+		return c.messageWaitError(body, res.StatusCode)
+	}
+	if err != nil || media != "text/event-stream" || res.Header.Get("Content-Encoding") != "" {
+		return invalidResponse()
+	}
+	rd := messageWaitReader{reader: bufio.NewReader(res.Body)}
+	var sequence int64
+	for {
+		frame, e := rd.next()
+		if e != nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			if errors.Is(e, io.EOF) {
+				return messageWaitConnectionFailure("The host wake connection ended.")
+			}
+			return e
+		}
+		if frame.event == "error" && frame.id == "" {
+			return c.messageWaitError([]byte(frame.data), 0)
+		}
+		var p HostWakeAttentionPage
+		if frame.event != "host-wake" || decodeResponse([]byte(frame.data), &p) != nil || p.Items == nil || len(p.Items) > 50 || !validOpaqueCursor(p.NextCursor) || p.NextCursor != frame.id || p.HasMore && len(p.Items) == 0 || c.hasSensitive(&p) {
+			return invalidResponse()
+		}
+		for _, item := range p.Items {
+			if !c.validHostWakeClaim(host, item.HostWakeClaim) || item.Sequence <= sequence || item.Sequence <= item.ClaimGeneration || item.EventType != "message.sent" && item.EventType != "job.ready" {
+				return invalidResponse()
+			}
+			sequence = item.Sequence
+		}
+		if e = deliver(p); e != nil {
+			return e
+		}
+	}
+}

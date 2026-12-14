@@ -137,6 +137,21 @@ func (s *Store) authorizedProjectScope(r *http.Request, permission string) (Scop
 	return scope, nil
 }
 
+// WakeManagerScope authorizes only a native bearer on a current project.
+func (s *Store) WakeManagerScope(r *http.Request) (Scope, error) {
+	if len(r.Header.Values("X-FC-Browser-Session")) != 0 || r.PathValue("project_id") == "" {
+		return Scope{}, Fail("forbidden", "A project manager bearer is required for the Codex host feed.", 403)
+	}
+	scope, err := s.AdminScope(r)
+	if err != nil {
+		return Scope{}, err
+	}
+	if scope.BrowserSession() || scope.ProjectID != r.PathValue("project_id") {
+		return Scope{}, Fail("forbidden", "A project manager bearer is required for the Codex host feed.", 403)
+	}
+	return scope, nil
+}
+
 func (s *Store) AdminScope(r *http.Request) (Scope, error) {
 	scope, err := s.authenticate(r)
 	if err != nil {

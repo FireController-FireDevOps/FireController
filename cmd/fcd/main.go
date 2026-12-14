@@ -502,6 +502,7 @@ func newDaemonRoutes(ctx context.Context, store *core.Store, execution *reviewex
 	execution.Register(mux)
 	server.RegisterMessageStream(mux, store, ctx)
 	server.RegisterProjectStream(mux, store, ctx)
+	jobs.RegisterHostWakeStream(mux, store, ctx)
 	return mux
 }
 

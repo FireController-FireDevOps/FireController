@@ -69,6 +69,10 @@ func messageNotificationTopic(scope Scope, assignments, controller bool) message
 	return messageTopic{project: scope.ProjectID, worker: scope.WorkerID, feed: feed, controller: controller}
 }
 
+func hostWakeTopic(project string) messageTopic {
+	return messageTopic{project: project, feed: "events:codex-host"}
+}
+
 func connectorNotificationTopic(scope Scope) messageTopic {
 	return messageTopic{project: scope.ProjectID, worker: scope.WorkerID, feed: "internal:connector-attention"}
 }

@@ -61,6 +61,7 @@ type arguments struct {
 	checklist                  client.ReplaceChecklistRequest
 	primary                    client.ReplacePrimaryJobRequest
 	pause                      client.ReplaceWorkerPauseRequest
+	wakeLocation               client.WakeLocationClaim
 	reviewRoute                client.ReviewRouteRequest
 	reviewRouteDecision        client.ReviewRouteDecisionRequest
 	reviewRouteFix             client.ReviewRouteFixRequest
@@ -99,6 +100,7 @@ func connectorToolServer(stdioBinding profile.Binding, remote *remoteMCP, multiP
 	definitions = append(definitions, jobProgressDefinitions()...)
 	definitions = append(definitions, primaryJobDefinitions()...)
 	definitions = append(definitions, workerPauseDefinitions()...)
+	definitions = append(definitions, wakeLocationDefinitions()...)
 	definitions = append(definitions, noteDefinitions()...)
 	definitions = append(definitions, healthDefinitions()...)
 	definitions = append(definitions, projectMapDefinitions()...)
@@ -112,7 +114,7 @@ func connectorToolServer(stdioBinding profile.Binding, remote *remoteMCP, multiP
 	for _, tool := range definitions {
 		known[tool.name] = true
 		queueChange := queueChangeTool(tool.name)
-		write := healthWrite(tool.name) || queueChange || ownerManagementWrite(tool.name) || existingManagementWrite(tool.name) || tool.name == "review_operation_control" || adoptionWrite(tool.name) || tool.name == "review_rounds_configure" || tool.name == "review_queue_edit" || projectMapWrite(tool.name) || noteWrite(tool.name) || tool.name == "worker_pause_replace" || checkpointWrite(tool.name) || mutationTool(tool.name) || tool.name == "review_request" || tool.name == "review_source_refresh"
+		write := healthWrite(tool.name) || queueChange || ownerManagementWrite(tool.name) || existingManagementWrite(tool.name) || tool.name == "review_operation_control" || adoptionWrite(tool.name) || tool.name == "review_rounds_configure" || tool.name == "review_queue_edit" || projectMapWrite(tool.name) || noteWrite(tool.name) || tool.name == "worker_pause_replace" || wakeLocationWrite(tool.name) || checkpointWrite(tool.name) || mutationTool(tool.name) || tool.name == "review_request" || tool.name == "review_source_refresh"
 		remoteWrite := remote != nil && write
 		selectActor := tool.name != connectorProjectsTool && (multiWorker || remoteWrite)
 		if selectActor {
@@ -220,6 +222,8 @@ func connectorToolServer(stdioBinding profile.Binding, remote *remoteMCP, multiP
 				args, err = healthArguments(tool.name, raw)
 			} else if workerPauseTool(tool.name) {
 				args, err = workerPauseArguments(tool.name, raw)
+			} else if wakeLocationTool(tool.name) {
+				args, err = wakeLocationArguments(tool.name, raw)
 			} else {
 				args, err = parseArguments(tool.name, raw)
 			}
@@ -397,6 +401,12 @@ func connectorToolServer(stdioBinding profile.Binding, remote *remoteMCP, multiP
 				value, err = service.RecordReviewFix(ctx, args.key, args.id, args.reviewFix)
 			case "review_source_finalize":
 				value, err = service.FinalizeReviewSource(ctx, args.key, args.id, args.reviewFinalize)
+			case "worker_wake_location_read":
+				value, err = service.OwnWakeLocation(ctx)
+			case "worker_wake_location_claim":
+				value, err = service.ClaimOwnWakeLocation(ctx, args.key, args.wakeLocation)
+			case "worker_wake_location_clear":
+				value, err = service.ClearOwnWakeLocation(ctx, args.key)
 			case "worker_pause_read":
 				value, err = service.WorkerPause(ctx)
 			case "worker_pause_replace":
