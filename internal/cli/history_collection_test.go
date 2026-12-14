@@ -283,6 +283,9 @@ func TestHistoryCollectionCLIRealCollectionCompactPagesAndPrivateExport(t *testi
 			if code == 0 || out != "" || !strings.Contains(stderr, "export_exists") || !bytes.Equal(data, after) {
 				t.Fatal("export followed/replaced symlink")
 			}
+			if target, err := os.Readlink(link); err != nil || target != output {
+				t.Fatalf("export changed the existing symlink: target=%q, err=%v", target, err)
+			}
 		}
 	}
 	if h.p.calls.Load() != calls {
