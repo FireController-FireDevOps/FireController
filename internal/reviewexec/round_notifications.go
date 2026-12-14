@@ -44,18 +44,33 @@ func notifyRoundChange(ctx context.Context, tx *sql.Tx, scope core.Scope, pull i
 		// The explicit closure is gone, but an occupied lane still has
 		// no new slot to announce. Only retire the old notice.
 	default:
-		return nil
+		// Occupancy may have fallen since a stop notice was sent. An
+		// increase can now leave both revisions open without a new notice.
+		if !canStart(after.RoundControl) || before.MaximumUnbounded || (!after.MaximumUnbounded && after.Maximum <= before.Maximum) {
+			return nil
+		}
 	}
 	var available bool
 	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM metadata WHERE key='schema:inbox_attention')`).Scan(&available); err != nil || !available {
 		return err
 	}
+	// Retire the previous subject regardless of who received it. The
+	// retained message stays intact and any replacement goes to the
+	// current recipient in this same transaction.
+	if _, err := tx.ExecContext(ctx, `UPDATE inbox_attention SET inactive=1
+		WHERE project_id=? AND pull_number=? AND kind=? AND lane=? AND inactive=0`,
+		scope.ProjectID, pull, inbox.AttentionRounds, channel); err != nil {
+		return err
+	}
+	if body == "" {
+		return nil
+	}
 	recipient, err := reviews.FollowerNoticeRecipient(ctx, tx, scope.ProjectID, pull, false)
 	if err != nil || recipient == "" {
 		return err
 	}
-	if body == "" || recipient == scope.WorkerID {
-		return inbox.SupersedeRoundAttention(ctx, tx, scope.ProjectID, recipient, pull, channel)
+	if recipient == scope.WorkerID {
+		return nil
 	}
 	body += fmt.Sprintf(" Read the current state with `reviews rounds read --pr %d --channel %s`.", pull, channel)
 	key := fmt.Sprintf("review-rounds:%d:%s:%d", pull, channel, after.Revision)

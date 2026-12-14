@@ -637,3 +637,69 @@ func TestRoundGrantRestoresAttentionWhenOccupancyHadFilledLimit(t *testing.T) {
 		t.Fatalf("attention publication disturbed occupying request: %s", got.State)
 	}
 }
+
+func TestRoundGrantRetiresObsoleteAttentionAcrossRecipients(t *testing.T) {
+	for _, changeFollower := range []bool{false, true} {
+		name := "release before silent grant"
+		if changeFollower {
+			name = "replacement goes to latest follower"
+		}
+		t.Run(name, func(t *testing.T) {
+			f := roundFixture(t)
+			ctx := t.Context()
+			if err := inbox.EnsureSchema(ctx, f.store); err != nil {
+				t.Fatal(err)
+			}
+			follow := func(worker string) {
+				t.Helper()
+				roundHook(t, f, func(ctx context.Context, tx *sql.Tx) error {
+					if _, err := tx.ExecContext(ctx, `INSERT INTO workers(project_id,id,name) VALUES(?,?,?)`, attemptProject, worker, worker); err != nil {
+						return err
+					}
+					return reviews.AutoFollow(ctx, tx, core.Scope{ProjectID: attemptProject, WorkerID: worker}, 2)
+				})
+			}
+			const first, second = "round-first", "round-second"
+			follow(first)
+			roundGrant(t, f, 2, "cli", 0, 0, 2, "initial")
+			receipt := f.enqueue(t, attemptProject, "occupying-work", "cli", 2, 1)
+			roundBind(t, f, receipt.ID)
+			a := f.start(t, attemptProject, receipt)
+			count := func(worker string, inactive int) int {
+				t.Helper()
+				var n int
+				err := f.store.DB().QueryRowContext(ctx, `SELECT count(*) FROM inbox_attention a
+					JOIN inbox_messages m ON m.project_id=a.project_id AND m.id=a.message_id
+					WHERE a.project_id=? AND a.pull_number=2 AND a.kind='rounds' AND a.lane='cli'
+					AND m.recipient_worker_id=? AND a.inactive=?`, attemptProject, worker, inactive).Scan(&n)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return n
+			}
+			roundGrant(t, f, 2, "cli", 1, 0, 1, "lower")
+			if count(first, 0) != 1 {
+				t.Fatal("expected original stop notice")
+			}
+			if changeFollower {
+				follow(second)
+			} else if _, err := f.e.Advance(ctx, attemptProject, a.ID, a.Revision, "failed", "local_failure", ""); err != nil {
+				t.Fatal(err)
+			}
+			roundGrant(t, f, 2, "cli", 2, 0, 2, "restore")
+			if count(first, 0) != 0 || count(first, 1) != 1 {
+				t.Fatal("original stop notice should be retained but inactive")
+			}
+			if n := count(second, 0); changeFollower != (n == 1) {
+				t.Fatalf("replacement count for the latest follower: %d", n)
+			}
+			wantTotal := 1
+			if changeFollower {
+				wantTotal = 2
+			}
+			if n := attemptCount(t, f.store, `SELECT count(*) FROM inbox_attention WHERE pull_number=2 AND lane='cli' AND kind='rounds'`); n != wantTotal {
+				t.Fatalf("notice history count %d, want %d", n, wantTotal)
+			}
+		})
+	}
+}
