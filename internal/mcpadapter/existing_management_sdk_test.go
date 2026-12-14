@@ -36,6 +36,9 @@ func managementWireCases(t *testing.T) []managementWireCase {
 	apply := func(doc json.RawMessage) map[string]any {
 		return map[string]any{"document": doc, "preview_sha256": hash, "idempotency_key": "chosen"}
 	}
+	id := "history_collection_" + strings.Repeat("b", 32)
+	page := "history_page_" + strings.Repeat("c", 32)
+	change := map[string]any{"collection_id": id, "expected_revision": 2, "idempotency_key": "chosen"}
 	return []managementWireCase{
 		{"presentation_replace", "PUT", "presentation", map[string]any{"document": raw(map[string]any{"expected_revision": 0, "presentation": map[string]string{"name": "Selected project"}}), "idempotency_key": "chosen"}, true},
 		{"presentation_history", "GET", "presentation/history", map[string]any{}, false}, {"presentation_revision_read", "GET", "presentation/history/1", map[string]any{"revision": 1}, false},
@@ -43,6 +46,12 @@ func managementWireCases(t *testing.T) []managementWireCase {
 		{"publication_preview", "POST", "publication/preview", preview(pub), false}, {"publication_apply", "PUT", "publication", apply(pub), true}, {"publication_unpublish", "POST", "publication/unpublish", map[string]any{"expected_revision": 0, "idempotency_key": "chosen"}, true},
 		{"review_import_preview", "POST", "reviews/import/preview", preview(imported), false}, {"review_import_apply", "POST", "reviews/import/apply", apply(imported), true},
 		{"review_transfer_preview", "POST", "reviews/transfer/preview", preview(transferred), false}, {"review_transfer_apply", "POST", "reviews/transfer/apply", apply(transferred), true},
+		{"history_collection_enqueue", "POST", "history/collections", map[string]any{"pull_numbers": []int{2}, "idempotency_key": "chosen"}, true},
+		{"history_collection_read", "GET", "history/collections/" + id, map[string]any{"collection_id": id}, false},
+		{"history_collection_resume", "POST", "history/collections/" + id + "/resume", change, true},
+		{"history_collection_cancel", "POST", "history/collections/" + id + "/cancel", change, true},
+		{"history_collection_pages", "GET", "history/collections/" + id + "/pages", map[string]any{"collection_id": id}, false},
+		{"history_collection_capture_read", "GET", "history/collections/" + id + "/pages/" + page, map[string]any{"collection_id": id, "page_id": page}, false},
 	}
 }
 func TestExistingManagementOfficialSDKBoundTransportAndPermissionRefusal(t *testing.T) {

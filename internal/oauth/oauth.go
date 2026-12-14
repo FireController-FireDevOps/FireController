@@ -530,16 +530,23 @@ func (s *Server) describe(w http.ResponseWriter, r *http.Request) {
 	if failure != nil {
 		// A redirectable OAuth error still requires a current browser sign-in,
 		// but it does not need the project and worker roster.
-		if _, err := s.store.OAuthConsentApprover(r, nil); err != nil {
+		login, err := s.store.CurrentBrowserLogin(r)
+		if err != nil {
 			core.WriteError(w, err)
 			return
 		}
+		approver, err := s.store.OAuthConsentApprover(r.Context(), login, nil)
+		if err != nil {
+			core.WriteError(w, err)
+			return
+		}
+		view["consent_context"] = s.store.OAuthConsentContext(approver, r.URL.RawQuery)
 		view["error_redirect"] = s.redirectWith(req, url.Values{"error": {failure.code}, "error_description": {failure.about}})
 		core.WriteJSON(w, 200, view)
 		return
 	}
 
-	_, projects, err := s.store.OAuthConsentProjects(r)
+	approver, projects, err := s.store.OAuthConsentProjects(r)
 	if err != nil {
 		core.WriteError(w, err)
 		return
@@ -548,6 +555,7 @@ func (s *Server) describe(w http.ResponseWriter, r *http.Request) {
 		projects = []core.OAuthProject{}
 	}
 	view["projects"] = projects
+	view["consent_context"] = s.store.OAuthConsentContext(approver, r.URL.RawQuery)
 	core.WriteJSON(w, 200, view)
 }
 
@@ -560,6 +568,7 @@ func (s *Server) decide(w http.ResponseWriter, r *http.Request) {
 	}
 	var body struct {
 		Request   string `json:"request"`
+		Context   string `json:"consent_context"`
 		Decision  string `json:"decision"`
 		Selection []struct {
 			ProjectID           string   `json:"project_id"`
@@ -584,7 +593,8 @@ func (s *Server) decide(w http.ResponseWriter, r *http.Request) {
 	}
 	// The sign-in must be current for either answer, so a cross-site page
 	// cannot use this endpoint to bounce a person through a denial.
-	if _, err := s.store.OAuthConsentApprover(r, nil); err != nil {
+	login, err := s.store.OAuthConsentLogin(r, body.Request, body.Context)
+	if err != nil {
 		core.WriteError(w, err)
 		return
 	}
@@ -609,7 +619,7 @@ func (s *Server) decide(w http.ResponseWriter, r *http.Request) {
 		}
 		selections = append(selections, core.OAuthSelection{ProjectID: choice.ProjectID, WorkerID: choice.WorkerID, AdditionalWorkerIDs: choice.AdditionalWorkerIDs, Write: choice.Access == "write"})
 	}
-	approver, err := s.store.OAuthConsentApprover(r, selections)
+	approver, err := s.store.OAuthConsentApprover(r.Context(), login, selections)
 	if err != nil {
 		core.WriteError(w, err)
 		return
@@ -931,12 +941,12 @@ func (s *Server) apps(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) consentWorkerOptions(w http.ResponseWriter, r *http.Request) {
-	query, err := core.QueryKeys(r, "validation_failed", "request", "cursor")
+	query, err := core.QueryKeys(r, "validation_failed", "request", "cursor", "consent_context")
 	if err != nil {
 		core.WriteError(w, err)
 		return
 	}
-	if len(query["request"]) != 1 || len(query["cursor"]) > 1 {
+	if len(query["request"]) != 1 || len(query["cursor"]) > 1 || len(query["consent_context"]) > 1 {
 		core.WriteError(w, core.Fail("validation_failed", "Provide one authorization request and at most one worker cursor.", 400))
 		return
 	}
@@ -949,7 +959,12 @@ func (s *Server) consentWorkerOptions(w http.ResponseWriter, r *http.Request) {
 		core.WriteError(w, failure.consentError())
 		return
 	}
-	s.writeWorkerOptions(w, r, "", query.Get("cursor"))
+	page, err := s.store.OAuthConsentWorkerOptions(r, r.PathValue("project_id"), query.Get("cursor"), query.Get("request"), query.Get("consent_context"))
+	if err != nil {
+		core.WriteError(w, err)
+		return
+	}
+	core.WriteJSON(w, 200, page)
 }
 
 func (s *Server) appWorkerOptions(w http.ResponseWriter, r *http.Request) {

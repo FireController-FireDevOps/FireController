@@ -46,6 +46,7 @@ type options struct {
 }
 
 type invocation struct {
+	history                *historyInvocation
 	ownerManagement        *ownerManagementInvocation
 	includeRetired         bool
 	ciWatch                *ciWatchInvocation
@@ -103,6 +104,14 @@ func RunContext(ctx context.Context, args []string, env map[string]string, stdou
 			action = "Use fc reviews " + call.subcommand + " --help."
 		}
 		return report(stderr, ExitUsage, "invalid_arguments", "The command or its arguments are not supported.", action)
+	}
+	if call.history != nil && call.history.operation == "export-page" {
+		if err := ctx.Err(); err != nil {
+			return report(stderr, ExitCancelled, "cancelled", "The command was cancelled before preparing the export.", "No service operation was sent; retry when cancellation is no longer requested.")
+		}
+		if err := prepareHistoryExport(call.history); err != nil {
+			return reportClientError(stderr, err, ctx)
+		}
 	}
 	if call.ownerManagement != nil {
 		if err := prepareOwnerManagement(ctx, call.ownerManagement); err != nil {
@@ -197,34 +206,16 @@ func RunContext(ctx context.Context, args []string, env map[string]string, stdou
 	if err := ctx.Err(); err != nil {
 		return report(stderr, ExitCancelled, "cancelled", "The command was cancelled before connecting.", "No service operation was sent; retry when cancellation is no longer requested.")
 	}
-	timeout := serviceTimeout
-	if call.ciWatch != nil {
-		timeout = client.ReviewOperationBudget(call.ciWatch.seconds) + 2*serviceTimeout
-	}
-	if call.command == "inbox" && call.subcommand == "wait" {
-		timeout = client.MessageWaitBudget(call.waitSeconds)
-	}
-	if call.mutation != nil && (call.mutation.operation == "reviews source-refresh" || call.mutation.operation == "reviews publish" || call.mutation.operation == "reviews publication-recover") {
-		timeout = client.SourceRefreshBudget(call.mutation.reviewSourceWait)
-	}
-	if call.mutation != nil && call.mutation.operation == "reviews request" {
-		timeout = client.ReviewOperationBudget(call.mutation.reviewSourceWait)
-	}
-	if call.command == "reviews" && call.subcommand == "operation" {
-		timeout = client.ReviewOperationBudget(call.waitSeconds)
-	}
-	if call.reviewRun != nil {
-		timeout = client.ReviewOperationBudget(call.reviewRun.waitSeconds)
-	}
-	// Identity recovery gets up to ten seconds; operations keep their own limits.
-	timeout = max(timeout, 3*serviceTimeout)
-	requestCtx, cancel := context.WithTimeout(ctx, timeout)
+	requestCtx, cancel := serviceRequestContext(ctx, call)
 	defer cancel()
 	service, err := client.New(requestCtx, binding)
 	if err != nil {
 		return reportClientError(stderr, err, ctx)
 	}
 	defer service.Close()
+	if call.history != nil {
+		return executeHistory(requestCtx, ctx, service, call.history, stdout, stderr)
+	}
 	if call.reviewRun != nil {
 		return executeReviewRun(requestCtx, ctx, service, call.reviewRun, stdout, stderr)
 	}
@@ -380,6 +371,41 @@ func RunContext(ctx context.Context, args []string, env map[string]string, stdou
 	return emit(stdout, stderr, value)
 }
 
+func serviceRequestContext(ctx context.Context, call invocation) (context.Context, context.CancelFunc) {
+	timeout := serviceTimeout
+	if call.ciWatch != nil {
+		timeout = client.ReviewOperationBudget(call.ciWatch.seconds) + 2*serviceTimeout
+	}
+	if call.command == "inbox" && call.subcommand == "wait" {
+		timeout = client.MessageWaitBudget(call.waitSeconds)
+	}
+	if call.mutation != nil && (call.mutation.operation == "reviews source-refresh" || call.mutation.operation == "reviews publish" || call.mutation.operation == "reviews publication-recover") {
+		timeout = client.SourceRefreshBudget(call.mutation.reviewSourceWait)
+	}
+	if call.mutation != nil && call.mutation.operation == "reviews request" {
+		timeout = client.ReviewOperationBudget(call.mutation.reviewSourceWait)
+	}
+	if call.command == "reviews" && call.subcommand == "operation" {
+		timeout = client.ReviewOperationBudget(call.waitSeconds)
+	}
+	if call.reviewRun != nil {
+		timeout = client.ReviewOperationBudget(call.reviewRun.waitSeconds)
+	}
+	if call.history != nil && (call.subcommand == "collect" || call.subcommand == "collection") {
+		budget := client.HistoryCollectionBudget
+		if call.subcommand == "collect" {
+			budget = client.HistoryCollectionEnqueueBudget
+		}
+		timeout = budget(call.history.waitSeconds) + 2*serviceTimeout
+	}
+	if call.history != nil && call.history.operation == "export-page" {
+		timeout = client.HistoryCaptureCommandBudget()
+	}
+	// Identity recovery gets up to ten seconds; operations keep their own limits.
+	timeout = max(timeout, 3*serviceTimeout)
+	return context.WithTimeout(ctx, timeout)
+}
+
 func parseInvocation(args []string) (invocation, bool) {
 	var call invocation
 	remaining := make([]string, 0, len(args))
@@ -444,11 +470,16 @@ func parseInvocation(args []string) (invocation, bool) {
 		call.setup, ok = parseProfileSetup(call.subcommand, remaining[2:])
 		return call, ok && (!call.hasProfile || validSetupText(call.profile)) && (!call.hasProfilesFile || validSetupText(call.profilesFile))
 	}
-	if call.command != "workers" && call.command != "jobs" && call.command != "inbox" && call.command != "reviews" && call.command != "notes" && call.command != "map" && call.command != "presentation" && call.command != "health" && call.command != "publication" && call.command != "credentials" || len(remaining) < 2 {
+	if call.command != "workers" && call.command != "jobs" && call.command != "inbox" && call.command != "reviews" && call.command != "notes" && call.command != "map" && call.command != "presentation" && call.command != "health" && call.command != "publication" && call.command != "credentials" && call.command != "history" || len(remaining) < 2 {
 		return call, false
 	}
 	call.subcommand = remaining[1]
 	operationArgs := remaining[2:]
+	if call.command == "history" {
+		var ok bool
+		call.history, ok = parseHistory(call.subcommand, operationArgs)
+		return call, ok
+	}
 	if ownerManagementOperation(call.command + " " + call.subcommand) {
 		if len(operationArgs) == 1 && operationArgs[0] == "--help" {
 			call.operationHelp = call.command + " " + call.subcommand

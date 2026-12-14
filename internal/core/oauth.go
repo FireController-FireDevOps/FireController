@@ -252,7 +252,7 @@ type OAuthSelection struct {
 // OAuthApprover is the browser sign-in that consented. It retains only the
 // credential digest, so issuance can recheck current authority.
 type OAuthApprover struct {
-	principal, credentialHash string
+	principal, credentialHash, sessionID string
 }
 
 func (a OAuthApprover) scope(s *Store, project string) Scope {
@@ -283,7 +283,29 @@ func oauthConsentProjectIDs(claims browserSessionClaims) ([]string, error) {
 }
 
 func browserOAuthApprover(login BrowserLogin) OAuthApprover {
-	return OAuthApprover{principal: login.scope.PrincipalID, credentialHash: login.claims.CredentialHash}
+	return OAuthApprover{principal: login.scope.PrincipalID, credentialHash: login.claims.CredentialHash, sessionID: login.claims.SessionID}
+}
+
+// OAuthConsentContext is a confirmation witness, not authentication. It
+// contains no raw login fields and is checked only after normal authentication.
+func (s *Store) OAuthConsentContext(approver OAuthApprover, request string) string {
+	mac := hmac.New(sha256.New, s.signingKey)
+	fields, _ := json.Marshal([]string{"browser-oauth-consent/v1", s.instanceID,
+		approver.principal, approver.credentialHash, approver.sessionID, request})
+	_, _ = mac.Write(fields)
+	return base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
+}
+
+func (s *Store) OAuthConsentLogin(r *http.Request, request, expected string) (BrowserLogin, error) {
+	login, err := s.CurrentBrowserLogin(r)
+	if err != nil {
+		return BrowserLogin{}, err
+	}
+	current := s.OAuthConsentContext(browserOAuthApprover(login), request)
+	if len(expected) != len(current) || !hmac.Equal([]byte(expected), []byte(current)) {
+		return BrowserLogin{}, Fail("oauth_consent_changed", "Your sign-in or connection request changed. Reload and review the request before deciding.", 409)
+	}
+	return login, nil
 }
 
 const oauthConsentWorkers = "oauth-consent-workers/v1"
@@ -329,14 +351,10 @@ func (s *Store) oauthManagedProjects(r *http.Request) (OAuthApprover, []OAuthPro
 	return approver, projects, nil
 }
 
-// OAuthConsentApprover authenticates the browser and, for approval, checks
+// OAuthConsentApprover uses the already verified browser login and checks
 // exact selected active workers in the authorized project snapshot. The option
 // page is deliberately not the set of permitted choices.
-func (s *Store) OAuthConsentApprover(r *http.Request, selections []OAuthSelection) (OAuthApprover, error) {
-	login, err := s.CurrentBrowserLogin(r)
-	if err != nil {
-		return OAuthApprover{}, err
-	}
+func (s *Store) OAuthConsentApprover(ctx context.Context, login BrowserLogin, selections []OAuthSelection) (OAuthApprover, error) {
 	approver := browserOAuthApprover(login)
 	if selections == nil {
 		return approver, nil
@@ -349,7 +367,7 @@ func (s *Store) OAuthConsentApprover(r *http.Request, selections []OAuthSelectio
 	if len(selections) == 0 || len(selections) > MaxConnectorProjects {
 		return OAuthApprover{}, invalid
 	}
-	err = s.Read(r.Context(), login.scope, func(ctx context.Context, tx *sql.Tx) error {
+	err = s.Read(ctx, login.scope, func(ctx context.Context, tx *sql.Tx) error {
 		seen := map[string]bool{}
 		for _, selection := range selections {
 			id := selection.ProjectID
@@ -1037,6 +1055,18 @@ func (s *Store) OAuthWorkerOptions(r *http.Request, appID, project, cursor strin
 	if err != nil {
 		return OAuthWorkersPage{}, err
 	}
+	return s.oauthWorkerOptions(r.Context(), login, appID, project, cursor)
+}
+
+func (s *Store) OAuthConsentWorkerOptions(r *http.Request, project, cursor, request, expected string) (OAuthWorkersPage, error) {
+	login, err := s.OAuthConsentLogin(r, request, expected)
+	if err != nil {
+		return OAuthWorkersPage{}, err
+	}
+	return s.oauthWorkerOptions(r.Context(), login, "", project, cursor)
+}
+
+func (s *Store) oauthWorkerOptions(ctx context.Context, login BrowserLogin, appID, project, cursor string) (OAuthWorkersPage, error) {
 	approver := browserOAuthApprover(login)
 	purpose := oauthConsentWorkers
 	if appID != "" {
@@ -1051,7 +1081,7 @@ func (s *Store) OAuthWorkerOptions(r *http.Request, appID, project, cursor strin
 		return OAuthWorkersPage{}, CursorMismatch()
 	}
 	var out OAuthWorkersPage
-	err = s.Read(r.Context(), login.scope, func(ctx context.Context, tx *sql.Tx) error {
+	err = s.Read(ctx, login.scope, func(ctx context.Context, tx *sql.Tx) error {
 		if appID == "" {
 			candidates, err := oauthConsentProjectIDs(login.claims)
 			if err != nil {
@@ -1113,6 +1143,31 @@ type OAuthAppsPage struct {
 func oauthAppLiveSQL(param string) string {
 	return `(g.refresh_expires_at>` + param + ` OR EXISTS(
 		SELECT 1 FROM oauth_access_tokens a WHERE a.grant_id=g.id AND a.expires_at>` + param + `))`
+}
+
+// RetainedProjectWriterCredential checks the credential portion of a retained
+// work binding. The caller must also check the bound worker in this transaction.
+// OAuth token rotation preserves the credential while either family stays live.
+func RetainedProjectWriterCredential(ctx context.Context, tx *sql.Tx, scope Scope) (bool, error) {
+	installed, err := OAuthSchemaInstalled(ctx, tx)
+	if err != nil {
+		return false, err
+	}
+	const query = `SELECT EXISTS(SELECT 1 FROM credentials c
+		LEFT JOIN connector_credentials b ON b.credential_id=c.id
+		WHERE c.principal_id=?1 AND c.revoked=0
+		AND (b.credential_id IS NULL OR (c.is_admin=0 AND b.project_id=?2 AND b.worker_id IN (?3,'*')))
+		AND (c.is_admin=1 OR EXISTS(SELECT 1 FROM grants g WHERE g.credential_id=c.id AND g.project_id=?2 AND g.can_read=1 AND g.can_write=1))
+		AND NOT EXISTS(SELECT 1 FROM project_archives WHERE project_id=?2)`
+	args := []any{scope.PrincipalID, scope.ProjectID, scope.WorkerID}
+	oauth := ""
+	if installed {
+		oauth = ` AND NOT EXISTS(SELECT 1 FROM oauth_grants g WHERE g.credential_id=c.id AND (g.revoked<>0 OR NOT ` + oauthAppLiveSQL("?4") + `))`
+		args = append(args, ReceiptTimestamp(time.Now()))
+	}
+	var allowed bool
+	err = tx.QueryRowContext(ctx, query+oauth+`)`, args...).Scan(&allowed)
+	return allowed, err
 }
 
 // ListOAuthApps pages active visible grants and checks each complete retained

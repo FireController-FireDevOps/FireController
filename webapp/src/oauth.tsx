@@ -17,6 +17,7 @@ type ConsentView = {
   redirect_host: string;
   projects?: ConsentProject[];
   error_redirect?: string;
+  consent_context: string;
 };
 type ConnectedApp = {
   id: string;
@@ -187,7 +188,7 @@ export function OAuthConsent() {
   const limits = consentSelectionLimits(selected);
   const ready = limits.ready;
 
-  const consentUnauthorized = (problem: PageError) => {
+  const resetConsent = (problem: PageError) => {
     consentOwner.invalidate();
     setView(undefined);
     setChoices(new Map());
@@ -206,6 +207,7 @@ export function OAuthConsent() {
         method: 'POST',
         body: JSON.stringify({
           request: query,
+          consent_context: view.consent_context,
           decision,
           projects:
             decision === 'approve'
@@ -224,8 +226,8 @@ export function OAuthConsent() {
     } catch (error) {
       if (!consentOwner.owns(owner)) return;
       const problem = error as PageError;
-      if (problem.status === 401) {
-        consentUnauthorized(problem);
+      if (problem.status === 401 || problem.code === 'oauth_consent_changed') {
+        resetConsent(problem);
         return;
       }
       setFailure(problem);
@@ -244,7 +246,7 @@ export function OAuthConsent() {
   if (failure?.status === 401) {
     return <Shell><SignInFirst retry={retryConsentRead} /></Shell>;
   }
-  const retryableRead = failure && (failure.status === 0 || failure.status >= 500 ||
+  const retryableRead = failure && (failure.code === 'oauth_consent_changed' || failure.status === 0 || failure.status >= 500 ||
     (failure.status >= 200 && failure.status < 300));
   return (
     <Shell>
@@ -302,9 +304,10 @@ export function OAuthConsent() {
                           workers={project.workers}
                           cursor={project.worker_cursor}
                           loadPage={(cursor) => call<WorkerOptionsPage>(
-                            `/api/v1/oauth/authorization/projects/${encodeURIComponent(project.id)}/workers?${new URLSearchParams({ request: query, cursor })}`,
+                            `/api/v1/oauth/authorization/projects/${encodeURIComponent(project.id)}/workers?${new URLSearchParams({ request: query, cursor, consent_context: view.consent_context })}`,
                           )}
-                          onUnauthorized={consentUnauthorized}
+                          onUnauthorized={resetConsent}
+                          onConsentChanged={resetConsent}
                           all={choice.all}
                           chosen={choice.workers}
                           disabled={!choice.selected}
@@ -365,6 +368,7 @@ function WorkerPicker({
   cursor,
   loadPage,
   onUnauthorized,
+  onConsentChanged,
   all,
   chosen,
   disabled,
@@ -376,6 +380,7 @@ function WorkerPicker({
   cursor?: string;
   loadPage: (cursor: string) => Promise<WorkerOptionsPage>;
   onUnauthorized?: (error: PageError) => void;
+  onConsentChanged?: (error: PageError) => void;
   all: boolean;
   chosen: string[];
   disabled?: boolean;
@@ -413,6 +418,8 @@ function WorkerPicker({
       if (!pageOwner.owns(owner)) return;
       if (error instanceof PageError && error.status === 401 && onUnauthorized) {
         onUnauthorized(error);
+      } else if (error instanceof PageError && error.code === 'oauth_consent_changed' && onConsentChanged) {
+        onConsentChanged(error);
       } else {
         setPageError((error as Error).message);
       }

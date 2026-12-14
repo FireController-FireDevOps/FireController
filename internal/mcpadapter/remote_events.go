@@ -68,7 +68,7 @@ var (
 
 var attentionEventDefinition = map[string]any{
 	"name":        attentionEvent,
-	"description": "New FireController inbox messages, including Controller notices, for one of this connector's workers. A burst arrives as one event. Read ordinary messages with inbox_list and jobs with jobs_assigned. Controller notices require the opt-in native inbox view. Pass the event's project only if the tool requires project, and pass worker_id as as_worker if the tool accepts it.",
+	"description": "New FireController inbox messages (including Controller notices), or assigned jobs becoming ready to start, for one of this connector's workers. A burst arrives as one event. Read ordinary messages with inbox_list and jobs with jobs_assigned. Controller notices require the opt-in native inbox view. Pass the event's project only if the tool requires project, and pass worker_id as as_worker if the tool accepts it.",
 	"delivery":    []string{"webhook"},
 	"inputSchema": map[string]any{
 		"type": "object",
@@ -594,6 +594,12 @@ func (d *eventDispatcher) run(ctx context.Context, key core.ConnectorEventKey) {
 			burst, lastDelivery = eventBurstClock{}, deliveredAt
 			continue
 		}
+		// Reacquire before the durable read: an event committed before
+		// acquisition is in this read, and later commits can signal the watch.
+		if retryWatch {
+			watch.acquire(sub, d.store.WatchConnectorWorker)
+			retryWatch = false
+		}
 		items, head, latest, paused, err := d.store.ConnectorWorkerAttentionWithLatest(ctx, sub, eventPageLimit)
 		if errors.Is(err, core.ErrConnectorEventCreationGone) {
 			return
@@ -613,10 +619,6 @@ func (d *eventDispatcher) run(ctx context.Context, key core.ConnectorEventKey) {
 				return
 			}
 			continue
-		}
-		if retryWatch {
-			watch.acquire(sub, d.store.WatchConnectorWorker)
-			retryWatch = false
 		}
 		pending, _ := pendingEventPage(items, sub.WorkerID)
 		if len(pending) == 0 {

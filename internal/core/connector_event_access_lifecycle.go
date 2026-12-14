@@ -87,6 +87,6 @@ func RetireWorkerEventSubscriptions(ctx context.Context, tx *sql.Tx, project, wo
 
 func hintRetiredConnectorEventWorker(ctx context.Context, tx *sql.Tx, scope Scope) {
 	if changes, ok := ctx.Value(eventChangesKey{}).(*eventChanges); ok && changes != nil && changes.tx == tx {
-		changes.topics[messageNotificationTopic(scope, true, true)] = struct{}{}
+		changes.topics[connectorNotificationTopic(scope)] = struct{}{}
 	}
 }
