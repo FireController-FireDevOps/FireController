@@ -12,6 +12,10 @@ import (
 
 type twoWorkflowCI struct{ aRerun, bRed bool }
 
+func (twoWorkflowCI) BranchRepository(ctx context.Context, repository string) (reviewprovider.Repository, error) {
+	return (&branchFixture{}).BranchRepository(ctx, repository)
+}
+
 func (twoWorkflowCI) BranchHead(context.Context, string, string) (string, error) {
 	return strings.Repeat("a", 40), nil
 }
