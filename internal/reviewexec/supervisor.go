@@ -935,7 +935,7 @@ func (e *Engine) processPendingBatch(ctx context.Context, drivers map[string]Dri
 			}
 			if errors.As(err, &refusal) && refusal.Code == "review_held" {
 				reason := preparationReason(err)
-				if reason == "source_obligations_pending" || reason == "repository_changed" ||
+				if reason == "routed_findings_pending" || reason == "source_obligations_pending" || reason == "repository_changed" ||
 					(o.Channel == "cli" && reason == "allowance_unavailable") ||
 					(o.Channel == "hosted" && continuationRefusalReason(err) == "source_changed") {
 					return e.finishPreparation(a, "held", reason)
