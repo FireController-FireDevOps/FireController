@@ -18,6 +18,13 @@ import (
 	"github.com/benhook1013/FireController/internal/profile"
 )
 
+func TestHistoryCaptureCommandBudgetLeavesBothPhasesAfterBootstrap(t *testing.T) {
+	budget := HistoryCaptureCommandBudget()
+	if budget != 30*time.Second || budget-bootstrapTimeout != historyCaptureSetupTimeout+historyCaptureBodyTimeout {
+		t.Fatalf("export budget %s does not cover identity plus both capture phases", budget)
+	}
+}
+
 func TestHistoryTransportBudgetKeepsDomainHeadroom(t *testing.T) {
 	history := sourceWaitOptions{seconds: 2, budget: HistoryCollectionBudget}
 	other := sourceWaitOptions{seconds: 2}

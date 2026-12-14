@@ -262,6 +262,12 @@ func (c *Client) HistoryPages(ctx context.Context, id string, limit int, cursor 
 const historyCaptureSetupTimeout = 10 * time.Second
 const historyCaptureBodyTimeout = 10 * time.Second
 
+// HistoryCaptureCommandBudget includes identity bootstrap and both bounded
+// capture phases for one command. Callers may supply an earlier deadline.
+func HistoryCaptureCommandBudget() time.Duration {
+	return bootstrapTimeout + historyCaptureSetupTimeout + historyCaptureBodyTimeout
+}
+
 func (c *Client) HistoryCapture(ctx context.Context, id, pageID string) (HistoryCapture, error) {
 	if ValidateHistoryCollectionID(id) != nil || ValidateHistoryPageID(pageID) != nil {
 		return HistoryCapture{}, validation()
