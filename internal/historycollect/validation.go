@@ -78,6 +78,8 @@ func ValidateSnapshot(ctx context.Context, tx *sql.Tx) error {
 		return err
 	}
 	defer rows.Close()
+	pending := 0
+	projectPending := make(map[string]int)
 	for rows.Next() {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -99,6 +101,13 @@ func ValidateSnapshot(ctx context.Context, tx *sql.Tx) error {
 		}
 		if repositoryID != r.RepositoryID {
 			return storageError()
+		}
+		if r.State == "queued" || r.State == "running" {
+			pending++
+			projectPending[project]++
+			if pending > maxPendingCollections || projectPending[project] > maxPendingPerProject {
+				return storageError()
+			}
 		}
 		if r.State == "paused" {
 			switch r.Reason {
