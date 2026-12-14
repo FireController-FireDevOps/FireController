@@ -111,6 +111,9 @@ func upgradeInstalledV7(ctx context.Context, dir string, budget time.Duration, o
 	if err = validateV7OAuthDigests(ctx, tx); err != nil {
 		return err
 	}
+	if err = validateV7HostedReservations(ctx, tx); err != nil {
+		return err
+	}
 	target, err := readCutoverCatalog(ctx, template.DB())
 	if err != nil {
 		return core.NormalizeStorageError(err)
@@ -156,6 +159,23 @@ func validateV7OAuthDigests(ctx context.Context, tx *sql.Tx) error {
 	}
 	if conflict {
 		return v7Invalid("The installed database contains overlapping retained OAuth credential digests.")
+	}
+	return nil
+}
+
+// The target serializes all Hosted reservations for an account and repository.
+// Existing reservations can represent in-flight provider work. Stop before
+// changing the database if the installed rows cannot all be carried forward.
+func validateV7HostedReservations(ctx context.Context, tx *sql.Tx) error {
+	var overlapping bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(
+		SELECT 1 FROM review_execution_reservations WHERE action_class='hosted'
+		GROUP BY provider,account,repository_id HAVING count(*)>1
+	)`).Scan(&overlapping); err != nil {
+		return core.NormalizeStorageError(err)
+	}
+	if overlapping {
+		return v7Invalid("The installed database has overlapping Hosted execution reservations for an account and repository.")
 	}
 	return nil
 }
