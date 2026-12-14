@@ -821,10 +821,9 @@ func validReceiptRevision(origin string, nativeSend, seen, acknowledged bool, re
 
 // A retained forward starts a new unread delivery at a later revision. The
 // receipt stores that absolute revision and new handling continues from it.
+// Look up the baseline first: an absolute revision that is valid for an
+// ordinary receipt may still describe an invalid state relative to a forward.
 func validStoredReceiptRevision(ctx context.Context, q queryer, project, id, origin string, nativeSend, seen, acknowledged bool, revision int64) (bool, error) {
-	if validReceiptRevision(origin, nativeSend, seen, acknowledged, revision) {
-		return true, nil
-	}
 	var baseline int64
 	err := q.QueryRowContext(ctx, `SELECT e.revision FROM events e
 	 JOIN metadata cutover ON cutover.key=? AND CAST(CAST(cutover.value AS INTEGER) AS TEXT)=cutover.value
@@ -835,7 +834,7 @@ func validStoredReceiptRevision(ctx context.Context, q queryer, project, id, ori
 	   AND json_type(e.payload_json,'$.previously_seen') IN ('true','false') END
 	 ORDER BY e.sequence DESC LIMIT 1`, NativeWorkerHandlingCutoverKey, project, id, installedV7AssignmentGaps).Scan(&baseline)
 	if errors.Is(err, sql.ErrNoRows) {
-		return false, nil
+		return validReceiptRevision(origin, nativeSend, seen, acknowledged, revision), nil
 	}
 	if err != nil || baseline < 2 || revision < baseline {
 		return false, err
