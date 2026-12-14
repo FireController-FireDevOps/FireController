@@ -310,3 +310,76 @@ func TestReadActionsJobLogInterruptedTailWithUnreadHead(t *testing.T) {
 		t.Fatalf("resume=%d tail=%d bytes=%d err=%v", got.ResumeOffset, len(got.Tail), got.ScannedBytes, err)
 	}
 }
+
+func TestScanActionsJobLogDetectsMarkersBeyondPreviewAndAcrossChunks(t *testing.T) {
+	for _, prefix := range []int{900, (64 << 10) - 3} {
+		log := "before\n" + strings.Repeat("x", prefix) + "##[error] task failed\nafter\n"
+		got, err := ScanActionsJobLog(strings.NewReader(log), -1)
+		if err != nil || got.Failures != 1 || len(got.Excerpts) != 1 ||
+			len(got.Excerpts[0]) != 3 || got.Excerpts[0][1].Offset != 7 ||
+			got.Excerpts[0][1].Text != strings.Repeat("x", JobLogLineBytes)+"…" {
+			t.Fatalf("prefix=%d excerpts=%+v failures=%d err=%v", prefix, got.Excerpts, got.Failures, err)
+		}
+	}
+}
+
+func TestReadActionsJobLogPagesSkipPartialFirstLineWithOrWithoutRange(t *testing.T) {
+	for _, ranged := range []bool{true, false} {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if !ranged {
+				r.Header.Del("Range")
+			}
+			http.ServeContent(w, r, "job.log", time.Time{}, strings.NewReader("alpha\nbeta\n"))
+		}))
+		for _, offset := range []int64{2, 6} {
+			got, err := readJobLogPage(t.Context(), mustURL(t, server.URL), offset)
+			if err != nil || len(got.Page) != 1 || got.Page[0].Text != "beta" || got.Page[0].Offset != 6 || got.NextOffset != -1 {
+				t.Fatalf("ranged=%v offset=%d got=%+v err=%v", ranged, offset, got, err)
+			}
+		}
+		server.Close()
+	}
+}
+
+func TestReadActionsJobLogUnknownLengthInterruptedPageKeepsContinuation(t *testing.T) {
+	// Interrupt an ordinary chunked read after some successful output. The
+	// server supplied no Content-Length, so the client knows only the prefix.
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		fmt.Fprint(w, "complete line\npartial")
+		w.(http.Flusher).Flush()
+		panic(http.ErrAbortHandler)
+	}))
+	defer server.Close()
+	got, err := readJobLogPage(t.Context(), mustURL(t, server.URL), 0)
+	if err != nil || len(got.Page) != 1 || got.Page[0].Text != "complete line" || got.NextOffset != int64(len("complete line\n")) {
+		t.Fatalf("got=%+v err=%v", got, err)
+	}
+}
+
+func TestReadActionsJobLogRejectsResumeWithNoProgress(t *testing.T) {
+	t.Run("ignored range", func(t *testing.T) {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			fmt.Fprint(w, "head\nresume here\n")
+		}))
+		defer server.Close()
+		if _, err := readJobLogExcerptFrom(t.Context(), mustURL(t, server.URL), 5); err == nil ||
+			!strings.Contains(err.Error(), "did not honor") {
+			t.Fatalf("err=%v", err)
+		}
+	})
+	t.Run("line exceeds stream budget", func(t *testing.T) {
+		const start int64 = 5
+		const total = start + jobLogStreamLimit + 2
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", start, total-1, total))
+			w.Header().Set("Content-Length", fmt.Sprint(total-start))
+			w.WriteHeader(http.StatusPartialContent)
+			_, _ = io.CopyN(w, jobLogPadding{}, total-start)
+		}))
+		defer server.Close()
+		if _, err := readJobLogExcerptFrom(t.Context(), mustURL(t, server.URL), start); err == nil ||
+			!strings.Contains(err.Error(), "bounded excerpt read") {
+			t.Fatalf("err=%v", err)
+		}
+	})
+}
