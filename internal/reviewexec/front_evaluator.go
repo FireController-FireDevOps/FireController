@@ -14,7 +14,7 @@ type evaluatedFront struct {
 	plan          *SourcePlan
 }
 
-func (e *Engine) evaluateFrontPlan(ctx context.Context, q *sql.Tx, r Run, repo int64, plan *SourcePlan) (evaluatedFront, error) {
+func (e *Engine) evaluateFrontPlan(ctx context.Context, q *sql.Tx, r Run, repo int64, plan *SourcePlan, blockIncoming bool) (evaluatedFront, error) {
 	if plan.Repository.ID != repo || !sameTarget(plan.Pull, repo, plan.Pull.Number) {
 		return evaluatedFront{state: "unknown", reason: "source_unavailable"}, nil
 	}
@@ -47,7 +47,7 @@ func (e *Engine) evaluateFrontPlan(ctx context.Context, q *sql.Tx, r Run, repo i
 		}
 		return evaluatedFront{}, err
 	}
-	if pending > 0 {
+	if blockIncoming && pending > 0 {
 		return evaluatedFront{state: "held", reason: "routed_findings_pending", plan: plan}, nil
 	}
 	state, err := channelProgress(ctx, q, r.ProjectID, repo, plan.Pull.Number, r.Channel)
@@ -102,6 +102,20 @@ func (e *Engine) evaluateFrontPlan(ctx context.Context, q *sql.Tx, r Run, repo i
 }
 
 func (e *Engine) evaluateFront(ctx context.Context, q *sql.Tx, r Run, repo int64, prefix []SourcePlan, complete bool) (evaluatedFront, error) {
+	blockIncoming := true
+	if len(prefix) != 0 {
+		policy, err := readPolicy(ctx, q, r.ProjectID)
+		if err != nil {
+			var refusal *core.Error
+			if !errors.As(err, &refusal) || refusal.Code != "reviews_policy_unconfigured" {
+				return evaluatedFront{}, err
+			}
+			// An unconfigured diagnostic front retains the historical hold.
+		} else {
+			hold := policy.Policy.BlockReviewsOnIncomingFindings
+			blockIncoming = hold != nil && *hold
+		}
+	}
 	byNumber := map[int64]*SourcePlan{}
 	for i := range prefix {
 		byNumber[prefix[i].Pull.Number] = &prefix[i]
@@ -109,7 +123,7 @@ func (e *Engine) evaluateFront(ctx context.Context, q *sql.Tx, r Run, repo int64
 	var firstHeld *evaluatedFront
 	for i := range prefix {
 		plan := &prefix[i]
-		result, err := e.evaluateFrontPlan(ctx, q, r, repo, plan)
+		result, err := e.evaluateFrontPlan(ctx, q, r, repo, plan, blockIncoming)
 		if err != nil {
 			return evaluatedFront{}, err
 		}
@@ -129,7 +143,7 @@ func (e *Engine) evaluateFront(ctx context.Context, q *sql.Tx, r Run, repo int64
 					break
 				}
 				seen[parentNumber] = true
-				parentState, err := e.evaluateFrontPlan(ctx, q, r, repo, parent)
+				parentState, err := e.evaluateFrontPlan(ctx, q, r, repo, parent, blockIncoming)
 				if err != nil {
 					return evaluatedFront{}, err
 				}
