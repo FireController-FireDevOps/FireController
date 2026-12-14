@@ -2,6 +2,8 @@ package instancehealth_test
 
 import (
 	"context"
+	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 
@@ -56,8 +58,17 @@ func TestWatchedBranchStatusContextAndFinalRepositoryBinding(t *testing.T) {
 				if detail != "" {
 					var state string
 					err := f.store.DB().QueryRow(`SELECT value FROM metadata WHERE key=?`, "instance_health:branch_ci:"+f.home+" develop").Scan(&state)
-					if err != nil || !strings.Contains(state, `"`+detail+`"`) {
-						t.Fatalf("want provider spelling %q, got %s, err=%v", detail, state, err)
+					if err != nil {
+						t.Fatal(err)
+					}
+					var retained struct {
+						Failed []string `json:"failed"`
+					}
+					if err := json.Unmarshal([]byte(state), &retained); err != nil {
+						t.Fatal(err)
+					}
+					if !slices.Equal(retained.Failed, []string{detail}) {
+						t.Fatalf("retained failures=%v, want only %q", retained.Failed, detail)
 					}
 				}
 				return

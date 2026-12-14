@@ -13,6 +13,12 @@ import (
 )
 
 func TestBranchInboxRotatesPastFullFailingPage(t *testing.T) {
+	t.Run("all refused", func(t *testing.T) { assertBranchInboxRotates(t, false) })
+	t.Run("deliverable sibling after refusal", func(t *testing.T) { assertBranchInboxRotates(t, true) })
+}
+
+func assertBranchInboxRotates(t *testing.T, samePageSibling bool) {
+	t.Helper()
 	f := setup(t)
 	if w := f.do(http.MethodPut, "/api/v1/projects/"+f.home+"/health/settings", f.admin, "", map[string]any{"operations_home_project_id": f.home, "operators": []string{f.operator}}); w.Code != http.StatusOK {
 		t.Fatal(w.Code, w.Body.String())
@@ -33,8 +39,11 @@ func TestBranchInboxRotatesPastFullFailingPage(t *testing.T) {
 			branch := fmt.Sprintf("branch-%03d", n)
 			branches = append(branches, branch)
 			detail := "fixture-refuse"
-			if n == 50 {
+			switch {
+			case n == 50:
 				detail = "fixture-tail"
+			case n == 1 && samePageSibling:
+				detail = "fixture-same-page-sibling"
 			}
 			exec(`INSERT INTO instance_health_issues(id,kind,subject,severity,state,first_seen_at,last_seen_at,occurrences,detail,resolved_at,resolution_note,notified_at,reminders,last_reminder_at,last_push_at,clear_pushed_at) VALUES(?,'branch_ci_failed',?,'warning','open',?,?,1,?,'','','',0,'','','')`, fmt.Sprintf("issue-%03d", n), project+" "+branch, at, at, detail)
 		}
@@ -46,24 +55,27 @@ func TestBranchInboxRotatesPastFullFailingPage(t *testing.T) {
 	}
 	exec(`CREATE TRIGGER refuse_first_notice_page BEFORE INSERT ON inbox_messages WHEN NEW.body LIKE '%fixture-refuse%' BEGIN SELECT RAISE(ABORT,'fixture refusal'); END`)
 	monitor := instancehealth.New(f.store, instancehealth.Config{Now: func() time.Time { return now }, BranchCI: func(context.Context, string) instancehealth.BranchCIReader { return nil }})
-	assertTail := func(want int) {
+	assertNotice := func(marker string, want int) {
 		t.Helper()
 		var got int
-		err := f.store.DB().QueryRowContext(t.Context(), "SELECT count(*) FROM inbox_messages WHERE body LIKE '%fixture-tail%'").Scan(&got)
+		err := f.store.DB().QueryRowContext(t.Context(), "SELECT count(*) FROM inbox_messages WHERE body LIKE ?", "%"+marker+"%").Scan(&got)
 		if err != nil || got != want {
-			t.Fatalf("tail=%d want=%d err=%v", got, want, err)
+			t.Fatalf("%s=%d want=%d err=%v", marker, got, want, err)
 		}
 	}
 	if err := monitor.Check(t.Context()); !errors.Is(err, instancehealth.ErrScheduledInbox) {
 		t.Fatalf("first pass: %v", err)
 	}
-	assertTail(0)
+	assertNotice("fixture-tail", 0)
+	if samePageSibling {
+		assertNotice("fixture-same-page-sibling", 1)
+	}
 	if err := monitor.Check(t.Context()); err != nil {
 		t.Fatalf("second pass: %v", err)
 	}
-	assertTail(1)
+	assertNotice("fixture-tail", 1)
 	if err := monitor.Check(t.Context()); !errors.Is(err, instancehealth.ErrScheduledInbox) {
 		t.Fatalf("wrapped pass: %v", err)
 	}
-	assertTail(1)
+	assertNotice("fixture-tail", 1)
 }

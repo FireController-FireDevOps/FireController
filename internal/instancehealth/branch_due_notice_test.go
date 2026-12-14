@@ -3,6 +3,7 @@ package instancehealth_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 	"testing"
@@ -49,12 +50,15 @@ func TestDueBranchNoticesIsolateIssueFailure(t *testing.T) {
 				now = now.Add(25 * time.Hour)
 				lead = "reminder 1 of 3"
 			}
-			// Reject delivery to whichever operator is ordered last. A staged
-			// message to the first recipient must roll back with the issue.
-			exec(`CREATE TRIGGER refuse_due_branch_notice BEFORE INSERT ON inbox_messages
- WHEN NEW.recipient_worker_id=(SELECT max(id) FROM workers WHERE project_id=NEW.project_id)
- AND NEW.body LIKE '%blocked-build%'
- BEGIN SELECT RAISE(ABORT, 'test scheduled notice unavailable'); END`)
+			// The scheduled roster is ordered by worker ID. Refuse the exact
+			// second recipient only after the first recipient's message is staged.
+			first, last := min(f.operator, f.observer), max(f.operator, f.observer)
+			exec(fmt.Sprintf(`CREATE TRIGGER refuse_due_branch_notice BEFORE INSERT ON inbox_messages
+ WHEN NEW.recipient_worker_id='%s' AND NEW.body LIKE '%%blocked-build%%'
+ AND EXISTS (SELECT 1 FROM inbox_messages AS first_message
+  WHERE first_message.project_id=NEW.project_id AND first_message.recipient_worker_id='%s'
+   AND first_message.body=NEW.body)
+ BEGIN SELECT RAISE(ABORT, 'test scheduled notice unavailable'); END`, last, first))
 			assert := func(build string, want int) {
 				t.Helper()
 				for _, recipient := range []string{f.operator, f.observer} {
