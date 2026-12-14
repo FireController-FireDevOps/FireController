@@ -47,16 +47,17 @@ For a reserved slot, `X-FC-Review-Reservation` can identify the operation, PR, c
 
 The public control endpoint is
 `POST /api/v1/projects/{project_id}/reviews/operations/{operation_id}/control`.
-The body contains `expected_revision` and `action` (`pause`, `resume`, `cancel`).
-Any credential with write permission in this project may control an undispatched queued request, including another worker's request, while retaining its own authenticated identity. The idempotency header is required.
+The body contains `expected_revision` and `action` (`pause`, `resume`, `cancel`, or `abandon_reply_wait`).
+Any credential with write permission in this project may control an undispatched queued request, including another worker's request, while retaining its own authenticated identity. Only `abandon_reply_wait` applies to held work: it stops an active automatic allowance-reply wait for the exact held Hosted operation, not issued provider work. It leaves the retained operation and attempt unchanged and does not submit a new review. The idempotency header is required.
 
 - `review_conflict` refuses a stale `expected_revision` or an operation whose revision has reached the maximum `int64` value. Read the current operation before deciding whether a new action is appropriate; rereading cannot resolve revision exhaustion.
+- `review_reply_wait_absent` refuses `abandon_reply_wait` unless the selected Hosted operation is held awaiting an allowance reply and still has an active reply wait. Read current state rather than sending another action to bypass the refusal.
 - `review_operation_started` refuses preparing, posting, active, uncertain or terminal operations; the control cannot stop issued provider work.
 - `idempotency_key_required` refuses a missing or invalid `Idempotency-Key`; supply a valid explicit key before submitting the intended request.
 - `idempotency_conflict` refuses reuse of the same key for a different action or request.
 - `forbidden` refuses a credential without write permission in this project; use an authorized project-write credential before retrying the intended action.
 - `not_found` refuses an operation that is not visible in this project; verify the selected project and operation ID. Do not retry with another key or guess another project's identity.
-- `validation_failed` refuses a malformed operation ID or request body, an `expected_revision` below 1, or an action other than `pause`, `resume` or `cancel`; correct the invalid fields before submitting the intended control.
+- `validation_failed` refuses a malformed operation ID or request body, an `expected_revision` below 1, or an action other than those listed above; correct the invalid fields before submitting the intended control.
 - `storage_unavailable` refuses a control when retained wait data is damaged or unavailable; retain the original request and idempotency key and inspect the retained state before attempting recovery. Do not submit a new key to bypass the failure.
 
 Request submission can separately fail with `review_inflight`. It refuses a new-key request while another operation for the same project, PR and channel is queued, preparing, posting, active or uncertain. Its `operation_id` detail names the existing request. Read and retain that operation; queued-only `review_operation_control` may cancel it when cancellation is intended, while issued work must finish or follow its original recovery path. Do not submit another key to bypass the pending request.
