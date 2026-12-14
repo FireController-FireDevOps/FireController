@@ -867,6 +867,11 @@ func reconcileBranchStates(ctx context.Context, tx *sql.Tx, f *finding, isolated
 	if err != nil {
 		return err
 	}
+	// The current watch set is authoritative even when a contact failure
+	// rolled back the branch-state row or collection used an older watch.
+	if err := resolveUnwatchedBranchIssues(ctx, tx, currentWatches, now); err != nil {
+		return err
+	}
 	// A changed watch selection invalidates only that project's observed
 	// state and alerts. Keep those issues while other projects reconcile.
 	stale := make(map[string]bool)
@@ -996,6 +1001,12 @@ func persistBranchSubject(ctx context.Context, tx *sql.Tx, subject string, upser
 		return branchContactError{err}
 	}
 	if worker == "" {
+		// A committed intervening failure set retires the old occurrence
+		// even if there is no eligible recipient for this transition.
+		_, err := advanceBranchContactCursor(ctx, tx, subject)
+		if err != nil {
+			return branchContactError{err}
+		}
 		return nil
 	}
 	health := branchHealthSubject(subject)
@@ -1025,13 +1036,8 @@ func persistBranchSubject(ctx context.Context, tx *sql.Tx, subject string, upser
 		}
 	}
 	scope := core.Scope{ProjectID: project, PrincipalID: servicePrincipal}
-	// Keep this cursor across recovery and unwatching. The notice and
-	// cursor share the branch transition's rollback and commit.
-	var revision string
-	if err := tx.QueryRowContext(ctx, `INSERT INTO metadata(key,value) VALUES(?, '1')
- ON CONFLICT(key) DO UPDATE SET value=CAST(value AS INTEGER)+1
- WHERE CAST(value AS INTEGER)<9223372036854775807 RETURNING value`,
-		branchContactCursorKey(subject)).Scan(&revision); err != nil {
+	revision, err := advanceBranchContactCursor(ctx, tx, subject)
+	if err != nil {
 		return branchContactError{err}
 	}
 	id, err := inbox.PublishContactRed(ctx, tx, scope, worker, branch, redHeads[subject], "revision:"+revision, failed, overflow)
@@ -1042,6 +1048,17 @@ func persistBranchSubject(ctx context.Context, tx *sql.Tx, subject string, upser
 		openings[health] = branchOpening{project, worker}
 	}
 	return nil
+}
+
+// Keep this cursor across recovery and unwatching. Advancement and any
+// notice share the enclosing branch transition's rollback and commit.
+func advanceBranchContactCursor(ctx context.Context, tx *sql.Tx, subject string) (string, error) {
+	var revision string
+	err := tx.QueryRowContext(ctx, `INSERT INTO metadata(key,value) VALUES(?, '1')
+ ON CONFLICT(key) DO UPDATE SET value=CAST(value AS INTEGER)+1
+ WHERE CAST(value AS INTEGER)<9223372036854775807 RETURNING value`,
+		branchContactCursorKey(subject)).Scan(&revision)
+	return revision, err
 }
 
 // branchDetail is the one message for every project's red branch: the red

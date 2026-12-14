@@ -221,3 +221,150 @@ AND body LIKE '%second-build%'`, f.home, f.operator).Scan(&count); err != nil ||
 		})
 	}
 }
+
+type branchReaderOnHead struct {
+	*branchFixture
+	onHead func()
+}
+
+func (r branchReaderOnHead) BranchHead(ctx context.Context, repository, branch string) (string, error) {
+	r.onHead()
+	return r.branchFixture.BranchHead(ctx, repository, branch)
+}
+
+func TestUnwatchDuringCollectionClosesUnpersistedBranchOpening(t *testing.T) {
+	f := setup(t)
+	exec := func(query string, args ...any) {
+		t.Helper()
+		if _, err := f.store.DB().ExecContext(t.Context(), query, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := inbox.EnsureRolesSchema(t.Context(), f.store); err != nil {
+		t.Fatal(err)
+	}
+	exec(`INSERT INTO project_watched_branches VALUES(?, '["develop"]',1,'test','2026-01-01T00:00:00Z')`, f.home)
+	exec(`INSERT INTO project_roles VALUES(?,'contact',?,1,'test','2026-01-01T00:00:00Z')`, f.home, f.operator)
+	exec(`CREATE TRIGGER refuse_contact_before_unwatch BEFORE INSERT ON inbox_messages
+ WHEN NEW.body LIKE 'Branch develop is red%' BEGIN SELECT RAISE(ABORT, 'test unavailable'); END`)
+	now := time.Date(2026, 12, 14, 10, 0, 0, 0, time.UTC)
+	p := &branchFixture{head: strings.Repeat("a", 40), red: true, name: "removed-build"}
+	remove := false
+	reader := branchReaderOnHead{p, func() {
+		if remove {
+			exec(`DELETE FROM project_watched_branches WHERE project_id=?`, f.home)
+		}
+	}}
+	m := instancehealth.New(f.store, instancehealth.Config{Now: func() time.Time { return now },
+		BranchCI: func(context.Context, string) instancehealth.BranchCIReader { return reader }})
+	if err := m.Check(t.Context()); err == nil {
+		t.Fatal("expected the contact opening to fail")
+	}
+	var stateCount int
+	if err := f.store.DB().QueryRowContext(t.Context(), `SELECT count(*) FROM metadata WHERE key=?`,
+		"instance_health:branch_ci:"+f.home+" develop").Scan(&stateCount); err != nil || stateCount != 0 {
+		t.Fatalf("expected no retained branch state: count=%d err=%v", stateCount, err)
+	}
+	getIssue := func(want string) {
+		t.Helper()
+		var state, notified string
+		err := f.store.DB().QueryRowContext(t.Context(), `SELECT state,notified_at FROM instance_health_issues WHERE subject=? AND kind='branch_ci_failed'`,
+			f.home+" develop").Scan(&state, &notified)
+		if err != nil || state != want || notified != "" {
+			t.Fatalf("unwatch issue state=%q notified=%q expected %q and no opening, err=%v", state, notified, want, err)
+		}
+	}
+	getIssue("open")
+	if w := f.do(http.MethodPut, "/api/v1/projects/"+f.home+"/health/settings", f.admin, "", map[string]any{
+		"operations_home_project_id": f.home, "operators": []string{f.operator},
+	}); w.Code != http.StatusOK {
+		t.Fatal(w.Code, w.Body.String())
+	}
+	now = now.Add(time.Minute)
+	remove = true
+	if err := m.Check(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	getIssue("resolved")
+	var count int
+	if err := f.store.DB().QueryRowContext(t.Context(), `SELECT count(*) FROM inbox_messages WHERE body LIKE '%removed-build%'`).Scan(&count); err != nil || count != 0 {
+		t.Fatalf("removed watch sent opening: count=%d err=%v", count, err)
+	}
+}
+
+func TestCommittedRedChangeWithoutContactReleasesPriorOccurrence(t *testing.T) {
+	f := setup(t)
+	exec := func(query string, args ...any) {
+		t.Helper()
+		if _, err := f.store.DB().ExecContext(t.Context(), query, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if w := f.do(http.MethodPut, "/api/v1/projects/"+f.home+"/health/settings", f.admin, "", map[string]any{
+		"operations_home_project_id": f.home, "operators": []string{f.operator},
+	}); w.Code != http.StatusOK {
+		t.Fatal(w.Code, w.Body.String())
+	}
+	if err := inbox.EnsureRolesSchema(t.Context(), f.store); err != nil {
+		t.Fatal(err)
+	}
+	exec(`INSERT INTO project_watched_branches VALUES(?, '["develop"]',1,'test','2026-01-01T00:00:00Z')`, f.home)
+	addContact := func() {
+		exec(`INSERT INTO project_roles VALUES(?,'contact',?,1,'test','2026-01-01T00:00:00Z')`, f.home, f.operator)
+	}
+	addContact()
+	exec(`CREATE TRIGGER refuse_first_contact BEFORE INSERT ON inbox_messages
+ WHEN NEW.body LIKE 'Branch develop is red%' BEGIN SELECT RAISE(ABORT, 'test unavailable'); END`)
+	now := time.Date(2026, 12, 14, 10, 0, 0, 0, time.UTC)
+	p := &branchFixture{head: strings.Repeat("a", 40), red: true, name: "original-build"}
+	m := instancehealth.New(f.store, instancehealth.Config{Now: func() time.Time { return now },
+		BranchCI: func(context.Context, string) instancehealth.BranchCIReader { return p }})
+	check := func(wantErr bool) {
+		t.Helper()
+		now = now.Add(time.Minute)
+		if err := m.Check(t.Context()); (err != nil) != wantErr {
+			t.Fatalf("monitor check err=%v expected failure=%t", err, wantErr)
+		}
+	}
+	check(true) // Failing contact; same worker's operator opening commits A.
+	exec(`DROP TRIGGER refuse_first_contact`)
+	check(false) // Retry of the same A is suppressed, not a new occurrence.
+	exec(`DELETE FROM project_roles WHERE project_id=? AND role='contact'`, f.home)
+	p.name = "intervening-build"
+	check(false) // A committed B without a recipient still advances occurrence.
+	getCursor := func() string {
+		t.Helper()
+		var cursor string
+		err := f.store.DB().QueryRowContext(t.Context(), `SELECT value FROM metadata WHERE key=?`,
+			"instance_health:branch_contact_notice:"+f.home+" develop").Scan(&cursor)
+		if err != nil {
+			t.Fatalf("committed transition without recipient has no cursor: %v", err)
+		}
+		return cursor
+	}
+	cursor := getCursor()
+	check(false) // Steady B without a contact is not a new occurrence.
+	if got := getCursor(); got != cursor {
+		t.Fatalf("steady red advanced the cursor: %q -> %q", cursor, got)
+	}
+	addContact()
+	check(false) // Re-eligibility alone does not replay B.
+	if got := getCursor(); got != cursor {
+		t.Fatalf("contact eligibility advanced the cursor: %q -> %q", cursor, got)
+	}
+	p.name = "original-build"
+	check(false)
+	check(false)
+	for pattern, want := range map[string]int{
+		"FireController health %original-build%": 1,
+		"Branch develop is red%original-build%":  1,
+		"%intervening-build%":                    0,
+	} {
+		var count int
+		err := f.store.DB().QueryRowContext(t.Context(), `SELECT count(*) FROM inbox_messages WHERE body LIKE ? AND project_id=? AND recipient_worker_id=?`,
+			pattern, f.home, f.operator).Scan(&count)
+		if err != nil || count != want {
+			t.Fatalf("%s: count=%d want=%d err=%v", pattern, count, want, err)
+		}
+	}
+}
