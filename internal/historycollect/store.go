@@ -128,11 +128,9 @@ func (e *Engine) Enqueue(ctx context.Context, scope core.Scope, key string, sele
 	if err != nil {
 		return nil, err
 	}
-	mutation := core.Mutation{Operation: "history.collect", Target: "collections", Key: key, Request: s}
+	mutation := core.Mutation{Operation: "history.collect", Target: "collections", Key: key, Request: s,
+		Authorize: func(ctx context.Context, tx *sql.Tx) error { return checkBoundWorker(ctx, tx, scope) }}
 	result, err := e.store.Mutate(ctx, scope, mutation, func(ctx context.Context, tx *sql.Tx) (any, error) {
-		if err := checkBoundWorker(ctx, tx, scope); err != nil {
-			return nil, err
-		}
 		if e.provider == nil {
 			return nil, core.Fail("collection_unavailable", "No history reader is configured.", 409)
 		}
@@ -225,10 +223,9 @@ func (e *Engine) Change(ctx context.Context, scope core.Scope, id, key, action s
 		ExpectedRevision int64  `json:"expected_revision"`
 		Action           string `json:"action"`
 	}{expected, action}
-	result, err := e.store.Mutate(ctx, scope, core.Mutation{Operation: "history." + action, Target: id, Key: key, Request: request}, func(ctx context.Context, tx *sql.Tx) (any, error) {
-		if err := checkBoundWorker(ctx, tx, scope); err != nil {
-			return nil, err
-		}
+	mutation := core.Mutation{Operation: "history." + action, Target: id, Key: key, Request: request,
+		Authorize: func(ctx context.Context, tx *sql.Tx) error { return checkBoundWorker(ctx, tx, scope) }}
+	result, err := e.store.Mutate(ctx, scope, mutation, func(ctx context.Context, tx *sql.Tx) (any, error) {
 		r, err := readOperation(ctx, tx, scope.ProjectID, id)
 		if err != nil {
 			return nil, err
