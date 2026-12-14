@@ -699,3 +699,22 @@ func TestOpenJobListClientRejectsMismatchedResponses(t *testing.T) {
 		})
 	}
 }
+
+func TestJobEmbeddedNotesPreserveCanonicalOrderAndCursor(t *testing.T) {
+	job := validCurrentJob()
+	note := func(id, at string) client.NoteSummary {
+		return client.NoteSummary{ID: id, ProjectID: job.ProjectID, JobID: job.ID, Kind: "reminder",
+			Status: "pending", Revision: 1, CreatedAt: at, UpdatedAt: at, BodyPreview: "Ordinary pending note"}
+	}
+	const newer = "2026-10-15T12:00:00.100000000Z"
+	const older = "2026-10-15T12:00:00.000000000Z"
+	job.Notes = client.Page[client.NoteSummary]{
+		Items:   []client.NoteSummary{note("note-z", newer), note("note-a", newer), note("note-older", older)},
+		HasMore: true, Cursor: "notes-next",
+	}
+	c, calls := progressResponseClient(t, progressJSON(t, job))
+	got, err := c.Job(t.Context(), job.ID)
+	if err != nil || calls.Load() != 1 || !reflect.DeepEqual(got.Notes, job.Notes) {
+		t.Fatalf("embedded canonical notes order or cursor changed: notes=%+v calls=%d err=%v", got.Notes, calls.Load(), err)
+	}
+}

@@ -712,3 +712,30 @@ func TestReviewClientRejectsNoncanonicalSHAsInPublicResponses(t *testing.T) {
 		t.Fatal("invalid response handling changed retained source", err)
 	}
 }
+
+func TestReviewRunReadsOrdinaryFindingTitlesByChannel(t *testing.T) {
+	for _, channel := range []string{"cli", "hosted"} {
+		t.Run(channel, func(t *testing.T) {
+			f := newReviewClientFixture(t)
+			title := "Retain the original finding"
+			if channel == "cli" {
+				// A valid 501-byte title distinguishes CLI from the old shared cap.
+				title = strings.Repeat("Review entry ", 38) + "details"
+			}
+			snapshot := f.importSnapshot(t, func(request *domain.ObservationRequest) {
+				run := &request.Queue[0].Runs[0]
+				run.Channel = channel
+				run.Findings[0].Title = title
+				request.Queue[0].Attempts = nil
+			})
+			runs, err := f.client.ReviewRuns(t.Context(), 1, client.ReviewRunOptions{Snapshot: snapshot})
+			if err != nil || len(runs.Items) != 1 {
+				t.Fatalf("retained run unavailable: %+v (%v)", runs.Items, err)
+			}
+			run, err := f.client.ReviewRun(t.Context(), runs.Items[0].ID, snapshot)
+			if err != nil || run.Run.Channel != channel || len(run.Findings) != 1 || run.Findings[0].Title != title {
+				t.Fatalf("finding title was not preserved: %+v (%v)", run.Findings, err)
+			}
+		})
+	}
+}

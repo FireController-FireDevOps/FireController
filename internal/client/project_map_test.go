@@ -582,3 +582,26 @@ func TestProjectMapSectionClientActualAPIAndPositionHistory(t *testing.T) {
 		}
 	}
 }
+
+func TestProjectMapClientSectionPositionAtMaximum(t *testing.T) {
+	f := newMutationFixture(t)
+	if err := projectmap.EnsureSchema(t.Context(), f.store); err != nil {
+		t.Fatal(err)
+	}
+	mux := http.NewServeMux()
+	mux.Handle("/", f.handler)
+	projectmap.Register(mux, f.store)
+	s := httptest.NewServer(mux)
+	defer s.Close()
+	c := f.newClient(t, f.admin, f.sender, s.URL)
+
+	section := client.ProjectMapEditable{Kind: "section", Title: "Last section", Position: 1_000_000}
+	created, err := c.CreateProjectMapEntry(t.Context(), "map-section-at-maximum", section)
+	if err != nil {
+		t.Fatal("section at the inclusive maximum was refused", err)
+	}
+	entry, err := c.ProjectMapEntry(t.Context(), created.ID)
+	if err != nil || entry.ID != created.ID || entry.Kind != section.Kind || entry.Position != section.Position {
+		t.Fatalf("maximum section position did not round-trip: %+v, %v", entry, err)
+	}
+}

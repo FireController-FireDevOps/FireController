@@ -191,3 +191,21 @@ func TestJobReadOpenFilterStillRejectsCompletedRows(t *testing.T) {
 		})
 	}
 }
+
+func TestJobHistoryRetainsTypedProgress(t *testing.T) {
+	good := validCurrentJob()
+	want := client.Progress{Summary: "Prepared the next review", Evidence: []string{}}
+	state := client.JobState{
+		ID: good.ID, ProjectID: good.ProjectID, Title: good.Title, Brief: good.Brief,
+		Status: good.Status, Revision: good.Revision, CreatedAt: good.CreatedAt,
+		UpdatedAt: good.UpdatedAt, Progress: &want,
+	}
+	body := client.Page[client.JobHistoryEntry]{Items: []client.JobHistoryEntry{{
+		Revision: state.Revision, ActorID: "actor-one", State: state, CreatedAt: state.UpdatedAt,
+	}}}
+	c, _ := progressResponseClient(t, progressJSON(t, body))
+	got, err := c.JobHistory(t.Context(), good.ID, client.PageOptions{})
+	if err != nil || len(got.Items) != 1 || !reflect.DeepEqual(got.Items[0].State.Progress, &want) {
+		t.Fatal("retained progress did not round trip", got, err)
+	}
+}
