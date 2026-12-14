@@ -308,10 +308,16 @@ func (e *Engine) advance(ctx context.Context) (bool, error) {
 	if activeCtx.Err() != nil {
 		return true, nil
 	}
-	body, _ := json.Marshal(capture)
-	ids, identityErr := captureIdentities(capture)
+	var body []byte
+	var ids []string
 	if readErr == nil {
-		readErr = identityErr
+		var encodeErr error
+		body, encodeErr = json.Marshal(capture)
+		if encodeErr != nil || len(body) > maxCaptureBytes {
+			readErr = core.Fail("collection_source_invalid", "The encoded collection capture is invalid or too large.", 502)
+		} else {
+			ids, readErr = captureIdentities(capture)
+		}
 	}
 	// Retry local writer contention with the already captured response. This
 	// never repeats a provider GET merely because SQLite is temporarily busy.
