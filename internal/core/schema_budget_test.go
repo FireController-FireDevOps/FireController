@@ -45,7 +45,7 @@ func TestSchemaMigrationBudgetDefaultAndPerDomain(t *testing.T) {
 				}
 				defer s.Close()
 				for _, domain := range []string{"first", "second"} {
-					err := s.EnsureSchemaWithBackfill(t.Context(), domain, [][]string{{"SELECT 1"}}, func(ctx context.Context, _ *sql.Conn) error {
+					err := s.EnsureSchemaVersion(t.Context(), domain, 1, nil, func(ctx context.Context, _ *sql.Conn) error {
 						deadline, ok := ctx.Deadline()
 						if !ok || deadline.Sub(time.Now()) != test.timeout {
 							t.Fatalf("domain %s did not receive its full budget: %v", domain, deadline.Sub(time.Now()))
@@ -78,7 +78,8 @@ func TestSchemaMigrationBudgetAtomicTimeoutAndLongerRetry(t *testing.T) {
 		if _, err := s.DB().Exec(`CREATE TABLE retained_source(id INTEGER PRIMARY KEY,body TEXT); INSERT INTO retained_source VALUES(1,'retained'),(2,'also retained')`); err != nil {
 			t.Fatal(err)
 		}
-		migrations := [][]string{{`CREATE TABLE budget_probe(id INTEGER PRIMARY KEY,body TEXT)`}}
+		objects := []SchemaObject{{Type: "table", Name: "budget_probe", Table: "budget_probe",
+			SQL: `CREATE TABLE budget_probe(id INTEGER PRIMARY KEY,body TEXT)`}}
 		calls := 0
 		backfill := func(ctx context.Context, conn *sql.Conn) error {
 			calls++
@@ -94,7 +95,7 @@ func TestSchemaMigrationBudgetAtomicTimeoutAndLongerRetry(t *testing.T) {
 			_, err := conn.ExecContext(ctx, `INSERT INTO budget_probe SELECT * FROM retained_source WHERE id=2`)
 			return err
 		}
-		err = s.EnsureSchemaWithBackfill(t.Context(), "budget_probe", migrations, backfill)
+		err = s.EnsureCurrentSchemaWithInstall(t.Context(), "budget_probe", 1, objects, exactSchemaDDL, backfill, nil)
 		var failure *Error
 		if !errors.As(err, &failure) || failure.Code != "schema_migration_timeout" || calls != 1 {
 			t.Fatalf("default deadline did not abort partial backfill: calls%d err%v", calls, err)
@@ -120,7 +121,7 @@ func TestSchemaMigrationBudgetAtomicTimeoutAndLongerRetry(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := s.EnsureSchemaWithBackfill(t.Context(), "budget_probe", migrations, backfill); err != nil || calls != 2 {
+		if err := s.EnsureCurrentSchemaWithInstall(t.Context(), "budget_probe", 1, objects, exactSchemaDDL, backfill, nil); err != nil || calls != 2 {
 			t.Fatal("explicit longer budget did not complete identical backfill", calls, err)
 		}
 		assertSource()
@@ -132,7 +133,7 @@ func TestSchemaMigrationBudgetAtomicTimeoutAndLongerRetry(t *testing.T) {
 		if err := s.DB().QueryRow(`SELECT value FROM metadata WHERE key='schema:budget_probe'`).Scan(&version); err != nil || version != "1" {
 			t.Fatal("longer budget did not publish version atomically", version, err)
 		}
-		if err := s.EnsureSchemaWithBackfill(t.Context(), "budget_probe", migrations, backfill); err != nil || calls != 2 {
+		if err := s.EnsureCurrentSchemaWithInstall(t.Context(), "budget_probe", 1, objects, exactSchemaDDL, backfill, nil); err != nil || calls != 2 {
 			t.Fatal("repeat startup reran backfill", calls, err)
 		}
 	})

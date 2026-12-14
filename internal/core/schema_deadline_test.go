@@ -127,11 +127,11 @@ func TestSchemaMigrationOwnsUnsignaledParentDeadline(t *testing.T) {
 		defer func() { <-s.admission }()
 		start := time.Now()
 		parent := unpublishedAdmissionDeadline{t.Context(), start.Add(time.Second)}
-		err = s.EnsureSchemaWithCompatibility(parent, "deadline_probe", [][]string{{"SELECT 1"}},
-			func(context.Context, *sql.Conn, int) error {
-				t.Fatal("expired migration entered compatibility")
+		err = s.EnsureSchemaVersion(parent, "deadline_probe", 1, nil,
+			func(context.Context, *sql.Conn) error {
+				t.Fatal("expired startup reached schema validation")
 				return nil
-			}, nil)
+			})
 		browserCoreCode(t, err, "overloaded")
 		if parent.Err() != nil || time.Since(start) != time.Second {
 			t.Fatalf("migration did not enforce its own earlier timer: parent=%v elapsed=%v", parent.Err(), time.Since(start))
@@ -248,7 +248,7 @@ func TestSchemaMigrationTimeoutRollsBackDDLAndVersionAfterWrites(t *testing.T) {
 		parent, cancel := context.WithTimeout(t.Context(), time.Second)
 		defer cancel()
 		started := time.Now()
-		err = s.EnsureSchemaWithBackfill(parent, domain, migrations, func(ctx context.Context, conn *sql.Conn) error {
+		err = s.EnsureSchemaVersion(parent, domain, 1, migrations[0], func(ctx context.Context, conn *sql.Conn) error {
 			var value, version string
 			if err := conn.QueryRowContext(ctx, "SELECT value FROM timeout_after_writes").Scan(&value); err != nil || value != "written" {
 				t.Fatalf("migration did not reach the staged write: %q %v", value, err)
@@ -272,7 +272,7 @@ func TestSchemaMigrationTimeoutRollsBackDDLAndVersionAfterWrites(t *testing.T) {
 			(SELECT count(*) FROM metadata WHERE key='schema:timeout_after_writes')`).Scan(&count); err != nil || count != 0 {
 			t.Fatalf("timed-out migration published DDL or its version: %d %v", count, err)
 		}
-		if err := s.EnsureSchema(t.Context(), domain, migrations...); err != nil {
+		if err := s.EnsureSchema(t.Context(), domain, migrations[0]); err != nil {
 			t.Fatalf("clean retry failed: %v", err)
 		}
 		var value, version string
@@ -284,7 +284,7 @@ func TestSchemaMigrationTimeoutRollsBackDDLAndVersionAfterWrites(t *testing.T) {
 	})
 }
 func TestBaseSchemaCommitHonorsCancellationBeforeCommit(t *testing.T) {
-	s := schemaBackfillStore(t)
+	s := openSchemaTestStore(t)
 	ctx := t.Context()
 	conn, err := s.writer.Conn(ctx)
 	if err != nil {
@@ -307,23 +307,6 @@ func TestBaseSchemaCommitHonorsCancellationBeforeCommit(t *testing.T) {
 	if err := conn.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='base_schema_commit_probe')").Scan(&table); err != nil || table {
 		t.Fatalf("canceled base schema write was retained: exists=%t error=%v", table, err)
 	}
-}
-
-func TestSchemaBackfillPreservesClassifiedCancellation(t *testing.T) {
-	s := schemaBackfillStore(t)
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	err := s.EnsureSchemaWithBackfill(ctx, "backfill_probe", schemaBackfillMigrations(), func(ctx context.Context, _ *sql.Conn) error {
-		cancel()
-		return storageError(ctx.Err())
-	})
-	var failure *Error
-	var classified *classifiedStorageOverload
-	if !errors.As(err, &failure) || failure.Code != "overloaded" ||
-		!errors.As(err, &classified) || classified.cause != classifyStorageOverload(context.Canceled) {
-		t.Fatalf("classified cancellation was lost: %v", err)
-	}
-	assertSchemaBackfillRolledBack(t, s, false)
 }
 
 type schemaCommitReturnConnector struct {
@@ -385,7 +368,7 @@ func (c schemaCommitReturnConn) RegisterCommitHook(hook sqlite.CommitHookFn) {
 }
 func TestSchemaMigrationPreservesSuccessWhenDeadlineExpiresAfterCommit(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		s := schemaBackfillStore(t)
+		s := openSchemaTestStore(t)
 		parent, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
 		defer cancel()
 		var seq int
@@ -426,7 +409,7 @@ func TestSchemaMigrationPreservesSuccessWhenDeadlineExpiresAfterCommit(t *testin
 // the clock or canceling before the forwarding seam cannot be caught by
 // the pre-COMMIT check alone.
 func TestBaseSchemaCommitVetoesUnpublishedDeadlineAtSQLiteDecision(t *testing.T) {
-	s := schemaBackfillStore(t)
+	s := openSchemaTestStore(t)
 	defer s.Close()
 	clock := &unpublishedAdmissionDeadline{t.Context(), time.Now().Add(time.Hour)}
 	var seq int
@@ -474,7 +457,7 @@ func TestBaseSchemaCommitVetoesUnpublishedDeadlineAtSQLiteDecision(t *testing.T)
 
 func TestSchemaMigrationReportsNativeDeadlineVetoAsConfirmedRollback(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		s := schemaBackfillStore(t)
+		s := openSchemaTestStore(t)
 		defer s.Close()
 		parent, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
 		defer cancel()
@@ -533,13 +516,13 @@ func TestSchemaMigrationReportsNativeDeadlineVetoAsConfirmedRollback(t *testing.
 func TestSchemaMigrationTimeoutRecognizesNativeTransactionRollback(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		const domain = "native_rollback"
-		s := schemaBackfillStore(t)
+		s := openSchemaTestStore(t)
 		defer s.Close()
 
 		parent, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
 		defer cancel()
 		migrations := [][]string{{"CREATE TABLE native_rollback(id INTEGER UNIQUE ON CONFLICT ROLLBACK)", "INSERT INTO native_rollback VALUES(1)"}}
-		err := s.EnsureSchemaWithBackfill(parent, domain, migrations, func(ctx context.Context, conn *sql.Conn) error {
+		err := s.EnsureSchemaVersion(parent, domain, 1, migrations[0], func(ctx context.Context, conn *sql.Conn) error {
 			// A local constraint refusal exercises the same SQLite rollback
 			// hook without depending on when an interrupt reaches a statement.
 			if _, err := conn.ExecContext(ctx, "INSERT INTO native_rollback VALUES(1)"); err == nil {
@@ -558,7 +541,7 @@ func TestSchemaMigrationTimeoutRecognizesNativeTransactionRollback(t *testing.T)
 		if err := s.DB().QueryRow(query).Scan(&count); err != nil || count != 0 {
 			t.Fatal("native rollback persisted staged schema or stamp", count, err)
 		}
-		if err := s.EnsureSchema(t.Context(), domain, migrations...); err != nil {
+		if err := s.EnsureSchema(t.Context(), domain, migrations[0]); err != nil {
 			t.Fatal("clean retry on same writer failed", err)
 		}
 	})
@@ -575,7 +558,7 @@ func (c schemaBeginFailureConnector) Connect(ctx context.Context) (driver.Conn, 
 }
 
 func TestSchemaMigrationDiscardsConnectionOnInterruptedBegin(t *testing.T) {
-	s := schemaBackfillStore(t)
+	s := openSchemaTestStore(t)
 	var seq int
 	var name, path string
 	if err := s.DB().QueryRow("PRAGMA database_list").Scan(&seq, &name, &path); err != nil {
@@ -612,7 +595,7 @@ func TestSchemaMigrationDiscardsConnectionOnInterruptedBegin(t *testing.T) {
 }
 
 func TestSchemaMigrationDiscardsConnectionWhenRollbackUnconfirmed(t *testing.T) {
-	s := schemaBackfillStore(t)
+	s := openSchemaTestStore(t)
 	var seq int
 	var name, path string
 	if err := s.DB().QueryRow("PRAGMA database_list").Scan(&seq, &name, &path); err != nil {
@@ -640,7 +623,7 @@ func TestSchemaMigrationDiscardsConnectionWhenRollbackUnconfirmed(t *testing.T) 
 	const domain = "rollback_retry"
 	definition := [][]string{{"CREATE TABLE rollback_retry(value TEXT)"}}
 	staged := Fail("test_refusal", "Stop startup before commit.", 500)
-	err := s.EnsureSchemaWithBackfill(t.Context(), domain, definition, func(context.Context, *sql.Conn) error {
+	err := s.EnsureSchemaVersion(t.Context(), domain, 1, definition[0], func(context.Context, *sql.Conn) error {
 		return staged
 	})
 	if !errors.Is(err, staged) || rollbacks != 1 {
@@ -654,7 +637,7 @@ func TestSchemaMigrationDiscardsConnectionWhenRollbackUnconfirmed(t *testing.T) 
 	if err := s.DB().QueryRow(query).Scan(&count); err != nil || count != 0 {
 		t.Fatalf("failed migration published schema or stamp: count=%d err=%v", count, err)
 	}
-	if err := s.EnsureSchema(t.Context(), domain, definition...); err != nil || connections != 2 {
+	if err := s.EnsureSchema(t.Context(), domain, definition[0]); err != nil || connections != 2 {
 		t.Fatalf("clean retry did not use a replacement connection: %v, connections=%d", err, connections)
 	}
 	if err := s.DB().QueryRow(query).Scan(&count); err != nil || count != 2 {
@@ -727,6 +710,16 @@ func TestPostCommitWALProbePreservesGenuineStorageFailure(t *testing.T) {
 		!strings.Contains(err.Error(), "cannot enable durable WAL storage") {
 		t.Fatalf("got %v; want genuine WAL failure", err)
 	}
+}
+
+func openSchemaTestStore(t *testing.T) *Store {
+	t.Helper()
+	s, err := Open(t.Context(), filepath.Join(t.TempDir(), "private"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+	return s
 }
 
 func TestRetainedStartupTimeoutDiagnosticUsesRollbackOutcome(t *testing.T) {

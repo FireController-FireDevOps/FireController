@@ -24,11 +24,7 @@ func TestHealthReportIdentityMigratesProvenReceiptsAndExpiresUnproven(t *testing
 		t.Fatal(err)
 	}
 	defer store.Close()
-	old := make([][]string, reportPredecessor)
-	for _, object := range predecessorSchema {
-		old[0] = append(old[0], object.SQL)
-	}
-	if err := store.EnsureSchema(ctx, Domain, old...); err != nil {
+	if err := store.EnsureCurrentSchema(ctx, Domain, reportPredecessor, predecessorSchema, exactDefinition, nil); err != nil {
 		t.Fatal(err)
 	}
 	const project = "project_fixture"
@@ -77,6 +73,30 @@ func TestHealthReportIdentityMigratesProvenReceiptsAndExpiresUnproven(t *testing
 		if err != nil {
 			t.Fatal(err)
 		}
+	}
+	tx, err := store.DB().BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	for _, ddl := range []string{
+		"ALTER TABLE instance_health_issues ADD COLUMN " + reportIdentityColumn,
+		"DROP INDEX instance_health_issues_open",
+		reportOpenIndex,
+		reportQuotaIndex,
+	} {
+		if _, err := tx.ExecContext(ctx, ddl); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := BackfillInstalledV7ReportIdentity(ctx, tx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.ExecContext(ctx, "UPDATE metadata SET value=? WHERE key=?", SchemaVersion, "schema:"+Domain); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
 	}
 	for range 2 {
 		if err := EnsureSchema(ctx, store); err != nil {

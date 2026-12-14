@@ -3,9 +3,12 @@ package backup
 import (
 	"context"
 	"database/sql"
+	"database/sql/driver"
 	"errors"
 	"strings"
 	"time"
+
+	"github.com/benhook1013/FireController/internal/inbox"
 )
 
 // A schema reader's original error is available to trusted callers through
@@ -27,16 +30,17 @@ func classifySchemaInventoryRead(ctx context.Context, cause error) error {
 		if !errors.Is(cause, ctx.Err()) {
 			cause = errors.Join(cause, ctx.Err())
 		}
-	} else if errors.Is(cause, context.Canceled) || errors.Is(cause, context.DeadlineExceeded) {
+	} else if errors.Is(cause, context.Canceled) || errors.Is(cause, context.DeadlineExceeded) ||
+		errors.Is(cause, sql.ErrTxDone) || errors.Is(cause, sql.ErrConnDone) || errors.Is(cause, driver.ErrBadConn) ||
+		inbox.IsSnapshotReadUnavailable(cause) {
 		classification = unavailable()
 	}
 	return &schemaInventoryReadFailure{classification: classification, cause: cause}
 }
 
 // These guards preserve the reservation policy through backup and inactive
-// restore. Uniqueness must remain account-wide for CLI and repository-scoped
-// for Hosted, alongside the exact-target and attempt identities.
-func validateReservationScopeSchema(ctx context.Context, db sqlReader, version int) error {
+// restore. Uniqueness must remain repository-scoped for Hosted, alongside the exact-target and attempt identities.
+func validateReservationScopeSchema(ctx context.Context, db sqlReader) error {
 	type index struct {
 		name, origin string
 		partial      int
@@ -59,8 +63,7 @@ func validateReservationScopeSchema(ctx context.Context, db sqlReader, version i
 	if err != nil {
 		return classifySchemaInventoryRead(ctx, err)
 	}
-	// Schema twelve drops the one-live-CLI-run account guard.
-	if want := 4 - min(1, max(0, version-11)); len(indexes) != want {
+	if len(indexes) != 3 {
 		return invalid()
 	}
 	seen := map[string]bool{}
@@ -71,8 +74,6 @@ func validateReservationScopeSchema(ctx context.Context, db sqlReader, version i
 			want, identity = "provider repository_id pull_number action_class", "target"
 		case x.origin == "u" && x.partial == 0:
 			want, identity = "attempt_id", "attempt"
-		case x.origin == "c" && x.partial == 1 && x.name == "review_reservations_cli_account" && version < 12:
-			want, identity = "provider account action_class", "cli"
 		case x.origin == "c" && x.partial == 1 && x.name == "review_reservations_hosted_account_repository":
 			want, identity = "provider account repository_id action_class", "hosted"
 		default:
@@ -114,43 +115,38 @@ func validateReservationScopeSchema(ctx context.Context, db sqlReader, version i
 				return classifySchemaInventoryRead(ctx, err)
 			}
 			expected := "CREATE UNIQUE INDEX " + x.name + " ON review_execution_reservations(" + strings.ReplaceAll(want, " ", ",") + ") WHERE action_class='" + identity + "'"
-			if version >= 11 && identity == "cli" {
-				expected += " AND execution_ended_at=''"
-			}
 			if !definition.Valid || strings.Join(strings.Fields(definition.String), " ") != expected {
 				return invalid()
 			}
 		}
 	}
-	if version >= 11 {
-		var typ, def string
-		var required int
-		if err := db.QueryRowContext(ctx, `SELECT type,"notnull",dflt_value FROM pragma_table_info('review_execution_reservations') WHERE name='execution_ended_at'`).Scan(&typ, &required, &def); err != nil {
+	var typ, def string
+	var required int
+	if err := db.QueryRowContext(ctx, `SELECT type,"notnull",dflt_value FROM pragma_table_info('review_execution_reservations') WHERE name='execution_ended_at'`).Scan(&typ, &required, &def); err != nil {
+		return classifySchemaInventoryRead(ctx, err)
+	}
+	if typ != "TEXT" || required != 1 || def != "''" {
+		return invalid()
+	}
+	endedRows, err := db.QueryContext(ctx, `SELECT CASE WHEN length(CAST(r.execution_ended_at AS BLOB))<=64 THEN r.execution_ended_at END,r.action_class,a.state FROM review_execution_reservations r JOIN review_execution_attempts a ON a.id=r.attempt_id WHERE r.execution_ended_at<>''`)
+	if err != nil {
+		return classifySchemaInventoryRead(ctx, err)
+	}
+	defer endedRows.Close()
+	for endedRows.Next() {
+		var at, channel, state string
+		if err := endedRows.Scan(&at, &channel, &state); err != nil {
 			return classifySchemaInventoryRead(ctx, err)
 		}
-		if typ != "TEXT" || required != 1 || def != "''" {
+		if channel != "cli" || (state != "active" && state != "uncertain") {
 			return invalid()
 		}
-		rows, err := db.QueryContext(ctx, `SELECT CASE WHEN length(CAST(r.execution_ended_at AS BLOB))<=64 THEN r.execution_ended_at END,r.action_class,a.state FROM review_execution_reservations r JOIN review_execution_attempts a ON a.id=r.attempt_id WHERE r.execution_ended_at<>''`)
-		if err != nil {
-			return classifySchemaInventoryRead(ctx, err)
+		if _, err := time.Parse(time.RFC3339Nano, at); err != nil {
+			return invalid()
 		}
-		defer rows.Close()
-		for rows.Next() {
-			var at, channel, state string
-			if err := rows.Scan(&at, &channel, &state); err != nil {
-				return classifySchemaInventoryRead(ctx, err)
-			}
-			if channel != "cli" || (state != "active" && state != "uncertain") {
-				return invalid()
-			}
-			if _, err := time.Parse(time.RFC3339Nano, at); err != nil {
-				return invalid()
-			}
-		}
-		if err := rows.Err(); err != nil {
-			return classifySchemaInventoryRead(ctx, err)
-		}
+	}
+	if err := endedRows.Err(); err != nil {
+		return classifySchemaInventoryRead(ctx, err)
 	}
 	return nil
 }

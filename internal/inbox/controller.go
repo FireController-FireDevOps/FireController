@@ -45,7 +45,7 @@ func validMessageOrigin(origin, sender string) bool {
 }
 
 // Bound stored bytes before JSON parsing in every supported SQLite encoding.
-var controllerNoticeSendEvidenceSQL = `SELECT count(*),COALESCE(min(CASE
+var controllerNoticeSendEvidenceSelectSQL = `SELECT count(*),COALESCE(min(CASE
  WHEN typeof(payload_json)='text' AND octet_length(payload_json)<=` + strconv.Itoa(core.MaxEventPayloadBytes) + `*octet_length('a')
  AND typeof(sequence)='integer' AND sequence>0
  AND typeof(revision)='integer' AND revision=1
@@ -53,14 +53,24 @@ var controllerNoticeSendEvidenceSQL = `SELECT count(*),COALESCE(min(CASE
  THEN CASE WHEN julianday(created_at) IS NOT NULL AND json_valid(payload_json)
  THEN json_extract(payload_json,'$.origin_kind') IS 'controller'
   AND json_extract(payload_json,'$.sender_worker_id') IS ''
-  AND json_extract(payload_json,'$.recipient_worker_id') IS ?
-  AND json_extract(payload_json,'$.conversation_id') IS ?
+  AND json_type(payload_json,'$.recipient_worker_id') IS 'text'
+  AND (?1 IS NULL OR json_extract(payload_json,'$.recipient_worker_id') IS ?1)
+  AND json_extract(payload_json,'$.conversation_id') IS ?2
  ELSE 0 END ELSE 0 END),0),
  max(CASE WHEN typeof(actor_id)='text' AND octet_length(actor_id)<=256 THEN actor_id END),
  max(CASE WHEN typeof(payload_json)='text' AND octet_length(payload_json)<=` + strconv.Itoa(core.MaxEventPayloadBytes) + `*octet_length('a') THEN payload_json END),
  max(CASE WHEN typeof(created_at)='text' AND octet_length(created_at)<=64 THEN created_at END)
  FROM (SELECT sequence,actor_id,revision,payload_json,created_at FROM events
-       WHERE project_id=? AND resource_id=? AND event_type='message.sent' LIMIT 2)`
+       WHERE project_id=?3 AND resource_id=?4 AND event_type='message.sent'`
+
+var controllerNoticeSendEvidenceSQL = controllerNoticeSendEvidenceSelectSQL + ` LIMIT 2)`
+
+// An installed predecessor forward can be excluded from the original send
+// proof only inside the installed handling boundary. Any later send makes
+// the publication inconsistent, while the revision-one send stays unique.
+var controllerForwardedNoticeSendEvidenceSQL = controllerNoticeSendEvidenceSelectSQL + ` AND (
+        typeof(revision)<>'integer' OR revision<=1 OR
+        sequence>(SELECT CAST(value AS INTEGER) FROM metadata WHERE key=?5)) LIMIT 2)`
 
 // PublishControllerMessage is for trusted internal producers using the context
 // and transaction of their owning Store write callback, so live hints follow
@@ -126,7 +136,7 @@ func publishControllerMessage(ctx context.Context, tx *sql.Tx, scope core.Scope,
 	 FROM inbox_messages m LEFT JOIN inbox_recipient_state s ON s.project_id=m.project_id AND s.message_id=m.id AND s.worker_id=m.recipient_worker_id
 	 WHERE m.project_id=? AND m.id=?`, MaxBodyBytes, scope.ProjectID, id).Scan(&storedBody, &storedCreatedAt, &storedConversation, &storedRecipient, &origin, &sender, &reply, &validRoot, &seen, &acknowledged, &revision)
 	if err == nil {
-		if storedConversation != conversation || (matchRecipient && storedRecipient != recipientWorkerID) || origin != "controller" || sender.Valid || reply.Valid {
+		if storedConversation != conversation || origin != "controller" || sender.Valid || reply.Valid {
 			return "", core.Fail("idempotency_conflict", "The Controller notification key already identifies different immutable content.", 409)
 		}
 		_, validTime := preparedMessageTime(storedCreatedAt.String)
@@ -136,21 +146,46 @@ func publishControllerMessage(ctx context.Context, tx *sql.Tx, scope core.Scope,
 		if matchBody && storedBody.String != body {
 			return "", core.Fail("idempotency_conflict", "The Controller notification key already identifies different immutable content.", 409)
 		}
-		if !validRoot || !seen.Valid || !acknowledged.Valid || !revision.Valid || !validReceiptRevision(origin, false, seen.Bool, acknowledged.Bool, revision.Int64) {
+		baseline, err := storedReceiptForwardBaseline(ctx, tx, scope.ProjectID, id)
+		if err != nil {
+			return "", err
+		}
+		if baseline == 0 && matchRecipient && storedRecipient != recipientWorkerID {
+			return "", core.Fail("idempotency_conflict", "The Controller notification key already identifies different immutable content.", 409)
+		}
+		if !validRoot || !seen.Valid || !acknowledged.Valid || !revision.Valid ||
+			!validReceiptRevisionAtBaseline(origin, false, seen.Bool, acknowledged.Bool, revision.Int64, baseline) {
 			return "", core.Fail("storage_unavailable", "Stored Controller notification delivery is unavailable.", http.StatusInternalServerError)
 		}
 		// The exact retry keeps the original actor and does not recreate history.
-		// Before reporting success, verify the one committed send for this notice.
+		// Installed forwarding changes delivery, not the original send proof.
+		query := controllerNoticeSendEvidenceSQL
+		args := []any{storedRecipient, conversation, scope.ProjectID, id}
+		if baseline != 0 {
+			query = controllerForwardedNoticeSendEvidenceSQL
+			args[0] = nil
+			args = append(args, NativeWorkerHandlingCutoverKey)
+		}
 		var total int
 		var valid bool
 		var sendActor, sendPayload, sendAt sql.NullString
-		if err := tx.QueryRowContext(ctx, controllerNoticeSendEvidenceSQL,
-			storedRecipient, conversation, scope.ProjectID, id).Scan(&total, &valid, &sendActor, &sendPayload, &sendAt); err != nil {
+		if err := tx.QueryRowContext(ctx, query, args...).Scan(&total, &valid, &sendActor, &sendPayload, &sendAt); err != nil {
 			return "", err
 		}
 		_, timeErr := time.Parse(time.RFC3339Nano, sendAt.String)
 		if total != 1 || !valid || !sendActor.Valid || !validReplayActor(sendActor.String) || !sendPayload.Valid || !validMessageSendEvidence(sendPayload.String) || !sendAt.Valid || timeErr != nil {
 			return "", core.Fail("storage_unavailable", "Stored Controller notification delivery is unavailable.", http.StatusInternalServerError)
+		}
+		if baseline != 0 {
+			var payload map[string]json.RawMessage
+			var originalRecipient string
+			if json.Unmarshal([]byte(sendPayload.String), &payload) != nil ||
+				json.Unmarshal(payload["recipient_worker_id"], &originalRecipient) != nil || !core.ValidMessageReplayID(originalRecipient) {
+				return "", core.Fail("storage_unavailable", "Stored Controller notification delivery is unavailable.", http.StatusInternalServerError)
+			}
+			if matchRecipient && originalRecipient != recipientWorkerID {
+				return "", core.Fail("idempotency_conflict", "The Controller notification key already identifies different immutable content.", 409)
+			}
 		}
 		return id, nil
 	}

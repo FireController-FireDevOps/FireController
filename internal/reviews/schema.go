@@ -27,8 +27,7 @@ func EnsureSchema(ctx context.Context, store *core.Store) error {
 		func(ctx context.Context, conn *sql.Conn) error { return ValidateRunOrderBasis(ctx, conn) }); err != nil {
 		return err
 	}
-	if err := store.EnsureSchemaWithCompatibility(ctx, CurrentNonworkerFrontDomain, [][]string{CurrentNonworkerFrontSchemaSQL()},
-		checkCurrentNonworkerFront, nil); err != nil {
+	if err := store.EnsureSchemaVersion(ctx, CurrentNonworkerFrontDomain, 1, CurrentNonworkerFrontSchemaSQL(), checkCurrentNonworkerFront); err != nil {
 		return err
 	}
 	if err := store.EnsureSchema(ctx, "review_retention_indexes", SnapshotReferenceIndexSchemaSQL()); err != nil {

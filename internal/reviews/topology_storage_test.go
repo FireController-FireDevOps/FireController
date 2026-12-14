@@ -1,6 +1,8 @@
 package reviews
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"reflect"
 	"strings"
@@ -181,6 +183,54 @@ func TestReviewTopologyJournalTracksExactClaimsAndRetirement(t *testing.T) {
 	if err := EnsureSchema(t.Context(), f.store); err != nil {
 		t.Fatal("current exact layout does not reopen", err)
 	}
+}
+
+func TestInstalledV7TopologyBackfillsQueueOnlyChanges(t *testing.T) {
+	f := newAPIFixture(t)
+	topologyOrdinaryTimeline(t, f, false)
+	tx := historyWriterTx(t, f)
+	// The source snapshots change only enrollment. Pull 7 remains open
+	// with unchanged branch facts through removal and reenrollment.
+	for i, queue := range [][]int64{
+		{14, reviewTopologyMaxPull, 17},
+		{7, 14, reviewTopologyMaxPull, 17},
+	} {
+		revision := int64(8 + i)
+		snapshot := historyWriterSnapshot(t, tx, f.project, revision)
+		version, err := RetainQueueMembership(t.Context(), tx, f.project, queue)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tx.ExecContext(t.Context(), "INSERT INTO review_queue_snapshots VALUES (?,?,?)", f.project, snapshot, version); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tx.ExecContext(t.Context(), "UPDATE review_workspace SET revision=?,snapshot_id=? WHERE project_id=?", revision, snapshot, f.project); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := tx.ExecContext(t.Context(), "DELETE FROM review_topology_claims WHERE project_id=?", f.project); err != nil {
+		t.Fatal(err)
+	}
+	var tempPagesBefore, tempPagesAfter int64
+	if err := tx.QueryRowContext(t.Context(), "PRAGMA temp.page_count").Scan(&tempPagesBefore); err != nil {
+		t.Fatal(err)
+	}
+	if err := backfillReviewTopology(t.Context(), tx); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.QueryRowContext(t.Context(), "PRAGMA temp.page_count").Scan(&tempPagesAfter); err != nil {
+		t.Fatal(err)
+	}
+	if tempPagesAfter != tempPagesBefore {
+		t.Fatalf("topology scratch grew SQLite TEMP from %d to %d pages", tempPagesBefore, tempPagesAfter)
+	}
+	if err := ValidateReviewTopologyHistory(t.Context(), tx); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	topologyCompareLegacy(t, f, 7, 9)
 }
 
 func TestReviewTopologyJournalSeekAcrossPages(t *testing.T) {
@@ -413,7 +463,7 @@ func TestReviewTopologyHistoryIndexedVersionMembership(t *testing.T) {
 		t.Fatal("current topology failed to reopen at its committed floor", err)
 	}
 
-	rows, err := f.store.DB().QueryContext(t.Context(), "EXPLAIN QUERY PLAN "+reviewTopologyHistoryEdgesSQL)
+	rows, err := f.store.DB().QueryContext(t.Context(), "EXPLAIN QUERY PLAN "+reviewTopologyHistoryEdgesSQL, f.project)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -447,4 +497,31 @@ func TestReviewTopologyHistoryIndexedVersionMembership(t *testing.T) {
 		t.Fatalf("queue expansion is not a single shared loop:\n%s", plan.String())
 	}
 	t.Log(plan.String())
+}
+
+func TestInstalledV7ExecutionRetirementRequiresExactRequestAndConfiguration(t *testing.T) {
+	const source = "execution-queue-removal"
+	const before = `[7,14,21]`
+	const after = `[7,21]`
+	const body = `{"expected_revision":3,"repository_id":701,"source":"execution-queue-removal","queue":[],"retired":[{"number":14,"reason":"superseded"}]}`
+	digestOf := func(v string) string {
+		sum := sha256.Sum256([]byte(v))
+		return hex.EncodeToString(sum[:])
+	}
+	for _, tc := range []struct {
+		name, source, body, after string
+		want                      bool
+	}{
+		{"matching execution removal", source, body, after, true},
+		{"caller-selected source alone", source, "{}", after, false},
+		{"reordered configuration", source, body, `[21,7]`, false},
+		{"no configuration change", source, body, before, false},
+		{"other source", "other", body, after, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := provenInstalledV7ExecutionRetirement(14, 4, 701, "superseded", tc.source, digestOf(tc.body), digestOf(before), before, digestOf(tc.after), tc.after); got != tc.want {
+				t.Fatalf("proven execution ownership = %v, want %v", got, tc.want)
+			}
+		})
+	}
 }

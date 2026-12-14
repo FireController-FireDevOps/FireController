@@ -14,20 +14,18 @@ const ReviewRetirementOwnershipSchemaVersion = 18
 const retirementOwnershipColumnSQL = " delivery_owned INTEGER NOT NULL CHECK (delivery_owned IN (0,1)),\n"
 
 // ValidateTopologyV17Schema retains exact physical validation for old backups.
-func ValidateTopologyV17Schema(ctx context.Context, q HistoryQuery, storedSelection bool) error {
-	objects := append([]core.SchemaObject(nil), reviewsCurrentSchema...)
-	for i := range objects {
-		if objects[i].Name == "review_retired_versions" {
-			objects[i].SQL = strings.Replace(objects[i].SQL, retirementOwnershipColumnSQL, "", 1)
+func ValidateTopologyV17Schema(ctx context.Context, q HistoryQuery) error {
+	objects := make([]core.SchemaObject, 0, len(reviewsCurrentSchema)-1)
+	for _, object := range reviewsCurrentSchema {
+		switch object.Name {
+		case "review_queue_pulls":
+			// The exact old view inventory has no queue-order projection.
+			continue
+		case "review_retired_versions":
+			object.SQL = strings.Replace(object.SQL, retirementOwnershipColumnSQL, "", 1)
+
 		}
-		if storedSelection {
-			switch objects[i].Name {
-			case "review_pull_versions":
-				objects[i].SQL = HistorySchemaSQLWithStoredSelection()[0]
-			case "review_pulls":
-				objects[i].SQL = strings.ReplaceAll(objects[i].SQL, deliverySelectedInView, "v.delivery_selected")
-			}
-		}
+		objects = append(objects, object)
 	}
 	return core.ValidateSchemaObjects(ctx, q, "reviews", objects, sameDDL)
 }
@@ -334,6 +332,7 @@ var reviewsCurrentSchema = []core.SchemaObject{
 	{Type: "view", Name: "review_pulls", Table: "review_pulls", SQL: `CREATE VIEW review_pulls AS SELECT s.project_id AS project_id,s.snapshot_id AS snapshot_id,c.position AS position,c.number AS number,v.title AS title,v.state AS state,v.head_sha AS head_sha,v.base_ref AS base_ref,v.base_sha AS base_sha,v.ci_state AS ci_state,v.mergeability AS mergeability,v.complete AS complete,v.run_count AS run_count,v.attempt_count AS attempt_count,v.recent_runs_json AS recent_runs_json,v.latest_attempts_json AS latest_attempts_json,v.metadata_json AS metadata_json,` + deliverySelectedInView + ` AS delivery_selected FROM review_snapshots s CROSS JOIN review_workspace w ON w.project_id=s.project_id AND w.snapshot_id=s.snapshot_id CROSS JOIN review_current_pulls c ON c.project_id=s.project_id CROSS JOIN review_pull_memberships m ON c.project_id=m.project_id AND c.number=m.number AND c.start_revision=m.start_revision AND c.position=m.position CROSS JOIN review_pull_versions v ON m.project_id=v.project_id AND m.number=v.number AND m.version_revision=v.version_revision UNION ALL SELECT s.project_id AS project_id,s.snapshot_id AS snapshot_id,m.position AS position,m.number AS number,v.title AS title,v.state AS state,v.head_sha AS head_sha,v.base_ref AS base_ref,v.base_sha AS base_sha,v.ci_state AS ci_state,v.mergeability AS mergeability,v.complete AS complete,v.run_count AS run_count,v.attempt_count AS attempt_count,v.recent_runs_json AS recent_runs_json,v.latest_attempts_json AS latest_attempts_json,v.metadata_json AS metadata_json,` + deliverySelectedInView + ` AS delivery_selected FROM review_snapshots s CROSS JOIN review_pull_memberships m ON m.project_id=s.project_id AND m.start_revision<=s.revision AND (m.end_revision IS NULL OR s.revision<m.end_revision) CROSS JOIN review_pull_versions v ON m.project_id=v.project_id AND m.number=v.number AND m.version_revision=v.version_revision WHERE NOT EXISTS(SELECT 1 FROM review_workspace w WHERE w.project_id=s.project_id AND w.snapshot_id=s.snapshot_id)`},
 	{Type: "view", Name: "review_retired_pulls", Table: "review_retired_pulls", SQL: `CREATE VIEW review_retired_pulls AS SELECT s.project_id AS project_id,s.snapshot_id AS snapshot_id,c.position AS position,c.number AS number,v.reason AS reason FROM review_snapshots s CROSS JOIN review_workspace w ON w.project_id=s.project_id AND w.snapshot_id=s.snapshot_id CROSS JOIN review_current_retired c ON c.project_id=s.project_id CROSS JOIN review_retired_memberships m ON c.project_id=m.project_id AND c.number=m.number AND c.start_revision=m.start_revision AND c.position=m.position CROSS JOIN review_retired_versions v ON m.project_id=v.project_id AND m.number=v.number AND m.version_revision=v.version_revision UNION ALL SELECT s.project_id AS project_id,s.snapshot_id AS snapshot_id,m.position AS position,m.number AS number,v.reason AS reason FROM review_snapshots s CROSS JOIN review_retired_memberships m ON m.project_id=s.project_id AND m.start_revision<=s.revision AND (m.end_revision IS NULL OR s.revision<m.end_revision) CROSS JOIN review_retired_versions v ON m.project_id=v.project_id AND m.number=v.number AND m.version_revision=v.version_revision WHERE NOT EXISTS(SELECT 1 FROM review_workspace w WHERE w.project_id=s.project_id AND w.snapshot_id=s.snapshot_id)`},
 	{Type: "view", Name: "review_runs", Table: "review_runs", SQL: `CREATE VIEW review_runs AS SELECT s.project_id AS project_id,s.snapshot_id AS snapshot_id,c.pull_number AS pull_number,c.run_order AS run_order,c.id AS id,v.source AS source,v.source_run_id AS source_run_id,v.channel AS channel,v.head_sha AS head_sha,v.reviewer AS reviewer,v.scope AS scope,v.outcome AS outcome,v.attributable AS attributable,v.complete AS complete,v.started_at AS started_at,v.finished_at AS finished_at,v.found AS found,v.accepted AS accepted,v.routed AS routed,v.finalized AS finalized,v.fixed AS fixed,v.coverage_limits_json AS coverage_limits_json,s.revision AS snapshot_revision,v.version_revision AS version_revision FROM review_snapshots s CROSS JOIN review_workspace w ON w.project_id=s.project_id AND w.snapshot_id=s.snapshot_id CROSS JOIN review_current_runs c ON c.project_id=s.project_id CROSS JOIN review_run_memberships m ON c.project_id=m.project_id AND c.id=m.id AND c.start_revision=m.start_revision AND c.pull_number=m.pull_number AND c.run_order=m.run_order CROSS JOIN review_run_versions v ON m.project_id=v.project_id AND m.id=v.id AND m.version_revision=v.version_revision AND m.pull_number=v.pull_number UNION ALL SELECT s.project_id AS project_id,s.snapshot_id AS snapshot_id,m.pull_number AS pull_number,m.run_order AS run_order,m.id AS id,v.source AS source,v.source_run_id AS source_run_id,v.channel AS channel,v.head_sha AS head_sha,v.reviewer AS reviewer,v.scope AS scope,v.outcome AS outcome,v.attributable AS attributable,v.complete AS complete,v.started_at AS started_at,v.finished_at AS finished_at,v.found AS found,v.accepted AS accepted,v.routed AS routed,v.finalized AS finalized,v.fixed AS fixed,v.coverage_limits_json AS coverage_limits_json,s.revision AS snapshot_revision,v.version_revision AS version_revision FROM review_snapshots s CROSS JOIN review_run_memberships m ON m.project_id=s.project_id AND m.start_revision<=s.revision AND (m.end_revision IS NULL OR s.revision<m.end_revision) CROSS JOIN review_run_versions v ON m.project_id=v.project_id AND m.id=v.id AND m.version_revision=v.version_revision AND m.pull_number=v.pull_number WHERE NOT EXISTS(SELECT 1 FROM review_workspace w WHERE w.project_id=s.project_id AND w.snapshot_id=s.snapshot_id)`},
+	{Type: "view", Name: "review_queue_pulls", Table: "review_queue_pulls", SQL: QueuePullsViewSQL},
 }
 
 func sameDDL(stored, expected string) bool { return stored == expected }

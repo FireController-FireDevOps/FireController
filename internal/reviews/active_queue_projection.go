@@ -41,10 +41,7 @@ func activeQueueProjectionCanonical(ctx context.Context, q HistoryQuery) (bool, 
 // from retained facts inside the catalog transaction.
 func EnsureActiveQueueProjectionSchema(ctx context.Context, store *core.Store) error {
 	validate := func(ctx context.Context, conn *sql.Conn) error {
-		if err := validateActiveQueueTreeLayout(ctx, conn, true); err != nil {
-			return err
-		}
-		return validateActiveQueueProjectionObjects(ctx, conn, 3)
+		return validateActiveQueueProjectionObjects(ctx, conn)
 	}
 	seed := func(ctx context.Context, conn *sql.Conn) error {
 		canonical, err := activeQueueProjectionCanonical(ctx, conn)
@@ -88,10 +85,7 @@ func ValidateInstalledActiveQueueProjectionSchema(ctx context.Context, store *co
 	if err := core.ValidateSchemaObjects(ctx, tx, ActiveQueueProjectionDomain, activeQueueCurrentSchema(), sameDDL); err != nil {
 		return err
 	}
-	if err := validateActiveQueueTreeLayout(ctx, tx, true); err != nil {
-		return core.NormalizeStorageError(err)
-	}
-	return core.NormalizeStorageError(validateActiveQueueProjectionObjects(ctx, tx, 3))
+	return core.NormalizeStorageError(validateActiveQueueProjectionObjects(ctx, tx))
 }
 
 func activeQueueCurrentSchema() []core.SchemaObject {
@@ -111,15 +105,17 @@ func activeQueueCurrentSchema() []core.SchemaObject {
 	}
 }
 
-func validateActiveQueueProjectionObjects(ctx context.Context, q HistoryQuery, version int) error {
+func validateActiveQueueProjectionObjects(ctx context.Context, q HistoryQuery) error {
 	var malformed bool
 	err := q.QueryRowContext(ctx, `SELECT EXISTS(
  SELECT 1 FROM sqlite_schema
- WHERE tbl_name IN ('review_active_queue_versions','review_active_queue_positions','review_active_queue_snapshots')
+ WHERE tbl_name IN ('review_active_queue_versions','review_active_queue_positions','review_active_queue_snapshots',
+  'review_active_queue_nodes','review_active_queue_roots','review_active_queue_node_gc')
    AND sql IS NOT NULL AND name NOT IN ('review_active_queue_versions','review_active_queue_positions',
-       'review_active_queue_snapshots','review_active_queue_snapshot_versions','review_active_queue_gc_versions')
-   AND (?1<2 OR name<>'review_active_queue_snapshot_revision')
- )`, version).Scan(&malformed)
+       'review_active_queue_snapshots','review_active_queue_snapshot_versions','review_active_queue_gc_versions','review_active_queue_snapshot_revision',
+       'review_active_queue_nodes','review_active_queue_nodes_left','review_active_queue_nodes_right',
+       'review_active_queue_roots','review_active_queue_roots_node','review_active_queue_node_gc')
+ )`).Scan(&malformed)
 	if err != nil {
 		return err
 	}
@@ -131,14 +127,6 @@ func validateActiveQueueProjectionObjects(ctx context.Context, q HistoryQuery, v
 
 const projectionSnapshotRevisionColumn = "snapshot_revision INTEGER NOT NULL DEFAULT 0 CHECK(snapshot_revision>=0)"
 const projectionSnapshotRevisionIndex = `CREATE UNIQUE INDEX review_active_queue_snapshot_revision ON review_active_queue_snapshots(project_id,snapshot_revision)`
-
-func activeQueueProjectionRevisionMigration() []string {
-	return []string{
-		"ALTER TABLE review_active_queue_snapshots ADD COLUMN " + projectionSnapshotRevisionColumn,
-		`UPDATE review_active_queue_snapshots AS a SET snapshot_revision=(SELECT s.revision FROM review_snapshots s WHERE (s.project_id,s.snapshot_id)=(a.project_id,a.snapshot_id))`,
-		projectionSnapshotRevisionIndex,
-	}
-}
 
 var activeQueueProjectionDDL = []string{
 	`CREATE TABLE review_active_queue_versions (
@@ -255,123 +243,7 @@ func stageActiveQueueProjectionPairs(ctx context.Context, tx activeQueueProjecti
 	if err != nil {
 		return err
 	}
-	tree, err := activeQueueTreeEnabled(ctx, tx)
-	if err != nil {
-		return err
-	}
-	if tree {
-		return stageActiveQueueTree(ctx, tx, project, snapshot, version, pairs)
-	}
-	result, err := tx.ExecContext(ctx, `INSERT INTO review_active_queue_versions(project_id,id,member_count)
- VALUES(?,?,?) ON CONFLICT(project_id,id) DO NOTHING`, project, version, len(pairs))
-	if err != nil {
-		return err
-	}
-	n, err := result.RowsAffected()
-	if err != nil {
-		return err
-	}
-	if n != 0 && n != 1 {
-		return historyInconsistent()
-	}
-	var existing []activeQueuePair
-	reactivating := false
-	if n == 0 {
-		// Reachable versions are immutable; refuse a mismatch. Survivors of
-		// an unlinked pending version have no authority over new publication.
-		var count int
-		if err := tx.QueryRowContext(ctx, "SELECT member_count,gc_pending FROM review_active_queue_versions WHERE project_id=? AND id=?", project, version).Scan(&count, &reactivating); err != nil {
-			return err
-		}
-		if count != len(pairs) {
-			return historyInconsistent()
-		}
-		existing, err = readActiveQueuePairs(ctx, tx, activeQueueProjectionRead, project, version, -1, len(pairs)+1)
-		if err != nil {
-			return err
-		}
-		if !reactivating && !slices.Equal(existing, pairs) {
-			return historyInconsistent()
-		}
-	}
-	if n == 1 || reactivating {
-		if reactivating {
-			var linked bool
-			if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM review_active_queue_snapshots WHERE project_id=? AND version_id=?)`, project, version).Scan(&linked); err != nil {
-				return err
-			}
-			if linked || len(existing) > len(pairs) {
-				return historyInconsistent()
-			}
-			// Retained images validate pending rows for shape, not digest.
-			// Rebuild mismatched, unreachable survivors from the complete
-			// input authenticated by the version ID; do not reuse those rows.
-			// The prior bounded read proves the delete size is at most len(pairs).
-			if !activeQueuePairsSubset(existing, pairs) {
-				result, err := tx.ExecContext(ctx, "DELETE FROM review_active_queue_positions WHERE project_id=? AND version_id=?", project, version)
-				if err != nil {
-					return err
-				}
-				removed, err := result.RowsAffected()
-				if err != nil {
-					return err
-				}
-				if removed != int64(len(existing)) {
-					return historyInconsistent()
-				}
-				existing = nil
-			}
-		}
-		index := 0
-		for _, pair := range pairs {
-			if index < len(existing) && existing[index].Position <= pair.Position {
-				if existing[index] != pair {
-					return historyInconsistent()
-				}
-				index++
-				continue
-			}
-			if _, err := tx.ExecContext(ctx, "INSERT INTO review_active_queue_positions VALUES(?,?,?,?)", project, version, pair.Position, pair.Number); err != nil {
-				return err
-			}
-		}
-		if index != len(existing) {
-			return historyInconsistent()
-		}
-		if reactivating {
-			result, err := tx.ExecContext(ctx, `UPDATE review_active_queue_versions SET gc_pending=0 WHERE project_id=? AND id=? AND gc_pending=1`, project, version)
-			if err != nil {
-				return err
-			}
-			if changed, err := result.RowsAffected(); err != nil || changed != 1 {
-				return historyInconsistent()
-			}
-		}
-	}
-
-	res, err := tx.ExecContext(ctx, `INSERT INTO review_active_queue_snapshots(project_id,snapshot_id,version_id,snapshot_revision)
-    SELECT project_id,snapshot_id,?,revision FROM review_snapshots WHERE project_id=? AND snapshot_id=?`, version, project, snapshot)
-	if err != nil {
-		return err
-	}
-	added, err := res.RowsAffected()
-	if err != nil {
-		return err
-	}
-	if added != 1 {
-		return historyInconsistent()
-	}
-	return nil
-}
-
-// activeQueuePairsSubset checks ordered sparse survivors against canonical pairs.
-func activeQueuePairsSubset(survivors, canonical []activeQueuePair) bool {
-	for _, pair := range canonical {
-		if len(survivors) != 0 && pair == survivors[0] {
-			survivors = survivors[1:]
-		}
-	}
-	return len(survivors) == 0
+	return stageActiveQueueTree(ctx, tx, project, snapshot, version, pairs)
 }
 
 func readActiveQueuePairs(ctx context.Context, tx HistoryQuery, query string, args ...any) ([]activeQueuePair, error) {
@@ -398,9 +270,6 @@ func readActiveQueuePairs(ctx context.Context, tx HistoryQuery, query string, ar
 
 // The caller must select a real pinned snapshot, then resolve its projection
 // link explicitly. A missing link is inconsistency, not an empty projection.
-const activeQueueProjectionRead = `SELECT position,number FROM review_active_queue_positions
- WHERE project_id=? AND version_id=? AND position>? ORDER BY position LIMIT ?`
-
 // Exact historical fact read for a single returned pair. Check the immediate
 // interval seek winner rather than walking older membership versions or
 // falling back to workspace current. No valid row means disagreement.
@@ -442,6 +311,14 @@ func activeQueueProjectedItems(ctx context.Context, tx *sql.Tx, project string, 
 		return nil, false, err
 	}
 	if *consumed < 0 {
+		var restart bool
+		if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM metadata WHERE key=?)",
+			v7ActiveQueueRestartPrefix+project+":"+snapshot.SnapshotID).Scan(&restart); err != nil {
+			return nil, false, err
+		}
+		if restart {
+			return nil, false, validationError("The active review queue positions changed. Restart paging without a cursor.")
+		}
 		// One compatibility read for a signed position-only cursor. Subsequent
 		// pages carry the count and seek directly, without prefix rescans.
 		rank, err := activeQueueProjectionRank(ctx, tx, project, version, position)
@@ -454,7 +331,7 @@ func activeQueueProjectedItems(ctx context.Context, tx *sql.Tx, project string, 
 		return nil, false, historyInconsistent()
 	}
 
-	pairs, err := readActiveQueueVersion(ctx, tx, project, version, position, limit+1)
+	pairs, err := readTreeQueueVersion(ctx, tx, project, version, position, limit+1)
 	if err != nil {
 		return nil, false, err
 	}
@@ -602,14 +479,6 @@ func activeProjectionPlacement(ctx context.Context, tx *sql.Tx, project string, 
 // image. It deliberately detects omissions as well as forged included rows.
 // Authentication and schema recognition remain the responsibility of backup.
 func validateActiveQueueProjectionSnapshot(ctx context.Context, tx HistoryQuery, project, snapshot string, canonical bool) error {
-	tree, err := activeQueueTreeEnabled(ctx, tx)
-	if err != nil {
-		return err
-	}
-	return validateActiveQueueProjectionSnapshotLayout(ctx, tx, project, snapshot, canonical, tree)
-}
-
-func validateActiveQueueProjectionSnapshotLayout(ctx context.Context, tx HistoryQuery, project, snapshot string, canonical, tree bool) error {
 	var id string
 	var count int
 	err := tx.QueryRowContext(ctx, `SELECT v.id,v.member_count FROM review_active_queue_snapshots link
@@ -634,12 +503,7 @@ func validateActiveQueueProjectionSnapshotLayout(ctx context.Context, tx History
 	if count != len(expected) {
 		return historyInconsistent()
 	}
-	var actual []activeQueuePair
-	if tree {
-		actual, err = readTreeQueueVersion(ctx, tx, project, id, -1, len(expected)+1)
-	} else {
-		actual, err = readActiveQueuePairs(ctx, tx, activeQueueProjectionRead, project, id, -1, len(expected)+1)
-	}
+	actual, err := readTreeQueueVersion(ctx, tx, project, id, -1, len(expected)+1)
 	if err != nil {
 		return err
 	}
@@ -657,100 +521,36 @@ func validateActiveQueueProjectionSnapshotLayout(ctx context.Context, tx History
 	return nil
 }
 
-// Derive only the requested snapshot's eligible pair positions. The two
-// branches preserve the current-membership path and the immutable historical
-// path, without adding a persistent object to the exact v18 catalog.
-const activeQueueProjectionCanonicalPairs = `WITH queue_pulls AS (
- SELECT s.project_id,s.snapshot_id,
- CASE WHEN s.revision<=CAST(legacy.value AS INTEGER) THEN c.position ELSE q.key END AS position,
- c.number,v.state
- FROM review_snapshots s
- CROSS JOIN review_workspace w ON (w.project_id,w.snapshot_id)=(s.project_id,s.snapshot_id)
- CROSS JOIN review_queue_snapshots qs ON (qs.project_id,qs.snapshot_id)=(s.project_id,s.snapshot_id)
- CROSS JOIN review_queue_versions qv ON (qv.project_id,qv.id)=(qs.project_id,qs.queue_version)
- CROSS JOIN json_each(qv.queue_json) q
- LEFT JOIN metadata legacy ON legacy.key='` + activeProjectionLegacyPrefix + `'||s.project_id
- CROSS JOIN review_current_pulls c ON (c.project_id,c.number)=(s.project_id,q.value)
- CROSS JOIN review_pull_memberships m ON (m.project_id,m.number,m.start_revision,m.position)=(c.project_id,c.number,c.start_revision,c.position)
- CROSS JOIN review_pull_versions v ON (v.project_id,v.number,v.version_revision)=(m.project_id,m.number,m.version_revision)
- WHERE (s.project_id,s.snapshot_id)=(?1,?2)
- UNION ALL
- SELECT s.project_id,s.snapshot_id,
- CASE WHEN s.revision<=CAST(legacy.value AS INTEGER) THEN m.position ELSE q.key END,
- m.number,v.state
- FROM review_snapshots s
- CROSS JOIN review_queue_snapshots qs ON (qs.project_id,qs.snapshot_id)=(s.project_id,s.snapshot_id)
- CROSS JOIN review_queue_versions qv ON (qv.project_id,qv.id)=(qs.project_id,qs.queue_version)
- CROSS JOIN json_each(qv.queue_json) q
- LEFT JOIN metadata legacy ON legacy.key='` + activeProjectionLegacyPrefix + `'||s.project_id
- CROSS JOIN review_pull_memberships m ON (m.project_id,m.number)=(s.project_id,q.value)
-  AND m.start_revision<=s.revision AND (m.end_revision IS NULL OR s.revision<m.end_revision)
- CROSS JOIN review_pull_versions v ON (v.project_id,v.number,v.version_revision)=(m.project_id,m.number,m.version_revision)
- WHERE (s.project_id,s.snapshot_id)=(?1,?2)
-  AND NOT EXISTS (SELECT 1 FROM review_workspace w WHERE (w.project_id,w.snapshot_id)=(s.project_id,s.snapshot_id))
-)
-SELECT p.position,p.number FROM queue_pulls p
-WHERE p.state='open' AND NOT EXISTS (
- SELECT 1 FROM review_retired_pulls r WHERE (r.project_id,r.snapshot_id,r.number)=(p.project_id,p.snapshot_id,p.number)
-) ORDER BY p.position`
+// Canonical develop's view owns the legacy-position cutoff and normal rank;
+// only use it on a physically validated canonical queue membership layout.
+var activeQueueProjectionCanonicalPairs = strings.Replace(strings.Replace(
+	activeQueueProjectionHistoricalPairs, "FROM review_pulls p", "FROM review_queue_pulls p", 1),
+	" AND p.delivery_selected=1", "", 1)
 
 // The signed inventory owner must authenticate the envelope, validate exact
 // domain stamps and require ordinary foreign_key_check before this helper.
 // Predecessors must not carry a partially installed projection.
 func ValidateActiveQueueProjectionLayout(ctx context.Context, q HistoryQuery, present bool) error {
-	keys := [][2]string{{"table", "review_active_queue_versions"},
-		{"table", "review_active_queue_positions"}, {"table", "review_active_queue_snapshots"},
-		{"index", "review_active_queue_snapshot_versions"}, {"index", "review_active_queue_gc_versions"}}
-	defs := append([]string(nil), activeQueueProjectionDDL...)
-	var stamp string
-	if present {
-		if err := q.QueryRowContext(ctx, `SELECT value FROM metadata WHERE key='schema:review_active_queue_projection'`).Scan(&stamp); err != nil {
-			return err
-		}
-		switch stamp {
-		case "1":
-		case "2", "3":
-			defs[2] = strings.Replace(defs[2], "version_id TEXT NOT NULL,", "version_id TEXT NOT NULL, "+projectionSnapshotRevisionColumn+",", 1)
-		default:
-			return historyInconsistent()
-		}
-	}
-	const revisionIndex = "review_active_queue_snapshot_revision"
-	var index string
-	e := q.QueryRowContext(ctx, `SELECT sql FROM sqlite_schema WHERE type='index' AND name=?`, revisionIndex).Scan(&index)
-	if present && (stamp == "2" || stamp == "3") {
-		if e != nil || reviewSchemaDefinition(index) != reviewSchemaDefinition(projectionSnapshotRevisionIndex) {
-			return historyInconsistent()
-		}
-	} else if !errors.Is(e, sql.ErrNoRows) {
-		return historyInconsistent()
-	} else if err := requireAvailableActiveQueueName(ctx, q, revisionIndex); err != nil {
-		return err
-	}
-
-	if err := validateActiveQueueTreeLayout(ctx, q, stamp == "3"); err != nil {
-		return err
-	}
-	for i, key := range keys {
-		var kind, statement string
-		err := q.QueryRowContext(ctx, "SELECT type,sql FROM sqlite_schema WHERE name=?", key[1]).Scan(&kind, &statement)
-		if err == sql.ErrNoRows && !present {
-			if err := requireAvailableActiveQueueName(ctx, q, key[1]); err != nil {
+	objects := activeQueueCurrentSchema()
+	if !present {
+		for _, object := range objects {
+			if err := requireAvailableActiveQueueName(ctx, q, object.Name); err != nil {
 				return err
 			}
-			continue
 		}
-		if err == sql.ErrNoRows {
-			return historyInconsistent()
-		}
-		if err != nil {
-			return err
-		}
-		if !present || kind != key[0] || reviewSchemaDefinition(statement) != reviewSchemaDefinition(defs[i]) {
-			return historyInconsistent()
-		}
+		return nil
 	}
-	return nil
+	var stamp string
+	if err := q.QueryRowContext(ctx, `SELECT value FROM metadata WHERE key='schema:review_active_queue_projection'`).Scan(&stamp); err != nil {
+		return err
+	}
+	if stamp != "3" {
+		return historyInconsistent()
+	}
+	if err := core.ValidateSchemaObjects(ctx, q, ActiveQueueProjectionDomain, objects, sameDDL); err != nil {
+		return err
+	}
+	return validateActiveQueueProjectionObjects(ctx, q)
 }
 
 // A legally absent projection name must be free in SQLite's shared table,
@@ -771,62 +571,35 @@ func requireAvailableActiveQueueName(ctx context.Context, q HistoryQuery, name s
 // holding an open rows handle across the individual snapshot checks. New
 // signed images cannot omit links or retain unreachable eligibility versions.
 func ValidateActiveQueueProjectionImage(ctx context.Context, q HistoryQuery, canonical bool) error {
-	var stamp string
-	if err := q.QueryRowContext(ctx, `SELECT value FROM metadata WHERE key='schema:review_active_queue_projection'`).Scan(&stamp); err != nil {
+	if err := validateActiveQueueTreeImage(ctx, q); err != nil {
 		return err
 	}
-	if stamp == "3" {
-		if err := validateActiveQueueTreeImage(ctx, q); err != nil {
-			return err
-		}
-	}
-	return validateActiveQueueFlatImage(ctx, q, canonical, stamp)
-}
-
-func validateActiveQueueFlatImage(ctx context.Context, q HistoryQuery, canonical bool, stamp string) error {
-	var invalid int
+	var invalid bool
 	if err := q.QueryRowContext(ctx, `SELECT EXISTS(
   SELECT 1 FROM review_active_queue_versions v
   WHERE (v.gc_pending=1) = EXISTS (
    SELECT 1 FROM review_active_queue_snapshots s WHERE (s.project_id,s.version_id)=(v.project_id,v.id)
   )
-  OR (v.gc_pending=1 AND (
-   (SELECT count(*) FROM review_active_queue_positions p WHERE (p.project_id,p.version_id)=(v.project_id,v.id))>v.member_count
-   OR EXISTS(SELECT 1 FROM review_active_queue_positions p WHERE (p.project_id,p.version_id)=(v.project_id,v.id)
-    AND (typeof(p.position)<>'integer' OR typeof(p.number)<>'integer'))
-  ))
+ ) OR EXISTS(
+  SELECT 1 FROM review_active_queue_snapshots a LEFT JOIN review_snapshots s USING(project_id,snapshot_id)
+  WHERE a.snapshot_revision IS NOT s.revision OR a.snapshot_revision<1
  )`).Scan(&invalid); err != nil {
 		return err
 	}
-	if invalid != 0 {
+	if invalid {
 		return historyInconsistent()
 	}
-	if stamp == "2" || stamp == "3" {
-		if err := q.QueryRowContext(ctx, `SELECT EXISTS(
-      SELECT 1 FROM review_active_queue_snapshots a LEFT JOIN review_snapshots s USING(project_id,snapshot_id)
-      WHERE a.snapshot_revision IS NOT s.revision OR a.snapshot_revision<1
-    )`).Scan(&invalid); err != nil {
-			return err
-		}
-		if invalid != 0 {
-			return historyInconsistent()
-		}
-
-	} else if stamp != "1" {
-		return historyInconsistent()
-	}
-
-	if err := validateArchivedProjectionVersions(ctx, q, stamp == "3"); err != nil {
+	if err := validateArchivedProjectionVersions(ctx, q); err != nil {
 		return err
 	}
 	return walkReadableProjectionSnapshots(ctx, q, func(project, snapshot string) error {
-		return validateActiveQueueProjectionSnapshotLayout(ctx, q, project, snapshot, canonical, stamp == "3")
+		return validateActiveQueueProjectionSnapshot(ctx, q, project, snapshot, canonical)
 	})
 }
 
 // Below-floor links are inert. Their original facts might be gone; only
 // versions with no readable links need separate structural/content checking.
-func validateArchivedProjectionVersions(ctx context.Context, q HistoryQuery, tree bool) error {
+func validateArchivedProjectionVersions(ctx context.Context, q HistoryQuery) error {
 	type key struct {
 		project, id string
 		count       int64
@@ -834,12 +607,12 @@ func validateArchivedProjectionVersions(ctx context.Context, q HistoryQuery, tre
 	var last key
 	for {
 		rows, err := q.QueryContext(ctx, `SELECT v.project_id,v.id,v.member_count
-    FROM review_active_queue_versions v WHERE (v.gc_pending=0 OR ?) AND (v.project_id,v.id)>(?,?)
+    FROM review_active_queue_versions v WHERE (v.project_id,v.id)>(?,?)
     AND NOT EXISTS (
       SELECT 1 FROM review_active_queue_snapshots a JOIN review_snapshots s USING(project_id,snapshot_id)
       WHERE (a.project_id,a.version_id)=(v.project_id,v.id)
       AND s.revision>=COALESCE((SELECT CAST(value AS INTEGER) FROM metadata WHERE key='`+core.ReviewHistoryFloorPrefix+`'||s.project_id),0)
-    ) ORDER BY v.project_id,v.id LIMIT 32`, tree, last.project, last.id)
+    ) ORDER BY v.project_id,v.id LIMIT 32`, last.project, last.id)
 		if err != nil {
 			return err
 		}
@@ -863,55 +636,12 @@ func validateArchivedProjectionVersions(ctx context.Context, q HistoryQuery, tre
 			return nil
 		}
 		for _, k := range batch {
-			if tree {
-				if err := validateActiveQueueTreeVersionDigest(ctx, q, k.project, k.id, k.count); err != nil {
-					return err
-				}
-			} else if err := validateActiveQueueVersionDigest(ctx, q, k.project, k.id, k.count); err != nil {
+			if err := validateActiveQueueTreeVersionDigest(ctx, q, k.project, k.id, k.count); err != nil {
 				return err
 			}
 		}
 		last = batch[len(batch)-1]
 	}
-}
-
-func validateActiveQueueVersionDigest(ctx context.Context, q HistoryQuery, project, id string, want int64) error {
-	rows, err := q.QueryContext(ctx, `SELECT position,number FROM review_active_queue_positions WHERE project_id=? AND version_id=? ORDER BY position`, project, id)
-	if err != nil {
-		return err
-	}
-	defer rows.Close()
-	hash := sha256.New()
-	_, _ = hash.Write([]byte("["))
-	var n int64
-	last := -1
-	for rows.Next() {
-		var p activeQueuePair
-		if err := rows.Scan(&p.Position, &p.Number); err != nil {
-			return err
-		}
-		if n >= want || p.Position <= last || p.Number < 1 || p.Number > 2147483647 {
-			return historyInconsistent()
-		}
-		if n > 0 {
-			_, _ = hash.Write([]byte(","))
-		}
-		data, err := json.Marshal(p)
-		if err != nil {
-			return err
-		}
-		_, _ = hash.Write(data)
-		n++
-		last = p.Position
-	}
-	if err := rows.Err(); err != nil {
-		return err
-	}
-	_, _ = hash.Write([]byte("]"))
-	if n != want || hex.EncodeToString(hash.Sum(nil)) != id {
-		return historyInconsistent()
-	}
-	return nil
 }
 
 func walkReadableProjectionSnapshots(ctx context.Context, q HistoryQuery, fn func(project, snapshot string) error) error {

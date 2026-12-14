@@ -138,10 +138,7 @@ func enrollCurrentNonworkerFront(ctx context.Context, q activityIndexWriter, pro
 	return true, nil
 }
 
-func checkCurrentNonworkerFront(ctx context.Context, conn *sql.Conn, version int) error {
-	if version == 0 {
-		return nil
-	}
+func checkCurrentNonworkerFront(ctx context.Context, conn *sql.Conn) error {
 	for _, definition := range CurrentNonworkerFrontSchemaSQL() {
 		parts := strings.Fields(definition)
 		var retained string

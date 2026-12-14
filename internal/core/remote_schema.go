@@ -36,6 +36,7 @@ var connectorEventsSchema = []SchemaObject{
  after_sequence INTEGER NOT NULL CHECK (after_sequence >= 0),
  created_at TEXT NOT NULL,
  updated_at TEXT NOT NULL,
+ last_reminder_at TEXT NOT NULL DEFAULT '',
  delivery_revision INTEGER NOT NULL DEFAULT 1 CHECK (delivery_revision >= 1),
  pending_id TEXT NOT NULL DEFAULT '',
  pending_body TEXT NOT NULL DEFAULT '',

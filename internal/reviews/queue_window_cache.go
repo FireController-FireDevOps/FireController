@@ -175,16 +175,6 @@ const queueWindowEpochKey = "review:queue_window_epoch"
 // same SQLite transaction as retained facts, so readers pin both together
 // and never reuse a plan after an implicated write.
 func QueueWindowCacheSchemaSQL() []string {
-	return queueWindowCacheSchemaSQL(false)
-}
-
-// QueueWindowCacheSchemaSQLStoredV17 preserves the exact invalidation trigger
-// for an already identified stored-selection archive. Startup never uses it.
-func QueueWindowCacheSchemaSQLStoredV17() []string {
-	return queueWindowCacheSchemaSQL(true)
-}
-
-func queueWindowCacheSchemaSQL(storedV17 bool) []string {
 	const invalidate = ` BEGIN INSERT INTO metadata(key,value) VALUES('review:queue_window_epoch',lower(hex(randomblob(16))))
  ON CONFLICT(key) DO UPDATE SET value=excluded.value; END;`
 	var ddl []string
@@ -194,9 +184,6 @@ func queueWindowCacheSchemaSQL(storedV17 bool) []string {
 		fields := "project_id,number,version_revision"
 		if table == "review_pull_versions" {
 			fields += ",state,head_sha,base_ref,base_sha,metadata_json"
-			if storedV17 {
-				fields += ",delivery_selected"
-			}
 		}
 		ddl = append(ddl,
 			"CREATE TRIGGER "+table+"_window_update AFTER UPDATE OF "+fields+" ON "+table+invalidate,
@@ -253,13 +240,10 @@ func ValidateQueueWindowCacheEpoch(ctx context.Context, q HistoryQuery) error {
 
 func ensureQueueWindowCacheSchema(ctx context.Context, store *core.Store) error {
 	definitions := QueueWindowCacheSchemaSQL()
-	return store.EnsureSchemaWithCompatibility(ctx, QueueWindowCacheDomain, [][]string{definitions},
-		func(ctx context.Context, conn *sql.Conn, version int) error {
+	return store.EnsureSchemaVersion(ctx, QueueWindowCacheDomain, 1, definitions,
+		func(ctx context.Context, conn *sql.Conn) error {
 			if err := ValidateQueueWindowCacheEpoch(ctx, conn); err != nil {
 				return err
-			}
-			if version == 0 {
-				return nil
 			}
 			for _, definition := range definitions {
 				name := strings.Fields(definition)[2]
@@ -272,5 +256,5 @@ func ensureQueueWindowCacheSchema(ctx context.Context, store *core.Store) error 
 				}
 			}
 			return nil
-		}, nil)
+		})
 }

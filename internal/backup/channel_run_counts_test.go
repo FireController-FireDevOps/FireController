@@ -23,10 +23,10 @@ func TestChannelRunCountsCanonicalSchema(t *testing.T) {
 	if err := store.DB().QueryRow(`SELECT value FROM metadata WHERE key='schema:reviews'`).Scan(&version); err != nil || version != reviews.ReviewRetirementOwnershipSchemaVersion {
 		t.Fatal("current reviews schema", version, err)
 	}
-	if err := validateHistoryPhysicalSchema(t.Context(), store.DB(), version, true, true); err != nil {
+	if err := validateHistoryPhysicalSchema(t.Context(), store.DB(), true); err != nil {
 		t.Fatal("physical", err)
 	}
-	if err := validateHistoryViews(t.Context(), store.DB(), version); err != nil {
+	if err := validateHistoryViews(t.Context(), store.DB(), version > 0); err != nil {
 		t.Fatal("views", err)
 	}
 	if _, err := validateSchema(t.Context(), store.DB(), false); err != nil {

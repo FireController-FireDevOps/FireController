@@ -13,7 +13,7 @@ import (
 
 func TestReviewOrderInventoryCurrentSchema(t *testing.T) {
 	f := newRestoreFixture(t)
-	if err := validateReviewOrderPhysicalSchema(t.Context(), f.store.DB(), 8); err != nil {
+	if err := validateReviewOrderPhysicalSchema(t.Context(), f.store.DB()); err != nil {
 		t.Fatal("current review order schema", err)
 	}
 	if err := validateReviewOrderRows(t.Context(), f.store.DB()); err != nil {

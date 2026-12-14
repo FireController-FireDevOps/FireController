@@ -5,11 +5,33 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 
 	"github.com/benhook1013/FireController/internal/core"
-	"github.com/benhook1013/FireController/internal/strictjson"
 )
+
+// InstalledV7HostedCreditThroughKey fences the legacy Hosted credit proofs at
+// cutover. The current writer records provider identities for fresh credits.
+const InstalledV7HostedCreditThroughKey = "review_rounds:installed_v7_event_sequence"
+
+func readInstalledV7HostedCreditBoundary(ctx context.Context, q EvidenceQuery) (int64, error) {
+	var raw string
+	var last int64
+	err := q.QueryRowContext(ctx, `SELECT value,COALESCE((SELECT seq FROM sqlite_sequence WHERE name='events'),0)
+		FROM metadata WHERE key=?`, InstalledV7HostedCreditThroughKey).Scan(&raw, &last)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	through, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil || through < 0 || through > last || strconv.FormatInt(through, 10) != raw {
+		return 0, roundUnavailable()
+	}
+	return through, nil
+}
 
 // ValidateRoundSnapshot checks the retained acceptance graph, native completion
 // authority and derived progress. It is maintenance validation, not a per-read
@@ -19,10 +41,10 @@ func ValidateRoundSnapshot(ctx context.Context, q EvidenceQuery) error {
 	if err := q.QueryRowContext(ctx, `SELECT value FROM metadata WHERE key='schema:review_rounds'`).Scan(&version); err != nil {
 		return err
 	}
-	if version < 1 || version > roundSchemaVersion {
+	if version != roundSchemaVersion {
 		return roundUnavailable()
 	}
-	if err := validateRoundPhysicalVersion(ctx, q, version); err != nil {
+	if err := validateRoundPhysical(ctx, q); err != nil {
 		return err
 	}
 	queries := []string{
@@ -30,24 +52,32 @@ func ValidateRoundSnapshot(ctx context.Context, q EvidenceQuery) error {
 		`SELECT EXISTS(SELECT 1 FROM review_round_operation_bindings b LEFT JOIN review_operations o ON o.id=b.operation_id LEFT JOIN review_round_controls c ON c.project_id=b.project_id AND c.pull_number=b.pull_number AND c.channel=b.channel LEFT JOIN review_round_changes g ON g.project_id=b.project_id AND g.pull_number=b.pull_number AND g.channel=b.channel AND g.revision=b.grant_revision AND g.epoch=b.epoch WHERE o.id IS NULL OR c.project_id IS NULL OR o.project_id!=b.project_id OR o.pull_number!=b.pull_number OR o.channel!=b.channel OR g.action IS NULL OR g.action!='grant')`,
 		`SELECT EXISTS(SELECT 1 FROM review_round_completions c LEFT JOIN review_round_operation_bindings b ON b.operation_id=c.operation_id WHERE b.operation_id IS NULL OR b.project_id!=c.project_id OR b.pull_number!=c.pull_number OR b.channel!=c.channel OR b.epoch!=c.epoch)`,
 	}
-	if version >= 6 {
-		// Legacy observer runs may have no identity; credited runs need one
-		// to preserve the scope and future provider-overlap checks.
-		var haveMembers bool
-		if err := q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM review_round_external_members)`).Scan(&haveMembers); err != nil {
-			return err
-		}
-		if haveMembers {
-			queries = append(queries, `SELECT EXISTS(
+	legacyThrough, err := readInstalledV7HostedCreditBoundary(ctx, q)
+	if err != nil {
+		return err
+	}
+	var invalidIdentity bool
+	if err := q.QueryRowContext(ctx, `SELECT EXISTS(
  SELECT 1 FROM review_round_external_members m
  JOIN review_round_external_credits c ON c.batch_id=m.batch_id
  JOIN projects p ON p.id=c.project_id
  LEFT JOIN review_external_hosted_identities x ON x.project_id=m.project_id AND x.run_id=m.run_id
   AND x.repository_id=p.github_repository_id AND x.pull_number=c.pull_number
- WHERE x.run_id IS NULL)`,
-				// Only credited members participate. Use the same project,
-				// repository and pull scope over all epochs as live counting.
-				`SELECT EXISTS(
+ WHERE x.run_id IS NULL AND c.batch_id NOT GLOB 'review_operation_*'
+ AND NOT EXISTS (
+  SELECT 1 FROM events e
+  WHERE e.project_id=c.project_id AND e.resource_id=c.batch_id
+  AND e.event_type='reviews.external_hosted_settled' AND e.sequence<=?
+ )
+)`, legacyThrough).Scan(&invalidIdentity); err != nil {
+		return err
+	}
+	if invalidIdentity {
+		return roundUnavailable()
+	}
+	// The settlement-event validator and historical replay still verify the
+	// member set and capture for earlier credits without provider identities.
+	queries = append(queries, `SELECT EXISTS(
  SELECT 1 FROM review_round_external_members m
  JOIN review_round_external_credits c ON c.batch_id=m.batch_id
  JOIN review_external_hosted_identities x ON x.project_id=m.project_id AND x.run_id=m.run_id
@@ -55,13 +85,12 @@ func ValidateRoundSnapshot(ctx context.Context, q EvidenceQuery) error {
                           AND json_valid(x.review_ids_json) THEN x.review_ids_json ELSE '[null]' END) r
  GROUP BY c.project_id,x.repository_id,c.pull_number,r.value
  HAVING min(r.type='integer')=0 OR count(*)>1)`)
-		}
-		queries = append(queries,
-			`SELECT EXISTS(SELECT 1 FROM review_round_external_credits x LEFT JOIN review_round_controls c USING(project_id,pull_number,channel) LEFT JOIN review_round_changes h ON h.project_id=x.project_id AND h.pull_number=x.pull_number AND h.channel=x.channel AND h.revision=x.revision AND h.epoch=x.epoch WHERE c.project_id IS NULL OR c.epoch<x.epoch OR h.project_id IS NULL OR h.action='close')`,
-			`SELECT EXISTS(SELECT 1 FROM review_round_external_members m LEFT JOIN review_round_external_credits x USING(batch_id) WHERE x.batch_id IS NULL OR x.project_id!=m.project_id)`,
-			`SELECT EXISTS(SELECT 1 FROM review_round_external_credits x JOIN review_round_completions n USING(project_id,pull_number,channel,epoch,ordinal))`,
-		)
-	}
+
+	queries = append(queries,
+		`SELECT EXISTS(SELECT 1 FROM review_round_external_credits x LEFT JOIN review_round_controls c USING(project_id,pull_number,channel) LEFT JOIN review_round_changes h ON h.project_id=x.project_id AND h.pull_number=x.pull_number AND h.channel=x.channel AND h.revision=x.revision AND h.epoch=x.epoch WHERE c.project_id IS NULL OR c.epoch<x.epoch OR h.project_id IS NULL OR h.action='close' AND x.batch_id NOT GLOB 'review_operation_*')`,
+		`SELECT EXISTS(SELECT 1 FROM review_round_external_members m LEFT JOIN review_round_external_credits x USING(batch_id) WHERE x.batch_id IS NULL OR x.project_id!=m.project_id)`,
+		`SELECT EXISTS(SELECT 1 FROM review_round_external_credits x JOIN review_round_completions n USING(project_id,pull_number,channel,epoch,ordinal))`,
+	)
 	for _, query := range queries {
 		var bad bool
 		if err := q.QueryRowContext(ctx, query).Scan(&bad); err != nil {
@@ -71,10 +100,8 @@ func ValidateRoundSnapshot(ctx context.Context, q EvidenceQuery) error {
 			return roundUnavailable()
 		}
 	}
-	if version >= 6 {
-		if err := validateExternalRoundSettlementEvents(ctx, q); err != nil {
-			return err
-		}
+	if err := validateExternalRoundSettlementEvents(ctx, q); err != nil {
+		return err
 	}
 	project, channel := "", ""
 	var pull int64
@@ -103,7 +130,7 @@ func ValidateRoundSnapshot(ctx context.Context, q EvidenceQuery) error {
 			return err
 		}
 		for _, v := range page {
-			if err := validateRoundHistory(ctx, q, v.project, v.pull, v.channel, version); err != nil {
+			if err := validateCumulativeRoundHistory(ctx, q, v.project, v.pull, v.channel); err != nil {
 				return err
 			}
 			project, pull, channel = v.project, v.pull, v.channel
@@ -112,7 +139,7 @@ func ValidateRoundSnapshot(ctx context.Context, q EvidenceQuery) error {
 			break
 		}
 	}
-	if err := validateRoundBindings(ctx, q, version); err != nil {
+	if err := validateRoundBindings(ctx, q, legacyThrough); err != nil {
 		return err
 	}
 	return validateRoundAdoptions(ctx, q)
@@ -151,7 +178,10 @@ const externalRoundSettlementEventProofSQL = `WITH matched AS MATERIALIZED (
 )
 SELECT EXISTS(
 	SELECT 1 FROM review_round_external_credits c LEFT JOIN matched m ON m.batch_id=c.batch_id
-	WHERE c.project_id=?1 AND (m.batch_id IS NULL OR m.copies<>1 OR m.valid<>1)
+	WHERE c.project_id=?1 AND (
+		(c.batch_id GLOB 'review_operation_*' AND m.batch_id IS NOT NULL) OR
+		(c.batch_id NOT GLOB 'review_operation_*' AND (m.batch_id IS NULL OR m.copies<>1 OR m.valid<>1))
+	)
 )`
 
 func validateExternalRoundSettlementEvents(ctx context.Context, q EvidenceQuery) error {
@@ -181,22 +211,8 @@ func validateExternalRoundSettlementEvents(ctx context.Context, q EvidenceQuery)
 // Physical validation precedes keyset traversal: SQLite TEXT affinity alone
 // permits BLOB keys that cannot be resumed using a scanned Go string cursor.
 func validateRoundPhysical(ctx context.Context, q EvidenceQuery) error {
-	return validateRoundPhysicalVersion(ctx, q, roundSchemaVersion)
-}
-func validateRoundPhysicalVersion(ctx context.Context, q EvidenceQuery, version int) error {
 	expected := map[string]string{}
 	definitions := RoundSchemaSQL()
-	if version == 1 {
-		definitions = RoundSchemaV1SQL()
-	} else if version == 2 {
-		definitions = RoundSchemaV2SQL()
-	} else if version == 3 {
-		definitions = RoundSchemaV3SQL()
-	} else if version == 4 {
-		definitions = RoundSchemaV4SQL()
-	} else if version == 5 {
-		definitions = RoundSchemaV5SQL()
-	}
 	for _, statement := range definitions {
 		fields := strings.Fields(statement)
 		if len(fields) < 3 {
@@ -239,19 +255,14 @@ func validateRoundPhysicalVersion(ctx context.Context, q EvidenceQuery, version 
 		{"review_round_operation_bindings", "pull_number epoch grant_revision", "operation_id project_id channel"},
 		{"review_round_completions", "pull_number epoch ordinal accepted", "operation_id evidence_id project_id channel completed_at"},
 	}
-	if version >= 6 {
-		tables = append(tables,
-			roundTable{"review_round_external_credits", "pull_number epoch revision ordinal accepted", "batch_id project_id channel completed_at"},
-			roundTable{"review_round_external_members", "", "batch_id project_id run_id"},
-		)
-	}
+	tables = append(tables,
+		roundTable{"review_round_external_credits", "pull_number epoch revision ordinal accepted", "batch_id project_id channel completed_at"},
+		roundTable{"review_round_external_members", "", "batch_id project_id run_id"},
+	)
 	for _, table := range tables {
-		if table.name == "review_round_controls" && version >= 2 {
-			table.integers += " initial_dry initially_tapered"
+		if table.name == "review_round_controls" {
+			table.integers += " initial_dry initially_tapered maximum_unbounded"
 			table.text += " origin_source origin_key origin_sha256"
-		}
-		if table.name == "review_round_controls" && version >= 3 {
-			table.integers += " maximum_unbounded"
 		}
 		checks := []string{}
 		for _, column := range strings.Fields(table.integers) {
@@ -295,7 +306,8 @@ func roundCompletionAuthority(ctx context.Context, q EvidenceQuery, project, ope
 	if err != nil {
 		return "", 0, err
 	}
-	if op.State != "completed" {
+	partial := usablePartialOperation(op)
+	if op.State != "completed" && !partial {
 		return "", 0, nil
 	}
 	proof, err := deriveComparisonProof(ctx, q, project, operationID)
@@ -309,8 +321,26 @@ func roundCompletionAuthority(ctx context.Context, q EvidenceQuery, project, ope
 	if !state.Finalized {
 		return "", 0, nil
 	}
-	if state.FrozenCounts == nil || evidence.OperationID != operationID || evidence.AttemptID != op.AttemptID || !evidence.Capture.Review.Complete || evidence.Capture.Review.Outcome != "completed" {
+	if state.FrozenCounts == nil || evidence.OperationID != operationID || evidence.AttemptID != op.AttemptID || (!evidence.Capture.Review.Complete || evidence.Capture.Review.Outcome != "completed") && !partial {
 		return "", 0, roundUnavailable()
+	}
+	if partial {
+		// The installed v7 writer could count usable partial captures.
+		// Validate such a retained completion, but never create a new one
+		// or infer credit from a failed attempt's adjudication alone.
+		through, err := readInstalledV7HostedCreditBoundary(ctx, q)
+		if err != nil || through == 0 {
+			return "", 0, err
+		}
+		var installed bool
+		err = q.QueryRowContext(ctx, `SELECT EXISTS(
+ SELECT 1 FROM review_round_completions c JOIN events f ON f.project_id=c.project_id AND f.resource_id=c.evidence_id
+ WHERE c.operation_id=? AND c.project_id=? AND c.evidence_id=? AND c.channel='cli'
+ AND f.event_type='review.evidence.finalized' AND f.revision BETWEEN 1 AND ? AND f.sequence<=?)`,
+			operationID, project, evidence.ID, state.Revision, through).Scan(&installed)
+		if err != nil || !installed {
+			return "", 0, err
+		}
 	}
 	if external {
 		credited, err := hasCreditedNativeHostedAlias(ctx, q, project, op.PullNumber, evidence.Capture.Hosted)
@@ -321,192 +351,84 @@ func roundCompletionAuthority(ctx context.Context, q EvidenceQuery, project, ope
 	return evidence.ID, state.FrozenCounts.Accepted, nil
 }
 
-// Only scalar progress for one grant is retained, including unbounded grants. Capture
-// bodies are loaded one operation at a time by the existing authority validator.
-type roundEpochState struct {
-	used   int64
-	latest roundProgress
-}
-
-func roundEpochProgress(ctx context.Context, q EvidenceQuery, grant RoundControl, action string, through int64) (roundEpochState, error) {
-	progress := roundEpochState{latest: roundProgress{dry: grant.InitialDry, tapered: grant.InitiallyTapered && grant.Minimum == 0}}
-	if through == 0 {
-		return progress, nil
+// The installed writer could finalize recovered Hosted evidence while its
+// round was closed or at capacity. Bind that exception to the original
+// finalization and policy, separately from credits for replacement attempts.
+func installedV7RecoveryHadNoRound(ctx context.Context, q EvidenceQuery, project string, pull, epoch int64, operation, evidence string, legacyThrough int64) (bool, error) {
+	var finalizedSequence int64
+	err := q.QueryRowContext(ctx, `SELECT e.sequence FROM events e
+	 JOIN review_operations o ON o.project_id=e.project_id AND o.id=?
+	 WHERE e.project_id=? AND e.resource_id=? AND e.event_type='review.evidence.finalized'
+	 AND e.sequence<=? AND o.reason='hosted_retained_evidence_recovered'
+	 ORDER BY e.sequence LIMIT 1`, operation, project, evidence, legacyThrough).Scan(&finalizedSequence)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
 	}
-	last := int64(0)
-	for {
-		rows, err := q.QueryContext(ctx, `SELECT operation_id,evidence_id,ordinal,accepted,completed_at FROM review_round_completions WHERE project_id=? AND pull_number=? AND channel=? AND epoch=? AND ordinal>? ORDER BY ordinal LIMIT 64`, grant.ProjectID, grant.PullNumber, grant.Channel, grant.Epoch, last)
-		if err != nil {
-			return roundEpochState{}, err
-		}
-		type completion struct {
-			op, evidence, at  string
-			ordinal, accepted int64
-		}
-		page := []completion{}
-		for rows.Next() {
-			var v completion
-			if err = rows.Scan(&v.op, &v.evidence, &v.ordinal, &v.accepted, &v.at); err != nil {
-				break
-			}
-			page = append(page, v)
-		}
-		if err == nil {
-			err = rows.Err()
-		}
-		rows.Close()
-		if err != nil {
-			return roundEpochState{}, err
-		}
-		for _, v := range page {
-			if action != "grant" || v.ordinal != last+1 || v.ordinal > roundSafeInteger || !grant.MaximumUnbounded && v.ordinal > grant.Maximum || !identifier.MatchString(v.op) || !identifier.MatchString(v.evidence) || !roundTime(v.at) {
-				return roundEpochState{}, roundUnavailable()
-			}
-			evidence, accepted, err := roundCompletionAuthority(ctx, q, grant.ProjectID, v.op, false)
-			if err != nil {
-				return roundEpochState{}, err
-			}
-			if evidence != v.evidence || accepted != v.accepted {
-				return roundEpochState{}, roundUnavailable()
-			}
-			next := progress.latest
-			if !next.tapered {
-				if accepted == 0 {
-					if next.dry >= roundSafeInteger {
-						return roundEpochState{}, roundUnavailable()
-					}
-					next.dry++
-				} else {
-					next.dry = 0
-				}
-				if v.ordinal >= grant.Minimum && (grant.InitiallyTapered || next.dry >= grant.Taper) {
-					next.tapered = true
-				}
-			}
-			next.at = v.at
-			progress = roundEpochState{used: v.ordinal, latest: next}
-			last = v.ordinal
-			if through >= 0 && last == through {
-				return progress, nil
-			}
-		}
-		if len(page) < 64 {
-			break
-		}
-	}
-	return progress, nil
-}
-
-func validateRoundHistory(ctx context.Context, q EvidenceQuery, project string, pull int64, channel string, version int) error {
-	if version >= 4 {
-		return validateCumulativeRoundHistory(ctx, q, project, pull, channel, version)
-	}
-	current, err := readRoundRecordVersion(ctx, q, project, pull, channel, version)
 	if err != nil {
-		return err
+		return false, err
 	}
-	var last RoundControl
-	var revision, grantRevision int64
-	var progress roundEpochState
-	var grant RoundControl
-	var grantAction string
-	for {
-		rows, err := q.QueryContext(ctx, `SELECT revision,epoch,action,body_json,worker_id FROM review_round_changes WHERE project_id=? AND pull_number=? AND channel=? AND revision>? ORDER BY revision LIMIT 64`, project, pull, channel, revision)
-		if err != nil {
-			return err
-		}
-		type change struct {
-			revision, epoch      int64
-			action, body, worker string
-		}
-		page := []change{}
-		for rows.Next() {
-			var v change
-			if err = rows.Scan(&v.revision, &v.epoch, &v.action, &v.body, &v.worker); err != nil {
-				break
-			}
-			page = append(page, v)
-		}
-		if err == nil {
-			err = rows.Err()
-		}
-		rows.Close()
-		if err != nil {
-			return err
-		}
-		for _, v := range page {
-			var c RoundControl
-			if v.revision != revision+1 || strictjson.Decode([]byte(v.body), &c) != nil || encoded(c) != v.body || !validLegacyRoundControl(c) || version < 3 && c.MaximumUnbounded || c.ProjectID != project || c.PullNumber != pull || c.Channel != channel || c.Revision != v.revision || c.Epoch != v.epoch || v.worker != "" && !identifier.MatchString(v.worker) {
-				return roundUnavailable()
-			}
-			if revision == 0 {
-				if c.Epoch != 1 {
-					return roundUnavailable()
-				}
-			} else if c.CreatedAt != last.CreatedAt {
-				return roundUnavailable()
-			}
-			if v.action == "grant" {
-				if hasRoundOrigin(c) && c.InitialDry >= c.Taper && !c.InitiallyTapered || (!hasRoundOrigin(c) && c.Closed) || c.Used != 0 || c.Dry != c.InitialDry || c.Tapered != (c.InitiallyTapered && c.Minimum == 0) || revision > 0 && (c.Epoch != last.Epoch+1 || hasRoundOrigin(c)) {
-					return roundUnavailable()
-				}
-				grantRevision = c.Revision
-				grant, grantAction = c, v.action
-				progress, err = roundEpochProgress(ctx, q, c, v.action, -1)
-			} else if v.action == "close" {
-				if !c.Closed {
-					return roundUnavailable()
-				}
-				if revision == 0 {
-					if c.Minimum != 0 || c.Maximum != 1 {
-						return roundUnavailable()
-					}
-					grantRevision = 1
-					grant, grantAction = c, v.action
-					progress, err = roundEpochProgress(ctx, q, c, v.action, -1)
-				} else if c.Epoch != last.Epoch || c.Minimum != last.Minimum || c.Maximum != last.Maximum || c.MaximumUnbounded != last.MaximumUnbounded || c.Taper != last.Taper || c.InitialDry != last.InitialDry || c.InitiallyTapered != last.InitiallyTapered || c.OriginSource != last.OriginSource || c.OriginKey != last.OriginKey || c.OriginSHA256 != last.OriginSHA256 {
-					return roundUnavailable()
-				}
-				if err == nil {
-					checkpoint, readErr := roundEpochProgress(ctx, q, grant, grantAction, c.Used)
-					if readErr != nil {
-						return readErr
-					}
-					if c.Used > progress.used || c.Used != checkpoint.used || c.Used < last.Used || c.Dry != checkpoint.latest.dry || c.Tapered != checkpoint.latest.tapered {
-						return roundUnavailable()
-					}
-				}
-			} else {
-				return roundUnavailable()
-			}
-			if err != nil {
-				return err
-			}
-			revision, last = c.Revision, c
-		}
-		if len(page) < 64 {
-			break
-		}
+	// The v7 writer records policy changes and their events atomically. The
+	// revision joins immutable scope; only event order establishes when it applied.
+	var body string
+	err = q.QueryRowContext(ctx, `SELECT h.body_json FROM review_round_changes h
+	 JOIN events e ON e.project_id=h.project_id AND e.resource_id=CAST(h.pull_number AS TEXT)||'/hosted'
+	  AND e.revision=h.revision AND e.event_type='reviews.rounds_configured'
+	  AND json_extract(e.payload_json,'$.pull_number')=h.pull_number
+	  AND json_extract(e.payload_json,'$.channel')=h.channel
+	  AND json_extract(e.payload_json,'$.revision')=h.revision
+	 WHERE h.project_id=? AND h.pull_number=? AND h.channel='hosted' AND h.epoch=? AND e.sequence<?
+	 ORDER BY e.sequence DESC LIMIT 1`, project, pull, epoch, finalizedSequence).Scan(&body)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
 	}
-	if revision == 0 || current.Revision != revision || current.Epoch != last.Epoch || current.grantRevision != grantRevision {
-		return roundUnavailable()
+	if err != nil {
+		return false, err
 	}
-	used := progress.used
-	if last.Used > used {
-		return roundUnavailable()
+	policy, _, err := decodeRoundHistory(body)
+	if err != nil || policy.Closed || policy.MaximumUnbounded {
+		return err == nil && policy.Closed, err
 	}
-	expected := last
-	expected.Used, expected.Dry, expected.Tapered = used, progress.latest.dry, progress.latest.tapered
-	if used > last.Used {
-		expected.UpdatedAt = progress.latest.at
+	if policy.Used >= policy.Maximum {
+		return true, nil
 	}
-	if current.RoundControl != expected {
-		return roundUnavailable()
-	}
-	return nil
+	// Ordinals are contiguous within a validated epoch, so a completion or
+	// settlement with a durable event also proves the preceding ordinal prefix.
+	// A v7 late-credit row has no dedicated credit event: its archive event
+	// proves publication, not necessarily when a later batch counted it.
+	var witnessed int64
+	err = q.QueryRowContext(ctx, `SELECT MAX(
+	 COALESCE((SELECT max(n.ordinal) FROM review_round_completions n
+	  WHERE n.project_id=?1 AND n.pull_number=?2 AND n.channel='hosted' AND n.epoch=?3
+	  AND EXISTS(SELECT 1 FROM events e WHERE e.project_id=n.project_id AND e.resource_id=n.evidence_id
+	   AND e.event_type='review.evidence.finalized' AND e.sequence<?4)),0),
+	 COALESCE((SELECT max(c.ordinal) FROM review_round_external_credits c
+	  WHERE c.project_id=?1 AND c.pull_number=?2 AND c.channel='hosted' AND c.epoch=?3
+	  AND c.batch_id NOT GLOB 'review_operation_*' AND EXISTS(
+	   SELECT 1 FROM events e WHERE e.project_id=c.project_id AND e.resource_id=c.batch_id
+	   AND e.event_type='reviews.external_hosted_settled' AND e.revision=1 AND e.sequence<?4
+	   AND json_extract(e.payload_json,'$.pull_number')=c.pull_number
+	   AND json_type(e.payload_json,'$.round_counted')='true')),0))`,
+		project, pull, epoch, finalizedSequence).Scan(&witnessed)
+	return witnessed >= policy.Maximum, err
 }
 
-func validateRoundBindings(ctx context.Context, q EvidenceQuery, version int) error {
+// A missing native completion is legitimate only with the same retained
+// authority at runtime and snapshot validation. Never infer an exemption
+// from the current grant or a missing completion alone.
+func hostedRoundCompletionExempt(ctx context.Context, q EvidenceQuery, project string, pull, epoch int64, operation, evidence string, legacyThrough int64) (bool, error) {
+	return hostedRoundCompletionExemptWithMemo(ctx, q, project, pull, epoch, operation, evidence, legacyThrough, nil)
+}
+
+func hostedRoundCompletionExemptWithMemo(ctx context.Context, q EvidenceQuery, project string, pull, epoch int64, operation, evidence string, legacyThrough int64, memo lateHostedReplacementMemo) (bool, error) {
+	covered, err := lateHostedCreditCoversReplacement(ctx, q, project, pull, epoch, operation, memo)
+	if err != nil || covered {
+		return covered, err
+	}
+	return installedV7RecoveryHadNoRound(ctx, q, project, pull, epoch, operation, evidence, legacyThrough)
+}
+
+func validateRoundBindings(ctx context.Context, q EvidenceQuery, legacyThrough int64) error {
+	memo := make(lateHostedReplacementMemo)
 	last := ""
 	for {
 		rows, err := q.QueryContext(ctx, `SELECT operation_id,project_id,pull_number,channel,epoch,grant_revision FROM review_round_operation_bindings WHERE operation_id>? ORDER BY operation_id LIMIT 64`, last)
@@ -540,7 +462,7 @@ func validateRoundBindings(ctx context.Context, q EvidenceQuery, version int) er
 			if err != nil {
 				return err
 			}
-			expected, _, err := roundCompletionAuthority(ctx, q, b.project, b.id, version >= 6)
+			expected, _, err := roundCompletionAuthority(ctx, q, b.project, b.id, true)
 			if err != nil {
 				return err
 			}
@@ -552,6 +474,14 @@ func validateRoundBindings(ctx context.Context, q EvidenceQuery, version int) er
 					if err != nil {
 						return err
 					}
+					return roundUnavailable()
+				}
+			} else if errors.Is(err, sql.ErrNoRows) && b.channel == "hosted" {
+				exempt, err := hostedRoundCompletionExemptWithMemo(ctx, q, b.project, b.pull, b.epoch, b.id, expected, legacyThrough, memo)
+				if err != nil {
+					return err
+				}
+				if !exempt {
 					return roundUnavailable()
 				}
 			} else if err != nil || actual != expected || ordinal <= original.Used {

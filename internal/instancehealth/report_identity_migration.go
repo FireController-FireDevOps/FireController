@@ -20,7 +20,7 @@ type legacyReportReceipt struct {
 	project, target, data string
 }
 
-func walkLegacyReportReceipts(ctx context.Context, conn *sql.Conn, visit func(legacyReportReceipt) error) error {
+func walkLegacyReportReceipts(ctx context.Context, conn *sql.Tx, visit func(legacyReportReceipt) error) error {
 	var after int64
 	for {
 		rows, err := conn.QueryContext(ctx, `SELECT rowid,project_id,target,response_json
@@ -80,7 +80,10 @@ func legacyReportIdentity(r legacyReportReceipt, report ReportResult) (string, s
 	return identity, worker
 }
 
-func migrateReportIdentity(ctx context.Context, conn *sql.Conn) error {
+// BackfillInstalledV7ReportIdentity binds retained reports during the exact
+// installed-base cutover, after rebuilding the authored current catalog.
+// The daemon owns the source fingerprint and the surrounding transaction.
+func BackfillInstalledV7ReportIdentity(ctx context.Context, conn *sql.Tx) error {
 	if _, err := conn.ExecContext(ctx, `CREATE TEMP TABLE health_report_owner_proof (
  issue_id TEXT NOT NULL, kind TEXT NOT NULL, subject TEXT NOT NULL, first_seen TEXT NOT NULL,
  identity TEXT NOT NULL, origin INTEGER NOT NULL, PRIMARY KEY(issue_id,kind,subject,first_seen,identity)

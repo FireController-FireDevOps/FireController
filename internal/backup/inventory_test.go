@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http/httptest"
 	"os"
@@ -17,6 +18,7 @@ import (
 	"time"
 
 	"github.com/benhook1013/FireController/internal/core"
+	"github.com/benhook1013/FireController/internal/historycollect"
 	"github.com/benhook1013/FireController/internal/inbox"
 	"github.com/benhook1013/FireController/internal/jobs"
 	"github.com/benhook1013/FireController/internal/presentation"
@@ -27,6 +29,26 @@ import (
 	"github.com/benhook1013/FireController/internal/reviewruntime"
 	"github.com/benhook1013/FireController/internal/server"
 )
+
+func TestInstalledV7DestinationRefusesInactiveRecovery(t *testing.T) {
+	f := newRestoreFixture(t)
+	bundle := restoreBundle(t, f)
+	destination := filepath.Join(t.TempDir(), "inactive")
+	if _, err := Restore(t.Context(), bundle.Path, destination); err != nil {
+		t.Fatal(err)
+	}
+	db, err := openSnapshot(t.Context(), filepath.Join(destination, "firecontroller.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	tx, err := db.BeginTx(t.Context(), &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	backupCode(t, ValidateInstalledV7Destination(t.Context(), tx), "restore_inactive")
+}
 
 func resealBundle(t *testing.T, path string, edit func(*Manifest)) {
 	t.Helper()
@@ -415,155 +437,6 @@ func TestInventoryRejectsChangedMissingDuplicateForeignKeysAndGeneratedColumns(t
 			backupCode(t, err, "backup_invalid")
 		})
 	}
-}
-
-// installLegacyReviewInventorySchema uses the three published physical migrations
-// from b6e599270045e2fa87d81c294e08b2177cda3c1a. Build old bundles directly;
-// never relabel version-four views/version tables as predecessor storage.
-func installLegacyReviewInventorySchema(ctx context.Context, store *core.Store, version int) error {
-	migrations := [][]string{{
-		`CREATE TABLE IF NOT EXISTS review_snapshots (
- project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
- snapshot_id TEXT NOT NULL,
- revision INTEGER NOT NULL CHECK (revision >= 1),
- repository_id INTEGER NOT NULL CHECK (repository_id > 0),
- source TEXT NOT NULL,
- observed_at TEXT NOT NULL,
- recorded_at TEXT NOT NULL,
- payload_sha256 TEXT NOT NULL,
- PRIMARY KEY (project_id, snapshot_id),
- UNIQUE (project_id, revision)
-);`,
-		`CREATE TABLE IF NOT EXISTS review_workspace (
- project_id TEXT PRIMARY KEY REFERENCES projects(id) ON DELETE CASCADE,
- revision INTEGER NOT NULL CHECK (revision >= 1),
- snapshot_id TEXT NOT NULL,
- FOREIGN KEY (project_id, snapshot_id) REFERENCES review_snapshots(project_id, snapshot_id)
-);`,
-		`CREATE TABLE IF NOT EXISTS review_pulls (
- project_id TEXT NOT NULL,
- snapshot_id TEXT NOT NULL,
- position INTEGER NOT NULL CHECK (position >= 0),
- number INTEGER NOT NULL CHECK (number > 0 AND number <= 2147483647),
- title TEXT NOT NULL,
- state TEXT NOT NULL,
- head_sha TEXT NOT NULL,
- base_ref TEXT NOT NULL,
- base_sha TEXT NOT NULL,
- ci_state TEXT NOT NULL,
- mergeability TEXT NOT NULL,
- complete INTEGER NOT NULL CHECK (complete IN (0,1)),
- run_count INTEGER NOT NULL CHECK (run_count >= 0),
- attempt_count INTEGER NOT NULL CHECK (attempt_count >= 0),
- recent_runs_json TEXT NOT NULL,
- latest_attempts_json TEXT NOT NULL,
- PRIMARY KEY (project_id, snapshot_id, number),
- UNIQUE (project_id, snapshot_id, position),
- FOREIGN KEY (project_id, snapshot_id) REFERENCES review_snapshots(project_id, snapshot_id) ON DELETE CASCADE
-);`,
-		`CREATE INDEX IF NOT EXISTS review_pulls_snapshot_position
- ON review_pulls(project_id, snapshot_id, position);`,
-		`CREATE TABLE IF NOT EXISTS review_runs (
- project_id TEXT NOT NULL,
- snapshot_id TEXT NOT NULL,
- pull_number INTEGER NOT NULL,
- run_order INTEGER NOT NULL CHECK (run_order >= 0),
- id TEXT NOT NULL,
- source TEXT NOT NULL,
- source_run_id TEXT NOT NULL,
- channel TEXT NOT NULL,
- head_sha TEXT NOT NULL,
- reviewer TEXT NOT NULL,
- scope TEXT NOT NULL,
- outcome TEXT NOT NULL,
- attributable INTEGER NOT NULL CHECK (attributable IN (0,1)),
- complete INTEGER NOT NULL CHECK (complete IN (0,1)),
- started_at TEXT NOT NULL,
- finished_at TEXT NOT NULL,
- found INTEGER NOT NULL CHECK (found >= 0),
- accepted INTEGER NOT NULL CHECK (accepted >= 0),
- routed INTEGER NOT NULL CHECK (routed >= 0),
- finalized INTEGER NOT NULL CHECK (finalized IN (0,1)),
- fixed INTEGER NOT NULL CHECK (fixed >= 0),
-	coverage_limits_json TEXT NOT NULL,
- PRIMARY KEY (project_id, snapshot_id, pull_number, id),
- UNIQUE (project_id, snapshot_id, pull_number, run_order),
- UNIQUE (project_id, snapshot_id, source, source_run_id),
- FOREIGN KEY (project_id, snapshot_id, pull_number)
-  REFERENCES review_pulls(project_id, snapshot_id, number) ON DELETE CASCADE
-);`,
-		`CREATE INDEX IF NOT EXISTS review_runs_project_source_id
- ON review_runs(project_id, source, source_run_id, finalized);`,
-		`CREATE INDEX IF NOT EXISTS review_runs_snapshot_pull_order
- ON review_runs(project_id, snapshot_id, pull_number, run_order DESC);`,
-		`CREATE TABLE IF NOT EXISTS review_findings (
- project_id TEXT NOT NULL,
- snapshot_id TEXT NOT NULL,
- pull_number INTEGER NOT NULL,
- run_id TEXT NOT NULL,
- position INTEGER NOT NULL CHECK (position >= 0),
- source_finding_id TEXT NOT NULL,
- title TEXT NOT NULL,
- detail TEXT NOT NULL,
- severity TEXT NOT NULL,
- disposition TEXT NOT NULL,
- decision_reason TEXT NOT NULL,
- actor TEXT NOT NULL,
- decided_at TEXT NOT NULL,
- fix_sha TEXT NOT NULL,
- proof_note TEXT NOT NULL,
- resolved_at TEXT NOT NULL,
- PRIMARY KEY (project_id, snapshot_id, pull_number, run_id, source_finding_id),
- UNIQUE (project_id, snapshot_id, pull_number, run_id, position),
- FOREIGN KEY (project_id, snapshot_id, pull_number, run_id)
-  REFERENCES review_runs(project_id, snapshot_id, pull_number, id) ON DELETE CASCADE
-);`,
-		`CREATE INDEX IF NOT EXISTS review_findings_run_position
- ON review_findings(project_id, snapshot_id, pull_number, run_id, position);`,
-		`CREATE TABLE IF NOT EXISTS review_attempts (
- project_id TEXT NOT NULL,
- snapshot_id TEXT NOT NULL,
- pull_number INTEGER NOT NULL,
- position INTEGER NOT NULL CHECK (position >= 0),
- source TEXT NOT NULL,
- source_attempt_id TEXT NOT NULL,
- channel TEXT NOT NULL,
- head_sha TEXT NOT NULL,
- state TEXT NOT NULL,
- started_at TEXT NOT NULL,
- finished_at TEXT NOT NULL,
- duration_seconds INTEGER CHECK (duration_seconds IS NULL OR duration_seconds >= 0),
- source_run_id TEXT NOT NULL,
- trigger_id TEXT NOT NULL,
- provider_review_id TEXT NOT NULL,
- PRIMARY KEY (project_id, snapshot_id, source, source_attempt_id),
- UNIQUE (project_id, snapshot_id, pull_number, position),
- FOREIGN KEY (project_id, snapshot_id, pull_number)
-  REFERENCES review_pulls(project_id, snapshot_id, number) ON DELETE CASCADE
-);`,
-		`CREATE INDEX IF NOT EXISTS review_attempts_snapshot_pull_position
- ON review_attempts(project_id, snapshot_id, pull_number, position);`,
-		`CREATE TABLE IF NOT EXISTS review_retired_pulls (
- project_id TEXT NOT NULL,
- snapshot_id TEXT NOT NULL,
- position INTEGER NOT NULL CHECK (position >= 0),
- number INTEGER NOT NULL CHECK (number > 0 AND number <= 2147483647),
- reason TEXT NOT NULL CHECK (reason IN ('superseded','defunct')),
- PRIMARY KEY (project_id, snapshot_id, number),
- UNIQUE (project_id, snapshot_id, position),
- FOREIGN KEY (project_id, snapshot_id) REFERENCES review_snapshots(project_id, snapshot_id) ON DELETE CASCADE
-);`,
-	}, {
-		`ALTER TABLE review_runs ADD COLUMN snapshot_revision INTEGER NOT NULL DEFAULT 0`,
-		`UPDATE review_runs SET snapshot_revision=(SELECT revision FROM review_snapshots s WHERE s.project_id=review_runs.project_id AND s.snapshot_id=review_runs.snapshot_id)`,
-		`DROP INDEX review_runs_project_source_id`,
-		`CREATE INDEX review_runs_project_source_id ON review_runs(project_id,source,source_run_id,finalized,snapshot_revision DESC)`,
-		`CREATE TRIGGER review_runs_snapshot_revision_insert BEFORE INSERT ON review_runs WHEN NEW.snapshot_revision IS NOT (SELECT revision FROM review_snapshots WHERE project_id=NEW.project_id AND snapshot_id=NEW.snapshot_id) BEGIN SELECT RAISE(ABORT,'invalid review snapshot revision'); END`,
-		`CREATE TRIGGER review_runs_snapshot_revision_update BEFORE UPDATE OF project_id,snapshot_id,snapshot_revision ON review_runs WHEN NEW.snapshot_revision IS NOT (SELECT revision FROM review_snapshots WHERE project_id=NEW.project_id AND snapshot_id=NEW.snapshot_id) BEGIN SELECT RAISE(ABORT,'invalid review snapshot revision'); END`,
-	}, {
-		`ALTER TABLE review_findings ADD COLUMN route_json TEXT NOT NULL DEFAULT 'null'`,
-	}}
-	return store.EnsureSchema(ctx, "reviews", migrations[:version]...)
 }
 
 func TestInventoryRejectsCommentOnlyReviewFlagConstraints(t *testing.T) {
@@ -1351,77 +1224,7 @@ func TestInventoryStartupTableChecksAgreeForProjectAdministration(t *testing.T) 
 	}
 }
 
-func TestProjectMapV12HistoricalLookupIndexesOfflineCopy(t *testing.T) {
-	ctx := t.Context()
-	f := mapImportRestoreFixture(t)
-	bundle := restoreBundle(t, f)
-	mutateBundleSQL(t, bundle.Path, `DROP INDEX project_map_first_capture_source_revision;
-		DROP INDEX project_map_import_item_source_revision;
-		DROP INDEX project_map_import_membership_source_revision;
-		DROP INDEX project_map_approval_entry_revision;
-		DROP INDEX project_map_approval_source_revision;
-		DROP INDEX project_map_latest_approval_source_revision;
-		DROP INDEX project_map_initial_capture_source_revision`)
-	before := restoreTree(t, bundle.Path)
-	if _, err := Inspect(ctx, bundle.Path); err != nil {
-		t.Fatal("inspect historical v12:", err)
-	}
-	dest := filepath.Join(t.TempDir(), "restored")
-	if _, err := Restore(ctx, bundle.Path, dest); err != nil {
-		t.Fatal("copy historical v12:", err)
-	}
-	if !reflect.DeepEqual(before, restoreTree(t, bundle.Path)) {
-		t.Fatal("inspection or copy changed the archive")
-	}
-	db, err := openSnapshot(ctx, filepath.Join(dest, "firecontroller.sqlite"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer db.Close()
-	var version string
-	var indexes int
-	if err := db.QueryRowContext(ctx, `SELECT value, (SELECT count(*) FROM sqlite_schema
-		WHERE name IN ('project_map_first_capture_source_revision',
-		'project_map_import_item_source_revision','project_map_import_membership_source_revision',
-		'project_map_approval_entry_revision','project_map_approval_source_revision','project_map_latest_approval_source_revision','project_map_initial_capture_source_revision'))
-		FROM metadata WHERE key='schema:project_map'`).Scan(&version, &indexes); err != nil || version != "12" || indexes != 0 {
-		t.Fatalf("inactive copy rewrote v12: version=%q indexes=%d: %v", version, indexes, err)
-	}
-}
-
-func TestProjectMapBackupApprovalRevisionIndexCompatibility(t *testing.T) {
-	t.Run("pre-index v9", func(t *testing.T) {
-		f, _, _ := mapRestoreFixture(t)
-		bundle := restoreBundle(t, f)
-		mutateBundleSQL(t, bundle.Path, `DROP INDEX project_map_approval_source_revision;
-			DROP INDEX project_map_import_item_source_revision;
-			DROP TABLE project_map_import_latest_occurrences; DROP INDEX IF EXISTS project_map_import_membership_source_revision; DROP TABLE project_map_import_initial_captures; DROP TABLE project_map_import_first_captures;
-			UPDATE metadata SET value='9' WHERE key='schema:project_map'`)
-		before := restoreTree(t, bundle.Path)
-		if _, err := Inspect(t.Context(), bundle.Path); err != nil {
-			t.Fatal(err)
-		}
-		if !reflect.DeepEqual(before, restoreTree(t, bundle.Path)) {
-			t.Fatal("inspection rewrote the predecessor snapshot")
-		}
-		dest := filepath.Join(t.TempDir(), "restored")
-		if _, err := Restore(t.Context(), bundle.Path, dest); err != nil {
-			t.Fatal(err)
-		}
-		db, err := openSnapshot(t.Context(), filepath.Join(dest, "firecontroller.sqlite"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer db.Close()
-		var version string
-		var hasSourceIndex, hasFirstCaptures bool
-		if err := db.QueryRowContext(t.Context(), `SELECT value,
-			EXISTS(SELECT 1 FROM sqlite_schema WHERE name='project_map_approval_source_revision'),
-			EXISTS(SELECT 1 FROM sqlite_schema WHERE name='project_map_import_first_captures')
-			FROM metadata WHERE key='schema:project_map'`).Scan(&version, &hasSourceIndex, &hasFirstCaptures); err != nil || version != "9" || hasSourceIndex || hasFirstCaptures {
-			t.Fatalf("restored predecessor schema=%q source index=%v first captures=%v: %v", version, hasSourceIndex, hasFirstCaptures, err)
-		}
-	})
+func TestProjectMapBackupApprovalRevisionIndexRejectsDrift(t *testing.T) {
 	for _, ddl := range []string{
 		`CREATE INDEX project_map_approval_source_revision ON project_map_import_approval_history(project_id,source_revision)`,
 		`CREATE INDEX project_map_approval_source_revision ON project_map_import_approvals(project_id,source_key,source_revision)`,
@@ -1436,7 +1239,7 @@ func TestProjectMapBackupApprovalRevisionIndexCompatibility(t *testing.T) {
 	}
 }
 
-func TestProjectMapBackupApprovalEntryRevisionIndexCompatibility(t *testing.T) {
+func TestProjectMapBackupApprovalEntryRevisionIndex(t *testing.T) {
 	ctx := t.Context()
 	ddl := projectmap.ImportApprovalEntryRevisionIndexSchemaSQL()
 	const drop = `DROP INDEX project_map_approval_entry_revision; `
@@ -1456,53 +1259,20 @@ func TestProjectMapBackupApprovalEntryRevisionIndexCompatibility(t *testing.T) {
 		}
 	}
 
-	for _, scenario := range []struct {
-		name, edit, version string
-		wantIndex           bool
-	}{
-		{"current v12", "", "12", true},
-		{"pre-index v9", drop + "DROP INDEX project_map_import_item_source_revision; DROP TABLE project_map_import_latest_occurrences; DROP INDEX IF EXISTS project_map_import_membership_source_revision; DROP TABLE project_map_import_initial_captures; DROP TABLE project_map_import_first_captures; UPDATE metadata SET value='9' WHERE key='schema:project_map';", "9", false},
-		{"v9 equivalent formatting", drop + "DROP INDEX project_map_import_item_source_revision; DROP TABLE project_map_import_latest_occurrences; DROP INDEX IF EXISTS project_map_import_membership_source_revision; DROP TABLE project_map_import_initial_captures; DROP TABLE project_map_import_first_captures; UPDATE metadata SET value='9' WHERE key='schema:project_map';" + strings.Replace(ddl, " ON ", "  \t ON   ", 1), "9", true},
-		{"canonical v8", drop + `DROP INDEX project_map_latest_approval_source_revision;
-			DROP INDEX project_map_approval_source_revision;
-			DROP INDEX project_map_import_item_source_revision;
-			DROP TABLE project_map_import_latest_occurrences; DROP INDEX IF EXISTS project_map_import_membership_source_revision; DROP TABLE project_map_import_initial_captures; DROP TABLE project_map_import_first_captures;
-			DROP TABLE project_map_import_source_proofs;
-			UPDATE metadata SET value='8' WHERE key='schema:project_map'`, "8", false},
-	} {
-		t.Run(scenario.name, func(t *testing.T) {
-			f, _, _ := mapRestoreFixture(t)
-			bundle := restoreBundle(t, f)
-			if scenario.edit != "" {
-				mutateBundleSQL(t, bundle.Path, scenario.edit)
-			}
-			before := restoreTree(t, bundle.Path)
-			if _, err := Inspect(ctx, bundle.Path); err != nil {
-				t.Fatal("compatible approval layout refused", err)
-			}
-			dest := filepath.Join(t.TempDir(), "restored")
-			if _, err := Restore(ctx, bundle.Path, dest); err != nil {
-				t.Fatal("compatible approval layout did not restore", err)
-			}
-			checkCopy(t, dest, scenario.version, scenario.wantIndex)
-			if !reflect.DeepEqual(before, restoreTree(t, bundle.Path)) {
-				t.Fatal("inspection or restore rewrote the bundle")
-			}
-			if scenario.version == "8" {
-				// An index on an unrelated table still reserves the name, even
-				// when its owner would not be inspected as Project Map storage.
-				for _, name := range []string{
-					"PROJECT_MAP_APPROVAL_ENTRY_REVISION",
-					"PROJECT_MAP_LATEST_APPROVAL_SOURCE_REVISION",
-					"PROJECT_MAP_APPROVAL_SOURCE_REVISION",
-				} {
-					mutateBundleSQL(t, bundle.Path, `CREATE INDEX `+name+` ON metadata(key)`)
-					_, err := Inspect(ctx, bundle.Path)
-					backupCode(t, err, "backup_invalid")
-					mutateBundleSQL(t, bundle.Path, `DROP INDEX `+name)
-				}
-			}
-		})
+	f, _, _ := mapRestoreFixture(t)
+	bundle := restoreBundle(t, f)
+	mutateBundleSQL(t, bundle.Path, drop+strings.Replace(ddl, " ON ", "  \t ON   ", 1))
+	before := restoreTree(t, bundle.Path)
+	if _, err := Inspect(ctx, bundle.Path); err != nil {
+		t.Fatal("current approval index formatting refused", err)
+	}
+	destination := filepath.Join(t.TempDir(), "restored")
+	if _, err := Restore(ctx, bundle.Path, destination); err != nil {
+		t.Fatal("current approval index did not restore", err)
+	}
+	checkCopy(t, destination, "12", true)
+	if !reflect.DeepEqual(before, restoreTree(t, bundle.Path)) {
+		t.Fatal("inspection or restore rewrote the bundle")
 	}
 
 	for _, mutation := range []struct{ name, ddl string }{
@@ -2101,7 +1871,7 @@ type triggerInventoryReader struct {
 }
 
 func (db *triggerInventoryReader) QueryContext(ctx context.Context, sql string, args ...any) (*sql.Rows, error) {
-	if strings.Contains(sql, "FROM sqlite_schema WHERE type='trigger' LIMIT ") {
+	if strings.Contains(sql, "FROM sqlite_schema WHERE type='trigger'") {
 		db.called = true
 		db.cancel()
 		return nil, ctx.Err()
@@ -2250,4 +2020,151 @@ func TestJobsWorkerStatusIndexSignedCurrentLayout(t *testing.T) {
 		backupCode(t, err, "backup_invalid")
 	}
 
+}
+
+func TestInstalledV7DestinationValidatesRetainedReviewProjections(t *testing.T) {
+	f := externalHostedInventoryFixture(t)
+	ctx := t.Context()
+	for _, tc := range []struct {
+		name, update string
+	}{
+		{"canonical", ""},
+		{"wrong retained total", "UPDATE review_current_totals SET run_count=run_count+1 WHERE project_id=? AND pull_number=7"},
+		{"malformed Hosted cutoff", "UPDATE review_hosted_discovery_state SET cutoff_at='not-a-date' WHERE project_id=? AND pull_number=7"},
+		{"missing current run order", "DELETE FROM review_current_run_order WHERE project_id=? AND pull_number=7 AND channel='hosted'"},
+		{"dangling enrolled nonworker front", "INSERT INTO review_nonworker_run_front VALUES(?,7,'synthetic-missing-run',1,0,0,0,0)"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tx, err := f.store.DB().BeginTx(ctx, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer tx.Rollback()
+			if tc.name == "dangling enrolled nonworker front" {
+				if _, err := tx.ExecContext(ctx, "INSERT INTO review_nonworker_front_pulls VALUES(?,7,1) ON CONFLICT(project_id,pull_number) DO UPDATE SET indexed=1", f.project); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.update != "" {
+				result, err := tx.ExecContext(ctx, tc.update, f.project)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if n, err := result.RowsAffected(); err != nil || n != 1 {
+					t.Fatal("expected one synthetic row changed", n, err)
+				}
+			}
+			err = validateInstalledRetainedReviewProjections(ctx, tx, true)
+			if tc.update != "" {
+				backupCode(t, err, "backup_invalid")
+			} else if err != nil {
+				t.Fatal("canonical retained data rejected", err)
+			}
+		})
+	}
+}
+
+func TestSnapshotRecoveryHeadroomPreservesReadFailure(t *testing.T) {
+	f := newRestoreFixture(t)
+	ctx := t.Context()
+	if _, err := f.store.DB().ExecContext(ctx, recoveryHistoryDDL+"; INSERT INTO metadata(key,value) VALUES ('schema:recovery_history','1')"); err != nil {
+		t.Fatal(err)
+	}
+	if err := validateSnapshotRecoveryHeadroom(ctx, f.store.DB()); err != nil {
+		t.Fatalf("ordinary synthetic recovery history rejected: %v", err)
+	}
+	expired, stop := context.WithDeadline(ctx, time.Now().Add(-time.Second))
+	defer stop()
+	for _, query := range []string{"max(sequence)", "count(*) FROM restore_history"} {
+		t.Run(query, func(t *testing.T) {
+			err := validateSnapshotRecoveryHeadroom(ctx, interruptInstalledRecoveryRead{f.store.DB(), expired, query})
+			backupCode(t, err, "backup_unavailable")
+			if !errors.Is(err, context.DeadlineExceeded) || ctx.Err() != nil {
+				t.Fatalf("operational read cause lost: %v", err)
+			}
+		})
+	}
+}
+
+func TestInstalledV7DestinationRejectsDamagedRetainedDataBeforeCommit(t *testing.T) {
+	f := newRestoreFixture(t, projectmap.EnsureSchema, historycollect.EnsureSchema)
+	ctx := t.Context()
+	for _, tc := range []struct {
+		name, mutation string
+	}{
+		{"canonical", ""},
+		{"current summary", "UPDATE review_current_totals SET run_count=run_count+1 WHERE project_id=? AND pull_number=1"},
+		{"fixed count", "UPDATE review_finding_versions SET fix_sha='',proof_note='',resolved_at='' WHERE project_id=? AND fix_sha<>'' AND pull_number=1"},
+		{"queue membership reference", "UPDATE review_execution_config SET body_json=json_set(body_json,'$.queue',printf('%064d',0)) WHERE project_id=?"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tx, err := f.store.DB().BeginTx(ctx, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer tx.Rollback()
+			if tc.mutation != "" {
+				result, err := tx.ExecContext(ctx, tc.mutation, f.project)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if rows, err := result.RowsAffected(); err != nil || rows != 1 {
+					t.Fatal("expected one synthetic row changed", rows, err)
+				}
+			}
+			err = ValidateInstalledV7Destination(ctx, tx)
+			if tc.mutation != "" {
+				backupCode(t, err, "backup_invalid")
+			} else if err != nil {
+				t.Fatalf("canonical destination rejected: %v", err)
+			}
+		})
+	}
+}
+
+// A linked review round proves the source reference, not the original body
+// of every obligation owned by that source.
+func TestInstalledV7AdoptionObligationsValidateBeforeCommit(t *testing.T) {
+	f := newAdoptionBackupFixture(t)
+	ctx := t.Context()
+	for _, ensure := range []func(context.Context, *core.Store) error{projectmap.EnsureSchema, historycollect.EnsureSchema} {
+		if err := ensure(ctx, f.store); err != nil {
+			t.Fatal(err)
+		}
+	}
+	tx, err := f.store.DB().BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	if err := ValidateInstalledV7Destination(ctx, tx); err != nil {
+		t.Fatalf("canonical adoption history rejected: %v", err)
+	}
+
+	// Modify one synthetic retained body, then restore the exact trigger so
+	// the catalog alone cannot account for refusal.
+	var originalTrigger string
+	if err := tx.QueryRowContext(ctx, `SELECT sql FROM sqlite_schema WHERE name='review_adoption_originals_immutable'`).Scan(&originalTrigger); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.ExecContext(ctx, `DROP TRIGGER review_adoption_originals_immutable`); err != nil {
+		t.Fatal(err)
+	}
+	result, err := tx.ExecContext(ctx, `UPDATE review_adoption_obligations SET original_json='{' WHERE project_id=? AND source_key='later-finding'`, f.project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n, err := result.RowsAffected(); err != nil || n != 1 {
+		t.Fatalf("expected one fixture obligation to be changed: %d, %v", n, err)
+	}
+	if _, err := tx.ExecContext(ctx, originalTrigger); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := validateSchema(ctx, tx, true); err != nil {
+		t.Fatalf("fixture must retain its valid catalog: %v", err)
+	}
+	if err := reviewexec.ValidateRoundSnapshot(ctx, tx); err != nil {
+		t.Fatalf("fixture must retain valid round references: %v", err)
+	}
+	backupCode(t, ValidateInstalledV7Destination(ctx, tx), "backup_invalid")
 }

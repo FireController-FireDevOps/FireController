@@ -74,13 +74,20 @@ func comparisonSchemaObjects() []core.SchemaObject {
 }
 
 func ensureComparisonSchema(ctx context.Context, store *core.Store) error {
-	if err := store.EnsureCurrentSchemaWithInstall(ctx, "review_comparison", 2, comparisonSchemaObjects(), matchExecutionDDL, backfillComparisonProofs, nil); err != nil {
+	if err := store.EnsureCurrentSchemaWithInstall(ctx, "review_comparison", 2, comparisonSchemaObjects(), matchExecutionDDL,
+		func(ctx context.Context, conn *sql.Conn) error { return backfillComparisonProofs(ctx, conn) }, nil); err != nil {
 		return err
 	}
 	return store.EnsureSchema(ctx, "review_applicability", ApplicabilitySchemaSQL())
 }
 
-func backfillComparisonProofs(ctx context.Context, conn *sql.Conn) error {
+// RebuildInstalledV7ComparisonProofs derives the destination's comparison
+// readiness from the original capture, adjudication and receiving routes.
+func RebuildInstalledV7ComparisonProofs(ctx context.Context, tx *sql.Tx) error {
+	return backfillComparisonProofs(ctx, tx)
+}
+
+func backfillComparisonProofs(ctx context.Context, conn comparisonWriter) error {
 	last := ""
 	for {
 		rows, err := conn.QueryContext(ctx, `SELECT id,project_id FROM review_operations WHERE state='completed' AND id>? ORDER BY id LIMIT 128`, last)

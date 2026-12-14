@@ -33,21 +33,16 @@ func Enabled(ctx context.Context, q interface {
 	if err != nil {
 		return false, err
 	}
-	if stamp != "2" && stamp != "3" {
+	if stamp != "3" {
 		return false, historyInconsistent()
 	}
 	return true, nil
 }
 
 // PruneActiveQueueProjectionBelowFloor detaches inert links and collects
-// pending versions within a total logical row budget. Detachment reserves
-// two writes (link removal and last-link mark); collection deletes explicit
-// positions before deleting an empty version, never relying on a wide cascade.
-// Use a budget of at least two to make progress detaching links. A one-write
-// budget can collect already-pending flat versions only. Tree versions need
-// three free writes and tree nodes need four. The count is work applied,
-// not a completeness verdict; in particular zero with a one-write budget does
-// not mean there are no links below the floor.
+// pending versions within a total logical row budget. Detachment reserves two
+// writes, a tree version needs up to three and a tree node needs four. A zero
+// count with an insufficient budget does not prove collection is complete.
 func PruneActiveQueueProjectionBelowFloor(ctx context.Context, tx *sql.Tx, project string, floor int64, budget int) (int, error) {
 	if floor < 1 || budget < 1 || budget > maxRetentionWrites {
 		return 0, historyInconsistent()
@@ -77,12 +72,8 @@ func PruneActiveQueueProjectionBelowFloor(ctx context.Context, tx *sql.Tx, proje
 		writes += n
 	}
 
-	var stamp string
-	if err := tx.QueryRowContext(ctx, "SELECT value FROM metadata WHERE key=?", activeProjectionStamp).Scan(&stamp); err != nil {
-		return 0, err
-	}
 	for writes < budget {
-		if stamp == "3" && budget-writes < 3 {
+		if budget-writes < 3 {
 			break
 		}
 		var version string
@@ -101,46 +92,13 @@ func PruneActiveQueueProjectionBelowFloor(ctx context.Context, tx *sql.Tx, proje
 		if linked {
 			return 0, historyInconsistent()
 		}
-		if stamp == "3" {
-			n, err := collectPendingTreeVersion(ctx, tx, project, version)
-			if err != nil {
-				return 0, err
-			}
-			writes += n
-			continue
-		}
-		res, err := tx.ExecContext(ctx, `DELETE FROM review_active_queue_positions
-   WHERE project_id=?1 AND version_id=?2 AND position IN (
-    SELECT position FROM review_active_queue_positions WHERE project_id=?1 AND version_id=?2 ORDER BY position LIMIT ?3
-   )`, project, version, budget-writes)
+		n, err := collectPendingTreeVersion(ctx, tx, project, version)
 		if err != nil {
 			return 0, err
 		}
-		n, err := res.RowsAffected()
-		if err != nil {
-			return 0, err
-		}
-		if n > 0 {
-			writes += int(n)
-			if writes == budget {
-				break
-			}
-		}
-		res, err = tx.ExecContext(ctx, `DELETE FROM review_active_queue_versions WHERE project_id=?1 AND id=?2 AND gc_pending=1
-   AND NOT EXISTS(SELECT 1 FROM review_active_queue_positions WHERE project_id=?1 AND version_id=?2)`, project, version)
-		if err != nil {
-			return 0, err
-		}
-		n, err = res.RowsAffected()
-		if err != nil {
-			return 0, err
-		}
-		if n != 1 {
-			return 0, historyInconsistent()
-		}
-		writes++
+		writes += n
 	}
-	for stamp == "3" && budget-writes >= 4 {
+	for budget-writes >= 4 {
 		n, err := collectOneTreeNode(ctx, tx, project)
 		if err != nil {
 			return 0, err

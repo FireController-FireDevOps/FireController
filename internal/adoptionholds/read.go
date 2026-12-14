@@ -54,20 +54,13 @@ func retainedInteger(value any, out *int64) bool {
 	return ok
 }
 func ReadSource(ctx context.Context, q Query, project, namespace string) (m.SourceState, error) {
-	return readSourceWithVersion(ctx, q, project, namespace, nil)
-}
-
-func readSourceWithVersion(ctx context.Context, q Query, project, namespace string, schema *string) (m.SourceState, error) {
 	var out m.SourceState
-	version, err := domainVersion(ctx, q)
+	present, err := domainPresent(ctx, q)
 	if err != nil {
 		return out, err
 	}
-	if version == "" {
+	if !present {
 		return out, core.Fail("not_found", "The retained source is unavailable in this project.", 404)
-	}
-	if schema != nil {
-		*schema = version
 	}
 	out.ProjectID = project
 	out.Source.Namespace = namespace
@@ -150,12 +143,7 @@ func ReadDetail(ctx context.Context, q Query, project, id string) (m.Detail, err
 
 // A facts read may reuse successfully validated namespaces within its current
 // transaction. Originals, target lists and resolutions remain individually checked.
-type cachedSourceState struct {
-	m.SourceState
-	version string
-}
-
-func readDetailWithSources(ctx context.Context, q Query, project, id string, sources map[string]cachedSourceState) (m.Detail, error) {
+func readDetailWithSources(ctx context.Context, q Query, project, id string, sources map[string]m.SourceState) (m.Detail, error) {
 	var d m.Detail
 	var namespace, body, sha, key string
 	var idValue, projectValue, namespaceValue, sourceRevisionValue, bodyValue, shaValue, statusValue, revisionValue, actorValue, workerValue, createdValue, keyValue any
@@ -178,7 +166,7 @@ func readDetailWithSources(ctx context.Context, q Query, project, id string, sou
 	}
 	state, found := sources[namespace]
 	if !found {
-		state.SourceState, err = readSourceWithVersion(ctx, q, project, namespace, &state.version)
+		state, err = ReadSource(ctx, q, project, namespace)
 		if err != nil {
 			return d, retainedSourceReadError(err)
 		}
@@ -219,7 +207,7 @@ func readDetailWithSources(ctx context.Context, q Query, project, id string, sou
 		return d, err
 	}
 	d.AffectedPullNumbers = numbers
-	latestRevision, err := readRetargetState(ctx, q, &d, state.version)
+	latestRevision, err := readRetargetState(ctx, q, &d)
 	if err != nil {
 		return d, err
 	}
@@ -258,7 +246,7 @@ func readFacts(ctx context.Context, q Query, project string, number int64, stopA
 		return facts, invalid()
 	}
 	after := ""
-	sources := map[string]cachedSourceState{}
+	sources := map[string]m.SourceState{}
 	for {
 		rows, err := q.QueryContext(ctx, `SELECT obligation_id FROM review_adoption_targets WHERE project_id=? AND pull_number=? AND obligation_id>? ORDER BY obligation_id LIMIT 64`, project, number, after)
 		if err != nil {

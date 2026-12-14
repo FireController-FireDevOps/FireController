@@ -10,25 +10,34 @@ import (
 
 // RoutePolicySchemaSQL owns derived receiving-scope facts, not source review
 // coverage. Invalidations retain every affected scope until that route validates.
-func RoutePolicyV1SchemaSQL() []string {
-	statements := []string{
-		`CREATE TABLE review_route_policy_facts (
+func RoutePolicySchemaSQL() []string {
+	objects := routePolicySchemaObjects()
+	statements := make([]string, 0, len(objects))
+	for _, object := range objects {
+		statements = append(statements, object.SQL)
+	}
+	return statements
+}
+
+func routePolicySchemaObjects() []core.SchemaObject {
+	objects := []core.SchemaObject{
+		{Type: "table", Name: "review_route_policy_facts", Table: "review_route_policy_facts", SQL: `CREATE TABLE review_route_policy_facts (
  route_id TEXT NOT NULL PRIMARY KEY REFERENCES review_finding_routes(id),
  project_id TEXT NOT NULL REFERENCES projects(id),
- target_pull_number INTEGER NOT NULL CHECK(target_pull_number>0),
+ target_pull_number INTEGER NOT NULL CHECK(target_pull_number>=0),
  revision INTEGER NOT NULL CHECK(revision>0),
  active INTEGER NOT NULL CHECK(active IN (0,1)),
  pending INTEGER NOT NULL CHECK(pending IN (0,1) AND pending<=active)
-);`,
-		`CREATE INDEX review_route_policy_facts_pending ON review_route_policy_facts(project_id,target_pull_number,active,pending,route_id);`,
-		`CREATE TABLE review_route_policy_invalidations (
+);`},
+		{Type: "index", Name: "review_route_policy_facts_pending", Table: "review_route_policy_facts", SQL: `CREATE INDEX review_route_policy_facts_pending ON review_route_policy_facts(project_id,target_pull_number,active,pending,route_id);`},
+		{Type: "table", Name: "review_route_policy_invalidations", Table: "review_route_policy_invalidations", SQL: `CREATE TABLE review_route_policy_invalidations (
  project_id TEXT NOT NULL REFERENCES projects(id),
- target_pull_number INTEGER NOT NULL CHECK(target_pull_number>0),
+ target_pull_number INTEGER NOT NULL CHECK(target_pull_number>=0),
  route_id TEXT NOT NULL,
  PRIMARY KEY(project_id,target_pull_number,route_id)
-);`,
-		`CREATE INDEX review_route_policy_invalidations_route ON review_route_policy_invalidations(route_id);`,
-		`CREATE TRIGGER review_route_policy_facts_retain BEFORE DELETE ON review_route_policy_facts BEGIN SELECT RAISE(ABORT,'retain receiving route policy fact'); END;`,
+);`},
+		{Type: "index", Name: "review_route_policy_invalidations_route", Table: "review_route_policy_invalidations", SQL: `CREATE INDEX review_route_policy_invalidations_route ON review_route_policy_invalidations(route_id);`},
+		{Type: "trigger", Name: "review_route_policy_facts_retain", Table: "review_route_policy_facts", SQL: `CREATE TRIGGER review_route_policy_facts_retain BEFORE DELETE ON review_route_policy_facts BEGIN SELECT RAISE(ABORT,'retain receiving route policy fact'); END;`},
 	}
 	for _, table := range []string{"review_finding_routes", "review_finding_route_revisions"} {
 		for _, event := range []string{"INSERT", "UPDATE", "DELETE"} {
@@ -44,50 +53,20 @@ func RoutePolicyV1SchemaSQL() []string {
 					selects = append(selects, `SELECT project_id,target_pull_number,route_id FROM review_route_policy_facts WHERE route_id=`+row+`.route_id`)
 				}
 			}
-			statements = append(statements, `CREATE TRIGGER review_route_policy_dirty_`+table+`_`+strings.ToLower(event)+` AFTER `+event+` ON `+table+` BEGIN
- INSERT OR IGNORE INTO review_route_policy_invalidations(project_id,target_pull_number,route_id) `+strings.Join(selects, " UNION ")+`; END;`)
+			name := "review_route_policy_dirty_" + table + "_" + strings.ToLower(event)
+			objects = append(objects, core.SchemaObject{Type: "trigger", Name: name, Table: table, SQL: `CREATE TRIGGER ` + name + ` AFTER ` + event + ` ON ` + table + ` BEGIN
+ INSERT OR IGNORE INTO review_route_policy_invalidations(project_id,target_pull_number,route_id) ` + strings.Join(selects, " UNION ") + `; END;`})
 		}
 	}
-	return statements
-}
-
-// RoutePolicySchemaSQL includes explicit unassigned routes. Zero is not a PR.
-func RoutePolicySchemaSQL() []string {
-	statements := RoutePolicyV1SchemaSQL()
-	for i := range statements {
-		statements[i] = strings.ReplaceAll(statements[i], "CHECK(target_pull_number>0)", "CHECK(target_pull_number>=0)")
-	}
-	return statements
-}
-
-// Preserve old ledger facts while replacing only their derived schema.
-func unassignedRoutePolicyMigration() []string {
-	var steps []string
-	for _, statement := range RoutePolicyV1SchemaSQL() {
-		words := strings.Fields(statement)
-		if words[1] == "TRIGGER" {
-			steps = append(steps, "DROP TRIGGER "+words[2])
-		}
-	}
-	steps = append(steps,
-		"CREATE TEMP TABLE route_policy_saved_facts AS SELECT * FROM review_route_policy_facts",
-		"CREATE TEMP TABLE route_policy_saved_invalidations AS SELECT * FROM review_route_policy_invalidations",
-		"DROP TABLE review_route_policy_facts",
-		"DROP TABLE review_route_policy_invalidations")
-	steps = append(steps, RoutePolicySchemaSQL()...)
-	steps = append(steps,
-		"INSERT INTO review_route_policy_facts SELECT * FROM route_policy_saved_facts",
-		"INSERT INTO review_route_policy_invalidations SELECT * FROM route_policy_saved_invalidations",
-		"DROP TABLE route_policy_saved_facts",
-		"DROP TABLE route_policy_saved_invalidations")
-	return steps
+	return objects
 }
 
 func ensureRoutePolicySchema(ctx context.Context, store *core.Store) error {
-	return store.EnsureSchemaWithBackfill(ctx, "review_route_policy", [][]string{RoutePolicyV1SchemaSQL(), unassignedRoutePolicyMigration()}, backfillRoutePolicyFacts)
+	return store.EnsureCurrentSchemaWithInstall(ctx, "review_route_policy", 2, routePolicySchemaObjects(),
+		func(stored, expected string) bool { return stored == expected }, seedRoutePolicyFacts, nil)
 }
 
-func backfillRoutePolicyFacts(ctx context.Context, conn *sql.Conn) error {
+func seedRoutePolicyFacts(ctx context.Context, conn *sql.Conn) error {
 	var malformed bool
 	if err := conn.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM review_finding_routes WHERE id IS NULL OR id='')`).Scan(&malformed); err != nil {
 		return err

@@ -20,6 +20,55 @@ import (
 	"github.com/benhook1013/FireController/internal/jobs"
 )
 
+func TestInboxSnapshotRequiresReportWriterContent(t *testing.T) {
+	f := setup(t)
+	ctx, db := t.Context(), f.store.DB()
+	id := f.send(f.a, f.clientA, f.sender, f.recipient, "Ordinary report", "", "").ID
+	if err := inbox.ValidateSnapshot(ctx, db); err != nil {
+		t.Fatal("ordinary report did not validate:", err)
+	}
+	if _, err := db.ExecContext(ctx, `UPDATE inbox_messages SET kind='question',question_state='open'
+	 WHERE project_id=? AND id=?`, f.a, id); err != nil {
+		t.Fatal("installed catalog must still accept the retained columns:", err)
+	}
+	if err := inbox.ValidateSnapshot(ctx, db); err == nil {
+		t.Fatal("report-only writer admitted unsupported question state")
+	}
+}
+
+func TestInboxSnapshotChecksEmptyInstalledAssignmentGapSeal(t *testing.T) {
+	f := setup(t)
+	ctx, db := t.Context(), f.store.DB()
+	if err := jobs.EnsureSchema(ctx, f.store); err != nil {
+		t.Fatal(err)
+	}
+	if err := inbox.ValidateSnapshot(ctx, db); err != nil {
+		t.Fatal("absent optional seal refused:", err)
+	}
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	if err := inbox.RecordInstalledV7AssignmentGaps(ctx, tx, 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if err := inbox.ValidateSnapshot(ctx, db); err != nil {
+		t.Fatal("authentic empty seal refused:", err)
+	}
+	for _, bad := range []string{"wrong length", strings.Repeat("a", 64)} {
+		if _, err := db.ExecContext(ctx, `UPDATE metadata SET value=? WHERE key='inbox:installed_v7_assignment_gaps'`, bad); err != nil {
+			t.Fatal(err)
+		}
+		if err := inbox.ValidateSnapshot(ctx, db); err == nil {
+			t.Fatal("invalid empty-history seal was ignored")
+		}
+	}
+}
+
 func TestInboxSnapshotRequiresConsistentOriginOnRetainedHandling(t *testing.T) {
 	for _, tc := range []struct{ origin, action, stored string }{
 		{"controller", "seen", "{}"},
@@ -139,6 +188,133 @@ func freezeRetainedInboxBoundaries(t *testing.T, f *fixture) {
  SET value=COALESCE((SELECT seq FROM sqlite_sequence WHERE name=CASE key WHEN ?1 THEN 'events' ELSE 'inbox_messages' END),0)
  WHERE key IN (?1,?2)`, inbox.NativeWorkerHandlingCutoverKey, inbox.WorkerCreationCutoverKey); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestInstalledV7ForwardedMessageCanBeSeenAndAcknowledged(t *testing.T) {
+	f := setup(t)
+	ctx := t.Context()
+	unrelatedWorker := f.create(f.path(f.a, "workers"), map[string]any{"name": "Unrelated Auditor"}, "")
+	if err := jobs.EnsureSchema(ctx, f.store); err != nil {
+		t.Fatal(err)
+	}
+	id := f.send(f.a, f.clientA, f.sender, f.recipient, "Predecessor retirement delivery", "", "").ID
+	tx, err := f.store.DB().BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, `DELETE FROM inbox_worker_creation WHERE message_sequence=(SELECT sequence FROM inbox_messages WHERE id=?1);
+	 UPDATE inbox_messages SET recipient_worker_id=?2 WHERE id=?1;
+	 UPDATE inbox_recipient_state SET worker_id=?2,revision=2 WHERE message_id=?1;
+	 INSERT INTO events(project_id,event_type,resource_id,revision,actor_id,payload_json,created_at)
+	 SELECT project_id,event_type,resource_id,2,actor_id,json_set(payload_json,'$.recipient_worker_id',?2,
+	  '$.forwarded_from_worker_id',?3,'$.forwarded_by_worker_id',?2,'$.previously_seen',json('false')),created_at
+	 FROM events WHERE resource_id=?1 AND event_type='message.sent'`, id, f.sender, f.recipient); err != nil {
+		t.Fatal(err)
+	}
+	var through int64
+	if err := tx.QueryRowContext(ctx, `SELECT seq FROM sqlite_sequence WHERE name='events'`).Scan(&through); err != nil {
+		t.Fatal(err)
+	}
+	if err := inbox.RecordInstalledV7AssignmentGaps(ctx, tx, through); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	freezeRetainedInboxBoundaries(t, f)
+	if err := inbox.ValidateSnapshot(ctx, f.store.DB()); err != nil {
+		t.Fatal("retained forward:", err)
+	}
+	path := f.path(f.a, "messages/"+id)
+	var delivery struct {
+		Seen         bool `json:"seen"`
+		Acknowledged bool `json:"acknowledged"`
+	}
+	decode(t, controllerRead(t, f, path+"/delivery", true), http.StatusOK, &delivery)
+	if delivery.Seen || delivery.Acknowledged {
+		t.Fatalf("forwarded delivery did not start unread: %+v", delivery)
+	}
+	for _, action := range []string{"seen", "ack"} {
+		decode(t, f.request(http.MethodPost, path+"/"+action, f.clientA, f.sender, "v7-forwarded-"+action, map[string]any{}), http.StatusOK, nil)
+	}
+	decode(t, controllerRead(t, f, path+"/delivery", true), http.StatusOK, &delivery)
+	if !delivery.Seen || !delivery.Acknowledged {
+		t.Fatalf("forwarded delivery did not retain subsequent handling: %+v", delivery)
+	}
+	if err := inbox.ValidateSnapshot(ctx, f.store.DB()); err != nil {
+		t.Fatal("current handling of inherited forward:", err)
+	}
+	// No witness is valid for inherited history; a zero witness instead
+	// claims an eventless creation and conflicts with the retained send.
+	bad, err := f.store.DB().BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer bad.Rollback()
+	if _, err := bad.ExecContext(ctx, `UPDATE metadata SET value=(
+	 SELECT sequence-1 FROM inbox_messages WHERE project_id=?1 AND id=?2) WHERE key=?3;
+	 INSERT INTO inbox_worker_creation(message_sequence,sent_sequence)
+	 SELECT sequence,0 FROM inbox_messages WHERE project_id=?1 AND id=?2`, f.a, id, inbox.WorkerCreationCutoverKey); err != nil {
+		t.Fatal(err)
+	}
+	if err := inbox.ValidateSnapshot(ctx, bad); err == nil {
+		t.Fatal("forward admitted contradictory eventless creation provenance")
+	}
+	if err := bad.Rollback(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.store.DB().Exec(`UPDATE events SET payload_json=json_set(payload_json,'$.forwarded_from_worker_id',?)
+	 WHERE resource_id=? AND event_type='message.sent' AND revision=2`, unrelatedWorker, id); err != nil {
+		t.Fatal(err)
+	}
+	if err := inbox.ValidateSnapshot(ctx, f.store.DB()); err == nil {
+		t.Fatal("snapshot accepted fabricated former recipient")
+	}
+}
+
+// A predecessor's recipient-less audit send is not replayed. Its retained
+// revision-two handling and revision-three forward still establish delivery.
+func TestInstalledV7ForwardedMessageWithLegacyAuditAndNativeHandling(t *testing.T) {
+	f := setup(t)
+	ctx := t.Context()
+	if err := jobs.EnsureSchema(ctx, f.store); err != nil {
+		t.Fatal(err)
+	}
+	id := f.send(f.a, f.clientA, f.sender, f.recipient, "Predecessor seen before retirement", "", "").ID
+	path := f.path(f.a, "messages/"+id)
+	decode(t, f.request(http.MethodPost, path+"/seen", f.clientA, f.recipient, "v7-seen-before-forward", map[string]any{}), http.StatusOK, nil)
+	tx, err := f.store.DB().BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, `DELETE FROM inbox_worker_creation WHERE message_sequence=(SELECT sequence FROM inbox_messages WHERE project_id=?1 AND id=?2);
+	 INSERT INTO events(project_id,event_type,resource_id,revision,actor_id,payload_json,created_at)
+	 SELECT project_id,event_type,resource_id,3,actor_id,json_set(payload_json,'$.recipient_worker_id',?3,
+	  '$.forwarded_from_worker_id',?4,'$.forwarded_by_worker_id',?3,'$.previously_seen',json('true')),created_at
+	 FROM events WHERE project_id=?1 AND resource_id=?2 AND event_type='message.sent';
+	 UPDATE events SET payload_json=json_remove(payload_json,'$.recipient_worker_id')
+	 WHERE project_id=?1 AND resource_id=?2 AND event_type='message.sent' AND revision=1;
+	 UPDATE inbox_messages SET recipient_worker_id=?3 WHERE project_id=?1 AND id=?2;
+	 UPDATE inbox_recipient_state SET worker_id=?3,revision=3,seen=0 WHERE project_id=?1 AND message_id=?2`,
+		f.a, id, f.sender, f.recipient); err != nil {
+		t.Fatal(err)
+	}
+	var through int64
+	if err := tx.QueryRowContext(ctx, `SELECT seq FROM sqlite_sequence WHERE name='events'`).Scan(&through); err != nil {
+		t.Fatal(err)
+	}
+	if err := inbox.RecordInstalledV7AssignmentGaps(ctx, tx, through); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	freezeRetainedInboxBoundaries(t, f)
+	if err := inbox.ValidateSnapshot(ctx, f.store.DB()); err != nil {
+		t.Fatal("valid historical audit, handling, and forward:", err)
 	}
 }
 
@@ -1164,7 +1340,7 @@ func TestInboxStartupChecksRetainedOriginDefault(t *testing.T) {
 			ddl := inbox.SchemaSQL()
 			ddl[1] = strings.Replace(ddl[1], "DEFAULT 'worker'", "DEFAULT '"+defaultValue+"'", 1)
 			ddl = append(ddl, "INSERT INTO metadata(key,value) VALUES('"+inbox.NativeWorkerHandlingCutoverKey+"','0'),('"+inbox.WorkerCreationCutoverKey+"','0')")
-			if err := store.EnsureSchema(ctx, "inbox", nil, nil, nil, nil, nil, nil, nil, nil, ddl); err != nil {
+			if err := store.EnsureSchemaVersion(ctx, "inbox", inbox.WorkerCreationSchemaVersion, ddl, nil); err != nil {
 				t.Fatal(err)
 			}
 			err = inbox.EnsureSchema(ctx, store)

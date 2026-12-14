@@ -24,7 +24,7 @@ type comparisonWriter interface {
 }
 
 // The installed writer distinguishes verified partial CLI captures from other
-// failures. They can retain an earned round without proving full coverage.
+// failures. They may reserve adjudication capacity, but never prove full coverage.
 func usablePartialOperation(operation Operation) bool {
 	return operation.Channel == "cli" && operation.State == "failed" && operation.Reason == "coverage_partial"
 }
@@ -43,6 +43,42 @@ func usablePartialCapture(capture ReviewEvidenceInput) bool {
 		seen[path] = true
 	}
 	return true
+}
+
+// The live driver records process exit and immutable evidence before settling.
+// Match those exact facts before terminal settlement deletes the reservation.
+func usableLiveCLIPartial(ctx context.Context, tx *sql.Tx, a Attempt, o Operation) (bool, error) {
+	if o.AttemptID != a.ID || o.State != a.State || a.ExternalID != "" || a.Anchor == nil {
+		return false, nil
+	}
+	var id, fingerprint, ended string
+	err := tx.QueryRowContext(ctx, `SELECT v.id,v.fingerprint,r.execution_ended_at
+FROM review_execution_evidence v JOIN review_execution_reservations r ON r.attempt_id=v.attempt_id
+WHERE v.attempt_id=? AND v.project_id=? AND v.operation_id=? AND r.action_class='cli'
+AND r.repository_id=? AND r.pull_number=? AND r.provider=? AND r.account=? AND r.execution_ended_at<>''`,
+		a.ID, o.ProjectID, o.ID, a.Anchor.RepositoryID, o.PullNumber, a.Provider, a.Account).Scan(&id, &fingerprint, &ended)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	evidence, _, err := loadReviewAdjudication(ctx, tx, o.ProjectID, id)
+	if err != nil {
+		return false, err
+	}
+	_, digest, err := evidenceFingerprint(evidence.Capture)
+	if err != nil {
+		return false, err
+	}
+	exit, exitValid := hostedObservationTime(ended)
+	finish, finishValid := hostedObservationTime(evidence.Capture.FinishedAt)
+	if !exitValid || !finishValid || !exit.Equal(finish) || fingerprint != digest ||
+		evidence.AttemptID != a.ID || evidence.OperationID != o.ID || evidence.Anchor != *a.Anchor ||
+		evidence.Capture.ExpectedAnchor != *a.Anchor || evidence.CapabilityFingerprint != o.CapabilityFingerprint {
+		return false, nil
+	}
+	return usablePartialCapture(evidence.Capture), nil
 }
 
 // Evaluate exactly one native operation using the same retained authority as
@@ -113,12 +149,18 @@ func deriveComparisonProofWithOccupancy(ctx context.Context, q EvidenceQuery, pr
 	if operation.Channel == "hosted" && validateHostedEvidenceIdentity(attempt, operation, evidence.Capture) != nil {
 		return proof, adjudicationStorageError()
 	}
-	if partial && !usablePartialCapture(evidence.Capture) {
+	usablePartial := partial && usablePartialCapture(evidence.Capture)
+	if partial && !usablePartial && state.Finalized {
 		return proof, adjudicationStorageError()
 	}
-	ready, err := coverageProof(ctx, q, evidence, state, operation.Channel, partial)
+	ready, err := coverageProof(ctx, q, evidence, state, operation.Channel, usablePartial)
 	if err != nil {
 		return proof, err
+	}
+	// An unfinalized, structurally valid failed diagnostic need not be
+	// adequate for finalization; retain no occupancy or proof authority.
+	if partial && !usablePartial {
+		return proof, nil
 	}
 	if ready {
 		proof.state = "ready"
@@ -126,7 +168,7 @@ func deriveComparisonProofWithOccupancy(ctx context.Context, q EvidenceQuery, pr
 	a := evidence.Anchor
 	proof.repository, proof.candidate, proof.base, proof.parent, proof.parentNumber, proof.baseRef, proof.evidence = a.RepositoryID, a.CandidateSHA, a.BaseSHA, a.ParentSHA, a.ParentPullNumber, a.BaseRef, evidence.ID
 	if occupied != nil {
-		*occupied = !state.Finalized && evidence.Capture.Review.Complete && evidence.Capture.Review.Outcome == "completed"
+		*occupied = !state.Finalized && (partial || evidence.Capture.Review.Complete && evidence.Capture.Review.Outcome == "completed")
 	}
 	return proof, nil
 }

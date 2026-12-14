@@ -112,7 +112,7 @@ func TestActiveQueueProjectionTitleEditSkipsEligibilityRebuild(t *testing.T) {
 	}
 }
 
-func TestActiveQueueProjectionCandidateBackfillAndPinnedSeek(t *testing.T) {
+func TestActiveQueueProjectionBuildFromRetainedFactsAndPinnedSeek(t *testing.T) {
 	f := newAPIFixture(t)
 	a, b, c := samplePull(1, "one"), samplePull(2, "two"), samplePull(3, "three")
 	a.State = "open"
@@ -157,12 +157,12 @@ func TestActiveQueueProjectionCandidateBackfillAndPinnedSeek(t *testing.T) {
 	if err := ValidateActiveQueueProjectionLayout(t.Context(), tx, false); err != nil {
 		t.Fatal(err)
 	}
-	for _, ddl := range append(append([]string(nil), activeQueueProjectionDDL...), activeQueueProjectionRevisionMigration()...) {
-		if _, err = tx.Exec(ddl); err != nil {
+	for _, object := range activeQueueCurrentSchema() {
+		if _, err = tx.Exec(object.SQL); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if _, err := tx.Exec(`INSERT INTO metadata(key,value) VALUES('schema:review_active_queue_projection','2')`); err != nil {
+	if _, err := tx.Exec(`INSERT INTO metadata(key,value) VALUES('schema:review_active_queue_projection','3')`); err != nil {
 		t.Fatal(err)
 	}
 	planRows2, err := tx.Query("EXPLAIN QUERY PLAN "+reviewqueueprojection.DetachPageSQL, project, 10, 2)
@@ -212,7 +212,6 @@ func TestActiveQueueProjectionCandidateBackfillAndPinnedSeek(t *testing.T) {
 		return
 	}
 	stage(old)
-	linkForOld := link(old)
 	stage(newest)
 	stage(factOnly)
 	page := func(snapshot string, position, limit int) []int64 {
@@ -221,7 +220,7 @@ func TestActiveQueueProjectionCandidateBackfillAndPinnedSeek(t *testing.T) {
 		if err := tx.QueryRow("SELECT revision FROM review_snapshots WHERE project_id=? AND snapshot_id=?", project, snapshot).Scan(&revision); err != nil {
 			t.Fatal(err)
 		}
-		pairs, err := readActiveQueuePairs(ctx, tx, activeQueueProjectionRead, project, link(snapshot), position, limit)
+		pairs, err := readTreeQueueVersion(ctx, tx, project, link(snapshot), position, limit)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -277,7 +276,7 @@ func TestActiveQueueProjectionCandidateBackfillAndPinnedSeek(t *testing.T) {
 	var ignoredN, ignoredCount int64
 	var ignoredHead, ignoredBase, ignoredCI, ignoredMerge string
 	var ignoredPos int
-	pairs, err := readActiveQueuePairs(ctx, tx, activeQueueProjectionRead, project, shared, -1, 1)
+	pairs, err := readTreeQueueVersion(ctx, tx, project, shared, -1, 1)
 	if err != nil || len(pairs) != 1 {
 		t.Fatalf("missing shared eligible row: %v %v", pairs, err)
 	}
@@ -291,14 +290,12 @@ func TestActiveQueueProjectionCandidateBackfillAndPinnedSeek(t *testing.T) {
 		t.Fatal("unchanged ordered eligibility did not reuse the version")
 	}
 	assert(page(checkpoint, -1, 3), []int64{2, 3})
-	var versions, positions, links int
-	measure := func(v, p, l int) {
-		t.Helper()
-		if err := tx.QueryRow(`SELECT (SELECT count(*) FROM review_active_queue_versions), (SELECT count(*) FROM review_active_queue_positions), (SELECT count(*) FROM review_active_queue_snapshots)`).Scan(&versions, &positions, &links); err != nil || versions != v || positions != p || links != l {
-			t.Fatalf("versions/positions/links %d/%d/%d want %d/%d/%d: %v", versions, positions, links, v, p, l, err)
-		}
+	var versions, roots, links int
+	if err := tx.QueryRow(`SELECT (SELECT count(*) FROM review_active_queue_versions),
+		(SELECT count(*) FROM review_active_queue_roots),
+		(SELECT count(*) FROM review_active_queue_snapshots)`).Scan(&versions, &roots, &links); err != nil || versions != 2 || roots != 2 || links != 4 {
+		t.Fatal("incorrect version, root or link counts", versions, roots, links, err)
 	}
-	measure(2, 4, 4)
 	if err := ValidateActiveQueueProjectionImage(ctx, tx, false); err != nil {
 		t.Fatal(err)
 	}
@@ -307,133 +304,18 @@ func TestActiveQueueProjectionCandidateBackfillAndPinnedSeek(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if _, err := tx.Exec("SAVEPOINT integrity_probe"); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := tx.Exec("DELETE FROM review_active_queue_positions WHERE project_id=? AND version_id=? AND number=2", project, shared); err != nil {
+	if _, err := tx.Exec("DELETE FROM review_active_queue_roots WHERE project_id=? AND version_id=?", project, shared); err != nil {
 		t.Fatal(err)
 	}
 	if err := validateActiveQueueProjectionSnapshot(ctx, tx, project, newest, false); err == nil {
-		t.Fatal("omitted membership accepted")
-	}
-	if _, err := tx.Exec("ROLLBACK TO integrity_probe"); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := tx.Exec("UPDATE review_active_queue_positions SET number=1 WHERE project_id=? AND version_id=? AND number=2", project, shared); err != nil {
-		t.Fatal(err)
-	}
-	if err := validateActiveQueueProjectionSnapshot(ctx, tx, project, newest, false); err == nil {
-		t.Fatal("forged equal-cardinality membership accepted")
-	}
-	if _, err := tx.Exec("ROLLBACK TO integrity_probe"); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := tx.Exec("RELEASE integrity_probe"); err != nil {
-		t.Fatal(err)
-	}
-
-	planRows, err := tx.Query("EXPLAIN QUERY PLAN "+activeQueueProjectionRead, project, link(old), -1, 2)
-	if err != nil {
-		t.Fatal(err)
-	}
-	seek := false
-	for planRows.Next() {
-		var id, parent, unused int
-		var detail string
-		if err := planRows.Scan(&id, &parent, &unused, &detail); err != nil {
-			t.Fatal(err)
-		}
-		if strings.Contains(detail, "SEARCH review_active_queue_positions USING PRIMARY KEY") &&
-			strings.Contains(detail, "project_id=? AND version_id=? AND position>?") {
-			seek = true
-		}
-	}
-	if err := planRows.Err(); err != nil {
-		t.Fatal(err)
-	}
-	if err := planRows.Close(); err != nil {
-		t.Fatal(err)
-	}
-	if !seek {
-		t.Fatal("active queue did not seek by project, pinned eligibility version and retained position")
-	}
-
-	// A pinned shared version survives deletion of one snapshot link.
-	if _, err := tx.Exec("DELETE FROM review_snapshots WHERE project_id=? AND snapshot_id=?", project, checkpoint); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := tx.Exec(activeQueueProjectionGC, project, shared); err != nil {
-		t.Fatal(err)
-	}
-	measure(2, 4, 3)
-	if err := ValidateActiveQueueProjectionImage(ctx, tx, false); err != nil {
-		t.Fatal(err)
-	}
-	assert(page(newest, -1, 3), []int64{2, 3})
-
-	// A wrong candidate, including a retired pull, cannot satisfy fact proof.
-	var got int64
-	rows, err := tx.Query(activeQueueProjectionFact, project, 1, 2, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if rows.Next() {
-		t.Fatal("retired pull accepted as active projection member", got)
-	}
-	if err := rows.Err(); err != nil {
-		t.Fatal("retired-pull probe failed", err)
-	}
-	if err := rows.Close(); err != nil {
-		t.Fatal(err)
-	}
-	// Exercise the keyed last-link cleanup independently of authoritative
-	// snapshot GC, without removing any authoritative retained evidence.
-	if _, err := tx.Exec("DELETE FROM review_active_queue_snapshots WHERE project_id=? AND snapshot_id IN (?,?)", project, newest, factOnly); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := tx.Exec(activeQueueProjectionGC, project, shared); err != nil {
-		t.Fatal(err)
-	}
-	measure(1, 2, 1)
-	assert(page(old, 0, 2), []int64{3})
-
-	// Archived source anchors can remain physically retained after their
-	// signed cursor becomes non-pageable. A projection is not required for
-	// those anchors, but dropping the link must release its version.
-	if _, err := tx.Exec("SAVEPOINT history_floor"); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := tx.Exec("INSERT INTO metadata(key,value) VALUES(?, '2')", core.ReviewHistoryFloorPrefix+project); err != nil {
-		t.Fatal(err)
-	}
-	if _, found, err := selectSnapshot(ctx, tx, project, old); err != nil || found {
-		t.Fatalf("pruned cursor was still pageable: %v %v", found, err)
-	}
-	if _, err := tx.Exec("DELETE FROM review_active_queue_snapshots WHERE project_id=? AND snapshot_id=?", project, old); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := tx.Exec(activeQueueProjectionGC, project, linkForOld); err != nil {
-		t.Fatal(err)
-	}
-	// The test previously removed the current links to exercise GC; add
-	// them again so the visible inventory is complete at the new floor.
-	stage(newest)
-	stage(factOnly)
-	if err := ValidateActiveQueueProjectionImage(ctx, tx, false); err != nil {
-		t.Fatal("valid archived source anchor was rejected", err)
-	}
-	if _, err := tx.Exec("ROLLBACK TO history_floor"); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := tx.Exec("RELEASE history_floor"); err != nil {
-		t.Fatal(err)
+		t.Fatal("version with a missing projection root was accepted")
 	}
 
 	if err := tx.Rollback(); err != nil {
 		t.Fatal(err)
 	}
 	var leaked int
-	if err := db.QueryRow("SELECT count(*) FROM sqlite_schema WHERE name='review_active_queue_positions'").Scan(&leaked); err != nil || leaked != 0 {
+	if err := db.QueryRow("SELECT count(*) FROM sqlite_schema WHERE name='review_active_queue_roots'").Scan(&leaked); err != nil || leaked != 0 {
 		t.Fatalf("projection DDL survived rollback: count=%d err=%v", leaked, err)
 	}
 }
@@ -476,6 +358,17 @@ func exerciseActiveQueueProjectionPublication(t *testing.T, f *apiFixture, befor
 	if r := read(continuation); r.SnapshotID != first.SnapshotID || len(r.Items) != 1 || r.Items[0].Number != 3 || r.HasMore {
 		t.Fatalf("pinned cursor changed on projection initialization: %+v", r)
 	}
+	if _, err := f.store.DB().Exec("INSERT INTO metadata(key,value) VALUES (?,'1')", v7ActiveQueueRestartPrefix+f.project+":"+first.SnapshotID); err != nil {
+		t.Fatal(err)
+	}
+	restart := f.call("GET", continuation, f.readToken, "", nil)
+	if restart.Code != 400 || !strings.Contains(restart.Body.String(), "Restart paging without a cursor") {
+		t.Fatalf("changed v7 cursor did not return a paging restart: %d %s", restart.Code, restart.Body.String())
+	}
+	refreshed := read(base + "?limit=1")
+	if r := read(base + "?limit=1&cursor=" + url.QueryEscape(refreshed.Cursor)); len(r.Items) != 1 || r.Items[0].Number != 3 {
+		t.Fatalf("new cursor failed on a converted snapshot: %+v", r)
+	}
 	update := queueEditRequest(first.Revision, []QueuePullInput{{Number: 2, Title: "now open", State: "open", CIState: "unknown", Mergeability: "unknown"}}, []RetiredPull{{Number: 1, Reason: "defunct"}})
 	if w := queueEditHTTP(f, update, "active-domain-real-write"); w.Code != 201 {
 		t.Fatal(w.Code, w.Body.String())
@@ -499,24 +392,10 @@ func exerciseActiveQueueProjectionPublication(t *testing.T, f *apiFixture, befor
 
 }
 
-func TestActiveQueueProjectionReactivatesPartiallyCollectedVersion(t *testing.T) {
-	for _, tc := range []struct {
-		name        string
-		inertNumber int64
-	}{
-		{name: "matching survivor", inertNumber: 2},
-		{name: "shape-valid mismatched survivor", inertNumber: 3},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			testActiveQueueProjectionReactivation(t, tc.inertNumber)
-		})
-	}
-}
-
-func testActiveQueueProjectionReactivation(t *testing.T, inertNumber int64) {
+func TestActiveQueueProjectionReactivatesUnlinkedVersion(t *testing.T) {
 	f := newAPIFixture(t)
 	ctx := t.Context()
-	if err := f.store.EnsureSchema(ctx, ActiveQueueProjectionDomain, activeQueueProjectionDDL, activeQueueProjectionRevisionMigration()); err != nil {
+	if err := EnsureActiveQueueProjectionSchema(ctx, f.store); err != nil {
 		t.Fatal(err)
 	}
 	a, b := samplePull(1, "one"), samplePull(2, "two")
@@ -558,18 +437,14 @@ func testActiveQueueProjectionReactivation(t *testing.T, inertNumber int64) {
 		WHERE project_id=? AND version_id=? AND snapshot_revision=1)`, f.project, before).Scan(&retainedLink); err != nil || !retainedLink {
 		t.Fatalf("no progress must not imply detachment: retained=%v err=%v", retainedLink, err)
 	}
-	if n, err := reviewqueueprojection.PruneActiveQueueProjectionBelowFloor(ctx, tx, f.project, 2, 3); n != 3 || err != nil {
+	if n, err := reviewqueueprojection.PruneActiveQueueProjectionBelowFloor(ctx, tx, f.project, 2, 2); n != 2 || err != nil {
 		t.Fatal(n, err)
 	}
-	var gc, remain int
-	if err := tx.QueryRow(`SELECT gc_pending,(SELECT count(*) FROM review_active_queue_positions WHERE project_id=?1 AND version_id=?2) FROM review_active_queue_versions WHERE project_id=?1 AND id=?2`, f.project, before).Scan(&gc, &remain); err != nil || gc != 1 || remain != 1 {
-		t.Fatal(gc, remain, err)
-	}
-	// A pending, unlinked version preserves no authoritative facts.
-	// Its shape alone is readable in retained backup inventory.
-	if _, err := tx.Exec(`UPDATE review_active_queue_positions SET number=?
-        WHERE project_id=? AND version_id=?`, inertNumber, f.project, before); err != nil {
-		t.Fatal(err)
+	var pending, rooted bool
+	if err := tx.QueryRow(`SELECT v.gc_pending,r.version_id IS NOT NULL
+		FROM review_active_queue_versions v LEFT JOIN review_active_queue_roots r ON (r.project_id,r.version_id)=(v.project_id,v.id)
+		WHERE v.project_id=? AND v.id=?`, f.project, before).Scan(&pending, &rooted); err != nil || !pending || !rooted {
+		t.Fatal(pending, rooted, err)
 	}
 	if err := ValidateActiveQueueProjectionImage(ctx, tx, false); err != nil {
 		t.Fatal(err)
@@ -1230,69 +1105,5 @@ func TestActiveQueueProjectionRepeatedSetupRetainsCurrentTree(t *testing.T) {
 	}
 	if got := rootCount(); got != roots {
 		t.Fatalf("repeated setup changed root count: got %d, want %d", got, roots)
-	}
-}
-
-func TestV18ProjectionKeepsLegacyAndCanonicalOrderWithoutPersistentView(t *testing.T) {
-	f := newAPIFixture(t)
-	ctx, db := t.Context(), f.store.DB()
-	checkCatalog := func() {
-		t.Helper()
-		var stamp, inventory string
-		if err := db.QueryRowContext(ctx, "SELECT value FROM metadata WHERE key='schema:reviews'").Scan(&stamp); err != nil || stamp != "18" {
-			t.Fatalf("Reviews stamp = %q, %v", stamp, err)
-		}
-		if err := db.QueryRowContext(ctx, "SELECT group_concat(name,',') FROM (SELECT name FROM sqlite_schema WHERE type='view' ORDER BY name)").Scan(&inventory); err != nil ||
-			inventory != "review_attempts,review_findings,review_pulls,review_retired_pulls,review_runs" {
-			t.Fatalf("exact v18 view inventory = %q, %v", inventory, err)
-		}
-	}
-	checkCatalog()
-	pulls := []PullInput{samplePull(3, "first"), samplePull(2, "middle"), samplePull(1, "last")}
-	for i := range pulls {
-		pulls[i].State = "open"
-	}
-	f.observe(t, reviewRequest(0, pulls), "v18-projection-first")
-	if r := queueEditHTTP(f, queueEditRequest(1, nil, []RetiredPull{{Number: 2, Reason: "defunct"}}), "v18-projection-retire-middle"); r.Code != 201 {
-		t.Fatal(r.Code, r.Body.String())
-	}
-	snapshot := func() string {
-		t.Helper()
-		var id string
-		if err := db.QueryRowContext(ctx, "SELECT snapshot_id FROM review_workspace WHERE project_id=?", f.project).Scan(&id); err != nil {
-			t.Fatal(err)
-		}
-		return id
-	}
-	legacy := snapshot()
-	// This is the ordinary final legacy-position revision selected by the
-	// canonical projection cutover. Only the metadata differs, not the facts.
-	if _, err := db.ExecContext(ctx, "INSERT INTO metadata(key,value) VALUES(?,?)", activeProjectionLegacyPrefix+f.project, "2"); err != nil {
-		t.Fatal(err)
-	}
-	if r := queueEditHTTP(f, queueEditRequest(2, []QueuePullInput{{Number: 1, Title: "last updated", State: "open", CIState: "unknown", Mergeability: "unknown"}}, nil), "v18-projection-current"); r.Code != 201 {
-		t.Fatal(r.Code, r.Body.String())
-	}
-	current := snapshot()
-	// Re-enter the supported already-stamped startup path, keeping old facts.
-	if err := EnsureSchema(ctx, f.store); err != nil {
-		t.Fatal(err)
-	}
-	checkCatalog()
-	query, err := activeQueueProjectionReadPairsSQL(ctx, db, true)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, test := range []struct {
-		snapshot string
-		want     []activeQueuePair
-	}{
-		{legacy, []activeQueuePair{{Position: 0, Number: 3}, {Position: 2, Number: 1}}},
-		{current, []activeQueuePair{{Position: 0, Number: 3}, {Position: 1, Number: 1}}},
-	} {
-		got, err := readActiveQueuePairs(ctx, db, query, f.project, test.snapshot)
-		if err != nil || !slices.Equal(got, test.want) {
-			t.Fatalf("snapshot %s returned %v, want %v: %v", test.snapshot, got, test.want, err)
-		}
 	}
 }

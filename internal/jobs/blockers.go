@@ -19,7 +19,8 @@ const maxBlockers = 20
 func readBlockers(ctx context.Context, db interface {
 	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
 }, projectID, jobID string) ([]string, error) {
-	rows, err := db.QueryContext(ctx, `SELECT blocker_job_id FROM job_blockers WHERE project_id=? AND job_id=? ORDER BY blocker_job_id`, projectID, jobID)
+	rows, err := db.QueryContext(ctx, `SELECT DISTINCT target_job FROM job_typed_blockers
+        WHERE project_id=? AND job_id=? AND kind='job' ORDER BY target_job`, projectID, jobID)
 	if err != nil {
 		return nil, err
 	}
@@ -38,8 +39,9 @@ func readBlockers(ctx context.Context, db interface {
 // openBlockers counts a job's blockers that are not completed.
 func openBlockers(ctx context.Context, tx *sql.Tx, projectID, jobID string) (int, error) {
 	var n int
-	err := tx.QueryRowContext(ctx, `SELECT count(*) FROM job_blockers b JOIN jobs j ON j.project_id=b.project_id AND j.id=b.blocker_job_id
-		WHERE b.project_id=? AND b.job_id=? AND j.status<>'completed'`, projectID, jobID).Scan(&n)
+	err := tx.QueryRowContext(ctx, `SELECT count(*) FROM job_typed_blockers b
+        LEFT JOIN jobs j ON j.project_id=b.project_id AND j.id=b.target_job
+        WHERE b.project_id=? AND b.job_id=? AND (b.kind<>'job' OR j.status IS NOT 'completed')`, projectID, jobID).Scan(&n)
 	return n, err
 }
 
@@ -77,8 +79,8 @@ func normalizeBlockers(ctx context.Context, tx *sql.Tx, projectID, jobID string,
 		if err := tx.QueryRowContext(ctx, `WITH RECURSIVE reachable(id) AS (
 			SELECT value FROM json_each(?)
 			UNION
-			SELECT edge.blocker_job_id FROM job_blockers edge JOIN reachable r ON r.id=edge.job_id
-			WHERE edge.project_id=?
+			SELECT edge.target_job FROM job_typed_blockers edge JOIN reachable r ON r.id=edge.job_id
+			WHERE edge.project_id=? AND edge.kind='job'
 		) SELECT EXISTS(SELECT 1 FROM reachable WHERE id=?)`, string(seeds), projectID, jobID).Scan(&cycle); err != nil {
 			return nil, err
 		}
@@ -90,11 +92,21 @@ func normalizeBlockers(ctx context.Context, tx *sql.Tx, projectID, jobID string,
 }
 
 func replaceBlockers(ctx context.Context, tx *sql.Tx, projectID, jobID string, ids []string) error {
-	if _, err := tx.ExecContext(ctx, `DELETE FROM job_blockers WHERE project_id=? AND job_id=?`, projectID, jobID); err != nil {
+	if ids == nil {
+		ids = []string{}
+	}
+	encoded, _ := json.Marshal(ids)
+	if _, err := tx.ExecContext(ctx, `DELETE FROM job_typed_blockers
+        WHERE project_id=? AND job_id=? AND kind='job'
+          AND target_job NOT IN (SELECT value FROM json_each(?))`, projectID, jobID, string(encoded)); err != nil {
 		return err
 	}
 	for _, id := range ids {
-		if _, err := tx.ExecContext(ctx, `INSERT INTO job_blockers(project_id,job_id,blocker_job_id) VALUES(?,?,?)`, projectID, jobID, id); err != nil {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO job_typed_blockers(project_id,job_id,id,kind,target_job)
+            SELECT ?,?,?,'job',?
+            WHERE NOT EXISTS (SELECT 1 FROM job_typed_blockers
+                WHERE project_id=? AND job_id=? AND kind='job' AND target_job=?)`,
+			projectID, jobID, core.NewID("blocker"), id, projectID, jobID, id); err != nil {
 			return err
 		}
 	}
@@ -106,20 +118,21 @@ const dependentStatusPageSize = 32
 // readyDependentPage selects only blocked jobs whose last open blocker has
 // completed. Page in the same write transaction to bound temporary Go state.
 func readyDependentPage(ctx context.Context, tx *sql.Tx, projectID, completedID, after string) ([]string, error) {
-	rows, err := tx.QueryContext(ctx, `SELECT b.job_id FROM job_blockers b JOIN jobs j ON j.project_id=b.project_id AND j.id=b.job_id
-		WHERE b.project_id=? AND b.blocker_job_id=? AND b.job_id>? AND j.status='blocked'
+	rows, err := tx.QueryContext(ctx, `SELECT DISTINCT b.job_id FROM job_typed_blockers b JOIN jobs j ON j.project_id=b.project_id AND j.id=b.job_id
+		WHERE b.project_id=? AND b.kind='job' AND b.target_job=? AND b.job_id>? AND j.status='blocked'
 		AND NOT EXISTS (
-			SELECT 1 FROM job_blockers remaining JOIN jobs blocker
-				ON blocker.project_id=remaining.project_id AND blocker.id=remaining.blocker_job_id
-			WHERE remaining.project_id=b.project_id AND remaining.job_id=b.job_id AND blocker.status<>'completed'
+			SELECT 1 FROM job_typed_blockers remaining LEFT JOIN jobs blocker
+				ON blocker.project_id=remaining.project_id AND blocker.id=remaining.target_job
+			WHERE remaining.project_id=b.project_id AND remaining.job_id=b.job_id
+              AND (remaining.kind<>'job' OR blocker.status IS NOT 'completed')
 		)
 		ORDER BY b.job_id LIMIT ?`, projectID, completedID, after, dependentStatusPageSize)
 	return readDependentIDs(rows, err)
 }
 
 func activeDependentPage(ctx context.Context, tx *sql.Tx, projectID, blockerID, after string) ([]string, error) {
-	rows, err := tx.QueryContext(ctx, `SELECT b.job_id FROM job_blockers b JOIN jobs j ON j.project_id=b.project_id AND j.id=b.job_id
-		WHERE b.project_id=? AND b.blocker_job_id=? AND b.job_id>? AND j.status='active'
+	rows, err := tx.QueryContext(ctx, `SELECT DISTINCT b.job_id FROM job_typed_blockers b JOIN jobs j ON j.project_id=b.project_id AND j.id=b.job_id
+		WHERE b.project_id=? AND b.kind='job' AND b.target_job=? AND b.job_id>? AND j.status='active'
 		ORDER BY b.job_id LIMIT ?`, projectID, blockerID, after, dependentStatusPageSize)
 	return readDependentIDs(rows, err)
 }
@@ -223,15 +236,27 @@ func appendJobUpdatedEvent(ctx context.Context, tx *sql.Tx, scope core.Scope, it
 // ValidateBlockersSnapshot checks the writer's graph invariants in an immutable
 // snapshot. A project-local topological pass visits each edge once.
 func ValidateBlockersSnapshot(ctx context.Context, tx *sql.Tx) error {
-	rows, err := tx.QueryContext(ctx, `SELECT b.project_id,b.job_id,b.blocker_job_id,
+	invalid := func() error { return core.Fail("schema_invalid", "The retained job blocker graph is invalid.", 500) }
+	// All non-job blockers are open, matching openBlockers. Only job
+	// prerequisites belong in the dependency graph below.
+	var openOnActive bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(
+		SELECT 1 FROM job_typed_blockers b JOIN jobs j
+		ON j.project_id=b.project_id AND j.id=b.job_id
+		WHERE b.kind<>'job' AND j.status='active')`).Scan(&openOnActive); err != nil {
+		return err
+	}
+	if openOnActive {
+		return invalid()
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT DISTINCT b.project_id,b.job_id,b.target_job,
 		(SELECT j.status FROM jobs j WHERE j.project_id=b.project_id AND j.id=b.job_id),
-		(SELECT j.status FROM jobs j WHERE j.project_id=b.project_id AND j.id=b.blocker_job_id)
-		FROM job_blockers b ORDER BY b.project_id,b.job_id,b.blocker_job_id`)
+		(SELECT j.status FROM jobs j WHERE j.project_id=b.project_id AND j.id=b.target_job)
+		FROM job_typed_blockers b WHERE b.kind='job' ORDER BY b.project_id,b.job_id,b.target_job`)
 	if err != nil {
 		return err
 	}
 	defer rows.Close()
-	invalid := func() error { return core.Fail("schema_invalid", "The retained job blocker graph is invalid.", 500) }
 	var currentProject string
 	degree := map[string]int{}
 	dependents := map[string][]string{}

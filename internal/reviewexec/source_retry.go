@@ -7,7 +7,6 @@ import (
 	"errors"
 	"math"
 	"net/http"
-	"strings"
 	"time"
 
 	"github.com/benhook1013/FireController/internal/core"
@@ -66,29 +65,19 @@ func WithSourceReadGroups(groups map[string]string) EngineOption {
 	return func(e *Engine) { e.sourceReadGroups = copy }
 }
 
-const sourceRetryV2Column = "timing_state TEXT NOT NULL DEFAULT 'proven' CHECK(timing_state IN ('proven','conservative'))"
+const sourceRetryTimingColumn = "timing_state TEXT NOT NULL DEFAULT 'proven' CHECK(timing_state IN ('proven','conservative'))"
 
-func sourceRetryInitialSchema() []string {
+// SourceRetrySchemaStatements declares the current retry table and indexes.
+func SourceRetrySchemaStatements() []string {
 	return []string{
-		`CREATE TABLE review_source_retries(attempt_id TEXT PRIMARY KEY REFERENCES review_execution_attempts(id),operation_id TEXT NOT NULL REFERENCES review_operations(id),source_group TEXT NOT NULL,observed_at TEXT NOT NULL,retry_not_before TEXT NOT NULL,sequence INTEGER NOT NULL CHECK(sequence BETWEEN 1 AND 3),UNIQUE(operation_id,sequence))`,
+		`CREATE TABLE review_source_retries(attempt_id TEXT PRIMARY KEY REFERENCES review_execution_attempts(id),operation_id TEXT NOT NULL REFERENCES review_operations(id),source_group TEXT NOT NULL,observed_at TEXT NOT NULL,retry_not_before TEXT NOT NULL,sequence INTEGER NOT NULL CHECK(sequence BETWEEN 1 AND 3), ` + sourceRetryTimingColumn + `,UNIQUE(operation_id,sequence))`,
 		`CREATE INDEX review_source_retries_group ON review_source_retries(source_group,` + sourceRetryOrder + `)`,
 		`CREATE INDEX review_source_retries_due ON review_source_retries(julianday(retry_not_before))`,
 	}
 }
 
-// SourceRetrySchemaStatements declares the inspected final table and indexes for
-// each supported retained version; startup still applies the incremental DDL.
-func SourceRetrySchemaStatements(version int) []string {
-	statements := sourceRetryInitialSchema()
-	if version >= 2 {
-		statements[0] = strings.Replace(statements[0], ",UNIQUE(operation_id,sequence))", ", "+sourceRetryV2Column+",UNIQUE(operation_id,sequence))", 1)
-	}
-	return statements
-}
-
 func sourceRetrySchema(ctx context.Context, store *core.Store) error {
-	return store.EnsureSchema(ctx, "review_source_retries", sourceRetryInitialSchema(),
-		[]string{"ALTER TABLE review_source_retries ADD COLUMN " + sourceRetryV2Column})
+	return store.EnsureSchemaVersion(ctx, "review_source_retries", 2, SourceRetrySchemaStatements(), nil)
 }
 
 func sourceRetriesPresent(ctx context.Context, q EvidenceQuery) (bool, error) {
@@ -107,20 +96,13 @@ func sourceRetriesPresent(ctx context.Context, q EvidenceQuery) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	if version != "1" && version != "2" {
+	if version != "2" {
 		return false, waitUnavailable()
 	}
 	return true, nil
 }
 
 func sourceRetryTimingState(ctx context.Context, q EvidenceQuery, attempt string) (string, error) {
-	var version string
-	if err := q.QueryRowContext(ctx, `SELECT value FROM metadata WHERE key='schema:review_source_retries'`).Scan(&version); err != nil {
-		return "", err
-	}
-	if version == "1" {
-		return "proven", nil
-	}
 	var state string
 	err := q.QueryRowContext(ctx, `SELECT timing_state FROM review_source_retries WHERE attempt_id=?`, attempt).Scan(&state)
 	if err == nil && state != "proven" && state != "conservative" {

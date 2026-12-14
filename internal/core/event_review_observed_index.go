@@ -2,7 +2,6 @@ package core
 
 import (
 	"context"
-	"database/sql"
 )
 
 const eventReviewObservedIndexDomain = "event_review_observed_index"
@@ -16,14 +15,9 @@ const EventReviewObservedIndexName = "events_review_observed_snapshot"
 const eventReviewObservedIndexSchemaSQL = `CREATE INDEX ` + EventReviewObservedIndexName + ` ON events(project_id,resource_id,revision) WHERE event_type='review.observed'`
 
 func (s *Store) ensureEventReviewObservedIndex(ctx context.Context) error {
-	return s.EnsureSchemaWithCompatibility(ctx, eventReviewObservedIndexDomain,
-		[][]string{{eventReviewObservedIndexSchemaSQL}},
-		func(ctx context.Context, conn *sql.Conn, version int) error {
-			return ValidateEventReviewObservedIndex(ctx, conn, version == EventReviewObservedIndexSchemaVersion)
-		},
-		func(ctx context.Context, conn *sql.Conn) error {
-			return ValidateEventReviewObservedIndex(ctx, conn, true)
-		})
+	return s.EnsureCurrentSchema(ctx, eventReviewObservedIndexDomain, EventReviewObservedIndexSchemaVersion, []SchemaObject{
+		{Type: "index", Name: EventReviewObservedIndexName, Table: "events", SQL: eventReviewObservedIndexSchemaSQL},
+	}, exactSchemaDDL, nil)
 }
 
 // ValidateEventReviewObservedIndex checks the exact stamped owner and definition.

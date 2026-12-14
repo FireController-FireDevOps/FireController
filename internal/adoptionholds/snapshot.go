@@ -11,71 +11,44 @@ import (
 )
 
 func domainPresent(ctx context.Context, q Query) (bool, error) {
-	version, err := domainVersion(ctx, q)
-	return version != "", err
-}
-
-func domainVersion(ctx context.Context, q Query) (string, error) {
 	var version any
 	err := q.QueryRowContext(ctx, `SELECT value FROM metadata WHERE key='schema:review_adoption_obligations'`).Scan(&version)
 	if errors.Is(err, sql.ErrNoRows) {
 		var count int
 		if err = q.QueryRowContext(ctx, `SELECT count(*) FROM sqlite_schema WHERE name GLOB 'review_adoption_*'`).Scan(&count); err != nil {
-			return "", err
+			return false, err
 		}
 		if count != 0 {
-			return "", unavailable()
+			return false, unavailable()
 		}
-		return "", nil
+		return false, nil
 	}
 	if err != nil {
-		return "", err
+		return false, err
 	}
-	if version != "1" && version != "2" {
-		return "", unavailable()
+	if version != "2" {
+		return false, unavailable()
 	}
 	var tables int
 	if err = q.QueryRowContext(ctx, `SELECT count(*) FROM sqlite_schema WHERE type='table' AND name IN ('review_adoption_sources','review_adoption_imports','review_adoption_obligations','review_adoption_targets','review_adoption_resolutions','review_adoption_retargets')`).Scan(&tables); err != nil {
-		return "", err
+		return false, err
 	}
-	want := 5
-	if version == "2" {
-		want++
+	if tables != 6 {
+		return false, unavailable()
 	}
-	if tables != want {
-		return "", unavailable()
-	}
-	return version.(string), nil
+	return true, nil
 }
 
 // ValidateSnapshot checks this optional domain's physical and logical graph.
 // Runtime scoped reads never invoke this repository-wide maintenance traversal.
 func ValidateSnapshot(ctx context.Context, q Query) error {
-	var version any
-	err := q.QueryRowContext(ctx, `SELECT value FROM metadata WHERE key='schema:review_adoption_obligations'`).Scan(&version)
-	if errors.Is(err, sql.ErrNoRows) {
-		var count int
-		if err = q.QueryRowContext(ctx, `SELECT count(*) FROM sqlite_schema WHERE name GLOB 'review_adoption_*'`).Scan(&count); err != nil {
-			return err
-		}
-		if count != 0 {
-			return unavailable()
-		}
-		return nil
-	}
-	if err != nil {
+	present, err := domainPresent(ctx, q)
+	if err != nil || !present {
 		return err
-	}
-	if version != "1" && version != "2" {
-		return unavailable()
 	}
 	expected := map[string]string{}
 	tables := []string{}
-	schema := SchemaV1SQL()
-	if version == "2" {
-		schema = SchemaSQL()
-	}
-	for _, definition := range schema {
+	for _, definition := range SchemaSQL() {
 		fields := strings.Fields(definition)
 		name := strings.Trim(strings.Split(fields[2], "(")[0], `"`)
 		expected[name] = strings.TrimSuffix(strings.TrimSpace(definition), ";")
@@ -132,9 +105,7 @@ func ValidateSnapshot(ctx context.Context, q Query) error {
 		`SELECT EXISTS(SELECT 1 FROM review_adoption_targets WHERE typeof(obligation_id)!='text' OR typeof(project_id)!='text' OR typeof(pull_number)!='integer')`,
 		`SELECT EXISTS(SELECT 1 FROM review_adoption_resolutions WHERE typeof(obligation_id)!='text' OR typeof(revision)!='integer' OR typeof(reason)!='text' OR length(CAST(reason AS BLOB))>4096 OR typeof(evidence_json)!='text' OR length(CAST(evidence_json AS BLOB))>16384 OR typeof(actor_id)!='text' OR typeof(worker_id)!='text' OR typeof(resolved_at)!='text')`,
 	}
-	if version == "2" {
-		checks = append(checks, `SELECT EXISTS(SELECT 1 FROM review_adoption_retargets WHERE typeof(obligation_id)!='text' OR typeof(revision)!='integer' OR typeof(target_pull_number)!='integer' OR typeof(targets_json)!='text' OR length(CAST(targets_json AS BLOB))>2048 OR typeof(reason)!='text' OR length(CAST(reason AS BLOB))>4096 OR typeof(actor_id)!='text' OR typeof(worker_id)!='text' OR typeof(changed_at)!='text')`)
-	}
+	checks = append(checks, `SELECT EXISTS(SELECT 1 FROM review_adoption_retargets WHERE typeof(obligation_id)!='text' OR typeof(revision)!='integer' OR typeof(target_pull_number)!='integer' OR typeof(targets_json)!='text' OR length(CAST(targets_json AS BLOB))>2048 OR typeof(reason)!='text' OR length(CAST(reason AS BLOB))>4096 OR typeof(actor_id)!='text' OR typeof(worker_id)!='text' OR typeof(changed_at)!='text')`)
 	for _, query := range checks {
 		var bad bool
 		if err = q.QueryRowContext(ctx, query).Scan(&bad); err != nil {
