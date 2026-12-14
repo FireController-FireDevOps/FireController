@@ -422,23 +422,28 @@ func ProveInstalledV7RetirementOwners(ctx context.Context, tx *sql.Tx) error {
 		return err
 	}
 	rows, err := tx.QueryContext(ctx, `WITH delivery_receipts AS MATERIALIZED (
-		SELECT project_id,principal_id,json_extract(response_json,'$.id') AS snapshot,
+		SELECT project_id,principal_id,operation,json_extract(response_json,'$.id') AS snapshot,
 			json_extract(response_json,'$.revision') AS revision
-		FROM receipts WHERE target='workspace' AND operation='reviews.queue.edit'
-			AND json_valid(response_json) AND json_extract(response_json,'$.outcome')='queue_edited'
+		FROM receipts WHERE target='workspace' AND json_valid(response_json)
+			AND (operation='reviews.queue.edit' AND json_extract(response_json,'$.outcome')='queue_edited'
+				OR operation='reviews.observe' AND json_extract(response_json,'$.outcome')='observed')
 	)
 	SELECT v.project_id,v.number,v.version_revision,v.reason,s.repository_id,s.source,s.payload_sha256,
-		EXISTS(SELECT 1 FROM delivery_receipts d WHERE
-			(d.project_id,d.principal_id,d.snapshot,d.revision)=(s.project_id,e.actor_id,s.snapshot_id,s.revision)),
+		COALESCE((SELECT d.operation FROM delivery_receipts d WHERE
+			(d.project_id,d.principal_id,d.snapshot,d.revision)=(s.project_id,e.actor_id,s.snapshot_id,s.revision) LIMIT 1),''),
+		(SELECT m.version_revision FROM review_retired_memberships m
+			WHERE (m.project_id,m.number)=(v.project_id,v.number) AND m.start_revision<v.version_revision
+			AND (m.end_revision IS NULL OR m.end_revision>=v.version_revision)
+			ORDER BY m.start_revision DESC LIMIT 1),
 		COALESCE(prior.id,''),COALESCE(prior.queue_json,''),COALESCE(next.id,''),COALESCE(next.queue_json,'')
 	FROM review_retired_versions v JOIN review_snapshots s
 		ON (s.project_id,s.revision)=(v.project_id,v.version_revision)
 	LEFT JOIN events e ON (e.project_id,e.resource_id,e.revision,e.event_type)
 		=(s.project_id,s.snapshot_id,s.revision,'review.observed')
-		AND json_type(e.payload_json,'$.queue_edited')='true'
 	LEFT JOIN events configured ON configured.sequence=e.sequence-1
 		AND (configured.project_id,configured.resource_id,configured.actor_id,configured.event_type)
 		=(e.project_id,e.project_id,e.actor_id,'reviews.configured')
+		AND json_type(e.payload_json,'$.queue_edited')='true'
 	LEFT JOIN review_execution_config old_config
 		ON (old_config.project_id,old_config.revision)=(s.project_id,configured.revision-1)
 	LEFT JOIN review_execution_config new_config
@@ -453,13 +458,20 @@ func ProveInstalledV7RetirementOwners(ctx context.Context, tx *sql.Tx) error {
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var project, reason, source, digest, beforeID, before, afterID, after string
+		var project, reason, source, digest, deliveryReceipt, beforeID, before, afterID, after string
 		var number, revision, repository int64
-		var delivery bool
-		if err := rows.Scan(&project, &number, &revision, &reason, &repository, &source, &digest, &delivery, &beforeID, &before, &afterID, &after); err != nil {
+		var priorVersion sql.NullInt64
+		if err := rows.Scan(&project, &number, &revision, &reason, &repository, &source, &digest, &deliveryReceipt, &priorVersion, &beforeID, &before, &afterID, &after); err != nil {
 			return err
 		}
-		if !delivery && !provenInstalledV7ExecutionRetirement(number, revision, repository, reason, source, digest, beforeID, before, afterID, after) {
+		delivery := deliveryReceipt != ""
+		if deliveryReceipt == "reviews.observe" && priorVersion.Valid {
+			if err := tx.QueryRowContext(ctx, `SELECT delivery_owned FROM temp.v7_retirement_owners
+			 WHERE (project_id,number,version_revision)=(?,?,?)`, project, number, priorVersion.Int64).Scan(&delivery); err != nil {
+				return err
+			}
+		}
+		if deliveryReceipt == "" && !provenInstalledV7ExecutionRetirement(number, revision, repository, reason, source, digest, beforeID, before, afterID, after) {
 			return core.Fail("schema_unsupported", "A retained v7 review retirement has no provable Delivery or execution owner.", 500)
 		}
 		if _, err := tx.ExecContext(ctx, `INSERT INTO temp.v7_retirement_owners VALUES(?,?,?,?)`, project, number, revision, delivery); err != nil {

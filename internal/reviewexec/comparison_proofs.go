@@ -23,6 +23,28 @@ type comparisonWriter interface {
 	ExecContext(context.Context, string, ...any) (sql.Result, error)
 }
 
+// The installed writer distinguishes verified partial CLI captures from other
+// failures. They can retain an earned round without proving full coverage.
+func usablePartialOperation(operation Operation) bool {
+	return operation.Channel == "cli" && operation.State == "failed" && operation.Reason == "coverage_partial"
+}
+
+func usablePartialCapture(capture ReviewEvidenceInput) bool {
+	review := capture.Review
+	if capture.Hosted != nil || review.Complete || review.Outcome != "failed" || len(review.ReviewedFiles) == 0 ||
+		review.ReportedFindings != int64(len(review.Findings)) {
+		return false
+	}
+	seen := make(map[string]bool, len(review.ReviewedFiles))
+	for _, path := range review.ReviewedFiles {
+		if seen[path] {
+			return false
+		}
+		seen[path] = true
+	}
+	return true
+}
+
 // Evaluate exactly one native operation using the same retained authority as
 // the former all-history comparison loop. Missing capture remains an obligation.
 func deriveComparisonProof(ctx context.Context, q EvidenceQuery, project, id string) (comparisonProof, error) {
@@ -43,7 +65,8 @@ func deriveComparisonProofWithOccupancy(ctx context.Context, q EvidenceQuery, pr
 		return comparisonProof{}, err
 	}
 	proof := comparisonProof{operation: id, project: project, number: operation.PullNumber, channel: operation.Channel, state: "pending"}
-	if operation.State != "completed" || operation.Channel != "cli" && operation.Channel != "hosted" {
+	partial := usablePartialOperation(operation)
+	if operation.State != "completed" && !partial || operation.Channel != "cli" && operation.Channel != "hosted" {
 		return proof, adjudicationStorageError()
 	}
 	rows, err := q.QueryContext(ctx, `SELECT id,attempt_id FROM review_execution_evidence WHERE project_id=? AND operation_id=? ORDER BY id LIMIT 2`, project, id)
@@ -83,14 +106,17 @@ func deriveComparisonProofWithOccupancy(ctx context.Context, q EvidenceQuery, pr
 	if err = q.QueryRowContext(ctx, `SELECT github_repository_id FROM projects WHERE id=?`, project).Scan(&repositoryID); err != nil {
 		return proof, err
 	}
-	if validateReviewEvidence(evidence.Capture) != nil || !identifier.MatchString(evidence.ID) || !identifier.MatchString(evidence.AttemptID) || !identifier.MatchString(evidence.OperationID) || !identifier.MatchString(operation.ActorID) || operation.WorkerID != "" && !identifier.MatchString(operation.WorkerID) || evidence.AttemptID != attempt.ID || evidence.OperationID != operation.ID || attempt.OperationID != operation.ID || operation.AttemptID != attempt.ID || attempt.State != "completed" || operation.ConfigurationRevision < 1 ||
+	if validateReviewEvidence(evidence.Capture) != nil || !identifier.MatchString(evidence.ID) || !identifier.MatchString(evidence.AttemptID) || !identifier.MatchString(evidence.OperationID) || !identifier.MatchString(operation.ActorID) || operation.WorkerID != "" && !identifier.MatchString(operation.WorkerID) || evidence.AttemptID != attempt.ID || evidence.OperationID != operation.ID || attempt.OperationID != operation.ID || operation.AttemptID != attempt.ID || attempt.State != operation.State || operation.ConfigurationRevision < 1 ||
 		!identifier.MatchString(attempt.Provider) || !identifier.MatchString(attempt.Account) || !hash.MatchString(evidence.CapabilityFingerprint) || evidence.CapabilityFingerprint != operation.CapabilityFingerprint || attempt.Anchor == nil || !validEvidenceAnchor(evidence.Anchor) || *attempt.Anchor != evidence.Anchor || evidence.Capture.ExpectedAnchor != evidence.Anchor || operation.PullNumber != evidence.Anchor.PullNumber || operation.HeadSHA != evidence.Anchor.CandidateSHA || evidence.Anchor.RepositoryID != repositoryID {
 		return proof, adjudicationStorageError()
 	}
 	if operation.Channel == "hosted" && validateHostedEvidenceIdentity(attempt, operation, evidence.Capture) != nil {
 		return proof, adjudicationStorageError()
 	}
-	ready, err := coverageProof(ctx, q, evidence, state, operation.Channel)
+	if partial && !usablePartialCapture(evidence.Capture) {
+		return proof, adjudicationStorageError()
+	}
+	ready, err := coverageProof(ctx, q, evidence, state, operation.Channel, partial)
 	if err != nil {
 		return proof, err
 	}
