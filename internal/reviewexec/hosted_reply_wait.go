@@ -269,6 +269,8 @@ func endHostedReplyWait(ctx context.Context, tx *sql.Tx, operationID, state, out
 type HostedReplyObservation struct {
 	// SourceReadFailed is not evidence of silence, head movement or closure.
 	SourceReadFailed bool
+	// SourceRetryNotBefore is a proven floor from a rate-limited source read.
+	SourceRetryNotBefore time.Time
 	// CurrentHeadSHA is the pull request's head at the time of the check.
 	CurrentHeadSHA string
 	// Open reports whether the pull request is still open.
@@ -309,7 +311,7 @@ func (e *Engine) RecordHostedReplyCheck(ctx context.Context, check HostedReplyCh
 			return endHostedReplyWait(ctx, tx, check.OperationID, result.State, result.Outcome, "", now)
 		case seen.SourceReadFailed || !seen.Replied:
 			end := replyWaitTime(deadline)
-			if !now.Before(end) {
+			if !now.Before(end) || seen.SourceReadFailed && seen.SourceRetryNotBefore.After(end) {
 				if seen.SourceReadFailed {
 					result.State, result.Outcome = "expired", "source_read_failed"
 					return endHostedReplyWait(ctx, tx, check.OperationID, result.State, result.Outcome, "", now)
@@ -338,6 +340,11 @@ func (e *Engine) RecordHostedReplyCheck(ctx context.Context, check HostedReplyCh
 				return err
 			}
 			next := nextReplyCheck(checks+1, now, end)
+			// Retain the provider floor within the existing bounded window.
+			// A floor beyond the window ends the wait without a final GET.
+			if seen.SourceReadFailed && seen.SourceRetryNotBefore.After(next) {
+				next = seen.SourceRetryNotBefore.UTC()
+			}
 			result.Checks, result.NextCheckAt = checks+1, next.Format(time.RFC3339Nano)
 			_, err := tx.ExecContext(ctx, `UPDATE review_hosted_reply_waits SET checks=?,next_check_at=?,updated_at=? WHERE operation_id=? AND state='waiting' AND checks=?`, checks+1, result.NextCheckAt, now.Format(time.RFC3339Nano), check.OperationID, checks)
 			return err
@@ -362,6 +369,14 @@ func (e *Engine) RecordHostedReplyCheck(ctx context.Context, check HostedReplyCh
 		result.State = "replied"
 		replacement, outcome, err := e.fileHostedReplyReplacement(ctx, tx, check)
 		if err != nil {
+			return err
+		}
+		if outcome == "review_selection_inflight" && now.Before(replyWaitTime(deadline)) {
+			// A selected Hosted lane has priority. Keep the same bounded
+			// wait eligible rather than consuming a round or a replacement.
+			next := nextReplyCheck(checks+1, now, replyWaitTime(deadline)).Format(time.RFC3339Nano)
+			result.State, result.Checks, result.NextCheckAt = "waiting", checks+1, next
+			_, err := tx.ExecContext(ctx, `UPDATE review_hosted_reply_waits SET state='waiting', checks=?, next_check_at=? WHERE operation_id=? AND state='replied'`, result.Checks, next, check.OperationID)
 			return err
 		}
 		result.ReplacementOperationID, result.Outcome = replacement, outcome
@@ -409,7 +424,7 @@ func (e *Engine) fileHostedReplyReplacement(ctx context.Context, tx *sql.Tx, che
 	if _, err := tx.ExecContext(ctx, `SAVEPOINT hosted_reply_replacement`); err != nil {
 		return "", "", err
 	}
-	receipt, err := e.enqueueRequestTx(ctx, tx, scope, Request{ExpectedConfigurationRevision: revision, PullNumber: o.PullNumber, Channel: "hosted", HeadSHA: o.HeadSHA, AllowOutOfOrder: o.AllowOutOfOrder, OverrideFileLimit: o.OverrideFileLimit})
+	receipt, err := e.enqueueRequestInLane(ctx, tx, scope, Request{ExpectedConfigurationRevision: revision, PullNumber: o.PullNumber, Channel: "hosted", HeadSHA: o.HeadSHA, AllowOutOfOrder: o.AllowOutOfOrder, OverrideFileLimit: o.OverrideFileLimit}, true)
 	if err != nil {
 		var refusal *core.Error
 		if errors.As(err, &refusal) && refusal.Status >= 400 && refusal.Status < 500 {

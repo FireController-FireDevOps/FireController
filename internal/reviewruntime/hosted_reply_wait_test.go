@@ -327,3 +327,53 @@ func TestHostedReplyWaitRoundRefusalLeavesNoQueuedReplacement(t *testing.T) {
 		t.Fatalf("ordinary refusal left work or re-asked the provider: %s/%s/%s/%d", state, outcome, replacement, operations)
 	}
 }
+
+func TestHostedReplyReplacementWaitsForAcceptedAutomaticSelection(t *testing.T) {
+	f := newHostedDriverFixture(t)
+	op := holdReplyPending(t, f)
+	f.hosted.checkReplyWaits(t.Context())
+	scope := f.scope(t, f.writer, false)
+	selection := core.NewID("review_selection")
+	selectionWorker := core.NewID("worker")
+	at := time.Now().UTC().Format(time.RFC3339Nano)
+	// Model one already accepted automatic selection in the local store.
+	if _, err := f.store.DB().ExecContext(t.Context(), `INSERT INTO review_selections
+		(id,project_id,actor_id,worker_id,channel,configuration_revision,policy_revision,
+		capability_fingerprint,expected_pull_number,state,reason,revision,created_at,updated_at)
+		VALUES (?,?,?,?,'hosted',1,1,?,0,'queued','',1,?,?)`,
+		selection, scope.ProjectID, scope.PrincipalID, selectionWorker, f.capability.Fingerprint, at, at); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.store.DB().ExecContext(t.Context(), `INSERT INTO review_automatic_selections
+		(selection_id,project_id,scheduling_revision,basis_sha256,actor_id,worker_id,credential_id)
+		VALUES (?,?,1,?,?,?,(SELECT id FROM credentials WHERE principal_id=? AND revoked=0 ORDER BY id LIMIT 1))`,
+		selection, scope.ProjectID, strings.Repeat("a", 64), scope.PrincipalID, selectionWorker, scope.PrincipalID); err != nil {
+		t.Fatal(err)
+	}
+	f.provider.delay = 0
+	makeReplyCheckDue(t, f, op.ID)
+	f.hosted.checkReplyWaits(t.Context())
+	if state, checks, replacement, outcome := replyWaitRow(t, f, op.ID); state != "waiting" || checks != 1 || replacement != "" || outcome != "" {
+		t.Fatalf("priority waiting state=%s checks=%d replacement=%q outcome=%q", state, checks, replacement, outcome)
+	}
+	selected, err := f.engine.ReadRun(t.Context(), scope, selection)
+	if err != nil || selected.State != "queued" {
+		t.Fatalf("accepted selector disturbed: %+v, %v", selected, err)
+	}
+	if n := cliCount(t, f.store, `SELECT count(*) FROM review_operations WHERE pull_number=2 AND channel='hosted'`); n != 1 {
+		t.Fatalf("replacement spent a round or queued an operation: %d", n)
+	}
+
+	// Model the accepted selection settling; the same live reply remains eligible.
+	if _, err := f.store.DB().ExecContext(t.Context(), `UPDATE review_selections SET state='empty',reason='queue_complete',revision=revision+1 WHERE id=?`, selection); err != nil {
+		t.Fatal(err)
+	}
+	makeReplyCheckDue(t, f, op.ID)
+	f.hosted.checkReplyWaits(t.Context())
+	if state, _, replacement, outcome := replyWaitRow(t, f, op.ID); state != "replied" || replacement == "" || outcome != "" {
+		t.Fatalf("settled selector: state=%s replacement=%q outcome=%q", state, replacement, outcome)
+	}
+	if f.provider.queries != 1 || f.provider.reviews != 0 {
+		t.Fatal("reply recheck posted or dispatched provider work")
+	}
+}

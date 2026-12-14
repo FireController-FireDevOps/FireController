@@ -2,7 +2,9 @@ package reviewruntime
 
 import (
 	"context"
+	"errors"
 	"log/slog"
+	"net/http"
 	"time"
 
 	"github.com/benhook1013/FireController/internal/reviewexec"
@@ -49,6 +51,14 @@ func (d *HostedDriver) checkReplyWaits(ctx context.Context) {
 			// Keep the normal bounded backoff, but a failed source read is
 			// not a successful observation of silence.
 			seen = reviewexec.HostedReplyObservation{SourceReadFailed: true}
+			var failure *reviewprovider.Error
+			if errors.As(err, &failure) && failure.Code == "provider_rate_limited" &&
+				(failure.Status == http.StatusTooManyRequests || failure.Status == http.StatusForbidden) &&
+				!failure.OutcomeUnknown && failure.RetryTiming.State == "proven" &&
+				!failure.RetryTiming.ObservedAt.IsZero() && failure.RetryTiming.NotBefore.After(failure.RetryTiming.ObservedAt) &&
+				failure.RetryTiming.NotBefore.Sub(failure.RetryTiming.ObservedAt) <= 24*time.Hour {
+				seen.SourceRetryNotBefore = failure.RetryTiming.NotBefore
+			}
 		}
 		if _, err := d.engine.RecordHostedReplyCheck(ctx, check, seen); err != nil && ctx.Err() == nil {
 			slog.Warn("hosted reply wait update failed", "operation_id", check.OperationID, "error", err)
