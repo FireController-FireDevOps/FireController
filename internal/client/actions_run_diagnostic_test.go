@@ -177,8 +177,20 @@ func TestActionsRunDiagnosticClientPreservesCancelledSyntheticStartWithoutVerdic
 	}
 }
 func TestActionsRunDiagnosticClientNeverRetriesRefusalOrMalformedBody(t *testing.T) {
-	for _, status := range []int{401, 403, 429, 502, 503, 504, 200} {
-		t.Run(http.StatusText(status), func(t *testing.T) {
+	type testCase struct {
+		name   string
+		status int
+		body   string
+	}
+	cases := []testCase{
+		{"invalid facts", 200, `{"broken":true}`},
+		{"invalid JSON", 200, `{"broken":`},
+	}
+	for _, status := range []int{401, 403, 429, 502, 503, 504} {
+		cases = append(cases, testCase{http.StatusText(status), status, `{"broken":true}`})
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
 			var calls atomic.Int64
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.URL.Path == "/api/v1/instance" {
@@ -187,13 +199,80 @@ func TestActionsRunDiagnosticClientNeverRetriesRefusalOrMalformedBody(t *testing
 				}
 				calls.Add(1)
 				w.Header().Set("Content-Type", "application/json")
-				w.WriteHeader(status)
-				_, _ = w.Write([]byte(`{"broken":true}`))
+				w.WriteHeader(tc.status)
+				_, _ = w.Write([]byte(tc.body))
 			}))
 			defer server.Close()
 			got, err := newClient(t, server).ActionsRun(t.Context(), client.ActionsRunDiagnosticOptions{RunID: 50, RunAttempt: 2})
+			if tc.status == http.StatusOK {
+				checkError(t, err, "invalid_response")
+			}
 			if err == nil || calls.Load() != 1 || !reflect.DeepEqual(got, client.ActionsRunDiagnostic{}) {
 				t.Fatal("bad result/retry", got, err, calls.Load())
+			}
+		})
+	}
+}
+
+func TestActionsJobLogValidatesResponseAndPreservesSupportedPages(t *testing.T) {
+	offset, next, negative := int64(12), int64(25), int64(-1)
+	for _, tc := range []struct {
+		name   string
+		paged  bool
+		mutate func(*client.ActionsJobLog)
+	}{
+		{"empty excerpts", false, nil},
+		{"excerpt resume", false, func(v *client.ActionsJobLog) { v.ResumeOffset = &next }},
+		{"empty EOF page", true, nil},
+		{"empty bounded fragment", true, func(v *client.ActionsJobLog) { v.NextOffset = &next }},
+		{"align to complete line", true, func(v *client.ActionsJobLog) { v.Page.Offset = 15; v.Page.Text = "hello"; v.NextOffset = &next }},
+		{"missing repository", false, func(v *client.ActionsJobLog) { v.Repository = "" }},
+		{"bad repository ID", false, func(v *client.ActionsJobLog) { v.RepositoryID = 0 }},
+		{"missing time", false, func(v *client.ActionsJobLog) { v.ObservedAt = "" }},
+		{"bad time", false, func(v *client.ActionsJobLog) { v.ObservedAt = "yesterday" }},
+		{"negative scanned bytes", false, func(v *client.ActionsJobLog) { v.ScannedBytes = -1 }},
+		{"negative failures", false, func(v *client.ActionsJobLog) { v.FailureLines = -1 }},
+		{"negative resume", false, func(v *client.ActionsJobLog) { v.ResumeOffset = &negative }},
+		{"negative next", true, func(v *client.ActionsJobLog) { v.NextOffset = &negative }},
+		{"negative page", true, func(v *client.ActionsJobLog) { v.Page.Offset = -1 }},
+		{"page before request", true, func(v *client.ActionsJobLog) { v.Page.Offset = offset - 1 }},
+		{"cursor does not advance", true, func(v *client.ActionsJobLog) { v.NextOffset = &offset }},
+		{"missing page", true, func(v *client.ActionsJobLog) { v.Page = nil }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			out := client.ActionsJobLog{ProjectID: "project-one", Repository: "owner/repo", RepositoryID: 20, ObservedAt: "2026-11-17T12:00:00Z", JobID: 50}
+			o := client.ActionsJobLogOptions{JobID: 50}
+			if tc.paged {
+				out.Page = &client.ActionsJobLogText{Offset: offset}
+				o.Offset = &offset
+			}
+			if tc.mutate != nil {
+				tc.mutate(&out)
+			}
+			var calls atomic.Int64
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/api/v1/instance" {
+					handshake(w)
+					return
+				}
+				calls.Add(1)
+				write(w, 200, out)
+			}))
+			defer server.Close()
+			got, err := newClient(t, server).ActionsJobLog(t.Context(), o)
+			switch tc.name {
+			case "empty excerpts", "excerpt resume", "empty EOF page", "empty bounded fragment", "align to complete line":
+				if err != nil || !reflect.DeepEqual(got, out) {
+					t.Fatal("valid response changed", got, err)
+				}
+			default:
+				checkError(t, err, "invalid_response")
+				if !reflect.DeepEqual(got, client.ActionsJobLog{}) {
+					t.Fatal("partial result", got)
+				}
+			}
+			if calls.Load() != 1 {
+				t.Fatal("unexpected retries", calls.Load())
 			}
 		})
 	}
