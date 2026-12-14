@@ -21,7 +21,7 @@ import { isCurrentProjectView, refreshMetadataView, verifiedWorkerFirstPage, wor
 import { startMetadataAttempt } from './metadata-recovery';
 import type { Presentation } from './types';
 import flameEmber from './flame-ember.svg?no-inline';
-import type { Checkpoint, ChecklistItem, JobUpdate, InboxItem, JobSummary, LiveStatus, Project, Worker, ReviewAttemptSummary, ReviewFinding, ReviewPullSummary, ReviewRunSummary, ReviewSnapshot } from './types';
+import type { Checkpoint, ChecklistItem, JobUpdate, InboxItem, JobSummary, LiveStatus, Project, Worker, ReviewAttemptHistoryItem, ReviewAttemptSummary, ReviewFinding, ReviewPullSummary, ReviewRunSummary, ReviewSnapshot } from './types';
 import { ConnectedApps, connectedAppsAvailable, OAuthConsent } from './oauth';
 
 const pageSize = 20;
@@ -722,9 +722,64 @@ function ReviewQueueView() {
 function ReviewAttempts({ number, snapshot, total }: { number:number; snapshot:string; total:number }) {
   const { session, key } = useWorkspace();
   const [expanded, setExpanded] = useState(false);
+  const [selectedAttempt, setSelectedAttempt] = useState('');
   const paging = usePaging();
+  const navigation = {
+    ...paging,
+    previous: () => { setSelectedAttempt(''); paging.previous(); },
+    next: (cursor: string) => { setSelectedAttempt(''); paging.next(cursor); },
+  };
   const query = useQuery({ queryKey: [...key, 'reviews', snapshot, 'pull', number, 'attempts', paging.cursor], queryFn: ({ signal }) => session.api.reviewAttempts(number, { snapshot, limit: pageSize, ...(paging.cursor ? {cursor:paging.cursor} : {}) }, signalFor(session, signal)), enabled:expanded, staleTime:Infinity });
-  return <section className="panel review-attempts"><details onToggle={event => setExpanded(event.currentTarget.open)}><summary>Attempts ({total})</summary>{expanded && <><ReadState error={query.error} loading={query.isPending} empty={!query.data?.items.length}><ul>{query.data?.items.map(attempt => <li key={`${attempt.source}:${attempt.source_attempt_id}`}><div><span className="review-channel">{attempt.channel}</span><strong>{attempt.state.replaceAll('_', ' ')}</strong></div><div><small>Started</small>{attempt.started_at ? time(attempt.started_at) : 'Unknown'}</div><div><small>Duration</small>{attempt.duration_seconds === null ? 'Unknown' : `${attempt.duration_seconds}s`}</div><div><small>Head</small><code>{attempt.head_sha || 'Unknown'}</code></div><div><small>Source attempt / run</small><span>{attempt.source} · {attempt.source_attempt_id}</span><span>{attempt.source_run_id || 'No run attached'}</span></div>{attempt.reason && <p>{attempt.reason.replaceAll('_',' ')}</p>}</li>)}</ul></ReadState><Pager paging={paging} page={query.data} label="review attempts" busy={query.isFetching} /></>}</details></section>;
+  return <section className="panel review-attempts"><details onToggle={event => {
+    const open = event.currentTarget.open;
+    setExpanded(open);
+    if (!open) setSelectedAttempt('');
+  }}><summary>Attempts ({total})</summary>{expanded && <>
+    <ReadState error={query.error} loading={query.isPending} empty={!query.data?.items.length}>
+      <ul>{query.data?.items.map(attempt => <li key={`${attempt.source}:${attempt.source_attempt_id}`}>
+        <div><span className="review-channel">{attempt.channel}</span><strong>{attempt.state.replaceAll('_', ' ')}</strong></div>
+        <div><small>Started</small>{attempt.started_at ? time(attempt.started_at) : 'Unknown'}</div>
+        <div><small>Duration</small>{attempt.duration_seconds === null ? 'Unknown' : `${attempt.duration_seconds}s`}</div>
+        <div><small>Head</small><code>{attempt.head_sha || 'Unknown'}</code></div>
+        <div><small>Source attempt / run</small><span>{attempt.source} · {attempt.source_attempt_id}</span><span>{attempt.source_run_id || 'No run attached'}</span></div>
+        {attempt.reason && <p>{attempt.reason.replaceAll('_',' ')}</p>}
+        <ArchivedHostedAttemptControl number={number} snapshot={snapshot} attempt={attempt}
+          selected={selectedAttempt === attempt.source_attempt_id}
+          onSelect={() => setSelectedAttempt(selectedAttempt === attempt.source_attempt_id ? '' : attempt.source_attempt_id)} />
+      </li>)}</ul>
+    </ReadState>
+    <Pager paging={navigation} page={query.data} label="review attempts" busy={query.isFetching} />
+  </>}</details></section>;
+}
+
+export function ArchivedHostedAttemptControl({ number, snapshot, attempt, selected, onSelect }: {
+  number: number; snapshot: string; attempt: ReviewAttemptHistoryItem; selected: boolean; onSelect: () => void;
+}) {
+  if (attempt.source !== 'native-executor' || attempt.channel !== 'hosted' ||
+      !/^review_attempt_[a-f0-9]{32}$/u.test(attempt.source_attempt_id) || !/^[a-f0-9]{40}$/u.test(attempt.head_sha)) return null;
+  return <div>
+    <button type="button" aria-expanded={selected} onClick={onSelect}>{selected ? 'Close Hosted diagnostics' : 'Read Hosted diagnostics'}</button>
+    {selected && <ArchivedHostedAttemptDetails number={number} snapshot={snapshot} attempt={attempt} />}
+  </div>;
+}
+
+function ArchivedHostedAttemptDetails({ number, snapshot, attempt }: {
+  number: number; snapshot: string; attempt: ReviewAttemptHistoryItem;
+}) {
+  const { session, key } = useWorkspace();
+  const query = useQuery({
+    queryKey: [...key, 'reviews', snapshot, 'pull', number, 'archived-hosted-observation', attempt.source_attempt_id, attempt.head_sha],
+    queryFn: ({ signal }) => session.api.hostedAttemptDiagnostic(number, attempt.source_attempt_id, attempt.head_sha, signalFor(session, signal)),
+    retry: false,
+    staleTime: 15000,
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
+  });
+  if (query.isPending) return <p role="status">Reading stored Hosted diagnostics…</p>;
+  if (query.error) return <p role="status">Stored Hosted diagnostics could not be loaded.</p>;
+  return query.data?.state === 'not_observed'
+    ? <p>No stored Hosted diagnostic is available for this attempt.</p>
+    : <HostedAttemptObservation value={query.data} />;
 }
 
 function HostedAttemptDetails({ number, attempts }: {number:number; attempts:ReviewAttemptSummary[]}) {
