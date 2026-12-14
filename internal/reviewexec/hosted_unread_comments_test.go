@@ -2,7 +2,11 @@ package reviewexec
 
 import (
 	"context"
+	"encoding/json"
+	"net/http"
+	"reflect"
 	"testing"
+	"time"
 )
 
 // A finished Hosted review FireController couldn't read is shown with its
@@ -44,5 +48,60 @@ func TestHostedUnreadGuidanceReflectsCaptureRelease(t *testing.T) {
 	}
 	if got := hostedUnreadGuidance(true); got != "The capture hold was already released. No release action is needed." {
 		t.Fatalf("released guidance = %q", got)
+	}
+}
+
+func TestUnreadHostedReleaseReceiptMatchesRetainedRead(t *testing.T) {
+	f, attempt, observation := hostedObservationFixture(t)
+	ctx := t.Context()
+	if _, err := f.e.RecordHostedObservation(ctx, attempt.ProjectID, attempt.ID, observation); err != nil {
+		t.Fatal(err)
+	}
+	for _, step := range []struct{ state, reason, comment string }{
+		{"active", "trigger_recorded", "101"},
+		{"uncertain", "hosted_finished_inventory_unproven", ""},
+		{"failed", HostedFinishedIncompleteReason, ""},
+	} {
+		var err error
+		attempt, err = f.e.Advance(ctx, attempt.ProjectID, attempt.ID, attempt.Revision, step.state, step.reason, step.comment)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	f.e.hostedUnreadReader = func(_ context.Context, _ *Engine, project, id string) ([]HostedUnreadComment, error) {
+		if project != attempt.ProjectID || id != attempt.ID {
+			t.Fatal("unread reader did not select the exact retained attempt")
+		}
+		return []HostedUnreadComment{{Kind: "inline", CommentID: 5, Path: "a.go", Line: 3, Body: "synthetic retained comment"}}, nil
+	}
+	scope := f.scope(t, attempt.ProjectID, f.admin, false)
+	before, err := f.e.ReadUnreadHosted(ctx, scope, attempt.ID)
+	if err != nil || before.Released || before.ReleaseReason != "" || len(before.Comments) != 1 {
+		t.Fatalf("expected an ordinary held review: %+v, %v", before, err)
+	}
+	const reason = "Read retained review independently"
+	const key = "release-and-read-ordinary"
+	path := "/api/v1/projects/" + attempt.ProjectID + "/reviews/attempts/" + attempt.ID + "/unread-release"
+	body := encoded(hostedUnreadReleaseRequest{ExpectedRevision: attempt.Revision, OperationID: attempt.OperationID, Reason: reason})
+	response := f.request(http.MethodPost, path, f.admin, key, body)
+	var receipt hostedUnreadReleaseReceipt
+	if response.Code != http.StatusOK || json.Unmarshal(response.Body.Bytes(), &receipt) != nil ||
+		receipt.AttemptID != attempt.ID || receipt.OperationID != attempt.OperationID || receipt.Revision != attempt.Revision ||
+		receipt.State != "released" || receipt.Reason != reason {
+		t.Fatalf("ordinary release did not return the exact receipt: HTTP %d, %+v", response.Code, receipt)
+	}
+	if _, err := time.Parse(time.RFC3339Nano, receipt.ReleasedAt); err != nil {
+		t.Fatal("release receipt lacks its retained timestamp", err)
+	}
+
+	want := before
+	want.Released, want.ReleaseReason, want.NextAction = true, reason, hostedUnreadGuidance(true)
+	got, err := f.e.ReadUnreadHosted(ctx, scope, attempt.ID)
+	if err != nil || !reflect.DeepEqual(got, want) {
+		t.Fatalf("release receipt did not match the subsequent retained read: %+v, %v", got, err)
+	}
+	replay := f.request(http.MethodPost, path, f.admin, key, body)
+	if replay.Code != http.StatusOK || replay.Body.String() != response.Body.String() {
+		t.Fatalf("exact same-key release did not replay the original receipt: HTTP %d", replay.Code)
 	}
 }
