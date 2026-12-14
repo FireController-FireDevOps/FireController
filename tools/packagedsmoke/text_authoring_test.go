@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -351,9 +352,12 @@ func TestPackagedTextAuthoringSmoke(t *testing.T) {
 	if err != nil {
 		t.Fatal("anonymous selected publication unavailable")
 	}
-	body, readErr := io.ReadAll(io.LimitReader(response.Body, 64<<10))
+	body, readErr := readAnonymousPublicationBody(response.Body)
 	response.Body.Close()
-	if readErr != nil || response.StatusCode != 200 || !bytes.Contains(body, []byte("APPROVED_SUMMARY_ONE")) || !bytes.Contains(body, []byte("Unrelated editorial card")) || !bytes.Contains(body, []byte("Changed introduction only")) || !bytes.Contains(body, []byte("UNCHANGED_DESCRIPTION")) {
+	if readErr != nil || response.StatusCode != http.StatusOK {
+		t.Fatal("anonymous selected publication did not return a complete bounded response")
+	}
+	if !bytes.Contains(body, []byte("APPROVED_SUMMARY_ONE")) || !bytes.Contains(body, []byte("Unrelated editorial card")) || !bytes.Contains(body, []byte("Changed introduction only")) || !bytes.Contains(body, []byte("UNCHANGED_DESCRIPTION")) {
 		t.Fatal("prepared publication omitted approved content")
 	}
 	for _, forbidden := range []string{"PRIVATE_BRIEF_ORIGINAL", "PRIVATE_BRIEF_NEW", "UNSELECTED_SUMMARY_TWO", unpublishedMapDescription, "UNCHANGED_WHERE", project, worker, job.ID, created.ID, strings.TrimSpace(string(token))} {
@@ -365,4 +369,28 @@ func TestPackagedTextAuthoringSmoke(t *testing.T) {
 		t.Fatal("authoring workload made external traffic or changed the exact PATCH count")
 	}
 	t.Logf("packaged text authoring passed: elapsed=%s map_patch_calls=%d map_patch_bytes=%d unchanged_description_bytes=%d unchanged_where_bytes=%d prepare_receipt_bytes=%d publication_revision=%s discarded_receipt_replay=true official_sdk_mcp=true external=0 owned_processes=0", time.Since(started).Round(time.Millisecond), patchCalls.Load(), patchBytes.Load(), len(entry.Description), len(entry.Where), len(prepareReceipt), strconv.FormatInt(config.Revision, 10))
+}
+
+const maxAnonymousPublicationBody = 64 << 10
+
+func readAnonymousPublicationBody(body io.Reader) ([]byte, error) {
+	data, err := io.ReadAll(io.LimitReader(body, maxAnonymousPublicationBody+1))
+	if err != nil || len(data) > maxAnonymousPublicationBody {
+		return nil, errors.New("incomplete or oversized anonymous publication response")
+	}
+	return data, nil
+}
+
+func TestReadAnonymousPublicationBodyRequiresCompleteBoundedBody(t *testing.T) {
+	for _, size := range []int{maxAnonymousPublicationBody - 1, maxAnonymousPublicationBody, maxAnonymousPublicationBody + 1} {
+		contents := bytes.Repeat([]byte{'x'}, size)
+		got, err := readAnonymousPublicationBody(bytes.NewReader(contents))
+		if size > maxAnonymousPublicationBody {
+			if err == nil || got != nil {
+				t.Fatal("oversized synthetic response did not fail closed")
+			}
+		} else if err != nil || !bytes.Equal(got, contents) {
+			t.Fatalf("complete response of %d bytes was changed or rejected", size)
+		}
+	}
 }
