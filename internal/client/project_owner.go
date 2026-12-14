@@ -14,10 +14,11 @@ import (
 )
 
 type ReviewPolicy struct {
-	PausedChannels   []string             `json:"paused_channels"`
-	RequiredChannels []string             `json:"required_channels"`
-	MaxReviewFiles   int64                `json:"max_review_files"`
-	RoundDefaults    *ReviewRoundDefaults `json:"round_defaults,omitempty"`
+	PausedChannels                 []string             `json:"paused_channels"`
+	RequiredChannels               []string             `json:"required_channels"`
+	MaxReviewFiles                 int64                `json:"max_review_files"`
+	RoundDefaults                  *ReviewRoundDefaults `json:"round_defaults,omitempty"`
+	BlockReviewsOnIncomingFindings *bool                `json:"block_reviews_on_incoming_findings,omitempty"`
 }
 type ReviewPolicyRecord struct {
 	ProjectID  string       `json:"project_id"`
@@ -27,11 +28,12 @@ type ReviewPolicyRecord struct {
 	Policy     ReviewPolicy `json:"policy"`
 }
 type ConfigureReviewPolicyRequest struct {
-	ExpectedRevision int64                `json:"expected_revision"`
-	PausedChannels   []string             `json:"paused_channels"`
-	RequiredChannels []string             `json:"required_channels"`
-	MaxReviewFiles   int64                `json:"max_review_files"`
-	RoundDefaults    *ReviewRoundDefaults `json:"round_defaults,omitempty"`
+	ExpectedRevision               int64                `json:"expected_revision"`
+	PausedChannels                 []string             `json:"paused_channels"`
+	RequiredChannels               []string             `json:"required_channels"`
+	MaxReviewFiles                 int64                `json:"max_review_files"`
+	RoundDefaults                  *ReviewRoundDefaults `json:"round_defaults,omitempty"`
+	BlockReviewsOnIncomingFindings *bool                `json:"block_reviews_on_incoming_findings,omitempty"`
 }
 type ConfigureReviewExecutionRequest struct {
 	ExpectedRevision int64    `json:"expected_revision"`

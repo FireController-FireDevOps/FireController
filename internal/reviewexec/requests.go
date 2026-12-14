@@ -385,6 +385,9 @@ func (e *Engine) enqueueRequestInLane(ctx context.Context, tx *sql.Tx, scope cor
 	if slices.Contains(policy.Policy.PausedChannels, r.Channel) {
 		return Receipt{}, core.Fail("reviews_paused", "Review execution is paused for this channel.", 409)
 	}
+	if err := checkIncomingRoutesForReview(ctx, tx, scope.ProjectID, r.PullNumber, policy.Policy); err != nil {
+		return Receipt{}, err
+	}
 	available, err := reviewRequestCapacityAvailable(ctx, tx, scope.ProjectID)
 	if err != nil {
 		return Receipt{}, err

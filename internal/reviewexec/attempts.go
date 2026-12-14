@@ -167,12 +167,21 @@ func (e *Engine) startAttempt(ctx context.Context, project, id string, draftRead
 			}
 			return err
 		}
-		_, reason, err := boundPolicy(ctx, tx, o)
+		policy, reason, err := boundPolicy(ctx, tx, o)
 		if err != nil {
 			return err
 		}
 		if reason != "" {
 			return holdOperation(ctx, tx, o, reason, at)
+		}
+		if err := checkIncomingRoutesForReview(ctx, tx, project, o.PullNumber, policy.Policy); err != nil {
+			var refusal *core.Error
+			if errors.As(err, &refusal) && refusal.Code == "review_held" {
+				if details, ok := refusal.Details.(map[string]string); ok && details["reason"] == "routed_findings_pending" {
+					return holdOperation(ctx, tx, o, "routed_findings_pending", at)
+				}
+			}
+			return err
 		}
 		if _, err := admitRoundControl(ctx, tx, o); err != nil {
 			var refusal *core.Error
