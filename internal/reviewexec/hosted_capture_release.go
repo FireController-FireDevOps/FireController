@@ -62,11 +62,13 @@ ORDER BY attempt_id,capture_sha256 LIMIT ?`
 
 // HostedCaptureReleaseValidSQL is true for a release row r that one of the two
 // rules above allows, judged only from stored rows so backup validation can
-// check it without a clock: a completed attempt's superseded non-evidence poll,
-// or any capture of a finished attempt released at least HostedCaptureRetention
+// check it without a clock: a completed attempt's superseded non-evidence poll
+// released after the 72-hour evidence grace, or a capture released at least HostedCaptureRetention
 // after its last transition.
 const HostedCaptureReleaseValidSQL = `(a.state IN ` + hostedTerminalAttemptStates + ` AND julianday(r.released_at)-(SELECT max(julianday(t.created_at)) FROM review_execution_transitions t WHERE t.attempt_id=r.attempt_id)>=30)
-OR (a.state='completed' AND e.id IS NOT NULL AND o.capture_sha256<>json_extract(e.body_json,'$.capture.capture_sha256')
+OR (a.state='completed' AND e.id IS NOT NULL AND json_extract(e.body_json,'$.capture.hosted') IS NOT NULL
+AND julianday(r.released_at)-julianday(json_extract(e.body_json,'$.recorded_at'))>=3
+AND o.capture_sha256<>json_extract(e.body_json,'$.capture.capture_sha256')
 AND o.position<(SELECT max(position) FROM review_hosted_observations l WHERE l.attempt_id=r.attempt_id))`
 
 // ReleaseHostedCaptures durably records up to limit newly releasable captures
