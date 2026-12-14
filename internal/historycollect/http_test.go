@@ -559,3 +559,70 @@ func TestArchivedHistoryKeepsWriterStatusPagesAndCapture(t *testing.T) {
 		t.Fatal("archived read did not return its retained capture")
 	}
 }
+
+type captureDeadlineWitness struct {
+	http.ResponseWriter
+	extensions chan<- time.Duration
+}
+
+func (w captureDeadlineWitness) SetWriteDeadline(deadline time.Time) error {
+	err := http.NewResponseController(w.ResponseWriter).SetWriteDeadline(deadline)
+	if err == nil {
+		w.extensions <- time.Until(deadline)
+	}
+	return err
+}
+
+func TestCaptureHTTPHasDedicatedWriteBudget(t *testing.T) {
+	h := newCollectionHTTPFixture(t)
+	body, _ := collectionHTTPDo(t, h.request(t, "POST", h.path(), "capture-budget", `{"pull_numbers":[47]}`, "wait=0"), 202)
+	path := h.path() + "/" + collectionHTTPReceipt(t, body).ID
+	collectionAdvance(t, h.e)
+
+	const ordinaryWriteBudget = 10 * time.Second // fcd's default
+	extensions := make(chan time.Duration, 4)
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		h.f.handler.ServeHTTP(captureDeadlineWitness{w, extensions}, r)
+	}))
+	server.Config.WriteTimeout = ordinaryWriteBudget
+	server.Start()
+	t.Cleanup(server.Close)
+	get := func(path string) []byte {
+		t.Helper()
+		r := h.request(t, "GET", path, "", "")
+		r.URL.Host = strings.TrimPrefix(server.URL, "http://")
+		data, _ := collectionHTTPDo(t, r, 200)
+		return data
+	}
+	get(path)
+	select {
+	case remaining := <-extensions:
+		if remaining <= 0 || remaining > 5*time.Second {
+			t.Fatalf("ordinary status lost its existing wait=0 deadline: %v", remaining)
+		}
+	default:
+		t.Fatal("ordinary status did not establish its existing deadline")
+	}
+	var list PageList
+	if err := json.Unmarshal(get(path+"/pages"), &list); err != nil || len(list.Items) != 1 {
+		t.Fatal("ordinary page list did not return the capture", err)
+	}
+	select {
+	case ordinary := <-extensions:
+		t.Fatalf("ordinary list route changed the write deadline: %v", ordinary)
+	default:
+	}
+
+	var capture Capture
+	if err := json.Unmarshal(get(path+"/pages/"+list.Items[0].ID), &capture); err != nil || capture.PullNumber != 47 || len(capture.Facts) == 0 {
+		t.Fatal("capture route did not return the validated capture", err)
+	}
+	select {
+	case remaining := <-extensions:
+		if remaining <= ordinaryWriteBudget || remaining > 20*time.Second {
+			t.Fatalf("capture write deadline is outside its dedicated budget: %v", remaining)
+		}
+	default:
+		t.Fatal("capture route did not extend its real HTTP write deadline")
+	}
+}

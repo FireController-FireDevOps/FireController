@@ -58,6 +58,10 @@ func (e *Engine) pagesHTTP(w http.ResponseWriter, r *http.Request) {
 	core.WriteJSON(w, http.StatusOK, value)
 }
 
+// Allow the capture read and bounded body transfer to share both of the
+// client's ten-second phases. The caller's earlier context still applies.
+const captureWriteBudget = 20 * time.Second
+
 func (e *Engine) captureHTTP(w http.ResponseWriter, r *http.Request) {
 	scope, err := e.store.RetainedProjectReadScope(r, "write")
 	if err != nil {
@@ -66,6 +70,10 @@ func (e *Engine) captureHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if _, err := core.QueryKeys(r, "validation_failed"); err != nil {
 		core.WriteError(w, err)
+		return
+	}
+	if err := http.NewResponseController(w).SetWriteDeadline(time.Now().Add(captureWriteBudget)); err != nil && !errors.Is(err, http.ErrNotSupported) {
+		core.WriteError(w, core.Fail("internal_error", "The capture response deadline could not be established.", http.StatusInternalServerError))
 		return
 	}
 	value, err := e.Capture(r.Context(), scope, r.PathValue("collection_id"), r.PathValue("page_id"))
