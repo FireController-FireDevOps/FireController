@@ -187,8 +187,9 @@ func (m *Monitor) reconcileBranchDetector(ctx context.Context, now time.Time) (b
 			}
 			// A prior contact receipt covers this opening only while its
 			// exact failure occurrence is still the one awaiting delivery.
-			// Invalidate it before recording a successfully sent new receipt.
-			if old.Issue == issue.ID && old.Transition != transition.Transition {
+			// Head-only changes do not retire a receipt for the same exact cohort.
+			sameFailureSet := old.FailureSet != "" && old.FailureSet == transition.FailureSet
+			if old.Issue == issue.ID && old.Transition != transition.Transition && !sameFailureSet {
 				if _, err := tx.ExecContext(ctx, `DELETE FROM metadata WHERE key=?`, branchOpeningKey(subject)); err != nil {
 					return err
 				}

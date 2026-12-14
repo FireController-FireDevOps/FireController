@@ -662,6 +662,7 @@ func (m *Monitor) branchCI(ctx context.Context) (finding, error) {
 	redHeads := map[string]string{}
 	redFailures := map[string][]string{}
 	redTransitions := map[string]string{}
+	redFailureSets := map[string]string{}
 	if err := func() error {
 		readCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 		defer cancel()
@@ -799,7 +800,9 @@ func (m *Monitor) branchCI(ctx context.Context) (finding, error) {
 			redHeads[subject] = head
 			redFailures[subject] = v.failed
 			exact := preserveBranchCheckIDs(state, v)
-			redTransitions[subject] = branchFailureTransition(branchState{RepositoryID: w.RepositoryID, FailedIDs: exact.ids, Failed: exact.failed}, head)
+			exactState := branchState{RepositoryID: w.RepositoryID, FailedIDs: exact.ids, Failed: exact.failed}
+			redTransitions[subject] = branchFailureTransition(exactState, head)
+			redFailureSets[subject] = branchFailureTransition(exactState, "")
 			f.problems = append(f.problems, observation{kind: branchCIKind, subject: branchHealthSubject(subject), severity: "warning", escalate: branchCIEscalate, detail: branchDetail(w, branch, head, state.Green, v.failed)})
 		case v.pending || !v.passed:
 			f.keep[branchHealthSubject(subject)] = true
@@ -808,7 +811,7 @@ func (m *Monitor) branchCI(ctx context.Context) (finding, error) {
 		}
 		states[subject] = state
 	}
-	f.branches = &branchFindings{watches, states, stored, redHeads, redFailures, redTransitions, readers}
+	f.branches = &branchFindings{watches, states, stored, redHeads, redFailures, redTransitions, redFailureSets, readers}
 	f.ok = true
 	return f, nil
 }
@@ -841,6 +844,7 @@ type branchFindings struct {
 	stored, redHeads map[string]string
 	redFailures      map[string][]string
 	redTransitions   map[string]string
+	redFailureSets   map[string]string
 	readers          map[string]BranchCIReader
 }
 
@@ -977,7 +981,7 @@ func reconcileBranchStates(ctx context.Context, tx *sql.Tx, f *finding, isolated
 			state := states[subject]
 			if redHeads[subject] != "" {
 				project, _, _ := strings.Cut(subject, " ")
-				transitions[health] = branchOperatorOpening{Project: project, Transition: observed.redTransitions[subject], contactSubject: subject}
+				transitions[health] = branchOperatorOpening{Project: project, Transition: observed.redTransitions[subject], FailureSet: observed.redFailureSets[subject], contactSubject: subject}
 			} else if err == nil && state.Green != "" && !f.keep[health] {
 				if err := resolveConfirmedGreenBranch(ctx, tx, health, now); err != nil {
 					return err
