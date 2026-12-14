@@ -617,13 +617,16 @@ func TestRoundGrantRestoresAttentionWhenOccupancyHadFilledLimit(t *testing.T) {
 	pending("lane was reopened, with a limit of 2 total with 1 taken", 2)
 	roundGrant(t, f, 2, "cli", 2, 0, 2, "restore") // exact replay
 	pending("lane was reopened", 2)
-	roundGrant(t, f, 2, "cli", 3, 0, 1, "lower-again")
-	rev := int64(4)
+	roundGrant(t, f, 2, "cli", 3, 0, 2, "unchanged-with-room")
+	pending("lane was reopened", 2)
+
+	roundGrant(t, f, 2, "cli", 4, 0, 1, "lower-again")
+	rev := int64(5)
 	if _, err := f.e.ConfigureRoundControl(ctx, f.scope(t, attemptProject, f.admin, true), "close-occupied", 2, "cli", RoundControlRequest{ExpectedRevision: &rev, Action: "close"}); err != nil {
 		t.Fatal(err)
 	}
 	pending("lane was closed", 4)
-	roundGrant(t, f, 2, "cli", 5, 0, 1, "clear-explicit-closure")
+	roundGrant(t, f, 2, "cli", 6, 0, 1, "clear-explicit-closure")
 	if current := roundRead(t, f, 2, "cli"); current.Closed || current.Maximum != 1 || current.Used != 0 || roundPendingCount(t, f, 2, "cli") != 1 || roundHasCapacity(current, 1) {
 		t.Fatalf("clearing explicit closure incorrectly opened a slot: %+v", current)
 	}
@@ -639,12 +642,16 @@ func TestRoundGrantRestoresAttentionWhenOccupancyHadFilledLimit(t *testing.T) {
 }
 
 func TestRoundGrantRetiresObsoleteAttentionAcrossRecipients(t *testing.T) {
-	for _, changeFollower := range []bool{false, true} {
-		name := "release before silent grant"
-		if changeFollower {
-			name = "replacement goes to latest follower"
-		}
-		t.Run(name, func(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		changeFollower bool
+		maximum        int64
+	}{
+		{"release before silent grant", false, 2},
+		{"release before silent unchanged grant", false, 1},
+		{"replacement goes to latest follower", true, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			f := roundFixture(t)
 			ctx := t.Context()
 			if err := inbox.EnsureSchema(ctx, f.store); err != nil {
@@ -681,20 +688,20 @@ func TestRoundGrantRetiresObsoleteAttentionAcrossRecipients(t *testing.T) {
 			if count(first, 0) != 1 {
 				t.Fatal("expected original stop notice")
 			}
-			if changeFollower {
+			if tc.changeFollower {
 				follow(second)
 			} else if _, err := f.e.Advance(ctx, attemptProject, a.ID, a.Revision, "failed", "local_failure", ""); err != nil {
 				t.Fatal(err)
 			}
-			roundGrant(t, f, 2, "cli", 2, 0, 2, "restore")
+			roundGrant(t, f, 2, "cli", 2, 0, tc.maximum, "restore")
 			if count(first, 0) != 0 || count(first, 1) != 1 {
 				t.Fatal("original stop notice should be retained but inactive")
 			}
-			if n := count(second, 0); changeFollower != (n == 1) {
+			if n := count(second, 0); tc.changeFollower != (n == 1) {
 				t.Fatalf("replacement count for the latest follower: %d", n)
 			}
 			wantTotal := 1
-			if changeFollower {
+			if tc.changeFollower {
 				wantTotal = 2
 			}
 			if n := attemptCount(t, f.store, `SELECT count(*) FROM inbox_attention WHERE pull_number=2 AND lane='cli' AND kind='rounds'`); n != wantTotal {

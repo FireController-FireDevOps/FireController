@@ -29,6 +29,7 @@ func notifyRoundChange(ctx context.Context, tx *sql.Tx, scope core.Scope, pull i
 	}
 	lane := map[string]string{"cli": "CLI", "hosted": "Hosted"}[channel]
 	var body string
+	var stopOnly bool
 	switch {
 	case after.Closed && !before.Closed:
 		body = fmt.Sprintf("PR #%d %s review rounds: the lane was closed. No new %s review will start; reviews already running still finish.", pull, lane, lane)
@@ -44,14 +45,28 @@ func notifyRoundChange(ctx context.Context, tx *sql.Tx, scope core.Scope, pull i
 		// The explicit closure is gone, but an occupied lane still has
 		// no new slot to announce. Only retire the old notice.
 	default:
-		// Occupancy may have fallen since a stop notice was sent. An
-		// increase can now leave both revisions open without a new notice.
-		if !canStart(after.RoundControl) || before.MaximumUnbounded || (!after.MaximumUnbounded && after.Maximum <= before.Maximum) {
+		// A failed attempt may free an existing slot before another
+		// configuration change. Retire a contradicted stop notice without
+		// discarding a still-accurate reopening notice or sending a new one.
+		if !canStart(after.RoundControl) {
 			return nil
 		}
+		stopOnly = true
 	}
 	var available bool
 	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM metadata WHERE key='schema:inbox_attention')`).Scan(&available); err != nil || !available {
+		return err
+	}
+	if stopOnly {
+		// Retained rounds attention does not have a notice subtype. Match
+		// the controller's existing lowered-limit template, not user text
+		// or any other subject; the message itself remains in history.
+		prefix := fmt.Sprintf("PR #%d %s review rounds: the limit was lowered to ", pull, lane)
+		_, err := tx.ExecContext(ctx, `UPDATE inbox_attention AS a SET inactive=1
+			WHERE a.project_id=? AND a.pull_number=? AND a.kind=? AND a.lane=? AND a.inactive=0
+			AND EXISTS (SELECT 1 FROM inbox_messages m WHERE m.project_id=a.project_id AND m.id=a.message_id
+				AND m.origin_kind='controller' AND instr(m.body,?)=1)`,
+			scope.ProjectID, pull, inbox.AttentionRounds, channel, prefix)
 		return err
 	}
 	// Retire the previous subject regardless of who received it. The
