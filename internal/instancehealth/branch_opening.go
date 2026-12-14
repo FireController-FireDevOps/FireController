@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 )
 
 type branchOpening struct {
@@ -46,10 +47,33 @@ func recordBranchOpenings(ctx context.Context, tx *sql.Tx, openings map[string]b
 // One bounded row per subject holds the original transition for an open issue
 // and the same-project operator recipients whose opening actually committed.
 type branchOperatorOpening struct {
-	Issue      string   `json:"issue"`
-	Project    string   `json:"project"`
-	Transition string   `json:"transition"`
-	Delivered  []string `json:"delivered,omitempty"`
+	Issue          string   `json:"issue"`
+	Project        string   `json:"project"`
+	Transition     string   `json:"transition"`
+	Delivered      []string `json:"delivered,omitempty"`
+	ContactCursor  string   `json:"contact_cursor,omitempty"`
+	contactSubject string
+}
+
+func branchContactCursorKey(subject string) string {
+	return "instance_health:branch_contact_notice:" + subject
+}
+
+func branchContactCursor(ctx context.Context, tx *sql.Tx, subject string) (string, error) {
+	var cursor string
+	err := tx.QueryRowContext(ctx, `SELECT CASE WHEN length(value)<=19 THEN value ELSE '' END FROM metadata WHERE key=?`,
+		branchContactCursorKey(subject)).Scan(&cursor)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "0", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	n, err := strconv.ParseInt(cursor, 10, 64)
+	if err != nil || n <= 0 || strconv.FormatInt(n, 10) != cursor {
+		return "", nil
+	}
+	return cursor, nil
 }
 
 func branchOperatorOpeningKey(subject string) string {

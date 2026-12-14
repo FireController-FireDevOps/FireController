@@ -287,3 +287,43 @@ func TestObserveActionsRunAttemptSharedDeadlineAndEmptyQueuedInventory(t *testin
 		}
 	}
 }
+
+func TestObserveActionsRunAttemptPreservesReversedCancelledJobTimestamps(t *testing.T) {
+	for _, conclusion := range []string{"cancelled", "failure", "success"} {
+		t.Run(conclusion, func(t *testing.T) {
+			const start, end = "2026-01-01T00:03:00Z", "2026-01-01T00:02:00Z"
+			var jobReads atomic.Int64
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case actionsRunsPath:
+					_ = json.NewEncoder(w).Encode(actionsEnvelope("workflow_runs", []map[string]any{actionsRunFixture()}, 1))
+				case actionsCurrentPath:
+					_ = json.NewEncoder(w).Encode(actionsRunFixture())
+				case actionsJobsPath:
+					jobReads.Add(1)
+					job := actionsJobFixture(77)
+					job["status"], job["conclusion"] = "completed", conclusion
+					job["started_at"], job["completed_at"] = start, end
+					_ = json.NewEncoder(w).Encode(actionsEnvelope("jobs", []map[string]any{job}, 1))
+				default:
+					http.NotFound(w, r)
+				}
+			}))
+			defer server.Close()
+			github := testGitHub(server, "")
+			got, err := github.ObserveActionsRunAttempt(t.Context(), "owner/repo", 20, 50, 2)
+			if conclusion == "cancelled" {
+				if err != nil || len(got.Jobs) != 1 || got.Jobs[0].Conclusion != conclusion ||
+					got.Jobs[0].StartedAt.Format(time.RFC3339) != start || got.Jobs[0].CompletedAt.Format(time.RFC3339) != end {
+					t.Fatal("cancelled provider facts not preserved", got, err)
+				}
+				_, err = github.CurrentActionsAttempt(t.Context(), "owner/repo", actionsHead, 40)
+				if err == nil || jobReads.Load() != 2 {
+					t.Fatal("non-diagnostic inventory did not reject the reversed job row", err, jobReads.Load())
+				}
+			} else if err == nil || !reflect.DeepEqual(got, ActionsRunObservation{}) {
+				t.Fatal("invalid interval credited", got, err)
+			}
+		})
+	}
+}

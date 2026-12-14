@@ -158,6 +158,24 @@ func TestActionsDiagnosticFreshBindingAndAuthorityRechecked(t *testing.T) {
 		})
 	}
 }
+func TestActionsDiagnosticPreservesOnlySafeProviderLimitReasons(t *testing.T) {
+	for _, tc := range []struct{ code, want string }{
+		{"provider_response_too_large", "provider_response_too_large"},
+		{"provider_inventory_incomplete", "provider_inventory_incomplete"},
+		{"provider_internal_detail", "provider_unavailable"},
+	} {
+		t.Run(tc.code, func(t *testing.T) {
+			err := actionsDiagnosticProviderFailure(&reviewprovider.Error{Code: tc.code, Status: 429, Message: "PRIVATE_PROVIDER_MESSAGE", RetryAfterSeconds: 3600})
+			var failure *core.Error
+			if !errors.As(err, &failure) || failure.Code != "actions_diagnostic_unavailable" || failure.Status != 503 ||
+				!reflect.DeepEqual(failure.Details, map[string]string{"reason": tc.want}) ||
+				strings.Contains(failure.Message, "PRIVATE_PROVIDER_MESSAGE") {
+				t.Fatalf("unexpected provider diagnostic mapping: %#v", failure)
+			}
+		})
+	}
+}
+
 func TestActionsDiagnosticProviderFailureAndForgedFactsRetainNoPartialResult(t *testing.T) {
 	for _, kind := range []string{"failure", "repository", "nil_rows", "future", "identity", "number", "state", "head", "capacity", "stale_result", "event", "forged_age"} {
 		t.Run(kind, func(t *testing.T) {
