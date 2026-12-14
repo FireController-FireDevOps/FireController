@@ -53,6 +53,34 @@ afterEach(() => {
 });
 
 describe('scoped read-only project map API', () => {
+  it('preserves a section editorial position across filtered list, detail and history', async () => {
+    const client = await api();
+    const section: ProjectMapEntry = {
+      ...entry,
+      kind: 'section',
+      where: '',
+      next: '',
+      phases: [],
+      links: [],
+      position: 27,
+    };
+    const compact = { ...summary, kind: 'section' };
+    const fetch = vi
+      .fn()
+      .mockResolvedValueOnce(json({ items: [compact], has_more: false }))
+      .mockResolvedValueOnce(json(section))
+      .mockResolvedValueOnce(json({ ...history, state: section }));
+    vi.stubGlobal('fetch', fetch);
+    try {
+      expect((await client.projectMapEntries({ kind: 'section' })).items).toEqual([compact]);
+      expect(new URL(String(fetch.mock.calls[0][0])).searchParams.get('kind')).toBe('section');
+      expect(await client.projectMapEntry(entry.id)).toEqual(section);
+      expect((await client.projectMapRevision(entry.id, 2)).state).toEqual(section);
+    } finally {
+      client.close();
+    }
+  });
+
   it('makes one exact scoped GET per deliberate page/detail/revision/reference read', async () => {
     const client = await api();
     const paths: string[] = [];
