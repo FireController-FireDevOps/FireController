@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"math"
 	"testing"
 	"time"
 
@@ -366,5 +367,36 @@ func TestLifecycleRetirementIsolatesRetainedIdentityTypesAndRecordingTimes(t *te
 	}
 	if count := attemptCount(t, f.store, "SELECT count(*) FROM review_operation_waits WHERE operation_id=?", regressed); count != 0 {
 		t.Fatal("recording refusal created a wait")
+	}
+}
+
+func TestLifecycleRetirementIsolatesRevisionExhaustion(t *testing.T) {
+	f := supervisorFixture(t)
+	exhausted := f.enqueue(t, attemptProject, "exhausted-revision", "hosted", 2, 1)
+	healthy := f.enqueue(t, attemptProject, "healthy-revision-sibling", "cli", 2, 1)
+	if _, err := f.store.DB().Exec("UPDATE review_operations SET revision=? WHERE id=?", int64(math.MaxInt64), exhausted.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.store.BackgroundWrite(t.Context(), func(ctx context.Context, tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx, "INSERT INTO metadata(key,value) VALUES('synthetic-close-publication','committed')"); err != nil {
+			return err
+		}
+		ids, _, err := f.e.retireLifecycleQueued(ctx, tx, attemptProject, 2, "closed", time.Now().Add(time.Minute).Format(time.RFC3339Nano), "")
+		if err == nil && (len(ids) != 1 || ids[0] != healthy.ID) {
+			t.Errorf("expected only healthy sibling withdrawn, got %v", ids)
+		}
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var published string
+	if err := f.store.DB().QueryRow("SELECT value FROM metadata WHERE key='synthetic-close-publication'").Scan(&published); err != nil || published != "committed" {
+		t.Fatalf("close publication did not commit: %q, %v", published, err)
+	}
+	if got := cliWaitRead(t, f, exhausted.ID); got.State != "queued" || got.Revision != math.MaxInt64 {
+		t.Fatalf("exhausted operation changed: %+v", got)
+	}
+	if got := cliWaitRead(t, f, healthy.ID); got.State != "cancelled" || got.Reason != "target_closed" {
+		t.Fatalf("healthy withdrawal did not commit: %+v", got)
 	}
 }

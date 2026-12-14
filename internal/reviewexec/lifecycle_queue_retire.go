@@ -3,6 +3,7 @@ package reviewexec
 import (
 	"context"
 	"database/sql"
+	"math"
 	"time"
 
 	"github.com/benhook1013/FireController/internal/core"
@@ -81,6 +82,11 @@ func (e *Engine) retireLifecycleCandidates(ctx context.Context, tx *sql.Tx, proj
 				continue
 			}
 			return nil, err
+		}
+		// A retained queued operation with no revision left cannot be
+		// withdrawn. Do not roll back publication or other withdrawals.
+		if o.Revision == math.MaxInt64 {
+			continue
 		}
 		// applyQueuedOperationControl checks retained timing and the detached
 		// baseline before its first write; those refusals are candidate-local.
