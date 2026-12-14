@@ -3,6 +3,7 @@ package jobs_test
 import (
 	"crypto/sha256"
 	"encoding/json"
+	"slices"
 	"testing"
 )
 
@@ -18,7 +19,7 @@ func contextState(t *testing.T, a *testAPI, extraTables ...string) map[string][3
 		if err != nil {
 			t.Fatal(err)
 		}
-		values := [][]any{}
+		values := []string{}
 		for rows.Next() {
 			row := make([]any, len(columns))
 			pointers := make([]any, len(columns))
@@ -28,12 +29,19 @@ func contextState(t *testing.T, a *testAPI, extraTables ...string) map[string][3
 			if err := rows.Scan(pointers...); err != nil {
 				t.Fatal(err)
 			}
-			values = append(values, row)
+			encoded, err := json.Marshal(row)
+			if err != nil {
+				t.Fatal(err)
+			}
+			values = append(values, string(encoded))
 		}
 		if err := rows.Err(); err != nil {
 			t.Fatal(err)
 		}
 		rows.Close()
+		// Compare the row multiset instead of relying on the query planner's
+		// order or assuming every optional table has a rowid.
+		slices.Sort(values)
 		encoded, err := json.Marshal(values)
 		if err != nil {
 			t.Fatal(err)

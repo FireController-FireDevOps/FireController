@@ -11,6 +11,26 @@ import (
 	"github.com/FireController-FireDevOps/FireController/internal/client"
 )
 
+func TestJobStatusReturnsExplicitEmptyProjectionFields(t *testing.T) {
+	a, _, token, _, base := progressFixture(t)
+	before := contextState(t, a)
+	initial := a.call("GET", base+"/status", token, "", nil)
+	progressOK(t, initial, 200)
+	var fields map[string]json.RawMessage
+	decodeResponse(t, initial, &fields)
+	for name, want := range map[string]string{
+		"progress_summary": `""`, "next": `""`, "blocker": `""`,
+		"progress_truncated": "false", "next_truncated": "false", "blocker_truncated": "false", "evidence_count": "0",
+	} {
+		if got := string(fields[name]); got != want {
+			t.Errorf("initial status field %q = %q, want explicit JSON %s", name, got, want)
+		}
+	}
+	if !reflect.DeepEqual(before, contextState(t, a)) {
+		t.Fatal("ordinary status projection changed stored records")
+	}
+}
+
 func TestJobStatusBoundedAuthorizedReadAndConservation(t *testing.T) {
 	a, project, token, worker, base := progressFixture(t)
 	initial := a.call("GET", base+"/status", token, "", nil)
