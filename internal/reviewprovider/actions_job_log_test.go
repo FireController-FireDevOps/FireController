@@ -1,6 +1,7 @@
 package reviewprovider
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"net/http"
@@ -10,6 +11,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 )
 
 func jobLogFixture(lines int, failures map[int]string) string {
@@ -476,5 +478,76 @@ func TestReadActionsJobLogDoesNotFillTailAcrossGap(t *testing.T) {
 	got, err := readJobLogExcerpt(t.Context(), mustURL(t, server.URL))
 	if err != nil || got.ResumeOffset != int64(len("complete head line\n")) || len(got.Tail) != 1 || got.Tail[0].Text != strings.TrimSuffix(suffix, "\n") {
 		t.Fatalf("tail=%+v resume=%d err=%v", got.Tail, got.ResumeOffset, err)
+	}
+}
+
+func TestJobLogTextBoundsRepairedUTF8(t *testing.T) {
+	data := []byte(strings.Repeat("\xffa", JobLogLineBytes/2))
+	got := jobLogText(data)
+	if !utf8.ValidString(got) || !strings.HasSuffix(got, "…") || len(got) > JobLogLineBytes+len("…") {
+		t.Fatalf("valid=%v suffix=%v bytes=%d", utf8.ValidString(got), strings.HasSuffix(got, "…"), len(got))
+	}
+	plain := strings.Repeat("a", JobLogLineBytes)
+	if got := jobLogText([]byte(plain)); got != plain {
+		t.Fatalf("exactly sized ASCII was shortened: %d", len(got))
+	}
+}
+
+func TestReadActionsJobLogRejectsContradictory416ButAcceptsPastEnd(t *testing.T) {
+	for _, total := range []int{0, 12} {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Range", fmt.Sprintf("bytes */%d", total))
+			w.WriteHeader(http.StatusRequestedRangeNotSatisfiable)
+		}))
+		location := mustURL(t, server.URL)
+		_, pageErr := readJobLogPage(t.Context(), location, 0)
+		_, excerptErr := readJobLogExcerpt(t.Context(), location)
+		_, resumeErr := readJobLogExcerptFrom(t.Context(), location, 1)
+		if (pageErr != nil) != (total != 0) || (excerptErr != nil) != (total != 0) || (resumeErr != nil) != (total != 0) {
+			t.Errorf("total=%d page=%v excerpt=%v resume=%v", total, pageErr, excerptErr, resumeErr)
+		}
+		page, err := readJobLogPage(t.Context(), location, 20)
+		if err != nil || page.TotalBytes != int64(total) || page.NextOffset != -1 {
+			t.Errorf("past-end total=%d page=%+v err=%v", total, page, err)
+		}
+		server.Close()
+	}
+}
+
+func TestReadActionsJobLogSuffixDeadlineStillAllowsBoundedHead(t *testing.T) {
+	old := jobLogTailLimit
+	jobLogTailLimit = 60 * time.Millisecond
+	t.Cleanup(func() { jobLogTailLimit = old })
+	const head = "available head line\n"
+	log := head + strings.Repeat("x", jobLogTailBytes)
+	for _, readable := range []bool{true, false} {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if strings.HasPrefix(r.Header.Get("Range"), "bytes=-") {
+				w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", len(head), len(log)-1, len(log)))
+				w.WriteHeader(http.StatusPartialContent)
+				fmt.Fprint(w, "partial suffix")
+				w.(http.Flusher).Flush()
+				<-r.Context().Done()
+				return
+			}
+			if !readable {
+				http.Error(w, "head unavailable", http.StatusServiceUnavailable)
+				return
+			}
+			w.Header().Set("Content-Range", fmt.Sprintf("bytes 0-%d/%d", len(head)-1, len(log)))
+			w.WriteHeader(http.StatusPartialContent)
+			fmt.Fprint(w, head)
+		}))
+		ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+		got, err := readJobLogExcerpt(ctx, mustURL(t, server.URL))
+		cancel()
+		server.Close()
+		if readable {
+			if err != nil || got.ResumeOffset != int64(len(head)) || len(got.Tail) != 1 || got.Tail[0].Text != strings.TrimSuffix(head, "\n") {
+				t.Fatalf("head fallback got=%+v err=%v", got, err)
+			}
+		} else if err == nil {
+			t.Fatal("two failed reads returned success")
+		}
 	}
 }

@@ -80,14 +80,20 @@ func jobLogFailure(line []byte) bool {
 
 func jobLogText(line []byte) string {
 	line = bytes.TrimRight(line, "\r\n")
-	if len(line) > JobLogLineBytes {
+	text := strings.ToValidUTF8(string(line), "�")
+	if len(text) > JobLogLineBytes {
 		cut := JobLogLineBytes
-		for cut > 0 && line[cut]&0xC0 == 0x80 { // keep UTF-8 whole
+		for cut > 0 && text[cut]&0xC0 == 0x80 { // keep UTF-8 whole
 			cut--
 		}
-		return strings.ToValidUTF8(string(line[:cut]), "�") + "…"
+		return text[:cut] + "…"
 	}
-	return strings.ToValidUTF8(string(line), "�")
+	if len(line) > JobLogLineBytes {
+		// Replacement can shrink a long run of malformed bytes. Keep
+		// marking the preview as shortened when the raw line was long.
+		return text + "…"
+	}
+	return text
 }
 
 // ScanActionsJobLog reads all of r once. Memory stays bounded by the context
@@ -328,7 +334,8 @@ func jobLogRange(ctx context.Context, location *url.URL, spec string) (*http.Res
 		return response, 0, response.ContentLength, response.ContentLength, nil
 	case http.StatusPartialContent, http.StatusRequestedRangeNotSatisfiable:
 		start, end, total, ok := contentRange(response.Header.Get("Content-Range"))
-		if ok && (start == end) == (response.StatusCode == http.StatusRequestedRangeNotSatisfiable) {
+		if ok && ((response.StatusCode == http.StatusPartialContent && start < end) ||
+			(response.StatusCode == http.StatusRequestedRangeNotSatisfiable && start == end && validUnsatisfiedJobLogRange(spec, total))) {
 			if response.StatusCode == http.StatusPartialContent {
 				response.Body = &jobLogRangeBody{body: response.Body, remaining: end - start}
 			}
@@ -339,6 +346,26 @@ func jobLogRange(ctx context.Context, location *url.URL, spec string) (*http.Res
 	}
 	response.Body.Close()
 	return nil, 0, 0, 0, statusError(response, false)
+}
+
+// validUnsatisfiedJobLogRange checks only the range forms generated above:
+// a positive suffix can always read a nonempty log; an absolute range can
+// fail as unsatisfiable only if its first byte lies beyond the log.
+func validUnsatisfiedJobLogRange(spec string, total int64) bool {
+	span, ok := strings.CutPrefix(spec, "bytes=")
+	if !ok {
+		return false
+	}
+	first, last, ok := strings.Cut(span, "-")
+	if !ok {
+		return false
+	}
+	if first == "" {
+		length, err := strconv.ParseInt(last, 10, 64)
+		return err == nil && length > 0 && total == 0
+	}
+	start, err := strconv.ParseInt(first, 10, 64)
+	return err == nil && start >= total
 }
 
 // jobLogRangeBody limits scanning to the advertised interval and refuses a
@@ -433,7 +460,7 @@ func readJobLogExcerpt(ctx context.Context, location *url.URL) (ActionsJobLog, e
 	defer cancel()
 	response, start, rangeEnd, total, err := jobLogRange(tailCtx, location, "bytes=-"+strconv.Itoa(jobLogTailBytes))
 	if err != nil {
-		return ActionsJobLog{}, err
+		return readJobLogHeadAfterTailTimeout(ctx, tailCtx, location, err)
 	}
 	if response.StatusCode == http.StatusRequestedRangeNotSatisfiable { // an empty log
 		response.Body.Close()
@@ -445,7 +472,7 @@ func readJobLogExcerpt(ctx context.Context, location *url.URL) (ActionsJobLog, e
 		response.Body.Close()
 		response, start, rangeEnd, total, err = jobLogRange(tailCtx, location, "bytes="+strconv.FormatInt(total-jobLogTailBytes, 10)+"-")
 		if err != nil {
-			return ActionsJobLog{}, err
+			return readJobLogHeadAfterTailTimeout(ctx, tailCtx, location, err)
 		}
 	}
 	if response.StatusCode == http.StatusOK {
@@ -454,7 +481,7 @@ func readJobLogExcerpt(ctx context.Context, location *url.URL) (ActionsJobLog, e
 	tail, tailEnd, err := scanJobLog(response.Body, start, -1, start > 0, response.StatusCode == http.StatusPartialContent && rangeEnd < total, false)
 	response.Body.Close()
 	if err != nil && tail.ScannedBytes == 0 {
-		return ActionsJobLog{}, providerTransportError(tailCtx, err, false)
+		return readJobLogHeadAfterTailTimeout(ctx, tailCtx, location, providerTransportError(tailCtx, err, false))
 	}
 	if response.StatusCode == http.StatusOK {
 		total = max(total, tailEnd)
@@ -510,6 +537,17 @@ func readJobLogExcerpt(ctx context.Context, location *url.URL) (ActionsJobLog, e
 	out.MoreMarks = marks[:min(len(marks), JobLogMaxMarks)]
 	out.excerptMarks = nil
 	return out, nil
+}
+
+// readJobLogHeadAfterTailTimeout uses only the parent request's remaining
+// time. The ordinary resume scanner still enforces the original byte cap.
+func readJobLogHeadAfterTailTimeout(ctx, tailCtx context.Context, location *url.URL, tailErr error) (ActionsJobLog, error) {
+	if tailCtx.Err() == context.DeadlineExceeded && ctx.Err() == nil {
+		if head, err := readJobLogExcerptFrom(ctx, location, 0); err == nil && head.TotalLines > 0 {
+			return head, nil
+		}
+	}
+	return ActionsJobLog{}, tailErr
 }
 
 // readJobLogExcerptFrom continues an excerpt scan from a resume offset to the
