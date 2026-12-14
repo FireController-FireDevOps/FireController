@@ -459,7 +459,7 @@ func TestWatchedBranchConfirmsGreenAttemptEvenWithoutHeadMovement(t *testing.T) 
 	p.workflowConclusion = "success"
 	check(4, "open")                     // Attempt 2 queues on the same SHA during confirmation.
 	p.rerunCompleted, p.red = true, true // Indexed attempt 1 check is still stale.
-	check(6, "resolved")                 // Only the exact passing attempt 2 jobs can clear it.
+	check(7, "resolved")                 // Exact passing jobs and both inventories must agree.
 	if p.rerunJobReads != 1 {
 		t.Fatalf("exact completed rerun job reads=%d, want 1", p.rerunJobReads)
 	}
@@ -595,31 +595,35 @@ func TestWatchedBranchNoticesOnlyExactHeadFailuresAndReportsOverflowOnce(t *test
 }
 
 func TestWatchedBranchConfirmsAttemptsAfterFinalHeadRead(t *testing.T) {
-	f := setup(t)
-	if _, err := f.store.DB().Exec(`INSERT INTO project_watched_branches VALUES(?, '["develop"]',1,'test','2026-01-01T00:00:00Z')`, f.home); err != nil {
-		t.Fatal(err)
-	}
-	p := &branchFixture{head: strings.Repeat("a", 40), red: true}
-	m := instancehealth.New(f.store, instancehealth.Config{BranchCI: func(context.Context, string) instancehealth.BranchCIReader { return p }})
-	check := func(want string) {
-		t.Helper()
-		if err := m.Check(t.Context()); err != nil {
-			t.Fatal(err)
-		}
-		for _, issue := range issues(t, f.store) {
-			if issue.Kind == "branch_ci_failed" && issue.State == want {
-				return
+	for name, offset := range map[string]int{"preliminary head": 2, "final head": 3} {
+		t.Run(name, func(t *testing.T) {
+			f := setup(t)
+			if _, err := f.store.DB().Exec(`INSERT INTO project_watched_branches VALUES(?, '["develop"]',1,'test','2026-01-01T00:00:00Z')`, f.home); err != nil {
+				t.Fatal(err)
 			}
-		}
-		t.Fatalf("expected branch issue %s", want)
+			p := &branchFixture{head: strings.Repeat("a", 40), red: true}
+			m := instancehealth.New(f.store, instancehealth.Config{BranchCI: func(context.Context, string) instancehealth.BranchCIReader { return p }})
+			check := func(want string) {
+				t.Helper()
+				if err := m.Check(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+				for _, issue := range issues(t, f.store) {
+					if issue.Kind == "branch_ci_failed" && issue.State == want {
+						return
+					}
+				}
+				t.Fatalf("expected branch issue %s", want)
+			}
+			check("open")
+			p.red = false
+			p.workflowConclusion = "success"
+			p.queueOnHeadRead = p.readHeads + offset
+			check("open")
+			p.pending = false
+			check("resolved")
+		})
 	}
-	check("open")
-	p.red = false
-	p.workflowConclusion = "success"
-	p.queueOnHeadRead = p.readHeads + 2
-	check("open")
-	p.pending = false
-	check("resolved")
 }
 
 type movingStatusFixture struct {
@@ -638,9 +642,9 @@ func (f *movingStatusFixture) CIResults(ctx context.Context, repo, head string) 
 		return inv, err
 	}
 	switch f.reads {
-	case 1:
+	case 1, 2:
 		inv.Statuses[0].State = "failure"
-	case 3:
+	case 4:
 		inv.Statuses[0].State = "pending"
 		inv.Statuses[0].ID = 2
 	}
@@ -675,10 +679,14 @@ func TestWatchedBranchConfirmsExternalStatusesBeforeRecovery(t *testing.T) {
 				}
 				t.Fatalf("expected branch issue %s", want)
 			}
-			check(1, "open")
+			redReads := 2
+			if fromEmpty {
+				redReads = 1
+			}
+			check(redReads, "open")
 			p.red = false
-			check(3, "open")     // First confirmation sees the change and stops.
-			check(6, "resolved") // Stable recovery reads before and after Actions/source validation.
+			check(redReads+2, "open")     // First confirmation sees the change and stops.
+			check(redReads+5, "resolved") // Stable recovery reads before and after Actions/source validation.
 		})
 	}
 }
