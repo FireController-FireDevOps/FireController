@@ -2615,7 +2615,10 @@ func retainedReviewInventoryError(ctx context.Context, err error) error {
 	}
 	var sqliteError interface{ Code() int }
 	if errors.As(err, &sqliteError) && sqliteError.Code()&255 == sqlite3.SQLITE_FULL {
-		return core.Fail("backup_unavailable", "SQLite ran out of writable storage while checking retained review history.", 500)
+		return &schemaInventoryReadFailure{
+			classification: core.Fail("backup_unavailable", "SQLite ran out of writable storage while checking retained review history.", 500),
+			cause:          err,
+		}
 	}
 	if inbox.IsSnapshotReadUnavailable(err) ||
 		errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) ||

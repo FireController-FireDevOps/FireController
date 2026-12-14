@@ -400,18 +400,33 @@ func lateHostedCreditCoversReplacement(ctx context.Context, q EvidenceQuery, pro
 		return false, err
 	}
 	defer rows.Close()
+	type candidate struct {
+		prior   Operation
+		through string
+	}
+	var candidates []candidate
 	for rows.Next() {
-		prior := Operation{ProjectID: project, PullNumber: pull}
-		var through string
-		if err = rows.Scan(&prior.ID, &prior.UpdatedAt, &through); err != nil {
+		c := candidate{prior: Operation{ProjectID: project, PullNumber: pull}}
+		if err = rows.Scan(&c.prior.ID, &c.prior.UpdatedAt, &c.through); err != nil {
 			return false, err
 		}
-		replacement, err := memo.resolve(ctx, q, prior, epoch, through)
+		candidates = append(candidates, c)
+	}
+	if err = rows.Err(); err != nil {
+		return false, err
+	}
+	// A replacement lookup can need another query on the same handle.
+	// Release the cursor before consulting the memo on a single-connection DB.
+	if err = rows.Close(); err != nil {
+		return false, err
+	}
+	for _, c := range candidates {
+		replacement, err := memo.resolve(ctx, q, c.prior, epoch, c.through)
 		if err != nil || replacement == operationID {
 			return replacement == operationID, err
 		}
 	}
-	return false, rows.Err()
+	return false, nil
 }
 
 // A native alias found after external settlement can still finalize its own
