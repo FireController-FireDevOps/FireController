@@ -102,6 +102,10 @@ func ValidateSnapshot(ctx context.Context, tx *sql.Tx) error {
 		if repositoryID != r.RepositoryID {
 			return storageError()
 		}
+		// A running collection has committed at least one claim after enqueue.
+		if r.State == "running" && r.Revision < 2 {
+			return storageError()
+		}
 		if r.State == "queued" || r.State == "running" {
 			pending++
 			projectPending[project]++
