@@ -257,9 +257,10 @@ func (c *Client) HistoryPages(ctx context.Context, id string, limit int, cursor 
 	return v, nil
 }
 
-// Give a capped capture enough time to transfer at about 1 MiB/s while
-// retaining the ordinary header limit and the caller's earlier deadline.
-const historyCaptureRequestTimeout = 10 * time.Second
+// Preserve the capture setup ceiling and reserve up to another ten seconds
+// for its capped body. An earlier caller deadline still bounds both phases.
+const historyCaptureSetupTimeout = 10 * time.Second
+const historyCaptureBodyTimeout = 10 * time.Second
 
 func (c *Client) HistoryCapture(ctx context.Context, id, pageID string) (HistoryCapture, error) {
 	if ValidateHistoryCollectionID(id) != nil || ValidateHistoryPageID(pageID) != nil {
@@ -287,7 +288,7 @@ func (c *Client) HistoryCapture(ctx context.Context, id, pageID string) (History
 		}
 		return nil
 	}
-	if err := c.requestWithTimeout(ctx, http.MethodGet, c.projectPath("history", "collections", id, "pages", pageID), nil, true, "", nil, http.StatusOK, false, &v, (8<<20)+16384, decode, nil, historyCaptureRequestTimeout); err != nil {
+	if err := c.requestWithTimeout(ctx, http.MethodGet, c.projectPath("history", "collections", id, "pages", pageID), nil, true, "", nil, http.StatusOK, false, &v, (8<<20)+16384, decode, nil, historyCaptureSetupTimeout, historyCaptureBodyTimeout); err != nil {
 		return HistoryCapture{}, err
 	}
 	if !c.validHistoryCapture(v) {

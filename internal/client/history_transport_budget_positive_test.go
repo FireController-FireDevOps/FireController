@@ -165,7 +165,8 @@ func TestHistoryCaptureCompletesAfterOrdinaryRequestBudget(t *testing.T) {
 			base: base, token: token,
 			identity: profile.Context{InstanceID: "instance-one", ProjectID: "project-one", WorkerID: "worker-one"},
 		}
-		wantBudget := 10 * time.Second
+		wantBudget := 20 * time.Second
+		headerDelay := 4 * time.Second
 		c.http = &http.Client{Timeout: requestTimeout, Transport: identityBootstrapTransport(func(r *http.Request) (*http.Response, error) {
 			if r.Method != http.MethodGet || r.URL.Path != "/api/v1/projects/project-one/history/collections/"+id+"/pages/"+page ||
 				r.Header.Get("Authorization") != "Bearer "+token || r.Header.Get("X-FC-Worker") != "worker-one" || r.Header.Get("Prefer") != "" {
@@ -175,13 +176,19 @@ func TestHistoryCaptureCompletesAfterOrdinaryRequestBudget(t *testing.T) {
 			if !ok || time.Until(deadline) != wantBudget {
 				t.Errorf("capture request budget = %s, want %s", time.Until(deadline), wantBudget)
 			}
+			select {
+			case <-r.Context().Done():
+				return nil, r.Context().Err()
+			case <-time.After(headerDelay):
+			}
 			return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(&pacedHistoryCaptureBody{ctx: r.Context(), body: bytes.NewReader(body)})}, nil
 		})}
 		start := time.Now()
 		got, err := c.HistoryCapture(t.Context(), id, page)
-		if err != nil || !bytes.Equal(got.Facts, facts) || time.Since(start) <= requestTimeout {
+		if err != nil || !bytes.Equal(got.Facts, facts) || time.Since(start) <= historyCaptureSetupTimeout {
 			t.Fatalf("capture did not complete past ordinary timeout: count=%d elapsed=%s err=%v", got.Count, time.Since(start), err)
 		}
+		headerDelay = time.Second
 		wantBudget = 9 * time.Second
 		ctx, cancel := context.WithTimeout(t.Context(), wantBudget)
 		defer cancel()

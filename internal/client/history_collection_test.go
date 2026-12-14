@@ -364,9 +364,14 @@ func TestHistoryCollectionClientCaptureBoundsAndUntrustedFacts(t *testing.T) {
 			historyError(t, err, "invalid_response", false)
 		})
 	}
+	empty := collectionCapture()
+	empty.Count = 0
+	empty.Facts = json.RawMessage(`[]`)
+	pullWithoutNext := pull
+	pullWithoutNext.Next = nil
 	for _, body := range []string{
-		strings.Replace(mustHistoryJSON(t, collectionCapture()), `"count":1`, `"count":null`, 1),
-		strings.TrimSuffix(mustHistoryJSON(t, collectionCapture()), "}") + `,"next":{"resource":"pull","page":1}}`,
+		strings.Replace(mustHistoryJSON(t, empty), `"count":0`, `"count":null`, 1),
+		strings.TrimSuffix(mustHistoryJSON(t, pullWithoutNext), "}") + `,"next":{"resource":"reviews","page":1}}`,
 	} {
 		c := historyClient(t, func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", "application/json")
@@ -506,7 +511,7 @@ func TestHistoryCollectionClientCancellationAndAcceptedErrors(t *testing.T) {
 	var failure *client.Error
 	errors.As(err, &failure)
 	details, _ := failure.Details.(map[string]any)
-	if details["operation_id"] != collectionID || !strings.Contains(failure.Action, "original selection and idempotency key") {
+	if details["operation_id"] != collectionID || !strings.Contains(failure.Action, "original selection, idempotency key, and binding") {
 		t.Fatal("accepted collection recovery lost its operation identity or exact-key advice")
 	}
 	_, err = c.HistoryCollection(t.Context(), collectionID, 2)

@@ -421,8 +421,8 @@ func (c *Client) requestBoundedOptions(ctx context.Context, method string, segme
 	return c.requestWithTimeout(ctx, method, segments, query, scoped, key, body, expectedStatus, mutation, dst, maxBytes, decode, wait, requestTimeout)
 }
 
-func (c *Client) requestWithTimeout(ctx context.Context, method string, segments []string, query url.Values, scoped bool, key string, body []byte, expectedStatus int, mutation bool, dst any, maxBytes int, decode func([]byte, any) error, wait *sourceWaitOptions, timeout time.Duration) error {
-	return c.requestWithCapabilities(ctx, method, segments, query, scoped, key, body, expectedStatus, mutation, dst, maxBytes, decode, wait, timeout, false)
+func (c *Client) requestWithTimeout(ctx context.Context, method string, segments []string, query url.Values, scoped bool, key string, body []byte, expectedStatus int, mutation bool, dst any, maxBytes int, decode func([]byte, any) error, wait *sourceWaitOptions, timeout time.Duration, bodyBudgets ...time.Duration) error {
+	return c.requestWithCapabilities(ctx, method, segments, query, scoped, key, body, expectedStatus, mutation, dst, maxBytes, decode, wait, timeout, false, bodyBudgets...)
 }
 
 func appendRequestSegments(u url.URL, segments []string) url.URL {
@@ -435,7 +435,7 @@ func appendRequestSegments(u url.URL, segments []string) url.URL {
 	return u
 }
 
-func (c *Client) requestWithCapabilities(ctx context.Context, method string, segments []string, query url.Values, scoped bool, key string, body []byte, expectedStatus int, mutation bool, dst any, maxBytes int, decode func([]byte, any) error, wait *sourceWaitOptions, timeout time.Duration, ciAssessmentFacts bool) error {
+func (c *Client) requestWithCapabilities(ctx context.Context, method string, segments []string, query url.Values, scoped bool, key string, body []byte, expectedStatus int, mutation bool, dst any, maxBytes int, decode func([]byte, any) error, wait *sourceWaitOptions, timeout time.Duration, ciAssessmentFacts bool, bodyBudgets ...time.Duration) error {
 	operation := requestOperation(method, segments)
 	if err := ctx.Err(); err != nil {
 		if mutation {
@@ -458,8 +458,22 @@ func (c *Client) requestWithCapabilities(ctx context.Context, method string, seg
 		}
 		timeout = wait.requestBudget()
 	}
-	ctx, cancel := context.WithTimeout(ctx, timeout)
+	total := timeout
+	var bodyBudget time.Duration
+	if len(bodyBudgets) != 0 {
+		bodyBudget = bodyBudgets[0]
+		total += bodyBudget
+	}
+	ctx, cancel := context.WithTimeout(ctx, total)
 	defer cancel()
+	var stopPhase context.CancelCauseFunc
+	var setupTimer *time.Timer
+	if bodyBudget > 0 {
+		ctx, stopPhase = context.WithCancelCause(ctx)
+		defer stopPhase(nil)
+		setupTimer = time.AfterFunc(timeout, func() { stopPhase(context.DeadlineExceeded) })
+		defer setupTimer.Stop()
+	}
 	r, err := http.NewRequestWithContext(ctx, method, u.String(), strings.NewReader(string(body)))
 	if err != nil {
 		return validation()
@@ -511,7 +525,7 @@ func (c *Client) requestWithCapabilities(ctx context.Context, method string, seg
 	httpClient := c.http
 	if wait != nil || timeout > requestTimeout {
 		ownedClient := *c.http
-		ownedClient.Timeout = timeout
+		ownedClient.Timeout = total
 		if wait != nil && timeout > requestTimeout {
 			ownedTransport := c.transport.Clone()
 			ownedTransport.ResponseHeaderTimeout = timeout
@@ -521,6 +535,15 @@ func (c *Client) requestWithCapabilities(ctx context.Context, method string, seg
 		httpClient = &ownedClient
 	}
 	response, err := httpClient.Do(r)
+	if setupTimer != nil && !setupTimer.Stop() {
+		if response != nil && response.Body != nil {
+			response.Body.Close()
+		}
+		if cause := context.Cause(ctx); cause != nil {
+			return contextError(cause)
+		}
+		return contextError(context.DeadlineExceeded)
+	}
 	if err != nil {
 		if cause := requestContextError(ctx, err); cause != nil {
 			if mutation {
@@ -537,6 +560,11 @@ func (c *Client) requestWithCapabilities(ctx context.Context, method string, seg
 		return fail("connection_failed", "The service connection failed.", "Check the configured service address and transport.", 0)
 	}
 	defer response.Body.Close()
+	var bodyTimer *time.Timer
+	if stopPhase != nil {
+		bodyTimer = time.AfterFunc(bodyBudget, func() { stopPhase(context.DeadlineExceeded) })
+		defer bodyTimer.Stop()
+	}
 	if wait != nil && wait.queuedCause != nil {
 		*wait.queuedCause = ""
 		if response.Header.Get("X-FC-Review-Queued") == "cli_quota_wait" {
@@ -568,6 +596,12 @@ func (c *Client) requestWithCapabilities(ctx context.Context, method string, seg
 		responseLimit = 64 << 10
 	}
 	data, err := io.ReadAll(io.LimitReader(response.Body, int64(responseLimit)+1))
+	if bodyTimer != nil && !bodyTimer.Stop() {
+		if cause := context.Cause(ctx); cause != nil {
+			return contextError(cause)
+		}
+		return contextError(context.DeadlineExceeded)
+	}
 	if err != nil {
 		if cause := requestContextError(ctx, err); cause != nil {
 			if mutation {
@@ -605,7 +639,7 @@ func (c *Client) requestWithCapabilities(ctx context.Context, method string, seg
 				}
 				if historyPost && refusal.OutcomeUnknown {
 					if details, ok := refusal.Details.(map[string]any); ok && details["operation_id"] != nil {
-						refusal.Action = "After restoring access, read the accepted History collection in details.operation_id. To recover the enqueue receipt, retry only the original selection and idempotency key."
+						refusal.Action = "After restoring access, read the accepted History collection in details.operation_id. To recover the enqueue receipt, retry only with the original selection, idempotency key, and binding (instance, project, worker, and principal)."
 					}
 				}
 				return refusal
