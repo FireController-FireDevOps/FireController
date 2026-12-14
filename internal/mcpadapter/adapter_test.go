@@ -228,6 +228,7 @@ func TestDiscoveryAndLocalContextAcrossSDKProtocolVersions(t *testing.T) {
 			}
 			expected["note_create"], expected["note_update"], expected["note_read"], expected["note_list"], expected["note_history"], expected["note_revision_read"] = true, true, true, true, true, true
 			expected["worker_pause_read"], expected["worker_pause_replace"], expected["worker_pause_history"] = true, true, true
+			expected["worker_wake_location_read"], expected["worker_wake_location_claim"], expected["worker_wake_location_clear"] = true, true, true
 			expected["job_primary_read"], expected["job_primary_replace"], expected["job_primary_history"] = true, true, true
 			expected["job_progress_history"], expected["job_checklist_read"], expected["job_checklist_replace"], expected["job_checklist_history"] = true, true, true, true
 			expected["review_round_adoption_preview"] = true
@@ -285,6 +286,7 @@ func TestDiscoveryAndLocalContextAcrossSDKProtocolVersions(t *testing.T) {
 			writes["job_primary_replace"] = true
 			writes["map_entry_create"], writes["map_entry_replace"], writes["job_workstream_replace"] = true, true, true
 			writes["worker_pause_replace"] = true
+			writes["worker_wake_location_claim"], writes["worker_wake_location_clear"] = true, true
 			writes["review_hosted_release"] = true
 			writes["history_collection_enqueue"], writes["history_collection_resume"], writes["history_collection_cancel"] = true, true, true
 			writes["note_create"], writes["note_update"] = true, true
