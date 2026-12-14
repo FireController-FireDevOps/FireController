@@ -29,12 +29,12 @@ func TestRetainedHostedReplyAndPrunedSuffixInventory(t *testing.T) {
 	for _, statement := range []string{
 		"CREATE TABLE review_operations(id TEXT PRIMARY KEY,channel TEXT,project_id TEXT,pull_number INTEGER,head_sha TEXT,capability_fingerprint TEXT)",
 		"CREATE TABLE review_execution_attempts(id TEXT PRIMARY KEY,operation_id TEXT,project_id TEXT,state TEXT)",
-		"CREATE TABLE review_hosted_reply_waits(operation_id TEXT, project_id TEXT, attempt_id TEXT, pull_number INTEGER, head_sha TEXT, capability_fingerprint TEXT, next_check_at TEXT, deadline_at TEXT, updated_at TEXT)",
+		"CREATE TABLE review_hosted_reply_waits(operation_id TEXT, project_id TEXT, attempt_id TEXT, pull_number INTEGER, head_sha TEXT, capability_fingerprint TEXT, generation INTEGER, next_check_at TEXT, deadline_at TEXT, updated_at TEXT)",
 		"CREATE TABLE review_hosted_observations(attempt_id TEXT,position INTEGER,PRIMARY KEY(attempt_id,position))",
 		"CREATE TABLE review_hosted_observation_prunes(attempt_id TEXT,pruned_through INTEGER,pruned_at TEXT)",
 		"INSERT INTO review_operations VALUES('operation','hosted','project',23,'head','capability')",
 		"INSERT INTO review_execution_attempts VALUES('attempt','operation','project','held')",
-		"INSERT INTO review_hosted_reply_waits VALUES('operation','project','attempt',23,'head','capability','2026-01-01T00:02:00.123456789Z','2026-01-01T00:10:00Z','2026-01-01T00:00:00Z')",
+		"INSERT INTO review_hosted_reply_waits VALUES('operation','project','attempt',23,'head','capability',0,'2026-01-01T00:02:00.123456789Z','2026-01-01T00:10:00Z','2026-01-01T00:00:00Z')",
 		"INSERT INTO review_hosted_observations VALUES('attempt',2),('attempt',3)",
 		"INSERT INTO review_hosted_observation_prunes VALUES('attempt',1,'2026-01-08T00:00:00Z')",
 	} {
@@ -44,6 +44,12 @@ func TestRetainedHostedReplyAndPrunedSuffixInventory(t *testing.T) {
 	}
 	if err := validateHostedReplyWaits(ctx, db); err != nil {
 		t.Fatalf("ordinary retained wait: %v", err)
+	}
+	if _, err := db.ExecContext(ctx, "UPDATE review_hosted_reply_waits SET generation=?", reviewexec.MaxRetainedHostedReplyWaitGeneration); err != nil {
+		t.Fatal(err)
+	}
+	if err := validateHostedReplyWaits(ctx, db); err != nil {
+		t.Fatalf("terminal generation remains admissible: %v", err)
 	}
 	if err := prunedHostedObservations(ctx, db); err != nil {
 		t.Fatalf("ordinary pruned journal suffix: %v", err)

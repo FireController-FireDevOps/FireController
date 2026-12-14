@@ -23,9 +23,10 @@ import (
 // generation cap bounds a replacement chain. An ended chain retains its
 // specific result locally; it does not itself publish a notice.
 const (
-	HostedReplyWaitReason      = "hosted_allowance_reply_pending"
-	hostedReplyWaitWindow      = 2 * time.Hour
-	hostedReplyWaitGenerations = 3
+	HostedReplyWaitReason = "hosted_allowance_reply_pending"
+	hostedReplyWaitWindow = 2 * time.Hour
+	// MaxRetainedHostedReplyWaitGeneration includes the terminal adoption.
+	MaxRetainedHostedReplyWaitGeneration = 3
 	// CodeRabbit does not answer a query it dropped, so a silent query is
 	// re-asked once after hostedReplyFirstWait; the re-ask waits longer, then
 	// the lane alerts as a stuck review (Ben, 8 Dec 2026).
@@ -159,7 +160,7 @@ func (e *Engine) adoptHostedReplyWaitsFor(ctx context.Context, tx *sql.Tx, now t
 			state, outcome = "superseded", "capability_changed"
 		} else if newer {
 			state, outcome = "superseded", "newer_request"
-		} else if generation >= hostedReplyWaitGenerations {
+		} else if generation >= MaxRetainedHostedReplyWaitGeneration {
 			state, outcome = "expired", "generation_limit"
 		}
 		deadline := held.Add(window)

@@ -2414,10 +2414,11 @@ func validateHostedReplyWaits(ctx context.Context, db sqlReader) error {
 		COALESCE(o.channel='hosted' AND o.project_id=w.project_id AND o.pull_number=w.pull_number
 			AND o.head_sha=w.head_sha AND o.capability_fingerprint=w.capability_fingerprint
 			AND a.operation_id=w.operation_id AND a.project_id=w.project_id
+			AND typeof(w.generation)='integer' AND w.generation BETWEEN 0 AND ?
 			AND julianday(w.next_check_at) IS NOT NULL AND julianday(w.deadline_at) IS NOT NULL
 			AND julianday(w.updated_at) IS NOT NULL,0)
 		FROM review_hosted_reply_waits w LEFT JOIN review_operations o ON o.id=w.operation_id
-		LEFT JOIN review_execution_attempts a ON a.id=w.attempt_id`)
+		LEFT JOIN review_execution_attempts a ON a.id=w.attempt_id`, reviewexec.MaxRetainedHostedReplyWaitGeneration)
 	if err != nil {
 		return retainedReviewInventoryError(ctx, err)
 	}
