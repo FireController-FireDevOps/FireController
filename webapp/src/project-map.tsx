@@ -41,6 +41,8 @@ function ProjectEditorial({ label }: { label: string }) {
     staleTime: Infinity,
   });
   const entries = query.data?.pages.flatMap(page => page.items) ?? [];
+  // Event refetches replace loaded pages and their cursors together. Even an
+  // already-queued click must not supersede that refresh.
   return <>
     <header className="project-editorial-heading">
       <h2>{label}</h2>
@@ -49,7 +51,7 @@ function ProjectEditorial({ label }: { label: string }) {
     <ReadState error={entries.length ? undefined : query.error} loading={query.isPending} empty={false}>
       {entries.length ? <div className="project-editorial-body">{entries.map(entry => <ProjectEditorialEntry key={entry.id} entry={entry} />)}</div> : <p className="editorial-empty">No Project content has been added yet.</p>}
     </ReadState>
-    {query.hasNextPage && <div className="editorial-more"><button type="button" disabled={query.isFetchingNextPage} onClick={() => { void query.fetchNextPage(); }}>{query.isFetchingNextPage ? 'Loading more…' : 'Load more Project content'}</button></div>}
+    {query.hasNextPage && <div className="editorial-more"><button type="button" disabled={query.fetchStatus !== 'idle'} onClick={() => { void query.fetchNextPage({ cancelRefetch: false }); }}>{query.isFetchingNextPage ? 'Loading more…' : 'Load more Project content'}</button></div>}
     {query.isFetchNextPageError && <p className="notice" role="alert">More Project content could not be loaded. Try again.</p>}
   </>;
 }

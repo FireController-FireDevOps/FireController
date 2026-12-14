@@ -1,8 +1,11 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { InfiniteQueryObserver, QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { MemoryRouter } from 'react-router';
-import { JobWorkstreamPanel, MapEntryContent, MapSummaryRows, MapHistoryRows, MapRevisionContent, WorkstreamReferenceContent } from './project-map';
-import type { ProjectMapEntry } from './types';
+import { JobWorkstreamPanel, MapEntryContent, MapSummaryRows, MapHistoryRows, MapRevisionContent, ProjectMap, WorkstreamReferenceContent } from './project-map';
+import type { Page, ProjectMapEntry } from './types';
+import { refreshProjectMetadata } from './project-metadata';
+import { WorkspaceContext, type Session } from './workspace';
 
 const entry: ProjectMapEntry = { id: 'entry_one', project_id: 'project_one', kind: 'workstream', title: '<script>Literal title</script>', state: 'Deferred', description: 'PRIVATE_DESCRIPTION <img src=x>', where: 'PRIVATE_WHERE', next: 'PRIVATE_NEXT', trigger: '', phases: [{ id: 'proof', name: 'Earlier <phase>', state: 'Earlier <state>', archived: true }], links: [{ label: 'Safe <link>', url: 'https://example.com/path?a=1&b=2' }, { label: 'Unsafe link', url: 'javascript:alert(1)' }], archived: true, revision: 4, created_at: '2026-10-16T00:00:00Z', updated_at: '2026-10-16T01:00:00Z' };
 const home = '/projects/project_one';
@@ -67,4 +70,62 @@ describe('read-only project map components', () => {
     expect(snapshot).toContain('PRIVATE_DESCRIPTION');
     expect(snapshot).toContain('Recorded by principal_one');
   });
+});
+
+it('waits for the Project map event refresh before loading more from the refreshed cursor', async () => {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const controller = new AbortController();
+  const key = ['workspace', 'project_one'];
+  const queryKey = [...key, 'map-editorial'];
+  const page = (id: string, title: string, cursor?: string): Page<ProjectMapEntry> => ({
+    items: [{ ...entry, id, title, kind: 'section', description: '' }], has_more: Boolean(cursor), ...(cursor ? { cursor } : {}),
+  });
+  const stale = [page('first', 'Old first', 'old-second'), page('second', 'Old second', 'old-third')];
+  client.setQueryData(queryKey, { pages: stale, pageParams: [undefined, 'old-second'] });
+  let first!: (value: Page<ProjectMapEntry>) => void;
+  const firstPage = new Promise<Page<ProjectMapEntry>>(resolve => { first = resolve; });
+  const projectMapEditorial = vi.fn(({ cursor }: { cursor?: string }) => {
+    if (!cursor) return firstPage;
+    if (cursor === 'new-second') return Promise.resolve(page('second', 'Fresh second', 'new-third'));
+    if (cursor === 'new-third') return Promise.resolve(page('third', 'Third section'));
+    throw new Error('pagination used a stale cursor');
+  });
+  const session = { api: { projectMapEditorial }, controller } as unknown as Session;
+  const render = () => renderToStaticMarkup(<QueryClientProvider client={client}>
+    <WorkspaceContext.Provider value={{ session, key, home, ready: true, fail: vi.fn(), selectWorker: vi.fn() }}>
+      <MemoryRouter><ProjectMap /></MemoryRouter>
+    </WorkspaceContext.Provider>
+  </QueryClientProvider>);
+  // Use a real infinite-query observer to model the mounted UI's active
+  // query while static rendering reads its current states.
+  const observer = new InfiniteQueryObserver(client, {
+    queryKey, staleTime: Infinity, initialPageParam: undefined as string | undefined,
+    queryFn: ({ pageParam }) => projectMapEditorial(pageParam ? { cursor: pageParam } : {}),
+    getNextPageParam: result => result.has_more ? result.cursor : undefined,
+  });
+  const unsubscribe = observer.subscribe(() => {});
+  const disabled = /<button[^>]+disabled=""[^>]*>Load more Project content<\/button>/u;
+  try {
+    expect(render()).toContain('Load more Project content');
+    expect(render()).not.toMatch(disabled);
+    const refresh = refreshProjectMetadata(client, key, {
+      items: [{ event_type: 'map.entry_updated', resource_id: 'first', revision: 2, event_cursor: 'event-cursor' }],
+      event_cursor: 'event-cursor', has_more: false,
+    }, controller.signal);
+    await vi.waitFor(() => expect(projectMapEditorial).toHaveBeenCalledTimes(1));
+    expect(render()).toMatch(disabled);
+    first(page('first', 'Fresh first', 'new-second'));
+    await refresh;
+    const current = render();
+    expect(current).toContain('Fresh first');
+    expect(current).toContain('Fresh second');
+    expect(current).not.toContain('Old first');
+    expect(current).not.toMatch(disabled);
+    await observer.fetchNextPage({ cancelRefetch: false });
+    expect(render()).toContain('Third section');
+    expect(projectMapEditorial.mock.calls.map(([options]) => options.cursor)).toEqual([undefined, 'new-second', 'new-third']);
+  } finally {
+    unsubscribe();
+    client.clear();
+  }
 });
