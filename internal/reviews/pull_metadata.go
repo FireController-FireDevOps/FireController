@@ -46,8 +46,16 @@ type PullDisplayMetadata struct {
 	Diff             *PullDiff     `json:"diff,omitempty"`
 	IsDraft          *bool         `json:"is_draft,omitempty"`
 	MergedAt         string        `json:"merged_at,omitempty"`
+	ClosedAt         string        `json:"closed_at,omitempty"`
 	MergeStateStatus string        `json:"merge_state_status,omitempty"`
 	Branches         *PullBranches `json:"branches,omitempty"`
+}
+
+func (m PullDisplayMetadata) FinishedAt() string {
+	if m.MergedAt != "" {
+		return m.MergedAt
+	}
+	return m.ClosedAt
 }
 
 func (m PullDisplayMetadata) Validate(state string) error {
@@ -75,10 +83,15 @@ func (m PullDisplayMetadata) Validate(state string) error {
 			return validationError("merged_at must be an RFC3339 instant.")
 		}
 	}
+	if m.ClosedAt != "" {
+		if at, err := time.Parse(time.RFC3339Nano, m.ClosedAt); state != "closed" || len(m.ClosedAt) > 64 || err != nil || at.IsZero() {
+			return validationError("closed_at must be an RFC3339 instant for a closed, unmerged pull request.")
+		}
+	}
 	return nil
 }
 func pullMetadata(p PullInput) PullDisplayMetadata {
-	return PullDisplayMetadata{Diff: p.Diff, IsDraft: p.IsDraft, MergedAt: p.MergedAt, MergeStateStatus: p.MergeStateStatus, Branches: p.Branches}
+	return PullDisplayMetadata{Diff: p.Diff, IsDraft: p.IsDraft, MergedAt: p.MergedAt, ClosedAt: p.closedAt, MergeStateStatus: p.MergeStateStatus, Branches: p.Branches}
 }
 
 // ReadPullMetadata rejects malformed, oversized or noncanonical retained metadata.
@@ -121,6 +134,12 @@ func inheritedPullMetadata(body []any, p PullInput) (string, error) {
 	}
 	if p.State != "merged" {
 		m.MergedAt = ""
+	}
+	if p.closedAt != "" {
+		m.ClosedAt = p.closedAt
+	}
+	if p.State != "closed" {
+		m.ClosedAt = ""
 	}
 	if p.Branches != nil {
 		m.Branches = p.Branches

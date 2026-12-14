@@ -418,6 +418,17 @@ func publishSourceMetadataSnapshot(ctx context.Context, tx *sql.Tx, scope core.S
 				pull.CIState = status.CIState
 			}
 		}
+		status, hasStatus := statuses[pull.Number]
+		terminalAt, providerTerminal := providerTimes[pull.Number]
+		repo := status.VerifiedRepository
+		// The browser finish time comes only from an exact repository's
+		// verified source observation, not an import or the observation clock.
+		if providerTerminal && pull.State == "closed" && len(terminalAt) <= 64 &&
+			repo.ID == repositoryID && reviewprovider.ValidGitHubRepositoryFullName(repo.FullName) {
+			if at, parseErr := time.Parse(time.RFC3339Nano, terminalAt); parseErr == nil && !at.IsZero() {
+				pull.closedAt = at.UTC().Format(time.RFC3339Nano)
+			}
+		}
 		if err = validateObservationContent([]PullInput{pull}, nil, true); err != nil {
 			return SourcePublication{}, err
 		}
@@ -430,15 +441,12 @@ func publishSourceMetadataSnapshot(ctx context.Context, tx *sql.Tx, scope core.S
 		if old[2] != pull.HeadSHA {
 			body[7] = int64(0)
 		}
-		status, hasStatus := statuses[pull.Number]
-		terminalAt, providerTerminal := providerTimes[pull.Number]
 		terminal := pull.State == "merged" || pull.State == "closed"
 		legacyNotice := hasStatus && !providerTerminal && old[1] == "open" && terminal
 		if !reflect.DeepEqual(old, body) {
 			reopened := pull.State == "open" && (old[1] == "closed" || old[1] == "merged")
 			changes = append(changes, change{pull.Number, position, body, legacyNotice, reopened})
 		}
-		repo := status.VerifiedRepository
 		if providerTerminal && terminal && len(terminalAt) <= 64 &&
 			repo.ID == repositoryID && reviewprovider.ValidGitHubRepositoryFullName(repo.FullName) {
 			at, err := time.Parse(time.RFC3339Nano, terminalAt)

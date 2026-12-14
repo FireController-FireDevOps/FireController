@@ -22,17 +22,18 @@ type PullInput struct {
 	Diff             *PullDiff     `json:"diff,omitempty"`
 	IsDraft          *bool         `json:"is_draft,omitempty"`
 	MergedAt         string        `json:"merged_at,omitempty"`
-	Number           int64         `json:"number"`
-	Title            string        `json:"title"`
-	State            string        `json:"state"`
-	HeadSHA          string        `json:"head_sha"`
-	BaseRef          string        `json:"base_ref"`
-	BaseSHA          string        `json:"base_sha"`
-	CIState          string        `json:"ci_state"`
-	Mergeability     string        `json:"mergeability"`
-	Complete         bool          `json:"complete"`
-	Runs             []RunInput    `json:"runs"`
-	Attempts         []Attempt     `json:"attempts"`
+	closedAt         string
+	Number           int64      `json:"number"`
+	Title            string     `json:"title"`
+	State            string     `json:"state"`
+	HeadSHA          string     `json:"head_sha"`
+	BaseRef          string     `json:"base_ref"`
+	BaseSHA          string     `json:"base_sha"`
+	CIState          string     `json:"ci_state"`
+	Mergeability     string     `json:"mergeability"`
+	Complete         bool       `json:"complete"`
+	Runs             []RunInput `json:"runs"`
+	Attempts         []Attempt  `json:"attempts"`
 }
 
 type RetiredPull struct {
@@ -190,6 +191,7 @@ type PullSummary struct {
 	Diff           *PullDiff        `json:"diff,omitempty"`
 	IsDraft        *bool            `json:"is_draft,omitempty"`
 	MergedAt       string           `json:"merged_at,omitempty"`
+	ClosedAt       string           `json:"closed_at,omitempty"`
 	Number         int64            `json:"number"`
 	Title          string           `json:"title"`
 	State          string           `json:"state"`
