@@ -394,6 +394,17 @@ func installedV7RecoveryHadNoRound(ctx context.Context, q EvidenceQuery, project
 	return witnessed >= policy.Maximum, err
 }
 
+// A missing native completion is legitimate only with the same retained
+// authority at runtime and snapshot validation. Never infer an exemption
+// from the current grant or a missing completion alone.
+func hostedRoundCompletionExempt(ctx context.Context, q EvidenceQuery, project string, pull, epoch int64, operation, evidence string, legacyThrough int64) (bool, error) {
+	covered, err := lateHostedCreditCoversReplacement(ctx, q, project, pull, epoch, operation)
+	if err != nil || covered {
+		return covered, err
+	}
+	return installedV7RecoveryHadNoRound(ctx, q, project, pull, epoch, operation, evidence, legacyThrough)
+}
+
 func validateRoundBindings(ctx context.Context, q EvidenceQuery, legacyThrough int64) error {
 	last := ""
 	for {
@@ -443,18 +454,12 @@ func validateRoundBindings(ctx context.Context, q EvidenceQuery, legacyThrough i
 					return roundUnavailable()
 				}
 			} else if errors.Is(err, sql.ErrNoRows) && b.channel == "hosted" {
-				covered, err := lateHostedCreditCoversReplacement(ctx, q, b.project, b.pull, b.epoch, b.id)
+				exempt, err := hostedRoundCompletionExempt(ctx, q, b.project, b.pull, b.epoch, b.id, expected, legacyThrough)
 				if err != nil {
 					return err
 				}
-				if !covered {
-					uncredited, err := installedV7RecoveryHadNoRound(ctx, q, b.project, b.pull, b.epoch, b.id, expected, legacyThrough)
-					if err != nil {
-						return err
-					}
-					if !uncredited {
-						return roundUnavailable()
-					}
+				if !exempt {
+					return roundUnavailable()
 				}
 			} else if err != nil || actual != expected || ordinal <= original.Used {
 				if err != nil {

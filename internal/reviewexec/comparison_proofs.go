@@ -114,6 +114,11 @@ func deriveComparisonProofWithOccupancy(ctx context.Context, q EvidenceQuery, pr
 		return proof, adjudicationStorageError()
 	}
 	if partial && !usablePartialCapture(evidence.Capture) {
+		// A structurally valid diagnostic capture need not be adequate for
+		// finalization. It cannot occupy a slot, or earn proof or credit.
+		if occupied != nil {
+			return proof, nil
+		}
 		return proof, adjudicationStorageError()
 	}
 	ready, err := coverageProof(ctx, q, evidence, state, operation.Channel, partial)

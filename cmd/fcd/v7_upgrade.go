@@ -19,6 +19,7 @@ import (
 
 	"github.com/benhook1013/FireController/internal/backup"
 	"github.com/benhook1013/FireController/internal/core"
+	"github.com/benhook1013/FireController/internal/inbox"
 	"github.com/benhook1013/FireController/internal/instancehealth"
 )
 
@@ -264,10 +265,8 @@ func validateV7HostedReservations(ctx context.Context, tx *sql.Tx) error {
 // The destination writer uses the report workflow. Keep the installed columns
 // but refuse a source whose question workflow would require a newer writer.
 func validateV7InboxReports(ctx context.Context, tx *sql.Tx) error {
-	var questions bool
-	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(
-		SELECT 1 FROM inbox_messages WHERE kind<>'report' OR question_state<>'' OR close_reason<>''
-	)`).Scan(&questions); err != nil {
+	questions, err := inbox.HasNonReportMessages(ctx, tx)
+	if err != nil {
 		return core.NormalizeStorageError(err)
 	}
 	if questions {

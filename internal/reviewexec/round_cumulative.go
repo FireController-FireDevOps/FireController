@@ -175,10 +175,11 @@ func roundUnfinalizedOccupancy(ctx context.Context, tx *sql.Tx, c roundRecord, e
 				if _, err := deriveComparisonProofWithOccupancy(ctx, q, c.ProjectID, id, &occupied); err != nil {
 					return 0, err
 				}
-				if !occupied {
+				if occupied {
+					count++
+				} else if state != "partial" {
 					return 0, roundUnavailable()
 				}
-				count++
 				after = id
 			}
 			if len(ids) < 64 {

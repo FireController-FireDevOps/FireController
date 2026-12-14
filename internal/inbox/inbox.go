@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"math"
 	"net/http"
 	"strconv"
 	"strings"
@@ -664,6 +665,9 @@ func (h *handler) transition(w http.ResponseWriter, r *http.Request, ack bool) {
 		if (ack && acknowledged) || (!ack && seen) {
 			return receipt{ID: id, ConversationID: conversationID, Outcome: "unchanged"}, nil
 		}
+		if revision == math.MaxInt64 {
+			return nil, core.Fail("storage_unavailable", "Stored message receipt cannot advance.", 500)
+		}
 		acknowledged = acknowledged || ack
 		if _, err := tx.ExecContext(ctx, "UPDATE inbox_recipient_state SET seen=1,acknowledged=?,revision=revision+1 WHERE project_id=? AND message_id=? AND worker_id=?", acknowledged, scope.ProjectID, id, recipientWorker); err != nil {
 			return nil, err
@@ -839,7 +843,20 @@ func validStoredReceiptRevision(ctx context.Context, q queryer, project, id, ori
 	if err != nil || baseline < 2 || revision < baseline {
 		return false, err
 	}
-	return validReceiptRevision(origin, true, seen, acknowledged, revision-baseline+1), nil
+	return forwardedReceiptHasRoom(seen, acknowledged, revision) &&
+		validReceiptRevision(origin, true, seen, acknowledged, revision-baseline+1), nil
+}
+
+// An unread delivery must have room for seen then ACK, although ACK may
+// skip seen. Terminal receipts require no additional absolute revision.
+func forwardedReceiptHasRoom(seen, acknowledged bool, revision int64) bool {
+	if acknowledged {
+		return true
+	}
+	if seen {
+		return revision < math.MaxInt64
+	}
+	return revision <= math.MaxInt64-2
 }
 
 // Delivery is an explicit project read, independent of the reading worker. A
