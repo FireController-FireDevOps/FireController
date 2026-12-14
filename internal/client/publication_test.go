@@ -273,3 +273,34 @@ func TestPublicationClientCancellationDistinguishesReadAndAcceptedMutation(t *te
 		})
 	}
 }
+
+func TestPublicationClientReadsRetainedSizingPreference(t *testing.T) {
+	in := publicationInput(t)
+	in.Manifest.Presentation.SuggestedMaxPRFiles = 25
+	retained, err := publicsitemodel.NormalizeRetainedManifest(in.Manifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v1/instance" {
+			handshake(w)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		if err := json.NewEncoder(w).Encode(client.PublicationConfiguration{
+			Revision: 1,
+			Enabled:  true,
+			Manifest: &retained,
+		}); err != nil {
+			t.Error(err)
+		}
+	}))
+	defer srv.Close()
+	c := newClient(t, srv)
+	defer c.Close()
+	got, err := c.Publication(t.Context())
+	if err != nil || got.Revision != 1 || !got.Enabled || got.Manifest == nil ||
+		!reflect.DeepEqual(*got.Manifest, retained) {
+		t.Fatalf("retained publication config changed or failed: %#v, %v", got, err)
+	}
+}
