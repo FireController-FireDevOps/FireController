@@ -31,19 +31,27 @@ ACTIONLINT ?= $(GO) run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
 
 # Heavy local gates queue behind one machine-wide lock; see tools/ci/README.md#machine-lock.
 MACHINE_LOCK := python3 tools/ci/machine_lock.py run --
+# Recursive Make recipes are executed to preview substeps even under -n.
+# In that mode run the submake alone; do not acquire a machine lock.
+CHECK_MACHINE_LOCK = $(if $(findstring n,$(filter-out --%,$(firstword $(MAKEFLAGS)))),,$(MACHINE_LOCK))
 
 check:
-	$(MACHINE_LOCK) $(MAKE) check-steps
-
-check-steps: workflow-check ci-selection-check browser-check browser-snapshot fmt-check test docs-check
+	$(CHECK_MACHINE_LOCK) $(MAKE) check-steps
 
 # Lighter local gate before a deploy, run once on the integrated tree: race on the
 # packages changed since RACE_BASE except their slow tests, every other test without
 # race. Results are cached between local reruns. CI runs the full race suite fresh.
 check-predeploy:
-	$(MACHINE_LOCK) $(MAKE) check-predeploy-steps
+	$(CHECK_MACHINE_LOCK) $(MAKE) check-predeploy-steps
 
 check-predeploy-steps: workflow-check ci-selection-check browser-check fmt-check test-predeploy docs-check
+
+CHECK_STEPS := workflow-check ci-selection-check browser-check browser-snapshot fmt-check test docs-check
+# The locked child owns this graph; explicit parent goals must not repeat it.
+ifneq ($(filter check,$(MAKECMDGOALS)),)
+check-steps $(CHECK_STEPS) test-race test-budgets vet: check
+else
+check-steps: $(CHECK_STEPS)
 
 # actionlint v1.7.12 lacks GitHub concurrency.queue (upstream #657).
 # CI selection validates workflow supersession and the publication lock; every other lint error remains fatal.
@@ -68,22 +76,6 @@ test: test-race
 test-race:
 	$(GO_TESTS) run --race --jobs $(GO_TEST_JOBS) --shards $(GO_TEST_SHARDS) --shard $(GO_TEST_SHARD) --packages '$(GO_TEST_PACKAGES)' --run '$(GO_TEST_RUN)' --skip '$(ORDINARY_BUDGET_TESTS)' $(if $(GO_TEST_LOGS),--keep-logs '$(GO_TEST_LOGS)')
 
-test-predeploy:
-	$(GO_TESTS) run --no-race --cache --jobs $(GO_TEST_JOBS) --packages '$(GO_TEST_PACKAGES)' --retry-failed --predeploy-base '$(RACE_BASE)' --slow-seconds $(PREDEPLOY_SLOW_SECONDS) --skip '$(ORDINARY_BUDGET_TESTS)'
-	$(GO_TESTS) run --race --cache --jobs $(GO_TEST_JOBS) --packages '$(GO_TEST_PACKAGES)' --retry-failed --predeploy-base '$(RACE_BASE)' --slow-seconds $(PREDEPLOY_SLOW_SECONDS) --skip '$(ORDINARY_BUDGET_TESTS)'
-	$(MAKE) test-budgets
-	$(MAKE) vet
-
-# Quick check while developing: plain, cached tests of the packages changed since RACE_BASE,
-# plus the PR row snapshot when webapp/ changed (committed or not).
-test-changed:
-	$(GO_TESTS) run --no-race --cache --jobs $(GO_TEST_JOBS) --packages '$(GO_TEST_PACKAGES)' --retry-failed --changed-since '$(RACE_BASE)' --skip '$(ORDINARY_BUDGET_TESTS)'
-	@if [ -n "$$(git diff --name-only '$(RACE_BASE)' -- webapp; git ls-files --others --exclude-standard -- webapp)" ]; then $(MAKE) browser-snapshot; fi
-
-# Loopback-only tagged provider/publication fixtures are absent from ordinary race discovery.
-test-cohort-integration:
-	$(GO) test -v -race -tags=cohortintegration -count=1 -p=2 -timeout=5m -run '^($(COHORT_INTEGRATION_TESTS))$$' ./internal/reviewexec
-
 test-budgets:
 	@packages="$$( $(GO) list $(GO_TEST_PACKAGES) )" || exit $$?; \
 	for package in $$packages; do \
@@ -106,30 +98,48 @@ test-budgets:
 vet:
 	$(GO) vet $(GO_TEST_PACKAGES)
 
+docs-check:
+	npm run docs:check
+
+browser-check:
+	$(GO) test -count=1 ./tools/browsertypes
+	npm --prefix webapp run check
+
+# Deterministic PR queue row snapshot (webapp/snapshot/). Not part of check-predeploy,
+# so it never holds up a deploy. UPDATE=1 rewrites the snapshot after an intended change.
+browser-snapshot:
+	npm --prefix webapp run snapshot -- $(if $(UPDATE),-u)
+
+endif
+
+test-predeploy:
+	$(GO_TESTS) run --no-race --cache --jobs $(GO_TEST_JOBS) --packages '$(GO_TEST_PACKAGES)' --retry-failed --predeploy-base '$(RACE_BASE)' --slow-seconds $(PREDEPLOY_SLOW_SECONDS) --skip '$(ORDINARY_BUDGET_TESTS)'
+	$(GO_TESTS) run --race --cache --jobs $(GO_TEST_JOBS) --packages '$(GO_TEST_PACKAGES)' --retry-failed --predeploy-base '$(RACE_BASE)' --slow-seconds $(PREDEPLOY_SLOW_SECONDS) --skip '$(ORDINARY_BUDGET_TESTS)'
+	$(MAKE) test-budgets
+	$(MAKE) vet
+
+# Quick check while developing: plain, cached tests of the packages changed since RACE_BASE,
+# plus the PR row snapshot when webapp/ changed (committed or not).
+test-changed:
+	$(GO_TESTS) run --no-race --cache --jobs $(GO_TEST_JOBS) --packages '$(GO_TEST_PACKAGES)' --retry-failed --changed-since '$(RACE_BASE)' --skip '$(ORDINARY_BUDGET_TESTS)'
+	@if [ -n "$$(git diff --name-only '$(RACE_BASE)' -- webapp; git ls-files --others --exclude-standard -- webapp)" ]; then $(MAKE) browser-snapshot; fi
+
+# Loopback-only tagged provider/publication fixtures are absent from ordinary race discovery.
+test-cohort-integration:
+	$(GO) test -v -race -tags=cohortintegration -count=1 -p=2 -timeout=5m -run '^($(COHORT_INTEGRATION_TESTS))$$' ./internal/reviewexec
+
 build: browser-build
 	CGO_ENABLED=0 $(GO) build -trimpath -o bin/fc ./cmd/fc
 	CGO_ENABLED=0 $(GO) build -trimpath -o bin/fcd ./cmd/fcd
 	CGO_ENABLED=0 $(GO) build -trimpath -o bin/fcmcp ./cmd/fcmcp
-
-docs-check:
-	npm run docs:check
 
 # Regenerate webapp/src/generated/api-types.ts from the Go response structs.
 # go test ./tools/browsertypes fails while the committed output is stale.
 browser-types:
 	$(GO) run ./tools/browsertypes
 
-browser-check:
-	$(GO) test -count=1 ./tools/browsertypes
-	npm --prefix webapp run check
-
 browser-build:
 	npm --prefix webapp run build
-
-# Deterministic PR queue row snapshot (webapp/snapshot/). Not part of check-predeploy,
-# so it never holds up a deploy. UPDATE=1 rewrites the snapshot after an intended change.
-browser-snapshot:
-	npm --prefix webapp run snapshot -- $(if $(UPDATE),-u)
 
 # Explicit opt-in: actual packaged operator commands and rclone over loopback S3.
 # The default fixture is disposable; FC_TEST_S3_ENDPOINT can select local MinIO.
