@@ -289,6 +289,39 @@ func TestPublicContentRejectsInvalidEligibleFactsWithoutInventingUnknowns(t *tes
 	}
 }
 
+func TestPublicAppearanceWireContainsExactlyPublicFields(t *testing.T) {
+	manifest, err := NormalizeManifest(approvedManifest())
+	if err != nil {
+		t.Fatal(err)
+	}
+	manifestWire, err := json.Marshal(manifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name string
+		raw  []byte
+	}{{"normalized manifest", manifestWire}, {"published content", encodedContent(t, manifest, nil)}} {
+		t.Run(tc.name, func(t *testing.T) {
+			var wire struct {
+				Presentation map[string]json.RawMessage `json:"presentation"`
+			}
+			if err := json.Unmarshal(tc.raw, &wire); err != nil {
+				t.Fatal(err)
+			}
+			want := []string{"name", "brand_name", "tagline", "headings", "theme"}
+			if len(wire.Presentation) != len(want) {
+				t.Fatalf("public appearance has %d fields; want %d", len(wire.Presentation), len(want))
+			}
+			for _, field := range want {
+				if _, ok := wire.Presentation[field]; !ok {
+					t.Errorf("missing public appearance field %q", field)
+				}
+			}
+		})
+	}
+}
+
 func TestPublicManifestRejectsPrivateReviewGroups(t *testing.T) {
 	m := approvedManifest()
 	m.Presentation.ReviewGroups = []presentationmodel.ReviewGroup{{Title: "Private operations", PullNumbers: []int64{7}}}
