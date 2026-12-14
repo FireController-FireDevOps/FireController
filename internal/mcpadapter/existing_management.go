@@ -265,17 +265,31 @@ func managementHash(value string) bool {
 	return true
 }
 func existingManagementBudget(a *existingManagementArgs) time.Duration {
-	if a != nil && a.input.WaitSeconds > 0 {
-		return min(client.HistoryCollectionBudget(a.input.WaitSeconds)+10*time.Second, (maxToolWaitSeconds+5)*time.Second)
+	if a == nil {
+		return 15 * time.Second
+	}
+	const bootstrap = 10 * time.Second
+	cap := (maxToolWaitSeconds + 5) * time.Second
+	switch a.name {
+	case "history_collection_capture_read":
+		return client.HistoryCaptureCommandBudget()
+	case "history_collection_enqueue":
+		if a.input.WaitSeconds > 0 {
+			return min(client.HistoryCollectionEnqueueBudget(a.input.WaitSeconds)+bootstrap, cap)
+		}
+	case "history_collection_read":
+		if a.input.WaitSeconds > 0 {
+			return min(client.HistoryCollectionBudget(a.input.WaitSeconds)+bootstrap, cap)
+		}
 	}
 	return 15 * time.Second
 }
 
-// The tool deadline includes profile and client establishment. Fit either
-// History call into what remains, leaving room for its retained response.
-func existingHistoryWaitSeconds(ctx context.Context, seconds int) int {
+// The tool deadline includes profile and client establishment. Fit each
+// History wait after reserving that operation's native transport headroom.
+func existingHistoryWaitSeconds(ctx context.Context, seconds int, headroom time.Duration) int {
 	if deadline, ok := ctx.Deadline(); ok && seconds > 0 {
-		fit := int(max(0, time.Until(deadline)-5*time.Second) / time.Second)
+		fit := int(max(0, time.Until(deadline)-headroom) / time.Second)
 		return min(seconds, fit)
 	}
 	return seconds
@@ -308,9 +322,9 @@ func executeExistingManagement(ctx context.Context, c *client.Client, a *existin
 	case "review_transfer_apply":
 		return c.ApplyReviewTransfer(ctx, in.IdempotencyKey, in.PreviewSHA256, in.Document)
 	case "history_collection_enqueue":
-		return c.CollectHistory(ctx, in.IdempotencyKey, client.HistorySelection{PullNumbers: in.PullNumbers}, existingHistoryWaitSeconds(ctx, in.WaitSeconds))
+		return c.CollectHistory(ctx, in.IdempotencyKey, client.HistorySelection{PullNumbers: in.PullNumbers}, existingHistoryWaitSeconds(ctx, in.WaitSeconds, client.HistoryCollectionEnqueueBudget(0)))
 	case "history_collection_read":
-		return c.HistoryCollection(ctx, in.CollectionID, existingHistoryWaitSeconds(ctx, in.WaitSeconds))
+		return c.HistoryCollection(ctx, in.CollectionID, existingHistoryWaitSeconds(ctx, in.WaitSeconds, client.HistoryCollectionBudget(0)))
 	case "history_collection_resume", "history_collection_cancel":
 		return c.ChangeHistoryCollection(ctx, in.CollectionID, strings.TrimPrefix(a.name, "history_collection_"), in.IdempotencyKey, *in.ExpectedRevision)
 	case "history_collection_pages":

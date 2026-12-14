@@ -61,6 +61,8 @@ func (e *Engine) pagesHTTP(w http.ResponseWriter, r *http.Request) {
 // Allow the capture read and bounded body transfer to share both of the
 // client's ten-second phases. The caller's earlier context still applies.
 const captureWriteBudget = 20 * time.Second
+// Keep large capture transfers below the eight-reader pool's capacity.
+const maxConcurrentCaptureResponses = 4
 
 func (e *Engine) captureHTTP(w http.ResponseWriter, r *http.Request) {
 	scope, err := e.store.RetainedProjectReadScope(r, "write")
@@ -70,6 +72,15 @@ func (e *Engine) captureHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if _, err := core.QueryKeys(r, "validation_failed"); err != nil {
 		core.WriteError(w, err)
+		return
+	}
+	// Hold capacity through encoding and writing, after the DB reader returns.
+	select {
+	case e.captureHTTPActive <- struct{}{}:
+		defer func() { <-e.captureHTTPActive }()
+	default:
+		w.Header().Set("Retry-After", "1")
+		core.WriteError(w, core.Fail("capture_busy", "History capture transfers are busy. Retry shortly.", http.StatusServiceUnavailable))
 		return
 	}
 	if err := http.NewResponseController(w).SetWriteDeadline(time.Now().Add(captureWriteBudget)); err != nil && !errors.Is(err, http.ErrNotSupported) {

@@ -42,19 +42,20 @@ type Receipt struct {
 }
 
 type Engine struct {
-	store        *core.Store
-	provider     Provider
-	fingerprint  string
-	start        sync.Mutex
-	running      bool
-	stepMu       sync.Mutex
-	activeSteps  map[stepIdentity]context.CancelFunc
-	wake         chan struct{}
-	waitMu       sync.Mutex
-	waiters      map[string]map[*waiter]struct{}
-	waitCount    int
-	principals   map[string]int
-	waitLifetime context.Context
+	store             *core.Store
+	provider          Provider
+	fingerprint       string
+	start             sync.Mutex
+	running           bool
+	stepMu            sync.Mutex
+	activeSteps       map[stepIdentity]context.CancelFunc
+	wake              chan struct{}
+	captureHTTPActive chan struct{}
+	waitMu            sync.Mutex
+	waiters           map[string]map[*waiter]struct{}
+	waitCount         int
+	principals        map[string]int
+	waitLifetime      context.Context
 	// Optional in-process observation of a refused worker write attempt.
 	onWriteContention func(string)
 }
@@ -75,7 +76,7 @@ func New(store *core.Store, provider Provider, fingerprint string, options ...En
 	if store == nil || provider != nil && !digestPattern.MatchString(fingerprint) || provider == nil && fingerprint != "" {
 		return nil, core.Fail("configuration_invalid", "The history reader configuration is invalid.", 500)
 	}
-	e := &Engine{store: store, provider: provider, fingerprint: fingerprint, wake: make(chan struct{}, 1), waiters: make(map[string]map[*waiter]struct{}), principals: make(map[string]int)}
+	e := &Engine{store: store, provider: provider, fingerprint: fingerprint, wake: make(chan struct{}, 1), captureHTTPActive: make(chan struct{}, maxConcurrentCaptureResponses), waiters: make(map[string]map[*waiter]struct{}), principals: make(map[string]int)}
 	for _, option := range options {
 		if option == nil {
 			return nil, core.Fail("configuration_invalid", "The history reader configuration is invalid.", 500)

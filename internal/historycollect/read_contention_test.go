@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/benhook1013/FireController/internal/core"
+	"github.com/benhook1013/FireController/internal/reviewprovider"
 )
 
 func TestCollectionQuietWaitSurvivesReadAdmission(t *testing.T) {
@@ -153,13 +154,18 @@ func testCollectionWaitAdmission(t *testing.T, duration time.Duration, wantFinal
 }
 
 func TestCollectionTerminalReadFinishingAfterObservationUsesFreshRead(t *testing.T) {
-	f := newCollectionStoreFixture(t)
-	project, worker := f.project(t, "selected/repository")
-	scope := f.scope(t, project, worker, f.admin)
-	e := f.engine(t)
-	receipt := f.enqueue(t, scope, "ordinary-terminal", Selection{[]int64{47}})
-	if _, err := e.Change(t.Context(), scope, receipt.ID, "cancel-ordinary-terminal", "cancel", receipt.Revision); err != nil {
-		t.Fatal(err)
+	f, e, scope, receipt := collectionWorkerSetup(t, Selection{[]int64{47}})
+	collectionAdvance(t, e)
+	f.provider.after = func(c stepCall) error {
+		if c.resource == "reviews" {
+			return &reviewprovider.Error{Code: "provider_rate_limited", Status: 429, RetryAfterSeconds: 12}
+		}
+		return nil
+	}
+	collectionAdvance(t, e)
+	paused := collectionWorkerRead(t, e, scope, receipt.ID)
+	if paused.State != "paused" || paused.Reason != "rate_limited" {
+		t.Fatalf("ordinary provider pause was not retained: %+v", paused)
 	}
 	db := f.store.DB()
 	db.SetMaxOpenConns(1)
@@ -195,6 +201,12 @@ func TestCollectionTerminalReadFinishingAfterObservationUsesFreshRead(t *testing
 					return err
 				}
 				reads = append(reads, deadline.IsZero())
+				if !deadline.IsZero() {
+					// The first snapshot is already read and its connection
+					// released. Change the real operation through its normal API.
+					_, err := e.Change(ctx, scope, receipt.ID, "cancel-after-observation", "cancel", paused.Revision)
+					return err
+				}
 				return nil
 			}, clock)
 		done <- lateReadResult{got, expired, err, reads}
@@ -218,7 +230,7 @@ func TestCollectionTerminalReadFinishingAfterObservationUsesFreshRead(t *testing
 	}
 	select {
 	case got := <-done:
-		if got.err != nil || !got.expired || got.operation.ID != receipt.ID || got.operation.State != "canceled" ||
+		if got.err != nil || !got.expired || got.operation.ID != receipt.ID || got.operation.State != "canceled" || got.operation.Revision != paused.Revision+1 ||
 			len(got.reads) != 2 || got.reads[0] || !got.reads[1] {
 			t.Fatalf("late terminal read bypassed the fresh authorized read: %+v", got)
 		}

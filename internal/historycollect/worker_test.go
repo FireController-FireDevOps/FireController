@@ -645,14 +645,35 @@ func TestCollectionWorkerWriterContentionRetainsCapturedPageWithoutRefetch(t *te
 	}
 }
 
-func TestCollectionWorkerRunRetriesTransientClaimContention(t *testing.T) {
+func TestCollectionWorkerCompletesValidCollectionAfterClaimContention(t *testing.T) {
 	f, e, scope, r := collectionWorkerSetup(t, Selection{[]int64{47}})
-	completed := collectionDrain(t, e, scope, r.ID)
-	if completed.State != "completed" {
-		t.Fatal("fixture did not complete its initial pass")
+	queued := collectionWorkerRead(t, e, scope, r.ID)
+	if queued.State != "queued" || queued.PageCount != 0 {
+		t.Fatalf("expected a new queued collection: %+v", queued)
 	}
-	firstPassCalls := len(f.provider.calls)
-	retry := observeCollectionWrite(t, e, "claim")
+
+	// Hold a real independent SQLite writer before claiming the valid queued
+	// collection. Do not write or reseed any collection or capture state.
+	lock, err := f.store.DB().BeginTx(t.Context(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Rollback()
+	if _, err := lock.Exec("UPDATE workers SET name=name WHERE project_id=? AND id=?", scope.ProjectID, scope.WorkerID); err != nil {
+		t.Fatal(err)
+	}
+	worked, claimErr := e.advance(t.Context())
+	collectionStoreCode(t, claimErr, "overloaded")
+	if worked || len(f.provider.calls) != 0 {
+		t.Fatal("a contended claim acquired provider work")
+	}
+	if err := lock.Rollback(); err != nil {
+		t.Fatal(err)
+	}
+	unchanged := collectionWorkerRead(t, e, scope, r.ID)
+	if !reflect.DeepEqual(unchanged, queued) {
+		t.Fatalf("claim changed the retained operation: %+v, want %+v", unchanged, queued)
+	}
 
 	ctx, cancel := context.WithCancel(t.Context())
 	done, err := e.Run(ctx)
@@ -660,76 +681,37 @@ func TestCollectionWorkerRunRetriesTransientClaimContention(t *testing.T) {
 		cancel()
 		t.Fatal(err)
 	}
-	defer func() {
+	join := sync.OnceFunc(func() {
 		cancel()
 		collectionJoin(t, done)
-	}()
-
-	// Requeue the retained operation in a real SQLite transaction while holding
-	// the writer lock. The worker is already running and idle; signal it before
-	// commit so its claim sees actual SQLITE_BUSY rather than an injected error.
-	var lock *sql.Tx
-	lockDeadline := time.Now().Add(3 * time.Second)
-	for time.Now().Before(lockDeadline) {
-		lock, err = f.store.DB().BeginTx(ctx, nil)
-		if err == nil {
-			var result sql.Result
-			result, err = lock.ExecContext(ctx, `UPDATE history_collections SET state='queued',revision=revision+1,reason='',position_json='{"pull_index":0,"resource":"pull","page":1}',pass_number=pass_number+1,updated_at=? WHERE project_id=? AND id=? AND state='completed' AND revision=?`, stamp(), scope.ProjectID, r.ID, completed.Revision)
-			if err == nil {
-				if changed, rowsErr := result.RowsAffected(); rowsErr != nil || changed != 1 {
-					_ = lock.Rollback()
-					t.Fatalf("fixture requeue changed %d rows: %v", changed, rowsErr)
-				}
-				break
-			}
-			_ = lock.Rollback()
-			lock = nil
-		}
-		var coded interface{ Code() int }
-		if !errors.As(err, &coded) || coded.Code()&255 != 5 && coded.Code()&255 != 6 {
-			t.Fatalf("could not acquire a real SQLite writer lock for claim proof: %v", err)
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
-	if lock == nil {
-		t.Fatal("could not acquire a real SQLite writer lock for claim proof")
-	}
-	defer lock.Rollback()
-	if err := core.AppendEvent(ctx, lock, scope, "history.collection_changed", r.ID, completed.Revision+1, struct{}{}); err != nil {
-		t.Fatal(err)
-	}
-	e.signal()
-	select {
-	case workerErr := <-done:
-		t.Fatalf("worker exited on transient claim contention: %v", workerErr)
-	case <-retry:
-	case <-time.After(3 * time.Second):
-		t.Fatal("worker did not attempt a contended claim")
-	}
-	if err := lock.Commit(); err != nil {
-		t.Fatal(err)
-	}
-
+	})
+	defer join()
 	deadline := time.After(3 * time.Second)
 	for {
 		current := collectionWorkerRead(t, e, scope, r.ID)
-		if current.State == "completed" && current.PageCount == completed.PageCount*2 {
+		if current.State == "completed" {
+			if current.PageCount != 7 || current.PassNumber != 4 {
+				t.Fatalf("fresh operation did not complete once: %+v", current)
+			}
 			break
 		}
 		select {
 		case <-deadline:
-			t.Fatalf("worker did not retry the contended claim: %+v", current)
+			t.Fatalf("worker did not finish the queued operation: %+v", current)
 		case <-time.After(time.Millisecond):
 		}
 	}
-	current := collectionWorkerRead(t, e, scope, r.ID)
-	if current.PageCount != completed.PageCount*2 || current.PassNumber <= completed.PassNumber {
-		t.Fatalf("retried pass did not preserve and extend captured pages: %+v", current)
+	join()
+	if len(f.provider.calls) != 14 {
+		t.Fatalf("seven selected pages should each use exactly two provider reads: %+v", f.provider.calls)
 	}
-	cancel()
-	collectionJoin(t, done)
-	if len(f.provider.calls) != firstPassCalls*2 {
-		t.Fatalf("retried claim changed provider-call count: first=%d total=%d", firstPassCalls, len(f.provider.calls))
+	tx, err := f.store.DB().BeginTx(t.Context(), &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	if err := ValidateSnapshot(t.Context(), tx); err != nil {
+		t.Fatalf("completed collection did not validate: %v", err)
 	}
 }
 
