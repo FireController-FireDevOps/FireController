@@ -25,71 +25,8 @@ func ValidateSchemaMigrationTimeout(timeout time.Duration) error {
 }
 
 // EnsureSchema initializes an absent domain at its current version, one.
-// Current startup uses only the single-group form. The old multi-group form
-// stays available to its legacy unit tests until the separate helper cleanup.
-func (s *Store) EnsureSchema(ctx context.Context, domain string, statements ...[]string) error {
-	if len(statements) != 1 {
-		return s.EnsureSchemaWithBackfill(ctx, domain, statements, nil)
-	}
-	return s.EnsureSchemaVersion(ctx, domain, 1, statements[0], nil)
-}
-
-// EnsureSchemaWithBackfill applies the same exclusive startup migrations as
-// EnsureSchema, then runs backfill on that connection before committing. The
-// callback runs only when at least one migration is required and shares the
-// migration deadline and atomic rollback, including schema version metadata.
-// Work must honor the context and use bounded batches, with no filesystem, network or
-// provider calls, and must not commit or roll back the connection itself.
-func (s *Store) EnsureSchemaWithBackfill(ctx context.Context, domain string, migrations [][]string, backfill func(context.Context, *sql.Conn) error) error {
-	return s.EnsureSchemaWithCompatibility(ctx, domain, migrations, nil, backfill)
-}
-
-// EnsureSchemaWithCompatibility runs a repository-owned predecessor check before
-// pending migrations, inside the same exclusive transaction and deadline. The
-// callback receives the retained numeric version and may repair only recognized
-// historical layouts. It must not change version metadata, commit, roll back,
-// or perform external I/O. It also runs for current versions to reject ambiguous
-// layouts rather than silently treating their version stamp as sufficient proof.
-func (s *Store) EnsureSchemaWithCompatibility(ctx context.Context, domain string, migrations [][]string, compatibility func(context.Context, *sql.Conn, int) error, backfill func(context.Context, *sql.Conn) error) error {
-	if domain == "" || len(migrations) == 0 {
-		return Fail("schema_invalid", "A domain schema requires an identity and migrations.", 500)
-	}
-	return s.withSchemaTransaction(ctx, func(ctx context.Context, conn *sql.Conn, checkTransaction func() error) error {
-		key := "schema:" + domain
-		version, err := readDomainSchemaVersion(ctx, conn, key, len(migrations))
-		if err != nil {
-			return err
-		}
-		if compatibility != nil {
-			if err = mutationDeadlineError(ctx, time.Now()); err != nil {
-				return storageError(err)
-			}
-			if err = compatibility(ctx, conn, version); err != nil {
-				return NormalizeStorageError(err)
-			}
-		}
-		if err = checkTransaction(); err != nil {
-			return err
-		}
-		needsBackfill := version < len(migrations)
-		for _, migration := range migrations[version:] {
-			for _, statement := range migration {
-				if _, err = conn.ExecContext(ctx, statement); err != nil {
-					return storageError(err)
-				}
-			}
-			version++
-			if _, err = conn.ExecContext(ctx, "INSERT INTO metadata(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", key, strconv.Itoa(version)); err != nil {
-				return storageError(err)
-			}
-		}
-		if needsBackfill && backfill != nil {
-			if err = backfill(ctx, conn); err != nil {
-				return NormalizeStorageError(err)
-			}
-		}
-		return nil
-	})
+func (s *Store) EnsureSchema(ctx context.Context, domain string, statements []string) error {
+	return s.EnsureSchemaVersion(ctx, domain, 1, statements, nil)
 }
 
 // EnsureSchemaVersion installs an absent domain directly at the current stamp.
