@@ -554,3 +554,48 @@ func TestWatchedBranchConfirmsAttemptsAfterFinalHeadRead(t *testing.T) {
 	p.pending = false
 	check("resolved")
 }
+
+type movingStatusFixture struct {
+	branchFixture
+	reads int
+}
+
+func (f *movingStatusFixture) CIResults(ctx context.Context, repo, head string) (reviewprovider.CIResultInventory, error) {
+	inv, err := f.branchFixture.CIResults(ctx, repo, head)
+	f.reads++
+	switch f.reads {
+	case 1:
+		inv.Statuses[0].State = "failure"
+	case 3:
+		inv.Statuses[0].State = "pending"
+		inv.Statuses[0].ID = 2
+	}
+	return inv, err
+}
+
+func TestWatchedBranchConfirmsExternalStatusesBeforeRecovery(t *testing.T) {
+	f := setup(t)
+	if _, err := f.store.DB().Exec(`INSERT INTO project_watched_branches VALUES(?, '["develop"]',1,'test','2026-01-01T00:00:00Z')`, f.home); err != nil {
+		t.Fatal(err)
+	}
+	p := &movingStatusFixture{branchFixture: branchFixture{head: strings.Repeat("a", 40), statusOnly: true}}
+	m := instancehealth.New(f.store, instancehealth.Config{BranchCI: func(context.Context, string) instancehealth.BranchCIReader { return p }})
+	check := func(reads int, want string) {
+		t.Helper()
+		if err := m.Check(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if p.reads != reads {
+			t.Fatalf("status inventories=%d want=%d", p.reads, reads)
+		}
+		for _, issue := range issues(t, f.store) {
+			if issue.Kind == "branch_ci_failed" && issue.State == want {
+				return
+			}
+		}
+		t.Fatalf("expected branch issue %s", want)
+	}
+	check(1, "open")
+	check(3, "open")
+	check(5, "resolved")
+}

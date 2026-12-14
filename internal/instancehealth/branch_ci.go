@@ -89,6 +89,31 @@ func confirmGreenBranchAttempts(ctx context.Context, reader BranchCIReader, repo
 	return bound && maps.EqualFunc(selectedBranchAttempts(used), selectedBranchAttempts(current), sameBranchAttempt)
 }
 
+// External commit statuses can move independently of Actions attempts and
+// the branch SHA. Reconfirm the selected statuses used as green evidence.
+func confirmGreenBranchStatuses(ctx context.Context, reader BranchCIReader, repository, head string, used []reviewprovider.CICommitStatus) bool {
+	if len(used) == 0 {
+		return true
+	}
+	current, err := reader.CIResults(ctx, repository, head)
+	if err != nil || current.HeadSHA != head || !strings.EqualFold(current.Repository, repository) {
+		return false
+	}
+	latest := func(statuses []reviewprovider.CICommitStatus) map[string]reviewprovider.CICommitStatus {
+		selected := make(map[string]reviewprovider.CICommitStatus)
+		for _, status := range statuses {
+			prior, ok := selected[status.Context]
+			if !ok || status.UpdatedAt.After(prior.UpdatedAt) || status.UpdatedAt.Equal(prior.UpdatedAt) && status.ID > prior.ID {
+				selected[status.Context] = status
+			}
+		}
+		return selected
+	}
+	return maps.EqualFunc(latest(used), latest(current.Statuses), func(a, b reviewprovider.CICommitStatus) bool {
+		return a.ID == b.ID && a.State == b.State && a.UpdatedAt.Equal(b.UpdatedAt)
+	})
+}
+
 type branchAttemptKey struct{ workflow, fallbackSuite int64 }
 
 func selectedBranchAttempts(runs map[int64]reviewprovider.ActionsHeadRun) map[branchAttemptKey]reviewprovider.ActionsHeadRun {
@@ -616,7 +641,8 @@ func (m *Monitor) branchCI(ctx context.Context) finding {
 		}
 		// Confirm after rechecking head and repository: a rerun may have queued during either read.
 		if len(v.failed) == 0 && !v.pending && v.passed &&
-			!confirmGreenBranchAttempts(ctx, reader, w.Repository, w.RepositoryID, head, branch, workflows) {
+			(!confirmGreenBranchAttempts(ctx, reader, w.Repository, w.RepositoryID, head, branch, workflows) ||
+				!confirmGreenBranchStatuses(ctx, reader, w.Repository, head, inv.Statuses)) {
 			v.pending = true
 		}
 		state := branchStateForRepository(states[subject], w.RepositoryID)
@@ -836,7 +862,8 @@ func persistBranchSubject(ctx context.Context, tx *sql.Tx, subject string, upser
 	failed := observed.redFailures[subject]
 	// Overflow retains the previous set but deserves one bounded contact notice
 	// while the incomplete evidence prevents recording the newly verified facts.
-	overflow := states[subject].Overflow && !branchStateForRepository(before, states[subject].RepositoryID).Overflow
+	prior := branchStateForRepository(before, states[subject].RepositoryID)
+	overflow := states[subject].Overflow && !prior.Overflow
 	if sameBranchFailures(before, states[subject]) && !overflow {
 		return nil
 	}
@@ -859,7 +886,9 @@ func persistBranchSubject(ctx context.Context, tx *sql.Tx, subject string, upser
 	if err != nil {
 		return branchContactError{err}
 	}
-	if !overflow && issue.ID != "" && receipt.Issue == issue.ID && receipt.Project == project &&
+	// An opening receipt can cover a retry of the first contact transition,
+	// never a later red-to-red occurrence of the same head and failure set.
+	if len(prior.Failed) == 0 && !prior.Overflow && !overflow && issue.ID != "" && receipt.Issue == issue.ID && receipt.Project == project &&
 		receipt.Transition == branchFailureTransition(states[subject], redHeads[subject]) &&
 		slices.Contains(receipt.Delivered, worker) {
 		return nil
@@ -878,7 +907,7 @@ func persistBranchSubject(ctx context.Context, tx *sql.Tx, subject string, upser
 	if err != nil {
 		return branchContactError{err}
 	}
-	if id != "" && issue.ID == "" {
+	if id != "" && issue.NotifiedAt == "" {
 		openings[health] = branchOpening{project, worker}
 	}
 	return nil

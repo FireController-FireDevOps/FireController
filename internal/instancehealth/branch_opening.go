@@ -34,8 +34,9 @@ func recordBranchOpenings(ctx context.Context, tx *sql.Tx, openings map[string]b
 			return err
 		}
 		if _, err := tx.ExecContext(ctx, `INSERT INTO metadata(key,value) VALUES(?,?)
- ON CONFLICT(key) DO UPDATE SET value=excluded.value`,
-			branchOpeningKey(subject), branchOpeningValue(issue, opening.project, opening.worker)); err != nil {
+ ON CONFLICT(key) DO UPDATE SET value=excluded.value
+ WHERE substr(metadata.value,1,length(?))<>?`,
+			branchOpeningKey(subject), branchOpeningValue(issue, opening.project, opening.worker), issue+" ", issue+" "); err != nil {
 			return err
 		}
 	}
