@@ -199,20 +199,30 @@ func TestReviewTopologyJournalSeekAcrossPages(t *testing.T) {
 		facts = append(facts, src)
 	}
 	f.observe(t, reviewRequest(0, pulls), "topology-storage-page-fixture")
-	if receipt, err := sourcePublish(f, sourcePins(t, f, numbers...), facts...); err != nil || receipt.Revision != 2 {
-		t.Fatal("ordinary provider-fact publication failed", receipt, err)
+	// The journal must cross its page boundary, but these setup writes do
+	// not require one large transaction. Retain every fact in both generations.
+	const publishBatchSize = 20
+	revision := int64(1)
+	publish := func(label string) {
+		t.Helper()
+		for start := 0; start < len(facts); start += publishBatchSize {
+			end := min(start+publishBatchSize, len(facts))
+			revision++
+			if receipt, err := sourcePublish(f, sourcePins(t, f, numbers[start:end]...), facts[start:end]...); err != nil || receipt.Revision != revision {
+				t.Fatal(label, receipt, err)
+			}
+		}
 	}
+	publish("ordinary provider-fact publication failed")
 	for i := range facts {
 		facts[i].Branches = &PullBranches{701, fmt.Sprintf("restack/pr-%03d", facts[i].Number), "develop"}
 	}
-	if receipt, err := sourcePublish(f, sourcePins(t, f, numbers...), facts...); err != nil || receipt.Revision != 3 {
-		t.Fatal("ordinary branch refresh failed", receipt, err)
-	}
+	publish("ordinary branch refresh failed")
 	if err := EnsureSchema(t.Context(), f.store); err != nil {
 		t.Fatal("current topology failed to reopen", err)
 	}
-	topologyCompareLegacy(t, f, 1, 3)
-	claims := topologyClaimsAt(t, f, 3)
+	topologyCompareLegacy(t, f, 1, revision)
+	claims := topologyClaimsAt(t, f, revision)
 	if len(claims) != 2*count+1 || claims[reviewTopologyKey{"delivery", 0, "develop"}] != (reviewTopologyCounts{int64(count), 0}) {
 		t.Fatal("grouped delivery claim or a late-page head was lost", len(claims))
 	}
