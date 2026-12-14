@@ -406,6 +406,12 @@ func (e *Engine) applyQueuedOperationControl(ctx context.Context, tx *sql.Tx, sc
 	if o.State != "queued" || o.AttemptID != "" {
 		return nil, core.Fail("review_operation_started", "Only an undispatched queued review can be paused, resumed or cancelled; provider work is unchanged.", 409)
 	}
+	// With no admitted attempt, recording time validates only this
+	// operation's timestamps. Refuse malformed timing before any write.
+	at, err := attemptRecordingStamp(ctx, tx, o, nil, e.sampleAttemptTime())
+	if err != nil {
+		return nil, newStoredUnavailable(storedOperationIdentity, "Stored review attempt timing is unavailable.")
+	}
 	if err := rejectMissingRetryWait(ctx, tx, o); err != nil {
 		return nil, err
 	}
@@ -415,10 +421,6 @@ func (e *Engine) applyQueuedOperationControl(ctx context.Context, tx *sql.Tx, sc
 		state = "cancelled"
 	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO review_operation_waits(operation_id,paused) VALUES(?,?) ON CONFLICT(operation_id) DO UPDATE SET paused=excluded.paused`, id, paused); err != nil {
-		return nil, err
-	}
-	at, err := attemptRecordingStamp(ctx, tx, o, nil, e.sampleAttemptTime())
-	if err != nil {
 		return nil, err
 	}
 	reason := terminalReason

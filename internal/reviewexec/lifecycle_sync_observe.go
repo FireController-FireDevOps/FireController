@@ -105,9 +105,11 @@ func (e *Engine) observeLifecycle(ctx context.Context, target lifecycleTarget, s
 	target.due.baseSHA, target.due.baseRef = pull.BaseSHA, pull.BaseRef
 	if target.lane == lifecycleMetadata {
 		var retired []string
+		var retireAfter string
 		err = retrySourceRefreshLocal(ctx, func() error {
 			published = false
 			retired = nil
+			retireAfter = ""
 			return e.store.BackgroundWrite(ctx, func(ctx context.Context, tx *sql.Tx) error {
 				bound, err := e.lifecycleBinding(ctx, tx, target)
 				if err != nil || !bound {
@@ -133,13 +135,14 @@ func (e *Engine) observeLifecycle(ctx context.Context, target lifecycleTarget, s
 				if err != nil || len(publication.InvalidPulls) != 0 {
 					return err
 				}
-				retired, err = e.retireLifecycleQueued(ctx, tx, target.project, target.number, state, readStarted)
+				retired, retireAfter, err = e.retireLifecycleQueued(ctx, tx, target.project, target.number, state, readStarted, target.due.retireAfter)
 				published = err == nil
 				return err
 			})
 		})
 		if err == nil && published {
 			target.due.successAt = s.options.Now()
+			target.due.retireAfter = retireAfter
 			for _, id := range retired {
 				e.notifyOperation(id)
 			}
