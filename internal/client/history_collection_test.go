@@ -545,3 +545,29 @@ func TestHistoryCollectionClientReportsOrdinaryWaitRefusal(t *testing.T) {
 		})
 	}
 }
+
+func TestHistoryCollectionControlRevisionConflictRecommendsCurrentRead(t *testing.T) {
+	for _, action := range []string{"cancel", "resume"} {
+		t.Run(action, func(t *testing.T) {
+			var calls atomic.Int64
+			c := historyClient(t, func(w http.ResponseWriter, r *http.Request) {
+				calls.Add(1)
+				if r.Method != http.MethodPost || r.URL.Path != "/api/v1/projects/project-one/history/collections/"+collectionID+"/"+action {
+					t.Error("stale control unexpectedly caused a follow-up request")
+				}
+				write(w, http.StatusConflict, map[string]any{
+					"error":      map[string]any{"code": "revision_conflict", "message": "Read the current collection.", "details": map[string]any{"current_revision": 7}},
+					"request_id": "request-one",
+				})
+			})
+			_, err := c.ChangeHistoryCollection(t.Context(), collectionID, action, "ordinary-key", 6)
+			var refusal *client.Error
+			if !errors.As(err, &refusal) || refusal.Status != http.StatusConflict || refusal.Code != "revision_conflict" ||
+				refusal.OutcomeUnknown || refusal.RequestID != "request-one" ||
+				refusal.Action != "Read the current state and revision of this collection, then decide whether the action is still appropriate." ||
+				!reflect.DeepEqual(refusal.Details, map[string]any{"current_revision": int64(7)}) || calls.Load() != 1 {
+				t.Fatalf("unexpected stale control result: %+v; calls=%d", refusal, calls.Load())
+			}
+		})
+	}
+}

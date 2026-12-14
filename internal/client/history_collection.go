@@ -3,6 +3,7 @@ package client
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"math"
 	"net/http"
 	"net/url"
@@ -209,6 +210,12 @@ func (c *Client) ChangeHistoryCollection(ctx context.Context, id, action, key st
 	}{expectedRevision})
 	var v HistoryCollectionReceipt
 	if err := c.request(ctx, http.MethodPost, c.projectPath("history", "collections", id, action), nil, true, key, body, http.StatusOK, true, &v); err != nil {
+		var failure *Error
+		if errors.As(err, &failure) && failure.Status == http.StatusConflict && failure.Code == "revision_conflict" && !failure.OutcomeUnknown {
+			hint := *failure
+			hint.Action = "Read the current state and revision of this collection, then decide whether the action is still appropriate."
+			return HistoryCollectionReceipt{}, &hint
+		}
 		return HistoryCollectionReceipt{}, err
 	}
 	want := "canceled"
