@@ -83,7 +83,7 @@ func TestWatchedBranchStatusContextAndFinalRepositoryBinding(t *testing.T) {
 	// The confirmation's same latest record uses provider spelling, but
 	// neither that spelling nor the older Build failure is a second context.
 	p.confirmationStatuses = []reviewprovider.CICommitStatus{{ID: 2, Context: "BUILD", State: "success"}}
-	p.replaceOnActionsRead = p.actionsReads + 2
+	p.replaceOnActionsRead = p.actionsReads + 3
 	check("open", "")
 	if p.repositoryID != 999 {
 		t.Fatal("fixture failed to move same-SHA repository during confirmation")
@@ -142,6 +142,57 @@ func TestWatchedBranchGreenRechecksStatusesAfterFinalHead(t *testing.T) {
 			}
 			p.statuses[1] = reviewprovider.CICommitStatus{ID: 4, Context: "late check", State: "success"}
 			check("resolved")
+		})
+	}
+}
+
+type rerunDuringRedConfirmationFixture struct {
+	branchFixture
+	queueDuringStatus bool
+	statusReads       int
+}
+
+func (p *rerunDuringRedConfirmationFixture) CIResults(ctx context.Context, repo, head string) (reviewprovider.CIResultInventory, error) {
+	p.statusReads++
+	if p.queueDuringStatus && p.statusReads == 2 {
+		p.pending = true
+	}
+	inv, err := p.branchFixture.CIResults(ctx, repo, head)
+	inv.Statuses = []reviewprovider.CICommitStatus{{ID: 1, Context: "external", State: "failure"}}
+	return inv, err
+}
+
+func TestWatchedBranchRedRechecksAttemptsAfterStatusesAndHead(t *testing.T) {
+	for _, during := range []string{"status confirmation", "final head"} {
+		t.Run(during, func(t *testing.T) {
+			f := setup(t)
+			if _, err := f.store.DB().Exec(`INSERT INTO project_watched_branches VALUES(?, '["develop"]',1,'test','2026-01-01T00:00:00Z')`, f.home); err != nil {
+				t.Fatal(err)
+			}
+			p := &rerunDuringRedConfirmationFixture{
+				branchFixture:     branchFixture{head: strings.Repeat("a", 40), red: true},
+				queueDuringStatus: during == "status confirmation",
+			}
+			if !p.queueDuringStatus {
+				p.queueOnHeadRead = 3
+			}
+			m := instancehealth.New(f.store, instancehealth.Config{BranchCI: func(context.Context, string) instancehealth.BranchCIReader { return p }})
+			if err := m.Check(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			if !p.pending {
+				t.Fatal("fixture did not queue rerun")
+			}
+			var raw string
+			if err := f.store.DB().QueryRow(`SELECT value FROM metadata WHERE key=?`, "instance_health:branch_ci:"+f.home+" develop").Scan(&raw); err != nil {
+				t.Fatal(err)
+			}
+			var retained struct {
+				Failed []string `json:"failed"`
+			}
+			if err := json.Unmarshal([]byte(raw), &retained); err != nil || !slices.Equal(retained.Failed, []string{"external"}) {
+				t.Fatalf("expected only the independently confirmed status failure, got %q: %v", raw, err)
+			}
 		})
 	}
 }

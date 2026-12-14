@@ -758,28 +758,35 @@ func (m *Monitor) branchCI(ctx context.Context) (finding, error) {
 			f.keep[branchHealthSubject(subject)] = true
 			continue
 		}
-		// Confirm after rechecking head and repository: a rerun may have queued during either read.
 		if len(v.failed) > 0 {
-			confirmed, confirmedWorkflows, changed := confirmRedBranchAttempts(ctx, reader, w.Repository, w.RepositoryID, head, branch, observedWorkflows, inv, workflows)
-			confirmed, statusesChanged := confirmRedBranchStatuses(ctx, reader, w.Repository, head, confirmed)
-			if changed || statusesChanged {
-				v = verdictOf(confirmed, confirmedWorkflows)
-				v.pending = true
-			}
-			if latest, err := reader.BranchHead(ctx, w.Repository, branch); err != nil || latest != head || !repositoryMatches() {
+			confirmed, statusesChanged := confirmRedBranchStatuses(ctx, reader, w.Repository, head, inv)
+			if latest, err := reader.BranchHead(ctx, w.Repository, branch); err != nil || latest != head {
 				f.keep[branchHealthSubject(subject)] = true
 				continue
+			}
+			// A same-head rerun may have queued during status or head confirmation.
+			// Reconfirm only the already observed Actions evidence and retain
+			// independently confirmed external statuses.
+			confirmed, confirmedWorkflows, attemptsChanged := confirmRedBranchAttempts(ctx, reader, w.Repository, w.RepositoryID, head, branch, observedWorkflows, confirmed, workflows)
+			if !repositoryMatches() {
+				f.keep[branchHealthSubject(subject)] = true
+				continue
+			}
+			if attemptsChanged || statusesChanged {
+				v = verdictOf(confirmed, confirmedWorkflows)
+				v.pending = true
 			}
 		} else if len(v.failed) == 0 && !v.pending && v.passed {
 			if !confirmGreenBranchStatuses(ctx, reader, w.Repository, head, inv.Statuses) ||
 				!confirmGreenBranchAttempts(ctx, reader, w.Repository, w.RepositoryID, head, branch, workflows) {
 				v.pending = true
-			} else if latest, err := reader.BranchHead(ctx, w.Repository, branch); err != nil || latest != head || !repositoryMatches() {
+			} else if latest, err := reader.BranchHead(ctx, w.Repository, branch); err != nil || latest != head {
 				v.pending = true
 			} else if !confirmGreenBranchAttempts(ctx, reader, w.Repository, w.RepositoryID, head, branch, workflows) ||
-				!confirmGreenBranchStatuses(ctx, reader, w.Repository, head, inv.Statuses) {
-				// A new status can arrive while Actions and source identity are
-				// being checked. Preserve the warning until it is qualified.
+				!confirmGreenBranchStatuses(ctx, reader, w.Repository, head, inv.Statuses) ||
+				!repositoryMatches() {
+				// New status contexts and even a repository replacement may be
+				// hidden by an unchanged Actions inventory (including an empty one).
 				v.pending = true
 			}
 		}
