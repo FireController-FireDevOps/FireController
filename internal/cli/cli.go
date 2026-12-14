@@ -106,6 +106,9 @@ func RunContext(ctx context.Context, args []string, env map[string]string, stdou
 		return report(stderr, ExitUsage, "invalid_arguments", "The command or its arguments are not supported.", action)
 	}
 	if call.history != nil && call.history.operation == "export-page" {
+		if err := ctx.Err(); err != nil {
+			return report(stderr, ExitCancelled, "cancelled", "The command was cancelled before preparing the export.", "No service operation was sent; retry when cancellation is no longer requested.")
+		}
 		if err := prepareHistoryExport(call.history); err != nil {
 			return reportClientError(stderr, err, ctx)
 		}
@@ -203,34 +206,7 @@ func RunContext(ctx context.Context, args []string, env map[string]string, stdou
 	if err := ctx.Err(); err != nil {
 		return report(stderr, ExitCancelled, "cancelled", "The command was cancelled before connecting.", "No service operation was sent; retry when cancellation is no longer requested.")
 	}
-	timeout := serviceTimeout
-	if call.ciWatch != nil {
-		timeout = client.ReviewOperationBudget(call.ciWatch.seconds) + 2*serviceTimeout
-	}
-	if call.command == "inbox" && call.subcommand == "wait" {
-		timeout = client.MessageWaitBudget(call.waitSeconds)
-	}
-	if call.mutation != nil && (call.mutation.operation == "reviews source-refresh" || call.mutation.operation == "reviews publish" || call.mutation.operation == "reviews publication-recover") {
-		timeout = client.SourceRefreshBudget(call.mutation.reviewSourceWait)
-	}
-	if call.mutation != nil && call.mutation.operation == "reviews request" {
-		timeout = client.ReviewOperationBudget(call.mutation.reviewSourceWait)
-	}
-	if call.command == "reviews" && call.subcommand == "operation" {
-		timeout = client.ReviewOperationBudget(call.waitSeconds)
-	}
-	if call.reviewRun != nil {
-		timeout = client.ReviewOperationBudget(call.reviewRun.waitSeconds)
-	}
-	if call.history != nil && (call.subcommand == "collect" || call.subcommand == "collection") {
-		timeout = client.HistoryCollectionBudget(call.history.waitSeconds) + 2*serviceTimeout
-	}
-	if call.history != nil && call.history.operation == "export-page" {
-		timeout = client.HistoryCaptureCommandBudget()
-	}
-	// Identity recovery gets up to ten seconds; operations keep their own limits.
-	timeout = max(timeout, 3*serviceTimeout)
-	requestCtx, cancel := context.WithTimeout(ctx, timeout)
+	requestCtx, cancel := serviceRequestContext(ctx, call)
 	defer cancel()
 	service, err := client.New(requestCtx, binding)
 	if err != nil {
@@ -393,6 +369,37 @@ func RunContext(ctx context.Context, args []string, env map[string]string, stdou
 		return ExitSuccess
 	}
 	return emit(stdout, stderr, value)
+}
+
+func serviceRequestContext(ctx context.Context, call invocation) (context.Context, context.CancelFunc) {
+	timeout := serviceTimeout
+	if call.ciWatch != nil {
+		timeout = client.ReviewOperationBudget(call.ciWatch.seconds) + 2*serviceTimeout
+	}
+	if call.command == "inbox" && call.subcommand == "wait" {
+		timeout = client.MessageWaitBudget(call.waitSeconds)
+	}
+	if call.mutation != nil && (call.mutation.operation == "reviews source-refresh" || call.mutation.operation == "reviews publish" || call.mutation.operation == "reviews publication-recover") {
+		timeout = client.SourceRefreshBudget(call.mutation.reviewSourceWait)
+	}
+	if call.mutation != nil && call.mutation.operation == "reviews request" {
+		timeout = client.ReviewOperationBudget(call.mutation.reviewSourceWait)
+	}
+	if call.command == "reviews" && call.subcommand == "operation" {
+		timeout = client.ReviewOperationBudget(call.waitSeconds)
+	}
+	if call.reviewRun != nil {
+		timeout = client.ReviewOperationBudget(call.reviewRun.waitSeconds)
+	}
+	if call.history != nil && (call.subcommand == "collect" || call.subcommand == "collection") {
+		timeout = client.HistoryCollectionBudget(call.history.waitSeconds) + 2*serviceTimeout
+	}
+	if call.history != nil && call.history.operation == "export-page" {
+		timeout = client.HistoryCaptureCommandBudget()
+	}
+	// Identity recovery gets up to ten seconds; operations keep their own limits.
+	timeout = max(timeout, 3*serviceTimeout)
+	return context.WithTimeout(ctx, timeout)
 }
 
 func parseInvocation(args []string) (invocation, bool) {

@@ -1,10 +1,13 @@
 package cli
 
 import (
+	"context"
 	"math"
 	"strconv"
 	"strings"
 	"testing"
+	"testing/synctest"
+	"time"
 )
 
 func TestHistoryParsePreservesOrdinaryCursorAndIncrementableRevision(t *testing.T) {
@@ -34,4 +37,35 @@ func TestHistoryParseDistinguishesSeparateOptionFromExplicitKey(t *testing.T) {
 	if !ok || invocation.key != "--wait" || invocation.waitSeconds != 0 {
 		t.Fatal("the explicit option-like key or wait value was not preserved")
 	}
+}
+
+func TestHistoryCLIOuterContextIncludesExplicitWaitAndIdentityBudget(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		for _, args := range [][]string{
+			{"history", "collect", "--pulls", "47", "--key", "budget", "--wait", "30"},
+			{"history", "collection", "history_collection_" + strings.Repeat("a", 32), "--wait", "30"},
+		} {
+			call, ok := parseInvocation(args)
+			if !ok {
+				t.Fatalf("invalid fixture: %v", args)
+			}
+			now := time.Now()
+			ctx, cancel := serviceRequestContext(t.Context(), call)
+			deadline, ok := ctx.Deadline()
+			cancel()
+			// 30 seconds of observation, five seconds of response grace,
+			// and ten seconds of identity/credential recovery headroom.
+			if !ok || deadline.Sub(now) != 45*time.Second {
+				t.Fatalf("%s outer budget = %v (deadline set: %t), want 45s", args[1], deadline.Sub(now), ok)
+			}
+			parent, stop := context.WithTimeout(t.Context(), 10*time.Second)
+			ctx, cancel = serviceRequestContext(parent, call)
+			deadline, ok = ctx.Deadline()
+			cancel()
+			stop()
+			if !ok || deadline.Sub(now) != 10*time.Second {
+				t.Fatalf("%s outer context did not preserve earlier caller deadline", args[1])
+			}
+		}
+	})
 }
