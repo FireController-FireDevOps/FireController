@@ -43,6 +43,16 @@ func TestActionsRunDiagnosticClientExactReadDefaultsAndInvalidInputs(t *testing.
 			t.Fatal("invalid options accepted", args)
 		}
 	}
+	for _, limit := range []int{-1, 21} {
+		args := client.ActionsRunDiagnosticOptions{RunID: 50, RunAttempt: 2, Limit: limit}
+		validationErr := client.ValidateActionsRunDiagnosticOptions(args)
+		_, runErr := c.ActionsRun(t.Context(), args)
+		checkError(t, validationErr, "validation_failed")
+		checkError(t, runErr, "validation_failed")
+		if !reflect.DeepEqual(runErr, validationErr) || validationErr.(*client.Error).Action != "Use positive run and attempt IDs and a limit from 1 to 20, or use 0 for the default of 10." {
+			t.Fatal("validation differed by entry point", validationErr, runErr)
+		}
+	}
 	if calls.Load() != 1 {
 		t.Fatal("invalid options reached API")
 	}
