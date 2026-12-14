@@ -66,6 +66,33 @@ describe('read-only project map components', () => {
       expect(html).not.toContain('href=');
     }
   });
+  it('renders an editorial section in the catalogue and detail without workstream or return-point fields', () => {
+    const section: ProjectMapEntry = {
+      ...entry,
+      kind: 'section',
+      title: 'Release overview',
+      state: 'Planning',
+      description: 'A summary of the next release.',
+      where: '',
+      next: '',
+      trigger: '',
+      phases: [],
+      links: [],
+      archived: false,
+    };
+    const rows = renderToStaticMarkup(
+      <MemoryRouter>
+        <MapSummaryRows rows={[section]} home={home} />
+      </MemoryRouter>,
+    );
+    expect(rows).toContain('>Section</span>');
+    expect(rows).toContain('href="/projects/project_one/project/entries/entry_one"');
+    const detail = renderToStaticMarkup(<MapEntryContent entry={section} />);
+    expect(detail).toContain('>Section</span>');
+    expect(detail).toContain('Release overview');
+    expect(detail).toContain('A summary of the next release.');
+    expect(detail).not.toMatch(/Next milestone|Reconsider when|No phases recorded/u);
+  });
   it('distinguishes return-point triggers from workstream milestones and completion claims', () => {
     const html = renderToStaticMarkup(
       <MapEntryContent
