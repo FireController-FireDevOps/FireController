@@ -197,6 +197,10 @@ func branchAttemptContext(ctx context.Context) (context.Context, context.CancelF
 }
 
 func qualifyBranchReruns(ctx context.Context, reader BranchCIReader, inv reviewprovider.CIResultInventory, workflows map[int64]reviewprovider.ActionsHeadRun) (reviewprovider.CIResultInventory, bool) {
+	return qualifyBranchRerunsWithWitnesses(ctx, reader, inv, workflows, nil, nil)
+}
+
+func qualifyBranchRerunsWithWitnesses(ctx context.Context, reader BranchCIReader, inv reviewprovider.CIResultInventory, workflows map[int64]reviewprovider.ActionsHeadRun, get func(reviewprovider.ActionsHeadRun) ([]reviewprovider.CICheckRun, bool), keep func(reviewprovider.ActionsHeadRun, []reviewprovider.CICheckRun)) (reviewprovider.CIResultInventory, bool) {
 	latest := map[int64]reviewprovider.ActionsHeadRun{}
 	for _, run := range workflows {
 		if prior, ok := latest[run.WorkflowID]; !ok || newerBranchRun(run, prior) {
@@ -221,6 +225,12 @@ func qualifyBranchReruns(ctx context.Context, reader BranchCIReader, inv reviewp
 			replacements[run.CheckSuiteID] = nil
 			continue
 		}
+		if get != nil {
+			if checks, ok := get(run); ok {
+				replacements[run.CheckSuiteID] = checks
+				continue
+			}
+		}
 		attemptReader, ok := reader.(branchAttemptReader)
 		if !ok || ctx.Err() != nil {
 			unavailable(run)
@@ -243,6 +253,14 @@ func qualifyBranchReruns(ctx context.Context, reader BranchCIReader, inv reviewp
 			})
 		}
 		replacements[run.CheckSuiteID] = checks
+		// Persist no failure or liveness estimate in the continuation cache.
+		// A witness captures immutable completed jobs only, and reuse still
+		// requires exact fresh inventory and normal green confirmation.
+		if keep != nil && !run.UpdatedAt.IsZero() && r.UpdatedAt.Equal(run.UpdatedAt) && run.Conclusion == "success" && len(checks) > 0 && !slices.ContainsFunc(checks, func(c reviewprovider.CICheckRun) bool {
+			return c.Status != "completed" || branchFailure(c.Conclusion)
+		}) {
+			keep(run, checks)
+		}
 	}
 	if len(replacements) == 0 {
 		return inv, true
@@ -685,7 +703,8 @@ func (m *Monitor) branchCI(ctx context.Context) (finding, error) {
 		}
 		attemptCtx, cancelAttempts := branchAttemptContext(ctx)
 		observedWorkflows := maps.Clone(workflows)
-		inv, complete := qualifyBranchReruns(attemptCtx, reader, inv, workflows)
+		get, keep := m.branchAttemptWitnesses(reader, subject, w.Repository)
+		inv, complete := qualifyBranchRerunsWithWitnesses(attemptCtx, reader, inv, workflows, get, keep)
 		cancelAttempts()
 		v := verdictOf(inv, workflows)
 		v.pending = v.pending || !complete || hasUnattributedBranchPush(runs)

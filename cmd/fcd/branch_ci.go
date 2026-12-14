@@ -40,6 +40,10 @@ func (r boundBranchCIReader) BranchBindingCurrent(ctx context.Context, tx *sql.T
 	return r.execution.BranchCIBindingCurrent(ctx, tx, project, r.binding)
 }
 
+func (r boundBranchCIReader) BranchSourceAuthority() (string, int64) {
+	return r.binding.CapabilityID, r.binding.Revision
+}
+
 func (r boundBranchCIReader) ObserveActionsRunAttempt(ctx context.Context, repository string, repositoryID, runID, attempt int64) (reviewprovider.ActionsRunObservation, error) {
 	observer, ok := r.BranchCIReader.(interface {
 		ObserveActionsRunAttempt(context.Context, string, int64, int64, int64) (reviewprovider.ActionsRunObservation, error)

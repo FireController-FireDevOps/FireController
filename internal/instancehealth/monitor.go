@@ -58,12 +58,13 @@ type Monitor struct {
 	store  *core.Store
 	config Config
 
-	mu           sync.Mutex
-	unknownSince map[string]time.Time
-	memoryHigh   int
-	memoryDir    string
-	lastTestPush time.Time
-	branchNext   uint64 // rotates the first provider read across budget-limited passes
+	mu              sync.Mutex
+	unknownSince    map[string]time.Time
+	memoryHigh      int
+	memoryDir       string
+	lastTestPush    time.Time
+	branchNext      uint64 // rotates the first provider read across budget-limited passes
+	branchWitnesses branchAttemptWitnessCache
 
 	// Serialize recovery pagination and publish its checkpoint only after
 	// detector reconciliation commits.
