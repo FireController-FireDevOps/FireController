@@ -274,4 +274,5 @@ type RunDetailResponse struct {
 	PullNumber int64         `json:"pull_number"`
 	Run        RunSummary    `json:"run"`
 	Findings   []FindingView `json:"findings"`
+	Cursor     string        `json:"cursor,omitempty"`
 }

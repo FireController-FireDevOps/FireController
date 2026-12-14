@@ -79,6 +79,7 @@ type ReviewRunDetail struct {
 	PullNumber int64            `json:"pull_number"`
 	Run        ReviewRunSummary `json:"run"`
 	Findings   []ReviewFinding  `json:"findings"`
+	Cursor     string           `json:"cursor,omitempty"`
 }
 
 type ReviewPullSummary struct {
@@ -278,10 +279,28 @@ func (c *Client) ReviewRuns(ctx context.Context, number int64, options ReviewRun
 
 // ReviewRun returns one explicit full run detail, including its bounded findings.
 func (c *Client) ReviewRun(ctx context.Context, id, snapshot string) (ReviewRunDetail, error) {
+	return c.reviewRun(ctx, id, snapshot, nil)
+}
+
+// ReviewRunPage reads a bounded canonical page. Keep the same id, snapshot
+// and limit on continuation; canonical run totals describe the whole run.
+func (c *Client) ReviewRunPage(ctx context.Context, id, snapshot string, options PageOptions) (ReviewRunDetail, error) {
+	return c.reviewRun(ctx, id, snapshot, &options)
+}
+
+func (c *Client) reviewRun(ctx context.Context, id, snapshot string, page *PageOptions) (ReviewRunDetail, error) {
 	if !validReviewRunID(id) || snapshot != "" && !validReviewSnapshot(snapshot) {
 		return ReviewRunDetail{}, validation()
 	}
 	query := make(url.Values)
+	if page != nil {
+		var err error
+		query, err = reviewPageQuery(*page)
+		if err != nil {
+			return ReviewRunDetail{}, err
+		}
+		query.Set("page", "true")
+	}
 	if snapshot != "" {
 		query.Set("snapshot", snapshot)
 	}
@@ -306,7 +325,10 @@ func (c *Client) ReviewRun(ctx context.Context, id, snapshot string) (ReviewRunD
 			fixed++
 		}
 	}
-	if value.Run.Complete && int64(len(value.Findings)) != value.Run.Found || fixed != value.Run.Fixed {
+	if page == nil && value.Cursor != "" || page != nil && (!validReviewPage(value.Findings, value.Cursor, value.Cursor != "", *page) || fixed > value.Run.Fixed || page.Cursor != "" && len(value.Findings) == 0) {
+		return ReviewRunDetail{}, invalidResponse()
+	}
+	if (page == nil || page.Cursor == "" && value.Cursor == "") && (value.Run.Complete && int64(len(value.Findings)) != value.Run.Found || fixed != value.Run.Fixed) {
 		return ReviewRunDetail{}, invalidResponse()
 	}
 	return value, nil

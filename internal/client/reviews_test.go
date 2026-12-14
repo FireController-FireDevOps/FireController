@@ -14,6 +14,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -1007,5 +1008,34 @@ func TestReviewClientCreatesAndReadsExplicitUnassignedRoute(t *testing.T) {
 	got, err := c.ReviewFindingRoute(t.Context(), receipt.ID)
 	if err != nil || got.Route.TargetPullNumber != 0 || got.Route.RoutingReason != detail.Route.RoutingReason || reads.Load() != 1 {
 		t.Fatalf("unassigned route detail: %+v, %v", got, err)
+	}
+}
+
+func TestReviewRunPageReadsCanonicalSourceWithoutChangingLegacyDetail(t *testing.T) {
+	f := newReviewClientFixture(t)
+	snapshot := f.importSnapshot(t, func(req *domain.ObservationRequest) {
+		run := &req.Queue[0].Runs[0]
+		second := run.Findings[0]
+		second.SourceFindingID = "finding-2"
+		second.Title = "Second finding"
+		run.Findings = append(run.Findings, second)
+		run.Found, run.Accepted = 2, 2
+	})
+	rs, err := f.client.ReviewRuns(t.Context(), 1, client.ReviewRunOptions{})
+	if err != nil || len(rs.Items) != 1 {
+		t.Fatal(rs, err)
+	}
+	id := rs.Items[0].ID
+	first, err := f.client.ReviewRunPage(t.Context(), id, "", client.PageOptions{Limit: 1})
+	if err != nil || first.SnapshotID != snapshot || len(first.Findings) != 1 || first.Cursor == "" {
+		t.Fatal(first, err)
+	}
+	second, err := f.client.ReviewRunPage(t.Context(), id, snapshot, client.PageOptions{Limit: 1, Cursor: first.Cursor})
+	if err != nil || second.Cursor != "" || len(second.Findings) != 1 {
+		t.Fatal(second, err)
+	}
+	full, err := f.client.ReviewRun(t.Context(), id, snapshot)
+	if err != nil || !reflect.DeepEqual(full.Findings, append(first.Findings, second.Findings...)) || full.Cursor != "" {
+		t.Fatal(full, err)
 	}
 }

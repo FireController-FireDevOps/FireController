@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"reflect"
 	"strings"
 	"testing"
@@ -264,5 +265,42 @@ func TestRunDetailKeepsCanonicalBudgetWithOptionalTiming(t *testing.T) {
 	display := detailHTTP(run, true)
 	if display.Code != http.StatusOK || !bytes.Equal(display.Body.Bytes(), canonical.Body.Bytes()) {
 		t.Fatalf("optional display data made canonical response unreadable or changed it: %d (%d bytes)", display.Code, display.Body.Len())
+	}
+}
+
+func TestRunDetailPagesPinSnapshotAndKeepCanonicalTotals(t *testing.T) {
+	f := newAPIFixture(t)
+	run := nativeUndecidedRun("paged-retained", 5)
+	prior := mustNativePublish(t, f, NativePublication{Pull: nativePull(1), Run: &run})
+	id := runOpaqueID(f.project, nativeSource, run.SourceRunID)
+	route := "/runs/" + id
+	var first, second, last, full RunDetailResponse
+	nativeRead(t, f, route+"?page=true&limit=2", &first)
+	if first.SnapshotID != prior.ID || first.Cursor == "" || len(first.Findings) != 2 || first.Run.Found != 5 || !first.Run.Complete {
+		t.Fatal(first)
+	}
+	other := nativeUndecidedRun("unrelated-retained", 1)
+	next := mustNativePublish(t, f, NativePublication{Pull: nativePull(2), Run: &other})
+	if next.ID == prior.ID {
+		t.Fatal("fixture did not advance snapshot")
+	}
+	nativeRead(t, f, route+"?page=true&limit=2&cursor="+url.QueryEscape(first.Cursor), &second)
+	nativeRead(t, f, route+"?page=true&limit=2&cursor="+url.QueryEscape(second.Cursor), &last)
+	nativeRead(t, f, route+"?snapshot="+prior.ID, &full)
+	combined := append(append(append([]FindingView{}, first.Findings...), second.Findings...), last.Findings...)
+	if !reflect.DeepEqual(first.Run, second.Run) || !reflect.DeepEqual(last.Run, full.Run) || first.SnapshotID != second.SnapshotID || first.SnapshotID != last.SnapshotID || last.Cursor != "" || !reflect.DeepEqual(combined, full.Findings) || full.Cursor != "" {
+		t.Fatalf("paged inventory does not match source: %d vs %d", len(combined), len(full.Findings))
+	}
+	for _, bad := range []string{
+		route + "?page=true&limit=3&cursor=" + url.QueryEscape(first.Cursor),
+		route + "?page=true&limit=2&snapshot=" + next.ID + "&cursor=" + url.QueryEscape(first.Cursor),
+		route + "?cursor=" + url.QueryEscape(first.Cursor),
+		route + "?page=true&view=display",
+		"/runs/" + runOpaqueID(f.project, nativeSource, other.SourceRunID) + "?page=true&limit=2&cursor=" + url.QueryEscape(first.Cursor),
+	} {
+		w := f.call(http.MethodGet, "/api/v1/projects/"+f.project+"/reviews"+bad, f.readToken, "", nil)
+		if w.Code != http.StatusBadRequest {
+			t.Fatalf("wrong cursor/query accepted: %d %s", w.Code, w.Body.String())
+		}
 	}
 }

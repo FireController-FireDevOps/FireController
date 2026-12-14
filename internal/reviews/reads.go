@@ -472,7 +472,7 @@ func runDetail(store *core.Store) http.HandlerFunc {
 			core.WriteError(w, err)
 			return
 		}
-		query, err := core.QueryKeys(r, "validation_failed", "snapshot", "view")
+		query, err := core.QueryKeys(r, "validation_failed", "snapshot", "view", "page", "cursor", "limit")
 		if err != nil {
 			core.WriteError(w, err)
 			return
@@ -494,10 +494,15 @@ func runDetail(store *core.Store) http.HandlerFunc {
 			core.WriteError(w, validationError("Use a valid review run identity."))
 			return
 		}
+		page, snapshot, offset, err := selectRunDetailPage(store, scope, query, runID)
+		if err != nil {
+			core.WriteError(w, err)
+			return
+		}
 		response := RunDetailResponse{ProjectID: scope.ProjectID, Findings: []FindingView{}}
 		var displayRun *RunSummary
 		err = store.Read(r.Context(), scope, func(ctx context.Context, tx *sql.Tx) error {
-			meta, found, err := selectSnapshot(ctx, tx, scope.ProjectID, query.Get("snapshot"))
+			meta, found, err := selectSnapshot(ctx, tx, scope.ProjectID, snapshot)
 			if err != nil {
 				return err
 			}
@@ -505,7 +510,7 @@ func runDetail(store *core.Store) http.HandlerFunc {
 				return notFound("The review snapshot is unavailable.")
 			}
 			response, err = readRunDetail(ctx, tx, meta, runID)
-			if err != nil || !displayTiming(r) {
+			if err != nil || page.limit > 0 || !displayTiming(r) {
 				return err
 			}
 			deadline, _ := ctx.Deadline() // Store.Read supplies the canonical transaction deadline.
@@ -530,6 +535,13 @@ func runDetail(store *core.Store) http.HandlerFunc {
 		if err != nil {
 			core.WriteError(w, err)
 			return
+		}
+		if page.limit > 0 {
+			response, err = page.pack(store, scope, response, offset)
+			if err != nil {
+				core.WriteError(w, err)
+				return
+			}
 		}
 		display := query.Get("view") == "display"
 		var body []byte

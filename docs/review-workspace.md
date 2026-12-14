@@ -43,6 +43,14 @@ All paths below are relative to `/api/v1/projects/{project_id}`. Existing instan
 
 Queue, run and attempt lists default to 20 items and accept `limit` up to 100 and an optional signed `cursor`. Pull and run detail accept an optional `snapshot`; run and attempt lists accept it too. The run list also accepts an optional `channel` of `hosted`, `cli`, `subagent` or `manual`; filtering precedes the page limit and continuation cursors bind the selected channel. Archive cursors retain the selected snapshot. Each configured response identifies its project, revision, snapshot, source, observed time and recorded time. An unconfigured queue has `configured:false`, revision zero, empty metadata and an empty item list. No empty result implies passing coverage.
 
+Canonical run detail also supports `page=true` with a default of 20 findings
+and a maximum `limit` of 100. Continue with the returned `cursor` on the same
+project, run, limit and pinned snapshot. Each page returns whole findings and
+the unchanged totals for the run; an empty cursor marks the final page. Paging
+is independent of `view=display`, does not modify retained data or coverage,
+and does not increase the existing write or response limits. Old callers
+still get the same full-detail response when paging is not selected.
+
 Cursors bind the principal, project, route, order and retained snapshot. New imports cannot change a continuation page from an older snapshot. Detail links retain that snapshot for consistent drill-down. Access is checked again on every request, including historical reads and exact mutation retries. Unknown, duplicate and malformed query fields are rejected. PR numbers use canonical positive decimal values through 2147483647.
 
 For `GET /reviews/activity`, omit window selectors for the last 24 elapsed hours, set `hours` to an integer from 1 to 168, or provide both `since` and `until` instead of `hours`. Explicit bounds are RFC3339 timestamps representable to nanosecond precision. `since` must precede `until`, the window may span at most seven days, and `until` may not be more than five seconds after the service's current time. An optional IANA `timezone` changes bucket labels only (default `UTC`); optional `pull_number` restricts the result to one PR.
