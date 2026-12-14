@@ -317,3 +317,54 @@ func TestLifecycleRetirementAdvancesFullRefusedPage(t *testing.T) {
 		t.Fatalf("refused candidates were changed: %d still queued", n)
 	}
 }
+
+func TestLifecycleRetirementIsolatesRetainedIdentityTypesAndRecordingTimes(t *testing.T) {
+	f := supervisorFixture(t)
+	healthy := f.enqueue(t, attemptProject, "retirement-sound-clock", "cli", 2, 1)
+	malformed := "review_operation_000000000000000000000000000000aa"
+	regressed := "review_operation_000000000000000000000000000000bb"
+	created := time.Now().UTC().Add(-time.Second)
+	var ids []string
+	err := f.store.BackgroundWrite(t.Context(), func(ctx context.Context, tx *sql.Tx) error {
+		for _, row := range []struct {
+			id      any
+			updated string
+		}{
+			{nil, created.Format(time.RFC3339Nano)},
+			{[]byte("review_operation_ffffffffffffffffffffffffffffffff"), created.Format(time.RFC3339Nano)},
+			{malformed, "not a recording time"},
+			{regressed, created.Add(-time.Nanosecond).Format(time.RFC3339Nano)},
+		} {
+			if _, err := tx.ExecContext(ctx, `INSERT INTO review_operations
+ (id,project_id,actor_id,worker_id,configuration_revision,pull_number,channel,head_sha,state,revision,reason,attempt_id,created_at,updated_at,capability_fingerprint,policy_revision)
+ SELECT ?,project_id,actor_id,worker_id,configuration_revision,pull_number,channel,head_sha,state,revision,reason,attempt_id,?,?,capability_fingerprint,policy_revision
+ FROM review_operations WHERE id=?`, row.id, created.Format(time.RFC3339Nano), row.updated, healthy.ID); err != nil {
+				return err
+			}
+		}
+		if _, err := tx.ExecContext(ctx, "INSERT INTO review_operation_waits(operation_id,paused) VALUES(?,1)", malformed); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, "INSERT INTO metadata(key,value) VALUES('synthetic-close-publication','committed')"); err != nil {
+			return err
+		}
+		var err error
+		ids, _, err = f.e.retireLifecycleQueued(ctx, tx, attemptProject, 2, "closed", time.Now().UTC().Add(time.Minute).Format(time.RFC3339Nano), "")
+		return err
+	})
+	if err != nil || len(ids) != 1 || ids[0] != healthy.ID {
+		t.Fatalf("candidate-local corruption held verified publication or healthy retirement: %v %v", ids, err)
+	}
+	if count := attemptCount(t, f.store, "SELECT count(*) FROM metadata WHERE key='synthetic-close-publication'"); count != 1 {
+		t.Fatal("verified publication marker did not commit")
+	}
+	if count := attemptCount(t, f.store, "SELECT count(*) FROM review_operations WHERE state='queued' AND project_id=? AND pull_number=2", attemptProject); count != 4 {
+		t.Fatalf("a refused candidate was modified: %d remain", count)
+	}
+	if count := attemptCount(t, f.store, "SELECT count(*) FROM review_operation_waits WHERE operation_id=? AND paused=1", malformed); count != 1 {
+		t.Fatal("recording refusal modified the existing wait")
+	}
+	if count := attemptCount(t, f.store, "SELECT count(*) FROM review_operation_waits WHERE operation_id=?", regressed); count != 0 {
+		t.Fatal("recording refusal created a wait")
+	}
+}

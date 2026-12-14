@@ -29,8 +29,9 @@ func (e *Engine) retireLifecycleQueued(ctx context.Context, tx *sql.Tx, project 
 	}
 	// SQLite's time conversion rounds away sub-millisecond precision.
 	// Keep equal buckets in the prefilter and enforce the strict bound below.
+	// Only TEXT identities can be read back using the scoped TEXT-bound key.
 	rows, err := tx.QueryContext(ctx, `SELECT id,created_at FROM review_operations
- WHERE project_id=? AND pull_number=? AND state='queued' AND attempt_id='' AND id>? AND julianday(created_at)<=julianday(?)
+ WHERE project_id=? AND pull_number=? AND state='queued' AND attempt_id='' AND typeof(id)='text' AND id>? AND julianday(created_at)<=julianday(?)
  ORDER BY id LIMIT ?`, project, pull, after, observed.UTC().Format(time.RFC3339Nano), lifecycleRetirePageSize+1)
 	if err != nil {
 		return nil, "", err
@@ -70,6 +71,9 @@ func (e *Engine) retireLifecycleCandidates(ctx context.Context, tx *sql.Tx, proj
 	retired := make([]string, 0, len(ids))
 	scope := core.Scope{ProjectID: project, PrincipalID: "service-lifecycle-sync"}
 	for _, id := range ids {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		o, err := read(ctx, tx, project, id)
 		if err != nil {
 			// Decoding/read failures are classified before any cancellation.
@@ -78,15 +82,15 @@ func (e *Engine) retireLifecycleCandidates(ctx context.Context, tx *sql.Tx, proj
 			}
 			return nil, err
 		}
-		// applyQueuedOperationControl checks the detached baseline before
-		// its first write, so this typed refusal cannot leave partial edits.
+		// applyQueuedOperationControl checks retained timing and the detached
+		// baseline before its first write; those refusals are candidate-local.
 		if _, err = e.applyQueuedOperationControl(ctx, tx, scope, o, "cancel", reason); err != nil {
-			if e.skipUnavailableWait(ctx, o, err) {
+			if e.skipUnavailableWait(ctx, o, err) || e.skipUnavailableOperation(ctx, o, err) {
 				continue
 			}
 			return nil, err
 		}
 		retired = append(retired, id)
 	}
-	return retired, nil
+	return retired, ctx.Err()
 }
