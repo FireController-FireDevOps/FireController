@@ -751,6 +751,54 @@ func TestWatchedBranchKeepsVerdictFromSupersededCapabilityOutOfStorage(t *testin
 	check("resolved")
 }
 
+func TestWatchedBranchBindingReadErrorIsolatedByProject(t *testing.T) {
+	f := setup(t)
+	providers := make(map[string]instancehealth.BranchCIReader)
+	for _, project := range []string{f.home, f.other} {
+		if _, err := f.store.DB().Exec(`INSERT INTO project_watched_branches VALUES(?, '["develop"]',1,'test','2026-01-01T00:00:00Z')`, project); err != nil {
+			t.Fatal(err)
+		}
+		providers[project] = &rotatingBranchBindingFixture{
+			branchFixture: branchFixture{head: strings.Repeat("a", 40), red: true},
+			selected:      "capability-a",
+		}
+	}
+	setBinding := func(project string) {
+		t.Helper()
+		if _, err := f.store.DB().Exec(`INSERT INTO metadata(key,value) VALUES(?, 'capability-a')`, "test_branch_binding:"+project); err != nil {
+			t.Fatal(err)
+		}
+	}
+	setBinding(f.other)
+	m := instancehealth.New(f.store, instancehealth.Config{
+		BranchCI: func(_ context.Context, project string) instancehealth.BranchCIReader { return providers[project] },
+	})
+	assertPersisted := func(project string, want int) {
+		t.Helper()
+		for _, query := range []string{
+			`SELECT COUNT(*) FROM metadata WHERE key='instance_health:branch_ci:'||?||' develop'`,
+			`SELECT COUNT(*) FROM instance_health_issues WHERE kind='branch_ci_failed' AND state='open' AND subject=?||' develop'`,
+		} {
+			var got int
+			if err := f.store.DB().QueryRow(query, project).Scan(&got); err != nil || got != want {
+				t.Fatalf("project %s: got %d, want %d (%v)", project, got, want, err)
+			}
+		}
+	}
+	if err := m.Check(t.Context()); err == nil || !strings.Contains(err.Error(), "branch CI binding "+f.home) {
+		t.Fatalf("project binding read error not reported: %v", err)
+	}
+	assertPersisted(f.home, 0)
+	assertPersisted(f.other, 1)
+
+	setBinding(f.home)
+	if err := m.Check(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	assertPersisted(f.home, 1)
+	assertPersisted(f.other, 1)
+}
+
 func TestWatchedBranchConfirmsHeadAfterPassingEvidence(t *testing.T) {
 	f := setup(t)
 	if _, err := f.store.DB().Exec(`INSERT INTO project_watched_branches VALUES(?, '["develop"]',1,'test','2026-01-01T00:00:00Z')`, f.home); err != nil {

@@ -922,6 +922,12 @@ func reconcileBranchStates(ctx context.Context, tx *sql.Tx, f *finding, isolated
 		if binding, ok := reader.(branchBindingReader); ok {
 			matches, err := binding.BranchBindingCurrent(ctx, tx, project)
 			stale[project] = err != nil || !matches
+			if err != nil {
+				if ctx.Err() != nil {
+					return ctx.Err()
+				}
+				*isolated = append(*isolated, fmt.Errorf("branch CI binding %s: %w", project, err))
+			}
 		}
 	}
 	discardStaleBranchObservations(f, watches, currentWatches, stored, upsert, stale)
