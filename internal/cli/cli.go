@@ -76,6 +76,7 @@ type invocation struct {
 	notes        *noteInvocation
 	projectMap   *projectMapInvocation
 	presentation *presentationInvocation
+	health       *healthInvocation
 	publication  *publicationInvocation
 
 	reviewImport      *reviewImportInvocation
@@ -243,6 +244,9 @@ func RunContext(ctx context.Context, args []string, env map[string]string, stdou
 	if call.publication != nil {
 		return executePublication(requestCtx, ctx, service, call.publication, stdout, stderr)
 	}
+	if call.health != nil {
+		return executeHealth(requestCtx, ctx, service, call.health, stdout, stderr)
+	}
 	if call.presentation != nil {
 		return executePresentation(requestCtx, ctx, service, call.presentation, stdout, stderr)
 	}
@@ -299,10 +303,7 @@ func RunContext(ctx context.Context, args []string, env map[string]string, stdou
 		if err != nil {
 			return reportClientError(stderr, err, ctx)
 		}
-		if err := json.NewEncoder(stdout).Encode(value); err != nil {
-			return reportDetails(stderr, ExitConfig, diagnostic{Code: "output_failed", Message: "The mutation receipt could not be written.", Action: "Recover by retrying the exact same key, request and bound instance; do not create a replacement key.", OutcomeUnknown: true})
-		}
-		return ExitSuccess
+		return emitMutationReceipt(stdout, stderr, value, mutationOutputRecovery)
 	}
 	var value any
 	switch {
@@ -415,7 +416,7 @@ func parseInvocation(args []string) (invocation, bool) {
 		return call, false
 	}
 	call.command = remaining[0]
-	if len(remaining) == 2 && (remaining[1] == "help" || remaining[1] == "--help") && (call.command == "credentials" || call.command == "workers" || call.command == "reviews") {
+	if len(remaining) == 2 && (remaining[1] == "help" || remaining[1] == "--help") && (call.command == "credentials" || call.command == "workers" || call.command == "reviews" || call.command == "health") {
 		call.operationHelp = call.command + " help"
 		return call, true
 	}
@@ -443,7 +444,7 @@ func parseInvocation(args []string) (invocation, bool) {
 		call.setup, ok = parseProfileSetup(call.subcommand, remaining[2:])
 		return call, ok && (!call.hasProfile || validSetupText(call.profile)) && (!call.hasProfilesFile || validSetupText(call.profilesFile))
 	}
-	if call.command != "workers" && call.command != "jobs" && call.command != "inbox" && call.command != "reviews" && call.command != "notes" && call.command != "map" && call.command != "presentation" && call.command != "publication" && call.command != "credentials" || len(remaining) < 2 {
+	if call.command != "workers" && call.command != "jobs" && call.command != "inbox" && call.command != "reviews" && call.command != "notes" && call.command != "map" && call.command != "presentation" && call.command != "health" && call.command != "publication" && call.command != "credentials" || len(remaining) < 2 {
 		return call, false
 	}
 	call.subcommand = remaining[1]
@@ -464,6 +465,11 @@ func parseInvocation(args []string) (invocation, bool) {
 	if call.command == "publication" {
 		var ok bool
 		call.publication, ok = parsePublication(call.subcommand, operationArgs)
+		return call, ok
+	}
+	if call.command == "health" {
+		var ok bool
+		call.health, ok = parseHealth(call.subcommand, operationArgs)
 		return call, ok
 	}
 	if call.command == "presentation" {
@@ -675,6 +681,24 @@ func reportDetails(stderr io.Writer, exitCode int, value diagnostic) int {
 		Error diagnostic `json:"error"`
 	}{value})
 	return exitCode
+}
+
+const mutationOutputRecovery = "Recover by retrying the exact same key, request and bound instance; do not create a replacement key."
+
+func emitMutationReceipt(stdout, stderr io.Writer, value any, recovery string) int {
+	encoded, err := json.Marshal(value)
+	if err == nil {
+		encoded = append(encoded, '\n')
+		var written int
+		written, err = stdout.Write(encoded)
+		if err == nil && written != len(encoded) {
+			err = io.ErrShortWrite
+		}
+	}
+	if err != nil {
+		return reportDetails(stderr, ExitConfig, diagnostic{Code: "output_failed", Message: "The mutation receipt could not be written.", Action: recovery, OutcomeUnknown: true})
+	}
+	return ExitSuccess
 }
 
 func emit(stdout, stderr io.Writer, value any) int {

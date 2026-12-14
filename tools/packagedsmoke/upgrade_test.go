@@ -214,15 +214,15 @@ func TestPackagedRetainedStateRestartSmoke(t *testing.T) {
 		}
 		return raw
 	}
+	stopped := before
 	for round := 0; round < 2; round++ {
 		daemon := startDaemon(t, ctx, binary, upgraded, env)
 		if daemon.instance != bootstrap.instance {
 			t.Fatal("restart changed the instance identity")
 		}
 		health(t, ctx, daemon.address)
-		if !reflect.DeepEqual(before, readUpgradeState(t, ctx, upgraded)) {
-			t.Fatal("startup changed retained state")
-		}
+		running := readUpgradeState(t, ctx, upgraded)
+		assertRetainedRestartStarted(t, stopped, running, daemon.instance, round)
 		for i, read := range reads {
 			got := remote(daemon, "GET", read.path, read.actor, "", nil, 200)
 			if !bytes.Equal(expected[i], got) {
@@ -256,13 +256,12 @@ func TestPackagedRetainedStateRestartSmoke(t *testing.T) {
 			t.Fatal("upgrade lost the exact original job receipt")
 		}
 
-		if !reflect.DeepEqual(before, readUpgradeState(t, ctx, upgraded)) {
+		if !reflect.DeepEqual(running, readUpgradeState(t, ctx, upgraded)) {
 			t.Fatal("reads/replay added history/events or changed retained rows")
 		}
 		daemon.stop(t)
-		if !reflect.DeepEqual(before, readUpgradeState(t, ctx, upgraded)) {
-			t.Fatal("daemon stop changed retained state")
-		}
+		stopped = readUpgradeState(t, ctx, upgraded)
+		assertRetainedRestartStopped(t, running, stopped)
 	}
 	if external.Load() != 0 || !reflect.DeepEqual(bundleHashes, upgradeFileHashes(t, bundle.Path)) || binaryHash(t, filepath.Join(source, "firecontroller.sqlite")) != sourceHash {
 		t.Fatal("upgrade changed protected inputs or attempted external HTTP")
@@ -306,6 +305,7 @@ type upgradeState struct {
 	tables                                    map[string][32]byte
 	counts                                    map[string]int
 	sequences                                 map[string]int64
+	restartRows                               map[string][]string
 	assignmentCutover                         int64
 	workerStatusIndex, progressRetentionIndex string
 }
@@ -348,7 +348,7 @@ func readUpgradeState(t *testing.T, ctx context.Context, data string) upgradeSta
 	if invalid || fkErr != nil {
 		t.Fatal("upgrade foreign-key failure")
 	}
-	out := upgradeState{metadata: map[string]string{}, tables: map[string][32]byte{}, counts: map[string]int{}, sequences: map[string]int64{}}
+	out := upgradeState{metadata: map[string]string{}, tables: map[string][32]byte{}, counts: map[string]int{}, sequences: map[string]int64{}, restartRows: map[string][]string{}}
 	if tx.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&out.version) != nil {
 		t.Fatal("upgrade base version unavailable")
 	}
@@ -435,6 +435,13 @@ func readUpgradeState(t *testing.T, ctx context.Context, data string) upgradeSta
 			}
 			if rows.Scan(ptrs...) != nil || encoder.Encode(values) != nil {
 				t.Fatal("upgrade retained rows unreadable")
+			}
+			if name == "instance_boots" || name == "instance_health_issues" {
+				row, err := json.Marshal(values)
+				if err != nil {
+					t.Fatal("restart telemetry row unreadable", name)
+				}
+				out.restartRows[name] = append(out.restartRows[name], string(row))
 			}
 			out.counts[name]++
 		}

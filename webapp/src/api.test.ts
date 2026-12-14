@@ -1854,3 +1854,12 @@ describe('browser shared cookie admission', () => {
     expect(request).toHaveBeenCalledTimes(2);
   });
 });
+
+it('keeps a retained operations home project ID in a visible health response', async () => {
+  setupLocation();
+  const client = api();
+  await connect(client);
+  const body = { visible: true, operations_home_project_id: 'release.2026', operators_configured: true, issues: [] };
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValue(json(body)));
+  await expect(client.healthIssues()).resolves.toEqual(body);
+});

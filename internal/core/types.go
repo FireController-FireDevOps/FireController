@@ -2,7 +2,9 @@
 package core
 
 import (
+	"context"
 	"crypto/rand"
+	"database/sql"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -30,6 +32,9 @@ type Scope struct {
 type Mutation struct {
 	Operation, Target, Key string
 	Request                any
+	// Authorize optionally checks operation-specific permission before either
+	// receipt recovery or application, on the same authorized transaction.
+	Authorize func(context.Context, *sql.Tx) error
 	// LegacyReplayRequest optionally recognizes receipts written before an
 	// operation added request fields. Only Request fingerprints new receipts.
 	LegacyReplayRequest any

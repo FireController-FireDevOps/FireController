@@ -4,15 +4,17 @@ package instancehealth
 import (
 	"context"
 	"database/sql"
+	"strings"
 
 	"github.com/benhook1013/FireController/internal/core"
 )
 
 const Domain = "instance_health"
-const SchemaVersion = 6
+const SchemaVersion = 7
+const reportPredecessor = 6
 
 // These definitions match the schema in the live-version baseline.
-var schema = []core.SchemaObject{
+var predecessorSchema = []core.SchemaObject{
 	{Type: "table", Name: "instance_health_settings", Table: "instance_health_settings", SQL: `CREATE TABLE instance_health_settings (id INTEGER PRIMARY KEY CHECK(id=1),operations_home_project_id TEXT NOT NULL REFERENCES projects(id),actor_id TEXT NOT NULL,updated_at TEXT NOT NULL)`},
 	{Type: "table", Name: "instance_operators", Table: "instance_operators", SQL: `CREATE TABLE instance_operators (project_id TEXT NOT NULL,worker_id TEXT NOT NULL,PRIMARY KEY(project_id,worker_id),FOREIGN KEY(project_id,worker_id) REFERENCES workers(project_id,id))`},
 	{Type: "table", Name: "instance_boots", Table: "instance_boots", SQL: `CREATE TABLE instance_boots (id TEXT PRIMARY KEY,instance_id TEXT NOT NULL,started_at TEXT NOT NULL,clean_shutdown INTEGER NOT NULL CHECK(clean_shutdown IN (0,1)),stopped_at TEXT NOT NULL)`},
@@ -23,13 +25,62 @@ var schema = []core.SchemaObject{
 	{Type: "index", Name: "job_creator_event", Table: "events", SQL: `CREATE INDEX job_creator_event ON events(project_id,resource_id) WHERE event_type='job.created' AND revision=1`},
 }
 
+const reportIdentityColumn = "report_identity TEXT NOT NULL DEFAULT '' CHECK(report_identity='' OR (length(report_identity)=132 AND substr(report_identity,1,3)='h1:'))"
+const reportOpenIndex = "CREATE UNIQUE INDEX instance_health_issues_open ON instance_health_issues(kind,CASE WHEN report_identity='' THEN subject ELSE report_identity END) WHERE state='open'"
+const reportQuotaIndex = "CREATE INDEX instance_health_report_quota ON instance_health_issues(kind,report_identity,state,first_seen_at) WHERE report_identity<>''"
+
+var schema = func() []core.SchemaObject {
+	objects := append([]core.SchemaObject(nil), predecessorSchema...)
+	for i := range objects {
+		switch objects[i].Name {
+		case "instance_health_issues":
+			old := objects[i].SQL
+			at := strings.Index(old, ",CHECK((state=")
+			objects[i].SQL = old[:at] + ", " + reportIdentityColumn + old[at:]
+		case "instance_health_issues_open":
+			objects[i].SQL = reportOpenIndex
+		}
+	}
+	return append(objects, core.SchemaObject{Type: "index", Name: "instance_health_report_quota", Table: "instance_health_issues", SQL: reportQuotaIndex})
+}()
+
 type catalogReader interface {
 	QueryRowContext(context.Context, string, ...any) *sql.Row
 }
 
 func EnsureSchema(ctx context.Context, store *core.Store) error {
-	return store.EnsureCurrentSchema(ctx, Domain, SchemaVersion, schema, exactDefinition, func(ctx context.Context, conn *sql.Conn) error {
-		return validateOwnedObjects(ctx, conn)
+	migrations := make([][]string, SchemaVersion)
+	for _, object := range predecessorSchema {
+		migrations[0] = append(migrations[0], object.SQL)
+	}
+	migrations[reportPredecessor] = []string{
+		"ALTER TABLE instance_health_issues ADD COLUMN " + reportIdentityColumn,
+		"DROP INDEX instance_health_issues_open", reportOpenIndex, reportQuotaIndex,
+	}
+	var upgrade bool
+	return store.EnsureSchemaWithCompatibility(ctx, Domain, migrations, func(ctx context.Context, conn *sql.Conn, version int) error {
+		switch version {
+		case 0:
+			return ValidateCatalog(ctx, conn, false)
+		case reportPredecessor:
+			upgrade = true
+			if err := core.ValidateSchemaObjects(ctx, conn, Domain, predecessorSchema, exactDefinition); err != nil {
+				return err
+			}
+			return validateOwnedObjects(ctx, conn, len(predecessorSchema)-1)
+		case SchemaVersion:
+			return ValidateCatalog(ctx, conn, true)
+		default:
+			return core.Fail("schema_unsupported", "The instance health schema is not a supported report predecessor.", 500)
+		}
+	}, func(ctx context.Context, conn *sql.Conn) error {
+		if err := ValidateCatalog(ctx, conn, true); err != nil {
+			return err
+		}
+		if upgrade {
+			return migrateReportIdentity(ctx, conn)
+		}
+		return nil
 	})
 }
 
@@ -51,12 +102,12 @@ func ValidateCatalog(ctx context.Context, q catalogReader, installed bool) error
 	if err := core.ValidateSchemaObjects(ctx, q, Domain, schema, exactDefinition); err != nil {
 		return err
 	}
-	return validateOwnedObjects(ctx, q)
+	return validateOwnedObjects(ctx, q, len(schema)-1)
 }
 
 func exactDefinition(stored, canonical string) bool { return stored == canonical }
 
-func validateOwnedObjects(ctx context.Context, q catalogReader) error {
+func validateOwnedObjects(ctx context.Context, q catalogReader, expected int) error {
 	var count int
 	if err := q.QueryRowContext(ctx, `SELECT count(*) FROM sqlite_schema
 WHERE sql IS NOT NULL AND tbl_name COLLATE NOCASE IN
@@ -64,7 +115,7 @@ WHERE sql IS NOT NULL AND tbl_name COLLATE NOCASE IN
 		return core.NormalizeStorageError(err)
 	}
 	// The creator lookup belongs to events, which also serves other domains.
-	if count != len(schema)-1 {
+	if count != expected {
 		return core.Fail("schema_invalid", "The instance health domain has unexpected storage objects.", 500)
 	}
 	return nil

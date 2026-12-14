@@ -3,6 +3,7 @@ package core
 import (
 	"net/http"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 )
@@ -34,6 +35,8 @@ func BrowserSessionOrigin(r *http.Request, required bool) error {
 	return nil
 }
 
+var browserHealthIssueID = regexp.MustCompile(`^health_issue_[0-9a-f]{32}$`)
+
 // browserMutationAllowed is deliberately an allowlist independent of original
 // credential authority. Newly registered handlers do not gain cookie access.
 func browserMutationAllowed(r *http.Request, project string) bool {
@@ -57,6 +60,9 @@ func browserMutationAllowed(r *http.Request, project string) bool {
 	}
 	if len(parts) == 1 {
 		return parts[0] == "messages"
+	}
+	if len(parts) == 4 && parts[0] == "health" && parts[1] == "issues" && parts[3] == "resolve" {
+		return browserHealthIssueID.MatchString(parts[2])
 	}
 	if parts[0] == "reviews" {
 		if len(parts) == 2 {

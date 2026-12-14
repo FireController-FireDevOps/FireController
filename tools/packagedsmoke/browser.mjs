@@ -24,6 +24,14 @@ async function proveSharedCookieSwitch(browser, daemonOrigin) {
   const requests = [];
   let releaseFirst;
   const held = new Promise(resolve => { releaseFirst = resolve; });
+  const health = {
+    id: 'health_issue_0123456789abcdef0123456789abcdef', kind: 'restore_proof',
+    severity: 'critical', state: 'open', detail: 'The scheduled restore proof failed.',
+    first_seen_at: '2026-12-12T08:00:00Z', last_seen_at: '2026-12-12T09:00:00Z',
+    occurrences: 1, reminders: 0,
+  };
+  let healthStage = 'open';
+  const exactHealthReads = [];
   let firstPresentation = false;
   let denyTarget = false;
   const originServer = createServer((req, res) => {
@@ -99,6 +107,22 @@ async function proveSharedCookieSwitch(browser, daemonOrigin) {
       if (id === 'project_two') { firstPresentation = true; await held; }
       return json({ presentation: { project_id: id, revision: 0, name: item.name, brand_name: 'FireController', tagline: 'Project workspace', headings: {}, theme: {}, updated_at: '' }, event_cursor: 'event_cursor' });
     }
+    if (id === 'project_one' && rest === 'health/issues') {
+      const issues = healthStage === 'open' ? [health] : [];
+      return json({
+        visible: true, operations_home_project_id: id, operators_configured: true,
+        open_count: issues.length, open_critical_count: issues.length, issues,
+      });
+    }
+    if (id === 'project_one' && rest === 'health/issues/' + health.id) {
+      exactHealthReads.push(healthStage);
+      if (healthStage === 'unavailable') return json({error: {code: 'storage_unavailable'}}, 503);
+      if (healthStage === 'resolved') return json({
+        ...health, state: 'resolved', resolved_at: '2026-12-12T10:00:00Z',
+        resolution_note: 'The next restore proof succeeded.',
+      });
+      return json(health);
+    }
     if (rest === 'project-events/stream') return json({ error: { code: 'cancelled' } }, 503);
     return json({ items: [], has_more: false });
   }
@@ -128,6 +152,31 @@ async function proveSharedCookieSwitch(browser, daemonOrigin) {
     const a = await binding(first), b = await binding(second);
     assert.notEqual(a, b);
     assert.equal((await context.cookies()).filter(cookie => cookie.name.startsWith('test_')).length, 2);
+    checkpoint = 'health-detail-open';
+    await second.bringToFront();
+    await second.clock.install();
+    await second.goto(origin + '/projects/project_one/health/' + health.id);
+    await expect(second.getByText(health.detail, { exact: true }).last()).toBeVisible();
+    await expect.poll(() => exactHealthReads.slice()).toEqual(['open']);
+    await expect(second.locator('.health-announcement')).toHaveText('1 instance health issue is open (critical)');
+
+    checkpoint = 'health-detail-unavailable';
+    healthStage = 'unavailable';
+    await second.clock.fastForward(121000);
+    await expect(second.locator('.health-announcement')).toBeEmpty();
+    await expect(second.getByText('Showing the last known details.', { exact: false })).toBeVisible();
+    assert.deepEqual(exactHealthReads, ['open', 'unavailable']);
+
+    checkpoint = 'health-detail-recovered';
+    healthStage = 'resolved';
+    await second.clock.fastForward(121000);
+    await expect.poll(() => exactHealthReads.slice()).toEqual(['open', 'unavailable', 'resolved']);
+    await expect(second.getByText('The next restore proof succeeded.')).toBeVisible();
+    await expect(second.getByText('Resolved', { exact: true }).first()).toBeVisible();
+    checkpoint = 'health-detail-return';
+    await second.goto(origin + '/projects/project_one');
+    await expect(second.getByRole('combobox', { name: 'Switch project' })).toHaveValue('project_one');
+
     checkpoint = 'switch-lock';
     await first.bringToFront();
     await first.getByRole('combobox', { name: 'Switch project' }).selectOption('project_two');
