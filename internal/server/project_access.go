@@ -1,0 +1,477 @@
+package server
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"math"
+	"net/http"
+	"slices"
+	"strings"
+	"time"
+	"unicode"
+
+	"github.com/benhook1013/FireController/internal/core"
+)
+
+func (a *api) archiveProject(w http.ResponseWriter, r *http.Request) {
+	a.changeProjectArchive(w, r, true)
+}
+
+func (a *api) restoreProject(w http.ResponseWriter, r *http.Request) {
+	a.changeProjectArchive(w, r, false)
+}
+
+func (a *api) changeProjectArchive(w http.ResponseWriter, r *http.Request, archive bool) {
+	scope, err := a.store.ProjectLifecycleScope(r)
+	if err != nil {
+		core.WriteError(w, err)
+		return
+	}
+	if _, err = core.QueryKeys(r, "validation_failed"); err != nil {
+		core.WriteError(w, err)
+		return
+	}
+	var request struct{}
+	if err = core.ReadJSON(w, r, &request); err != nil {
+		core.WriteError(w, err)
+		return
+	}
+	k, err := key(r)
+	if err != nil {
+		core.WriteError(w, err)
+		return
+	}
+	operation := "projects.restore"
+	if archive {
+		operation = "projects.archive"
+	}
+	result, err := a.store.Mutate(r.Context(), scope, core.Mutation{Operation: operation, Target: scope.ProjectID, Key: k, Request: request}, func(ctx context.Context, tx *sql.Tx) (any, error) {
+		archived, at, err := core.ProjectArchived(ctx, tx, scope.ProjectID)
+		if err != nil {
+			return nil, err
+		}
+		receipt := map[string]any{"id": scope.ProjectID, "outcome": "unchanged", "archived": archived}
+		if archived == archive {
+			if archived {
+				receipt["archived_at"] = at
+			}
+			return receipt, nil
+		}
+		now := time.Now().UTC().Format(time.RFC3339Nano)
+		event := "projects.restored"
+		if archive {
+			event = "projects.archived"
+			_, err = tx.ExecContext(ctx, `INSERT INTO project_archives(project_id,archived_at,actor_id) VALUES(?,?,?)`, scope.ProjectID, now, scope.PrincipalID)
+			receipt["archived_at"] = now
+			receipt["outcome"] = "archived"
+		} else {
+			_, err = tx.ExecContext(ctx, `DELETE FROM project_archives WHERE project_id=?`, scope.ProjectID)
+			receipt["outcome"] = "restored"
+		}
+		if err != nil {
+			return nil, err
+		}
+		receipt["archived"] = archive
+		if err = core.AppendEvent(ctx, tx, scope, event, scope.ProjectID, 1, map[string]string{"id": scope.ProjectID}); err != nil {
+			return nil, err
+		}
+		return receipt, nil
+	})
+	complete(w, result, err)
+}
+
+type projectCredential struct {
+	ID          string   `json:"id"`
+	Label       string   `json:"label,omitempty"`
+	Kind        string   `json:"kind"`
+	Permissions []string `json:"permissions"`
+	WorkerIDs   []string `json:"worker_ids,omitempty"`
+	OAuthClient string   `json:"oauth_client,omitempty"`
+	Yours       bool     `json:"yours,omitempty"`
+	// OtherProjects lists the handles of this credential's other projects
+	// that the caller can also read, to tell credentials apart.
+	OtherProjects []string `json:"other_projects,omitempty"`
+}
+
+const projectCredentialPageSize = 200
+
+// listCredentials shows a project manager a page of active credential grants.
+func (a *api) listCredentials(w http.ResponseWriter, r *http.Request) {
+	scope, err := a.store.RetainedProjectReadScope(r, "admin")
+	if err != nil {
+		core.WriteError(w, err)
+		return
+	}
+	query, err := core.QueryKeys(r, "validation_failed", "cursor")
+	if err != nil {
+		core.WriteError(w, err)
+		return
+	}
+	var rawCursor, next string
+	if values, present := query["cursor"]; present {
+		if len(values) != 1 || values[0] == "" {
+			core.WriteError(w, core.CursorMismatch())
+			return
+		}
+		rawCursor = values[0]
+	}
+	items := make([]projectCredential, 0, projectCredentialPageSize+1)
+	err = a.store.ReadRetainedProjectCredentials(r.Context(), scope, func(ctx context.Context, tx *sql.Tx, caller string) error {
+		instanceAdmin, err := core.IsInstanceAdministrator(ctx, tx, scope)
+		if err != nil {
+			return err
+		}
+		filter := "project.credentials:" + caller
+		after, err := a.store.ParseCursor(scope, filter, rawCursor)
+		if err != nil {
+			return err
+		}
+		oauthInstalled, err := core.OAuthSchemaInstalled(ctx, tx)
+		if err != nil {
+			return err
+		}
+		oauthClient := "''"
+		if oauthInstalled {
+			oauthClient = `COALESCE((SELECT oc.client_name FROM oauth_grants o JOIN oauth_clients oc ON oc.client_id=o.client_id WHERE o.credential_id=c.id AND o.revoked=0 LIMIT 1),'')`
+		}
+		rows, err := tx.QueryContext(ctx, `SELECT c.id,g.can_read,g.can_write,g.can_manage,
+			EXISTS(SELECT 1 FROM connector_credentials b WHERE b.credential_id=c.id),`+oauthClient+`,
+			COALESCE((SELECT l.label FROM credential_labels l WHERE l.credential_id=c.id),'')
+			FROM grants g JOIN credentials c ON c.id=g.credential_id
+			WHERE g.project_id=? AND c.is_admin=0 AND c.revoked=0 AND g.can_read=1 AND c.id>? ORDER BY c.id LIMIT ?`, scope.ProjectID, after, projectCredentialPageSize+1)
+		if err != nil {
+			return err
+		}
+		for rows.Next() {
+			var item projectCredential
+			var read, write, manage int
+			var connector bool
+			if err = rows.Scan(&item.ID, &read, &write, &manage, &connector, &item.OAuthClient, &item.Label); err != nil {
+				rows.Close()
+				return err
+			}
+			item.Permissions = []string{"read"}
+			if write == 1 {
+				item.Permissions = append(item.Permissions, "write")
+			}
+			if manage == 1 {
+				item.Permissions = append(item.Permissions, "manage")
+			}
+			item.Kind = "personal"
+			if connector {
+				item.Kind = "connector"
+			}
+			item.Yours = item.ID == caller
+			items = append(items, item)
+		}
+		rows.Close()
+		if err = rows.Err(); err != nil {
+			return err
+		}
+		if len(items) > projectCredentialPageSize {
+			items = items[:projectCredentialPageSize]
+			next = a.store.Cursor(scope, filter, items[len(items)-1].ID)
+		}
+		if len(items) == 0 {
+			return nil
+		}
+		ids := make([]any, len(items), len(items)+3)
+		for i := range items {
+			ids[i] = items[i].ID
+		}
+		in := " IN (?" + strings.Repeat(",?", len(ids)-1) + ")"
+		workers, err := queryCredentialPageMetadata(ctx, tx, `SELECT credential_id,worker_id FROM connector_credentials
+			WHERE credential_id`+in+` AND project_id=? ORDER BY credential_id,worker_id`, append(ids, scope.ProjectID)...)
+		if err != nil {
+			return err
+		}
+		others, err := queryCredentialPageMetadata(ctx, tx, `SELECT g.credential_id,h.handle FROM grants g JOIN project_handles h ON h.project_id=g.project_id
+			WHERE g.credential_id`+in+` AND g.project_id<>? AND g.can_read=1
+			AND (? OR EXISTS(SELECT 1 FROM grants mine WHERE mine.credential_id=? AND mine.project_id=g.project_id AND mine.can_read=1))
+			ORDER BY g.credential_id,h.handle`, append(ids, scope.ProjectID, instanceAdmin, caller)...)
+		if err != nil {
+			return err
+		}
+		for i := range items {
+			items[i].WorkerIDs = workers[items[i].ID]
+			items[i].OtherProjects = others[items[i].ID]
+		}
+		return nil
+	})
+	if err != nil {
+		core.WriteError(w, err)
+		return
+	}
+	out := map[string]any{"items": items, "has_more": next != ""}
+	if next != "" {
+		out["cursor"] = next
+	}
+	core.WriteJSON(w, http.StatusOK, out)
+}
+
+func queryCredentialPageMetadata(ctx context.Context, tx *sql.Tx, query string, args ...any) (map[string][]string, error) {
+	rows, err := tx.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make(map[string][]string)
+	for rows.Next() {
+		var id, v string
+		if err = rows.Scan(&id, &v); err != nil {
+			return nil, err
+		}
+		out[id] = append(out[id], v)
+	}
+	return out, rows.Err()
+}
+
+// addCredential gives an existing credential (a login or a connector,
+// including an OAuth app) access to this project without a new token.
+func (a *api) addCredential(w http.ResponseWriter, r *http.Request) {
+	scope, err := a.store.AdminScope(r)
+	if err != nil {
+		core.WriteError(w, err)
+		return
+	}
+	if _, err = core.QueryKeys(r, "validation_failed"); err != nil {
+		core.WriteError(w, err)
+		return
+	}
+	var request struct {
+		Permissions []string `json:"permissions"`
+		WorkerIDs   []string `json:"worker_ids,omitempty"`
+	}
+	if err = core.ReadJSON(w, r, &request); err != nil {
+		core.WriteError(w, err)
+		return
+	}
+	permissions, normalized, err := permissionSet(request.Permissions)
+	if err != nil {
+		core.WriteError(w, err)
+		return
+	}
+	request.Permissions = normalized
+	if len(request.WorkerIDs) > core.MaxConnectorWorkers {
+		core.WriteError(w, core.Fail("validation_failed", "Select one to sixteen workers, or [\"*\"] for all workers.", 400))
+		return
+	}
+	workers := slices.Clone(request.WorkerIDs)
+	slices.Sort(workers)
+	for i, id := range workers {
+		if !boundedText(id, 128) || id == core.AllWorkers && len(workers) != 1 || i > 0 && workers[i-1] == id {
+			core.WriteError(w, core.Fail("validation_failed", "Select one to sixteen distinct workers, or [\"*\"] for all workers.", 400))
+			return
+		}
+	}
+	request.WorkerIDs = workers
+	k, err := key(r)
+	if err != nil {
+		core.WriteError(w, err)
+		return
+	}
+	id := r.PathValue("credential_id")
+	result, err := a.store.Mutate(r.Context(), scope, core.Mutation{Operation: "credentials.add", Target: id, Key: k, Request: request}, func(ctx context.Context, tx *sql.Tx) (any, error) {
+		connector, err := a.store.CredentialMayJoin(ctx, tx, scope, id)
+		if err != nil {
+			return nil, err
+		}
+		if connector != (len(workers) > 0) {
+			if connector {
+				return nil, core.Fail("validation_failed", "This credential is a connector: select the workers it may act as here (worker_ids), or [\"*\"].", 400)
+			}
+			return nil, core.Fail("validation_failed", "This credential is a personal login; it acts as a worker chosen per request, so omit worker_ids.", 400)
+		}
+		var read, write, manage int
+		err = tx.QueryRowContext(ctx, `SELECT can_read,can_write,can_manage FROM grants WHERE credential_id=? AND project_id=?`, id, scope.ProjectID).Scan(&read, &write, &manage)
+		previous := err == nil
+		if !previous && !errors.Is(err, sql.ErrNoRows) {
+			return nil, err
+		}
+		if previous && (read == 1 || write == 1 || manage == 1) {
+			return nil, core.Fail("credential_already_granted", "This credential already has access here; change it with the permissions update instead.", 409)
+		}
+		if err := validateNewConnectorManagement(connector, 0, permissions.manage); err != nil {
+			return nil, err
+		}
+		if connector {
+			// Use the same retained binding grain as the insert trigger.
+			// A withdrawn project's retained binding already owns a slot.
+			var atLimit bool
+			if err := tx.QueryRowContext(ctx, `SELECT
+				NOT EXISTS(SELECT 1 FROM connector_credentials WHERE credential_id=? AND project_id=?)
+				AND (SELECT count(DISTINCT project_id) FROM connector_credentials WHERE credential_id=?)>=?`,
+				id, scope.ProjectID, id, core.MaxConnectorProjects).Scan(&atLimit); err != nil {
+				return nil, err
+			}
+			if atLimit {
+				return nil, core.Fail("connector_project_limit", "This connector has reached its retained project binding limit.", http.StatusConflict)
+			}
+		}
+		if previous {
+			// The previous grant was withdrawn. Retire any stale events
+			// retained from before this lifecycle check, before regrant.
+			if err = core.RetireLostConnectorEventSubscriptions(ctx, tx, id, scope.ProjectID); err != nil {
+				return nil, err
+			}
+			// A revoked grant row comes back to life with the new permissions.
+			if _, err = tx.ExecContext(ctx, `DELETE FROM connector_credentials WHERE credential_id=? AND project_id=?`, id, scope.ProjectID); err != nil {
+				return nil, err
+			}
+			_, err = tx.ExecContext(ctx, `UPDATE grants SET can_read=?,can_write=?,can_manage=? WHERE credential_id=? AND project_id=?`, permissions.read, permissions.write, permissions.manage, id, scope.ProjectID)
+		} else {
+			_, err = tx.ExecContext(ctx, `INSERT INTO grants(credential_id,project_id,can_read,can_write,can_manage) VALUES(?,?,?,?,?)`, id, scope.ProjectID, permissions.read, permissions.write, permissions.manage)
+		}
+		if err != nil {
+			return nil, err
+		}
+		for _, worker := range workers {
+			if err = core.BindConnectorCredential(ctx, tx, id, scope.ProjectID, worker); err != nil {
+				return nil, err
+			}
+		}
+		event := map[string]any{"id": id, "permissions": request.Permissions}
+		if len(workers) > 0 {
+			event["worker_ids"] = workers
+		}
+		if err = core.AppendEvent(ctx, tx, scope, "credentials.added", id, 1, event); err != nil {
+			return nil, err
+		}
+		receipt := map[string]any{"id": id, "project_id": scope.ProjectID, "outcome": "added", "permissions": request.Permissions}
+		if len(workers) > 0 {
+			receipt["worker_ids"] = workers
+		}
+		return receipt, nil
+	})
+	complete(w, result, err)
+}
+
+// labelCredential sets or clears the display label of a credential that has
+// access to this project. The label is instance-wide and grants nothing.
+func (a *api) labelCredential(w http.ResponseWriter, r *http.Request) {
+	scope, err := a.store.AdminScope(r)
+	if err != nil {
+		core.WriteError(w, err)
+		return
+	}
+	if _, err = core.QueryKeys(r, "validation_failed"); err != nil {
+		core.WriteError(w, err)
+		return
+	}
+	var request struct {
+		Label *string `json:"label"`
+	}
+	if err = core.ReadJSON(w, r, &request); err != nil {
+		core.WriteError(w, err)
+		return
+	}
+	if request.Label == nil {
+		core.WriteError(w, core.Fail("validation_failed", "Provide a label string; use an empty string to clear it.", 400))
+		return
+	}
+	label := *request.Label
+	if label != "" && (!boundedText(label, 80) || strings.IndexFunc(label, unicode.IsControl) >= 0) {
+		core.WriteError(w, core.Fail("validation_failed", "Use a label of 1-80 UTF-8 bytes without control characters or surrounding whitespace, or an empty label to clear it.", 400))
+		return
+	}
+	k, err := key(r)
+	if err != nil {
+		core.WriteError(w, err)
+		return
+	}
+	id := r.PathValue("credential_id")
+	result, err := a.store.Mutate(r.Context(), scope, core.Mutation{Operation: "credentials.label", Target: id, Key: k, Request: request}, func(ctx context.Context, tx *sql.Tx) (any, error) {
+		var current string
+		err := tx.QueryRowContext(ctx, `SELECT COALESCE(l.label,'')
+			FROM grants g JOIN credentials c ON c.id=g.credential_id
+			LEFT JOIN credential_labels l ON l.credential_id=c.id
+			WHERE g.credential_id=? AND g.project_id=? AND g.can_read=1 AND c.revoked=0 AND c.is_admin=0`,
+			id, scope.ProjectID).Scan(&current)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, core.Fail("not_found", "The active credential grant is unavailable in this project.", 404)
+		}
+		if err != nil {
+			return nil, err
+		}
+		if current == label {
+			receipt := map[string]any{"id": id, "outcome": "unchanged"}
+			if label != "" {
+				receipt["label"] = label
+			}
+			return receipt, nil
+		}
+		if label == "" {
+			_, err = tx.ExecContext(ctx, `DELETE FROM credential_labels WHERE credential_id=?`, id)
+		} else {
+			_, err = tx.ExecContext(ctx, `INSERT INTO credential_labels(credential_id,label,updated_at,actor_id) VALUES(?,?,?,?) ON CONFLICT(credential_id) DO UPDATE SET label=excluded.label,updated_at=excluded.updated_at,actor_id=excluded.actor_id`, id, label, time.Now().UTC().Format(time.RFC3339Nano), scope.PrincipalID)
+		}
+		if err != nil {
+			return nil, err
+		}
+		if err = core.AppendEvent(ctx, tx, scope, "credentials.labeled", id, 1, map[string]string{"id": id}); err != nil {
+			return nil, err
+		}
+		receipt := map[string]any{"id": id, "outcome": "labeled"}
+		if label == "" {
+			receipt["outcome"] = "cleared"
+		} else {
+			receipt["label"] = label
+		}
+		return receipt, nil
+	})
+	complete(w, result, err)
+}
+
+func (a *api) readWatchedBranches(w http.ResponseWriter, r *http.Request) {
+	scope, err := a.store.Scope(r, "read")
+	if err != nil {
+		core.WriteError(w, err)
+		return
+	}
+	if _, err = core.QueryKeys(r, "validation_failed"); err != nil {
+		core.WriteError(w, err)
+		return
+	}
+	var out core.WatchedBranches
+	err = a.store.Read(r.Context(), scope, func(ctx context.Context, tx *sql.Tx) error {
+		out, err = core.ReadWatchedBranches(ctx, tx, scope.ProjectID)
+		return err
+	})
+	complete(w, out, err)
+}
+
+func (a *api) writeWatchedBranches(w http.ResponseWriter, r *http.Request) {
+	scope, err := a.store.Scope(r, "write")
+	if err != nil {
+		core.WriteError(w, err)
+		return
+	}
+	if _, err = core.QueryKeys(r, "validation_failed"); err != nil {
+		core.WriteError(w, err)
+		return
+	}
+	var request struct {
+		ExpectedRevision *int64   `json:"expected_revision"`
+		Branches         []string `json:"branches"`
+	}
+	// Ten 200-byte names can require 12,000 bytes of JSON text before the
+	// request envelope when the encoder escapes allowed ASCII characters.
+	if err = core.ReadJSONLimit(w, r, &request, 16<<10); err != nil {
+		core.WriteError(w, err)
+		return
+	}
+	if request.ExpectedRevision == nil || *request.ExpectedRevision < 0 || *request.ExpectedRevision == math.MaxInt64 || !core.ValidWatchedBranches(request.Branches) {
+		core.WriteError(w, core.Fail("validation_failed", "Give a valid expected_revision and zero to ten distinct plain branch names.", 400))
+		return
+	}
+	k, err := core.IdempotencyKey(r, "idempotency_key_required")
+	if err != nil {
+		core.WriteError(w, err)
+		return
+	}
+	result, err := a.store.Mutate(r.Context(), scope, core.Mutation{Operation: "project.watched_branches.replace", Target: scope.ProjectID, Key: k, Request: request}, func(ctx context.Context, tx *sql.Tx) (any, error) {
+		return core.ReplaceWatchedBranches(ctx, tx, scope.ProjectID, scope.PrincipalID, *request.ExpectedRevision, request.Branches, time.Now())
+	})
+	complete(w, result, err)
+}

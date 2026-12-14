@@ -43,6 +43,7 @@ type Client struct {
 	transport             *http.Transport
 	borrowedTransport     bool
 	sessionID             string
+	expectedConnector     string
 }
 
 func New(ctx context.Context, binding profile.Binding) (*Client, error) {
@@ -62,6 +63,25 @@ func newClient(ctx context.Context, binding profile.Binding, pool *TransportPool
 	if err != nil {
 		return nil, err
 	}
+	return connect(ctx, identity, base, token, binding.CredentialFile, "", pool)
+}
+
+// NewConnector uses a request-owned bearer and the daemon's bound loopback
+// listener. The returned tool context keeps the externally visible identity.
+func NewConnector(ctx context.Context, identity profile.Context, destination, token, expectedConnector string, pool *TransportPool) (*Client, error) {
+	base, err := url.Parse(destination)
+	if err != nil || !safeURL(base, destination) || base.Scheme != "http" || !net.ParseIP(base.Hostname()).IsLoopback() || base.Port() == "" || base.Path != "" ||
+		token == "" || len(expectedConnector) != 64 || !cleanText(identity.Profile, 256) || !validID(identity.InstanceID) || !ValidConnectorProjectID(identity.ProjectID) || !validID(identity.WorkerID) {
+		return nil, fail("binding_invalid", "The connector requires explicit identities and a loopback service address.", "Check the connector binding.", 0)
+	}
+	return connect(ctx, identity, base, token, "", expectedConnector, pool)
+}
+
+func connect(ctx context.Context, identity profile.Context, base *url.URL, token, credentialFile, expectedConnector string, pool *TransportPool) (*Client, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, contextError(err)
+	}
+	var err error
 	var transport *http.Transport
 	var sessionID string
 	if pool == nil {
@@ -72,7 +92,7 @@ func newClient(ctx context.Context, binding profile.Binding, pool *TransportPool
 			return nil, err
 		}
 	}
-	c := &Client{identity: identity, base: base, token: token, credentialFile: binding.CredentialFile, transport: transport, borrowedTransport: pool != nil, sessionID: sessionID, http: &http.Client{Transport: transport, Timeout: requestTimeout, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
+	c := &Client{identity: identity, base: base, token: token, credentialFile: credentialFile, expectedConnector: expectedConnector, transport: transport, borrowedTransport: pool != nil, sessionID: sessionID, http: &http.Client{Transport: transport, Timeout: requestTimeout, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
 	var instance struct {
 		InstanceID string `json:"instance_id"`
 	}
@@ -109,6 +129,13 @@ func newSessionID() string {
 	var id [16]byte
 	rand.Read(id[:])
 	return hex.EncodeToString(id[:])
+}
+
+func (c *Client) setBearerHeaders(r *http.Request) {
+	r.Header.Set("Authorization", "Bearer "+c.token)
+	if c.expectedConnector != "" {
+		r.Header.Set("X-FC-Expected-Connector", c.expectedConnector)
+	}
 }
 
 func (c *Client) setScopeHeaders(r *http.Request) {
@@ -292,6 +319,15 @@ func validID(value string) bool {
 // ValidID admits a bounded resource identity without normalization. Transports
 // use the same guard before loading credentials or constructing a client.
 func ValidID(value string) bool { return validID(value) }
+
+// ValidConnectorProjectID accepts a bounded exact roster identity. Unlike
+// worker IDs it may contain a space or slash, which is encoded in one path
+// segment on the daemon's direct loopback connection.
+func ValidConnectorProjectID(value string) bool {
+	return cleanText(value, 128) && value != "." && value != ".." &&
+		!strings.ContainsAny(value, `\%?#`) && strings.IndexFunc(value, unicode.IsControl) < 0
+}
+
 func safeURL(u *url.URL, raw string) bool {
 	if u == nil || !cleanText(raw, 4096) || strings.Contains(raw, "#") || u.Hostname() == "" || u.Opaque != "" || u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
 		return false
@@ -381,6 +417,16 @@ func (c *Client) requestWithTimeout(ctx context.Context, method string, segments
 	return c.requestWithCapabilities(ctx, method, segments, query, scoped, key, body, expectedStatus, mutation, dst, maxBytes, decode, wait, timeout, false)
 }
 
+func appendRequestSegments(u url.URL, segments []string) url.URL {
+	escaped := strings.TrimRight(u.EscapedPath(), "/")
+	for _, segment := range segments {
+		escaped += "/" + url.PathEscape(segment)
+	}
+	u.Path, _ = url.PathUnescape(escaped)
+	u.RawPath = escaped
+	return u
+}
+
 func (c *Client) requestWithCapabilities(ctx context.Context, method string, segments []string, query url.Values, scoped bool, key string, body []byte, expectedStatus int, mutation bool, dst any, maxBytes int, decode func([]byte, any) error, wait *sourceWaitOptions, timeout time.Duration, ciAssessmentFacts bool) error {
 	operation := requestOperation(method, segments)
 	if err := ctx.Err(); err != nil {
@@ -389,13 +435,7 @@ func (c *Client) requestWithCapabilities(ctx context.Context, method string, seg
 		}
 		return contextError(err)
 	}
-	u := *c.base
-	escaped := strings.TrimRight(u.EscapedPath(), "/")
-	for _, segment := range segments {
-		escaped += "/" + url.PathEscape(segment)
-	}
-	u.Path, _ = url.PathUnescape(escaped)
-	u.RawPath = escaped
+	u := appendRequestSegments(*c.base, segments)
 	u.RawQuery = query.Encode()
 	if wait != nil {
 		if parent, ok := ctx.Deadline(); mutation && ok && wait.seconds > 0 {
@@ -423,7 +463,7 @@ func (c *Client) requestWithCapabilities(ctx context.Context, method string, seg
 		r.GetBody = nil
 	}
 	r.Header.Set("Accept", "application/json")
-	r.Header.Set("Authorization", "Bearer "+c.token)
+	c.setBearerHeaders(r)
 	r.Header.Set("X-FC-Instance", c.identity.InstanceID)
 	// Assessment facts are optional retained data, not a wait or watch handshake.
 	if ciAssessmentFacts {
@@ -691,7 +731,7 @@ func safeCode(value string) bool {
 	return true
 }
 func (c *Client) sensitive(value string) bool {
-	return strings.Contains(value, c.token) || strings.Contains(value, c.credentialFile)
+	return strings.Contains(value, c.token) || c.credentialFile != "" && strings.Contains(value, c.credentialFile)
 }
 func (c *Client) safeDetails(value any, code string) any {
 	if code == "review_busy" {

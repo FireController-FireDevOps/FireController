@@ -118,7 +118,7 @@ func (c *Client) WaitForMessages(ctx context.Context, cursor string, limit, wait
 			return MessageEventPage{}, validation()
 		}
 		r.Header.Set("Accept", "text/event-stream")
-		r.Header.Set("Authorization", "Bearer "+c.token)
+		c.setBearerHeaders(r)
 		r.Header.Set("X-FC-Instance", c.identity.InstanceID)
 		c.setScopeHeaders(r)
 		response, err := ownedClient.Do(r)

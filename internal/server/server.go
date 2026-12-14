@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 
@@ -70,6 +71,8 @@ func Register(mux apiroutes.Registrar, store *core.Store, options ...Option) {
 	apiroutes.Private(mux).HandleFunc("POST /api/v1/projects", a.createProject)
 	apiroutes.Private(mux).HandleFunc("GET /api/v1/projects", a.listProjects)
 	apiroutes.Client(mux).HandleFunc("GET /api/v1/projects/{project_id}", a.project)
+	apiroutes.Client(mux).HandleFunc("GET /api/v1/projects/{project_id}/watched-branches", a.readWatchedBranches)
+	apiroutes.Client(mux).HandleFunc("PUT /api/v1/projects/{project_id}/watched-branches", a.writeWatchedBranches)
 	apiroutes.Private(mux).HandleFunc("POST /api/v1/projects/{project_id}/browser-session", a.createBrowserSession)
 	apiroutes.Private(mux).HandleFunc("GET /api/v1/projects/{project_id}/browser-session", a.currentBrowserSession)
 	apiroutes.Private(mux).HandleFunc("POST /api/v1/projects/{project_id}/browser-session/renew", a.renewBrowserSession)
@@ -79,6 +82,14 @@ func Register(mux apiroutes.Registrar, store *core.Store, options ...Option) {
 	apiroutes.Client(mux).HandleFunc("GET /api/v1/projects/{project_id}/workers", a.listWorkers)
 	apiroutes.Client(mux).HandleFunc("GET /api/v1/projects/{project_id}/workers/{worker_id}", a.worker)
 	apiroutes.Client(mux).HandleFunc("GET /api/v1/projects/{project_id}/message-events", a.messageEvents)
+	apiroutes.Private(mux).HandleFunc("POST /api/v1/projects/{project_id}/archive", a.archiveProject)
+	apiroutes.Private(mux).HandleFunc("POST /api/v1/projects/{project_id}/restore", a.restoreProject)
+	apiroutes.Private(mux).HandleFunc("GET /api/v1/projects/{project_id}/credentials", a.listCredentials)
+	apiroutes.Private(mux).HandleFunc("POST /api/v1/projects/{project_id}/credentials/{credential_id}", a.addCredential)
+	apiroutes.Private(mux).HandleFunc("PUT /api/v1/projects/{project_id}/credentials/{credential_id}/label", a.labelCredential)
+	apiroutes.Private(mux).HandleFunc("POST /api/v1/operator/connector-credentials", a.grantMultiProjectConnector)
+	apiroutes.Private(mux).HandleFunc("POST /api/v1/operator/browser-credentials", a.grantMultiProjectBrowserCredential)
+	apiroutes.Private(mux).HandleFunc("PUT /api/v1/projects/{project_id}/credentials/{credential_id}/workers", a.replaceConnectorWorkers)
 	apiroutes.Private(mux).HandleFunc("POST /api/v1/projects/{project_id}/credentials", a.grant)
 	apiroutes.Private(mux).HandleFunc("DELETE /api/v1/projects/{project_id}/credentials/{credential_id}", a.revoke)
 	apiroutes.Private(mux).HandleFunc("PUT /api/v1/projects/{project_id}/credentials/{credential_id}", a.replaceGrant)
@@ -123,6 +134,7 @@ type projectValue struct {
 	Name         string `json:"name"`
 	RepositoryID int64  `json:"github_repository_id"`
 	Repository   string `json:"repository"`
+	ArchivedAt   string `json:"archived_at,omitempty"`
 }
 type workerValue struct {
 	Retired   bool   `json:"retired,omitempty"`
@@ -138,16 +150,17 @@ func (a *api) createProject(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var request struct {
-		Name       string `json:"name"`
-		Repository string `json:"repository"`
-		Handle     string `json:"handle,omitempty"`
+		Name            string   `json:"name"`
+		Repository      string   `json:"repository"`
+		Handle          string   `json:"handle,omitempty"`
+		WatchedBranches []string `json:"watched_branches,omitempty"`
 	}
 	if err = core.ReadJSON(w, r, &request); err != nil {
 		core.WriteError(w, err)
 		return
 	}
-	if !boundedText(request.Name, 200) || strings.IndexFunc(request.Name, unicode.IsControl) >= 0 || !validRepository(request.Repository) || request.Handle != "" && !core.ValidProjectHandle(request.Handle) {
-		core.WriteError(w, core.Fail("validation_failed", "Provide a bounded project name, an owner/repository GitHub reference, and an optional lowercase handle.", 400))
+	if !boundedText(request.Name, 200) || strings.IndexFunc(request.Name, unicode.IsControl) >= 0 || !validRepository(request.Repository) || request.Handle != "" && !core.ValidProjectHandle(request.Handle) || request.WatchedBranches != nil && !core.ValidWatchedBranches(request.WatchedBranches) {
+		core.WriteError(w, core.Fail("validation_failed", "Provide a bounded project name, an owner/repository GitHub reference, and an optional lowercase handle and up to ten distinct branch names.", 400))
 		return
 	}
 	k, err := key(r)
@@ -213,6 +226,11 @@ func (a *api) createProject(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return nil, err
 		}
+		if len(request.WatchedBranches) > 0 {
+			if _, err = core.ReplaceWatchedBranches(ctx, tx, id, scope.PrincipalID, 0, request.WatchedBranches, time.Now()); err != nil {
+				return nil, err
+			}
+		}
 		eventScope := scope
 		eventScope.ProjectID = id
 		if err = core.AppendEvent(ctx, tx, eventScope, "projects.created", id, 1, map[string]string{"id": id}); err != nil {
@@ -231,7 +249,7 @@ func (a *api) project(w http.ResponseWriter, r *http.Request) {
 	}
 	var value projectValue
 	err = a.store.Read(r.Context(), scope, func(ctx context.Context, tx *sql.Tx) error {
-		return tx.QueryRowContext(ctx, "SELECT p.id,h.handle,p.name,p.github_repository_id,p.repository FROM projects p JOIN project_handles h ON h.project_id=p.id WHERE p.id=?", scope.ProjectID).Scan(&value.ID, &value.Handle, &value.Name, &value.RepositoryID, &value.Repository)
+		return tx.QueryRowContext(ctx, "SELECT p.id,h.handle,p.name,p.github_repository_id,p.repository,COALESCE(a.archived_at, '') FROM projects p JOIN project_handles h ON h.project_id=p.id LEFT JOIN project_archives a ON a.project_id=p.id WHERE p.id=?", scope.ProjectID).Scan(&value.ID, &value.Handle, &value.Name, &value.RepositoryID, &value.Repository, &value.ArchivedAt)
 	})
 	if err == nil && value.Name == "" {
 		value.Name = value.Handle
@@ -245,9 +263,18 @@ func (a *api) listProjects(w http.ResponseWriter, r *http.Request) {
 		core.WriteError(w, err)
 		return
 	}
-	query, err := listQuery(r)
+	if len(r.URL.RawQuery) > 16<<10 {
+		core.WriteError(w, core.Fail("validation_failed", "Use only one limit and one cursor query parameter.", 400))
+		return
+	}
+	query, err := core.QueryKeys(r, "validation_failed", "limit", "cursor", "include_archived")
 	if err != nil {
 		core.WriteError(w, err)
+		return
+	}
+	includeArchived := query.Get("include_archived") == "true"
+	if _, set := query["include_archived"]; set && !includeArchived {
+		core.WriteError(w, core.Fail("validation_failed", "Use include_archived=true to include archived projects.", 400))
 		return
 	}
 	limit, err := core.PageLimit(r)
@@ -255,27 +282,34 @@ func (a *api) listProjects(w http.ResponseWriter, r *http.Request) {
 		core.WriteError(w, err)
 		return
 	}
-	after, err := a.store.ParseCursor(scope, "projects", query.Get("cursor"))
+	feed := "projects"
+	if includeArchived {
+		feed = "projects:archived"
+	}
+	after, err := a.store.ParseCursor(scope, feed, query.Get("cursor"))
 	if err != nil {
 		core.WriteError(w, err)
 		return
 	}
-	rows, err := a.store.DB().QueryContext(r.Context(), "SELECT p.id,h.handle,p.name,p.github_repository_id,p.repository FROM projects p JOIN project_handles h ON h.project_id=p.id WHERE p.id>? ORDER BY p.id LIMIT ?", after, limit+1)
-	if err != nil {
-		core.WriteError(w, err)
-		return
-	}
-	defer rows.Close()
 	values := make([]projectValue, 0, limit+1)
-	for rows.Next() {
-		var value projectValue
-		if err = rows.Scan(&value.ID, &value.Handle, &value.Name, &value.RepositoryID, &value.Repository); err != nil {
-			core.WriteError(w, err)
-			return
+	err = a.store.Read(r.Context(), scope, func(ctx context.Context, tx *sql.Tx) error {
+		rows, err := tx.QueryContext(ctx, `SELECT p.id,h.handle,p.name,p.github_repository_id,p.repository,COALESCE(a.archived_at,'')
+			FROM projects p JOIN project_handles h ON h.project_id=p.id LEFT JOIN project_archives a ON a.project_id=p.id
+			WHERE p.id>? AND (? OR a.project_id IS NULL) ORDER BY p.id LIMIT ?`, after, includeArchived, limit+1)
+		if err != nil {
+			return err
 		}
-		values = append(values, value)
-	}
-	if err = rows.Err(); err != nil {
+		defer rows.Close()
+		for rows.Next() {
+			var value projectValue
+			if err = rows.Scan(&value.ID, &value.Handle, &value.Name, &value.RepositoryID, &value.Repository, &value.ArchivedAt); err != nil {
+				return err
+			}
+			values = append(values, value)
+		}
+		return rows.Err()
+	})
+	if err != nil {
 		core.WriteError(w, err)
 		return
 	}
@@ -283,7 +317,7 @@ func (a *api) listProjects(w http.ResponseWriter, r *http.Request) {
 	cursor := ""
 	if more {
 		values = values[:limit]
-		cursor = a.store.Cursor(scope, "projects", values[len(values)-1].ID)
+		cursor = a.store.Cursor(scope, feed, values[len(values)-1].ID)
 	}
 	core.WriteJSON(w, 200, struct {
 		Items   []projectValue `json:"items"`

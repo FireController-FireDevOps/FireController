@@ -21,6 +21,7 @@ import { startMetadataAttempt } from './metadata-recovery';
 import type { Presentation } from './types';
 import flameEmber from './flame-ember.svg?no-inline';
 import type { Checkpoint, ChecklistItem, JobUpdate, InboxItem, JobSummary, LiveStatus, Project, Worker, ReviewAttemptSummary, ReviewFinding, ReviewPullSummary, ReviewRunSummary, ReviewSnapshot } from './types';
+import { ConnectedApps, connectedAppsAvailable, OAuthConsent } from './oauth';
 
 const pageSize = 20;
 function nonce(): string { return Array.from(crypto.getRandomValues(new Uint32Array(4)), value => value.toString(16).padStart(8, '0')).join(''); }
@@ -48,6 +49,8 @@ export function projectOptionLabels(projects: readonly BrowserProjectOption[]): 
 
 export default function App() {
   const location = useLocation();
+  if (location.pathname === '/oauth/authorize') return <OAuthConsent key={location.key} />;
+  if (location.pathname === '/oauth/apps') return <ConnectedApps />;
   return location.pathname === '/public' || location.pathname.startsWith('/public/') ? <PublicSiteRouter /> : <PrivateApp />;
 }
 
@@ -509,7 +512,7 @@ function Workspace({ session, metadataStatus, reconnectProjectUpdates, selectWor
   return <WorkspaceContext.Provider value={value}><main className="workspace">
     <section className="hero"><div className="hero-project"><p className="eyebrow">{presentation?.tagline ?? 'Project workspace'} <span className="read-only">{session.api.browserCapabilities.allow_writes ? 'Changes enabled' : 'Read only'}</span></p><h1>{presentation?.name ?? session.project.name}</h1><p className="repository">{session.project.repository}</p><p className="identity">Project {session.project.id}</p></div>
       <div className="hero-side"><div className="connection-card"><span className="eyebrow">{heroEyebrow}</span><strong>{heroTitle}</strong><p>{heroDescription}</p><div className="hero-actions"><button type="button" onClick={() => void refresh()} disabled={refreshing}>{refreshing ? 'Refreshing…' : 'Refresh visible data'}</button><button className="quiet-button" type="button" onClick={disconnect}>Disconnect</button></div></div></div></section>
-    <nav className="navigation" aria-label="Project navigation"><NavLink to={home} end>{jobsHeading}</NavLink><NavLink to={`${home}/workers`}>{workersHeading}</NavLink><NavLink to={`${home}/inbox`}>{inboxHeading}</NavLink><NavLink to={`${home}/reviews`}>{reviewsHeading}</NavLink><NavLink to={`${home}/map`}>{mapHeading}</NavLink><NavLink to={`${home}/notes`}>{notesHeading}</NavLink>{!healthAccessEnded && healthVisible(health.data, session.project.id) && <NavLink to={`${home}/health`}>Health</NavLink>}{session.api.browserCapabilities.can_edit_presentation && <NavLink to={`${home}/settings`}>Settings</NavLink>}<span className="connection-note">Connected</span></nav>
+    <nav className="navigation" aria-label="Project navigation"><NavLink to={home} end>{jobsHeading}</NavLink><NavLink to={`${home}/workers`}>{workersHeading}</NavLink><NavLink to={`${home}/inbox`}>{inboxHeading}</NavLink><NavLink to={`${home}/reviews`}>{reviewsHeading}</NavLink><NavLink to={`${home}/map`}>{mapHeading}</NavLink><NavLink to={`${home}/notes`}>{notesHeading}</NavLink>{!healthAccessEnded && healthVisible(health.data, session.project.id) && <NavLink to={`${home}/health`}>Health</NavLink>}{session.api.browserCapabilities.can_edit_presentation && <NavLink to={`${home}/settings`}>Settings</NavLink>}{connectedAppsAvailable() && <a className="connection-note" href="/oauth/apps" target="_blank" rel="noopener">Connected apps</a>}</nav>
     <WorkspaceHealthStatus list={health.data} projectID={session.project.id} failed={health.isError} accessEnded={healthAccessEnded} />
     <ProjectUpdateNotice status={metadataStatus} reconnect={reconnectProjectUpdates} />
     {unresolved > 0 && <p className="notice" role="status">{unresolved} pending or uncertain action{unresolved === 1 ? '' : 's'} retained in this connection. Return to the original worker and view to retry before reloading or disconnecting.</p>}

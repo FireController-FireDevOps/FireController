@@ -16,6 +16,12 @@ import (
 
 const multiConnectorToken = "synthetic-multi-project-connector-token"
 
+func multiConnectorExpectedPin() nativeBearerIdentity {
+	return nativeBearerIdentity{
+		digest: tokenHash(multiConnectorToken), credentialID: "connector", principalID: "connector-principal",
+	}
+}
+
 func multiConnectorProject(index int) string { return fmt.Sprintf("project-%02d", index) }
 
 func multiConnectorFixture(t *testing.T, projects int) (*Store, string) {
@@ -90,6 +96,42 @@ func multiConnectorExec(t *testing.T, s *Store, statement string, args ...any) {
 	}
 }
 
+func TestConnectorReauthorizationSoleAndExplicitWorkersPositive(t *testing.T) {
+	ctx := t.Context()
+	s, _ := multiConnectorFixture(t, 1)
+	multiConnectorBind(t, s, 0)
+	only := multiConnectorAccess(t, s).Bindings[0]
+	if err := s.ReauthorizeConnector(ctx, multiConnectorToken, only.RequireSoleWorker()); err != nil {
+		t.Fatalf("current sole nominated worker: %v", err)
+	}
+	tx, err := s.writer.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	if err := BindConnectorCredential(ctx, tx, "connector", only.ProjectID, "other-worker"); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	multiple := multiConnectorAccess(t, s).Bindings[0]
+	wantWorkers := []string{"other-worker", "worker"}
+	if !reflect.DeepEqual(multiple.Workers, wantWorkers) {
+		t.Fatalf("current worker roster = %v, want %v", multiple.Workers, wantWorkers)
+	}
+	for _, worker := range wantWorkers {
+		explicit := multiple
+		explicit.WorkerID = worker
+		// An explicit choice uses the current binding, not the earlier
+		// discovery snapshot that only listed the first worker.
+		explicit.Workers = only.Workers
+		if err := s.ReauthorizeConnector(ctx, multiConnectorToken, explicit); err != nil {
+			t.Fatalf("current explicitly named worker %q: %v", worker, err)
+		}
+	}
+}
+
 func TestMultiProjectConnectorBindingsBoundedImmutableAndActive(t *testing.T) {
 	s, _ := multiConnectorFixture(t, 18)
 	if MaxConnectorProjects != 16 {
@@ -107,22 +149,25 @@ func TestMultiProjectConnectorBindingsBoundedImmutableAndActive(t *testing.T) {
 		multiConnectorBind(t, s, i)
 	}
 	access := multiConnectorAccess(t, s)
-	if !access.MultiProject || len(access.Bindings) != 16 {
-		t.Fatalf("bounded multi-project access: %+v", access)
+	if !access.MultiProject || access.MultiWorker || len(access.Bindings) != 16 {
+		t.Fatal("bounded multi-project roster has the wrong mode or size")
+	}
+	pin := multiConnectorExpectedPin()
+	if access.ExpectedIdentity() != s.connectorIdentity(pin) {
+		t.Fatal("bounded multi-project roster did not pin the original static credential")
 	}
 	for i, binding := range access.Bindings {
 		worker := "worker"
 		if i == 14 {
 			worker = "other-worker"
 		}
-		if !reflect.DeepEqual(binding, ConnectorBinding{ProjectID: multiConnectorProject(i), WorkerID: worker, Workers: []string{worker}, write: true, manage: true}) {
-			t.Fatalf("discovery order or permission snapshot changed: %+v", access)
+		if !reflect.DeepEqual(binding, ConnectorBinding{ProjectID: multiConnectorProject(i), WorkerID: worker, Workers: []string{worker}, write: true, manage: true, identity: pin}) {
+			t.Fatalf("discovery order, permission or identity snapshot changed at index %d", i)
 		}
 	}
 	for _, statement := range []string{
 		`UPDATE connector_credentials SET worker_id='other-worker' WHERE project_id='project-00'`,
 		`UPDATE connector_credentials SET project_id='project-16' WHERE project_id='project-00'`,
-		`DELETE FROM connector_credentials WHERE project_id='project-00'`,
 		`INSERT INTO connector_credentials VALUES('connector','project-00','worker')`,
 		`INSERT INTO connector_credentials VALUES('connector','project-16','worker')`,
 	} {
@@ -246,6 +291,47 @@ func TestConnectorWorkerRosterPreservesPerProjectLimitsAndScope(t *testing.T) {
 
 }
 
+func TestWildcardConnectorExactWorkerBeyondDiscoveryLimit(t *testing.T) {
+	s, _ := multiConnectorFixture(t, 1)
+	project := multiConnectorProject(0)
+	tx, err := s.writer.BeginTx(t.Context(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	for i := range maxActingWorkers - 1 {
+		if _, err := tx.ExecContext(t.Context(), `INSERT INTO workers VALUES(?,?,?)`, project, fmt.Sprintf("a-worker-%03d", i), fmt.Sprintf("Worker %03d", i)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := BindConnectorCredential(t.Context(), tx, "connector", project, AllWorkers); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	access := multiConnectorAccess(t, s)
+	if len(access.Bindings) != 1 || !access.MultiWorker {
+		t.Fatal("expected one multi-worker project")
+	}
+	binding := access.Bindings[0]
+	if len(binding.Workers) != maxActingWorkers || !binding.AllowsUnlistedWorkerSelection() || binding.Workers[maxActingWorkers-1] != "other-worker" {
+		t.Fatal("wildcard discovery did not truthfully describe its bounded prefix")
+	}
+	first, err := s.ConnectorWildcardWorkers(t.Context(), multiConnectorToken, binding, "")
+	if err != nil || first.NextCursor == "" || !reflect.DeepEqual(first.IDs, binding.Workers) {
+		t.Fatal("first discovery page did not match admitted prefix", err)
+	}
+	tail, err := s.ConnectorWildcardWorkers(t.Context(), multiConnectorToken, binding, first.NextCursor)
+	if err != nil || tail.NextCursor != "" || !reflect.DeepEqual(tail.IDs, []string{"worker"}) {
+		t.Fatal("continuation did not return the ordinary singleton tail", err)
+	}
+	binding.WorkerID = "worker"
+	if err := s.ReauthorizeConnector(t.Context(), multiConnectorToken, binding); err != nil {
+		t.Fatal("ordinary exact worker behind the discovery prefix was not authorized", err)
+	}
+}
+
 func TestMultiProjectConnectorModeUsesHistoricalBindings(t *testing.T) {
 	s, _ := multiConnectorFixture(t, 4)
 	multiConnectorBind(t, s, 2)
@@ -257,12 +343,13 @@ func TestMultiProjectConnectorModeUsesHistoricalBindings(t *testing.T) {
 	multiConnectorExec(t, s, `INSERT INTO worker_retirements VALUES('project-01','worker','2026-11-01T00:00:00Z','synthetic-actor')`)
 	multiConnectorExec(t, s, `UPDATE grants SET can_write=0,can_manage=0 WHERE credential_id='connector' AND project_id='project-03'`)
 	access := multiConnectorAccess(t, s)
-	want := ConnectorAccess{MultiProject: true, Bindings: []ConnectorBinding{
-		{ProjectID: "project-02", WorkerID: "worker", Workers: []string{"worker"}, write: true, manage: true},
-		{ProjectID: "project-03", WorkerID: "worker", Workers: []string{"worker"}},
+	pin := multiConnectorExpectedPin()
+	want := ConnectorAccess{MultiProject: true, expectedIdentity: s.connectorIdentity(pin), Bindings: []ConnectorBinding{
+		{ProjectID: "project-02", WorkerID: "worker", Workers: []string{"worker"}, write: true, manage: true, identity: pin},
+		{ProjectID: "project-03", WorkerID: "worker", Workers: []string{"worker"}, identity: pin},
 	}}
 	if !reflect.DeepEqual(access, want) {
-		t.Fatalf("inactive bindings or permission changes not isolated: got %+v, want %+v", access, want)
+		t.Fatal("inactive bindings, permission changes or native identity pin not isolated")
 	}
 	multiConnectorExec(t, s, `UPDATE grants SET can_read=0 WHERE credential_id='connector' AND project_id='project-03'`)
 	if access := multiConnectorAccess(t, s); !access.MultiProject || len(access.Bindings) != 1 || access.Bindings[0].ProjectID != "project-02" {

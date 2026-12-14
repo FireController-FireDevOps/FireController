@@ -253,8 +253,9 @@ try {
   phase = 'launch';
   server = await chromium.launchServer({ headless: true, ...(config.executable ? { executablePath: config.executable } : {}), timeout: 5000, proxy: { server: config.proxy, bypass: '127.0.0.1,localhost' }, args: ['--disable-background-networking', '--no-first-run'] });
   console.log(JSON.stringify({event: 'browser_started', pid: server.process().pid}));
-  phase = 'connect';
+  phase = 'chromium-attach';
   browser = await chromium.connect(server.wsEndpoint(), {timeout: 5000});
+  phase = 'page-setup';
   const context = await browser.newContext({ viewport: { width: 390, height: 900 } });
   const page = await context.newPage();
   page.setDefaultTimeout(5000);
@@ -324,27 +325,30 @@ try {
     overrides: [...document.documentElement.style].filter(name => name.startsWith('--fc-')),
     accent: document.documentElement.style.getPropertyValue('--fc-accent_text'),
   }));
-  const indicatorColors = () => page.evaluate(() => ({
-    connection: getComputedStyle(document.querySelector('.connection-note'), '::before').backgroundColor,
-    canvas: getComputedStyle(document.documentElement).backgroundColor,
-    status: getComputedStyle(document.querySelector('.feed-card .status-dot')).backgroundColor,
-    online: document.querySelector('.feed-card .status-dot').classList.contains('online'),
-    surface: getComputedStyle(document.querySelector('.feed-card')).backgroundColor,
+  const indicatorColors = () => page.locator('.feed-card .status-dot').evaluate(dot => ({
+    status: getComputedStyle(dot).backgroundColor,
+    online: dot.classList.contains('online'),
+    surface: getComputedStyle(dot.closest('.feed-card')).backgroundColor,
   }));
   const defaults = async () => {
     const value = await appearance();
     need(value.brand === 'FireController' && value.background === 'rgb(232, 231, 228)' && value.overrides.length === 0);
   };
-  phase = 'connect';
+  phase = 'initial-navigation';
   await page.goto(config.origin);
+  phase = 'initial-sign-in';
   await page.getByLabel('Project ID', {exact:true}).fill(config.project);
   await page.getByLabel('Project credential', {exact:true}).fill(token);
   await page.getByRole('button', {name:'Connect to project', exact:true}).click();
   await page.getByRole('heading', {name:'Packaged smoke', exact:true}).waitFor();
+  phase = 'initial-presentation';
+  // This loopback daemon does not expose hosted OAuth. The Connected apps
+  // link now occupies the old navigation badge's place only on OAuth hosts.
+  await expect(page.getByRole('link', {name:'Connected apps', exact:true})).toHaveCount(0);
   await defaults();
   need((await appearance()).title === 'Packaged smoke · FireController');
   const defaultIndicators = await indicatorColors();
-  need(defaultIndicators.connection === 'rgb(103, 118, 89)' && defaultIndicators.status === (defaultIndicators.online ? 'rgb(103, 128, 93)' : 'rgb(169, 164, 160)'));
+  need(defaultIndicators.status === (defaultIndicators.online ? 'rgb(103, 128, 93)' : 'rgb(169, 164, 160)'));
   phase = 'metadata-failure';
   checkpoint = 'metadata-notice';
   const reconnect = page.getByRole('button', {name:'Reconnect project updates', exact:true});
@@ -388,7 +392,6 @@ try {
   await expect.poll(async () => (await appearance()).accent, {timeout:5000}).toBe('#fffffe');
   need((await appearance()).brand === 'Smoke <literal>' && (await appearance()).title === title + ' · FireController');
   const themedIndicators = await indicatorColors();
-  need(themedIndicators.connection === 'rgb(0, 0, 0)' && themedIndicators.connection !== themedIndicators.canvas);
   need(themedIndicators.status === 'rgb(0, 0, 0)' && themedIndicators.status !== themedIndicators.surface);
   need(await page.locator('literal').count() === 0);
   const fits = await heading.evaluate(element => {

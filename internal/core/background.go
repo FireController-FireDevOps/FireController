@@ -27,7 +27,11 @@ func init() {
 // supervisors. It does not authenticate a user or manufacture a user receipt.
 // A domain must recheck its retained actor/configuration before external work.
 // Callbacks perform local statements only and use the supplied context.
-func (s *Store) BackgroundWrite(ctx context.Context, fn func(context.Context, *sql.Tx) error) (resultErr error) {
+func (s *Store) BackgroundWrite(ctx context.Context, fn func(context.Context, *sql.Tx) error) error {
+	return s.backgroundWrite(ctx, fn, nil)
+}
+
+func (s *Store) backgroundWrite(ctx context.Context, fn func(context.Context, *sql.Tx) error, admissionFailure func(error) error) (resultErr error) {
 	ctx, cancel := context.WithTimeout(ctx, writeTimeout)
 	defer cancel()
 	started := time.Now()
@@ -67,7 +71,11 @@ func (s *Store) BackgroundWrite(ctx context.Context, fn func(context.Context, *s
 	case s.admission <- struct{}{}:
 		defer func() { <-s.admission }()
 	case <-ctx.Done():
-		return storageError(ctx.Err())
+		failure := storageError(ctx.Err())
+		if admissionFailure != nil {
+			return admissionFailure(failure)
+		}
+		return failure
 	}
 	tx, err := s.writer.BeginTx(ctx, nil)
 	if err != nil {

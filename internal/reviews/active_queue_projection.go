@@ -37,87 +37,78 @@ func activeQueueProjectionCanonical(ctx context.Context, q HistoryQuery) (bool, 
 	return canonical, err
 }
 
-// EnsureActiveQueueProjectionSchema backfills after the owner selects and
-// validates the final queue-membership representation. Install only together
-// with authenticated inventory and atomic history-floor pruning.
+// EnsureActiveQueueProjectionSchema installs the current projection and seeds it
+// from retained facts inside the catalog transaction.
 func EnsureActiveQueueProjectionSchema(ctx context.Context, store *core.Store) error {
-	return ensureActiveQueueProjectionSchema(ctx, store, false)
-}
-
-// Carry the exact optional-absence sentinel through schema storage error
-// normalization. Only the installed-only entry point handles it as success.
-var errActiveQueueProjectionAbsent = core.Fail("active_queue_projection_absent", "Active queue projection is not installed.", http.StatusInternalServerError)
-
-// MigrateInstalledActiveQueueProjectionSchema prepares already-enabled
-// projections before serving, without selecting the optional layout for a
-// workspace where it was never installed. Reject partial or invalid layouts.
-func MigrateInstalledActiveQueueProjectionSchema(ctx context.Context, store *core.Store) error {
-	err := ensureActiveQueueProjectionSchema(ctx, store, true)
-	if errors.Is(err, errActiveQueueProjectionAbsent) {
-		return nil
+	validate := func(ctx context.Context, conn *sql.Conn) error {
+		if err := validateActiveQueueTreeLayout(ctx, conn, true); err != nil {
+			return err
+		}
+		return validateActiveQueueProjectionObjects(ctx, conn, 3)
 	}
-	return err
-}
-
-func ensureActiveQueueProjectionSchema(ctx context.Context, store *core.Store, installedOnly bool) error {
-	var predecessor int
-	return store.EnsureSchemaWithCompatibility(ctx, ActiveQueueProjectionDomain,
-		[][]string{activeQueueProjectionDDL, activeQueueProjectionRevisionMigration(), activeQueueProjectionTreeDDL},
-		func(ctx context.Context, conn *sql.Conn, version int) error {
-			predecessor = version
-			if err := ValidateActiveQueueProjectionLayout(ctx, conn, version != 0); err != nil {
-				return err
-			}
-			if version >= 3 {
-				if err := validateActiveQueueProjectionObjects(ctx, conn, version); err != nil {
-					return err
-				}
-			}
-			if version > 0 && version < 3 {
-				// Validate projection-owned artifacts before any migration can
-				// rewrite legacy position rows or backfill snapshot revisions.
-				if err := validateActiveQueueProjectionPredecessor(ctx, conn, version); err != nil {
-					return err
-				}
-			}
-			if installedOnly && version == 0 {
-				// Stop inside the exclusive compatibility transaction before
-				// writing any optional DDL or version metadata.
-				return errActiveQueueProjectionAbsent
-			}
-			return nil
-		}, func(ctx context.Context, conn *sql.Conn) error {
-			canonical, err := activeQueueProjectionCanonical(ctx, conn)
+	seed := func(ctx context.Context, conn *sql.Conn) error {
+		canonical, err := activeQueueProjectionCanonical(ctx, conn)
+		if err != nil {
+			return err
+		}
+		eligible := activeQueueProjectionHistoricalPairs
+		if canonical {
+			eligible = activeQueueProjectionCanonicalPairs
+		}
+		return walkReadableProjectionSnapshots(ctx, conn, func(project, snapshot string) error {
+			pairs, version, err := readActiveQueueProjectionVersion(ctx, conn, project, snapshot, eligible)
 			if err != nil {
 				return err
 			}
-			if predecessor > 0 {
-				if err := validateActiveQueueFlatImage(ctx, conn, canonical, "2"); err != nil {
-					return err
-				}
-				return migrateActiveQueueTree(ctx, conn, canonical)
-			}
-			return walkReadableProjectionSnapshots(ctx, conn, func(project, snapshot string) error {
-				return stageActiveQueueProjectionMode(ctx, conn, project, snapshot, canonical)
-			})
+			return stageActiveQueueTree(ctx, conn, project, snapshot, version, pairs)
 		})
+	}
+	return store.EnsureCurrentSchemaWithInstall(ctx, ActiveQueueProjectionDomain, 3, activeQueueCurrentSchema(), sameDDL, seed, validate)
 }
 
-func validateActiveQueueProjectionPredecessor(ctx context.Context, q HistoryQuery, version int) error {
-	if err := validateActiveQueueProjectionObjects(ctx, q, version); err != nil {
-		return err
-	}
-	var damaged bool
-	err := q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM pragma_foreign_key_check('review_active_queue_versions'))
-   OR EXISTS(SELECT 1 FROM pragma_foreign_key_check('review_active_queue_positions'))
-   OR EXISTS(SELECT 1 FROM pragma_foreign_key_check('review_active_queue_snapshots'))`).Scan(&damaged)
+// ValidateInstalledActiveQueueProjectionSchema checks the optional current
+// projection before startup without allocating any of its objects.
+func ValidateInstalledActiveQueueProjectionSchema(ctx context.Context, store *core.Store) error {
+	tx, err := store.DB().BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
+		return core.NormalizeStorageError(err)
+	}
+	defer tx.Rollback()
+	var stamp string
+	err = tx.QueryRowContext(ctx, `SELECT value FROM metadata WHERE key='schema:review_active_queue_projection'`).Scan(&stamp)
+	if errors.Is(err, sql.ErrNoRows) {
+		return core.NormalizeStorageError(ValidateActiveQueueProjectionLayout(ctx, tx, false))
+	}
+	if err != nil {
+		return core.NormalizeStorageError(err)
+	}
+	if stamp != "3" {
+		return core.Fail("schema_unsupported", "The active review queue projection uses an unsupported catalog.", 500)
+	}
+	if err := core.ValidateSchemaObjects(ctx, tx, ActiveQueueProjectionDomain, activeQueueCurrentSchema(), sameDDL); err != nil {
 		return err
 	}
-	if damaged {
-		return historyInconsistent()
+	if err := validateActiveQueueTreeLayout(ctx, tx, true); err != nil {
+		return core.NormalizeStorageError(err)
 	}
-	return nil
+	return core.NormalizeStorageError(validateActiveQueueProjectionObjects(ctx, tx, 3))
+}
+
+func activeQueueCurrentSchema() []core.SchemaObject {
+	return []core.SchemaObject{
+		{Type: "table", Name: "review_active_queue_versions", Table: "review_active_queue_versions", SQL: activeQueueProjectionDDL[0]},
+		{Type: "table", Name: "review_active_queue_positions", Table: "review_active_queue_positions", SQL: activeQueueProjectionDDL[1]},
+		{Type: "table", Name: "review_active_queue_snapshots", Table: "review_active_queue_snapshots", SQL: strings.Replace(activeQueueProjectionDDL[2], "version_id TEXT NOT NULL,", "version_id TEXT NOT NULL, "+projectionSnapshotRevisionColumn+",", 1)},
+		{Type: "index", Name: "review_active_queue_snapshot_versions", Table: "review_active_queue_snapshots", SQL: activeQueueProjectionDDL[3]},
+		{Type: "index", Name: "review_active_queue_gc_versions", Table: "review_active_queue_versions", SQL: activeQueueProjectionDDL[4]},
+		{Type: "index", Name: "review_active_queue_snapshot_revision", Table: "review_active_queue_snapshots", SQL: projectionSnapshotRevisionIndex},
+		{Type: "table", Name: "review_active_queue_nodes", Table: "review_active_queue_nodes", SQL: reviewqueueprojection.TreeNodeTable},
+		{Type: "index", Name: "review_active_queue_nodes_left", Table: "review_active_queue_nodes", SQL: reviewqueueprojection.TreeLeftIndex},
+		{Type: "index", Name: "review_active_queue_nodes_right", Table: "review_active_queue_nodes", SQL: reviewqueueprojection.TreeRightIndex},
+		{Type: "table", Name: "review_active_queue_roots", Table: "review_active_queue_roots", SQL: reviewqueueprojection.TreeRootsTable},
+		{Type: "index", Name: "review_active_queue_roots_node", Table: "review_active_queue_roots", SQL: reviewqueueprojection.TreeRootIndex},
+		{Type: "table", Name: "review_active_queue_node_gc", Table: "review_active_queue_node_gc", SQL: reviewqueueprojection.TreeGCTable},
+	}
 }
 
 func validateActiveQueueProjectionObjects(ctx context.Context, q HistoryQuery, version int) error {
@@ -246,17 +237,24 @@ func stageActiveQueueProjectionMode(ctx context.Context, tx activeQueueProjectio
 	return stageActiveQueueProjectionPairs(ctx, tx, project, snapshot, eligible)
 }
 
-func stageActiveQueueProjectionPairs(ctx context.Context, tx activeQueueProjectionWriter, project, snapshot, eligible string) error {
-	pairs, err := readActiveQueuePairs(ctx, tx, eligible, project, snapshot)
+func readActiveQueueProjectionVersion(ctx context.Context, q HistoryQuery, project, snapshot, eligible string) ([]activeQueuePair, string, error) {
+	pairs, err := readActiveQueuePairs(ctx, q, eligible, project, snapshot)
 	if err != nil {
-		return err
+		return nil, "", err
 	}
 	data, err := json.Marshal(pairs)
 	if err != nil {
-		return err
+		return nil, "", err
 	}
 	sum := sha256.Sum256(data)
-	version := hex.EncodeToString(sum[:])
+	return pairs, hex.EncodeToString(sum[:]), nil
+}
+
+func stageActiveQueueProjectionPairs(ctx context.Context, tx activeQueueProjectionWriter, project, snapshot, eligible string) error {
+	pairs, version, err := readActiveQueueProjectionVersion(ctx, tx, project, snapshot, eligible)
+	if err != nil {
+		return err
+	}
 	tree, err := activeQueueTreeEnabled(ctx, tx)
 	if err != nil {
 		return err

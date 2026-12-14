@@ -57,7 +57,7 @@ func CheckProjectAdministrator(ctx context.Context, tx *sql.Tx, project, princip
 // IsInstanceAdministrator checks the same credential used by the authenticated
 // transaction. Other credentials of that principal grant no authority here.
 func IsInstanceAdministrator(ctx context.Context, tx *sql.Tx, scope Scope) (bool, error) {
-	credential, err := currentCredential(ctx, tx, scope.tokenHash)
+	credential, err := credentialForScope(ctx, tx, scope)
 	if err != nil {
 		return false, err
 	}
@@ -152,8 +152,9 @@ func (s *Store) AdminScope(r *http.Request) (Scope, error) {
 
 func (s *Store) authenticate(r *http.Request) (Scope, error) {
 	selectors := r.Header.Values("X-FC-Browser-Session")
+	expectedConnector := r.Header.Values(connectorIdentityHeader)
 	if len(selectors) != 0 {
-		if len(r.Header.Values("Authorization")) != 0 {
+		if len(r.Header.Values("Authorization")) != 0 || len(expectedConnector) != 0 {
 			return Scope{}, Fail("unauthorized", "Select one authentication method.", 401)
 		}
 		return s.authenticateBrowserSession(r)
@@ -162,10 +163,17 @@ func (s *Store) authenticate(r *http.Request) (Scope, error) {
 	if err != nil {
 		return Scope{}, err
 	}
-	scope := Scope{ProjectID: r.PathValue("project_id"), WorkerID: r.Header.Get("X-FC-Worker"), tokenHash: tokenHash(token), instanceID: s.instanceID}
-	credential, err := currentCredential(r.Context(), s.db, scope.tokenHash)
+	digest := tokenHash(token)
+	credential, pin, err := resolveNativeBearer(r.Context(), s.db, digest, strings.HasPrefix(token, OAuthAccessPrefix))
 	if err != nil {
 		return Scope{}, err
+	}
+	if len(expectedConnector) > 1 || len(expectedConnector) == 1 && (!credential.connector || !s.matchesConnectorIdentity(pin, expectedConnector[0])) {
+		return Scope{}, invalidBearer()
+	}
+	scope := Scope{ProjectID: r.PathValue("project_id"), WorkerID: r.Header.Get("X-FC-Worker"), tokenHash: digest, nativeBearer: &pin, instanceID: s.instanceID}
+	if pin.grantID != "" {
+		scope.tokenHash = oauthHashMarker + digest
 	}
 	clientSessions := r.Header.Values("X-FC-Session")
 	if len(clientSessions) > 1 || len(clientSessions) == 1 && !validClientSession(clientSessions[0]) {
@@ -215,6 +223,16 @@ func (s *Store) RequireScopedProjectManagementTx(ctx context.Context, tx *sql.Tx
 }
 
 func (s *Store) authorize(ctx context.Context, q querier, scope Scope, permission string) error {
+	// Request admission used to read permissions through the shared database
+	// handle. A pinned identity and those permissions must share a snapshot.
+	if db, ok := q.(*sql.DB); ok && scope.nativeBearer != nil {
+		tx, err := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+		if err != nil {
+			return storageError(err)
+		}
+		defer tx.Rollback()
+		return s.authorize(ctx, tx, scope, permission)
+	}
 	// An automation preflight remains a write-authorized operation even
 	// when the caller needs only to read the current local snapshot.
 	if binding := scope.automation; binding != nil {
@@ -238,7 +256,7 @@ func (s *Store) authorize(ctx context.Context, q querier, scope Scope, permissio
 	if scope.instanceID != s.instanceID || scope.tokenHash == "" {
 		return invalidBearer()
 	}
-	credential, err := currentCredential(ctx, q, scope.tokenHash)
+	credential, err := credentialForScope(ctx, q, scope)
 	if err != nil {
 		return err
 	}
@@ -261,6 +279,12 @@ func (s *Store) authorize(ctx context.Context, q querier, scope Scope, permissio
 		}
 		binding, err := currentConnectorAccess(ctx, q, credential, scope.ProjectID, scope.WorkerID)
 		if err != nil {
+			if IsRetiredConnectorBindingRefusal(err) && scope.nativeBearer != nil {
+				return &retiredConnectorBindingRefusal{
+					error: invalidBearer(), identity: *scope.nativeBearer,
+					projectID: scope.ProjectID, workerID: scope.WorkerID,
+				}
+			}
 			return err
 		}
 		// Validate the worker on the same snapshot as the grant. An earlier
@@ -269,6 +293,9 @@ func (s *Store) authorize(ctx context.Context, q querier, scope Scope, permissio
 			return Fail("forbidden", "The credential does not grant this project operation.", 403)
 		}
 		// currentConnectorAccess already requires an active bound worker.
+		if permission != "read" && !scope.allowArchived {
+			return checkProjectNotArchived(ctx, q, scope.ProjectID)
+		}
 		return nil
 	}
 	if permission == "admin" && !credential.admin && scope.ProjectID == "" {
@@ -289,6 +316,11 @@ func (s *Store) authorize(ctx context.Context, q querier, scope Scope, permissio
 			}
 			if err != nil {
 				return storageError(err)
+			}
+		}
+		if permission != "read" && !scope.allowArchived {
+			if err := checkProjectNotArchived(ctx, q, scope.ProjectID); err != nil {
+				return err
 			}
 		}
 		if scope.WorkerID != "" {

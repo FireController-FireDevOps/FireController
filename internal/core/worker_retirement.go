@@ -91,11 +91,11 @@ func WorkerRetirementReadContext(ctx context.Context) (context.Context, context.
 // receipt for a retirement performed by this native connector. The handler must not
 // return the receipt before validating the empty request. This never grants a Scope or
 // authorizes any new mutation under a retired worker binding.
-func (s *Store) ReplayRetiredConnectorRetirement(r *http.Request, key string) (json.RawMessage, error) {
-	return s.replayRetiredConnectorRetirement(r, key, s.authenticate)
+func (s *Store) ReplayRetiredConnectorRetirement(r *http.Request, denial error, key string) (json.RawMessage, error) {
+	return s.replayRetiredConnectorRetirement(r, denial, key, s.authenticate)
 }
 
-func (s *Store) replayRetiredConnectorRetirement(r *http.Request, key string, authenticate func(*http.Request) (Scope, error)) (json.RawMessage, error) {
+func (s *Store) replayRetiredConnectorRetirement(r *http.Request, denial error, key string, authenticate func(*http.Request) (Scope, error)) (json.RawMessage, error) {
 	if r.Method != http.MethodPost || len(r.Header.Values("X-FC-Browser-Session")) != 0 {
 		return nil, invalidBearer()
 	}
@@ -123,7 +123,15 @@ func (s *Store) replayRetiredConnectorRetirement(r *http.Request, key string, au
 	// share one read snapshot. The retirement's actor may differ from the
 	// earlier receipt's principal and acting worker.
 	var response, retiredAt, retiredBy string
-	err = s.db.QueryRowContext(ctx, `SELECT `+workerReceiptResponseSQL+`,
+	tx, err := s.retiredReceiptReadTx(ctx, scope, denial)
+	if err != nil {
+		if deadlineErr := mutationDeadlineError(ctx, time.Now()); deadlineErr != nil {
+			return nil, storageError(deadlineErr)
+		}
+		return nil, err
+	}
+	defer tx.Rollback()
+	err = tx.QueryRowContext(ctx, `SELECT `+workerReceiptResponseSQL+`,
 		CASE WHEN typeof(r.retired_at)='text' AND octet_length(r.retired_at)<=30*octet_length('a') THEN r.retired_at ELSE '' END,
 		CASE WHEN typeof(r.actor_id)='text' AND octet_length(r.actor_id)<=256*octet_length('a') THEN r.actor_id ELSE '' END
 		FROM credentials c
@@ -133,8 +141,8 @@ func (s *Store) replayRetiredConnectorRetirement(r *http.Request, key string, au
 		JOIN worker_retirements r ON r.project_id=w.project_id AND r.worker_id=w.id
 		JOIN receipts x ON x.instance_id=? AND x.principal_id=c.principal_id AND x.project_id=b.project_id
 			AND x.operation=? AND x.target=? AND x.key=? AND x.fingerprint=?
-		WHERE c.token_sha256=? AND c.principal_id=? AND c.revoked=0 AND c.is_admin=0`,
-		maxMutationReceiptResponseBytes, scope.ProjectID, scope.WorkerID, scope.WorkerID, s.instanceID, operation, target, key, fingerprint, scope.tokenHash, scope.PrincipalID).Scan(&response, &retiredAt, &retiredBy)
+		WHERE c.token_sha256=? AND c.id=? AND c.principal_id=? AND c.revoked=0 AND c.is_admin=0`,
+		maxMutationReceiptResponseBytes, scope.ProjectID, scope.WorkerID, scope.WorkerID, s.instanceID, operation, target, key, fingerprint, scope.tokenHash, scope.nativeBearer.credentialID, scope.PrincipalID).Scan(&response, &retiredAt, &retiredBy)
 	if deadlineErr := mutationDeadlineError(ctx, time.Now()); deadlineErr != nil {
 		return nil, storageError(deadlineErr)
 	}
@@ -153,17 +161,17 @@ func (s *Store) replayRetiredConnectorRetirement(r *http.Request, key string, au
 // ReplayRetiredConnectorWorkerPause can only recover an existing native
 // workers.pause receipt. A nil request is an existence preflight before
 // reading the body; it never returns receipt contents or grants a Scope.
-func (s *Store) ReplayRetiredConnectorWorkerPause(r *http.Request, key string, request any, expectedRevision *int64) (json.RawMessage, error) {
-	return s.replayRetiredConnectorWorkerSetting(r, "workers.pause", key, request, expectedRevision)
+func (s *Store) ReplayRetiredConnectorWorkerPause(r *http.Request, denial error, key string, request any, expectedRevision *int64) (json.RawMessage, error) {
+	return s.replayRetiredConnectorWorkerSetting(r, denial, "workers.pause", key, request, expectedRevision)
 }
 
 // ReplayRetiredConnectorPrimaryJob can only recover an existing native focus
 // receipt. A nil request checks existence without returning receipt contents.
-func (s *Store) ReplayRetiredConnectorPrimaryJob(r *http.Request, key string, request any, expectedRevision *int64) (json.RawMessage, error) {
-	return s.replayRetiredConnectorWorkerSetting(r, "workers.primary-job", key, request, expectedRevision)
+func (s *Store) ReplayRetiredConnectorPrimaryJob(r *http.Request, denial error, key string, request any, expectedRevision *int64) (json.RawMessage, error) {
+	return s.replayRetiredConnectorWorkerSetting(r, denial, "workers.primary-job", key, request, expectedRevision)
 }
 
-func (s *Store) replayRetiredConnectorWorkerSetting(r *http.Request, operation, key string, request any, expectedRevision *int64) (json.RawMessage, error) {
+func (s *Store) replayRetiredConnectorWorkerSetting(r *http.Request, denial error, operation, key string, request any, expectedRevision *int64) (json.RawMessage, error) {
 	if r.Method != http.MethodPut || len(r.Header.Values("X-FC-Browser-Session")) != 0 ||
 		!validIdempotencyKey(key) || r.PathValue("worker_id") == "" {
 		return nil, invalidBearer()
@@ -189,7 +197,15 @@ func (s *Store) replayRetiredConnectorWorkerSetting(r *http.Request, operation, 
 		}
 	}
 	var response, retiredAt, retiredBy string
-	err = s.db.QueryRowContext(ctx, `SELECT CASE WHEN ? THEN '' ELSE `+workerReceiptResponseSQL+` END,
+	tx, err := s.retiredReceiptReadTx(ctx, scope, denial)
+	if err != nil {
+		if deadlineErr := mutationDeadlineError(ctx, time.Now()); deadlineErr != nil {
+			return nil, storageError(deadlineErr)
+		}
+		return nil, err
+	}
+	defer tx.Rollback()
+	err = tx.QueryRowContext(ctx, `SELECT CASE WHEN ? THEN '' ELSE `+workerReceiptResponseSQL+` END,
 		CASE WHEN typeof(r.retired_at)='text' AND octet_length(r.retired_at)<=30*octet_length('a') THEN r.retired_at ELSE '' END,
 		CASE WHEN typeof(r.actor_id)='text' AND octet_length(r.actor_id)<=256*octet_length('a') THEN r.actor_id ELSE '' END
 		FROM credentials c
@@ -199,9 +215,9 @@ func (s *Store) replayRetiredConnectorWorkerSetting(r *http.Request, operation, 
 		JOIN worker_retirements r ON r.project_id=w.project_id AND r.worker_id=w.id
 		JOIN receipts x ON x.instance_id=? AND x.principal_id=c.principal_id AND x.project_id=b.project_id
 			AND x.operation=? AND x.target=? AND x.key=? AND (? OR x.fingerprint=?)
-		WHERE c.token_sha256=? AND c.principal_id=? AND c.revoked=0 AND c.is_admin=0`,
+		WHERE c.token_sha256=? AND c.id=? AND c.principal_id=? AND c.revoked=0 AND c.is_admin=0`,
 		request == nil, maxMutationReceiptResponseBytes, scope.ProjectID, scope.WorkerID, scope.WorkerID, s.instanceID, operation, target, key,
-		request == nil, fingerprint, scope.tokenHash, scope.PrincipalID).Scan(&response, &retiredAt, &retiredBy)
+		request == nil, fingerprint, scope.tokenHash, scope.nativeBearer.credentialID, scope.PrincipalID).Scan(&response, &retiredAt, &retiredBy)
 	if deadlineErr := mutationDeadlineError(ctx, time.Now()); deadlineErr != nil {
 		return nil, storageError(deadlineErr)
 	}
@@ -220,6 +236,28 @@ func (s *Store) replayRetiredConnectorWorkerSetting(r *http.Request, operation, 
 		return nil, nil
 	}
 	return recoverWorkerReceiptResponse(response, target, operation, expectedRevision)
+}
+
+// retiredReceiptReadTx never returns an authorized general scope. The
+// original native static selection, current authority, and receipt read must
+// all agree; delegated scopes never enter this static-only recovery path.
+func (s *Store) retiredReceiptReadTx(ctx context.Context, scope Scope, denial error) (*sql.Tx, error) {
+	var refusal *retiredConnectorBindingRefusal
+	if !errors.As(denial, &refusal) || scope.nativeBearer == nil ||
+		refusal.identity.grantID != "" || refusal.identity.credentialID == "" ||
+		*scope.nativeBearer != refusal.identity || scope.ProjectID != refusal.projectID ||
+		scope.WorkerID != refusal.workerID {
+		return nil, invalidBearer()
+	}
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return nil, storageError(err)
+	}
+	if _, err := credentialForScope(ctx, tx, scope); err != nil {
+		_ = tx.Rollback()
+		return nil, err
+	}
+	return tx, nil
 }
 
 // Match the producer's Mutate receipt cap. SQLite's octet_length measures

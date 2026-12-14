@@ -240,8 +240,15 @@ type tableVersion struct {
 
 // Fixed application schema bounds are intentionally independent of migration
 // execution. Inspection never opens a Store or installs/rewrites a schema.
-var supportedDomains = map[string]int{inbox.RolesDomain: 1, reviews.QueueMembershipDomain: 2, instancehealth.Domain: instancehealth.SchemaVersion, "event_assignment_index": core.EventAssignmentIndexSchemaVersion, "event_assignment_expiry_index": core.EventAssignmentExpiryIndexSchemaVersion, "event_message_send_index": core.EventMessageSendIndexSchemaVersion, "event_review_observed_index": core.EventReviewObservedIndexSchemaVersion, reviewexec.ReviewObservedEventIndexDomain: 1, "review_queue_priority": 1, "review_scheduling": 2, "review_intent_rebindings": 1, "review_selection_decision_history": 1, "review_hosted_continuations": 1, "review_source_retries": 2, reviews.ExternalHostedIdentityDomain: 1, coordimport.Domain: coordimport.SchemaVersion, opvars.Domain: 1, tracking.Domain: 1, reviews.ActiveQueueProjectionDomain: 3, reviews.ActivityIndexDomain: 1, reviews.RunOrderBasisDomain: 1, reviews.CurrentNonworkerFrontDomain: 1, reviews.QueueWindowCacheDomain: 1, "review_retention_indexes": 1, "review_hosted_request_times": 1, "review_notifications": 1, "project_handles": 1, "worker_display_order": 1, "review_fronts": 1, "project_management": 1, "worker_retirements": 1, "review_selection": 1, "review_adoption_obligations": 2, "review_round_adoption": 1, "review_rounds": 6, "review_comparison": 2, "review_route_policy": 2, "review_applicability": 1, "public_site": 1, presentation.Domain: presentation.SchemaVersion, "project_map": 12, "jobs": jobs.SchemaVersion, jobs.ProgressRetentionDomain: 1, jobs.AssignmentProvenanceDomain: 1, "inbox": inbox.WorkerCreationSchemaVersion, "reviews": reviews.ReviewRetirementOwnershipSchemaVersion, "review_policy": 1, "review_execution": 12, "review_source_refusals": 4, "review_execution_indexes": 4, "review_evidence": 6, "review_hosted_submission_evidence": 1, "review_adjudication": 2, "review_source_refresh": 3, "review_checkpoint_publication": 1, "managed_backups": 1, "managed_backup_publications": 1, "recovery_history": 1, managedRetentionDomain: 1, managedUnusableDomain: 1}
+var supportedDomains = map[string]int{core.OAuthDomain: core.RemoteSchemaVersion, core.ConnectorEventsDomain: core.ConnectorEventsSchemaVersion, inbox.RolesDomain: 1, reviews.QueueMembershipDomain: 2, instancehealth.Domain: instancehealth.SchemaVersion, "event_assignment_index": core.EventAssignmentIndexSchemaVersion, "event_assignment_expiry_index": core.EventAssignmentExpiryIndexSchemaVersion, "event_message_send_index": core.EventMessageSendIndexSchemaVersion, "event_review_observed_index": core.EventReviewObservedIndexSchemaVersion, reviewexec.ReviewObservedEventIndexDomain: 1, "review_queue_priority": 1, "review_scheduling": 2, "review_intent_rebindings": 1, "review_selection_decision_history": 1, "review_hosted_continuations": 1, "review_source_retries": 2, reviews.ExternalHostedIdentityDomain: 1, coordimport.Domain: coordimport.SchemaVersion, opvars.Domain: 1, tracking.Domain: 1, reviews.ActiveQueueProjectionDomain: 3, reviews.ActivityIndexDomain: 1, reviews.RunOrderBasisDomain: 1, reviews.CurrentNonworkerFrontDomain: 1, reviews.QueueWindowCacheDomain: 1, "review_retention_indexes": 1, "review_hosted_request_times": 1, "review_notifications": 1, "project_handles": 1, "worker_display_order": 1, "review_fronts": 1, "project_management": 1, "worker_retirements": 1, "review_selection": 1, "review_adoption_obligations": 2, "review_round_adoption": 1, "review_rounds": 6, "review_comparison": 2, "review_route_policy": 2, "review_applicability": 1, "public_site": 1, presentation.Domain: presentation.SchemaVersion, "project_map": 12, "jobs": jobs.SchemaVersion, jobs.ProgressRetentionDomain: 1, jobs.AssignmentProvenanceDomain: 1, "inbox": inbox.WorkerCreationSchemaVersion, "reviews": reviews.ReviewRetirementOwnershipSchemaVersion, "review_policy": 1, "review_execution": 12, "review_source_refusals": 4, "review_execution_indexes": 4, "review_evidence": 6, "review_hosted_submission_evidence": 1, "review_adjudication": 2, "review_source_refresh": 3, "review_checkpoint_publication": 1, "managed_backups": 1, "managed_backup_publications": 1, "recovery_history": 1, managedRetentionDomain: 1, managedUnusableDomain: 1}
 var tables = map[string]tableVersion{
+	"project_archives":                  {"", 0, "project_id archived_at actor_id"},
+	"credential_labels":                 {"", 0, "credential_id label updated_at actor_id"},
+	"project_watched_branches":          {"", 0, "project_id branches_json revision actor_id updated_at"},
+	"oauth_clients":                     {core.OAuthDomain, 1, "client_id secret_sha256 auth_method client_name redirect_uris_json created_at"},
+	"oauth_grants":                      {core.OAuthDomain, 1, "id client_id credential_id refresh_sha256 previous_refresh_sha256 rotated_at refresh_expires_at created_at last_used_at revoked"},
+	"oauth_access_tokens":               {core.OAuthDomain, 1, "token_sha256 grant_id expires_at"},
+	"connector_event_subscriptions":     {core.ConnectorEventsDomain, 2, "id creation_id credential_id project_id worker_id event_name arguments_json callback_url secret previous_secret rotated_at expires_at after_sequence created_at updated_at delivery_revision pending_id pending_body pending_through pending_attempts pending_next_at"},
 	"worker_wake_locations":             {"jobs", 14, "project_id worker_id revision kind host target actor_id actor_worker_id claimed_at"},
 	"worker_role_briefs":                {"jobs", 14, "project_id worker_id revision body actor_id actor_worker_id updated_at"},
 	"worker_host_wake_claims":           {"jobs", 14, "project_id worker_id generation"},
@@ -641,6 +648,49 @@ func validateJobUpdateIdentity(ctx context.Context, db sqlReader) error {
 	return nil
 }
 
+// Both base tables use ON CONFLICT on their scope key. Column names and
+// foreign keys alone do not establish the required physical primary key.
+func validateProjectUpsertKeys(ctx context.Context, db sqlReader) error {
+	for _, target := range []struct{ table, key string }{
+		{"credential_labels", "credential_id"},
+		{"project_watched_branches", "project_id"},
+	} {
+		var canonical bool
+		err := db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM pragma_index_list(?) i
+			WHERE i."unique"=1 AND i.origin='pk' AND i.partial=0
+			AND (SELECT count(*) FROM pragma_index_xinfo(i.name) WHERE key=1)=1
+			AND EXISTS(SELECT 1 FROM pragma_index_xinfo(i.name) WHERE key=1 AND seqno=0 AND name=? AND cid>=0 AND coll='BINARY' COLLATE NOCASE))`,
+			target.table, target.key).Scan(&canonical)
+		if err != nil {
+			return validatedSchemaInventoryError(ctx, err)
+		}
+		if !canonical {
+			return schemaInventoryError(ctx)
+		}
+	}
+	return nil
+}
+
+// Only tables whose exact DDL was already validated may keep schema-declared
+// UNIQUE constraints. Extra indexes are limited to ordinary non-unique lookups.
+func validateWritableIndexes(ctx context.Context, db sqlReader, allowDeclaredUnique bool, tables ...string) error {
+	for _, table := range tables {
+		var incompatible bool
+		err := db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM pragma_index_list(?) i
+			WHERE (i.origin='u' AND NOT ?) OR (i.origin='c' AND (i."unique"=1 OR i.partial=1
+			OR EXISTS(SELECT 1 FROM pragma_index_xinfo(i.name) WHERE key=1
+				AND (cid<0 OR coll IS NULL OR coll COLLATE NOCASE NOT IN ('BINARY','NOCASE','RTRIM'))))))`,
+			table, allowDeclaredUnique).Scan(&incompatible)
+		if err != nil {
+			return validatedSchemaInventoryError(ctx, err)
+		}
+		if incompatible {
+			return schemaInventoryError(ctx)
+		}
+	}
+	return nil
+}
+
 func validateSchema(ctx context.Context, db sqlReader, allowInactive bool) (map[string]int, error) {
 	return validateSchemaMode(ctx, db, allowInactive, false, nil)
 }
@@ -714,6 +764,45 @@ func validateSchemaMode(ctx context.Context, db sqlReader, allowInactive, histor
 	rows.Close()
 	if err != nil {
 		return nil, invalid()
+	}
+	if err := validateProjectUpsertKeys(ctx, db); err != nil {
+		return nil, err
+	}
+	// A compatible index set cannot establish which archive writes the
+	// table itself accepts. Require the installed table definition before
+	// independently allowing ordinary non-unique lookup indexes.
+	var archiveDefinitionValid bool
+	if err := db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sqlite_schema
+		WHERE type='table' AND name='project_archives' AND tbl_name='project_archives'
+		AND octet_length(sql)<=512*octet_length('a') AND sql=?)`, core.ProjectArchivesTableDDL).Scan(&archiveDefinitionValid); err != nil {
+		return nil, validatedSchemaInventoryError(ctx, err)
+	}
+	if !archiveDefinitionValid {
+		return nil, schemaInventoryError(ctx)
+	}
+	if err := validateWritableIndexes(ctx, db, false, "credential_labels", "project_archives", "project_watched_branches"); err != nil {
+		return nil, err
+	}
+	oauthInstalled := versions[core.OAuthDomain] != 0
+	if err := core.ValidateOAuthCatalog(ctx, db, oauthInstalled); err != nil {
+		return nil, validatedSchemaInventoryError(ctx, err)
+	}
+	if oauthInstalled {
+		if err := validateWritableIndexes(ctx, db, true, "oauth_clients", "oauth_grants", "oauth_access_tokens"); err != nil {
+			return nil, err
+		}
+	}
+	eventsVersion := versions[core.ConnectorEventsDomain]
+	if eventsVersion != 0 && eventsVersion != core.ConnectorEventsSchemaVersion {
+		return nil, invalid()
+	}
+	if err := core.ValidateConnectorEventsCatalog(ctx, db, eventsVersion != 0); err != nil {
+		return nil, validatedSchemaInventoryError(ctx, err)
+	}
+	if eventsVersion != 0 {
+		if err := validateWritableIndexes(ctx, db, true, "connector_event_subscriptions"); err != nil {
+			return nil, err
+		}
 	}
 	healthVersion := versions[instancehealth.Domain]
 	if healthVersion != 0 && healthVersion != instancehealth.SchemaVersion {
@@ -1324,7 +1413,7 @@ func validateSchemaMode(ctx context.Context, db sqlReader, allowInactive, histor
 		}
 	}
 	projectionVersion := versions[reviews.ActiveQueueProjectionDomain]
-	if projectionVersion > 0 && versions["reviews"] < 14 {
+	if projectionVersion > 0 && (projectionVersion != 3 || (versions["reviews"] != reviews.ReviewTopologySchemaVersion && versions["reviews"] != reviews.ReviewRetirementOwnershipSchemaVersion)) {
 		return nil, invalid()
 	}
 	if err := reviews.ValidateActiveQueueProjectionLayout(ctx, db, projectionVersion > 0); err != nil {
@@ -2463,6 +2552,12 @@ func canonicalFK(table, from, to, onDelete string) foreignKey {
 }
 
 var canonicalForeignKeys = map[string][]foreignKey{
+	"project_archives":                  {canonicalFK("projects", "project_id", "id", "NO ACTION")},
+	"credential_labels":                 {canonicalFK("credentials", "credential_id", "id", "NO ACTION")},
+	"project_watched_branches":          {canonicalFK("projects", "project_id", "id", "NO ACTION")},
+	"oauth_grants":                      {canonicalFK("oauth_clients", "client_id", "client_id", "NO ACTION"), canonicalFK("credentials", "credential_id", "id", "NO ACTION")},
+	"oauth_access_tokens":               {canonicalFK("oauth_grants", "grant_id", "id", "NO ACTION")},
+	"connector_event_subscriptions":     {canonicalFK("credentials", "credential_id", "id", "NO ACTION"), canonicalFK("workers", "project_id,worker_id", "project_id,id", "NO ACTION")},
 	"instance_health_settings":          {canonicalFK("projects", "operations_home_project_id", "id", "NO ACTION")},
 	"instance_operators":                {canonicalFK("workers", "project_id,worker_id", "project_id,id", "NO ACTION")},
 	"review_queue_versions":             {canonicalFK("projects", "project_id", "id", "NO ACTION")},

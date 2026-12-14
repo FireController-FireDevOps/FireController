@@ -2,6 +2,7 @@
 package webui
 
 import (
+	"bytes"
 	"embed"
 	"io/fs"
 	"net/http"
@@ -25,7 +26,7 @@ var healthIssueRoute = regexp.MustCompile(`^health_issue_[0-9a-f]{32}$`)
 var bundledHash = regexp.MustCompile(`-[A-Za-z0-9_-]{8}\.[a-z0-9]+$`)
 
 // Handler serves the compiled browser without access to the host filesystem.
-func Handler() http.Handler {
+func Handler(acceptsOAuthHost func(string) bool) http.Handler {
 	files, err := fs.Sub(assets, "assets")
 	if err != nil {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -33,10 +34,10 @@ func Handler() http.Handler {
 			writeError(w, r, "browser_unavailable", "The browser build is unavailable.", http.StatusServiceUnavailable)
 		})
 	}
-	return handlerFS(files)
+	return handlerFS(files, acceptsOAuthHost)
 }
 
-func handlerFS(files fs.FS) http.Handler {
+func handlerFS(files fs.FS, acceptsOAuthHost func(string) bool) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		securityHeaders(w)
 		path := r.URL.Path
@@ -73,6 +74,9 @@ func handlerFS(files fs.FS) http.Handler {
 				writeError(w, r, "not_found", "This browser resource is unavailable.", http.StatusNotFound)
 			}
 			return
+		}
+		if name == "index.html" && acceptsOAuthHost != nil && acceptsOAuthHost(r.Host) {
+			data = bytes.Replace(data, []byte("</head>"), []byte(`<meta name="firecontroller-connected-apps" content="enabled"></head>`), 1)
 		}
 		w.Header().Set("Content-Type", contentType)
 		w.Header().Set("Cache-Control", cache)
@@ -130,7 +134,7 @@ func reservedPath(path string) bool {
 }
 
 func uiRoute(path string) bool {
-	if path == "/" {
+	if path == "/" || path == "/oauth/authorize" || path == "/oauth/apps" {
 		return true
 	}
 	parts := strings.Split(strings.TrimPrefix(path, "/"), "/")

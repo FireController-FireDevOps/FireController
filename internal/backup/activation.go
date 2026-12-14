@@ -192,6 +192,13 @@ func checkActivationRequest(ctx context.Context, db sqlReader, status RecoverySt
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return unavailable()
 	}
+	used, checkErr := core.RetainedOAuthAccessDigestExists(ctx, db, hash)
+	if checkErr != nil {
+		return unavailable()
+	}
+	if used {
+		return activationConflict()
+	}
 	if status.State == "coordination_active" {
 		if err != nil || credential != status.CredentialID {
 			return activationConflict()

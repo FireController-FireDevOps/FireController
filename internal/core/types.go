@@ -19,8 +19,10 @@ type Scope struct {
 	ProjectID      string
 	WorkerID       string
 	tokenHash      string
+	nativeBearer   *nativeBearerIdentity
 	instanceID     string
 	admin          bool
+	allowArchived  bool
 	readOnly       bool
 	expiresAt      time.Time
 	sessionProject string
