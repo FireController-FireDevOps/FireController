@@ -894,6 +894,20 @@ func TestCollectionWorkerQueuedContinuationRestartStartsNewPass(t *testing.T) {
 		collectionJoin(t, done)
 		t.Fatal("queued provider continuation was reused after restart")
 	}
+	if current.Revision != before.Revision+2 {
+		t.Fatalf("expected one queued recovery and one outstanding claim, got revision %d after %d", current.Revision, before.Revision)
+	}
+	{
+		tx, err := f.store.DB().BeginTx(t.Context(), &sql.TxOptions{ReadOnly: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		checkErr := ValidateSnapshot(t.Context(), tx)
+		closeErr := tx.Rollback()
+		if checkErr != nil || closeErr != nil {
+			t.Fatalf("genuine recovered continuation must remain admissible: %v / %v", checkErr, closeErr)
+		}
+	}
 	if !collectionEventRevision(t, f.store, r.ID, before.Revision+1) {
 		releaseGate()
 		cancel()

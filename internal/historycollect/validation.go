@@ -152,7 +152,7 @@ func validateOperationPages(ctx context.Context, tx *sql.Tx, r retainedOperation
 		return err
 	}
 	defer seen.Close()
-	var pages, records, pass, capturedPassAdvances int64
+	var pages, records, pass, capturedPassAdvances, queuedRecoveries int64
 	var previous *Capture
 	var previousPosition Position
 	var previousReader string
@@ -197,6 +197,11 @@ func validateOperationPages(ctx context.Context, tx *sql.Tx, r retainedOperation
 					return storageError()
 				}
 			} else {
+				// Startup can reset an already queued later page in one
+				// revision, without a separate claim or pause.
+				if expected.Page > 1 {
+					queuedRecoveries++
+				}
 				expected.Page = 1
 				if position != expected {
 					return storageError()
@@ -241,8 +246,16 @@ func validateOperationPages(ctx context.Context, tx *sql.Tx, r retainedOperation
 	case "running", "paused", "canceled":
 		remaining--
 	}
+	if r.PassNumber > pass && previous != nil && previous.Next != nil && previous.Next.Page > 1 {
+		queuedRecoveries++
+	}
 	otherPassAdvances := r.PassNumber - 1 - capturedPassAdvances
 	if otherPassAdvances < 0 || otherPassAdvances > remaining {
+		return storageError()
+	}
+	// Charge the extra claim or pause when no queued continuation could
+	// explain the restart. Compare the remainder to avoid overflow.
+	if otherPassAdvances-min(otherPassAdvances, queuedRecoveries) > remaining-otherPassAdvances {
 		return storageError()
 	}
 	if previous == nil {

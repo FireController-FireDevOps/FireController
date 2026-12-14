@@ -1145,6 +1145,31 @@ func oauthAppLiveSQL(param string) string {
 		SELECT 1 FROM oauth_access_tokens a WHERE a.grant_id=g.id AND a.expires_at>` + param + `))`
 }
 
+// RetainedProjectWriterCredential checks the credential portion of a retained
+// work binding. The caller must also check the bound worker in this transaction.
+// OAuth token rotation preserves the credential while either family stays live.
+func RetainedProjectWriterCredential(ctx context.Context, tx *sql.Tx, scope Scope) (bool, error) {
+	installed, err := OAuthSchemaInstalled(ctx, tx)
+	if err != nil {
+		return false, err
+	}
+	const query = `SELECT EXISTS(SELECT 1 FROM credentials c
+		LEFT JOIN connector_credentials b ON b.credential_id=c.id
+		WHERE c.principal_id=?1 AND c.revoked=0
+		AND (b.credential_id IS NULL OR (c.is_admin=0 AND b.project_id=?2 AND b.worker_id IN (?3,'*')))
+		AND (c.is_admin=1 OR EXISTS(SELECT 1 FROM grants g WHERE g.credential_id=c.id AND g.project_id=?2 AND g.can_read=1 AND g.can_write=1))
+		AND NOT EXISTS(SELECT 1 FROM project_archives WHERE project_id=?2)`
+	args := []any{scope.PrincipalID, scope.ProjectID, scope.WorkerID}
+	oauth := ""
+	if installed {
+		oauth = ` AND NOT EXISTS(SELECT 1 FROM oauth_grants g WHERE g.credential_id=c.id AND (g.revoked<>0 OR NOT ` + oauthAppLiveSQL("?4") + `))`
+		args = append(args, ReceiptTimestamp(time.Now()))
+	}
+	var allowed bool
+	err = tx.QueryRowContext(ctx, query+oauth+`)`, args...).Scan(&allowed)
+	return allowed, err
+}
+
 // ListOAuthApps pages active visible grants and checks each complete retained
 // binding set. Only currently managed projects have display details. Disconnect
 // requires managing every affected project.
