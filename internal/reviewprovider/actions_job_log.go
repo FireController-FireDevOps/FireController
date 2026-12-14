@@ -498,11 +498,27 @@ func readJobLogExcerpt(ctx context.Context, location *url.URL) (ActionsJobLog, e
 		response.Body.Close()
 		return ActionsJobLog{NextOffset: -1, ResumeOffset: -1}, nil
 	}
-	if response.StatusCode == http.StatusOK && response.ContentLength > jobLogTailBytes {
-		// Azure Blob storage ignores suffix ranges and sends the whole log; ask
-		// again for the explicit last bytes now that the size is known.
+	explicitTailSize := total
+	if response.StatusCode == http.StatusOK && explicitTailSize < 0 {
+		// Keep the original bounded-scan fallback open. Some storage honors
+		// absolute ranges even when it ignores suffixes and streams the full
+		// response without a Content-Length. Only a validated 206 proves size
+		// and absolute-range support; don't scan the probe response body.
+		probeCtx, stopProbe := context.WithTimeout(tailCtx, time.Second)
+		probe, _, _, size, probeErr := jobLogRange(probeCtx, location, "bytes=0-0")
+		if probeErr == nil {
+			probe.Body.Close()
+			if probe.StatusCode == http.StatusPartialContent {
+				explicitTailSize = size
+			}
+		}
+		stopProbe()
+	}
+	if response.StatusCode == http.StatusOK && explicitTailSize > jobLogTailBytes {
+		// Storage ignored the suffix range; ask again for an absolute range
+		// covering the final bytes, based on the known or probed size.
 		response.Body.Close()
-		response, start, rangeEnd, total, err = jobLogRange(tailCtx, location, "bytes="+strconv.FormatInt(total-jobLogTailBytes, 10)+"-"+strconv.FormatInt(total-1, 10))
+		response, start, rangeEnd, total, err = jobLogRange(tailCtx, location, "bytes="+strconv.FormatInt(explicitTailSize-jobLogTailBytes, 10)+"-"+strconv.FormatInt(explicitTailSize-1, 10))
 		if err != nil {
 			return readJobLogHeadAfterTailTimeout(ctx, tailCtx, location, err)
 		}

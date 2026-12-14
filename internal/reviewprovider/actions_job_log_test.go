@@ -586,6 +586,54 @@ func TestReadActionsJobLogRejectsPartialIntervalsOutsideRequestedWindow(t *testi
 	}
 }
 
+func TestReadActionsJobLogProbesChunkedFullResponseForExplicitTail(t *testing.T) {
+	const finalFailure = "##[error] final failure"
+	log := strings.Repeat("ordinary log line\n", jobLogTailBytes/10) + finalFailure + "\n"
+	for _, ranged := range []bool{true, false} {
+		t.Run(fmt.Sprintf("absolute-range=%t", ranged), func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				requestedRange := r.Header.Get("Range")
+				if strings.HasPrefix(requestedRange, "bytes=-") {
+					// Flush before writing to force an unknown response length.
+					w.WriteHeader(http.StatusOK)
+					w.(http.Flusher).Flush()
+					if ranged {
+						// This slow full stream cannot yield the failure in
+						// time. The exact absolute tail request can.
+						<-r.Context().Done()
+						return
+					}
+					fmt.Fprint(w, "ordinary fallback line\n")
+					return
+				}
+				if !ranged {
+					if requestedRange != "bytes=0-0" {
+						t.Errorf("unexpected fallback range %q", requestedRange)
+					}
+					fmt.Fprint(w, "Error: must not scan the ignored probe\n")
+					return
+				}
+				http.ServeContent(w, r, "job.log", time.Time{}, strings.NewReader(log))
+			}))
+			defer server.Close()
+			got, err := readJobLogExcerpt(t.Context(), mustURL(t, server.URL))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !ranged {
+				if got.Failures != 0 || len(got.Tail) != 1 || got.Tail[0].Text != "ordinary fallback line" {
+					t.Fatalf("fallback scanned the wrong response: %+v", got)
+				}
+				return
+			}
+			if got.Failures != 1 || got.TotalBytes != int64(len(log)) || got.ResumeOffset != -1 ||
+				len(got.Tail) == 0 || got.Tail[len(got.Tail)-1].Text != finalFailure {
+				t.Fatalf("explicit tail missing final error: %+v", got)
+			}
+		})
+	}
+}
+
 func TestReadActionsJobLogNeverScansExplicitSuffix416ErrorBody(t *testing.T) {
 	for _, total := range []int{0, 1 << 20} {
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
