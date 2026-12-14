@@ -779,13 +779,11 @@ func validateSchemaMode(ctx context.Context, db sqlReader, allowInactive, histor
 	if err := reviewexec.ValidateRetainedReviewCatalog(ctx, db, versions); err != nil {
 		return nil, validatedSchemaInventoryError(ctx, err)
 	}
-	if versions[inbox.AttentionDomain] != 0 {
-		if versions["inbox"] == 0 {
-			return nil, invalid()
-		}
-		if err := inbox.ValidateAttentionCatalog(ctx, db); err != nil {
-			return nil, validatedSchemaInventoryError(ctx, err)
-		}
+	if versions[inbox.AttentionDomain] != 0 && versions["inbox"] == 0 {
+		return nil, invalid()
+	}
+	if err := inbox.ValidateAttentionCatalog(ctx, db, versions[inbox.AttentionDomain]); err != nil {
+		return nil, validatedSchemaInventoryError(ctx, err)
 	}
 	if err := historycollect.ValidateCatalog(ctx, db, versions[historycollect.Domain] != 0); err != nil {
 		return nil, validatedSchemaInventoryError(ctx, err)
@@ -2203,6 +2201,7 @@ func validateSnapshotContentMode(ctx context.Context, dataDir string, m Manifest
 		domain   string
 		validate func(context.Context, sqlReader) error
 	}{
+		{reviewexec.HostedReplyWaitDomain, validateHostedReplyWaits},
 		{reviewexec.HostedCaptureReleaseDomain, releasedHostedCaptures},
 		{reviewexec.CLICaptureReleaseDomain, releasedCLICaptures},
 		{reviewexec.HostedObservationPruneDomain, prunedHostedObservations},
@@ -2390,6 +2389,40 @@ WHERE NOT COALESCE(`+reviewexec.HostedCaptureReleaseValidSQL+`,0))`).Scan(&bad);
 // prunedHostedObservations checks every retention marker: a finished attempt
 // whose observations up to pruned_through are gone and whose journal resumes at
 // the next position. Any other marker invalidates the snapshot.
+// Validate the clocks shared by SQLite scheduling and the Go wait projection,
+// and the immutable Hosted operation and attempt identities copied by adoption.
+func validateHostedReplyWaits(ctx context.Context, db sqlReader) error {
+	rows, err := db.QueryContext(ctx, `SELECT w.next_check_at,w.deadline_at,w.updated_at,
+		COALESCE(o.channel='hosted' AND o.project_id=w.project_id AND o.pull_number=w.pull_number
+			AND o.head_sha=w.head_sha AND o.capability_fingerprint=w.capability_fingerprint
+			AND a.operation_id=w.operation_id AND a.project_id=w.project_id
+			AND julianday(w.next_check_at) IS NOT NULL AND julianday(w.deadline_at) IS NOT NULL
+			AND julianday(w.updated_at) IS NOT NULL,0)
+		FROM review_hosted_reply_waits w LEFT JOIN review_operations o ON o.id=w.operation_id
+		LEFT JOIN review_execution_attempts a ON a.id=w.attempt_id`)
+	if err != nil {
+		return retainedReviewInventoryError(ctx)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var next, deadline, updated string
+		var valid bool
+		if err := rows.Scan(&next, &deadline, &updated, &valid); err != nil {
+			return retainedReviewInventoryError(ctx)
+		}
+		n, ne := time.Parse(time.RFC3339Nano, next)
+		d, de := time.Parse(time.RFC3339Nano, deadline)
+		u, ue := time.Parse(time.RFC3339Nano, updated)
+		if !valid || ne != nil || de != nil || ue != nil || n.IsZero() || d.IsZero() || u.IsZero() || n.After(d) {
+			return invalid()
+		}
+	}
+	if rows.Err() != nil {
+		return retainedReviewInventoryError(ctx)
+	}
+	return nil
+}
+
 func prunedHostedObservations(ctx context.Context, db sqlReader) error {
 	var bad bool
 	if err := db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM review_hosted_observation_prunes p
