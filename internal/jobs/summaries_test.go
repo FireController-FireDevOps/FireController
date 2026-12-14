@@ -7,6 +7,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/FireController-FireDevOps/FireController/internal/client"
 	"github.com/FireController-FireDevOps/FireController/internal/jobs"
 )
 
@@ -32,6 +33,11 @@ func TestSummaryIndependentHistoryReplayAndDelivery(t *testing.T) {
 	}
 	initialNoop := a.callWorker("PUT", base+"/summary", token, worker, "empty", summaryBody(1, 0, "", ""))
 	progressOK(t, initialNoop, 200)
+	var noopReceipt client.ChecklistReceipt
+	decodeResponse(t, initialNoop, &noopReceipt)
+	if noopReceipt != (client.ChecklistReceipt{ID: initial.JobID, JobRevision: initial.JobRevision, Revision: initial.Revision, Outcome: "unchanged"}) {
+		t.Fatalf("summary no-op changed the job or summary identity: %+v", noopReceipt)
+	}
 	request := summaryBody(1, 0, "Deliberate public title 雪", "A concise **Markdown** account.\nNo private excerpt.")
 	first := a.callWorker("PUT", base+"/summary", token, worker, "set-1", request)
 	progressOK(t, first, 200)

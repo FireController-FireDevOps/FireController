@@ -3,6 +3,7 @@ package jobs_test
 import (
 	"encoding/json"
 	"net/http"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -67,8 +68,8 @@ func TestJobHistoryStoredStateRefusalAndLegacyShape(t *testing.T) {
 				if len(page.Items) != 1 {
 					t.Fatal("legacy history lost")
 				}
-				if _, ok := page.Items[0].State["progress"]; ok {
-					t.Fatal("legacy shape changed")
+				if !reflect.DeepEqual(page.Items[0].State, fields) {
+					t.Fatalf("legacy state changed: got %v, want %v", page.Items[0].State, fields)
 				}
 			} else {
 				var failure struct {
