@@ -61,6 +61,13 @@ type HostedReplyCheck struct {
 	Query       HostedAllowanceQuery
 }
 
+// hostedReplyCreatedOrder compares the UTC RFC3339Nano values written by
+// stamp, including existing rows with short or absent fractional seconds.
+// The SQL expression pads to nanoseconds without SQLite date-function rounding.
+func hostedReplyCreatedOrder(column string) string {
+	return "(substr(" + column + ",1,19)||substr(rtrim(substr(" + column + ",21),'Z')||'000000000',1,9))"
+}
+
 func replyWaitTime(value string) time.Time {
 	at, _ := time.Parse(time.RFC3339Nano, value)
 	return at
@@ -124,7 +131,7 @@ func (e *Engine) adoptHostedReplyWaits(ctx context.Context, tx *sql.Tx, now time
 			return err
 		}
 		var newer bool
-		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM review_operations WHERE project_id=? AND pull_number=? AND channel='hosted' AND id<>? AND (created_at>? OR created_at=? AND id>?))`, c.project, c.pull, c.id, c.created, c.created, c.id).Scan(&newer); err != nil {
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM review_operations WHERE project_id=? AND pull_number=? AND channel='hosted' AND id<>? AND (`+hostedReplyCreatedOrder("created_at")+`>`+hostedReplyCreatedOrder("?4")+` OR `+hostedReplyCreatedOrder("created_at")+`=`+hostedReplyCreatedOrder("?5")+` AND id>?))`, c.project, c.pull, c.id, c.created, c.created, c.id).Scan(&newer); err != nil {
 			return err
 		}
 		state, outcome := "waiting", ""
@@ -291,6 +298,12 @@ func (e *Engine) RecordHostedReplyCheck(ctx context.Context, check HostedReplyCh
 			_, err := tx.ExecContext(ctx, `UPDATE review_hosted_reply_waits SET checks=?,next_check_at=?,updated_at=? WHERE operation_id=? AND state='waiting' AND checks=?`, checks+1, result.NextCheckAt, now.Format(time.RFC3339Nano), check.OperationID, checks)
 			return err
 		}
+		// The final check at the deadline may still use a reply, but an
+		// overdue reply may neither file a replacement nor extend the wait.
+		if now.After(replyWaitTime(deadline)) {
+			result.State, result.Outcome = "expired", "reply_deadline_passed"
+			return endHostedReplyWait(ctx, tx, check.OperationID, result.State, result.Outcome, "", now)
+		}
 		// A reply that states a wait ("more reviews in 11 minutes") defers the
 		// replacement until then; filing at once only posted another query.
 		if seen.RetryNotBefore.After(now) {
@@ -442,8 +455,8 @@ func (e *Engine) abandonHostedReplyWait(ctx context.Context, tx *sql.Tx, scope c
 func readChannelHostedReplyWait(ctx context.Context, tx *sql.Tx, project string, pull int64) (*HostedReplyWait, error) {
 	var w HostedReplyWait
 	err := tx.QueryRowContext(ctx, `SELECT w.operation_id,w.attempt_id,w.state,w.checks,w.next_check_at,w.deadline_at,w.replacement_operation_id,w.outcome FROM review_hosted_reply_waits w JOIN review_operations o ON o.id=w.operation_id
- WHERE w.project_id=? AND w.pull_number=? AND NOT EXISTS(SELECT 1 FROM review_operations n WHERE n.project_id=o.project_id AND n.pull_number=o.pull_number AND n.channel='hosted' AND n.id<>o.id AND n.created_at>o.created_at)
- ORDER BY o.created_at DESC,o.id DESC LIMIT 1`, project, pull).Scan(&w.OperationID, &w.AttemptID, &w.State, &w.Checks, &w.NextCheckAt, &w.DeadlineAt, &w.ReplacementOperationID, &w.Outcome)
+ WHERE w.project_id=? AND w.pull_number=? AND NOT EXISTS(SELECT 1 FROM review_operations n WHERE n.project_id=o.project_id AND n.pull_number=o.pull_number AND n.channel='hosted' AND (`+hostedReplyCreatedOrder("n.created_at")+`>`+hostedReplyCreatedOrder("o.created_at")+` OR (`+hostedReplyCreatedOrder("n.created_at")+`=`+hostedReplyCreatedOrder("o.created_at")+` AND n.id>o.id)))
+ ORDER BY `+hostedReplyCreatedOrder("o.created_at")+` DESC,o.id DESC LIMIT 1`, project, pull).Scan(&w.OperationID, &w.AttemptID, &w.State, &w.Checks, &w.NextCheckAt, &w.DeadlineAt, &w.ReplacementOperationID, &w.Outcome)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
