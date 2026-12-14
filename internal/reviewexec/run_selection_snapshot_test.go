@@ -165,3 +165,22 @@ func TestSelectionSnapshotAbandonedRunNeverReentersSelection(t *testing.T) {
 		t.Fatal("abandoned selection changed", err)
 	}
 }
+
+func TestSelectionSnapshotOrdinaryChildRetainsSelectionDefaults(t *testing.T) {
+	f, scope := selectionSnapshotFixture(t)
+	receipt := selectionSnapshotEnqueue(t, f, scope, "snapshot-child-defaults")
+	if worked, err := f.e.runNext(t.Context(), map[string]TargetReader{"test-capability": selectionSnapshotReader{}}); err != nil || !worked {
+		t.Fatal("fixture selection could not select its ordinary child", err)
+	}
+	r, err := readRun(t.Context(), f.store.DB(), attemptProject, receipt.ID)
+	if err != nil || r.State != "selected" || r.OperationID == "" {
+		t.Fatal("selection did not link child", err)
+	}
+	child, err := readOperation(t.Context(), f.store.DB(), attemptProject, r.OperationID)
+	if err != nil || child.AllowOutOfOrder || child.OverrideFileLimit {
+		t.Fatal("ordinary selected child gained a direct-request override", err)
+	}
+	if err := ValidateSelectionSnapshot(t.Context(), f.store.DB()); err != nil {
+		t.Fatal("ordinary exact selection snapshot refused", err)
+	}
+}

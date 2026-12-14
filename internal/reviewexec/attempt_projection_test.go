@@ -3,8 +3,10 @@ package reviewexec
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"reflect"
 	"strings"
 	"testing"
@@ -540,5 +542,29 @@ func TestAttemptProjectionRetainedGrowthReachesDriverExactlyOnce(t *testing.T) {
 				t.Fatal("completed growth work repeated projection/provider effects", err)
 			}
 		})
+	}
+}
+
+func TestExecutionConfigurationModesRoundTripThroughRecentTopologyQueue(t *testing.T) {
+	f := attemptProjectionFixture(t, true)
+	scope := f.scope(t, attemptProject, f.admin, true)
+	for i, mode := range []string{"independent", "stacked"} {
+		config := Configuration{
+			ExpectedRevision: adjudicationRevision(int64(i + 1)),
+			CapabilityID:     "test-capability", Mode: mode,
+			Queue: []int64{2, 4}, Channels: []string{"cli", "hosted"},
+		}
+		if _, err := f.e.Configure(t.Context(), scope, "topology-config-"+mode, config); err != nil {
+			t.Fatal(mode, err)
+		}
+		r := httptest.NewRequest(http.MethodGet, "/api/v1/projects/"+attemptProject+"/reviews/queue?view=recent", nil)
+		r.Header.Set("Authorization", "Bearer "+f.reader)
+		r.Header.Set("X-FC-Queue-Topology", "v1")
+		w := httptest.NewRecorder()
+		f.handler.ServeHTTP(w, r)
+		var page reviews.QueueResponse
+		if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &page) != nil || !page.Configured || len(page.Items) != 2 || page.Items[0].Number != 2 || page.Items[1].Number != 4 {
+			t.Fatalf("%s recent topology queue: %d %s", mode, w.Code, w.Body.String())
+		}
 	}
 }
