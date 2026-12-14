@@ -86,14 +86,23 @@ func upgradeInstalledV7(ctx context.Context, dir string, budget time.Duration, o
 		return core.NormalizeStorageError(err)
 	}
 	defer db.Close()
-	tx, err := db.BeginTx(ctx, nil)
+	conn, err := db.Conn(ctx)
 	if err != nil {
 		return core.NormalizeStorageError(err)
 	}
+	defer conn.Close()
+	tx, err := conn.BeginTx(ctx, nil)
+	if err != nil {
+		return core.NormalizeStorageError(err)
+	}
+	var nativeRollback bool
 	defer func() {
-		// ErrTxDone alone cannot distinguish a completed asynchronous rollback
-		// from one whose database outcome could not be confirmed.
-		resultErr = finishV7CutoverError(parent, ctx, resultErr, tx.Rollback())
+		// ErrTxDone alone cannot confirm rollback; a native SQLite veto can.
+		var rollbackErr error
+		if !nativeRollback {
+			rollbackErr = tx.Rollback()
+		}
+		resultErr = finishV7CutoverError(parent, ctx, resultErr, rollbackErr)
 	}()
 	if err = tx.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); err != nil {
 		return preserveV7CutoverStorageError(err)
@@ -156,7 +165,11 @@ func upgradeInstalledV7(ctx context.Context, dir string, budget time.Duration, o
 		}
 		return err
 	}
-	return preserveV7CutoverStorageError(tx.Commit())
+	nativeRollback, err = core.CommitSchemaTransaction(ctx, conn, tx)
+	if errors.Is(err, context.DeadlineExceeded) {
+		return err // Pin the SQLite deadline decision even before the timer publishes its cause.
+	}
+	return preserveV7CutoverStorageError(err)
 }
 
 func preserveV7CutoverStorageError(err error) error {
@@ -167,8 +180,8 @@ func preserveV7CutoverStorageError(err error) error {
 }
 
 func finishV7CutoverError(parent, ctx context.Context, resultErr, rollbackErr error) error {
-	if parent.Err() != nil || !errors.Is(context.Cause(ctx), errV7CutoverBudget) || !v7CutoverDeadlineError(resultErr) {
-		if errors.Is(resultErr, sql.ErrTxDone) {
+	if !v7OwnCutoverDeadline(parent, ctx, resultErr) || !v7CutoverDeadlineError(resultErr) {
+		if errors.Is(resultErr, sql.ErrTxDone) || errors.Is(resultErr, context.DeadlineExceeded) {
 			return core.NormalizeStorageError(resultErr)
 		}
 		return resultErr
@@ -178,6 +191,23 @@ func finishV7CutoverError(parent, ctx context.Context, resultErr, rollbackErr er
 		message = "The installed v7 cutover exceeded its schema deadline and rollback could not be confirmed. Investigate before restarting."
 	}
 	return core.Fail("schema_migration_timeout", message, 500)
+}
+
+func v7OwnCutoverDeadline(parent, ctx context.Context, err error) bool {
+	if parent.Err() != nil {
+		return false
+	}
+	if errors.Is(context.Cause(ctx), errV7CutoverBudget) {
+		return true
+	}
+	// A guard may observe the absolute deadline before Go's timer signals it.
+	// If the effective deadline belongs to the parent, retain that distinction.
+	if !errors.Is(err, context.DeadlineExceeded) || ctx.Err() != nil {
+		return false
+	}
+	deadline, ok := ctx.Deadline()
+	pdeadline, parentHasDeadline := parent.Deadline()
+	return ok && (!parentHasDeadline || deadline.Before(pdeadline)) && !time.Now().Before(deadline)
 }
 
 func v7CutoverBackupInterrupted(err error) bool {
