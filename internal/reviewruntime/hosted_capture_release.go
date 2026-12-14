@@ -84,7 +84,9 @@ func PruneHostedCaptures(ctx context.Context, store *core.Store, captures *Hoste
 			removed++
 		}
 	}
-	if removed > 0 {
+	// On filesystems supporting directory sync, also settle unlinks from a
+	// previous sweep that encountered an error before it could sync.
+	if len(released) > 0 {
 		if err := syncCaptureDirectory(captures.root); err != nil {
 			return removed, captureError("capture_unavailable")
 		}
