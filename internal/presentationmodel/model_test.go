@@ -167,3 +167,20 @@ func TestWorkerOrderValidationAndCopies(t *testing.T) {
 		t.Fatal("unbounded order accepted")
 	}
 }
+
+func TestReviewGroupsAcceptExactCombinedMembershipBudget(t *testing.T) {
+	first := make([]int64, 999)
+	for i := range first {
+		first[i] = int64(i + 1)
+	}
+	input := Config{Name: "Project", ReviewGroups: []ReviewGroup{
+		{Title: "First", PullNumbers: first}, {Title: "Second", PullNumbers: []int64{1000}},
+	}}
+	got, err := Normalize(input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got.ReviewGroups) != 2 || len(got.ReviewGroups[0].PullNumbers) != 999 || len(got.ReviewGroups[1].PullNumbers) != 1 || got.ReviewGroups[1].PullNumbers[0] != 1000 {
+		t.Fatal("exact membership budget did not preserve both groups")
+	}
+}
