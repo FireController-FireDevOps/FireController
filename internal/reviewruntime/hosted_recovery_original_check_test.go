@@ -3,10 +3,11 @@ package reviewruntime
 import (
 	"context"
 	"errors"
-	"github.com/benhook1013/FireController/internal/reviewexec"
-	"github.com/benhook1013/FireController/internal/reviewprovider"
 	"testing"
 	"time"
+
+	"github.com/benhook1013/FireController/internal/reviewexec"
+	"github.com/benhook1013/FireController/internal/reviewprovider"
 )
 
 type hostedOriginalCheckFixture struct {
@@ -22,7 +23,11 @@ func TestHostedOriginalCheckIsBoundAndDiagnosticOnly(t *testing.T) {
 	at := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	anchor := reviewexec.Anchor{CandidateSHA: "original"}
 	trigger := reviewprovider.HostedTriggerRecovery{State: "adopted", CommentID: 12, CreatedAt: at}
-	selector := reviewprovider.HostedActivitySelector{Mode: "check_run", AppID: 17, CheckID: 10}
+	driver := &HostedDriver{capability: OperatorCapability{Hosted: &HostedSettings{
+		ProgressMode: "check_run", ProgressAppID: 17, ProviderActorID: 101,
+	}}}
+	selector := driver.hostedOriginalCheckSelector()
+	selector.CheckID = 10
 	for _, tc := range []struct {
 		name     string
 		activity reviewprovider.HostedActivity
@@ -39,7 +44,7 @@ func TestHostedOriginalCheckIsBoundAndDiagnosticOnly(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := hostedOriginalCheckFixture{observe: func(repo, head string, s reviewprovider.HostedActivitySelector) (reviewprovider.HostedActivity, error) {
-				if repo != "owner/repo" || head != anchor.CandidateSHA || s.TriggerAt != at || s.AppID != 17 || s.CheckID != 10 {
+				if repo != "owner/repo" || head != anchor.CandidateSHA || s.TriggerAt != at || s.Mode != "check_run" || s.AppID != 17 || s.ProviderActorID != 101 || s.CheckID != 10 {
 					t.Fatalf("lost original binding: %q %q %+v", repo, head, s)
 				}
 				if tc.fail {

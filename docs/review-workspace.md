@@ -46,10 +46,7 @@ Queue, run and attempt lists default to 20 items and accept `limit` up to 100 an
 Canonical run detail also supports `page=true` with a default of 20 findings
 and a maximum `limit` of 100. Continue with the returned `cursor` on the same
 project, run, limit and pinned snapshot. Each page returns whole findings and
-the unchanged totals for the run; an empty cursor marks the final page. Paging
-is independent of `view=display`, does not modify retained data or coverage,
-and does not increase the existing write or response limits. Old callers
-still get the same full-detail response when paging is not selected.
+the unchanged totals for the run; an empty cursor marks the final page. Paging is canonical-only: do not send a `view` parameter with `page=true`, including `view=display` (HTTP 400). It does not modify retained data or coverage, or increase the existing write or response limits. Old callers still get the same full-detail response when paging is not selected.
 
 Cursors bind the principal, project, route, order and retained snapshot. New imports cannot change a continuation page from an older snapshot. Detail links retain that snapshot for consistent drill-down. Access is checked again on every request, including historical reads and exact mutation retries. Unknown, duplicate and malformed query fields are rejected. PR numbers use canonical positive decimal values through 2147483647.
 

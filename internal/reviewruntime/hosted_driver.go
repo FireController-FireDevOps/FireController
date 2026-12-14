@@ -82,7 +82,9 @@ func NewHostedDriver(store *core.Store, engine *reviewexec.Engine, capability Op
 
 func (d *HostedDriver) hostedOriginalCheckSelector() reviewprovider.HostedActivitySelector {
 	settings := d.capability.Hosted
-	return reviewprovider.HostedActivitySelector{Mode: settings.ProgressMode, AppID: settings.ProgressAppID}
+	return reviewprovider.HostedActivitySelector{
+		Mode: settings.ProgressMode, ProviderActorID: settings.ProviderActorID, AppID: settings.ProgressAppID,
+	}
 }
 
 func waitPreparation(ctx context.Context, duration time.Duration) error {
