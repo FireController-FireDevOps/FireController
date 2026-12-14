@@ -121,16 +121,36 @@ func (m *Monitor) check(ctx context.Context) (checkErr, inboxErr, pushErr error)
 	if err := m.reconcileDetectors(ctx, now); err != nil {
 		return err, nil, nil
 	}
+	// Branch transitions and their project contact notices commit together,
+	// but a failed contact handoff must not undo or hide other detectors.
+	checkErr = m.reconcileBranchDetector(ctx, now)
 	inboxErr = m.deliverInbox(ctx, now, false)
 	pushErr = m.push(ctx, now)
-	return nil, inboxErr, pushErr
+	return checkErr, inboxErr, pushErr
+}
+
+func (m *Monitor) reconcileBranchDetector(ctx context.Context, now time.Time) error {
+	if m.config.BranchCI == nil {
+		return nil
+	}
+	f := m.branchCI(ctx)
+	if f.branches == nil {
+		return nil
+	}
+	return m.store.BackgroundWrite(ctx, func(ctx context.Context, tx *sql.Tx) error {
+		ops, err := readOperators(ctx, tx)
+		if err != nil {
+			return err
+		}
+		if err := reconcileBranchStates(ctx, tx, ops, &f, now); err != nil {
+			return err
+		}
+		return reconcileFindings(ctx, tx, now, []finding{f})
+	})
 }
 
 func (m *Monitor) reconcileDetectors(ctx context.Context, now time.Time) error {
 	findings := []finding{m.offsite(now), m.disk(), m.memory()}
-	if m.config.BranchCI != nil {
-		findings = append(findings, m.branchCI(ctx))
-	}
 	m.recoveryMu.Lock()
 	defer m.recoveryMu.Unlock()
 	var recoveryNext string
@@ -149,17 +169,6 @@ func (m *Monitor) reconcileDetectors(ctx context.Context, now time.Time) error {
 		// before reconciliation selects due reminders.
 		if err = escalateReportedIssues(ctx, tx, now); err != nil {
 			return err
-		}
-		for i := range all {
-			if all[i].branches != nil {
-				ops, err := readOperators(ctx, tx)
-				if err != nil {
-					return err
-				}
-				if err = reconcileBranchStates(ctx, tx, ops, &all[i], now); err != nil {
-					return err
-				}
-			}
 		}
 		if err = reconcileFindings(ctx, tx, now, all); err != nil {
 			return err
