@@ -16,6 +16,7 @@ import (
 
 	"github.com/benhook1013/FireController/internal/core"
 	"github.com/benhook1013/FireController/internal/inbox"
+	"github.com/benhook1013/FireController/internal/jobs"
 )
 
 func controllerNotice(t *testing.T, f *fixture, key, recipient, body string) string {
@@ -785,6 +786,54 @@ func TestControllerNoticeReplayRemainsAvailableAfterRetirement(t *testing.T) {
 	var events int
 	if err := f.store.DB().QueryRow(`SELECT count(*) FROM events WHERE project_id=? AND event_type='message.sent'`, f.a).Scan(&events); err != nil || events != 1 {
 		t.Fatal("replay or retirement skip changed send count", events, err)
+	}
+}
+
+func TestControllerNoticeReplayPreservesInstalledForward(t *testing.T) {
+	f := setup(t)
+	ctx, db := t.Context(), f.store.DB()
+	if err := jobs.EnsureSchema(ctx, f.store); err != nil {
+		t.Fatal(err)
+	}
+	const key, body = "forwarded-notice-replay", "Retained notice"
+	id := controllerNotice(t, f, key, f.recipient, body)
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, `UPDATE inbox_messages SET recipient_worker_id=?3 WHERE project_id=?1 AND id=?2;
+	 UPDATE inbox_recipient_state SET worker_id=?3,revision=2 WHERE project_id=?1 AND message_id=?2;
+	 INSERT INTO events(project_id,event_type,resource_id,revision,actor_id,payload_json,created_at)
+	 SELECT project_id,event_type,resource_id,2,actor_id,json_set(payload_json,'$.recipient_worker_id',?3,
+	  '$.forwarded_from_worker_id',?4,'$.forwarded_by_worker_id','','$.previously_seen',json('false')),created_at
+	 FROM events WHERE project_id=?1 AND resource_id=?2 AND event_type='message.sent'`, f.a, id, f.sender, f.recipient); err != nil {
+		t.Fatal(err)
+	}
+	var through int64
+	if err := tx.QueryRowContext(ctx, `SELECT seq FROM sqlite_sequence WHERE name='events'`).Scan(&through); err != nil {
+		t.Fatal(err)
+	}
+	if err := inbox.RecordInstalledV7AssignmentGaps(ctx, tx, through); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	freezeRetainedInboxBoundaries(t, f)
+	if err := inbox.ValidateSnapshot(ctx, db); err != nil {
+		t.Fatal("standalone inherited Controller forward must validate:", err)
+	}
+	if got := controllerNoticeAs(t, f, "service-lifecycle-rebound", key, f.recipient, body); got != id {
+		t.Fatalf("replay changed the original notification ID: got %q, want %q", got, id)
+	}
+	var recipient string
+	var revision, events int
+	if err := db.QueryRowContext(ctx, `SELECT m.recipient_worker_id,r.revision,
+	 (SELECT count(*) FROM events WHERE project_id=?1 AND resource_id=?2 AND event_type='message.sent')
+	 FROM inbox_messages m JOIN inbox_recipient_state r ON (r.project_id,r.message_id)=(m.project_id,m.id)
+	 WHERE m.project_id=?1 AND m.id=?2`, f.a, id).Scan(&recipient, &revision, &events); err != nil || recipient != f.sender || revision != 2 || events != 2 {
+		t.Fatalf("replay changed the retained delivery: recipient=%q revision=%d sends=%d err=%v", recipient, revision, events, err)
 	}
 }
 
