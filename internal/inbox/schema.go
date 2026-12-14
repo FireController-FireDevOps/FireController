@@ -137,7 +137,7 @@ func ValidateCurrentPhysicalSchema(ctx context.Context, q queryer) error {
 		return err
 	}
 	for _, object := range currentInboxSchema {
-		if object.Type == "table" {
+		if object.Type == "table" && object.Name != "inbox_contact_notices" {
 			continue
 		}
 		if err := validateInboxSchemaObject(ctx, q, object); err != nil {

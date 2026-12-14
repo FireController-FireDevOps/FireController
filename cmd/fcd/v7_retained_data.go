@@ -33,6 +33,9 @@ func prepareV7RetainedData(ctx context.Context, tx *sql.Tx, template catalogRead
 	if _, err := tx.ExecContext(ctx, `INSERT INTO job_assignment_cutover(singleton,legacy_through_sequence) VALUES(1,?)`, events); err != nil {
 		return err
 	}
+	if err := inbox.RecordInstalledV7AssignmentGaps(ctx, tx, events); err != nil {
+		return err
+	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO metadata(key,value) VALUES(?,?)`,
 		reviewexec.InstalledV7HostedCreditThroughKey, strconv.FormatInt(events, 10)); err != nil {
 		return err

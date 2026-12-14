@@ -97,7 +97,7 @@ func loadReviewAdjudication(ctx context.Context, tx EvidenceQuery, project, id s
 		state.Findings = []FindingDecision{}
 	}
 	for i, finding := range state.Findings {
-		if finding.Finding != int64(i) || finding.Disposition != "unadjudicated" && finding.Disposition != "accepted" && finding.Disposition != "rejected" && finding.Disposition != "routed" || !safeText(finding.Reason, 2048) || !safeText(finding.ProofNote, 2048) {
+		if finding.Finding != int64(i) || finding.Disposition != "unadjudicated" && finding.Disposition != "accepted" && finding.Disposition != "rejected" && finding.Disposition != "deferred" && finding.Disposition != "routed" || !safeText(finding.Reason, 2048) || !safeText(finding.ProofNote, 2048) {
 			return evidence, state, adjudicationStorageError()
 		}
 		if finding.Disposition == "routed" {
@@ -267,7 +267,7 @@ func (e *Engine) FinalizeReviewEvidence(ctx context.Context, scope core.Scope, k
 					return nil, routeStorageError()
 				}
 				counts.Routed++
-			case "rejected":
+			case "rejected", "deferred":
 			default:
 				return nil, conflict()
 			}

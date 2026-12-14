@@ -9,9 +9,11 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -662,15 +664,15 @@ func validateJobUpdateIdentity(ctx context.Context, db sqlReader) error {
 	return nil
 }
 
-// ValidateStartupCatalog checks the same physical catalog used by backup
-// inspection before a normal daemon startup opens a listener.
+// ValidateStartupCatalog checks the physical catalog used by the daemon.
+// Backup admission independently checks the entire archive inventory.
 func ValidateStartupCatalog(ctx context.Context, store *core.Store) error {
 	tx, err := store.DB().BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return core.NormalizeStorageError(err)
 	}
 	defer tx.Rollback()
-	if _, err := validateSchema(ctx, tx, false); err != nil {
+	if _, err := validateSchemaMode(ctx, tx, false, false, true); err != nil {
 		if err := ctx.Err(); err != nil {
 			return core.NormalizeStorageError(err)
 		}
@@ -781,10 +783,15 @@ func validateWritableIndexes(ctx context.Context, db sqlReader, allowDeclaredUni
 }
 
 func validateSchema(ctx context.Context, db sqlReader, allowInactive bool) (map[string]int, error) {
-	return validateSchemaMode(ctx, db, allowInactive, false)
+	return validateSchemaMode(ctx, db, allowInactive, false, false)
 }
 
-func validateSchemaMode(ctx context.Context, db sqlReader, allowInactive, historicalOffline bool) (map[string]int, error) {
+func inventoryNames[T any](objects map[string]T) string {
+	encoded, _ := json.Marshal(slices.Collect(maps.Keys(objects)))
+	return string(encoded)
+}
+
+func validateSchemaMode(ctx context.Context, db sqlReader, allowInactive, historicalOffline, serving bool) (map[string]int, error) {
 	var version int
 	if err := db.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&version); err != nil {
 		return nil, schemaInventoryError(ctx)
@@ -803,7 +810,9 @@ func validateSchemaMode(ctx context.Context, db sqlReader, allowInactive, histor
 	tableLimit := len(tables) + 1
 	rows, err := db.QueryContext(ctx, `SELECT CASE WHEN length(CAST(name AS BLOB))<=128 THEN CASE
 	 WHEN name='grants' COLLATE NOCASE THEN 'grants' WHEN name='receipts' COLLATE NOCASE THEN 'receipts' ELSE name END END
-	 FROM sqlite_schema WHERE type='table' AND name NOT LIKE 'sqlite_%' LIMIT ?`, tableLimit+1)
+	 FROM sqlite_schema WHERE type='table' AND name NOT LIKE 'sqlite_%'
+	 AND (NOT ? OR name COLLATE NOCASE IN ('grants','receipts') OR name IN (SELECT value FROM json_each(?))) LIMIT ?`,
+		serving, inventoryNames(tables), tableLimit+1)
 	if err != nil {
 		return nil, schemaInventoryError(ctx)
 	}
@@ -824,7 +833,9 @@ func validateSchemaMode(ctx context.Context, db sqlReader, allowInactive, histor
 	if !actual["metadata"] {
 		return nil, invalid()
 	}
-	rows, err = db.QueryContext(ctx, `SELECT CASE WHEN length(CAST(key AS BLOB))<=128 THEN key END,CASE WHEN length(CAST(value AS BLOB))<=4096 THEN value END FROM metadata WHERE key LIKE 'schema:%' OR key LIKE 'restore:%' LIMIT 129`)
+	rows, err = db.QueryContext(ctx, `SELECT CASE WHEN length(CAST(key AS BLOB))<=128 THEN key END,CASE WHEN length(CAST(value AS BLOB))<=4096 THEN value END FROM metadata
+	 WHERE key LIKE 'restore:%' OR (key LIKE 'schema:%' AND (NOT ? OR substr(key,8) IN (SELECT value FROM json_each(?)))) LIMIT 129`,
+		serving, inventoryNames(supportedDomains))
 	if err != nil {
 		return nil, invalid()
 	}
@@ -1282,7 +1293,7 @@ func validateSchemaMode(ctx context.Context, db sqlReader, allowInactive, histor
 	if err = validateJobsOwnedSchema(ctx, db, versions); err != nil {
 		return nil, err
 	}
-	if err = validateTriggers(ctx, db, versions["review_comparison"], versions["review_route_policy"], versions["review_adoption_obligations"], versions["inbox"], versions["project_presentation"], versions[reviews.QueueWindowCacheDomain], connectorDefinitions, versions[jobs.AssignmentProvenanceDomain], versions["review_applicability"], versions["review_evidence"]); err != nil {
+	if err = validateTriggers(ctx, db, versions["review_comparison"], versions["review_route_policy"], versions["review_adoption_obligations"], versions["inbox"], versions["project_presentation"], versions[reviews.QueueWindowCacheDomain], connectorDefinitions, versions[jobs.AssignmentProvenanceDomain], versions["review_applicability"], versions["review_evidence"], serving); err != nil {
 		if contextErr := checkContext(ctx); contextErr != nil {
 			return nil, contextErr
 		}
@@ -1291,7 +1302,12 @@ func validateSchemaMode(ctx context.Context, db sqlReader, allowInactive, histor
 	if err = validateRetentionMetadata(ctx, db, versions["reviews"]); err != nil {
 		return nil, err
 	}
-	if err = validateHistoryViewsForVersion(ctx, db, reviewVersion); err != nil {
+	if serving {
+		err = validateHistoryViewsForScope(ctx, db, reviewVersion, true)
+	} else {
+		err = validateHistoryViewsForVersion(ctx, db, reviewVersion)
+	}
+	if err != nil {
 		return nil, err
 	}
 	hasRetentionIndexes := versions["review_retention_indexes"] > 0
@@ -1928,7 +1944,7 @@ func validateSnapshotContentMode(ctx context.Context, dataDir string, m Manifest
 	}
 	defer tx.Rollback()
 	diagnostics.next(validationSchema)
-	versions, err := validateSchemaMode(ctx, tx, allowInactive, historicalOffline)
+	versions, err := validateSchemaMode(ctx, tx, allowInactive, historicalOffline, false)
 	if err != nil {
 		return err
 	}
@@ -2659,7 +2675,7 @@ func validateObservationReferences(ctx context.Context, db sqlReader, refs map[s
 // Historical reviews and native derived domains own exact triggers.
 // Exact text and table binding are required; inspection never executes custom
 // trigger programs, and restore must reject them before rotating credentials.
-func validateTriggers(ctx context.Context, db sqlReader, comparisonVersion, routePolicyVersion, adoptionVersion, inboxVersion, presentationVersion, queueWindowVersion int, connectorDefinitions []string, assignmentVersion, applicabilityVersion, evidenceVersion int) error {
+func validateTriggers(ctx context.Context, db sqlReader, comparisonVersion, routePolicyVersion, adoptionVersion, inboxVersion, presentationVersion, queueWindowVersion int, connectorDefinitions []string, assignmentVersion, applicabilityVersion, evidenceVersion int, serving bool) error {
 	expected := map[string]string{}
 	expectedTables := map[string]string{}
 	connectorTriggers := make(map[string]string, len(connectorDefinitions))
@@ -2714,7 +2730,9 @@ func validateTriggers(ctx context.Context, db sqlReader, comparisonVersion, rout
 			expectedTables[name] = "inbox_recipient_state"
 		}
 	}
-	rows, err := db.QueryContext(ctx, `SELECT CASE WHEN length(CAST(name AS BLOB))<=128 THEN name ELSE NULL END,tbl_name,CASE WHEN length(CAST(sql AS BLOB))<=16384 THEN sql ELSE NULL END FROM sqlite_schema WHERE type='trigger' LIMIT `+strconv.Itoa(len(expected)+1))
+	rows, err := db.QueryContext(ctx, `SELECT CASE WHEN length(CAST(name AS BLOB))<=128 THEN name ELSE NULL END,tbl_name,CASE WHEN length(CAST(sql AS BLOB))<=16384 THEN sql ELSE NULL END
+ FROM sqlite_schema WHERE type='trigger' AND (NOT ? OR tbl_name IN (SELECT value FROM json_each(?))
+ OR name IN (SELECT value FROM json_each(?))) LIMIT ?`, serving, inventoryNames(tables), inventoryNames(expected), len(expected)+1)
 	if err != nil {
 		return invalid()
 	}
@@ -3066,6 +3084,10 @@ func validateHistoryViews(ctx context.Context, db sqlReader, installed bool) err
 }
 
 func validateHistoryViewsForVersion(ctx context.Context, db sqlReader, version int) error {
+	return validateHistoryViewsForScope(ctx, db, version, false)
+}
+
+func validateHistoryViewsForScope(ctx context.Context, db sqlReader, version int, serving bool) error {
 	expected := map[string]string{}
 	switch version {
 	case 0:
@@ -3077,7 +3099,9 @@ func validateHistoryViewsForVersion(ctx context.Context, db sqlReader, version i
 		return invalid()
 	}
 
-	rows, err := db.QueryContext(ctx, `SELECT CASE WHEN length(CAST(name AS BLOB))<=128 THEN name ELSE NULL END,CASE WHEN length(CAST(sql AS BLOB))<=16384 THEN sql ELSE NULL END FROM sqlite_schema WHERE type='view' LIMIT ?`, len(expected)+1)
+	rows, err := db.QueryContext(ctx, `SELECT CASE WHEN length(CAST(name AS BLOB))<=128 THEN name ELSE NULL END,CASE WHEN length(CAST(sql AS BLOB))<=16384 THEN sql ELSE NULL END
+ FROM sqlite_schema WHERE type='view' AND (NOT ? OR name IN (SELECT value FROM json_each(?))) LIMIT ?`,
+		serving, inventoryNames(expected), len(expected)+1)
 	if err != nil {
 		return classifySchemaInventoryRead(ctx, err)
 	}
