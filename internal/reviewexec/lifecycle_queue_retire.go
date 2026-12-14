@@ -25,19 +25,24 @@ func (e *Engine) retireLifecycleQueued(ctx context.Context, tx *sql.Tx, project 
 	if state == "merged" {
 		reason = "target_merged"
 	}
-	rows, err := tx.QueryContext(ctx, `SELECT id FROM review_operations
- WHERE project_id=? AND pull_number=? AND state='queued' AND attempt_id='' AND julianday(created_at)<julianday(?)
- ORDER BY id LIMIT 32`, project, pull, observed.UTC().Format(time.RFC3339Nano))
+	// SQLite's time conversion rounds away sub-millisecond precision.
+	// Keep equal buckets in the prefilter and enforce the strict bound below.
+	const batchLimit = 32
+	rows, err := tx.QueryContext(ctx, `SELECT id,created_at FROM review_operations
+ WHERE project_id=? AND pull_number=? AND state='queued' AND attempt_id='' AND julianday(created_at)<=julianday(?)
+ ORDER BY id`, project, pull, observed.UTC().Format(time.RFC3339Nano))
 	if err != nil {
 		return nil, err
 	}
 	var ids []string
-	for rows.Next() {
-		var id string
-		if err = rows.Scan(&id); err != nil {
+	for len(ids) < batchLimit && rows.Next() {
+		var id, timestamp string
+		if err = rows.Scan(&id, &timestamp); err != nil {
 			break
 		}
-		ids = append(ids, id)
+		if createdAt, parseErr := time.Parse(time.RFC3339Nano, timestamp); parseErr == nil && createdAt.Before(observed) {
+			ids = append(ids, id)
+		}
 	}
 	if err == nil {
 		err = rows.Err()

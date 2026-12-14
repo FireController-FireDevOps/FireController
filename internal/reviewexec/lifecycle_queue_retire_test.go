@@ -147,3 +147,35 @@ func checkLifecycleOpenIntent(t *testing.T, automatic bool) {
 		t.Fatalf("retry floor or accounting lost: %v %v", lineage, err)
 	}
 }
+
+func TestLifecycleRetirementUsesExactSubMillisecondBoundary(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		offset time.Duration
+	}{{"strictly before", -time.Nanosecond}, {"equal", 0}, {"strictly after", time.Nanosecond}} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := supervisorFixture(t)
+			observed := time.Now().UTC().Add(-time.Second).Truncate(time.Millisecond).Add(200 * time.Microsecond)
+			queued := f.enqueue(t, attemptProject, "precision-queued", "cli", 2, 1)
+			stamp := observed.Add(tc.offset).Format(time.RFC3339Nano)
+			if _, err := f.store.DB().ExecContext(t.Context(), `UPDATE review_operations SET created_at=?,updated_at=? WHERE id=?`, stamp, stamp, queued.ID); err != nil {
+				t.Fatal(err)
+			}
+			var ids []string
+			if err := f.store.BackgroundWrite(t.Context(), func(ctx context.Context, tx *sql.Tx) error {
+				var err error
+				ids, err = f.e.retireLifecycleQueued(ctx, tx, attemptProject, 2, "merged", observed.Format(time.RFC3339Nano))
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if tc.offset < 0 {
+				if len(ids) != 1 || ids[0] != queued.ID {
+					t.Fatalf("expected strictly older operation %q; got %v", queued.ID, ids)
+				}
+			} else if got := cliWaitRead(t, f, queued.ID); len(ids) != 0 || got.State != "queued" {
+				t.Fatalf("touched exact/later boundary: %v, %+v", ids, got)
+			}
+		})
+	}
+}
