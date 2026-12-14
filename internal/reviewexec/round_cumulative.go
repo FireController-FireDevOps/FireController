@@ -114,19 +114,21 @@ ORDER BY p.operation_id LIMIT 64`
 
 // Usable partial CLI captures intentionally have no comparison-proof row.
 // Their original round binding still reserves capacity until finalization.
-const roundUnfinalizedPartialSQL = `SELECT b.operation_id
-FROM review_round_operation_bindings b
-JOIN review_operations o ON o.id=b.operation_id AND o.project_id=b.project_id AND o.pull_number=b.pull_number AND o.channel=b.channel
+// Drive from the failed lane's existing scope index, not from all round
+// bindings in the epoch. Completed operation history is outside that range.
+const roundUnfinalizedPartialSQL = `SELECT o.id
+FROM review_operations o INDEXED BY review_round_operations_scope
+CROSS JOIN review_round_operation_bindings b ON b.operation_id=o.id AND b.project_id=o.project_id AND b.pull_number=o.pull_number AND b.channel=o.channel
 JOIN review_execution_evidence e ON e.operation_id=o.id AND e.project_id=o.project_id AND e.attempt_id=o.attempt_id
 LEFT JOIN review_adjudication_state s ON s.evidence_id=e.id AND s.project_id=e.project_id
-WHERE b.project_id=? AND b.pull_number=? AND b.channel='cli' AND b.epoch=?
-AND b.operation_id!=? AND b.operation_id>? AND o.state='failed' AND o.reason='coverage_partial'
+WHERE o.project_id=? AND o.pull_number=? AND o.channel='cli' AND b.epoch=?
+AND o.id!=? AND o.id>? AND o.state='failed' AND o.reason='coverage_partial'
 AND json_extract(e.body_json,'$.capture.review.Complete')=0
 AND json_extract(e.body_json,'$.capture.review.Outcome')='failed'
 AND json_array_length(e.body_json,'$.capture.review.ReviewedFiles')>0
 AND COALESCE(json_extract(s.body_json,'$.finalized'),0)=0
 AND NOT EXISTS(SELECT 1 FROM review_round_completions done WHERE done.operation_id=b.operation_id)
-ORDER BY b.operation_id LIMIT 64`
+ORDER BY o.id LIMIT 64`
 
 // Preserve full capture validation for terminal-but-unfinalized reservations.
 // No raw provider or review text is returned by this local read.

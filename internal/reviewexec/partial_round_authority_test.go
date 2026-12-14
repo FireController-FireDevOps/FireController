@@ -43,7 +43,7 @@ func recordPartialRoundCapture(t *testing.T, f *attemptFixture, usable bool) (st
 	return receipt.ID, evidence.ID
 }
 
-func TestFinalizedUsablePartialKeepsArchiveAndRoundAuthorityAligned(t *testing.T) {
+func TestFinalizedUsablePartialKeepsFindingsWithoutSpendingRound(t *testing.T) {
 	f := attemptProjectionFixture(t, true)
 	roundGrant(t, f, 2, "cli", 0, 0, 1, "partial-round-grant")
 	operation, evidence := recordPartialRoundCapture(t, f, true)
@@ -70,7 +70,7 @@ func TestFinalizedUsablePartialKeepsArchiveAndRoundAuthorityAligned(t *testing.T
 		t.Fatal(err)
 	}
 	publish()
-	if got := roundRead(t, f, 2, "cli"); got.Used != 1 || got.Dry != 0 || roundPendingCount(t, f, 2, "cli") != 0 {
+	if got := roundRead(t, f, 2, "cli"); got.Used != 0 || got.Dry != 0 || roundPendingCount(t, f, 2, "cli") != 0 {
 		t.Fatalf("settled partial round = %+v", got)
 	}
 	detail := cliPublicationDetail(t, f, 2, evidence)
@@ -92,10 +92,46 @@ func TestDiagnosticPartialWithMismatchedFindingCountDoesNotReserveRound(t *testi
 	if got := roundPendingCount(t, f, 2, "cli"); got != 0 {
 		t.Fatalf("diagnostic capture unexpectedly retained %d slots", got)
 	}
+	roundSnapshotValid(t, f)
 	f.enqueue(t, attemptProject, "after-diagnostic", "cli", 2, 1)
 	_, err := f.e.FinalizeReviewEvidence(t.Context(), f.scope(t, attemptProject, f.writer, false),
 		"reject-diagnostic-finalization", id, FinalizeReviewRequest{ExpectedRevision: adjudicationRevision(0)})
 	attemptCode(t, err, "review_conflict")
+}
+
+func TestInstalledV7PartialCreditRequiresSealedFinalization(t *testing.T) {
+	f := attemptProjectionFixture(t, true)
+	roundGrant(t, f, 2, "cli", 0, 0, 1, "legacy-partial-round-grant")
+	operation, evidence := recordPartialRoundCapture(t, f, true)
+	adjudicationDecide(t, f, evidence, "reject-legacy-subset", 0, 0, "rejected")
+	if _, err := f.e.FinalizeReviewEvidence(t.Context(), f.scope(t, attemptProject, f.writer, false), "finalize-legacy-subset", evidence, FinalizeReviewRequest{ExpectedRevision: adjudicationRevision(1)}); err != nil {
+		t.Fatal(err)
+	}
+	if got := roundRead(t, f, 2, "cli"); got.Used != 0 || got.Dry != 0 {
+		t.Fatalf("new zero-accepted failed attempt supplied a dry round: %+v", got)
+	}
+	roundHook(t, f, func(ctx context.Context, tx *sql.Tx) error {
+		at := stamp()
+		if _, err := tx.ExecContext(ctx, `INSERT INTO review_round_completions(operation_id,evidence_id,project_id,pull_number,channel,epoch,ordinal,accepted,completed_at) VALUES(?,?,?,2,'cli',1,1,0,?)`, operation, evidence, attemptProject, at); err != nil {
+			return err
+		}
+		c, err := readRoundRecord(ctx, tx, attemptProject, 2, "cli")
+		if err != nil {
+			return err
+		}
+		return writeRoundCompletionProgress(ctx, tx, &c, 0, at)
+	})
+	if err := ValidateRoundSnapshot(t.Context(), f.store.DB()); err == nil {
+		t.Fatal("partial completion without installed boundary was accepted")
+	}
+	roundHook(t, f, func(ctx context.Context, tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, `INSERT INTO metadata(key,value) SELECT ?,CAST(seq AS TEXT) FROM sqlite_sequence WHERE name='events'`, InstalledV7HostedCreditThroughKey)
+		return err
+	})
+	roundSnapshotValid(t, f)
+	if got := roundRead(t, f, 2, "cli"); got.Used != 1 || got.Dry != 1 {
+		t.Fatalf("installed historical counters changed: %+v", got)
+	}
 }
 
 func TestInstalledUncreditedHostedRecoveryKeepsFixIndependentOfCapacity(t *testing.T) {
@@ -164,4 +200,36 @@ func TestInstalledUncreditedHostedRecoveryKeepsFixIndependentOfCapacity(t *testi
 		t.Fatal("historically uncredited recovery gained a native completion")
 	}
 	roundSnapshotValid(t, f)
+}
+
+func TestRoundPartialOccupancyStartsAtFailedLaneIndex(t *testing.T) {
+	f := roundFixture(t)
+	rows, err := f.store.DB().Query("EXPLAIN QUERY PLAN "+roundUnfinalizedPartialSQL, attemptProject, 2, 1, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var id, parent, unused int
+	var detail string
+	if !rows.Next() {
+		t.Fatalf("missing partial occupancy plan: %v", rows.Err())
+	}
+	if err := rows.Scan(&id, &parent, &unused, &detail); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(detail, "SEARCH o USING INDEX review_round_operations_scope") ||
+		!strings.Contains(detail, "project_id=? AND pull_number=? AND channel=? AND state=? AND id>?") {
+		t.Fatalf("partial occupancy must first search the failed lane, got %s", detail)
+	}
+	for rows.Next() {
+		if err := rows.Scan(&id, &parent, &unused, &detail); err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(detail, "SCAN ") || strings.Contains(detail, "USE TEMP B-TREE") {
+			t.Fatalf("unexpected scan or temporary sort: %s", detail)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
 }

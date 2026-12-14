@@ -24,7 +24,7 @@ type comparisonWriter interface {
 }
 
 // The installed writer distinguishes verified partial CLI captures from other
-// failures. They can retain an earned round without proving full coverage.
+// failures. They may reserve adjudication capacity, but never prove full coverage.
 func usablePartialOperation(operation Operation) bool {
 	return operation.Channel == "cli" && operation.State == "failed" && operation.Reason == "coverage_partial"
 }
@@ -113,17 +113,18 @@ func deriveComparisonProofWithOccupancy(ctx context.Context, q EvidenceQuery, pr
 	if operation.Channel == "hosted" && validateHostedEvidenceIdentity(attempt, operation, evidence.Capture) != nil {
 		return proof, adjudicationStorageError()
 	}
-	if partial && !usablePartialCapture(evidence.Capture) {
-		// A structurally valid diagnostic capture need not be adequate for
-		// finalization. It cannot occupy a slot, or earn proof or credit.
-		if occupied != nil {
-			return proof, nil
-		}
+	usablePartial := partial && usablePartialCapture(evidence.Capture)
+	if partial && !usablePartial && state.Finalized {
 		return proof, adjudicationStorageError()
 	}
-	ready, err := coverageProof(ctx, q, evidence, state, operation.Channel, partial)
+	ready, err := coverageProof(ctx, q, evidence, state, operation.Channel, usablePartial)
 	if err != nil {
 		return proof, err
+	}
+	// An unfinalized, structurally valid failed diagnostic need not be
+	// adequate for finalization; retain no occupancy or proof authority.
+	if partial && !usablePartial {
+		return proof, nil
 	}
 	if ready {
 		proof.state = "ready"

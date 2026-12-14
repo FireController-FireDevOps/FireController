@@ -117,10 +117,11 @@ func TestRetainedReviewInventoryReportsFullStorage(t *testing.T) {
 type failInstalledCatalogRead struct {
 	sqlReader
 	cause error
+	query string
 }
 
 func (r failInstalledCatalogRead) QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error) {
-	if strings.Contains(query, "FROM sqlite_schema WHERE type='table' AND name NOT LIKE") {
+	if strings.Contains(query, r.query) {
 		return nil, r.cause
 	}
 	return r.sqlReader.QueryContext(ctx, query, args...)
@@ -137,7 +138,9 @@ func TestInstalledCatalogAndRecoveryReadsPreserveOperationalCause(t *testing.T) 
 		reader sqlReader
 		cause  error
 	}{
-		{"catalog query I/O", failInstalledCatalogRead{f.store.DB(), cause}, cause},
+		{"catalog query I/O", failInstalledCatalogRead{f.store.DB(), cause, "FROM sqlite_schema WHERE type='table' AND name NOT LIKE"}, cause},
+		{"column catalog I/O", failInstalledCatalogRead{f.store.DB(), cause, "PRAGMA table_xinfo"}, cause},
+		{"foreign-key catalog I/O", failInstalledCatalogRead{f.store.DB(), cause, "PRAGMA foreign_key_list"}, cause},
 		{"version deadline", interruptInstalledRecoveryRead{f.store.DB(), expired, "PRAGMA user_version"}, context.DeadlineExceeded},
 		{"recovery event deadline", interruptInstalledRecoveryRead{f.store.DB(), expired, "max(sequence)"}, context.DeadlineExceeded},
 	} {
@@ -255,4 +258,41 @@ func TestInstalledStartupRecoveryCredentialReadPreservesBadConnection(t *testing
 	if !read.reached || !errors.Is(err, driver.ErrBadConn) || ctx.Err() != nil {
 		t.Fatal("startup lost live-context failure", err)
 	}
+}
+
+func TestInstalledWorkerSchemaDistinguishesIncompleteReadAndMismatch(t *testing.T) {
+	f := newRestoreFixture(t)
+	ctx := t.Context()
+	expired, stop := context.WithDeadline(ctx, time.Now().Add(-time.Second))
+	defer stop()
+	_, err := validateSchemaMode(ctx, interruptInstalledRecoveryRead{f.store.DB(), expired, "name='workers'"},
+		false, false, true)
+	backupCode(t, err, "backup_unavailable")
+	if ctx.Err() != nil {
+		t.Fatal("catalog validation unexpectedly expired the whole operation")
+	}
+	tx, err := f.store.DB().BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, `DROP INDEX workers_project_name`); err != nil {
+		t.Fatal(err)
+	}
+	_, err = validateSchemaMode(ctx, tx, false, false, true)
+	backupCode(t, err, "backup_invalid")
+}
+
+func TestInstalledSnapshotPreservesFullStorageAndRejectsMismatch(t *testing.T) {
+	cause := coordinationReadFailure(sqlite3.SQLITE_FULL)
+	err := installedSnapshotInventoryError(t.Context(), cause)
+	backupCode(t, err, "backup_unavailable")
+	if !strings.Contains(err.Error(), "ran out of writable storage") || !errors.Is(err, cause) {
+		t.Fatalf("installed snapshot lost full-storage classification: %v", err)
+	}
+	// Some validators use storage_unavailable to mean a confirmed inconsistency
+	// at their own API boundary. Only recognized read failures are unavailable
+	// to backup admission.
+	factMismatch := core.Fail("storage_unavailable", "Stored snapshot facts are inconsistent.", 500)
+	backupCode(t, installedSnapshotInventoryError(t.Context(), factMismatch), "backup_invalid")
 }

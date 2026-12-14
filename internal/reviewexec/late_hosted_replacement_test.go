@@ -1,9 +1,20 @@
 package reviewexec
 
 import (
+	"context"
 	"database/sql"
 	"testing"
 )
+
+type countedLateHostedQuery struct {
+	EvidenceQuery
+	queries int
+}
+
+func (q *countedLateHostedQuery) QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error) {
+	q.queries++
+	return q.EvidenceQuery.QueryContext(ctx, query, args...)
+}
 
 func TestLateHostedReplacementUsesFirstRecordedIssuance(t *testing.T) {
 	db, err := sql.Open("sqlite", ":memory:")
@@ -48,4 +59,26 @@ func TestLateHostedReplacementUsesFirstRecordedIssuance(t *testing.T) {
 	add("later", "2026-11-17T12:00:00.000000001Z", 2)
 	add("earliest", "2026-11-17T12:00:00Z", 2)
 	assertReplacement("earliest")
+	add("aaa-tied", "2026-11-17T12:00:00Z", 2)
+	assertReplacement("aaa-tied")
+
+	q := &countedLateHostedQuery{EvidenceQuery: db}
+	assertMemo := func(memo lateHostedReplacementMemo, p Operation, want string, queries int) {
+		t.Helper()
+		got, err := memo.resolve(t.Context(), q, p, 1, through)
+		if err != nil || got != want || q.queries != queries {
+			t.Fatalf("replacement = %q, %v after %d queries; want %q after %d", got, err, q.queries, want, queries)
+		}
+	}
+	memo := make(lateHostedReplacementMemo)
+	assertMemo(memo, prior, "aaa-tied", 1)
+	assertMemo(memo, prior, "aaa-tied", 1)
+
+	// Absence is also a resolution; a different prior must stay independent.
+	other := prior
+	other.ID = "other"
+	assertMemo(memo, other, "", 2)
+	assertMemo(memo, other, "", 2)
+	assertMemo(make(lateHostedReplacementMemo), prior, "aaa-tied", 3)
+	assertMemo(nil, prior, "aaa-tied", 4)
 }
