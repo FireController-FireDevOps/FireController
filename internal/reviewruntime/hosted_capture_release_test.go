@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/benhook1013/FireController/internal/reviewexec"
+	"github.com/benhook1013/FireController/internal/reviewprovider"
 )
 
 func TestPruneHostedCapturesKeepsEvidenceLatestAndUnfinished(t *testing.T) {
@@ -161,5 +162,30 @@ func TestPruneHostedCapturesKeepsUndecidedUnreadReview(t *testing.T) {
 	}
 	if n, err := PruneHostedCaptures(t.Context(), f.store, captures, aged); err != nil || n != 1 || exists() {
 		t.Fatal("released unread capture kept", n, err)
+	}
+}
+
+func TestHostedUnreadCommentsChronologicalWithStableTies(t *testing.T) {
+	whole := time.Date(2026, 12, 13, 14, 30, 0, 0, time.UTC)
+	fraction := whole.Add(100 * time.Millisecond)
+	actor := reviewprovider.Author{ID: 123, Kind: "Bot"}
+	record := HostedCaptureRecord{
+		ProviderActor: actor, EarliestPosting: whole.Add(-time.Second),
+		Snapshot: reviewprovider.HostedPublicationSnapshot{
+			IssueComments: []reviewprovider.IssueComment{
+				{ID: 11, Author: actor, CreatedAt: fraction, UpdatedAt: fraction, Body: "Later detail"},
+				{ID: 12, Author: actor, CreatedAt: whole, UpdatedAt: whole, Body: "Earlier summary"},
+			},
+			Reviews: []reviewprovider.HostedReview{
+				{ID: 13, Author: actor, SubmittedAt: whole.In(time.FixedZone("fixture", 13*60*60)), Body: "Review at same instant"},
+			},
+		},
+	}
+	got := HostedUnreadComments(record)
+	if len(got) != 3 || got[0].CommentID != 12 || got[1].CommentID != 13 || got[2].CommentID != 11 {
+		t.Fatalf("retained comments out of order: %+v", got)
+	}
+	if got[0].CreatedAt != whole.Format(time.RFC3339Nano) || got[1].CreatedAt != got[0].CreatedAt || got[2].CreatedAt != fraction.Format(time.RFC3339Nano) {
+		t.Fatalf("retained timestamp wire format changed: %+v", got)
 	}
 }
