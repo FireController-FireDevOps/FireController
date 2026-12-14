@@ -20,7 +20,7 @@ const components: Components = {
     : <span className="editorial-unsafe-link">{children}</span>,
   img: ({ alt }) => <span className="editorial-image-alt">{alt ? `Image: ${alt}` : 'Image omitted'}</span>,
   ul: ({ children }) => <ul className="editorial-list editorial-list-unordered">{children}</ul>,
-  ol: ({ children }) => <ol className="editorial-list editorial-list-ordered">{children}</ol>,
+  ol: ({ children, start }) => <ol className="editorial-list editorial-list-ordered" start={start}>{children}</ol>,
   blockquote: ({ children }) => <blockquote className="editorial-quote">{children}</blockquote>,
   pre: ({ children }) => <pre className="editorial-code-block">{children}</pre>,
   code: ({ children, className }) => <code className={className}>{children}</code>,

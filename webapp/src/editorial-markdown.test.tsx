@@ -47,6 +47,18 @@ Paragraph with **emphasis**, \`inline code\`, and https://example.com.
     expect(html).not.toMatch(/href="javascript:|href="\/private|<img|src="https:\/\/example.com\/private|dangerouslySetInnerHTML/u);
   });
 
+  it('preserves CommonMark starts for numbered and nested lists', () => {
+    const list = 'class="editorial-list editorial-list-ordered"';
+    const html = renderToStaticMarkup(<EditorialMarkdown>{
+      '1. Default start\n\nSection break.\n\n7. Continue at seven\n\n   0. Nested from zero\n   1. Nested next\n8. Continue at eight'
+    }</EditorialMarkdown>);
+    expect(html).toContain(`<ol ${list}>`);
+    expect(html).toContain(`<ol ${list} start="7">`);
+    expect(html).toContain(`<ol ${list} start="0">`);
+    expect(html).toContain('Nested next');
+    expect(html).toContain('Continue at eight');
+  });
+
   it('does not turn raw HTML into executable elements', () => {
     const html = renderToStaticMarkup(<EditorialMarkdown>{'Before <script>window.compromised = true</script> after <img src="https://example.com/x" />'}</EditorialMarkdown>);
     expect(html).not.toMatch(/<script|<img/u);
