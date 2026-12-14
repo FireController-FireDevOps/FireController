@@ -345,15 +345,17 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) (exitCode
 	}
 	if !recovery.ProvidersHeld && retentionConfig.PhaseLease != "" {
 		retentionDone := startRetentionWorker(reviewCtx, store, *dataDir, retentionConfig, stderr)
-		defer func() {
-			cancelReviews()
-			select {
-			case <-retentionDone:
-			case <-time.After(12 * time.Second):
-				diagnostic(stderr, "shutdown_failed", "Database retention did not settle within the shutdown budget.")
-				exitCode = 3
-			}
-		}()
+		if retentionDone != nil {
+			defer func() {
+				cancelReviews()
+				select {
+				case <-retentionDone:
+				case <-time.After(12 * time.Second):
+					diagnostic(stderr, "shutdown_failed", "Database retention did not settle within the shutdown budget.")
+					exitCode = 3
+				}
+			}()
+		}
 	}
 	backupDone := startBackupWorker(reviewCtx, backupManager, schedule.Destination != "", func(err error) { diagnosticError(stderr, err) })
 	defer func() {
