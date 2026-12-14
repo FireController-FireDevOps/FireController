@@ -657,11 +657,42 @@ func validateActiveQueueProjectionSnapshotLayout(ctx context.Context, tx History
 	return nil
 }
 
-// Canonical develop's view owns the legacy-position cutoff and normal rank;
-// only use it on a physically validated canonical queue membership layout.
-var activeQueueProjectionCanonicalPairs = strings.Replace(strings.Replace(
-	activeQueueProjectionHistoricalPairs, "FROM review_pulls p", "FROM review_queue_pulls p", 1),
-	" AND p.delivery_selected=1", "", 1)
+// Derive only the requested snapshot's eligible pair positions. The two
+// branches preserve the current-membership path and the immutable historical
+// path, without adding a persistent object to the exact v18 catalog.
+const activeQueueProjectionCanonicalPairs = `WITH queue_pulls AS (
+ SELECT s.project_id,s.snapshot_id,
+ CASE WHEN s.revision<=CAST(legacy.value AS INTEGER) THEN c.position ELSE q.key END AS position,
+ c.number,v.state
+ FROM review_snapshots s
+ CROSS JOIN review_workspace w ON (w.project_id,w.snapshot_id)=(s.project_id,s.snapshot_id)
+ CROSS JOIN review_queue_snapshots qs ON (qs.project_id,qs.snapshot_id)=(s.project_id,s.snapshot_id)
+ CROSS JOIN review_queue_versions qv ON (qv.project_id,qv.id)=(qs.project_id,qs.queue_version)
+ CROSS JOIN json_each(qv.queue_json) q
+ LEFT JOIN metadata legacy ON legacy.key='` + activeProjectionLegacyPrefix + `'||s.project_id
+ CROSS JOIN review_current_pulls c ON (c.project_id,c.number)=(s.project_id,q.value)
+ CROSS JOIN review_pull_memberships m ON (m.project_id,m.number,m.start_revision,m.position)=(c.project_id,c.number,c.start_revision,c.position)
+ CROSS JOIN review_pull_versions v ON (v.project_id,v.number,v.version_revision)=(m.project_id,m.number,m.version_revision)
+ WHERE (s.project_id,s.snapshot_id)=(?1,?2)
+ UNION ALL
+ SELECT s.project_id,s.snapshot_id,
+ CASE WHEN s.revision<=CAST(legacy.value AS INTEGER) THEN m.position ELSE q.key END,
+ m.number,v.state
+ FROM review_snapshots s
+ CROSS JOIN review_queue_snapshots qs ON (qs.project_id,qs.snapshot_id)=(s.project_id,s.snapshot_id)
+ CROSS JOIN review_queue_versions qv ON (qv.project_id,qv.id)=(qs.project_id,qs.queue_version)
+ CROSS JOIN json_each(qv.queue_json) q
+ LEFT JOIN metadata legacy ON legacy.key='` + activeProjectionLegacyPrefix + `'||s.project_id
+ CROSS JOIN review_pull_memberships m ON (m.project_id,m.number)=(s.project_id,q.value)
+  AND m.start_revision<=s.revision AND (m.end_revision IS NULL OR s.revision<m.end_revision)
+ CROSS JOIN review_pull_versions v ON (v.project_id,v.number,v.version_revision)=(m.project_id,m.number,m.version_revision)
+ WHERE (s.project_id,s.snapshot_id)=(?1,?2)
+  AND NOT EXISTS (SELECT 1 FROM review_workspace w WHERE (w.project_id,w.snapshot_id)=(s.project_id,s.snapshot_id))
+)
+SELECT p.position,p.number FROM queue_pulls p
+WHERE p.state='open' AND NOT EXISTS (
+ SELECT 1 FROM review_retired_pulls r WHERE (r.project_id,r.snapshot_id,r.number)=(p.project_id,p.snapshot_id,p.number)
+) ORDER BY p.position`
 
 // The signed inventory owner must authenticate the envelope, validate exact
 // domain stamps and require ordinary foreign_key_check before this helper.
