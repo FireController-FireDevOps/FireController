@@ -133,3 +133,33 @@ func TestProjectMapPartialClientStrictLocalInputAndExactBody(t *testing.T) {
 		t.Fatal("update expanded into extra calls")
 	}
 }
+
+func TestProjectMapTypedChangesRequireUTF8BeforeEncoding(t *testing.T) {
+	bad := string([]byte{0xff})
+	fields := []client.ProjectMapChanges{
+		{Title: &bad}, {Description: &bad}, {State: &bad}, {Where: &bad}, {Next: &bad}, {Trigger: &bad},
+		{Phases: &[]client.ProjectMapPhase{{ID: bad, Name: "Valid"}}},
+		{Phases: &[]client.ProjectMapPhase{{ID: "first", Name: bad}}},
+		{Phases: &[]client.ProjectMapPhase{{ID: "first", Name: "Valid", State: bad}}},
+		{Links: &[]client.ProjectMapLink{{Label: bad, URL: "https://example.test"}}},
+		{Links: &[]client.ProjectMapLink{{Label: "Valid", URL: bad}}},
+	}
+	for i, changes := range fields {
+		if err := client.ValidateUpdateProjectMapEntryRequest(client.UpdateProjectMapEntryRequest{ExpectedRevision: 1, Changes: changes}); err == nil {
+			t.Fatalf("typed changes case %d accepted invalid UTF-8", i)
+		}
+	}
+	valid := "R\u014dp\u016b \U0001f407 \ufffd"
+	changes := client.ProjectMapChanges{State: &valid}
+	if err := client.ValidateUpdateProjectMapEntryRequest(client.UpdateProjectMapEntryRequest{ExpectedRevision: 1, Changes: changes}); err != nil {
+		t.Fatal(err)
+	}
+	encoded, err := json.Marshal(changes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	decoded, err := client.DecodeProjectMapChanges(encoded)
+	if err != nil || decoded.State == nil || *decoded.State != valid {
+		t.Fatalf("valid Unicode not preserved: %s, %v", encoded, err)
+	}
+}

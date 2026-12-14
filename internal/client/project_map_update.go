@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"math"
 	"net/http"
+	"unicode/utf8"
 
 	"github.com/benhook1013/FireController/internal/strictjson"
 )
@@ -73,9 +74,36 @@ func DecodeProjectMapChanges(data []byte) (ProjectMapChanges, error) {
 	return changes, nil
 }
 
+// json.Marshal replaces invalid UTF-8 in Go strings rather than rejecting it.
+func validProjectMapChangeText(c ProjectMapChanges) bool {
+	for _, text := range []*string{c.Title, c.Description, c.State, c.Where, c.Next, c.Trigger} {
+		if text != nil && !utf8.ValidString(*text) {
+			return false
+		}
+	}
+	if c.Phases != nil {
+		for _, p := range *c.Phases {
+			if !utf8.ValidString(p.ID) || !utf8.ValidString(p.Name) || !utf8.ValidString(p.State) {
+				return false
+			}
+		}
+	}
+	if c.Links != nil {
+		for _, l := range *c.Links {
+			if !utf8.ValidString(l.Label) || !utf8.ValidString(l.URL) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
 func ValidateUpdateProjectMapEntryRequest(request UpdateProjectMapEntryRequest) error {
 	if request.ExpectedRevision < 1 || request.ExpectedRevision == math.MaxInt64 {
 		return fail("invalid_revision", "Supply a writable expected map-entry revision.", "Read the entry and supply its revision explicitly.", 400)
+	}
+	if !validProjectMapChangeText(request.Changes) {
+		return mutationValidation()
 	}
 	encoded, err := json.Marshal(request.Changes)
 	if err != nil {

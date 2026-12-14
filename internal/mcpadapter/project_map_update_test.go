@@ -1,6 +1,7 @@
 package mcpadapter_test
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -80,5 +81,31 @@ func TestProjectMapPartialToolSDKActualAPINoHiddenReadAndReplay(t *testing.T) {
 	decodeResult(t, call(t, session, "map_entry_update", map[string]any{"entry_id": created.ID, "expected_revision": 2, "idempotency_key": "clear", "changes": map[string]any{"description": ""}}), &updated)
 	if updated.Revision != 3 {
 		t.Fatal(updated)
+	}
+}
+
+func TestProjectMapPartialToolCanonicalizesIntegralPosition(t *testing.T) {
+	f := mapSDKFixture(t)
+	service := httptest.NewServer(f.handler)
+	defer service.Close()
+	path := profiles(t, map[string]profile.Context{"chosen": {Profile: "chosen", ServerURL: service.URL, InstanceID: f.store.InstanceID(), ProjectID: f.project, WorkerID: f.sender}}, f.credential)
+	session := connect(t, adapter(t, path, "chosen"), "")
+	var receipt client.ProjectMapReceipt
+	decodeResult(t, call(t, session, "map_entry_create", map[string]any{"idempotency_key": "position-create", "entry": map[string]any{"kind": "section", "title": "Queue"}}), &receipt)
+	id := receipt.ID
+	for i, raw := range []string{"1.0", "1e6"} {
+		decodeResult(t, call(t, session, "map_entry_update", map[string]any{"entry_id": id, "idempotency_key": "position-" + raw, "expected_revision": i + 1, "changes": map[string]any{"position": json.Number(raw)}}), &receipt)
+		if receipt.Revision != int64(i+2) || receipt.Outcome != "updated" {
+			t.Fatalf("integral representation failed: %s, %+v", raw, receipt)
+		}
+	}
+	for _, raw := range []string{"1.5", "1000001", "-1"} {
+		diagnosticResult(t, call(t, session, "map_entry_update", map[string]any{"entry_id": id, "idempotency_key": "position-invalid", "expected_revision": 3, "changes": map[string]any{"position": json.Number(raw)}}), "invalid_arguments", false)
+	}
+	decodeResult(t, call(t, session, "map_entry_update", map[string]any{"entry_id": id, "idempotency_key": "position-omitted", "expected_revision": 3, "changes": map[string]any{"title": "Renamed"}}), &receipt)
+	var current client.ProjectMapEntry
+	decodeResult(t, call(t, session, "map_entry_read", map[string]any{"entry_id": id}), &current)
+	if current.Revision != 4 || current.Position != 1000000 || current.Title != "Renamed" {
+		t.Fatal(current)
 	}
 }

@@ -77,6 +77,25 @@ func canonicalProjectMapPosition(raw json.RawMessage) (json.RawMessage, bool) {
 	return json.RawMessage(canonical), true
 }
 
+// The caller has already validated JSON syntax and duplicate object keys.
+func canonicalizeMapPositionField(raw json.RawMessage) (json.RawMessage, bool) {
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(raw, &fields) != nil || fields == nil {
+		return nil, false
+	}
+	position, present := fields["position"]
+	if !present {
+		return raw, true
+	}
+	canonical, valid := canonicalProjectMapPosition(position)
+	if !valid {
+		return nil, false
+	}
+	fields["position"] = canonical
+	encoded, err := json.Marshal(fields)
+	return encoded, err == nil
+}
+
 func projectMapArguments(name string, data json.RawMessage) (arguments, error) {
 	var args arguments
 	if len(data) == 0 {
@@ -163,21 +182,9 @@ func projectMapArguments(name string, data json.RawMessage) (arguments, error) {
 		return args, invalidArguments()
 	}
 	if raw, ok := fields["entry"]; ok {
-		var entryFields map[string]json.RawMessage
-		if json.Unmarshal(raw, &entryFields) != nil || entryFields == nil {
+		raw, valid := canonicalizeMapPositionField(raw)
+		if !valid {
 			return args, invalidArguments()
-		}
-		if position, present := entryFields["position"]; present {
-			canonical, valid := canonicalProjectMapPosition(position)
-			if !valid {
-				return args, invalidArguments()
-			}
-			entryFields["position"] = canonical
-			var err error
-			raw, err = json.Marshal(entryFields)
-			if err != nil {
-				return args, invalidArguments()
-			}
 		}
 		var err error
 		m.entry, err = client.DecodeProjectMapEditable(raw)
@@ -186,8 +193,15 @@ func projectMapArguments(name string, data json.RawMessage) (arguments, error) {
 		}
 	}
 	if name == "map_entry_update" {
+		if len(in.Changes) > 64<<10 {
+			return args, invalidArguments()
+		}
+		raw, valid := canonicalizeMapPositionField(in.Changes)
+		if !valid {
+			return args, invalidArguments()
+		}
 		var err error
-		m.changes, err = client.DecodeProjectMapChanges(in.Changes)
+		m.changes, err = client.DecodeProjectMapChanges(raw)
 		if err != nil {
 			return args, invalidArguments()
 		}
