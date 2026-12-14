@@ -398,7 +398,11 @@ func installedV7RecoveryHadNoRound(ctx context.Context, q EvidenceQuery, project
 // authority at runtime and snapshot validation. Never infer an exemption
 // from the current grant or a missing completion alone.
 func hostedRoundCompletionExempt(ctx context.Context, q EvidenceQuery, project string, pull, epoch int64, operation, evidence string, legacyThrough int64) (bool, error) {
-	covered, err := lateHostedCreditCoversReplacement(ctx, q, project, pull, epoch, operation)
+	return hostedRoundCompletionExemptWithMemo(ctx, q, project, pull, epoch, operation, evidence, legacyThrough, nil)
+}
+
+func hostedRoundCompletionExemptWithMemo(ctx context.Context, q EvidenceQuery, project string, pull, epoch int64, operation, evidence string, legacyThrough int64, memo lateHostedReplacementMemo) (bool, error) {
+	covered, err := lateHostedCreditCoversReplacement(ctx, q, project, pull, epoch, operation, memo)
 	if err != nil || covered {
 		return covered, err
 	}
@@ -406,6 +410,7 @@ func hostedRoundCompletionExempt(ctx context.Context, q EvidenceQuery, project s
 }
 
 func validateRoundBindings(ctx context.Context, q EvidenceQuery, legacyThrough int64) error {
+	memo := make(lateHostedReplacementMemo)
 	last := ""
 	for {
 		rows, err := q.QueryContext(ctx, `SELECT operation_id,project_id,pull_number,channel,epoch,grant_revision FROM review_round_operation_bindings WHERE operation_id>? ORDER BY operation_id LIMIT 64`, last)
@@ -454,7 +459,7 @@ func validateRoundBindings(ctx context.Context, q EvidenceQuery, legacyThrough i
 					return roundUnavailable()
 				}
 			} else if errors.Is(err, sql.ErrNoRows) && b.channel == "hosted" {
-				exempt, err := hostedRoundCompletionExempt(ctx, q, b.project, b.pull, b.epoch, b.id, expected, legacyThrough)
+				exempt, err := hostedRoundCompletionExemptWithMemo(ctx, q, b.project, b.pull, b.epoch, b.id, expected, legacyThrough, memo)
 				if err != nil {
 					return err
 				}
