@@ -62,6 +62,22 @@ func (e *Engine) readHostedAttemptDiagnosticHTTP(w http.ResponseWriter, r *http.
 					return err
 				}
 			}
+			if a.State == "held" && !detachedNeverStarted {
+				_, unused, err := historicalSourceRetryOperation(ctx, tx, o, a)
+				if err != nil && !isWaitUnavailable(err) {
+					return err
+				}
+				if err == nil && unused {
+					// A retained Hosted observation also rules out claiming
+					// that this exact attempt never started.
+					var observed bool
+					if err := tx.QueryRowContext(ctx, `SELECT EXISTS(
+ SELECT 1 FROM review_hosted_observations WHERE attempt_id=?)`, a.ID).Scan(&observed); err != nil {
+						return err
+					}
+					detachedNeverStarted = !observed
+				}
+			}
 			if a.State == "cancelled" && o.Wait != nil && o.Wait.BaselineAttemptID != "" {
 				err := validateUnqueriedRetryHistory(ctx, tx, o, a.ID, o.Wait.BaselineAttemptID)
 				if err != nil && !isWaitUnavailable(err) {

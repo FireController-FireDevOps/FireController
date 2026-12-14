@@ -73,6 +73,10 @@ type Monitor struct {
 
 	branchReconcileMu   sync.Mutex
 	branchRecoveryAfter string
+
+	// Keep independent committed cursors for the scheduled notice filters.
+	inboxMu    sync.Mutex
+	inboxAfter [3]string
 }
 
 func New(store *core.Store, config Config) *Monitor {
@@ -129,14 +133,17 @@ func (m *Monitor) check(ctx context.Context) (checkErr, inboxErr, pushErr error)
 	// Deliver unrelated issues before any remote branch polling. Keep
 	// branch delivery after its separately committed observation.
 	inboxErr = m.deliverInboxFor(ctx, now, false, nonBranchDelivery)
-	pushErr = m.pushFor(ctx, now, nonBranchDelivery)
+	pushErr = m.pushFor(ctx, now, nonBranchDelivery, false)
 	if m.config.BranchCI != nil && m.branchReconcileMu.TryLock() {
 		defer m.branchReconcileMu.Unlock()
 		var branchCommitted bool
 		branchCommitted, checkErr = m.reconcileBranchDetector(ctx, now)
 		if branchCommitted {
 			inboxErr = errors.Join(inboxErr, m.deliverInboxFor(ctx, now, false, branchDelivery))
-			pushErr = errors.Join(pushErr, m.pushFor(ctx, now, branchDelivery))
+			pushErr = errors.Join(pushErr, m.pushFor(ctx, now, branchDelivery, false))
+		} else {
+			// A committed clearance does not depend on a new branch observation.
+			pushErr = errors.Join(pushErr, m.pushFor(ctx, now, branchDelivery, true))
 		}
 	}
 	return checkErr, inboxErr, pushErr
@@ -280,6 +287,12 @@ func (m *Monitor) writeInbox(ctx context.Context, now time.Time, startup bool) e
 }
 
 func (m *Monitor) writeInboxFor(ctx context.Context, now time.Time, startup bool, filter healthDelivery) error {
+	m.inboxMu.Lock()
+	defer m.inboxMu.Unlock()
+	var after, next string
+	if !startup {
+		after = m.inboxAfter[filter]
+	}
 	var isolated []error
 	if err := m.store.BackgroundWrite(ctx, func(ctx context.Context, tx *sql.Tx) error {
 		ops, err := readOperators(ctx, tx)
@@ -287,9 +300,12 @@ func (m *Monitor) writeInboxFor(ctx context.Context, now time.Time, startup bool
 			return err
 		}
 		// Per-issue failures are reported only after successful sibling writes commit.
-		return remindFor(ctx, tx, ops, now, startup, filter, &isolated)
+		return remindFor(ctx, tx, ops, now, startup, filter, &isolated, after, &next)
 	}); err != nil {
 		return errors.Join(ErrScheduledInbox, err)
+	}
+	if !startup {
+		m.inboxAfter[filter] = next
 	}
 	if len(isolated) != 0 {
 		return errors.Join(ErrScheduledInbox, errors.Join(isolated...))
@@ -672,21 +688,43 @@ func stuckRecoveryPage(ctx context.Context, tx *sql.Tx, kind, after string) ([]I
 // push sends due critical pushes and clear notices. A failed push leaves
 // last_push_at unchanged so the next tick retries.
 func (m *Monitor) push(ctx context.Context, now time.Time) error {
-	return m.pushFor(ctx, now, allDelivery)
+	return m.pushFor(ctx, now, allDelivery, false)
 }
 
-func (m *Monitor) pushFor(ctx context.Context, now time.Time, filter healthDelivery) error {
+func (m *Monitor) pushFor(ctx context.Context, now time.Time, filter healthDelivery, clearOnly bool) error {
 	if m.config.Pusher == nil {
 		return nil
 	}
 	due := operatorIssue + filter.where() + ` AND (state='open' AND severity='critical' AND (last_push_at='' OR last_push_at<=?)
  OR state='resolved' AND last_push_at<>'' AND clear_pushed_at='' AND resolved_at>=?)`
+	if clearOnly {
+		due += ` AND state='resolved'`
+	}
+	// Only openings require a current watch. Clearances settle previously accepted pushes.
+	watchScope := func(ctx context.Context, tx *sql.Tx) (string, []any, error) {
+		watches, err := core.AllWatchedBranches(ctx, tx)
+		if err != nil {
+			return "", nil, err
+		}
+		return ` AND (kind!='branch_ci_failed' OR state='resolved' OR subject IN (SELECT value FROM json_each(?)))`,
+			[]any{watchedBranchHealthSubjects(watches)}, nil
+	}
 	const clearRetryWindow = 7 * 24 * time.Hour
 	repeatCutoff, clearCutoff := stamp(now.Add(-pushRepeatAfter)), stamp(now.Add(-clearRetryWindow))
 	var pending []Issue
 	err := m.store.BackgroundWrite(ctx, func(ctx context.Context, tx *sql.Tx) error {
-		rows, err := tx.QueryContext(ctx, `SELECT `+issueColumns+` FROM instance_health_issues WHERE `+due+`
- ORDER BY kind IN ('wake_failed','wake_stuck','controller_fault'),last_push_at,id LIMIT 20`, repeatCutoff, clearCutoff)
+		scope := due
+		args := []any{repeatCutoff, clearCutoff}
+		if !clearOnly && filter != nonBranchDelivery {
+			watch, params, err := watchScope(ctx, tx)
+			if err != nil {
+				return err
+			}
+			scope += watch
+			args = append(args, params...)
+		}
+		rows, err := tx.QueryContext(ctx, `SELECT `+issueColumns+` FROM instance_health_issues WHERE `+scope+`
+ ORDER BY kind IN ('wake_failed','wake_stuck','controller_fault'),last_push_at,id LIMIT 20`, args...)
 		if err != nil {
 			return err
 		}
@@ -712,9 +750,19 @@ func (m *Monitor) pushFor(ctx context.Context, now time.Time, filter healthDeliv
 				// An earlier push or writer wait can consume the remaining window.
 				itemClearCutoff = stamp(m.config.Now().Add(-clearRetryWindow))
 			}
+			scope := due
+			args := []any{queued.ID, queued.State, repeatCutoff, itemClearCutoff}
+			if queued.Kind == branchCIKind && queued.State == "open" {
+				watch, params, err := watchScope(ctx, tx)
+				if err != nil {
+					return err
+				}
+				scope += watch
+				args = append(args, params...)
+			}
 			var err error
 			issue, err = scanIssue(tx.QueryRowContext(ctx, `SELECT `+issueColumns+` FROM instance_health_issues
- WHERE id=? AND state=? AND `+due, queued.ID, queued.State, repeatCutoff, itemClearCutoff))
+ WHERE id=? AND state=? AND `+scope, args...))
 			if errors.Is(err, sql.ErrNoRows) {
 				return nil
 			}

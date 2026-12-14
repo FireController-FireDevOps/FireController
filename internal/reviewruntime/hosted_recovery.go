@@ -77,11 +77,24 @@ func hostedOriginalCheck(ctx context.Context, reader HostedRecoveryReader, repos
 			}
 		}
 		before := hostedOriginalCheckBefore(comments, trigger)
-		if !triggerPresent || !before.IsZero() && !got.StartedAt.Before(before) {
+		if !triggerPresent || !before.IsZero() && !got.StartedAt.Before(before) || hostedOriginalCheckHasAmbiguousEdit(comments, trigger, got.StartedAt) {
 			return reviewprovider.HostedActivity{}, 0
 		}
 	}
 	return got, 0
+}
+
+// A current body is not proof of the text a competing comment had when
+// the check started. An edit can introduce a command during attribution, or
+// remove a command after the check has already started.
+func hostedOriginalCheckHasAmbiguousEdit(comments []reviewprovider.IssueComment, trigger reviewprovider.HostedTriggerRecovery, startedAt time.Time) bool {
+	for _, comment := range comments {
+		if comment.ID != trigger.CommentID && !comment.CreatedAt.After(startedAt) &&
+			comment.UpdatedAt.After(comment.CreatedAt) && !comment.UpdatedAt.Before(trigger.CreatedAt) {
+			return true
+		}
+	}
+	return false
 }
 
 // Later explicit review commands bound attribution of an as-yet-unbound
