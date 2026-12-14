@@ -163,16 +163,28 @@ try {
   await anonymous.addInitScript(()=>{const get=Storage.prototype.getItem;Storage.prototype.getItem=function(key){if(key==='firecontroller.browser-session.v1')throw new Error('private session read');return get.call(this,key);};});
   let publicReads=0,publicSnapshots=0,publicHistory=0,publicPrivateRequests=0,publicWrites=0,publicErrors=0;
   const publicPath='/api/v1/public/projects/editorial-smoke';
+  const privateHeaderNames=new Set(['authorization','cookie','x-fc-browser-session','x-fc-worker','x-fc-instance']);
+  const publicHeaderChecks=[];
   anonymous.on('request',request=>{
     const url=new URL(request.url());
     if(url.origin!==config.origin){external++;return;}
     if(!['GET','HEAD'].includes(request.method()))publicWrites++;
     if(url.pathname.startsWith('/api/')){
       if(!url.pathname.startsWith('/api/v1/public/'))publicPrivateRequests++;
-      else{publicReads++;if(url.pathname===publicPath)publicSnapshots++;if(url.pathname.includes('/history'))publicHistory++;const h=request.headers();if(h.authorization||h.cookie||h['x-fc-browser-session']||h['x-fc-worker']||h['x-fc-instance'])publicPrivateRequests++;}
+      else{publicReads++;if(url.pathname===publicPath)publicSnapshots++;if(url.pathname.includes('/history'))publicHistory++;}
     }
   });
   await anonymous.route('**/*',async route=>{const request=route.request(),url=new URL(request.url());if(url.origin!==config.origin||!['GET','HEAD'].includes(request.method()))await route.abort();else await route.continue();});
+  // Inspect only completed network dispatch, not request.headers(), which omits
+  // Cookie. Retain one boolean per response, never header values.
+  anonymous.on('response',response=>{
+    const url=new URL(response.url());
+    if(url.origin!==config.origin||!url.pathname.startsWith('/api/v1/public/'))return;
+    publicHeaderChecks.push(response.request().headersArray().then(
+      headers=>headers.some(({name})=>privateHeaderNames.has(name.toLowerCase())),
+      ()=>true,
+    ));
+  });
   const shared=await anonymous.newPage();shared.setDefaultTimeout(5000);shared.setDefaultNavigationTimeout(5000);
   shared.on('pageerror',()=>publicErrors++);shared.on('console',message=>{if(message.type()==='error')publicErrors++;});shared.on('response',response=>{if(response.status()>=400)publicErrors++;});
   checkpoint='public-content';
@@ -206,6 +218,10 @@ try {
     need(!(await shared.locator('body').innerText()).includes('PRIVATE_'));
     if(config.diagnostic_directory){await shared.evaluate(()=>window.scrollTo(0,0));await shared.screenshot({path:config.diagnostic_directory+'/public-editorial-fullpage-scroll0-'+width+'.png',fullPage:true,timeout:2000});await shared.screenshot({path:config.diagnostic_directory+'/public-editorial-viewport-scroll0-'+width+'.png',fullPage:false,timeout:2000});}
   }
+  checkpoint='public-request-privacy';
+  const privateHeaderResults=await Promise.all(publicHeaderChecks);
+  need(privateHeaderResults.length===publicReads);
+  publicPrivateRequests+=privateHeaderResults.filter(Boolean).length;
   need(publicReads===2&&publicSnapshots===1&&publicHistory===0&&publicPrivateRequests===0&&publicWrites===0&&publicErrors===0&&external===0);
   await anonymous.close();await browser.close(); browser = undefined; await server.close(); server = undefined;
   console.log(JSON.stringify({state:'PASS',editorial_reads:editorialReads,compact_reads:compactReads,individual_reads:individualReads,external_page_requests:external,fixture_entries:writes,appearance_fixture_calls:1,session_posts:sessionPosts,session_deletes:sessionDeletes,session_renewals:sessionRenewals,domain_writes:domainWrites,errors,publication_fixture_calls:publicationCalls,public_reads:publicReads,public_snapshots:publicSnapshots,public_history:publicHistory,public_private_requests:publicPrivateRequests,public_writes:publicWrites,public_errors:publicErrors,viewports:[1440,390,320]}));
