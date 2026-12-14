@@ -2,6 +2,9 @@ package instancehealth_test
 
 import (
 	"context"
+	"database/sql"
+	"encoding/json"
+	"fmt"
 	"net/http"
 	"strings"
 	"testing"
@@ -23,6 +26,9 @@ type branchFixture struct {
 	workflowConclusion string
 	repositoryID       int64
 	statusOnly         bool
+	pendingStatus      bool
+	passingCompanion   bool
+	queueOnHeadRead    int
 }
 
 func (f *branchFixture) BranchRepository(_ context.Context, repository string) (reviewprovider.Repository, error) {
@@ -35,6 +41,9 @@ func (f *branchFixture) BranchRepository(_ context.Context, repository string) (
 
 func (f *branchFixture) BranchHead(context.Context, string, string) (string, error) {
 	f.readHeads++
+	if f.queueOnHeadRead == f.readHeads {
+		f.pending = true
+	}
 	if f.moved && f.readHeads%2 == 0 {
 		return strings.Repeat("b", 40), nil
 	}
@@ -60,11 +69,18 @@ func (f *branchFixture) CIResults(_ context.Context, repo, head string) (reviewp
 	if f.workflowConclusion == "cancelled" {
 		result = "cancelled"
 	}
-	return reviewprovider.CIResultInventory{Repository: repo, HeadSHA: head, Checks: []reviewprovider.CICheckRun{
+	inv := reviewprovider.CIResultInventory{Repository: repo, HeadSHA: head, Checks: []reviewprovider.CICheckRun{
 		{ID: 1, SuiteID: 10, Name: name, Status: "completed", Conclusion: result},
 		{ID: 2, SuiteID: 20, Name: "PR check", Status: "completed", Conclusion: "failure"},
 		{ID: 3, SuiteID: 30, Name: "other branch check", Status: "completed", Conclusion: "failure"},
-	}}, nil
+	}}
+	if f.pendingStatus {
+		inv.Statuses = []reviewprovider.CICommitStatus{{ID: 8, Context: "auxiliary", State: "pending"}}
+	}
+	if f.passingCompanion {
+		inv.Checks = append(inv.Checks, reviewprovider.CICheckRun{ID: 4, SuiteID: 10, Name: name, Status: "completed", Conclusion: "success"})
+	}
+	return inv, nil
 }
 func (f *branchFixture) ActionsRunsForHead(_ context.Context, repo string, id int64, head string) (reviewprovider.ActionsHeadInventory, error) {
 	if f.statusOnly {
@@ -449,5 +465,198 @@ func TestWatchedBranchBindsRepositoryIndependentlyOfActionsRuns(t *testing.T) {
 		t.Fatal("ran branch reads before establishing repository identity")
 	}
 	p.repositoryID, p.red, p.statusOnly = 101, false, true
+	check("resolved")
+}
+
+func TestWatchedBranchNoticesOnlyExactHeadFailuresAndReportsOverflowOnce(t *testing.T) {
+	f := setup(t)
+	if err := inbox.EnsureRolesSchema(t.Context(), f.store); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.store.DB().Exec(`INSERT INTO project_watched_branches VALUES(?, '["develop"]',1,'test','2026-01-01T00:00:00Z')`, f.home); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.store.DB().Exec(`INSERT INTO project_roles VALUES(?,'contact',?,1,'test','2026-01-01T00:00:00Z')`, f.home, f.observer); err != nil {
+		t.Fatal(err)
+	}
+	p := &branchFixture{head: strings.Repeat("a", 40), name: "old failure", red: true}
+	check := func() {
+		t.Helper()
+		// A fresh monitor also checks that deduplication survives restart.
+		m := instancehealth.New(f.store, instancehealth.Config{BranchCI: func(context.Context, string) instancehealth.BranchCIReader { return p }})
+		if err := m.Check(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	assertNotices := func(n int, exactText string) {
+		t.Helper()
+		var total, exact int
+		if err := f.store.DB().QueryRow(`SELECT COUNT(*),COALESCE(SUM(body=?),0) FROM inbox_messages WHERE project_id=? AND recipient_worker_id=? AND origin_kind='controller' AND body LIKE 'Branch develop is red%'`, exactText, f.home, f.observer).Scan(&total, &exact); err != nil || total != n || exact != 1 {
+			t.Fatalf("contact count=%d exact=%d want=%d/%d err=%v", total, exact, n, 1, err)
+		}
+	}
+	check()
+	p.passingCompanion = true
+	check()
+	assertNotices(1, "Branch develop is red at aaaaaaaaaaaa. Failed checks: old failure.")
+	p.passingCompanion = false
+	p.head, p.name, p.pendingStatus = strings.Repeat("b", 40), "current failure", true
+	check()
+	assertNotices(2, "Branch develop is red at bbbbbbbbbbbb. Failed checks: current failure.")
+
+	retained := make([]string, 4000)
+	ids := make([]string, len(retained))
+	for i := range retained {
+		retained[i] = fmt.Sprintf("retained %04d", i)
+		ids[i] = fmt.Sprintf("workflow:100:%s", retained[i])
+	}
+	raw, err := json.Marshal(map[string]any{"repository_id": 101, "failed": retained, "failed_ids": ids})
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := "instance_health:branch_ci:" + f.home + " develop"
+	if _, err := f.store.DB().Exec(`UPDATE metadata SET value=? WHERE key=?`, string(raw), key); err != nil {
+		t.Fatal(err)
+	}
+	p.head, p.name = strings.Repeat("c", 40), "overflow failure"
+	check()
+	check()
+	assertNotices(3, "Branch develop is red at cccccccccccc. Failed checks: overflow failure. The retained failure history is full; the prior failure set remains recorded.")
+	var count, overflow int
+	if err := f.store.DB().QueryRow(`SELECT json_array_length(value,'$.failed'),json_extract(value,'$.overflow') FROM metadata WHERE key=?`, key).Scan(&count, &overflow); err != nil || count != 4000 || overflow != 1 {
+		t.Fatalf("retained count=%d overflow=%d err=%v", count, overflow, err)
+	}
+}
+
+func TestWatchedBranchConfirmsAttemptsAfterFinalHeadRead(t *testing.T) {
+	f := setup(t)
+	if _, err := f.store.DB().Exec(`INSERT INTO project_watched_branches VALUES(?, '["develop"]',1,'test','2026-01-01T00:00:00Z')`, f.home); err != nil {
+		t.Fatal(err)
+	}
+	p := &branchFixture{head: strings.Repeat("a", 40), red: true}
+	m := instancehealth.New(f.store, instancehealth.Config{BranchCI: func(context.Context, string) instancehealth.BranchCIReader { return p }})
+	check := func(want string) {
+		t.Helper()
+		if err := m.Check(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		for _, issue := range issues(t, f.store) {
+			if issue.Kind == "branch_ci_failed" && issue.State == want {
+				return
+			}
+		}
+		t.Fatalf("expected branch issue %s", want)
+	}
+	check("open")
+	p.red = false
+	p.workflowConclusion = "success"
+	p.queueOnHeadRead = p.readHeads + 2
+	check("open")
+	p.pending = false
+	check("resolved")
+}
+
+type movingStatusFixture struct {
+	branchFixture
+	reads int
+}
+
+func (f *movingStatusFixture) CIResults(ctx context.Context, repo, head string) (reviewprovider.CIResultInventory, error) {
+	inv, err := f.branchFixture.CIResults(ctx, repo, head)
+	f.reads++
+	switch f.reads {
+	case 1:
+		inv.Statuses[0].State = "failure"
+	case 3:
+		inv.Statuses[0].State = "pending"
+		inv.Statuses[0].ID = 2
+	}
+	return inv, err
+}
+
+func TestWatchedBranchConfirmsExternalStatusesBeforeRecovery(t *testing.T) {
+	f := setup(t)
+	if _, err := f.store.DB().Exec(`INSERT INTO project_watched_branches VALUES(?, '["develop"]',1,'test','2026-01-01T00:00:00Z')`, f.home); err != nil {
+		t.Fatal(err)
+	}
+	p := &movingStatusFixture{branchFixture: branchFixture{head: strings.Repeat("a", 40), statusOnly: true}}
+	m := instancehealth.New(f.store, instancehealth.Config{BranchCI: func(context.Context, string) instancehealth.BranchCIReader { return p }})
+	check := func(reads int, want string) {
+		t.Helper()
+		if err := m.Check(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if p.reads != reads {
+			t.Fatalf("status inventories=%d want=%d", p.reads, reads)
+		}
+		for _, issue := range issues(t, f.store) {
+			if issue.Kind == "branch_ci_failed" && issue.State == want {
+				return
+			}
+		}
+		t.Fatalf("expected branch issue %s", want)
+	}
+	check(1, "open")
+	check(3, "open")
+	check(5, "resolved")
+}
+
+type rotatingBranchBindingFixture struct {
+	branchFixture
+	selected         string
+	rotateOnHeadRead int
+	rotate           func() error
+}
+
+func (f *rotatingBranchBindingFixture) BranchHead(ctx context.Context, repo, branch string) (string, error) {
+	head, err := f.branchFixture.BranchHead(ctx, repo, branch)
+	if err == nil && f.readHeads == f.rotateOnHeadRead {
+		err = f.rotate()
+	}
+	return head, err
+}
+
+func (f *rotatingBranchBindingFixture) BranchBindingCurrent(ctx context.Context, tx *sql.Tx, project string) (bool, error) {
+	var current string
+	err := tx.QueryRowContext(ctx, `SELECT value FROM metadata WHERE key=?`, "test_branch_binding:"+project).Scan(&current)
+	return current == f.selected, err
+}
+
+func TestWatchedBranchKeepsVerdictFromSupersededCapabilityOutOfStorage(t *testing.T) {
+	f := setup(t)
+	if _, err := f.store.DB().Exec(`INSERT INTO project_watched_branches VALUES(?, '["develop"]',1,'test','2026-01-01T00:00:00Z')`, f.home); err != nil {
+		t.Fatal(err)
+	}
+	key := "test_branch_binding:" + f.home
+	if _, err := f.store.DB().Exec(`INSERT INTO metadata(key,value) VALUES(?, 'capability-a')`, key); err != nil {
+		t.Fatal(err)
+	}
+	p := &rotatingBranchBindingFixture{
+		branchFixture: branchFixture{head: strings.Repeat("a", 40), red: true},
+		selected:      "capability-a",
+		rotate: func() error {
+			_, err := f.store.DB().Exec(`UPDATE metadata SET value='capability-b' WHERE key=?`, key)
+			return err
+		},
+	}
+	m := instancehealth.New(f.store, instancehealth.Config{BranchCI: func(context.Context, string) instancehealth.BranchCIReader { return p }})
+	check := func(want string) {
+		t.Helper()
+		if err := m.Check(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		for _, issue := range issues(t, f.store) {
+			if issue.Kind == "branch_ci_failed" && issue.State == want {
+				return
+			}
+		}
+		t.Fatalf("expected branch issue %s", want)
+	}
+	check("open")
+	p.red = false
+	p.workflowConclusion = "success"
+	p.rotateOnHeadRead = p.readHeads + 2
+	check("open")
+	p.selected = "capability-b"
 	check("resolved")
 }

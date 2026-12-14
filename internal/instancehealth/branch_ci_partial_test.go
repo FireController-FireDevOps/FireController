@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"strings"
 	"testing"
 
+	"github.com/benhook1013/FireController/internal/core"
 	"github.com/benhook1013/FireController/internal/reviewprovider"
 )
 
@@ -93,5 +95,15 @@ func TestPartialBranchFailureFactsBoundRetainedState(t *testing.T) {
 	v := branchVerdict{pending: true, facts: []branchFailureFact{{ID: "new", Label: "new"}}}
 	if got := withBranchFailureVerdict(before, v); len(got.FailureFacts) != 0 || len(got.Failed) != maxBranchFailureFacts {
 		t.Fatal("capped partial update added state or removed prior facts")
+	}
+}
+
+func TestWatchedBranchDetailKeepsCompleteCompareURL(t *testing.T) {
+	watch := core.ProjectBranchWatch{Repository: "example/home", ProjectName: strings.Repeat("long name ", 100)}
+	branch := strings.Repeat("long-branch-", 100)
+	detail := short(branchDetail(watch, branch, strings.Repeat("a", 40), strings.Repeat("b", 40), []string{strings.Repeat("long check ", 100)}), 400)
+	if !strings.Contains(detail, "Last green bbbbbbbbbbbb") ||
+		!strings.Contains(detail, "https://github.com/example/home/compare/bbbbbbbbbbbb...aaaaaaaaaaaa .") {
+		t.Fatal("stored detail dropped the comparison", detail)
 	}
 }

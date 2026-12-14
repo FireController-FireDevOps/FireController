@@ -21,7 +21,7 @@ type ActionsLiveness struct {
 
 type ActionsLivenessRun struct {
 	ActionsHeadRun
-	Aged     bool   // UpdatedAt exceeds the caller's diagnostic threshold, not proof of death.
+	Aged     bool   // UpdatedAt was at least the diagnostic threshold before observation; not proof of death.
 	Capacity string // Always unknown: workflow status does not establish runner/lock ownership.
 }
 
@@ -38,7 +38,6 @@ func (g *GitHub) ObserveActionsLiveness(ctx context.Context, repository string, 
 	}
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
-	start := time.Now().UTC()
 	out := ActionsLiveness{Repository: repository, RepositoryID: repositoryID, Runs: []ActionsLivenessRun{}}
 	budget := &actionsBudget{}
 	seen := map[int64]bool{}
@@ -73,11 +72,8 @@ func (g *GitHub) ObserveActionsLiveness(ctx context.Context, repository string, 
 				}
 				created, _ := actionsTime(r.CreatedAt)
 				updated, _ := actionsTime(r.UpdatedAt)
-				if updated.After(start) {
-					return ActionsLiveness{}, ciInventoryIncomplete()
-				}
 				seen[r.ID], numbers[number] = true, true
-				out.Runs = append(out.Runs, ActionsLivenessRun{ActionsHeadRun: ActionsHeadRun{ID: r.ID, CheckSuiteID: r.CheckSuiteID, WorkflowID: r.WorkflowID, RunNumber: r.RunNumber, RunAttempt: r.RunAttempt, RepositoryID: r.Repository.ID, Repository: r.Repository.FullName, HeadSHA: r.HeadSHA, Event: r.Event, Status: r.Status, CreatedAt: created, UpdatedAt: updated}, Aged: start.Sub(updated) >= age, Capacity: "unknown"})
+				out.Runs = append(out.Runs, ActionsLivenessRun{ActionsHeadRun: ActionsHeadRun{ID: r.ID, CheckSuiteID: r.CheckSuiteID, WorkflowID: r.WorkflowID, RunNumber: r.RunNumber, RunAttempt: r.RunAttempt, RepositoryID: r.Repository.ID, Repository: r.Repository.FullName, HeadSHA: r.HeadSHA, Event: r.Event, Status: r.Status, CreatedAt: created, UpdatedAt: updated}, Capacity: "unknown"})
 			}
 			count += len(envelope.Runs)
 			next, more, err := nextPageWithQuery(headers.Values("Link"), g.baseURL, path, page, url.Values{"status": {status}})
@@ -111,6 +107,15 @@ func (g *GitHub) ObserveActionsLiveness(ctx context.Context, repository string, 
 	if ctx.Err() != nil {
 		return ActionsLiveness{}, providerError("provider_unavailable", "The provider request was canceled.", 0, 0, false)
 	}
+	// A run may legitimately update while its page is being fetched.
+	// Use the same completion observation for timestamp admission and age.
 	out.ObservedAt = time.Now().UTC()
+	for i := range out.Runs {
+		run := &out.Runs[i]
+		if run.UpdatedAt.After(out.ObservedAt) {
+			return ActionsLiveness{}, ciInventoryIncomplete()
+		}
+		run.Aged = out.ObservedAt.Sub(run.UpdatedAt) >= age
+	}
 	return out, nil
 }

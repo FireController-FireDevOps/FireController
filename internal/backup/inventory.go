@@ -2776,14 +2776,17 @@ func validateTriggers(ctx context.Context, db sqlReader, comparisonVersion, rout
  FROM sqlite_schema WHERE type='trigger' AND (NOT ? OR tbl_name IN (SELECT value FROM json_each(?))
  OR name IN (SELECT value FROM json_each(?))) LIMIT ?`, serving, inventoryNames(tables), inventoryNames(expected), len(expected)+1)
 	if err != nil {
-		return invalid()
+		return classifySchemaInventoryRead(ctx, err)
 	}
 	defer rows.Close()
 	count := 0
 	for rows.Next() {
 		var name, table string
 		var definition sql.NullString
-		if rows.Scan(&name, &table, &definition) != nil || !definition.Valid {
+		if err := rows.Scan(&name, &table, &definition); err != nil {
+			return classifySchemaInventoryRead(ctx, err)
+		}
+		if !definition.Valid {
 			return invalid()
 		}
 		want, known := expected[name]
@@ -2799,7 +2802,10 @@ func validateTriggers(ctx context.Context, db sqlReader, comparisonVersion, rout
 		}
 		count++
 	}
-	if rows.Err() != nil || count != len(expected) {
+	if err := rows.Err(); err != nil {
+		return classifySchemaInventoryRead(ctx, err)
+	}
+	if count != len(expected) {
 		return invalid()
 	}
 	return nil

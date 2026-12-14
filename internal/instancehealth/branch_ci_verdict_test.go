@@ -151,7 +151,7 @@ func TestChangedBranchWatchRefusesOnlyItsOwnObservations(t *testing.T) {
 	}}
 	stored := map[string]string{"changed earlier": "previous"}
 	upserts := map[string]string{"changed old": "stale", "stable main": "fresh"}
-	discardStaleBranchObservations(&f, old, current, stored, upserts)
+	discardStaleBranchObservations(&f, old, current, stored, upserts, map[string]bool{})
 	if !f.ok || len(f.problems) != 1 || f.problems[0].subject != "stable main" ||
 		len(upserts) != 1 || upserts["stable main"] != "fresh" || f.keep["stable main"] {
 		t.Fatalf("unrelated observation was lost: %+v, %v", f, upserts)

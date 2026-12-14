@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"database/sql"
+	"errors"
 
 	"github.com/benhook1013/FireController/internal/instancehealth"
 	"github.com/benhook1013/FireController/internal/reviewexec"
@@ -12,15 +14,38 @@ var _ instancehealth.BranchCIReader = (*reviewprovider.GitHub)(nil)
 
 func branchCIReaders(execution *reviewexec.Engine, drivers map[string]reviewexec.Driver) func(context.Context, string) instancehealth.BranchCIReader {
 	return func(ctx context.Context, project string) instancehealth.BranchCIReader {
-		capability, err := execution.BranchCICapability(ctx, project)
+		binding, err := execution.ReadBranchCIBinding(ctx, project)
 		if err != nil {
 			return nil
 		}
-		driver, ok := drivers[capability].(sourceReaderProvider)
+		driver, ok := drivers[binding.CapabilityID].(sourceReaderProvider)
 		if !ok {
 			return nil
 		}
-		reader, _ := driver.SourceReader().(instancehealth.BranchCIReader)
-		return reader
+		reader, ok := driver.SourceReader().(instancehealth.BranchCIReader)
+		if !ok {
+			return nil
+		}
+		return boundBranchCIReader{reader, execution, binding}
 	}
+}
+
+type boundBranchCIReader struct {
+	instancehealth.BranchCIReader
+	execution *reviewexec.Engine
+	binding   reviewexec.BranchCIBinding
+}
+
+func (r boundBranchCIReader) BranchBindingCurrent(ctx context.Context, tx *sql.Tx, project string) (bool, error) {
+	return r.execution.BranchCIBindingCurrent(ctx, tx, project, r.binding)
+}
+
+func (r boundBranchCIReader) ObserveActionsRunAttempt(ctx context.Context, repository string, repositoryID, runID, attempt int64) (reviewprovider.ActionsRunObservation, error) {
+	observer, ok := r.BranchCIReader.(interface {
+		ObserveActionsRunAttempt(context.Context, string, int64, int64, int64) (reviewprovider.ActionsRunObservation, error)
+	})
+	if !ok {
+		return reviewprovider.ActionsRunObservation{}, errors.New("branch source has no exact attempt reader")
+	}
+	return observer.ObserveActionsRunAttempt(ctx, repository, repositoryID, runID, attempt)
 }

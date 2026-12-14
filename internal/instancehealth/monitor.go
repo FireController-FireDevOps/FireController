@@ -131,17 +131,20 @@ func (m *Monitor) check(ctx context.Context) (checkErr, inboxErr, pushErr error)
 	pushErr = m.pushFor(ctx, now, nonBranchDelivery)
 	if m.config.BranchCI != nil && m.branchReconcileMu.TryLock() {
 		defer m.branchReconcileMu.Unlock()
-		checkErr = m.reconcileBranchDetector(ctx, now)
-		inboxErr = errors.Join(inboxErr, m.deliverInboxFor(ctx, now, false, branchDelivery))
-		pushErr = errors.Join(pushErr, m.pushFor(ctx, now, branchDelivery))
+		var branchCommitted bool
+		branchCommitted, checkErr = m.reconcileBranchDetector(ctx, now)
+		if branchCommitted {
+			inboxErr = errors.Join(inboxErr, m.deliverInboxFor(ctx, now, false, branchDelivery))
+			pushErr = errors.Join(pushErr, m.pushFor(ctx, now, branchDelivery))
+		}
 	}
 	return checkErr, inboxErr, pushErr
 }
 
-func (m *Monitor) reconcileBranchDetector(ctx context.Context, now time.Time) error {
+func (m *Monitor) reconcileBranchDetector(ctx context.Context, now time.Time) (bool, error) {
 	f := m.branchCI(ctx)
 	if f.branches == nil {
-		return nil
+		return true, nil
 	}
 	var isolated []error
 	var recoveryNext string
@@ -184,7 +187,9 @@ func (m *Monitor) reconcileBranchDetector(ctx context.Context, now time.Time) er
 	if err == nil {
 		m.branchRecoveryAfter = recoveryNext
 	}
-	return errors.Join(append(isolated, err)...)
+	// An isolated contact failure can coexist with a committed issue. Only
+	// the failed detector commit makes branch delivery unsafe this pass.
+	return err == nil, errors.Join(append(isolated, err)...)
 }
 
 func (m *Monitor) reconcileDetectors(ctx context.Context, now time.Time) error {
