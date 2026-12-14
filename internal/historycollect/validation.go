@@ -198,8 +198,9 @@ func validateOperationPages(ctx context.Context, tx *sql.Tx, r retainedOperation
 				}
 			} else {
 				// Startup can reset an already queued later page in one
-				// revision, without a separate claim or pause.
-				if expected.Page > 1 {
+				// revision, without a separate claim or pause. A changed reader
+				// needs a different pass for its explicit resume.
+				if expected.Page > 1 && (reader == previousReader || item.PassNumber-pass > 1) {
 					queuedRecoveries++
 				}
 				// A captured resource advance spends one pass itself.
@@ -255,7 +256,7 @@ func validateOperationPages(ctx context.Context, tx *sql.Tx, r retainedOperation
 			remaining-- // A source-induced pause follows an outstanding claim.
 		}
 	}
-	if r.PassNumber > pass && previous != nil && previous.Next != nil && previous.Next.Page > 1 {
+	if r.PassNumber > pass && previous != nil && previous.Next != nil && previous.Next.Page > 1 && (r.fingerprint == previousReader || r.PassNumber-pass > 1) {
 		queuedRecoveries++
 	}
 	otherPassAdvances := r.PassNumber - 1 - capturedPassAdvances

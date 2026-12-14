@@ -264,6 +264,22 @@ func TestCollectionWorkerDuplicateAcrossPagesPausesAndResumeRestartsResource(t *
 		t.Fatal("paused duplicate was retried automatically")
 	}
 	oldPass := paused.PassNumber
+	oldReader := e.fingerprint
+	e.fingerprint = strings.Repeat("b", 64)
+	if oldReader == e.fingerprint {
+		t.Fatal("fixture needs a different reader on resume")
+	}
+	checkSnapshot := func() {
+		t.Helper()
+		tx, err := f.store.DB().BeginTx(t.Context(), &sql.TxOptions{ReadOnly: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback()
+		if err := ValidateSnapshot(t.Context(), tx); err != nil {
+			t.Fatalf("ordinary reader rebind did not validate: %v", err)
+		}
+	}
 	if _, err := e.Change(t.Context(), scope, r.ID, "resume-shifted", "resume", paused.Revision); err != nil {
 		t.Fatal(err)
 	}
@@ -271,6 +287,7 @@ func TestCollectionWorkerDuplicateAcrossPagesPausesAndResumeRestartsResource(t *
 	if resumed.Position != (Position{0, "reviews", 1}) || resumed.PassNumber != oldPass+1 {
 		t.Fatal("resume reused unstable old page")
 	}
+	checkSnapshot()
 	shifted := p.reviews[0]
 	shifted.ID = 901
 	shifted.Body = "shifted source on explicit new pass"
@@ -278,6 +295,7 @@ func TestCollectionWorkerDuplicateAcrossPagesPausesAndResumeRestartsResource(t *
 		return reviewprovider.Page[reviewprovider.HostedReview]{Items: []reviewprovider.HostedReview{shifted}}, p.called(stepCall{resource: "reviews", id: id, number: n, page: page})
 	}
 	collectionAdvance(t, e)
+	checkSnapshot()
 	after := collectionPageBodies(t, f.store, r.ID)
 	if len(after) != len(preserved)+1 || !reflect.DeepEqual(after[:len(preserved)], preserved) || !strings.Contains(after[len(after)-1], "shifted source") {
 		t.Fatal("resume replaced original captures")

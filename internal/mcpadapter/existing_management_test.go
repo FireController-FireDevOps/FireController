@@ -126,7 +126,7 @@ func TestHistoryMCPManagementFitsLiveWaitAfterBootstrap(t *testing.T) {
 			wantAtCap  int
 		}{
 			{"history_collection_enqueue", 10 * time.Second, 22 * time.Second, 36},
-			{"history_collection_read", 5 * time.Second, 17 * time.Second, 41},
+			{"history_collection_read", 8 * time.Second, 20 * time.Second, 38},
 		} {
 			args := &existingManagementArgs{name: tc.name, input: existingManagementInput{WaitSeconds: 50}}
 			if got := existingManagementBudget(args); got != 55*time.Second {

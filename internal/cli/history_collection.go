@@ -211,6 +211,9 @@ type historyExportReceipt struct {
 // historyExportPaths rejects traversal before lexical cleaning. All later
 // operations use this same path and its parent.
 func historyExportPaths(output string) (destination, directory string, ok bool) {
+	if strings.HasSuffix(filepath.ToSlash(output), "/") {
+		return "", "", false
+	}
 	for _, component := range strings.Split(filepath.ToSlash(output), "/") {
 		if component == ".." {
 			return "", "", false
@@ -223,7 +226,7 @@ func historyExportPaths(output string) (destination, directory string, ok bool) 
 func prepareHistoryExport(h *historyInvocation) error {
 	destination, directory, ok := historyExportPaths(h.output)
 	if !ok {
-		return &client.Error{Code: "export_failed", Message: "The export path contains parent traversal.", Action: "Choose a new absolute output path without parent traversal.", Status: 400}
+		return &client.Error{Code: "export_failed", Message: "The export path must name a file and cannot contain parent traversal.", Action: "Choose a new absolute file path without a trailing separator or parent traversal.", Status: 400}
 	}
 	if _, err := os.Lstat(destination); !errors.Is(err, os.ErrNotExist) {
 		return &client.Error{Code: "export_exists", Message: "The export path exists or is unavailable.", Action: "Choose a new absolute output path; existing files and symlinks are never replaced.", Status: 400}

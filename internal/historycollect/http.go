@@ -1,6 +1,7 @@
 package historycollect
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -188,9 +189,14 @@ func acceptedWaitError(w http.ResponseWriter, id string, err error) {
 	core.WriteError(w, &failure)
 }
 
+// Bound scope admission independently of the requested observation window.
+const collectionReadScopeBudget = 2 * time.Second
+
 func (e *Engine) readHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Add("Vary", "Prefer")
-	scope, err := e.store.RetainedProjectReadScope(r, "write")
+	admission, cancel := context.WithTimeout(r.Context(), collectionReadScopeBudget)
+	scope, err := e.store.RetainedProjectReadScope(r.WithContext(admission), "write")
+	cancel()
 	if err != nil {
 		core.WriteError(w, err)
 		return
