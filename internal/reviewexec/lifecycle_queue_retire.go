@@ -31,8 +31,9 @@ func (e *Engine) retireLifecycleQueued(ctx context.Context, tx *sql.Tx, project 
 	// SQLite's time conversion rounds away sub-millisecond precision.
 	// Keep equal buckets in the prefilter and enforce the strict bound below.
 	// Only TEXT identities can be read back using the scoped TEXT-bound key.
+	// Unsupported channels cannot supply a valid wait; leave those rows alone.
 	rows, err := tx.QueryContext(ctx, `SELECT id,created_at FROM review_operations
- WHERE project_id=? AND pull_number=? AND state='queued' AND attempt_id='' AND typeof(id)='text' AND id>? AND julianday(created_at)<=julianday(?)
+ WHERE project_id=? AND pull_number=? AND state='queued' AND attempt_id='' AND typeof(id)='text' AND channel IN ('cli','hosted') AND id>? AND julianday(created_at)<=julianday(?)
  ORDER BY id LIMIT ?`, project, pull, after, observed.UTC().Format(time.RFC3339Nano), lifecycleRetirePageSize+1)
 	if err != nil {
 		return nil, "", err

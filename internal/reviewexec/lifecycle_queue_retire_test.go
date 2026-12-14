@@ -400,3 +400,37 @@ func TestLifecycleRetirementIsolatesRevisionExhaustion(t *testing.T) {
 		t.Fatalf("healthy withdrawal did not commit: %+v", got)
 	}
 }
+
+func TestLifecycleRetirementIsolatesUnsupportedChannel(t *testing.T) {
+	for _, target := range []string{"closed", "merged"} {
+		t.Run(target, func(t *testing.T) {
+			f, original, _, _ := queuedCooldown(t)
+			healthy := f.enqueue(t, attemptProject, "healthy-sibling-for-unsupported-channel", "cli", 2, 1)
+			if _, err := f.store.DB().ExecContext(t.Context(), "UPDATE review_operations SET channel='invalid' WHERE id=?", original.OperationID); err != nil {
+				t.Fatal(err)
+			}
+			waits := snapshotTable(t, f, "review_hosted_observations")
+			err := f.store.BackgroundWrite(t.Context(), func(ctx context.Context, tx *sql.Tx) error {
+				if _, err := tx.ExecContext(ctx, "INSERT INTO metadata(key,value) VALUES('synthetic-lifecycle-publication','committed')"); err != nil {
+					return err
+				}
+				ids, _, err := f.e.retireLifecycleQueued(ctx, tx, attemptProject, 2, target, time.Now().UTC().Add(time.Minute).Format(time.RFC3339Nano), "")
+				if err == nil && (len(ids) != 1 || ids[0] != healthy.ID) {
+					t.Errorf("expected only the healthy sibling withdrawn, got %v", ids)
+				}
+				return err
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := cliWaitRead(t, f, healthy.ID); got.State != "cancelled" || got.Reason != "target_"+target {
+				t.Fatalf("healthy withdrawal did not commit: %+v", got)
+			}
+			if attemptCount(t, f.store, "SELECT count(*) FROM metadata WHERE key='synthetic-lifecycle-publication' AND value='committed'") != 1 ||
+				attemptCount(t, f.store, "SELECT count(*) FROM review_operations WHERE id=? AND state='queued' AND channel='invalid'", original.OperationID) != 1 ||
+				snapshotTable(t, f, "review_hosted_observations") != waits {
+				t.Fatal("publication rolled back or unsupported operation changed")
+			}
+		})
+	}
+}
