@@ -18,7 +18,10 @@ func reviewOrderColumn(kind string, notnull, pk int, defaultValue any) bool {
 // Bind both request flags to their exact current SQLite constraints.
 func validateReviewOrderPhysicalSchema(ctx context.Context, db sqlReader) error {
 	var definition sql.NullString
-	if db.QueryRowContext(ctx, `SELECT CASE WHEN length(CAST(sql AS BLOB))<=16384 THEN sql END FROM sqlite_schema WHERE type='table' AND name='review_operations'`).Scan(&definition) != nil || !definition.Valid {
+	if err := db.QueryRowContext(ctx, `SELECT CASE WHEN length(CAST(sql AS BLOB))<=16384 THEN sql END FROM sqlite_schema WHERE type='table' AND name='review_operations'`).Scan(&definition); err != nil {
+		return classifySchemaInventoryRead(ctx, err)
+	}
+	if !definition.Valid {
 		return invalid()
 	}
 	// Current schema definitions contain no SQL comments. Do not let
@@ -36,8 +39,8 @@ func validateReviewOrderPhysicalSchema(ctx context.Context, db sqlReader) error 
 		return invalid()
 	}
 	var lateIntent bool
-	if db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM metadata WHERE key='schema:review_intent_rebindings')`).Scan(&lateIntent) != nil {
-		return invalid()
+	if err := db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM metadata WHERE key='schema:review_intent_rebindings')`).Scan(&lateIntent); err != nil {
+		return classifySchemaInventoryRead(ctx, err)
 	}
 	if lateIntent {
 		const marker = "intent_predecessor_id TEXT REFERENCES review_operations(id)"
@@ -54,10 +57,16 @@ func validateReviewOrderPhysicalSchema(ctx context.Context, db sqlReader) error 
 
 func validateReviewOrderRows(ctx context.Context, db sqlReader) error {
 	var damaged bool
-	if db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM review_operations WHERE typeof(allow_out_of_order)!='integer' OR allow_out_of_order NOT IN (0,1) LIMIT 1)`).Scan(&damaged) != nil || damaged {
+	if err := db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM review_operations WHERE typeof(allow_out_of_order)!='integer' OR allow_out_of_order NOT IN (0,1) LIMIT 1)`).Scan(&damaged); err != nil {
+		return classifySchemaInventoryRead(ctx, err)
+	}
+	if damaged {
 		return invalid()
 	}
-	if db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM review_operations WHERE typeof(override_file_limit)!='integer' OR override_file_limit NOT IN (0,1) LIMIT 1)`).Scan(&damaged) != nil || damaged {
+	if err := db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM review_operations WHERE typeof(override_file_limit)!='integer' OR override_file_limit NOT IN (0,1) LIMIT 1)`).Scan(&damaged); err != nil {
+		return classifySchemaInventoryRead(ctx, err)
+	}
+	if damaged {
 		return invalid()
 	}
 	return nil

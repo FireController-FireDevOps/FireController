@@ -107,10 +107,11 @@ func TestInstalledQueueWindowEpochAdmission(t *testing.T) {
 }
 
 func TestRetainedReviewInventoryReportsFullStorage(t *testing.T) {
-	err := retainedReviewInventoryError(t.Context(), coordinationReadFailure(sqlite3.SQLITE_FULL))
+	cause := coordinationReadFailure(sqlite3.SQLITE_FULL)
+	err := retainedReviewInventoryError(t.Context(), cause)
 	backupCode(t, err, "backup_unavailable")
-	if !strings.Contains(err.Error(), "ran out of writable storage") {
-		t.Fatalf("retained history did not identify full storage: %v", err)
+	if !strings.Contains(err.Error(), "ran out of writable storage") || !errors.Is(err, cause) {
+		t.Fatalf("retained history lost full-storage classification or cause: %v", err)
 	}
 }
 
@@ -143,6 +144,8 @@ func TestInstalledCatalogAndRecoveryReadsPreserveOperationalCause(t *testing.T) 
 		{"foreign-key catalog I/O", failInstalledCatalogRead{f.store.DB(), cause, "PRAGMA foreign_key_list"}, cause},
 		{"version deadline", interruptInstalledRecoveryRead{f.store.DB(), expired, "PRAGMA user_version"}, context.DeadlineExceeded},
 		{"recovery event deadline", interruptInstalledRecoveryRead{f.store.DB(), expired, "max(sequence)"}, context.DeadlineExceeded},
+		{"review-order catalog deadline", interruptInstalledRecoveryRead{f.store.DB(), expired, "AND name='review_operations'"}, context.DeadlineExceeded},
+		{"review-order intent stamp deadline", interruptInstalledRecoveryRead{f.store.DB(), expired, "key='schema:review_intent_rebindings'"}, context.DeadlineExceeded},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, err := validateSchemaMode(ctx, tc.reader, false, false, true)
@@ -162,6 +165,32 @@ func TestInstalledCatalogAndRecoveryReadsPreserveOperationalCause(t *testing.T) 
 	}
 	_, err = validateSchemaMode(ctx, tx, false, false, true)
 	backupCode(t, err, "backup_invalid")
+}
+
+func TestReviewOrderInventoryPreservesScopedReadFailures(t *testing.T) {
+	f := newRestoreFixture(t)
+	ctx := t.Context()
+	failed := sql.OpenDB(unavailableRecoveryCredentialConnector{})
+	defer failed.Close()
+	for _, tc := range []struct {
+		query    string
+		validate func(context.Context, sqlReader) error
+	}{
+		{"AND name='review_operations'", validateReviewOrderPhysicalSchema},
+		{"key='schema:review_intent_rebindings'", validateReviewOrderPhysicalSchema},
+		{"typeof(allow_out_of_order)", validateReviewOrderRows},
+		{"typeof(override_file_limit)", validateReviewOrderRows},
+	} {
+		t.Run(tc.query, func(t *testing.T) {
+			read := &recoveryCredentialReadFailure{sqlReader: f.store.DB(), query: tc.query, failed: failed}
+			err := tc.validate(ctx, read)
+			backupCode(t, err, "backup_unavailable")
+			if !read.reached || ctx.Err() != nil || !errors.Is(err, driver.ErrBadConn) ||
+				strings.Contains(err.Error(), driver.ErrBadConn.Error()) {
+				t.Fatalf("review-order checks lost the scoped read failure: %v", err)
+			}
+		})
+	}
 }
 
 type unavailableRecoveryCredentialConnector struct{}
