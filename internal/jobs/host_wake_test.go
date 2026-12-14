@@ -1,13 +1,20 @@
 package jobs_test
 
 import (
+	"bufio"
+	"context"
+	"encoding/json"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/benhook1013/FireController/internal/client"
 	"github.com/benhook1013/FireController/internal/inbox"
+	"github.com/benhook1013/FireController/internal/jobs"
 )
 
 func TestCodexHostWakeOnlyCurrentSelfClaimWithLiveAttention(t *testing.T) {
@@ -118,4 +125,87 @@ func TestCodexHostWakeOnlyCurrentSelfClaimWithLiveAttention(t *testing.T) {
 	check("BenDesktop", moved.Items[0], 200)
 	progressOK(t, a.callWorker("DELETE", location(scout), writer, scout, "clear-host", struct{}{}), 200)
 	check("BenDesktop", moved.Items[0], 404)
+}
+
+func TestHostWakeStreamDeliversOnCommit(t *testing.T) {
+	a, p, writer, scout, dispatch, _, _ := primaryFixture(t)
+	if err := inbox.EnsureSchema(t.Context(), a.store); err != nil {
+		t.Fatal(err)
+	}
+	inbox.Register(a.mux, a.store)
+	jobs.RegisterHostWakeStream(a.mux, a.store, t.Context())
+	manager := "wake-stream-operator"
+	base := "/api/v1/projects/" + p
+	a.grant(p, manager, "read", "write", "manage")
+	location := base + "/workers/" + scout + "/wake-location"
+	progressOK(t, a.callWorker("PUT", location, manager, scout, "self", map[string]any{"kind": "codex", "host": "BenDesktop", "target": "test-thread"}), 200)
+	head := a.call("GET", base+"/wake/attention?host=BenDesktop", manager, "", nil)
+	progressOK(t, head, 200)
+	var snapshot client.HostWakeAttentionPage
+	decodeResponse(t, head, &snapshot)
+
+	httpServer := httptest.NewServer(a.mux)
+	defer httpServer.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	request, err := http.NewRequestWithContext(ctx, "GET", httpServer.URL+base+"/wake/attention/stream?host=bendesktop&cursor="+url.QueryEscape(snapshot.NextCursor), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Header.Set("Authorization", "Bearer "+manager)
+	request.Header.Set("Accept", "text/event-stream")
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	if response.StatusCode != 200 || !strings.HasPrefix(response.Header.Get("Content-Type"), "text/event-stream") {
+		t.Fatal(response.Status, response.Header)
+	}
+	frames := make(chan client.HostWakeAttentionPage, 8)
+	go func() {
+		reader := bufio.NewScanner(response.Body)
+		event := ""
+		for reader.Scan() {
+			line := reader.Text()
+			if strings.HasPrefix(line, "event: ") {
+				event = strings.TrimPrefix(line, "event: ")
+			}
+			if strings.HasPrefix(line, "data: ") && event == "host-wake" {
+				var page client.HostWakeAttentionPage
+				if json.Unmarshal([]byte(strings.TrimPrefix(line, "data: ")), &page) == nil {
+					frames <- page
+				}
+			}
+		}
+		close(frames)
+	}()
+	next := func() client.HostWakeAttentionPage {
+		t.Helper()
+		select {
+		case page, ok := <-frames:
+			if !ok {
+				t.Fatal("host wake stream closed early")
+			}
+			return page
+		case <-time.After(5 * time.Second):
+			t.Fatal("no host wake frame")
+		}
+		return client.HostWakeAttentionPage{}
+	}
+	if initial := next(); len(initial.Items) != 0 {
+		t.Fatalf("initial frame replayed: %+v", initial)
+	}
+	// Another worker's message is not this host's attention: at most it
+	// advances the cursor.
+	progressOK(t, a.callWorker("POST", base+"/messages", writer, scout, "other", map[string]any{"recipient_worker_id": dispatch, "body": "private-other"}), 201)
+	progressOK(t, a.callWorker("POST", base+"/messages", writer, dispatch, "eligible", map[string]any{"recipient_worker_id": scout, "body": "private-eligible"}), 201)
+	// Pages that only advance the cursor (the other message) carry no items.
+	got := next()
+	for len(got.Items) == 0 {
+		got = next()
+	}
+	if len(got.Items) != 1 || got.Items[0].WorkerID != scout || got.Items[0].EventType != "message.sent" || got.Items[0].Target != "test-thread" {
+		t.Fatalf("stream page %+v", got)
+	}
 }
