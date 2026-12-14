@@ -68,7 +68,7 @@ func (d *HostedDriver) observeReply(ctx context.Context, check reviewexec.Hosted
 	if err != nil {
 		return reviewexec.HostedReplyObservation{}, err
 	}
-	seen := reviewexec.HostedReplyObservation{CurrentHeadSHA: pull.HeadSHA, Open: pull.State == "open" && !pull.Merged}
+	seen := reviewexec.HostedReplyObservation{CurrentHeadSHA: pull.HeadSHA, Open: pull.RepositoryID == query.Anchor.RepositoryID && pull.Number == check.PullNumber && pull.State == "open" && !pull.Merged}
 	if !seen.Open || seen.CurrentHeadSHA != check.HeadSHA {
 		return seen, nil
 	}
