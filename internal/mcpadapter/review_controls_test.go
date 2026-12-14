@@ -29,14 +29,14 @@ import (
 type reviewControlsRPCDrain struct {
 	mu                  sync.Mutex
 	pending             map[string]struct{}
-	cancelled           map[string]struct{}
+	cancelled           map[string]int
 	observed            map[string]int
 	changed             chan struct{}
 	requests, responses []byte
 }
 
 func newReviewControlsRPCDrain() *reviewControlsRPCDrain {
-	return &reviewControlsRPCDrain{pending: make(map[string]struct{}), cancelled: make(map[string]struct{}), observed: make(map[string]int), changed: make(chan struct{})}
+	return &reviewControlsRPCDrain{pending: make(map[string]struct{}), cancelled: make(map[string]int), observed: make(map[string]int), changed: make(chan struct{})}
 }
 
 func (d *reviewControlsRPCDrain) observe(p []byte, request bool) {
@@ -67,7 +67,7 @@ func (d *reviewControlsRPCDrain) observe(p []byte, request bool) {
 			var id bytes.Buffer
 			if json.Compact(&id, message.Params.RequestID) == nil {
 				delete(d.pending, id.String())
-				d.cancelled[id.String()] = struct{}{}
+				d.cancelled[id.String()]++
 				close(d.changed)
 				d.changed = make(chan struct{})
 			}
@@ -556,9 +556,12 @@ func TestReviewControlsStdioCanceledCallReleasesHTTPWithoutResponse(t *testing.T
 	drain.mu.Lock()
 	defer drain.mu.Unlock()
 	if len(drain.cancelled) != 1 {
-		t.Fatal("expected one wire cancellation")
+		t.Fatalf("expected cancellation for exactly one wire request, got %v", drain.cancelled)
 	}
-	for id := range drain.cancelled {
+	for id, count := range drain.cancelled {
+		if count != 1 {
+			t.Fatalf("request %s had %d wire cancellations, want 1", id, count)
+		}
 		if n := drain.observed[id]; n != 0 {
 			t.Fatalf("canceled call wrote %d responses", n)
 		}
@@ -605,5 +608,21 @@ func TestReviewControlsRPCDrainWaitsForCompleteDeliveredResponses(t *testing.T) 
 	}
 	if err := drain.wait(ctx); err != nil {
 		t.Fatal("complete responses did not drain", err)
+	}
+}
+
+func TestReviewControlsRPCDrainCountsDuplicateCancellationFrames(t *testing.T) {
+	drain := newReviewControlsRPCDrain()
+	drain.observe([]byte("{\"id\":2,\"method\":\"tools/call\"}\n"), true)
+	frame := []byte("{\"method\":\"notifications/cancelled\",\"params\":{\"requestId\":2}}\n")
+	drain.observe(frame, true)
+	drain.observe(frame, true)
+	drain.mu.Lock()
+	defer drain.mu.Unlock()
+	if got := drain.cancelled["2"]; got != 2 {
+		t.Fatalf("observed %d cancellations for request 2, want 2", got)
+	}
+	if len(drain.pending) != 0 {
+		t.Fatal("canceled request stayed outstanding")
 	}
 }
