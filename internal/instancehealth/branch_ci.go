@@ -576,7 +576,7 @@ func reconcileBranchStates(ctx context.Context, tx *sql.Tx, f *finding, isolated
 		if err != nil {
 			return err
 		}
-		if stored[subject] != string(raw) {
+		if !f.keep[branchHealthSubject(subject)] {
 			upsert[subject] = string(raw)
 		}
 	}
@@ -610,7 +610,11 @@ func reconcileBranchStates(ctx context.Context, tx *sql.Tx, f *finding, isolated
 			return err
 		}
 		err := persistBranchSubject(ctx, tx, subject, upsert, stored, redHeads, states, openings)
-		if err != nil {
+		if errors.Is(err, errStaleBranchState) {
+			healthSubject := branchHealthSubject(subject)
+			f.keep[healthSubject] = true
+			f.problems = slices.DeleteFunc(f.problems, func(p observation) bool { return p.subject == healthSubject })
+		} else if err != nil {
 			var contactErr branchContactError
 			if !errors.As(err, &contactErr) || ctx.Err() != nil {
 				return err
@@ -619,9 +623,8 @@ func reconcileBranchStates(ctx context.Context, tx *sql.Tx, f *finding, isolated
 				return errors.Join(err, rollbackErr)
 			}
 			*isolated = append(*isolated, fmt.Errorf("branch CI contact %s: %w", subject, contactErr.error))
-			healthSubject := branchHealthSubject(subject)
-			f.keep[healthSubject] = true
-			f.problems = slices.DeleteFunc(f.problems, func(p observation) bool { return p.subject == healthSubject })
+			// Keep the observed health issue. The rolled-back contact cursor
+			// and state allow another handoff attempt if CI is still red.
 		}
 		if _, err := tx.ExecContext(ctx, "RELEASE branch_contact_subject"); err != nil {
 			return err
@@ -641,6 +644,8 @@ func reconcileBranchStates(ctx context.Context, tx *sql.Tx, f *finding, isolated
 	return nil
 }
 
+var errStaleBranchState = errors.New("branch CI state no longer matches collection")
+
 type branchContactError struct{ error }
 
 func persistBranchSubject(ctx context.Context, tx *sql.Tx, subject string, upsert, stored, redHeads map[string]string, states map[string]branchState, openings map[string]branchOpening) error {
@@ -658,7 +663,7 @@ func persistBranchSubject(ctx context.Context, tx *sql.Tx, subject string, upser
 		return err
 	}
 	if changed == 0 {
-		return nil
+		return errStaleBranchState
 	}
 	var before branchState
 	_ = json.Unmarshal([]byte(stored[subject]), &before)
@@ -690,8 +695,16 @@ func persistBranchSubject(ctx context.Context, tx *sql.Tx, subject string, upser
 	if err != nil {
 		return branchContactError{err}
 	}
-	if id != "" && len(before.Failed) == 0 {
-		openings[branchHealthSubject(subject)] = branchOpening{project, worker}
+	if id != "" {
+		healthSubject := branchHealthSubject(subject)
+		var alreadyOpen bool
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM instance_health_issues
+ WHERE kind=? AND subject=? AND report_identity='' AND state='open')`, branchCIKind, healthSubject).Scan(&alreadyOpen); err != nil {
+			return err
+		}
+		if !alreadyOpen {
+			openings[healthSubject] = branchOpening{project, worker}
+		}
 	}
 	return nil
 }

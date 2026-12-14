@@ -40,6 +40,13 @@ func TestScheduledBranchNoticeFailureDoesNotBlockBackupInboxOrPush(t *testing.T)
 		},
 		Pusher: instancehealth.NewPusher(receiver.URL, receiver.Client()),
 		BranchCI: func(context.Context, string) instancehealth.BranchCIReader {
+			if pushed.Load() != 1 {
+				t.Error("remote polling started before unrelated critical push")
+			}
+			var notified string
+			if err := f.store.DB().QueryRow(`SELECT notified_at FROM instance_health_issues WHERE kind='backup_local'`).Scan(&notified); err != nil || notified == "" {
+				t.Errorf("remote polling started before unrelated Inbox delivery: %v", err)
+			}
 			return provider
 		},
 	})
@@ -78,11 +85,15 @@ func TestScheduledBranchNoticeFailureDoesNotBlockBackupInboxOrPush(t *testing.T)
 	if backup.ID != prior.ID || backup.Severity != "critical" || backup.NotifiedAt == "" || backup.LastPushAt == "" || pushed.Load() != 1 {
 		t.Fatalf("failed branch notice blocked unrelated state or notification: backup=%+v pushes=%d", backup, pushed.Load())
 	}
-	if got := pending(t, f.store, f.operator); len(got) != beforeOperator+1 || !strings.Contains(got[len(got)-1], "backup_local") {
+	if got := pending(t, f.store, f.operator); len(got) != beforeOperator+2 || !strings.Contains(strings.Join(got[beforeOperator:], " "), "backup_local") {
 		t.Fatalf("scheduled operator inbox did not preserve unrelated delivery: %v", got)
 	}
-	if _, hasBranch := retained["branch_ci_failed/open"]; hasBranch || len(pending(t, f.store, f.observer)) != beforeContact {
-		t.Fatal("failed contact handoff partially committed its branch transition")
+	hasBranch := false
+	for _, issue := range retained {
+		hasBranch = hasBranch || issue.Kind == "branch_ci_failed" && issue.State == "open"
+	}
+	if !hasBranch || len(pending(t, f.store, f.observer)) != beforeContact {
+		t.Fatal("contact failure must keep the observed health issue without committing a contact notice")
 	}
 	if _, err := f.store.DB().Exec("DROP TRIGGER test_refuse_branch_notice"); err != nil {
 		t.Fatal(err)

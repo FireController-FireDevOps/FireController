@@ -271,6 +271,33 @@ func reconcileFindings(ctx context.Context, tx *sql.Tx, now time.Time, findings 
 	return nil
 }
 
+// Page in subject order so a persistent red prefix cannot starve recovery.
+func recoverableBranchIssues(ctx context.Context, tx *sql.Tx, after string) ([]Issue, string, error) {
+	const pageSize = 200
+	rows, err := tx.QueryContext(ctx, `SELECT `+issueColumns+` FROM instance_health_issues
+ WHERE state='open' AND kind=? AND subject>? ORDER BY subject LIMIT ?`, branchCIKind, after, pageSize)
+	if err != nil {
+		return nil, "", err
+	}
+	defer rows.Close()
+	out := make([]Issue, 0, pageSize)
+	for rows.Next() {
+		issue, err := scanIssue(rows)
+		if err != nil {
+			return nil, "", err
+		}
+		out = append(out, issue)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, "", err
+	}
+	next := ""
+	if len(out) == pageSize {
+		next = out[len(out)-1].Subject
+	}
+	return out, next, nil
+}
+
 func openIssues(ctx context.Context, tx *sql.Tx, kind string) ([]Issue, error) {
 	rows, err := tx.QueryContext(ctx, `SELECT `+issueColumns+` FROM instance_health_issues WHERE state='open' AND kind=? ORDER BY subject LIMIT 200`, kind)
 	if err != nil {
@@ -348,12 +375,35 @@ func resolve(ctx context.Context, tx *sql.Tx, issue Issue, at, note string) erro
 
 // remind sends a late first notice once operators exist, then up to three
 // reminders a day apart while an issue stays open.
+type healthDelivery uint8
+
+const (
+	allDelivery healthDelivery = iota
+	nonBranchDelivery
+	branchDelivery
+)
+
+func (h healthDelivery) where() string {
+	switch h {
+	case nonBranchDelivery:
+		return " AND kind!='branch_ci_failed'"
+	case branchDelivery:
+		return " AND kind='branch_ci_failed'"
+	default:
+		return ""
+	}
+}
+
 func remind(ctx context.Context, tx *sql.Tx, ops operators, now time.Time, startup bool) error {
+	return remindFor(ctx, tx, ops, now, startup, allDelivery)
+}
+
+func remindFor(ctx context.Context, tx *sql.Tx, ops operators, now time.Time, startup bool, filter healthDelivery) error {
 	if len(ops.workers) == 0 {
 		return nil
 	}
 	cutoff := stamp(now.Add(-reminderInterval))
-	scope := operatorIssue
+	scope := operatorIssue + filter.where()
 	if startup {
 		// Passive reports are age-checked and boot has already observed
 		// restart issues. Other detectors need a fresh reconciliation.

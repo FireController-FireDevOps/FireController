@@ -203,17 +203,17 @@ func TestWatchedBranchContactFailureIsolatedByProject(t *testing.T) {
 			t.Fatalf("%s: count=%d want=%d err=%v", project, n, want, err)
 		}
 	}
-	assertProject := func(project string, want int) {
+	assertProject := func(project string, want, wantIssue int) {
 		t.Helper()
 		count(`SELECT COUNT(*) FROM metadata WHERE key='instance_health:branch_ci:'||?||' develop'`, project, want)
-		count(`SELECT COUNT(*) FROM instance_health_issues WHERE kind='branch_ci_failed' AND state='open' AND subject=?||' develop'`, project, want)
+		count(`SELECT COUNT(*) FROM instance_health_issues WHERE kind='branch_ci_failed' AND state='open' AND subject=?||' develop'`, project, wantIssue)
 		count(`SELECT COUNT(*) FROM inbox_messages WHERE project_id=? AND body LIKE 'Branch develop is red%'`, project, want)
 	}
 	if err := m.Check(t.Context()); err == nil || !strings.Contains(err.Error(), "synthetic contact publish failure") {
 		t.Fatalf("unexpected check result: %v", err)
 	}
-	assertProject(f.home, 0)
-	assertProject(f.other, 1)
+	assertProject(f.home, 0, 1)
+	assertProject(f.other, 1, 1)
 	if _, err := f.store.DB().Exec("DROP TRIGGER synthetic_contact_failure"); err != nil {
 		t.Fatal(err)
 	}
@@ -222,8 +222,8 @@ func TestWatchedBranchContactFailureIsolatedByProject(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	assertProject(f.home, 1)
-	assertProject(f.other, 1)
+	assertProject(f.home, 1, 1)
+	assertProject(f.other, 1, 1)
 }
 
 // The second watch serves a different own-push run, but lives in the same
@@ -265,29 +265,29 @@ func TestWatchedBranchesIsolateSameProjectContactFailure(t *testing.T) {
 	if err := m.Check(t.Context()); err == nil || !strings.Contains(err.Error(), "synthetic branch refusal") {
 		t.Fatalf("unexpected check: %v", err)
 	}
-	count := func(b string, want int) {
+	count := func(b string, want, wantIssue int) {
 		t.Helper()
 		var n int
 		if err := f.store.DB().QueryRow(`SELECT COUNT(*) FROM metadata WHERE key='instance_health:branch_ci:'||?||' '||?`, f.home, b).Scan(&n); err != nil || n != want {
 			t.Fatalf("branch %s state=%d want %d err=%v", b, n, want, err)
 		}
-		if err := f.store.DB().QueryRow(`SELECT COUNT(*) FROM instance_health_issues WHERE kind='branch_ci_failed' AND state='open' AND subject=?||' '||?`, f.home, b).Scan(&n); err != nil || n != want {
-			t.Fatalf("branch %s issues=%d want %d err=%v", b, n, want, err)
+		if err := f.store.DB().QueryRow(`SELECT COUNT(*) FROM instance_health_issues WHERE kind='branch_ci_failed' AND state='open' AND subject=?||' '||?`, f.home, b).Scan(&n); err != nil || n != wantIssue {
+			t.Fatalf("branch %s issues=%d want %d err=%v", b, n, wantIssue, err)
 		}
 		if err := f.store.DB().QueryRow(`SELECT COUNT(*) FROM inbox_messages WHERE project_id=? AND body LIKE 'Branch '||?||' is red%'`, f.home, b).Scan(&n); err != nil || n != want {
 			t.Fatalf("branch %s notices=%d want %d err=%v", b, n, want, err)
 		}
 	}
-	count("develop", 0)
-	count("main", 1)
+	count("develop", 0, 1)
+	count("main", 1, 1)
 	if _, err := f.store.DB().Exec("DROP TRIGGER synthetic_branch_refusal"); err != nil {
 		t.Fatal(err)
 	}
 	if err := m.Check(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	count("develop", 1)
-	count("main", 1)
+	count("develop", 1, 1)
+	count("main", 1, 1)
 }
 
 func TestWatchedBranchOpeningReachesContactBeforeRosterReload(t *testing.T) {
