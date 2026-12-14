@@ -2615,10 +2615,7 @@ func retainedReviewInventoryError(ctx context.Context, err error) error {
 	}
 	var sqliteError interface{ Code() int }
 	if errors.As(err, &sqliteError) && sqliteError.Code()&255 == sqlite3.SQLITE_FULL {
-		return &schemaInventoryReadFailure{
-			classification: core.Fail("backup_unavailable", "SQLite ran out of writable storage while checking retained review history.", 500),
-			cause:          err,
-		}
+		return core.Fail("backup_unavailable", "SQLite ran out of writable storage while checking retained review history.", 500)
 	}
 	if inbox.IsSnapshotReadUnavailable(err) ||
 		errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) ||
@@ -2838,17 +2835,14 @@ func validateTriggers(ctx context.Context, db sqlReader, comparisonVersion, rout
  FROM sqlite_schema WHERE type='trigger' AND (NOT ? OR tbl_name IN (SELECT value FROM json_each(?))
  OR name IN (SELECT value FROM json_each(?))) LIMIT ?`, serving, inventoryNames(tables), inventoryNames(expected), len(expected)+1)
 	if err != nil {
-		return classifySchemaInventoryRead(ctx, err)
+		return invalid()
 	}
 	defer rows.Close()
 	count := 0
 	for rows.Next() {
 		var name, table string
 		var definition sql.NullString
-		if err := rows.Scan(&name, &table, &definition); err != nil {
-			return classifySchemaInventoryRead(ctx, err)
-		}
-		if !definition.Valid {
+		if rows.Scan(&name, &table, &definition) != nil || !definition.Valid {
 			return invalid()
 		}
 		want, known := expected[name]
@@ -2864,10 +2858,7 @@ func validateTriggers(ctx context.Context, db sqlReader, comparisonVersion, rout
 		}
 		count++
 	}
-	if err := rows.Err(); err != nil {
-		return classifySchemaInventoryRead(ctx, err)
-	}
-	if count != len(expected) {
+	if rows.Err() != nil || count != len(expected) {
 		return invalid()
 	}
 	return nil
