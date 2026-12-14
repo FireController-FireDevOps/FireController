@@ -263,9 +263,25 @@ func TestHostedReplyWaitIgnoresReplyAfterNewerCommand(t *testing.T) {
 		CreatedAt: query.CreatedAt.Add(time.Second), UpdatedAt: query.CreatedAt.Add(time.Second)}
 	at := query.CreatedAt.Add(2 * time.Second)
 	reply := reviewprovider.IssueComment{ID: 101, Body: f.provider.reply, Author: f.provider.bot, CreatedAt: at, UpdatedAt: at}
-	f.provider.comments = append(f.provider.comments, command, reply)
 	makeReplyCheckDue(t, f, op.ID)
-	f.hosted.checkReplyWaits(t.Context())
+	checks, err := f.engine.DueHostedReplyChecks(t.Context(), f.hosted.capability.ID)
+	if err != nil || len(checks) != 1 || checks[0].OperationID != op.ID {
+		t.Fatalf("expected the original due wait: checks=%d error=%v", len(checks), err)
+	}
+	check := checks[0]
+	observedAt := at.Add(time.Second)
+	initial := reviewexec.HostedReplyObservation{CurrentHeadSHA: check.HeadSHA, Open: true}
+	control, err := attributeHostedReply(initial, check.Query, []reviewprovider.IssueComment{query, reply}, observedAt)
+	if err != nil || !control.Replied {
+		t.Fatalf("same query and reply without competing command did not attribute: %+v error=%v", control, err)
+	}
+	blocked, err := attributeHostedReply(initial, check.Query, []reviewprovider.IssueComment{query, command, reply}, observedAt)
+	if err != nil || blocked.Replied {
+		t.Fatalf("competing command did not block attribution: %+v error=%v", blocked, err)
+	}
+	if _, err := f.engine.RecordHostedReplyCheck(t.Context(), check, blocked); err != nil {
+		t.Fatal(err)
+	}
 	if state, checks, replacement, _ := replyWaitRow(t, f, op.ID); state != "waiting" || checks != 1 || replacement != "" {
 		t.Fatal("unattributable reply drove the wait", state, checks, replacement)
 	}
