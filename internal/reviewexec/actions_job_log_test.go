@@ -64,7 +64,7 @@ func TestProjectActionsJobLogFitsEncodedPageAtWholeLineBoundary(t *testing.T) {
 
 func TestProjectActionsJobLogSeparatesScannedAndExactTotals(t *testing.T) {
 	request := &actionsDiagnosticRequest{jobID: 9, offset: 0}
-	facts := reviewprovider.ActionsJobLog{JobID: 9, TotalBytes: -1, TotalLines: 2, ScannedBytes: 20, NextOffset: 20,
+	facts := reviewprovider.ActionsJobLog{JobID: 9, TotalBytes: -1, TotalLines: 2, ScannedBytes: 20, NextOffset: 20, ResumeOffset: -1,
 		Page: []reviewprovider.ActionsJobLogLine{{Offset: 0, Text: "alpha"}, {Offset: 10, Text: "beta"}}}
 	for _, tc := range []struct {
 		total                        int64
@@ -88,5 +88,15 @@ func TestProjectActionsJobLogSeparatesScannedAndExactTotals(t *testing.T) {
 			string(wire["scanned_lines"]) != "2" || (got.NextOffset != nil) != (facts.NextOffset >= 0) || got.Page == nil {
 			t.Fatalf("total=%d result=%s err=%v", tc.total, b, err)
 		}
+	}
+}
+
+func TestProjectActionsJobLogDoesNotTreatContinuationAsComplete(t *testing.T) {
+	request := &actionsDiagnosticRequest{jobID: 9, offset: -1}
+	facts := reviewprovider.ActionsJobLog{JobID: 9, TotalBytes: 20, ScannedBytes: 20, TotalLines: 2, NextOffset: -1, ResumeOffset: 20}
+	got, err := projectActionsJobLog(request, facts)
+	if err != nil || got.TotalBytes == nil || *got.TotalBytes != 20 || got.TotalLines != nil ||
+		got.ScannedLines != 2 || got.ResumeOffset == nil || *got.ResumeOffset != 20 {
+		t.Fatalf("got=%+v err=%v", got, err)
 	}
 }

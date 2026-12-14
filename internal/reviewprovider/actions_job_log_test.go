@@ -694,3 +694,31 @@ func TestReadActionsJobLogUnknownLengthVerifiedEOFEstablishesSize(t *testing.T) 
 		}
 	}
 }
+
+func TestReadActionsJobLogInterruptedRangeIgnoredResumeRetainsSizeEvidence(t *testing.T) {
+	const prefix = "first line\nsecond line\n"
+	for _, tc := range []struct {
+		name      string
+		wantTotal int64
+	}{
+		{"advertised", 1000},
+		{"unknown", -1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				if tc.wantTotal >= 0 {
+					w.Header().Set("Content-Length", fmt.Sprint(tc.wantTotal))
+				}
+				fmt.Fprint(w, prefix+"partial")
+				w.(http.Flusher).Flush()
+				panic(http.ErrAbortHandler)
+			}))
+			defer server.Close()
+			got, err := readJobLogExcerptFrom(t.Context(), mustURL(t, server.URL), 0)
+			if err != nil || got.TotalBytes != tc.wantTotal || got.TotalLines != 2 ||
+				got.ResumeOffset != int64(len(prefix)) || got.ScannedBytes != int64(len(prefix)) {
+				t.Fatalf("got=%+v err=%v", got, err)
+			}
+		})
+	}
+}

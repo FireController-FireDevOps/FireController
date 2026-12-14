@@ -71,7 +71,7 @@ func projectActionsJobLog(request *actionsDiagnosticRequest, facts reviewprovide
 	out := ActionsJobLog{ProjectID: b.project, Repository: b.repository, RepositoryID: b.repositoryID, ObservedAt: time.Now().UTC().Format(time.RFC3339Nano), JobID: facts.JobID, ScannedLines: facts.TotalLines, Truncated: facts.Truncated, FailureLines: facts.Failures, MoreFailures: facts.MoreMarks, ScannedBytes: facts.ScannedBytes}
 	if facts.TotalBytes >= 0 {
 		out.TotalBytes = &facts.TotalBytes
-		if !facts.Truncated && facts.ScannedBytes == facts.TotalBytes {
+		if !facts.Truncated && facts.ResumeOffset < 0 && facts.NextOffset < 0 && facts.ScannedBytes == facts.TotalBytes {
 			out.TotalLines = &facts.TotalLines
 		}
 	}
