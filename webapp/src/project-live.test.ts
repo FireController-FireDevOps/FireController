@@ -223,8 +223,8 @@ it.each([
     const mapPage = refreshProjectMetadata(f.client, key, page([{ event_type: 'map.entry_updated', resource_id: 'entry_one' }]), signal);
     if (terminal) {
       await expect(mapPage).rejects.toBe(failure);
-      expect(mapEntry.reads()).toBe(0);
-      expect(workstream.reads()).toBe(0);
+      expect(mapEntry.reads()).toBe(1);
+      expect(workstream.reads()).toBe(1);
     } else {
       await expect(mapPage).resolves.toBeUndefined();
       expect(mapEntry.reads()).toBe(1);
@@ -261,7 +261,7 @@ it.each(['route left without data', 'route left with cache', 'owning project abo
     if (!cold) f.client.setQueryData(queryKey, 'previous editorial');
     let reads = 0;
     const editorial = new QueryObserver(f.client, { queryKey, queryFn: ({ signal }) => {
-      activeSignal = AbortSignal.any([signal, owning.signal]);
+      activeSignal = signal;
       if (++reads === (cold ? 2 : 1)) markStarted();
       return new Promise((_resolve, reject) => {
         activeSignal!.addEventListener('abort', () => reject(failure), { once: true });
@@ -289,9 +289,9 @@ it.each(['route left without data', 'route left with cache', 'owning project abo
       } else {
         const result = await settled;
         expect(result.completed).toBe(false);
-        if ('error' in result && mode === 'owning project aborted') expect(result.error).toBe(failure);
-        expect(mapEntry.reads()).toBe(0);
-        expect(workstream.reads()).toBe(0);
+        if ('error' in result && mode === 'owning project aborted') expect(result.error).toMatchObject({ code: 'cancelled' });
+        expect(mapEntry.reads()).toBe(1);
+        expect(workstream.reads()).toBe(1);
       }
     } finally { unsubscribe(); f.close(); }
   },

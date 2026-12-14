@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { InfiniteQueryObserver, QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { InfiniteQueryObserver, QueryClient, QueryClientProvider, QueryObserver } from '@tanstack/react-query';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { MemoryRouter } from 'react-router';
 import { JobWorkstreamPanel, MapEntryContent, MapSummaryRows, MapHistoryRows, MapRevisionContent, ProjectMap, projectEditorialQueryOptions, WorkstreamReferenceContent } from './project-map';
@@ -73,7 +73,7 @@ describe('read-only project map components', () => {
   });
 });
 
-it('waits for the Project map event refresh before loading more from the refreshed cursor', async () => {
+it('bounds an event refresh to page one before loading more from its refreshed cursor', async () => {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const controller = new AbortController();
   const key = ['workspace', 'project_one'];
@@ -81,13 +81,15 @@ it('waits for the Project map event refresh before loading more from the refresh
   const page = (id: string, title: string, cursor?: string): Page<ProjectMapEntry> => ({
     items: [{ ...entry, id, title, kind: 'section', description: '' }], has_more: Boolean(cursor), ...(cursor ? { cursor } : {}),
   });
-  const stale = [page('first', 'Old first', 'old-second'), page('second', 'Old second', 'old-third')];
-  client.setQueryData(queryKey, { pages: stale, pageParams: [undefined, 'old-second'] });
+  const stale = Array.from({ length: 12 }, (_, i) => page(i ? `entry-${i}` : 'first', `Old section ${i}`, `old-${i + 1}`));
+  client.setQueryData(queryKey, { pages: stale, pageParams: [undefined, ...stale.slice(0, -1).map(item => item.cursor)] });
   let first!: (value: Page<ProjectMapEntry>) => void;
   const firstPage = new Promise<Page<ProjectMapEntry>>(resolve => { first = resolve; });
+  let second!: (value: Page<ProjectMapEntry>) => void;
+  const heldSecondPage = new Promise<Page<ProjectMapEntry>>(resolve => { second = resolve; });
   const projectMapEditorial = vi.fn(({ cursor }: { cursor?: string }) => {
     if (!cursor) return firstPage;
-    if (cursor === 'new-second') return Promise.resolve(page('second', 'Fresh second', 'new-third'));
+    if (cursor === 'new-second') return heldSecondPage;
     if (cursor === 'new-third') return Promise.resolve(page('third', 'Third section'));
     throw new Error('pagination used a stale cursor');
   });
@@ -105,6 +107,10 @@ it('waits for the Project map event refresh before loading more from the refresh
     getNextPageParam: result => result.has_more ? result.cursor : undefined,
   });
   const unsubscribe = observer.subscribe(() => {});
+  const peer = vi.fn(async () => 'Current workstream');
+  const workstreamKey = [...key, 'job-workstream', 'job_one'];
+  client.setQueryData(workstreamKey, 'Prior workstream');
+  const stopPeer = new QueryObserver(client, { queryKey: workstreamKey, queryFn: peer, staleTime: Infinity }).subscribe(() => {});
   const disabled = /<button[^>]+disabled=""[^>]*>Load more Project content<\/button>/u;
   try {
     expect(render()).toContain('Load more Project content');
@@ -115,17 +121,26 @@ it('waits for the Project map event refresh before loading more from the refresh
     }, controller.signal);
     await vi.waitFor(() => expect(projectMapEditorial).toHaveBeenCalledTimes(1));
     expect(render()).toMatch(disabled);
+    expect(peer).toHaveBeenCalledTimes(1);
+    expect(client.getQueryData(workstreamKey)).toBe('Current workstream');
     first(page('first', 'Fresh first', 'new-second'));
-    await refresh;
+    await refresh; // The potential second read is still held below.
+    expect(projectMapEditorial).toHaveBeenCalledTimes(1);
     const current = render();
     expect(current).toContain('Fresh first');
-    expect(current).toContain('Fresh second');
-    expect(current).not.toContain('Old first');
+    expect(current).not.toContain('Old section');
     expect(current).not.toMatch(disabled);
+    const next = observer.fetchNextPage({ cancelRefetch: false });
+    await vi.waitFor(() => expect(projectMapEditorial).toHaveBeenCalledTimes(2));
+    second(page('second', 'Fresh second', 'new-third'));
+    await next;
+    expect(render()).toContain('Fresh second');
     await observer.fetchNextPage({ cancelRefetch: false });
     expect(render()).toContain('Third section');
     expect(projectMapEditorial.mock.calls.map(([options]) => options.cursor)).toEqual([undefined, 'new-second', 'new-third']);
   } finally {
+    second(page('second', 'Fresh second', 'new-third'));
+    stopPeer();
     unsubscribe();
     client.clear();
   }
@@ -265,8 +280,11 @@ it('labels retained editorial content as stale until an independent retry succee
   const session = { api: { projectMapEditorial }, controller: new AbortController() } as unknown as Session;
   const options = projectEditorialQueryOptions(session, key);
   client.setQueryData(options.queryKey, {
-    pages: [{ items: [{ ...entry, title: 'Previously loaded section' }], has_more: true, cursor: 'old-more' }],
-    pageParams: [undefined],
+    pages: [
+      { items: [{ ...entry, title: 'Previously loaded section' }], has_more: true, cursor: 'old-second' },
+      { items: [{ ...entry, id: 'old_second', title: 'Previously loaded continuation' }], has_more: true, cursor: 'old-more' },
+    ],
+    pageParams: [undefined, 'old-second'],
   });
   const observer = new InfiniteQueryObserver(client, options);
   const unsubscribe = observer.subscribe(() => {});
@@ -282,6 +300,7 @@ it('labels retained editorial content as stale until an independent retry succee
     }, session.controller.signal);
     const stale = render();
     expect(stale).toContain('Previously loaded section');
+    expect(stale).toContain('Previously loaded continuation');
     expect(stale).toContain('Showing previously loaded Project content.');
     expect(stale).toMatch(/Retry Project refresh|Refreshing Project content/u);
     expect(stale).not.toContain('Load more Project content');
@@ -292,6 +311,7 @@ it('labels retained editorial content as stale until an independent retry succee
     const fresh = render();
     expect(fresh).toContain('Current Project section');
     expect(fresh).not.toContain('Previously loaded section');
+    expect(fresh).not.toContain('Previously loaded continuation');
     expect(fresh).not.toContain('Showing previously loaded Project content.');
     expect(projectMapEditorial).toHaveBeenCalledTimes(2);
   } finally { unsubscribe(); client.clear(); }

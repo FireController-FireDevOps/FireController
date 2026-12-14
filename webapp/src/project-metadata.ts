@@ -54,6 +54,38 @@ function isViewCancellation(error: unknown): boolean {
   return isCancelledError(error) || (error instanceof ApiError && error.code === 'cancelled');
 }
 
+async function refreshEditorialFirstPage(client: QueryClient, queryKey: QueryKey, signal: AbortSignal): Promise<void> {
+  const exact = { queryKey, exact: true } as const;
+  await client.cancelQueries({ ...exact, type: 'active' });
+  if (signal.aborted) return;
+  await client.invalidateQueries({ ...exact, refetchType: 'none' });
+  if (signal.aborted) return;
+  const query = client.getQueryCache().find(exact);
+  if (!query?.isActive()) return;
+  const abort = () => { void query.cancel({ revert: true }); };
+  signal.addEventListener('abort', abort, { once: true });
+  try {
+    // Use the active observer's validated query function, page handling and
+    // identity. An editorial cursor is live: after a map event the first
+    // verified page starts a new chain rather than replaying loaded pages.
+    const options = { ...query.options, pages: 1, retry: false, networkMode: 'always' as const };
+    await query.fetch(options, { cancelRefetch: true });
+    // With cached data, TanStack can resolve a cancellation by reverting it.
+    if (signal.aborted) throw new ApiError('cancelled', 'The Project refresh was cancelled.');
+  } catch (error) {
+    if (isViewCancellation(error)) {
+      // Route unmount is independent of the owning metadata lifetime.
+      if (signal.aborted || query.isActive()) throw error;
+    } else if (error instanceof ApiError && (terminalBrowserSession(error) || error.code === 'invalid_binding')) {
+      throw error;
+    }
+    // A failed read leaves prior pages invalidated and the error available
+    // for the Project view's stale indicator and independent retry.
+  } finally {
+    signal.removeEventListener('abort', abort);
+  }
+}
+
 // An inbox selection can cancel the old query scope without cancelling project
 // metadata. Require the same batch to reach the new scope before advancing.
 export async function refreshMetadataView(client: QueryClient, current: () => MetadataView, page: ProjectMetadataPage | undefined, signal: AbortSignal): Promise<void> {
@@ -149,8 +181,10 @@ export async function refreshProjectMetadata(client: QueryClient, key: QueryKey,
   const selected = [...prefixes.values()].filter(prefix => ![...prefixes.values()].some(other => other.length < prefix.length && other.every((part, index) => part === prefix[index])));
   const firstWorkerKey = workers && [...workerPrefix, workers.orderKey, ''];
   let refreshFirstWorkerPage = false;
+  const editorial = selected.find(prefix => prefix[key.length] === 'map-editorial');
   for (const prefix of selected) {
     if (interrupted()) return;
+    if (prefix === editorial) continue;
     let failures: EventQueryFailure[] = [];
     try {
       const workerFirst = firstWorkerKey && prefix[key.length] === 'workers' ? firstWorkerKey : undefined;
@@ -169,18 +203,6 @@ export async function refreshProjectMetadata(client: QueryClient, key: QueryKey,
         await refreshEventQueries(client, prefix, viewLifetime, workerFirst !== undefined, found => { failures = found; });
       }
     } catch (error) {
-      // Editorial content is one independently recoverable read. Keep its
-      // query invalidated and let the view report/retry the failure without
-      // blocking the project cursor or healthy dependent views.
-      if (prefix[key.length] === 'map-editorial' && !interrupted() && failures.length > 0 &&
-          failures.every(({ queryKey, error }) => {
-            if (isViewCancellation(error)) {
-              // Leaving Project can cancel the last observer without ending
-              // the owning metadata watch. An inactive view owes no read.
-              return !client.getQueryCache().find({ queryKey, exact: true })?.isActive();
-            }
-            return !(error instanceof ApiError && (terminalBrowserSession(error) || error.code === 'invalid_binding'));
-          })) continue;
       // Cache entries can disappear when the selected worker changes; only
       // classify reads that actually failed in this batch, not cached errors.
       const workerContinuation = (queryKey: QueryKey) =>
@@ -214,13 +236,11 @@ export async function refreshProjectMetadata(client: QueryClient, key: QueryKey,
     const exact = { queryKey: firstWorkerKey, exact: true };
     const needed = () => !!client.getQueryCache().find(exact)?.isActive() ||
       !!(replaceWorkers && oldWorkerPages && client.getQueryCache().findAll(oldWorkerPages).length);
+    let workerRefreshed = false;
     for (let attempt = 0; attempt < 2; attempt++) {
       await client.cancelQueries(exact);
       if (interrupted()) return;
-      if (!needed()) {
-        await client.invalidateQueries({ ...exact, refetchType: 'none' });
-        return;
-      }
+      if (!needed()) break;
       const verified: { signal?: AbortSignal } = {};
       try {
         await client.fetchQuery({
@@ -237,18 +257,25 @@ export async function refreshProjectMetadata(client: QueryClient, key: QueryKey,
           retry: false,
         });
         // A cancelled query can resolve with reverted cached data.
-        if (verified.signal && !verified.signal.aborted) return;
+        if (verified.signal && !verified.signal.aborted) {
+          workerRefreshed = true;
+          break;
+        }
       } catch (error) {
         if (isWorkerPresentationConflict(error)) throw new WorkerOrderRefreshMismatch(error);
         if (!isCancelledError(error) || interrupted()) throw error;
       }
     }
-    await client.invalidateQueries({ ...exact, refetchType: 'none' });
-    if (interrupted() || !needed()) return;
-    if (page !== undefined) throw new ApiError('stream_disconnected', 'The worker page refresh was interrupted.');
-    throw new ApiError('cancelled', 'The worker page refresh was interrupted.');
+    if (!workerRefreshed) {
+      await client.invalidateQueries({ ...exact, refetchType: 'none' });
+      if (!interrupted() && needed()) {
+        if (page !== undefined) throw new ApiError('stream_disconnected', 'The worker page refresh was interrupted.');
+        throw new ApiError('cancelled', 'The worker page refresh was interrupted.');
+      }
+    }
   } else if (firstWorkerKey && presentationFrame && !interrupted()) {
     // An order without a prefetched first page must not reuse an old cache entry.
     await client.invalidateQueries({ queryKey: firstWorkerKey, exact: true, refetchType: 'none' });
   }
+  if (editorial && !interrupted()) await refreshEditorialFirstPage(client, editorial, viewLifetime);
 }
