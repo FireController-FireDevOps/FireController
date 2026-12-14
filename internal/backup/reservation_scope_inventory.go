@@ -3,9 +3,12 @@ package backup
 import (
 	"context"
 	"database/sql"
+	"database/sql/driver"
 	"errors"
 	"strings"
 	"time"
+
+	"github.com/benhook1013/FireController/internal/inbox"
 )
 
 // A schema reader's original error is available to trusted callers through
@@ -27,7 +30,9 @@ func classifySchemaInventoryRead(ctx context.Context, cause error) error {
 		if !errors.Is(cause, ctx.Err()) {
 			cause = errors.Join(cause, ctx.Err())
 		}
-	} else if errors.Is(cause, context.Canceled) || errors.Is(cause, context.DeadlineExceeded) {
+	} else if errors.Is(cause, context.Canceled) || errors.Is(cause, context.DeadlineExceeded) ||
+		errors.Is(cause, sql.ErrTxDone) || errors.Is(cause, sql.ErrConnDone) || errors.Is(cause, driver.ErrBadConn) ||
+		inbox.IsSnapshotReadUnavailable(cause) {
 		classification = unavailable()
 	}
 	return &schemaInventoryReadFailure{classification: classification, cause: cause}

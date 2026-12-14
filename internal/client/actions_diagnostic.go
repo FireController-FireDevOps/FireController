@@ -11,6 +11,12 @@ import (
 
 const ActionsDiagnosticBudget = 25 * time.Second
 
+// ActionsDiagnosticCommandBudget includes one identity bootstrap and one
+// diagnostic read. Their individual limits and earlier caller deadlines apply.
+func ActionsDiagnosticCommandBudget() time.Duration {
+	return bootstrapTimeout + ActionsDiagnosticBudget
+}
+
 type ActionsDiagnosticOptions struct {
 	AgeHours int `json:"age_hours,omitempty"`
 	Limit    int `json:"limit,omitempty"`

@@ -73,6 +73,65 @@ type cliExhaustionEnvelope struct {
 	Record  reviewexec.CLIExhaustionRecovery `json:"record"`
 }
 
+// The installed v7 writer used this field order in CLI preparation receipts.
+// In particular, the intent was captured before the wait, and request flags
+// followed the head. The archived digest covers the original JSON bytes.
+type installedV7ExhaustionOperation struct {
+	Intent                *reviewexec.IntentProgress       `json:"intent,omitempty"`
+	Wait                  *reviewexec.OperationWait        `json:"wait,omitempty"`
+	SourceRefusal         *reviewexec.SourceRefusal        `json:"source_refusal,omitempty"`
+	Allowance             *reviewexec.AllowanceObservation `json:"allowance,omitempty"`
+	ID                    string                           `json:"id"`
+	ProjectID             string                           `json:"project_id"`
+	ActorID               string                           `json:"actor_id"`
+	WorkerID              string                           `json:"worker_id"`
+	ConfigurationRevision int64                            `json:"configuration_revision"`
+	PolicyRevision        int64                            `json:"policy_revision"`
+	CapabilityFingerprint string                           `json:"capability_fingerprint"`
+	PullNumber            int64                            `json:"pull_number"`
+	Channel               string                           `json:"channel"`
+	HeadSHA               string                           `json:"head_sha"`
+	AllowOutOfOrder       bool                             `json:"allow_out_of_order,omitempty"`
+	OverrideFileLimit     bool                             `json:"override_file_limit,omitempty"`
+	State                 string                           `json:"state"`
+	Revision              int64                            `json:"revision"`
+	Reason                string                           `json:"reason"`
+	AttemptID             string                           `json:"attempt_id"`
+	CreatedAt             string                           `json:"created_at"`
+	UpdatedAt             string                           `json:"updated_at"`
+}
+
+func matchesInstalledV7ExhaustionEnvelope(data []byte) bool {
+	var e struct {
+		Version int    `json:"version"`
+		Bytes   int    `json:"bytes"`
+		SHA256  string `json:"sha256"`
+		Record  struct {
+			Operation   installedV7ExhaustionOperation     `json:"operation"`
+			Attempt     reviewexec.Attempt                 `json:"attempt"`
+			Observation reviewexec.CLIAllowanceObservation `json:"observation"`
+		} `json:"record"`
+	}
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.DisallowUnknownFields()
+	if decoder.Decode(&e) != nil || e.Version != 1 {
+		return false
+	}
+	if wait := e.Record.Operation.Wait; wait != nil && wait.QueueAheadPullNumber != 0 {
+		return false
+	}
+	payload, err := json.Marshal(e.Record)
+	if err != nil || len(payload) != e.Bytes {
+		return false
+	}
+	sum := sha256.Sum256(payload)
+	if hex.EncodeToString(sum[:]) != e.SHA256 {
+		return false
+	}
+	canonical, err := json.Marshal(e)
+	return err == nil && bytes.Equal(data, canonical)
+}
+
 func exhaustionEnvelope(r reviewexec.CLIExhaustionRecovery) ([]byte, error) {
 	if err := reviewexec.ValidateCLIExhaustionRecovery(r); err != nil {
 		return nil, err
@@ -100,7 +159,7 @@ func DecodeCLIExhaustionArtifact(attemptID string, data []byte) (reviewexec.CLIE
 		return e.Record, captureError("validation_failed")
 	}
 	canonical, err := exhaustionEnvelope(e.Record)
-	if err != nil || !bytes.Equal(data, canonical) {
+	if err != nil || !bytes.Equal(data, canonical) && !matchesInstalledV7ExhaustionEnvelope(data) {
 		return e.Record, captureError("validation_failed")
 	}
 	return e.Record, nil

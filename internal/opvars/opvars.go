@@ -214,6 +214,8 @@ func current(ctx context.Context, tx *sql.Tx, project, key string, setOnly bool)
 	if key != "" {
 		q += ` AND h.key=?`
 		args = append(args, key)
+	} else {
+		q += ` AND h.key NOT GLOB 'settings.:*'`
 	}
 	if setOnly {
 		q += ` AND h.value IS NOT NULL`

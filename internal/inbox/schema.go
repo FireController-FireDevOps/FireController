@@ -137,7 +137,7 @@ func ValidateCurrentPhysicalSchema(ctx context.Context, q queryer) error {
 		return err
 	}
 	for _, object := range currentInboxSchema {
-		if object.Type == "table" {
+		if object.Type == "table" && object.Name != "inbox_contact_notices" {
 			continue
 		}
 		if err := validateInboxSchemaObject(ctx, q, object); err != nil {
@@ -450,6 +450,15 @@ const inboxMessageTableSQL = `CREATE TABLE "inbox_messages" (
  reply_to_message_id TEXT,
  body TEXT NOT NULL CHECK(length(CAST(body AS BLOB)) BETWEEN 1 AND 16384),
  created_at TEXT NOT NULL, outbox_state INTEGER NOT NULL DEFAULT 0 CHECK(outbox_state BETWEEN 0 AND 3),
+ kind TEXT NOT NULL DEFAULT 'report',
+ question_state TEXT NOT NULL DEFAULT '',
+ close_reason TEXT NOT NULL DEFAULT '' CHECK(
+  (kind='report' AND question_state='' AND close_reason='') OR
+  (kind='question' AND origin_kind='worker' AND (
+   (question_state IN ('open','answered') AND close_reason='') OR
+   (question_state='closed' AND length(CAST(close_reason AS BLOB)) BETWEEN 1 AND 512 AND trim(close_reason)<>'')
+  ))
+ ),
  UNIQUE(project_id,id),
  FOREIGN KEY(project_id,conversation_id) REFERENCES inbox_conversations(project_id,id),
  FOREIGN KEY(project_id,sender_worker_id) REFERENCES workers(project_id,id),

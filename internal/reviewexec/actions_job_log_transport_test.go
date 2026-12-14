@@ -23,7 +23,7 @@ type jobLogTransportReader struct {
 
 func (r *jobLogTransportReader) ReadActionsJobLog(_ context.Context, repo string, repoID, job, offset, scanFrom int64) (reviewprovider.ActionsJobLog, error) {
 	r.calls.Add(1)
-	if repoID != 801 || repo != "owner/repo" || job != 51 || scanFrom != -1 {
+	if repoID != 801 || repo != "owner/repo" || job != 51 || scanFrom != -1 && scanFrom != 0 {
 		return reviewprovider.ActionsJobLog{}, context.Canceled
 	}
 	answer := reviewprovider.ActionsJobLog{JobID: job, TotalBytes: 48, NextOffset: -1, ResumeOffset: -1}
@@ -58,5 +58,35 @@ func TestActionsJobLogCLIAndMCPPagedReadAndAnonymousDenial(t *testing.T) {
 	m.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/v1/projects/"+attemptProject+"/reviews/actions-job-log/observe", strings.NewReader(`{"job_id":51}`)))
 	if w.Code != http.StatusUnauthorized || reader.calls.Load() != 2 {
 		t.Fatal(w.Code, reader.calls.Load())
+	}
+}
+
+func TestActionsJobLogHTTPRequiresNonNullSelectors(t *testing.T) {
+	f, _, base := diagnosticSetup(t)
+	reader := &jobLogTransportReader{actionsDiagnosticTestReader: base}
+	actionsTransportHarness(t, f, reader)
+	mux := http.NewServeMux()
+	f.e.Register(mux)
+	path := "/api/v1/projects/" + attemptProject + "/reviews/actions-job-log/observe"
+	for _, tc := range []struct {
+		body       string
+		wantStatus int
+		wantCalls  int64
+		wantText   string
+	}{
+		{`{"job_id":51,"offset":null}`, http.StatusBadRequest, 0, "validation_failed"},
+		{`{"job_id":51,"scan_from":null}`, http.StatusBadRequest, 0, "validation_failed"},
+		{`{"job_id":51,"offset":0,"scan_from":0}`, http.StatusBadRequest, 0, "validation_failed"},
+		{`{"job_id":51}`, http.StatusOK, 1, "ordinary last line"},
+		{`{"job_id":51,"offset":0}`, http.StatusOK, 2, "ordinary output"},
+		{`{"job_id":51,"scan_from":0}`, http.StatusOK, 3, "ordinary last line"},
+	} {
+		request := httptest.NewRequest(http.MethodPost, path, strings.NewReader(tc.body))
+		request.Header.Set("Authorization", "Bearer "+f.reader)
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, request)
+		if w.Code != tc.wantStatus || !strings.Contains(w.Body.String(), tc.wantText) || reader.calls.Load() != tc.wantCalls {
+			t.Fatalf("%s: got status=%d body=%s provider calls=%d", tc.body, w.Code, w.Body, reader.calls.Load())
+		}
 	}
 }

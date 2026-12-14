@@ -1,7 +1,7 @@
 name: Base change
 
-# Rerun CI only when a pull request's base branch changes. Title and body edits
-# skip the job before any runner starts, so they never touch required checks.
+# Report when a base retarget needs a fresh PR CI event. Title and body edits
+# still skip the job before any runner starts.
 on:
   pull_request:
     types: [edited]
@@ -10,10 +10,8 @@ permissions: {}
 
 jobs:
   rerun-ci:
-    # Fork pull_request tokens cannot cancel or rerun Actions runs. Leave those
-    # automation off rather than switching to a privileged event. After a
-    # fork retarget, a maintainer can manually rerun that PR's CI, or the
-    # author can synchronize the branch to trigger ordinary CI.
+    # Keep the same-repository boundary. After a fork retarget, synchronize
+    # the PR head to trigger ordinary CI, rather than rerunning an old check.
     if: github.event.changes.base != null && github.event.pull_request.head.repo.full_name == github.repository
     uses: ./.github/workflows/rerun-ci-on-base-change.yml
     permissions:

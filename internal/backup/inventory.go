@@ -9,9 +9,11 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -376,7 +378,7 @@ var tables = map[string]tableVersion{
 	"coordination_import_batches":  {"coordination_import", 1, "project_id revision source source_sha256 payload_sha256 actor_id worker_id created_at"}, "project_handles": {"project_handles", 1, "project_id handle"},
 	"metadata": {"", 1, "key value"}, "projects": {"", 1, "id name github_repository_id repository"}, "workers": {"", 1, "project_id id name"}, "credentials": {"", 1, "id principal_id token_sha256 is_admin revoked"}, "grants": {"", 1, "credential_id project_id can_read can_write can_manage"}, "receipts": {"", 1, "instance_id principal_id project_id operation target key fingerprint response_json created_at"}, "events": {"", 1, "sequence project_id event_type resource_id revision actor_id payload_json created_at"},
 	"jobs": {"jobs", 1, "project_id id title brief worker_id status revision created_at updated_at"}, "job_history": {"jobs", 1, "project_id job_id revision actor_id state_json created_at"}, "job_checkpoints": {"jobs", 2, "sequence id project_id job_id job_revision actor_id worker_id done next blocker evidence_json created_at"},
-	"inbox_conversations": {"inbox", 1, "project_id id root_message_id"}, "inbox_messages": {"inbox", 1, "sequence project_id id conversation_id sender_worker_id recipient_worker_id reply_to_message_id body created_at origin_kind outbox_state"}, "inbox_recipient_state": {"inbox", 1, "project_id message_id worker_id seen acknowledged revision"},
+	"inbox_conversations": {"inbox", 1, "project_id id root_message_id"}, "inbox_messages": {"inbox", 1, "sequence project_id id conversation_id sender_worker_id recipient_worker_id reply_to_message_id body created_at origin_kind outbox_state kind question_state close_reason"}, "inbox_recipient_state": {"inbox", 1, "project_id message_id worker_id seen acknowledged revision"},
 	"inbox_worker_creation": {"inbox", inbox.WorkerCreationSchemaVersion, "message_sequence sent_sequence"},
 	"inbox_contact_notices": {"inbox", inbox.WorkerCreationSchemaVersion, "project_id message_id kind branch pull_number checks quiet inactive"},
 	"review_snapshots":      {"reviews", 1, "project_id snapshot_id revision repository_id source observed_at recorded_at payload_sha256"}, "review_workspace": {"reviews", 1, "project_id revision snapshot_id"}, "review_pulls": {"reviews", 1, "project_id snapshot_id position number title state head_sha base_ref base_sha ci_state mergeability complete run_count attempt_count recent_runs_json latest_attempts_json"}, "review_runs": {"reviews", 1, "project_id snapshot_id pull_number run_order id source source_run_id channel head_sha reviewer scope outcome attributable complete started_at finished_at found accepted routed finalized fixed coverage_limits_json"}, "review_findings": {"reviews", 1, "project_id snapshot_id pull_number run_id position source_finding_id title detail severity disposition decision_reason actor decided_at fix_sha proof_note resolved_at"}, "review_attempts": {"reviews", 1, "project_id snapshot_id pull_number position source source_attempt_id channel head_sha state started_at finished_at duration_seconds source_run_id trigger_id provider_review_id"}, "review_retired_pulls": {"reviews", 1, "project_id snapshot_id position number reason"},
@@ -662,17 +664,21 @@ func validateJobUpdateIdentity(ctx context.Context, db sqlReader) error {
 	return nil
 }
 
-// ValidateStartupCatalog checks the same physical catalog used by backup
-// inspection before a normal daemon startup opens a listener.
+// ValidateStartupCatalog checks the physical catalog used by the daemon.
+// Backup admission independently checks the entire archive inventory.
 func ValidateStartupCatalog(ctx context.Context, store *core.Store) error {
 	tx, err := store.DB().BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return core.NormalizeStorageError(err)
 	}
 	defer tx.Rollback()
-	if _, err := validateSchema(ctx, tx, false); err != nil {
+	if _, err := validateSchemaMode(ctx, tx, false, false, true); err != nil {
 		if err := ctx.Err(); err != nil {
 			return core.NormalizeStorageError(err)
+		}
+		var failure *core.Error
+		if errors.As(err, &failure) && failure.Code == "backup_unavailable" {
+			return err
 		}
 		return core.Fail("schema_invalid", "The daemon storage catalog does not match the current schema.", 500)
 	}
@@ -682,25 +688,48 @@ func ValidateStartupCatalog(ctx context.Context, store *core.Store) error {
 // ValidateInstalledV7Destination checks the current catalog and critical
 // retained read models before the one installed upgrade commits.
 func ValidateInstalledV7Destination(ctx context.Context, tx *sql.Tx) error {
-	versions, err := validateSchema(ctx, tx, false)
+	versions, err := validateSchema(ctx, tx, true)
 	if err != nil {
+		return err
+	}
+	status, err := readRecoveryStatus(ctx, tx)
+	if err != nil {
+		return err
+	}
+	if status.State == "inactive" {
+		return inactiveRestore()
+	}
+	if err = validateInstalledQueueWindowEpoch(ctx, tx); err != nil {
 		return err
 	}
 	if err = validateAdministrationContent(ctx, tx, versions); err != nil {
 		return err
 	}
+	if err = validateJobsOwnedRows(ctx, tx, versions); err != nil {
+		return err
+	}
+	if versions[opvars.Domain] > 0 {
+		if err := opvars.ValidateSnapshot(ctx, tx); err != nil {
+			return installedSnapshotInventoryError(ctx, err)
+		}
+	}
+	if versions["review_rounds"] > 0 {
+		if err = reviewexec.ValidateRoundSnapshot(ctx, tx); err != nil {
+			return installedSnapshotInventoryError(ctx, err)
+		}
+	}
 	for _, validate := range []func(context.Context, *sql.Tx) error{
 		projectmap.ValidateSnapshot, historycollect.ValidateSnapshot,
 	} {
 		if err = validate(ctx, tx); err != nil {
-			return schemaInventoryError(ctx)
+			return installedSnapshotInventoryError(ctx, err)
 		}
 	}
 	if err = inbox.ValidateSnapshot(ctx, tx); err != nil {
-		return schemaInventoryError(ctx)
+		return inboxSchemaInventoryError(ctx, err, versions["inbox"])
 	}
 	if err = inbox.ValidateAttentionSnapshot(ctx, tx); err != nil {
-		return schemaInventoryError(ctx)
+		return installedSnapshotInventoryError(ctx, err)
 	}
 	for _, validate := range []func(context.Context, sqlReader) error{
 		func(ctx context.Context, db sqlReader) error {
@@ -717,13 +746,50 @@ func ValidateInstalledV7Destination(ctx context.Context, tx *sql.Tx) error {
 		reviews.ValidateReviewTopologyHistory, reviews.ValidateActivityIndex, reviews.ValidateRunOrderBasis,
 	} {
 		if err = validate(ctx, tx); err != nil {
-			return schemaInventoryError(ctx)
+			return retainedReviewInventoryError(ctx, err)
 		}
 	}
 	if versions[reviews.ActiveQueueProjectionDomain] > 0 {
 		if err = reviews.ValidateActiveQueueProjectionImage(ctx, tx, false); err != nil {
-			return schemaInventoryError(ctx)
+			return installedSnapshotInventoryError(ctx, err)
 		}
+	}
+	if err = validateReviewFixedCounts(ctx, tx, versions["reviews"]); err != nil {
+		return err
+	}
+	if versions[reviews.QueueMembershipDomain] > 0 && versions["review_execution"] > 0 {
+		if err = validateExecutionQueueMembershipReferences(ctx, tx); err != nil {
+			return err
+		}
+	}
+	return validateInstalledRetainedReviewProjections(ctx, tx, versions[reviews.CurrentNonworkerFrontDomain] > 0)
+}
+
+// These retained rows are copied across the installed cutover, not rebuilt.
+func validateInstalledRetainedReviewProjections(ctx context.Context, q reviews.HistoryQuery, nonworkerInstalled bool) error {
+	validators := []func(context.Context, reviews.HistoryQuery) error{
+		reviews.ValidateCurrentSummaries, reviews.ValidateExternalHostedFrontiers, reviews.ValidateCurrentRunOrder,
+	}
+	if nonworkerInstalled {
+		validators = append(validators, reviews.ValidateCurrentNonworkerFront)
+	}
+	for _, validate := range validators {
+		if err := validate(ctx, q); err != nil {
+			return retainedReviewInventoryError(ctx, err)
+		}
+	}
+	return nil
+}
+
+func validateInstalledQueueWindowEpoch(ctx context.Context, tx *sql.Tx) error {
+	if err := reviews.ValidateQueueWindowCacheEpoch(ctx, tx); err != nil {
+		var mismatch *core.Error
+		if errors.As(err, &mismatch) && mismatch.Code == "storage_unavailable" {
+			// Reviews reports a successfully read but inconsistent epoch
+			// through its normal retained-history error.
+			return invalid()
+		}
+		return classifySchemaInventoryRead(ctx, err)
 	}
 	return nil
 }
@@ -772,36 +838,44 @@ func validateWritableIndexes(ctx context.Context, db sqlReader, allowDeclaredUni
 }
 
 func validateSchema(ctx context.Context, db sqlReader, allowInactive bool) (map[string]int, error) {
-	return validateSchemaMode(ctx, db, allowInactive, false)
+	return validateSchemaMode(ctx, db, allowInactive, false, false)
 }
 
-func validateSchemaMode(ctx context.Context, db sqlReader, allowInactive, historicalOffline bool) (map[string]int, error) {
+func inventoryNames[T any](objects map[string]T) string {
+	encoded, _ := json.Marshal(slices.Collect(maps.Keys(objects)))
+	return string(encoded)
+}
+
+func validateSchemaMode(ctx context.Context, db sqlReader, allowInactive, historicalOffline, serving bool) (map[string]int, error) {
 	var version int
 	if err := db.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&version); err != nil {
-		return nil, schemaInventoryError(ctx)
+		return nil, classifySchemaInventoryRead(ctx, err)
 	}
 	if version != core.BaseSchemaVersion {
 		return nil, invalid()
 	}
 	if err := core.ValidateWorkerSchemaV6(ctx, db); err != nil {
-		if err := checkContext(ctx); err != nil {
-			return nil, err
-		}
-		return nil, invalid()
+		return nil, validatedSchemaInventoryError(ctx, err)
 	}
 	// Grants and receipts accept SQLite-equivalent identifier casing. The
 	// connector table has its own exact physical check plus trigger checks.
 	tableLimit := len(tables) + 1
 	rows, err := db.QueryContext(ctx, `SELECT CASE WHEN length(CAST(name AS BLOB))<=128 THEN CASE
 	 WHEN name='grants' COLLATE NOCASE THEN 'grants' WHEN name='receipts' COLLATE NOCASE THEN 'receipts' ELSE name END END
-	 FROM sqlite_schema WHERE type='table' AND name NOT LIKE 'sqlite_%' LIMIT ?`, tableLimit+1)
+	 FROM sqlite_schema WHERE type='table' AND name NOT LIKE 'sqlite_%'
+	 AND (NOT ? OR name COLLATE NOCASE IN ('grants','receipts') OR name IN (SELECT value FROM json_each(?))) LIMIT ?`,
+		serving, inventoryNames(tables), tableLimit+1)
 	if err != nil {
-		return nil, schemaInventoryError(ctx)
+		return nil, classifySchemaInventoryRead(ctx, err)
 	}
 	actual := map[string]bool{}
 	for rows.Next() {
 		var name string
-		if rows.Scan(&name) != nil || len(actual) >= tableLimit || actual[name] {
+		if err := rows.Scan(&name); err != nil {
+			rows.Close()
+			return nil, classifySchemaInventoryRead(ctx, err)
+		}
+		if len(actual) >= tableLimit || actual[name] {
 			rows.Close()
 			return nil, invalid()
 		}
@@ -810,21 +884,27 @@ func validateSchemaMode(ctx context.Context, db sqlReader, allowInactive, histor
 	err = rows.Err()
 	rows.Close()
 	if err != nil {
-		return nil, schemaInventoryError(ctx)
+		return nil, classifySchemaInventoryRead(ctx, err)
 	}
 	if !actual["metadata"] {
 		return nil, invalid()
 	}
-	rows, err = db.QueryContext(ctx, `SELECT CASE WHEN length(CAST(key AS BLOB))<=128 THEN key END,CASE WHEN length(CAST(value AS BLOB))<=4096 THEN value END FROM metadata WHERE key LIKE 'schema:%' OR key LIKE 'restore:%' LIMIT 129`)
+	rows, err = db.QueryContext(ctx, `SELECT CASE WHEN length(CAST(key AS BLOB))<=128 THEN key END,CASE WHEN length(CAST(value AS BLOB))<=4096 THEN value END FROM metadata
+	 WHERE key LIKE 'restore:%' OR (key LIKE 'schema:%' AND (NOT ? OR substr(key,8) IN (SELECT value FROM json_each(?)))) LIMIT 129`,
+		serving, inventoryNames(supportedDomains))
 	if err != nil {
-		return nil, invalid()
+		return nil, classifySchemaInventoryRead(ctx, err)
 	}
 	versions := map[string]int{}
 	count := 0
 	for rows.Next() {
 		count++
 		var key, value string
-		if rows.Scan(&key, &value) != nil || count > 128 {
+		if err := rows.Scan(&key, &value); err != nil {
+			rows.Close()
+			return nil, classifySchemaInventoryRead(ctx, err)
+		}
+		if count > 128 {
 			rows.Close()
 			return nil, invalid()
 		}
@@ -844,7 +924,7 @@ func validateSchemaMode(ctx context.Context, db sqlReader, allowInactive, histor
 	err = rows.Err()
 	rows.Close()
 	if err != nil {
-		return nil, invalid()
+		return nil, classifySchemaInventoryRead(ctx, err)
 	}
 	if err := reviewexec.ValidateRetainedReviewCatalog(ctx, db, versions); err != nil {
 		return nil, validatedSchemaInventoryError(ctx, err)
@@ -1273,7 +1353,7 @@ func validateSchemaMode(ctx context.Context, db sqlReader, allowInactive, histor
 	if err = validateJobsOwnedSchema(ctx, db, versions); err != nil {
 		return nil, err
 	}
-	if err = validateTriggers(ctx, db, versions["review_comparison"], versions["review_route_policy"], versions["review_adoption_obligations"], versions["inbox"], versions["project_presentation"], versions[reviews.QueueWindowCacheDomain], connectorDefinitions, versions[jobs.AssignmentProvenanceDomain], versions["review_applicability"], versions["review_evidence"]); err != nil {
+	if err = validateTriggers(ctx, db, versions["review_comparison"], versions["review_route_policy"], versions["review_adoption_obligations"], versions["inbox"], versions["project_presentation"], versions[reviews.QueueWindowCacheDomain], connectorDefinitions, versions[jobs.AssignmentProvenanceDomain], versions["review_applicability"], versions["review_evidence"], serving); err != nil {
 		if contextErr := checkContext(ctx); contextErr != nil {
 			return nil, contextErr
 		}
@@ -1282,7 +1362,12 @@ func validateSchemaMode(ctx context.Context, db sqlReader, allowInactive, histor
 	if err = validateRetentionMetadata(ctx, db, versions["reviews"]); err != nil {
 		return nil, err
 	}
-	if err = validateHistoryViewsForVersion(ctx, db, reviewVersion); err != nil {
+	if serving {
+		err = validateHistoryViewsForScope(ctx, db, reviewVersion, true)
+	} else {
+		err = validateHistoryViewsForVersion(ctx, db, reviewVersion)
+	}
+	if err != nil {
 		return nil, err
 	}
 	hasRetentionIndexes := versions["review_retention_indexes"] > 0
@@ -1653,7 +1738,11 @@ func validateSchemaMode(ctx context.Context, db sqlReader, allowInactive, histor
 			var cid, notnull, pk, hidden int
 			var col, kind string
 			var defaultValue any
-			if columnRows.Scan(&cid, &col, &kind, &notnull, &defaultValue, &pk, &hidden) != nil || hidden != 0 {
+			if e = columnRows.Scan(&cid, &col, &kind, &notnull, &defaultValue, &pk, &hidden); e != nil {
+				columnRows.Close()
+				return nil, tableInventoryReadError(ctx, name, e)
+			}
+			if hidden != 0 {
 				columnRows.Close()
 				return nil, invalid()
 			}
@@ -1716,8 +1805,7 @@ func validateSchemaMode(ctx context.Context, db sqlReader, allowInactive, histor
 			}
 			present[col] = true
 		}
-		e = columnRows.Err()
-		columnRows.Close()
+		e = errors.Join(columnRows.Err(), columnRows.Close())
 		if e != nil {
 			return nil, tableInventoryReadError(ctx, name, e)
 		}
@@ -1781,7 +1869,10 @@ func validateSchemaMode(ctx context.Context, db sqlReader, allowInactive, histor
 		}
 	}
 	status, err := readRecoveryStatus(ctx, db)
-	if err != nil || status.State == "inactive" && !allowInactive {
+	if err != nil {
+		return nil, err
+	}
+	if status.State == "inactive" && !allowInactive {
 		return nil, invalid()
 	}
 	return versions, nil
@@ -1870,22 +1961,30 @@ func validateReviewOperationalProofSnapshot(ctx context.Context, db reviews.Hist
 		}
 		return unavailable()
 	}
-	if version >= reviews.ReviewSizeCompletionSchemaVersion {
-		// Reconcile each retained run revision with its own finding revisions.
-		// The child version key bounds the lookup; observe at most one excess
-		// finding beyond the supported 100 per run.
-		var exact bool
-		err := db.QueryRowContext(ctx, `SELECT NOT EXISTS (
-			SELECT 1 FROM review_run_versions r
-			WHERE typeof(r.fixed)<>'integer' OR r.fixed IS NOT (
-				SELECT CASE WHEN count(*)>100 THEN -1 ELSE COALESCE(sum(is_fixed),0) END
-				FROM (SELECT (f.fix_sha<>'' OR f.operational_proof_json<>'null') AS is_fixed
-					FROM review_finding_versions f WHERE f.project_id=r.project_id
-					AND f.run_id=r.id AND f.run_version_revision=r.version_revision LIMIT 101)
-			))`).Scan(&exact)
-		if err != nil || !exact {
-			return schemaInventoryError(ctx)
-		}
+	return validateReviewFixedCounts(ctx, db, version)
+}
+
+func validateReviewFixedCounts(ctx context.Context, db reviews.HistoryQuery, version int) error {
+	if version < reviews.ReviewSizeCompletionSchemaVersion {
+		return nil
+	}
+	// Reconcile each retained run revision with its own finding revisions.
+	// The child version key bounds the lookup; observe at most one excess
+	// finding beyond the supported 100 per run.
+	var exact bool
+	err := db.QueryRowContext(ctx, `SELECT NOT EXISTS (
+		SELECT 1 FROM review_run_versions r
+		WHERE typeof(r.fixed)<>'integer' OR r.fixed IS NOT (
+			SELECT CASE WHEN count(*)>100 THEN -1 ELSE COALESCE(sum(is_fixed),0) END
+			FROM (SELECT (f.fix_sha<>'' OR f.operational_proof_json<>'null') AS is_fixed
+				FROM review_finding_versions f WHERE f.project_id=r.project_id
+				AND f.run_id=r.id AND f.run_version_revision=r.version_revision LIMIT 101)
+		))`).Scan(&exact)
+	if err != nil {
+		return classifySchemaInventoryRead(ctx, err)
+	}
+	if !exact {
+		return schemaInventoryError(ctx)
 	}
 	return nil
 }
@@ -1905,6 +2004,21 @@ func validateArchivedSnapshot(ctx context.Context, dataDir string, m Manifest, a
 	return validateSnapshotContentMode(ctx, dataDir, m, allowInactive, true)
 }
 
+func validateSnapshotRecoveryHeadroom(ctx context.Context, db sqlReader) error {
+	status, err := readRecoveryStatus(ctx, db)
+	if err != nil {
+		return err
+	}
+	var count int
+	if err := db.QueryRowContext(ctx, `SELECT count(*) FROM restore_history`).Scan(&count); err != nil {
+		return classifySchemaInventoryRead(ctx, err)
+	}
+	if status.State == "coordination_active" && count >= maxRecoveryGenerations {
+		return invalid()
+	}
+	return nil
+}
+
 func validateSnapshotContentMode(ctx context.Context, dataDir string, m Manifest, allowInactive, historicalOffline bool) (resultErr error) {
 	diagnostics := beginValidationDiagnostics(ctx)
 	defer func() { diagnostics.finish(resultErr) }()
@@ -1919,7 +2033,7 @@ func validateSnapshotContentMode(ctx context.Context, dataDir string, m Manifest
 	}
 	defer tx.Rollback()
 	diagnostics.next(validationSchema)
-	versions, err := validateSchemaMode(ctx, tx, allowInactive, historicalOffline)
+	versions, err := validateSchemaMode(ctx, tx, allowInactive, historicalOffline, false)
 	if err != nil {
 		return err
 	}
@@ -1927,10 +2041,8 @@ func validateSnapshotContentMode(ctx context.Context, dataDir string, m Manifest
 	// Published source bundles must leave room to archive their active source.
 	// Live preflight/status/startup keep accepting a valid bounded history.
 	if !allowInactive && versions["recovery_history"] != 0 {
-		status, err := readRecoveryStatus(ctx, tx)
-		var count int
-		if err != nil || tx.QueryRowContext(ctx, `SELECT count(*) FROM restore_history`).Scan(&count) != nil || status.State == "coordination_active" && count >= maxRecoveryGenerations {
-			return invalid()
+		if err := validateSnapshotRecoveryHeadroom(ctx, tx); err != nil {
+			return err
 		}
 	}
 	if err := validateAdministrationContent(ctx, tx, versions); err != nil {
@@ -1989,7 +2101,7 @@ func validateSnapshotContentMode(ctx context.Context, dataDir string, m Manifest
 			reviews.ValidateReviewSizeCompletion, reviews.ValidateReviewTopologyHistory,
 		} {
 			if err = validate(ctx, tx); err != nil {
-				return schemaInventoryError(ctx)
+				return retainedReviewInventoryError(ctx, err)
 			}
 		}
 	}
@@ -2491,7 +2603,14 @@ WHERE NOT COALESCE(`+reviewexec.CLICaptureReleaseValidSQL+`,0))`).Scan(&bad); er
 }
 
 func retainedReviewInventoryError(ctx context.Context, err error) error {
-	if checkContext(ctx) != nil || inbox.IsSnapshotReadUnavailable(err) ||
+	if checkContext(ctx) != nil {
+		return unavailable()
+	}
+	var sqliteError interface{ Code() int }
+	if errors.As(err, &sqliteError) && sqliteError.Code()&255 == sqlite3.SQLITE_FULL {
+		return core.Fail("backup_unavailable", "SQLite ran out of writable storage while checking retained review history.", 500)
+	}
+	if inbox.IsSnapshotReadUnavailable(err) ||
 		errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) ||
 		errors.Is(err, sql.ErrTxDone) || errors.Is(err, driver.ErrBadConn) {
 		return unavailable()
@@ -2650,7 +2769,7 @@ func validateObservationReferences(ctx context.Context, db sqlReader, refs map[s
 // Historical reviews and native derived domains own exact triggers.
 // Exact text and table binding are required; inspection never executes custom
 // trigger programs, and restore must reject them before rotating credentials.
-func validateTriggers(ctx context.Context, db sqlReader, comparisonVersion, routePolicyVersion, adoptionVersion, inboxVersion, presentationVersion, queueWindowVersion int, connectorDefinitions []string, assignmentVersion, applicabilityVersion, evidenceVersion int) error {
+func validateTriggers(ctx context.Context, db sqlReader, comparisonVersion, routePolicyVersion, adoptionVersion, inboxVersion, presentationVersion, queueWindowVersion int, connectorDefinitions []string, assignmentVersion, applicabilityVersion, evidenceVersion int, serving bool) error {
 	expected := map[string]string{}
 	expectedTables := map[string]string{}
 	connectorTriggers := make(map[string]string, len(connectorDefinitions))
@@ -2705,16 +2824,21 @@ func validateTriggers(ctx context.Context, db sqlReader, comparisonVersion, rout
 			expectedTables[name] = "inbox_recipient_state"
 		}
 	}
-	rows, err := db.QueryContext(ctx, `SELECT CASE WHEN length(CAST(name AS BLOB))<=128 THEN name ELSE NULL END,tbl_name,CASE WHEN length(CAST(sql AS BLOB))<=16384 THEN sql ELSE NULL END FROM sqlite_schema WHERE type='trigger' LIMIT `+strconv.Itoa(len(expected)+1))
+	rows, err := db.QueryContext(ctx, `SELECT CASE WHEN length(CAST(name AS BLOB))<=128 THEN name ELSE NULL END,tbl_name,CASE WHEN length(CAST(sql AS BLOB))<=16384 THEN sql ELSE NULL END
+ FROM sqlite_schema WHERE type='trigger' AND (NOT ? OR tbl_name IN (SELECT value FROM json_each(?))
+ OR name IN (SELECT value FROM json_each(?))) LIMIT ?`, serving, inventoryNames(tables), inventoryNames(expected), len(expected)+1)
 	if err != nil {
-		return invalid()
+		return classifySchemaInventoryRead(ctx, err)
 	}
 	defer rows.Close()
 	count := 0
 	for rows.Next() {
 		var name, table string
 		var definition sql.NullString
-		if rows.Scan(&name, &table, &definition) != nil || !definition.Valid {
+		if err := rows.Scan(&name, &table, &definition); err != nil {
+			return classifySchemaInventoryRead(ctx, err)
+		}
+		if !definition.Valid {
 			return invalid()
 		}
 		want, known := expected[name]
@@ -2730,7 +2854,10 @@ func validateTriggers(ctx context.Context, db sqlReader, comparisonVersion, rout
 		}
 		count++
 	}
-	if rows.Err() != nil || count != len(expected) {
+	if err := rows.Err(); err != nil {
+		return classifySchemaInventoryRead(ctx, err)
+	}
+	if count != len(expected) {
 		return invalid()
 	}
 	return nil
@@ -2954,7 +3081,7 @@ func tableInventoryReadError(ctx context.Context, table string, err error) error
 	if tables[table].domain == historycollect.Domain {
 		return historyCollectionInventoryError(ctx, err)
 	}
-	return invalid()
+	return classifySchemaInventoryRead(ctx, err)
 }
 
 func validateForeignKeys(ctx context.Context, db sqlReader, table string) error {
@@ -2971,7 +3098,13 @@ func validateForeignKeys(ctx context.Context, db sqlReader, table string) error 
 		var id, seq int
 		var parent, update, onDelete, match string
 		var from, to sql.NullString
-		if count > 64 || rows.Scan(&id, &seq, &parent, &from, &to, &update, &onDelete, &match) != nil || id < 0 || seq < 0 || seq >= 6 || !from.Valid || !to.Valid {
+		if count > 64 {
+			return invalid()
+		}
+		if err := rows.Scan(&id, &seq, &parent, &from, &to, &update, &onDelete, &match); err != nil {
+			return tableInventoryReadError(ctx, table, err)
+		}
+		if id < 0 || seq < 0 || seq >= 6 || !from.Valid || !to.Valid {
 			return invalid()
 		}
 		if groups[id] == nil {
@@ -2990,14 +3123,14 @@ func validateForeignKeys(ctx context.Context, db sqlReader, table string) error 
 		}
 		groups[id][seq] = component{parent, from.String, to.String, update, onDelete, match}
 	}
-	if err := rows.Err(); err != nil {
+	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
 		return tableInventoryReadError(ctx, table, err)
 	}
 	expected := map[foreignKey]int{}
 	if table == "review_operations" {
 		var present bool
 		if err := db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM metadata WHERE key='schema:review_intent_rebindings')`).Scan(&present); err != nil {
-			return invalid()
+			return tableInventoryReadError(ctx, table, err)
 		}
 		if present {
 			expected[canonicalFK("review_operations", "intent_predecessor_id", "id", "NO ACTION")]++
@@ -3009,7 +3142,7 @@ func validateForeignKeys(ctx context.Context, db sqlReader, table string) error 
 	if table == "review_finding_versions" {
 		var split bool
 		if err := db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='review_finding_texts')`).Scan(&split); err != nil {
-			return invalid()
+			return tableInventoryReadError(ctx, table, err)
 		}
 		if split {
 			expected[canonicalFK("review_finding_texts", "project_id,run_id,source_finding_id,text_revision", "project_id,run_id,source_finding_id,text_revision", "NO ACTION")]++
@@ -3057,6 +3190,10 @@ func validateHistoryViews(ctx context.Context, db sqlReader, installed bool) err
 }
 
 func validateHistoryViewsForVersion(ctx context.Context, db sqlReader, version int) error {
+	return validateHistoryViewsForScope(ctx, db, version, false)
+}
+
+func validateHistoryViewsForScope(ctx context.Context, db sqlReader, version int, serving bool) error {
 	expected := map[string]string{}
 	switch version {
 	case 0:
@@ -3068,7 +3205,9 @@ func validateHistoryViewsForVersion(ctx context.Context, db sqlReader, version i
 		return invalid()
 	}
 
-	rows, err := db.QueryContext(ctx, `SELECT CASE WHEN length(CAST(name AS BLOB))<=128 THEN name ELSE NULL END,CASE WHEN length(CAST(sql AS BLOB))<=16384 THEN sql ELSE NULL END FROM sqlite_schema WHERE type='view' LIMIT ?`, len(expected)+1)
+	rows, err := db.QueryContext(ctx, `SELECT CASE WHEN length(CAST(name AS BLOB))<=128 THEN name ELSE NULL END,CASE WHEN length(CAST(sql AS BLOB))<=16384 THEN sql ELSE NULL END
+ FROM sqlite_schema WHERE type='view' AND (NOT ? OR name IN (SELECT value FROM json_each(?))) LIMIT ?`,
+		serving, inventoryNames(expected), len(expected)+1)
 	if err != nil {
 		return classifySchemaInventoryRead(ctx, err)
 	}
@@ -3608,7 +3747,10 @@ func validateRolesInventory(ctx context.Context, db sqlReader, installed bool) e
 func validateQueueMembershipInventory(ctx context.Context, db sqlReader, stamped, configurations bool) error {
 	var err error
 	if stamped {
-		err = reviews.ValidateQueueMembershipSnapshot(ctx, db, configurations)
+		err = reviews.ValidateQueueMembershipSnapshot(ctx, db, false)
+		if err == nil && configurations {
+			return validateExecutionQueueMembershipReferences(ctx, db)
+		}
 	} else if configurations {
 		err = reviews.ValidateInlineQueueConfigurationSnapshot(ctx, db)
 	}
@@ -3617,6 +3759,40 @@ func validateQueueMembershipInventory(ctx context.Context, db sqlReader, stamped
 	}
 	if err != nil {
 		return unavailable()
+	}
+	return nil
+}
+
+// Preserve the operational cause without treating the validators' own
+// inconsistent-data errors as failed reads.
+func installedSnapshotInventoryError(ctx context.Context, err error) error {
+	if stop := checkContext(ctx); stop != nil {
+		return stop
+	}
+	var coded interface{ Code() int }
+	if errors.As(err, &coded) && coded.Code()&255 == sqlite3.SQLITE_FULL {
+		return &schemaInventoryReadFailure{
+			classification: core.Fail("backup_unavailable", "SQLite ran out of writable storage while checking the installed snapshot.", 500),
+			cause:          err,
+		}
+	}
+	return classifySchemaInventoryRead(ctx, err)
+}
+
+// Snapshot links are checked separately. Verify only execution configuration
+// references here so installed conversion need not re-decode retained queues.
+func validateExecutionQueueMembershipReferences(ctx context.Context, db sqlReader) error {
+	var missing bool
+	if err := db.QueryRowContext(ctx, `SELECT EXISTS(
+ SELECT 1 FROM review_execution_config c
+ WHERE (CASE WHEN json_valid(c.body_json) THEN json_type(c.body_json,'$.queue') END)='text'
+ AND NOT EXISTS(SELECT 1 FROM review_queue_versions v WHERE v.project_id=c.project_id
+ AND v.id=(CASE WHEN json_valid(c.body_json) THEN json_extract(c.body_json,'$.queue') END))
+)`).Scan(&missing); err != nil {
+		return classifySchemaInventoryRead(ctx, err)
+	}
+	if missing {
+		return schemaInventoryError(ctx)
 	}
 	return nil
 }

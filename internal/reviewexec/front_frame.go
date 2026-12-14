@@ -15,7 +15,7 @@ import (
 
 const maxFrontPrefixBytes = 128 * 1024
 
-// frontPull deliberately omits provider titles, statistics, captures and bodies.
+// frontPull retains comparison facts without provider display metadata or bodies.
 type frontPull struct {
 	Number               int64   `json:"number"`
 	VisibleAtAcquisition bool    `json:"visible_at_acquisition"`
@@ -28,6 +28,7 @@ type frontPull struct {
 	ParentSHA            string  `json:"parent_sha"`
 	ObservedAt           string  `json:"observed_at"`
 	SourceReason         string  `json:"source_reason,omitempty"`
+	ChangedFiles         int64   `json:"changed_files,omitempty"`
 	SelectionOrder       []int64 `json:"selection_order,omitempty"`
 }
 type frontFrame struct {
@@ -40,7 +41,7 @@ type frontFrame struct {
 func (f frontFrame) plans() []SourcePlan {
 	out := make([]SourcePlan, 0, len(f.prefix))
 	for _, p := range f.prefix {
-		out = append(out, SourcePlan{Repository: reviewprovider.Repository{ID: f.repository}, Pull: reviewprovider.Pull{RepositoryID: f.repository, Number: p.Number, State: p.State, Merged: p.Merged, HeadSHA: p.HeadSHA, BaseSHA: p.BaseSHA, BaseRef: p.BaseRef}, ParentPullNumber: p.ParentPullNumber, ParentSHA: p.ParentSHA, ObservedAt: p.ObservedAt, SourceReason: p.SourceReason})
+		out = append(out, SourcePlan{Repository: reviewprovider.Repository{ID: f.repository}, Pull: reviewprovider.Pull{RepositoryID: f.repository, Number: p.Number, State: p.State, Merged: p.Merged, HeadSHA: p.HeadSHA, BaseSHA: p.BaseSHA, BaseRef: p.BaseRef, ChangedFiles: p.ChangedFiles}, ParentPullNumber: p.ParentPullNumber, ParentSHA: p.ParentSHA, ObservedAt: p.ObservedAt, SourceReason: p.SourceReason})
 	}
 	return out
 }
@@ -79,7 +80,7 @@ func validFrontFrame(f frontFrame, c Configuration, channel string) bool {
 		if i > 0 && p.SelectionOrder != nil || p.Number != order[i] || (p.State != "open" && p.State != "closed") || p.Merged && p.State != "closed" || !sha.MatchString(p.HeadSHA) || !sha.MatchString(p.BaseSHA) || !sha.MatchString(p.ParentSHA) || p.ParentSHA != p.BaseSHA || p.BaseRef == "" || !safeText(p.BaseRef, 256) || !roundTime(p.ObservedAt) || p.SourceReason != "" && !perPullSourceHold(p.SourceReason) {
 			return false
 		}
-		if p.ParentPullNumber < 0 || p.ParentPullNumber > 2147483647 || p.ParentPullNumber == p.Number || c.Mode == "independent" && p.ParentPullNumber != 0 {
+		if p.ChangedFiles < 0 || p.ChangedFiles > 1000000 || p.ParentPullNumber < 0 || p.ParentPullNumber > 2147483647 || p.ParentPullNumber == p.Number || c.Mode == "independent" && p.ParentPullNumber != 0 {
 			return false
 		}
 		if p.ParentPullNumber != 0 {
@@ -139,7 +140,7 @@ func writeFrontFrame(ctx context.Context, tx *sql.Tx, r Run, repo int64, c Confi
 				return err
 			}
 		}
-		f.prefix = append(f.prefix, frontPull{Number: p.Pull.Number, VisibleAtAcquisition: visible, State: p.Pull.State, Merged: p.Pull.Merged, HeadSHA: p.Pull.HeadSHA, BaseSHA: p.Pull.BaseSHA, BaseRef: p.Pull.BaseRef, ParentPullNumber: p.ParentPullNumber, ParentSHA: p.ParentSHA, ObservedAt: p.ObservedAt, SourceReason: p.SourceReason})
+		f.prefix = append(f.prefix, frontPull{Number: p.Pull.Number, VisibleAtAcquisition: visible, State: p.Pull.State, Merged: p.Pull.Merged, HeadSHA: p.Pull.HeadSHA, BaseSHA: p.Pull.BaseSHA, BaseRef: p.Pull.BaseRef, ParentPullNumber: p.ParentPullNumber, ParentSHA: p.ParentSHA, ObservedAt: p.ObservedAt, SourceReason: p.SourceReason, ChangedFiles: p.Pull.ChangedFiles})
 		if f.observedAt == "" {
 			f.observedAt = p.ObservedAt
 		} else {

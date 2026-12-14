@@ -411,7 +411,7 @@ func serviceRequestContext(ctx context.Context, call invocation) (context.Contex
 	}
 	// Identity recovery gets up to ten seconds; operations keep their own limits.
 	if call.actionsDiagnostic != nil || call.actionsRunDiagnostic != nil || call.actionsJobLog != nil {
-		timeout = client.ActionsDiagnosticBudget
+		timeout = client.ActionsDiagnosticBudget + 2*serviceTimeout
 	}
 	timeout = max(timeout, 3*serviceTimeout)
 	return context.WithTimeout(ctx, timeout)
@@ -500,7 +500,7 @@ func parseInvocation(args []string) (invocation, bool) {
 		call.ownerManagement, ok = parseOwnerManagement(call.command+" "+call.subcommand, operationArgs)
 		return call, ok
 	}
-	if call.command == "reviews" && (call.subcommand == "ci-wait" || call.subcommand == "actions-liveness" || call.subcommand == "actions-run" || call.subcommand == "operations" || call.subcommand == "operation-control" || call.subcommand == "operation" || call.subcommand == "start" || call.subcommand == "run-read") && len(operationArgs) == 1 && operationArgs[0] == "--help" {
+	if call.command == "reviews" && (call.subcommand == "ci-wait" || call.subcommand == "actions-liveness" || call.subcommand == "actions-run" || call.subcommand == "actions-job-log" || call.subcommand == "operations" || call.subcommand == "operation-control" || call.subcommand == "operation" || call.subcommand == "start" || call.subcommand == "run-read") && len(operationArgs) == 1 && operationArgs[0] == "--help" {
 		call.operationHelp = call.subcommand
 		return call, true
 	}

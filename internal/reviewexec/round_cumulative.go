@@ -112,6 +112,24 @@ AND NOT EXISTS(SELECT 1 FROM review_round_completions done WHERE done.operation_
 AND (p.state='dirty' OR (json_extract(e.body_json,'$.capture.review.Complete')=1 AND json_extract(e.body_json,'$.capture.review.Outcome')='completed' AND COALESCE(json_extract(s.body_json,'$.finalized'),0)=0))
 ORDER BY p.operation_id LIMIT 64`
 
+// Usable partial CLI captures intentionally have no comparison-proof row.
+// Their original round binding still reserves capacity until finalization.
+// Drive from the failed lane's existing scope index, not from all round
+// bindings in the epoch. Completed operation history is outside that range.
+const roundUnfinalizedPartialSQL = `SELECT o.id
+FROM review_operations o INDEXED BY review_round_operations_scope
+CROSS JOIN review_round_operation_bindings b ON b.operation_id=o.id AND b.project_id=o.project_id AND b.pull_number=o.pull_number AND b.channel=o.channel
+JOIN review_execution_evidence e ON e.operation_id=o.id AND e.project_id=o.project_id AND e.attempt_id=o.attempt_id
+LEFT JOIN review_adjudication_state s ON s.evidence_id=e.id AND s.project_id=e.project_id
+WHERE o.project_id=? AND o.pull_number=? AND o.channel='cli' AND b.epoch=?
+AND o.id!=? AND o.id>? AND o.state='failed' AND o.reason='coverage_partial'
+AND json_extract(e.body_json,'$.capture.review.Complete')=0
+AND json_extract(e.body_json,'$.capture.review.Outcome')='failed'
+AND json_array_length(e.body_json,'$.capture.review.ReviewedFiles')>0
+AND COALESCE(json_extract(s.body_json,'$.finalized'),0)=0
+AND NOT EXISTS(SELECT 1 FROM review_round_completions done WHERE done.operation_id=b.operation_id)
+ORDER BY o.id LIMIT 64`
+
 // Preserve full capture validation for terminal-but-unfinalized reservations.
 // No raw provider or review text is returned by this local read.
 func roundUnfinalizedOccupancy(ctx context.Context, tx *sql.Tx, c roundRecord, excluding string) (int64, error) {
@@ -119,10 +137,20 @@ func roundUnfinalizedOccupancy(ctx context.Context, tx *sql.Tx, c roundRecord, e
 	defer q.close()
 	var count int64
 	// Separate state ranges retain index ordering without sorting retained history.
-	for _, state := range []string{"dirty", "pending"} {
+	states := []string{"dirty", "pending"}
+	if c.Channel == "cli" {
+		states = append(states, "partial")
+	}
+	for _, state := range states {
 		after := ""
 		for {
-			rows, err := tx.QueryContext(ctx, roundUnfinalizedSQL, c.ProjectID, c.PullNumber, c.Channel, state, c.Epoch, excluding, after)
+			var rows *sql.Rows
+			var err error
+			if state == "partial" {
+				rows, err = tx.QueryContext(ctx, roundUnfinalizedPartialSQL, c.ProjectID, c.PullNumber, c.Epoch, excluding, after)
+			} else {
+				rows, err = tx.QueryContext(ctx, roundUnfinalizedSQL, c.ProjectID, c.PullNumber, c.Channel, state, c.Epoch, excluding, after)
+			}
 			if err != nil {
 				return 0, err
 			}
@@ -149,10 +177,11 @@ func roundUnfinalizedOccupancy(ctx context.Context, tx *sql.Tx, c roundRecord, e
 				if _, err := deriveComparisonProofWithOccupancy(ctx, q, c.ProjectID, id, &occupied); err != nil {
 					return 0, err
 				}
-				if !occupied {
+				if occupied {
+					count++
+				} else if state != "partial" {
 					return 0, roundUnavailable()
 				}
-				count++
 				after = id
 			}
 			if len(ids) < 64 {

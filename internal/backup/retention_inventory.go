@@ -72,7 +72,7 @@ func validRetentionReport(value string) bool {
 		return false
 	}
 	switch *r.Error {
-	case "", "captures_failed", "review_internals_failed", "review_history_failed", "job_history_failed", "receipts_failed", "diagnostics_failed", "incremental_vacuum_failed":
+	case "", "captures_failed", "hosted_captures_failed", "review_internals_failed", "review_history_failed", "job_history_failed", "receipts_failed", "diagnostics_failed", "incremental_vacuum_failed":
 	default:
 		return false
 	}
@@ -86,6 +86,10 @@ func validRetentionReport(value string) bool {
 			"review_active_queue_projection", "review_size_completions", "review_topology_claims", "events",
 			"capture_files", "review_hosted_observations", "review_hosted_capture_releases",
 			"job_history", "job_progress_history", "job_summary_history", "note_revisions", "receipts", "review_selection_decision_history":
+		case "review_queue_versions", "hosted_capture_files", "review_selections", "review_automatic_selections",
+			"review_checkpoint_revisions", "review_source_refreshes", "inbox_messages", "inbox_conversations",
+			"inbox_recipient_state", "inbox_attention":
+			// The installed v7 report remains retained until the next pass.
 		default:
 			return false
 		}
