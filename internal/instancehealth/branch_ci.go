@@ -449,7 +449,7 @@ type branchFindings struct {
 
 // reconcileBranchStates commits the failure-set transition, the contact
 // notice and the operator alert under the same health reconciliation.
-func reconcileBranchStates(ctx context.Context, tx *sql.Tx, ops operators, f *finding, isolated *[]error) error {
+func reconcileBranchStates(ctx context.Context, tx *sql.Tx, f *finding, isolated *[]error, openings map[string]branchOpening) error {
 	observed := f.branches
 	watches, states, stored, redHeads := observed.watches, observed.states, observed.stored, observed.redHeads
 	watched := map[string]bool{}
@@ -495,35 +495,28 @@ func reconcileBranchStates(ctx context.Context, tx *sql.Tx, ops operators, f *fi
 			current[branchSubject(watch.ProjectID, branch)] = true
 		}
 	}
-	byProject := map[string][]string{}
 	for subject := range upsert {
-		project, _, _ := strings.Cut(subject, " ")
-		byProject[project] = append(byProject[project], subject)
-	}
-	for project, subjects := range byProject {
-		if _, err := tx.ExecContext(ctx, "SAVEPOINT branch_contact_project"); err != nil {
+		if !current[subject] {
+			continue
+		}
+		if _, err := tx.ExecContext(ctx, "SAVEPOINT branch_contact_subject"); err != nil {
 			return err
 		}
-		err := persistBranchProject(ctx, tx, ops, project, subjects, current, upsert, stored, redHeads, states)
+		err := persistBranchSubject(ctx, tx, subject, upsert, stored, redHeads, states, openings)
 		if err != nil {
 			var contactErr branchContactError
 			if !errors.As(err, &contactErr) || ctx.Err() != nil {
 				return err
 			}
-			if _, rollbackErr := tx.ExecContext(ctx, "ROLLBACK TO branch_contact_project"); rollbackErr != nil {
+			if _, rollbackErr := tx.ExecContext(ctx, "ROLLBACK TO branch_contact_subject"); rollbackErr != nil {
 				return errors.Join(err, rollbackErr)
 			}
-			*isolated = append(*isolated, fmt.Errorf("branch CI contact project %s: %w", project, contactErr.error))
-			// Keep the failed project's previous alerts unchanged. The next
-			// pass must re-observe this project before attempting publication.
-			for subject := range current {
-				if owner, _, _ := strings.Cut(subject, " "); owner == project {
-					f.keep[branchHealthSubject(subject)] = true
-				}
-			}
-			f.problems = slices.DeleteFunc(f.problems, func(p observation) bool { return f.keep[p.subject] })
+			*isolated = append(*isolated, fmt.Errorf("branch CI contact %s: %w", subject, contactErr.error))
+			healthSubject := branchHealthSubject(subject)
+			f.keep[healthSubject] = true
+			f.problems = slices.DeleteFunc(f.problems, func(p observation) bool { return p.subject == healthSubject })
 		}
-		if _, err := tx.ExecContext(ctx, "RELEASE branch_contact_project"); err != nil {
+		if _, err := tx.ExecContext(ctx, "RELEASE branch_contact_subject"); err != nil {
 			return err
 		}
 	}
@@ -534,77 +527,64 @@ func reconcileBranchStates(ctx context.Context, tx *sql.Tx, ops operators, f *fi
 		if _, err := tx.ExecContext(ctx, `DELETE FROM metadata WHERE key=? AND value=?`, branchStatePrefix+subject, stored[subject]); err != nil {
 			return err
 		}
+		if _, err := tx.ExecContext(ctx, "DELETE FROM metadata WHERE key=?", branchOpeningKey(branchHealthSubject(subject))); err != nil {
+			return err
+		}
 	}
 	return nil
 }
 
 type branchContactError struct{ error }
 
-func persistBranchProject(ctx context.Context, tx *sql.Tx, ops operators, project string, subjects []string, current map[string]bool, upsert, stored, redHeads map[string]string, states map[string]branchState) error {
-	for _, subject := range subjects {
-		_, branch, _ := strings.Cut(subject, " ")
-		value := upsert[subject]
-		if !current[subject] {
-			continue
-		}
-		result, err := tx.ExecContext(ctx, `INSERT INTO metadata(key,value)
+func persistBranchSubject(ctx context.Context, tx *sql.Tx, subject string, upsert, stored, redHeads map[string]string, states map[string]branchState, openings map[string]branchOpening) error {
+	project, branch, _ := strings.Cut(subject, " ")
+	value := upsert[subject]
+	result, err := tx.ExecContext(ctx, `INSERT INTO metadata(key,value)
  SELECT ?,? WHERE ?='' OR EXISTS(SELECT 1 FROM metadata WHERE key=?)
  ON CONFLICT(key) DO UPDATE SET value=excluded.value WHERE metadata.value=?`,
-			branchStatePrefix+subject, value, stored[subject], branchStatePrefix+subject, stored[subject])
-		if err != nil {
-			return err
-		}
-		changed, err := result.RowsAffected()
-		if err != nil {
-			return err
-		}
-		if changed == 0 {
-			continue
-		}
-		var before branchState
-		_ = json.Unmarshal([]byte(stored[subject]), &before)
-		failed := states[subject].Failed
-		if sameBranchFailures(before, states[subject]) {
-			continue
-		}
-		if len(failed) == 0 {
-			continue
-		}
-		worker, err := inbox.ContactFeedRecipient(ctx, tx, project)
-		if err != nil {
-			return branchContactError{err}
-		}
-		if worker == "" {
-			continue
-		}
-		// Leave the opening transition to the independently retried operator
-		// notice when this contact will receive that opening. An existing notice
-		// never covers a changed failure set.
-		if len(before.Failed) == 0 && project == ops.home && slices.Contains(ops.workers, worker) {
-			var openingCovered bool
-			if err := tx.QueryRowContext(ctx, `SELECT NOT EXISTS(
-    SELECT 1 FROM instance_health_issues
-    WHERE kind=? AND subject=? AND report_identity='' AND state='open' AND notified_at<>''
-   )`, branchCIKind, branchHealthSubject(subject)).Scan(&openingCovered); err != nil {
-				return err
-			}
-			if openingCovered {
-				continue
-			}
-		}
-		scope := core.Scope{ProjectID: project, PrincipalID: servicePrincipal}
-		// Keep this cursor across recovery and unwatching. The notice and
-		// cursor share the branch transition's rollback and commit.
-		var revision string
-		if err := tx.QueryRowContext(ctx, `INSERT INTO metadata(key,value) VALUES(?, '1')
+		branchStatePrefix+subject, value, stored[subject], branchStatePrefix+subject, stored[subject])
+	if err != nil {
+		return err
+	}
+	changed, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if changed == 0 {
+		return nil
+	}
+	var before branchState
+	_ = json.Unmarshal([]byte(stored[subject]), &before)
+	failed := states[subject].Failed
+	if sameBranchFailures(before, states[subject]) {
+		return nil
+	}
+	if len(failed) == 0 {
+		return nil
+	}
+	worker, err := inbox.ContactFeedRecipient(ctx, tx, project)
+	if err != nil {
+		return branchContactError{err}
+	}
+	if worker == "" {
+		return nil
+	}
+	scope := core.Scope{ProjectID: project, PrincipalID: servicePrincipal}
+	// Keep this cursor across recovery and unwatching. The notice and
+	// cursor share the branch transition's rollback and commit.
+	var revision string
+	if err := tx.QueryRowContext(ctx, `INSERT INTO metadata(key,value) VALUES(?, '1')
  ON CONFLICT(key) DO UPDATE SET value=CAST(value AS INTEGER)+1
  WHERE CAST(value AS INTEGER)<9223372036854775807 RETURNING value`,
-			"instance_health:branch_contact_notice:"+subject).Scan(&revision); err != nil {
-			return branchContactError{err}
-		}
-		if err := inbox.PublishContactRed(ctx, tx, scope, worker, branch, redHeads[subject], "revision:"+revision, failed); err != nil {
-			return branchContactError{err}
-		}
+		"instance_health:branch_contact_notice:"+subject).Scan(&revision); err != nil {
+		return branchContactError{err}
+	}
+	id, err := inbox.PublishContactRed(ctx, tx, scope, worker, branch, redHeads[subject], "revision:"+revision, failed)
+	if err != nil {
+		return branchContactError{err}
+	}
+	if id != "" && len(before.Failed) == 0 {
+		openings[branchHealthSubject(subject)] = branchOpening{project, worker}
 	}
 	return nil
 }

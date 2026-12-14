@@ -176,6 +176,17 @@ func readOperators(ctx context.Context, tx *sql.Tx) (operators, error) {
 func notify(ctx context.Context, tx *sql.Tx, ops operators, issue Issue, key, body string) (bool, error) {
 	sent := false
 	for _, worker := range ops.workers {
+		if issue.Kind == branchCIKind && key == "open" {
+			var delivered bool
+			if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM metadata WHERE key=? AND value=?)",
+				branchOpeningKey(issue.Subject), branchOpeningValue(issue.ID, ops.home, worker)).Scan(&delivered); err != nil {
+				return sent, err
+			}
+			if delivered {
+				sent = true
+				continue
+			}
+		}
 		id, err := inbox.PublishControllerMessage(ctx, tx, core.Scope{ProjectID: ops.home, PrincipalID: servicePrincipal}, "health:"+issue.ID+":"+key, worker, body)
 		if err != nil {
 			return sent, err

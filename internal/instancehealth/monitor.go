@@ -140,14 +140,14 @@ func (m *Monitor) reconcileBranchDetector(ctx context.Context, now time.Time) er
 	}
 	var isolated []error
 	err := m.store.BackgroundWrite(ctx, func(ctx context.Context, tx *sql.Tx) error {
-		ops, err := readOperators(ctx, tx)
-		if err != nil {
+		openings := map[string]branchOpening{}
+		if err := reconcileBranchStates(ctx, tx, &f, &isolated, openings); err != nil {
 			return err
 		}
-		if err := reconcileBranchStates(ctx, tx, ops, &f, &isolated); err != nil {
+		if err := reconcileFindings(ctx, tx, now, []finding{f}); err != nil {
 			return err
 		}
-		return reconcileFindings(ctx, tx, now, []finding{f})
+		return recordBranchOpenings(ctx, tx, openings)
 	})
 	return errors.Join(append(isolated, err)...)
 }

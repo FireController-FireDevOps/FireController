@@ -149,8 +149,8 @@ func TestWatchedBranchOperatorContactReceivesChangedFailureSet(t *testing.T) {
 	if err := m.Check(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	if count("%develop is red%first-build%") != 1 || count("Branch develop is red%first-build%") != 0 {
-		t.Fatal("opening should be delivered once by the operator path")
+	if count("%develop is red%first-build%") != 1 || count("Branch develop is red%first-build%") != 1 {
+		t.Fatal("opening should be delivered once to the operator-contact")
 	}
 	provider.name = "second-build"
 	now = now.Add(time.Minute)
@@ -216,4 +216,105 @@ func TestWatchedBranchContactFailureIsolatedByProject(t *testing.T) {
 	}
 	assertProject(f.home, 1)
 	assertProject(f.other, 1)
+}
+
+// The second watch serves a different own-push run, but lives in the same
+// project as the test's selectively refused develop contact notice.
+type secondBranchFixture struct{ branchFixture }
+
+func (f *secondBranchFixture) BranchHead(_ context.Context, _, branch string) (string, error) {
+	if branch == "main" {
+		return strings.Repeat("b", 40), nil
+	}
+	return f.head, nil
+}
+
+func (f *secondBranchFixture) ActionsRunsForHead(ctx context.Context, repo string, id int64, head string) (reviewprovider.ActionsHeadInventory, error) {
+	inv, err := f.branchFixture.ActionsRunsForHead(ctx, repo, id, head)
+	if head[0] == 'b' {
+		inv.Runs[0].HeadBranch = "main"
+	}
+	return inv, err
+}
+
+func TestWatchedBranchesIsolateSameProjectContactFailure(t *testing.T) {
+	f := setup(t)
+	if err := inbox.EnsureRolesSchema(t.Context(), f.store); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.store.DB().Exec(`INSERT INTO project_watched_branches VALUES(?, '["develop","main"]',1,'test','2026-01-01T00:00:00Z')`, f.home); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.store.DB().Exec(`INSERT INTO project_roles VALUES(?,'contact',?,1,'test','2026-01-01T00:00:00Z')`, f.home, f.observer); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.store.DB().Exec(`CREATE TRIGGER synthetic_branch_refusal BEFORE INSERT ON inbox_messages
+ WHEN NEW.body LIKE 'Branch develop is red%' BEGIN SELECT RAISE(ABORT,'synthetic branch refusal'); END`); err != nil {
+		t.Fatal(err)
+	}
+	provider := &secondBranchFixture{branchFixture{head: strings.Repeat("a", 40), red: true}}
+	m := instancehealth.New(f.store, instancehealth.Config{BranchCI: func(context.Context, string) instancehealth.BranchCIReader { return provider }})
+	if err := m.Check(t.Context()); err == nil || !strings.Contains(err.Error(), "synthetic branch refusal") {
+		t.Fatalf("unexpected check: %v", err)
+	}
+	count := func(b string, want int) {
+		t.Helper()
+		var n int
+		if err := f.store.DB().QueryRow(`SELECT COUNT(*) FROM metadata WHERE key='instance_health:branch_ci:'||?||' '||?`, f.home, b).Scan(&n); err != nil || n != want {
+			t.Fatalf("branch %s state=%d want %d err=%v", b, n, want, err)
+		}
+		if err := f.store.DB().QueryRow(`SELECT COUNT(*) FROM instance_health_issues WHERE kind='branch_ci_failed' AND state='open' AND subject=?||' '||?`, f.home, b).Scan(&n); err != nil || n != want {
+			t.Fatalf("branch %s issues=%d want %d err=%v", b, n, want, err)
+		}
+		if err := f.store.DB().QueryRow(`SELECT COUNT(*) FROM inbox_messages WHERE project_id=? AND body LIKE 'Branch '||?||' is red%'`, f.home, b).Scan(&n); err != nil || n != want {
+			t.Fatalf("branch %s notices=%d want %d err=%v", b, n, want, err)
+		}
+	}
+	count("develop", 0)
+	count("main", 1)
+	if _, err := f.store.DB().Exec("DROP TRIGGER synthetic_branch_refusal"); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Check(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	count("develop", 1)
+	count("main", 1)
+}
+
+func TestWatchedBranchOpeningReachesContactBeforeRosterReload(t *testing.T) {
+	f := setup(t)
+	if w := f.do(http.MethodPut, "/api/v1/projects/"+f.home+"/health/settings", f.admin, "", map[string]any{
+		"operations_home_project_id": f.home, "operators": []string{f.operator, f.observer},
+	}); w.Code != http.StatusOK {
+		t.Fatal(w.Code, w.Body.String())
+	}
+	if err := inbox.EnsureRolesSchema(t.Context(), f.store); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.store.DB().Exec(`INSERT INTO project_watched_branches VALUES(?, '["develop"]',1,'test','2026-01-01T00:00:00Z')`, f.home); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.store.DB().Exec(`INSERT INTO project_roles VALUES(?,'contact',?,1,'test','2026-01-01T00:00:00Z')`, f.home, f.operator); err != nil {
+		t.Fatal(err)
+	}
+	// Model the next scheduled pass reading a changed operator roster.
+	if _, err := f.store.DB().Exec(`CREATE TRIGGER synthetic_roster_refresh AFTER INSERT ON inbox_messages
+ WHEN NEW.body LIKE 'Branch develop is red%' BEGIN DELETE FROM instance_operators WHERE worker_id=NEW.recipient_worker_id; END`); err != nil {
+		t.Fatal(err)
+	}
+	provider := &branchFixture{head: strings.Repeat("a", 40), red: true}
+	m := instancehealth.New(f.store, instancehealth.Config{BranchCI: func(context.Context, string) instancehealth.BranchCIReader { return provider }})
+	for range 2 {
+		if err := m.Check(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := pending(t, f.store, f.operator); len(got) != 1 || !strings.HasPrefix(got[0], "Branch develop is red") {
+		t.Fatalf("contact notice: %v", got)
+	}
+	var n int
+	if err := f.store.DB().QueryRow(`SELECT COUNT(*) FROM inbox_messages WHERE recipient_worker_id=? AND body LIKE '%branch_ci_failed%'`, f.observer).Scan(&n); err != nil || n != 1 {
+		t.Fatalf("other operator notices=%d err=%v", n, err)
+	}
 }
