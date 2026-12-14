@@ -23,9 +23,9 @@ import (
 const installedSchemaVersion = 7
 
 // This is the structural fingerprint of a fresh v7 catalog made by the
-// installed writer at afae585e4. Application data is absent from the fingerprint.
-const installedV7Catalog = "750c3e08763fa354a3280de3a6740caba7a1f73faac68e2c6ac6335325b16137"
-const installedV7Stamps = "f546ca729e460fc891b1f9082fbb09b8cddf8259fee873f09ef491cfa03af1f1"
+// installed writers at 606d0fa9e and 7f00cb8f. Application data is absent from the fingerprint.
+const installedV7Catalog = "4bfdec4ca702358053d42f36c29885dff124f2dbe6c16f1466b3cc346f139f00"
+const installedV7Stamps = "ee267eff4726c4ab8b73c03107c3c63f089f163589ad2736713eacfa6f173cd4"
 
 type catalogObject struct {
 	kind, name, table, ddl string
@@ -36,7 +36,9 @@ type catalogReader interface {
 	QueryRowContext(context.Context, string, ...any) *sql.Row
 }
 
-func upgradeInstalledV7(ctx context.Context, dir string, budget time.Duration, option core.OpenOption) error {
+var errV7CutoverBudget = errors.New("installed v7 cutover budget expired")
+
+func upgradeInstalledV7(ctx context.Context, dir string, budget time.Duration, option core.OpenOption) (resultErr error) {
 	path, err := filepath.Abs(filepath.Join(dir, "firecontroller.sqlite"))
 	if err != nil {
 		return v7Invalid("The installed database path is unavailable.")
@@ -58,7 +60,8 @@ func upgradeInstalledV7(ctx context.Context, dir string, budget time.Duration, o
 	if version != installedSchemaVersion {
 		return nil
 	}
-	ctx, cancel := context.WithTimeout(ctx, budget)
+	parent := ctx
+	ctx, cancel := context.WithTimeoutCause(parent, budget, errV7CutoverBudget)
 	defer cancel()
 
 	staging, err := os.MkdirTemp("", "firecontroller-v7-catalog-")
@@ -84,7 +87,19 @@ func upgradeInstalledV7(ctx context.Context, dir string, budget time.Duration, o
 	if err != nil {
 		return core.NormalizeStorageError(err)
 	}
-	defer tx.Rollback()
+	defer func() {
+		// ErrTxDone alone cannot distinguish a completed asynchronous rollback
+		// from one whose database outcome could not be confirmed.
+		rollbackErr := tx.Rollback()
+		if parent.Err() != nil || !errors.Is(context.Cause(ctx), errV7CutoverBudget) || !v7CutoverDeadlineError(resultErr) {
+			return
+		}
+		message := "The installed v7 cutover exceeded its schema deadline and was rolled back. Investigate before restarting."
+		if rollbackErr != nil {
+			message = "The installed v7 cutover exceeded its schema deadline and rollback could not be confirmed. Investigate before restarting."
+		}
+		resultErr = core.Fail("schema_migration_timeout", message, 500)
+	}()
 	if err = tx.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); err != nil {
 		return core.NormalizeStorageError(err)
 	}
@@ -114,6 +129,9 @@ func upgradeInstalledV7(ctx context.Context, dir string, budget time.Duration, o
 	if err = validateV7HostedReservations(ctx, tx); err != nil {
 		return err
 	}
+	if err = validateV7InboxReports(ctx, tx); err != nil {
+		return err
+	}
 	target, err := readCutoverCatalog(ctx, template.DB())
 	if err != nil {
 		return core.NormalizeStorageError(err)
@@ -138,9 +156,23 @@ func upgradeInstalledV7(ctx context.Context, dir string, budget time.Duration, o
 		return core.NormalizeStorageError(err)
 	}
 	if err = backup.ValidateInstalledV7Destination(ctx, tx); err != nil {
+		if ctx.Err() != nil && v7CutoverBackupInterrupted(err) {
+			return core.NormalizeStorageError(ctx.Err())
+		}
 		return err
 	}
 	return core.NormalizeStorageError(tx.Commit())
+}
+
+func v7CutoverBackupInterrupted(err error) bool {
+	var failure *core.Error
+	return errors.As(err, &failure) && failure.Code == "backup_unavailable"
+}
+
+func v7CutoverDeadlineError(err error) bool {
+	var failure *core.Error
+	return errors.Is(err, context.DeadlineExceeded) || errors.Is(err, sql.ErrTxDone) ||
+		errors.As(err, &failure) && failure.Code == "overloaded"
 }
 
 func validateV7OAuthDigests(ctx context.Context, tx *sql.Tx) error {
@@ -176,6 +208,21 @@ func validateV7HostedReservations(ctx context.Context, tx *sql.Tx) error {
 	}
 	if overlapping {
 		return v7Invalid("The installed database has overlapping Hosted execution reservations for an account and repository.")
+	}
+	return nil
+}
+
+// The destination writer uses the report workflow. Keep the installed columns
+// but refuse a source whose question workflow would require a newer writer.
+func validateV7InboxReports(ctx context.Context, tx *sql.Tx) error {
+	var questions bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(
+		SELECT 1 FROM inbox_messages WHERE kind<>'report' OR question_state<>'' OR close_reason<>''
+	)`).Scan(&questions); err != nil {
+		return core.NormalizeStorageError(err)
+	}
+	if questions {
+		return v7Invalid("The installed database contains Inbox questions that this service cannot preserve operationally.")
 	}
 	return nil
 }
