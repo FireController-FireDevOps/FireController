@@ -536,9 +536,11 @@ function validReviewSize(value: unknown, number: number): boolean {
     && ['files', 'remaining_files', 'excess_files', 'completed_reviews', 'retained_reviews'].every(key => value[key] === undefined || nonnegative(value[key]))
     && ['above_suggested', 'unavailable'].every(key => value[key] === undefined || typeof value[key] === 'boolean');
 }
-function validReviewPull(value: unknown): value is ReviewPullSummary {
-  if (!record(value) || !keys(value, ['number', 'title', 'state', 'head_sha', 'base_ref', 'base_sha', 'ci_state', 'mergeability', 'complete', 'run_count', 'run_counts', 'attempt_count', 'recent_runs', 'latest_attempts'], ['diff', 'is_draft', 'merged_at', 'review_size', 'parent_pull_number']) || !pullNumber(value.number) || !checkpointText(value.title, 500, true) || (typeof value.state !== 'string' || !['open', 'merged', 'closed', 'unknown'].includes(value.state)) || !sha(value.head_sha) || !checkpointText(value.base_ref, 256, false) || !sha(value.base_sha) || (typeof value.ci_state !== 'string' || !['unknown', 'pending', 'success', 'failure', 'not_required'].includes(value.ci_state)) || (typeof value.mergeability !== 'string' || !['unknown', 'mergeable', 'conflicting'].includes(value.mergeability)) || typeof value.complete !== 'boolean' || !nonnegative(value.run_count) || !nonnegative(value.attempt_count) || !Array.isArray(value.recent_runs) || value.recent_runs.length > Math.min(3, value.run_count) || !value.recent_runs.every(item => validReviewRun(item, Number(value.number))) || value.run_count > 0 && value.recent_runs.length === 0 || !Array.isArray(value.latest_attempts) || value.latest_attempts.length > Math.min(4, value.attempt_count) || !value.latest_attempts.every(item => validReviewAttempt(item)) || value.attempt_count > 0 && value.latest_attempts.length === 0) return false;
+function validReviewPull(value: unknown, projected = false): value is ReviewPullSummary {
+  if (!record(value) || !keys(value, ['number', 'title', 'state', 'head_sha', 'base_ref', 'base_sha', 'ci_state', 'mergeability', 'complete', 'run_count', 'run_counts', 'attempt_count', 'recent_runs', 'latest_attempts'], ['diff', 'is_draft', 'merged_at', 'review_size', 'parent_pull_number', ...(projected ? ['closed_at', 'queue_position', 'priority'] : [])]) || !pullNumber(value.number) || !checkpointText(value.title, 500, true) || (typeof value.state !== 'string' || !['open', 'merged', 'closed', 'unknown'].includes(value.state)) || !sha(value.head_sha) || !checkpointText(value.base_ref, 256, false) || !sha(value.base_sha) || (typeof value.ci_state !== 'string' || !['unknown', 'pending', 'success', 'failure', 'not_required'].includes(value.ci_state)) || (typeof value.mergeability !== 'string' || !['unknown', 'mergeable', 'conflicting'].includes(value.mergeability)) || typeof value.complete !== 'boolean' || !nonnegative(value.run_count) || !nonnegative(value.attempt_count) || !Array.isArray(value.recent_runs) || value.recent_runs.length > Math.min(3, value.run_count) || !value.recent_runs.every(item => validReviewRun(item, Number(value.number))) || value.run_count > 0 && value.recent_runs.length === 0 || !Array.isArray(value.latest_attempts) || value.latest_attempts.length > Math.min(4, value.attempt_count) || !value.latest_attempts.every(item => validReviewAttempt(item)) || value.attempt_count > 0 && value.latest_attempts.length === 0) return false;
   if (value.review_size !== undefined && !validReviewSize(value.review_size, value.number)) return false;
+  if (value.closed_at !== undefined && (value.state !== 'closed' || !timestamp(value.closed_at))) return false;
+  if (projected && (!nonnegative(value.queue_position) || value.priority !== undefined && (value.state !== 'open' || typeof value.priority !== 'boolean'))) return false;
   if (value.parent_pull_number !== undefined && (!pullNumber(value.parent_pull_number) || value.parent_pull_number === value.number)) return false;
   if (!record(value.run_counts) || !keys(value.run_counts, ['hosted', 'cli', 'subagent', 'manual']) || !Object.values(value.run_counts).every(nonnegative) || Object.values(value.run_counts).reduce<number>((sum, n) => sum + Number(n), 0) > value.run_count) return false;
   if (value.diff !== undefined && (!record(value.diff) || !keys(value.diff, ['files','additions','deletions']) || !Object.values(value.diff).every(n => nonnegative(n) && n <= 2147483647)) || value.is_draft !== undefined && typeof value.is_draft !== 'boolean' || value.merged_at !== undefined && (value.state !== 'merged' || !timestamp(value.merged_at))) return false;
@@ -1073,11 +1075,19 @@ export class Api {
     }
     return value as Page<JobWorkstreamHistoryEntry>;
   }
-  async reviewQueue(options: PageOptions = {}, signal?: AbortSignal): Promise<ReviewQueue> {
-    const value = await this.finiteGet(withQuery(this.projectRoute('reviews/queue'), pageOptions(options)), signal, undefined, maxBytes, reviewDisplayJSON);
-    if (!record(value) || !keys(value, [...reviewMetadata, 'configured', 'items', 'has_more'], ['cursor']) || typeof value.configured !== 'boolean' || !Array.isArray(value.items) || !validReviewPage({ items: value.items, has_more: value.has_more, ...(value.cursor === undefined ? {} : { cursor: value.cursor }) }, options)) throw new ApiError('invalid_response', 'The service returned an invalid review queue.');
+  async reviewQueue(options: PageOptions & { view?: 'active' | 'finished' } = {}, signal?: AbortSignal): Promise<ReviewQueue> {
+    const query = pageOptions(options);
+    if (options.view) query.set('view', options.view);
+    const value = await this.finiteGet(withQuery(this.projectRoute('reviews/queue'), query), signal, undefined, maxBytes, reviewDisplayJSON);
+    if (!record(value) || !keys(value, [...reviewMetadata, 'configured', 'items', 'has_more'], ['cursor', ...(options.view === 'active' ? ['head_position'] : [])]) || typeof value.configured !== 'boolean' || !Array.isArray(value.items) || !validReviewPage({ items: value.items, has_more: value.has_more, ...(value.cursor === undefined ? {} : { cursor: value.cursor }) }, options)) throw new ApiError('invalid_response', 'The service returned an invalid review queue.');
     if (value.configured ? !validReviewSnapshot(value, this.projectId) : value.project_id !== this.projectId || value.revision !== 0 || value.snapshot_id !== '' || value.source !== '' || value.observed_at !== '' || value.recorded_at !== '' || value.items.length !== 0 || value.has_more) throw new ApiError('invalid_response', 'The service returned an invalid review queue.');
-    if (!value.items.every(validReviewPull) || new Set(value.items.map(item => item.number)).size !== value.items.length) throw new ApiError('invalid_response', 'The service returned an invalid review queue.');
+    const items = value.items;
+    if (value.head_position !== undefined && !nonnegative(value.head_position) ||
+        !items.every((item): item is ReviewPullSummary => validReviewPull(item, !!options.view)) ||
+        new Set(items.map(item => item.number)).size !== items.length ||
+        options.view !== undefined && items.some((item, i) => i > 0 && (
+          options.view === 'active' ? item.queue_position! <= items[i - 1].queue_position! : item.queue_position! >= items[i - 1].queue_position!
+        ))) throw new ApiError('invalid_response', 'The service returned an invalid review queue.');
     return value as unknown as ReviewQueue;
   }
   async reviewPull(number: number, snapshot?: string, signal?: AbortSignal): Promise<ReviewPull> {

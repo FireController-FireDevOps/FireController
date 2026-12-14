@@ -28,7 +28,7 @@ type queueWindowCursor struct {
 
 func queueWindowAfter(view, after string, now time.Time) (queueWindowCursor, error) {
 	value := queueWindowCursor{View: view, Position: -1}
-	if view == "recent" {
+	if view == "recent" || view == "active" {
 		value.Cutoff = now.UTC().Add(-48 * time.Hour).Format(time.RFC3339Nano)
 	}
 	if after == "" {
@@ -38,7 +38,7 @@ func queueWindowAfter(view, after string, now time.Time) (queueWindowCursor, err
 	if strictjson.Decode([]byte(after), &value) != nil || value.View != view || value.Position < 0 || value.SortingRevision < 0 || value.PriorityRevision < 0 || value.Snapshot == "" || len(value.Snapshot) > 128 {
 		return value, validationError("Use a valid cursor from this queue view.")
 	}
-	if view == "recent" {
+	if view == "recent" || view == "active" {
 		cutoff, err := time.Parse(time.RFC3339Nano, value.Cutoff)
 		if err != nil || cutoff.IsZero() || cutoff.UTC().Format(time.RFC3339Nano) != value.Cutoff {
 			return value, validationError("Use a valid cursor from this queue view.")
@@ -146,8 +146,8 @@ func queueWindowPositions(ctx context.Context, tx *sql.Tx, project string, curso
 
 func readQueueWindow(ctx context.Context, store *core.Store, windows *queueWindowCache, scope core.Scope, view, token string, limit int, displayStart, topology, mergeProjection bool) (QueueResponse, error) {
 	filter := "reviews.queue:" + view + ":v1"
-	topology = topology && view == "recent"
-	history := view == "merged"
+	topology = view == "active" || topology && view == "recent"
+	history := view == "merged" || view == "finished"
 	if topology {
 		filter += ":topology"
 	} else if history {
@@ -300,6 +300,9 @@ func readQueueWindow(ctx context.Context, store *core.Store, windows *queueWindo
 				return err
 			}
 			item.Diff, item.IsDraft, item.MergedAt, item.mergeStateStatus = metadata.Diff, metadata.IsDraft, metadata.MergedAt, metadata.MergeStateStatus
+			if view == "active" || view == "finished" {
+				item.ClosedAt = metadata.ClosedAt
+			}
 			if displayPositions != nil {
 				rank, ok := displayPositions[position]
 				if !ok {

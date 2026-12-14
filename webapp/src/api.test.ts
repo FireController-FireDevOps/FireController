@@ -545,6 +545,24 @@ describe('Api stored review workspace', () => {
     }
   });
 
+  it('opts into active and finished queue projections without broadening the legacy wire', async () => {
+    setupLocation();
+    const client = api();
+    await connect(client);
+    const closed = { ...reviewPull, merged_at: undefined, state: 'closed', closed_at: '2026-09-01T00:00:00Z', queue_position: 0 };
+    const active = { ...reviewQueue, items: [closed], head_position: 10, has_more: true, cursor: 'active_cursor' };
+    const finished = { ...reviewQueue, items: [closed] };
+    const wrongState = { ...finished, items: [{ ...closed, state: 'open' }] };
+    const fetchMock = vi.fn().mockResolvedValueOnce(json(active)).mockResolvedValueOnce(json(finished))
+      .mockResolvedValueOnce(json(wrongState)).mockResolvedValueOnce(json(finished));
+    vi.stubGlobal('fetch', fetchMock);
+    expect((await client.reviewQueue({ view: 'active' })).head_position).toBe(10);
+    expect((await client.reviewQueue({ view: 'finished' })).items[0].closed_at).toBe(closed.closed_at);
+    await expect(client.reviewQueue({ view: 'finished' })).rejects.toMatchObject({ code: 'invalid_response' });
+    await expect(client.reviewQueue()).rejects.toMatchObject({ code: 'invalid_response' });
+    expect(fetchMock.mock.calls.map(call => new URL(call[0]).searchParams.get('view'))).toEqual(['active', 'finished', 'finished', null]);
+  });
+
   it.each(['preparing', 'held', 'prepared'])('preserves the distinct %s attempt state in queue and pull reads', async (state) => {
     setupLocation();
     const client = api();

@@ -62,8 +62,8 @@ func queue(store *core.Store, health ...ObservationHealthReader) http.HandlerFun
 		}
 		if _, selected := query["view"]; selected {
 			view := query.Get("view")
-			if view != "recent" && view != "merged" {
-				core.WriteError(w, validationError("Use recent or merged for the queue view."))
+			if view != "recent" && view != "merged" && view != "active" && view != "finished" {
+				core.WriteError(w, validationError("Use recent, merged, active or finished for the queue view."))
 				return
 			}
 			response, err := readQueueWindow(displayTimingContext(r.Context(), r), store, windows, scope, view, query.Get("cursor"), limit, displayTiming(r), r.Header.Get("X-FC-Queue-Topology") == "v1", query.Get("include_merge_status") == "true")

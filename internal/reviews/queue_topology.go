@@ -228,6 +228,59 @@ func readQueueNodes(ctx context.Context, tx *sql.Tx, project, snapshot string) (
 	return nodes, repository, rows.Err()
 }
 
+// finishedQueueNodes orders retained terminal history without changing the
+// legacy merged-only view. Missing close times can appear only in history.
+func finishedQueueNodes(nodes []queueNode) []queueNode {
+	finished := make([]queueNode, 0)
+	for _, n := range nodes {
+		if n.state == "merged" || n.state == "closed" {
+			finished = append(finished, n)
+		}
+	}
+	slices.SortStableFunc(finished, func(a, b queueNode) int {
+		at, _ := time.Parse(time.RFC3339Nano, a.metadata.FinishedAt())
+		bt, _ := time.Parse(time.RFC3339Nano, b.metadata.FinishedAt())
+		if cmp := bt.Compare(at); cmp != 0 {
+			return cmp
+		}
+		return cmpQueuePosition(a.position, b.position)
+	})
+	return finished
+}
+
+func cmpQueuePosition(a, b int) int {
+	if a < b {
+		return -1
+	}
+	if a > b {
+		return 1
+	}
+	return 0
+}
+
+func activeQueueNodes(nodes []queueNode, repository int64, cutoff time.Time, mode string) ([]queueNode, map[int64]int64) {
+	if mode == "auto" {
+		nodes, _, _ = topologyOrders(nodes, repository)
+	}
+	const maxRecentFinished = 10
+	ordered := make([]queueNode, 0, len(nodes))
+	for _, n := range finishedQueueNodes(nodes) {
+		at, _ := time.Parse(time.RFC3339Nano, n.metadata.FinishedAt())
+		if !at.IsZero() && !at.Before(cutoff) {
+			ordered = append(ordered, n)
+			if len(ordered) == maxRecentFinished {
+				break
+			}
+		}
+	}
+	for _, n := range nodes {
+		if n.state != "merged" && n.state != "closed" {
+			ordered = append(ordered, n)
+		}
+	}
+	return ordered, displayParents(nodes, repository)
+}
+
 func mergedQueueNodes(nodes []queueNode) []queueNode {
 	return mergedQueueNodesMode(nodes, true)
 }
