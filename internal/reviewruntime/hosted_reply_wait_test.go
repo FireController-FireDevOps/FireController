@@ -333,23 +333,7 @@ func TestHostedReplyReplacementWaitsForAcceptedAutomaticSelection(t *testing.T) 
 	op := holdReplyPending(t, f)
 	f.hosted.checkReplyWaits(t.Context())
 	scope := f.scope(t, f.writer, false)
-	selection := core.NewID("review_selection")
-	selectionWorker := core.NewID("worker")
-	at := time.Now().UTC().Format(time.RFC3339Nano)
-	// Model one already accepted automatic selection in the local store.
-	if _, err := f.store.DB().ExecContext(t.Context(), `INSERT INTO review_selections
-		(id,project_id,actor_id,worker_id,channel,configuration_revision,policy_revision,
-		capability_fingerprint,expected_pull_number,state,reason,revision,created_at,updated_at)
-		VALUES (?,?,?,?,'hosted',1,1,?,0,'queued','',1,?,?)`,
-		selection, scope.ProjectID, scope.PrincipalID, selectionWorker, f.capability.Fingerprint, at, at); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := f.store.DB().ExecContext(t.Context(), `INSERT INTO review_automatic_selections
-		(selection_id,project_id,scheduling_revision,basis_sha256,actor_id,worker_id,credential_id)
-		VALUES (?,?,1,?,?,?,(SELECT id FROM credentials WHERE principal_id=? AND revoked=0 ORDER BY id LIMIT 1))`,
-		selection, scope.ProjectID, strings.Repeat("a", 64), scope.PrincipalID, selectionWorker, scope.PrincipalID); err != nil {
-		t.Fatal(err)
-	}
+	selection := seedAcceptedHostedReplySelection(t, f, scope)
 	f.provider.delay = 0
 	makeReplyCheckDue(t, f, op.ID)
 	f.hosted.checkReplyWaits(t.Context())
@@ -375,5 +359,84 @@ func TestHostedReplyReplacementWaitsForAcceptedAutomaticSelection(t *testing.T) 
 	}
 	if f.provider.queries != 1 || f.provider.reviews != 0 {
 		t.Fatal("reply recheck posted or dispatched provider work")
+	}
+}
+
+func seedAcceptedHostedReplySelection(t *testing.T, f *hostedDriverFixture, scope core.Scope) string {
+	t.Helper()
+	selection := core.NewID("review_selection")
+	selectionWorker := core.NewID("worker")
+	at := time.Now().UTC().Format(time.RFC3339Nano)
+	// Model one already accepted automatic selection in the local store.
+	if _, err := f.store.DB().ExecContext(t.Context(), `INSERT INTO review_selections
+		(id,project_id,actor_id,worker_id,channel,configuration_revision,policy_revision,
+		capability_fingerprint,expected_pull_number,state,reason,revision,created_at,updated_at)
+		VALUES (?,?,?,?,'hosted',1,1,?,0,'queued','',1,?,?)`,
+		selection, scope.ProjectID, scope.PrincipalID, selectionWorker, f.capability.Fingerprint, at, at); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.store.DB().ExecContext(t.Context(), `INSERT INTO review_automatic_selections
+		(selection_id,project_id,scheduling_revision,basis_sha256,actor_id,worker_id,credential_id)
+		VALUES (?,?,1,?,?,?,(SELECT id FROM credentials WHERE principal_id=? AND revoked=0 ORDER BY id LIMIT 1))`,
+		selection, scope.ProjectID, strings.Repeat("a", 64), scope.PrincipalID, selectionWorker, scope.PrincipalID); err != nil {
+		t.Fatal(err)
+	}
+	return selection
+}
+
+func TestHostedReplyFinalSilenceGrantsOneBoundedSelectorGrace(t *testing.T) {
+	for _, settled := range []bool{true, false} {
+		name := "selection_still_pending"
+		if settled {
+			name = "selection_settled"
+		}
+		t.Run(name, func(t *testing.T) {
+			f := newHostedDriverFixture(t)
+			op := holdReplyPending(t, f)
+			f.hosted.checkReplyWaits(t.Context())
+			scope := f.scope(t, f.writer, false)
+			selection := seedAcceptedHostedReplySelection(t, f, scope)
+			finalDue := func() {
+				t.Helper()
+				prior := time.Now().Add(-time.Second).UTC().Format(time.RFC3339Nano)
+				if _, err := f.store.DB().ExecContext(t.Context(), `UPDATE review_hosted_reply_waits SET deadline_at=?,next_check_at=? WHERE operation_id=?`, prior, prior, op.ID); err != nil {
+					t.Fatal(err)
+				}
+			}
+			finalDue()
+			f.hosted.checkReplyWaits(t.Context())
+			if state, checks, replacement, outcome := replyWaitRow(t, f, op.ID); state != "waiting" || checks != 1 || replacement != "" || outcome != "reask_waiting_for_selection" {
+				t.Fatalf("first final check did not retain one grace: state=%s checks=%d replacement=%s outcome=%s", state, checks, replacement, outcome)
+			}
+			var next, deadline string
+			if err := f.store.DB().QueryRowContext(t.Context(), `SELECT next_check_at,deadline_at FROM review_hosted_reply_waits WHERE operation_id=?`, op.ID).Scan(&next, &deadline); err != nil {
+				t.Fatal(err)
+			}
+			due, err := time.Parse(time.RFC3339Nano, next)
+			if err != nil || deadline != next || !due.After(time.Now()) || time.Until(due) > 2*time.Minute {
+				t.Fatalf("invalid bounded persisted grace: %s %s, %v", next, deadline, err)
+			}
+			if settled {
+				if _, err := f.store.DB().ExecContext(t.Context(), `UPDATE review_selections SET state='empty',reason='queue_complete',revision=revision+1 WHERE id=?`, selection); err != nil {
+					t.Fatal(err)
+				}
+			}
+			finalDue()
+			f.hosted.checkReplyWaits(t.Context())
+			state, _, replacement, outcome := replyWaitRow(t, f, op.ID)
+			if state != "expired" || settled && (replacement == "" || outcome != "no_reply_reasked") ||
+				!settled && (replacement != "" || outcome != "review_selection_inflight") {
+				t.Fatalf("bounded final result: state=%s replacement=%s outcome=%s", state, replacement, outcome)
+			}
+			f.hosted.checkReplyWaits(t.Context())
+			want := 1
+			if settled {
+				want++
+			}
+			if got := cliCount(t, f.store, `SELECT count(*) FROM review_operations WHERE pull_number=2 AND channel='hosted'`); got != want ||
+				f.provider.queries != 1 || f.provider.reviews != 0 {
+				t.Fatalf("local final retry duplicated or dispatched provider work: operations=%d queries=%d reviews=%d", got, f.provider.queries, f.provider.reviews)
+			}
+		})
 	}
 }

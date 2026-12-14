@@ -20,9 +20,8 @@ import (
 // under the original requester; that request runs normal preflight with a
 // fresh allowance query and every admission check. When it states a wait, the
 // request is filed once that wait ends. A silent query is re-asked once. The
-// generation cap bounds a replacement chain, and a chain that ends without a
-// replacement is an owned blocked-review condition for the PR's review owner
-// (BlockedPulls).
+// generation cap bounds a replacement chain. An ended chain retains its
+// specific result locally; it does not itself publish a notice.
 const (
 	HostedReplyWaitReason      = "hosted_allowance_reply_pending"
 	hostedReplyWaitWindow      = 2 * time.Hour
@@ -33,8 +32,10 @@ const (
 	hostedReplyFirstWait = 10 * time.Minute
 	hostedReplyReaskWait = 30 * time.Minute
 	// hostedReplyReasked marks an unanswered wait that filed its one re-ask.
-	hostedReplyReasked   = "no_reply_reasked"
-	hostedReplyWaitBatch = 16
+	hostedReplyReasked                = "no_reply_reasked"
+	hostedReplySelectionGrace         = "reask_waiting_for_selection"
+	hostedReplySelectionGraceDuration = 2 * time.Minute
+	hostedReplyWaitBatch              = 16
 )
 
 // Backoff between rechecks of one waiting query. The last step repeats until
@@ -242,9 +243,18 @@ func (e *Engine) DueHostedReplyChecks(ctx context.Context, capabilityID string) 
 			}
 			a, err := readAttempt(ctx, tx, o.ProjectID, o.AttemptID)
 			if err != nil {
-				return err
+				if !isStoredUnavailable(err, storedReviewAdmission) {
+					return err
+				}
+				if endErr := endHostedReplyWait(ctx, tx, o.ID, "expired", "attempt_unavailable", "", now); endErr != nil {
+					return endErr
+				}
+				continue
 			}
 			query, err := readHostedQuery(ctx, tx, a, o)
+			if err != nil && !storedAllowanceUnavailable(allowanceDependencyError(err)) {
+				return err
+			}
 			if err != nil || query.Comment == nil {
 				// Without a retained posted query there is nothing to recheck.
 				if endErr := endHostedReplyWait(ctx, tx, o.ID, "expired", "query_unavailable", "", now); endErr != nil {
@@ -292,9 +302,9 @@ func (e *Engine) RecordHostedReplyCheck(ctx context.Context, check HostedReplyCh
 	err := e.store.BackgroundWrite(ctx, func(ctx context.Context, tx *sql.Tx) error {
 		filed = false
 		now := e.sampleExecutionTime().UTC()
-		var state, deadline, attempt string
+		var state, deadline, attempt, retainedOutcome string
 		var checks int64
-		err := tx.QueryRowContext(ctx, `SELECT state,checks,deadline_at,attempt_id FROM review_hosted_reply_waits WHERE operation_id=? AND project_id=?`, check.OperationID, check.ProjectID).Scan(&state, &checks, &deadline, &attempt)
+		err := tx.QueryRowContext(ctx, `SELECT state,checks,deadline_at,attempt_id,outcome FROM review_hosted_reply_waits WHERE operation_id=? AND project_id=?`, check.OperationID, check.ProjectID).Scan(&state, &checks, &deadline, &attempt, &retainedOutcome)
 		if err != nil {
 			return err
 		}
@@ -322,13 +332,22 @@ func (e *Engine) RecordHostedReplyCheck(ctx context.Context, check HostedReplyCh
 				}
 				// Re-ask once: a silent CodeRabbit gets one fresh query. If
 				// that one also expires unanswered, no replacement is filed
-				// and the PR's review owner is told (BlockedPulls).
+				// and the final no-reply outcome is retained.
 				var reasked bool
 				if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM review_hosted_reply_waits WHERE replacement_operation_id=? AND outcome=?)`, check.OperationID, hostedReplyReasked).Scan(&reasked); err != nil || reasked {
 					return err
 				}
 				replacement, outcome, err := e.fileHostedReplyReplacement(ctx, tx, check)
 				if err != nil {
+					return err
+				}
+				if outcome == "review_selection_inflight" && retainedOutcome != hostedReplySelectionGrace {
+					// Grant this original wait one durable chance after the
+					// accepted selection. This neither re-asks nor spends
+					// a round; an occupied lane at the next deadline ends it.
+					next := now.Add(hostedReplySelectionGraceDuration).Format(time.RFC3339Nano)
+					result.State, result.Checks, result.NextCheckAt, result.DeadlineAt, result.Outcome = "waiting", checks+1, next, next, hostedReplySelectionGrace
+					_, err := tx.ExecContext(ctx, `UPDATE review_hosted_reply_waits SET state='waiting',checks=?,next_check_at=?,deadline_at=?,outcome=? WHERE operation_id=? AND state='expired'`, result.Checks, next, next, result.Outcome, check.OperationID)
 					return err
 				}
 				if replacement != "" {
@@ -375,8 +394,8 @@ func (e *Engine) RecordHostedReplyCheck(ctx context.Context, check HostedReplyCh
 			// A selected Hosted lane has priority. Keep the same bounded
 			// wait eligible rather than consuming a round or a replacement.
 			next := nextReplyCheck(checks+1, now, replyWaitTime(deadline)).Format(time.RFC3339Nano)
-			result.State, result.Checks, result.NextCheckAt = "waiting", checks+1, next
-			_, err := tx.ExecContext(ctx, `UPDATE review_hosted_reply_waits SET state='waiting', checks=?, next_check_at=? WHERE operation_id=? AND state='replied'`, result.Checks, next, check.OperationID)
+			result.State, result.Checks, result.NextCheckAt, result.Outcome = "waiting", checks+1, next, retainedOutcome
+			_, err := tx.ExecContext(ctx, `UPDATE review_hosted_reply_waits SET state='waiting', checks=?, next_check_at=?, outcome=? WHERE operation_id=? AND state='replied'`, result.Checks, next, result.Outcome, check.OperationID)
 			return err
 		}
 		result.ReplacementOperationID, result.Outcome = replacement, outcome
