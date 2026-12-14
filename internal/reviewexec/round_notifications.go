@@ -40,6 +40,9 @@ func notifyRoundChange(ctx context.Context, tx *sql.Tx, scope core.Scope, pull i
 		body = fmt.Sprintf("PR #%d %s review rounds: the lane was reopened, with %s.", pull, lane, limit)
 	case !after.Closed && !after.MaximumUnbounded && (before.MaximumUnbounded || after.Maximum < before.Maximum) && after.Maximum <= taken:
 		body = fmt.Sprintf("PR #%d %s review rounds: the limit was lowered to %d total with %d taken, so no new %s review will start.", pull, lane, after.Maximum, taken, lane)
+	case before.Closed && !after.Closed:
+		// The explicit closure is gone, but an occupied lane still has
+		// no new slot to announce. Only retire the old notice.
 	default:
 		return nil
 	}
@@ -51,7 +54,7 @@ func notifyRoundChange(ctx context.Context, tx *sql.Tx, scope core.Scope, pull i
 	if err != nil || recipient == "" {
 		return err
 	}
-	if recipient == scope.WorkerID {
+	if body == "" || recipient == scope.WorkerID {
 		return inbox.SupersedeRoundAttention(ctx, tx, scope.ProjectID, recipient, pull, channel)
 	}
 	body += fmt.Sprintf(" Read the current state with `reviews rounds read --pr %d --channel %s`.", pull, channel)
