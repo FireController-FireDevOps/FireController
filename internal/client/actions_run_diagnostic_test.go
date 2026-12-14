@@ -77,7 +77,7 @@ func TestActionsRunDiagnosticClientPreservesPaddedJobName(t *testing.T) {
 func TestActionsRunDiagnosticClientRefusesInvalidFacts(t *testing.T) {
 	cases := map[string]func(*client.ActionsRunDiagnostic){
 		"project": func(v *client.ActionsRunDiagnostic) { v.ProjectID = "foreign" }, "repo": func(v *client.ActionsRunDiagnostic) { v.Repository = "foreign/path/extra" }, "repo_id": func(v *client.ActionsRunDiagnostic) { v.RepositoryID = 0 }, "run": func(v *client.ActionsRunDiagnostic) { v.Run.ID++ }, "attempt": func(v *client.ActionsRunDiagnostic) { v.Run.RunAttempt++ }, "suite": func(v *client.ActionsRunDiagnostic) { v.Run.CheckSuiteID = 0 }, "workflow": func(v *client.ActionsRunDiagnostic) { v.Run.WorkflowID = 0 }, "number": func(v *client.ActionsRunDiagnostic) { v.Run.RunNumber = 0 }, "head": func(v *client.ActionsRunDiagnostic) { v.Run.HeadSHA = "wrong" }, "event": func(v *client.ActionsRunDiagnostic) { v.Run.Event = "bad\nevent" }, "run_state": func(v *client.ActionsRunDiagnostic) { v.Run.Status = "unknown" }, "run_conclusion": func(v *client.ActionsRunDiagnostic) { v.Run.Conclusion = "success" }, "observation": func(v *client.ActionsRunDiagnostic) { v.ObservedAt = "wrong" }, "future_run": func(v *client.ActionsRunDiagnostic) { v.Run.UpdatedAt = "2027-01-01T00:00:00Z" }, "counts": func(v *client.ActionsRunDiagnostic) { v.Total++ }, "omitted": func(v *client.ActionsRunDiagnostic) { v.Omitted-- }, "negative": func(v *client.ActionsRunDiagnostic) { v.Pending = -1 }, "over_capacity": func(v *client.ActionsRunDiagnostic) { v.Total = 801; v.Pending = 799; v.Omitted = 800 }, "limit": func(v *client.ActionsRunDiagnostic) { v.Limit++ }, "capacity": func(v *client.ActionsRunDiagnostic) { v.Capacity = "available" }, "marker": func(v *client.ActionsRunDiagnostic) { v.Completeness = "atomic" }, "nil_jobs": func(v *client.ActionsRunDiagnostic) { v.Jobs = nil }, "job_id": func(v *client.ActionsRunDiagnostic) { v.Jobs[0].ID = 0 }, "check_id": func(v *client.ActionsRunDiagnostic) { v.Jobs[0].CheckRunID = 0 }, "job_name": func(v *client.ActionsRunDiagnostic) { v.Jobs[0].Name = "bad\nname" }, "job_name_blank": func(v *client.ActionsRunDiagnostic) { v.Jobs[0].Name = "   " }, "job_state": func(v *client.ActionsRunDiagnostic) { v.Jobs[0].Status = "unknown" }, "job_conclusion": func(v *client.ActionsRunDiagnostic) { v.Jobs[0].Conclusion = "success" }, "missing_start": func(v *client.ActionsRunDiagnostic) { v.Jobs[0].StartedAt = "" }, "bad_time": func(v *client.ActionsRunDiagnostic) { v.Jobs[0].StartedAt = "wrong" },
-		"duplicate_job": func(v *client.ActionsRunDiagnostic) { v.Jobs = append(v.Jobs, v.Jobs[0]); v.Omitted-- }, "duplicate_check": func(v *client.ActionsRunDiagnostic) {
+		"duplicate_check": func(v *client.ActionsRunDiagnostic) {
 			j := v.Jobs[0]
 			j.ID++
 			v.Jobs = append(v.Jobs, j)
@@ -112,6 +112,44 @@ func TestActionsRunDiagnosticClientRefusesInvalidFacts(t *testing.T) {
 			checkError(t, err, "invalid_response")
 			if !reflect.DeepEqual(got, client.ActionsRunDiagnostic{}) || calls.Load() != 1 {
 				t.Fatal("partial result/retry", got, calls.Load())
+			}
+		})
+	}
+}
+func TestActionsRunDiagnosticClientRefusesDuplicateJobIDAcrossStatusGroups(t *testing.T) {
+	for _, duplicate := range []bool{false, true} {
+		name := "distinct_job_ids"
+		if duplicate {
+			name = "duplicate_job_id"
+		}
+		t.Run(name, func(t *testing.T) {
+			sample := actionsRunSample()
+			completed := client.ActionsRunDiagnosticJob{
+				ID: 2, CheckRunID: 102, Name: "finished", Status: "completed", Conclusion: "success",
+				StartedAt: "2026-11-17T10:00:00Z", CompletedAt: "2026-11-17T10:30:00Z",
+			}
+			if duplicate {
+				completed.ID = sample.Jobs[0].ID
+			}
+			sample.Jobs = append(sample.Jobs, completed)
+			sample.Omitted--
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/api/v1/instance" {
+					handshake(w)
+					return
+				}
+				write(w, 200, sample)
+			}))
+			defer server.Close()
+
+			got, err := newClient(t, server).ActionsRun(t.Context(), client.ActionsRunDiagnosticOptions{RunID: 50, RunAttempt: 2})
+			if duplicate {
+				checkError(t, err, "invalid_response")
+				if !reflect.DeepEqual(got, client.ActionsRunDiagnostic{}) {
+					t.Fatal("partial result", got)
+				}
+			} else if err != nil || !reflect.DeepEqual(got, sample) {
+				t.Fatal("valid jobs in different status groups were rejected", got, err)
 			}
 		})
 	}
