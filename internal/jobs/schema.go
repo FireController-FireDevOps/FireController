@@ -240,15 +240,39 @@ var currentJobsSchema = []core.SchemaObject{
 )`},
 	{Type: "table", Name: "job_progress", Table: "job_progress", SQL: `CREATE TABLE job_progress(project_id TEXT NOT NULL,job_id TEXT NOT NULL,job_revision INTEGER NOT NULL CHECK(job_revision>=1),summary TEXT NOT NULL,next TEXT NOT NULL,blocker TEXT NOT NULL,evidence_json TEXT NOT NULL,PRIMARY KEY(project_id,job_id),FOREIGN KEY(project_id,job_id) REFERENCES jobs(project_id,id) ON DELETE CASCADE)`},
 	{Type: "table", Name: "job_progress_history", Table: "job_progress_history", SQL: `CREATE TABLE job_progress_history(sequence INTEGER PRIMARY KEY AUTOINCREMENT,id TEXT NOT NULL UNIQUE,project_id TEXT NOT NULL,job_id TEXT NOT NULL,job_revision INTEGER NOT NULL CHECK(job_revision>=1),actor_id TEXT NOT NULL,worker_id TEXT NOT NULL,summary TEXT NOT NULL,next TEXT NOT NULL,blocker TEXT NOT NULL,evidence_json TEXT NOT NULL,created_at TEXT NOT NULL,FOREIGN KEY(project_id,job_id) REFERENCES jobs(project_id,id) ON DELETE CASCADE)`},
-	{Type: "table", Name: "job_blockers", Table: "job_blockers", SQL: `CREATE TABLE job_blockers (
+	{Type: "table", Name: "job_typed_blockers", Table: "job_typed_blockers", SQL: `CREATE TABLE job_typed_blockers (
  project_id TEXT NOT NULL,
  job_id TEXT NOT NULL,
- blocker_job_id TEXT NOT NULL,
- PRIMARY KEY (project_id,job_id,blocker_job_id),
- CHECK (job_id <> blocker_job_id),
- FOREIGN KEY (project_id,job_id) REFERENCES jobs(project_id,id) ON DELETE CASCADE,
- FOREIGN KEY (project_id,blocker_job_id) REFERENCES jobs(project_id,id) ON DELETE CASCADE
+ id TEXT NOT NULL,
+ kind TEXT NOT NULL CHECK(kind IN ('job','pr_merged','ci','person','text')),
+ target_job TEXT NOT NULL DEFAULT '',
+ target_pull INTEGER NOT NULL DEFAULT 0,
+ target_worker TEXT NOT NULL DEFAULT '',
+ target_repository INTEGER NOT NULL DEFAULT 0,
+ detail TEXT NOT NULL DEFAULT '',
+ PRIMARY KEY(project_id,job_id,id),
+ UNIQUE(project_id,job_id,kind,target_job,target_pull,target_worker,target_repository,detail),
+ FOREIGN KEY(project_id,job_id) REFERENCES jobs(project_id,id) ON DELETE CASCADE
 )`},
+	{Type: "table", Name: "job_wait_clocks", Table: "job_wait_clocks", SQL: `CREATE TABLE job_wait_clocks (
+ project_id TEXT NOT NULL,
+ job_id TEXT NOT NULL,
+ quiet_since_unix INTEGER NOT NULL DEFAULT 0,
+ quiet_timeout_seconds INTEGER NOT NULL DEFAULT 0 CHECK(quiet_timeout_seconds>=0),
+ PRIMARY KEY(project_id,job_id),
+ FOREIGN KEY(project_id,job_id) REFERENCES jobs(project_id,id) ON DELETE CASCADE
+)`},
+	{Type: "table", Name: "worker_startup_receipts", Table: "worker_startup_receipts", SQL: `CREATE TABLE worker_startup_receipts (
+ project_id TEXT NOT NULL,
+ launch_id TEXT NOT NULL,
+ launcher_worker_id TEXT NOT NULL DEFAULT '',
+ deadline_unix INTEGER NOT NULL,
+ received_unix INTEGER NOT NULL DEFAULT 0,
+ PRIMARY KEY(project_id,launch_id),
+ FOREIGN KEY(project_id,launch_id) REFERENCES worker_launches(project_id,id) ON DELETE CASCADE
+)`},
+	{Type: "index", Name: "job_typed_blocker_targets", Table: "job_typed_blockers", SQL: `CREATE INDEX job_typed_blocker_targets ON job_typed_blockers(project_id,kind,target_job,target_repository,target_pull,job_id,id)`},
+	{Type: "index", Name: "worker_startup_due", Table: "worker_startup_receipts", SQL: `CREATE INDEX worker_startup_due ON worker_startup_receipts(deadline_unix,project_id,launch_id) WHERE received_unix=0`},
 	{Type: "index", Name: "jobs_project_order", Table: "jobs", SQL: `CREATE INDEX jobs_project_order ON jobs(project_id, id)`},
 	{Type: "index", Name: "jobs_project_worker_order", Table: "jobs", SQL: `CREATE INDEX jobs_project_worker_order ON jobs(project_id, worker_id, id)`},
 	{Type: "index", Name: "jobs_project_status_order", Table: "jobs", SQL: `CREATE INDEX jobs_project_status_order ON jobs(project_id, status, id)`},
@@ -259,7 +283,6 @@ var currentJobsSchema = []core.SchemaObject{
 	{Type: "index", Name: "notes_project_worker_created", Table: "notes", SQL: `CREATE INDEX notes_project_worker_created ON notes(project_id,worker_id,created_at DESC,id DESC)`},
 	{Type: "index", Name: "notes_project_job_created", Table: "notes", SQL: `CREATE INDEX notes_project_job_created ON notes(project_id,job_id,created_at DESC,id DESC)`},
 	{Type: "index", Name: "job_progress_history_project_job_sequence", Table: "job_progress_history", SQL: `CREATE INDEX job_progress_history_project_job_sequence ON job_progress_history(project_id,job_id,sequence DESC)`},
-	{Type: "index", Name: "job_blockers_project_blocker", Table: "job_blockers", SQL: `CREATE INDEX job_blockers_project_blocker ON job_blockers(project_id,blocker_job_id)`},
 	{Type: "index", Name: "jobs_project_worker_status_order", Table: "jobs", SQL: WorkerStatusIndexSQL},
 	{Type: "table", Name: "worker_wake_locations", Table: "worker_wake_locations", SQL: `CREATE TABLE worker_wake_locations (
  project_id TEXT NOT NULL,
@@ -349,9 +372,9 @@ func ValidateCurrentJobsSchema(ctx context.Context, q assignmentSchemaReader) er
 func validateJobsAuxiliaryObjects(ctx context.Context, q assignmentSchemaReader) error {
 	var unexpected bool
 	err := q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE
-		tbl_name COLLATE NOCASE IN ('job_summaries','job_summary_history','job_blockers')
+		tbl_name COLLATE NOCASE IN ('job_summaries','job_summary_history','job_typed_blockers','job_wait_clocks','worker_startup_receipts')
 		AND type IN ('index','trigger') AND sql IS NOT NULL
-		AND name<>'job_blockers_project_blocker')`).Scan(&unexpected)
+		AND name NOT IN ('job_typed_blocker_targets','worker_startup_due'))`).Scan(&unexpected)
 	if err != nil {
 		return err
 	}
