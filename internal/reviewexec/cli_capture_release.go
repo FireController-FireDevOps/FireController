@@ -24,6 +24,8 @@ const cliUnreadableSettlementReason = "cli_capture_unreadable"
 
 const cliCapturePrunable = `NOT EXISTS(SELECT 1 FROM review_execution_transitions t WHERE t.attempt_id=a.id AND t.revision=a.revision AND t.reason='` + cliUnreadableSettlementReason + `')`
 
+const cliCaptureReleaseSelection = agedFinishedAttempts + ` AND ` + cliCapturePrunable + ` ORDER BY a.id`
+
 // CLICaptureReleaseValidSQL is true for a CLI release row r of attempt a that
 // retention allows: a finished attempt released at least the retention period
 // after its last transition.
@@ -75,7 +77,7 @@ func ReleaseCLICaptures(ctx context.Context, store *core.Store, ids []string, no
 	var released []string
 	err = store.BackgroundWrite(ctx, func(ctx context.Context, tx *sql.Tx) error {
 		released = released[:0]
-		rows, err := tx.QueryContext(ctx, agedFinishedAttempts+` AND `+cliCapturePrunable+` ORDER BY a.id`, string(list), cutoff)
+		rows, err := tx.QueryContext(ctx, cliCaptureReleaseSelection, string(list), cutoff)
 		if err != nil {
 			return err
 		}
