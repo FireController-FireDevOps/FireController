@@ -872,7 +872,7 @@ it('shows the original attempt as Abandoned without counting it as pending', () 
   const mixed = markup([older, newer], [cancelled], current);
   expect(mixed).toContain('Open hosted run new-run');
   expect(mixed).not.toContain('Open hosted run old-run');
-  expect(mixed.indexOf('Open hosted run new-run')).toBeLessThan(mixed.indexOf('review-pill-status">Abandoned'));
+  expect(mixed.indexOf('review-pill-status">Abandoned')).toBeLessThan(mixed.indexOf('Open hosted run new-run'));
   sizing.capacity = 6;
   const replacement = {
     ...cancelled,

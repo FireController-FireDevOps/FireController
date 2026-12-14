@@ -135,14 +135,21 @@ describe('completed round previews retain failed-start history separately', () =
     expect(compact).toContain('6 runs');
     expect(compact).not.toContain('8 runs');
     expect(pills(compact)).toEqual([
-      'completed_6',
-      'completed_5',
-      'completed_4',
-      'completed_3',
-      'completed_2',
       'completed_1',
+      'completed_2',
+      'completed_3',
+      'completed_4',
+      'completed_5',
+      'completed_6',
     ]);
-    expect(pills(queue)).toEqual(pills(compact));
+    expect(pills(queue)).toEqual([
+      'completed_1',
+      'completed_2',
+      'completed_3',
+      'completed_4',
+      'completed_5',
+      'completed_6',
+    ]);
     expect(queue).toContain('review-pill-zero');
     expect(queue).not.toContain('Counts not finalized');
     expect(queue).toContain('<strong>0/?/?</strong>');

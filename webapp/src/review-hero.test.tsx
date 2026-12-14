@@ -148,7 +148,7 @@ describe('merge-head recent review rounds', () => {
     ];
     archive.hasMore = false;
     const html = markup();
-    expect(links(html)).toEqual(['h5', 'h4', 'h3', 'h2', 'h1', 'c4', 'c3', 'c2', 'c1']);
+    expect(links(html)).toEqual(['h1', 'h2', 'h3', 'h4', 'h5', 'c1', 'c2', 'c3', 'c4']);
     expect(html).toContain('5 runs');
     expect(html).toContain('4 runs');
     expect(html).not.toContain('Up to 3 more reviews');
@@ -156,7 +156,7 @@ describe('merge-head recent review rounds', () => {
     expect(html).toContain('Clean streak met');
     expect(html).toContain('<strong>5/2/1</strong>');
     expect(html).not.toContain('Load more');
-    expect(links(markup(false))).toEqual(['h5', 'h4', 'h3', 'h2', 'h1', 'c4', 'c3', 'c2', 'c1']);
+    expect(links(markup(false))).toEqual(['h1', 'h2', 'h3', 'h4', 'h5', 'c1', 'c2', 'c3', 'c4']);
   });
   it('renders the actual normal PR item in the hero with the same initial preview and contextual footer', () => {
     archive.items = Array.from({ length: 8 }, (_, index) => run(`h${8 - index}`, 'hosted'));
@@ -206,7 +206,7 @@ describe('merge-head recent review rounds', () => {
         .slice(value.indexOf('<div class="review-pull-facts">'), value.lastIndexOf('</section>') + 10)
         .replace(/ data-reading-anchor="[^"]*"/gu, '');
     expect(body(hero)).toBe(body(normal));
-    expect(links(hero)).toEqual(['h8', 'h7', 'h6', 'h5', 'h4', 'h3']);
+    expect(links(hero)).toEqual(['h3', 'h4', 'h5', 'h6', 'h7', 'h8']);
     expect(hero).toContain('27 runs</span>');
     expect(hero).toContain('Manual reviews');
     expect(hero).toContain('8 runs</span>');
@@ -328,7 +328,7 @@ describe('merge-head recent review rounds', () => {
     ]);
     archive.hasMore = false;
     const html = markup(false);
-    expect(links(html)).toEqual(['h8', 'h7', 'h6', 'h5', 'h4', 'h3', 'c8', 'c7', 'c6', 'c5', 'c4', 'c3']);
+    expect(links(html)).toEqual(['h3', 'h4', 'h5', 'h6', 'h7', 'h8', 'c3', 'c4', 'c5', 'c6', 'c7', 'c8']);
     expect(html).not.toContain('aria-label="hosted current review state"'); // Taper closure no longer consumes a result slot.
     expect(html).toContain('8 runs</span>');
     expect(html).not.toContain(' · recent');
@@ -342,13 +342,13 @@ describe('merge-head recent review rounds', () => {
     expect(hero).toContain('27 runs');
     expect(hero).toContain('1 run</span>');
     expect(hero).not.toContain('4 runs loaded');
-    expect(links(hero)).toEqual(['h4', 'h3', 'h2', 'h1']);
+    expect(links(hero)).toEqual(['h1', 'h2', 'h3', 'h4']);
     const queue = markup(false, [], false, totals);
     for (const label of ['27 runs', '1 run', '8 runs', '2 runs']) expect(queue).toContain(`${label}</span>`);
     expect(queue).not.toContain(' · latest 3');
     expect(queue).not.toContain(' loaded</span>');
     expect(queue).toContain('Round history could not be loaded.');
-    expect(links(queue)).toEqual(['h4', 'h3', 'h2', 'h1']);
+    expect(links(queue)).toEqual(['h1', 'h2', 'h3', 'h4']);
   });
   it('keeps partial coverage, absent channels and unknown attribution honest without fetching more', () => {
     archive.items = [
@@ -365,7 +365,7 @@ describe('merge-head recent review rounds', () => {
     ];
     archive.hasMore = true;
     const html = markup();
-    expect(links(html)).toEqual(['h3', 'h2', 'h1', 'unknown']);
+    expect(links(html)).toEqual(['unknown', 'h1', 'h2', 'h3']);
     expect(html).toContain('4 runs');
     expect(html).not.toContain(' loaded</span>');
     expect(html).not.toContain('No rounds recorded. Coverage is unknown.');

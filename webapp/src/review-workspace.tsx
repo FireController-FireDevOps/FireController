@@ -2546,8 +2546,12 @@ function ReviewLane({
       abandonedAt,
     });
   }
-  // Both finished and abandoned attempts compete for the same newest-first slots.
-  const visiblePills = history.sort((a, b) => b.time - a.time).slice(0, slots);
+  // Select the newest attempts, then display them chronologically so the
+  // newest history tile sits immediately before the live activity on the right.
+  const visiblePills = history
+    .sort((a, b) => b.time - a.time)
+    .slice(0, slots)
+    .reverse();
   const placeholders = previewPending ? Math.max(0, Math.min(currentTotal, slots) - visiblePills.length) : 0;
   const completedTotal = returned?.outcome === 'completed' ? currentTotal : total;
   return (
