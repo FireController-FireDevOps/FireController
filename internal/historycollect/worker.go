@@ -251,6 +251,39 @@ func (e *Engine) cancelActiveStep(step stepIdentity) {
 	}
 }
 
+// oldestQueuedCollection reads only the existing bounded pending set. Parse in
+// Go rather than sorting retained local clock text or losing subsecond
+// precision in SQLite date functions. The unchanged index bounds the read.
+func oldestQueuedCollection(ctx context.Context, tx *sql.Tx) (project, id string, err error) {
+	rows, err := tx.QueryContext(ctx, `SELECT project_id,id,updated_at FROM history_collections
+ WHERE state='queued' ORDER BY updated_at,id LIMIT ?`, maxPendingCollections+1)
+	if err != nil {
+		return "", "", err
+	}
+	defer rows.Close()
+	var oldest time.Time
+	for n := 0; rows.Next(); n++ {
+		var p, candidate, stamp string
+		if err := rows.Scan(&p, &candidate, &stamp); err != nil {
+			return "", "", err
+		}
+		if n == maxPendingCollections || !validTime(stamp) {
+			return "", "", storageError()
+		}
+		at, _ := time.Parse(time.RFC3339Nano, stamp)
+		if n == 0 || at.Before(oldest) || at.Equal(oldest) && candidate < id {
+			project, id, oldest = p, candidate, at
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return "", "", err
+	}
+	if id == "" {
+		return "", "", sql.ErrNoRows
+	}
+	return project, id, nil
+}
+
 func (e *Engine) advance(ctx context.Context) (bool, error) {
 	activeCtx, cancelActive := context.WithCancel(ctx)
 	defer cancelActive()
@@ -264,8 +297,7 @@ func (e *Engine) advance(ctx context.Context) (bool, error) {
 	var changedID string
 	worked := false
 	err := e.store.BackgroundWrite(ctx, func(ctx context.Context, tx *sql.Tx) error {
-		var project, id string
-		err := tx.QueryRowContext(ctx, `SELECT project_id,id FROM history_collections WHERE state='queued' ORDER BY substr(updated_at,1,19),substr(substr(updated_at,21,max(length(updated_at)-21,0)) || '000000000',1,9),id LIMIT 1`).Scan(&project, &id)
+		project, id, err := oldestQueuedCollection(ctx, tx)
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil
 		}

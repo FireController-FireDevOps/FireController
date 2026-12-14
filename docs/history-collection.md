@@ -30,6 +30,8 @@ Preparation selects retained source facts deliberately. Existing destination met
 
 Enable acquisition explicitly with `fcd --data-dir PRIVATE_DIRECTORY --history-collection [--github-token-file PRIVATE_FILE]`. The selected file supplies the GitHub token; omission permits public reads. No executable catalog or automatic repository discovery is needed. Without the flag, retained reads remain available and new collection returns `collection_unavailable`. A restored provider hold takes precedence over the flag and credential loading. Unexpected termination of the acquisition lane stops the service rather than accepting indefinitely unprocessed work.
 
+Keep acquisition disabled on shared production installations until durable retained storage budgets and a retention policy are in place. Pending-operation and per-operation selection limits do not bound how much history a project or the installation retains over time.
+
 The daemon installs the History catalog on startup even if acquisition stays disabled. Removing the flag does not reverse that catalog change. Before upgrading a retained installation, verify and keep a pre-upgrade backup with the exact build that can restore it. A return to the predecessor uses that recovery point, not the upgraded data directory or a newer backup, and does not include writes after the backup. See the [retained catalog cutover prerequisite](hosting.md#retained-catalog-cutover-prerequisite) and the [matching-build procedure](backups.md#operator-commands).
 
 Use a project-write profile bound to the intended project and initiating worker:

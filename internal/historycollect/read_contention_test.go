@@ -2,6 +2,7 @@ package historycollect
 
 import (
 	"context"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -160,22 +161,69 @@ func TestCollectionTerminalReadFinishingAfterObservationUsesFreshRead(t *testing
 	if _, err := e.Change(t.Context(), scope, receipt.ID, "cancel-ordinary-terminal", "cancel", receipt.Revision); err != nil {
 		t.Fatal(err)
 	}
+	db := f.store.DB()
+	db.SetMaxOpenConns(1)
+	conn, err := db.Conn(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	beforeWait := db.Stats().WaitCount
+	ctx, cancel := context.WithTimeout(t.Context(), 4*time.Second)
+	defer cancel()
 	now := time.Now()
-	clock := waitObservationClock{now: func() time.Time { return now }, withDeadline: context.WithDeadline}
-	var reads []bool
-	got, expired, err := e.waitWithReadAdmission(t.Context(), scope, receipt.ID, time.Minute,
-		func(ctx context.Context, deadline time.Time, read func(context.Context) error) error {
-			reads = append(reads, deadline.IsZero())
-			if !deadline.IsZero() {
-				// Simulate an authorized read completing after the logical
-				// deadline while the observation timer has not fired yet.
-				now = deadline.Add(time.Nanosecond)
-			}
-			return read(ctx)
-		}, clock)
-	if err != nil || !expired || got.ID != receipt.ID || got.State != "canceled" ||
-		len(reads) != 2 || reads[0] || !reads[1] {
-		t.Fatalf("late terminal read bypassed the fresh authorized read: %+v expired=%t reads=%v err=%v", got, expired, reads, err)
+	const duration = time.Minute
+	var late atomic.Bool
+	clock := waitObservationClock{now: func() time.Time {
+		if late.Load() {
+			return now.Add(duration + time.Nanosecond)
+		}
+		return now
+	}, withDeadline: context.WithDeadline}
+	type lateReadResult struct {
+		operation Operation
+		expired   bool
+		err       error
+		reads     []bool
+	}
+	done := make(chan lateReadResult, 1)
+	go func() {
+		var reads []bool
+		got, expired, err := e.waitWithReadAdmission(ctx, scope, receipt.ID, duration,
+			func(ctx context.Context, deadline time.Time, read func(context.Context) error) error {
+				if err := read(ctx); err != nil {
+					return err
+				}
+				reads = append(reads, deadline.IsZero())
+				return nil
+			}, clock)
+		done <- lateReadResult{got, expired, err, reads}
+	}()
+	tick := time.NewTicker(time.Millisecond)
+	defer tick.Stop()
+	for db.Stats().WaitCount <= beforeWait {
+		select {
+		case got := <-done:
+			t.Fatalf("wait finished before its authorized read queued: %v", got.err)
+		case <-ctx.Done():
+			t.Fatal("budgeted read never reached the held pool")
+		case <-tick.C:
+		}
+	}
+	// The authorized read has already entered pool admission. Advance only
+	// the logical time before it can finish, without expiring its context.
+	late.Store(true)
+	if err := conn.Close(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case got := <-done:
+		if got.err != nil || !got.expired || got.operation.ID != receipt.ID || got.operation.State != "canceled" ||
+			len(got.reads) != 2 || got.reads[0] || !got.reads[1] {
+			t.Fatalf("late terminal read bypassed the fresh authorized read: %+v", got)
+		}
+	case <-ctx.Done():
+		t.Fatal("wait did not complete its fresh read")
 	}
 	collectionWaitCount(t, e, 0)
 }

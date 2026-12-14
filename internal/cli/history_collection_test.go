@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -15,6 +16,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -98,8 +100,21 @@ type historyCLIService struct {
 	pageReads                 atomic.Int64
 	posts                     atomic.Int64
 	lastPostWait              atomic.Value
+	waitProbe                 atomic.Pointer[func(http.ResponseWriter, *http.Request) http.ResponseWriter]
 	stop                      context.CancelFunc
 	done                      <-chan error
+}
+
+type historyWaitProbeWriter struct {
+	http.ResponseWriter
+	probe func(time.Time) error
+}
+
+func (w historyWaitProbeWriter) SetWriteDeadline(deadline time.Time) error {
+	if err := http.NewResponseController(w.ResponseWriter).SetWriteDeadline(deadline); err != nil {
+		return err
+	}
+	return w.probe(deadline)
 }
 
 func historyCLISetup(t *testing.T, p *historyCLIProvider, start bool) *historyCLIService {
@@ -127,6 +142,9 @@ func historyCLISetup(t *testing.T, p *historyCLIProvider, start bool) *historyCL
 		if r.Method == "POST" {
 			h.posts.Add(1)
 			h.lastPostWait.Store(r.Header.Get("Prefer"))
+		}
+		if probe := h.waitProbe.Load(); probe != nil {
+			w = (*probe)(w, r)
 		}
 		f.handler.ServeHTTP(w, r)
 	}))
@@ -265,6 +283,9 @@ func TestHistoryCollectionCLIRealCollectionCompactPagesAndPrivateExport(t *testi
 			if code == 0 || out != "" || !strings.Contains(stderr, "export_exists") || !bytes.Equal(data, after) {
 				t.Fatal("export followed/replaced symlink")
 			}
+			if target, err := os.Readlink(link); err != nil || target != output {
+				t.Fatalf("export changed the existing symlink: target=%q, err=%v", target, err)
+			}
 		}
 	}
 	if h.p.calls.Load() != calls {
@@ -351,6 +372,8 @@ func TestHistoryCollectionCLIShortOutputRecoveryAndGuardedCancel(t *testing.T) {
 
 func TestHistoryCollectionCLICanceledWaitLeavesAcquisitionActive(t *testing.T) {
 	p := &historyCLIProvider{entered: make(chan struct{}, 1), release: make(chan struct{})}
+	releaseProvider := sync.OnceFunc(func() { close(p.release) })
+	defer releaseProvider()
 	h := historyCLISetup(t, p, true)
 	code, out, stderr := h.invoke(t, "collect", "--pulls", "12", "--key", "wait-detaches", "--wait", "0")
 	r := historyCLIJSON[historycollect.Receipt](t, code, out, stderr)
@@ -360,23 +383,68 @@ func TestHistoryCollectionCLICanceledWaitLeavesAcquisitionActive(t *testing.T) {
 		t.Fatal("provider did not block")
 	}
 	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
 	result := make(chan int, 1)
 	var stdout, diagnostic bytes.Buffer
-	before := h.requests.Load()
 	posts := h.posts.Load()
+	db := h.f.store.DB()
+	db.SetMaxOpenConns(1)
+	type observation struct {
+		conn     *sql.Conn
+		waits    int64
+		deadline time.Time
+	}
+	admitted := make(chan observation)
+	probe := func(w http.ResponseWriter, req *http.Request) http.ResponseWriter {
+		if req.Method != http.MethodGet || !strings.HasSuffix(req.URL.Path, "/history/collections/"+r.ID) || req.Header.Get("Prefer") != "wait=30" {
+			return w
+		}
+		return historyWaitProbeWriter{w, func(deadline time.Time) error {
+			// The retained GET has already validated its scope and selected
+			// its response budget. Hold the sole fixture connection here
+			// to witness the ensuing observation read entering the pool.
+			conn, err := db.Conn(req.Context())
+			if err != nil {
+				return err
+			}
+			select {
+			case admitted <- observation{conn, db.Stats().WaitCount, deadline}:
+				return nil
+			case <-req.Context().Done():
+				_ = conn.Close()
+				return req.Context().Err()
+			}
+		}}
+	}
+	h.waitProbe.Store(&probe)
 	go func() {
 		result <- cli.RunContext(ctx, []string{"--profiles-file", h.profiles, "--profile", "admin", "history", "collection", r.ID, "--wait", "30"}, nil, &stdout, &diagnostic)
 	}()
+	var started observation
+	select {
+	case started = <-admitted:
+	case code := <-result:
+		t.Fatalf("CLI ended before the retained GET established its wait: %d", code)
+	case <-time.After(2 * time.Second):
+		t.Fatal("retained GET did not establish its response budget")
+	}
+	defer started.conn.Close()
+	if remaining := time.Until(started.deadline); remaining < 30*time.Second || remaining > 35*time.Second {
+		t.Fatalf("retained GET selected wrong response budget: %v", remaining)
+	}
+	tick := time.NewTicker(time.Millisecond)
+	defer tick.Stop()
 	deadline := time.After(time.Second)
-	for h.requests.Load() < before+2 {
+	for db.Stats().WaitCount <= started.waits {
 		select {
+		case code := <-result:
+			t.Fatalf("CLI ended before the retained observation read joined the fixture pool: %d", code)
 		case <-deadline:
-			cancel()
-			close(p.release)
-			t.Fatal("long wait did not reach retained GET")
-		case <-time.After(time.Millisecond):
+			t.Fatal("retained observation read did not join the fixture pool")
+		case <-tick.C:
 		}
 	}
+	h.waitProbe.Store(nil)
 	cancel()
 	select {
 	case code := <-result:
@@ -384,15 +452,18 @@ func TestHistoryCollectionCLICanceledWaitLeavesAcquisitionActive(t *testing.T) {
 			t.Fatal("wait cancellation did not detach")
 		}
 	case <-time.After(time.Second):
-		close(p.release)
+		releaseProvider()
 		t.Fatal("CLI wait did not cancel")
+	}
+	if err := started.conn.Close(); err != nil {
+		t.Fatal(err)
 	}
 	op, err := h.e.Read(t.Context(), h.scope(t), r.ID)
 	if err != nil || op.State != "running" || h.posts.Load() != posts {
-		close(p.release)
+		releaseProvider()
 		t.Fatal("canceled wait canceled action", err)
 	}
-	close(p.release)
+	releaseProvider()
 	code, out, stderr = h.invoke(t, "collection", r.ID, "--wait", "2")
 	done := historyCLIJSON[historycollect.Operation](t, code, out, stderr)
 	if done.State != "completed" {

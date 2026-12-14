@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -113,6 +114,128 @@ func TestCollectionHTTPDefaultWaitReturnsCommittedUsefulResult(t *testing.T) {
 				t.Fatal("terminal HTTP result preceded its durable commit")
 			}
 		})
+	}
+}
+
+func TestCollectionHTTPCapacityFallbackReturnsOriginalReceipt(t *testing.T) {
+	h := newCollectionHTTPFixture(t)
+	const selection = `{"pull_numbers":[12]}`
+	body, _ := collectionHTTPDo(t, h.request(t, "POST", h.path(), "capacity-replay", selection, "wait=0"), 202)
+	accepted := collectionHTTPReceipt(t, body)
+	scope := h.f.scope(t, h.project, h.worker, h.f.admin)
+	if op := collectionDrain(t, h.e, scope, accepted.ID); op.State != "completed" {
+		t.Fatalf("ordinary collection did not complete: %+v", op)
+	}
+	// Model the existing principal wait capacity without starting eight
+	// unrelated wait goroutines; the fallback reads the genuine operation.
+	h.e.waitMu.Lock()
+	h.e.principals[scope.PrincipalID] = 8
+	h.e.waitMu.Unlock()
+	replay, headers := collectionHTTPDo(t, h.request(t, "POST", h.path(), "capacity-replay", selection, "wait=1"), 202)
+	if string(replay) != string(body) || headers.Get("Preference-Applied") != "wait=1" {
+		t.Fatal("capacity fallback replaced the original receipt or preference")
+	}
+}
+
+func TestCollectionHTTPTerminalWaitSeesCommittedPage(t *testing.T) {
+	h := newCollectionHTTPFixture(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	scope := h.f.scope(t, h.project, h.worker, h.f.admin)
+	terminalRead, release := make(chan struct{}), make(chan struct{})
+	var releaseOnce sync.Once
+	releaseRead := func() { releaseOnce.Do(func() { close(release) }) }
+	h.f.provider.after = func(call stepCall) error {
+		if call.resource == "issue_comments" {
+			close(terminalRead)
+			<-release
+		}
+		return nil
+	}
+	commitWaiting := observeCollectionWrite(t, h.e, "commit")
+	type observation struct {
+		status    int
+		operation Operation
+		err       error
+	}
+	observed := make(chan observation, 1)
+	request := h.request(t, "POST", h.path(), "terminal-commit", `{"pull_numbers":[12]}`, "wait=30").WithContext(ctx)
+	go func() {
+		var got observation
+		defer func() { observed <- got }()
+		response, err := (&http.Client{Timeout: 8 * time.Second}).Do(request)
+		if err != nil {
+			got.err = err
+			return
+		}
+		defer response.Body.Close()
+		got.status = response.StatusCode
+		got.err = json.NewDecoder(io.LimitReader(response.Body, 64<<10)).Decode(&got.operation)
+	}()
+	collectionWaitPending(t, h.e)
+	var accepted string
+	if err := h.f.store.DB().QueryRowContext(ctx, `SELECT response_json FROM receipts
+	 WHERE operation='history.collect' AND key='terminal-commit'`).Scan(&accepted); err != nil {
+		t.Fatal(err)
+	}
+	receipt := collectionHTTPReceipt(t, []byte(accepted))
+
+	worker, err := h.e.Run(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { releaseRead(); cancel(); collectionJoin(t, worker) }()
+	select {
+	case <-terminalRead:
+	case got := <-observed:
+		t.Fatalf("POST returned before the terminal source read: %+v", got)
+	case <-time.After(5 * time.Second):
+		t.Fatal("worker did not reach its last ordinary capture")
+	}
+	// Keep real SQLite write admission unavailable after the last capture
+	// is acquired. The existing contention hook proves the worker has
+	// actually attempted the terminal write before we look at the POST.
+	lock, err := h.f.store.DB().BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Rollback()
+	if _, err := lock.ExecContext(ctx, `UPDATE workers SET name=name WHERE project_id=? AND id=?`, h.project, h.worker); err != nil {
+		t.Fatal(err)
+	}
+	releaseRead()
+	select {
+	case <-commitWaiting:
+	case got := <-observed:
+		t.Fatalf("POST returned before the terminal write could commit: %+v", got)
+	case <-time.After(3 * time.Second):
+		t.Fatal("terminal write did not reach writer contention")
+	}
+	before := collectionStoreRead(t, h.e, scope, receipt.ID)
+	if before.State != "running" || before.PageCount != 3 {
+		t.Fatalf("expected the three committed pages before terminal write: %+v", before)
+	}
+	select {
+	case got := <-observed:
+		t.Fatalf("POST returned while the terminal write was blocked: %+v", got)
+	default:
+	}
+	if err := lock.Rollback(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case got := <-observed:
+		if got.err != nil || got.status != http.StatusOK || got.operation.ID != receipt.ID ||
+			got.operation.State != "completed" || got.operation.Revision != before.Revision+1 ||
+			got.operation.PageCount != before.PageCount+1 {
+			t.Fatalf("POST did not return the committed terminal observation: %+v", got)
+		}
+		stored := collectionStoreRead(t, h.e, scope, receipt.ID)
+		if stored.State != got.operation.State || stored.Revision != got.operation.Revision || stored.PageCount != got.operation.PageCount {
+			t.Fatalf("terminal response did not match durable state: stored=%+v got=%+v", stored, got)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("POST did not return after terminal commit")
 	}
 }
 
@@ -323,8 +446,20 @@ func TestCollectionHTTPLifetimePOSTPreservesReceiptOnlyWithCurrentAuthority(t *t
 					if kind == "read-failed" {
 						want = 500
 					}
-					if got.response.StatusCode != want || !strings.Contains(string(data), `"outcome_unknown":true`) {
-						t.Fatal("shutdown masked failed current authorization/read", got.response.StatusCode)
+					var envelope map[string]json.RawMessage
+					var failure map[string]json.RawMessage
+					var details map[string]json.RawMessage
+					var accepted Receipt
+					var id string
+					var unknown bool
+					if got.response.StatusCode != want ||
+						json.Unmarshal(data, &envelope) != nil || len(envelope) != 2 || len(envelope["request_id"]) == 0 ||
+						json.Unmarshal(envelope["error"], &failure) != nil || len(failure) != 3 || len(failure["code"]) == 0 || len(failure["message"]) == 0 ||
+						json.Unmarshal(failure["details"], &details) != nil || len(details) != 2 ||
+						json.Unmarshal(details["outcome_unknown"], &unknown) != nil || !unknown ||
+						json.Unmarshal(details["operation_id"], &id) != nil ||
+						json.Unmarshal([]byte(original), &accepted) != nil || id != accepted.ID {
+						t.Fatal("shutdown did not return only the safe error envelope and operation reference", got.response.StatusCode)
 					}
 				}
 			case <-time.After(time.Second):

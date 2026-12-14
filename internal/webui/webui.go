@@ -21,6 +21,8 @@ var assets embed.FS
 
 const contentSecurityPolicy = "default-src 'self'; connect-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
 
+var healthIssueRoute = regexp.MustCompile(`^health_issue_[0-9a-f]{32}$`)
+
 var bundledHash = regexp.MustCompile(`-[A-Za-z0-9_-]{8}\.[a-z0-9]+$`)
 
 // Handler serves the compiled browser without access to the host filesystem.
@@ -153,7 +155,7 @@ func uiRoute(path string) bool {
 		return true
 	}
 	if len(parts) == 3 {
-		return parts[2] == "inbox" || parts[2] == "workers" || parts[2] == "reviews" || parts[2] == "map" || parts[2] == "notes" || parts[2] == "settings"
+		return parts[2] == "inbox" || parts[2] == "workers" || parts[2] == "reviews" || parts[2] == "map" || parts[2] == "notes" || parts[2] == "health" || parts[2] == "settings"
 	}
 	if len(parts) == 6 && parts[2] == "notes" && validID(parts[3]) && parts[4] == "history" {
 		revision, err := strconv.ParseInt(parts[5], 10, 64)
@@ -176,6 +178,9 @@ func uiRoute(path string) bool {
 			number, err := strconv.ParseInt(parts[4], 10, 32)
 			return err == nil && number > 0 && strconv.FormatInt(number, 10) == parts[4]
 		}
+	}
+	if len(parts) == 4 && parts[2] == "health" {
+		return healthIssueRoute.MatchString(parts[3])
 	}
 	return len(parts) == 4 && (parts[2] == "jobs" || parts[2] == "inbox" || parts[2] == "workers" || parts[2] == "notes") && validID(parts[3])
 }

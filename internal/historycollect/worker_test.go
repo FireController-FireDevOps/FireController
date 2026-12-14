@@ -799,12 +799,13 @@ holdWriter:
 	if pullCalls != 1 {
 		t.Fatalf("writer contention refetched the captured pull page: %d provider calls", pullCalls)
 	}
-	shutdownLock, err := f.store.DB().BeginTx(ctx, nil)
+	// The artificial writer belongs to the test, not the worker lifetime.
+	shutdownLock, err := f.store.DB().BeginTx(t.Context(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer shutdownLock.Rollback()
-	if _, err := shutdownLock.ExecContext(ctx, `UPDATE workers SET name=name WHERE project_id=? AND id=?`, scope.ProjectID, scope.WorkerID); err != nil {
+	if _, err := shutdownLock.ExecContext(t.Context(), `UPDATE workers SET name=name WHERE project_id=? AND id=?`, scope.ProjectID, scope.WorkerID); err != nil {
 		t.Fatal(err)
 	}
 	// Drain refused first-page attempts now that the second provider step is
@@ -833,7 +834,9 @@ drain:
 	case <-time.After(time.Second):
 		t.Fatal("worker did not stop promptly when shutdown canceled the contended commit")
 	}
-	_ = shutdownLock.Rollback() // Canceling ctx may already have rolled it back.
+	if err := shutdownLock.Rollback(); err != nil {
+		t.Fatalf("fixture writer did not remain held through worker shutdown: %v", err)
+	}
 	collectionJoin(t, done)
 	current = collectionWorkerRead(t, e, scope, r.ID)
 	if current.PageCount != 1 || current.State != "running" {
@@ -1120,6 +1123,23 @@ func TestCollectionWorkerClaimsChronologicalMixedTimestampQueue(t *testing.T) {
 	}
 }
 
+func TestCollectionWorkerClaimsChronologicalOffsetQueue(t *testing.T) {
+	f, e, scope, older := collectionWorkerSetup(t, Selection{[]int64{47}})
+	newer := f.enqueue(t, scope, "newer-offset-queue-record", Selection{[]int64{47}})
+	for id, value := range map[string]string{older.ID: "2026-12-03T10:00:00.1+02:00", newer.ID: "2026-12-03T08:00:00.100000001Z"} {
+		if _, err := f.store.DB().Exec(`UPDATE history_collections SET updated_at=? WHERE id=?`, value, id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	collectionAdvance(t, e)
+	if current := collectionWorkerRead(t, e, scope, older.ID); current.PageCount != 1 {
+		t.Fatalf("older retained offset timestamp did not win: %+v", current)
+	}
+	if current := collectionWorkerRead(t, e, scope, newer.ID); current.PageCount != 0 {
+		t.Fatalf("newer retained UTC timestamp was processed first: %+v", current)
+	}
+}
+
 func TestCollectionWorkerRetriesTransientStartupRecovery(t *testing.T) {
 	f, e, scope, first := collectionWorkerSetup(t, Selection{[]int64{47}})
 	collectionAdvance(t, e)
@@ -1181,6 +1201,57 @@ func TestCollectionWorkerRetriesTransientStartupRecovery(t *testing.T) {
 		case <-time.After(time.Millisecond):
 		}
 	}
+}
+
+func TestCollectionSnapshotAcceptsQueuedAndClaimedContinuation(t *testing.T) {
+	f, e, scope, r := collectionWorkerSetup(t, Selection{[]int64{47}})
+	collectionAdvance(t, e)
+	check := func(state string, revision int64) {
+		t.Helper()
+		op := collectionWorkerRead(t, e, scope, r.ID)
+		if op.State != state || op.Revision != revision || op.PageCount != 1 || op.Position != (Position{0, "reviews", 1}) {
+			t.Fatalf("ordinary %s continuation differs: %+v", state, op)
+		}
+		tx, err := f.store.DB().BeginTx(t.Context(), &sql.TxOptions{ReadOnly: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback()
+		if err := ValidateSnapshot(t.Context(), tx); err != nil {
+			t.Fatalf("ordinary %s continuation did not validate: %v", state, err)
+		}
+	}
+	check("queued", 3)
+	entered, release := make(chan struct{}), make(chan struct{})
+	f.provider.after = func(call stepCall) error {
+		if call.resource == "reviews" {
+			close(entered)
+			<-release
+		}
+		return nil
+	}
+	done := make(chan error, 1)
+	go func() {
+		_, err := e.advance(t.Context())
+		done <- err
+	}()
+	defer func() {
+		close(release)
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Error(err)
+			}
+		case <-time.After(2 * time.Second):
+			t.Error("ordinary continuation did not exit")
+		}
+	}()
+	select {
+	case <-entered:
+	case <-time.After(time.Second):
+		t.Fatal("ordinary reviews continuation never started")
+	}
+	check("running", 4)
 }
 
 func TestCollectionSourcePageOneRetainsEachResourceInItsOwnPass(t *testing.T) {

@@ -138,7 +138,10 @@ func (e *Engine) enqueueHTTP(w http.ResponseWriter, r *http.Request) {
 		var failure *core.Error
 		if errors.As(err, &failure) && failure.Code == "overloaded" {
 			if details, ok := failure.Details.(map[string]string); ok && details["reason"] == "collection_wait_capacity" {
-				operation, err = e.Read(r.Context(), scope, accepted.ID)
+				// Admission did not start an observation. The read can
+				// only verify current authority for the original receipt.
+				_, err = e.Read(r.Context(), scope, accepted.ID)
+				expired = true
 			}
 		}
 		if err != nil {
