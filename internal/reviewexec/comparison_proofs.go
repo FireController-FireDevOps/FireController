@@ -126,7 +126,7 @@ func deriveComparisonProofWithOccupancy(ctx context.Context, q EvidenceQuery, pr
 	a := evidence.Anchor
 	proof.repository, proof.candidate, proof.base, proof.parent, proof.parentNumber, proof.baseRef, proof.evidence = a.RepositoryID, a.CandidateSHA, a.BaseSHA, a.ParentSHA, a.ParentPullNumber, a.BaseRef, evidence.ID
 	if occupied != nil {
-		*occupied = !state.Finalized && evidence.Capture.Review.Complete && evidence.Capture.Review.Outcome == "completed"
+		*occupied = !state.Finalized && (partial || evidence.Capture.Review.Complete && evidence.Capture.Review.Outcome == "completed")
 	}
 	return proof, nil
 }
