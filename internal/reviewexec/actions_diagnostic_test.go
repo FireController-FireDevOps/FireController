@@ -442,26 +442,38 @@ func TestCanceledWorkerDoesNotDispatchQueuedActionsDiagnostics(t *testing.T) {
 		reader.dispatches++
 		return reviewprovider.ActionsLiveness{}, errors.New("unexpected liveness reader dispatch")
 	}
-	worker, stop := context.WithCancel(t.Context())
-	stop()
+	f.e.startActionsDiagnostics()
+	defer f.e.stopActionsDiagnostics()
 	readers := map[string]TargetReader{binding.capability: reader}
 	for _, tc := range []struct {
 		name     string
 		run, job int64
 	}{{"liveness", 0, 0}, {"attempt", 101, 0}, {"log", 0, 102}} {
 		t.Run(tc.name, func(t *testing.T) {
-			request := &actionsDiagnosticRequest{ctx: t.Context(), scope: scope, binding: binding, age: 24,
+			request := &actionsDiagnosticRequest{started: time.Now(), limit: 10, offset: -1, scanFrom: -1, ctx: t.Context(), scope: scope, binding: binding, age: 24,
 				runID: tc.run, attempt: 1, jobID: tc.job, result: make(chan actionsDiagnosticAnswer, 1)}
 			f.e.actionsDiagnosticCurrent = request
 			schedule := newSourceRefreshSchedule()
+			worker, stop := context.WithCancel(t.Context())
+			stop()
+			before := reader.dispatches
 			// Directly model the queue case winning the select after stop.
 			f.e.collectActionsDiagnostic(worker, readers, schedule, request)
 			got := <-request.result
 			var failure *core.Error
 			if !errors.As(got.err, &failure) || failure.Code != "actions_diagnostic_unavailable" ||
-				f.e.actionsDiagnosticCurrent != nil || len(schedule.claim) != 0 || reader.dispatches != 0 {
+				f.e.actionsDiagnosticCurrent != nil || len(schedule.claim) != 0 || reader.dispatches != before {
 				t.Fatalf("shutdown leaked dispatch or reservation: result=%v dispatches=%d", got.err, reader.dispatches)
 			}
+			// Repeat with the identical setup and a live worker to prove each fake is reachable.
+			request.result = make(chan actionsDiagnosticAnswer, 1)
+			f.e.actionsDiagnosticCurrent = request
+			f.e.collectActionsDiagnostic(t.Context(), readers, schedule, request)
+			<-request.result
+			if reader.dispatches != before+1 {
+				t.Fatalf("live worker did not reach reader: dispatches=%d want=%d", reader.dispatches, before+1)
+			}
+
 		})
 	}
 }

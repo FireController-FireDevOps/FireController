@@ -138,9 +138,46 @@ func confirmGreenBranchStatuses(ctx context.Context, reader BranchCIReader, repo
 	if err != nil || current.HeadSHA != head || !strings.EqualFold(current.Repository, repository) {
 		return false
 	}
-	return maps.EqualFunc(latestBranchStatuses(used), latestBranchStatuses(current.Statuses), func(a, b reviewprovider.CICommitStatus) bool {
-		return a.ID == b.ID && a.State == b.State && a.UpdatedAt.Equal(b.UpdatedAt)
-	})
+	return maps.EqualFunc(latestBranchStatuses(used), latestBranchStatuses(current.Statuses), sameBranchStatus)
+}
+
+func sameBranchStatus(a, b reviewprovider.CICommitStatus) bool {
+	return a.ID == b.ID && a.State == b.State && a.UpdatedAt.Equal(b.UpdatedAt)
+}
+
+// Red may publish only failures that were observed and are still current.
+// Ignore newly discovered contexts until the next poll, and never discard
+// an independently confirmed Actions failure on a status-source error.
+func confirmRedBranchStatuses(ctx context.Context, reader BranchCIReader, repository, head string, inv reviewprovider.CIResultInventory) (reviewprovider.CIResultInventory, bool) {
+	used := latestBranchStatuses(inv.Statuses)
+	hasFailure := false
+	for _, status := range used {
+		hasFailure = hasFailure || failedBranchStatus(status)
+	}
+	if !hasFailure {
+		return inv, false
+	}
+	current, err := reader.CIResults(ctx, repository, head)
+	var fresh map[string]reviewprovider.CICommitStatus
+	if err == nil && current.HeadSHA == head && strings.EqualFold(current.Repository, repository) {
+		fresh = latestBranchStatuses(current.Statuses)
+	}
+	changed := false
+	inv.Statuses = nil
+	for key, status := range used {
+		if failedBranchStatus(status) {
+			if confirmed, ok := fresh[key]; !ok || !sameBranchStatus(status, confirmed) {
+				changed = true
+				continue
+			}
+		}
+		inv.Statuses = append(inv.Statuses, status)
+	}
+	return inv, changed
+}
+
+func failedBranchStatus(status reviewprovider.CICommitStatus) bool {
+	return status.State == "failure" || status.State == "error"
 }
 
 func latestBranchStatuses(statuses []reviewprovider.CICommitStatus) map[string]reviewprovider.CICommitStatus {
@@ -722,9 +759,10 @@ func (m *Monitor) branchCI(ctx context.Context) (finding, error) {
 			continue
 		}
 		// Confirm after rechecking head and repository: a rerun may have queued during either read.
-		if len(v.failed) > 0 && len(observedWorkflows) > 0 {
+		if len(v.failed) > 0 {
 			confirmed, confirmedWorkflows, changed := confirmRedBranchAttempts(ctx, reader, w.Repository, w.RepositoryID, head, branch, observedWorkflows, inv, workflows)
-			if changed {
+			confirmed, statusesChanged := confirmRedBranchStatuses(ctx, reader, w.Repository, head, confirmed)
+			if changed || statusesChanged {
 				v = verdictOf(confirmed, confirmedWorkflows)
 				v.pending = true
 			}
@@ -738,7 +776,8 @@ func (m *Monitor) branchCI(ctx context.Context) (finding, error) {
 				v.pending = true
 			} else if latest, err := reader.BranchHead(ctx, w.Repository, branch); err != nil || latest != head || !repositoryMatches() {
 				v.pending = true
-			} else if !confirmGreenBranchStatuses(ctx, reader, w.Repository, head, inv.Statuses) {
+			} else if !confirmGreenBranchStatuses(ctx, reader, w.Repository, head, inv.Statuses) ||
+				!confirmGreenBranchAttempts(ctx, reader, w.Repository, w.RepositoryID, head, branch, workflows) {
 				// A new status can arrive while Actions and source identity are
 				// being checked. Preserve the warning until it is qualified.
 				v.pending = true
@@ -883,6 +922,12 @@ func reconcileBranchStates(ctx context.Context, tx *sql.Tx, f *finding, isolated
 		if binding, ok := reader.(branchBindingReader); ok {
 			matches, err := binding.BranchBindingCurrent(ctx, tx, project)
 			stale[project] = err != nil || !matches
+			if err != nil {
+				if ctx.Err() != nil {
+					return ctx.Err()
+				}
+				*isolated = append(*isolated, fmt.Errorf("branch CI binding %s: %w", project, err))
+			}
 		}
 	}
 	discardStaleBranchObservations(f, watches, currentWatches, stored, upsert, stale)
