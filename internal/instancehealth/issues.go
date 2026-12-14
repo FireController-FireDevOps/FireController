@@ -191,6 +191,11 @@ func notify(ctx context.Context, tx *sql.Tx, ops operators, issue Issue, key, bo
 		if err != nil {
 			return sent, err
 		}
+		if id != "" && issue.Kind == branchCIKind && key == "open" {
+			if err := recordBranchOperatorDelivery(ctx, tx, issue, ops.home, worker); err != nil {
+				return sent, err
+			}
+		}
 		sent = sent || id != ""
 	}
 	return sent, nil
@@ -296,6 +301,23 @@ func recoverableBranchIssues(ctx context.Context, tx *sql.Tx, after string) ([]I
 		next = out[len(out)-1].Subject
 	}
 	return out, next, nil
+}
+
+func openBranchEpisode(ctx context.Context, tx *sql.Tx, subject string) (Issue, error) {
+	issue, err := scanIssue(tx.QueryRowContext(ctx, `SELECT `+issueColumns+` FROM instance_health_issues
+ WHERE state='open' AND kind=? AND subject=? AND report_identity=''`, branchCIKind, subject))
+	if errors.Is(err, sql.ErrNoRows) {
+		return Issue{}, nil
+	}
+	return issue, err
+}
+
+func resolveConfirmedGreenBranch(ctx context.Context, tx *sql.Tx, subject string, now time.Time) error {
+	issue, err := openBranchEpisode(ctx, tx, subject)
+	if err != nil || issue.ID == "" {
+		return err
+	}
+	return resolve(ctx, tx, issue, stamp(now), "cleared")
 }
 
 func openIssues(ctx context.Context, tx *sql.Tx, kind string) ([]Issue, error) {

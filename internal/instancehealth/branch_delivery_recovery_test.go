@@ -52,3 +52,36 @@ func TestBranchRecoveryPagesPastPersistentOpenPrefix(t *testing.T) {
 		t.Fatalf("prefix or tail result open=%d resolved=%d: %v", open, resolved, err)
 	}
 }
+
+func TestConfirmedGreenBranchRecoveryDoesNotWaitForIssuePage(t *testing.T) {
+	ctx := t.Context()
+	store, err := core.Open(ctx, filepath.Join(t.TempDir(), "private"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	if err := EnsureSchema(ctx, store); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 12, 14, 10, 0, 0, 0, time.UTC)
+	if err := store.BackgroundWrite(ctx, func(ctx context.Context, tx *sql.Tx) error {
+		for n := range 201 {
+			o := observation{kind: branchCIKind, subject: fmt.Sprintf("branch-%03d", n), severity: "warning", detail: "red"}
+			if err := observe(ctx, tx, now, o, nil); err != nil {
+				return err
+			}
+		}
+		if err := resolveConfirmedGreenBranch(ctx, tx, "branch-200", now); err != nil {
+			return err
+		}
+		for _, subject := range []string{"branch-000", "branch-200"} {
+			issue, err := openBranchEpisode(ctx, tx, subject)
+			if err != nil || (issue.ID != "") != (subject == "branch-000") {
+				t.Fatalf("open branch %s = %s err %v", subject, issue.ID, err)
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+}

@@ -653,7 +653,7 @@ func discardStaleBranchObservations(f *finding, observed, current []core.Project
 
 // reconcileBranchStates commits the failure-set transition, the contact
 // notice and the operator alert under the same health reconciliation.
-func reconcileBranchStates(ctx context.Context, tx *sql.Tx, f *finding, isolated *[]error, openings map[string]branchOpening) error {
+func reconcileBranchStates(ctx context.Context, tx *sql.Tx, f *finding, isolated *[]error, openings map[string]branchOpening, transitions map[string]branchOperatorOpening, now time.Time) error {
 	observed := f.branches
 	watches, states, stored, redHeads := observed.watches, observed.states, observed.stored, observed.redHeads
 	watched := map[string]bool{}
@@ -721,6 +721,18 @@ func reconcileBranchStates(ctx context.Context, tx *sql.Tx, f *finding, isolated
 			// Keep the observed health issue. The rolled-back contact cursor
 			// and state allow another handoff attempt if CI is still red.
 		}
+		if !errors.Is(err, errStaleBranchState) {
+			health := branchHealthSubject(subject)
+			state := states[subject]
+			if head := redHeads[subject]; head != "" {
+				project, _, _ := strings.Cut(subject, " ")
+				transitions[health] = branchOperatorOpening{Project: project, Transition: branchFailureTransition(state, head)}
+			} else if err == nil && state.Green != "" && !f.keep[health] {
+				if err := resolveConfirmedGreenBranch(ctx, tx, health, now); err != nil {
+					return err
+				}
+			}
+		}
 		if _, err := tx.ExecContext(ctx, "RELEASE branch_contact_subject"); err != nil {
 			return err
 		}
@@ -732,7 +744,7 @@ func reconcileBranchStates(ctx context.Context, tx *sql.Tx, f *finding, isolated
 		if _, err := tx.ExecContext(ctx, `DELETE FROM metadata WHERE key=? AND value=?`, branchStatePrefix+subject, stored[subject]); err != nil {
 			return err
 		}
-		if _, err := tx.ExecContext(ctx, "DELETE FROM metadata WHERE key=?", branchOpeningKey(branchHealthSubject(subject))); err != nil {
+		if _, err := tx.ExecContext(ctx, "DELETE FROM metadata WHERE key IN (?,?)", branchOpeningKey(branchHealthSubject(subject)), branchOperatorOpeningKey(branchHealthSubject(subject))); err != nil {
 			return err
 		}
 	}
@@ -776,6 +788,20 @@ func persistBranchSubject(ctx context.Context, tx *sql.Tx, subject string, upser
 	if worker == "" {
 		return nil
 	}
+	health := branchHealthSubject(subject)
+	issue, err := openBranchEpisode(ctx, tx, health)
+	if err != nil {
+		return branchContactError{err}
+	}
+	receipt, err := readBranchOperatorOpening(ctx, tx, health)
+	if err != nil {
+		return branchContactError{err}
+	}
+	if issue.ID != "" && receipt.Issue == issue.ID && receipt.Project == project &&
+		receipt.Transition == branchFailureTransition(states[subject], redHeads[subject]) &&
+		slices.Contains(receipt.Delivered, worker) {
+		return nil
+	}
 	scope := core.Scope{ProjectID: project, PrincipalID: servicePrincipal}
 	// Keep this cursor across recovery and unwatching. The notice and
 	// cursor share the branch transition's rollback and commit.
@@ -790,16 +816,8 @@ func persistBranchSubject(ctx context.Context, tx *sql.Tx, subject string, upser
 	if err != nil {
 		return branchContactError{err}
 	}
-	if id != "" {
-		healthSubject := branchHealthSubject(subject)
-		var alreadyOpen bool
-		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM instance_health_issues
- WHERE kind=? AND subject=? AND report_identity='' AND state='open')`, branchCIKind, healthSubject).Scan(&alreadyOpen); err != nil {
-			return err
-		}
-		if !alreadyOpen {
-			openings[healthSubject] = branchOpening{project, worker}
-		}
+	if id != "" && issue.ID == "" {
+		openings[health] = branchOpening{project, worker}
 	}
 	return nil
 }

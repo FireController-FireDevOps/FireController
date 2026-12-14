@@ -2,7 +2,12 @@ package instancehealth
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"slices"
 )
 
 type branchOpening struct {
@@ -35,4 +40,63 @@ func recordBranchOpenings(ctx context.Context, tx *sql.Tx, openings map[string]b
 		}
 	}
 	return nil
+}
+
+// One bounded row per subject holds the original transition for an open issue
+// and the same-project operator recipients whose opening actually committed.
+type branchOperatorOpening struct {
+	Issue      string   `json:"issue"`
+	Project    string   `json:"project"`
+	Transition string   `json:"transition"`
+	Delivered  []string `json:"delivered,omitempty"`
+}
+
+func branchOperatorOpeningKey(subject string) string {
+	return "instance_health:branch_operator_opening:" + subject
+}
+
+func branchFailureTransition(state branchState, head string) string {
+	ids := state.FailedIDs
+	if len(ids) == 0 {
+		ids = state.Failed
+	}
+	raw, _ := json.Marshal([]any{state.RepositoryID, head, ids})
+	return fmt.Sprintf("%x", sha256.Sum256(raw))
+}
+
+func readBranchOperatorOpening(ctx context.Context, tx *sql.Tx, subject string) (branchOperatorOpening, error) {
+	var row branchOperatorOpening
+	var value string
+	err := tx.QueryRowContext(ctx, `SELECT CASE WHEN length(value)<=65536 THEN value ELSE '' END FROM metadata WHERE key=?`,
+		branchOperatorOpeningKey(subject)).Scan(&value)
+	if errors.Is(err, sql.ErrNoRows) {
+		return row, nil
+	}
+	if err != nil {
+		return row, err
+	}
+	// An unreadable receipt never authorizes suppression.
+	if json.Unmarshal([]byte(value), &row) != nil || len(row.Delivered) > 16 {
+		return branchOperatorOpening{}, nil
+	}
+	return row, nil
+}
+
+func writeBranchOperatorOpening(ctx context.Context, tx *sql.Tx, subject string, row branchOperatorOpening) error {
+	value, err := json.Marshal(row)
+	if err != nil {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, `INSERT INTO metadata(key,value) VALUES(?,?)
+ ON CONFLICT(key) DO UPDATE SET value=excluded.value`, branchOperatorOpeningKey(subject), string(value))
+	return err
+}
+
+func recordBranchOperatorDelivery(ctx context.Context, tx *sql.Tx, issue Issue, project, worker string) error {
+	row, err := readBranchOperatorOpening(ctx, tx, issue.Subject)
+	if err != nil || row.Issue != issue.ID || row.Project != project || slices.Contains(row.Delivered, worker) || len(row.Delivered) >= 16 {
+		return err
+	}
+	row.Delivered = append(row.Delivered, worker)
+	return writeBranchOperatorOpening(ctx, tx, issue.Subject, row)
 }

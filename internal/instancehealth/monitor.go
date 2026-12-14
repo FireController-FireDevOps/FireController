@@ -147,7 +147,8 @@ func (m *Monitor) reconcileBranchDetector(ctx context.Context, now time.Time) er
 	var recoveryNext string
 	err := m.store.BackgroundWrite(ctx, func(ctx context.Context, tx *sql.Tx) error {
 		openings := map[string]branchOpening{}
-		if err := reconcileBranchStates(ctx, tx, &f, &isolated, openings); err != nil {
+		transitions := map[string]branchOperatorOpening{}
+		if err := reconcileBranchStates(ctx, tx, &f, &isolated, openings, transitions, now); err != nil {
 			return err
 		}
 		var err error
@@ -157,6 +158,26 @@ func (m *Monitor) reconcileBranchDetector(ctx context.Context, now time.Time) er
 		}
 		if err := reconcileFindings(ctx, tx, now, []finding{f}); err != nil {
 			return err
+		}
+		for subject, transition := range transitions {
+			issue, err := openBranchEpisode(ctx, tx, subject)
+			if err != nil {
+				return err
+			}
+			if issue.ID == "" {
+				continue
+			}
+			old, err := readBranchOperatorOpening(ctx, tx, subject)
+			if err != nil {
+				return err
+			}
+			if old.Issue == issue.ID && (len(old.Delivered) > 0 || issue.NotifiedAt != "") {
+				continue
+			}
+			transition.Issue = issue.ID
+			if err := writeBranchOperatorOpening(ctx, tx, subject, transition); err != nil {
+				return err
+			}
 		}
 		return recordBranchOpenings(ctx, tx, openings)
 	})
