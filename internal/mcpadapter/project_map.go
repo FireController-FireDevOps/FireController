@@ -37,44 +37,48 @@ func projectMapWrite(name string) bool {
 // client uses an int64 wire token. Normalize only this already validated
 // JSON number, preserving exactness and never expanding a large exponent.
 func canonicalProjectMapPosition(raw json.RawMessage) (json.RawMessage, bool) {
+	value, ok := exactProjectMapInteger(raw, 1000000)
+	if !ok {
+		return nil, false
+	}
+	return json.RawMessage(strconv.FormatInt(value, 10)), true
+}
+
+func exactProjectMapInteger(raw json.RawMessage, maximum int64) (int64, bool) {
 	token := string(bytes.TrimSpace(raw))
 	if token == "" || (token[0] != '-' && (token[0] < '0' || token[0] > '9')) {
-		return nil, false
+		return 0, false
 	}
 	mantissa, negative := strings.CutPrefix(token, "-")
 	var exponentText string
 	if i := strings.IndexAny(mantissa, "eE"); i >= 0 {
 		mantissa, exponentText = mantissa[:i], mantissa[i+1:]
 	}
-	var fractional int
-	if _, fraction, ok := strings.Cut(mantissa, "."); ok {
-		fractional = len(fraction)
-	}
-	digits := strings.TrimLeft(strings.ReplaceAll(mantissa, ".", ""), "0")
+	before, fraction, _ := strings.Cut(mantissa, ".")
+	digits := strings.TrimLeft(before+fraction, "0")
 	if digits == "" {
-		return json.RawMessage("0"), true
+		return 0, true
 	}
 	if negative {
-		return nil, false
+		return 0, false
 	}
 	var exponent int64
 	if exponentText != "" {
 		var err error
 		exponent, err = strconv.ParseInt(exponentText, 10, 32)
 		if err != nil {
-			return nil, false
+			return 0, false
 		}
 	}
 	whole := strings.TrimRight(digits, "0")
-	padding := exponent - int64(fractional) + int64(len(digits)-len(whole))
-	if padding < 0 || int64(len(whole))+padding > 7 {
-		return nil, false
+	padding := exponent - int64(len(fraction)) + int64(len(digits)-len(whole))
+	// The output never exceeds the digit count of int64, even if there
+	// are many exponent digits in the bounded request.
+	if padding < 0 || int64(len(whole))+padding > 19 {
+		return 0, false
 	}
-	canonical := whole + strings.Repeat("0", int(padding))
-	if len(canonical) == 7 && canonical != "1000000" {
-		return nil, false
-	}
-	return json.RawMessage(canonical), true
+	value, err := strconv.ParseInt(whole+strings.Repeat("0", int(padding)), 10, 64)
+	return value, err == nil && value <= maximum
 }
 
 // The caller has already validated JSON syntax and duplicate object keys.
@@ -153,7 +157,7 @@ func projectMapArguments(name string, data json.RawMessage) (arguments, error) {
 		Key              string          `json:"idempotency_key"`
 		Entry            json.RawMessage `json:"entry"`
 		Changes          json.RawMessage `json:"changes"`
-		ExpectedRevision *int64          `json:"expected_revision"`
+		ExpectedRevision json.RawMessage `json:"expected_revision"`
 		Revision         *int64          `json:"revision"`
 		WorkstreamID     *string         `json:"workstream_id"`
 		Kind             *string         `json:"kind"`
@@ -207,7 +211,11 @@ func projectMapArguments(name string, data json.RawMessage) (arguments, error) {
 		}
 	}
 	if in.ExpectedRevision != nil {
-		m.revision = *in.ExpectedRevision
+		var valid bool
+		m.revision, valid = exactProjectMapInteger(in.ExpectedRevision, math.MaxInt64-1)
+		if !valid {
+			return args, invalidArguments()
+		}
 	}
 	if name == "map_entry_update" && client.ValidateUpdateProjectMapEntryRequest(client.UpdateProjectMapEntryRequest{ExpectedRevision: m.revision, Changes: m.changes}) != nil {
 		return args, invalidArguments()
