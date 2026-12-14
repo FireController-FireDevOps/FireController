@@ -865,7 +865,7 @@ func (d *findingDecoder) summary(review HostedReview, selected bool) {
 		d.fail("summary_format_unsupported")
 	}
 	if selected {
-		rows, header, ok := readArchitectureRows(lines)
+		rows, header, ok := readArchitectureRows(review.Body, lines)
 		if !ok {
 			d.fail("architecture_format_unsupported")
 			return
