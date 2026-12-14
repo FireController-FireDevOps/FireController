@@ -329,6 +329,7 @@ func (e *Engine) advance(ctx context.Context) (bool, error) {
 	r := *selected
 	readCtx, cancel := context.WithTimeout(activeCtx, 15*time.Second)
 	capture, readErr := Step(readCtx, e.provider, r.RepositoryID, r.Selection, r.Position)
+	readErr = captureAcquisitionError(readCtx, readErr)
 	cancel()
 	if activeCtx.Err() != nil {
 		return true, nil
@@ -402,6 +403,21 @@ func (e *Engine) advance(ctx context.Context) (bool, error) {
 		}
 	}
 	return true, nil
+}
+
+// A successful acquisition must still fit its own budget when Step returns.
+// Persistence of an in-budget capture has a separate, live worker context.
+func captureAcquisitionError(ctx context.Context, err error) error {
+	if err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if end, ok := ctx.Deadline(); ok && !time.Now().Before(end) {
+		return context.DeadlineExceeded
+	}
+	return nil
 }
 
 func collectionReason(err error) string {
