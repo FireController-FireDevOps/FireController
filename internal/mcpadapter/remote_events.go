@@ -594,6 +594,12 @@ func (d *eventDispatcher) run(ctx context.Context, key core.ConnectorEventKey) {
 			burst, lastDelivery = eventBurstClock{}, deliveredAt
 			continue
 		}
+		// Reacquire before the durable read: an event committed before
+		// acquisition is in this read, and later commits can signal the watch.
+		if retryWatch {
+			watch.acquire(sub, d.store.WatchConnectorWorker)
+			retryWatch = false
+		}
 		items, head, latest, paused, err := d.store.ConnectorWorkerAttentionWithLatest(ctx, sub, eventPageLimit)
 		if errors.Is(err, core.ErrConnectorEventCreationGone) {
 			return
@@ -613,10 +619,6 @@ func (d *eventDispatcher) run(ctx context.Context, key core.ConnectorEventKey) {
 				return
 			}
 			continue
-		}
-		if retryWatch {
-			watch.acquire(sub, d.store.WatchConnectorWorker)
-			retryWatch = false
 		}
 		pending, _ := pendingEventPage(items, sub.WorkerID)
 		if len(pending) == 0 {
