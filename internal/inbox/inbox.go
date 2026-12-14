@@ -828,6 +828,14 @@ func validReceiptRevision(origin string, nativeSend, seen, acknowledged bool, re
 // Look up the baseline first: an absolute revision that is valid for an
 // ordinary receipt may still describe an invalid state relative to a forward.
 func validStoredReceiptRevision(ctx context.Context, q queryer, project, id, origin string, nativeSend, seen, acknowledged bool, revision int64) (bool, error) {
+	baseline, err := storedReceiptForwardBaseline(ctx, q, project, id)
+	if err != nil {
+		return false, err
+	}
+	return validReceiptRevisionAtBaseline(origin, nativeSend, seen, acknowledged, revision, baseline), nil
+}
+
+func storedReceiptForwardBaseline(ctx context.Context, q queryer, project, id string) (int64, error) {
 	var baseline int64
 	err := q.QueryRowContext(ctx, `SELECT e.revision FROM events e
 	 JOIN metadata cutover ON cutover.key=? AND CAST(CAST(cutover.value AS INTEGER) AS TEXT)=cutover.value
@@ -838,13 +846,17 @@ func validStoredReceiptRevision(ctx context.Context, q queryer, project, id, ori
 	   AND json_type(e.payload_json,'$.previously_seen') IN ('true','false') END
 	 ORDER BY e.sequence DESC LIMIT 1`, NativeWorkerHandlingCutoverKey, project, id, installedV7AssignmentGaps).Scan(&baseline)
 	if errors.Is(err, sql.ErrNoRows) {
-		return validReceiptRevision(origin, nativeSend, seen, acknowledged, revision), nil
+		return 0, nil
 	}
-	if err != nil || baseline < 2 || revision < baseline {
-		return false, err
+	return baseline, err
+}
+
+func validReceiptRevisionAtBaseline(origin string, nativeSend, seen, acknowledged bool, revision, baseline int64) bool {
+	if baseline == 0 {
+		return validReceiptRevision(origin, nativeSend, seen, acknowledged, revision)
 	}
-	return forwardedReceiptHasRoom(seen, acknowledged, revision) &&
-		validReceiptRevision(origin, true, seen, acknowledged, revision-baseline+1), nil
+	return baseline >= 2 && revision >= baseline && forwardedReceiptHasRoom(seen, acknowledged, revision) &&
+		validReceiptRevision(origin, true, seen, acknowledged, revision-baseline+1)
 }
 
 // An unread delivery must have room for seen then ACK, although ACK may
