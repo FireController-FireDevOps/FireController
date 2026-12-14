@@ -125,14 +125,14 @@ func TestLateHostedReplacementUsesFirstRecordedIssuance(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	exec(`CREATE TABLE review_operations (id TEXT, attempt_id TEXT, project_id TEXT)`)
+	exec(`CREATE TABLE review_operations (id TEXT, attempt_id TEXT, project_id TEXT, pull_number INTEGER DEFAULT 2, channel TEXT DEFAULT 'hosted', state TEXT, reason TEXT, updated_at TEXT)`)
 	exec(`CREATE TABLE review_round_operation_bindings (operation_id TEXT, project_id TEXT, pull_number INTEGER, channel TEXT, epoch INTEGER, grant_revision INTEGER)`)
 	exec(`CREATE TABLE review_execution_attempts (id TEXT, operation_id TEXT, project_id TEXT, external_id TEXT)`)
 	exec(`CREATE TABLE review_execution_transitions (attempt_id TEXT, revision INTEGER, external_id TEXT, created_at TEXT, PRIMARY KEY(attempt_id,revision))`)
 	exec(`INSERT INTO review_round_operation_bindings VALUES ('prior','project',2,'hosted',1,2)`)
 	add := func(id, issued string, grant int) {
 		exec(`INSERT INTO review_round_operation_bindings VALUES (?,'project',2,'hosted',1,?)`, id, grant)
-		exec(`INSERT INTO review_operations VALUES (?,?,'project')`, id, id+"-attempt")
+		exec(`INSERT INTO review_operations(id,attempt_id,project_id) VALUES (?,?,'project')`, id, id+"-attempt")
 		exec(`INSERT INTO review_execution_attempts VALUES (?,?,'project',?)`, id+"-attempt", id, id+"-trigger")
 		exec(`INSERT INTO review_execution_transitions VALUES (?,1,'','2026-11-17T11:59:58Z')`, id+"-attempt")
 		if issued != "" {
@@ -177,6 +177,23 @@ func TestLateHostedReplacementUsesFirstRecordedIssuance(t *testing.T) {
 	assertMemo(memo, other, "", 2)
 	assertMemo(make(lateHostedReplacementMemo), prior, "aaa-tied", 3)
 	assertMemo(nil, prior, "aaa-tied", 4)
+	// An uncached lookup must complete even though validation gets only one
+	// connection, and must not extend the exemption to a different operation.
+	exec(`CREATE TABLE review_round_external_credits (batch_id TEXT, project_id TEXT, pull_number INTEGER, channel TEXT, epoch INTEGER, completed_at TEXT)`)
+	exec(`INSERT INTO review_round_external_credits VALUES ('prior','project',2,'hosted',1,?)`, through)
+	exec(`INSERT INTO review_operations(id,project_id,state,reason,updated_at) VALUES ('prior','project','cancelled','operator_abandoned_pending',?)`, prior.UpdatedAt)
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	memo = make(lateHostedReplacementMemo)
+	for _, tc := range []struct {
+		operation string
+		want      bool
+	}{{"aaa-tied", true}, {"later", false}} {
+		if got, err := lateHostedCreditCoversReplacement(ctx, db, "project", 2, 1, tc.operation, memo); err != nil || got != tc.want {
+			t.Fatalf("credit covers %s = %t, %v; want %t", tc.operation, got, err, tc.want)
+		}
+	}
+
 }
 
 func recordPartialRoundCapture(t *testing.T, f *attemptFixture, usable, exitProven bool) (string, string) {
