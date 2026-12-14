@@ -71,6 +71,13 @@ func TestObserveMergeGateCIRejectsVerifiedMergeAgainstDifferentBase(t *testing.T
 		out.Candidate.MergeBaseParentSHA != liveBase || out.Results != nil {
 		t.Fatalf("verified different base influenced exact comparison: %+v (%v)", out, err)
 	}
+	target := ciObservationTarget()
+	target.BaseSHA = liveBase
+	out, err = g.ObserveMergeGateCI(t.Context(), target, "main", []RequiredCheck{{Context: "build", AppID: 10}}, testMergeGateContext)
+	if err != nil || out.State != "satisfied" || out.SelectedCommitSHA != candidateMerge ||
+		out.Candidate.BaseSHA == liveBase || out.Candidate.MergeBaseParentSHA != liveBase {
+		t.Fatalf("cached PR base displaced the exact live comparison: %+v (%v)", out, err)
+	}
 }
 
 func TestObserveMergeGateCIDiscardsOwnContextOnBothReads(t *testing.T) {

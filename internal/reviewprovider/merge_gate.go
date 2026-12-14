@@ -43,7 +43,11 @@ func (g *GitHub) ObserveMergeGateCI(ctx context.Context, target CITarget, gateRe
 		out.Reason = "ci_source_unavailable"
 		return out, err
 	}
-	if !matchesCITarget(candidate, target) || candidate.MergeState != "verified" || candidate.MergeBaseParentSHA != target.BaseSHA {
+	// The gate pins the verified live merge parent, which can differ from the
+	// cached base SHA on the PR. Keep the other PR identity checks.
+	metadataTarget := target
+	metadataTarget.BaseSHA = candidate.BaseSHA
+	if !matchesCITarget(candidate, metadataTarget) || candidate.MergeState != "verified" || candidate.MergeBaseParentSHA != target.BaseSHA {
 		if candidate.Reason != "" {
 			out.Reason = candidate.Reason
 		}

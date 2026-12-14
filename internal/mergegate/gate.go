@@ -72,19 +72,14 @@ func targetFor(repo reviewprovider.Repository, pull reviewprovider.MergeGatePull
 	return reviewprovider.CITarget{RepositoryID: repo.ID, PullNumber: pull.Number, Repository: repo.FullName, HeadSHA: pull.HeadSHA, BaseSHA: pull.BaseSHA, BaseRef: pull.BaseRef}
 }
 
-func exactMerge(candidate reviewprovider.CICandidate, target reviewprovider.CITarget) bool {
-	return candidate.State == "complete" && candidate.MergeState == "verified" && candidate.MergeSHA != "" &&
-		candidate.MergeBaseParentSHA == target.BaseSHA && candidate.RepositoryID == target.RepositoryID &&
-		candidate.Repository == target.Repository && candidate.PullNumber == target.PullNumber &&
-		candidate.HeadSHA == target.HeadSHA && candidate.BaseSHA == target.BaseSHA && candidate.BaseRef == target.BaseRef
+func samePull(candidate reviewprovider.CICandidate, target reviewprovider.CITarget) bool {
+	return candidate.RepositoryID == target.RepositoryID && candidate.Repository == target.Repository &&
+		candidate.PullNumber == target.PullNumber && candidate.HeadSHA == target.HeadSHA && candidate.BaseRef == target.BaseRef
 }
 
-func observeCandidate(ctx context.Context, source Source, target reviewprovider.CITarget) string {
-	value, err := source.PullCICandidate(ctx, target.Repository, target.RepositoryID, target.PullNumber, target.HeadSHA)
-	if err != nil || !exactMerge(value, target) {
-		return ""
-	}
-	return value.MergeSHA
+func exactMerge(candidate reviewprovider.CICandidate, target reviewprovider.CITarget) bool {
+	return samePull(candidate, target) && candidate.State == "complete" && candidate.MergeState == "verified" &&
+		candidate.MergeSHA != "" && target.BaseSHA != "" && candidate.MergeBaseParentSHA == target.BaseSHA
 }
 
 type pullDecision struct {
@@ -157,17 +152,29 @@ func evaluate(ctx context.Context, store ReviewStore, inv inventory, config Proj
 	d := pullDecision{number: pull.Number, basis: inv.bases[pull.Number]}
 	target := targetFor(inv.repo, pull)
 	unproven := gateHold{message: fmt.Sprintf("native CI is unproven for #%d", pull.Number)}
-	sha := observeCandidate(ctx, inv.source, target)
-	if sha == "" {
+	candidate, err := inv.source.PullCICandidate(ctx, target.Repository, target.RepositoryID, target.PullNumber, target.HeadSHA)
+	matches := err == nil && samePull(candidate, target) && candidate.BaseSHA == target.BaseSHA
+	// GitHub can cache a PR's base SHA even after regenerating its test merge.
+	// The candidate verifies the real base with independent branch reads.
+	target.BaseSHA = candidate.MergeBaseParentSHA
+	if !matches || !exactMerge(candidate, target) {
+		// Only the provider's stable PR and commit-object reads can attribute
+		// a previous-base test merge. They do not authorize CI credit.
+		if mismatch := candidate.MergeBaseMismatch; matches && candidate.State == "unproven" &&
+			candidate.Reason == "ci_merge_base_mismatch" && mismatch != nil {
+			d.check = comparisonCheck(inv.repo.ID, mismatch.MergeSHA)
+			d.hold = gateHold{message: fmt.Sprintf("PR #%d — GitHub's test merge is for the previous base", pull.Number)}
+			return d
+		}
 		d.hold = unproven
-		// An inventory hint can revoke a status, but only a verified test
-		// merge can authorize a new status or a successful result.
+		// A bare inventory hint can only revoke a status we already own.
 		if pull.MergeHint != "" && pull.MergeHint != pull.HeadSHA {
 			d.check = comparisonCheck(inv.repo.ID, pull.MergeHint)
 			d.check.OnlyExisting = true
 		}
 		return d
 	}
+	sha := candidate.MergeSHA
 	d.check = comparisonCheck(inv.repo.ID, sha)
 	d.hold = reviewHold(ctx, store, inv.project, pull.Number, "FireController review evidence could not be read")
 	if d.hold.message != "" {

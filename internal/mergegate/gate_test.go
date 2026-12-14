@@ -20,12 +20,13 @@ type gateFixture struct {
 	repo    reviewprovider.Repository
 	pulls   []reviewprovider.MergeGatePull
 
-	badReview  int64
-	badCI      int64
-	changeCI   func(*reviewprovider.CIObservation)
-	readReview func() ([]string, error)
-	ciReads    []int64
-	statuses   map[string]Check
+	badReview       int64
+	badCI           int64
+	changeCandidate func(*reviewprovider.CICandidate)
+	changeCI        func(*reviewprovider.CIObservation)
+	readReview      func() ([]string, error)
+	ciReads         []int64
+	statuses        map[string]Check
 }
 
 func newGateFixture() *gateFixture {
@@ -69,11 +70,15 @@ func (f *gateFixture) OpenMergeGatePulls(context.Context, reviewprovider.Reposit
 
 func (f *gateFixture) PullCICandidate(_ context.Context, _ string, _, number int64, head string) (reviewprovider.CICandidate, error) {
 	p := f.pulls[number-1]
-	return reviewprovider.CICandidate{
+	candidate := reviewprovider.CICandidate{
 		State: "complete", MergeState: "verified", RepositoryID: f.repo.ID, Repository: f.repo.FullName,
 		PullNumber: number, HeadSHA: head, BaseSHA: p.BaseSHA, BaseRef: p.BaseRef,
 		MergeSHA: p.MergeHint, MergeBaseParentSHA: p.BaseSHA,
-	}, nil
+	}
+	if f.changeCandidate != nil {
+		f.changeCandidate(&candidate)
+	}
+	return candidate, nil
 }
 
 func (f *gateFixture) ObserveMergeGateCI(ctx context.Context, target reviewprovider.CITarget, branch string, checks []reviewprovider.RequiredCheck, marker string) (reviewprovider.CIObservation, error) {
@@ -186,6 +191,50 @@ func TestMergeGateHoldsIncompleteReviewAndUnqueued(t *testing.T) {
 				t.Fatalf("held proof led to a success: %+v", f.statuses)
 			}
 		})
+	}
+}
+
+func TestMergeGatePublishesAcrossBaseAdvance(t *testing.T) {
+	f := newGateFixture()
+	gate := &Reconciler{}
+	f.reconcile(t, gate)
+	original := f.pulls[0].MergeHint
+	if f.statuses[original].Conclusion != "success" {
+		t.Fatal("expected an initial approval")
+	}
+
+	f.pulls[0].MergeHint = gateSHA("f")
+	staleMerge, liveBase := gateSHA("6"), gateSHA("7")
+	f.changeCandidate = func(candidate *reviewprovider.CICandidate) {
+		candidate.State, candidate.MergeState, candidate.Reason = "unproven", "unproven", "ci_merge_base_mismatch"
+		candidate.MergeSHA, candidate.MergeBaseParentSHA = "", ""
+		candidate.MergeBaseMismatch = &reviewprovider.CIMergeBaseMismatch{
+			PRBaseSHA: candidate.BaseSHA, LiveBaseSHA: liveBase,
+			MergeSHA: staleMerge, MergeBaseParentSHA: candidate.BaseSHA,
+		}
+	}
+	f.reconcile(t, gate)
+	pending := githubStatusPayload(f.repo.FullName, f.statuses[staleMerge])
+	if pending.State != "pending" || !strings.Contains(pending.Description, "previous base") ||
+		len(gate.ledger) != 0 || f.statuses[original].Conclusion != "" || len(f.ciReads) != 1 {
+		t.Fatalf("expected previous-base pending and no CI credit: %+v, statuses %+v, CI reads %v", pending, f.statuses, f.ciReads)
+	}
+	if _, ok := f.statuses[f.pulls[0].MergeHint]; ok {
+		t.Fatal("a bare inventory hint got a new status")
+	}
+
+	currentMerge := gateSHA("8")
+	f.changeCandidate = func(candidate *reviewprovider.CICandidate) {
+		candidate.MergeSHA, candidate.MergeBaseParentSHA = currentMerge, liveBase
+	}
+	f.changeCI = func(observation *reviewprovider.CIObservation) {
+		if observation.Target.BaseSHA != liveBase {
+			t.Fatalf("native CI target used cached base %s", observation.Target.BaseSHA)
+		}
+	}
+	f.reconcile(t, gate)
+	if f.statuses[currentMerge].Conclusion != "success" || len(f.ciReads) != 2 {
+		t.Fatalf("current test merge with cached PR base did not pass: %+v, CI reads %v", f.statuses, f.ciReads)
 	}
 }
 
