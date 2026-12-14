@@ -106,7 +106,7 @@ func TestHistoryCollectionClientBoundRequestsAndFlatReplay(t *testing.T) {
 	if calls.Load() != 3 {
 		t.Fatal("client retried or expanded")
 	}
-	if client.HistoryCollectionBudget(0) != 5*time.Second || client.HistoryCollectionBudget(2) != 7*time.Second || client.HistoryCollectionBudget(900) != 905*time.Second || client.SourceRefreshBudget(2) != 5*time.Second {
+	if client.HistoryCollectionBudget(0) != 8*time.Second || client.HistoryCollectionBudget(2) != 10*time.Second || client.HistoryCollectionBudget(900) != 908*time.Second || client.SourceRefreshBudget(2) != 5*time.Second {
 		t.Fatal("domain budgets changed")
 	}
 }
@@ -572,5 +572,23 @@ func TestHistoryCollectionControlRevisionConflictRecommendsCurrentRead(t *testin
 				t.Fatalf("unexpected stale control result: %+v; calls=%d", refusal, calls.Load())
 			}
 		})
+	}
+}
+
+func TestHistoryCollectionClientExplainsUnavailableAcquisition(t *testing.T) {
+	c := historyClient(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			t.Error("expected History enqueue")
+		}
+		write(w, http.StatusConflict, map[string]any{
+			"request_id": "history-unavailable",
+			"error":      map[string]any{"code": "collection_unavailable", "message": "No history reader is configured."},
+		})
+	})
+	_, err := c.CollectHistory(t.Context(), "original-key", collectionOperation().Selection, 0)
+	historyError(t, err, "collection_unavailable", false)
+	var refusal *client.Error
+	if !errors.As(err, &refusal) || !strings.Contains(refusal.Action, "acquisition setting") || !strings.Contains(refusal.Action, "recovery hold") {
+		t.Fatalf("unexpected acquisition diagnostic: %v", err)
 	}
 }

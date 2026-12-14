@@ -13,3 +13,12 @@ func TestHistoryExportPathsKeepRegularDestination(t *testing.T) {
 		t.Fatalf("export paths got %q, %q, %t", got, parent, ok)
 	}
 }
+
+func TestHistoryExportPathsRejectDirectoryForm(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "report.json")
+	for _, suffix := range []string{"/", string(filepath.Separator)} {
+		if _, _, ok := historyExportPaths(file + suffix); ok {
+			t.Fatalf("accepted a directory-form export destination ending in %q", suffix)
+		}
+	}
+}

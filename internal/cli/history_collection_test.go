@@ -207,6 +207,31 @@ func (h *historyCLIService) scope(t *testing.T) core.Scope {
 	return s
 }
 
+// A successful collect/resume can return its original queued receipt before
+// the fixture worker finishes. Observe only that accepted ID, never enqueue again.
+func (h *historyCLIService) awaitStopped(t *testing.T, operation historycollect.Operation) historycollect.Operation {
+	t.Helper()
+	if operation.State != "queued" && operation.State != "running" {
+		return operation
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	id := operation.ID
+	args := []string{"--profiles-file", h.profiles, "--profile", "admin", "history", "collection", id, "--wait", "2"}
+	for operation.State == "queued" || operation.State == "running" {
+		if err := ctx.Err(); err != nil {
+			t.Fatalf("accepted collection %s stayed %s: %v", id, operation.State, err)
+		}
+		var stdout, stderr bytes.Buffer
+		code := cli.RunContext(ctx, args, nil, &stdout, &stderr)
+		operation = historyCLIJSON[historycollect.Operation](t, code, stdout.String(), stderr.String())
+		if operation.ID != id {
+			t.Fatalf("follow-up read changed collection: got %s, want %s", operation.ID, id)
+		}
+	}
+	return operation
+}
+
 func TestHistoryCollectionCLILeavesRoomForBindingAndExplicitWait(t *testing.T) {
 	h := historyCLISetup(t, &historyCLIProvider{}, true)
 	code, out, stderr := h.invoke(t, "collect", "--pulls", "47", "--key", "budget-history", "--wait", "30")
@@ -224,7 +249,7 @@ func TestHistoryCollectionCLILeavesRoomForBindingAndExplicitWait(t *testing.T) {
 func TestHistoryCollectionCLIRealCollectionCompactPagesAndPrivateExport(t *testing.T) {
 	h := historyCLISetup(t, &historyCLIProvider{}, true)
 	code, out, stderr := h.invoke(t, "collect", "--pulls", "47,12", "--key", "selected-history")
-	o := historyCLIJSON[historycollect.Operation](t, code, out, stderr)
+	o := h.awaitStopped(t, historyCLIJSON[historycollect.Operation](t, code, out, stderr))
 	if o.State != "completed" || o.PageCount != 9 || o.RecordCount != 8 || !reflect.DeepEqual(o.Selection.PullNumbers, []int64{47, 12}) || len(out) > 2048 || h.p.calls.Load() != 18 {
 		t.Fatal("selected closed/merged collection did not complete compactly")
 	}
@@ -298,7 +323,7 @@ func TestHistoryCollectionCLIResumeCASReplayAndPinnedArchive(t *testing.T) {
 	p.failSecond.Store(true)
 	h := historyCLISetup(t, p, true)
 	code, out, stderr := h.invoke(t, "collect", "--pulls", "47", "--key", "paused-history")
-	o := historyCLIJSON[historycollect.Operation](t, code, out, stderr)
+	o := h.awaitStopped(t, historyCLIJSON[historycollect.Operation](t, code, out, stderr))
 	if o.State != "paused" || o.Reason != "rate_limited" || o.PageCount != 2 {
 		t.Fatal("controlled rate pause missing")
 	}
@@ -316,8 +341,7 @@ func TestHistoryCollectionCLIResumeCASReplayAndPinnedArchive(t *testing.T) {
 	args := []string{"resume", o.ID, "--expect-revision", strconv.FormatInt(o.Revision, 10), "--key", "resume-history"}
 	code, out, stderr = h.invoke(t, args...)
 	receipt := historyCLIJSON[historycollect.Receipt](t, code, out, stderr)
-	code, out, stderr = h.invoke(t, "collection", o.ID, "--wait", "2")
-	completed := historyCLIJSON[historycollect.Operation](t, code, out, stderr)
+	completed := h.awaitStopped(t, historycollect.Operation{ID: receipt.ID, State: receipt.State})
 	if completed.State != "completed" || completed.PageCount != 6 {
 		t.Fatal("explicit resume did not append complete new pass")
 	}

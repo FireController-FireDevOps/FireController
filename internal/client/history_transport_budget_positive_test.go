@@ -29,15 +29,15 @@ func TestHistoryCaptureCommandBudgetLeavesBothPhasesAfterBootstrap(t *testing.T)
 func TestHistoryTransportBudgetKeepsDomainHeadroom(t *testing.T) {
 	history := sourceWaitOptions{seconds: 2, budget: HistoryCollectionBudget}
 	other := sourceWaitOptions{seconds: 2}
-	if got := history.requestBudget(); got != 7*time.Second {
-		t.Fatalf("history request budget = %s, want 7s", got)
+	if got := history.requestBudget(); got != 10*time.Second {
+		t.Fatalf("history request budget = %s, want 10s", got)
 	}
 	if got := other.requestBudget(); got != 5*time.Second {
 		t.Fatalf("other request budget = %s, want 5s", got)
 	}
 	history.seconds = 0
-	if got := history.requestBudget(); got != 5*time.Second {
-		t.Fatalf("immediate history request budget = %s, want 5s", got)
+	if got := history.requestBudget(); got != 8*time.Second {
+		t.Fatalf("immediate history request budget = %s, want 8s", got)
 	}
 }
 
@@ -47,8 +47,8 @@ func TestHistoryTransportBudgetReachesHTTPRead(t *testing.T) {
 		wait                         int
 		headerLimit, arrival, budget time.Duration
 	}{
-		{"short request budget", 2, requestTimeout, 6 * time.Second, 7 * time.Second},
-		{"production header limit", 15, newTransport().ResponseHeaderTimeout, 12 * time.Second, 20 * time.Second},
+		{"short request budget", 2, requestTimeout, 8 * time.Second, 10 * time.Second},
+		{"production header limit", 15, newTransport().ResponseHeaderTimeout, 12 * time.Second, 23 * time.Second},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {

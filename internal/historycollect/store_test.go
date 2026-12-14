@@ -465,6 +465,24 @@ func TestCollectionStorePendingCapacityIncludesResume(t *testing.T) {
 	}
 }
 
+func TestCollectionSnapshotAcceptsFreshQueuedCheckpoint(t *testing.T) {
+	f := newCollectionStoreFixture(t)
+	project, worker := f.project(t, "owner/fresh")
+	scope := f.scope(t, project, worker, f.admin)
+	receipt := f.enqueue(t, scope, "fresh", Selection{PullNumbers: []int64{47}})
+	if receipt.Revision != 1 {
+		t.Fatalf("fresh enqueue revision = %d, want 1", receipt.Revision)
+	}
+	tx, err := f.store.DB().BeginTx(t.Context(), &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	if err := ValidateSnapshot(t.Context(), tx); err != nil {
+		t.Fatalf("fresh queued checkpoint was refused: %v", err)
+	}
+}
+
 func TestCollectionSnapshotAllowsFullPendingCapacity(t *testing.T) {
 	f := newCollectionStoreFixture(t)
 	e := f.engine(t)

@@ -126,8 +126,11 @@ func ValidateHistoryCollectionWait(seconds int) error {
 	}
 	return nil
 }
+
+// HistoryCollectionBudget covers the 2s scope admission and the daemon's
+// wait+5s write budget, with 1s reserved for transport.
 func HistoryCollectionBudget(seconds int) time.Duration {
-	return time.Duration(seconds+5) * time.Second
+	return time.Duration(seconds+8) * time.Second
 }
 
 // HistoryCollectionEnqueueBudget covers the two writer phases before the

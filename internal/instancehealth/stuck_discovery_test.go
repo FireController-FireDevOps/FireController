@@ -30,28 +30,45 @@ func checkStuckDiscoveryAndRecovery(t *testing.T, total, additionalRecoveryTicks
  (project_id,revision,body_json) VALUES(?,1,'{}')`, f.home); err != nil {
 			return err
 		}
+		// Seed the entire roster in this one transaction without reparsing
+		// the same three inserts for every operation.
+		insertOperation, err := tx.PrepareContext(ctx, `INSERT INTO review_operations
+ (id,project_id,actor_id,worker_id,configuration_revision,pull_number,channel,head_sha,state,revision,reason,attempt_id,created_at,updated_at)
+ VALUES(?,?,?,?,1,?, 'cli',?, 'active',1,'',?,?,?)`)
+		if err != nil {
+			return err
+		}
+		defer insertOperation.Close()
+		insertAttempt, err := tx.PrepareContext(ctx, `INSERT INTO review_execution_attempts
+ (id,operation_id,project_id,provider,account,state,revision,anchor_json,intent,external_id)
+ VALUES(?,?,?,'fixture','normal','active',1,'{}','','')`)
+		if err != nil {
+			return err
+		}
+		defer insertAttempt.Close()
+		insertTransition, err := tx.PrepareContext(ctx, `INSERT INTO review_execution_transitions
+ (attempt_id,revision,state,reason,external_id,created_at) VALUES(?,1,'active','','',?)`)
+		if err != nil {
+			return err
+		}
+		defer insertTransition.Close()
+		head := strings.Repeat("a", 40)
 		for i := 1; i <= total; i++ {
 			at := core.ReceiptTimestamp(now.Add(-3*time.Hour + time.Duration(i)*time.Second))
 			id, attempt := operation(i), fmt.Sprintf("attempt_%03d", i)
-			if _, err := tx.ExecContext(ctx, `INSERT INTO review_operations
- (id,project_id,actor_id,worker_id,configuration_revision,pull_number,channel,head_sha,state,revision,reason,attempt_id,created_at,updated_at)
- VALUES(?,?,?,?,1,?, 'cli',?, 'active',1,'',?,?,?)`,
-				id, f.home, f.operator, f.operator, i, strings.Repeat("a", 40), attempt, at, at); err != nil {
+			if _, err := insertOperation.ExecContext(ctx, id, f.home, f.operator, f.operator, i, head, attempt, at, at); err != nil {
 				return err
 			}
-			if _, err := tx.ExecContext(ctx, `INSERT INTO review_execution_attempts
- (id,operation_id,project_id,provider,account,state,revision,anchor_json,intent,external_id)
- VALUES(?,?,?,'fixture','normal','active',1,'{}','','')`, attempt, id, f.home); err != nil {
+			if _, err := insertAttempt.ExecContext(ctx, attempt, id, f.home); err != nil {
 				return err
 			}
-			if _, err := tx.ExecContext(ctx, `INSERT INTO review_execution_transitions
- (attempt_id,revision,state,reason,external_id,created_at) VALUES(?,1,'active','','',?)`, attempt, at); err != nil {
+			if _, err := insertTransition.ExecContext(ctx, attempt, at); err != nil {
 				return err
 			}
 		}
 		return nil
 	}); err != nil {
-		t.Fatal(err)
+		t.Fatalf("seed stuck-operation fixture: %v", err)
 	}
 	m := instancehealth.New(f.store, instancehealth.Config{Now: func() time.Time { return now }, DataDir: f.dir})
 	countOpen := func(want int) {
@@ -62,10 +79,12 @@ func checkStuckDiscoveryAndRecovery(t *testing.T, total, additionalRecoveryTicks
 			t.Fatalf("open stuck issues = %d, want %d (err %v)", got, want, err)
 		}
 	}
+	tickNumber := 0
 	tick := func() {
 		t.Helper()
+		tickNumber++
 		if err := m.Check(t.Context()); err != nil {
-			t.Fatal(err)
+			t.Fatalf("stuck-operation monitor tick %d: %v", tickNumber, err)
 		}
 		now = now.Add(instancehealth.Tick)
 	}
@@ -80,7 +99,7 @@ func checkStuckDiscoveryAndRecovery(t *testing.T, total, additionalRecoveryTicks
 			core.ReceiptTimestamp(now), operation(total-1))
 		return err
 	}); err != nil {
-		t.Fatal(err)
+		t.Fatalf("mark fixture operation completed: %v", err)
 	}
 	for range additionalRecoveryTicks {
 		tick()
