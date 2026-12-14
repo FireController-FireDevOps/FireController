@@ -994,7 +994,7 @@ func TestReviewTopologyPruneUsesSharedExactCommittedFloorBudget(t *testing.T) {
 }
 
 func TestActiveQueueTreeMigratesExactV2CursorAndBoundsRealWrite(t *testing.T) {
-	f := newAPIFixture(t)
+	f := newLargeProjectionAPIFixture(t)
 	ctx := t.Context()
 	if err := f.store.EnsureSchema(ctx, ActiveQueueProjectionDomain, activeQueueProjectionDDL, activeQueueProjectionRevisionMigration()); err != nil {
 		t.Fatal(err)

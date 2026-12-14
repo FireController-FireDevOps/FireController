@@ -32,6 +32,7 @@ type OpenOption func(*storeOptions) error
 type storeOptions struct {
 	transactionContext     func(context.Context) context.Context
 	schemaMigrationTimeout time.Duration
+	foregroundWorkTimeout  time.Duration
 }
 
 // WithSchemaMigrationTimeout sets the budget for each exclusive startup domain
@@ -71,6 +72,7 @@ type Store struct {
 	inboxSuffixProofs  inboxSuffixExpiryProofCache
 
 	schemaMigrationTimeout time.Duration
+	foregroundWorkTimeout  time.Duration
 }
 
 func (s *Store) callbackContext(ctx context.Context) context.Context {
@@ -88,7 +90,10 @@ func (s *Store) Close() error {
 }
 
 func Open(ctx context.Context, dataDir string, options ...OpenOption) (*Store, error) {
-	configuration := storeOptions{schemaMigrationTimeout: DefaultSchemaMigrationTimeout}
+	configuration := storeOptions{
+		schemaMigrationTimeout: DefaultSchemaMigrationTimeout,
+		foregroundWorkTimeout:  writeTimeout,
+	}
 	for _, option := range options {
 		if option == nil {
 			return nil, Fail("configuration_invalid", "A store open option is invalid.", 500)
@@ -132,7 +137,14 @@ func Open(ctx context.Context, dataDir string, options ...OpenOption) (*Store, e
 		return nil, Fail("storage_unavailable", "The database could not be opened.", 500)
 	}
 	writer.SetMaxOpenConns(1)
-	s := &Store{transactionContext: configuration.transactionContext, writer: writer, admission: make(chan struct{}, 1), workerContact: newWorkerContactState(time.Now()), schemaMigrationTimeout: configuration.schemaMigrationTimeout}
+	s := &Store{
+		transactionContext:     configuration.transactionContext,
+		writer:                 writer,
+		admission:              make(chan struct{}, 1),
+		workerContact:          newWorkerContactState(time.Now()),
+		schemaMigrationTimeout: configuration.schemaMigrationTimeout,
+		foregroundWorkTimeout:  configuration.foregroundWorkTimeout,
+	}
 	if err = s.initialize(ctx, dataDir); err != nil {
 		_ = writer.Close()
 		return nil, err
