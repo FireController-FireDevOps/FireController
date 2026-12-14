@@ -161,6 +161,9 @@ func (g *GitHub) ObserveHostedActivity(ctx context.Context, repository, head str
 		if r.Status == "in_progress" && slices.Contains(selector.EndedCheckIDs, r.ID) {
 			continue
 		}
+		if selector.CheckID != 0 && r.ID != selector.CheckID {
+			continue
+		}
 		// A complete inventory still validates identities and contradictions
 		// above; lifecycle detail applies only to this exact selected surface.
 		var start, finish time.Time
@@ -176,8 +179,7 @@ func (g *GitHub) ObserveHostedActivity(ctx context.Context, repository, head str
 			}
 		}
 		if !selector.TriggerAt.IsZero() {
-			if selector.CheckID != 0 && r.ID != selector.CheckID ||
-				selector.CheckID == 0 && (start.IsZero() || start.Before(selector.TriggerAt) || !selector.StartedBefore.IsZero() && !start.Before(selector.StartedBefore)) {
+			if selector.CheckID == 0 && (start.IsZero() || start.Before(selector.TriggerAt) || !selector.StartedBefore.IsZero() && !start.Before(selector.StartedBefore)) {
 				continue
 			}
 			if matched {

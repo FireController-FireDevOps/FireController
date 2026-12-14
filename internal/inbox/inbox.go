@@ -442,7 +442,13 @@ func (h *handler) messagePage(ctx context.Context, db queryer, scope core.Scope,
 		if direction == outgoingMessages {
 			valid = item.SenderWorkerID == workerID && validStoredRecipientID(item.RecipientWorkerID) && validStoredInbox(item, body, item.RecipientWorkerID)
 		}
-		valid = valid && controllerRootValid && validWorkerSendEvidence(nativeSend) && revision.Valid && validReceiptRevision(item.OriginKind, nativeSend.String != "", item.Seen, item.Acknowledged, revision.Int64)
+		valid = valid && controllerRootValid && validWorkerSendEvidence(nativeSend) && revision.Valid
+		if valid {
+			valid, err = validStoredReceiptRevision(ctx, db, scope.ProjectID, item.ID, item.OriginKind, nativeSend.String != "", item.Seen, item.Acknowledged, revision.Int64)
+			if err != nil {
+				return inboxPage{}, err
+			}
+		}
 		if projected {
 			expected := 1
 			if item.Acknowledged {
@@ -647,7 +653,11 @@ func (h *handler) transition(w http.ResponseWriter, r *http.Request, ack bool) {
 			return nil, err
 		}
 		revision := storedRevision.Int64
-		if !validWorkerSendEvidence(nativeSend) || !storedRevision.Valid || !validReceiptRevision(origin, nativeSend.String != "", seen, acknowledged, revision) {
+		validRevision, err := validStoredReceiptRevision(ctx, tx, scope.ProjectID, id, origin, nativeSend.String != "", seen, acknowledged, revision)
+		if err != nil {
+			return nil, err
+		}
+		if !validWorkerSendEvidence(nativeSend) || !storedRevision.Valid || !validRevision {
 			return nil, core.Fail("storage_unavailable", "Stored message receipt is unavailable.", 500)
 		}
 
@@ -809,6 +819,29 @@ func validReceiptRevision(origin string, nativeSend, seen, acknowledged bool, re
 		(!acknowledged || seen) && (acknowledged || revision <= 2)
 }
 
+// A retained forward starts a new unread delivery at a later revision. The
+// receipt stores that absolute revision and new handling continues from it.
+// Look up the baseline first: an absolute revision that is valid for an
+// ordinary receipt may still describe an invalid state relative to a forward.
+func validStoredReceiptRevision(ctx context.Context, q queryer, project, id, origin string, nativeSend, seen, acknowledged bool, revision int64) (bool, error) {
+	var baseline int64
+	err := q.QueryRowContext(ctx, `SELECT e.revision FROM events e
+	 JOIN metadata cutover ON cutover.key=? AND CAST(CAST(cutover.value AS INTEGER) AS TEXT)=cutover.value
+	 JOIN inbox_messages m ON (m.project_id,m.id)=(e.project_id,e.resource_id)
+	 WHERE e.project_id=? AND e.resource_id=? AND e.event_type='message.sent' AND e.revision>1
+	 AND e.sequence<=CAST(cutover.value AS INTEGER) AND EXISTS(SELECT 1 FROM metadata WHERE key=? AND length(value)=64)
+	 AND CASE WHEN json_valid(e.payload_json) THEN json_extract(e.payload_json,'$.recipient_worker_id')=m.recipient_worker_id
+	   AND json_type(e.payload_json,'$.previously_seen') IN ('true','false') END
+	 ORDER BY e.sequence DESC LIMIT 1`, NativeWorkerHandlingCutoverKey, project, id, installedV7AssignmentGaps).Scan(&baseline)
+	if errors.Is(err, sql.ErrNoRows) {
+		return validReceiptRevision(origin, nativeSend, seen, acknowledged, revision), nil
+	}
+	if err != nil || baseline < 2 || revision < baseline {
+		return false, err
+	}
+	return validReceiptRevision(origin, true, seen, acknowledged, revision-baseline+1), nil
+}
+
 // Delivery is an explicit project read, independent of the reading worker. A
 // missing receipt is inconsistent storage, never evidence of an unread message.
 func (h *handler) readDelivery(w http.ResponseWriter, r *http.Request) {
@@ -826,19 +859,23 @@ func (h *handler) readDelivery(w http.ResponseWriter, r *http.Request) {
 	var validRoot sql.NullBool
 	var seen, acknowledged sql.NullBool
 	var revision sql.NullInt64
+	var validRevision bool
 	err = h.store.Read(r.Context(), scope, func(ctx context.Context, tx *sql.Tx) error {
 		err := tx.QueryRowContext(ctx, `SELECT m.id,COALESCE(m.sender_worker_id,''),m.recipient_worker_id,s.seen,s.acknowledged,CASE WHEN typeof(s.revision)='integer' THEN s.revision END,m.origin_kind,`+workerCreationEvidenceSQL+","+controllerRootValidSQL+` FROM inbox_messages m LEFT JOIN inbox_recipient_state s ON s.project_id=m.project_id AND s.message_id=m.id AND s.worker_id=m.recipient_worker_id LEFT JOIN inbox_worker_creation wc ON wc.message_sequence=m.sequence WHERE m.project_id=? AND m.id=?`+originSQL(ctx, "m."), scope.ProjectID, r.PathValue("message_id")).Scan(&value.ID, &value.SenderWorkerID, &value.RecipientWorkerID, &seen, &acknowledged, &revision, &value.OriginKind, &nativeSend, &validRoot)
 		if err != nil {
 			return selectedMessageReadError(err)
 		}
-		return nil
+		if seen.Valid && acknowledged.Valid && revision.Valid {
+			validRevision, err = validStoredReceiptRevision(ctx, tx, scope.ProjectID, value.ID, value.OriginKind, nativeSend.String != "", seen.Bool, acknowledged.Bool, revision.Int64)
+		}
+		return err
 	})
 	if err != nil {
 		core.WriteError(w, err)
 		return
 	}
 	value.OriginKind = wireOrigin(value.OriginKind)
-	if !seen.Valid || !acknowledged.Valid || !revision.Valid || !validWorkerSendEvidence(nativeSend) || !validRoot.Valid || !validRoot.Bool || !validReceiptRevision(value.OriginKind, nativeSend.String != "", seen.Bool, acknowledged.Bool, revision.Int64) || !cleanID(value.ID) || !utf8.ValidString(value.ID) || !validMessageOrigin(value.OriginKind, value.SenderWorkerID) || !validStoredRecipientID(value.RecipientWorkerID) {
+	if !validRevision || !validWorkerSendEvidence(nativeSend) || !validRoot.Valid || !validRoot.Bool || !cleanID(value.ID) || !utf8.ValidString(value.ID) || !validMessageOrigin(value.OriginKind, value.SenderWorkerID) || !validStoredRecipientID(value.RecipientWorkerID) {
 		core.WriteError(w, core.Fail("storage_unavailable", "Stored message delivery is unavailable.", http.StatusInternalServerError))
 		return
 	}

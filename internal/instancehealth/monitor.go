@@ -63,11 +63,15 @@ type Monitor struct {
 	memoryHigh   int
 	memoryDir    string
 	lastTestPush time.Time
+	branchNext   uint64 // rotates the first provider read across budget-limited passes
 
 	// Serialize recovery pagination and publish its checkpoint only after
 	// detector reconciliation commits.
 	recoveryMu    sync.Mutex
 	recoveryAfter string
+
+	branchReconcileMu   sync.Mutex
+	branchRecoveryAfter string
 }
 
 func New(store *core.Store, config Config) *Monitor {
@@ -121,16 +125,70 @@ func (m *Monitor) check(ctx context.Context) (checkErr, inboxErr, pushErr error)
 	if err := m.reconcileDetectors(ctx, now); err != nil {
 		return err, nil, nil
 	}
-	inboxErr = m.deliverInbox(ctx, now, false)
-	pushErr = m.push(ctx, now)
-	return nil, inboxErr, pushErr
+	// Deliver unrelated issues before any remote branch polling. Keep
+	// branch delivery after its separately committed observation.
+	inboxErr = m.deliverInboxFor(ctx, now, false, nonBranchDelivery)
+	pushErr = m.pushFor(ctx, now, nonBranchDelivery)
+	if m.config.BranchCI != nil && m.branchReconcileMu.TryLock() {
+		defer m.branchReconcileMu.Unlock()
+		checkErr = m.reconcileBranchDetector(ctx, now)
+		inboxErr = errors.Join(inboxErr, m.deliverInboxFor(ctx, now, false, branchDelivery))
+		pushErr = errors.Join(pushErr, m.pushFor(ctx, now, branchDelivery))
+	}
+	return checkErr, inboxErr, pushErr
+}
+
+func (m *Monitor) reconcileBranchDetector(ctx context.Context, now time.Time) error {
+	f := m.branchCI(ctx)
+	if f.branches == nil {
+		return nil
+	}
+	var isolated []error
+	var recoveryNext string
+	err := m.store.BackgroundWrite(ctx, func(ctx context.Context, tx *sql.Tx) error {
+		openings := map[string]branchOpening{}
+		transitions := map[string]branchOperatorOpening{}
+		if err := reconcileBranchStates(ctx, tx, &f, &isolated, openings, transitions, now); err != nil {
+			return err
+		}
+		var err error
+		f.recovered, recoveryNext, err = recoverableBranchIssues(ctx, tx, m.branchRecoveryAfter)
+		if err != nil {
+			return err
+		}
+		if err := reconcileFindings(ctx, tx, now, []finding{f}); err != nil {
+			return err
+		}
+		for subject, transition := range transitions {
+			issue, err := openBranchEpisode(ctx, tx, subject)
+			if err != nil {
+				return err
+			}
+			if issue.ID == "" {
+				continue
+			}
+			old, err := readBranchOperatorOpening(ctx, tx, subject)
+			if err != nil {
+				return err
+			}
+			if old.Issue == issue.ID && (len(old.Delivered) > 0 || issue.NotifiedAt != "") {
+				continue
+			}
+			transition.Issue = issue.ID
+			if err := writeBranchOperatorOpening(ctx, tx, subject, transition); err != nil {
+				return err
+			}
+		}
+		return recordBranchOpenings(ctx, tx, openings)
+	})
+	if err == nil {
+		m.branchRecoveryAfter = recoveryNext
+	}
+	return errors.Join(append(isolated, err)...)
 }
 
 func (m *Monitor) reconcileDetectors(ctx context.Context, now time.Time) error {
 	findings := []finding{m.offsite(now), m.disk(), m.memory()}
-	if m.config.BranchCI != nil {
-		findings = append(findings, m.branchCI(ctx))
-	}
 	m.recoveryMu.Lock()
 	defer m.recoveryMu.Unlock()
 	var recoveryNext string
@@ -149,17 +207,6 @@ func (m *Monitor) reconcileDetectors(ctx context.Context, now time.Time) error {
 		// before reconciliation selects due reminders.
 		if err = escalateReportedIssues(ctx, tx, now); err != nil {
 			return err
-		}
-		for i := range all {
-			if all[i].branches != nil {
-				ops, err := readOperators(ctx, tx)
-				if err != nil {
-					return err
-				}
-				if err = reconcileBranchStates(ctx, tx, ops, &all[i], now); err != nil {
-					return err
-				}
-			}
 		}
 		if err = reconcileFindings(ctx, tx, now, all); err != nil {
 			return err
@@ -196,6 +243,10 @@ func (m *Monitor) reconcileStartupHealth(ctx context.Context, now time.Time) err
 // deliverInbox commits a bounded due pass with the current roster. A failed
 // fanout rolls back its messages and delivery markers without undoing detectors.
 func (m *Monitor) deliverInbox(ctx context.Context, now time.Time, startup bool) error {
+	return m.deliverInboxFor(ctx, now, startup, allDelivery)
+}
+
+func (m *Monitor) deliverInboxFor(ctx context.Context, now time.Time, startup bool, filter healthDelivery) error {
 	ctx, cancel := context.WithTimeout(ctx, inboxNoticeTimeout)
 	defer cancel()
 	if startup {
@@ -203,16 +254,20 @@ func (m *Monitor) deliverInbox(ctx context.Context, now time.Time, startup bool)
 			return errors.Join(ErrScheduledInbox, err)
 		}
 	}
-	return m.writeInbox(ctx, now, startup)
+	return m.writeInboxFor(ctx, now, startup, filter)
 }
 
 func (m *Monitor) writeInbox(ctx context.Context, now time.Time, startup bool) error {
+	return m.writeInboxFor(ctx, now, startup, allDelivery)
+}
+
+func (m *Monitor) writeInboxFor(ctx context.Context, now time.Time, startup bool, filter healthDelivery) error {
 	if err := m.store.BackgroundWrite(ctx, func(ctx context.Context, tx *sql.Tx) error {
 		ops, err := readOperators(ctx, tx)
 		if err != nil {
 			return err
 		}
-		return remind(ctx, tx, ops, now, startup)
+		return remindFor(ctx, tx, ops, now, startup, filter)
 	}); err != nil {
 		return errors.Join(ErrScheduledInbox, err)
 	}
@@ -594,10 +649,14 @@ func stuckRecoveryPage(ctx context.Context, tx *sql.Tx, kind, after string) ([]I
 // push sends due critical pushes and clear notices. A failed push leaves
 // last_push_at unchanged so the next tick retries.
 func (m *Monitor) push(ctx context.Context, now time.Time) error {
+	return m.pushFor(ctx, now, allDelivery)
+}
+
+func (m *Monitor) pushFor(ctx context.Context, now time.Time, filter healthDelivery) error {
 	if m.config.Pusher == nil {
 		return nil
 	}
-	const due = operatorIssue + ` AND (state='open' AND severity='critical' AND (last_push_at='' OR last_push_at<=?)
+	due := operatorIssue + filter.where() + ` AND (state='open' AND severity='critical' AND (last_push_at='' OR last_push_at<=?)
  OR state='resolved' AND last_push_at<>'' AND clear_pushed_at='' AND resolved_at>=?)`
 	const clearRetryWindow = 7 * 24 * time.Hour
 	repeatCutoff, clearCutoff := stamp(now.Add(-pushRepeatAfter)), stamp(now.Add(-clearRetryWindow))

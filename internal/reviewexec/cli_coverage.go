@@ -94,14 +94,14 @@ func channelProgress(ctx context.Context, tx *sql.Tx, project string, repository
 	return result, nil
 }
 
-func coverageProof(ctx context.Context, tx EvidenceQuery, evidence ReviewEvidence, state ReviewAdjudication, channel string) (bool, error) {
+func coverageProof(ctx context.Context, tx EvidenceQuery, evidence ReviewEvidence, state ReviewAdjudication, channel string, partial bool) (bool, error) {
 	if channel != "cli" && channel != "hosted" || channel == "cli" && evidence.Capture.Hosted != nil || channel == "hosted" && validateHostedEvidenceMetadata(evidence.Capture.Hosted, evidence.Anchor, evidence.Capture.Review) != nil {
 		return false, adjudicationStorageError()
 	}
 	complete := evidence.Capture.Review.Complete && evidence.Capture.Review.Outcome == "completed"
 	if state.Finalized {
 		counts := state.FrozenCounts
-		if !complete || counts == nil || counts.Found != int64(len(evidence.Capture.Review.Findings)) || counts.Accepted < 0 || counts.Routed < 0 || counts.Accepted > counts.Found-counts.Routed {
+		if !complete && !partial || counts == nil || counts.Found != int64(len(evidence.Capture.Review.Findings)) || counts.Accepted < 0 || counts.Routed < 0 || counts.Accepted > counts.Found-counts.Routed {
 			return false, adjudicationStorageError()
 		}
 	}
@@ -131,6 +131,9 @@ func coverageProof(ctx context.Context, tx EvidenceQuery, evidence ReviewEvidenc
 				return false, err
 			}
 			ready = ready && resolved
+			continue
+		}
+		if finding.OperationalProof != nil {
 			continue
 		}
 		if finding.FixSHA == "" {

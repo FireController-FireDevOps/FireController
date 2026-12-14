@@ -164,8 +164,8 @@ func validateObservationRecordShape(queue []PullInput, retirements []RetiredPull
 			seenFindings := make(map[string]struct{}, len(run.Findings))
 			for _, finding := range run.Findings {
 				if !validText(finding.SourceFindingID, 256, true) || !validText(finding.Title, titleLimit, true) ||
-					!validText(finding.Detail, 16<<10, false) || !oneOf(finding.Severity, "info", "low", "medium", "high", "critical", "unknown") ||
-					!oneOf(finding.Disposition, "unadjudicated", "accepted", "routed", "rejected") ||
+					!validText(finding.Detail, reviewprovider.MaxFindingDetailBytes, false) || !oneOf(finding.Severity, "info", "low", "medium", "high", "critical", "unknown") ||
+					!oneOf(finding.Disposition, "unadjudicated", "accepted", "routed", "rejected", "deferred") ||
 					!validText(finding.DecisionReason, 2<<10, false) || !validText(finding.Actor, 128, false) ||
 					!validSHA(finding.FixSHA) || !validText(finding.ProofNote, 2<<10, false) {
 					return validationError("A finding contains invalid identity, content or disposition fields.")
@@ -772,7 +772,7 @@ var findingRouteID = regexp.MustCompile(`^review_route_[0-9a-f]{32}$`)
 var findingRouteActor = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$`)
 
 func validFindingRoute(route *FindingRoute, sourcePull int64, native bool) bool {
-	if route == nil || !findingRouteID.MatchString(route.ID) || route.TargetPullNumber < 0 || route.TargetPullNumber > 2147483647 || sourcePull > 0 && route.TargetPullNumber == sourcePull || route.Revision < 1 || !oneOf(route.State, "active", "superseded") || native && route.State != "active" || !oneOf(route.Disposition, "unadjudicated", "accepted", "rejected") || !nativeAdjudicationText(route.Reason, 2048, false) || !nativeAdjudicationText(route.Actor, 128, false) || !nativeAdjudicationText(route.ProofNote, 2048, false) {
+	if route == nil || !findingRouteID.MatchString(route.ID) || route.TargetPullNumber < 0 || route.TargetPullNumber > 2147483647 || sourcePull > 0 && route.TargetPullNumber == sourcePull || route.Revision < 1 || !oneOf(route.State, "active", "superseded") || native && route.State != "active" || !oneOf(route.Disposition, "unadjudicated", "accepted", "rejected", "deferred") || !nativeAdjudicationText(route.Reason, 2048, false) || !nativeAdjudicationText(route.Actor, 128, false) || !nativeAdjudicationText(route.ProofNote, 2048, false) {
 		return false
 	}
 	if route.Disposition == "unadjudicated" {
@@ -784,7 +784,7 @@ func validFindingRoute(route *FindingRoute, sourcePull int64, native bool) bool 
 	if route.FixSHA == "" {
 		return route.ProofNote == "" && route.FixedAt == ""
 	}
-	return route.TargetPullNumber > 0 && route.State == "active" && route.Disposition == "accepted" && len(route.FixSHA) == 40 && validSHA(route.FixSHA) && strings.TrimSpace(route.ProofNote) != "" && nativeAdjudicationTime(route.FixedAt)
+	return route.State == "active" && route.Disposition == "accepted" && len(route.FixSHA) == 40 && validSHA(route.FixSHA) && strings.TrimSpace(route.ProofNote) != "" && nativeAdjudicationTime(route.FixedAt)
 }
 
 func decodeFindingRoute(body string, sourcePull int64) (*FindingRoute, error) {

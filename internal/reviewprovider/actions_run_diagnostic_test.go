@@ -172,11 +172,21 @@ func originLink(origin string, page int) string {
 
 func TestObserveActionsRunAttemptCancellationAndSelectorRefusal(t *testing.T) {
 	var calls atomic.Int64
+	jobsStarted := make(chan struct{}, 1)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
 		if r.URL.Path == actionsCurrentPath {
 			_ = json.NewEncoder(w).Encode(actionsRunFixture())
 			return
+		}
+		if r.URL.Path != actionsJobsPath {
+			t.Error("unexpected request before cancellation")
+			http.NotFound(w, r)
+			return
+		}
+		select {
+		case jobsStarted <- struct{}{}:
+		default:
 		}
 		<-r.Context().Done()
 	}))
@@ -201,16 +211,39 @@ func TestObserveActionsRunAttemptCancellationAndSelectorRefusal(t *testing.T) {
 	if _, err := absent.ObserveActionsRunAttempt(t.Context(), "owner/repo", 20, 50, 2); err == nil {
 		t.Fatal("nil adapter accepted")
 	}
-	ctx, cancel := context.WithTimeout(t.Context(), 40*time.Millisecond)
+	// Keep the synchronization timeout independent of the cancellation being tested.
+	watchdog, stopWatchdog := context.WithTimeout(t.Context(), 5*time.Second)
+	defer stopWatchdog()
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	start := time.Now()
-	got, err := g.ObserveActionsRunAttempt(ctx, "owner/repo", 20, 50, 2)
-	if err == nil || !reflect.DeepEqual(got, ActionsRunObservation{}) || time.Since(start) > time.Second || calls.Load() != 2 {
-		t.Fatal("deadline did not bound exact read", got, err, calls.Load())
+	type callResult struct {
+		observation ActionsRunObservation
+		err         error
+	}
+	result := make(chan callResult, 1)
+	go func() {
+		got, err := g.ObserveActionsRunAttempt(ctx, "owner/repo", 20, 50, 2)
+		result <- callResult{got, err}
+	}()
+	select {
+	case <-jobsStarted:
+		cancel()
+	case completed := <-result:
+		t.Fatal("read returned before the jobs request", completed)
+	case <-watchdog.Done():
+		t.Fatal("jobs request did not start", watchdog.Err())
+	}
+	select {
+	case completed := <-result:
+		if completed.err == nil || !reflect.DeepEqual(completed.observation, ActionsRunObservation{}) || calls.Load() != 2 {
+			t.Fatal("cancellation did not stop the exact read", completed, calls.Load())
+		}
+	case <-watchdog.Done():
+		t.Fatal("read did not return after cancellation", watchdog.Err())
 	}
 	ctx2, stop := context.WithCancel(t.Context())
 	stop()
-	got, err = g.ObserveActionsRunAttempt(ctx2, "owner/repo", 20, 50, 2)
+	got, err := g.ObserveActionsRunAttempt(ctx2, "owner/repo", 20, 50, 2)
 	if err == nil || !reflect.DeepEqual(got, ActionsRunObservation{}) || calls.Load() != 2 {
 		t.Fatal("cancelled call reached provider", got, err, calls.Load())
 	}

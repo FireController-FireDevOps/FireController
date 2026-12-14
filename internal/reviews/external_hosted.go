@@ -537,3 +537,28 @@ FROM json_each(?) selected JOIN review_hosted_request_times t ON t.project_id=? 
 	}
 	return rows.Err()
 }
+
+// ValidateLateHostedRound verifies the original observer publication. A
+// nonempty inventory cannot be treated as clean before finding decisions.
+func ValidateLateHostedRound(ctx context.Context, q HistoryQuery, project, id string, pull int64, head string, nonDry, through int64) error {
+	var source string
+	var found int64
+	err := q.QueryRowContext(ctx, `SELECT v.source_run_id,v.found FROM review_run_versions v
+ JOIN review_snapshots s ON s.project_id=v.project_id AND s.revision=v.version_revision
+ WHERE v.project_id=? AND v.id=? AND v.pull_number=? AND v.head_sha=? AND v.source=?
+ AND v.channel='hosted' AND v.complete=1 AND v.attributable=1 AND v.outcome='completed'
+ AND EXISTS(SELECT 1 FROM events e
+  WHERE (e.project_id,e.resource_id,e.revision)=(s.project_id,s.snapshot_id,s.revision)
+  AND e.event_type='review.observed' AND e.sequence<=?
+  AND json_extract(e.payload_json,'$.source')='github-hosted-observer'
+  AND json_extract(e.payload_json,'$.pull_number')=v.pull_number
+  AND json_type(e.payload_json,'$.native_coverage')='false')
+ ORDER BY v.version_revision LIMIT 1`, project, id, pull, head, externalHostedSource, through).Scan(&source, &found)
+	if err != nil {
+		return err
+	}
+	if ExternalHostedRunID(project, source) != id || found < 0 || found > 100 || found == 0 && nonDry != 0 || found > 0 && nonDry != 1 {
+		return historyInconsistent()
+	}
+	return nil
+}

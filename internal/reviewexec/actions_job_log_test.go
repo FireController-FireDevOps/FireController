@@ -2,6 +2,7 @@ package reviewexec
 
 import (
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -26,5 +27,76 @@ func TestProjectActionsJobLogTrimsEarliestExcerptsToTheAnswerBound(t *testing.T)
 	}
 	if _, err := projectActionsJobLog(request, reviewprovider.ActionsJobLog{JobID: 8}); err == nil {
 		t.Fatal("another job's log was accepted")
+	}
+}
+
+func TestProjectActionsJobLogFitsEncodedPageAtWholeLineBoundary(t *testing.T) {
+	request := &actionsDiagnosticRequest{jobID: 9, offset: 7, binding: actionsDiagnosticBinding{
+		project: "project_x", repository: "owner/repo", repositoryID: 1,
+	}}
+	var rawLines []reviewprovider.ActionsJobLogLine
+	var texts []string
+	for i := range 70 {
+		txt := strings.Repeat("<", reviewprovider.JobLogLineBytes-3) + fmt.Sprintf("%03d", i)
+		texts = append(texts, txt)
+		rawLines = append(rawLines, reviewprovider.ActionsJobLogLine{Offset: int64(7 + i*401), Text: txt})
+	}
+	facts := reviewprovider.ActionsJobLog{JobID: 9, TotalBytes: 100000, Page: rawLines, NextOffset: 35000}
+	first, err := projectActionsJobLog(request, facts)
+	encoded, _ := json.Marshal(first)
+	if err != nil || first.Page == nil || first.NextOffset == nil || len(encoded)+1 > ActionsJobLogBytes {
+		t.Fatalf("encoded=%d page=%v next=%v err=%v", len(encoded), first.Page != nil, first.NextOffset, err)
+	}
+	count := len(strings.Split(first.Page.Text, "\n"))
+	if count < 1 || count >= len(rawLines) || *first.NextOffset != rawLines[count].Offset || first.Page.Offset != request.offset {
+		t.Fatalf("page line count=%d next=%d", count, *first.NextOffset)
+	}
+	request.offset = *first.NextOffset
+	facts.Page = rawLines[count:]
+	second, err := projectActionsJobLog(request, facts)
+	encoded, _ = json.Marshal(second)
+	if err != nil || second.Page == nil || second.NextOffset == nil || *second.NextOffset != facts.NextOffset ||
+		len(encoded)+1 > ActionsJobLogBytes || second.Page.Offset != request.offset ||
+		first.Page.Text+"\n"+second.Page.Text != strings.Join(texts, "\n") {
+		t.Fatalf("second page did not continue exactly: encoded=%d next=%v err=%v", len(encoded), second.NextOffset, err)
+	}
+}
+
+func TestProjectActionsJobLogSeparatesScannedAndExactTotals(t *testing.T) {
+	request := &actionsDiagnosticRequest{jobID: 9, offset: 0}
+	facts := reviewprovider.ActionsJobLog{JobID: 9, TotalBytes: -1, TotalLines: 2, ScannedBytes: 20, NextOffset: 20, ResumeOffset: -1,
+		Page: []reviewprovider.ActionsJobLogLine{{Offset: 0, Text: "alpha"}, {Offset: 10, Text: "beta"}}}
+	for _, tc := range []struct {
+		total                        int64
+		wantByteTotal, wantLineTotal bool
+	}{
+		{-1, false, false},
+		{30, true, false},
+		{20, true, true},
+	} {
+		facts.TotalBytes = tc.total
+		if tc.wantLineTotal {
+			facts.NextOffset = -1
+		}
+		got, err := projectActionsJobLog(request, facts)
+		b, _ := json.Marshal(got)
+		var wire map[string]json.RawMessage
+		_ = json.Unmarshal(b, &wire)
+		_, hasByteTotal := wire["total_bytes"]
+		_, hasLineTotal := wire["total_lines"]
+		if err != nil || hasByteTotal != tc.wantByteTotal || hasLineTotal != tc.wantLineTotal ||
+			string(wire["scanned_lines"]) != "2" || (got.NextOffset != nil) != (facts.NextOffset >= 0) || got.Page == nil {
+			t.Fatalf("total=%d result=%s err=%v", tc.total, b, err)
+		}
+	}
+}
+
+func TestProjectActionsJobLogDoesNotTreatContinuationAsComplete(t *testing.T) {
+	request := &actionsDiagnosticRequest{jobID: 9, offset: -1}
+	facts := reviewprovider.ActionsJobLog{JobID: 9, TotalBytes: 20, ScannedBytes: 20, TotalLines: 2, NextOffset: -1, ResumeOffset: 20}
+	got, err := projectActionsJobLog(request, facts)
+	if err != nil || got.TotalBytes == nil || *got.TotalBytes != 20 || got.TotalLines != nil ||
+		got.ScannedLines != 2 || got.ResumeOffset == nil || *got.ResumeOffset != 20 {
+		t.Fatalf("got=%+v err=%v", got, err)
 	}
 }

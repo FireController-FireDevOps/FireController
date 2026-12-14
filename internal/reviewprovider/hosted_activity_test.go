@@ -598,3 +598,70 @@ func TestHostedActivitySelectedActiveCheckClearsConclusion(t *testing.T) {
 		t.Fatal(got, err)
 	}
 }
+
+func TestHostedActivityExplicitCheckIDWithoutTrigger(t *testing.T) {
+	completed := activityCheck(10, "completed")
+	active := activityCheck(11, "in_progress")
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(activityPayload("check_run", []map[string]any{completed, active}, 2))
+	}))
+	defer server.Close()
+	for _, tc := range []struct {
+		name            string
+		checkID, wantID int64
+		reason          string
+	}{
+		{"completed check", 10, 10, "provider_activity_idle"},
+		{"absent check", 12, 0, "no_provider_activity_observed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			selector := activitySelector("check_run")
+			selector.CheckID = tc.checkID
+			got, err := testGitHub(server, "").ObserveHostedActivity(t.Context(), "owner/repo", activityHead, selector)
+			if err != nil || got.State != "idle" || got.SourceID != tc.wantID || got.Reason != tc.reason {
+				t.Fatalf("activity must belong to the selected check: %+v %v", got, err)
+			}
+		})
+	}
+}
+
+func TestHostedActivityExactCheckIsolatesSiblingLifecycleDetail(t *testing.T) {
+	for _, name := range []string{"unrelated timestamp", "selected timestamp", "contradictory duplicate", "invalid sibling identity"} {
+		t.Run(name, func(t *testing.T) {
+			selected := activityCheck(10, "completed")
+			sibling := activityCheck(11, "in_progress")
+			rows := []map[string]any{sibling, selected}
+			switch name {
+			case "unrelated timestamp":
+				sibling["started_at"] = "not an instant"
+			case "selected timestamp":
+				selected["started_at"] = "not an instant"
+			case "contradictory duplicate":
+				rows = append(rows, activityCheck(11, "completed"))
+			case "invalid sibling identity":
+				sibling["head_sha"] = "invalid"
+			}
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				_ = json.NewEncoder(w).Encode(activityPayload("check_run", rows, 2))
+			}))
+			defer server.Close()
+			selector := activitySelector("check_run")
+			selector.CheckID = 10
+			got, err := testGitHub(server, "").ObserveHostedActivity(t.Context(), "owner/repo", activityHead, selector)
+			switch name {
+			case "unrelated timestamp":
+				if err != nil || got.State != "idle" || got.SourceID != 10 {
+					t.Fatalf("sibling timing must not prevent observing the exact check: %+v %v", got, err)
+				}
+			case "contradictory duplicate":
+				if err != nil || got.State != "unproven" || got.Reason != "activity_ambiguous" {
+					t.Fatalf("contradictory inventory must remain ambiguous: %+v %v", got, err)
+				}
+			default:
+				if err == nil || got.State != "unproven" {
+					t.Fatalf("required validation disappeared: %+v %v", got, err)
+				}
+			}
+		})
+	}
+}

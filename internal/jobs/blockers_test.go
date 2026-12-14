@@ -1,6 +1,8 @@
 package jobs_test
 
 import (
+	"database/sql"
+	"errors"
 	"fmt"
 	"math"
 	"net/http"
@@ -9,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/benhook1013/FireController/internal/core"
 	"github.com/benhook1013/FireController/internal/jobs"
 )
 
@@ -105,17 +108,33 @@ func TestJobBlockersBlockAndReleaseOnCompletion(t *testing.T) {
 	if _, ids := read(dependent); len(ids) != 0 {
 		t.Fatalf("blockers not cleared: %v", ids)
 	}
+	snapshot := func(wantInvalid bool) {
+		t.Helper()
+		tx, err := a.store.DB().BeginTx(t.Context(), &sql.TxOptions{ReadOnly: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback()
+		err = jobs.ValidateBlockersSnapshot(t.Context(), tx)
+		var failure *core.Error
+		if (wantInvalid && (!errors.As(err, &failure) || failure.Code != "schema_invalid")) || (!wantInvalid && err != nil) {
+			t.Fatalf("blocker snapshot validation = %v, want invalid %t", err, wantInvalid)
+		}
+	}
+	snapshot(false)
 	// A retained typed wait still blocks a job when the legacy dependency list changes.
 	if _, err := a.store.DB().ExecContext(t.Context(), `INSERT INTO job_typed_blockers
 		(project_id,job_id,id,kind,detail) VALUES(?,?,'retained-text','text','Await approval')`, project, dependent); err != nil {
 		t.Fatal(err)
 	}
+	snapshot(true)
 	if r := edit("clear-job-edges-retain-typed", dependent, map[string]any{"status": "active", "blocked_by": []string{}}); r.code != http.StatusOK {
 		t.Fatalf("edit with retained blocker: %d %s", r.code, r.body)
 	}
 	if got, ids := read(dependent); got.Status != "blocked" || len(ids) != 0 {
 		t.Fatalf("retained typed wait lost: %+v %v", got, ids)
 	}
+	snapshot(false)
 	var detail string
 	if err := a.store.DB().QueryRowContext(t.Context(), `SELECT detail FROM job_typed_blockers
 		WHERE project_id=? AND job_id=? AND id='retained-text'`, project, dependent).Scan(&detail); err != nil || detail != "Await approval" {

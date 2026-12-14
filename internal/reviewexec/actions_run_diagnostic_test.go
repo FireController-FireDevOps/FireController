@@ -274,3 +274,19 @@ func TestActionsRunDiagnosticHTTPReadScopeAndStrictInputs(t *testing.T) {
 		t.Fatal("bound read grant failed", response.StatusCode, got, reader.runCalls.Load())
 	}
 }
+
+func TestActionsRunDiagnosticPreservesPaddedJobName(t *testing.T) {
+	facts := diagnosticRunFacts("owner/repo", 801, 50, 2)
+	request := &actionsDiagnosticRequest{started: facts.ObservedAt.Add(-time.Second), binding: actionsDiagnosticBinding{project: attemptProject, repository: "owner/repo", repositoryID: 801}, runID: 50, attempt: 2, limit: 10}
+	facts.Jobs[0].Name = " build "
+	got, err := projectActionsRunDiagnostic(request, facts)
+	if err != nil || got.Total != 3 || got.Pending != 1 || got.Running != 1 || got.Completed != 1 || len(got.Jobs) != 3 || got.Jobs[2].Name != " build " {
+		t.Fatalf("provider job text and counts must be retained: %+v %v", got, err)
+	}
+	for _, name := range []string{"", "   ", "bad\nname", strings.Repeat("x", 256), string([]byte{0xff})} {
+		facts.Jobs[0].Name = name
+		if _, err := projectActionsRunDiagnostic(request, facts); err == nil {
+			t.Fatalf("unsafe or empty job name accepted: %q", name)
+		}
+	}
+}

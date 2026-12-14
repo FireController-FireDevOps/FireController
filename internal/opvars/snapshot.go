@@ -5,6 +5,7 @@ import (
 	"database/sql"
 
 	"github.com/benhook1013/FireController/internal/opvarsmodel"
+	"github.com/benhook1013/FireController/internal/settingsmodel"
 )
 
 // ValidateSnapshot checks every retained operator-variable revision in the
@@ -24,7 +25,7 @@ func ValidateSnapshot(ctx context.Context, tx *sql.Tx) error {
 	started := false
 	set := map[string]int{}
 	finish := func() {
-		if started && previous.Valid {
+		if started && previous.Valid && opvarsmodel.ValidKey(key) {
 			set[project]++
 		}
 	}
@@ -39,8 +40,27 @@ func ValidateSnapshot(ctx context.Context, tx *sql.Tx) error {
 		if err = rows.Scan(&p, &k, &textKey, &storedRevision, &value, &unset, &actor, &at); err != nil {
 			return err
 		}
-		if !textKey || !storedRevision.Valid || !opvarsmodel.ValidKey(k) || !value.Valid && !unset {
+		descriptor, typed := settingsmodel.StoredDescriptor(k)
+		if !textKey || !storedRevision.Valid || !typed && !opvarsmodel.ValidKey(k) || !value.Valid && !unset {
 			return unavailable()
+		}
+		if typed {
+			scope := opvarsmodel.ScopeProject
+			if p == "" {
+				scope = opvarsmodel.ScopeInstance
+			}
+			if !descriptor.ValidScope(scope) || value.Valid && !descriptor.ValidValue(value.String) {
+				return unavailable()
+			}
+			if descriptor.WorkerID != "" {
+				var exists bool
+				if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM workers WHERE project_id=? AND id=?)`, p, descriptor.WorkerID).Scan(&exists); err != nil {
+					return err
+				}
+				if !exists {
+					return unavailable()
+				}
+			}
 		}
 		rev := storedRevision.Int64
 		if _, err = scanEntry(value, rev, actor, at); err != nil {

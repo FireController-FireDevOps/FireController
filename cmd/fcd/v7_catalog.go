@@ -66,7 +66,7 @@ func applyV7Catalog(ctx context.Context, tx *sql.Tx, template catalogReader, sou
 			continue
 		}
 		name := schemaIdent(old.name)
-		temporary := schemaIdent("v7_copy_" + old.name)
+		scratch := "main." + schemaIdent("v7_copy_"+old.name)
 		copiedColumns := joinSchemaIdents(columns)
 		columnList, sourceValues := copiedColumns, copiedColumns
 		if old.name == "connector_event_subscriptions" {
@@ -82,12 +82,18 @@ func applyV7Catalog(ctx context.Context, tx *sql.Tx, template catalogReader, sou
 				WHERE (proof.project_id,proof.number,proof.version_revision)
 				=(source.project_id,source.number,source.version_revision))`
 		}
+		// The pinned source and target catalogs do not contain this scratch
+		// table. Use the private database volume for the large retained copy,
+		// not SQLite TEMP, which can spill into a small container /tmp mount.
+		// The source, scratch, and rebuilt table still share one transaction.
+		if err := stageV7Table(ctx, tx, scratch, name, copiedColumns); err != nil {
+			return err
+		}
 		for _, statement := range []string{
-			"CREATE TEMP TABLE " + temporary + " AS SELECT " + copiedColumns + " FROM main." + name,
 			"DROP TABLE main." + name,
 			after[old.name].ddl,
-			"INSERT INTO main." + name + "(" + columnList + ") SELECT " + sourceValues + " FROM temp." + temporary + " AS source",
-			"DROP TABLE temp." + temporary,
+			"INSERT INTO main." + name + "(" + columnList + ") SELECT " + sourceValues + " FROM " + scratch + " AS source",
+			"DROP TABLE " + scratch,
 		} {
 			if _, err := tx.ExecContext(ctx, statement); err != nil {
 				return err
@@ -133,6 +139,13 @@ func applyV7Catalog(ctx context.Context, tx *sql.Tx, template catalogReader, sou
 		}
 	}
 	return nil
+}
+
+// stageV7Table stages only prevalidated column identifiers. The scratch name
+// is main-qualified, and the caller drops it before committing the cutover.
+func stageV7Table(ctx context.Context, tx *sql.Tx, scratch, source, columns string) error {
+	_, err := tx.ExecContext(ctx, "CREATE TABLE "+scratch+" AS SELECT "+columns+" FROM main."+source)
+	return err
 }
 
 func catalogByName(objects []catalogObject) map[string]catalogObject {

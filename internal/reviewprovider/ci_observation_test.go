@@ -428,3 +428,15 @@ func TestObserveRequiredCISharedCallerDeadlineAndCancellation(t *testing.T) {
 		t.Fatal("cancelled collector queried provider", paths)
 	}
 }
+
+func TestSameCIActionsIgnoresBranchAttributionOnly(t *testing.T) {
+	a := ActionsHeadInventory{Runs: []ActionsHeadRun{{ID: 9, Status: "completed", Conclusion: "success"}}}
+	b := ActionsHeadInventory{Runs: []ActionsHeadRun{{ID: 9, Status: "completed", Conclusion: "success", HeadBranch: "main"}}}
+	if !sameCIActions(a, b) || b.Runs[0].HeadBranch != "main" {
+		t.Fatal("branch attribution changed comparison or was erased from the caller's run")
+	}
+	b.Runs[0].Conclusion = "failure"
+	if sameCIActions(a, b) {
+		t.Fatal("changed conclusion escaped CI evidence comparison")
+	}
+}

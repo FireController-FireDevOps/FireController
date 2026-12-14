@@ -236,6 +236,19 @@ func appendJobUpdatedEvent(ctx context.Context, tx *sql.Tx, scope core.Scope, it
 // ValidateBlockersSnapshot checks the writer's graph invariants in an immutable
 // snapshot. A project-local topological pass visits each edge once.
 func ValidateBlockersSnapshot(ctx context.Context, tx *sql.Tx) error {
+	invalid := func() error { return core.Fail("schema_invalid", "The retained job blocker graph is invalid.", 500) }
+	// All non-job blockers are open, matching openBlockers. Only job
+	// prerequisites belong in the dependency graph below.
+	var openOnActive bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(
+		SELECT 1 FROM job_typed_blockers b JOIN jobs j
+		ON j.project_id=b.project_id AND j.id=b.job_id
+		WHERE b.kind<>'job' AND j.status='active')`).Scan(&openOnActive); err != nil {
+		return err
+	}
+	if openOnActive {
+		return invalid()
+	}
 	rows, err := tx.QueryContext(ctx, `SELECT DISTINCT b.project_id,b.job_id,b.target_job,
 		(SELECT j.status FROM jobs j WHERE j.project_id=b.project_id AND j.id=b.job_id),
 		(SELECT j.status FROM jobs j WHERE j.project_id=b.project_id AND j.id=b.target_job)
@@ -244,7 +257,6 @@ func ValidateBlockersSnapshot(ctx context.Context, tx *sql.Tx) error {
 		return err
 	}
 	defer rows.Close()
-	invalid := func() error { return core.Fail("schema_invalid", "The retained job blocker graph is invalid.", 500) }
 	var currentProject string
 	degree := map[string]int{}
 	dependents := map[string][]string{}

@@ -526,3 +526,21 @@ func TestActionsRunsForHeadQueryIsExactlyHeadOnly(t *testing.T) {
 		t.Fatal("head-only empty query failed", got, err)
 	}
 }
+
+func TestActionsRunsForHeadRetainsOnlyExplicitBranchAttribution(t *testing.T) {
+	absent, unknown, known := headRunFixture(1), headRunFixture(2), headRunFixture(3)
+	absent["event"], unknown["event"], known["event"] = "push", "push", "push"
+	unknown["head_branch"] = nil
+	known["head_branch"] = "release/Current"
+	g, _ := headRunServer(t, headRunJSON(headRunEnvelope([]map[string]any{absent, unknown, known}, 3)))
+	got, err := g.ActionsRunsForHead(t.Context(), "owner/repo", 20, headRunsSHA)
+	if err != nil || len(got.Runs) != 3 || got.Runs[0].ID != 1 || got.Runs[1].ID != 2 || got.Runs[2].ID != 3 ||
+		got.Runs[0].HeadBranch != "" || got.Runs[1].HeadBranch != "" || got.Runs[2].HeadBranch != "release/Current" {
+		t.Fatalf("branch attribution=%+v err=%v", got.Runs, err)
+	}
+
+	known["head_branch"] = 42
+	g, _ = headRunServer(t, headRunJSON(headRunEnvelope([]map[string]any{known}, 1)))
+	got, err = g.ActionsRunsForHead(t.Context(), "owner/repo", 20, headRunsSHA)
+	assertNoHeadRuns(t, got, err)
+}

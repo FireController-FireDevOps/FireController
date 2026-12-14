@@ -135,7 +135,8 @@ class DevelopmentChecksTests(unittest.TestCase):
         for job in ("linux", "qualification", "native-smoke") + (("container",) if "container" in jobs else ()):
             self.assertRegex(jobs[job], r"(?m)^    needs: \[changes\]\n    if: .*needs\.changes\.outputs\.docs_only != 'true'")
 
-    def run_selector(self, event, ref, gh_out="", gh_code=0, fetch_code=0, pr_base="", checkout_ref=""):
+    def run_selector(self, event, ref, gh_out="", gh_code=0, fetch_code=0, pr_base="",
+                     checkout_sha=None, parents=None, attempt=1, expect_rejected=None):
         """Execute the workflow's source-selection step with stubbed gh and git."""
         workflow = (SCRIPT.parents[2] / ".github/workflows/ci.yml").read_text()
         step = workflow.split("      - name: Select checks against a successfully qualified source\n", 1)[1]
@@ -145,15 +146,34 @@ class DevelopmentChecksTests(unittest.TestCase):
             root = Path(directory)
             (root / "bin").mkdir()
             (root / "bin/gh").write_text(f"#!/bin/sh\nprintf '%s' '{gh_out}'\nexit {gh_code}\n")
-            (root / "bin/git").write_text(f"#!/bin/sh\nexit {fetch_code}\n")
+            sha, pr_head = "c" * 40, "d" * 40
+            if checkout_sha is None:
+                checkout_sha = sha
+            if parents is None:
+                parents = (pr_base, pr_head)
+            headers = "\n".join("parent " + parent for parent in parents)
+            (root / "bin/git").write_text(
+                f"#!/bin/sh\ncase \"$1\" in\n"
+                f"  rev-parse) printf '%s\\n' '{checkout_sha}' ;;\n"
+                f"  cat-file) printf '%b\\n' 'tree test-tree\\n{headers}\\n\\nMessage' ;;\n"
+                f"  fetch) exit {fetch_code} ;;\n"
+                "  *) exit 97 ;;\nesac\n"
+            )
             (root / "tools/ci").mkdir(parents=True)
             (root / "tools/ci/development-checks.py").write_text("import sys\nprint('args=' + ' '.join(sys.argv[1:]))\n")
             for stub in ("bin/gh", "bin/git"):
                 (root / stub).chmod(0o755)
             env = dict(os.environ, PATH=f"{root / 'bin'}:{os.environ['PATH']}", GH_TOKEN="x", GH_REPO="o/r",
-                       EVENT_NAME=event, SOURCE_REF=ref, PR_BASE_SHA=pr_base, GITHUB_SHA="h" * 40, CHECKOUT_REF=checkout_ref,
+                       EVENT_NAME=event, SOURCE_REF=ref, PR_BASE_SHA=pr_base, PR_HEAD_SHA=pr_head, GITHUB_SHA=sha,
+                       GITHUB_RUN_ATTEMPT=str(attempt),
                        GITHUB_OUTPUT=str(root / "out"), GITHUB_STEP_SUMMARY=str(root / "summary"))
-            subprocess.run(["bash", "-e", "-c", script], cwd=root, env=env, check=True)
+            result = subprocess.run(["bash", "-e", "-c", script], cwd=root, env=env, capture_output=True, text=True)
+            if expect_rejected:
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(expect_rejected, result.stderr)
+                self.assertFalse((root / "out").exists(), "invalid comparison must emit no selection")
+                return None
+            self.assertEqual(result.returncode, 0, result.stderr)
             lines = (root / "out").read_text().splitlines()
             args = next(line.removeprefix("args=") for line in lines if line.startswith("args=")).split()
             emitted_base = next(line.removeprefix("base=") for line in lines if line.startswith("base="))
@@ -172,11 +192,24 @@ class DevelopmentChecksTests(unittest.TestCase):
             self.assertEqual(self.run_selector("push", ref, gh_out="not-a-sha")[0], "", ref)
         self.assertEqual(self.run_selector("push", "refs/heads/feature", gh_out=good)[0], "")
         self.assertEqual(self.run_selector("pull_request", "refs/pull/7/merge", gh_out=good, pr_base=good)[0], good)
-        self.assertEqual(self.run_selector("pull_request", "refs/pull/7/merge", gh_out=good, pr_base=good, checkout_ref="refs/pull/7/merge")[0], "")
         self.assertEqual(self.run_selector("pull_request", "refs/pull/7/merge", gh_out=other, pr_base=good)[0], "")
         self.assertEqual(self.run_selector("pull_request", "refs/pull/7/merge", gh_out="", gh_code=1, pr_base=good)[0], "")
-        self.assertEqual(self.run_selector("pull_request", "refs/pull/7/merge", gh_out=good, pr_base="bad")[0], "")
+        self.run_selector("pull_request", "refs/pull/7/merge", gh_out=good, pr_base="bad",
+                          expect_rejected="does not match the recorded PR base and head")
         self.assertEqual(self.run_selector("pull_request", "refs/pull/7/merge", gh_out=good, pr_base=good, fetch_code=1)[0], "")
+
+    def test_reruns_keep_the_event_comparison_and_refuse_different_trees(self):
+        base, head, moved = "a" * 40, "d" * 40, "e" * 40
+        expected = self.run_selector("pull_request", "refs/pull/7/merge", gh_out=base, pr_base=base)
+        for attempt in (2, 3):
+            with self.subTest(attempt=attempt):
+                self.assertEqual(self.run_selector("pull_request", "refs/pull/7/merge", gh_out=base,
+                                                   pr_base=base, attempt=attempt), expected)
+                self.run_selector("pull_request", "refs/pull/7/merge", pr_base=base, attempt=attempt,
+                                  checkout_sha=moved, expect_rejected="does not match the immutable")
+                for parents in ((moved, head), (base, moved), (base,), (base, head, moved)):
+                    self.run_selector("pull_request", "refs/pull/7/merge", pr_base=base, attempt=attempt,
+                                      parents=parents, expect_rejected="does not match the recorded PR base and head")
 
     @unittest.skipUnless(shutil.which("jq"), "jq is required to run the GitHub Actions proof step")
     def test_stack_race_scope_requires_all_shards_from_one_successful_attempt(self):
