@@ -3,11 +3,9 @@ package main
 import (
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"os"
 	"path/filepath"
-	"syscall"
 
 	"github.com/benhook1013/FireController/internal/client"
 )
@@ -17,18 +15,6 @@ const maxPending = 512
 type wakeState struct {
 	Cursor  string                                  `json:"cursor"`
 	Pending map[string]client.HostWakeAttentionItem `json:"pending"`
-}
-
-func lockState(path string) (func(), error) {
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0600)
-	if err != nil {
-		return nil, err
-	}
-	if err = syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
-		_ = f.Close()
-		return nil, fmt.Errorf("another helper owns this project's local wake state: %w", err)
-	}
-	return func() { _ = f.Close() }, nil
 }
 
 func readState(path string) (wakeState, error) {

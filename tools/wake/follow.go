@@ -28,6 +28,9 @@ func codexQueueWake(ctx context.Context, target string) error {
 	if err := cmd.Run(); err != nil {
 		return fmt.Errorf("the authorized Codex chat could not take its wake: %w", err)
 	}
+	if _, err := loadCodexThread(ctx, codexControlSocket(), target); err != nil {
+		return fmt.Errorf("wake queued; the existing Codex chat could not be resumed: %w", err)
+	}
 	return nil
 }
 

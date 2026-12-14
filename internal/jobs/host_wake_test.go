@@ -1,0 +1,121 @@
+package jobs_test
+
+import (
+	"fmt"
+	"net/url"
+	"strings"
+	"testing"
+
+	"github.com/benhook1013/FireController/internal/client"
+	"github.com/benhook1013/FireController/internal/inbox"
+)
+
+func TestCodexHostWakeOnlyCurrentSelfClaimWithLiveAttention(t *testing.T) {
+	a, p, writer, scout, dispatch, _, _ := primaryFixture(t)
+	if err := inbox.EnsureSchema(t.Context(), a.store); err != nil {
+		t.Fatal(err)
+	}
+	inbox.Register(a.mux, a.store)
+	const manager = "wake-operator"
+	a.grant(p, manager, "read", "write", "manage")
+	base := "/api/v1/projects/" + p
+	location := func(worker string) string { return base + "/workers/" + worker + "/wake-location" }
+	self := func(key, host, target string) {
+		progressOK(t, a.callWorker("PUT", location(scout), writer, scout, key, map[string]string{"kind": "codex", "host": host, "target": target}), 200)
+	}
+	self("scout-claim", "BenDesktop", "scout-thread")
+	progressOK(t, a.callWorker("PUT", location(scout), manager, dispatch, "peer-claim", map[string]string{"kind": "codex", "host": "BenDesktop", "target": "not-scout"}), 403)
+	progressOK(t, a.callWorker("DELETE", location(scout), manager, dispatch, "peer-clear", struct{}{}), 403)
+	progressOK(t, a.callWorker("GET", location(scout), manager, dispatch, "", nil), 403)
+	progressOK(t, a.callWorker("PUT", location(dispatch), writer, dispatch, "other-claim", map[string]string{"kind": "codex", "host": "OtherHost", "target": "other-thread"}), 200)
+	msg := func(key string) string {
+		t.Helper()
+		r := a.callWorker("POST", base+"/messages", writer, dispatch, key, map[string]any{"recipient_worker_id": scout, "body": "private-note-" + key})
+		progressOK(t, r, 201)
+		var v receipt
+		decodeResponse(t, r, &v)
+		return v.ID
+	}
+	feed := func(project, token, host, cursor string, want int) client.HostWakeAttentionPage {
+		t.Helper()
+		r := a.call("GET", "/api/v1/projects/"+project+"/wake/attention?host="+host+"&cursor="+url.QueryEscape(cursor), token, "", nil)
+		progressOK(t, r, want)
+		if want != 200 {
+			return client.HostWakeAttentionPage{}
+		}
+		body := r.Body.String()
+		for _, field := range []string{"private-note", "resource_id", "sender", "payload", "conversation"} {
+			if strings.Contains(body, field) {
+				t.Fatalf("private detail in feed: %s", body)
+			}
+		}
+		var v client.HostWakeAttentionPage
+		decodeResponse(t, r, &v)
+		if v.NextCursor == "" {
+			t.Fatal("empty cursor")
+		}
+		return v
+	}
+	check := func(host string, item client.HostWakeAttentionItem, want int) {
+		t.Helper()
+		path := fmt.Sprintf("%s/wake/claims/%s?host=%s&generation=%d&sequence=%d", base, item.WorkerID, host, item.ClaimGeneration, item.Sequence)
+		r := a.call("GET", path, manager, "", nil)
+		progressOK(t, r, want)
+		if want == 200 {
+			var v client.HostWakeClaim
+			decodeResponse(t, r, &v)
+			if v != item.HostWakeClaim {
+				t.Fatalf("wrong live claim: %+v", v)
+			}
+		}
+	}
+	msg("backlog")
+	head := feed(p, manager, "BENDESKTOP", "", 200)
+	if len(head.Items) != 0 || head.HasMore {
+		t.Fatalf("initial cursor replayed backlog: %+v", head)
+	}
+	feed(p, writer, "BenDesktop", head.NextCursor, 403)
+	feed(p, manager, "OtherHost", head.NextCursor, 400)
+	different := a.createProject("different-scope", "synthetic/different-scope")
+	feed(different, a.admin, "BenDesktop", head.NextCursor, 400)
+	id := msg("fresh")
+	page := feed(p, manager, "BenDesktop", head.NextCursor, 200)
+	if len(page.Items) != 1 || page.Items[0].WorkerID != scout || page.Items[0].Target != "scout-thread" || page.Items[0].EventType != "message.sent" {
+		t.Fatalf("wrong fresh page %+v", page)
+	}
+	item := page.Items[0]
+	check("BenDesktop", item, 200)
+	check("OtherHost", item, 404)
+	self("repeat-claim", "BENdesktop", "scout-thread")
+	check("BenDesktop", item, 200)
+	progressOK(t, a.call("PUT", pausePath(p, scout), writer, "pause-host", pauseRequest(0, true, "Quiet")), 200)
+	check("BenDesktop", item, 404)
+	progressOK(t, a.call("PUT", pausePath(p, scout), writer, "resume-host", pauseRequest(1, false, "")), 200)
+	check("BenDesktop", item, 200)
+	progressOK(t, a.callWorker("POST", base+"/messages/"+id+"/ack", writer, scout, "ack-host", map[string]string{"worker_id": scout}), 200)
+	check("BenDesktop", item, 404)
+	if v := feed(p, manager, "BenDesktop", head.NextCursor, 200); len(v.Items) != 0 {
+		t.Fatalf("acknowledged item returned %+v", v)
+	}
+	job := a.callWorker("POST", base+"/jobs", writer, dispatch, "host-ready", map[string]any{"worker_id": scout, "title": "Private job", "status": "active"})
+	progressOK(t, job, 201)
+	var jr receipt
+	decodeResponse(t, job, &jr)
+	ready := feed(p, manager, "BenDesktop", page.NextCursor, 200)
+	if len(ready.Items) != 1 || ready.Items[0].EventType != "job.ready" {
+		t.Fatalf("wrong ready page %+v", ready)
+	}
+	check("BenDesktop", ready.Items[0], 200)
+	progressOK(t, a.callWorker("PATCH", base+"/jobs/"+jr.ID, writer, dispatch, "host-done", map[string]any{"expected_revision": 1, "status": "completed"}), 200)
+	check("BenDesktop", ready.Items[0], 404)
+	msg("retained-before-move")
+	self("new-claim", "BenDesktop", "moved-thread")
+	msg("retained-after-move")
+	moved := feed(p, manager, "BenDesktop", ready.NextCursor, 200)
+	if len(moved.Items) != 1 || moved.Items[0].Target != "moved-thread" || moved.Items[0].ClaimGeneration <= item.ClaimGeneration {
+		t.Fatalf("prior generation replayed %+v", moved)
+	}
+	check("BenDesktop", moved.Items[0], 200)
+	progressOK(t, a.callWorker("DELETE", location(scout), writer, scout, "clear-host", struct{}{}), 200)
+	check("BenDesktop", moved.Items[0], 404)
+}
