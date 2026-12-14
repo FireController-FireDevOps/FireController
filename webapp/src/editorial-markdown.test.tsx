@@ -47,6 +47,25 @@ Paragraph with **emphasis**, \`inline code\`, and https://example.com.
     expect(html).not.toMatch(/href="javascript:|href="\/private|<img|src="https:\/\/example.com\/private|dangerouslySetInnerHTML/u);
   });
 
+  it('keeps authored parent and subsection ranks within the containing heading depth', () => {
+    const nested = '# Release plan\n\n## Rollback\n\n### Verification\n\n#### Rollback script';
+    const html = renderToStaticMarkup(<EditorialMarkdown>{nested}</EditorialMarkdown>);
+    expect(html).toContain('<h4>Release plan</h4>');
+    expect(html).toContain('<h5>Rollback</h5>');
+    expect(html).toContain('<h6>Verification</h6>');
+    expect(html).toContain('<h6>Rollback script</h6>');
+    expect(html).not.toMatch(/<h[123]|<h7/u);
+
+    const workstream = renderToStaticMarkup(<ProjectEditorialEntry entry={{ ...base, kind: 'workstream', where: nested }} />);
+    expect(workstream).toContain('<h4>Where it stands</h4>');
+    expect(workstream).toContain('<h5>Release plan</h5>');
+    expect(workstream).toContain('<h6>Rollback</h6>');
+    const passive = renderToStaticMarkup(<EditorialMarkdown passiveLinks>{'## Plan\n\n### [Nested guide](https://example.com/guide)'}</EditorialMarkdown>);
+    expect(passive).toContain('<h4>Plan</h4>');
+    expect(passive).toContain('<h5><span>Nested guide</span></h5>');
+    expect(passive).not.toContain('href=');
+  });
+
   it('preserves CommonMark starts for numbered and nested lists', () => {
     const list = 'class="editorial-list editorial-list-ordered"';
     const html = renderToStaticMarkup(<EditorialMarkdown>{

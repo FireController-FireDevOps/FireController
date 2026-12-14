@@ -8,13 +8,33 @@ function safeHref(value: string | undefined): value is string {
   return projectMapURL(value);
 }
 
+type HeadingBase = 4 | 5;
+type MarkdownNode = { type: string; tagName?: string; children?: MarkdownNode[] };
+
+// Anchor the shallowest authored heading below its containing section and
+// keep relative ranks until HTML's final heading level.
+function headingRanks(base: HeadingBase) {
+  return () => (tree: MarkdownNode) => {
+    const headings: { node: MarkdownNode; rank: number }[] = [];
+    const pending = [tree];
+    let shallowest = 6;
+    while (pending.length) {
+      const node = pending.pop()!;
+      if (node.type === 'element' && /^h[1-6]$/u.test(node.tagName ?? '')) {
+        const rank = Number(node.tagName?.slice(1));
+        headings.push({ node, rank });
+        shallowest = Math.min(shallowest, rank);
+      }
+      if (node.children) for (const child of node.children) pending.push(child);
+    }
+    for (const { node, rank } of headings) node.tagName = `h${Math.min(6, base + rank - shallowest)}`;
+  };
+}
+
+const headingsBelowTitle = headingRanks(4);
+const headingsBelowSubsection = headingRanks(5);
+
 const components: Components = {
-  h1: ({ children }) => <h4>{children}</h4>,
-  h2: ({ children }) => <h4>{children}</h4>,
-  h3: ({ children }) => <h5>{children}</h5>,
-  h4: ({ children }) => <h6>{children}</h6>,
-  h5: ({ children }) => <h6>{children}</h6>,
-  h6: ({ children }) => <h6>{children}</h6>,
   a: ({ href, children }) => safeHref(href)
     ? <a href={href} {...(href.startsWith('#') ? {} : { target: '_blank', rel: 'noreferrer noopener' })}>{children}</a>
     : <span className="editorial-unsafe-link">{children}</span>,
@@ -33,6 +53,10 @@ const passiveComponents: Components = {
   a: ({ children }) => <span>{children}</span>,
 };
 
-export function EditorialMarkdown({ children, className = '', passiveLinks = false }: { children: string; className?: string; passiveLinks?: boolean }) {
-  return <div className={`editorial-markdown ${className}`.trim()}><ReactMarkdown components={passiveLinks ? passiveComponents : components}>{children}</ReactMarkdown></div>;
+export function EditorialMarkdown({ children, className = '', passiveLinks = false, headingBase = 4 }: {
+  children: string; className?: string; passiveLinks?: boolean; headingBase?: HeadingBase;
+}) {
+  return <div className={`editorial-markdown ${className}`.trim()}><ReactMarkdown
+    components={passiveLinks ? passiveComponents : components}
+    rehypePlugins={[headingBase === 5 ? headingsBelowSubsection : headingsBelowTitle]}>{children}</ReactMarkdown></div>;
 }

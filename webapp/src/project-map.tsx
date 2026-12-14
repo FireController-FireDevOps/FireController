@@ -128,12 +128,12 @@ export function ProjectEditorialEntry({ entry }: { entry: ProjectMapEntry }) {
       {entry.description && <EditorialMarkdown>{entry.description}</EditorialMarkdown>}
       {entry.kind === 'workstream' && <>
         {(entry.where || entry.next) && <div className="editorial-entry-detail">
-          {entry.where && <section><h4>Where it stands</h4><EditorialMarkdown>{entry.where}</EditorialMarkdown></section>}
-          {entry.next && <section><h4>Next</h4><EditorialMarkdown>{entry.next}</EditorialMarkdown></section>}
+          {entry.where && <section><h4>Where it stands</h4><EditorialMarkdown headingBase={5}>{entry.where}</EditorialMarkdown></section>}
+          {entry.next && <section><h4>Next</h4><EditorialMarkdown headingBase={5}>{entry.next}</EditorialMarkdown></section>}
         </div>}
         {entry.phases.length > 0 && <section className="editorial-phases"><h4>Phases</h4><ol className="editorial-phase-list">{entry.phases.map(phase => <li key={phase.id}><div className="editorial-phase-heading"><strong>{phase.name}</strong>{phase.archived && <span className="badge neutral">Archived</span>}{phase.state && <span className="editorial-entry-state">{phase.state}</span>}</div></li>)}</ol></section>}
       </>}
-      {entry.kind === 'return_point' && entry.trigger && <section className="editorial-entry-detail"><div><h4>Reconsider when</h4><EditorialMarkdown>{entry.trigger}</EditorialMarkdown></div></section>}
+      {entry.kind === 'return_point' && entry.trigger && <section className="editorial-entry-detail"><div><h4>Reconsider when</h4><EditorialMarkdown headingBase={5}>{entry.trigger}</EditorialMarkdown></div></section>}
       {entry.links.length > 0 && <section className="editorial-links"><h4>References</h4><ul className="editorial-link-list">{entry.links.map((link, index) => <li key={`${index}-${link.url}`}>{projectMapURL(link.url) ? <a href={link.url} target="_blank" rel="noreferrer noopener">{link.label}</a> : <span>{link.label} (unavailable link)</span>}</li>)}</ul></section>}
     </div>
   </article>;
