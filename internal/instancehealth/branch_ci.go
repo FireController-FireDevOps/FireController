@@ -96,11 +96,9 @@ func confirmGreenBranchAttempts(ctx context.Context, reader BranchCIReader, repo
 }
 
 // External commit statuses can move independently of Actions attempts and
-// the branch SHA. Reconfirm the selected statuses used as green evidence.
+// the branch SHA. Reconfirm even an empty status set: a new context may
+// have appeared while the branch and its Actions runs stayed unchanged.
 func confirmGreenBranchStatuses(ctx context.Context, reader BranchCIReader, repository, head string, used []reviewprovider.CICommitStatus) bool {
-	if len(used) == 0 {
-		return true
-	}
 	current, err := reader.CIResults(ctx, repository, head)
 	if err != nil || current.HeadSHA != head || !strings.EqualFold(current.Repository, repository) {
 		return false
@@ -647,8 +645,8 @@ func (m *Monitor) branchCI(ctx context.Context) finding {
 		}
 		// Confirm after rechecking head and repository: a rerun may have queued during either read.
 		if len(v.failed) == 0 && !v.pending && v.passed &&
-			(!confirmGreenBranchAttempts(ctx, reader, w.Repository, w.RepositoryID, head, branch, workflows) ||
-				!confirmGreenBranchStatuses(ctx, reader, w.Repository, head, inv.Statuses)) {
+			(!confirmGreenBranchStatuses(ctx, reader, w.Repository, head, inv.Statuses) ||
+				!confirmGreenBranchAttempts(ctx, reader, w.Repository, w.RepositoryID, head, branch, workflows)) {
 			v.pending = true
 		}
 		state := branchStateForRepository(states[subject], w.RepositoryID)
