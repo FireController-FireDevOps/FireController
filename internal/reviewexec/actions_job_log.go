@@ -23,8 +23,9 @@ type ActionsJobLog struct {
 	RepositoryID int64               `json:"repository_id"`
 	ObservedAt   string              `json:"observed_at"`
 	JobID        int64               `json:"job_id"`
-	TotalBytes   int64               `json:"total_bytes"`
-	TotalLines   int64               `json:"total_lines"`
+	TotalBytes   *int64              `json:"total_bytes,omitempty"`
+	TotalLines   *int64              `json:"total_lines,omitempty"`
+	ScannedLines int64               `json:"scanned_lines"`
 	Truncated    bool                `json:"truncated"`
 	ScannedBytes int64               `json:"scanned_bytes"`
 	ResumeOffset *int64              `json:"resume_offset,omitempty"`
@@ -64,10 +65,16 @@ func joinJobLog(lines []reviewprovider.ActionsJobLogLine) *ActionsJobLogText {
 
 func projectActionsJobLog(request *actionsDiagnosticRequest, facts reviewprovider.ActionsJobLog) (ActionsJobLog, error) {
 	b := request.binding
-	if facts.JobID != request.jobID || facts.TotalBytes < 0 {
+	if facts.JobID != request.jobID || facts.TotalBytes < -1 {
 		return ActionsJobLog{}, actionsDiagnosticUnavailable()
 	}
-	out := ActionsJobLog{ProjectID: b.project, Repository: b.repository, RepositoryID: b.repositoryID, ObservedAt: time.Now().UTC().Format(time.RFC3339Nano), JobID: facts.JobID, TotalBytes: facts.TotalBytes, TotalLines: facts.TotalLines, Truncated: facts.Truncated, FailureLines: facts.Failures, MoreFailures: facts.MoreMarks, ScannedBytes: facts.ScannedBytes}
+	out := ActionsJobLog{ProjectID: b.project, Repository: b.repository, RepositoryID: b.repositoryID, ObservedAt: time.Now().UTC().Format(time.RFC3339Nano), JobID: facts.JobID, ScannedLines: facts.TotalLines, Truncated: facts.Truncated, FailureLines: facts.Failures, MoreFailures: facts.MoreMarks, ScannedBytes: facts.ScannedBytes}
+	if facts.TotalBytes >= 0 {
+		out.TotalBytes = &facts.TotalBytes
+		if !facts.Truncated && facts.ScannedBytes == facts.TotalBytes {
+			out.TotalLines = &facts.TotalLines
+		}
+	}
 	if facts.ResumeOffset >= 0 && request.offset < 0 {
 		resume := facts.ResumeOffset
 		out.ResumeOffset = &resume

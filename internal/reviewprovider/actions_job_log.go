@@ -49,9 +49,9 @@ type ActionsJobLogLine struct {
 // offset to continue.
 type ActionsJobLog struct {
 	JobID      int64
-	TotalBytes int64
-	TotalLines int64
-	Truncated  bool // the stream stopped at the safety limit
+	TotalBytes int64 // -1 when neither storage nor a verified EOF established the log size
+	TotalLines int64 // whole lines scanned, not necessarily the entire log
+	Truncated  bool  // the stream stopped at the safety limit
 	Failures   int64
 	Excerpts   [][]ActionsJobLogLine
 	MoreMarks  []int64 // first-failure offsets of windows left out between the earliest and latest
@@ -439,6 +439,14 @@ func contentRange(value string) (int64, int64, int64, bool) {
 	return start, end + 1, total, true
 }
 
+// A bounded scan's end is not a size unless the scan actually reached EOF.
+func jobLogExactByteTotal(reported, end int64, reachedEOF bool) int64 {
+	if reported < 0 && reachedEOF {
+		return end
+	}
+	return reported
+}
+
 func readJobLogPage(ctx context.Context, location *url.URL, offset int64) (ActionsJobLog, error) {
 	readStart := max(offset-1, 0)
 	limit := min(readStart, math.MaxInt64-jobLogPageRead+1) + jobLogPageRead - 1
@@ -480,9 +488,7 @@ func readJobLogPage(ctx context.Context, location *url.URL, offset int64) (Actio
 			out.NextOffset = end
 		}
 	}
-	if total >= 0 {
-		out.TotalBytes = total
-	}
+	out.TotalBytes = jobLogExactByteTotal(total, end, err == nil && !out.Truncated && out.NextOffset < 0)
 	out.ResumeOffset = -1
 	return out, nil
 }
@@ -524,9 +530,7 @@ func readJobLogExcerpt(ctx context.Context, location *url.URL) (ActionsJobLog, e
 	if err != nil && tail.ScannedBytes == 0 {
 		return readJobLogHeadAfterTailTimeout(ctx, tailCtx, location, providerTransportError(tailCtx, err, false))
 	}
-	if response.StatusCode == http.StatusOK {
-		total = max(total, tailEnd)
-	}
+	total = jobLogExactByteTotal(total, tailEnd, err == nil && !tail.Truncated)
 	out := tail
 	out.TotalBytes, out.ResumeOffset = total, -1
 	if start == 0 {
@@ -621,9 +625,7 @@ func readJobLogExcerptFrom(ctx context.Context, location *url.URL, from int64) (
 		return ActionsJobLog{}, providerTransportError(ctx, err, false)
 	}
 	out.ResumeOffset = -1
-	if response.StatusCode == http.StatusPartialContent {
-		out.TotalBytes = total
-	}
+	out.TotalBytes = jobLogExactByteTotal(total, end, err == nil && !out.Truncated)
 	if err != nil || out.Truncated || total >= 0 && end < total {
 		if end <= from {
 			return ActionsJobLog{}, providerError("provider_response_too_large", "A complete log line did not fit in the bounded excerpt read.", response.StatusCode, 0, false)

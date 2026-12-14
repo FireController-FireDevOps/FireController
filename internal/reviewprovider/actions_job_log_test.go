@@ -371,7 +371,7 @@ func TestReadActionsJobLogUnknownLengthInterruptedPageKeepsContinuation(t *testi
 	}))
 	defer server.Close()
 	got, err := readJobLogPage(t.Context(), mustURL(t, server.URL), 0)
-	if err != nil || len(got.Page) != 1 || got.Page[0].Text != "complete line" || got.NextOffset != int64(len("complete line\n")) {
+	if err != nil || got.TotalBytes != -1 || len(got.Page) != 1 || got.Page[0].Text != "complete line" || got.NextOffset != int64(len("complete line\n")) {
 		t.Fatalf("got=%+v err=%v", got, err)
 	}
 }
@@ -669,5 +669,28 @@ func TestReadActionsJobLogDoesNotAdvertiseAnUnrangedCursorBeyondStreamCap(t *tes
 				t.Fatalf("partial result incorrectly continued: %+v err=%v", got, err)
 			}
 		})
+	}
+}
+
+func TestReadActionsJobLogUnknownLengthVerifiedEOFEstablishesSize(t *testing.T) {
+	const log = "first line\nlast line"
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.(http.Flusher).Flush()
+		fmt.Fprint(w, log)
+	}))
+	defer server.Close()
+	for _, read := range []func(context.Context, *url.URL) (ActionsJobLog, error){
+		func(ctx context.Context, location *url.URL) (ActionsJobLog, error) {
+			return readJobLogPage(ctx, location, 0)
+		},
+		readJobLogExcerpt,
+		func(ctx context.Context, location *url.URL) (ActionsJobLog, error) {
+			return readJobLogExcerptFrom(ctx, location, 0)
+		},
+	} {
+		got, err := read(t.Context(), mustURL(t, server.URL))
+		if err != nil || got.TotalBytes != int64(len(log)) || got.ScannedBytes != int64(len(log)) || got.TotalLines != 2 {
+			t.Fatalf("got=%+v err=%v", got, err)
+		}
 	}
 }

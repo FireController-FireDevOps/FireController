@@ -61,3 +61,32 @@ func TestProjectActionsJobLogFitsEncodedPageAtWholeLineBoundary(t *testing.T) {
 		t.Fatalf("second page did not continue exactly: encoded=%d next=%v err=%v", len(encoded), second.NextOffset, err)
 	}
 }
+
+func TestProjectActionsJobLogSeparatesScannedAndExactTotals(t *testing.T) {
+	request := &actionsDiagnosticRequest{jobID: 9, offset: 0}
+	facts := reviewprovider.ActionsJobLog{JobID: 9, TotalBytes: -1, TotalLines: 2, ScannedBytes: 20, NextOffset: 20,
+		Page: []reviewprovider.ActionsJobLogLine{{Offset: 0, Text: "alpha"}, {Offset: 10, Text: "beta"}}}
+	for _, tc := range []struct {
+		total                        int64
+		wantByteTotal, wantLineTotal bool
+	}{
+		{-1, false, false},
+		{30, true, false},
+		{20, true, true},
+	} {
+		facts.TotalBytes = tc.total
+		if tc.wantLineTotal {
+			facts.NextOffset = -1
+		}
+		got, err := projectActionsJobLog(request, facts)
+		b, _ := json.Marshal(got)
+		var wire map[string]json.RawMessage
+		_ = json.Unmarshal(b, &wire)
+		_, hasByteTotal := wire["total_bytes"]
+		_, hasLineTotal := wire["total_lines"]
+		if err != nil || hasByteTotal != tc.wantByteTotal || hasLineTotal != tc.wantLineTotal ||
+			string(wire["scanned_lines"]) != "2" || (got.NextOffset != nil) != (facts.NextOffset >= 0) || got.Page == nil {
+			t.Fatalf("total=%d result=%s err=%v", tc.total, b, err)
+		}
+	}
+}
