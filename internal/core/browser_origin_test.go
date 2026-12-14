@@ -67,6 +67,10 @@ func TestBrowserSessionMutationAllowlistDoesNotGrowWithOtherHandlers(t *testing.
 		{"POST", "credentials", false}, {"POST", "publication", false}, {"POST", "review-source/refresh", false},
 		{"POST", "messages/msg_123/delete", false}, {"DELETE", "messages/msg_123", false},
 		{"POST", "messages/msg_123/ack/extra", false}, {"PUT", "presentation/history", false},
+		{"POST", "health/issues/health_issue_" + strings.Repeat("f", 32) + "/resolve", true},
+		{"POST", "health/issues/health_issue_" + strings.Repeat("f", 31) + "/resolve", false},
+		{"POST", "health/test-push", false}, {"PUT", "health/settings", false},
+		{"PUT", "workers/worker_123/health-issues/controller_fault", false},
 		{"PATCH", "presentation", false}, {"POST", "browser-session", false},
 	} {
 		r := httptest.NewRequest(test.method, "http://localhost/api/v1/projects/project/"+test.tail, nil)

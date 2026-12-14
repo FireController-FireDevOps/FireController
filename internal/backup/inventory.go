@@ -265,7 +265,7 @@ var tables = map[string]tableVersion{
 	"instance_health_settings":          {instancehealth.Domain, instancehealth.SchemaVersion, "id operations_home_project_id actor_id updated_at"},
 	"instance_operators":                {instancehealth.Domain, instancehealth.SchemaVersion, "project_id worker_id"},
 	"instance_boots":                    {instancehealth.Domain, instancehealth.SchemaVersion, "id instance_id started_at clean_shutdown stopped_at"},
-	"instance_health_issues":            {instancehealth.Domain, instancehealth.SchemaVersion, "id kind subject severity state first_seen_at last_seen_at occurrences detail resolved_at resolution_note notified_at reminders last_reminder_at last_push_at clear_pushed_at project_id recipient escalated_at excluded_worker"},
+	"instance_health_issues":            {instancehealth.Domain, instancehealth.SchemaVersion, "id kind subject severity state first_seen_at last_seen_at occurrences detail resolved_at resolution_note notified_at reminders last_reminder_at last_push_at clear_pushed_at project_id recipient escalated_at excluded_worker report_identity"},
 	"review_external_hosted_identities": {reviews.ExternalHostedIdentityDomain, 1, "project_id run_id origin_snapshot_id origin_revision origin_event_sequence repository_id pull_number source_run_id head_sha provider_attempt_id review_ids_json"},
 	"operator_variable_history":         {"operator_variables", 1, "project_id key revision value actor_id created_at"},
 	"tracking_milestones":               {"project_tracking", 1, "project_id key state revision record_json"},
