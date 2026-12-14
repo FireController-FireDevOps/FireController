@@ -455,8 +455,8 @@ func validReviewFinding(value ReviewFinding, channel string) bool {
 	if channel == "cli" {
 		titleLimit = reviewprovider.MaxFindingTitleBytes
 	}
-	if !cleanReviewText(value.SourceFindingID, 256, true) || !cleanReviewText(value.Title, titleLimit, true) || !cleanReviewText(value.Detail, 16<<10, false) ||
-		!oneReviewOf(value.Severity, "info", "low", "medium", "high", "critical", "unknown") || !oneReviewOf(value.Disposition, "unadjudicated", "accepted", "routed", "rejected") ||
+	if !cleanReviewText(value.SourceFindingID, 256, true) || !cleanReviewText(value.Title, titleLimit, true) || !cleanReviewText(value.Detail, reviewprovider.MaxFindingDetailBytes, false) ||
+		!oneReviewOf(value.Severity, "info", "low", "medium", "high", "critical", "unknown") || !oneReviewOf(value.Disposition, "unadjudicated", "accepted", "routed", "rejected", "deferred") ||
 		!cleanReviewText(value.DecisionReason, 2<<10, false) || !cleanReviewText(value.Actor, 128, false) || !validReviewSHA(value.FixSHA) || !cleanReviewText(value.ProofNote, 2<<10, false) {
 		return false
 	}
