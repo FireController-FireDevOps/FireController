@@ -2,6 +2,7 @@ package instancehealth_test
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -598,4 +599,64 @@ func TestWatchedBranchConfirmsExternalStatusesBeforeRecovery(t *testing.T) {
 	check(1, "open")
 	check(3, "open")
 	check(5, "resolved")
+}
+
+type rotatingBranchBindingFixture struct {
+	branchFixture
+	selected         string
+	rotateOnHeadRead int
+	rotate           func() error
+}
+
+func (f *rotatingBranchBindingFixture) BranchHead(ctx context.Context, repo, branch string) (string, error) {
+	head, err := f.branchFixture.BranchHead(ctx, repo, branch)
+	if err == nil && f.readHeads == f.rotateOnHeadRead {
+		err = f.rotate()
+	}
+	return head, err
+}
+
+func (f *rotatingBranchBindingFixture) BranchBindingCurrent(ctx context.Context, tx *sql.Tx, project string) (bool, error) {
+	var current string
+	err := tx.QueryRowContext(ctx, `SELECT value FROM metadata WHERE key=?`, "test_branch_binding:"+project).Scan(&current)
+	return current == f.selected, err
+}
+
+func TestWatchedBranchKeepsVerdictFromSupersededCapabilityOutOfStorage(t *testing.T) {
+	f := setup(t)
+	if _, err := f.store.DB().Exec(`INSERT INTO project_watched_branches VALUES(?, '["develop"]',1,'test','2026-01-01T00:00:00Z')`, f.home); err != nil {
+		t.Fatal(err)
+	}
+	key := "test_branch_binding:" + f.home
+	if _, err := f.store.DB().Exec(`INSERT INTO metadata(key,value) VALUES(?, 'capability-a')`, key); err != nil {
+		t.Fatal(err)
+	}
+	p := &rotatingBranchBindingFixture{
+		branchFixture: branchFixture{head: strings.Repeat("a", 40), red: true},
+		selected:      "capability-a",
+		rotate: func() error {
+			_, err := f.store.DB().Exec(`UPDATE metadata SET value='capability-b' WHERE key=?`, key)
+			return err
+		},
+	}
+	m := instancehealth.New(f.store, instancehealth.Config{BranchCI: func(context.Context, string) instancehealth.BranchCIReader { return p }})
+	check := func(want string) {
+		t.Helper()
+		if err := m.Check(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		for _, issue := range issues(t, f.store) {
+			if issue.Kind == "branch_ci_failed" && issue.State == want {
+				return
+			}
+		}
+		t.Fatalf("expected branch issue %s", want)
+	}
+	check("open")
+	p.red = false
+	p.workflowConclusion = "success"
+	p.rotateOnHeadRead = p.readHeads + 2
+	check("open")
+	p.selected = "capability-b"
+	check("resolved")
 }

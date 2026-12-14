@@ -70,29 +70,47 @@ type actionsDiagnosticReader interface {
 	ObserveActionsLiveness(context.Context, string, int64, time.Duration) (reviewprovider.ActionsLiveness, error)
 }
 
-// BranchCICapability selects only a current, configured source reader for the
-// trusted daemon's watched-branch observer. No provider work is performed here.
-func (e *Engine) BranchCICapability(ctx context.Context, project string) (string, error) {
-	var capability string
+// BranchCIBinding identifies the selected configuration used by a trusted
+// daemon watched-branch observer. It contains no provider credentials.
+type BranchCIBinding struct {
+	CapabilityID string
+	Revision     int64
+}
+
+func (e *Engine) ReadBranchCIBinding(ctx context.Context, project string) (BranchCIBinding, error) {
+	var binding BranchCIBinding
 	err := e.readAdmission(ctx, func(ctx context.Context, tx *sql.Tx) error {
-		var held bool
-		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM metadata WHERE (key='restore:provider_state' AND value='held') OR (key='restore:state' AND value='inactive'))`).Scan(&held); err != nil {
-			return err
-		}
-		if held {
-			return actionsDiagnosticUnavailable()
-		}
-		c, _, err := readConfiguration(ctx, tx, project)
-		if err != nil {
-			return err
-		}
-		if e.validateConfiguration(c) != nil {
-			return actionsDiagnosticUnavailable()
-		}
-		capability = c.CapabilityID
-		return nil
+		var err error
+		binding, err = e.branchCIBinding(ctx, tx, project)
+		return err
 	})
-	return capability, err
+	return binding, err
+}
+
+// BranchCIBindingCurrent validates the reader's original selector in the same
+// transaction as the branch verdict. A change away and back also invalidates
+// observations made against the earlier configuration revision.
+func (e *Engine) BranchCIBindingCurrent(ctx context.Context, tx *sql.Tx, project string, expected BranchCIBinding) (bool, error) {
+	current, err := e.branchCIBinding(ctx, tx, project)
+	return err == nil && current == expected, err
+}
+
+func (e *Engine) branchCIBinding(ctx context.Context, tx *sql.Tx, project string) (BranchCIBinding, error) {
+	var held bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM metadata WHERE (key='restore:provider_state' AND value='held') OR (key='restore:state' AND value='inactive'))`).Scan(&held); err != nil {
+		return BranchCIBinding{}, err
+	}
+	if held {
+		return BranchCIBinding{}, actionsDiagnosticUnavailable()
+	}
+	c, revision, err := readConfiguration(ctx, tx, project)
+	if err != nil {
+		return BranchCIBinding{}, err
+	}
+	if e.validateConfiguration(c) != nil {
+		return BranchCIBinding{}, actionsDiagnosticUnavailable()
+	}
+	return BranchCIBinding{CapabilityID: c.CapabilityID, Revision: revision}, nil
 }
 
 func actionsDiagnosticUnavailable() error {

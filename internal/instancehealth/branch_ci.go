@@ -37,6 +37,12 @@ type BranchCIReader interface {
 	ActionsRunsForHead(ctx context.Context, repository string, repositoryID int64, head string) (reviewprovider.ActionsHeadInventory, error)
 }
 
+// Production readers bind the observation to their selected execution
+// configuration. Recheck that binding inside the verdict transaction.
+type branchBindingReader interface {
+	BranchBindingCurrent(context.Context, *sql.Tx, string) (bool, error)
+}
+
 // ownChecks keeps only the check runs of the branch's own CI: Actions runs
 // triggered by a push to it. Everything else GitHub files under the head is
 // left out by construction, whatever its kind: workflow_run callbacks of PRs
@@ -661,7 +667,7 @@ func (m *Monitor) branchCI(ctx context.Context) finding {
 		}
 		states[subject] = state
 	}
-	f.branches = &branchFindings{watches, states, stored, redHeads, redFailures}
+	f.branches = &branchFindings{watches, states, stored, redHeads, redFailures, readers}
 	f.ok = true
 	return f
 }
@@ -693,11 +699,12 @@ type branchFindings struct {
 	states           map[string]branchState
 	stored, redHeads map[string]string
 	redFailures      map[string][]string
+	readers          map[string]BranchCIReader
 }
 
 // discardStaleBranchObservations preserves previously known issues and metadata
 // for projects whose watch authority changed during collection.
-func discardStaleBranchObservations(f *finding, observed, current []core.ProjectBranchWatch, stored, upsert map[string]string) {
+func discardStaleBranchObservations(f *finding, observed, current []core.ProjectBranchWatch, stored, upsert map[string]string, staleCapability map[string]bool) {
 	stale := make(map[string]bool)
 	before := make(map[string]core.ProjectBranchWatch, len(observed))
 	for _, watch := range observed {
@@ -706,7 +713,7 @@ func discardStaleBranchObservations(f *finding, observed, current []core.Project
 	}
 	for _, watch := range current {
 		old, found := before[watch.ProjectID]
-		stale[watch.ProjectID] = !found || old.RepositoryID != watch.RepositoryID || old.Repository != watch.Repository ||
+		stale[watch.ProjectID] = staleCapability[watch.ProjectID] || !found || old.RepositoryID != watch.RepositoryID || old.Repository != watch.Repository ||
 			!slices.Equal(old.Branches, watch.Branches)
 	}
 
@@ -770,7 +777,14 @@ func reconcileBranchStates(ctx context.Context, tx *sql.Tx, f *finding, isolated
 	}
 	// A changed watch selection invalidates only that project's observed
 	// state and alerts. Keep those issues while other projects reconcile.
-	discardStaleBranchObservations(f, watches, currentWatches, stored, upsert)
+	stale := make(map[string]bool)
+	for project, reader := range observed.readers {
+		if binding, ok := reader.(branchBindingReader); ok {
+			matches, err := binding.BranchBindingCurrent(ctx, tx, project)
+			stale[project] = err != nil || !matches
+		}
+	}
+	discardStaleBranchObservations(f, watches, currentWatches, stored, upsert, stale)
 	drop = slices.DeleteFunc(drop, func(subject string) bool { return f.keep[branchHealthSubject(subject)] })
 	if len(upsert) == 0 && len(drop) == 0 {
 		return nil
