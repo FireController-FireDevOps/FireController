@@ -21,10 +21,17 @@ func TestHostedReleaseValidationAcceptsElapsedEvidenceGrace(t *testing.T) {
  e(id,body_json) AS (VALUES('evidence','{"capture":{"hosted":{},"capture_sha256":"final"},"recorded_at":"2026-12-03T10:00:00.500000001Z"}')),
  o(position,capture_sha256) AS (VALUES(1,'earlier'))
  SELECT COALESCE(` + HostedCaptureReleaseValidSQL + `,0) FROM r,a,e,o`
-	for _, released := range []string{"2026-12-06T10:00:00.500000001Z", "2026-12-06T11:00:00Z"} {
+	for _, tc := range []struct {
+		released string
+		eligible bool
+	}{
+		{"2026-12-06T10:00:00.500000000Z", false},
+		{"2026-12-06T10:00:00.500000001Z", true},
+		{"2026-12-06T11:00:00Z", true},
+	} {
 		var valid bool
-		if err := db.QueryRowContext(t.Context(), query, released).Scan(&valid); err != nil || !valid {
-			t.Fatalf("ordinary elapsed grace was refused: %v", err)
+		if err := db.QueryRowContext(t.Context(), query, tc.released).Scan(&valid); err != nil || valid != tc.eligible {
+			t.Fatalf("elapsed grace at %s: got %t, want %t: %v", tc.released, valid, tc.eligible, err)
 		}
 	}
 }
