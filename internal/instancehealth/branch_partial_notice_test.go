@@ -78,3 +78,74 @@ func TestBranchContactReceivesNewExactRedWhilePriorFailureIsUnconfirmed(t *testi
 		t.Fatalf("expected both failures retained until qualified recovery: %s err=%v", retained, err)
 	}
 }
+
+type pruningWorkflowCI struct{ tick int }
+
+func (p *pruningWorkflowCI) BranchRepository(ctx context.Context, repository string) (reviewprovider.Repository, error) {
+	return (&branchFixture{}).BranchRepository(ctx, repository)
+}
+func (p *pruningWorkflowCI) BranchHead(context.Context, string, string) (string, error) {
+	return strings.Repeat("a", 40), nil
+}
+func (p *pruningWorkflowCI) ActionsRunsForHead(_ context.Context, repo string, id int64, head string) (reviewprovider.ActionsHeadInventory, error) {
+	inv, _ := p.CIResults(context.Background(), repo, head)
+	var runs []reviewprovider.ActionsHeadRun
+	for _, check := range inv.Checks {
+		runs = append(runs, reviewprovider.ActionsHeadRun{CheckSuiteID: check.ID, WorkflowID: 100 + check.ID, RunAttempt: 1, Status: check.Status, Conclusion: check.Conclusion, Event: "push", HeadBranch: "develop"})
+	}
+	return reviewprovider.ActionsHeadInventory{Repository: repo, RepositoryID: id, HeadSHA: head, Runs: runs}, nil
+}
+func (p *pruningWorkflowCI) CIResults(_ context.Context, repo, head string) (reviewprovider.CIResultInventory, error) {
+	a := reviewprovider.CICheckRun{ID: 1, SuiteID: 1, Name: "A", Status: "completed", Conclusion: "failure"}
+	b := reviewprovider.CICheckRun{ID: 2, SuiteID: 2, Name: "B", Status: "completed", Conclusion: "failure"}
+	c := reviewprovider.CICheckRun{ID: 3, SuiteID: 3, Name: "C", Status: "completed", Conclusion: "success"}
+	switch p.tick {
+	case 1:
+		b.Status, b.Conclusion, c.Conclusion = "queued", "", "failure"
+	case 2:
+		b.Conclusion, c.Conclusion = "success", "failure"
+	case 3:
+		c.Conclusion = "success"
+	case 4:
+		b.Conclusion, c.Conclusion = "success", "failure"
+	}
+	return reviewprovider.CIResultInventory{Repository: repo, HeadSHA: head, Checks: []reviewprovider.CICheckRun{a, b, c}}, nil
+}
+
+func TestBranchContactDoesNotRepeatExactSetWhenRetainedFailurePruned(t *testing.T) {
+	f := setup(t)
+	if err := inbox.EnsureRolesSchema(t.Context(), f.store); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.store.DB().Exec(`INSERT INTO project_watched_branches VALUES(?, '["develop"]',1,'test','2026-01-01T00:00:00Z')`, f.home); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.store.DB().Exec(`INSERT INTO project_roles VALUES(?,'contact',?,1,'test','2026-01-01T00:00:00Z')`, f.home, f.observer); err != nil {
+		t.Fatal(err)
+	}
+	provider := &pruningWorkflowCI{}
+	m := instancehealth.New(f.store, instancehealth.Config{BranchCI: func(context.Context, string) instancehealth.BranchCIReader { return provider }})
+	for i, want := range []int{1, 2, 2, 3, 4} {
+		provider.tick = i
+		if err := m.Check(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		got := pending(t, f.store, f.observer)
+		if len(got) != want {
+			t.Fatalf("tick %d want %d distinct notices, got %v", i, want, got)
+		}
+		if i == 1 || i == 2 {
+			var retained string
+			if err := f.store.DB().QueryRow(`SELECT json_extract(value,'$.failed') FROM metadata WHERE key=?`, "instance_health:branch_ci:"+f.home+" develop").Scan(&retained); err != nil {
+				t.Fatal(err)
+			}
+			expected := `["A","B","C"]`
+			if i == 2 {
+				expected = `["A","C"]`
+			}
+			if retained != expected || !strings.HasSuffix(got[1], "Failed checks: A, C.") {
+				t.Fatalf("tick %d unexpected state %s, notices %v", i, retained, got)
+			}
+		}
+	}
+}

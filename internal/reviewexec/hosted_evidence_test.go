@@ -340,6 +340,7 @@ func TestHostedEvidenceArchitectureRemainsPathlessAndBound(t *testing.T) {
 				s.CommentID = 12
 			case "foreign review":
 				s.ReviewID = 30
+				s.SourceKey = fmt.Sprintf("hosted-review:%d:architecture:%s", s.ReviewID, s.Fingerprint)
 			case "source mismatch":
 				s.SourceKey += "x"
 			}

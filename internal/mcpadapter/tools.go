@@ -237,9 +237,6 @@ func connectorToolServer(stdioBinding profile.Binding, remote *remoteMCP, multiP
 				}{binding.Context, buildinfo.ConnectionInfo(Version)}, false), nil
 			}
 			timeout := 5 * time.Second
-			if actionsReadTool(tool.name) {
-				timeout = client.ActionsDiagnosticCommandBudget()
-			}
 			if tool.name == "wait_for_ci" {
 				timeout = toolCallBudget(tool.name, args)
 			}
@@ -256,8 +253,7 @@ func connectorToolServer(stdioBinding profile.Binding, remote *remoteMCP, multiP
 				timeout = existingManagementBudget(args.existingManagement)
 			}
 			// Identity recovery gets up to ten seconds; operations keep their own limits.
-			timeout = max(timeout, 15*time.Second)
-			ctx, cancel := context.WithTimeout(ctx, timeout)
+			ctx, cancel, timeout := toolDispatchContext(ctx, tool.name, timeout)
 			defer cancel()
 			var service *client.Client
 			if connector == nil {

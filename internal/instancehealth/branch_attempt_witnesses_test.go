@@ -39,6 +39,11 @@ func TestBranchAttemptWitnessesContinueExactBoundedSweepAcrossPolls(t *testing.T
 			Repository: "example/repo", HeadSHA: "head", HeadBranch: "develop", Event: "push", Status: "completed", Conclusion: "success", UpdatedAt: time.Date(2026, 12, 14, 13, 0, 0, 0, time.UTC),
 		}
 	}
+	for _, i := range []int64{2, 3} {
+		run := p.runs[i]
+		run.Conclusion = "neutral"
+		p.runs[i] = run
+	}
 	m := &Monitor{}
 	check := func(want bool) {
 		t.Helper()
@@ -51,7 +56,7 @@ func TestBranchAttemptWitnessesContinueExactBoundedSweepAcrossPolls(t *testing.T
 		}
 		get, keep := m.branchAttemptWitnesses(p, "project/develop", "example/repo")
 		got, complete := qualifyBranchRerunsWithWitnesses(ctx, p, reviewprovider.CIResultInventory{}, workflows, get, keep)
-		if complete != want || want && len(got.Checks) != 3 {
+		if complete != want || want && (len(got.Checks) != 3 || !verdictOf(got, workflows).passed) {
 			t.Fatalf("complete=%t, checks=%d, want complete=%t", complete, len(got.Checks), want)
 		}
 	}
@@ -61,6 +66,26 @@ func TestBranchAttemptWitnessesContinueExactBoundedSweepAcrossPolls(t *testing.T
 	check(true)
 	if p.reads != 3 {
 		t.Fatalf("exact reads=%d, want one per unchanged attempt", p.reads)
+	}
+	beforeRenewal := time.Now().Add(-branchWitnessTTL / 2)
+	for k, entry := range m.branchWitnesses.values {
+		entry.recorded = beforeRenewal
+		m.branchWitnesses.values[k] = entry
+	}
+	check(true)
+	for _, entry := range m.branchWitnesses.values {
+		if !entry.recorded.After(beforeRenewal) {
+			t.Fatal("fresh exact inventory match did not renew progress")
+		}
+	}
+	if p.reads != 3 || len(m.branchWitnesses.values) != 3 || m.branchWitnesses.jobs != 3 {
+		t.Fatal("renewal must not issue more exact reads or increase cache usage")
+	}
+	neutral := p.runs[2]
+	if verdictOf(reviewprovider.CIResultInventory{Checks: []reviewprovider.CICheckRun{
+		{ID: neutral.ID, SuiteID: neutral.CheckSuiteID, Status: "completed", Conclusion: "success"},
+	}}, map[int64]reviewprovider.ActionsHeadRun{neutral.CheckSuiteID: neutral}).passed {
+		t.Fatal("neutral attempt supplied the passing result")
 	}
 	// Same SHA and same attempt ordinal are insufficient if inventory moved.
 	run := p.runs[1]
@@ -82,5 +107,22 @@ func TestBranchAttemptWitnessesContinueExactBoundedSweepAcrossPolls(t *testing.T
 	check(false)
 	if p.reads != 6 {
 		t.Fatalf("expired witnesses were reused: reads=%d", p.reads)
+	}
+}
+
+func TestWatchedBranchVerdictKeepsStaleEvidenceUnqualified(t *testing.T) {
+	for _, tc := range []struct{ workflow, check string }{
+		{"stale", "stale"}, {"stale", "success"}, {"success", "stale"},
+		{"neutral", "neutral"}, {"skipped", "skipped"},
+	} {
+		run := reviewprovider.ActionsHeadRun{ID: 1, CheckSuiteID: 1, WorkflowID: 1, Status: "completed", Conclusion: tc.workflow}
+		inv := reviewprovider.CIResultInventory{
+			Checks:   []reviewprovider.CICheckRun{{ID: 1, SuiteID: 1, Name: "build", Status: "completed", Conclusion: tc.check}},
+			Statuses: []reviewprovider.CICommitStatus{{ID: 2, Context: "external", State: "success"}},
+		}
+		got := verdictOf(inv, map[int64]reviewprovider.ActionsHeadRun{1: run})
+		if !got.passed || len(got.failed) != 0 || got.pending != (tc.workflow == "stale" || tc.check == "stale") {
+			t.Fatalf("workflow=%s check=%s unexpected verdict: %+v", tc.workflow, tc.check, got)
+		}
 	}
 }

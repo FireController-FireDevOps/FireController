@@ -870,6 +870,13 @@ export function ArchivedHostedAttemptControl({ number, snapshot, observedHead, a
   </div>;
 }
 
+function HostedDiagnosticFailure({ error, archived = false }: { error: unknown; archived?: boolean }) {
+  const { session } = useWorkspace();
+  if (session.controller.signal.aborted) return null;
+  if (terminal(error)) return <ReadState error={error} loading={false} empty={false}>{null}</ReadState>;
+  return <p role="status">{archived ? 'Stored Hosted diagnostics could not be loaded.' : 'Hosted diagnostics could not be loaded.'}</p>;
+}
+
 function ArchivedHostedAttemptDetails({ number, snapshot, attempt }: {
   number: number; snapshot: string; attempt: ReviewAttemptHistoryItem;
 }) {
@@ -883,18 +890,19 @@ function ArchivedHostedAttemptDetails({ number, snapshot, attempt }: {
     refetchOnReconnect: false,
   });
   if (query.isPending) return <p role="status">Reading stored Hosted diagnostics…</p>;
-  if (query.error) return <p role="status">Stored Hosted diagnostics could not be loaded.</p>;
+  if (query.error) return <HostedDiagnosticFailure error={query.error} archived />;
   return query.data?.state === 'not_observed'
     ? <p>No stored Hosted diagnostic is available for this attempt.</p>
     : <HostedAttemptObservation value={query.data} />;
 }
 
-function HostedAttemptDetails({ number, attempts }: {number:number; attempts:ReviewAttemptSummary[]}) {
+export function HostedAttemptDetails({ number, attempts }: {number:number; attempts:ReviewAttemptSummary[]}) {
   const {session, key}=useWorkspace();
   const attempt=attempts.find(item => item.channel==='hosted' && /^review_attempt_[a-f0-9]{32}$/u.test(item.source_attempt_id) && /^[a-f0-9]{40}$/u.test(item.head_sha));
   const query=useQuery({queryKey:[...key,'reviews','pull',number,'hosted-observation',attempt?.source_attempt_id,attempt?.head_sha],
     queryFn:({signal})=>session.api.hostedAttemptDiagnostic(number,attempt!.source_attempt_id,attempt!.head_sha,signalFor(session,signal)),
     enabled:!!attempt,retry:false,staleTime:15000});
+  if (attempt && query.error) return <HostedDiagnosticFailure error={query.error} />;
   return <HostedAttemptObservation value={query.data} />;
 }
 

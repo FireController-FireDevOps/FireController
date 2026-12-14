@@ -9,10 +9,12 @@ This contract adds an explicit administrator action for a hosted attempt whose b
 The optional Hosted observer can report a timestamped GitHub check observation
 against the admitted head after the original issued comment has been recovered.
 It does not use the latest PR head as a substitute. Once a matching check is
-selected, observations during that observer's process lifetime stay bound to
-its exact check ID. A missing, ambiguous, older, or failed read does not invent
-a new observation. These fields are process-local diagnostics, not retained
-completion evidence.
+selected, observations stay bound to its exact check ID while that observer
+entry is retained. A later attempt using the same capability can replace the
+entry, losing the earlier check ID and observation timestamp. Recovery of the
+original attempt can then select a matching check again. A missing, ambiguous,
+older, or failed read does not invent an observation. These fields are
+process-local diagnostics, not retained completion evidence.
 
 `original_check_state: "active_when_observed"` describes the check at
 `original_check_observed_at`, not current provider liveness.

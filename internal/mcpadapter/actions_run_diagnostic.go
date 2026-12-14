@@ -1,26 +1,19 @@
 package mcpadapter
 
 import (
-	"bytes"
 	"encoding/json"
 
 	"github.com/benhook1013/FireController/internal/client"
-	"github.com/benhook1013/FireController/internal/strictjson"
 )
 
 func actionsRunDiagnosticArguments(raw json.RawMessage) (arguments, error) {
 	var args arguments
-	if len(raw) == 0 || len(raw) > 4096 || strictjson.Decode(raw, &args.actionsRunDiagnostic) != nil {
-		return args, invalidArguments()
+	fields, err := actionsIntegerArguments(raw, &args.actionsRunDiagnostic)
+	if err != nil {
+		return args, err
 	}
-	var fields map[string]json.RawMessage
-	if json.Unmarshal(raw, &fields) != nil || fields == nil {
+	if _, supplied := fields["limit"]; supplied && args.actionsRunDiagnostic.Limit == 0 {
 		return args, invalidArguments()
-	}
-	for key, value := range fields {
-		if bytes.Equal(bytes.TrimSpace(value), []byte("null")) || key == "limit" && args.actionsRunDiagnostic.Limit == 0 {
-			return args, invalidArguments()
-		}
 	}
 	if client.ValidateActionsRunDiagnosticOptions(args.actionsRunDiagnostic) != nil {
 		return args, invalidArguments()
