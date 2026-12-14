@@ -140,7 +140,7 @@ func ValidateSnapshot(ctx context.Context, tx *sql.Tx) error {
 }
 
 func validateOperationPages(ctx context.Context, tx *sql.Tx, r retainedOperation) error {
-	rows, err := tx.QueryContext(ctx, `SELECT id,sequence,pass_number,reader_fingerprint,pull_number,resource,page_number,record_count,body_sha256,CASE WHEN typeof(body_json)='text' AND length(CAST(body_json AS BLOB))<=? THEN body_json END,created_at FROM history_collection_pages WHERE project_id=? AND collection_id=? ORDER BY sequence`, maxCaptureBytes, r.ProjectID, r.ID)
+	rows, err := tx.QueryContext(ctx, `SELECT id,sequence,pass_number,reader_fingerprint,pull_number,resource,page_number,record_count,body_sha256,`+boundedCaptureBodySQL+`,created_at FROM history_collection_pages WHERE project_id=? AND collection_id=? ORDER BY sequence`, maxCaptureBytes, r.ProjectID, r.ID)
 	if err != nil {
 		return err
 	}
@@ -166,7 +166,7 @@ func validateOperationPages(ctx context.Context, tx *sql.Tx, r retainedOperation
 		if err := rows.Scan(&item.ID, &item.Sequence, &item.PassNumber, &reader, &item.PullNumber, &item.Resource, &item.Page, &item.Count, &item.SHA256, &stored, &item.CreatedAt); err != nil {
 			return err
 		}
-		if !stored.Valid {
+		if !stored.Valid || len(stored.String) > maxCaptureBytes {
 			return storageError()
 		}
 		body := []byte(stored.String)
