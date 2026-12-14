@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http/httptest"
 	"os"
@@ -2020,7 +2021,7 @@ func TestJobsWorkerStatusIndexSignedCurrentLayout(t *testing.T) {
 
 }
 
-func TestInstalledV7DestinationValidatesCurrentSummariesAndHostedFrontiers(t *testing.T) {
+func TestInstalledV7DestinationValidatesRetainedReviewProjections(t *testing.T) {
 	f := externalHostedInventoryFixture(t)
 	ctx := t.Context()
 	for _, tc := range []struct {
@@ -2029,6 +2030,8 @@ func TestInstalledV7DestinationValidatesCurrentSummariesAndHostedFrontiers(t *te
 		{"canonical", ""},
 		{"wrong retained total", "UPDATE review_current_totals SET run_count=run_count+1 WHERE project_id=? AND pull_number=7"},
 		{"malformed Hosted cutoff", "UPDATE review_hosted_discovery_state SET cutoff_at='not-a-date' WHERE project_id=? AND pull_number=7"},
+		{"missing current run order", "DELETE FROM review_current_run_order WHERE project_id=? AND pull_number=7 AND channel='hosted'"},
+		{"dangling enrolled nonworker front", "INSERT INTO review_nonworker_run_front VALUES(?,7,'synthetic-missing-run',1,0,0,0,0)"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			tx, err := f.store.DB().BeginTx(ctx, nil)
@@ -2036,6 +2039,11 @@ func TestInstalledV7DestinationValidatesCurrentSummariesAndHostedFrontiers(t *te
 				t.Fatal(err)
 			}
 			defer tx.Rollback()
+			if tc.name == "dangling enrolled nonworker front" {
+				if _, err := tx.ExecContext(ctx, "INSERT INTO review_nonworker_front_pulls VALUES(?,7,1) ON CONFLICT(project_id,pull_number) DO UPDATE SET indexed=1", f.project); err != nil {
+					t.Fatal(err)
+				}
+			}
 			if tc.update != "" {
 				result, err := tx.ExecContext(ctx, tc.update, f.project)
 				if err != nil {
@@ -2045,11 +2053,33 @@ func TestInstalledV7DestinationValidatesCurrentSummariesAndHostedFrontiers(t *te
 					t.Fatal("expected one synthetic row changed", n, err)
 				}
 			}
-			err = validateInstalledRetainedReviewSummariesAndFrontiers(ctx, tx)
+			err = validateInstalledRetainedReviewProjections(ctx, tx, true)
 			if tc.update != "" {
 				backupCode(t, err, "backup_invalid")
 			} else if err != nil {
 				t.Fatal("canonical retained data rejected", err)
+			}
+		})
+	}
+}
+
+func TestSnapshotRecoveryHeadroomPreservesReadFailure(t *testing.T) {
+	f := newRestoreFixture(t)
+	ctx := t.Context()
+	if _, err := f.store.DB().ExecContext(ctx, recoveryHistoryDDL+"; INSERT INTO metadata(key,value) VALUES ('schema:recovery_history','1')"); err != nil {
+		t.Fatal(err)
+	}
+	if err := validateSnapshotRecoveryHeadroom(ctx, f.store.DB()); err != nil {
+		t.Fatalf("ordinary synthetic recovery history rejected: %v", err)
+	}
+	expired, stop := context.WithDeadline(ctx, time.Now().Add(-time.Second))
+	defer stop()
+	for _, query := range []string{"max(sequence)", "count(*) FROM restore_history"} {
+		t.Run(query, func(t *testing.T) {
+			err := validateSnapshotRecoveryHeadroom(ctx, interruptInstalledRecoveryRead{f.store.DB(), expired, query})
+			backupCode(t, err, "backup_unavailable")
+			if !errors.Is(err, context.DeadlineExceeded) || ctx.Err() != nil {
+				t.Fatalf("operational read cause lost: %v", err)
 			}
 		})
 	}

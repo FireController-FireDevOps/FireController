@@ -62,11 +62,11 @@ type ActionsJobLog struct {
 	// as time allows. ResumeOffset is the first unscanned byte (-1 when every
 	// byte was scanned, or when Truncated and storage does not support continuing
 	// beyond the bound); page from it to read the rest.
-	ResumeOffset   int64
-	ScannedBytes   int64
-	excerptMarks   []int64
-	scanFrom       int64 // start of the first whole line scanned
-	confirmedEmpty bool  // storage independently confirmed a zero-length log
+	ResumeOffset          int64
+	ScannedBytes          int64
+	ExcerptFailureOffsets []int64 `json:"-"` // first failure in each retained excerpt
+	scanFrom              int64   // start of the first whole line scanned
+	confirmedEmpty        bool    // storage independently confirmed a zero-length log
 }
 
 var jobLogMarkers = [][]byte{[]byte("##[error]"), []byte("FAILURE:"), []byte("* What went wrong:"), []byte(" FAILED"), []byte("Error: "), []byte("error: ")}
@@ -219,15 +219,15 @@ func scanJobLogWithLimit(r io.Reader, base, offset int64, skipFirst, cutLast, st
 // dropped from the middle leaves its first failure line's offset for paging.
 func (out *ActionsJobLog) keepExcerpt(window []ActionsJobLogLine, mark int64) {
 	out.Excerpts = append(out.Excerpts, window)
-	out.excerptMarks = append(out.excerptMarks, mark)
+	out.ExcerptFailureOffsets = append(out.ExcerptFailureOffsets, mark)
 	if len(out.Excerpts) <= JobLogFirstExcerpts+JobLogLastExcerpts {
 		return
 	}
 	if len(out.MoreMarks) < JobLogMaxMarks {
-		out.MoreMarks = append(out.MoreMarks, out.excerptMarks[JobLogFirstExcerpts])
+		out.MoreMarks = append(out.MoreMarks, out.ExcerptFailureOffsets[JobLogFirstExcerpts])
 	}
 	out.Excerpts = append(out.Excerpts[:JobLogFirstExcerpts], out.Excerpts[JobLogFirstExcerpts+1:]...)
-	out.excerptMarks = append(out.excerptMarks[:JobLogFirstExcerpts], out.excerptMarks[JobLogFirstExcerpts+1:]...)
+	out.ExcerptFailureOffsets = append(out.ExcerptFailureOffsets[:JobLogFirstExcerpts], out.ExcerptFailureOffsets[JobLogFirstExcerpts+1:]...)
 }
 
 // readJobLogLine counts the entire line and detects markers even when they
@@ -621,17 +621,18 @@ func readJobLogExcerpt(ctx context.Context, location *url.URL) (ActionsJobLog, e
 	// Each range already retained its earliest and latest windows. Select
 	// again over the combined candidates, keeping all that fit.
 	windows := append(append([][]ActionsJobLogLine(nil), head.Excerpts...), tail.Excerpts...)
-	availableMarks := append(append([]int64(nil), head.excerptMarks...), tail.excerptMarks...)
+	availableMarks := append(append([]int64(nil), head.ExcerptFailureOffsets...), tail.ExcerptFailureOffsets...)
 	marks := append(append([]int64(nil), head.MoreMarks...), tail.MoreMarks...)
 	if len(windows) > JobLogFirstExcerpts+JobLogLastExcerpts {
 		last := len(windows) - JobLogLastExcerpts
 		marks = append(marks, availableMarks[JobLogFirstExcerpts:last]...)
 		windows = append(windows[:JobLogFirstExcerpts], windows[last:]...)
+		availableMarks = append(availableMarks[:JobLogFirstExcerpts], availableMarks[last:]...)
 	}
 	slices.Sort(marks)
 	out.Excerpts = windows
 	out.MoreMarks = marks[:min(len(marks), JobLogMaxMarks)]
-	out.excerptMarks = nil
+	out.ExcerptFailureOffsets = availableMarks
 	return out, nil
 }
 

@@ -396,19 +396,38 @@ type movingGreenAttemptFixture struct {
 	moveHeadOnRead int
 	branchFixture
 	inventoryReads, moveOnRead int
+	rerunCompleted             bool
+	rerun                      reviewprovider.ActionsHeadRun
+	rerunJobReads              int
 }
 
 func (f *movingGreenAttemptFixture) ActionsRunsForHead(ctx context.Context, repo string, id int64, head string) (reviewprovider.ActionsHeadInventory, error) {
 	inv, err := f.branchFixture.ActionsRunsForHead(ctx, repo, id, head)
 	f.inventoryReads++
-	if f.inventoryReads == f.moveOnRead {
-		inv.Runs[0].RunAttempt = 2
-		inv.Runs[0].Status = "queued"
+	if f.moveOnRead > 0 && f.inventoryReads >= f.moveOnRead {
+		run := &inv.Runs[0]
+		run.ID, run.RunAttempt = 10, 2
+		run.Repository, run.RepositoryID, run.HeadSHA = repo, id, head
+		if !f.rerunCompleted {
+			run.Status, run.Conclusion = "queued", ""
+		}
+		f.rerun = *run
 	}
 	if f.inventoryReads == f.moveHeadOnRead {
 		f.head = strings.Repeat("b", 40)
 	}
 	return inv, err
+}
+
+func (f *movingGreenAttemptFixture) ObserveActionsRunAttempt(_ context.Context, repo string, repositoryID, runID, attempt int64) (reviewprovider.ActionsRunObservation, error) {
+	if !f.rerunCompleted || repo != f.rerun.Repository || repositoryID != f.rerun.RepositoryID || runID != f.rerun.ID || attempt != 2 {
+		return reviewprovider.ActionsRunObservation{}, fmt.Errorf("unexpected exact attempt: %s/%d/%d/%d", repo, repositoryID, runID, attempt)
+	}
+	f.rerunJobReads++
+	return reviewprovider.ActionsRunObservation{
+		Run:  f.rerun,
+		Jobs: []reviewprovider.ActionsJob{{CheckRunID: 5, Name: "real check", HeadSHA: f.rerun.HeadSHA, Status: "completed", Conclusion: "success"}},
+	}, nil
 }
 
 func TestWatchedBranchConfirmsGreenAttemptEvenWithoutHeadMovement(t *testing.T) {
@@ -438,8 +457,12 @@ func TestWatchedBranchConfirmsGreenAttemptEvenWithoutHeadMovement(t *testing.T) 
 	check(1, "open") // Verified red needs no extra attempt inventory.
 	p.red = false
 	p.workflowConclusion = "success"
-	check(3, "open")     // Attempt 2 queues on the same SHA during confirmation.
-	check(5, "resolved") // An unchanged passing inventory can clear it.
+	check(3, "open")                     // Attempt 2 queues on the same SHA during confirmation.
+	p.rerunCompleted, p.red = true, true // Indexed attempt 1 check is still stale.
+	check(5, "resolved")                 // Only the exact passing attempt 2 jobs can clear it.
+	if p.rerunJobReads != 1 {
+		t.Fatalf("exact completed rerun job reads=%d, want 1", p.rerunJobReads)
+	}
 }
 
 func TestWatchedBranchBindsRepositoryIndependentlyOfActionsRuns(t *testing.T) {

@@ -109,10 +109,21 @@ func TestActionsDiagnosticHeaderBudgetIsRequestOwned(t *testing.T) {
 	if err := read(t.Context(), "ordinary", requestTimeout); err == nil {
 		t.Fatal("ordinary request lost its original header timeout")
 	}
+	// Remove the competing header timer: the caller deadline must be the
+	// reason the same delayed response is not received.
+	noHeaderTimer := &http.Transport{}
+	defer noHeaderTimer.CloseIdleConnections()
+	deadlineClient := *c
+	deadlineClient.transport = noHeaderTimer
+	deadlineClient.http = &http.Client{Transport: noHeaderTimer, Timeout: requestTimeout}
+	var failure *Error
+	if _, err := deadlineClient.ActionsRun(t.Context(), ActionsRunDiagnosticOptions{RunID: 50, RunAttempt: 2}); !errors.As(err, &failure) || failure.Code != "invalid_response" {
+		t.Fatalf("control request did not receive the delayed response: %v", err)
+	}
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
 	defer cancel()
-	var failure *Error
-	if err := read(ctx, "actions-run", ActionsDiagnosticBudget); !errors.As(err, &failure) || failure.Code != "deadline_exceeded" {
-		t.Fatalf("caller deadline was not retained: %v", err)
+	failure = nil
+	if _, err := deadlineClient.ActionsRun(ctx, ActionsRunDiagnosticOptions{RunID: 50, RunAttempt: 2}); !errors.Is(ctx.Err(), context.DeadlineExceeded) || !errors.As(err, &failure) || failure.Code != "deadline_exceeded" {
+		t.Fatalf("caller deadline was not retained: context=%v error=%v", ctx.Err(), err)
 	}
 }
