@@ -20,6 +20,55 @@ import (
 	"github.com/benhook1013/FireController/internal/jobs"
 )
 
+func TestInboxSnapshotRequiresReportWriterContent(t *testing.T) {
+	f := setup(t)
+	ctx, db := t.Context(), f.store.DB()
+	id := f.send(f.a, f.clientA, f.sender, f.recipient, "Ordinary report", "", "").ID
+	if err := inbox.ValidateSnapshot(ctx, db); err != nil {
+		t.Fatal("ordinary report did not validate:", err)
+	}
+	if _, err := db.ExecContext(ctx, `UPDATE inbox_messages SET kind='question',question_state='open'
+	 WHERE project_id=? AND id=?`, f.a, id); err != nil {
+		t.Fatal("installed catalog must still accept the retained columns:", err)
+	}
+	if err := inbox.ValidateSnapshot(ctx, db); err == nil {
+		t.Fatal("report-only writer admitted unsupported question state")
+	}
+}
+
+func TestInboxSnapshotChecksEmptyInstalledAssignmentGapSeal(t *testing.T) {
+	f := setup(t)
+	ctx, db := t.Context(), f.store.DB()
+	if err := jobs.EnsureSchema(ctx, f.store); err != nil {
+		t.Fatal(err)
+	}
+	if err := inbox.ValidateSnapshot(ctx, db); err != nil {
+		t.Fatal("absent optional seal refused:", err)
+	}
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	if err := inbox.RecordInstalledV7AssignmentGaps(ctx, tx, 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if err := inbox.ValidateSnapshot(ctx, db); err != nil {
+		t.Fatal("authentic empty seal refused:", err)
+	}
+	for _, bad := range []string{"wrong length", strings.Repeat("a", 64)} {
+		if _, err := db.ExecContext(ctx, `UPDATE metadata SET value=? WHERE key='inbox:installed_v7_assignment_gaps'`, bad); err != nil {
+			t.Fatal(err)
+		}
+		if err := inbox.ValidateSnapshot(ctx, db); err == nil {
+			t.Fatal("invalid empty-history seal was ignored")
+		}
+	}
+}
+
 func TestInboxSnapshotRequiresConsistentOriginOnRetainedHandling(t *testing.T) {
 	for _, tc := range []struct{ origin, action, stored string }{
 		{"controller", "seen", "{}"},
@@ -196,6 +245,25 @@ func TestInstalledV7ForwardedMessageCanBeSeenAndAcknowledged(t *testing.T) {
 	}
 	if err := inbox.ValidateSnapshot(ctx, f.store.DB()); err != nil {
 		t.Fatal("current handling of inherited forward:", err)
+	}
+	// No witness is valid for inherited history; a zero witness instead
+	// claims an eventless creation and conflicts with the retained send.
+	bad, err := f.store.DB().BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer bad.Rollback()
+	if _, err := bad.ExecContext(ctx, `UPDATE metadata SET value=(
+	 SELECT sequence-1 FROM inbox_messages WHERE project_id=?1 AND id=?2) WHERE key=?3;
+	 INSERT INTO inbox_worker_creation(message_sequence,sent_sequence)
+	 SELECT sequence,0 FROM inbox_messages WHERE project_id=?1 AND id=?2`, f.a, id, inbox.WorkerCreationCutoverKey); err != nil {
+		t.Fatal(err)
+	}
+	if err := inbox.ValidateSnapshot(ctx, bad); err == nil {
+		t.Fatal("forward admitted contradictory eventless creation provenance")
+	}
+	if err := bad.Rollback(); err != nil {
+		t.Fatal(err)
 	}
 	if _, err := f.store.DB().Exec(`UPDATE events SET payload_json=json_set(payload_json,'$.forwarded_from_worker_id',?)
 	 WHERE resource_id=? AND event_type='message.sent' AND revision=2`, unrelatedWorker, id); err != nil {

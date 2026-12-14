@@ -88,6 +88,17 @@ func normalizeInboxSchemaReadError(err error) error {
 	return normalized
 }
 
+// Keep this content invariant separate from the installed physical catalog.
+const unsupportedReportWriterMessage = `kind IS NOT 'report' OR question_state IS NOT '' OR close_reason IS NOT ''`
+
+// HasNonReportMessages checks whether installed Inbox state needs a writer
+// that can advance question state without altering the retained schema.
+func HasNonReportMessages(ctx context.Context, q queryer) (bool, error) {
+	var unsupported bool
+	err := q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM inbox_messages WHERE `+unsupportedReportWriterMessage+`)`).Scan(&unsupported)
+	return unsupported, err
+}
+
 // ValidateSnapshot checks retained origin/receipt/conversation authority without
 // changing delivery evidence or manufacturing events for imported workers.
 func ValidateSnapshot(ctx context.Context, q queryer) error {
@@ -147,7 +158,7 @@ func ValidateSnapshot(ctx context.Context, q queryer) error {
 	query := forwardedInboxMessages + ` SELECT EXISTS(SELECT 1 FROM inbox_conversations c LEFT JOIN inbox_messages r ON r.project_id=c.project_id AND r.id=c.root_message_id WHERE r.id IS NULL OR r.conversation_id<>c.id OR r.reply_to_message_id IS NOT NULL)
  OR EXISTS(SELECT 1 FROM inbox_recipient_state r WHERE (` + invalidInboxReceiptState + `)
   AND NOT EXISTS(SELECT 1 FROM forwarded f WHERE (f.project_id,f.resource_id)=(r.project_id,r.message_id)))
- OR EXISTS(SELECT 1 FROM inbox_messages m LEFT JOIN inbox_conversations c ON c.project_id=m.project_id AND c.id=m.conversation_id WHERE typeof(m.sequence)<>'integer' OR m.sequence<1 OR c.id IS NULL OR NOT EXISTS(SELECT 1 FROM inbox_recipient_state s WHERE s.project_id=m.project_id AND s.message_id=m.id AND s.worker_id=m.recipient_worker_id)
+ OR EXISTS(SELECT 1 FROM inbox_messages m LEFT JOIN inbox_conversations c ON c.project_id=m.project_id AND c.id=m.conversation_id WHERE (` + unsupportedReportWriterMessage + `) OR typeof(m.sequence)<>'integer' OR m.sequence<1 OR c.id IS NULL OR NOT EXISTS(SELECT 1 FROM inbox_recipient_state s WHERE s.project_id=m.project_id AND s.message_id=m.id AND s.worker_id=m.recipient_worker_id)
  OR EXISTS(SELECT 1 FROM inbox_recipient_state s WHERE s.project_id=m.project_id AND s.message_id=m.id AND s.worker_id<>m.recipient_worker_id)
  OR (m.origin_kind='worker' AND m.sender_worker_id IS NULL)
  OR (m.origin_kind='controller' AND (m.sender_worker_id IS NOT NULL OR m.reply_to_message_id IS NOT NULL OR c.root_message_id<>m.id OR EXISTS(SELECT 1 FROM inbox_messages x WHERE x.project_id=m.project_id AND x.conversation_id=m.conversation_id AND x.id<>m.id)))
@@ -290,6 +301,10 @@ const forwardedInboxMessages = `WITH forwarded AS MATERIALIZED (
  SELECT DISTINCT project_id,resource_id FROM events
  WHERE event_type='message.sent' AND revision>1 AND sequence<=?2)`
 
+// Match the runtime's forwardedReceiptHasRoom using the retained flags.
+const forwardedReceiptHeadroomViolationSQL = `r.acknowledged IS NOT 1 AND r.revision >
+ 9223372036854775807 - CASE WHEN r.seen IS 1 THEN 1 ELSE 2 END`
+
 // Start with one events pass and probe the materialized forward keys. Reversing
 // this join can scan the project's entire event history once per forwarded message.
 // No persistent schema change is needed for this migration check.
@@ -305,7 +320,9 @@ const installedV7ForwardedDeliverySQL = forwardedInboxMessages + `, deliveries A
  ) SELECT EXISTS(SELECT 1 FROM deliveries e
  LEFT JOIN inbox_messages m ON (m.project_id,m.id)=(e.project_id,e.resource_id)
  LEFT JOIN inbox_recipient_state r ON (r.project_id,r.message_id,r.worker_id)=(m.project_id,m.id,m.recipient_worker_id)
+ LEFT JOIN inbox_worker_creation wc ON wc.message_sequence=m.sequence
  WHERE m.id IS NULL OR r.message_id IS NULL OR typeof(e.revision)<>'integer' OR e.revision<1
+ OR wc.sent_sequence IS 0
  OR (e.prior_revision IS NOT NULL AND e.revision<>e.prior_revision+1)
  OR (e.prior_revision IS NULL AND e.event_type<>'message.sent' AND e.revision<2)
  OR json_type(e.payload_json,'$.recipient_worker_id') IS NOT 'text'
@@ -328,7 +345,8 @@ const installedV7ForwardedDeliverySQL = forwardedInboxMessages + `, deliveries A
    OR (json_extract(e.payload_json,'$.forwarded_by_worker_id')<>'' AND NOT EXISTS(SELECT 1 FROM workers w
        WHERE (w.project_id,w.id)=(e.project_id,json_extract(e.payload_json,'$.forwarded_by_worker_id'))))))
  OR (e.next_sequence IS NULL AND (e.recipient IS NOT m.recipient_worker_id OR r.revision IS NOT e.revision
-   OR r.seen IS NOT (e.event_type<>'message.sent') OR r.acknowledged IS NOT (e.event_type='message.acknowledged'))))`
+   OR r.seen IS NOT (e.event_type<>'message.sent') OR r.acknowledged IS NOT (e.event_type='message.acknowledged')
+   OR (` + forwardedReceiptHeadroomViolationSQL + `))))`
 
 // Verify the recipient and receipt chain of each inherited retirement delivery,
 // including current handling after the last inherited forward.
@@ -485,10 +503,6 @@ func validateRetainedAssignmentHistory(ctx context.Context, q queryer, boundary 
 	if err := boundary.ValidatePostCutoverAssignmentEvents(ctx, q); err != nil {
 		return err
 	}
-	var hasAssignments bool
-	if err := q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM events WHERE event_type IN ('job.assigned','job.unassigned'))`).Scan(&hasAssignments); err != nil || !hasAssignments {
-		return err
-	}
 	// Compare immutable job revisions, not today's owner. History keys
 	// perform the lookup even when a later worker now owns the job.
 	// Legacy notices for the same transfer must agree, including omission.
@@ -501,7 +515,7 @@ func validateRetainedAssignmentHistory(ctx context.Context, q queryer, boundary 
 		legacyThrough = boundary.LegacyThrough
 	}
 	var retainedGaps string
-	err := q.QueryRowContext(ctx, `SELECT value FROM metadata WHERE key=? AND length(value)=64`, installedV7AssignmentGaps).Scan(&retainedGaps)
+	err := q.QueryRowContext(ctx, `SELECT value FROM metadata WHERE key=?`, installedV7AssignmentGaps).Scan(&retainedGaps)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
@@ -517,6 +531,10 @@ func validateRetainedAssignmentHistory(ctx context.Context, q queryer, boundary 
 		if digest != retainedGaps {
 			return strictjson.ErrSyntax
 		}
+	}
+	var hasAssignments bool
+	if err := q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM events WHERE event_type IN ('job.assigned','job.unassigned'))`).Scan(&hasAssignments); err != nil || !hasAssignments {
+		return err
 	}
 	err = q.QueryRowContext(ctx, `SELECT EXISTS(
 		SELECT 1 FROM events e

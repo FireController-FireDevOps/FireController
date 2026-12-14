@@ -754,6 +754,18 @@ func ValidateInstalledV7Destination(ctx context.Context, tx *sql.Tx) error {
 			return schemaInventoryError(ctx)
 		}
 	}
+	return validateInstalledRetainedReviewSummariesAndFrontiers(ctx, tx)
+}
+
+// These retained rows are copied across the installed cutover, not rebuilt.
+func validateInstalledRetainedReviewSummariesAndFrontiers(ctx context.Context, q reviews.HistoryQuery) error {
+	for _, validate := range []func(context.Context, reviews.HistoryQuery) error{
+		reviews.ValidateCurrentSummaries, reviews.ValidateExternalHostedFrontiers,
+	} {
+		if err := validate(ctx, q); err != nil {
+			return retainedReviewInventoryError(ctx, err)
+		}
+	}
 	return nil
 }
 
