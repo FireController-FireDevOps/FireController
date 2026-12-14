@@ -10,7 +10,7 @@ import (
 	"github.com/benhook1013/FireController/internal/reviewprovider"
 )
 
-func recordPartialRoundCapture(t *testing.T, f *attemptFixture, usable bool) (string, string) {
+func recordPartialRoundCapture(t *testing.T, f *attemptFixture, usable, exitProven bool) (string, string) {
 	t.Helper()
 	receipt := f.enqueue(t, attemptProject, "partial-round-op", "cli", 2, 1)
 	roundBind(t, f, receipt.ID)
@@ -22,6 +22,12 @@ func recordPartialRoundCapture(t *testing.T, f *attemptFixture, usable bool) (st
 	if err != nil {
 		t.Fatal(err)
 	}
+	finished := time.Now().UTC()
+	if exitProven {
+		if err := f.e.RecordCLIProcessExit(t.Context(), attemptProject, a.ID, finished); err != nil {
+			t.Fatal(err)
+		}
+	}
 	digest := strings.Repeat("12", 32)
 	var findings []reviewprovider.ParsedFinding
 	if usable {
@@ -29,16 +35,24 @@ func recordPartialRoundCapture(t *testing.T, f *attemptFixture, usable bool) (st
 	}
 	evidence, err := f.e.RecordReviewEvidence(t.Context(), attemptProject, a.ID, ReviewEvidenceInput{
 		CaptureID: "review_capture_" + digest[:32], CaptureSHA256: digest, CaptureBytes: 1024,
-		StartedAt:      time.Now().Add(-2 * time.Second).UTC().Format(time.RFC3339Nano),
-		FinishedAt:     time.Now().Add(-time.Second).UTC().Format(time.RFC3339Nano),
+		StartedAt:      finished.Add(-time.Second).Format(time.RFC3339Nano),
+		FinishedAt:     finished.Format(time.RFC3339Nano),
 		ExpectedAnchor: anchor,
 		Review:         reviewprovider.ParsedReview{Outcome: "failed", ReviewedFiles: []string{"checked.go"}, Findings: findings, ReportedFindings: 1},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err = f.e.Advance(t.Context(), attemptProject, a.ID, a.Revision, "failed", "coverage_partial", ""); err != nil {
+	if _, err = f.e.Advance(t.Context(), attemptProject, a.ID, a.Revision, "failed", "capture_retained", ""); err != nil {
 		t.Fatal(err)
+	}
+	op, err := readOperation(t.Context(), f.store.DB(), attemptProject, receipt.ID)
+	wantReason := "capture_retained"
+	if usable && exitProven {
+		wantReason = "coverage_partial"
+	}
+	if err != nil || op.State != "failed" || op.Reason != wantReason {
+		t.Fatalf("live settlement = %+v, %v; want failed/%s", op, err, wantReason)
 	}
 	return receipt.ID, evidence.ID
 }
@@ -46,7 +60,7 @@ func recordPartialRoundCapture(t *testing.T, f *attemptFixture, usable bool) (st
 func TestFinalizedUsablePartialKeepsFindingsWithoutSpendingRound(t *testing.T) {
 	f := attemptProjectionFixture(t, true)
 	roundGrant(t, f, 2, "cli", 0, 0, 1, "partial-round-grant")
-	operation, evidence := recordPartialRoundCapture(t, f, true)
+	operation, evidence := recordPartialRoundCapture(t, f, true, true)
 	var err error
 	publish := func() {
 		t.Helper()
@@ -88,7 +102,7 @@ func TestFinalizedUsablePartialKeepsFindingsWithoutSpendingRound(t *testing.T) {
 func TestDiagnosticPartialWithMismatchedFindingCountDoesNotReserveRound(t *testing.T) {
 	f := attemptProjectionFixture(t, true)
 	roundGrant(t, f, 2, "cli", 0, 0, 1, "diagnostic-round-grant")
-	_, id := recordPartialRoundCapture(t, f, false)
+	_, id := recordPartialRoundCapture(t, f, false, true)
 	if got := roundPendingCount(t, f, 2, "cli"); got != 0 {
 		t.Fatalf("diagnostic capture unexpectedly retained %d slots", got)
 	}
@@ -99,10 +113,22 @@ func TestDiagnosticPartialWithMismatchedFindingCountDoesNotReserveRound(t *testi
 	attemptCode(t, err, "review_conflict")
 }
 
+func TestUsableLookingPartialWithoutProcessExitStaysDiagnostic(t *testing.T) {
+	f := attemptProjectionFixture(t, true)
+	roundGrant(t, f, 2, "cli", 0, 0, 1, "missing-exit-round-grant")
+	_, id := recordPartialRoundCapture(t, f, true, false)
+	if got := roundPendingCount(t, f, 2, "cli"); got != 0 {
+		t.Fatalf("unproven process exit retained %d slots", got)
+	}
+	_, err := f.e.FinalizeReviewEvidence(t.Context(), f.scope(t, attemptProject, f.writer, false),
+		"reject-unproven-exit-finalization", id, FinalizeReviewRequest{ExpectedRevision: adjudicationRevision(0)})
+	attemptCode(t, err, "review_conflict")
+}
+
 func TestInstalledV7PartialCreditRequiresSealedFinalization(t *testing.T) {
 	f := attemptProjectionFixture(t, true)
 	roundGrant(t, f, 2, "cli", 0, 0, 1, "legacy-partial-round-grant")
-	operation, evidence := recordPartialRoundCapture(t, f, true)
+	operation, evidence := recordPartialRoundCapture(t, f, true, true)
 	adjudicationDecide(t, f, evidence, "reject-legacy-subset", 0, 0, "rejected")
 	if _, err := f.e.FinalizeReviewEvidence(t.Context(), f.scope(t, attemptProject, f.writer, false), "finalize-legacy-subset", evidence, FinalizeReviewRequest{ExpectedRevision: adjudicationRevision(1)}); err != nil {
 		t.Fatal(err)
