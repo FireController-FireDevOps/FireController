@@ -606,7 +606,10 @@ func readJobLogHeadAfterTailTimeout(ctx, tailCtx context.Context, location *url.
 // readJobLogExcerptFrom continues an excerpt scan from a resume offset to the
 // end of the log, again stopping with a resume offset when time runs out.
 func readJobLogExcerptFrom(ctx context.Context, location *url.URL, from int64) (ActionsJobLog, error) {
-	response, start, rangeEnd, total, err := jobLogRange(ctx, location, "bytes="+strconv.FormatInt(from, 10)+"-")
+	// Request the preceding byte so a nonzero resume can distinguish a
+	// whole line from a fragment without another round trip.
+	readStart := max(from-1, 0)
+	response, start, rangeEnd, total, err := jobLogRange(ctx, location, "bytes="+strconv.FormatInt(readStart, 10)+"-")
 	if err != nil {
 		return ActionsJobLog{}, err
 	}
@@ -617,10 +620,20 @@ func readJobLogExcerptFrom(ctx context.Context, location *url.URL, from int64) (
 	if response.StatusCode == http.StatusOK && from != 0 {
 		return ActionsJobLog{}, providerError("provider_invalid_response", "Log storage did not honor the requested resume offset.", response.StatusCode, 0, false)
 	}
-	if start != from {
+	if start != readStart {
 		return ActionsJobLog{}, invalidResponse(false, response.StatusCode)
 	}
-	out, end, err := scanJobLog(response.Body, start, -1, false, response.StatusCode == http.StatusPartialContent && rangeEnd < total, false)
+	var body io.Reader = response.Body
+	skipFirst := false
+	if start < from {
+		reader := bufio.NewReader(body)
+		previous, err := reader.ReadByte()
+		if err != nil {
+			return ActionsJobLog{}, providerTransportError(ctx, err, false)
+		}
+		body, start, skipFirst = reader, from, previous != '\n'
+	}
+	out, end, err := scanJobLog(body, start, -1, skipFirst, response.StatusCode == http.StatusPartialContent && rangeEnd < total, false)
 	if err != nil && out.ScannedBytes == 0 {
 		return ActionsJobLog{}, providerTransportError(ctx, err, false)
 	}

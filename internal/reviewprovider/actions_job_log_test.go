@@ -361,6 +361,31 @@ func TestReadActionsJobLogPagesSkipPartialFirstLineWithOrWithoutRange(t *testing
 	}
 }
 
+func TestReadActionsJobLogResumeSkipsOnlyLeadingFragment(t *testing.T) {
+	const prefix = "first Error: failed\n"
+	const last = "last line"
+	const log = prefix + last
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.ServeContent(w, r, "job.log", time.Time{}, strings.NewReader(log))
+	}))
+	defer server.Close()
+	for _, tc := range []struct {
+		from, wantLines, wantFailures, wantFirst int64
+	}{
+		{0, 2, 1, 0},
+		{1, 1, 0, int64(len(prefix))},
+		{int64(len(prefix)), 1, 0, int64(len(prefix))},
+		{int64(len(log)), 0, 0, int64(len(log))},
+	} {
+		got, err := readJobLogExcerptFrom(t.Context(), mustURL(t, server.URL), tc.from)
+		if err != nil || got.TotalLines != tc.wantLines || got.Failures != tc.wantFailures ||
+			got.ScannedBytes != int64(len(log))-tc.wantFirst || got.ResumeOffset != -1 || got.TotalBytes != int64(len(log)) ||
+			int64(len(got.Tail)) != tc.wantLines || len(got.Tail) > 0 && got.Tail[0].Offset != tc.wantFirst {
+			t.Fatalf("scan_from=%d got=%+v err=%v", tc.from, got, err)
+		}
+	}
+}
+
 func TestReadActionsJobLogUnknownLengthInterruptedPageKeepsContinuation(t *testing.T) {
 	// Interrupt an ordinary chunked read after some successful output. The
 	// server supplied no Content-Length, so the client knows only the prefix.
@@ -389,12 +414,13 @@ func TestReadActionsJobLogRejectsResumeWithNoProgress(t *testing.T) {
 	})
 	t.Run("line exceeds stream budget", func(t *testing.T) {
 		const start int64 = 5
+		const readStart = start - 1
 		const total = start + jobLogStreamLimit + 2
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-			w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", start, total-1, total))
-			w.Header().Set("Content-Length", fmt.Sprint(total-start))
+			w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", readStart, total-1, total))
+			w.Header().Set("Content-Length", fmt.Sprint(total-readStart))
 			w.WriteHeader(http.StatusPartialContent)
-			_, _ = io.CopyN(w, jobLogPadding{}, total-start)
+			_, _ = io.CopyN(w, jobLogPadding{}, total-readStart)
 		}))
 		defer server.Close()
 		if _, err := readJobLogExcerptFrom(t.Context(), mustURL(t, server.URL), start); err == nil ||
