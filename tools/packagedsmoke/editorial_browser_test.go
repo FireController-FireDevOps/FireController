@@ -157,28 +157,12 @@ func TestPackagedEditorialBrowserSmoke(t *testing.T) {
 		t.Fatalf("packaged editorial browser failed; raw output withheld to protect fixture credentials")
 	}
 	lines := bytes.Split(bytes.TrimSpace(output.bytes()), []byte("\n"))
-	var result struct {
-		State                 string `json:"state"`
-		EditorialReads        int    `json:"editorial_reads"`
-		CompactReads          int    `json:"compact_reads"`
-		IndividualReads       int    `json:"individual_reads"`
-		External              int    `json:"external_page_requests"`
-		FixtureEntries        int    `json:"fixture_entries"`
-		SessionPosts          int    `json:"session_posts"`
-		SessionDeletes        int    `json:"session_deletes"`
-		DomainWrites          int    `json:"domain_writes"`
-		Errors                int    `json:"errors"`
-		PublicationCalls      int    `json:"publication_fixture_calls"`
-		AppearanceCalls       int    `json:"appearance_fixture_calls"`
-		PublicReads           int    `json:"public_reads"`
-		PublicSnapshots       int    `json:"public_snapshots"`
-		PublicHistory         int    `json:"public_history"`
-		PublicPrivateRequests int    `json:"public_private_requests"`
-		PublicWrites          int    `json:"public_writes"`
-		PublicErrors          int    `json:"public_errors"`
+	if len(lines) != 2 {
+		t.Fatal("invalid editorial browser output record count")
 	}
-	if len(lines) != 2 || json.Unmarshal(lines[1], &result) != nil || result.State != "PASS" || result.EditorialReads < 2 || result.CompactReads != 1 || result.IndividualReads != 1 || result.External != 0 || result.FixtureEntries != 3 || result.SessionPosts != 1 || result.SessionDeletes != 1 || result.DomainWrites != 0 || result.Errors != 0 || result.AppearanceCalls != 1 || result.PublicationCalls != 5 || result.PublicReads != 2 || result.PublicSnapshots != 1 || result.PublicHistory != 0 || result.PublicPrivateRequests != 0 || result.PublicWrites != 0 || result.PublicErrors != 0 {
-		t.Fatalf("invalid editorial browser result: editorial=%d compact=%d individual=%d external=%d entries=%d", result.EditorialReads, result.CompactReads, result.IndividualReads, result.External, result.FixtureEntries)
+	counters, ok := editorialResultCounters(lines[1])
+	if !ok {
+		t.Fatal("invalid editorial browser result; raw output withheld")
 	}
 	daemon.stop(t)
 	if external.Load() != 0 {
@@ -187,7 +171,78 @@ func TestPackagedEditorialBrowserSmoke(t *testing.T) {
 	if binaryHash(t, binary) != hash {
 		t.Fatal("editorial browser smoke changed fcd")
 	}
-	t.Logf("packaged editorial browser passed: elapsed=%s editorial_reads=%d compact_reads=%d individual_reads=%d external_http=0 browser_domain_writes=0 browser_errors=0 session_posts=1 session_deletes=1 fixture_entries=%d appearance_fixture_calls=1 publication_fixture_calls=5 public_reads=2 public_snapshots=1 public_history=0 public_private_requests=0 public_writes=0 public_errors=0 viewports=1440,390,320", time.Since(started).Round(time.Millisecond), result.EditorialReads, result.CompactReads, result.IndividualReads, result.FixtureEntries)
+	t.Logf("packaged editorial browser passed: elapsed=%s editorial_reads=%d compact_reads=%d individual_reads=%d external_http=0 browser_domain_writes=0 browser_errors=0 session_posts=1 session_deletes=1 fixture_entries=%d appearance_fixture_calls=1 publication_fixture_calls=5 public_reads=2 public_snapshots=1 public_history=0 public_private_requests=0 public_private_session_lookups=0 public_writes=0 public_errors=0 viewports=1440,390,320", time.Since(started).Round(time.Millisecond), counters["editorial_reads"], counters["compact_reads"], counters["individual_reads"], counters["fixture_entries"])
+}
+
+// Every measured counter must decode as an explicit integer, even when the
+// expected count is zero. Unreported activity is not proof of no activity.
+func editorialResultCounters(line []byte) (map[string]int, bool) {
+	var record map[string]json.RawMessage
+	if json.Unmarshal(line, &record) != nil || string(record["state"]) != `"PASS"` {
+		return nil, false
+	}
+	expected := map[string]int{
+		"editorial_reads": 2, "compact_reads": 1, "individual_reads": 1, "external_page_requests": 0,
+		"fixture_entries": 3, "session_posts": 1, "session_deletes": 1, "session_renewals": 0,
+		"domain_writes": 0, "errors": 0, "publication_fixture_calls": 5, "appearance_fixture_calls": 1,
+		"public_reads": 2, "public_snapshots": 1, "public_history": 0, "public_private_requests": 0,
+		"public_private_session_lookups": 0, "public_writes": 0, "public_errors": 0,
+	}
+	counters := make(map[string]int, len(expected))
+	for key, want := range expected {
+		var got *int
+		if json.Unmarshal(record[key], &got) != nil || got == nil {
+			return nil, false
+		}
+		switch key {
+		case "editorial_reads", "session_renewals":
+			if *got < want {
+				return nil, false
+			}
+		default:
+			if *got != want {
+				return nil, false
+			}
+		}
+		counters[key] = *got
+	}
+	return counters, true
+}
+
+func TestEditorialResultCounters(t *testing.T) {
+	const pass = `{"state":"PASS","editorial_reads":2,"compact_reads":1,"individual_reads":1,"external_page_requests":0,"fixture_entries":3,"session_posts":1,"session_deletes":1,"session_renewals":0,"domain_writes":0,"errors":0,"publication_fixture_calls":5,"appearance_fixture_calls":1,"public_reads":2,"public_snapshots":1,"public_history":0,"public_private_requests":0,"public_private_session_lookups":0,"public_writes":0,"public_errors":0}`
+	if _, ok := editorialResultCounters([]byte(pass)); !ok {
+		t.Fatal("explicit zero counters rejected")
+	}
+	var record map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(pass), &record); err != nil {
+		t.Fatal("invalid synthetic counter fixture")
+	}
+	for key, value := range record {
+		if key == "state" {
+			continue
+		}
+		for _, invalid := range []json.RawMessage{nil, []byte("null"), []byte(`"0"`)} {
+			if invalid == nil {
+				delete(record, key)
+			} else {
+				record[key] = invalid
+			}
+			raw, _ := json.Marshal(record)
+			if _, ok := editorialResultCounters(raw); ok {
+				t.Fatalf("invalid %s counter accepted", key)
+			}
+		}
+		record[key] = value
+	}
+	for _, key := range []string{"domain_writes", "public_private_session_lookups"} {
+		record[key] = json.RawMessage("1")
+		raw, _ := json.Marshal(record)
+		if _, ok := editorialResultCounters(raw); ok {
+			t.Fatalf("unexpected %s activity accepted", key)
+		}
+		record[key] = json.RawMessage("0")
+	}
 }
 
 // Only these driver literals may be emitted; no captured line, unknown field,

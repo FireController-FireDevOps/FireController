@@ -163,6 +163,7 @@ try {
   await page.getByRole('button',{name:'Connect to project',exact:true}).waitFor();
   need(ended.status()===200&&sessionDeletes===1);
   await context.close();
+  need(domainWrites===0&&errors===0&&sessionPosts===1&&sessionDeletes===1);
 
   // This separate, explicit fixture writer approves only authored public prose.
   // Neither the anonymous browser nor the publication manifest gets credentials
@@ -185,7 +186,18 @@ try {
 
   const anonymous=await browser.newContext({viewport:{width:1440,height:900}});
   await anonymous.addCookies([{name:'private-fixture-cookie',value:'PRIVATE_COOKIE_SENTINEL',url:config.origin,httpOnly:true,sameSite:'Strict'}]);
-  await anonymous.addInitScript(()=>{const get=Storage.prototype.getItem;Storage.prototype.getItem=function(key){if(key==='firecontroller.browser-session.v1')throw new Error('private session read');return get.call(this,key);};});
+  await anonymous.addInitScript(()=>{
+    let attempts=0;
+    const get=Storage.prototype.getItem;
+    Object.defineProperty(window,'editorialPrivateSessionLookups',{get:()=>attempts});
+    Storage.prototype.getItem=function(key){
+      if(key==='firecontroller.browser-session.v1'){
+        attempts++;
+        throw new Error('private session read');
+      }
+      return get.call(this,key);
+    };
+  });
   let publicReads=0,publicSnapshots=0,publicHistory=0,publicPrivateRequests=0,publicWrites=0,publicErrors=0;
   const publicPath='/api/v1/public/projects/editorial-smoke';
   const privateHeaderNames=new Set(['authorization','cookie','x-fc-browser-session','x-fc-worker','x-fc-instance']);
@@ -256,8 +268,12 @@ try {
   need(privateHeaderResults.length===publicReads);
   publicPrivateRequests+=privateHeaderResults.filter(Boolean).length;
   need(publicReads===2&&publicSnapshots===1&&publicHistory===0&&publicPrivateRequests===0&&publicWrites===0&&publicErrors===0&&external===0);
-  await anonymous.close();await browser.close(); browser = undefined; await server.close(); server = undefined;
-  console.log(JSON.stringify({state:'PASS',editorial_reads:editorialReads,compact_reads:compactReads,individual_reads:individualReads,external_page_requests:external,fixture_entries:writes,appearance_fixture_calls:1,session_posts:sessionPosts,session_deletes:sessionDeletes,session_renewals:sessionRenewals,domain_writes:domainWrites,errors,publication_fixture_calls:publicationCalls,public_reads:publicReads,public_snapshots:publicSnapshots,public_history:publicHistory,public_private_requests:publicPrivateRequests,public_writes:publicWrites,public_errors:publicErrors,viewports:[1440,390,320]}));
+  const publicPrivateSessionLookups=await shared.evaluate(()=>window.editorialPrivateSessionLookups);
+  need(publicPrivateSessionLookups===0);
+  await anonymous.close();
+  need(publicReads===2&&publicSnapshots===1&&publicHistory===0&&publicPrivateRequests===0&&publicWrites===0&&publicErrors===0&&external===0);
+  await browser.close(); browser = undefined; await server.close(); server = undefined;
+  console.log(JSON.stringify({state:'PASS',editorial_reads:editorialReads,compact_reads:compactReads,individual_reads:individualReads,external_page_requests:external,fixture_entries:writes,appearance_fixture_calls:1,session_posts:sessionPosts,session_deletes:sessionDeletes,session_renewals:sessionRenewals,domain_writes:domainWrites,errors,publication_fixture_calls:publicationCalls,public_reads:publicReads,public_snapshots:publicSnapshots,public_history:publicHistory,public_private_requests:publicPrivateRequests,public_private_session_lookups:publicPrivateSessionLookups,public_writes:publicWrites,public_errors:publicErrors,viewports:[1440,390,320]}));
 } catch {
   console.log(JSON.stringify({state:'FAIL',phase,checkpoint}));
   process.exitCode = 1;
