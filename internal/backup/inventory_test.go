@@ -2019,3 +2019,38 @@ func TestJobsWorkerStatusIndexSignedCurrentLayout(t *testing.T) {
 	}
 
 }
+
+func TestInstalledV7DestinationValidatesCurrentSummariesAndHostedFrontiers(t *testing.T) {
+	f := externalHostedInventoryFixture(t)
+	ctx := t.Context()
+	for _, tc := range []struct {
+		name, update string
+	}{
+		{"canonical", ""},
+		{"wrong retained total", "UPDATE review_current_totals SET run_count=run_count+1 WHERE project_id=? AND pull_number=7"},
+		{"malformed Hosted cutoff", "UPDATE review_hosted_discovery_state SET cutoff_at='not-a-date' WHERE project_id=? AND pull_number=7"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tx, err := f.store.DB().BeginTx(ctx, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer tx.Rollback()
+			if tc.update != "" {
+				result, err := tx.ExecContext(ctx, tc.update, f.project)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if n, err := result.RowsAffected(); err != nil || n != 1 {
+					t.Fatal("expected one synthetic row changed", n, err)
+				}
+			}
+			err = validateInstalledRetainedReviewSummariesAndFrontiers(ctx, tx)
+			if tc.update != "" {
+				backupCode(t, err, "backup_invalid")
+			} else if err != nil {
+				t.Fatal("canonical retained data rejected", err)
+			}
+		})
+	}
+}
