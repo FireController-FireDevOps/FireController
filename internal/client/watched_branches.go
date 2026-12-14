@@ -3,6 +3,7 @@ package client
 import (
 	"context"
 	"net/http"
+	"slices"
 	"strings"
 	"unicode"
 )
@@ -59,7 +60,7 @@ func (c *Client) WatchedBranches(ctx context.Context) (WatchedBranches, error) {
 	if err := c.get(ctx, c.projectPath("watched-branches"), nil, true, &result); err != nil {
 		return WatchedBranches{}, err
 	}
-	if result.Branches == nil {
+	if result.ProjectID != c.identity.ProjectID || result.Revision < 0 || result.Branches == nil {
 		return WatchedBranches{}, invalidResponse()
 	}
 	return result, nil
@@ -78,7 +79,7 @@ func (c *Client) ReplaceWatchedBranches(ctx context.Context, key string, request
 	if err := c.mutate(ctx, http.MethodPut, c.projectPath("watched-branches"), key, request, http.StatusOK, &result); err != nil {
 		return WatchedBranches{}, err
 	}
-	if result.Revision != request.ExpectedRevision+1 || len(result.Branches) != len(request.Branches) {
+	if result.ProjectID != c.identity.ProjectID || result.Revision != request.ExpectedRevision+1 || result.Branches == nil || !slices.Equal(result.Branches, request.Branches) {
 		return WatchedBranches{}, unknownMutation("invalid_response", "The service returned invalid watched branches; the outcome is unknown.", http.StatusOK)
 	}
 	return result, nil
