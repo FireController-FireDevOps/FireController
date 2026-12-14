@@ -393,6 +393,7 @@ func TestWatchedBranchReportsChecklessStartupFailureAndRetainsThroughCancellatio
 }
 
 type movingGreenAttemptFixture struct {
+	moveHeadOnRead int
 	branchFixture
 	inventoryReads, moveOnRead int
 }
@@ -403,6 +404,9 @@ func (f *movingGreenAttemptFixture) ActionsRunsForHead(ctx context.Context, repo
 	if f.inventoryReads == f.moveOnRead {
 		inv.Runs[0].RunAttempt = 2
 		inv.Runs[0].Status = "queued"
+	}
+	if f.inventoryReads == f.moveHeadOnRead {
+		f.head = strings.Repeat("b", 40)
 	}
 	return inv, err
 }
@@ -674,5 +678,34 @@ func TestWatchedBranchKeepsVerdictFromSupersededCapabilityOutOfStorage(t *testin
 	p.rotateOnHeadRead = p.readHeads + 2
 	check("open")
 	p.selected = "capability-b"
+	check("resolved")
+}
+
+func TestWatchedBranchConfirmsHeadAfterPassingEvidence(t *testing.T) {
+	f := setup(t)
+	if _, err := f.store.DB().Exec(`INSERT INTO project_watched_branches VALUES(?, '["develop"]',1,'test','2026-01-01T00:00:00Z')`, f.home); err != nil {
+		t.Fatal(err)
+	}
+	p := &movingGreenAttemptFixture{
+		branchFixture:  branchFixture{head: strings.Repeat("a", 40), red: true},
+		moveHeadOnRead: 3,
+	}
+	m := instancehealth.New(f.store, instancehealth.Config{BranchCI: func(context.Context, string) instancehealth.BranchCIReader { return p }})
+	check := func(want string) {
+		t.Helper()
+		if err := m.Check(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		for _, issue := range issues(t, f.store) {
+			if issue.Kind == "branch_ci_failed" && issue.State == want {
+				return
+			}
+		}
+		t.Fatalf("expected branch issue %s", want)
+	}
+	check("open")
+	p.red = false
+	p.workflowConclusion = "success"
+	check("open")
 	check("resolved")
 }

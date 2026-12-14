@@ -85,3 +85,44 @@ func TestConfirmedGreenBranchRecoveryDoesNotWaitForIssuePage(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestUnwatchedBranchResolvesExactEpisodeWithItsReceipts(t *testing.T) {
+	ctx := t.Context()
+	store, err := core.Open(ctx, filepath.Join(t.TempDir(), "private"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	if err := EnsureSchema(ctx, store); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 12, 14, 10, 0, 0, 0, time.UTC)
+	if err := store.BackgroundWrite(ctx, func(ctx context.Context, tx *sql.Tx) error {
+		const subject = "watch-project branch-tail"
+		if err := observe(ctx, tx, now, observation{kind: branchCIKind, subject: subject, severity: "warning", detail: "red"}, nil); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO metadata(key,value) VALUES (?, '{}'),(?, 'contact'),(?, 'operator')`,
+			branchStatePrefix+subject, branchOpeningKey(subject), branchOperatorOpeningKey(subject)); err != nil {
+			return err
+		}
+		// Call the specific cleanup transaction without any paged recovery.
+		f := finding{keep: map[string]bool{}, branches: &branchFindings{stored: map[string]string{subject: "{}"}}}
+		var isolated []error
+		if err := reconcileBranchStates(ctx, tx, &f, &isolated, nil, nil, now); err != nil {
+			return err
+		}
+		issue, err := openBranchEpisode(ctx, tx, subject)
+		if err != nil || issue.ID != "" {
+			t.Fatalf("unwatched episode still open: %v, %v", issue, err)
+		}
+		var remaining int
+		if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM metadata WHERE key IN (?,?,?)`,
+			branchStatePrefix+subject, branchOpeningKey(subject), branchOperatorOpeningKey(subject)).Scan(&remaining); err != nil || remaining != 0 {
+			t.Fatalf("unwatched receipts=%d err=%v", remaining, err)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+}

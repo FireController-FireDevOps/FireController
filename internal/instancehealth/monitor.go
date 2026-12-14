@@ -142,13 +142,13 @@ func (m *Monitor) check(ctx context.Context) (checkErr, inboxErr, pushErr error)
 }
 
 func (m *Monitor) reconcileBranchDetector(ctx context.Context, now time.Time) (bool, error) {
-	f := m.branchCI(ctx)
-	if f.branches == nil {
-		return true, nil
+	f, err := m.branchCI(ctx)
+	if err != nil {
+		return false, err
 	}
 	var isolated []error
 	var recoveryNext string
-	err := m.store.BackgroundWrite(ctx, func(ctx context.Context, tx *sql.Tx) error {
+	err = m.store.BackgroundWrite(ctx, func(ctx context.Context, tx *sql.Tx) error {
 		openings := map[string]branchOpening{}
 		transitions := map[string]branchOperatorOpening{}
 		if err := reconcileBranchStates(ctx, tx, &f, &isolated, openings, transitions, now); err != nil {
@@ -177,7 +177,19 @@ func (m *Monitor) reconcileBranchDetector(ctx context.Context, now time.Time) (b
 			if old.Issue == issue.ID && (len(old.Delivered) > 0 || issue.NotifiedAt != "") {
 				continue
 			}
+			// A prior contact receipt covers this opening only while its
+			// exact failure occurrence is still the one awaiting delivery.
+			// Invalidate it before recording a successfully sent new receipt.
+			if old.Issue == issue.ID && old.Transition != transition.Transition {
+				if _, err := tx.ExecContext(ctx, `DELETE FROM metadata WHERE key=?`, branchOpeningKey(subject)); err != nil {
+					return err
+				}
+			}
 			transition.Issue = issue.ID
+			transition.ContactCursor, err = branchContactCursor(ctx, tx, transition.contactSubject)
+			if err != nil {
+				return err
+			}
 			if err := writeBranchOperatorOpening(ctx, tx, subject, transition); err != nil {
 				return err
 			}

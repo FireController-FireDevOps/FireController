@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/benhook1013/FireController/internal/core"
 	"github.com/benhook1013/FireController/internal/reviewprovider"
@@ -105,5 +106,21 @@ func TestWatchedBranchDetailKeepsCompleteCompareURL(t *testing.T) {
 	if !strings.Contains(detail, "Last green bbbbbbbbbbbb") ||
 		!strings.Contains(detail, "https://github.com/example/home/compare/bbbbbbbbbbbb...aaaaaaaaaaaa .") {
 		t.Fatal("stored detail dropped the comparison", detail)
+	}
+}
+
+func TestWatchedBranchAttemptDeadlinePreservesFinalValidationTime(t *testing.T) {
+	parent, cancel := context.WithTimeout(t.Context(), branchValidationReserve+time.Minute)
+	defer cancel()
+	attempt, cancelAttempt := branchAttemptContext(parent)
+	defer cancelAttempt()
+	parentDeadline, _ := parent.Deadline()
+	attemptDeadline, ok := attempt.Deadline()
+	if !ok || parentDeadline.Sub(attemptDeadline) != branchValidationReserve {
+		t.Fatalf("attempt deadline=%v, parent=%v", attemptDeadline, parentDeadline)
+	}
+	cancelAttempt()
+	if parent.Err() != nil {
+		t.Fatal("exact-attempt cancellation also stopped final validation")
 	}
 }

@@ -115,11 +115,15 @@ func TestBranchContactRetryDoesNotRepeatCommittedOperatorOpening(t *testing.T) {
 }
 
 func TestBranchDueOpeningWaitsForDetectorCommitOrDeduplicatesContactRetry(t *testing.T) {
-	for _, scenario := range []string{"contact retry", "green rollback"} {
+	for _, scenario := range []string{"contact retry", "green rollback", "snapshot failure", "changed failure after contact opening"} {
 		t.Run(scenario, func(t *testing.T) {
 			f := setup(t)
+			operators := []string{f.operator}
+			if scenario == "changed failure after contact opening" {
+				operators = append(operators, f.observer)
+			}
 			if w := f.do(http.MethodPut, "/api/v1/projects/"+f.home+"/health/settings", f.admin, "", map[string]any{
-				"operations_home_project_id": f.home, "operators": []string{f.operator},
+				"operations_home_project_id": f.home, "operators": operators,
 			}); w.Code != http.StatusOK {
 				t.Fatal(w.Code, w.Body.String())
 			}
@@ -134,8 +138,12 @@ func TestBranchDueOpeningWaitsForDetectorCommitOrDeduplicatesContactRetry(t *tes
 			}
 			exec(`INSERT INTO project_watched_branches VALUES(?, '["develop"]',1,'test','2026-01-01T00:00:00Z')`, f.home)
 			exec(`INSERT INTO project_roles VALUES(?,'contact',?,1,'test','2026-01-01T00:00:00Z')`, f.home, f.operator)
+			match := "NEW.body LIKE '%first-build%'"
+			if scenario == "changed failure after contact opening" {
+				match += " AND NEW.body LIKE 'FireController health %'"
+			}
 			exec(`CREATE TRIGGER refuse_branch_openings BEFORE INSERT ON inbox_messages
- WHEN NEW.body LIKE '%first-build%' BEGIN SELECT RAISE(ABORT, 'test opening unavailable'); END`)
+ WHEN ` + match + ` BEGIN SELECT RAISE(ABORT, 'test opening unavailable'); END`)
 			p := &branchFixture{head: strings.Repeat("a", 40), red: true, name: "first-build"}
 			m := instancehealth.New(f.store, instancehealth.Config{BranchCI: func(context.Context, string) instancehealth.BranchCIReader { return p }})
 			if err := m.Check(t.Context()); err == nil {
@@ -149,8 +157,47 @@ func TestBranchDueOpeningWaitsForDetectorCommitOrDeduplicatesContactRetry(t *tes
 					t.Fatalf("opening messages=%d want=%d err=%v", count, want, err)
 				}
 			}
-			assertNotices(0)
 			exec(`DROP TRIGGER refuse_branch_openings`)
+			if scenario == "changed failure after contact opening" {
+				assertNotices(1)
+				p.name = "second-build"
+				exec(`CREATE TRIGGER refuse_changed_contact BEFORE INSERT ON inbox_messages
+ WHEN NEW.body LIKE 'Branch develop is red%' BEGIN SELECT RAISE(ABORT, 'test contact unavailable'); END`)
+				if err := m.Check(t.Context()); err == nil {
+					t.Fatal("expected isolated contact failure")
+				}
+				var count int
+				if err := f.store.DB().QueryRow(`SELECT count(*) FROM inbox_messages WHERE project_id=? AND recipient_worker_id=?
+AND body LIKE 'FireController health %second-build%'`, f.home, f.operator).Scan(&count); err != nil || count != 1 {
+					t.Fatalf("operator did not receive the pending new occurrence: %d, %v", count, err)
+				}
+				exec(`DROP TRIGGER refuse_changed_contact`)
+				if err := m.Check(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+				if err := f.store.DB().QueryRow(`SELECT count(*) FROM inbox_messages WHERE project_id=? AND recipient_worker_id=?
+AND body LIKE '%second-build%'`, f.home, f.operator).Scan(&count); err != nil || count != 1 {
+					t.Fatalf("retry duplicated the committed operator occurrence: %d, %v", count, err)
+				}
+				assertNotices(1)
+				return
+			}
+			assertNotices(0)
+			if scenario == "snapshot failure" {
+				p.red = false
+				p.workflowConclusion = "success"
+				exec(`UPDATE project_watched_branches SET branches_json='["develop",""]' WHERE project_id=?`, f.home)
+				if err := m.Check(t.Context()); err == nil {
+					t.Fatal("expected local branch snapshot failure")
+				}
+				assertNotices(0)
+				exec(`UPDATE project_watched_branches SET branches_json='["develop"]' WHERE project_id=?`, f.home)
+				if err := m.Check(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+				assertNotices(0)
+				return
+			}
 			if scenario == "green rollback" {
 				p.red = false
 				p.workflowConclusion = "success"
