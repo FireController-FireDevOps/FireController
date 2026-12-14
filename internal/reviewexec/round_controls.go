@@ -541,6 +541,16 @@ func completeRoundControl(ctx context.Context, tx *sql.Tx, project, operationID 
 	if err != nil {
 		return err
 	}
+	if channel == "hosted" {
+		through, err := readInstalledV7HostedCreditBoundary(ctx, tx)
+		if err != nil {
+			return err
+		}
+		exempt, err := hostedRoundCompletionExempt(ctx, tx, project, pull, epoch, operationID, evidenceID, through)
+		if err != nil || exempt {
+			return err
+		}
+	}
 	used, err := roundCompletionCount(ctx, tx, project, pull, channel, epoch)
 	if err != nil {
 		return err
