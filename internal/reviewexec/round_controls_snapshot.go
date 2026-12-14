@@ -324,6 +324,24 @@ func roundCompletionAuthority(ctx context.Context, q EvidenceQuery, project, ope
 	if state.FrozenCounts == nil || evidence.OperationID != operationID || evidence.AttemptID != op.AttemptID || (!evidence.Capture.Review.Complete || evidence.Capture.Review.Outcome != "completed") && !partial {
 		return "", 0, roundUnavailable()
 	}
+	if partial {
+		// The installed v7 writer could count usable partial captures.
+		// Validate such a retained completion, but never create a new one
+		// or infer credit from a failed attempt's adjudication alone.
+		through, err := readInstalledV7HostedCreditBoundary(ctx, q)
+		if err != nil || through == 0 {
+			return "", 0, err
+		}
+		var installed bool
+		err = q.QueryRowContext(ctx, `SELECT EXISTS(
+ SELECT 1 FROM review_round_completions c JOIN events f ON f.project_id=c.project_id AND f.resource_id=c.evidence_id
+ WHERE c.operation_id=? AND c.project_id=? AND c.evidence_id=? AND c.channel='cli'
+ AND f.event_type='review.evidence.finalized' AND f.revision BETWEEN 1 AND ? AND f.sequence<=?)`,
+			operationID, project, evidence.ID, state.Revision, through).Scan(&installed)
+		if err != nil || !installed {
+			return "", 0, err
+		}
+	}
 	if external {
 		credited, err := hasCreditedNativeHostedAlias(ctx, q, project, op.PullNumber, evidence.Capture.Hosted)
 		if err != nil || credited {
