@@ -20,8 +20,9 @@ unchanged. The feed transmits only eligible wake coordinates, not message or
 job contents. Before a local enqueue the helper checks that the exact attention
 and claim are still valid for the same worker, project, host and generation.
 Paused/retired workers, superseded locations, and no-longer-pending work are not
-eligible. A change made after the last check cannot retract an already accepted
-local enqueue.
+eligible. Clearing, replacing, or pausing a claim takes effect on the next
+check; a wake that already passed its final check can still enqueue afterward.
+There is no recall or strict handoff fence.
 
 The helper starts at the current head; it does not replay old messages or jobs
 on first setup. It persists its cursor and current batch together in local state

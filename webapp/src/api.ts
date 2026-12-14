@@ -1099,6 +1099,7 @@ export class Api {
     const items = value.items;
     if (value.head_position !== undefined && !nonnegative(value.head_position) ||
         !items.every((item): item is ReviewPullSummary => validReviewPull(item, !!options.view)) ||
+        (options.view === 'finished' && items.some(item => item.state !== 'merged' && item.state !== 'closed')) ||
         new Set(items.map(item => item.number)).size !== items.length ||
         options.view !== undefined && items.some((item, i) => i > 0 && (
           options.view === 'active' ? item.queue_position! <= items[i - 1].queue_position! : item.queue_position! >= items[i - 1].queue_position!

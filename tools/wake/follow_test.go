@@ -3,8 +3,10 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/benhook1013/FireController/internal/client"
 )
@@ -73,5 +75,174 @@ func TestJournalCoalescesAndCommitsBeforeQueue(t *testing.T) {
 	}
 	if calls != 1 || len(state.Pending) != 0 {
 		t.Fatal("revoked claim was delivered or persisted")
+	}
+}
+
+type scriptedHostWake struct {
+	fakeHostWake
+	revalidate func() error
+	stream     func(func(client.HostWakeAttentionPage) error) error
+}
+
+func (s *scriptedHostWake) RevalidateHostWake(ctx context.Context, host, worker string, generation, sequence int64) (client.HostWakeClaim, error) {
+	if s.revalidate != nil {
+		if err := s.revalidate(); err != nil {
+			return client.HostWakeClaim{}, err
+		}
+	}
+	return s.fakeHostWake.RevalidateHostWake(ctx, host, worker, generation, sequence)
+}
+
+func (s *scriptedHostWake) StreamHostWake(_ context.Context, _, _ string, receive func(client.HostWakeAttentionPage) error) error {
+	return s.stream(receive)
+}
+
+func persistedTestWake(t *testing.T) (string, wakeState, client.HostWakeAttentionPage) {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "state.json")
+	state, err := readState(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	claim := client.HostWakeClaim{WorkerID: "worker", Kind: "codex", Target: "thread", ClaimGeneration: 3}
+	page := client.HostWakeAttentionPage{NextCursor: "next", Items: []client.HostWakeAttentionItem{{HostWakeClaim: claim, Sequence: 9}}}
+	if err := acceptPage(path, &state, page); err != nil {
+		t.Fatal(err)
+	}
+	return path, state, page
+}
+
+func TestCanceledWakePreservedOnlyWhenEnqueueDidNotStart(t *testing.T) {
+	for _, mode := range []string{"before consume", "proven not started", "ambiguous delivery"} {
+		t.Run(mode, func(t *testing.T) {
+			path, state, page := persistedTestWake(t)
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			svc := &scriptedHostWake{revalidate: func() error {
+				if mode == "before consume" {
+					cancel()
+				}
+				return nil
+			}}
+			calls := 0
+			queue := func(_ context.Context, _ string) error {
+				calls++
+				got, err := readState(path)
+				if err != nil || len(got.Pending) != 0 {
+					t.Fatalf("wake was not consumed before enqueue: %+v %v", got, err)
+				}
+				cancel()
+				if mode == "proven not started" {
+					return fmt.Errorf("%w: %w", errWakeQueueNotStarted, context.Canceled)
+				}
+				return context.Canceled // no proof whether the process queued a turn
+			}
+			err := drain(ctx, svc, "local-host", path, &state, queue)
+			got, readErr := readState(path)
+			if readErr != nil || got.Cursor != page.NextCursor {
+				t.Fatal(got, readErr)
+			}
+			if mode == "ambiguous delivery" {
+				if err != nil || calls != 1 || len(got.Pending) != 0 {
+					t.Fatalf("uncertain wake replayable: %d %+v %v", calls, got, err)
+				}
+				return
+			}
+			if !errors.Is(err, context.Canceled) || got.Pending["worker"] != page.Items[0] || state.Pending["worker"] != page.Items[0] {
+				t.Fatalf("unstarted wake not preserved: %+v %v", got, err)
+			}
+			if (mode == "before consume") != (calls == 0) {
+				t.Fatalf("unexpected enqueue attempts: %d", calls)
+			}
+		})
+	}
+}
+
+func TestFollowRetriesTransientPreStreamClaimAndCancelsBackoff(t *testing.T) {
+	for _, cancelBeforeRetry := range []bool{false, true} {
+		t.Run(fmt.Sprint(cancelBeforeRetry), func(t *testing.T) {
+			path, state, _ := persistedTestWake(t)
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			checks, deliveries, streams := 0, 0, 0
+			svc := &scriptedHostWake{
+				revalidate: func() error {
+					checks++
+					if checks == 1 {
+						if cancelBeforeRetry {
+							time.AfterFunc(20*time.Millisecond, cancel)
+						}
+						return &client.Error{Code: "service_unavailable", Status: 503}
+					}
+					return nil
+				},
+				stream: func(_ func(client.HostWakeAttentionPage) error) error {
+					streams++
+					cancel()
+					return context.Canceled
+				},
+			}
+			err := follow(ctx, svc, "local-host", path, &state, func(context.Context, string) error {
+				deliveries++
+				return nil
+			})
+			wantChecks, wantDeliveries := 2, 1
+			if cancelBeforeRetry {
+				wantChecks, wantDeliveries = 1, 0
+			}
+			if !errors.Is(err, context.Canceled) || checks != wantChecks || deliveries != wantDeliveries || streams != wantDeliveries {
+				t.Fatalf("checks=%d deliveries=%d streams=%d err=%v", checks, deliveries, streams, err)
+			}
+		})
+	}
+}
+
+func TestFollowDoesNotReconnectTerminalDrainErrors(t *testing.T) {
+	for _, stage := range []string{"pre-stream", "callback"} {
+		t.Run(stage, func(t *testing.T) {
+			path, state, page := persistedTestWake(t)
+			if stage == "callback" {
+				state.Pending = map[string]client.HostWakeAttentionItem{}
+			}
+			refused := &client.Error{Code: "forbidden", Status: 403}
+			streams := 0
+			svc := &scriptedHostWake{
+				revalidate: func() error { return refused },
+				stream: func(receive func(client.HostWakeAttentionPage) error) error {
+					streams++
+					return receive(page)
+				},
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+			defer cancel()
+			err := follow(ctx, svc, "local-host", path, &state, func(context.Context, string) error {
+				t.Fatal("terminal error reached enqueue")
+				return nil
+			})
+			if !errors.Is(err, refused) || (stage == "callback") != (streams == 1) || len(state.Pending) != 1 {
+				t.Fatalf("terminal claim not preserved: %+v streams=%d err=%v", state, streams, err)
+			}
+		})
+	}
+}
+
+func TestFollowInvalidPersistedWakeStopsBeforeOpeningStream(t *testing.T) {
+	path, state, page := persistedTestWake(t)
+	item := page.Items[0]
+	item.Sequence = item.ClaimGeneration
+	state.Pending["worker"] = item
+	svc := &scriptedHostWake{
+		revalidate: func() error { t.Fatal("invalid persisted item reached claim read"); return nil },
+		stream: func(func(client.HostWakeAttentionPage) error) error {
+			t.Fatal("invalid persisted item opened stream")
+			return nil
+		},
+	}
+	err := follow(t.Context(), svc, "local-host", path, &state, func(context.Context, string) error {
+		t.Fatal("invalid persisted item reached enqueue")
+		return nil
+	})
+	if err == nil || err.Error() != "invalid persisted wake item" {
+		t.Fatalf("invalid journal not reported: %v", err)
 	}
 }

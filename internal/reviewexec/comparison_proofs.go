@@ -45,6 +45,42 @@ func usablePartialCapture(capture ReviewEvidenceInput) bool {
 	return true
 }
 
+// The live driver records process exit and immutable evidence before settling.
+// Match those exact facts before terminal settlement deletes the reservation.
+func usableLiveCLIPartial(ctx context.Context, tx *sql.Tx, a Attempt, o Operation) (bool, error) {
+	if o.AttemptID != a.ID || o.State != a.State || a.ExternalID != "" || a.Anchor == nil {
+		return false, nil
+	}
+	var id, fingerprint, ended string
+	err := tx.QueryRowContext(ctx, `SELECT v.id,v.fingerprint,r.execution_ended_at
+FROM review_execution_evidence v JOIN review_execution_reservations r ON r.attempt_id=v.attempt_id
+WHERE v.attempt_id=? AND v.project_id=? AND v.operation_id=? AND r.action_class='cli'
+AND r.repository_id=? AND r.pull_number=? AND r.provider=? AND r.account=? AND r.execution_ended_at<>''`,
+		a.ID, o.ProjectID, o.ID, a.Anchor.RepositoryID, o.PullNumber, a.Provider, a.Account).Scan(&id, &fingerprint, &ended)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	evidence, _, err := loadReviewAdjudication(ctx, tx, o.ProjectID, id)
+	if err != nil {
+		return false, err
+	}
+	_, digest, err := evidenceFingerprint(evidence.Capture)
+	if err != nil {
+		return false, err
+	}
+	exit, exitValid := hostedObservationTime(ended)
+	finish, finishValid := hostedObservationTime(evidence.Capture.FinishedAt)
+	if !exitValid || !finishValid || !exit.Equal(finish) || fingerprint != digest ||
+		evidence.AttemptID != a.ID || evidence.OperationID != o.ID || evidence.Anchor != *a.Anchor ||
+		evidence.Capture.ExpectedAnchor != *a.Anchor || evidence.CapabilityFingerprint != o.CapabilityFingerprint {
+		return false, nil
+	}
+	return usablePartialCapture(evidence.Capture), nil
+}
+
 // Evaluate exactly one native operation using the same retained authority as
 // the former all-history comparison loop. Missing capture remains an obligation.
 func deriveComparisonProof(ctx context.Context, q EvidenceQuery, project, id string) (comparisonProof, error) {

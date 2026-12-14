@@ -26,6 +26,35 @@ type WakeLocation struct {
 	ClaimedAt string `json:"claimed_at"`
 	HostWake  bool   `json:"host_wake"`
 }
+
+// The server flattens the claim and omits empty claim fields. The strict
+// decoder requires each response field to be declared explicitly.
+type wakeLocationWire struct {
+	WorkerID  string `json:"worker_id"`
+	Revision  int64  `json:"revision"`
+	Kind      string `json:"kind,omitempty"`
+	Host      string `json:"host,omitempty"`
+	Target    string `json:"target,omitempty"`
+	ClaimedAt string `json:"claimed_at,omitempty"`
+	HostWake  bool   `json:"host_wake,omitempty"`
+}
+
+func decodeWakeLocation(data []byte, dst any) error {
+	var wire wakeLocationWire
+	if err := decodeResponse(data, &wire); err != nil {
+		return err
+	}
+	value := WakeLocation{
+		WakeLocationClaim: WakeLocationClaim{Kind: wire.Kind, Host: wire.Host, Target: wire.Target},
+		WorkerID:          wire.WorkerID, Revision: wire.Revision, ClaimedAt: wire.ClaimedAt, HostWake: wire.HostWake,
+	}
+	if value.Revision < 0 || value.Kind == "codex" && ValidateWakeLocationClaim(value.WakeLocationClaim) != nil {
+		return invalidResponse()
+	}
+	*dst.(*WakeLocation) = value
+	return nil
+}
+
 type WakeLocationReceipt struct {
 	ID       string `json:"id"`
 	Revision int64  `json:"revision"`
@@ -56,10 +85,10 @@ func (c *Client) wakeLocationPath() []string {
 
 func (c *Client) OwnWakeLocation(ctx context.Context) (WakeLocation, error) {
 	var value WakeLocation
-	if err := c.requestBounded(ctx, http.MethodGet, c.wakeLocationPath(), nil, true, "", nil, 200, false, &value, 8<<10, decodeResponse); err != nil {
+	if err := c.requestBounded(ctx, http.MethodGet, c.wakeLocationPath(), nil, true, "", nil, 200, false, &value, 8<<10, decodeWakeLocation); err != nil {
 		return WakeLocation{}, err
 	}
-	if value.WorkerID != c.identity.WorkerID || value.Revision < 0 || value.Kind == "codex" && ValidateWakeLocationClaim(value.WakeLocationClaim) != nil {
+	if value.WorkerID != c.identity.WorkerID {
 		return WakeLocation{}, invalidResponse()
 	}
 	return value, nil
@@ -108,6 +137,40 @@ type HostWakeAttentionPage struct {
 	HasMore    bool                    `json:"has_more"`
 }
 
+type hostWakeAttentionItemWire struct {
+	WorkerID        string `json:"worker_id"`
+	Kind            string `json:"kind"`
+	Target          string `json:"target"`
+	ClaimGeneration int64  `json:"claim_generation"`
+	Sequence        int64  `json:"sequence"`
+	EventType       string `json:"event_type"`
+}
+
+type hostWakeAttentionPageWire struct {
+	Items      []hostWakeAttentionItemWire `json:"items"`
+	NextCursor string                      `json:"next_cursor"`
+	HasMore    bool                        `json:"has_more"`
+}
+
+func decodeHostWakeAttention(data []byte, dst any) error {
+	var wire hostWakeAttentionPageWire
+	if err := decodeResponse(data, &wire); err != nil {
+		return err
+	}
+	page := HostWakeAttentionPage{NextCursor: wire.NextCursor, HasMore: wire.HasMore}
+	if wire.Items != nil {
+		page.Items = make([]HostWakeAttentionItem, len(wire.Items))
+	}
+	for i, item := range wire.Items {
+		page.Items[i] = HostWakeAttentionItem{
+			HostWakeClaim: HostWakeClaim{WorkerID: item.WorkerID, Kind: item.Kind, Target: item.Target, ClaimGeneration: item.ClaimGeneration},
+			Sequence:      item.Sequence, EventType: item.EventType,
+		}
+	}
+	*dst.(*HostWakeAttentionPage) = page
+	return nil
+}
+
 func (c *Client) validHostWakeClaim(host string, v HostWakeClaim) bool {
 	return v.ClaimGeneration > 0 && coreIDForHostWake(v.WorkerID) && ValidateWakeLocationClaim(WakeLocationClaim{v.Kind, host, v.Target}) == nil && !c.hasSensitive(&v)
 }
@@ -121,7 +184,7 @@ func (c *Client) HostWakeHead(ctx context.Context, host string) (string, error) 
 	if !wakeToken(host, 253) {
 		return "", validation()
 	}
-	if err := c.requestBounded(ctx, http.MethodGet, c.projectPath("wake", "attention"), url.Values{"host": {host}, "limit": {"1"}}, true, "", nil, 200, false, &page, 8<<10, decodeResponse); err != nil {
+	if err := c.requestBounded(ctx, http.MethodGet, c.projectPath("wake", "attention"), url.Values{"host": {host}, "limit": {"1"}}, true, "", nil, 200, false, &page, 8<<10, decodeHostWakeAttention); err != nil {
 		return "", err
 	}
 	if page.Items == nil || len(page.Items) != 0 || page.HasMore || !validOpaqueCursor(page.NextCursor) || c.hasSensitive(&page) {
@@ -209,7 +272,7 @@ func (c *Client) StreamHostWake(ctx context.Context, host, cursor string, delive
 			return c.messageWaitError([]byte(frame.data), 0)
 		}
 		var p HostWakeAttentionPage
-		if frame.event != "host-wake" || decodeResponse([]byte(frame.data), &p) != nil || p.Items == nil || len(p.Items) > 50 || !validOpaqueCursor(p.NextCursor) || p.NextCursor != frame.id || p.HasMore && len(p.Items) == 0 || c.hasSensitive(&p) {
+		if frame.event != "host-wake" || decodeHostWakeAttention([]byte(frame.data), &p) != nil || p.Items == nil || len(p.Items) > 50 || !validOpaqueCursor(p.NextCursor) || p.NextCursor != frame.id || p.HasMore && len(p.Items) == 0 || c.hasSensitive(&p) {
 			return invalidResponse()
 		}
 		for _, item := range p.Items {

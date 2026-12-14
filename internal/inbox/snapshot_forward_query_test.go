@@ -82,3 +82,32 @@ func TestForwardedReceiptRequiresRoomForRemainingActions(t *testing.T) {
 		})
 	}
 }
+
+func TestOriginalControllerSendStreamPredicate(t *testing.T) {
+	store, err := core.Open(t.Context(), filepath.Join(t.TempDir(), "private"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	for _, tc := range []struct {
+		name, origin, event string
+		revision            int64
+		prior               any
+		missing             bool
+	}{
+		{"original controller send", "controller", "message.sent", 1, nil, false},
+		{"later controller delivery", "controller", "message.sent", 2, int64(1), false},
+		{"original controller send required", "controller", "message.sent", 2, nil, true},
+		{"controller handling is not creation", "controller", "message.seen", 2, nil, true},
+		{"worker history retains audit exception", "worker", "message.seen", 2, nil, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var got bool
+			if err := store.DB().QueryRowContext(t.Context(), `SELECT (`+missingOriginalControllerSendSQL+`)
+			 FROM (SELECT ?1 AS origin_kind) m CROSS JOIN (SELECT ?2 AS event_type,?3 AS revision,?4 AS prior_revision) e`,
+				tc.origin, tc.event, tc.revision, tc.prior).Scan(&got); err != nil || got != tc.missing {
+				t.Fatal(got, err)
+			}
+		})
+	}
+}

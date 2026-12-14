@@ -47,7 +47,13 @@ func loadCodexThread(ctx context.Context, socket, thread string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	if st.Mode()&os.ModeSocket == 0 {
+	switch {
+	case st.Mode()&os.ModeSymlink != 0:
+		socket, err = resolveManagedCodexSocket(socket, st)
+		if err != nil {
+			return false, err
+		}
+	case st.Mode()&os.ModeSocket == 0:
 		return false, errors.New("Codex control path is not a local socket")
 	}
 	rpc, err := dialAppServer(ctx, socket)
@@ -79,6 +85,8 @@ type appServerRPC struct {
 	conn   net.Conn
 	reader *bufio.Reader
 	next   int
+	ctx    context.Context
+	stop   func() bool
 }
 
 func dialAppServer(ctx context.Context, socket string) (*appServerRPC, error) {
@@ -87,6 +95,20 @@ func dialAppServer(ctx context.Context, socket string) (*appServerRPC, error) {
 	if err != nil {
 		return nil, fmt.Errorf("shared Codex app-server: %w", err)
 	}
+	return initializeAppServer(ctx, conn)
+}
+
+// DialContext stops owning the connected socket after dial. Keep the caller's
+// cancellation active across upgrade and all subsequent requests.
+func initializeAppServer(ctx context.Context, conn net.Conn) (*appServerRPC, error) {
+	rpc := &appServerRPC{conn: conn, reader: bufio.NewReader(conn), ctx: ctx}
+	rpc.stop = context.AfterFunc(ctx, func() { _ = conn.Close() })
+	ready := false
+	defer func() {
+		if !ready {
+			_ = rpc.Close()
+		}
+	}()
 	if deadline, ok := ctx.Deadline(); ok {
 		_ = conn.SetDeadline(deadline)
 	}
@@ -97,45 +119,56 @@ func dialAppServer(ctx context.Context, socket string) (*appServerRPC, error) {
 	request := "GET / HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n" +
 		"Sec-WebSocket-Key: " + requestKey + "\r\nSec-WebSocket-Version: 13\r\n\r\n"
 	if _, err := io.WriteString(conn, request); err != nil {
-		conn.Close()
-		return nil, err
+		return nil, rpc.interrupted(err)
 	}
-	reader := bufio.NewReader(conn)
-	response, err := http.ReadResponse(reader, nil)
+	response, err := http.ReadResponse(rpc.reader, nil)
 	if err != nil {
-		conn.Close()
-		return nil, err
+		return nil, rpc.interrupted(err)
 	}
 	response.Body.Close()
 	if response.StatusCode != http.StatusSwitchingProtocols || response.Header.Get("Sec-WebSocket-Accept") != base64.StdEncoding.EncodeToString(accept[:]) {
-		conn.Close()
 		return nil, fmt.Errorf("app-server upgrade: %s", response.Status)
 	}
-	rpc := &appServerRPC{conn: conn, reader: reader}
-	if err := rpc.call("initialize", map[string]any{"clientInfo": map[string]any{"name": "fc-wake", "version": "1"}}, nil); err != nil {
-		conn.Close()
-		return nil, err
+	// Older app-server versions gate thread/resume.excludeTurns on this
+	// opt-in. Keep resume metadata-only rather than falling back to history.
+	if err := rpc.call("initialize", map[string]any{
+		"clientInfo":   map[string]any{"name": "fc-wake", "version": "1"},
+		"capabilities": map[string]any{"experimentalApi": true},
+	}, nil); err != nil {
+		return nil, rpc.interrupted(err)
 	}
 	if err := rpc.write(map[string]any{"method": "initialized"}); err != nil {
-		conn.Close()
-		return nil, err
+		return nil, rpc.interrupted(err)
 	}
+	ready = true
 	return rpc, nil
 }
 
-func (r *appServerRPC) Close() error { return r.conn.Close() }
+func (r *appServerRPC) Close() error {
+	if r.stop != nil {
+		r.stop()
+	}
+	return r.conn.Close()
+}
+
+func (r *appServerRPC) interrupted(err error) error {
+	if r.ctx != nil && r.ctx.Err() != nil {
+		return r.ctx.Err()
+	}
+	return err
+}
 
 // call sends one request and reads until its reply, skipping notifications.
 func (r *appServerRPC) call(method string, params any, result any) error {
 	r.next++
 	id := r.next
 	if err := r.write(map[string]any{"id": id, "method": method, "params": params}); err != nil {
-		return err
+		return r.interrupted(err)
 	}
 	for {
 		data, err := r.read()
 		if err != nil {
-			return fmt.Errorf("%s: %w", method, err)
+			return fmt.Errorf("%s: %w", method, r.interrupted(err))
 		}
 		var reply struct {
 			ID     *int            `json:"id"`
@@ -184,6 +217,13 @@ func (r *appServerRPC) write(message any) error {
 	return err
 }
 
+const maxAppServerMessageBytes = 4 << 20
+
+func appServerFrameFits(messageBytes int, frameBytes uint64) bool {
+	return messageBytes >= 0 && messageBytes <= maxAppServerMessageBytes &&
+		frameBytes <= uint64(maxAppServerMessageBytes-messageBytes)
+}
+
 // read returns the next complete text message, answering pings and joining
 // continuation frames.
 func (r *appServerRPC) read() ([]byte, error) {
@@ -202,14 +242,20 @@ func (r *appServerRPC) read() ([]byte, error) {
 				return nil, err
 			}
 			length = uint64(binary.BigEndian.Uint16(ext))
+			if length < 126 {
+				return nil, fmt.Errorf("app-server frame length uses a non-minimal encoding")
+			}
 		case 127:
 			ext := make([]byte, 8)
 			if _, err := io.ReadFull(r.reader, ext); err != nil {
 				return nil, err
 			}
 			length = binary.BigEndian.Uint64(ext)
+			if length < 1<<16 || length>>63 != 0 {
+				return nil, fmt.Errorf("app-server frame length uses an invalid 64-bit encoding")
+			}
 		}
-		if length+uint64(len(message)) > 4<<20 || (opcode >= 8 && (!final || length > 125)) {
+		if !appServerFrameFits(len(message), length) || (opcode >= 8 && (!final || length > 125)) {
 			return nil, fmt.Errorf("app-server frame too large (%d bytes)", length)
 		}
 		var mask []byte
