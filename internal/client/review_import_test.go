@@ -328,3 +328,49 @@ func TestReviewImportClientPreviewApplyWireBudget(t *testing.T) {
 		t.Fatal("same near-bound file could not apply", receipt, err)
 	}
 }
+
+func TestReviewImportClientPreviewKeepsLongIntegratedQueue(t *testing.T) {
+	const count = 103
+	revision := int64(7)
+	want := importPreview()
+	want.ExpectedRevision = revision
+	want.Counts.Pulls = count
+	pulls := make([]domain.PullInput, count)
+	for i := range pulls {
+		pulls[i] = domain.PullInput{
+			Number: int64(count - i), Title: fmt.Sprintf("Current PR %d", count-i),
+			State: "open", HeadSHA: strings.Repeat("a", 40), BaseRef: "main",
+			BaseSHA: strings.Repeat("b", 40), CIState: "pending", Mergeability: "unknown",
+		}
+	}
+	document, err := json.Marshal(domain.ObservationRequest{
+		ExpectedRevision: &revision, RepositoryID: want.RepositoryID, Source: want.Source,
+		ObservedAt: want.ObservedAt, Queue: pulls,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var calls atomic.Int64
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v1/instance" {
+			handshake(w)
+			return
+		}
+		calls.Add(1)
+		body, readErr := io.ReadAll(r.Body)
+		if readErr != nil || !bytes.Equal(body, document) ||
+			r.Method != http.MethodPost || r.URL.Path != "/api/v1/projects/project-one/reviews/import/preview" {
+			t.Errorf("guided preview did not send the exact observed queue: %v", readErr)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		if err := json.NewEncoder(w).Encode(want); err != nil {
+			t.Error(err)
+		}
+	}))
+	defer server.Close()
+	c := newClient(t, server)
+	preview, err := c.PreviewReviewImport(t.Context(), document)
+	if err != nil || preview != want || calls.Load() != 1 {
+		t.Fatalf("guided long queue preview: got %+v, want %+v, calls=%d, err=%v", preview, want, calls.Load(), err)
+	}
+}
