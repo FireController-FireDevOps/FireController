@@ -1120,6 +1120,23 @@ func TestCollectionWorkerClaimsChronologicalMixedTimestampQueue(t *testing.T) {
 	}
 }
 
+func TestCollectionWorkerClaimsChronologicalOffsetQueue(t *testing.T) {
+	f, e, scope, older := collectionWorkerSetup(t, Selection{[]int64{47}})
+	newer := f.enqueue(t, scope, "newer-offset-queue-record", Selection{[]int64{47}})
+	for id, value := range map[string]string{older.ID: "2026-12-03T10:00:00.1+02:00", newer.ID: "2026-12-03T08:00:00.100000001Z"} {
+		if _, err := f.store.DB().Exec(`UPDATE history_collections SET updated_at=? WHERE id=?`, value, id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	collectionAdvance(t, e)
+	if current := collectionWorkerRead(t, e, scope, older.ID); current.PageCount != 1 {
+		t.Fatalf("older retained offset timestamp did not win: %+v", current)
+	}
+	if current := collectionWorkerRead(t, e, scope, newer.ID); current.PageCount != 0 {
+		t.Fatalf("newer retained UTC timestamp was processed first: %+v", current)
+	}
+}
+
 func TestCollectionWorkerRetriesTransientStartupRecovery(t *testing.T) {
 	f, e, scope, first := collectionWorkerSetup(t, Selection{[]int64{47}})
 	collectionAdvance(t, e)
