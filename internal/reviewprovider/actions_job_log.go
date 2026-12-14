@@ -487,7 +487,7 @@ func readJobLogPage(ctx context.Context, location *url.URL, offset int64) (Actio
 	}
 	if out.NextOffset < 0 && (err != nil || end < total || out.Truncated) {
 		if end <= offset {
-			if ranged && err == nil && rangeEnd < total && rangeEnd > offset {
+			if ranged && err == nil && rangeEnd < total && rangeEnd > offset && rangeEnd-1 == limit {
 				// The complete, validated range was inside one oversized
 				// line. Skip that fragment and let the next bounded page
 				// continue looking for the newline without counting it.
@@ -573,6 +573,11 @@ func readJobLogExcerpt(ctx context.Context, location *url.URL) (ActionsJobLog, e
 	if err != nil && tail.ScannedBytes == 0 {
 		return readJobLogHeadAfterTailTimeout(ctx, tailCtx, location, providerTransportError(tailCtx, err, false))
 	}
+	// A validated range probe established an exact size independently of
+	// the original stream. Retain it if no later response reported a size.
+	if total < 0 && explicitTailSize >= tailEnd {
+		total = explicitTailSize
+	}
 	total = jobLogExactByteTotal(total, tailEnd, err == nil && !tail.Truncated)
 	out := tail
 	out.TotalBytes, out.ResumeOffset = total, -1
@@ -647,6 +652,12 @@ func readJobLogHeadAfterTailTimeout(ctx, tailCtx context.Context, location *url.
 	return ActionsJobLog{}, tailErr
 }
 
+// The HTTP client validates Content-Length and the terminal chunk or HTTP/2
+// stream framing. A bare HTTP/1.x connection close proves none of those.
+func jobLogHasFramedEOF(response *http.Response) bool {
+	return response.ContentLength >= 0 || slices.Contains(response.TransferEncoding, "chunked") || response.ProtoMajor >= 2
+}
+
 // readJobLogExcerptFrom continues an excerpt scan from a resume offset to the
 // end of the log, again stopping with a resume offset when time runs out.
 func readJobLogExcerptFrom(ctx context.Context, location *url.URL, from int64) (ActionsJobLog, error) {
@@ -661,6 +672,7 @@ func readJobLogExcerptFrom(ctx context.Context, location *url.URL, from int64) (
 	if response.StatusCode == http.StatusRequestedRangeNotSatisfiable {
 		return ActionsJobLog{TotalBytes: total, NextOffset: -1, ResumeOffset: -1, confirmedEmpty: total == 0}, nil
 	}
+	unframed := response.StatusCode == http.StatusOK && !jobLogHasFramedEOF(response)
 	var body io.Reader = response.Body
 	scanLimit := int64(jobLogStreamLimit)
 	if response.StatusCode == http.StatusOK && from != 0 {
@@ -672,7 +684,7 @@ func readJobLogExcerptFrom(ctx context.Context, location *url.URL, from int64) (
 		}
 		body = io.LimitReader(body, scanLimit+1)
 		if skipped, err := io.CopyN(io.Discard, body, readStart); err != nil {
-			if err == io.EOF {
+			if err == io.EOF && !unframed {
 				return ActionsJobLog{TotalBytes: skipped, NextOffset: -1, ResumeOffset: -1, confirmedEmpty: skipped == 0}, nil
 			}
 			return ActionsJobLog{}, providerTransportError(ctx, err, false)
@@ -688,7 +700,7 @@ func readJobLogExcerptFrom(ctx context.Context, location *url.URL, from int64) (
 		reader := bufio.NewReader(body)
 		previous, err := reader.ReadByte()
 		if err != nil {
-			if response.StatusCode == http.StatusOK && err == io.EOF {
+			if response.StatusCode == http.StatusOK && err == io.EOF && !unframed {
 				// The bounded discard consumed exactly the whole unranged log.
 				// Its clean EOF establishes the size even without a reported length.
 				return ActionsJobLog{TotalBytes: readStart, NextOffset: -1, ResumeOffset: -1}, nil
@@ -697,7 +709,7 @@ func readJobLogExcerptFrom(ctx context.Context, location *url.URL, from int64) (
 		}
 		body, start, skipFirst = reader, from, previous != '\n'
 	}
-	out, end, err := scanJobLogWithLimit(body, start, -1, skipFirst, response.StatusCode == http.StatusPartialContent && rangeEnd < total, false, scanLimit)
+	out, end, err := scanJobLogWithLimit(body, start, -1, skipFirst, unframed || response.StatusCode == http.StatusPartialContent && rangeEnd < total, false, scanLimit)
 	if err != nil && out.ScannedBytes == 0 {
 		return ActionsJobLog{}, providerTransportError(ctx, err, false)
 	}
@@ -705,8 +717,8 @@ func readJobLogExcerptFrom(ctx context.Context, location *url.URL, from int64) (
 	// A framed zero-length full response independently confirms EOF.
 	out.confirmedEmpty = response.StatusCode == http.StatusOK && from == 0 &&
 		total == 0 && end == 0 && err == nil && !out.Truncated
-	out.TotalBytes = jobLogExactByteTotal(total, end, err == nil && !out.Truncated)
-	if err != nil || out.Truncated || total >= 0 && end < total {
+	out.TotalBytes = jobLogExactByteTotal(total, end, err == nil && !out.Truncated && !unframed)
+	if err != nil || out.Truncated || unframed || total >= 0 && end < total {
 		if end <= from {
 			return ActionsJobLog{}, providerError("provider_response_too_large", "A complete log line did not fit in the bounded excerpt read.", response.StatusCode, 0, false)
 		}
