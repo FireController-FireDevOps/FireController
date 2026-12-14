@@ -66,8 +66,11 @@ func rebuildInstalledV7ActiveQueue(ctx context.Context, tx *sql.Tx) error {
 
 const reviewSizeBackfillPage = 128
 
+// Keep the retained-history scratch work on the database volume. The fixed
+// names are absent from the supported catalog, and the cutover transaction
+// drops these tables before validating or publishing the rebuilt catalog.
 func backfillReviewSizeCompletion(ctx context.Context, conn *sql.Tx) error {
-	if _, err := conn.ExecContext(ctx, `CREATE TEMP TABLE fcd_review_size_edges (
+	if _, err := conn.ExecContext(ctx, `CREATE TABLE main.fcd_review_size_edges (
  project_id TEXT NOT NULL,pull INTEGER NOT NULL,revision INTEGER NOT NULL,owners INTEGER NOT NULL,runs INTEGER NOT NULL,
  PRIMARY KEY(project_id,pull,revision)
 ) WITHOUT ROWID`); err != nil {
@@ -81,7 +84,7 @@ func backfillReviewSizeCompletion(ctx context.Context, conn *sql.Tx) error {
 	if err := consumeReviewSizeBackfillEdges(ctx, conn); err != nil {
 		return err
 	}
-	_, err := conn.ExecContext(ctx, `DROP TABLE temp.fcd_review_size_edges`)
+	_, err := conn.ExecContext(ctx, `DROP TABLE main.fcd_review_size_edges`)
 	return err
 }
 
@@ -105,7 +108,7 @@ func stageReviewSizeBackfillEdges(ctx context.Context, conn *sql.Tx, runs bool) 
 		eligible           sql.NullBool
 	}
 	var tail member
-	advance := `INSERT INTO temp.fcd_review_size_edges VALUES(?,?,?,?,?)
+	advance := `INSERT INTO main.fcd_review_size_edges VALUES(?,?,?,?,?)
  ON CONFLICT(project_id,pull,revision) DO UPDATE SET owners=owners+excluded.owners,runs=runs+excluded.runs`
 	for {
 		where := ""
@@ -173,7 +176,7 @@ func consumeReviewSizeBackfillEdges(ctx context.Context, conn *sql.Tx) error {
 		return err
 	}
 	for {
-		rows, err := conn.QueryContext(ctx, `SELECT project_id,pull,revision,owners,runs FROM temp.fcd_review_size_edges
+		rows, err := conn.QueryContext(ctx, `SELECT project_id,pull,revision,owners,runs FROM main.fcd_review_size_edges
  WHERE (project_id,pull,revision)>(?,?,?) ORDER BY project_id,pull,revision LIMIT ?`,
 			tail.project, tail.pull, tail.revision, reviewSizeBackfillPage)
 		if err != nil {
@@ -229,13 +232,13 @@ func consumeReviewSizeBackfillEdges(ctx context.Context, conn *sql.Tx) error {
 
 func backfillReviewTopology(ctx context.Context, conn *sql.Tx) error {
 	for _, statement := range []string{
-		`CREATE TEMP TABLE fcd_topology_points(
+		`CREATE TABLE main.fcd_topology_points(
  project TEXT NOT NULL, pull INTEGER NOT NULL CHECK(typeof(pull)='integer' AND pull BETWEEN 1 AND 2147483647),
  revision INTEGER NOT NULL CHECK(typeof(revision)='integer' AND revision>=1),
  floor INTEGER NOT NULL CHECK(typeof(floor)='integer' AND floor>=1),
  PRIMARY KEY(project,pull,revision)
 ) WITHOUT ROWID`,
-		`CREATE TEMP TABLE fcd_topology_edges(
+		`CREATE TABLE main.fcd_topology_edges(
  project TEXT NOT NULL, kind TEXT NOT NULL, repo INTEGER NOT NULL, ref TEXT NOT NULL, revision INTEGER NOT NULL, claims INTEGER NOT NULL, sum_open INTEGER NOT NULL,
  PRIMARY KEY(project,kind,repo,ref,revision)
 ) WITHOUT ROWID`,
@@ -249,7 +252,7 @@ func backfillReviewTopology(ctx context.Context, conn *sql.Tx) error {
 		// The canonical history and existing floors were checked before this
 		// migration. The SELECT's table names and boundary expressions are fixed.
 		for _, boundary := range []string{"max(m.start_revision," + floor + ")", "m.end_revision"} {
-			if _, err := conn.ExecContext(ctx, `INSERT INTO temp.fcd_topology_points
+			if _, err := conn.ExecContext(ctx, `INSERT INTO main.fcd_topology_points
  SELECT m.project_id,m.number,`+boundary+`,`+floor+`
  FROM `+table+` m WHERE (m.end_revision IS NULL OR m.end_revision>`+floor+`) AND `+boundary+` IS NOT NULL
  ON CONFLICT(project,pull,revision) DO NOTHING`); err != nil {
@@ -258,7 +261,7 @@ func backfillReviewTopology(ctx context.Context, conn *sql.Tx) error {
 		}
 	}
 	if _, err := conn.ExecContext(ctx, reviewTopologySelectionBoundariesSQL+`
- INSERT INTO temp.fcd_topology_points
+ INSERT INTO main.fcd_topology_points
  SELECT b.project_id,b.number,b.revision,w.floor
  FROM selection_boundaries b JOIN windows w USING(project_id) WHERE b.revision>=w.floor
  ON CONFLICT(project,pull,revision) DO NOTHING`); err != nil {
@@ -271,7 +274,7 @@ func backfillReviewTopology(ctx context.Context, conn *sql.Tx) error {
 		return err
 	}
 	for _, name := range []string{"fcd_topology_edges", "fcd_topology_points"} {
-		if _, err := conn.ExecContext(ctx, "DROP TABLE temp."+name); err != nil {
+		if _, err := conn.ExecContext(ctx, "DROP TABLE main."+name); err != nil {
 			return err
 		}
 	}
@@ -285,7 +288,7 @@ func stageReviewTopologyBackfill(ctx context.Context, conn *sql.Tx) error {
 	}
 	var tail point
 	for {
-		page, err := readReviewTopologyPage(ctx, conn, `SELECT project,pull,revision,floor FROM temp.fcd_topology_points
+		page, err := readReviewTopologyPage(ctx, conn, `SELECT project,pull,revision,floor FROM main.fcd_topology_points
  WHERE (project,pull,revision)>(?,?,?) ORDER BY project,pull,revision LIMIT ?`, func(p *point) []any {
 			return []any{&p.project, &p.pull, &p.revision, &p.floor}
 		}, tail.project, tail.pull, tail.revision)
@@ -303,7 +306,7 @@ func stageReviewTopologyBackfill(ctx context.Context, conn *sql.Tx) error {
 					return err
 				}
 				if err := readReviewTopologyAuthority(ctx, conn, p.project, p.pull, change.revision, selected, func(key reviewTopologyKey, num int64) error {
-					_, err := conn.ExecContext(ctx, `INSERT INTO temp.fcd_topology_edges VALUES(?,?,?,?,?,?,?)
+					_, err := conn.ExecContext(ctx, `INSERT INTO main.fcd_topology_edges VALUES(?,?,?,?,?,?,?)
  ON CONFLICT(project,kind,repo,ref,revision) DO UPDATE SET claims=claims+excluded.claims,sum_open=sum_open+excluded.sum_open`,
 						p.project, key.kind, key.repo, key.ref, p.revision, change.sign, change.sign*num)
 					return err
@@ -333,7 +336,7 @@ func publishReviewTopologyBackfill(ctx context.Context, conn *sql.Tx) error {
 		return err
 	}
 	for {
-		page, err := readReviewTopologyPage(ctx, conn, `SELECT project,kind,repo,ref,revision,claims,sum_open FROM temp.fcd_topology_edges
+		page, err := readReviewTopologyPage(ctx, conn, `SELECT project,kind,repo,ref,revision,claims,sum_open FROM main.fcd_topology_edges
  WHERE (project,kind,repo,ref,revision)>(?,?,?,?,?) ORDER BY project,kind,repo,ref,revision LIMIT ?`, func(b *boundary) []any {
 			return []any{&b.project, &b.key.kind, &b.key.repo, &b.key.ref, &b.rev, &b.delta.claims, &b.delta.sum}
 		}, tail.project, tail.key.kind, tail.key.repo, tail.key.ref, tail.rev)
@@ -422,23 +425,28 @@ func ProveInstalledV7RetirementOwners(ctx context.Context, tx *sql.Tx) error {
 		return err
 	}
 	rows, err := tx.QueryContext(ctx, `WITH delivery_receipts AS MATERIALIZED (
-		SELECT project_id,principal_id,json_extract(response_json,'$.id') AS snapshot,
+		SELECT project_id,principal_id,operation,json_extract(response_json,'$.id') AS snapshot,
 			json_extract(response_json,'$.revision') AS revision
-		FROM receipts WHERE target='workspace' AND operation='reviews.queue.edit'
-			AND json_valid(response_json) AND json_extract(response_json,'$.outcome')='queue_edited'
+		FROM receipts WHERE target='workspace' AND json_valid(response_json)
+			AND (operation='reviews.queue.edit' AND json_extract(response_json,'$.outcome')='queue_edited'
+				OR operation='reviews.observe' AND json_extract(response_json,'$.outcome')='observed')
 	)
 	SELECT v.project_id,v.number,v.version_revision,v.reason,s.repository_id,s.source,s.payload_sha256,
-		EXISTS(SELECT 1 FROM delivery_receipts d WHERE
-			(d.project_id,d.principal_id,d.snapshot,d.revision)=(s.project_id,e.actor_id,s.snapshot_id,s.revision)),
+		COALESCE((SELECT d.operation FROM delivery_receipts d WHERE
+			(d.project_id,d.principal_id,d.snapshot,d.revision)=(s.project_id,e.actor_id,s.snapshot_id,s.revision) LIMIT 1),''),
+		(SELECT m.version_revision FROM review_retired_memberships m
+			WHERE (m.project_id,m.number)=(v.project_id,v.number) AND m.start_revision<v.version_revision
+			AND (m.end_revision IS NULL OR m.end_revision>=v.version_revision)
+			ORDER BY m.start_revision DESC LIMIT 1),
 		COALESCE(prior.id,''),COALESCE(prior.queue_json,''),COALESCE(next.id,''),COALESCE(next.queue_json,'')
 	FROM review_retired_versions v JOIN review_snapshots s
 		ON (s.project_id,s.revision)=(v.project_id,v.version_revision)
 	LEFT JOIN events e ON (e.project_id,e.resource_id,e.revision,e.event_type)
 		=(s.project_id,s.snapshot_id,s.revision,'review.observed')
-		AND json_type(e.payload_json,'$.queue_edited')='true'
 	LEFT JOIN events configured ON configured.sequence=e.sequence-1
 		AND (configured.project_id,configured.resource_id,configured.actor_id,configured.event_type)
 		=(e.project_id,e.project_id,e.actor_id,'reviews.configured')
+		AND json_type(e.payload_json,'$.queue_edited')='true'
 	LEFT JOIN review_execution_config old_config
 		ON (old_config.project_id,old_config.revision)=(s.project_id,configured.revision-1)
 	LEFT JOIN review_execution_config new_config
@@ -453,13 +461,20 @@ func ProveInstalledV7RetirementOwners(ctx context.Context, tx *sql.Tx) error {
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var project, reason, source, digest, beforeID, before, afterID, after string
+		var project, reason, source, digest, deliveryReceipt, beforeID, before, afterID, after string
 		var number, revision, repository int64
-		var delivery bool
-		if err := rows.Scan(&project, &number, &revision, &reason, &repository, &source, &digest, &delivery, &beforeID, &before, &afterID, &after); err != nil {
+		var priorVersion sql.NullInt64
+		if err := rows.Scan(&project, &number, &revision, &reason, &repository, &source, &digest, &deliveryReceipt, &priorVersion, &beforeID, &before, &afterID, &after); err != nil {
 			return err
 		}
-		if !delivery && !provenInstalledV7ExecutionRetirement(number, revision, repository, reason, source, digest, beforeID, before, afterID, after) {
+		delivery := deliveryReceipt != ""
+		if deliveryReceipt == "reviews.observe" && priorVersion.Valid {
+			if err := tx.QueryRowContext(ctx, `SELECT delivery_owned FROM temp.v7_retirement_owners
+			 WHERE (project_id,number,version_revision)=(?,?,?)`, project, number, priorVersion.Int64).Scan(&delivery); err != nil {
+				return err
+			}
+		}
+		if deliveryReceipt == "" && !provenInstalledV7ExecutionRetirement(number, revision, repository, reason, source, digest, beforeID, before, afterID, after) {
 			return core.Fail("schema_unsupported", "A retained v7 review retirement has no provable Delivery or execution owner.", 500)
 		}
 		if _, err := tx.ExecContext(ctx, `INSERT INTO temp.v7_retirement_owners VALUES(?,?,?,?)`, project, number, revision, delivery); err != nil {

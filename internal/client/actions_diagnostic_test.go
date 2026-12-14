@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/benhook1013/FireController/internal/client"
 )
@@ -143,7 +144,10 @@ func TestActionsDiagnosticClientDoesNotRetryProviderOrGatewayRefusal(t *testing.
 					return
 				}
 				calls.Add(1)
-				write(w, status, map[string]any{"error": map[string]string{"code": "actions_diagnostic_unavailable", "message": "sensitive upstream raw detail"}})
+				write(w, status, map[string]any{
+					"request_id": "diagnostic-refusal-1",
+					"error":      map[string]string{"code": "actions_diagnostic_unavailable", "message": "sensitive upstream raw detail"},
+				})
 			}))
 			defer server.Close()
 			got, err := newClient(t, server).ActionsLiveness(t.Context(), client.ActionsDiagnosticOptions{})
@@ -151,6 +155,20 @@ func TestActionsDiagnosticClientDoesNotRetryProviderOrGatewayRefusal(t *testing.
 			if !errors.As(err, &failure) || failure.OutcomeUnknown || calls.Load() != 1 || !reflect.DeepEqual(got, client.ActionsDiagnostic{}) || strings.Contains(failure.Error(), "sensitive upstream") {
 				t.Fatal("refusal retried, leaked or became uncertain mutation", got, err, calls.Load())
 			}
+			if failure.Status != status || failure.Code != "actions_diagnostic_unavailable" || failure.RequestID != "diagnostic-refusal-1" {
+				t.Fatalf("expected a validated refusal envelope, got %+v", failure)
+			}
+			if status == http.StatusServiceUnavailable &&
+				(!strings.Contains(failure.Action, "explicitly request one new diagnostic") ||
+					!strings.Contains(failure.Action, "No automatic retry was attempted")) {
+				t.Fatalf("missing later explicit diagnostic guidance: %q", failure.Action)
+			}
 		})
+	}
+}
+
+func TestActionsDiagnosticCommandBudgetIncludesIdentity(t *testing.T) {
+	if got, want := client.ActionsDiagnosticCommandBudget(), client.ActionsDiagnosticBudget+10*time.Second; got != want {
+		t.Fatalf("diagnostic command budget = %v, want %v", got, want)
 	}
 }

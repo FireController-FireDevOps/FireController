@@ -87,7 +87,13 @@ func (g *GitHub) actionsHeadRuns(ctx context.Context, path, repository string, r
 			created, _ := actionsTime(raw.CreatedAt)
 			updated, _ := actionsTime(raw.UpdatedAt)
 			conclusion, _ := actionsState(raw.Status, raw.Conclusion)
-			rows = append(rows, ActionsHeadRun{ID: raw.ID, CheckSuiteID: raw.CheckSuiteID, WorkflowID: raw.WorkflowID, RunNumber: raw.RunNumber, RunAttempt: raw.RunAttempt, RepositoryID: raw.Repository.ID, Repository: raw.Repository.FullName, HeadSHA: raw.HeadSHA, HeadBranch: raw.HeadBranch, Event: raw.Event, Status: raw.Status, Conclusion: conclusion, CreatedAt: created, UpdatedAt: updated})
+			// A null or missing branch supplies no branch attribution. Keep
+			// named branches exact; never infer one from the selected head.
+			branch := ""
+			if raw.HeadBranch != nil {
+				branch = *raw.HeadBranch
+			}
+			rows = append(rows, ActionsHeadRun{ID: raw.ID, CheckSuiteID: raw.CheckSuiteID, WorkflowID: raw.WorkflowID, RunNumber: raw.RunNumber, RunAttempt: raw.RunAttempt, RepositoryID: raw.Repository.ID, Repository: raw.Repository.FullName, HeadSHA: raw.HeadSHA, HeadBranch: branch, Event: raw.Event, Status: raw.Status, Conclusion: conclusion, CreatedAt: created, UpdatedAt: updated})
 		}
 		next, more, err := nextPageWithQuery(headers.Values("Link"), g.baseURL, path, page, fixed)
 		if err != nil || more && (next != page+1 || len(envelope.Runs) == 0 || int64(len(rows)) >= total) {

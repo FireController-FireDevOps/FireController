@@ -1015,11 +1015,15 @@ func TestReviewRunPageReadsCanonicalSourceWithoutChangingLegacyDetail(t *testing
 	f := newReviewClientFixture(t)
 	snapshot := f.importSnapshot(t, func(req *domain.ObservationRequest) {
 		run := &req.Queue[0].Runs[0]
+		run.Findings[0].Detail = strings.Repeat("x", 16<<10)
 		second := run.Findings[0]
 		second.SourceFindingID = "finding-2"
 		second.Title = "Second finding"
+		second.Detail += "x"
+		second.Disposition = "deferred"
+		second.FixSHA, second.ProofNote, second.ResolvedAt = "", "", ""
 		run.Findings = append(run.Findings, second)
-		run.Found, run.Accepted = 2, 2
+		run.Found, run.Accepted = 2, 1
 	})
 	rs, err := f.client.ReviewRuns(t.Context(), 1, client.ReviewRunOptions{})
 	if err != nil || len(rs.Items) != 1 {
@@ -1027,15 +1031,38 @@ func TestReviewRunPageReadsCanonicalSourceWithoutChangingLegacyDetail(t *testing
 	}
 	id := rs.Items[0].ID
 	first, err := f.client.ReviewRunPage(t.Context(), id, "", client.PageOptions{Limit: 1})
-	if err != nil || first.SnapshotID != snapshot || len(first.Findings) != 1 || first.Cursor == "" {
+	if err != nil || first.SnapshotID != snapshot || len(first.Findings) != 1 || first.Cursor == "" || first.Findings[0].Detail != strings.Repeat("x", 16<<10) {
 		t.Fatal(first, err)
 	}
 	second, err := f.client.ReviewRunPage(t.Context(), id, snapshot, client.PageOptions{Limit: 1, Cursor: first.Cursor})
-	if err != nil || second.Cursor != "" || len(second.Findings) != 1 {
+	if err != nil || second.Cursor != "" || len(second.Findings) != 1 || second.Findings[0].Detail != strings.Repeat("x", (16<<10)+1) || second.Findings[0].Disposition != "deferred" {
 		t.Fatal(second, err)
 	}
 	full, err := f.client.ReviewRun(t.Context(), id, snapshot)
 	if err != nil || !reflect.DeepEqual(full.Findings, append(first.Findings, second.Findings...)) || full.Cursor != "" {
 		t.Fatal(full, err)
+	}
+	for _, tc := range []struct {
+		name   string
+		mutate func(*client.ReviewFinding)
+	}{
+		{"unknown disposition", func(f *client.ReviewFinding) { f.Disposition = "made-up" }},
+		{"deferred with fix evidence", func(f *client.ReviewFinding) { f.FixSHA = strings.Repeat("c", 40) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			malformed := second
+			malformed.Findings = append([]client.ReviewFinding(nil), second.Findings...)
+			tc.mutate(&malformed.Findings[0])
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/api/v1/instance" {
+					handshake(w)
+					return
+				}
+				write(w, http.StatusOK, malformed)
+			}))
+			defer server.Close()
+			_, err := newClient(t, server).ReviewRunPage(t.Context(), id, snapshot, client.PageOptions{Limit: 1, Cursor: first.Cursor})
+			checkError(t, err, "invalid_response")
+		})
 	}
 }

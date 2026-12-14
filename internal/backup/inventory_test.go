@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http/httptest"
 	"os"
@@ -17,6 +18,7 @@ import (
 	"time"
 
 	"github.com/benhook1013/FireController/internal/core"
+	"github.com/benhook1013/FireController/internal/historycollect"
 	"github.com/benhook1013/FireController/internal/inbox"
 	"github.com/benhook1013/FireController/internal/jobs"
 	"github.com/benhook1013/FireController/internal/presentation"
@@ -27,6 +29,26 @@ import (
 	"github.com/benhook1013/FireController/internal/reviewruntime"
 	"github.com/benhook1013/FireController/internal/server"
 )
+
+func TestInstalledV7DestinationRefusesInactiveRecovery(t *testing.T) {
+	f := newRestoreFixture(t)
+	bundle := restoreBundle(t, f)
+	destination := filepath.Join(t.TempDir(), "inactive")
+	if _, err := Restore(t.Context(), bundle.Path, destination); err != nil {
+		t.Fatal(err)
+	}
+	db, err := openSnapshot(t.Context(), filepath.Join(destination, "firecontroller.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	tx, err := db.BeginTx(t.Context(), &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	backupCode(t, ValidateInstalledV7Destination(t.Context(), tx), "restore_inactive")
+}
 
 func resealBundle(t *testing.T, path string, edit func(*Manifest)) {
 	t.Helper()
@@ -1849,7 +1871,7 @@ type triggerInventoryReader struct {
 }
 
 func (db *triggerInventoryReader) QueryContext(ctx context.Context, sql string, args ...any) (*sql.Rows, error) {
-	if strings.Contains(sql, "FROM sqlite_schema WHERE type='trigger' LIMIT ") {
+	if strings.Contains(sql, "FROM sqlite_schema WHERE type='trigger'") {
 		db.called = true
 		db.cancel()
 		return nil, ctx.Err()
@@ -1998,4 +2020,104 @@ func TestJobsWorkerStatusIndexSignedCurrentLayout(t *testing.T) {
 		backupCode(t, err, "backup_invalid")
 	}
 
+}
+
+func TestInstalledV7DestinationValidatesRetainedReviewProjections(t *testing.T) {
+	f := externalHostedInventoryFixture(t)
+	ctx := t.Context()
+	for _, tc := range []struct {
+		name, update string
+	}{
+		{"canonical", ""},
+		{"wrong retained total", "UPDATE review_current_totals SET run_count=run_count+1 WHERE project_id=? AND pull_number=7"},
+		{"malformed Hosted cutoff", "UPDATE review_hosted_discovery_state SET cutoff_at='not-a-date' WHERE project_id=? AND pull_number=7"},
+		{"missing current run order", "DELETE FROM review_current_run_order WHERE project_id=? AND pull_number=7 AND channel='hosted'"},
+		{"dangling enrolled nonworker front", "INSERT INTO review_nonworker_run_front VALUES(?,7,'synthetic-missing-run',1,0,0,0,0)"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tx, err := f.store.DB().BeginTx(ctx, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer tx.Rollback()
+			if tc.name == "dangling enrolled nonworker front" {
+				if _, err := tx.ExecContext(ctx, "INSERT INTO review_nonworker_front_pulls VALUES(?,7,1) ON CONFLICT(project_id,pull_number) DO UPDATE SET indexed=1", f.project); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.update != "" {
+				result, err := tx.ExecContext(ctx, tc.update, f.project)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if n, err := result.RowsAffected(); err != nil || n != 1 {
+					t.Fatal("expected one synthetic row changed", n, err)
+				}
+			}
+			err = validateInstalledRetainedReviewProjections(ctx, tx, true)
+			if tc.update != "" {
+				backupCode(t, err, "backup_invalid")
+			} else if err != nil {
+				t.Fatal("canonical retained data rejected", err)
+			}
+		})
+	}
+}
+
+func TestSnapshotRecoveryHeadroomPreservesReadFailure(t *testing.T) {
+	f := newRestoreFixture(t)
+	ctx := t.Context()
+	if _, err := f.store.DB().ExecContext(ctx, recoveryHistoryDDL+"; INSERT INTO metadata(key,value) VALUES ('schema:recovery_history','1')"); err != nil {
+		t.Fatal(err)
+	}
+	if err := validateSnapshotRecoveryHeadroom(ctx, f.store.DB()); err != nil {
+		t.Fatalf("ordinary synthetic recovery history rejected: %v", err)
+	}
+	expired, stop := context.WithDeadline(ctx, time.Now().Add(-time.Second))
+	defer stop()
+	for _, query := range []string{"max(sequence)", "count(*) FROM restore_history"} {
+		t.Run(query, func(t *testing.T) {
+			err := validateSnapshotRecoveryHeadroom(ctx, interruptInstalledRecoveryRead{f.store.DB(), expired, query})
+			backupCode(t, err, "backup_unavailable")
+			if !errors.Is(err, context.DeadlineExceeded) || ctx.Err() != nil {
+				t.Fatalf("operational read cause lost: %v", err)
+			}
+		})
+	}
+}
+
+func TestInstalledV7DestinationRejectsDamagedRetainedDataBeforeCommit(t *testing.T) {
+	f := newRestoreFixture(t, projectmap.EnsureSchema, historycollect.EnsureSchema)
+	ctx := t.Context()
+	for _, tc := range []struct {
+		name, mutation string
+	}{
+		{"canonical", ""},
+		{"current summary", "UPDATE review_current_totals SET run_count=run_count+1 WHERE project_id=? AND pull_number=1"},
+		{"fixed count", "UPDATE review_finding_versions SET fix_sha='',proof_note='',resolved_at='' WHERE project_id=? AND fix_sha<>'' AND pull_number=1"},
+		{"queue membership reference", "UPDATE review_execution_config SET body_json=json_set(body_json,'$.queue',printf('%064d',0)) WHERE project_id=?"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tx, err := f.store.DB().BeginTx(ctx, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer tx.Rollback()
+			if tc.mutation != "" {
+				result, err := tx.ExecContext(ctx, tc.mutation, f.project)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if rows, err := result.RowsAffected(); err != nil || rows != 1 {
+					t.Fatal("expected one synthetic row changed", rows, err)
+				}
+			}
+			err = ValidateInstalledV7Destination(ctx, tx)
+			if tc.mutation != "" {
+				backupCode(t, err, "backup_invalid")
+			} else if err != nil {
+				t.Fatalf("canonical destination rejected: %v", err)
+			}
+		})
+	}
 }

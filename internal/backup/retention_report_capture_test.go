@@ -13,3 +13,10 @@ func TestRetainedCaptureAndInternalsReportVocabulary(t *testing.T) {
 		}
 	}
 }
+
+func TestRetentionReportAcceptsInstalledV7CaptureFailureAndQueueCounter(t *testing.T) {
+	const report = `{"started_at":"2026-12-14T09:30:00Z","finished_at":"2026-12-14T09:30:01Z","dry_run":false,"deleted":{"review_queue_versions":3},"error":"hosted_captures_failed"}`
+	if !validRetentionReport(report) {
+		t.Fatal("the installed v7 pass report must be retained after cutover")
+	}
+}

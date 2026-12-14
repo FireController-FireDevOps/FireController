@@ -68,7 +68,16 @@ func ReadRecoveryStatus(ctx context.Context, store *core.Store) (RecoveryStatus,
 func readRecoveryStatus(ctx context.Context, db sqlReader) (RecoveryStatus, error) {
 	var status RecoveryStatus
 	var signing string
-	if db.QueryRowContext(ctx, `SELECT value FROM metadata WHERE key='instance_id'`).Scan(&status.InstanceID) != nil || !instanceID.MatchString(status.InstanceID) || db.QueryRowContext(ctx, `SELECT value FROM metadata WHERE key='signing_key'`).Scan(&signing) != nil || !digest.MatchString(signing) {
+	if err := db.QueryRowContext(ctx, `SELECT value FROM metadata WHERE key='instance_id'`).Scan(&status.InstanceID); err != nil {
+		return RecoveryStatus{}, classifySchemaInventoryRead(ctx, err)
+	}
+	if !instanceID.MatchString(status.InstanceID) {
+		return RecoveryStatus{}, invalid()
+	}
+	if err := db.QueryRowContext(ctx, `SELECT value FROM metadata WHERE key='signing_key'`).Scan(&signing); err != nil {
+		return RecoveryStatus{}, classifySchemaInventoryRead(ctx, err)
+	}
+	if !digest.MatchString(signing) {
 		return RecoveryStatus{}, invalid()
 	}
 	fields, err := readRestoreFields(ctx, db)
@@ -76,8 +85,8 @@ func readRecoveryStatus(ctx context.Context, db sqlReader) (RecoveryStatus, erro
 		return RecoveryStatus{}, err
 	}
 	var actual int64
-	if db.QueryRowContext(ctx, `SELECT coalesce(max(sequence),0) FROM events`).Scan(&actual) != nil {
-		return RecoveryStatus{}, invalid()
+	if err := db.QueryRowContext(ctx, `SELECT coalesce(max(sequence),0) FROM events`).Scan(&actual); err != nil {
+		return RecoveryStatus{}, classifySchemaInventoryRead(ctx, err)
 	}
 	status, sequence, err := recoveryStatusFields(ctx, db, status.InstanceID, fields, actual)
 	if err != nil {
@@ -113,7 +122,13 @@ func recoveryStatusFields(ctx context.Context, db sqlReader, identity string, fi
 	switch status.State {
 	case "inactive":
 		var active int64
-		if len(fields) != 6 || actual != sequence || db.QueryRowContext(ctx, `SELECT count(*) FROM credentials WHERE revoked<>1`).Scan(&active) != nil || active != 0 {
+		if len(fields) != 6 || actual != sequence {
+			return RecoveryStatus{}, 0, invalid()
+		}
+		if err := db.QueryRowContext(ctx, `SELECT count(*) FROM credentials WHERE revoked<>1`).Scan(&active); err != nil {
+			return RecoveryStatus{}, 0, classifySchemaInventoryRead(ctx, err)
+		}
+		if active != 0 {
 			return RecoveryStatus{}, 0, invalid()
 		}
 	case "coordination_active":
@@ -122,7 +137,13 @@ func recoveryStatusFields(ctx context.Context, db sqlReader, identity string, fi
 		_, atOK := canonicalTime(status.ActivatedAt)
 		var principal, hash string
 		var admin, revoked int
-		if !activationCredentialID.MatchString(status.CredentialID) || !atOK || db.QueryRowContext(ctx, `SELECT principal_id,token_sha256,is_admin,revoked FROM credentials WHERE id=?`, status.CredentialID).Scan(&principal, &hash, &admin, &revoked) != nil || !activationPrincipalID.MatchString(principal) || !digest.MatchString(hash) || admin != 1 || revoked < 0 || revoked > 1 {
+		if !activationCredentialID.MatchString(status.CredentialID) || !atOK {
+			return RecoveryStatus{}, 0, invalid()
+		}
+		if err := db.QueryRowContext(ctx, `SELECT principal_id,token_sha256,is_admin,revoked FROM credentials WHERE id=?`, status.CredentialID).Scan(&principal, &hash, &admin, &revoked); err != nil {
+			return RecoveryStatus{}, 0, classifySchemaInventoryRead(ctx, err)
+		}
+		if !activationPrincipalID.MatchString(principal) || !digest.MatchString(hash) || admin != 1 || revoked < 0 || revoked > 1 {
 			return RecoveryStatus{}, 0, invalid()
 		}
 		switch fields["restore:provider_state"] {

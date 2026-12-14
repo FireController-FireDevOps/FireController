@@ -23,23 +23,65 @@ type hostedOriginalCheckReader interface {
 	ObserveHostedActivity(context.Context, string, string, reviewprovider.HostedActivitySelector) (reviewprovider.HostedActivity, error)
 }
 
-func hostedOriginalCheck(ctx context.Context, reader HostedRecoveryReader, repository string, anchor reviewexec.Anchor, trigger reviewprovider.HostedTriggerRecovery, selector reviewprovider.HostedActivitySelector) reviewprovider.HostedActivity {
+type hostedOriginalCheckCommentReader interface {
+	IssueComments(context.Context, string, int64) ([]reviewprovider.IssueComment, error)
+}
+
+func hostedRecoveryRetryAfter(err error) int64 {
+	var failure *reviewprovider.Error
+	if errors.As(err, &failure) && failure != nil {
+		return max(0, failure.RetryAfterSeconds)
+	}
+	return 0
+}
+
+func hostedOriginalCheck(ctx context.Context, reader HostedRecoveryReader, repository string, anchor reviewexec.Anchor, trigger reviewprovider.HostedTriggerRecovery, selector reviewprovider.HostedActivitySelector) (reviewprovider.HostedActivity, int64) {
 	checks, ok := reader.(hostedOriginalCheckReader)
 	if !ok || selector.Mode != "check_run" || trigger.State != "adopted" || trigger.CommentID <= 0 || trigger.CreatedAt.IsZero() {
-		return reviewprovider.HostedActivity{}
+		return reviewprovider.HostedActivity{}, 0
 	}
 	selector.TriggerAt = trigger.CreatedAt
-	// Optional diagnostics must not occupy the ordinary recovery budget.
+	// Share one optional budget between the activity and its attribution read.
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 	got, err := checks.ObserveHostedActivity(ctx, repository, anchor.CandidateSHA, selector)
-	if err != nil || got.SourceID <= 0 || selector.CheckID != 0 && got.SourceID != selector.CheckID || got.StartedAt.Before(trigger.CreatedAt) || got.StartedAt.After(got.ObservedAt) || !selector.StartedBefore.IsZero() && !got.StartedAt.Before(selector.StartedBefore) || got.State != "active" && got.State != "idle" {
-		return reviewprovider.HostedActivity{}
+	if err != nil {
+		return reviewprovider.HostedActivity{}, hostedRecoveryRetryAfter(err)
+	}
+	if got.SourceID <= 0 || selector.CheckID != 0 && got.SourceID != selector.CheckID || got.StartedAt.Before(trigger.CreatedAt) || got.StartedAt.After(got.ObservedAt) || !selector.StartedBefore.IsZero() && !got.StartedAt.Before(selector.StartedBefore) || got.State != "active" && got.State != "idle" {
+		return reviewprovider.HostedActivity{}, 0
 	}
 	if got.State == "idle" && (got.CompletedAt.IsZero() || got.CompletedAt.Before(got.StartedAt) || got.CompletedAt.After(got.ObservedAt)) {
-		return reviewprovider.HostedActivity{}
+		return reviewprovider.HostedActivity{}, 0
 	}
-	return got
+	if selector.CheckID == 0 {
+		// A competing command may have been posted after the publication
+		// snapshot but before the candidate check. Do not bind a previously
+		// unbound source without a post-activity command window.
+		history, ok := reader.(hostedOriginalCheckCommentReader)
+		if !ok || ctx.Err() != nil {
+			return reviewprovider.HostedActivity{}, 0
+		}
+		comments, err := history.IssueComments(ctx, repository, anchor.PullNumber)
+		if err != nil {
+			return reviewprovider.HostedActivity{}, hostedRecoveryRetryAfter(err)
+		}
+		if ctx.Err() != nil {
+			return reviewprovider.HostedActivity{}, 0
+		}
+		var triggerPresent bool
+		for _, comment := range comments {
+			if comment.ID == trigger.CommentID && comment.CreatedAt.Equal(trigger.CreatedAt) {
+				triggerPresent = true
+				break
+			}
+		}
+		before := hostedOriginalCheckBefore(comments, trigger)
+		if !triggerPresent || !before.IsZero() && !got.StartedAt.Before(before) {
+			return reviewprovider.HostedActivity{}, 0
+		}
+	}
+	return got, 0
 }
 
 // Later explicit review commands bound attribution of an as-yet-unbound
@@ -65,10 +107,11 @@ func hostedOriginalCheckBefore(comments []reviewprovider.IssueComment, trigger r
 // RecoveredHosted reports one bounded recovery pass, not policy sufficiency or
 // finalization. Pending findings remain pending after execution completes.
 type RecoveredHosted struct {
-	State            string `json:"state"`
-	Reason           string `json:"reason"`
-	EvidenceID       string `json:"evidence_id,omitempty"`
-	TriggerCommentID int64  `json:"trigger_comment_id,omitempty"`
+	State             string `json:"state"`
+	Reason            string `json:"reason"`
+	EvidenceID        string `json:"evidence_id,omitempty"`
+	TriggerCommentID  int64  `json:"trigger_comment_id,omitempty"`
+	retryAfterSeconds int64
 }
 
 // RecoverHosted observes exactly one retained attempt through its original
@@ -261,7 +304,8 @@ func observeHostedAttempt(ctx context.Context, reader HostedRecoveryReader, capt
 			selector := selectors[0]
 			selector.CheckID = engine.HostedObserverOriginalCheckID(check)
 			selector.StartedBefore = hostedOriginalCheckBefore(snapshot.IssueComments, trigger)
-			activity := hostedOriginalCheck(ctx, reader, repository.FullName, anchor, trigger, selector)
+			activity, retryAfter := hostedOriginalCheck(ctx, reader, repository.FullName, anchor, trigger, selector)
+			result.retryAfterSeconds = retryAfter
 			engine.RecordHostedObserverCheckActivity(check, activity)
 		}
 		if err == nil && captured.rejectionState != "" {

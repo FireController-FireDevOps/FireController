@@ -40,14 +40,22 @@ func publishReviewAdjudication(ctx context.Context, tx *sql.Tx, scope core.Scope
 		}
 	}
 	var evidence ReviewEvidence
+	needEvidence := state.Finalized
 	for _, finding := range state.Findings {
-		if finding.RouteID != "" {
-			var err error
-			evidence, _, err = loadReviewAdjudication(ctx, tx, scope.ProjectID, state.EvidenceID)
+		needEvidence = needEvidence || finding.RouteID != ""
+	}
+	if needEvidence {
+		var err error
+		evidence, _, err = loadReviewAdjudication(ctx, tx, scope.ProjectID, state.EvidenceID)
+		if err != nil {
+			return err
+		}
+		if state.Finalized && usablePartialCapture(evidence.Capture) {
+			operation, err := readOperation(ctx, tx, scope.ProjectID, evidence.OperationID)
 			if err != nil {
 				return err
 			}
-			break
+			input.UsablePartial = usablePartialOperation(operation)
 		}
 	}
 	for _, finding := range state.Findings {
@@ -56,15 +64,16 @@ func publishReviewAdjudication(ctx context.Context, tx *sql.Tx, scope core.Scope
 			return err
 		}
 		input.Findings = append(input.Findings, reviews.NativeFindingUpdate{
-			Route:           route,
-			SourceFindingID: projectionFindingID(state.EvidenceID, finding.Finding),
-			Disposition:     finding.Disposition,
-			DecisionReason:  finding.Reason,
-			Actor:           finding.ActorID,
-			DecidedAt:       finding.DecidedAt,
-			FixSHA:          finding.FixSHA,
-			ProofNote:       finding.ProofNote,
-			ResolvedAt:      finding.FixedAt,
+			Route:            route,
+			OperationalProof: finding.OperationalProof,
+			SourceFindingID:  projectionFindingID(state.EvidenceID, finding.Finding),
+			Disposition:      finding.Disposition,
+			DecisionReason:   finding.Reason,
+			Actor:            finding.ActorID,
+			DecidedAt:        finding.DecidedAt,
+			FixSHA:           finding.FixSHA,
+			ProofNote:        finding.ProofNote,
+			ResolvedAt:       finding.FixedAt,
 		})
 	}
 	_, _, err := reviews.UpdateNativeAdjudication(ctx, tx, scope, input)
@@ -128,7 +137,7 @@ func receivingRouteResolved(route *reviews.FindingRoute) (bool, error) {
 		if route.Disposition == "accepted" {
 			return false, nil
 		}
-		if route.Disposition == "rejected" {
+		if route.Disposition == "rejected" || route.Disposition == "deferred" {
 			return true, nil
 		}
 		return false, adjudicationStorageError()

@@ -383,8 +383,8 @@ func roundOccupancyStages(ctx context.Context, tx *sql.Tx, c roundRecord, exclud
 	if err != nil {
 		return 0, 0, err
 	}
-	// Complete captures retain their slot until finalization for both legacy
-	// and cumulative grants; this does not change historical completion credit.
+	// Complete and usable partial captures retain their slot until finalization
+	// for both legacy and cumulative grants.
 	adjudication, err = roundUnfinalizedOccupancy(ctx, tx, c, excluding)
 	if err != nil {
 		return 0, 0, err
@@ -500,8 +500,9 @@ func readRoundGrant(ctx context.Context, q EvidenceQuery, project string, pull i
 	return c, nil
 }
 
-// completeRoundControl credits only a bound native completed capture with
-// finalized frozen source counts. Pending accepted fixes do not erase a round.
+// completeRoundControl credits a bound native capture with verified finalized
+// source counts. Finalized incomplete captures preserve findings but do not
+// earn new credit. Pending accepted fixes do not erase a round.
 // The caller already owns the evidence mutation; it must roll back on error.
 func completeRoundControl(ctx context.Context, tx *sql.Tx, project, operationID string) error {
 	var pull, epoch, grant int64
@@ -520,35 +521,15 @@ func completeRoundControl(ctx context.Context, tx *sql.Tx, project, operationID 
 	if operation.PullNumber != pull || operation.Channel != channel {
 		return roundUnavailable()
 	}
-	if operation.State != "completed" {
-		return nil
-	}
-	proof, err := deriveComparisonProof(ctx, tx, project, operationID)
-	if err != nil {
-		return err
-	}
-	if proof.evidence == "" {
-		return nil
-	}
-	evidence, state, err := loadReviewAdjudication(ctx, tx, project, proof.evidence)
-	if err != nil {
-		return err
-	}
-	if !state.Finalized || state.FrozenCounts == nil {
-		return nil
-	}
-	if evidence.OperationID != operationID || evidence.AttemptID != operation.AttemptID || !evidence.Capture.Review.Complete || evidence.Capture.Review.Outcome != "completed" {
-		return nil
-	}
-	credited, err := hasCreditedNativeHostedAlias(ctx, tx, project, pull, evidence.Capture.Hosted)
-	if err != nil || credited {
+	evidenceID, accepted, err := roundCompletionAuthority(ctx, tx, project, operationID, true)
+	if err != nil || evidenceID == "" {
 		return err
 	}
 	var oldEvidence string
 	var oldEpoch, oldAccepted int64
 	err = tx.QueryRowContext(ctx, `SELECT evidence_id,epoch,accepted FROM review_round_completions WHERE operation_id=?`, operationID).Scan(&oldEvidence, &oldEpoch, &oldAccepted)
 	if err == nil {
-		if oldEvidence != proof.evidence || oldEpoch != epoch || oldAccepted != state.FrozenCounts.Accepted {
+		if oldEvidence != evidenceID || oldEpoch != epoch || oldAccepted != accepted {
 			return roundUnavailable()
 		}
 		return nil
@@ -559,6 +540,16 @@ func completeRoundControl(ctx context.Context, tx *sql.Tx, project, operationID 
 	original, err := readRoundGrant(ctx, tx, project, pull, channel, grant, epoch)
 	if err != nil {
 		return err
+	}
+	if channel == "hosted" {
+		through, err := readInstalledV7HostedCreditBoundary(ctx, tx)
+		if err != nil {
+			return err
+		}
+		exempt, err := hostedRoundCompletionExempt(ctx, tx, project, pull, epoch, operationID, evidenceID, through)
+		if err != nil || exempt {
+			return err
+		}
 	}
 	used, err := roundCompletionCount(ctx, tx, project, pull, channel, epoch)
 	if err != nil {
@@ -578,7 +569,7 @@ func completeRoundControl(ctx context.Context, tx *sql.Tx, project, operationID 
 		return roundUnavailable()
 	}
 	at := stamp()
-	if _, err = tx.ExecContext(ctx, `INSERT INTO review_round_completions(operation_id,evidence_id,project_id,pull_number,channel,epoch,ordinal,accepted,completed_at) VALUES(?,?,?,?,?,?,?,?,?)`, operationID, proof.evidence, project, pull, channel, epoch, used+1, state.FrozenCounts.Accepted, at); err != nil {
+	if _, err = tx.ExecContext(ctx, `INSERT INTO review_round_completions(operation_id,evidence_id,project_id,pull_number,channel,epoch,ordinal,accepted,completed_at) VALUES(?,?,?,?,?,?,?,?,?)`, operationID, evidenceID, project, pull, channel, epoch, used+1, accepted, at); err != nil {
 		return err
 	}
 
@@ -588,7 +579,7 @@ func completeRoundControl(ctx context.Context, tx *sql.Tx, project, operationID 
 	if !c.cumulative && c.grantRevision != grant || c.Used != used || (!c.MaximumUnbounded && c.Used >= c.Maximum) || c.Used >= roundSafeInteger {
 		return roundUnavailable()
 	}
-	return writeRoundCompletionProgress(ctx, tx, &c, state.FrozenCounts.Accepted, at)
+	return writeRoundCompletionProgress(ctx, tx, &c, accepted, at)
 }
 
 func advanceRoundCounters(c *roundRecord, accepted int64) error {

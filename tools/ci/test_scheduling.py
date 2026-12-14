@@ -85,7 +85,7 @@ def inventory(text):
             assert timing.count("if: ${{ success() && needs.changes.outputs.race_packages == '' }}") == 2
         refs = re.findall(r'^\s+ref[ \t]*:.*$', block, re.M)
         assert len(refs) == block.count('uses: actions/checkout@')
-        assert all(r.strip() == 'ref: ${{ env.CHECKOUT_REF }}' for r in refs), 'Checkout must use the validated rerun override or default event revision'
+        assert all(r.strip() == 'ref: ${{ github.sha }}' for r in refs), 'Every checkout must use the same immutable event commit on all attempts'
         assert not key('max-parallel', r'\s+').search(block)
         assert not key('concurrency').search(block), f'job {job} must not join a shared lane'
         assert len(key('runs-on', '    ').findall(block)) == 1
