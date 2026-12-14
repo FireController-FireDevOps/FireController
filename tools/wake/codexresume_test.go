@@ -55,6 +55,7 @@ func TestLocalResumeOnlyUsesSelectedExistingChat(t *testing.T) {
 				a := sha1.Sum([]byte(req.Header.Get("Sec-WebSocket-Key") + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"))
 				_, _ = fmt.Fprintf(conn, "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: %s\r\n\r\n", base64.StdEncoding.EncodeToString(a[:]))
 				rpc := &appServerRPC{conn: conn, reader: reader}
+				var experimental, initialized bool
 				for {
 					raw, e := rpc.read()
 					if e != nil {
@@ -69,14 +70,26 @@ func TestLocalResumeOnlyUsesSelectedExistingChat(t *testing.T) {
 						return
 					}
 					if call.ID == nil {
+						initialized = initialized || call.Method == "initialized"
 						continue
 					}
 					seen = append(seen, call.Method)
+					if call.Method == "initialize" {
+						capabilities, _ := call.Params["capabilities"].(map[string]any)
+						experimental = len(capabilities) == 1 && capabilities["experimentalApi"] == true
+						if !experimental {
+							seen = append(seen, "missing-capability")
+						}
+					} else if !initialized {
+						seen = append(seen, "missing-initialized")
+					}
 					if (call.Method == "thread/resume" || call.Method == "thread/unsubscribe") && call.Params["threadId"] != tc.target {
 						seen = append(seen, "wrong-target")
 					}
-					if call.Method == "thread/resume" && call.Params["excludeTurns"] != true {
-						seen = append(seen, "received-history")
+					if call.Method == "thread/resume" && (!experimental || call.Params["excludeTurns"] != true) {
+						seen = append(seen, "resume-without-history-exclusion")
+						_ = rpc.write(map[string]any{"id": *call.ID, "error": map[string]any{"code": -32600, "message": "metadata-only resume requires experimental API"}})
+						continue
 					}
 					result := map[string]any{"data": []string{"loaded"}}
 					if rpc.write(map[string]any{"id": *call.ID, "result": result}) != nil {

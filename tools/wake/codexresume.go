@@ -129,7 +129,12 @@ func initializeAppServer(ctx context.Context, conn net.Conn) (*appServerRPC, err
 	if response.StatusCode != http.StatusSwitchingProtocols || response.Header.Get("Sec-WebSocket-Accept") != base64.StdEncoding.EncodeToString(accept[:]) {
 		return nil, fmt.Errorf("app-server upgrade: %s", response.Status)
 	}
-	if err := rpc.call("initialize", map[string]any{"clientInfo": map[string]any{"name": "fc-wake", "version": "1"}}, nil); err != nil {
+	// Older app-server versions gate thread/resume.excludeTurns on this
+	// opt-in. Keep resume metadata-only rather than falling back to history.
+	if err := rpc.call("initialize", map[string]any{
+		"clientInfo":   map[string]any{"name": "fc-wake", "version": "1"},
+		"capabilities": map[string]any{"experimentalApi": true},
+	}, nil); err != nil {
 		return nil, rpc.interrupted(err)
 	}
 	if err := rpc.write(map[string]any{"method": "initialized"}); err != nil {
