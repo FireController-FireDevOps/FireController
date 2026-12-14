@@ -10,7 +10,11 @@ permissions: {}
 
 jobs:
   rerun-ci:
-    if: github.event.changes.base != null
+    # Fork pull_request tokens cannot cancel or rerun Actions runs. Leave those
+    # automation off rather than switching to a privileged event. After a
+    # fork retarget, a maintainer can manually rerun that PR's CI, or the
+    # author can synchronize the branch to trigger ordinary CI.
+    if: github.event.changes.base != null && github.event.pull_request.head.repo.full_name == github.repository
     uses: ./.github/workflows/rerun-ci-on-base-change.yml
     permissions:
       actions: write

@@ -16,6 +16,8 @@ permissions: {}
 
 jobs:
   rerun:
+    # Reusable callers also need this guard: a fork token is read-only.
+    if: github.event.pull_request.head.repo.full_name == github.repository
     name: Rerun CI for the new base
     runs-on: ubuntu-latest
     timeout-minutes: 8
@@ -32,7 +34,7 @@ jobs:
           BASE_CHANGED: ${{ github.event.changes.base != null }}
           PULL: ${{ github.event.pull_request.number }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
           WORKFLOW: ${{ inputs.workflow }}
         run: |
           set -euo pipefail
@@ -43,22 +45,31 @@ jobs:
           # GitHub rebuilds refs/pull/N/merge after a retarget. Wait until its
           # merge commit sits on the new base, so the rerun tests that merge.
           ready=''
+          # Escape each ref path component; slash is part of a branch name.
+          base_path="$(jq -rn --arg ref "$BASE_REF" "\$ref | split(\"/\") | map(@uri) | join(\"/\")")"
           for _ in $(seq 1 36); do
             pr="$(gh api "repos/$GH_REPO/pulls/$PULL")"
             head="$(jq -r .head.sha <<<"$pr")"
-            base="$(jq -r .base.sha <<<"$pr")"
-            mergeable="$(jq -r '.mergeable // "unknown"' <<<"$pr")"
+            base_ref="$(jq -r .base.ref <<<"$pr")"
+            mergeable="$(jq -r 'if .mergeable == null then "unknown" else .mergeable end' <<<"$pr")"
             merge="$(jq -r '.merge_commit_sha // empty' <<<"$pr")"
-            if [ "$head" != "$HEAD_SHA" ] || [ "$base" != "$BASE_SHA" ]; then
-              echo "The pull request moved again (head $head, base $base); the newer event owns CI." >> "$GITHUB_STEP_SUMMARY"
+            if [ "$head" != "$HEAD_SHA" ] || [ "$base_ref" != "$BASE_REF" ]; then
+              echo "The pull request moved again (head $head, base branch $base_ref); the newer event owns CI." >> "$GITHUB_STEP_SUMMARY"
               exit 0
             fi
             if [ "$mergeable" = false ]; then
               echo "The pull request conflicts with its new base; CI runs again once the conflict is resolved and pushed." >> "$GITHUB_STEP_SUMMARY"
               exit 0
             fi
+            # A push to the same base branch does not produce another edit
+            # event. The PR payload may retain an older SHA. Query the live
+            # base ref separately and verify both merge parents.
             if [ "$mergeable" = true ] && [ -n "$merge" ] &&
-              gh api "repos/$GH_REPO/commits/$merge" --jq '.parents[].sha' | grep -qx "$BASE_SHA"; then
+              base="$(gh api "repos/$GH_REPO/git/ref/heads/$base_path" --jq .object.sha)" &&
+              [ -n "$base" ] &&
+              commit="$(gh api "repos/$GH_REPO/commits/$merge")" &&
+              jq -e --arg base "$base" --arg head "$HEAD_SHA" \
+                ".parents | length == 2 and .[0].sha == \$base and .[1].sha == \$head" <<<"$commit" >/dev/null; then
               ready=1
               break
             fi
@@ -68,9 +79,13 @@ jobs:
             echo "GitHub did not rebuild the merge commit within 3 minutes." >&2
             exit 1
           fi
-          run="$(gh api "repos/$GH_REPO/actions/workflows/$WORKFLOW/runs?event=pull_request&head_sha=$HEAD_SHA&per_page=1" --jq '.workflow_runs[0] // empty')"
+          # Head SHAs can be shared by multiple PRs. Do not rerun or cancel
+          # anything unless GitHub associates the run with this PR.
+          runs="$(gh api --paginate "repos/$GH_REPO/actions/workflows/$WORKFLOW/runs?event=pull_request&head_sha=$HEAD_SHA&per_page=100" --jq '.workflow_runs[]')"
+          run="$(jq -cs --argjson pull "$PULL" \
+            "map(select(any(.pull_requests[]?; .number == \$pull))) | first // empty" <<<"$runs")"
           if [ -z "$run" ]; then
-            echo "No $WORKFLOW run exists for head $HEAD_SHA yet; nothing to rerun." >> "$GITHUB_STEP_SUMMARY"
+            echo "No $WORKFLOW run exists for PR #$PULL at head $HEAD_SHA yet; nothing to rerun." >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
           id="$(jq -r .id <<<"$run")"
@@ -83,4 +98,6 @@ jobs:
             done
           fi
           gh api -X POST "repos/$GH_REPO/actions/runs/$id/rerun" >/dev/null
-          printf 'Reran %s run %s for head `%s` on new base `%s`.\n' "$WORKFLOW" "$id" "$HEAD_SHA" "$BASE_SHA" >> "$GITHUB_STEP_SUMMARY"
+          # Backticks are literal Markdown delimiters, not substitutions.
+          # shellcheck disable=SC2016
+          printf 'Reran %s run %s for head `%s` on new base `%s`.\n' "$WORKFLOW" "$id" "$HEAD_SHA" "$base" >> "$GITHUB_STEP_SUMMARY"
