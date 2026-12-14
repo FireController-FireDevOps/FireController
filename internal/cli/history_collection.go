@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -106,7 +107,7 @@ func parseHistory(operation string, args []string) (*historyInvocation, bool) {
 		h.limit = n
 	}
 	if v, present := values["--cursor"]; present {
-		if len(v) > 4096 || strings.ContainsAny(v, " \t\r\n") {
+		if len(v) > 4096 || strings.TrimSpace(v) != v || strings.ContainsAny(v, " \t\r\n") {
 			return nil, false
 		}
 		h.cursor = v
@@ -131,7 +132,7 @@ func parseHistory(operation string, args []string) (*historyInvocation, bool) {
 	if operation == "resume" || operation == "cancel" {
 		v := values["--expect-revision"]
 		n, err := strconv.ParseInt(v, 10, 64)
-		if err != nil || n < 1 || strconv.FormatInt(n, 10) != v {
+		if err != nil || n < 1 || n == math.MaxInt64 || strconv.FormatInt(n, 10) != v {
 			return nil, false
 		}
 		h.revision = n
