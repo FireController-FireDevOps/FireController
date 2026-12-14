@@ -12,11 +12,16 @@ import (
 
 type hostedOriginalCheckFixture struct {
 	HostedRecoveryReader
-	observe func(string, string, reviewprovider.HostedActivitySelector) (reviewprovider.HostedActivity, error)
+	comments func(string, int64) ([]reviewprovider.IssueComment, error)
+	observe  func(string, string, reviewprovider.HostedActivitySelector) (reviewprovider.HostedActivity, error)
 }
 
 func (f hostedOriginalCheckFixture) ObserveHostedActivity(_ context.Context, repo, head string, sel reviewprovider.HostedActivitySelector) (reviewprovider.HostedActivity, error) {
 	return f.observe(repo, head, sel)
+}
+
+func (f hostedOriginalCheckFixture) IssueComments(_ context.Context, repo string, pull int64) ([]reviewprovider.IssueComment, error) {
+	return f.comments(repo, pull)
 }
 
 func TestHostedOriginalCheckIsBoundAndDiagnosticOnly(t *testing.T) {
@@ -52,7 +57,7 @@ func TestHostedOriginalCheckIsBoundAndDiagnosticOnly(t *testing.T) {
 				}
 				return tc.activity, nil
 			}}
-			if got := hostedOriginalCheck(t.Context(), f, "owner/repo", anchor, trigger, selector); got.SourceID != tc.want {
+			if got, retryAfter := hostedOriginalCheck(t.Context(), f, "owner/repo", anchor, trigger, selector); got.SourceID != tc.want || retryAfter != 0 {
 				t.Fatalf("got %+v; want source %d", got, tc.want)
 			}
 		})
@@ -74,5 +79,48 @@ func TestHostedOriginalCheckLaterCommandsBoundAttribution(t *testing.T) {
 	comments = append(comments, reviewprovider.IssueComment{ID: 16, CreatedAt: at, Body: "@CodeRabbitAI full review"})
 	if got := hostedOriginalCheckBefore(comments, trigger); !got.Equal(at) {
 		t.Fatal(got)
+	}
+}
+
+func TestHostedOriginalCheckRevalidatesUnboundCommandWindow(t *testing.T) {
+	at := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	anchor := reviewexec.Anchor{CandidateSHA: "original", PullNumber: 42}
+	trigger := reviewprovider.HostedTriggerRecovery{State: "adopted", CommentID: 12, CreatedAt: at}
+	accepted := reviewprovider.IssueComment{ID: 12, CreatedAt: at, Body: "@coderabbitai full review"}
+	limited := &reviewprovider.Error{Code: "provider_rate_limited", RetryAfterSeconds: 3600}
+	for _, tc := range []struct {
+		name          string
+		comments      []reviewprovider.IssueComment
+		activityErr   error
+		commentsErr   error
+		source, retry int64
+	}{
+		{"valid original", []reviewprovider.IssueComment{accepted}, nil, nil, 10, 0},
+		{"late competing command", []reviewprovider.IssueComment{accepted, {ID: 13, CreatedAt: at.Add(time.Second), Body: "@coderabbitai review"}}, nil, nil, 0, 0},
+		{"same start competing command", []reviewprovider.IssueComment{accepted, {ID: 14, CreatedAt: at.Add(2 * time.Second), Body: "@coderabbitai full review"}}, nil, nil, 0, 0},
+		{"command after start", []reviewprovider.IssueComment{accepted, {ID: 15, CreatedAt: at.Add(3 * time.Second), Body: "@coderabbitai full review"}}, nil, nil, 10, 0},
+		{"missing original", nil, nil, nil, 0, 0},
+		{"rate-limited history", nil, nil, limited, 0, 3600},
+		{"rate-limited activity", nil, limited, nil, 0, 3600},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			readActivity := false
+			fixture := hostedOriginalCheckFixture{
+				observe: func(repo, head string, s reviewprovider.HostedActivitySelector) (reviewprovider.HostedActivity, error) {
+					readActivity = true
+					return reviewprovider.HostedActivity{SourceID: 10, State: "active", StartedAt: at.Add(2 * time.Second), ObservedAt: at.Add(10 * time.Second)}, tc.activityErr
+				},
+				comments: func(repo string, pull int64) ([]reviewprovider.IssueComment, error) {
+					if !readActivity || tc.activityErr != nil || repo != "owner/repo" || pull != 42 {
+						t.Fatal("fresh history must follow successful activity and use the same subject")
+					}
+					return tc.comments, tc.commentsErr
+				},
+			}
+			got, retryAfter := hostedOriginalCheck(t.Context(), fixture, "owner/repo", anchor, trigger, reviewprovider.HostedActivitySelector{Mode: "check_run"})
+			if got.SourceID != tc.source || retryAfter != tc.retry {
+				t.Fatalf("got source=%d retry=%d, want %d/%d", got.SourceID, retryAfter, tc.source, tc.retry)
+			}
+		})
 	}
 }
