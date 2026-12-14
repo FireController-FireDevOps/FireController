@@ -53,10 +53,16 @@ func (m *Monitor) branchAttemptWitnesses(reader BranchCIReader, subject, repo st
 	return func(run reviewprovider.ActionsHeadRun) ([]reviewprovider.CICheckRun, bool) {
 			m.mu.Lock()
 			defer m.mu.Unlock()
-			entry, found := m.branchWitnesses.values[key(run)]
-			if !found || time.Since(entry.recorded) >= branchWitnessTTL {
+			k := key(run)
+			now := time.Now()
+			entry, found := m.branchWitnesses.values[k]
+			if !found || now.Sub(entry.recorded) >= branchWitnessTTL {
 				return nil, false
 			}
+			// Acquisition makes progress across polls only while the fresh
+			// inventory supplies the exact same full witness key.
+			entry.recorded = now
+			m.branchWitnesses.values[k] = entry
 			return entry.checks, true
 		}, func(run reviewprovider.ActionsHeadRun, checks []reviewprovider.CICheckRun) {
 			if len(checks) > maxBranchWitnessJobs {

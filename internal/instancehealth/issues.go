@@ -449,7 +449,7 @@ func (h healthDelivery) where() string {
 	}
 }
 
-func remindFor(ctx context.Context, tx *sql.Tx, ops operators, now time.Time, startup bool, filter healthDelivery, isolated *[]error) error {
+func remindFor(ctx context.Context, tx *sql.Tx, ops operators, now time.Time, startup bool, filter healthDelivery, isolated *[]error, after string, next *string) error {
 	if len(ops.workers) == 0 {
 		return nil
 	}
@@ -471,8 +471,9 @@ func remindFor(ctx context.Context, tx *sql.Tx, ops operators, now time.Time, st
 		scope += ` AND (kind!='branch_ci_failed' OR subject IN (SELECT value FROM json_each(?)))`
 		args = append(args, watchedBranchHealthSubjects(watches))
 	}
-	args = append(args, maxReminders, cutoff)
-	rows, err := tx.QueryContext(ctx, `SELECT `+issueColumns+` FROM instance_health_issues WHERE state='open' AND `+scope+` AND (notified_at='' OR reminders<? AND max(notified_at,last_reminder_at)<=?) LIMIT 50`, args...)
+	const pageSize = 50
+	args = append(args, maxReminders, cutoff, after, pageSize)
+	rows, err := tx.QueryContext(ctx, `SELECT `+issueColumns+` FROM instance_health_issues WHERE state='open' AND `+scope+` AND (notified_at='' OR reminders<? AND max(notified_at,last_reminder_at)<=?) AND id>? ORDER BY id LIMIT ?`, args...)
 	if err != nil {
 		return err
 	}
@@ -491,6 +492,12 @@ func remindFor(ctx context.Context, tx *sql.Tx, ops operators, now time.Time, st
 	}
 	if err = rows.Close(); err != nil {
 		return err
+	}
+	// Advance over the whole selected page even if an issue's isolated send
+	// fails. A short page wraps for retries on the next scheduled pass.
+	*next = ""
+	if len(due) == pageSize {
+		*next = due[len(due)-1].ID
 	}
 	at := stamp(now)
 	for _, issue := range due {

@@ -714,6 +714,12 @@ func (f *rotatingBranchBindingFixture) BranchBindingCurrent(ctx context.Context,
 
 func TestWatchedBranchKeepsVerdictFromSupersededCapabilityOutOfStorage(t *testing.T) {
 	f := setup(t)
+	if err := inbox.EnsureRolesSchema(t.Context(), f.store); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.store.DB().Exec(`INSERT INTO project_roles VALUES(?,'contact',?,1,'test','2026-01-01T00:00:00Z')`, f.home, f.observer); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := f.store.DB().Exec(`INSERT INTO project_watched_branches VALUES(?, '["develop"]',1,'test','2026-01-01T00:00:00Z')`, f.home); err != nil {
 		t.Fatal(err)
 	}
@@ -749,6 +755,28 @@ func TestWatchedBranchKeepsVerdictFromSupersededCapabilityOutOfStorage(t *testin
 	check("open")
 	p.selected = "capability-b"
 	check("resolved")
+
+	wantNotices := 1
+	assertNotices := func(want int) {
+		t.Helper()
+		var got int
+		if err := f.store.DB().QueryRow(`SELECT COUNT(*) FROM inbox_messages
+ WHERE project_id=? AND recipient_worker_id=? AND body LIKE 'Branch develop is red%'`,
+			f.home, f.observer).Scan(&got); err != nil || got != want {
+			t.Fatalf("contact notice count=%d, want %d (%v)", got, want, err)
+		}
+	}
+	assertNotices(wantNotices)
+
+	// A newly red head would send a notice if accepted. The old capability
+	// must not publish it; the same observation on the live binding can.
+	p.head, p.red, p.workflowConclusion = strings.Repeat("b", 40), true, "failure"
+	p.selected = "capability-a"
+	check("resolved")
+	assertNotices(wantNotices)
+	p.selected = "capability-b"
+	check("open")
+	assertNotices(wantNotices + 1)
 }
 
 func TestWatchedBranchBindingReadErrorIsolatedByProject(t *testing.T) {

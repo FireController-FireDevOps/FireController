@@ -973,3 +973,58 @@ func TestReadActionsJobLogResumeAtUnrangedBoundaryEOF(t *testing.T) {
 		}
 	})
 }
+
+func TestReadActionsJobLogShortValidRangeDoesNotSkipFirstLine(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Range", "bytes 0-4/13")
+		w.WriteHeader(http.StatusPartialContent)
+		fmt.Fprint(w, "first")
+	}))
+	defer server.Close()
+	if got, err := readJobLogPage(t.Context(), mustURL(t, server.URL), 0); err == nil {
+		t.Fatalf("short storage range advanced past a fitting line: %+v", got)
+	}
+}
+
+func TestReadActionsJobLogTailProbeSizeSurvivesInterruptedUnknownLength(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Range") == "bytes=0-0" {
+			http.ServeContent(w, r, "job.log", time.Time{}, strings.NewReader("one\ntwo\n"))
+			return
+		}
+		fmt.Fprint(w, "one\npa")
+		w.(http.Flusher).Flush()
+		panic(http.ErrAbortHandler)
+	}))
+	defer server.Close()
+	got, err := readJobLogExcerpt(t.Context(), mustURL(t, server.URL))
+	if err != nil || got.TotalBytes != 8 || got.TotalLines != 1 || got.ResumeOffset != 4 {
+		t.Fatalf("lost validated probe size or whole-line progress: %+v, %v", got, err)
+	}
+}
+
+func TestReadActionsJobLogCloseDelimitedResumeDoesNotInventEOF(t *testing.T) {
+	for _, from := range []int64{4, 9, 10} {
+		t.Run(strconv.FormatInt(from, 10), func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				conn, wire, err := w.(http.Hijacker).Hijack()
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				defer conn.Close()
+				fmt.Fprint(wire, "HTTP/1.0 200 OK\r\nConnection: close\r\n\r\none\ntwo\n")
+				wire.Flush()
+			}))
+			defer server.Close()
+			got, err := readJobLogExcerptFrom(t.Context(), mustURL(t, server.URL), from)
+			if from == 4 {
+				if err != nil || got.TotalBytes != -1 || got.ResumeOffset != 8 || len(got.Tail) != 1 || got.Tail[0].Text != "two" {
+					t.Fatalf("unframed prefix lost progress or invented an exact EOF: %+v, %v", got, err)
+				}
+			} else if err == nil {
+				t.Fatalf("unframed prefix/boundary close invented an exact EOF: %+v", got)
+			}
+		})
+	}
+}
