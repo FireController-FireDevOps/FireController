@@ -70,3 +70,36 @@ func TestHostedAttemptDiagnosticDoesNotTreatLocalCancellationAsProviderStop(t *t
 		}
 	}
 }
+
+func TestHostedAttemptDiagnosticRetainsDetachedCooldown(t *testing.T) {
+	f, original, in, now := queuedCooldown(t)
+	read := func(a Attempt) hostedAttemptDiagnostic {
+		t.Helper()
+		r := httptest.NewRequest(http.MethodGet, "/api/v1/projects/"+attemptProject+"/reviews/pulls/2/hosted-attempt/"+a.ID, nil)
+		r.Header.Set("Authorization", "Bearer "+f.reader)
+		w := httptest.NewRecorder()
+		f.handler.ServeHTTP(w, r)
+		var got hostedAttemptDiagnostic
+		if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &got) != nil ||
+			got.AttemptID != a.ID || got.PullNumber != 2 || got.HeadSHA != in.Anchor.CandidateSHA ||
+			w.Header().Get("Cache-Control") != "no-store" {
+			t.Fatal(w.Code, w.Body.String())
+		}
+		return got
+	}
+	waiting := read(original)
+	if waiting.State != "not_observed" || waiting.CheckState != "" || waiting.CheckObservedAt != "" {
+		t.Fatal(waiting)
+	}
+	*now = in.Observation.RetryNotBefore.Add(time.Second)
+	next := f.start(t, attemptProject, Receipt{ID: original.OperationID})
+	if next.ID == original.ID || roundOperation(t, f, original.OperationID).AttemptID != next.ID {
+		t.Fatal(next)
+	}
+	if got := read(original); got != waiting {
+		t.Fatal("replacement changed old diagnostic", got)
+	}
+	if got := read(next); got.State != "not_observed" {
+		t.Fatal("replacement is a separate preparation", got)
+	}
+}
