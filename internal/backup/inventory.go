@@ -713,6 +713,13 @@ func ValidateInstalledV7Destination(ctx context.Context, tx *sql.Tx) error {
 			return installedSnapshotInventoryError(ctx, err)
 		}
 	}
+	if versions["review_adoption_obligations"] > 0 {
+		// Round adoption checks its references, not the canonical obligations.
+		// Use the same indexed, bounded-page verifier as snapshot inspection.
+		if err = adoptionholds.ValidateSnapshot(ctx, tx); err != nil {
+			return installedSnapshotInventoryError(ctx, err)
+		}
+	}
 	if versions["review_rounds"] > 0 {
 		if err = reviewexec.ValidateRoundSnapshot(ctx, tx); err != nil {
 			return installedSnapshotInventoryError(ctx, err)
