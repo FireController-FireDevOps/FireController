@@ -2111,10 +2111,7 @@ func validateSnapshotContentMode(ctx context.Context, dataDir string, m Manifest
 	}
 	if versions[inbox.AttentionDomain] != 0 {
 		if err := inbox.ValidateAttentionSnapshot(ctx, tx); err != nil {
-			if checkContext(ctx) != nil {
-				return unavailable()
-			}
-			return invalid()
+			return retainedReviewInventoryError(ctx, err)
 		}
 	}
 	if versions["project_map"] > 0 {
@@ -2384,7 +2381,7 @@ JOIN review_hosted_observations o ON o.attempt_id=r.attempt_id AND o.capture_sha
 LEFT JOIN review_execution_attempts a ON a.id=r.attempt_id
 LEFT JOIN review_execution_evidence e ON e.attempt_id=r.attempt_id
 WHERE NOT COALESCE(`+reviewexec.HostedCaptureReleaseValidSQL+`,0))`).Scan(&bad); err != nil {
-		return retainedReviewInventoryError(ctx)
+		return retainedReviewInventoryError(ctx, err)
 	}
 	if bad {
 		return invalid()
@@ -2407,14 +2404,14 @@ func validateHostedReplyWaits(ctx context.Context, db sqlReader) error {
 		FROM review_hosted_reply_waits w LEFT JOIN review_operations o ON o.id=w.operation_id
 		LEFT JOIN review_execution_attempts a ON a.id=w.attempt_id`)
 	if err != nil {
-		return retainedReviewInventoryError(ctx)
+		return retainedReviewInventoryError(ctx, err)
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var next, deadline, updated string
 		var valid bool
 		if err := rows.Scan(&next, &deadline, &updated, &valid); err != nil {
-			return retainedReviewInventoryError(ctx)
+			return retainedReviewInventoryError(ctx, err)
 		}
 		n, ne := time.Parse(time.RFC3339Nano, next)
 		d, de := time.Parse(time.RFC3339Nano, deadline)
@@ -2423,8 +2420,8 @@ func validateHostedReplyWaits(ctx context.Context, db sqlReader) error {
 			return invalid()
 		}
 	}
-	if rows.Err() != nil {
-		return retainedReviewInventoryError(ctx)
+	if err := rows.Err(); err != nil {
+		return retainedReviewInventoryError(ctx, err)
 	}
 	return nil
 }
@@ -2434,7 +2431,7 @@ func prunedHostedObservations(ctx context.Context, db sqlReader) error {
 	if err := db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM review_hosted_observation_prunes p
 LEFT JOIN review_execution_attempts a ON a.id=p.attempt_id
 WHERE NOT COALESCE(`+reviewexec.HostedObservationPruneValidSQL+`,0))`).Scan(&bad); err != nil {
-		return retainedReviewInventoryError(ctx)
+		return retainedReviewInventoryError(ctx, err)
 	}
 	if bad {
 		return invalid()
@@ -2449,7 +2446,7 @@ func releasedUnreadHosted(ctx context.Context, db sqlReader) error {
 	if err := db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM review_hosted_unread_releases r
 LEFT JOIN review_operations o ON o.id=r.operation_id
 WHERE NOT COALESCE(`+reviewexec.HostedUnreadReleaseValidSQL+`,0))`).Scan(&bad); err != nil {
-		return retainedReviewInventoryError(ctx)
+		return retainedReviewInventoryError(ctx, err)
 	}
 	if bad {
 		return invalid()
@@ -2490,7 +2487,7 @@ func releasedCLICaptures(ctx context.Context, db sqlReader) error {
 	if err := db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM review_cli_capture_releases r
 LEFT JOIN review_execution_attempts a ON a.id=r.attempt_id
 WHERE NOT COALESCE(`+reviewexec.CLICaptureReleaseValidSQL+`,0))`).Scan(&bad); err != nil {
-		return retainedReviewInventoryError(ctx)
+		return retainedReviewInventoryError(ctx, err)
 	}
 	if bad {
 		return invalid()
@@ -2503,13 +2500,10 @@ func releasedCLIReference(attempt, captureID, hash string, size int64) bool {
 	return attemptID.MatchString(attempt) && digest.MatchString(hash) && captureID == "review_capture_"+hash[:32] && size > 0 && size <= maxCLICaptureBytes
 }
 
-func retainedReviewInventoryError(ctx context.Context, readErrors ...error) error {
-	for _, err := range readErrors {
-		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-			return unavailable()
-		}
-	}
-	if checkContext(ctx) != nil {
+func retainedReviewInventoryError(ctx context.Context, err error) error {
+	if checkContext(ctx) != nil || inbox.IsSnapshotReadUnavailable(err) ||
+		errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) ||
+		errors.Is(err, sql.ErrTxDone) || errors.Is(err, driver.ErrBadConn) {
 		return unavailable()
 	}
 	return invalid()

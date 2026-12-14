@@ -6,7 +6,10 @@ import (
 	"errors"
 	"testing"
 
+	sqlite3 "modernc.org/sqlite/lib"
+
 	"github.com/benhook1013/FireController/internal/inbox"
+	"github.com/benhook1013/FireController/internal/reviewexec"
 )
 
 func TestRetainedHostedReplyAndPrunedSuffixInventory(t *testing.T) {
@@ -16,6 +19,9 @@ func TestRetainedHostedReplyAndPrunedSuffixInventory(t *testing.T) {
 	}
 	defer db.Close()
 	ctx := t.Context()
+	if err := reviewexec.ValidateRetainedReviewCatalog(ctx, db, nil); err != nil {
+		t.Fatalf("ordinary absent retained review domains: %v", err)
+	}
 	if err := inbox.ValidateAttentionCatalog(ctx, db, 0); err != nil {
 		t.Fatalf("absent optional Attention: %v", err)
 	}
@@ -84,4 +90,15 @@ func TestCaptureReleaseLookupDistinguishesMissingFromCanceled(t *testing.T) {
 		}
 		backupCode(t, retainedReviewInventoryError(t.Context(), err), "backup_unavailable")
 	}
+}
+
+func TestRetainedReviewInventoryOperationalReadFailure(t *testing.T) {
+	db, err := sql.Open("sqlite", ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	cause := coordinationReadFailure(sqlite3.SQLITE_IOERR_READ)
+	backupCode(t, validateHostedReplyWaits(t.Context(), schemaReadFailureFixture{db, cause}), "backup_unavailable")
+	backupCode(t, retainedReviewInventoryError(t.Context(), cause), "backup_unavailable")
 }

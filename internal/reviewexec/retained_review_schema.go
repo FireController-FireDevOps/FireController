@@ -47,6 +47,15 @@ func ValidateRetainedReviewCatalog(ctx context.Context, q interface {
 }, versions map[string]int) error {
 	for _, owner := range retainedReviewSchema {
 		if versions[owner.domain] == 0 {
+			for _, object := range owner.objects {
+				var present bool
+				if err := q.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name=? COLLATE NOCASE)", object.Name).Scan(&present); err != nil {
+					return err
+				}
+				if present {
+					return core.Fail("schema_invalid", "An unstamped "+owner.domain+" schema already has storage objects.", 500)
+				}
+			}
 			continue
 		}
 		if err := core.ValidateSchemaObjects(ctx, q, owner.domain, owner.objects, matchExecutionDDL); err != nil {
