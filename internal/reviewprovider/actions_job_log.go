@@ -62,10 +62,11 @@ type ActionsJobLog struct {
 	// as time allows. ResumeOffset is the first unscanned byte (-1 when every
 	// byte was scanned, or when Truncated and storage does not support continuing
 	// beyond the bound); page from it to read the rest.
-	ResumeOffset int64
-	ScannedBytes int64
-	excerptMarks []int64
-	scanFrom     int64 // start of the first whole line scanned
+	ResumeOffset   int64
+	ScannedBytes   int64
+	excerptMarks   []int64
+	scanFrom       int64 // start of the first whole line scanned
+	confirmedEmpty bool  // a validated unsatisfied range confirmed a zero-length log
 }
 
 var jobLogMarkers = [][]byte{[]byte("##[error]"), []byte("FAILURE:"), []byte("* What went wrong:"), []byte(" FAILED"), []byte("Error: "), []byte("error: ")}
@@ -79,8 +80,10 @@ func jobLogFailure(line []byte) bool {
 	return false
 }
 
-func jobLogText(line []byte) string {
-	line = bytes.TrimRight(line, "\r\n")
+func jobLogText(line []byte, complete bool) string {
+	if complete {
+		line = bytes.TrimRight(line, "\r\n")
+	}
 	text := strings.ToValidUTF8(string(line), "�")
 	if len(text) > JobLogLineBytes {
 		cut := JobLogLineBytes
@@ -89,7 +92,7 @@ func jobLogText(line []byte) string {
 		}
 		return text[:cut] + "…"
 	}
-	if len(line) > JobLogLineBytes {
+	if !complete || len(line) > JobLogLineBytes {
 		// Replacement can shrink a long run of malformed bytes. Keep
 		// marking the preview as shortened when the raw line was long.
 		return text + "…"
@@ -144,7 +147,7 @@ func scanJobLog(r io.Reader, base, offset int64, skipFirst, cutLast, stopAtNext 
 			out.TotalLines++
 			if offset >= 0 {
 				if start >= offset && out.NextOffset < 0 {
-					text := jobLogText(line)
+					text := jobLogText(line, size == int64(len(line)))
 					if pageBytes > 0 && pageBytes+len(text)+1 > JobLogPageBytes {
 						out.NextOffset = start
 						if stopAtNext {
@@ -158,7 +161,7 @@ func scanJobLog(r io.Reader, base, offset int64, skipFirst, cutLast, stopAtNext 
 					}
 				}
 			} else {
-				entry := ActionsJobLogLine{start, jobLogText(line)}
+				entry := ActionsJobLogLine{start, jobLogText(line, size == int64(len(line)))}
 				if failureLine {
 					out.Failures++
 				}
@@ -490,7 +493,7 @@ func readJobLogPage(ctx context.Context, location *url.URL, offset int64) (Actio
 func readJobLogExcerpt(ctx context.Context, location *url.URL) (ActionsJobLog, error) {
 	tailCtx, cancel := context.WithTimeout(ctx, jobLogTailLimit)
 	defer cancel()
-	response, start, rangeEnd, total, err := jobLogRange(tailCtx, location, "bytes=-"+strconv.Itoa(jobLogTailBytes))
+	response, start, rangeEnd, total, err := jobLogRange(tailCtx, location, "bytes=-"+strconv.Itoa(jobLogTailBytes+1))
 	if err != nil {
 		return readJobLogHeadAfterTailTimeout(ctx, tailCtx, location, err)
 	}
@@ -518,7 +521,7 @@ func readJobLogExcerpt(ctx context.Context, location *url.URL) (ActionsJobLog, e
 		// Storage ignored the suffix range; ask again for an absolute range
 		// covering the final bytes, based on the known or probed size.
 		response.Body.Close()
-		response, start, rangeEnd, total, err = jobLogRange(tailCtx, location, "bytes="+strconv.FormatInt(explicitTailSize-jobLogTailBytes, 10)+"-"+strconv.FormatInt(explicitTailSize-1, 10))
+		response, start, rangeEnd, total, err = jobLogRange(tailCtx, location, "bytes="+strconv.FormatInt(explicitTailSize-jobLogTailBytes-1, 10)+"-"+strconv.FormatInt(explicitTailSize-1, 10))
 		if err != nil {
 			return readJobLogHeadAfterTailTimeout(ctx, tailCtx, location, err)
 		}
@@ -532,10 +535,23 @@ func readJobLogExcerpt(ctx context.Context, location *url.URL) (ActionsJobLog, e
 			return ActionsJobLog{}, invalidResponse(false, response.StatusCode)
 		}
 	}
+	var body io.Reader = response.Body
 	if response.StatusCode == http.StatusOK {
 		start = 0
 	}
-	tail, tailEnd, err := scanJobLog(response.Body, start, -1, start > 0, response.StatusCode == http.StatusPartialContent && rangeEnd < total, false)
+	skipFirst := start > 0
+	if skipFirst && rangeEnd-start > jobLogTailBytes {
+		// Reserve the extra byte solely for detecting the first complete
+		// line. A narrower response offers no such boundary evidence.
+		reader := bufio.NewReader(body)
+		previous, readErr := reader.ReadByte()
+		if readErr != nil {
+			response.Body.Close()
+			return readJobLogHeadAfterTailTimeout(ctx, tailCtx, location, providerTransportError(tailCtx, readErr, false))
+		}
+		body, start, skipFirst = reader, start+1, previous != '\n'
+	}
+	tail, tailEnd, err := scanJobLog(body, start, -1, skipFirst, response.StatusCode == http.StatusPartialContent && rangeEnd < total, false)
 	response.Body.Close()
 	if err != nil && tail.ScannedBytes == 0 {
 		return readJobLogHeadAfterTailTimeout(ctx, tailCtx, location, providerTransportError(tailCtx, err, false))
@@ -608,7 +624,7 @@ func readJobLogExcerpt(ctx context.Context, location *url.URL) (ActionsJobLog, e
 // time. The ordinary resume scanner still enforces the original byte cap.
 func readJobLogHeadAfterTailTimeout(ctx, tailCtx context.Context, location *url.URL, tailErr error) (ActionsJobLog, error) {
 	if tailCtx.Err() == context.DeadlineExceeded && ctx.Err() == nil {
-		if head, err := readJobLogExcerptFrom(ctx, location, 0); err == nil && head.TotalLines > 0 {
+		if head, err := readJobLogExcerptFrom(ctx, location, 0); err == nil && (head.TotalLines > 0 || head.confirmedEmpty) {
 			return head, nil
 		}
 	}
@@ -624,7 +640,7 @@ func readJobLogExcerptFrom(ctx context.Context, location *url.URL, from int64) (
 	}
 	defer response.Body.Close()
 	if response.StatusCode == http.StatusRequestedRangeNotSatisfiable {
-		return ActionsJobLog{TotalBytes: total, NextOffset: -1, ResumeOffset: -1}, nil
+		return ActionsJobLog{TotalBytes: total, NextOffset: -1, ResumeOffset: -1, confirmedEmpty: total == 0}, nil
 	}
 	if response.StatusCode == http.StatusOK && from != 0 {
 		return ActionsJobLog{}, providerError("provider_invalid_response", "Log storage did not honor the requested resume offset.", response.StatusCode, 0, false)
