@@ -51,12 +51,17 @@ func (e *Engine) retireLifecycleQueued(ctx context.Context, tx *sql.Tx, project 
 	if err != nil {
 		return nil, err
 	}
+	return e.retireLifecycleCandidates(ctx, tx, project, ids, reason, readOperationWithWait)
+}
+
+func (e *Engine) retireLifecycleCandidates(ctx context.Context, tx *sql.Tx, project string, ids []string, reason string, read func(context.Context, EvidenceQuery, string, string) (Operation, error)) ([]string, error) {
 	retired := make([]string, 0, len(ids))
 	scope := core.Scope{ProjectID: project, PrincipalID: "service-lifecycle-sync"}
 	for _, id := range ids {
-		o, err := readOperationWithWait(ctx, tx, project, id)
+		o, err := read(ctx, tx, project, id)
 		if err != nil {
-			if e.skipUnavailableWait(ctx, o, err) {
+			// Decoding/read failures are classified before any cancellation.
+			if e.skipUnavailableWait(ctx, o, err) || e.skipUnavailableOperation(ctx, o, err) {
 				continue
 			}
 			return nil, err

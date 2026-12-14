@@ -3,6 +3,7 @@ package reviewexec
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"testing"
 	"time"
 )
@@ -175,6 +176,58 @@ func TestLifecycleRetirementUsesExactSubMillisecondBoundary(t *testing.T) {
 				}
 			} else if got := cliWaitRead(t, f, queued.ID); len(ids) != 0 || got.State != "queued" {
 				t.Fatalf("touched exact/later boundary: %v, %+v", ids, got)
+			}
+		})
+	}
+}
+
+func TestLifecycleRetirementSeparatesIdentityRefusalFromOperationalFailure(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		readErr error
+		skip    bool
+	}{
+		{"stored identity refusal", newStoredUnavailable(storedOperationIdentity, "test retained identity refusal"), true},
+		{"storage failure", errors.New("test operational storage failure"), false},
+		{"cancelled read", context.Canceled, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := supervisorFixture(t)
+			refused := f.enqueue(t, attemptProject, "identity-refused", "hosted", 2, 1)
+			healthy := f.enqueue(t, attemptProject, "identity-healthy", "cli", 2, 1)
+			read := func(ctx context.Context, q EvidenceQuery, project, id string) (Operation, error) {
+				if id == refused.ID {
+					return Operation{ID: id, ProjectID: project}, tc.readErr
+				}
+				return readOperationWithWait(ctx, q, project, id)
+			}
+			var retired []string
+			var retirementErr error
+			err := f.store.BackgroundWrite(t.Context(), func(ctx context.Context, tx *sql.Tx) error {
+				if _, err := tx.ExecContext(ctx, `INSERT INTO metadata(key,value) VALUES('synthetic-lifecycle-status','verified')`); err != nil {
+					return err
+				}
+				retired, retirementErr = f.e.retireLifecycleCandidates(ctx, tx, attemptProject, []string{refused.ID, healthy.ID}, "target_closed", read)
+				return retirementErr
+			})
+			wantState, wantMarker := "queued", 0
+			if tc.skip {
+				if err != nil || len(retired) != 1 || retired[0] != healthy.ID {
+					t.Fatalf("typed refusal held the healthy withdrawal: %v, %v", retired, err)
+				}
+				wantState, wantMarker = "cancelled", 1
+			} else if err == nil || !errors.Is(retirementErr, tc.readErr) || len(retired) != 0 {
+				t.Fatalf("operational error not propagated: %v, retirement=%v, transaction=%v", retired, retirementErr, err)
+			}
+			var marker int
+			if err := f.store.DB().QueryRow(`SELECT count(*) FROM metadata WHERE key='synthetic-lifecycle-status'`).Scan(&marker); err != nil || marker != wantMarker {
+				t.Fatalf("unexpected publication marker %d, %v", marker, err)
+			}
+			if got := cliWaitRead(t, f, healthy.ID); got.State != wantState {
+				t.Fatalf("healthy operation state=%s, want %s", got.State, wantState)
+			}
+			if got := cliWaitRead(t, f, refused.ID); got.State != "queued" || got.Reason != "" {
+				t.Fatalf("unreadable candidate was falsely withdrawn: %v", got)
 			}
 		})
 	}
