@@ -313,11 +313,25 @@ func readDomainVersions(ctx context.Context, db sqlReader) (map[string]int, bool
 	return versions, maps.Equal(versions, want), nil
 }
 
+// ErrSnapshotSchemaOutdated identifies readable schema versions that predate
+// the current baseline. The snapshot still fails ordinary validation.
+var ErrSnapshotSchemaOutdated = errors.New("backup snapshot uses older schema versions")
+
 // validateSchema accepts only the schema a new database gets: the same
 // tables, indexes, views and triggers, and the same domain versions.
 func validateSchema(ctx context.Context, db sqlReader, allowInactive bool) (map[string]int, error) {
 	var version int
-	if db.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&version) != nil || version != core.SchemaVersion {
+	if db.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&version) != nil || version <= 0 {
+		return nil, invalid()
+	}
+	versions, domainsMatch, err := readDomainVersions(ctx, db)
+	if err != nil {
+		return nil, err
+	}
+	if version != core.SchemaVersion || !domainsMatch {
+		if version <= core.SchemaVersion && noNewerDomainVersions(versions) {
+			return nil, errors.Join(invalid(), ErrSnapshotSchemaOutdated)
+		}
 		return nil, invalid()
 	}
 	matches, err := core.MatchesBaselineSchema(ctx, db)
@@ -325,13 +339,6 @@ func validateSchema(ctx context.Context, db sqlReader, allowInactive bool) (map[
 		return nil, classifySnapshotCheck(ctx)
 	}
 	if !matches {
-		return nil, invalid()
-	}
-	versions, domainsMatch, err := readDomainVersions(ctx, db)
-	if err != nil {
-		return nil, err
-	}
-	if !domainsMatch {
 		return nil, invalid()
 	}
 	// Triggers constrain new bindings, not rows written before a restore.
@@ -377,6 +384,22 @@ func validateSchema(ctx context.Context, db sqlReader, allowInactive bool) (map[
 		return nil, invalid()
 	}
 	return versions, nil
+}
+
+func noNewerDomainVersions(versions map[string]int) bool {
+	want := core.BaselineDomainVersions()
+	if versions[core.RestoreHistoryDomain] == 1 {
+		want[core.RestoreHistoryDomain] = 1
+	}
+	if len(versions) != len(want) {
+		return false
+	}
+	for domain, version := range versions {
+		if version > want[domain] {
+			return false
+		}
+	}
+	return true
 }
 
 // ValidateSource is a read-only preflight for operator commands before core.Open.

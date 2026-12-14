@@ -236,6 +236,9 @@ func unpack(ctx context.Context, archive, destination string, r Receipt, c Confi
 	}
 	s, err := backup.Inspect(ctx, filepath.Join(destination, r.ID))
 	if err != nil {
+		if ctx.Err() == nil && errors.Is(err, backup.ErrSnapshotSchemaOutdated) {
+			return backup.Summary{}, errors.Join(failure("offsite_archive_invalid"), backup.ErrSnapshotSchemaOutdated)
+		}
 		return backup.Summary{}, cancelOrFailure(ctx, "offsite_archive_invalid")
 	}
 	if s.SourceInstanceID != r.InstanceID || s.SnapshotFinishedAt != r.SnapshotFinishedAt || s.EventSequence != r.EventSequence {

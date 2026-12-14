@@ -32,21 +32,15 @@ func batchFixture(t *testing.T) (*fixture, BatchConfig, []Config, []transport) {
 	return f, b, cs, ts
 }
 
-func TestBatchSkipsStaleSchemaUntilFreshBackupArrives(t *testing.T) {
-	f, b, cs, ts := batchFixture(t)
-	if _, err := push(t.Context(), cs[0], ts[0]); err != nil {
-		t.Fatal(err)
-	}
-	before := state(t, cs[0])
-	priorPuts := maps.Clone(ts[0].(*memoryTransport).puts)
-	old := f.bundle(t)
-	path := filepath.Join(old.Path, "firecontroller.sqlite")
+func rewriteOlderBundleSchema(t *testing.T, bundle backup.Summary) []byte {
+	t.Helper()
+	path := filepath.Join(bundle.Path, "firecontroller.sqlite")
 	db, err := sql.Open("sqlite", path)
 	if err != nil {
 		t.Fatal(err)
 	}
 	// A schema upgrade can change objects as well as the domain version.
-	_, editErr := db.Exec("UPDATE metadata SET value='6' WHERE key='schema:inbox'; CREATE INDEX fixture_old_schema ON events(sequence)")
+	_, editErr := db.Exec("UPDATE metadata SET value=CAST(CAST(value AS INTEGER)-1 AS TEXT) WHERE key='schema:inbox'; CREATE INDEX fixture_old_schema ON events(sequence)")
 	if closeErr := db.Close(); editErr != nil || closeErr != nil {
 		t.Fatal(editErr, closeErr)
 	}
@@ -54,7 +48,7 @@ func TestBatchSkipsStaleSchemaUntilFreshBackupArrives(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	manifestPath := filepath.Join(old.Path, "manifest.json")
+	manifestPath := filepath.Join(bundle.Path, "manifest.json")
 	body, err := os.ReadFile(manifestPath)
 	if err != nil {
 		t.Fatal(err)
@@ -73,6 +67,26 @@ func TestBatchSkipsStaleSchemaUntilFreshBackupArrives(t *testing.T) {
 	if err := os.WriteFile(manifestPath, body, 0600); err != nil {
 		t.Fatal(err)
 	}
+	return body
+}
+
+func sealRewrittenBundle(t *testing.T, bundle backup.Summary, body []byte) {
+	t.Helper()
+	sum := sha256.Sum256(body)
+	if err := os.WriteFile(filepath.Join(bundle.Path, "manifest.sha256"), []byte(hex.EncodeToString(sum[:])+"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestBatchSkipsStaleSchemaUntilFreshBackupArrives(t *testing.T) {
+	f, b, cs, ts := batchFixture(t)
+	if _, err := push(t.Context(), cs[0], ts[0]); err != nil {
+		t.Fatal(err)
+	}
+	before := state(t, cs[0])
+	priorPuts := maps.Clone(ts[0].(*memoryTransport).puts)
+	old := f.bundle(t)
+	body := rewriteOlderBundleSchema(t, old)
 	// A corrupt seal must win over version mismatch.
 	bad, err := pushBatch(t.Context(), b, cs, ts)
 	wantCode(t, err, "offsite_batch_failed")
@@ -84,10 +98,7 @@ func TestBatchSkipsStaleSchemaUntilFreshBackupArrives(t *testing.T) {
 			t.Fatal(dest)
 		}
 	}
-	sum := sha256.Sum256(body)
-	if err := os.WriteFile(filepath.Join(old.Path, "manifest.sha256"), []byte(hex.EncodeToString(sum[:])+"\n"), 0600); err != nil {
-		t.Fatal(err)
-	}
+	sealRewrittenBundle(t, old, body)
 	_, err = backup.Inspect(t.Context(), old.Path)
 	wantCode(t, err, "backup_invalid")
 	skipped, err := pushBatch(t.Context(), b, cs, ts)
@@ -121,6 +132,78 @@ func TestBatchSkipsStaleSchemaUntilFreshBackupArrives(t *testing.T) {
 		if dest.Result.State != "complete" || dest.Result.BackupID != fresh.ID {
 			t.Fatal("fresh source did not advance offsite backup", dest)
 		}
+	}
+}
+
+func TestBatchPublishesFreshCopyBeforePruningAnOlderSchemaKeeper(t *testing.T) {
+	f, b, configs, transports := batchFixture(t)
+	const dest = 2
+	configs[dest].Keep = 1
+	c := configs[dest]
+	remote := transports[dest].(*memoryTransport)
+	if _, err := push(t.Context(), c, remote); err != nil {
+		t.Fatal(err)
+	}
+	keeper := f.bundle(t)
+	remote.failDelete = true
+	_, err := push(t.Context(), c, remote)
+	wantCode(t, err, "offsite_transport_failed")
+	remote.failDelete = false
+
+	// Replace the fixture's keeper with the exact archive and receipt it
+	// would have retained if verified before the schema upgrade.
+	sealRewrittenBundle(t, keeper, rewriteOlderBundleSchema(t, keeper))
+	archive := filepath.Join(t.TempDir(), "keeper.tar.gz")
+	receipt, err := packVerified(t.Context(), keeper, archive, c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	encoded, err := json.Marshal(receipt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(archive)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ledger := state(t, c)
+	ownedKeeper := slices.Index(ledger.Owned, *ledger.LastSuccess)
+	if ownedKeeper < 0 {
+		t.Fatal("keeper missing from seeded ownership ledger")
+	}
+	ledger.LastSuccess, ledger.Owned[ownedKeeper] = &receipt, receipt
+	if err := writeJSON(filepath.Join(c.StateDir, "offsite.json"), ledger); err != nil {
+		t.Fatal(err)
+	}
+	prefix := c.Remote + "/" + c.InstanceID + "/"
+	remote.files[prefix+keeper.ID+"/archive.tar.gz"] = data
+	remote.files[prefix+keeper.ID+"/receipt.json"] = encoded
+	remote.files[prefix+"latest.json"] = encoded
+
+	// The old keeper cannot authorize cleanup when no fresh schema is available.
+	before := maps.Clone(remote.puts)
+	result, err := pushBatch(t.Context(), b, configs, transports)
+	wantCode(t, err, "offsite_batch_failed")
+	if result.Destinations[dest].Reason != "offsite_archive_invalid" ||
+		remote.deletes != 0 || !maps.Equal(remote.puts, before) || *state(t, c).LastSuccess != receipt {
+		t.Fatal("outdated keeper changed the protected publication", result)
+	}
+
+	fresh := f.bundle(t)
+	transports[dest] = &retentionBoundaryTransport{memoryTransport: remote, removeHook: func(string) error {
+		var latest Receipt
+		if err := json.Unmarshal(remote.files[prefix+"latest.json"], &latest); err != nil || latest.ID != fresh.ID {
+			t.Fatal("cleanup began before the fresh publication", latest, err)
+		}
+		return nil
+	}}
+	result, err = pushBatch(t.Context(), b, configs, transports)
+	if err != nil || result.Destinations[dest].Result.BackupID != fresh.ID {
+		t.Fatal("older keeper blocked the fresh copy", result, err)
+	}
+	after := state(t, c)
+	if after.LastSuccess.ID != fresh.ID || len(after.Owned) != c.Keep || after.RetentionReason != "" {
+		t.Fatal("normal retention did not finish after fresh verification", after)
 	}
 }
 

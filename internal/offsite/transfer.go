@@ -654,8 +654,8 @@ func pushPrepared(ctx context.Context, c Config, t transport, shared *batchPrepa
 		if err := s.reclaimCompletedSpool(ctx); err != nil {
 			return result, err
 		}
-		// Retry cleanup first, but a refusal to delete verified owned objects
-		// does not block a newer backup below the bounded ownership inventory.
+		// Retry cleanup first. A deletion refusal or an exact keeper from an
+		// older schema leaves cleanup deferred until a fresh copy is verified.
 		var retentionErr error
 		if len(s.state.Owned) > c.Keep {
 			retentionErr = s.prune(ctx, false)
@@ -667,7 +667,7 @@ func pushPrepared(ctx context.Context, c Config, t transport, shared *batchPrepa
 				if ctx.Err() != nil {
 					return result, failure("offsite_cancelled")
 				}
-				if !errors.As(retentionErr, &deletion) {
+				if !errors.As(retentionErr, &deletion) && !errors.Is(retentionErr, backup.ErrSnapshotSchemaOutdated) {
 					return result, retentionErr
 				}
 			}
