@@ -104,3 +104,40 @@ func TestRunSelectionReceivingRouteArrivingDuringSourcePreventsChild(t *testing.
 		t.Fatal("final selection transaction missed incoming route", got, before, after, reader.calls.Load())
 	}
 }
+
+func TestIncomingRouteAfterEnqueueHoldsOnlyThatOperation(t *testing.T) {
+	f, source, sourceID := routeFixture(t, 1)
+	adjudicationComplete(t, f, source)
+	admin := f.scope(t, attemptProject, f.admin, true)
+	scope := f.scope(t, attemptProject, f.writer, false)
+	policy, err := f.e.ReadPolicy(t.Context(), admin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	input := policyInput(policy.Revision)
+	block := true
+	input.BlockReviewsOnIncomingFindings = &block
+	policyConfigure(t, f, admin, "hold-late-incoming-policy", input)
+
+	first := f.enqueue(t, attemptProject, "queued-before-incoming", "cli", 4, 2)
+	next := f.enqueue(t, attemptProject, "queued-neighbor", "cli", 6, 2)
+	route := routeRequest(0, 0, 4)
+	route.Reason = "Review finding belongs with the receiving PR"
+	routeCreate(t, f, sourceID, "route-after-enqueue", route)
+
+	driver := &controlledDriver{}
+	if err := f.e.processNext(t.Context(), map[string]Driver{"test-capability": driver}); err != nil {
+		t.Fatal("expected a local hold, not a scheduler failure:", err)
+	}
+	held, err := f.e.ReadOperation(t.Context(), scope, first.ID)
+	if err != nil || held.State != "held" || held.Reason != "routed_findings_pending" || held.AttemptID != "" {
+		t.Fatalf("late route did not hold only its original queued operation: %+v %v", held, err)
+	}
+	neighbor, err := f.e.ReadOperation(t.Context(), scope, next.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if neighbor.AttemptID == "" {
+		f.start(t, attemptProject, next)
+	}
+}

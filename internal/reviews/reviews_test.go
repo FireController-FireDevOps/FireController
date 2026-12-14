@@ -36,10 +36,10 @@ func newTemplateAPIFixture(t *testing.T) *apiFixture {
 	return seedAPIFixture(t, store, dir)
 }
 
-func newAPIFixtureWithSchema(t *testing.T, install func(context.Context, *core.Store) error) *apiFixture {
+func newAPIFixtureWithSchema(t *testing.T, install func(context.Context, *core.Store) error, options ...core.OpenOption) *apiFixture {
 	t.Helper()
 	dir := filepath.Join(t.TempDir(), "private")
-	store, err := core.Open(context.Background(), dir)
+	store, err := core.Open(context.Background(), dir, options...)
 	if err != nil {
 		t.Fatal(err)
 	}

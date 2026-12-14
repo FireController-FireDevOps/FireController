@@ -106,9 +106,12 @@ func (e *Engine) evaluateFront(ctx context.Context, q *sql.Tx, r Run, repo int64
 	if len(prefix) != 0 {
 		policy, err := readPolicy(ctx, q, r.ProjectID)
 		if err != nil {
-			return evaluatedFront{}, err
-		}
-		if hold := policy.Policy.BlockReviewsOnIncomingFindings; hold != nil {
+			var refusal *core.Error
+			if !errors.As(err, &refusal) || refusal.Code != "reviews_policy_unconfigured" {
+				return evaluatedFront{}, err
+			}
+			// An unconfigured diagnostic front retains the historical hold.
+		} else if hold := policy.Policy.BlockReviewsOnIncomingFindings; hold != nil {
 			blockIncoming = *hold
 		}
 	}
