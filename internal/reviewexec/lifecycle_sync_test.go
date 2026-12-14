@@ -2,6 +2,7 @@ package reviewexec
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"strings"
@@ -9,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/FireController-FireDevOps/FireController/internal/core"
 	"github.com/FireController-FireDevOps/FireController/internal/reviewprovider"
 	"github.com/FireController-FireDevOps/FireController/internal/reviews"
 )
@@ -344,5 +346,40 @@ func TestLifecycleSyncConcurrentConfigurationChangeHoldsFetchedResult(t *testing
 	lifecycleTick(t, f, s, r)
 	if after := lifecycleRead(t, f); after.Title != before.Title {
 		t.Fatal("configuration changed but result published", after.Title)
+	}
+}
+
+func TestLifecycleEnrichmentPublishesAfterAnotherPullUpdate(t *testing.T) {
+	f, s, _ := lifecycleFixture(t)
+	r := &sourceCITestReader{
+		refreshTestReader: refreshTestReader{pull: func(context.Context, string, int64) (reviewprovider.Pull, error) { return lifecyclePull(2), nil }},
+		ci: func(_ context.Context, target reviewprovider.CITarget) (reviewprovider.CIObservation, error) {
+			return sourceCITestObservation(target, "pending"), nil
+		},
+	}
+	ctx := t.Context()
+	target, err := f.e.claimLifecycleLane(ctx, map[string]TargetReader{"test-capability": r}, s, lifecycleEnrichment)
+	if err != nil || target == nil || target.number != 2 {
+		t.Fatalf("enrollment did not select pull 2: %v", err)
+	}
+	if err := f.store.BackgroundWrite(ctx, func(ctx context.Context, tx *sql.Tx) error {
+		pins, err := reviews.PinSourceMetadata(ctx, tx, attemptProject, []int64{4})
+		if err != nil {
+			return err
+		}
+		sibling := sourceDisplayPull(SourcePlan{Pull: lifecyclePull(4)})
+		sibling.Title = "Refreshed sibling title"
+		_, err = reviews.PublishSourceMetadata(ctx, tx, core.Scope{ProjectID: attemptProject, PrincipalID: "service-lifecycle-sync"}, 801, pins, []reviews.PullInput{sibling})
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.e.observeLifecycle(ctx, *target, s); err != nil {
+		t.Fatal(err)
+	}
+	var sibling reviews.PullResponse
+	projectionRead(t, f, "/pulls/4", &sibling)
+	if got := lifecycleRead(t, f); got.CIState != "pending" || r.ciCalls.Load() != 1 || sibling.Pull.Title != "Refreshed sibling title" {
+		t.Fatalf("independent observations did not both publish: pull 2 CI %q, CI calls %d, pull 4 title %q", got.CIState, r.ciCalls.Load(), sibling.Pull.Title)
 	}
 }

@@ -766,3 +766,26 @@ func TestSourceCIComparisonReadsOnlyLatestSourceMetadata(t *testing.T) {
 		})
 	}
 }
+
+func TestSourceCIOptionCoalescingKeepsDistinctFactSets(t *testing.T) {
+	f := newAttemptFixture(t)
+	f.configure(t, attemptProject, "test-capability", 0, false)
+	plain := refreshEnqueue(t, f, "plain", refreshRequest())
+	ci := refreshEnqueue(t, f, "ci", sourceCIRequest())
+	again := refreshEnqueue(t, f, "ci-other-key", sourceCIRequest())
+	if plain.ID == ci.ID || ci != again {
+		t.Fatal("fact sets coalesced incorrectly", plain, ci, again)
+	}
+	body, _ := json.Marshal(refreshRequest())
+	if strings.Contains(string(body), "include_ci") {
+		t.Fatal("false option changed retained request fingerprint", string(body))
+	}
+	got := refreshRead(t, f, plain.ID)
+	if got.IncludeCI || got.CI != nil || got.State != "queued" {
+		t.Fatal("CI request changed the plain source operation", got)
+	}
+	got = refreshRead(t, f, ci.ID)
+	if !got.IncludeCI || got.State != "queued" {
+		t.Fatal("CI request lost its explicit option", got)
+	}
+}
