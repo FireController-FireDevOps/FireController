@@ -48,10 +48,10 @@ func TestChangedBranchFailureAfterManualCloseHasSingleContactOpening(t *testing.
 	if err := m.Check(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	var count int
-	if err := f.store.DB().QueryRow(`SELECT count(*) FROM inbox_messages WHERE project_id=? AND recipient_worker_id=?
- AND body LIKE '%second-build%'`, f.home, f.operator).Scan(&count); err != nil || count != 1 {
-		t.Fatalf("changed failure messages=%d want 1: %v", count, err)
+	var count, contacts int
+	if err := f.store.DB().QueryRow(`SELECT count(*), count(CASE WHEN origin_kind='controller' AND body LIKE 'Branch develop is red%' THEN 1 END)
+ FROM inbox_messages WHERE project_id=? AND recipient_worker_id=? AND body LIKE '%second-build%'`, f.home, f.operator).Scan(&count, &contacts); err != nil || count != 1 || contacts != 1 {
+		t.Fatalf("changed failure messages=%d contact openings=%d want 1 each: %v", count, contacts, err)
 	}
 }
 
