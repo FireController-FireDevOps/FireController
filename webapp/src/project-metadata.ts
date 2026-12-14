@@ -172,8 +172,15 @@ export async function refreshProjectMetadata(client: QueryClient, key: QueryKey,
       // Editorial content is one independently recoverable read. Keep its
       // query invalidated and let the view report/retry the failure without
       // blocking the project cursor or healthy dependent views.
-      if (prefix[key.length] === 'map-editorial' && failures.length > 0 && failures.every(({ error }) =>
-        !isViewCancellation(error) && !(error instanceof ApiError && (terminalBrowserSession(error) || error.code === 'invalid_binding')))) continue;
+      if (prefix[key.length] === 'map-editorial' && !interrupted() && failures.length > 0 &&
+          failures.every(({ queryKey, error }) => {
+            if (isViewCancellation(error)) {
+              // Leaving Project can cancel the last observer without ending
+              // the owning metadata watch. An inactive view owes no read.
+              return !client.getQueryCache().find({ queryKey, exact: true })?.isActive();
+            }
+            return !(error instanceof ApiError && (terminalBrowserSession(error) || error.code === 'invalid_binding'));
+          })) continue;
       // Cache entries can disappear when the selected worker changes; only
       // classify reads that actually failed in this batch, not cached errors.
       const workerContinuation = (queryKey: QueryKey) =>

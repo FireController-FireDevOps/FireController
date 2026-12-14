@@ -244,3 +244,55 @@ it.each([
     }
   } finally { unsubscribe(); f.close(); }
 });
+
+it.each(['route left without data', 'route left with cache', 'owning project aborted', 'editorial still active'] as const)(
+  'distinguishes editorial observer cancellation from owner/active cancellation: %s', async mode => {
+    const f = fixture();
+    const mapEntry = f.add(['map-entry', 'entry_one']);
+    const workstream = f.add(['job-workstream', 'job_one']);
+    const job = f.add(['job', 'job_one']);
+    const queryKey = [...key, 'map-editorial'];
+    const owning = new AbortController();
+    const failure = new ApiError('cancelled', 'Read was cancelled');
+    let activeSignal: AbortSignal | undefined;
+    let markStarted!: () => void;
+    const started = new Promise<void>(resolve => { markStarted = resolve; });
+    const cold = mode === 'route left without data';
+    if (!cold) f.client.setQueryData(queryKey, 'previous editorial');
+    let reads = 0;
+    const editorial = new QueryObserver(f.client, { queryKey, queryFn: ({ signal }) => {
+      activeSignal = AbortSignal.any([signal, owning.signal]);
+      if (++reads === (cold ? 2 : 1)) markStarted();
+      return new Promise((_resolve, reject) => {
+        activeSignal!.addEventListener('abort', () => reject(failure), { once: true });
+      });
+    } });
+    const unsubscribe = editorial.subscribe(() => {});
+    try {
+      const refreshing = refreshProjectMetadata(f.client, key, page([{ event_type: 'map.entry_updated', resource_id: 'entry_one' }]), owning.signal);
+      // Attach the rejection handler before canceling the in-flight observer.
+      const settled = refreshing.then(() => ({ completed: true }), error => ({ completed: false, error }));
+      await started;
+      expect(activeSignal?.aborted).toBe(false);
+      if (mode === 'owning project aborted') owning.abort();
+      else if (mode.startsWith('route left')) unsubscribe();
+      else await f.client.cancelQueries({ queryKey, exact: true }, { revert: false });
+      expect(activeSignal?.aborted).toBe(true);
+      if (mode.startsWith('route left')) {
+        expect(owning.signal.aborted).toBe(false);
+        await expect(settled).resolves.toEqual({ completed: true });
+        expect(f.client.getQueryState(queryKey)).toMatchObject({ data: cold ? undefined : 'previous editorial', isInvalidated: true });
+        expect(mapEntry.reads()).toBe(1);
+        expect(workstream.reads()).toBe(1);
+        await refreshProjectMetadata(f.client, key, page([{ event_type: 'job.updated', resource_id: 'job_one' }]), owning.signal);
+        expect(job.reads()).toBe(1);
+      } else {
+        const result = await settled;
+        expect(result.completed).toBe(false);
+        if ('error' in result && mode === 'owning project aborted') expect(result.error).toBe(failure);
+        expect(mapEntry.reads()).toBe(0);
+        expect(workstream.reads()).toBe(0);
+      }
+    } finally { unsubscribe(); f.close(); }
+  },
+);
