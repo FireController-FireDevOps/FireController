@@ -65,7 +65,8 @@ ORDER BY attempt_id,capture_sha256 LIMIT ?`
 // check it without a clock: a completed attempt's superseded non-evidence poll,
 // or any capture of a finished attempt released at least HostedCaptureRetention
 // after its last transition.
-const HostedCaptureReleaseValidSQL = `(a.state IN ` + hostedTerminalAttemptStates + ` AND julianday(r.released_at)-(SELECT max(julianday(t.created_at)) FROM review_execution_transitions t WHERE t.attempt_id=r.attempt_id)>=30)
+const HostedCaptureReleaseValidSQL = `(a.state IN ` + hostedTerminalAttemptStates + ` AND julianday(r.released_at)-(SELECT max(julianday(t.created_at)) FROM review_execution_transitions t WHERE t.attempt_id=r.attempt_id)>=30
+AND NOT EXISTS(SELECT 1 FROM review_hosted_continuations c WHERE c.root_attempt=r.attempt_id AND c.child_operation IS NULL))
 OR (a.state='completed' AND e.id IS NOT NULL AND o.capture_sha256<>json_extract(e.body_json,'$.capture.capture_sha256')
 AND o.position<(SELECT max(position) FROM review_hosted_observations l WHERE l.attempt_id=r.attempt_id))`
 

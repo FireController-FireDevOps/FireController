@@ -380,17 +380,30 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) (exitCode
 		// Review capture files are removed with the database maintenance pass:
 		// superseded Hosted polls after 72 hours, and every Hosted and CLI capture
 		// of a finished review after 30 days. Findings and evidence rows stay.
-		var hostedCaptures *reviewruntime.HostedCaptureStore
 		capturesDir := filepath.Join(*dataDir, "hosted-review-captures")
-		if info, statErr := os.Lstat(capturesDir); statErr == nil && info.IsDir() {
-			if captures, captureErr := reviewruntime.NewHostedCaptureStore(capturesDir); captureErr == nil {
-				hostedCaptures = captures
-			}
-		}
 		retentionConfig.Captures = func(ctx context.Context, now time.Time) (int64, error) {
-			hosted, err := reviewruntime.PruneHostedCaptures(ctx, store, hostedCaptures, now)
-			if err != nil {
-				return hosted, err
+			var hosted int64
+			if _, statErr := os.Lstat(capturesDir); statErr == nil {
+				captures, err := reviewruntime.NewHostedCaptureStore(capturesDir)
+				if err != nil {
+					return 0, err
+				}
+				hosted, err = reviewruntime.PruneHostedCaptures(ctx, store, captures, now)
+				if err != nil {
+					return hosted, err
+				}
+			} else if !errors.Is(statErr, os.ErrNotExist) {
+				return 0, statErr
+			} else {
+				// An absent root may be a different filesystem view, not proof
+				// that files in the durable release journal have been removed.
+				var pending bool
+				if err := store.DB().QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM review_hosted_capture_releases)").Scan(&pending); err != nil {
+					return 0, err
+				}
+				if pending {
+					return 0, errors.New("released Hosted capture directory unavailable")
+				}
 			}
 			cli, err := reviewruntime.PruneCLICaptures(ctx, store, *dataDir, now)
 			return hosted + cli, err

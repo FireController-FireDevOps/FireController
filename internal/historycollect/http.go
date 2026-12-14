@@ -1,6 +1,7 @@
 package historycollect
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -21,8 +22,16 @@ func (e *Engine) Register(mux apiroutes.Registrar) {
 	apiroutes.Private(mux).HandleFunc("GET "+base+"/{collection_id}/pages/{page_id}", e.captureHTTP)
 }
 
+// Keep GET authorization admission separate from the retained read or wait.
+// Match the event-stream admission budget without shortening worker presence.
+func (e *Engine) authorizeRead(r *http.Request) (core.Scope, error) {
+	admission, cancel := context.WithTimeout(r.Context(), 2*time.Second)
+	defer cancel()
+	return apiroutes.AuthorizeWithLifetime(e.store, r.WithContext(admission), r.Context())
+}
+
 func (e *Engine) pagesHTTP(w http.ResponseWriter, r *http.Request) {
-	scope, err := apiroutes.Authorize(e.store, r)
+	scope, err := e.authorizeRead(r)
 	if err != nil {
 		core.WriteError(w, err)
 		return
@@ -49,7 +58,7 @@ func (e *Engine) pagesHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func (e *Engine) captureHTTP(w http.ResponseWriter, r *http.Request) {
-	scope, err := apiroutes.Authorize(e.store, r)
+	scope, err := e.authorizeRead(r)
 	if err != nil {
 		core.WriteError(w, err)
 		return
@@ -156,7 +165,7 @@ func acceptedWaitError(w http.ResponseWriter, id string, err error) {
 
 func (e *Engine) readHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Add("Vary", "Prefer")
-	scope, err := apiroutes.Authorize(e.store, r)
+	scope, err := e.authorizeRead(r)
 	if err != nil {
 		core.WriteError(w, err)
 		return

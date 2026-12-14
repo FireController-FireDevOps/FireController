@@ -192,6 +192,9 @@ type historyExportReceipt struct {
 }
 
 func prepareHistoryExport(path string) error {
+	if strings.HasSuffix(filepath.ToSlash(path), "/") {
+		return &client.Error{Code: "export_failed", Message: "The export path must name a file.", Action: "Choose a new absolute output file path without a trailing separator.", Status: 400}
+	}
 	if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
 		return &client.Error{Code: "export_exists", Message: "The export path exists or is unavailable.", Action: "Choose a new absolute output path; existing files and symlinks are never replaced.", Status: 400}
 	}
@@ -201,6 +204,8 @@ func prepareHistoryExport(path string) error {
 	}
 	return nil
 }
+
+var errHistoryExportVolumeACL = errors.New("export volume does not enforce file ACLs")
 
 // Publish the completed private file atomically without replacing an existing
 // path, including a symlink. No provider text is written to the agent's stdout.
@@ -217,15 +222,16 @@ func exportHistoryPage(ctx context.Context, h *historyInvocation, capture client
 	if err := ctx.Err(); err != nil {
 		return receipt, err
 	}
-	file, err := os.CreateTemp(filepath.Dir(h.output), ".fc-history-*")
+	file, err := createHistoryExportFile(filepath.Dir(h.output))
+	if errors.Is(err, errHistoryExportVolumeACL) {
+		return receipt, &client.Error{Code: "export_failed", Message: "The selected volume does not support persistent file ACLs.", Action: "Choose an output directory on a volume that supports persistent ACLs, such as NTFS.", Status: 400}
+	}
 	if err != nil {
 		return receipt, failure("export_failed")
 	}
 	defer file.Close()
 	defer os.Remove(file.Name())
-	if err = file.Chmod(0600); err == nil {
-		_, err = file.Write(data)
-	}
+	_, err = file.Write(data)
 	if err == nil {
 		err = file.Sync()
 	}

@@ -317,6 +317,9 @@ func managementHash(value string) bool {
 	return true
 }
 func existingManagementBudget(a *existingManagementArgs) time.Duration {
+	if a != nil && a.name == "history_collection_read" {
+		return client.HistoryCollectionReadBudget(a.input.WaitSeconds) + 10*time.Second
+	}
 	if a != nil && strings.HasPrefix(a.name, "history_collection_") {
 		return max(15*time.Second, client.HistoryCollectionBudget(a.input.WaitSeconds)+10*time.Second)
 	}

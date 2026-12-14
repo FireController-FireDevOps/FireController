@@ -74,10 +74,18 @@ func validateCLIEvidenceRecovery(ctx context.Context, db sqlReader, dataDir stri
 		if !reflect.DeepEqual(old, next) {
 			return invalid()
 		}
-		// A released capture's recovery stays proven by the rows checked above.
-		if released.cli(next.AttemptID) {
-			continue
+		// A release only explains an absent raw capture.
+		path := "review-captures/" + next.AttemptID + ".json"
+		if _, present := refs[path]; !present {
+			gone, err := released.cli(next.AttemptID)
+			if err != nil {
+				return captureReleaseReadError(ctx, err)
+			}
+			if gone {
+				continue
+			}
 		}
+
 		if err := validateRecoveredCLIArtifact(ctx, dataDir, refs, next); err != nil {
 			return err
 		}

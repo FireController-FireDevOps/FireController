@@ -494,3 +494,11 @@ func TestHistoryCollectionClientCancellationAndAcceptedErrors(t *testing.T) {
 		t.Fatal("accepted error retried")
 	}
 }
+
+func TestHistoryCollectionReadBudgetIncludesAdmission(t *testing.T) {
+	if client.HistoryCollectionReadBudget(0) != 8*time.Second ||
+		client.HistoryCollectionReadBudget(2) != 10*time.Second ||
+		client.HistoryCollectionReadBudget(900) != 908*time.Second {
+		t.Fatal("History GET budget does not include scope admission and response headroom")
+	}
+}

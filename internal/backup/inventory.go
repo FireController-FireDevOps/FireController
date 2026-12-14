@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"database/sql"
+	"database/sql/driver"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -793,9 +794,50 @@ func reference(refs map[string]Artifact, attempt, captureID, hash string, size i
 	return ok && size <= limit && a.SHA256 == hash && a.Bytes == size
 }
 
-// releasedReference checks a released capture's identifiers without its bytes.
-func releasedReference(attempt, captureID, hash string, size int64) bool {
-	return attemptID.MatchString(attempt) && digest.MatchString(hash) && captureID == "review_capture_"+hash[:32] && size > 0 && size <= maxHostedCaptureBytes
+// validateCaptureReference treats signed artifact inventory as authoritative
+// whenever it contains the capture. Release receipts explain only absence.
+func validateCaptureReference(ctx context.Context, refs map[string]Artifact, attempt, captureID, hash string, size int64, hosted bool, lookupRelease func() (bool, error)) error {
+	if !attemptID.MatchString(attempt) || !digest.MatchString(hash) || captureID != "review_capture_"+hash[:32] || size <= 0 {
+		return invalid()
+	}
+	path := "review-captures/" + attempt + ".json"
+	limit := maxCLICaptureBytes
+	if hosted {
+		path = "hosted-review-captures/" + attempt + "-hosted-" + hash + ".json"
+		limit = maxHostedCaptureBytes
+	}
+	if size > limit {
+		return invalid()
+	}
+	if a, present := refs[path]; present {
+		if a.Bytes != size || a.SHA256 != hash {
+			return invalid()
+		}
+		return nil
+	}
+	found, err := lookupRelease()
+	if err != nil {
+		return captureReleaseReadError(ctx, err)
+	}
+	if !found {
+		return invalid()
+	}
+	return nil
+}
+
+func captureReleaseReadError(ctx context.Context, err error) error {
+	if checkContext(ctx) != nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) ||
+		errors.Is(err, sql.ErrTxDone) || errors.Is(err, driver.ErrBadConn) {
+		return unavailable()
+	}
+	var coded interface{ Code() int }
+	if errors.As(err, &coded) {
+		switch coded.Code() & 255 {
+		case 5, 6, 9: // SQLITE_BUSY, SQLITE_LOCKED, SQLITE_INTERRUPT.
+			return unavailable()
+		}
+	}
+	return classifySnapshotCheck(ctx)
 }
 
 func validateEvidenceReferences(ctx context.Context, db sqlReader, refs map[string]Artifact, released captureReleases) error {
@@ -835,8 +877,17 @@ func validateEvidenceReferences(ctx context.Context, db sqlReader, refs map[stri
 			return invalid()
 		}
 		hash := sha256.Sum256(owned)
-		if !digest.MatchString(fingerprint) || hex.EncodeToString(hash[:]) != fingerprint || !reference(refs, attempt, capture.CaptureID, capture.CaptureSHA256, capture.CaptureBytes, capture.Hosted != nil) && !(capture.Hosted != nil && releasedReference(attempt, capture.CaptureID, capture.CaptureSHA256, capture.CaptureBytes) && released.hosted(attempt, capture.CaptureSHA256)) && !(capture.Hosted == nil && releasedCLIReference(attempt, capture.CaptureID, capture.CaptureSHA256, capture.CaptureBytes) && released.cli(attempt)) {
+		if !digest.MatchString(fingerprint) || hex.EncodeToString(hash[:]) != fingerprint {
 			return invalid()
+		}
+		hosted := capture.Hosted != nil
+		if err := validateCaptureReference(ctx, refs, attempt, capture.CaptureID, capture.CaptureSHA256, capture.CaptureBytes, hosted, func() (bool, error) {
+			if hosted {
+				return released.hosted(attempt, capture.CaptureSHA256)
+			}
+			return released.cli(attempt)
+		}); err != nil {
+			return err
 		}
 	}
 	if rows.Err() != nil {
@@ -903,14 +954,22 @@ type captureReleases struct {
 	hostedTable, cliTable bool
 }
 
-func (r captureReleases) hosted(attempt, hash string) bool {
+func (r captureReleases) hosted(attempt, hash string) (bool, error) {
+	if !r.hostedTable {
+		return false, nil
+	}
 	var found bool
-	return r.hostedTable && r.db.QueryRowContext(r.ctx, `SELECT EXISTS(SELECT 1 FROM review_hosted_capture_releases WHERE attempt_id=? AND capture_sha256=?)`, attempt, hash).Scan(&found) == nil && found
+	err := r.db.QueryRowContext(r.ctx, `SELECT EXISTS(SELECT 1 FROM review_hosted_capture_releases WHERE attempt_id=? AND capture_sha256=?)`, attempt, hash).Scan(&found)
+	return found, err
 }
 
-func (r captureReleases) cli(attempt string) bool {
+func (r captureReleases) cli(attempt string) (bool, error) {
+	if !r.cliTable {
+		return false, nil
+	}
 	var found bool
-	return r.cliTable && r.db.QueryRowContext(r.ctx, `SELECT EXISTS(SELECT 1 FROM review_cli_capture_releases WHERE attempt_id=?)`, attempt).Scan(&found) == nil && found
+	err := r.db.QueryRowContext(r.ctx, `SELECT EXISTS(SELECT 1 FROM review_cli_capture_releases WHERE attempt_id=?)`, attempt).Scan(&found)
+	return found, err
 }
 
 // releasedCLICaptures checks that every CLI release is valid: a finished
@@ -926,11 +985,6 @@ WHERE NOT COALESCE(`+reviewexec.CLICaptureReleaseValidSQL+`,0))`).Scan(&bad); er
 		return invalid()
 	}
 	return nil
-}
-
-// releasedCLIReference checks a released CLI capture's identifiers without its bytes.
-func releasedCLIReference(attempt, captureID, hash string, size int64) bool {
-	return attemptID.MatchString(attempt) && digest.MatchString(hash) && captureID == "review_capture_"+hash[:32] && size > 0 && size <= maxCLICaptureBytes
 }
 
 func validateObservationReferences(ctx context.Context, db sqlReader, refs map[string]Artifact, released captureReleases) error {
@@ -959,8 +1013,13 @@ func validateObservationReferences(ctx context.Context, db sqlReader, refs map[s
 			return invalid()
 		}
 		encoded, e := json.Marshal(observation)
-		if e != nil || string(encoded) != body.String || observation.ID != id || observation.ProjectID != project || observation.AttemptID != attempt || observation.OperationID != operation || observation.Position != position || position < 1 || position > 200 || observation.Input.CaptureSHA256 != hash || observation.Input.CaptureBytes != size || !reference(refs, attempt, observation.Input.CaptureID, hash, size, true) && !(releasedReference(attempt, observation.Input.CaptureID, hash, size) && released.hosted(attempt, hash)) {
+		if e != nil || string(encoded) != body.String || observation.ID != id || observation.ProjectID != project || observation.AttemptID != attempt || observation.OperationID != operation || observation.Position != position || position < 1 || position > 200 || observation.Input.CaptureSHA256 != hash || observation.Input.CaptureBytes != size {
 			return invalid()
+		}
+		if err := validateCaptureReference(ctx, refs, attempt, observation.Input.CaptureID, hash, size, true, func() (bool, error) {
+			return released.hosted(attempt, hash)
+		}); err != nil {
+			return err
 		}
 	}
 	if rows.Err() != nil {

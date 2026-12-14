@@ -128,6 +128,13 @@ func ValidateHistoryCollectionWait(seconds int) error {
 func HistoryCollectionBudget(seconds int) time.Duration {
 	return time.Duration(seconds+5) * time.Second
 }
+
+// HistoryCollectionReadBudget covers two seconds of scope admission,
+// the daemon's wait-plus-five-second response budget, and transport margin.
+func HistoryCollectionReadBudget(seconds int) time.Duration {
+	return time.Duration(seconds+8) * time.Second
+}
+
 func historyPositionValid(p HistoryPosition, pulls int) bool {
 	return p.PullIndex >= 0 && p.PullIndex < pulls && p.Page >= 1 && p.Page <= 2147483647 && oneReviewOf(p.Resource, "pull", "reviews", "review_comments", "issue_comments") && (p.Resource != "pull" || p.Page == 1)
 }
@@ -192,7 +199,7 @@ func (c *Client) HistoryCollection(ctx context.Context, id string, waitSeconds i
 	}
 	var v HistoryCollection
 	var status int
-	if err := c.requestBoundedOptions(ctx, http.MethodGet, c.projectPath("history", "collections", id), nil, true, "", nil, http.StatusOK, false, &v, maxResponseBytes, decodeResponse, &sourceWaitOptions{seconds: waitSeconds, status: &status, budget: HistoryCollectionBudget(waitSeconds)}); err != nil {
+	if err := c.requestBoundedOptions(ctx, http.MethodGet, c.projectPath("history", "collections", id), nil, true, "", nil, http.StatusOK, false, &v, maxResponseBytes, decodeResponse, &sourceWaitOptions{seconds: waitSeconds, status: &status, budget: HistoryCollectionReadBudget(waitSeconds)}); err != nil {
 		return HistoryCollection{}, err
 	}
 	if v.ID != id || !c.validHistoryCollection(v) {
