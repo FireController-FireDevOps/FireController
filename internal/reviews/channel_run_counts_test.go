@@ -135,7 +135,7 @@ func TestChannelRunCountsTransferAndObservationOmissionReturn(t *testing.T) {
 		}
 		selected.Runs = nil
 		transferApplyFor(t, f, transferRequest(2, TransferGroup{Source: "extra-original-producer", Pulls: []PullInput{selected}}), "counts-metadata-only")
-		if after := channelCountsPull(t, f, ""); after.Pull.RunCounts != current.Pull.RunCounts {
+		if after := channelCountsPull(t, f, ""); after.Pull.RunCount != current.Pull.RunCount || after.Pull.RunCounts != current.Pull.RunCounts {
 			t.Fatal("omitted additive history lost channel totals", after)
 		}
 		before := historyMigrationDatabaseDigest(t, f)

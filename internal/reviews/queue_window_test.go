@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -458,5 +459,79 @@ func TestQueueWindowRecentFinishedLimit(t *testing.T) {
 	}
 	if history := windowRead(t, f, "?view=merged&limit=100"); len(history.Items) != 30 {
 		t.Fatalf("history lost capped rows: %d", len(history.Items))
+	}
+}
+
+func TestQueueWindowDefaultAllWireAndContinuation(t *testing.T) {
+	f := newAPIFixture(t)
+	queue := []PullInput{samplePull(4, "retained merge"), samplePull(9, "open"), samplePull(2, "closed")}
+	queue[1].State, queue[2].State = "open", "closed"
+	f.observe(t, reviewRequest(0, queue), "all-compatibility")
+	var cursor string
+	for _, want := range [][]int64{{4}, {9, 2}} {
+		limit := len(want)
+		query := fmt.Sprintf("?limit=%d", limit)
+		if cursor != "" {
+			query += "&cursor=" + url.QueryEscape(cursor)
+		}
+		path := "/api/v1/projects/" + f.project + "/reviews/queue" + query
+		current := f.call("GET", path, f.readToken, "", nil)
+		if current.Code != 200 {
+			t.Fatalf("all-queue page %d: %d %s", limit, current.Code, current.Body.String())
+		}
+		var wire struct {
+			Cursor  string                       `json:"cursor"`
+			HasMore bool                         `json:"has_more"`
+			Items   []map[string]json.RawMessage `json:"items"`
+		}
+		var envelope map[string]json.RawMessage
+		if err := json.Unmarshal(current.Body.Bytes(), &wire); err != nil {
+			t.Fatal(err)
+		}
+		if err := json.Unmarshal(current.Body.Bytes(), &envelope); err != nil {
+			t.Fatal(err)
+		}
+		assertKeys := func(value map[string]json.RawMessage, keys string) {
+			t.Helper()
+			want := strings.Fields(keys)
+			if len(value) != len(want) {
+				t.Fatalf("legacy keys: got %v; want %v", value, want)
+			}
+			for _, key := range want {
+				if _, found := value[key]; !found {
+					t.Fatalf("legacy response is missing %q: %v", key, value)
+				}
+			}
+		}
+		keys := "project_id configured revision snapshot_id source observed_at recorded_at items has_more"
+		if limit == 1 {
+			keys += " cursor"
+			if wire.Cursor == "" {
+				t.Fatal("first page must issue a legacy cursor")
+			}
+		}
+		if wire.HasMore != (limit == 1) {
+			t.Fatalf("all-queue page %d has_more=%t", limit, wire.HasMore)
+		}
+		if len(wire.Items) != limit {
+			t.Fatalf("all-queue page with limit %d has %d items", limit, len(wire.Items))
+		}
+		assertKeys(envelope, keys)
+		var numbers []int64
+		for _, item := range wire.Items {
+			assertKeys(item, "number title state head_sha base_ref base_sha ci_state mergeability complete run_count run_counts attempt_count recent_runs latest_attempts")
+			var number int64
+			if err := json.Unmarshal(item["number"], &number); err != nil {
+				t.Fatal(err)
+			}
+			numbers = append(numbers, number)
+		}
+		if !slices.Equal(numbers, want) {
+			t.Fatalf("all-queue page with limit %d has pulls %v, want %v", limit, numbers, want)
+		}
+		cursor = wire.Cursor
+	}
+	if cursor != "" {
+		t.Fatalf("last all-queue page returned cursor %q", cursor)
 	}
 }
