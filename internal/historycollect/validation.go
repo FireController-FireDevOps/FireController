@@ -269,8 +269,8 @@ func validateOperationPages(ctx context.Context, tx *sql.Tx, r retainedOperation
 		return storageError()
 	}
 	if previous == nil {
-		// Enqueue is the only queued checkpoint with no pages on the first pass.
-		if r.Position != Start() || r.State == "completed" || (r.State == "queued" && r.PassNumber == 1 && r.Revision != 1) {
+		// Without pages, the first pass can only be enqueued or claimed once.
+		if r.Position != Start() || r.State == "completed" || (r.PassNumber == 1 && (r.State == "queued" && r.Revision != 1 || r.State == "running" && r.Revision != 2)) {
 			return storageError()
 		}
 		return nil

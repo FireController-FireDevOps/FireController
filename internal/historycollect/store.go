@@ -235,7 +235,10 @@ func (e *Engine) Change(ctx context.Context, scope core.Scope, id, key, action s
 		if err != nil {
 			return nil, err
 		}
-		if r.Revision != expected || r.State == "completed" || r.State == "canceled" || action == "resume" && r.State != "paused" {
+		if r.Revision != expected {
+			return nil, &core.Error{Code: "revision_conflict", Message: "The collection changed; read its current state.", Status: 409, Details: map[string]int64{"current_revision": r.Revision}}
+		}
+		if r.State == "completed" || r.State == "canceled" || action == "resume" && r.State != "paused" {
 			return nil, conflict()
 		}
 		state, pass, fingerprint := "canceled", r.PassNumber, r.fingerprint
