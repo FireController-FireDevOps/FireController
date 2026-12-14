@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -203,4 +204,73 @@ func TestHistoryCaptureCompletesAfterOrdinaryRequestBudget(t *testing.T) {
 			t.Fatalf("ordinary capture with an earlier caller deadline: %v", err)
 		}
 	})
+}
+
+type historyPhaseReader func([]byte) (int, error)
+
+func (f historyPhaseReader) Read(p []byte) (int, error) { return f(p) }
+
+func TestHistoryCaptureSetupAndBodyTimeoutIndependently(t *testing.T) {
+	for _, tc := range []struct {
+		name                   string
+		headers, body, elapsed time.Duration
+		headerReturned         bool
+	}{
+		{"setup", 11 * time.Second, 0, 10 * time.Second, false},
+		{"body", time.Second, 11 * time.Second, 11 * time.Second, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				const id = "history_collection_0123456789abcdef0123456789abcdef"
+				const page = "history_page_0123456789abcdef0123456789abcdef"
+				base, err := url.Parse("https://synthetic.invalid")
+				if err != nil {
+					t.Fatal(err)
+				}
+				c := &Client{base: base, token: "synthetic-private-credential",
+					identity: profile.Context{InstanceID: "instance-one", ProjectID: "project-one", WorkerID: "worker-one"}}
+				body, err := json.Marshal(HistoryCapture{Version: 1, RepositoryID: 42, RepositoryName: "owner/project",
+					PullNumber: 47, Resource: "issue_comments", Page: 1, CollectedAt: "2026-10-17T00:00:00Z", Facts: json.RawMessage("[]")})
+				if err != nil {
+					t.Fatal(err)
+				}
+				var headersReturned, bodyRead bool
+				wait := func(ctx context.Context, d time.Duration) error {
+					select {
+					case <-ctx.Done():
+						return ctx.Err()
+					case <-time.After(d):
+						return nil
+					}
+				}
+				c.http = &http.Client{Timeout: requestTimeout, Transport: identityBootstrapTransport(func(r *http.Request) (*http.Response, error) {
+					if r.Method != http.MethodGet || r.URL.Path != "/api/v1/projects/project-one/history/collections/"+id+"/pages/"+page {
+						t.Error("unexpected History capture request")
+					}
+					if err := wait(r.Context(), tc.headers); err != nil {
+						return nil, err
+					}
+					headersReturned = true
+					reader := bytes.NewReader(body)
+					return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"application/json"}},
+						Body: io.NopCloser(historyPhaseReader(func(p []byte) (int, error) {
+							if !bodyRead {
+								bodyRead = true
+								if err := wait(r.Context(), tc.body); err != nil {
+									return 0, err
+								}
+							}
+							return reader.Read(p)
+						}))}, nil
+				})}
+				start := time.Now()
+				_, err = c.HistoryCapture(t.Context(), id, page)
+				var failure *Error
+				if !errors.As(err, &failure) || failure.Code != "deadline_exceeded" || time.Since(start) != tc.elapsed ||
+					headersReturned != tc.headerReturned || bodyRead != tc.headerReturned {
+					t.Fatalf("phase outcome: %v elapsed=%s headers=%t body_read=%t", err, time.Since(start), headersReturned, bodyRead)
+				}
+			})
+		})
+	}
 }
