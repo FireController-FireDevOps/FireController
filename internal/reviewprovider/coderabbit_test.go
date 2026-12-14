@@ -355,3 +355,14 @@ func TestCLIReviewRejectsC1ControlsInRetainedProse(t *testing.T) {
 		t.Fatal("valid Unicode and allowed whitespace changed", err)
 	}
 }
+
+func TestCLIReviewMatchesOwnedWorkspacePath(t *testing.T) {
+	expected := CLIContext{BaseBranch: syntheticCLIContext.BaseBranch, WorkingDirectory: "/owned/Review café"}
+	event := cliContextEvent()
+	event["workingDirectory"] = expected.WorkingDirectory
+	capture := cliJSONLines(t, event, cliCompleteEvent(0))
+	result, err := ParseCLIReview(capture, 0, expected)
+	if err != nil || !result.Complete {
+		t.Fatalf("owned workspace did not match: complete=%t err=%v", result.Complete, err)
+	}
+}
