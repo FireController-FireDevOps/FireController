@@ -202,3 +202,35 @@ func TestRoundOccupancyFilterPagesCompleteResults(t *testing.T) {
 	}
 	roundSnapshotValid(t, f)
 }
+
+func TestRoundPartialOccupancyStartsAtFailedLaneIndex(t *testing.T) {
+	f := roundFixture(t)
+	rows, err := f.store.DB().Query("EXPLAIN QUERY PLAN "+roundUnfinalizedPartialSQL, attemptProject, 2, 1, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var id, parent, unused int
+	var detail string
+	if !rows.Next() {
+		t.Fatalf("missing partial occupancy plan: %v", rows.Err())
+	}
+	if err := rows.Scan(&id, &parent, &unused, &detail); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(detail, "SEARCH o USING INDEX review_round_operations_scope") ||
+		!strings.Contains(detail, "project_id=? AND pull_number=? AND channel=? AND state=? AND id>?") {
+		t.Fatalf("partial occupancy must first search the failed lane, got %s", detail)
+	}
+	for rows.Next() {
+		if err := rows.Scan(&id, &parent, &unused, &detail); err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(detail, "SCAN ") || strings.Contains(detail, "USE TEMP B-TREE") {
+			t.Fatalf("unexpected scan or temporary sort: %s", detail)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+}
