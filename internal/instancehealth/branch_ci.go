@@ -972,7 +972,7 @@ func reconcileBranchStates(ctx context.Context, tx *sql.Tx, f *finding, isolated
 			if _, rollbackErr := tx.ExecContext(ctx, "ROLLBACK TO branch_contact_subject"); rollbackErr != nil {
 				return errors.Join(err, rollbackErr)
 			}
-			*isolated = append(*isolated, fmt.Errorf("branch CI contact %s: %w", subject, contactErr.error))
+			*isolated = append(*isolated, fmt.Errorf("branch CI contact %s: %w", subject, errors.Join(ErrBranchContactDelivery, contactErr.error)))
 			// Keep the observed health issue. The rolled-back contact cursor
 			// and state allow another handoff attempt if CI is still red.
 		}
