@@ -195,6 +195,14 @@ func (c *Client) PreparePublication(ctx context.Context, edits PublicationChange
 		return PublicationInput{}, "", &Error{Code: "publication_revision_conflict", Message: "The publication configuration changed.", Action: "Read its current revision and prepare the intended edits again; retain any already-applied request for exact recovery.", Status: 409, Details: map[string]any{"current_revision": configuration.Revision}}
 	}
 	manifest := *configuration.Manifest
+	if manifest.Presentation.SuggestedMaxPRFiles != 0 {
+		return PublicationInput{}, "", fail(
+			"publication_legacy_size_hint",
+			"The retained publication contains the read-only presentation.suggested_max_pr_files setting.",
+			"Use the complete manifest preview/apply flow and explicitly omit presentation.suggested_max_pr_files while preserving the other approved content.",
+			409,
+		)
+	}
 	if edits.Description != nil {
 		manifest.Description = *edits.Description
 	}
