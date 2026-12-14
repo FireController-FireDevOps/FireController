@@ -296,7 +296,7 @@ func qualifyBranchRerunsWithWitnesses(ctx context.Context, reader BranchCIReader
 		// A witness captures immutable completed jobs only, and reuse still
 		// requires exact fresh inventory and normal green confirmation.
 		if keep != nil && !run.UpdatedAt.IsZero() && r.UpdatedAt.Equal(run.UpdatedAt) && (run.Conclusion == "success" || run.Conclusion == "neutral") && len(checks) > 0 && !slices.ContainsFunc(checks, func(c reviewprovider.CICheckRun) bool {
-			return c.Status != "completed" || branchFailure(c.Conclusion)
+			return c.Status != "completed" || c.Conclusion == "stale" || branchFailure(c.Conclusion)
 		}) {
 			keep(run, checks)
 		}
@@ -387,7 +387,7 @@ func verdictOf(inv reviewprovider.CIResultInventory, workflows map[int64]reviewp
 	pending := false
 	for _, workflow := range workflows {
 		if workflow.WorkflowID <= 0 {
-			pending = pending || workflow.Conclusion == "cancelled" || workflow.Status != "" && workflow.Status != "completed"
+			pending = pending || (workflow.Conclusion == "cancelled" || workflow.Conclusion == "stale") || workflow.Status != "" && workflow.Status != "completed"
 			continue
 		}
 		if prior, ok := latestWorkflow[workflow.WorkflowID]; !ok || newerBranchRun(workflow, prior) {
@@ -395,7 +395,7 @@ func verdictOf(inv reviewprovider.CIResultInventory, workflows map[int64]reviewp
 		}
 	}
 	for _, workflow := range latestWorkflow {
-		pending = pending || workflow.Conclusion == "cancelled" || workflow.Status != "" && workflow.Status != "completed"
+		pending = pending || (workflow.Conclusion == "cancelled" || workflow.Conclusion == "stale") || workflow.Status != "" && workflow.Status != "completed"
 	}
 	observedSuites := map[int64]bool{}
 	failedSuites := map[int64]bool{}
@@ -410,7 +410,7 @@ func verdictOf(inv reviewprovider.CIResultInventory, workflows map[int64]reviewp
 			key.suite = c.SuiteID
 		}
 		fail := branchFailure(c.Conclusion)
-		done := c.Status == "completed"
+		done := c.Status == "completed" && c.Conclusion != "stale"
 		failedSuites[c.SuiteID] = failedSuites[c.SuiteID] || (done && fail)
 		keep(key, run{workflow: workflow, id: c.ID, fail: fail, passed: c.Conclusion == "success" && workflow.Conclusion != "neutral", done: done})
 	}
