@@ -13,12 +13,22 @@ import (
 
 func (e *Engine) Register(mux apiroutes.Registrar) {
 	base := "/api/v1/projects/{project_id}/history/collections"
-	apiroutes.Private(mux).HandleFunc("POST "+base, e.enqueueHTTP)
-	apiroutes.Private(mux).HandleFunc("GET "+base+"/{collection_id}", e.readHTTP)
-	apiroutes.Private(mux).HandleFunc("POST "+base+"/{collection_id}/resume", e.changeHTTP("resume"))
-	apiroutes.Private(mux).HandleFunc("POST "+base+"/{collection_id}/cancel", e.changeHTTP("cancel"))
-	apiroutes.Private(mux).HandleFunc("GET "+base+"/{collection_id}/pages", e.pagesHTTP)
-	apiroutes.Private(mux).HandleFunc("GET "+base+"/{collection_id}/pages/{page_id}", e.captureHTTP)
+	private := apiroutes.Private(mux)
+	register := func(pattern string, handler http.HandlerFunc) {
+		private.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
+			if len(r.Header.Values("X-FC-Instance")) == 0 {
+				core.WriteError(w, core.Fail("validation_failed", "Provide one expected instance identity.", http.StatusBadRequest))
+				return
+			}
+			handler(w, r)
+		})
+	}
+	register("POST "+base, e.enqueueHTTP)
+	register("GET "+base+"/{collection_id}", e.readHTTP)
+	register("POST "+base+"/{collection_id}/resume", e.changeHTTP("resume"))
+	register("POST "+base+"/{collection_id}/cancel", e.changeHTTP("cancel"))
+	register("GET "+base+"/{collection_id}/pages", e.pagesHTTP)
+	register("GET "+base+"/{collection_id}/pages/{page_id}", e.captureHTTP)
 }
 
 func (e *Engine) pagesHTTP(w http.ResponseWriter, r *http.Request) {
