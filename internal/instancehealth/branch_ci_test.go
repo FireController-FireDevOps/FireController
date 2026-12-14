@@ -2,6 +2,7 @@ package instancehealth_test
 
 import (
 	"context"
+	"net/http"
 	"strings"
 	"testing"
 	"time"
@@ -13,7 +14,9 @@ import (
 
 type branchFixture struct {
 	head      string
+	name      string
 	red       bool
+	pending   bool
 	moved     bool
 	readHeads int
 }
@@ -26,19 +29,27 @@ func (f *branchFixture) BranchHead(context.Context, string, string) (string, err
 	return f.head, nil
 }
 func (f *branchFixture) CIResults(_ context.Context, repo, head string) (reviewprovider.CIResultInventory, error) {
+	name := f.name
+	if name == "" {
+		name = "real check"
+	}
 	result := "success"
 	if f.red {
 		result = "failure"
 	}
 	return reviewprovider.CIResultInventory{Repository: repo, HeadSHA: head, Checks: []reviewprovider.CICheckRun{
-		{ID: 1, SuiteID: 10, Name: "real check", Status: "completed", Conclusion: result},
+		{ID: 1, SuiteID: 10, Name: name, Status: "completed", Conclusion: result},
 		{ID: 2, SuiteID: 20, Name: "PR check", Status: "completed", Conclusion: "failure"},
 		{ID: 3, SuiteID: 30, Name: "other branch check", Status: "completed", Conclusion: "failure"},
 	}}, nil
 }
-func (*branchFixture) ActionsRunsForHead(_ context.Context, repo string, id int64, head string) (reviewprovider.ActionsHeadInventory, error) {
+func (f *branchFixture) ActionsRunsForHead(_ context.Context, repo string, id int64, head string) (reviewprovider.ActionsHeadInventory, error) {
+	status := "completed"
+	if f.pending {
+		status = "queued"
+	}
 	return reviewprovider.ActionsHeadInventory{Repository: repo, RepositoryID: id, HeadSHA: head, Runs: []reviewprovider.ActionsHeadRun{
-		{CheckSuiteID: 10, Event: "push", HeadBranch: "develop"},
+		{CheckSuiteID: 10, WorkflowID: 100, RunNumber: 10, RunAttempt: 1, Status: status, Event: "push", HeadBranch: "develop"},
 		{CheckSuiteID: 20, Event: "pull_request", HeadBranch: "develop"},
 		{CheckSuiteID: 30, Event: "push", HeadBranch: "other"},
 	}}, nil
@@ -92,10 +103,58 @@ func TestWatchedBranchContactFeedUsesExactOwnPushAndNotifiesOnce(t *testing.T) {
 	check(1, "open")
 	check(1, "open")
 	provider.red = false
+	provider.pending = true
+	check(1, "open")
+	provider.pending = false
 	provider.moved = true
 	check(1, "open")
 	provider.moved = false
 	check(1, "resolved")
 	provider.red = true
 	check(2, "open")
+}
+
+func TestWatchedBranchOperatorContactReceivesChangedFailureSet(t *testing.T) {
+	f := setup(t)
+	if w := f.do(http.MethodPut, "/api/v1/projects/"+f.home+"/health/settings", f.admin, "", map[string]any{
+		"operations_home_project_id": f.home, "operators": []string{f.operator},
+	}); w.Code != http.StatusOK {
+		t.Fatal(w.Code, w.Body.String())
+	}
+	if err := inbox.EnsureRolesSchema(t.Context(), f.store); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.store.DB().Exec(`INSERT INTO project_watched_branches VALUES(?, '["develop"]',1,'test','2026-01-01T00:00:00Z')`, f.home); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.store.DB().Exec(`INSERT INTO project_roles VALUES(?,'contact',?,1,'test','2026-01-01T00:00:00Z')`, f.home, f.operator); err != nil {
+		t.Fatal(err)
+	}
+	provider := &branchFixture{head: strings.Repeat("a", 40), red: true, name: "first-build"}
+	now := time.Date(2026, 12, 14, 10, 0, 0, 0, time.UTC)
+	m := instancehealth.New(f.store, instancehealth.Config{Now: func() time.Time { return now }, BranchCI: func(context.Context, string) instancehealth.BranchCIReader { return provider }})
+	count := func(pattern string) int {
+		t.Helper()
+		var n int
+		if err := f.store.DB().QueryRow(`SELECT COUNT(*) FROM inbox_messages WHERE project_id=? AND recipient_worker_id=? AND origin_kind='controller' AND body LIKE ?`, f.home, f.operator, pattern).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	if err := m.Check(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if count("%develop is red%first-build%") != 1 || count("Branch develop is red%first-build%") != 0 {
+		t.Fatal("opening should be delivered once by the operator path")
+	}
+	provider.name = "second-build"
+	now = now.Add(time.Minute)
+	for range 2 {
+		if err := m.Check(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if count("Branch develop is red%second-build%") != 1 {
+		t.Fatal("changed failure should reach the operator-contact exactly once before reminders are due")
+	}
 }
