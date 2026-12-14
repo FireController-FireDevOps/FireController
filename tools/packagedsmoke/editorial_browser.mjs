@@ -33,9 +33,7 @@ try {
   console.log(JSON.stringify({event:'browser_started', pid:server.process().pid}));
   browser = await chromium.connect(server.wsEndpoint(), {timeout:5000});
   const context = await browser.newContext({viewport:{width:390,height:900}});
-  const page = await context.newPage();
-  page.setDefaultTimeout(5000); page.setDefaultNavigationTimeout(5000);
-  page.on('request', request => {
+  context.on('request', request => {
     const url = new URL(request.url());
     if (url.origin !== config.origin) { external++; return; }
     if(request.method() !== 'GET'){if(url.pathname===prefix+'/browser-session'&&request.method()==='POST')sessionPosts++;else if(url.pathname===prefix+'/browser-session'&&request.method()==='DELETE')sessionDeletes++;else if(url.pathname===prefix+'/browser-session/renew'&&request.method()==='POST')sessionRenewals++;else domainWrites++;return;}
@@ -49,14 +47,18 @@ try {
     if(!['GET','HEAD'].includes(request.method()) && !(pathname===prefix+'/browser-session'&&['POST','DELETE'].includes(request.method())) && !(pathname===prefix+'/browser-session/renew'&&request.method()==='POST')){await route.abort();return;}
     await route.continue();
   });
+  const page = await context.newPage();
+  page.setDefaultTimeout(5000); page.setDefaultNavigationTimeout(5000);
   page.on('pageerror',()=>errors++);page.on('console',message=>{if(message.type()==='error')errors++;});page.on('response',response=>{if(response.status()>=400)errors++;});
   phase = 'connect'; checkpoint = 'connect-form';
   await page.goto(config.origin);
   await page.getByLabel('Project ID',{exact:true}).fill(config.project);
   await page.getByLabel('Project credential',{exact:true}).fill(token);
-  const connected = page.waitForResponse(value => value.request().method() === 'POST' && new URL(value.url()).pathname === prefix + '/browser-session');
-  await page.getByRole('button',{name:'Connect to project',exact:true}).click();
-  need((await connected).status() === 200);
+  const [connected] = await Promise.all([
+    page.waitForResponse(value => value.request().method() === 'POST' && new URL(value.url()).pathname === prefix + '/browser-session'),
+    page.getByRole('button',{name:'Connect to project',exact:true}).click(),
+  ]);
+  need(connected.status() === 200);
   await page.getByRole('heading',{name:'Packaged smoke',exact:true}).waitFor();
   phase = 'project-editorial'; checkpoint = 'ordered-content';
   await page.getByRole('navigation',{name:'Project navigation'}).locator('a[href$="/map"]').click();
@@ -154,8 +156,12 @@ try {
   }));
   checkpoint='disconnect';
   need(domainWrites===0&&errors===0&&sessionPosts===1);
-  const ended=page.waitForResponse(response=>response.request().method()==='DELETE'&&new URL(response.url()).pathname===prefix+'/browser-session');
-  await page.getByRole('button',{name:'Disconnect',exact:true}).click();await page.getByRole('button',{name:'Connect to project',exact:true}).waitFor();need((await ended).status()===200&&sessionDeletes===1);
+  const [ended]=await Promise.all([
+    page.waitForResponse(response=>response.request().method()==='DELETE'&&new URL(response.url()).pathname===prefix+'/browser-session'),
+    page.getByRole('button',{name:'Disconnect',exact:true}).click(),
+  ]);
+  await page.getByRole('button',{name:'Connect to project',exact:true}).waitFor();
+  need(ended.status()===200&&sessionDeletes===1);
   await context.close();
 
   // This separate, explicit fixture writer approves only authored public prose.
@@ -207,10 +213,12 @@ try {
   const shared=await anonymous.newPage();shared.setDefaultTimeout(5000);shared.setDefaultNavigationTimeout(5000);
   shared.on('pageerror',()=>publicErrors++);shared.on('console',message=>{if(message.type()==='error')publicErrors++;});shared.on('response',response=>{if(response.status()>=400)publicErrors++;});
   checkpoint='public-content';
-  const snapshotResponse=shared.waitForResponse(response=>new URL(response.url()).pathname===publicPath);
-  await shared.goto(config.origin+'/public/editorial-smoke');
+  const [response]=await Promise.all([
+    shared.waitForResponse(response=>new URL(response.url()).pathname===publicPath),
+    shared.goto(config.origin+'/public/editorial-smoke'),
+  ]);
   checkpoint='public-heading';await shared.getByRole('heading',{name:'Public editorial',exact:true}).waitFor();
-  checkpoint='public-snapshot';const response=await snapshotResponse,snapshot=await response.json();
+  checkpoint='public-snapshot';const snapshot=await response.json();
   need(response.status()===200&&response.headers()['cache-control']==='no-store');
   need(snapshot.revision===1&&JSON.stringify(snapshot.content.project_map)===JSON.stringify(manifest.project_map));
   checkpoint='public-order';const publicEntries=shared.locator('#project-map .public-story');
