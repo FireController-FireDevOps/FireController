@@ -23,9 +23,19 @@ type wakeService interface {
 // provider, job or inbox text: this local prompt is fixed in the binary.
 const wakePrompt = "[FireController wake] Check your bound worker's inbox and assigned jobs."
 
+var errWakeQueueNotStarted = errors.New("Codex wake enqueue did not start")
+
 func codexQueueWake(ctx context.Context, target string) error {
 	cmd := exec.CommandContext(ctx, "codex", "queue", "--thread", target, "--message", wakePrompt)
-	if err := cmd.Run(); err != nil {
+	if err := cmd.Start(); err != nil {
+		if ctx.Err() != nil && cmd.Process == nil {
+			return fmt.Errorf("%w: %w", errWakeQueueNotStarted, ctx.Err())
+		}
+		return fmt.Errorf("the authorized Codex chat could not take its wake: %w", err)
+	}
+	// A started process may have enqueued before exiting. A Wait or resume
+	// failure must never carry the no-start proof.
+	if err := cmd.Wait(); err != nil {
 		return fmt.Errorf("the authorized Codex chat could not take its wake: %w", err)
 	}
 	if _, err := loadCodexThread(ctx, codexControlSocket(), target); err != nil {
@@ -63,20 +73,56 @@ func acceptPage(path string, state *wakeState, page client.HostWakeAttentionPage
 	return nil
 }
 
+type retryableWakeFollowFailure struct{ cause error }
+
+func (e *retryableWakeFollowFailure) Error() string { return e.cause.Error() }
+func (e *retryableWakeFollowFailure) Unwrap() error { return e.cause }
+
+func classifyWakeClaimRead(err error) error {
+	var failure *client.Error
+	if errors.As(err, &failure) {
+		switch failure.Status {
+		case 401, 403, 404:
+			return err
+		case 429, 502, 503, 504:
+			return &retryableWakeFollowFailure{err}
+		}
+		if failure.Code == "connection_failed" || failure.Code == "deadline_exceeded" {
+			return &retryableWakeFollowFailure{err}
+		}
+	} else if errors.Is(err, context.DeadlineExceeded) {
+		return &retryableWakeFollowFailure{err}
+	}
+	return err
+}
+
 func drain(ctx context.Context, fc wakeService, host, path string, state *wakeState, queue func(context.Context, string) error) error {
 	for worker, item := range state.Pending {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		if item.WorkerID != worker || !validTarget(item.Target) || item.ClaimGeneration < 1 || item.Sequence <= item.ClaimGeneration {
 			return errors.New("invalid persisted wake item")
 		}
 		check, cancel := context.WithTimeout(ctx, 10*time.Second)
 		current, err := fc.RevalidateHostWake(check, host, worker, item.ClaimGeneration, item.Sequence)
 		cancel()
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return ctxErr
+		}
 		if err != nil {
 			var failure *client.Error
 			if !errors.As(err, &failure) || failure.Code != "wake_claim_unavailable" {
-				return err
+				return classifyWakeClaimRead(err)
 			}
 		}
+		if err == nil && (current.WorkerID != worker || current.ClaimGeneration != item.ClaimGeneration || current.Kind != "codex" || current.Target != item.Target || !validTarget(current.Target)) {
+			return errors.New("host response does not match the exact claim")
+		}
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return ctxErr
+		}
+		prior := *state
 		next := wakeState{Cursor: state.Cursor, Pending: maps.Clone(state.Pending)}
 		delete(next.Pending, worker)
 		// The Codex queue does not expose an idempotency receipt. Persist
@@ -89,17 +135,41 @@ func drain(ctx context.Context, fc wakeService, host, path string, state *wakeSt
 		if err != nil {
 			continue
 		}
-		if current.WorkerID != worker || current.ClaimGeneration != item.ClaimGeneration || current.Kind != "codex" || current.Target != item.Target || !validTarget(current.Target) {
-			return errors.New("host response does not match the exact claim")
-		}
 		deliver, cancel := context.WithTimeout(ctx, 10*time.Second)
-		err = queue(deliver, current.Target)
+		if notStarted := deliver.Err(); notStarted != nil {
+			err = fmt.Errorf("%w: %w", errWakeQueueNotStarted, notStarted)
+		} else {
+			err = queue(deliver, current.Target)
+		}
 		cancel()
+		if errors.Is(err, errWakeQueueNotStarted) {
+			// Persist even after cancellation: this is the original item and
+			// cursor, not a retry of an unknown delivery.
+			if restoreErr := writeState(path, prior); restoreErr != nil {
+				return restoreErr
+			}
+			*state = prior
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				return ctxErr
+			}
+			return &retryableWakeFollowFailure{err}
+		}
 		if err != nil {
 			log.Printf("Codex wake delivery: %v", err)
 		}
 	}
 	return nil
+}
+
+func pauseWakeReconnect(ctx context.Context) error {
+	timer := time.NewTimer(time.Second)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
+	}
 }
 
 func follow(ctx context.Context, fc wakeService, host, path string, state *wakeState, queue func(context.Context, string) error) error {
@@ -116,17 +186,32 @@ func follow(ctx context.Context, fc wakeService, host, path string, state *wakeS
 			}
 		}
 		if err := drain(ctx, fc, host, path, state, queue); err != nil {
-			return err
-		}
-		err := fc.StreamHostWake(ctx, host, state.Cursor, func(page client.HostWakeAttentionPage) error {
-			if err := acceptPage(path, state, page); err != nil {
+			var retry *retryableWakeFollowFailure
+			if !errors.As(err, &retry) {
 				return err
+			}
+			if err := pauseWakeReconnect(ctx); err != nil {
+				return err
+			}
+			continue
+		}
+		var callbackErr error
+		err := fc.StreamHostWake(ctx, host, state.Cursor, func(page client.HostWakeAttentionPage) error {
+			if callbackErr = acceptPage(path, state, page); callbackErr != nil {
+				return callbackErr
 			}
 			if page.HasMore {
 				return nil
 			} // coalesce across one bounded replay burst
-			return drain(ctx, fc, host, path, state, queue)
+			callbackErr = drain(ctx, fc, host, path, state, queue)
+			return callbackErr
 		})
+		if callbackErr != nil {
+			var retry *retryableWakeFollowFailure
+			if !errors.As(callbackErr, &retry) {
+				return callbackErr
+			}
+		}
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
@@ -142,12 +227,8 @@ func follow(ctx context.Context, fc wakeService, host, path string, state *wakeS
 				return err
 			}
 		}
-		timer := time.NewTimer(time.Second)
-		select {
-		case <-ctx.Done():
-			timer.Stop()
-			return ctx.Err()
-		case <-timer.C:
+		if err := pauseWakeReconnect(ctx); err != nil {
+			return err
 		}
 	}
 	return ctx.Err()
