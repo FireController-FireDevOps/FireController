@@ -49,11 +49,13 @@ func (w *jsonGzipWriter) decide(status int) {
 	if (media != "application/json" && !(status == http.StatusNotModified && header.Get("Content-Type") == "")) || header.Get("Content-Encoding") != "" || status < 200 || status == http.StatusNoContent || status == http.StatusResetContent {
 		return
 	}
-	if status == http.StatusPartialContent || header.Get("Content-Range") != "" || strings.HasPrefix(strings.TrimSpace(header.Get("ETag")), `"`) {
+	if strings.HasPrefix(strings.TrimSpace(header.Get("ETag")), `"`) || (status != http.StatusPartialContent && header.Get("Content-Range") != "") {
 		return
 	}
+	// An eligible JSON 206 keeps the cache key of its full representation,
+	// but its byte offsets and identity body must never be transformed.
 	header.Add("Vary", "Accept-Encoding")
-	if status == http.StatusNotModified || !w.wantsGzip {
+	if status == http.StatusPartialContent || status == http.StatusNotModified || !w.wantsGzip {
 		return
 	}
 	header.Set("Content-Encoding", "gzip")

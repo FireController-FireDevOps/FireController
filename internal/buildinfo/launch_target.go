@@ -34,7 +34,7 @@ func launchTarget(path string, read func(io.ReaderAt) (*debug.BuildInfo, error))
 	if err != nil || !pre.Mode().IsRegular() {
 		return Source{}, false
 	}
-	file, err := os.Open(path)
+	file, err := openLaunchTarget(path)
 	if err != nil {
 		return Source{}, false
 	}

@@ -12,37 +12,15 @@ For a same-repository PR into a branch other than `main` or `develop`, the selec
 
 Local `make check`, `make test`, build and smoke entry points retain their existing coverage. `GO_TEST_PACKAGES` and `GO_TEST_RUN` select an explicit race/vet slice; their defaults include all packages and tests. The ordinary local race entry point keeps its existing twenty-minute default per-package deadline. For a local iteration, `make test-changed` runs plain tests for the packages changed since `RACE_BASE` (default `origin/main`), including uncommitted work and transitive importers through code and test imports. Changes outside a known package select all packages. On Linux, `make test-changed GO_TEST_TMPFS=1` can use a private directory on `/dev/shm` for a focused run when it permits binaries to execute and at least 1.5 GiB is free. Go removes its build scratch space and the runner removes the private directory on exit. Full-package fallback and CI use the normal temporary directory. [Development](../../docs/development.md#build-and-checks) owns commands and qualification boundaries. Selection performs no provider work and grants no publication or deployment authority.
 
+Every CI checkout is pinned to the immutable event SHA. The PR merge commit must have exactly the recorded base and head as its two parents. Full and partial retries keep that comparison; a rebased or retargeted comparison needs a fresh PR event, such as a head synchronization. An unavailable original checkout is a failed retry, not permission to substitute the latest merge ref.
+
 The [CI scheduling contract](scheduling.md) owns this workflow's job inventory and per-PR and per-branch supersession.
 
 ## Rerun CI on base change
 
-A pull request's CI runs on `opened`, `synchronize` and `reopened`, so changing only its base branch leaves the required checks testing the old base. The controller reports such results as stale (CI from another base), report-only. [`rerun-ci-on-base-change.yml`](../../.github/workflows/rerun-ci-on-base-change.yml) is a reusable workflow that reruns the pull request's latest CI run after a base change: it waits until GitHub has rebuilt `refs/pull/N/merge` on the new base (up to 3 minutes), cancels a run still in progress, and reruns it, so the same required check names update on the PR head. It does nothing when the PR moved again, conflicts with the new base (the next push runs CI), or has no CI run yet. FireController calls it from [`base-change.yml`](../../.github/workflows/base-change.yml).
+A pull request's CI runs on `opened`, `synchronize` and `reopened`. Changing only its base branch does not start CI for the new comparison. Required checks from the original base remain stale; both a full rerun and a partial rerun preserve the old event SHA. To validate the new base, synchronize the pull request head and check that the resulting run uses the expected comparison.
 
-Another repository adopts it with a caller workflow and one change to its CI:
-
-```yaml
-name: Base change
-on:
-  pull_request:
-    types: [edited]
-permissions: {}
-jobs:
-  rerun-ci:
-    if: github.event.changes.base != null
-    uses: FireController-FireDevOps/FireController/.github/workflows/rerun-ci-on-base-change.yml@develop
-    permissions:
-      actions: write
-      contents: read
-      pull-requests: read
-    with:
-      workflow: ci.yml # the CI workflow file whose run is rerun
-```
-
-- The job-level `if` skips title and body edits before a runner starts, so they cost nothing and never create or replace a required check.
-- A rerun reuses the original event, whose `GITHUB_SHA` is the old merge commit. The CI must check out the live merge on reruns, for example with `ref: ${{ github.event_name == 'pull_request' && github.run_attempt != '1' && format('refs/pull/{0}/merge', github.event.pull_request.number) || '' }}` on every `actions/checkout`, and must not trust `github.event.pull_request.base.sha` on a rerun (FireController selects full checks then).
-- Pull requests from forks get a read-only token, so the rerun call fails for them; push to the fork instead.
-
-Cost: one full CI run per base change (about 13 minutes of `check` wall time on FireController, the same as a push) plus a job of under a minute that mostly waits for the merge ref; title and body edits cost nothing.
+The same-repository [base change notice](../../.github/workflows/base-change.yml) calls the [legacy reusable path](../../.github/workflows/rerun-ci-on-base-change.yml) on actual base retargets, not title or body edits. The helper reads the current PR, exits if the event has been superseded, and explains when fresh CI is needed. It never cancels, reruns or dispatches CI. Existing callers can keep their `workflow` input while migrating, but it no longer selects anything. Forks continue to use ordinary PR synchronization.
 
 ## Machine lock
 

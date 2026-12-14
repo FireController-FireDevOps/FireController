@@ -130,13 +130,16 @@ func TestCompressJSONPreservesRepresentationSemantics(t *testing.T) {
 	for _, test := range []struct {
 		name, method, tag, contentRange string
 		status                          int
-		compressed                      bool
+		compressed, varies              bool
 	}{
-		{"partial", http.MethodGet, "", "bytes 0-1/20", 206, false},
-		{"range-header", http.MethodGet, "", "bytes 0-1/20", 200, false},
-		{"strong", http.MethodGet, `"identity-tag"`, "", 200, false},
-		{"weak", http.MethodGet, `W/"logical-tag"`, "", 200, true},
-		{"head", http.MethodHead, "", "", 200, true},
+		{"partial", http.MethodGet, "", "bytes 0-1/20", 206, false, true},
+		{"partial weak", http.MethodGet, `W/"logical-tag"`, "bytes 0-1/20", 206, false, true},
+		{"partial strong", http.MethodGet, `"identity-tag"`, "bytes 0-1/20", 206, false, false},
+		{"unsatisfiable", http.MethodGet, "", "bytes */20", 416, false, false},
+		{"range-header", http.MethodGet, "", "bytes 0-1/20", 200, false, false},
+		{"strong", http.MethodGet, `"identity-tag"`, "", 200, false, false},
+		{"weak", http.MethodGet, `W/"logical-tag"`, "", 200, true, true},
+		{"head", http.MethodHead, "", "", 200, true, true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			h := CompressJSON(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -156,7 +159,7 @@ func TestCompressJSONPreservesRepresentationSemantics(t *testing.T) {
 			w := httptest.NewRecorder()
 			h.ServeHTTP(w, r)
 			headers := w.Result().Header
-			if (headers.Get("Content-Encoding") == "gzip") != test.compressed || (headers.Get("Vary") == "Accept-Encoding") != test.compressed || headers.Get("ETag") != test.tag || headers.Get("Content-Range") != test.contentRange {
+			if (headers.Get("Content-Encoding") == "gzip") != test.compressed || (headers.Get("Vary") == "Accept-Encoding") != test.varies || headers.Get("ETag") != test.tag || headers.Get("Content-Range") != test.contentRange {
 				t.Fatal(headers)
 			}
 			if test.method == http.MethodHead && w.Body.Len() != 0 {
@@ -307,8 +310,20 @@ func TestCompressJSONImplicitEmptyGETAndHEADNegotiateEqually(t *testing.T) {
 		if got := rec.Result(); got.StatusCode != http.StatusOK || got.Header.Get("Content-Encoding") != "gzip" || got.Header.Get("Vary") != "Accept-Encoding" {
 			t.Fatalf("%s implicit JSON response lost negotiation: %+v", method, got.Header)
 		}
-		if method == http.MethodHead && rec.Body.Len() != 0 {
-			t.Fatal("HEAD emitted a body")
+		if method == http.MethodHead {
+			if rec.Body.Len() != 0 {
+				t.Fatal("HEAD emitted a body")
+			}
+			continue
+		}
+		reader, err := gzip.NewReader(rec.Body)
+		if err != nil {
+			t.Fatalf("GET lacked a gzip stream: %v", err)
+		}
+		payload, readErr := io.ReadAll(reader)
+		closeErr := reader.Close()
+		if readErr != nil || closeErr != nil || len(payload) != 0 {
+			t.Fatalf("GET did not contain a complete empty gzip stream: %d bytes, read=%v close=%v", len(payload), readErr, closeErr)
 		}
 	}
 }
