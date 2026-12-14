@@ -76,7 +76,6 @@ func TestWatchedBranchContactFeedUsesExactOwnPushAndNotifiesOnce(t *testing.T) {
 	}})
 	check := func(wantNotices int, wantState string) {
 		t.Helper()
-		now = now.Add(time.Minute)
 		if err := m.Check(t.Context()); err != nil {
 			t.Fatal(err)
 		}
@@ -157,4 +156,58 @@ func TestWatchedBranchOperatorContactReceivesChangedFailureSet(t *testing.T) {
 	if count("Branch develop is red%second-build%") != 1 {
 		t.Fatal("changed failure should reach the operator-contact exactly once before reminders are due")
 	}
+}
+
+func TestWatchedBranchContactFailureIsolatedByProject(t *testing.T) {
+	f := setup(t)
+	if err := inbox.EnsureRolesSchema(t.Context(), f.store); err != nil {
+		t.Fatal(err)
+	}
+	other := f.create("/api/v1/projects/"+f.other+"/workers", map[string]any{"name": "Other contact"})
+	for project, worker := range map[string]string{f.home: f.observer, f.other: other} {
+		if _, err := f.store.DB().Exec(`INSERT INTO project_watched_branches VALUES(?, '["develop"]',1,'test','2026-01-01T00:00:00Z')`, project); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.store.DB().Exec(`INSERT INTO project_roles VALUES(?,'contact',?,1,'test','2026-01-01T00:00:00Z')`, project, worker); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := f.store.DB().Exec(`CREATE TRIGGER synthetic_contact_failure BEFORE INSERT ON inbox_messages
+ WHEN NEW.project_id='` + f.home + `'
+ BEGIN SELECT RAISE(ABORT, 'synthetic contact publish failure'); END`); err != nil {
+		t.Fatal(err)
+	}
+	provider := &branchFixture{head: strings.Repeat("a", 40), red: true}
+	m := instancehealth.New(f.store, instancehealth.Config{
+		Now:      func() time.Time { return time.Date(2026, 12, 14, 10, 0, 0, 0, time.UTC) },
+		BranchCI: func(context.Context, string) instancehealth.BranchCIReader { return provider },
+	})
+	count := func(query, project string, want int) {
+		t.Helper()
+		var n int
+		if err := f.store.DB().QueryRow(query, project).Scan(&n); err != nil || n != want {
+			t.Fatalf("%s: count=%d want=%d err=%v", project, n, want, err)
+		}
+	}
+	assertProject := func(project string, want int) {
+		t.Helper()
+		count(`SELECT COUNT(*) FROM metadata WHERE key='instance_health:branch_ci:'||?||' develop'`, project, want)
+		count(`SELECT COUNT(*) FROM instance_health_issues WHERE kind='branch_ci_failed' AND state='open' AND subject=?||' develop'`, project, want)
+		count(`SELECT COUNT(*) FROM inbox_messages WHERE project_id=? AND body LIKE 'Branch develop is red%'`, project, want)
+	}
+	if err := m.Check(t.Context()); err == nil || !strings.Contains(err.Error(), "synthetic contact publish failure") {
+		t.Fatalf("unexpected check result: %v", err)
+	}
+	assertProject(f.home, 0)
+	assertProject(f.other, 1)
+	if _, err := f.store.DB().Exec("DROP TRIGGER synthetic_contact_failure"); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if err := m.Check(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	assertProject(f.home, 1)
+	assertProject(f.other, 1)
 }
