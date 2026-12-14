@@ -202,8 +202,11 @@ func validateOperationPages(ctx context.Context, tx *sql.Tx, r retainedOperation
 				if expected.Page > 1 {
 					queuedRecoveries++
 				}
+				// A captured resource advance spends one pass itself.
+				// Only a separate resume can change the reader.
+				automatic := expected.Resource != previousPosition.Resource || expected.PullIndex != previousPosition.PullIndex
 				expected.Page = 1
-				if position != expected {
+				if position != expected || automatic && item.PassNumber-pass == 1 && reader != previousReader {
 					return storageError()
 				}
 			}
@@ -246,6 +249,12 @@ func validateOperationPages(ctx context.Context, tx *sql.Tx, r retainedOperation
 	case "running", "paused", "canceled":
 		remaining--
 	}
+	if r.State == "paused" {
+		switch r.Reason {
+		case "rate_limited", "source_invalid", "source_changed", "source_unavailable":
+			remaining-- // A source-induced pause follows an outstanding claim.
+		}
+	}
 	if r.PassNumber > pass && previous != nil && previous.Next != nil && previous.Next.Page > 1 {
 		queuedRecoveries++
 	}
@@ -274,9 +283,13 @@ func validateOperationPages(ctx context.Context, tx *sql.Tx, r retainedOperation
 		return storageError()
 	}
 	expected := *previous.Next
+	automatic := expected.Resource != previousPosition.Resource || expected.PullIndex != previousPosition.PullIndex
 	if r.PassNumber > pass {
+		if automatic && r.PassNumber-pass == 1 && r.fingerprint != previousReader {
+			return storageError()
+		}
 		expected.Page = 1
-	} else if expected.Resource != previousPosition.Resource || expected.PullIndex != previousPosition.PullIndex || r.fingerprint != previousReader {
+	} else if automatic || r.fingerprint != previousReader {
 		return storageError()
 	}
 	if r.Position != expected {

@@ -518,7 +518,11 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) (exitCode
 			diagnosticError(stderr, collectionErr)
 			return 3
 		}
-		if shutdownErr != nil || ctx.Err() == nil {
+		if shutdownErr != nil {
+			diagnostic(stderr, "shutdown_failed", "The HTTP service required forced shutdown.")
+			return 3
+		}
+		if ctx.Err() == nil {
 			diagnostic(stderr, "history_collection_stopped", "The history collection worker stopped unexpectedly.")
 			return 3
 		}

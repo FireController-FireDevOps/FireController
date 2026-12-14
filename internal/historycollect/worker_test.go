@@ -311,6 +311,18 @@ func TestCollectionWorkerProviderFailurePausesWithoutRetry(t *testing.T) {
 			if o.State != "paused" || o.Reason != want || o.PageCount != 1 || !reflect.DeepEqual(original, collectionPageBodies(t, f.store, r.ID)) {
 				t.Fatalf("provider failure advanced: %+v", o)
 			}
+			if o.Revision != 5 {
+				t.Fatalf("source pause did not retain claim and pause revisions: %+v", o)
+			}
+			tx, err := f.store.DB().BeginTx(t.Context(), &sql.TxOptions{ReadOnly: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			validationErr := ValidateSnapshot(t.Context(), tx)
+			tx.Rollback()
+			if validationErr != nil {
+				t.Fatalf("ordinary source pause did not validate: %v", validationErr)
+			}
 			calls := len(f.provider.calls)
 			for range 2 {
 				worked, err := e.advance(t.Context())
@@ -320,6 +332,29 @@ func TestCollectionWorkerProviderFailurePausesWithoutRetry(t *testing.T) {
 			}
 			if len(f.provider.calls) != calls {
 				t.Fatal("provider failure retried")
+			}
+			if kind == "rate" {
+				f.provider.after = nil
+				reconfigured, err := New(f.store, f.provider, strings.Repeat("b", 64))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err = reconfigured.Change(t.Context(), scope, r.ID, "resume-reader", "resume", o.Revision); err != nil {
+					t.Fatal(err)
+				}
+				collectionAdvance(t, reconfigured)
+				resumed := collectionWorkerRead(t, reconfigured, scope, r.ID)
+				if resumed.Revision != 8 || resumed.PassNumber != 3 || resumed.PageCount != 2 {
+					t.Fatalf("ordinary reader change did not capture in its own resumed pass: %+v", resumed)
+				}
+				tx, err := f.store.DB().BeginTx(t.Context(), &sql.TxOptions{ReadOnly: true})
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer tx.Rollback()
+				if err := ValidateSnapshot(t.Context(), tx); err != nil {
+					t.Fatalf("explicitly resumed reader did not validate: %v", err)
+				}
 			}
 		})
 	}
@@ -515,11 +550,16 @@ func TestCollectionWorkerRunCancelJoinRestartNewPass(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx2, cancel2 := context.WithCancel(t.Context())
-	defer cancel2()
 	done2, err := restarted.Run(ctx2)
 	if err != nil {
+		cancel2()
 		t.Fatal(err)
 	}
+	joinRestarted := sync.OnceFunc(func() {
+		cancel2()
+		collectionJoin(t, done2)
+	})
+	t.Cleanup(joinRestarted)
 	deadline := time.After(2 * time.Second)
 	for {
 		o := collectionWorkerRead(t, restarted, scope, r.ID)
@@ -531,14 +571,11 @@ func TestCollectionWorkerRunCancelJoinRestartNewPass(t *testing.T) {
 		}
 		select {
 		case <-deadline:
-			cancel2()
-			collectionJoin(t, done2)
 			t.Fatal("restart did not complete")
 		case <-time.After(time.Millisecond):
 		}
 	}
-	cancel2()
-	collectionJoin(t, done2)
+	joinRestarted()
 	after := collectionPageBodies(t, f.store, r.ID)
 	if !reflect.DeepEqual(after[:len(original)], original) {
 		t.Fatal("restart rewrote earlier committed pages")
