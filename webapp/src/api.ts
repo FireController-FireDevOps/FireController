@@ -3,7 +3,7 @@ import type {
   Checkpoint, ConversationPage, InboxItem, InboxOptions, InboxSnapshot, Job, JobOptions, LatestCheckpoint,
   JobSummary, JobUpdate, JobChecklist, ChecklistItem, ChecklistHistoryEntry, Message, MessageEvent, MessageEventPage, Page, PageOptions,
   Project, WatchCallbacks, Worker, ProjectMapKind, ProjectMapEntry, ProjectMapSummary, ProjectMapOptions, ProjectMapHistorySummary, ProjectMapRevision, JobWorkstream, JobWorkstreamHistoryEntry,
-  ReviewAttempts, ReviewAttemptSummary, ReviewFinding, ReviewPull, ReviewPullSummary, ReviewQueue, ReviewRunDetail,
+  HostedAttemptDiagnostic, ReviewAttempts, ReviewAttemptSummary, ReviewFinding, ReviewPull, ReviewPullSummary, ReviewQueue, ReviewRunDetail,
   ReviewRunOptions, ReviewRuns, ReviewRunSummary, ReviewPolicyAssessment,
 } from './types';
 import { runMessageWatch, runEventWatch, type MessageWatchSource, type EventWatchCallbacks } from './events';
@@ -1086,6 +1086,14 @@ export class Api {
     const value = await this.finiteGet(withQuery(this.projectRoute(`reviews/pulls/${number}`), query), signal, undefined, maxBytes, reviewDisplayJSON);
     if (!record(value) || !keys(value, [...reviewMetadata, 'pull']) || !validReviewSnapshot(value, this.projectId, snapshot) || !validReviewPull(value.pull) || value.pull.number !== number) throw new ApiError('invalid_response', 'The service returned an invalid review pull request.');
     return value as unknown as ReviewPull;
+  }
+  async hostedAttemptDiagnostic(number: number, attempt: string, head: string, signal?: AbortSignal): Promise<HostedAttemptDiagnostic> {
+    if (!pullNumber(number) || !/^review_attempt_[a-f0-9]{32}$/u.test(attempt) || !head || !sha(head)) throw new ApiError('invalid_request', 'The Hosted attempt identity is invalid.');
+    const value = await this.finiteGet(this.projectRoute(`reviews/pulls/${number}/hosted-attempt/${attempt}`), signal);
+    if (!record(value) || !keys(value, ['attempt_id','pull_number','head_sha','state'], ['check_state','check_observed_at']) || value.attempt_id !== attempt || value.pull_number !== number || value.head_sha !== head || typeof value.state !== 'string' || !['not_observed','check_observed','result_unavailable','abandoned_locally','closed_by_administrator'].includes(value.state) || (value.state === 'check_observed'
+      ? !['active_when_observed','check_finished'].some(state => value.check_state === state) || !timestamp(value.check_observed_at)
+      : value.check_state !== undefined || value.check_observed_at !== undefined)) throw new ApiError('invalid_response', 'The service returned invalid Hosted attempt diagnostics.');
+    return value as unknown as HostedAttemptDiagnostic;
   }
   async reviewAttempts(number: number, options: ReviewRunOptions = {}, signal?: AbortSignal): Promise<ReviewAttempts> {
     if (!pullNumber(number)) throw new ApiError('invalid_request', 'The pull request number is invalid.');

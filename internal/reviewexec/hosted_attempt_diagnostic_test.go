@@ -1,0 +1,72 @@
+package reviewexec
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/benhook1013/FireController/internal/reviewprovider"
+)
+
+func TestHostedAttemptDiagnosticReadBindingAndAuthority(t *testing.T) {
+	f, a, _ := evidenceFixture(t, "hosted", true)
+	a, err := f.e.Advance(t.Context(), attemptProject, a.ID, a.Revision, "active", "trigger_posted", "123")
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := evidenceState(t, f, a)
+	mux := http.NewServeMux()
+	f.e.Register(mux)
+	op := roundOperation(t, f, a.OperationID)
+	check := f.e.BeginHostedObserver("test-capability", op.ProjectID, op.ID, a.ID)
+	f.e.RecordHostedObserverCheckActivity(check, reviewprovider.HostedActivity{SourceID: 1, State: "active", ObservedAt: time.Now().UTC()})
+	for _, tc := range []struct {
+		name, path, token string
+		status            int
+	}{
+		{"exact", "2/hosted-attempt/" + a.ID, f.reader, 200},
+		{"wrong pull", "1/hosted-attempt/" + a.ID, f.reader, 404},
+		{"wrong attempt", "2/hosted-attempt/review_attempt_" + strings.Repeat("e", 32), f.reader, 404},
+		{"anonymous", "2/hosted-attempt/" + a.ID, "", 401},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := httptest.NewRequest("GET", "/api/v1/projects/"+attemptProject+"/reviews/pulls/"+tc.path, nil)
+			if tc.token != "" {
+				r.Header.Set("Authorization", "Bearer "+tc.token)
+			}
+			w := httptest.NewRecorder()
+			mux.ServeHTTP(w, r)
+			if w.Code != tc.status {
+				t.Fatal(w.Code, w.Body.String())
+			}
+			if tc.status == 200 {
+				var got hostedAttemptDiagnostic
+				if json.Unmarshal(w.Body.Bytes(), &got) != nil || got.AttemptID != a.ID || got.PullNumber != 2 || got.HeadSHA != op.HeadSHA || got.State != "check_observed" || got.CheckState != "active_when_observed" || got.CheckObservedAt == "" || w.Header().Get("Cache-Control") != "no-store" {
+					t.Fatal(w.Body.String())
+				}
+			}
+		})
+	}
+	if before != evidenceState(t, f, a) {
+		t.Fatal("browser diagnostic changed the retained execution")
+	}
+}
+
+func TestHostedAttemptDiagnosticDoesNotTreatLocalCancellationAsProviderStop(t *testing.T) {
+	observer := &HostedObserverStatus{OriginalCheckState: "active_when_observed", OriginalCheckObservedAt: "2026-12-14T09:00:00Z"}
+	for _, tc := range []struct{ state, reason, want string }{
+		{"cancelled", "restore_reconciled", "abandoned_locally"},
+		{"cancelled", "operator_abandoned_pending", "abandoned_locally"},
+		{"cancelled", "operator_verified_external_stop", "closed_by_administrator"},
+		{"cancelled", "other", "not_observed"},
+		{"uncertain", "hosted_finished_inventory_unproven", "result_unavailable"},
+	} {
+		got := projectHostedAttemptDiagnostic(Operation{State: tc.state, Reason: tc.reason}, observer)
+		if got.State != tc.want || got.CheckState != "" || got.CheckObservedAt != "" {
+			t.Fatalf("%+v -> %+v", tc, got)
+		}
+	}
+}

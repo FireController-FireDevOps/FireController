@@ -19,6 +19,12 @@ completion evidence.
 `"check_finished"` describes that one check, not the arrival or completeness
 of a review. Neither state changes reservations or grants review credit.
 
+The PR history reads this optional diagnostic for its exact native Hosted
+attempt. An active attempt on another head is labeled as pending on the older
+head. If the controller retained a local abandonment or an unavailable
+result, the history shows that separately from earlier check activity; it does
+not imply provider cancellation or count a completed review.
+
 ## Operator responsibility
 
 Before settlement, an administrator independently verifies that the original external action has ended or has been stopped and that no predecessor or other actor will continue it. Identify the original repository, PR, candidate and issued command, and retain an evidence reference. Timeout, an empty observation, a moved head, exhausted capacity, a quota reset or a stopped local daemon does not establish external termination.

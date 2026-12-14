@@ -46,6 +46,14 @@ export interface ReviewFinding {operational_proof?:ReviewOperationalProof;route?
 export interface ReviewSnapshot {project_id: string; revision: number; snapshot_id: string; source: string; observed_at: string; recorded_at: string}
 export interface ReviewQueue extends ReviewSnapshot, Page<ReviewPullSummary> {configured: boolean}
 export interface ReviewPull extends ReviewSnapshot {pull: ReviewPullSummary}
+export interface HostedAttemptDiagnostic {
+  attempt_id: string;
+  pull_number: number;
+  head_sha: string;
+  state: 'not_observed'|'check_observed'|'result_unavailable'|'abandoned_locally'|'closed_by_administrator';
+  check_state?: 'active_when_observed'|'check_finished';
+  check_observed_at?: string;
+}
 export interface ReviewAttemptHistoryItem extends ReviewAttemptSummary {source:string}
 export interface ReviewAttempts extends ReviewSnapshot, Page<ReviewAttemptHistoryItem> {}
 export interface ReviewRunOptions extends PageOptions {snapshot?: string}
