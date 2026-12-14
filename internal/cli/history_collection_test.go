@@ -489,7 +489,7 @@ func TestHistoryCollectionCLICanceledWaitLeavesAcquisitionActive(t *testing.T) {
 	}
 	releaseProvider()
 	code, out, stderr = h.invoke(t, "collection", r.ID, "--wait", "2")
-	done := historyCLIJSON[historycollect.Operation](t, code, out, stderr)
+	done := h.awaitStopped(t, historyCLIJSON[historycollect.Operation](t, code, out, stderr))
 	if done.State != "completed" {
 		t.Fatal("detached action did not finish")
 	}

@@ -511,9 +511,6 @@ func (e *Engine) hostedReplyScope(ctx context.Context, tx *sql.Tx, o Operation) 
 	return core.Scope{}, last
 }
 
-// requireNoHostedReplyWait keeps a new Hosted request from posting another
-// allowance query while this PR's earlier query still awaits CodeRabbit on the
-// same head. A different head supersedes the wait.
 func (e *Engine) hostedReplyOwnerConfigured(fingerprint string) bool {
 	for _, capability := range e.capabilities {
 		if capability.Fingerprint == fingerprint && slices.Contains(capability.Channels, "hosted") {
@@ -523,10 +520,12 @@ func (e *Engine) hostedReplyOwnerConfigured(fingerprint string) bool {
 	return false
 }
 
-func (e *Engine) requireNoHostedReplyWait(ctx context.Context, tx *sql.Tx, project string, pull int64, head string) error {
+// requireNoHostedReplyWait blocks new requests while a previous query is waiting.
+// The reply recheck, not admission, verifies head movement against the source.
+func (e *Engine) requireNoHostedReplyWait(ctx context.Context, tx *sql.Tx, project string, pull int64) error {
 	for range hostedReplyWaitBatch {
-		var operation, waitHead, fingerprint, next, deadline string
-		err := tx.QueryRowContext(ctx, `SELECT operation_id,head_sha,capability_fingerprint,next_check_at,deadline_at FROM review_hosted_reply_waits WHERE project_id=? AND pull_number=? AND state='waiting' ORDER BY operation_id LIMIT 1`, project, pull).Scan(&operation, &waitHead, &fingerprint, &next, &deadline)
+		var operation, fingerprint, next, deadline string
+		err := tx.QueryRowContext(ctx, `SELECT operation_id,capability_fingerprint,next_check_at,deadline_at FROM review_hosted_reply_waits WHERE project_id=? AND pull_number=? AND state='waiting' ORDER BY operation_id LIMIT 1`, project, pull).Scan(&operation, &fingerprint, &next, &deadline)
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil
 		}
@@ -536,8 +535,6 @@ func (e *Engine) requireNoHostedReplyWait(ctx context.Context, tx *sql.Tx, proje
 		reason := ""
 		if !e.hostedReplyOwnerConfigured(fingerprint) {
 			reason = "capability_changed"
-		} else if waitHead != head {
-			reason = "head_changed"
 		}
 		if reason != "" {
 			if err := endHostedReplyWait(ctx, tx, operation, "superseded", reason, "", e.sampleExecutionTime().UTC()); err != nil {

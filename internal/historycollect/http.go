@@ -33,7 +33,7 @@ func (e *Engine) Register(mux apiroutes.Registrar) {
 }
 
 func (e *Engine) pagesHTTP(w http.ResponseWriter, r *http.Request) {
-	scope, err := e.store.RetainedProjectReadScope(r, "write")
+	scope, err := e.retainedReadScope(r)
 	if err != nil {
 		core.WriteError(w, err)
 		return
@@ -47,7 +47,7 @@ func (e *Engine) pagesHTTP(w http.ResponseWriter, r *http.Request) {
 	if value, present := query["limit"]; present {
 		limit, err = strconv.Atoi(value[0])
 		if err != nil || strconv.Itoa(limit) != value[0] {
-			core.WriteError(w, invalid())
+			core.WriteError(w, invalidPageLimit())
 			return
 		}
 	}
@@ -62,11 +62,12 @@ func (e *Engine) pagesHTTP(w http.ResponseWriter, r *http.Request) {
 // Allow the capture read and bounded body transfer to share both of the
 // client's ten-second phases. The caller's earlier context still applies.
 const captureWriteBudget = 20 * time.Second
+
 // Keep large capture transfers below the eight-reader pool's capacity.
 const maxConcurrentCaptureResponses = 4
 
 func (e *Engine) captureHTTP(w http.ResponseWriter, r *http.Request) {
-	scope, err := e.store.RetainedProjectReadScope(r, "write")
+	scope, err := e.retainedReadScope(r)
 	if err != nil {
 		core.WriteError(w, err)
 		return
@@ -192,11 +193,15 @@ func acceptedWaitError(w http.ResponseWriter, id string, err error) {
 // Bound scope admission independently of the requested observation window.
 const collectionReadScopeBudget = 2 * time.Second
 
+func (e *Engine) retainedReadScope(r *http.Request) (core.Scope, error) {
+	admission, cancel := context.WithTimeout(r.Context(), collectionReadScopeBudget)
+	defer cancel()
+	return e.store.RetainedProjectReadScope(r.WithContext(admission), "write")
+}
+
 func (e *Engine) readHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Add("Vary", "Prefer")
-	admission, cancel := context.WithTimeout(r.Context(), collectionReadScopeBudget)
-	scope, err := e.store.RetainedProjectReadScope(r.WithContext(admission), "write")
-	cancel()
+	scope, err := e.retainedReadScope(r)
 	if err != nil {
 		core.WriteError(w, err)
 		return
@@ -242,7 +247,7 @@ func (e *Engine) changeHTTP(action string) http.HandlerFunc {
 			return
 		}
 		if request.ExpectedRevision == nil {
-			core.WriteError(w, invalid())
+			core.WriteError(w, core.Fail("validation_failed", "Read the collection's current revision and send it as expected_revision.", 400))
 			return
 		}
 		key, err := core.IdempotencyKey(r, "idempotency_key_required")
