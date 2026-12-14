@@ -72,22 +72,32 @@ func PruneHostedCaptures(ctx context.Context, store *core.Store, captures *Hoste
 		return 0, err
 	}
 	var removed int64
+	var itemErr, canceled error
 	for _, r := range released {
-		if err := ctx.Err(); err != nil {
-			return removed, err
+		if canceled = ctx.Err(); canceled != nil {
+			break
 		}
 		gone, err := captures.remove(r.AttemptID, r.CaptureSHA256)
 		if err != nil {
-			return removed, err
+			// Keep the first safe error without accumulating an unbounded
+			// error list. A partial sweep can never confirm file absence.
+			if itemErr == nil {
+				itemErr = err
+			}
+			continue
 		}
 		if gone {
 			removed++
 		}
 	}
-	if removed > 0 {
+	// Settle successful unlinks even on a partial sweep. A complete pass
+	// also settles prior unlinks whose names are no longer visible.
+	canceled = ctx.Err()
+	var syncErr error
+	if removed > 0 || (canceled == nil && len(released) > 0) {
 		if err := syncCaptureDirectory(captures.root); err != nil {
-			return removed, captureError("capture_unavailable")
+			syncErr = captureError("capture_unavailable")
 		}
 	}
-	return removed, nil
+	return removed, errors.Join(itemErr, canceled, syncErr)
 }

@@ -1,6 +1,7 @@
 package historycollect
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -13,12 +14,22 @@ import (
 
 func (e *Engine) Register(mux apiroutes.Registrar) {
 	base := "/api/v1/projects/{project_id}/history/collections"
-	apiroutes.Private(mux).HandleFunc("POST "+base, e.enqueueHTTP)
-	apiroutes.Private(mux).HandleFunc("GET "+base+"/{collection_id}", e.readHTTP)
-	apiroutes.Private(mux).HandleFunc("POST "+base+"/{collection_id}/resume", e.changeHTTP("resume"))
-	apiroutes.Private(mux).HandleFunc("POST "+base+"/{collection_id}/cancel", e.changeHTTP("cancel"))
-	apiroutes.Private(mux).HandleFunc("GET "+base+"/{collection_id}/pages", e.pagesHTTP)
-	apiroutes.Private(mux).HandleFunc("GET "+base+"/{collection_id}/pages/{page_id}", e.captureHTTP)
+	private := apiroutes.Private(mux)
+	register := func(pattern string, handler http.HandlerFunc) {
+		private.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
+			if len(r.Header.Values("X-FC-Instance")) == 0 {
+				core.WriteError(w, core.Fail("validation_failed", "Provide one expected instance identity.", http.StatusBadRequest))
+				return
+			}
+			handler(w, r)
+		})
+	}
+	register("POST "+base, e.enqueueHTTP)
+	register("GET "+base+"/{collection_id}", e.readHTTP)
+	register("POST "+base+"/{collection_id}/resume", e.changeHTTP("resume"))
+	register("POST "+base+"/{collection_id}/cancel", e.changeHTTP("cancel"))
+	register("GET "+base+"/{collection_id}/pages", e.pagesHTTP)
+	register("GET "+base+"/{collection_id}/pages/{page_id}", e.captureHTTP)
 }
 
 func (e *Engine) pagesHTTP(w http.ResponseWriter, r *http.Request) {
@@ -48,6 +59,12 @@ func (e *Engine) pagesHTTP(w http.ResponseWriter, r *http.Request) {
 	core.WriteJSON(w, http.StatusOK, value)
 }
 
+// Allow the capture read and bounded body transfer to share both of the
+// client's ten-second phases. The caller's earlier context still applies.
+const captureWriteBudget = 20 * time.Second
+// Keep large capture transfers below the eight-reader pool's capacity.
+const maxConcurrentCaptureResponses = 4
+
 func (e *Engine) captureHTTP(w http.ResponseWriter, r *http.Request) {
 	scope, err := e.store.RetainedProjectReadScope(r, "write")
 	if err != nil {
@@ -58,6 +75,19 @@ func (e *Engine) captureHTTP(w http.ResponseWriter, r *http.Request) {
 		core.WriteError(w, err)
 		return
 	}
+	// Hold capacity through encoding and writing, after the DB reader returns.
+	select {
+	case e.captureHTTPActive <- struct{}{}:
+		defer func() { <-e.captureHTTPActive }()
+	default:
+		w.Header().Set("Retry-After", "1")
+		core.WriteError(w, core.Fail("capture_busy", "History capture transfers are busy. Retry shortly.", http.StatusServiceUnavailable))
+		return
+	}
+	if err := http.NewResponseController(w).SetWriteDeadline(time.Now().Add(captureWriteBudget)); err != nil && !errors.Is(err, http.ErrNotSupported) {
+		core.WriteError(w, core.Fail("internal_error", "The capture response deadline could not be established.", http.StatusInternalServerError))
+		return
+	}
 	value, err := e.Capture(r.Context(), scope, r.PathValue("collection_id"), r.PathValue("page_id"))
 	if err != nil {
 		core.WriteError(w, err)
@@ -66,8 +96,8 @@ func (e *Engine) captureHTTP(w http.ResponseWriter, r *http.Request) {
 	core.WriteJSON(w, http.StatusOK, value)
 }
 
-func responseDeadline(w http.ResponseWriter, seconds int) error {
-	err := http.NewResponseController(w).SetWriteDeadline(time.Now().Add(time.Duration(seconds+5) * time.Second))
+func responseDeadline(w http.ResponseWriter, seconds int, headroom time.Duration) error {
+	err := http.NewResponseController(w).SetWriteDeadline(time.Now().Add(time.Duration(seconds)*time.Second + headroom))
 	if err != nil && !errors.Is(err, http.ErrNotSupported) {
 		return core.Fail("internal_error", "The response deadline could not be established; no action was accepted.", 500)
 	}
@@ -100,7 +130,9 @@ func (e *Engine) enqueueHTTP(w http.ResponseWriter, r *http.Request) {
 		core.WriteError(w, err)
 		return
 	}
-	if err := responseDeadline(w, seconds); err != nil {
+	// Reserve both two-second writer phases before the wait, in addition
+	// to the existing read/response headroom after observation ends.
+	if err := responseDeadline(w, seconds, 9*time.Second); err != nil {
 		core.WriteError(w, err)
 		return
 	}
@@ -116,7 +148,7 @@ func (e *Engine) enqueueHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if seconds > 0 {
-		operation, err := e.Wait(r.Context(), scope, accepted.ID, time.Duration(seconds)*time.Second)
+		operation, expired, err := e.waitWithReadAdmission(r.Context(), scope, accepted.ID, time.Duration(seconds)*time.Second, core.RetryReadAdmission)
 		if err != nil {
 			if detached, detachErr := e.acceptedWaitDetached(r.Context(), scope, accepted.ID, err); detached {
 				core.WriteJSON(w, http.StatusAccepted, receipt)
@@ -128,14 +160,17 @@ func (e *Engine) enqueueHTTP(w http.ResponseWriter, r *http.Request) {
 		var failure *core.Error
 		if errors.As(err, &failure) && failure.Code == "overloaded" {
 			if details, ok := failure.Details.(map[string]string); ok && details["reason"] == "collection_wait_capacity" {
-				operation, err = e.Read(r.Context(), scope, accepted.ID)
+				// Admission did not start an observation. The read can
+				// only verify current authority for the original receipt.
+				_, err = e.Read(r.Context(), scope, accepted.ID)
+				expired = true
 			}
 		}
 		if err != nil {
 			acceptedWaitError(w, accepted.ID, err)
 			return
 		}
-		if operation.State == "completed" || operation.State == "paused" || operation.State == "canceled" {
+		if !expired && (operation.State == "completed" || operation.State == "paused" || operation.State == "canceled") {
 			core.WriteJSON(w, http.StatusOK, operation)
 			return
 		}
@@ -154,9 +189,14 @@ func acceptedWaitError(w http.ResponseWriter, id string, err error) {
 	core.WriteError(w, &failure)
 }
 
+// Bound scope admission independently of the requested observation window.
+const collectionReadScopeBudget = 2 * time.Second
+
 func (e *Engine) readHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Add("Vary", "Prefer")
-	scope, err := e.store.RetainedProjectReadScope(r, "write")
+	admission, cancel := context.WithTimeout(r.Context(), collectionReadScopeBudget)
+	scope, err := e.store.RetainedProjectReadScope(r.WithContext(admission), "write")
+	cancel()
 	if err != nil {
 		core.WriteError(w, err)
 		return
@@ -170,7 +210,7 @@ func (e *Engine) readHTTP(w http.ResponseWriter, r *http.Request) {
 		core.WriteError(w, err)
 		return
 	}
-	if err := responseDeadline(w, seconds); err != nil {
+	if err := responseDeadline(w, seconds, 5*time.Second); err != nil {
 		core.WriteError(w, err)
 		return
 	}

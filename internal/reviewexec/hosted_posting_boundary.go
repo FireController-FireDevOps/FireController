@@ -34,6 +34,12 @@ func (e *Engine) ReadHostedPostingBoundary(ctx context.Context, project, attempt
 // Both trusted reads validate the same admitted operation/attempt identity in
 // their read snapshot; the exact-boundary reader needs no capability catalog.
 func readHostedPostingAttempt(ctx context.Context, tx *sql.Tx, project, attemptID string) (Attempt, Operation, error) {
+	return readHostedAdmittedAttempt(ctx, tx, project, attemptID, "hosted_review_skipped")
+}
+
+// failedReason belongs to the specific reader; changing one caller's purpose
+// must not broaden what other retained-source readers accept.
+func readHostedAdmittedAttempt(ctx context.Context, tx *sql.Tx, project, attemptID, failedReason string) (Attempt, Operation, error) {
 	a, err := readAttempt(ctx, tx, project, attemptID)
 	if err != nil {
 		return Attempt{}, Operation{}, err
@@ -48,7 +54,7 @@ func readHostedPostingAttempt(ctx context.Context, tx *sql.Tx, project, attemptI
 	switch a.State {
 	case "posting", "active", "uncertain", "completed", "rate_limited":
 	case "failed":
-		if o.Reason != "hosted_review_skipped" {
+		if o.Reason != failedReason {
 			return Attempt{}, Operation{}, conflict()
 		}
 	default:

@@ -73,3 +73,38 @@ func TestProjectWriterCollectionTransactionsAndReplayRecheck(t *testing.T) {
 		t.Fatal("denied writer requests changed retained rows or invoked provider work")
 	}
 }
+
+func TestActiveProjectWriterCanReplayOwnCollectionReceipts(t *testing.T) {
+	f := newCollectionStoreFixture(t)
+	p, w := f.project(t, "selected/repository")
+	token, _ := collectionGrant(t, f, p, w, `["read","write"]`)
+	scope := f.scope(t, p, w, token)
+	e := f.engine(t)
+	s := Selection{PullNumbers: []int64{47, 12}}
+	initial, err := e.Enqueue(t.Context(), scope, "active-worker-enqueue", s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var operation Receipt
+	if err := json.Unmarshal(initial, &operation); err != nil || operation.ID == "" {
+		t.Fatal("bad enqueue receipt", err)
+	}
+	changed, err := e.Change(t.Context(), scope, operation.ID, "active-worker-cancel", "cancel", operation.Revision)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := collectionStoreRows(t, f)
+	disabled, err := New(f.store, nil, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if replay, err := disabled.Enqueue(t.Context(), scope, "active-worker-enqueue", s); err != nil || string(replay) != string(initial) {
+		t.Fatal("active project writer lost the original enqueue receipt", err)
+	}
+	if replay, err := disabled.Change(t.Context(), scope, operation.ID, "active-worker-cancel", "cancel", operation.Revision); err != nil || string(replay) != string(changed) {
+		t.Fatal("active project writer lost the original cancel receipt", err)
+	}
+	if before != collectionStoreRows(t, f) || len(f.provider.calls) != 0 {
+		t.Fatal("receipt replay changed retained rows or called the provider")
+	}
+}

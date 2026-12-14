@@ -36,6 +36,7 @@ type arguments struct {
 	queueChange                client.ReviewQueueChange
 	reviewCIDiagnostics        bool
 	notes                      *noteToolCall
+	health                     *healthToolCall
 	projectMap                 *projectMapToolCall
 	reviewCheckpoint           client.ReviewCheckpointRequest
 	reviewCheckpointRecovery   client.ReviewCheckpointRecovery
@@ -92,6 +93,7 @@ func connectorToolServer(stdioBinding profile.Binding, remote *remoteMCP, multiP
 	definitions = append(definitions, primaryJobDefinitions()...)
 	definitions = append(definitions, workerPauseDefinitions()...)
 	definitions = append(definitions, noteDefinitions()...)
+	definitions = append(definitions, healthDefinitions()...)
 	definitions = append(definitions, projectMapDefinitions()...)
 	definitions = append(definitions, messageWaitDefinition())
 	definitions = append(definitions, ciWatchDefinition())
@@ -103,7 +105,7 @@ func connectorToolServer(stdioBinding profile.Binding, remote *remoteMCP, multiP
 	for _, tool := range definitions {
 		known[tool.name] = true
 		queueChange := queueChangeTool(tool.name)
-		write := queueChange || ownerManagementWrite(tool.name) || existingManagementWrite(tool.name) || tool.name == "review_operation_control" || adoptionWrite(tool.name) || tool.name == "review_rounds_configure" || tool.name == "review_queue_edit" || projectMapWrite(tool.name) || noteWrite(tool.name) || tool.name == "worker_pause_replace" || checkpointWrite(tool.name) || mutationTool(tool.name) || tool.name == "review_request" || tool.name == "review_source_refresh"
+		write := healthWrite(tool.name) || queueChange || ownerManagementWrite(tool.name) || existingManagementWrite(tool.name) || tool.name == "review_operation_control" || adoptionWrite(tool.name) || tool.name == "review_rounds_configure" || tool.name == "review_queue_edit" || projectMapWrite(tool.name) || noteWrite(tool.name) || tool.name == "worker_pause_replace" || checkpointWrite(tool.name) || mutationTool(tool.name) || tool.name == "review_request" || tool.name == "review_source_refresh"
 		remoteWrite := remote != nil && write
 		selectActor := tool.name != connectorProjectsTool && (multiWorker || remoteWrite)
 		if selectActor {
@@ -112,9 +114,9 @@ func connectorToolServer(stdioBinding profile.Binding, remote *remoteMCP, multiP
 		if tool.name != connectorProjectsTool && multiProject {
 			tool = multiProjectDefinition(tool)
 		}
-		openWorld := existingManagementExternal(tool.name) || tool.name == "wait_for_ci" || tool.name == "review_start" || checkpointWrite(tool.name) || tool.name == "review_request" || tool.name == "review_source_refresh"
-		destructive := tool.name == "review_queue_remove" || ownerManagementDestructive(tool.name) || existingManagementDestructive(tool.name) || tool.name == "review_operation_control" || adoptionDestructive(tool.name) || tool.name == "review_rounds_configure" || tool.name == "review_queue_edit" || tool.name == "worker_pause_replace" || tool.name == "job_primary_replace" || tool.name == "map_entry_replace" || tool.name == "job_workstream_replace" || tool.name == "note_update" || tool.name == "job_update" || tool.name == "job_checklist_replace" || tool.name == "review_finding_decide" || tool.name == "review_finding_fix" || tool.name == "review_finding_route" || tool.name == "review_route_decide" || tool.name == "review_route_fix"
-		s.AddTool(&mcp.Tool{Name: tool.name, Description: tool.description, InputSchema: tool.schema, Annotations: &mcp.ToolAnnotations{ReadOnlyHint: !write, IdempotentHint: true, DestructiveHint: &destructive, OpenWorldHint: &openWorld}}, func(ctx context.Context, request *mcp.CallToolRequest) (response *mcp.CallToolResult, protocolErr error) {
+		openWorld := existingManagementExternal(tool.name) || tool.name == "health_test_push" || tool.name == "wait_for_ci" || tool.name == "review_start" || checkpointWrite(tool.name) || tool.name == "review_request" || tool.name == "review_source_refresh"
+		destructive := tool.name == "health_settings_replace" || tool.name == "review_queue_remove" || ownerManagementDestructive(tool.name) || existingManagementDestructive(tool.name) || tool.name == "review_operation_control" || adoptionDestructive(tool.name) || tool.name == "review_rounds_configure" || tool.name == "review_queue_edit" || tool.name == "worker_pause_replace" || tool.name == "job_primary_replace" || tool.name == "map_entry_replace" || tool.name == "job_workstream_replace" || tool.name == "note_update" || tool.name == "job_update" || tool.name == "job_checklist_replace" || tool.name == "review_finding_decide" || tool.name == "review_finding_fix" || tool.name == "review_finding_route" || tool.name == "review_route_decide" || tool.name == "review_route_fix"
+		s.AddTool(&mcp.Tool{Name: tool.name, Description: tool.description, InputSchema: tool.schema, Annotations: &mcp.ToolAnnotations{ReadOnlyHint: !write, IdempotentHint: tool.name != "health_test_push", DestructiveHint: &destructive, OpenWorldHint: &openWorld}}, func(ctx context.Context, request *mcp.CallToolRequest) (response *mcp.CallToolResult, protocolErr error) {
 			var args arguments
 			var err error
 			writeMayHaveReached := false
@@ -207,6 +209,8 @@ func connectorToolServer(stdioBinding profile.Binding, remote *remoteMCP, multiP
 				args, err = messageWaitArguments(raw)
 			} else if noteTool(tool.name) {
 				args, err = noteArguments(tool.name, raw)
+			} else if healthTool(tool.name) {
+				args, err = healthArguments(tool.name, raw)
 			} else if workerPauseTool(tool.name) {
 				args, err = workerPauseArguments(tool.name, raw)
 			} else {
@@ -275,6 +279,8 @@ func connectorToolServer(stdioBinding profile.Binding, remote *remoteMCP, multiP
 				return finishNative(value, err), nil
 			}
 			switch tool.name {
+			case "health_issues_list", "health_issue_read", "health_issue_resolve", "health_settings_read", "health_settings_replace", "health_test_push", "health_issue_report":
+				value, err = executeHealthTool(ctx, service, args.health)
 			case "review_start":
 				var result client.ReviewRunResult
 				result, err = service.RunReview(ctx, args.key, args.reviewRun, args.reviewSourceWait)

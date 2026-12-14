@@ -113,7 +113,7 @@ func unreadReleaseUnavailable() error {
 }
 
 func releaseUnreadHostedTx(ctx context.Context, tx *sql.Tx, scope core.Scope, id string, request hostedUnreadReleaseRequest, now time.Time) (hostedUnreadReleaseReceipt, error) {
-	a, o, err := readHostedPostingAttempt(ctx, tx, scope.ProjectID, id)
+	a, o, err := readHostedAdmittedAttempt(ctx, tx, scope.ProjectID, id, HostedFinishedIncompleteReason)
 	if err != nil {
 		return hostedUnreadReleaseReceipt{}, err
 	}

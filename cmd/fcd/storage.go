@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"time"
 
 	"github.com/benhook1013/FireController/internal/backup"
 	"github.com/benhook1013/FireController/internal/coordimport"
@@ -19,7 +20,12 @@ import (
 	"github.com/benhook1013/FireController/internal/tracking"
 )
 
-func ensureDaemonStorage(ctx context.Context, store *core.Store, installProjection bool) error {
+type daemonStorageStartup struct {
+	migrationTimeout time.Duration
+	boot             *instancehealth.Boot
+}
+
+func ensureDaemonStorage(ctx context.Context, store *core.Store, installProjection bool, startup ...daemonStorageStartup) error {
 	if err := jobs.EnsureSchema(ctx, store); err != nil {
 		return err
 	}
@@ -45,7 +51,11 @@ func ensureDaemonStorage(ctx context.Context, store *core.Store, installProjecti
 			return err
 		}
 	}
-	if err := reviews.ValidateInstalledActiveQueueProjectionSchema(ctx, store); err != nil {
+	if len(startup) > 0 {
+		if err := validateStartupActiveQueueProjection(ctx, store, startup[0].migrationTimeout); err != nil {
+			return err
+		}
+	} else if err := reviews.ValidateInstalledActiveQueueProjectionSchema(ctx, store); err != nil {
 		return err
 	}
 	if err := publicsite.EnsureSchema(ctx, store); err != nil {
@@ -58,6 +68,11 @@ func ensureDaemonStorage(ctx context.Context, store *core.Store, installProjecti
 	}
 	if err := instancehealth.EnsureSchema(ctx, store); err != nil {
 		return err
+	}
+	if len(startup) > 0 {
+		if err := startup[0].boot.SetStage(ctx, instancehealth.BootBackups); err != nil {
+			return err
+		}
 	}
 	for _, ensure := range []func(context.Context) error{store.EnsureOAuthSchema, store.EnsureConnectorEventsSchema} {
 		if err := ensure(ctx); err != nil {

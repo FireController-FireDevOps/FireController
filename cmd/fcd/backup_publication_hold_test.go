@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
-	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -87,9 +86,6 @@ func TestBackupPublicationHoldKeepsDaemonServingAcrossRestart(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Full catalog validation on restart can take longer under the race
-	// detector. Bound the fixture's wait, not daemon startup or shutdown.
-	const fixtureStartupDeadline = 15 * time.Second
 	for restart := 0; restart < 2; restart++ {
 		t.Run(fmt.Sprintf("start_%d", restart+1), func(t *testing.T) {
 			ctx, cancel := context.WithCancel(t.Context())
@@ -110,14 +106,7 @@ func TestBackupPublicationHoldKeepsDaemonServingAcrossRestart(t *testing.T) {
 			go func() {
 				done <- run(ctx, []string{"--data-dir", source, "--listen", "127.0.0.1:0", "--backup-destination", destination, "--backup-interval", "1m", "--backup-keep", "1"}, stdout, stderr)
 			}()
-			select {
-			case <-stdout.ready:
-			case code := <-done:
-				stopped = true
-				t.Fatalf("held destination stopped startup: code=%d diagnostics=%s", code, stderr.String())
-			case <-time.After(fixtureStartupDeadline):
-				t.Fatalf("held destination did not start within %s", fixtureStartupDeadline)
-			}
+			started := awaitDaemonListening(t, cancel, stdout, stderr, done, &stopped)
 			// Give an incorrectly completed supervisor time to reach main's
 			// worker-exit branch before assessing live HTTP behavior.
 			select {
@@ -126,9 +115,8 @@ func TestBackupPublicationHoldKeepsDaemonServingAcrossRestart(t *testing.T) {
 				t.Fatalf("publication hold stopped HTTP serving: code=%d diagnostics=%s", code, stderr.String())
 			case <-time.After(100 * time.Millisecond):
 			}
-			var started map[string]string
-			if err := json.Unmarshal([]byte(stdout.String()), &started); err != nil || started["instance_id"] != instance {
-				t.Fatal("held restart changed instance", started, err)
+			if started["instance_id"] != instance {
+				t.Fatal("held restart changed instance", started)
 			}
 			client := &http.Client{Timeout: time.Second}
 			defer client.CloseIdleConnections()

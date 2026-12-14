@@ -322,7 +322,7 @@ jobs:
       - name: Verify Windows History export privacy
         if: runner.os == 'Windows'
         timeout-minutes: 2
-        run: go test -v -run '^TestHistoryCollectionCLIWindowsExportDoesNotInheritReadAccess$' -count=1 -timeout=30s ./internal/cli
+        run: go test -v -run '^TestHistoryCollection(CLIWindowsExportDoesNotInheritReadAccess|WindowsEmptyExportTempHasProtectedOwnerACL)$' -count=1 -timeout=30s ./internal/cli
       - name: Verify native shared login lease
         if: runner.os == 'macOS'
         timeout-minutes: 2

@@ -1,6 +1,6 @@
 # Database Retention
 
-The daemon runs bounded maintenance using the shared backup phase lease. Set `--backup-phase-lease` with the managed backup schedule to use the same private, preprovisioned lease for backup and maintenance. The default pass interval is six hours. Set `--retention-interval=0` to disable maintenance or `--retention-dry-run` to count eligible rows. Provider-held restores leave the lane inactive.
+The daemon runs bounded maintenance using the shared backup phase lease. Set `--backup-phase-lease` with the managed backup schedule to use the same private, preprovisioned lease for backup and maintenance. The default pass interval is six hours. Set `--retention-interval=0` to disable maintenance or `--retention-dry-run` to count eligible rows. Provider-held restores leave the lane inactive. Dry-run counts eligible rows against capture releases already recorded, not releases a live pass might record before pruning.
 
 `--retention-review-history` and `--retention-job-history` select the history horizons, both thirty days by default. `--retention-diagnostics` defaults to fourteen days. `--retention-review-internals` defaults to ninety days and applies to eligible raw Hosted observations after both the pull and attempt finish.
 

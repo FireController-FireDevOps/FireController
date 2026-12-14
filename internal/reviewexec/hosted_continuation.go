@@ -352,6 +352,12 @@ func latestHostedContinuationCapture(ctx context.Context, tx *sql.Tx, attempt st
 }
 
 func validateHostedContinuationObservations(ctx context.Context, tx *sql.Tx, a Attempt, o Operation) error {
+	return validateHostedContinuationObservationSuffix(ctx, tx, a, o, 0)
+}
+
+// prunedThrough is zero for live continuation admission. Only snapshot
+// validation can supply an existing checked retention marker.
+func validateHostedContinuationObservationSuffix(ctx context.Context, tx *sql.Tx, a Attempt, o Operation, prunedThrough int64) error {
 	rows, err := tx.QueryContext(ctx, `SELECT id,project_id,attempt_id,operation_id,position,capture_sha256,capture_bytes,
  CASE WHEN typeof(body_json)='text' AND length(CAST(body_json AS BLOB))<=? THEN body_json END
  FROM review_hosted_observations WHERE attempt_id=? ORDER BY position LIMIT 201`, hostedObservationInputLimit+2048, a.ID)
@@ -359,7 +365,7 @@ func validateHostedContinuationObservations(ctx context.Context, tx *sql.Tx, a A
 		return err
 	}
 	defer rows.Close()
-	count := int64(0)
+	count := prunedThrough
 	ordinary := false
 	for rows.Next() {
 		var id, project, attempt, operation, checksum string
@@ -390,7 +396,7 @@ func validateHostedContinuationObservations(ctx context.Context, tx *sql.Tx, a A
 	if err := rows.Err(); err != nil {
 		return err
 	}
-	if count == 0 || !ordinary {
+	if count == prunedThrough || !ordinary {
 		return hostedSettlementUnavailable()
 	}
 	return nil

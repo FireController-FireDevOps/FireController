@@ -148,6 +148,43 @@ func TestRetainedHostedContinuationSnapshotChecksLegacyReleaseTime(t *testing.T)
 	}
 }
 
+func TestHostedContinuationObservationSuffixKeepsOrdinaryCapture(t *testing.T) {
+	f, a, input := hostedObservationFixture(t)
+	ctx := t.Context()
+	if _, err := f.e.RecordHostedObservation(ctx, a.ProjectID, a.ID, input); err != nil {
+		t.Fatal(err)
+	}
+	input.CaptureSHA256 = strings.Repeat("2", 64)
+	input.CaptureID = "review_capture_" + input.CaptureSHA256[:32]
+	if _, err := f.e.RecordHostedObservation(ctx, a.ProjectID, a.ID, input); err != nil {
+		t.Fatal(err)
+	}
+	tx, err := f.store.DB().BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	o, err := readOperationBase(ctx, tx, a.ProjectID, a.OperationID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := validateHostedContinuationObservations(ctx, tx, a, o); err != nil {
+		t.Fatalf("ordinary complete journal: %v", err)
+	}
+	// Expose an ordinary retained suffix to the read helper without deleting
+	// observations or creating any durable prune marker.
+	if _, err := tx.ExecContext(ctx, `CREATE TEMP VIEW review_hosted_observations AS
+		SELECT * FROM main.review_hosted_observations WHERE position > 1`); err != nil {
+		t.Fatal(err)
+	}
+	if err := validateHostedContinuationObservationSuffix(ctx, tx, a, o, 1); err != nil {
+		t.Fatalf("ordinary retained suffix: %v", err)
+	}
+	if got, err := latestHostedContinuationCapture(ctx, tx, a.ID); err != nil || got != input.CaptureSHA256 {
+		t.Fatalf("retained suffix lost its ordinary capture: %v", err)
+	}
+}
+
 func TestConfirmedHostedSettlementTypesMissingAdmission(t *testing.T) {
 	f, a, _ := hostedObservationFixture(t)
 	ctx := t.Context()
