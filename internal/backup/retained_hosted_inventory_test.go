@@ -1,7 +1,9 @@
 package backup
 
 import (
+	"context"
 	"database/sql"
+	"errors"
 	"testing"
 
 	"github.com/benhook1013/FireController/internal/inbox"
@@ -48,5 +50,38 @@ func TestRetainedAttentionCanonicalCatalog(t *testing.T) {
 	}
 	if err := inbox.ValidateAttentionCatalog(t.Context(), f.store.DB(), inbox.AttentionSchemaVersion); err != nil {
 		t.Fatalf("ordinary initialized Attention catalog: %v", err)
+	}
+}
+
+func TestCaptureReleaseLookupDistinguishesMissingFromCanceled(t *testing.T) {
+	db, err := sql.Open("sqlite", ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	for _, ddl := range []string{
+		`CREATE TABLE review_cli_capture_releases (attempt_id TEXT PRIMARY KEY REFERENCES review_execution_attempts(id),released_at TEXT NOT NULL)`,
+		`CREATE TABLE review_hosted_capture_releases (attempt_id TEXT NOT NULL,capture_sha256 TEXT NOT NULL,released_at TEXT NOT NULL,PRIMARY KEY(attempt_id,capture_sha256),FOREIGN KEY(attempt_id,capture_sha256) REFERENCES review_hosted_observations(attempt_id,capture_sha256))`,
+	} {
+		if _, err := db.ExecContext(t.Context(), ddl); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	for _, lookup := range []func(captureReleases) (bool, error){
+		func(r captureReleases) (bool, error) { return r.cli("ordinary-attempt") },
+		func(r captureReleases) (bool, error) { return r.hosted("ordinary-attempt", "ordinary-digest") },
+	} {
+		r := captureReleases{ctx: t.Context(), db: db, hostedTable: true, cliTable: true}
+		if found, err := lookup(r); found || err != nil {
+			t.Fatalf("ordinary empty release table lookup: found=%v err=%v", found, err)
+		}
+		r.ctx = ctx
+		found, err := lookup(r)
+		if found || !errors.Is(err, context.Canceled) {
+			t.Fatalf("canceled lookup lost its cause: found=%v err=%v", found, err)
+		}
+		backupCode(t, retainedReviewInventoryError(t.Context(), err), "backup_unavailable")
 	}
 }

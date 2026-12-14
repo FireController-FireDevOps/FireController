@@ -2465,14 +2465,22 @@ type captureReleases struct {
 	hostedTable, cliTable bool
 }
 
-func (r captureReleases) hosted(attempt, hash string) bool {
+func (r captureReleases) hosted(attempt, hash string) (bool, error) {
+	if !r.hostedTable {
+		return false, nil
+	}
 	var found bool
-	return r.hostedTable && r.db.QueryRowContext(r.ctx, `SELECT EXISTS(SELECT 1 FROM review_hosted_capture_releases WHERE attempt_id=? AND capture_sha256=?)`, attempt, hash).Scan(&found) == nil && found
+	err := r.db.QueryRowContext(r.ctx, `SELECT EXISTS(SELECT 1 FROM review_hosted_capture_releases WHERE attempt_id=? AND capture_sha256=?)`, attempt, hash).Scan(&found)
+	return found, err
 }
 
-func (r captureReleases) cli(attempt string) bool {
+func (r captureReleases) cli(attempt string) (bool, error) {
+	if !r.cliTable {
+		return false, nil
+	}
 	var found bool
-	return r.cliTable && r.db.QueryRowContext(r.ctx, `SELECT EXISTS(SELECT 1 FROM review_cli_capture_releases WHERE attempt_id=?)`, attempt).Scan(&found) == nil && found
+	err := r.db.QueryRowContext(r.ctx, `SELECT EXISTS(SELECT 1 FROM review_cli_capture_releases WHERE attempt_id=?)`, attempt).Scan(&found)
+	return found, err
 }
 
 // releasedCLICaptures checks that every CLI release is valid: a finished
@@ -2495,7 +2503,12 @@ func releasedCLIReference(attempt, captureID, hash string, size int64) bool {
 	return attemptID.MatchString(attempt) && digest.MatchString(hash) && captureID == "review_capture_"+hash[:32] && size > 0 && size <= maxCLICaptureBytes
 }
 
-func retainedReviewInventoryError(ctx context.Context) error {
+func retainedReviewInventoryError(ctx context.Context, readErrors ...error) error {
+	for _, err := range readErrors {
+		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			return unavailable()
+		}
+	}
 	if checkContext(ctx) != nil {
 		return unavailable()
 	}
@@ -2539,10 +2552,23 @@ func validateEvidenceReferences(ctx context.Context, db sqlReader, refs map[stri
 			return invalid()
 		}
 		hash := sha256.Sum256(owned)
-		if !digest.MatchString(fingerprint) || hex.EncodeToString(hash[:]) != fingerprint || !reference(refs, attempt, capture.CaptureID, capture.CaptureSHA256, capture.CaptureBytes, capture.Hosted != nil) &&
-			!(capture.Hosted != nil && releasedReference(attempt, capture.CaptureID, capture.CaptureSHA256, capture.CaptureBytes) && released.hosted(attempt, capture.CaptureSHA256)) &&
-			!(capture.Hosted == nil && releasedCLIReference(attempt, capture.CaptureID, capture.CaptureSHA256, capture.CaptureBytes) && released.cli(attempt)) {
+		if !digest.MatchString(fingerprint) || hex.EncodeToString(hash[:]) != fingerprint {
 			return invalid()
+		}
+		if !reference(refs, attempt, capture.CaptureID, capture.CaptureSHA256, capture.CaptureBytes, capture.Hosted != nil) {
+			var found bool
+			var err error
+			if capture.Hosted != nil && releasedReference(attempt, capture.CaptureID, capture.CaptureSHA256, capture.CaptureBytes) {
+				found, err = released.hosted(attempt, capture.CaptureSHA256)
+			} else if capture.Hosted == nil && releasedCLIReference(attempt, capture.CaptureID, capture.CaptureSHA256, capture.CaptureBytes) {
+				found, err = released.cli(attempt)
+			}
+			if err != nil {
+				return retainedReviewInventoryError(ctx, err)
+			}
+			if !found {
+				return invalid()
+			}
 		}
 	}
 	if rows.Err() != nil {
@@ -2628,9 +2654,20 @@ func validateObservationReferences(ctx context.Context, db sqlReader, refs map[s
 			return invalid()
 		}
 		encoded, e := json.Marshal(observation)
-		if e != nil || string(encoded) != body.String || observation.ID != id || observation.ProjectID != project || observation.AttemptID != attempt || observation.OperationID != operation || observation.Position != position || position < 1 || position > 200 || observation.Input.CaptureSHA256 != hash || observation.Input.CaptureBytes != size || !reference(refs, attempt, observation.Input.CaptureID, hash, size, true) &&
-			!(releasedReference(attempt, observation.Input.CaptureID, hash, size) && released.hosted(attempt, hash)) {
+		if e != nil || string(encoded) != body.String || observation.ID != id || observation.ProjectID != project || observation.AttemptID != attempt || observation.OperationID != operation || observation.Position != position || position < 1 || position > 200 || observation.Input.CaptureSHA256 != hash || observation.Input.CaptureBytes != size {
 			return invalid()
+		}
+		if !reference(refs, attempt, observation.Input.CaptureID, hash, size, true) {
+			if !releasedReference(attempt, observation.Input.CaptureID, hash, size) {
+				return invalid()
+			}
+			found, err := released.hosted(attempt, hash)
+			if err != nil {
+				return retainedReviewInventoryError(ctx, err)
+			}
+			if !found {
+				return invalid()
+			}
 		}
 	}
 	if rows.Err() != nil {
