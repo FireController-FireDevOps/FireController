@@ -754,14 +754,18 @@ func ValidateInstalledV7Destination(ctx context.Context, tx *sql.Tx) error {
 			return schemaInventoryError(ctx)
 		}
 	}
-	return validateInstalledRetainedReviewSummariesAndFrontiers(ctx, tx)
+	return validateInstalledRetainedReviewProjections(ctx, tx, versions[reviews.CurrentNonworkerFrontDomain] > 0)
 }
 
 // These retained rows are copied across the installed cutover, not rebuilt.
-func validateInstalledRetainedReviewSummariesAndFrontiers(ctx context.Context, q reviews.HistoryQuery) error {
-	for _, validate := range []func(context.Context, reviews.HistoryQuery) error{
-		reviews.ValidateCurrentSummaries, reviews.ValidateExternalHostedFrontiers,
-	} {
+func validateInstalledRetainedReviewProjections(ctx context.Context, q reviews.HistoryQuery, nonworkerInstalled bool) error {
+	validators := []func(context.Context, reviews.HistoryQuery) error{
+		reviews.ValidateCurrentSummaries, reviews.ValidateExternalHostedFrontiers, reviews.ValidateCurrentRunOrder,
+	}
+	if nonworkerInstalled {
+		validators = append(validators, reviews.ValidateCurrentNonworkerFront)
+	}
+	for _, validate := range validators {
 		if err := validate(ctx, q); err != nil {
 			return retainedReviewInventoryError(ctx, err)
 		}
@@ -837,7 +841,7 @@ func inventoryNames[T any](objects map[string]T) string {
 func validateSchemaMode(ctx context.Context, db sqlReader, allowInactive, historicalOffline, serving bool) (map[string]int, error) {
 	var version int
 	if err := db.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&version); err != nil {
-		return nil, schemaInventoryError(ctx)
+		return nil, classifySchemaInventoryRead(ctx, err)
 	}
 	if version != core.BaseSchemaVersion {
 		return nil, invalid()
@@ -857,12 +861,16 @@ func validateSchemaMode(ctx context.Context, db sqlReader, allowInactive, histor
 	 AND (NOT ? OR name COLLATE NOCASE IN ('grants','receipts') OR name IN (SELECT value FROM json_each(?))) LIMIT ?`,
 		serving, inventoryNames(tables), tableLimit+1)
 	if err != nil {
-		return nil, schemaInventoryError(ctx)
+		return nil, classifySchemaInventoryRead(ctx, err)
 	}
 	actual := map[string]bool{}
 	for rows.Next() {
 		var name string
-		if rows.Scan(&name) != nil || len(actual) >= tableLimit || actual[name] {
+		if err := rows.Scan(&name); err != nil {
+			rows.Close()
+			return nil, classifySchemaInventoryRead(ctx, err)
+		}
+		if len(actual) >= tableLimit || actual[name] {
 			rows.Close()
 			return nil, invalid()
 		}
@@ -871,7 +879,7 @@ func validateSchemaMode(ctx context.Context, db sqlReader, allowInactive, histor
 	err = rows.Err()
 	rows.Close()
 	if err != nil {
-		return nil, schemaInventoryError(ctx)
+		return nil, classifySchemaInventoryRead(ctx, err)
 	}
 	if !actual["metadata"] {
 		return nil, invalid()
@@ -1853,7 +1861,10 @@ func validateSchemaMode(ctx context.Context, db sqlReader, allowInactive, histor
 		}
 	}
 	status, err := readRecoveryStatus(ctx, db)
-	if err != nil || status.State == "inactive" && !allowInactive {
+	if err != nil {
+		return nil, err
+	}
+	if status.State == "inactive" && !allowInactive {
 		return nil, invalid()
 	}
 	return versions, nil

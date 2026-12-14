@@ -111,3 +111,50 @@ func TestRetainedReviewInventoryReportsFullStorage(t *testing.T) {
 		t.Fatalf("retained history did not identify full storage: %v", err)
 	}
 }
+
+type failInstalledCatalogRead struct {
+	sqlReader
+	cause error
+}
+
+func (r failInstalledCatalogRead) QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error) {
+	if strings.Contains(query, "FROM sqlite_schema WHERE type='table' AND name NOT LIKE") {
+		return nil, r.cause
+	}
+	return r.sqlReader.QueryContext(ctx, query, args...)
+}
+
+func TestInstalledCatalogAndRecoveryReadsPreserveOperationalCause(t *testing.T) {
+	f := newRestoreFixture(t)
+	ctx := t.Context()
+	expired, stop := context.WithDeadline(ctx, time.Now().Add(-time.Second))
+	defer stop()
+	cause := coordinationReadFailure(sqlite3.SQLITE_IOERR_READ)
+	for _, tc := range []struct {
+		name   string
+		reader sqlReader
+		cause  error
+	}{
+		{"catalog query I/O", failInstalledCatalogRead{f.store.DB(), cause}, cause},
+		{"version deadline", interruptInstalledRecoveryRead{f.store.DB(), expired, "PRAGMA user_version"}, context.DeadlineExceeded},
+		{"recovery event deadline", interruptInstalledRecoveryRead{f.store.DB(), expired, "max(sequence)"}, context.DeadlineExceeded},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := validateSchemaMode(ctx, tc.reader, false, false, true)
+			backupCode(t, err, "backup_unavailable")
+			if !errors.Is(err, tc.cause) || ctx.Err() != nil {
+				t.Fatalf("operational read cause lost: %v", err)
+			}
+		})
+	}
+	tx, err := f.store.DB().BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, "PRAGMA user_version=0"); err != nil {
+		t.Fatal(err)
+	}
+	_, err = validateSchemaMode(ctx, tx, false, false, true)
+	backupCode(t, err, "backup_invalid")
+}
