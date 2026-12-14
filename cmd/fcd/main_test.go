@@ -63,6 +63,7 @@ func awaitDaemonListening(t *testing.T, cancel context.CancelFunc, stdout, stder
 		cancel()
 		select {
 		case code := <-done:
+			*joined = true
 			t.Fatalf("daemon did not announce listening after %s: canceled with code=%d diagnostics=%s", time.Since(start), code, stderr.String())
 		case <-time.After(6 * time.Second):
 			t.Fatalf("daemon did not announce listening and did not stop after cancellation: diagnostics=%s", stderr.String())
