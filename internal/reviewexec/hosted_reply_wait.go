@@ -548,7 +548,7 @@ func (e *Engine) abandonHostedReplyWait(ctx context.Context, tx *sql.Tx, scope c
 func readChannelHostedReplyWait(ctx context.Context, tx *sql.Tx, project string, pull int64) (*HostedReplyWait, error) {
 	var w HostedReplyWait
 	err := tx.QueryRowContext(ctx, `SELECT w.operation_id,w.attempt_id,w.state,w.checks,w.next_check_at,w.deadline_at,w.replacement_operation_id,w.outcome FROM review_hosted_reply_waits w JOIN review_operations o ON o.id=w.operation_id
- WHERE w.project_id=? AND w.pull_number=? AND NOT EXISTS(SELECT 1 FROM review_operations n WHERE n.project_id=o.project_id AND n.pull_number=o.pull_number AND n.channel='hosted' AND n.id<>o.id AND n.created_at>o.created_at)
+ WHERE w.project_id=? AND w.pull_number=? AND NOT EXISTS(SELECT 1 FROM review_operations n WHERE n.project_id=o.project_id AND n.pull_number=o.pull_number AND n.channel='hosted' AND (n.created_at>o.created_at OR (n.created_at=o.created_at AND n.id>o.id)))
  ORDER BY o.created_at DESC,o.id DESC LIMIT 1`, project, pull).Scan(&w.OperationID, &w.AttemptID, &w.State, &w.Checks, &w.NextCheckAt, &w.DeadlineAt, &w.ReplacementOperationID, &w.Outcome)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
