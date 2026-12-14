@@ -253,6 +253,9 @@ func planTransferPull(ctx context.Context, tx HistoryQuery, project, snapshot st
 				return nil, err
 			}
 			stored.Branches = nil
+			// The verified close time is source-only. Keep the retained body
+			// intact and omit it only from this transfer comparison copy.
+			stored.ClosedAt = ""
 			if mustJSON(stored) != expected {
 				return nil, transferConflict("Selected display metadata differs from the current workspace.")
 			}
