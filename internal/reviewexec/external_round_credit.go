@@ -373,7 +373,23 @@ func lateHostedReplacement(ctx context.Context, q EvidenceQuery, prior Operation
 	return replacement, rows.Err()
 }
 
-func lateHostedCreditCoversReplacement(ctx context.Context, q EvidenceQuery, project string, pull, epoch int64, operationID string) (bool, error) {
+// lateHostedReplacementMemo is owned by a single round snapshot validation.
+type lateHostedReplacementMemo map[string]string
+
+func (m lateHostedReplacementMemo) resolve(ctx context.Context, q EvidenceQuery, prior Operation, epoch int64, through string) (string, error) {
+	// Each retained credit is unique for this globally unique prior operation.
+	// Cache successful resolutions, including the absence of a replacement.
+	if replacement, ok := m[prior.ID]; ok {
+		return replacement, nil
+	}
+	replacement, err := lateHostedReplacement(ctx, q, prior, epoch, through)
+	if err == nil && m != nil {
+		m[prior.ID] = replacement
+	}
+	return replacement, err
+}
+
+func lateHostedCreditCoversReplacement(ctx context.Context, q EvidenceQuery, project string, pull, epoch int64, operationID string, memo lateHostedReplacementMemo) (bool, error) {
 	rows, err := q.QueryContext(ctx, `SELECT prior.id,prior.updated_at,c.completed_at FROM review_round_external_credits c
  JOIN review_operations prior ON prior.id=c.batch_id AND prior.project_id=c.project_id
  JOIN review_operations current ON current.id=? AND current.project_id=c.project_id AND current.pull_number=c.pull_number AND current.channel=c.channel
@@ -390,7 +406,7 @@ func lateHostedCreditCoversReplacement(ctx context.Context, q EvidenceQuery, pro
 		if err = rows.Scan(&prior.ID, &prior.UpdatedAt, &through); err != nil {
 			return false, err
 		}
-		replacement, err := lateHostedReplacement(ctx, q, prior, epoch, through)
+		replacement, err := memo.resolve(ctx, q, prior, epoch, through)
 		if err != nil || replacement == operationID {
 			return replacement == operationID, err
 		}

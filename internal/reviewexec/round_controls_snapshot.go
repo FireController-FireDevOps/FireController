@@ -324,6 +324,24 @@ func roundCompletionAuthority(ctx context.Context, q EvidenceQuery, project, ope
 	if state.FrozenCounts == nil || evidence.OperationID != operationID || evidence.AttemptID != op.AttemptID || (!evidence.Capture.Review.Complete || evidence.Capture.Review.Outcome != "completed") && !partial {
 		return "", 0, roundUnavailable()
 	}
+	if partial {
+		// The installed v7 writer could count usable partial captures.
+		// Validate such a retained completion, but never create a new one
+		// or infer credit from a failed attempt's adjudication alone.
+		through, err := readInstalledV7HostedCreditBoundary(ctx, q)
+		if err != nil || through == 0 {
+			return "", 0, err
+		}
+		var installed bool
+		err = q.QueryRowContext(ctx, `SELECT EXISTS(
+ SELECT 1 FROM review_round_completions c JOIN events f ON f.project_id=c.project_id AND f.resource_id=c.evidence_id
+ WHERE c.operation_id=? AND c.project_id=? AND c.evidence_id=? AND c.channel='cli'
+ AND f.event_type='review.evidence.finalized' AND f.revision BETWEEN 1 AND ? AND f.sequence<=?)`,
+			operationID, project, evidence.ID, state.Revision, through).Scan(&installed)
+		if err != nil || !installed {
+			return "", 0, err
+		}
+	}
 	if external {
 		credited, err := hasCreditedNativeHostedAlias(ctx, q, project, op.PullNumber, evidence.Capture.Hosted)
 		if err != nil || credited {
@@ -398,7 +416,11 @@ func installedV7RecoveryHadNoRound(ctx context.Context, q EvidenceQuery, project
 // authority at runtime and snapshot validation. Never infer an exemption
 // from the current grant or a missing completion alone.
 func hostedRoundCompletionExempt(ctx context.Context, q EvidenceQuery, project string, pull, epoch int64, operation, evidence string, legacyThrough int64) (bool, error) {
-	covered, err := lateHostedCreditCoversReplacement(ctx, q, project, pull, epoch, operation)
+	return hostedRoundCompletionExemptWithMemo(ctx, q, project, pull, epoch, operation, evidence, legacyThrough, nil)
+}
+
+func hostedRoundCompletionExemptWithMemo(ctx context.Context, q EvidenceQuery, project string, pull, epoch int64, operation, evidence string, legacyThrough int64, memo lateHostedReplacementMemo) (bool, error) {
+	covered, err := lateHostedCreditCoversReplacement(ctx, q, project, pull, epoch, operation, memo)
 	if err != nil || covered {
 		return covered, err
 	}
@@ -406,6 +428,7 @@ func hostedRoundCompletionExempt(ctx context.Context, q EvidenceQuery, project s
 }
 
 func validateRoundBindings(ctx context.Context, q EvidenceQuery, legacyThrough int64) error {
+	memo := make(lateHostedReplacementMemo)
 	last := ""
 	for {
 		rows, err := q.QueryContext(ctx, `SELECT operation_id,project_id,pull_number,channel,epoch,grant_revision FROM review_round_operation_bindings WHERE operation_id>? ORDER BY operation_id LIMIT 64`, last)
@@ -454,7 +477,7 @@ func validateRoundBindings(ctx context.Context, q EvidenceQuery, legacyThrough i
 					return roundUnavailable()
 				}
 			} else if errors.Is(err, sql.ErrNoRows) && b.channel == "hosted" {
-				exempt, err := hostedRoundCompletionExempt(ctx, q, b.project, b.pull, b.epoch, b.id, expected, legacyThrough)
+				exempt, err := hostedRoundCompletionExemptWithMemo(ctx, q, b.project, b.pull, b.epoch, b.id, expected, legacyThrough, memo)
 				if err != nil {
 					return err
 				}

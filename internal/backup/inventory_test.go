@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/benhook1013/FireController/internal/core"
+	"github.com/benhook1013/FireController/internal/historycollect"
 	"github.com/benhook1013/FireController/internal/inbox"
 	"github.com/benhook1013/FireController/internal/jobs"
 	"github.com/benhook1013/FireController/internal/presentation"
@@ -2080,6 +2081,42 @@ func TestSnapshotRecoveryHeadroomPreservesReadFailure(t *testing.T) {
 			backupCode(t, err, "backup_unavailable")
 			if !errors.Is(err, context.DeadlineExceeded) || ctx.Err() != nil {
 				t.Fatalf("operational read cause lost: %v", err)
+			}
+		})
+	}
+}
+
+func TestInstalledV7DestinationRejectsDamagedRetainedDataBeforeCommit(t *testing.T) {
+	f := newRestoreFixture(t, projectmap.EnsureSchema, historycollect.EnsureSchema)
+	ctx := t.Context()
+	for _, tc := range []struct {
+		name, mutation string
+	}{
+		{"canonical", ""},
+		{"current summary", "UPDATE review_current_totals SET run_count=run_count+1 WHERE project_id=? AND pull_number=1"},
+		{"fixed count", "UPDATE review_finding_versions SET fix_sha='',proof_note='',resolved_at='' WHERE project_id=? AND fix_sha<>'' AND pull_number=1"},
+		{"queue membership reference", "UPDATE review_execution_config SET body_json=json_set(body_json,'$.queue',printf('%064d',0)) WHERE project_id=?"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tx, err := f.store.DB().BeginTx(ctx, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer tx.Rollback()
+			if tc.mutation != "" {
+				result, err := tx.ExecContext(ctx, tc.mutation, f.project)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if rows, err := result.RowsAffected(); err != nil || rows != 1 {
+					t.Fatal("expected one synthetic row changed", rows, err)
+				}
+			}
+			err = ValidateInstalledV7Destination(ctx, tx)
+			if tc.mutation != "" {
+				backupCode(t, err, "backup_invalid")
+			} else if err != nil {
+				t.Fatalf("canonical destination rejected: %v", err)
 			}
 		})
 	}
