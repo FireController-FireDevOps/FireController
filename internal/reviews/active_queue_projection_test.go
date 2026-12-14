@@ -902,7 +902,7 @@ func TestReviewTopologyPruneUsesSharedExactCommittedFloorBudget(t *testing.T) {
 }
 
 func TestActiveQueueTreePreservesPinnedCursorAndBoundsRealWrite(t *testing.T) {
-	f := newAPIFixture(t)
+	f := newLargeProjectionAPIFixture(t)
 	ctx := t.Context()
 	if err := EnsureActiveQueueProjectionSchema(ctx, f.store); err != nil {
 		t.Fatal(err)
