@@ -719,7 +719,7 @@ function ReviewQueueView() {
     return <li key={pull.number} className={pull.state === 'merged' ? 'review-merged-row' : undefined}><div className="review-pull-heading"><span className="review-number">#{pull.number}</span><h3><Link to={reviewLink(home, 'pulls', pull.number, page.snapshot_id)}>{pull.title}</Link></h3>{group && <span className="review-group-label">{group}</span>}</div><PullFacts pull={pull} /><p className="review-head">Observed head: <code>{pull.head_sha || 'Unknown'}</code></p><ReviewRunsView number={pull.number} snapshot={page.snapshot_id} head={pull.head_sha} attempts={pull.latest_attempts} expected={pull.run_count} /><Link className="detail-link" to={reviewLink(home, 'pulls', pull.number, page.snapshot_id)}>Read PR #{pull.number} history →</Link></li>;
   })}</ul>{page.items.length === 0 && <p className="empty">No pull requests in this stored queue.</p>}<Pager paging={navigation} page={page} label="review queue" busy={query.isFetching} /></section></> : <section className="panel empty"><h3>Review workspace unconfigured</h3><p>No review observation has been recorded for this project.</p></section>)}</ReadState></>;
 }
-function ReviewAttempts({ number, snapshot, total }: { number:number; snapshot:string; total:number }) {
+function ReviewAttempts({ number, snapshot, head, total }: { number:number; snapshot:string; head:string; total:number }) {
   const { session, key } = useWorkspace();
   const [expanded, setExpanded] = useState(false);
   const [selectedAttempt, setSelectedAttempt] = useState('');
@@ -743,7 +743,7 @@ function ReviewAttempts({ number, snapshot, total }: { number:number; snapshot:s
         <div><small>Head</small><code>{attempt.head_sha || 'Unknown'}</code></div>
         <div><small>Source attempt / run</small><span>{attempt.source} · {attempt.source_attempt_id}</span><span>{attempt.source_run_id || 'No run attached'}</span></div>
         {attempt.reason && <p>{attempt.reason.replaceAll('_',' ')}</p>}
-        <ArchivedHostedAttemptControl number={number} snapshot={snapshot} attempt={attempt}
+        <ArchivedHostedAttemptControl number={number} snapshot={snapshot} observedHead={head} attempt={attempt}
           selected={selectedAttempt === attempt.source_attempt_id}
           onSelect={() => setSelectedAttempt(selectedAttempt === attempt.source_attempt_id ? '' : attempt.source_attempt_id)} />
       </li>)}</ul>
@@ -752,12 +752,14 @@ function ReviewAttempts({ number, snapshot, total }: { number:number; snapshot:s
   </>}</details></section>;
 }
 
-export function ArchivedHostedAttemptControl({ number, snapshot, attempt, selected, onSelect }: {
-  number: number; snapshot: string; attempt: ReviewAttemptHistoryItem; selected: boolean; onSelect: () => void;
+export function ArchivedHostedAttemptControl({ number, snapshot, observedHead, attempt, selected, onSelect }: {
+  number: number; snapshot: string; observedHead: string; attempt: ReviewAttemptHistoryItem; selected: boolean; onSelect: () => void;
 }) {
   if (attempt.source !== 'native-executor' || attempt.channel !== 'hosted' ||
       !/^review_attempt_[a-f0-9]{32}$/u.test(attempt.source_attempt_id) || !/^[a-f0-9]{40}$/u.test(attempt.head_sha)) return null;
+  const differentHead = /^[a-f0-9]{40}$/u.test(observedHead) && observedHead !== attempt.head_sha;
   return <div>
+    {differentHead && <p className="review-warning">Different observed head. These diagnostics apply to this stored attempt only.</p>}
     <button type="button" aria-expanded={selected} onClick={onSelect}>{selected ? 'Close Hosted diagnostics' : 'Read Hosted diagnostics'}</button>
     {selected && <ArchivedHostedAttemptDetails number={number} snapshot={snapshot} attempt={attempt} />}
   </div>;
@@ -798,7 +800,7 @@ function ReviewPullView() {
   const { session, key, home } = useWorkspace();
   const query = useQuery({ queryKey: [...key, 'reviews', snapshot ?? 'current', 'pull', number], queryFn: ({ signal }) => session.api.reviewPull(number, snapshot, signalFor(session, signal)), staleTime: Infinity });
   const value = query.data;
-  return <><Link className="back-link" to={`${home}/reviews`}>← Review queue</Link><ReviewNotice /><ReadState error={query.error} loading={query.isPending} empty={false}>{value && <><div className="page-heading"><p className="eyebrow">Pull request #{value.pull.number}</p><h2>{value.pull.title}</h2>{githubLink(session.project, `pull/${value.pull.number}`) && <a href={githubLink(session.project, `pull/${value.pull.number}`)} target="_blank" rel="noopener noreferrer">Open PR #{value.pull.number} on GitHub ↗</a>}</div><ReviewProvenance value={value} /><section className="panel review-pull-summary"><PullFacts pull={value.pull} /><dl className="review-ref-grid"><div><dt>Observed head</dt><dd><code>{value.pull.head_sha || 'Unknown'}</code></dd></div><div><dt>Base</dt><dd>{value.pull.base_ref || 'Unknown'}<code>{value.pull.base_sha}</code></dd></div></dl></section><ReviewRunsView key={`runs:${value.snapshot_id}:${number}`} number={number} snapshot={value.snapshot_id} head={value.pull.head_sha} attempts={value.pull.latest_attempts} expected={value.pull.run_count} detail /><HostedAttemptDetails number={number} attempts={value.pull.latest_attempts} /><ReviewAttempts key={`attempts:${value.snapshot_id}:${number}`} number={number} snapshot={value.snapshot_id} total={value.pull.attempt_count} /></>}</ReadState></>;
+  return <><Link className="back-link" to={`${home}/reviews`}>← Review queue</Link><ReviewNotice /><ReadState error={query.error} loading={query.isPending} empty={false}>{value && <><div className="page-heading"><p className="eyebrow">Pull request #{value.pull.number}</p><h2>{value.pull.title}</h2>{githubLink(session.project, `pull/${value.pull.number}`) && <a href={githubLink(session.project, `pull/${value.pull.number}`)} target="_blank" rel="noopener noreferrer">Open PR #{value.pull.number} on GitHub ↗</a>}</div><ReviewProvenance value={value} /><section className="panel review-pull-summary"><PullFacts pull={value.pull} /><dl className="review-ref-grid"><div><dt>Observed head</dt><dd><code>{value.pull.head_sha || 'Unknown'}</code></dd></div><div><dt>Base</dt><dd>{value.pull.base_ref || 'Unknown'}<code>{value.pull.base_sha}</code></dd></div></dl></section><ReviewRunsView key={`runs:${value.snapshot_id}:${number}`} number={number} snapshot={value.snapshot_id} head={value.pull.head_sha} attempts={value.pull.latest_attempts} expected={value.pull.run_count} detail /><HostedAttemptDetails number={number} attempts={value.pull.latest_attempts} /><ReviewAttempts key={`attempts:${value.snapshot_id}:${number}`} number={number} snapshot={value.snapshot_id} head={value.pull.head_sha} total={value.pull.attempt_count} /></>}</ReadState></>;
 }
 function roundAge(value: string): string {
   if (!value) return 'Date unknown';

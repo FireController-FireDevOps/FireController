@@ -174,18 +174,26 @@ describe('retained Hosted attempt diagnostics', () => {
   } as const;
   it('does not query a closed diagnostic or offer control on imported and non-Hosted rows', () => {
     assessmentContext.query.mockClear();
-    const props = { number: 192, snapshot: 'historical-snapshot', selected: false, onSelect: vi.fn() };
+    const props = { number: 192, snapshot: 'historical-snapshot', observedHead: head, selected: false, onSelect: vi.fn() };
     expect(renderToStaticMarkup(<ArchivedHostedAttemptControl {...props} attempt={attempt} />)).toContain('aria-expanded="false"');
     expect(renderToStaticMarkup(<ArchivedHostedAttemptControl {...props} selected attempt={{...attempt, source: 'imported'}} />)).toBe('');
     expect(renderToStaticMarkup(<ArchivedHostedAttemptControl {...props} selected attempt={{...attempt, channel: 'cli'}} />)).toBe('');
     expect(renderToStaticMarkup(<ArchivedHostedAttemptControl {...props} selected attempt={{...attempt, head_sha: ''}} />)).toBe('');
     expect(assessmentContext.query).not.toHaveBeenCalled();
   });
+  it('does not label same-head or unknown-head attempts as different', () => {
+    const props = { number: 192, snapshot: 'historical-snapshot', attempt, selected: false, onSelect: vi.fn() };
+    for (const observedHead of [head, '']) {
+      expect(renderToStaticMarkup(<ArchivedHostedAttemptControl {...props} observedHead={observedHead} />))
+        .not.toContain('Different observed head');
+    }
+  });
   it('loads the selected historical head and labels abandonment without assuming provider stop', async () => {
     assessmentContext.query.mockClear();
     assessmentContext.diagnostic.mockClear();
     assessmentContext.data = { attempt_id: attemptId, pull_number: 192, head_sha: head, state: 'abandoned_locally' };
-    const html = renderToStaticMarkup(<ArchivedHostedAttemptControl number={192} snapshot="historical-snapshot" attempt={attempt} selected onSelect={vi.fn()} />);
+    const html = renderToStaticMarkup(<ArchivedHostedAttemptControl number={192} snapshot="historical-snapshot" observedHead={'b'.repeat(40)} attempt={attempt} selected onSelect={vi.fn()} />);
+    expect(html).toContain('Different observed head');
     expect(html).toContain('Abandoned locally');
     expect(html).toContain('current status is unknown');
     expect(assessmentContext.query).toHaveBeenCalledOnce();
