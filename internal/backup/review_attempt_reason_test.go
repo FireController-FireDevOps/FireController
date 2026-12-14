@@ -89,10 +89,10 @@ func TestReviewAttemptReasonBackupPreservesNonwinningHistory(t *testing.T) {
 	}
 	if err := reviews.ValidateAttemptReasonsHistory(t.Context(), db); err != nil {
 		t.Fatal(err)
-		var reason string
-		if err := db.QueryRow(`SELECT reason FROM review_attempt_versions WHERE source_attempt_id='older'`).Scan(&reason); err != nil || reason != p.Attempts[0].Reason {
-			t.Fatal("older nonwinning reason lost", reason, err)
-		}
+	}
+	var reason string
+	if err := db.QueryRow(`SELECT reason FROM review_attempt_versions WHERE source_attempt_id='older'`).Scan(&reason); err != nil || reason != p.Attempts[0].Reason {
+		t.Fatal("older nonwinning reason lost", reason, err)
 	}
 	if !reflect.DeepEqual(before, backupRows(t, f.store.DB())) || !reflect.DeepEqual(immutable, restoreTree(t, bundle.Path)) {
 		t.Fatal("inspection changed source/bundle")
