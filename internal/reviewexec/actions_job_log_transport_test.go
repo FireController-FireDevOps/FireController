@@ -4,11 +4,13 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/benhook1013/FireController/internal/cli"
 	"github.com/benhook1013/FireController/internal/client"
@@ -18,10 +20,12 @@ import (
 
 type jobLogTransportReader struct {
 	*actionsDiagnosticTestReader
-	calls atomic.Int64
+	calls        atomic.Int64
+	lastScanFrom atomic.Int64
 }
 
 func (r *jobLogTransportReader) ReadActionsJobLog(_ context.Context, repo string, repoID, job, offset, scanFrom int64) (reviewprovider.ActionsJobLog, error) {
+	r.lastScanFrom.Store(scanFrom)
 	r.calls.Add(1)
 	if repoID != 801 || repo != "owner/repo" || job != 51 || scanFrom != -1 && scanFrom != 0 {
 		return reviewprovider.ActionsJobLog{}, context.Canceled
@@ -69,24 +73,80 @@ func TestActionsJobLogHTTPRequiresNonNullSelectors(t *testing.T) {
 	f.e.Register(mux)
 	path := "/api/v1/projects/" + attemptProject + "/reviews/actions-job-log/observe"
 	for _, tc := range []struct {
-		body       string
-		wantStatus int
-		wantCalls  int64
-		wantText   string
+		body         string
+		wantStatus   int
+		wantCalls    int64
+		wantText     string
+		wantScanFrom int64
 	}{
-		{`{"job_id":51,"offset":null}`, http.StatusBadRequest, 0, "validation_failed"},
-		{`{"job_id":51,"scan_from":null}`, http.StatusBadRequest, 0, "validation_failed"},
-		{`{"job_id":51,"offset":0,"scan_from":0}`, http.StatusBadRequest, 0, "validation_failed"},
-		{`{"job_id":51}`, http.StatusOK, 1, "ordinary last line"},
-		{`{"job_id":51,"offset":0}`, http.StatusOK, 2, "ordinary output"},
-		{`{"job_id":51,"scan_from":0}`, http.StatusOK, 3, "ordinary last line"},
+		{`{"job_id":51,"offset":null}`, http.StatusBadRequest, 0, "validation_failed", -1},
+		{`{"job_id":51,"scan_from":null}`, http.StatusBadRequest, 0, "validation_failed", -1},
+		{`{"job_id":51,"offset":0,"scan_from":0}`, http.StatusBadRequest, 0, "validation_failed", -1},
+		{`{"job_id":51}`, http.StatusOK, 1, "ordinary last line", -1},
+		{`{"job_id":51,"offset":0}`, http.StatusOK, 2, "ordinary output", -1},
+		{`{"job_id":51,"scan_from":0}`, http.StatusOK, 3, "ordinary last line", 0},
 	} {
 		request := httptest.NewRequest(http.MethodPost, path, strings.NewReader(tc.body))
 		request.Header.Set("Authorization", "Bearer "+f.reader)
 		w := httptest.NewRecorder()
 		mux.ServeHTTP(w, request)
+		if w.Code == http.StatusOK && reader.lastScanFrom.Load() != tc.wantScanFrom {
+			t.Fatalf("%s: scan_from=%d want=%d", tc.body, reader.lastScanFrom.Load(), tc.wantScanFrom)
+		}
 		if w.Code != tc.wantStatus || !strings.Contains(w.Body.String(), tc.wantText) || reader.calls.Load() != tc.wantCalls {
 			t.Fatalf("%s: got status=%d body=%s provider calls=%d", tc.body, w.Code, w.Body, reader.calls.Load())
 		}
+	}
+}
+
+type diagnosticCanceledBody struct {
+	cancel   context.CancelFunc
+	deadline <-chan struct{}
+}
+
+type diagnosticDeadlineRecorder struct {
+	*httptest.ResponseRecorder
+	readInterrupted chan struct{}
+}
+
+func (r diagnosticDeadlineRecorder) SetReadDeadline(time.Time) error {
+	close(r.readInterrupted)
+	return nil
+}
+
+func (b diagnosticCanceledBody) Read([]byte) (int, error) {
+	b.cancel()
+	<-b.deadline
+	return 0, context.Canceled
+}
+
+func TestActionsDiagnosticHTTPDistinguishesCanceledAndMalformedBodies(t *testing.T) {
+	f, _, _ := diagnosticSetup(t)
+	for name, handler := range map[string]http.HandlerFunc{
+		"liveness": f.e.actionsDiagnosticHTTP,
+		"attempt":  f.e.actionsRunDiagnosticHTTP,
+		"log":      f.e.actionsJobLogHTTP,
+	} {
+		t.Run(name, func(t *testing.T) {
+			for _, canceled := range []bool{false, true} {
+				req := httptest.NewRequest(http.MethodPost, "/", strings.NewReader("{"))
+				req.SetPathValue("project_id", attemptProject)
+				req.Header.Set("Authorization", "Bearer "+f.reader)
+				want, code := http.StatusBadRequest, "validation_failed"
+				w := diagnosticDeadlineRecorder{httptest.NewRecorder(), make(chan struct{})}
+				if canceled {
+					ctx, cancel := context.WithCancel(t.Context())
+					defer cancel()
+					f.e.resultWaitLifetime = ctx
+					req.Body = io.NopCloser(diagnosticCanceledBody{cancel: cancel, deadline: w.readInterrupted})
+					want, code = http.StatusServiceUnavailable, "actions_diagnostic_unavailable"
+				}
+				handler(w, req)
+				f.e.resultWaitLifetime = nil
+				if w.Code != want || !strings.Contains(w.Body.String(), code) {
+					t.Fatalf("canceled=%t status=%d body=%s", canceled, w.Code, w.Body.String())
+				}
+			}
+		})
 	}
 }

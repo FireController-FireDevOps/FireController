@@ -39,6 +39,10 @@ func (e *Engine) actionsRunDiagnosticHTTP(w http.ResponseWriter, r *http.Request
 	if !stop() {
 		<-finished
 	}
+	if r.Context().Err() != nil {
+		core.WriteError(w, actionsDiagnosticUnavailable())
+		return
+	}
 	if err != nil {
 		core.WriteError(w, err)
 		return

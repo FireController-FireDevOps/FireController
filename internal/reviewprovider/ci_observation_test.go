@@ -242,6 +242,11 @@ func (f *ciObservationFixture) serve(w http.ResponseWriter, r *http.Request) {
 		} else if f.mode == "move_actions" && headWalk > 1 {
 			rows[0]["run_attempt"] = 3
 		}
+		if f.mode == "branch_only_drift" && headWalk > 1 {
+			for _, row := range rows {
+				row["head_branch"] = "renamed-branch"
+			}
+		}
 		body = actionsEnvelope("workflow_runs", rows, len(rows))
 	case strings.HasPrefix(r.URL.Path, actionsRunsPath+"/"):
 		parts := strings.Split(strings.TrimPrefix(r.URL.Path, actionsRunsPath+"/"), "/")
@@ -317,6 +322,19 @@ func TestObserveRequiredCISelectsMergeOrProvenEmptyHeadFallback(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestObserveRequiredCIRemainsSatisfiedWithBranchAttributionDrift(t *testing.T) {
+	f := newCIObservationFixture(t, "branch_only_drift")
+	got, err := f.g.ObserveRequiredCI(t.Context(), ciObservationTarget())
+	if err != nil || got.State != "satisfied" || got.Assessment.State != "satisfied" || got.SelectedCommitSHA != candidateMerge || len(got.Attempts) != 1 || got.Attempts[0].RunID != 50 {
+		t.Fatal("branch-only attribution drift invalidated exact CI", got, err)
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.headWalks < 2 {
+		t.Fatal("did not reach changed confirmation inventory", f.headWalks)
 	}
 }
 

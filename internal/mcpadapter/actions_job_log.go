@@ -1,26 +1,16 @@
 package mcpadapter
 
 import (
-	"bytes"
 	"encoding/json"
 
 	"github.com/benhook1013/FireController/internal/client"
-	"github.com/benhook1013/FireController/internal/strictjson"
 )
 
 func actionsJobLogArguments(raw json.RawMessage) (arguments, error) {
 	var args arguments
-	if len(raw) == 0 || len(raw) > 4096 || strictjson.Decode(raw, &args.actionsJobLog) != nil {
-		return args, invalidArguments()
-	}
-	var fields map[string]json.RawMessage
-	if json.Unmarshal(raw, &fields) != nil || fields == nil {
-		return args, invalidArguments()
-	}
-	for _, value := range fields {
-		if bytes.Equal(bytes.TrimSpace(value), []byte("null")) {
-			return args, invalidArguments()
-		}
+	_, err := actionsIntegerArguments(raw, &args.actionsJobLog)
+	if err != nil {
+		return args, err
 	}
 	if client.ValidateActionsJobLogOptions(args.actionsJobLog) != nil {
 		return args, invalidArguments()
