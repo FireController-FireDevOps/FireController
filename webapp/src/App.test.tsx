@@ -1,8 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
 import { ApiError } from './api';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { MemoryRouter } from 'react-router';
-import { ArchivedHostedAttemptControl, CapturedComparisonRefusal, CapturedComparisonResult, JobOwnerAttribution, projectOptionLabels, restoredWorker, WorkspaceHealthStatus, forwardTerminalHealthFailure } from './App';
+import { createMemoryRouter, MemoryRouter } from 'react-router';
+import { ArchivedHostedAttemptControl, CapturedComparisonRefusal, CapturedComparisonResult, JobOwnerAttribution, projectOptionLabels, restoredWorker, WorkspaceHealthStatus, forwardTerminalHealthFailure, restoreReviewQueuePage, saveReviewQueuePage } from './App';
 
 describe('health poll session ownership', () => {
   it('forwards an authoritative terminal failure only to the active owner', () => {
@@ -204,5 +204,35 @@ describe('retained Hosted attempt diagnostics', () => {
     });
     await options.queryFn({ signal: new AbortController().signal });
     expect(assessmentContext.diagnostic).toHaveBeenCalledExactlyOnceWith(192, attemptId, head, expect.any(AbortSignal));
+  });
+});
+
+describe('review queue history entries', () => {
+  it('restores independent active and finished cursors and scroll on Back/Forward and project exits', async () => {
+    const session = {};
+    const routes = [{path: '*'}];
+    const router = createMemoryRouter(routes, {initialEntries: ['/projects/project_one/reviews']});
+    try {
+      const active = router.state.location.key;
+      const activePage = {trail: ['', 'active-cursor'], index: 1, pinned: 'active-snapshot', scroll: 140};
+      saveReviewQueuePage(session, active, activePage);
+      await router.navigate('/projects/project_one/reviews?view=finished');
+      const finished = router.state.location.key;
+      expect(restoreReviewQueuePage(session, finished, router.state.historyAction).index).toBe(0);
+      const finishedPage = {trail: ['', 'finished-cursor'], index: 1, pinned: 'finished-snapshot', scroll: 560};
+      saveReviewQueuePage(session, finished, finishedPage);
+      await router.navigate(-1);
+      expect(restoreReviewQueuePage(session, router.state.location.key, router.state.historyAction)).toEqual(activePage);
+      await router.navigate(1);
+      expect(restoreReviewQueuePage(session, router.state.location.key, router.state.historyAction)).toEqual(finishedPage);
+      await router.navigate('/projects/project_one/settings');
+      await router.navigate(-1);
+      expect(restoreReviewQueuePage(session, router.state.location.key, router.state.historyAction)).toEqual(finishedPage);
+      expect(restoreReviewQueuePage({}, finished, router.state.historyAction).index).toBe(0);
+      await router.navigate('/projects/project_one/reviews?view=finished');
+      expect(restoreReviewQueuePage(session, router.state.location.key, router.state.historyAction).index).toBe(0);
+    } finally {
+      router.dispose();
+    }
   });
 });
