@@ -465,6 +465,45 @@ func TestWatchedBranchConfirmsGreenAttemptEvenWithoutHeadMovement(t *testing.T) 
 	}
 }
 
+type unattributedPushBranchFixture struct {
+	branchFixture
+	companionBranch string
+}
+
+func (f *unattributedPushBranchFixture) ActionsRunsForHead(ctx context.Context, repo string, id int64, head string) (reviewprovider.ActionsHeadInventory, error) {
+	inv, err := f.branchFixture.ActionsRunsForHead(ctx, repo, id, head)
+	inv.Runs[2].HeadBranch = f.companionBranch
+	inv.Runs[2].WorkflowID = 300
+	inv.Runs[2].Status, inv.Runs[2].Conclusion = "completed", "failure"
+	return inv, err
+}
+
+func TestWatchedBranchWarningWaitsForPushAttribution(t *testing.T) {
+	f := setup(t)
+	if _, err := f.store.DB().Exec(`INSERT INTO project_watched_branches VALUES(?, '["develop"]',1,'test','2026-01-01T00:00:00Z')`, f.home); err != nil {
+		t.Fatal(err)
+	}
+	p := &unattributedPushBranchFixture{branchFixture: branchFixture{head: strings.Repeat("a", 40), red: true}, companionBranch: "other"}
+	m := instancehealth.New(f.store, instancehealth.Config{BranchCI: func(context.Context, string) instancehealth.BranchCIReader { return p }})
+	check := func(want string) {
+		t.Helper()
+		if err := m.Check(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		for _, issue := range issues(t, f.store) {
+			if issue.Kind == "branch_ci_failed" && issue.State == want {
+				return
+			}
+		}
+		t.Fatalf("no branch warning in state %s", want)
+	}
+	check("open")
+	p.red, p.workflowConclusion, p.companionBranch = false, "success", ""
+	check("open")
+	p.companionBranch = "other"
+	check("resolved")
+}
+
 func TestWatchedBranchBindsRepositoryIndependentlyOfActionsRuns(t *testing.T) {
 	f := setup(t)
 	if _, err := f.store.DB().Exec(`INSERT INTO project_watched_branches VALUES(?, '["develop"]',1,'test','2026-01-01T00:00:00Z')`, f.home); err != nil {
