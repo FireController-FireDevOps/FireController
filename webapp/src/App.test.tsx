@@ -2,7 +2,24 @@ import { describe, expect, it, vi } from 'vitest';
 import { ApiError } from './api';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { MemoryRouter } from 'react-router';
-import { CapturedComparisonRefusal, CapturedComparisonResult, JobOwnerAttribution, projectOptionLabels, restoredWorker } from './App';
+import { CapturedComparisonRefusal, CapturedComparisonResult, JobOwnerAttribution, projectOptionLabels, restoredWorker, WorkspaceHealthStatus, forwardTerminalHealthFailure } from './App';
+
+describe('health poll session ownership', () => {
+  it('forwards an authoritative terminal failure only to the active owner', () => {
+    const fail = vi.fn();
+    const session = new AbortController();
+    const temporary = new ApiError('store_unavailable', 'Synthetic temporary health failure', 503);
+    const ended = new ApiError('unauthorized', 'Synthetic ended session', 401);
+    forwardTerminalHealthFailure(undefined, session.signal, fail);
+    forwardTerminalHealthFailure(temporary, session.signal, fail);
+    expect(fail).not.toHaveBeenCalled();
+    forwardTerminalHealthFailure(ended, session.signal, fail);
+    expect(fail).toHaveBeenCalledExactlyOnceWith(ended);
+    session.abort();
+    forwardTerminalHealthFailure(ended, session.signal, fail);
+    expect(fail).toHaveBeenCalledTimes(1);
+  });
+});
 
 describe('captured comparison refusal presentation', () => {
   it('explains the repository binding refusal without suggesting a refresh', () => {
@@ -96,5 +113,46 @@ describe('project choice labels', () => {
     expect(projectOptionLabels([...projects.slice(0, 2), { ...projects[2]!, name: 'Shared project (one)' }])).toEqual([
       'project_one: Shared project', 'project_two: Shared project', 'project_three: Shared project (one)',
     ]);
+  });
+});
+
+
+describe('workspace health status', () => {
+  const empty = { visible: true, operations_home_project_id: 'project_home', operators_configured: true, issues: [] };
+  it('indicates an unavailable initial read rather than implying good health', () => {
+    const html = renderToStaticMarkup(<WorkspaceHealthStatus projectID="project_home" list={undefined} failed />);
+    expect(html).toContain('role="status"');
+    expect(html).toContain('Instance health is temporarily unavailable.');
+    expect(html).not.toContain('health-banner');
+  });
+
+  it('marks a retained status as stale and preserves the known incident', () => {
+    const issue = {
+      id: 'health_issue_fixture',
+      kind: 'restore_proof', severity: 'critical' as const, state: 'open' as const,
+      first_seen_at: '2026-12-12T08:00:00Z', last_seen_at: '2026-12-12T08:00:00Z',
+      occurrences: 1, reminders: 0, detail: 'Restore proof failed.',
+    };
+    const list = { ...empty, issues: [issue] };
+    const html = renderToStaticMarkup(<WorkspaceHealthStatus projectID="project_home" list={list} failed />);
+    expect(html).toContain('Showing the last known status.');
+    expect(html).toContain('1 instance health issue is open');
+    expect(html).toContain('Restore proof failed.');
+    const refused = renderToStaticMarkup(<WorkspaceHealthStatus projectID="project_home" list={list} failed accessEnded />);
+    expect(refused).toContain('Instance health access ended.');
+    expect(refused).not.toContain('Restore proof failed.');
+    const other = renderToStaticMarkup(<WorkspaceHealthStatus projectID="project_other" list={list} failed />);
+    expect(other).toBe('<p class="health-announcement" role="status" aria-live="polite" aria-atomic="true"></p>');
+  });
+
+  it('keeps a polite region mounted for a successful poll that introduces an issue', () => {
+    const pending = renderToStaticMarkup(<WorkspaceHealthStatus projectID="project_home" list={empty} failed={false} />);
+    const incoming = renderToStaticMarkup(<WorkspaceHealthStatus projectID="project_home"
+      list={{ ...empty, open_count: 1, open_critical_count: 1 }} failed={false} />);
+    const region = '<p class="health-announcement" role="status" aria-live="polite" aria-atomic="true">';
+    expect(pending).toBe(region + '</p>');
+    expect(incoming).toContain(region + '1 instance health issue is open (critical)</p>');
+    expect(incoming).toContain('<details');
+    expect(incoming).not.toContain('temporarily unavailable');
   });
 });

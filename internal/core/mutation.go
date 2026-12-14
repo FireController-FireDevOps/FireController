@@ -290,6 +290,11 @@ func (s *Store) replay(ctx context.Context, tx *sql.Tx, scope Scope, m Mutation,
 	if err := s.authorize(ctx, tx, scope, permission); err != nil {
 		return nil, false, err
 	}
+	if m.Authorize != nil {
+		if err := m.Authorize(ctx, tx); err != nil {
+			return nil, false, mutationError(ctx, err)
+		}
+	}
 	var oldFingerprint, response string
 	err := tx.QueryRowContext(ctx, "SELECT fingerprint,response_json FROM receipts WHERE instance_id=? AND principal_id=? AND project_id=? AND operation=? AND target=? AND key=?", s.instanceID, scope.PrincipalID, scope.ProjectID, m.Operation, m.Target, m.Key).Scan(&oldFingerprint, &response)
 	if err == nil {
