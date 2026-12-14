@@ -76,6 +76,58 @@ func TestBranchRecoveryPagesPastPersistentOpenPrefix(t *testing.T) {
 	}
 }
 
+func TestBranchMonitorRecoveryAdvancesPastOpenWatchedPrefix(t *testing.T) {
+	ctx := t.Context()
+	store, err := core.Open(ctx, filepath.Join(t.TempDir(), "private"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	if err := EnsureSchema(ctx, store); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 12, 14, 10, 0, 0, 0, time.UTC)
+	subject := func(n int) string { return branchHealthSubject(branchSubject(fmt.Sprintf("project-%03d", n), "main")) }
+	if err := store.BackgroundWrite(ctx, func(ctx context.Context, tx *sql.Tx) error {
+		for n := range 201 {
+			if n < 200 {
+				project := fmt.Sprintf("project-%03d", n)
+				if _, err := tx.ExecContext(ctx, "INSERT INTO projects VALUES(?,?,?,?)", project, project, n+1, "owner/"+project); err != nil {
+					return err
+				}
+				if _, err := tx.ExecContext(ctx, "INSERT INTO project_watched_branches VALUES(?, ?, 1, 'synthetic', ?)", project, `["main"]`, now.Format(time.RFC3339)); err != nil {
+					return err
+				}
+			}
+			if err := observe(ctx, tx, now, observation{kind: branchCIKind, subject: subject(n), severity: "warning", detail: "red"}, nil); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	m := New(store, Config{BranchCI: func(context.Context, string) BranchCIReader { return nil }})
+	for pass, wantCursor := range []string{subject(199), ""} {
+		if committed, err := m.reconcileBranchDetector(ctx, now.Add(time.Duration(pass+1)*Tick)); err != nil || !committed {
+			t.Fatalf("pass %d: committed=%v err=%v", pass+1, committed, err)
+		}
+		if m.branchRecoveryAfter != wantCursor {
+			t.Fatalf("pass %d cursor=%q want %q", pass+1, m.branchRecoveryAfter, wantCursor)
+		}
+		for n := range 201 {
+			want := "open"
+			if n == 200 && pass == 1 {
+				want = "resolved"
+			}
+			var got string
+			if err := store.DB().QueryRowContext(ctx, "SELECT state FROM instance_health_issues WHERE kind=? AND subject=?", branchCIKind, subject(n)).Scan(&got); err != nil || got != want {
+				t.Fatalf("pass %d subject %q: got %q, want %q, err=%v", pass+1, subject(n), got, want, err)
+			}
+		}
+	}
+}
+
 func TestConfirmedGreenBranchRecoveryDoesNotWaitForIssuePage(t *testing.T) {
 	ctx := t.Context()
 	store, err := core.Open(ctx, filepath.Join(t.TempDir(), "private"))
