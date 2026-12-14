@@ -163,7 +163,7 @@ func TestActionsRunDiagnosticCurrentBindingRecheck(t *testing.T) {
 	}
 }
 func TestActionsRunDiagnosticRefusesForgedFactsWithoutPartialRows(t *testing.T) {
-	for _, kind := range []string{"failure", "repository", "run", "attempt", "head", "event", "state", "nil_jobs", "duplicate_job", "duplicate_check", "job_head", "job_state", "job_name", "job_time", "stale_result", "future_result"} {
+	for _, kind := range []string{"failure", "repository", "run", "attempt", "head", "event", "state", "nil_jobs", "duplicate_job", "duplicate_check", "job_head", "job_state", "job_name", "job_time", "future_in_progress_start", "future_completed_start", "future_completion", "stale_result", "future_result"} {
 		t.Run(kind, func(t *testing.T) {
 			f, scope, r := runDiagnosticSetup(t)
 			r.readRun = func(_ context.Context, repo string, id, runID, attempt int64) (reviewprovider.ActionsRunObservation, error) {
@@ -197,6 +197,13 @@ func TestActionsRunDiagnosticRefusesForgedFactsWithoutPartialRows(t *testing.T) 
 					v.Jobs[0].Name = "bad\x1bname"
 				case "job_time":
 					v.Jobs[2].StartedAt = time.Time{}
+				case "future_in_progress_start":
+					v.Jobs[2].StartedAt = v.ObservedAt.Add(5*time.Second + time.Nanosecond)
+				case "future_completed_start":
+					v.Jobs[0].Conclusion = "skipped"
+					v.Jobs[0].StartedAt = v.ObservedAt.Add(5*time.Second + time.Nanosecond)
+				case "future_completion":
+					v.Jobs[0].CompletedAt = v.ObservedAt.Add(5*time.Second + time.Nanosecond)
 				case "stale_result":
 					v.ObservedAt = time.Now().Add(-time.Hour)
 				case "future_result":
@@ -218,7 +225,7 @@ func TestActionsRunDiagnosticByteBoundStableOrderAndCanonicalSkippedTimes(t *tes
 	request := &actionsDiagnosticRequest{started: time.Now().Add(-time.Second), binding: actionsDiagnosticBinding{project: attemptProject, repository: "owner/repo", repositoryID: 801}, runID: 50, attempt: 2, limit: 20}
 	facts.Jobs = nil
 	for i := int64(20); i > 0; i-- {
-		facts.Jobs = append(facts.Jobs, reviewprovider.ActionsJob{ID: i, CheckRunID: i + 100, HeadSHA: facts.Run.HeadSHA, Name: strings.Repeat("<", 255), Status: "completed", Conclusion: "skipped", StartedAt: facts.ObservedAt.Add(time.Minute), CompletedAt: facts.ObservedAt.Add(-time.Minute)})
+		facts.Jobs = append(facts.Jobs, reviewprovider.ActionsJob{ID: i, CheckRunID: i + 100, HeadSHA: facts.Run.HeadSHA, Name: strings.Repeat("<", 255), Status: "completed", Conclusion: "skipped", StartedAt: facts.ObservedAt.Add(5 * time.Second), CompletedAt: facts.ObservedAt.Add(-time.Minute)})
 	}
 	got, err := projectActionsRunDiagnostic(request, facts)
 	raw, _ := json.Marshal(got)

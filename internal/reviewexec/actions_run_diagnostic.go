@@ -94,14 +94,15 @@ func actionsRunJobTimes(status, conclusion string, start, end time.Time) bool {
 }
 func projectActionsRunDiagnostic(request *actionsDiagnosticRequest, facts reviewprovider.ActionsRunObservation) (ActionsRunDiagnostic, error) {
 	b, run := request.binding, facts.Run
-	if run.RepositoryID != b.repositoryID || !strings.EqualFold(run.Repository, b.repository) || run.ID != request.runID || run.RunAttempt != request.attempt || run.ID <= 0 || run.CheckSuiteID <= 0 || run.WorkflowID <= 0 || run.RunNumber <= 0 || !sha.MatchString(run.HeadSHA) || !actionsDiagnosticEvent(run.Event) || !actionsRunState(run.Status, run.Conclusion) || run.CreatedAt.IsZero() || run.UpdatedAt.Before(run.CreatedAt) || run.UpdatedAt.After(facts.ObservedAt.Add(5*time.Second)) || facts.ObservedAt.Before(request.started) || facts.ObservedAt.After(time.Now().Add(5*time.Second)) || facts.ObservedAt.IsZero() || facts.Jobs == nil || len(facts.Jobs) > 800 {
+	latestObservedTime := facts.ObservedAt.Add(5 * time.Second)
+	if run.RepositoryID != b.repositoryID || !strings.EqualFold(run.Repository, b.repository) || run.ID != request.runID || run.RunAttempt != request.attempt || run.ID <= 0 || run.CheckSuiteID <= 0 || run.WorkflowID <= 0 || run.RunNumber <= 0 || !sha.MatchString(run.HeadSHA) || !actionsDiagnosticEvent(run.Event) || !actionsRunState(run.Status, run.Conclusion) || run.CreatedAt.IsZero() || run.UpdatedAt.Before(run.CreatedAt) || run.UpdatedAt.After(latestObservedTime) || facts.ObservedAt.Before(request.started) || facts.ObservedAt.After(time.Now().Add(5*time.Second)) || facts.ObservedAt.IsZero() || facts.Jobs == nil || len(facts.Jobs) > 800 {
 		return ActionsRunDiagnostic{}, actionsDiagnosticUnavailable()
 	}
 	out := ActionsRunDiagnostic{ProjectID: b.project, Repository: b.repository, RepositoryID: b.repositoryID, ObservedAt: actionsRunTime(facts.ObservedAt), Run: ActionsRunDiagnosticRun{run.ID, run.CheckSuiteID, run.WorkflowID, run.RunNumber, run.RunAttempt, run.HeadSHA, run.Event, run.Status, run.Conclusion, actionsRunTime(run.CreatedAt), actionsRunTime(run.UpdatedAt)}, Limit: request.limit, Total: len(facts.Jobs), Capacity: "unknown", Completeness: "non_atomic_attempt_jobs", Jobs: []ActionsRunDiagnosticJob{}}
 	ids, checks := map[int64]bool{}, map[int64]bool{}
 	for _, job := range facts.Jobs {
 		label, validLabel := reviewprovider.NormalizeActionsDiagnosticJobLabel(job.Name)
-		if job.ID <= 0 || job.CheckRunID <= 0 || ids[job.ID] || checks[job.CheckRunID] || job.HeadSHA != run.HeadSHA || !validLabel || !actionsRunState(job.Status, job.Conclusion) || !actionsRunJobTimes(job.Status, job.Conclusion, job.StartedAt, job.CompletedAt) || job.CompletedAt.After(facts.ObservedAt.Add(5*time.Second)) {
+		if job.ID <= 0 || job.CheckRunID <= 0 || ids[job.ID] || checks[job.CheckRunID] || job.HeadSHA != run.HeadSHA || !validLabel || !actionsRunState(job.Status, job.Conclusion) || !actionsRunJobTimes(job.Status, job.Conclusion, job.StartedAt, job.CompletedAt) || job.StartedAt.After(latestObservedTime) || job.CompletedAt.After(latestObservedTime) {
 			return ActionsRunDiagnostic{}, actionsDiagnosticUnavailable()
 		}
 		ids[job.ID], checks[job.CheckRunID] = true, true

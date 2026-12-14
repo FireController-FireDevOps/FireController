@@ -738,6 +738,10 @@ func (m *Monitor) branchCI(ctx context.Context) (finding, error) {
 				v.pending = true
 			} else if latest, err := reader.BranchHead(ctx, w.Repository, branch); err != nil || latest != head || !repositoryMatches() {
 				v.pending = true
+			} else if !confirmGreenBranchStatuses(ctx, reader, w.Repository, head, inv.Statuses) {
+				// A new status can arrive while Actions and source identity are
+				// being checked. Preserve the warning until it is qualified.
+				v.pending = true
 			}
 		}
 		state := branchStateForRepository(states[subject], w.RepositoryID)
@@ -1035,6 +1039,26 @@ func persistBranchSubject(ctx context.Context, tx *sql.Tx, subject string, upser
 			return nil
 		}
 	}
+	// An incomplete read can already deliver the exact observed red set while
+	// retaining an older failure in state. Pruning that older failure must not
+	// repeat the notice. Bind the delivered observation to the current
+	// occurrence and recipient so a real intervening transition may re-open it.
+	contactKey := "instance_health:branch_contact_exact:" + subject
+	transition := observed.redTransitions[subject]
+	if !overflow && transition != "" && (len(prior.Failed) != 0 || prior.Overflow) {
+		cursor, err := branchContactCursor(ctx, tx, subject)
+		if err != nil {
+			return branchContactError{err}
+		}
+		var exact bool
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM metadata WHERE key=? AND value=?)`,
+			contactKey, cursor+" "+worker+" "+transition).Scan(&exact); err != nil {
+			return branchContactError{err}
+		}
+		if cursor != "" && cursor != "0" && exact {
+			return nil
+		}
+	}
 	scope := core.Scope{ProjectID: project, PrincipalID: servicePrincipal}
 	revision, err := advanceBranchContactCursor(ctx, tx, subject)
 	if err != nil {
@@ -1043,6 +1067,12 @@ func persistBranchSubject(ctx context.Context, tx *sql.Tx, subject string, upser
 	id, err := inbox.PublishContactRed(ctx, tx, scope, worker, branch, redHeads[subject], "revision:"+revision, failed, overflow)
 	if err != nil {
 		return branchContactError{err}
+	}
+	if id != "" && transition != "" {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO metadata(key,value) VALUES(?,?)
+ ON CONFLICT(key) DO UPDATE SET value=excluded.value`, contactKey, revision+" "+worker+" "+transition); err != nil {
+			return branchContactError{err}
+		}
 	}
 	if id != "" && issue.NotifiedAt == "" {
 		openings[health] = branchOpening{project, worker}

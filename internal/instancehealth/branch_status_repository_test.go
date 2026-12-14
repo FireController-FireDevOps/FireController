@@ -80,3 +80,57 @@ func TestWatchedBranchStatusContextAndFinalRepositoryBinding(t *testing.T) {
 	p.repositoryID = 0
 	check("resolved", "")
 }
+
+type lateBranchStatusFixture struct {
+	statusRepositoryFixture
+	addOnHeadRead int
+	lateStatus    reviewprovider.CICommitStatus
+}
+
+func (p *lateBranchStatusFixture) BranchHead(ctx context.Context, repo, branch string) (string, error) {
+	head, err := p.branchFixture.BranchHead(ctx, repo, branch)
+	if p.readHeads == p.addOnHeadRead {
+		p.statuses = append(p.statuses, p.lateStatus)
+	}
+	return head, err
+}
+
+func TestWatchedBranchGreenRechecksStatusesAfterFinalHead(t *testing.T) {
+	for _, lateState := range []string{"pending", "failure"} {
+		t.Run(lateState, func(t *testing.T) {
+			f := setup(t)
+			if _, err := f.store.DB().Exec(`INSERT INTO project_watched_branches VALUES(?, '["develop"]',1,'test','2026-01-01T00:00:00Z')`, f.home); err != nil {
+				t.Fatal(err)
+			}
+			p := &lateBranchStatusFixture{
+				statusRepositoryFixture: statusRepositoryFixture{
+					branchFixture: branchFixture{head: strings.Repeat("a", 40), statusOnly: true},
+					statuses:      []reviewprovider.CICommitStatus{{ID: 1, Context: "build", State: "failure"}},
+				},
+				lateStatus: reviewprovider.CICommitStatus{ID: 3, Context: "late check", State: lateState},
+			}
+			m := instancehealth.New(f.store, instancehealth.Config{BranchCI: func(context.Context, string) instancehealth.BranchCIReader { return p }})
+			check := func(want string) {
+				t.Helper()
+				if err := m.Check(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+				for _, issue := range issues(t, f.store) {
+					if issue.Kind == "branch_ci_failed" && issue.State == want {
+						return
+					}
+				}
+				t.Fatalf("branch warning not %s", want)
+			}
+			check("open")
+			p.statuses = []reviewprovider.CICommitStatus{{ID: 2, Context: "build", State: "success"}}
+			p.addOnHeadRead = p.readHeads + 3
+			check("open")
+			if len(p.statuses) != 2 {
+				t.Fatal("fixture did not publish late status during the final head read")
+			}
+			p.statuses[1] = reviewprovider.CICommitStatus{ID: 4, Context: "late check", State: "success"}
+			check("resolved")
+		})
+	}
+}
