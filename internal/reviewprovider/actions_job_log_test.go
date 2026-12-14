@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -130,7 +131,15 @@ func logStorage(t *testing.T, log string, slowHead bool) (*GitHub, func()) {
 			http.Redirect(w, r, server.URL+"/storage/job-logs.txt", http.StatusFound)
 		case "/storage/job-logs.txt":
 			if slowHead && strings.HasPrefix(r.Header.Get("Range"), "bytes=0-") {
-				w.Header().Set("Content-Range", fmt.Sprintf("bytes 0-%d/%d", 999, len(log)))
+				// Declare the full requested head interval, then send only a
+				// prefix. The reader must reach its deadline, not range EOF.
+				through, err := strconv.Atoi(strings.TrimPrefix(r.Header.Get("Range"), "bytes=0-"))
+				if err != nil || through < 1000 || through >= len(log) {
+					t.Errorf("expected a head range larger than the delivered prefix, got %q", r.Header.Get("Range"))
+					http.Error(w, "bad fixture range", http.StatusBadRequest)
+					return
+				}
+				w.Header().Set("Content-Range", fmt.Sprintf("bytes 0-%d/%d", through, len(log)))
 				w.WriteHeader(http.StatusPartialContent)
 				_, _ = w.Write([]byte(log[:1000]))
 				w.(http.Flusher).Flush()
@@ -177,7 +186,11 @@ func TestReadActionsJobLogReturnsTheEndAndAResumeOffsetWhenTheStartIsSlow(t *tes
 	log := strings.Repeat("2026-12-07T23:40:00Z early line\n", 100000) + "##[error]Process completed with exit code 1.\n"
 	g, stop := logStorage(t, log, true)
 	defer stop()
+	started := time.Now()
 	got, err := g.ReadActionsJobLog(t.Context(), "owner/repo", 20, 77, -1, -1)
+	if elapsed := time.Since(started); elapsed < jobLogReadLimit {
+		t.Fatalf("head read returned before the overall deadline: %s", elapsed)
+	}
 	if err != nil || got.Failures != 1 || len(got.Excerpts) != 1 || got.ResumeOffset != int64(strings.LastIndexByte(log[:1000], '\n')+1) || got.TotalBytes != int64(len(log)) {
 		t.Fatal(got.Failures, len(got.Excerpts), got.ResumeOffset, got.TotalBytes, err)
 	}
@@ -623,5 +636,38 @@ func TestReadActionsJobLogKeepsUnterminatedLongFinalLineAtVerifiedEOF(t *testing
 	if err != nil || got.ResumeOffset != -1 || got.ScannedBytes != int64(len(log)) ||
 		got.Failures != 1 || !slices.Equal(got.Tail, want.Tail) {
 		t.Fatalf("resume=%d scanned=%d failures=%d tail=%d err=%v", got.ResumeOffset, got.ScannedBytes, got.Failures, len(got.Tail), err)
+	}
+}
+
+func TestReadActionsJobLogDoesNotAdvertiseAnUnrangedCursorBeyondStreamCap(t *testing.T) {
+	const prefix = "first complete line\n"
+	const count = jobLogStreamLimit + 64
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Length", fmt.Sprint(count))
+		w.WriteHeader(http.StatusOK)
+		w.(http.Flusher).Flush()
+		if strings.HasPrefix(r.Header.Get("Range"), "bytes=-") {
+			return // The first request only supplies the total size.
+		}
+		_, _ = fmt.Fprint(w, prefix)
+		_, _ = io.CopyN(w, jobLogPadding{}, count-int64(len(prefix)))
+	}))
+	defer server.Close()
+	location := mustURL(t, server.URL)
+	for _, read := range []struct {
+		name string
+		run  func() (ActionsJobLog, error)
+	}{
+		{"initial excerpt", func() (ActionsJobLog, error) { return readJobLogExcerpt(t.Context(), location) }},
+		{"head fallback", func() (ActionsJobLog, error) { return readJobLogExcerptFrom(t.Context(), location, 0) }},
+		{"page", func() (ActionsJobLog, error) { return readJobLogPage(t.Context(), location, 0) }},
+	} {
+		t.Run(read.name, func(t *testing.T) {
+			got, err := read.run()
+			if err != nil || !got.Truncated || got.TotalLines != 1 || got.ScannedBytes != int64(len(prefix)) ||
+				got.ResumeOffset != -1 || got.NextOffset != -1 {
+				t.Fatalf("partial result incorrectly continued: %+v err=%v", got, err)
+			}
+		})
 	}
 }

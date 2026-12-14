@@ -57,10 +57,11 @@ type ActionsJobLog struct {
 	MoreMarks  []int64 // first-failure offsets of windows left out between the earliest and latest
 	Tail       []ActionsJobLogLine
 	Page       []ActionsJobLogLine
-	NextOffset int64 // -1 when the page reached the end
+	NextOffset int64 // -1 at EOF or when Truncated and no continuation is available
 	// An excerpt read scans the end of the log first, then as much of the start
 	// as time allows. ResumeOffset is the first unscanned byte (-1 when every
-	// byte was scanned); page from it to read the rest.
+	// byte was scanned, or when Truncated and storage does not support continuing
+	// beyond the bound); page from it to read the rest.
 	ResumeOffset int64
 	ScannedBytes int64
 	excerptMarks []int64
@@ -473,7 +474,11 @@ func readJobLogPage(ctx context.Context, location *url.URL, offset int64) (Actio
 		if end <= offset {
 			return ActionsJobLog{}, providerError("provider_response_too_large", "A complete log line did not fit in the bounded page read.", response.StatusCode, 0, false)
 		}
-		out.NextOffset = end
+		// An unranged response consumed this same prefix on every request;
+		// the cap is absolute and cannot be resumed from this byte.
+		if ranged || !out.Truncated {
+			out.NextOffset = end
+		}
 	}
 	if total >= 0 {
 		out.TotalBytes = total
@@ -528,7 +533,8 @@ func readJobLogExcerpt(ctx context.Context, location *url.URL) (ActionsJobLog, e
 		if out.Truncated && out.TotalLines == 0 {
 			return ActionsJobLog{}, providerError("provider_response_too_large", "A complete log line did not fit in the bounded excerpt read.", response.StatusCode, 0, false)
 		}
-		if err != nil || out.Truncated || tailEnd < total {
+		if (err != nil || out.Truncated || tailEnd < total) &&
+			(response.StatusCode != http.StatusOK || !out.Truncated) {
 			out.ResumeOffset = tailEnd
 		}
 		return out, nil
@@ -622,7 +628,9 @@ func readJobLogExcerptFrom(ctx context.Context, location *url.URL, from int64) (
 		if end <= from {
 			return ActionsJobLog{}, providerError("provider_response_too_large", "A complete log line did not fit in the bounded excerpt read.", response.StatusCode, 0, false)
 		}
-		out.ResumeOffset = end
+		if response.StatusCode != http.StatusOK || !out.Truncated {
+			out.ResumeOffset = end
+		}
 	}
 	return out, nil
 }
