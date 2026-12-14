@@ -6,8 +6,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"sync"
@@ -15,7 +17,9 @@ import (
 
 	"github.com/FireController-FireDevOps/FireController/internal/core"
 	"github.com/FireController-FireDevOps/FireController/internal/inbox"
+	"github.com/FireController-FireDevOps/FireController/internal/jobs"
 	"github.com/FireController-FireDevOps/FireController/internal/reviewexec"
+	"github.com/FireController-FireDevOps/FireController/internal/server"
 )
 
 type pauseValue struct {
@@ -322,5 +326,55 @@ func TestWorkerPauseRacesAtomicRollbackAndRevisionBounds(t *testing.T) {
 	progressOK(t, replay, 200)
 	if replay.Body.String() != original.Body.String() || !reflect.DeepEqual(before, pauseCounts(t, a)) {
 		t.Fatal("overflow/replay altered durable state")
+	}
+}
+
+func TestWorkerPauseRestartPreservesSelectionAndReplay(t *testing.T) {
+	a, p, token, w, _, j1, _ := primaryFixture(t)
+	path := pausePath(p, w)
+	progressOK(t, a.call("PUT", primaryPath(p, w), token, "retained-focus", primaryRequest(0, j1)), 200)
+	stable := primaryCounts(t, a)
+	focus := a.call("GET", primaryPath(p, w), token, "", nil).Body.String()
+	var dbfile string
+	if err := a.store.DB().QueryRow(`SELECT file FROM pragma_database_list WHERE name='main'`).Scan(&dbfile); err != nil {
+		t.Fatal(err)
+	}
+	reopen := func() {
+		if err := a.store.Close(); err != nil {
+			t.Fatal(err)
+		}
+		s, err := core.Open(t.Context(), filepath.Dir(dbfile))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { s.Close() })
+		if err = jobs.EnsureSchema(t.Context(), s); err != nil {
+			t.Fatal(err)
+		}
+		a.store = s
+		a.mux = http.NewServeMux()
+		a.mux.Handle("/", server.New(s))
+		jobs.Register(a.mux, s)
+	}
+	reopen()
+	if !reflect.DeepEqual(stable, primaryCounts(t, a)) || a.call("GET", primaryPath(p, w), token, "", nil).Body.String() != focus {
+		t.Fatal("startup changed existing focus/jobs/receipt/event")
+	}
+	if value := pauseRead(t, a, path, token); value != (pauseValue{WorkerID: w}) {
+		t.Fatal("startup synthesized pause", value)
+	}
+	original := a.call("PUT", path, token, "restart-pause", pauseRequest(0, true, "Retained pause"))
+	progressOK(t, original, 200)
+	expected := pauseRead(t, a, path, token)
+	history := a.call("GET", path+"/history", token, "", nil).Body.String()
+	before := pauseCounts(t, a)
+	reopen()
+	if pauseRead(t, a, path, token) != expected || a.call("GET", path+"/history", token, "", nil).Body.String() != history {
+		t.Fatal("restart changed pause")
+	}
+	replay := a.call("PUT", path, token, "restart-pause", pauseRequest(0, true, "Retained pause"))
+	progressOK(t, replay, 200)
+	if replay.Body.String() != original.Body.String() || !reflect.DeepEqual(before, pauseCounts(t, a)) {
+		t.Fatal("restart replay changed effects")
 	}
 }

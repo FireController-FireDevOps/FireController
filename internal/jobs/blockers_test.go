@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 
@@ -134,4 +135,67 @@ func createBlockedTestJob(t *testing.T, a *testAPI, base, title, worker string) 
 type testResponse struct {
 	code int
 	body string
+}
+
+func TestTypedBlockerFanoutReleasesOnlyReadyDependents(t *testing.T) {
+	a := setupAPI(t)
+	project := a.createProject("ordinary-fanout", "example/ordinary-fanout")
+	worker := a.createWorker(project, "Assignee")
+	base := "/api/v1/projects/" + project + "/jobs"
+	shared := createBlockedTestJob(t, a, base, "shared", "")
+	other := createBlockedTestJob(t, a, base, "other", "")
+	first := createBlockedTestJob(t, a, base, "first", worker)
+	second := createBlockedTestJob(t, a, base, "second", worker)
+	waiting := createBlockedTestJob(t, a, base, "waiting", worker)
+	add := func(job, prerequisite string, revision int64) {
+		t.Helper()
+		progressOK(t, a.call("PATCH", base+"/"+job, a.admin, "wait-"+job+"-"+prerequisite, map[string]any{
+			"expected_revision": revision, "add_blocker": jobblocker.Input{Kind: jobblocker.Job, JobID: prerequisite},
+		}), 200)
+	}
+	for _, job := range []string{first, second, waiting} {
+		add(job, shared, 1)
+	}
+	add(waiting, other, 2)
+	request := map[string]any{"expected_revision": 1, "status": "completed"}
+	progressOK(t, a.call("PATCH", base+"/"+shared, a.admin, "complete-shared", request), 200)
+	progressOK(t, a.call("PATCH", base+"/"+shared, a.admin, "complete-shared", request), 200)
+	for _, job := range []string{first, second, waiting} {
+		var current client.Job
+		response := a.call("GET", base+"/"+job, a.admin, "", nil)
+		progressOK(t, response, 200)
+		decodeResponse(t, response, &current)
+		wantStatus, wantRevision, wantBlockers := "active", int64(3), 0
+		if job == waiting {
+			wantStatus, wantRevision, wantBlockers = "blocked", 4, 1
+		}
+		if current.Status != wantStatus || current.Revision != wantRevision || len(current.Blockers) != wantBlockers {
+			t.Fatalf("unexpected release for %s: %+v", job, current)
+		}
+	}
+	rows, err := a.store.DB().Query(`SELECT resource_id FROM events WHERE project_id=? AND event_type='job.ready' AND revision=3 AND resource_id IN (?, ?) ORDER BY sequence`, project, first, second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var got []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		got = append(got, id)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{first, second}
+	slices.Sort(want)
+	if !slices.Equal(got, want) {
+		t.Fatalf("ready event ordering or deduplication: got %v want %v", got, want)
+	}
+	var waitingReady int
+	if err := a.store.DB().QueryRow(`SELECT count(*) FROM events WHERE project_id=? AND event_type='job.ready' AND resource_id=? AND revision>1`, project, waiting).Scan(&waitingReady); err != nil || waitingReady != 0 {
+		t.Fatalf("still-blocked job emitted a ready event: %d %v", waitingReady, err)
+	}
 }
