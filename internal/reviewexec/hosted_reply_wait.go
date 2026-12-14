@@ -102,7 +102,7 @@ func (e *Engine) adoptHostedReplyWaits(ctx context.Context, tx *sql.Tx, now time
 		}
 		found = append(found, c)
 	}
-	if err := rows.Close(); err != nil {
+	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
 		return err
 	}
 	for _, c := range found {
@@ -178,7 +178,7 @@ func (e *Engine) DueHostedReplyChecks(ctx context.Context, capabilityID string) 
 			w.next = replyWaitTime(next)
 			all = append(all, w)
 		}
-		if err := rows.Close(); err != nil {
+		if err := errors.Join(rows.Err(), rows.Close()); err != nil {
 			return err
 		}
 		for _, w := range all {

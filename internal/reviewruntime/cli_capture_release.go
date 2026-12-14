@@ -63,6 +63,12 @@ func pruneCLIDirectory(ctx context.Context, store *core.Store, root string, reco
 			return removed, err
 		}
 		entries, readErr := f.ReadDir(cliReleaseBatch)
+		if readErr != nil && !errors.Is(readErr, io.EOF) {
+			return removed, captureError("capture_unavailable")
+		}
+		if len(entries) == 0 {
+			break
+		}
 		var ids []string
 		for _, e := range entries {
 			if cliCaptureName.MatchString(e.Name()) && e.Type().IsRegular() {
@@ -84,11 +90,8 @@ func pruneCLIDirectory(ctx context.Context, store *core.Store, root string, reco
 			}
 			removed++
 		}
-		if errors.Is(readErr, io.EOF) || len(entries) == 0 {
+		if errors.Is(readErr, io.EOF) {
 			break
-		}
-		if readErr != nil {
-			return removed, captureError("capture_unavailable")
 		}
 	}
 	if removed > 0 {

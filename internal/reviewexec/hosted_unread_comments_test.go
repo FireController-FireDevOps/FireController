@@ -12,16 +12,18 @@ func TestReadUnreadHostedShowsTheRawReview(t *testing.T) {
 	f.configure(t, attemptProject, "test-capability", 0, false)
 	first := f.start(t, attemptProject, f.enqueue(t, attemptProject, "hosted-unread-read", "hosted", 2, 1))
 	scope := f.scope(t, attemptProject, f.admin, false)
-	if _, err := f.e.ReadUnreadHosted(t.Context(), scope, first.ID); err == nil {
-		t.Fatal("an active review was shown as unread")
-	}
-	admissionSQL(t, f, `UPDATE review_execution_attempts SET state='failed' WHERE id=?`, first.ID)
-	admissionSQL(t, f, `UPDATE review_operations SET state='failed', reason=? WHERE id=?`, HostedFinishedIncompleteReason, first.OperationID)
 	var asked string
 	f.e.hostedUnreadReader = func(_ context.Context, _ *Engine, project, attempt string) ([]HostedUnreadComment, error) {
 		asked = attempt
 		return []HostedUnreadComment{{Kind: "inline", CommentID: 5, Path: "a.go", Line: 3, Body: "raw"}}, nil
 	}
+	_, err := f.e.ReadUnreadHosted(t.Context(), scope, first.ID)
+	attemptCode(t, err, "hosted_unread_unavailable")
+	if asked != "" {
+		t.Fatal("the unread reader was called for an unfinished review")
+	}
+	admissionSQL(t, f, `UPDATE review_execution_attempts SET state='failed' WHERE id=?`, first.ID)
+	admissionSQL(t, f, `UPDATE review_operations SET state='failed', reason=? WHERE id=?`, HostedFinishedIncompleteReason, first.OperationID)
 	got, err := f.e.ReadUnreadHosted(t.Context(), scope, first.ID)
 	if err != nil {
 		t.Fatal(err)
