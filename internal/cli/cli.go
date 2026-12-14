@@ -247,7 +247,7 @@ func RunContext(ctx context.Context, args []string, env map[string]string, stdou
 	}
 	timeout := serviceTimeout
 	if call.history != nil && (call.subcommand == "collect" || call.subcommand == "collection") {
-		timeout = time.Duration(call.history.waitSeconds+5) * time.Second
+		timeout = client.HistoryCollectionBudget(call.history.waitSeconds) + 2*serviceTimeout
 	}
 	// Quiet inbox and CI waits keep their full selected budget after bounded
 	// instance verification, matching the MCP adapters for these operations.
