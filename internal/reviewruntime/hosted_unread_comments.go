@@ -42,6 +42,11 @@ func HostedUnreadReader(captures *HostedCaptureStore) reviewexec.HostedUnreadRea
 // bodies, and inline root comments with their file and line.
 func HostedUnreadComments(record HostedCaptureRecord) []reviewexec.HostedUnreadComment {
 	provider, since := record.ProviderActor, record.EarliestPosting
+	trigger, err := reviewprovider.RecoverHostedTrigger(record.Snapshot.IssueComments, record.Snapshot.Complete, record.Intent, record.PostingActor, record.EarliestPosting, record.Snapshot.ObservedAt)
+	if err == nil && trigger.State == "adopted" {
+		since = trigger.CreatedAt
+	}
+	head := record.Intent.HeadSHA
 	mine := func(a reviewprovider.Author) bool { return a.ID == provider.ID && a.Kind == provider.Kind }
 	stamp := func(t time.Time) string {
 		if t.IsZero() {
@@ -66,18 +71,18 @@ func HostedUnreadComments(record HostedCaptureRecord) []reviewexec.HostedUnreadC
 		}
 	}
 	for _, r := range snapshot.Reviews {
-		if mine(r.Author) && !r.SubmittedAt.Before(since) && r.Body != "" {
+		if mine(r.Author) && r.HeadSHA == head && !r.SubmittedAt.Before(since) && r.Body != "" {
 			add(reviewexec.HostedUnreadComment{Kind: "review", CommentID: r.ID, ReviewID: r.ID}, r.SubmittedAt, r.Body)
 		}
 	}
 	for _, c := range snapshot.ReviewComments {
-		if !mine(c.Author) || c.InReplyToID != 0 || c.CreatedAt.Before(since) {
+		if !mine(c.Author) || c.OriginalHeadSHA != head || c.InReplyToID != 0 || c.CreatedAt.Before(since) {
 			continue
 		}
 		item := reviewexec.HostedUnreadComment{Kind: "inline", CommentID: c.ID, ReviewID: c.ReviewID, Path: c.Path, UpdatedAt: stamp(c.UpdatedAt)}
 		// Unread comments are returned against the operation's original head.
 		start, line := c.OriginalStartLine, c.OriginalLine
-		if start == nil && line == nil {
+		if start == nil && line == nil && c.HeadSHA == head {
 			start, line = c.StartLine, c.Line
 		}
 		if line != nil {

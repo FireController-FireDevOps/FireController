@@ -93,6 +93,13 @@ func hostedChatLimit(body string, createdAt time.Time) (ok bool, login string, d
 	return true, login, max(delay, hostedChatLimitMinimum)
 }
 
+// hostedChatLimitNamesAccount detects an account mention in the opening reply
+// paragraph independently of the wording used to recognize an attributed limit.
+func hostedChatLimitNamesAccount(body string) bool {
+	opening, _, _ := strings.Cut(strings.TrimSpace(strings.TrimPrefix(body, hostedChatLimitHeading)), "\n\n")
+	return strings.Contains(opening, "@")
+}
+
 func hostedChatLimitWaitDuration(text string) (time.Duration, bool) {
 	matches := hostedChatLimitWaitPart.FindAllStringSubmatch(text, -1)
 	if len(matches) == 0 || strings.TrimSpace(hostedChatLimitWaitSep.ReplaceAllString(hostedChatLimitWaitPart.ReplaceAllString(text, ""), "")) != "" {
@@ -289,7 +296,7 @@ func ResolveHostedAllowance(snapshot HostedAllowanceSnapshot, intent HostedTrigg
 		// normalize whitespace or strip arbitrary, repeated or embedded comments.
 		reply := hostedAllowanceStatement(strings.TrimPrefix(comment.Body, hostedAllowanceGeneratedEnvelope))
 		if chat, login, wait := hostedChatLimit(comment.Body, comment.CreatedAt); chat {
-			if login != "" && login != postingAuthor.Login {
+			if login != postingAuthor.Login && (login != "" || hostedChatLimitNamesAccount(comment.Body)) {
 				unsupported = true
 				continue
 			}

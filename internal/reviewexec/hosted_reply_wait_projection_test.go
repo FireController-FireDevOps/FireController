@@ -120,6 +120,7 @@ func TestHostedReplyWaitPositiveDeadline(t *testing.T) {
 		offset time.Duration
 		want   string
 	}{
+		{"ordinary timely reply", -30 * time.Second, "waiting"},
 		{"last instant", 0, "waiting"},
 		{"overdue", time.Nanosecond, "expired"},
 	} {
@@ -141,9 +142,13 @@ func TestHostedReplyWaitPositiveDeadline(t *testing.T) {
 				t.Fatal(err)
 			}
 			stamp := end.Format(time.RFC3339Nano)
+			due := stamp
+			if tc.offset < 0 {
+				due = now.Format(time.RFC3339Nano)
+			}
 			if _, err := f.store.DB().ExecContext(t.Context(), `INSERT INTO review_hosted_reply_waits
 				(operation_id,project_id,attempt_id,pull_number,head_sha,capability_fingerprint,generation,state,checks,next_check_at,deadline_at,updated_at)
-				SELECT id,project_id,attempt_id,pull_number,head_sha,capability_fingerprint,0,'waiting',0,?,?,? FROM review_operations WHERE id=?`, stamp, stamp, stamp, o.ID); err != nil {
+				SELECT id,project_id,attempt_id,pull_number,head_sha,capability_fingerprint,0,'waiting',0,?,?,? FROM review_operations WHERE id=?`, due, stamp, due, o.ID); err != nil {
 				t.Fatal(err)
 			}
 			wait, err := e.RecordHostedReplyCheck(t.Context(), HostedReplyCheck{OperationID: o.ID, ProjectID: attemptProject, PullNumber: 2, HeadSHA: strings.Repeat("a", 40)},
@@ -153,6 +158,20 @@ func TestHostedReplyWaitPositiveDeadline(t *testing.T) {
 			}
 			if tc.offset == 0 && (wait.Checks != 1 || wait.NextCheckAt != end.Add(time.Minute).Format(time.RFC3339Nano)) {
 				t.Fatalf("timely positive reply should persist its cooldown: %+v", wait)
+			}
+			if tc.offset < 0 {
+				// Check committed cooldown data without pinning any new
+				// expectations to processing at or after the reply deadline.
+				var nextCheck, storedDeadline string
+				if err := f.store.DB().QueryRowContext(t.Context(),
+					`SELECT next_check_at,deadline_at FROM review_hosted_reply_waits WHERE operation_id=? AND project_id=?`,
+					o.ID, attemptProject).Scan(&nextCheck, &storedDeadline); err != nil {
+					t.Fatal(err)
+				}
+				if nextCheck != end.Add(time.Minute).Format(time.RFC3339Nano) ||
+					storedDeadline != end.Add(2*time.Minute).Format(time.RFC3339Nano) {
+					t.Fatalf("committed cooldown: next=%s deadline=%s", nextCheck, storedDeadline)
+				}
 			}
 			if tc.offset > 0 && (wait.Outcome != "reply_deadline_passed" || wait.DeadlineAt != stamp) {
 				t.Fatalf("overdue reply must not extend the deadline: %+v", wait)
