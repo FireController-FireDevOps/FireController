@@ -290,6 +290,40 @@ func validateInstalledV7LateHostedCredit(ctx context.Context, q EvidenceQuery, c
 	return reviews.ValidateLateHostedRound(ctx, q, c.ProjectID, members[0], c.PullNumber, head, nonDry, through)
 }
 
+// Protect installed credits from a subsequent clock correction. The chosen
+// replacement must have issued strictly before its credit, so recording new
+// issuance at the retained boundary (or later) cannot displace the replacement.
+func installedLateHostedIssuanceStamp(ctx context.Context, q EvidenceQuery, operation, at string) (string, error) {
+	recorded, ok := attemptRecordedTime(at)
+	if !ok {
+		return "", attemptTimingError()
+	}
+	rows, err := q.QueryContext(ctx, `SELECT c.completed_at FROM review_round_operation_bindings b
+	 JOIN review_round_external_credits c USING(project_id,pull_number,channel,epoch)
+	 JOIN review_round_operation_bindings original ON original.operation_id=c.batch_id
+	  AND (original.project_id,original.pull_number,original.channel,original.epoch,original.grant_revision)
+	    =(b.project_id,b.pull_number,b.channel,b.epoch,b.grant_revision)
+	 WHERE b.operation_id=? AND b.channel='hosted' AND c.batch_id GLOB 'review_operation_*'`, operation)
+	if err != nil {
+		return "", err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var cutoff string
+		if err := rows.Scan(&cutoff); err != nil {
+			return "", err
+		}
+		boundary, ok := attemptRecordedTime(cutoff)
+		if !ok {
+			return "", roundUnavailable()
+		}
+		if boundary.After(recorded) {
+			recorded, at = boundary, cutoff
+		}
+	}
+	return at, rows.Err()
+}
+
 // A replacement is the first issued action in the same round grant after
 // local abandonment and before the old publication is recorded. A later
 // request, or a request after a new grant, is separate work.

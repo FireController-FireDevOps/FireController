@@ -1869,7 +1869,7 @@ type triggerInventoryReader struct {
 }
 
 func (db *triggerInventoryReader) QueryContext(ctx context.Context, sql string, args ...any) (*sql.Rows, error) {
-	if strings.Contains(sql, "FROM sqlite_schema WHERE type='trigger' LIMIT ") {
+	if strings.Contains(sql, "FROM sqlite_schema WHERE type='trigger'") {
 		db.called = true
 		db.cancel()
 		return nil, ctx.Err()

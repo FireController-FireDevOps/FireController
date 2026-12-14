@@ -95,9 +95,19 @@ func (s *Store) Close() error {
 // CheckPrivateDataDirectory verifies an existing directory without creating or
 // changing it. Startup uses this before opening an installed database for migration.
 func CheckPrivateDataDirectory(dataDir string) error {
+	if err := checkDataDirectoryPath(dataDir); err != nil {
+		return err
+	}
 	info, err := os.Lstat(dataDir)
 	if err != nil || !info.IsDir() || (runtime.GOOS != "windows" && info.Mode().Perm()&0077 != 0) {
 		return Fail("configuration_invalid", "Use a private directory with access restricted to its owner.", 500)
+	}
+	return nil
+}
+
+func checkDataDirectoryPath(dataDir string) error {
+	if strings.TrimSpace(dataDir) == "" {
+		return Fail("configuration_invalid", "A private data directory is required.", 500)
 	}
 	return nil
 }
@@ -115,8 +125,8 @@ func Open(ctx context.Context, dataDir string, options ...OpenOption) (*Store, e
 			return nil, err
 		}
 	}
-	if strings.TrimSpace(dataDir) == "" {
-		return nil, Fail("configuration_invalid", "A private data directory is required.", 500)
+	if err := checkDataDirectoryPath(dataDir); err != nil {
+		return nil, err
 	}
 	if err := os.MkdirAll(dataDir, 0700); err != nil {
 		return nil, Fail("storage_unavailable", "The private data directory could not be created.", 500)
@@ -417,6 +427,28 @@ func commitBaseSchema(ctx context.Context, conn *sql.Conn) error {
 		return storageError(err)
 	}
 	return nil
+}
+
+// CommitSchemaTransaction checks the caller's budget at SQLite's commit
+// decision. tx must belong to the pinned conn and neither may be used
+// concurrently. A veto confirms rollback; other failures do not. A commit
+// SQLite already authorized is not turned into a late cancellation.
+func CommitSchemaTransaction(ctx context.Context, conn *sql.Conn, tx *sql.Tx) (rolledBack bool, err error) {
+	if err := mutationDeadlineError(ctx, time.Now()); err != nil {
+		return false, err
+	}
+	guard := mutationCommitGuard{ctx: ctx}
+	if err := setMutationCommitHook(conn, guard.authorize); err != nil {
+		return false, err
+	}
+	defer setMutationCommitHook(conn, nil)
+	if err := tx.Commit(); err != nil {
+		if guard.veto != nil {
+			return true, guard.veto
+		}
+		return false, err
+	}
+	return false, nil
 }
 
 func bootstrapToken(dir string) (string, error) {

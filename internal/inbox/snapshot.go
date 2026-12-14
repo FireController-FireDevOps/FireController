@@ -290,20 +290,15 @@ const forwardedInboxMessages = `WITH forwarded AS MATERIALIZED (
  SELECT DISTINCT project_id,resource_id FROM events
  WHERE event_type='message.sent' AND revision>1 AND sequence<=?2)`
 
-// Verify the recipient and receipt chain of each inherited retirement delivery,
-// including current handling after the last inherited forward.
-func validateInstalledV7ForwardedDeliveries(ctx context.Context, q queryer, through int64) (int64, error) {
-	var installed bool
-	if err := q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM metadata WHERE key=? AND length(value)=64)`, installedV7AssignmentGaps).Scan(&installed); err != nil || !installed {
-		return 0, err
-	}
-	var bad bool
-	err := q.QueryRowContext(ctx, forwardedInboxMessages+`, deliveries AS MATERIALIZED (
+// Start with one events pass and probe the materialized forward keys. Reversing
+// this join can scan the project's entire event history once per forwarded message.
+// No persistent schema change is needed for this migration check.
+const installedV7ForwardedDeliverySQL = forwardedInboxMessages + `, deliveries AS MATERIALIZED (
  SELECT e.*,json_extract(e.payload_json,'$.recipient_worker_id') AS recipient,
   lag(json_extract(e.payload_json,'$.recipient_worker_id')) OVER stream AS prior_recipient,
   lag(e.revision) OVER stream AS prior_revision, lag(e.event_type) OVER stream AS prior_type,
   lead(e.sequence) OVER stream AS next_sequence
- FROM forwarded f JOIN events e ON (e.project_id,e.resource_id)=(f.project_id,f.resource_id)
+ FROM events e CROSS JOIN forwarded f ON (e.project_id,e.resource_id)=(f.project_id,f.resource_id)
  WHERE e.event_type IN ('message.sent','message.seen','message.acknowledged')
  AND (e.sequence>?2 OR json_extract(e.payload_json,'$.recipient_worker_id') IS NOT NULL OR (e.event_type='message.sent' AND e.revision>1))
  WINDOW stream AS (PARTITION BY e.project_id,e.resource_id ORDER BY e.sequence)
@@ -312,6 +307,7 @@ func validateInstalledV7ForwardedDeliveries(ctx context.Context, q queryer, thro
  LEFT JOIN inbox_recipient_state r ON (r.project_id,r.message_id,r.worker_id)=(m.project_id,m.id,m.recipient_worker_id)
  WHERE m.id IS NULL OR r.message_id IS NULL OR typeof(e.revision)<>'integer' OR e.revision<1
  OR (e.prior_revision IS NOT NULL AND e.revision<>e.prior_revision+1)
+ OR (e.prior_revision IS NULL AND e.event_type<>'message.sent' AND e.revision<2)
  OR json_type(e.payload_json,'$.recipient_worker_id') IS NOT 'text'
  OR NOT EXISTS(SELECT 1 FROM workers w WHERE (w.project_id,w.id)=(e.project_id,e.recipient))
  OR json_extract(e.payload_json,'$.conversation_id') IS NOT m.conversation_id
@@ -332,7 +328,17 @@ func validateInstalledV7ForwardedDeliveries(ctx context.Context, q queryer, thro
    OR (json_extract(e.payload_json,'$.forwarded_by_worker_id')<>'' AND NOT EXISTS(SELECT 1 FROM workers w
        WHERE (w.project_id,w.id)=(e.project_id,json_extract(e.payload_json,'$.forwarded_by_worker_id'))))))
  OR (e.next_sequence IS NULL AND (e.recipient IS NOT m.recipient_worker_id OR r.revision IS NOT e.revision
-   OR r.seen IS NOT (e.event_type<>'message.sent') OR r.acknowledged IS NOT (e.event_type='message.acknowledged'))))`, nil, through).Scan(&bad)
+   OR r.seen IS NOT (e.event_type<>'message.sent') OR r.acknowledged IS NOT (e.event_type='message.acknowledged'))))`
+
+// Verify the recipient and receipt chain of each inherited retirement delivery,
+// including current handling after the last inherited forward.
+func validateInstalledV7ForwardedDeliveries(ctx context.Context, q queryer, through int64) (int64, error) {
+	var installed bool
+	if err := q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM metadata WHERE key=? AND length(value)=64)`, installedV7AssignmentGaps).Scan(&installed); err != nil || !installed {
+		return 0, err
+	}
+	var bad bool
+	err := q.QueryRowContext(ctx, installedV7ForwardedDeliverySQL, nil, through).Scan(&bad)
 	if err == nil && bad {
 		err = strictjson.ErrSyntax
 	}
