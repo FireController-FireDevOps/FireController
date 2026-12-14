@@ -343,7 +343,7 @@ func verdictOf(inv reviewprovider.CIResultInventory, workflows map[int64]reviewp
 			}
 			v.failed = append(v.failed, name)
 			v.ids = append(v.ids, id)
-			v.facts = append(v.facts, branchFailureFact{ID: id, Label: name})
+			v.facts = append(v.facts, branchFailureFact{ID: id, Label: name, CheckID: key.checkID})
 		}
 	}
 	sort.Strings(v.failed)
@@ -373,11 +373,13 @@ type branchState struct {
 	Failed       []string            `json:"failed,omitempty"`
 	FailedIDs    []string            `json:"failed_ids,omitempty"`
 	FailureFacts []branchFailureFact `json:"failure_facts,omitempty"`
+	Overflow     bool                `json:"overflow,omitempty"`
 }
 
 type branchFailureFact struct {
-	ID    string `json:"id"`
-	Label string `json:"label"`
+	ID      string `json:"id"`
+	Label   string `json:"label"`
+	CheckID int64  `json:"check_id,omitempty"`
 }
 
 // Cap retained notice state across arbitrarily many partial observations.
@@ -395,12 +397,53 @@ func branchStateForRepository(state branchState, repositoryID int64) branchState
 	return state
 }
 
+// preserveBranchCheckIDs keeps the stored logical ID for the exact same check
+// observation when a same-name peer appears or disappears between polls. Keep
+// distinguishing different failing matrix jobs when their name is ambiguous.
+func preserveBranchCheckIDs(state branchState, v branchVerdict) branchVerdict {
+	known := make(map[int64]string)
+	for _, fact := range state.FailureFacts {
+		if fact.CheckID > 0 {
+			known[fact.CheckID] = fact.ID
+		}
+	}
+	if len(known) == 0 {
+		return v
+	}
+	facts := slices.Clone(v.facts)
+	changed := false
+	for i, fact := range facts {
+		before := known[fact.CheckID]
+		if before == "" || before == fact.ID {
+			continue
+		}
+		prefix := fmt.Sprintf("ambiguous-check:%d:", fact.CheckID)
+		if strings.TrimPrefix(before, prefix) == strings.TrimPrefix(fact.ID, prefix) {
+			facts[i].ID = before
+			changed = true
+		}
+	}
+	if changed {
+		v.facts = facts
+		v.ids = make([]string, 0, len(facts))
+		for _, fact := range facts {
+			v.ids = append(v.ids, fact.ID)
+		}
+		sort.Strings(v.ids)
+	}
+	return v
+}
+
 // An incomplete read may add exact red facts, but never removes existing
 // ones. Legacy rows retain their independently ordered ID and label arrays;
 // only a fully qualified verdict replaces that opaque cohort with exact pairs.
 func withBranchFailureVerdict(state branchState, v branchVerdict) branchState {
+	v = preserveBranchCheckIDs(state, v)
 	next := state
 	if !v.pending || len(state.Failed) == 0 {
+		if !v.pending {
+			next.Overflow = false
+		}
 		next.Failed, next.FailedIDs = v.failed, v.ids
 		next.FailureFacts = slices.Clone(v.facts)
 	} else {
@@ -446,11 +489,13 @@ func withBranchFailureVerdict(state branchState, v branchVerdict) branchState {
 		sort.Strings(next.FailedIDs)
 	}
 	if len(next.Failed) > maxBranchFailureFacts {
+		state.Overflow = true
 		return state
 	}
 	slices.SortFunc(next.FailureFacts, func(a, b branchFailureFact) int { return strings.Compare(a.ID, b.ID) })
 	raw, err := json.Marshal(next)
-	if err != nil || len(raw) > maxBranchFailureStateBytes {
+	if err != nil || len(raw) > maxBranchFailureStateBytes-len(`,"overflow":true`) {
+		state.Overflow = true
 		return state
 	}
 	return next
@@ -475,6 +520,7 @@ func (m *Monitor) branchCI(ctx context.Context) finding {
 	var watches []core.ProjectBranchWatch
 	states, stored := map[string]branchState{}, map[string]string{}
 	redHeads := map[string]string{}
+	redFailures := map[string][]string{}
 	if err := func() error {
 		readCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 		defer cancel()
@@ -564,13 +610,14 @@ func (m *Monitor) branchCI(ctx context.Context) finding {
 		inv, complete := qualifyBranchReruns(ctx, reader, inv, workflows)
 		v := verdictOf(inv, workflows)
 		v.pending = v.pending || !complete || hasUnattributedBranchPush(runs)
-		if len(v.failed) == 0 && !v.pending && v.passed &&
-			!confirmGreenBranchAttempts(ctx, reader, w.Repository, w.RepositoryID, head, branch, workflows) {
-			v.pending = true
-		}
 		if latest, err := reader.BranchHead(ctx, w.Repository, branch); err != nil || latest != head || !repositoryMatches() {
 			f.keep[branchHealthSubject(subject)] = true
 			continue
+		}
+		// Confirm after rechecking head and repository: a rerun may have queued during either read.
+		if len(v.failed) == 0 && !v.pending && v.passed &&
+			!confirmGreenBranchAttempts(ctx, reader, w.Repository, w.RepositoryID, head, branch, workflows) {
+			v.pending = true
 		}
 		state := branchStateForRepository(states[subject], w.RepositoryID)
 		switch {
@@ -579,6 +626,7 @@ func (m *Monitor) branchCI(ctx context.Context) finding {
 			// the operators again (7e26126 then a474836, 12 Dec 2026).
 			state = withBranchFailureVerdict(state, v)
 			redHeads[subject] = head
+			redFailures[subject] = v.failed
 			f.problems = append(f.problems, observation{kind: branchCIKind, subject: branchHealthSubject(subject), severity: "warning", escalate: branchCIEscalate, detail: branchDetail(w, branch, head, state.Green, v.failed)})
 		case v.pending || !v.passed:
 			f.keep[branchHealthSubject(subject)] = true
@@ -587,7 +635,7 @@ func (m *Monitor) branchCI(ctx context.Context) finding {
 		}
 		states[subject] = state
 	}
-	f.branches = &branchFindings{watches, states, stored, redHeads}
+	f.branches = &branchFindings{watches, states, stored, redHeads, redFailures}
 	f.ok = true
 	return f
 }
@@ -618,6 +666,7 @@ type branchFindings struct {
 	watches          []core.ProjectBranchWatch
 	states           map[string]branchState
 	stored, redHeads map[string]string
+	redFailures      map[string][]string
 }
 
 // discardStaleBranchObservations preserves previously known issues and metadata
@@ -713,7 +762,7 @@ func reconcileBranchStates(ctx context.Context, tx *sql.Tx, f *finding, isolated
 		if _, err := tx.ExecContext(ctx, "SAVEPOINT branch_contact_subject"); err != nil {
 			return err
 		}
-		err := persistBranchSubject(ctx, tx, subject, upsert, stored, redHeads, states, openings)
+		err := persistBranchSubject(ctx, tx, subject, upsert, observed, openings)
 		if errors.Is(err, errStaleBranchState) {
 			healthSubject := branchHealthSubject(subject)
 			f.keep[healthSubject] = true
@@ -764,7 +813,8 @@ var errStaleBranchState = errors.New("branch CI state no longer matches collecti
 
 type branchContactError struct{ error }
 
-func persistBranchSubject(ctx context.Context, tx *sql.Tx, subject string, upsert, stored, redHeads map[string]string, states map[string]branchState, openings map[string]branchOpening) error {
+func persistBranchSubject(ctx context.Context, tx *sql.Tx, subject string, upsert map[string]string, observed *branchFindings, openings map[string]branchOpening) error {
+	stored, redHeads, states := observed.stored, observed.redHeads, observed.states
 	project, branch, _ := strings.Cut(subject, " ")
 	value := upsert[subject]
 	result, err := tx.ExecContext(ctx, `INSERT INTO metadata(key,value)
@@ -783,8 +833,11 @@ func persistBranchSubject(ctx context.Context, tx *sql.Tx, subject string, upser
 	}
 	var before branchState
 	_ = json.Unmarshal([]byte(stored[subject]), &before)
-	failed := states[subject].Failed
-	if sameBranchFailures(before, states[subject]) {
+	failed := observed.redFailures[subject]
+	// Overflow retains the previous set but deserves one bounded contact notice
+	// while the incomplete evidence prevents recording the newly verified facts.
+	overflow := states[subject].Overflow && !branchStateForRepository(before, states[subject].RepositoryID).Overflow
+	if sameBranchFailures(before, states[subject]) && !overflow {
 		return nil
 	}
 	if len(failed) == 0 {
@@ -806,7 +859,7 @@ func persistBranchSubject(ctx context.Context, tx *sql.Tx, subject string, upser
 	if err != nil {
 		return branchContactError{err}
 	}
-	if issue.ID != "" && receipt.Issue == issue.ID && receipt.Project == project &&
+	if !overflow && issue.ID != "" && receipt.Issue == issue.ID && receipt.Project == project &&
 		receipt.Transition == branchFailureTransition(states[subject], redHeads[subject]) &&
 		slices.Contains(receipt.Delivered, worker) {
 		return nil
@@ -821,7 +874,7 @@ func persistBranchSubject(ctx context.Context, tx *sql.Tx, subject string, upser
 		"instance_health:branch_contact_notice:"+subject).Scan(&revision); err != nil {
 		return branchContactError{err}
 	}
-	id, err := inbox.PublishContactRed(ctx, tx, scope, worker, branch, redHeads[subject], "revision:"+revision, failed)
+	id, err := inbox.PublishContactRed(ctx, tx, scope, worker, branch, redHeads[subject], "revision:"+revision, failed, overflow)
 	if err != nil {
 		return branchContactError{err}
 	}
@@ -839,12 +892,24 @@ func branchDetail(w core.ProjectBranchWatch, branch, head, green string, failed 
 	if len(names) > 3 {
 		names = append(append([]string{}, names[:3]...), fmt.Sprintf("%d more", len(failed)-3))
 	}
-	detail := fmt.Sprintf("%s branch %s is red at %s: %s failed.", w.ProjectName, branch, head[:12], strings.Join(names, ", "))
-	switch {
-	case len(green) == 40 && green != head:
-		detail += fmt.Sprintf(" Last green %s; the break is in https://github.com/%s/compare/%s...%s .", green[:12], w.Repository, green[:12], head[:12])
-	case green == "":
+	prefix := fmt.Sprintf("%s branch %s is red at %s:", w.ProjectName, branch, head[:12])
+	checks := strings.Join(names, ", ")
+	const advice = " Every PR based on this branch inherits the break; fix the branch first."
+	if len(green) == 40 && green != head {
+		comparison := fmt.Sprintf(" Last green %s; the break is in https://github.com/%s/compare/%s...%s .", green[:12], w.Repository, green[:12], head[:12])
+		// Keep the whole compare URL in the stored issue detail. Reserve
+		// the comparison before allocating space to display text or advice.
+		budget := 400 - len(comparison) - len("  failed.")
+		location := fmt.Sprintf(" is red at %s:", head[:12])
+		if len(prefix)+len(checks) > budget {
+			prefix = short(fmt.Sprintf("%s branch %s", w.ProjectName, branch), max(0, (budget-len(location))/2)) + location
+		}
+		checks = short(checks, max(0, budget-len(prefix)))
+		return prefix + " " + checks + " failed." + comparison + advice
+	}
+	detail := prefix + " " + checks + " failed."
+	if green == "" {
 		detail += " FireController has not seen this branch green yet, so it cannot name the commit range of the break."
 	}
-	return detail + " Every PR based on this branch inherits the break; fix the branch first."
+	return detail + advice
 }

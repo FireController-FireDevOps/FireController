@@ -69,7 +69,12 @@ func TestBranchContactReceivesNewExactRedWhilePriorFailureIsUnconfirmed(t *testi
 	provider.bRed = false
 	check()
 	got := pending(t, f.store, f.observer)
-	if len(got) != 2 || !strings.HasSuffix(got[0], "Failed checks: First.") || !strings.HasSuffix(got[1], "Failed checks: First, Second.") {
-		t.Fatalf("want original A and one new exact B without dropping A: %v", got)
+	if len(got) != 2 || !strings.HasSuffix(got[0], "Failed checks: First.") || !strings.HasSuffix(got[1], "Failed checks: Second.") {
+		t.Fatalf("want original A and one notice for newly verified B only: %v", got)
+	}
+	var retained string
+	if err := f.store.DB().QueryRow(`SELECT json_extract(value,'$.failed') FROM metadata WHERE key=?`,
+		"instance_health:branch_ci:"+f.home+" develop").Scan(&retained); err != nil || retained != `["First","Second"]` {
+		t.Fatalf("expected both failures retained until qualified recovery: %s err=%v", retained, err)
 	}
 }

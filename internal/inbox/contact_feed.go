@@ -44,7 +44,7 @@ func ContactFeedRecipient(ctx context.Context, tx *sql.Tx, project string) (stri
 
 // PublishContactRed reuses the current authorized Controller-origin Inbox and
 // event schemas. This message is an immutable fact, not current branch status.
-func PublishContactRed(ctx context.Context, tx *sql.Tx, scope core.Scope, worker, branch, head, transition string, failed []string) (string, error) {
+func PublishContactRed(ctx context.Context, tx *sql.Tx, scope core.Scope, worker, branch, head, transition string, failed []string, overflow bool) (string, error) {
 	names := make([]string, 0, 3)
 	for _, check := range failed[:min(len(failed), 2)] {
 		runes := []rune(strings.Join(strings.Fields(check), " "))
@@ -54,6 +54,9 @@ func PublishContactRed(ctx context.Context, tx *sql.Tx, scope core.Scope, worker
 		names = append(names, fmt.Sprintf("%d more", len(failed)-2))
 	}
 	body := fmt.Sprintf("Branch %s is red at %s. Failed checks: %s.", branch, head[:min(len(head), 12)], strings.Join(names, ", "))
+	if overflow {
+		body += " The retained failure history is full; the prior failure set remains recorded."
+	}
 	key := fmt.Sprintf("contact:branch-red:%x", sha256.Sum256([]byte(branch+"\x00"+transition)))
 	return PublishControllerMessageOnce(ctx, tx, scope, key, worker, body)
 }
