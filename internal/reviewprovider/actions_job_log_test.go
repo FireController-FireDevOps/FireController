@@ -564,32 +564,45 @@ func TestReadActionsJobLogSuffixDeadlineAcceptsOnlyConfirmedEmptyHead(t *testing
 	old := jobLogTailLimit
 	jobLogTailLimit = 60 * time.Millisecond
 	t.Cleanup(func() { jobLogTailLimit = old })
-	for _, confirmed := range []bool{true, false} {
-		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if strings.HasPrefix(r.Header.Get("Range"), "bytes=-") {
-				<-r.Context().Done()
-				return
+	for _, tc := range []struct {
+		name      string
+		status    int
+		confirmed bool
+	}{
+		{"unsatisfied range", http.StatusRequestedRangeNotSatisfiable, true},
+		{"explicit zero content length", http.StatusOK, true},
+		{"unknown length", http.StatusOK, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if strings.HasPrefix(r.Header.Get("Range"), "bytes=-") {
+					<-r.Context().Done()
+					return
+				}
+				if tc.status == http.StatusRequestedRangeNotSatisfiable {
+					w.Header().Set("Content-Range", "bytes */0")
+					w.WriteHeader(tc.status)
+					fmt.Fprint(w, "Error: this is not a log line\n")
+					return
+				}
+				if tc.confirmed {
+					w.Header().Set("Content-Length", "0")
+				}
+				w.WriteHeader(http.StatusOK)
+				w.(http.Flusher).Flush() // No advertised length unless above.
+			}))
+			ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+			got, err := readJobLogExcerpt(ctx, mustURL(t, server.URL))
+			cancel()
+			server.Close()
+			if tc.confirmed {
+				if err != nil || got.TotalLines != 0 || got.TotalBytes != 0 || got.ResumeOffset != -1 {
+					t.Fatalf("confirmed empty result=%+v err=%v", got, err)
+				}
+			} else if err == nil {
+				t.Fatalf("accepted unconfirmed zero-length stream: %+v", got)
 			}
-			if confirmed {
-				w.Header().Set("Content-Range", "bytes */0")
-				w.WriteHeader(http.StatusRequestedRangeNotSatisfiable)
-				fmt.Fprint(w, "Error: this is not a log line\n")
-				return
-			}
-			w.WriteHeader(http.StatusOK)
-			w.(http.Flusher).Flush() // EOF, but no advertised length
-		}))
-		ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
-		got, err := readJobLogExcerpt(ctx, mustURL(t, server.URL))
-		cancel()
-		server.Close()
-		if confirmed {
-			if err != nil || got.TotalLines != 0 || got.TotalBytes != 0 || got.ResumeOffset != -1 {
-				t.Fatalf("confirmed empty result=%+v err=%v", got, err)
-			}
-		} else if err == nil {
-			t.Fatalf("accepted unconfirmed zero-length stream: %+v", got)
-		}
+		})
 	}
 }
 

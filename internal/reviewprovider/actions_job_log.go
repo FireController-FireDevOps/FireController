@@ -66,7 +66,7 @@ type ActionsJobLog struct {
 	ScannedBytes   int64
 	excerptMarks   []int64
 	scanFrom       int64 // start of the first whole line scanned
-	confirmedEmpty bool  // a validated unsatisfied range confirmed a zero-length log
+	confirmedEmpty bool  // storage independently confirmed a zero-length log
 }
 
 var jobLogMarkers = [][]byte{[]byte("##[error]"), []byte("FAILURE:"), []byte("* What went wrong:"), []byte(" FAILED"), []byte("Error: "), []byte("error: ")}
@@ -653,6 +653,11 @@ func readJobLogExcerptFrom(ctx context.Context, location *url.URL, from int64) (
 		return ActionsJobLog{}, providerTransportError(ctx, err, false)
 	}
 	out.ResumeOffset = -1
+	// A successful empty scan alone does not establish the length when an
+	// unranged response supplied none. A framed zero-length full response
+	// does confirm EOF at byte zero independently of the empty scan.
+	out.confirmedEmpty = response.StatusCode == http.StatusOK && from == 0 &&
+		total == 0 && end == 0 && err == nil && !out.Truncated
 	if response.StatusCode == http.StatusPartialContent {
 		out.TotalBytes = total
 	}
