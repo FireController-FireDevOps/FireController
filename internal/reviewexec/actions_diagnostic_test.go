@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -341,6 +342,40 @@ func TestActionsDiagnosticCancellationRetainsDequeuedPermitUntilFinish(t *testin
 	e.finishActionsDiagnostic(owned, actionsDiagnosticAnswer{})
 	if e.actionsDiagnosticCurrent != nil {
 		t.Fatal("worker completion did not release its permit")
+	}
+}
+
+func TestStoppedActionsDiagnosticCannotReserveProject(t *testing.T) {
+	for _, restart := range []bool{false, true} {
+		t.Run(fmt.Sprint("restart=", restart), func(t *testing.T) {
+			f, scope, reader := diagnosticSetup(t)
+			e := f.e
+			binding, busy, err := e.actionsBinding(t.Context(), scope)
+			if err != nil || busy {
+				t.Fatalf("fixture binding busy=%t err=%v", busy, err)
+			}
+			e.startActionsDiagnostics()
+			old := &actionsDiagnosticRequest{
+				ctx: t.Context(), scope: scope, binding: binding, age: 24, result: make(chan actionsDiagnosticAnswer, 1),
+			}
+			e.actionsDiagnosticCurrent = old
+			e.stopActionsDiagnostics()
+			var current *actionsDiagnosticRequest
+			if restart {
+				e.startActionsDiagnostics()
+				defer e.stopActionsDiagnostics()
+				current = &actionsDiagnosticRequest{result: make(chan actionsDiagnosticAnswer, 1)}
+				e.actionsDiagnosticCurrent = current
+			}
+			schedule := newSourceRefreshSchedule()
+			// Model shutdown releasing a dequeued request before its worker
+			// reaches reservation. A live context alone cannot prove ownership.
+			e.collectActionsDiagnostic(t.Context(), map[string]TargetReader{binding.capability: reader}, schedule, old)
+			if e.actionsDiagnosticCurrent != current || e.actionsDiagnosticProject != "" ||
+				len(schedule.claim) != 0 || reader.scans.Load() != 0 {
+				t.Fatal("stopped request reserved the project, dispatched the reader, or disrupted the replacement")
+			}
+		})
 	}
 }
 

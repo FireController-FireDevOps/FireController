@@ -601,32 +601,45 @@ func TestReadActionsJobLogSuffixDeadlineAcceptsOnlyConfirmedEmptyHead(t *testing
 	old := jobLogTailLimit
 	jobLogTailLimit = 60 * time.Millisecond
 	t.Cleanup(func() { jobLogTailLimit = old })
-	for _, confirmed := range []bool{true, false} {
-		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if strings.HasPrefix(r.Header.Get("Range"), "bytes=-") {
-				<-r.Context().Done()
-				return
+	for _, tc := range []struct {
+		name      string
+		status    int
+		confirmed bool
+	}{
+		{"unsatisfied range", http.StatusRequestedRangeNotSatisfiable, true},
+		{"explicit zero content length", http.StatusOK, true},
+		{"unknown length", http.StatusOK, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if strings.HasPrefix(r.Header.Get("Range"), "bytes=-") {
+					<-r.Context().Done()
+					return
+				}
+				if tc.status == http.StatusRequestedRangeNotSatisfiable {
+					w.Header().Set("Content-Range", "bytes */0")
+					w.WriteHeader(tc.status)
+					fmt.Fprint(w, "Error: this is not a log line\n")
+					return
+				}
+				if tc.confirmed {
+					w.Header().Set("Content-Length", "0")
+				}
+				w.WriteHeader(http.StatusOK)
+				w.(http.Flusher).Flush() // No advertised length unless above.
+			}))
+			ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+			got, err := readJobLogExcerpt(ctx, mustURL(t, server.URL))
+			cancel()
+			server.Close()
+			if tc.confirmed {
+				if err != nil || got.TotalLines != 0 || got.TotalBytes != 0 || got.ResumeOffset != -1 {
+					t.Fatalf("confirmed empty result=%+v err=%v", got, err)
+				}
+			} else if err == nil {
+				t.Fatalf("accepted unconfirmed zero-length stream: %+v", got)
 			}
-			if confirmed {
-				w.Header().Set("Content-Range", "bytes */0")
-				w.WriteHeader(http.StatusRequestedRangeNotSatisfiable)
-				fmt.Fprint(w, "Error: this is not a log line\n")
-				return
-			}
-			w.WriteHeader(http.StatusOK)
-			w.(http.Flusher).Flush() // EOF, but no advertised length
-		}))
-		ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
-		got, err := readJobLogExcerpt(ctx, mustURL(t, server.URL))
-		cancel()
-		server.Close()
-		if confirmed {
-			if err != nil || got.TotalLines != 0 || got.TotalBytes != 0 || got.ResumeOffset != -1 {
-				t.Fatalf("confirmed empty result=%+v err=%v", got, err)
-			}
-		} else if err == nil {
-			t.Fatalf("accepted unconfirmed zero-length stream: %+v", got)
-		}
+		})
 	}
 }
 
@@ -920,4 +933,38 @@ func TestReadActionsJobLogResumesInterruptedRangeIgnoringExcerpt(t *testing.T) {
 			t.Fatalf("offset=%d resumed=%+v err=%v", offset, got, err)
 		}
 	}
+}
+
+func TestReadActionsJobLogResumeAtUnrangedBoundaryEOF(t *testing.T) {
+	const log = "one\n"
+	for _, advertised := range []bool{true, false} {
+		t.Run(fmt.Sprintf("length-advertised=%t", advertised), func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if advertised {
+					w.Header().Set("Content-Length", fmt.Sprint(len(log)))
+				} else {
+					w.(http.Flusher).Flush()
+				}
+				fmt.Fprint(w, log)
+			}))
+			defer server.Close()
+			for _, from := range []int64{int64(len(log)), int64(len(log) + 1), int64(len(log) + 2)} {
+				got, err := readJobLogExcerptFrom(t.Context(), mustURL(t, server.URL), from)
+				if err != nil || got.TotalBytes != int64(len(log)) || got.TotalLines != 0 ||
+					got.ScannedBytes != 0 || got.ResumeOffset != -1 || len(got.Tail) != 0 {
+					t.Fatalf("from=%d got=%+v err=%v", from, got, err)
+				}
+			}
+		})
+	}
+	t.Run("incomplete partial response is not EOF", func(t *testing.T) {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Range", "bytes 4-5/6")
+			w.WriteHeader(http.StatusPartialContent)
+		}))
+		defer server.Close()
+		if _, err := readJobLogExcerptFrom(t.Context(), mustURL(t, server.URL), 5); err == nil {
+			t.Fatal("accepted partial response without its boundary byte")
+		}
+	})
 }

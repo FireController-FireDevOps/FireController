@@ -186,6 +186,11 @@ func (g *GitHub) ObserveHostedActivity(ctx context.Context, repository, head str
 				return HostedActivity{State: "unproven", Reason: "activity_ambiguous", ObservedAt: observed}, nil
 			}
 		}
+		// Conclusion is optional lifecycle detail, not part of the inventory
+		// identity. Bound it on this selected surface before copying it.
+		if r.Conclusion != nil && !validIdentifierText(*r.Conclusion, 64) {
+			return HostedActivity{State: "unproven", Reason: "activity_not_proven"}, invalidResponse(false, http.StatusOK)
+		}
 		isActive := false
 		switch r.Status {
 		case "queued", "in_progress", "waiting", "requested", "pending":
