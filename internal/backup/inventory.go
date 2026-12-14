@@ -2551,14 +2551,17 @@ WHERE NOT COALESCE(`+reviewexec.CLICaptureReleaseValidSQL+`,0))`).Scan(&bad); er
 }
 
 func retainedReviewInventoryError(ctx context.Context, err error) error {
-	if checkContext(ctx) != nil || inbox.IsSnapshotReadUnavailable(err) ||
-		errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) ||
-		errors.Is(err, sql.ErrTxDone) || errors.Is(err, driver.ErrBadConn) {
+	if checkContext(ctx) != nil {
 		return unavailable()
 	}
 	var sqliteError interface{ Code() int }
 	if errors.As(err, &sqliteError) && sqliteError.Code()&255 == sqlite3.SQLITE_FULL {
 		return core.Fail("backup_unavailable", "SQLite ran out of writable storage while checking retained review history.", 500)
+	}
+	if inbox.IsSnapshotReadUnavailable(err) ||
+		errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) ||
+		errors.Is(err, sql.ErrTxDone) || errors.Is(err, driver.ErrBadConn) {
+		return unavailable()
 	}
 	return invalid()
 }

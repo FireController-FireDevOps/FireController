@@ -103,3 +103,11 @@ func TestInstalledQueueWindowEpochAdmission(t *testing.T) {
 	}
 	backupCode(t, validateInstalledQueueWindowEpoch(ctx, tx), "backup_invalid")
 }
+
+func TestRetainedReviewInventoryReportsFullStorage(t *testing.T) {
+	err := retainedReviewInventoryError(t.Context(), coordinationReadFailure(sqlite3.SQLITE_FULL))
+	backupCode(t, err, "backup_unavailable")
+	if !strings.Contains(err.Error(), "ran out of writable storage") {
+		t.Fatalf("retained history did not identify full storage: %v", err)
+	}
+}
