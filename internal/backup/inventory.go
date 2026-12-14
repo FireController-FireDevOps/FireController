@@ -754,6 +754,14 @@ func ValidateInstalledV7Destination(ctx context.Context, tx *sql.Tx) error {
 			return installedSnapshotInventoryError(ctx, err)
 		}
 	}
+	if err = validateReviewFixedCounts(ctx, tx, versions["reviews"]); err != nil {
+		return err
+	}
+	if versions[reviews.QueueMembershipDomain] > 0 && versions["review_execution"] > 0 {
+		if err = validateExecutionQueueMembershipReferences(ctx, tx); err != nil {
+			return err
+		}
+	}
 	return validateInstalledRetainedReviewProjections(ctx, tx, versions[reviews.CurrentNonworkerFrontDomain] > 0)
 }
 
@@ -1953,22 +1961,30 @@ func validateReviewOperationalProofSnapshot(ctx context.Context, db reviews.Hist
 		}
 		return unavailable()
 	}
-	if version >= reviews.ReviewSizeCompletionSchemaVersion {
-		// Reconcile each retained run revision with its own finding revisions.
-		// The child version key bounds the lookup; observe at most one excess
-		// finding beyond the supported 100 per run.
-		var exact bool
-		err := db.QueryRowContext(ctx, `SELECT NOT EXISTS (
-			SELECT 1 FROM review_run_versions r
-			WHERE typeof(r.fixed)<>'integer' OR r.fixed IS NOT (
-				SELECT CASE WHEN count(*)>100 THEN -1 ELSE COALESCE(sum(is_fixed),0) END
-				FROM (SELECT (f.fix_sha<>'' OR f.operational_proof_json<>'null') AS is_fixed
-					FROM review_finding_versions f WHERE f.project_id=r.project_id
-					AND f.run_id=r.id AND f.run_version_revision=r.version_revision LIMIT 101)
-			))`).Scan(&exact)
-		if err != nil || !exact {
-			return schemaInventoryError(ctx)
-		}
+	return validateReviewFixedCounts(ctx, db, version)
+}
+
+func validateReviewFixedCounts(ctx context.Context, db reviews.HistoryQuery, version int) error {
+	if version < reviews.ReviewSizeCompletionSchemaVersion {
+		return nil
+	}
+	// Reconcile each retained run revision with its own finding revisions.
+	// The child version key bounds the lookup; observe at most one excess
+	// finding beyond the supported 100 per run.
+	var exact bool
+	err := db.QueryRowContext(ctx, `SELECT NOT EXISTS (
+		SELECT 1 FROM review_run_versions r
+		WHERE typeof(r.fixed)<>'integer' OR r.fixed IS NOT (
+			SELECT CASE WHEN count(*)>100 THEN -1 ELSE COALESCE(sum(is_fixed),0) END
+			FROM (SELECT (f.fix_sha<>'' OR f.operational_proof_json<>'null') AS is_fixed
+				FROM review_finding_versions f WHERE f.project_id=r.project_id
+				AND f.run_id=r.id AND f.run_version_revision=r.version_revision LIMIT 101)
+		))`).Scan(&exact)
+	if err != nil {
+		return classifySchemaInventoryRead(ctx, err)
+	}
+	if !exact {
+		return schemaInventoryError(ctx)
 	}
 	return nil
 }
@@ -3731,7 +3747,10 @@ func validateRolesInventory(ctx context.Context, db sqlReader, installed bool) e
 func validateQueueMembershipInventory(ctx context.Context, db sqlReader, stamped, configurations bool) error {
 	var err error
 	if stamped {
-		err = reviews.ValidateQueueMembershipSnapshot(ctx, db, configurations)
+		err = reviews.ValidateQueueMembershipSnapshot(ctx, db, false)
+		if err == nil && configurations {
+			return validateExecutionQueueMembershipReferences(ctx, db)
+		}
 	} else if configurations {
 		err = reviews.ValidateInlineQueueConfigurationSnapshot(ctx, db)
 	}
@@ -3758,6 +3777,24 @@ func installedSnapshotInventoryError(ctx context.Context, err error) error {
 		}
 	}
 	return classifySchemaInventoryRead(ctx, err)
+}
+
+// Snapshot links are checked separately. Verify only execution configuration
+// references here so installed conversion need not re-decode retained queues.
+func validateExecutionQueueMembershipReferences(ctx context.Context, db sqlReader) error {
+	var missing bool
+	if err := db.QueryRowContext(ctx, `SELECT EXISTS(
+ SELECT 1 FROM review_execution_config c
+ WHERE (CASE WHEN json_valid(c.body_json) THEN json_type(c.body_json,'$.queue') END)='text'
+ AND NOT EXISTS(SELECT 1 FROM review_queue_versions v WHERE v.project_id=c.project_id
+ AND v.id=(CASE WHEN json_valid(c.body_json) THEN json_extract(c.body_json,'$.queue') END))
+)`).Scan(&missing); err != nil {
+		return classifySchemaInventoryRead(ctx, err)
+	}
+	if missing {
+		return schemaInventoryError(ctx)
+	}
+	return nil
 }
 
 func schemaInventoryError(ctx context.Context) error {
