@@ -175,9 +175,11 @@ func (g *GitHub) ObserveHostedActivity(ctx context.Context, repository, head str
 				return HostedActivity{State: "unproven", Reason: "activity_not_proven"}, invalidResponse(false, http.StatusOK)
 			}
 		}
+		if selector.CheckID != 0 && r.ID != selector.CheckID {
+			continue
+		}
 		if !selector.TriggerAt.IsZero() {
-			if selector.CheckID != 0 && r.ID != selector.CheckID ||
-				selector.CheckID == 0 && (start.IsZero() || start.Before(selector.TriggerAt) || !selector.StartedBefore.IsZero() && !start.Before(selector.StartedBefore)) {
+			if selector.CheckID == 0 && (start.IsZero() || start.Before(selector.TriggerAt) || !selector.StartedBefore.IsZero() && !start.Before(selector.StartedBefore)) {
 				continue
 			}
 			if matched {

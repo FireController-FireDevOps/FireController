@@ -598,3 +598,29 @@ func TestHostedActivitySelectedActiveCheckClearsConclusion(t *testing.T) {
 		t.Fatal(got, err)
 	}
 }
+
+func TestHostedActivityExplicitCheckIDWithoutTrigger(t *testing.T) {
+	completed := activityCheck(10, "completed")
+	active := activityCheck(11, "in_progress")
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(activityPayload("check_run", []map[string]any{completed, active}, 2))
+	}))
+	defer server.Close()
+	for _, tc := range []struct {
+		name            string
+		checkID, wantID int64
+		reason          string
+	}{
+		{"completed check", 10, 10, "provider_activity_idle"},
+		{"absent check", 12, 0, "no_provider_activity_observed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			selector := activitySelector("check_run")
+			selector.CheckID = tc.checkID
+			got, err := testGitHub(server, "").ObserveHostedActivity(t.Context(), "owner/repo", activityHead, selector)
+			if err != nil || got.State != "idle" || got.SourceID != tc.wantID || got.Reason != tc.reason {
+				t.Fatalf("activity must belong to the selected check: %+v %v", got, err)
+			}
+		})
+	}
+}
