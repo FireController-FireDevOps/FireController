@@ -20,6 +20,16 @@ func linkedSourceUnavailable() error {
 	return core.Fail("publication_source_unavailable", "A selected public source or exact revision is unavailable in this project.", 409)
 }
 
+// linkedSourceReadError distinguishes a confirmed missing selection from an
+// unavailable read without returning source or storage details.
+func linkedSourceReadError(err error) error {
+	var problem *core.Error
+	if errors.Is(err, sql.ErrNoRows) || (errors.As(err, &problem) && problem.Code == "not_found") {
+		return linkedSourceUnavailable()
+	}
+	return unavailable()
+}
+
 // resolveLinkedSources replaces authenticated source references with their
 // deliberately selected anonymous fields. The returned manifest contains no
 // source IDs or source-revision selections.
@@ -57,7 +67,10 @@ func resolveLinkedEditorial(ctx context.Context, tx *sql.Tx, project string, man
 	selectedJobs := make([]linkedJob, 0, len(resolved.JobRefs))
 	for _, ref := range resolved.JobRefs {
 		summary, readErr := jobs.ReadSummaryRevision(ctx, tx, project, ref.JobID, ref.SummaryRevision)
-		if readErr != nil || strings.TrimSpace(summary.Title) == "" || strings.TrimSpace(summary.Body) == "" {
+		if readErr != nil {
+			return Manifest{}, linkedSourceReadError(readErr)
+		}
+		if strings.TrimSpace(summary.Title) == "" || strings.TrimSpace(summary.Body) == "" {
 			return Manifest{}, linkedSourceUnavailable()
 		}
 		var current linkedJob
@@ -75,7 +88,7 @@ func resolveLinkedEditorial(ctx context.Context, tx *sql.Tx, project string, man
 	for _, ref := range resolved.MapRefs {
 		revision, readErr := projectmap.ReadRevision(ctx, tx, project, ref.EntryID, ref.Revision)
 		if readErr != nil {
-			return Manifest{}, linkedSourceUnavailable()
+			return Manifest{}, linkedSourceReadError(readErr)
 		}
 		state := revision.State
 		status := state.State

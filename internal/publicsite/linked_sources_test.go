@@ -5,12 +5,14 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"reflect"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/FireController-FireDevOps/FireController/internal/core"
 	"github.com/FireController-FireDevOps/FireController/internal/jobs"
 	"github.com/FireController-FireDevOps/FireController/internal/projectmap"
 )
@@ -241,6 +243,30 @@ func TestLinkedSummaryPublicationNormalizesLineEndingsWithoutChangingSource(t *t
 			}
 			if err := validatePublicationSnapshot(t, f); err != nil {
 				t.Fatal("refreshed snapshot rejected original pinned revision", err)
+			}
+		})
+	}
+}
+
+func TestLinkedSourceReadErrorClassification(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		err    error
+		code   string
+		status int
+	}{
+		{"missing row", sql.ErrNoRows, "publication_source_unavailable", http.StatusConflict},
+		{"missing revision", core.Fail("not_found", "source lookup detail", http.StatusNotFound), "publication_source_unavailable", http.StatusConflict},
+		{"unavailable read", errors.New("source lookup detail"), "publication_unavailable", http.StatusServiceUnavailable},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := linkedSourceReadError(tc.err)
+			var problem *core.Error
+			if !errors.As(err, &problem) || problem.Code != tc.code || problem.Status != tc.status {
+				t.Fatalf("want %s (%d), got %v", tc.code, tc.status, err)
+			}
+			if strings.Contains(err.Error(), tc.err.Error()) {
+				t.Fatal("publication error exposed source read details")
 			}
 		})
 	}
