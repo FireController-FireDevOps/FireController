@@ -1912,7 +1912,7 @@ function RunningReviewPill({
                   ? `review ${stage?.toLowerCase()}. ${explanation}`
                   : 'review requested. Waiting for a start signal.'
                 : abandoned && evidence
-                  ? `review for ${evidence.head_sha.slice(0, 8)} was last seen running. Waiting for its provider result.`
+                  ? `review for ${evidence.head_sha.slice(0, 8)} was abandoned. FireController stopped waiting. CodeRabbit may still return a result.`
                   : 'review running.'
           } Counts pending. ${timing}.`;
   const instanceID = useId();
@@ -1923,7 +1923,7 @@ function RunningReviewPill({
         found="?"
         accepted="?"
         routed="?"
-        className={attention ? 'review-pill-partial' : awaitingStart || ended ? undefined : 'review-pill-running'}
+        className={attention ? 'review-pill-partial' : awaitingStart || abandoned ? undefined : 'review-pill-running'}
         status={
           ended
             ? 'Ended without result'
@@ -1931,7 +1931,9 @@ function RunningReviewPill({
               ? 'Import failed'
               : attention
                 ? 'Needs attention'
-                : (stage ?? (awaitingStart ? 'Requested' : 'Running'))
+                : abandoned
+                  ? 'Abandoned'
+                  : (stage ?? (awaitingStart ? 'Requested' : 'Running'))
         }
         title={description}
         label={description}

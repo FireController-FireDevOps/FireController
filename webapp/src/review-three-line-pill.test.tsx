@@ -833,7 +833,7 @@ it('keeps hosted uncertain evidence matched to its trigger and replaces it with 
   expect(returned).toContain('<strong>2/1/0</strong>');
 });
 
-it('keeps the original Running pill through abandonment and a head change', () => {
+it('shows the original attempt as Abandoned without counting it as pending', () => {
   const oldHead = 'b'.repeat(40);
   const cancelled = {
     ...attempt,
@@ -855,8 +855,11 @@ it('keeps the original Running pill through abandonment and a head change', () =
   };
   const current = { ...progress, channel: 'hosted' as const, abandoned_hosted_activity: [activity] };
   const html = markup([], [cancelled], current);
-  expect(html).toContain('review-pill-status">Running');
-  expect(html).toContain(`review for ${oldHead.slice(0, 8)} was last seen running`);
+  expect(html).toContain('review-pill-status">Abandoned');
+  expect(html).toContain(`review for ${oldHead.slice(0, 8)} was abandoned. FireController stopped waiting.`);
+  expect(html).toContain('CodeRabbit may still return a result.');
+  expect(html).not.toContain('review-pill-running');
+  expect(html).not.toContain('awaiting review result');
   const replacement = {
     ...cancelled,
     source_attempt_id: `review_attempt_${'c'.repeat(32)}`,
@@ -865,7 +868,12 @@ it('keeps the original Running pill through abandonment and a head change', () =
     head_sha: head,
     trigger_id: '43',
   };
-  expect(markup([], [cancelled, replacement], current)).toContain('review-pill-status">Running');
+  const both = markup([], [cancelled, replacement], { ...current, pending: 1, pending_execution: 1 });
+  expect(both).toContain('review-pill-status">Abandoned');
+  expect(both).toContain('review-pill-status">Requested');
+  expect(both).toContain('1 awaiting review result');
+  expect(both).not.toContain('2 awaiting review result');
+  expect(both).not.toContain('review-pill-status">Running');
   const ended = markup([], [cancelled], {
     ...current,
     abandoned_hosted_activity: [{ ...activity, ended_without_result_at: '2026-12-13T08:54:07Z' }],
@@ -878,7 +886,7 @@ it('keeps the original Running pill through abandonment and a head change', () =
       ...current,
       abandoned_hosted_activity: [],
     }),
-  ).not.toContain('review-pill-status">Running');
+  ).not.toContain('review-pill-status">Abandoned');
 });
 
 it('shows an older Hosted capacity holder and identifies it from another waiting row', () => {
