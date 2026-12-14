@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -360,6 +361,44 @@ func historyInventoryRunOrderFixture(t *testing.T) *restoreFixture {
 		}}},
 	})
 	return f
+}
+
+func TestHistoryInventoryAcceptsCurrentArchivedRunWithoutWriting(t *testing.T) {
+	f := historyInventoryRunOrderFixture(t)
+	ctx := t.Context()
+	before := backupRows(t, f.store.DB())
+	err := func() error {
+		tx, err := f.store.DB().BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+		if err != nil {
+			return err
+		}
+		defer tx.Rollback()
+		versions, err := validateSchema(ctx, tx, false)
+		if err != nil {
+			return err
+		}
+		if versions["reviews"] != core.BaselineDomainVersions()["reviews"] {
+			return errors.New("fixture was not on the installed Reviews baseline")
+		}
+		var populated bool
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(
+			SELECT 1 FROM review_run_memberships WHERE project_id=? AND pull_number=7)`, f.project).Scan(&populated); err != nil {
+			return err
+		}
+		if !populated {
+			return errors.New("fixture lacked the archived run")
+		}
+		if err := reviews.ValidateHistoryReferences(ctx, tx); err != nil {
+			return err
+		}
+		return reviews.ValidateCurrentRunOrder(ctx, tx)
+	}()
+	if err != nil {
+		t.Fatal("current archived run did not pass read-only validation", err)
+	}
+	if !reflect.DeepEqual(before, backupRows(t, f.store.DB())) {
+		t.Fatal("history validation changed the fixture")
+	}
 }
 
 func TestHistoryInventoryV6RehashedCurrentRunOrderDamageRefused(t *testing.T) {
