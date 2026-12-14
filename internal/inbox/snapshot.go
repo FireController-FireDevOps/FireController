@@ -230,6 +230,8 @@ func ValidateSnapshot(ctx context.Context, q queryer) error {
 	// Controller-origin messages require their own replay proof.
 	// Retained handling events imply monotonic receipt flags. Do not
 	// demand new handling history for imported worker receipts.
+	// Start each event check with a single event scan and probe the exact
+	// message key. The project event index cannot serve a per-message scan.
 	err = q.QueryRowContext(ctx, forwardedInboxMessages+`, sent AS MATERIALIZED (
  SELECT e.project_id,e.resource_id,count(*) AS total,
  sum(CASE WHEN e.actor_id<>'' AND json_extract(e.payload_json,'$.origin_kind')='controller' AND json_extract(e.payload_json,'$.sender_worker_id')='' AND json_extract(e.payload_json,'$.recipient_worker_id')=m.recipient_worker_id AND json_extract(e.payload_json,'$.conversation_id')=m.conversation_id THEN 1 ELSE 0 END) AS valid,
@@ -240,7 +242,7 @@ func ValidateSnapshot(ctx context.Context, q queryer) error {
  SELECT e.project_id,e.resource_id,
   max(CASE WHEN e.event_type='message.seen' THEN e.sequence END) AS seen_seq,
   max(CASE WHEN e.event_type='message.acknowledged' THEN e.sequence END) AS ack_seq
- FROM events e JOIN inbox_messages m ON m.project_id=e.project_id AND m.id=e.resource_id
+ FROM events e CROSS JOIN inbox_messages m ON m.project_id=e.project_id AND m.id=e.resource_id
  WHERE m.origin_kind='controller' AND e.event_type IN ('message.seen','message.acknowledged')
  GROUP BY e.project_id,e.resource_id)
  SELECT EXISTS(SELECT 1 FROM inbox_messages m LEFT JOIN sent s ON s.project_id=m.project_id AND s.resource_id=m.id WHERE m.origin_kind='controller' AND (coalesce(s.total,0)<>1 OR coalesce(s.valid,0)<>1)
@@ -258,26 +260,26 @@ func ValidateSnapshot(ctx context.Context, q queryer) error {
   AND NOT EXISTS(SELECT 1 FROM forwarded f WHERE (f.project_id,f.resource_id)=(m.project_id,m.id)))
  OR EXISTS(SELECT 1 FROM events e LEFT JOIN inbox_messages m ON m.project_id=e.project_id AND m.id=e.resource_id
   WHERE e.event_type IN ('message.sent','message.seen','message.acknowledged') AND json_extract(e.payload_json,'$.origin_kind')='controller' AND m.origin_kind IS NOT 'controller')
- OR EXISTS(SELECT 1 FROM events e JOIN inbox_messages m ON m.project_id=e.project_id AND m.id=e.resource_id
+ OR EXISTS(SELECT 1 FROM events e CROSS JOIN inbox_messages m ON m.project_id=e.project_id AND m.id=e.resource_id
   WHERE e.event_type IN ('message.sent','message.seen','message.acknowledged')
   AND m.origin_kind='worker' AND json_type(e.payload_json,'$.origin_kind') IS NOT NULL)
- OR EXISTS(SELECT 1 FROM events e JOIN inbox_messages m ON m.project_id=e.project_id AND m.id=e.resource_id
+ OR EXISTS(SELECT 1 FROM events e CROSS JOIN inbox_messages m ON m.project_id=e.project_id AND m.id=e.resource_id
   WHERE e.event_type IN ('message.seen','message.acknowledged') AND m.origin_kind='controller'
   AND NOT EXISTS(SELECT 1 FROM forwarded f WHERE (f.project_id,f.resource_id)=(e.project_id,e.resource_id))
   AND (json_extract(e.payload_json,'$.origin_kind') IS NOT 'controller'
    OR json_extract(e.payload_json,'$.sender_worker_id') IS NOT NULL
    OR json_extract(e.payload_json,'$.recipient_worker_id') IS NOT m.recipient_worker_id
    OR json_extract(e.payload_json,'$.conversation_id') IS NOT m.conversation_id))
- OR EXISTS(SELECT 1 FROM events e JOIN inbox_messages m ON m.project_id=e.project_id AND m.id=e.resource_id
-  JOIN inbox_recipient_state r ON r.project_id=m.project_id AND r.message_id=m.id AND r.worker_id=m.recipient_worker_id
+ OR EXISTS(SELECT 1 FROM events e CROSS JOIN inbox_messages m ON m.project_id=e.project_id AND m.id=e.resource_id
+  CROSS JOIN inbox_recipient_state r ON r.project_id=m.project_id AND r.message_id=m.id AND r.worker_id=m.recipient_worker_id
   WHERE e.event_type IN ('message.seen','message.acknowledged') AND m.origin_kind='controller'
   AND NOT EXISTS(SELECT 1 FROM forwarded f WHERE (f.project_id,f.resource_id)=(e.project_id,e.resource_id))
   AND (r.revision<e.revision OR r.seen IS NOT 1 OR (e.event_type='message.seen' AND e.revision<>2)
    OR (`+controllerAckReceiptMismatch+`)))
- OR EXISTS(SELECT 1 FROM events e JOIN inbox_messages m ON m.project_id=e.project_id AND m.id=e.resource_id
+ OR EXISTS(SELECT 1 FROM events e CROSS JOIN inbox_messages m ON m.project_id=e.project_id AND m.id=e.resource_id
   WHERE m.origin_kind='controller' AND e.event_type IN ('message.seen','message.acknowledged')
   GROUP BY e.project_id,e.resource_id,e.revision HAVING count(*)>1)
- OR EXISTS(SELECT 1 FROM inbox_messages x JOIN inbox_messages p ON p.project_id=x.project_id AND p.id=x.reply_to_message_id WHERE p.origin_kind='controller')`, nil, forwardThrough).Scan(&bad)
+ OR EXISTS(SELECT 1 FROM inbox_messages x CROSS JOIN inbox_messages p ON p.project_id=x.project_id AND p.id=x.reply_to_message_id WHERE p.origin_kind='controller')`, nil, forwardThrough).Scan(&bad)
 	if err != nil || bad {
 		return invalid(err)
 	}
@@ -448,7 +450,7 @@ func RecordInstalledV7AssignmentGaps(ctx context.Context, tx *sql.Tx, through in
 
 func retainedAssignmentGaps(ctx context.Context, q queryer, through int64) (string, error) {
 	rows, err := q.QueryContext(ctx, `SELECT e.sequence,cur.revision IS NULL,e.revision>1 AND prev.revision IS NULL,
-		COALESCE(j.revision>e.revision,0)
+		COALESCE(j.revision>=e.revision AND (cur.revision IS NOT NULL OR j.revision>e.revision),0)
 	 FROM events e LEFT JOIN jobs j ON j.project_id=e.project_id AND j.id=e.resource_id
 	 LEFT JOIN job_history cur ON cur.project_id=e.project_id AND cur.job_id=e.resource_id AND cur.revision=e.revision
 	 LEFT JOIN job_history prev ON prev.project_id=e.project_id AND prev.job_id=e.resource_id AND prev.revision=e.revision-1
