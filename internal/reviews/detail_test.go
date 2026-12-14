@@ -274,8 +274,12 @@ func TestRunDetailPagesPinSnapshotAndKeepCanonicalTotals(t *testing.T) {
 	prior := mustNativePublish(t, f, NativePublication{Pull: nativePull(1), Run: &run})
 	id := runOpaqueID(f.project, nativeSource, run.SourceRunID)
 	route := "/runs/" + id
-	var first, second, last, full RunDetailResponse
+	var first, emptyCursor, second, last, full RunDetailResponse
 	nativeRead(t, f, route+"?page=true&limit=2", &first)
+	nativeRead(t, f, route+"?page=true&limit=2&cursor=", &emptyCursor)
+	if !reflect.DeepEqual(emptyCursor, first) {
+		t.Fatal("explicit empty cursor did not return the same first page")
+	}
 	if first.SnapshotID != prior.ID || first.Cursor == "" || len(first.Findings) != 2 || first.Run.Found != 5 || !first.Run.Complete {
 		t.Fatal(first)
 	}
@@ -295,6 +299,9 @@ func TestRunDetailPagesPinSnapshotAndKeepCanonicalTotals(t *testing.T) {
 		route + "?page=true&limit=3&cursor=" + url.QueryEscape(first.Cursor),
 		route + "?page=true&limit=2&snapshot=" + next.ID + "&cursor=" + url.QueryEscape(first.Cursor),
 		route + "?cursor=" + url.QueryEscape(first.Cursor),
+		route + "?cursor=",
+		route + "?page=true&limit=2&cursor=not-a-cursor",
+		route + "?page=true&limit=2&cursor=&cursor=" + url.QueryEscape(first.Cursor),
 		route + "?page=true&view=display",
 		"/runs/" + runOpaqueID(f.project, nativeSource, other.SourceRunID) + "?page=true&limit=2&cursor=" + url.QueryEscape(first.Cursor),
 	} {
