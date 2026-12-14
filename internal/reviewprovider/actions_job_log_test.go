@@ -625,3 +625,36 @@ func TestReadActionsJobLogKeepsUnterminatedLongFinalLineAtVerifiedEOF(t *testing
 		t.Fatalf("resume=%d scanned=%d failures=%d tail=%d err=%v", got.ResumeOffset, got.ScannedBytes, got.Failures, len(got.Tail), err)
 	}
 }
+
+func TestReadActionsJobLogDoesNotAdvertiseAnUnrangedCursorBeyondStreamCap(t *testing.T) {
+	const prefix = "first complete line\n"
+	const count = jobLogStreamLimit + 64
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Length", fmt.Sprint(count))
+		w.WriteHeader(http.StatusOK)
+		w.(http.Flusher).Flush()
+		if strings.HasPrefix(r.Header.Get("Range"), "bytes=-") {
+			return // The first request only supplies the total size.
+		}
+		_, _ = fmt.Fprint(w, prefix)
+		_, _ = io.CopyN(w, jobLogPadding{}, count-int64(len(prefix)))
+	}))
+	defer server.Close()
+	location := mustURL(t, server.URL)
+	for _, read := range []struct {
+		name string
+		run  func() (ActionsJobLog, error)
+	}{
+		{"initial excerpt", func() (ActionsJobLog, error) { return readJobLogExcerpt(t.Context(), location) }},
+		{"head fallback", func() (ActionsJobLog, error) { return readJobLogExcerptFrom(t.Context(), location, 0) }},
+		{"page", func() (ActionsJobLog, error) { return readJobLogPage(t.Context(), location, 0) }},
+	} {
+		t.Run(read.name, func(t *testing.T) {
+			got, err := read.run()
+			if err != nil || !got.Truncated || got.TotalLines != 1 || got.ScannedBytes != int64(len(prefix)) ||
+				got.ResumeOffset != -1 || got.NextOffset != -1 {
+				t.Fatalf("partial result incorrectly continued: %+v err=%v", got, err)
+			}
+		})
+	}
+}
