@@ -92,6 +92,16 @@ func (s *Store) Close() error {
 	return errors.Join(s.db.Close(), s.writer.Close())
 }
 
+// CheckPrivateDataDirectory verifies an existing directory without creating or
+// changing it. Startup uses this before opening an installed database for migration.
+func CheckPrivateDataDirectory(dataDir string) error {
+	info, err := os.Lstat(dataDir)
+	if err != nil || !info.IsDir() || (runtime.GOOS != "windows" && info.Mode().Perm()&0077 != 0) {
+		return Fail("configuration_invalid", "Use a private directory with access restricted to its owner.", 500)
+	}
+	return nil
+}
+
 func Open(ctx context.Context, dataDir string, options ...OpenOption) (*Store, error) {
 	configuration := storeOptions{
 		schemaMigrationTimeout: DefaultSchemaMigrationTimeout,
@@ -111,15 +121,15 @@ func Open(ctx context.Context, dataDir string, options ...OpenOption) (*Store, e
 	if err := os.MkdirAll(dataDir, 0700); err != nil {
 		return nil, Fail("storage_unavailable", "The private data directory could not be created.", 500)
 	}
-	info, err := os.Lstat(dataDir)
-	if err != nil || !info.IsDir() || (runtime.GOOS != "windows" && info.Mode().Perm()&0077 != 0) {
-		return nil, Fail("configuration_invalid", "Use a private directory with access restricted to its owner.", 500)
+	if err := CheckPrivateDataDirectory(dataDir); err != nil {
+		return nil, err
 	}
 	path := filepath.Join(dataDir, "firecontroller.sqlite")
 	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0600)
 	if err == nil {
 		err = f.Close()
 	} else if errors.Is(err, os.ErrExist) {
+		var info os.FileInfo
 		info, err = os.Lstat(path)
 		if err == nil && (!info.Mode().IsRegular() || (runtime.GOOS != "windows" && info.Mode().Perm()&0077 != 0)) {
 			err = errors.New("unsafe database file")

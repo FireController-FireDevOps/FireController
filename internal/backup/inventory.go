@@ -723,7 +723,7 @@ func ValidateInstalledV7Destination(ctx context.Context, tx *sql.Tx) error {
 		}
 	}
 	if err = inbox.ValidateSnapshot(ctx, tx); err != nil {
-		return schemaInventoryError(ctx)
+		return inboxSchemaInventoryError(ctx, err, versions["inbox"])
 	}
 	if err = inbox.ValidateAttentionSnapshot(ctx, tx); err != nil {
 		return schemaInventoryError(ctx)
