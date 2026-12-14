@@ -43,8 +43,11 @@ func notifyRoundChange(ctx context.Context, tx *sql.Tx, scope core.Scope, pull i
 		return err
 	}
 	recipient, err := reviews.FollowerNoticeRecipient(ctx, tx, scope.ProjectID, pull, false)
-	if err != nil || recipient == "" || recipient == scope.WorkerID {
+	if err != nil || recipient == "" {
 		return err
+	}
+	if recipient == scope.WorkerID {
+		return inbox.SupersedeRoundAttention(ctx, tx, scope.ProjectID, recipient, pull, channel)
 	}
 	body += fmt.Sprintf(" Read the current state with `reviews rounds read --pr %d --channel %s`.", pull, channel)
 	key := fmt.Sprintf("review-rounds:%d:%s:%d", pull, channel, after.Revision)

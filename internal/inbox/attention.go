@@ -149,6 +149,16 @@ func rankAttentionSubject(ctx context.Context, tx *sql.Tx, project, recipient st
 	return err
 }
 
+// SupersedeRoundAttention clears an obsolete pending notice even when a
+// recipient's own round change does not send a replacement. History remains.
+func SupersedeRoundAttention(ctx context.Context, tx *sql.Tx, project, recipient string, pull int64, lane string) error {
+	_, err := tx.ExecContext(ctx, `UPDATE inbox_attention AS a SET inactive=1
+ WHERE a.project_id=? AND a.pull_number=? AND a.kind=? AND a.lane=? AND a.inactive=0
+ AND EXISTS (SELECT 1 FROM inbox_messages m WHERE m.project_id=a.project_id AND m.id=a.message_id AND m.recipient_worker_id=?)`,
+		project, pull, AttentionRounds, lane, recipient)
+	return err
+}
+
 // ResolveOperationAttention closes only the notices that refer to the exact
 // operation whose recovery or external stop the caller has established.
 func ResolveOperationAttention(ctx context.Context, tx *sql.Tx, project, operation string) error {

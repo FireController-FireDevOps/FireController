@@ -829,3 +829,38 @@ func TestControllerAttentionKeepsHistoryWhileSupersedingPendingNotice(t *testing
 		t.Fatal("replay did not retain the newer notice in the pending inbox", got.Code)
 	}
 }
+
+func TestSupersedeRoundAttentionKeepsRetainedNotice(t *testing.T) {
+	f := setup(t)
+	scope := core.Scope{ProjectID: f.a, PrincipalID: "service-lifecycle-sync"}
+	err := f.store.BackgroundWrite(t.Context(), func(ctx context.Context, tx *sql.Tx) error {
+		cli, err := inbox.PublishControllerAttention(ctx, tx, scope, "cli-round", f.recipient, "CLI lane closed", inbox.Attention{PullNumber: 42, Lane: "cli", Kind: inbox.AttentionRounds})
+		if err != nil {
+			return err
+		}
+		hosted, err := inbox.PublishControllerAttention(ctx, tx, scope, "hosted-round", f.recipient, "Hosted lane closed", inbox.Attention{PullNumber: 42, Lane: "hosted", Kind: inbox.AttentionRounds})
+		if err != nil {
+			return err
+		}
+		if err := inbox.SupersedeRoundAttention(ctx, tx, f.a, f.recipient, 42, "cli"); err != nil {
+			return err
+		}
+		for _, want := range []struct {
+			id, body string
+			inactive bool
+		}{{cli, "CLI lane closed", true}, {hosted, "Hosted lane closed", false}} {
+			var inactive bool
+			var body string
+			if err := tx.QueryRowContext(ctx, `SELECT a.inactive,m.body FROM inbox_attention a JOIN inbox_messages m ON m.project_id=a.project_id AND m.id=a.message_id WHERE a.project_id=? AND a.message_id=?`, f.a, want.id).Scan(&inactive, &body); err != nil {
+				return err
+			}
+			if inactive != want.inactive || body != want.body {
+				t.Errorf("notice %s = %t, %q; want %t, %q", want.id, inactive, body, want.inactive, want.body)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
