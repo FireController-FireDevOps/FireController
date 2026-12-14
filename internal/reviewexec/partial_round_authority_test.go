@@ -10,7 +10,7 @@ import (
 
 func TestFinalizedUsablePartialKeepsArchiveAndRoundAuthorityAligned(t *testing.T) {
 	f := attemptProjectionFixture(t, true)
-	roundGrant(t, f, 2, "cli", 0, 0, 3, "partial-round-grant")
+	roundGrant(t, f, 2, "cli", 0, 0, 1, "partial-round-grant")
 	receipt := f.enqueue(t, attemptProject, "partial-round-op", "cli", 2, 1)
 	roundBind(t, f, receipt.ID)
 	a := f.start(t, attemptProject, receipt)
@@ -44,6 +44,13 @@ func TestFinalizedUsablePartialKeepsArchiveAndRoundAuthorityAligned(t *testing.T
 		}
 	}
 	publish()
+	if got := roundRead(t, f, 2, "cli"); got.Used != 0 || roundPendingCount(t, f, 2, "cli") != 1 {
+		t.Fatalf("usable partial must reserve but not credit the round: %+v", got)
+	}
+	_, err = f.e.Enqueue(t.Context(), f.scope(t, attemptProject, f.writer, false), "competing-partial-round-op", Request{
+		ExpectedConfigurationRevision: 1, PullNumber: 2, Channel: "cli", HeadSHA: strings.Repeat("a", 40),
+	})
+	attemptCode(t, err, "review_round_capacity")
 	adjudicationDecide(t, f, evidence.ID, "settle-subset", 0, 0, "accepted")
 	if got := roundRead(t, f, 2, "cli"); got.Used != 0 {
 		t.Fatalf("unfinalized partial spent a round: %+v", got)
@@ -52,7 +59,7 @@ func TestFinalizedUsablePartialKeepsArchiveAndRoundAuthorityAligned(t *testing.T
 		t.Fatal(err)
 	}
 	publish()
-	if got := roundRead(t, f, 2, "cli"); got.Used != 1 || got.Dry != 0 {
+	if got := roundRead(t, f, 2, "cli"); got.Used != 1 || got.Dry != 0 || roundPendingCount(t, f, 2, "cli") != 0 {
 		t.Fatalf("settled partial round = %+v", got)
 	}
 	detail := cliPublicationDetail(t, f, 2, evidence.ID)

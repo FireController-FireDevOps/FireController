@@ -15,6 +15,8 @@ import (
 	"strings"
 	"time"
 
+	sqlite3 "modernc.org/sqlite/lib"
+
 	"github.com/benhook1013/FireController/internal/backup"
 	"github.com/benhook1013/FireController/internal/core"
 	"github.com/benhook1013/FireController/internal/instancehealth"
@@ -50,13 +52,14 @@ func upgradeInstalledV7(ctx context.Context, dir string, budget time.Duration, o
 	if err != nil || !info.Mode().IsRegular() || runtime.GOOS != "windows" && info.Mode().Perm()&0077 != 0 {
 		return v7Invalid("The installed database file is unavailable or unsafe.")
 	}
-	reader, err := openCutoverDB(path, "ro")
-	if err != nil {
-		return core.NormalizeStorageError(err)
+	version, err := probeCutoverVersion(ctx, path, "ro")
+	var coded interface{ Code() int }
+	if errors.As(err, &coded) && coded.Code() == sqlite3.SQLITE_READONLY_ROLLBACK {
+		// The private-file checks above passed. Let SQLite recover a hot
+		// rollback journal through an existing-file writable connection.
+		// The exclusive transition below still rechecks version and catalog.
+		version, err = probeCutoverVersion(ctx, path, "rw")
 	}
-	var version int
-	err = reader.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version)
-	err = errors.Join(err, reader.Close())
 	if err != nil {
 		return core.NormalizeStorageError(err)
 	}
@@ -69,7 +72,7 @@ func upgradeInstalledV7(ctx context.Context, dir string, budget time.Duration, o
 
 	staging, err := os.MkdirTemp("", "firecontroller-v7-catalog-")
 	if err != nil {
-		return v7Invalid("The current catalog could not be prepared for the v7 transition.")
+		return core.Fail("storage_unavailable", "The v7 transition catalog template directory could not be created.", 500)
 	}
 	defer os.RemoveAll(staging)
 	template, err := core.Open(ctx, staging, option)
@@ -274,6 +277,18 @@ func validateV7InboxReports(ctx context.Context, tx *sql.Tx) error {
 }
 
 func v7Invalid(message string) error { return core.Fail("schema_unsupported", message, 500) }
+
+// probeCutoverVersion leaves driver errors intact so the caller can distinguish
+// SQLite's exact hot-journal refusal from a generic read-only or storage error.
+func probeCutoverVersion(ctx context.Context, path, mode string) (int, error) {
+	db, err := openCutoverDB(path, mode)
+	if err != nil {
+		return 0, err
+	}
+	var version int
+	err = db.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version)
+	return version, errors.Join(err, db.Close())
+}
 
 func openCutoverDB(path, mode string) (*sql.DB, error) {
 	path = filepath.ToSlash(path)
