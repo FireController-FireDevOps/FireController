@@ -26,13 +26,17 @@ describe('public project browser', () => {
     const html = renderToStaticMarkup(<MemoryRouter><PublicSnapshotView snapshot={fixture()} historical /></MemoryRouter>);
     expect(html).toContain('Revision 2 · frozen'); expect(html).toContain('approved revision is frozen'); expect(html).toContain('href="/public/showcase"'); expect(html).not.toContain('/projects/'); expect(html).not.toContain('Live published view');
   });
-  it('renders approved Markdown as narrative without executing HTML or fetching authored images', () => {
-    const value = fixture(); value.content.description = '## Purpose\n\nUse **agents** together. ![Private image](https://elsewhere.example/track.png)';
-    value.content.project_map[0].description = 'A short *update*.\n\n- A milestone\n- [Reference](https://example.com/reference)';
-    const html = renderToStaticMarkup(<MemoryRouter><PublicSnapshotView snapshot={value} /></MemoryRouter>);
+  it.each([false, true])('renders public Markdown without activating prose links (historical=%s)', historical => {
+    const value = fixture();
+    value.content.description = '## Purpose\n\nUse **agents** together. [About reference](https://elsewhere.example/about) ![Private image](https://elsewhere.example/track.png)';
+    value.content.project_map[0].description = 'A short *update*.\n\n- A milestone\n- [Map reference](https://elsewhere.example/map)';
+    value.content.progress = [{ key: 'job', title: 'Approved progress', description: '[Job reference](#borrowed-details)', phase: '', status: '', links: [{key: 'approved', label: 'Approved guide', url: 'https://example.com/guide' }] }];
+    const html = renderToStaticMarkup(<MemoryRouter><PublicSnapshotView snapshot={value} historical={historical} /></MemoryRouter>);
     expect(html).toContain('<strong>agents</strong>'); expect(html).toContain('<em>update</em>'); expect(html).toContain('public-editorial'); expect(html).toContain('public-story');
-    expect(html).toContain('href="https://example.com/reference"'); expect(html).toContain('rel="noreferrer noopener"');
-    expect(html).not.toContain('src="https://elsewhere.example'); expect(html).not.toContain('private_extra'); expect(html).not.toContain('/projects/');
+    for (const label of ['About reference', 'Map reference', 'Job reference']) expect(html).toContain(`<span>${label}</span>`);
+    expect(html).not.toContain('elsewhere.example'); expect(html).not.toContain('borrowed-details');
+    expect(html).toContain('href="https://example.com/guide"'); expect(html).toContain('href="https://example.com/project"'); expect(html).toContain('rel="noreferrer noopener"');
+    expect(html).not.toContain('private_extra'); expect(html).not.toContain('/projects/');
   });
 
 });

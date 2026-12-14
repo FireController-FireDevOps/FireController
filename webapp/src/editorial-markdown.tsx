@@ -26,6 +26,13 @@ const components: Components = {
   code: ({ children, className }) => <code className={className}>{children}</code>,
 };
 
-export function EditorialMarkdown({ children, className = '' }: { children: string; className?: string }) {
-  return <div className={`editorial-markdown ${className}`.trim()}><ReactMarkdown components={components}>{children}</ReactMarkdown></div>;
+// Published prose does not authorize navigation. Keep link labels as ordinary
+// text; public destinations come from the separately approved structured links.
+const passiveComponents: Components = {
+  ...components,
+  a: ({ children }) => <span>{children}</span>,
+};
+
+export function EditorialMarkdown({ children, className = '', passiveLinks = false }: { children: string; className?: string; passiveLinks?: boolean }) {
+  return <div className={`editorial-markdown ${className}`.trim()}><ReactMarkdown components={passiveLinks ? passiveComponents : components}>{children}</ReactMarkdown></div>;
 }
