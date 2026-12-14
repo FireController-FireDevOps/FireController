@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { InfiniteQueryObserver, QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { MemoryRouter } from 'react-router';
-import { JobWorkstreamPanel, MapEntryContent, MapSummaryRows, MapHistoryRows, MapRevisionContent, ProjectMap, WorkstreamReferenceContent } from './project-map';
+import { JobWorkstreamPanel, MapEntryContent, MapSummaryRows, MapHistoryRows, MapRevisionContent, ProjectMap, projectEditorialQueryOptions, WorkstreamReferenceContent } from './project-map';
 import type { Page, ProjectMapEntry } from './types';
 import { refreshProjectMetadata } from './project-metadata';
 import { ApiError } from './api';
@@ -180,4 +180,119 @@ it.each([
     unsubscribe();
     client.clear();
   }
+});
+
+it.each(['overlapping entry', 'replayed cursor'])('discards an unsafe continuation before restarting: %s', async fault => {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const key = ['workspace', 'project_one'];
+  const page = (id: string, title: string, cursor?: string): Page<ProjectMapEntry> => ({
+    items: [{ ...entry, id, title, kind: 'section', description: '' }], has_more: Boolean(cursor), ...(cursor ? { cursor } : {}),
+  });
+  let restartCalls = 0;
+  let resolveRestart!: (value: Page<ProjectMapEntry>) => void;
+  const freshPage = new Promise<Page<ProjectMapEntry>>(resolve => { resolveRestart = resolve; });
+  const projectMapEditorial = vi.fn(async ({ cursor }: { cursor?: string }) => {
+    if (cursor === 'stale-next') {
+      return fault === 'overlapping entry'
+        ? page('second', 'Duplicate moved second entry', 'untrusted-followup')
+        : page('third', 'Unique third entry', 'stale-next');
+    }
+    if (cursor === 'safe-next') return page('final', 'Fresh continuation');
+    if (cursor !== undefined) throw new Error('discarded cursor escaped admission');
+    if (++restartCalls === 1) throw new ApiError('connection_failed', 'Temporary restart failure', 503);
+    return freshPage;
+  });
+  const session = { api: { projectMapEditorial }, controller: new AbortController() } as unknown as Session;
+  const options = projectEditorialQueryOptions(session, key);
+  client.setQueryData(options.queryKey, {
+    pages: [page('first', 'Cached first', 'cached-second'), page('second', 'Cached second', 'stale-next')],
+    pageParams: [undefined, 'cached-second'],
+  });
+  const observer = new InfiniteQueryObserver(client, options);
+  const unsubscribe = observer.subscribe(() => {});
+  const render = () => renderToStaticMarkup(<QueryClientProvider client={client}>
+    <WorkspaceContext.Provider value={{ session, key, home, ready: true, fail: vi.fn(), selectWorker: vi.fn() }}>
+      <MemoryRouter><ProjectMap /></MemoryRouter>
+    </WorkspaceContext.Provider>
+  </QueryClientProvider>);
+  const cursors = () => projectMapEditorial.mock.calls.map(([args]) => args.cursor);
+  try {
+    const rejected = await observer.fetchNextPage({ cancelRefetch: false });
+    expect(rejected.hasNextPage).toBe(false);
+    expect(rejected.data?.pages.at(-1)?.restartCursor).toBe('stale-next');
+    expect(rejected.data?.pages.flatMap(value => value.items.map(row => row.id))).toEqual(
+      fault === 'overlapping entry' ? ['first', 'second'] : ['first', 'second', 'third'],
+    );
+    const blocked = render();
+    expect(blocked.match(/id="second"/gu)).toHaveLength(1);
+    expect(blocked.match(/href="#second"/gu)).toHaveLength(1);
+    expect(blocked).not.toContain('Duplicate moved second entry');
+    expect(blocked).toContain('Refresh Project content');
+    expect(blocked).not.toContain('Load more Project content');
+
+    await expect(client.fetchInfiniteQuery({ ...options, pages: 1, staleTime: 0, retry: false })).rejects.toThrow('Temporary restart failure');
+    const recoverable = render();
+    expect(recoverable).toContain('Cached first');
+    expect(recoverable).toContain('Cached second');
+    expect(recoverable).toContain('Project content could not be refreshed. Try again.');
+    expect(observer.getCurrentResult().hasNextPage).toBe(false);
+    expect(cursors()).toEqual(['stale-next', undefined]);
+
+    const retry = client.fetchInfiniteQuery({ ...options, pages: 1, staleTime: 0, retry: false });
+    expect(render()).toContain('Cached second');
+    resolveRestart(page('first', 'Fresh first', 'safe-next'));
+    await retry;
+    expect(render()).not.toContain('Cached second');
+    expect(render()).toContain('Fresh first');
+    expect(render()).toContain('Load more Project content');
+    await observer.fetchNextPage({ cancelRefetch: false });
+    expect(render()).toContain('Fresh continuation');
+    expect(cursors()).toEqual(['stale-next', undefined, undefined, 'safe-next']);
+  } finally {
+    unsubscribe();
+    client.clear();
+  }
+});
+
+it('labels retained editorial content as stale until an independent retry succeeds', async () => {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const key = ['workspace', 'project_one'];
+  let available = false;
+  const projectMapEditorial = vi.fn(async (): Promise<Page<ProjectMapEntry>> => {
+    if (!available) throw new ApiError('invalid_response', 'Temporary editorial response error');
+    return { items: [{ ...entry, title: 'Current Project section' }], has_more: false };
+  });
+  const session = { api: { projectMapEditorial }, controller: new AbortController() } as unknown as Session;
+  const options = projectEditorialQueryOptions(session, key);
+  client.setQueryData(options.queryKey, {
+    pages: [{ items: [{ ...entry, title: 'Previously loaded section' }], has_more: true, cursor: 'old-more' }],
+    pageParams: [undefined],
+  });
+  const observer = new InfiniteQueryObserver(client, options);
+  const unsubscribe = observer.subscribe(() => {});
+  const render = () => renderToStaticMarkup(<QueryClientProvider client={client}>
+    <WorkspaceContext.Provider value={{ session, key, home, ready: true, fail: vi.fn(), selectWorker: vi.fn() }}>
+      <MemoryRouter><ProjectMap /></MemoryRouter>
+    </WorkspaceContext.Provider>
+  </QueryClientProvider>);
+  try {
+    await refreshProjectMetadata(client, key, {
+      items: [{ event_type: 'map.entry_updated', resource_id: entry.id, revision: 5, event_cursor: 'event-cursor' }],
+      event_cursor: 'event-cursor', has_more: false,
+    }, session.controller.signal);
+    const stale = render();
+    expect(stale).toContain('Previously loaded section');
+    expect(stale).toContain('Showing previously loaded Project content.');
+    expect(stale).toMatch(/Retry Project refresh|Refreshing Project content/u);
+    expect(stale).not.toContain('Load more Project content');
+    expect(projectMapEditorial).toHaveBeenCalledTimes(1);
+
+    available = true;
+    await observer.refetch({ cancelRefetch: false });
+    const fresh = render();
+    expect(fresh).toContain('Current Project section');
+    expect(fresh).not.toContain('Previously loaded section');
+    expect(fresh).not.toContain('Showing previously loaded Project content.');
+    expect(projectMapEditorial).toHaveBeenCalledTimes(2);
+  } finally { unsubscribe(); client.clear(); }
 });

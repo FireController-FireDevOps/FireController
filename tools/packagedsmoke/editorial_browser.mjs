@@ -21,7 +21,7 @@ try {
     need(response.status === 201);
     return response.json();
   };
-  const first = await create({kind:'section', title:'Project intent', description:'## Direction\n\nA long-form **editorial section** with useful context.\n\n- Keep the narrative readable\n- Preserve the stored order\n\n![Synthetic illustration](https://example.invalid/blocked.png)\n\n> Canvas quote for contrast.\n\nInline `canvas sample` code.\n\n```sh\nprintf \'canvas contrast\'\n```\n\n<img src="https://example.invalid/raw.png">', state:'In progress', phases:[], links:[], position:10});
+  const first = await create({kind:'section', title:'Project intent', description:'## Direction\n\nA long-form **editorial section** with useful context.\n\n- Keep the narrative readable\n- Preserve the stored order\n\n![Synthetic illustration](https://example.invalid/blocked.png)\n\n> Canvas quote for contrast.\n\nInline `canvas sample` code.\n\n```sh\nprintf \'canvas contrast\'\n```\n\n<img src="https://example.invalid/raw.png">' + '\n\nThe editorial intent explains the scope and why the first section includes longer prose. These synthetic paragraphs place the following section below the fold without a fixed spacer.'.repeat(12), state:'In progress', phases:[], links:[], position:10});
   const second = await create({kind:'section', title:'Project boundaries', description:'## Boundaries\n\nOptional progress metadata is absent here.'+'\n\nLong-form boundaries provide enough natural document content to test section navigation under the sticky header at every viewport. These synthetic paragraphs also exercise readable wrapping without relying on fixed spacer heights.'.repeat(12), state:'', phases:[], links:[], position:20});
 
   // Every semantic pair remains valid while canvas and surface muted roles differ.
@@ -96,8 +96,27 @@ try {
     await page.setViewportSize({width,height:900});
     need(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
     checkpoint='section-anchor-'+width;
-    await page.getByRole('navigation',{name:'Project sections',exact:true}).getByRole('link',{name:'Project intent',exact:true}).click();
-    await expect.poll(()=>page.locator('.project-editorial-entry h3').first().evaluate(heading=>heading.getBoundingClientRect().top>=document.querySelector('.mast').getBoundingClientRect().bottom),{timeout:5000}).toBe(true);
+    await page.evaluate(() => {
+      history.replaceState(history.state, '', location.pathname + location.search);
+      window.scrollTo({top:0, behavior:'instant'});
+    });
+    const heading = entries.nth(1).getByRole('heading',{name:'Project boundaries',exact:true});
+    const geometry = () => heading.evaluate(element => {
+      const {top, bottom} = element.getBoundingClientRect();
+      return {top, bottom, mastBottom:document.querySelector('.mast').getBoundingClientRect().bottom, height:window.innerHeight, scroll:window.scrollY};
+    });
+    const before = await geometry();
+    need(before.scroll === 0 && before.top >= before.height);
+    const destination = '#'+second.id;
+    const sectionLink = page.getByRole('navigation',{name:'Project sections',exact:true}).getByRole('link',{name:'Project boundaries',exact:true});
+    await expect(entries.nth(1)).toHaveAttribute('id',second.id);
+    await expect(sectionLink).toHaveAttribute('href',destination);
+    await sectionLink.click();
+    await expect.poll(() => page.evaluate(() => location.hash),{timeout:5000}).toBe(destination);
+    await expect.poll(async () => {
+      const after = await geometry();
+      return after.scroll > before.scroll && after.top >= Math.max(0, after.mastBottom) && after.bottom <= after.height;
+    },{timeout:5000}).toBe(true);
     checkpoint='layout-'+width;
     if(config.diagnostic_directory){
       await fs.mkdir(config.diagnostic_directory,{recursive:true,mode:0o700});
@@ -205,10 +224,16 @@ try {
   need(await publicEntries.locator('img,script').count()===0&&await shared.evaluate(()=>window.editorialRawExecuted===undefined));
   need(await shared.getByRole('link',{name:'Unsafe destination',exact:true}).count()===0);
   await expect(shared.getByText('Unsafe destination',{exact:true})).toBeVisible();
-  checkpoint='public-links';const approvedLink=shared.getByRole('link',{name:'Project source',exact:true});
-  need(await approvedLink.getAttribute('href')==='https://github.com/example/public-project'&&await approvedLink.getAttribute('target')==='_blank');
-  need((await approvedLink.getAttribute('rel')).split(' ').includes('noopener'));
-  need((await shared.getByRole('link',{name:'Public guide',exact:false}).getAttribute('href'))==='https://github.com/example/public-project');
+  checkpoint='public-links';
+  const publicProse=publicEntries.first().locator('.editorial-markdown');
+  await expect(publicProse.getByText('Project source',{exact:true})).toBeVisible();
+  await expect(publicProse.getByRole('link')).toHaveCount(0);
+  const approvedLink=publicEntries.first().getByRole('link',{name:/^Public guide\b/u});
+  await expect(approvedLink).toBeVisible();
+  await expect(approvedLink).toHaveAttribute('href','https://github.com/example/public-project');
+  await expect(approvedLink).toHaveAttribute('target','_blank');
+  const rel=(await approvedLink.getAttribute('rel') ?? '').split(/\s+/u);
+  need(rel.includes('noopener') && rel.includes('noreferrer'));
   checkpoint='public-privacy';const forbidden=['PRIVATE_',config.project,config.worker,config.other_worker,first.id,second.id,changed.id,privateJob.id];
   need(!forbidden.some(value=>JSON.stringify(snapshot).includes(value))&&!forbidden.some(value=>snapshot.content.project_map.some(card=>card.description.includes(value))));
   need(!(await shared.content()).includes('PRIVATE_')&&await shared.getByLabel('Project credential',{exact:true}).count()===0);

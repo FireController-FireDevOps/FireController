@@ -144,7 +144,7 @@ func projectMapPhaseID(id string) bool {
 	return true
 }
 
-func validProjectMapEditable(entry ProjectMapEditable) bool {
+func validProjectMapEditableFields(entry ProjectMapEditable) bool {
 	if !projectMapKind(entry.Kind) || entry.Position < 0 || entry.Position > 1000000 || !projectMapTitle(entry.Title, 240) || !noteText(entry.State, 240, false, false) || !noteText(entry.Description, 8<<10, false, true) || !noteText(entry.Where, 8<<10, false, true) || !noteText(entry.Next, 8<<10, false, true) || !noteText(entry.Trigger, 8<<10, false, true) || entry.Phases == nil || entry.Links == nil || len(entry.Phases) > 64 || len(entry.Links) > 12 {
 		return false
 	}
@@ -164,8 +164,16 @@ func validProjectMapEditable(entry ProjectMapEditable) bool {
 			return false
 		}
 	}
+	return true
+}
+
+func projectMapEditableFits(entry ProjectMapEditable) bool {
 	body, err := json.Marshal(entry)
 	return err == nil && len(body) <= 64<<10
+}
+
+func validProjectMapEditable(entry ProjectMapEditable) bool {
+	return validProjectMapEditableFields(entry) && projectMapEditableFits(entry)
 }
 
 func normalizeProjectMap(entry ProjectMapEditable) ProjectMapEditable {
@@ -191,6 +199,16 @@ func ValidateProjectMapEditable(entry ProjectMapEditable) error {
 // DecodeProjectMapEditable validates an explicit input document before client
 // setup. Optional omission means replacement defaults; scalar null is invalid.
 func DecodeProjectMapEditable(data []byte) (ProjectMapEditable, error) {
+	entry, err := decodeProjectMapEditableFields(data)
+	if err != nil || !projectMapEditableFits(entry) {
+		return ProjectMapEditable{}, mutationValidation()
+	}
+	return entry, nil
+}
+
+// Decode field shape and normalize names without applying a full-record
+// encoding limit. A partial edit may use this with an artificial entry shape.
+func decodeProjectMapEditableFields(data []byte) (ProjectMapEditable, error) {
 	var entry ProjectMapEditable
 	if len(data) > 256<<10 || strictjson.Decode(data, &entry) != nil {
 		return ProjectMapEditable{}, mutationValidation()
@@ -218,7 +236,7 @@ func DecodeProjectMapEditable(data []byte) (ProjectMapEditable, error) {
 		}
 	}
 	entry = normalizeProjectMap(entry)
-	if !validProjectMapEditable(entry) {
+	if !validProjectMapEditableFields(entry) {
 		return ProjectMapEditable{}, mutationValidation()
 	}
 	return entry, nil

@@ -3,6 +3,7 @@ import type { QueryClient, QueryKey } from '@tanstack/react-query';
 import type { Page, Presentation, ProjectMetadataPage, Worker } from './types';
 import { refreshEventQueries, type EventQueryFailure } from './queries';
 import { ApiError, type Api } from './api';
+import { terminalBrowserSession } from './browser-session';
 
 export function isCurrentProjectView(project: string, pathname: string, lifetime: AbortController, current: AbortController | undefined): boolean {
   const path = `/projects/${encodeURIComponent(project)}`;
@@ -168,6 +169,11 @@ export async function refreshProjectMetadata(client: QueryClient, key: QueryKey,
         await refreshEventQueries(client, prefix, viewLifetime, workerFirst !== undefined, found => { failures = found; });
       }
     } catch (error) {
+      // Editorial content is one independently recoverable read. Keep its
+      // query invalidated and let the view report/retry the failure without
+      // blocking the project cursor or healthy dependent views.
+      if (prefix[key.length] === 'map-editorial' && failures.length > 0 && failures.every(({ error }) =>
+        !isViewCancellation(error) && !(error instanceof ApiError && (terminalBrowserSession(error) || error.code === 'invalid_binding')))) continue;
       // Cache entries can disappear when the selected worker changes; only
       // classify reads that actually failed in this batch, not cached errors.
       const workerContinuation = (queryKey: QueryKey) =>

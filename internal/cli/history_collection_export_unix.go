@@ -5,7 +5,17 @@ package cli
 import "os"
 
 func createHistoryExportFile(dir string) (*os.File, error) {
-	file, err := os.CreateTemp(dir, ".fc-history-*")
+	return createProtectedArtifactFile(dir, ".fc-history-")
+}
+
+func createPrivatePublicationFile(dir string) (*os.File, error) {
+	return createProtectedArtifactFile(dir, ".fc-publication-")
+}
+
+// Create the still-empty artifact with its final access boundary before text
+// is written. Callers publish only via a no-replace same-directory link.
+func createProtectedArtifactFile(dir, prefix string) (*os.File, error) {
+	file, err := os.CreateTemp(dir, prefix+"*")
 	if err != nil {
 		return nil, err
 	}

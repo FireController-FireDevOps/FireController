@@ -12,6 +12,16 @@ import (
 )
 
 func createHistoryExportFile(dir string) (*os.File, error) {
+	return createProtectedArtifactFile(dir, ".fc-history-")
+}
+
+func createPrivatePublicationFile(dir string) (*os.File, error) {
+	return createProtectedArtifactFile(dir, ".fc-publication-")
+}
+
+// Create the still-empty artifact with its final access boundary before text
+// is written. Callers publish only via a no-replace same-directory link.
+func createProtectedArtifactFile(dir, prefix string) (*os.File, error) {
 	user, err := windows.GetCurrentProcessToken().GetTokenUser()
 	if err != nil {
 		return nil, err
@@ -27,7 +37,7 @@ func createHistoryExportFile(dir string) (*os.File, error) {
 		SecurityDescriptor: descriptor,
 	}
 
-	name := filepath.Join(dir, ".fc-history-"+rand.Text())
+	name := filepath.Join(dir, prefix+rand.Text())
 	path := name
 	// Match Go file operations on long absolute drive and UNC paths.
 	if len(path) >= 248 && !strings.HasPrefix(path, `\\?\`) && !strings.HasPrefix(path, `\\.\`) {

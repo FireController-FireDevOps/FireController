@@ -1,5 +1,6 @@
 import { QueryClient, QueryObserver, type QueryKey } from '@tanstack/react-query';
 import { describe, expect, it } from 'vitest';
+import { ApiError } from './api';
 import { projectEventTypes } from './project-event-types';
 import { refreshProjectMetadata } from './project-metadata';
 import { validMetadataPage } from './presentation';
@@ -193,4 +194,53 @@ describe('live private project views', () => {
     }
     expect(validMetadataPage({ ...complete, items: [{ ...complete.items[0], payload: { body: 'private' } }] }, 25, 'record_one')).toBe(false);
   });
+});
+
+it.each([
+  new ApiError('invalid_response', 'Editorial response did not decode'),
+  new ApiError('deadline_exceeded', 'Editorial read exceeded its deadline'),
+  new ApiError('forbidden', 'Project access ended', 403),
+  new ApiError('instance_mismatch', 'Server identity changed', 409),
+  new ApiError('invalid_binding', 'Project binding ended', 400),
+])('keeps editorial refresh failures isolated without swallowing session failure: $code', async failure => {
+  const f = fixture();
+  const mapEntry = f.add(['map-entry', 'entry_one']);
+  const workstream = f.add(['job-workstream', 'job_one']);
+  const job = f.add(['job', 'job_one']);
+  const queryKey = [...key, 'map-editorial'];
+  const terminal = ['forbidden', 'instance_mismatch', 'invalid_binding'].includes(failure.code);
+  let reads = 0;
+  let available = false;
+  f.client.setQueryData(queryKey, 'cached editorial');
+  const editorial = new QueryObserver(f.client, { queryKey, queryFn: async () => {
+    reads++;
+    if (!available) throw failure;
+    return 'fresh editorial';
+  } });
+  const unsubscribe = editorial.subscribe(() => {});
+  try {
+    const signal = new AbortController().signal;
+    const mapPage = refreshProjectMetadata(f.client, key, page([{ event_type: 'map.entry_updated', resource_id: 'entry_one' }]), signal);
+    if (terminal) {
+      await expect(mapPage).rejects.toBe(failure);
+      expect(mapEntry.reads()).toBe(0);
+      expect(workstream.reads()).toBe(0);
+    } else {
+      await expect(mapPage).resolves.toBeUndefined();
+      expect(mapEntry.reads()).toBe(1);
+      expect(workstream.reads()).toBe(1);
+    }
+    expect(f.client.getQueryState(queryKey)).toMatchObject({ isInvalidated: true, error: failure, data: 'cached editorial' });
+    expect(reads).toBe(1);
+    if (!terminal) {
+      await refreshProjectMetadata(f.client, key, page([{ event_type: 'job.updated', resource_id: 'job_one' }]), signal);
+      expect(job.reads()).toBe(1);
+      expect(reads).toBe(1);
+      available = true;
+      const retry = await editorial.refetch({ cancelRefetch: false });
+      expect(retry.data).toBe('fresh editorial');
+      expect(f.client.getQueryState(queryKey)?.isInvalidated).toBe(false);
+      expect(reads).toBe(2);
+    }
+  } finally { unsubscribe(); f.close(); }
 });

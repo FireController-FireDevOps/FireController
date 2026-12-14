@@ -163,3 +163,42 @@ func TestProjectMapTypedChangesRequireUTF8BeforeEncoding(t *testing.T) {
 		t.Fatalf("valid Unicode not preserved: %s, %v", encoded, err)
 	}
 }
+
+func TestProjectMapChangesSizeDoesNotChargePlaceholderFields(t *testing.T) {
+	const capBytes = 64 << 10
+	// Literal markup is valid project prose and expands under JSON encoding.
+	// The two selected fields fit the wire limit, and the real entry with
+	// its short retained title lands exactly on the full-record limit.
+	description := strings.Repeat("<", 1615) + strings.Repeat("x", 6577)
+	where := strings.Repeat("<", 8189)
+	entry := client.ProjectMapEditable{Kind: "workstream", Title: "A", Description: description, Where: where, Phases: []client.ProjectMapPhase{}, Links: []client.ProjectMapLink{}}
+	full, err := json.Marshal(entry)
+	if err != nil || len(full) != capBytes {
+		t.Fatalf("full fixture bytes=%d, err=%v", len(full), err)
+	}
+	if _, err := client.DecodeProjectMapEditable(full); err != nil {
+		t.Fatalf("valid full record at encoding limit: %v", err)
+	}
+	raw, err := json.Marshal(client.ProjectMapChanges{Description: &description, Where: &where})
+	if err != nil || len(raw) > capBytes {
+		t.Fatalf("selected fixture bytes=%d, err=%v", len(raw), err)
+	}
+	changes, err := client.DecodeProjectMapChanges(raw)
+	if err != nil || changes.Title != nil || changes.Description == nil || *changes.Description != description || changes.Where == nil || *changes.Where != where {
+		t.Fatalf("selected fields were rejected or altered: %v", err)
+	}
+	if err := client.ValidateUpdateProjectMapEntryRequest(client.UpdateProjectMapEntryRequest{ExpectedRevision: 1, Changes: changes}); err != nil {
+		t.Fatalf("typed selected fields were rejected: %v", err)
+	}
+	entry.Title = "AB"
+	above, err := json.Marshal(entry)
+	if err != nil || len(above) != capBytes+1 {
+		t.Fatalf("oversize full record bytes=%d, err=%v", len(above), err)
+	}
+	if _, err := client.DecodeProjectMapEditable(above); err == nil {
+		t.Fatal("full decoder accepted a record above its encoded limit")
+	}
+	if _, err := client.DecodeProjectMapChanges(append(raw, []byte(strings.Repeat(" ", capBytes+1-len(raw)))...)); err == nil {
+		t.Fatal("selected decoder accepted input above its raw size limit")
+	}
+}

@@ -58,7 +58,9 @@ func DecodeProjectMapChanges(data []byte) (ProjectMapChanges, error) {
 	}
 	delete(candidate, "trigger")
 	encoded, _ := json.Marshal(candidate)
-	normalized, err := DecodeProjectMapEditable(encoded)
+	// These placeholders permit shared field validation only. The server
+	// checks the actual merged kind and serialized size, not this shape.
+	normalized, err := decodeProjectMapEditableFields(encoded)
 	if err != nil || changes.Trigger != nil && !noteText(*changes.Trigger, 8<<10, false, true) {
 		return ProjectMapChanges{}, mutationValidation()
 	}

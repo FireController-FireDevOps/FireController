@@ -19,10 +19,9 @@ import (
 )
 
 type preparedPublicationReceipt struct {
-	ExpectedRevision int64                     `json:"expected_revision"`
-	SHA256           string                    `json:"preview_sha256"`
-	PreparedFile     string                    `json:"prepared_file"`
-	Changes          client.PublicationChanges `json:"changes"`
+	ExpectedRevision int64  `json:"expected_revision"`
+	SHA256           string `json:"preview_sha256"`
+	PreparedFile     string `json:"prepared_file"`
 }
 
 func TestPublicationPrepareActualPinnedSelectionsPreserveEditorialAndApplyExactly(t *testing.T) {
@@ -75,10 +74,14 @@ func TestPublicationPrepareActualPinnedSelectionsPreserveEditorialAndApplyExactl
 	beforeProviders := f.resolverHit.Load()
 	response := invoke("publication", "prepare", "--file", changes, "--output", output)
 	var receipt preparedPublicationReceipt
-	if err := json.Unmarshal([]byte(response), &receipt); err != nil || receipt.ExpectedRevision != 1 || receipt.PreparedFile != output || len(receipt.SHA256) != 64 || receipt.Changes.JobRefs.Upsert[0].SummaryRevision != 1 {
+	if err := json.Unmarshal([]byte(response), &receipt); err != nil || receipt.ExpectedRevision != 1 || receipt.PreparedFile != output || len(receipt.SHA256) != 64 {
 		t.Fatal(response, err)
 	}
-	if len(response) > 16<<10 || strings.Contains(response, "PRIVATE") || strings.Contains(response, "Keep markdown") || reads.Load() != beforeReads+1 || previews.Load() != beforePreviews+1 || !reflect.DeepEqual(before, mapLedgerCounts(t, f)) {
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(response), &fields); err != nil || len(fields) != 3 || fields["expected_revision"] == nil || fields["preview_sha256"] == nil || fields["prepared_file"] == nil {
+		t.Fatal("prepared receipt must contain only the three documented keys")
+	}
+	if len(response) > 16<<10 || strings.Contains(response, "PRIVATE") || strings.Contains(response, "Keep markdown") || strings.Contains(response, "Selected review") || reads.Load() != beforeReads+1 || previews.Load() != beforePreviews+1 || !reflect.DeepEqual(before, mapLedgerCounts(t, f)) {
 		t.Fatal("prepare echoed full prose, reread, or mutated", response)
 	}
 	if f.resolverHit.Load() != beforeProviders {

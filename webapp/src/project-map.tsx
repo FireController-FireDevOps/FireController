@@ -1,12 +1,13 @@
-import { useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useParams } from 'react-router';
-import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
-import { Pager, ReadState, signalFor, usePaging, useWorkspace } from './workspace';
+import { infiniteQueryOptions, replaceEqualDeep, useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query';
+import type { InfiniteData } from '@tanstack/react-query';
+import { Pager, ReadState, signalFor, usePaging, useWorkspace, type Session } from './workspace';
 import { useProjectHeading } from './presentation-context';
 import { ApiError, projectMapURL } from './api';
 import { terminalBrowserSession } from './browser-session';
 import { EditorialMarkdown } from './editorial-markdown';
-import type { JobWorkstream, ProjectMapEntry, ProjectMapKind, ProjectMapSummary, ProjectMapHistorySummary, ProjectMapRevision } from './types';
+import type { JobWorkstream, Page, ProjectMapEntry, ProjectMapKind, ProjectMapSummary, ProjectMapHistorySummary, ProjectMapRevision } from './types';
 
 const pageSize = 20;
 const entryPath = (home: string, id: string) => `${home}/map/entries/${encodeURIComponent(id)}`;
@@ -32,18 +33,71 @@ export function ProjectMap() {
   </section>;
 }
 
-function ProjectEditorial({ label }: { label: string }) {
-  const { session, key } = useWorkspace();
-  const query = useInfiniteQuery({
+type EditorialPage = Page<ProjectMapEntry> & { restartCursor?: string };
+type EditorialData = InfiniteData<EditorialPage, string | undefined>;
+
+export function projectEditorialQueryOptions(session: Session, key: readonly string[]) {
+  return infiniteQueryOptions({
     queryKey: [...key, 'map-editorial'],
     initialPageParam: undefined as string | undefined,
-    queryFn: ({ pageParam, signal }) => session.api.projectMapEditorial({ limit: 5, ...(pageParam ? { cursor: pageParam } : {}) }, signalFor(session, signal)),
-    getNextPageParam: page => page.has_more ? page.cursor : undefined,
+    queryFn: async ({ pageParam, signal }): Promise<EditorialPage> => {
+      const page = await session.api.projectMapEditorial({ limit: 5, ...(pageParam ? { cursor: pageParam } : {}) }, signalFor(session, signal));
+      if (new Set(page.items.map(item => item.id)).size !== page.items.length) {
+        throw new ApiError('invalid_response', 'The Project map page repeats an entry.');
+      }
+      return page;
+    },
+    getNextPageParam: (page, _pages, _param, pageParams) =>
+      page.has_more && !page.restartCursor && !pageParams.includes(page.cursor) ? page.cursor : undefined,
+    structuralSharing: (old, fetched) => {
+      const data = fetched as EditorialData;
+      const seen = new Set<string>();
+      const cursors = new Set<string>();
+      for (const [index, page] of data.pages.entries()) {
+        const cursor = data.pageParams[index];
+        if (cursor !== undefined) cursors.add(cursor);
+        const overlaps = page.items.some(item => seen.has(item.id));
+        const repeatsCursor = page.has_more && page.cursor !== undefined && cursors.has(page.cursor);
+        const unsafeCursor = overlaps ? cursor : repeatsCursor ? page.cursor : undefined;
+        if (unsafeCursor !== undefined) {
+          // Drop an overlapping response, or keep its unique rows but
+          // never reuse a cursor the response points back to.
+          const pages = data.pages.slice(0, index + (overlaps ? 0 : 1));
+          const last = pages.length - 1;
+          pages[last] = { ...pages[last], restartCursor: unsafeCursor };
+          return replaceEqualDeep(old, { pages, pageParams: data.pageParams.slice(0, pages.length) });
+        }
+        for (const item of page.items) seen.add(item.id);
+      }
+      return replaceEqualDeep(old, data);
+    },
     staleTime: Infinity,
   });
+}
+
+function ProjectEditorial({ label }: { label: string }) {
+  const { session, key } = useWorkspace();
+  const client = useQueryClient();
+  const options = useMemo(() => projectEditorialQueryOptions(session, key), [session, key]);
+  const query = useInfiniteQuery(options);
+  const restartCursor = query.data?.pages.at(-1)?.restartCursor;
+  const restartRequired = restartCursor !== undefined;
+  const attemptedRestart = useRef<string | undefined>(undefined);
+  const restart = useCallback(() => {
+    if (restartCursor === undefined || client.getQueryState(options.queryKey)?.fetchStatus !== 'idle') return;
+    attemptedRestart.current = restartCursor;
+    // Keep the clean prefix on temporary failure; only fresh success
+    // replaces it. A retry never starts with the discarded cursor.
+    void client.fetchInfiniteQuery({ ...options, pages: 1, staleTime: 0, retry: false }).catch(() => {});
+  }, [client, options, restartCursor]);
   // Let ReadState invoke the workspace reconnect policy even with cached pages.
   const accessEnded = query.error instanceof ApiError && terminalBrowserSession(query.error);
+  useEffect(() => {
+    if (restartCursor === undefined) attemptedRestart.current = undefined;
+    else if (!accessEnded && query.fetchStatus === 'idle' && attemptedRestart.current !== restartCursor) restart();
+  }, [accessEnded, query.fetchStatus, restart, restartCursor]);
   const entries = accessEnded ? [] : (query.data?.pages.flatMap(page => page.items) ?? []);
+  const editorialRefreshFailed = !accessEnded && !restartRequired && (query.isRefetchError || query.isLoadingError);
   // Event refetches replace loaded pages and their cursors together. Even an
   // already-queued click must not supersede that refresh.
   return <>
@@ -54,8 +108,10 @@ function ProjectEditorial({ label }: { label: string }) {
     <ReadState error={entries.length ? undefined : query.error} loading={query.isPending} empty={false}>
       {entries.length ? <div className="project-editorial-body">{entries.map(entry => <ProjectEditorialEntry key={entry.id} entry={entry} />)}</div> : <p className="editorial-empty">No Project content has been added yet.</p>}
     </ReadState>
-    {!accessEnded && query.hasNextPage && <div className="editorial-more"><button type="button" disabled={query.fetchStatus !== 'idle'} onClick={() => { void query.fetchNextPage({ cancelRefetch: false }); }}>{query.isFetchingNextPage ? 'Loading more…' : 'Load more Project content'}</button></div>}
-    {!accessEnded && query.isFetchNextPageError && <p className="notice" role="alert">More Project content could not be loaded. Try again.</p>}
+    {editorialRefreshFailed && <div className="editorial-more">{entries.length > 0 && <p className="notice" role="status">Showing previously loaded Project content. The latest version could not be loaded.</p>}<button type="button" disabled={query.fetchStatus !== 'idle'} onClick={() => { void query.refetch({ cancelRefetch: false }); }}>{query.isFetching ? 'Refreshing Project content&' : 'Retry Project refresh'}</button></div>}
+    {!accessEnded && restartRequired && <div className="editorial-more"><button type="button" disabled={query.fetchStatus !== 'idle'} onClick={restart}>{query.isFetching ? 'Refreshing Project content&' : 'Refresh Project content'}</button></div>}
+    {!accessEnded && !editorialRefreshFailed && !restartRequired && query.hasNextPage && <div className="editorial-more"><button type="button" disabled={query.fetchStatus !== 'idle'} onClick={() => { void query.fetchNextPage({ cancelRefetch: false }); }}>{query.isFetchingNextPage ? 'Loading more&' : 'Load more Project content'}</button></div>}
+    {!accessEnded && (query.isFetchNextPageError || restartRequired && query.isError) && <p className="notice" role="alert">{restartRequired ? 'Project content could not be refreshed. Try again.' : 'More Project content could not be loaded. Try again.'}</p>}
   </>;
 }
 

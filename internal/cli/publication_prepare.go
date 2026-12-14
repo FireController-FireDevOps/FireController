@@ -13,10 +13,9 @@ import (
 )
 
 type publicationPreparedReceipt struct {
-	ExpectedRevision int64                     `json:"expected_revision"`
-	PreviewSHA256    string                    `json:"preview_sha256"`
-	PreparedFile     string                    `json:"prepared_file"`
-	Changes          client.PublicationChanges `json:"changes"`
+	ExpectedRevision int64  `json:"expected_revision"`
+	PreviewSHA256    string `json:"preview_sha256"`
+	PreparedFile     string `json:"prepared_file"`
 }
 
 func publicationOutputFailure(code string) error {
@@ -48,7 +47,7 @@ func preparePublicationOutput(in *publicationInvocation) error {
 		return publicationOutputFailure("prepared_file_failed")
 	}
 	// Bound the complete model-facing receipt before credentials or requests.
-	receipt := publicationPreparedReceipt{in.changes.ExpectedRevision, string(make([]byte, 64)), in.output, in.changes}
+	receipt := publicationPreparedReceipt{in.changes.ExpectedRevision, string(make([]byte, 64)), in.output}
 	raw, err := json.Marshal(receipt)
 	if err != nil || len(raw) > 16<<10 {
 		return publicationOutputFailure("prepared_receipt_too_large")
@@ -69,7 +68,7 @@ func executePublicationPreparation(ctx context.Context, c *client.Client, in *pu
 	if err = savePreparedPublication(ctx, in.output, data); err != nil {
 		return publicationPreparedReceipt{}, err
 	}
-	return publicationPreparedReceipt{input.ExpectedRevision, sha, in.output, in.changes}, nil
+	return publicationPreparedReceipt{input.ExpectedRevision, sha, in.output}, nil
 }
 
 // Stage complete bytes privately and then link them atomically into the new
@@ -78,18 +77,15 @@ func savePreparedPublication(ctx context.Context, path string, data []byte) erro
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	f, err := os.CreateTemp(filepath.Dir(path), ".fc-publication-*")
+	f, err := createPrivatePublicationFile(filepath.Dir(path))
 	if err != nil {
 		return publicationOutputFailure("prepared_file_failed")
 	}
 	defer f.Close()
 	defer os.Remove(f.Name())
-	if err = f.Chmod(0600); err == nil {
-		var n int
-		n, err = f.Write(data)
-		if err == nil && n != len(data) {
-			err = io.ErrShortWrite
-		}
+	n, err := f.Write(data)
+	if err == nil && n != len(data) {
+		err = io.ErrShortWrite
 	}
 	if err == nil {
 		err = f.Sync()

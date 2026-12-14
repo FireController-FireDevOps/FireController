@@ -123,7 +123,7 @@ func TestPackagedTextAuthoringSmoke(t *testing.T) {
 		}
 		return body
 	}
-	refuse := func(args ...string) {
+	refuse := func(expectedCode string, args ...string) {
 		t.Helper()
 		bounded, stop := context.WithTimeout(ctx, stepTimeout)
 		defer stop()
@@ -132,8 +132,15 @@ func TestPackagedTextAuthoringSmoke(t *testing.T) {
 		command.WaitDelay = time.Second
 		out, diagnostic := &boundedOutput{}, &boundedOutput{}
 		command.Stdout, command.Stderr = out, diagnostic
-		if command.Run() == nil || out.len() != 0 || diagnostic.len() > 4096 || !json.Valid(diagnostic.bytes()) || bytes.Contains(diagnostic.bytes(), bytes.TrimSpace(token)) {
-			t.Fatal("guarded authoring refusal failed")
+		var problem struct {
+			Error struct {
+				Code string `json:"code"`
+			} `json:"error"`
+		}
+		if command.Run() == nil || out.len() != 0 || diagnostic.len() > 4096 ||
+			bytes.Contains(diagnostic.bytes(), bytes.TrimSpace(token)) ||
+			json.Unmarshal(diagnostic.bytes(), &problem) != nil || problem.Error.Code != expectedCode {
+			t.Fatalf("guarded %s %s refusal did not report %s", args[0], args[1], expectedCode)
 		}
 	}
 	write := func(name string, value any) string {
@@ -201,8 +208,8 @@ func TestPackagedTextAuthoringSmoke(t *testing.T) {
 	if updated.Revision != 2 || updated.Description != entry.Description || updated.Where != entry.Where || updated.Next != "One new milestone" || !reflect.DeepEqual(updated.Phases, entry.Phases) || updated.Kind != entry.Kind {
 		t.Fatal("one-field edit did not preserve omitted source")
 	}
-	refuse("map", "update", created.ID, "--file", patch, "--expect-revision", "1", "--key", "authoring-stale")
-	refuse("map", "update", created.ID, "--file", write("phase-loss.json", map[string]any{"phases": []any{}}), "--expect-revision", "2", "--key", "authoring-phase-loss")
+	refuse("revision_conflict", "map", "update", created.ID, "--file", patch, "--expect-revision", "1", "--key", "authoring-stale")
+	refuse("validation_failed", "map", "update", created.ID, "--file", write("phase-loss.json", map[string]any{"phases": []any{}}), "--expect-revision", "2", "--key", "authoring-phase-loss")
 	command := exec.CommandContext(ctx, fcmcp, base...)
 	command.Env = env
 	mcpStderr := &boundedOutput{}
@@ -259,6 +266,19 @@ func TestPackagedTextAuthoringSmoke(t *testing.T) {
 	if !bytes.Equal(firstReceipt, call(args...)) {
 		t.Fatal("historical partial edit replay changed receipt")
 	}
+	var afterReplay client.ProjectMapEntry
+	decode(t, call("map", "read", created.ID), &afterReplay)
+	if afterReplay.Revision != 4 || afterReplay.Next != "" || afterReplay.State != "Ready" ||
+		afterReplay.Description != entry.Description || afterReplay.Where != entry.Where ||
+		!reflect.DeepEqual(afterReplay.Phases, entry.Phases) {
+		t.Fatal("historical replay changed current Map state")
+	}
+	const unpublishedMapDescription = "UNSELECTED_MAP_DESCRIPTION_FIVE"
+	call("map", "update", created.ID, "--file", write("map-description-five.json", map[string]any{"description": unpublishedMapDescription}), "--expect-revision", "4", "--key", "authoring-map-unselected")
+	decode(t, call("map", "read", created.ID), &updated)
+	if updated.Revision != 5 || updated.Description != unpublishedMapDescription {
+		t.Fatal("later unpublished map source was not installed")
+	}
 	call("jobs", "update", job.ID, "--expect-revision", "1", "--brief", "PRIVATE_BRIEF_NEW", "--key", "authoring-private-job")
 	setSummary(2, 1, "UNSELECTED_SUMMARY_TWO", "Unselected later audience prose", "authoring-summary-two")
 
@@ -291,7 +311,7 @@ func TestPackagedTextAuthoringSmoke(t *testing.T) {
 	if config.Revision != 1 || config.Manifest.Description != "Original project introduction" {
 		t.Fatal("prepare published before explicit apply")
 	}
-	refuse("publication", "prepare", "--file", plan, "--output", prepared)
+	refuse("prepared_file_exists", "publication", "prepare", "--file", plan, "--output", prepared)
 	preserved, _ := os.ReadFile(prepared)
 	if !bytes.Equal(approvedRaw, preserved) {
 		t.Fatal("prepare overwrote a retained approved artifact")
@@ -318,7 +338,7 @@ func TestPackagedTextAuthoringSmoke(t *testing.T) {
 		t.Fatal("replayed preparation created another publication revision")
 	}
 	staleOutput := filepath.Join(private, "stale-preparation.json")
-	refuse("publication", "prepare", "--file", plan, "--output", staleOutput)
+	refuse("publication_revision_conflict", "publication", "prepare", "--file", plan, "--output", staleOutput)
 	if _, statErr := os.Stat(staleOutput); !os.IsNotExist(statErr) {
 		t.Fatal("stale preparation created an approval artifact")
 	}
@@ -336,13 +356,13 @@ func TestPackagedTextAuthoringSmoke(t *testing.T) {
 	if readErr != nil || response.StatusCode != 200 || !bytes.Contains(body, []byte("APPROVED_SUMMARY_ONE")) || !bytes.Contains(body, []byte("Unrelated editorial card")) || !bytes.Contains(body, []byte("Changed introduction only")) || !bytes.Contains(body, []byte("UNCHANGED_DESCRIPTION")) {
 		t.Fatal("prepared publication omitted approved content")
 	}
-	for _, forbidden := range []string{"PRIVATE_BRIEF_ORIGINAL", "PRIVATE_BRIEF_NEW", "UNSELECTED_SUMMARY_TWO", "UNCHANGED_WHERE", project, worker, job.ID, created.ID, strings.TrimSpace(string(token))} {
+	for _, forbidden := range []string{"PRIVATE_BRIEF_ORIGINAL", "PRIVATE_BRIEF_NEW", "UNSELECTED_SUMMARY_TWO", unpublishedMapDescription, "UNCHANGED_WHERE", project, worker, job.ID, created.ID, strings.TrimSpace(string(token))} {
 		if bytes.Contains(body, []byte(forbidden)) {
 			t.Fatal("anonymous publication leaked private or unselected content")
 		}
 	}
-	if external.Load() != 0 || patchCalls.Load() < 6 {
-		t.Fatal("authoring workload made external traffic or omitted actual PATCH calls")
+	if external.Load() != 0 || patchCalls.Load() != 8 {
+		t.Fatal("authoring workload made external traffic or changed the exact PATCH count")
 	}
 	t.Logf("packaged text authoring passed: elapsed=%s map_patch_calls=%d map_patch_bytes=%d unchanged_description_bytes=%d unchanged_where_bytes=%d prepare_receipt_bytes=%d publication_revision=%s discarded_receipt_replay=true official_sdk_mcp=true external=0 owned_processes=0", time.Since(started).Round(time.Millisecond), patchCalls.Load(), patchBytes.Load(), len(entry.Description), len(entry.Where), len(prepareReceipt), strconv.FormatInt(config.Revision, 10))
 }

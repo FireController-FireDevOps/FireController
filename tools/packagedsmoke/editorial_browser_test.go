@@ -150,12 +150,8 @@ func TestPackagedEditorialBrowserSmoke(t *testing.T) {
 	}
 	if err != nil || stderr.len() != 0 || output.len() > 64<<10 {
 		for _, line := range bytes.Split(bytes.TrimSpace(output.bytes()), []byte("\n")) {
-			var failure struct{ State, Phase, Checkpoint string }
-			if json.Unmarshal(line, &failure) == nil && failure.State == "FAIL" && (failure.Phase == "configuration" || failure.Phase == "connect" || failure.Phase == "project-editorial" || failure.Phase == "public-editorial") {
-				switch failure.Checkpoint {
-				case "", "connect-form", "ordered-content", "canvas-markdown", "layout-1440", "layout-390", "layout-320", "section-anchor-1440", "section-anchor-390", "section-anchor-320", "live-update", "closed-catalogue", "catalogue-detail", "disconnect", "publication-fixture", "public-content", "public-heading", "public-snapshot", "public-order", "public-markdown", "public-links", "public-privacy", "public-layout-1440", "public-layout-390", "public-layout-320":
-					t.Logf("editorial safe failure phase=%s checkpoint=%s", failure.Phase, failure.Checkpoint)
-				}
+			if phase, checkpoint, ok := editorialFailureLabel(line); ok {
+				t.Logf("editorial safe failure phase=%s checkpoint=%s", phase, checkpoint)
 			}
 		}
 		t.Fatalf("packaged editorial browser failed; raw output withheld to protect fixture credentials")
@@ -193,6 +189,67 @@ func TestPackagedEditorialBrowserSmoke(t *testing.T) {
 	}
 	t.Logf("packaged editorial browser passed: elapsed=%s editorial_reads=%d compact_reads=%d individual_reads=%d external_http=0 browser_domain_writes=0 browser_errors=0 session_posts=1 session_deletes=1 fixture_entries=%d appearance_fixture_calls=1 publication_fixture_calls=5 public_reads=2 public_snapshots=1 public_history=0 public_private_requests=0 public_writes=0 public_errors=0 viewports=1440,390,320", time.Since(started).Round(time.Millisecond), result.EditorialReads, result.CompactReads, result.IndividualReads, result.FixtureEntries)
 }
+
+// Only these driver literals may be emitted; no captured line, unknown field,
+// dynamic exception text, or stderr reaches the test log.
+func editorialFailureLabel(line []byte) (string, string, bool) {
+	var failure struct{ State, Phase, Checkpoint string }
+	if json.Unmarshal(line, &failure) != nil || failure.State != "FAIL" {
+		return "", "", false
+	}
+	switch failure.Phase {
+	case "configuration":
+		if failure.Checkpoint == "" {
+			return failure.Phase, failure.Checkpoint, true
+		}
+	case "connect":
+		if failure.Checkpoint == "connect-form" {
+			return failure.Phase, failure.Checkpoint, true
+		}
+	case "project-editorial":
+		switch failure.Checkpoint {
+		case "ordered-content", "section-count", "section-order", "markdown", "no-markdown-images", "private-editorial-content", "read-count", "canvas-markdown",
+			"layout-1440", "layout-390", "layout-320", "section-anchor-1440", "section-anchor-390", "section-anchor-320", "live-update", "closed-catalogue", "catalogue-detail", "disconnect":
+			return failure.Phase, failure.Checkpoint, true
+		}
+	case "public-editorial":
+		switch failure.Checkpoint {
+		case "publication-fixture", "public-content", "public-heading", "public-snapshot", "public-order", "public-markdown", "public-links", "public-privacy",
+			"public-layout-1440", "public-layout-390", "public-layout-320", "public-request-privacy":
+			return failure.Phase, failure.Checkpoint, true
+		}
+	}
+	return "", "", false
+}
+
+func TestEditorialFailureLabel(t *testing.T) {
+	tests := []struct{ phase, checkpoint string }{
+		{"configuration", ""}, {"connect", "connect-form"},
+		{"project-editorial", "section-count"}, {"project-editorial", "section-order"},
+		{"project-editorial", "markdown"}, {"project-editorial", "no-markdown-images"},
+		{"project-editorial", "private-editorial-content"}, {"project-editorial", "read-count"},
+		{"public-editorial", "public-request-privacy"},
+	}
+	for _, tc := range tests {
+		raw, _ := json.Marshal(map[string]string{"state": "FAIL", "phase": tc.phase, "checkpoint": tc.checkpoint, "captured": "SYNTHETIC_SECRET"})
+		phase, checkpoint, ok := editorialFailureLabel(raw)
+		if !ok || phase != tc.phase || checkpoint != tc.checkpoint {
+			t.Fatalf("fixed label not preserved for %s/%s", tc.phase, tc.checkpoint)
+		}
+	}
+	for _, raw := range []string{
+		"SYNTHETIC_SECRET",
+		`{"state":"FAIL","phase":"project-editorial","checkpoint":"section-count SYNTHETIC_SECRET"}`,
+		`{"state":"FAIL","phase":"public-editorial","checkpoint":"section-count"}`,
+		`{"state":"FAIL","phase":"SYNTHETIC_SECRET","checkpoint":"section-count"}`,
+		`{"state":"PASS","phase":"project-editorial","checkpoint":"section-count"}`,
+	} {
+		if phase, checkpoint, ok := editorialFailureLabel([]byte(raw)); ok || phase != "" || checkpoint != "" {
+			t.Fatal("unexpected browser driver label was not withheld")
+		}
+	}
+}
+
 func seedBrowserReadOnlyCredential(t *testing.T, ctx context.Context, data, instance, project, admin, private string) string {
 	t.Helper()
 	store, err := core.Open(ctx, data)
