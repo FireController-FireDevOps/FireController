@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -439,5 +440,41 @@ func TestReadActionsJobLogRefusesStaleRepositoryName(t *testing.T) {
 	defer server.Close()
 	if _, err := testGitHub(server, "synthetic-secret").ReadActionsJobLog(t.Context(), "owner/repo", 20, 77, -1, -1); err == nil {
 		t.Fatal("accepted a selector that no longer names the retained numeric repository")
+	}
+}
+
+func TestReadActionsJobLogJoinsActualFinalLinesWhenSuffixStartsMidLine(t *testing.T) {
+	for _, suffix := range []string{"", "one actual suffix line\n"} {
+		log := jobLogFixture(100, nil) + strings.Repeat("x", jobLogTailBytes+40) + "\n" + suffix
+		want, err := ScanActionsJobLog(strings.NewReader(log), -1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		g, stop := logStorage(t, log, false)
+		got, err := g.ReadActionsJobLog(t.Context(), "owner/repo", 20, 77, -1, -1)
+		stop()
+		if err != nil || got.ResumeOffset != -1 || len(got.Tail) != JobLogTailLines || !slices.Equal(got.Tail, want.Tail) {
+			t.Fatalf("tail length=%d resume=%d err=%v", len(got.Tail), got.ResumeOffset, err)
+		}
+	}
+}
+
+func TestReadActionsJobLogDoesNotFillTailAcrossGap(t *testing.T) {
+	const suffix = "one actual suffix line\n"
+	log := "complete head line\n" + strings.Repeat("x", jobLogTailBytes+40) + "\n" + suffix
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.Header.Get("Range"), "bytes=0-") {
+			const head = "complete head line\n"
+			w.Header().Set("Content-Range", fmt.Sprintf("bytes 0-%d/%d", len(head)-1, len(log)))
+			w.WriteHeader(http.StatusPartialContent)
+			fmt.Fprint(w, head)
+			return
+		}
+		http.ServeContent(w, r, "job.log", time.Time{}, strings.NewReader(log))
+	}))
+	defer server.Close()
+	got, err := readJobLogExcerpt(t.Context(), mustURL(t, server.URL))
+	if err != nil || got.ResumeOffset != int64(len("complete head line\n")) || len(got.Tail) != 1 || got.Tail[0].Text != strings.TrimSuffix(suffix, "\n") {
+		t.Fatalf("tail=%+v resume=%d err=%v", got.Tail, got.ResumeOffset, err)
 	}
 }

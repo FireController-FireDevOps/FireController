@@ -485,6 +485,12 @@ func readJobLogExcerpt(ctx context.Context, location *url.URL) (ActionsJobLog, e
 	} else if err != nil || out.Truncated || tailEnd < total {
 		out.ResumeOffset = tailEnd
 	}
+	if out.ResumeOffset < 0 && headEnd == tail.scanFrom {
+		// The suffix can have fewer than a full tail, or no whole line
+		// at all. A complete joined scan can fill it from the head.
+		joined := append(head.Tail, tail.Tail...)
+		out.Tail = joined[max(0, len(joined)-JobLogTailLines):]
+	}
 	out.TotalLines += head.TotalLines
 	out.Failures += head.Failures
 	out.ScannedBytes += head.ScannedBytes
