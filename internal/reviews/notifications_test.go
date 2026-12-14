@@ -29,9 +29,6 @@ func noticeFixture(t *testing.T, state string) *apiFixture {
 			t.Fatal(err)
 		}
 	}
-	p := nativePull(1)
-	p.State = state
-	f.observe(t, reviewRequest(0, []PullInput{p}), "initial-notice-state")
 	if err := f.store.BackgroundWrite(t.Context(), func(ctx context.Context, tx *sql.Tx) error {
 		for _, worker := range []string{"participant", "muted", "retired"} {
 			if err := AutoFollow(ctx, tx, core.Scope{ProjectID: f.project, WorkerID: worker}, 1); err != nil {
@@ -48,6 +45,15 @@ func noticeFixture(t *testing.T, state string) *apiFixture {
 	if _, err := f.store.DB().Exec(`INSERT INTO worker_retirements VALUES(?,'retired','2026-11-01T00:00:00Z','test')`, f.project); err != nil {
 		t.Fatal(err)
 	}
+	// Initial terminal observations must stay silent even when an eligible
+	// follower already exists.
+	var mode string
+	if err := f.store.DB().QueryRow(`SELECT mode FROM review_pr_followers WHERE project_id=? AND pull_number=1 AND worker_id='participant'`, f.project).Scan(&mode); err != nil || mode != "auto" {
+		t.Fatalf("missing eligible follower before initial observation: %v", err)
+	}
+	p := nativePull(1)
+	p.State = state
+	f.observe(t, reviewRequest(0, []PullInput{p}), "initial-notice-state")
 	return f
 }
 func noticeCount(t *testing.T, f *apiFixture) int {
@@ -143,7 +149,14 @@ func TestTerminalNoticesVerifiedTransitionReplayReopenAndRecipients(t *testing.T
 	if noticeCount(t, f) != 1 {
 		t.Fatal("same terminal state notified again")
 	}
+	terminalPin := sourcePins(t, f, 1)
 	noticeState(t, f, "open")
+	if _, err := publishStatus(t, f, terminalPin, p, "", "unknown"); err != nil {
+		t.Fatal(err)
+	}
+	if got := metadataRead(t, f, 1, "").Pull; got.State != "open" || noticeCount(t, f) != 1 {
+		t.Fatal("stale terminal observation changed a reopened pull or duplicated its notice")
+	}
 	var inactive bool
 	if err := f.store.DB().QueryRow(`SELECT inactive FROM inbox_attention WHERE kind=?`, inbox.AttentionTerminal).Scan(&inactive); err != nil || !inactive {
 		t.Fatal("reopening did not supersede old terminal notice", inactive, err)

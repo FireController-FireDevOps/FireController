@@ -176,3 +176,15 @@ func TestPullMetadataNativePublicationPreservesOptionalFactsAndClearsOnHeadChang
 		t.Fatal("metadata followed old head")
 	}
 }
+
+func TestPullDisplayMetadataPreservesOrdinaryBranchIdentity(t *testing.T) {
+	want := PullDisplayMetadata{
+		Branches: &PullBranches{HeadRepositoryID: 701, HeadRef: "feature/" + strings.Repeat("h", 160), DeliveryRef: "release/" + strings.Repeat("d", 160)},
+		Diff:     &PullDiff{Files: 2, Additions: 10, Deletions: 3},
+	}
+	raw := mustJSON(want)
+	got, err := ReadPullMetadata(raw, "open")
+	if err != nil || !reflect.DeepEqual(got, want) {
+		t.Fatalf("ordinary retained branch metadata did not round trip (%d bytes): %v", len(raw), err)
+	}
+}

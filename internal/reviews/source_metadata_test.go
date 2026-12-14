@@ -304,3 +304,25 @@ func TestSourceMetadataInvalidOptionalDoesNotMaskMandatoryFailure(t *testing.T) 
 		})
 	}
 }
+
+func TestSourceMetadataRetargetPreservesSameHeadDisplayReadback(t *testing.T) {
+	f := newAPIFixture(t)
+	p := nativePull(1)
+	p.State = "open"
+	p.Diff = &PullDiff{Files: 1, Additions: 2, Deletions: 3}
+	draft := false
+	p.IsDraft = &draft
+	f.observe(t, reviewRequest(0, []PullInput{p}), "retarget-start")
+	next := sourcePull(1, p.Title)
+	next.BaseRef, next.BaseSHA = "release/retarget", strings.Repeat("e", 40)
+	if _, err := sourcePublish(f, sourcePins(t, f, 1), next); err != nil {
+		t.Fatal(err)
+	}
+	got := metadataRead(t, f, 1, "").Pull
+	if got.HeadSHA != p.HeadSHA || got.BaseRef != next.BaseRef || got.BaseSHA != next.BaseSHA {
+		t.Fatal("retarget returned the wrong comparison identity", got)
+	}
+	if got.CIState != "unknown" || got.Mergeability != "unknown" || !reflect.DeepEqual(got.Diff, p.Diff) || got.IsDraft == nil || *got.IsDraft != draft {
+		t.Fatal("retarget lost same-head display facts or reused stale status", got)
+	}
+}
