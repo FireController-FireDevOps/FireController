@@ -99,7 +99,7 @@ Startup validates configuration without opening the credential or contacting the
 | `health_settings_replace` | Instance administrator replaces the operations home and its operators. |
 | `health_test_push` | Send a real test notification to the configured topic, at most one attempt per minute per daemon process. |
 | `health_issue_report` | Open or resolve a worker wake problem or a controller fault in the bound project. |
-| `inbox_list` | Optional unread/unacknowledged/limit/cursor/worker_id/attention; selected recipient compact preview page without changing acting identity. `attention=true` includes structured Controller subjects. |
+| `inbox_list` | Optional unread/unacknowledged/limit/cursor/worker_id/attention; selected recipient compact preview page without changing acting identity. `attention=true` includes recorded Controller subjects when available. Use the [opt-in native inbox view](message-events.md#snapshot-and-replay) for full bodies or notices without a subject. |
 | `inbox_thread` | Required conversation_id and optional limit/cursor; explicit full-body conversation page. |
 | `inbox_snapshot` | Optional unread/unacknowledged/limit/cursor; one inbox page plus its atomic incoming-event watermark. |
 | `inbox_events` | Required event cursor; optional limit and wait_ms 0–4000; one bounded incoming-event page. |
