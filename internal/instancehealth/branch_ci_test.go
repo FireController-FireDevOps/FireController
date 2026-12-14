@@ -677,8 +677,8 @@ func TestWatchedBranchConfirmsExternalStatusesBeforeRecovery(t *testing.T) {
 			}
 			check(1, "open")
 			p.red = false
-			check(3, "open")
-			check(5, "resolved")
+			check(3, "open")     // First confirmation sees the change and stops.
+			check(6, "resolved") // Stable recovery reads before and after Actions/source validation.
 		})
 	}
 }
