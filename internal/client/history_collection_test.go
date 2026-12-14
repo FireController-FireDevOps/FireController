@@ -610,3 +610,32 @@ func TestHistoryCollectionResumeExplainsUnavailableAcquisition(t *testing.T) {
 		t.Fatalf("unexpected resume acquisition diagnostic: %v", err)
 	}
 }
+
+func TestHistoryCaptureBusyAdvisesOneManualRetry(t *testing.T) {
+	for _, code := range []string{"capture_busy", "storage_unavailable"} {
+		t.Run(code, func(t *testing.T) {
+			var calls atomic.Int64
+			c := historyClient(t, func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodGet {
+					t.Error("expected capture read")
+				}
+				calls.Add(1)
+				w.Header().Set("Retry-After", "1")
+				write(w, http.StatusServiceUnavailable, map[string]any{
+					"request_id": "capture-request",
+					"error":      map[string]any{"code": code, "message": "The request was refused."},
+				})
+			})
+			_, err := c.HistoryCapture(t.Context(), collectionID, collectionPageID)
+			historyError(t, err, code, false)
+			var failure *client.Error
+			if !errors.As(err, &failure) || failure.RequestID != "capture-request" || calls.Load() != 1 {
+				t.Fatalf("unexpected capture refusal: %v; calls=%d", err, calls.Load())
+			}
+			gotHint := strings.Contains(failure.Action, "retry the same capture read or export once")
+			if gotHint != (code == "capture_busy") {
+				t.Fatalf("unexpected capture action for %s: %s", code, failure.Action)
+			}
+		})
+	}
+}
