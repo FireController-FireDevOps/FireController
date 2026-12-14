@@ -2,6 +2,7 @@ package reviewprovider
 
 import (
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -27,6 +28,7 @@ func TestScanActionsJobLogKeepsEarliestAndLatestFailureWindowsAndTail(t *testing
 	for i := 0; i < 10; i++ {
 		failures[1000+i*1000] = fmt.Sprintf("##[error]failure %d", i)
 	}
+	failures[3000] = strings.Repeat("prefix ", 65) + "##[error]late marker"
 	failures[9500] = "> Task :service:spotlessJavaCheck FAILED " + strings.Repeat("x", 2000)
 	log := jobLogFixture(12000, failures)
 	got, err := ScanActionsJobLog(strings.NewReader(log), -1)
@@ -46,7 +48,7 @@ func TestScanActionsJobLogKeepsEarliestAndLatestFailureWindowsAndTail(t *testing
 			}
 		}
 	}
-	if !strings.HasPrefix(log[got.MoreMarks[0]:], "##[error]failure 2") {
+	if got.MoreMarks[0] != int64(strings.Index(log, failures[3000])) {
 		t.Fatal("dropped window offset is not its failure line")
 	}
 }
@@ -169,13 +171,13 @@ func TestReadActionsJobLogReturnsTheEndAndAResumeOffsetWhenTheStartIsSlow(t *tes
 	g, stop := logStorage(t, log, true)
 	defer stop()
 	got, err := g.ReadActionsJobLog(t.Context(), "owner/repo", 20, 77, -1, -1)
-	if err != nil || got.Failures != 1 || len(got.Excerpts) != 1 || got.ResumeOffset < 0 || got.ResumeOffset > 1000 || got.TotalBytes != int64(len(log)) {
+	if err != nil || got.Failures != 1 || len(got.Excerpts) != 1 || got.ResumeOffset != int64(strings.LastIndexByte(log[:1000], '\n')+1) || got.TotalBytes != int64(len(log)) {
 		t.Fatal(got.Failures, len(got.Excerpts), got.ResumeOffset, got.TotalBytes, err)
 	}
 	// Resuming scans the unscanned middle for failures from that offset.
-	middle := strings.Index(log, "early line\n") + len("early line\n")
-	resumed, err := g.ReadActionsJobLog(t.Context(), "owner/repo", 20, 77, -1, int64(middle))
-	if err != nil || resumed.ResumeOffset != -1 || resumed.Failures != 1 || resumed.TotalBytes != int64(len(log)) || resumed.ScannedBytes != int64(len(log)-middle) {
+	middle := got.ResumeOffset
+	resumed, err := g.ReadActionsJobLog(t.Context(), "owner/repo", 20, 77, -1, middle)
+	if err != nil || resumed.ResumeOffset != -1 || resumed.Failures != 1 || resumed.TotalBytes != int64(len(log)) || resumed.ScannedBytes != int64(len(log))-middle {
 		t.Fatal(resumed.ResumeOffset, resumed.Failures, resumed.ScannedBytes, err)
 	}
 }
@@ -195,5 +197,116 @@ func TestReadActionsJobLogPagesWithARangeFromAnyOffset(t *testing.T) {
 	end, err := g.ReadActionsJobLog(t.Context(), "owner/repo", 20, 77, int64(len(log)), -1)
 	if err != nil || len(end.Page) != 0 || end.NextOffset != -1 {
 		t.Fatal("reading past the end should be an empty last page", end.NextOffset, err)
+	}
+}
+
+func TestReadActionsJobLogUsesActualPageRangeEnd(t *testing.T) {
+	const log = "complete line\nsecond line"
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Range", fmt.Sprintf("bytes 0-%d/%d", len(log)-3, len(log)))
+		w.WriteHeader(http.StatusPartialContent)
+		fmt.Fprint(w, log[:len(log)-2])
+	}))
+	defer server.Close()
+	got, err := readJobLogPage(t.Context(), mustURL(t, server.URL), 0)
+	if err != nil || len(got.Page) != 1 || got.Page[0].Text != "complete line" || got.NextOffset != int64(len("complete line\n")) {
+		t.Fatalf("page=%+v err=%v", got, err)
+	}
+}
+
+func TestReadActionsJobLogRejectsPageThatCannotAdvance(t *testing.T) {
+	log := strings.Repeat("x", jobLogPageRead+10) + "\n"
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.ServeContent(w, r, "job.log", time.Time{}, strings.NewReader(log))
+	}))
+	defer server.Close()
+	got, err := readJobLogPage(t.Context(), mustURL(t, server.URL), 0)
+	if err == nil || !strings.Contains(err.Error(), "complete log line") {
+		t.Fatalf("page=%+v err=%v", got, err)
+	}
+}
+
+func TestReadActionsJobLogLimitsAnUnrangedHeadAndKeepsFirstFailureMarks(t *testing.T) {
+	failures := map[int]string{
+		100: "##[error]first", 200: "##[error]second",
+		300:   strings.Repeat("prefix ", 65) + "##[error]marker",
+		90000: "##[error]last",
+	}
+	log := jobLogFixture(92000, failures)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.Header.Get("Range"), "bytes=0-") {
+			r.Header.Del("Range")
+		}
+		http.ServeContent(w, r, "job.log", time.Time{}, strings.NewReader(log))
+	}))
+	defer server.Close()
+	got, err := readJobLogExcerpt(t.Context(), mustURL(t, server.URL))
+	if err != nil || got.TotalLines != 92000 || got.ScannedBytes != int64(len(log)) ||
+		got.Failures != 4 || got.ResumeOffset != -1 ||
+		len(got.MoreMarks) != 1 || got.MoreMarks[0] != int64(strings.Index(log, failures[300])) {
+		t.Fatalf("lines=%d bytes=%d failures=%d resume=%d marks=%v err=%v", got.TotalLines, got.ScannedBytes, got.Failures, got.ResumeOffset, got.MoreMarks, err)
+	}
+}
+
+func TestReadActionsJobLogInterruptedTailResumesAtEarliestGap(t *testing.T) {
+	log := jobLogFixture(90000, nil)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !strings.HasPrefix(r.Header.Get("Range"), "bytes=-") {
+			http.ServeContent(w, r, "job.log", time.Time{}, strings.NewReader(log))
+			return
+		}
+		start := len(log) - jobLogTailBytes
+		w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", start, len(log)-1, len(log)))
+		w.Header().Set("Content-Length", fmt.Sprint(jobLogTailBytes))
+		w.WriteHeader(http.StatusPartialContent)
+		fmt.Fprint(w, log[start:start+1000])
+		// Ending the response early gives the scanner a partial tail and a read error.
+	}))
+	defer server.Close()
+	got, err := readJobLogExcerpt(t.Context(), mustURL(t, server.URL))
+	// The head and partial tail meet exactly; the first remaining gap is at
+	// the end of the last complete line received from the tail.
+	want := int64(strings.LastIndexByte(log[:len(log)-jobLogTailBytes+1000], '\n') + 1)
+	if err != nil || got.ResumeOffset != want || got.ScannedBytes != want {
+		t.Fatalf("resume=%d bytes=%d want=%d err=%v", got.ResumeOffset, got.ScannedBytes, want, err)
+	}
+}
+
+// jobLogPadding streams a long printable line without allocating its contents.
+type jobLogPadding struct{}
+
+func (jobLogPadding) Read(p []byte) (int, error) {
+	for i := range p {
+		p[i] = 'x'
+	}
+	return len(p), nil
+}
+
+func TestScanActionsJobLogKeepsFirstUnprocessedLineAtTheCap(t *testing.T) {
+	const prefix = "complete line\n"
+	log := io.MultiReader(strings.NewReader(prefix), io.LimitReader(jobLogPadding{}, jobLogStreamLimit))
+	got, end, err := scanJobLog(log, 0, -1, false, false)
+	if err != nil || !got.Truncated || got.TotalLines != 1 || end != int64(len(prefix)) || got.ScannedBytes != end {
+		t.Fatalf("truncated=%v lines=%d end=%d bytes=%d err=%v", got.Truncated, got.TotalLines, end, got.ScannedBytes, err)
+	}
+}
+
+func TestReadActionsJobLogInterruptedTailWithUnreadHead(t *testing.T) {
+	log := jobLogFixture(90000, nil)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !strings.HasPrefix(r.Header.Get("Range"), "bytes=-") {
+			http.Error(w, "head unavailable", http.StatusServiceUnavailable)
+			return
+		}
+		start := len(log) - jobLogTailBytes
+		w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", start, len(log)-1, len(log)))
+		w.Header().Set("Content-Length", fmt.Sprint(jobLogTailBytes))
+		w.WriteHeader(http.StatusPartialContent)
+		fmt.Fprint(w, log[start:start+1000])
+	}))
+	defer server.Close()
+	got, err := readJobLogExcerpt(t.Context(), mustURL(t, server.URL))
+	if err != nil || got.ResumeOffset != 0 || len(got.Tail) == 0 || got.ScannedBytes <= 0 {
+		t.Fatalf("resume=%d tail=%d bytes=%d err=%v", got.ResumeOffset, len(got.Tail), got.ScannedBytes, err)
 	}
 }
