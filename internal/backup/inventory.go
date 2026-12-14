@@ -271,7 +271,7 @@ var tables = map[string]tableVersion{
 	"instance_health_settings":          {instancehealth.Domain, instancehealth.SchemaVersion, "id operations_home_project_id actor_id updated_at"},
 	"instance_operators":                {instancehealth.Domain, instancehealth.SchemaVersion, "project_id worker_id"},
 	"instance_boots":                    {instancehealth.Domain, instancehealth.SchemaVersion, "id instance_id started_at clean_shutdown stopped_at"},
-	"instance_health_issues":            {instancehealth.Domain, instancehealth.SchemaVersion, "id kind subject severity state first_seen_at last_seen_at occurrences detail resolved_at resolution_note notified_at reminders last_reminder_at last_push_at clear_pushed_at project_id recipient escalated_at excluded_worker"},
+	"instance_health_issues":            {instancehealth.Domain, instancehealth.SchemaVersion, "id kind subject severity state first_seen_at last_seen_at occurrences detail resolved_at resolution_note notified_at reminders last_reminder_at last_push_at clear_pushed_at project_id recipient escalated_at excluded_worker report_identity"},
 	"review_external_hosted_identities": {reviews.ExternalHostedIdentityDomain, 1, "project_id run_id origin_snapshot_id origin_revision origin_event_sequence repository_id pull_number source_run_id head_sha provider_attempt_id review_ids_json"},
 	"operator_variable_history":         {"operator_variables", 1, "project_id key revision value actor_id created_at"},
 	"tracking_milestones":               {"project_tracking", 1, "project_id key state revision record_json"},
@@ -779,16 +779,20 @@ func validateSchemaMode(ctx context.Context, db sqlReader, allowInactive, histor
 	if err := reviewexec.ValidateRetainedReviewCatalog(ctx, db, versions); err != nil {
 		return nil, validatedSchemaInventoryError(ctx, err)
 	}
-	if versions[inbox.AttentionDomain] != 0 {
-		if versions["inbox"] == 0 {
-			return nil, invalid()
-		}
-		if err := inbox.ValidateAttentionCatalog(ctx, db); err != nil {
-			return nil, validatedSchemaInventoryError(ctx, err)
-		}
+	if versions[inbox.AttentionDomain] != 0 && versions["inbox"] == 0 {
+		return nil, invalid()
 	}
-	if err := historycollect.ValidateCatalog(ctx, db, versions[historycollect.Domain] != 0); err != nil {
+	if err := inbox.ValidateAttentionCatalog(ctx, db, versions[inbox.AttentionDomain]); err != nil {
 		return nil, validatedSchemaInventoryError(ctx, err)
+	}
+	historyInstalled := versions[historycollect.Domain] != 0
+	if err := historycollect.ValidateCatalog(ctx, db, historyInstalled); err != nil {
+		return nil, validatedSchemaInventoryError(ctx, err)
+	}
+	if historyInstalled {
+		if err := validateWritableIndexes(ctx, db, true, "history_collections", "history_collection_pages", "history_collection_seen"); err != nil {
+			return nil, err
+		}
 	}
 	if err := validateProjectUpsertKeys(ctx, db); err != nil {
 		return nil, err
@@ -2107,10 +2111,7 @@ func validateSnapshotContentMode(ctx context.Context, dataDir string, m Manifest
 	}
 	if versions[inbox.AttentionDomain] != 0 {
 		if err := inbox.ValidateAttentionSnapshot(ctx, tx); err != nil {
-			if checkContext(ctx) != nil {
-				return unavailable()
-			}
-			return invalid()
+			return retainedReviewInventoryError(ctx, err)
 		}
 	}
 	if versions["project_map"] > 0 {
@@ -2203,7 +2204,10 @@ func validateSnapshotContentMode(ctx context.Context, dataDir string, m Manifest
 		domain   string
 		validate func(context.Context, sqlReader) error
 	}{
-		{reviewexec.HostedCaptureReleaseDomain, releasedHostedCaptures},
+		{reviewexec.HostedReplyWaitDomain, validateHostedReplyWaits},
+		{reviewexec.HostedCaptureReleaseDomain, func(ctx context.Context, db sqlReader) error {
+			return releasedHostedCaptures(ctx, db, versions["review_hosted_continuations"] != 0)
+		}},
 		{reviewexec.CLICaptureReleaseDomain, releasedCLICaptures},
 		{reviewexec.HostedObservationPruneDomain, prunedHostedObservations},
 		{reviewexec.HostedUnreadReleaseDomain, releasedUnreadHosted},
@@ -2302,7 +2306,9 @@ func validateSnapshotContentMode(ctx context.Context, dataDir string, m Manifest
 		validate func(context.Context, *sql.Tx) error
 	}{
 		{"review_selection_decision_history", reviewexec.ValidateDecisionHistorySnapshot},
-		{"review_hosted_continuations", reviewexec.ValidateHostedContinuationsSnapshot},
+		{"review_hosted_continuations", func(ctx context.Context, tx *sql.Tx) error {
+			return reviewexec.ValidateHostedContinuationsSnapshotForCatalog(ctx, tx, versions[reviewexec.HostedObservationPruneDomain] != 0)
+		}},
 		{"review_scheduling", reviewexec.ValidateSchedulingSnapshot},
 		{"review_queue_priority", reviews.ValidateQueuePrioritySnapshot},
 	} {
@@ -2349,9 +2355,12 @@ func validateSnapshotContentMode(ctx context.Context, dataDir string, m Manifest
 	}
 	return checkContext(ctx)
 }
-func reference(refs map[string]Artifact, attempt, captureID, hash string, size int64, hosted bool) bool {
+
+// validateCaptureReference treats an archived artifact as authoritative when
+// present. A validated release can explain only the absence of that artifact.
+func validateCaptureReference(ctx context.Context, refs map[string]Artifact, attempt, captureID, hash string, size int64, hosted bool, lookupRelease func() (bool, error)) error {
 	if !attemptID.MatchString(attempt) || !digest.MatchString(hash) || captureID != "review_capture_"+hash[:32] || size <= 0 {
-		return false
+		return invalid()
 	}
 	path := "review-captures/" + attempt + ".json"
 	limit := maxCLICaptureBytes
@@ -2359,27 +2368,37 @@ func reference(refs map[string]Artifact, attempt, captureID, hash string, size i
 		path = "hosted-review-captures/" + attempt + "-hosted-" + hash + ".json"
 		limit = maxHostedCaptureBytes
 	}
-	a, ok := refs[path]
-	return ok && size <= limit && a.SHA256 == hash && a.Bytes == size
-}
-
-// releasedReference checks a released capture's identifiers without its bytes.
-func releasedReference(attempt, captureID, hash string, size int64) bool {
-	return attemptID.MatchString(attempt) && digest.MatchString(hash) && captureID == "review_capture_"+hash[:32] && size > 0 && size <= maxHostedCaptureBytes
+	if size > limit {
+		return invalid()
+	}
+	if a, present := refs[path]; present {
+		if a.SHA256 != hash || a.Bytes != size {
+			return invalid()
+		}
+		return nil
+	}
+	found, err := lookupRelease()
+	if err != nil {
+		return retainedReviewInventoryError(ctx, err)
+	}
+	if !found {
+		return invalid()
+	}
+	return nil
 }
 
 // releasedHostedCaptures lists captures deliberately removed by retention:
 // a completed attempt's superseded, non-evidence observation, or any capture of
 // a finished attempt released at least the retention period after its last
 // transition. Any other release invalidates the snapshot.
-func releasedHostedCaptures(ctx context.Context, db sqlReader) error {
+func releasedHostedCaptures(ctx context.Context, db sqlReader, hasContinuations bool) error {
 	var bad bool
 	if err := db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM review_hosted_capture_releases r
 JOIN review_hosted_observations o ON o.attempt_id=r.attempt_id AND o.capture_sha256=r.capture_sha256
 LEFT JOIN review_execution_attempts a ON a.id=r.attempt_id
 LEFT JOIN review_execution_evidence e ON e.attempt_id=r.attempt_id
-WHERE NOT COALESCE(`+reviewexec.HostedCaptureReleaseValidSQL+`,0))`).Scan(&bad); err != nil {
-		return retainedReviewInventoryError(ctx)
+WHERE NOT COALESCE(`+reviewexec.HostedCaptureReleaseValidSQL(hasContinuations)+`,0))`).Scan(&bad); err != nil {
+		return retainedReviewInventoryError(ctx, err)
 	}
 	if bad {
 		return invalid()
@@ -2390,12 +2409,47 @@ WHERE NOT COALESCE(`+reviewexec.HostedCaptureReleaseValidSQL+`,0))`).Scan(&bad);
 // prunedHostedObservations checks every retention marker: a finished attempt
 // whose observations up to pruned_through are gone and whose journal resumes at
 // the next position. Any other marker invalidates the snapshot.
+// Validate the clocks shared by SQLite scheduling and the Go wait projection,
+// and the immutable Hosted operation and attempt identities copied by adoption.
+func validateHostedReplyWaits(ctx context.Context, db sqlReader) error {
+	rows, err := db.QueryContext(ctx, `SELECT w.next_check_at,w.deadline_at,w.updated_at,
+		COALESCE(o.channel='hosted' AND o.project_id=w.project_id AND o.pull_number=w.pull_number
+			AND o.head_sha=w.head_sha AND o.capability_fingerprint=w.capability_fingerprint
+			AND a.operation_id=w.operation_id AND a.project_id=w.project_id
+			AND typeof(w.generation)='integer' AND w.generation BETWEEN 0 AND ?
+			AND julianday(w.next_check_at) IS NOT NULL AND julianday(w.deadline_at) IS NOT NULL
+			AND julianday(w.updated_at) IS NOT NULL,0)
+		FROM review_hosted_reply_waits w LEFT JOIN review_operations o ON o.id=w.operation_id
+		LEFT JOIN review_execution_attempts a ON a.id=w.attempt_id`, reviewexec.MaxRetainedHostedReplyWaitGeneration)
+	if err != nil {
+		return retainedReviewInventoryError(ctx, err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var next, deadline, updated string
+		var valid bool
+		if err := rows.Scan(&next, &deadline, &updated, &valid); err != nil {
+			return retainedReviewInventoryError(ctx, err)
+		}
+		n, ne := time.Parse(time.RFC3339Nano, next)
+		d, de := time.Parse(time.RFC3339Nano, deadline)
+		u, ue := time.Parse(time.RFC3339Nano, updated)
+		if !valid || ne != nil || de != nil || ue != nil || n.IsZero() || d.IsZero() || u.IsZero() || n.After(d) {
+			return invalid()
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return retainedReviewInventoryError(ctx, err)
+	}
+	return nil
+}
+
 func prunedHostedObservations(ctx context.Context, db sqlReader) error {
 	var bad bool
 	if err := db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM review_hosted_observation_prunes p
 LEFT JOIN review_execution_attempts a ON a.id=p.attempt_id
 WHERE NOT COALESCE(`+reviewexec.HostedObservationPruneValidSQL+`,0))`).Scan(&bad); err != nil {
-		return retainedReviewInventoryError(ctx)
+		return retainedReviewInventoryError(ctx, err)
 	}
 	if bad {
 		return invalid()
@@ -2410,7 +2464,7 @@ func releasedUnreadHosted(ctx context.Context, db sqlReader) error {
 	if err := db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM review_hosted_unread_releases r
 LEFT JOIN review_operations o ON o.id=r.operation_id
 WHERE NOT COALESCE(`+reviewexec.HostedUnreadReleaseValidSQL+`,0))`).Scan(&bad); err != nil {
-		return retainedReviewInventoryError(ctx)
+		return retainedReviewInventoryError(ctx, err)
 	}
 	if bad {
 		return invalid()
@@ -2426,14 +2480,22 @@ type captureReleases struct {
 	hostedTable, cliTable bool
 }
 
-func (r captureReleases) hosted(attempt, hash string) bool {
+func (r captureReleases) hosted(attempt, hash string) (bool, error) {
+	if !r.hostedTable {
+		return false, nil
+	}
 	var found bool
-	return r.hostedTable && r.db.QueryRowContext(r.ctx, `SELECT EXISTS(SELECT 1 FROM review_hosted_capture_releases WHERE attempt_id=? AND capture_sha256=?)`, attempt, hash).Scan(&found) == nil && found
+	err := r.db.QueryRowContext(r.ctx, `SELECT EXISTS(SELECT 1 FROM review_hosted_capture_releases WHERE attempt_id=? AND capture_sha256=?)`, attempt, hash).Scan(&found)
+	return found, err
 }
 
-func (r captureReleases) cli(attempt string) bool {
+func (r captureReleases) cli(attempt string) (bool, error) {
+	if !r.cliTable {
+		return false, nil
+	}
 	var found bool
-	return r.cliTable && r.db.QueryRowContext(r.ctx, `SELECT EXISTS(SELECT 1 FROM review_cli_capture_releases WHERE attempt_id=?)`, attempt).Scan(&found) == nil && found
+	err := r.db.QueryRowContext(r.ctx, `SELECT EXISTS(SELECT 1 FROM review_cli_capture_releases WHERE attempt_id=?)`, attempt).Scan(&found)
+	return found, err
 }
 
 // releasedCLICaptures checks that every CLI release is valid: a finished
@@ -2443,7 +2505,7 @@ func releasedCLICaptures(ctx context.Context, db sqlReader) error {
 	if err := db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM review_cli_capture_releases r
 LEFT JOIN review_execution_attempts a ON a.id=r.attempt_id
 WHERE NOT COALESCE(`+reviewexec.CLICaptureReleaseValidSQL+`,0))`).Scan(&bad); err != nil {
-		return retainedReviewInventoryError(ctx)
+		return retainedReviewInventoryError(ctx, err)
 	}
 	if bad {
 		return invalid()
@@ -2451,13 +2513,10 @@ WHERE NOT COALESCE(`+reviewexec.CLICaptureReleaseValidSQL+`,0))`).Scan(&bad); er
 	return nil
 }
 
-// releasedCLIReference checks a released CLI capture's identifiers without its bytes.
-func releasedCLIReference(attempt, captureID, hash string, size int64) bool {
-	return attemptID.MatchString(attempt) && digest.MatchString(hash) && captureID == "review_capture_"+hash[:32] && size > 0 && size <= maxCLICaptureBytes
-}
-
-func retainedReviewInventoryError(ctx context.Context) error {
-	if checkContext(ctx) != nil {
+func retainedReviewInventoryError(ctx context.Context, err error) error {
+	if checkContext(ctx) != nil || inbox.IsSnapshotReadUnavailable(err) ||
+		errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) ||
+		errors.Is(err, sql.ErrTxDone) || errors.Is(err, driver.ErrBadConn) {
 		return unavailable()
 	}
 	return invalid()
@@ -2500,10 +2559,17 @@ func validateEvidenceReferences(ctx context.Context, db sqlReader, refs map[stri
 			return invalid()
 		}
 		hash := sha256.Sum256(owned)
-		if !digest.MatchString(fingerprint) || hex.EncodeToString(hash[:]) != fingerprint || !reference(refs, attempt, capture.CaptureID, capture.CaptureSHA256, capture.CaptureBytes, capture.Hosted != nil) &&
-			!(capture.Hosted != nil && releasedReference(attempt, capture.CaptureID, capture.CaptureSHA256, capture.CaptureBytes) && released.hosted(attempt, capture.CaptureSHA256)) &&
-			!(capture.Hosted == nil && releasedCLIReference(attempt, capture.CaptureID, capture.CaptureSHA256, capture.CaptureBytes) && released.cli(attempt)) {
+		if !digest.MatchString(fingerprint) || hex.EncodeToString(hash[:]) != fingerprint {
 			return invalid()
+		}
+		hosted := capture.Hosted != nil
+		if err := validateCaptureReference(ctx, refs, attempt, capture.CaptureID, capture.CaptureSHA256, capture.CaptureBytes, hosted, func() (bool, error) {
+			if hosted {
+				return released.hosted(attempt, capture.CaptureSHA256)
+			}
+			return released.cli(attempt)
+		}); err != nil {
+			return err
 		}
 	}
 	if rows.Err() != nil {
@@ -2589,9 +2655,13 @@ func validateObservationReferences(ctx context.Context, db sqlReader, refs map[s
 			return invalid()
 		}
 		encoded, e := json.Marshal(observation)
-		if e != nil || string(encoded) != body.String || observation.ID != id || observation.ProjectID != project || observation.AttemptID != attempt || observation.OperationID != operation || observation.Position != position || position < 1 || position > 200 || observation.Input.CaptureSHA256 != hash || observation.Input.CaptureBytes != size || !reference(refs, attempt, observation.Input.CaptureID, hash, size, true) &&
-			!(releasedReference(attempt, observation.Input.CaptureID, hash, size) && released.hosted(attempt, hash)) {
+		if e != nil || string(encoded) != body.String || observation.ID != id || observation.ProjectID != project || observation.AttemptID != attempt || observation.OperationID != operation || observation.Position != position || position < 1 || position > 200 || observation.Input.CaptureSHA256 != hash || observation.Input.CaptureBytes != size {
 			return invalid()
+		}
+		if err := validateCaptureReference(ctx, refs, attempt, observation.Input.CaptureID, hash, size, true, func() (bool, error) {
+			return released.hosted(attempt, hash)
+		}); err != nil {
+			return err
 		}
 	}
 	if rows.Err() != nil {
@@ -2909,11 +2979,14 @@ var canonicalForeignKeys = map[string][]foreignKey{
 	"review_route_policy_invalidations": {canonicalFK("projects", "project_id", "id", "NO ACTION")},
 }
 
-// A ledger catalog read shares its dedicated schema validation's operational
-// error mapping. Successfully read but mismatched shapes are still invalid.
+// These catalogs share their domain's operational read classification.
+// Successfully read but mismatched shapes are still invalid.
 func tableInventoryReadError(ctx context.Context, table string, err error) error {
 	if table == "managed_backup_unusable" {
 		return managedUnusableInventoryReadError(ctx, err)
+	}
+	if tables[table].domain == historycollect.Domain {
+		return historyCollectionInventoryError(ctx, err)
 	}
 	return invalid()
 }

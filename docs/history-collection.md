@@ -30,6 +30,10 @@ Preparation selects retained source facts deliberately. Existing destination met
 
 Enable acquisition explicitly with `fcd --data-dir PRIVATE_DIRECTORY --history-collection [--github-token-file PRIVATE_FILE]`. The selected file supplies the GitHub token; omission permits public reads. No executable catalog or automatic repository discovery is needed. Without the flag, retained reads remain available and new collection returns `collection_unavailable`. A restored provider hold takes precedence over the flag and credential loading. Unexpected termination of the acquisition lane stops the service rather than accepting indefinitely unprocessed work.
 
+Keep acquisition disabled on shared production installations until durable retained storage budgets and a retention policy are in place. Pending-operation and per-operation selection limits do not bound how much history a project or the installation retains over time.
+
+The daemon installs the History catalog on startup even if acquisition stays disabled. Removing the flag does not reverse that catalog change. Before upgrading a retained installation, verify and keep a pre-upgrade backup with the exact build that can restore it. A return to the predecessor uses that recovery point, not the upgraded data directory or a newer backup, and does not include writes after the backup. See the [retained catalog cutover prerequisite](hosting.md#retained-catalog-cutover-prerequisite) and the [matching-build procedure](backups.md#operator-commands).
+
 Use a project-write profile bound to the intended project and initiating worker:
 
 ```sh
@@ -49,11 +53,11 @@ All HTTP routes below require current project write authority and explicit insta
 
 | Method and suffix | Result |
 | --- | --- |
-| `POST /` with `{pull_numbers}` | Useful terminal operation (200) within the selected wait, otherwise original receipt (202). |
+| `POST` to the base path (no trailing slash), with `{pull_numbers}` | Useful terminal operation (200) within the selected wait, otherwise original receipt (202). |
 | `GET /{collection_id}` | One current operation; optional `Prefer: wait=N`. |
 | `POST /{collection_id}/resume` | Guarded local resume receipt. |
 | `POST /{collection_id}/cancel` | Guarded local cancel receipt; captures remain retained. |
 | `GET /{collection_id}/pages?limit=N&cursor=CURSOR` | One bounded metadata page. |
 | `GET /{collection_id}/pages/{page_id}` | One explicitly selected capture, bounded to 8 MiB of facts plus envelope overhead. |
 
-The enqueue route also accepts `Prefer: wait=N`. It defaults to two seconds; operation reads default to zero. The client allows the selected wait plus five seconds of transport grace without changing ordinary command budgets. A pending operation receipt is not completion or permission to import anything. Bound MCP clients can enqueue, read, resume and cancel collections with the corresponding `history_collection_*` tools. The read and enqueue tools accept an explicit wait up to 50 seconds. `history_collection_pages` lists capture metadata, and `history_collection_capture_read` reads a selected source body within the 4 MiB tool result limit.
+The enqueue route also accepts `Prefer: wait=N`. It defaults to two seconds; operation reads default to zero. The bound HTTP client budgets the selected wait plus ten seconds for POST enqueue and plus five seconds for GET operation reads. The CLI adds another ten seconds to those command deadlines for service identity checks. A shorter caller or MCP host deadline still applies; the client can shorten the enqueue wait to leave room for the receipt. A pending operation receipt is not completion or permission to import anything. Bound MCP clients can enqueue, read, resume and cancel collections with the corresponding `history_collection_*` tools. The read and enqueue tools accept an explicit wait up to 50 seconds. `history_collection_pages` lists capture metadata, and `history_collection_capture_read` reads a selected source body within the 4 MiB tool result limit.

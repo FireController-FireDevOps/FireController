@@ -1,6 +1,7 @@
 package backup
 
 import (
+	"database/sql"
 	"net/http"
 	"path/filepath"
 	"reflect"
@@ -42,13 +43,7 @@ func TestCurrentReviewSchemaRestorableBackup(t *testing.T) {
 	if err != nil || versions["reviews"] != reviews.ReviewRetirementOwnershipSchemaVersion {
 		t.Fatal("current schema failed independent inventory", versions, err)
 	}
-	// A genuine current catalog is not one of the two historical v17 view
-	// contracts, even though all five older names remain present.
-	for _, storedSelection := range []bool{false, true} {
-		if err := validateHistoryViewsForLayout(t.Context(), store.DB(), reviews.ReviewTopologySchemaVersion, storedSelection); err == nil {
-			t.Fatalf("current queue-order view was accepted as v17 (stored=%v)", storedSelection)
-		}
-	}
+	assertCurrentHistoryViewLayouts(t, store.DB())
 	original := backupRows(t, store.DB())
 	bundle, err := Create(t.Context(), store, dir, filepath.Join(t.TempDir(), "bundles"))
 	if err != nil {
@@ -77,4 +72,27 @@ func TestCurrentReviewSchemaRestorableBackup(t *testing.T) {
 	if !reflect.DeepEqual(immutable, restoreTree(t, bundle.Path)) {
 		t.Fatal("inspection/restore changed bundle")
 	}
+}
+
+func assertCurrentHistoryViewLayouts(t *testing.T, db *sql.DB) {
+	t.Helper()
+	// Current uses the derived-selection v17 views, not the stored variant.
+	if err := validateHistoryViewsForLayout(t.Context(), db, reviews.ReviewTopologySchemaVersion, false); err != nil {
+		t.Fatalf("derived-selection v17 rejected the current views: %v", err)
+	}
+	backupCode(t, validateHistoryViewsForLayout(t.Context(), db, reviews.ReviewTopologySchemaVersion, true), "backup_invalid")
+}
+
+func TestCurrentHistoryViewCatalogLayouts(t *testing.T) {
+	db, err := sql.Open("sqlite", ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	for _, ddl := range reviews.HistoryReadViewSQL() {
+		if _, err := db.ExecContext(t.Context(), ddl); err != nil {
+			t.Fatal(err)
+		}
+	}
+	assertCurrentHistoryViewLayouts(t, db)
 }

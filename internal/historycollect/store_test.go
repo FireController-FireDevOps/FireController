@@ -2,6 +2,7 @@ package historycollect
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -464,6 +465,51 @@ func TestCollectionStorePendingCapacityIncludesResume(t *testing.T) {
 	}
 }
 
+func TestCollectionSnapshotAcceptsFreshQueuedCheckpoint(t *testing.T) {
+	f := newCollectionStoreFixture(t)
+	project, worker := f.project(t, "owner/fresh")
+	scope := f.scope(t, project, worker, f.admin)
+	receipt := f.enqueue(t, scope, "fresh", Selection{PullNumbers: []int64{47}})
+	if receipt.Revision != 1 {
+		t.Fatalf("fresh enqueue revision = %d, want 1", receipt.Revision)
+	}
+	tx, err := f.store.DB().BeginTx(t.Context(), &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	if err := ValidateSnapshot(t.Context(), tx); err != nil {
+		t.Fatalf("fresh queued checkpoint was refused: %v", err)
+	}
+}
+
+func TestCollectionSnapshotAllowsFullPendingCapacity(t *testing.T) {
+	f := newCollectionStoreFixture(t)
+	e := f.engine(t)
+	selection := Selection{PullNumbers: []int64{47}}
+	for i := 0; i < maxPendingCollections/maxPendingPerProject; i++ {
+		project, worker := f.project(t, fmt.Sprintf("owner/full%d", i))
+		scope := f.scope(t, project, worker, f.admin)
+		if i == 0 {
+			terminal := f.enqueue(t, scope, "terminal", selection)
+			if _, err := e.Change(t.Context(), scope, terminal.ID, "stop-terminal", "cancel", terminal.Revision); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for j := 0; j < maxPendingPerProject; j++ {
+			f.enqueue(t, scope, fmt.Sprintf("capacity-%d-%d", i, j), selection)
+		}
+	}
+	tx, err := f.store.DB().BeginTx(t.Context(), &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	if err := ValidateSnapshot(t.Context(), tx); err != nil {
+		t.Fatalf("valid snapshot at both pending limits was refused: %v", err)
+	}
+}
+
 func TestCollectionStoreEventFailureRollsBackMutationAndReceipt(t *testing.T) {
 	f := newCollectionStoreFixture(t)
 	p, w := f.project(t, "owner/one")
@@ -516,5 +562,71 @@ func TestCollectionAdmissionMatchesAcquisitionRepositoryRange(t *testing.T) {
 	}
 	if replay := f.enqueue(t, scope, "before-repository-bound", Selection{[]int64{47}}); replay != before || snapshot != collectionStoreRows(t, f) || len(f.provider.calls) != 0 {
 		t.Fatal("validation should not mutate state, contact a provider or invalidate exact receipts")
+	}
+}
+
+func TestCollectionCaptureAndSnapshotReadUTF16Storage(t *testing.T) {
+	for _, encoding := range []string{"UTF-16le", "UTF-16be"} {
+		t.Run(encoding, func(t *testing.T) {
+			f := &collectionStoreFixture{dir: filepath.Join(t.TempDir(), "private"), provider: newStepProvider(t)}
+			if err := os.Mkdir(f.dir, 0700); err != nil {
+				t.Fatal(err)
+			}
+			path := filepath.Join(f.dir, "firecontroller.sqlite")
+			db, err := sql.Open("sqlite", path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = db.ExecContext(t.Context(), "PRAGMA encoding='"+encoding+"'; PRAGMA auto_vacuum=INCREMENTAL; CREATE TABLE fixture_encoding(x); DROP TABLE fixture_encoding")
+			if closeErr := db.Close(); err != nil || closeErr != nil {
+				t.Fatal(err, closeErr)
+			}
+			if err := os.Chmod(path, 0600); err != nil {
+				t.Fatal(err)
+			}
+			f.open(t)
+			t.Cleanup(func() { _ = f.store.Close() })
+
+			// A dense ordinary source page: each item's text and the complete
+			// UTF-8 capture fit the writer and provider limits.
+			review := f.provider.reviews[0]
+			review.Body = strings.Repeat("ordinary review note. ", 2600)
+			f.provider.reviews = f.provider.reviews[:0]
+			for i := range 80 {
+				item := review
+				item.ID = int64(1000 + i)
+				if i == 0 {
+					item.Body += " Unicode: caf\u00e9 \u65e5\u672c\u8a9e."
+				}
+				f.provider.reviews = append(f.provider.reviews, item)
+			}
+			project, worker := f.project(t, "selected/repository")
+			scope := f.scope(t, project, worker, f.admin)
+			e := f.engine(t)
+			receipt := f.enqueue(t, scope, "utf16-capture", Selection{PullNumbers: []int64{47}})
+			collectionAdvance(t, e)
+			collectionAdvance(t, e)
+			var id, body string
+			var storedBytes int
+			if err := f.store.DB().QueryRowContext(t.Context(), `SELECT id,body_json,octet_length(body_json) FROM history_collection_pages WHERE collection_id=? AND resource='reviews'`, receipt.ID).Scan(&id, &body, &storedBytes); err != nil {
+				t.Fatal(err)
+			}
+			if len(body) > maxCaptureBytes || storedBytes <= maxCaptureBytes {
+				t.Fatalf("fixture did not cross only the storage bound: UTF-8=%d stored=%d", len(body), storedBytes)
+			}
+			capture, err := e.Capture(t.Context(), scope, receipt.ID, id)
+			got, encodeErr := json.Marshal(capture)
+			if err != nil || encodeErr != nil || capture.Count != len(f.provider.reviews) || string(got) != body {
+				t.Fatalf("canonical UTF-8 capture did not round trip: count=%d errors=%v/%v", capture.Count, err, encodeErr)
+			}
+			tx, err := f.store.DB().BeginTx(t.Context(), &sql.TxOptions{ReadOnly: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer tx.Rollback()
+			if err := ValidateSnapshot(t.Context(), tx); err != nil {
+				t.Fatalf("valid UTF-16 snapshot: %v", err)
+			}
+		})
 	}
 }

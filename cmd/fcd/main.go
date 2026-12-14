@@ -18,6 +18,7 @@ import (
 
 	"github.com/benhook1013/FireController/internal/apiroutes"
 	"github.com/benhook1013/FireController/internal/backup"
+	"github.com/benhook1013/FireController/internal/backuphealth"
 	"github.com/benhook1013/FireController/internal/coordimport"
 	"github.com/benhook1013/FireController/internal/core"
 	"github.com/benhook1013/FireController/internal/historycollect"
@@ -95,6 +96,12 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) (exitCode
 	backupInterval := flags.Duration("backup-interval", 0, "managed backup interval, 1m through 720h")
 	backupKeep := flags.Int("backup-keep", 0, "managed verified bundles to retain, 1 through 1000")
 	backupPhaseLease := flags.String("backup-phase-lease", "", "optional absolute path to the shared managed backup phase lease")
+	var backupHealthFiles []string
+	flags.Func("backup-offsite-health-file", "optional private redacted offsite backup status file (repeatable, maximum eight)", func(path string) error {
+		backupHealthFiles = append(backupHealthFiles, path)
+		return backuphealth.ValidateFiles(backupHealthFiles)
+	})
+	healthPushFile := flags.String("health-push-url-file", "", "optional owner-private regular file holding one secret HTTPS ntfy topic URL; on Windows the administrator must verify that the file and its containing path are private to the daemon account, including inherited permissions (fcd does not verify Windows ACLs; leave unset if unverified)")
 	backupTimeout := flags.Duration("backup-timeout", 0, "managed attempt deadline, default 5m and maximum 24h")
 	retentionInterval := flags.Duration("retention-interval", retention.DefaultInterval, "database history maintenance interval when using a shared backup phase lease; 0 disables maintenance")
 	retentionDryRun := flags.Bool("retention-dry-run", false, "report eligible history without deleting it")
@@ -157,7 +164,14 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) (exitCode
 	// Existing restores must be fenced before reading any operator credential.
 	// New installations still validate optional credentials before creating state.
 	var store *core.Store
+	var boot *instancehealth.Boot
 	defer func() {
+		if boot != nil && exitCode == 0 {
+			if err := boot.CleanShutdown(ctx, time.Now()); err != nil {
+				diagnosticError(stderr, err)
+				exitCode = 3
+			}
+		}
 		if store != nil {
 			_ = store.Close()
 		}
@@ -166,6 +180,11 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) (exitCode
 	if existingErr == nil {
 		var err error
 		store, err = openGuardedDaemonStore(ctx, *dataDir, storeOption, reviews.WithIntegratedQueueAuthority())
+		if err != nil {
+			diagnosticError(stderr, err)
+			return 3
+		}
+		boot, err = instancehealth.RecordBoot(ctx, store, time.Now(), instancehealth.BootConfiguration)
 		if err != nil {
 			diagnosticError(stderr, err)
 			return 3
@@ -205,6 +224,14 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) (exitCode
 			}
 		}
 	}
+	var pusher *instancehealth.Pusher
+	if *healthPushFile != "" {
+		pusher, err = instancehealth.LoadPusher(*healthPushFile)
+		if err != nil {
+			diagnostic(stderr, "configuration_invalid", "The --health-push-url-file must be a readable regular file holding one HTTPS topic URL. On Unix it must deny group and other access. Administrators must verify Windows ACL privacy; fcd does not check it.")
+			return 2
+		}
+	}
 	address := *listen
 	if host, port, _ := net.SplitHostPort(address); host == "localhost" {
 		address = net.JoinHostPort("127.0.0.1", port)
@@ -215,6 +242,15 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) (exitCode
 			diagnosticError(stderr, err)
 			return 3
 		}
+	}
+	if boot == nil {
+		boot, err = instancehealth.RecordBoot(ctx, store, time.Now(), instancehealth.BootSchemas)
+	} else {
+		err = boot.SetStage(ctx, instancehealth.BootSchemas)
+	}
+	if err != nil {
+		diagnosticError(stderr, err)
+		return 3
 	}
 	if err = jobs.EnsureSchema(ctx, store); err != nil {
 		diagnosticError(stderr, err)
@@ -256,7 +292,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) (exitCode
 			return 3
 		}
 	}
-	if err = instancehealth.EnsureSchema(ctx, store); err != nil {
+	if err = boot.SetStage(ctx, instancehealth.BootBackups); err != nil {
 		diagnosticError(stderr, err)
 		return 3
 	}
@@ -275,6 +311,29 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) (exitCode
 		diagnosticError(stderr, err)
 		return 3
 	}
+	if err = boot.SetStage(ctx, instancehealth.BootService); err != nil {
+		diagnosticError(stderr, err)
+		return 3
+	}
+	if err = boot.ReportPrevious(ctx); err != nil {
+		diagnosticError(stderr, err)
+		return 3
+	}
+	monitor := instancehealth.New(store, instancehealth.Config{
+		DataDir: *dataDir, OffsiteFiles: backupHealthFiles,
+		LocalBackup: backup.ReadHealthRecord, Pusher: pusher,
+		Report: func(err error) {
+			if errors.Is(err, instancehealth.ErrScheduledInbox) {
+				diagnostic(stderr, "health_inbox_failed", "The instance health monitor could not deliver due inbox notices.")
+				return
+			}
+			if errors.Is(err, instancehealth.ErrScheduledPush) {
+				diagnostic(stderr, "health_push_failed", "The instance health monitor could not deliver a scheduled notification.")
+				return
+			}
+			diagnostic(stderr, "health_monitor_failed", "The instance health monitor could not complete a scheduled check.")
+		},
+	})
 	resultWaitLifetime, cancelOperationWaits := context.WithCancel(ctx)
 	defer cancelOperationWaits()
 	execution, drivers, err := buildReviewExecution(store, *dataDir, catalog, reviewexec.WithResultWaitLifetime(resultWaitLifetime))
@@ -293,7 +352,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) (exitCode
 		oauthServer = oauth.New(store, remoteMCP.Origin)
 		acceptsOAuthHost = oauthServer.AcceptsHost
 	}
-	mux := newDaemonRoutes(ctx, store, execution, server.WithRepositoryResolver(resolver), server.WithBrowser(webui.Handler(acceptsOAuthHost)))
+	mux := newDaemonRoutes(ctx, store, execution, monitor, server.WithRepositoryResolver(resolver), server.WithBrowser(webui.Handler(acceptsOAuthHost)))
 	collection.Register(mux)
 	var listenConfig net.ListenConfig
 	listener, err := listenConfig.Listen(ctx, "tcp", address)
@@ -345,15 +404,17 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) (exitCode
 	}
 	if !recovery.ProvidersHeld && retentionConfig.PhaseLease != "" {
 		retentionDone := startRetentionWorker(reviewCtx, store, *dataDir, retentionConfig, stderr)
-		defer func() {
-			cancelReviews()
-			select {
-			case <-retentionDone:
-			case <-time.After(12 * time.Second):
-				diagnostic(stderr, "shutdown_failed", "Database retention did not settle within the shutdown budget.")
-				exitCode = 3
-			}
-		}()
+		if retentionDone != nil {
+			defer func() {
+				cancelReviews()
+				select {
+				case <-retentionDone:
+				case <-time.After(12 * time.Second):
+					diagnostic(stderr, "shutdown_failed", "Database retention did not settle within the shutdown budget.")
+					exitCode = 3
+				}
+			}()
+		}
 	}
 	backupDone := startBackupWorker(reviewCtx, backupManager, schedule.Destination != "", func(err error) { diagnosticError(stderr, err) })
 	defer func() {
@@ -387,13 +448,28 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) (exitCode
 			exitCode = 3
 		}
 	}()
-	// Ensure result collectors detach before the worker and HTTP shutdown waits
-	// on every exit path, while ordinary in-flight mutations keep draining.
-	defer cancelOperationWaits()
+	if err = boot.SetStage(ctx, instancehealth.BootServing); err != nil {
+		cancelOperationWaits()
+		diagnosticError(stderr, err)
+		return 3
+	}
 	srv := newHTTPServer(ctx, mux)
 	_ = json.NewEncoder(stdout).Encode(map[string]string{"event": "listening", "address": listener.Addr().String(), "instance_id": store.InstanceID()})
 	done := make(chan error, 1)
 	go func() { done <- srv.Serve(listener) }()
+	healthDone := monitor.Run(reviewCtx)
+	defer func() {
+		cancelReviews()
+		select {
+		case <-healthDone:
+		case <-time.After(12 * time.Second):
+			diagnostic(stderr, "shutdown_failed", "The instance health monitor did not settle within the shutdown budget.")
+			exitCode = 3
+		}
+	}()
+	// Ensure result collectors detach before the worker and HTTP shutdown waits
+	// on every exit path, while ordinary in-flight mutations keep draining.
+	defer cancelOperationWaits()
 	select {
 	case err := <-done:
 		if !errors.Is(err, http.ErrServerClosed) {
@@ -442,7 +518,11 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) (exitCode
 			diagnosticError(stderr, collectionErr)
 			return 3
 		}
-		if shutdownErr != nil || ctx.Err() == nil {
+		if shutdownErr != nil {
+			diagnostic(stderr, "shutdown_failed", "The HTTP service required forced shutdown.")
+			return 3
+		}
+		if ctx.Err() == nil {
 			diagnostic(stderr, "history_collection_stopped", "The history collection worker stopped unexpectedly.")
 			return 3
 		}
@@ -451,7 +531,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) (exitCode
 }
 
 // newDaemonRoutes composes the daemon's existing live routes and discovery index.
-func newDaemonRoutes(ctx context.Context, store *core.Store, execution *reviewexec.Engine, options ...server.Option) *apiroutes.Recorder {
+func newDaemonRoutes(ctx context.Context, store *core.Store, execution *reviewexec.Engine, monitor *instancehealth.Monitor, options ...server.Option) *apiroutes.Recorder {
 	mux := apiroutes.New()
 	server.Register(mux, store, options...)
 	apiroutes.RegisterIndex(mux, store)
@@ -461,6 +541,7 @@ func newDaemonRoutes(ctx context.Context, store *core.Store, execution *reviewex
 	projectmap.Register(mux, store)
 	presentation.Register(mux, store)
 	inbox.Register(mux, store)
+	instancehealth.Register(mux, store, monitor)
 	reviews.Register(mux, store, execution.ObservationHealth)
 	publicsite.New(store, reviews.PublicSiteReviewFacts).Register(mux, ctx)
 	execution.Register(mux)

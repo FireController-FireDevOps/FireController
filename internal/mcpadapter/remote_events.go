@@ -68,7 +68,7 @@ var (
 
 var attentionEventDefinition = map[string]any{
 	"name":        attentionEvent,
-	"description": "New FireController inbox messages (including Controller notices), or assigned jobs becoming ready to start, for one of this connector's workers. A burst arrives as one event. Read ordinary messages with inbox_list and jobs with jobs_assigned. Controller notices require the opt-in native inbox view. Pass the event's project only if the tool requires project, and pass worker_id as as_worker if the tool accepts it.",
+	"description": "New FireController inbox messages (including Controller notices), or assigned jobs becoming ready to start, for one of this connector's workers. A burst arrives as one event. Read ordinary messages with inbox_list and jobs with jobs_assigned. Use inbox_list with attention=true for Controller subjects when recorded. For a Controller notice body, pass the conversation ID returned by inbox_list with attention=true to inbox_thread, including for notices without a subject. Remote MCP snapshot and replay do not include the unabridged native notice view. Pass the event's project only if the tool requires project, and pass worker_id as as_worker if the tool accepts it.",
 	"delivery":    []string{"webhook"},
 	"inputSchema": map[string]any{
 		"type": "object",
@@ -594,6 +594,12 @@ func (d *eventDispatcher) run(ctx context.Context, key core.ConnectorEventKey) {
 			burst, lastDelivery = eventBurstClock{}, deliveredAt
 			continue
 		}
+		// Reacquire before the durable read: an event committed before
+		// acquisition is in this read, and later commits can signal the watch.
+		if retryWatch {
+			watch.acquire(sub, d.store.WatchConnectorWorker)
+			retryWatch = false
+		}
 		items, head, latest, paused, err := d.store.ConnectorWorkerAttentionWithLatest(ctx, sub, eventPageLimit)
 		if errors.Is(err, core.ErrConnectorEventCreationGone) {
 			return
@@ -613,10 +619,6 @@ func (d *eventDispatcher) run(ctx context.Context, key core.ConnectorEventKey) {
 				return
 			}
 			continue
-		}
-		if retryWatch {
-			watch.acquire(sub, d.store.WatchConnectorWorker)
-			retryWatch = false
 		}
 		pending, _ := pendingEventPage(items, sub.WorkerID)
 		if len(pending) == 0 {
@@ -712,7 +714,7 @@ func (d *eventDispatcher) attentionPayload(ctx context.Context, sub core.Connect
 // The receiver's advertised tool schema determines its selector mode. A
 // retained subscription does not pin that mode across connector changes.
 func attentionReadGuidance(project, worker string) string {
-	return fmt.Sprintf("Read ordinary messages with inbox_list and jobs with jobs_assigned. Controller notices require the opt-in native inbox view. If the tool requires project, use %s. If it accepts as_worker, use %s.", project, worker)
+	return fmt.Sprintf("Read ordinary messages with inbox_list and jobs with jobs_assigned. Use inbox_list with attention=true for Controller subjects when recorded. For a Controller notice body, pass the conversation ID returned by inbox_list with attention=true to inbox_thread, including for notices without a subject. Remote MCP snapshot and replay do not include the unabridged native notice view. If the tool requires project, use %s. If it accepts as_worker, use %s.", project, worker)
 }
 
 func (d *eventDispatcher) buildPendingEvent(ctx context.Context, sub core.ConnectorEventSubscription, items []core.ConnectorAttention, head int64) core.ConnectorEventPending {

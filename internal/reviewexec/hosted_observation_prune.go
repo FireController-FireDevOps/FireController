@@ -42,6 +42,7 @@ func hostedObservationsPrunedThrough(ctx context.Context, q rowQuerier, attemptI
 const HostedObservationPruneValidSQL = `(a.state IN ` + hostedTerminalAttemptStates + `
 AND NOT EXISTS(SELECT 1 FROM review_hosted_observations h WHERE h.attempt_id=p.attempt_id AND h.position<=p.pruned_through)
 AND EXISTS(SELECT 1 FROM review_hosted_observations h WHERE h.attempt_id=p.attempt_id AND h.position=p.pruned_through+1)
+AND (SELECT count(*)=max(h.position)-p.pruned_through FROM review_hosted_observations h WHERE h.attempt_id=p.attempt_id)
 AND julianday(p.pruned_at) IS NOT NULL)`
 
 // prunableHostedAttempts selects finished attempts past the cutoff whose PR is

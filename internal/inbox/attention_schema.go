@@ -37,6 +37,22 @@ func EnsureAttentionSchema(ctx context.Context, store *core.Store) error {
 	return store.EnsureCurrentSchema(ctx, AttentionDomain, AttentionSchemaVersion, attentionSchema, matchInboxDDL, nil)
 }
 
-func ValidateAttentionCatalog(ctx context.Context, q queryer) error {
-	return core.ValidateSchemaObjects(ctx, q, AttentionDomain, attentionSchema, matchInboxDDL)
+func ValidateAttentionCatalog(ctx context.Context, q queryer, version int) error {
+	switch version {
+	case 0:
+		for _, object := range attentionSchema {
+			var exists bool
+			if err := q.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name=? COLLATE NOCASE)", object.Name).Scan(&exists); err != nil {
+				return core.NormalizeStorageError(err)
+			}
+			if exists {
+				return core.Fail("schema_invalid", "Unstamped Inbox Attention storage is present.", 500)
+			}
+		}
+		return nil
+	case AttentionSchemaVersion:
+		return core.ValidateSchemaObjects(ctx, q, AttentionDomain, attentionSchema, matchInboxDDL)
+	default:
+		return core.Fail("schema_invalid", "The Inbox Attention schema is not supported.", 500)
+	}
 }

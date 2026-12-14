@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -66,7 +67,7 @@ func parseHistory(operation string, args []string) (*historyInvocation, bool) {
 		}
 		if !assigned {
 			i++
-			if i >= len(args) {
+			if i >= len(args) || strings.HasPrefix(args[i], "--") {
 				return nil, false
 			}
 			value = args[i]
@@ -106,7 +107,7 @@ func parseHistory(operation string, args []string) (*historyInvocation, bool) {
 		h.limit = n
 	}
 	if v, present := values["--cursor"]; present {
-		if len(v) > 4096 || strings.ContainsAny(v, " \t\r\n") {
+		if len(v) > 4096 || strings.TrimSpace(v) != v || strings.ContainsAny(v, " \t\r\n") {
 			return nil, false
 		}
 		h.cursor = v
@@ -131,7 +132,7 @@ func parseHistory(operation string, args []string) (*historyInvocation, bool) {
 	if operation == "resume" || operation == "cancel" {
 		v := values["--expect-revision"]
 		n, err := strconv.ParseInt(v, 10, 64)
-		if err != nil || n < 1 || strconv.FormatInt(n, 10) != v {
+		if err != nil || n < 1 || n == math.MaxInt64 || strconv.FormatInt(n, 10) != v {
 			return nil, false
 		}
 		h.revision = n
@@ -179,7 +180,22 @@ func executeHistory(ctx, parent context.Context, c *client.Client, h *historyInv
 	}
 	if err != nil {
 		mutation := h.operation == "collect" || h.operation == "resume" || h.operation == "cancel"
-		return reportDetails(stderr, ExitConfig, diagnostic{Code: "output_failed", Message: "The collection result could not be written.", Action: "For a mutation retry the exact same key, request and binding; for an export inspect the selected output file before retrying.", OutcomeUnknown: mutation})
+		failure := diagnostic{Code: "output_failed", Message: "The collection result could not be written.", Action: "For a mutation retry the exact same key, request and binding; for an export inspect the selected output file before retrying.", OutcomeUnknown: mutation}
+		var operationID string
+		switch result := value.(type) {
+		case client.HistoryCollectionResult:
+			if result.Receipt != nil {
+				operationID = result.Receipt.ID
+			} else if result.Operation != nil {
+				operationID = result.Operation.ID
+			}
+		case client.HistoryCollectionReceipt:
+			operationID = result.ID
+		}
+		if mutation && historyID(operationID, "history_collection_") {
+			failure.Details = map[string]string{"operation_id": operationID}
+		}
+		return reportDetails(stderr, ExitConfig, failure)
 	}
 	return ExitSuccess
 }
@@ -195,6 +211,9 @@ type historyExportReceipt struct {
 // historyExportPaths rejects traversal before lexical cleaning. All later
 // operations use this same path and its parent.
 func historyExportPaths(output string) (destination, directory string, ok bool) {
+	if strings.HasSuffix(filepath.ToSlash(output), "/") {
+		return "", "", false
+	}
 	for _, component := range strings.Split(filepath.ToSlash(output), "/") {
 		if component == ".." {
 			return "", "", false
@@ -207,7 +226,7 @@ func historyExportPaths(output string) (destination, directory string, ok bool) 
 func prepareHistoryExport(h *historyInvocation) error {
 	destination, directory, ok := historyExportPaths(h.output)
 	if !ok {
-		return &client.Error{Code: "export_failed", Message: "The export path contains parent traversal.", Action: "Choose a new absolute output path without parent traversal.", Status: 400}
+		return &client.Error{Code: "export_failed", Message: "The export path must name a file and cannot contain parent traversal.", Action: "Choose a new absolute file path without a trailing separator or parent traversal.", Status: 400}
 	}
 	if _, err := os.Lstat(destination); !errors.Is(err, os.ErrNotExist) {
 		return &client.Error{Code: "export_exists", Message: "The export path exists or is unavailable.", Action: "Choose a new absolute output path; existing files and symlinks are never replaced.", Status: 400}

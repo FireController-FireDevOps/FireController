@@ -2,6 +2,10 @@ package reviewexec
 
 import (
 	"context"
+	"database/sql"
+	"time"
+
+	"github.com/benhook1013/FireController/internal/core"
 	"strings"
 	"testing"
 )
@@ -65,5 +69,37 @@ func TestReadHostedPostingBoundaryRejectsWrongScopeChannelAndState(t *testing.T)
 	exact, err := f.e.ReadHostedPostingBoundary(ctx, attemptProject, a.ID)
 	if err == nil || !exact.IsZero() {
 		t.Fatal("cancelled local read returned a boundary", exact, err)
+	}
+}
+
+func TestReleaseUnreadHostedAcceptsOrdinaryIncompleteAttempt(t *testing.T) {
+	f, a, observation := hostedObservationFixture(t)
+	ctx := t.Context()
+	if _, err := f.e.RecordHostedObservation(ctx, a.ProjectID, a.ID, observation); err != nil {
+		t.Fatal(err)
+	}
+	var err error
+	a, err = f.e.Advance(ctx, a.ProjectID, a.ID, a.Revision, "active", "trigger_recorded", "101")
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, err = f.e.Advance(ctx, a.ProjectID, a.ID, a.Revision, "uncertain", "hosted_finished_inventory_unproven", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, err = f.e.Advance(ctx, a.ProjectID, a.ID, a.Revision, "failed", HostedFinishedIncompleteReason, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	scope := core.Scope{ProjectID: a.ProjectID, PrincipalID: "service-lifecycle-sync"}
+	err = f.store.BackgroundWrite(ctx, func(ctx context.Context, tx *sql.Tx) error {
+		receipt, err := releaseUnreadHostedTx(ctx, tx, scope, a.ID, hostedUnreadReleaseRequest{ExpectedRevision: a.Revision, OperationID: a.OperationID, Reason: "Read retained review independently"}, time.Now().UTC())
+		if err == nil && (receipt.AttemptID != a.ID || receipt.OperationID != a.OperationID || receipt.State != "released") {
+			t.Errorf("unexpected release receipt: %+v", receipt)
+		}
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
 	}
 }

@@ -35,6 +35,14 @@ func hostedObservationState(t *testing.T, f *attemptFixture, a Attempt) string {
 	return observations + evidenceState(t, f, a)
 }
 
+func TestHostedObservationReadAcceptsOrdinaryEmptyUnprunedJournal(t *testing.T) {
+	f, attempt, _ := hostedObservationFixture(t)
+	records, err := f.e.ReadHostedObservations(t.Context(), attemptProject, attempt.ID)
+	if err != nil || records == nil || len(records) != 0 {
+		t.Fatalf("ordinary empty journal was not readable: len=%d, err=%v", len(records), err)
+	}
+}
+
 func TestHostedObservationsConcurrentReplayRestartAndSettlement(t *testing.T) {
 	f, a, input := hostedObservationFixture(t)
 	before := attemptState(t, f, a)

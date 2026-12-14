@@ -72,7 +72,7 @@ func validRetentionReport(value string) bool {
 		return false
 	}
 	switch *r.Error {
-	case "", "review_history_failed", "job_history_failed", "receipts_failed", "diagnostics_failed", "incremental_vacuum_failed":
+	case "", "captures_failed", "review_internals_failed", "review_history_failed", "job_history_failed", "receipts_failed", "diagnostics_failed", "incremental_vacuum_failed":
 	default:
 		return false
 	}
@@ -84,6 +84,7 @@ func validRetentionReport(value string) bool {
 		case "review_pull_memberships", "review_run_memberships", "review_attempt_memberships", "review_retired_memberships",
 			"review_finding_versions", "review_finding_texts", "review_run_versions", "review_attempt_versions", "review_pull_versions", "review_retired_versions", "review_snapshots",
 			"review_active_queue_projection", "review_size_completions", "review_topology_claims", "events",
+			"capture_files", "review_hosted_observations", "review_hosted_capture_releases",
 			"job_history", "job_progress_history", "job_summary_history", "note_revisions", "receipts", "review_selection_decision_history":
 		default:
 			return false

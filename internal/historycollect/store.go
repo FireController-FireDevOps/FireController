@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"math"
 	"regexp"
 	"sync"
 	"time"
@@ -41,19 +42,20 @@ type Receipt struct {
 }
 
 type Engine struct {
-	store        *core.Store
-	provider     Provider
-	fingerprint  string
-	start        sync.Mutex
-	running      bool
-	stepMu       sync.Mutex
-	activeSteps  map[stepIdentity]context.CancelFunc
-	wake         chan struct{}
-	waitMu       sync.Mutex
-	waiters      map[string]map[*waiter]struct{}
-	waitCount    int
-	principals   map[string]int
-	waitLifetime context.Context
+	store             *core.Store
+	provider          Provider
+	fingerprint       string
+	start             sync.Mutex
+	running           bool
+	stepMu            sync.Mutex
+	activeSteps       map[stepIdentity]context.CancelFunc
+	wake              chan struct{}
+	captureHTTPActive chan struct{}
+	waitMu            sync.Mutex
+	waiters           map[string]map[*waiter]struct{}
+	waitCount         int
+	principals        map[string]int
+	waitLifetime      context.Context
 	// Optional in-process observation of a refused worker write attempt.
 	onWriteContention func(string)
 }
@@ -74,7 +76,7 @@ func New(store *core.Store, provider Provider, fingerprint string, options ...En
 	if store == nil || provider != nil && !digestPattern.MatchString(fingerprint) || provider == nil && fingerprint != "" {
 		return nil, core.Fail("configuration_invalid", "The history reader configuration is invalid.", 500)
 	}
-	e := &Engine{store: store, provider: provider, fingerprint: fingerprint, wake: make(chan struct{}, 1), waiters: make(map[string]map[*waiter]struct{}), principals: make(map[string]int)}
+	e := &Engine{store: store, provider: provider, fingerprint: fingerprint, wake: make(chan struct{}, 1), captureHTTPActive: make(chan struct{}, maxConcurrentCaptureResponses), waiters: make(map[string]map[*waiter]struct{}), principals: make(map[string]int)}
 	for _, option := range options {
 		if option == nil {
 			return nil, core.Fail("configuration_invalid", "The history reader configuration is invalid.", 500)
@@ -104,12 +106,17 @@ func checkBoundWorker(ctx context.Context, tx *sql.Tx, scope core.Scope) error {
 	return core.CheckActiveWorker(ctx, tx, scope.ProjectID, scope.WorkerID)
 }
 
+const (
+	maxPendingCollections = 64
+	maxPendingPerProject  = 16
+)
+
 func checkCapacity(ctx context.Context, tx *sql.Tx, projectID string) error {
 	var total, project int
 	if err := tx.QueryRowContext(ctx, `SELECT count(*),COALESCE(sum(CASE WHEN project_id=? THEN 1 ELSE 0 END),0) FROM history_collections WHERE state IN ('queued','running')`, projectID).Scan(&total, &project); err != nil {
 		return err
 	}
-	if total >= 64 || project >= 16 {
+	if total >= maxPendingCollections || project >= maxPendingPerProject {
 		return core.Fail("overloaded", "History collection capacity is occupied; try later.", 429)
 	}
 	return nil
@@ -122,11 +129,9 @@ func (e *Engine) Enqueue(ctx context.Context, scope core.Scope, key string, sele
 	if err != nil {
 		return nil, err
 	}
-	mutation := core.Mutation{Operation: "history.collect", Target: "collections", Key: key, Request: s}
+	mutation := core.Mutation{Operation: "history.collect", Target: "collections", Key: key, Request: s,
+		Authorize: func(ctx context.Context, tx *sql.Tx) error { return checkBoundWorker(ctx, tx, scope) }}
 	result, err := e.store.Mutate(ctx, scope, mutation, func(ctx context.Context, tx *sql.Tx) (any, error) {
-		if err := checkBoundWorker(ctx, tx, scope); err != nil {
-			return nil, err
-		}
 		if e.provider == nil {
 			return nil, core.Fail("collection_unavailable", "No history reader is configured.", 409)
 		}
@@ -200,6 +205,15 @@ func (e *Engine) Read(ctx context.Context, scope core.Scope, id string) (Operati
 	return result, err
 }
 
+// Terminal collections never advance again and may consume the last revision.
+func terminalCollectionState(state string) bool {
+	return state == "completed" || state == "canceled"
+}
+
+func collectionRevisionHasHeadroom(revision int64, nextState string) bool {
+	return revision < math.MaxInt64 && (terminalCollectionState(nextState) || revision < math.MaxInt64-1)
+}
+
 // Change is a guarded explicit local action. Resume starts a new retained pass
 // at page one of the unfinished resource; cancellation never erases captures.
 func (e *Engine) Change(ctx context.Context, scope core.Scope, id, key, action string, expected int64) (json.RawMessage, error) {
@@ -210,10 +224,9 @@ func (e *Engine) Change(ctx context.Context, scope core.Scope, id, key, action s
 		ExpectedRevision int64  `json:"expected_revision"`
 		Action           string `json:"action"`
 	}{expected, action}
-	result, err := e.store.Mutate(ctx, scope, core.Mutation{Operation: "history." + action, Target: id, Key: key, Request: request}, func(ctx context.Context, tx *sql.Tx) (any, error) {
-		if err := checkBoundWorker(ctx, tx, scope); err != nil {
-			return nil, err
-		}
+	mutation := core.Mutation{Operation: "history." + action, Target: id, Key: key, Request: request,
+		Authorize: func(ctx context.Context, tx *sql.Tx) error { return checkBoundWorker(ctx, tx, scope) }}
+	result, err := e.store.Mutate(ctx, scope, mutation, func(ctx context.Context, tx *sql.Tx) (any, error) {
 		r, err := readOperation(ctx, tx, scope.ProjectID, id)
 		if err != nil {
 			return nil, err
@@ -234,6 +247,9 @@ func (e *Engine) Change(ctx context.Context, scope core.Scope, id, key, action s
 			}
 			state, pass, fingerprint = "queued", pass+1, e.fingerprint
 			r.Position.Page = 1
+		}
+		if !collectionRevisionHasHeadroom(r.Revision, state) {
+			return nil, storageError()
 		}
 		position, _ := json.Marshal(r.Position)
 		if _, err := tx.ExecContext(ctx, `UPDATE history_collections SET state=?,revision=revision+1,reason='',position_json=?,pass_number=?,reader_fingerprint=?,updated_at=? WHERE project_id=? AND id=? AND revision=?`, state, string(position), pass, fingerprint, stamp(), scope.ProjectID, id, expected); err != nil {

@@ -17,6 +17,11 @@ import (
 // Kept separate from source page numbers: these are immutable local captures.
 const maxCaptureBytes = (8 << 20) + 16384
 
+// SQLite counts TEXT octets in its storage encoding. For a UTF-16 database
+// allow up to twice the UTF-8 write budget before copying the text into Go;
+// each consumer checks the exact decoded byte budget before hashing/parsing.
+const boundedCaptureBodySQL = `CASE WHEN typeof(body_json)='text' AND octet_length(body_json)<=?*octet_length('a') THEN body_json END`
+
 var pagePattern = regexp.MustCompile(`^history_page_[0-9a-f]{32}$`)
 
 type PageSummary struct {
@@ -113,14 +118,14 @@ func (e *Engine) Capture(ctx context.Context, scope core.Scope, id, pageID strin
 		var digest string
 		var number, page, count int64
 		var resource string
-		err = tx.QueryRowContext(ctx, `SELECT CASE WHEN typeof(body_json)='text' AND length(CAST(body_json AS BLOB))<=? THEN body_json END,body_sha256,pull_number,resource,page_number,record_count FROM history_collection_pages WHERE project_id=? AND collection_id=? AND id=?`, maxCaptureBytes, scope.ProjectID, id, pageID).Scan(&body, &digest, &number, &resource, &page, &count)
+		err = tx.QueryRowContext(ctx, `SELECT `+boundedCaptureBodySQL+`,body_sha256,pull_number,resource,page_number,record_count FROM history_collection_pages WHERE project_id=? AND collection_id=? AND id=?`, maxCaptureBytes, scope.ProjectID, id, pageID).Scan(&body, &digest, &number, &resource, &page, &count)
 		if errors.Is(err, sql.ErrNoRows) {
 			return missing()
 		}
 		if err != nil {
 			return err
 		}
-		if !body.Valid {
+		if !body.Valid || len(body.String) > maxCaptureBytes {
 			return storageError()
 		}
 		hash := sha256.Sum256([]byte(body.String))
