@@ -53,9 +53,9 @@ func TestHistoryCLIOuterContextIncludesExplicitWaitAndIdentityBudget(t *testing.
 			ctx, cancel := serviceRequestContext(t.Context(), call)
 			deadline, ok := ctx.Deadline()
 			cancel()
-			// 30 seconds of observation, five seconds of response grace,
-			// and ten seconds of identity/credential recovery headroom. Enqueue also budgets writer admission.
-			want := 45 * time.Second
+			// 30 seconds of observation, eight seconds of read phase headroom,
+			// and ten seconds of identity headroom. Enqueue has its own write budget.
+			want := 48 * time.Second
 			if args[1] == "collect" {
 				want = 50 * time.Second
 			}
