@@ -48,11 +48,11 @@ For a reserved slot, `X-FC-Review-Reservation` can identify the operation, PR, c
 The public control endpoint is
 `POST /api/v1/projects/{project_id}/reviews/operations/{operation_id}/control`.
 The body contains `expected_revision` and `action` (`pause`, `resume`, `cancel`, or `abandon_reply_wait`).
-Any credential with write permission in this project may control an undispatched queued request, including another worker's request, while retaining its own authenticated identity. Only `abandon_reply_wait` applies to held work: it stops an active automatic allowance-reply wait for the exact held Hosted operation, not issued provider work. It leaves the retained operation and attempt unchanged and does not submit a new review. The idempotency header is required.
+Project write permission authorizes all four actions, including control of another worker's request in the same project. The credential retains its authenticated identity. For a new action, `expected_revision` guards the operation revision, not the attempt or reply-wait record; this check precedes the action-specific state checks. `abandon_reply_wait` changes only the active automatic allowance-reply wait. It leaves the operation, its revision, and its attempt unchanged; it neither stops provider work nor submits a review. The idempotency header is required.
 
 - `review_conflict` refuses a stale `expected_revision` or an operation whose revision has reached the maximum `int64` value. Read the current operation before deciding whether a new action is appropriate; rereading cannot resolve revision exhaustion.
 - `review_reply_wait_absent` refuses `abandon_reply_wait` unless the selected Hosted operation is held awaiting an allowance reply and still has an active reply wait. Read current state rather than sending another action to bypass the refusal.
-- `review_operation_started` refuses preparing, posting, active, uncertain or terminal operations; the control cannot stop issued provider work.
+- `review_operation_started` applies only to `pause`, `resume`, and `cancel`: the operation must still be queued with no attached attempt. Held, preparing, posting, active, uncertain, and terminal operations all fail that check. The control cannot stop issued provider work.
 - `idempotency_key_required` refuses a missing or invalid `Idempotency-Key`; supply a valid explicit key before submitting the intended request.
 - `idempotency_conflict` refuses reuse of the same key for a different action or request.
 - `forbidden` refuses a credential without write permission in this project; use an authorized project-write credential before retrying the intended action.
