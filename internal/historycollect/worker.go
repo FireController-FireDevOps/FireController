@@ -202,7 +202,7 @@ func (e *Engine) binding(ctx context.Context, tx *sql.Tx, r retainedOperation) (
 }
 
 func transition(ctx context.Context, tx *sql.Tx, r retainedOperation, state, reason string) error {
-	if !collectionRevisionHasHeadroom(r.Revision, state) {
+	if !collectionRevisionHasHeadroom(r.Revision, state) || !collectionRevisionRecoverable(r.Revision+1, state, r.Position.Page) {
 		return storageError()
 	}
 	result, err := tx.ExecContext(ctx, `UPDATE history_collections SET state=?,reason=?,revision=revision+1,updated_at=? WHERE project_id=? AND id=? AND state=? AND revision=?`, state, reason, stamp(), r.ProjectID, r.ID, r.State, r.Revision)
@@ -443,10 +443,12 @@ func commitCapture(ctx context.Context, tx *sql.Tx, r retainedOperation, c Captu
 		}
 	}
 	nextState := "completed"
+	var nextPage int64
 	if c.Next != nil {
 		nextState = "queued"
+		nextPage = c.Next.Page
 	}
-	if !collectionRevisionHasHeadroom(r.Revision, nextState) {
+	if !collectionRevisionHasHeadroom(r.Revision, nextState) || !collectionRevisionRecoverable(r.Revision+1, nextState, nextPage) {
 		return storageError()
 	}
 	pageID, at := core.NewID("history_page"), stamp()

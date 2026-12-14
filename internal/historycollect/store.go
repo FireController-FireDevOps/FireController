@@ -214,6 +214,10 @@ func collectionRevisionHasHeadroom(revision int64, nextState string) bool {
 	return revision < math.MaxInt64 && (terminalCollectionState(nextState) || revision < math.MaxInt64-1)
 }
 
+func collectionRevisionRecoverable(revision int64, state string, page int64) bool {
+	return (state != "running" && (state != "queued" || page <= 1)) || collectionRevisionHasHeadroom(revision, "queued")
+}
+
 // Change is a guarded explicit local action. Resume starts a new retained pass
 // at page one of the unfinished resource; cancellation never erases captures.
 func (e *Engine) Change(ctx context.Context, scope core.Scope, id, key, action string, expected int64) (json.RawMessage, error) {

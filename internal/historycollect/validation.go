@@ -103,7 +103,7 @@ func ValidateSnapshot(ctx context.Context, tx *sql.Tx) error {
 		if repositoryID != r.RepositoryID {
 			return storageError()
 		}
-		if r.Revision == math.MaxInt64 && !terminalCollectionState(r.State) {
+		if (r.Revision == math.MaxInt64 && !terminalCollectionState(r.State)) || !collectionRevisionRecoverable(r.Revision, r.State, r.Position.Page) {
 			return storageError()
 		}
 		if r.State == "queued" || r.State == "running" {
