@@ -105,7 +105,7 @@ func actionsRunPriority(status string) int {
 	return 1
 }
 func actionsRunJobName(name string) bool {
-	return name != "" && len(name) <= 255 && utf8.ValidString(name) && strings.TrimSpace(name) == name && strings.IndexFunc(name, unicode.IsControl) < 0
+	return len(name) <= 255 && utf8.ValidString(name) && strings.TrimSpace(name) != "" && strings.IndexFunc(name, unicode.IsControl) < 0
 }
 func actionsRunOptionalTime(value string) (time.Time, error) {
 	if value == "" {
