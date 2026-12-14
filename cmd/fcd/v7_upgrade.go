@@ -185,7 +185,16 @@ func preserveV7CutoverStorageError(err error) error {
 
 func finishV7CutoverError(parent, ctx context.Context, resultErr, rollbackErr error) error {
 	if !v7OwnCutoverDeadline(parent, ctx, resultErr) || !v7CutoverDeadlineError(resultErr) {
-		if errors.Is(resultErr, sql.ErrTxDone) || errors.Is(resultErr, context.DeadlineExceeded) {
+		// database/sql may win the rollback race before Commit sees cancellation.
+		// Keep the child cause check above so a cutover-owned timeout still
+		// reports its rollback outcome rather than a generic interruption.
+		if errors.Is(resultErr, sql.ErrTxDone) {
+			if err := ctx.Err(); err != nil {
+				return core.NormalizeStorageError(err)
+			}
+			return core.NormalizeStorageError(resultErr)
+		}
+		if errors.Is(resultErr, context.DeadlineExceeded) {
 			return core.NormalizeStorageError(resultErr)
 		}
 		return resultErr
@@ -198,11 +207,12 @@ func finishV7CutoverError(parent, ctx context.Context, resultErr, rollbackErr er
 }
 
 func v7OwnCutoverDeadline(parent, ctx context.Context, err error) bool {
-	if parent.Err() != nil {
-		return false
-	}
+	// A later shutdown cannot overwrite the child's already recorded cause.
 	if errors.Is(context.Cause(ctx), errV7CutoverBudget) {
 		return true
+	}
+	if parent.Err() != nil {
+		return false
 	}
 	// A guard may observe the absolute deadline before Go's timer signals it.
 	// If the effective deadline belongs to the parent, retain that distinction.
