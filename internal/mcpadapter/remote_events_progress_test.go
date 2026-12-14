@@ -393,7 +393,7 @@ func TestEventDispatcherDeliversAfterStoredSuppressedPageWithoutHint(t *testing.
 
 func TestEventAttentionGuidanceDistinguishesNativeNotices(t *testing.T) {
 	for _, copy := range []string{attentionEventDefinition["description"].(string), attentionReadGuidance("project", "worker")} {
-		if !strings.Contains(copy, "ordinary messages with inbox_list") || !strings.Contains(copy, "inbox_list with attention=true for Controller subjects when recorded") || !strings.Contains(copy, "opt-in native inbox view for full bodies or notices without a subject") || !strings.Contains(copy, "jobs_assigned") {
+		if !strings.Contains(copy, "ordinary messages with inbox_list") || !strings.Contains(copy, "inbox_list with attention=true for Controller subjects when recorded") || !strings.Contains(copy, "conversation ID returned by inbox_list with attention=true to inbox_thread") || !strings.Contains(copy, "Remote MCP snapshot and replay do not include the unabridged native notice view") || !strings.Contains(copy, "jobs_assigned") {
 			t.Fatal("event copy should preserve ordinary tools and identify the native notice view")
 		}
 	}
