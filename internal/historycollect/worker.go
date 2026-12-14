@@ -310,8 +310,8 @@ func (e *Engine) advance(ctx context.Context) (bool, error) {
 	// Retry local writer contention with the already captured response. This
 	// never repeats a provider GET merely because SQLite is temporarily busy.
 	commitRetryDelay := 25 * time.Millisecond
-	for {
-		err = e.store.BackgroundWrite(ctx, func(ctx context.Context, tx *sql.Tx) error {
+	for activeCtx.Err() == nil {
+		err = e.store.BackgroundWrite(activeCtx, func(ctx context.Context, tx *sql.Tx) error {
 			current, err := readOperation(ctx, tx, r.ProjectID, r.ID)
 			if err != nil {
 				return err
@@ -337,7 +337,7 @@ func (e *Engine) advance(ctx context.Context) (bool, error) {
 			e.notify(r.ID)
 			return true, nil
 		}
-		if ctx.Err() != nil {
+		if activeCtx.Err() != nil {
 			return true, nil
 		}
 		var failure *core.Error
@@ -347,7 +347,7 @@ func (e *Engine) advance(ctx context.Context) (bool, error) {
 		e.observeWriteContention("commit")
 		timer := time.NewTimer(commitRetryDelay)
 		select {
-		case <-ctx.Done():
+		case <-activeCtx.Done():
 			if !timer.Stop() {
 				select {
 				case <-timer.C:
@@ -364,6 +364,7 @@ func (e *Engine) advance(ctx context.Context) (bool, error) {
 			}
 		}
 	}
+	return true, nil
 }
 
 func collectionReason(err error) string {
