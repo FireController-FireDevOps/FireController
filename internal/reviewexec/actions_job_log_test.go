@@ -18,11 +18,12 @@ func TestProjectActionsJobLogTrimsEarliestExcerptsToTheAnswerBound(t *testing.T)
 			window = append(window, reviewprovider.ActionsJobLogLine{Offset: int64(i*100000 + j*400), Text: strings.Repeat("y", 400)})
 		}
 		facts.Excerpts = append(facts.Excerpts, window)
+		facts.ExcerptFailureOffsets = append(facts.ExcerptFailureOffsets, window[25].Offset)
 	}
 	facts.Tail = facts.Excerpts[5][:40]
 	out, err := projectActionsJobLog(request, facts)
 	raw, _ := json.Marshal(out)
-	if err != nil || len(raw)+1 > ActionsJobLogBytes || out.OmittedText == 0 || len(out.Excerpts)+out.OmittedText != 6 || out.MoreFailures[0] != int64((out.OmittedText-1)*100000) || out.Tail == nil || out.Excerpts[len(out.Excerpts)-1].Offset != 500000 {
+	if err != nil || len(raw)+1 > ActionsJobLogBytes || out.OmittedText == 0 || len(out.Excerpts)+out.OmittedText != 6 || len(out.MoreFailures) != out.OmittedText || out.MoreFailures[0] != int64((out.OmittedText-1)*100000+25*400) || out.Tail == nil || out.Excerpts[len(out.Excerpts)-1].Offset != 500000 {
 		t.Fatal(len(raw), out.OmittedText, out.MoreFailures, err)
 	}
 	if _, err := projectActionsJobLog(request, reviewprovider.ActionsJobLog{JobID: 8}); err == nil {

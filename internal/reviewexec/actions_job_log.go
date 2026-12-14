@@ -82,6 +82,9 @@ func projectActionsJobLog(request *actionsDiagnosticRequest, facts reviewprovide
 	if request.offset >= 0 {
 		return fitActionsJobLogPage(out, facts.Page, request.offset, facts.NextOffset)
 	}
+	if len(facts.Excerpts) != len(facts.ExcerptFailureOffsets) {
+		return ActionsJobLog{}, actionsDiagnosticUnavailable()
+	}
 	for _, window := range facts.Excerpts {
 		text := joinJobLog(window)
 		if text == nil {
@@ -104,7 +107,7 @@ func projectActionsJobLog(request *actionsDiagnosticRequest, facts reviewprovide
 		if len(out.Excerpts) == 0 {
 			return ActionsJobLog{}, actionsDiagnosticUnavailable()
 		}
-		out.MoreFailures = append([]int64{out.Excerpts[0].Offset}, out.MoreFailures...)
+		out.MoreFailures = append([]int64{facts.ExcerptFailureOffsets[out.OmittedText]}, out.MoreFailures...)
 		out.Excerpts, out.OmittedText = out.Excerpts[1:], out.OmittedText+1
 	}
 }

@@ -168,6 +168,11 @@ func TestReadActionsJobLogScansTheEndFirstAndJoinsTheStartExactly(t *testing.T) 
 	if err != nil || got.ResumeOffset != -1 || got.TotalBytes != int64(len(log)) || got.ScannedBytes != int64(len(log)) || got.Failures != 2 || len(got.Excerpts) != 2 {
 		t.Fatal(got.ResumeOffset, got.TotalBytes, got.ScannedBytes, got.Failures, len(got.Excerpts), err)
 	}
+	if len(got.ExcerptFailureOffsets) != 2 ||
+		got.ExcerptFailureOffsets[0] != int64(strings.Index(log, failures[100])) ||
+		got.ExcerptFailureOffsets[1] != int64(strings.Index(log, failures[30000])) {
+		t.Fatalf("incorrect exact failure offsets: %v", got.ExcerptFailureOffsets)
+	}
 	if !strings.Contains(got.Excerpts[0][JobLogContextBefore].Text, "early failure") || !strings.Contains(got.Excerpts[1][JobLogContextBefore].Text, "Build failed") || !strings.HasSuffix(log, got.Tail[len(got.Tail)-1].Text+"\n") {
 		t.Fatal("excerpts or tail are wrong")
 	}
