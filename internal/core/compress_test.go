@@ -384,3 +384,54 @@ func TestCompressJSONImplicitEmptyGETAndHEADNegotiateEqually(t *testing.T) {
 		}
 	}
 }
+
+func TestCompressJSONHEADCommitsStatusOnFirstWrite(t *testing.T) {
+	for _, early := range []int{0, http.StatusAccepted} {
+		h := CompressJSON(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			if early != 0 {
+				w.WriteHeader(early)
+			}
+			if n, err := io.WriteString(w, "{}"); n != 2 || err != nil {
+				t.Fatalf("HEAD write returned %d, %v", n, err)
+			}
+			w.WriteHeader(http.StatusInternalServerError)
+		}))
+		r := httptest.NewRequest(http.MethodHead, "/", nil)
+		r.Header.Set("Accept-Encoding", "gzip")
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		want := early
+		if want == 0 {
+			want = http.StatusOK
+		}
+		response := w.Result()
+		if response.StatusCode != want || response.Header.Get("Content-Encoding") != "gzip" || w.Body.Len() != 0 {
+			t.Fatalf("HEAD status=%d want=%d headers=%v body=%q", response.StatusCode, want, response.Header, w.Body.String())
+		}
+	}
+}
+
+func TestCompressJSONUntypedConditionalRangeRetainsVary(t *testing.T) {
+	h := CompressJSON(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Add("Vary", "Origin")
+		w.Header().Set("Content-Range", "bytes 0-1/20")
+		w.Header().Set("Content-Length", "2")
+		w.WriteHeader(http.StatusPartialContent)
+		_, _ = io.WriteString(w, "{}")
+	}))
+	for _, accepted := range []string{"gzip", "identity"} {
+		r := httptest.NewRequest(http.MethodGet, "/", nil)
+		r.Header.Set("Accept-Encoding", accepted)
+		r.Header.Set("Range", "bytes=0-1")
+		r.Header.Set("If-Range", "Wed, 21 Oct 2015 07:28:00 GMT")
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		response := w.Result()
+		if response.StatusCode != http.StatusPartialContent || response.Header.Get("Content-Encoding") != "" ||
+			strings.Join(response.Header.Values("Vary"), ",") != "Origin,Accept-Encoding" ||
+			response.Header.Get("Content-Range") != "bytes 0-1/20" || response.Header.Get("Content-Length") != "2" || w.Body.String() != "{}" {
+			t.Fatalf("%s range status=%d headers=%v body=%q", accepted, response.StatusCode, response.Header, w.Body.String())
+		}
+	}
+}

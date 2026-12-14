@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -661,6 +662,60 @@ func TestHostedActivityExactCheckIsolatesSiblingLifecycleDetail(t *testing.T) {
 				if err == nil || got.State != "unproven" {
 					t.Fatalf("required validation disappeared: %+v %v", got, err)
 				}
+			}
+		})
+	}
+}
+
+type hostedConclusionTransport func(*http.Request) (*http.Response, error)
+
+func (f hostedConclusionTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	return f(req)
+}
+
+func TestHostedActivityBoundsSelectedCheckConclusion(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		state      string
+		conclusion any
+		want       string
+		invalid    bool
+	}{
+		{"not reported", "in_progress", nil, "", false},
+		{"known conclusion", "completed", "success", "success", false},
+		{"unknown bounded identifier", "completed", strings.Repeat("x", 64), strings.Repeat("x", 64), false},
+		{"oversized completed conclusion", "completed", strings.Repeat("x", 65), "", true},
+		{"empty active conclusion", "in_progress", "", "", true},
+		{"whitespace active conclusion", "in_progress", "not a token", "", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			selected := activityCheck(10, tc.state)
+			selected["conclusion"] = tc.conclusion
+			sibling := activityCheck(11, "completed")
+			sibling["conclusion"] = strings.Repeat("y", 65)
+			data, err := json.Marshal(activityPayload("check_run", []map[string]any{sibling, selected}, 2))
+			if err != nil {
+				t.Fatal(err)
+			}
+			g := &GitHub{baseURL: "http://127.0.0.1:1", httpClient: &http.Client{
+				Transport: hostedConclusionTransport(func(req *http.Request) (*http.Response, error) {
+					if req.Method != http.MethodGet {
+						t.Fatalf("not a read: %s", req.Method)
+					}
+					return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(string(data)))}, nil
+				}),
+			}}
+			selector := activitySelector("check_run")
+			selector.CheckID = 10
+			got, err := g.ObserveHostedActivity(t.Context(), "owner/repo", activityHead, selector)
+			if tc.invalid {
+				if !hasCode(err, "provider_invalid_response") || got.State != "unproven" || got.Conclusion != "" {
+					t.Fatalf("malformed selected metadata was not rejected: %+v %v", got, err)
+				}
+				return
+			}
+			if err != nil || got.SourceID != 10 || got.Conclusion != tc.want {
+				t.Fatalf("selected check not isolated from its sibling: %+v %v", got, err)
 			}
 		})
 	}
