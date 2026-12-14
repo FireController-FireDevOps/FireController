@@ -257,6 +257,19 @@ func (e *Engine) finishActionsDiagnostic(request *actionsDiagnosticRequest, answ
 	default:
 	}
 }
+
+// A worker may reach reservation after stop has already released its request.
+// Check and write under the same lock used by stop and finish.
+func (e *Engine) reserveActionsDiagnosticProject(ctx, worker context.Context, request *actionsDiagnosticRequest, project string) bool {
+	e.actionsDiagnosticMu.Lock()
+	defer e.actionsDiagnosticMu.Unlock()
+	if !e.actionsDiagnosticActive || e.actionsDiagnosticCurrent != request || ctx.Err() != nil || worker.Err() != nil {
+		return false
+	}
+	e.actionsDiagnosticProject = project
+	return true
+}
+
 func (e *Engine) collectActionsDiagnostic(worker context.Context, readers map[string]TargetReader, schedule *sourceRefreshSchedule, request *actionsDiagnosticRequest) {
 	answer := actionsDiagnosticAnswer{err: actionsDiagnosticUnavailable()}
 	defer func() { e.finishActionsDiagnostic(request, answer) }()
@@ -281,11 +294,8 @@ func (e *Engine) collectActionsDiagnostic(worker context.Context, readers map[st
 		return
 	}
 	binding, busy, err := e.actionsBinding(ctx, request.scope)
-	if err == nil && binding == request.binding && !busy && ctx.Err() == nil && worker.Err() == nil {
-		e.actionsDiagnosticMu.Lock()
-		e.actionsDiagnosticProject = binding.project
-		e.actionsDiagnosticMu.Unlock()
-	}
+	reserved := err == nil && binding == request.binding && !busy &&
+		e.reserveActionsDiagnosticProject(ctx, worker, request, binding.project)
 	<-schedule.claim
 	// AfterFunc is asynchronous. Fence all provider reads synchronously
 	// following the source binding/claim wait as well as on entry.
@@ -300,7 +310,7 @@ func (e *Engine) collectActionsDiagnostic(worker context.Context, readers map[st
 		answer.err = actionsDiagnosticBusy()
 		return
 	}
-	if binding != request.binding || ctx.Err() != nil {
+	if !reserved || ctx.Err() != nil {
 		return
 	}
 	if request.jobID != 0 {
