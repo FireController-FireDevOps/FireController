@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"strings"
 	"testing"
 
 	sqlite3 "modernc.org/sqlite/lib"
@@ -101,4 +102,28 @@ func TestRetainedReviewInventoryOperationalReadFailure(t *testing.T) {
 	cause := coordinationReadFailure(sqlite3.SQLITE_IOERR_READ)
 	backupCode(t, validateHostedReplyWaits(t.Context(), schemaReadFailureFixture{db, cause}), "backup_unavailable")
 	backupCode(t, retainedReviewInventoryError(t.Context(), cause), "backup_unavailable")
+}
+
+func TestRetainedCaptureReferenceUsesArtifactOrRelease(t *testing.T) {
+	attempt := "review_attempt_" + strings.Repeat("a", 32)
+	digest := strings.Repeat("b", 64)
+	capture := "review_capture_" + digest[:32]
+	const size = 123
+	for _, v := range []struct {
+		hosted bool
+		path   string
+	}{
+		{false, "review-captures/" + attempt + ".json"},
+		{true, "hosted-review-captures/" + attempt + "-hosted-" + digest + ".json"},
+	} {
+		refs := map[string]Artifact{v.path: {SHA256: digest, Bytes: size}}
+		calls := 0
+		lookup := func() (bool, error) { calls++; return true, nil }
+		if err := validateCaptureReference(t.Context(), refs, attempt, capture, digest, size, v.hosted, lookup); err != nil || calls != 0 {
+			t.Fatalf("matching manifest should not consult release: calls=%d err=%v", calls, err)
+		}
+		if err := validateCaptureReference(t.Context(), nil, attempt, capture, digest, size, v.hosted, lookup); err != nil || calls != 1 {
+			t.Fatalf("absent released artifact should consult release: calls=%d err=%v", calls, err)
+		}
+	}
 }
