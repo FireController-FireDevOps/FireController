@@ -335,12 +335,15 @@ func (e *Engine) Admit(ctx context.Context, project, id string, expectedRevision
 		if !ok || e.validateConfiguration(c) != nil || capability.Provider != a.Provider || capability.Account != a.Account || capability.Fingerprint != o.CapabilityFingerprint {
 			return conflict()
 		}
-		_, reason, err := boundPolicy(ctx, tx, o)
+		policy, reason, err := boundPolicy(ctx, tx, o)
 		if err != nil {
 			return err
 		}
 		if reason != "" {
 			return policyAdmissionConflict()
+		}
+		if err := checkIncomingRoutesForReview(ctx, tx, project, o.PullNumber, policy.Policy); err != nil {
+			return err
 		}
 		if _, err := admitRoundControl(ctx, tx, o); err != nil {
 			return err

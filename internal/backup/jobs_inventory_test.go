@@ -96,7 +96,7 @@ func TestJobsInventoryCreateInspectInactiveRestore(t *testing.T) {
 		"SELECT * FROM jobs", "SELECT * FROM job_history",
 		"SELECT * FROM job_summaries", "SELECT * FROM job_summary_history",
 		"SELECT * FROM job_progress", "SELECT * FROM job_progress_history",
-		"SELECT * FROM job_blockers", "SELECT * FROM job_assignment_cutover",
+		"SELECT * FROM job_typed_blockers", "SELECT * FROM job_assignment_cutover",
 		"SELECT * FROM job_assignment_provenance",
 	}
 	want := make([][][]any, 0, len(statements))

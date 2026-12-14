@@ -23,9 +23,9 @@ import (
 const installedSchemaVersion = 7
 
 // This is the structural fingerprint of a fresh v7 catalog made by the
-// installed writer at 2e1e129d2. Application data is absent from the fingerprint.
-const installedV7Catalog = "4d47f8390572e59bebf7d0fddc948e2e02140245cfef1a1bc7b784d6757856f0"
-const installedV7Stamps = "c23355a85277b47679befbb654d0cae17609d1e33ec747ba0c517469d5f74eb4"
+// installed writer at afae585e4. Application data is absent from the fingerprint.
+const installedV7Catalog = "750c3e08763fa354a3280de3a6740caba7a1f73faac68e2c6ac6335325b16137"
+const installedV7Stamps = "f546ca729e460fc891b1f9082fbb09b8cddf8259fee873f09ef491cfa03af1f1"
 
 type catalogObject struct {
 	kind, name, table, ddl string
@@ -111,6 +111,9 @@ func upgradeInstalledV7(ctx context.Context, dir string, budget time.Duration, o
 	if err = validateV7OAuthDigests(ctx, tx); err != nil {
 		return err
 	}
+	if err = validateV7HostedReservations(ctx, tx); err != nil {
+		return err
+	}
 	target, err := readCutoverCatalog(ctx, template.DB())
 	if err != nil {
 		return core.NormalizeStorageError(err)
@@ -156,6 +159,23 @@ func validateV7OAuthDigests(ctx context.Context, tx *sql.Tx) error {
 	}
 	if conflict {
 		return v7Invalid("The installed database contains overlapping retained OAuth credential digests.")
+	}
+	return nil
+}
+
+// The target serializes all Hosted reservations for an account and repository.
+// Existing reservations can represent in-flight provider work. Stop before
+// changing the database if the installed rows cannot all be carried forward.
+func validateV7HostedReservations(ctx context.Context, tx *sql.Tx) error {
+	var overlapping bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(
+		SELECT 1 FROM review_execution_reservations WHERE action_class='hosted'
+		GROUP BY provider,account,repository_id HAVING count(*)>1
+	)`).Scan(&overlapping); err != nil {
+		return core.NormalizeStorageError(err)
+	}
+	if overlapping {
+		return v7Invalid("The installed database has overlapping Hosted execution reservations for an account and repository.")
 	}
 	return nil
 }

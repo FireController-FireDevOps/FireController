@@ -488,6 +488,21 @@ var currentInboxSchema = []core.SchemaObject{
 	{Type: "trigger", Name: "inbox_outbox_receipt_insert", Table: "inbox_recipient_state", SQL: outboxInsertTriggerSQL},
 	{Type: "trigger", Name: "inbox_outbox_receipt_update", Table: "inbox_recipient_state", SQL: outboxUpdateTriggerSQL},
 	{Type: "trigger", Name: "inbox_outbox_receipt_delete", Table: "inbox_recipient_state", SQL: outboxDeleteTriggerSQL},
+	{Type: "table", Name: "inbox_contact_notices", Table: "inbox_contact_notices", SQL: `CREATE TABLE inbox_contact_notices (
+ project_id TEXT NOT NULL,
+ message_id TEXT NOT NULL,
+ kind TEXT NOT NULL CHECK(kind IN ('branch_red','queued_merge')),
+ branch TEXT NOT NULL CHECK(length(CAST(branch AS BLOB)) BETWEEN 1 AND 200),
+ pull_number INTEGER NOT NULL CHECK(pull_number BETWEEN 0 AND 2147483647),
+ checks TEXT NOT NULL CHECK(length(CAST(checks AS BLOB))<=420),
+ quiet INTEGER NOT NULL CHECK(quiet IN (0,1)),
+ inactive INTEGER NOT NULL DEFAULT 0 CHECK(inactive IN (0,1)),
+ PRIMARY KEY(project_id,message_id),
+ FOREIGN KEY(project_id,message_id) REFERENCES inbox_messages(project_id,id) ON DELETE CASCADE,
+ CHECK((kind='branch_red' AND pull_number=0) OR (kind='queued_merge' AND pull_number>0 AND checks='' AND inactive=0))
+ )`},
+	{Type: "index", Name: "inbox_contact_active_branch", Table: "inbox_contact_notices", SQL: `CREATE INDEX inbox_contact_active_branch ON inbox_contact_notices(project_id,branch) WHERE kind='branch_red' AND inactive=0`},
+	{Type: "index", Name: "inbox_wake_pending", Table: "inbox_messages", SQL: `CREATE INDEX inbox_wake_pending ON inbox_messages(project_id,recipient_worker_id,sequence) WHERE outbox_state IN (1,2)`},
 }
 
 func EnsureSchema(ctx context.Context, store *core.Store) error {

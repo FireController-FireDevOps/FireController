@@ -2,7 +2,11 @@ package reviews
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
+	"encoding/json"
+	"slices"
 	"strings"
 
 	"github.com/benhook1013/FireController/internal/core"
@@ -404,4 +408,86 @@ func backfillRunOrderBasis(ctx context.Context, q *sql.Tx) error {
 		}
 	}
 	return ValidateRunOrderBasis(ctx, q)
+}
+
+// ProveInstalledV7RetirementOwners records ownership before the table rebuild.
+// The predecessor's source label is caller-controlled. A Delivery receipt names
+// the exact snapshot. An execution removal requires its exact request digest
+// and the preceding configuration change to establish provenance.
+func ProveInstalledV7RetirementOwners(ctx context.Context, tx *sql.Tx) error {
+	if _, err := tx.ExecContext(ctx, `CREATE TEMP TABLE v7_retirement_owners (
+		project_id TEXT NOT NULL, number INTEGER NOT NULL, version_revision INTEGER NOT NULL,
+		delivery_owned INTEGER NOT NULL, PRIMARY KEY(project_id,number,version_revision)
+	)`); err != nil {
+		return err
+	}
+	rows, err := tx.QueryContext(ctx, `WITH delivery_receipts AS MATERIALIZED (
+		SELECT project_id,principal_id,json_extract(response_json,'$.id') AS snapshot,
+			json_extract(response_json,'$.revision') AS revision
+		FROM receipts WHERE target='workspace' AND operation='reviews.queue.edit'
+			AND json_valid(response_json) AND json_extract(response_json,'$.outcome')='queue_edited'
+	)
+	SELECT v.project_id,v.number,v.version_revision,v.reason,s.repository_id,s.source,s.payload_sha256,
+		EXISTS(SELECT 1 FROM delivery_receipts d WHERE
+			(d.project_id,d.principal_id,d.snapshot,d.revision)=(s.project_id,e.actor_id,s.snapshot_id,s.revision)),
+		COALESCE(prior.id,''),COALESCE(prior.queue_json,''),COALESCE(next.id,''),COALESCE(next.queue_json,'')
+	FROM review_retired_versions v JOIN review_snapshots s
+		ON (s.project_id,s.revision)=(v.project_id,v.version_revision)
+	LEFT JOIN events e ON (e.project_id,e.resource_id,e.revision,e.event_type)
+		=(s.project_id,s.snapshot_id,s.revision,'review.observed')
+		AND json_type(e.payload_json,'$.queue_edited')='true'
+	LEFT JOIN events configured ON configured.sequence=e.sequence-1
+		AND (configured.project_id,configured.resource_id,configured.actor_id,configured.event_type)
+		=(e.project_id,e.project_id,e.actor_id,'reviews.configured')
+	LEFT JOIN review_execution_config old_config
+		ON (old_config.project_id,old_config.revision)=(s.project_id,configured.revision-1)
+	LEFT JOIN review_execution_config new_config
+		ON (new_config.project_id,new_config.revision)=(s.project_id,configured.revision)
+	LEFT JOIN review_queue_versions prior
+		ON (prior.project_id,prior.id)=(s.project_id,json_extract(old_config.body_json,'$.queue'))
+	LEFT JOIN review_queue_versions next
+		ON (next.project_id,next.id)=(s.project_id,json_extract(new_config.body_json,'$.queue'))
+	ORDER BY v.project_id,v.number,v.version_revision`)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var project, reason, source, digest, beforeID, before, afterID, after string
+		var number, revision, repository int64
+		var delivery bool
+		if err := rows.Scan(&project, &number, &revision, &reason, &repository, &source, &digest, &delivery, &beforeID, &before, &afterID, &after); err != nil {
+			return err
+		}
+		if !delivery && !provenInstalledV7ExecutionRetirement(number, revision, repository, reason, source, digest, beforeID, before, afterID, after) {
+			return core.Fail("schema_unsupported", "A retained v7 review retirement has no provable Delivery or execution owner.", 500)
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO temp.v7_retirement_owners VALUES(?,?,?,?)`, project, number, revision, delivery); err != nil {
+			return err
+		}
+	}
+	return rows.Err()
+}
+
+func provenInstalledV7ExecutionRetirement(number, revision, repository int64, reason, source, digest, beforeID, before, afterID, after string) bool {
+	if source != "execution-queue-removal" || before == "" || after == "" {
+		return false
+	}
+	oldQueue, err := decodeQueueMembership(beforeID, []byte(before))
+	if err != nil {
+		return false
+	}
+	newQueue, err := decodeQueueMembership(afterID, []byte(after))
+	at := slices.Index(oldQueue, number)
+	if err != nil || at < 0 || !slices.Equal(slices.Delete(oldQueue, at, at+1), newQueue) {
+		return false
+	}
+	previous := revision - 1
+	request := QueueEditRequest{
+		ExpectedRevision: &previous, RepositoryID: repository, Source: source,
+		Queue: []QueuePullInput{}, Retired: []RetiredPull{{Number: number, Reason: reason}},
+	}
+	body, err := json.Marshal(request)
+	sum := sha256.Sum256(body)
+	return err == nil && hex.EncodeToString(sum[:]) == digest
 }

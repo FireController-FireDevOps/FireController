@@ -87,9 +87,9 @@ func TestJobBlockersBlockAndReleaseOnCompletion(t *testing.T) {
 		project, dependent, released.Revision+1).Scan(&reblockEvents); err != nil || reblockEvents != 1 {
 		t.Fatalf("reblock events = %d, want 1: %v", reblockEvents, err)
 	}
-	beforeReplay := contextState(t, a, "job_blockers")
+	beforeReplay := contextState(t, a, "job_typed_blockers")
 	progressOK(t, a.call(http.MethodPatch, base+"/"+blocker, a.admin, "reopen", reopen), http.StatusOK)
-	if !reflect.DeepEqual(beforeReplay, contextState(t, a, "job_blockers")) {
+	if !reflect.DeepEqual(beforeReplay, contextState(t, a, "job_typed_blockers")) {
 		t.Fatal("replay rewrote job state")
 	}
 	if r := edit("finish-again", blocker, map[string]any{"status": "completed"}); r.code != http.StatusOK {
@@ -104,6 +104,22 @@ func TestJobBlockersBlockAndReleaseOnCompletion(t *testing.T) {
 	}
 	if _, ids := read(dependent); len(ids) != 0 {
 		t.Fatalf("blockers not cleared: %v", ids)
+	}
+	// A retained typed wait still blocks a job when the legacy dependency list changes.
+	if _, err := a.store.DB().ExecContext(t.Context(), `INSERT INTO job_typed_blockers
+		(project_id,job_id,id,kind,detail) VALUES(?,?,'retained-text','text','Await approval')`, project, dependent); err != nil {
+		t.Fatal(err)
+	}
+	if r := edit("clear-job-edges-retain-typed", dependent, map[string]any{"status": "active", "blocked_by": []string{}}); r.code != http.StatusOK {
+		t.Fatalf("edit with retained blocker: %d %s", r.code, r.body)
+	}
+	if got, ids := read(dependent); got.Status != "blocked" || len(ids) != 0 {
+		t.Fatalf("retained typed wait lost: %+v %v", got, ids)
+	}
+	var detail string
+	if err := a.store.DB().QueryRowContext(t.Context(), `SELECT detail FROM job_typed_blockers
+		WHERE project_id=? AND job_id=? AND id='retained-text'`, project, dependent).Scan(&detail); err != nil || detail != "Await approval" {
+		t.Fatalf("retained typed wait changed: %q, %v", detail, err)
 	}
 }
 
@@ -220,11 +236,11 @@ func TestJobBlockerCompletionAtDependentRevisionLimit(t *testing.T) {
 		}
 	}
 	seedRevision(dependents[1], math.MaxInt64)
-	before := contextState(t, a, "job_blockers")
+	before := contextState(t, a, "job_typed_blockers")
 	finish := map[string]any{"expected_revision": 1, "status": "completed"}
 	r := a.call(http.MethodPatch, base+"/"+blocker, a.admin, "finish", finish)
 	primaryError(t, r, http.StatusConflict, "revision_conflict")
-	if !reflect.DeepEqual(before, contextState(t, a, "job_blockers")) {
+	if !reflect.DeepEqual(before, contextState(t, a, "job_typed_blockers")) {
 		t.Fatal("exhausted dependent did not roll back the completion and earlier sibling release")
 	}
 
@@ -242,12 +258,12 @@ func TestJobBlockerCompletionAtDependentRevisionLimit(t *testing.T) {
 	}
 	assertActive(dependents[0], 3)
 	assertActive(dependents[1], math.MaxInt64)
-	beforeReopen := contextState(t, a, "job_blockers")
+	beforeReopen := contextState(t, a, "job_typed_blockers")
 	r = a.call(http.MethodPatch, base+"/"+blocker, a.admin, "reopen", map[string]any{
 		"expected_revision": 2, "status": "active",
 	})
 	primaryError(t, r, http.StatusConflict, "revision_conflict")
-	if !reflect.DeepEqual(beforeReopen, contextState(t, a, "job_blockers")) {
+	if !reflect.DeepEqual(beforeReopen, contextState(t, a, "job_typed_blockers")) {
 		t.Fatal("exhausted dependent did not roll back the reopen and earlier sibling reblock")
 	}
 	assertActive(dependents[0], 3)
@@ -293,13 +309,13 @@ func TestJobBlockerSetNoopIsIndependentOfDatabaseEncoding(t *testing.T) {
 			if updated := edit("set", 1, ids); updated.Outcome != "updated" || updated.Revision != 2 {
 				t.Fatal("did not set the blockers", updated)
 			}
-			before := contextState(t, a, "job_blockers")
+			before := contextState(t, a, "job_typed_blockers")
 			beforeEvents, beforeHistory := before["events"], before["job_history"]
 			if same := edit("same-set", 2, []string{ids[1], ids[0]}); same.Outcome != "unchanged" || same.Revision != 2 {
 				t.Fatal("same blocker set changed revision", same)
 			}
-			after := contextState(t, a, "job_blockers")
-			if after["events"] != beforeEvents || after["job_history"] != beforeHistory || after["job_blockers"] != before["job_blockers"] {
+			after := contextState(t, a, "job_typed_blockers")
+			if after["events"] != beforeEvents || after["job_history"] != beforeHistory || after["job_typed_blockers"] != before["job_typed_blockers"] {
 				t.Fatal("same blocker set changed history, events, or edges")
 			}
 			if changed := edit("remove", 2, ids[:1]); changed.Outcome != "updated" || changed.Revision != 3 {

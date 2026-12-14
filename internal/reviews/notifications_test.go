@@ -552,9 +552,7 @@ func TestTerminalSourceObservationsWithOptionalAttentionAbsent(t *testing.T) {
 		// the optional attention domain.
 		ddl := append(inbox.SchemaSQL(),
 			`INSERT INTO metadata(key,value) VALUES('`+inbox.NativeWorkerHandlingCutoverKey+`','0'),('`+inbox.WorkerCreationCutoverKey+`','0')`)
-		migrations := make([][]string, inbox.WorkerCreationSchemaVersion)
-		migrations[len(migrations)-1] = ddl
-		if err := store.EnsureSchema(ctx, "inbox", migrations...); err != nil {
+		if err := store.EnsureSchemaVersion(ctx, "inbox", inbox.WorkerCreationSchemaVersion, ddl, nil); err != nil {
 			return err
 		}
 		if err := inbox.ValidateCurrentPhysicalSchema(ctx, store.DB()); err != nil {

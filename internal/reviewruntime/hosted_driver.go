@@ -212,7 +212,7 @@ func (d *HostedDriver) Prepare(ctx context.Context, operation reviewexec.Operati
 	for pass := 0; pass < 8; pass++ {
 		observed, err = ObserveHostedAllowance(ctx, d.provider, d.captures, d.engine, attempt, anchor, plan.Repository, actor, d.providerActor())
 		if err != nil {
-			return preparation, reviewHold("hosted_allowance_unproven")
+			return preparation, hostedAllowancePreparationHold(err)
 		}
 		if observed.Observation.State == "available_observed" {
 			break
@@ -224,7 +224,7 @@ func (d *HostedDriver) Prepare(ctx context.Context, operation reviewexec.Operati
 				if retryableHostedRetention(err) || ctx.Err() != nil {
 					return preparation, &reviewexec.PreparationRecoveryError{Err: err}
 				}
-				return preparation, reviewHold("hosted_allowance_unproven")
+				return preparation, hostedAllowancePreparationHold(err)
 			}
 			return preparation, reviewHold("hosted_allowance_cooldown")
 		}
@@ -244,7 +244,7 @@ func (d *HostedDriver) Prepare(ctx context.Context, operation reviewexec.Operati
 		if ctx.Err() != nil {
 			return preparation, ctx.Err()
 		}
-		return preparation, reviewHold("hosted_allowance_unproven")
+		return preparation, hostedAllowancePreparationHold(err)
 	}
 	if _, err := retainHostedBaseline(ctx, d.provider, d.captures, d.engine, attempt, anchor, actor, d.providerActor()); err != nil {
 		return preparation, reviewHold("standing_baseline_unproven")
@@ -355,4 +355,14 @@ func (d *HostedDriver) Dispatch(ctx context.Context, operation reviewexec.Operat
 		}
 	}
 	return reviewexec.Result{State: "uncertain", Reason: "hosted_observation_pending", ExternalID: externalID}, nil
+}
+
+func hostedAllowancePreparationHold(err error) error {
+	var refusal *core.Error
+	if errors.As(err, &refusal) && refusal != nil && refusal.Code == "review_held" && refusal.Status == 409 {
+		if details, ok := refusal.Details.(map[string]string); ok && details["reason"] == "routed_findings_pending" {
+			return err
+		}
+	}
+	return reviewHold("hosted_allowance_unproven")
 }

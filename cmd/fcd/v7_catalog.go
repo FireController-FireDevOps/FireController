@@ -4,10 +4,15 @@ import (
 	"context"
 	"database/sql"
 	"strings"
+
+	"github.com/benhook1013/FireController/internal/reviews"
 )
 
 func applyV7Catalog(ctx context.Context, tx *sql.Tx, template catalogReader, source, target []catalogObject) error {
 	before, after := catalogByName(source), catalogByName(target)
+	if err := reviews.ProveInstalledV7RetirementOwners(ctx, tx); err != nil {
+		return err
+	}
 	rebuild := make(map[string][]string)
 	for _, old := range source {
 		if old.kind != "table" {
@@ -71,11 +76,17 @@ func applyV7Catalog(ctx context.Context, tx *sql.Tx, template catalogReader, sou
 			columnList += ",creation_id"
 			sourceValues += ",'v7:' || id"
 		}
+		if old.name == "review_retired_versions" {
+			columnList += ",delivery_owned"
+			sourceValues += `,(SELECT delivery_owned FROM temp.v7_retirement_owners proof
+				WHERE (proof.project_id,proof.number,proof.version_revision)
+				=(source.project_id,source.number,source.version_revision))`
+		}
 		for _, statement := range []string{
 			"CREATE TEMP TABLE " + temporary + " AS SELECT " + copiedColumns + " FROM main." + name,
 			"DROP TABLE main." + name,
 			after[old.name].ddl,
-			"INSERT INTO main." + name + "(" + columnList + ") SELECT " + sourceValues + " FROM temp." + temporary,
+			"INSERT INTO main." + name + "(" + columnList + ") SELECT " + sourceValues + " FROM temp." + temporary + " AS source",
 			"DROP TABLE temp." + temporary,
 		} {
 			if _, err := tx.ExecContext(ctx, statement); err != nil {
@@ -115,6 +126,7 @@ func applyV7Catalog(ctx context.Context, tx *sql.Tx, template catalogReader, sou
 		`INSERT INTO main.sqlite_sequence(name,seq) SELECT name,seq FROM temp.v7_preserved_sequences s
 			WHERE NOT EXISTS(SELECT 1 FROM main.sqlite_sequence m WHERE m.name=s.name)`,
 		`DROP TABLE temp.v7_preserved_sequences`,
+		`DROP TABLE temp.v7_retirement_owners`,
 	} {
 		if _, err := tx.ExecContext(ctx, statement); err != nil {
 			return err

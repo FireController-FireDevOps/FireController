@@ -467,3 +467,31 @@ func TestHostedCaptureReadFailureDistinguishesOperationalErrors(t *testing.T) {
 		})
 	}
 }
+
+func TestHostedUnreadCommentsUseRecoveredTriggerAndOriginalHead(t *testing.T) {
+	_, record := hostedCaptureFixture(t)
+	trigger := record.Snapshot.IssueComments[0].CreatedAt
+	record.EarliestPosting = trigger.Add(5 * time.Second)
+	record.FinishedAt = trigger.Add(8 * time.Second)
+	record.Snapshot.ObservedAt = trigger.Add(7 * time.Second)
+	snapshot := &record.Snapshot
+	snapshot.IssueComments = append(snapshot.IssueComments, reviewprovider.IssueComment{
+		ID: 101, Body: "Prior summary", Author: record.ProviderActor, CreatedAt: trigger.Add(-time.Second), UpdatedAt: trigger.Add(-time.Second),
+	}, reviewprovider.IssueComment{
+		ID: 102, Body: "Current summary", Author: record.ProviderActor, CreatedAt: trigger, UpdatedAt: trigger,
+	})
+	newHead := strings.Repeat("d", 40)
+	originalLine, movedLine := int64(7), int64(14)
+	snapshot.ReviewComments[0].OriginalLine, snapshot.ReviewComments[0].Line = &originalLine, &movedLine
+	snapshot.ReviewComments[0].HeadSHA = newHead
+	nextReview := snapshot.Reviews[0]
+	nextReview.ID, nextReview.HeadSHA = 201, newHead
+	snapshot.Reviews = append(snapshot.Reviews, nextReview)
+	nextRoot := snapshot.ReviewComments[0]
+	nextRoot.ID, nextRoot.ReviewID, nextRoot.OriginalHeadSHA, nextRoot.HeadSHA = 301, 201, newHead, newHead
+	snapshot.ReviewComments = append(snapshot.ReviewComments, nextRoot)
+	got := HostedUnreadComments(record)
+	if len(got) != 3 || got[0].CommentID != 102 || got[1].CommentID != 200 || got[2].CommentID != 300 || got[2].Line != 7 {
+		t.Fatalf("unexpected unread comment selection: %+v", got)
+	}
+}

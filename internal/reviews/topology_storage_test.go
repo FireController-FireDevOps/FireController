@@ -1,6 +1,8 @@
 package reviews
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"reflect"
 	"strings"
@@ -485,4 +487,31 @@ func TestReviewTopologyHistoryIndexedVersionMembership(t *testing.T) {
 		t.Fatalf("queue expansion is not a single shared loop:\n%s", plan.String())
 	}
 	t.Log(plan.String())
+}
+
+func TestInstalledV7ExecutionRetirementRequiresExactRequestAndConfiguration(t *testing.T) {
+	const source = "execution-queue-removal"
+	const before = `[7,14,21]`
+	const after = `[7,21]`
+	const body = `{"expected_revision":3,"repository_id":701,"source":"execution-queue-removal","queue":[],"retired":[{"number":14,"reason":"superseded"}]}`
+	digestOf := func(v string) string {
+		sum := sha256.Sum256([]byte(v))
+		return hex.EncodeToString(sum[:])
+	}
+	for _, tc := range []struct {
+		name, source, body, after string
+		want                      bool
+	}{
+		{"matching execution removal", source, body, after, true},
+		{"caller-selected source alone", source, "{}", after, false},
+		{"reordered configuration", source, body, `[21,7]`, false},
+		{"no configuration change", source, body, before, false},
+		{"other source", "other", body, after, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := provenInstalledV7ExecutionRetirement(14, 4, 701, "superseded", tc.source, digestOf(tc.body), digestOf(before), before, digestOf(tc.after), tc.after); got != tc.want {
+				t.Fatalf("proven execution ownership = %v, want %v", got, tc.want)
+			}
+		})
+	}
 }

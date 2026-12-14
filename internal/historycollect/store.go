@@ -214,6 +214,10 @@ func collectionRevisionHasHeadroom(revision int64, nextState string) bool {
 	return revision < math.MaxInt64 && (terminalCollectionState(nextState) || revision < math.MaxInt64-1)
 }
 
+func collectionRevisionRecoverable(revision int64, state string, page int64) bool {
+	return (state != "running" && (state != "queued" || page <= 1)) || collectionRevisionHasHeadroom(revision, "queued")
+}
+
 // Change is a guarded explicit local action. Resume starts a new retained pass
 // at page one of the unfinished resource; cancellation never erases captures.
 func (e *Engine) Change(ctx context.Context, scope core.Scope, id, key, action string, expected int64) (json.RawMessage, error) {
@@ -231,7 +235,10 @@ func (e *Engine) Change(ctx context.Context, scope core.Scope, id, key, action s
 		if err != nil {
 			return nil, err
 		}
-		if r.Revision != expected || r.State == "completed" || r.State == "canceled" || action == "resume" && r.State != "paused" {
+		if r.Revision != expected {
+			return nil, &core.Error{Code: "revision_conflict", Message: "The collection changed; read its current state.", Status: 409, Details: map[string]int64{"current_revision": r.Revision}}
+		}
+		if r.State == "completed" || r.State == "canceled" || action == "resume" && r.State != "paused" {
 			return nil, conflict()
 		}
 		state, pass, fingerprint := "canceled", r.PassNumber, r.fingerprint

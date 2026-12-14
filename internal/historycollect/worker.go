@@ -202,7 +202,7 @@ func (e *Engine) binding(ctx context.Context, tx *sql.Tx, r retainedOperation) (
 }
 
 func transition(ctx context.Context, tx *sql.Tx, r retainedOperation, state, reason string) error {
-	if !collectionRevisionHasHeadroom(r.Revision, state) {
+	if !collectionRevisionHasHeadroom(r.Revision, state) || !collectionRevisionRecoverable(r.Revision+1, state, r.Position.Page) {
 		return storageError()
 	}
 	result, err := tx.ExecContext(ctx, `UPDATE history_collections SET state=?,reason=?,revision=revision+1,updated_at=? WHERE project_id=? AND id=? AND state=? AND revision=?`, state, reason, stamp(), r.ProjectID, r.ID, r.State, r.Revision)
@@ -329,6 +329,7 @@ func (e *Engine) advance(ctx context.Context) (bool, error) {
 	r := *selected
 	readCtx, cancel := context.WithTimeout(activeCtx, 15*time.Second)
 	capture, readErr := Step(readCtx, e.provider, r.RepositoryID, r.Selection, r.Position)
+	readErr = captureAcquisitionError(readCtx, readErr)
 	cancel()
 	if activeCtx.Err() != nil {
 		return true, nil
@@ -404,6 +405,21 @@ func (e *Engine) advance(ctx context.Context) (bool, error) {
 	return true, nil
 }
 
+// A successful acquisition must still fit its own budget when Step returns.
+// Persistence of an in-budget capture has a separate, live worker context.
+func captureAcquisitionError(ctx context.Context, err error) error {
+	if err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if end, ok := ctx.Deadline(); ok && !time.Now().Before(end) {
+		return context.DeadlineExceeded
+	}
+	return nil
+}
+
 func collectionReason(err error) string {
 	var provider *reviewprovider.Error
 	if errors.As(err, &provider) {
@@ -443,10 +459,12 @@ func commitCapture(ctx context.Context, tx *sql.Tx, r retainedOperation, c Captu
 		}
 	}
 	nextState := "completed"
+	var nextPage int64
 	if c.Next != nil {
 		nextState = "queued"
+		nextPage = c.Next.Page
 	}
-	if !collectionRevisionHasHeadroom(r.Revision, nextState) {
+	if !collectionRevisionHasHeadroom(r.Revision, nextState) || !collectionRevisionRecoverable(r.Revision+1, nextState, nextPage) {
 		return storageError()
 	}
 	pageID, at := core.NewID("history_page"), stamp()
