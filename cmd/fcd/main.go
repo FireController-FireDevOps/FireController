@@ -285,6 +285,12 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) (exitCode
 		DataDir: *dataDir, BranchCI: branchCIReaders(execution, drivers), OffsiteFiles: backupHealthFiles,
 		LocalBackup: backup.ReadHealthRecord, Pusher: pusher,
 		Report: func(err error) {
+			if errors.Is(err, instancehealth.ErrBranchContactDelivery) {
+				diagnostic(stderr, "health_branch_contact_failed", "The instance health monitor committed its branch check but could not deliver a branch contact notice.")
+				if !errors.Is(err, instancehealth.ErrScheduledInbox) {
+					return
+				}
+			}
 			if errors.Is(err, instancehealth.ErrScheduledInbox) {
 				diagnostic(stderr, "health_inbox_failed", "The instance health monitor could not deliver due inbox notices.")
 				return

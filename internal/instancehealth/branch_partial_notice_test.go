@@ -65,7 +65,14 @@ func TestBranchContactReceivesNewExactRedWhilePriorFailureIsUnconfirmed(t *testi
 	check()
 	provider.aRerun, provider.bRed = true, true
 	check()
+	firstRed := pending(t, f.store, f.observer)
+	if len(firstRed) != 2 || !strings.HasSuffix(firstRed[1], "Failed checks: Second.") {
+		t.Fatalf("Second must notify on its first exact red poll: %v", firstRed)
+	}
 	check()
+	if got := pending(t, f.store, f.observer); len(got) != len(firstRed) {
+		t.Fatalf("an identical poll changed the notice count: %v", got)
+	}
 	provider.bRed = false
 	check()
 	got := pending(t, f.store, f.observer)

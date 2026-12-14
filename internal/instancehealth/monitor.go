@@ -40,6 +40,9 @@ var ErrScheduledPush = errors.New("scheduled health notification failed")
 // ErrScheduledInbox marks failure of the independent inbox notice pass.
 var ErrScheduledInbox = errors.New("scheduled health inbox notice failed")
 
+// ErrBranchContactDelivery marks an isolated branch contact write failure.
+var ErrBranchContactDelivery = errors.New("scheduled branch contact notice failed")
+
 // Config selects the facts the monitor reads. Paths are operator files; the
 // monitor never lists directories or contacts storage providers.
 type Config struct {
@@ -139,7 +142,9 @@ func (m *Monitor) check(ctx context.Context) (checkErr, inboxErr, pushErr error)
 		var branchCommitted bool
 		branchCommitted, checkErr = m.reconcileBranchDetector(ctx, now)
 		if branchCommitted {
-			inboxErr = errors.Join(inboxErr, m.deliverInboxFor(ctx, now, false, branchDelivery))
+			var contactErr error
+			checkErr, contactErr = splitBranchContactDelivery(checkErr)
+			inboxErr = errors.Join(inboxErr, contactErr, m.deliverInboxFor(ctx, now, false, branchDelivery))
 			pushErr = errors.Join(pushErr, m.pushFor(ctx, now, branchDelivery, false))
 		} else {
 			// A committed clearance does not depend on a new branch observation.
@@ -147,6 +152,24 @@ func (m *Monitor) check(ctx context.Context) (checkErr, inboxErr, pushErr error)
 		}
 	}
 	return checkErr, inboxErr, pushErr
+}
+
+// Separate delivery diagnostics only after the detector's transaction commits.
+func splitBranchContactDelivery(err error) (detector, delivery error) {
+	if joined, ok := err.(interface{ Unwrap() []error }); ok {
+		for _, issue := range joined.Unwrap() {
+			if errors.Is(issue, ErrBranchContactDelivery) {
+				delivery = errors.Join(delivery, issue)
+			} else {
+				detector = errors.Join(detector, issue)
+			}
+		}
+		return
+	}
+	if errors.Is(err, ErrBranchContactDelivery) {
+		return nil, err
+	}
+	return err, nil
 }
 
 func (m *Monitor) reconcileBranchDetector(ctx context.Context, now time.Time) (bool, error) {
@@ -187,8 +210,9 @@ func (m *Monitor) reconcileBranchDetector(ctx context.Context, now time.Time) (b
 			}
 			// A prior contact receipt covers this opening only while its
 			// exact failure occurrence is still the one awaiting delivery.
-			// Invalidate it before recording a successfully sent new receipt.
-			if old.Issue == issue.ID && old.Transition != transition.Transition {
+			// Head-only changes do not retire a receipt for the same exact cohort.
+			sameFailureSet := old.FailureSet != "" && old.FailureSet == transition.FailureSet
+			if old.Issue == issue.ID && old.Transition != transition.Transition && !sameFailureSet {
 				if _, err := tx.ExecContext(ctx, `DELETE FROM metadata WHERE key=?`, branchOpeningKey(subject)); err != nil {
 					return err
 				}
@@ -209,7 +233,10 @@ func (m *Monitor) reconcileBranchDetector(ctx context.Context, now time.Time) (b
 	}
 	// An isolated contact failure can coexist with a committed issue. Only
 	// the failed detector commit makes branch delivery unsafe this pass.
-	return err == nil, errors.Join(append(isolated, err)...)
+	if err != nil {
+		return false, err
+	}
+	return true, errors.Join(isolated...)
 }
 
 func (m *Monitor) reconcileDetectors(ctx context.Context, now time.Time) error {
@@ -691,6 +718,8 @@ func (m *Monitor) push(ctx context.Context, now time.Time) error {
 	return m.pushFor(ctx, now, allDelivery, false)
 }
 
+type branchOpeningWatchReadError struct{ error }
+
 func (m *Monitor) pushFor(ctx context.Context, now time.Time, filter healthDelivery, clearOnly bool) error {
 	if m.config.Pusher == nil {
 		return nil
@@ -704,7 +733,7 @@ func (m *Monitor) pushFor(ctx context.Context, now time.Time, filter healthDeliv
 	watchScope := func(ctx context.Context, tx *sql.Tx) (string, []any, error) {
 		watches, err := core.AllWatchedBranches(ctx, tx)
 		if err != nil {
-			return "", nil, err
+			return "", nil, branchOpeningWatchReadError{err}
 		}
 		return ` AND (kind!='branch_ci_failed' OR state='resolved' OR subject IN (SELECT value FROM json_each(?)))`,
 			[]any{watchedBranchHealthSubjects(watches)}, nil
@@ -739,10 +768,18 @@ func (m *Monitor) pushFor(ctx context.Context, now time.Time, filter healthDeliv
 		return rows.Err()
 	})
 	if err != nil {
+		var watchErr branchOpeningWatchReadError
+		if !clearOnly && errors.As(err, &watchErr) && ctx.Err() == nil {
+			return errors.Join(err, m.pushFor(ctx, now, filter, true))
+		}
 		return err
 	}
 	var failed error
+	openingsBlocked := false
 	for _, queued := range pending {
+		if openingsBlocked && queued.Kind == branchCIKind && queued.State == "open" {
+			continue
+		}
 		var issue Issue
 		err := m.store.BackgroundWrite(ctx, func(ctx context.Context, tx *sql.Tx) error {
 			itemClearCutoff := clearCutoff
@@ -769,7 +806,13 @@ func (m *Monitor) pushFor(ctx context.Context, now time.Time, filter healthDeliv
 			return err
 		})
 		if err != nil {
-			return err
+			var watchErr branchOpeningWatchReadError
+			if errors.As(err, &watchErr) && ctx.Err() == nil {
+				failed = errors.Join(failed, err)
+				openingsBlocked = true
+				continue
+			}
+			return errors.Join(failed, err)
 		}
 		if issue.ID == "" {
 			continue
@@ -780,7 +823,7 @@ func (m *Monitor) pushFor(ctx context.Context, now time.Time, filter healthDeliv
 			title, priority, body, column = eventPushTitle("FireController cleared: ", issue), "default", "Resolved "+issue.ResolvedAt+". Issue "+issue.ID+".", "clear_pushed_at"
 		}
 		if err := m.config.Pusher.Send(ctx, title, priority, body); err != nil {
-			failed = ErrScheduledPush
+			failed = errors.Join(failed, ErrScheduledPush)
 			continue
 		}
 		at := stamp(m.config.Now())

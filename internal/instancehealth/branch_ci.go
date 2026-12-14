@@ -295,7 +295,7 @@ func qualifyBranchRerunsWithWitnesses(ctx context.Context, reader BranchCIReader
 		// Persist no failure or liveness estimate in the continuation cache.
 		// A witness captures immutable completed jobs only, and reuse still
 		// requires exact fresh inventory and normal green confirmation.
-		if keep != nil && !run.UpdatedAt.IsZero() && r.UpdatedAt.Equal(run.UpdatedAt) && (run.Conclusion == "success" || run.Conclusion == "neutral") && len(checks) > 0 && !slices.ContainsFunc(checks, func(c reviewprovider.CICheckRun) bool {
+		if keep != nil && !run.UpdatedAt.IsZero() && r.UpdatedAt.Equal(run.UpdatedAt) && (run.Conclusion == "success" || run.Conclusion == "neutral" || run.Conclusion == "skipped") && len(checks) > 0 && !slices.ContainsFunc(checks, func(c reviewprovider.CICheckRun) bool {
 			return c.Status != "completed" || c.Conclusion == "stale" || branchFailure(c.Conclusion)
 		}) {
 			keep(run, checks)
@@ -412,7 +412,7 @@ func verdictOf(inv reviewprovider.CIResultInventory, workflows map[int64]reviewp
 		fail := branchFailure(c.Conclusion)
 		done := c.Status == "completed" && c.Conclusion != "stale"
 		failedSuites[c.SuiteID] = failedSuites[c.SuiteID] || (done && fail)
-		keep(key, run{workflow: workflow, id: c.ID, fail: fail, passed: c.Conclusion == "success" && workflow.Conclusion != "neutral", done: done})
+		keep(key, run{workflow: workflow, id: c.ID, fail: fail, passed: c.Conclusion == "success" && workflow.Conclusion != "neutral" && workflow.Conclusion != "skipped", done: done})
 	}
 	for _, workflow := range latestWorkflow {
 		if workflow.Status == "completed" && branchFailure(workflow.Conclusion) && !failedSuites[workflow.CheckSuiteID] {
@@ -662,6 +662,7 @@ func (m *Monitor) branchCI(ctx context.Context) (finding, error) {
 	redHeads := map[string]string{}
 	redFailures := map[string][]string{}
 	redTransitions := map[string]string{}
+	redFailureSets := map[string]string{}
 	if err := func() error {
 		readCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 		defer cancel()
@@ -758,28 +759,35 @@ func (m *Monitor) branchCI(ctx context.Context) (finding, error) {
 			f.keep[branchHealthSubject(subject)] = true
 			continue
 		}
-		// Confirm after rechecking head and repository: a rerun may have queued during either read.
 		if len(v.failed) > 0 {
-			confirmed, confirmedWorkflows, changed := confirmRedBranchAttempts(ctx, reader, w.Repository, w.RepositoryID, head, branch, observedWorkflows, inv, workflows)
-			confirmed, statusesChanged := confirmRedBranchStatuses(ctx, reader, w.Repository, head, confirmed)
-			if changed || statusesChanged {
-				v = verdictOf(confirmed, confirmedWorkflows)
-				v.pending = true
-			}
-			if latest, err := reader.BranchHead(ctx, w.Repository, branch); err != nil || latest != head || !repositoryMatches() {
+			confirmed, statusesChanged := confirmRedBranchStatuses(ctx, reader, w.Repository, head, inv)
+			if latest, err := reader.BranchHead(ctx, w.Repository, branch); err != nil || latest != head {
 				f.keep[branchHealthSubject(subject)] = true
 				continue
+			}
+			// A same-head rerun may have queued during status or head confirmation.
+			// Reconfirm only the already observed Actions evidence and retain
+			// independently confirmed external statuses.
+			confirmed, confirmedWorkflows, attemptsChanged := confirmRedBranchAttempts(ctx, reader, w.Repository, w.RepositoryID, head, branch, observedWorkflows, confirmed, workflows)
+			if !repositoryMatches() {
+				f.keep[branchHealthSubject(subject)] = true
+				continue
+			}
+			if attemptsChanged || statusesChanged {
+				v = verdictOf(confirmed, confirmedWorkflows)
+				v.pending = true
 			}
 		} else if len(v.failed) == 0 && !v.pending && v.passed {
 			if !confirmGreenBranchStatuses(ctx, reader, w.Repository, head, inv.Statuses) ||
 				!confirmGreenBranchAttempts(ctx, reader, w.Repository, w.RepositoryID, head, branch, workflows) {
 				v.pending = true
-			} else if latest, err := reader.BranchHead(ctx, w.Repository, branch); err != nil || latest != head || !repositoryMatches() {
+			} else if latest, err := reader.BranchHead(ctx, w.Repository, branch); err != nil || latest != head {
 				v.pending = true
-			} else if !confirmGreenBranchStatuses(ctx, reader, w.Repository, head, inv.Statuses) ||
-				!confirmGreenBranchAttempts(ctx, reader, w.Repository, w.RepositoryID, head, branch, workflows) {
-				// A new status can arrive while Actions and source identity are
-				// being checked. Preserve the warning until it is qualified.
+			} else if !confirmGreenBranchAttempts(ctx, reader, w.Repository, w.RepositoryID, head, branch, workflows) ||
+				!confirmGreenBranchStatuses(ctx, reader, w.Repository, head, inv.Statuses) ||
+				!repositoryMatches() {
+				// New status contexts and even a repository replacement may be
+				// hidden by an unchanged Actions inventory (including an empty one).
 				v.pending = true
 			}
 		}
@@ -792,7 +800,9 @@ func (m *Monitor) branchCI(ctx context.Context) (finding, error) {
 			redHeads[subject] = head
 			redFailures[subject] = v.failed
 			exact := preserveBranchCheckIDs(state, v)
-			redTransitions[subject] = branchFailureTransition(branchState{RepositoryID: w.RepositoryID, FailedIDs: exact.ids, Failed: exact.failed}, head)
+			exactState := branchState{RepositoryID: w.RepositoryID, FailedIDs: exact.ids, Failed: exact.failed}
+			redTransitions[subject] = branchFailureTransition(exactState, head)
+			redFailureSets[subject] = branchFailureTransition(exactState, "")
 			f.problems = append(f.problems, observation{kind: branchCIKind, subject: branchHealthSubject(subject), severity: "warning", escalate: branchCIEscalate, detail: branchDetail(w, branch, head, state.Green, v.failed)})
 		case v.pending || !v.passed:
 			f.keep[branchHealthSubject(subject)] = true
@@ -801,7 +811,7 @@ func (m *Monitor) branchCI(ctx context.Context) (finding, error) {
 		}
 		states[subject] = state
 	}
-	f.branches = &branchFindings{watches, states, stored, redHeads, redFailures, redTransitions, readers}
+	f.branches = &branchFindings{watches, states, stored, redHeads, redFailures, redTransitions, redFailureSets, readers}
 	f.ok = true
 	return f, nil
 }
@@ -834,6 +844,7 @@ type branchFindings struct {
 	stored, redHeads map[string]string
 	redFailures      map[string][]string
 	redTransitions   map[string]string
+	redFailureSets   map[string]string
 	readers          map[string]BranchCIReader
 }
 
@@ -961,7 +972,7 @@ func reconcileBranchStates(ctx context.Context, tx *sql.Tx, f *finding, isolated
 			if _, rollbackErr := tx.ExecContext(ctx, "ROLLBACK TO branch_contact_subject"); rollbackErr != nil {
 				return errors.Join(err, rollbackErr)
 			}
-			*isolated = append(*isolated, fmt.Errorf("branch CI contact %s: %w", subject, contactErr.error))
+			*isolated = append(*isolated, fmt.Errorf("branch CI contact %s: %w", subject, errors.Join(ErrBranchContactDelivery, contactErr.error)))
 			// Keep the observed health issue. The rolled-back contact cursor
 			// and state allow another handoff attempt if CI is still red.
 		}
@@ -970,7 +981,7 @@ func reconcileBranchStates(ctx context.Context, tx *sql.Tx, f *finding, isolated
 			state := states[subject]
 			if redHeads[subject] != "" {
 				project, _, _ := strings.Cut(subject, " ")
-				transitions[health] = branchOperatorOpening{Project: project, Transition: observed.redTransitions[subject], contactSubject: subject}
+				transitions[health] = branchOperatorOpening{Project: project, Transition: observed.redTransitions[subject], FailureSet: observed.redFailureSets[subject], contactSubject: subject}
 			} else if err == nil && state.Green != "" && !f.keep[health] {
 				if err := resolveConfirmedGreenBranch(ctx, tx, health, now); err != nil {
 					return err
