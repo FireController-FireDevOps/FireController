@@ -116,7 +116,7 @@ func (e *Engine) enqueueHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if seconds > 0 {
-		operation, err := e.Wait(r.Context(), scope, accepted.ID, time.Duration(seconds)*time.Second)
+		operation, expired, err := e.waitWithReadAdmission(r.Context(), scope, accepted.ID, time.Duration(seconds)*time.Second, core.RetryReadAdmission)
 		if err != nil {
 			if detached, detachErr := e.acceptedWaitDetached(r.Context(), scope, accepted.ID, err); detached {
 				core.WriteJSON(w, http.StatusAccepted, receipt)
@@ -135,7 +135,7 @@ func (e *Engine) enqueueHTTP(w http.ResponseWriter, r *http.Request) {
 			acceptedWaitError(w, accepted.ID, err)
 			return
 		}
-		if operation.State == "completed" || operation.State == "paused" || operation.State == "canceled" {
+		if !expired && (operation.State == "completed" || operation.State == "paused" || operation.State == "canceled") {
 			core.WriteJSON(w, http.StatusOK, operation)
 			return
 		}

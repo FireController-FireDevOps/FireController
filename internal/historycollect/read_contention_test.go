@@ -35,7 +35,7 @@ func testCollectionWaitAdmission(t *testing.T, duration time.Duration, wantFinal
 	done := make(chan collectionWaitResult, 1)
 	go func() {
 		budgetedReadQueued := false
-		value, err := e.waitWithReadAdmission(ctx, scope, receipt.ID, duration, func(ctx context.Context, deadline time.Time, read func(context.Context) error) error {
+		value, expired, err := e.waitWithReadAdmission(ctx, scope, receipt.ID, duration, func(ctx context.Context, deadline time.Time, read func(context.Context) error) error {
 			if deadline.IsZero() {
 				finalRead <- budgetedReadQueued
 			} else if actual, ok := ctx.Deadline(); !ok || !actual.Equal(deadline) {
@@ -55,6 +55,9 @@ func testCollectionWaitAdmission(t *testing.T, duration time.Duration, wantFinal
 			}
 			return err
 		})
+		if err == nil && expired != wantFinal {
+			t.Errorf("observation expired = %t, want %t", expired, wantFinal)
+		}
 		done <- collectionWaitResult{value, err}
 	}()
 	tick := time.NewTicker(time.Millisecond)
