@@ -247,6 +247,19 @@ describe('public transport has no private connection authority', () => {
       code: 'invalid_response',
     });
   });
+  it('reads the retained size hint on current and historical snapshots', async () => {
+    const value = snapshot();
+    value.content.presentation.suggested_max_pr_files = 25;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => json(value)),
+    );
+    const api = new PublicSiteApi('showcase');
+    const signal = new AbortController().signal;
+    expect((await api.snapshot(signal)).content.presentation.suggested_max_pr_files).toBe(25);
+    expect((await api.snapshot(signal, 1, generation)).content.presentation.suggested_max_pr_files).toBe(25);
+  });
+
   it('uses credentials omit and public-only routes for current and frozen history', async () => {
     const calls: string[] = [];
     vi.stubGlobal(

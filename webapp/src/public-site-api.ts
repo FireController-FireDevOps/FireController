@@ -8,6 +8,7 @@ export interface PublicPresentation {
   tagline: string;
   headings: Partial<Record<HeadingKey, string>>;
   theme: Partial<Record<ThemeToken, string>>;
+  suggested_max_pr_files?: number;
 }
 export interface PublicLink {
   key: string;
@@ -143,7 +144,11 @@ function links(v: unknown): v is PublicLink[] {
 function presentation(v: unknown): v is PublicPresentation {
   return (
     object(v) &&
-    exact(v, ['name', 'brand_name', 'tagline', 'headings', 'theme']) &&
+    exact(v, ['name', 'brand_name', 'tagline', 'headings', 'theme'], ['suggested_max_pr_files']) &&
+    (!Object.hasOwn(v, 'suggested_max_pr_files') ||
+      (Number.isSafeInteger(v.suggested_max_pr_files) &&
+        Number(v.suggested_max_pr_files) >= 0 &&
+        Number(v.suggested_max_pr_files) <= 100000)) &&
     text(v.name, 200, true) &&
     text(v.brand_name, 120, true) &&
     text(v.tagline, 120, true) &&
