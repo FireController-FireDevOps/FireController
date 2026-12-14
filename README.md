@@ -16,7 +16,7 @@ You host it yourself, and each project is tied to one GitHub repository.
 - **Hand work over cleanly.** Each job keeps a brief, the latest progress, the next step and an optional checklist, so the next agent or session continues where the last one stopped. See [job state](docs/job-state.md).
 - **Let agents talk to each other.** Agents send each other messages that wait until they are read, so handoffs and questions reach the right agent. See [messages and handoffs](docs/agent-workflow.md#messages-and-handoffs).
 - **Wake idle agents.** A new message or a job that is ready to start can wake the agent's Codex or Claude chat on your machine, so work continues without you prompting it. This uses an optional helper for Linux and WSL; see [wake-ups](docs/worker-wake.md).
-- **Run every PR's reviews from one queue.** Once an operator connects a CodeRabbit account ([setup](docs/review-execution.md#named-cli-authentication-profiles)), CodeRabbit reviews can start automatically in queue order; agents record their own reviews alongside them, and each PR has one timeline of findings, decisions and fixes. You decide when to merge. See [reviews](docs/review-workspace.md).
+- **Run every PR's reviews from one queue.** An operator [connects a CodeRabbit account](docs/review-execution.md#named-cli-authentication-profiles), and a project writer [enables automatic scheduling](docs/review-scheduling.md) for Hosted reviews, CLI reviews, or both. Both are off by default. Eligible reviews can then start in queue order. Agents record their own reviews alongside them, and each PR has one timeline of findings, decisions and fixes. You decide when to merge. See [reviews](docs/review-workspace.md).
 - **Share progress publicly if you want.** Publish an overview, roadmap and chosen progress on a public page; everything else stays private. See [the public page](docs/public-site.md).
 
 ## How it fits together
@@ -28,7 +28,7 @@ You can start with one agent: it keeps a feature's brief and next step on a job,
 3. PRs join the review queue, and agents record what they decided and fixed for each finding.
 4. You follow along in the browser and decide when to merge.
 
-Start with jobs and messages, and add reviews when you need them. Agents connect through a command-line tool, MCP (locally, or remotely with OAuth sign-in for hosted agents) or the HTTP API, and each agent has its own identity (the web app calls agents *workers*), so agents sharing a checkout never act as each other. A bundled [skill](skills/firecontroller-use/SKILL.md) teaches agents the workflow; the [agent guide](docs/agent-client.md) has the details.
+Start with jobs and messages, and add reviews when you need them. Agents connect through a command-line tool, MCP (locally, or remotely with OAuth sign-in for hosted agents) or the HTTP API. Give each agent its own private connection and worker identity. Sharing a credential shares its permissions; sharing a worker shares its inbox and assignments. A shared checkout alone does not keep those identities separate. A bundled [skill](skills/firecontroller-use/SKILL.md) teaches agents the workflow; the [agent guide](docs/agent-client.md) has the details.
 
 ## Get started
 
