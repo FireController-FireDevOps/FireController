@@ -28,12 +28,15 @@ const (
 var errPassRecord = errors.New("pass_record_failed")
 
 type Config struct {
-	Interval      time.Duration
-	DryRun        bool
-	ReviewHistory time.Duration
-	JobHistory    time.Duration
-	Diagnostics   time.Duration
-	PhaseLease    string
+	Interval        time.Duration
+	DryRun          bool
+	ReviewHistory   time.Duration
+	JobHistory      time.Duration
+	Diagnostics     time.Duration
+	PhaseLease      string
+	ReviewInternals time.Duration
+	Captures        func(context.Context, time.Time) (int64, error)
+	Internals       func(context.Context, time.Time, bool) (map[string]int64, error)
 }
 
 type Report struct {
@@ -50,7 +53,7 @@ type Report struct {
 }
 
 func (c Config) Validate() error {
-	if c.Interval < 0 || c.ReviewHistory <= 0 || c.JobHistory <= 0 || c.Diagnostics <= 0 {
+	if c.Interval < 0 || c.ReviewHistory <= 0 || c.JobHistory <= 0 || c.Diagnostics <= 0 || c.Internals != nil && c.ReviewInternals <= 0 {
 		return core.Fail("configuration_invalid", "Retention interval must be non-negative and every retention horizon must be positive.", 400)
 	}
 	if c.PhaseLease == "" {
@@ -138,19 +141,34 @@ func RunPass(ctx context.Context, store *core.Store, cfg Config, now time.Time) 
 	defer release()
 	p := &pass{store: store, dryRun: cfg.DryRun, deleted: make(map[string]int64), yield: batchYield}
 	r := Report{StartedAt: stamp(now), DryRun: cfg.DryRun, Deleted: p.deleted}
-	steps := []struct {
+	type step struct {
 		name string
 		run  func() error
-	}{
-		{"review_history", func() error { return pruneReviewHistory(ctx, p, now.Add(-cfg.ReviewHistory)) }},
-		{"job_history", func() error { return pruneJobHistory(ctx, p, now.Add(-cfg.JobHistory)) }},
-		{"diagnostics", func() error { return pruneDiagnostics(ctx, p, now.Add(-cfg.Diagnostics)) }},
 	}
+	var steps []step
+	if !cfg.DryRun && cfg.Captures != nil {
+		steps = append(steps, step{"captures", func() error {
+			n, err := cfg.Captures(ctx, now)
+			p.deleted["capture_files"] += n
+			return err
+		}})
+	}
+	if cfg.Internals != nil {
+		steps = append(steps, step{"review_internals", func() error {
+			counts, err := cfg.Internals(ctx, now.Add(-cfg.ReviewInternals), cfg.DryRun)
+			for table, n := range counts {
+				p.deleted[table] += n
+			}
+			return err
+		}})
+	}
+	steps = append(steps,
+		step{"review_history", func() error { return pruneReviewHistory(ctx, p, now.Add(-cfg.ReviewHistory)) }},
+		step{"job_history", func() error { return pruneJobHistory(ctx, p, now.Add(-cfg.JobHistory)) }},
+		step{"diagnostics", func() error { return pruneDiagnostics(ctx, p, now.Add(-cfg.Diagnostics)) }},
+	)
 	if !cfg.DryRun {
-		steps = append(steps, struct {
-			name string
-			run  func() error
-		}{"incremental_vacuum", func() error { return reclaim(ctx, p, vacuumBatches) }})
+		steps = append(steps, step{"incremental_vacuum", func() error { return reclaim(ctx, p, vacuumBatches) }})
 	}
 	var failures []error
 	for _, step := range steps {

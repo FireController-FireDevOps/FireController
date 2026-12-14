@@ -352,6 +352,7 @@ func publishSourceMetadataSnapshot(ctx context.Context, tx *sql.Tx, scope core.S
 		position int
 		body     []any
 		notice   bool
+		reopened bool
 	}
 	changes := []change{}
 	type terminalNotice struct {
@@ -434,7 +435,8 @@ func publishSourceMetadataSnapshot(ctx context.Context, tx *sql.Tx, scope core.S
 		terminal := pull.State == "merged" || pull.State == "closed"
 		legacyNotice := hasStatus && !providerTerminal && old[1] == "open" && terminal
 		if !reflect.DeepEqual(old, body) {
-			changes = append(changes, change{pull.Number, position, body, legacyNotice})
+			reopened := pull.State == "open" && (old[1] == "closed" || old[1] == "merged")
+			changes = append(changes, change{pull.Number, position, body, legacyNotice, reopened})
 		}
 		repo := status.VerifiedRepository
 		if providerTerminal && terminal && len(terminalAt) <= 64 &&
@@ -459,8 +461,21 @@ func publishSourceMetadataSnapshot(ctx context.Context, tx *sql.Tx, scope core.S
 			}
 		}
 	}
+	// Core Inbox messages predate the optional attention projection. In
+	// its absence, keep the same durable notices without projecting them.
+	var attentionEnabled bool
+	if len(verifiedNotices) > 0 || slices.ContainsFunc(changes, func(c change) bool { return c.reopened || c.notice }) {
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM metadata WHERE key=?)`, "schema:"+inbox.AttentionDomain).Scan(&attentionEnabled); err != nil {
+			return SourcePublication{}, err
+		}
+	}
 	for _, notice := range verifiedNotices {
-		if err := publishProviderTerminalNotice(ctx, tx, scope, repositoryID, notice.number, notice.state, notice.title, notice.at, notice.repository); err != nil {
+		if attentionEnabled {
+			if err := inbox.ClosePullAttention(ctx, tx, scope.ProjectID, notice.number); err != nil {
+				return SourcePublication{}, err
+			}
+		}
+		if err := publishProviderTerminalNotice(ctx, tx, scope, repositoryID, notice.number, notice.state, notice.title, notice.at, notice.repository, attentionEnabled); err != nil {
 			return SourcePublication{}, err
 		}
 	}
@@ -492,8 +507,13 @@ func publishSourceMetadataSnapshot(ctx context.Context, tx *sql.Tx, scope core.S
 		return SourcePublication{}, err
 	}
 	for _, c := range changes {
+		if c.reopened && attentionEnabled {
+			if err := inbox.ReopenPullAttention(ctx, tx, scope.ProjectID, c.number); err != nil {
+				return SourcePublication{}, err
+			}
+		}
 		if c.notice {
-			if err := publishTerminalNotices(ctx, tx, scope, id, c.number, c.body[1].(string), c.body[0].(string)); err != nil {
+			if err := publishTerminalNotices(ctx, tx, scope, id, c.number, c.body[1].(string), c.body[0].(string), attentionEnabled); err != nil {
 				return SourcePublication{}, err
 			}
 		}
@@ -608,18 +628,21 @@ func ValidateNotificationPreferences(ctx context.Context, q HistoryQuery) error 
 
 // The provider instant identifies the event, not its mutable display title or
 // repository slug. Replays leave the first message and link intact.
-func publishProviderTerminalNotice(ctx context.Context, tx *sql.Tx, scope core.Scope, repositoryID, number int64, state, title string, at time.Time, repository string) error {
+func publishProviderTerminalNotice(ctx context.Context, tx *sql.Tx, scope core.Scope, repositoryID, number int64, state, title string, at time.Time, repository string, attentionEnabled bool) error {
 	key := fmt.Sprintf("pr-provider-terminal:%s:%d:%d:%s:%s", scope.ProjectID, repositoryID, number, state, at.Format(time.RFC3339Nano))
 	body := fmt.Sprintf("PR #%d was %s: %s\nhttps://github.com/%s/pull/%d", number, state, title, repository, number)
-	worker, err := followerNoticeRecipient(ctx, tx, scope.ProjectID, number, true)
+	worker, err := FollowerNoticeRecipient(ctx, tx, scope.ProjectID, number, true)
 	if err != nil || worker == "" {
 		return err
 	}
-	_, err = inbox.PublishControllerMessageOnce(ctx, tx, scope, key, worker, body)
-	return err
+	id, err := inbox.PublishControllerMessageOnce(ctx, tx, scope, key, worker, body)
+	if err != nil || !attentionEnabled {
+		return err
+	}
+	return inbox.RecordControllerAttention(ctx, tx, scope.ProjectID, id, inbox.Attention{PullNumber: number, Kind: inbox.AttentionTerminal})
 }
 
-func publishTerminalNotices(ctx context.Context, tx *sql.Tx, scope core.Scope, snapshot string, number int64, state, title string) error {
+func publishTerminalNotices(ctx context.Context, tx *sql.Tx, scope core.Scope, snapshot string, number int64, state, title string, attentionEnabled bool) error {
 	project := scope.ProjectID
 	var repository string
 	if err := tx.QueryRowContext(ctx, `SELECT repository FROM projects WHERE id=?`, project).Scan(&repository); err != nil {
@@ -627,26 +650,29 @@ func publishTerminalNotices(ctx context.Context, tx *sql.Tx, scope core.Scope, s
 	}
 	body := fmt.Sprintf("PR #%d was %s: %s\nhttps://github.com/%s/pull/%d", number, state, title, repository, number)
 	key := fmt.Sprintf("pr-terminal:%s:%d:%s", snapshot, number, state)
-	return publishFollowerNotice(ctx, tx, scope, number, key, body, true)
+	return publishFollowerNotice(ctx, tx, scope, number, key, body, true, attentionEnabled)
 }
 
 // PublishFollowerNotice notifies the one owner of a nonterminal review event.
 // Unowned review work can reach the project contact; merge and close never do.
 func PublishFollowerNotice(ctx context.Context, tx *sql.Tx, scope core.Scope, number int64, key, body string) error {
-	return publishFollowerNotice(ctx, tx, scope, number, key, body, false)
+	return publishFollowerNotice(ctx, tx, scope, number, key, body, false, false)
 }
 
-func publishFollowerNotice(ctx context.Context, tx *sql.Tx, scope core.Scope, number int64, key, body string, terminal bool) error {
+func publishFollowerNotice(ctx context.Context, tx *sql.Tx, scope core.Scope, number int64, key, body string, terminal, attentionEnabled bool) error {
 	if number < 1 || number > 2147483647 {
 		return validationError("Select a positive 32-bit PR number.")
 	}
-	_, err := inbox.PublishControllerMessageForEvent(ctx, tx, scope, key, body, func() (string, error) {
-		return followerNoticeRecipient(ctx, tx, scope.ProjectID, number, terminal)
+	id, err := inbox.PublishControllerMessageForEvent(ctx, tx, scope, key, body, func() (string, error) {
+		return FollowerNoticeRecipient(ctx, tx, scope.ProjectID, number, terminal)
 	})
-	return err
+	if err != nil || !terminal || !attentionEnabled {
+		return err
+	}
+	return inbox.RecordControllerAttention(ctx, tx, scope.ProjectID, id, inbox.Attention{PullNumber: number, Kind: inbox.AttentionTerminal})
 }
 
-func followerNoticeRecipient(ctx context.Context, tx *sql.Tx, project string, number int64, terminal bool) (string, error) {
+func FollowerNoticeRecipient(ctx context.Context, tx *sql.Tx, project string, number int64, terminal bool) (string, error) {
 	roles, err := noticeRolesInstalled(ctx, tx)
 	if err != nil {
 		return "", err

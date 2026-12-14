@@ -17,14 +17,23 @@ const hostedRecoveryRetryMaximum = 24 * time.Hour
 
 // StartRecovery observes only already-issued hosted work. The application starts
 // it after the engine's interrupted-attempt recovery, and owns cancellation and
-// the single terminal result. No recovery outcome authorizes another post.
+// the single terminal result. A resolved allowance wait can enqueue one
+// ordinary follow-up under the requester's current authorization.
 func (d *HostedDriver) StartRecovery(ctx context.Context) (<-chan error, error) {
 	if ctx == nil || d == nil || d.engine == nil || d.captures == nil || d.provider == nil || !validIdentifier(d.capability.ID) || !validHostedSettings(d.capability.Hosted) || !d.recovering.CompareAndSwap(false, true) {
 		return nil, core.Fail("validation_failed", "Start one recovery worker for the configured hosted capability.", 400)
 	}
 	done := make(chan error, 1)
 	go func() {
-		err := d.recoveryLoop(ctx)
+		lifetime, cancel := context.WithCancel(ctx)
+		replyDone := make(chan struct{})
+		go func() {
+			defer close(replyDone)
+			d.replyWaitLoop(lifetime)
+		}()
+		err := d.recoveryLoop(lifetime)
+		cancel()
+		<-replyDone
 		d.recovering.Store(false)
 		done <- err
 		close(done)

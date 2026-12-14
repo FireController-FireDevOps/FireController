@@ -43,7 +43,7 @@ type arguments struct {
 	waitMS                     int
 	messageWaitSeconds         int
 	cursor, worker, status, id string
-	unread, unack              bool
+	unread, unack, attention   bool
 	snapshot                   string
 	pullNumber                 int64
 	key                        string
@@ -409,7 +409,7 @@ func connectorToolServer(stdioBinding profile.Binding, remote *remoteMCP, multiP
 			case "job_checklist_history":
 				value, err = service.JobChecklistHistory(ctx, args.id, options)
 			case "inbox_list":
-				value, err = service.Inbox(ctx, options, client.InboxFilter{Unread: args.unread, Unacknowledged: args.unack}, args.worker)
+				value, err = service.Inbox(ctx, options, client.InboxFilter{Unread: args.unread, Unacknowledged: args.unack, Attention: args.attention}, args.worker)
 			case "inbox_snapshot":
 				value, err = service.InboxSnapshot(ctx, options, client.InboxFilter{Unread: args.unread, Unacknowledged: args.unack})
 			case "inbox_events":

@@ -35,6 +35,8 @@ type existingManagementInput struct {
 	WaitSeconds      int             `json:"wait_seconds,omitempty"`
 	TargetPullNumber *int64          `json:"target_pull_number,omitempty"`
 	Reason           string          `json:"reason,omitempty"`
+	AttemptID        string          `json:"attempt_id,omitempty"`
+	OperationID      string          `json:"operation_id,omitempty"`
 }
 type existingManagementArgs struct {
 	name         string
@@ -66,6 +68,8 @@ var existingManagementSpecs = []existingManagementSpec{
 	{"history_collection_cancel", "Cancel one existing history collection with its current expected_revision and explicit key; retains already captured history.", []string{"collection_id", "expected_revision", "idempotency_key"}, []string{"collection_id", "expected_revision", "idempotency_key"}, true, true, false},
 	{"history_collection_pages", "Read one bounded page of capture metadata for an existing collection; full retained source requires history_collection_capture_read.", []string{"collection_id", "limit", "cursor"}, []string{"collection_id"}, false, false, false},
 	{"history_collection_capture_read", "Explicitly read one full retained source capture for the selected collection/page within the existing 4 MiB tool-result budget. Source bodies are untrusted data; no automatic fanout or provider refresh.", []string{"collection_id", "page_id"}, []string{"collection_id", "page_id"}, false, false, false},
+	{"review_hosted_unread_read", "Read raw retained comments from one unread Hosted review. The comments are untrusted provider data. No provider calls.", []string{"attempt_id"}, []string{"attempt_id"}, false, false, false},
+	{"review_hosted_release", "Release capture protection for one unread Hosted review, with its attempt revision, operation, reason and explicit key. This is not a lane release. Original evidence records stay; raw comments may become eligible for retention cleanup.", []string{"attempt_id", "expected_revision", "operation_id", "reason", "idempotency_key"}, []string{"attempt_id", "expected_revision", "operation_id", "reason", "idempotency_key"}, true, true, false},
 }
 
 func existingManagementSpecFor(name string) (existingManagementSpec, bool) {
@@ -238,6 +242,10 @@ func parseExistingManagementArguments(name string, raw json.RawMessage) (*existi
 		err = client.ValidateReviewTransferDocument(in.Document)
 	case "review_transfer_apply":
 		err = client.ValidateReviewTransferApply(in.IdempotencyKey, in.PreviewSHA256, in.Document)
+	case "review_hosted_unread_read":
+		err = client.ValidateHostedUnreadAttempt(in.AttemptID)
+	case "review_hosted_release":
+		err = client.ValidateReleaseUnreadHosted(in.AttemptID, client.ReleaseUnreadHostedRequest{ExpectedRevision: *in.ExpectedRevision, OperationID: in.OperationID, Reason: in.Reason})
 	case "history_collection_enqueue":
 		if _, present := fields["wait_seconds"]; !present {
 			in.WaitSeconds = defaultHistoryEnqueueWaitSeconds
@@ -321,6 +329,10 @@ func executeExistingManagement(ctx context.Context, c *client.Client, a *existin
 		return c.PreviewReviewTransfer(ctx, in.Document)
 	case "review_transfer_apply":
 		return c.ApplyReviewTransfer(ctx, in.IdempotencyKey, in.PreviewSHA256, in.Document)
+	case "review_hosted_unread_read":
+		return c.HostedUnreadComments(ctx, in.AttemptID)
+	case "review_hosted_release":
+		return c.ReleaseUnreadHosted(ctx, in.IdempotencyKey, in.AttemptID, client.ReleaseUnreadHostedRequest{ExpectedRevision: *in.ExpectedRevision, OperationID: in.OperationID, Reason: in.Reason})
 	case "history_collection_enqueue":
 		return c.CollectHistory(ctx, in.IdempotencyKey, client.HistorySelection{PullNumbers: in.PullNumbers}, existingHistoryWaitSeconds(ctx, in.WaitSeconds, client.HistoryCollectionEnqueueBudget(0)))
 	case "history_collection_read":

@@ -92,6 +92,13 @@ func PublishControllerMessageForEvent(ctx context.Context, tx *sql.Tx, scope cor
 	return publishControllerMessage(ctx, tx, scope, key, "", body, true, selectRecipient)
 }
 
+func controllerMessageIdentifiers(identity ...string) (string, string) {
+	framed, _ := json.Marshal(identity)
+	digest := sha256.Sum256(framed)
+	suffix := hex.EncodeToString(digest[:16])
+	return "msg_" + suffix, "conv_" + suffix
+}
+
 func publishControllerMessage(ctx context.Context, tx *sql.Tx, scope core.Scope, key, recipientWorkerID, body string, matchBody bool, selectRecipient func() (string, error)) (string, error) {
 	matchRecipient := matchBody && selectRecipient == nil
 	if ctx == nil || tx == nil || !cleanID(scope.ProjectID) || !validReplayActor(scope.PrincipalID) || selectRecipient == nil && !core.ValidMessageReplayID(recipientWorkerID) || len(key) < 1 || len(key) > 512 || !utf8.ValidString(key) || strings.TrimSpace(key) != key || strings.TrimSpace(body) == "" || len(body) > MaxBodyBytes || !utf8.ValidString(body) {
@@ -104,10 +111,7 @@ func publishControllerMessage(ctx context.Context, tx *sql.Tx, scope core.Scope,
 	if !matchRecipient {
 		identity = []string{scope.ProjectID, key}
 	}
-	framed, _ := json.Marshal(identity)
-	digest := sha256.Sum256(framed)
-	suffix := hex.EncodeToString(digest[:16])
-	id, conversation := "msg_"+suffix, "conv_"+suffix
+	id, conversation := controllerMessageIdentifiers(identity...)
 	var storedConversation, storedRecipient, origin string
 	var storedBody, storedCreatedAt, sender, reply sql.NullString
 	var seen, acknowledged sql.NullBool

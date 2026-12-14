@@ -363,7 +363,7 @@ type OperationControlReceipt struct {
 }
 
 func (e *Engine) ControlOperation(ctx context.Context, scope core.Scope, key, id string, input OperationControl) (json.RawMessage, error) {
-	if !hostedObservationID(id, "review_operation_") || input.ExpectedRevision < 1 || input.Action != "pause" && input.Action != "resume" && input.Action != "cancel" {
+	if !hostedObservationID(id, "review_operation_") || input.ExpectedRevision < 1 || input.Action != "pause" && input.Action != "resume" && input.Action != "cancel" && input.Action != "abandon_reply_wait" {
 		return nil, invalid()
 	}
 	result, err := e.store.Mutate(ctx, scope, core.Mutation{Operation: "reviews.operation.control", Target: id, Key: key, Request: input}, func(ctx context.Context, tx *sql.Tx) (any, error) {
@@ -380,6 +380,9 @@ func (e *Engine) ControlOperation(ctx context.Context, scope core.Scope, key, id
 		}
 		if o.Revision != input.ExpectedRevision || o.Revision == math.MaxInt64 {
 			return nil, conflict()
+		}
+		if input.Action == "abandon_reply_wait" {
+			return e.abandonHostedReplyWait(ctx, tx, scope, o)
 		}
 		if o.State != "queued" || o.AttemptID != "" {
 			return nil, core.Fail("review_operation_started", "Only an undispatched queued review can be paused, resumed or cancelled; provider work is unchanged.", 409)

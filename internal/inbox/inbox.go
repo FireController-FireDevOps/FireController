@@ -131,16 +131,17 @@ func (h *handler) send(w http.ResponseWriter, r *http.Request) {
 }
 
 type inboxItem struct {
-	OriginKind        string `json:"origin_kind,omitempty"`
-	ID                string `json:"id"`
-	ConversationID    string `json:"conversation_id"`
-	SenderWorkerID    string `json:"sender_worker_id"`
-	RecipientWorkerID string `json:"recipient_worker_id"`
-	Preview           string `json:"preview"`
-	PreviewTruncated  bool   `json:"preview_truncated"`
-	Seen              bool   `json:"seen"`
-	Acknowledged      bool   `json:"acknowledged"`
-	CreatedAt         string `json:"created_at"`
+	OriginKind        string         `json:"origin_kind,omitempty"`
+	ID                string         `json:"id"`
+	ConversationID    string         `json:"conversation_id"`
+	SenderWorkerID    string         `json:"sender_worker_id"`
+	RecipientWorkerID string         `json:"recipient_worker_id"`
+	Preview           string         `json:"preview"`
+	PreviewTruncated  bool           `json:"preview_truncated"`
+	Seen              bool           `json:"seen"`
+	Acknowledged      bool           `json:"acknowledged"`
+	CreatedAt         string         `json:"created_at"`
+	Attention         *ItemAttention `json:"attention,omitempty"`
 	sequence          int64
 }
 
@@ -160,7 +161,11 @@ func (h *handler) listMessages(w http.ResponseWriter, r *http.Request, direction
 		core.WriteError(w, err)
 		return
 	}
-	if _, err := core.QueryKeys(r, "validation_failed", "limit", "cursor", "unread", "unacknowledged", "newest"); err != nil {
+	keys := []string{"limit", "cursor", "unread", "unacknowledged", "newest"}
+	if direction == incomingMessages {
+		keys = append(keys, "attention", "attention_rounds")
+	}
+	if _, err := core.QueryKeys(r, "validation_failed", keys...); err != nil {
 		core.WriteError(w, err)
 		return
 	}
@@ -173,6 +178,19 @@ func (h *handler) listMessages(w http.ResponseWriter, r *http.Request, direction
 	if err != nil {
 		core.WriteError(w, err)
 		return
+	}
+	withAttention, err := boolFilter(r, "attention")
+	if err != nil {
+		core.WriteError(w, err)
+		return
+	}
+	withRounds, err := boolFilter(r, "attention_rounds")
+	if err != nil {
+		core.WriteError(w, err)
+		return
+	}
+	if withAttention || withRounds {
+		r = r.WithContext(core.WithControllerInbox(r.Context(), true))
 	}
 	workerID := r.PathValue("worker_id")
 	newest, err := boolFilter(r, "newest")
@@ -196,7 +214,10 @@ func (h *handler) listMessages(w http.ResponseWriter, r *http.Request, direction
 		}
 		var err error
 		page, err = h.messagePage(ctx, tx, scope, workerID, unread, unacknowledged, newest, filter, limit, after, direction)
-		return err
+		if err != nil || !withAttention && !withRounds {
+			return err
+		}
+		return attachAttention(ctx, tx, scope.ProjectID, page.Items, withRounds)
 	})
 	if err != nil {
 		core.WriteError(w, err)
@@ -371,6 +392,9 @@ func messagePageSQL(ctx context.Context, projectID, workerID string, unread, una
 		}
 		if !core.IncludesControllerInbox(ctx) {
 			query += " AND " + recipientWorkerOnlyWhere
+		} else if projected && direction == incomingMessages {
+			query += ` AND (m.origin_kind<>'controller' OR NOT EXISTS(
+ SELECT 1 FROM inbox_attention a WHERE a.project_id=m.project_id AND a.message_id=m.id AND a.inactive=1))`
 		}
 	}
 	if after > 0 {

@@ -242,8 +242,14 @@ type tableVersion struct {
 
 // Fixed application schema bounds are intentionally independent of migration
 // execution. Inspection never opens a Store or installs/rewrites a schema.
-var supportedDomains = map[string]int{historycollect.Domain: historycollect.SchemaVersion, core.OAuthDomain: core.RemoteSchemaVersion, core.ConnectorEventsDomain: core.ConnectorEventsSchemaVersion, inbox.RolesDomain: 1, reviews.QueueMembershipDomain: 2, instancehealth.Domain: instancehealth.SchemaVersion, "event_assignment_index": core.EventAssignmentIndexSchemaVersion, "event_assignment_expiry_index": core.EventAssignmentExpiryIndexSchemaVersion, "event_message_send_index": core.EventMessageSendIndexSchemaVersion, "event_review_observed_index": core.EventReviewObservedIndexSchemaVersion, reviewexec.ReviewObservedEventIndexDomain: 1, "review_queue_priority": 1, "review_scheduling": 2, "review_intent_rebindings": 1, "review_selection_decision_history": 1, "review_hosted_continuations": 1, "review_source_retries": 2, reviews.ExternalHostedIdentityDomain: 1, coordimport.Domain: coordimport.SchemaVersion, opvars.Domain: 1, tracking.Domain: 1, reviews.ActiveQueueProjectionDomain: 3, reviews.ActivityIndexDomain: 1, reviews.RunOrderBasisDomain: 1, reviews.CurrentNonworkerFrontDomain: 1, reviews.QueueWindowCacheDomain: 1, "review_retention_indexes": 1, "review_hosted_request_times": 1, "review_notifications": 1, "project_handles": 1, "worker_display_order": 1, "review_fronts": 1, "project_management": 1, "worker_retirements": 1, "review_selection": 1, "review_adoption_obligations": 2, "review_round_adoption": 1, "review_rounds": 6, "review_comparison": 2, "review_route_policy": 2, "review_applicability": 1, "public_site": 1, presentation.Domain: presentation.SchemaVersion, "project_map": 12, "jobs": jobs.SchemaVersion, jobs.ProgressRetentionDomain: 1, jobs.AssignmentProvenanceDomain: 1, "inbox": inbox.WorkerCreationSchemaVersion, "reviews": reviews.ReviewRetirementOwnershipSchemaVersion, "review_policy": 1, "review_execution": 12, "review_source_refusals": 4, "review_execution_indexes": 4, "review_evidence": 6, "review_hosted_submission_evidence": 1, "review_adjudication": 2, "review_source_refresh": 3, "review_checkpoint_publication": 1, "managed_backups": 1, "managed_backup_publications": 1, "recovery_history": 1, managedRetentionDomain: 1, managedUnusableDomain: 1}
+var supportedDomains = map[string]int{reviewexec.HostedUnreadReleaseDomain: reviewexec.RetainedReviewSchemaVersion, reviewexec.HostedReplyWaitDomain: reviewexec.RetainedReviewSchemaVersion, reviewexec.HostedObservationPruneDomain: reviewexec.RetainedReviewSchemaVersion, reviewexec.HostedCaptureReleaseDomain: reviewexec.RetainedReviewSchemaVersion, reviewexec.CLICaptureReleaseDomain: reviewexec.RetainedReviewSchemaVersion, inbox.AttentionDomain: inbox.AttentionSchemaVersion, historycollect.Domain: historycollect.SchemaVersion, core.OAuthDomain: core.RemoteSchemaVersion, core.ConnectorEventsDomain: core.ConnectorEventsSchemaVersion, inbox.RolesDomain: 1, reviews.QueueMembershipDomain: 2, instancehealth.Domain: instancehealth.SchemaVersion, "event_assignment_index": core.EventAssignmentIndexSchemaVersion, "event_assignment_expiry_index": core.EventAssignmentExpiryIndexSchemaVersion, "event_message_send_index": core.EventMessageSendIndexSchemaVersion, "event_review_observed_index": core.EventReviewObservedIndexSchemaVersion, reviewexec.ReviewObservedEventIndexDomain: 1, "review_queue_priority": 1, "review_scheduling": 2, "review_intent_rebindings": 1, "review_selection_decision_history": 1, "review_hosted_continuations": 1, "review_source_retries": 2, reviews.ExternalHostedIdentityDomain: 1, coordimport.Domain: coordimport.SchemaVersion, opvars.Domain: 1, tracking.Domain: 1, reviews.ActiveQueueProjectionDomain: 3, reviews.ActivityIndexDomain: 1, reviews.RunOrderBasisDomain: 1, reviews.CurrentNonworkerFrontDomain: 1, reviews.QueueWindowCacheDomain: 1, "review_retention_indexes": 1, "review_hosted_request_times": 1, "review_notifications": 1, "project_handles": 1, "worker_display_order": 1, "review_fronts": 1, "project_management": 1, "worker_retirements": 1, "review_selection": 1, "review_adoption_obligations": 2, "review_round_adoption": 1, "review_rounds": 6, "review_comparison": 2, "review_route_policy": 2, "review_applicability": 1, "public_site": 1, presentation.Domain: presentation.SchemaVersion, "project_map": 12, "jobs": jobs.SchemaVersion, jobs.ProgressRetentionDomain: 1, jobs.AssignmentProvenanceDomain: 1, "inbox": inbox.WorkerCreationSchemaVersion, "reviews": reviews.ReviewRetirementOwnershipSchemaVersion, "review_policy": 1, "review_execution": 12, "review_source_refusals": 4, "review_execution_indexes": 4, "review_evidence": 6, "review_hosted_submission_evidence": 1, "review_adjudication": 2, "review_source_refresh": 3, "review_checkpoint_publication": 1, "managed_backups": 1, "managed_backup_publications": 1, "recovery_history": 1, managedRetentionDomain: 1, managedUnusableDomain: 1}
 var tables = map[string]tableVersion{
+	"review_hosted_unread_releases":     {reviewexec.HostedUnreadReleaseDomain, reviewexec.RetainedReviewSchemaVersion, "attempt_id project_id operation_id reason actor_id released_at"},
+	"review_hosted_reply_waits":         {reviewexec.HostedReplyWaitDomain, reviewexec.RetainedReviewSchemaVersion, "operation_id project_id attempt_id pull_number head_sha capability_fingerprint generation state checks next_check_at deadline_at replacement_operation_id outcome updated_at"},
+	"review_hosted_observation_prunes":  {reviewexec.HostedObservationPruneDomain, reviewexec.RetainedReviewSchemaVersion, "attempt_id pruned_through pruned_at"},
+	"review_hosted_capture_releases":    {reviewexec.HostedCaptureReleaseDomain, reviewexec.RetainedReviewSchemaVersion, "attempt_id capture_sha256 released_at"},
+	"review_cli_capture_releases":       {reviewexec.CLICaptureReleaseDomain, reviewexec.RetainedReviewSchemaVersion, "attempt_id released_at"},
+	"inbox_attention":                   {inbox.AttentionDomain, inbox.AttentionSchemaVersion, "project_id message_id pull_number lane kind operation_id evidence_id inactive"},
 	"history_collections":               {historycollect.Domain, 1, "id project_id repository_id actor_id worker_id reader_fingerprint selection_json state revision reason position_json pass_number page_count record_count created_at updated_at"},
 	"history_collection_pages":          {historycollect.Domain, 1, "id project_id collection_id sequence pass_number reader_fingerprint pull_number resource page_number record_count body_sha256 body_json created_at"},
 	"history_collection_seen":           {historycollect.Domain, 1, "project_id collection_id pass_number record_id page_id"},
@@ -769,6 +775,15 @@ func validateSchemaMode(ctx context.Context, db sqlReader, allowInactive, histor
 	rows.Close()
 	if err != nil {
 		return nil, invalid()
+	}
+	if err := reviewexec.ValidateRetainedReviewCatalog(ctx, db, versions); err != nil {
+		return nil, validatedSchemaInventoryError(ctx, err)
+	}
+	if versions[inbox.AttentionDomain] != 0 && versions["inbox"] == 0 {
+		return nil, invalid()
+	}
+	if err := inbox.ValidateAttentionCatalog(ctx, db, versions[inbox.AttentionDomain]); err != nil {
+		return nil, validatedSchemaInventoryError(ctx, err)
 	}
 	historyInstalled := versions[historycollect.Domain] != 0
 	if err := historycollect.ValidateCatalog(ctx, db, historyInstalled); err != nil {
@@ -2094,6 +2109,11 @@ func validateSnapshotContentMode(ctx context.Context, dataDir string, m Manifest
 			return invalid()
 		}
 	}
+	if versions[inbox.AttentionDomain] != 0 {
+		if err := inbox.ValidateAttentionSnapshot(ctx, tx); err != nil {
+			return retainedReviewInventoryError(ctx, err)
+		}
+	}
 	if versions["project_map"] > 0 {
 		if err = projectmap.ValidateSnapshot(ctx, tx); err != nil {
 			if checkContext(ctx) != nil {
@@ -2174,8 +2194,32 @@ func validateSnapshotContentMode(ctx context.Context, dataDir string, m Manifest
 			}
 		}
 	}
+	released := captureReleases{
+		ctx:         ctx,
+		db:          tx,
+		hostedTable: versions[reviewexec.HostedCaptureReleaseDomain] != 0,
+		cliTable:    versions[reviewexec.CLICaptureReleaseDomain] != 0,
+	}
+	for _, owner := range []struct {
+		domain   string
+		validate func(context.Context, sqlReader) error
+	}{
+		{reviewexec.HostedReplyWaitDomain, validateHostedReplyWaits},
+		{reviewexec.HostedCaptureReleaseDomain, func(ctx context.Context, db sqlReader) error {
+			return releasedHostedCaptures(ctx, db, versions["review_hosted_continuations"] != 0)
+		}},
+		{reviewexec.CLICaptureReleaseDomain, releasedCLICaptures},
+		{reviewexec.HostedObservationPruneDomain, prunedHostedObservations},
+		{reviewexec.HostedUnreadReleaseDomain, releasedUnreadHosted},
+	} {
+		if versions[owner.domain] != 0 {
+			if err := owner.validate(ctx, tx); err != nil {
+				return err
+			}
+		}
+	}
 	if versions["review_evidence"] > 0 {
-		if err = validateEvidenceReferences(ctx, tx, refs); err != nil {
+		if err = validateEvidenceReferences(ctx, tx, refs, released); err != nil {
 			return err
 		}
 		if versions["review_evidence"] >= 6 {
@@ -2185,7 +2229,7 @@ func validateSnapshotContentMode(ctx context.Context, dataDir string, m Manifest
 		}
 	}
 	if versions["review_evidence"] >= 3 {
-		if err = validateObservationReferences(ctx, tx, refs); err != nil {
+		if err = validateObservationReferences(ctx, tx, refs, released); err != nil {
 			return err
 		}
 	}
@@ -2262,7 +2306,9 @@ func validateSnapshotContentMode(ctx context.Context, dataDir string, m Manifest
 		validate func(context.Context, *sql.Tx) error
 	}{
 		{"review_selection_decision_history", reviewexec.ValidateDecisionHistorySnapshot},
-		{"review_hosted_continuations", reviewexec.ValidateHostedContinuationsSnapshot},
+		{"review_hosted_continuations", func(ctx context.Context, tx *sql.Tx) error {
+			return reviewexec.ValidateHostedContinuationsSnapshotForCatalog(ctx, tx, versions[reviewexec.HostedObservationPruneDomain] != 0)
+		}},
 		{"review_scheduling", reviewexec.ValidateSchedulingSnapshot},
 		{"review_queue_priority", reviews.ValidateQueuePrioritySnapshot},
 	} {
@@ -2309,9 +2355,12 @@ func validateSnapshotContentMode(ctx context.Context, dataDir string, m Manifest
 	}
 	return checkContext(ctx)
 }
-func reference(refs map[string]Artifact, attempt, captureID, hash string, size int64, hosted bool) bool {
+
+// validateCaptureReference treats an archived artifact as authoritative when
+// present. A validated release can explain only the absence of that artifact.
+func validateCaptureReference(ctx context.Context, refs map[string]Artifact, attempt, captureID, hash string, size int64, hosted bool, lookupRelease func() (bool, error)) error {
 	if !attemptID.MatchString(attempt) || !digest.MatchString(hash) || captureID != "review_capture_"+hash[:32] || size <= 0 {
-		return false
+		return invalid()
 	}
 	path := "review-captures/" + attempt + ".json"
 	limit := maxCLICaptureBytes
@@ -2319,10 +2368,161 @@ func reference(refs map[string]Artifact, attempt, captureID, hash string, size i
 		path = "hosted-review-captures/" + attempt + "-hosted-" + hash + ".json"
 		limit = maxHostedCaptureBytes
 	}
-	a, ok := refs[path]
-	return ok && size <= limit && a.SHA256 == hash && a.Bytes == size
+	if size > limit {
+		return invalid()
+	}
+	if a, present := refs[path]; present {
+		if a.SHA256 != hash || a.Bytes != size {
+			return invalid()
+		}
+		return nil
+	}
+	found, err := lookupRelease()
+	if err != nil {
+		return retainedReviewInventoryError(ctx, err)
+	}
+	if !found {
+		return invalid()
+	}
+	return nil
 }
-func validateEvidenceReferences(ctx context.Context, db sqlReader, refs map[string]Artifact) error {
+
+// releasedHostedCaptures lists captures deliberately removed by retention:
+// a completed attempt's superseded, non-evidence observation, or any capture of
+// a finished attempt released at least the retention period after its last
+// transition. Any other release invalidates the snapshot.
+func releasedHostedCaptures(ctx context.Context, db sqlReader, hasContinuations bool) error {
+	var bad bool
+	if err := db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM review_hosted_capture_releases r
+JOIN review_hosted_observations o ON o.attempt_id=r.attempt_id AND o.capture_sha256=r.capture_sha256
+LEFT JOIN review_execution_attempts a ON a.id=r.attempt_id
+LEFT JOIN review_execution_evidence e ON e.attempt_id=r.attempt_id
+WHERE NOT COALESCE(`+reviewexec.HostedCaptureReleaseValidSQL(hasContinuations)+`,0))`).Scan(&bad); err != nil {
+		return retainedReviewInventoryError(ctx, err)
+	}
+	if bad {
+		return invalid()
+	}
+	return nil
+}
+
+// prunedHostedObservations checks every retention marker: a finished attempt
+// whose observations up to pruned_through are gone and whose journal resumes at
+// the next position. Any other marker invalidates the snapshot.
+// Validate the clocks shared by SQLite scheduling and the Go wait projection,
+// and the immutable Hosted operation and attempt identities copied by adoption.
+func validateHostedReplyWaits(ctx context.Context, db sqlReader) error {
+	rows, err := db.QueryContext(ctx, `SELECT w.next_check_at,w.deadline_at,w.updated_at,
+		COALESCE(o.channel='hosted' AND o.project_id=w.project_id AND o.pull_number=w.pull_number
+			AND o.head_sha=w.head_sha AND o.capability_fingerprint=w.capability_fingerprint
+			AND a.operation_id=w.operation_id AND a.project_id=w.project_id
+			AND typeof(w.generation)='integer' AND w.generation BETWEEN 0 AND ?
+			AND julianday(w.next_check_at) IS NOT NULL AND julianday(w.deadline_at) IS NOT NULL
+			AND julianday(w.updated_at) IS NOT NULL,0)
+		FROM review_hosted_reply_waits w LEFT JOIN review_operations o ON o.id=w.operation_id
+		LEFT JOIN review_execution_attempts a ON a.id=w.attempt_id`, reviewexec.MaxRetainedHostedReplyWaitGeneration)
+	if err != nil {
+		return retainedReviewInventoryError(ctx, err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var next, deadline, updated string
+		var valid bool
+		if err := rows.Scan(&next, &deadline, &updated, &valid); err != nil {
+			return retainedReviewInventoryError(ctx, err)
+		}
+		n, ne := time.Parse(time.RFC3339Nano, next)
+		d, de := time.Parse(time.RFC3339Nano, deadline)
+		u, ue := time.Parse(time.RFC3339Nano, updated)
+		if !valid || ne != nil || de != nil || ue != nil || n.IsZero() || d.IsZero() || u.IsZero() || n.After(d) {
+			return invalid()
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return retainedReviewInventoryError(ctx, err)
+	}
+	return nil
+}
+
+func prunedHostedObservations(ctx context.Context, db sqlReader) error {
+	var bad bool
+	if err := db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM review_hosted_observation_prunes p
+LEFT JOIN review_execution_attempts a ON a.id=p.attempt_id
+WHERE NOT COALESCE(`+reviewexec.HostedObservationPruneValidSQL+`,0))`).Scan(&bad); err != nil {
+		return retainedReviewInventoryError(ctx, err)
+	}
+	if bad {
+		return invalid()
+	}
+	return nil
+}
+
+// releasedUnreadHosted checks that every unread-review release names the
+// failed (or later recovered) Hosted operation of its attempt.
+func releasedUnreadHosted(ctx context.Context, db sqlReader) error {
+	var bad bool
+	if err := db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM review_hosted_unread_releases r
+LEFT JOIN review_operations o ON o.id=r.operation_id
+WHERE NOT COALESCE(`+reviewexec.HostedUnreadReleaseValidSQL+`,0))`).Scan(&bad); err != nil {
+		return retainedReviewInventoryError(ctx, err)
+	}
+	if bad {
+		return invalid()
+	}
+	return nil
+}
+
+// captureReleases answers whether one capture was released, by indexed lookup.
+// Release rows grow with review history, so they are never loaded into memory.
+type captureReleases struct {
+	ctx                   context.Context
+	db                    sqlReader
+	hostedTable, cliTable bool
+}
+
+func (r captureReleases) hosted(attempt, hash string) (bool, error) {
+	if !r.hostedTable {
+		return false, nil
+	}
+	var found bool
+	err := r.db.QueryRowContext(r.ctx, `SELECT EXISTS(SELECT 1 FROM review_hosted_capture_releases WHERE attempt_id=? AND capture_sha256=?)`, attempt, hash).Scan(&found)
+	return found, err
+}
+
+func (r captureReleases) cli(attempt string) (bool, error) {
+	if !r.cliTable {
+		return false, nil
+	}
+	var found bool
+	err := r.db.QueryRowContext(r.ctx, `SELECT EXISTS(SELECT 1 FROM review_cli_capture_releases WHERE attempt_id=?)`, attempt).Scan(&found)
+	return found, err
+}
+
+// releasedCLICaptures checks that every CLI release is valid: a finished
+// attempt released at least the retention period after its last transition.
+func releasedCLICaptures(ctx context.Context, db sqlReader) error {
+	var bad bool
+	if err := db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM review_cli_capture_releases r
+LEFT JOIN review_execution_attempts a ON a.id=r.attempt_id
+WHERE NOT COALESCE(`+reviewexec.CLICaptureReleaseValidSQL+`,0))`).Scan(&bad); err != nil {
+		return retainedReviewInventoryError(ctx, err)
+	}
+	if bad {
+		return invalid()
+	}
+	return nil
+}
+
+func retainedReviewInventoryError(ctx context.Context, err error) error {
+	if checkContext(ctx) != nil || inbox.IsSnapshotReadUnavailable(err) ||
+		errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) ||
+		errors.Is(err, sql.ErrTxDone) || errors.Is(err, driver.ErrBadConn) {
+		return unavailable()
+	}
+	return invalid()
+}
+
+func validateEvidenceReferences(ctx context.Context, db sqlReader, refs map[string]Artifact, released captureReleases) error {
 	rows, err := db.QueryContext(ctx, `SELECT id,project_id,attempt_id,operation_id,CASE WHEN length(CAST(body_json AS BLOB))<=2105344 THEN body_json ELSE NULL END,fingerprint FROM review_execution_evidence`)
 	if err != nil {
 		return invalid()
@@ -2359,8 +2559,17 @@ func validateEvidenceReferences(ctx context.Context, db sqlReader, refs map[stri
 			return invalid()
 		}
 		hash := sha256.Sum256(owned)
-		if !digest.MatchString(fingerprint) || hex.EncodeToString(hash[:]) != fingerprint || !reference(refs, attempt, capture.CaptureID, capture.CaptureSHA256, capture.CaptureBytes, capture.Hosted != nil) {
+		if !digest.MatchString(fingerprint) || hex.EncodeToString(hash[:]) != fingerprint {
 			return invalid()
+		}
+		hosted := capture.Hosted != nil
+		if err := validateCaptureReference(ctx, refs, attempt, capture.CaptureID, capture.CaptureSHA256, capture.CaptureBytes, hosted, func() (bool, error) {
+			if hosted {
+				return released.hosted(attempt, capture.CaptureSHA256)
+			}
+			return released.cli(attempt)
+		}); err != nil {
+			return err
 		}
 	}
 	if rows.Err() != nil {
@@ -2420,7 +2629,7 @@ func validateCLIEvidenceRecoveryReferences(ctx context.Context, db sqlReader) er
 	return nil
 }
 
-func validateObservationReferences(ctx context.Context, db sqlReader, refs map[string]Artifact) error {
+func validateObservationReferences(ctx context.Context, db sqlReader, refs map[string]Artifact, released captureReleases) error {
 	rows, err := db.QueryContext(ctx, `SELECT id,project_id,attempt_id,operation_id,position,capture_sha256,capture_bytes,CASE WHEN length(CAST(body_json AS BLOB))<=24576 THEN body_json ELSE NULL END FROM review_hosted_observations`)
 	if err != nil {
 		return invalid()
@@ -2446,8 +2655,13 @@ func validateObservationReferences(ctx context.Context, db sqlReader, refs map[s
 			return invalid()
 		}
 		encoded, e := json.Marshal(observation)
-		if e != nil || string(encoded) != body.String || observation.ID != id || observation.ProjectID != project || observation.AttemptID != attempt || observation.OperationID != operation || observation.Position != position || position < 1 || position > 200 || observation.Input.CaptureSHA256 != hash || observation.Input.CaptureBytes != size || !reference(refs, attempt, observation.Input.CaptureID, hash, size, true) {
+		if e != nil || string(encoded) != body.String || observation.ID != id || observation.ProjectID != project || observation.AttemptID != attempt || observation.OperationID != operation || observation.Position != position || position < 1 || position > 200 || observation.Input.CaptureSHA256 != hash || observation.Input.CaptureBytes != size {
 			return invalid()
+		}
+		if err := validateCaptureReference(ctx, refs, attempt, observation.Input.CaptureID, hash, size, true, func() (bool, error) {
+			return released.hosted(attempt, hash)
+		}); err != nil {
+			return err
 		}
 	}
 	if rows.Err() != nil {
@@ -2571,6 +2785,12 @@ func canonicalFK(table, from, to, onDelete string) foreignKey {
 }
 
 var canonicalForeignKeys = map[string][]foreignKey{
+	"review_hosted_unread_releases":     {canonicalFK("review_execution_attempts", "attempt_id", "id", "NO ACTION"), canonicalFK("projects", "project_id", "id", "NO ACTION"), canonicalFK("review_operations", "operation_id", "id", "NO ACTION")},
+	"review_hosted_reply_waits":         {canonicalFK("review_operations", "operation_id", "id", "NO ACTION")},
+	"review_hosted_observation_prunes":  {canonicalFK("review_execution_attempts", "attempt_id", "id", "NO ACTION")},
+	"review_hosted_capture_releases":    {canonicalFK("review_hosted_observations", "attempt_id,capture_sha256", "attempt_id,capture_sha256", "NO ACTION")},
+	"review_cli_capture_releases":       {canonicalFK("review_execution_attempts", "attempt_id", "id", "NO ACTION")},
+	"inbox_attention":                   {canonicalFK("inbox_messages", "project_id,message_id", "project_id,id", "NO ACTION")},
 	"history_collections":               {canonicalFK("projects", "project_id", "id", "NO ACTION")},
 	"history_collection_pages":          {canonicalFK("history_collections", "project_id,collection_id", "project_id,id", "NO ACTION")},
 	"history_collection_seen":           {canonicalFK("history_collection_pages", "project_id,collection_id,page_id", "project_id,collection_id,id", "NO ACTION")},
@@ -2917,11 +3137,14 @@ func validateHistoryViewsForLayout(ctx context.Context, db sqlReader, reviewVers
 	if reviewVersion >= 14 {
 		expected = reviews.HistoryReadViewSQLWithStoredSelection()
 	}
-	if reviewVersion >= reviews.ReviewTopologySchemaVersion && !delivery {
+	if reviewVersion == reviews.ReviewTopologySchemaVersion && !delivery {
+		expected = reviews.HistoryReadViewSQLWithDerivedSelectionV17()
+	}
+	if reviewVersion >= reviews.ReviewRetirementOwnershipSchemaVersion {
 		expected = reviews.HistoryReadViewSQL()
 	}
 
-	rows, err := db.QueryContext(ctx, `SELECT CASE WHEN length(CAST(name AS BLOB))<=128 THEN name ELSE NULL END,CASE WHEN length(CAST(sql AS BLOB))<=16384 THEN sql ELSE NULL END FROM sqlite_schema WHERE type='view' LIMIT 6`)
+	rows, err := db.QueryContext(ctx, `SELECT CASE WHEN length(CAST(name AS BLOB))<=128 THEN name ELSE NULL END,CASE WHEN length(CAST(sql AS BLOB))<=16384 THEN sql ELSE NULL END FROM sqlite_schema WHERE type='view' LIMIT ?`, len(expected)+1)
 	if err != nil {
 		return classifySchemaInventoryRead(ctx, err)
 	}

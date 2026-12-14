@@ -210,11 +210,15 @@ func (e *Engine) recordHostedObservationAt(ctx context.Context, project, attempt
 		}
 		// An indexed bounded scan detects both overflow and noncontiguous corruption;
 		// exact retries above are still available when this finite journal is full.
+		pruned, err := hostedObservationsPrunedThrough(ctx, tx, attemptID)
+		if err != nil {
+			return err
+		}
 		rows, err := tx.QueryContext(ctx, `SELECT position FROM review_hosted_observations WHERE project_id=? AND attempt_id=? ORDER BY position LIMIT 201`, project, attemptID)
 		if err != nil {
 			return err
 		}
-		count := int64(0)
+		count := pruned
 		for rows.Next() {
 			var prior int64
 			if err = rows.Scan(&prior); err != nil {
@@ -279,6 +283,10 @@ func (e *Engine) ReadHostedObservations(ctx context.Context, project, attemptID 
 		if err != nil {
 			return err
 		}
+		pruned, err := hostedObservationsPrunedThrough(ctx, tx, attemptID)
+		if err != nil {
+			return err
+		}
 		rows, err := tx.QueryContext(ctx, `SELECT id,project_id,attempt_id,operation_id,position,capture_sha256,capture_bytes,
 			CASE WHEN typeof(body_json)='text' AND length(CAST(body_json AS BLOB))<=? THEN body_json END
 			FROM review_hosted_observations WHERE project_id=? AND attempt_id=? ORDER BY position LIMIT 201`, hostedObservationInputLimit+2048, project, attemptID)
@@ -295,7 +303,7 @@ func (e *Engine) ReadHostedObservations(ctx context.Context, project, attemptID 
 			}
 			position, positionOK := rawPosition.(int64)
 			bytes, bytesOK := rawBytes.(int64)
-			if !positionOK || !bytesOK || !body.Valid || len(records) >= hostedObservationLimit || rowProject != project || rowAttempt != attemptID || operation != o.ID || position != int64(len(records)+1) {
+			if !positionOK || !bytesOK || !body.Valid || len(records) >= hostedObservationLimit || rowProject != project || rowAttempt != attemptID || operation != o.ID || position != pruned+int64(len(records)+1) {
 				return hostedObservationUnavailable()
 			}
 			record, err := decodeHostedObservation(body.String, id, project, attemptID, o.ID, position, checksum, bytes, a, o)
@@ -307,7 +315,13 @@ func (e *Engine) ReadHostedObservations(ctx context.Context, project, attemptID 
 			}
 			records = append(records, record)
 		}
-		return rows.Err()
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		if pruned != 0 && len(records) == 0 {
+			return hostedObservationUnavailable()
+		}
+		return nil
 	})
 	if err != nil {
 		return nil, err

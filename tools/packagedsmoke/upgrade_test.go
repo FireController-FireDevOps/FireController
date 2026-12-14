@@ -152,7 +152,7 @@ func TestPackagedRetainedStateRestartSmoke(t *testing.T) {
 		t.Fatal("stopped fixture did not close")
 	}
 	before := readUpgradeState(t, ctx, source)
-	if before.version < 1 || before.metadata["schema:jobs"] != fmt.Sprint(jobs.SchemaVersion) || before.counts["jobs"] != 1 || before.counts["job_history"] != 2 || before.counts["job_checkpoints"] != 1 || before.counts["inbox_messages"] != 1 || before.counts["job_progress_history"] != 1 || before.counts["receipts"] < 8 {
+	if before.version != core.BaseSchemaVersion || before.metadata["schema:jobs"] != fmt.Sprint(jobs.SchemaVersion) || before.counts["jobs"] != 1 || before.counts["job_history"] != 2 || before.counts["job_checkpoints"] != 1 || before.counts["inbox_messages"] != 1 || before.counts["job_progress_history"] != 1 || before.counts["receipts"] < 8 {
 		t.Fatal("upgrade fixture lacks truthful retained state")
 	}
 	for _, table := range []string{"review_operations", "review_execution_attempts", "review_execution_reservations", "review_source_refreshes", "review_checkpoint_publications"} {

@@ -1232,3 +1232,67 @@ func TestActiveQueueProjectionRepeatedSetupRetainsCurrentTree(t *testing.T) {
 		t.Fatalf("repeated setup changed root count: got %d, want %d", got, roots)
 	}
 }
+
+func TestV18ProjectionKeepsLegacyAndCanonicalOrderWithoutPersistentView(t *testing.T) {
+	f := newAPIFixture(t)
+	ctx, db := t.Context(), f.store.DB()
+	checkCatalog := func() {
+		t.Helper()
+		var stamp, inventory string
+		if err := db.QueryRowContext(ctx, "SELECT value FROM metadata WHERE key='schema:reviews'").Scan(&stamp); err != nil || stamp != "18" {
+			t.Fatalf("Reviews stamp = %q, %v", stamp, err)
+		}
+		if err := db.QueryRowContext(ctx, "SELECT group_concat(name,',') FROM (SELECT name FROM sqlite_schema WHERE type='view' ORDER BY name)").Scan(&inventory); err != nil ||
+			inventory != "review_attempts,review_findings,review_pulls,review_retired_pulls,review_runs" {
+			t.Fatalf("exact v18 view inventory = %q, %v", inventory, err)
+		}
+	}
+	checkCatalog()
+	pulls := []PullInput{samplePull(3, "first"), samplePull(2, "middle"), samplePull(1, "last")}
+	for i := range pulls {
+		pulls[i].State = "open"
+	}
+	f.observe(t, reviewRequest(0, pulls), "v18-projection-first")
+	if r := queueEditHTTP(f, queueEditRequest(1, nil, []RetiredPull{{Number: 2, Reason: "defunct"}}), "v18-projection-retire-middle"); r.Code != 201 {
+		t.Fatal(r.Code, r.Body.String())
+	}
+	snapshot := func() string {
+		t.Helper()
+		var id string
+		if err := db.QueryRowContext(ctx, "SELECT snapshot_id FROM review_workspace WHERE project_id=?", f.project).Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	legacy := snapshot()
+	// This is the ordinary final legacy-position revision selected by the
+	// canonical projection cutover. Only the metadata differs, not the facts.
+	if _, err := db.ExecContext(ctx, "INSERT INTO metadata(key,value) VALUES(?,?)", activeProjectionLegacyPrefix+f.project, "2"); err != nil {
+		t.Fatal(err)
+	}
+	if r := queueEditHTTP(f, queueEditRequest(2, []QueuePullInput{{Number: 1, Title: "last updated", State: "open", CIState: "unknown", Mergeability: "unknown"}}, nil), "v18-projection-current"); r.Code != 201 {
+		t.Fatal(r.Code, r.Body.String())
+	}
+	current := snapshot()
+	// Re-enter the supported already-stamped startup path, keeping old facts.
+	if err := EnsureSchema(ctx, f.store); err != nil {
+		t.Fatal(err)
+	}
+	checkCatalog()
+	query, err := activeQueueProjectionReadPairsSQL(ctx, db, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, test := range []struct {
+		snapshot string
+		want     []activeQueuePair
+	}{
+		{legacy, []activeQueuePair{{Position: 0, Number: 3}, {Position: 2, Number: 1}}},
+		{current, []activeQueuePair{{Position: 0, Number: 3}, {Position: 1, Number: 1}}},
+	} {
+		got, err := readActiveQueuePairs(ctx, db, query, f.project, test.snapshot)
+		if err != nil || !slices.Equal(got, test.want) {
+			t.Fatalf("snapshot %s returned %v, want %v: %v", test.snapshot, got, test.want, err)
+		}
+	}
+}

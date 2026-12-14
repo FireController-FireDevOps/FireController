@@ -488,6 +488,9 @@ func (c *Client) requestWithCapabilities(ctx context.Context, method string, seg
 	r.Header.Set("Accept", "application/json")
 	c.setBearerHeaders(r)
 	r.Header.Set("X-FC-Instance", c.identity.InstanceID)
+	if method == http.MethodGet && scoped && len(segments) == 6 && segments[4] == "conversations" {
+		r.Header.Set("X-FC-Inbox-Origin", "controller-v1")
+	}
 	// Assessment facts are optional retained data, not a wait or watch handshake.
 	if ciAssessmentFacts {
 		r.Header.Set("X-FC-CI-Watch", "change-v3")

@@ -54,7 +54,7 @@ type PageOptions struct {
 	Cursor string
 }
 type JobFilter struct{ WorkerID, Status string }
-type InboxFilter struct{ Unread, Unacknowledged bool }
+type InboxFilter struct{ Unread, Unacknowledged, Attention bool }
 type Page[T any] struct {
 	Items   []T    `json:"items"`
 	Cursor  string `json:"cursor"`
@@ -115,17 +115,31 @@ type JobHistoryEntry struct {
 	CreatedAt string   `json:"created_at"`
 }
 type InboxItem struct {
-	ID                string `json:"id"`
-	ConversationID    string `json:"conversation_id"`
-	SenderWorkerID    string `json:"sender_worker_id"`
-	RecipientWorkerID string `json:"recipient_worker_id"`
-	Preview           string `json:"preview"`
-	PreviewTruncated  bool   `json:"preview_truncated"`
-	Seen              bool   `json:"seen"`
-	Acknowledged      bool   `json:"acknowledged"`
-	CreatedAt         string `json:"created_at"`
+	ID                string          `json:"id"`
+	ConversationID    string          `json:"conversation_id"`
+	SenderWorkerID    string          `json:"sender_worker_id"`
+	RecipientWorkerID string          `json:"recipient_worker_id"`
+	Preview           string          `json:"preview"`
+	PreviewTruncated  bool            `json:"preview_truncated"`
+	Seen              bool            `json:"seen"`
+	Acknowledged      bool            `json:"acknowledged"`
+	CreatedAt         string          `json:"created_at"`
+	OriginKind        string          `json:"origin_kind,omitempty"`
+	Attention         *InboxAttention `json:"attention,omitempty"`
+}
+
+// InboxAttention is a Controller notice's structured subject, so callers never
+// copy identifiers out of a cut preview.
+type InboxAttention struct {
+	Kind        string `json:"kind"`
+	PullNumber  int64  `json:"pull_number,omitempty"`
+	Lane        string `json:"lane,omitempty"`
+	OperationID string `json:"operation_id,omitempty"`
+	EvidenceID  string `json:"evidence_id,omitempty"`
+	Inactive    bool   `json:"inactive,omitempty"`
 }
 type Message struct {
+	OriginKind        string `json:"origin_kind,omitempty"`
 	ID                string `json:"id"`
 	ConversationID    string `json:"conversation_id"`
 	SenderWorkerID    string `json:"sender_worker_id"`

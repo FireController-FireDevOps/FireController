@@ -69,14 +69,14 @@ type ReviewOperationControlReceipt struct {
 }
 
 func ValidateReviewOperationControl(id string, v ReviewOperationControl) error {
-	if ValidateReviewOperationID(id) != nil || v.ExpectedRevision < 1 || v.ExpectedRevision == math.MaxInt64 || !oneReviewOf(v.Action, "pause", "resume", "cancel") {
+	if ValidateReviewOperationID(id) != nil || v.ExpectedRevision < 1 || v.ExpectedRevision == math.MaxInt64 || !oneReviewOf(v.Action, "pause", "resume", "cancel", "abandon_reply_wait") {
 		return mutationValidation()
 	}
 	return nil
 }
 
-// ControlReviewOperation only changes an undispatched queued intent.
-// It never claims to cancel an issued provider request or changes review allowance.
+// ControlReviewOperation changes queued intent or ends a retained allowance
+// wait. It preserves issued provider requests and review allowance.
 func (c *Client) ControlReviewOperation(ctx context.Context, key, id string, v ReviewOperationControl) (ReviewOperationControlReceipt, error) {
 	if !validMutationKey(key) || ValidateReviewOperationControl(id, v) != nil {
 		return ReviewOperationControlReceipt{}, mutationValidation()
@@ -107,6 +107,8 @@ func (c *Client) ControlReviewOperation(ctx context.Context, key, id string, v R
 		valid = valid && out.State == "queued" && !out.Paused
 	case "cancel":
 		valid = valid && out.State == "cancelled" && !out.Paused
+	case "abandon_reply_wait":
+		valid = out.ID == id && out.Revision == v.ExpectedRevision && out.State == "held" && !out.Paused && out.RetryNotBefore == ""
 	}
 	if !valid {
 		return ReviewOperationControlReceipt{}, unknownMutation("invalid_response", "The service returned invalid operation control facts; its outcome is unknown.", http.StatusOK)

@@ -141,6 +141,12 @@ func historyReadView(name string, spec historyRecordSpec, columns []string) stri
 // HistoryReadViewSQL returns independent canonical definitions for startup and
 // read-only backup inspection. These are read views, never writable adapters.
 func HistoryReadViewSQL() map[string]string {
+	return HistoryReadViewSQLWithDerivedSelectionV17()
+}
+
+// HistoryReadViewSQLWithDerivedSelectionV17 describes the five persistent
+// views used by the derived-selection v17 and current v18 catalogs.
+func HistoryReadViewSQLWithDerivedSelectionV17() map[string]string {
 	result := HistoryReadViewSQLWithStoredSelection()
 	result["review_pulls"] = strings.ReplaceAll(result["review_pulls"], "v.delivery_selected", deliverySelectedInView)
 	return result

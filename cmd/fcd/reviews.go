@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"os"
 	"path/filepath"
 	"slices"
 
@@ -33,6 +34,22 @@ func buildReviewExecution(store *core.Store, dataDir string, catalog reviewrunti
 	// Successor PID 1 is not proof about the predecessor's CLI processes.
 	// Retained runner evidence, not the replacement topology, can free capacity.
 	options = append(options, reviewexec.WithNativeProjection(), reviewexec.WithExecutionQueuePublication(), reviewexec.WithSourceReadGroups(groups))
+	captureDir, err := filepath.Abs(filepath.Join(dataDir, "hosted-review-captures"))
+	if err != nil {
+		return nil, nil, core.Fail("configuration_invalid", "The private review data directory is unavailable.", 500)
+	}
+	configuredHosted := slices.ContainsFunc(capabilities, func(c reviewexec.Capability) bool {
+		return slices.Contains(c.Channels, "hosted")
+	})
+	var hostedCaptures *reviewruntime.HostedCaptureStore
+	_, captureStatErr := os.Lstat(captureDir)
+	if configuredHosted || captureStatErr == nil {
+		hostedCaptures, err = reviewruntime.NewHostedCaptureStore(captureDir)
+		if err != nil {
+			return nil, nil, err
+		}
+		options = append(options, reviewexec.WithHostedUnreadReader(reviewruntime.HostedUnreadReader(hostedCaptures)))
+	}
 	engine, err := reviewexec.New(store, capabilities, options...)
 	if err != nil {
 		return nil, nil, err
@@ -46,7 +63,6 @@ func buildReviewExecution(store *core.Store, dataDir string, catalog reviewrunti
 		return nil, nil, core.Fail("configuration_invalid", "The private review data directory is unavailable.", 500)
 	}
 	var captures *reviewruntime.CaptureStore
-	var hostedCaptures *reviewruntime.HostedCaptureStore
 	for _, capability := range catalog.Capabilities {
 		manager, err := reviewworkspace.New(filepath.Join(root, "review-workspaces", capability.ID), capability.GitExecutable)
 		if err != nil {

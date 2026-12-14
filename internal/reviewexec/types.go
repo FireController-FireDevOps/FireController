@@ -115,6 +115,7 @@ type Attempt struct {
 }
 
 type Engine struct {
+	hostedUnreadReader         HostedUnreadReader
 	restartEndsCLI             bool
 	automaticMu                sync.Mutex
 	automaticCursor            string

@@ -11,6 +11,7 @@ import (
 	"github.com/benhook1013/FireController/internal/cli"
 	"github.com/benhook1013/FireController/internal/client"
 	"github.com/benhook1013/FireController/internal/reviewexec"
+	"github.com/benhook1013/FireController/internal/reviews"
 )
 
 func reviewExecutionFixture(t *testing.T) (*serviceFixture, string, string) {
@@ -24,6 +25,9 @@ func reviewExecutionBeforeEnrollmentFixture(t *testing.T) (*serviceFixture, stri
 	f := setupServiceFixture(t)
 	project := f.project(t, "execution-fixture")
 	worker := f.worker(t, project, "Builder")
+	if err := reviews.EnsureSchema(t.Context(), f.store); err != nil {
+		t.Fatal(err)
+	}
 	if err := reviewexec.EnsureSchema(t.Context(), f.store); err != nil {
 		t.Fatal(err)
 	}

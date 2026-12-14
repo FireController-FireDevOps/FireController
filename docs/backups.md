@@ -180,7 +180,7 @@ Rederivation can exceed the configured deadline even on a valid installation and
 
 ## Administration domains
 
-`project_management:1` stores explicit management grants. `worker_retirements:1` stores scoped retirement facts and retains worker identities. Backup inventory checks the current layouts, foreign keys and authority records. Inactive restore preserves those records and revokes copied credentials. CI verifies inactive restore from a current synthetic bundle, and focused tests cover rejection of resealed authority and retirement corruption.
+`project_management:1` stores explicit management grants. `worker_retirements:1` stores scoped retirement facts and retains worker identities. Backup inventory checks the current layouts, foreign keys and authority records. Inactive restore preserves those records and revokes copied credentials. CI verifies inactive restore from a current synthetic bundle, and focused tests cover rejection of resealed authority and retirement corruption, and cancellation during administration validation.
 
 ## Windows backup phase lease
 
