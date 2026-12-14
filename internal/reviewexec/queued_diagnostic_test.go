@@ -236,3 +236,22 @@ func TestQueuedDiagnosticRequestReceiptFullAndSelectedRun(t *testing.T) {
 		t.Fatal("hint changed original receipt/replay")
 	}
 }
+
+func TestQueuedReservationExplainsOnlyLiveCLIAccountHolder(t *testing.T) {
+	f, ended, _ := cliPublicationFixture(t, 0, "completed")
+	if err := f.e.RecordCLIProcessExit(t.Context(), ended.ProjectID, ended.ID, time.Now().UTC()); err != nil {
+		t.Fatal(err)
+	}
+	waiting := f.enqueue(t, ended.ProjectID, "diagnostic-after-exit", "cli", 4, 1)
+	op := roundOperation(t, f, waiting.ID)
+	scope := f.scope(t, ended.ProjectID, f.writer, false)
+	if cause, holder := f.e.queuedDiagnosticDetails(t.Context(), scope, op.ID, op.Revision); cause != "awaiting_scheduler" || holder != nil {
+		t.Fatalf("ended account holder reported for independent PR: %q %+v", cause, holder)
+	}
+	f.configure(t, otherAttemptProject, "test-capability", 0, false)
+	live := f.enqueue(t, otherAttemptProject, "diagnostic-live-holder", "cli", 2, 1)
+	f.start(t, otherAttemptProject, live)
+	if cause, holder := f.e.queuedDiagnosticDetails(t.Context(), scope, op.ID, op.Revision); cause != "reservation_busy" || holder == nil || *holder != (queuedReservation{Kind: "other_project"}) {
+		t.Fatalf("live account holder not reported: %q %+v", cause, holder)
+	}
+}
