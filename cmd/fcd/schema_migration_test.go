@@ -101,6 +101,44 @@ func TestDaemonSchemaMigrationFailurePrecedesListen(t *testing.T) {
 	}
 }
 
+func TestDaemonServingCatalogAllowsBackupInventoryExtensionOnlyWhenScheduleDisabled(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "private")
+	store, err := core.Open(t.Context(), dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.EnsureSchema(t.Context(), "coordination_extension", []string{
+		`CREATE TABLE coordination_extension(id TEXT PRIMARY KEY)`,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	occupied, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer occupied.Close()
+	base := []string{"--data-dir", dir, "--listen", occupied.Addr().String()}
+	for _, tc := range []struct {
+		flags []string
+		code  string
+	}{
+		{code: "listen_failed"},
+		{flags: []string{"--backup-destination", filepath.Join(t.TempDir(), "backup"), "--backup-interval", "1m", "--backup-keep", "1"}, code: "backup_invalid"},
+	} {
+		var stdout, stderr bytes.Buffer
+		code := run(t.Context(), append(base, tc.flags...), &stdout, &stderr)
+		var diagnostic struct {
+			Error struct{ Code string } `json:"error"`
+		}
+		if err := json.Unmarshal(stderr.Bytes(), &diagnostic); err != nil || code != 3 || stdout.Len() != 0 || diagnostic.Error.Code != tc.code {
+			t.Fatalf("want %s before serving: exit %d, diagnostic %q, decode error %v", tc.code, code, stderr.String(), err)
+		}
+	}
+}
+
 func TestInstalledV7InboxGuardRequiresReports(t *testing.T) {
 	store, err := core.Open(t.Context(), filepath.Join(t.TempDir(), "private"))
 	if err != nil {

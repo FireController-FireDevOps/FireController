@@ -176,10 +176,11 @@ func cliAccountRetryDeadline(ctx context.Context, q EvidenceQuery, capability Ca
 		WHERE o.channel='cli' AND a.provider=? AND a.account=? AND a.id<>o.attempt_id
 		AND t.state='held' AND t.reason='allowance_exhausted'
 		AND rtrim(t.created_at,'Z')>rtrim(?,'Z')
-		AND (SELECT count(*) FROM (SELECT 1 FROM review_execution_attempts prior
+		AND min(3,(SELECT count(*) FROM (SELECT 1 FROM review_execution_attempts prior
             CROSS JOIN review_execution_transitions earlier INDEXED BY review_transitions_exhaustion_attempt ON earlier.attempt_id=prior.id
 			WHERE prior.operation_id=o.id AND earlier.state='held' AND earlier.reason='allowance_exhausted'
-			AND rtrim(earlier.created_at,'Z')<rtrim(t.created_at,'Z') LIMIT 3))=?
+			AND rtrim(earlier.created_at,'Z')<rtrim(t.created_at,'Z') LIMIT 3))
+			+COALESCE((SELECT cli_exhaustions FROM review_intent_rebindings WHERE project_id=o.project_id AND successor_operation_id=o.id),0))=?
 		ORDER BY rtrim(t.created_at,'Z') DESC,a.id DESC LIMIT 1`, capability.Provider, capability.Account, now.Add(-cliRetryDelay(previous)).UTC().Format(time.RFC3339Nano), previous).Scan(&project, &id, &attemptID)
 		}
 		if errors.Is(err, sql.ErrNoRows) {
