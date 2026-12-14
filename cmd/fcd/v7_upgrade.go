@@ -39,6 +39,9 @@ type catalogReader interface {
 var errV7CutoverBudget = errors.New("installed v7 cutover budget expired")
 
 func upgradeInstalledV7(ctx context.Context, dir string, budget time.Duration, option core.OpenOption) (resultErr error) {
+	if err := core.CheckPrivateDataDirectory(dir); err != nil {
+		return err
+	}
 	path, err := filepath.Abs(filepath.Join(dir, "firecontroller.sqlite"))
 	if err != nil {
 		return v7Invalid("The installed database path is unavailable.")
@@ -90,18 +93,10 @@ func upgradeInstalledV7(ctx context.Context, dir string, budget time.Duration, o
 	defer func() {
 		// ErrTxDone alone cannot distinguish a completed asynchronous rollback
 		// from one whose database outcome could not be confirmed.
-		rollbackErr := tx.Rollback()
-		if parent.Err() != nil || !errors.Is(context.Cause(ctx), errV7CutoverBudget) || !v7CutoverDeadlineError(resultErr) {
-			return
-		}
-		message := "The installed v7 cutover exceeded its schema deadline and was rolled back. Investigate before restarting."
-		if rollbackErr != nil {
-			message = "The installed v7 cutover exceeded its schema deadline and rollback could not be confirmed. Investigate before restarting."
-		}
-		resultErr = core.Fail("schema_migration_timeout", message, 500)
+		resultErr = finishV7CutoverError(parent, ctx, resultErr, tx.Rollback())
 	}()
 	if err = tx.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); err != nil {
-		return core.NormalizeStorageError(err)
+		return preserveV7CutoverStorageError(err)
 	}
 	if version == core.BaseSchemaVersion {
 		return nil
@@ -111,14 +106,14 @@ func upgradeInstalledV7(ctx context.Context, dir string, budget time.Duration, o
 	}
 	source, err := readCutoverCatalog(ctx, tx)
 	if err != nil {
-		return core.NormalizeStorageError(err)
+		return preserveV7CutoverStorageError(err)
 	}
 	if cutoverCatalogFingerprint(source) != installedV7Catalog {
 		return v7Invalid("The installed database does not match the supported v7 catalog.")
 	}
 	stamps, err := readCutoverStamps(ctx, tx)
 	if err != nil {
-		return core.NormalizeStorageError(err)
+		return preserveV7CutoverStorageError(err)
 	}
 	if cutoverStampFingerprint(stamps) != installedV7Stamps {
 		return v7Invalid("The installed database does not have the supported v7 domain stamps.")
@@ -134,26 +129,26 @@ func upgradeInstalledV7(ctx context.Context, dir string, budget time.Duration, o
 	}
 	target, err := readCutoverCatalog(ctx, template.DB())
 	if err != nil {
-		return core.NormalizeStorageError(err)
+		return preserveV7CutoverStorageError(err)
 	}
 	if err = applyV7Catalog(ctx, tx, template.DB(), source, target); err != nil {
-		return core.NormalizeStorageError(err)
+		return preserveV7CutoverStorageError(err)
 	}
 	if err = instancehealth.BackfillInstalledV7ReportIdentity(ctx, tx); err != nil {
 		return err
 	}
 	if err = prepareV7RetainedData(ctx, tx, template.DB()); err != nil {
-		return core.NormalizeStorageError(err)
+		return preserveV7CutoverStorageError(err)
 	}
 	var violation bool
 	if err = tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM pragma_foreign_key_check)").Scan(&violation); err != nil {
-		return core.NormalizeStorageError(err)
+		return preserveV7CutoverStorageError(err)
 	}
 	if violation {
 		return v7Invalid("The transitioned catalog contains invalid retained relationships.")
 	}
 	if _, err = tx.ExecContext(ctx, fmt.Sprintf("PRAGMA user_version=%d", core.BaseSchemaVersion)); err != nil {
-		return core.NormalizeStorageError(err)
+		return preserveV7CutoverStorageError(err)
 	}
 	if err = backup.ValidateInstalledV7Destination(ctx, tx); err != nil {
 		if ctx.Err() != nil && v7CutoverBackupInterrupted(err) {
@@ -161,7 +156,28 @@ func upgradeInstalledV7(ctx context.Context, dir string, budget time.Duration, o
 		}
 		return err
 	}
-	return core.NormalizeStorageError(tx.Commit())
+	return preserveV7CutoverStorageError(tx.Commit())
+}
+
+func preserveV7CutoverStorageError(err error) error {
+	if errors.Is(err, sql.ErrTxDone) {
+		return err
+	}
+	return core.NormalizeStorageError(err)
+}
+
+func finishV7CutoverError(parent, ctx context.Context, resultErr, rollbackErr error) error {
+	if parent.Err() != nil || !errors.Is(context.Cause(ctx), errV7CutoverBudget) || !v7CutoverDeadlineError(resultErr) {
+		if errors.Is(resultErr, sql.ErrTxDone) {
+			return core.NormalizeStorageError(resultErr)
+		}
+		return resultErr
+	}
+	message := "The installed v7 cutover exceeded its schema deadline and was rolled back. Investigate before restarting."
+	if rollbackErr != nil {
+		message = "The installed v7 cutover exceeded its schema deadline and rollback could not be confirmed. Investigate before restarting."
+	}
+	return core.Fail("schema_migration_timeout", message, 500)
 }
 
 func v7CutoverBackupInterrupted(err error) bool {

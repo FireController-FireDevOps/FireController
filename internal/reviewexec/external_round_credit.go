@@ -7,6 +7,7 @@ import (
 	"errors"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/benhook1013/FireController/internal/reviews"
 )
@@ -293,18 +294,49 @@ func validateInstalledV7LateHostedCredit(ctx context.Context, q EvidenceQuery, c
 // local abandonment and before the old publication is recorded. A later
 // request, or a request after a new grant, is separate work.
 func lateHostedReplacement(ctx context.Context, q EvidenceQuery, prior Operation, epoch int64, through string) (string, error) {
-	var replacement string
-	err := q.QueryRowContext(ctx, `SELECT o.id FROM review_round_operation_bindings b
+	start, startOK := attemptRecordedTime(prior.UpdatedAt)
+	end, endOK := attemptRecordedTime(through)
+	if !startOK || !endOK {
+		return "", roundUnavailable()
+	}
+	rows, err := q.QueryContext(ctx, `SELECT o.id,a.external_id,t.external_id,t.created_at
+ FROM review_round_operation_bindings b
  JOIN review_operations o ON o.id=b.operation_id
  JOIN review_execution_attempts a ON a.id=o.attempt_id AND a.operation_id=o.id AND a.project_id=o.project_id
  JOIN review_round_operation_bindings original ON original.operation_id=? AND original.grant_revision=b.grant_revision
+ LEFT JOIN review_execution_transitions t ON t.attempt_id=a.id AND t.revision=(
+   SELECT revision FROM review_execution_transitions
+   WHERE attempt_id=a.id AND external_id<>'' ORDER BY revision LIMIT 1)
  WHERE b.project_id=? AND b.pull_number=? AND b.channel='hosted' AND b.epoch=?
- AND o.created_at>=? AND o.created_at<=? AND a.external_id<>''
- ORDER BY o.created_at,o.id LIMIT 1`, prior.ID, prior.ProjectID, prior.PullNumber, epoch, prior.UpdatedAt, through).Scan(&replacement)
-	if errors.Is(err, sql.ErrNoRows) {
-		return "", nil
+ AND o.id<>? AND a.external_id<>''`, prior.ID, prior.ProjectID, prior.PullNumber, epoch, prior.ID)
+	if err != nil {
+		return "", err
 	}
-	return replacement, err
+	defer rows.Close()
+	var replacement string
+	var first time.Time
+	for rows.Next() {
+		var id, externalID string
+		var recordedID, recordedAt sql.NullString
+		if err := rows.Scan(&id, &externalID, &recordedID, &recordedAt); err != nil {
+			return "", err
+		}
+		// Without retained issuance proof this candidate needs its own completion.
+		if !recordedID.Valid || recordedID.String != externalID || !recordedAt.Valid {
+			continue
+		}
+		issued, ok := attemptRecordedTime(recordedAt.String)
+		if !ok {
+			return "", roundUnavailable()
+		}
+		if issued.Before(start) || !issued.Before(end) {
+			continue
+		}
+		if replacement == "" || issued.Before(first) || issued.Equal(first) && id < replacement {
+			replacement, first = id, issued
+		}
+	}
+	return replacement, rows.Err()
 }
 
 func lateHostedCreditCoversReplacement(ctx context.Context, q EvidenceQuery, project string, pull, epoch int64, operationID string) (bool, error) {
@@ -313,7 +345,7 @@ func lateHostedCreditCoversReplacement(ctx context.Context, q EvidenceQuery, pro
  JOIN review_operations current ON current.id=? AND current.project_id=c.project_id AND current.pull_number=c.pull_number AND current.channel=c.channel
  WHERE c.project_id=? AND c.pull_number=? AND c.channel='hosted' AND c.epoch=?
  AND prior.state='cancelled' AND prior.reason IN ('operator_abandoned_pending','hosted_ended_without_result')
- AND current.created_at>=prior.updated_at AND current.created_at<=c.completed_at`, operationID, project, pull, epoch)
+`, operationID, project, pull, epoch)
 	if err != nil {
 		return false, err
 	}

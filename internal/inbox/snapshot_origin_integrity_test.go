@@ -145,6 +145,7 @@ func freezeRetainedInboxBoundaries(t *testing.T, f *fixture) {
 func TestInstalledV7ForwardedMessageCanBeSeenAndAcknowledged(t *testing.T) {
 	f := setup(t)
 	ctx := t.Context()
+	unrelatedWorker := f.create(f.path(f.a, "workers"), map[string]any{"name": "Unrelated Auditor"}, "")
 	if err := jobs.EnsureSchema(ctx, f.store); err != nil {
 		t.Fatal(err)
 	}
@@ -178,16 +179,26 @@ func TestInstalledV7ForwardedMessageCanBeSeenAndAcknowledged(t *testing.T) {
 		t.Fatal("retained forward:", err)
 	}
 	path := f.path(f.a, "messages/"+id)
-	decode(t, controllerRead(t, f, path+"/delivery", true), http.StatusOK, nil)
+	var delivery struct {
+		Seen         bool `json:"seen"`
+		Acknowledged bool `json:"acknowledged"`
+	}
+	decode(t, controllerRead(t, f, path+"/delivery", true), http.StatusOK, &delivery)
+	if delivery.Seen || delivery.Acknowledged {
+		t.Fatalf("forwarded delivery did not start unread: %+v", delivery)
+	}
 	for _, action := range []string{"seen", "ack"} {
 		decode(t, f.request(http.MethodPost, path+"/"+action, f.clientA, f.sender, "v7-forwarded-"+action, map[string]any{}), http.StatusOK, nil)
 	}
-	decode(t, controllerRead(t, f, path+"/delivery", true), http.StatusOK, nil)
+	decode(t, controllerRead(t, f, path+"/delivery", true), http.StatusOK, &delivery)
+	if !delivery.Seen || !delivery.Acknowledged {
+		t.Fatalf("forwarded delivery did not retain subsequent handling: %+v", delivery)
+	}
 	if err := inbox.ValidateSnapshot(ctx, f.store.DB()); err != nil {
 		t.Fatal("current handling of inherited forward:", err)
 	}
 	if _, err := f.store.DB().Exec(`UPDATE events SET payload_json=json_set(payload_json,'$.forwarded_from_worker_id',?)
-	 WHERE resource_id=? AND event_type='message.sent' AND revision=2`, f.sender, id); err != nil {
+	 WHERE resource_id=? AND event_type='message.sent' AND revision=2`, unrelatedWorker, id); err != nil {
 		t.Fatal(err)
 	}
 	if err := inbox.ValidateSnapshot(ctx, f.store.DB()); err == nil {

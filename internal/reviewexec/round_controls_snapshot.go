@@ -337,26 +337,29 @@ func roundCompletionAuthority(ctx context.Context, q EvidenceQuery, project, ope
 // round was closed or at capacity. Bind that exception to the original
 // finalization and policy, separately from credits for replacement attempts.
 func installedV7RecoveryHadNoRound(ctx context.Context, q EvidenceQuery, project string, pull, epoch int64, operation, evidence string, legacyThrough int64) (bool, error) {
-	var finalizedAt string
-	err := q.QueryRowContext(ctx, `SELECT e.created_at FROM events e
+	var finalizedSequence int64
+	err := q.QueryRowContext(ctx, `SELECT e.sequence FROM events e
 	 JOIN review_operations o ON o.project_id=e.project_id AND o.id=?
 	 WHERE e.project_id=? AND e.resource_id=? AND e.event_type='review.evidence.finalized'
 	 AND e.sequence<=? AND o.reason='hosted_retained_evidence_recovered'
-	 ORDER BY e.sequence LIMIT 1`, operation, project, evidence, legacyThrough).Scan(&finalizedAt)
+	 ORDER BY e.sequence LIMIT 1`, operation, project, evidence, legacyThrough).Scan(&finalizedSequence)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	}
 	if err != nil {
 		return false, err
 	}
-	if !roundTime(finalizedAt) {
-		return false, roundUnavailable()
-	}
+	// The v7 writer records policy changes and their events atomically. The
+	// revision joins immutable scope; only event order establishes when it applied.
 	var body string
-	err = q.QueryRowContext(ctx, `SELECT body_json FROM review_round_changes
-	 WHERE project_id=? AND pull_number=? AND channel='hosted' AND epoch=? AND
-	 rtrim(COALESCE(json_extract(body_json,'$.control.updated_at'),json_extract(body_json,'$.updated_at')),'Z')<=rtrim(?,'Z')
-	 ORDER BY revision DESC LIMIT 1`, project, pull, epoch, finalizedAt).Scan(&body)
+	err = q.QueryRowContext(ctx, `SELECT h.body_json FROM review_round_changes h
+	 JOIN events e ON e.project_id=h.project_id AND e.resource_id=CAST(h.pull_number AS TEXT)||'/hosted'
+	  AND e.revision=h.revision AND e.event_type='reviews.rounds_configured'
+	  AND json_extract(e.payload_json,'$.pull_number')=h.pull_number
+	  AND json_extract(e.payload_json,'$.channel')=h.channel
+	  AND json_extract(e.payload_json,'$.revision')=h.revision
+	 WHERE h.project_id=? AND h.pull_number=? AND h.channel='hosted' AND h.epoch=? AND e.sequence<?
+	 ORDER BY e.sequence DESC LIMIT 1`, project, pull, epoch, finalizedSequence).Scan(&body)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	}
@@ -367,11 +370,28 @@ func installedV7RecoveryHadNoRound(ctx context.Context, q EvidenceQuery, project
 	if err != nil || policy.Closed || policy.MaximumUnbounded {
 		return err == nil && policy.Closed, err
 	}
-	var used int64
-	err = q.QueryRowContext(ctx, `SELECT
-	 (SELECT count(*) FROM review_round_completions WHERE project_id=?1 AND pull_number=?2 AND channel='hosted' AND epoch=?3 AND rtrim(completed_at,'Z')<=rtrim(?4,'Z'))+
-	 (SELECT count(*) FROM review_round_external_credits WHERE project_id=?1 AND pull_number=?2 AND channel='hosted' AND epoch=?3 AND rtrim(completed_at,'Z')<=rtrim(?4,'Z'))`, project, pull, epoch, finalizedAt).Scan(&used)
-	return used >= policy.Maximum, err
+	if policy.Used >= policy.Maximum {
+		return true, nil
+	}
+	// Ordinals are contiguous within a validated epoch, so a completion or
+	// settlement with a durable event also proves the preceding ordinal prefix.
+	// A v7 late-credit row has no dedicated credit event: its archive event
+	// proves publication, not necessarily when a later batch counted it.
+	var witnessed int64
+	err = q.QueryRowContext(ctx, `SELECT MAX(
+	 COALESCE((SELECT max(n.ordinal) FROM review_round_completions n
+	  WHERE n.project_id=?1 AND n.pull_number=?2 AND n.channel='hosted' AND n.epoch=?3
+	  AND EXISTS(SELECT 1 FROM events e WHERE e.project_id=n.project_id AND e.resource_id=n.evidence_id
+	   AND e.event_type='review.evidence.finalized' AND e.sequence<?4)),0),
+	 COALESCE((SELECT max(c.ordinal) FROM review_round_external_credits c
+	  WHERE c.project_id=?1 AND c.pull_number=?2 AND c.channel='hosted' AND c.epoch=?3
+	  AND c.batch_id NOT GLOB 'review_operation_*' AND EXISTS(
+	   SELECT 1 FROM events e WHERE e.project_id=c.project_id AND e.resource_id=c.batch_id
+	   AND e.event_type='reviews.external_hosted_settled' AND e.revision=1 AND e.sequence<?4
+	   AND json_extract(e.payload_json,'$.pull_number')=c.pull_number
+	   AND json_type(e.payload_json,'$.round_counted')='true')),0))`,
+		project, pull, epoch, finalizedSequence).Scan(&witnessed)
+	return witnessed >= policy.Maximum, err
 }
 
 func validateRoundBindings(ctx context.Context, q EvidenceQuery, legacyThrough int64) error {

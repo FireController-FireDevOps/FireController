@@ -154,17 +154,18 @@ func TestRoutePolicyMigrationPartialFailureRollsBackAndRetries(t *testing.T) {
 	objects = append(objects, core.SchemaObject{Type: "trigger", Name: "route_policy_test_second", Table: "review_route_policy_facts",
 		SQL: `CREATE TRIGGER route_policy_test_second BEFORE INSERT ON review_route_policy_facts WHEN (SELECT count(*) FROM review_route_policy_facts)>=1 BEGIN SELECT RAISE(ABORT,'synthetic route backfill refusal'); END`})
 	inserted := 0
+	var seedErr error
 	err := f.store.EnsureCurrentSchemaWithInstall(t.Context(), "review_route_policy", 2, objects, func(a, b string) bool { return a == b }, func(ctx context.Context, conn *sql.Conn) error {
-		err := seedRoutePolicyFacts(ctx, conn)
-		if err != nil {
+		seedErr = seedRoutePolicyFacts(ctx, conn)
+		if seedErr != nil {
 			if scanErr := conn.QueryRowContext(ctx, `SELECT count(*) FROM review_route_policy_facts`).Scan(&inserted); scanErr != nil {
 				return scanErr
 			}
 		}
-		return err
+		return seedErr
 	}, nil)
-	if err == nil || inserted != 1 {
-		t.Fatal("not actual partially staged backfill", inserted, err)
+	if err == nil || inserted != 1 || seedErr == nil || !strings.Contains(seedErr.Error(), "synthetic route backfill refusal") {
+		t.Fatal("not actual partially staged backfill", inserted, err, seedErr)
 	}
 	assertRoutePolicyDomainAbsent(t, f)
 	if !reflect.DeepEqual(before, routePolicySourceRows(t, f)) {
