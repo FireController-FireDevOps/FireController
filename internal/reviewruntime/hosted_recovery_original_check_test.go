@@ -53,3 +53,21 @@ func TestHostedOriginalCheckIsBoundAndDiagnosticOnly(t *testing.T) {
 		})
 	}
 }
+
+func TestHostedOriginalCheckLaterCommandsBoundAttribution(t *testing.T) {
+	at := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	trigger := reviewprovider.HostedTriggerRecovery{CommentID: 12, CreatedAt: at}
+	comments := []reviewprovider.IssueComment{
+		{ID: 12, CreatedAt: at, Body: "@coderabbitai full review"},
+		{ID: 13, CreatedAt: at.Add(2 * time.Second), Body: "unrelated"},
+		{ID: 14, CreatedAt: at.Add(3 * time.Second), Body: "@coderabbitai review"},
+		{ID: 15, CreatedAt: at.Add(5 * time.Second), Body: "@coderabbitai full review"},
+	}
+	if got := hostedOriginalCheckBefore(comments, trigger); !got.Equal(at.Add(3 * time.Second)) {
+		t.Fatal(got)
+	}
+	comments = append(comments, reviewprovider.IssueComment{ID: 16, CreatedAt: at, Body: "@CodeRabbitAI full review"})
+	if got := hostedOriginalCheckBefore(comments, trigger); !got.Equal(at) {
+		t.Fatal(got)
+	}
+}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/benhook1013/FireController/internal/core"
@@ -32,13 +33,33 @@ func hostedOriginalCheck(ctx context.Context, reader HostedRecoveryReader, repos
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 	got, err := checks.ObserveHostedActivity(ctx, repository, anchor.CandidateSHA, selector)
-	if err != nil || got.SourceID <= 0 || selector.CheckID != 0 && got.SourceID != selector.CheckID || got.StartedAt.Before(trigger.CreatedAt) || got.StartedAt.After(got.ObservedAt) || got.State != "active" && got.State != "idle" {
+	if err != nil || got.SourceID <= 0 || selector.CheckID != 0 && got.SourceID != selector.CheckID || got.StartedAt.Before(trigger.CreatedAt) || got.StartedAt.After(got.ObservedAt) || !selector.StartedBefore.IsZero() && !got.StartedAt.Before(selector.StartedBefore) || got.State != "active" && got.State != "idle" {
 		return reviewprovider.HostedActivity{}
 	}
 	if got.State == "idle" && (got.CompletedAt.IsZero() || got.CompletedAt.Before(got.StartedAt) || got.CompletedAt.After(got.ObservedAt)) {
 		return reviewprovider.HostedActivity{}
 	}
 	return got
+}
+
+// Later explicit review commands bound attribution of an as-yet-unbound
+// check. A same-timestamp command has no provable ordering.
+func hostedOriginalCheckBefore(comments []reviewprovider.IssueComment, trigger reviewprovider.HostedTriggerRecovery) time.Time {
+	var before time.Time
+	for _, comment := range comments {
+		if comment.ID == trigger.CommentID || comment.CreatedAt.Before(trigger.CreatedAt) {
+			continue
+		}
+		first, _, _ := strings.Cut(comment.Body, "\n")
+		first = strings.ToLower(strings.TrimSpace(first))
+		if first != "@coderabbitai review" && first != "@coderabbitai full review" {
+			continue
+		}
+		if before.IsZero() || comment.CreatedAt.Before(before) {
+			before = comment.CreatedAt
+		}
+	}
+	return before
 }
 
 // RecoveredHosted reports one bounded recovery pass, not policy sufficiency or
@@ -239,6 +260,7 @@ func observeHostedAttempt(ctx context.Context, reader HostedRecoveryReader, capt
 		if len(selectors) == 1 && err == nil && captured.Reason == "publication_not_proven" && !captured.publicationFinished {
 			selector := selectors[0]
 			selector.CheckID = engine.HostedObserverOriginalCheckID(check)
+			selector.StartedBefore = hostedOriginalCheckBefore(snapshot.IssueComments, trigger)
 			activity := hostedOriginalCheck(ctx, reader, repository.FullName, anchor, trigger, selector)
 			engine.RecordHostedObserverCheckActivity(check, activity)
 		}
