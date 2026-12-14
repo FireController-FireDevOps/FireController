@@ -67,6 +67,7 @@ type lifecycleKey struct {
 	number  int64
 }
 type lifecycleDue struct {
+	retireAfter                                          string
 	hints                                                [2]lifecycleHint
 	checkedAt, successAt, ciCheckedAt, hostedCheckedAt   time.Time
 	ciError, hostedError                                 string
@@ -555,10 +556,16 @@ func (s *lifecycleSchedule) finish(target lifecycleTarget, state, head string, c
 		due.checkedAt, due.lastErrorCode, due.next = now, errorCode, now.Add(interval)
 		if published {
 			due.successAt = target.due.successAt
+			due.retireAfter = target.due.retireAfter
 			due.head, due.baseSHA, due.baseRef, due.state = head, target.due.baseSHA, target.due.baseRef, state
 			if due.ciHead != head || due.ciBaseSHA != due.baseSHA || due.ciBaseRef != due.baseRef {
 				due.ciCommit = ""
 			}
+		}
+		if due.retireAfter != "" {
+			// A full retirement page needs a fresh verified comparison
+			// at closed cadence even when merged reads are normally rarer.
+			due.next = now.Add(max(min(interval, s.options.ClosedInterval), delay))
 		}
 	} else {
 		if !target.ciOnly {

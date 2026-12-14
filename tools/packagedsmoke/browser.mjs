@@ -577,9 +577,20 @@ try {
   await page.waitForURL(finishedURL);
   await expect(previousQueue).toBeEnabled();
   assert.deepEqual(await queueTitles(), secondTitles);
-  await previousQueue.click();
+  // Both pages have already loaded, so a transient loading layout cannot
+  // accidentally clamp the scroll offset and make a missing reset pass.
+  await page.evaluate(y => window.scrollTo(0, y), expectedScroll);
+  await expect.poll(() => page.evaluate(() => window.scrollY)).toBe(expectedScroll);
+  await previousQueue.evaluate(button => button.click());
   await expect(nextQueue).toBeEnabled();
   assert.deepEqual(await queueTitles(), firstTitles);
+  await expect.poll(() => page.evaluate(() => window.scrollY)).toBe(0);
+  await page.evaluate(y => window.scrollTo(0, y), expectedScroll);
+  await expect.poll(() => page.evaluate(() => window.scrollY)).toBe(expectedScroll);
+  await nextQueue.evaluate(button => button.click());
+  await expect(previousQueue).toBeEnabled();
+  assert.deepEqual(await queueTitles(), secondTitles);
+  await expect.poll(() => page.evaluate(() => window.scrollY)).toBe(0);
   await page.goBack();
   await page.getByRole('link', {name:'Live review updated', exact:true}).waitFor();
   checkpoint = 'reviews-worker-selection';

@@ -732,9 +732,9 @@ function ReviewQueuePage({ entry, finished }: {entry: string; finished: boolean}
   const { session, key, home } = useWorkspace();
   const navType = useNavigationType();
   const [paging, setPaging] = useState(() => restoreReviewQueuePage(session.api, entry, navType));
-  const restoreScroll = useRef(paging.scroll || undefined);
   const [seekHead, setSeekHead] = useState(false);
   const cursor = paging.trail[paging.index];
+  const restoreScroll = useRef<{cursor: string; offset: number} | undefined>(paging.scroll ? {cursor, offset: paging.scroll} : undefined);
   const view = finished ? 'finished' : 'active';
   const query = useQuery({ queryKey: [...key, 'reviews', paging.index === 0 ? 'current' : paging.pinned, 'queue', view, cursor], queryFn: ({ signal }) => session.api.reviewQueue({ view, limit: pageSize, ...(cursor ? { cursor } : {}) }, signalFor(session, signal)), staleTime: Infinity });
   const page = query.data;
@@ -766,22 +766,31 @@ function ReviewQueuePage({ entry, finished }: {entry: string; finished: boolean}
   }, [session.api, entry, paging, pageVisible]);
   const navigation = {
     cursor, number: paging.index + 1,
-    previous: () => { restoreScroll.current = undefined; setSeekHead(false); setPaging(previous => ({ ...previous, index: Math.max(0, previous.index - 1), scroll: 0 })); },
-    next: (next: string) => {
-      restoreScroll.current = undefined;
+    previous: () => {
+      if (paging.index === 0) return;
+      restoreScroll.current = {cursor: paging.trail[paging.index - 1], offset: 0};
       setSeekHead(false);
-      if (snapshot) setPaging(previous => ({ trail: [...previous.trail.slice(0, previous.index + 1), next], index: previous.index + 1, pinned: snapshot, scroll: 0 }));
+      setPaging(previous => ({ ...previous, index: Math.max(0, previous.index - 1), scroll: 0 }));
+    },
+    next: (next: string) => {
+      if (!snapshot) return;
+      restoreScroll.current = {cursor: next, offset: 0};
+      setSeekHead(false);
+      setPaging(previous => ({ trail: [...previous.trail.slice(0, previous.index + 1), next], index: previous.index + 1, pinned: snapshot, scroll: 0 }));
     }
   };
   useEffect(() => {
-    if (!page || restoreScroll.current === undefined) return;
+    const scroll = restoreScroll.current;
+    // Apply paging resets and POP restoration only once the matching page
+    // has rendered, never to the old page during an in-flight read.
+    if (!page || !scroll || scroll.cursor !== cursor) return;
     const frame = window.requestAnimationFrame(() => {
-      const scroll = restoreScroll.current;
+      if (restoreScroll.current !== scroll) return;
       restoreScroll.current = undefined;
-      if (scroll !== undefined) window.scrollTo(0, scroll);
+      window.scrollTo(0, scroll.offset);
     });
     return () => window.cancelAnimationFrame(frame);
-  }, [page]);
+  }, [page, cursor]);
   useEffect(() => {
     if (!seekHead || !page) return;
     const matched = page.items.find(pull => pull.state === 'open' && pull.queue_position === page.head_position);
@@ -801,6 +810,7 @@ function ReviewQueuePage({ entry, finished }: {entry: string; finished: boolean}
   }, [seekHead, page, paging.trail]);
   function jumpToHead() {
     if (!page || head === undefined) return;
+    restoreScroll.current = undefined; // Head navigation owns its own focus and scroll.
     if (!page.items.some(pull => pull.queue_position === head) &&
         (page.items[0]?.queue_position ?? -1) > head) {
       setPaging(initialQueuePage());

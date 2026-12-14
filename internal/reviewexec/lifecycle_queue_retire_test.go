@@ -4,8 +4,11 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
+
+	"github.com/benhook1013/FireController/internal/reviewprovider"
 )
 
 func TestLifecycleQueueCloseOnlyWithdrawsUndispatchedPriorRequests(t *testing.T) {
@@ -23,7 +26,7 @@ func TestLifecycleQueueCloseOnlyWithdrawsUndispatchedPriorRequests(t *testing.T)
 		var ids []string
 		if err := f.store.BackgroundWrite(t.Context(), func(ctx context.Context, tx *sql.Tx) error {
 			var err error
-			ids, err = f.e.retireLifecycleQueued(ctx, tx, attemptProject, 2, "closed", observedAt.Format(time.RFC3339Nano))
+			ids, _, err = f.e.retireLifecycleQueued(ctx, tx, attemptProject, 2, "closed", observedAt.Format(time.RFC3339Nano), "")
 			return err
 		}); err != nil {
 			t.Fatal(err)
@@ -65,7 +68,7 @@ func TestLifecycleRetirementIsolatesMissingDetachedWait(t *testing.T) {
 		if _, err := tx.ExecContext(ctx, `INSERT INTO metadata(key,value) VALUES('synthetic-verified-publication','committed')`); err != nil {
 			return err
 		}
-		ids, err := f.e.retireLifecycleQueued(ctx, tx, attemptProject, 2, "closed", time.Now().Add(time.Minute).Format(time.RFC3339Nano))
+		ids, _, err := f.e.retireLifecycleQueued(ctx, tx, attemptProject, 2, "closed", time.Now().Add(time.Minute).Format(time.RFC3339Nano), "")
 		if err == nil && (len(ids) != 1 || ids[0] != healthy.ID) {
 			t.Errorf("expected only healthy sibling withdrawn, got %v", ids)
 		}
@@ -122,7 +125,7 @@ func checkLifecycleOpenIntent(t *testing.T, automatic bool) {
 				t.Fatalf("fixture did not retain automatic intent: %q, %v", retained, err)
 			}
 		}
-		ids, err := f.e.retireLifecycleQueued(ctx, tx, attemptProject, old.PullNumber, "open", now.Add(time.Minute).UTC().Format(time.RFC3339Nano))
+		ids, _, err := f.e.retireLifecycleQueued(ctx, tx, attemptProject, old.PullNumber, "open", now.Add(time.Minute).UTC().Format(time.RFC3339Nano), "")
 		if len(ids) != 0 {
 			t.Errorf("open observation withdrew intent: %v", ids)
 		}
@@ -165,7 +168,7 @@ func TestLifecycleRetirementUsesExactSubMillisecondBoundary(t *testing.T) {
 			var ids []string
 			if err := f.store.BackgroundWrite(t.Context(), func(ctx context.Context, tx *sql.Tx) error {
 				var err error
-				ids, err = f.e.retireLifecycleQueued(ctx, tx, attemptProject, 2, "merged", observed.Format(time.RFC3339Nano))
+				ids, _, err = f.e.retireLifecycleQueued(ctx, tx, attemptProject, 2, "merged", observed.Format(time.RFC3339Nano), "")
 				return err
 			}); err != nil {
 				t.Fatal(err)
@@ -230,5 +233,138 @@ func TestLifecycleRetirementSeparatesIdentityRefusalFromOperationalFailure(t *te
 				t.Fatalf("unreadable candidate was falsely withdrawn: %v", got)
 			}
 		})
+	}
+}
+
+func TestLifecycleRetirementAdvancesFullRefusedPage(t *testing.T) {
+	f := attemptProjectionFixture(t, true)
+	previous := int64(1)
+	if _, err := f.e.Configure(t.Context(), f.scope(t, attemptProject, f.admin, true), "retirement-single-target", Configuration{ExpectedRevision: &previous, CapabilityID: "test-capability", Mode: "independent", Queue: []int64{2}, Channels: []string{"cli", "hosted"}}); err != nil {
+		t.Fatal(err)
+	}
+	healthy := f.enqueue(t, attemptProject, "retire-healthy-tail", "cli", 2, 2)
+	ids := make([]string, lifecycleRetirePageSize+1)
+	ids[lifecycleRetirePageSize] = healthy.ID
+	clock := &lifecycleTestClock{now: time.Now().UTC()}
+	if err := f.store.BackgroundWrite(t.Context(), func(ctx context.Context, tx *sql.Tx) error {
+		// Current enqueue deduplicates. Exercise retained anomalous rows
+		// separately from the healthy request created by the real writer.
+		for i := range lifecycleRetirePageSize {
+			id := fmt.Sprintf("review_operation_%032x", i)
+			if id >= healthy.ID {
+				t.Fatal("synthetic refused prefix must sort before the healthy operation")
+			}
+			ids[i] = id
+			if _, err := tx.ExecContext(ctx, `INSERT INTO review_operations
+ (id,project_id,actor_id,worker_id,configuration_revision,pull_number,channel,head_sha,state,revision,reason,attempt_id,created_at,updated_at,capability_fingerprint,policy_revision)
+ SELECT ?,project_id,actor_id,worker_id,configuration_revision,pull_number,channel,?,state,revision,reason,attempt_id,created_at,updated_at,capability_fingerprint,policy_revision
+ FROM review_operations WHERE id=?`, id, []byte("fixture"), healthy.ID); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	options, err := lifecycleOptions([]LifecycleSyncOptions{{Now: clock.Now}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	schedule := newLifecycleSchedule(options)
+	pull := lifecyclePull(2)
+	pull.State, pull.Merged = "closed", true
+	pull.MergedAt = clock.Now().Add(-time.Minute).Format(time.RFC3339Nano)
+	reader := refreshTestReader{pull: func(context.Context, string, int64) (reviewprovider.Pull, error) { return pull, nil }}
+	claim := func() *lifecycleTarget {
+		t.Helper()
+		target, err := f.e.claimLifecycle(t.Context(), map[string]TargetReader{"test-capability": &reader}, schedule)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return target
+	}
+	observe := func(target *lifecycleTarget) {
+		t.Helper()
+		if target == nil || target.number != 2 {
+			t.Fatalf("expected scheduled PR, got %+v", target)
+		}
+		if err := f.e.observeLifecycle(t.Context(), *target, schedule); err != nil {
+			t.Fatal(err)
+		}
+	}
+	observe(claim())
+	key := lifecycleKey{attemptProject, 2}
+	due := schedule.due[key]
+	if due.retireAfter != ids[lifecycleRetirePageSize-1] || !due.next.Equal(clock.Now().Add(options.ClosedInterval)) {
+		t.Fatalf("refused page requires a new observation at closed cadence without a wake: %+v", due)
+	}
+	if got := cliWaitRead(t, f, healthy.ID); got.State != "queued" {
+		t.Fatalf("first bounded observation processed the tail early: %+v", got)
+	}
+	clock.Add(options.ClosedInterval - time.Nanosecond)
+	if claim() != nil {
+		t.Fatal("continued before the next ordinary observation became due")
+	}
+	clock.Add(time.Nanosecond)
+	observe(claim())
+	if got := cliWaitRead(t, f, healthy.ID); got.State != "cancelled" || got.Reason != "target_merged" {
+		t.Fatalf("next eligible observation did not withdraw the healthy tail: %+v", got)
+	}
+	if due = schedule.due[key]; due.retireAfter != "" || !due.next.Equal(clock.Now().Add(options.MergedInterval)) {
+		t.Fatalf("completed sweep did not restore normal cadence: %+v", due)
+	}
+	if n := attemptCount(t, f.store, "SELECT count(*) FROM review_operations WHERE state='queued' AND project_id=? AND pull_number=2", attemptProject); n != lifecycleRetirePageSize {
+		t.Fatalf("refused candidates were changed: %d still queued", n)
+	}
+}
+
+func TestLifecycleRetirementIsolatesRetainedIdentityTypesAndRecordingTimes(t *testing.T) {
+	f := supervisorFixture(t)
+	healthy := f.enqueue(t, attemptProject, "retirement-sound-clock", "cli", 2, 1)
+	malformed := "review_operation_000000000000000000000000000000aa"
+	regressed := "review_operation_000000000000000000000000000000bb"
+	created := time.Now().UTC().Add(-time.Second)
+	var ids []string
+	err := f.store.BackgroundWrite(t.Context(), func(ctx context.Context, tx *sql.Tx) error {
+		for _, row := range []struct {
+			id      any
+			updated string
+		}{
+			{nil, created.Format(time.RFC3339Nano)},
+			{[]byte("review_operation_ffffffffffffffffffffffffffffffff"), created.Format(time.RFC3339Nano)},
+			{malformed, "not a recording time"},
+			{regressed, created.Add(-time.Nanosecond).Format(time.RFC3339Nano)},
+		} {
+			if _, err := tx.ExecContext(ctx, `INSERT INTO review_operations
+ (id,project_id,actor_id,worker_id,configuration_revision,pull_number,channel,head_sha,state,revision,reason,attempt_id,created_at,updated_at,capability_fingerprint,policy_revision)
+ SELECT ?,project_id,actor_id,worker_id,configuration_revision,pull_number,channel,head_sha,state,revision,reason,attempt_id,?,?,capability_fingerprint,policy_revision
+ FROM review_operations WHERE id=?`, row.id, created.Format(time.RFC3339Nano), row.updated, healthy.ID); err != nil {
+				return err
+			}
+		}
+		if _, err := tx.ExecContext(ctx, "INSERT INTO review_operation_waits(operation_id,paused) VALUES(?,1)", malformed); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, "INSERT INTO metadata(key,value) VALUES('synthetic-close-publication','committed')"); err != nil {
+			return err
+		}
+		var err error
+		ids, _, err = f.e.retireLifecycleQueued(ctx, tx, attemptProject, 2, "closed", time.Now().UTC().Add(time.Minute).Format(time.RFC3339Nano), "")
+		return err
+	})
+	if err != nil || len(ids) != 1 || ids[0] != healthy.ID {
+		t.Fatalf("candidate-local corruption held verified publication or healthy retirement: %v %v", ids, err)
+	}
+	if count := attemptCount(t, f.store, "SELECT count(*) FROM metadata WHERE key='synthetic-close-publication'"); count != 1 {
+		t.Fatal("verified publication marker did not commit")
+	}
+	if count := attemptCount(t, f.store, "SELECT count(*) FROM review_operations WHERE state='queued' AND project_id=? AND pull_number=2", attemptProject); count != 4 {
+		t.Fatalf("a refused candidate was modified: %d remain", count)
+	}
+	if count := attemptCount(t, f.store, "SELECT count(*) FROM review_operation_waits WHERE operation_id=? AND paused=1", malformed); count != 1 {
+		t.Fatal("recording refusal modified the existing wait")
+	}
+	if count := attemptCount(t, f.store, "SELECT count(*) FROM review_operation_waits WHERE operation_id=?", regressed); count != 0 {
+		t.Fatal("recording refusal created a wait")
 	}
 }
