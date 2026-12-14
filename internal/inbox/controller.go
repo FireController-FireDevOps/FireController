@@ -65,9 +65,12 @@ var controllerNoticeSendEvidenceSelectSQL = `SELECT count(*),COALESCE(min(CASE
 
 var controllerNoticeSendEvidenceSQL = controllerNoticeSendEvidenceSelectSQL + ` LIMIT 2)`
 
-// A validated installed predecessor forward is an additional send, not a
-// second publication. The original revision-one send must still be unique.
-var controllerForwardedNoticeSendEvidenceSQL = controllerNoticeSendEvidenceSelectSQL + ` AND revision=1 LIMIT 2)`
+// An installed predecessor forward can be excluded from the original send
+// proof only inside the installed handling boundary. Any later send makes
+// the publication inconsistent, while the revision-one send stays unique.
+var controllerForwardedNoticeSendEvidenceSQL = controllerNoticeSendEvidenceSelectSQL + ` AND (
+        typeof(revision)<>'integer' OR revision<=1 OR
+        sequence>(SELECT CAST(value AS INTEGER) FROM metadata WHERE key=?5)) LIMIT 2)`
 
 // PublishControllerMessage is for trusted internal producers using the context
 // and transaction of their owning Store write callback, so live hints follow
@@ -157,15 +160,16 @@ func publishControllerMessage(ctx context.Context, tx *sql.Tx, scope core.Scope,
 		// The exact retry keeps the original actor and does not recreate history.
 		// Installed forwarding changes delivery, not the original send proof.
 		query := controllerNoticeSendEvidenceSQL
-		var expectedRecipient any = storedRecipient
+		args := []any{storedRecipient, conversation, scope.ProjectID, id}
 		if baseline != 0 {
-			query, expectedRecipient = controllerForwardedNoticeSendEvidenceSQL, nil
+			query = controllerForwardedNoticeSendEvidenceSQL
+			args[0] = nil
+			args = append(args, NativeWorkerHandlingCutoverKey)
 		}
 		var total int
 		var valid bool
 		var sendActor, sendPayload, sendAt sql.NullString
-		if err := tx.QueryRowContext(ctx, query,
-			expectedRecipient, conversation, scope.ProjectID, id).Scan(&total, &valid, &sendActor, &sendPayload, &sendAt); err != nil {
+		if err := tx.QueryRowContext(ctx, query, args...).Scan(&total, &valid, &sendActor, &sendPayload, &sendAt); err != nil {
 			return "", err
 		}
 		_, timeErr := time.Parse(time.RFC3339Nano, sendAt.String)
