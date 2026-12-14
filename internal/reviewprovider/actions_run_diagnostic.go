@@ -38,7 +38,7 @@ func (g *GitHub) ObserveActionsRunAttempt(ctx context.Context, repository string
 	if !validActionsRun(first, repository, first.HeadSHA, first.CheckSuiteID) || first.Repository.ID != repositoryID || first.ID != runID || first.RunAttempt != expectedAttempt {
 		return ActionsRunObservation{}, invalidResponse(false, http.StatusOK)
 	}
-	jobs, err := g.actionsJobsBounded(ctx, path+"/attempts/"+strconv.FormatInt(expectedAttempt, 10)+"/jobs", first.Repository.FullName, first, budget, 8, 800)
+	jobs, err := g.actionsJobsBounded(ctx, path+"/attempts/"+strconv.FormatInt(expectedAttempt, 10)+"/jobs", first.Repository.FullName, first, budget, 8, 800, true)
 	if err != nil {
 		return ActionsRunObservation{}, err
 	}

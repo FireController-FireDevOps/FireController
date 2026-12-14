@@ -265,10 +265,10 @@ func (g *GitHub) actionsRuns(ctx context.Context, path, repository, head string,
 }
 
 func (g *GitHub) actionsJobs(ctx context.Context, path, repository string, run githubActionsRun, budget *actionsBudget) ([]ActionsJob, error) {
-	return g.actionsJobsBounded(ctx, path, repository, run, budget, githubMaxPages, githubMaxItems)
+	return g.actionsJobsBounded(ctx, path, repository, run, budget, githubMaxPages, githubMaxItems, false)
 }
 
-func (g *GitHub) actionsJobsBounded(ctx context.Context, path, repository string, run githubActionsRun, budget *actionsBudget, maxPages, maxItems int) ([]ActionsJob, error) {
+func (g *GitHub) actionsJobsBounded(ctx context.Context, path, repository string, run githubActionsRun, budget *actionsBudget, maxPages, maxItems int, diagnostic bool) ([]ActionsJob, error) {
 	rows := make([]ActionsJob, 0)
 	seen, checks := map[int64]bool{}, map[int64]bool{}
 	total := int64(-1)
@@ -292,7 +292,7 @@ func (g *GitHub) actionsJobsBounded(ctx context.Context, path, repository string
 		}
 		total = envelope.TotalCount
 		for _, raw := range envelope.Jobs {
-			job, valid := normalizeActionsJob(raw, repository, run)
+			job, valid := normalizeActionsJob(raw, repository, run, diagnostic)
 			if !valid || seen[job.ID] || checks[job.CheckRunID] {
 				return nil, invalidResponse(false, http.StatusOK)
 			}
@@ -313,7 +313,7 @@ func (g *GitHub) actionsJobsBounded(ctx context.Context, path, repository string
 	return nil, invalidResponse(false, http.StatusOK)
 }
 
-func normalizeActionsJob(raw githubActionsJob, repository string, run githubActionsRun) (ActionsJob, bool) {
+func normalizeActionsJob(raw githubActionsJob, repository string, run githubActionsRun, diagnostic bool) (ActionsJob, bool) {
 	job := ActionsJob{ID: raw.ID, Name: raw.Name, HeadSHA: raw.HeadSHA, Status: raw.Status}
 	conclusion, valid := actionsState(raw.Status, raw.Conclusion)
 	if !valid || raw.ID <= 0 || raw.RunID != run.ID || raw.RunAttempt != nil && *raw.RunAttempt != run.RunAttempt || raw.HeadSHA != run.HeadSHA || !validPlainText(raw.Name, 255) || strings.TrimSpace(raw.Name) == "" {
@@ -340,7 +340,11 @@ func normalizeActionsJob(raw githubActionsJob, repository string, run githubActi
 	if raw.CompletedAt != nil {
 		var ok bool
 		job.CompletedAt, ok = actionsTime(*raw.CompletedAt)
-		if !ok || !validCIInterval(raw.Status, conclusion, job.StartedAt, job.CompletedAt) {
+		// The exact diagnostic reports the provider timestamps as observations,
+		// not an elapsed duration or a CI decision. Preserve the cancelled
+		// synthetic start accepted by that diagnostic's public client only.
+		diagnosticCancellation := diagnostic && raw.Status == "completed" && conclusion == "cancelled"
+		if !ok || !diagnosticCancellation && !validCIInterval(raw.Status, conclusion, job.StartedAt, job.CompletedAt) {
 			return ActionsJob{}, false
 		}
 	}
