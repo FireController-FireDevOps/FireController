@@ -573,13 +573,9 @@ func TestCollectionCaptureAndSnapshotReadUTF16Storage(t *testing.T) {
 				t.Fatal(err)
 			}
 			path := filepath.Join(f.dir, "firecontroller.sqlite")
-			db, err := sql.Open("sqlite", path)
-			if err != nil {
+			db := newCollectionEncodingDB(t, path, encoding)
+			if err := db.Close(); err != nil {
 				t.Fatal(err)
-			}
-			_, err = db.ExecContext(t.Context(), "PRAGMA encoding='"+encoding+"'; PRAGMA auto_vacuum=INCREMENTAL; CREATE TABLE fixture_encoding(x); DROP TABLE fixture_encoding")
-			if closeErr := db.Close(); err != nil || closeErr != nil {
-				t.Fatal(err, closeErr)
 			}
 			if err := os.Chmod(path, 0600); err != nil {
 				t.Fatal(err)
@@ -587,19 +583,10 @@ func TestCollectionCaptureAndSnapshotReadUTF16Storage(t *testing.T) {
 			f.open(t)
 			t.Cleanup(func() { _ = f.store.Close() })
 
-			// A dense ordinary source page: each item's text and the complete
-			// UTF-8 capture fit the writer and provider limits.
-			review := f.provider.reviews[0]
-			review.Body = strings.Repeat("ordinary review note. ", 2600)
-			f.provider.reviews = f.provider.reviews[:0]
-			for i := range 80 {
-				item := review
-				item.ID = int64(1000 + i)
-				if i == 0 {
-					item.Body += " Unicode: caf\u00e9 \u65e5\u672c\u8a9e."
-				}
-				f.provider.reviews = append(f.provider.reviews, item)
-			}
+			// Keep authentication, UTF-8 decoding and snapshot validation in the
+			// same end-to-end path, without tying that proof to instrumentation
+			// overhead for parsing a multi-megabyte page inside the read budget.
+			f.provider.reviews[0].Body = "Unicode: caf\u00e9 \u65e5\u672c\u8a9e."
 			project, worker := f.project(t, "selected/repository")
 			scope := f.scope(t, project, worker, f.admin)
 			e := f.engine(t)
@@ -607,17 +594,20 @@ func TestCollectionCaptureAndSnapshotReadUTF16Storage(t *testing.T) {
 			collectionAdvance(t, e)
 			collectionAdvance(t, e)
 			var id, body string
-			var storedBytes int
-			if err := f.store.DB().QueryRowContext(t.Context(), `SELECT id,body_json,octet_length(body_json) FROM history_collection_pages WHERE collection_id=? AND resource='reviews'`, receipt.ID).Scan(&id, &body, &storedBytes); err != nil {
+			if err := f.store.DB().QueryRowContext(t.Context(), `SELECT id,body_json FROM history_collection_pages WHERE collection_id=? AND resource='reviews'`, receipt.ID).Scan(&id, &body); err != nil {
 				t.Fatal(err)
-			}
-			if len(body) > maxCaptureBytes || storedBytes <= maxCaptureBytes {
-				t.Fatalf("fixture did not cross only the storage bound: UTF-8=%d stored=%d", len(body), storedBytes)
 			}
 			capture, err := e.Capture(t.Context(), scope, receipt.ID, id)
 			got, encodeErr := json.Marshal(capture)
 			if err != nil || encodeErr != nil || capture.Count != len(f.provider.reviews) || string(got) != body {
 				t.Fatalf("canonical UTF-8 capture did not round trip: count=%d errors=%v/%v", capture.Count, err, encodeErr)
+			}
+			otherProject, otherWorker := f.project(t, "other/repository")
+			otherScope := f.scope(t, otherProject, otherWorker, f.admin)
+			denied, err := e.Capture(t.Context(), otherScope, receipt.ID, id)
+			var failure *core.Error
+			if !errors.As(err, &failure) || failure.Code != "not_found" || denied.Count != 0 {
+				t.Fatalf("cross-project capture read was not refused: count=%d error=%v", denied.Count, err)
 			}
 			tx, err := f.store.DB().BeginTx(t.Context(), &sql.TxOptions{ReadOnly: true})
 			if err != nil {
@@ -626,6 +616,61 @@ func TestCollectionCaptureAndSnapshotReadUTF16Storage(t *testing.T) {
 			defer tx.Rollback()
 			if err := ValidateSnapshot(t.Context(), tx); err != nil {
 				t.Fatalf("valid UTF-16 snapshot: %v", err)
+			}
+		})
+	}
+}
+
+func newCollectionEncodingDB(t *testing.T, path, encoding string) *sql.DB {
+	t.Helper()
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(t.Context(), "PRAGMA encoding='"+encoding+"'; PRAGMA auto_vacuum=INCREMENTAL; CREATE TABLE fixture_encoding(x); DROP TABLE fixture_encoding"); err != nil {
+		_ = db.Close()
+		t.Fatal(err)
+	}
+	return db
+}
+
+func TestCollectionCaptureStorageProjectionExactByteBoundary(t *testing.T) {
+	for _, tc := range []struct {
+		encoding      string
+		bytesPerASCII int
+	}{
+		{"UTF-8", 1},
+		{"UTF-16le", 2},
+		{"UTF-16be", 2},
+	} {
+		t.Run(tc.encoding, func(t *testing.T) {
+			db := newCollectionEncodingDB(t, filepath.Join(t.TempDir(), "boundary.sqlite"), tc.encoding)
+			defer db.Close()
+			if _, err := db.ExecContext(t.Context(), "CREATE TABLE capture_fixture(body_json TEXT NOT NULL)"); err != nil {
+				t.Fatal(err)
+			}
+			for _, size := range []int{maxCaptureBytes, maxCaptureBytes + 1} {
+				body := `"` + strings.Repeat("a", size-2) + `"`
+				// Exercise the production SQL projection against real persisted
+				// TEXT, at the full limit in each encoding and one byte above
+				// the normalized limit. No large Go JSON parse is needed here.
+				if _, err := db.ExecContext(t.Context(), "INSERT INTO capture_fixture(body_json) VALUES(?)", body); err != nil {
+					t.Fatal(err)
+				}
+				var storedBytes int
+				var selected sql.NullString
+				if err := db.QueryRowContext(t.Context(), "SELECT octet_length(body_json),"+boundedCaptureBodySQL+" FROM capture_fixture ORDER BY rowid DESC LIMIT 1", maxCaptureBytes).Scan(&storedBytes, &selected); err != nil {
+					t.Fatal(err)
+				}
+				if storedBytes != size*tc.bytesPerASCII {
+					t.Fatalf("%s byte witness: got %d, want %d", tc.encoding, storedBytes, size*tc.bytesPerASCII)
+				}
+				if size == maxCaptureBytes && (!selected.Valid || selected.String != body) {
+					t.Fatalf("%s failed to return the exact permitted byte boundary", tc.encoding)
+				}
+				if size > maxCaptureBytes && selected.Valid {
+					t.Fatalf("%s returned content over the byte boundary", tc.encoding)
+				}
 			}
 		})
 	}
