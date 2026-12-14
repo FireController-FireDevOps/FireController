@@ -305,6 +305,12 @@ const forwardedInboxMessages = `WITH forwarded AS MATERIALIZED (
 const forwardedReceiptHeadroomViolationSQL = `r.acknowledged IS NOT 1 AND r.revision >
  9223372036854775807 - CASE WHEN r.seen IS 1 THEN 1 ELSE 2 END`
 
+// Controller publication has an original revision-one send even where older
+// worker audit events could omit the recipient. Subsequent events are checked
+// against the original leg by the stream's recipient and revision continuity.
+const missingOriginalControllerSendSQL = `m.origin_kind='controller' AND e.prior_revision IS NULL
+ AND (e.event_type<>'message.sent' OR e.revision<>1)`
+
 // Start with one events pass and probe the materialized forward keys. Reversing
 // this join can scan the project's entire event history once per forwarded message.
 // No persistent schema change is needed for this migration check.
@@ -315,7 +321,9 @@ const installedV7ForwardedDeliverySQL = forwardedInboxMessages + `, deliveries A
   lead(e.sequence) OVER stream AS next_sequence
  FROM events e CROSS JOIN forwarded f ON (e.project_id,e.resource_id)=(f.project_id,f.resource_id)
  WHERE e.event_type IN ('message.sent','message.seen','message.acknowledged')
- AND (e.sequence>?2 OR json_extract(e.payload_json,'$.recipient_worker_id') IS NOT NULL OR (e.event_type='message.sent' AND e.revision>1))
+ AND (e.sequence>?2 OR json_extract(e.payload_json,'$.recipient_worker_id') IS NOT NULL OR
+  (e.event_type='message.sent' AND (e.revision>1 OR EXISTS(SELECT 1 FROM inbox_messages original
+   WHERE (original.project_id,original.id)=(e.project_id,e.resource_id) AND original.origin_kind='controller'))))
  WINDOW stream AS (PARTITION BY e.project_id,e.resource_id ORDER BY e.sequence)
  ) SELECT EXISTS(SELECT 1 FROM deliveries e
  LEFT JOIN inbox_messages m ON (m.project_id,m.id)=(e.project_id,e.resource_id)
@@ -323,6 +331,7 @@ const installedV7ForwardedDeliverySQL = forwardedInboxMessages + `, deliveries A
  LEFT JOIN inbox_worker_creation wc ON wc.message_sequence=m.sequence
  WHERE m.id IS NULL OR r.message_id IS NULL OR typeof(e.revision)<>'integer' OR e.revision<1
  OR wc.sent_sequence IS 0
+ OR (` + missingOriginalControllerSendSQL + `)
  OR (e.prior_revision IS NOT NULL AND e.revision<>e.prior_revision+1)
  OR (e.prior_revision IS NULL AND e.event_type<>'message.sent' AND e.revision<2)
  OR json_type(e.payload_json,'$.recipient_worker_id') IS NOT 'text'
