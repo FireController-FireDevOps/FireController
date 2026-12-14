@@ -78,6 +78,8 @@ func TestReadActionsJobLogFollowsOneRedirectWithoutCredential(t *testing.T) {
 	var server *httptest.Server
 	server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
+		case "/repositories/20":
+			fmt.Fprint(w, `{"id":20,"full_name":"owner/repo","default_branch":"main"}`)
 		case "/repos/owner/repo/actions/jobs/77/logs":
 			if r.Header.Get("Authorization") != "Bearer synthetic-secret" {
 				t.Error("API read without credential")
@@ -119,6 +121,8 @@ func logStorage(t *testing.T, log string, slowHead bool) (*GitHub, func()) {
 	var server *httptest.Server
 	server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
+		case "/repositories/20":
+			fmt.Fprint(w, `{"id":20,"full_name":"owner/repo","default_branch":"main"}`)
 		case "/repos/owner/repo/actions/jobs/77/logs":
 			http.Redirect(w, r, server.URL+"/storage/job-logs.txt", http.StatusFound)
 		case "/storage/job-logs.txt":
@@ -243,7 +247,7 @@ func TestReadActionsJobLogLimitsAnUnrangedHeadAndKeepsFirstFailureMarks(t *testi
 	got, err := readJobLogExcerpt(t.Context(), mustURL(t, server.URL))
 	if err != nil || got.TotalLines != 92000 || got.ScannedBytes != int64(len(log)) ||
 		got.Failures != 4 || got.ResumeOffset != -1 ||
-		len(got.MoreMarks) != 1 || got.MoreMarks[0] != int64(strings.Index(log, failures[300])) {
+		len(got.Excerpts) != 4 || len(got.MoreMarks) != 0 || got.Excerpts[2][JobLogContextBefore].Offset != int64(strings.Index(log, failures[300])) {
 		t.Fatalf("lines=%d bytes=%d failures=%d resume=%d marks=%v err=%v", got.TotalLines, got.ScannedBytes, got.Failures, got.ResumeOffset, got.MoreMarks, err)
 	}
 }
@@ -285,7 +289,7 @@ func (jobLogPadding) Read(p []byte) (int, error) {
 func TestScanActionsJobLogKeepsFirstUnprocessedLineAtTheCap(t *testing.T) {
 	const prefix = "complete line\n"
 	log := io.MultiReader(strings.NewReader(prefix), io.LimitReader(jobLogPadding{}, jobLogStreamLimit))
-	got, end, err := scanJobLog(log, 0, -1, false, false)
+	got, end, err := scanJobLog(log, 0, -1, false, false, false)
 	if err != nil || !got.Truncated || got.TotalLines != 1 || end != int64(len(prefix)) || got.ScannedBytes != end {
 		t.Fatalf("truncated=%v lines=%d end=%d bytes=%d err=%v", got.Truncated, got.TotalLines, end, got.ScannedBytes, err)
 	}
@@ -382,4 +386,58 @@ func TestReadActionsJobLogRejectsResumeWithNoProgress(t *testing.T) {
 			t.Fatalf("err=%v", err)
 		}
 	})
+}
+
+func TestScanActionsJobLogProviderPageStopsAtKnownContinuation(t *testing.T) {
+	const rows = 4000
+	line := strings.Repeat("x", JobLogLineBytes) + "\n"
+	log := strings.Repeat(line, rows)
+	source := strings.NewReader(log)
+	out, end, err := scanJobLog(source, 0, 0, false, false, true)
+	if err != nil || out.NextOffset <= 0 || out.NextOffset != end || out.TotalLines >= rows || source.Len() < len(log)-2*(64<<10) {
+		t.Fatalf("next=%d end=%d lines=%d read=%d err=%v", out.NextOffset, end, out.TotalLines, len(log)-source.Len(), err)
+	}
+	full, err := ScanActionsJobLog(strings.NewReader(log), 0)
+	if err != nil || full.TotalLines != rows || full.TotalBytes != int64(len(log)) || full.NextOffset != out.NextOffset {
+		t.Fatalf("full bytes=%d lines=%d next=%d err=%v", full.TotalBytes, full.TotalLines, full.NextOffset, err)
+	}
+}
+
+func TestReadActionsJobLogFinalLineRequiresFullReportedRange(t *testing.T) {
+	for _, tc := range []struct {
+		name, delivered, want string
+		next                  int64
+	}{
+		{"short final range", "first\npar", "first", 6},
+		{"complete final range without newline", "first\nfinal", "final", -1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Range", "bytes 0-10/11")
+				w.WriteHeader(http.StatusPartialContent)
+				w.(http.Flusher).Flush()
+				fmt.Fprint(w, tc.delivered)
+			}))
+			defer server.Close()
+			got, err := readJobLogPage(t.Context(), mustURL(t, server.URL), 0)
+			if err != nil || len(got.Page) == 0 || got.Page[len(got.Page)-1].Text != tc.want || got.NextOffset != tc.next {
+				t.Fatalf("got=%+v err=%v", got, err)
+			}
+		})
+	}
+}
+
+func TestReadActionsJobLogRefusesStaleRepositoryName(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/repositories/20" {
+			t.Errorf("log lookup attempted despite stale retained selector: %s", r.URL.Path)
+			http.NotFound(w, r)
+			return
+		}
+		fmt.Fprint(w, `{"id":20,"full_name":"owner/renamed","default_branch":"main"}`)
+	}))
+	defer server.Close()
+	if _, err := testGitHub(server, "synthetic-secret").ReadActionsJobLog(t.Context(), "owner/repo", 20, 77, -1, -1); err == nil {
+		t.Fatal("accepted a selector that no longer names the retained numeric repository")
+	}
 }
