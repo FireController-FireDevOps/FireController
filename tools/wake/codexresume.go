@@ -47,7 +47,13 @@ func loadCodexThread(ctx context.Context, socket, thread string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	if st.Mode()&os.ModeSocket == 0 {
+	switch {
+	case st.Mode()&os.ModeSymlink != 0:
+		socket, err = resolveManagedCodexSocket(socket, st)
+		if err != nil {
+			return false, err
+		}
+	case st.Mode()&os.ModeSocket == 0:
 		return false, errors.New("Codex control path is not a local socket")
 	}
 	rpc, err := dialAppServer(ctx, socket)

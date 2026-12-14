@@ -6,11 +6,13 @@ import (
 	"bufio"
 	"context"
 	"crypto/sha1"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"net"
 	"net/http"
+	"os"
 	"path/filepath"
 	"reflect"
 	"testing"
@@ -27,7 +29,7 @@ func TestLocalResumeOnlyUsesSelectedExistingChat(t *testing.T) {
 		{"unloaded", []string{"initialize", "thread/loaded/list", "thread/resume", "thread/unsubscribe"}, true},
 	} {
 		t.Run(tc.target, func(t *testing.T) {
-			socket := filepath.Join(t.TempDir(), "s")
+			socket := filepath.Join(shortWakeSocketTempDir(t), "s")
 			ls, err := net.Listen("unix", socket)
 			if err != nil {
 				t.Fatal(err)
@@ -95,5 +97,76 @@ func TestLocalResumeOnlyUsesSelectedExistingChat(t *testing.T) {
 				t.Fatal(ctx.Err())
 			}
 		})
+	}
+}
+
+func shortWakeSocketTempDir(t *testing.T) string {
+	t.Helper()
+	// Use the short system path, not t.TempDir's test-name component or
+	// a potentially deep TMPDIR. MkdirTemp creates a private directory.
+	dir, err := os.MkdirTemp("/tmp", "fcw-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := os.RemoveAll(dir); err != nil {
+			t.Error(err)
+		}
+	})
+	return dir
+}
+
+func TestVerifiedManagedCodexSocketUsesExactPrivateEndpoint(t *testing.T) {
+	base, err := filepath.EvalSymlinks(shortWakeSocketTempDir(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	aliasDir := filepath.Join(base, "app-server-control")
+	privateDir := filepath.Join(base, "p")
+	for _, dir := range []string{aliasDir, privateDir} {
+		if err := os.Mkdir(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	alias := filepath.Join(aliasDir, "app-server-control.sock")
+	physical := filepath.Join(privateDir, fmt.Sprintf("%x", sha256.Sum256([]byte(alias))))
+	listener, err := net.Listen("unix", physical)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	if err := os.Chmod(physical, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(physical, alias); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Lstat(alias)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := verifyManagedCodexSocket(alias, info, privateDir)
+	if err != nil || got != physical {
+		t.Fatalf("managed endpoint: %q, %v", got, err)
+	}
+	if err := os.Chmod(privateDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := verifyManagedCodexSocket(alias, info, privateDir); err == nil {
+		t.Fatal("non-private daemon directory accepted")
+	}
+	if err := os.Chmod(privateDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	unrelated := filepath.Join(aliasDir, "unrelated.sock")
+	if err := os.Symlink(physical, unrelated); err != nil {
+		t.Fatal(err)
+	}
+	info, err = os.Lstat(unrelated)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := verifyManagedCodexSocket(unrelated, info, privateDir); err == nil {
+		t.Fatal("unrelated alias accepted")
 	}
 }
