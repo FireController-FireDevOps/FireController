@@ -206,6 +206,50 @@ func TestInstalledV7ForwardedMessageCanBeSeenAndAcknowledged(t *testing.T) {
 	}
 }
 
+// A predecessor's recipient-less audit send is not replayed. Its retained
+// revision-two handling and revision-three forward still establish delivery.
+func TestInstalledV7ForwardedMessageWithLegacyAuditAndNativeHandling(t *testing.T) {
+	f := setup(t)
+	ctx := t.Context()
+	if err := jobs.EnsureSchema(ctx, f.store); err != nil {
+		t.Fatal(err)
+	}
+	id := f.send(f.a, f.clientA, f.sender, f.recipient, "Predecessor seen before retirement", "", "").ID
+	path := f.path(f.a, "messages/"+id)
+	decode(t, f.request(http.MethodPost, path+"/seen", f.clientA, f.recipient, "v7-seen-before-forward", map[string]any{}), http.StatusOK, nil)
+	tx, err := f.store.DB().BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, `DELETE FROM inbox_worker_creation WHERE message_sequence=(SELECT sequence FROM inbox_messages WHERE project_id=?1 AND id=?2);
+	 INSERT INTO events(project_id,event_type,resource_id,revision,actor_id,payload_json,created_at)
+	 SELECT project_id,event_type,resource_id,3,actor_id,json_set(payload_json,'$.recipient_worker_id',?3,
+	  '$.forwarded_from_worker_id',?4,'$.forwarded_by_worker_id',?3,'$.previously_seen',json('true')),created_at
+	 FROM events WHERE project_id=?1 AND resource_id=?2 AND event_type='message.sent';
+	 UPDATE events SET payload_json=json_remove(payload_json,'$.recipient_worker_id')
+	 WHERE project_id=?1 AND resource_id=?2 AND event_type='message.sent' AND revision=1;
+	 UPDATE inbox_messages SET recipient_worker_id=?3 WHERE project_id=?1 AND id=?2;
+	 UPDATE inbox_recipient_state SET worker_id=?3,revision=3,seen=0 WHERE project_id=?1 AND message_id=?2`,
+		f.a, id, f.sender, f.recipient); err != nil {
+		t.Fatal(err)
+	}
+	var through int64
+	if err := tx.QueryRowContext(ctx, `SELECT seq FROM sqlite_sequence WHERE name='events'`).Scan(&through); err != nil {
+		t.Fatal(err)
+	}
+	if err := inbox.RecordInstalledV7AssignmentGaps(ctx, tx, through); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	freezeRetainedInboxBoundaries(t, f)
+	if err := inbox.ValidateSnapshot(ctx, f.store.DB()); err != nil {
+		t.Fatal("valid historical audit, handling, and forward:", err)
+	}
+}
+
 func TestInboxSnapshotRequiresConversationOnReplayableWorkerEvents(t *testing.T) {
 	for _, kind := range []string{"sent", "seen", "acknowledged"} {
 		t.Run(kind, func(t *testing.T) {
