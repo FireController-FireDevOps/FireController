@@ -532,8 +532,8 @@ func (c *Client) requestWithCapabilities(ctx context.Context, method string, seg
 		ownedClient.Timeout = total
 		// The request/client deadline still bounds the whole call. Keep the
 		// verified transport and its idle connections unless the header
-		// policy itself would stop the wait earlier.
-		if wait != nil && timeout > requestTimeout && c.transport != nil && c.transport.ResponseHeaderTimeout > 0 && timeout > c.transport.ResponseHeaderTimeout {
+		// policy itself would stop an explicitly longer request earlier.
+		if timeout > requestTimeout && c.transport != nil && c.transport.ResponseHeaderTimeout > 0 && timeout > c.transport.ResponseHeaderTimeout {
 			ownedTransport := c.transport.Clone()
 			ownedTransport.ResponseHeaderTimeout = timeout
 			defer ownedTransport.CloseIdleConnections()

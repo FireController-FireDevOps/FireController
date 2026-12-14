@@ -267,3 +267,21 @@ func TestActionsDiagnosticProjectionByteBoundAndStableOrdering(t *testing.T) {
 		}
 	}
 }
+
+func TestActionsDiagnosticAgeUsesReportedObservationInstant(t *testing.T) {
+	facts := diagnosticFacts("owner/repo", 801, 3)
+	request := &actionsDiagnosticRequest{started: facts.ObservedAt.Add(-2 * time.Second), binding: actionsDiagnosticBinding{project: attemptProject, repository: "owner/repo", repositoryID: 801}, age: 1, limit: 1}
+	// The first two runs cross the one-hour boundary during the scan;
+	// their upstream flags therefore still reflect the younger start.
+	facts.Runs[0].UpdatedAt, facts.Runs[0].Aged = facts.ObservedAt.Add(-time.Hour-time.Second), false
+	facts.Runs[1].UpdatedAt, facts.Runs[1].Aged = facts.ObservedAt.Add(-time.Hour), false
+	facts.Runs[2].UpdatedAt, facts.Runs[2].Aged = facts.ObservedAt.Add(-time.Hour+time.Nanosecond), false
+	got, err := projectActionsDiagnostic(request, facts)
+	if err != nil || got.ObservedAt != facts.ObservedAt.Format(time.RFC3339Nano) || got.Scanned != 3 || got.Aged != 2 || got.Omitted != 1 || len(got.Runs) != 1 || got.Runs[0].ID != facts.Runs[0].ID {
+		t.Fatalf("rows and counts must use the observation cutoff: %+v %v", got, err)
+	}
+	facts.Runs[2].Aged = true
+	if got, err := projectActionsDiagnostic(request, facts); err == nil || !reflect.DeepEqual(got, ActionsDiagnostic{}) {
+		t.Fatalf("an impossible early-positive flag must still be rejected: %+v %v", got, err)
+	}
+}

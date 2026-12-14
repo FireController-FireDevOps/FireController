@@ -313,10 +313,13 @@ func projectActionsDiagnostic(request *actionsDiagnosticRequest, facts reviewpro
 		}
 		seen[run.ID] = true
 		numbers[[2]int64{run.WorkflowID, run.RunNumber}] = true
-		if run.Aged && facts.ObservedAt.Sub(run.UpdatedAt) < time.Duration(request.age)*time.Hour {
+		// The provider flag is assessed at scan start. A run may cross the
+		// threshold during the scan; count it at our reported observation.
+		aged := facts.ObservedAt.Sub(run.UpdatedAt) >= time.Duration(request.age)*time.Hour
+		if run.Aged && !aged {
 			return ActionsDiagnostic{}, actionsDiagnosticUnavailable()
 		}
-		if run.Aged {
+		if aged {
 			out.Aged++
 			out.Runs = append(out.Runs, ActionsDiagnosticRun{run.ID, run.CheckSuiteID, run.WorkflowID, run.RunNumber, run.RunAttempt, run.HeadSHA, run.Event, run.Status, run.CreatedAt.UTC().Format(time.RFC3339Nano), run.UpdatedAt.UTC().Format(time.RFC3339Nano)})
 		}
