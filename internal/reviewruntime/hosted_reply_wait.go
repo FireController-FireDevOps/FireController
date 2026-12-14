@@ -43,9 +43,12 @@ func (d *HostedDriver) checkReplyWaits(ctx context.Context) {
 		}
 		seen, err := d.observeReply(ctx, check)
 		if err != nil {
-			// GitHub may still be degraded. Count this as a check without a
-			// reply so the wait keeps its backoff instead of retrying each minute.
-			seen = reviewexec.HostedReplyObservation{CurrentHeadSHA: check.HeadSHA, Open: true}
+			if ctx.Err() != nil {
+				return
+			}
+			// Keep the normal bounded backoff, but a failed source read is
+			// not a successful observation of silence.
+			seen = reviewexec.HostedReplyObservation{SourceReadFailed: true}
 		}
 		if _, err := d.engine.RecordHostedReplyCheck(ctx, check, seen); err != nil && ctx.Err() == nil {
 			slog.Warn("hosted reply wait update failed", "operation_id", check.OperationID, "error", err)

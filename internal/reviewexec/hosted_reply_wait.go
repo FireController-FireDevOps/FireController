@@ -267,6 +267,8 @@ func endHostedReplyWait(ctx context.Context, tx *sql.Tx, operationID, state, out
 
 // HostedReplyObservation is what one recheck saw on GitHub.
 type HostedReplyObservation struct {
+	// SourceReadFailed is not evidence of silence, head movement or closure.
+	SourceReadFailed bool
 	// CurrentHeadSHA is the pull request's head at the time of the check.
 	CurrentHeadSHA string
 	// Open reports whether the pull request is still open.
@@ -299,15 +301,19 @@ func (e *Engine) RecordHostedReplyCheck(ctx context.Context, check HostedReplyCh
 			return nil
 		}
 		switch {
-		case !seen.Open:
+		case !seen.SourceReadFailed && !seen.Open:
 			result.State, result.Outcome = "superseded", "target_closed"
 			return endHostedReplyWait(ctx, tx, check.OperationID, result.State, result.Outcome, "", now)
-		case seen.CurrentHeadSHA != check.HeadSHA:
+		case !seen.SourceReadFailed && seen.CurrentHeadSHA != check.HeadSHA:
 			result.State, result.Outcome = "superseded", "head_changed"
 			return endHostedReplyWait(ctx, tx, check.OperationID, result.State, result.Outcome, "", now)
-		case !seen.Replied:
+		case seen.SourceReadFailed || !seen.Replied:
 			end := replyWaitTime(deadline)
 			if !now.Before(end) {
+				if seen.SourceReadFailed {
+					result.State, result.Outcome = "expired", "source_read_failed"
+					return endHostedReplyWait(ctx, tx, check.OperationID, result.State, result.Outcome, "", now)
+				}
 				result.State, result.Outcome = "expired", "no_reply"
 				if err := endHostedReplyWait(ctx, tx, check.OperationID, result.State, result.Outcome, "", now); err != nil {
 					return err
