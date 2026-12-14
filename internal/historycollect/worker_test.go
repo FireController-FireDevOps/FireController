@@ -515,11 +515,16 @@ func TestCollectionWorkerRunCancelJoinRestartNewPass(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx2, cancel2 := context.WithCancel(t.Context())
-	defer cancel2()
 	done2, err := restarted.Run(ctx2)
 	if err != nil {
+		cancel2()
 		t.Fatal(err)
 	}
+	joinRestarted := sync.OnceFunc(func() {
+		cancel2()
+		collectionJoin(t, done2)
+	})
+	t.Cleanup(joinRestarted)
 	deadline := time.After(2 * time.Second)
 	for {
 		o := collectionWorkerRead(t, restarted, scope, r.ID)
@@ -531,14 +536,11 @@ func TestCollectionWorkerRunCancelJoinRestartNewPass(t *testing.T) {
 		}
 		select {
 		case <-deadline:
-			cancel2()
-			collectionJoin(t, done2)
 			t.Fatal("restart did not complete")
 		case <-time.After(time.Millisecond):
 		}
 	}
-	cancel2()
-	collectionJoin(t, done2)
+	joinRestarted()
 	after := collectionPageBodies(t, f.store, r.ID)
 	if !reflect.DeepEqual(after[:len(original)], original) {
 		t.Fatal("restart rewrote earlier committed pages")

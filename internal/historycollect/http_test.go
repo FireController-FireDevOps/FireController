@@ -137,6 +137,20 @@ func TestCollectionHTTPCapacityFallbackReturnsOriginalReceipt(t *testing.T) {
 	}
 }
 
+type collectionTerminalWitnessWriter struct {
+	http.ResponseWriter
+	onTerminal func()
+}
+
+func (w *collectionTerminalWitnessWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
+
+func (w *collectionTerminalWitnessWriter) WriteHeader(status int) {
+	if status == http.StatusOK {
+		w.onTerminal()
+	}
+	w.ResponseWriter.WriteHeader(status)
+}
+
 func TestCollectionHTTPTerminalWaitSeesCommittedPage(t *testing.T) {
 	h := newCollectionHTTPFixture(t)
 	ctx, cancel := context.WithCancel(t.Context())
@@ -159,11 +173,27 @@ func TestCollectionHTTPTerminalWaitSeesCommittedPage(t *testing.T) {
 		err       error
 	}
 	observed := make(chan observation, 1)
+	atWrite := make(chan observation, 1)
+	witnessed := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		h.f.handler.ServeHTTP(&collectionTerminalWitnessWriter{ResponseWriter: w, onTerminal: func() {
+			var got observation
+			// Read the receipt binding and terminal row in one SQLite snapshot,
+			// before forwarding the response header to the actual server.
+			got.err = h.f.store.DB().QueryRowContext(r.Context(), `SELECT c.id,c.state,c.revision,c.page_count
+			 FROM receipts r JOIN history_collections c ON c.id=json_extract(r.response_json, '$.id')
+			 WHERE r.operation='history.collect' AND r.key='terminal-commit' AND c.project_id=?`, h.project).
+				Scan(&got.operation.ID, &got.operation.State, &got.operation.Revision, &got.operation.PageCount)
+			atWrite <- got
+		}}, r)
+	}))
+	defer func() { cancel(); witnessed.Close() }()
 	request := h.request(t, "POST", h.path(), "terminal-commit", `{"pull_numbers":[12]}`, "wait=30").WithContext(ctx)
+	request.URL.Host = witnessed.Listener.Addr().String()
 	go func() {
 		var got observation
 		defer func() { observed <- got }()
-		response, err := (&http.Client{Timeout: 8 * time.Second}).Do(request)
+		// Cover the setup and all stage limits (5s + 3s + 3s).
+		response, err := (&http.Client{Timeout: 20 * time.Second}).Do(request)
 		if err != nil {
 			got.err = err
 			return
@@ -230,9 +260,15 @@ func TestCollectionHTTPTerminalWaitSeesCommittedPage(t *testing.T) {
 			got.operation.PageCount != before.PageCount+1 {
 			t.Fatalf("POST did not return the committed terminal observation: %+v", got)
 		}
-		stored := collectionStoreRead(t, h.e, scope, receipt.ID)
-		if stored.State != got.operation.State || stored.Revision != got.operation.Revision || stored.PageCount != got.operation.PageCount {
-			t.Fatalf("terminal response did not match durable state: stored=%+v got=%+v", stored, got)
+		select {
+		case durable := <-atWrite:
+			if durable.err != nil || durable.operation.ID != got.operation.ID ||
+				durable.operation.State != got.operation.State || durable.operation.Revision != got.operation.Revision ||
+				durable.operation.PageCount != got.operation.PageCount {
+				t.Fatalf("terminal response did not match durable state at the server write: durable=%+v got=%+v", durable, got)
+			}
+		default:
+			t.Fatal("terminal response was not witnessed at the server write")
 		}
 	case <-time.After(3 * time.Second):
 		t.Fatal("POST did not return after terminal commit")
