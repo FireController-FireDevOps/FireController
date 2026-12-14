@@ -302,8 +302,17 @@ func TestProviderTerminalNoticeRepairsDisplayCloseAndReplays(t *testing.T) {
 	if got := noticeCount(t, f); got != 0 {
 		t.Fatalf("display-only or missing proof delivered %d notices", got)
 	}
-	if got := publish("2026-12-01T00:12:00Z"); got.ID != "" {
-		t.Fatal("notice for already displayed closure added a snapshot", got)
+	const closeAt = "2026-12-01T00:12:00Z"
+	if got := publish(closeAt); got.ID == "" {
+		t.Fatal("verified close did not persist newly observed close time", got)
+	}
+	var retainedClose string
+	if err := f.store.DB().QueryRow(`SELECT json_extract(metadata_json,'$.closed_at') FROM review_pull_versions
+ WHERE project_id=? AND number=1 ORDER BY version_revision DESC LIMIT 1`, f.project).Scan(&retainedClose); err != nil || retainedClose != closeAt {
+		t.Fatal("verified close time was not retained", retainedClose, err)
+	}
+	if got := publish("2026-12-01T12:12:00+12:00"); got.ID != "" {
+		t.Fatal("equivalent close time alone added another snapshot", got)
 	}
 	if got := noticeCount(t, f); got != 1 {
 		t.Fatalf("verified close delivered %d notices, want 1", got)
