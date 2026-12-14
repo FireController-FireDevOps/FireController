@@ -435,7 +435,7 @@ func TestWatchedBranchConfirmsGreenAttemptEvenWithoutHeadMovement(t *testing.T) 
 	if _, err := f.store.DB().Exec(`INSERT INTO project_watched_branches VALUES(?, '["develop"]',1,'test','2026-01-01T00:00:00Z')`, f.home); err != nil {
 		t.Fatal(err)
 	}
-	p := &movingGreenAttemptFixture{branchFixture: branchFixture{head: strings.Repeat("a", 40), red: true}, moveOnRead: 3}
+	p := &movingGreenAttemptFixture{branchFixture: branchFixture{head: strings.Repeat("a", 40), red: true}, moveOnRead: 4}
 	m := instancehealth.New(f.store, instancehealth.Config{
 		BranchCI: func(context.Context, string) instancehealth.BranchCIReader { return p },
 	})
@@ -454,12 +454,12 @@ func TestWatchedBranchConfirmsGreenAttemptEvenWithoutHeadMovement(t *testing.T) 
 		}
 		t.Fatalf("no branch issue in state %s", state)
 	}
-	check(1, "open") // Verified red needs no extra attempt inventory.
+	check(2, "open") // Red also rechecks the live attempt.
 	p.red = false
 	p.workflowConclusion = "success"
-	check(3, "open")                     // Attempt 2 queues on the same SHA during confirmation.
+	check(4, "open")                     // Attempt 2 queues on the same SHA during confirmation.
 	p.rerunCompleted, p.red = true, true // Indexed attempt 1 check is still stale.
-	check(5, "resolved")                 // Only the exact passing attempt 2 jobs can clear it.
+	check(6, "resolved")                 // Only the exact passing attempt 2 jobs can clear it.
 	if p.rerunJobReads != 1 {
 		t.Fatalf("exact completed rerun job reads=%d, want 1", p.rerunJobReads)
 	}
@@ -750,7 +750,7 @@ func TestWatchedBranchConfirmsHeadAfterPassingEvidence(t *testing.T) {
 	}
 	p := &movingGreenAttemptFixture{
 		branchFixture:  branchFixture{head: strings.Repeat("a", 40), red: true},
-		moveHeadOnRead: 3,
+		moveHeadOnRead: 4,
 	}
 	m := instancehealth.New(f.store, instancehealth.Config{BranchCI: func(context.Context, string) instancehealth.BranchCIReader { return p }})
 	check := func(want string) {

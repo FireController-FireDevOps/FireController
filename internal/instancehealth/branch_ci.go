@@ -95,6 +95,41 @@ func confirmGreenBranchAttempts(ctx context.Context, reader BranchCIReader, repo
 	return bound && maps.EqualFunc(selectedBranchAttempts(used), selectedBranchAttempts(current), sameBranchAttempt)
 }
 
+// Confirm red Actions evidence independently per selected workflow. A queued
+// rerun invalidates that workflow's older checks, not a stable companion failure.
+func confirmRedBranchAttempts(ctx context.Context, reader BranchCIReader, repository string, repositoryID int64, head, branch string, used map[int64]reviewprovider.ActionsHeadRun, inv reviewprovider.CIResultInventory, qualified map[int64]reviewprovider.ActionsHeadRun) (reviewprovider.CIResultInventory, map[int64]reviewprovider.ActionsHeadRun, bool) {
+	if len(used) == 0 {
+		return inv, qualified, false
+	}
+	runs, err := reader.ActionsRunsForHead(ctx, repository, repositoryID, head)
+	var current map[branchAttemptKey]reviewprovider.ActionsHeadRun
+	if err == nil && runs.RepositoryID == repositoryID && strings.EqualFold(runs.Repository, repository) && runs.HeadSHA == head {
+		if _, bound, ok := ownChecks(reviewprovider.CIResultInventory{}, runs, branch); ok {
+			current = selectedBranchAttempts(bound)
+		}
+	}
+	previous := selectedBranchAttempts(used)
+	changed := false
+	for suite, run := range used {
+		key := branchAttemptKey{workflow: run.WorkflowID}
+		if key.workflow <= 0 {
+			key.fallbackSuite = suite
+		}
+		confirmed, ok := current[key]
+		if !ok || !sameBranchAttempt(previous[key], confirmed) {
+			delete(qualified, suite)
+			changed = true
+		}
+	}
+	if changed {
+		inv.Checks = slices.DeleteFunc(inv.Checks, func(c reviewprovider.CICheckRun) bool {
+			_, retained := qualified[c.SuiteID]
+			return !retained
+		})
+	}
+	return inv, qualified, changed
+}
+
 // External commit statuses can move independently of Actions attempts and
 // the branch SHA. Reconfirm even an empty status set: a new context may
 // have appeared while the branch and its Actions runs stayed unchanged.
@@ -649,6 +684,7 @@ func (m *Monitor) branchCI(ctx context.Context) (finding, error) {
 			continue
 		}
 		attemptCtx, cancelAttempts := branchAttemptContext(ctx)
+		observedWorkflows := maps.Clone(workflows)
 		inv, complete := qualifyBranchReruns(attemptCtx, reader, inv, workflows)
 		cancelAttempts()
 		v := verdictOf(inv, workflows)
@@ -658,7 +694,17 @@ func (m *Monitor) branchCI(ctx context.Context) (finding, error) {
 			continue
 		}
 		// Confirm after rechecking head and repository: a rerun may have queued during either read.
-		if len(v.failed) == 0 && !v.pending && v.passed {
+		if len(v.failed) > 0 && len(observedWorkflows) > 0 {
+			confirmed, confirmedWorkflows, changed := confirmRedBranchAttempts(ctx, reader, w.Repository, w.RepositoryID, head, branch, observedWorkflows, inv, workflows)
+			if changed {
+				v = verdictOf(confirmed, confirmedWorkflows)
+				v.pending = true
+			}
+			if latest, err := reader.BranchHead(ctx, w.Repository, branch); err != nil || latest != head {
+				f.keep[branchHealthSubject(subject)] = true
+				continue
+			}
+		} else if len(v.failed) == 0 && !v.pending && v.passed {
 			if !confirmGreenBranchStatuses(ctx, reader, w.Repository, head, inv.Statuses) ||
 				!confirmGreenBranchAttempts(ctx, reader, w.Repository, w.RepositoryID, head, branch, workflows) {
 				v.pending = true
