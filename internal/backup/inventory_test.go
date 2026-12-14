@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http/httptest"
 	"os"
@@ -2057,6 +2058,28 @@ func TestInstalledV7DestinationValidatesRetainedReviewProjections(t *testing.T) 
 				backupCode(t, err, "backup_invalid")
 			} else if err != nil {
 				t.Fatal("canonical retained data rejected", err)
+			}
+		})
+	}
+}
+
+func TestSnapshotRecoveryHeadroomPreservesReadFailure(t *testing.T) {
+	f := newRestoreFixture(t)
+	ctx := t.Context()
+	if _, err := f.store.DB().ExecContext(ctx, recoveryHistoryDDL+"; INSERT INTO metadata(key,value) VALUES ('schema:recovery_history','1')"); err != nil {
+		t.Fatal(err)
+	}
+	if err := validateSnapshotRecoveryHeadroom(ctx, f.store.DB()); err != nil {
+		t.Fatalf("ordinary synthetic recovery history rejected: %v", err)
+	}
+	expired, stop := context.WithDeadline(ctx, time.Now().Add(-time.Second))
+	defer stop()
+	for _, query := range []string{"max(sequence)", "count(*) FROM restore_history"} {
+		t.Run(query, func(t *testing.T) {
+			err := validateSnapshotRecoveryHeadroom(ctx, interruptInstalledRecoveryRead{f.store.DB(), expired, query})
+			backupCode(t, err, "backup_unavailable")
+			if !errors.Is(err, context.DeadlineExceeded) || ctx.Err() != nil {
+				t.Fatalf("operational read cause lost: %v", err)
 			}
 		})
 	}

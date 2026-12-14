@@ -1988,6 +1988,21 @@ func validateArchivedSnapshot(ctx context.Context, dataDir string, m Manifest, a
 	return validateSnapshotContentMode(ctx, dataDir, m, allowInactive, true)
 }
 
+func validateSnapshotRecoveryHeadroom(ctx context.Context, db sqlReader) error {
+	status, err := readRecoveryStatus(ctx, db)
+	if err != nil {
+		return err
+	}
+	var count int
+	if err := db.QueryRowContext(ctx, `SELECT count(*) FROM restore_history`).Scan(&count); err != nil {
+		return classifySchemaInventoryRead(ctx, err)
+	}
+	if status.State == "coordination_active" && count >= maxRecoveryGenerations {
+		return invalid()
+	}
+	return nil
+}
+
 func validateSnapshotContentMode(ctx context.Context, dataDir string, m Manifest, allowInactive, historicalOffline bool) (resultErr error) {
 	diagnostics := beginValidationDiagnostics(ctx)
 	defer func() { diagnostics.finish(resultErr) }()
@@ -2010,10 +2025,8 @@ func validateSnapshotContentMode(ctx context.Context, dataDir string, m Manifest
 	// Published source bundles must leave room to archive their active source.
 	// Live preflight/status/startup keep accepting a valid bounded history.
 	if !allowInactive && versions["recovery_history"] != 0 {
-		status, err := readRecoveryStatus(ctx, tx)
-		var count int
-		if err != nil || tx.QueryRowContext(ctx, `SELECT count(*) FROM restore_history`).Scan(&count) != nil || status.State == "coordination_active" && count >= maxRecoveryGenerations {
-			return invalid()
+		if err := validateSnapshotRecoveryHeadroom(ctx, tx); err != nil {
+			return err
 		}
 	}
 	if err := validateAdministrationContent(ctx, tx, versions); err != nil {
