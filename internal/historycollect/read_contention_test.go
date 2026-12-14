@@ -227,3 +227,85 @@ func TestCollectionTerminalReadFinishingAfterObservationUsesFreshRead(t *testing
 	}
 	collectionWaitCount(t, e, 0)
 }
+
+// observerDeadlineContext lets the ordinary retry helper observe a deadline
+// deterministically after the local read has returned.
+type observerDeadlineContext struct {
+	context.Context
+}
+
+func (c observerDeadlineContext) Err() error {
+	if c.Context.Err() != nil {
+		return context.DeadlineExceeded
+	}
+	return nil
+}
+
+func TestCollectionWaitPreservesInBudgetTerminalAfterObserverDeadline(t *testing.T) {
+	for _, tc := range []struct {
+		name                                   string
+		late, callerCanceled, lifetimeCanceled bool
+	}{
+		{name: "in_budget"},
+		{name: "late", late: true},
+		{name: "caller_canceled", callerCanceled: true},
+		{name: "lifetime_canceled", lifetimeCanceled: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newCollectionStoreFixture(t)
+			project, worker := f.project(t, "selected/repository")
+			scope := f.scope(t, project, worker, f.admin)
+			e := f.engine(t)
+			receipt := f.enqueue(t, scope, "observer-terminal", Selection{[]int64{47}})
+			if _, err := e.Change(t.Context(), scope, receipt.ID, "observer-cancel-terminal", "cancel", receipt.Revision); err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancelCaller := context.WithCancel(t.Context())
+			defer cancelCaller()
+			lifetime, cancelLifetime := context.WithCancel(t.Context())
+			defer cancelLifetime()
+			e.waitLifetime = lifetime
+			var expire context.CancelFunc
+			now := time.Now()
+			const duration = time.Minute
+			clock := waitObservationClock{now: func() time.Time { return now }, withDeadline: func(parent context.Context, _ time.Time) (context.Context, context.CancelFunc) {
+				c, cancel := context.WithCancel(parent)
+				expire = cancel
+				return observerDeadlineContext{c}, cancel
+			}}
+			reads := 0
+			got, expired, err := e.waitWithReadAdmission(ctx, scope, receipt.ID, duration, func(c context.Context, deadline time.Time, read func(context.Context) error) error {
+				return core.RetryReadAdmission(c, deadline, func(readCtx context.Context) error {
+					reads++
+					if tc.late && !deadline.IsZero() {
+						now = deadline
+					}
+					err := read(readCtx)
+					if !deadline.IsZero() && err == nil {
+						expire()
+						if tc.callerCanceled {
+							cancelCaller()
+						}
+						if tc.lifetimeCanceled {
+							cancelLifetime()
+						}
+					}
+					return err
+				})
+			}, clock)
+			if tc.callerCanceled || tc.lifetimeCanceled {
+				if err == nil || expired || got.ID != "" || reads != 1 {
+					t.Fatalf("terminal result escaped cancellation: %+v expired=%t reads=%d err=%v", got, expired, reads, err)
+				}
+				return
+			}
+			wantReads := 1
+			if tc.late {
+				wantReads = 2
+			}
+			if err != nil || expired != tc.late || reads != wantReads || got.State != "canceled" || got.ID != receipt.ID {
+				t.Fatalf("terminal result handling: %+v expired=%t reads=%d err=%v", got, expired, reads, err)
+			}
+		})
+	}
+}
