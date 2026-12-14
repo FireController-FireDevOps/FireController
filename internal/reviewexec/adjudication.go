@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/benhook1013/FireController/internal/core"
+	"github.com/benhook1013/FireController/internal/reviews"
 )
 
 type FindingDecisionRequest struct {
@@ -38,15 +39,16 @@ type FindingCounts struct {
 }
 
 type FindingDecision struct {
-	Finding     int64  `json:"finding"`
-	Disposition string `json:"disposition"`
-	Reason      string `json:"reason"`
-	ActorID     string `json:"actor_id"`
-	DecidedAt   string `json:"decided_at"`
-	FixSHA      string `json:"fix_sha"`
-	ProofNote   string `json:"proof_note"`
-	FixedAt     string `json:"fixed_at"`
-	RouteID     string `json:"route_id,omitempty"`
+	OperationalProof *reviews.OperationalProof `json:"operational_proof,omitempty"`
+	Finding          int64                     `json:"finding"`
+	Disposition      string                    `json:"disposition"`
+	Reason           string                    `json:"reason"`
+	ActorID          string                    `json:"actor_id"`
+	DecidedAt        string                    `json:"decided_at"`
+	FixSHA           string                    `json:"fix_sha"`
+	ProofNote        string                    `json:"proof_note"`
+	FixedAt          string                    `json:"fixed_at"`
+	RouteID          string                    `json:"route_id,omitempty"`
 }
 
 // ReviewAdjudication contains dispositions and proof references, not finding text.
@@ -105,6 +107,10 @@ func loadReviewAdjudication(ctx context.Context, tx EvidenceQuery, project, id s
 				return evidence, state, adjudicationStorageError()
 			}
 		} else if finding.RouteID != "" {
+			return evidence, state, adjudicationStorageError()
+		}
+		if proof := finding.OperationalProof; proof != nil && (finding.Disposition != "accepted" || finding.FixSHA != "" ||
+			finding.ProofNote != "" || finding.FixedAt != "" || !identifier.MatchString(proof.ActorID) || !reviews.ValidOperationalProof(proof)) {
 			return evidence, state, adjudicationStorageError()
 		}
 	}
@@ -207,7 +213,7 @@ func (e *Engine) DecideReviewFinding(ctx context.Context, scope core.Scope, key,
 			return nil, invalid()
 		}
 		f := &state.Findings[request.Finding]
-		if request.Disposition == "rejected" && f.FixSHA != "" {
+		if request.Disposition == "rejected" && (f.FixSHA != "" || f.OperationalProof != nil) {
 			return nil, conflict()
 		}
 		var at string
@@ -295,7 +301,7 @@ func (e *Engine) RecordFindingFix(ctx context.Context, scope core.Scope, key, ev
 			return nil, invalid()
 		}
 		f := &state.Findings[request.Finding]
-		if f.Disposition != "accepted" || f.FixSHA != expectedSHA {
+		if f.Disposition != "accepted" || f.FixSHA != expectedSHA || f.OperationalProof != nil {
 			return nil, conflict()
 		}
 		at := stamp()

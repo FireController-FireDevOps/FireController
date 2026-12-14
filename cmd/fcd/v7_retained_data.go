@@ -10,6 +10,7 @@ import (
 	"strconv"
 
 	"github.com/benhook1013/FireController/internal/inbox"
+	"github.com/benhook1013/FireController/internal/jobs"
 	"github.com/benhook1013/FireController/internal/presentation"
 	"github.com/benhook1013/FireController/internal/projectmap"
 	"github.com/benhook1013/FireController/internal/reviewexec"
@@ -36,6 +37,9 @@ func prepareV7RetainedData(ctx context.Context, tx *sql.Tx, template catalogRead
 	if err := inbox.RecordInstalledV7AssignmentGaps(ctx, tx, events); err != nil {
 		return err
 	}
+	if err := jobs.RecordInstalledV7ProgressBoundary(ctx, tx); err != nil {
+		return err
+	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO metadata(key,value) VALUES(?,?)`,
 		reviewexec.InstalledV7HostedCreditThroughKey, strconv.FormatInt(events, 10)); err != nil {
 		return err
@@ -57,6 +61,9 @@ func prepareV7RetainedData(ctx context.Context, tx *sql.Tx, template catalogRead
 		return err
 	}
 	if err := reviewexec.BuildInstalledV7Policies(ctx, tx); err != nil {
+		return err
+	}
+	if err := reviewexec.RebuildInstalledV7ComparisonProofs(ctx, tx); err != nil {
 		return err
 	}
 	return reviews.BuildInstalledV7Projections(ctx, tx)

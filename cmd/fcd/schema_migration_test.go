@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/benhook1013/FireController/internal/core"
+	"github.com/benhook1013/FireController/internal/opvars"
 )
 
 func TestDaemonSchemaMigrationTimeoutRejectsBeforeState(t *testing.T) {
@@ -164,5 +165,40 @@ func TestInstalledV7InboxGuardRequiresReports(t *testing.T) {
 	var issue *core.Error
 	if err := validateV7InboxReports(t.Context(), tx); !errors.As(err, &issue) || issue.Code != "schema_unsupported" {
 		t.Fatalf("retained question must be refused: %v", err)
+	}
+}
+
+func TestInstalledTypedSettingsRemainOutOfOpaqueVariables(t *testing.T) {
+	ctx := t.Context()
+	store, err := core.Open(ctx, filepath.Join(t.TempDir(), "private"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	if err := opvars.EnsureSchema(ctx, store); err != nil {
+		t.Fatal(err)
+	}
+	tx, err := store.DB().BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, `INSERT INTO operator_variable_history VALUES
+	 ('','settings.:review.auto_restack',1,'on','test-admin','2026-12-14T00:00:00Z'),
+	 ('','operator.value',1,'ordinary','test-admin','2026-12-14T00:00:00Z')`); err != nil {
+		t.Fatal(err)
+	}
+	if err := opvars.ValidateSnapshot(ctx, tx); err != nil {
+		t.Fatal("valid retained setting:", err)
+	}
+	values, err := opvars.Effective(ctx, tx, "")
+	if err != nil || len(values) != 1 || values[0].Key != "operator.value" {
+		t.Fatal("opaque variable read lost its independent namespace", err)
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE operator_variable_history SET value='invalid' WHERE key='settings.:review.auto_restack'`); err != nil {
+		t.Fatal(err)
+	}
+	if err := opvars.ValidateSnapshot(ctx, tx); err == nil {
+		t.Fatal("invalid retained setting was accepted")
 	}
 }

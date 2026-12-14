@@ -695,6 +695,14 @@ func ValidateInstalledV7Destination(ctx context.Context, tx *sql.Tx) error {
 	if err = validateAdministrationContent(ctx, tx, versions); err != nil {
 		return err
 	}
+	if err = validateJobsOwnedRows(ctx, tx, versions); err != nil {
+		return err
+	}
+	if versions[opvars.Domain] > 0 {
+		if err := opvars.ValidateSnapshot(ctx, tx); err != nil {
+			return schemaInventoryError(ctx)
+		}
+	}
 	if versions["review_rounds"] > 0 {
 		if err = reviewexec.ValidateRoundSnapshot(ctx, tx); err != nil {
 			return schemaInventoryError(ctx)

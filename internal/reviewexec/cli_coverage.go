@@ -133,6 +133,9 @@ func coverageProof(ctx context.Context, tx EvidenceQuery, evidence ReviewEvidenc
 			ready = ready && resolved
 			continue
 		}
+		if finding.OperationalProof != nil {
+			continue
+		}
 		if finding.FixSHA == "" {
 			if finding.ProofNote != "" || finding.FixedAt != "" {
 				return false, adjudicationStorageError()
