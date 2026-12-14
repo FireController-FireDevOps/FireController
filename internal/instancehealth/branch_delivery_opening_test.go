@@ -2,7 +2,9 @@ package instancehealth_test
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -90,7 +92,16 @@ func TestBranchContactRetryDoesNotRepeatCommittedOperatorOpening(t *testing.T) {
 			t.Fatalf("%s messages=%d want %d: %v", name, got, want, err)
 		}
 	}
+	inboxCount := func() int {
+		t.Helper()
+		var n int
+		if err := f.store.DB().QueryRow(`SELECT count(*) FROM inbox_messages WHERE project_id=?`, f.home).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
 	count("first-build", 1)
+	beforeRetry := inboxCount()
 	if _, err := f.store.DB().Exec(`DROP TRIGGER refuse_contact_opening`); err != nil {
 		t.Fatal(err)
 	}
@@ -99,6 +110,19 @@ func TestBranchContactRetryDoesNotRepeatCommittedOperatorOpening(t *testing.T) {
 		t.Fatal(err)
 	}
 	count("first-build", 1)
+	if afterRetry := inboxCount(); afterRetry != beforeRetry {
+		t.Fatalf("retry added an inbox message: before=%d after=%d", beforeRetry, afterRetry)
+	}
+	var raw string
+	var committed struct {
+		Failed []string `json:"failed"`
+	}
+	if err := f.store.DB().QueryRow(`SELECT value FROM metadata WHERE key=?`, "instance_health:branch_ci:"+f.home+" develop").Scan(&raw); err != nil {
+		t.Fatalf("retry did not persist the first failure transition: %v", err)
+	}
+	if err := json.Unmarshal([]byte(raw), &committed); err != nil || !slices.Equal(committed.Failed, []string{"first-build"}) {
+		t.Fatalf("retry persisted the wrong branch failure: %q, %v", raw, err)
+	}
 	p.name = "second-build"
 	now = now.Add(time.Minute)
 	if err := m.Check(t.Context()); err != nil {
