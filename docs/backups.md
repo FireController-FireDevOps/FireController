@@ -2,7 +2,7 @@
 
 ## Recovery reader support floor
 
-Backup creation, inspection and inactive restore accept only a database whose schema is exactly the current baseline: every table, index, view and trigger with the same SQL, every domain at its baseline version, and base schema 7. A restored database may also hold the `restore_history` table its restore created. Use the executable that made an older bundle to inspect and restore it.
+Backup creation, inspection and inactive restore accept only a database whose schema is exactly the current baseline: every table, index, view and trigger with the same SQL, every domain at its baseline version, and base schema 7. A restored database may also hold the `restore_history` table its restore created. A matching base version alone is not proof of compatibility. If the current tool refuses a sealed older bundle, preserve the original and use an independently verified matching backup-capable build to inspect it offline. Copy it inactive into a new private directory only if matching-tool inspection succeeds. Keep that copy stopped and disconnected; this does not qualify it for activation or conversion. If matching tooling or verification is unavailable, stop rather than rewriting schema stamps.
 
 ## Implementation status
 
