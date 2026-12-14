@@ -51,6 +51,12 @@ func historyError(t *testing.T, err error, code string, unknown bool) {
 func TestHistoryCollectionClientBoundRequestsAndFlatReplay(t *testing.T) {
 	selection := collectionOperation().Selection
 	receipt := client.HistoryCollectionReceipt{ID: collectionID, Revision: 1, State: "queued"}
+	completed := collectionOperation()
+	completed.State = "completed"
+	completed.Revision = 12
+	completed.PageCount = 8
+	completed.RecordCount = 3
+	completed.Position = client.HistoryPosition{PullIndex: 1, Resource: "issue_comments", Page: 1}
 	var calls atomic.Int64
 	c := historyClient(t, func(w http.ResponseWriter, r *http.Request) {
 		index := calls.Add(1)
@@ -75,27 +81,21 @@ func TestHistoryCollectionClientBoundRequestsAndFlatReplay(t *testing.T) {
 			write(w, 202, receipt)
 			return
 		}
-		op := collectionOperation()
-		op.State = "completed"
-		op.Revision = 12
-		op.PageCount = 8
-		op.RecordCount = 3
-		op.Position = client.HistoryPosition{PullIndex: 1, Resource: "issue_comments", Page: 1}
-		write(w, 200, op)
+		write(w, 200, completed)
 	})
-	for _, seconds := range []int{0, 900, 900} {
+	for index, seconds := range []int{0, 900, 900} {
 		got, err := c.CollectHistory(t.Context(), "exact-key", selection, seconds)
 		if err != nil {
 			t.Fatal(err)
 		}
 		var want any = receipt
-		if got.Operation != nil {
-			want = got.Operation
-			if got.Receipt != nil {
-				t.Fatal("ambiguous union")
+		if index == 2 {
+			want = completed
+			if got.Receipt != nil || got.Operation == nil || !reflect.DeepEqual(*got.Operation, completed) {
+				t.Fatalf("call %d: expected complete revision %d operation, got %+v", index+1, completed.Revision, got)
 			}
-		} else if got.Receipt == nil || *got.Receipt != receipt {
-			t.Fatal("original receipt lost")
+		} else if got.Operation != nil || got.Receipt == nil || *got.Receipt != receipt {
+			t.Fatalf("call %d: original queued receipt lost: %+v", index+1, got)
 		}
 		encoded, _ := json.Marshal(got)
 		expected, _ := json.Marshal(want)

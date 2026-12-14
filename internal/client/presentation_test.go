@@ -345,3 +345,35 @@ func TestPresentationClientLocalValidationAndCancellation(t *testing.T) {
 		t.Fatal("cancellation blocked")
 	}
 }
+
+func TestPresentationClientReadsClearedReviewGroupsAndWorkerOrder(t *testing.T) {
+	f := presentationClientFixture(t)
+	path := "/api/v1/projects/" + f.project + "/presentation"
+	f.call(t, "PUT", path, f.admin, f.sender, map[string]any{
+		"expected_revision": 0,
+		"presentation": map[string]any{"name": "Configured", "worker_order": []string{f.sender},
+			"review_groups": []map[string]any{{"title": "First", "pull_numbers": []int64{1}}}},
+	})
+	service := httptest.NewServer(f.handler)
+	defer service.Close()
+	c := f.newClient(t, f.admin, f.sender, service.URL)
+	before, err := c.Presentation(t.Context())
+	if err != nil || before.Presentation.Revision != 1 || len(before.Presentation.ReviewGroups) != 1 ||
+		!reflect.DeepEqual(before.Presentation.WorkerOrder, []string{f.sender}) {
+		t.Fatalf("could not read both configured lists: %+v (%v)", before, err)
+	}
+	// Send explicit JSON empty lists through the actual route, without client-side normalization.
+	f.call(t, "PUT", path, f.admin, f.sender, map[string]any{
+		"expected_revision": 1,
+		"presentation": map[string]any{"name": "Configured", "worker_order": []string{},
+			"review_groups": []map[string]any{}},
+	})
+	current, err := c.Presentation(t.Context())
+	if err != nil || current.Presentation.Revision != 2 || current.Presentation.ReviewGroups != nil || current.Presentation.WorkerOrder != nil {
+		t.Fatalf("current response did not decode canonical empty settings: %+v (%v)", current, err)
+	}
+	revision, err := c.PresentationRevision(t.Context(), 2)
+	if err != nil || revision.State.Revision != 2 || revision.State.ReviewGroups != nil || revision.State.WorkerOrder != nil {
+		t.Fatalf("history response did not decode canonical empty settings: %+v (%v)", revision, err)
+	}
+}
