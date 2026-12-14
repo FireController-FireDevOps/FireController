@@ -224,14 +224,27 @@ func TestTerminalNoticesVerifiedTransitionReplayReopenAndRecipients(t *testing.T
 
 func TestTerminalNoticesSeparateClosuresAfterReopening(t *testing.T) {
 	f := noticeFixture(t, "open")
+	active := func() int {
+		t.Helper()
+		var count int
+		if err := f.store.DB().QueryRow(`SELECT count(*) FROM inbox_attention
+		  WHERE project_id=? AND pull_number=1 AND kind='pull_terminal' AND inactive=0`, f.project).Scan(&count); err != nil {
+			t.Fatal(err)
+		}
+		return count
+	}
 	noticeState(t, f, "closed")
-	if got := noticeCount(t, f); got != 1 {
-		t.Fatalf("first closure: got %d notices, want 1", got)
+	if got := noticeCount(t, f); got != 1 || active() != 1 {
+		t.Fatalf("first closure: got %d notices, want one active", got)
 	}
 	noticeState(t, f, "open")
+	noticeState(t, f, "open") // unchanged refresh
+	if got := noticeCount(t, f); got != 1 || active() != 0 {
+		t.Fatalf("reopen: got %d notices, want one retained and inactive", got)
+	}
 	noticeState(t, f, "closed")
-	if got := noticeCount(t, f); got != 2 {
-		t.Fatalf("second closure: got %d notices, want 2", got)
+	if got := noticeCount(t, f); got != 2 || active() != 1 {
+		t.Fatalf("second closure: got %d notices, want two retained and one active", got)
 	}
 }
 

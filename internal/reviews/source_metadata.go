@@ -352,6 +352,7 @@ func publishSourceMetadataSnapshot(ctx context.Context, tx *sql.Tx, scope core.S
 		position int
 		body     []any
 		notice   bool
+		reopened bool
 	}
 	changes := []change{}
 	type terminalNotice struct {
@@ -434,7 +435,8 @@ func publishSourceMetadataSnapshot(ctx context.Context, tx *sql.Tx, scope core.S
 		terminal := pull.State == "merged" || pull.State == "closed"
 		legacyNotice := hasStatus && !providerTerminal && old[1] == "open" && terminal
 		if !reflect.DeepEqual(old, body) {
-			changes = append(changes, change{pull.Number, position, body, legacyNotice})
+			reopened := pull.State == "open" && (old[1] == "closed" || old[1] == "merged")
+			changes = append(changes, change{pull.Number, position, body, legacyNotice, reopened})
 		}
 		repo := status.VerifiedRepository
 		if providerTerminal && terminal && len(terminalAt) <= 64 &&
@@ -495,6 +497,17 @@ func publishSourceMetadataSnapshot(ctx context.Context, tx *sql.Tx, scope core.S
 		return SourcePublication{}, err
 	}
 	for _, c := range changes {
+		if c.reopened {
+			var enabled bool
+			if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM metadata WHERE key='schema:inbox_attention')`).Scan(&enabled); err != nil {
+				return SourcePublication{}, err
+			}
+			if enabled {
+				if err := inbox.ReopenPullAttention(ctx, tx, scope.ProjectID, c.number); err != nil {
+					return SourcePublication{}, err
+				}
+			}
+		}
 		if c.notice {
 			if err := publishTerminalNotices(ctx, tx, scope, id, c.number, c.body[1].(string), c.body[0].(string)); err != nil {
 				return SourcePublication{}, err

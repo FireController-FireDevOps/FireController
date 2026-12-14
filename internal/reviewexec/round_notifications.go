@@ -22,12 +22,17 @@ func notifyRoundChange(ctx context.Context, tx *sql.Tx, scope core.Scope, pull i
 		return err
 	}
 	taken := after.Used + occupied
+	// A grant changes the limit, not the operations bound to this epoch.
+	// Compare both revisions against the same actual occupancy.
+	canStart := func(c RoundControl) bool {
+		return checkRoundOpen(c) == nil && (!c.Configured || roundHasCapacity(c, occupied))
+	}
 	lane := map[string]string{"cli": "CLI", "hosted": "Hosted"}[channel]
 	var body string
 	switch {
 	case after.Closed && !before.Closed:
 		body = fmt.Sprintf("PR #%d %s review rounds: the lane was closed. No new %s review will start; reviews already running still finish.", pull, lane, lane)
-	case !after.Closed && (before.Closed || roundDone(before.RoundControl)) && !roundDone(after.RoundControl):
+	case !canStart(before.RoundControl) && canStart(after.RoundControl):
 		limit := "no round limit"
 		if !after.MaximumUnbounded {
 			limit = fmt.Sprintf("a limit of %d total with %d taken", after.Maximum, taken)
