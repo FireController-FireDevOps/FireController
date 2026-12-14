@@ -1097,6 +1097,11 @@ func TestCollectionWorkerPageOneStartupHasOnlyClaimEvent(t *testing.T) {
 		t.Fatal("ordinary queued page-one startup invented or omitted a transition")
 	}
 	checkSnapshot("first claim")
+	_, err = e.Change(t.Context(), scope, r.ID, "stale-after-claim", "cancel", r.Revision)
+	var stale *core.Error
+	if !errors.As(err, &stale) || stale.Code != "revision_conflict" || !reflect.DeepEqual(stale.Details, map[string]int64{"current_revision": current.Revision}) {
+		t.Fatalf("stale cancel did not report the current revision: %#v", err)
+	}
 	var events int
 	if err := f.store.DB().QueryRow(`SELECT count(*) FROM events WHERE resource_id=?`, r.ID).Scan(&events); err != nil {
 		t.Fatal(err)

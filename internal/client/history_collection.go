@@ -315,6 +315,13 @@ func (c *Client) HistoryCapture(ctx context.Context, id, pageID string) (History
 		return nil
 	}
 	if err := c.requestWithTimeout(ctx, http.MethodGet, c.projectPath("history", "collections", id, "pages", pageID), nil, true, "", nil, http.StatusOK, false, &v, (8<<20)+16384, decode, nil, historyCaptureSetupTimeout, historyCaptureBodyTimeout); err != nil {
+		var refusal *Error
+		if errors.As(err, &refusal) && refusal.Status == http.StatusServiceUnavailable && refusal.Code == "capture_busy" && !refusal.OutcomeUnknown {
+			hint := *refusal
+			hint.Message = "History capture transfers are busy."
+			hint.Action = "Wait briefly, then retry the same capture read or export once."
+			return HistoryCapture{}, &hint
+		}
 		return HistoryCapture{}, err
 	}
 	if !c.validHistoryCapture(v) {

@@ -711,3 +711,25 @@ func TestCollectionHTTPExplainsPageLimitAndRequiredRevision(t *testing.T) {
 		t.Fatalf("unhelpful missing revision error: %s", body)
 	}
 }
+
+func TestCollectionChangeReservesWriteBudgetAfterValidation(t *testing.T) {
+	h := newCollectionHTTPFixture(t)
+	body, _ := collectionHTTPDo(t, h.request(t, "POST", h.path(), "change-budget-seed", `{"pull_numbers":[47]}`, "wait=0"), 202)
+	path := h.path() + "/" + collectionHTTPReceipt(t, body).ID
+	extensions := make(chan time.Duration, 2)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		h.f.handler.ServeHTTP(captureDeadlineWitness{w, extensions}, r)
+	}))
+	t.Cleanup(server.Close)
+	cancel := h.request(t, "POST", path+"/cancel", "cancel-budget", `{"expected_revision":1}`)
+	cancel.URL.Host = strings.TrimPrefix(server.URL, "http://")
+	collectionHTTPDo(t, cancel, 200)
+	select {
+	case remaining := <-extensions:
+		if remaining <= 4*time.Second || remaining > 5*time.Second {
+			t.Fatalf("change write deadline is outside its dedicated budget: %v", remaining)
+		}
+	default:
+		t.Fatal("change did not reserve response time")
+	}
+}
