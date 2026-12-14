@@ -687,6 +687,11 @@ func readJobLogExcerptFrom(ctx context.Context, location *url.URL, from int64) (
 		reader := bufio.NewReader(body)
 		previous, err := reader.ReadByte()
 		if err != nil {
+			if response.StatusCode == http.StatusOK && err == io.EOF {
+				// The bounded discard consumed exactly the whole unranged log.
+				// Its clean EOF establishes the size even without a reported length.
+				return ActionsJobLog{TotalBytes: readStart, NextOffset: -1, ResumeOffset: -1}, nil
+			}
 			return ActionsJobLog{}, providerTransportError(ctx, err, false)
 		}
 		body, start, skipFirst = reader, from, previous != '\n'
