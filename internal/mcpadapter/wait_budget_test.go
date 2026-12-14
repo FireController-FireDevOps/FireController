@@ -90,8 +90,12 @@ func TestModelWaitBoundsAndIdentityBudget(t *testing.T) {
 			raw, _ = json.Marshal(map[string]any{"wait_seconds": 900, "pull_numbers": []int{2}, "idempotency_key": "history"})
 		}
 		args, err := parseArguments(name, raw)
-		if err != nil || toolCallBudget(name, args) != 915*time.Second {
-			t.Fatal("history budget diverged", name, err)
+		want := 915 * time.Second
+		if name == "history_collection_read" {
+			want = 918 * time.Second
+		}
+		if got := toolCallBudget(name, args); err != nil || got != want {
+			t.Fatal("history budget diverged", name, got, want, err)
 		}
 	}
 	if client.MessageWaitDefaultSeconds != 300 || client.MessageWaitMaxSeconds != 900 || client.ValidateMessageWait("cursor", 100, 900) != nil || client.ValidateReviewSourceWait(900) != nil {
