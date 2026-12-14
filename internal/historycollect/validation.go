@@ -93,7 +93,7 @@ func ValidateSnapshot(ctx context.Context, tx *sql.Tx) error {
 		if err != nil {
 			return err
 		}
-		if !operationPattern.MatchString(id) || r.RepositoryID < 1 || r.actor == "" || r.worker == "" || !validTime(r.CreatedAt) || !validTime(r.UpdatedAt) {
+		if !operationPattern.MatchString(id) || !validRepositoryID(r.RepositoryID) || r.actor == "" || r.worker == "" || !validTime(r.CreatedAt) || !validTime(r.UpdatedAt) {
 			return storageError()
 		}
 		var repositoryID int64
@@ -104,10 +104,6 @@ func ValidateSnapshot(ctx context.Context, tx *sql.Tx) error {
 			return storageError()
 		}
 		if r.Revision == math.MaxInt64 && !terminalCollectionState(r.State) {
-			return storageError()
-		}
-		// A running collection has committed at least one claim after enqueue.
-		if r.State == "running" && r.Revision < 2 {
 			return storageError()
 		}
 		if r.State == "queued" || r.State == "running" {
@@ -236,11 +232,13 @@ func validateOperationPages(ctx context.Context, tx *sql.Tx, r retainedOperation
 		return storageError()
 	}
 	// Other pass advances need separate revisions for resume or restart.
-	// A running checkpoint also needs its own outstanding claim, beyond
-	// the claims already counted for committed pages. The bounded page
-	// count makes the multiplication safe.
+	// A running checkpoint needs its own outstanding claim, and a paused
+	// or canceled checkpoint needs its state transition. A binding change
+	// can pause a queued collection before any claim, so do not require
+	// a separate claim for pause or cancellation.
 	remaining := r.Revision - 1 - 2*pages
-	if r.State == "running" {
+	switch r.State {
+	case "running", "paused", "canceled":
 		remaining--
 	}
 	otherPassAdvances := r.PassNumber - 1 - capturedPassAdvances
