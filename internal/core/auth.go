@@ -146,7 +146,12 @@ func (s *Store) WakeManagerScope(r *http.Request) (Scope, error) {
 	if err != nil {
 		return Scope{}, err
 	}
-	if scope.BrowserSession() || scope.ProjectID != r.PathValue("project_id") {
+	// The native manager feed accepts canonical handles, not publication aliases.
+	projectID, err := s.resolveProjectID(r.Context(), r.PathValue("project_id"), false)
+	if err != nil {
+		return Scope{}, err
+	}
+	if scope.BrowserSession() || projectID == "" || scope.ProjectID != projectID {
 		return Scope{}, Fail("forbidden", "A project manager bearer is required for the Codex host feed.", 403)
 	}
 	return scope, nil
