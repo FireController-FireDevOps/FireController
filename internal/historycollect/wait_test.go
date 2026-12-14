@@ -370,12 +370,26 @@ func TestCollectionWaitLifetimeCancelsBlockedReadAndUnregisters(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer conn.Close()
+	beforeWait := f.store.DB().Stats().WaitCount
 	done := make(chan collectionWaitResult, 1)
 	go func() {
 		value, err := e.Wait(t.Context(), scope, receipt.ID, 900*time.Second)
 		done <- collectionWaitResult{value, err}
 	}()
 	collectionWaitCount(t, e, 1)
+	tick := time.NewTicker(time.Millisecond)
+	defer tick.Stop()
+	admissionDeadline := time.NewTimer(2 * time.Second)
+	defer admissionDeadline.Stop()
+	for f.store.DB().Stats().WaitCount <= beforeWait {
+		select {
+		case got := <-done:
+			t.Fatalf("wait ended before its authorized read queued: %v", got.err)
+		case <-admissionDeadline.C:
+			t.Fatal("authorized read never reached the held pool")
+		case <-tick.C:
+		}
+	}
 	cancel()
 	select {
 	case got := <-done:
