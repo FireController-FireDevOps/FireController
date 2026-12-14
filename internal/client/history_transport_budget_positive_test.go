@@ -2,6 +2,7 @@ package client
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -9,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -54,6 +56,7 @@ func TestHistoryTransportBudgetReachesHTTPRead(t *testing.T) {
 		}
 		calls := 0
 		transport := &http.Transport{
+			ResponseHeaderTimeout: requestTimeout,
 			// Proxy is an observation point on the real request, including
 			// when the client clones its transport for a longer wait.
 			Proxy: func(r *http.Request) (*url.URL, error) {
@@ -77,6 +80,7 @@ func TestHistoryTransportBudgetReachesHTTPRead(t *testing.T) {
 						return
 					}
 					defer request.Body.Close()
+					time.Sleep(6 * time.Second)
 					_, _ = io.WriteString(producer, fmt.Sprintf("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s", len(body), body))
 				}()
 				return consumer, nil
@@ -87,6 +91,91 @@ func TestHistoryTransportBudgetReachesHTTPRead(t *testing.T) {
 		got, err := c.HistoryCollection(t.Context(), id, 2)
 		if err != nil || calls != 1 || got.ID != id || got.State != "queued" {
 			t.Fatalf("read result: %+v, calls=%d, error=%v", got, calls, err)
+		}
+	})
+}
+
+const historyTestMiB = 1 << 20
+
+type pacedHistoryCaptureBody struct {
+	ctx         context.Context
+	body        *bytes.Reader
+	leftInChunk int
+}
+
+func (r *pacedHistoryCaptureBody) Read(p []byte) (int, error) {
+	if r.body.Len() == 0 {
+		return 0, io.EOF
+	}
+	if r.leftInChunk == 0 {
+		select {
+		case <-r.ctx.Done():
+			return 0, r.ctx.Err()
+		case <-time.After(time.Second):
+		}
+		r.leftInChunk = historyTestMiB
+	}
+	n, err := r.body.Read(p[:min(len(p), r.leftInChunk)])
+	r.leftInChunk -= n
+	return n, err
+}
+
+func TestHistoryCaptureCompletesAfterOrdinaryRequestBudget(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const id = "history_collection_0123456789abcdef0123456789abcdef"
+		const page = "history_page_0123456789abcdef0123456789abcdef"
+		base, err := url.Parse("https://synthetic.invalid")
+		if err != nil {
+			t.Fatal(err)
+		}
+		type ordinaryComment struct {
+			ID     int
+			Body   string
+			Author map[string]any
+		}
+		comments := make([]ordinaryComment, 100)
+		for i := range comments {
+			comments[i] = ordinaryComment{ID: i + 1, Body: strings.Repeat("normal review discussion. ", 2450), Author: map[string]any{"ID": 7, "Login": "reviewer", "Kind": "User"}}
+		}
+		facts, err := json.Marshal(comments)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, err := json.Marshal(HistoryCapture{
+			Version: 1, RepositoryID: 42, RepositoryName: "owner/project", PullNumber: 47,
+			Resource: "issue_comments", Page: 1, CollectedAt: "2026-10-17T00:00:00Z",
+			Count: len(comments), Facts: facts,
+		})
+		if err != nil || len(body) <= 6*historyTestMiB || len(body) >= 8*historyTestMiB {
+			t.Fatalf("unexpected ordinary capture size %d: %v", len(body), err)
+		}
+		const token = "synthetic-private-credential"
+		c := &Client{
+			base: base, token: token,
+			identity: profile.Context{InstanceID: "instance-one", ProjectID: "project-one", WorkerID: "worker-one"},
+		}
+		wantBudget := 10 * time.Second
+		c.http = &http.Client{Timeout: requestTimeout, Transport: identityBootstrapTransport(func(r *http.Request) (*http.Response, error) {
+			if r.Method != http.MethodGet || r.URL.Path != "/api/v1/projects/project-one/history/collections/"+id+"/pages/"+page ||
+				r.Header.Get("Authorization") != "Bearer "+token || r.Header.Get("X-FC-Worker") != "worker-one" || r.Header.Get("Prefer") != "" {
+				t.Error("unexpected History Capture request")
+			}
+			deadline, ok := r.Context().Deadline()
+			if !ok || time.Until(deadline) != wantBudget {
+				t.Errorf("capture request budget = %s, want %s", time.Until(deadline), wantBudget)
+			}
+			return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(&pacedHistoryCaptureBody{ctx: r.Context(), body: bytes.NewReader(body)})}, nil
+		})}
+		start := time.Now()
+		got, err := c.HistoryCapture(t.Context(), id, page)
+		if err != nil || !bytes.Equal(got.Facts, facts) || time.Since(start) <= requestTimeout {
+			t.Fatalf("capture did not complete past ordinary timeout: count=%d elapsed=%s err=%v", got.Count, time.Since(start), err)
+		}
+		wantBudget = 9 * time.Second
+		ctx, cancel := context.WithTimeout(t.Context(), wantBudget)
+		defer cancel()
+		if got, err := c.HistoryCapture(ctx, id, page); err != nil || !bytes.Equal(got.Facts, facts) {
+			t.Fatalf("ordinary capture with an earlier caller deadline: %v", err)
 		}
 	})
 }

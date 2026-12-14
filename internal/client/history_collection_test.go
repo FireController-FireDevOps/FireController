@@ -405,8 +405,19 @@ func TestHistoryCollectionClientCaptureBoundsAndUntrustedFacts(t *testing.T) {
 func TestHistoryCollectionClientRejectsMalformedPageAndAction(t *testing.T) {
 	summary := client.HistoryPageSummary{ID: collectionPageID, Sequence: 1, PassNumber: 1, PullNumber: 47, Resource: "pull", Page: 1, Count: 1, SHA256: strings.Repeat("b", 64), CreatedAt: "2026-10-17T00:00:00Z"}
 	for name, change := range map[string]func(*client.HistoryPageList){
-		"null":           func(v *client.HistoryPageList) { v.Items = nil },
-		"duplicate":      func(v *client.HistoryPageList) { v.Items = append(v.Items, summary) },
+		"null": func(v *client.HistoryPageList) { v.Items = nil },
+		"duplicate": func(v *client.HistoryPageList) {
+			next := summary
+			next.Sequence++
+			next.Resource = "reviews"
+			v.Items = append(v.Items, next)
+		},
+		"non-increasing-sequence": func(v *client.HistoryPageList) {
+			next := summary
+			next.ID = "history_page_1123456789abcdef0123456789abcdef"
+			next.Resource = "reviews"
+			v.Items = append(v.Items, next)
+		},
 		"wrong-pull":     func(v *client.HistoryPageList) { v.Items[0].PullNumber = 0 },
 		"wrong-digest":   func(v *client.HistoryPageList) { v.Items[0].SHA256 = "a" },
 		"pull-count":     func(v *client.HistoryPageList) { v.Items[0].Count = 0 },
