@@ -67,4 +67,96 @@ func TestHostedReplyWaitProjectionOrdersEqualCreationByID(t *testing.T) {
 	if w := read(); w != nil {
 		t.Fatalf("an equal-time larger ID supersedes the wait projection: %+v", w)
 	}
+	setCreated := func(id string, created time.Time) {
+		t.Helper()
+		if _, err := f.store.DB().ExecContext(t.Context(), "UPDATE review_operations SET created_at=? WHERE id=?", created.Format(time.RFC3339Nano), id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	base := storedTime.Truncate(time.Second)
+	for _, spans := range [][2]time.Duration{{100 * time.Millisecond, 110 * time.Millisecond}, {0, time.Nanosecond}} {
+		setCreated(o.ID, base.Add(spans[1]))
+		setCreated(later, base.Add(spans[0]))
+		if w := read(); w == nil || w.OperationID != o.ID {
+			t.Fatalf("older timestamp must not supersede the wait: %+v", w)
+		}
+		setCreated(o.ID, base.Add(spans[0]))
+		setCreated(later, base.Add(spans[1]))
+		if w := read(); w != nil {
+			t.Fatalf("later timestamp must supersede the wait: %+v", w)
+		}
+		// Adoption must use the same time ordering before publishing a
+		// waiting/superseded state for this ordinary held operation.
+		for _, newer := range []bool{true, false} {
+			if !newer {
+				setCreated(o.ID, base.Add(spans[1]))
+				setCreated(later, base.Add(spans[0]))
+			}
+			err := f.store.BackgroundWrite(t.Context(), func(ctx context.Context, tx *sql.Tx) error {
+				if _, err := tx.ExecContext(ctx, "DELETE FROM review_hosted_reply_waits WHERE operation_id=?", o.ID); err != nil {
+					return err
+				}
+				return f.e.adoptHostedReplyWaitsFor(ctx, tx, storedTime, attemptProject, 2, o.ID)
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var state, outcome string
+			if err := f.store.DB().QueryRowContext(t.Context(), "SELECT state,outcome FROM review_hosted_reply_waits WHERE operation_id=?", o.ID).Scan(&state, &outcome); err != nil {
+				t.Fatal(err)
+			}
+			if newer && (state != "superseded" || outcome != "newer_request") || !newer && state != "waiting" {
+				t.Fatalf("adoption with later successor=%v: %s (%s)", newer, state, outcome)
+			}
+		}
+
+	}
+
+}
+
+func TestHostedReplyWaitPositiveDeadline(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		offset time.Duration
+		want   string
+	}{
+		{"last instant", 0, "waiting"},
+		{"overdue", time.Nanosecond, "expired"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newAttemptFixture(t)
+			f.configure(t, attemptProject, "test-capability", 0, false)
+			if err := EnsureRetainedReviewSchema(t.Context(), f.store); err != nil {
+				t.Fatal(err)
+			}
+			o := f.enqueue(t, attemptProject, "deadline-wait", "hosted", 2, 1)
+			a := f.start(t, attemptProject, o)
+			if _, err := f.e.Advance(t.Context(), attemptProject, a.ID, a.Revision, "held", HostedReplyWaitReason, ""); err != nil {
+				t.Fatal(err)
+			}
+			end := time.Now().UTC().Truncate(time.Second).Add(time.Minute)
+			now := end.Add(tc.offset)
+			e, err := New(f.store, attemptCapabilities, WithExecutionClock(func() time.Time { return now }))
+			if err != nil {
+				t.Fatal(err)
+			}
+			stamp := end.Format(time.RFC3339Nano)
+			if _, err := f.store.DB().ExecContext(t.Context(), `INSERT INTO review_hosted_reply_waits
+				(operation_id,project_id,attempt_id,pull_number,head_sha,capability_fingerprint,generation,state,checks,next_check_at,deadline_at,updated_at)
+				SELECT id,project_id,attempt_id,pull_number,head_sha,capability_fingerprint,0,'waiting',0,?,?,? FROM review_operations WHERE id=?`, stamp, stamp, stamp, o.ID); err != nil {
+				t.Fatal(err)
+			}
+			wait, err := e.RecordHostedReplyCheck(t.Context(), HostedReplyCheck{OperationID: o.ID, ProjectID: attemptProject, PullNumber: 2, HeadSHA: strings.Repeat("a", 40)},
+				HostedReplyObservation{Open: true, CurrentHeadSHA: strings.Repeat("a", 40), Replied: true, RetryNotBefore: end.Add(time.Minute)})
+			if err != nil || wait.State != tc.want || wait.ReplacementOperationID != "" {
+				t.Fatalf("wait=%+v err=%v", wait, err)
+			}
+			if tc.offset == 0 && (wait.Checks != 1 || wait.NextCheckAt != end.Add(time.Minute).Format(time.RFC3339Nano)) {
+				t.Fatalf("timely positive reply should persist its cooldown: %+v", wait)
+			}
+			if tc.offset > 0 && (wait.Outcome != "reply_deadline_passed" || wait.DeadlineAt != stamp) {
+				t.Fatalf("overdue reply must not extend the deadline: %+v", wait)
+			}
+		})
+	}
 }
