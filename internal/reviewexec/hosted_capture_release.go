@@ -86,11 +86,20 @@ ORDER BY attempt_id,capture_sha256 LIMIT ?`
 // check it without a clock: a completed attempt's superseded non-evidence poll
 // released after the 72-hour evidence grace, or a capture released at least HostedCaptureRetention
 // after its last transition.
-var HostedCaptureReleaseValidSQL = `(a.state IN ` + hostedTerminalAttemptStates + ` AND julianday(r.released_at)-(SELECT max(julianday(t.created_at)) FROM review_execution_transitions t WHERE t.attempt_id=r.attempt_id)>=30)
+func HostedCaptureReleaseValidSQL(hasContinuations bool) string {
+	// Some accepted older inventories have no continuation domain. Their
+	// catalog cannot contain pending continuations, so omit the table lookup.
+	pendingGuard := ""
+	if hasContinuations {
+		pendingGuard = ` AND NOT EXISTS(SELECT 1 FROM review_hosted_continuations c WHERE c.root_attempt=r.attempt_id AND c.child_operation IS NULL)`
+	}
+	return `(a.state IN ` + hostedTerminalAttemptStates + ` AND julianday(r.released_at)-(SELECT max(julianday(t.created_at)) FROM review_execution_transitions t WHERE t.attempt_id=r.attempt_id)>=30` + pendingGuard + `)
 OR (a.state='completed' AND e.id IS NOT NULL AND json_extract(e.body_json,'$.capture.hosted') IS NOT NULL
 AND ` + hostedReleaseGraceElapsedSQL(hostedEvidenceRecordedAtSQL, "r.released_at") + `
 AND o.capture_sha256<>json_extract(e.body_json,'$.capture.capture_sha256')
 AND o.position<(SELECT max(position) FROM review_hosted_observations l WHERE l.attempt_id=r.attempt_id))`
+
+}
 
 // ReleaseHostedCaptures durably records up to limit newly releasable captures
 // and returns them. Callers remove the files only after this commits; a crash

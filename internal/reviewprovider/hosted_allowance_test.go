@@ -805,3 +805,24 @@ func TestHostedAllowanceSkipsGeneratedPRComments(t *testing.T) {
 		})
 	}
 }
+
+func TestHostedChatLimitComparesOnlySupportedDeadlines(t *testing.T) {
+	created := time.Date(2026, 1, 2, 12, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		name, relative, absolute string
+		want                     time.Duration
+	}{
+		{"supported-absolute", "2 hours", "2026-01-02 12:10:00", 10*time.Minute + time.Second},
+		{"later-supported-relative", "20 minutes", "2026-01-02 12:10:00", 20*time.Minute + time.Second},
+		{"later-supported-absolute", "5 minutes", "2026-01-02 12:10:00", 10*time.Minute + time.Second},
+		{"no-supported-deadline", "2 hours", "2026-01-02 14:00:00", 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := hostedChatLimitHeading + "Please wait **" + tc.relative + "** and try again after **" + tc.absolute + " UTC**."
+			ok, _, got := hostedChatLimit(body, created)
+			if !ok || got != tc.want {
+				t.Fatalf("recognized = %v, delay = %v; want true, %v", ok, got, tc.want)
+			}
+		})
+	}
+}

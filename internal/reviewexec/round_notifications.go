@@ -51,7 +51,10 @@ func notifyRoundChange(ctx context.Context, tx *sql.Tx, scope core.Scope, pull i
 		if !canStart(after.RoundControl) {
 			return nil
 		}
-		stopOnly = true
+		// A silent limit change also contradicts any previously announced
+		// reopening limit. Retire it without creating a replacement notice.
+		stopOnly = before.MaximumUnbounded == after.MaximumUnbounded &&
+			(after.MaximumUnbounded || before.Maximum == after.Maximum)
 	}
 	var available bool
 	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM metadata WHERE key='schema:inbox_attention')`).Scan(&available); err != nil || !available {

@@ -620,13 +620,21 @@ func TestRoundGrantRestoresAttentionWhenOccupancyHadFilledLimit(t *testing.T) {
 	roundGrant(t, f, 2, "cli", 3, 0, 2, "unchanged-with-room")
 	pending("lane was reopened", 2)
 
-	roundGrant(t, f, 2, "cli", 4, 0, 1, "lower-again")
-	rev := int64(5)
+	roundGrant(t, f, 2, "cli", 4, 0, 3, "raise-with-room")
+	if n := attemptCount(t, f.store, "SELECT count(*) FROM inbox_attention WHERE pull_number=2 AND lane='cli' AND kind='rounds' AND inactive=0"); n != 0 {
+		t.Fatalf("obsolete reopening attention remained pending: %d", n)
+	}
+	if n := attemptCount(t, f.store, "SELECT count(*) FROM inbox_attention WHERE pull_number=2 AND lane='cli' AND kind='rounds'"); n != 2 {
+		t.Fatalf("silent grant changed notice history: %d", n)
+	}
+
+	roundGrant(t, f, 2, "cli", 5, 0, 1, "lower-again")
+	rev := int64(6)
 	if _, err := f.e.ConfigureRoundControl(ctx, f.scope(t, attemptProject, f.admin, true), "close-occupied", 2, "cli", RoundControlRequest{ExpectedRevision: &rev, Action: "close"}); err != nil {
 		t.Fatal(err)
 	}
 	pending("lane was closed", 4)
-	roundGrant(t, f, 2, "cli", 6, 0, 1, "clear-explicit-closure")
+	roundGrant(t, f, 2, "cli", 7, 0, 1, "clear-explicit-closure")
 	if current := roundRead(t, f, 2, "cli"); current.Closed || current.Maximum != 1 || current.Used != 0 || roundPendingCount(t, f, 2, "cli") != 1 || roundHasCapacity(current, 1) {
 		t.Fatalf("clearing explicit closure incorrectly opened a slot: %+v", current)
 	}

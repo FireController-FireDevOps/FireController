@@ -2205,7 +2205,9 @@ func validateSnapshotContentMode(ctx context.Context, dataDir string, m Manifest
 		validate func(context.Context, sqlReader) error
 	}{
 		{reviewexec.HostedReplyWaitDomain, validateHostedReplyWaits},
-		{reviewexec.HostedCaptureReleaseDomain, releasedHostedCaptures},
+		{reviewexec.HostedCaptureReleaseDomain, func(ctx context.Context, db sqlReader) error {
+			return releasedHostedCaptures(ctx, db, versions["review_hosted_continuations"] != 0)
+		}},
 		{reviewexec.CLICaptureReleaseDomain, releasedCLICaptures},
 		{reviewexec.HostedObservationPruneDomain, prunedHostedObservations},
 		{reviewexec.HostedUnreadReleaseDomain, releasedUnreadHosted},
@@ -2389,13 +2391,13 @@ func validateCaptureReference(ctx context.Context, refs map[string]Artifact, att
 // a completed attempt's superseded, non-evidence observation, or any capture of
 // a finished attempt released at least the retention period after its last
 // transition. Any other release invalidates the snapshot.
-func releasedHostedCaptures(ctx context.Context, db sqlReader) error {
+func releasedHostedCaptures(ctx context.Context, db sqlReader, hasContinuations bool) error {
 	var bad bool
 	if err := db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM review_hosted_capture_releases r
 JOIN review_hosted_observations o ON o.attempt_id=r.attempt_id AND o.capture_sha256=r.capture_sha256
 LEFT JOIN review_execution_attempts a ON a.id=r.attempt_id
 LEFT JOIN review_execution_evidence e ON e.attempt_id=r.attempt_id
-WHERE NOT COALESCE(`+reviewexec.HostedCaptureReleaseValidSQL+`,0))`).Scan(&bad); err != nil {
+WHERE NOT COALESCE(`+reviewexec.HostedCaptureReleaseValidSQL(hasContinuations)+`,0))`).Scan(&bad); err != nil {
 		return retainedReviewInventoryError(ctx, err)
 	}
 	if bad {

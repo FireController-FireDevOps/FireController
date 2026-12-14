@@ -189,3 +189,22 @@ func TestHostedUnreadCommentsChronologicalWithStableTies(t *testing.T) {
 		t.Fatalf("retained timestamp wire format changed: %+v", got)
 	}
 }
+
+func TestHostedUnreadCommentsUseOriginalCoordinatesAsPair(t *testing.T) {
+	actor := reviewprovider.Author{ID: 123, Kind: "Bot"}
+	originalStart, originalLine, currentStart, currentLine := int64(18), int64(21), int64(12), int64(15)
+	record := HostedCaptureRecord{
+		ProviderActor: actor,
+		Snapshot: reviewprovider.HostedPublicationSnapshot{
+			ReviewComments: []reviewprovider.ReviewComment{
+				{ID: 1, Author: actor, Path: "source.go", OriginalStartLine: &originalStart, OriginalLine: &originalLine, StartLine: &currentStart, Line: &currentLine},
+				{ID: 2, Author: actor, Path: "source.go", StartLine: &currentStart, Line: &currentLine},
+				{ID: 3, Author: actor, Path: "source.go", OriginalLine: &originalLine, StartLine: &currentStart, Line: &currentLine},
+			},
+		},
+	}
+	got := HostedUnreadComments(record)
+	if len(got) != 3 || got[0].StartLine != 18 || got[0].Line != 21 || got[1].StartLine != 12 || got[1].Line != 15 || got[2].StartLine != 0 || got[2].Line != 21 {
+		t.Fatalf("retained coordinates were not selected from one revision: %+v", got)
+	}
+}

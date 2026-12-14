@@ -75,10 +75,15 @@ func HostedUnreadComments(record HostedCaptureRecord) []reviewexec.HostedUnreadC
 			continue
 		}
 		item := reviewexec.HostedUnreadComment{Kind: "inline", CommentID: c.ID, ReviewID: c.ReviewID, Path: c.Path, UpdatedAt: stamp(c.UpdatedAt)}
-		if line := firstLine(c.Line, c.OriginalLine); line != nil {
+		// Unread comments are returned against the operation's original head.
+		start, line := c.OriginalStartLine, c.OriginalLine
+		if start == nil && line == nil {
+			start, line = c.StartLine, c.Line
+		}
+		if line != nil {
 			item.Line = *line
 		}
-		if start := firstLine(c.StartLine, c.OriginalStartLine); start != nil {
+		if start != nil {
 			item.StartLine = *start
 		}
 		add(item, c.CreatedAt, c.Body)
@@ -96,15 +101,6 @@ func HostedUnreadComments(record HostedCaptureRecord) []reviewexec.HostedUnreadC
 		out = append(out, item.comment)
 	}
 	return out
-}
-
-func firstLine(values ...*int64) *int64 {
-	for _, v := range values {
-		if v != nil {
-			return v
-		}
-	}
-	return nil
 }
 
 func clipUnread(body string) (string, bool) {
