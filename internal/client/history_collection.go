@@ -129,6 +129,13 @@ func ValidateHistoryCollectionWait(seconds int) error {
 func HistoryCollectionBudget(seconds int) time.Duration {
 	return time.Duration(seconds+5) * time.Second
 }
+
+// HistoryCollectionEnqueueBudget covers the two writer phases before the
+// selected wait and the final authorization/read. Leave transport headroom
+// beyond the daemon's wait+9s write deadline.
+func HistoryCollectionEnqueueBudget(seconds int) time.Duration {
+	return time.Duration(seconds+10) * time.Second
+}
 func historyPositionValid(p HistoryPosition, pulls int) bool {
 	return p.PullIndex >= 0 && p.PullIndex < pulls && p.Page >= 1 && p.Page <= 2147483647 && oneReviewOf(p.Resource, "pull", "reviews", "review_comments", "issue_comments") && (p.Resource != "pull" || p.Page == 1)
 }
@@ -171,7 +178,7 @@ func (c *Client) CollectHistory(ctx context.Context, key string, selection Histo
 		result.Receipt = &HistoryCollectionReceipt{}
 		return decodeResponse(data, result.Receipt)
 	}
-	err := c.requestBoundedOptions(ctx, http.MethodPost, c.projectPath("history", "collections"), nil, true, key, body, http.StatusAccepted, true, &result, maxResponseBytes, decode, &sourceWaitOptions{seconds: waitSeconds, status: &status, budget: HistoryCollectionBudget})
+	err := c.requestBoundedOptions(ctx, http.MethodPost, c.projectPath("history", "collections"), nil, true, key, body, http.StatusAccepted, true, &result, maxResponseBytes, decode, &sourceWaitOptions{seconds: waitSeconds, status: &status, budget: HistoryCollectionEnqueueBudget, mutationHeadroom: HistoryCollectionEnqueueBudget(0)})
 	if err != nil {
 		return HistoryCollectionResult{}, err
 	}

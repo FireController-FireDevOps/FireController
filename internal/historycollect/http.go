@@ -84,8 +84,8 @@ func (e *Engine) captureHTTP(w http.ResponseWriter, r *http.Request) {
 	core.WriteJSON(w, http.StatusOK, value)
 }
 
-func responseDeadline(w http.ResponseWriter, seconds int) error {
-	err := http.NewResponseController(w).SetWriteDeadline(time.Now().Add(time.Duration(seconds+5) * time.Second))
+func responseDeadline(w http.ResponseWriter, seconds int, headroom time.Duration) error {
+	err := http.NewResponseController(w).SetWriteDeadline(time.Now().Add(time.Duration(seconds)*time.Second + headroom))
 	if err != nil && !errors.Is(err, http.ErrNotSupported) {
 		return core.Fail("internal_error", "The response deadline could not be established; no action was accepted.", 500)
 	}
@@ -118,7 +118,9 @@ func (e *Engine) enqueueHTTP(w http.ResponseWriter, r *http.Request) {
 		core.WriteError(w, err)
 		return
 	}
-	if err := responseDeadline(w, seconds); err != nil {
+	// Reserve both two-second writer phases before the wait, in addition
+	// to the existing read/response headroom after observation ends.
+	if err := responseDeadline(w, seconds, 9*time.Second); err != nil {
 		core.WriteError(w, err)
 		return
 	}
@@ -191,7 +193,7 @@ func (e *Engine) readHTTP(w http.ResponseWriter, r *http.Request) {
 		core.WriteError(w, err)
 		return
 	}
-	if err := responseDeadline(w, seconds); err != nil {
+	if err := responseDeadline(w, seconds, 5*time.Second); err != nil {
 		core.WriteError(w, err)
 		return
 	}

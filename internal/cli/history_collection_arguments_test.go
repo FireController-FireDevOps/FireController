@@ -54,9 +54,13 @@ func TestHistoryCLIOuterContextIncludesExplicitWaitAndIdentityBudget(t *testing.
 			deadline, ok := ctx.Deadline()
 			cancel()
 			// 30 seconds of observation, five seconds of response grace,
-			// and ten seconds of identity/credential recovery headroom.
-			if !ok || deadline.Sub(now) != 45*time.Second {
-				t.Fatalf("%s outer budget = %v (deadline set: %t), want 45s", args[1], deadline.Sub(now), ok)
+			// and ten seconds of identity/credential recovery headroom. Enqueue also budgets writer admission.
+			want := 45 * time.Second
+			if args[1] == "collect" {
+				want = 50 * time.Second
+			}
+			if !ok || deadline.Sub(now) != want {
+				t.Fatalf("%s outer budget = %v (deadline set: %t), want %v", args[1], deadline.Sub(now), ok, want)
 			}
 			parent, stop := context.WithTimeout(t.Context(), 10*time.Second)
 			ctx, cancel = serviceRequestContext(parent, call)

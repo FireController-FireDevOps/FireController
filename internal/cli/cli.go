@@ -392,7 +392,11 @@ func serviceRequestContext(ctx context.Context, call invocation) (context.Contex
 		timeout = client.ReviewOperationBudget(call.reviewRun.waitSeconds)
 	}
 	if call.history != nil && (call.subcommand == "collect" || call.subcommand == "collection") {
-		timeout = client.HistoryCollectionBudget(call.history.waitSeconds) + 2*serviceTimeout
+		budget := client.HistoryCollectionBudget
+		if call.subcommand == "collect" {
+			budget = client.HistoryCollectionEnqueueBudget
+		}
+		timeout = budget(call.history.waitSeconds) + 2*serviceTimeout
 	}
 	if call.history != nil && call.history.operation == "export-page" {
 		timeout = client.HistoryCaptureCommandBudget()

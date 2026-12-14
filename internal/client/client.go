@@ -408,6 +408,7 @@ type sourceWaitOptions struct {
 	seconds                          int
 	status                           *int
 	budget                           func(int) time.Duration
+	mutationHeadroom                 time.Duration
 }
 
 func (w *sourceWaitOptions) requestBudget() time.Duration {
@@ -449,7 +450,7 @@ func (c *Client) requestWithCapabilities(ctx context.Context, method string, seg
 		if parent, ok := ctx.Deadline(); mutation && ok && wait.seconds > 0 {
 			// Bootstrap shares the caller budget. Leave an ordinary response
 			// margin so committed work can return its original pending receipt.
-			fit := int(max(0, time.Until(parent)-requestTimeout) / time.Second)
+			fit := int(max(0, time.Until(parent)-max(requestTimeout, wait.mutationHeadroom)) / time.Second)
 			if fit < wait.seconds {
 				reduced := *wait
 				reduced.seconds = fit
