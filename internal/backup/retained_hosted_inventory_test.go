@@ -56,6 +56,33 @@ func TestRetainedHostedReplyAndPrunedSuffixInventory(t *testing.T) {
 	}
 }
 
+func TestRetainedReviewCanonicalCatalog(t *testing.T) {
+	f := newRestoreFixture(t)
+	ctx := t.Context()
+	if err := reviewexec.EnsureRetainedReviewSchema(ctx, f.store); err != nil {
+		t.Fatal(err)
+	}
+	db := f.store.DB()
+	versions := make(map[string]int)
+	for _, domain := range []string{
+		reviewexec.CLICaptureReleaseDomain, reviewexec.HostedCaptureReleaseDomain,
+		reviewexec.HostedObservationPruneDomain, reviewexec.HostedReplyWaitDomain,
+		reviewexec.HostedUnreadReleaseDomain,
+	} {
+		var version int
+		if err := db.QueryRowContext(ctx, "SELECT value FROM metadata WHERE key=?", "schema:"+domain).Scan(&version); err != nil {
+			t.Fatal(err)
+		}
+		if version != reviewexec.RetainedReviewSchemaVersion {
+			t.Fatalf("%s: got schema version %d", domain, version)
+		}
+		versions[domain] = version
+	}
+	if err := reviewexec.ValidateRetainedReviewCatalog(ctx, db, versions); err != nil {
+		t.Fatalf("ordinary initialized retained review catalog: %v", err)
+	}
+}
+
 func TestRetainedAttentionCanonicalCatalog(t *testing.T) {
 	f := newRestoreFixture(t)
 	if err := inbox.EnsureAttentionSchema(t.Context(), f.store); err != nil {

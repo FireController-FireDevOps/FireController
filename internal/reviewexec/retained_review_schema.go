@@ -46,7 +46,11 @@ func ValidateRetainedReviewCatalog(ctx context.Context, q interface {
 	QueryRowContext(context.Context, string, ...any) *sql.Row
 }, versions map[string]int) error {
 	for _, owner := range retainedReviewSchema {
-		if versions[owner.domain] == 0 {
+		version := versions[owner.domain]
+		if version != 0 && version != RetainedReviewSchemaVersion {
+			return core.Fail("schema_invalid", "The "+owner.domain+" schema version is unsupported.", 500)
+		}
+		if version == 0 {
 			for _, object := range owner.objects {
 				var present bool
 				if err := q.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name=? COLLATE NOCASE)", object.Name).Scan(&present); err != nil {
