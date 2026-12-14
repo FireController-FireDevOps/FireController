@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"crypto/rand"
+	"crypto/sha1"
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
@@ -91,8 +92,10 @@ func dialAppServer(ctx context.Context, socket string) (*appServerRPC, error) {
 	}
 	key := make([]byte, 16)
 	_, _ = rand.Read(key)
+	requestKey := base64.StdEncoding.EncodeToString(key)
+	accept := sha1.Sum([]byte(requestKey + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"))
 	request := "GET / HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n" +
-		"Sec-WebSocket-Key: " + base64.StdEncoding.EncodeToString(key) + "\r\nSec-WebSocket-Version: 13\r\n\r\n"
+		"Sec-WebSocket-Key: " + requestKey + "\r\nSec-WebSocket-Version: 13\r\n\r\n"
 	if _, err := io.WriteString(conn, request); err != nil {
 		conn.Close()
 		return nil, err
@@ -104,7 +107,7 @@ func dialAppServer(ctx context.Context, socket string) (*appServerRPC, error) {
 		return nil, err
 	}
 	response.Body.Close()
-	if response.StatusCode != http.StatusSwitchingProtocols {
+	if response.StatusCode != http.StatusSwitchingProtocols || response.Header.Get("Sec-WebSocket-Accept") != base64.StdEncoding.EncodeToString(accept[:]) {
 		conn.Close()
 		return nil, fmt.Errorf("app-server upgrade: %s", response.Status)
 	}
@@ -206,7 +209,7 @@ func (r *appServerRPC) read() ([]byte, error) {
 			}
 			length = binary.BigEndian.Uint64(ext)
 		}
-		if length > 64<<20 {
+		if length+uint64(len(message)) > 4<<20 || (opcode >= 8 && (!final || length > 125)) {
 			return nil, fmt.Errorf("app-server frame too large (%d bytes)", length)
 		}
 		var mask []byte
