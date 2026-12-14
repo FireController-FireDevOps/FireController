@@ -68,7 +68,16 @@ func ReadRecoveryStatus(ctx context.Context, store *core.Store) (RecoveryStatus,
 func readRecoveryStatus(ctx context.Context, db sqlReader) (RecoveryStatus, error) {
 	var status RecoveryStatus
 	var signing string
-	if db.QueryRowContext(ctx, `SELECT value FROM metadata WHERE key='instance_id'`).Scan(&status.InstanceID) != nil || !instanceID.MatchString(status.InstanceID) || db.QueryRowContext(ctx, `SELECT value FROM metadata WHERE key='signing_key'`).Scan(&signing) != nil || !digest.MatchString(signing) {
+	if err := db.QueryRowContext(ctx, `SELECT value FROM metadata WHERE key='instance_id'`).Scan(&status.InstanceID); err != nil {
+		return RecoveryStatus{}, classifySchemaInventoryRead(ctx, err)
+	}
+	if !instanceID.MatchString(status.InstanceID) {
+		return RecoveryStatus{}, invalid()
+	}
+	if err := db.QueryRowContext(ctx, `SELECT value FROM metadata WHERE key='signing_key'`).Scan(&signing); err != nil {
+		return RecoveryStatus{}, classifySchemaInventoryRead(ctx, err)
+	}
+	if !digest.MatchString(signing) {
 		return RecoveryStatus{}, invalid()
 	}
 	fields, err := readRestoreFields(ctx, db)
@@ -76,8 +85,8 @@ func readRecoveryStatus(ctx context.Context, db sqlReader) (RecoveryStatus, erro
 		return RecoveryStatus{}, err
 	}
 	var actual int64
-	if db.QueryRowContext(ctx, `SELECT coalesce(max(sequence),0) FROM events`).Scan(&actual) != nil {
-		return RecoveryStatus{}, invalid()
+	if err := db.QueryRowContext(ctx, `SELECT coalesce(max(sequence),0) FROM events`).Scan(&actual); err != nil {
+		return RecoveryStatus{}, classifySchemaInventoryRead(ctx, err)
 	}
 	status, sequence, err := recoveryStatusFields(ctx, db, status.InstanceID, fields, actual)
 	if err != nil {

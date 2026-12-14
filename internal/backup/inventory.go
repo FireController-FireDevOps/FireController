@@ -699,6 +699,9 @@ func ValidateInstalledV7Destination(ctx context.Context, tx *sql.Tx) error {
 	if status.State == "inactive" {
 		return inactiveRestore()
 	}
+	if err = validateInstalledQueueWindowEpoch(ctx, tx); err != nil {
+		return err
+	}
 	if err = validateAdministrationContent(ctx, tx, versions); err != nil {
 		return err
 	}
@@ -750,6 +753,19 @@ func ValidateInstalledV7Destination(ctx context.Context, tx *sql.Tx) error {
 		if err = reviews.ValidateActiveQueueProjectionImage(ctx, tx, false); err != nil {
 			return schemaInventoryError(ctx)
 		}
+	}
+	return nil
+}
+
+func validateInstalledQueueWindowEpoch(ctx context.Context, tx *sql.Tx) error {
+	if err := reviews.ValidateQueueWindowCacheEpoch(ctx, tx); err != nil {
+		var mismatch *core.Error
+		if errors.As(err, &mismatch) && mismatch.Code == "storage_unavailable" {
+			// Reviews reports a successfully read but inconsistent epoch
+			// through its normal retained-history error.
+			return invalid()
+		}
+		return classifySchemaInventoryRead(ctx, err)
 	}
 	return nil
 }
@@ -852,14 +868,18 @@ func validateSchemaMode(ctx context.Context, db sqlReader, allowInactive, histor
 	 WHERE key LIKE 'restore:%' OR (key LIKE 'schema:%' AND (NOT ? OR substr(key,8) IN (SELECT value FROM json_each(?)))) LIMIT 129`,
 		serving, inventoryNames(supportedDomains))
 	if err != nil {
-		return nil, invalid()
+		return nil, classifySchemaInventoryRead(ctx, err)
 	}
 	versions := map[string]int{}
 	count := 0
 	for rows.Next() {
 		count++
 		var key, value string
-		if rows.Scan(&key, &value) != nil || count > 128 {
+		if err := rows.Scan(&key, &value); err != nil {
+			rows.Close()
+			return nil, classifySchemaInventoryRead(ctx, err)
+		}
+		if count > 128 {
 			rows.Close()
 			return nil, invalid()
 		}
@@ -879,7 +899,7 @@ func validateSchemaMode(ctx context.Context, db sqlReader, allowInactive, histor
 	err = rows.Err()
 	rows.Close()
 	if err != nil {
-		return nil, invalid()
+		return nil, classifySchemaInventoryRead(ctx, err)
 	}
 	if err := reviewexec.ValidateRetainedReviewCatalog(ctx, db, versions); err != nil {
 		return nil, validatedSchemaInventoryError(ctx, err)
