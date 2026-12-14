@@ -138,19 +138,21 @@ func confirmGreenBranchStatuses(ctx context.Context, reader BranchCIReader, repo
 	if err != nil || current.HeadSHA != head || !strings.EqualFold(current.Repository, repository) {
 		return false
 	}
-	latest := func(statuses []reviewprovider.CICommitStatus) map[string]reviewprovider.CICommitStatus {
-		selected := make(map[string]reviewprovider.CICommitStatus)
-		for _, status := range statuses {
-			prior, ok := selected[status.Context]
-			if !ok || status.UpdatedAt.After(prior.UpdatedAt) || status.UpdatedAt.Equal(prior.UpdatedAt) && status.ID > prior.ID {
-				selected[status.Context] = status
-			}
-		}
-		return selected
-	}
-	return maps.EqualFunc(latest(used), latest(current.Statuses), func(a, b reviewprovider.CICommitStatus) bool {
+	return maps.EqualFunc(latestBranchStatuses(used), latestBranchStatuses(current.Statuses), func(a, b reviewprovider.CICommitStatus) bool {
 		return a.ID == b.ID && a.State == b.State && a.UpdatedAt.Equal(b.UpdatedAt)
 	})
+}
+
+func latestBranchStatuses(statuses []reviewprovider.CICommitStatus) map[string]reviewprovider.CICommitStatus {
+	selected := make(map[string]reviewprovider.CICommitStatus)
+	for _, status := range statuses {
+		key := strings.ToLower(status.Context)
+		prior, ok := selected[key]
+		if !ok || status.UpdatedAt.After(prior.UpdatedAt) || status.UpdatedAt.Equal(prior.UpdatedAt) && status.ID > prior.ID {
+			selected[key] = status
+		}
+	}
+	return selected
 }
 
 type branchAttemptKey struct{ workflow, fallbackSuite int64 }
@@ -385,8 +387,15 @@ func verdictOf(inv reviewprovider.CIResultInventory, workflows map[int64]reviewp
 			pending = true
 		}
 	}
-	for _, s := range inv.Statuses {
-		keep(identity{name: s.Context, status: true}, run{at: s.UpdatedAt, id: s.ID, fail: s.State == "failure" || s.State == "error", passed: s.State == "success", done: s.State != "pending"})
+	statuses := latestBranchStatuses(inv.Statuses)
+	for contextKey, s := range statuses {
+		keep(identity{name: contextKey, status: true}, run{at: s.UpdatedAt, id: s.ID, fail: s.State == "failure" || s.State == "error", passed: s.State == "success", done: s.State != "pending"})
+	}
+	displayName := func(key identity) string {
+		if key.status {
+			return statuses[key.name].Context
+		}
+		return key.name
 	}
 	names := map[string]int{}
 	identities := map[string]int{}
@@ -403,7 +412,7 @@ func verdictOf(inv reviewprovider.CIResultInventory, workflows map[int64]reviewp
 		}
 	}
 	for key := range newest {
-		names[key.name]++
+		names[displayName(key)]++
 		identities[stableID(key)]++
 	}
 	v := branchVerdict{pending: pending}
@@ -415,7 +424,7 @@ func verdictOf(inv reviewprovider.CIResultInventory, workflows map[int64]reviewp
 		}
 		v.passed = v.passed || r.passed
 		if r.fail {
-			name := key.name
+			name := displayName(key)
 			// Keep the familiar short label unless two identities share it.
 			if names[name] > 1 {
 				switch {
@@ -727,7 +736,7 @@ func (m *Monitor) branchCI(ctx context.Context) (finding, error) {
 			if !confirmGreenBranchStatuses(ctx, reader, w.Repository, head, inv.Statuses) ||
 				!confirmGreenBranchAttempts(ctx, reader, w.Repository, w.RepositoryID, head, branch, workflows) {
 				v.pending = true
-			} else if latest, err := reader.BranchHead(ctx, w.Repository, branch); err != nil || latest != head {
+			} else if latest, err := reader.BranchHead(ctx, w.Repository, branch); err != nil || latest != head || !repositoryMatches() {
 				v.pending = true
 			}
 		}
