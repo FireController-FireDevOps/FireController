@@ -184,6 +184,13 @@ func (r *appServerRPC) write(message any) error {
 	return err
 }
 
+const maxAppServerMessageBytes = 4 << 20
+
+func appServerFrameFits(messageBytes int, frameBytes uint64) bool {
+	return messageBytes >= 0 && messageBytes <= maxAppServerMessageBytes &&
+		frameBytes <= uint64(maxAppServerMessageBytes-messageBytes)
+}
+
 // read returns the next complete text message, answering pings and joining
 // continuation frames.
 func (r *appServerRPC) read() ([]byte, error) {
@@ -202,14 +209,20 @@ func (r *appServerRPC) read() ([]byte, error) {
 				return nil, err
 			}
 			length = uint64(binary.BigEndian.Uint16(ext))
+			if length < 126 {
+				return nil, fmt.Errorf("app-server frame length uses a non-minimal encoding")
+			}
 		case 127:
 			ext := make([]byte, 8)
 			if _, err := io.ReadFull(r.reader, ext); err != nil {
 				return nil, err
 			}
 			length = binary.BigEndian.Uint64(ext)
+			if length < 1<<16 || length>>63 != 0 {
+				return nil, fmt.Errorf("app-server frame length uses an invalid 64-bit encoding")
+			}
 		}
-		if length+uint64(len(message)) > 4<<20 || (opcode >= 8 && (!final || length > 125)) {
+		if !appServerFrameFits(len(message), length) || (opcode >= 8 && (!final || length > 125)) {
 			return nil, fmt.Errorf("app-server frame too large (%d bytes)", length)
 		}
 		var mask []byte
