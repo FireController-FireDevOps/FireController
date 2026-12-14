@@ -67,7 +67,7 @@ func parseHistory(operation string, args []string) (*historyInvocation, bool) {
 		}
 		if !assigned {
 			i++
-			if i >= len(args) {
+			if i >= len(args) || strings.HasPrefix(args[i], "--") {
 				return nil, false
 			}
 			value = args[i]
@@ -180,7 +180,22 @@ func executeHistory(ctx, parent context.Context, c *client.Client, h *historyInv
 	}
 	if err != nil {
 		mutation := h.operation == "collect" || h.operation == "resume" || h.operation == "cancel"
-		return reportDetails(stderr, ExitConfig, diagnostic{Code: "output_failed", Message: "The collection result could not be written.", Action: "For a mutation retry the exact same key, request and binding; for an export inspect the selected output file before retrying.", OutcomeUnknown: mutation})
+		failure := diagnostic{Code: "output_failed", Message: "The collection result could not be written.", Action: "For a mutation retry the exact same key, request and binding; for an export inspect the selected output file before retrying.", OutcomeUnknown: mutation}
+		var operationID string
+		switch result := value.(type) {
+		case client.HistoryCollectionResult:
+			if result.Receipt != nil {
+				operationID = result.Receipt.ID
+			} else if result.Operation != nil {
+				operationID = result.Operation.ID
+			}
+		case client.HistoryCollectionReceipt:
+			operationID = result.ID
+		}
+		if mutation && historyID(operationID, "history_collection_") {
+			failure.Details = map[string]string{"operation_id": operationID}
+		}
+		return reportDetails(stderr, ExitConfig, failure)
 	}
 	return ExitSuccess
 }
