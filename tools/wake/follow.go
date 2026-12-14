@@ -94,7 +94,7 @@ type retryableWakeFollowFailure struct{ cause error }
 func (e *retryableWakeFollowFailure) Error() string { return e.cause.Error() }
 func (e *retryableWakeFollowFailure) Unwrap() error { return e.cause }
 
-func classifyWakeClaimRead(err error) error {
+func classifyWakeFollowRead(err error) error {
 	var failure *client.Error
 	if errors.As(err, &failure) {
 		switch failure.Status {
@@ -129,7 +129,7 @@ func drain(ctx context.Context, fc wakeService, host, path string, state *wakeSt
 		if err != nil {
 			var failure *client.Error
 			if !errors.As(err, &failure) || failure.Code != "wake_claim_unavailable" {
-				return classifyWakeClaimRead(err)
+				return classifyWakeFollowRead(err)
 			}
 		}
 		if err == nil && (current.WorkerID != worker || current.ClaimGeneration != item.ClaimGeneration || current.Kind != "codex" || current.Target != item.Target || !validTarget(current.Target)) {
@@ -197,8 +197,18 @@ func follow(ctx context.Context, fc wakeService, host, path string, state *wakeS
 			read, cancel := context.WithTimeout(ctx, 10*time.Second)
 			cursor, err := fc.HostWakeHead(read, host)
 			cancel()
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				return ctxErr
+			}
 			if err != nil {
-				return err
+				var retry *retryableWakeFollowFailure
+				if !errors.As(classifyWakeFollowRead(err), &retry) {
+					return err
+				}
+				if err := pauseWakeReconnect(ctx); err != nil {
+					return err
+				}
+				continue
 			}
 			if err = acceptPage(path, state, client.HostWakeAttentionPage{NextCursor: cursor}); err != nil {
 				return err
