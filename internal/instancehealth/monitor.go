@@ -43,6 +43,7 @@ var ErrScheduledInbox = errors.New("scheduled health inbox notice failed")
 // Config selects the facts the monitor reads. Paths are operator files; the
 // monitor never lists directories or contacts storage providers.
 type Config struct {
+	BranchCI     func(context.Context, string) BranchCIReader
 	DataDir      string
 	OffsiteFiles []string
 	CgroupDir    string
@@ -127,6 +128,9 @@ func (m *Monitor) check(ctx context.Context) (checkErr, inboxErr, pushErr error)
 
 func (m *Monitor) reconcileDetectors(ctx context.Context, now time.Time) error {
 	findings := []finding{m.offsite(now), m.disk(), m.memory()}
+	if m.config.BranchCI != nil {
+		findings = append(findings, m.branchCI(ctx))
+	}
 	m.recoveryMu.Lock()
 	defer m.recoveryMu.Unlock()
 	var recoveryNext string
@@ -145,6 +149,17 @@ func (m *Monitor) reconcileDetectors(ctx context.Context, now time.Time) error {
 		// before reconciliation selects due reminders.
 		if err = escalateReportedIssues(ctx, tx, now); err != nil {
 			return err
+		}
+		for i := range all {
+			if all[i].branches != nil {
+				ops, err := readOperators(ctx, tx)
+				if err != nil {
+					return err
+				}
+				if err = reconcileBranchStates(ctx, tx, ops, &all[i], now); err != nil {
+					return err
+				}
+			}
 		}
 		if err = reconcileFindings(ctx, tx, now, all); err != nil {
 			return err

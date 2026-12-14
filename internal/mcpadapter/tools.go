@@ -18,9 +18,16 @@ import (
 
 // Keep model-facing waits plus establishment within 55 seconds, leaving
 // transport/serialization margin under a 60-second host tool deadline.
+func actionsReadTool(name string) bool {
+	return name == "actions_liveness_read" || name == "actions_run_read" || name == "actions_job_log_read"
+}
+
 const maxToolWaitSeconds = 50
 
 type arguments struct {
+	actionsDiagnostic          client.ActionsDiagnosticOptions
+	actionsRunDiagnostic       client.ActionsRunDiagnosticOptions
+	actionsJobLog              client.ActionsJobLogOptions
 	operationControl           client.ReviewOperationControl
 	ciWatchTargets             []client.CIWatchTarget
 	ownerManagement            *ownerManagementInvocation
@@ -74,7 +81,7 @@ func boundServer(binding profile.Binding) *mcp.Server {
 }
 
 func connectorToolServer(stdioBinding profile.Binding, remote *remoteMCP, multiProject, multiWorker bool) *mcp.Server {
-	options := &mcp.ServerOptions{Logger: slog.New(slog.NewTextHandler(io.Discard, nil)), Capabilities: &mcp.ServerCapabilities{Tools: &mcp.ToolCapabilities{}}, PageSize: 128}
+	options := &mcp.ServerOptions{Logger: slog.New(slog.NewTextHandler(io.Discard, nil)), Capabilities: &mcp.ServerCapabilities{Tools: &mcp.ToolCapabilities{}}, PageSize: 160}
 	if remote != nil {
 		options.SupportedProtocolVersions = remoteProtocolVersions
 		options.PageSize = 64
@@ -96,7 +103,7 @@ func connectorToolServer(stdioBinding profile.Binding, remote *remoteMCP, multiP
 	definitions = append(definitions, healthDefinitions()...)
 	definitions = append(definitions, projectMapDefinitions()...)
 	definitions = append(definitions, messageWaitDefinition())
-	definitions = append(definitions, ciWatchDefinition())
+	definitions = append(definitions, ciWatchDefinition(), actionsDiagnosticDefinition(), actionsRunDiagnosticDefinition(), actionsJobLogDefinition())
 	if remote != nil {
 		definitions = append(definitions, connectorProjectsDefinition())
 	}
@@ -114,7 +121,7 @@ func connectorToolServer(stdioBinding profile.Binding, remote *remoteMCP, multiP
 		if tool.name != connectorProjectsTool && multiProject {
 			tool = multiProjectDefinition(tool)
 		}
-		openWorld := existingManagementExternal(tool.name) || tool.name == "health_test_push" || tool.name == "wait_for_ci" || tool.name == "review_start" || checkpointWrite(tool.name) || tool.name == "review_request" || tool.name == "review_source_refresh"
+		openWorld := actionsReadTool(tool.name) || existingManagementExternal(tool.name) || tool.name == "health_test_push" || tool.name == "wait_for_ci" || tool.name == "review_start" || checkpointWrite(tool.name) || tool.name == "review_request" || tool.name == "review_source_refresh"
 		destructive := tool.name == "health_settings_replace" || tool.name == "review_queue_remove" || ownerManagementDestructive(tool.name) || existingManagementDestructive(tool.name) || tool.name == "review_operation_control" || adoptionDestructive(tool.name) || tool.name == "review_rounds_configure" || tool.name == "review_queue_edit" || tool.name == "worker_pause_replace" || tool.name == "job_primary_replace" || tool.name == "map_entry_replace" || tool.name == "job_workstream_replace" || tool.name == "note_update" || tool.name == "job_update" || tool.name == "job_checklist_replace" || tool.name == "review_finding_decide" || tool.name == "review_finding_fix" || tool.name == "review_finding_route" || tool.name == "review_route_decide" || tool.name == "review_route_fix"
 		s.AddTool(&mcp.Tool{Name: tool.name, Description: tool.description, InputSchema: tool.schema, Annotations: &mcp.ToolAnnotations{ReadOnlyHint: !write, IdempotentHint: tool.name != "health_test_push", DestructiveHint: &destructive, OpenWorldHint: &openWorld}}, func(ctx context.Context, request *mcp.CallToolRequest) (response *mcp.CallToolResult, protocolErr error) {
 			var args arguments
@@ -226,6 +233,9 @@ func connectorToolServer(stdioBinding profile.Binding, remote *remoteMCP, multiP
 				}{binding.Context, buildinfo.ConnectionInfo(Version)}, false), nil
 			}
 			timeout := 5 * time.Second
+			if actionsReadTool(tool.name) {
+				timeout = client.ActionsDiagnosticBudget
+			}
 			if tool.name == "wait_for_ci" {
 				timeout = toolCallBudget(tool.name, args)
 			}
@@ -319,6 +329,12 @@ func connectorToolServer(stdioBinding profile.Binding, remote *remoteMCP, multiP
 				value, err = service.ReviewExecution(ctx)
 			case "review_operations_list":
 				value, err = service.ReviewOperations(ctx, args.reviewOperations)
+			case "actions_liveness_read":
+				value, err = service.ActionsLiveness(ctx, args.actionsDiagnostic)
+			case "actions_run_read":
+				value, err = service.ActionsRun(ctx, args.actionsRunDiagnostic)
+			case "actions_job_log_read":
+				value, err = service.ActionsJobLog(ctx, args.actionsJobLog)
 			case "wait_for_ci":
 				var watch client.CIWatchResult
 				watch, err = service.WatchCI(ctx, args.ciWatchTargets, args.reviewSourceWait)

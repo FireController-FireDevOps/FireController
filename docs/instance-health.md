@@ -67,3 +67,9 @@ The bound MCP server exposes `health_issues_list`, `health_issue_read`, `health_
 ## Remaining delivery
 
 Host-side restore and heartbeat automation, inbox notice supersession, owned work conditions, watched-branch CI and controller fault triage are later slices. The current monitor reads existing facts and reports faults. It has no host scheduler or provider execution role.
+
+### Watched-branch CI
+
+The monitor observes the exact head of each configured watched branch through its project's current review read capability. It attributes Actions check runs only to push suites naming that branch and commit; a PR validation or a workflow callback sharing the commit cannot make the watched branch red. Project commit statuses are also read. Unavailable, pending, and moved-head observations do not clear an open warning.
+
+A new or changed failure set generates one Controller-origin Inbox message for the current active project contact, unless that worker already receives the operator notice in the same project. The Inbox message records what was observed; current state and recovery remain in instance health. No contact means no contact message. This observation does not change branch protection, required CI decisions, or review scheduling.

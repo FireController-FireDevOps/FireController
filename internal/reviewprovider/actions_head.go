@@ -11,7 +11,7 @@ import (
 
 type ActionsHeadRun struct {
 	ID, CheckSuiteID, WorkflowID, RunNumber, RunAttempt, RepositoryID int64
-	Repository, HeadSHA, Event, Status, Conclusion                    string
+	Repository, HeadSHA, HeadBranch, Event, Status, Conclusion        string
 	CreatedAt, UpdatedAt                                              time.Time
 }
 
@@ -87,7 +87,7 @@ func (g *GitHub) actionsHeadRuns(ctx context.Context, path, repository string, r
 			created, _ := actionsTime(raw.CreatedAt)
 			updated, _ := actionsTime(raw.UpdatedAt)
 			conclusion, _ := actionsState(raw.Status, raw.Conclusion)
-			rows = append(rows, ActionsHeadRun{ID: raw.ID, CheckSuiteID: raw.CheckSuiteID, WorkflowID: raw.WorkflowID, RunNumber: raw.RunNumber, RunAttempt: raw.RunAttempt, RepositoryID: raw.Repository.ID, Repository: raw.Repository.FullName, HeadSHA: raw.HeadSHA, Event: raw.Event, Status: raw.Status, Conclusion: conclusion, CreatedAt: created, UpdatedAt: updated})
+			rows = append(rows, ActionsHeadRun{ID: raw.ID, CheckSuiteID: raw.CheckSuiteID, WorkflowID: raw.WorkflowID, RunNumber: raw.RunNumber, RunAttempt: raw.RunAttempt, RepositoryID: raw.Repository.ID, Repository: raw.Repository.FullName, HeadSHA: raw.HeadSHA, HeadBranch: raw.HeadBranch, Event: raw.Event, Status: raw.Status, Conclusion: conclusion, CreatedAt: created, UpdatedAt: updated})
 		}
 		next, more, err := nextPageWithQuery(headers.Values("Link"), g.baseURL, path, page, fixed)
 		if err != nil || more && (next != page+1 || len(envelope.Runs) == 0 || int64(len(rows)) >= total) {

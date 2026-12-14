@@ -35,3 +35,9 @@ Passive Hosted archive collection can retain unrelated comments with contradicto
 ## Validation boundary
 
 Focused validation scenarios include bounded HTTP and conditional revalidation, unique parent lookup, explicit history pages, required-check rule decoding and malformed or conflicting Hosted inventories. Qualification results belong to the slice's validation record; this document makes no installed-provider, native-recovery or operational-cutover claim.
+
+### Bounded Actions diagnostics
+
+The project-bound explicit diagnostic reads share the existing source worker pool, require project read access, and enforce current capability and repository identity. The repository liveness view is a non-atomic observation of run age, not evidence of runner capacity or a dead run. The run view binds an exact current run attempt and returns bounded counts and job rows. The job log view returns bounded failure excerpts and tail, or whole-line pages with continuation; log storage receives no API credential. These reads do not retry, cancel, enroll, or alter required CI judgments.
+
+Use `fc reviews actions-liveness`, `fc reviews actions-run --run ID --attempt N`, or MCP `actions_liveness_read`, `actions_run_read` and `actions_job_log_read`. Read a long log in pages rather than requesting a raw download.

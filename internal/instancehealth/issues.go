@@ -67,6 +67,7 @@ type observation struct {
 // finding is one detector's complete result for a kind. Open issues of an
 // evaluated kind that are neither present nor kept are resolved.
 type finding struct {
+	branches *branchFindings
 	kind     string
 	ok       bool
 	problems []observation

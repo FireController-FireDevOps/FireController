@@ -248,6 +248,9 @@ func TestDiscoveryAndLocalContextAcrossSDKProtocolVersions(t *testing.T) {
 			expected["review_hosted_unread_read"], expected["review_hosted_release"] = true, true
 			expected["review_operation_control"] = true
 			expected["wait_for_ci"] = true
+			expected["actions_liveness_read"] = true
+			expected["actions_run_read"] = true
+			expected["actions_job_log_read"] = true
 			expected["review_rounds_read"], expected["review_rounds_configure"] = true, true
 			expected["review_start"], expected["review_selection_read"] = true, true
 			expected["review_queue"], expected["review_pull"], expected["review_runs"], expected["review_run"] = true, true, true, true
@@ -315,7 +318,7 @@ func TestDiscoveryAndLocalContextAcrossSDKProtocolVersions(t *testing.T) {
 				} else if *a.DestructiveHint != wantDestructive {
 					t.Errorf("%s destructiveHint: want %v, got %v", tool.Name, wantDestructive, *a.DestructiveHint)
 				}
-				wantOpen := tool.Name == "history_collection_enqueue" || tool.Name == "history_collection_resume" || tool.Name == "health_test_push" || tool.Name == "wait_for_ci" || tool.Name == "review_start" || tool.Name == "review_request" || tool.Name == "review_source_refresh" || tool.Name == "review_checkpoint_publish" || tool.Name == "review_checkpoint_recover"
+				wantOpen := tool.Name == "actions_liveness_read" || tool.Name == "actions_run_read" || tool.Name == "actions_job_log_read" || tool.Name == "history_collection_enqueue" || tool.Name == "history_collection_resume" || tool.Name == "health_test_push" || tool.Name == "wait_for_ci" || tool.Name == "review_start" || tool.Name == "review_request" || tool.Name == "review_source_refresh" || tool.Name == "review_checkpoint_publish" || tool.Name == "review_checkpoint_recover"
 				if a.OpenWorldHint == nil {
 					t.Errorf("%s openWorldHint: want %v, got nil", tool.Name, wantOpen)
 				} else if *a.OpenWorldHint != wantOpen {
@@ -350,7 +353,7 @@ func TestDiscoveryCursorBeyondCurrentFirstPageInventory(t *testing.T) {
 	if err != nil || current.NextCursor != "" {
 		t.Fatal("current inventory must fit before synthetic overflow", err)
 	}
-	extra := 129 - len(current.Tools)
+	extra := 161 - len(current.Tools)
 	if extra < 1 {
 		t.Fatal("current inventory exceeds selected discovery page bound")
 	}
@@ -360,7 +363,7 @@ func TestDiscoveryCursorBeyondCurrentFirstPageInventory(t *testing.T) {
 		})
 	}
 	first, err := session.ListTools(t.Context(), nil)
-	if err != nil || len(first.Tools) != 128 || first.NextCursor == "" {
+	if err != nil || len(first.Tools) != 160 || first.NextCursor == "" {
 		t.Fatal("synthetic overflow did not produce bounded first page", err)
 	}
 	second, err := session.ListTools(t.Context(), &mcp.ListToolsParams{Cursor: first.NextCursor})
@@ -368,7 +371,7 @@ func TestDiscoveryCursorBeyondCurrentFirstPageInventory(t *testing.T) {
 		t.Fatal("synthetic discovery cursor did not return exact terminal tail", err)
 	}
 	all, err := allDiscoveredTools(t, session)
-	if err != nil || len(all.Tools) != 129 {
+	if err != nil || len(all.Tools) != 161 {
 		t.Fatal("cursor-capable discovery lost or duplicated tools", err)
 	}
 	names := map[string]bool{}

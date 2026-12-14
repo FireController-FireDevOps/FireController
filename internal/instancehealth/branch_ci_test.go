@@ -1,0 +1,101 @@
+package instancehealth_test
+
+import (
+	"context"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/benhook1013/FireController/internal/inbox"
+	"github.com/benhook1013/FireController/internal/instancehealth"
+	"github.com/benhook1013/FireController/internal/reviewprovider"
+)
+
+type branchFixture struct {
+	head      string
+	red       bool
+	moved     bool
+	readHeads int
+}
+
+func (f *branchFixture) BranchHead(context.Context, string, string) (string, error) {
+	f.readHeads++
+	if f.moved && f.readHeads%2 == 0 {
+		return strings.Repeat("b", 40), nil
+	}
+	return f.head, nil
+}
+func (f *branchFixture) CIResults(_ context.Context, repo, head string) (reviewprovider.CIResultInventory, error) {
+	result := "success"
+	if f.red {
+		result = "failure"
+	}
+	return reviewprovider.CIResultInventory{Repository: repo, HeadSHA: head, Checks: []reviewprovider.CICheckRun{
+		{ID: 1, SuiteID: 10, Name: "real check", Status: "completed", Conclusion: result},
+		{ID: 2, SuiteID: 20, Name: "PR check", Status: "completed", Conclusion: "failure"},
+		{ID: 3, SuiteID: 30, Name: "other branch check", Status: "completed", Conclusion: "failure"},
+	}}, nil
+}
+func (*branchFixture) ActionsRunsForHead(_ context.Context, repo string, id int64, head string) (reviewprovider.ActionsHeadInventory, error) {
+	return reviewprovider.ActionsHeadInventory{Repository: repo, RepositoryID: id, HeadSHA: head, Runs: []reviewprovider.ActionsHeadRun{
+		{CheckSuiteID: 10, Event: "push", HeadBranch: "develop"},
+		{CheckSuiteID: 20, Event: "pull_request", HeadBranch: "develop"},
+		{CheckSuiteID: 30, Event: "push", HeadBranch: "other"},
+	}}, nil
+}
+
+func TestWatchedBranchContactFeedUsesExactOwnPushAndNotifiesOnce(t *testing.T) {
+	f := setup(t)
+	if err := inbox.EnsureRolesSchema(t.Context(), f.store); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.store.DB().Exec(`INSERT INTO project_watched_branches VALUES(?, '["develop"]',1,'test','2026-01-01T00:00:00Z')`, f.home); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.store.DB().Exec(`INSERT INTO project_roles VALUES(?,'contact',?,1,'test','2026-01-01T00:00:00Z')`, f.home, f.observer); err != nil {
+		t.Fatal(err)
+	}
+	provider := &branchFixture{head: strings.Repeat("a", 40)}
+	now := time.Date(2026, 12, 14, 10, 0, 0, 0, time.UTC)
+	m := instancehealth.New(f.store, instancehealth.Config{Now: func() time.Time { return now }, BranchCI: func(_ context.Context, project string) instancehealth.BranchCIReader {
+		if project != f.home {
+			t.Errorf("unexpected project %s", project)
+		}
+		return provider
+	}})
+	check := func(wantNotices int, wantState string) {
+		t.Helper()
+		now = now.Add(time.Minute)
+		if err := m.Check(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		var count int
+		if err := f.store.DB().QueryRow(`SELECT COUNT(*) FROM inbox_messages WHERE project_id=? AND recipient_worker_id=? AND origin_kind='controller' AND body LIKE 'Branch develop is red%real check.%'`, f.home, f.observer).Scan(&count); err != nil || count != wantNotices {
+			t.Fatalf("contact messages=%d want=%d err=%v", count, wantNotices, err)
+		}
+		for _, issue := range issues(t, f.store) {
+			if issue.Kind == "branch_ci_failed" && issue.State == wantState {
+				return
+			}
+		}
+		if wantState != "" {
+			t.Fatalf("no branch issue in state %s", wantState)
+		}
+		for _, issue := range issues(t, f.store) {
+			if issue.Kind == "branch_ci_failed" {
+				t.Fatal("unexpected branch issue", issue)
+			}
+		}
+	}
+	check(0, "")
+	provider.red = true
+	check(1, "open")
+	check(1, "open")
+	provider.red = false
+	provider.moved = true
+	check(1, "open")
+	provider.moved = false
+	check(1, "resolved")
+	provider.red = true
+	check(2, "open")
+}

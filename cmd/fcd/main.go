@@ -274,8 +274,15 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) (exitCode
 		diagnosticError(stderr, err)
 		return 3
 	}
+	resultWaitLifetime, cancelOperationWaits := context.WithCancel(ctx)
+	defer cancelOperationWaits()
+	execution, drivers, err := buildReviewExecution(store, *dataDir, catalog, reviewexec.WithResultWaitLifetime(resultWaitLifetime))
+	if err != nil {
+		diagnosticError(stderr, err)
+		return 3
+	}
 	monitor := instancehealth.New(store, instancehealth.Config{
-		DataDir: *dataDir, OffsiteFiles: backupHealthFiles,
+		DataDir: *dataDir, BranchCI: branchCIReaders(execution, drivers), OffsiteFiles: backupHealthFiles,
 		LocalBackup: backup.ReadHealthRecord, Pusher: pusher,
 		Report: func(err error) {
 			if errors.Is(err, instancehealth.ErrScheduledInbox) {
@@ -289,13 +296,6 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) (exitCode
 			diagnostic(stderr, "health_monitor_failed", "The instance health monitor could not complete a scheduled check.")
 		},
 	})
-	resultWaitLifetime, cancelOperationWaits := context.WithCancel(ctx)
-	defer cancelOperationWaits()
-	execution, drivers, err := buildReviewExecution(store, *dataDir, catalog, reviewexec.WithResultWaitLifetime(resultWaitLifetime))
-	if err != nil {
-		diagnosticError(stderr, err)
-		return 3
-	}
 	collection, err := historycollect.New(store, historyProvider, historyFingerprint, historycollect.WithWaitLifetime(resultWaitLifetime))
 	if err != nil {
 		diagnosticError(stderr, err)

@@ -33,5 +33,8 @@ func reviewWaitWithinBudget(requested int, remaining time.Duration) int {
 }
 
 func toolCallBudget(name string, args arguments) time.Duration {
+	if actionsReadTool(name) {
+		return client.ActionsDiagnosticBudget
+	}
 	return max(15*time.Second, client.ReviewOperationBudget(args.reviewSourceWait)+10*time.Second)
 }
