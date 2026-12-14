@@ -111,3 +111,24 @@ func TestExactJobNotesKeepStatusFilterCursorAndAuthorizationBoundaries(t *testin
 		t.Fatal("scoped reads changed durable records or made provider calls")
 	}
 }
+
+func TestExactJobNotesPreserveOrdinaryPhaseAndKindFilters(t *testing.T) {
+	a, project, token, worker, jobPath := progressFixture(t)
+	jobID := strings.TrimPrefix(jobPath, "/api/v1/projects/"+project+"/jobs/")
+	base := "/api/v1/projects/" + project + "/notes"
+	created := noteCreate(t, a, base, token, worker, "ordinary-proof-note", worker, jobID, "proof", "Check the ordinary result")
+	noteOK(t, noteCall(a, "PATCH", base+"/"+created.ID, token, worker, "ordinary-consume", map[string]any{"expected_revision": 1, "status": "consumed"}), 200)
+	query := base + "?job_id=" + jobID + "&status=consumed"
+	before, lookups := noteCounts(t, a), a.lookups
+	if page := noteList(t, a, query+"&phase=proof&kind=reminder", token); len(page.Items) != 1 || page.Items[0].ID != created.ID {
+		t.Fatal("exact-job list lost its matching phase and kind")
+	}
+	for _, filters := range []string{"phase=other&kind=reminder", "phase=proof&kind=source"} {
+		if page := noteList(t, a, query+"&"+filters, token); len(page.Items) != 0 {
+			t.Fatalf("exact-job list ignored %s", filters)
+		}
+	}
+	if noteCounts(t, a) != before || a.lookups != lookups {
+		t.Fatal("ordinary note filters had side effects")
+	}
+}

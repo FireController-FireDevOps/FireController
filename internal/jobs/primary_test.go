@@ -5,12 +5,18 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/FireController-FireDevOps/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/jobs"
+	"github.com/FireController-FireDevOps/FireController/internal/server"
 )
 
 type primaryValue struct {
@@ -422,5 +428,57 @@ func TestPrimaryFocusDoesNotDependOnJobStatus(t *testing.T) {
 				t.Fatal("focus restricted concurrent active work", otherJob)
 			}
 		})
+	}
+}
+
+func TestPrimaryFocusRestartRetainsSelectionAndReplay(t *testing.T) {
+	a, p, token, w, _, j1, _ := primaryFixture(t)
+	path := primaryPath(p, w)
+	jobPath := "/api/v1/projects/" + p + "/jobs/" + j1
+	standing := a.call("GET", jobPath, token, "", nil).Body.String()
+	history := a.call("GET", jobPath+"/history", token, "", nil).Body.String()
+	var dbfile string
+	if err := a.store.DB().QueryRow(`SELECT file FROM pragma_database_list WHERE name='main'`).Scan(&dbfile); err != nil {
+		t.Fatal(err)
+	}
+	reopen := func() {
+		if err := a.store.Close(); err != nil {
+			t.Fatal(err)
+		}
+		s, err := core.Open(t.Context(), filepath.Dir(dbfile))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { s.Close() })
+		if err = jobs.EnsureSchema(t.Context(), s); err != nil {
+			t.Fatal(err)
+		}
+		a.store = s
+		a.mux = http.NewServeMux()
+		a.mux.Handle("/", server.New(s))
+		jobs.Register(a.mux, s)
+	}
+	reopen()
+	if primaryRead(t, a, path, token).Revision != 0 {
+		t.Fatal("startup invented focus")
+	}
+	if a.call("GET", jobPath, token, "", nil).Body.String() != standing || a.call("GET", jobPath+"/history", token, "", nil).Body.String() != history {
+		t.Fatal("startup rewrote standing state")
+	}
+	original := a.call("PUT", path, token, "restart-key", primaryRequest(0, j1))
+	progressOK(t, original, 200)
+	want := a.call("GET", path+"/history", token, "", nil).Body.String()
+	before := primaryCounts(t, a)
+	reopen()
+	if v := primaryRead(t, a, path, token); v.JobID != j1 || v.Revision != 1 {
+		t.Fatal(v)
+	}
+	if a.call("GET", path+"/history", token, "", nil).Body.String() != want {
+		t.Fatal("history lost on restart")
+	}
+	replay := a.call("PUT", path, token, "restart-key", primaryRequest(0, j1))
+	progressOK(t, replay, 200)
+	if replay.Body.String() != original.Body.String() || !reflect.DeepEqual(before, primaryCounts(t, a)) {
+		t.Fatal("restart replay changed ledger")
 	}
 }
