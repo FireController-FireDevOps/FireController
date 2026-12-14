@@ -45,6 +45,9 @@ const (
 // carried observations. The live parser uses the evidence ledger's lower limit.
 const MaxFindingTitleBytes = 4 << 10
 
+// MaxFindingDetailBytes is the per-finding limit in the retained capture format.
+const MaxFindingDetailBytes = 1 << 20
+
 const cliLiveFindingTitleBytes = 500
 
 // ParseCLIReview parses bounded structured JSONL without running commands or

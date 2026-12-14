@@ -710,7 +710,7 @@ END`}
 		if count(t, f.store, "workers") != beforeWorkers || count(t, f.store, "events") != beforeEvents || count(t, f.store, "receipts") != beforeReceipts {
 			t.Fatal("expired write left domain state, event or receipt")
 		}
-		if err := f.store.EnsureSchema(context.Background(), domain, createTrigger, []string{"DROP TRIGGER deadline_probe"}); err != nil {
+		if _, err := f.store.DB().ExecContext(context.Background(), "DROP TRIGGER deadline_probe"); err != nil {
 			t.Fatal(err)
 		}
 		first := request(f.handler, "POST", path, f.admin, key, "", body)

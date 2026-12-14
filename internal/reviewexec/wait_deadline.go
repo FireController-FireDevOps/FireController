@@ -135,7 +135,7 @@ func validateFirstCooldown(ctx context.Context, q EvidenceQuery, o Operation, ba
 		return err
 	}
 	defer rows.Close()
-	var cancelled, sourceRetries, unusedPreparations, capacityBusy []string
+	var cancelled, sourceRetries, unusedPreparations, capacityBusy, replaced []string
 	var first string
 	var earliest time.Time
 	tied := false
@@ -164,9 +164,12 @@ func validateFirstCooldown(ctx context.Context, q EvidenceQuery, o Operation, ba
 			sourceRetries = append(sourceRetries, id)
 			continue
 		}
+		if retainedReason.String == "intent_source_changed" {
+			replaced = append(replaced, id)
+			continue
+		}
 		if retainedReason.String == sourceGateReason || retainedReason.String == "pull_scheduling_paused" ||
-			retainedReason.String == "automation_authorization_changed" ||
-			o.Channel == "cli" && transientCLISourceReason(retainedReason.String) {
+			retainedReason.String == "automation_authorization_changed" || retainedTransientPreparation(o.Channel, retainedReason.String) {
 			unusedPreparations = append(unusedPreparations, id)
 			continue
 		}
@@ -200,6 +203,17 @@ func validateFirstCooldown(ctx context.Context, q EvidenceQuery, o Operation, ba
 		if _, source, err := historicalSourceRetryOperation(ctx, q, o, attempt); err != nil {
 			return err
 		} else if !source {
+			return waitUnavailable()
+		}
+	}
+	for _, id := range replaced {
+		attempt, err := readAttempt(ctx, q, o.ProjectID, id)
+		if err != nil {
+			return err
+		}
+		if ok, err := historicalIntentReplacement(ctx, q, o, attempt); err != nil {
+			return err
+		} else if !ok {
 			return waitUnavailable()
 		}
 	}

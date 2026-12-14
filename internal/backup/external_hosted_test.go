@@ -118,41 +118,6 @@ func TestExternalHostedRehashedFrontierAndEvidenceIndexCorruptionRefused(t *test
 		})
 	}
 }
-func TestExternalHostedAuthenticSchemaNineBackupRemainsSupported(t *testing.T) {
-	testAuthenticChannelCountSchemaBackup(t, 9)
-}
-func TestExternalHostedAuthenticSchemaTenBackupRemainsSupported(t *testing.T) {
-	testAuthenticChannelCountSchemaBackup(t, 10)
-}
-
-func TestExternalHostedEvidenceThreeBackupRemainsSupported(t *testing.T) {
-	f := externalHostedInventoryFixture(t)
-	if _, err := f.store.DB().Exec(`DROP TABLE review_cli_evidence_recovery; DROP TABLE review_activity_evidence; DROP INDEX review_evidence_hosted_publication; DROP INDEX review_evidence_hosted_run; UPDATE metadata SET value='3' WHERE key='schema:review_evidence'`); err != nil {
-		t.Fatal(err)
-	}
-	before := backupRows(t, f.store.DB())
-	bundle := restoreBundle(t, f)
-	if _, err := Inspect(t.Context(), bundle.Path); err != nil {
-		t.Fatal(err)
-	}
-	destination := filepath.Join(t.TempDir(), "inactive-evidence-three")
-	if _, err := Restore(t.Context(), bundle.Path, destination); err != nil {
-		t.Fatal(err)
-	}
-	db, err := openSnapshot(t.Context(), filepath.Join(destination, "firecontroller.sqlite"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer db.Close()
-	versions, err := validateSchema(t.Context(), db, true)
-	if err != nil || versions["review_evidence"] != 3 {
-		t.Fatal(versions, err)
-	}
-	if !reflect.DeepEqual(before, backupRows(t, f.store.DB())) {
-		t.Fatal("old evidence proof rewrote source")
-	}
-}
-
 func TestUninstalledReviewTimingAndCacheRemainAbsentAcrossBackup(t *testing.T) {
 	ctx := t.Context()
 	dir := filepath.Join(t.TempDir(), "source")

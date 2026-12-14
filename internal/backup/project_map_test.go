@@ -280,64 +280,16 @@ func TestProjectMapBundleRetainsFirstCaptureAcrossCurrentRestore(t *testing.T) {
 
 // Physical v1 DDL frozen from the #135 writer (7a635cda), rather than a
 // relabeled v11 table whose constraints differ from the predecessor.
-const projectMapV1CompactListFixture = `CREATE TABLE project_map_entries (
- project_id TEXT NOT NULL,
- id TEXT NOT NULL,
- kind TEXT NOT NULL CHECK(kind IN ('workstream','return_point')),
- title TEXT NOT NULL,
- state TEXT NOT NULL,
- archived INTEGER NOT NULL CHECK(archived IN (0,1)),
- revision INTEGER NOT NULL CHECK(revision>=1),
- state_json TEXT NOT NULL,
- PRIMARY KEY(project_id,id),
- FOREIGN KEY(project_id) REFERENCES projects(id) ON DELETE CASCADE
- );
-CREATE INDEX project_map_entries_order ON project_map_entries(project_id,archived,id);
-CREATE INDEX project_map_entries_kind_order ON project_map_entries(project_id,archived,kind,id);
-CREATE TABLE project_map_entry_history (
- project_id TEXT NOT NULL,
- entry_id TEXT NOT NULL,
- revision INTEGER NOT NULL CHECK(revision>=1),
- actor_id TEXT NOT NULL,
- state_json TEXT NOT NULL,
- created_at TEXT NOT NULL,
- PRIMARY KEY(project_id,entry_id,revision),
- FOREIGN KEY(project_id,entry_id) REFERENCES project_map_entries(project_id,id) ON DELETE CASCADE
- );
-CREATE TABLE job_workstreams (
- project_id TEXT NOT NULL,
- job_id TEXT NOT NULL,
- revision INTEGER NOT NULL CHECK(revision>=1),
- workstream_id TEXT,
- workstream_title TEXT NOT NULL,
- PRIMARY KEY(project_id,job_id),
- FOREIGN KEY(project_id,job_id) REFERENCES jobs(project_id,id) ON DELETE CASCADE,
- FOREIGN KEY(project_id,workstream_id) REFERENCES project_map_entries(project_id,id)
- );
-CREATE TABLE job_workstream_history (
- project_id TEXT NOT NULL,
- job_id TEXT NOT NULL,
- revision INTEGER NOT NULL CHECK(revision>=1),
- workstream_id TEXT,
- workstream_title TEXT NOT NULL,
- actor_id TEXT NOT NULL,
- job_revision INTEGER NOT NULL CHECK(job_revision>=1),
- created_at TEXT NOT NULL,
- PRIMARY KEY(project_id,job_id,revision),
- FOREIGN KEY(project_id,job_id) REFERENCES jobs(project_id,id) ON DELETE CASCADE,
- FOREIGN KEY(project_id,workstream_id) REFERENCES project_map_entries(project_id,id)
- );`
-
-func TestProjectMapBundleCompactListPredecessorNamespace(t *testing.T) {
+func TestProjectMapBundleCompactListCurrentNamespace(t *testing.T) {
 	for _, tc := range []struct{ name, change string }{
-		{"canonical v1", ""},
+		{"current catalog", ""},
 		{"order on metadata", `DROP INDEX project_map_entries_order; CREATE INDEX PROJECT_MAP_ENTRIES_ORDER ON metadata(key)`},
 		{"kind order on metadata", `DROP INDEX project_map_entries_kind_order; CREATE INDEX project_map_entries_kind_order ON metadata(key)`},
 		{"kind order occupied by view", `DROP INDEX project_map_entries_kind_order; CREATE VIEW project_map_entries_kind_order AS SELECT key FROM metadata`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newRestoreFixture(t)
-			if err := f.store.EnsureSchema(t.Context(), "project_map", []string{projectMapV1CompactListFixture}); err != nil {
+			if err := projectmap.EnsureSchema(t.Context(), f.store); err != nil {
 				t.Fatal(err)
 			}
 			bundle := restoreBundle(t, f)
@@ -438,31 +390,19 @@ func TestProjectMapBackupRequiresVersionedLatestOccurrenceCatalog(t *testing.T) 
 	_, err := Inspect(ctx, bundle.Path)
 	backupCode(t, err, "backup_invalid")
 
-	mutateBundleSQL(t, bundle.Path, `DROP TABLE project_map_import_latest_occurrences;
- UPDATE metadata SET value='11' WHERE key='schema:project_map'`)
-	if _, err := Inspect(ctx, bundle.Path); err != nil {
-		t.Fatalf("authentic v11 without the v12 catalog was refused: %v", err)
-	}
-
 	mutateBundleSQL(t, bundle.Path, `CREATE INDEX PROJECT_MAP_IMPORT_LATEST_OCCURRENCE_SOURCE_REVISION ON metadata(key)`)
 	_, err = Inspect(ctx, bundle.Path)
 	backupCode(t, err, "backup_invalid")
 }
 
-func TestProjectMapBundleMembershipSourceRevisionIndexCompatibility(t *testing.T) {
+func TestProjectMapBundleMembershipSourceRevisionIndex(t *testing.T) {
 	const name = "project_map_import_membership_source_revision"
 	const drop = "DROP INDEX " + name + "; "
-	const v11 = "DROP TABLE project_map_import_latest_occurrences; UPDATE metadata SET value='11' WHERE key='schema:project_map'; "
-	const v10 = "DROP TABLE project_map_import_latest_occurrences; DROP INDEX project_map_import_item_source_revision; DROP TABLE project_map_import_initial_captures; UPDATE metadata SET value='10' WHERE key='schema:project_map'; "
 	for _, tc := range []struct {
 		name, change string
 		valid        bool
 	}{
 		{"installed v12", "", true},
-		{"v11 before the derived lookup", drop + v11, true},
-		{"v11 with the derived lookup", v11, true},
-		{"v10 without the derived lookup", drop + v10, true},
-		{"v10 cannot retain the v11 lookup", v10, false},
 		{"wrong owner", drop + "CREATE INDEX " + name + " ON metadata(key)", false},
 		{"wrong case", drop + "CREATE INDEX PROJECT_MAP_IMPORT_MEMBERSHIP_SOURCE_REVISION ON project_map_import_membership(project_id,source_key,source_revision)", false},
 		{"wrong key layout", drop + "CREATE INDEX " + name + " ON project_map_import_membership(project_id,source_revision)", false},

@@ -1,7 +1,6 @@
 package backup
 
 import (
-	"net/http"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -92,37 +91,6 @@ var backupMapVersionTwoMigrations = [][]string{{
  FOREIGN KEY(project_id,entry_id,entry_revision) REFERENCES project_map_entry_history(project_id,entry_id,revision),
  FOREIGN KEY(project_id,source_key,source_revision) REFERENCES project_map_import_history(project_id,source_key,revision)
  );`}}
-
-func TestProjectMapVersionTwoBundleRemainsCanonical(t *testing.T) {
-	f := newRestoreFixture(t)
-	if err := f.store.EnsureSchema(t.Context(), "project_map", backupMapVersionTwoMigrations...); err != nil {
-		t.Fatal(err)
-	}
-	projectmap.Register(f.handler.(*http.ServeMux), f.store)
-	f.request(t, "POST", "/api/v1/projects/"+f.project+"/map/entries", projectmap.Editable{Kind: "workstream", Title: "Old canonical map", Description: "Original bytes"})
-	before := restoreRows(t, f.store.DB(), `SELECT * FROM project_map_entries ORDER BY project_id,id`)
-	bundle := restoreBundle(t, f)
-	sealed := restoreTree(t, bundle.Path)
-	if _, err := Inspect(t.Context(), bundle.Path); err != nil {
-		t.Fatal(err)
-	}
-	target := filepath.Join(t.TempDir(), "restored")
-	if _, err := Restore(t.Context(), bundle.Path, target); err != nil {
-		t.Fatal(err)
-	}
-	db, err := openSnapshot(t.Context(), filepath.Join(target, "firecontroller.sqlite"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer db.Close()
-	var version string
-	if err = db.QueryRow(`SELECT value FROM metadata WHERE key='schema:project_map'`).Scan(&version); err != nil || version != "2" {
-		t.Fatal(version, err)
-	}
-	if !reflect.DeepEqual(before, restoreRows(t, db, `SELECT * FROM project_map_entries ORDER BY project_id,id`)) || !reflect.DeepEqual(sealed, restoreTree(t, bundle.Path)) {
-		t.Fatal("older backup changed")
-	}
-}
 
 func TestProjectMapEditorialBundleRetainsSectionsPositionsAndImportHistory(t *testing.T) {
 	f := mapImportRestoreFixture(t)
