@@ -835,6 +835,25 @@ func TestControllerNoticeReplayPreservesInstalledForward(t *testing.T) {
 	 WHERE m.project_id=?1 AND m.id=?2`, f.a, id).Scan(&recipient, &revision, &events); err != nil || recipient != f.sender || revision != 2 || events != 2 {
 		t.Fatalf("replay changed the retained delivery: recipient=%q revision=%d sends=%d err=%v", recipient, revision, events, err)
 	}
+
+	// After cutover the writer cannot emit another message.sent for this notice.
+	// A bad later row must not be hidden by the inherited forward exception.
+	if _, err := db.ExecContext(ctx, `INSERT INTO events(project_id,event_type,resource_id,revision,actor_id,payload_json,created_at)
+	SELECT project_id,event_type,resource_id,3,actor_id,payload_json,created_at
+	FROM events WHERE project_id=?1 AND resource_id=?2 AND event_type='message.sent' AND revision=2`, f.a, id); err != nil {
+		t.Fatal(err)
+	}
+	if err := inbox.ValidateSnapshot(ctx, db); err == nil {
+		t.Fatal("snapshot accepted an additional post-cutover send")
+	}
+	err = f.store.BackgroundWrite(ctx, func(ctx context.Context, tx *sql.Tx) error {
+		_, err := inbox.PublishControllerMessage(ctx, tx, core.Scope{ProjectID: f.a, PrincipalID: "service-lifecycle-rebound"}, key, f.recipient, body)
+		return err
+	})
+	var failure *core.Error
+	if !errors.As(err, &failure) || failure.Code != "storage_unavailable" {
+		t.Fatalf("replay did not reject an additional post-cutover send: %v", err)
+	}
 }
 
 func TestControllerAttentionKeepsHistoryWhileSupersedingPendingNotice(t *testing.T) {
