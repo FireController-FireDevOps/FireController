@@ -249,14 +249,20 @@ func (e *Engine) FinalizeReviewEvidence(ctx context.Context, scope core.Scope, k
 		if err != nil {
 			return nil, err
 		}
-		if !adjudicationMatches(state, expected) || state.Finalized || !evidence.Capture.Review.Complete || evidence.Capture.Review.Outcome != "completed" {
+		if !adjudicationMatches(state, expected) || state.Finalized {
 			return nil, conflict()
 		}
 		a, err := readAttempt(ctx, tx, scope.ProjectID, evidence.AttemptID)
 		if err != nil {
 			return nil, err
 		}
-		if a.State != "completed" {
+		op, err := readOperation(ctx, tx, scope.ProjectID, evidence.OperationID)
+		if err != nil {
+			return nil, err
+		}
+		partial := usablePartialOperation(op) && usablePartialCapture(evidence.Capture)
+		complete := op.State == "completed" && evidence.Capture.Review.Complete && evidence.Capture.Review.Outcome == "completed"
+		if a.OperationID != op.ID || op.AttemptID != a.ID || a.State != op.State || (!complete && !partial) {
 			return nil, conflict()
 		}
 		counts := FindingCounts{Found: int64(len(state.Findings))}
