@@ -98,6 +98,36 @@ describe('project appearance and metadata boundary', () => {
     expect(validPresentationConfig({ ...config, review_groups: [], suggested_max_pr_files: 0 })).toBe(true);
     expect(validPresentationConfig({ ...config, suggested_max_pr_files: 80 })).toBe(false);
   });
+  it('preserves optional settings in current and historical presentation reads', async () => {
+    vi.stubGlobal('location', { origin: 'https://service.example' });
+    const updated = {
+      ...presentation,
+      revision: 1,
+      updated_at: '2026-10-16T01:00:00Z',
+      review_groups: [{ title: 'Checkpoint', pull_numbers: [135] }],
+      worker_order: ['worker_one'],
+      suggested_max_pr_files: 75,
+    };
+    const revision = { revision: 1, actor_id: 'principal_one', created_at: updated.updated_at, state: updated };
+    vi.stubGlobal(
+      'fetch',
+      vi
+        .fn()
+        .mockResolvedValueOnce(json({ instance_id: 'instance_one' }))
+        .mockResolvedValueOnce(json(project))
+        .mockResolvedValueOnce(json({ presentation: updated, event_cursor: 'current_cursor' }))
+        .mockResolvedValueOnce(json(revision)),
+    );
+    const api = new Api('private-test-token', project.id);
+    try {
+      await api.connect();
+      expect((await api.presentation()).presentation).toEqual(updated);
+      expect(await api.presentationRevision(1)).toEqual(revision);
+    } finally {
+      api.close();
+    }
+  });
+
   it('validates bounded project queue groups without changing queue or review rules', () => {
     const config = {
       name: 'Project',

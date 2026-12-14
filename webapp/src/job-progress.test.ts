@@ -87,6 +87,14 @@ describe('job progress read-only API', () => {
     client.close();
   });
 
+  it('keeps an opaque retained worker attribution in checklist history', async () => {
+    const client = await api();
+    const retained = { ...entry, worker_id: 'worker:retained' };
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(json({ items: [retained], has_more: false })));
+    expect((await client.jobChecklistHistory('job_one')).items[0]).toEqual(retained);
+    client.close();
+  });
+
   it('accepts absent and cleared plans, C1 prose, and maximum safe read revisions', async () => {
     const client = await api();
     for (const value of [
