@@ -9,11 +9,11 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
-	"net/http/httptrace"
 	"net/url"
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -413,12 +413,6 @@ func TestHistoryCollectionDaemonShutdownDetachesPendingGET(t *testing.T) {
 	}
 	request.Header = r.Header.Clone()
 	request.Header.Set("Prefer", "wait=900")
-	sent := make(chan struct{})
-	request = request.WithContext(httptrace.WithClientTrace(request.Context(), &httptrace.ClientTrace{WroteRequest: func(info httptrace.WroteRequestInfo) {
-		if info.Err == nil {
-			close(sent)
-		}
-	}}))
 	type result struct {
 		status    int
 		err       error
@@ -447,16 +441,43 @@ func TestHistoryCollectionDaemonShutdownDetachesPendingGET(t *testing.T) {
 			}
 		}
 	})
-	select {
-	case <-sent:
-	case <-time.After(time.Second):
-		t.Fatal("GET was not sent")
+	// An in-process server stack parked in the History Wait select is
+	// evidence the Pending read finished; writing the request is not.
+	tick := time.NewTicker(10 * time.Millisecond)
+	defer tick.Stop()
+	admissionDeadline := time.NewTimer(3 * time.Second)
+	defer admissionDeadline.Stop()
+	stacks := make([]byte, 256<<10)
+	admitted := func() bool {
+		for {
+			n := runtime.Stack(stacks, true)
+			if n < len(stacks) {
+				for _, stack := range bytes.Split(stacks[:n], []byte("\n\n")) {
+					header, frames, _ := bytes.Cut(stack, []byte("\n"))
+					top, _, _ := bytes.Cut(frames, []byte("\n"))
+					if bytes.Contains(header, []byte("[select]")) &&
+						bytes.Contains(top, []byte("/internal/historycollect.(*Engine).waitWithReadAdmission(")) &&
+						bytes.Contains(frames, []byte("/internal/historycollect.(*Engine).readHTTP(")) {
+						return true
+					}
+				}
+				return false
+			}
+			if len(stacks) >= 1<<20 {
+				t.Fatal("goroutine census exceeded test observation bound")
+			}
+			stacks = make([]byte, 2*len(stacks))
+		}
 	}
-	select {
-	case got := <-responseDone:
-		clientJoined = true
-		t.Fatal("pending GET returned before shutdown", got.status, got.err)
-	case <-time.After(50 * time.Millisecond):
+	for !admitted() {
+		select {
+		case got := <-responseDone:
+			clientJoined = true
+			t.Fatal("pending GET returned before shutdown", got.status, got.err)
+		case <-admissionDeadline.C:
+			t.Fatal("server did not reach the admitted pending History GET")
+		case <-tick.C:
+		}
 	}
 	started := time.Now()
 	cancel()

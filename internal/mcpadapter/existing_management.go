@@ -274,10 +274,21 @@ func managementHash(value string) bool {
 }
 func existingManagementBudget(a *existingManagementArgs) time.Duration {
 	if a != nil && a.input.WaitSeconds > 0 {
-		return client.HistoryCollectionBudget(a.input.WaitSeconds) + 10*time.Second
+		return min(client.HistoryCollectionBudget(a.input.WaitSeconds)+10*time.Second, (maxToolWaitSeconds+5)*time.Second)
 	}
 	return 15 * time.Second
 }
+
+// The tool deadline includes profile and client establishment. Fit either
+// History call into what remains, leaving room for its retained response.
+func existingHistoryWaitSeconds(ctx context.Context, seconds int) int {
+	if deadline, ok := ctx.Deadline(); ok && seconds > 0 {
+		fit := int(max(0, time.Until(deadline)-5*time.Second) / time.Second)
+		return min(seconds, fit)
+	}
+	return seconds
+}
+
 func executeExistingManagement(ctx context.Context, c *client.Client, a *existingManagementArgs) (any, error) {
 	in := a.input
 	page := client.PageOptions{Limit: in.Limit, Cursor: in.Cursor}
@@ -309,9 +320,9 @@ func executeExistingManagement(ctx context.Context, c *client.Client, a *existin
 	case "review_hosted_release":
 		return c.ReleaseUnreadHosted(ctx, in.IdempotencyKey, in.AttemptID, client.ReleaseUnreadHostedRequest{ExpectedRevision: *in.ExpectedRevision, OperationID: in.OperationID, Reason: in.Reason})
 	case "history_collection_enqueue":
-		return c.CollectHistory(ctx, in.IdempotencyKey, client.HistorySelection{PullNumbers: in.PullNumbers}, in.WaitSeconds)
+		return c.CollectHistory(ctx, in.IdempotencyKey, client.HistorySelection{PullNumbers: in.PullNumbers}, existingHistoryWaitSeconds(ctx, in.WaitSeconds))
 	case "history_collection_read":
-		return c.HistoryCollection(ctx, in.CollectionID, in.WaitSeconds)
+		return c.HistoryCollection(ctx, in.CollectionID, existingHistoryWaitSeconds(ctx, in.WaitSeconds))
 	case "history_collection_resume", "history_collection_cancel":
 		return c.ChangeHistoryCollection(ctx, in.CollectionID, strings.TrimPrefix(a.name, "history_collection_"), in.IdempotencyKey, *in.ExpectedRevision)
 	case "history_collection_pages":

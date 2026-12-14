@@ -785,8 +785,14 @@ func validateSchemaMode(ctx context.Context, db sqlReader, allowInactive, histor
 	if err := inbox.ValidateAttentionCatalog(ctx, db, versions[inbox.AttentionDomain]); err != nil {
 		return nil, validatedSchemaInventoryError(ctx, err)
 	}
-	if err := historycollect.ValidateCatalog(ctx, db, versions[historycollect.Domain] != 0); err != nil {
+	historyInstalled := versions[historycollect.Domain] != 0
+	if err := historycollect.ValidateCatalog(ctx, db, historyInstalled); err != nil {
 		return nil, validatedSchemaInventoryError(ctx, err)
+	}
+	if historyInstalled {
+		if err := validateWritableIndexes(ctx, db, true, "history_collections", "history_collection_pages", "history_collection_seen"); err != nil {
+			return nil, err
+		}
 	}
 	if err := validateProjectUpsertKeys(ctx, db); err != nil {
 		return nil, err
@@ -2942,11 +2948,14 @@ var canonicalForeignKeys = map[string][]foreignKey{
 	"review_route_policy_invalidations": {canonicalFK("projects", "project_id", "id", "NO ACTION")},
 }
 
-// A ledger catalog read shares its dedicated schema validation's operational
-// error mapping. Successfully read but mismatched shapes are still invalid.
+// These catalogs share their domain's operational read classification.
+// Successfully read but mismatched shapes are still invalid.
 func tableInventoryReadError(ctx context.Context, table string, err error) error {
 	if table == "managed_backup_unusable" {
 		return managedUnusableInventoryReadError(ctx, err)
+	}
+	if tables[table].domain == historycollect.Domain {
+		return historyCollectionInventoryError(ctx, err)
 	}
 	return invalid()
 }

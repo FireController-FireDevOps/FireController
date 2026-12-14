@@ -162,6 +162,9 @@ func historyCollectionQueries() map[string]string {
 }
 func TestHistoryCollectionBundlePreservesCapturedPagesAndPendingCheckpoint(t *testing.T) {
 	f, provider, _, _ := historyCollectionRestoreFixture(t)
+	if _, err := f.store.DB().Exec(`CREATE INDEX history_collection_resource_lookup ON history_collection_pages(project_id,resource)`); err != nil {
+		t.Fatal(err)
+	}
 	queries := historyCollectionQueries()
 	before := map[string][][]any{}
 	for name, q := range queries {
@@ -321,5 +324,8 @@ func TestHistoryCollectionInventoryDistinguishesFailedReadFromCorruption(t *test
 
 	readFailure := fmt.Errorf("snapshot read: %w", coordinationReadFailure(sqlite3.SQLITE_IOERR_READ))
 	backupCode(t, historyCollectionInventoryError(ctx, readFailure), "backup_unavailable")
+	for _, table := range []string{"history_collections", "history_collection_pages", "history_collection_seen"} {
+		backupCode(t, tableInventoryReadError(ctx, table, readFailure), "backup_unavailable")
+	}
 	backupCode(t, historyCollectionInventoryError(ctx, coordinationReadFailure(sqlite3.SQLITE_CORRUPT)), "backup_invalid")
 }

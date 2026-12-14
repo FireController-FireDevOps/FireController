@@ -1171,10 +1171,28 @@ func TestCollectionWorkerRetriesTransientStartupRecovery(t *testing.T) {
 }
 
 func TestCollectionSourcePageOneRetainsEachResourceInItsOwnPass(t *testing.T) {
-	_, e, scope, r := collectionWorkerSetup(t, Selection{[]int64{47}})
-	collectionAdvance(t, e)
-	collectionAdvance(t, e)
-	collectionAdvance(t, e)
+	f, e, scope, r := collectionWorkerSetup(t, Selection{[]int64{47}})
+	for i, want := range []struct {
+		pass     int64
+		position Position
+	}{{2, Position{0, "reviews", 1}}, {2, Position{0, "reviews", 2}}, {3, Position{0, "review_comments", 1}}} {
+		collectionAdvance(t, e)
+		got := collectionWorkerRead(t, e, scope, r.ID)
+		if got.Revision != 3+int64(i)*2 || got.PassNumber != want.pass || got.Position != want.position {
+			t.Fatalf("capture did not retain its genuine checkpoint at step %d: %+v", i, got)
+		}
+		err := func() error {
+			tx, err := f.store.DB().BeginTx(t.Context(), &sql.TxOptions{ReadOnly: true})
+			if err != nil {
+				return err
+			}
+			defer tx.Rollback()
+			return ValidateSnapshot(t.Context(), tx)
+		}()
+		if err != nil {
+			t.Fatalf("genuine checkpoint at step %d did not validate: %v", i, err)
+		}
+	}
 	pages, err := e.Pages(t.Context(), scope, r.ID, 10, "")
 	if err != nil || len(pages.Items) != 3 || pages.HasMore {
 		t.Fatalf("expected three retained source pages: %+v, %v", pages, err)

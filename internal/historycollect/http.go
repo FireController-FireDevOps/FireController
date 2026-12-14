@@ -13,12 +13,22 @@ import (
 
 func (e *Engine) Register(mux apiroutes.Registrar) {
 	base := "/api/v1/projects/{project_id}/history/collections"
-	apiroutes.Private(mux).HandleFunc("POST "+base, e.enqueueHTTP)
-	apiroutes.Private(mux).HandleFunc("GET "+base+"/{collection_id}", e.readHTTP)
-	apiroutes.Private(mux).HandleFunc("POST "+base+"/{collection_id}/resume", e.changeHTTP("resume"))
-	apiroutes.Private(mux).HandleFunc("POST "+base+"/{collection_id}/cancel", e.changeHTTP("cancel"))
-	apiroutes.Private(mux).HandleFunc("GET "+base+"/{collection_id}/pages", e.pagesHTTP)
-	apiroutes.Private(mux).HandleFunc("GET "+base+"/{collection_id}/pages/{page_id}", e.captureHTTP)
+	private := apiroutes.Private(mux)
+	register := func(pattern string, handler http.HandlerFunc) {
+		private.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
+			if len(r.Header.Values("X-FC-Instance")) == 0 {
+				core.WriteError(w, core.Fail("validation_failed", "Provide one expected instance identity.", http.StatusBadRequest))
+				return
+			}
+			handler(w, r)
+		})
+	}
+	register("POST "+base, e.enqueueHTTP)
+	register("GET "+base+"/{collection_id}", e.readHTTP)
+	register("POST "+base+"/{collection_id}/resume", e.changeHTTP("resume"))
+	register("POST "+base+"/{collection_id}/cancel", e.changeHTTP("cancel"))
+	register("GET "+base+"/{collection_id}/pages", e.pagesHTTP)
+	register("GET "+base+"/{collection_id}/pages/{page_id}", e.captureHTTP)
 }
 
 func (e *Engine) pagesHTTP(w http.ResponseWriter, r *http.Request) {
@@ -116,7 +126,7 @@ func (e *Engine) enqueueHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if seconds > 0 {
-		operation, err := e.Wait(r.Context(), scope, accepted.ID, time.Duration(seconds)*time.Second)
+		operation, expired, err := e.waitWithReadAdmission(r.Context(), scope, accepted.ID, time.Duration(seconds)*time.Second, core.RetryReadAdmission)
 		if err != nil {
 			if detached, detachErr := e.acceptedWaitDetached(r.Context(), scope, accepted.ID, err); detached {
 				core.WriteJSON(w, http.StatusAccepted, receipt)
@@ -135,7 +145,7 @@ func (e *Engine) enqueueHTTP(w http.ResponseWriter, r *http.Request) {
 			acceptedWaitError(w, accepted.ID, err)
 			return
 		}
-		if operation.State == "completed" || operation.State == "paused" || operation.State == "canceled" {
+		if !expired && (operation.State == "completed" || operation.State == "paused" || operation.State == "canceled") {
 			core.WriteJSON(w, http.StatusOK, operation)
 			return
 		}

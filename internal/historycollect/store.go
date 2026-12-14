@@ -104,12 +104,17 @@ func checkBoundWorker(ctx context.Context, tx *sql.Tx, scope core.Scope) error {
 	return core.CheckActiveWorker(ctx, tx, scope.ProjectID, scope.WorkerID)
 }
 
+const (
+	maxPendingCollections = 64
+	maxPendingPerProject  = 16
+)
+
 func checkCapacity(ctx context.Context, tx *sql.Tx, projectID string) error {
 	var total, project int
 	if err := tx.QueryRowContext(ctx, `SELECT count(*),COALESCE(sum(CASE WHEN project_id=? THEN 1 ELSE 0 END),0) FROM history_collections WHERE state IN ('queued','running')`, projectID).Scan(&total, &project); err != nil {
 		return err
 	}
-	if total >= 64 || project >= 16 {
+	if total >= maxPendingCollections || project >= maxPendingPerProject {
 		return core.Fail("overloaded", "History collection capacity is occupied; try later.", 429)
 	}
 	return nil

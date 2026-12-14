@@ -590,8 +590,13 @@ func (c *Client) requestWithCapabilities(ctx context.Context, method string, seg
 		return invalidResponse()
 	}
 	if !success {
+		// These details belong only to the exact History wait envelopes,
+		// not to other service refusals or unrelated mutations.
+		history := wait != nil && len(segments) >= 6 && segments[4] == "history" && segments[5] == "collections"
+		historyRead := history && method == http.MethodGet && len(segments) == 7
+		historyPost := history && method == http.MethodPost && len(segments) == 6
 		if mutation && response.StatusCode >= 400 && response.StatusCode < 600 {
-			if refusal, valid := c.serviceError(data, response.StatusCode); valid {
+			if refusal, valid := c.serviceWaitError(data, response.StatusCode, false, historyPost); valid {
 				if wait != nil && sourceResponseOutcomeUnknown(data) {
 					refusal.OutcomeUnknown = true
 					refusal.Action = mutationAction()
@@ -601,13 +606,18 @@ func (c *Client) requestWithCapabilities(ctx context.Context, method string, seg
 					refusal.Action = mutationAction()
 					refusal.OutcomeUnknown = true
 				}
+				if historyPost && refusal.OutcomeUnknown {
+					if details, ok := refusal.Details.(map[string]any); ok && details["operation_id"] != nil {
+						refusal.Action = "After restoring access, read the accepted History collection in details.operation_id. To recover the enqueue receipt, retry only the original selection and idempotency key."
+					}
+				}
 				return refusal
 			}
 		}
 		if mutation {
 			return unknownRequest("unexpected_status", operation, "returned an unexpected status", response.StatusCode)
 		}
-		failure, _ := c.serviceError(data, response.StatusCode)
+		failure, _ := c.serviceWaitError(data, response.StatusCode, historyRead, false)
 		return failure
 	}
 	if wait != nil {
@@ -635,6 +645,10 @@ type serviceFailure struct {
 }
 
 func (c *Client) serviceError(data []byte, status int) (*Error, bool) {
+	return c.serviceWaitError(data, status, false, false)
+}
+
+func (c *Client) serviceWaitError(data []byte, status int, historyRead, historyPost bool) (*Error, bool) {
 	var value serviceFailure
 	if len(data) > 64<<10 || strictjson.Decode(data, &value) != nil || !completeShape(data, &value) || !safeCode(value.Error.Code) || len(value.Error.Message) > 512 || !validID(value.RequestID) {
 		return invalidResponse(), false
@@ -725,6 +739,31 @@ func (c *Client) serviceError(data []byte, status int) (*Error, bool) {
 	if result.Code == "instance_mismatch" {
 		result.Message = "The service instance does not match the selected profile."
 		result.Action = "Verify the service and explicitly update the private profile if its identity changed."
+	}
+	if details, ok := value.Error.Details.(map[string]any); ok {
+		if historyRead && status == http.StatusServiceUnavailable && result.Code == "overloaded" {
+			if reason, ok := details["reason"].(string); ok {
+				switch reason {
+				case "collection_wait_capacity":
+					result.Message = "The History collection wait capacity is occupied."
+					result.Action = "Read the retained History collection without waiting."
+					result.Details = map[string]any{"reason": reason}
+				case "collection_wait_lifetime":
+					result.Message = "The controller ended this History collection wait during shutdown."
+					result.Action = "Read or reattach to the same History collection after the controller returns. The interrupted wait did not cancel the collection."
+					result.Details = map[string]any{"reason": reason}
+				}
+			}
+		}
+		accepted, _ := details["outcome_unknown"].(bool)
+		if id, ok := details["operation_id"].(string); historyPost && accepted && ok && ValidateHistoryCollectionID(id) == nil && !c.sensitive(id) {
+			safe, _ := result.Details.(map[string]any)
+			if safe == nil {
+				safe = make(map[string]any)
+			}
+			safe["operation_id"] = id
+			result.Details = safe
+		}
 	}
 	return result, true
 }

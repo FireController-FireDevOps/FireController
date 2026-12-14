@@ -2,6 +2,7 @@ package historycollect
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -461,6 +462,33 @@ func TestCollectionStorePendingCapacityIncludesResume(t *testing.T) {
 				t.Fatal("released capacity did not permit local resume")
 			}
 		})
+	}
+}
+
+func TestCollectionSnapshotAllowsFullPendingCapacity(t *testing.T) {
+	f := newCollectionStoreFixture(t)
+	e := f.engine(t)
+	selection := Selection{PullNumbers: []int64{47}}
+	for i := 0; i < maxPendingCollections/maxPendingPerProject; i++ {
+		project, worker := f.project(t, fmt.Sprintf("owner/full%d", i))
+		scope := f.scope(t, project, worker, f.admin)
+		if i == 0 {
+			terminal := f.enqueue(t, scope, "terminal", selection)
+			if _, err := e.Change(t.Context(), scope, terminal.ID, "stop-terminal", "cancel", terminal.Revision); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for j := 0; j < maxPendingPerProject; j++ {
+			f.enqueue(t, scope, fmt.Sprintf("capacity-%d-%d", i, j), selection)
+		}
+	}
+	tx, err := f.store.DB().BeginTx(t.Context(), &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	if err := ValidateSnapshot(t.Context(), tx); err != nil {
+		t.Fatalf("valid snapshot at both pending limits was refused: %v", err)
 	}
 }
 

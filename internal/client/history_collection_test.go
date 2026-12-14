@@ -492,9 +492,45 @@ func TestHistoryCollectionClientCancellationAndAcceptedErrors(t *testing.T) {
 	})
 	_, err := c.CollectHistory(t.Context(), "original-key", collectionOperation().Selection, 2)
 	historyError(t, err, "forbidden", true)
+	var failure *client.Error
+	errors.As(err, &failure)
+	details, _ := failure.Details.(map[string]any)
+	if details["operation_id"] != collectionID || !strings.Contains(failure.Action, "original selection and idempotency key") {
+		t.Fatal("accepted collection recovery lost its operation identity or exact-key advice")
+	}
 	_, err = c.HistoryCollection(t.Context(), collectionID, 2)
 	historyError(t, err, "forbidden", false)
+	errors.As(err, &failure)
+	if details, _ := failure.Details.(map[string]any); details["operation_id"] != nil {
+		t.Fatal("a History read was treated as a receipt")
+	}
 	if calls.Load() != 2 {
 		t.Fatal("accepted error retried")
+	}
+}
+
+func TestHistoryCollectionClientReportsOrdinaryWaitRefusal(t *testing.T) {
+	for _, tc := range []struct{ reason, action string }{
+		{"collection_wait_capacity", "without waiting"},
+		{"collection_wait_lifetime", "after the controller returns"},
+	} {
+		t.Run(tc.reason, func(t *testing.T) {
+			c := historyClient(t, func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodGet || r.Header.Get("Prefer") != "wait=2" {
+					t.Error("expected one ordinary History wait read")
+				}
+				write(w, http.StatusServiceUnavailable, map[string]any{"request_id": "history-wait-refusal", "error": map[string]any{
+					"code": "overloaded", "message": "The requested wait ended.", "details": map[string]any{"reason": tc.reason},
+				}})
+			})
+			_, err := c.HistoryCollection(t.Context(), collectionID, 2)
+			historyError(t, err, "overloaded", false)
+			var failure *client.Error
+			errors.As(err, &failure)
+			details, _ := failure.Details.(map[string]any)
+			if details["reason"] != tc.reason || !strings.Contains(failure.Action, tc.action) {
+				t.Fatal("History wait diagnostic did not explain the bounded recovery")
+			}
+		})
 	}
 }

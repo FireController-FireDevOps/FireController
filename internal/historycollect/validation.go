@@ -78,6 +78,8 @@ func ValidateSnapshot(ctx context.Context, tx *sql.Tx) error {
 		return err
 	}
 	defer rows.Close()
+	pending := 0
+	projectPending := make(map[string]int)
 	for rows.Next() {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -99,6 +101,13 @@ func ValidateSnapshot(ctx context.Context, tx *sql.Tx) error {
 		}
 		if repositoryID != r.RepositoryID {
 			return storageError()
+		}
+		if r.State == "queued" || r.State == "running" {
+			pending++
+			projectPending[project]++
+			if pending > maxPendingCollections || projectPending[project] > maxPendingPerProject {
+				return storageError()
+			}
 		}
 		if r.State == "paused" {
 			switch r.Reason {
@@ -139,7 +148,7 @@ func validateOperationPages(ctx context.Context, tx *sql.Tx, r retainedOperation
 		return err
 	}
 	defer seen.Close()
-	var pages, records, pass int64
+	var pages, records, pass, capturedPassAdvances int64
 	var previous *Capture
 	var previousPosition Position
 	var previousReader string
@@ -200,6 +209,9 @@ func validateOperationPages(ctx context.Context, tx *sql.Tx, r retainedOperation
 				return storageError()
 			}
 		}
+		if c.Next != nil && (c.Next.Resource != position.Resource || c.Next.PullIndex != position.PullIndex) {
+			capturedPassAdvances++
+		}
 		pages, records, pass = pages+1, records+item.Count, item.PassNumber
 		previous, previousPosition, previousReader = &c, position, reader
 	}
@@ -210,9 +222,16 @@ func validateOperationPages(ctx context.Context, tx *sql.Tx, r retainedOperation
 	if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM history_collection_seen WHERE project_id=? AND collection_id=?`, r.ProjectID, r.ID).Scan(&seenCount); err != nil {
 		return err
 	}
-	// Enqueue starts at 1; each committed page requires its own claim and
-	// capture revisions. Recovery and explicit actions may add more.
+	// Enqueue starts at revision and pass 1. Each committed page takes a
+	// claim and capture revision, including its exact next-resource advance.
 	if pages != r.PageCount || pages > (r.Revision-1)/2 || records != r.RecordCount || seenCount != records || r.PassNumber < pass {
+		return storageError()
+	}
+	// Any other pass advances use separate revisions for resume or restart
+	// recovery. Compute the remaining budget only after bounding the page
+	// count so the multiplication cannot overflow.
+	otherPassAdvances := r.PassNumber - 1 - capturedPassAdvances
+	if otherPassAdvances < 0 || otherPassAdvances > r.Revision-1-2*pages {
 		return storageError()
 	}
 	if previous == nil {

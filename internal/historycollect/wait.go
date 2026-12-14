@@ -71,12 +71,13 @@ func (e *Engine) acceptedWaitDetached(ctx context.Context, scope core.Scope, id 
 // read cannot be missed. Cancellation detaches only this waiter. The operation
 // remains durable and reads recheck current project write and worker binding.
 func (e *Engine) Wait(ctx context.Context, scope core.Scope, id string, duration time.Duration) (Operation, error) {
-	return e.waitWithReadAdmission(ctx, scope, id, duration, core.RetryReadAdmission)
+	value, _, err := e.waitWithReadAdmission(ctx, scope, id, duration, core.RetryReadAdmission)
+	return value, err
 }
 
-func (e *Engine) waitWithReadAdmission(ctx context.Context, scope core.Scope, id string, duration time.Duration, retryRead func(context.Context, time.Time, func(context.Context) error) error) (Operation, error) {
+func (e *Engine) waitWithReadAdmission(ctx context.Context, scope core.Scope, id string, duration time.Duration, retryRead func(context.Context, time.Time, func(context.Context) error) error) (Operation, bool, error) {
 	if ctx == nil || !operationPattern.MatchString(id) || scope.PrincipalID == "" || duration < 0 || duration > 900*time.Second {
-		return Operation{}, invalid()
+		return Operation{}, false, invalid()
 	}
 	deadline := time.Now().Add(duration)
 	waitCtx, cleanup := e.waitContext(ctx)
@@ -96,17 +97,24 @@ func (e *Engine) waitWithReadAdmission(ctx context.Context, scope core.Scope, id
 		}
 		return value, err
 	}
+	// A current read after observation expiry is still required for
+	// authorization, but it cannot supply an in-budget terminal result.
+	readAfterExpiry := func() (Operation, bool, error) {
+		value, err := read(waitCtx, time.Time{})
+		return value, true, err
+	}
 	if duration == 0 {
-		return read(waitCtx, time.Time{})
+		value, err := read(waitCtx, time.Time{})
+		return value, false, err
 	}
 	if waitCtx.Err() != nil {
-		return Operation{}, waitCanceled(waitCtx)
+		return Operation{}, false, waitCanceled(waitCtx)
 	}
 	w := &waiter{principal: scope.PrincipalID, changed: make(chan struct{}, 1)}
 	e.waitMu.Lock()
 	if e.waitCount >= 256 || e.principals[w.principal] >= 8 {
 		e.waitMu.Unlock()
-		return Operation{}, &core.Error{Code: "overloaded", Message: "Too many collection waits are open; read the retained operation.", Status: 503, Details: map[string]string{"reason": "collection_wait_capacity"}}
+		return Operation{}, false, &core.Error{Code: "overloaded", Message: "Too many collection waits are open; read the retained operation.", Status: 503, Details: map[string]string{"reason": "collection_wait_capacity"}}
 	}
 	if e.waiters[id] == nil {
 		e.waiters[id] = make(map[*waiter]struct{})
@@ -136,25 +144,25 @@ func (e *Engine) waitWithReadAdmission(ctx context.Context, scope core.Scope, id
 	for {
 		value, err := read(observationCtx, deadline)
 		if waitCtx.Err() != nil {
-			return Operation{}, waitCanceled(waitCtx)
+			return Operation{}, false, waitCanceled(waitCtx)
 		}
 		if observationCtx.Err() != nil || !time.Now().Before(deadline) && core.IsReadAdmissionOverload(err) {
-			return read(waitCtx, time.Time{})
+			return readAfterExpiry()
 		}
 		if err != nil {
-			return Operation{}, err
+			return Operation{}, false, err
 		}
 		if value.State == "completed" || value.State == "paused" || value.State == "canceled" {
-			return value, nil
+			return value, false, nil
 		}
 		e.waitMu.Lock()
 		w.observed = true
 		e.waitMu.Unlock()
 		select {
 		case <-waitCtx.Done():
-			return Operation{}, waitCanceled(waitCtx)
+			return Operation{}, false, waitCanceled(waitCtx)
 		case <-observationCtx.Done():
-			return read(waitCtx, time.Time{})
+			return readAfterExpiry()
 		case <-w.changed:
 		}
 	}
