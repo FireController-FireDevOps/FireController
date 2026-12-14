@@ -53,7 +53,7 @@ All HTTP routes below require current project write authority and explicit insta
 
 | Method and suffix | Result |
 | --- | --- |
-| `POST /` with `{pull_numbers}` | Useful terminal operation (200) within the selected wait, otherwise original receipt (202). |
+| `POST` to the base path (no trailing slash), with `{pull_numbers}` | Useful terminal operation (200) within the selected wait, otherwise original receipt (202). |
 | `GET /{collection_id}` | One current operation; optional `Prefer: wait=N`. |
 | `POST /{collection_id}/resume` | Guarded local resume receipt. |
 | `POST /{collection_id}/cancel` | Guarded local cancel receipt; captures remain retained. |
