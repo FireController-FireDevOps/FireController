@@ -746,7 +746,7 @@ func ValidateInstalledV7Destination(ctx context.Context, tx *sql.Tx) error {
 		reviews.ValidateReviewTopologyHistory, reviews.ValidateActivityIndex, reviews.ValidateRunOrderBasis,
 	} {
 		if err = validate(ctx, tx); err != nil {
-			return schemaInventoryError(ctx)
+			return retainedReviewInventoryError(ctx, err)
 		}
 	}
 	if versions[reviews.ActiveQueueProjectionDomain] > 0 {
@@ -2049,7 +2049,7 @@ func validateSnapshotContentMode(ctx context.Context, dataDir string, m Manifest
 			reviews.ValidateReviewSizeCompletion, reviews.ValidateReviewTopologyHistory,
 		} {
 			if err = validate(ctx, tx); err != nil {
-				return schemaInventoryError(ctx)
+				return retainedReviewInventoryError(ctx, err)
 			}
 		}
 	}
@@ -2555,6 +2555,10 @@ func retainedReviewInventoryError(ctx context.Context, err error) error {
 		errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) ||
 		errors.Is(err, sql.ErrTxDone) || errors.Is(err, driver.ErrBadConn) {
 		return unavailable()
+	}
+	var sqliteError interface{ Code() int }
+	if errors.As(err, &sqliteError) && sqliteError.Code()&255 == sqlite3.SQLITE_FULL {
+		return core.Fail("backup_unavailable", "SQLite ran out of writable storage while checking retained review history.", 500)
 	}
 	return invalid()
 }
