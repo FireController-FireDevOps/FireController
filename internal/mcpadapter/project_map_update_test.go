@@ -16,8 +16,9 @@ import (
 func TestProjectMapPartialToolSDKActualAPINoHiddenReadAndReplay(t *testing.T) {
 	f := mapSDKFixture(t)
 	var reads, writes atomic.Int64
+	collectionPath := "/api/v1/projects/" + f.project + "/map/entries"
 	service := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if strings.Contains(r.URL.Path, "/map/entries/") {
+		if r.URL.Path == collectionPath || strings.HasPrefix(r.URL.Path, collectionPath+"/") {
 			if r.Method == "GET" {
 				reads.Add(1)
 			}
@@ -52,14 +53,16 @@ func TestProjectMapPartialToolSDKActualAPINoHiddenReadAndReplay(t *testing.T) {
 	decodeResult(t, call(t, session, "map_entry_create", map[string]any{"idempotency_key": "partial-create", "entry": map[string]any{"kind": "workstream", "title": "Area", "description": "PRIVATE_UNCHANGED", "phases": []any{map[string]any{"id": "first", "name": "First"}}}}), &created)
 	request := map[string]any{"entry_id": created.ID, "expected_revision": 1, "idempotency_key": "partial-update", "changes": map[string]any{"state": "Ready"}}
 	var updated client.ProjectMapReceipt
+	beforeReads := reads.Load()
 	decodeResult(t, call(t, session, "map_entry_update", request), &updated)
-	if updated.Revision != 2 || updated.Outcome != "updated" || reads.Load() != 0 || writes.Load() != 1 {
+	if updated.Revision != 2 || updated.Outcome != "updated" || reads.Load() != beforeReads || writes.Load() != 1 {
 		t.Fatal(updated, reads.Load(), writes.Load())
 	}
 	before := mapSDKCounts(t, f)
 	var replay client.ProjectMapReceipt
+	beforeReads = reads.Load()
 	decodeResult(t, call(t, session, "map_entry_update", request), &replay)
-	if replay != updated || !reflect.DeepEqual(before, mapSDKCounts(t, f)) {
+	if replay != updated || reads.Load() != beforeReads || !reflect.DeepEqual(before, mapSDKCounts(t, f)) {
 		t.Fatal("replay changed effects")
 	}
 	stale := map[string]any{"entry_id": created.ID, "expected_revision": 1, "idempotency_key": "stale", "changes": map[string]any{"state": "Ready"}}
@@ -73,14 +76,21 @@ func TestProjectMapPartialToolSDKActualAPINoHiddenReadAndReplay(t *testing.T) {
 		t.Fatal("invalid changes dispatched")
 	}
 	var current client.ProjectMapEntry
+	beforeReads = reads.Load()
 	decodeResult(t, call(t, session, "map_entry_read", map[string]any{"entry_id": created.ID}), &current)
-	if current.Description != "PRIVATE_UNCHANGED" || len(current.Phases) != 1 || current.State != "Ready" {
+	if reads.Load() != beforeReads+1 || current.Revision != 2 || current.Description != "PRIVATE_UNCHANGED" || len(current.Phases) != 1 || current.Phases[0].ID != "first" || current.State != "Ready" {
 		t.Fatal(current)
 	}
 	// A selected empty string clears only that field; unselected phase state survives.
+	beforeReads = reads.Load()
 	decodeResult(t, call(t, session, "map_entry_update", map[string]any{"entry_id": created.ID, "expected_revision": 2, "idempotency_key": "clear", "changes": map[string]any{"description": ""}}), &updated)
-	if updated.Revision != 3 {
-		t.Fatal(updated)
+	if updated.Revision != 3 || reads.Load() != beforeReads {
+		t.Fatal(updated, reads.Load(), beforeReads)
+	}
+	var cleared client.ProjectMapRevision
+	decodeResult(t, call(t, session, "map_entry_revision_read", map[string]any{"entry_id": created.ID, "revision": 3}), &cleared)
+	if reads.Load() != beforeReads+1 || cleared.Revision != 3 || cleared.State.Description != "" || !reflect.DeepEqual(cleared.State.Phases, current.Phases) {
+		t.Fatalf("revision 3 did not keep the explicit clear and existing phase: %+v", cleared)
 	}
 }
 
