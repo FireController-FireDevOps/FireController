@@ -1,9 +1,12 @@
 package mcpadapter
 
 import (
+	"context"
 	"encoding/json"
 	"strings"
 	"testing"
+	"testing/synctest"
+	"time"
 )
 
 func TestExistingManagementSchemasAndMalformedInputsStayLocal(t *testing.T) {
@@ -112,4 +115,24 @@ func TestPresentationReplacementRejectsExplicitNullConfig(t *testing.T) {
 	if err != nil || args.presentation.ExpectedRevision != 7 || args.presentation.Presentation.BrandName != "Custom" {
 		t.Fatal("valid replacement changed", args, err)
 	}
+}
+
+func TestHistoryMCPManagementFitsLiveWaitAfterBootstrap(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		for _, name := range []string{"history_collection_enqueue", "history_collection_read"} {
+			args := &existingManagementArgs{name: name, input: existingManagementInput{WaitSeconds: 50}}
+			if got := existingManagementBudget(args); got != 55*time.Second {
+				t.Fatalf("%s total budget = %s, want 55s", name, got)
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), 55*time.Second)
+			time.Sleep(9 * time.Second)
+			if got := existingHistoryWaitSeconds(ctx, args.input.WaitSeconds); got != 41 {
+				t.Fatalf("%s forwarded wait = %ds, want 41s after 9s bootstrap", name, got)
+			}
+			if got := existingHistoryWaitSeconds(ctx, 2); got != 2 {
+				t.Fatalf("%s shortened a fitting wait to %ds", name, got)
+			}
+			cancel()
+		}
+	})
 }
