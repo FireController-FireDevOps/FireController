@@ -376,7 +376,7 @@ var tables = map[string]tableVersion{
 	"coordination_import_batches":  {"coordination_import", 1, "project_id revision source source_sha256 payload_sha256 actor_id worker_id created_at"}, "project_handles": {"project_handles", 1, "project_id handle"},
 	"metadata": {"", 1, "key value"}, "projects": {"", 1, "id name github_repository_id repository"}, "workers": {"", 1, "project_id id name"}, "credentials": {"", 1, "id principal_id token_sha256 is_admin revoked"}, "grants": {"", 1, "credential_id project_id can_read can_write can_manage"}, "receipts": {"", 1, "instance_id principal_id project_id operation target key fingerprint response_json created_at"}, "events": {"", 1, "sequence project_id event_type resource_id revision actor_id payload_json created_at"},
 	"jobs": {"jobs", 1, "project_id id title brief worker_id status revision created_at updated_at"}, "job_history": {"jobs", 1, "project_id job_id revision actor_id state_json created_at"}, "job_checkpoints": {"jobs", 2, "sequence id project_id job_id job_revision actor_id worker_id done next blocker evidence_json created_at"},
-	"inbox_conversations": {"inbox", 1, "project_id id root_message_id"}, "inbox_messages": {"inbox", 1, "sequence project_id id conversation_id sender_worker_id recipient_worker_id reply_to_message_id body created_at origin_kind outbox_state"}, "inbox_recipient_state": {"inbox", 1, "project_id message_id worker_id seen acknowledged revision"},
+	"inbox_conversations": {"inbox", 1, "project_id id root_message_id"}, "inbox_messages": {"inbox", 1, "sequence project_id id conversation_id sender_worker_id recipient_worker_id reply_to_message_id body created_at origin_kind outbox_state kind question_state close_reason"}, "inbox_recipient_state": {"inbox", 1, "project_id message_id worker_id seen acknowledged revision"},
 	"inbox_worker_creation": {"inbox", inbox.WorkerCreationSchemaVersion, "message_sequence sent_sequence"},
 	"inbox_contact_notices": {"inbox", inbox.WorkerCreationSchemaVersion, "project_id message_id kind branch pull_number checks quiet inactive"},
 	"review_snapshots":      {"reviews", 1, "project_id snapshot_id revision repository_id source observed_at recorded_at payload_sha256"}, "review_workspace": {"reviews", 1, "project_id revision snapshot_id"}, "review_pulls": {"reviews", 1, "project_id snapshot_id position number title state head_sha base_ref base_sha ci_state mergeability complete run_count attempt_count recent_runs_json latest_attempts_json"}, "review_runs": {"reviews", 1, "project_id snapshot_id pull_number run_order id source source_run_id channel head_sha reviewer scope outcome attributable complete started_at finished_at found accepted routed finalized fixed coverage_limits_json"}, "review_findings": {"reviews", 1, "project_id snapshot_id pull_number run_id position source_finding_id title detail severity disposition decision_reason actor decided_at fix_sha proof_note resolved_at"}, "review_attempts": {"reviews", 1, "project_id snapshot_id pull_number position source source_attempt_id channel head_sha state started_at finished_at duration_seconds source_run_id trigger_id provider_review_id"}, "review_retired_pulls": {"reviews", 1, "project_id snapshot_id position number reason"},
@@ -674,6 +674,10 @@ func ValidateStartupCatalog(ctx context.Context, store *core.Store) error {
 		if err := ctx.Err(); err != nil {
 			return core.NormalizeStorageError(err)
 		}
+		var failure *core.Error
+		if errors.As(err, &failure) && failure.Code == "backup_unavailable" {
+			return err
+		}
 		return core.Fail("schema_invalid", "The daemon storage catalog does not match the current schema.", 500)
 	}
 	return nil
@@ -688,6 +692,11 @@ func ValidateInstalledV7Destination(ctx context.Context, tx *sql.Tx) error {
 	}
 	if err = validateAdministrationContent(ctx, tx, versions); err != nil {
 		return err
+	}
+	if versions["review_rounds"] > 0 {
+		if err = reviewexec.ValidateRoundSnapshot(ctx, tx); err != nil {
+			return schemaInventoryError(ctx)
+		}
 	}
 	for _, validate := range []func(context.Context, *sql.Tx) error{
 		projectmap.ValidateSnapshot, historycollect.ValidateSnapshot,

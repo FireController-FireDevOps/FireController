@@ -100,3 +100,31 @@ func TestDaemonSchemaMigrationFailurePrecedesListen(t *testing.T) {
 		t.Fatal("startup installed refused comparison schema", count, err)
 	}
 }
+
+func TestInstalledV7InboxGuardRequiresReports(t *testing.T) {
+	store, err := core.Open(t.Context(), filepath.Join(t.TempDir(), "private"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	tx, err := store.DB().BeginTx(t.Context(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(t.Context(), `CREATE TEMP TABLE inbox_messages (
+		kind TEXT NOT NULL, question_state TEXT NOT NULL, close_reason TEXT NOT NULL);
+		INSERT INTO inbox_messages VALUES('report','','')`); err != nil {
+		t.Fatal(err)
+	}
+	if err := validateV7InboxReports(t.Context(), tx); err != nil {
+		t.Fatalf("retained report should convert: %v", err)
+	}
+	if _, err := tx.ExecContext(t.Context(), `INSERT INTO inbox_messages VALUES('question','open','')`); err != nil {
+		t.Fatal(err)
+	}
+	var issue *core.Error
+	if err := validateV7InboxReports(t.Context(), tx); !errors.As(err, &issue) || issue.Code != "schema_unsupported" {
+		t.Fatalf("retained question must be refused: %v", err)
+	}
+}

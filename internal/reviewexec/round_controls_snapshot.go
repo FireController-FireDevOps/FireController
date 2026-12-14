@@ -5,10 +5,33 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 
 	"github.com/benhook1013/FireController/internal/core"
 )
+
+// InstalledV7HostedCreditThroughKey fences the legacy Hosted credit proofs at
+// cutover. The current writer records provider identities for fresh credits.
+const InstalledV7HostedCreditThroughKey = "review_rounds:installed_v7_event_sequence"
+
+func readInstalledV7HostedCreditBoundary(ctx context.Context, q EvidenceQuery) (int64, error) {
+	var raw string
+	var last int64
+	err := q.QueryRowContext(ctx, `SELECT value,COALESCE((SELECT seq FROM sqlite_sequence WHERE name='events'),0)
+		FROM metadata WHERE key=?`, InstalledV7HostedCreditThroughKey).Scan(&raw, &last)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	through, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil || through < 0 || through > last || strconv.FormatInt(through, 10) != raw {
+		return 0, roundUnavailable()
+	}
+	return through, nil
+}
 
 // ValidateRoundSnapshot checks the retained acceptance graph, native completion
 // authority and derived progress. It is maintenance validation, not a per-read
@@ -29,23 +52,32 @@ func ValidateRoundSnapshot(ctx context.Context, q EvidenceQuery) error {
 		`SELECT EXISTS(SELECT 1 FROM review_round_operation_bindings b LEFT JOIN review_operations o ON o.id=b.operation_id LEFT JOIN review_round_controls c ON c.project_id=b.project_id AND c.pull_number=b.pull_number AND c.channel=b.channel LEFT JOIN review_round_changes g ON g.project_id=b.project_id AND g.pull_number=b.pull_number AND g.channel=b.channel AND g.revision=b.grant_revision AND g.epoch=b.epoch WHERE o.id IS NULL OR c.project_id IS NULL OR o.project_id!=b.project_id OR o.pull_number!=b.pull_number OR o.channel!=b.channel OR g.action IS NULL OR g.action!='grant')`,
 		`SELECT EXISTS(SELECT 1 FROM review_round_completions c LEFT JOIN review_round_operation_bindings b ON b.operation_id=c.operation_id WHERE b.operation_id IS NULL OR b.project_id!=c.project_id OR b.pull_number!=c.pull_number OR b.channel!=c.channel OR b.epoch!=c.epoch)`,
 	}
-	// Legacy observer runs may have no identity; credited runs need one
-	// to preserve the scope and future provider-overlap checks.
-	var haveMembers bool
-	if err := q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM review_round_external_members)`).Scan(&haveMembers); err != nil {
+	legacyThrough, err := readInstalledV7HostedCreditBoundary(ctx, q)
+	if err != nil {
 		return err
 	}
-	if haveMembers {
-		queries = append(queries, `SELECT EXISTS(
+	var invalidIdentity bool
+	if err := q.QueryRowContext(ctx, `SELECT EXISTS(
  SELECT 1 FROM review_round_external_members m
  JOIN review_round_external_credits c ON c.batch_id=m.batch_id
  JOIN projects p ON p.id=c.project_id
  LEFT JOIN review_external_hosted_identities x ON x.project_id=m.project_id AND x.run_id=m.run_id
   AND x.repository_id=p.github_repository_id AND x.pull_number=c.pull_number
- WHERE x.run_id IS NULL)`,
-			// Only credited members participate. Use the same project,
-			// repository and pull scope over all epochs as live counting.
-			`SELECT EXISTS(
+ WHERE x.run_id IS NULL AND c.batch_id NOT GLOB 'review_operation_*'
+ AND NOT EXISTS (
+  SELECT 1 FROM events e
+  WHERE e.project_id=c.project_id AND e.resource_id=c.batch_id
+  AND e.event_type='reviews.external_hosted_settled' AND e.sequence<=?
+ )
+)`, legacyThrough).Scan(&invalidIdentity); err != nil {
+		return err
+	}
+	if invalidIdentity {
+		return roundUnavailable()
+	}
+	// The settlement-event validator and historical replay still verify the
+	// member set and capture for earlier credits without provider identities.
+	queries = append(queries, `SELECT EXISTS(
  SELECT 1 FROM review_round_external_members m
  JOIN review_round_external_credits c ON c.batch_id=m.batch_id
  JOIN review_external_hosted_identities x ON x.project_id=m.project_id AND x.run_id=m.run_id
@@ -53,9 +85,9 @@ func ValidateRoundSnapshot(ctx context.Context, q EvidenceQuery) error {
                           AND json_valid(x.review_ids_json) THEN x.review_ids_json ELSE '[null]' END) r
  GROUP BY c.project_id,x.repository_id,c.pull_number,r.value
  HAVING min(r.type='integer')=0 OR count(*)>1)`)
-	}
+
 	queries = append(queries,
-		`SELECT EXISTS(SELECT 1 FROM review_round_external_credits x LEFT JOIN review_round_controls c USING(project_id,pull_number,channel) LEFT JOIN review_round_changes h ON h.project_id=x.project_id AND h.pull_number=x.pull_number AND h.channel=x.channel AND h.revision=x.revision AND h.epoch=x.epoch WHERE c.project_id IS NULL OR c.epoch<x.epoch OR h.project_id IS NULL OR h.action='close')`,
+		`SELECT EXISTS(SELECT 1 FROM review_round_external_credits x LEFT JOIN review_round_controls c USING(project_id,pull_number,channel) LEFT JOIN review_round_changes h ON h.project_id=x.project_id AND h.pull_number=x.pull_number AND h.channel=x.channel AND h.revision=x.revision AND h.epoch=x.epoch WHERE c.project_id IS NULL OR c.epoch<x.epoch OR h.project_id IS NULL OR h.action='close' AND x.batch_id NOT GLOB 'review_operation_*')`,
 		`SELECT EXISTS(SELECT 1 FROM review_round_external_members m LEFT JOIN review_round_external_credits x USING(batch_id) WHERE x.batch_id IS NULL OR x.project_id!=m.project_id)`,
 		`SELECT EXISTS(SELECT 1 FROM review_round_external_credits x JOIN review_round_completions n USING(project_id,pull_number,channel,epoch,ordinal))`,
 	)
@@ -146,7 +178,10 @@ const externalRoundSettlementEventProofSQL = `WITH matched AS MATERIALIZED (
 )
 SELECT EXISTS(
 	SELECT 1 FROM review_round_external_credits c LEFT JOIN matched m ON m.batch_id=c.batch_id
-	WHERE c.project_id=?1 AND (m.batch_id IS NULL OR m.copies<>1 OR m.valid<>1)
+	WHERE c.project_id=?1 AND (
+		(c.batch_id GLOB 'review_operation_*' AND m.batch_id IS NOT NULL) OR
+		(c.batch_id NOT GLOB 'review_operation_*' AND (m.batch_id IS NULL OR m.copies<>1 OR m.valid<>1))
+	)
 )`
 
 func validateExternalRoundSettlementEvents(ctx context.Context, q EvidenceQuery) error {
@@ -343,6 +378,14 @@ func validateRoundBindings(ctx context.Context, q EvidenceQuery) error {
 					if err != nil {
 						return err
 					}
+					return roundUnavailable()
+				}
+			} else if errors.Is(err, sql.ErrNoRows) && b.channel == "hosted" {
+				covered, err := lateHostedCreditCoversReplacement(ctx, q, b.project, b.pull, b.epoch, b.id)
+				if err != nil {
+					return err
+				}
+				if !covered {
 					return roundUnavailable()
 				}
 			} else if err != nil || actual != expected || ordinal <= original.Used {

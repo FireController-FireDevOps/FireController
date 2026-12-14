@@ -20,7 +20,7 @@ Retained capture references are checked against the engine's canonical immutable
 
 The daemon serves the current SQLite catalog at user version 8. Backup creation, inspection and inactive restore verify that version and the current catalog of each installed domain. Uninstalled optional domains have no schema stamp or owned objects.
 
-The daemon upgrades the supported installed user-version-7 catalog on startup in one transaction. It preserves instance identity, resource IDs and signing material. It converts sparse active queue versions into the current tree while keeping signed cursors usable, then validates the rebuilt catalog and retained references before committing. A catalog mismatch or failed conversion leaves the database at its original version. Backup inspection and restore are read-only with respect to the source bundle and perform no schema conversion.
+The daemon upgrades the supported installed user-version-7 catalog on startup in one transaction. It preserves instance identity, resource IDs and signing material. It converts sparse active queue versions into the current tree, then validates the rebuilt catalog and retained references before committing. Signed v7 active-queue cursors remain usable only when their snapshot positions are compatible. If positions changed, [restart paging without the cursor](hosting.md#retained-catalog-cutover-prerequisite). A catalog mismatch or failed conversion leaves the database at its original version. Backup inspection and restore are read-only with respect to the source bundle and perform no schema conversion.
 
 ## Inactive restore
 
