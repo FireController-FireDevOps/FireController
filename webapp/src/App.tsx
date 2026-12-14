@@ -704,6 +704,19 @@ function PullFacts({ pull }: { pull: ReviewPullSummary }) {
 type ReviewQueuePageState = {trail: string[]; index: number; pinned: string; scroll: number};
 const reviewQueueHistory = new WeakMap<object, Map<string, ReviewQueuePageState>>();
 const initialQueuePage = (): ReviewQueuePageState => ({trail: [''], index: 0, pinned: '', scroll: 0});
+export function restoreReviewQueuePage(api: object, entry: string, navigationType: ReturnType<typeof useNavigationType>): ReviewQueuePageState {
+  return navigationType === 'POP' ? reviewQueueHistory.get(api)?.get(entry) ?? initialQueuePage() : initialQueuePage();
+}
+export function saveReviewQueuePage(api: object, entry: string, state: ReviewQueuePageState) {
+  const entries = reviewQueueHistory.get(api) ?? new Map<string, ReviewQueuePageState>();
+  if (!entries.has(entry) && entries.size >= 24) {
+    const oldest = entries.keys().next().value;
+    if (oldest !== undefined) entries.delete(oldest);
+  }
+  entries.set(entry, state);
+  reviewQueueHistory.set(api, entries);
+}
+
 function ReviewQueueView() {
   const location = useLocation();
   const finished = new URLSearchParams(location.search).get('view') === 'finished';
@@ -718,10 +731,8 @@ function ReviewQueuePage({ entry, finished }: {entry: string; finished: boolean}
   }
   const { session, key, home } = useWorkspace();
   const navType = useNavigationType();
-  const stored = reviewQueueHistory.get(session.api);
-  const [paging, setPaging] = useState<ReviewQueuePageState>(() =>
-    navType === 'POP' ? stored?.get(entry) ?? initialQueuePage() : initialQueuePage()
-  );
+  const [paging, setPaging] = useState(() => restoreReviewQueuePage(session.api, entry, navType));
+  const restoreScroll = useRef(paging.scroll || undefined);
   const [seekHead, setSeekHead] = useState(false);
   const cursor = paging.trail[paging.index];
   const view = finished ? 'finished' : 'active';
@@ -729,28 +740,48 @@ function ReviewQueuePage({ entry, finished }: {entry: string; finished: boolean}
   const page = query.data;
   const head = page?.head_position;
   const snapshot = page?.snapshot_id;
-  const remember = (scroll: number) => {
-    const entries = reviewQueueHistory.get(session.api) ?? new Map<string, ReviewQueuePageState>();
-    if (!entries.has(entry) && entries.size >= 24) {
-      const oldest = entries.keys().next().value;
-      if (oldest !== undefined) entries.delete(oldest);
-    }
-    entries.set(entry, { ...paging, scroll });
-    reviewQueueHistory.set(session.api, entries);
-  };
+  // Save committed paging while this history entry still owns the screen.
+  // POP and project navigation can remove it without clicking a queue link.
+  useLayoutEffect(() => {
+    saveReviewQueuePage(session.api, entry, paging);
+  }, [session.api, entry, paging]);
+  const pageVisible = !!page;
+  useLayoutEffect(() => {
+    if (!pageVisible) return;
+    const captureScroll = () => {
+      // Do not replace retained scroll with the transient offset while the
+      // restored page is loading or awaiting its first scroll restoration.
+      if (restoreScroll.current === undefined) {
+        saveReviewQueuePage(session.api, entry, { ...paging, scroll: window.scrollY });
+      }
+    };
+    window.addEventListener('scroll', captureScroll, { passive: true });
+    window.addEventListener('click', captureScroll, true);
+    window.addEventListener('popstate', captureScroll);
+    return () => {
+      window.removeEventListener('scroll', captureScroll);
+      window.removeEventListener('click', captureScroll, true);
+      window.removeEventListener('popstate', captureScroll);
+    };
+  }, [session.api, entry, paging, pageVisible]);
   const navigation = {
     cursor, number: paging.index + 1,
-    previous: () => { setSeekHead(false); setPaging(previous => ({ ...previous, index: Math.max(0, previous.index - 1), scroll: 0 })); },
+    previous: () => { restoreScroll.current = undefined; setSeekHead(false); setPaging(previous => ({ ...previous, index: Math.max(0, previous.index - 1), scroll: 0 })); },
     next: (next: string) => {
+      restoreScroll.current = undefined;
       setSeekHead(false);
       if (snapshot) setPaging(previous => ({ trail: [...previous.trail.slice(0, previous.index + 1), next], index: previous.index + 1, pinned: snapshot, scroll: 0 }));
     }
   };
   useEffect(() => {
-    if (!page || navType !== 'POP' || !paging.scroll) return;
-    const frame = window.requestAnimationFrame(() => window.scrollTo(0, paging.scroll));
+    if (!page || restoreScroll.current === undefined) return;
+    const frame = window.requestAnimationFrame(() => {
+      const scroll = restoreScroll.current;
+      restoreScroll.current = undefined;
+      if (scroll !== undefined) window.scrollTo(0, scroll);
+    });
     return () => window.cancelAnimationFrame(frame);
-  }, [page, navType, paging.scroll]);
+  }, [page]);
   useEffect(() => {
     if (!seekHead || !page) return;
     const matched = page.items.find(pull => pull.state === 'open' && pull.queue_position === page.head_position);
@@ -777,10 +808,10 @@ function ReviewQueuePage({ entry, finished }: {entry: string; finished: boolean}
     setSeekHead(true);
   }
   return <><div className="page-heading"><p className="eyebrow">Review workspace</p><h2>{finished ? 'Finished pull requests' : label}</h2><p>{finished ? 'Retained closed and merged pull requests.' : 'Stored queue, review rounds and finding evidence.'}</p>
-    <div className="review-queue-controls"><Link to={finished ? `${home}/reviews` : `${home}/reviews?view=finished`} onClick={() => remember(window.scrollY)}>{finished ? 'Active review queue' : 'Finished PR history'}</Link>
+    <div className="review-queue-controls"><Link to={finished ? `${home}/reviews` : `${home}/reviews?view=finished`}>{finished ? 'Active review queue' : 'Finished PR history'}</Link>
     {!finished && head !== undefined && <button type="button" disabled={seekHead || query.isFetching} onClick={jumpToHead}>Jump to active head</button>}</div></div><ReviewNotice /><ReadState error={query.error} loading={query.isPending} empty={false}>{page && (page.configured ? <><ReviewProvenance value={page} /><section className="panel"><ul className="review-queue">{page.items.map(pull => {
     const group = groupsByPull.get(pull.number);
-    return <li id={`review-queue-pr-${pull.number}`} tabIndex={-1} key={pull.number} className={pull.state === 'merged' || pull.state === 'closed' ? 'review-merged-row' : undefined} onClickCapture={event => { if (event.target instanceof Element && event.target.closest('a')) remember(window.scrollY); }}><div className="review-pull-heading"><span className="review-number">#{pull.number}</span><h3><Link to={reviewLink(home, 'pulls', pull.number, page.snapshot_id)}>{pull.title}</Link></h3>{group && <span className="review-group-label">{group}</span>}</div><PullFacts pull={pull} /><p className="review-head">Observed head: <code>{pull.head_sha || 'Unknown'}</code></p><ReviewRunsView number={pull.number} snapshot={page.snapshot_id} head={pull.head_sha} attempts={pull.latest_attempts} expected={pull.run_count} /><Link className="detail-link" to={reviewLink(home, 'pulls', pull.number, page.snapshot_id)}>Read PR #{pull.number} history →</Link></li>;
+    return <li id={`review-queue-pr-${pull.number}`} tabIndex={-1} key={pull.number} className={pull.state === 'merged' || pull.state === 'closed' ? 'review-merged-row' : undefined}><div className="review-pull-heading"><span className="review-number">#{pull.number}</span><h3><Link to={reviewLink(home, 'pulls', pull.number, page.snapshot_id)}>{pull.title}</Link></h3>{group && <span className="review-group-label">{group}</span>}</div><PullFacts pull={pull} /><p className="review-head">Observed head: <code>{pull.head_sha || 'Unknown'}</code></p><ReviewRunsView number={pull.number} snapshot={page.snapshot_id} head={pull.head_sha} attempts={pull.latest_attempts} expected={pull.run_count} /><Link className="detail-link" to={reviewLink(home, 'pulls', pull.number, page.snapshot_id)}>Read PR #{pull.number} history →</Link></li>;
   })}</ul>{page.items.length === 0 && <p className="empty">No pull requests in this stored queue.</p>}<Pager paging={navigation} page={page} label="review queue" busy={query.isFetching} /></section></> : <section className="panel empty"><h3>Review workspace unconfigured</h3><p>No review observation has been recorded for this project.</p></section>)}</ReadState></>;
 }
 function ReviewAttempts({ number, snapshot, head, total }: { number:number; snapshot:string; head:string; total:number }) {

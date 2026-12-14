@@ -1,6 +1,7 @@
 package main
 
 import (
+	"crypto/sha256"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -45,7 +46,7 @@ func TestV7StagesRetainedRowsInMainNotTemp(t *testing.T) {
 	tempStore := qInt("PRAGMA temp_store")
 	tempBefore := qInt("PRAGMA temp.page_count")
 	mainBefore := qInt("PRAGMA main.page_count")
-	if err := stageV7Table(ctx, tx, "main.v7_copy_retained", "retained", "id,payload"); err != nil {
+	if _, err := stageV7Table(ctx, tx, "retained", "id,payload"); err != nil {
 		t.Fatal(err)
 	}
 	if got := qInt("SELECT sum(length(payload)) FROM main.v7_copy_retained"); got != int64(rows*chunk) {
@@ -74,5 +75,29 @@ func TestV7StagesRetainedRowsInMainNotTemp(t *testing.T) {
 	}
 	if err := db.QueryRowContext(ctx, "SELECT count(*) FROM retained").Scan(&count); err != nil || count != rows {
 		t.Fatalf("retained source changed: count=%d, err=%v", count, err)
+	}
+}
+
+func TestV7ReadPositionsAcceptsEmptyQueue(t *testing.T) {
+	ctx := t.Context()
+	db, err := openCutoverDB(filepath.Join(t.TempDir(), "empty.sqlite"), "rwc")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.ExecContext(ctx, `CREATE TABLE review_active_queue_positions (
+		project_id TEXT NOT NULL, version_id TEXT NOT NULL, position INTEGER NOT NULL, number INTEGER NOT NULL,
+		PRIMARY KEY(project_id,version_id,position))`); err != nil {
+		t.Fatal(err)
+	}
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	emptyID := fmt.Sprintf("%x", sha256.Sum256([]byte("[]")))
+	pairs, err := readV7QueuePositions(ctx, tx, v7QueueVersion{project: "synthetic", id: emptyID, count: 0})
+	if err != nil || pairs == nil || len(pairs) != 0 {
+		t.Fatalf("valid empty positions = %v, err = %v", pairs, err)
 	}
 }

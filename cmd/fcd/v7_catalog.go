@@ -66,7 +66,6 @@ func applyV7Catalog(ctx context.Context, tx *sql.Tx, template catalogReader, sou
 			continue
 		}
 		name := schemaIdent(old.name)
-		scratch := "main." + schemaIdent("v7_copy_"+old.name)
 		copiedColumns := joinSchemaIdents(columns)
 		columnList, sourceValues := copiedColumns, copiedColumns
 		if old.name == "connector_event_subscriptions" {
@@ -86,7 +85,8 @@ func applyV7Catalog(ctx context.Context, tx *sql.Tx, template catalogReader, sou
 		// table. Use the private database volume for the large retained copy,
 		// not SQLite TEMP, which can spill into a small container /tmp mount.
 		// The source, scratch, and rebuilt table still share one transaction.
-		if err := stageV7Table(ctx, tx, scratch, name, copiedColumns); err != nil {
+		scratch, err := stageV7Table(ctx, tx, old.name, copiedColumns)
+		if err != nil {
 			return err
 		}
 		for _, statement := range []string{
@@ -141,11 +141,12 @@ func applyV7Catalog(ctx context.Context, tx *sql.Tx, template catalogReader, sou
 	return nil
 }
 
-// stageV7Table stages only prevalidated column identifiers. The scratch name
-// is main-qualified, and the caller drops it before committing the cutover.
-func stageV7Table(ctx context.Context, tx *sql.Tx, scratch, source, columns string) error {
-	_, err := tx.ExecContext(ctx, "CREATE TABLE "+scratch+" AS SELECT "+columns+" FROM main."+source)
-	return err
+// stageV7Table stages only prevalidated column identifiers. It owns the
+// database-volume destination and returns its qualified name for copy and drop.
+func stageV7Table(ctx context.Context, tx *sql.Tx, source, columns string) (string, error) {
+	scratch := "main." + schemaIdent("v7_copy_"+source)
+	_, err := tx.ExecContext(ctx, "CREATE TABLE "+scratch+" AS SELECT "+columns+" FROM main."+schemaIdent(source))
+	return scratch, err
 }
 
 func catalogByName(objects []catalogObject) map[string]catalogObject {

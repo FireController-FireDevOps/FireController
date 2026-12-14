@@ -22,7 +22,7 @@ func TestLifecycleQueueCloseOnlyWithdrawsUndispatchedPriorRequests(t *testing.T)
 		var ids []string
 		if err := f.store.BackgroundWrite(t.Context(), func(ctx context.Context, tx *sql.Tx) error {
 			var err error
-			ids, err = f.e.retireLifecycleQueued(ctx, tx, attemptProject, 2, "closed", "", observedAt.Format(time.RFC3339Nano))
+			ids, err = f.e.retireLifecycleQueued(ctx, tx, attemptProject, 2, "closed", observedAt.Format(time.RFC3339Nano))
 			return err
 		}); err != nil {
 			t.Fatal(err)
@@ -50,5 +50,100 @@ func TestLifecycleQueueCloseOnlyWithdrawsUndispatchedPriorRequests(t *testing.T)
 		if err != nil || got.State != want.state || got.Reason != want.reason || got.AttemptID != want.attempt {
 			t.Fatalf("operation did not keep its expected state: %+v, %v", got, err)
 		}
+	}
+}
+
+func TestLifecycleRetirementIsolatesMissingDetachedWait(t *testing.T) {
+	f, attempt, _, _ := queuedCooldown(t)
+	healthy := f.enqueue(t, attemptProject, "healthy-sibling-after-cooldown", "cli", 2, 1)
+	if _, err := f.store.DB().Exec(`DELETE FROM review_operation_waits WHERE operation_id=?`, attempt.OperationID); err != nil {
+		t.Fatal(err)
+	}
+	observationsBefore := snapshotTable(t, f, "review_hosted_observations")
+	err := f.store.BackgroundWrite(t.Context(), func(ctx context.Context, tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO metadata(key,value) VALUES('synthetic-verified-publication','committed')`); err != nil {
+			return err
+		}
+		ids, err := f.e.retireLifecycleQueued(ctx, tx, attemptProject, 2, "closed", time.Now().Add(time.Minute).Format(time.RFC3339Nano))
+		if err == nil && (len(ids) != 1 || ids[0] != healthy.ID) {
+			t.Errorf("expected only healthy sibling withdrawn, got %v", ids)
+		}
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var published string
+	if err := f.store.DB().QueryRow(`SELECT value FROM metadata WHERE key='synthetic-verified-publication'`).Scan(&published); err != nil || published != "committed" {
+		t.Fatalf("unrelated publication did not commit: %v %v", published, err)
+	}
+	stillQueued, err := readOperationIdentity(t.Context(), f.store.DB(), attemptProject, attempt.OperationID)
+	if err != nil || stillQueued.State != "queued" || stillQueued.AttemptID != "" {
+		t.Fatalf("broken wait was incorrectly withdrawn: %v %v", stillQueued, err)
+	}
+	if got := snapshotTable(t, f, "review_hosted_observations"); got != observationsBefore {
+		t.Fatal("local refusal changed retained cooldown observations")
+	}
+	if got := cliWaitRead(t, f, healthy.ID); got.State != "cancelled" || got.Reason != "target_closed" {
+		t.Fatalf("healthy withdrawal did not commit: %v", got)
+	}
+}
+
+func TestLifecycleOpenObservationLeavesRetryFloorForIntentRebinding(t *testing.T) {
+	t.Run("automatic selection stays queued", func(t *testing.T) { checkLifecycleOpenIntent(t, true) })
+	t.Run("existing rebind retains accounting", func(t *testing.T) { checkLifecycleOpenIntent(t, false) })
+}
+
+func checkLifecycleOpenIntent(t *testing.T, automatic bool) {
+	t.Helper()
+	f, attempt, _, now := cliWaitFixture(t)
+	if _, err := f.e.ScheduleCLICooldown(t.Context(), attemptProject, attempt.ID, attempt.Revision); err != nil {
+		t.Fatal(err)
+	}
+	old := cliWaitRead(t, f, attempt.OperationID)
+	source := freshIntentSource(old)
+	const selection = "review_selection_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	if err := f.store.BackgroundWrite(t.Context(), func(ctx context.Context, tx *sql.Tx) error {
+		if automatic {
+			if _, err := tx.ExecContext(ctx, `INSERT INTO review_selections
+		 (id,project_id,actor_id,worker_id,channel,configuration_revision,policy_revision,capability_fingerprint,expected_pull_number,state,reason,revision,operation_id,created_at,updated_at)
+		 SELECT ?,project_id,actor_id,worker_id,channel,configuration_revision,policy_revision,capability_fingerprint,pull_number,'selected','',2,id,created_at,created_at
+		 FROM review_operations WHERE id=?`, selection, old.ID); err != nil {
+				return err
+			}
+			if _, err := tx.ExecContext(ctx, `INSERT INTO review_automatic_selections
+		 (selection_id,project_id,scheduling_revision,basis_sha256,actor_id,worker_id,credential_id)
+		 VALUES (?,?,1,?,?,?,?)`, selection, old.ProjectID, source.HeadSHA+"000000000000000000000000", old.ActorID, old.WorkerID, "synthetic-credential"); err != nil {
+				return err
+			}
+			retained, err := automaticOperationSelection(ctx, tx, old)
+			if err != nil || retained != selection {
+				t.Fatalf("fixture did not retain automatic intent: %q, %v", retained, err)
+			}
+		}
+		ids, err := f.e.retireLifecycleQueued(ctx, tx, attemptProject, old.PullNumber, "open", now.Add(time.Minute).UTC().Format(time.RFC3339Nano))
+		if len(ids) != 0 {
+			t.Errorf("open observation withdrew intent: %v", ids)
+		}
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if got := cliWaitRead(t, f, old.ID); got.State != "queued" || got.Wait == nil || got.Wait.RetryNotBefore != old.Wait.RetryNotBefore {
+		t.Fatalf("open observation changed queued intent or its floor: %v", got)
+	}
+	if automatic {
+		// Only the scheduler owns the actual automatic authority; this
+		// lightweight catalog fixture exercises the lifecycle boundary.
+		return
+	}
+	source.ObservedAt = now.UTC().Format(time.RFC3339Nano)
+	next, err := f.e.rebindQueuedIntent(t.Context(), old, source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lineage, err := readIntentLineage(t.Context(), f.store.DB(), attemptProject, next.ID)
+	if err != nil || lineage == nil || lineage.RootOperationID != old.ID || lineage.CLIExhaustions != 1 || lineage.NotBefore != old.Wait.RetryNotBefore {
+		t.Fatalf("retry floor or accounting lost: %v %v", lineage, err)
 	}
 }

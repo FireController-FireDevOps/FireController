@@ -460,6 +460,16 @@ func (e *Engine) advanceGuardedWithWrite(ctx context.Context, project, id string
 				return err
 			}
 		}
+		reason := reason
+		if a.State == "active" && o.Channel == "cli" && state == "failed" && reason == "capture_retained" && externalID == "" {
+			usable, err := usableLiveCLIPartial(ctx, tx, a, o)
+			if err != nil {
+				return err
+			}
+			if usable {
+				reason = "coverage_partial"
+			}
+		}
 		at, err := attemptRecordingStamp(ctx, tx, o, &a, e.sampleAttemptTime())
 		if err != nil {
 			return err
