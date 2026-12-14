@@ -81,18 +81,25 @@ func PublishHealthNotice(ctx context.Context, tx *sql.Tx, scope core.Scope, key,
 	if err != nil || id == "" {
 		return id, err
 	}
-	if pending {
-		if _, err = tx.ExecContext(ctx, `UPDATE inbox_attention SET inactive=1 WHERE project_id=? AND operation_id=? AND kind='health' AND inactive=0 AND message_id<>?
- AND message_id IN (SELECT id FROM inbox_messages WHERE project_id=? AND recipient_worker_id=?)`, scope.ProjectID, issue, id, scope.ProjectID, recipient); err != nil {
-			return "", err
-		}
-	}
-	_, err = tx.ExecContext(ctx, `INSERT INTO inbox_attention
+	result, err := tx.ExecContext(ctx, `INSERT INTO inbox_attention
  (project_id,message_id,pull_number,lane,kind,operation_id,evidence_id,inactive)
  SELECT project_id,id,0,'','health',?,'',? FROM inbox_messages
  WHERE project_id=? AND id=? AND recipient_worker_id=? AND origin_kind='controller'
  ON CONFLICT(project_id,message_id) DO NOTHING`, issue, !pending, scope.ProjectID, id, recipient)
-	return id, err
+	if err != nil || !pending {
+		return id, err
+	}
+	// A replay preserves the prior attention state, including the newer
+	// pending notice that already superseded this durable message.
+	inserted, err := result.RowsAffected()
+	if err != nil || inserted == 0 {
+		return id, err
+	}
+	if _, err = tx.ExecContext(ctx, `UPDATE inbox_attention SET inactive=1 WHERE project_id=? AND operation_id=? AND kind='health' AND inactive=0 AND message_id<>?
+ AND message_id IN (SELECT id FROM inbox_messages WHERE project_id=? AND recipient_worker_id=?)`, scope.ProjectID, issue, id, scope.ProjectID, recipient); err != nil {
+		return "", err
+	}
+	return id, nil
 }
 
 // SupersedeHealthAttention takes every pending notice for one health issue
