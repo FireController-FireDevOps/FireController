@@ -362,3 +362,53 @@ func TestActionsDiagnosticYieldsToQueuedSourceRefresh(t *testing.T) {
 		t.Fatalf("queued refresh did not retain priority: worked=%v error=%v", worked, err)
 	}
 }
+
+type shutdownDiagnosticReader struct {
+	actionsDiagnosticTestReader
+	dispatches int
+}
+
+func (r *shutdownDiagnosticReader) ObserveActionsRunAttempt(context.Context, string, int64, int64, int64) (reviewprovider.ActionsRunObservation, error) {
+	r.dispatches++
+	return reviewprovider.ActionsRunObservation{}, errors.New("unexpected run reader dispatch")
+}
+
+func (r *shutdownDiagnosticReader) ReadActionsJobLog(context.Context, string, int64, int64, int64, int64) (reviewprovider.ActionsJobLog, error) {
+	r.dispatches++
+	return reviewprovider.ActionsJobLog{}, errors.New("unexpected log reader dispatch")
+}
+
+func TestCanceledWorkerDoesNotDispatchQueuedActionsDiagnostics(t *testing.T) {
+	f, scope, _ := diagnosticSetup(t)
+	binding, busy, err := f.e.actionsBinding(t.Context(), scope)
+	if err != nil || busy {
+		t.Fatalf("fixture binding busy=%t err=%v", busy, err)
+	}
+	reader := &shutdownDiagnosticReader{}
+	reader.observe = func(context.Context, string, int64, time.Duration) (reviewprovider.ActionsLiveness, error) {
+		reader.dispatches++
+		return reviewprovider.ActionsLiveness{}, errors.New("unexpected liveness reader dispatch")
+	}
+	worker, stop := context.WithCancel(t.Context())
+	stop()
+	readers := map[string]TargetReader{binding.capability: reader}
+	for _, tc := range []struct {
+		name     string
+		run, job int64
+	}{{"liveness", 0, 0}, {"attempt", 101, 0}, {"log", 0, 102}} {
+		t.Run(tc.name, func(t *testing.T) {
+			request := &actionsDiagnosticRequest{ctx: t.Context(), scope: scope, binding: binding, age: 24,
+				runID: tc.run, attempt: 1, jobID: tc.job, result: make(chan actionsDiagnosticAnswer, 1)}
+			f.e.actionsDiagnosticCurrent = request
+			schedule := newSourceRefreshSchedule()
+			// Directly model the queue case winning the select after stop.
+			f.e.collectActionsDiagnostic(worker, readers, schedule, request)
+			got := <-request.result
+			var failure *core.Error
+			if !errors.As(got.err, &failure) || failure.Code != "actions_diagnostic_unavailable" ||
+				f.e.actionsDiagnosticCurrent != nil || len(schedule.claim) != 0 || reader.dispatches != 0 {
+				t.Fatalf("shutdown leaked dispatch or reservation: result=%v dispatches=%d", got.err, reader.dispatches)
+			}
+		})
+	}
+}

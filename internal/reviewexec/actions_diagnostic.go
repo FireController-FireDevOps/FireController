@@ -242,6 +242,10 @@ func (e *Engine) finishActionsDiagnostic(request *actionsDiagnosticRequest, answ
 func (e *Engine) collectActionsDiagnostic(worker context.Context, readers map[string]TargetReader, schedule *sourceRefreshSchedule, request *actionsDiagnosticRequest) {
 	answer := actionsDiagnosticAnswer{err: actionsDiagnosticUnavailable()}
 	defer func() { e.finishActionsDiagnostic(request, answer) }()
+	// The queue can win the worker's select even after shutdown.
+	if worker.Err() != nil {
+		return
+	}
 	ctx, cancel := context.WithCancel(request.ctx)
 	defer cancel()
 	stop := context.AfterFunc(worker, cancel)
@@ -254,13 +258,22 @@ func (e *Engine) collectActionsDiagnostic(worker context.Context, readers map[st
 	case <-ctx.Done():
 		return
 	}
+	if worker.Err() != nil {
+		<-schedule.claim
+		return
+	}
 	binding, busy, err := e.actionsBinding(ctx, request.scope)
-	if err == nil && binding == request.binding && !busy && ctx.Err() == nil {
+	if err == nil && binding == request.binding && !busy && ctx.Err() == nil && worker.Err() == nil {
 		e.actionsDiagnosticMu.Lock()
 		e.actionsDiagnosticProject = binding.project
 		e.actionsDiagnosticMu.Unlock()
 	}
 	<-schedule.claim
+	// AfterFunc is asynchronous. Fence all provider reads synchronously
+	// following the source binding/claim wait as well as on entry.
+	if worker.Err() != nil {
+		return
+	}
 	if err != nil {
 		answer.err = err
 		return
