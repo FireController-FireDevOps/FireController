@@ -286,3 +286,44 @@ func TestHostedReplyWaitIgnoresReplyAfterNewerCommand(t *testing.T) {
 		t.Fatal("unattributable reply drove the wait", state, checks, replacement)
 	}
 }
+
+func TestHostedReplyWaitCanAbandonBeforeAdoption(t *testing.T) {
+	f := newHostedDriverFixture(t)
+	op := holdReplyPending(t, f)
+	scope := f.scope(t, f.writer, false)
+	held, err := f.engine.ReadOperation(t.Context(), scope, op.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	queries := f.provider.queries
+	if _, err := f.engine.ControlOperation(t.Context(), scope, "abandon-before-adoption", op.ID, reviewexec.OperationControl{ExpectedRevision: held.Revision, Action: "abandon_reply_wait"}); err != nil {
+		t.Fatal(err)
+	}
+	f.hosted.checkReplyWaits(t.Context())
+	state, _, replacement, outcome := replyWaitRow(t, f, op.ID)
+	if state != "abandoned" || outcome != "agent_abandoned" || replacement != "" || f.provider.queries != queries {
+		t.Fatalf("abandoned wait was adopted or re-asked: %s/%s/%s", state, outcome, replacement)
+	}
+}
+
+func TestHostedReplyWaitRoundRefusalLeavesNoQueuedReplacement(t *testing.T) {
+	f := newHostedDriverFixture(t)
+	op := holdReplyPending(t, f)
+	f.hosted.checkReplyWaits(t.Context())
+	zero := int64(0)
+	if _, err := f.engine.ConfigureRoundControl(t.Context(), f.scope(t, f.admin, true), "close-waiting-round", 2, "hosted", reviewexec.RoundControlRequest{ExpectedRevision: &zero, Action: "close"}); err != nil {
+		t.Fatal(err)
+	}
+	queries := f.provider.queries
+	f.provider.delay = 0
+	makeReplyCheckDue(t, f, op.ID)
+	f.hosted.checkReplyWaits(t.Context())
+	state, _, replacement, outcome := replyWaitRow(t, f, op.ID)
+	var operations int
+	if err := f.store.DB().QueryRowContext(t.Context(), `SELECT count(*) FROM review_operations WHERE pull_number=2 AND channel='hosted'`).Scan(&operations); err != nil {
+		t.Fatal(err)
+	}
+	if state != "replied" || outcome != "review_round_closed" || replacement != "" || operations != 1 || f.provider.queries != queries {
+		t.Fatalf("ordinary refusal left work or re-asked the provider: %s/%s/%s/%d", state, outcome, replacement, operations)
+	}
+}

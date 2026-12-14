@@ -3,7 +3,9 @@ package reviewexec
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
+	"slices"
 	"time"
 
 	"github.com/benhook1013/FireController/internal/core"
@@ -82,10 +84,27 @@ func nextReplyCheck(checks int64, now, deadline time.Time) time.Time {
 // holds stay terminal history. A newer Hosted request for the same PR, or the
 // generation cap of a replacement chain, records the wait as already ended.
 func (e *Engine) adoptHostedReplyWaits(ctx context.Context, tx *sql.Tx, now time.Time) error {
+	return e.adoptHostedReplyWaitsFor(ctx, tx, now, "", 0, "")
+}
+
+// Admission and abandonment inspect their own retained scope independently
+// of older unrelated holds that fill the background maintenance batch.
+func (e *Engine) adoptHostedReplyWaitsFor(ctx context.Context, tx *sql.Tx, now time.Time, project string, pull int64, operation string) error {
 	cutoff := now.Add(-hostedReplyWaitWindow).UTC().Format(time.RFC3339)
+	filter, order, args := "", "o.updated_at,o.id", []any{HostedReplyWaitReason, cutoff}
+	if project != "" {
+		filter = " AND o.project_id=? AND o.pull_number=?"
+		order = "o.created_at DESC,o.id DESC"
+		args = append(args, project, pull)
+	}
+	if operation != "" {
+		filter += " AND o.id=?"
+		args = append(args, operation)
+	}
+	args = append(args, hostedReplyWaitBatch)
 	rows, err := tx.QueryContext(ctx, `SELECT o.id,o.project_id,o.attempt_id,o.pull_number,o.head_sha,o.capability_fingerprint,o.updated_at,o.created_at FROM review_operations o
  WHERE o.channel='hosted' AND o.state='held' AND o.reason=? AND o.attempt_id<>'' AND substr(o.updated_at,1,19)>=substr(?,1,19)
- AND NOT EXISTS(SELECT 1 FROM review_hosted_reply_waits w WHERE w.operation_id=o.id) ORDER BY o.updated_at,o.id LIMIT ?`, HostedReplyWaitReason, cutoff, hostedReplyWaitBatch)
+ AND NOT EXISTS(SELECT 1 FROM review_hosted_reply_waits w WHERE w.operation_id=o.id)`+filter+` ORDER BY `+order+` LIMIT ?`, args...)
 	if err != nil {
 		return err
 	}
@@ -128,7 +147,9 @@ func (e *Engine) adoptHostedReplyWaits(ctx context.Context, tx *sql.Tx, now time
 			return err
 		}
 		state, outcome := "waiting", ""
-		if newer {
+		if !e.hostedReplyOwnerConfigured(c.fingerprint) {
+			state, outcome = "superseded", "capability_changed"
+		} else if newer {
 			state, outcome = "superseded", "newer_request"
 		} else if generation >= hostedReplyWaitGenerations {
 			state, outcome = "expired", "generation_limit"
@@ -143,6 +164,26 @@ func (e *Engine) adoptHostedReplyWaits(ctx context.Context, tx *sql.Tx, now time
 	return nil
 }
 
+// A wait belongs to the exact catalog fingerprint that posted its query.
+// Retire at most a batch per poll; never poll or re-ask with another owner.
+func (e *Engine) retireUnownedHostedReplyWaits(ctx context.Context, tx *sql.Tx, now time.Time) error {
+	fingerprints := make([]string, 0, len(e.capabilities))
+	for _, capability := range e.capabilities {
+		if slices.Contains(capability.Channels, "hosted") {
+			fingerprints = append(fingerprints, capability.Fingerprint)
+		}
+	}
+	encoded, err := json.Marshal(fingerprints)
+	if err != nil {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, `UPDATE review_hosted_reply_waits SET state='superseded',outcome='capability_changed',updated_at=?
+ WHERE operation_id IN (SELECT operation_id FROM review_hosted_reply_waits WHERE state='waiting'
+ AND capability_fingerprint NOT IN (SELECT value FROM json_each(?)) ORDER BY operation_id LIMIT ?)`,
+		now.UTC().Format(time.RFC3339Nano), string(encoded), hostedReplyWaitBatch)
+	return err
+}
+
 // DueHostedReplyChecks adopts new holds and returns waits due for a recheck on
 // this capability. Waits past their deadline end as expired here.
 func (e *Engine) DueHostedReplyChecks(ctx context.Context, capabilityID string) ([]HostedReplyCheck, error) {
@@ -154,6 +195,9 @@ func (e *Engine) DueHostedReplyChecks(ctx context.Context, capabilityID string) 
 	err := e.store.BackgroundWrite(ctx, func(ctx context.Context, tx *sql.Tx) error {
 		result = nil
 		now := e.sampleExecutionTime().UTC()
+		if err := e.retireUnownedHostedReplyWaits(ctx, tx, now); err != nil {
+			return err
+		}
 		if err := e.adoptHostedReplyWaits(ctx, tx, now); err != nil {
 			return err
 		}
@@ -339,25 +383,41 @@ func (e *Engine) fileHostedReplyReplacement(ctx context.Context, tx *sql.Tx, che
 	scope, err := e.hostedReplyScope(ctx, tx, o)
 	if err != nil {
 		var refusal *core.Error
-		if errors.As(err, &refusal) {
+		if errors.As(err, &refusal) && refusal.Status >= 400 && refusal.Status < 500 {
 			return "", "automation_authorization_changed", nil
 		}
 		return "", "", err
 	}
-	_, revision, err := readConfiguration(ctx, tx, o.ProjectID)
+	config, revision, err := readConfiguration(ctx, tx, o.ProjectID)
 	if err != nil {
 		var refusal *core.Error
-		if errors.As(err, &refusal) {
+		if errors.As(err, &refusal) && refusal.Status >= 400 && refusal.Status < 500 {
 			return "", refusal.Code, nil
 		}
+		return "", "", err
+	}
+	capability, configured := e.capabilities[config.CapabilityID]
+	if !configured || capability.Fingerprint != o.CapabilityFingerprint || !slices.Contains(capability.Channels, "hosted") {
+		return "", "capability_changed", nil
+	}
+	if _, err := tx.ExecContext(ctx, `SAVEPOINT hosted_reply_replacement`); err != nil {
 		return "", "", err
 	}
 	receipt, err := e.enqueueRequestTx(ctx, tx, scope, Request{ExpectedConfigurationRevision: revision, PullNumber: o.PullNumber, Channel: "hosted", HeadSHA: o.HeadSHA, AllowOutOfOrder: o.AllowOutOfOrder, OverrideFileLimit: o.OverrideFileLimit})
 	if err != nil {
 		var refusal *core.Error
 		if errors.As(err, &refusal) && refusal.Status >= 400 && refusal.Status < 500 {
+			if _, rollbackErr := tx.ExecContext(ctx, `ROLLBACK TO hosted_reply_replacement`); rollbackErr != nil {
+				return "", "", rollbackErr
+			}
+			if _, releaseErr := tx.ExecContext(ctx, `RELEASE hosted_reply_replacement`); releaseErr != nil {
+				return "", "", releaseErr
+			}
 			return "", refusal.Code, nil
 		}
+		return "", "", err
+	}
+	if _, err := tx.ExecContext(ctx, `RELEASE hosted_reply_replacement`); err != nil {
 		return "", "", err
 	}
 	return receipt.ID, "", nil
@@ -389,7 +449,7 @@ func (e *Engine) hostedReplyScope(ctx context.Context, tx *sql.Tx, o Operation) 
 			return scope, nil
 		}
 		var refusal *core.Error
-		if !errors.As(err, &refusal) {
+		if !errors.As(err, &refusal) || refusal.Status < 400 || refusal.Status >= 500 {
 			return core.Scope{}, err
 		}
 		last = err
@@ -400,20 +460,41 @@ func (e *Engine) hostedReplyScope(ctx context.Context, tx *sql.Tx, o Operation) 
 // requireNoHostedReplyWait keeps a new Hosted request from posting another
 // allowance query while this PR's earlier query still awaits CodeRabbit on the
 // same head. A different head supersedes the wait.
-func requireNoHostedReplyWait(ctx context.Context, tx *sql.Tx, project string, pull int64, head string) error {
-	var operation, waitHead, next, deadline string
-	err := tx.QueryRowContext(ctx, `SELECT operation_id,head_sha,next_check_at,deadline_at FROM review_hosted_reply_waits WHERE project_id=? AND pull_number=? AND state='waiting' ORDER BY operation_id LIMIT 1`, project, pull).Scan(&operation, &waitHead, &next, &deadline)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil
+func (e *Engine) hostedReplyOwnerConfigured(fingerprint string) bool {
+	for _, capability := range e.capabilities {
+		if capability.Fingerprint == fingerprint && slices.Contains(capability.Channels, "hosted") {
+			return true
+		}
 	}
-	if err != nil {
-		return err
+	return false
+}
+
+func (e *Engine) requireNoHostedReplyWait(ctx context.Context, tx *sql.Tx, project string, pull int64, head string) error {
+	for range hostedReplyWaitBatch {
+		var operation, waitHead, fingerprint, next, deadline string
+		err := tx.QueryRowContext(ctx, `SELECT operation_id,head_sha,capability_fingerprint,next_check_at,deadline_at FROM review_hosted_reply_waits WHERE project_id=? AND pull_number=? AND state='waiting' ORDER BY operation_id LIMIT 1`, project, pull).Scan(&operation, &waitHead, &fingerprint, &next, &deadline)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		reason := ""
+		if !e.hostedReplyOwnerConfigured(fingerprint) {
+			reason = "capability_changed"
+		} else if waitHead != head {
+			reason = "head_changed"
+		}
+		if reason != "" {
+			if err := endHostedReplyWait(ctx, tx, operation, "superseded", reason, "", e.sampleExecutionTime().UTC()); err != nil {
+				return err
+			}
+			continue
+		}
+		return &core.Error{Code: "hosted_allowance_reply_waiting", Message: "This PR's earlier CodeRabbit allowance query is still waiting for a reply. FireController rechecks it automatically and files the review when CodeRabbit answers; no new query is posted.", Status: 409,
+			Details: map[string]string{"operation_id": operation, "next_check_at": next, "deadline_at": deadline}}
 	}
-	if waitHead != head {
-		return endHostedReplyWait(ctx, tx, operation, "superseded", "head_changed", "", time.Now().UTC())
-	}
-	return &core.Error{Code: "hosted_allowance_reply_waiting", Message: "This PR's earlier CodeRabbit allowance query is still waiting for a reply. FireController rechecks it automatically and files the review when CodeRabbit answers; no new query is posted.", Status: 409,
-		Details: map[string]string{"operation_id": operation, "next_check_at": next, "deadline_at": deadline}}
+	return core.Fail("overloaded", "The retained Hosted reply waits need reconciliation.", 503)
 }
 
 // abandonHostedReplyWait ends a waiting recheck at an agent's request so a
@@ -422,7 +503,10 @@ func (e *Engine) abandonHostedReplyWait(ctx context.Context, tx *sql.Tx, scope c
 	if o.ProjectID != scope.ProjectID || o.Channel != "hosted" || o.State != "held" || o.Reason != HostedReplyWaitReason {
 		return OperationControlReceipt{}, core.Fail("review_reply_wait_absent", "Only a Hosted review waiting for a CodeRabbit allowance reply can abandon that wait.", 409)
 	}
-	now := time.Now().UTC()
+	now := e.sampleExecutionTime().UTC()
+	if err := e.adoptHostedReplyWaitsFor(ctx, tx, now, o.ProjectID, o.PullNumber, o.ID); err != nil {
+		return OperationControlReceipt{}, err
+	}
 	changed, err := tx.ExecContext(ctx, `UPDATE review_hosted_reply_waits SET state='abandoned',outcome='agent_abandoned',updated_at=? WHERE operation_id=? AND state='waiting'`, now.Format(time.RFC3339Nano), o.ID)
 	if err != nil {
 		return OperationControlReceipt{}, err

@@ -362,10 +362,10 @@ func (e *Engine) enqueueRequestInLane(ctx context.Context, tx *sql.Tx, scope cor
 		}
 	}
 	if r.Channel == "hosted" {
-		if err := e.adoptHostedReplyWaits(ctx, tx, e.sampleExecutionTime().UTC()); err != nil {
+		if err := e.adoptHostedReplyWaitsFor(ctx, tx, e.sampleExecutionTime().UTC(), scope.ProjectID, r.PullNumber, ""); err != nil {
 			return Receipt{}, err
 		}
-		if err := requireNoHostedReplyWait(ctx, tx, scope.ProjectID, r.PullNumber, r.HeadSHA); err != nil {
+		if err := e.requireNoHostedReplyWait(ctx, tx, scope.ProjectID, r.PullNumber, r.HeadSHA); err != nil {
 			return Receipt{}, err
 		}
 	}
