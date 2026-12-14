@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/benhook1013/FireController/internal/cli"
 	"github.com/benhook1013/FireController/internal/client"
@@ -98,10 +99,24 @@ func TestActionsJobLogHTTPRequiresNonNullSelectors(t *testing.T) {
 	}
 }
 
-type diagnosticCanceledBody struct{ cancel context.CancelFunc }
+type diagnosticCanceledBody struct {
+	cancel   context.CancelFunc
+	deadline <-chan struct{}
+}
+
+type diagnosticDeadlineRecorder struct {
+	*httptest.ResponseRecorder
+	readInterrupted chan struct{}
+}
+
+func (r diagnosticDeadlineRecorder) SetReadDeadline(time.Time) error {
+	close(r.readInterrupted)
+	return nil
+}
 
 func (b diagnosticCanceledBody) Read([]byte) (int, error) {
 	b.cancel()
+	<-b.deadline
 	return 0, context.Canceled
 }
 
@@ -118,15 +133,16 @@ func TestActionsDiagnosticHTTPDistinguishesCanceledAndMalformedBodies(t *testing
 				req.SetPathValue("project_id", attemptProject)
 				req.Header.Set("Authorization", "Bearer "+f.reader)
 				want, code := http.StatusBadRequest, "validation_failed"
+				w := diagnosticDeadlineRecorder{httptest.NewRecorder(), make(chan struct{})}
 				if canceled {
-					ctx, cancel := context.WithCancel(req.Context())
+					ctx, cancel := context.WithCancel(t.Context())
 					defer cancel()
-					req = req.WithContext(ctx)
-					req.Body = io.NopCloser(diagnosticCanceledBody{cancel: cancel})
+					f.e.resultWaitLifetime = ctx
+					req.Body = io.NopCloser(diagnosticCanceledBody{cancel: cancel, deadline: w.readInterrupted})
 					want, code = http.StatusServiceUnavailable, "actions_diagnostic_unavailable"
 				}
-				w := httptest.NewRecorder()
 				handler(w, req)
+				f.e.resultWaitLifetime = nil
 				if w.Code != want || !strings.Contains(w.Body.String(), code) {
 					t.Fatalf("canceled=%t status=%d body=%s", canceled, w.Code, w.Body.String())
 				}
