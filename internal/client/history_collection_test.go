@@ -421,11 +421,18 @@ func TestHistoryCollectionClientRejectsMalformedPageAndAction(t *testing.T) {
 			next.Resource = "reviews"
 			v.Items = append(v.Items, next)
 		},
-		"wrong-pull":     func(v *client.HistoryPageList) { v.Items[0].PullNumber = 0 },
-		"wrong-digest":   func(v *client.HistoryPageList) { v.Items[0].SHA256 = "a" },
-		"pull-count":     func(v *client.HistoryPageList) { v.Items[0].Count = 0 },
-		"missing-cursor": func(v *client.HistoryPageList) { v.HasMore = true },
-		"extra-cursor":   func(v *client.HistoryPageList) { v.Cursor = "cursor" },
+		"wrong-pull":   func(v *client.HistoryPageList) { v.Items[0].PullNumber = 0 },
+		"wrong-digest": func(v *client.HistoryPageList) { v.Items[0].SHA256 = "a" },
+		"pull-count":   func(v *client.HistoryPageList) { v.Items[0].Count = 0 },
+		"missing-cursor": func(v *client.HistoryPageList) {
+			next := summary
+			next.ID = "history_page_1123456789abcdef0123456789abcdef"
+			next.Sequence++
+			next.Resource = "reviews"
+			v.Items = append(v.Items, next)
+			v.HasMore = true
+		},
+		"extra-cursor": func(v *client.HistoryPageList) { v.Cursor = "cursor" },
 	} {
 		t.Run(name, func(t *testing.T) {
 			v := client.HistoryPageList{Items: []client.HistoryPageSummary{summary}}
