@@ -776,8 +776,8 @@ func (m *Monitor) branchCI(ctx context.Context) (finding, error) {
 				v.pending = true
 			} else if latest, err := reader.BranchHead(ctx, w.Repository, branch); err != nil || latest != head || !repositoryMatches() {
 				v.pending = true
-			} else if !confirmGreenBranchStatuses(ctx, reader, w.Repository, head, inv.Statuses) ||
-				!confirmGreenBranchAttempts(ctx, reader, w.Repository, w.RepositoryID, head, branch, workflows) {
+			} else if !confirmGreenBranchAttempts(ctx, reader, w.Repository, w.RepositoryID, head, branch, workflows) ||
+				!confirmGreenBranchStatuses(ctx, reader, w.Repository, head, inv.Statuses) {
 				// A new status can arrive while Actions and source identity are
 				// being checked. Preserve the warning until it is qualified.
 				v.pending = true
