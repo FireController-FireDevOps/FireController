@@ -45,7 +45,7 @@ func TestV7StagesRetainedRowsInMainNotTemp(t *testing.T) {
 	tempStore := qInt("PRAGMA temp_store")
 	tempBefore := qInt("PRAGMA temp.page_count")
 	mainBefore := qInt("PRAGMA main.page_count")
-	if err := stageV7Table(ctx, tx, "main.v7_copy_retained", "retained", "id,payload"); err != nil {
+	if _, err := stageV7Table(ctx, tx, "retained", "id,payload"); err != nil {
 		t.Fatal(err)
 	}
 	if got := qInt("SELECT sum(length(payload)) FROM main.v7_copy_retained"); got != int64(rows*chunk) {
