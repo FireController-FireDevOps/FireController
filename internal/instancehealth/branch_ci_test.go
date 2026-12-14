@@ -855,3 +855,61 @@ func TestWatchedBranchConfirmsHeadAfterPassingEvidence(t *testing.T) {
 	check("open")
 	check("resolved")
 }
+
+type statusChangesDuringActionsFixture struct {
+	branchFixture
+	actionsReads int
+	changeOnRead int
+	lateStatus   string
+	status       string
+}
+
+func (f *statusChangesDuringActionsFixture) ActionsRunsForHead(ctx context.Context, repo string, id int64, head string) (reviewprovider.ActionsHeadInventory, error) {
+	f.actionsReads++
+	if f.actionsReads == f.changeOnRead {
+		f.status = f.lateStatus
+	}
+	return f.branchFixture.ActionsRunsForHead(ctx, repo, id, head)
+}
+
+func (f *statusChangesDuringActionsFixture) CIResults(ctx context.Context, repo, head string) (reviewprovider.CIResultInventory, error) {
+	result, err := f.branchFixture.CIResults(ctx, repo, head)
+	result.Statuses[0].State = f.status
+	return result, err
+}
+
+func TestWatchedBranchRechecksStatusAfterFinalActionsRead(t *testing.T) {
+	for _, lateState := range []string{"pending", "failure"} {
+		t.Run(lateState, func(t *testing.T) {
+			f := setup(t)
+			if _, err := f.store.DB().Exec(`INSERT INTO project_watched_branches VALUES(?, '["develop"]',1,'test','2026-01-01T00:00:00Z')`, f.home); err != nil {
+				t.Fatal(err)
+			}
+			p := &statusChangesDuringActionsFixture{branchFixture: branchFixture{
+				head: strings.Repeat("a", 40), statusOnly: true,
+			}, status: "failure"}
+			m := instancehealth.New(f.store, instancehealth.Config{BranchCI: func(context.Context, string) instancehealth.BranchCIReader { return p }})
+			check := func(want string) {
+				t.Helper()
+				if err := m.Check(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+				for _, issue := range issues(t, f.store) {
+					if issue.Kind == "branch_ci_failed" && issue.State == want {
+						return
+					}
+				}
+				t.Fatalf("expected branch issue %s", want)
+			}
+			check("open")
+			p.status, p.changeOnRead, p.lateStatus = "success", p.actionsReads+3, lateState
+			check("open")
+			if p.status != lateState {
+				t.Fatal("fixture did not change status during the final Actions read")
+			}
+			p.status = "success"
+			check("resolved")
+
+		})
+	}
+}

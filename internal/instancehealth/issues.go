@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -175,18 +176,21 @@ func readOperators(ctx context.Context, tx *sql.Tx) (operators, error) {
 // notify sends one Controller notice per operator and reports whether any
 // operator received it.
 func notify(ctx context.Context, tx *sql.Tx, ops operators, issue Issue, key, body string) (bool, error) {
+	var covered []string
+	if issue.Kind == branchCIKind && key == "open" && len(ops.workers) > 0 {
+		receipt, err := readBranchContactOpening(ctx, tx, issue.Subject)
+		if err != nil {
+			return false, err
+		}
+		if receipt.Issue == issue.ID && receipt.Project == ops.home {
+			covered = receipt.Workers
+		}
+	}
 	sent := false
 	for _, worker := range ops.workers {
-		if issue.Kind == branchCIKind && key == "open" {
-			var delivered bool
-			if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM metadata WHERE key=? AND value=?)",
-				branchOpeningKey(issue.Subject), branchOpeningValue(issue.ID, ops.home, worker)).Scan(&delivered); err != nil {
-				return sent, err
-			}
-			if delivered {
-				sent = true
-				continue
-			}
+		if slices.Contains(covered, worker) {
+			sent = true
+			continue
 		}
 		id, err := inbox.PublishControllerMessage(ctx, tx, core.Scope{ProjectID: ops.home, PrincipalID: servicePrincipal}, "health:"+issue.ID+":"+key, worker, body)
 		if err != nil {

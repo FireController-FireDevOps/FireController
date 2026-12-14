@@ -1028,3 +1028,47 @@ func TestReadActionsJobLogCloseDelimitedResumeDoesNotInventEOF(t *testing.T) {
 		})
 	}
 }
+
+func TestReadActionsJobLogInitialUnframedCloseCannotProveEOF(t *testing.T) {
+	for _, probe := range []string{"", "one\npar", "one\npartial\n"} {
+		t.Run(strconv.Itoa(len(probe)), func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if probe != "" && r.Header.Get("Range") == "bytes=0-0" {
+					http.ServeContent(w, r, "job.log", time.Time{}, strings.NewReader(probe))
+					return
+				}
+				conn, wire, err := w.(http.Hijacker).Hijack()
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				defer conn.Close()
+				fmt.Fprint(wire, "HTTP/1.0 200 OK\r\nConnection: close\r\n\r\none\npar")
+				wire.Flush()
+			}))
+			defer server.Close()
+			location := mustURL(t, server.URL)
+			page, err := readJobLogPage(t.Context(), location, 0)
+			if err != nil || page.TotalBytes != -1 || page.NextOffset != 4 || len(page.Page) != 1 || page.Page[0].Text != "one" {
+				t.Fatalf("page promoted an unframed fragment: %+v, %v", page, err)
+			}
+			excerpt, err := readJobLogExcerpt(t.Context(), location)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if probe == "one\npar" {
+				if excerpt.TotalBytes != 7 || excerpt.ResumeOffset != -1 || len(excerpt.Tail) != 2 || excerpt.Tail[1].Text != "par" {
+					t.Fatalf("exact validated size did not preserve final unterminated line: %+v", excerpt)
+				}
+			} else {
+				wantTotal := int64(-1)
+				if probe != "" {
+					wantTotal = int64(len(probe))
+				}
+				if excerpt.TotalBytes != wantTotal || excerpt.ResumeOffset != 4 || len(excerpt.Tail) != 1 || excerpt.Tail[0].Text != "one" {
+					t.Fatalf("excerpt promoted an unframed fragment: %+v", excerpt)
+				}
+			}
+		})
+	}
+}

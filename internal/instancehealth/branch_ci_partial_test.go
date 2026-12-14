@@ -3,6 +3,7 @@ package instancehealth
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -93,9 +94,14 @@ func TestPartialBranchFailureFactsAppendWithoutPairingLegacyRows(t *testing.T) {
 
 func TestPartialBranchFailureFactsBoundRetainedState(t *testing.T) {
 	before := branchState{Failed: make([]string, maxBranchFailureFacts), FailedIDs: make([]string, maxBranchFailureFacts)}
+	for i := range before.Failed {
+		before.Failed[i] = fmt.Sprintf("job-%04d", i)
+		before.FailedIDs[i] = fmt.Sprintf("workflow:%04d:check", i)
+	}
+	wantLabels, wantIDs := slices.Clone(before.Failed), slices.Clone(before.FailedIDs)
 	v := branchVerdict{pending: true, facts: []branchFailureFact{{ID: "new", Label: "new"}}}
-	if got := withBranchFailureVerdict(before, v); len(got.FailureFacts) != 0 || len(got.Failed) != maxBranchFailureFacts {
-		t.Fatal("capped partial update added state or removed prior facts")
+	if got := withBranchFailureVerdict(before, v); !got.Overflow || len(got.FailureFacts) != 0 || !slices.Equal(got.Failed, wantLabels) || !slices.Equal(got.FailedIDs, wantIDs) {
+		t.Fatal("capped partial update changed the retained labels or IDs, added facts, or failed to mark overflow")
 	}
 }
 

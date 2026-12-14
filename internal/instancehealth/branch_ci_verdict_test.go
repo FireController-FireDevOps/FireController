@@ -101,10 +101,15 @@ func TestWatchedBranchSameWorkflowPreservesDistinctChecksAndStableNotice(t *test
 
 type exactBranchAttemptFixture struct {
 	BranchCIReader
+	t        *testing.T
 	observed reviewprovider.ActionsRunObservation
 }
 
-func (f exactBranchAttemptFixture) ObserveActionsRunAttempt(_ context.Context, _ string, _, _, _ int64) (reviewprovider.ActionsRunObservation, error) {
+func (f exactBranchAttemptFixture) ObserveActionsRunAttempt(_ context.Context, repo string, repoID, runID, attempt int64) (reviewprovider.ActionsRunObservation, error) {
+	f.t.Helper()
+	if repo != "owner/repo" || repoID != 1 || runID != 10 || attempt != 2 {
+		f.t.Fatalf("wrong exact attempt lookup: %q %d %d %d", repo, repoID, runID, attempt)
+	}
 	return f.observed, nil
 }
 
@@ -120,7 +125,7 @@ func TestWatchedBranchDoesNotUseOldCheckForCompletedRerun(t *testing.T) {
 				Status: "completed", Conclusion: conclusion,
 			}
 			runs := map[int64]reviewprovider.ActionsHeadRun{10: run}
-			p := exactBranchAttemptFixture{observed: reviewprovider.ActionsRunObservation{Run: run, Jobs: []reviewprovider.ActionsJob{
+			p := exactBranchAttemptFixture{t: t, observed: reviewprovider.ActionsRunObservation{Run: run, Jobs: []reviewprovider.ActionsJob{
 				{ID: 2, CheckRunID: 2, Name: "test", HeadSHA: "head", Status: "completed", Conclusion: conclusion},
 			}}}
 			inv, ok := qualifyBranchReruns(t.Context(), p, stale, runs)

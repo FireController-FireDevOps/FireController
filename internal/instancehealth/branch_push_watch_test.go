@@ -3,7 +3,7 @@ package instancehealth
 import (
 	"context"
 	"database/sql"
-	"fmt"
+	"errors"
 	"net/http"
 	"path/filepath"
 	"strings"
@@ -20,8 +20,11 @@ type syntheticHealthPushTransport func(*http.Request) (*http.Response, error)
 func (f syntheticHealthPushTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
 func TestBranchPushUsesCurrentWatchAndRetainsIndependentClearance(t *testing.T) {
-	for _, failReconcile := range []bool{false, true} {
-		t.Run(fmt.Sprintf("reconcileFailure=%t", failReconcile), func(t *testing.T) {
+	for _, mode := range []string{"normal", "detector-failure", "initial-watch-error", "watch-error-after-first-push"} {
+		t.Run(mode, func(t *testing.T) {
+			failReconcile := mode == "detector-failure"
+			initialWatchError := mode == "initial-watch-error"
+			laterWatchError := mode == "watch-error-after-first-push"
 			ctx := t.Context()
 			store, err := core.Open(ctx, filepath.Join(t.TempDir(), "private"))
 			if err != nil {
@@ -53,7 +56,7 @@ func TestBranchPushUsesCurrentWatchAndRetainsIndependentClearance(t *testing.T) 
 					return err
 				}
 				watch := `["watched","removed-after-selection"]`
-				if failReconcile {
+				if failReconcile || initialWatchError {
 					watch = "invalid stored watch"
 				}
 				_, err := tx.ExecContext(ctx, "INSERT INTO project_watched_branches VALUES('project', ?, 1, 'synthetic', ?)", watch, stamp(now))
@@ -66,7 +69,11 @@ func TestBranchPushUsesCurrentWatchAndRetainsIndependentClearance(t *testing.T) 
 				title := r.Header.Get("Title")
 				titles = append(titles, title)
 				if strings.HasPrefix(title, "FireController critical: ") {
-					if _, err := store.DB().ExecContext(ctx, `UPDATE project_watched_branches SET branches_json='["watched"]' WHERE project_id='project'`); err != nil {
+					watch := `["watched"]`
+					if laterWatchError {
+						watch = "invalid stored watch"
+					}
+					if _, err := store.DB().ExecContext(ctx, `UPDATE project_watched_branches SET branches_json=? WHERE project_id='project'`, watch); err != nil {
 						return nil, err
 					}
 				}
@@ -77,7 +84,12 @@ func TestBranchPushUsesCurrentWatchAndRetainsIndependentClearance(t *testing.T) 
 				if checkErr, _, pushErr := monitor.check(ctx); checkErr == nil || pushErr != nil {
 					t.Fatalf("detector=%v push=%v", checkErr, pushErr)
 				}
-			} else if err := monitor.push(ctx, now); err != nil {
+			} else if err := monitor.push(ctx, now); initialWatchError || laterWatchError {
+				var watchErr branchOpeningWatchReadError
+				if !errors.As(err, &watchErr) {
+					t.Fatalf("expected watch read error, got %v", err)
+				}
+			} else if err != nil {
 				t.Fatal(err)
 			}
 			var clear, watched int
@@ -92,7 +104,7 @@ func TestBranchPushUsesCurrentWatchAndRetainsIndependentClearance(t *testing.T) 
 				}
 			}
 			wantWatched := 1
-			if failReconcile {
+			if failReconcile || initialWatchError {
 				wantWatched = 0
 			}
 			if clear != 1 || watched != wantWatched {
