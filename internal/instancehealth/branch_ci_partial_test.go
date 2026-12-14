@@ -66,3 +66,32 @@ func TestWatchedBranchWithIncompleteRerunKeepsPreviouslyNotifiedSet(t *testing.T
 		t.Fatalf("qualified A rerun did not retire the previous failure: %+v", got)
 	}
 }
+
+func TestPartialBranchFailureFactsAppendWithoutPairingLegacyRows(t *testing.T) {
+	before := branchState{RepositoryID: 1, Failed: []string{"Alpha", "Zulu"}, FailedIDs: []string{"workflow:1:Zulu", "workflow:2:Alpha"}}
+	v := branchVerdict{pending: true, facts: []branchFailureFact{
+		{ID: "workflow:2:Alpha", Label: "Alpha"},
+		{ID: "workflow:3:New", Label: "New"},
+	}}
+	after := withBranchFailureVerdict(before, v)
+	if !slices.Equal(after.Failed, []string{"Alpha", "New", "Zulu"}) ||
+		!slices.Equal(after.FailedIDs, []string{"workflow:1:Zulu", "workflow:2:Alpha", "workflow:3:New"}) ||
+		!slices.Equal(after.FailureFacts, v.facts[1:]) || sameBranchFailures(before, after) {
+		t.Fatalf("did not add exact B while preserving unpaired legacy A: %+v", after)
+	}
+	if repeated := withBranchFailureVerdict(after, v); !sameBranchFailures(after, repeated) {
+		t.Fatalf("same partial observation was not quiet: %+v", repeated)
+	}
+	legacyLabels := branchState{Failed: []string{"Alpha"}}
+	if got := withBranchFailureVerdict(legacyLabels, v); !slices.Equal(got.Failed, []string{"Alpha", "New"}) || !slices.Equal(got.FailureFacts, v.facts[1:]) {
+		t.Fatalf("label-only legacy identity was guessed: %+v", got)
+	}
+}
+
+func TestPartialBranchFailureFactsBoundRetainedState(t *testing.T) {
+	before := branchState{Failed: make([]string, maxBranchFailureFacts), FailedIDs: make([]string, maxBranchFailureFacts)}
+	v := branchVerdict{pending: true, facts: []branchFailureFact{{ID: "new", Label: "new"}}}
+	if got := withBranchFailureVerdict(before, v); len(got.FailureFacts) != 0 || len(got.Failed) != maxBranchFailureFacts {
+		t.Fatal("capped partial update added state or removed prior facts")
+	}
+}

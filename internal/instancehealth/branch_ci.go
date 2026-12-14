@@ -188,6 +188,7 @@ func qualifyBranchReruns(ctx context.Context, reader BranchCIReader, inv reviewp
 type branchVerdict struct {
 	failed  []string
 	ids     []string
+	facts   []branchFailureFact
 	pending bool
 	passed  bool
 	checks  int
@@ -341,6 +342,7 @@ func verdictOf(inv reviewprovider.CIResultInventory, workflows map[int64]reviewp
 			}
 			v.failed = append(v.failed, name)
 			v.ids = append(v.ids, id)
+			v.facts = append(v.facts, branchFailureFact{ID: id, Label: name})
 		}
 	}
 	sort.Strings(v.failed)
@@ -365,11 +367,24 @@ const branchStatePrefix = "instance_health:branch_ci:"
 // branchState is one watched branch's last head seen green and the failed
 // checks of its current red streak (empty while not red).
 type branchState struct {
-	RepositoryID int64    `json:"repository_id,omitempty"`
-	Green        string   `json:"green,omitempty"`
-	Failed       []string `json:"failed,omitempty"`
-	FailedIDs    []string `json:"failed_ids,omitempty"`
+	RepositoryID int64               `json:"repository_id,omitempty"`
+	Green        string              `json:"green,omitempty"`
+	Failed       []string            `json:"failed,omitempty"`
+	FailedIDs    []string            `json:"failed_ids,omitempty"`
+	FailureFacts []branchFailureFact `json:"failure_facts,omitempty"`
 }
+
+type branchFailureFact struct {
+	ID    string `json:"id"`
+	Label string `json:"label"`
+}
+
+// Cap retained notice state across arbitrarily many partial observations.
+// Do not truncate a set: that could falsely report a previous recovery.
+const (
+	maxBranchFailureFacts      = 4000
+	maxBranchFailureStateBytes = 4 << 20
+)
 
 func branchStateForRepository(state branchState, repositoryID int64) branchState {
 	// Legacy state does not prove which repository supplied its green head.
@@ -379,29 +394,65 @@ func branchStateForRepository(state branchState, repositoryID int64) branchState
 	return state
 }
 
-// While evidence is incomplete, publish only sets which do not claim any
-// previously reported failure has recovered. The issue itself can still show
-// every verified red result. Existing state stores independently sorted IDs
-// and labels, so guessing a merged set would mispair labels or duplicate jobs.
+// An incomplete read may add exact red facts, but never removes existing
+// ones. Legacy rows retain their independently ordered ID and label arrays;
+// only a fully qualified verdict replaces that opaque cohort with exact pairs.
 func withBranchFailureVerdict(state branchState, v branchVerdict) branchState {
-	if v.pending && len(state.Failed) > 0 {
-		before, after := state.FailedIDs, v.ids
-		if len(before) == 0 || len(after) == 0 {
-			before, after = state.Failed, v.failed
+	next := state
+	if !v.pending || len(state.Failed) == 0 {
+		next.Failed, next.FailedIDs = v.failed, v.ids
+		next.FailureFacts = slices.Clone(v.facts)
+	} else {
+		if len(v.facts) == 0 {
+			return state
 		}
-		count := map[string]int{}
-		for _, id := range after {
-			count[id]++
+		// Known IDs need no new notice. Labels without any matching stored
+		// identity remain an opaque legacy cohort until complete evidence.
+		knownID := make(map[string]bool, len(state.FailedIDs))
+		for _, id := range state.FailedIDs {
+			knownID[id] = true
 		}
-		for _, id := range before {
-			if count[id] == 0 {
-				return state
+		opaqueLabels := make(map[string]bool)
+		if len(state.Failed) != len(state.FailedIDs) {
+			knownLabelCount := map[string]int{}
+			for _, fact := range state.FailureFacts {
+				knownLabelCount[fact.Label]++
 			}
-			count[id]--
+			for _, label := range state.Failed {
+				if knownLabelCount[label] == 0 {
+					opaqueLabels[label] = true
+				} else {
+					knownLabelCount[label]--
+				}
+			}
 		}
+		next.Failed = slices.Clone(state.Failed)
+		next.FailedIDs = slices.Clone(state.FailedIDs)
+		next.FailureFacts = slices.Clone(state.FailureFacts)
+		for _, fact := range v.facts {
+			if knownID[fact.ID] || opaqueLabels[fact.Label] {
+				continue
+			}
+			knownID[fact.ID] = true
+			next.Failed = append(next.Failed, fact.Label)
+			next.FailedIDs = append(next.FailedIDs, fact.ID)
+			next.FailureFacts = append(next.FailureFacts, fact)
+		}
+		if len(next.Failed) == len(state.Failed) {
+			return state
+		}
+		sort.Strings(next.Failed)
+		sort.Strings(next.FailedIDs)
 	}
-	state.Failed, state.FailedIDs = v.failed, v.ids
-	return state
+	if len(next.Failed) > maxBranchFailureFacts {
+		return state
+	}
+	slices.SortFunc(next.FailureFacts, func(a, b branchFailureFact) int { return strings.Compare(a.ID, b.ID) })
+	raw, err := json.Marshal(next)
+	if err != nil || len(raw) > maxBranchFailureStateBytes {
+		return state
+	}
+	return next
 }
 
 func sameBranchFailures(a, b branchState) bool {
