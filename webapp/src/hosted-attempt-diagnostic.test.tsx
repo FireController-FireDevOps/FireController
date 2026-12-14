@@ -1,6 +1,6 @@
 import {renderToStaticMarkup} from 'react-dom/server';
 import {describe,expect,it} from 'vitest';
-import {HostedAttemptObservation,hostedAttemptLabel} from './hosted-attempt-diagnostic';
+import {HostedAttemptObservation,hostedAttemptLabel,ReviewAttemptState} from './hosted-attempt-diagnostic';
 import type {HostedAttemptDiagnostic,ReviewAttemptSummary} from './types';
 
 const head='a'.repeat(40);
@@ -12,6 +12,13 @@ describe('original Hosted attempt',()=>{
     expect(hostedAttemptLabel(attempt,head)).toBe('Awaiting result');
     expect(hostedAttemptLabel({...attempt,state:'cancelled'},head)).toBe('Cancelled locally');
     expect(hostedAttemptLabel({...attempt,state:'uncertain',reason:'hosted_finished_inventory_unproven'},head)).toBe('Result not imported');
+  });
+  it('uses Hosted display labels for history rows without changing CLI state labels',()=>{
+    const olderHead='b'.repeat(40);
+    expect(renderToStaticMarkup(<ReviewAttemptState attempt={attempt} head={olderHead}/>)).toBe('<strong>Pending on an older head</strong>');
+    expect(renderToStaticMarkup(<ReviewAttemptState attempt={{...attempt,state:'cancelled'}} head={head}/>)).toBe('<strong>Cancelled locally</strong>');
+    expect(renderToStaticMarkup(<ReviewAttemptState attempt={{...attempt,channel:'cli',state:'active'}} head={olderHead}/>)).toBe('<strong>active</strong>');
+    expect(renderToStaticMarkup(<ReviewAttemptState attempt={{...attempt,channel:'cli',state:'cancelled'}} head={head}/>)).toBe('<strong>cancelled</strong>');
   });
   it('labels check activity as historical without claiming an imported result',()=>{
     const html=renderToStaticMarkup(<HostedAttemptObservation value={{...result,state:'check_observed',check_state:'active_when_observed',check_observed_at:'2026-12-14T09:05:03Z'}}/>);

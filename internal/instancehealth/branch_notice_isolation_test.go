@@ -3,6 +3,7 @@ package instancehealth_test
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -77,8 +78,8 @@ func TestScheduledBranchNoticeFailureDoesNotBlockBackupInboxOrPush(t *testing.T)
 	}
 	beforeOperator, beforeContact := len(pending(t, f.store, f.operator)), len(pending(t, f.store, f.observer))
 	now = now.Add(25 * time.Hour)
-	if err := m.Check(t.Context()); err == nil {
-		t.Fatal("branch notice failure was swallowed")
+	if err := m.Check(t.Context()); !errors.Is(err, instancehealth.ErrBranchContactDelivery) || !strings.Contains(err.Error(), "fixture branch notice refused") {
+		t.Fatalf("Check did not report the injected branch contact failure: %v", err)
 	}
 	retained := issues(t, f.store)
 	backup := retained["backup_local/open"]

@@ -8,6 +8,10 @@ export function hostedAttemptLabel(attempt: ReviewAttemptSummary, currentHead: s
   return attempt.state.replaceAll('_',' ');
 }
 
+export function ReviewAttemptState({attempt, head}: {attempt: ReviewAttemptSummary; head: string}) {
+  return <strong>{attempt.channel === 'hosted' ? hostedAttemptLabel(attempt, head) : attempt.state.replaceAll('_', ' ')}</strong>;
+}
+
 export function HostedAttemptObservation({value}:{value?:HostedAttemptDiagnostic}) {
   if (!value || value.state === 'not_observed') return null;
   return <section className="panel" aria-label="Original Hosted attempt">
