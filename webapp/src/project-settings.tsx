@@ -51,7 +51,9 @@ export function decodePresentationDraft(draft: PresentationDraft): BrowserPresen
     theme = Object.fromEntries(
       Object.entries(theme).map(([token, color]) => [
         token,
-        typeof color === 'string' && color.length === 7 && /^#[0-9A-Fa-f]{6}$/u.test(color) ? color.toLowerCase() : color,
+        typeof color === 'string' && color.length === 7 && /^#[0-9A-Fa-f]{6}$/u.test(color)
+          ? color.toLowerCase()
+          : color,
       ]),
     );
   }

@@ -169,7 +169,10 @@ function validConfig(v: unknown, implicit = false): v is PresentationConfig {
   };
   return (
     encoder.encode(
-      JSON.stringify(canonical).replace(/[<>&\u2028\u2029]/gu, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`),
+      JSON.stringify(canonical).replace(
+        /[<>&\u2028\u2029]/gu,
+        (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`,
+      ),
     ).length <=
     16 << 10
   );
