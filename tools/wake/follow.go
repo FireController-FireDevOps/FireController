@@ -8,6 +8,7 @@ import (
 	"maps"
 	"os/exec"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/benhook1013/FireController/internal/client"
@@ -28,10 +29,7 @@ var errWakeQueueNotStarted = errors.New("Codex wake enqueue did not start")
 func codexQueueWake(ctx context.Context, target string) error {
 	cmd := exec.CommandContext(ctx, "codex", "queue", "--thread", target, "--message", wakePrompt)
 	if err := cmd.Start(); err != nil {
-		if ctx.Err() != nil && cmd.Process == nil {
-			return fmt.Errorf("%w: %w", errWakeQueueNotStarted, ctx.Err())
-		}
-		return fmt.Errorf("the authorized Codex chat could not take its wake: %w", err)
+		return classifyWakeQueueStartFailure(cmd, err)
 	}
 	// A started process may have enqueued before exiting. A Wait or resume
 	// failure must never carry the no-start proof.
@@ -42,6 +40,24 @@ func codexQueueWake(ctx context.Context, target string) error {
 		return fmt.Errorf("wake queued; the existing Codex chat could not be resumed: %w", err)
 	}
 	return nil
+}
+
+// Only call this for the result of Start, before Wait or resume. A fresh
+// command with no Process after a failed Start never ran the queue command.
+func classifyWakeQueueStartFailure(cmd *exec.Cmd, startErr error) error {
+	if cmd.Process == nil {
+		return fmt.Errorf("%w: %w", errWakeQueueNotStarted, startErr)
+	}
+	return fmt.Errorf("the authorized Codex chat could not take its wake: %w", startErr)
+}
+
+func temporaryWakeQueueStartFailure(err error) bool {
+	// Only retry typed scheduling, memory, or descriptor pressure and
+	// cancellation of this attempt. Missing binaries, denied execution, and
+	// other configuration errors leave the restored journal for an operator.
+	return errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) ||
+		errors.Is(err, syscall.EAGAIN) || errors.Is(err, syscall.ENOMEM) ||
+		errors.Is(err, syscall.EMFILE) || errors.Is(err, syscall.ENFILE)
 }
 
 func validTarget(target string) bool {
@@ -152,7 +168,10 @@ func drain(ctx context.Context, fc wakeService, host, path string, state *wakeSt
 			if ctxErr := ctx.Err(); ctxErr != nil {
 				return ctxErr
 			}
-			return &retryableWakeFollowFailure{err}
+			if temporaryWakeQueueStartFailure(err) {
+				return &retryableWakeFollowFailure{err}
+			}
+			return err
 		}
 		if err != nil {
 			log.Printf("Codex wake delivery: %v", err)

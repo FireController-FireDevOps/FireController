@@ -255,7 +255,10 @@ func (r *appServerRPC) read() ([]byte, error) {
 				return nil, fmt.Errorf("app-server frame length uses an invalid 64-bit encoding")
 			}
 		}
-		if !appServerFrameFits(len(message), length) || (opcode >= 8 && (!final || length > 125)) {
+		// Close, ping and pong never append to the assembled data message.
+		// Keep the cumulative guard on every frame that can reach append.
+		control := opcode == 0x8 || opcode == 0x9 || opcode == 0xA
+		if opcode >= 8 && (!final || length > 125) || !control && !appServerFrameFits(len(message), length) {
 			return nil, fmt.Errorf("app-server frame too large (%d bytes)", length)
 		}
 		var mask []byte
