@@ -333,6 +333,8 @@ const reviewTopologySelectionBoundariesSQL = `WITH windows AS (
  AND d.prior_version IS t.prior_version AND d.queue_version IS t.queue_version
  )`
 
+// Emit both endpoints in one pass so SQLite can stream the intervals into
+// the boundary aggregate without materializing the full interval set.
 const reviewTopologyHistoryEdgesSQL = reviewTopologySelectionBoundariesSQL + `, relevant AS (
  SELECT m.project_id,number,max(start_revision,w.floor) AS lo,end_revision AS hi
  FROM review_pull_memberships m JOIN windows w USING(project_id) WHERE m.end_revision IS NULL OR m.end_revision>w.floor
@@ -377,12 +379,11 @@ const reviewTopologyHistoryEdgesSQL = reviewTopologySelectionBoundariesSQL + `, 
  UNION ALL
  SELECT c.project_id,c.kind,c.repository_id,c.ref,max(c.start_revision,w.floor),c.end_revision,-c.claims,-c.sum_open_pull_numbers
  FROM review_topology_claims c JOIN windows w USING(project_id) WHERE c.end_revision IS NULL OR c.end_revision>w.floor
- ), edges AS (
- SELECT project_id,kind,repo,ref,lo AS revision,claims,open_sum FROM intervals
- UNION ALL SELECT project_id,kind,repo,ref,hi,-claims,-open_sum FROM intervals WHERE hi IS NOT NULL
- )
- SELECT 1 FROM edges GROUP BY project_id,kind,repo,ref,revision
- HAVING sum(claims)<>0 OR sum(open_sum)<>0 LIMIT 1`
+ ), signs(sign) AS (VALUES(1),(-1))
+ SELECT 1 FROM intervals CROSS JOIN signs
+ WHERE sign=1 OR hi IS NOT NULL
+ GROUP BY project_id,kind,repo,ref,CASE WHEN sign=1 THEN lo ELSE hi END
+ HAVING sum(sign*claims)<>0 OR sum(sign*open_sum)<>0 LIMIT 1`
 
 // ValidateReviewTopologyHistory compares retained intervals with independent
 // half-open slices derived from pull, retirement and queue selection boundaries.
