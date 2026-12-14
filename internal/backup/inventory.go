@@ -2304,7 +2304,9 @@ func validateSnapshotContentMode(ctx context.Context, dataDir string, m Manifest
 		validate func(context.Context, *sql.Tx) error
 	}{
 		{"review_selection_decision_history", reviewexec.ValidateDecisionHistorySnapshot},
-		{"review_hosted_continuations", reviewexec.ValidateHostedContinuationsSnapshot},
+		{"review_hosted_continuations", func(ctx context.Context, tx *sql.Tx) error {
+			return reviewexec.ValidateHostedContinuationsSnapshotForCatalog(ctx, tx, versions[reviewexec.HostedObservationPruneDomain] != 0)
+		}},
 		{"review_scheduling", reviewexec.ValidateSchedulingSnapshot},
 		{"review_queue_priority", reviews.ValidateQueuePrioritySnapshot},
 	} {
