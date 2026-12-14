@@ -95,6 +95,19 @@ func (g *GitHub) ObserveActionsLiveness(ctx context.Context, repository string, 
 			}
 		}
 	}
+	// Run rows bind their repository themselves. An empty inventory has no
+	// such row, so confirm the numeric repository's name before reporting it.
+	// Empty scans use five pages plus this one lookup; the overall bound
+	// remains ten GETs, and the same aggregate deadline still applies.
+	if len(out.Runs) == 0 {
+		identity, err := g.Repository(ctx, repositoryID)
+		if err != nil {
+			return ActionsLiveness{}, err
+		}
+		if !strings.EqualFold(identity.FullName, repository) {
+			return ActionsLiveness{}, invalidResponse(false, http.StatusOK)
+		}
+	}
 	if ctx.Err() != nil {
 		return ActionsLiveness{}, providerError("provider_unavailable", "The provider request was canceled.", 0, 0, false)
 	}
