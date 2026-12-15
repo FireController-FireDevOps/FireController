@@ -72,12 +72,35 @@ class ValidateCiTests(unittest.TestCase):
             "SOURCE_REF": "refs/heads/feature/stack",
             "DOCS_ONLY": "false",
             "RACE_MODE": "full",
+            "HEAVY_REUSE": "",
+            "MACOS_REUSE": "",
         }
         result = self.gate(**dispatch)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         for job in ("LINUX_RESULT", "NATIVE_RESULT"):
             with self.subTest(job=job):
                 self.assert_rejected(**{**dispatch, job: "skipped"})
+
+    def test_docs_only_is_valid_for_an_ordinary_event_but_refused_for_dispatch(self):
+        docs = {
+            "DOCS_ONLY": "true",
+            "LINUX_RESULT": "skipped",
+            "QUALIFICATION_RESULT": "skipped",
+            "NATIVE_RESULT": "skipped",
+        }
+        result = self.gate(**docs)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assert_rejected(**docs, EVENT_NAME="workflow_dispatch", BASE_REF="", SAME_REPOSITORY="false")
+
+    def test_dispatch_rejects_reduced_modes_and_unknown_selector_values(self):
+        dispatch = {"EVENT_NAME": "workflow_dispatch", "BASE_REF": "", "SAME_REPOSITORY": "false"}
+        for field, value in (
+            ("RACE_MODE", "scoped"), ("RACE_MODE", "draft"), ("WEBSITE_ONLY", "true"),
+            ("HEAVY_REUSE", "true"), ("MACOS_REUSE", "true"),
+            ("HEAVY_REUSE", "unknown"), ("MACOS_REUSE", "unknown"), ("DEVELOPMENT", "unknown"),
+        ):
+            with self.subTest(field=field, value=value):
+                self.assert_rejected(**{**dispatch, field: value})
 
     def test_selector_uses_full_policy_for_protected_case_variants(self):
         with TemporaryDirectory() as path:

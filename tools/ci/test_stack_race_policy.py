@@ -260,7 +260,7 @@ class StackRacePolicyTests(unittest.TestCase):
                 merge = commit(f"test merge {row['number']}", row["base"]["sha"], row["head"]["sha"])
                 return dict(row, mergeable=True, merge_commit_sha=merge)
 
-            git("init", "--quiet")
+            git("init", "--quiet", "--object-format=sha1")
             root = commit("root")
             base_a = commit("advanced base of A", root)
             head_a = commit("A did not absorb its advanced base", root)

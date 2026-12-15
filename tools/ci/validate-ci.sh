@@ -5,6 +5,14 @@ set -euo pipefail
 test "$CHANGES_RESULT" = success
 test "$STATIC_RESULT" = success
 
+if [[ "$EVENT_NAME" == workflow_dispatch ]]; then
+    # Dispatch runs the full graph. The skipped reuse selector may leave empty outputs.
+    [[ "$DOCS_ONLY" == false && "$WEBSITE_ONLY" == false && "$RACE_MODE" == full ]]
+    [[ "$DEVELOPMENT" == true || "$DEVELOPMENT" == false ]]
+    [[ -z "$HEAVY_REUSE" || "$HEAVY_REUSE" == false ]]
+    [[ -z "$MACOS_REUSE" || "$MACOS_REUSE" == false ]]
+fi
+
 case "$DOCS_ONLY" in
     true)
         test "$QUALIFICATION_RESULT" = skipped
