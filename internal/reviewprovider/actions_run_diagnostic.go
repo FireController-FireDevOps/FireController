@@ -63,8 +63,14 @@ func (g *GitHub) ObserveActionsRunAttempt(ctx context.Context, repository string
 	}
 	observedAt := time.Now().UTC()
 	updated, _ := actionsTime(final.UpdatedAt)
-	if updated.After(observedAt.Add(ActionsDiagnosticClockSkew)) {
+	latestObservedTime := observedAt.Add(ActionsDiagnosticClockSkew)
+	if updated.After(latestObservedTime) {
 		return ActionsRunObservation{}, invalidResponse(false, http.StatusOK)
+	}
+	for _, job := range jobs {
+		if job.StartedAt.After(latestObservedTime) || job.CompletedAt.After(latestObservedTime) {
+			return ActionsRunObservation{}, invalidResponse(false, http.StatusOK)
+		}
 	}
 	conclusion, _ := actionsState(final.Status, final.Conclusion)
 	return ActionsRunObservation{Run: ActionsHeadRun{ID: final.ID, CheckSuiteID: final.CheckSuiteID, WorkflowID: final.WorkflowID, RunNumber: final.RunNumber, RunAttempt: final.RunAttempt, RepositoryID: final.Repository.ID, Repository: final.Repository.FullName, HeadSHA: final.HeadSHA, Event: final.Event, Status: final.Status, Conclusion: conclusion, CreatedAt: finalCreated, UpdatedAt: updated}, Jobs: jobs, ObservedAt: observedAt}, nil

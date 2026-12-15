@@ -255,6 +255,7 @@ func TestActionsDiagnosticPreservesOnlySafeProviderLimitReasons(t *testing.T) {
 		{"provider_response_too_large", "provider_response_too_large"},
 		{"provider_inventory_incomplete", "provider_inventory_incomplete"},
 		{"provider_observation_changed", "provider_observation_changed"},
+		{"provider_unauthorized", "provider_unauthorized"},
 		{"provider_internal_detail", "provider_unavailable"},
 	} {
 		t.Run(tc.code, func(t *testing.T) {
