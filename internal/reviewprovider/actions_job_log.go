@@ -524,7 +524,8 @@ func probeJobLogSize(ctx context.Context, location *url.URL) (int64, string) {
 
 func readJobLogPage(ctx context.Context, location *url.URL, offset int64) (ActionsJobLog, error) {
 	readStart := max(offset-1, 0)
-	limit := min(readStart, math.MaxInt64-jobLogPageRead+1) + jobLogPageRead - 1
+	// Budget the page from the requested offset, not the optional lookbehind.
+	limit := min(offset, math.MaxInt64-(jobLogPageRead-1)) + (jobLogPageRead - 1)
 	response, start, rangeEnd, total, err := jobLogRange(ctx, location, "bytes="+strconv.FormatInt(readStart, 10)+"-"+strconv.FormatInt(limit, 10))
 	if err != nil {
 		return ActionsJobLog{}, err
