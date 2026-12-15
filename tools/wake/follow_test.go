@@ -173,9 +173,6 @@ func TestFollowRetriesTransientPreStreamClaimAndCancelsBackoff(t *testing.T) {
 				revalidate: func() error {
 					checks++
 					if checks == 1 {
-						if cancelBeforeRetry {
-							time.AfterFunc(20*time.Millisecond, cancel)
-						}
 						return &client.Error{Code: "service_unavailable", Status: 503}
 					}
 					return nil
@@ -186,16 +183,48 @@ func TestFollowRetriesTransientPreStreamClaimAndCancelsBackoff(t *testing.T) {
 					return context.Canceled
 				},
 			}
-			err := follow(ctx, svc, "local-host", path, &state, func(context.Context, string) error {
-				deliveries++
-				return nil
-			})
+			started, stopped := make(chan struct{}), make(chan struct{})
+			tick := make(chan time.Time)
+			defer close(tick) // Also release a broken wait when the test fails.
+			timer := func() (<-chan time.Time, func()) {
+				close(started)
+				return tick, func() { close(stopped) }
+			}
+			done := make(chan error, 1)
+			go func() {
+				done <- followWithReconnectTimer(ctx, svc, "local-host", path, &state, func(context.Context, string) error {
+					deliveries++
+					return nil
+				}, timer)
+			}()
+			select {
+			case <-started:
+			case <-time.After(3 * time.Second):
+				t.Fatal("follow did not create an inert reconnect timer")
+			}
 			wantChecks, wantDeliveries := 2, 1
 			if cancelBeforeRetry {
+				cancel() // The mock timer cannot fire.
 				wantChecks, wantDeliveries = 1, 0
+			} else {
+				select {
+				case tick <- time.Now():
+				case <-time.After(3 * time.Second):
+					t.Fatal("follow did not wait for reconnect timer")
+				}
 			}
-			if !errors.Is(err, context.Canceled) || checks != wantChecks || deliveries != wantDeliveries || streams != wantDeliveries {
-				t.Fatalf("checks=%d deliveries=%d streams=%d err=%v", checks, deliveries, streams, err)
+			select {
+			case err := <-done:
+				if !errors.Is(err, context.Canceled) || checks != wantChecks || deliveries != wantDeliveries || streams != wantDeliveries {
+					t.Fatalf("checks=%d deliveries=%d streams=%d err=%v", checks, deliveries, streams, err)
+				}
+			case <-time.After(3 * time.Second):
+				t.Fatal("follow did not stop while the reconnect timer was held")
+			}
+			select {
+			case <-stopped:
+			default:
+				t.Fatal("reconnect timer not released")
 			}
 		})
 	}

@@ -9,6 +9,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -143,19 +144,23 @@ func TestVerifiedManagedCodexSocketUsesExactPrivateEndpoint(t *testing.T) {
 	}
 	alias := filepath.Join(aliasDir, "app-server-control.sock")
 	physical := filepath.Join(privateDir, fmt.Sprintf("%x", sha256.Sum256([]byte(alias))))
+	if err := os.Symlink(physical, alias); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Lstat(alias)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := verifyManagedCodexSocket(alias, info, privateDir); got != "" ||
+		!errors.Is(err, errManagedCodexSocketAbsent) || !temporaryWakeResumeFailure(err) {
+		t.Fatalf("verified empty endpoint: %q, %v", got, err)
+	}
 	listener, err := net.Listen("unix", physical)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer listener.Close()
 	if err := os.Chmod(physical, 0600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Symlink(physical, alias); err != nil {
-		t.Fatal(err)
-	}
-	info, err := os.Lstat(alias)
-	if err != nil {
 		t.Fatal(err)
 	}
 	got, err := verifyManagedCodexSocket(alias, info, privateDir)
@@ -165,8 +170,8 @@ func TestVerifiedManagedCodexSocketUsesExactPrivateEndpoint(t *testing.T) {
 	if err := os.Chmod(privateDir, 0755); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := verifyManagedCodexSocket(alias, info, privateDir); err == nil {
-		t.Fatal("non-private daemon directory accepted")
+	if _, err := verifyManagedCodexSocket(alias, info, privateDir); !errors.Is(err, errUnverifiedCodexSocket) || temporaryWakeResumeFailure(err) {
+		t.Fatal("non-private daemon directory must remain a permanent error")
 	}
 	if err := os.Chmod(privateDir, 0700); err != nil {
 		t.Fatal(err)
