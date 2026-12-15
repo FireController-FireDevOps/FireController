@@ -75,17 +75,22 @@ func TestActiveReviewWindowCapsFinishedAndRestoresReopen(t *testing.T) {
 		t.Fatalf("legacy merged-only history: %+v", merged)
 	}
 	publishTopologyFacts(t, f, pulls[0])
+	renamed := pulls[1]
+	renamed.Title += " (updated)"
+	publishTopologyFacts(t, f, renamed)
 	reopened := get("active", "")
 	if reopened.HeadPosition == nil || *reopened.HeadPosition != 10 {
 		t.Fatalf("reopened position: %+v", reopened)
 	}
 	reopenedPage := get("active", reopened.Cursor)
 	if len(reopenedPage.Items) != 5 || reopenedPage.Items[3].Number != 1 || reopenedPage.Items[3].ClosedAt != "" ||
-		reopenedPage.Items[4].Number != 2 {
+		reopenedPage.Items[4].Number != 2 || reopenedPage.Items[4].Title != renamed.Title {
 		t.Fatalf("reopened configured slot: %+v", reopenedPage)
 	}
 	// A continuation issued before reopening keeps its original facts.
-	if pinned := get("active", first.Cursor); pinned.SnapshotID != first.SnapshotID || len(pinned.Items) != len(second.Items) {
+	pinned := get("active", first.Cursor)
+	if pinned.SnapshotID != first.SnapshotID || len(pinned.Items) != len(second.Items) ||
+		pinned.Items[3].Number != 2 || pinned.Items[3].Title != pulls[1].Title {
 		t.Fatalf("old snapshot continuation moved: %+v", pinned)
 	}
 }
