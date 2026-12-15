@@ -950,12 +950,15 @@ func (m *Monitor) pushForExcept(ctx context.Context, now time.Time, filter healt
 			receiptConstraint = errors.As(err, &sqlite) && sqlite.Code()&0xff == 19 // SQLITE_CONSTRAINT
 			return err
 		})
+		finalizeErr := finalize.Err()
 		cancel()
 		if err != nil {
 			failed = errors.Join(failed, err)
-			if (issue.Kind == branchCIKind || openingsBlocked || clearOnly) && issue.State == "resolved" && receiptConstraint && ctx.Err() == nil {
-				// The send has already been accepted. Continue on this page,
-				// but never submit this ID again in the fallback.
+			if receiptConstraint && finalizeErr == nil && ctx.Err() == nil {
+				// This send was accepted but its receipt did not persist.
+				// Keep the failure and let other entries proceed. The same
+				// clearance is excluded from fallback by attemptedClearances;
+				// a later pass can still retry an unrecorded receipt.
 				continue
 			}
 			return failed

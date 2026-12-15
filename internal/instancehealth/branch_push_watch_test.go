@@ -22,13 +22,14 @@ type syntheticHealthPushTransport func(*http.Request) (*http.Response, error)
 func (f syntheticHealthPushTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
 func TestBranchPushUsesCurrentWatchAndRetainsIndependentClearance(t *testing.T) {
-	for _, mode := range []string{"normal", "no-reader", "detector-failure", "initial-watch-error", "watch-error-after-first-push", "ambiguous-clear-before-fallback", "clear-receipt-error-before-fallback", "failed-openings", "normal-clear-receipt-error", "rotate-reserved-clearance"} {
+	for _, mode := range []string{"normal", "no-reader", "detector-failure", "initial-watch-error", "watch-error-after-first-push", "ambiguous-clear-before-fallback", "clear-receipt-error-before-fallback", "failed-openings", "normal-clear-receipt-error", "opening-receipt-error", "rotate-reserved-clearance"} {
 		t.Run(mode, func(t *testing.T) {
 			failReconcile := mode == "detector-failure"
 			initialWatchError := mode == "initial-watch-error"
 			rotate := mode == "rotate-reserved-clearance"
 			failedOpenings := mode == "failed-openings" || rotate
 			normalReceiptError := mode == "normal-clear-receipt-error"
+			openingReceiptError := mode == "opening-receipt-error"
 			receiptError := mode == "clear-receipt-error-before-fallback" || normalReceiptError
 			ambiguousClear := mode == "ambiguous-clear-before-fallback" || receiptError || rotate
 			laterWatchError := mode == "watch-error-after-first-push" || (ambiguousClear && !normalReceiptError && !rotate)
@@ -61,6 +62,12 @@ func TestBranchPushUsesCurrentWatchAndRetainsIndependentClearance(t *testing.T) 
 				}
 				if _, err := tx.ExecContext(ctx, `UPDATE instance_health_issues SET state='resolved', resolved_at=?, last_push_at=? WHERE subject='project cleared'`, stamp(now), stamp(now.Add(-time.Hour))); err != nil {
 					return err
+				}
+				if openingReceiptError {
+					if _, err := tx.ExecContext(ctx, `CREATE TRIGGER reject_one_open_receipt BEFORE UPDATE OF last_push_at ON instance_health_issues
+ WHEN NEW.id='a-watched' BEGIN SELECT RAISE(ABORT,'synthetic receipt refusal'); END`); err != nil {
+						return err
+					}
 				}
 				if receiptError {
 					if _, err := tx.ExecContext(ctx, `CREATE TRIGGER reject_one_clear_receipt BEFORE UPDATE OF clear_pushed_at ON instance_health_issues
@@ -149,9 +156,9 @@ func TestBranchPushUsesCurrentWatchAndRetainsIndependentClearance(t *testing.T) 
 				if !errors.As(err, &watchErr) {
 					t.Fatalf("expected watch read error, got %v", err)
 				}
-			} else if normalReceiptError {
+			} else if normalReceiptError || openingReceiptError {
 				if err == nil {
-					t.Fatal("expected accepted clearance receipt to fail")
+					t.Fatal("expected accepted push receipt to fail")
 				}
 			} else if failedOpenings {
 				if !errors.Is(err, ErrScheduledPush) {
@@ -201,6 +208,12 @@ func TestBranchPushUsesCurrentWatchAndRetainsIndependentClearance(t *testing.T) 
 				var withheld string
 				if err := store.DB().QueryRowContext(ctx, "SELECT clear_pushed_at FROM instance_health_issues WHERE subject='project ambiguous'").Scan(&withheld); err != nil || withheld != "" {
 					t.Fatalf("refused or failed clearance had receipt=%q err=%v", withheld, err)
+				}
+			}
+			if openingReceiptError {
+				var receipt string
+				if err := store.DB().QueryRowContext(ctx, "SELECT last_push_at FROM instance_health_issues WHERE id='a-watched'").Scan(&receipt); err != nil || receipt != "" {
+					t.Fatalf("failed opening receipt=%q err=%v", receipt, err)
 				}
 			}
 			var persisted string
