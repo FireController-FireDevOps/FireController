@@ -148,16 +148,17 @@ func architectureRows(body string) ([]ArchitectureFinding, bool) {
 		summary := next(false)
 		group := groupedArchitectureCount.FindStringSubmatch(summary)
 		if group == nil {
-			// The provider's one-finding layout uses the finding's
-			// title in the summary itself, without a numeric bucket.
+			// A severity with one finding can use its title in the
+			// summary instead of a numeric group. Other severities
+			// can follow within the same exact category.
 			single := singletonArchitectureSummary.FindStringSubmatch(summary)
-			if len(rows) != 0 || single == nil ||
+			if single == nil || groups[single[1]] || len(rows) >= 100 ||
 				!strings.ContainsFunc(strings.TrimSpace(single[2]), func(r rune) bool { return r < '0' || r > '9' }) ||
-				!readRow(single[1]) ||
-				next(false) != "</details>" || next(false) != "</dd></dl>" {
+				!readRow(single[1]) || next(false) != "</details>" {
 				return nil, false
 			}
-			break
+			groups[single[1]] = true
+			continue
 		}
 		if groups[group[1]] || next(false) != "<dl><dd>" {
 			return nil, false

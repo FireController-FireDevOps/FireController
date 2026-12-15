@@ -262,6 +262,49 @@ func TestGroupedArchitectureOnlyPublicationImports(t *testing.T) {
 			t.Fatal(f)
 		}
 	})
+	t.Run("distinct-title-buckets", func(t *testing.T) {
+		// The provider uses an individual title per severity when each
+		// severity contains exactly one finding. Preserve both in order.
+		bucket := func(severity, title, detail string) string {
+			return "<details>\n<summary>&nbsp;&nbsp;" +
+				strings.Replace(badge, `alt="Minor"`, `alt="`+severity+`"`, 1) +
+				" · " + title + "</summary>\n\n<dl><dd>\n\n" +
+				architectureRowStart + "\n\n<!-- severity:" +
+				strings.ToLower(severity) + " -->\n\n<div>" + detail +
+				"</div>\n\n" + architectureRowEnd + "\n\n</dd></dl>\n\n</details>\n\n"
+		}
+		start := strings.Index(body, "\n\n<dl><dd>")
+		end := strings.Index(body, "\n\n---")
+		const first = "Check the configured comparison before reuse."
+		const second = "Document ordinary qualification capacity."
+		left := bucket("Minor", "Check comparison…", first)
+		right := bucket("Trivial", "Document capacity…", second)
+		combine := func(left, right string) string {
+			return body[:start] + "\n\n<dl><dd>\n\n" + left + right + "</dd></dl>" + body[end:] +
+				"\n<!-- coderabbit-review-publication v1 publication=996651c0-4aa1-4d94-b4be-5027ed7097e1 attempt=361aa421-a4b9-4173-8113-6f1e903a24a8 batch=1/1 -->\n"
+		}
+		snapshot.Reviews[0].Body = combine(left, right)
+		got, err := ExtractHostedFindings(snapshot, intent, poster, bot, trigger)
+		if err != nil || !got.Complete || got.Publication.State != "attributed" || len(got.Publication.Roots) != 0 || len(got.Findings) != 2 {
+			t.Fatalf("title buckets: err=%v complete=%t reason=%s publication=%s/%s findings=%d", err, got.Complete, got.Reason, got.Publication.State, got.Publication.Reason, len(got.Findings))
+		}
+		for i, detail := range []string{first, second} {
+			f := got.Findings[i]
+			if f.Kind != "architecture" || f.Path != "" || f.StartLine != nil || f.Detail != detail || f.Severity != []string{"low", "info"}[i] {
+				t.Fatal(i, f)
+			}
+		}
+		for name, malformed := range map[string]string{
+			"duplicate severity":    combine(left, bucket("Minor", "Document capacity…", second)),
+			"wrong severity":        combine(left, strings.Replace(right, "severity:trivial", "severity:minor", 1)),
+			"missing close":         combine(left, strings.Replace(right, "</details>", "", 1)),
+			"numeric-looking title": combine(left, bucket("Trivial", "000", second)),
+		} {
+			if _, ok := architectureRows(malformed); ok || bodyOnlyReview(malformed) {
+				t.Fatalf("%s accepted as a complete architecture inventory", name)
+			}
+		}
+	})
 	if _, ok := architectureRows(strings.Replace(body, " · 2</summary>", " · 3</summary>", 1)); ok {
 		t.Fatal("ordinary declared count mismatch accepted")
 	}
