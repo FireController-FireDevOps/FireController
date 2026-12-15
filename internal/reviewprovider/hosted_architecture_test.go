@@ -243,6 +243,25 @@ func TestGroupedArchitectureOnlyPublicationImports(t *testing.T) {
 			t.Fatal(i, f)
 		}
 	}
+	t.Run("standalone-title", func(t *testing.T) {
+		const detail = "Check incremental output before replacing the previous report."
+		sectionStart := strings.Index(body, "\n\n<dl><dd>")
+		sectionEnd := strings.Index(body, "\n\n---")
+		singleton := body[:sectionStart] + "\n\n<dl><dd>\n\n<details>\n<summary>&nbsp;&nbsp;" +
+			badge + " · Check incremental output…</summary>\n\n<dl><dd>\n\n" +
+			architectureRowStart + "\n\n<!-- severity:minor -->\n\n<div>" + detail +
+			"</div>\n\n" + architectureRowEnd + "\n\n</dd></dl>\n\n</details>\n\n</dd></dl>" + body[sectionEnd:] +
+			"\n<!-- coderabbit-review-publication v1 publication=996651c0-4aa1-4d94-b4be-5027ed7097e1 attempt=361aa421-a4b9-4173-8113-6f1e903a24a8 batch=1/1 -->\n"
+		snapshot.Reviews[0].Body = singleton
+		got, err := ExtractHostedFindings(snapshot, intent, poster, bot, trigger)
+		if err != nil || !got.Complete || got.Publication.State != "attributed" || len(got.Findings) != 1 {
+			t.Fatalf("singleton extract: err=%v complete=%t reason=%s publication=%s/%s findings=%d", err, got.Complete, got.Reason, got.Publication.State, got.Publication.Reason, len(got.Findings))
+		}
+		f := got.Findings[0]
+		if f.Kind != "architecture" || f.Path != "" || f.StartLine != nil || f.Severity != "low" || f.Detail != detail {
+			t.Fatal(f)
+		}
+	})
 	if _, ok := architectureRows(strings.Replace(body, " · 2</summary>", " · 3</summary>", 1)); ok {
 		t.Fatal("ordinary declared count mismatch accepted")
 	}

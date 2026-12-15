@@ -70,6 +70,7 @@ const groupedArchitectureBadge = `<sub><picture>[^
 
 var groupedArchitectureCount = regexp.MustCompile(`^<summary>&nbsp;&nbsp;` + groupedArchitectureBadge + ` · ([1-9][0-9]{0,2})</summary>$`)
 var groupedArchitectureTitle = regexp.MustCompile(`^` + groupedArchitectureBadge + ` · [^<>]+$`)
+var singletonArchitectureSummary = regexp.MustCompile(`^<summary>&nbsp;&nbsp;` + groupedArchitectureBadge + ` · ([^<>]+)</summary>$`)
 
 func architectureRows(body string) ([]ArchitectureFinding, bool) {
 	if !strings.Contains(body, groupedArchitectureHeading) {
@@ -124,13 +125,41 @@ func architectureRows(body string) ([]ArchitectureFinding, bool) {
 		return nil, false
 	}
 	var rows []ArchitectureFinding
+	readRow := func(severity string) bool {
+		if next(false) != "<dl><dd>" || next(true) != architectureRowStart ||
+			next(true) != "<!-- severity:"+strings.ToLower(severity)+" -->" {
+			return false
+		}
+		text, div := strings.CutPrefix(next(false), "<div>")
+		text, endDiv := strings.CutSuffix(text, "</div>")
+		text = strings.TrimSpace(text)
+		if !div || !endDiv || text == "" || len(text) > MaxFindingDetailBytes ||
+			next(true) != architectureRowEnd || next(false) != "</dd></dl>" {
+			return false
+		}
+		rows = append(rows, ArchitectureFinding{Severity: severity, Text: text})
+		return true
+	}
 	groups := map[string]bool{}
 	for section := next(false); section != "</dd></dl>"; section = next(false) {
 		if section != "<details>" {
 			return nil, false
 		}
-		group := groupedArchitectureCount.FindStringSubmatch(next(false))
-		if group == nil || groups[group[1]] || next(false) != "<dl><dd>" {
+		summary := next(false)
+		group := groupedArchitectureCount.FindStringSubmatch(summary)
+		if group == nil {
+			// The provider's one-finding layout uses the finding's
+			// title in the summary itself, without a numeric bucket.
+			single := singletonArchitectureSummary.FindStringSubmatch(summary)
+			if len(rows) != 0 || single == nil ||
+				!strings.ContainsFunc(strings.TrimSpace(single[2]), func(r rune) bool { return r < '0' || r > '9' }) ||
+				!readRow(single[1]) ||
+				next(false) != "</details>" || next(false) != "</dd></dl>" {
+				return nil, false
+			}
+			break
+		}
+		if groups[group[1]] || next(false) != "<dl><dd>" {
 			return nil, false
 		}
 		groups[group[1]] = true
@@ -140,18 +169,9 @@ func architectureRows(body string) ([]ArchitectureFinding, bool) {
 		}
 		for j := 0; j < declared; j++ {
 			title := groupedArchitectureTitle.FindStringSubmatch(next(false))
-			if title == nil || title[1] != group[1] || next(false) != "<dl><dd>" ||
-				next(true) != architectureRowStart || next(true) != "<!-- severity:"+strings.ToLower(group[1])+" -->" {
+			if title == nil || title[1] != group[1] || !readRow(group[1]) {
 				return nil, false
 			}
-			text, div := strings.CutPrefix(next(false), "<div>")
-			text, endDiv := strings.CutSuffix(text, "</div>")
-			text = strings.TrimSpace(text)
-			if !div || !endDiv || text == "" || len(text) > MaxFindingDetailBytes ||
-				next(true) != architectureRowEnd || next(false) != "</dd></dl>" {
-				return nil, false
-			}
-			rows = append(rows, ArchitectureFinding{Severity: group[1], Text: text})
 		}
 		if next(false) != "</dd></dl>" || next(false) != "</details>" {
 			return nil, false
