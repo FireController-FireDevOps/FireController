@@ -344,3 +344,71 @@ func TestFollowRetriesTransientHeadAfterCursorResync(t *testing.T) {
 		})
 	}
 }
+
+type sameBindingCandidateFixture struct {
+	fakeHostWake
+	seen      []int64
+	transient bool
+}
+
+func (s *sameBindingCandidateFixture) RevalidateHostWake(_ context.Context, host, worker string, generation, sequence int64) (client.HostWakeClaim, error) {
+	s.seen = append(s.seen, sequence)
+	if host != "local-host" || worker != "worker" || generation != 3 {
+		return client.HostWakeClaim{}, errors.New("wrong retained binding")
+	}
+	if s.transient {
+		return client.HostWakeClaim{}, &client.Error{Status: 503, Code: "provider_unavailable"}
+	}
+	if sequence == 9 {
+		return client.HostWakeClaim{}, &client.Error{Status: 404, Code: "wake_claim_unavailable"}
+	}
+	if sequence != 7 {
+		return client.HostWakeClaim{}, errors.New("unexpected retained candidate")
+	}
+	return client.HostWakeClaim{WorkerID: worker, Kind: "codex", Target: "thread", ClaimGeneration: generation}, nil
+}
+
+func TestJournalRevalidatesOlderSameBindingOnlyAfterDefinitiveRefusal(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "state.json")
+	state, err := readState(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	claim := client.HostWakeClaim{WorkerID: "worker", Kind: "codex", Target: "thread", ClaimGeneration: 3}
+	for _, seq := range []int64{7, 9, 7} {
+		if err := acceptPage(path, &state, client.HostWakeAttentionPage{
+			NextCursor: "retained", Items: []client.HostWakeAttentionItem{{HostWakeClaim: claim, Sequence: seq}},
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	state, err = readState(path)
+	if err != nil || len(state.Alternatives["worker"]) != 1 {
+		t.Fatalf("reopened journal: %+v, %v", state, err)
+	}
+	svc := &sameBindingCandidateFixture{transient: true}
+	calls := 0
+	queue := func(_ context.Context, target string) error {
+		calls++
+		got, err := readState(path)
+		if err != nil || target != "thread" || got.Cursor != "retained" || len(got.Pending) != 0 || len(got.Alternatives) != 0 {
+			t.Fatalf("queue preceded durable consumption: %+v, %v", got, err)
+		}
+		return errors.New("fixture enqueue outcome unknown")
+	}
+	var retry *retryableWakeFollowFailure
+	if err := drain(t.Context(), svc, "local-host", path, &state, queue); !errors.As(err, &retry) || calls != 0 || len(svc.seen) != 1 || svc.seen[0] != 9 {
+		t.Fatalf("transient refusal advanced candidates: %v %v", svc.seen, err)
+	}
+	svc.transient = false
+	if err := drain(t.Context(), svc, "local-host", path, &state, queue); err != nil || calls != 1 || len(svc.seen) != 3 || svc.seen[1] != 9 || svc.seen[2] != 7 {
+		t.Fatalf("definitive refusal did not reach older candidate: %v, %v", svc.seen, err)
+	}
+	state, err = readState(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := drain(t.Context(), svc, "local-host", path, &state, queue); err != nil || calls != 1 {
+		t.Fatal("uncertain enqueue replayed", err)
+	}
+}
