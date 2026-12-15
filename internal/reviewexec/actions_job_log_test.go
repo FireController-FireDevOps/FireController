@@ -42,7 +42,7 @@ func TestProjectActionsJobLogFitsEncodedPageAtWholeLineBoundary(t *testing.T) {
 		texts = append(texts, txt)
 		rawLines = append(rawLines, reviewprovider.ActionsJobLogLine{Offset: int64(7 + i*401), Text: txt})
 	}
-	facts := reviewprovider.ActionsJobLog{JobID: 9, TotalBytes: 100000, Page: rawLines, NextOffset: 35000}
+	facts := reviewprovider.ActionsJobLog{JobID: 9, TotalBytes: 100000, TotalLines: int64(len(rawLines)), ScannedBytes: int64(len(rawLines) * 401), Page: rawLines, NextOffset: 7 + int64(len(rawLines)*401)}
 	first, err := projectActionsJobLog(request, facts)
 	encoded, _ := json.Marshal(first)
 	if err != nil || first.Page == nil || first.NextOffset == nil || len(encoded)+1 > ActionsJobLogBytes {
@@ -52,12 +52,19 @@ func TestProjectActionsJobLogFitsEncodedPageAtWholeLineBoundary(t *testing.T) {
 	if count < 1 || count >= len(rawLines) || *first.NextOffset != rawLines[count].Offset || first.Page.Offset != request.offset {
 		t.Fatalf("page line count=%d next=%d", count, *first.NextOffset)
 	}
+	if first.ScannedLines != int64(count) || first.ScannedBytes != *first.NextOffset-request.offset ||
+		first.TotalBytes == nil || *first.TotalBytes != facts.TotalBytes || first.TotalLines != nil {
+		t.Fatalf("shortened page coverage lines=%d bytes=%d", first.ScannedLines, first.ScannedBytes)
+	}
 	request.offset = *first.NextOffset
 	facts.Page = rawLines[count:]
+	facts.TotalLines = int64(len(facts.Page))
+	facts.ScannedBytes = facts.NextOffset - request.offset
 	second, err := projectActionsJobLog(request, facts)
 	encoded, _ = json.Marshal(second)
 	if err != nil || second.Page == nil || second.NextOffset == nil || *second.NextOffset != facts.NextOffset ||
 		len(encoded)+1 > ActionsJobLogBytes || second.Page.Offset != request.offset ||
+		second.ScannedLines != facts.TotalLines || second.ScannedBytes != facts.ScannedBytes ||
 		first.Page.Text+"\n"+second.Page.Text != strings.Join(texts, "\n") {
 		t.Fatalf("second page did not continue exactly: encoded=%d next=%v err=%v", len(encoded), second.NextOffset, err)
 	}
