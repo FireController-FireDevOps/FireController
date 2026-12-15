@@ -66,6 +66,7 @@ type ActionsJobLog struct {
 	ScannedBytes          int64
 	PageSkippedBytes      int64   // complete prefix bytes scanned before the first returned page line
 	ExcerptFailureOffsets []int64 `json:"-"` // first failure in each retained excerpt
+	consumedThrough       int64   // absolute byte position, including an unverified last line
 	scanFrom              int64   // start of the first whole line scanned
 	confirmedEmpty        bool    // storage independently confirmed a zero-length log
 }
@@ -117,7 +118,7 @@ func scanJobLog(r io.Reader, base, offset int64, skipFirst, cutLast, stopAtNext 
 }
 
 func scanJobLogWithLimit(r io.Reader, base, offset int64, skipFirst, cutLast, stopAtNext bool, limit int64) (ActionsJobLog, int64, error) {
-	out := ActionsJobLog{NextOffset: -1, ResumeOffset: -1}
+	out := ActionsJobLog{NextOffset: -1, ResumeOffset: -1, consumedThrough: base}
 	reader := bufio.NewReaderSize(io.LimitReader(r, limit+1), 64<<10)
 	var before []ActionsJobLogLine // ring of recent lines for excerpt context
 	var tail []ActionsJobLogLine
@@ -128,6 +129,7 @@ func scanJobLogWithLimit(r io.Reader, base, offset int64, skipFirst, cutLast, st
 	var failure error
 	for {
 		line, size, failureLine, err := readJobLogLine(reader, offset < 0)
+		out.consumedThrough = position + size
 		if size > limit-(position-base) {
 			out.Truncated = true
 			if out.TotalLines == 0 {
@@ -552,7 +554,7 @@ func readJobLogPage(ctx context.Context, location *url.URL, offset int64) (Actio
 		body, start, skipFirst = reader, offset, previous != '\n'
 	}
 	out, end, err := scanJobLog(body, start, offset, skipFirst, unframed || ranged && rangeEnd < total, true)
-	markUnresumableJobLogCap(&out, !ranged, unframed || err != nil || end < total, end, jobLogStreamLimit)
+	markUnresumableJobLogCap(&out, !ranged, unframed || err != nil || end < total, out.consumedThrough, jobLogStreamLimit)
 	if err != nil && len(out.Page) == 0 {
 		return ActionsJobLog{}, providerTransportError(ctx, err, false)
 	}
@@ -681,7 +683,7 @@ func readJobLogExcerpt(ctx context.Context, location *url.URL) (ActionsJobLog, e
 	out := tail
 	out.TotalBytes, out.ResumeOffset = total, -1
 	if start == 0 {
-		markUnresumableJobLogCap(&out, response.StatusCode == http.StatusOK, uncertainEOF || err != nil || tailEnd < total, tailEnd, jobLogStreamLimit)
+		markUnresumableJobLogCap(&out, response.StatusCode == http.StatusOK, uncertainEOF || err != nil || tailEnd < total, out.consumedThrough, jobLogStreamLimit)
 		if (out.Truncated || uncertainEOF) && out.TotalLines == 0 {
 			if uncertainEOF && err == nil && !out.Truncated {
 				return ActionsJobLog{}, invalidResponse(false, response.StatusCode)
@@ -830,7 +832,7 @@ func readJobLogExcerptFromWithLimit(ctx context.Context, location *url.URL, from
 		body, start, skipFirst = reader, from, previous != '\n'
 	}
 	out, end, err := scanJobLogWithLimit(body, start, -1, skipFirst, unframed || response.StatusCode == http.StatusPartialContent && rangeEnd < total, false, scanLimit)
-	markUnresumableJobLogCap(&out, response.StatusCode == http.StatusOK, unframed || err != nil || end < total, end, streamLimit)
+	markUnresumableJobLogCap(&out, response.StatusCode == http.StatusOK, unframed || err != nil || end < total, out.consumedThrough, streamLimit)
 	if err != nil && out.ScannedBytes == 0 {
 		return ActionsJobLog{}, providerTransportError(ctx, err, false)
 	}
