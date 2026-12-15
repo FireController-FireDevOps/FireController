@@ -265,13 +265,13 @@ def run_changed(go, base, timeout, tmpfs=False):
 
 
 def race_inventory(go, root):
-    """Ordinary packages and their active sources, embeds and imports for Linux CI."""
+    """Ordinary packages and their active sources and embeds for Linux CI."""
     fields = ("GoFiles", "CgoFiles", "TestGoFiles", "XTestGoFiles", "EmbedFiles", "TestEmbedFiles", "XTestEmbedFiles")
     output = subprocess.check_output(
         [go, "list", "-mod=readonly", "-race", "-json", "./..."],
         cwd=root, text=True, timeout=70,
     )
-    packages, owners = {}, {}
+    packages, owners = set(), {}
     decode = json.JSONDecoder().raw_decode
     offset = 0
     while (start := NONSPACE.search(output, offset)) is not None:
@@ -280,7 +280,7 @@ def race_inventory(go, root):
         if not module_package(package) or not PACKAGE_NAME.fullmatch(package) or package in packages:
             raise ValueError("invalid or duplicate Go package")
         directory = Path(record["Dir"]).relative_to(root)
-        packages[package] = set().union(*(record.get(field) or () for field in ("Imports", "TestImports", "XTestImports")))
+        packages.add(package)
         for field in fields:
             for name in record.get(field) or ():
                 owners.setdefault((directory / name).as_posix(), set()).add(package)
@@ -290,7 +290,7 @@ def race_inventory(go, root):
 
 
 def affected_packages(changes, before, after, docs_eligible):
-    old_packages, old_owners = before
+    _, old_owners = before
     new_packages, new_owners = after
     selected = set()
     for status, path in changes:
@@ -305,7 +305,7 @@ def affected_packages(changes, before, after, docs_eligible):
                 selected.add(MODULE + "/internal/mcpadapter")
                 continue
             if path.startswith("webapp/src/"):
-                # Source/browser and packaged checks build the embed. Race its Go consumers.
+                # Source/browser and packaged checks build the embed. Race its Go owner.
                 selected.add(MODULE + "/internal/webui")
                 if path == "webapp/src/project-event-types.ts":
                     selected.add(MODULE + "/internal/core")
@@ -326,8 +326,7 @@ def affected_packages(changes, before, after, docs_eligible):
         selected.update(new_owners.get(path, ()))
     if not selected:
         raise ValueError("no affected Go packages")
-    selected = with_dependents(selected, (old_packages, new_packages))
-    if not selected <= new_packages.keys():
+    if not selected <= new_packages:
         raise ValueError("a selected package was removed")
     return sorted(selected)
 

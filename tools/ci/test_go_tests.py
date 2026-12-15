@@ -21,24 +21,29 @@ SPEC.loader.exec_module(GO)
 
 
 class SelectionTests(unittest.TestCase):
-    def test_pr_race_closure_uses_both_trees_and_falls_back_for_unmapped_changes(self):
+    def test_pr_race_uses_direct_owners_in_both_trees_and_falls_back_when_unknown(self):
         prefix = GO.MODULE + "/"
         core, client, daemon, tool = (prefix + part for part in ("internal/core", "internal/client", "cmd/fcd", "cmd/tool"))
-        owners = {"internal/core/service.go": {core}, "cmd/fcd/server_test.go": {daemon},
-                  "internal/core/schema.sql": {core}}
-        # A test-only importer lost its edge in the candidate. The base still
-        # connects it to core, and the candidate adds the daemon's import.
-        before = ({core: set(), client: {core}, daemon: set(), tool: set()}, owners)
-        after = ({core: set(), client: set(), daemon: {client}, tool: set()}, owners)
+        before = ({core, client, daemon, tool}, {
+            "internal/core/service.go": {core},
+            "internal/core/schema.sql": {core, daemon},
+            "cmd/tool/remove.go": {tool},
+        })
+        after = ({core, client, daemon}, {
+            "internal/core/service.go": {core},
+            "internal/core/schema.sql": {core, client},
+            "cmd/fcd/new_test.go": {daemon},
+        })
         for status, path, expected in [
-            ("M", "cmd/fcd/server_test.go", {daemon}),
-            ("M", "internal/core/service.go", {core, client, daemon}),
+            ("M", "internal/core/service.go", {core}),
             ("M", "internal/core/schema.sql", {core, client, daemon}),
+            ("A", "cmd/fcd/new_test.go", {daemon}),
         ]:
             with self.subTest(path=path):
                 self.assertEqual(GO.affected_packages([(status, path)], before, after, lambda _: False), sorted(expected))
         for change in [[], [("M", "go.mod")], [("M", "tools/ci/README.md")],
-                       [("M", "cmd/fcd/unknown.json")], [("T", "cmd/fcd/server_test.go")]]:
+                       [("M", "cmd/fcd/unknown.json")], [("T", "internal/core/service.go")],
+                       [("D", "cmd/tool/remove.go")], [("M", "cmd/fcd/new_test.go")]]:
             with self.subTest(change=change), self.assertRaises(ValueError):
                 GO.affected_packages(change, before, after, lambda _: False)
 
@@ -50,13 +55,13 @@ class SelectionTests(unittest.TestCase):
         wake = GO.MODULE + "/tools/wake"
         core = GO.MODULE + "/internal/core"
         inventory = (
-            {browser: set(), mcp: set(), daemon: {browser}, unrelated: set(), wake: set(), core: set()},
+            {browser, mcp, daemon, unrelated, wake, core},
             {"tools/wake/codexresume.go": {wake}},
         )
         cases = [
-            ([("M", "webapp/src/App.tsx")], {browser, daemon}),
-            ([("D", "webapp/src/old.ts")], {browser, daemon}),
-            ([("M", "webapp/src/project-event-types.ts")], {browser, core, daemon}),
+            ([("M", "webapp/src/App.tsx")], {browser}),
+            ([("D", "webapp/src/old.ts")], {browser}),
+            ([("M", "webapp/src/project-event-types.ts")], {browser, core}),
             ([("M", "docs/mcp.md")], {mcp}),
             ([("M", "tools/wake/codexresume.go")], {wake}),
             ([("M", "tools/wake/codexresume_socket_other.go")], {wake}),
@@ -82,17 +87,17 @@ class SelectionTests(unittest.TestCase):
             git(root, "init", "-q", str(source))
             git(source, "config", "user.name", "CI fixture")
             git(source, "config", "user.email", "ci@example.invalid")
-            daemon = source / "cmd/fcd/main.go"
+            daemon = source / "internal/daemon/daemon.go"
             daemon.parent.mkdir(parents=True)
-            daemon.write_text("package main\n")
+            daemon.write_text("package daemon\n")
             (source / "go.mod").write_text(f"module {GO.MODULE}\n\ngo 1.27\n")
             client = source / "cmd/fc"
-            client.mkdir()
-            (client / "main.go").write_text("package main\nfunc main() {}\n")
+            client.mkdir(parents=True)
+            (client / "main.go").write_text(f'package main\nimport _ "{prefix}internal/daemon"\nfunc main() {{}}\n')
             git(source, "add", ".")
             git(source, "commit", "-qm", "base")
             base = git(source, "rev-parse", "HEAD")
-            daemon.write_text("package main\n\nfunc main() {}\n")
+            daemon.write_text("package daemon\n\nfunc NewFunction() {}\n")
             git(source, "commit", "-qam", "daemon")
             head = git(source, "rev-parse", "HEAD")
             tree = git(source, "rev-parse", "HEAD^{tree}")
@@ -100,7 +105,7 @@ class SelectionTests(unittest.TestCase):
             git(source, "branch", "merge", merge)
             git(root, "clone", "-q", "--depth=1", "--branch", "merge", source.as_uri(), str(shallow))
             git(shallow, "fetch", "-q", "--depth=1", "origin", base)
-            daemon_pkg = prefix + "cmd/fcd"
+            daemon_pkg = prefix + "internal/daemon"
             output = io.StringIO()
             go = os.environ.get("GO", "go")
             with (mock.patch.object(GO, "ROOT", shallow),

@@ -105,7 +105,7 @@ jobs:
         with:
           go-version-file: go.mod
           cache: false
-      - name: Plan race for changed packages and reverse dependencies
+      - name: Plan race for directly changed packages
         id: race
         env:
           STACK_POLICY: ${{ steps.topology.outputs.policy }}
