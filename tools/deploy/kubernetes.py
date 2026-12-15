@@ -263,6 +263,65 @@ def instance_health_args(current, mode):
     return result
 
 
+def require_no_pending_reviews(api):
+    """Drain counts local dispatches only; separately reject retained remote work."""
+    page = api("GET", "/api/v1/projects?limit=32&include_archived=true")
+    if not isinstance(page, dict) or page.get("has_more") is not False or not isinstance(page.get("items"), list) or not page["items"]:
+        raise RuntimeError("could not verify the complete project set before replacement")
+    seen = set()
+    for project in page["items"]:
+        project_id = project.get("id") if isinstance(project, dict) else None
+        if not isinstance(project_id, str) or not re.fullmatch(r"project_[0-9a-f]{32}", project_id) or project_id in seen:
+            raise RuntimeError("could not verify project identity before replacement")
+        seen.add(project_id)
+        operations = api("GET", f"/api/v1/projects/{project_id}/reviews/operations?status=pending&limit=1")
+        if (not isinstance(operations, dict) or operations.get("project_id") != project_id
+                or operations.get("has_more") is not False or operations.get("items") != []):
+            raise RuntimeError("pending review work is present or unverified; replacement was not attempted")
+
+
+def controller_tmp_empty_dir(template_spec, container_name):
+    """Select only the existing whole-disk emptyDir at the Controller's /tmp."""
+    matching_containers = [c for c in template_spec.get("containers", []) if c.get("name") == container_name]
+    if len(matching_containers) != 1:
+        raise ValueError("expected exactly one Controller container")
+    mounts = [m for m in matching_containers[0].get("volumeMounts", []) if m.get("mountPath") == "/tmp"]
+    if (len(mounts) != 1 or not mounts[0].get("name") or mounts[0].get("readOnly")
+            or mounts[0].get("subPath") or mounts[0].get("subPathExpr")):
+        raise ValueError("expected exactly one writable whole-volume Controller /tmp mount")
+    volumes = [v for v in template_spec.get("volumes", []) if v.get("name") == mounts[0]["name"]]
+    if len(volumes) != 1 or not isinstance(volumes[0].get("emptyDir"), dict):
+        raise ValueError("Controller /tmp must use an existing emptyDir")
+    empty_dir = volumes[0]["emptyDir"]
+    if empty_dir.get("medium", "") != "":
+        raise ValueError("Controller /tmp emptyDir is not disk-backed")
+    return empty_dir
+
+
+def detached_coderabbit_bindings(template_spec, container_name, volume_name):
+    """Prepare removal of just one verified legacy executable host file mount."""
+    volumes = template_spec.get("volumes", [])
+    matched = [v for v in volumes if v.get("name") == volume_name]
+    if len(matched) != 1 or set(matched[0]) != {"name", "hostPath"} or matched[0]["hostPath"].get("type") != "File":
+        raise ValueError("legacy CodeRabbit volume is not the expected host file")
+    references = []
+    for group in ("containers", "initContainers", "ephemeralContainers"):
+        for container in template_spec.get(group, []):
+            for field in ("volumeMounts", "volumeDevices"):
+                for binding in container.get(field, []):
+                    if binding.get("name") == volume_name or (
+                            group == "containers" and container.get("name") == container_name
+                            and binding.get("mountPath") == "/coderabbit"):
+                        references.append((group, container.get("name"), field, binding))
+    expected = ("containers", container_name, "volumeMounts",
+                {"name": volume_name, "mountPath": "/coderabbit", "readOnly": True})
+    if references != [expected]:
+        raise ValueError("legacy CodeRabbit mount is not the sole expected read-only controller binding")
+    selected = next(c for c in template_spec["containers"] if c["name"] == container_name)
+    return ([m for m in selected["volumeMounts"] if m["name"] != volume_name],
+            [v for v in volumes if v["name"] != volume_name])
+
+
 def main():
     artifact_lease_options()  # Refuse invalid enrollment before any rollout action.
     custody_fds = rollout_custody_fds()
@@ -281,6 +340,9 @@ def main():
     p.add_argument("--kubectl", nargs="+", default=["kubectl"], help="Command prefix, for example --kubectl k3s kubectl")
     p.add_argument("--memory-limit", help="Controller container memory limit to apply with the image, for example 1Gi")
     p.add_argument("--retention-mode", choices=["dry-run", "enabled"])
+    p.add_argument("--detach-coderabbit-mount", help="remove the named legacy executable-only /coderabbit bind with the managed image")
+    p.add_argument("--tmp-size-limit", help="size of the existing disk-backed Controller /tmp emptyDir; omit to preserve")
+    p.add_argument("--require-idle", action="store_true", help="avoid backup cancellation and refuse forced replacement")
     p.add_argument("--backup-max-bytes", type=int, help="managed local backup byte budget; omit to preserve current args")
     p.add_argument("--remote-mcp-mode", choices=["enable", "disable"], help="explicit MCP opt-in; enable only after staging the exact proxy location; omit to preserve current args")
     p.add_argument("--instance-health-mode", choices=["enable", "disable"], help="set the health push URL and restore-proof file flags; stage both host files first; omit to preserve current args")
@@ -288,6 +350,12 @@ def main():
     args = p.parse_args()
     if args.recover_crashloop and not custody_fds:
         p.error("crash recovery requires the guarded host deployment path")
+    if args.detach_coderabbit_mount and (not args.require_idle or not custody_fds or not re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", args.detach_coderabbit_mount)):
+        p.error("detaching CodeRabbit requires an exact volume name and guarded idle host custody")
+    if args.require_idle and args.recover_crashloop:
+        p.error("idle rollout is incompatible with crash-loop recovery")
+    if args.tmp_size_limit is not None and not re.fullmatch(r"[1-9][0-9]{0,5}(Mi|Gi)", args.tmp_size_limit):
+        p.error("tmp size limit must look like 512Mi or 1Gi")
     if args.memory_limit is not None and not re.fullmatch(r"[1-9][0-9]{0,5}(Mi|Gi)", args.memory_limit):
         p.error("memory limit must look like 512Mi or 1Gi")
     if not re.fullmatch(r"[a-z0-9][a-z0-9./:_-]*@sha256:[0-9a-f]{64}", args.image) or not re.fullmatch(r"[0-9a-f]{40}", args.source_revision) or not 0 <= args.drain_seconds <= 3600:
@@ -334,6 +402,10 @@ def main():
     if sum(c["name"] == args.container for c in containers) != 1:
         p.error("selected controller container is unavailable")
     selected = next(c for c in containers if c["name"] == args.container)
+    tmp_volume = (controller_tmp_empty_dir(deployment["spec"]["template"]["spec"], args.container)
+                  if args.tmp_size_limit is not None else None)
+    replacements = (detached_coderabbit_bindings(deployment["spec"]["template"]["spec"], args.container, args.detach_coderabbit_mount)
+                    if args.detach_coderabbit_mount is not None else None)
     desired_args = remote_mcp_args(selected.get("args", []), args.remote_mcp_mode, args.url)
     desired_args = retention_args(desired_args, args.retention_mode)
     desired_args = instance_health_args(desired_args, args.instance_health_mode)
@@ -359,6 +431,9 @@ def main():
     if len(nodes) != 1 or None in nodes:
         p.error("select a deployment with one current serving node")
     name = "fc-image-check-" + uuid.uuid4().hex[:12]
+    preflight = "git --version >/dev/null; /fcd --help >/dev/null 2>&1"
+    if replacements is not None:
+        preflight += "; /coderabbit --version >/dev/null 2>&1"
     spec = {
         "apiVersion": "v1", "kind": "Pod",
         "metadata": {"name": name},
@@ -369,7 +444,7 @@ def main():
             "imagePullSecrets": deployment["spec"]["template"]["spec"].get("imagePullSecrets", []),
             "containers": [{
                 "name": "check", "image": args.image,
-                "command": ["/bin/sh", "-ec", "git --version >/dev/null; /fcd --help >/dev/null 2>&1"],
+                "command": ["/bin/sh", "-ec", preflight],
                 "securityContext": {"runAsUser": 65532, "runAsGroup": 65532, "runAsNonRoot": True,
                     "readOnlyRootFilesystem": True, "allowPrivilegeEscalation": False,
                     "capabilities": {"drop": ["ALL"]}, "seccompProfile": {"type": "RuntimeDefault"}},
@@ -396,6 +471,10 @@ def main():
             began = True  # A lost POST response may still have started the drain.
             api("POST", "/api/v1/operator/deployment-drain")
             forced = wait_for_drain(lambda: api("GET", "/api/v1/operator/deployment-drain"), args.drain_seconds)
+        if args.require_idle:
+            if forced:
+                raise RuntimeError("Controller review work did not drain; replacement was not attempted")
+            require_no_pending_reviews(api)
         seconds["drain"] = round(time.monotonic() - started, 2)
         started = time.monotonic()
         # Prevent changing a deployment that another operator changed while we waited.
@@ -411,6 +490,10 @@ def main():
                     c.setdefault("resources", {}).setdefault("limits", {})["memory"] = args.memory_limit
                 if change_args:
                     c["args"] = desired_args
+        if replacements is not None:
+            selected["volumeMounts"], deployment["spec"]["template"]["spec"]["volumes"] = replacements
+        if tmp_volume is not None:
+            tmp_volume["sizeLimit"] = args.tmp_size_limit
         annotations = deployment["spec"]["template"].setdefault("metadata", {}).setdefault("annotations", {})
         annotations["firecontroller.dev/source-commit"] = args.source_revision
         annotations["firecontroller.dev/image-reference"] = args.image
@@ -429,6 +512,13 @@ def main():
             raise RuntimeError("selected image changed during rollout")
         if change_args and installed.get("args", []) != desired_args:
             raise RuntimeError("selected Controller arguments changed during rollout")
+        if replacements is not None and (
+                any(m.get("mountPath") == "/coderabbit" for m in installed.get("volumeMounts", []))
+                or any(v.get("name") == args.detach_coderabbit_mount for v in current["spec"]["template"]["spec"].get("volumes", []))):
+            raise RuntimeError("legacy CodeRabbit bind was not removed from the live deployment")
+        if args.tmp_size_limit is not None and controller_tmp_empty_dir(
+                current["spec"]["template"]["spec"], args.container).get("sizeLimit") != args.tmp_size_limit:
+            raise RuntimeError("selected Controller /tmp size changed during rollout")
         seconds["replace_and_rollout"] = round(time.monotonic() - started, 2)
         started = time.monotonic()
         wait_for_recovery(lambda: (api("GET", "/api/v1/instance"), api("GET", "/api/v1/operator/deployment-drain")), args.instance_id)

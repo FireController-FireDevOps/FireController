@@ -35,7 +35,7 @@ DATA_ROOT = "/var/lib/firecontroller"
 # required; other missing keys keep the defaults above. Host keys go to
 # deploy_host.py --settings.
 SETTINGS_FILE = Path(os.environ.get("FIRECONTROLLER_DEPLOY_SETTINGS", str(Path.home() / ".config/firecontroller/deploy.json")))
-LOCAL_SETTINGS = ("host", "go", "wake_unit", "clients", "plugin")
+LOCAL_SETTINGS = ("host", "go", "wake_unit", "clients", "plugin", "managed_coderabbit_cli")
 REQUIRED_HOST_SETTINGS = ("url", "instance_file")
 HOST_ONLY_SETTINGS = ("data_root", "deploy_root", "instance_file", "url", "kubectl", "namespace", "deployment",
                       "keep_snapshots", "cancel_running_backups")
@@ -53,6 +53,8 @@ def load_settings(path):
         raise SystemExit("unknown deploy settings in %s: %s" % (path, ", ".join(sorted(unknown))))
     if not isinstance(values.get("cancel_running_backups", True), bool):
         raise SystemExit("cancel_running_backups must be a boolean")
+    if not isinstance(values.get("managed_coderabbit_cli", False), bool):
+        raise SystemExit("managed_coderabbit_cli must be a boolean")
     return values
 INSTALL = REPO / "tools" / "install"
 CONTEXT = (
@@ -96,6 +98,10 @@ def main(argv=None):
     p.add_argument("--recover-crashloop", action="store_true", help="replace a verified offline, crash-looping Controller")
     p.add_argument("--confirm-prior-outcome", action="store_true", help="an interrupted earlier rollout will not arrive; clear its pending helper hold while the prior image is live")
     p.add_argument("--memory-limit", default="1536Mi", help="controller container memory limit, applied with every rollout")
+    p.add_argument("--detach-coderabbit-mount", help="remove the named legacy executable-only /coderabbit bind with the managed image")
+    p.add_argument("--tmp-size-limit", help="size of the existing disk-backed Controller /tmp emptyDir; omit to preserve")
+    p.add_argument("--managed-coderabbit-cli", action="store_true", help="build the private image with managed CodeRabbit CLI")
+    p.add_argument("--require-idle", action="store_true", help="avoid backup cancellation and refuse forced replacement")
     p.add_argument("--backup-max-bytes", type=int, help="set the managed local backup byte budget on the live Controller; omit to preserve current value")
     p.add_argument("--retention-mode", choices=["dry-run", "enabled"], help="explicitly set database retention mode on the live Controller; omit to preserve current mode")
     p.add_argument("--remote-mcp-mode", choices=["enable", "disable"], help="explicit MCP opt-in; enable only after staging the exact proxy location; omit to preserve current args")
@@ -113,6 +119,9 @@ def main(argv=None):
     missing = [k for k in ("host",) + REQUIRED_HOST_SETTINGS if not (a.host if k == "host" else settings.get(k))]
     if missing and not a.dry_run:
         raise SystemExit("deploy settings %s must set: %s (see docs/hosting.md)" % (a.settings, ", ".join(missing)))
+    a.managed_coderabbit_cli = a.managed_coderabbit_cli or settings.get("managed_coderabbit_cli", False)
+    if a.detach_coderabbit_mount and not (a.managed_coderabbit_cli and a.require_idle):
+        p.error("detaching CodeRabbit requires the private managed image and an idle rollout")
     a.settings_values = settings
     a.remote_root = settings.get("deploy_root", REMOTE_ROOT)
     a.data_root = settings.get("data_root", DATA_ROOT)
@@ -173,7 +182,7 @@ def may_skip_rollout(a):
     return not (a.dry_run or a.recover_crashloop or a.confirm_prior_outcome
                 or a.retention_mode is not None or a.backup_max_bytes is not None
                 or a.remote_mcp_mode is not None or a.instance_health_mode is not None
-                or a.merge_gate_mode is not None)
+                or a.merge_gate_mode is not None or a.tmp_size_limit is not None or a.detach_coderabbit_mount is not None)
 
 
 def read_live_source(a):
@@ -306,8 +315,9 @@ def build(a, source, tmp):
     config.mkdir()
     git = ["git", "--no-replace-objects", "-C", str(REPO)]
     run(git + ["archive", "--output", str(context), source, *CONTEXT])
+    managed_target = ["--target", "runtime-managed-cli"] if a.managed_coderabbit_cli else []
     with context.open("rb") as stream:
-        run(["docker", "buildx", "build", "-q", "--platform", "linux/amd64", "--load", "--provenance=false",
+        run(["docker", "buildx", "build", "-q", "--platform", "linux/amd64", "--load", "--provenance=false", *managed_target,
              "--metadata-file", str(metadata), "-t", tag, "--label", "org.opencontainers.image.revision=" + source,
              "--label", "org.opencontainers.image.source=https://github.com/FireController-FireDevOps/FireController", "-"],
             stdin=stream, stdout=subprocess.DEVNULL, env={**os.environ, "DOCKER_CONFIG": str(config)})
@@ -380,6 +390,12 @@ def deploy(a, source, tmp):
         host_cmd.extend(["--settings", remote + "/settings.json"])
     if a.retention_mode is not None:
         host_cmd.extend(["--retention-mode", a.retention_mode])
+    if a.detach_coderabbit_mount is not None:
+        host_cmd.extend(["--detach-coderabbit-mount", a.detach_coderabbit_mount])
+    if a.tmp_size_limit is not None:
+        host_cmd.extend(["--tmp-size-limit", a.tmp_size_limit])
+    if a.require_idle:
+        host_cmd.append("--require-idle")
     if a.backup_max_bytes is not None:
         host_cmd.extend(["--backup-max-bytes", str(a.backup_max_bytes)])
     if a.remote_mcp_mode is not None:

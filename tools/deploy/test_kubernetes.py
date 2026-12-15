@@ -335,7 +335,8 @@ class RecoveryWindowTests(unittest.TestCase):
 class RolloutSequenceTests(unittest.TestCase):
     def exercise(self, forced=False, preflight_failure=False, replace_failure=False, memory=None,
                  remote_mode=None, controller_args=None, observed_args=None, invalid_args=False,
-                 retention_mode=None, lease_environment=None, artifact_fds=(), replacement_fds=()):
+                 retention_mode=None, lease_environment=None, artifact_fds=(), replacement_fds=(),
+                 tmp_size=None, require_idle=False, hosted_pending=False):
         image = "ghcr.io/example/controller@sha256:" + "a" * 64
         revision = "b" * 40
         original = {"metadata": {"resourceVersion": "7"}, "spec": {
@@ -343,6 +344,10 @@ class RolloutSequenceTests(unittest.TestCase):
             "template": {"metadata": {"annotations": {"firecontroller.dev/binary-sha256": "old"}}, "spec": {
                 "containers": [{"name": "controller", "image": "old", "volumeMounts": [{"name": "private", "mountPath": "/data"}]}, {"name": "proxy", "image": "proxy"}],
                 "volumes": [{"name": "private", "hostPath": {"path": "/private"}}]}}}}
+        if tmp_size is not None:
+            spec = original["spec"]["template"]["spec"]
+            spec["containers"][0]["volumeMounts"].append({"name": "scratch", "mountPath": "/tmp"})
+            spec["volumes"].append({"name": "scratch", "emptyDir": {"sizeLimit": "512Mi"}})
         current = copy.deepcopy(original)
         if controller_args is not None:
             original["spec"]["template"]["spec"]["containers"][0]["args"] = controller_args[:]
@@ -356,6 +361,12 @@ class RolloutSequenceTests(unittest.TestCase):
                 http.append((method, path))
                 if path == "instance":
                     return io.BytesIO(json.dumps({"instance_id": "instance-fixture"}).encode())
+                project = "project_" + "a" * 32
+                if path.startswith("projects?"):
+                    return io.BytesIO(json.dumps({"items": [{"id": project}], "has_more": False}).encode())
+                if path.startswith("operations?"):
+                    items = [{"id": "pending", "state": "active", "channel": "hosted"}] if hosted_pending else []
+                    return io.BytesIO(json.dumps({"project_id": project, "items": items, "has_more": False}).encode())
                 if method == "POST": state["draining"] = True
                 if method == "DELETE": state["draining"] = False
                 return io.BytesIO(json.dumps(state).encode())
@@ -381,7 +392,10 @@ class RolloutSequenceTests(unittest.TestCase):
                 self.assertIn(("POST", "deployment-drain"), http)
                 changed = json.loads(kwargs["input"])
                 self.assertEqual(changed["metadata"]["resourceVersion"], "7")
-                self.assertEqual(changed["spec"]["template"]["spec"]["volumes"], original["spec"]["template"]["spec"]["volumes"])
+                expected_volumes = copy.deepcopy(original["spec"]["template"]["spec"]["volumes"])
+                if tmp_size is not None:
+                    expected_volumes[1]["emptyDir"]["sizeLimit"] = tmp_size
+                self.assertEqual(changed["spec"]["template"]["spec"]["volumes"], expected_volumes)
                 self.assertEqual(changed["spec"]["template"]["spec"]["containers"][1], original["spec"]["template"]["spec"]["containers"][1])
                 self.assertEqual(changed["spec"]["template"]["metadata"]["annotations"]["firecontroller.dev/source-commit"], revision)
                 self.assertNotIn("firecontroller.dev/binary-sha256", changed["spec"]["template"]["metadata"]["annotations"])
@@ -406,6 +420,10 @@ class RolloutSequenceTests(unittest.TestCase):
             credential = Path(directory) / "admin.token"
             credential.write_text("fixture-administrator")
             argv = ["kubernetes.py", "--image", image, "--source-revision", revision, "--url", "https://controller.example", "--instance-id", "instance-fixture", "--credential-file", str(credential), "--drain-seconds", "0"] + (["--memory-limit", memory] if memory else [])
+            if tmp_size is not None:
+                argv.extend(["--tmp-size-limit", tmp_size])
+            if require_idle:
+                argv.append("--require-idle")
             if remote_mode is not None:
                 argv.extend(["--remote-mcp-mode", remote_mode])
             if retention_mode is not None:
@@ -418,7 +436,7 @@ class RolloutSequenceTests(unittest.TestCase):
                   contextlib.redirect_stdout(output)):
                 if invalid_args:
                     with self.assertRaises(ValueError): deployment.main()
-                elif preflight_failure or replace_failure or observed_args is not None:
+                elif preflight_failure or replace_failure or observed_args is not None or (require_idle and (forced or hosted_pending)):
                     with self.assertRaises(RuntimeError): deployment.main()
                 else:
                     deployment.main()
@@ -430,6 +448,34 @@ class RolloutSequenceTests(unittest.TestCase):
     def test_same_digest_rollout_preserves_private_bindings_and_reports_deadline(self):
         self.exercise()
         self.exercise(forced=True)
+
+    def test_legacy_cli_detaches_only_the_exact_mount_and_rejects_shared_volume(self):
+        legacy = {"name": "legacy-cli", "mountPath": "/coderabbit", "readOnly": True}
+        data = {"name": "data", "mountPath": "/data"}
+        old_volume = {"name": "legacy-cli", "hostPath": {"path": "/legacy", "type": "File"}}
+        data_volume = {"name": "data", "hostPath": {"path": "/persisted"}}
+        spec = {
+            "containers": [{"name": "controller", "volumeMounts": [legacy, data]}],
+            "volumes": [old_volume, data_volume],
+        }
+        self.assertEqual(deployment.detached_coderabbit_bindings(spec, "controller", "legacy-cli"),
+                         ([data], [data_volume]))
+        self.assertEqual(spec["containers"][0]["volumeMounts"], [legacy, data])
+        spec["initContainers"] = [{"name": "bootstrap", "volumeMounts": [legacy]}]
+        with self.assertRaises(ValueError):
+            deployment.detached_coderabbit_bindings(spec, "controller", "legacy-cli")
+
+    def test_idle_rollout_applies_only_controller_tmp_limit_with_image(self):
+        actions, http = self.exercise(tmp_size="1Gi", require_idle=True)
+        self.assertEqual(sum(action[0] == "replace" for action in actions), 1)
+        self.assertTrue(any(path.startswith("operations?") for _, path in http))
+
+    def test_idle_rollout_aborts_local_timeout_or_pending_hosted_and_reopens(self):
+        for args in ({"forced": True}, {"hosted_pending": True}):
+            with self.subTest(**args):
+                actions, http = self.exercise(require_idle=True, **args)
+                self.assertFalse(any(action[0] == "replace" for action in actions))
+                self.assertIn(("DELETE", "deployment-drain"), http)
 
     def test_memory_limit_is_applied_with_the_image(self):
         self.exercise(memory="1Gi")

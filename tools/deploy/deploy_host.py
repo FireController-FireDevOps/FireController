@@ -917,6 +917,9 @@ def main(argv=None):
     p.add_argument("--settings", type=Path, help="host settings JSON from deploy.py; omitted keys keep the reference setup")
     p.add_argument("--memory-limit", default="1536Mi", help="controller container memory limit, applied with the image")
     p.add_argument("--retention-mode", choices=["dry-run", "enabled"])
+    p.add_argument("--detach-coderabbit-mount", help="remove the named legacy executable-only /coderabbit bind with the managed image")
+    p.add_argument("--tmp-size-limit", help="size of the existing disk-backed Controller /tmp emptyDir; omit to preserve")
+    p.add_argument("--require-idle", action="store_true", help="avoid backup cancellation and refuse forced replacement")
     p.add_argument("--backup-max-bytes", type=int)
     p.add_argument("--remote-mcp-mode", choices=["enable", "disable"], help="explicit MCP opt-in; enable only after staging the exact proxy location; omit to preserve current args")
     p.add_argument("--instance-health-mode", choices=["enable", "disable"], help="set or remove the instance health file flags; stage the host files first; omit to preserve current args")
@@ -930,6 +933,10 @@ def main(argv=None):
     cancel_backups = settings.get("cancel_running_backups", True)
     if not isinstance(cancel_backups, bool):
         p.error("cancel_running_backups must be a boolean")
+    if a.require_idle:
+        if a.recover_crashloop:
+            p.error("idle rollout is incompatible with crash-loop recovery")
+        cancel_backups = False
     if settings:
         apply_settings(settings)
     if not SHA.fullmatch(a.source) or not HEX64.fullmatch(a.fcd_sha256) or not re.fullmatch(r"localhost/[a-z0-9._/-]+@sha256:[0-9a-f]{64}", a.image):
@@ -1007,6 +1014,12 @@ def main(argv=None):
                        "--drain-seconds", str(a.drain_seconds), "--memory-limit", a.memory_limit]
         if a.retention_mode is not None:
             rollout_cmd.extend(["--retention-mode", a.retention_mode])
+        if a.detach_coderabbit_mount is not None:
+            rollout_cmd.extend(["--detach-coderabbit-mount", a.detach_coderabbit_mount])
+        if a.tmp_size_limit is not None:
+            rollout_cmd.extend(["--tmp-size-limit", a.tmp_size_limit])
+        if a.require_idle:
+            rollout_cmd.append("--require-idle")
         if a.backup_max_bytes is not None:
             rollout_cmd.extend(["--backup-max-bytes", str(a.backup_max_bytes)])
         if a.remote_mcp_mode is not None:
