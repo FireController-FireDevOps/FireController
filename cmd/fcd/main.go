@@ -408,7 +408,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) (exitCode
 		diagnosticError(stderr, err)
 		return 3
 	}
-	srv := newHTTPServer(ctx, mux)
+	srv := newHTTPServer(ctx, core.CompressJSON(mux))
 	_ = json.NewEncoder(stdout).Encode(map[string]string{"event": "listening", "address": listener.Addr().String(), "instance_id": store.InstanceID()})
 	done := make(chan error, 1)
 	go func() { done <- srv.Serve(listener) }()

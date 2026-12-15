@@ -29,12 +29,14 @@ import (
 type reviewControlsRPCDrain struct {
 	mu                  sync.Mutex
 	pending             map[string]struct{}
+	cancelled           map[string]int
+	observed            map[string]int
 	changed             chan struct{}
 	requests, responses []byte
 }
 
 func newReviewControlsRPCDrain() *reviewControlsRPCDrain {
-	return &reviewControlsRPCDrain{pending: make(map[string]struct{}), changed: make(chan struct{})}
+	return &reviewControlsRPCDrain{pending: make(map[string]struct{}), cancelled: make(map[string]int), observed: make(map[string]int), changed: make(chan struct{})}
 }
 
 func (d *reviewControlsRPCDrain) observe(p []byte, request bool) {
@@ -55,6 +57,21 @@ func (d *reviewControlsRPCDrain) observe(p []byte, request bool) {
 		var message struct {
 			ID     json.RawMessage `json:"id"`
 			Method string          `json:"method"`
+			Params struct {
+				RequestID json.RawMessage `json:"requestId"`
+			} `json:"params"`
+		}
+		// MCP servers send no response to a request the client cancelled, so the
+		// cancellation itself completes that request.
+		if request && json.Unmarshal(line, &message) == nil && message.Method == "notifications/cancelled" {
+			var id bytes.Buffer
+			if json.Compact(&id, message.Params.RequestID) == nil {
+				delete(d.pending, id.String())
+				d.cancelled[id.String()]++
+				close(d.changed)
+				d.changed = make(chan struct{})
+			}
+			continue
 		}
 		if json.Unmarshal(line, &message) != nil || len(message.ID) == 0 || bytes.Equal(message.ID, []byte("null")) || request != (message.Method != "") {
 			continue
@@ -66,6 +83,7 @@ func (d *reviewControlsRPCDrain) observe(p []byte, request bool) {
 		if request {
 			d.pending[id.String()] = struct{}{}
 		} else {
+			d.observed[id.String()]++
 			delete(d.pending, id.String())
 		}
 		close(d.changed)
@@ -450,28 +468,7 @@ func TestReviewControlsCanceledContextStopsBeforeCredentialAndHTTP(t *testing.T)
 	}
 }
 
-// A canceled SDK call is retired locally before its response is received. Keep
-// one real adapter response in flight to make the fixture shutdown order exact.
-type reviewControlsBlockedResultWriter struct {
-	io.Writer
-	entered chan struct{}
-	release chan struct{}
-}
-
-func (w *reviewControlsBlockedResultWriter) Write(p []byte) (int, error) {
-	var message struct {
-		Result struct {
-			IsError bool `json:"isError"`
-		} `json:"result"`
-	}
-	if err := json.Unmarshal(p, &message); err == nil && message.Result.IsError {
-		close(w.entered)
-		<-w.release
-	}
-	return w.Writer.Write(p)
-}
-
-func TestReviewControlsStdioDrainsCanceledResponseBeforeClosingReader(t *testing.T) {
+func TestReviewControlsStdioCanceledCallReleasesHTTPWithoutResponse(t *testing.T) {
 	binding := localContext()
 	entered, released := make(chan struct{}), make(chan struct{})
 	service := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -495,22 +492,14 @@ func TestReviewControlsStdioDrainsCanceledResponseBeforeClosingReader(t *testing
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	drain := newReviewControlsRPCDrain()
-	blocked := &reviewControlsBlockedResultWriter{Writer: outW, entered: make(chan struct{}), release: make(chan struct{})}
-	defer func() {
-		select {
-		case <-blocked.release:
-		default:
-			close(blocked.release)
-		}
-	}()
 	var stderr bytes.Buffer
 	done := make(chan int, 1)
 	go func() {
-		code := mcpadapter.Run(ctx, []string{"--profile", "chosen", "--profiles-file", path}, nil, inR, &reviewControlsRPCWriter{Writer: blocked, drain: drain}, &stderr)
+		code := mcpadapter.Run(ctx, []string{"--profile", "chosen", "--profiles-file", path}, nil, inR, &reviewControlsRPCWriter{Writer: outW, drain: drain}, &stderr)
 		outW.Close()
 		done <- code
 	}()
-	sdk := mcp.NewClient(&mcp.Implementation{Name: "review-controls-drain-fixture", Version: "1"}, nil)
+	sdk := mcp.NewClient(&mcp.Implementation{Name: "review-controls-cancel-fixture", Version: "1"}, nil)
 	session, err := sdk.Connect(ctx, &mcp.IOTransport{Reader: outR, Writer: &reviewControlsRPCWriter{Writer: inW, drain: drain, request: true}}, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -544,24 +533,14 @@ func TestReviewControlsStdioDrainsCanceledResponseBeforeClosingReader(t *testing
 	case <-ctx.Done():
 		t.Fatal("cancellation retained owned HTTP call")
 	}
-	select {
-	case <-blocked.entered:
-	case <-ctx.Done():
-		t.Fatal("canceled response did not reach fixture writer")
-	}
-	// The canceled call remains outstanding even though CallTool returned.
-	// A blocked server write cannot be treated as a completed wire response.
-	drain.mu.Lock()
-	pending := len(drain.pending)
-	drain.mu.Unlock()
-	if pending != 1 {
-		t.Fatalf("canceled response lost its outstanding ID: %d", pending)
-	}
-	close(blocked.release)
 	drainCtx, stop := context.WithTimeout(ctx, time.Second)
 	defer stop()
 	if err := drain.wait(drainCtx); err != nil {
-		t.Fatal("canceled response did not drain", err)
+		t.Fatal("canceled request stayed outstanding", err)
+	}
+	// The session still serves later calls on the same connection.
+	if _, err := session.ListTools(ctx, nil); err != nil {
+		t.Fatal(err)
 	}
 	if err := inW.Close(); err != nil {
 		t.Fatal(err)
@@ -569,10 +548,23 @@ func TestReviewControlsStdioDrainsCanceledResponseBeforeClosingReader(t *testing
 	select {
 	case code := <-done:
 		if code != 0 || stderr.Len() != 0 {
-			t.Fatalf("stdio session did not drain cleanly: code=%d diagnostic=%q", code, stderr.String())
+			t.Fatalf("stdio session did not exit cleanly: code=%d diagnostic=%q", code, stderr.String())
 		}
 	case <-ctx.Done():
 		t.Fatal("stdio session leaked")
+	}
+	drain.mu.Lock()
+	defer drain.mu.Unlock()
+	if len(drain.cancelled) != 1 {
+		t.Fatalf("expected cancellation for exactly one wire request, got %v", drain.cancelled)
+	}
+	for id, count := range drain.cancelled {
+		if count != 1 {
+			t.Fatalf("request %s had %d wire cancellations, want 1", id, count)
+		}
+		if n := drain.observed[id]; n != 0 {
+			t.Fatalf("canceled call wrote %d responses", n)
+		}
 	}
 }
 
@@ -616,5 +608,21 @@ func TestReviewControlsRPCDrainWaitsForCompleteDeliveredResponses(t *testing.T) 
 	}
 	if err := drain.wait(ctx); err != nil {
 		t.Fatal("complete responses did not drain", err)
+	}
+}
+
+func TestReviewControlsRPCDrainCountsDuplicateCancellationFrames(t *testing.T) {
+	drain := newReviewControlsRPCDrain()
+	drain.observe([]byte("{\"id\":2,\"method\":\"tools/call\"}\n"), true)
+	frame := []byte("{\"method\":\"notifications/cancelled\",\"params\":{\"requestId\":2}}\n")
+	drain.observe(frame, true)
+	drain.observe(frame, true)
+	drain.mu.Lock()
+	defer drain.mu.Unlock()
+	if got := drain.cancelled["2"]; got != 2 {
+		t.Fatalf("observed %d cancellations for request 2, want 2", got)
+	}
+	if len(drain.pending) != 0 {
+		t.Fatal("canceled request stayed outstanding")
 	}
 }

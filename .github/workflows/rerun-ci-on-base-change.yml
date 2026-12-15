@@ -1,0 +1,59 @@
+name: CI base change notice
+
+# A rerun retains the original event merge SHA and cannot test a new base.
+# Keep the reusable path and input for existing callers; only report the need
+# for a fresh event. See tools/ci/README.md#rerun-ci-on-base-change.
+on:
+  workflow_call:
+    inputs:
+      workflow:
+        description: Legacy caller input retained for compatibility; no run is rerun.
+        type: string
+        default: ci.yml
+
+permissions: {}
+
+jobs:
+  rerun:
+    # Match the caller's established same-repository boundary.
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    name: Report the need for fresh PR CI
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    permissions:
+      actions: write
+      contents: read
+      pull-requests: read
+    steps:
+      - name: Report a current base retarget without rerunning CI
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          EVENT_ACTION: ${{ github.event.action }}
+          BASE_CHANGED: ${{ github.event.changes.base != null }}
+          PULL: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
+        run: |
+          set -euo pipefail
+          if [ "$GITHUB_EVENT_NAME" != pull_request ] || [ "$EVENT_ACTION" != edited ] || [ "$BASE_CHANGED" != true ]; then
+            echo "Not a base change; no CI action." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          if ! [[ "$PULL" =~ ^[1-9][0-9]*$ ]]; then
+            echo 'The retarget event did not identify a valid pull request.' >&2
+            exit 1
+          fi
+          pr="$(timeout 20s gh api "repos/$GH_REPO/pulls/$PULL")"
+          head="$(jq -r .head.sha <<<"$pr")"
+          base_ref="$(jq -r .base.ref <<<"$pr")"
+          if [ "$head" != "$HEAD_SHA" ] || [ "$base_ref" != "$BASE_REF" ]; then
+            echo 'The pull request moved again; the newer event owns CI.' >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          if [ "$(jq -r '.mergeable == false' <<<"$pr")" = true ]; then
+            echo 'The pull request conflicts with its new base. Resolve the conflict and synchronize the head to trigger fresh CI.' >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          echo '::warning::No CI was started for the new base. Synchronize the PR head to trigger fresh CI.'
+          echo 'No CI was started for the new base. Rerunning a workflow keeps its original comparison. Synchronize the PR head to trigger fresh CI.' >> "$GITHUB_STEP_SUMMARY"

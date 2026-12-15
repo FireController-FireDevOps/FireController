@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -15,6 +16,14 @@ type HostedActivitySelector struct {
 	Mode            string
 	ProviderActorID int64
 	AppID           int64
+	// Attempt observers select one check on the admitted head. The admission
+	// guard leaves these empty and considers the entire inventory.
+	TriggerAt time.Time
+	// StartedBefore bounds an unbound check when a later request or publication
+	// already has a known time on this head.
+	StartedBefore time.Time
+	CheckID       int64
+	EndedCheckIDs []int64
 }
 
 // HostedActivity describes observed activity only, never review coverage. SourceID
@@ -30,6 +39,8 @@ type HostedActivity struct {
 	UpdatedAt   time.Time
 	StartedAt   time.Time
 	CompletedAt time.Time
+	Conclusion  string
+	CheckStatus string
 }
 
 type githubActivityStatus struct {
@@ -51,6 +62,7 @@ type githubActivityCheck struct {
 	} `json:"app,required"`
 	StartedAt   *string `json:"started_at"`
 	CompletedAt *string `json:"completed_at"`
+	Conclusion  *string `json:"conclusion"`
 }
 
 func activityTime(value string, observed time.Time) (time.Time, bool) {
@@ -146,6 +158,12 @@ func (g *GitHub) ObserveHostedActivity(ctx context.Context, repository, head str
 		if r.App.ID != selector.AppID || r.HeadSHA != head || !strings.EqualFold(r.Name, "CodeRabbit") {
 			continue
 		}
+		if r.Status == "in_progress" && slices.Contains(selector.EndedCheckIDs, r.ID) {
+			continue
+		}
+		if selector.CheckID != 0 && r.ID != selector.CheckID {
+			continue
+		}
 		// A complete inventory still validates identities and contradictions
 		// above; lifecycle detail applies only to this exact selected surface.
 		var start, finish time.Time
@@ -160,6 +178,19 @@ func (g *GitHub) ObserveHostedActivity(ctx context.Context, repository, head str
 				return HostedActivity{State: "unproven", Reason: "activity_not_proven"}, invalidResponse(false, http.StatusOK)
 			}
 		}
+		if !selector.TriggerAt.IsZero() {
+			if selector.CheckID == 0 && (start.IsZero() || start.Before(selector.TriggerAt) || !selector.StartedBefore.IsZero() && !start.Before(selector.StartedBefore)) {
+				continue
+			}
+			if matched {
+				return HostedActivity{State: "unproven", Reason: "activity_ambiguous", ObservedAt: observed}, nil
+			}
+		}
+		// Conclusion is optional lifecycle detail, not part of the inventory
+		// identity. Bound it on this selected surface before copying it.
+		if r.Conclusion != nil && !validIdentifierText(*r.Conclusion, 64) {
+			return HostedActivity{State: "unproven", Reason: "activity_not_proven"}, invalidResponse(false, http.StatusOK)
+		}
 		isActive := false
 		switch r.Status {
 		case "queued", "in_progress", "waiting", "requested", "pending":
@@ -172,7 +203,11 @@ func (g *GitHub) ObserveHostedActivity(ctx context.Context, repository, head str
 			unknown = true
 		}
 		if !matched || isActive && !active {
-			result.SourceID, result.StartedAt, result.CompletedAt = r.ID, start, finish
+			result.SourceID, result.StartedAt, result.CompletedAt, result.CheckStatus = r.ID, start, finish, r.Status
+			result.Conclusion = ""
+			if r.Conclusion != nil {
+				result.Conclusion = *r.Conclusion
+			}
 		}
 		matched, active = true, active || isActive
 	}
@@ -195,7 +230,7 @@ func (g *GitHub) ObserveHostedActivity(ctx context.Context, repository, head str
 
 func sameActivityCheck(a, b githubActivityCheck) bool {
 	optional := func(a, b *string) bool { return a == nil && b == nil || a != nil && b != nil && *a == *b }
-	return a.ID == b.ID && a.Name == b.Name && a.HeadSHA == b.HeadSHA && a.Status == b.Status && a.App == b.App && optional(a.StartedAt, b.StartedAt) && optional(a.CompletedAt, b.CompletedAt)
+	return a.ID == b.ID && a.Name == b.Name && a.HeadSHA == b.HeadSHA && a.Status == b.Status && a.App == b.App && optional(a.StartedAt, b.StartedAt) && optional(a.CompletedAt, b.CompletedAt) && optional(a.Conclusion, b.Conclusion)
 }
 
 func (g *GitHub) hostedActivityChecks(ctx context.Context, path string) ([]githubActivityCheck, error) {

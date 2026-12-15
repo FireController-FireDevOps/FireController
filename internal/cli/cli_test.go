@@ -70,10 +70,10 @@ func response(t *testing.T, code int, stdout, stderr string) map[string]string {
 	if err := json.Unmarshal([]byte(stdout), &result); err != nil {
 		t.Fatal(err)
 	}
-	if len(result) != 5 {
+	if len(result) != 8 {
 		t.Fatalf("unexpected context fields: %v", result)
 	}
-	for _, key := range []string{"profile", "server_url", "instance_id", "project_id", "worker_id"} {
+	for _, key := range []string{"profile", "server_url", "instance_id", "project_id", "worker_id", "client_version", "client_source_revision", "client_source_state"} {
 		if result[key] == "" {
 			t.Fatalf("missing context field %s", key)
 		}
@@ -233,7 +233,7 @@ func TestVersionDoesNotNeedOrReadConfiguration(t *testing.T) {
 		t.Fatalf("code=%d stderr=%s", code, stderr)
 	}
 	var result map[string]string
-	if err := json.Unmarshal([]byte(stdout), &result); err != nil || len(result) != 1 || result["version"] == "" {
+	if err := json.Unmarshal([]byte(stdout), &result); err != nil || len(result) != 3 || result["version"] != cli.Version || result["source_revision"] == "" || result["source_state"] == "" {
 		t.Fatalf("version=%s err=%v", stdout, err)
 	}
 }
@@ -686,7 +686,7 @@ func TestReadOnlyServiceCommandsUseBoundProfileAndPublicAPIs(t *testing.T) {
 	}
 
 	doctor := decodeSuccess("doctor")
-	if doctor["verified"] != true || doctor["profile"] != "alpha" || doctor["project_id"] != alphaProject || doctor["worker_id"] != alphaOverseer || len(doctor) != 6 {
+	if doctor["verified"] != true || doctor["profile"] != "alpha" || doctor["project_id"] != alphaProject || doctor["worker_id"] != alphaOverseer || len(doctor) != 9 || doctor["client_source_revision"] == nil {
 		t.Fatalf("doctor output is not the configured verified identity: %v", doctor)
 	}
 	workers := decodeSuccess("workers", "list", "--limit", "1")

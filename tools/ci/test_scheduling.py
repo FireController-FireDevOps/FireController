@@ -83,7 +83,9 @@ def inventory(text):
             assert re.findall(r'^      - name: (.+)$', timing, re.M) == ['Collate race timings', 'Upload race timings']
             assert timing.count('continue-on-error: true') == 2
             assert timing.count("if: ${{ success() && needs.changes.outputs.race_packages == '' }}") == 2
-        assert not key('ref', r'\s+').search(block), 'Checkout must retain the event revision'
+        refs = re.findall(r'^\s+ref[ \t]*:.*$', block, re.M)
+        assert len(refs) == block.count('uses: actions/checkout@')
+        assert all(r.strip() == 'ref: ${{ github.sha }}' for r in refs), 'Every checkout must use the same immutable event commit on all attempts'
         assert not key('max-parallel', r'\s+').search(block)
         assert not key('concurrency').search(block), f'job {job} must not join a shared lane'
         assert len(key('runs-on', '    ').findall(block)) == 1

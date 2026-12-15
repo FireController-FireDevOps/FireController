@@ -38,7 +38,7 @@ check-steps: $(CHECK_STEPS)
 # actionlint v1.7.12 lacks GitHub concurrency.queue (upstream #657).
 # CI selection validates workflow supersession and the absence of shared job lanes; every other lint error remains fatal.
 workflow-check:
-	$(ACTIONLINT) -ignore '^unexpected key "queue" for "concurrency" section[.] expected one of "cancel-in-progress", "group"$$' -shellcheck="" -pyflakes="" .github/workflows/ci.yml
+	$(ACTIONLINT) -ignore '^unexpected key "queue" for "concurrency" section[.] expected one of "cancel-in-progress", "group"$$' -shellcheck="" -pyflakes="" .github/workflows/*.yml
 
 ci-selection-check:
 	python3 -m unittest discover -s tools/ci -p 'test_*.py'

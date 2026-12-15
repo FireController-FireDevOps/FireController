@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/benhook1013/FireController/internal/buildinfo"
 	"github.com/benhook1013/FireController/internal/client"
 	"github.com/benhook1013/FireController/internal/profile"
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
@@ -219,7 +220,10 @@ func connectorToolServer(stdioBinding profile.Binding, remote *remoteMCP, multiP
 				return resultFailure(err), nil
 			}
 			if tool.name == "context" {
-				return result(binding.Context, false), nil
+				return result(struct {
+					profile.Context
+					buildinfo.Connection
+				}{binding.Context, buildinfo.ConnectionInfo(Version)}, false), nil
 			}
 			timeout := 5 * time.Second
 			if tool.name == "wait_for_ci" {
@@ -308,7 +312,8 @@ func connectorToolServer(stdioBinding profile.Binding, remote *remoteMCP, multiP
 					value = struct {
 						profile.Context
 						Verified bool `json:"verified"`
-					}{service.Identity(), true}
+						buildinfo.Connection
+					}{service.Identity(), true, buildinfo.ConnectionInfo(Version)}
 				}
 			case "review_execution_read":
 				value, err = service.ReviewExecution(ctx)

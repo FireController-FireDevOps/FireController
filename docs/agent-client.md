@@ -23,6 +23,8 @@ Profile selection comes from an explicit `--profile`, or a per-process `FC_PROFI
 
 Profile files are parsed configuration, never shell code. Credential references resolve through a protected local file or supported credential store. Profiles and credentials stay outside tracked workspace files. Separate shell calls are not assumed to share exported variables; launchers or a configured process environment provide repeatable context.
 
+`context` and `doctor` identify the executable actually running through `client_source_revision` and `client_source_state`. When the absolute invocation path selects a readable, recognizable FireController binary, they also report `client_launch_target_source_revision` and `client_launch_target_source_state`. These identify the configured local launch target, not a global latest release or the server version. Unavailable local metadata is omitted and cannot fail a service operation or change access.
+
 ## MCP and native tools
 
 Provide MCP as a supported AI interface alongside the CLI and browser. Use the [official Go SDK](https://github.com/modelcontextprotocol/go-sdk) for protocol handling, tool schemas and transports; select a pinned release and supported protocol versions through host compatibility proof. The initial local stdio adapter is packaged with FireController, loads private profiles, and calls the service API through a typed client. It does not shell out to CLI commands or duplicate authorization, provider logic or storage. Remote Streamable HTTP MCP can be added at the service boundary without changing application behavior; its authentication and host compatibility require separate proof.
