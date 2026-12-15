@@ -166,9 +166,9 @@ func TestBranchPushUsesCurrentWatchAndRetainsIndependentClearance(t *testing.T) 
 					t.Fatalf("detector=%v push=%v", checkErr, pushErr)
 				}
 			} else if err := monitor.push(ctx, now); initialWatchError || laterWatchError {
-				var watchErr branchOpeningWatchReadError
-				if !errors.As(err, &watchErr) {
-					t.Fatalf("expected watch read error, got %v", err)
+				var watchErr *core.Error
+				if !errors.As(err, &watchErr) || watchErr.Code != "storage_unavailable" {
+					t.Fatalf("expected classified watch read error, got %v", err)
 				}
 			} else if normalReceiptError || openingReceiptError {
 				if err == nil {

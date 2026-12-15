@@ -552,7 +552,7 @@ func readJobLogPage(ctx context.Context, location *url.URL, offset int64) (Actio
 		body, start, skipFirst = reader, offset, previous != '\n'
 	}
 	out, end, err := scanJobLog(body, start, offset, skipFirst, unframed || ranged && rangeEnd < total, true)
-	markUnresumableJobLogCap(&out, !ranged, unframed || err != nil || end < total, end)
+	markUnresumableJobLogCap(&out, !ranged, unframed || err != nil || end < total, end, jobLogStreamLimit)
 	if err != nil && len(out.Page) == 0 {
 		return ActionsJobLog{}, providerTransportError(ctx, err, false)
 	}
@@ -589,15 +589,15 @@ func readJobLogPage(ctx context.Context, location *url.URL, offset int64) (Actio
 
 // A response that ignored Range cannot advance past the absolute prefix cap.
 // Verified EOF at that exact boundary is nevertheless a complete result.
-func markUnresumableJobLogCap(out *ActionsJobLog, unranged, incomplete bool, end int64) {
-	if !unranged || end < jobLogStreamLimit || !(incomplete || out.Truncated) {
+func markUnresumableJobLogCap(out *ActionsJobLog, unranged, incomplete bool, end, streamLimit int64) {
+	if !unranged || end < streamLimit || !(incomplete || out.Truncated) {
 		return
 	}
 	out.Truncated = true
-	if out.NextOffset >= jobLogStreamLimit {
+	if out.NextOffset >= streamLimit {
 		out.NextOffset = -1
 	}
-	if out.ResumeOffset >= jobLogStreamLimit {
+	if out.ResumeOffset >= streamLimit {
 		out.ResumeOffset = -1
 	}
 }
@@ -681,7 +681,7 @@ func readJobLogExcerpt(ctx context.Context, location *url.URL) (ActionsJobLog, e
 	out := tail
 	out.TotalBytes, out.ResumeOffset = total, -1
 	if start == 0 {
-		markUnresumableJobLogCap(&out, response.StatusCode == http.StatusOK, uncertainEOF || err != nil || tailEnd < total, tailEnd)
+		markUnresumableJobLogCap(&out, response.StatusCode == http.StatusOK, uncertainEOF || err != nil || tailEnd < total, tailEnd, jobLogStreamLimit)
 		if (out.Truncated || uncertainEOF) && out.TotalLines == 0 {
 			if uncertainEOF && err == nil && !out.Truncated {
 				return ActionsJobLog{}, invalidResponse(false, response.StatusCode)
@@ -830,7 +830,7 @@ func readJobLogExcerptFromWithLimit(ctx context.Context, location *url.URL, from
 		body, start, skipFirst = reader, from, previous != '\n'
 	}
 	out, end, err := scanJobLogWithLimit(body, start, -1, skipFirst, unframed || response.StatusCode == http.StatusPartialContent && rangeEnd < total, false, scanLimit)
-	markUnresumableJobLogCap(&out, response.StatusCode == http.StatusOK, unframed || err != nil || end < total, end)
+	markUnresumableJobLogCap(&out, response.StatusCode == http.StatusOK, unframed || err != nil || end < total, end, streamLimit)
 	if err != nil && out.ScannedBytes == 0 {
 		return ActionsJobLog{}, providerTransportError(ctx, err, false)
 	}
@@ -846,7 +846,7 @@ func readJobLogExcerptFromWithLimit(ctx context.Context, location *url.URL, from
 			}
 			return ActionsJobLog{}, providerError("provider_response_too_large", "A complete log line did not fit in the bounded excerpt read.", response.StatusCode, 0, false)
 		}
-		if response.StatusCode != http.StatusOK || !out.Truncated && end < jobLogStreamLimit {
+		if response.StatusCode != http.StatusOK || !out.Truncated && end < streamLimit {
 			out.ResumeOffset = end
 		}
 	}
