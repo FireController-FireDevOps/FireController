@@ -333,7 +333,13 @@ def predecessors_needing_full(event, current, pulls, repo, contains_upstream):
     head_rows = defaultdict(list)
     for pull in after:
         if pull_state(pull) == "open":
-            head_rows[pull_head_node(pull)].append(pull)
+            try:
+                head = pull_head_node(pull)
+            except InvalidInput:
+                # An unusable head has no index key. Keep the row in the graph
+                # so decide() still validates it if its base is reachable.
+                continue
+            head_rows[head].append(pull)
 
     if transition == "edited":
         change = event.get("changes", {}).get("base")

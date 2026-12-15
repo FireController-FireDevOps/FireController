@@ -263,9 +263,11 @@ class StackRacePolicyTests(unittest.TestCase):
             with self.assertRaises(policy.InvalidInput):
                 policy.verify_dispatch(REPOSITORY["full_name"], event, sha("b"), "refs/heads/stack/tip")
 
-    def test_close_dispatch_pins_predecessor_branch_and_all_three_revisions(self):
+    def test_close_dispatch_pins_predecessor_despite_an_unrelated_retired_fork(self):
         predecessor = pull(12, "stack/parent", "stack/upstream", head_sha=sha("b"))
         tip = pull(13, "stack/upstream", "stack/tip", base_sha=sha("b"), head_sha=sha("c"))
+        retired_fork = pull(90, "main", "retired-fork-work", head_repo=FORK)
+        retired_fork["head"]["repo"] = None  # Github retains the open PR after fork removal.
         current = dict(tip, state="closed")
         event = dict(event_for(current), action="closed")
         api = {
@@ -276,7 +278,7 @@ class StackRacePolicyTests(unittest.TestCase):
         with (patch.object(policy, "github_get", side_effect=lambda _repo, path: api[path]),
               patch.object(policy.subprocess, "run") as run,
               contextlib.redirect_stdout(io.StringIO())):
-            policy.refresh_tip(REPOSITORY["full_name"], event, [predecessor])
+            policy.refresh_tip(REPOSITORY["full_name"], event, [predecessor, retired_fork])
         run.assert_called_once()
         command = run.call_args.args[0]
         self.assertIn("repos/FireController/FireController/actions/workflows/ci.yml/dispatches", command)
