@@ -157,15 +157,16 @@ func (m *Monitor) check(ctx context.Context) (checkErr, inboxErr, pushErr error)
 	} else if m.branchReconcileMu.TryLock() {
 		defer m.branchReconcileMu.Unlock()
 		var branchCommitted bool
-		branchCommitted, checkErr = m.reconcileBranchDetector(ctx, now)
+		branchNow := m.config.Now().UTC()
+		branchCommitted, checkErr = m.reconcileBranchDetector(ctx, branchNow)
 		if branchCommitted {
 			var contactErr error
 			checkErr, contactErr = splitBranchContactDelivery(checkErr)
-			inboxErr = errors.Join(inboxErr, contactErr, m.deliverInboxFor(ctx, now, false, branchDelivery))
-			pushErr = errors.Join(pushErr, m.pushFor(ctx, now, branchDelivery, false))
+			inboxErr = errors.Join(inboxErr, contactErr, m.deliverInboxFor(ctx, branchNow, false, branchDelivery))
+			pushErr = errors.Join(pushErr, m.pushFor(ctx, branchNow, branchDelivery, false))
 		} else {
 			// A committed clearance does not depend on a new branch observation.
-			pushErr = errors.Join(pushErr, m.pushFor(ctx, now, branchDelivery, true))
+			pushErr = errors.Join(pushErr, m.pushFor(ctx, branchNow, branchDelivery, true))
 		}
 	}
 	return checkErr, inboxErr, pushErr
@@ -815,7 +816,7 @@ func (m *Monitor) pushForExcept(ctx context.Context, now time.Time, filter healt
 		}
 		const normalOrder = `kind IN ('wake_failed','wake_stuck','controller_fault'),last_push_at,id`
 		order := normalOrder
-		if !clearOnly && filter != nonBranchDelivery && normalAfter.id != "" {
+		if !clearOnly && normalAfter.id != "" {
 			order = "(" + normalOrder + ")<=(?,?,?)," + normalOrder
 			args = append(args, normalAfter.lowerPriority, normalAfter.lastPushAt, normalAfter.id)
 		}
@@ -966,7 +967,7 @@ func (m *Monitor) pushForExcept(ctx context.Context, now time.Time, filter healt
 			cursor.resolvedAt, cursor.id = issue.ResolvedAt, issue.ID
 			m.mu.Unlock()
 		}
-		if !clearOnly && filter != nonBranchDelivery && len(pending) == pushPageSize && issue.ID != reservedClearanceID && ctx.Err() == nil {
+		if !clearOnly && len(pending) == pushPageSize && issue.ID != reservedClearanceID && ctx.Err() == nil {
 			m.mu.Lock()
 			cursor := &m.normalPushAfter[filter]
 			cursor.lowerPriority = queued.Kind == "wake_failed" || queued.Kind == "wake_stuck" || queued.Kind == "controller_fault"

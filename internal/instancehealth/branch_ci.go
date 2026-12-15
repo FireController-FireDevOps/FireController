@@ -144,19 +144,24 @@ func confirmGreenBranchStatuses(ctx context.Context, reader BranchCIReader, repo
 	if err != nil || current.HeadSHA != head || !strings.EqualFold(current.Repository, repository) {
 		return false
 	}
-	selected := map[int64]bool{}
+	selected := map[int64]reviewprovider.ActionsHeadRun{}
 	for _, run := range selectedBranchAttempts(workflows) {
-		selected[run.CheckSuiteID] = true
+		selected[run.CheckSuiteID] = run
 	}
 	type checkKey struct{ suite, id int64 }
-	previousPending := map[checkKey]bool{}
+	previous := map[checkKey]reviewprovider.CICheckRun{}
 	for _, check := range indexed {
-		if check.Status != "completed" {
-			previousPending[checkKey{check.SuiteID, check.ID}] = true
-		}
+		previous[checkKey{check.SuiteID, check.ID}] = check
 	}
 	for _, check := range current.Checks {
-		if selected[check.SuiteID] && check.Status != "completed" && !previousPending[checkKey{check.SuiteID, check.ID}] {
+		run, known := selected[check.SuiteID]
+		if !known {
+			continue
+		}
+		before, seen := previous[checkKey{check.SuiteID, check.ID}]
+		if check.Status != "completed" && (!seen || before.Status == "completed") ||
+			run.RunAttempt <= 1 && (check.Conclusion == "stale" || branchFailure(check.Conclusion)) &&
+				(!seen || before.Status != check.Status || before.Conclusion != check.Conclusion) {
 			return false
 		}
 	}
@@ -215,6 +220,18 @@ func discardSupersededRedChecks(inv reviewprovider.CIResultInventory, workflows 
 	for _, check := range initial {
 		original[indexedCheck{check.SuiteID, check.ID}] = check
 	}
+	exact := map[indexedCheck]reviewprovider.CICheckRun{}
+	rerunSuites := map[int64]bool{}
+	for _, run := range selectedBranchAttempts(workflows) {
+		if run.RunAttempt > 1 && run.Status == "completed" {
+			rerunSuites[run.CheckSuiteID] = true
+		}
+	}
+	for _, check := range inv.Checks {
+		if rerunSuites[check.SuiteID] {
+			exact[indexedCheck{check.SuiteID, check.ID}] = check
+		}
+	}
 	invalidWorkflows := map[branchAttemptKey]bool{}
 	key := func(suite int64, run reviewprovider.ActionsHeadRun) branchAttemptKey {
 		if run.WorkflowID > 0 {
@@ -227,7 +244,14 @@ func discardSupersededRedChecks(inv reviewprovider.CIResultInventory, workflows 
 		if !known {
 			continue
 		}
-		before, seen := original[indexedCheck{check.SuiteID, check.ID}]
+		identity := indexedCheck{check.SuiteID, check.ID}
+		if qualified, ok := exact[identity]; ok {
+			if qualified.Status != check.Status || qualified.Conclusion != check.Conclusion {
+				invalidWorkflows[key(check.SuiteID, run)] = true
+			}
+			continue
+		}
+		before, seen := original[identity]
 		if !seen || before.Status != check.Status || before.Conclusion != check.Conclusion {
 			invalidWorkflows[key(check.SuiteID, run)] = true
 		}

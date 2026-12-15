@@ -356,7 +356,8 @@ func TestNormalBranchPushRotatesOpeningsAndClearances(t *testing.T) {
 }
 
 func TestConcurrentBranchPushDoesNotSendAnInFlightClearanceTwice(t *testing.T) {
-	ctx := t.Context()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
 	store, err := core.Open(ctx, filepath.Join(t.TempDir(), "private"))
 	if err != nil {
 		t.Fatal(err)
@@ -400,6 +401,8 @@ func TestConcurrentBranchPushDoesNotSendAnInFlightClearanceTwice(t *testing.T) {
 		started <- struct{}{}
 	case err := <-done:
 		t.Fatalf("first pass ended before its send: %v", err)
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
 	}
 	if err := m.pushFor(ctx, now, branchDelivery, true); err != nil {
 		t.Fatalf("overlapping pass did not yield to the active clearance: %v", err)
@@ -410,8 +413,13 @@ func TestConcurrentBranchPushDoesNotSendAnInFlightClearanceTwice(t *testing.T) {
 	case <-ctx.Done():
 		t.Fatal(ctx.Err())
 	}
-	if err := <-done; err != nil {
-		t.Fatal(err)
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
 	}
 	if err := m.pushFor(ctx, now, branchDelivery, true); err != nil {
 		t.Fatalf("committed clearance was attempted again: %v", err)
