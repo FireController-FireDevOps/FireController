@@ -7,6 +7,7 @@ import (
 	"log"
 	"maps"
 	"os/exec"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -72,15 +73,47 @@ func validTarget(target string) bool {
 	return true
 }
 
+func sameWakeBinding(a, b client.HostWakeAttentionItem) bool {
+	return a.HostWakeClaim == b.HostWakeClaim
+}
+
 func acceptPage(path string, state *wakeState, page client.HostWakeAttentionPage) error {
-	next := wakeState{Cursor: page.NextCursor, Pending: maps.Clone(state.Pending)}
+	next := wakeState{Cursor: page.NextCursor, Pending: maps.Clone(state.Pending), Alternatives: maps.Clone(state.Alternatives)}
+	if next.Alternatives == nil {
+		next.Alternatives = make(map[string][]client.HostWakeAttentionItem)
+	}
 	for _, item := range page.Items {
-		if old := next.Pending[item.WorkerID]; old.Sequence < item.Sequence {
-			next.Pending[item.WorkerID] = item
+		worker := item.WorkerID
+		old, exists := next.Pending[worker]
+		if !exists || item.Sequence > old.Sequence && !sameWakeBinding(old, item) {
+			next.Pending[worker] = item
+			delete(next.Alternatives, worker)
+			continue
+		}
+		if !sameWakeBinding(old, item) || old.Sequence == item.Sequence {
+			continue
+		}
+		if item.Sequence > old.Sequence {
+			next.Pending[worker], item = item, old
+		}
+		older := next.Alternatives[worker]
+		if !slices.ContainsFunc(older, func(v client.HostWakeAttentionItem) bool { return v.Sequence == item.Sequence }) {
+			older = append(slices.Clone(older), item)
+			slices.SortFunc(older, func(a, b client.HostWakeAttentionItem) int {
+				switch {
+				case a.Sequence > b.Sequence:
+					return -1
+				case a.Sequence < b.Sequence:
+					return 1
+				default:
+					return 0
+				}
+			})
+			next.Alternatives[worker] = older
 		}
 	}
-	if len(next.Pending) > maxPending {
-		return errors.New("local wake journal limit reached")
+	if !validWakeCandidates(next) {
+		return errors.New("local wake journal limit or candidate binding invalid")
 	}
 	if err := writeState(path, next); err != nil {
 		return err
@@ -113,68 +146,83 @@ func classifyWakeFollowRead(err error) error {
 }
 
 func drain(ctx context.Context, fc wakeService, host, path string, state *wakeState, queue func(context.Context, string) error) error {
-	for worker, item := range state.Pending {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		if item.WorkerID != worker || !validTarget(item.Target) || item.ClaimGeneration < 1 || item.Sequence <= item.ClaimGeneration {
-			return errors.New("invalid persisted wake item")
-		}
-		check, cancel := context.WithTimeout(ctx, 10*time.Second)
-		current, err := fc.RevalidateHostWake(check, host, worker, item.ClaimGeneration, item.Sequence)
-		cancel()
-		if ctxErr := ctx.Err(); ctxErr != nil {
-			return ctxErr
-		}
-		if err != nil {
-			var failure *client.Error
-			if !errors.As(err, &failure) || failure.Code != "wake_claim_unavailable" {
-				return classifyWakeFollowRead(err)
+	for worker := range state.Pending {
+		for {
+			item, pending := state.Pending[worker]
+			if !pending {
+				break
 			}
-		}
-		if err == nil && (current.WorkerID != worker || current.ClaimGeneration != item.ClaimGeneration || current.Kind != "codex" || current.Target != item.Target || !validTarget(current.Target)) {
-			return errors.New("host response does not match the exact claim")
-		}
-		if ctxErr := ctx.Err(); ctxErr != nil {
-			return ctxErr
-		}
-		prior := *state
-		next := wakeState{Cursor: state.Cursor, Pending: maps.Clone(state.Pending)}
-		delete(next.Pending, worker)
-		// The Codex queue does not expose an idempotency receipt. Persist
-		// consumption before enqueue to avoid duplicate turns after a crash
-		// at the queue boundary. The original inbox/job is never acknowledged.
-		if errState := writeState(path, next); errState != nil {
-			return errState
-		}
-		*state = next
-		if err != nil {
-			continue
-		}
-		deliver, cancel := context.WithTimeout(ctx, 10*time.Second)
-		if notStarted := deliver.Err(); notStarted != nil {
-			err = fmt.Errorf("%w: %w", errWakeQueueNotStarted, notStarted)
-		} else {
-			err = queue(deliver, current.Target)
-		}
-		cancel()
-		if errors.Is(err, errWakeQueueNotStarted) {
-			// Persist even after cancellation: this is the original item and
-			// cursor, not a retry of an unknown delivery.
-			if restoreErr := writeState(path, prior); restoreErr != nil {
-				return restoreErr
+			if err := ctx.Err(); err != nil {
+				return err
 			}
-			*state = prior
+			if item.WorkerID != worker || !validTarget(item.Target) || item.ClaimGeneration < 1 || item.Sequence <= item.ClaimGeneration {
+				return errors.New("invalid persisted wake item")
+			}
+			check, cancel := context.WithTimeout(ctx, 10*time.Second)
+			current, err := fc.RevalidateHostWake(check, host, worker, item.ClaimGeneration, item.Sequence)
+			cancel()
 			if ctxErr := ctx.Err(); ctxErr != nil {
 				return ctxErr
 			}
-			if temporaryWakeQueueStartFailure(err) {
-				return &retryableWakeFollowFailure{err}
+			if err != nil {
+				var failure *client.Error
+				if !errors.As(err, &failure) || failure.Code != "wake_claim_unavailable" {
+					return classifyWakeFollowRead(err)
+				}
 			}
-			return err
-		}
-		if err != nil {
-			log.Printf("Codex wake delivery: %v", err)
+			if err == nil && (current.WorkerID != worker || current.ClaimGeneration != item.ClaimGeneration || current.Kind != "codex" || current.Target != item.Target || !validTarget(current.Target)) {
+				return errors.New("host response does not match the exact claim")
+			}
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				return ctxErr
+			}
+			prior := *state
+			next := wakeState{Cursor: state.Cursor, Pending: maps.Clone(state.Pending), Alternatives: maps.Clone(state.Alternatives)}
+			older := next.Alternatives[worker]
+			delete(next.Pending, worker)
+			delete(next.Alternatives, worker)
+			if err != nil && len(older) != 0 {
+				next.Pending[worker] = older[0]
+				if len(older) > 1 {
+					next.Alternatives[worker] = older[1:]
+				}
+			}
+			// The Codex queue does not expose an idempotency receipt. Persist
+			// consumption before enqueue to avoid duplicate turns after a crash
+			// at the queue boundary. The original inbox/job is never acknowledged.
+			if errState := writeState(path, next); errState != nil {
+				return errState
+			}
+			*state = next
+			if err != nil {
+				continue
+			}
+			deliver, cancel := context.WithTimeout(ctx, 10*time.Second)
+			if notStarted := deliver.Err(); notStarted != nil {
+				err = fmt.Errorf("%w: %w", errWakeQueueNotStarted, notStarted)
+			} else {
+				err = queue(deliver, current.Target)
+			}
+			cancel()
+			if errors.Is(err, errWakeQueueNotStarted) {
+				// Persist even after cancellation: this is the original item and
+				// cursor, not a retry of an unknown delivery.
+				if restoreErr := writeState(path, prior); restoreErr != nil {
+					return restoreErr
+				}
+				*state = prior
+				if ctxErr := ctx.Err(); ctxErr != nil {
+					return ctxErr
+				}
+				if temporaryWakeQueueStartFailure(err) {
+					return &retryableWakeFollowFailure{err}
+				}
+				return err
+			}
+			if err != nil {
+				log.Printf("Codex wake delivery: %v", err)
+			}
+			break
 		}
 	}
 	return nil

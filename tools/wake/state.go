@@ -21,8 +21,45 @@ type wakeJournalDirectory interface {
 }
 
 type wakeState struct {
-	Cursor  string                                  `json:"cursor"`
-	Pending map[string]client.HostWakeAttentionItem `json:"pending"`
+	Cursor       string                                    `json:"cursor"`
+	Pending      map[string]client.HostWakeAttentionItem   `json:"pending"`
+	Alternatives map[string][]client.HostWakeAttentionItem `json:"-"`
+}
+
+// Version 2 writes the legacy pending field explicitly as null. Older
+// readers initialize their map before decoding, so omission alone is
+// accepted and could advance a cursor while dropping queued work.
+type wakeStateV2 struct {
+	Version       int                                       `json:"version"`
+	LegacyPending map[string]client.HostWakeAttentionItem   `json:"pending"`
+	Cursor        string                                    `json:"cursor"`
+	Candidates    map[string]client.HostWakeAttentionItem   `json:"candidates"`
+	Alternatives  map[string][]client.HostWakeAttentionItem `json:"alternatives,omitempty"`
+}
+
+func validWakeCandidates(s wakeState) bool {
+	if s.Pending == nil || len(s.Cursor) > 4096 {
+		return false
+	}
+	count := len(s.Pending)
+	for worker, items := range s.Alternatives {
+		count += len(items)
+		if count > maxPending {
+			return false
+		}
+		first, ok := s.Pending[worker]
+		if !ok {
+			return false
+		}
+		previous := first.Sequence
+		for _, v := range items {
+			if !sameWakeBinding(first, v) || v.Sequence <= v.ClaimGeneration || v.Sequence >= previous {
+				return false
+			}
+			previous = v.Sequence
+		}
+	}
+	return count <= maxPending
 }
 
 func readState(path string) (wakeState, error) {
@@ -39,8 +76,24 @@ func readState(path string) (wakeState, error) {
 	if err != nil {
 		return s, err
 	}
-	if len(body) > 1<<20 || json.Unmarshal(body, &s) != nil || s.Pending == nil || len(s.Pending) > maxPending || len(s.Cursor) > 4096 {
-		return s, errors.New("invalid wake journal; preserve it and check the configured state path")
+	var wire wakeStateV2
+	invalid := errors.New("invalid wake journal; preserve it and check the configured state path")
+	if len(body) > 1<<20 || json.Unmarshal(body, &wire) != nil {
+		return s, invalid
+	}
+	switch wire.Version {
+	case 0:
+		s.Pending = nil
+		if json.Unmarshal(body, &s) != nil {
+			return s, invalid
+		}
+	case 2:
+		s = wakeState{Cursor: wire.Cursor, Pending: wire.Candidates, Alternatives: wire.Alternatives}
+	default:
+		return s, invalid
+	}
+	if !validWakeCandidates(s) {
+		return s, invalid
 	}
 	return s, nil
 }
@@ -67,7 +120,16 @@ func writeStateWithDirectory(path string, s wakeState, openDirectory func(string
 		return err
 	}
 	defer os.Remove(tmp.Name())
-	if err = json.NewEncoder(tmp).Encode(s); err != nil {
+	var wire any = s
+	if len(s.Alternatives) != 0 {
+		wire = wakeStateV2{Version: 2, Cursor: s.Cursor, Candidates: s.Pending, Alternatives: s.Alternatives}
+	}
+	body, err := json.Marshal(wire)
+	if err != nil || len(body)+1 > 1<<20 {
+		_ = tmp.Close()
+		return errors.New("wake journal exceeds its local encoding bound")
+	}
+	if _, err = tmp.Write(append(body, '\n')); err != nil {
 		_ = tmp.Close()
 		return err
 	}
