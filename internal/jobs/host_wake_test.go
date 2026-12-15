@@ -35,11 +35,12 @@ func approveTestWake(t *testing.T, a *testAPI, base, worker, token, key string, 
 	r := a.callWorker("GET", base+"/workers/"+worker+"/wake-location", token, worker, "", nil)
 	progressOK(t, r, 200)
 	var location struct {
-		Revision int64 `json:"revision"`
+		Revision        int64 `json:"revision"`
+		ClaimGeneration int64 `json:"claim_generation"`
 	}
 	decodeResponse(t, r, &location)
 	progressOK(t, a.call("PUT", base+"/wake/approvals/"+worker, a.admin, key, map[string]any{
-		"expected_revision": location.Revision, "host": host, "target": target,
+		"expected_revision": location.Revision, "expected_claim_generation": location.ClaimGeneration, "host": host, "target": target,
 	}), 200)
 }
 
@@ -303,5 +304,51 @@ func TestHostWakeSnapshotUsesSharedDefaultPageSize(t *testing.T) {
 	last := read("&cursor=" + url.QueryEscape(page.NextCursor))
 	if len(last.Items) != 1 || last.HasMore || last.Items[0].Sequence != explicit.Items[20].Sequence {
 		t.Fatal("expected the remaining ordinary event at the next cursor")
+	}
+}
+
+func TestWakeApprovalCurrentGenerationAndOrdinaryNoOps(t *testing.T) {
+	a, project, _, worker, _, _, _ := primaryFixture(t)
+	token := grantWakeConnector(t, a, project, worker, "wake-sequence-fixture")
+	base := "/api/v1/projects/" + project
+	path := base + "/workers/" + worker + "/wake-location"
+	body := map[string]string{"kind": "codex", "host": "test-host", "target": "test-thread"}
+	claim := func(key string) {
+		progressOK(t, a.callWorker("PUT", path, token, worker, key, body), 200)
+	}
+	read := func() (v client.WakeLocation) {
+		r := a.callWorker("GET", path, token, worker, "", nil)
+		progressOK(t, r, 200)
+		decodeResponse(t, r, &v)
+		return
+	}
+	approve := func(location client.WakeLocation, key string) string {
+		r := a.call("PUT", base+"/wake/approvals/"+worker, a.admin, key, map[string]any{
+			"expected_revision": location.Revision, "expected_claim_generation": location.ClaimGeneration,
+			"host": location.Host, "target": location.Target,
+		})
+		progressOK(t, r, 200)
+		var v client.WakeLocationReceipt
+		decodeResponse(t, r, &v)
+		return v.Outcome
+	}
+	claim("claim-one")
+	first := read()
+	claim("claim-no-op")
+	if again := read(); first.ClaimGeneration <= 0 || again.ClaimGeneration != first.ClaimGeneration {
+		t.Fatal("identical enrollment did not retain its claim generation")
+	}
+	if approve(first, "approve-one") != "updated" || approve(first, "approve-one") != "updated" {
+		t.Fatal("ordinary approval or exact receipt replay failed")
+	}
+	approved := read()
+	if !approved.HostWake || approved.ClaimGeneration <= first.ClaimGeneration || approve(approved, "approve-no-op") != "unchanged" {
+		t.Fatal("ordinary observed approval/no-op did not retain the current fence")
+	}
+	progressOK(t, a.callWorker("DELETE", path, token, worker, "clear-one", struct{}{}), 200)
+	claim("claim-two")
+	replacement := read()
+	if replacement.HostWake || replacement.ClaimGeneration <= approved.ClaimGeneration || approve(replacement, "approve-two") != "updated" {
+		t.Fatal("fresh enrollment did not advance generation or approve normally")
 	}
 }
