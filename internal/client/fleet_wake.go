@@ -1,0 +1,213 @@
+package client
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
+	"time"
+	"unicode"
+	"unicode/utf8"
+
+	"github.com/FireController-FireDevOps/FireController/internal/strictjson"
+)
+
+// FleetWakeReportOptions selects one bounded retained-source report. Zero
+// values use the service defaults: 24 hours and 50 rows.
+type FleetWakeReportOptions struct {
+	Hours    int    `json:"hours,omitempty"`
+	Limit    int    `json:"limit,omitempty"`
+	WorkerID string `json:"worker_id,omitempty"`
+}
+
+type FleetWakeReportItem struct {
+	WorkerID         string   `json:"worker_id"`
+	WorkerName       string   `json:"worker_name"`
+	Cause            string   `json:"cause"`
+	Source           string   `json:"source"`
+	SourceWorkerID   string   `json:"source_worker_id"`
+	RelatedKind      string   `json:"related_kind"`
+	RelatedID        string   `json:"related_id"`
+	SampleResourceID string   `json:"sample_resource_id"`
+	Count            int64    `json:"count"`
+	FirstAt          string   `json:"first_at"`
+	LastAt           string   `json:"last_at"`
+	Configured       bool     `json:"configured"`
+	Kind             string   `json:"kind"`
+	Host             string   `json:"host"`
+	Target           string   `json:"target"`
+	Paused           bool     `json:"paused"`
+	Retired          bool     `json:"retired"`
+	Flags            []string `json:"flags"`
+	AttemptedCount   *int64   `json:"attempted_count"`
+	DeliveredCount   *int64   `json:"delivered_count"`
+	NextFireAt       *string  `json:"next_fire_at"`
+}
+
+type FleetWakeReport struct {
+	ProjectID     string                `json:"project_id"`
+	Since         string                `json:"since"`
+	Until         string                `json:"until"`
+	Items         []FleetWakeReportItem `json:"items"`
+	Omitted       int                   `json:"omitted"`
+	EventsScanned int                   `json:"events_scanned"`
+	ScanLimited   bool                  `json:"scan_limited"`
+	Coverage      []string              `json:"coverage"`
+}
+
+// ValidateFleetWakeReportOptions validates without reading a profile or service.
+func ValidateFleetWakeReportOptions(o FleetWakeReportOptions) error {
+	if o.Hours < 0 || o.Hours > 168 || o.Limit < 0 || o.Limit > 100 || o.WorkerID != "" && !validID(o.WorkerID) {
+		return validation()
+	}
+	return nil
+}
+
+// FleetWakeReport reads retained project evidence once. Attention event counts
+// do not establish that a host or connector attempted or delivered a wake.
+func (c *Client) FleetWakeReport(ctx context.Context, options FleetWakeReportOptions) (FleetWakeReport, error) {
+	if ValidateFleetWakeReportOptions(options) != nil {
+		return FleetWakeReport{}, validation()
+	}
+	query := url.Values{}
+	if options.Hours != 0 {
+		query.Set("hours", strconv.Itoa(options.Hours))
+	}
+	if options.Limit != 0 {
+		query.Set("limit", strconv.Itoa(options.Limit))
+	}
+	if options.WorkerID != "" {
+		query.Set("worker_id", options.WorkerID)
+	}
+	var result FleetWakeReport
+	if err := c.requestBounded(ctx, http.MethodGet, c.projectPath("wake", "report"), query, true, "", nil, http.StatusOK, false, &result, 512<<10, decodeFleetWakeReport); err != nil {
+		return FleetWakeReport{}, err
+	}
+	if result.ProjectID != c.identity.ProjectID || !validFleetWakeReport(result, options) {
+		return FleetWakeReport{}, invalidResponse()
+	}
+	return result, nil
+}
+
+// Unknown attempt/delivery counts and helper-local timing are explicit nulls.
+// Normalize only those fields for the ordinary required-shape check, then
+// decode the original evidence so null never becomes a fabricated zero.
+func decodeFleetWakeReport(data []byte, dst any) error {
+	var original FleetWakeReport
+	if err := strictjson.Decode(data, &original); err != nil {
+		return err
+	}
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(data, &fields) != nil || fields == nil {
+		return strictjson.ErrSyntax
+	}
+	var items []map[string]json.RawMessage
+	if json.Unmarshal(fields["items"], &items) != nil {
+		return strictjson.ErrSyntax
+	}
+	for _, item := range items {
+		for name, substitute := range map[string]string{"attempted_count": "0", "delivered_count": "0", "next_fire_at": `""`} {
+			if bytes.Equal(bytes.TrimSpace(item[name]), []byte("null")) {
+				item[name] = json.RawMessage(substitute)
+			}
+		}
+	}
+	var err error
+	fields["items"], err = json.Marshal(items)
+	if err != nil {
+		return err
+	}
+	normalized, err := json.Marshal(fields)
+	if err != nil {
+		return err
+	}
+	var shape FleetWakeReport
+	if err := decodeResponse(normalized, &shape); err != nil {
+		return err
+	}
+	value, ok := dst.(*FleetWakeReport)
+	if !ok {
+		return strictjson.ErrSyntax
+	}
+	*value = original
+	return nil
+}
+
+func validFleetWakeReport(v FleetWakeReport, o FleetWakeReportOptions) bool {
+	since, a := activityTime(v.Since)
+	until, b := activityTime(v.Until)
+	hours, limit := o.Hours, o.Limit
+	if hours == 0 {
+		hours = 24
+	}
+	if limit == 0 {
+		limit = 50
+	}
+	if !a || !b || until.Sub(since) != time.Duration(hours)*time.Hour || until.After(time.Now().Add(5*time.Second)) || v.Items == nil || len(v.Items) > limit || v.Omitted < 0 || v.EventsScanned < 0 || v.EventsScanned > 10000 || v.Coverage == nil || len(v.Coverage) < 1 || len(v.Coverage) > 16 {
+		return false
+	}
+	for _, detail := range v.Coverage {
+		if detail == "" || len(detail) > 1024 {
+			return false
+		}
+	}
+	var previousCount int64 = 10001
+	for _, item := range v.Items {
+		if !validID(item.WorkerID) || o.WorkerID != "" && item.WorkerID != o.WorkerID || len(item.WorkerName) > 240 || len(item.Source) > 128 || item.SourceWorkerID != "" && !validID(item.SourceWorkerID) || !validFleetWakeRelated(item.RelatedKind, item.RelatedID) || item.SampleResourceID != "" && !validID(item.SampleResourceID) || item.Count < 0 || item.Count > 10000 || item.Count > previousCount || item.Flags == nil || len(item.Flags) > 16 {
+			return false
+		}
+		previousCount = item.Count
+		if item.Cause != "wake_location" && item.Cause != "message.sent" && item.Cause != "job.ready" {
+			return false
+		}
+		if item.Cause == "wake_location" {
+			if item.Count != 0 || item.FirstAt != "" || item.LastAt != "" {
+				return false
+			}
+		} else {
+			first, firstOK := activityTime(item.FirstAt)
+			last, lastOK := activityTime(item.LastAt)
+			if item.Count < 1 || !firstOK || !lastOK || first.Before(since) || last.After(until) || first.After(last) {
+				return false
+			}
+		}
+		if item.Configured {
+			if ValidateWakeLocationClaim(WakeLocationClaim{Kind: item.Kind, Host: item.Host, Target: item.Target}) != nil {
+				return false
+			}
+		} else if item.Kind != "" || item.Host != "" || item.Target != "" {
+			return false
+		}
+		for _, flag := range item.Flags {
+			if flag == "" || len(flag) > 128 {
+				return false
+			}
+		}
+		if item.AttemptedCount != nil && *item.AttemptedCount < 0 || item.DeliveredCount != nil && *item.DeliveredCount < 0 {
+			return false
+		}
+		if item.NextFireAt != nil {
+			if _, ok := activityTime(*item.NextFireAt); !ok {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func validFleetWakeRelated(kind, id string) bool {
+	if len(kind) > 64 {
+		return false
+	}
+	if kind == "branch" {
+		return id != "" && len(id) <= 200 && utf8.ValidString(id) && strings.IndexFunc(id, unicode.IsControl) < 0
+	}
+	if kind == "pull" {
+		n, err := strconv.ParseInt(id, 10, 64)
+		return err == nil && validPullNumber(n) && strconv.FormatInt(n, 10) == id
+	}
+	return id == "" || validID(id)
+}

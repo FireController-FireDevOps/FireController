@@ -132,6 +132,7 @@ type arguments struct {
 	evidenceView               client.ReviewEvidenceViewOptions
 	ciWatchTargets             []client.CIWatchTarget
 	reviewActivity             client.ReviewActivityOptions
+	fleetWakeReport            client.FleetWakeReportOptions
 	reviewDeferred             client.ReviewDeferredOptions
 	reviewScheduling           client.ConfigureReviewSchedulingRequest
 	reviewPullScheduling       client.ConfigureReviewPullSchedulingRequest
@@ -179,7 +180,7 @@ func connectorToolServer(stdioBinding profile.Binding, remote *remoteMCP, multiP
 	definitions = append(definitions, trackingDefinitions()...)
 	definitions = append(definitions, messageWaitDefinition())
 	definitions = append(definitions, ciWatchDefinition())
-	definitions = append(definitions, reviewActivityDefinition(), reviewDeferredDefinition(), hostedUnreadDefinition())
+	definitions = append(definitions, fleetWakeReportDefinition(), reviewActivityDefinition(), reviewDeferredDefinition(), hostedUnreadDefinition())
 	definitions = append(definitions, actionsDiagnosticDefinition(), actionsRunDiagnosticDefinition(), actionsJobLogDefinition())
 	definitions = append(definitions, reviewSchedulingDefinitions()...)
 	definitions = append(definitions, operationListDefinition(), reviewWatchDefinition())
@@ -438,6 +439,8 @@ func connectorToolServer(stdioBinding profile.Binding, remote *remoteMCP, multiP
 					value, err = service.ActionsJobLog(ctx, args.actionsJobLog)
 				case "actions_liveness_read":
 					value, err = service.ActionsLiveness(ctx, args.actionsDiagnostic)
+				case "fleet_wake_report":
+					value, err = service.FleetWakeReport(ctx, args.fleetWakeReport)
 				case "review_activity_read":
 					value, err = service.ReviewActivity(ctx, args.reviewActivity)
 				case "review_deferred_list":

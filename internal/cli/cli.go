@@ -87,6 +87,7 @@ type invocation struct {
 	reviewCIDiagnostics   bool
 	ciWatch               *ciWatchInvocation
 	reviewActivity        client.ReviewActivityOptions
+	fleetWakeReport       client.FleetWakeReportOptions
 	reviewDeferred        client.ReviewDeferredOptions
 	reviewScheduling      *reviewSchedulingInvocation
 
@@ -432,6 +433,8 @@ func RunContext(ctx context.Context, args []string, env map[string]string, stdou
 		}{identity, true, buildinfo.ConnectionInfo(Version), pause, service.DoctorOperatorVariables(requestCtx), service.DoctorRoleBrief(requestCtx)}
 	case call.command == "reviews":
 		value, err = executeReview(requestCtx, service, call)
+	case call.command == "workers" && call.subcommand == "wake-report":
+		value, err = service.FleetWakeReport(requestCtx, call.fleetWakeReport)
 	case call.command == "workers" && call.subcommand == "pause-state":
 		value, err = service.WorkerPause(requestCtx, call.worker)
 	case call.command == "workers" && call.subcommand == "role":
@@ -703,6 +706,11 @@ func parseInvocation(args []string) (invocation, bool) {
 		mutation, valid := parseMutation(call.command, call.subcommand, operationArgs)
 		call.mutation = mutation
 		return call, valid
+	}
+	if call.command == "workers" && call.subcommand == "wake-report" {
+		var ok bool
+		call.fleetWakeReport, ok = parseFleetWakeReport(operationArgs)
+		return call, ok
 	}
 	if call.command == "reviews" {
 		return parseReview(call, operationArgs)

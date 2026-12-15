@@ -51,10 +51,16 @@ func operationHelp(operation string) (operationHelpResponse, bool) {
 	switch operation {
 	case "workers help":
 		out.Usage = "<bound launcher> workers help"
-		out.Optional = []string{"workers create --help", "workers spawn --help", "workers startup-receipt --help", "workers retirement --help", "workers retire --help", "workers restore --help", "workers wake-claim --help", "workers wake-clear --help", "workers list --help", "workers pause-state --help", "workers pause --help", "workers resume --help", "workers pause-history --help", "workers role --help", "workers role-set --help"}
+		out.Optional = []string{"workers create --help", "workers spawn --help", "workers startup-receipt --help", "workers retirement --help", "workers retire --help", "workers restore --help", "workers wake-claim --help", "workers wake-clear --help", "workers wake-report --help", "workers list --help", "workers pause-state --help", "workers pause --help", "workers resume --help", "workers pause-history --help", "workers role --help", "workers role-set --help"}
 		out.Semantics = []string{"Worker discovery stays in the bound project. Pause reads and changes target the bound worker, independently of job status, primary focus and review execution.", "All help is local; no profile, credential or network reads."}
 		out.Example = "<bound launcher> workers list --help"
 		out.Documentation = "docs/worker-pause.md"
+	case "workers wake-report":
+		out.Usage = "<bound launcher> workers wake-report [--hours N] [--limit N] [--worker WORKER_ID]"
+		out.Optional = []string{"--hours N (1-168, default 24)", "--limit N (1-100, default 50)", "--worker WORKER_ID"}
+		out.Semantics = []string{"Read-only project-scoped report of retained wake evidence, noisiest first. Configuration and attention causes do not prove a wake was attempted or delivered. Omitted rows, unknown timing and unavailable delivery evidence remain explicit.", "No writes, provider calls or automatic pagination; does not change wake policies or live settings."}
+		out.Example = "<bound launcher> workers wake-report --hours 24 --worker WORKER_ID"
+		out.Documentation = "docs/worker-wake.md"
 	case "workers list":
 		out.Usage = "<bound launcher> workers list [--limit N] [--cursor CURSOR] [--include-retired]"
 		out.Optional = []string{"--limit N (1-100, default 20)", "--cursor CURSOR", "--include-retired (include active and retired workers)"}

@@ -6,6 +6,18 @@
 
 The wake location store, its API, typed client and MCP tools are implemented. The local helper `fc-wake` in [tools/wake](../tools/wake/README.md) wakes Codex chats, Claude Code sessions and claude.ai sessions. Codex workers and host-spawned Claude Code workers without a local profile are woken by a host helper that holds one project-manager login. The worker spawn API, CLI and MCP tool queue and track starts for both runtimes. Local tests cover provisioning, exact-key recovery and the host hand-off. A live connector-to-chat rollout has yet to be verified.
 
+## Fleet wake report
+
+Use MCP `fleet_wake_report` or CLI `workers wake-report [--worker WORKER_ID] [--hours N] [--limit N]` to inspect retained attention causes across the bound project, noisiest first. The ordinary project-read permission applies. HTTP: `GET /api/v1/projects/{project_id}/wake/report`, with optional `worker_id`, `hours` (default 24, 1–168) and `limit` (default 50, 1–100). This is one provider-free read; it does not subscribe, acknowledge messages, change wake or scheduling settings, or contact a runtime. No GUI is provided.
+
+Rows group message arrivals by recipient, source and related work, and ready events by recipient, source and job. Each row gives the source worker when present, controller notice kind when retained, related job/operation/evidence/PR/branch when known, one sample resource ID, count and first/latest occurrence within the selected elapsed window. Rows also show the worker's current claimed destination, pause and retirement state. A claimed destination with no matching cause appears as a zero-count `wake_location` row. Messages, pause reasons, credentials, callback URLs and private helper configuration are excluded.
+
+`configured` describes a current wake-location claim, not an active helper, hosted subscription or successful wake. `attempted_count`, `delivered_count` and `next_fire_at` are `null`: these facts are not retained in a server delivery ledger. The helper keeps its attempt/reminder timing privately; burst settling, throttles, quiet hours and runtime state affect actual firing. Connector subscription watermarks can advance after skips or exhausted retries and do not prove delivery. Hosted subscription configuration is outside this report. Counts measure attention causes, and several causes may produce one settled wake.
+
+Current `job_parked_now`, `job_blocked_now`, `job_completed_now`, `job_missing_now` and `job_reassigned_now` flags identify ready pings worth investigating for unnecessary or empty work. They do not prove that a historical wake fired or was unnecessary when it fired. Quiet/withdrawn contact arrivals retain the existing wake-feed exclusion. The report never changes those policies.
+
+The report examines at most the newest 10,000 project events and 10,000 current wake locations; filtering by worker does not extend the event suffix. `events_scanned` gives the examined event count, `scan_limited` warns when either cap was reached, and `omitted` counts ranked rows beyond the requested limit within that scan. Retention can prune earlier evidence, so an empty report does not prove no wakes occurred. `coverage` carries these limitations in the structured result. Equal counts sort deterministically by worker, cause, source, source worker and related work. No pagination or full-history completeness is claimed.
+
 ## Wake location
 
 A worker's wake location says which chat its agent lives in now. It holds `kind`, `host` and `target`:
