@@ -303,12 +303,14 @@ func TestNew(t *testing.T) { t.Log("remainder case passed") }
             self.assertIn(test, budget_target)
         qualification = workflow.split("\n  qualification:\n", 1)[1].split("\n  native-smoke:\n", 1)[0]
         self.assertIn("run: make test-budgets", qualification)
-        self.assertNotIn("cache: true", workflow)
+        self.assertEqual(workflow.count("cache: true"), 1)
+        self.assertIn("name: Isolate the race build cache", linux)
+        self.assertIn("cache: true\n          cache-dependency-path: go.sum", linux)
         # Only the selector reads earlier Actions runs, and only that.
         body = workflow.split("\njobs:\n", 1)[1]
         selector, checks = body.split("\n  static:\n", 1)
         self.assertEqual(selector.count("permissions:"), 1)
-        self.assertIn("    permissions:\n      contents: read\n      actions: read\n    outputs:", selector)
+        self.assertIn("    permissions:\n      contents: read\n      actions: read\n      pull-requests: read\n    outputs:", selector)
         self.assertNotIn("permissions:", checks)
         self.assertNotIn("website_only", workflow)
         self.assertNotIn("secrets.", workflow)
@@ -316,26 +318,28 @@ func TestNew(t *testing.T) { t.Log("remainder case passed") }
     def test_validate_refuses_every_non_success_family_result(self):
         workflow = (ROOT / ".github/workflows/ci.yml").read_text()
         gate = workflow.split("\n  validate:\n", 1)[1]
-        script = gate.split("        run: |\n", 1)[1]
+        self.assertIn("run: bash tools/ci/validate-ci.sh", gate)
+        script = str(ROOT / "tools/ci/validate-ci.sh")
         env = dict(CHANGES_RESULT="success", STATIC_RESULT="success", LINUX_RESULT="success", QUALIFICATION_RESULT="success", NATIVE_RESULT="success", DOCS_ONLY="false", EVENT_NAME="pull_request", BASE_REF="main",
-                   SAME_REPOSITORY="true", RACE_PACKAGES="", RACE_SHARDS="")
+                   SAME_REPOSITORY="true", RACE_PACKAGES="", RACE_SHARDS="", RACE_MODE="full",
+                   DEVELOPMENT="false", WEBSITE_ONLY="false", HEAVY_REUSE="false", MACOS_REUSE="false",
+                   NATIVE_OS='["windows-latest","macos-latest"]')
         def accepted(values):
-            return subprocess.run(["bash", "-e", "-c", script], env=values, capture_output=True).returncode == 0
+            return subprocess.run(["bash", script], env=values, capture_output=True).returncode == 0
         self.assertTrue(accepted(env))
         for family in [name for name in env if name.endswith("_RESULT")]:
             for outcome in ["failure", "cancelled", "skipped", "", "timed_out", "neutral"]:
                 with self.subTest(family=family, outcome=outcome):
                     self.assertFalse(accepted(env | {family: outcome}))
 
-        scoped = {"RACE_PACKAGES": GO.MODULE + "/cmd/fc", "RACE_SHARDS": "[0]"}
+        scoped = {"RACE_PACKAGES": GO.MODULE + "/cmd/fc", "RACE_SHARDS": "[0]",
+                  "RACE_MODE": "scoped", "NATIVE_OS": '["windows-latest"]'}
         self.assertTrue(accepted(env | scoped | {"BASE_REF": "reslice-stack"}))
         for forbidden in [
             {}, {"BASE_REF": "develop"}, {"BASE_REF": "reslice-stack", "EVENT_NAME": "push"},
             {"BASE_REF": "reslice-stack", "SAME_REPOSITORY": "false"},
             {"BASE_REF": "reslice-stack", "RACE_PACKAGES": ""},
             {"BASE_REF": "reslice-stack", "RACE_SHARDS": ""},
-            {"BASE_REF": "reslice-stack", "DOCS_ONLY": "true", "LINUX_RESULT": "skipped",
-             "NATIVE_RESULT": "skipped", "QUALIFICATION_RESULT": "skipped"},
         ]:
             with self.subTest(forbidden=forbidden):
                 self.assertFalse(accepted(env | scoped | forbidden))

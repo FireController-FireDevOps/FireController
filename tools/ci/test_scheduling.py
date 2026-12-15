@@ -8,7 +8,7 @@ import unittest
 ROOT = Path(__file__).resolve().parents[2]
 WORKFLOW = ROOT / '.github/workflows/ci.yml'
 WORKFLOW_SUPERSESSION = """concurrency:
-  group: firecontroller-ci-${{ github.event_name }}-${{ github.ref }}
+  group: firecontroller-ci-${{ github.event_name }}-${{ github.ref }}${{ github.event.action == 'ready_for_review' && '-ready' || '' }}
   cancel-in-progress: ${{ github.event_name != 'push' }}
 """
 
@@ -49,7 +49,7 @@ def inventory(text):
     assert len(re.findall(r'^concurrency:', header, re.M)) == 1
     assert re.search(r'^      - develop$', header, re.M)
     assert re.search(r'^      - main$', header, re.M)
-    assert '  pull_request:\n' in header
+    assert '  pull_request:\n    types: [opened, synchronize, reopened, ready_for_review]\n' in header
     # Every job is a block mapping; a flow-style job ("extra: {...}") would
     # hide from the split below, so any other line at job level is refused.
     assert all(re.fullmatch(r'[\w-]+:', line) for line in re.findall(r'^  (\S.*)$', body, re.M)), 'jobs must be block mappings'
@@ -70,14 +70,25 @@ def inventory(text):
     result = []
     for job, block in jobs.items():
         assert f'    name: {expected_names[job]}\n' in block
-        mandatory = block.split('      - name: Collate race timings\n', 1)[0] if job == 'linux' else block
+        optional_step = {
+            'linux': 'Collate race timings',
+            'native-smoke': 'Write exact macOS proof',
+            'validate': 'Write exact full CI proof',
+        }.get(job)
+        mandatory = block.split(f'      - name: {optional_step}\n', 1)[0] if optional_step else block
         if job == 'changes':
             optional_setup = mandatory.split('        id: race_go\n', 1)[1].split('      - name:', 1)[0]
-            assert 'if: steps.race_base.outputs.verified' in optional_setup
+            assert "if: steps.topology.outputs.policy == 'scoped' && steps.select.outputs.docs_only != 'true'" in optional_setup
             assert optional_setup.count('continue-on-error: true') == 1
             assert mandatory.count('continue-on-error:') == 1
         else:
             assert 'continue-on-error:' not in mandatory
+            if job in ('native-smoke', 'validate'):
+                assert block.removeprefix(mandatory).count('continue-on-error: true') == 1
+        if job == 'validate':
+            assert 'needs: [changes, static, linux, qualification, native-smoke]' in mandatory
+            assert 'if: ${{ always() }}' in mandatory
+            assert 'run: bash tools/ci/validate-ci.sh' in mandatory
         if job == 'linux':
             timing = block.removeprefix(mandatory)
             assert re.findall(r'^      - name: (.+)$', timing, re.M) == ['Collate race timings', 'Upload race timings']
@@ -105,7 +116,10 @@ def inventory(text):
                 assert full is not None
                 values = [str(index) for index in json.loads(full[1])]
             else:
-                values = re.search(r'^        os: \[([^]]+)\]$', matrix, re.M)[1].split(', ')
+                line = next(line.strip() for line in matrix.splitlines() if line.strip().startswith('os:'))
+                expression = 'os: ${{ fromJSON(needs.changes.outputs.native_os || \'["windows-latest","macos-latest"]\') }}'
+                assert line == expression, 'native OS selection must match the gate contract'
+                values = ['windows-latest', 'macos-latest']
             assert len(values) == len(set(values))
             for value in values:
                 result.append((expected_names[job].replace('${{ matrix.'+axis+' }}', value), job))
@@ -129,8 +143,10 @@ class WorkflowAdmission:
         self.pending = {}
         self.cancelled = []
 
-    def submit(self, run, event, ref):
+    def submit(self, run, event, ref, ready=False):
         group = f'firecontroller-ci-{event}-{ref}'.lower()
+        if ready:
+            group += '-ready'
         if group not in self.active:
             self.active[group] = run
         elif event == 'push':
@@ -172,7 +188,7 @@ class SchedulingTests(unittest.TestCase):
             self.text.replace('    steps:\n', '    steps:\n      - with:\n          ref: main\n', 1),
             self.text.replace('    name: validate', '    name: renamed'),
             self.text.replace('      - develop\n', ''),
-            re.sub(r'(?m)^(        os: \[.*)windows-latest', r'\1ubuntu-latest', self.text, count=1),
+            re.sub(r'(?m)^(        os: .*?)windows-latest', r'\1ubuntu-latest', self.text, count=1),
             self.text.replace('    runs-on: ${{ matrix.os }}\n', '    runs-on: ubuntu-latest\n', 1),
             self.text + '\n  uncounted:\n    runs-on: ubuntu-latest\n',
             self.text.replace('        shard:', "        'exclude': [{shard: 0}]\n        shard:", 1),
@@ -212,6 +228,14 @@ class SchedulingTests(unittest.TestCase):
         self.assertEqual(admission.cancelled, ['pr-45-old'])
         self.assertEqual(set(admission.active.values()), {'pr-45-new', 'pr-89', 'develop-old', 'main-old'})
         self.assertEqual(set(admission.pending.values()), {'develop-new', 'main-new'})
+
+    def test_ready_event_does_not_cancel_an_identical_synchronize_run(self):
+        admission = WorkflowAdmission()
+        ref = 'refs/pull/45/merge'
+        admission.submit('synchronize', 'pull_request', ref)
+        admission.submit('ready', 'pull_request', ref, ready=True)
+        self.assertEqual(admission.cancelled, [])
+        self.assertEqual(set(admission.active.values()), {'synchronize', 'ready'})
 
     def test_running_push_finishes_and_only_the_latest_pending_push_runs_next(self):
         admission = WorkflowAdmission()

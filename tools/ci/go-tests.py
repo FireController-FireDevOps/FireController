@@ -412,6 +412,7 @@ def main():
     scope.add_argument("--base", required=True)
     scope.add_argument("--head", required=True)
     scope.add_argument("--pr-head", required=True)
+    scope.add_argument("--max-shards", type=int, choices=range(1, SHARDS + 1), default=SHARDS)
     for command in ("plan", "run"):
         shard = sub.add_parser(command)
         shard.add_argument("--shard", type=int, choices=range(SHARDS), required=True)
@@ -435,7 +436,7 @@ def main():
         if args.command == "changed":
             return run_changed(go, args.base, args.timeout, args.tmpfs)
         if args.command == "pr-race-scope":
-            pr_race_scope(go, args.base, args.head, args.pr_head, SHARDS)
+            pr_race_scope(go, args.base, args.head, args.pr_head, args.max_shards)
             return 0
         if args.shard >= args.shards or (not args.packages and args.shards != SHARDS):
             raise ValueError("invalid shard count for the selected packages")

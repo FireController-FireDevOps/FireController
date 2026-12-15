@@ -3,7 +3,6 @@ import json
 import os
 import re
 from pathlib import Path
-import shutil
 import subprocess
 import tempfile
 import unittest
@@ -131,9 +130,9 @@ class DevelopmentChecksTests(unittest.TestCase):
                     "timeout 30s git fetch --no-tags --depth=1 origin \"$base\" || base=''"]
         for line in assignments:
             self.assertTrue(any(line.startswith(prefix) for prefix in reviewed), "unreviewed comparison source: " + line)
-        # Every skippable test family depends on the selector and skips only on docs_only.
+        # Every skippable test family depends on the selector and honors its docs-only decision.
         for job in ("linux", "qualification", "native-smoke") + (("container",) if "container" in jobs else ()):
-            self.assertRegex(jobs[job], r"(?m)^    needs: \[changes\]\n    if: .*needs\.changes\.outputs\.docs_only != 'true'")
+            self.assertRegex(jobs[job], r"(?m)^    needs: \[changes\]\n    if:(?: >-\n     |) .*needs\.changes\.outputs\.docs_only != 'true'")
 
     def run_selector(self, event, ref, gh_out="", gh_code=0, fetch_code=0, pr_base="",
                      checkout_sha=None, parents=None, attempt=1, expect_rejected=None):
@@ -211,51 +210,6 @@ class DevelopmentChecksTests(unittest.TestCase):
                     self.run_selector("pull_request", "refs/pull/7/merge", pr_base=base, attempt=attempt,
                                       parents=parents, expect_rejected="does not match the recorded PR base and head")
 
-    @unittest.skipUnless(shutil.which("jq"), "jq is required to run the GitHub Actions proof step")
-    def test_stack_race_scope_requires_all_shards_from_one_successful_attempt(self):
-        workflow = (SCRIPT.parents[2] / ".github/workflows/ci.yml").read_text()
-        step = workflow.split("      - name: Verify full race on the PR base\n", 1)[1]
-        body = step.split("        run: |\n", 1)[1].split("\n      - ", 1)[0]
-        script = "\n".join(line[10:] for line in body.splitlines())
-        complete = [{"name": f"Go race ({i})", "conclusion": "success"} for i in range(12)]
-        skipped = complete[:-1] + [{"name": "Go race (11)", "conclusion": "skipped"}]
-        for label, attempt, attempt_jobs, verified in [
-            ("all shards passed", 1, complete, True),
-            ("missing shard", 1, complete[:-1], False),
-            ("skipped shard", 1, skipped, False),
-            ("jobs API unavailable", 1, None, False),
-            ("only earlier attempt passed", 2, complete[:-1], False),
-        ]:
-            with self.subTest(label=label), tempfile.TemporaryDirectory() as directory:
-                root = Path(directory)
-                stub = root / "gh"
-                stub.write_text(
-                    "#!/bin/sh\n"
-                    "[ \"$1\" = api ] || exit 97\n"
-                    "case \"$2\" in\n"
-                    "  */actions/workflows/ci.yml/runs?*) jq -r \"$4\" runs.json ;;\n"
-                    "  */actions/runs/42/attempts/1/jobs?*) cat attempt1.json ;;\n"
-                    "  */actions/runs/42/attempts/2/jobs?*) cat attempt2.json ;;\n"
-                    "  *) exit 98 ;;\n"
-                    "esac\n"
-                )
-                stub.chmod(0o755)
-                (root / "runs.json").write_text(json.dumps({"workflow_runs": [
-                    {"head_branch": "develop", "id": 42, "run_attempt": attempt}
-                ]}))
-                if attempt_jobs is not None:
-                    (root / f"attempt{attempt}.json").write_text(json.dumps({"jobs": attempt_jobs}))
-                if attempt == 2:
-                    (root / "attempt1.json").write_text(json.dumps({"jobs": complete}))
-                output, summary = root / "output", root / "summary"
-                output.touch()
-                summary.touch()
-                env = dict(os.environ, PATH=f"{root}:{os.environ['PATH']}", GH_TOKEN="fixture", GH_REPO="o/r",
-                           QUALIFIED_BASE="a" * 40, GITHUB_OUTPUT=str(output), GITHUB_STEP_SUMMARY=str(summary))
-                subprocess.run(["bash", "-c", script], cwd=root, env=env, check=True, timeout=5)
-                self.assertEqual(output.read_text(), "verified=true\n" if verified else "")
-                self.assertEqual("no complete race proof" in summary.read_text(), not verified)
-
     def test_actual_git_diff_selects_docs_only(self):
         with tempfile.TemporaryDirectory() as directory:
             def git(*args):
@@ -301,18 +255,22 @@ class DevelopmentChecksTests(unittest.TestCase):
         gate = workflow.split("\n  validate:\n", 1)[1]
         self.assertIn("    if: ${{ always() }}", gate)
         self.assertIn("    needs: [changes, static, linux, qualification, native-smoke]", gate)
-        self.assertNotIn("continue-on-error", gate)
-        return gate.split("        run: |\n", 1)[1]
+        self.assertNotIn("continue-on-error", gate.split("      - name: Write exact full CI proof", 1)[0])
+        self.assertIn("run: bash tools/ci/validate-ci.sh", gate)
+        return str(SCRIPT.with_name("validate-ci.sh"))
 
     def test_validation_accepts_skipped_tests_only_for_documentation(self):
         script = self.gate()
         full = dict(CHANGES_RESULT="success", STATIC_RESULT="success", LINUX_RESULT="success",
                     QUALIFICATION_RESULT="success", NATIVE_RESULT="success", DOCS_ONLY="false",
-                    RACE_PACKAGES="", RACE_SHARDS="")
+                    RACE_PACKAGES="", RACE_SHARDS="", RACE_MODE="full", DEVELOPMENT="false",
+                    WEBSITE_ONLY="false", HEAVY_REUSE="false", MACOS_REUSE="false",
+                    EVENT_NAME="push", SOURCE_REF="refs/heads/main", BASE_REF="",
+                    NATIVE_OS='["windows-latest","macos-latest"]')
         skipped = dict(LINUX_RESULT="skipped", QUALIFICATION_RESULT="skipped", NATIVE_RESULT="skipped")
 
         def accepted(env):
-            return subprocess.run(["bash", "-e", "-c", script], env=env).returncode == 0
+            return subprocess.run(["bash", script], env=env).returncode == 0
 
         self.assertTrue(accepted(full))
         self.assertTrue(accepted(full | skipped | dict(DOCS_ONLY="true")))
