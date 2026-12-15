@@ -57,7 +57,7 @@ func TestHostedOriginalCheckIsBoundAndDiagnosticOnly(t *testing.T) {
 				}
 				return tc.activity, nil
 			}}
-			if got, retryAfter := hostedOriginalCheck(t.Context(), f, "owner/repo", anchor, trigger, selector); got.SourceID != tc.want || retryAfter != 0 {
+			if got, retryAfter, failure := hostedOriginalCheck(t.Context(), f, "owner/repo", anchor, trigger, selector); got.SourceID != tc.want || retryAfter != 0 || failure != nil {
 				t.Fatalf("got %+v; want source %d", got, tc.want)
 			}
 		})
@@ -130,7 +130,17 @@ func TestHostedOriginalCheckRevalidatesUnboundCommandWindow(t *testing.T) {
 					return tc.comments, tc.commentsErr
 				},
 			}
-			got, retryAfter := hostedOriginalCheck(t.Context(), fixture, "owner/repo", anchor, trigger, reviewprovider.HostedActivitySelector{Mode: "check_run"})
+			got, retryAfter, failure := hostedOriginalCheck(t.Context(), fixture, "owner/repo", anchor, trigger, reviewprovider.HostedActivitySelector{Mode: "check_run"})
+			reported := (RecoveredHosted{optionalObserverFailure: failure}).observerFailure("publication_not_proven", nil)
+			if tc.retry == 0 && reported != nil {
+				t.Fatalf("successful optional read retained an observer failure: %v", reported)
+			}
+			if tc.retry != 0 {
+				safe, ok := reported.(*reviewprovider.Error)
+				if !ok || safe == limited || safe.Code != "provider_rate_limited" || safe.RetryAfterSeconds != 0 {
+					t.Fatalf("observer did not receive only the safe failure category: %v", reported)
+				}
+			}
 			if got.SourceID != tc.source || retryAfter != tc.retry {
 				t.Fatalf("got source=%d retry=%d, want %d/%d", got.SourceID, retryAfter, tc.source, tc.retry)
 			}
