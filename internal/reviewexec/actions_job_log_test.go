@@ -141,3 +141,21 @@ func TestProjectActionsJobLogPageCoverageExcludesSkippedPrefix(t *testing.T) {
 		t.Fatalf("excerpt did not report an explicit zero: %s, %v", raw, err)
 	}
 }
+
+func TestProjectActionsJobLogFitsMaximumTailWithoutReducingIt(t *testing.T) {
+	request := &actionsDiagnosticRequest{jobID: 9, offset: -1, binding: actionsDiagnosticBinding{
+		project: "project_0123456789abcdef0123456789abcdef", repository: strings.Repeat("a", 39) + "/" + strings.Repeat("b", 100), repositoryID: 1,
+	}}
+	facts := reviewprovider.ActionsJobLog{JobID: 9, TotalBytes: 80000, NextOffset: -1, ResumeOffset: -1}
+	for i := range 50 {
+		facts.MoreMarks = append(facts.MoreMarks, int64(i*500))
+	}
+	for i := range 40 {
+		facts.Tail = append(facts.Tail, reviewprovider.ActionsJobLogLine{Offset: int64(40000 + i*500), Text: strings.Repeat("&", reviewprovider.JobLogLineBytes) + "."})
+	}
+	out, err := projectActionsJobLog(request, facts)
+	raw, marshalErr := json.Marshal(out)
+	if err != nil || marshalErr != nil || len(raw)+1 > ActionsJobLogBytes || out.Tail == nil || strings.Count(out.Tail.Text, "\n") != 39 {
+		t.Fatalf("96 KiB budget cannot fit maximum provider tail: %d bytes, projection=%v, marshal=%v", len(raw)+1, err, marshalErr)
+	}
+}

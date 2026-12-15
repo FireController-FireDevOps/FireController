@@ -514,3 +514,45 @@ func TestGreenConfirmationChecksFreshResultForExactRerun(t *testing.T) {
 		}
 	}
 }
+
+func TestRedConfirmationDropsMissingFirstAttemptFailureOnlyOnSuccessfulInventory(t *testing.T) {
+	a := reviewprovider.CICheckRun{ID: 17, SuiteID: 10, Status: "completed", Conclusion: "failure"}
+	b := reviewprovider.CICheckRun{ID: 27, SuiteID: 20, Status: "completed", Conclusion: "failure"}
+	initial := []reviewprovider.CICheckRun{a, b}
+	for _, tc := range []struct {
+		name    string
+		final   []reviewprovider.CICheckRun
+		want    []reviewprovider.CICheckRun
+		changed bool
+	}{
+		{"unavailable", nil, initial, false},
+		{"missing", []reviewprovider.CICheckRun{b}, []reviewprovider.CICheckRun{b}, true},
+		{"empty", []reviewprovider.CICheckRun{}, nil, true},
+		{"same", initial, initial, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			runs := map[int64]reviewprovider.ActionsHeadRun{
+				10: {CheckSuiteID: 10, WorkflowID: 1, RunAttempt: 1},
+				20: {CheckSuiteID: 20, WorkflowID: 2, RunAttempt: 1},
+			}
+			inv := reviewprovider.CIResultInventory{Checks: slices.Clone(initial)}
+			got, changed := discardSupersededRedChecks(inv, runs, initial, tc.final)
+			if changed != tc.changed || !slices.Equal(got.Checks, tc.want) {
+				t.Fatalf("changed=%t, current failures=%v; want %t %v", changed, got.Checks, tc.changed, tc.want)
+			}
+		})
+	}
+}
+
+func TestLongDifferentCheckNamesRemainDistinctInContactNotice(t *testing.T) {
+	prefix := strings.Repeat("x", 48)
+	a := reviewprovider.CICheckRun{ID: 17, SuiteID: 10, Name: prefix + " Linux", Status: "completed", Conclusion: "failure"}
+	b := reviewprovider.CICheckRun{ID: 27, SuiteID: 10, Name: prefix + " macOS", Status: "completed", Conclusion: "failure"}
+	runs := map[int64]reviewprovider.ActionsHeadRun{10: {CheckSuiteID: 10, WorkflowID: 1}}
+	verdict := verdictOf(reviewprovider.CIResultInventory{Checks: []reviewprovider.CICheckRun{a, b}}, runs)
+	if len(verdict.failed) != 2 || !strings.HasSuffix(verdict.failed[0], " [check 17]") ||
+		!strings.HasSuffix(verdict.failed[1], " [check 27]") ||
+		!slices.Equal(verdict.ids, []string{"workflow:1:" + prefix + " Linux", "workflow:1:" + prefix + " macOS"}) {
+		t.Fatalf("display labels or stable failure IDs changed incorrectly: %v %v", verdict.failed, verdict.ids)
+	}
+}
