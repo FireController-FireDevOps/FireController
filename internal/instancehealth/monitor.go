@@ -78,7 +78,8 @@ type Monitor struct {
 	branchRecoveryAfter string
 
 	// Keep independent committed cursors for the scheduled notice filters.
-	inboxMu    sync.Mutex
+	inboxOnce  sync.Once
+	inboxGate  chan struct{}
 	inboxAfter [3]string
 }
 
@@ -318,9 +319,25 @@ func (m *Monitor) writeInbox(ctx context.Context, now time.Time, startup bool) e
 	return m.writeInboxFor(ctx, now, startup, allDelivery)
 }
 
+// acquireInbox serializes both durable delivery and in-memory cursor publication.
+func (m *Monitor) acquireInbox(ctx context.Context) error {
+	m.inboxOnce.Do(func() { m.inboxGate = make(chan struct{}, 1) })
+	select {
+	case m.inboxGate <- struct{}{}:
+		if ctx.Err() == nil {
+			return nil
+		}
+		<-m.inboxGate
+	case <-ctx.Done():
+	}
+	return errors.Join(ErrScheduledInbox, ctx.Err(), context.Cause(ctx))
+}
+
 func (m *Monitor) writeInboxFor(ctx context.Context, now time.Time, startup bool, filter healthDelivery) error {
-	m.inboxMu.Lock()
-	defer m.inboxMu.Unlock()
+	if err := m.acquireInbox(ctx); err != nil {
+		return err
+	}
+	defer func() { <-m.inboxGate }()
 	var after, next string
 	if !startup {
 		after = m.inboxAfter[filter]
@@ -748,6 +765,7 @@ func (m *Monitor) pushForExcept(ctx context.Context, now time.Time, filter healt
 			[]any{watchedBranchHealthSubjects(watches)}, nil
 	}
 	const clearRetryWindow = 7 * 24 * time.Hour
+	const pushPageSize = 20
 	repeatCutoff, clearCutoff := stamp(now.Add(-pushRepeatAfter)), stamp(now.Add(-clearRetryWindow))
 	var pending []Issue
 	err := m.store.BackgroundWrite(ctx, func(ctx context.Context, tx *sql.Tx) error {
@@ -768,7 +786,7 @@ func (m *Monitor) pushForExcept(ctx context.Context, now time.Time, filter healt
 			args = append(args, params...)
 		}
 		rows, err := tx.QueryContext(ctx, `SELECT `+issueColumns+` FROM instance_health_issues WHERE `+scope+`
- ORDER BY kind IN ('wake_failed','wake_stuck','controller_fault'),last_push_at,id LIMIT 20`, args...)
+ ORDER BY kind IN ('wake_failed','wake_stuck','controller_fault'),last_push_at,id LIMIT ?`, append(args, pushPageSize)...)
 		if err != nil {
 			return err
 		}
@@ -780,7 +798,32 @@ func (m *Monitor) pushForExcept(ctx context.Context, now time.Time, filter healt
 			}
 			pending = append(pending, issue)
 		}
-		return rows.Err()
+		if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+			return err
+		}
+		if clearOnly || filter == nonBranchDelivery || len(pending) < pushPageSize {
+			return nil
+		}
+		for _, issue := range pending {
+			if issue.Kind == branchCIKind && issue.State == "resolved" {
+				return nil
+			}
+		}
+		// A full page of retrying openings must not strand an eligible
+		// branch clearance. Reserve the final slot, without starting a
+		// second transaction or growing the normal delivery budget.
+		clearance, err := scanIssue(tx.QueryRowContext(ctx, `SELECT `+issueColumns+` FROM instance_health_issues
+ WHERE `+operatorIssue+` AND kind='branch_ci_failed' AND state='resolved'
+ AND last_push_at<>'' AND clear_pushed_at='' AND resolved_at>=?
+ ORDER BY resolved_at,id LIMIT 1`, clearCutoff))
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		pending[len(pending)-1] = clearance
+		return nil
 	})
 	if err != nil {
 		var watchErr branchOpeningWatchReadError
@@ -849,13 +892,24 @@ func (m *Monitor) pushForExcept(ctx context.Context, now time.Time, filter healt
 		// Finish bookkeeping for an already accepted push even if the tick is
 		// shutting down. A storage failure can still lead to duplicate delivery.
 		finalize, cancel := context.WithTimeout(context.WithoutCancel(ctx), pushTimeout)
+		var receiptConstraint bool
 		err = m.store.BackgroundWrite(finalize, func(ctx context.Context, tx *sql.Tx) error {
 			_, err := tx.ExecContext(ctx, `UPDATE instance_health_issues SET `+column+`=? WHERE id=?`, at, issue.ID)
+			// Classify the exact update error here, before BackgroundWrite
+			// normalizes it. Other write and commit errors remain fatal.
+			var sqlite interface{ Code() int }
+			receiptConstraint = errors.As(err, &sqlite) && sqlite.Code()&0xff == 19 // SQLITE_CONSTRAINT
 			return err
 		})
 		cancel()
 		if err != nil {
-			return err
+			failed = errors.Join(failed, err)
+			if (openingsBlocked || clearOnly) && issue.State == "resolved" && receiptConstraint && ctx.Err() == nil {
+				// The send has already been accepted. Continue on this page,
+				// but never submit this ID again in the fallback.
+				continue
+			}
+			return failed
 		}
 	}
 	if openingsBlocked && !clearOnly && ctx.Err() == nil {

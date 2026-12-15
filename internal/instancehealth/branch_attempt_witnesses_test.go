@@ -2,6 +2,7 @@ package instancehealth
 
 import (
 	"context"
+	"fmt"
 	"testing"
 	"time"
 
@@ -20,9 +21,12 @@ func (r *boundedSweepReader) BranchSourceAuthority() (string, int64) {
 	return "synthetic-source", r.revision
 }
 
-func (r *boundedSweepReader) ObserveActionsRunAttempt(_ context.Context, _ string, _, runID, _ int64) (reviewprovider.ActionsRunObservation, error) {
+func (r *boundedSweepReader) ObserveActionsRunAttempt(_ context.Context, repository string, repositoryID, runID, attempt int64) (reviewprovider.ActionsRunObservation, error) {
 	r.reads++
-	run := r.runs[runID]
+	run, ok := r.runs[runID]
+	if !ok || run.Repository != repository || run.RepositoryID != repositoryID || run.RunAttempt != attempt {
+		return reviewprovider.ActionsRunObservation{}, fmt.Errorf("unexpected fixture selector: repository=%q id=%d run=%d attempt=%d", repository, repositoryID, runID, attempt)
+	}
 	if r.stop != nil {
 		r.stop()
 	}

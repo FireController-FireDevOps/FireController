@@ -22,11 +22,13 @@ type syntheticHealthPushTransport func(*http.Request) (*http.Response, error)
 func (f syntheticHealthPushTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
 func TestBranchPushUsesCurrentWatchAndRetainsIndependentClearance(t *testing.T) {
-	for _, mode := range []string{"normal", "no-reader", "detector-failure", "initial-watch-error", "watch-error-after-first-push", "ambiguous-clear-before-fallback"} {
+	for _, mode := range []string{"normal", "no-reader", "detector-failure", "initial-watch-error", "watch-error-after-first-push", "ambiguous-clear-before-fallback", "clear-receipt-error-before-fallback", "failed-openings"} {
 		t.Run(mode, func(t *testing.T) {
 			failReconcile := mode == "detector-failure"
 			initialWatchError := mode == "initial-watch-error"
-			ambiguousClear := mode == "ambiguous-clear-before-fallback"
+			failedOpenings := mode == "failed-openings"
+			receiptError := mode == "clear-receipt-error-before-fallback"
+			ambiguousClear := mode == "ambiguous-clear-before-fallback" || receiptError
 			laterWatchError := mode == "watch-error-after-first-push" || ambiguousClear
 			ctx := t.Context()
 			store, err := core.Open(ctx, filepath.Join(t.TempDir(), "private"))
@@ -58,8 +60,14 @@ func TestBranchPushUsesCurrentWatchAndRetainsIndependentClearance(t *testing.T) 
 				if _, err := tx.ExecContext(ctx, `UPDATE instance_health_issues SET state='resolved', resolved_at=?, last_push_at=? WHERE subject='project cleared'`, stamp(now), stamp(now.Add(-time.Hour))); err != nil {
 					return err
 				}
+				if receiptError {
+					if _, err := tx.ExecContext(ctx, `CREATE TRIGGER reject_one_clear_receipt BEFORE UPDATE OF clear_pushed_at ON instance_health_issues
+ WHEN NEW.subject='project ambiguous' BEGIN SELECT RAISE(ABORT,'synthetic receipt refusal'); END`); err != nil {
+						return err
+					}
+				}
 				watch := `["watched","removed-after-selection"]`
-				if laterWatchError {
+				if laterWatchError || failedOpenings {
 					// Fill the initial page with openings, leaving the
 					// independent clearance for the fallback pass.
 					for i := 0; i < 3; i++ {
@@ -107,10 +115,13 @@ func TestBranchPushUsesCurrentWatchAndRetainsIndependentClearance(t *testing.T) 
 			client := &http.Client{Transport: syntheticHealthPushTransport(func(r *http.Request) (*http.Response, error) {
 				title := r.Header.Get("Title")
 				titles = append(titles, title)
-				if ambiguousClear && strings.Contains(title, "project ambiguous") {
+				if ambiguousClear && !receiptError && strings.Contains(title, "project ambiguous") {
 					return nil, errors.New("ambiguous synthetic delivery")
 				}
 				if strings.HasPrefix(title, "FireController critical: ") {
+					if failedOpenings {
+						return nil, errors.New("synthetic opening delivery refused")
+					}
 					watch := `["watched"]`
 					if laterWatchError {
 						watch = "invalid stored watch"
@@ -136,6 +147,10 @@ func TestBranchPushUsesCurrentWatchAndRetainsIndependentClearance(t *testing.T) 
 				if !errors.As(err, &watchErr) {
 					t.Fatalf("expected watch read error, got %v", err)
 				}
+			} else if failedOpenings {
+				if !errors.Is(err, ErrScheduledPush) {
+					t.Fatalf("expected synthetic opening delivery failures: %v", err)
+				}
 			} else if err != nil {
 				t.Fatal(err)
 			}
@@ -146,13 +161,16 @@ func TestBranchPushUsesCurrentWatchAndRetainsIndependentClearance(t *testing.T) 
 					ambiguous++
 				case strings.HasPrefix(title, "FireController cleared: ") && strings.Contains(title, "project cleared"):
 					clear++
-				case strings.HasPrefix(title, "FireController critical: ") && strings.Contains(title, "project watched"):
+				case strings.HasPrefix(title, "FireController critical: ") && (failedOpenings || strings.Contains(title, "project watched")):
 					watched++
 				default:
 					t.Fatalf("unexpected synthetic push %q", title)
 				}
 			}
 			wantWatched := 1
+			if failedOpenings {
+				wantWatched = 19
+			}
 			if failReconcile || initialWatchError || mode == "no-reader" {
 				wantWatched = 0
 			}

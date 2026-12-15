@@ -253,7 +253,8 @@ func TestWatchedBranchVerdictRetainsOriginalJobIdentityAcrossDiagnosticRead(t *t
 	other := base
 	other.ID, other.IdentityName = 3, ""
 	distinct := verdictOf(reviewprovider.CIResultInventory{Checks: []reviewprovider.CICheckRun{base, other}}, workflows)
-	if len(distinct.ids) != 2 || distinct.ids[0] == distinct.ids[1] {
-		t.Fatal("distinct provider job names collapsed")
+	if !slices.Equal(distinct.ids, []string{"workflow:100:build linux", "workflow:100:" + original}) ||
+		!slices.Equal(distinct.failed, []string{"build linux (workflow 100) [check 2]", "build linux (workflow 100) [check 3]"}) {
+		t.Fatalf("distinct provider jobs lost stable IDs or display labels: %+v", distinct)
 	}
 }
