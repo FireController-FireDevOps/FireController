@@ -56,6 +56,29 @@ function isViewCancellation(error: unknown): boolean {
 
 // Keep event invalidation separate from TanStack continuation errors.
 const editorialInvalidations = new WeakMap<object, number>();
+const editorialListeners = new WeakMap<QueryClient, Set<() => void>>();
+
+export function subscribeEditorialInvalidation(client: QueryClient, listener: () => void): () => void {
+  let listeners = editorialListeners.get(client);
+  if (!listeners) editorialListeners.set(client, listeners = new Set());
+  listeners.add(listener);
+  // A successful read (or cache removal) clears the marker by changing its
+  // query version. Observe that as well as explicit editorial invalidations.
+  const unsubscribe = client.getQueryCache().subscribe(listener);
+  return () => { listeners.delete(listener); unsubscribe(); };
+}
+
+function markEditorialInvalidated(client: QueryClient, exact: { queryKey: QueryKey; exact: true }): void {
+  const query = client.getQueryCache().find(exact);
+  if (!query || editorialInvalidations.get(query) === query.state.dataUpdateCount) return;
+  editorialInvalidations.set(query, query.state.dataUpdateCount);
+  // An idle, already-invalidated query will not emit a cache event.
+  editorialListeners.get(client)?.forEach(listener => listener());
+}
+
+function isTerminalMetadataFailure(error: unknown): boolean {
+  return error instanceof ApiError && (terminalBrowserSession(error) || error.code === 'invalid_binding');
+}
 
 export function isEditorialChainInvalidated(client: QueryClient, queryKey: QueryKey): boolean {
   const query = client.getQueryCache().find({ queryKey, exact: true });
@@ -64,12 +87,10 @@ export function isEditorialChainInvalidated(client: QueryClient, queryKey: Query
 
 async function invalidateEditorialChain(client: QueryClient, queryKey: QueryKey, signal: AbortSignal): Promise<void> {
   const exact = { queryKey, exact: true } as const;
-  const current = client.getQueryCache().find(exact);
-  if (current) editorialInvalidations.set(current, current.state.dataUpdateCount);
+  markEditorialInvalidated(client, exact);
   await client.cancelQueries({ ...exact, type: 'active' });
   if (signal.aborted) return;
-  const query = client.getQueryCache().find(exact);
-  if (query) editorialInvalidations.set(query, query.state.dataUpdateCount);
+  markEditorialInvalidated(client, exact);
   await client.invalidateQueries({ ...exact, refetchType: 'none' });
 }
 
@@ -99,7 +120,7 @@ async function refreshEditorialFirstPage(client: QueryClient, queryKey: QueryKey
     if (isViewCancellation(error)) {
       // Route unmount is independent of the owning metadata lifetime.
       if (signal.aborted || query.isActive()) throw error;
-    } else if (error instanceof ApiError && (terminalBrowserSession(error) || error.code === 'invalid_binding')) {
+    } else if (isTerminalMetadataFailure(error)) {
       throw error;
     }
     // A failed read leaves prior pages invalidated and the error available
@@ -206,8 +227,8 @@ export async function refreshProjectMetadata(client: QueryClient, key: QueryKey,
   let refreshFirstWorkerPage = false;
   const editorial = selected.find(prefix => prefix[key.length] === 'map-editorial');
   if (editorial && !interrupted()) await invalidateEditorialChain(client, editorial, viewLifetime);
-  // A catalogue or sibling read must not prevent the independent editorial
-  // refresh. Settle both, but keep terminal session and owner cancellation.
+  // An ordinary catalogue or sibling failure must not prevent the independent
+  // editorial refresh. A known terminal session failure ends all reads.
   let otherFailure: { error: unknown } | undefined;
   try {
   for (const prefix of selected) {
@@ -306,16 +327,15 @@ export async function refreshProjectMetadata(client: QueryClient, key: QueryKey,
     await client.invalidateQueries({ queryKey: firstWorkerKey, exact: true, refetchType: 'none' });
   }
   } catch (error) {
+    // Let the metadata owner tear down the binding and private cache now;
+    // do not start another authenticated read after learning it is terminal.
+    if (isTerminalMetadataFailure(error)) throw error;
     otherFailure = { error };
-  } finally {
-    const editorialFailure = editorial && !interrupted()
-      ? await refreshEditorialFirstPage(client, editorial, viewLifetime).then(() => undefined, (error: unknown) => ({ error }))
-      : undefined;
-    if (otherFailure) {
-      const error = editorialFailure?.error;
-      if (error instanceof ApiError && (terminalBrowserSession(error) || error.code === 'invalid_binding')) throw error;
-      throw otherFailure.error;
-    }
-    if (editorialFailure) throw editorialFailure.error;
   }
+  const editorialFailure = editorial && !interrupted()
+    ? await refreshEditorialFirstPage(client, editorial, viewLifetime).then(() => undefined, (error: unknown) => ({ error }))
+    : undefined;
+  if (editorialFailure && isTerminalMetadataFailure(editorialFailure.error)) throw editorialFailure.error;
+  if (otherFailure) throw otherFailure.error;
+  if (editorialFailure) throw editorialFailure.error;
 }

@@ -210,8 +210,8 @@ func editorialResultCounters(line []byte) (map[string]int, bool) {
 		return nil, false
 	}
 	expected := map[string]int{
-		"editorial_reads": 2, "compact_reads": 1, "individual_reads": 1, "external_page_requests": 0,
-		"fixture_entries": 3, "session_posts": 1, "session_deletes": 1, "session_renewals": 0,
+		"editorial_reads": 2, "compact_reads": 3, "individual_reads": 1, "external_page_requests": 0,
+		"fixture_entries": 5, "session_posts": 1, "session_deletes": 1, "session_renewals": 0,
 		"domain_writes": 0, "errors": 0, "publication_fixture_calls": 5, "appearance_fixture_calls": 1,
 		"public_reads": 2, "public_snapshots": 1, "public_history": 0, "public_private_requests": 0,
 		"public_private_session_lookups": 0, "public_writes": 0, "public_errors": 0,
@@ -238,7 +238,7 @@ func editorialResultCounters(line []byte) (map[string]int, bool) {
 }
 
 func TestEditorialResultCounters(t *testing.T) {
-	const pass = `{"state":"PASS","editorial_reads":2,"compact_reads":1,"individual_reads":1,"external_page_requests":0,"fixture_entries":3,"session_posts":1,"session_deletes":1,"session_renewals":0,"domain_writes":0,"errors":0,"publication_fixture_calls":5,"appearance_fixture_calls":1,"public_reads":2,"public_snapshots":1,"public_history":0,"public_private_requests":0,"public_private_session_lookups":0,"public_writes":0,"public_errors":0}`
+	const pass = `{"state":"PASS","editorial_reads":2,"compact_reads":3,"individual_reads":1,"external_page_requests":0,"fixture_entries":5,"session_posts":1,"session_deletes":1,"session_renewals":0,"domain_writes":0,"errors":0,"publication_fixture_calls":5,"appearance_fixture_calls":1,"public_reads":2,"public_snapshots":1,"public_history":0,"public_private_requests":0,"public_private_session_lookups":0,"public_writes":0,"public_errors":0}`
 	if _, ok := editorialResultCounters([]byte(pass)); !ok {
 		t.Fatal("explicit zero counters rejected")
 	}
@@ -292,7 +292,7 @@ func editorialFailureLabel(line []byte) (string, string, bool) {
 	case "project-editorial":
 		switch failure.Checkpoint {
 		case "ordered-content", "section-count", "section-order", "markdown", "no-markdown-images", "private-editorial-content", "read-count", "canvas-markdown",
-			"layout-1440", "layout-390", "layout-320", "section-anchor-1440", "section-anchor-390", "section-anchor-320", "live-update", "mounted-editorial-continuation", "mounted-editorial-automatic-restart", "mounted-editorial-cursorless-retry", "closed-catalogue", "catalogue-detail", "disconnect":
+			"layout-1440", "layout-390", "layout-320", "section-anchor-1440", "section-anchor-390", "section-anchor-320", "live-update", "mounted-editorial-continuation", "mounted-editorial-automatic-restart", "mounted-editorial-cursorless-retry", "closed-catalogue", "mounted-editorial-idle-reinvalidation", "catalogue-detail", "disconnect":
 			return failure.Phase, failure.Checkpoint, true
 		}
 	case "public-editorial":

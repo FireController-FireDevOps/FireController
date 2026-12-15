@@ -180,6 +180,51 @@ try {
   await page.locator('.editorial-catalogue > summary').click();
   await expect.poll(() => compactReads,{timeout:5000}).toBe(1);
   need(individualReads === 0);
+  checkpoint='mounted-editorial-idle-reinvalidation';
+  const catalogueURL = url => url.origin === config.origin && url.pathname === prefix + '/map/entries';
+  const eventCursors = [];
+  await page.route(editorialURL, async route => {
+    const cursor = new URL(route.request().url()).searchParams.get('cursor');
+    eventCursors.push(cursor);
+    if (cursor === 'failed-continuation') {
+      // A malformed success exercises the same query error state as a 503
+      // without counting an expected HTTP error in the packaged smoke.
+      await route.fulfill({json:{items:null,has_more:false}});
+    } else if (eventCursors.length === 1) {
+      const response = await route.fetch({maxRedirects:0});
+      await route.fulfill({response,json:{...await response.json(),has_more:true,cursor:'failed-continuation'}});
+    } else {
+      await route.continue();
+    }
+  });
+  await create({kind:'section',title:'Before continuation failure',position:30});
+  const loadMore = page.getByRole('button',{name:'Load more Project content',exact:true});
+  await loadMore.click();
+  await expect(page.getByText('More Project content could not be loaded. Try again.',{exact:true})).toBeVisible();
+  await expect(loadMore).toBeEnabled();
+  let catalogueStarted = false;
+  let releaseCatalogue;
+  const heldCatalogue = new Promise(resolve => { releaseCatalogue = resolve; });
+  await page.route(catalogueURL, async route => {
+    catalogueStarted = true;
+    await heldCatalogue;
+    await route.continue();
+  });
+  try {
+    await create({kind:'section',title:'Reinvalidated with sibling held',position:40});
+    await expect.poll(() => catalogueStarted,{timeout:5000}).toBe(true);
+    await expect(loadMore).toHaveCount(0);
+    await expect(page.getByText('Showing previously loaded Project content. Refresh to see the latest version.',{exact:true})).toBeVisible();
+    await expect(page.getByRole('button',{name:'Retry Project refresh',exact:true})).toBeVisible();
+    expect(eventCursors).toEqual([null,'failed-continuation']);
+  } finally {
+    releaseCatalogue();
+  }
+  await expect(entries).toHaveCount(5);
+  expect(eventCursors).toEqual([null,'failed-continuation',null]);
+  await page.unroute(catalogueURL);
+  await page.unroute(editorialURL);
+
   checkpoint='catalogue-detail';
   await page.locator('.editorial-catalogue').getByRole('link',{name:'Project intent',exact:true}).click();
   await expect(page.locator('.panel.brief')).toBeVisible();

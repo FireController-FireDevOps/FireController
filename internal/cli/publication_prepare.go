@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/benhook1013/FireController/internal/client"
+	"github.com/benhook1013/FireController/internal/privateartifact"
 )
 
 type publicationPreparedReceipt struct {
@@ -74,6 +75,20 @@ func executePublicationPreparation(ctx context.Context, c *client.Client, in *pu
 	return publicationPreparedReceipt{input.ExpectedRevision, sha, in.output}, nil
 }
 
+// File modes are not Windows ACLs. On Windows the actual open handle must
+// separately establish owner-only access on an ACL-enforcing volume.
+func preparedPublicationPrivate(info os.FileInfo) bool {
+	return info != nil && info.Mode().IsRegular() && (runtime.GOOS == "windows" || info.Mode().Perm()&0077 == 0)
+}
+
+func preparedPublicationMatches(original, candidate os.FileInfo) bool {
+	return preparedPublicationPrivate(candidate) && os.SameFile(original, candidate)
+}
+
+func preparedPublicationUncertain() error {
+	return &client.Error{Code: "prepared_file_uncertain", Message: "A file was linked but the selected prepared artifact could not be confirmed.", Action: "Inspect the original output directory and use publication preview only on the intended file. Do not overwrite it. Publication was not changed."}
+}
+
 // Stage complete bytes privately and then link them atomically into the new
 // path. The final path is never replaced, including if it becomes a symlink.
 func savePreparedPublication(ctx context.Context, path string, data []byte) error {
@@ -98,11 +113,17 @@ func savePreparedPublication(ctx context.Context, path string, data []byte) erro
 	if err != nil {
 		return publicationOutputFailure("prepared_file_failed")
 	}
-	defer f.Close()
-	if dir != nil {
-		defer dir.Remove(stage)
-	} else {
-		defer os.Remove(f.Name())
+	defer func() {
+		_ = f.Close()
+		if dir != nil {
+			_ = dir.Remove(stage)
+		} else {
+			_ = os.Remove(f.Name())
+		}
+	}()
+	original, err := f.Stat()
+	if err != nil || !preparedPublicationPrivate(original) || !privateartifact.CheckOpenedOwnerACL(f) {
+		return publicationOutputFailure("prepared_file_failed")
 	}
 	n, err := f.Write(data)
 	if err == nil && n != len(data) {
@@ -111,8 +132,7 @@ func savePreparedPublication(ctx context.Context, path string, data []byte) erro
 	if err == nil {
 		err = f.Sync()
 	}
-	closed := f.Close()
-	if err != nil || closed != nil {
+	if err != nil {
 		return publicationOutputFailure("prepared_file_failed")
 	}
 	if err := ctx.Err(); err != nil {
@@ -124,8 +144,21 @@ func savePreparedPublication(ctx context.Context, path string, data []byte) erro
 		if statErr != nil || currentErr != nil || !os.SameFile(parent, current) {
 			return publicationOutputFailure("prepared_file_failed")
 		}
+		staged, statErr := dir.Lstat(stage)
+		if statErr != nil || !preparedPublicationMatches(original, staged) {
+			return publicationOutputFailure("prepared_file_failed")
+		}
 		err = dir.Link(stage, basename)
 	} else {
+		// The Windows staging handle is opened without sharing; close it for
+		// linking but retain the identity read from that exact private handle.
+		if err := f.Close(); err != nil {
+			return publicationOutputFailure("prepared_file_failed")
+		}
+		staged, statErr := os.Lstat(f.Name())
+		if statErr != nil || !preparedPublicationMatches(original, staged) {
+			return publicationOutputFailure("prepared_file_failed")
+		}
 		err = os.Link(f.Name(), path)
 	}
 	if err != nil {
@@ -145,11 +178,17 @@ func savePreparedPublication(ctx context.Context, path string, data []byte) erro
 		if syncErr != nil {
 			return &client.Error{Code: "prepared_file_uncertain", Message: "The prepared file exists but directory durability could not be confirmed.", Action: "Inspect the selected file and run publication preview with it; do not overwrite it. Publication was not changed."}
 		}
-		retained, retainedErr := dir.Stat(basename)
-		selected, selectedErr := os.Lstat(path)
-		if retainedErr != nil || selectedErr != nil || !os.SameFile(retained, selected) {
-			return &client.Error{Code: "prepared_file_uncertain", Message: "The prepared file was saved but its selected path could not be confirmed.", Action: "Inspect the original output directory before retrying. Publication was not changed."}
+		retained, retainedErr := dir.Lstat(basename)
+		if retainedErr != nil || !preparedPublicationMatches(original, retained) {
+			return preparedPublicationUncertain()
 		}
+	}
+	selected, selectedErr := os.Lstat(path)
+	if selectedErr != nil || !preparedPublicationMatches(original, selected) {
+		return preparedPublicationUncertain()
+	}
+	if dir != nil && f.Close() != nil {
+		return preparedPublicationUncertain()
 	}
 	return nil
 }

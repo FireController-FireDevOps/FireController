@@ -1,5 +1,5 @@
-import { isEditorialChainInvalidated } from './project-metadata';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { isEditorialChainInvalidated, subscribeEditorialInvalidation } from './project-metadata';
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { Link, useParams } from 'react-router';
 import { infiniteQueryOptions, replaceEqualDeep, useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query';
 import type { InfiniteData, QueryClient } from '@tanstack/react-query';
@@ -115,7 +115,9 @@ function ProjectEditorial({ label }: { label: string }) {
     }
   }, [accessEnded, client, options, query.fetchStatus, restartCursor]);
   const entries = accessEnded ? [] : (query.data?.pages.flatMap(page => page.items) ?? []);
-  const editorialInvalidated = query.isStale && isEditorialChainInvalidated(client, options.queryKey);
+  const subscribe = useCallback((listener: () => void) => subscribeEditorialInvalidation(client, listener), [client]);
+  const getInvalidated = useCallback(() => isEditorialChainInvalidated(client, options.queryKey), [client, options.queryKey]);
+  const editorialInvalidated = useSyncExternalStore(subscribe, getInvalidated, getInvalidated);
   const editorialRefreshFailed = !accessEnded && !restartRequired && !query.isFetchNextPageError && (query.isRefetchError || query.isLoadingError);
   // Event refetches replace loaded pages and their cursors together. Even an
   // already-queued click must not supersede that refresh.
