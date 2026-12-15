@@ -25,6 +25,15 @@ func (s *Store) Read(ctx context.Context, scope Scope, fn func(context.Context, 
 	return s.read(ctx, scope, "read", fn)
 }
 
+// ReadWakeManager rechecks the native project manager grant in the same
+// snapshot as host wake reads, not just at HTTP admission.
+func (s *Store) ReadWakeManager(ctx context.Context, scope Scope, fn func(context.Context, *sql.Tx) error) error {
+	if !scope.Administrative() || scope.BrowserSession() || scope.ProjectID == "" {
+		return Fail("forbidden", "A project manager bearer is required for the Codex host feed.", 403)
+	}
+	return s.read(ctx, scope, "admin", fn)
+}
+
 // ReadForWrite previews a project mutation without writing or reserving anything.
 // It rechecks project write authority (or a stronger scope requirement) in the
 // same snapshot used by the preview.

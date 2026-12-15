@@ -128,7 +128,7 @@ func getHostWakeClaim(store *core.Store) http.HandlerFunc {
 			return
 		}
 		var claim hostWakeClaim
-		err = store.Read(r.Context(), scope, func(ctx context.Context, tx *sql.Tx) error {
+		err = store.ReadWakeManager(r.Context(), scope, func(ctx context.Context, tx *sql.Tx) error {
 			err := tx.QueryRowContext(ctx, `WITH eligible AS (SELECT h.worker_id,h.generation,l.kind,l.target`+hostWakeEligible+` AND h.worker_id=? AND h.generation=?)
  SELECT c.worker_id,c.generation,c.kind,c.target FROM eligible c JOIN events e
  ON e.project_id=? AND e.sequence=? AND json_extract(e.payload_json,'$.recipient_worker_id')=c.worker_id
@@ -154,7 +154,7 @@ func HostWakeFeed(host string) string { return "wake:codex-host:" + strings.ToLo
 func readHostWakeAttention(ctx context.Context, store *core.Store, scope core.Scope, host string, after int64, resume bool, limit int) (hostWakeAttentionPage, error) {
 	filter := HostWakeFeed(host)
 	page := hostWakeAttentionPage{Items: make([]hostWakeAttentionItem, 0)}
-	err := store.Read(ctx, scope, func(ctx context.Context, tx *sql.Tx) error {
+	err := store.ReadWakeManager(ctx, scope, func(ctx context.Context, tx *sql.Tx) error {
 		var head int64
 		if err := tx.QueryRowContext(ctx, `SELECT coalesce(max(sequence),0) FROM events WHERE project_id=?`, scope.ProjectID).Scan(&head); err != nil {
 			return err

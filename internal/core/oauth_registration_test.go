@@ -1,9 +1,11 @@
 package core
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"fmt"
+	"net/http/httptest"
 	"path/filepath"
 	"testing"
 	"time"
@@ -223,6 +225,27 @@ func TestRetainedProjectWriterCredentialSurvivesOrdinaryOAuthRotation(t *testing
 	if err := db.QueryRowContext(ctx, `SELECT c.principal_id FROM credentials c JOIN oauth_grants g ON g.credential_id=c.id WHERE g.client_id=?`, client.ID).Scan(&scope.PrincipalID); err != nil {
 		t.Fatal(err)
 	}
+	request := httptest.NewRequest("GET", "/fixture", nil)
+	request.SetPathValue("project_id", scope.ProjectID)
+	request.Header.Set("X-FC-Worker", scope.WorkerID)
+	request.Header.Set("Authorization", "Bearer "+tokens.Access)
+	boundScope, err := store.Scope(request.WithContext(ctx), "read")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Read(ctx, boundScope, func(ctx context.Context, tx *sql.Tx) error {
+		bound, err := IsBoundConnectorWorker(ctx, tx, boundScope)
+		if err != nil {
+			return err
+		}
+		if !bound {
+			return errors.New("ordinary exact OAuth worker binding was not resolved")
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+
 	check := func() {
 		t.Helper()
 		tx, err := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})

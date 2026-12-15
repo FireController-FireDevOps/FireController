@@ -45,10 +45,13 @@ changed and remain available in FireController.
 ### Moving a binding without a late wake from the old helper
 
 For a coordinated handoff, pause the worker and stop all Codex wake helpers
-serving the old project/host. Verify they have exited before clearing or
-replacing the old binding. A pause or clear alone is not that barrier: an
-already-authorized delivery may still be in flight. If the old helper cannot be
-accounted for, do not claim an exclusive handoff. A reminder already accepted
+serving the old project/host. Stop gracefully and wait for both the helpers and
+any in-flight `codex queue` child processes for the old binding to exit before
+clearing or replacing it. If a helper was forced to stop, separately verify its
+queue child is no longer running; the parent exiting does not prove that. Do not
+interrupt unrelated queue work. A pause or clear alone is not the barrier. If
+any old helper or its queue child cannot be accounted for, do not claim an
+exclusive handoff. A reminder already accepted
 by Codex, including one whose enqueue result was uncertain, cannot be recalled.
 
 Once the new binding is verified, resume the worker and restart the helper

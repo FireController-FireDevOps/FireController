@@ -150,7 +150,11 @@ func streamWithPosition[P any](s *Store, ctx context.Context, scope Scope, curso
 			case <-heartbeats.C:
 				// Check current authorization, without replay/domain scans, and
 				// close the read transaction before touching a slow transport.
-				err = s.Read(ctx, scope, func(context.Context, *sql.Tx) error { return nil })
+				readAuthorization := s.Read
+				if topic == hostWakeTopic(scope.ProjectID) {
+					readAuthorization = s.ReadWakeManager
+				}
+				err = readAuthorization(ctx, scope, func(context.Context, *sql.Tx) error { return nil })
 				if ctxErr := ctx.Err(); ctxErr != nil {
 					return ctxErr
 				}
