@@ -214,6 +214,7 @@ func TestHostedContributorComparisonAllowsMarkerlessAndMatching(t *testing.T) {
 	head, base := strings.Repeat("a", 40), strings.Repeat("b", 40)
 	for _, body := range []string{
 		"Ordinary architecture note.",
+		"Explain why reviewing files is necessary.",
 		"Reviewing files that changed from the base of the PR and between " + base + " and " + head + ".",
 	} {
 		if !HostedContributorComparisonCompatible(body, head, base) {

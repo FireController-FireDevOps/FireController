@@ -208,6 +208,7 @@ func TestWatchedBranchOperatorContactReceivesChangedFailureSet(t *testing.T) {
 
 func TestWatchedBranchContactFailureIsolatedByProject(t *testing.T) {
 	f := setup(t)
+	blockedProject, healthyProject := min(f.home, f.other), max(f.home, f.other)
 	if err := inbox.EnsureRolesSchema(t.Context(), f.store); err != nil {
 		t.Fatal(err)
 	}
@@ -221,7 +222,7 @@ func TestWatchedBranchContactFailureIsolatedByProject(t *testing.T) {
 		}
 	}
 	if _, err := f.store.DB().Exec(`CREATE TRIGGER synthetic_contact_failure BEFORE INSERT ON inbox_messages
- WHEN NEW.project_id='` + f.home + `'
+ WHEN NEW.project_id='` + blockedProject + `'
  BEGIN SELECT RAISE(ABORT, 'synthetic contact publish failure'); END`); err != nil {
 		t.Fatal(err)
 	}
@@ -246,8 +247,8 @@ func TestWatchedBranchContactFailureIsolatedByProject(t *testing.T) {
 	if err := m.Check(t.Context()); err == nil || !strings.Contains(err.Error(), "synthetic contact publish failure") {
 		t.Fatalf("unexpected check result: %v", err)
 	}
-	assertProject(f.home, 0, 1)
-	assertProject(f.other, 1, 1)
+	assertProject(blockedProject, 0, 1)
+	assertProject(healthyProject, 1, 1)
 	if _, err := f.store.DB().Exec("DROP TRIGGER synthetic_contact_failure"); err != nil {
 		t.Fatal(err)
 	}
@@ -256,12 +257,13 @@ func TestWatchedBranchContactFailureIsolatedByProject(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	assertProject(f.home, 1, 1)
-	assertProject(f.other, 1, 1)
+	assertProject(blockedProject, 1, 1)
+	assertProject(healthyProject, 1, 1)
 }
 
 func TestWatchedBranchOpeningMetadataFailureIsolatedByProject(t *testing.T) {
 	f := setup(t)
+	blockedProject, healthyProject := min(f.home, f.other), max(f.home, f.other)
 	if err := inbox.EnsureRolesSchema(t.Context(), f.store); err != nil {
 		t.Fatal(err)
 	}
@@ -275,7 +277,7 @@ func TestWatchedBranchOpeningMetadataFailureIsolatedByProject(t *testing.T) {
 		}
 	}
 	if _, err := f.store.DB().Exec(`CREATE TRIGGER synthetic_contact_failure BEFORE INSERT ON metadata
- WHEN NEW.key='instance_health:branch_operator_opening:` + f.home + ` develop'
+ WHEN NEW.key='instance_health:branch_operator_opening:` + blockedProject + ` develop'
  BEGIN SELECT RAISE(ABORT, 'synthetic branch opening metadata failure'); END`); err != nil {
 		t.Fatal(err)
 	}
@@ -300,17 +302,17 @@ func TestWatchedBranchOpeningMetadataFailureIsolatedByProject(t *testing.T) {
 	if err := m.Check(t.Context()); err == nil || !strings.Contains(err.Error(), "synthetic branch opening metadata failure") {
 		t.Fatalf("unexpected check result: %v", err)
 	}
-	assertProject(f.home, 0, 1)
+	assertProject(blockedProject, 0, 1)
 	warningID := func() string {
 		t.Helper()
 		var id string
-		if err := f.store.DB().QueryRow(`SELECT id FROM instance_health_issues WHERE kind='branch_ci_failed' AND state='open' AND subject=?`, f.home+" develop").Scan(&id); err != nil || id == "" {
+		if err := f.store.DB().QueryRow(`SELECT id FROM instance_health_issues WHERE kind='branch_ci_failed' AND state='open' AND subject=?`, blockedProject+" develop").Scan(&id); err != nil || id == "" {
 			t.Fatalf("open warning: id=%q err=%v", id, err)
 		}
 		return id
 	}
 	original := warningID()
-	assertProject(f.other, 1, 1)
+	assertProject(healthyProject, 1, 1)
 	if _, err := f.store.DB().Exec("DROP TRIGGER synthetic_contact_failure"); err != nil {
 		t.Fatal(err)
 	}
@@ -319,11 +321,11 @@ func TestWatchedBranchOpeningMetadataFailureIsolatedByProject(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	assertProject(f.home, 1, 1)
+	assertProject(blockedProject, 1, 1)
 	if id := warningID(); id != original {
 		t.Fatalf("retry replaced warning: got %q want %q", id, original)
 	}
-	assertProject(f.other, 1, 1)
+	assertProject(healthyProject, 1, 1)
 }
 
 // The second watch serves a different own-push run, but lives in the same
@@ -501,7 +503,7 @@ func TestWatchedBranchConfirmsGreenAttemptEvenWithoutHeadMovement(t *testing.T) 
 	if _, err := f.store.DB().Exec(`INSERT INTO project_watched_branches VALUES(?, '["develop"]',1,'test','2026-01-01T00:00:00Z')`, f.home); err != nil {
 		t.Fatal(err)
 	}
-	p := &movingGreenAttemptFixture{branchFixture: branchFixture{head: strings.Repeat("a", 40), red: true}, moveOnRead: 4}
+	p := &movingGreenAttemptFixture{branchFixture: branchFixture{head: strings.Repeat("a", 40), red: true}, moveOnRead: 5}
 	m := instancehealth.New(f.store, instancehealth.Config{
 		BranchCI: func(context.Context, string) instancehealth.BranchCIReader { return p },
 	})
@@ -520,12 +522,12 @@ func TestWatchedBranchConfirmsGreenAttemptEvenWithoutHeadMovement(t *testing.T) 
 		}
 		t.Fatalf("no branch issue in state %s", state)
 	}
-	check(2, "open") // Red also rechecks the live attempt.
+	check(3, "open") // Red brackets the final checks read with attempt evidence.
 	p.red = false
 	p.workflowConclusion = "success"
-	check(4, "open")                     // Attempt 2 queues on the same SHA during confirmation.
+	check(5, "open")                     // Attempt 2 queues on the same SHA during confirmation.
 	p.rerunCompleted, p.red = true, true // Indexed attempt 1 check is still stale.
-	check(7, "resolved")                 // Exact passing jobs and both inventories must agree.
+	check(9, "resolved")                 // Exact passing jobs and both inventories must agree.
 	if p.rerunJobReads != 1 {
 		t.Fatalf("exact completed rerun job reads=%d, want 1", p.rerunJobReads)
 	}
@@ -551,7 +553,7 @@ func TestWatchedBranchWarningWaitsForConfirmationOfSameAttempt(t *testing.T) {
 	}
 	p := &movingGreenAttemptFixture{
 		branchFixture: branchFixture{head: strings.Repeat("a", 40), red: true},
-		moveOnRead:    4, rerunCompleted: true,
+		moveOnRead:    5, rerunCompleted: true,
 	}
 	m := instancehealth.New(f.store, instancehealth.Config{
 		BranchCI: func(context.Context, string) instancehealth.BranchCIReader { return p },
@@ -571,7 +573,7 @@ func TestWatchedBranchWarningWaitsForConfirmationOfSameAttempt(t *testing.T) {
 	check("open")
 	p.red, p.workflowConclusion = false, "success"
 	check("open") // Same run ID and completed status, but confirmation moved to attempt 2.
-	if p.inventoryReads != 4 || p.rerunJobReads != 0 {
+	if p.inventoryReads != 5 || p.rerunJobReads != 0 {
 		t.Fatalf("unexpected reads during confirmation: inventories=%d exact=%d", p.inventoryReads, p.rerunJobReads)
 	}
 	check("resolved") // Both confirmation inventories now agree with the exact attempt.
