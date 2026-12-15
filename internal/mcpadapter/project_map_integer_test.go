@@ -43,3 +43,33 @@ func TestProjectMapToolExpectedRevisionsUseExactSchemaIntegers(t *testing.T) {
 		})
 	}
 }
+
+func TestProjectMapReadUsesExactSchemaIntegers(t *testing.T) {
+	for _, tc := range []struct {
+		tool, input string
+		revision    int64
+		limit       int
+	}{
+		{"map_entry_revision_read", `{"entry_id":"entry","revision":9.223372036854775807e18}`, math.MaxInt64, 25},
+		{"map_entry_revision_read", `{"entry_id":"entry","revision":1e18}`, 1000000000000000000, 25},
+		{"map_entry_history", `{"entry_id":"entry","limit":1.5e1}`, 0, 15},
+		{"map_entry_list", `{"limit":100.0}`, 0, 100},
+		{"job_workstream_history", `{"job_id":"job","limit":0.5e1}`, 0, 5},
+		{"job_workstream_history", `{"job_id":"job"}`, 0, 25},
+	} {
+		got, err := projectMapArguments(tc.tool, json.RawMessage(tc.input))
+		if err != nil || got.projectMap.revision != tc.revision || got.projectMap.page.Limit != tc.limit {
+			t.Fatalf("%s %s: got %+v, err=%v", tc.tool, tc.input, got.projectMap, err)
+		}
+	}
+	for _, token := range []string{"1e19", "1e-19", "0e0"} {
+		if _, err := projectMapArguments("map_entry_revision_read", json.RawMessage(`{"entry_id":"entry","revision":`+token+"}")); err == nil {
+			t.Fatalf("out-of-range or fractional revision %s accepted", token)
+		}
+	}
+	for _, token := range []string{"1.01e2", "0.5e-1", "0e0"} {
+		if _, err := projectMapArguments("map_entry_list", json.RawMessage(`{"limit":`+token+"}")); err == nil {
+			t.Fatalf("out-of-range or fractional page limit %s accepted", token)
+		}
+	}
+}

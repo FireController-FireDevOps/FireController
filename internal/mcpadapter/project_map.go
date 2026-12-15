@@ -158,11 +158,11 @@ func projectMapArguments(name string, data json.RawMessage) (arguments, error) {
 		Entry            json.RawMessage `json:"entry"`
 		Changes          json.RawMessage `json:"changes"`
 		ExpectedRevision json.RawMessage `json:"expected_revision"`
-		Revision         *int64          `json:"revision"`
+		Revision         json.RawMessage `json:"revision"`
 		WorkstreamID     *string         `json:"workstream_id"`
 		Kind             *string         `json:"kind"`
 		Archived         *bool           `json:"archived"`
-		Limit            *int            `json:"limit"`
+		Limit            json.RawMessage `json:"limit"`
 		Cursor           *string         `json:"cursor"`
 	}
 	if strictjson.Decode(data, &in) != nil {
@@ -230,10 +230,11 @@ func projectMapArguments(name string, data json.RawMessage) (arguments, error) {
 		}
 	}
 	if in.Revision != nil {
-		if *in.Revision < 1 {
+		revision, valid := exactProjectMapInteger(in.Revision, math.MaxInt64)
+		if !valid || revision < 1 {
 			return args, invalidArguments()
 		}
-		m.revision = *in.Revision
+		m.revision = revision
 	}
 	if in.Kind != nil {
 		if *in.Kind != "workstream" && *in.Kind != "return_point" && *in.Kind != "section" {
@@ -245,10 +246,11 @@ func projectMapArguments(name string, data json.RawMessage) (arguments, error) {
 		m.filter.Archived = *in.Archived
 	}
 	if in.Limit != nil {
-		if *in.Limit < 1 || *in.Limit > 100 {
+		limit, valid := exactProjectMapInteger(in.Limit, 100)
+		if !valid || limit < 1 {
 			return args, invalidArguments()
 		}
-		m.page.Limit = *in.Limit
+		m.page.Limit = int(limit)
 	}
 	if in.Cursor != nil {
 		if !validEventCursor(*in.Cursor) {
