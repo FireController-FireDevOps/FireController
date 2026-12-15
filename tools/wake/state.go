@@ -26,13 +26,15 @@ type wakeState struct {
 	Alternatives map[string][]client.HostWakeAttentionItem `json:"-"`
 }
 
-// Version 2 omits the legacy pending key so old readers refuse rather than
-// advancing a cursor they cannot interpret.
+// Version 2 writes the legacy pending field explicitly as null. Older
+// readers initialize their map before decoding, so omission alone is
+// accepted and could advance a cursor while dropping queued work.
 type wakeStateV2 struct {
-	Version      int                                       `json:"version"`
-	Cursor       string                                    `json:"cursor"`
-	Candidates   map[string]client.HostWakeAttentionItem   `json:"candidates"`
-	Alternatives map[string][]client.HostWakeAttentionItem `json:"alternatives,omitempty"`
+	Version       int                                       `json:"version"`
+	LegacyPending map[string]client.HostWakeAttentionItem   `json:"pending"`
+	Cursor        string                                    `json:"cursor"`
+	Candidates    map[string]client.HostWakeAttentionItem   `json:"candidates"`
+	Alternatives  map[string][]client.HostWakeAttentionItem `json:"alternatives,omitempty"`
 }
 
 func validWakeCandidates(s wakeState) bool {

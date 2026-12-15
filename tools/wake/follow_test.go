@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -382,6 +383,19 @@ func TestJournalRevalidatesOlderSameBindingOnlyAfterDefinitiveRefusal(t *testing
 			t.Fatal(err)
 		}
 	}
+	serialized, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The previous reader pre-initialized Pending and required it to be
+	// non-nil after unmarshaling. Omitting the field leaves that map intact.
+	legacy := struct {
+		Pending map[string]client.HostWakeAttentionItem `json:"pending"`
+	}{Pending: map[string]client.HostWakeAttentionItem{}}
+	if err := json.Unmarshal(serialized, &legacy); err != nil || legacy.Pending != nil {
+		t.Fatalf("v2 journal must make the old reader reject it: %v", err)
+	}
+
 	state, err = readState(path)
 	if err != nil || len(state.Alternatives["worker"]) != 1 {
 		t.Fatalf("reopened journal: %+v, %v", state, err)
