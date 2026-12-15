@@ -20,11 +20,14 @@ var architectureBadge = regexp.MustCompile(`^<sub><picture><source media="\(pref
 // Architecture markers have authority at review-body level only. In
 // particular, a details prompt can contain verbatim review-shaped examples.
 // Track Markdown HTML block containers; inline badge markup is not a scope.
-var architectureHTMLScope = regexp.MustCompile(`(?i)<(/?)(address|article|aside|blockquote|body|caption|center|dd|details|dialog|div|dl|dt|fieldset|figure|figcaption|footer|form|h[1-6]|header|hgroup|html|iframe|li|main|menu|nav|noembed|noframes|ol|p|script|section|style|summary|table|template|tbody|td|tfoot|th|thead|tr|ul)(?:[ \t][^<>]*)?>`)
+// Match complete tags before considering scope. A tag-shaped string in a
+// quoted attribute belongs to the containing token, not to the scope stack.
+var architectureHTMLTag = regexp.MustCompile(`(?i)<(/?)([a-z][a-z0-9-]*)(?:[ \t](?:[^<>"']|"[^"]*"|'[^']*')*)?>`)
+var architectureHTMLScope = regexp.MustCompile(`(?i)^(?:address|article|aside|blockquote|body|caption|center|dd|details|dialog|div|dl|dt|fieldset|figure|figcaption|footer|form|h[1-6]|header|hgroup|html|iframe|li|main|menu|nav|noembed|noframes|ol|p|script|section|style|summary|table|template|tbody|td|tfoot|th|thead|tr|ul)$`)
 
 func startsArchitectureHTMLScope(text string) bool {
-	match := architectureHTMLScope.FindStringIndex(text)
-	return match != nil && match[0] == 0
+	match := architectureHTMLTag.FindStringSubmatchIndex(text)
+	return match != nil && match[0] == 0 && architectureHTMLScope.MatchString(text[match[4]:match[5]])
 }
 
 // architectureScopeText masks complete, same-line Markdown code spans
@@ -42,7 +45,7 @@ func architectureScopeText(line string) string {
 		next[i] = lastByLength[width]
 		lastByLength[width] = i + 1
 	}
-	tags := architectureHTMLScope.FindAllStringIndex(line, -1)
+	tags := architectureHTMLTag.FindAllStringIndex(line, -1)
 	tagIndex := 0
 	var masked []byte
 	for i := 0; i < len(ticks); i++ {
@@ -74,6 +77,21 @@ func architectureScopeText(line string) string {
 	return string(masked)
 }
 
+type architectureScopeTag struct {
+	name    string
+	closing bool
+}
+
+func architectureScopeTags(line string) []architectureScopeTag {
+	var scopes []architectureScopeTag
+	for _, tag := range architectureHTMLTag.FindAllStringSubmatch(architectureScopeText(line), -1) {
+		if architectureHTMLScope.MatchString(tag[2]) {
+			scopes = append(scopes, architectureScopeTag{strings.ToLower(tag[2]), tag[1] == "/"})
+		}
+	}
+	return scopes
+}
+
 func architectureClosesParagraph(tag string) bool {
 	switch tag {
 	case "address", "article", "aside", "blockquote", "details", "div", "dl", "fieldset", "figcaption", "figure", "footer", "form",
@@ -100,10 +118,10 @@ func readArchitectureRows(body string, lines []findingLine) (rows []architecture
 		// A block already open can close after prose, but its closing line
 		// remains nested. Outside a block, inline tags cannot open a scope.
 		if nested || startsArchitectureHTMLScope(line.text) {
-			for _, tag := range architectureHTMLScope.FindAllStringSubmatch(architectureScopeText(line.text), -1) {
+			for _, tag := range architectureScopeTags(line.text) {
+				name := tag.name
 				nested = true
-				name := strings.ToLower(tag[2])
-				if tag[1] != "/" {
+				if !tag.closing {
 					// A paragraph can end implicitly at the next block start.
 					// Never pop past the immediate paragraph to find a match.
 					if len(scope) > 0 && scope[len(scope)-1] == "p" && architectureClosesParagraph(name) {
