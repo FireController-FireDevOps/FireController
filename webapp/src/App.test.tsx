@@ -302,6 +302,26 @@ describe('review queue scroll restoration', () => {
     }
   }
 
+  it('arms input cancellation before the requested page arrives and preserves untouched paging resets', () => {
+    fixture(view => {
+      const cleanup = scheduleReviewQueueScroll(null, 0, view.finish, false);
+      view.paint();
+      expect(view.finish).not.toHaveBeenCalled();
+      view.wheel();
+      expect(view.finish).toHaveBeenCalledExactlyOnceWith(false);
+      cleanup();
+    });
+    fixture(view => {
+      const cleanup = scheduleReviewQueueScroll(null, 0, view.finish, false);
+      view.paint();
+      expect(view.finish).not.toHaveBeenCalled();
+      cleanup(); // Matching page committed; rearm the still-pending reset.
+      scheduleReviewQueueScroll(view.queue, 0, view.finish, true);
+      view.paint();
+      expect(view.finish).toHaveBeenCalledExactlyOnceWith(true);
+    });
+  });
+
   it('does not record a clamped offset while uncached rounds are still loading', () => fixture(view => {
     scheduleReviewQueueScroll(view.queue, 900, view.finish);
     view.paint();

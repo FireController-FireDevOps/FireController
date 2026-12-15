@@ -392,7 +392,7 @@ func TestConcurrentBranchPushDoesNotSendAnInFlightClearanceTwice(t *testing.T) {
 		}
 		return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody}, nil
 	})})
-	m := New(store, Config{Pusher: pusher})
+	m := New(store, Config{Pusher: pusher, Now: func() time.Time { return now }})
 	done := make(chan error, 1)
 	go func() { done <- m.pushFor(ctx, now, branchDelivery, true) }()
 	var releaseOnce sync.Once

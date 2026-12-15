@@ -3,6 +3,7 @@ package reviewexec
 import (
 	"context"
 	"encoding/json"
+	"slices"
 	"strings"
 	"time"
 
@@ -116,7 +117,8 @@ func projectActionsJobLog(request *actionsDiagnosticRequest, facts reviewprovide
 		if len(out.Excerpts) == 0 {
 			return ActionsJobLog{}, actionsDiagnosticUnavailable()
 		}
-		out.MoreFailures = append([]int64{facts.ExcerptFailureOffsets[out.OmittedText]}, out.MoreFailures...)
+		out.MoreFailures = append(slices.Clone(out.MoreFailures), facts.ExcerptFailureOffsets[out.OmittedText])
+		slices.Sort(out.MoreFailures)
 		out.Excerpts, out.OmittedText = out.Excerpts[1:], out.OmittedText+1
 	}
 }

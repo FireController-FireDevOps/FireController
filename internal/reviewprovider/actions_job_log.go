@@ -766,6 +766,10 @@ func jobLogHasFramedEOF(response *http.Response) bool {
 // readJobLogExcerptFrom continues an excerpt scan from a resume offset to the
 // end of the log, again stopping with a resume offset when time runs out.
 func readJobLogExcerptFrom(ctx context.Context, location *url.URL, from int64) (ActionsJobLog, error) {
+	return readJobLogExcerptFromWithLimit(ctx, location, from, jobLogStreamLimit)
+}
+
+func readJobLogExcerptFromWithLimit(ctx context.Context, location *url.URL, from, streamLimit int64) (ActionsJobLog, error) {
 	// Request the preceding byte so a nonzero resume can distinguish a
 	// whole line from a fragment without another round trip.
 	readStart := max(from-1, 0)
@@ -779,12 +783,12 @@ func readJobLogExcerptFrom(ctx context.Context, location *url.URL, from int64) (
 	}
 	unframed := response.StatusCode == http.StatusOK && !jobLogHasFramedEOF(response)
 	var body io.Reader = response.Body
-	scanLimit := int64(jobLogStreamLimit)
+	scanLimit := streamLimit
 	if response.StatusCode == http.StatusOK && from != 0 {
 		// Storage may ignore Range after reporting an interrupted prefix.
 		// Retry within the same absolute stream budget, including discarded
 		// bytes and the byte reserved to detect an incomplete capped line.
-		if from >= scanLimit {
+		if from > scanLimit || from == scanLimit && unframed {
 			return ActionsJobLog{}, providerError("provider_response_too_large", "A log resume offset exceeded the bounded unranged excerpt read.", response.StatusCode, 0, false)
 		}
 		body = io.LimitReader(body, scanLimit+1)
