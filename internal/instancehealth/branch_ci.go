@@ -103,29 +103,85 @@ func confirmRedBranchAttempts(ctx context.Context, reader BranchCIReader, reposi
 	if used == nil {
 		return inv, qualified, false
 	}
-	runs, err := reader.ActionsRunsForHead(ctx, repository, repositoryID, head)
-	var current map[branchAttemptKey]reviewprovider.ActionsHeadRun
-	if err == nil && runs.RepositoryID == repositoryID && strings.EqualFold(runs.Repository, repository) && runs.HeadSHA == head {
-		if _, bound, ok := ownChecks(reviewprovider.CIResultInventory{}, runs, branch); ok {
-			current = selectedBranchAttempts(bound)
+	readCurrent := func() (map[branchAttemptKey]reviewprovider.ActionsHeadRun, bool) {
+		runs, err := reader.ActionsRunsForHead(ctx, repository, repositoryID, head)
+		if err == nil && runs.RepositoryID == repositoryID && strings.EqualFold(runs.Repository, repository) && runs.HeadSHA == head {
+			if _, bound, ok := ownChecks(reviewprovider.CIResultInventory{}, runs, branch); ok {
+				return selectedBranchAttempts(bound), hasUnattributedBranchPush(runs)
+			}
 		}
+		return nil, true
 	}
+	current, changed := readCurrent()
 	previous := selectedBranchAttempts(used)
-	changed := current == nil || hasUnattributedBranchPush(runs)
 	for key := range current {
 		if _, known := previous[key]; !known {
 			changed = true
 		}
 	}
+	type driftedAttempt struct {
+		key branchAttemptKey
+		run reviewprovider.ActionsHeadRun
+	}
+	drifted := map[int64]driftedAttempt{}
 	for suite, run := range used {
 		key := branchAttemptKey{workflow: run.WorkflowID}
 		if key.workflow <= 0 {
 			key.fallbackSuite = suite
 		}
 		confirmed, ok := current[key]
-		if !ok || !sameBranchAttempt(previous[key], confirmed) {
-			delete(qualified, suite)
-			changed = true
+		prior := previous[key]
+		if ok && sameBranchAttempt(prior, confirmed) {
+			continue
+		}
+		changed = true
+		priorVersion := prior.UpdatedAt
+		prior.UpdatedAt = confirmed.UpdatedAt
+		if _, qualifiedSuite := qualified[suite]; ok && qualifiedSuite && run.CheckSuiteID == confirmed.CheckSuiteID && confirmed.RunAttempt == 1 &&
+			confirmed.UpdatedAt.After(priorVersion) && sameBranchAttempt(prior, confirmed) {
+			drifted[suite] = driftedAttempt{key, confirmed}
+			continue
+		}
+		delete(qualified, suite)
+	}
+	if len(drifted) > 0 {
+		// A later version of the same first attempt may still have exact red
+		// jobs. Require matching fresh check rows and fence them with another
+		// read of the same run version; no status-only or aggregate proof.
+		type identity struct{ suite, check int64 }
+		fresh := map[identity]reviewprovider.CICheckRun{}
+		inventory, err := reader.CIResults(ctx, repository, head)
+		if err == nil && inventory.HeadSHA == head && strings.EqualFold(inventory.Repository, repository) {
+			for _, row := range inventory.Checks {
+				fresh[identity{row.SuiteID, row.ID}] = row
+			}
+		}
+		var rechecked map[branchAttemptKey]reviewprovider.ActionsHeadRun
+		if len(fresh) > 0 {
+			rechecked, _ = readCurrent()
+		}
+		retained := map[int64]bool{}
+		inv.Checks = slices.DeleteFunc(inv.Checks, func(row reviewprovider.CICheckRun) bool {
+			drift, needsCheck := drifted[row.SuiteID]
+			if !needsCheck {
+				return false
+			}
+			check, found := fresh[identity{row.SuiteID, row.ID}]
+			latest, current := rechecked[drift.key]
+			if !current || !sameBranchAttempt(drift.run, latest) || !found ||
+				row.Name != check.Name || row.AppID != check.AppID || row.HeadSHA != check.HeadSHA ||
+				!row.StartedAt.Equal(check.StartedAt) || !row.CompletedAt.Equal(check.CompletedAt) ||
+				row.Status != "completed" || !branchFailure(row.Conclusion) ||
+				!sameIndexedBranchResult(row, check) {
+				return true
+			}
+			retained[row.SuiteID] = true
+			return false
+		})
+		for suite := range drifted {
+			if !retained[suite] {
+				delete(qualified, suite)
+			}
 		}
 	}
 	if changed {
@@ -721,6 +777,35 @@ func verdictOf(inv reviewprovider.CIResultInventory, workflows map[int64]reviewp
 	return v
 }
 
+// Only the contact display order changes; the persisted and deduplicated
+// sets remain canonical and independent of notice length.
+func prioritizeBranchNoticeLabels(prior branchState, exact branchVerdict) []string {
+	if len(prior.FailedIDs) == 0 || len(exact.facts) == 0 {
+		return exact.failed
+	}
+	known := make(map[string]bool, len(prior.FailedIDs))
+	for _, id := range prior.FailedIDs {
+		known[id] = true
+	}
+	fresh := make(map[string]bool)
+	for _, fact := range exact.facts {
+		if !known[fact.ID] {
+			fresh[fact.Label] = true
+		}
+	}
+	labels := slices.Clone(exact.failed)
+	slices.SortStableFunc(labels, func(a, b string) int {
+		if fresh[a] == fresh[b] {
+			return 0
+		}
+		if fresh[a] {
+			return -1
+		}
+		return 1
+	})
+	return labels
+}
+
 // Reserve all final normalized labels before resolving collisions, including
 // labels added by the check/status decorators. Unique labels are unchanged.
 func disambiguateBranchContactLabels(facts []branchFailureFact) {
@@ -1137,6 +1222,7 @@ func (m *Monitor) branchCI(ctx context.Context) (finding, error) {
 			// that last Actions read. If this late status check supplies a
 			// successful check inventory, it can also contradict existing
 			// workflow evidence, but cannot add a result or restore proof.
+			lateStatusRead := slices.ContainsFunc(confirmed.Statuses, failedBranchStatus)
 			confirmed, lateStatusesChanged, lateChecks := confirmRedBranchStatuses(ctx, reader, w.Repository, head, confirmed, false)
 			var lateChecksChanged bool
 			if lateChecks != nil {
@@ -1145,7 +1231,7 @@ func (m *Monitor) branchCI(ctx context.Context) (finding, error) {
 			// If the optional late inventory was read, its result can race
 			// another attempt movement. Reconfirm only surviving Actions proof.
 			var afterLateAttemptsChanged bool
-			if len(confirmedWorkflows) > 0 && (lateChecks != nil || lateStatusesChanged) {
+			if len(confirmedWorkflows) > 0 && lateStatusRead {
 				confirmed, confirmedWorkflows, afterLateAttemptsChanged = confirmRedBranchAttempts(ctx, reader, w.Repository, w.RepositoryID, head, branch, observedWorkflows, confirmed, confirmedWorkflows)
 			}
 			if attemptsChanged || finalAttemptsChanged || afterLateAttemptsChanged || statusesChanged || finalStatusesChanged || lateStatusesChanged || checksChanged || lateChecksChanged || incompleteFinalChecks {
@@ -1187,10 +1273,11 @@ func (m *Monitor) branchCI(ctx context.Context) (finding, error) {
 		case len(v.failed) > 0:
 			// A new failure set while already red is a new break: tell
 			// the operators again (7e26126 then a474836, 12 Dec 2026).
+			exact := preserveBranchCheckIDs(state, v)
+			redFailures[subject] = prioritizeBranchNoticeLabels(state, exact)
 			state = withBranchFailureVerdict(state, v)
 			redHeads[subject] = head
-			redFailures[subject] = v.failed
-			exact := preserveBranchCheckIDs(state, v)
+			exact = preserveBranchCheckIDs(state, v)
 			exactState := branchState{RepositoryID: w.RepositoryID, FailedIDs: exact.ids, Failed: exact.failed}
 			redTransitions[subject] = branchFailureTransition(exactState, head)
 			redFailureSets[subject] = branchFailureTransition(exactState, "")
