@@ -23,6 +23,17 @@ func RegisterHostWakeStream(mux apiroutes.Registrar, store *core.Store, shutdown
 		}
 		requestCtx := r.Context()
 		controller := http.NewResponseController(w)
+		if r.ContentLength != 0 || len(r.TransferEncoding) != 0 || r.Body != nil && r.Body != http.NoBody {
+			if r.ProtoMajor == 1 {
+				// Do not reuse the HTTP/1 connection or wait to finish its
+				// request body, including net/http's post-handler cleanup.
+				w.Header().Set("Connection", "close")
+				_ = controller.SetReadDeadline(time.Now())
+			}
+			_ = controller.SetWriteDeadline(time.Now().Add(2 * time.Second))
+			core.WriteError(w, core.Fail("invalid_request", "The host wake stream does not accept a request body.", http.StatusBadRequest))
+			return
+		}
 		stoppedBeforeStart := func() bool {
 			if requestCtx.Err() != nil {
 				return true // There is no client to receive an error.

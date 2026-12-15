@@ -305,18 +305,29 @@ func drainWithStateWriter(ctx context.Context, fc wakeService, host, path string
 	return nil
 }
 
-func pauseWakeReconnect(ctx context.Context) error {
+type wakeReconnectTimer func() (<-chan time.Time, func())
+
+func newWakeReconnectTimer() (<-chan time.Time, func()) {
 	timer := time.NewTimer(time.Second)
-	defer timer.Stop()
+	return timer.C, func() { timer.Stop() }
+}
+
+func pauseWakeReconnect(ctx context.Context, newTimer wakeReconnectTimer) error {
+	ready, stop := newTimer()
+	defer stop()
 	select {
 	case <-ctx.Done():
 		return ctx.Err()
-	case <-timer.C:
+	case <-ready:
 		return nil
 	}
 }
 
 func follow(ctx context.Context, fc wakeService, host, path string, state *wakeState, queue func(context.Context, string) error) error {
+	return followWithReconnectTimer(ctx, fc, host, path, state, queue, newWakeReconnectTimer)
+}
+
+func followWithReconnectTimer(ctx context.Context, fc wakeService, host, path string, state *wakeState, queue func(context.Context, string) error, newTimer wakeReconnectTimer) error {
 	for ctx.Err() == nil {
 		if state.Cursor == "" {
 			read, cancel := context.WithTimeout(ctx, 10*time.Second)
@@ -330,7 +341,7 @@ func follow(ctx context.Context, fc wakeService, host, path string, state *wakeS
 				if !errors.As(classifyWakeFollowRead(err), &retry) {
 					return err
 				}
-				if err := pauseWakeReconnect(ctx); err != nil {
+				if err := pauseWakeReconnect(ctx, newTimer); err != nil {
 					return err
 				}
 				continue
@@ -344,7 +355,7 @@ func follow(ctx context.Context, fc wakeService, host, path string, state *wakeS
 			if !errors.As(err, &retry) {
 				return err
 			}
-			if err := pauseWakeReconnect(ctx); err != nil {
+			if err := pauseWakeReconnect(ctx, newTimer); err != nil {
 				return err
 			}
 			continue
@@ -402,7 +413,7 @@ func follow(ctx context.Context, fc wakeService, host, path string, state *wakeS
 				continue
 			}
 		}
-		if err := pauseWakeReconnect(ctx); err != nil {
+		if err := pauseWakeReconnect(ctx, newTimer); err != nil {
 			return err
 		}
 	}

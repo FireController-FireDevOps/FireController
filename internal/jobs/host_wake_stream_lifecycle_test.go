@@ -2,6 +2,7 @@ package jobs_test
 
 import (
 	"context"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -18,10 +19,11 @@ import (
 // streaming deadline setup, before the handler starts the first event read.
 type wakeStreamLifecycleWriter struct {
 	*httptest.ResponseRecorder
-	initial    func()
-	afterFlush func()
-	deadline   time.Time
-	writes     int
+	initial      func()
+	afterFlush   func()
+	deadline     time.Time
+	readDeadline time.Time
+	writes       int
 }
 
 func (w *wakeStreamLifecycleWriter) SetWriteDeadline(at time.Time) error {
@@ -117,5 +119,31 @@ func TestHostWakeShutdownAfterFirstFrameKeepsStartedStream(t *testing.T) {
 		!strings.HasPrefix(writer.Body.String(), "event: host-wake\n") ||
 		!strings.HasSuffix(writer.Body.String(), "\n\n") || strings.Contains(writer.Body.String(), "stream_unavailable") {
 		t.Fatalf("started stream status=%d body=%q", writer.Code, writer.Body.String())
+	}
+}
+
+func (w *wakeStreamLifecycleWriter) SetReadDeadline(at time.Time) error {
+	w.readDeadline = at
+	return nil
+}
+
+func TestHostWakeStreamRejectsOrdinaryRequestBody(t *testing.T) {
+	a, project, _, _, _, _, _ := primaryFixture(t)
+	const manager = "wake-body-manager"
+	a.grant(project, manager, "read", "write", "manage")
+	jobs.RegisterHostWakeStream(a.mux, a.store, t.Context())
+	const payload = "ordinary request body"
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/projects/"+project+"/wake/attention/stream?host=desktop", strings.NewReader(payload))
+	req.Header.Set("Authorization", "Bearer "+manager)
+	writer := &wakeStreamLifecycleWriter{ResponseRecorder: httptest.NewRecorder()}
+	a.mux.ServeHTTP(writer, req)
+	remaining, err := io.ReadAll(req.Body)
+	if err != nil || string(remaining) != payload {
+		t.Fatal("handler consumed ordinary request content", err)
+	}
+	if writer.Code != http.StatusBadRequest || writer.Header().Get("Connection") != "close" ||
+		writer.Header().Get("Content-Type") == "text/event-stream" || writer.Flushed ||
+		writer.readDeadline.IsZero() || writer.deadline.IsZero() {
+		t.Fatalf("body rejection: status=%d headers=%v flushed=%v", writer.Code, writer.Header(), writer.Flushed)
 	}
 }
