@@ -137,6 +137,8 @@ try {
   const editorialCursors = [];
   let firstEditorialPage;
   await page.route(editorialURL, async route => {
+    // Page routes take precedence; non-reads must reach the context guard.
+    if (route.request().method() !== 'GET') return route.fallback();
     const cursor = new URL(route.request().url()).searchParams.get('cursor');
     editorialCursors.push(cursor);
     if (editorialCursors.length === 1 && cursor === null) {

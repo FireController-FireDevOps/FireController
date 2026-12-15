@@ -1,4 +1,4 @@
-import { QueryClient, QueryObserver, type QueryKey } from '@tanstack/react-query';
+import { InfiniteQueryObserver, QueryClient, QueryObserver, type QueryKey } from '@tanstack/react-query';
 import { describe, expect, it } from 'vitest';
 import { ApiError } from './api';
 import { projectEventTypes } from './project-event-types';
@@ -211,8 +211,8 @@ it.each([
   const terminal = ['forbidden', 'instance_mismatch', 'invalid_binding'].includes(failure.code);
   let reads = 0;
   let available = false;
-  f.client.setQueryData(queryKey, 'cached editorial');
-  const editorial = new QueryObserver(f.client, { queryKey, queryFn: async () => {
+  f.client.setQueryData(queryKey, { pages: ['cached editorial'], pageParams: [undefined] });
+  const editorial = new InfiniteQueryObserver(f.client, { queryKey, initialPageParam: undefined, getNextPageParam: () => undefined, queryFn: async () => {
     reads++;
     if (!available) throw failure;
     return 'fresh editorial';
@@ -230,7 +230,7 @@ it.each([
       expect(mapEntry.reads()).toBe(1);
       expect(workstream.reads()).toBe(1);
     }
-    expect(f.client.getQueryState(queryKey)).toMatchObject({ isInvalidated: true, error: failure, data: 'cached editorial' });
+    expect(f.client.getQueryState(queryKey)).toMatchObject({ isInvalidated: true, error: failure, data: { pages: ['cached editorial'], pageParams: [undefined] } });
     expect(reads).toBe(1);
     if (!terminal) {
       await refreshProjectMetadata(f.client, key, page([{ event_type: 'job.updated', resource_id: 'job_one' }]), signal);
@@ -238,7 +238,7 @@ it.each([
       expect(reads).toBe(1);
       available = true;
       const retry = await editorial.refetch({ cancelRefetch: false });
-      expect(retry.data).toBe('fresh editorial');
+      expect(retry.data?.pages).toEqual(['fresh editorial']);
       expect(f.client.getQueryState(queryKey)?.isInvalidated).toBe(false);
       expect(reads).toBe(2);
     }
@@ -258,9 +258,9 @@ it.each(['route left without data', 'route left with cache', 'owning project abo
     let markStarted!: () => void;
     const started = new Promise<void>(resolve => { markStarted = resolve; });
     const cold = mode === 'route left without data';
-    if (!cold) f.client.setQueryData(queryKey, 'previous editorial');
+    if (!cold) f.client.setQueryData(queryKey, { pages: ['previous editorial'], pageParams: [undefined] });
     let reads = 0;
-    const editorial = new QueryObserver(f.client, { queryKey, queryFn: ({ signal }) => {
+    const editorial = new InfiniteQueryObserver(f.client, { queryKey, initialPageParam: undefined, getNextPageParam: () => undefined, queryFn: ({ signal }) => {
       activeSignal = signal;
       if (++reads === (cold ? 2 : 1)) markStarted();
       return new Promise((_resolve, reject) => {
@@ -281,7 +281,7 @@ it.each(['route left without data', 'route left with cache', 'owning project abo
       if (mode.startsWith('route left')) {
         expect(owning.signal.aborted).toBe(false);
         await expect(settled).resolves.toEqual({ completed: true });
-        expect(f.client.getQueryState(queryKey)).toMatchObject({ data: cold ? undefined : 'previous editorial', isInvalidated: true });
+        expect(f.client.getQueryState(queryKey)).toMatchObject({ data: cold ? undefined : { pages: ['previous editorial'], pageParams: [undefined] }, isInvalidated: true });
         expect(mapEntry.reads()).toBe(1);
         expect(workstream.reads()).toBe(1);
         await refreshProjectMetadata(f.client, key, page([{ event_type: 'job.updated', resource_id: 'job_one' }]), owning.signal);

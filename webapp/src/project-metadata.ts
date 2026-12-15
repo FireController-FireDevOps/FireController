@@ -1,5 +1,5 @@
 import { isCancelledError } from '@tanstack/react-query';
-import type { QueryClient, QueryKey } from '@tanstack/react-query';
+import type { QueryClient, QueryFunction, QueryKey } from '@tanstack/react-query';
 import type { Page, Presentation, ProjectMetadataPage, Worker } from './types';
 import { refreshEventQueries, type EventQueryFailure } from './queries';
 import { ApiError, type Api } from './api';
@@ -68,9 +68,15 @@ async function refreshEditorialFirstPage(client: QueryClient, queryKey: QueryKey
     // Use the active observer's validated query function, page handling and
     // identity. An editorial cursor is live: after a map event the first
     // verified page starts a new chain rather than replaying loaded pages.
-    const options = { ...query.options, pages: 1, retry: false, networkMode: 'always' as const };
     const before = query.state.dataUpdateCount;
-    await query.fetch(options, { cancelRefetch: true });
+    const read = query.options.queryFn;
+    if (typeof read !== 'function') throw new ApiError('invalid_response', 'The Project read is unavailable.');
+    await client.fetchInfiniteQuery({
+      queryKey, initialPageParam: undefined,
+      queryFn: read as QueryFunction<unknown, QueryKey, undefined>,
+      structuralSharing: query.options.structuralSharing,
+      pages: 1, getNextPageParam: () => undefined, staleTime: 0, retry: false, networkMode: 'always',
+    });
     // With cached data, TanStack can resolve a cancellation by reverting it.
     if (signal.aborted || query.isActive() && (query.state.dataUpdateCount === before || query.state.isInvalidated)) {
       throw new ApiError('cancelled', 'The Project refresh was cancelled.');
