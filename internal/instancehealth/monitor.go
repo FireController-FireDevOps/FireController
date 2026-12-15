@@ -139,7 +139,9 @@ func (m *Monitor) check(ctx context.Context) (checkErr, inboxErr, pushErr error)
 	pushErr = m.pushFor(ctx, now, nonBranchDelivery, false)
 	if m.config.BranchCI == nil {
 		// Persisted branch clearances remain deliverable without polling.
-		pushErr = errors.Join(pushErr, m.pushFor(ctx, now, branchDelivery, true))
+		if ctx.Err() == nil {
+			pushErr = errors.Join(pushErr, m.pushFor(ctx, now, branchDelivery, true))
+		}
 	} else if m.branchReconcileMu.TryLock() {
 		defer m.branchReconcileMu.Unlock()
 		var branchCommitted bool
