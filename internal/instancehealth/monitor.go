@@ -139,16 +139,16 @@ func (m *Monitor) Check(ctx context.Context) error {
 
 func (m *Monitor) check(ctx context.Context) (checkErr, inboxErr, pushErr error) {
 	now := m.config.Now().UTC()
-	if err := m.reconcileDetectors(ctx, now); err != nil {
-		if ctx.Err() == nil {
-			pushErr = m.pushFor(ctx, m.config.Now().UTC(), branchDelivery, true)
-		}
-		return err, nil, pushErr
+	checkErr = m.reconcileDetectors(ctx, now)
+	if checkErr == nil {
+		// Deliver unrelated issues before remote polling only when their own
+		// observations committed. Branch detection has a separate transaction.
+		inboxErr = m.deliverInboxFor(ctx, now, false, nonBranchDelivery)
+		pushErr = m.pushFor(ctx, now, nonBranchDelivery, false)
 	}
-	// Deliver unrelated issues before any remote branch polling. Keep
-	// branch delivery after its separately committed observation.
-	inboxErr = m.deliverInboxFor(ctx, now, false, nonBranchDelivery)
-	pushErr = m.pushFor(ctx, now, nonBranchDelivery, false)
+	if ctx.Err() != nil {
+		return checkErr, inboxErr, pushErr
+	}
 	if m.config.BranchCI == nil {
 		// Persisted branch clearances remain deliverable without polling.
 		if ctx.Err() == nil {
@@ -156,18 +156,18 @@ func (m *Monitor) check(ctx context.Context) (checkErr, inboxErr, pushErr error)
 		}
 	} else if m.branchReconcileMu.TryLock() {
 		defer m.branchReconcileMu.Unlock()
-		var branchCommitted bool
 		branchNow := m.config.Now().UTC()
-		branchCommitted, checkErr = m.reconcileBranchDetector(ctx, branchNow)
+		branchCommitted, branchErr := m.reconcileBranchDetector(ctx, branchNow)
 		if branchCommitted {
 			var contactErr error
-			checkErr, contactErr = splitBranchContactDelivery(checkErr)
+			branchErr, contactErr = splitBranchContactDelivery(branchErr)
 			inboxErr = errors.Join(inboxErr, contactErr, m.deliverInboxFor(ctx, branchNow, false, branchDelivery))
 			pushErr = errors.Join(pushErr, m.pushFor(ctx, branchNow, branchDelivery, false))
 		} else {
 			// A committed clearance does not depend on a new branch observation.
 			pushErr = errors.Join(pushErr, m.pushFor(ctx, branchNow, branchDelivery, true))
 		}
+		checkErr = errors.Join(checkErr, branchErr)
 	}
 	return checkErr, inboxErr, pushErr
 }

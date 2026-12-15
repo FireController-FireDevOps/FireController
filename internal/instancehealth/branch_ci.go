@@ -139,7 +139,7 @@ func confirmRedBranchAttempts(ctx context.Context, reader BranchCIReader, reposi
 // External commit statuses can move independently of Actions attempts and
 // the branch SHA. Reconfirm even an empty status set: a new context may
 // have appeared while the branch and its Actions runs stayed unchanged.
-func confirmGreenBranchStatuses(ctx context.Context, reader BranchCIReader, repository, head string, used []reviewprovider.CICommitStatus, indexed []reviewprovider.CICheckRun, workflows map[int64]reviewprovider.ActionsHeadRun) bool {
+func confirmGreenBranchStatuses(ctx context.Context, reader BranchCIReader, repository, head string, used []reviewprovider.CICommitStatus, indexed, qualified []reviewprovider.CICheckRun, workflows map[int64]reviewprovider.ActionsHeadRun) bool {
 	current, err := reader.CIResults(ctx, repository, head)
 	if err != nil || current.HeadSHA != head || !strings.EqualFold(current.Repository, repository) {
 		return false
@@ -153,6 +153,12 @@ func confirmGreenBranchStatuses(ctx context.Context, reader BranchCIReader, repo
 	for _, check := range indexed {
 		previous[checkKey{check.SuiteID, check.ID}] = check
 	}
+	evidence := reviewprovider.CIResultInventory{Statuses: current.Statuses}
+	for _, check := range qualified {
+		if run, ok := selected[check.SuiteID]; ok && run.RunAttempt > 1 {
+			evidence.Checks = append(evidence.Checks, check)
+		}
+	}
 	for _, check := range current.Checks {
 		run, known := selected[check.SuiteID]
 		if !known {
@@ -164,8 +170,13 @@ func confirmGreenBranchStatuses(ctx context.Context, reader BranchCIReader, repo
 				(!seen || before.Status != check.Status || before.Conclusion != check.Conclusion) {
 			return false
 		}
+		if run.RunAttempt <= 1 {
+			evidence.Checks = append(evidence.Checks, check)
+		}
 	}
-	return maps.EqualFunc(latestBranchStatuses(used), latestBranchStatuses(current.Statuses), sameBranchStatus)
+	verdict := verdictOf(evidence, selected)
+	return verdict.passed && !verdict.pending && len(verdict.failed) == 0 &&
+		maps.EqualFunc(latestBranchStatuses(used), latestBranchStatuses(current.Statuses), sameBranchStatus)
 }
 
 func sameBranchStatus(a, b reviewprovider.CICommitStatus) bool {
@@ -947,13 +958,13 @@ func (m *Monitor) branchCI(ctx context.Context) (finding, error) {
 				v.pending = true
 			}
 		} else if len(v.failed) == 0 && !v.pending && v.passed {
-			if !confirmGreenBranchStatuses(ctx, reader, w.Repository, head, inv.Statuses, initiallyIndexed, workflows) ||
+			if !confirmGreenBranchStatuses(ctx, reader, w.Repository, head, inv.Statuses, initiallyIndexed, inv.Checks, workflows) ||
 				!confirmGreenBranchAttempts(ctx, reader, w.Repository, w.RepositoryID, head, branch, workflows) {
 				v.pending = true
 			} else if latest, err := reader.BranchHead(ctx, w.Repository, branch); err != nil || latest != head {
 				v.pending = true
 			} else if !confirmGreenBranchAttempts(ctx, reader, w.Repository, w.RepositoryID, head, branch, workflows) ||
-				!confirmGreenBranchStatuses(ctx, reader, w.Repository, head, inv.Statuses, initiallyIndexed, workflows) ||
+				!confirmGreenBranchStatuses(ctx, reader, w.Repository, head, inv.Statuses, initiallyIndexed, inv.Checks, workflows) ||
 				!repositoryMatches() {
 				// New status contexts and even a repository replacement may be
 				// hidden by an unchanged Actions inventory (including an empty one).
@@ -1413,17 +1424,16 @@ func branchDetail(w core.ProjectBranchWatch, branch, head, green string, failed 
 		checks = short(checks, max(0, budget-len(prefix)))
 		return prefix + " " + checks + " failed." + comparison + advice
 	}
+	suffix := " failed."
 	if green == "" {
-		const explanation = " FireController has not seen this branch green yet, so it cannot name the commit range of the break."
-		const failedSuffix = " failed."
-		suffix := failedSuffix + explanation + advice
-		budget := 400 - len(suffix) - 1 // Includes the separating space after the prefix.
-		location := fmt.Sprintf(" is red at %s:", head[:12])
-		if len(prefix)+len(checks) > budget {
-			prefix = short(fmt.Sprintf("%s branch %s", w.ProjectName, branch), (budget-len(location))/2) + location
-		}
-		checks = short(checks, budget-len(prefix))
-		return prefix + " " + checks + suffix
+		suffix += " FireController has not seen this branch green yet, so it cannot name the commit range of the break."
 	}
-	return prefix + " " + checks + " failed." + advice
+	suffix += advice
+	budget := 400 - len(suffix) - 1 // Includes the separating space after the prefix.
+	location := fmt.Sprintf(" is red at %s:", head[:12])
+	if len(prefix)+len(checks) > budget {
+		prefix = short(fmt.Sprintf("%s branch %s", w.ProjectName, branch), (budget-len(location))/2) + location
+	}
+	checks = short(checks, budget-len(prefix))
+	return prefix + " " + checks + suffix
 }
