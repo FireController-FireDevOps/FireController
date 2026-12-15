@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { ApiError } from './api';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { createMemoryRouter, MemoryRouter } from 'react-router';
-import { ArchivedHostedAttemptControl, HostedAttemptDetails, CapturedComparisonRefusal, CapturedComparisonResult, JobOwnerAttribution, projectOptionLabels, restoredWorker, WorkspaceHealthStatus, forwardTerminalHealthFailure, restoreReviewQueuePage, saveReviewQueuePage } from './App';
+import { ArchivedHostedAttemptControl, HostedAttemptDetails, CapturedComparisonRefusal, CapturedComparisonResult, JobOwnerAttribution, projectOptionLabels, restoredWorker, WorkspaceHealthStatus, forwardTerminalHealthFailure, restoreReviewQueuePage, restoreReviewQueueScroll, saveReviewQueuePage } from './App';
 
 describe('health poll session ownership', () => {
   it('forwards an authoritative terminal failure only to the active owner', () => {
@@ -239,7 +239,7 @@ describe('review queue history entries', () => {
     const router = createMemoryRouter(routes, {initialEntries: ['/projects/project_one/reviews']});
     try {
       const active = router.state.location.key;
-      const activePage = {trail: ['', 'active-cursor'], index: 1, pinned: 'active-snapshot', scroll: 140};
+      const activePage = {trail: ['', 'active-cursor'], index: 1, pinned: 'active-snapshot', scroll: 0};
       saveReviewQueuePage(session, active, activePage);
       await router.navigate('/projects/project_one/reviews?view=finished');
       const finished = router.state.location.key;
@@ -248,14 +248,18 @@ describe('review queue history entries', () => {
       saveReviewQueuePage(session, finished, finishedPage);
       await router.navigate(-1);
       expect(restoreReviewQueuePage(session, router.state.location.key, router.state.historyAction)).toEqual(activePage);
+      expect(restoreReviewQueueScroll(session, router.state.location.key, router.state.historyAction)).toEqual({cursor: 'active-cursor', offset: 0});
+      expect(restoreReviewQueueScroll({}, router.state.location.key, router.state.historyAction)).toBeUndefined();
       await router.navigate(1);
       expect(restoreReviewQueuePage(session, router.state.location.key, router.state.historyAction)).toEqual(finishedPage);
+      expect(restoreReviewQueueScroll(session, router.state.location.key, router.state.historyAction)).toEqual({cursor: 'finished-cursor', offset: 560});
       await router.navigate('/projects/project_one/settings');
       await router.navigate(-1);
       expect(restoreReviewQueuePage(session, router.state.location.key, router.state.historyAction)).toEqual(finishedPage);
       expect(restoreReviewQueuePage({}, finished, router.state.historyAction).index).toBe(0);
       await router.navigate('/projects/project_one/reviews?view=finished');
       expect(restoreReviewQueuePage(session, router.state.location.key, router.state.historyAction).index).toBe(0);
+      expect(restoreReviewQueueScroll(session, finished, router.state.historyAction)).toBeUndefined();
     } finally {
       router.dispose();
     }

@@ -704,8 +704,15 @@ function PullFacts({ pull }: { pull: ReviewPullSummary }) {
 type ReviewQueuePageState = {trail: string[]; index: number; pinned: string; scroll: number};
 const reviewQueueHistory = new WeakMap<object, Map<string, ReviewQueuePageState>>();
 const initialQueuePage = (): ReviewQueuePageState => ({trail: [''], index: 0, pinned: '', scroll: 0});
+function savedReviewQueuePage(api: object, entry: string, navigationType: ReturnType<typeof useNavigationType>) {
+  return navigationType === 'POP' ? reviewQueueHistory.get(api)?.get(entry) : undefined;
+}
 export function restoreReviewQueuePage(api: object, entry: string, navigationType: ReturnType<typeof useNavigationType>): ReviewQueuePageState {
-  return navigationType === 'POP' ? reviewQueueHistory.get(api)?.get(entry) ?? initialQueuePage() : initialQueuePage();
+  return savedReviewQueuePage(api, entry, navigationType) ?? initialQueuePage();
+}
+export function restoreReviewQueueScroll(api: object, entry: string, navigationType: ReturnType<typeof useNavigationType>) {
+  const saved = savedReviewQueuePage(api, entry, navigationType);
+  return saved === undefined ? undefined : {cursor: saved.trail[saved.index], offset: saved.scroll};
 }
 export function saveReviewQueuePage(api: object, entry: string, state: ReviewQueuePageState) {
   const entries = reviewQueueHistory.get(api) ?? new Map<string, ReviewQueuePageState>();
@@ -734,7 +741,7 @@ function ReviewQueuePage({ entry, finished }: {entry: string; finished: boolean}
   const [paging, setPaging] = useState(() => restoreReviewQueuePage(session.api, entry, navType));
   const [seekHead, setSeekHead] = useState(false);
   const cursor = paging.trail[paging.index];
-  const restoreScroll = useRef<{cursor: string; offset: number} | undefined>(paging.scroll ? {cursor, offset: paging.scroll} : undefined);
+  const restoreScroll = useRef(restoreReviewQueueScroll(session.api, entry, navType));
   const view = finished ? 'finished' : 'active';
   const query = useQuery({ queryKey: [...key, 'reviews', paging.index === 0 ? 'current' : paging.pinned, 'queue', view, cursor], queryFn: ({ signal }) => session.api.reviewQueue({ view, limit: pageSize, ...(cursor ? { cursor } : {}) }, signalFor(session, signal)), staleTime: Infinity });
   const page = query.data;
