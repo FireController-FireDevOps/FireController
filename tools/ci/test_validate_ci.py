@@ -182,7 +182,7 @@ class ValidateCiTests(unittest.TestCase):
         scoped = {
             "RACE_MODE": "scoped",
             "RACE_PACKAGES": "example/pkg",
-            "RACE_SHARDS": "0",
+            "RACE_SHARDS": "[0]",
             "NATIVE_OS": '["windows-latest"]',
             "BASE_REF": "feature/stack",
         }
@@ -212,7 +212,7 @@ class ValidateCiTests(unittest.TestCase):
         scoped = {
             "RACE_MODE": "scoped",
             "RACE_PACKAGES": "example/pkg",
-            "RACE_SHARDS": "0",
+            "RACE_SHARDS": "[0]",
             "NATIVE_OS": '["windows-latest"]',
             "BASE_REF": "feature/stack",
         }

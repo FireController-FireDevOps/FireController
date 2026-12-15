@@ -71,7 +71,7 @@ def inventory(text):
     blocks = re.split(r'^  ([\w-]+):\n', body, flags=re.M)
     jobs = dict(zip(blocks[1::2], blocks[2::2]))
     comparison = jobs.pop('stack-comparison')
-    assert "if: github.event_name == 'workflow_dispatch'" in comparison
+    assert re.findall(r'^    if: (.+)$', comparison, re.M) == ["github.event_name == 'workflow_dispatch'"]
     assert 'Verify the exact current PR and synthetic merge' in comparison
     assert re.findall(r'^\s+ref[ \t]*:.*$', comparison, re.M) == ['          ref: ${{ github.sha }}']
     assert not key('concurrency').search(comparison)
@@ -238,6 +238,13 @@ class SchedulingTests(unittest.TestCase):
     def test_skipped_dispatch_verifier_does_not_skip_the_normal_check_graph(self):
         jobs = dict(re.findall(r"(?ms)^  ([\w-]+):\n(.*?)(?=^  [\w-]+:\n|\Z)", self.text))
         self.assertIn("if: github.event_name == 'workflow_dispatch'", jobs['stack-comparison'])
+        mutated = self.text.replace(
+            "    if: github.event_name == 'workflow_dispatch'\n",
+            "    if: github.event_name == 'workflow_dispatch' || always()\n", 1,
+        )
+        self.assertNotEqual(mutated, self.text)
+        with self.assertRaises(AssertionError):
+            inventory(mutated)
         for name in ('changes', 'static'):
             with self.subTest(producer=name):
                 self.assertIn(VERIFIER_DEPENDENT_ADMISSION, jobs[name])

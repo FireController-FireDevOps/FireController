@@ -405,6 +405,33 @@ class StackRacePolicyTests(unittest.TestCase):
             with self.assertRaises(policy.InvalidInput):
                 policy.verify_dispatch(REPOSITORY["full_name"], event, sha("b"), "refs/heads/stack/tip")
 
+    def test_dispatch_polls_null_mergeability_and_revalidates_the_comparison(self):
+        repo = REPOSITORY["full_name"]
+        pending = dict(pull(12, "stack/parent", "stack/tip", head_sha=sha("b")), mergeable=None)
+        ready = dict(pending, mergeable=True, merge_commit_sha=sha("c"))
+        event = {"repository": REPOSITORY, "inputs": {
+            "pull": "12", "head": sha("b"), "base": sha("a"), "merge": sha("c"),
+        }}
+        ref = "refs/heads/stack/tip"
+        parents = {"parents": [{"sha": sha("a")}, {"sha": sha("b")}]}
+        with (patch.object(policy, "github_get", side_effect=[pending, ready, parents]) as read,
+              patch.object(policy.time, "sleep") as sleep):
+            self.assertEqual(policy.verify_dispatch(repo, event, sha("b"), ref), sha("c"))
+            self.assertEqual(read.call_args_list, [call(repo, "pulls/12")] * 2 + [
+                call(repo, f"git/commits/{sha('c')}"),
+            ])
+            sleep.assert_called_once_with(2)
+        with (patch.object(policy, "github_get", side_effect=[pending, dict(ready, draft=True)]),
+              patch.object(policy.time, "sleep"),
+              self.assertRaisesRegex(policy.InvalidInput, "not a ready same-repository")):
+            policy.verify_dispatch(repo, event, sha("b"), ref)
+        with (patch.object(policy, "github_get", return_value=pending) as read,
+              patch.object(policy.time, "sleep") as sleep,
+              self.assertRaisesRegex(policy.InvalidInput, "not provided a mergeable comparison")):
+            policy.verify_dispatch(repo, event, sha("b"), ref)
+        self.assertEqual(read.call_count, 4)
+        self.assertEqual(sleep.call_count, 3)
+
     def test_queued_dispatch_base_drift_reports_recovery_for_only_the_exact_old_comparison(self):
         repo = REPOSITORY["full_name"]
         current = pull(12, "stack/parent", "stack/tip", base_sha=sha("e"), head_sha=sha("b"))

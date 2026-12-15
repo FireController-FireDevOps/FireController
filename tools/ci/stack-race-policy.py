@@ -614,25 +614,30 @@ def verify_dispatch(repo, event, event_head, event_ref):
     repository_id, repository_name = repository(event["repository"])
     if repository_name != repo.casefold():
         raise InvalidInput("dispatch belongs to another repository")
-    current = github_get(repo, f"pulls/{number}")
-    verify_stack_target(current, repository_id)
     head, base, merge = (commit(inputs[name]) for name in ("head", "base", "merge"))
     mismatch = "the dispatch does not match the current immutable stack comparison"
-    if (current["number"] != number or head != event_head or head != current["head"]["sha"]
-            or event_ref != f"refs/heads/{current['head']['ref']}"):
-        raise InvalidInput(mismatch)
-    current_base = commit(current["base"]["sha"])
-    if base != current_base:
-        # Only offer recovery for the original exact merge, never for an
-        # unrelated payload that merely names the current head.
-        parents = github_get(repo, f"git/commits/{merge}").get("parents", [])
-        if [item.get("sha") for item in parents] != [base, head]:
+    endpoint = f"pulls/{number}"
+    for attempt in range(4):
+        current = github_get(repo, endpoint)
+        verify_stack_target(current, repository_id)
+        if (current["number"] != number or head != event_head or head != current["head"]["sha"]
+                or event_ref != f"refs/heads/{current['head']['ref']}"):
             raise InvalidInput(mismatch)
-        raise InvalidInput(
-            f"PR #{number} base advanced from {base} to {current_base} before qualification. "
-            "Use a fresh pull-request comparison event for full CI; "
-            "do not rerun this stale dispatch."
-        )
+        current_base = commit(current["base"]["sha"])
+        if base != current_base:
+            # Only offer recovery for the original exact merge, never for an
+            # unrelated payload that merely names the current head.
+            parents = github_get(repo, f"git/commits/{merge}").get("parents", [])
+            if [item.get("sha") for item in parents] != [base, head]:
+                raise InvalidInput(mismatch)
+            raise InvalidInput(
+                f"PR #{number} base advanced from {base} to {current_base} before qualification. "
+                "Use a fresh pull-request comparison event for full CI; "
+                "do not rerun this stale dispatch."
+            )
+        if current.get("mergeable") is not None or attempt == 3:
+            break
+        time.sleep(2)
     if merge != exact_merge(repo, current):
         raise InvalidInput(mismatch)
     return merge
