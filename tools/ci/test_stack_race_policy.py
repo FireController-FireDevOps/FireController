@@ -66,6 +66,25 @@ def refresh_candidates(event, current, pulls, repo):
 
 
 class StackRacePolicyTests(unittest.TestCase):
+    def test_shared_reader_caches_only_sha_addressed_git_facts(self):
+        repo = REPOSITORY["full_name"]
+        immutable = [
+            f"git/commits/{sha('a')}", f"compare/{sha('a')}...{sha('b')}?per_page=1",
+            f"contents/.github/workflows/ci.yml?ref={sha('a')}",
+        ]
+        mutable = [
+            "pulls/12", "contents/.github/workflows/stack-tip-change.yml",
+            "contents/.github/workflows/ci.yml?ref=main", "actions/workflows/ci.yml/runs",
+            "actions/runs/34", "actions/runs/34/artifacts", "actions/runs/34/attempts/1/jobs",
+        ]
+        with patch.object(policy, "github_get", side_effect=lambda _repo, _path: object()) as get:
+            read = policy.reader_with_git_cache()
+            for endpoint in immutable:
+                self.assertIs(read(repo, endpoint), read(repo, endpoint))
+            for endpoint in mutable:
+                self.assertIsNot(read(repo, endpoint), read(repo, endpoint))
+        self.assertEqual(get.call_count, len(immutable) + 2 * len(mutable))
+
     def test_only_the_deepest_ready_comparison_can_supply_upstream_coverage(self):
         selected = pull(12, "stack/parent", "stack/child", head_sha=sha("b"))
         child = pull(13, "stack/child", "stack/middle", base_sha=sha("b"), head_sha=sha("c"))
@@ -130,6 +149,25 @@ class StackRacePolicyTests(unittest.TestCase):
         repo = REPOSITORY["full_name"]
         self.assertEqual(refresh_candidates(close, closed, live, repo), [])
         self.assertEqual(refresh_candidates(edit, bridge, live, repo), [upstream])
+
+    def test_edit_away_rechecks_an_upstream_pr_after_its_draft_bridge_returns(self):
+        upstream = pull(12, "stack/parent", "stack/upstream", head_sha=sha("b"))
+        away = pull(13, "develop", "stack/draft", base_sha=sha("f"), head_sha=sha("c"), draft=True)
+        returned = dict(away, base=dict(away["base"], ref="stack/upstream", sha=sha("b")))
+        tip = pull(14, "stack/draft", "stack/tip", base_sha=sha("c"), head_sha=sha("d"))
+        closed = dict(tip, state="closed")
+        edit_away = dict(event_for(away), action="edited", changes={
+            "base": {"ref": {"from": "stack/upstream"}, "sha": {"from": sha("b")}},
+        })
+        edit_back = dict(event_for(returned), action="edited", changes={
+            "base": {"ref": {"from": "develop"}, "sha": {"from": sha("f")}},
+        })
+        repo = REPOSITORY["full_name"]
+        self.assertEqual(refresh_candidates(dict(event_for(closed), action="closed"),
+                                            closed, [upstream, away], repo), [])
+        self.assertEqual(refresh_candidates(edit_back, returned, [upstream, returned], repo), [])
+        self.assertEqual(refresh_candidates(edit_away, returned, [upstream, returned], repo), [upstream])
+        self.assertEqual(refresh_candidates(edit_away, returned, [upstream, returned, tip], repo), [])
 
     def test_reachable_unusable_head_cannot_grant_scope_or_suppress_exact_recovery(self):
         upstream = pull(12, "stack/parent", "stack/upstream", head_sha=sha("b"))
@@ -260,6 +298,39 @@ class StackRacePolicyTests(unittest.TestCase):
             with self.assertRaisesRegex(policy.InvalidInput, "PR #13: moved"):
                 policy.refresh_tip(repo, event, [earlier, nearest])
         self.assertEqual([call.args[2]["number"] for call in dispatch.call_args_list], [13, 12])
+
+    def test_invalid_predecessor_read_does_not_prevent_dispatch_of_another_exact_target(self):
+        earlier = pull(12, "stack/parent", "stack/earlier", head_sha=sha("b"))
+        nearest = pull(13, "stack/earlier", "stack/nearest", base_sha=sha("b"), head_sha=sha("c"))
+        tip = pull(14, "stack/nearest", "stack/tip", base_sha=sha("c"), head_sha=sha("d"))
+        closed = dict(tip, state="closed")
+        event = dict(event_for(closed), action="closed")
+        repo = REPOSITORY["full_name"]
+        api = {
+            "pulls/14": closed,
+            "pulls/12": dict(earlier, mergeable=True, merge_commit_sha=sha("e")),
+            f"git/commits/{sha('e')}": {"parents": [{"sha": sha("a")}, {"sha": sha("b")}]},
+        }
+        for failure in (json.JSONDecodeError("empty response", "", 0), [], {}):
+            with self.subTest(failure=failure):
+                def read(_repo, endpoint):
+                    if endpoint != "pulls/13":
+                        return api[endpoint]
+                    if isinstance(failure, Exception):
+                        raise failure
+                    return failure
+
+                with (patch.object(policy, "github_get", side_effect=read),
+                      patch.object(policy, "supports_dispatch", return_value=True),
+                      patch.object(policy.subprocess, "run") as run,
+                      contextlib.redirect_stdout(io.StringIO())):
+                    with self.assertRaisesRegex(policy.InvalidInput, "PR #13"):
+                        policy.refresh_tip(repo, event, [earlier, nearest])
+                run.assert_called_once()
+                self.assertEqual(json.loads(run.call_args.kwargs["input"]), {
+                    "ref": "stack/earlier",
+                    "inputs": {"pull": "12", "head": sha("b"), "base": sha("a"), "merge": sha("e")},
+                })
 
     def test_retarget_dispatch_uses_the_former_predecessors_current_exact_comparison(self):
         upstream = pull(12, "stack/parent", "stack/upstream", head_sha=sha("d"))

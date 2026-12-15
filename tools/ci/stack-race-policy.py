@@ -20,8 +20,14 @@ DISPATCH_INPUTS = frozenset({"pull", "head", "base", "merge"})
 
 
 SHA_RE = re.compile(r"^[0-9a-f]{40}$")
+IMMUTABLE_GIT_ENDPOINT = re.compile(
+    r"git/commits/[0-9a-f]{40}"
+    r"|compare/[0-9a-f]{40}\.\.\.[0-9a-f]{40}\?per_page=1"
+    r"|contents/\.github/workflows/ci\.yml\?ref=[0-9a-f]{40}"
+)
 REPOSITORY_RE = re.compile(r"^[^/\s]+/[^/\s]+$")
 INVALID_REF_CHARS = set(" ~^:?*[\\")
+PROVIDER_READ_ERRORS = (OSError, ValueError, TypeError, AttributeError, KeyError, subprocess.SubprocessError)
 
 
 class InvalidInput(ValueError):
@@ -281,6 +287,18 @@ def github_get(repo, endpoint):
     return json.loads(result.stdout)
 
 
+def reader_with_git_cache():
+    """Reuse SHA-addressed Git facts while reading the live proof each time."""
+    git_fact = lru_cache(maxsize=128)(github_get)
+
+    def read(repo, endpoint):
+        if IMMUTABLE_GIT_ENDPOINT.fullmatch(endpoint):
+            return git_fact(repo, endpoint)
+        return github_get(repo, endpoint)
+
+    return read
+
+
 def exact_merge(repo, pull, read=None):
     """Resolve GitHub's synthetic merge and verify its two immutable parents."""
     if pull.get("mergeable") is not True:
@@ -395,8 +413,8 @@ def predecessors_needing_full(event, current, pulls, repo, contains_upstream):
             return []  # Title and body edits change no stack edge.
         former_ref = branch(change["ref"]["from"])
         commit(change["sha"]["from"])
-        if former_ref in (event_tuple[2], now[2]):
-            return []  # No base change, or the child has returned to its former base.
+        if former_ref == event_tuple[2]:
+            return []  # The event did not change the base ref.
         former_parents = head_rows[event_tuple[1], former_ref]
         if len(former_parents) != 1:
             return []
@@ -436,7 +454,7 @@ def predecessors_needing_full(event, current, pulls, repo, contains_upstream):
         def remaining_proof(upstream, tip):
             try:
                 return contains_upstream(upstream, tip)
-            except (OSError, ValueError, TypeError, AttributeError, KeyError, subprocess.SubprocessError):
+            except PROVIDER_READ_ERRORS:
                 return False
 
         # Concurrent departures can erase the old delegation path. Only
@@ -453,7 +471,7 @@ def predecessors_needing_full(event, current, pulls, repo, contains_upstream):
 def refresh_tip(repo, event, pulls):
     number = positive_number(event["pull_request"]["number"])
     current = github_get(repo, f"pulls/{number}")
-    read = lru_cache(maxsize=128)(github_get)
+    read = reader_with_git_cache()
     targets = predecessors_needing_full(
         event, current, pulls, repo, lambda upstream, tip: contains_upstream(repo, upstream, tip, read),
     )
@@ -461,7 +479,7 @@ def refresh_tip(repo, event, pulls):
     for target in targets:
         try:
             dispatch_full(repo, event["repository"]["id"], target)
-        except (InvalidInput, OSError, subprocess.SubprocessError) as error:
+        except PROVIDER_READ_ERRORS as error:
             failures.append(f"PR #{target['number']}: {error}")
     if failures:
         raise InvalidInput("could not refresh " + "; ".join(failures))
@@ -542,7 +560,7 @@ def main(argv=None):
         if args.mode == "refresh":
             refresh_tip(args.repository, event, pulls)
             return 0
-        read = lru_cache(maxsize=128)(github_get)
+        read = reader_with_git_cache()
         verdict = decide(
             event, pulls, args.repository,
             lambda upstream, tip: contains_upstream(args.repository, upstream, tip, read),

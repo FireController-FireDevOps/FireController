@@ -24,7 +24,7 @@ case "${1:-}" in
                 mode=draft
             elif [[ "$GO_READY" == success ]] &&
                 timeout 30s git fetch --no-tags --depth=1 origin "$PR_BASE" &&
-                plan="$(timeout 170s python3 tools/ci/go-tests.py pr-race-scope --base "$PR_BASE" --head "$GITHUB_SHA" --pr-head "$PR_HEAD" --max-shards 12)"; then
+                plan="$(timeout 170s python3 tools/ci/go-tests.py pr-race-scope --base "$PR_BASE" --head "$GITHUB_SHA" --pr-head "$PR_HEAD")"; then
                 mode=scoped
                 printf '%s\n' "$plan" >> "$GITHUB_OUTPUT"
                 printf 'Scoped stack race plan:\n\n```\n%s\n```\n' "$plan" >> "$GITHUB_STEP_SUMMARY"
