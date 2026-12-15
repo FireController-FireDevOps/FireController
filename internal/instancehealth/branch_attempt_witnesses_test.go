@@ -32,7 +32,7 @@ func (r *boundedSweepReader) ObserveActionsRunAttempt(_ context.Context, reposit
 	}
 	jobConclusion := "success"
 	if run.Conclusion == "skipped" {
-		jobConclusion = "skipped"
+		return reviewprovider.ActionsRunObservation{Run: run, Jobs: []reviewprovider.ActionsJob{}}, nil
 	}
 	return reviewprovider.ActionsRunObservation{Run: run, Jobs: []reviewprovider.ActionsJob{
 		{CheckRunID: runID, HeadSHA: run.HeadSHA, Name: "build", Status: "completed", Conclusion: jobConclusion},
@@ -64,7 +64,7 @@ func TestBranchAttemptWitnessesContinueExactBoundedSweepAcrossPolls(t *testing.T
 		}
 		get, keep := m.branchAttemptWitnesses(p, "project/develop", "example/repo")
 		got, complete := qualifyBranchRerunsWithWitnesses(ctx, p, reviewprovider.CIResultInventory{}, workflows, get, keep)
-		if complete != want || want && (len(got.Checks) != 3 || !verdictOf(got, workflows).passed) {
+		if complete != want || want && (len(got.Checks) != 2 || !verdictOf(got, workflows).passed) {
 			t.Fatalf("complete=%t, checks=%d, want complete=%t", complete, len(got.Checks), want)
 		}
 	}
@@ -86,7 +86,7 @@ func TestBranchAttemptWitnessesContinueExactBoundedSweepAcrossPolls(t *testing.T
 			t.Fatal("fresh exact inventory match did not renew progress")
 		}
 	}
-	if p.reads != 3 || len(m.branchWitnesses.values) != 3 || m.branchWitnesses.jobs != 3 {
+	if p.reads != 3 || len(m.branchWitnesses.values) != 3 || m.branchWitnesses.jobs != 2 {
 		t.Fatal("renewal must not issue more exact reads or increase cache usage")
 	}
 	for _, noPass := range []reviewprovider.ActionsHeadRun{p.runs[2], p.runs[3]} {
