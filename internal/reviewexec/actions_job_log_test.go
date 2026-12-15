@@ -32,7 +32,7 @@ func TestProjectActionsJobLogTrimsEarliestExcerptsToTheAnswerBound(t *testing.T)
 }
 
 func TestProjectActionsJobLogFitsEncodedPageAtWholeLineBoundary(t *testing.T) {
-	request := &actionsDiagnosticRequest{jobID: 9, offset: 7, binding: actionsDiagnosticBinding{
+	request := &actionsDiagnosticRequest{jobID: 9, offset: 3, binding: actionsDiagnosticBinding{
 		project: "project_x", repository: "owner/repo", repositoryID: 1,
 	}}
 	var rawLines []reviewprovider.ActionsJobLogLine
@@ -49,10 +49,10 @@ func TestProjectActionsJobLogFitsEncodedPageAtWholeLineBoundary(t *testing.T) {
 		t.Fatalf("encoded=%d page=%v next=%v err=%v", len(encoded), first.Page != nil, first.NextOffset, err)
 	}
 	count := len(strings.Split(first.Page.Text, "\n"))
-	if count < 1 || count >= len(rawLines) || *first.NextOffset != rawLines[count].Offset || first.Page.Offset != request.offset {
+	if count < 1 || count >= len(rawLines) || *first.NextOffset != rawLines[count].Offset || first.Page.Offset != rawLines[0].Offset {
 		t.Fatalf("page line count=%d next=%d", count, *first.NextOffset)
 	}
-	if first.ScannedLines != int64(count) || first.ScannedBytes != *first.NextOffset-request.offset ||
+	if first.ScannedLines != int64(count) || first.ScannedBytes != *first.NextOffset-rawLines[0].Offset ||
 		first.TotalBytes == nil || *first.TotalBytes != facts.TotalBytes || first.TotalLines != nil {
 		t.Fatalf("shortened page coverage lines=%d bytes=%d", first.ScannedLines, first.ScannedBytes)
 	}

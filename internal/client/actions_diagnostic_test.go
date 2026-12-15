@@ -51,7 +51,11 @@ func TestActionsDiagnosticClientBoundPostDefaultsAndNoInvalidInputRequest(t *tes
 	}
 	for _, options := range []client.ActionsDiagnosticOptions{{AgeHours: -1}, {AgeHours: 721}, {Limit: -1}, {Limit: 21}} {
 		result, err := c.ActionsLiveness(t.Context(), options)
-		if err == nil || !reflect.DeepEqual(result, client.ActionsDiagnostic{}) {
+		var diagnostic *client.Error
+		if !errors.As(err, &diagnostic) || diagnostic.Code != "validation_failed" ||
+			!strings.Contains(diagnostic.Action, "1 to 720") || !strings.Contains(diagnostic.Action, "1 to 20") ||
+			!strings.Contains(diagnostic.Action, "24 hours and 10 runs") ||
+			!reflect.DeepEqual(result, client.ActionsDiagnostic{}) {
 			t.Fatal("invalid selectors returned facts", result, err)
 		}
 	}
