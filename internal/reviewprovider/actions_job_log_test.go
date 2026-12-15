@@ -987,19 +987,30 @@ func TestReadActionsJobLogShortValidRangeDoesNotSkipFirstLine(t *testing.T) {
 }
 
 func TestReadActionsJobLogTailProbeSizeSurvivesInterruptedUnknownLength(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("Range") == "bytes=0-0" {
-			http.ServeContent(w, r, "job.log", time.Time{}, strings.NewReader("one\ntwo\n"))
-			return
-		}
-		fmt.Fprint(w, "one\npa")
-		w.(http.Flusher).Flush()
-		panic(http.ErrAbortHandler)
-	}))
-	defer server.Close()
-	got, err := readJobLogExcerpt(t.Context(), mustURL(t, server.URL))
-	if err != nil || got.TotalBytes != 8 || got.TotalLines != 1 || got.ResumeOffset != 4 {
-		t.Fatalf("lost validated probe size or whole-line progress: %+v, %v", got, err)
+	for _, tc := range []struct {
+		name  string
+		body  string
+		total int64
+	}{
+		{"consistent partial", "one\npa", 8},
+		{"probe contradicted by partial line", "one\nabcde", -1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Header.Get("Range") == "bytes=0-0" {
+					http.ServeContent(w, r, "job.log", time.Time{}, strings.NewReader("one\ntwo\n"))
+					return
+				}
+				fmt.Fprint(w, tc.body)
+				w.(http.Flusher).Flush()
+				panic(http.ErrAbortHandler)
+			}))
+			defer server.Close()
+			got, err := readJobLogExcerpt(t.Context(), mustURL(t, server.URL))
+			if err != nil || got.TotalBytes != tc.total || got.TotalLines != 1 || got.ResumeOffset != 4 {
+				t.Fatalf("lost validated probe size or whole-line progress: %+v, %v", got, err)
+			}
+		})
 	}
 }
 

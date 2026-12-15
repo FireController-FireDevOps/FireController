@@ -105,6 +105,7 @@ func TestBranchContactRetryDoesNotRepeatCommittedOperatorOpening(t *testing.T) {
 	if _, err := f.store.DB().Exec(`DROP TRIGGER refuse_contact_opening`); err != nil {
 		t.Fatal(err)
 	}
+	p.head = strings.Repeat("b", 40) // Same failure occurrence on a later head.
 	now = now.Add(time.Minute)
 	if err := m.Check(t.Context()); err != nil {
 		t.Fatal(err)

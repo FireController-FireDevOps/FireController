@@ -594,8 +594,8 @@ func TestWatchedBranchNoticesOnlyExactHeadFailuresAndReportsOverflowOnce(t *test
 	}
 }
 
-func TestWatchedBranchConfirmsAttemptsAfterFinalHeadRead(t *testing.T) {
-	for name, offset := range map[string]int{"preliminary head": 2, "final head": 3} {
+func TestWatchedBranchConfirmsAttemptsAfterEarlierHeadChecks(t *testing.T) {
+	for name, offset := range map[string]int{"initial confirmation head": 2, "pre-final confirmation head": 3} {
 		t.Run(name, func(t *testing.T) {
 			f := setup(t)
 			if _, err := f.store.DB().Exec(`INSERT INTO project_watched_branches VALUES(?, '["develop"]',1,'test','2026-01-01T00:00:00Z')`, f.home); err != nil {

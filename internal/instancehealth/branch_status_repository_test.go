@@ -106,7 +106,7 @@ func (p *lateBranchStatusFixture) BranchHead(ctx context.Context, repo, branch s
 	return head, err
 }
 
-func TestWatchedBranchGreenRechecksStatusesAfterFinalHead(t *testing.T) {
+func TestWatchedBranchGreenRechecksStatusesAfterEarlierHeadCheck(t *testing.T) {
 	for _, lateState := range []string{"pending", "failure"} {
 		t.Run(lateState, func(t *testing.T) {
 			f := setup(t)
@@ -138,7 +138,7 @@ func TestWatchedBranchGreenRechecksStatusesAfterFinalHead(t *testing.T) {
 			p.addOnHeadRead = p.readHeads + 3
 			check("open")
 			if len(p.statuses) != 2 {
-				t.Fatal("fixture did not publish late status during the final head read")
+				t.Fatal("fixture did not publish late status during the pre-final confirmation head read")
 			}
 			p.statuses[1] = reviewprovider.CICommitStatus{ID: 4, Context: "late check", State: "success"}
 			check("resolved")
@@ -163,7 +163,7 @@ func (p *rerunDuringRedConfirmationFixture) CIResults(ctx context.Context, repo,
 }
 
 func TestWatchedBranchRedRechecksAttemptsAfterStatusesAndHead(t *testing.T) {
-	for _, during := range []string{"status confirmation", "final head"} {
+	for _, during := range []string{"status confirmation", "pre-final confirmation head"} {
 		t.Run(during, func(t *testing.T) {
 			f := setup(t)
 			if _, err := f.store.DB().Exec(`INSERT INTO project_watched_branches VALUES(?, '["develop"]',1,'test','2026-01-01T00:00:00Z')`, f.home); err != nil {
