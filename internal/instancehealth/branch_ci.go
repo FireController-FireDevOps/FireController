@@ -1083,6 +1083,9 @@ func reconcileBranchStates(ctx context.Context, tx *sql.Tx, f *finding, isolated
 					if _, rollbackErr := tx.ExecContext(ctx, "ROLLBACK TO branch_contact_subject"); rollbackErr != nil {
 						return errors.Join(openingErr, rollbackErr)
 					}
+					// The observation was also rolled back. Leave it for the
+					// ordinary reconciliation pass outside this savepoint.
+					delete(handled, health)
 					*isolated = append(*isolated, fmt.Errorf("branch CI opening %s: %w", subject, errors.Join(ErrBranchContactDelivery, openingErr)))
 				}
 			} else if err == nil && state.Green != "" && !f.keep[health] {

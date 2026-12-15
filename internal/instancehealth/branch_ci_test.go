@@ -300,7 +300,16 @@ func TestWatchedBranchOpeningMetadataFailureIsolatedByProject(t *testing.T) {
 	if err := m.Check(t.Context()); err == nil || !strings.Contains(err.Error(), "synthetic branch opening metadata failure") {
 		t.Fatalf("unexpected check result: %v", err)
 	}
-	assertProject(f.home, 0, 0)
+	assertProject(f.home, 0, 1)
+	warningID := func() string {
+		t.Helper()
+		var id string
+		if err := f.store.DB().QueryRow(`SELECT id FROM instance_health_issues WHERE kind='branch_ci_failed' AND state='open' AND subject=?`, f.home+" develop").Scan(&id); err != nil || id == "" {
+			t.Fatalf("open warning: id=%q err=%v", id, err)
+		}
+		return id
+	}
+	original := warningID()
 	assertProject(f.other, 1, 1)
 	if _, err := f.store.DB().Exec("DROP TRIGGER synthetic_contact_failure"); err != nil {
 		t.Fatal(err)
@@ -311,6 +320,9 @@ func TestWatchedBranchOpeningMetadataFailureIsolatedByProject(t *testing.T) {
 		}
 	}
 	assertProject(f.home, 1, 1)
+	if id := warningID(); id != original {
+		t.Fatalf("retry replaced warning: got %q want %q", id, original)
+	}
 	assertProject(f.other, 1, 1)
 }
 
