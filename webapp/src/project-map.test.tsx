@@ -120,7 +120,7 @@ it.each([false, true])('bounds an event refresh to page one (catalogue failed: %
       return 'Current catalogue';
     }, staleTime: Infinity,
   }).subscribe(() => {});
-  const disabled = /<button[^>]+disabled=""[^>]*>Load more Project content<\/button>/u;
+  const disabled = /<button[^>]+disabled=""[^>]*>Refreshing Project content…<\/button>/u;
   try {
     expect(render()).toContain('Load more Project content');
     expect(render()).not.toMatch(disabled);
@@ -373,6 +373,14 @@ it('does not treat an active reverted editorial read as a completed refresh', as
     expect(client.getQueryData(queryKey)).toEqual(cached);
     expect(client.getQueryState(queryKey)?.isInvalidated).toBe(true);
     expect(projectMapEditorial).toHaveBeenCalledTimes(1);
+    const html = renderToStaticMarkup(<QueryClientProvider client={client}>
+      <WorkspaceContext.Provider value={{ session, key, home, ready: true, fail: vi.fn(), selectWorker: vi.fn() }}>
+        <MemoryRouter><ProjectMap /></MemoryRouter>
+      </WorkspaceContext.Provider>
+    </QueryClientProvider>);
+    expect(html).toContain("Literal title");
+    expect(html).toContain('Retry Project refresh');
+    expect(html).not.toContain('Load more Project content');
   } finally {
     finish({ items: [], has_more: false });
     unsubscribe();

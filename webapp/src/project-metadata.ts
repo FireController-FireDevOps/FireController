@@ -54,13 +54,22 @@ function isViewCancellation(error: unknown): boolean {
   return isCancelledError(error) || (error instanceof ApiError && error.code === 'cancelled');
 }
 
+// Keep event invalidation separate from TanStack continuation errors.
+const editorialInvalidations = new WeakMap<object, number>();
+
+export function isEditorialChainInvalidated(client: QueryClient, queryKey: QueryKey): boolean {
+  const query = client.getQueryCache().find({ queryKey, exact: true });
+  return !!query && editorialInvalidations.get(query) === query.state.dataUpdateCount;
+}
+
 async function refreshEditorialFirstPage(client: QueryClient, queryKey: QueryKey, signal: AbortSignal): Promise<void> {
   const exact = { queryKey, exact: true } as const;
   await client.cancelQueries({ ...exact, type: 'active' });
   if (signal.aborted) return;
+  const query = client.getQueryCache().find(exact);
+  if (query) editorialInvalidations.set(query, query.state.dataUpdateCount);
   await client.invalidateQueries({ ...exact, refetchType: 'none' });
   if (signal.aborted) return;
-  const query = client.getQueryCache().find(exact);
   if (!query?.isActive()) return;
   const abort = () => { void query.cancel({ revert: true }); };
   signal.addEventListener('abort', abort, { once: true });

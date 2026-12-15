@@ -1,3 +1,4 @@
+import { isEditorialChainInvalidated } from './project-metadata';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useParams } from 'react-router';
 import { infiniteQueryOptions, replaceEqualDeep, useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query';
@@ -114,6 +115,7 @@ function ProjectEditorial({ label }: { label: string }) {
     }
   }, [accessEnded, client, options, query.fetchStatus, restartCursor]);
   const entries = accessEnded ? [] : (query.data?.pages.flatMap(page => page.items) ?? []);
+  const editorialInvalidated = query.isStale && isEditorialChainInvalidated(client, options.queryKey);
   const editorialRefreshFailed = !accessEnded && !restartRequired && !query.isFetchNextPageError && (query.isRefetchError || query.isLoadingError);
   // Event refetches replace loaded pages and their cursors together. Even an
   // already-queued click must not supersede that refresh.
@@ -125,10 +127,10 @@ function ProjectEditorial({ label }: { label: string }) {
     <ReadState error={entries.length ? undefined : query.error} loading={query.isPending} empty={false}>
       {entries.length ? <div className="project-editorial-body">{entries.map(entry => <ProjectEditorialEntry key={entry.id} entry={entry} />)}</div> : <p className="editorial-empty">No Project content has been added yet.</p>}
     </ReadState>
-    {editorialRefreshFailed && <div className="editorial-more">{entries.length > 0 && <p className="notice" role="status">Showing previously loaded Project content. The latest version could not be loaded.</p>}<button type="button" disabled={query.fetchStatus !== 'idle'} onClick={() => { void refreshProjectEditorialFirstPage(client, options).catch(() => {}); }}>{query.isFetching ? 'Refreshing Project content…' : 'Retry Project refresh'}</button></div>}
+    {(editorialRefreshFailed || editorialInvalidated && !accessEnded && !restartRequired) && <div className="editorial-more">{entries.length > 0 && <p className="notice" role="status">Showing previously loaded Project content. {editorialRefreshFailed ? 'The latest version could not be loaded.' : 'Refresh to see the latest version.'}</p>}<button type="button" disabled={query.fetchStatus !== 'idle'} onClick={() => { void refreshProjectEditorialFirstPage(client, options).catch(() => {}); }}>{query.isFetching ? 'Refreshing Project content…' : 'Retry Project refresh'}</button></div>}
     {!accessEnded && restartRequired && <div className="editorial-more"><button type="button" disabled={query.fetchStatus !== 'idle'} onClick={restart}>{query.isFetching ? 'Refreshing Project content…' : 'Refresh Project content'}</button></div>}
-    {!accessEnded && !editorialRefreshFailed && !restartRequired && query.hasNextPage && <div className="editorial-more"><button type="button" disabled={query.fetchStatus !== 'idle'} onClick={() => { void query.fetchNextPage({ cancelRefetch: false }); }}>{query.isFetchingNextPage ? 'Loading more…' : 'Load more Project content'}</button></div>}
-    {!accessEnded && (query.isFetchNextPageError || restartRequired && query.isError) && <p className="notice" role="alert">{restartRequired ? 'Project content could not be refreshed. Try again.' : 'More Project content could not be loaded. Try again.'}</p>}
+    {!accessEnded && !editorialRefreshFailed && !editorialInvalidated && !restartRequired && query.hasNextPage && <div className="editorial-more"><button type="button" disabled={query.fetchStatus !== 'idle'} onClick={() => { if (isEditorialChainInvalidated(client, options.queryKey)) return; void query.fetchNextPage({ cancelRefetch: false }); }}>{query.isFetchingNextPage ? 'Loading more…' : 'Load more Project content'}</button></div>}
+    {!accessEnded && (query.isFetchNextPageError && !editorialInvalidated || restartRequired && query.isError) && <p className="notice" role="alert">{restartRequired ? 'Project content could not be refreshed. Try again.' : 'More Project content could not be loaded. Try again.'}</p>}
   </>;
 }
 
