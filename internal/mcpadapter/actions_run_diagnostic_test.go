@@ -41,6 +41,11 @@ func TestActionsDispatchBudgetAndAdmissionPools(t *testing.T) {
 			t.Fatalf("%s: Actions did not select its own bounded pool", name)
 		}
 	}
+	if actions, ordinary := remoteWaitOverloaded("actions_job_log_read"), remoteWaitOverloaded("review_source_refresh"); actions.Code != "overloaded" ||
+		actions.Action != "Retry the selected read later with the same arguments." ||
+		ordinary.Action != "Retry the selected call later with its original arguments and key." {
+		t.Fatal(actions, ordinary)
+	}
 	if remote.waitPool("wait_for_messages", 15*time.Second, false) != remote.waits ||
 		remote.waitPool("wait_for_ci", 20*time.Second, false) != remote.waits ||
 		remote.waitPool("inbox_events", 15*time.Second, true) != remote.waits ||

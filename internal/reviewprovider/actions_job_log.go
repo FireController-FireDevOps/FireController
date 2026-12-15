@@ -51,7 +51,7 @@ type ActionsJobLog struct {
 	JobID      int64
 	TotalBytes int64 // -1 when neither storage nor a verified EOF established the log size
 	TotalLines int64 // whole lines scanned, not necessarily the entire log
-	Truncated  bool  // the stream stopped at the safety limit
+	Truncated  bool  // the scan reached its bound or the independent reads cannot be joined
 	Failures   int64
 	Excerpts   [][]ActionsJobLogLine
 	MoreMarks  []int64 // first-failure offsets of windows left out between the earliest and latest
@@ -470,6 +470,25 @@ func jobLogExactByteTotal(reported, end int64, reachedEOF bool) int64 {
 	return reported
 }
 
+// A strong entity tag can bind byte ranges and a full response from the
+// same storage URL. Weak, malformed or ambiguous fields cannot.
+func jobLogStrongETag(response *http.Response) string {
+	values := response.Header.Values("ETag")
+	if len(values) != 1 {
+		return ""
+	}
+	tag := values[0]
+	if len(tag) < 2 || tag[0] != '"' || tag[len(tag)-1] != '"' {
+		return ""
+	}
+	for i := 1; i < len(tag)-1; i++ {
+		if tag[i] < 0x21 || tag[i] == '"' || tag[i] == 0x7f {
+			return ""
+		}
+	}
+	return tag
+}
+
 // A partial read can corroborate the reported size without proving EOF.
 func retainedJobLogProbeSize(total, end int64, witness *jobLogProbeAccounting) int64 {
 	if total < 0 && witness != nil && end <= witness.expected && witness.read <= witness.expected {
@@ -479,24 +498,24 @@ func retainedJobLogProbeSize(total, end int64, witness *jobLogProbeAccounting) i
 }
 
 // A bounded one-byte probe can prove an exact size, including empty.
-func probeJobLogSize(ctx context.Context, location *url.URL) int64 {
+func probeJobLogSize(ctx context.Context, location *url.URL) (int64, string) {
 	ctx, cancel := context.WithTimeout(ctx, time.Second)
 	defer cancel()
 	response, _, _, size, err := jobLogRange(ctx, location, "bytes=0-0")
 	if err != nil {
-		return -1
+		return -1, ""
 	}
 	defer response.Body.Close()
 	if response.StatusCode == http.StatusPartialContent {
 		var probeByte [1]byte
 		if _, err := io.ReadFull(response.Body, probeByte[:]); err == nil {
-			return size
+			return size, jobLogStrongETag(response)
 		}
 	}
 	if response.StatusCode == http.StatusRequestedRangeNotSatisfiable && size == 0 {
-		return 0
+		return 0, jobLogStrongETag(response)
 	}
-	return -1
+	return -1, ""
 }
 
 func readJobLogPage(ctx context.Context, location *url.URL, offset int64) (ActionsJobLog, error) {
@@ -583,11 +602,11 @@ func readJobLogExcerpt(ctx context.Context, location *url.URL) (ActionsJobLog, e
 		response.Body.Close()
 		return ActionsJobLog{NextOffset: -1, ResumeOffset: -1}, nil
 	}
-	explicitTailSize := total
+	explicitTailSize, sizeETag := total, jobLogStrongETag(response)
 	if response.StatusCode == http.StatusOK && explicitTailSize < 0 {
 		// Keep the original bounded-scan fallback open. Do not read the
 		// probe response body or mistake it for log output.
-		explicitTailSize = probeJobLogSize(tailCtx, location)
+		explicitTailSize, sizeETag = probeJobLogSize(tailCtx, location)
 	}
 	if response.StatusCode == http.StatusOK && explicitTailSize > jobLogTailBytes {
 		// Storage ignored the suffix range; ask again for an absolute range
@@ -609,10 +628,12 @@ func readJobLogExcerpt(ctx context.Context, location *url.URL) (ActionsJobLog, e
 	}
 	var body io.Reader = response.Body
 	unframed := response.StatusCode == http.StatusOK && !jobLogHasFramedEOF(response)
+	tailETag := jobLogStrongETag(response)
 	var sized *jobLogProbeAccounting
-	if response.StatusCode == http.StatusOK && !unframed && total < 0 && explicitTailSize >= 0 {
-		// Retain prior size accounting only with independent framing.
-		// A close-delimited response has no representation or EOF proof.
+	if response.StatusCode == http.StatusOK && !unframed && total < 0 && explicitTailSize >= 0 &&
+		sizeETag != "" && sizeETag == tailETag {
+		// Framing proves transfer completeness, not representation identity.
+		// Carry the prior size only when both responses have the same strong validator.
 		sized = &jobLogProbeAccounting{reader: body, expected: explicitTailSize}
 		body = sized
 	}
@@ -636,8 +657,8 @@ func readJobLogExcerpt(ctx context.Context, location *url.URL) (ActionsJobLog, e
 	if err != nil && tail.ScannedBytes == 0 {
 		return readJobLogHeadAfterTailTimeout(ctx, tailCtx, location, providerTransportError(tailCtx, err, false))
 	}
-	// A validated range probe established an exact size independently of
-	// the original stream. Retain it if no later response reported a size.
+	// A clean framed EOF establishes size for this response directly. A
+	// bounded or interrupted response may retain only a bound probe size.
 	uncertainEOF := unframed
 	if total < 0 && response.StatusCode == http.StatusOK && start == 0 &&
 		err == nil && !tail.Truncated && !uncertainEOF {
@@ -662,15 +683,26 @@ func readJobLogExcerpt(ctx context.Context, location *url.URL) (ActionsJobLog, e
 		}
 		return out, nil
 	}
+	// Without a strong validator the suffix cannot be joined to a new
+	// request. Keep its excerpts but leave the missing prefix resumable.
+	if tail.scanFrom > 0 && tailETag == "" {
+		out.ResumeOffset = 0
+		return out, nil
+	}
 	// Scan the start of the log, up to the tail's first whole line, with the
-	// time that is left; whatever it reaches is kept.
+	// time that is left, but only keep bytes of the same representation.
 	head := ActionsJobLog{}
 	headEnd := int64(0)
-	sizeChanged := false
 	if ctx.Err() == nil && tail.scanFrom > 0 {
 		response, headStart, headRangeEnd, headTotal, rangeErr := jobLogRange(ctx, location, "bytes=0-"+strconv.FormatInt(tail.scanFrom-1, 10))
 		if rangeErr == nil {
-			sizeChanged = total >= 0 && headTotal >= 0 && headTotal != total
+			if (total >= 0 && headTotal >= 0 && headTotal != total) || jobLogStrongETag(response) != tailETag {
+				// Keep the tail's own evidence rather than blending two
+				// unbound representations. Resume at the first missing byte.
+				response.Body.Close()
+				out.TotalBytes, out.ResumeOffset, out.Truncated = -1, 0, true
+				return out, nil
+			}
 			if headStart == 0 && response.StatusCode != http.StatusRequestedRangeNotSatisfiable {
 				cutLast := tail.scanFrom != total || headRangeEnd != total || headTotal != total
 				head, headEnd, _ = scanJobLog(io.LimitReader(response.Body, tail.scanFrom), 0, -1, false, cutLast, false)
@@ -685,11 +717,6 @@ func readJobLogExcerpt(ctx context.Context, location *url.URL) (ActionsJobLog, e
 		out.ResumeOffset = headEnd
 	} else if err != nil || out.Truncated || tailEnd < total {
 		out.ResumeOffset = tailEnd
-	}
-	if sizeChanged {
-		// Different range sizes cannot establish a joined snapshot. Resume
-		// from zero because even the previously read suffix may have moved.
-		out.TotalBytes, out.ResumeOffset, out.Truncated = -1, 0, true
 	}
 	if out.ResumeOffset < 0 && headEnd == tail.scanFrom {
 		// The suffix can have fewer than a full tail, or no whole line

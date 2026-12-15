@@ -137,19 +137,21 @@ func TestFinishActionsDiagnosticWakesSourceAfterReleasingProject(t *testing.T) {
 	stale := &actionsDiagnosticRequest{result: make(chan actionsDiagnosticAnswer, 1)}
 	f.e.actionsDiagnosticCurrent = active
 	f.e.actionsDiagnosticProject = attemptProject
-	f.e.finishActionsDiagnostic(stale, actionsDiagnosticAnswer{})
-	select {
-	case <-f.e.sourceWake:
+	f.e.finishActionsDiagnosticWithWake(stale, actionsDiagnosticAnswer{}, func() {
 		t.Fatal("stale diagnostic signaled source scheduler")
-	default:
-	}
-	f.e.finishActionsDiagnostic(active, actionsDiagnosticAnswer{})
-	select {
-	case <-f.e.sourceWake:
+	})
+	woken := false
+	f.e.finishActionsDiagnosticWithWake(active, actionsDiagnosticAnswer{}, func() {
+		if !f.e.actionsDiagnosticMu.TryLock() {
+			t.Fatal("scheduler was signaled with the reservation lock still held")
+		}
+		defer f.e.actionsDiagnosticMu.Unlock()
 		if f.e.actionsDiagnosticCurrent != nil || f.e.actionsDiagnosticProject != "" {
 			t.Fatal("scheduler was signaled before the project was released")
 		}
-	default:
+		woken = true
+	})
+	if !woken {
 		t.Fatal("scheduler was not signaled when the project was released")
 	}
 }

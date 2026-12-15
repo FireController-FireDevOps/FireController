@@ -124,6 +124,7 @@ func logStorage(t *testing.T, log string, slowHead bool) (*GitHub, func()) {
 	t.Helper()
 	var server *httptest.Server
 	server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("ETag", "\"fixture-log\"")
 		switch r.URL.Path {
 		case "/repositories/20":
 			fmt.Fprint(w, `{"id":20,"full_name":"owner/repo","default_branch":"main"}`)
@@ -270,6 +271,7 @@ func TestReadActionsJobLogLimitsAnUnrangedHeadAndKeepsFirstFailureMarks(t *testi
 	}
 	log := jobLogFixture(92000, failures)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("ETag", "\"fixture-log\"")
 		if strings.HasPrefix(r.Header.Get("Range"), "bytes=0-") {
 			r.Header.Del("Range")
 		}
@@ -284,9 +286,31 @@ func TestReadActionsJobLogLimitsAnUnrangedHeadAndKeepsFirstFailureMarks(t *testi
 	}
 }
 
+func TestReadActionsJobLogDoesNotJoinAnUnvalidatedHead(t *testing.T) {
+	log := jobLogFixture(90000, map[int]string{0: "##[error] head mark"})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.Header.Get("Range"), "bytes=-") {
+			w.Header().Set("ETag", "\"fixture-log\"")
+			http.ServeContent(w, r, "job.log", time.Time{}, strings.NewReader(log))
+			return
+		}
+		// Same fixture bytes, but the independent full stream has no
+		// validator or length. It cannot fill the prior suffix's head gap.
+		w.(http.Flusher).Flush()
+		fmt.Fprint(w, log)
+	}))
+	defer server.Close()
+	got, err := readJobLogExcerpt(t.Context(), mustURL(t, server.URL))
+	if err != nil || got.ResumeOffset != 0 || got.TotalBytes != -1 || !got.Truncated ||
+		got.Failures != 0 || len(got.Tail) == 0 || got.ScannedBytes >= int64(len(log)) {
+		t.Fatalf("unvalidated head contributed to log proof: %+v, %v", got, err)
+	}
+}
+
 func TestReadActionsJobLogInterruptedTailResumesAtEarliestGap(t *testing.T) {
 	log := jobLogFixture(90000, nil)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("ETag", "\"fixture-log\"")
 		if !strings.HasPrefix(r.Header.Get("Range"), "bytes=-") {
 			http.ServeContent(w, r, "job.log", time.Time{}, strings.NewReader(log))
 			return
@@ -520,6 +544,7 @@ func TestReadActionsJobLogDoesNotFillTailAcrossGap(t *testing.T) {
 	const suffix = "one actual suffix line\n"
 	log := "complete head line\n" + strings.Repeat("x", jobLogTailBytes+40) + "\n" + suffix
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("ETag", "\"fixture-log\"")
 		if strings.HasPrefix(r.Header.Get("Range"), "bytes=0-") {
 			const head = "complete head line\n"
 			w.Header().Set("Content-Range", fmt.Sprintf("bytes 0-%d/%d", len(head)-1, len(log)))
@@ -748,6 +773,7 @@ func TestReadActionsJobLogProbesChunkedFullResponseForExplicitTail(t *testing.T)
 	for _, ranged := range []bool{true, false} {
 		t.Run(fmt.Sprintf("absolute-range=%t", ranged), func(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("ETag", "\"fixture-log\"")
 				requestedRange := r.Header.Get("Range")
 				if strings.HasPrefix(requestedRange, "bytes=-") {
 					// Flush before writing to force an unknown response length.
@@ -1004,16 +1030,24 @@ func TestReadActionsJobLogTailProbeSizeSurvivesInterruptedUnknownLength(t *testi
 	for _, tc := range []struct {
 		name  string
 		body  string
+		tag   string
 		total int64
 	}{
-		{"consistent partial", "one\npa", 8},
-		{"probe contradicted by partial line", "one\nabcde", -1},
+		{"bound partial", "one\npa", "\"fixture-log\"", 8},
+		{"probe contradicted by partial line", "one\nabcde", "\"fixture-log\"", -1},
+		{"unbound partial", "one\npa", "", -1},
+		{"different representation", "one\npa", "\"fixture-other\"", -1},
+		{"weak validator", "one\npa", "W/\"fixture-log\"", -1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.Header.Get("Range") == "bytes=0-0" {
+					w.Header().Set("ETag", "\"fixture-log\"")
 					http.ServeContent(w, r, "job.log", time.Time{}, strings.NewReader("one\ntwo\n"))
 					return
+				}
+				if tc.tag != "" {
+					w.Header().Set("ETag", tc.tag)
 				}
 				fmt.Fprint(w, tc.body)
 				w.(http.Flusher).Flush()
