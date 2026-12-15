@@ -903,7 +903,21 @@ func withBranchFailureVerdict(state branchState, v branchVerdict) branchState {
 		next.Failed = slices.Clone(state.Failed)
 		next.FailedIDs = slices.Clone(state.FailedIDs)
 		next.FailureFacts = slices.Clone(state.FailureFacts)
+		factIndex := make(map[string]int, len(next.FailureFacts))
+		for i, fact := range next.FailureFacts {
+			factIndex[fact.ID] = i
+		}
+		identityUpdated := false
 		for _, fact := range v.facts {
+			if i, ok := factIndex[fact.ID]; ok && fact.CheckID > 0 && fact.RunID > 0 && fact.RunAttempt > 0 {
+				prior := &next.FailureFacts[i]
+				if prior.RunID != fact.RunID || prior.RunAttempt < fact.RunAttempt {
+					// Refresh exact identity without replacing the retained label
+					// or issuing a duplicate notice for the same logical failure.
+					prior.CheckID, prior.RunID, prior.RunAttempt = fact.CheckID, fact.RunID, fact.RunAttempt
+					identityUpdated = true
+				}
+			}
 			if knownID[fact.ID] || opaqueLabels[fact.Label] {
 				continue
 			}
@@ -912,7 +926,7 @@ func withBranchFailureVerdict(state branchState, v branchVerdict) branchState {
 			next.FailedIDs = append(next.FailedIDs, fact.ID)
 			next.FailureFacts = append(next.FailureFacts, fact)
 		}
-		if len(next.Failed) == len(state.Failed) {
+		if !identityUpdated && len(next.Failed) == len(state.Failed) {
 			return state
 		}
 		sort.Strings(next.Failed)
@@ -1108,8 +1122,11 @@ func (m *Monitor) branchCI(ctx context.Context) (finding, error) {
 			// Actions, confirm again because the external result could have
 			// changed while reading the exact attempts.
 			confirmed, finalStatusesChanged, finalChecks := confirmRedBranchStatuses(ctx, reader, w.Repository, head, confirmed, true)
+			// The fallback can confirm statuses, but cannot prune an
+			// earlier retained failure without a complete check inventory.
+			incompleteFinalChecks := finalChecks == nil
 			// A failed final read cannot restore an earlier contradicted check.
-			if finalChecks == nil {
+			if incompleteFinalChecks {
 				finalChecks = earlyChecks
 			}
 			confirmed, checksChanged := discardSupersededRedChecks(confirmed, confirmedWorkflows, initiallyIndexed, finalChecks)
@@ -1131,7 +1148,7 @@ func (m *Monitor) branchCI(ctx context.Context) (finding, error) {
 			if len(confirmedWorkflows) > 0 && (lateChecks != nil || lateStatusesChanged) {
 				confirmed, confirmedWorkflows, afterLateAttemptsChanged = confirmRedBranchAttempts(ctx, reader, w.Repository, w.RepositoryID, head, branch, observedWorkflows, confirmed, confirmedWorkflows)
 			}
-			if attemptsChanged || finalAttemptsChanged || afterLateAttemptsChanged || statusesChanged || finalStatusesChanged || lateStatusesChanged || checksChanged || lateChecksChanged {
+			if attemptsChanged || finalAttemptsChanged || afterLateAttemptsChanged || statusesChanged || finalStatusesChanged || lateStatusesChanged || checksChanged || lateChecksChanged || incompleteFinalChecks {
 				v = verdictOf(confirmed, confirmedWorkflows)
 				v.pending = true
 			}
@@ -1146,6 +1163,7 @@ func (m *Monitor) branchCI(ctx context.Context) (finding, error) {
 				!confirmGreenBranchAttempts(ctx, reader, w.Repository, w.RepositoryID, head, branch, workflows) ||
 				!confirmGreenBranchStatuses(ctx, reader, w.Repository, head, inv.Statuses, initiallyIndexed, inv.Checks, workflows) ||
 				!confirmGreenBranchAttempts(ctx, reader, w.Repository, w.RepositoryID, head, branch, workflows) ||
+				!confirmGreenBranchStatuses(ctx, reader, w.Repository, head, inv.Statuses, initiallyIndexed, inv.Checks, workflows) ||
 				!repositoryMatches() {
 				// New status contexts and even a repository replacement may be
 				// hidden by an unchanged Actions inventory (including an empty one).

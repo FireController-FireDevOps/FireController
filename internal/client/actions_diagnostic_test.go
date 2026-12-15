@@ -188,6 +188,51 @@ func TestActionsDiagnosticClientDoesNotRetryProviderOrGatewayRefusal(t *testing.
 	}
 }
 
+func TestActionsDiagnosticClientPreservesOnlyBoundedRefusalReasons(t *testing.T) {
+	for _, tc := range []struct {
+		name, code string
+		reason     any
+		keep       bool
+	}{
+		{"unavailable", "actions_diagnostic_unavailable", "provider_unavailable", true},
+		{"rate limited", "actions_diagnostic_unavailable", "provider_rate_limited", true},
+		{"unauthorized", "actions_diagnostic_unavailable", "provider_unauthorized", true},
+		{"not found", "actions_diagnostic_unavailable", "provider_not_found", true},
+		{"invalid response", "actions_diagnostic_unavailable", "provider_invalid_response", true},
+		{"scan too large", "actions_diagnostic_unavailable", "provider_response_too_large", true},
+		{"inventory incomplete", "actions_diagnostic_unavailable", "provider_inventory_incomplete", true},
+		{"observation changed", "actions_diagnostic_unavailable", "provider_observation_changed", true},
+		{"unknown enum", "actions_diagnostic_unavailable", "provider_private_hint", false},
+		{"raw reason", "actions_diagnostic_unavailable", "upstream raw private text", false},
+		{"non-string reason", "actions_diagnostic_unavailable", 42, false},
+		{"wrong error code", "actions_diagnostic_busy", "provider_inventory_incomplete", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := waitServer(t, func(w http.ResponseWriter, r *http.Request) {
+				write(w, http.StatusServiceUnavailable, map[string]any{
+					"request_id": "diagnostic-bounded-1",
+					"error": map[string]any{
+						"code": tc.code, "message": "upstream raw private text",
+						"details": map[string]any{"reason": tc.reason, "provider_message": "upstream raw private text"},
+					},
+				})
+			})
+			_, err := newClient(t, s).ActionsLiveness(t.Context(), client.ActionsDiagnosticOptions{})
+			var failure *client.Error
+			if !errors.As(err, &failure) || failure.Status != http.StatusServiceUnavailable || failure.Code != tc.code {
+				t.Fatalf("unexpected diagnostic refusal: %v", err)
+			}
+			var want any
+			if tc.keep {
+				want = map[string]any{"reason": tc.reason}
+			}
+			if !reflect.DeepEqual(failure.Details, want) || strings.Contains(failure.Error(), "upstream raw private text") {
+				t.Fatalf("diagnostic details were lost or leaked: %#v", failure.Details)
+			}
+		})
+	}
+}
+
 func TestActionsDiagnosticCommandBudgetIncludesIdentity(t *testing.T) {
 	if got, want := client.ActionsDiagnosticCommandBudget(), client.ActionsDiagnosticBudget+10*time.Second; got != want {
 		t.Fatalf("diagnostic command budget = %v, want %v", got, want)

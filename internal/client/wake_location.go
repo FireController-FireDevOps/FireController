@@ -278,8 +278,10 @@ func (c *Client) StreamHostWake(ctx context.Context, host, cursor string, delive
 	if res.StatusCode != 200 {
 		body, e := io.ReadAll(io.LimitReader(res.Body, (64<<10)+1))
 		if e != nil || len(body) > 64<<10 || media != "application/json" {
-			if ctx.Err() != nil {
-				return ctx.Err()
+			if cause := requestContextError(ctx, e); cause != nil {
+				failure := contextError(cause)
+				failure.Status = res.StatusCode
+				return failure
 			}
 			return c.hostWakeStreamError(nil, res.StatusCode)
 		}
