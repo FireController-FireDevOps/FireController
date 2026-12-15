@@ -26,7 +26,9 @@ The [CI scheduling contract](scheduling.md) owns this workflow's job inventory a
 
 ## Full qualification after a stack topology change
 
-The [stack tip change workflow](../../.github/workflows/stack-tip-change.yml) runs from the trusted default branch. When a same-repository tip closes, returns to draft or changes base, it dispatches CI on the former chain's newly deepest ready PR if that PR lost its last ready descendant. Title and body edits leave the workflow job skipped. The dispatch verifies the PR number, head, base and synthetic merge before beginning full race, packaging and native checks. Dispatch concurrency uses those same four inputs, so requests for a superseded comparison cannot cancel a run for the newer comparison. This full run skips reuse and uses `stack-tip-validate` so a dispatched stacked comparison cannot supply the protected `validate` context.
+The [stack tip change workflow](../../.github/workflows/stack-tip-change.yml) runs from the trusted default branch. When a same-repository tip closes, returns to draft or changes base, it checks each affected ready predecessor on the former chain. A remaining ready tip must contain both upstream revisions in its verified test merge to preserve scoped qualification. A predecessor can therefore need full CI even while its immediate child remains ready. The former topology identifies a comparison that could have delegated to a tip that is now gone. An unchanged set of tips creates no refresh.
+
+Title and body edits leave the workflow job skipped. Each affected predecessor gets at most one dispatch per transition. The dispatch verifies the PR number, head, base and synthetic merge before beginning full race, packaging and native checks. Dispatch concurrency uses those same four inputs, so requests for a superseded comparison cannot cancel a run for the newer comparison. This full run skips reuse and uses `stack-tip-validate` so a dispatched stacked comparison cannot supply the protected `validate` context.
 
 ## Rerun CI on base change
 

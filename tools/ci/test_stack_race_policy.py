@@ -5,6 +5,7 @@ import importlib.util
 import io
 import json
 from pathlib import Path
+import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -60,6 +61,10 @@ def decide(event, pulls, repo):
     return policy.decide(event, pulls, repo, lambda *_: True)
 
 
+def refresh_candidates(event, current, pulls, repo):
+    return policy.predecessors_needing_full(event, current, pulls, repo, lambda *_: True)
+
+
 class StackRacePolicyTests(unittest.TestCase):
     def test_only_the_deepest_ready_comparison_can_supply_upstream_coverage(self):
         selected = pull(12, "stack/parent", "stack/child", head_sha=sha("b"))
@@ -106,12 +111,12 @@ class StackRacePolicyTests(unittest.TestCase):
             with self.subTest(action=action):
                 current = dict(tip, **transition)
                 event = dict(event_for(current), action=action)
-                self.assertEqual(policy.newly_deepest_ready(event, current, [upstream, bridge],
-                                                            REPOSITORY["full_name"]), upstream)
-                self.assertIsNone(policy.newly_deepest_ready(event, current, [upstream, bridge, sibling],
-                                                            REPOSITORY["full_name"]))
-                self.assertIsNone(policy.newly_deepest_ready(event, tip, [upstream, bridge],
-                                                            REPOSITORY["full_name"]))
+                self.assertEqual(refresh_candidates(event, current, [upstream, bridge],
+                                                            REPOSITORY["full_name"]), [upstream])
+                self.assertEqual(refresh_candidates(event, current, [upstream, bridge, sibling],
+                                                            REPOSITORY["full_name"]), [])
+                self.assertEqual(refresh_candidates(event, tip, [upstream, bridge],
+                                                            REPOSITORY["full_name"]), [])
 
     def test_retarget_refreshes_the_former_predecessor_only_when_it_loses_its_last_ready_tip(self):
         upstream = pull(12, "stack/parent", "stack/upstream", head_sha=sha("b"))
@@ -120,16 +125,99 @@ class StackRacePolicyTests(unittest.TestCase):
         event = dict(event_for(departed), action="edited", changes={
             "base": {"ref": {"from": "stack/upstream"}, "sha": {"from": sha("b")}},
         })
-        self.assertEqual(policy.newly_deepest_ready(event, departed, [upstream], REPOSITORY["full_name"]),
-                         upstream)
-        self.assertIsNone(policy.newly_deepest_ready(event, departed, [upstream, other_tip],
-                                                    REPOSITORY["full_name"]))
+        self.assertEqual(refresh_candidates(event, departed, [upstream], REPOSITORY["full_name"]),
+                         [upstream])
+        self.assertEqual(refresh_candidates(event, departed, [upstream, other_tip],
+                                                    REPOSITORY["full_name"]), [])
         title_edit = dict(event, changes={"title": {"from": "old title"}})
-        self.assertIsNone(policy.newly_deepest_ready(title_edit, departed, [upstream],
-                                                    REPOSITORY["full_name"]))
+        self.assertEqual(refresh_candidates(title_edit, departed, [upstream],
+                                                    REPOSITORY["full_name"]), [])
         returned = dict(departed, base=dict(departed["base"], ref="stack/upstream", sha=sha("b")))
-        self.assertIsNone(policy.newly_deepest_ready(event, returned, [upstream],
-                                                    REPOSITORY["full_name"]))
+        self.assertEqual(refresh_candidates(event, returned, [upstream],
+                                                    REPOSITORY["full_name"]), [])
+
+    def test_refresh_checks_earlier_predecessors_even_when_the_nearest_keeps_exact_coverage(self):
+        with tempfile.TemporaryDirectory() as directory:
+            def git(*args):
+                return subprocess.check_output(
+                    ["git", "-c", "user.name=CI fixture", "-c", "user.email=ci@example.invalid", *args],
+                    cwd=directory, text=True,
+                ).strip()
+
+            def commit(label, *parents):
+                parent_args = [arg for parent in parents for arg in ("-p", parent)]
+                return git("commit-tree", "4b825dc642cb6eb9a060e54bf8d69288fbee4904",
+                           "-m", label, *parent_args)
+
+            def comparison(row):
+                merge = commit(f"test merge {row['number']}", row["base"]["sha"], row["head"]["sha"])
+                return dict(row, mergeable=True, merge_commit_sha=merge)
+
+            git("init", "--quiet")
+            root = commit("root")
+            base_a = commit("advanced base of A", root)
+            head_a = commit("A did not absorb its advanced base", root)
+            head_b = commit("B contains A's head but not its base", head_a)
+            head_c = commit("departed tip includes A's base", head_b, base_a)
+            head_d = commit("remaining tip covers B only", head_b)
+            head_e = commit("remaining tip covers both A and B", head_b, base_a)
+
+            a = pull(12, "stack/parent", "stack/a", base_sha=base_a, head_sha=head_a)
+            b = pull(13, "stack/a", "stack/b", base_sha=head_a, head_sha=head_b)
+            c = pull(14, "stack/b", "stack/departed", base_sha=head_b, head_sha=head_c)
+            d = pull(15, "stack/b", "stack/remaining", base_sha=head_b, head_sha=head_d)
+            e = pull(16, "stack/b", "stack/complete", base_sha=head_b, head_sha=head_e)
+            closed = dict(c, state="closed")
+            event = dict(event_for(closed), action="closed")
+            repo = REPOSITORY["full_name"]
+            comparisons = {str(row["number"]): comparison(row) for row in (a, b, c, d, e)}
+
+            def read(_repo, endpoint):
+                category, argument = endpoint.split("/", 1)
+                if category == "pulls":
+                    return comparisons[argument]
+                if category == "git":
+                    merge = argument.removeprefix("commits/")
+                    return {"parents": [{"sha": revision} for revision in git("show", "-s", "--format=%P", merge).split()]}
+                if category == "compare":
+                    left, right = argument.split("?", 1)[0].split("...")
+                    return {"merge_base_commit": {"sha": git("merge-base", left, right)}}
+                self.assertEqual(endpoint, "contents/.github/workflows/stack-tip-change.yml")
+                return {"type": "file"}
+
+            def proof(upstream, tip):
+                return policy.contains_upstream(repo, upstream, tip, read)
+
+            with patch.object(policy, "supports_dispatch", return_value=True):
+                self.assertTrue(proof(a, c))
+                self.assertTrue(proof(b, d))
+                self.assertFalse(proof(a, d))
+                self.assertEqual(policy.predecessors_needing_full(event, closed, [a, b, d], repo, proof), [a])
+                self.assertEqual(policy.predecessors_needing_full(event, closed, [a, b], repo, proof), [b, a])
+                self.assertEqual(policy.predecessors_needing_full(event, closed, [a, b, e], repo, proof), [])
+
+    def test_unrelated_draft_leaf_removal_does_not_repeat_full_ci_for_unchanged_tips(self):
+        predecessor = pull(12, "stack/parent", "stack/upstream", head_sha=sha("b"))
+        draft = pull(13, "stack/upstream", "stack/departed", base_sha=sha("b"), head_sha=sha("c"), draft=True)
+        other = pull(14, "stack/upstream", "stack/other", base_sha=sha("b"), head_sha=sha("d"))
+        closed = dict(draft, state="closed")
+        event = dict(event_for(closed), action="closed")
+        self.assertEqual(policy.predecessors_needing_full(event, closed, [predecessor, other],
+                                                        REPOSITORY["full_name"], lambda *_: False), [])
+
+    def test_refresh_attempts_other_exact_targets_when_one_dispatch_fails(self):
+        earlier = pull(12, "stack/parent", "stack/earlier", head_sha=sha("b"))
+        nearest = pull(13, "stack/earlier", "stack/nearest", base_sha=sha("b"), head_sha=sha("c"))
+        tip = pull(14, "stack/nearest", "stack/tip", base_sha=sha("c"), head_sha=sha("d"))
+        closed = dict(tip, state="closed")
+        event = dict(event_for(closed), action="closed")
+        repo = REPOSITORY["full_name"]
+        with (patch.object(policy, "github_get", return_value=closed),
+              patch.object(policy, "contains_upstream", return_value=False),
+              patch.object(policy, "dispatch_full", side_effect=[policy.InvalidInput("moved"), None]) as dispatch):
+            with self.assertRaisesRegex(policy.InvalidInput, "PR #13: moved"):
+                policy.refresh_tip(repo, event, [earlier, nearest])
+        self.assertEqual([call.args[2]["number"] for call in dispatch.call_args_list], [13, 12])
 
     def test_retarget_dispatch_uses_the_former_predecessors_current_exact_comparison(self):
         upstream = pull(12, "stack/parent", "stack/upstream", head_sha=sha("d"))

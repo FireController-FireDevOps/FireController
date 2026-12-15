@@ -10,6 +10,7 @@ import subprocess
 import sys
 import time
 from collections import defaultdict
+from functools import lru_cache
 from pathlib import Path
 
 
@@ -275,39 +276,40 @@ def github_get(repo, endpoint):
     return json.loads(result.stdout)
 
 
-def exact_merge(repo, pull):
+def exact_merge(repo, pull, read=None):
     """Resolve GitHub's synthetic merge and verify its two immutable parents."""
     if pull.get("mergeable") is not True:
         raise InvalidInput("GitHub has not provided a mergeable comparison")
     merge = commit(pull.get("merge_commit_sha"))
-    parents = github_get(repo, f"git/commits/{merge}").get("parents", [])
+    parents = (read or github_get)(repo, f"git/commits/{merge}").get("parents", [])
     expected = [pull["base"]["sha"], pull["head"]["sha"]]
     if [item.get("sha") for item in parents] != expected:
         raise InvalidInput("test merge parents differ from the PR comparison")
     return merge
 
 
-def contains_upstream(repo, upstream, tip):
-    current = github_get(repo, f"pulls/{tip['number']}")
+def contains_upstream(repo, upstream, tip, read=None):
+    read = read or github_get
+    current = read(repo, f"pulls/{tip['number']}")
     if pull_state(current) != "open" or snapshot_event_tuple(current) != snapshot_event_tuple(tip):
         return False
-    merge = exact_merge(repo, current)
+    merge = exact_merge(repo, current, read)
     parents = {current["base"]["sha"], current["head"]["sha"]}
     for revision in {upstream["base"]["sha"], upstream["head"]["sha"]} - parents:
-        comparison = github_get(repo, f"compare/{revision}...{merge}?per_page=1")
+        comparison = read(repo, f"compare/{revision}...{merge}?per_page=1")
         if comparison.get("merge_base_commit", {}).get("sha") != revision:
             return False
     # A develop-only rollout cannot delegate until the default branch receives
     # the trusted close/draft workflow. The descendant's branch must also
     # accept a dispatch if it later becomes the new tip of a shorter stack.
-    handler = github_get(repo, "contents/.github/workflows/stack-tip-change.yml")
+    handler = read(repo, "contents/.github/workflows/stack-tip-change.yml")
     if handler.get("type") != "file":
         return False
-    return supports_dispatch(repo, upstream["head"]["sha"])
+    return supports_dispatch(repo, upstream["head"]["sha"], read)
 
 
-def supports_dispatch(repo, head):
-    source = github_get(repo, f"contents/.github/workflows/ci.yml?ref={head}")
+def supports_dispatch(repo, head, read=None):
+    source = (read or github_get)(repo, f"contents/.github/workflows/ci.yml?ref={head}")
     if source.get("type") != "file" or source.get("encoding") != "base64":
         return False
     workflow = base64.b64decode(source["content"]).decode("utf-8")
@@ -315,15 +317,15 @@ def supports_dispatch(repo, head):
             and "\n  stack-comparison:\n" in workflow)
 
 
-def newly_deepest_ready(event, current, pulls, repo):
-    """Return the ready predecessor that lost its ready descendant, if any."""
+def predecessors_needing_full(event, current, pulls, repo, contains_upstream):
+    """Return affected ready predecessors without a qualifying remaining tip."""
     transition = event.get("action")
     event_tuple = immutable_event_tuple(event, repo)
     if event_tuple[1] != event_tuple[4]:
-        return None
+        return []
     now = snapshot_event_tuple(current)
     if now[:2] != event_tuple[:2] or now[4:7] != event_tuple[4:7]:
-        return None  # A newer branch topology superseded this event.
+        return []  # A newer branch topology superseded this event.
 
     after = [pull for pull in pulls if pull["number"] != current["number"]]
     if pull_state(current) == "open":
@@ -336,64 +338,88 @@ def newly_deepest_ready(event, current, pulls, repo):
     if transition == "edited":
         change = event.get("changes", {}).get("base")
         if change is None:
-            return None  # Title and body edits change no stack edge.
+            return []  # Title and body edits change no stack edge.
         former_ref = branch(change["ref"]["from"])
         commit(change["sha"]["from"])
         if former_ref in (event_tuple[2], now[2]):
-            return None  # No base change, or the child has returned to its former base.
+            return []  # No base change, or the child has returned to its former base.
         former_parents = head_rows[event_tuple[1], former_ref]
         if len(former_parents) != 1:
-            return None
+            return []
         # Overlay the old branch edge on the live graph only to pick a target.
         # A parent that advanced still needs its current exact comparison.
         former_base = dict(current["base"], ref=former_ref, sha=former_parents[0]["head"]["sha"])
         previous = dict(current, base=former_base, draft=event_tuple[-1])
     elif now[2] != event_tuple[2]:
-        return None  # The separate retarget event handles the former base.
+        return []  # The separate retarget event handles the former base.
     elif transition == "closed":
         if pull_state(current) != "closed":
-            return None
+            return []
         previous = dict(current, draft=event_tuple[-1])
     elif transition == "converted_to_draft":
         if pull_state(current) != "open" or current.get("draft") is not True:
-            return None
+            return []
         previous = dict(current, draft=False)
     else:
-        return None
+        return []
 
     before = [pull for pull in after if pull["number"] != current["number"]]
     before.append(dict(previous, state="open"))
 
     visited = {pull_head_node(previous)}
     child = previous
+    targets = []
     while (node := pull_base_node(child)) not in visited:
         visited.add(node)
         parents = head_rows[node]
         if len(parents) != 1:
-            return None
+            break
         parent = parents[0]
         if parent["head"]["sha"] != child["base"]["sha"] or node[0] != event_tuple[1]:
-            return None
-        if parent["draft"]:
-            child = parent
+            break
+        child = parent
+        if parent["draft"] or pull_base_node(parent)[1] in ("main", "develop"):
             continue
-        if pull_base_node(parent)[1] in ("main", "develop"):
-            return None  # This PR already owns full qualification.
+
         parent_event = {"repository": event["repository"], "pull_request": parent}
-        # Compare topology here. The full dispatch validates its own exact merge.
-        if (decide(parent_event, before, repo, lambda *_: True) == "scoped"
-                and decide(parent_event, after, repo, lambda *_: True) == "full"):
-            return parent
-        return None
-    return None
+        remaining = set()
+
+        def remaining_proof(upstream, tip):
+            remaining.add(snapshot_event_tuple(tip))
+            try:
+                return contains_upstream(upstream, tip)
+            except (OSError, ValueError, TypeError, AttributeError, KeyError, subprocess.SubprocessError):
+                return False
+
+        if decide(parent_event, after, repo, remaining_proof) == "scoped":
+            continue
+        # The departed comparison may no longer exist at GitHub. Its former
+        # topology can show possible delegation, but only exact live proof can
+        # keep a predecessor scoped. An unchanged set of tips needs no refresh.
+        if decide(parent_event, before, repo,
+                  lambda _, tip: snapshot_event_tuple(tip) not in remaining) == "scoped":
+            targets.append(parent)
+    return targets
 
 
 def refresh_tip(repo, event, pulls):
     number = positive_number(event["pull_request"]["number"])
     current = github_get(repo, f"pulls/{number}")
-    target = newly_deepest_ready(event, current, pulls, repo)
-    if target is None:
-        return
+    read = lru_cache(maxsize=128)(github_get)
+    targets = predecessors_needing_full(
+        event, current, pulls, repo, lambda upstream, tip: contains_upstream(repo, upstream, tip, read),
+    )
+    failures = []
+    for target in targets:
+        try:
+            dispatch_full(repo, event["repository"]["id"], target)
+        except (InvalidInput, OSError, subprocess.SubprocessError) as error:
+            failures.append(f"PR #{target['number']}: {error}")
+    if failures:
+        raise InvalidInput("could not refresh " + "; ".join(failures))
+
+
+def dispatch_full(repo, repo_id, target):
     endpoint = f"pulls/{target['number']}"
     fresh = github_get(repo, endpoint)
     for _ in range(3):
@@ -403,7 +429,7 @@ def refresh_tip(repo, event, pulls):
         fresh = github_get(repo, endpoint)
     if snapshot_event_tuple(fresh) != snapshot_event_tuple(target):
         raise InvalidInput("the predecessor moved before dispatch")
-    verify_stack_target(fresh, event["repository"]["id"])
+    verify_stack_target(fresh, repo_id)
     merge = exact_merge(repo, fresh)
     payload = {"ref": target["head"]["ref"], "inputs": {
         "pull": str(target["number"]), "head": target["head"]["sha"],
