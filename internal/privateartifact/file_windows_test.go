@@ -1,6 +1,9 @@
 package privateartifact
 
 import (
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 
 	"golang.org/x/sys/windows"
@@ -30,5 +33,24 @@ func TestOpenedOwnerACLRequiresExplicitProtectedOwnerEntries(t *testing.T) {
 				t.Fatalf("descriptor accepted=%t, want %t", got, tc.want)
 			}
 		})
+	}
+}
+
+func TestCreateLongRelativeOwnerPrivatePath(t *testing.T) {
+	t.Chdir(t.TempDir())
+	dir := filepath.Join(strings.Repeat("a", 90), strings.Repeat("b", 90), strings.Repeat("c", 90))
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	file, err := Create(dir, "ordinary-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	if filepath.Dir(file.Name()) != dir || filepath.IsAbs(file.Name()) {
+		t.Fatalf("caller name changed: %q", file.Name())
+	}
+	if !CheckOpenedOwnerACL(file) {
+		t.Fatal("new empty file did not retain its owner-only ACL")
 	}
 }

@@ -4,6 +4,7 @@ import (
 	"crypto/rand"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"unsafe"
 
@@ -30,6 +31,12 @@ func Create(dir, prefix string) (*os.File, error) {
 
 	name := filepath.Join(dir, prefix+rand.Text())
 	path := name
+	if !filepath.IsAbs(path) {
+		path, err = filepath.Abs(path)
+		if err != nil {
+			return nil, err
+		}
+	}
 	// Match Go file operations on long absolute drive and UNC paths.
 	if len(path) >= 248 && !strings.HasPrefix(path, `\\?\`) && !strings.HasPrefix(path, `\\.\`) {
 		if strings.HasPrefix(path, `\\`) {
@@ -66,6 +73,7 @@ func Create(dir, prefix string) (*os.File, error) {
 // closed. Privileged access outside Windows discretionary ACLs is not asserted.
 func CheckOpenedOwnerACL(file *os.File) bool {
 	handle := windows.Handle(file.Fd())
+	defer runtime.KeepAlive(file)
 	var flags uint32
 	if err := windows.GetVolumeInformationByHandle(handle, nil, 0, nil, nil, &flags, nil, 0); err != nil || flags&windows.FILE_PERSISTENT_ACLS == 0 {
 		return false
