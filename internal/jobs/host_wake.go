@@ -15,6 +15,8 @@ import (
 
 const hostWakeEligible = ` FROM worker_host_wake_claims h
  JOIN worker_wake_locations l ON l.project_id=h.project_id AND l.worker_id=h.worker_id
+ JOIN worker_host_wake_approvals a ON a.project_id=h.project_id AND a.worker_id=h.worker_id
+ AND a.host=lower(l.host) AND a.target=l.target AND a.generation=h.generation
  WHERE h.project_id=? AND l.kind='codex' AND lower(l.host)=? AND l.actor_worker_id=h.worker_id
  AND NOT EXISTS(SELECT 1 FROM worker_retirements r WHERE r.project_id=h.project_id AND r.worker_id=h.worker_id)
  AND NOT EXISTS(SELECT 1 FROM worker_pause_state p WHERE p.project_id=h.project_id AND p.worker_id=h.worker_id AND p.paused<>0)`
