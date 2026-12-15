@@ -621,3 +621,25 @@ func TestWatchedBranchQualifiesExactRerunAlongsideAnotherUnattributedSuite(t *te
 		t.Fatalf("exact rerun and current sibling must both qualify: %+v, complete = %v", got.Checks, ok)
 	}
 }
+
+func TestSameAttemptCheckReplacementKeepsDistinctNoticeIdentity(t *testing.T) {
+	const logical = "workflow:100:test"
+	check := func(id, attempt int64, logicalID, label string) branchVerdict {
+		return branchVerdict{ids: []string{logicalID}, failed: []string{label}, facts: []branchFailureFact{
+			{ID: logicalID, Label: label, CheckID: id, RunID: 50, RunAttempt: attempt},
+		}}
+	}
+	first := withBranchFailureVerdict(branchState{}, check(17, 1, logical, "test"))
+	same := withBranchFailureVerdict(first, check(17, 1, "ambiguous-check:17:"+logical, "test [check 17]"))
+	if !sameBranchFailures(first, same) {
+		t.Fatal("a display label change replaced the same check")
+	}
+	replacement := withBranchFailureVerdict(same, check(27, 1, logical, "test"))
+	if sameBranchFailures(same, replacement) || replacement.FailureFacts[0].CheckID != 27 {
+		t.Fatalf("different check inherited the existing notice: %+v", replacement.FailureFacts)
+	}
+	rerun := withBranchFailureVerdict(first, check(27, 2, logical, "test"))
+	if !sameBranchFailures(first, rerun) {
+		t.Fatal("ordinary rerun of an unambiguous logical check changed its notice identity")
+	}
+}
