@@ -192,6 +192,7 @@ func TestLifecycleRetirementSeparatesIdentityRefusalFromOperationalFailure(t *te
 		skip    bool
 	}{
 		{"stored identity refusal", newStoredUnavailable(storedOperationIdentity, "test retained identity refusal"), true},
+		{"malformed wait admission", newStoredUnavailable(storedReviewAdmission, "test retained admission refusal"), true},
 		{"storage failure", errors.New("test operational storage failure"), false},
 		{"cancelled read", context.Canceled, false},
 	} {
@@ -201,7 +202,7 @@ func TestLifecycleRetirementSeparatesIdentityRefusalFromOperationalFailure(t *te
 			healthy := f.enqueue(t, attemptProject, "identity-healthy", "cli", 2, 1)
 			read := func(ctx context.Context, q EvidenceQuery, project, id string) (Operation, error) {
 				if id == refused.ID {
-					return Operation{ID: id, ProjectID: project}, tc.readErr
+					return Operation{ID: id, ProjectID: project, Channel: "hosted"}, tc.readErr
 				}
 				return readOperationWithWait(ctx, q, project, id)
 			}

@@ -103,13 +103,14 @@ func TestWatchedBranchRedConfirmationRejectsSameSHAReplacement(t *testing.T) {
 type movingRedStatusFixture struct {
 	branchFixture
 	statusReads int
+	supersedeAt int
 }
 
 func (p *movingRedStatusFixture) CIResults(ctx context.Context, repo, head string) (reviewprovider.CIResultInventory, error) {
 	inv, err := p.branchFixture.CIResults(ctx, repo, head)
 	p.statusReads++
 	inv.Statuses = []reviewprovider.CICommitStatus{{ID: 1, Context: "external", State: "failure"}}
-	if p.statusReads > 1 {
+	if p.statusReads >= p.supersedeAt {
 		inv.Statuses = append(inv.Statuses, reviewprovider.CICommitStatus{ID: 2, Context: "EXTERNAL", State: "success"})
 	}
 	return inv, err
@@ -122,13 +123,17 @@ func TestWatchedBranchRedConfirmationDropsOnlySupersededStatus(t *testing.T) {
 			if _, err := f.store.DB().Exec(`INSERT INTO project_watched_branches VALUES(?, '["develop"]',1,'test','2026-01-01T00:00:00Z')`, f.home); err != nil {
 				t.Fatal(err)
 			}
-			p := &movingRedStatusFixture{branchFixture: branchFixture{head: strings.Repeat("a", 40), red: companion}}
+			wantReads := 2
+			if companion {
+				wantReads = 3 // The status may move during the exact Actions recheck.
+			}
+			p := &movingRedStatusFixture{branchFixture: branchFixture{head: strings.Repeat("a", 40), red: companion, statusOnly: !companion}, supersedeAt: wantReads}
 			m := instancehealth.New(f.store, instancehealth.Config{BranchCI: func(context.Context, string) instancehealth.BranchCIReader { return p }})
 			if err := m.Check(t.Context()); err != nil {
 				t.Fatal(err)
 			}
-			if p.statusReads != 2 {
-				t.Fatalf("status inventory reads=%d, want 2", p.statusReads)
+			if p.statusReads != wantReads {
+				t.Fatalf("status inventory reads=%d, want %d", p.statusReads, wantReads)
 			}
 			for _, issue := range issues(t, f.store) {
 				if issue.Kind != "branch_ci_failed" || issue.State != "open" {

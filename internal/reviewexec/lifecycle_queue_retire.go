@@ -79,7 +79,7 @@ func (e *Engine) retireLifecycleCandidates(ctx context.Context, tx *sql.Tx, proj
 		o, err := read(ctx, tx, project, id)
 		if err != nil {
 			// Decoding/read failures are classified before any cancellation.
-			if e.skipUnavailableWait(ctx, o, err) || e.skipUnavailableOperation(ctx, o, err) {
+			if e.skipUnavailableWait(ctx, o, waitDependencyError(err)) || e.skipUnavailableOperation(ctx, o, err) {
 				continue
 			}
 			return nil, err

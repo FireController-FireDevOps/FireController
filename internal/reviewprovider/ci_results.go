@@ -23,6 +23,7 @@ type CIResultInventory struct {
 type CICheckRun struct {
 	ID, SuiteID, AppID                int64
 	Name, HeadSHA, Status, Conclusion string
+	IdentityName                      string `json:"-"`
 	StartedAt, CompletedAt            time.Time
 }
 

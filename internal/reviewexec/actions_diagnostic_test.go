@@ -269,10 +269,10 @@ func TestActionsDiagnosticProjectionByteBoundAndStableOrdering(t *testing.T) {
 	for i := range facts.Runs {
 		facts.Runs[i].Event = strings.Repeat("e", 64)
 		facts.Runs[i].UpdatedAt = now.Add(-48 * time.Hour)
-		facts.Runs[i].ID = int64(9223372036854775807 - i)
+		facts.Runs[i].ID = 9223372036854775807 - int64(i)
 		facts.Runs[i].WorkflowID = 9223372036854775807
 		facts.Runs[i].CheckSuiteID = 9223372036854775807
-		facts.Runs[i].RunNumber = int64(9223372036854775807 - i)
+		facts.Runs[i].RunNumber = 9223372036854775807 - int64(i)
 		facts.Runs[i].RunAttempt = 9223372036854775807
 	}
 	got, err := projectActionsDiagnostic(request, facts)
@@ -281,7 +281,7 @@ func TestActionsDiagnosticProjectionByteBoundAndStableOrdering(t *testing.T) {
 		t.Fatal("byte bound did not retain truthful compact facts", len(raw), got, err)
 	}
 	for i, row := range got.Runs {
-		if row.ID != int64(9223372036854775788+i) {
+		if row.ID != 9223372036854775788+int64(i) {
 			t.Fatal("equal-time rows did not use stable identity ordering", got.Runs)
 		}
 	}

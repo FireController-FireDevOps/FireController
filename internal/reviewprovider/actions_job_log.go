@@ -515,6 +515,9 @@ func readJobLogPage(ctx context.Context, location *url.URL, offset int64) (Actio
 				out.TotalBytes, out.Truncated, out.NextOffset = total, true, rangeEnd
 				return out, nil
 			}
+			if unframed && err == nil && !out.Truncated {
+				return ActionsJobLog{}, invalidResponse(false, response.StatusCode)
+			}
 			return ActionsJobLog{}, providerError("provider_response_too_large", "A complete log line did not fit in the bounded page read.", response.StatusCode, 0, false)
 		}
 		// An unranged response consumed this same prefix on every request;
@@ -604,15 +607,21 @@ func readJobLogExcerpt(ctx context.Context, location *url.URL) (ActionsJobLog, e
 	}
 	// A validated range probe established an exact size independently of
 	// the original stream. Retain it if no later response reported a size.
-	if total < 0 && explicitTailSize >= tailEnd && (sized == nil || sized.read <= explicitTailSize) {
+	uncertainEOF := unframed && (sized == nil || !sized.confirmed)
+	if total < 0 && response.StatusCode == http.StatusOK && start == 0 &&
+		err == nil && !tail.Truncated && !uncertainEOF {
+		total = tailEnd
+	} else if total < 0 && explicitTailSize >= tailEnd && (sized == nil || sized.read <= explicitTailSize) {
 		total = explicitTailSize
 	}
-	uncertainEOF := unframed && (sized == nil || !sized.confirmed)
 	total = jobLogExactByteTotal(total, tailEnd, err == nil && !tail.Truncated && !uncertainEOF)
 	out := tail
 	out.TotalBytes, out.ResumeOffset = total, -1
 	if start == 0 {
 		if (out.Truncated || uncertainEOF) && out.TotalLines == 0 {
+			if uncertainEOF && err == nil && !out.Truncated {
+				return ActionsJobLog{}, invalidResponse(false, response.StatusCode)
+			}
 			return ActionsJobLog{}, providerError("provider_response_too_large", "A complete log line did not fit in the bounded excerpt read.", response.StatusCode, 0, false)
 		}
 		if (err != nil || out.Truncated || tailEnd < total || uncertainEOF) &&
@@ -750,6 +759,9 @@ func readJobLogExcerptFrom(ctx context.Context, location *url.URL, from int64) (
 	out.TotalBytes = jobLogExactByteTotal(total, end, err == nil && !out.Truncated && !unframed)
 	if err != nil || out.Truncated || unframed || total >= 0 && end < total {
 		if end <= from {
+			if unframed && err == nil && !out.Truncated {
+				return ActionsJobLog{}, invalidResponse(false, response.StatusCode)
+			}
 			return ActionsJobLog{}, providerError("provider_response_too_large", "A complete log line did not fit in the bounded excerpt read.", response.StatusCode, 0, false)
 		}
 		if response.StatusCode != http.StatusOK || !out.Truncated && end < jobLogStreamLimit {
