@@ -1102,3 +1102,46 @@ func TestWatchedBranchDropsRecoveredStatusAfterFinalActionsRead(t *testing.T) {
 		}
 	}
 }
+
+type jobRecoversDuringActionsFixture struct {
+	branchFixture
+	actionsReads int
+}
+
+func (f *jobRecoversDuringActionsFixture) ActionsRunsForHead(ctx context.Context, repo string, id int64, head string) (reviewprovider.ActionsHeadInventory, error) {
+	f.actionsReads++
+	if f.actionsReads == 3 {
+		f.red = false
+	}
+	return f.branchFixture.ActionsRunsForHead(ctx, repo, id, head)
+}
+
+func (f *jobRecoversDuringActionsFixture) CIResults(ctx context.Context, repo, head string) (reviewprovider.CIResultInventory, error) {
+	inventory, err := f.branchFixture.CIResults(ctx, repo, head)
+	inventory.Statuses = []reviewprovider.CICommitStatus{{ID: 9, Context: "external failure", State: "failure"}}
+	return inventory, err
+}
+
+func TestWatchedBranchLateStatusInventoryCannotReportRecoveredJob(t *testing.T) {
+	f := setup(t)
+	if _, err := f.store.DB().Exec(`INSERT INTO project_watched_branches VALUES(?, '["develop"]',1,'test','2026-01-01T00:00:00Z')`, f.home); err != nil {
+		t.Fatal(err)
+	}
+	p := &jobRecoversDuringActionsFixture{branchFixture: branchFixture{
+		head: strings.Repeat("a", 40), red: true, name: "unit", workflowConclusion: "failure",
+	}}
+	m := instancehealth.New(f.store, instancehealth.Config{BranchCI: func(context.Context, string) instancehealth.BranchCIReader { return p }})
+	if err := m.Check(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if p.actionsReads != 3 || p.red {
+		t.Fatal("fixture did not recover during last Actions read")
+	}
+	var detail string
+	if err := f.store.DB().QueryRow(`SELECT detail FROM instance_health_issues WHERE kind='branch_ci_failed' AND state='open'`).Scan(&detail); err != nil {
+		t.Fatal("independently confirmed external failure was not retained", err)
+	}
+	if !strings.Contains(detail, "external failure") || strings.Contains(detail, "unit") {
+		t.Fatalf("late check inventory did not retain only the independent external failure: %q", detail)
+	}
+}

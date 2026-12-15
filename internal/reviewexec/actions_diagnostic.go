@@ -468,7 +468,7 @@ func actionsDiagnosticProviderFailure(err error) error {
 	var failure *reviewprovider.Error
 	if errors.As(err, &failure) {
 		switch failure.Code {
-		case "provider_rate_limited", "provider_forbidden", "provider_not_found", "provider_invalid_response",
+		case "provider_rate_limited", "provider_unauthorized", "provider_not_found", "provider_invalid_response",
 			"provider_response_too_large", "provider_inventory_incomplete", "provider_observation_changed":
 			reason = failure.Code
 		}
