@@ -112,7 +112,7 @@ func ReplaceWatchedBranches(ctx context.Context, tx *sql.Tx, project, actor stri
 // ProjectBranchWatch is one project's non-empty list with its repository.
 type ProjectBranchWatch struct {
 	ProjectID, ProjectName, Repository string
-	RepositoryID                       int64
+	RepositoryID, Revision             int64
 	Branches                           []string
 }
 
@@ -121,7 +121,7 @@ type ProjectBranchWatch struct {
 func AllWatchedBranches(ctx context.Context, q interface {
 	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
 }) ([]ProjectBranchWatch, error) {
-	rows, err := q.QueryContext(ctx, `SELECT w.project_id,p.name,p.repository,p.github_repository_id,w.branches_json FROM project_watched_branches w JOIN projects p ON p.id=w.project_id
+	rows, err := q.QueryContext(ctx, `SELECT w.project_id,p.name,p.repository,p.github_repository_id,w.revision,w.branches_json FROM project_watched_branches w JOIN projects p ON p.id=w.project_id
  WHERE NOT EXISTS(SELECT 1 FROM project_archives a WHERE a.project_id=w.project_id) ORDER BY w.project_id`)
 	if err != nil {
 		return nil, storageError(err)
@@ -131,7 +131,7 @@ func AllWatchedBranches(ctx context.Context, q interface {
 	for rows.Next() {
 		var p ProjectBranchWatch
 		var raw string
-		if err = rows.Scan(&p.ProjectID, &p.ProjectName, &p.Repository, &p.RepositoryID, &raw); err != nil {
+		if err = rows.Scan(&p.ProjectID, &p.ProjectName, &p.Repository, &p.RepositoryID, &p.Revision, &raw); err != nil {
 			return nil, storageError(err)
 		}
 		if json.Unmarshal([]byte(raw), &p.Branches) != nil || !validWatchedBranches(p.Branches, true) {

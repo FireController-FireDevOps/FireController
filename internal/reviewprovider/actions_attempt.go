@@ -378,7 +378,7 @@ func NormalizeActionsDiagnosticJobLabel(name string) (string, bool) {
 	return name, true
 }
 
-var actionsDiagnosticLabelSpacing = strings.NewReplacer("\r\n", " ", "\r", " ", "\n", " ", "\t", " ", "\u2028", " ", "\u2029", " ")
+var actionsDiagnosticLabelSpacing = strings.NewReplacer("\r\n", " ", "\r", " ", "\n", " ", "\t", " ", "\u0085", " ", "\u2028", " ", "\u2029", " ")
 
 // ValidActionsDiagnosticJobLabel enforces the single-line wire format.
 func ValidActionsDiagnosticJobLabel(name string) bool {

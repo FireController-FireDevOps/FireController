@@ -340,7 +340,11 @@ func discardSupersededRedChecks(inv reviewprovider.CIResultInventory, workflows 
 		}
 	}
 	invalidWorkflows := map[branchAttemptKey]bool{}
-	unprovenIdentity := map[branchAttemptKey]bool{}
+	type checkIdentity struct {
+		workflow branchAttemptKey
+		name     string
+	}
+	unprovenIdentity := map[checkIdentity]bool{}
 	key := func(suite int64, run reviewprovider.ActionsHeadRun) branchAttemptKey {
 		if run.WorkflowID > 0 {
 			return branchAttemptKey{workflow: run.WorkflowID}
@@ -368,7 +372,10 @@ func discardSupersededRedChecks(inv reviewprovider.CIResultInventory, workflows 
 			which := key(check.SuiteID, run)
 			invalidWorkflows[which] = true
 			if !seen || before.Name != check.Name || before.Status == "completed" || check.Status != "completed" {
-				unprovenIdentity[which] = true
+				unprovenIdentity[checkIdentity{which, check.Name}] = true
+				if seen && before.Name != check.Name {
+					unprovenIdentity[checkIdentity{which, before.Name}] = true
+				}
 			}
 		}
 	}
@@ -384,7 +391,7 @@ func discardSupersededRedChecks(inv reviewprovider.CIResultInventory, workflows 
 			}
 			if !finalIDs[indexedCheck{check.SuiteID, check.ID}] {
 				invalidWorkflows[which] = true
-				unprovenIdentity[which] = true
+				unprovenIdentity[checkIdentity{which, check.Name}] = true
 			}
 		}
 	}
@@ -397,7 +404,8 @@ func discardSupersededRedChecks(inv reviewprovider.CIResultInventory, workflows 
 		before, found := original[identity]
 		run, bound := workflows[check.SuiteID]
 		if found && bound && before.Name == check.Name && run.RunAttempt == 1 &&
-			!unprovenIdentity[key(check.SuiteID, run)] &&
+			!unprovenIdentity[checkIdentity{key(check.SuiteID, run), check.Name}] &&
+			!unprovenIdentity[checkIdentity{key(check.SuiteID, run), ""}] &&
 			selected[key(check.SuiteID, run)].CheckSuiteID == run.CheckSuiteID &&
 			check.Status == "completed" && branchFailure(check.Conclusion) &&
 			sameIndexedBranchResult(before, check) {
@@ -1231,10 +1239,10 @@ func (m *Monitor) branchCI(ctx context.Context) (finding, error) {
 			// If the optional late inventory was read, its result can race
 			// another attempt movement. Reconfirm only surviving Actions proof.
 			var afterLateAttemptsChanged bool
-			if len(confirmedWorkflows) > 0 && lateStatusRead {
+			if observedWorkflows != nil && lateStatusRead {
 				confirmed, confirmedWorkflows, afterLateAttemptsChanged = confirmRedBranchAttempts(ctx, reader, w.Repository, w.RepositoryID, head, branch, observedWorkflows, confirmed, confirmedWorkflows)
 			}
-			if attemptsChanged || finalAttemptsChanged || afterLateAttemptsChanged || statusesChanged || finalStatusesChanged || lateStatusesChanged || checksChanged || lateChecksChanged || incompleteFinalChecks {
+			if attemptsChanged || finalAttemptsChanged || afterLateAttemptsChanged || statusesChanged || finalStatusesChanged || lateStatusesChanged || checksChanged || lateChecksChanged || incompleteFinalChecks || (lateStatusRead && lateChecks == nil) {
 				v = verdictOf(confirmed, confirmedWorkflows)
 				v.pending = true
 			}
@@ -1341,7 +1349,7 @@ func discardStaleBranchObservations(f *finding, observed, current []core.Project
 	for _, watch := range current {
 		old, found := before[watch.ProjectID]
 		stale[watch.ProjectID] = staleCapability[watch.ProjectID] || !found || old.RepositoryID != watch.RepositoryID || old.Repository != watch.Repository ||
-			!slices.Equal(old.Branches, watch.Branches)
+			old.Revision != watch.Revision || !slices.Equal(old.Branches, watch.Branches)
 	}
 
 	suppress := make(map[string]bool)
