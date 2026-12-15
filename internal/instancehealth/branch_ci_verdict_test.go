@@ -412,3 +412,17 @@ func TestDiscardSupersededRedChecksNeverRestoresAnOlderSuite(t *testing.T) {
 		})
 	}
 }
+
+func TestGreenConfirmationRejectsOnlyNewPendingCheckOnSelectedSuite(t *testing.T) {
+	initial := []reviewprovider.CICheckRun{{ID: 1, SuiteID: 1, Status: "completed", Conclusion: "success"}}
+	runs := map[int64]reviewprovider.ActionsHeadRun{1: {CheckSuiteID: 1, WorkflowID: 1}}
+	for _, suite := range []int64{2, 1} {
+		reader := lateStatusConfirmationFixture{inventory: reviewprovider.CIResultInventory{
+			Repository: "owner/repo", HeadSHA: "head",
+			Checks: append(slices.Clone(initial), reviewprovider.CICheckRun{ID: 2, SuiteID: suite, Status: "queued"}),
+		}}
+		if got := confirmGreenBranchStatuses(t.Context(), reader, "owner/repo", "head", nil, initial, runs); got != (suite != 1) {
+			t.Fatalf("pending suite=%d confirmed=%t", suite, got)
+		}
+	}
+}

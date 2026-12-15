@@ -139,10 +139,26 @@ func confirmRedBranchAttempts(ctx context.Context, reader BranchCIReader, reposi
 // External commit statuses can move independently of Actions attempts and
 // the branch SHA. Reconfirm even an empty status set: a new context may
 // have appeared while the branch and its Actions runs stayed unchanged.
-func confirmGreenBranchStatuses(ctx context.Context, reader BranchCIReader, repository, head string, used []reviewprovider.CICommitStatus) bool {
+func confirmGreenBranchStatuses(ctx context.Context, reader BranchCIReader, repository, head string, used []reviewprovider.CICommitStatus, indexed []reviewprovider.CICheckRun, workflows map[int64]reviewprovider.ActionsHeadRun) bool {
 	current, err := reader.CIResults(ctx, repository, head)
 	if err != nil || current.HeadSHA != head || !strings.EqualFold(current.Repository, repository) {
 		return false
+	}
+	selected := map[int64]bool{}
+	for _, run := range selectedBranchAttempts(workflows) {
+		selected[run.CheckSuiteID] = true
+	}
+	type checkKey struct{ suite, id int64 }
+	previousPending := map[checkKey]bool{}
+	for _, check := range indexed {
+		if check.Status != "completed" {
+			previousPending[checkKey{check.SuiteID, check.ID}] = true
+		}
+	}
+	for _, check := range current.Checks {
+		if selected[check.SuiteID] && check.Status != "completed" && !previousPending[checkKey{check.SuiteID, check.ID}] {
+			return false
+		}
 	}
 	return maps.EqualFunc(latestBranchStatuses(used), latestBranchStatuses(current.Statuses), sameBranchStatus)
 }
@@ -173,7 +189,7 @@ func confirmRedBranchStatuses(ctx context.Context, reader BranchCIReader, reposi
 	changed := fresh == nil
 	for key, status := range fresh {
 		previous, known := used[key]
-		if status.State == "pending" && (!known || !sameBranchStatus(previous, status)) {
+		if (status.State == "pending" || failedBranchStatus(status)) && (!known || !sameBranchStatus(previous, status)) {
 			changed = true
 			break
 		}
@@ -876,7 +892,9 @@ func (m *Monitor) branchCI(ctx context.Context) (finding, error) {
 			confirmed := inv
 			var statusesChanged bool
 			if len(observedWorkflows) > 0 {
-				confirmed, statusesChanged, _ = confirmRedBranchStatuses(ctx, reader, w.Repository, head, confirmed, false)
+				// An early source disagreement protects retained history, but
+				// the final read gets all original status candidates.
+				_, statusesChanged, _ = confirmRedBranchStatuses(ctx, reader, w.Repository, head, inv, false)
 			}
 			if ctx.Err() != nil {
 				f.keep[branchHealthSubject(subject)] = true
@@ -904,13 +922,13 @@ func (m *Monitor) branchCI(ctx context.Context) (finding, error) {
 				v.pending = true
 			}
 		} else if len(v.failed) == 0 && !v.pending && v.passed {
-			if !confirmGreenBranchStatuses(ctx, reader, w.Repository, head, inv.Statuses) ||
+			if !confirmGreenBranchStatuses(ctx, reader, w.Repository, head, inv.Statuses, initiallyIndexed, workflows) ||
 				!confirmGreenBranchAttempts(ctx, reader, w.Repository, w.RepositoryID, head, branch, workflows) {
 				v.pending = true
 			} else if latest, err := reader.BranchHead(ctx, w.Repository, branch); err != nil || latest != head {
 				v.pending = true
 			} else if !confirmGreenBranchAttempts(ctx, reader, w.Repository, w.RepositoryID, head, branch, workflows) ||
-				!confirmGreenBranchStatuses(ctx, reader, w.Repository, head, inv.Statuses) ||
+				!confirmGreenBranchStatuses(ctx, reader, w.Repository, head, inv.Statuses, initiallyIndexed, workflows) ||
 				!repositoryMatches() {
 				// New status contexts and even a repository replacement may be
 				// hidden by an unchanged Actions inventory (including an empty one).
