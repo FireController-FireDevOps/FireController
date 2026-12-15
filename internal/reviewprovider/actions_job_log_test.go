@@ -1041,7 +1041,7 @@ func TestReadActionsJobLogCloseDelimitedResumeDoesNotInventEOF(t *testing.T) {
 }
 
 func TestReadActionsJobLogInitialUnframedCloseCannotProveEOF(t *testing.T) {
-	for _, probe := range []string{"", "one\npar", "one\npartial\n"} {
+	for _, probe := range []string{"", "one\n", "one\npar", "one\npartial\n"} {
 		t.Run(strconv.Itoa(len(probe)), func(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if probe != "" && r.Header.Get("Range") == "bytes=0-0" {
@@ -1072,8 +1072,19 @@ func TestReadActionsJobLogInitialUnframedCloseCannotProveEOF(t *testing.T) {
 				if err != nil || resumed.TotalBytes != 7 || resumed.ResumeOffset != -1 || len(resumed.Tail) != 1 || resumed.Tail[0].Text != "par" {
 					t.Fatalf("resume lost proven final line or prefix accounting: %+v, %v", resumed, err)
 				}
-			} else if err != nil || page.TotalBytes != -1 || page.NextOffset != 4 || len(page.Page) != 1 || page.Page[0].Text != "one" {
-				t.Fatalf("page promoted an unframed fragment: %+v, %v", page, err)
+			} else {
+				wantTotal := int64(-1)
+				if len(probe) > 7 {
+					wantTotal = int64(len(probe))
+				}
+				if err != nil || page.TotalBytes != wantTotal || page.NextOffset != 4 || len(page.Page) != 1 || page.Page[0].Text != "one" {
+					t.Fatalf("partial page coverage: %+v, %v", page, err)
+				}
+				resumed, err := readJobLogExcerptFrom(t.Context(), location, 0)
+				if err != nil || resumed.TotalBytes != wantTotal || resumed.ResumeOffset != 4 ||
+					len(resumed.Tail) != 1 || resumed.Tail[0].Text != "one" {
+					t.Fatalf("partial resumed coverage: %+v, %v", resumed, err)
+				}
 			}
 			excerpt, err := readJobLogExcerpt(t.Context(), location)
 			if err != nil {
@@ -1085,7 +1096,7 @@ func TestReadActionsJobLogInitialUnframedCloseCannotProveEOF(t *testing.T) {
 				}
 			} else {
 				wantTotal := int64(-1)
-				if probe != "" {
+				if len(probe) > 7 {
 					wantTotal = int64(len(probe))
 				}
 				if excerpt.TotalBytes != wantTotal || excerpt.ResumeOffset != 4 || len(excerpt.Tail) != 1 || excerpt.Tail[0].Text != "one" {
@@ -1116,6 +1127,12 @@ func TestReadActionsJobLogUnframedEmptyUsesValidatedZeroProbe(t *testing.T) {
 	got, err := readJobLogExcerpt(t.Context(), mustURL(t, server.URL))
 	if err != nil || got.TotalBytes != 0 || got.TotalLines != 0 || got.ResumeOffset != -1 {
 		t.Fatalf("validated zero probe did not confirm an empty log: %+v, %v", got, err)
+	}
+	expired, cancel := context.WithDeadline(t.Context(), time.Now().Add(-time.Second))
+	defer cancel()
+	fallback, err := readJobLogHeadAfterTailTimeout(t.Context(), expired, mustURL(t, server.URL), context.DeadlineExceeded)
+	if err != nil || fallback.TotalBytes != 0 || !fallback.confirmedEmpty || fallback.ResumeOffset != -1 {
+		t.Fatalf("head fallback did not accept a proven empty log: %+v, %v", fallback, err)
 	}
 }
 
