@@ -132,11 +132,12 @@ func TestObserveActionsRunAttemptJobBoundsAndMalformedRows(t *testing.T) {
 				case "partial":
 					total = 2
 				case "moving total":
+					// The two returned jobs match the final count, so only
+					// the inconsistent first-page total rejects this fixture.
 					total = 2
 					if page == 1 {
-						w.Header().Set("Link", originLink(origin, 2))
-					} else {
 						total = 3
+						w.Header().Set("Link", originLink(origin, 2))
 					}
 				case "duplicate jobs":
 					rows = append(rows, actionsJobFixture(int64(page)))
