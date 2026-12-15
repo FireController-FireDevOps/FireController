@@ -205,3 +205,53 @@ func TestBranchPushUsesCurrentWatchAndRetainsIndependentClearance(t *testing.T) 
 		})
 	}
 }
+
+func TestClearOnlyPushRotatesBoundedPageAndRetriesFailures(t *testing.T) {
+	ctx := t.Context()
+	store, err := core.Open(ctx, filepath.Join(t.TempDir(), "private"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	if err := EnsureSchema(ctx, store); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 12, 14, 10, 0, 0, 0, time.UTC)
+	if err := store.BackgroundWrite(ctx, func(ctx context.Context, tx *sql.Tx) error {
+		for i := range 21 {
+			at := now.Add(time.Duration(i-21) * time.Minute)
+			subject := branchSubject(fmt.Sprintf("project-%02d", i), "sample")
+			if err := observe(ctx, tx, at, observation{kind: branchCIKind, subject: subject, severity: "critical", detail: "synthetic"}, nil); err != nil {
+				return err
+			}
+			if _, err := tx.ExecContext(ctx, `UPDATE instance_health_issues SET state='resolved',resolved_at=?,last_push_at=? WHERE subject=?`, stamp(at), stamp(at.Add(-time.Minute)), subject); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var sent []string
+	pusher := NewPusher("https://unused.invalid/synthetic", &http.Client{Transport: syntheticHealthPushTransport(func(r *http.Request) (*http.Response, error) {
+		sent = append(sent, r.Header.Get("Title"))
+		if strings.Contains(sent[len(sent)-1], "project-20 sample") {
+			return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody}, nil
+		}
+		return nil, errors.New("synthetic refused delivery")
+	})})
+	m := New(store, Config{Now: func() time.Time { return now }, Pusher: pusher})
+	if err := m.pushFor(ctx, now, branchDelivery, true); !errors.Is(err, ErrScheduledPush) {
+		t.Fatalf("first page should report refused sends: %v", err)
+	}
+	if len(sent) != 20 || !strings.Contains(sent[0], "project-00 sample") || !strings.Contains(sent[19], "project-19 sample") {
+		t.Fatalf("unexpected initial page: %v", sent)
+	}
+	sent = nil
+	if err := m.pushFor(ctx, now, branchDelivery, true); !errors.Is(err, ErrScheduledPush) {
+		t.Fatalf("second page should report surviving refused sends: %v", err)
+	}
+	if len(sent) != 20 || !strings.Contains(sent[0], "project-20 sample") || !strings.Contains(sent[1], "project-00 sample") {
+		t.Fatalf("clearance page did not rotate and retry: %v", sent)
+	}
+}

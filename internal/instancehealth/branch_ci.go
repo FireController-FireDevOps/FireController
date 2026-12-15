@@ -110,7 +110,12 @@ func confirmRedBranchAttempts(ctx context.Context, reader BranchCIReader, reposi
 		}
 	}
 	previous := selectedBranchAttempts(used)
-	changed := false
+	changed := hasUnattributedBranchPush(runs)
+	for key := range current {
+		if _, known := previous[key]; !known {
+			changed = true
+		}
+	}
 	for suite, run := range used {
 		key := branchAttemptKey{workflow: run.WorkflowID}
 		if key.workflow <= 0 {
@@ -283,7 +288,7 @@ func qualifyBranchRerunsWithWitnesses(ctx context.Context, reader BranchCIReader
 			!strings.EqualFold(r.Repository, run.Repository) || r.HeadSHA != run.HeadSHA || r.Event != run.Event ||
 			r.Status != run.Status || r.Conclusion != run.Conclusion ||
 			(!run.UpdatedAt.IsZero() && !r.UpdatedAt.Equal(run.UpdatedAt)) ||
-			(len(a.Jobs) == 0 && !branchFailure(run.Conclusion)) {
+			(len(a.Jobs) == 0 && run.Conclusion != "skipped" && !branchFailure(run.Conclusion)) {
 			unavailable(run)
 			continue
 		}
@@ -432,7 +437,7 @@ func verdictOf(inv reviewprovider.CIResultInventory, workflows map[int64]reviewp
 			// workflow-level failure separate from individual job identities.
 			keep(identity{name: fmt.Sprintf("workflow %d (%s)", workflow.WorkflowID, workflow.Conclusion), workflow: workflow.WorkflowID, aggregate: true},
 				run{workflow: workflow, id: workflow.ID, fail: true, done: true})
-		} else if !observedSuites[workflow.CheckSuiteID] {
+		} else if !observedSuites[workflow.CheckSuiteID] && !(workflow.Status == "completed" && workflow.Conclusion == "skipped") {
 			pending = true
 		}
 	}
@@ -498,7 +503,10 @@ func verdictOf(inv reviewprovider.CIResultInventory, workflows map[int64]reviewp
 			id := stableID(key)
 			if !key.status && !key.aggregate && (rendered[name] > 1 || identities[id] > 1) {
 				// Labels may collide even when raw identities are distinct.
-				name = fmt.Sprintf("%s [check %d]", name, key.checkID)
+				suffix := fmt.Sprintf(" [check %d]", key.checkID)
+				// Contact delivery keeps the first 48 normalized runes.
+				label := []rune(strings.Join(strings.Fields(name), " "))
+				name = string(label[:min(len(label), 48-len(suffix))]) + suffix
 			}
 			if !key.status && identities[id] > 1 {
 				// GitHub exposes check run IDs but no stable logical matrix
@@ -1083,6 +1091,9 @@ func reconcileBranchStates(ctx context.Context, tx *sql.Tx, f *finding, isolated
 					if _, rollbackErr := tx.ExecContext(ctx, "ROLLBACK TO branch_contact_subject"); rollbackErr != nil {
 						return errors.Join(openingErr, rollbackErr)
 					}
+					// The observation was also rolled back. Leave it for the
+					// ordinary reconciliation pass outside this savepoint.
+					delete(handled, health)
 					*isolated = append(*isolated, fmt.Errorf("branch CI opening %s: %w", subject, errors.Join(ErrBranchContactDelivery, openingErr)))
 				}
 			} else if err == nil && state.Green != "" && !f.keep[health] {

@@ -171,8 +171,9 @@ func TestWatchedBranchDoesNotUseOldCheckForCompletedRerun(t *testing.T) {
 			}}}
 			inv, ok := qualifyBranchReruns(t.Context(), p, stale, runs)
 			v := verdictOf(inv, runs)
-			if !ok || v.checks != 1 || (len(v.failed) == 1) != (conclusion == "failure") || (conclusion == "success" && v.pending) ||
-				len(inv.Checks) != 1 || inv.Checks[0].ID != 2 {
+			exactVerdict := conclusion == "failure" && len(v.failed) == 1 && v.failed[0] == "test" ||
+				conclusion == "success" && v.passed && len(v.failed) == 0 && !v.pending
+			if !ok || v.checks != 1 || !exactVerdict || len(inv.Checks) != 1 || inv.Checks[0].ID != 2 {
 				t.Fatalf("exact attempt not used: ok=%t verdict=%+v", ok, v)
 			}
 			p.observed.Run.RunAttempt = 3
@@ -297,5 +298,54 @@ func TestWatchedBranchVerdictRetainsOriginalJobIdentityAcrossDiagnosticRead(t *t
 	if !slices.Equal(distinct.ids, []string{"workflow:100:build linux", "workflow:100:" + original}) ||
 		!slices.Equal(distinct.failed, []string{"build linux (workflow 100) [check 2]", "build linux (workflow 100) [check 3]"}) {
 		t.Fatalf("distinct provider jobs lost stable IDs or display labels: %+v", distinct)
+	}
+}
+
+type redConfirmationInventoryFixture struct {
+	BranchCIReader
+	inventory reviewprovider.ActionsHeadInventory
+}
+
+func (r redConfirmationInventoryFixture) ActionsRunsForHead(context.Context, string, int64, string) (reviewprovider.ActionsHeadInventory, error) {
+	return r.inventory, nil
+}
+
+func TestRedConfirmationKeepsKnownFailureWhenNewWorkflowAppears(t *testing.T) {
+	known := reviewprovider.ActionsHeadRun{CheckSuiteID: 1, WorkflowID: 1, Status: "completed", Conclusion: "failure", Event: "push", HeadBranch: "main"}
+	queued := reviewprovider.ActionsHeadRun{CheckSuiteID: 2, WorkflowID: 2, Status: "queued", Event: "push", HeadBranch: "main"}
+	r := redConfirmationInventoryFixture{inventory: reviewprovider.ActionsHeadInventory{Repository: "owner/repo", RepositoryID: 1, HeadSHA: "head", Runs: []reviewprovider.ActionsHeadRun{known, queued}}}
+	inv := reviewprovider.CIResultInventory{Checks: []reviewprovider.CICheckRun{{ID: 1, SuiteID: 1, Name: "known", Status: "completed", Conclusion: "failure"}}}
+	got, runs, changed := confirmRedBranchAttempts(t.Context(), r, "owner/repo", 1, "head", "main",
+		map[int64]reviewprovider.ActionsHeadRun{1: known}, inv, map[int64]reviewprovider.ActionsHeadRun{1: known})
+	if !changed || len(runs) != 1 || !slices.Equal(verdictOf(got, runs).failed, []string{"known"}) {
+		t.Fatalf("new workflow should make evidence incomplete without dropping stable red: %t %+v %+v", changed, got, runs)
+	}
+}
+
+func TestJoblessSkippedAttemptSettlesWithoutPassing(t *testing.T) {
+	for _, conclusion := range []string{"skipped", "success"} {
+		t.Run(conclusion, func(t *testing.T) {
+			run := reviewprovider.ActionsHeadRun{ID: 10, CheckSuiteID: 10, WorkflowID: 1, RunAttempt: 2, Status: "completed", Conclusion: conclusion, Repository: "owner/repo", RepositoryID: 1}
+			r := exactBranchAttemptFixture{t: t, observed: reviewprovider.ActionsRunObservation{Run: run, Jobs: []reviewprovider.ActionsJob{}}}
+			runs := map[int64]reviewprovider.ActionsHeadRun{10: run}
+			inv, complete := qualifyBranchReruns(t.Context(), r, reviewprovider.CIResultInventory{}, runs)
+			v := verdictOf(inv, runs)
+			if complete != (conclusion == "skipped") || v.pending == complete || v.passed || len(v.failed) != 0 {
+				t.Fatalf("jobless %s complete=%t verdict=%+v", conclusion, complete, v)
+			}
+		})
+	}
+}
+
+func TestAmbiguousLongJobLabelsKeepCheckIDInContactBudget(t *testing.T) {
+	name := strings.Repeat("界", 48)
+	a := reviewprovider.CICheckRun{ID: 6, SuiteID: 1, Name: name, Status: "completed", Conclusion: "failure"}
+	b := a
+	b.ID = 7
+	runs := map[int64]reviewprovider.ActionsHeadRun{1: {WorkflowID: 1}}
+	v := verdictOf(reviewprovider.CIResultInventory{Checks: []reviewprovider.CICheckRun{a, b}}, runs)
+	if len(v.failed) != 2 || len([]rune(v.failed[0])) > 48 || len([]rune(v.failed[1])) > 48 ||
+		!strings.HasSuffix(v.failed[0], " [check 6]") || !strings.HasSuffix(v.failed[1], " [check 7]") {
+		t.Fatalf("contact labels lost distinguishing IDs: %v", v.failed)
 	}
 }

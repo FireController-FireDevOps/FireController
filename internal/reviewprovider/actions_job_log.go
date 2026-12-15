@@ -478,6 +478,14 @@ func jobLogExactByteTotal(reported, end int64, reachedEOF bool) int64 {
 	return reported
 }
 
+// A partial read can corroborate the reported size without proving EOF.
+func retainedJobLogProbeSize(total, end int64, witness *jobLogSizeWitness) int64 {
+	if total < 0 && witness != nil && end <= witness.expected && witness.read <= witness.expected {
+		return witness.expected
+	}
+	return total
+}
+
 // A bounded one-byte probe can prove an exact size, including empty.
 func probeJobLogSize(ctx context.Context, location *url.URL) int64 {
 	ctx, cancel := context.WithTimeout(ctx, time.Second)
@@ -557,7 +565,7 @@ func readJobLogPage(ctx context.Context, location *url.URL, offset int64) (Actio
 			out.NextOffset = end
 		}
 	}
-	out.TotalBytes = jobLogExactByteTotal(total, end, err == nil && !out.Truncated && !unframed && out.NextOffset < 0)
+	out.TotalBytes = retainedJobLogProbeSize(jobLogExactByteTotal(total, end, err == nil && !out.Truncated && !unframed && out.NextOffset < 0), end, sized)
 	out.ResumeOffset = -1
 	return out, nil
 }
@@ -632,8 +640,8 @@ func readJobLogExcerpt(ctx context.Context, location *url.URL) (ActionsJobLog, e
 	if total < 0 && response.StatusCode == http.StatusOK && start == 0 &&
 		err == nil && !tail.Truncated && !uncertainEOF {
 		total = tailEnd
-	} else if total < 0 && explicitTailSize >= tailEnd && (sized == nil || sized.read <= explicitTailSize) {
-		total = explicitTailSize
+	} else {
+		total = retainedJobLogProbeSize(total, tailEnd, sized)
 	}
 	total = jobLogExactByteTotal(total, tailEnd, err == nil && !tail.Truncated && !uncertainEOF)
 	out := tail
@@ -775,10 +783,10 @@ func readJobLogExcerptFrom(ctx context.Context, location *url.URL, from int64) (
 		return ActionsJobLog{}, providerTransportError(ctx, err, false)
 	}
 	out.ResumeOffset = -1
-	// A framed zero-length full response independently confirms EOF.
+	// A framed zero-length response or an exact zero-byte witness confirms EOF.
 	out.confirmedEmpty = response.StatusCode == http.StatusOK && from == 0 &&
-		total == 0 && end == 0 && err == nil && !out.Truncated
-	out.TotalBytes = jobLogExactByteTotal(total, end, err == nil && !out.Truncated && !unframed)
+		(total == 0 || sized != nil && sized.confirmed && sized.expected == 0) && end == 0 && err == nil && !out.Truncated
+	out.TotalBytes = retainedJobLogProbeSize(jobLogExactByteTotal(total, end, err == nil && !out.Truncated && !unframed), end, sized)
 	if err != nil || out.Truncated || unframed || total >= 0 && end < total {
 		if end <= from {
 			if unframed && err == nil && !out.Truncated {
