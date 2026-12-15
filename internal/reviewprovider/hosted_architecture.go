@@ -74,6 +74,15 @@ func architectureScopeText(line string) string {
 	return string(masked)
 }
 
+func architectureClosesParagraph(tag string) bool {
+	switch tag {
+	case "address", "article", "aside", "blockquote", "details", "div", "dl", "fieldset", "figcaption", "figure", "footer", "form",
+		"h1", "h2", "h3", "h4", "h5", "h6", "header", "hgroup", "main", "menu", "nav", "ol", "p", "section", "table", "ul":
+		return true
+	}
+	return false
+}
+
 type architectureRow struct {
 	severity, detail string
 	start, end       int
@@ -95,6 +104,11 @@ func readArchitectureRows(body string, lines []findingLine) (rows []architecture
 				nested = true
 				name := strings.ToLower(tag[2])
 				if tag[1] != "/" {
+					// A paragraph can end implicitly at the next block start.
+					// Never pop past the immediate paragraph to find a match.
+					if len(scope) > 0 && scope[len(scope)-1] == "p" && architectureClosesParagraph(name) {
+						scope = scope[:len(scope)-1]
+					}
 					scope = append(scope, name)
 				} else if len(scope) > 0 && scope[len(scope)-1] == name {
 					scope = scope[:len(scope)-1]
