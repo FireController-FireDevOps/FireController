@@ -214,6 +214,24 @@ describe('retained Hosted attempt diagnostics', () => {
     expect(renderToStaticMarkup(<ArchivedHostedAttemptControl {...props} attempt={{...held, reason: 'hosted_allowance_cooldown'}} />)).toContain('Read Hosted diagnostics');
     expect(assessmentContext.query).not.toHaveBeenCalled();
   });
+  it('skips source-gate holds for latest diagnostics and keeps the eligible attempt identity', () => {
+    assessmentContext.query.mockClear();
+    const held = {...attempt, state: 'held', reason: 'source_retained_gate'} as const;
+    expect(renderToStaticMarkup(<HostedAttemptDetails number={192} attempts={[held]} />)).toBe('');
+    expect(assessmentContext.query).toHaveBeenLastCalledWith(expect.objectContaining({enabled: false}));
+    const eligible = {...attempt, source_attempt_id: 'review_attempt_' + '2'.repeat(32)};
+    const previous = assessmentContext.data;
+    assessmentContext.data = { attempt_id: eligible.source_attempt_id, pull_number: 192, head_sha: head, state: 'not_observed' };
+    try {
+      renderToStaticMarkup(<HostedAttemptDetails number={192} attempts={[held, eligible]} />);
+    } finally {
+      assessmentContext.data = previous;
+    }
+    expect(assessmentContext.query).toHaveBeenLastCalledWith(expect.objectContaining({
+      enabled: true,
+      queryKey: ['test', 'reviews', 'pull', 192, 'hosted-observation', eligible.source_attempt_id, head],
+    }));
+  });
   it('does not label same-head or unknown-head attempts as different', () => {
     const props = { number: 192, snapshot: 'historical-snapshot', attempt, selected: false, onSelect: vi.fn() };
     for (const observedHead of [head, '']) {

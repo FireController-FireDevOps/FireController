@@ -914,13 +914,17 @@ function ReviewAttempts({ number, snapshot, head, total }: { number:number; snap
   </>}</details></section>;
 }
 
+function canReadHostedAttemptDiagnostic(attempt: ReviewAttemptSummary): boolean {
+  // Retained source-gate holds do not carry diagnostic proof.
+  return attempt.channel === 'hosted' &&
+    !(attempt.state === 'held' && attempt.reason === 'source_retained_gate') &&
+    /^review_attempt_[a-f0-9]{32}$/u.test(attempt.source_attempt_id) && /^[a-f0-9]{40}$/u.test(attempt.head_sha);
+}
+
 export function ArchivedHostedAttemptControl({ number, snapshot, observedHead, attempt, selected, onSelect }: {
   number: number; snapshot: string; observedHead: string; attempt: ReviewAttemptHistoryItem; selected: boolean; onSelect: () => void;
 }) {
-  // Retained source-gate holds do not carry archived diagnostic proof.
-  if (attempt.source !== 'native-executor' || attempt.channel !== 'hosted' ||
-      (attempt.state === 'held' && attempt.reason === 'source_retained_gate') ||
-      !/^review_attempt_[a-f0-9]{32}$/u.test(attempt.source_attempt_id) || !/^[a-f0-9]{40}$/u.test(attempt.head_sha)) return null;
+  if (attempt.source !== 'native-executor' || !canReadHostedAttemptDiagnostic(attempt)) return null;
   const differentHead = /^[a-f0-9]{40}$/u.test(observedHead) && observedHead !== attempt.head_sha;
   return <div>
     {differentHead && <p className="review-warning">Different observed head. These diagnostics apply to this stored attempt only.</p>}
@@ -957,11 +961,12 @@ function ArchivedHostedAttemptDetails({ number, snapshot, attempt }: {
 
 export function HostedAttemptDetails({ number, attempts }: {number:number; attempts:ReviewAttemptSummary[]}) {
   const {session, key}=useWorkspace();
-  const attempt=attempts.find(item => item.channel==='hosted' && /^review_attempt_[a-f0-9]{32}$/u.test(item.source_attempt_id) && /^[a-f0-9]{40}$/u.test(item.head_sha));
+  const attempt=attempts.find(canReadHostedAttemptDiagnostic);
   const query=useQuery({queryKey:[...key,'reviews','pull',number,'hosted-observation',attempt?.source_attempt_id,attempt?.head_sha],
     queryFn:({signal})=>session.api.hostedAttemptDiagnostic(number,attempt!.source_attempt_id,attempt!.head_sha,signalFor(session,signal)),
     enabled:!!attempt,retry:false,staleTime:15000});
-  if (attempt && query.error) return <HostedDiagnosticFailure error={query.error} />;
+  if (!attempt) return null;
+  if (query.error) return <HostedDiagnosticFailure error={query.error} />;
   return <HostedAttemptObservation value={query.data} />;
 }
 
