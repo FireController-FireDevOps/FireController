@@ -26,6 +26,12 @@ func actionsIntegerArguments(raw json.RawMessage, target any) (map[string]json.R
 		}
 		// Bound the decimal expansion before exact rational parsing.
 		if i := strings.IndexAny(value, "eE"); i >= 0 {
+			// Strict JSON has already validated the number. Zero does not
+			// require any expansion, regardless of its exponent.
+			if strings.Trim(value[:i], "-.0") == "" {
+				fields[key] = json.RawMessage("0")
+				continue
+			}
 			exponent, err := strconv.ParseInt(value[i+1:], 10, 32)
 			if err != nil || exponent < -8192 || exponent > 8192 {
 				return nil, invalidArguments()

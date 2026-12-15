@@ -23,7 +23,7 @@ func TestActionsRunDiagnosticActualSDKCLIWorkerRead(t *testing.T) {
 		facts.Jobs[2].Name = "executing\tlinux\r\nunit"
 		return facts, nil
 	}
-	session, path := actionsTransportHarness(t, f, reader)
+	session, path, _ := actionsTransportHarness(t, f, reader)
 	before := actionsTransportNativeCounts(t, f)
 	result, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: "actions_run_read", Arguments: map[string]any{"run_id": 50, "run_attempt": 2, "limit": 1}})
 	if err != nil || result.IsError {
@@ -71,7 +71,7 @@ func TestActionsRunDiagnosticTransportFitsEscapedJobNames(t *testing.T) {
 		}
 		return facts, nil
 	}
-	session, _ := actionsTransportHarness(t, f, reader)
+	session, _, _ := actionsTransportHarness(t, f, reader)
 	result, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: "actions_run_read", Arguments: map[string]any{"run_id": 50, "run_attempt": 2, "limit": 20}})
 	if err != nil || result.IsError {
 		t.Fatalf("typed client rejected the fitted response: %v %v", result, err)

@@ -137,19 +137,21 @@ func TestFinishActionsDiagnosticWakesSourceAfterReleasingProject(t *testing.T) {
 	stale := &actionsDiagnosticRequest{result: make(chan actionsDiagnosticAnswer, 1)}
 	f.e.actionsDiagnosticCurrent = active
 	f.e.actionsDiagnosticProject = attemptProject
-	f.e.finishActionsDiagnostic(stale, actionsDiagnosticAnswer{})
-	select {
-	case <-f.e.sourceWake:
+	f.e.finishActionsDiagnosticWithWake(stale, actionsDiagnosticAnswer{}, func() {
 		t.Fatal("stale diagnostic signaled source scheduler")
-	default:
-	}
-	f.e.finishActionsDiagnostic(active, actionsDiagnosticAnswer{})
-	select {
-	case <-f.e.sourceWake:
+	})
+	woken := false
+	f.e.finishActionsDiagnosticWithWake(active, actionsDiagnosticAnswer{}, func() {
+		if !f.e.actionsDiagnosticMu.TryLock() {
+			t.Fatal("scheduler was signaled with the reservation lock still held")
+		}
+		defer f.e.actionsDiagnosticMu.Unlock()
 		if f.e.actionsDiagnosticCurrent != nil || f.e.actionsDiagnosticProject != "" {
 			t.Fatal("scheduler was signaled before the project was released")
 		}
-	default:
+		woken = true
+	})
+	if !woken {
 		t.Fatal("scheduler was not signaled when the project was released")
 	}
 }
@@ -547,7 +549,7 @@ func TestCanceledWorkerDoesNotDispatchQueuedActionsDiagnostics(t *testing.T) {
 			before := reader.dispatches
 			// Directly model the queue case winning the select after stop.
 			f.e.collectActionsDiagnostic(worker, readers, schedule, request)
-			got := <-request.result
+			got := readImmediateActionsDiagnosticAnswer(t, request.result)
 			var failure *core.Error
 			if !errors.As(got.err, &failure) || failure.Code != "actions_diagnostic_unavailable" ||
 				f.e.actionsDiagnosticCurrent != nil || len(schedule.claim) != 0 || reader.dispatches != before {
@@ -557,7 +559,7 @@ func TestCanceledWorkerDoesNotDispatchQueuedActionsDiagnostics(t *testing.T) {
 			request.result = make(chan actionsDiagnosticAnswer, 1)
 			f.e.actionsDiagnosticCurrent = request
 			f.e.collectActionsDiagnostic(t.Context(), readers, schedule, request)
-			<-request.result
+			readImmediateActionsDiagnosticAnswer(t, request.result)
 			if reader.dispatches != before+1 {
 				t.Fatalf("live worker did not reach reader: dispatches=%d want=%d", reader.dispatches, before+1)
 			}
@@ -621,7 +623,7 @@ func TestActionsDiagnosticDoesNotPublishSuccessAfterProviderCancellation(t *test
 				f.e.actionsDiagnosticCurrent = request
 				schedule := newSourceRefreshSchedule()
 				f.e.collectActionsDiagnostic(worker, map[string]TargetReader{binding.capability: r}, schedule, request)
-				got := <-request.result
+				got := readImmediateActionsDiagnosticAnswer(t, request.result)
 				var failure *core.Error
 				if !errors.As(got.err, &failure) || failure.Code != "actions_diagnostic_unavailable" ||
 					got.facts.RepositoryID != 0 || got.run.Run.ID != 0 || got.log.JobID != 0 ||
@@ -630,5 +632,19 @@ func TestActionsDiagnosticDoesNotPublishSuccessAfterProviderCancellation(t *test
 				}
 			})
 		}
+	}
+}
+
+func readImmediateActionsDiagnosticAnswer(t *testing.T, result <-chan actionsDiagnosticAnswer) actionsDiagnosticAnswer {
+	t.Helper()
+	select {
+	case answer, ok := <-result:
+		if !ok {
+			t.Fatal("collector closed result without an answer")
+		}
+		return answer
+	default:
+		t.Fatal("collector returned without an answer")
+		return actionsDiagnosticAnswer{}
 	}
 }

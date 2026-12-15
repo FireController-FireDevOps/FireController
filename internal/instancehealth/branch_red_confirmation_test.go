@@ -2,6 +2,7 @@ package instancehealth_test
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 
@@ -173,11 +174,15 @@ func TestWatchedBranchRedConfirmationDropsOnlySupersededStatus(t *testing.T) {
 type lateIndexedCheckFixture struct {
 	supersededRedBranchFixture
 	statusReads int
+	failEarly   bool
 }
 
 func (p *lateIndexedCheckFixture) CIResults(ctx context.Context, repo, head string) (reviewprovider.CIResultInventory, error) {
 	inv, err := p.branchFixture.CIResults(ctx, repo, head)
 	p.statusReads++
+	if p.failEarly && p.statusReads == 2 {
+		return reviewprovider.CIResultInventory{}, errors.New("synthetic temporary status read failure")
+	}
 	inv.Statuses = []reviewprovider.CICommitStatus{{ID: 7, Context: "external", State: "failure"}}
 	if p.statusReads == 3 {
 		inv.Checks = append(inv.Checks, reviewprovider.CICheckRun{ID: 8, SuiteID: 10, Name: "real check", Status: "queued"})
@@ -198,7 +203,7 @@ func TestWatchedBranchLateIndexedCheckPreservesIndependentFailures(t *testing.T)
 	}
 	p := &lateIndexedCheckFixture{supersededRedBranchFixture: supersededRedBranchFixture{
 		branchFixture: branchFixture{head: strings.Repeat("a", 40), red: true},
-	}}
+	}, failEarly: true}
 	m := instancehealth.New(f.store, instancehealth.Config{BranchCI: func(context.Context, string) instancehealth.BranchCIReader { return p }})
 	if err := m.Check(t.Context()); err != nil {
 		t.Fatal(err)

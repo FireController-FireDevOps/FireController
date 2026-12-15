@@ -266,7 +266,7 @@ func connectorToolServer(stdioBinding profile.Binding, remote *remoteMCP, multiP
 					case slots <- struct{}{}:
 						defer func() { <-slots }()
 					default:
-						return resultFailure(diagnostic("overloaded", "Remote tool wait capacity is occupied.", "Retry the selected call later with its original arguments and key.")), nil
+						return resultFailure(remoteWaitOverloaded(tool.name)), nil
 					}
 				}
 				service, err = client.NewConnector(ctx, connector.identity, remote.destination, connector.token, connector.access.ExpectedIdentity(), remote.pool)
@@ -515,4 +515,12 @@ func (remote *remoteMCP) waitPool(name string, timeout time.Duration, explicitWa
 		return remote.waits
 	}
 	return nil
+}
+
+func remoteWaitOverloaded(tool string) *Diagnostic {
+	action := "Retry the selected call later with its original arguments and key."
+	if actionsReadTool(tool) {
+		action = "Retry the selected read later with the same arguments."
+	}
+	return diagnostic("overloaded", "Remote tool wait capacity is occupied.", action)
 }

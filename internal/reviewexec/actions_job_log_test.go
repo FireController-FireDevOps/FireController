@@ -3,6 +3,7 @@ package reviewexec
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -23,9 +24,16 @@ func TestProjectActionsJobLogTrimsEarliestExcerptsToTheAnswerBound(t *testing.T)
 	facts.Tail = facts.Excerpts[5][:40]
 	out, err := projectActionsJobLog(request, facts)
 	raw, _ := json.Marshal(out)
-	if err != nil || len(raw)+1 > ActionsJobLogBytes || out.OmittedText == 0 || len(out.Excerpts)+out.OmittedText != 6 || len(out.MoreFailures) != out.OmittedText || out.MoreFailures[0] != int64((out.OmittedText-1)*100000+25*400) || out.Tail == nil || out.Excerpts[len(out.Excerpts)-1].Offset != 500000 {
+	if err != nil || len(raw)+1 > ActionsJobLogBytes || out.OmittedText == 0 || len(out.Excerpts)+out.OmittedText != 6 || len(out.MoreFailures) != out.OmittedText || out.Tail == nil || out.Excerpts[len(out.Excerpts)-1].Offset != 500000 {
 		t.Fatal(len(raw), out.OmittedText, out.MoreFailures, err)
 	}
+	wantOffsets := slices.Clone(facts.ExcerptFailureOffsets[:out.OmittedText])
+	gotOffsets := slices.Clone(out.MoreFailures)
+	slices.Sort(gotOffsets)
+	if !slices.Equal(gotOffsets, wantOffsets) {
+		t.Fatalf("omitted offsets = %v, want %v", gotOffsets, wantOffsets)
+	}
+
 	if _, err := projectActionsJobLog(request, reviewprovider.ActionsJobLog{JobID: 8}); err == nil {
 		t.Fatal("another job's log was accepted")
 	}

@@ -88,10 +88,11 @@ func TestHostedArchitectureInExtraEligibleReviewCannotDisappear(t *testing.T) {
 	}{
 		{"inline opening literal before real close", "<details>Example\nUse `<details>` here.</details>\n\n" + extraBody, 2, true},
 		{"inline closing literal leaves prompt nested", "<details>Example\nUse `` `</details>` `` here.\n\n" + extraBody + "\n</details>", 1, true},
+		{"adjacent prompt paragraphs close implicitly", "<details>\n<p>First paragraph\n<p>Second paragraph\n</details>\n\n" + extraBody, 2, true},
 		{"exact top-level row", extraBody, 2, true},
 		{"details implicitly closes terminal child paragraph", "<details>\n<p>Example\n" + extraBody + "\n</details>\n\n" + extraBody, 2, true},
 		{"mismatched close cannot pop paragraph or details", "<details>\n<p>Example\n</div>\n</unknown>\n" + extraBody, 1, false},
-		{"details cannot skip a required inner close", "<details>\n<div>\n<p>Example\n</details>\n" + extraBody, 1, true},
+		{"details cannot skip a required inner close", "<details>\n<div>\n<p>Example\n</details>\n" + extraBody, 1, false},
 		{"outer details stays open when inner details closes", "<details>\n<details>\n<p>Example\n</details>\n" + extraBody, 1, false},
 		{"top-level row after prose closes block", "<p>Intro\ncontinued</p>\n\n" + extraBody, 2, true},
 		{"mismatched suffix leaves prompt open", "<details>Intro\ncontinued</p>\n\n" + extraBody + "\n</details>", 1, true},

@@ -86,8 +86,21 @@ func TestScheduledBranchNoticeFailureDoesNotBlockBackupInboxOrPush(t *testing.T)
 	if backup.ID != prior.ID || backup.Severity != "critical" || backup.NotifiedAt == "" || backup.LastPushAt == "" || pushed.Load() != 1 {
 		t.Fatalf("failed branch notice blocked unrelated state or notification: backup=%+v pushes=%d", backup, pushed.Load())
 	}
-	if got := pending(t, f.store, f.operator); len(got) != beforeOperator+2 || !strings.Contains(strings.Join(got[beforeOperator:], " "), "backup_local") {
-		t.Fatalf("scheduled operator inbox did not preserve unrelated delivery: %v", got)
+	got := pending(t, f.store, f.operator)
+	if len(got) != beforeOperator+2 {
+		t.Fatalf("scheduled operator inbox did not preserve both openings: %v", got)
+	}
+	var backupOpenings, branchOpenings int
+	for _, message := range got[beforeOperator:] {
+		if strings.Contains(message, "backup_local") {
+			backupOpenings++
+		}
+		if strings.HasPrefix(message, "FireController health issue opened: [warning] branch_ci_failed:") {
+			branchOpenings++
+		}
+	}
+	if backupOpenings != 1 || branchOpenings != 1 {
+		t.Fatalf("wanted one backup and one branch opening: %v", got)
 	}
 	hasBranch := false
 	for _, issue := range retained {
