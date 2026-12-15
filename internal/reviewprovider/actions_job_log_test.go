@@ -1197,9 +1197,14 @@ func TestIncompleteUnrangedJobLogCapOmitsUnusableCursors(t *testing.T) {
 
 func TestActionsLogChangedRangeSizeDoesNotConfirmCoverage(t *testing.T) {
 	log := jobLogFixture(90000, nil)
-	for _, mode := range []string{"matching", "changed partial", "changed full", "unknown full"} {
+	for _, mode := range []string{"matching", "changed partial", "changed full", "unknown full", "no validator"} {
 		changed := mode == "changed partial" || mode == "changed full"
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			// A strong validator is required to reach the head/suffix comparison.
+			// Even with matching validators, contradictory sizes forbid joining.
+			if mode != "no validator" {
+				w.Header().Set("ETag", `"ordinary-log"`)
+			}
 			body := log
 			if changed && !strings.HasPrefix(r.Header.Get("Range"), "bytes=-") {
 				body += "later ordinary line\n"
@@ -1217,8 +1222,12 @@ func TestActionsLogChangedRangeSizeDoesNotConfirmCoverage(t *testing.T) {
 		}))
 		got, err := readJobLogExcerpt(t.Context(), mustURL(t, server.URL))
 		server.Close()
+		wantResume := int64(-1)
+		if mode == "no validator" {
+			wantResume = 0
+		}
 		if err != nil || changed && (!got.Truncated || got.TotalBytes != -1 || got.ResumeOffset != 0) ||
-			!changed && (got.Truncated || got.TotalBytes != int64(len(log)) || got.ResumeOffset != -1) {
+			!changed && (got.Truncated || got.TotalBytes != int64(len(log)) || got.ResumeOffset != wantResume) {
 			t.Fatalf("mode=%s: total=%d resume=%d truncated=%v err=%v", mode, got.TotalBytes, got.ResumeOffset, got.Truncated, err)
 		}
 	}
