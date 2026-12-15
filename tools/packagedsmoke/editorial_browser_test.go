@@ -58,7 +58,7 @@ func TestPackagedEditorialBrowserSmoke(t *testing.T) {
 	var external atomic.Int64
 	deny := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { external.Add(1); w.WriteHeader(502) }))
 	defer deny.Close()
-	browserDeny := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(502) }))
+	browserDeny := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { external.Add(1); w.WriteHeader(502) }))
 	defer browserDeny.Close()
 	env := []string{"HOME=" + private, "USERPROFILE=" + private, "TMPDIR=" + private, "PATH=", "HTTP_PROXY=" + deny.URL, "HTTPS_PROXY=" + deny.URL, "NO_PROXY=127.0.0.1,localhost"}
 	data := filepath.Join(private, "data")
@@ -292,7 +292,7 @@ func editorialFailureLabel(line []byte) (string, string, bool) {
 	case "project-editorial":
 		switch failure.Checkpoint {
 		case "ordered-content", "section-count", "section-order", "markdown", "no-markdown-images", "private-editorial-content", "read-count", "canvas-markdown",
-			"layout-1440", "layout-390", "layout-320", "section-anchor-1440", "section-anchor-390", "section-anchor-320", "live-update", "closed-catalogue", "catalogue-detail", "disconnect":
+			"layout-1440", "layout-390", "layout-320", "section-anchor-1440", "section-anchor-390", "section-anchor-320", "live-update", "mounted-editorial-continuation", "mounted-editorial-automatic-restart", "mounted-editorial-cursorless-retry", "closed-catalogue", "catalogue-detail", "disconnect":
 			return failure.Phase, failure.Checkpoint, true
 		}
 	case "public-editorial":
@@ -311,6 +311,8 @@ func TestEditorialFailureLabel(t *testing.T) {
 		{"project-editorial", "section-count"}, {"project-editorial", "section-order"},
 		{"project-editorial", "markdown"}, {"project-editorial", "no-markdown-images"},
 		{"project-editorial", "private-editorial-content"}, {"project-editorial", "read-count"},
+		{"project-editorial", "mounted-editorial-continuation"}, {"project-editorial", "mounted-editorial-automatic-restart"},
+		{"project-editorial", "mounted-editorial-cursorless-retry"},
 		{"public-editorial", "public-request-privacy"},
 	}
 	for _, tc := range tests {

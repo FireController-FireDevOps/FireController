@@ -17,7 +17,7 @@ try {
   const create = async entry => {
     const response = await fetch(config.origin + prefix + '/map/entries', {
       method: 'POST', headers: {'Authorization':'Bearer '+admin, 'X-FC-Instance':config.instance, 'X-FC-Worker':config.worker, 'Idempotency-Key':'packaged-editorial-fixture-' + (++writes), 'Content-Type':'application/json'},
-      body: JSON.stringify(entry), signal: AbortSignal.timeout(5000),
+      body: JSON.stringify(entry), signal: AbortSignal.timeout(5000), redirect: 'error',
     });
     need(response.status === 201);
     return response.json();
@@ -27,7 +27,7 @@ try {
 
   // Every semantic pair remains valid while canvas and surface muted roles differ.
   const theme={canvas_background:'#bcbcbc',canvas_text:'#000000',canvas_muted:'#000000',canvas_border:'#000000',surface_background:'#ffffff',surface_text:'#757575',surface_muted:'#757575',surface_border:'#757575',accent_background:'#000000',accent_text:'#ffffff',accent_soft_background:'#ffffff',header_background:'#ffffff',header_text:'#000000',header_muted:'#000000',hero_background:'#ffffff',hero_text:'#000000',hero_muted:'#000000',focus:'#5a5a5a',active_background:'#bcbcbc',active_text:'#000000',blocked_background:'#bcbcbc',blocked_text:'#000000',parked_background:'#bcbcbc',parked_text:'#000000',completed_background:'#bcbcbc',completed_text:'#000000'};
-  const appearance=await fetch(config.origin+prefix+'/presentation',{method:'PUT',headers:{Authorization:'Bearer '+admin,'X-FC-Instance':config.instance,'X-FC-Worker':config.worker,'Idempotency-Key':'editorial-appearance-fixture','Content-Type':'application/json'},body:JSON.stringify({expected_revision:0,presentation:{name:'Packaged smoke',theme}}),signal:AbortSignal.timeout(5000)});
+  const appearance=await fetch(config.origin+prefix+'/presentation',{method:'PUT',headers:{Authorization:'Bearer '+admin,'X-FC-Instance':config.instance,'X-FC-Worker':config.worker,'Idempotency-Key':'editorial-appearance-fixture','Content-Type':'application/json'},body:JSON.stringify({expected_revision:0,presentation:{name:'Packaged smoke',theme}}),signal:AbortSignal.timeout(5000),redirect:'error'});
   need(appearance.status===200&&(await appearance.json()).revision===1);
 
   server = await chromium.launchServer({headless:true, ...(config.executable ? {executablePath:config.executable} : {}), timeout:5000, proxy:{server:config.proxy, bypass:'127.0.0.1,localhost'}, args:['--disable-background-networking','--no-first-run']});
@@ -142,7 +142,8 @@ try {
     const cursor = new URL(route.request().url()).searchParams.get('cursor');
     editorialCursors.push(cursor);
     if (editorialCursors.length === 1 && cursor === null) {
-      const response = await route.fetch();
+      const response = await route.fetch({maxRedirects:0});
+      need(response.ok());
       firstEditorialPage = await response.json();
       await route.fulfill({response, json:{...firstEditorialPage,has_more:true,cursor:'discarded-next'}});
     } else if (editorialCursors.length === 2 && cursor === 'discarded-next') {
@@ -210,7 +211,7 @@ try {
   phase='public-editorial';checkpoint='publication-fixture';
   let publicationCalls=0;
   const fixtureCall=async(method,path,body,status=200)=>{
-    const response=await fetch(config.origin+prefix+path,{method,headers:{Authorization:'Bearer '+admin,'X-FC-Instance':config.instance,'X-FC-Worker':config.worker,'Idempotency-Key':'editorial-public-fixture-'+(++publicationCalls),'Content-Type':'application/json'},body:JSON.stringify(body),signal:AbortSignal.timeout(5000)});
+    const response=await fetch(config.origin+prefix+path,{method,headers:{Authorization:'Bearer '+admin,'X-FC-Instance':config.instance,'X-FC-Worker':config.worker,'Idempotency-Key':'editorial-public-fixture-'+(++publicationCalls),'Content-Type':'application/json'},body:JSON.stringify(body),signal:AbortSignal.timeout(5000),redirect:'error'});
     need(response.status===status);return response.json();
   };
   const privateJob=await fixtureCall('POST','/jobs',{title:'PRIVATE_JOB_SENTINEL',brief:'PRIVATE_BRIEF_SENTINEL',worker_id:config.worker},201);

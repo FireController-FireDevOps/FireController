@@ -142,6 +142,10 @@ func TestPackagedTextAuthoringSmoke(t *testing.T) {
 		proxy.ServeHTTP(w, r)
 	}))
 	t.Cleanup(func() { gateway.CloseClientConnections(); gateway.Close() })
+	stopRedirect := func(_ *http.Request, _ []*http.Request) error { return http.ErrUseLastResponse }
+	gatewayClient := *gateway.Client()
+	gatewayClient.CheckRedirect = stopRedirect
+	publicClient := &http.Client{CheckRedirect: stopRedirect}
 	profiles := filepath.Join(private, "admin.json")
 	base := []string{"--profiles-file", profiles, "--profile", "admin"}
 	type problemEnvelope struct {
@@ -218,7 +222,7 @@ func TestPackagedTextAuthoringSmoke(t *testing.T) {
 		request.Header.Set("X-FC-Instance", daemon.instance)
 		request.Header.Set("X-FC-Worker", worker)
 		request.Header.Set("Idempotency-Key", key)
-		response, e := gateway.Client().Do(request)
+		response, e := gatewayClient.Do(request)
 		if e != nil {
 			t.Fatal("summary fixture request failed")
 		}
@@ -421,7 +425,7 @@ func TestPackagedTextAuthoringSmoke(t *testing.T) {
 		t.Fatal("apply/replay rewrote the retained approval artifact")
 	}
 	request, _ := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+daemon.address+"/api/v1/public/projects/authoring-smoke", nil)
-	response, err := http.DefaultClient.Do(request)
+	response, err := publicClient.Do(request)
 	if err != nil {
 		t.Fatal("anonymous selected publication unavailable")
 	}
