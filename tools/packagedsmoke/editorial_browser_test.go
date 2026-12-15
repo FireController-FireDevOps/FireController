@@ -122,8 +122,11 @@ func TestPackagedEditorialBrowserSmoke(t *testing.T) {
 	}
 	done := make(chan error, 1)
 	go func() { done <- command.Wait() }()
-	joined := false
+	joined, shutdownConfirmed := false, false
 	defer func() {
+		if shutdownConfirmed {
+			return
+		}
 		if pid := output.browserPID(); pid > 1 {
 			_ = syscall.Kill(-pid, syscall.SIGKILL)
 		}
@@ -164,6 +167,9 @@ func TestPackagedEditorialBrowserSmoke(t *testing.T) {
 	if !ok {
 		t.Fatal("invalid editorial browser result; raw output withheld")
 	}
+	// PASS follows successful Chromium shutdown in the driver; Wait also
+	// completed. Neither retired process group should be signaled now.
+	shutdownConfirmed = true
 	daemon.stop(t)
 	if external.Load() != 0 {
 		t.Fatal("editorial browser smoke attempted external HTTP")

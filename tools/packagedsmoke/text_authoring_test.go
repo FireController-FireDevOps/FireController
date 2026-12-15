@@ -83,13 +83,13 @@ func TestPackagedTextAuthoringSmoke(t *testing.T) {
 	proxy := httputil.NewSingleHostReverseProxy(target)
 	gateway := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodPatch && strings.Contains(r.URL.Path, "/map/entries/") {
+			patchCalls.Add(1)
 			body, readErr := io.ReadAll(io.LimitReader(r.Body, 1025))
 			r.Body.Close()
 			if readErr != nil || len(body) > 1024 || bytes.Contains(body, []byte("UNCHANGED_DESCRIPTION")) || bytes.Contains(body, []byte("UNCHANGED_WHERE")) {
 				w.WriteHeader(413)
 				return
 			}
-			patchCalls.Add(1)
 			patchBytes.Add(int64(len(body)))
 			r.Body = io.NopCloser(bytes.NewReader(body))
 		}
@@ -98,6 +98,11 @@ func TestPackagedTextAuthoringSmoke(t *testing.T) {
 	t.Cleanup(func() { gateway.CloseClientConnections(); gateway.Close() })
 	profiles := filepath.Join(private, "admin.json")
 	base := []string{"--profiles-file", profiles, "--profile", "admin"}
+	type problemEnvelope struct {
+		Error struct {
+			Code string `json:"code"`
+		} `json:"error"`
+	}
 	call := func(args ...string) json.RawMessage {
 		t.Helper()
 		bounded, stop := context.WithTimeout(ctx, stepTimeout)
@@ -108,13 +113,11 @@ func TestPackagedTextAuthoringSmoke(t *testing.T) {
 		out, diagnostic := &boundedOutput{}, &boundedOutput{}
 		command.Stdout, command.Stderr = out, diagnostic
 		if command.Run() != nil || diagnostic.len() != 0 || out.len() > 64<<10 || !json.Valid(out.bytes()) {
-			var problem struct {
-				Code string `json:"code"`
-			}
+			var problem problemEnvelope
 			_ = json.Unmarshal(diagnostic.bytes(), &problem)
-			switch problem.Code {
+			switch problem.Error.Code {
 			case "invalid_publication_file", "publication_unavailable", "invalid_request", "publication_source_unavailable", "publication_invalid", "not_found", "authorization_required", "forbidden", "publication_revision_conflict", "invalid_response", "command_invalid", "usage_invalid":
-				t.Fatalf("packaged authoring command %s %s refused: %s", args[0], args[1], problem.Code)
+				t.Fatalf("packaged authoring command %s %s refused: %s", args[0], args[1], problem.Error.Code)
 			}
 			t.Fatalf("packaged authoring command %s %s failed", args[0], args[1])
 		}
@@ -133,11 +136,7 @@ func TestPackagedTextAuthoringSmoke(t *testing.T) {
 		command.WaitDelay = time.Second
 		out, diagnostic := &boundedOutput{}, &boundedOutput{}
 		command.Stdout, command.Stderr = out, diagnostic
-		var problem struct {
-			Error struct {
-				Code string `json:"code"`
-			} `json:"error"`
-		}
+		var problem problemEnvelope
 		if command.Run() == nil || out.len() != 0 || diagnostic.len() > 4096 ||
 			bytes.Contains(diagnostic.bytes(), bytes.TrimSpace(token)) ||
 			json.Unmarshal(diagnostic.bytes(), &problem) != nil || problem.Error.Code != expectedCode {

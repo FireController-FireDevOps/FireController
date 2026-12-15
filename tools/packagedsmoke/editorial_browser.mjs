@@ -208,20 +208,19 @@ try {
     if(!['GET','HEAD'].includes(request.method()))publicWrites++;
     if(url.pathname.startsWith('/api/')){
       if(!url.pathname.startsWith('/api/v1/public/'))publicPrivateRequests++;
-      else{publicReads++;if(url.pathname===publicPath)publicSnapshots++;if(url.pathname.includes('/history'))publicHistory++;}
+      else{
+        publicReads++;if(url.pathname===publicPath)publicSnapshots++;if(url.pathname.includes('/history'))publicHistory++;
+        // Register with the attempt, then wait for dispatch before inspecting
+        // complete headers (including Cookie). Retain only a boolean.
+        publicHeaderChecks.push(request.response().then(async response=>{
+          if(!response)return true;
+          const headers=await response.request().headersArray();
+          return headers.some(({name})=>privateHeaderNames.has(name.toLowerCase()));
+        }).catch(()=>true));
+      }
     }
   });
   await anonymous.route('**/*',async route=>{const request=route.request(),url=new URL(request.url());if(url.origin!==config.origin||!['GET','HEAD'].includes(request.method()))await route.abort();else await route.continue();});
-  // Inspect only completed network dispatch, not request.headers(), which omits
-  // Cookie. Retain one boolean per response, never header values.
-  anonymous.on('response',response=>{
-    const url=new URL(response.url());
-    if(url.origin!==config.origin||!url.pathname.startsWith('/api/v1/public/'))return;
-    publicHeaderChecks.push(response.request().headersArray().then(
-      headers=>headers.some(({name})=>privateHeaderNames.has(name.toLowerCase())),
-      ()=>true,
-    ));
-  });
   const shared=await anonymous.newPage();shared.setDefaultTimeout(5000);shared.setDefaultNavigationTimeout(5000);
   shared.on('pageerror',()=>publicErrors++);shared.on('console',message=>{if(message.type()==='error')publicErrors++;});shared.on('response',response=>{if(response.status()>=400)publicErrors++;});
   checkpoint='public-content';
@@ -264,7 +263,11 @@ try {
     if(config.diagnostic_directory){await shared.evaluate(()=>window.scrollTo(0,0));await shared.screenshot({path:config.diagnostic_directory+'/public-editorial-fullpage-scroll0-'+width+'.png',fullPage:true,timeout:2000});await shared.screenshot({path:config.diagnostic_directory+'/public-editorial-viewport-scroll0-'+width+'.png',fullPage:false,timeout:2000});}
   }
   checkpoint='public-request-privacy';
-  const privateHeaderResults=await Promise.all(publicHeaderChecks);
+  let headerTimeout;
+  const privateHeaderResults=await Promise.race([
+    Promise.all(publicHeaderChecks),
+    new Promise((_,reject)=>{headerTimeout=setTimeout(()=>reject(new Error('public response deadline')),5000);}),
+  ]).finally(()=>clearTimeout(headerTimeout));
   need(privateHeaderResults.length===publicReads);
   publicPrivateRequests+=privateHeaderResults.filter(Boolean).length;
   need(publicReads===2&&publicSnapshots===1&&publicHistory===0&&publicPrivateRequests===0&&publicWrites===0&&publicErrors===0&&external===0);
