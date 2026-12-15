@@ -167,7 +167,30 @@ func (w *historySnapshotWrite) observationWithLayout(ctx context.Context, tx *sq
 				return err
 			}
 		}
-		body := []any{pull.Title, pull.State, pull.HeadSHA, pull.BaseRef, pull.BaseSHA, pull.CIState, pull.Mergeability, pull.Complete, total.runs, len(pull.Attempts), mustJSON(recent), mustJSON(latestAttempts(pull.Attempts)), mustJSON(pullMetadata(pull)), int64(1)}
+		metadata := pullMetadata(pull)
+		if pull.State == "closed" && metadata.ClosedAt == "" {
+			// Only native verified observations can establish a finish time.
+			// A full Delivery replacement of the same closed head must not erase it.
+			const retainedCloseSQL = `SELECT v.metadata_json
+FROM review_current_pulls c
+JOIN review_pull_memberships m USING (project_id, number, start_revision)
+JOIN review_pull_versions v USING (project_id, number, version_revision)
+WHERE c.project_id=? AND c.number=? AND v.state='closed' AND v.head_sha=?`
+			var raw string
+			switch err := tx.QueryRowContext(ctx, retainedCloseSQL, w.project, pull.Number, pull.HeadSHA).Scan(&raw); err {
+			case nil:
+				prior, err := ReadPullMetadata(raw, "closed")
+				if err != nil {
+					return err
+				}
+				metadata.ClosedAt = prior.ClosedAt
+			case sql.ErrNoRows:
+			default:
+				return err
+			}
+		}
+
+		body := []any{pull.Title, pull.State, pull.HeadSHA, pull.BaseRef, pull.BaseSHA, pull.CIState, pull.Mergeability, pull.Complete, total.runs, len(pull.Attempts), mustJSON(recent), mustJSON(latestAttempts(pull.Attempts)), mustJSON(metadata), int64(1)}
 		for order, attempt := range pull.Attempts {
 			if err := w.attempt(ctx, tx, req.Source, pull.Number, order, attempt); err != nil {
 				return err

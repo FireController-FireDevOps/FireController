@@ -44,9 +44,14 @@ func wakeToken(value string, max int) bool {
 	return true
 }
 
-// Existing retained locations stay readable, but only Codex can enroll here.
+// Retained Codex locations use the historical token grammar for maintenance
+// only. Enrollment, approval, and delivery require the stricter predicate.
+func validStoredCodexWakeLocation(c wakeLocationClaim) bool {
+	return c.Kind == "codex" && wakeToken(c.Host, 253) && wakeToken(c.Target, 200)
+}
+
 func validWakeClaim(c wakeLocationClaim) bool {
-	return c.Kind == "codex" && wakeToken(c.Host, 253) && wakeToken(c.Target, 200) && !strings.HasPrefix(c.Target, "-")
+	return validStoredCodexWakeLocation(c) && !strings.HasPrefix(c.Target, "-")
 }
 
 func readWakeLocation(ctx context.Context, tx *sql.Tx, project, worker string) (wakeLocation, error) {
@@ -63,9 +68,11 @@ func readWakeLocation(ctx context.Context, tx *sql.Tx, project, worker string) (
 	if err != nil {
 		return wakeLocation{}, err
 	}
-	if result.Revision < 1 || result.Kind == "codex" && !validWakeClaim(wakeLocationClaim{Kind: result.Kind, Host: result.Host, Target: result.Target}) {
+	location := wakeLocationClaim{Kind: result.Kind, Host: result.Host, Target: result.Target}
+	if result.Revision < 1 || result.Kind == "codex" && !validStoredCodexWakeLocation(location) {
 		return wakeLocation{}, core.Fail("storage_unavailable", "Stored wake location is unavailable.", http.StatusInternalServerError)
 	}
+	result.HostWake = result.HostWake && validWakeClaim(location)
 	return result, nil
 }
 

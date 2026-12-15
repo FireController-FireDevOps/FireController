@@ -90,6 +90,7 @@ func TestHostedArchitectureInExtraEligibleReviewCannotDisappear(t *testing.T) {
 		{"inline closing literal leaves prompt nested", "<details>Example\nUse `` `</details>` `` here.\n\n" + extraBody + "\n</details>", 1, true},
 		{"adjacent prompt paragraphs close implicitly", "<details>\n<p>First paragraph\n<p>Second paragraph\n</details>\n\n" + extraBody, 2, true},
 		{"exact top-level row", extraBody, 2, true},
+		{"multiline prompt opener retains following top-level row", "<details\n open>Example\n\n" + extraBody + "\n</details>\n\n" + extraBody, 2, true},
 		{"details implicitly closes terminal child paragraph", "<details>\n<p>Example\n" + extraBody + "\n</details>\n\n" + extraBody, 2, true},
 		{"mismatched close cannot pop paragraph or details", "<details>\n<p>Example\n</div>\n</unknown>\n" + extraBody, 1, false},
 		{"details cannot skip a required inner close", "<details>\n<div>\n<p>Example\n</details>\n" + extraBody, 1, false},

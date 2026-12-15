@@ -320,13 +320,15 @@ func observeHostedAttempt(ctx context.Context, reader HostedRecoveryReader, capt
 		result.Reason = captured.Reason
 		// Optional original-head diagnostics cannot settle review work or turn a
 		// local observation into proof that CodeRabbit is still running.
-		if len(selectors) == 1 && err == nil && captured.Reason == "publication_not_proven" && !captured.publicationFinished {
+		if len(selectors) == 1 && err == nil && !captured.publicationFinished {
 			selector := selectors[0]
 			selector.CheckID = engine.HostedObserverOriginalCheckID(check)
-			selector.StartedBefore = hostedOriginalCheckBefore(snapshot.IssueComments, trigger)
-			activity, retryAfter := hostedOriginalCheck(ctx, reader, repository.FullName, anchor, trigger, selector)
-			result.retryAfterSeconds = retryAfter
-			engine.RecordHostedObserverCheckActivity(check, activity)
+			if mayObserveOriginalHostedCheck(captured.Reason, selector.CheckID) {
+				selector.StartedBefore = hostedOriginalCheckBefore(snapshot.IssueComments, trigger)
+				activity, retryAfter := hostedOriginalCheck(ctx, reader, repository.FullName, anchor, trigger, selector)
+				result.retryAfterSeconds = retryAfter
+				engine.RecordHostedObserverCheckActivity(check, activity)
+			}
 		}
 		if err == nil && captured.rejectionState != "" {
 			result.State = captured.rejectionState
@@ -344,6 +346,10 @@ func observeHostedAttempt(ctx context.Context, reader HostedRecoveryReader, capt
 		return result, err
 	}
 	return finish(captured.Receipt.ID)
+}
+
+func mayObserveOriginalHostedCheck(reason string, boundCheckID int64) bool {
+	return reason == "publication_not_proven" || reason == "attribution_window_closed" && boundCheckID > 0
 }
 
 // Diagnostic classification does not change execution or retry semantics.

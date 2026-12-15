@@ -2,11 +2,12 @@ package reviewprovider
 
 import (
 	"regexp"
+	"slices"
 	"strings"
 )
 
-var publicationStandaloneMarkdownBlock = regexp.MustCompile(`^(?:#{1,6}(?:[ \t]|$)|(?:[ \t]*[-*_]){3,}[ \t]*$|(?:=+|-+)[ \t]*$)`)
-var publicationMarkdownListItem = regexp.MustCompile(`^(?:[-+*]|[0-9]{1,9}[.)])[ \t]+`)
+var publicationStandaloneMarkdownBlock = regexp.MustCompile(`^(?:#{1,6}(?:[ \t]|$)|(?:(?:[ \t]*-){3,}|(?:[ \t]*_){3,}|(?:[ \t]*\*){3,})[ \t]*$|(?:=+|-+)[ \t]*$)`)
+var publicationMarkdownListItem = regexp.MustCompile(`^([-+*]|([0-9]{1,9})([.)]))[ \t]+`)
 
 // Standard block HTML can interrupt a paragraph. Custom-tag-only blocks start
 // only outside one. Both leave their entire raw block unparsed through a blank
@@ -24,7 +25,18 @@ var publicationInlineOwner = regexp.MustCompile(publicationInlineHTMLTag +
 	`|<[a-zA-Z][a-zA-Z0-9+.-]{1,31}:[^\x00-\x20<>]*>` +
 	"|<[a-zA-Z0-9.!#$%&'*+/=?^_`{|}~-]+@" + publicationAutolinkDomainPart +
 	`(?:\.` + publicationAutolinkDomainPart + `)*>`)
-var publicationRawTextHTML = regexp.MustCompile(`(?i)^<(?:pre|script|style|textarea)(?:[ \t>]|$)`)
+var publicationRawTextHTML = regexp.MustCompile(`(?i)^<(pre|script|style|textarea)(?:[ \t>]|$)`)
+
+// Recognize the bounded, plain forms of link and reference destinations. A
+// markup owner cannot consume a preceding code opener or a backtick in a
+// link label; nested label/destination syntax is not inferred here.
+const publicationPlainLinkLabel = "[^\\[\\]\\\\\\x00-\\x1f`<>]+"
+const publicationPlainLinkDestination = "[^\\x00-\\x20()<>\\\\]+"
+
+var publicationLinkOwner = regexp.MustCompile(
+	`\[` + publicationPlainLinkLabel + `\]\([ \t]*(?:` + publicationPlainLinkDestination + `|<` + publicationPlainLinkDestination + `>)[ \t]*\)` +
+		`|^ {0,3}\[` + publicationPlainLinkLabel + `\]:[ \t]*(?:` + publicationPlainLinkDestination + `|<` + publicationPlainLinkDestination + `>)[ \t]*(?:\r?\n|$)`,
+)
 var publicationStandaloneHTML = regexp.MustCompile(`^(?:` + publicationInlineHTMLTag + `)[ \t]*$`)
 
 // publicationMaskInlineCode is a command-only lexer. It keeps exact line
@@ -39,12 +51,22 @@ func publicationMaskInlineCode(body string) string {
 	hiddenComment, rawHTML := false, false
 	var fence byte
 	var fenceLength int
+	var rawTextClose string
+	var orderedDelimiter string
+	var orderedIndent int
 	for _, raw := range strings.SplitAfter(body, "\n") {
 		line := strings.TrimRight(raw, "\r\n")
 		trimmed := strings.TrimLeft(line, " ")
 		indent := len(line) - len(trimmed)
 		end := offset + len(raw)
 		blank := strings.Trim(trimmed, " \t") == ""
+		if rawTextClose != "" {
+			if strings.Contains(strings.ToLower(raw), rawTextClose) {
+				rawTextClose = ""
+			}
+			start, offset = end, end
+			continue
+		}
 		if rawHTML && !blank {
 			publicationTrackRawComments(raw, &hiddenComment)
 			start, offset = end, end
@@ -66,14 +88,34 @@ func publicationMaskInlineCode(body string) string {
 		opaque := marker != 0 || indentedBlock || htmlBlock || strings.HasPrefix(trimmed, ">") || html != nil && html[0] == 0
 		standalone := blank || publicationStandaloneMarkdownBlock.MatchString(trimmed) ||
 			indent <= 3 && strings.HasPrefix(trimmed, "<!--")
-		list := publicationMarkdownListItem.MatchString(trimmed)
-		if opaque || standalone || list {
+		rawText := publicationRawTextHTML.FindStringSubmatch(trimmed)
+		rawTextBlock := indent <= 3 && rawText != nil
+		list := false
+		if item := publicationMarkdownListItem.FindStringSubmatch(trimmed); indent <= 3 && item != nil {
+			markerHasText := strings.TrimSpace(trimmed[len(item[0]):]) != ""
+			orderedContinuation := item[3] != "" && orderedDelimiter == item[3] && orderedIndent == indent
+			interruptsParagraph := markerHasText && (item[2] == "" || strings.TrimLeft(item[2], "0") == "1")
+			list = offset == start || orderedContinuation || interruptsParagraph
+			if list {
+				orderedDelimiter, orderedIndent = item[3], indent
+			}
+		}
+		if opaque || standalone || rawTextBlock {
+			orderedDelimiter = ""
+		}
+		if opaque || standalone || rawTextBlock || list {
 			publicationMaskCodeBlock(body[start:offset], masked[start:offset], &hiddenComment)
 			start = offset
 			if hiddenComment || standalone {
 				publicationMaskCodeBlock(raw, masked[offset:end], &hiddenComment)
 				start = end
-			} else if opaque {
+			} else if opaque || rawTextBlock {
+				if rawTextBlock {
+					closing := "</" + strings.ToLower(rawText[1]) + ">"
+					if !strings.Contains(strings.ToLower(raw), closing) {
+						rawTextClose = closing
+					}
+				}
 				if marker != 0 {
 					fence, fenceLength = marker, width
 				}
@@ -127,10 +169,15 @@ func publicationMaskCodeBlock(block string, masked []byte, hiddenComment *bool) 
 	lastByLength := make(map[int]int)
 	for i := len(ticks) - 1; i >= 0; i-- {
 		width := ticks[i][1] - ticks[i][0]
-		next[i] = lastByLength[width]
+		openerWidth := width
+		if publicationMarkdownEscaped(block, ticks[i][0]) {
+			openerWidth--
+		}
+		next[i] = lastByLength[openerWidth]
 		lastByLength[width] = i + 1
 	}
-	owners := publicationInlineOwner.FindAllStringIndex(block, -1)
+	owners := append(publicationInlineOwner.FindAllStringIndex(block, -1), publicationLinkOwner.FindAllStringIndex(block, -1)...)
+	slices.SortFunc(owners, func(a, b []int) int { return a[0] - b[0] })
 	offset, open := 0, strings.Index(block, "<!--")
 	for i, owner := 0, 0; offset < len(block); {
 		if *hiddenComment {
@@ -148,7 +195,7 @@ func publicationMaskCodeBlock(block string, masked []byte, hiddenComment *bool) 
 		for owner < len(owners) && owners[owner][0] < offset {
 			owner++
 		}
-		// A tag or autolink that starts first owns any backticks inside it.
+		// Markup that starts first owns any backticks inside it.
 		// If a code opener starts first, its closer is still matched in the
 		// raw text; HTML-looking content inside code stays literal.
 		if owner < len(owners) && (i == len(ticks) || owners[owner][0] < ticks[i][0]) &&
@@ -172,7 +219,10 @@ func publicationMaskCodeBlock(block string, masked []byte, hiddenComment *bool) 
 			break
 		}
 		start := ticks[i][0]
-		if next[i] == 0 || publicationMarkdownEscaped(block, start) {
+		if publicationMarkdownEscaped(block, start) {
+			start++ // Only the first byte of the original run was escaped.
+		}
+		if next[i] == 0 {
 			i++
 			continue
 		}

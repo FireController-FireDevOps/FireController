@@ -15,7 +15,7 @@ import (
 )
 
 func TestObserveActionsRunAttemptExactTenGETBoundaryAndSafeFacts(t *testing.T) {
-	var calls, metadata atomic.Int64
+	var calls, metadata, finalUpdated atomic.Int64
 	var origin string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
@@ -29,7 +29,9 @@ func TestObserveActionsRunAttemptExactTenGETBoundaryAndSafeFacts(t *testing.T) {
 			}
 			run := actionsRunFixture()
 			if metadata.Add(1) == 2 {
-				run["updated_at"] = "2026-01-01T00:02:00Z"
+				updated := time.Now().UTC().Add(2 * time.Second)
+				finalUpdated.Store(updated.UnixNano())
+				run["updated_at"] = updated.Format(time.RFC3339Nano)
 			}
 			_ = json.NewEncoder(w).Encode(run)
 		case actionsJobsPath:
@@ -54,7 +56,7 @@ func TestObserveActionsRunAttemptExactTenGETBoundaryAndSafeFacts(t *testing.T) {
 	origin = server.URL
 	before := time.Now()
 	got, err := testGitHub(server, "synthetic-secret").ObserveActionsRunAttempt(t.Context(), "owner/repo", 20, 50, 2)
-	if err != nil || calls.Load() != 10 || metadata.Load() != 2 || len(got.Jobs) != 800 || got.Run.ID != 50 || got.Run.RepositoryID != 20 || got.Run.RunAttempt != 2 || got.Run.RunNumber != 7 || got.Run.WorkflowID != 30 || got.Run.CheckSuiteID != 40 || got.Run.HeadSHA != actionsHead || got.Run.UpdatedAt.Format(time.RFC3339) != "2026-01-01T00:02:00Z" || got.ObservedAt.Before(before) || got.ObservedAt.After(time.Now()) {
+	if err != nil || calls.Load() != 10 || metadata.Load() != 2 || len(got.Jobs) != 800 || got.Run.ID != 50 || got.Run.RepositoryID != 20 || got.Run.RunAttempt != 2 || got.Run.RunNumber != 7 || got.Run.WorkflowID != 30 || got.Run.CheckSuiteID != 40 || got.Run.HeadSHA != actionsHead || got.Run.UpdatedAt.UnixNano() != finalUpdated.Load() || got.ObservedAt.Before(before) || got.ObservedAt.After(time.Now()) {
 		t.Fatal(got, err, calls.Load())
 	}
 	raw, _ := json.Marshal(got)

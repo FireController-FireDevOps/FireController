@@ -556,3 +556,16 @@ func TestLongDifferentCheckNamesRemainDistinctInContactNotice(t *testing.T) {
 		t.Fatalf("display labels or stable failure IDs changed incorrectly: %v %v", verdict.failed, verdict.ids)
 	}
 }
+
+func TestLongCommitStatusesKeepDistinctContactLabels(t *testing.T) {
+	prefix := strings.Repeat("a", 58)
+	inv := reviewprovider.CIResultInventory{Statuses: []reviewprovider.CICommitStatus{
+		{ID: 1, Context: prefix + "-one", State: "failure"},
+		{ID: 2, Context: prefix + "-two", State: "failure"},
+	}}
+	v := verdictOf(inv, nil)
+	if len(v.failed) != 2 || len(v.ids) != 2 || v.ids[0] == v.ids[1] ||
+		branchContactLabel(v.failed[0], "") == branchContactLabel(v.failed[1], "") {
+		t.Fatalf("distinct commit statuses lost their contact labels: %+v", v)
+	}
+}

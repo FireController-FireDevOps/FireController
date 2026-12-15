@@ -348,6 +348,10 @@ func jobLogRange(ctx context.Context, location *url.URL, spec string) (*http.Res
 		if ok && ((response.StatusCode == http.StatusPartialContent && start < end && validPartialJobLogRange(spec, start, end, total)) ||
 			(response.StatusCode == http.StatusRequestedRangeNotSatisfiable && start == end && validUnsatisfiedJobLogRange(spec, total))) {
 			if response.StatusCode == http.StatusPartialContent {
+				if response.ContentLength >= 0 && response.ContentLength != end-start {
+					response.Body.Close()
+					return nil, 0, 0, 0, invalidResponse(false, response.StatusCode)
+				}
 				response.Body = &jobLogRangeBody{body: response.Body, remaining: end - start}
 			}
 			return response, start, end, total, nil
@@ -788,7 +792,7 @@ func readJobLogExcerptFromWithLimit(ctx context.Context, location *url.URL, from
 		// Storage may ignore Range after reporting an interrupted prefix.
 		// Retry within the same absolute stream budget, including discarded
 		// bytes and the byte reserved to detect an incomplete capped line.
-		if from > scanLimit || from == scanLimit && unframed {
+		if from > scanLimit || from == scanLimit && (unframed || total > scanLimit) {
 			return ActionsJobLog{}, providerError("provider_response_too_large", "A log resume offset exceeded the bounded unranged excerpt read.", response.StatusCode, 0, false)
 		}
 		body = io.LimitReader(body, scanLimit+1)

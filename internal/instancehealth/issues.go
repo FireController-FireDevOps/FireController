@@ -178,6 +178,16 @@ func readOperators(ctx context.Context, tx *sql.Tx) (operators, error) {
 func notify(ctx context.Context, tx *sql.Tx, ops operators, issue Issue, key, body string) (bool, error) {
 	var covered []string
 	if issue.Kind == branchCIKind && key == "open" && len(ops.workers) > 0 {
+		origin, _, _ := strings.Cut(issue.Subject, " ")
+		if origin == ops.home {
+			opening, err := readBranchOperatorOpening(ctx, tx, issue.Subject)
+			if err != nil {
+				return false, err
+			}
+			if !canRetainBranchOperatorCoverage(opening, issue, ops.home) {
+				return false, errBranchOpeningCoverage
+			}
+		}
 		receipt, err := readBranchContactOpening(ctx, tx, issue.Subject)
 		if err != nil {
 			return false, err
