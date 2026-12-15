@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -82,6 +83,7 @@ type Monitor struct {
 
 	branchReconcileMu   sync.Mutex
 	branchRecoveryAfter string
+	pushMu              sync.Mutex
 
 	// Keep independent committed cursors for the scheduled notice filters.
 	inboxOnce  sync.Once
@@ -753,6 +755,14 @@ func (m *Monitor) push(ctx context.Context, now time.Time) error {
 type branchOpeningWatchReadError struct{ error }
 
 func (m *Monitor) pushFor(ctx context.Context, now time.Time, filter healthDelivery, clearOnly bool) error {
+	// Keep selection, send, fallback, and recording in one local gate.
+	// pushForExcept can recurse for fallback without reacquiring it.
+	if !m.pushMu.TryLock() {
+		// The in-flight pass owns delivery. The next poll can retry
+		// anything it could not commit.
+		return nil
+	}
+	defer m.pushMu.Unlock()
 	return m.pushForExcept(ctx, now, filter, clearOnly, nil)
 }
 
@@ -868,7 +878,7 @@ func (m *Monitor) pushForExcept(ctx context.Context, now time.Time, filter healt
 	if err != nil {
 		var watchErr branchOpeningWatchReadError
 		if !clearOnly && errors.As(err, &watchErr) && ctx.Err() == nil {
-			return errors.Join(err, m.pushFor(ctx, now, filter, true))
+			return errors.Join(err, m.pushForExcept(ctx, now, filter, true, nil))
 		}
 		return err
 	}
@@ -889,12 +899,35 @@ func (m *Monitor) pushForExcept(ctx context.Context, now time.Time, filter healt
 			scope := due
 			args := []any{queued.ID, queued.State, repeatCutoff, itemClearCutoff}
 			if queued.Kind == branchCIKind && queued.State == "open" {
-				watch, params, err := watchScope(ctx, tx)
-				if err != nil {
-					return err
+				project, _, ordinarySubject := strings.Cut(queued.Subject, " ")
+				if ordinarySubject && project != "" {
+					var active bool
+					if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM projects p WHERE p.id=?
+ AND NOT EXISTS(SELECT 1 FROM project_archives a WHERE a.project_id=p.id))`, project).Scan(&active); err != nil {
+						return branchOpeningWatchReadError{err}
+					}
+					if !active {
+						return nil
+					}
+					watches, err := core.ReadWatchedBranches(ctx, tx, project)
+					if err != nil {
+						return branchOpeningWatchReadError{err}
+					}
+					if !slices.ContainsFunc(watches.Branches, func(branch string) bool {
+						return branchHealthSubject(branchSubject(project, branch)) == queued.Subject
+					}) {
+						return nil
+					}
+				} else {
+					// A legacy/truncated subject without the project separator
+					// still gets the existing full, exact comparison.
+					watch, params, err := watchScope(ctx, tx)
+					if err != nil {
+						return err
+					}
+					scope += watch
+					args = append(args, params...)
 				}
-				scope += watch
-				args = append(args, params...)
 			}
 			var err error
 			issue, err = scanIssue(tx.QueryRowContext(ctx, `SELECT `+issueColumns+` FROM instance_health_issues

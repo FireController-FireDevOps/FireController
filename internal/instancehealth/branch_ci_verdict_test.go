@@ -390,3 +390,39 @@ func TestLongDuplicateCheckNamesKeepWorkflowInContactLabel(t *testing.T) {
 		t.Fatalf("contact labels or stable failure IDs changed incorrectly: %+v", v)
 	}
 }
+
+func TestDiscardSupersededRedChecksNeverRestoresAnOlderSuite(t *testing.T) {
+	for _, status := range []string{"queued", "completed"} {
+		t.Run(status, func(t *testing.T) {
+			initial := []reviewprovider.CICheckRun{
+				{ID: 1, SuiteID: 10, Status: "completed", Conclusion: "failure"},
+				{ID: 2, SuiteID: 20, Status: "completed", Conclusion: "failure"},
+				{ID: 3, SuiteID: 30, Status: "completed", Conclusion: "failure"},
+			}
+			replacement := reviewprovider.CICheckRun{ID: 4, SuiteID: 20, Status: status}
+			if status == "completed" {
+				replacement.Conclusion = "success"
+			}
+			runs := map[int64]reviewprovider.ActionsHeadRun{10: {WorkflowID: 1, RunNumber: 1}, 20: {WorkflowID: 1, RunNumber: 2}, 30: {WorkflowID: 2}}
+			inv := reviewprovider.CIResultInventory{Checks: slices.Clone(initial)}
+			got, changed := discardSupersededRedChecks(inv, runs, initial, append(slices.Clone(initial), replacement))
+			if !changed || len(got.Checks) != 1 || got.Checks[0].ID != 3 || len(runs) != 1 {
+				t.Fatalf("replacement should remove all superseded workflow evidence: %+v %+v", runs, got.Checks)
+			}
+		})
+	}
+}
+
+func TestGreenConfirmationRejectsOnlyNewPendingCheckOnSelectedSuite(t *testing.T) {
+	initial := []reviewprovider.CICheckRun{{ID: 1, SuiteID: 1, Status: "completed", Conclusion: "success"}}
+	runs := map[int64]reviewprovider.ActionsHeadRun{1: {CheckSuiteID: 1, WorkflowID: 1}}
+	for _, suite := range []int64{2, 1} {
+		reader := lateStatusConfirmationFixture{inventory: reviewprovider.CIResultInventory{
+			Repository: "owner/repo", HeadSHA: "head",
+			Checks: append(slices.Clone(initial), reviewprovider.CICheckRun{ID: 2, SuiteID: suite, Status: "queued"}),
+		}}
+		if got := confirmGreenBranchStatuses(t.Context(), reader, "owner/repo", "head", nil, initial, runs); got != (suite != 1) {
+			t.Fatalf("pending suite=%d confirmed=%t", suite, got)
+		}
+	}
+}
