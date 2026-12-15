@@ -153,9 +153,11 @@ func confirmGreenBranchStatuses(ctx context.Context, reader BranchCIReader, repo
 	for _, check := range indexed {
 		previous[checkKey{check.SuiteID, check.ID}] = check
 	}
+	exact := map[checkKey]reviewprovider.CICheckRun{}
 	evidence := reviewprovider.CIResultInventory{Statuses: current.Statuses}
 	for _, check := range qualified {
 		if run, ok := selected[check.SuiteID]; ok && run.RunAttempt > 1 {
+			exact[checkKey{check.SuiteID, check.ID}] = check
 			evidence.Checks = append(evidence.Checks, check)
 		}
 	}
@@ -164,7 +166,13 @@ func confirmGreenBranchStatuses(ctx context.Context, reader BranchCIReader, repo
 		if !known {
 			continue
 		}
-		before, seen := previous[checkKey{check.SuiteID, check.ID}]
+		identity := checkKey{check.SuiteID, check.ID}
+		before, seen := previous[identity]
+		if q, known := exact[identity]; known &&
+			(!seen || !sameIndexedBranchResult(before, check)) &&
+			!sameIndexedBranchResult(q, check) {
+			return false
+		}
 		if check.Status != "completed" && (!seen || before.Status == "completed") ||
 			run.RunAttempt <= 1 && (check.Conclusion == "stale" || branchFailure(check.Conclusion)) &&
 				(!seen || before.Status != check.Status || before.Conclusion != check.Conclusion) {
@@ -177,6 +185,10 @@ func confirmGreenBranchStatuses(ctx context.Context, reader BranchCIReader, repo
 	verdict := verdictOf(evidence, selected)
 	return verdict.passed && !verdict.pending && len(verdict.failed) == 0 &&
 		maps.EqualFunc(latestBranchStatuses(used), latestBranchStatuses(current.Statuses), sameBranchStatus)
+}
+
+func sameIndexedBranchResult(a, b reviewprovider.CICheckRun) bool {
+	return a.Status == b.Status && a.Conclusion == b.Conclusion
 }
 
 func sameBranchStatus(a, b reviewprovider.CICommitStatus) bool {
@@ -257,14 +269,15 @@ func discardSupersededRedChecks(inv reviewprovider.CIResultInventory, workflows 
 			continue
 		}
 		identity := indexedCheck{check.SuiteID, check.ID}
+		before, seen := original[identity]
 		if qualified, ok := exact[identity]; ok {
-			if qualified.Status != check.Status || qualified.Conclusion != check.Conclusion {
+			if !sameIndexedBranchResult(qualified, check) &&
+				(!seen || !sameIndexedBranchResult(before, check)) {
 				invalidWorkflows[key(check.SuiteID, run)] = true
 			}
 			continue
 		}
-		before, seen := original[identity]
-		if !seen || before.Status != check.Status || before.Conclusion != check.Conclusion {
+		if !seen || !sameIndexedBranchResult(before, check) {
 			invalidWorkflows[key(check.SuiteID, run)] = true
 		}
 	}
@@ -953,6 +966,11 @@ func (m *Monitor) branchCI(ctx context.Context) (finding, error) {
 			// changed while reading the exact attempts.
 			confirmed, finalStatusesChanged, finalChecks := confirmRedBranchStatuses(ctx, reader, w.Repository, head, confirmed, true)
 			confirmed, checksChanged := discardSupersededRedChecks(confirmed, confirmedWorkflows, initiallyIndexed, finalChecks)
+			if len(confirmedWorkflows) > 0 {
+				var lateAttemptsChanged bool
+				confirmed, confirmedWorkflows, lateAttemptsChanged = confirmRedBranchAttempts(ctx, reader, w.Repository, w.RepositoryID, head, branch, observedWorkflows, confirmed, confirmedWorkflows)
+				attemptsChanged = attemptsChanged || lateAttemptsChanged
+			}
 			if attemptsChanged || statusesChanged || finalStatusesChanged || checksChanged {
 				v = verdictOf(confirmed, confirmedWorkflows)
 				v.pending = true
@@ -963,8 +981,8 @@ func (m *Monitor) branchCI(ctx context.Context) (finding, error) {
 				v.pending = true
 			} else if latest, err := reader.BranchHead(ctx, w.Repository, branch); err != nil || latest != head {
 				v.pending = true
-			} else if !confirmGreenBranchAttempts(ctx, reader, w.Repository, w.RepositoryID, head, branch, workflows) ||
-				!confirmGreenBranchStatuses(ctx, reader, w.Repository, head, inv.Statuses, initiallyIndexed, inv.Checks, workflows) ||
+			} else if !confirmGreenBranchStatuses(ctx, reader, w.Repository, head, inv.Statuses, initiallyIndexed, inv.Checks, workflows) ||
+				!confirmGreenBranchAttempts(ctx, reader, w.Repository, w.RepositoryID, head, branch, workflows) ||
 				!repositoryMatches() {
 				// New status contexts and even a repository replacement may be
 				// hidden by an unchanged Actions inventory (including an empty one).

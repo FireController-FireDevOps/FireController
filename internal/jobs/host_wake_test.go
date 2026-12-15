@@ -221,21 +221,35 @@ func TestHostWakeStreamDeliversOnCommit(t *testing.T) {
 	}
 	frames := make(chan client.HostWakeAttentionPage, 8)
 	go func() {
+		defer close(frames)
 		reader := bufio.NewScanner(response.Body)
-		event := ""
+		var event string
+		var data strings.Builder
 		for reader.Scan() {
 			line := reader.Text()
-			if strings.HasPrefix(line, "event: ") {
-				event = strings.TrimPrefix(line, "event: ")
-			}
-			if strings.HasPrefix(line, "data: ") && event == "host-wake" {
+			if line == "" {
 				var page client.HostWakeAttentionPage
-				if json.Unmarshal([]byte(strings.TrimPrefix(line, "data: ")), &page) == nil {
-					frames <- page
+				if event == "host-wake" && data.Len() != 0 && json.Unmarshal([]byte(data.String()), &page) == nil {
+					select {
+					case frames <- page:
+					case <-ctx.Done():
+						return
+					}
 				}
+				event = ""
+				data.Reset()
+				continue
+			}
+			field, value, _ := strings.Cut(line, ":")
+			value = strings.TrimPrefix(value, " ")
+			switch field {
+			case "event":
+				event = value
+			case "data":
+				data.WriteString(value)
+				data.WriteByte('\n')
 			}
 		}
-		close(frames)
 	}()
 	next := func() client.HostWakeAttentionPage {
 		t.Helper()
@@ -344,6 +358,9 @@ func TestWakeApprovalCurrentGenerationAndOrdinaryNoOps(t *testing.T) {
 	approved := read()
 	if !approved.HostWake || approved.ClaimGeneration <= first.ClaimGeneration || approve(approved, "approve-no-op") != "unchanged" {
 		t.Fatal("ordinary observed approval/no-op did not retain the current fence")
+	}
+	if again := read(); !again.HostWake || again.ClaimGeneration != approved.ClaimGeneration {
+		t.Fatal("approval no-op changed the stored approved generation")
 	}
 	progressOK(t, a.callWorker("DELETE", path, token, worker, "clear-one", struct{}{}), 200)
 	claim("claim-two")

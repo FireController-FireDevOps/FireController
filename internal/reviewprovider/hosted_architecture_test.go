@@ -123,3 +123,16 @@ func TestHostedArchitectureInExtraEligibleReviewCannotDisappear(t *testing.T) {
 		})
 	}
 }
+
+func TestArchitectureHTMLScopeIgnoresQuotedAttributeExamples(t *testing.T) {
+	for _, line := range []string{
+		`<details><span title="Write </details> to finish">Example</span></details>`,
+		`<details><span title='Write </details> to finish'>Example</span></details>`,
+	} {
+		got := architectureScopeTags(line)
+		if len(got) != 2 || got[0] != (architectureScopeTag{name: "details"}) ||
+			got[1] != (architectureScopeTag{name: "details", closing: true}) {
+			t.Fatalf("example title should not create an additional scope tag: %#v", got)
+		}
+	}
+}

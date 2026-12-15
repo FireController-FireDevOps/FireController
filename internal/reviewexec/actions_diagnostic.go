@@ -172,6 +172,9 @@ func (e *Engine) observeActionsRead(ctx context.Context, scope core.Scope, reque
 	defer cancel()
 	binding, busy, err := e.actionsBinding(ctx, scope)
 	if err != nil {
+		if ctx.Err() != nil {
+			return actionsDiagnosticAnswer{}, actionsDiagnosticUnavailable()
+		}
 		return actionsDiagnosticAnswer{}, err
 	}
 	if busy {
