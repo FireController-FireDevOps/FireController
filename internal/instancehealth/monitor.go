@@ -888,10 +888,12 @@ func (m *Monitor) pushForExcept(ctx context.Context, now time.Time, filter healt
 		return err
 	}
 	var failed error
-	openingsBlocked := false
+	blockedWatchProjects := map[string]bool{}
+	openingWatchFailed := false
 	var attemptedClearances []string
 	for _, queued := range pending {
-		if openingsBlocked && queued.Kind == branchCIKind && queued.State == "open" {
+		openingProject, _, _ := strings.Cut(queued.Subject, " ")
+		if blockedWatchProjects[openingProject] && queued.Kind == branchCIKind && queued.State == "open" {
 			continue
 		}
 		var issue Issue
@@ -946,7 +948,8 @@ func (m *Monitor) pushForExcept(ctx context.Context, now time.Time, filter healt
 			var watchErr branchOpeningWatchReadError
 			if errors.As(err, &watchErr) && ctx.Err() == nil {
 				failed = errors.Join(failed, err)
-				openingsBlocked = true
+				openingWatchFailed = true
+				blockedWatchProjects[openingProject] = true
 				continue
 			}
 			return errors.Join(failed, err)
@@ -1009,7 +1012,7 @@ func (m *Monitor) pushForExcept(ctx context.Context, now time.Time, filter healt
 			return failed
 		}
 	}
-	if openingsBlocked && !clearOnly && ctx.Err() == nil {
+	if openingWatchFailed && !clearOnly && ctx.Err() == nil {
 		// Openings may have filled the original page. Give still-due
 		// clearances one bounded pass without consulting the watch roster.
 		failed = errors.Join(failed, m.pushForExcept(ctx, now, filter, true, attemptedClearances))

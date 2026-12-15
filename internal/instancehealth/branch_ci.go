@@ -637,6 +637,10 @@ func verdictOf(inv reviewprovider.CIResultInventory, workflows map[int64]reviewp
 		if r.fail {
 			name := decoratedLabel(key)
 			id := stableID(key)
+			if key.status && rendered[branchContactLabel(name, "")] > 1 {
+				discriminator := sha256.Sum256([]byte(id))
+				name = branchContactLabel(name, fmt.Sprintf(" [status %x]", discriminator[:6]))
+			}
 			if !key.status && !key.aggregate && (rendered[branchContactLabel(name, "")] > 1 || identities[id] > 1) {
 				// Labels may collide even when raw identities are distinct.
 				suffix := fmt.Sprintf(" [check %d]", key.checkID)
@@ -960,10 +964,11 @@ func (m *Monitor) branchCI(ctx context.Context) (finding, error) {
 		if len(v.failed) > 0 {
 			confirmed := inv
 			var statusesChanged bool
+			var earlyChecks []reviewprovider.CICheckRun
 			if len(observedWorkflows) > 0 {
 				// An early source disagreement protects retained history, but
 				// the final read gets all original status candidates.
-				_, statusesChanged, _ = confirmRedBranchStatuses(ctx, reader, w.Repository, head, inv, false)
+				_, statusesChanged, earlyChecks = confirmRedBranchStatuses(ctx, reader, w.Repository, head, inv, false)
 			}
 			if ctx.Err() != nil {
 				f.keep[branchHealthSubject(subject)] = true
@@ -985,6 +990,10 @@ func (m *Monitor) branchCI(ctx context.Context) (finding, error) {
 			// Actions, confirm again because the external result could have
 			// changed while reading the exact attempts.
 			confirmed, finalStatusesChanged, finalChecks := confirmRedBranchStatuses(ctx, reader, w.Repository, head, confirmed, true)
+			// A failed final read cannot restore an earlier contradicted check.
+			if finalChecks == nil {
+				finalChecks = earlyChecks
+			}
 			confirmed, checksChanged := discardSupersededRedChecks(confirmed, confirmedWorkflows, initiallyIndexed, finalChecks)
 			// The final CI inventory can race a same-head rerun whose checks aren't
 			// indexed yet. Recheck Actions afterward; it only discards evidence.
@@ -1188,7 +1197,7 @@ func reconcileBranchStates(ctx context.Context, tx *sql.Tx, f *finding, isolated
 		redProblems[problem.subject] = problem
 	}
 	handled := make(map[string]bool, len(redProblems))
-	for subject := range upsert {
+	for _, subject := range slices.Sorted(maps.Keys(upsert)) {
 		if !current[subject] {
 			continue
 		}
