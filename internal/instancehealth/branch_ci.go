@@ -381,12 +381,7 @@ func qualifyBranchReruns(ctx context.Context, reader BranchCIReader, inv reviewp
 }
 
 func qualifyBranchRerunsWithWitnesses(ctx context.Context, reader BranchCIReader, inv reviewprovider.CIResultInventory, workflows map[int64]reviewprovider.ActionsHeadRun, get func(reviewprovider.ActionsHeadRun) ([]reviewprovider.CICheckRun, bool), keep func(reviewprovider.ActionsHeadRun, []reviewprovider.CICheckRun)) (reviewprovider.CIResultInventory, bool) {
-	latest := map[int64]reviewprovider.ActionsHeadRun{}
-	for _, run := range workflows {
-		if prior, ok := latest[run.WorkflowID]; !ok || newerBranchRun(run, prior) {
-			latest[run.WorkflowID] = run
-		}
-	}
+	latest := selectedBranchAttempts(workflows)
 	replacements := map[int64][]reviewprovider.CICheckRun{}
 	complete := true
 	unavailable := func(run reviewprovider.ActionsHeadRun) {
@@ -701,7 +696,7 @@ func disambiguateBranchContactLabels(facts []branchFailureFact) {
 		}
 		for {
 			next++
-			label := branchContactLabel(fact.Label, fmt.Sprintf(" [failure %d]", next))
+			label := branchContactLabel(branchContactLabel(fact.Label, fmt.Sprintf(" [failure %d]", next)), "")
 			if !reserved[label] {
 				reserved[label] = true
 				fact.Label = label
@@ -1046,7 +1041,11 @@ func (m *Monitor) branchCI(ctx context.Context) (finding, error) {
 			// The final CI inventory can race a same-head rerun whose checks aren't
 			// indexed yet. Recheck Actions afterward; it only discards evidence.
 			confirmed, confirmedWorkflows, finalAttemptsChanged := confirmRedBranchAttempts(ctx, reader, w.Repository, w.RepositoryID, head, branch, observedWorkflows, confirmed, confirmedWorkflows)
-			if attemptsChanged || finalAttemptsChanged || statusesChanged || finalStatusesChanged || checksChanged {
+			// A previously confirmed external failure may recover during
+			// that last Actions read. Only remove contradicted external
+			// statuses here; never add new facts or replace Actions proof.
+			confirmed, lateStatusesChanged, _ := confirmRedBranchStatuses(ctx, reader, w.Repository, head, confirmed, false)
+			if attemptsChanged || finalAttemptsChanged || statusesChanged || finalStatusesChanged || lateStatusesChanged || checksChanged {
 				v = verdictOf(confirmed, confirmedWorkflows)
 				v.pending = true
 			}
@@ -1059,6 +1058,7 @@ func (m *Monitor) branchCI(ctx context.Context) (finding, error) {
 			} else if !confirmGreenBranchAttempts(ctx, reader, w.Repository, w.RepositoryID, head, branch, workflows) ||
 				!confirmGreenBranchStatuses(ctx, reader, w.Repository, head, inv.Statuses, initiallyIndexed, inv.Checks, workflows) ||
 				!confirmGreenBranchAttempts(ctx, reader, w.Repository, w.RepositoryID, head, branch, workflows) ||
+				!confirmGreenBranchStatuses(ctx, reader, w.Repository, head, inv.Statuses, initiallyIndexed, inv.Checks, workflows) ||
 				!repositoryMatches() {
 				// New status contexts and even a repository replacement may be
 				// hidden by an unchanged Actions inventory (including an empty one).

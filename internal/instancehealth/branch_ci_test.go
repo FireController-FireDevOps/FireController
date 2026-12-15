@@ -750,9 +750,9 @@ func (f *movingStatusFixture) CIResults(ctx context.Context, repo, head string) 
 		return inv, err
 	}
 	switch f.reads {
-	case 1, 2:
+	case 1, 2, 3:
 		inv.Statuses[0].State = "failure"
-	case 4:
+	case 5:
 		inv.Statuses[0].State = "pending"
 		inv.Statuses[0].ID = 2
 	}
@@ -787,11 +787,14 @@ func TestWatchedBranchConfirmsExternalStatusesBeforeRecovery(t *testing.T) {
 				}
 				t.Fatalf("expected branch issue %s", want)
 			}
-			const redReads = 2 // A late status read also confirms Actions-only red.
+			redReads := 2 // Actions-only red needs no additional status-only proof.
+			if !fromEmpty {
+				redReads = 3 // Status red also confirms after the final Actions read.
+			}
 			check(redReads, "open")
 			p.red = false
 			check(redReads+2, "open")     // First confirmation sees the change and stops.
-			check(redReads+5, "resolved") // Stable recovery reads before and after Actions/source validation.
+			check(redReads+6, "resolved") // Stable recovery includes the final post-Actions read.
 		})
 	}
 }
@@ -1012,10 +1015,10 @@ func TestWatchedBranchRechecksStatusAfterFinalActionsRead(t *testing.T) {
 				t.Fatalf("expected branch issue %s", want)
 			}
 			check("open")
-			p.status, p.changeOnRead, p.lateStatus = "success", p.actionsReads+3, lateState
+			p.status, p.changeOnRead, p.lateStatus = "success", p.actionsReads+4, lateState
 			check("open")
-			if p.status != lateState {
-				t.Fatal("fixture did not change status during the final Actions read")
+			if p.status != lateState || p.actionsReads != p.changeOnRead {
+				t.Fatal("fixture did not change status during the fourth and final Actions read")
 			}
 			p.status = "success"
 			check("resolved")
@@ -1075,5 +1078,27 @@ func TestWatchedBranchKeepsIssueWhenHeadMovesDuringFinalProviderConfirmation(t *
 				t.Fatal("fixture did not move the branch during confirmation")
 			}
 		})
+	}
+}
+
+func TestWatchedBranchDropsRecoveredStatusAfterFinalActionsRead(t *testing.T) {
+	f := setup(t)
+	if _, err := f.store.DB().Exec(`INSERT INTO project_watched_branches VALUES(?, '["develop"]',1,'test','2026-01-01T00:00:00Z')`, f.home); err != nil {
+		t.Fatal(err)
+	}
+	p := &statusChangesDuringActionsFixture{branchFixture: branchFixture{
+		head: strings.Repeat("a", 40), statusOnly: true,
+	}, status: "failure", changeOnRead: 3, lateStatus: "success"}
+	m := instancehealth.New(f.store, instancehealth.Config{BranchCI: func(context.Context, string) instancehealth.BranchCIReader { return p }})
+	if err := m.Check(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if p.actionsReads != p.changeOnRead || p.status != "success" {
+		t.Fatal("fixture did not recover during final Actions confirmation")
+	}
+	for _, issue := range issues(t, f.store) {
+		if issue.Kind == "branch_ci_failed" {
+			t.Fatalf("recovered external status opened a warning: %+v", issue)
+		}
 	}
 }
