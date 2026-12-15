@@ -63,7 +63,7 @@ func publicationScanLines(body string, commands bool) []string {
 	var fence byte
 	fenceLength := 0
 	pre, quote := 0, 0
-	hiddenComment := false
+	hiddenComment, ambiguousComment := false, false
 	updateDepth := func(text string) bool {
 		tags := publicationHTMLBlockTag.FindAllStringSubmatch(text, -1)
 		for _, tag := range tags {
@@ -123,7 +123,7 @@ func publicationScanLines(body string, commands bool) []string {
 		}
 		htmlBlock, sawComment, badMarker := pre > 0 || quote > 0, hiddenComment, false
 		var spans []string
-		ambiguous := false
+		ambiguous := ambiguousComment
 		for rest := line; rest != ""; {
 			if hiddenComment {
 				end := strings.Index(rest, "-->")
@@ -132,12 +132,14 @@ func publicationScanLines(body string, commands bool) []string {
 					comment = rest[:end]
 				}
 				if commands && strings.Contains(comment, "<!--") {
-					return lines
+					// Drop this ambiguous line without discarding later visible
+					// commands. Continue tracking the original comment scope.
+					ambiguous, ambiguousComment = true, true
 				}
 				if end < 0 {
 					break
 				}
-				hiddenComment = false
+				hiddenComment, ambiguousComment = false, false
 				rest = rest[end+3:]
 				continue
 			}

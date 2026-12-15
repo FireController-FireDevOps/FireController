@@ -45,6 +45,12 @@ func (r *jobLogTransportReader) ReadActionsJobLog(_ context.Context, repo string
 		case 24:
 			answer.Page[0].Text = "next output"
 		}
+		if len(answer.Page) > 0 {
+			answer.ScannedBytes = int64(len(answer.Page[0].Text)) + 1 // LF
+			if offset == 10 {
+				answer.ScannedBytes++ // The first line's CRLF ends at the next cursor.
+			}
+		}
 	} else {
 		answer.Tail = []reviewprovider.ActionsJobLogLine{{Offset: 24, Text: "ordinary last line"}}
 		if scanFrom == 0 {
@@ -57,7 +63,7 @@ func (r *jobLogTransportReader) ReadActionsJobLog(_ context.Context, repo string
 func TestActionsJobLogCLIAndMCPPagedReadAndAnonymousDenial(t *testing.T) {
 	f, _, base := diagnosticSetup(t)
 	reader := &jobLogTransportReader{actionsDiagnosticTestReader: base}
-	session, path := actionsTransportHarness(t, f, reader)
+	session, path, _ := actionsTransportHarness(t, f, reader)
 	result, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: "actions_job_log_read", Arguments: map[string]any{"job_id": 51, "offset": 4}})
 	if err != nil || result.IsError {
 		t.Fatal(result, err)
@@ -83,7 +89,7 @@ func TestActionsJobLogCLIAndMCPPagedReadAndAnonymousDenial(t *testing.T) {
 func TestActionsJobLogCLIMCPContinueOrdinaryPage(t *testing.T) {
 	f, _, base := diagnosticSetup(t)
 	reader := &jobLogTransportReader{actionsDiagnosticTestReader: base}
-	session, path := actionsTransportHarness(t, f, reader)
+	session, path, _ := actionsTransportHarness(t, f, reader)
 	mcpPage := func(offset int64) client.ActionsJobLog {
 		t.Helper()
 		result, err := session.CallTool(t.Context(), &mcp.CallToolParams{
@@ -117,19 +123,19 @@ func TestActionsJobLogCLIMCPContinueOrdinaryPage(t *testing.T) {
 	}
 	for _, read := range []func(int64) client.ActionsJobLog{mcpPage, cliPage} {
 		empty := read(5)
-		if empty.Page == nil || empty.Page.Text != "" || !empty.Truncated || empty.NextOffset == nil || *empty.NextOffset != 24 {
+		if empty.Page == nil || empty.Page.Text != "" || empty.ScannedBytes != 0 || !empty.Truncated || empty.NextOffset == nil || *empty.NextOffset != 24 {
 			t.Fatalf("empty page lost its continuation: %+v", empty)
 		}
 		afterEmpty := read(*empty.NextOffset)
-		if afterEmpty.Page == nil || afterEmpty.Page.Offset != 24 || afterEmpty.Page.Text != "next output" {
+		if afterEmpty.Page == nil || afterEmpty.Page.Offset != 24 || afterEmpty.Page.Text != "next output" || afterEmpty.ScannedBytes != 12 {
 			t.Fatalf("empty page continuation skipped next line: %+v", afterEmpty)
 		}
 		first := read(10)
-		if first.Page == nil || first.Page.Offset != 10 || first.NextOffset == nil || *first.NextOffset != 24 {
+		if first.Page == nil || first.Page.Offset != 10 || first.ScannedBytes != 14 || first.NextOffset == nil || *first.NextOffset != 24 {
 			t.Fatal("first page did not retain its continuation")
 		}
 		next := read(*first.NextOffset)
-		if next.Page == nil || next.Page.Offset != 24 || next.NextOffset != nil {
+		if next.Page == nil || next.Page.Offset != 24 || next.ScannedBytes != 12 || next.NextOffset != nil {
 			t.Fatal("continued page did not start at the first omitted line")
 		}
 		raw, err := json.Marshal(next.Page)

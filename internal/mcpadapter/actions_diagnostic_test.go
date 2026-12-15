@@ -63,6 +63,12 @@ func TestActionsMCPDecodesExactJSONIntegers(t *testing.T) {
 	if err != nil || job.actionsJobLog.JobID != 9223372036854775807 || job.actionsJobLog.Offset == nil || *job.actionsJobLog.Offset != 0 || job.actionsJobLog.ScanFrom != nil {
 		t.Fatal(job.actionsJobLog, err)
 	}
+	for _, zero := range []string{"0e8193", "-0.000E-99999999999999999"} {
+		job, err := actionsJobLogArguments(json.RawMessage(`{"job_id":1,"offset":` + zero + "}"))
+		if err != nil || job.actionsJobLog.Offset == nil || *job.actionsJobLog.Offset != 0 {
+			t.Fatal(zero, job.actionsJobLog, err)
+		}
+	}
 	for _, raw := range []string{
 		`{"job_id":9223372036854775808.0}`,
 		`{"job_id":1.00000000000000000000000001}`,

@@ -315,8 +315,10 @@ func TestWatchedBranchRedConfirmationRetainsEarlierFailureWhenNewStatusIsPending
 	check(`["A","B"]`)
 	p.head = strings.Repeat("b", 40)
 	p.statuses = []reviewprovider.CICommitStatus{b}
-	p.confirmationStatuses = []reviewprovider.CICommitStatus{b, {ID: 3, Context: "A", State: "pending"}}
-	check(`["A","B"]`)
+	for _, lateState := range []string{"pending", "failure"} {
+		p.confirmationStatuses = []reviewprovider.CICommitStatus{b, {ID: 3, Context: "A", State: lateState}}
+		check(`["A","B"]`)
+	}
 	p.confirmationStatuses = nil
 	check(`["B"]`)
 }

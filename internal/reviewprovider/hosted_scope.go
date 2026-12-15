@@ -318,3 +318,16 @@ func ResolveHostedComparison(publication HostedPublication, headSHA, parentSHA, 
 	}
 	return scanner.base, scanner.base != ""
 }
+
+// HostedContributorComparisonCompatible checks optional declarations against an
+// independently proved comparison. A markerless contributor never supplies proof.
+func HostedContributorComparisonCompatible(body, head, base string) bool {
+	if !validBody(body) || !validSHA(head) || !validSHA(base) {
+		return false
+	}
+	if !strings.Contains(strings.ToLower(body), "reviewing files") {
+		return true
+	}
+	scanner := hostedComparisonScanner{head: head, parent: base, merge: base, base: base}
+	return scanner.body(body)
+}

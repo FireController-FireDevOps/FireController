@@ -147,6 +147,10 @@ func RetainHosted(ctx context.Context, captures *HostedCaptureStore, engine *rev
 		}
 		for _, eligible := range publication.EligibleReviews {
 			if contributors[eligible.ID] && !seenReviewIDs[eligible.ID] {
+				if !reviewprovider.HostedContributorComparisonCompatible(eligible.Body, anchor.CandidateSHA, base) {
+					result.Reason = "comparison_unproven"
+					return result, nil
+				}
 				metadata.ReviewIDs = append(metadata.ReviewIDs, eligible.ID)
 				seenReviewIDs[eligible.ID] = true
 				if eligible.SubmittedAt.After(finishedAt) {

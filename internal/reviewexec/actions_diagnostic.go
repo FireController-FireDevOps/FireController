@@ -252,6 +252,15 @@ func (e *Engine) stopActionsDiagnostics() {
 	}
 }
 func (e *Engine) finishActionsDiagnostic(request *actionsDiagnosticRequest, answer actionsDiagnosticAnswer) {
+	e.finishActionsDiagnosticWithWake(request, answer, func() {
+		select {
+		case e.sourceWake <- struct{}{}:
+		default:
+		}
+	})
+}
+
+func (e *Engine) finishActionsDiagnosticWithWake(request *actionsDiagnosticRequest, answer actionsDiagnosticAnswer, wake func()) {
 	e.actionsDiagnosticMu.Lock()
 	releasedProject := false
 	if e.actionsDiagnosticCurrent == request {
@@ -263,10 +272,7 @@ func (e *Engine) finishActionsDiagnostic(request *actionsDiagnosticRequest, answ
 	if releasedProject {
 		// Reconsider durable work that a worker may have skipped while this
 		// project was reserved. Signal only after clearing the reservation.
-		select {
-		case e.sourceWake <- struct{}{}:
-		default:
-		}
+		wake()
 	}
 	select {
 	case request.result <- answer:
