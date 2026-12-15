@@ -724,6 +724,51 @@ export function saveReviewQueuePage(api: object, entry: string, state: ReviewQue
   reviewQueueHistory.set(api, entries);
 }
 
+export function scheduleReviewQueueScroll(queue: HTMLElement | null, offset: number, finish: (apply: boolean) => void) {
+  let frame: number | undefined;
+  let observer: MutationObserver | undefined;
+  function cleanup() {
+    if (frame !== undefined) window.cancelAnimationFrame(frame);
+    observer?.disconnect();
+    window.removeEventListener('wheel', cancel);
+    window.removeEventListener('touchmove', cancel);
+    window.removeEventListener('pointerdown', cancel);
+    window.removeEventListener('keydown', keydown);
+  }
+  function cancel() {
+    cleanup();
+    finish(false);
+  }
+  function keydown(event: KeyboardEvent) {
+    if (['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' '].includes(event.key)) cancel();
+  }
+  function schedule() {
+    if (frame !== undefined) return;
+    frame = window.requestAnimationFrame(() => {
+      frame = undefined;
+      const root = document.scrollingElement;
+      const max = root ? root.scrollHeight - root.clientHeight : 0;
+      // Keep the saved offset (and capture guard) if loading rounds would
+      // clamp it. Once the target fits, or every lane finishes, apply once.
+      if (offset > max && queue?.querySelector('[data-review-rounds-pending]')) {
+        if (!observer) {
+          observer = new MutationObserver(schedule);
+          observer.observe(queue, {subtree: true, childList: true, attributes: true, attributeFilter: ['data-review-rounds-pending']});
+        }
+        return;
+      }
+      cleanup();
+      finish(true);
+    });
+  }
+  window.addEventListener('wheel', cancel, {passive: true});
+  window.addEventListener('touchmove', cancel, {passive: true});
+  window.addEventListener('pointerdown', cancel, {passive: true});
+  window.addEventListener('keydown', keydown);
+  schedule();
+  return cleanup;
+}
+
 function ReviewQueueView() {
   const location = useLocation();
   const finished = new URLSearchParams(location.search).get('view') === 'finished';
@@ -742,6 +787,7 @@ function ReviewQueuePage({ entry, finished }: {entry: string; finished: boolean}
   const [seekHead, setSeekHead] = useState(false);
   const cursor = paging.trail[paging.index];
   const restoreScroll = useRef(restoreReviewQueueScroll(session.api, entry, navType));
+  const queueList = useRef<HTMLUListElement>(null);
   const view = finished ? 'finished' : 'active';
   const query = useQuery({ queryKey: [...key, 'reviews', paging.index === 0 ? 'current' : paging.pinned, 'queue', view, cursor], queryFn: ({ signal }) => session.api.reviewQueue({ view, limit: pageSize, ...(cursor ? { cursor } : {}) }, signalFor(session, signal)), staleTime: Infinity });
   const page = query.data;
@@ -791,12 +837,11 @@ function ReviewQueuePage({ entry, finished }: {entry: string; finished: boolean}
     // Apply paging resets and POP restoration only once the matching page
     // has rendered, never to the old page during an in-flight read.
     if (!page || !scroll || scroll.cursor !== cursor) return;
-    const frame = window.requestAnimationFrame(() => {
+    return scheduleReviewQueueScroll(queueList.current, scroll.offset, apply => {
       if (restoreScroll.current !== scroll) return;
+      if (apply) window.scrollTo(0, scroll.offset);
       restoreScroll.current = undefined;
-      window.scrollTo(0, scroll.offset);
     });
-    return () => window.cancelAnimationFrame(frame);
   }, [page, cursor]);
   useEffect(() => {
     if (!seekHead) return;
@@ -831,7 +876,7 @@ function ReviewQueuePage({ entry, finished }: {entry: string; finished: boolean}
   }
   return <><div className="page-heading"><p className="eyebrow">Review workspace</p><h2>{finished ? 'Finished pull requests' : label}</h2><p>{finished ? 'Retained closed and merged pull requests.' : 'Stored queue, review rounds and finding evidence.'}</p>
     <div className="review-queue-controls"><Link to={finished ? `${home}/reviews` : `${home}/reviews?view=finished`}>{finished ? 'Active review queue' : 'Finished PR history'}</Link>
-    {!finished && head !== undefined && <button type="button" disabled={seekHead || query.isFetching} onClick={jumpToHead}>Jump to active head</button>}</div></div><ReviewNotice /><ReadState error={query.error} loading={query.isPending} empty={false}>{page && (page.configured ? <><ReviewProvenance value={page} /><section className="panel"><ul className="review-queue">{page.items.map(pull => {
+    {!finished && head !== undefined && <button type="button" disabled={seekHead || query.isFetching} onClick={jumpToHead}>Jump to active head</button>}</div></div><ReviewNotice /><ReadState error={query.error} loading={query.isPending} empty={false}>{page && (page.configured ? <><ReviewProvenance value={page} /><section className="panel"><ul className="review-queue" ref={queueList}>{page.items.map(pull => {
     const group = groupsByPull.get(pull.number);
     return <li id={`review-queue-pr-${pull.number}`} tabIndex={-1} key={pull.number} className={pull.state === 'merged' || pull.state === 'closed' ? 'review-merged-row' : undefined}><div className="review-pull-heading"><span className="review-number">#{pull.number}</span><h3><Link to={reviewLink(home, 'pulls', pull.number, page.snapshot_id)}>{pull.title}</Link></h3>{group && <span className="review-group-label">{group}</span>}</div><PullFacts pull={pull} /><p className="review-head">Observed head: <code>{pull.head_sha || 'Unknown'}</code></p><ReviewRunsView number={pull.number} snapshot={page.snapshot_id} head={pull.head_sha} attempts={pull.latest_attempts} expected={pull.run_count} /><Link className="detail-link" to={reviewLink(home, 'pulls', pull.number, page.snapshot_id)}>Read PR #{pull.number} history →</Link></li>;
   })}</ul>{page.items.length === 0 && <p className="empty">No pull requests in this stored queue.</p>}<Pager paging={navigation} page={page} label="review queue" busy={query.isFetching} /></section></> : <section className="panel empty"><h3>Review workspace unconfigured</h3><p>No review observation has been recorded for this project.</p></section>)}</ReadState></>;
@@ -961,7 +1006,7 @@ function ReviewRunsView({ number, snapshot, head, attempts, expected, detail = f
   const runs = [...(query.data?.items ?? [])].reverse();
   const lane = (channel: string, title: string) => <ReviewLane key={channel} channel={channel} title={title} runs={runs} attempts={attempts} snapshot={snapshot} head={head} loading={expected > 0 && query.isPending} failed={!!query.error} partial={Boolean(query.data && (query.data.has_more || runs.length !== expected || detail && paging.number > 1))} />;
   const otherChannels = [['manual', 'Manual reviews'], ['subagent', 'Subagent reviews']].filter(([channel]) => runs.some(run => run.channel === channel) || attempts.some(attempt => attempt.channel === channel));
-  return <section className={detail ? 'panel review-history' : 'review-history'} aria-label={`PR #${number} review rounds`}>{detail && <div className="section-heading"><h3>Review rounds</h3><span className="small-label">Retained rounds · oldest to newest per channel on this page</span></div>}{query.error && <ReadState error={query.error} loading={false} empty={false}>{null}</ReadState>}<div className="review-lanes">{lane('hosted', 'Hosted CodeRabbit')}{lane('cli', 'CLI CodeRabbit')}</div>{otherChannels.length > 0 && <section className="review-other-history"><h4>Other retained reviews</h4><div className="review-lanes">{otherChannels.map(([channel, title]) => lane(channel, title))}</div></section>}{detail && <Pager paging={paging} page={query.data} label="review rounds" busy={query.isFetching} />}{!detail && query.data && (query.data.has_more || runs.length !== expected) && <p className="notice">This retained round list is incomplete. The visible rounds do not represent the full history.</p>}</section>;
+  return <section className={detail ? 'panel review-history' : 'review-history'} data-review-rounds-pending={!detail && expected > 0 && query.isPending ? 'true' : undefined} aria-label={`PR #${number} review rounds`}>{detail && <div className="section-heading"><h3>Review rounds</h3><span className="small-label">Retained rounds · oldest to newest per channel on this page</span></div>}{query.error && <ReadState error={query.error} loading={false} empty={false}>{null}</ReadState>}<div className="review-lanes">{lane('hosted', 'Hosted CodeRabbit')}{lane('cli', 'CLI CodeRabbit')}</div>{otherChannels.length > 0 && <section className="review-other-history"><h4>Other retained reviews</h4><div className="review-lanes">{otherChannels.map(([channel, title]) => lane(channel, title))}</div></section>}{detail && <Pager paging={paging} page={query.data} label="review rounds" busy={query.isFetching} />}{!detail && query.data && (query.data.has_more || runs.length !== expected) && <p className="notice">This retained round list is incomplete. The visible rounds do not represent the full history.</p>}</section>;
 }
 function FindingView({ finding }: { finding: ReviewFinding }) {
   const { session } = useWorkspace();
