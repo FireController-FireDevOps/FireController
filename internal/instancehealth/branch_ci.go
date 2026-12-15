@@ -196,6 +196,28 @@ func sameBranchStatus(a, b reviewprovider.CICommitStatus) bool {
 	return a.ID == b.ID && a.State == b.State && a.UpdatedAt.Equal(b.UpdatedAt)
 }
 
+type branchStatusOnlyReader interface {
+	CIStatuses(context.Context, string, string) (reviewprovider.CIResultInventory, error)
+}
+
+// Only an independently complete status inventory can replace missing check
+// evidence, and it may only contribute red status facts.
+func branchCIWithStatusFallback(ctx context.Context, reader BranchCIReader, repository, head string) (reviewprovider.CIResultInventory, bool, error) {
+	inv, err := reader.CIResults(ctx, repository, head)
+	if err == nil || ctx.Err() != nil {
+		return inv, false, err
+	}
+	var source *reviewprovider.Error
+	statusReader, ok := reader.(branchStatusOnlyReader)
+	if !ok || !errors.As(err, &source) || (source.Code != "provider_unavailable" &&
+		source.Code != "provider_inventory_incomplete" && source.Code != "provider_observation_changed") {
+		return inv, false, err
+	}
+	inv, err = statusReader.CIStatuses(ctx, repository, head)
+	inv.Checks = nil
+	return inv, true, err
+}
+
 // Red may publish only failures that were observed and are still current.
 // Ignore newly discovered contexts until the next poll, and never discard
 // an independently confirmed Actions failure on a status-source error.
@@ -208,14 +230,16 @@ func confirmRedBranchStatuses(ctx context.Context, reader BranchCIReader, reposi
 	if !hasFailure && !requireComplete {
 		return inv, false, nil
 	}
-	current, err := reader.CIResults(ctx, repository, head)
+	current, statusOnly, err := branchCIWithStatusFallback(ctx, reader, repository, head)
 	var fresh map[string]reviewprovider.CICommitStatus
 	var checks []reviewprovider.CICheckRun
 	if err == nil && current.HeadSHA == head && strings.EqualFold(current.Repository, repository) {
 		fresh = latestBranchStatuses(current.Statuses)
-		checks = current.Checks
-		if checks == nil {
-			checks = []reviewprovider.CICheckRun{} // a successful empty check inventory
+		if !statusOnly {
+			checks = current.Checks
+			if checks == nil {
+				checks = []reviewprovider.CICheckRun{} // a successful empty check inventory
+			}
 		}
 	}
 	changed := fresh == nil
@@ -260,6 +284,7 @@ func discardSupersededRedChecks(inv reviewprovider.CIResultInventory, workflows 
 		}
 	}
 	invalidWorkflows := map[branchAttemptKey]bool{}
+	unprovenIdentity := map[branchAttemptKey]bool{}
 	key := func(suite int64, run reviewprovider.ActionsHeadRun) branchAttemptKey {
 		if run.WorkflowID > 0 {
 			return branchAttemptKey{workflow: run.WorkflowID}
@@ -284,7 +309,11 @@ func discardSupersededRedChecks(inv reviewprovider.CIResultInventory, workflows 
 			continue
 		}
 		if !seen || !sameIndexedBranchResult(before, check) {
-			invalidWorkflows[key(check.SuiteID, run)] = true
+			which := key(check.SuiteID, run)
+			invalidWorkflows[which] = true
+			if !seen || before.Name != check.Name || before.Status == "completed" || check.Status != "completed" {
+				unprovenIdentity[which] = true
+			}
 		}
 	}
 	// Only a successful inventory can prove that an indexed failure
@@ -299,21 +328,47 @@ func discardSupersededRedChecks(inv reviewprovider.CIResultInventory, workflows 
 			}
 			if !finalIDs[indexedCheck{check.SuiteID, check.ID}] {
 				invalidWorkflows[which] = true
+				unprovenIdentity[which] = true
 			}
 		}
 	}
 	if len(invalidWorkflows) == 0 {
 		return inv, false
 	}
+	confirmedRed := map[indexedCheck]bool{}
+	for _, check := range final {
+		identity := indexedCheck{check.SuiteID, check.ID}
+		before, found := original[identity]
+		run, bound := workflows[check.SuiteID]
+		if found && bound && before.Name == check.Name && run.RunAttempt == 1 &&
+			!unprovenIdentity[key(check.SuiteID, run)] &&
+			selected[key(check.SuiteID, run)].CheckSuiteID == run.CheckSuiteID &&
+			check.Status == "completed" && branchFailure(check.Conclusion) &&
+			sameIndexedBranchResult(before, check) {
+			confirmedRed[identity] = true
+		}
+	}
+	retainedRed := map[int64]bool{}
+	inv.Checks = slices.DeleteFunc(inv.Checks, func(check reviewprovider.CICheckRun) bool {
+		run, bound := workflows[check.SuiteID]
+		if !bound {
+			return true
+		}
+		if !invalidWorkflows[key(check.SuiteID, run)] {
+			return false
+		}
+		if confirmedRed[indexedCheck{check.SuiteID, check.ID}] &&
+			check.Status == "completed" && branchFailure(check.Conclusion) {
+			retainedRed[check.SuiteID] = true
+			return false
+		}
+		return true
+	})
 	for suite, run := range workflows {
-		if invalidWorkflows[key(suite, run)] {
+		if invalidWorkflows[key(suite, run)] && !retainedRed[suite] {
 			delete(workflows, suite)
 		}
 	}
-	inv.Checks = slices.DeleteFunc(inv.Checks, func(check reviewprovider.CICheckRun) bool {
-		_, retained := workflows[check.SuiteID]
-		return !retained
-	})
 	return inv, true
 }
 
@@ -964,17 +1019,23 @@ func (m *Monitor) branchCI(ctx context.Context) (finding, error) {
 			f.keep[branchHealthSubject(subject)] = true
 			continue
 		}
-		inv, err := reader.CIResults(ctx, w.Repository, head)
+		inv, statusOnly, err := branchCIWithStatusFallback(ctx, reader, w.Repository, head)
 		if err != nil || inv.HeadSHA != head || !strings.EqualFold(inv.Repository, w.Repository) {
 			f.keep[branchHealthSubject(subject)] = true
 			continue
 		}
 		// Qualify both red and green results using only this branch’s push runs.
-		runs, err := reader.ActionsRunsForHead(ctx, w.Repository, w.RepositoryID, head)
 		var workflows, observedWorkflows map[int64]reviewprovider.ActionsHeadRun
 		var initiallyIndexed []reviewprovider.CICheckRun
 		var v branchVerdict
-		if err != nil {
+		var runs reviewprovider.ActionsHeadInventory
+		if !statusOnly {
+			runs, err = reader.ActionsRunsForHead(ctx, w.Repository, w.RepositoryID, head)
+		}
+		if statusOnly {
+			v = verdictOf(inv, nil)
+			v.pending = true
+		} else if err != nil {
 			if ctx.Err() != nil {
 				f.keep[branchHealthSubject(subject)] = true
 				continue
