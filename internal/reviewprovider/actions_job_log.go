@@ -354,7 +354,7 @@ func jobLogRange(ctx context.Context, location *url.URL, spec string) (*http.Res
 					response.Body.Close()
 					return nil, 0, 0, 0, invalidResponse(false, response.StatusCode)
 				}
-				response.Body = &jobLogRangeBody{body: response.Body, remaining: end - start}
+				response.Body = &jobLogRangeBody{body: response.Body, remaining: end - start, framed: jobLogHasFramedEOF(response)}
 			}
 			return response, start, end, total, nil
 		}
@@ -412,24 +412,42 @@ func validUnsatisfiedJobLogRange(spec string, total int64) bool {
 	return err == nil && start >= total
 }
 
-// jobLogRangeBody limits scanning to the advertised interval and refuses a
-// clean but premature EOF, even if the provider supplied no Content-Length.
+// jobLogRangeBody exposes only the advertised bytes and reports a clean
+// end only after the HTTP body proves framed EOF at that exact boundary.
 type jobLogRangeBody struct {
 	body      io.ReadCloser
 	remaining int64
+	framed    bool
+	terminal  error
 }
 
 func (r *jobLogRangeBody) Read(p []byte) (int, error) {
+	if len(p) == 0 {
+		return 0, nil
+	}
+	if r.terminal != nil {
+		return 0, r.terminal
+	}
 	if r.remaining == 0 {
-		return 0, io.EOF
+		// A one-byte lookahead asks the underlying body to finish framing,
+		// but never releases bytes outside the advertised range to callers.
+		var extra [1]byte
+		n, err := r.body.Read(extra[:])
+		if n != 0 || err == nil || err == io.EOF && !r.framed {
+			err = io.ErrUnexpectedEOF
+		}
+		r.terminal = err
+		return 0, err
 	}
 	n, err := r.body.Read(p[:min(int64(len(p)), r.remaining)])
 	r.remaining -= int64(n)
-	if err == io.EOF && r.remaining > 0 {
+	if err == io.EOF && (r.remaining != 0 || !r.framed) {
 		err = io.ErrUnexpectedEOF
 	}
+	r.terminal = err
 	return n, err
 }
+
 func (r *jobLogRangeBody) Close() error { return r.body.Close() }
 
 // contentRange parses "bytes a-b/total" and "bytes */total".
@@ -512,16 +530,22 @@ func probeJobLogSize(ctx context.Context, location *url.URL) (int64, string) {
 		return -1, ""
 	}
 	defer response.Body.Close()
-	if response.StatusCode == http.StatusPartialContent {
-		var probeByte [1]byte
-		if _, err := io.ReadFull(response.Body, probeByte[:]); err == nil {
-			return size, jobLogStrongETag(response)
-		}
+	if response.StatusCode == http.StatusPartialContent && readJobLogProbeByte(response.Body) {
+		return size, jobLogStrongETag(response)
 	}
 	if response.StatusCode == http.StatusRequestedRangeNotSatisfiable && size == 0 {
 		return 0, jobLogStrongETag(response)
 	}
 	return -1, ""
+}
+
+func readJobLogProbeByte(body io.Reader) bool {
+	var probeByte [1]byte
+	if _, err := io.ReadFull(body, probeByte[:]); err != nil {
+		return false
+	}
+	n, err := body.Read(probeByte[:])
+	return n == 0 && err == io.EOF
 }
 
 func readJobLogPage(ctx context.Context, location *url.URL, offset int64) (ActionsJobLog, error) {
@@ -560,7 +584,9 @@ func readJobLogPage(ctx context.Context, location *url.URL, offset int64) (Actio
 	}
 	if out.NextOffset < 0 && (err != nil || end < total || out.Truncated || unframed) {
 		if end <= offset {
-			if ranged && err == nil && rangeEnd < total && rangeEnd > offset && rangeEnd-1 == limit {
+			rangeBody, _ := response.Body.(*jobLogRangeBody)
+			if ranged && err == nil && rangeBody != nil && rangeBody.terminal == io.EOF &&
+				rangeEnd < total && rangeEnd > offset && rangeEnd-1 == limit {
 				// The complete, validated range was inside one oversized
 				// line. Skip that fragment and let the next bounded page
 				// continue looking for the newline without counting it.
@@ -791,9 +817,14 @@ func readJobLogExcerptFromWithLimit(ctx context.Context, location *url.URL, from
 		return ActionsJobLog{}, err
 	}
 	defer response.Body.Close()
+	return readJobLogExcerptResponse(ctx, response, start, rangeEnd, total, from, streamLimit)
+}
+
+func readJobLogExcerptResponse(ctx context.Context, response *http.Response, start, rangeEnd, total, from, streamLimit int64) (ActionsJobLog, error) {
 	if response.StatusCode == http.StatusRequestedRangeNotSatisfiable {
 		return ActionsJobLog{TotalBytes: total, NextOffset: -1, ResumeOffset: -1, confirmedEmpty: total == 0}, nil
 	}
+	readStart := max(from-1, 0)
 	unframed := response.StatusCode == http.StatusOK && !jobLogHasFramedEOF(response)
 	var body io.Reader = response.Body
 	scanLimit := streamLimit
@@ -803,6 +834,9 @@ func readJobLogExcerptFromWithLimit(ctx context.Context, location *url.URL, from
 		// bytes and the byte reserved to detect an incomplete capped line.
 		if from > scanLimit || from == scanLimit && (unframed || total > scanLimit) {
 			return ActionsJobLog{}, providerError("provider_response_too_large", "A log resume offset exceeded the bounded unranged excerpt read.", response.StatusCode, 0, false)
+		}
+		if total >= 0 && from > total {
+			return ActionsJobLog{TotalBytes: total, NextOffset: -1, ResumeOffset: -1, confirmedEmpty: total == 0}, nil
 		}
 		body = io.LimitReader(body, scanLimit+1)
 		if skipped, err := io.CopyN(io.Discard, body, readStart); err != nil {

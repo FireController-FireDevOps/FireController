@@ -285,6 +285,10 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) (exitCode
 		DataDir: *dataDir, BranchCI: branchCIReaders(execution, drivers), OffsiteFiles: backupHealthFiles,
 		LocalBackup: backup.ReadHealthRecord, Pusher: pusher,
 		Report: func(err error) {
+			watchReadFailed := errors.Is(err, instancehealth.ErrBranchPushWatchRead)
+			if watchReadFailed {
+				diagnostic(stderr, "health_branch_push_watch_read_failed", "The instance health monitor could not read watched-branch notification eligibility.")
+			}
 			if errors.Is(err, instancehealth.ErrBranchContactDelivery) {
 				diagnostic(stderr, "health_branch_contact_failed", "The instance health monitor committed its branch check but could not deliver a branch contact notice.")
 				if !errors.Is(err, instancehealth.ErrScheduledInbox) {
@@ -303,7 +307,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) (exitCode
 				diagnostic(stderr, "health_push_failed", "The instance health monitor could not deliver a scheduled notification.")
 				return
 			}
-			if receiptFailed {
+			if receiptFailed || watchReadFailed {
 				return
 			}
 			diagnostic(stderr, "health_monitor_failed", "The instance health monitor could not complete a scheduled check.")

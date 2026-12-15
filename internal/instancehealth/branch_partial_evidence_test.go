@@ -20,6 +20,7 @@ func TestIndexedRedSurvivesKnownSiblingCompletion(t *testing.T) {
 		retain bool
 	}{
 		{"known sibling completed", []reviewprovider.CICheckRun{red, green}, true},
+		{"new differently named sibling", []reviewprovider.CICheckRun{red, green, {ID: 3, SuiteID: 10, Name: "new sibling", Status: "queued"}}, true},
 		{"failure missing", []reviewprovider.CICheckRun{green}, false},
 		{"new check identity", []reviewprovider.CICheckRun{red, green, {ID: 3, SuiteID: 10, Name: "red", Status: "queued"}}, false},
 	} {

@@ -1343,3 +1343,70 @@ func TestReadActionsJobLogConfiguredCapDistinguishesVerifiedEOF(t *testing.T) {
 		})
 	}
 }
+
+type jobLogFixtureReader func([]byte) (int, error)
+
+func (f jobLogFixtureReader) Read(p []byte) (int, error) { return f(p) }
+
+func TestJobLogRangeProbeRequiresFramedEOF(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		framed    bool
+		endAtByte error
+		afterByte error
+		extra     bool
+		want      bool
+		wantReads int
+	}{
+		{name: "framed separate EOF", framed: true, afterByte: io.EOF, want: true, wantReads: 2},
+		{name: "framed EOF with final byte", framed: true, endAtByte: io.EOF, want: true, wantReads: 1},
+		{name: "unframed EOF", afterByte: io.EOF, wantReads: 2},
+		{name: "framing deadline", framed: true, afterByte: context.DeadlineExceeded, wantReads: 2},
+		{name: "reader error with final byte", framed: true, endAtByte: io.ErrUnexpectedEOF, wantReads: 1},
+		{name: "out of range byte is not emitted", framed: true, afterByte: io.EOF, extra: true, wantReads: 2},
+		{name: "framing makes no progress", framed: true, wantReads: 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var reads int
+			body := &jobLogRangeBody{remaining: 1, framed: tc.framed, body: io.NopCloser(jobLogFixtureReader(func(p []byte) (int, error) {
+				reads++
+				if len(p) != 1 || reads > 2 {
+					t.Fatalf("unexpected read: call=%d size=%d", reads, len(p))
+				}
+				if reads == 1 {
+					p[0] = 'x'
+					return 1, tc.endAtByte
+				}
+				if tc.extra {
+					p[0] = 'y'
+					return 1, tc.afterByte
+				}
+				return 0, tc.afterByte
+			}))}
+			if got := readJobLogProbeByte(body); got != tc.want || reads != tc.wantReads {
+				t.Fatalf("completion=%t reads=%d, want %t and %d", got, reads, tc.want, tc.wantReads)
+			}
+			if tc.extra {
+				var p [1]byte
+				if n, err := body.Read(p[:]); n != 0 || err != io.ErrUnexpectedEOF || p[0] != 0 {
+					t.Fatalf("range exposed extra data: n=%d err=%v byte=%d", n, err, p[0])
+				}
+			}
+		})
+	}
+}
+
+func TestJobLogExcerptPastAdvertisedUnrangedEndDoesNotRead(t *testing.T) {
+	for _, total := range []int64{0, 3} {
+		for _, from := range []int64{total + 1, 100} {
+			resp := &http.Response{StatusCode: http.StatusOK, ContentLength: total, Body: io.NopCloser(jobLogFixtureReader(func([]byte) (int, error) {
+				t.Fatal("past-end resume attempted to read body")
+				return 0, io.EOF
+			}))}
+			out, err := readJobLogExcerptResponse(t.Context(), resp, 0, total, total, from, 100)
+			if err != nil || out.TotalBytes != total || out.NextOffset != -1 || out.ResumeOffset != -1 || out.ScannedBytes != 0 || out.confirmedEmpty != (total == 0) {
+				t.Fatalf("total=%d from=%d out=%+v err=%v", total, from, out, err)
+			}
+		}
+	}
+}

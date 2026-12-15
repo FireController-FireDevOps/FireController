@@ -10,8 +10,9 @@ import (
 )
 
 type ActionsHeadRun struct {
+	HeadBranch                                                        string `json:"-"`
 	ID, CheckSuiteID, WorkflowID, RunNumber, RunAttempt, RepositoryID int64
-	Repository, HeadSHA, HeadBranch, Event, Status, Conclusion        string
+	Repository, HeadSHA, Event, Status, Conclusion                    string
 	CreatedAt, UpdatedAt                                              time.Time
 }
 
@@ -94,7 +95,7 @@ func (g *GitHub) actionsHeadRuns(ctx context.Context, path, repository string, r
 			rows = append(rows, ActionsHeadRun{ID: raw.ID, CheckSuiteID: raw.CheckSuiteID, WorkflowID: raw.WorkflowID, RunNumber: raw.RunNumber, RunAttempt: raw.RunAttempt, RepositoryID: raw.Repository.ID, Repository: raw.Repository.FullName, HeadSHA: raw.HeadSHA, HeadBranch: branch, Event: raw.Event, Status: raw.Status, Conclusion: conclusion, CreatedAt: created, UpdatedAt: updated})
 		}
 		next, more, err := nextPageWithQuery(headers.Values("Link"), g.baseURL, path, page, fixed)
-		if err != nil || more && (next != page+1 || len(envelope.Runs) == 0) {
+		if err != nil || more && (next != page+1 || len(envelope.Runs) == 0 || int64(len(envelope.Runs)) >= envelope.Total) {
 			return nil, invalidResponse(false, http.StatusOK)
 		}
 		if countChanged || total >= 1000 {
