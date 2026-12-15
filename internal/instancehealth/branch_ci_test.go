@@ -1031,14 +1031,16 @@ func TestWatchedBranchRechecksStatusAfterFinalActionsRead(t *testing.T) {
 
 type partialCheckInventoryFixture struct {
 	branchFixture
-	statusOnlyConfirmation bool
+	statusOnlyConfirmation int
 	statusFallbacks        int
+	actionsReads           int
+	pendingOnFinalActions  bool
 	checkReads             int
 }
 
 func (f *partialCheckInventoryFixture) CIResults(ctx context.Context, repo, head string) (reviewprovider.CIResultInventory, error) {
 	f.checkReads++
-	if f.statusOnlyConfirmation && f.checkReads == 2 {
+	if f.checkReads == f.statusOnlyConfirmation {
 		return reviewprovider.CIResultInventory{}, &reviewprovider.Error{Code: "provider_unavailable"}
 	}
 	inv, err := f.branchFixture.CIResults(ctx, repo, head)
@@ -1053,6 +1055,16 @@ func (f *partialCheckInventoryFixture) CIStatuses(_ context.Context, repo, head 
 	}}, nil
 }
 
+func (f *partialCheckInventoryFixture) ActionsRunsForHead(ctx context.Context, repo string, id int64, head string) (reviewprovider.ActionsHeadInventory, error) {
+	f.actionsReads++
+	if f.pendingOnFinalActions && f.actionsReads == 4 {
+		return reviewprovider.ActionsHeadInventory{Repository: repo, RepositoryID: id, HeadSHA: head, Runs: []reviewprovider.ActionsHeadRun{
+			{CheckSuiteID: 40, WorkflowID: 400, RunAttempt: 1, Status: "queued", Event: "push", HeadBranch: "develop"},
+		}}, nil
+	}
+	return f.branchFixture.ActionsRunsForHead(ctx, repo, id, head)
+}
+
 func TestWatchedBranchRetainsPriorRedCheckUntilFinalInventoryComplete(t *testing.T) {
 	f := setup(t)
 	if _, err := f.store.DB().Exec(`INSERT INTO project_watched_branches VALUES(?, '["develop"]',1,'test','2026-01-01T00:00:00Z')`, f.home); err != nil {
@@ -1062,7 +1074,7 @@ func TestWatchedBranchRetainsPriorRedCheckUntilFinalInventoryComplete(t *testing
 	m := instancehealth.New(f.store, instancehealth.Config{BranchCI: func(context.Context, string) instancehealth.BranchCIReader { return p }})
 	check := func(want string) {
 		t.Helper()
-		p.checkReads = 0
+		p.checkReads, p.actionsReads = 0, 0
 		if err := m.Check(t.Context()); err != nil {
 			t.Fatal(err)
 		}
@@ -1075,12 +1087,22 @@ func TestWatchedBranchRetainsPriorRedCheckUntilFinalInventoryComplete(t *testing
 		}
 	}
 	check(`["external","real check"]`)
-	p.head, p.red, p.statusOnly, p.statusOnlyConfirmation = strings.Repeat("b", 40), false, true, true
+	p.head, p.red, p.statusOnly, p.statusOnlyConfirmation = strings.Repeat("b", 40), false, true, 2
 	check(`["external","real check"]`)
 	if p.statusFallbacks != 1 {
 		t.Fatalf("status fallback reads = %d, want 1", p.statusFallbacks)
 	}
-	p.statusOnlyConfirmation = false
+	p.statusOnlyConfirmation = 3
+	check(`["external","real check"]`)
+	if p.statusFallbacks != 2 {
+		t.Fatalf("late status fallback reads = %d, want 2 cumulative", p.statusFallbacks)
+	}
+	p.statusOnlyConfirmation, p.pendingOnFinalActions = 0, true
+	check(`["external","real check"]`)
+	if p.actionsReads != 4 {
+		t.Fatalf("Actions after late read = %d, want 4", p.actionsReads)
+	}
+	p.pendingOnFinalActions = false
 	check(`["external"]`)
 }
 
@@ -1153,7 +1175,7 @@ func TestWatchedBranchDropsRecoveredStatusAfterFinalActionsRead(t *testing.T) {
 	if err := m.Check(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	if p.actionsReads != p.changeOnRead || p.status != "success" {
+	if p.actionsReads != 4 || p.status != "success" {
 		t.Fatal("fixture did not recover during final Actions confirmation")
 	}
 	for _, issue := range issues(t, f.store) {
@@ -1194,7 +1216,7 @@ func TestWatchedBranchLateStatusInventoryCannotReportRecoveredJob(t *testing.T) 
 	if err := m.Check(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	if p.actionsReads != 3 || p.red {
+	if p.actionsReads != 4 || p.red {
 		t.Fatal("fixture did not recover during last Actions read")
 	}
 	var detail string

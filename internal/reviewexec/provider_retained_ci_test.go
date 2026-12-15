@@ -3,6 +3,7 @@ package reviewexec
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 
@@ -34,6 +35,7 @@ func TestProviderRetainedCIExactOriginHoldAndCurrentAssessment(t *testing.T) {
 	var current reviewprovider.CIObservation
 	reader := &sourceCITestReader{ci: func(_ context.Context, target reviewprovider.CITarget) (reviewprovider.CIObservation, error) {
 		current = providerRetainedCIObservation(target, false)
+		current.Actions.Runs[0].HeadBranch = "fixture-in-memory-branch"
 		return current, nil
 	}}
 	receipt := refreshEnqueue(t, f, "provider-current-ci", sourceCIRequest())
@@ -55,6 +57,9 @@ func TestProviderRetainedCIExactOriginHoldAndCurrentAssessment(t *testing.T) {
 	}
 	admissionSQL(t, f, `UPDATE review_source_refreshes SET ci_observation_json=? WHERE id=?`, encoded(legacy), receipt.ID)
 	before := sourceCITestState(t, f)
+	if strings.Contains(before, "HeadBranch") || strings.Contains(before, "fixture-in-memory-branch") {
+		t.Fatal("branch attribution changed legacy retained source refresh JSON")
+	}
 	for i := 0; i < 2; i++ {
 		if i == 1 {
 			var err error

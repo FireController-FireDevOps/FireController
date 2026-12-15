@@ -172,6 +172,7 @@ func TestObserveActionsRunAttemptJobBoundsAndMalformedRows(t *testing.T) {
 				switch mode {
 				case "801 total":
 					total = 801
+					w.Header().Set("Link", originLink(origin, page+1))
 				case "ninth page":
 					total = 9
 					w.Header().Set("Link", fmt.Sprintf("<%s%s?page=%d&per_page=100>; rel=next", origin, actionsJobsPath, page+1))
@@ -213,6 +214,9 @@ func TestObserveActionsRunAttemptJobBoundsAndMalformedRows(t *testing.T) {
 			got, err := testGitHub(server, "").ObserveActionsRunAttempt(t.Context(), "owner/repo", 20, 50, 2)
 			if err == nil || !reflect.DeepEqual(got, ActionsRunObservation{}) || calls.Load() > 9 {
 				t.Fatal("partial inventory credited or bound exceeded", got, err, calls.Load())
+			}
+			if mode == "801 total" && calls.Load() != 2 {
+				t.Fatal("oversize inventory did not stop after initial metadata and jobs", calls.Load())
 			}
 			if mode == "ninth page" && calls.Load() != 9 {
 				t.Fatal("did not exercise eight page refusal", calls.Load())
@@ -380,5 +384,25 @@ func TestObserveActionsRunAttemptPreservesReversedCancelledJobTimestamps(t *test
 				t.Fatal("invalid interval credited", got, err)
 			}
 		})
+	}
+}
+
+func TestDiagnosticNextLineLabelKeepsRawIdentity(t *testing.T) {
+	raw, err := json.Marshal(actionsJobFixture(1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var job githubActionsJob
+	if err := json.Unmarshal(raw, &job); err != nil {
+		t.Fatal(err)
+	}
+	run := githubActionsRun{ID: job.RunID, RunAttempt: 2, HeadSHA: job.HeadSHA}
+	job.Name = "build\u0085linux"
+	got, ok := normalizeActionsJob(job, "owner/repo", run, true)
+	if !ok || got.Name != "build linux" || got.IdentityName != job.Name {
+		t.Fatalf("normalization changed identity: %+v %t", got, ok)
+	}
+	if _, ok := NormalizeActionsDiagnosticJobLabel("build\u0086linux"); ok {
+		t.Fatal("unrelated control accepted")
 	}
 }
