@@ -51,3 +51,29 @@ func TestPublicationFenceDelimiterInfoString(t *testing.T) {
 		}
 	}
 }
+
+func TestPublicationMarkdownConsecutiveReferenceOwners(t *testing.T) {
+	const definitions = "[guide]: /guide\n[manual]: /manual 'literal TICK title'"
+	const tail = "\nDocumentation note\nAnother literal TICK"
+	run := func(source string) string {
+		return publicationMaskInlineCode(strings.ReplaceAll(source, "TICK", string(rune(96))))
+	}
+	if got := run(definitions + tail); !strings.Contains(got, "Documentation note") {
+		t.Fatalf("consecutive reference title masked following prose: %q", got)
+	}
+	if got := run("Introductory paragraph\n" + definitions + tail); strings.Contains(got, "Documentation note") {
+		t.Fatalf("definition-shaped paragraph text became a reference: %q", got)
+	}
+}
+
+func TestPublicationMarkdownFenceClosingSuffix(t *testing.T) {
+	for _, tc := range []struct {
+		suffix string
+		closes bool
+	}{{"", true}, {" \t", true}, {"\u00a0", false}, {"\v", false}} {
+		source := strings.ReplaceAll("~~~\n~~~"+tc.suffix+"\nTICKexample\nDocumentation note\nlastTICK\n~~~ \t\n", "TICK", string(rune(96)))
+		if got := publicationMaskInlineCode(source); strings.Contains(got, "Documentation note") == tc.closes {
+			t.Fatalf("closing suffix %q had incorrect fence ownership: %q", tc.suffix, got)
+		}
+	}
+}
