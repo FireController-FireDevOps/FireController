@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"maps"
 	"os"
 	"path/filepath"
 	"sync"
@@ -33,20 +34,43 @@ func (s *cursorStore) get(key string) string {
 	return s.cursors[key]
 }
 
-func (s *cursorStore) set(key, cursor string) {
+func (s *cursorStore) set(key, cursor string) { _ = s.replace(key, cursor) }
+
+// replace persists a complete state-file update before publishing it in memory.
+func (s *cursorStore) replace(key, value string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.cursors[key] == cursor {
-		return
+	if s.cursors[key] == value {
+		return nil
 	}
-	s.cursors[key] = cursor
-	data, err := json.Marshal(s.cursors)
+	next := maps.Clone(s.cursors)
+	next[key] = value
+	data, err := json.Marshal(next)
 	if err != nil {
-		return
+		return err
 	}
-	_ = os.MkdirAll(filepath.Dir(s.path), 0o700)
-	tmp := s.path + ".tmp"
-	if os.WriteFile(tmp, data, 0o600) == nil {
-		_ = os.Rename(tmp, s.path)
+	if err := os.MkdirAll(filepath.Dir(s.path), 0o700); err != nil {
+		return err
 	}
+	tmp, err := os.CreateTemp(filepath.Dir(s.path), ".fc-wake-cursors-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name())
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp.Name(), s.path); err != nil {
+		return err
+	}
+	s.cursors = next
+	return nil
 }

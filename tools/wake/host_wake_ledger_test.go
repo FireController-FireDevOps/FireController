@@ -1,0 +1,98 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"path/filepath"
+	"testing"
+
+	"github.com/FireController-FireDevOps/FireController/internal/client"
+)
+
+func TestHostWakeLedgerKeepsOnlyUnacknowledgedClaimsAcrossRestart(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "cursor.json")
+	stored := openCursorStore(path)
+	stored.set("host", "c1") // migrate scalar checkpoint
+	ledger, err := openHostWakeLedger(stored, "host")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ledger.snapshot().Cursor != "c1" {
+		t.Fatal("legacy cursor lost")
+	}
+	job := client.HostWakeAttentionItem{WorkerID: "one", Kind: "codex", Target: "chat-one", ClaimGeneration: 1, Sequence: 2, EventType: "job.ready", JobID: "job-one"}
+	message := client.HostWakeAttentionItem{WorkerID: "two", Kind: "codex", Target: "chat-two", ClaimGeneration: 1, Sequence: 3, EventType: "message.sent"}
+	delta, err := ledger.accept("c3", []client.HostWakeAttentionItem{job, message}, nil, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	burst := delta["one"]
+	job.Sequence = 4
+	if _, err := ledger.accept("c4", []client.HostWakeAttentionItem{job}, nil, ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := ledger.acknowledge(burst.Claim, burst.batch()); err != nil {
+		t.Fatal(err)
+	}
+	resumed, err := openHostWakeLedger(openCursorStore(path), "host")
+	if err != nil {
+		t.Fatal(err)
+	}
+	state := resumed.snapshot()
+	if state.Cursor != "c4" || state.Claims["two"].Messages != 1 || state.Claims["one"].Jobs["job-one"] != 4 {
+		t.Fatalf("checkpoint lost a newer event or a busy sibling: %+v", state)
+	}
+	if err := resumed.acknowledge(state.Claims["one"].Claim, state.Claims["one"].batch()); err != nil {
+		t.Fatal(err)
+	}
+	again, err := openHostWakeLedger(openCursorStore(path), "host")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if state := again.snapshot(); state.Cursor != "c4" || len(state.Claims) != 1 || state.Claims["two"].Messages != 1 {
+		t.Fatalf("handled job replayed: %+v", state)
+	}
+}
+
+func TestHostWakeLedgerFailedPageWriteDoesNotAdvance(t *testing.T) {
+	// A state path whose parent is a file makes persistence fail without
+	// altering either its saved cursor or the in-memory publication.
+	path := filepath.Join(t.TempDir(), "state")
+	good := openCursorStore(path)
+	if err := good.replace("host", "prior"); err != nil {
+		t.Fatal(err)
+	}
+	ledger, err := openHostWakeLedger(good, "host")
+	if err != nil {
+		t.Fatal(err)
+	}
+	good.path = filepath.Join(path, "not-a-directory")
+	item := client.HostWakeAttentionItem{WorkerID: "one", Kind: "codex", Target: "chat-one", ClaimGeneration: 1, Sequence: 1, EventType: "message.sent"}
+	if _, err := ledger.accept("new", []client.HostWakeAttentionItem{item}, nil, ""); err == nil {
+		t.Fatal("expected persistence failure")
+	}
+	if state := ledger.snapshot(); state.Cursor != "prior" || len(state.Claims) != 0 {
+		t.Fatalf("partial commit: %+v", state)
+	}
+	if got := openCursorStore(path).get("host"); got != "prior" {
+		t.Fatalf("reopened unexpected cursor %s", got)
+	}
+}
+
+func TestHostWakeBatchSeparatesReadyStaleAndUncertainFromMessage(t *testing.T) {
+	n := &notifier{hostReady: func(_ context.Context, ids []string) (bool, error) {
+		switch ids[0] {
+		case "ready":
+			return true, nil
+		case "stale":
+			return false, nil
+		default:
+			return false, errors.New("not available")
+		}
+	}}
+	handled, held := n.recheckHostBatch(t.Context(), wakeBatch{messages: 1, jobs: 3, hostSequence: 5, hostJobs: map[string]int64{"ready": 3, "stale": 4, "uncertain": 5}})
+	if handled.messages != 1 || handled.jobs != 1 || len(handled.hostJobs) != 2 || handled.hostJobs["stale"] != 4 ||
+		held.messages != 0 || held.jobs != 1 || held.hostJobs["uncertain"] != 5 {
+		t.Fatalf("message should proceed, only uncertain hint retained: handled %+v, held %+v", handled, held)
+	}
+}

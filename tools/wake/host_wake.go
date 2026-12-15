@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -29,6 +30,7 @@ type hostWakePending struct {
 	last       time.Time
 	cancel     context.CancelFunc
 	notifier   *notifier
+	signaled   int64
 }
 
 // hostWakeRelist is how often a manager login's project list is read again,
@@ -213,7 +215,13 @@ func hostWakeKey(identity profile.Context, host string) string {
 
 func followHostWake(ctx context.Context, config *Config, identity profile.Context, service hostWakeService) error {
 	cursorKey := hostWakeKey(identity, config.Host)
-	cursor := cursors.get(cursorKey)
+	ledger, err := openHostWakeLedger(cursors, cursorKey)
+	if err != nil {
+		return err
+	}
+	cursor := ledger.snapshot().Cursor
+	prefix := identity.InstanceID + "/" + identity.ProjectID + "/"
+	warnedLegacy := false
 	pending := map[string]hostWakePending{}
 	direct := map[string]bool{}
 	for _, worker := range config.Workers {
@@ -230,6 +238,9 @@ func followHostWake(ctx context.Context, config *Config, identity profile.Contex
 			return nil, nil // existing explicit profile has custody of this worker
 		}
 		p, exists := pending[key]
+		if exists && p.generation > claim.ClaimGeneration {
+			return nil, nil
+		}
 		if exists && p.generation != claim.ClaimGeneration {
 			p.cancel()
 			delete(pending, key)
@@ -237,7 +248,16 @@ func followHostWake(ctx context.Context, config *Config, identity profile.Contex
 		}
 		if !exists {
 			if len(pending) >= hostWakeLimit {
-				return nil, errors.New("host wake worker limit reached")
+				for key, old := range pending {
+					if !old.notifier.outstanding() {
+						old.cancel()
+						delete(pending, key)
+						break
+					}
+				}
+				if len(pending) >= hostWakeLimit {
+					return nil, nil
+				}
 			}
 			worker := &Worker{Name: claim.WorkerID, key: key}
 			n := newNotifier(config, worker, cursors)
@@ -246,6 +266,18 @@ func followHostWake(ctx context.Context, config *Config, identity profile.Contex
 			}
 			n.inboxLookup = func(ctx context.Context) (client.WakeInboxDigest, error) {
 				return service.WakeInboxDigest(ctx, claim.WorkerID)
+			}
+			n.hostReady = func(ctx context.Context, ids []string) (bool, error) {
+				reader, ok := service.(jobReadyStatusReader)
+				if !ok {
+					return false, errors.New("job readiness reader unavailable")
+				}
+				return recheckJobReady(ctx, reader, claim.WorkerID, ids)
+			}
+			n.hostDone = func(batch wakeBatch) {
+				if err := ledger.acknowledge(claim, batch); err != nil {
+					log.Printf("host wake checkpoint: acknowledgement not yet saved: %s", describe(err))
+				}
 			}
 			wakeCtx, cancel := context.WithCancel(ctx)
 			p = hostWakePending{generation: claim.ClaimGeneration, cancel: cancel, notifier: n}
@@ -259,7 +291,36 @@ func followHostWake(ctx context.Context, config *Config, identity profile.Contex
 	// bounded read also discovers old inboxes that have had no recent events
 	// or that already contained messages when their worker claimed this host.
 	nextBacklog := time.Now()
-	saved := cursor
+	deliverWork := func(work hostWakeWork) {
+		n, err := findNotifier(work.Claim)
+		if err != nil || n == nil {
+			return
+		}
+		key := prefix + work.Claim.WorkerID
+		p := pending[key]
+		if work.Sequence <= p.signaled {
+			return
+		}
+		n.observe(work.batch())
+		p.signaled = work.Sequence
+		pending[key] = p
+	}
+	resumeWork := func() {
+		snapshot := ledger.snapshot()
+		ids := make([]string, 0, len(snapshot.Claims))
+		for id := range snapshot.Claims {
+			ids = append(ids, id)
+		}
+		slices.Sort(ids)
+		for _, id := range ids {
+			work := snapshot.Claims[id]
+			p, exists := pending[prefix+id]
+			if !exists || p.signaled == 0 || p.generation != work.Claim.ClaimGeneration {
+				deliverWork(work)
+			}
+		}
+	}
+	resumeWork()
 	retry := time.Second
 	for ctx.Err() == nil {
 		var page client.HostWakeAttentionPage
@@ -289,7 +350,6 @@ func followHostWake(ctx context.Context, config *Config, identity profile.Contex
 			retry = min(retry*2, time.Minute)
 			continue
 		}
-		retry = time.Second
 		now := time.Now()
 		for k, p := range pending {
 			if now.Sub(p.last) > hostWakeIdle && !p.notifier.outstanding() {
@@ -298,20 +358,36 @@ func followHostWake(ctx context.Context, config *Config, identity profile.Contex
 			}
 		}
 		for _, item := range page.Items {
-			n, err := findNotifier(client.HostWakeClaim{WorkerID: item.WorkerID, Kind: item.Kind, Target: item.Target, ClaimGeneration: item.ClaimGeneration})
-			if err != nil {
-				return err
-			}
-			if n == nil {
-				continue
-			}
-			switch item.EventType {
-			case "message.sent":
-				n.signal(1, 0)
-			case "job.ready":
-				n.signal(0, 1)
+			if !warnedLegacy && item.EventType == "job.ready" && item.JobID == "" {
+				log.Printf("host wake feed: missing exact job identity; job-only wake not verified (upgrade the server)")
+				warnedLegacy = true
 			}
 		}
+		if len(page.Items) != 0 && page.NextCursor == "" {
+			return errors.New("host wake page has attention without a next cursor")
+		}
+		delta, err := ledger.accept(page.NextCursor, page.Items, direct, prefix)
+		if err != nil {
+			log.Printf("host wake checkpoint: page not saved; retaining previous cursor: %s", describe(err))
+			if !hostWakeWait(ctx, retry) {
+				break
+			}
+			retry = min(retry*2, time.Minute)
+			continue
+		}
+		retry = time.Second
+		if page.NextCursor != "" {
+			cursor = page.NextCursor
+		}
+		for _, work := range delta {
+			// Existing workers already observed earlier durable work; an unstarted
+			// notifier receives its entire backlog rather than only this page.
+			p, exists := pending[prefix+work.Claim.WorkerID]
+			if exists && p.signaled != 0 && p.generation == work.Claim.ClaimGeneration {
+				deliverWork(work)
+			}
+		}
+		resumeWork()
 		if !now.Before(nextBacklog) {
 			err := scanHostWakeBacklog(ctx, config.Host, service, func(item client.HostWakeBacklogItem) error {
 				key := identity.InstanceID + "/" + identity.ProjectID + "/" + item.WorkerID
@@ -333,13 +409,7 @@ func followHostWake(ctx context.Context, config *Config, identity profile.Contex
 			}
 			nextBacklog = now.Add(inboxReminderCheck)
 		}
-		if page.NextCursor != "" {
-			cursor = page.NextCursor
-		}
-		if cursor != saved && (saved == "" || !anyHostWakeOutstanding(pending)) {
-			saved = cursor
-			cursors.set(cursorKey, saved)
-		}
+
 	}
 	return ctx.Err()
 }
@@ -363,15 +433,6 @@ func scanHostWakeBacklog(ctx context.Context, host string, service hostWakeServi
 		}
 		after = page.NextAfter
 	}
-}
-
-func anyHostWakeOutstanding(pending map[string]hostWakePending) bool {
-	for _, p := range pending {
-		if p.notifier.outstandingEvents() {
-			return true
-		}
-	}
-	return false
 }
 
 func hostWakeLocation(ctx context.Context, service hostWakeService, host string, item client.HostWakeClaim) (client.WakeLocation, error) {

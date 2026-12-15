@@ -107,16 +107,16 @@ func (s *hostWakeScriptService) WaitForHostWake(ctx context.Context, _ string, c
 	return page, nil
 }
 
-// A restart while a host wake is still settling must replay its event: the
-// saved cursor stays before it until the wake is handed off.
-func TestHostWakeCursorHeldWhileWakeSettles(t *testing.T) {
+// A settling recipient retains its own work without pinning the feed cursor.
+func TestHostWakeCursorAdvancesWhileWakeSettles(t *testing.T) {
 	old := cursors
-	cursors = openCursorStore(t.TempDir() + "/cursors.json")
+	path := t.TempDir() + "/cursors.json"
+	cursors = openCursorStore(path)
 	defer func() { cursors = old }()
 	ctx, cancel := context.WithCancel(t.Context())
 	service := &hostWakeScriptService{
 		pages: []client.HostWakeAttentionPage{
-			{Items: []client.HostWakeAttentionItem{{WorkerID: "scout", ClaimGeneration: 1, EventType: "message.sent"}}, NextCursor: "c2"},
+			{Items: []client.HostWakeAttentionItem{{WorkerID: "scout", ClaimGeneration: 1, Sequence: 2, EventType: "message.sent"}}, NextCursor: "c2"},
 			{NextCursor: "c3"},
 		},
 		done: cancel,
@@ -126,8 +126,13 @@ func TestHostWakeCursorHeldWhileWakeSettles(t *testing.T) {
 	if err := followHostWake(ctx, config, identity, service); !errors.Is(err, context.Canceled) {
 		t.Fatal(err)
 	}
-	if got := cursors.get(hostWakeKey(identity, "host")); got != "c1" {
-		t.Fatalf("saved cursor = %q, want c1 (before the settling wake)", got)
+	ledger, err := openHostWakeLedger(openCursorStore(path), hostWakeKey(identity, "host"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	persisted := ledger.snapshot()
+	if persisted.Cursor != "c3" || persisted.Claims["scout"].Messages != 1 {
+		t.Fatalf("restart checkpoint = %+v; settling message must survive at the advancing cursor", persisted)
 	}
 	if len(service.cursor) != 3 || service.cursor[1] != "c2" || service.cursor[2] != "c3" {
 		t.Fatalf("stream reads = %v", service.cursor)

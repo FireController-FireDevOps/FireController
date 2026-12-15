@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"slices"
 	"strconv"
 	"sync"
 	"time"
@@ -19,6 +20,8 @@ type wakeBatch struct {
 	messages, jobs int
 	reminder       bool
 	cursor         string
+	hostSequence   int64
+	hostJobs       map[string]int64
 }
 
 func (b wakeBatch) empty() bool { return b.messages+b.jobs == 0 && !b.reminder }
@@ -27,6 +30,13 @@ func (b *wakeBatch) add(other wakeBatch) {
 	b.messages += other.messages
 	b.jobs += other.jobs
 	b.reminder = b.reminder || other.reminder
+	b.hostSequence = max(b.hostSequence, other.hostSequence)
+	for id, seq := range other.hostJobs {
+		if b.hostJobs == nil {
+			b.hostJobs = make(map[string]int64)
+		}
+		b.hostJobs[id] = max(b.hostJobs[id], seq)
+	}
 }
 
 // notifier coalesces one worker's attention signals into wakes.
@@ -35,6 +45,8 @@ type notifier struct {
 	// Inbox reads use the manager's existing project read permission.
 	hostLookup  func(context.Context) (client.WakeLocation, error)
 	inboxLookup func(context.Context) (client.WakeInboxDigest, error)
+	hostReady   func(context.Context, []string) (bool, error)
+	hostDone    func(wakeBatch)
 
 	config *Config
 	worker *Worker
@@ -156,6 +168,9 @@ func (n *notifier) take() wakeBatch {
 }
 
 func (n *notifier) finish(batch wakeBatch, retry bool) {
+	if !retry && n.hostDone != nil && batch.hostSequence > 0 {
+		n.hostDone(batch)
+	}
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	n.inFlight = false
@@ -262,15 +277,27 @@ func (n *notifier) fire(ctx context.Context) time.Duration {
 	batch := n.take()
 	var err error
 	var reminder bool
+	deliveredBatch := batch
+	var heldBatch wakeBatch
 	for attempt, delay := 1, 5*time.Second; attempt <= 3; attempt, delay = attempt+1, delay*4 {
+		messageBatch := batch
+		var held wakeBatch
+		if n.hostReady != nil && len(batch.hostJobs) > 0 {
+			messageBatch, held = n.recheckHostBatch(ctx, batch)
+		}
+		deliveredBatch, heldBatch = messageBatch, held
 		var message string
-		message, reminder, err = n.prepareWake(ctx, batch)
+		message, reminder, err = n.prepareWake(ctx, messageBatch)
 		if err != nil {
 			n.finish(batch, true)
 			return routineWakeRecheck
 		}
 		if message == "" {
-			n.finish(batch, false)
+			n.finish(messageBatch, false)
+			if !held.empty() {
+				n.observe(held)
+				return routineWakeRecheck
+			}
 			return 0
 		}
 		if n.hostLookup != nil {
@@ -304,12 +331,53 @@ func (n *notifier) fire(ctx context.Context) time.Duration {
 		n.recordReminder()
 	}
 	busy := errors.Is(err, errBusy)
-	n.finish(batch, busy)
-	n.reportDelivery(location, batch, err)
-	if busy {
+	retain := busy || (n.hostReady != nil && err != nil && !permanent(err) && !errors.Is(err, errUnclaimed) && !errors.Is(err, errElsewhere))
+	if retain {
+		n.finish(batch, true)
+	} else {
+		n.finish(deliveredBatch, false)
+		if !heldBatch.empty() {
+			n.observe(heldBatch)
+		}
+	}
+	n.reportDelivery(location, deliveredBatch, err)
+	if retain || !heldBatch.empty() {
 		return max(n.localInterval(), routineWakeRecheck)
 	}
 	return 0
+}
+
+// Separate unverified jobs from independently deliverable messages. A failed
+// readiness read never manufactures a job wake or erases the exact hint.
+func (n *notifier) recheckHostBatch(ctx context.Context, batch wakeBatch) (wakeBatch, wakeBatch) {
+	ready, held := batch, wakeBatch{hostSequence: batch.hostSequence}
+	ready.jobs, ready.hostJobs = 0, make(map[string]int64)
+	held.hostJobs = make(map[string]int64)
+	ids := make([]string, 0, len(batch.hostJobs))
+	for id := range batch.hostJobs {
+		ids = append(ids, id)
+	}
+	slices.Sort(ids)
+	call, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	for i, id := range ids {
+		seq := batch.hostJobs[id]
+		if i >= 64 || call.Err() != nil {
+			held.hostJobs[id] = seq
+			continue
+		}
+		ok, err := n.hostReady(call, []string{id})
+		if err != nil {
+			held.hostJobs[id] = seq
+			continue
+		}
+		ready.hostJobs[id] = seq
+		if ok {
+			ready.jobs++
+		}
+	}
+	held.jobs = len(held.hostJobs)
+	return ready, held
 }
 
 func (n *notifier) fireRoutine(ctx context.Context, location client.WakeLocation, interval time.Duration) time.Duration {
