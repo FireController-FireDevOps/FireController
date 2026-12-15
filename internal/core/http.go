@@ -54,7 +54,7 @@ func ReadJSON(w http.ResponseWriter, r *http.Request, dst any) error {
 // ReadJSONLimit preserves strict decoding while allowing a route's explicitly
 // bounded combined fields to fit after ordinary JSON escaping.
 func ReadJSONLimit(w http.ResponseWriter, r *http.Request, dst any, limit int64) error {
-	r.Body = http.MaxBytesReader(w, r.Body, limit)
+	r.Body = http.MaxBytesReader(bodyLimitResponseWriter(w), r.Body, limit)
 	data, err := io.ReadAll(r.Body)
 	if err != nil {
 		label := fmt.Sprintf("%d bytes", limit)
@@ -67,4 +67,13 @@ func ReadJSONLimit(w http.ResponseWriter, r *http.Request, dst any, limit int64)
 		return Fail("validation_failed", "Use one strict JSON object with declared fields, unique keys and valid Unicode.", 400)
 	}
 	return nil
+}
+
+// MaxBytesReader's server notification uses the writer itself, not Unwrap.
+// Forward our own compression wrapper only; response encoding still uses it.
+func bodyLimitResponseWriter(w http.ResponseWriter) http.ResponseWriter {
+	if compressed, ok := w.(*jsonGzipWriter); ok {
+		return compressed.Unwrap()
+	}
+	return w
 }
