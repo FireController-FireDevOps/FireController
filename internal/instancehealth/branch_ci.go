@@ -965,7 +965,7 @@ func discardStaleBranchObservations(f *finding, observed, current []core.Project
 
 // reconcileBranchStates commits the failure-set transition, the contact
 // notice and the operator alert under the same health reconciliation.
-func reconcileBranchStates(ctx context.Context, tx *sql.Tx, f *finding, isolated *[]error, openings map[string]branchOpening, transitions map[string]branchOperatorOpening, now time.Time) error {
+func reconcileBranchStates(ctx context.Context, tx *sql.Tx, f *finding, isolated *[]error, now time.Time) error {
 	observed := f.branches
 	watches, states, stored, redHeads := observed.watches, observed.states, observed.stored, observed.redHeads
 	watched := map[string]bool{}
@@ -1027,6 +1027,11 @@ func reconcileBranchStates(ctx context.Context, tx *sql.Tx, f *finding, isolated
 			current[branchSubject(watch.ProjectID, branch)] = true
 		}
 	}
+	redProblems := make(map[string]observation, len(f.problems))
+	for _, problem := range f.problems {
+		redProblems[problem.subject] = problem
+	}
+	handled := make(map[string]bool, len(redProblems))
 	for subject := range upsert {
 		if !current[subject] {
 			continue
@@ -1034,6 +1039,7 @@ func reconcileBranchStates(ctx context.Context, tx *sql.Tx, f *finding, isolated
 		if _, err := tx.ExecContext(ctx, "SAVEPOINT branch_contact_subject"); err != nil {
 			return err
 		}
+		openings := make(map[string]branchOpening, 1)
 		err := persistBranchSubject(ctx, tx, subject, upsert, observed, openings)
 		if errors.Is(err, errStaleBranchState) {
 			healthSubject := branchHealthSubject(subject)
@@ -1056,7 +1062,29 @@ func reconcileBranchStates(ctx context.Context, tx *sql.Tx, f *finding, isolated
 			state := states[subject]
 			if redHeads[subject] != "" {
 				project, _, _ := strings.Cut(subject, " ")
-				transitions[health] = branchOperatorOpening{Project: project, Transition: observed.redTransitions[subject], FailureSet: observed.redFailureSets[subject], contactSubject: subject}
+				if problem, ok := redProblems[health]; ok {
+					problem.subject = short(problem.subject, 160)
+					if err := observe(ctx, tx, now, problem, nil); err != nil {
+						return err
+					}
+					handled[health] = true
+					f.keep[problem.subject] = true
+				}
+				transition := branchOperatorOpening{Project: project, Transition: observed.redTransitions[subject], FailureSet: observed.redFailureSets[subject], contactSubject: subject}
+				openingErr := persistBranchOperatorOpening(ctx, tx, health, transition)
+				if openingErr == nil {
+					openingErr = recordBranchOpenings(ctx, tx, openings)
+				}
+				if openingErr != nil {
+					var sqlite interface{ Code() int }
+					if ctx.Err() != nil || !errors.As(openingErr, &sqlite) || sqlite.Code()&0xff != 19 {
+						return openingErr
+					}
+					if _, rollbackErr := tx.ExecContext(ctx, "ROLLBACK TO branch_contact_subject"); rollbackErr != nil {
+						return errors.Join(openingErr, rollbackErr)
+					}
+					*isolated = append(*isolated, fmt.Errorf("branch CI opening %s: %w", subject, errors.Join(ErrBranchContactDelivery, openingErr)))
+				}
 			} else if err == nil && state.Green != "" && !f.keep[health] {
 				if err := resolveConfirmedGreenBranch(ctx, tx, health, now); err != nil {
 					return err
@@ -1067,6 +1095,7 @@ func reconcileBranchStates(ctx context.Context, tx *sql.Tx, f *finding, isolated
 			return err
 		}
 	}
+	f.problems = slices.DeleteFunc(f.problems, func(p observation) bool { return handled[p.subject] })
 	for _, subject := range drop {
 		if current[subject] {
 			continue

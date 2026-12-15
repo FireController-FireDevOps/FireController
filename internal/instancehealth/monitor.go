@@ -187,9 +187,7 @@ func (m *Monitor) reconcileBranchDetector(ctx context.Context, now time.Time) (b
 	var isolated []error
 	var recoveryNext string
 	err = m.store.BackgroundWrite(ctx, func(ctx context.Context, tx *sql.Tx) error {
-		openings := map[string]branchOpening{}
-		transitions := map[string]branchOperatorOpening{}
-		if err := reconcileBranchStates(ctx, tx, &f, &isolated, openings, transitions, now); err != nil {
+		if err := reconcileBranchStates(ctx, tx, &f, &isolated, now); err != nil {
 			return err
 		}
 		var err error
@@ -197,43 +195,7 @@ func (m *Monitor) reconcileBranchDetector(ctx context.Context, now time.Time) (b
 		if err != nil {
 			return err
 		}
-		if err := reconcileFindings(ctx, tx, now, []finding{f}); err != nil {
-			return err
-		}
-		for subject, transition := range transitions {
-			issue, err := openBranchEpisode(ctx, tx, subject)
-			if err != nil {
-				return err
-			}
-			if issue.ID == "" {
-				continue
-			}
-			old, err := readBranchOperatorOpening(ctx, tx, subject)
-			if err != nil {
-				return err
-			}
-			if old.Issue == issue.ID && (len(old.Delivered) > 0 || issue.NotifiedAt != "") {
-				continue
-			}
-			// A prior contact receipt covers this opening only while its
-			// exact failure occurrence is still the one awaiting delivery.
-			// Head-only changes do not retire a receipt for the same exact cohort.
-			sameFailureSet := old.FailureSet != "" && old.FailureSet == transition.FailureSet
-			if old.Issue == issue.ID && old.Transition != transition.Transition && !sameFailureSet {
-				if _, err := tx.ExecContext(ctx, `DELETE FROM metadata WHERE key=?`, branchOpeningKey(subject)); err != nil {
-					return err
-				}
-			}
-			transition.Issue = issue.ID
-			transition.ContactCursor, err = branchContactCursor(ctx, tx, transition.contactSubject)
-			if err != nil {
-				return err
-			}
-			if err := writeBranchOperatorOpening(ctx, tx, subject, transition); err != nil {
-				return err
-			}
-		}
-		return recordBranchOpenings(ctx, tx, openings)
+		return reconcileFindings(ctx, tx, now, []finding{f})
 	})
 	if err == nil {
 		m.branchRecoveryAfter = recoveryNext
@@ -244,6 +206,41 @@ func (m *Monitor) reconcileBranchDetector(ctx context.Context, now time.Time) (b
 		return false, err
 	}
 	return true, errors.Join(isolated...)
+}
+
+func persistBranchOperatorOpening(ctx context.Context, tx *sql.Tx, subject string, transition branchOperatorOpening) error {
+	issue, err := openBranchEpisode(ctx, tx, subject)
+	if err != nil {
+		return err
+	}
+	if issue.ID == "" {
+		return nil
+	}
+	old, err := readBranchOperatorOpening(ctx, tx, subject)
+	if err != nil {
+		return err
+	}
+	if old.Issue == issue.ID && (len(old.Delivered) > 0 || issue.NotifiedAt != "") {
+		return nil
+	}
+	// A prior contact receipt covers this opening only while its
+	// exact failure occurrence is still the one awaiting delivery.
+	// Head-only changes do not retire a receipt for the same exact cohort.
+	sameFailureSet := old.FailureSet != "" && old.FailureSet == transition.FailureSet
+	if old.Issue == issue.ID && old.Transition != transition.Transition && !sameFailureSet {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM metadata WHERE key=?`, branchOpeningKey(subject)); err != nil {
+			return err
+		}
+	}
+	transition.Issue = issue.ID
+	transition.ContactCursor, err = branchContactCursor(ctx, tx, transition.contactSubject)
+	if err != nil {
+		return err
+	}
+	if err := writeBranchOperatorOpening(ctx, tx, subject, transition); err != nil {
+		return err
+	}
+	return nil
 }
 
 func (m *Monitor) reconcileDetectors(ctx context.Context, now time.Time) error {
