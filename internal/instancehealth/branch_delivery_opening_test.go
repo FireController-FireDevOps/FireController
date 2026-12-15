@@ -205,6 +205,11 @@ AND body LIKE '%second-build%'`, f.home, f.operator).Scan(&count); err != nil ||
 					t.Fatalf("retry duplicated the committed operator occurrence: %d, %v", count, err)
 				}
 				assertNotices(1)
+				p.name = "first-build"
+				if err := m.Check(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+				assertNotices(2)
 				return
 			}
 			assertNotices(0)

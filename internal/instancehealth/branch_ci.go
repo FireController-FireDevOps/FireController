@@ -169,6 +169,13 @@ func confirmRedBranchStatuses(ctx context.Context, reader BranchCIReader, reposi
 		fresh = latestBranchStatuses(current.Statuses)
 	}
 	changed := false
+	for key, status := range fresh {
+		previous, known := used[key]
+		if status.State == "pending" && (!known || !sameBranchStatus(previous, status)) {
+			changed = true
+			break
+		}
+	}
 	inv.Statuses = nil
 	for key, status := range used {
 		if failedBranchStatus(status) {
@@ -303,7 +310,7 @@ func qualifyBranchRerunsWithWitnesses(ctx context.Context, reader BranchCIReader
 		// Persist no failure or liveness estimate in the continuation cache.
 		// A witness captures immutable completed jobs only, and reuse still
 		// requires exact fresh inventory and normal green confirmation.
-		if keep != nil && !run.UpdatedAt.IsZero() && (run.Conclusion == "success" || run.Conclusion == "neutral" || run.Conclusion == "skipped") && len(checks) > 0 && !slices.ContainsFunc(checks, func(c reviewprovider.CICheckRun) bool {
+		if keep != nil && !run.UpdatedAt.IsZero() && (run.Conclusion == "success" || run.Conclusion == "neutral" || run.Conclusion == "skipped") && (len(checks) > 0 || run.Conclusion == "skipped") && !slices.ContainsFunc(checks, func(c reviewprovider.CICheckRun) bool {
 			return c.Status != "completed" || c.Conclusion == "stale" || branchFailure(c.Conclusion)
 		}) {
 			keep(run, checks)
@@ -1204,6 +1211,13 @@ func persistBranchSubject(ctx context.Context, tx *sql.Tx, subject string, upser
 				return branchContactError{err}
 			}
 			if cursor == receipt.ContactCursor {
+				// This exact changed occurrence was already delivered by the
+				// operator path. Retire the previous contact receipt without
+				// sending the same worker another message.
+				_, err := advanceBranchContactCursor(ctx, tx, subject)
+				if err != nil {
+					return branchContactError{err}
+				}
 				return nil
 			}
 		} else if len(prior.Failed) == 0 && !prior.Overflow {
