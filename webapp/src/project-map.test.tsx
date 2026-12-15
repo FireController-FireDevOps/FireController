@@ -26,6 +26,10 @@ describe('read-only project map components', () => {
     expect(html).toContain('Earlier &lt;phase&gt;');
     expect(html).toContain('Earlier &lt;state&gt;');
     expect(html).toContain('<h3>Next</h3>');
+    const headed = renderToStaticMarkup(<MapEntryContent entry={{ ...entry, description: "## Entry detail\n\n###### Deep detail", where: "## Status detail" }} />);
+    expect(headed).toContain("<h3>Entry detail</h3>");
+    expect(headed).toContain("<h4>Status detail</h4>");
+    expect(headed).toContain("<h6>Deep detail</h6>");
     expect(html).toContain('target="_blank" rel="noreferrer noopener"');
     expect(html).toContain('Unsafe link (unavailable link)');
     expect(html).not.toMatch(/<script>|<img|href="javascript:|dangerouslySetInnerHTML/u);

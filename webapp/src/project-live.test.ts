@@ -1,5 +1,5 @@
 import { InfiniteQueryObserver, QueryClient, QueryObserver, type QueryKey } from '@tanstack/react-query';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { ApiError } from './api';
 import { projectEventTypes } from './project-event-types';
 import { isEditorialChainInvalidated, refreshProjectMetadata, subscribeEditorialInvalidation } from './project-metadata';
@@ -362,3 +362,46 @@ it.each(['route left without data', 'route left with cache', 'owning project abo
     } finally { unsubscribe(); f.close(); }
   },
 );
+
+it('replaces an ordinary editorial chain started while a sibling was refreshing', async () => {
+  const f = fixture();
+  const queryKey = [...key, 'map-editorial'];
+  const mapKey = [...key, 'map', 'catalogue'];
+  f.client.setQueryData(queryKey, { pages: [{ cursor: 'continuation' }, {}], pageParams: [undefined, 'continuation'] });
+  f.client.setQueryData(mapKey, 'old');
+  let releaseCatalogue!: () => void;
+  const heldCatalogue = new Promise<void>(resolve => { releaseCatalogue = resolve; });
+  let releaseOrdinary!: () => void;
+  const heldOrdinary = new Promise<void>(resolve => { releaseOrdinary = resolve; });
+  let firstPages = 0;
+  let ordinarySignal: AbortSignal | undefined;
+  let continuations = 0;
+  const editor = new InfiniteQueryObserver(f.client, {
+    queryKey, initialPageParam: undefined as string | undefined,
+    getNextPageParam: (value: { cursor?: string }) => value.cursor,
+    queryFn: async ({ pageParam, signal }) => {
+      if (pageParam) { continuations++; return {}; }
+      if (++firstPages === 1) { ordinarySignal = signal; await heldOrdinary; }
+      return { cursor: 'continuation' };
+    },
+  });
+  const stopEditor = editor.subscribe(() => {});
+  const stopCatalogue = new QueryObserver(f.client, { queryKey: mapKey, queryFn: async () => {
+    await heldCatalogue;
+    return 'new';
+  } }).subscribe(() => {});
+  try {
+    const refresh = refreshProjectMetadata(f.client, key, page([{ event_type: 'map.entry_updated', resource_id: 'entry_one' }]), new AbortController().signal);
+    await vi.waitFor(() => expect(f.client.getQueryState(mapKey)?.fetchStatus).toBe('fetching'));
+    const ordinary = editor.refetch();
+    await vi.waitFor(() => expect(ordinarySignal).toBeDefined());
+    releaseCatalogue();
+    await vi.waitFor(() => expect(ordinarySignal?.aborted).toBe(true));
+    await refresh;
+    expect(f.client.getQueryData(queryKey)).toEqual({ pages: [{ cursor: 'continuation' }], pageParams: [undefined] });
+    releaseOrdinary();
+    await ordinary;
+    expect(firstPages).toBe(2);
+    expect(continuations).toBe(0);
+  } finally { releaseCatalogue(); releaseOrdinary(); stopCatalogue(); stopEditor(); f.close(); }
+});

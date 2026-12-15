@@ -8,7 +8,7 @@ function safeHref(value: string | undefined): value is string {
   return projectMapURL(value);
 }
 
-type HeadingBase = 4 | 5;
+type HeadingBase = 3 | 4 | 5;
 type MarkdownNode = { type: string; tagName?: string; children?: MarkdownNode[] };
 
 // Anchor the shallowest authored heading below its containing section and
@@ -31,6 +31,7 @@ function headingRanks(base: HeadingBase) {
   };
 }
 
+const headingsBelowSection = headingRanks(3);
 const headingsBelowTitle = headingRanks(4);
 const headingsBelowSubsection = headingRanks(5);
 
@@ -58,5 +59,5 @@ export function EditorialMarkdown({ children, className = '', passiveLinks = fal
 }) {
   return <div className={`editorial-markdown ${className}`.trim()}><ReactMarkdown
     components={passiveLinks ? passiveComponents : components}
-    rehypePlugins={[headingBase === 5 ? headingsBelowSubsection : headingsBelowTitle]}>{children}</ReactMarkdown></div>;
+    rehypePlugins={[headingBase === 3 ? headingsBelowSection : headingBase === 5 ? headingsBelowSubsection : headingsBelowTitle]}>{children}</ReactMarkdown></div>;
 }

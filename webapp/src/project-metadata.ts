@@ -96,15 +96,20 @@ async function invalidateEditorialChain(client: QueryClient, queryKey: QueryKey,
 
 async function refreshEditorialFirstPage(client: QueryClient, queryKey: QueryKey, signal: AbortSignal): Promise<void> {
   const query = client.getQueryCache().find({ queryKey, exact: true });
-  if (!query?.isActive()) return;
+  if (!query?.isActive() || signal.aborted) return;
   const abort = () => { void query.cancel({ revert: true }); };
   signal.addEventListener('abort', abort, { once: true });
   try {
     // Use the active observer's validated query function, page handling and
     // identity. An editorial cursor is live: after a map event the first
     // verified page starts a new chain rather than replaying loaded pages.
-    const before = query.state.dataUpdateCount;
     const read = query.options.queryFn;
+    // Focus, reconnect or a mounted observer can start an ordinary chain
+    // since invalidation. Cancel that retryer and begin the one-page fetch
+    // in the same turn; awaiting cancellation here reopens the gap.
+    void query.cancel({ revert: true });
+    query.invalidate();
+    const before = query.state.dataUpdateCount;
     if (typeof read !== 'function') throw new ApiError('invalid_response', 'The Project read is unavailable.');
     await client.fetchInfiniteQuery({
       queryKey, initialPageParam: undefined,
@@ -332,11 +337,10 @@ export async function refreshProjectMetadata(client: QueryClient, key: QueryKey,
     if (isTerminalMetadataFailure(error)) throw error;
     otherFailure = { error };
   }
-  // A live page already invalidated the editorial chain. Its optional backing
-  // read must not stop the shared parser from consuming a terminal frame.
-  // Snapshot recovery still waits for active reads before acknowledging its
-  // watermark. Detached findings only end their still-current owning view.
-  if (page && editorialTerminal) {
+  // A live page or a recovery snapshot already invalidated this chain.
+  // Editorial is optional: do not delay terminal watch frames or reopening
+  // the watch. Its terminal refusal still ends the current owning attempt.
+  if (editorialTerminal) {
     if (editorial && !interrupted()) {
       void refreshEditorialFirstPage(client, editorial, viewLifetime).catch(error => {
         if (!interrupted() && isTerminalMetadataFailure(error)) editorialTerminal(error);

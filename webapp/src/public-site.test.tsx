@@ -29,9 +29,10 @@ describe('public project browser', () => {
   it.each([false, true])('renders public Markdown without activating prose links (historical=%s)', historical => {
     const value = fixture();
     value.content.description = '## Purpose\n\nUse **agents** together. [About reference](https://elsewhere.example/about) ![Private image](https://elsewhere.example/track.png)';
-    value.content.project_map[0].description = 'A short *update*.\n\n- A milestone\n- [Map reference](https://elsewhere.example/map)';
+    value.content.project_map[0].description = '## Card detail\n\nA short *update*.\n\n- A milestone\n- [Map reference](https://elsewhere.example/map)';
     value.content.progress = [{ key: 'job', title: 'Approved progress', description: '[Job reference](#borrowed-details)', phase: '', status: '', links: [{key: 'approved', label: 'Approved guide', url: 'https://example.com/guide' }] }];
     const html = renderToStaticMarkup(<MemoryRouter><PublicSnapshotView snapshot={value} historical={historical} /></MemoryRouter>);
+    expect(html).toContain('<h3>Purpose</h3>'); expect(html).toContain('<h4>Card detail</h4>');
     expect(html).toContain('<strong>agents</strong>'); expect(html).toContain('<em>update</em>'); expect(html).toContain('public-editorial'); expect(html).toContain('public-story');
     for (const label of ['About reference', 'Map reference', 'Job reference']) expect(html).toContain(`<span>${label}</span>`);
     expect(html).not.toContain('elsewhere.example'); expect(html).not.toContain('borrowed-details');

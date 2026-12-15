@@ -174,7 +174,7 @@ function MapList({ kind, archived }: { kind: ProjectMapKind | ''; archived: bool
 export function MapEntryContent({ entry }: { entry: ProjectMapEntry }) {
   return <section className="panel brief"><span className="badge neutral">{kindLabel(entry.kind)}{entry.archived ? ' · Archived' : ''}</span><h2 className="map-entry-title">{entry.title}</h2><p className="item-meta">Revision {entry.revision}</p>
     {entry.state && <p className="editorial-entry-state">{entry.state}</p>}
-    {entry.description && <EditorialMarkdown>{entry.description}</EditorialMarkdown>}
+    {entry.description && <EditorialMarkdown headingBase={3}>{entry.description}</EditorialMarkdown>}
     {entry.kind === 'workstream' && <>
       {entry.where && <section className="editorial-detail"><h3>Where it stands</h3><EditorialMarkdown>{entry.where}</EditorialMarkdown></section>}
       {entry.next && <section className="editorial-detail"><h3>Next</h3><EditorialMarkdown>{entry.next}</EditorialMarkdown></section>}

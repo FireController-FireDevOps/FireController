@@ -15,7 +15,7 @@ async function flush() { for (let i = 0; i < 100; i++) await Promise.resolve(); 
 afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
 describe('project metadata recovery owner', () => {
-  it.each(['stream', 'editorial'] as const)('closes the owning view promptly on a terminal %s result', async terminalSource => {
+  it.each(['stream', 'editorial', 'snapshot'] as const)('closes the owning view promptly on a terminal %s result', async terminalSource => {
     const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
     const key = ['fc', 'scope', 'instance_one', project.id, ''];
     const queryKey = [...key, 'map-editorial'];
@@ -39,22 +39,23 @@ describe('project metadata recovery owner', () => {
     const source = {
       presentation: async () => initial,
       watchProjectMetadata: async (_snapshot: PresentationSnapshot, callbacks: EventWatchCallbacks<PresentationSnapshot, ProjectMetadataPage>, signal?: AbortSignal) => {
-        await callbacks.events(page);
+        if (terminalSource === 'snapshot') await callbacks.snapshot(initial);
+        else await callbacks.events(page);
         expect(querySignal?.aborted).toBe(false);
-        if (terminalSource === 'stream') throw failure;
+        if (terminalSource !== 'editorial') throw failure;
         failRead(failure);
         if (signal && !signal.aborted) await new Promise<void>(resolve => signal.addEventListener('abort', () => resolve(), { once: true }));
       },
     };
     const attempt = startMetadataAttempt(source, initial, {
-      retry: false, lifetime: viewController.signal, current: () => true,
+      retry: terminalSource === 'snapshot', lifetime: viewController.signal, current: () => true,
       status: vi.fn(), appearance: vi.fn(), failure: fail,
       refresh: (events, signal, _presentation, editorialTerminal) =>
         refreshMetadataView(client, () => ({ key, signal: viewController.signal, workers }), events, signal, editorialTerminal),
     });
     try {
       await vi.waitFor(() => expect(fail).toHaveBeenCalledExactlyOnceWith(failure));
-      expect(querySignal?.aborted).toBe(terminalSource === 'stream');
+      expect(querySignal?.aborted).toBe(terminalSource !== 'editorial');
       finishRead('late editorial response');
       await attempt.done;
       expect(client.getQueryData(queryKey)).toBeUndefined();
