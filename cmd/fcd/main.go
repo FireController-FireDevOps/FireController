@@ -295,8 +295,15 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) (exitCode
 				diagnostic(stderr, "health_inbox_failed", "The instance health monitor could not deliver due inbox notices.")
 				return
 			}
+			receiptFailed := errors.Is(err, instancehealth.ErrBranchPushReceipt)
+			if receiptFailed {
+				diagnostic(stderr, "health_branch_push_receipt_failed", "The instance health monitor delivered a branch notification but could not record its receipt. It may retry.")
+			}
 			if errors.Is(err, instancehealth.ErrScheduledPush) {
 				diagnostic(stderr, "health_push_failed", "The instance health monitor could not deliver a scheduled notification.")
+				return
+			}
+			if receiptFailed {
 				return
 			}
 			diagnostic(stderr, "health_monitor_failed", "The instance health monitor could not complete a scheduled check.")
