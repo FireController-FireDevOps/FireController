@@ -132,12 +132,46 @@ try {
 
   }
   need(external === 0);
+  checkpoint = 'mounted-editorial-continuation';
+  const editorialURL = url => url.origin === config.origin && url.pathname === prefix + '/map/editorial';
+  const editorialCursors = [];
+  let firstEditorialPage;
+  await page.route(editorialURL, async route => {
+    const cursor = new URL(route.request().url()).searchParams.get('cursor');
+    editorialCursors.push(cursor);
+    if (editorialCursors.length === 1 && cursor === null) {
+      const response = await route.fetch();
+      firstEditorialPage = await response.json();
+      await route.fulfill({response, json:{...firstEditorialPage,has_more:true,cursor:'discarded-next'}});
+    } else if (editorialCursors.length === 2 && cursor === 'discarded-next') {
+      // The ordinary same row moved into the continuation while the cursor
+      // was open. The mounted component must discard this response.
+      await route.fulfill({json:{items:[firstEditorialPage.items[0]],has_more:false}});
+    } else if (editorialCursors.length === 3 && cursor === null) {
+      await route.fulfill({json:{items:null,has_more:false}}); // Temporary unreadable page.
+    } else if (editorialCursors.length === 4 && cursor === null) {
+      await route.fulfill({json:firstEditorialPage});
+    } else {
+      await route.continue();
+    }
+  });
   const changed = await create({kind:'section', title:'Live editorial addition', description:'A new section delivered by the project event stream.', state:'', phases:[], links:[], position:15});
   need(Boolean(changed.id));
   checkpoint = 'live-update';
   await expect(entries).toHaveCount(3);
   need((await entries.locator('h3').allTextContents()).join('|') === 'Project intent|Live editorial addition|Project boundaries');
   need(editorialReads >= 2 && compactReads === 0 && individualReads === 0 && external === 0);
+  checkpoint = 'mounted-editorial-automatic-restart';
+  await page.getByRole('button',{name:'Load more Project content',exact:true}).click();
+  await expect(page.getByText('Project content could not be refreshed. Try again.',{exact:true})).toBeVisible();
+  await expect(entries).toHaveCount(3);
+  expect(editorialCursors).toEqual([null,'discarded-next',null]);
+  checkpoint = 'mounted-editorial-cursorless-retry';
+  await page.getByRole('button',{name:'Refresh Project content',exact:true}).click();
+  await expect(page.getByRole('button',{name:'Refresh Project content',exact:true})).toHaveCount(0);
+  await expect(entries).toHaveCount(3);
+  expect(editorialCursors).toEqual([null,'discarded-next',null,null]);
+  await page.unroute(editorialURL);
   checkpoint = 'closed-catalogue';
   await page.locator('.editorial-catalogue > summary').click();
   await expect.poll(() => compactReads,{timeout:5000}).toBe(1);

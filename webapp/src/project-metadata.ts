@@ -185,6 +185,10 @@ export async function refreshProjectMetadata(client: QueryClient, key: QueryKey,
   const firstWorkerKey = workers && [...workerPrefix, workers.orderKey, ''];
   let refreshFirstWorkerPage = false;
   const editorial = selected.find(prefix => prefix[key.length] === 'map-editorial');
+  // A catalogue or sibling read must not prevent the independent editorial
+  // refresh. Settle both, but keep terminal session and owner cancellation.
+  let otherFailure: { error: unknown } | undefined;
+  try {
   for (const prefix of selected) {
     if (interrupted()) return;
     if (prefix === editorial) continue;
@@ -280,5 +284,17 @@ export async function refreshProjectMetadata(client: QueryClient, key: QueryKey,
     // An order without a prefetched first page must not reuse an old cache entry.
     await client.invalidateQueries({ queryKey: firstWorkerKey, exact: true, refetchType: 'none' });
   }
-  if (editorial && !interrupted()) await refreshEditorialFirstPage(client, editorial, viewLifetime);
+  } catch (error) {
+    otherFailure = { error };
+  } finally {
+    const editorialFailure = editorial && !interrupted()
+      ? await refreshEditorialFirstPage(client, editorial, viewLifetime).then(() => undefined, (error: unknown) => ({ error }))
+      : undefined;
+    if (otherFailure) {
+      const error = editorialFailure?.error;
+      if (error instanceof ApiError && (terminalBrowserSession(error) || error.code === 'invalid_binding')) throw error;
+      throw otherFailure.error;
+    }
+    if (editorialFailure) throw editorialFailure.error;
+  }
 }

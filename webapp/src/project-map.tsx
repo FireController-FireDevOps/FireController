@@ -84,7 +84,10 @@ function ProjectEditorial({ label }: { label: string }) {
   const { session, key } = useWorkspace();
   const client = useQueryClient();
   const options = useMemo(() => projectEditorialQueryOptions(session, key), [session, key]);
-  const query = useInfiniteQuery(options);
+  // An inactive metadata event invalidates the cache but deliberately leaves
+  // its pages in place. Do not let mounting replay all their old cursors.
+  const refreshOnReturn = useRef(client.getQueryState(options.queryKey)?.isInvalidated === true);
+  const query = useInfiniteQuery({ ...options, refetchOnMount: false });
   const restartCursor = query.data?.pages.at(-1)?.restartCursor;
   const restartRequired = restartCursor !== undefined;
   const attemptedRestart = useRef<string | undefined>(undefined);
@@ -101,6 +104,15 @@ function ProjectEditorial({ label }: { label: string }) {
     if (restartCursor === undefined) attemptedRestart.current = undefined;
     else if (!accessEnded && query.fetchStatus === 'idle' && attemptedRestart.current !== restartCursor) restart();
   }, [accessEnded, query.fetchStatus, restart, restartCursor]);
+  useEffect(() => {
+    if (!refreshOnReturn.current || accessEnded || query.fetchStatus !== 'idle') return;
+    refreshOnReturn.current = false;
+    // A continuation restart, or a concurrent event's verified read, already
+    // owns this refresh. Keep the retained prefix on a temporary failure.
+    if (restartCursor === undefined && client.getQueryState(options.queryKey)?.isInvalidated) {
+      void refreshProjectEditorialFirstPage(client, options).catch(() => {});
+    }
+  }, [accessEnded, client, options, query.fetchStatus, restartCursor]);
   const entries = accessEnded ? [] : (query.data?.pages.flatMap(page => page.items) ?? []);
   const editorialRefreshFailed = !accessEnded && !restartRequired && !query.isFetchNextPageError && (query.isRefetchError || query.isLoadingError);
   // Event refetches replace loaded pages and their cursors together. Even an

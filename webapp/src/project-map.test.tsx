@@ -73,7 +73,7 @@ describe('read-only project map components', () => {
   });
 });
 
-it('bounds an event refresh to page one before loading more from its refreshed cursor', async () => {
+it.each([false, true])('bounds an event refresh to page one (catalogue failed: %s)', async catalogueFails => {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const controller = new AbortController();
   const key = ['workspace', 'project_one'];
@@ -111,6 +111,15 @@ it('bounds an event refresh to page one before loading more from its refreshed c
   const workstreamKey = [...key, 'job-workstream', 'job_one'];
   client.setQueryData(workstreamKey, 'Prior workstream');
   const stopPeer = new QueryObserver(client, { queryKey: workstreamKey, queryFn: peer, staleTime: Infinity }).subscribe(() => {});
+  const catalogueKey = [...key, 'map', 'catalogue'];
+  const catalogueFailure = new ApiError('connection_failed', 'Catalogue temporarily unavailable', 503);
+  client.setQueryData(catalogueKey, 'Prior catalogue');
+  const stopCatalogue = new QueryObserver(client, {
+    queryKey: catalogueKey, queryFn: async () => {
+      if (catalogueFails) throw catalogueFailure;
+      return 'Current catalogue';
+    }, staleTime: Infinity,
+  }).subscribe(() => {});
   const disabled = /<button[^>]+disabled=""[^>]*>Load more Project content<\/button>/u;
   try {
     expect(render()).toContain('Load more Project content');
@@ -119,12 +128,15 @@ it('bounds an event refresh to page one before loading more from its refreshed c
       items: [{ event_type: 'map.entry_updated', resource_id: 'first', revision: 2, event_cursor: 'event-cursor' }],
       event_cursor: 'event-cursor', has_more: false,
     }, controller.signal);
+    const checked = catalogueFails ? expect(refresh).rejects.toBe(catalogueFailure) : expect(refresh).resolves.toBeUndefined();
     await vi.waitFor(() => expect(projectMapEditorial).toHaveBeenCalledTimes(1));
     expect(render()).toMatch(disabled);
-    expect(peer).toHaveBeenCalledTimes(1);
-    expect(client.getQueryData(workstreamKey)).toBe('Current workstream');
+    if (!catalogueFails) {
+      expect(peer).toHaveBeenCalledTimes(1);
+      expect(client.getQueryData(workstreamKey)).toBe('Current workstream');
+    }
     first(page('first', 'Fresh first', 'new-second'));
-    await refresh; // The potential second read is still held below.
+    await checked; // The catalogue error does not prevent the editorial result.
     expect(projectMapEditorial).toHaveBeenCalledTimes(1);
     const current = render();
     expect(current).toContain('Fresh first');
@@ -139,6 +151,7 @@ it('bounds an event refresh to page one before loading more from its refreshed c
     expect(render()).toContain('Third section');
     expect(projectMapEditorial.mock.calls.map(([options]) => options.cursor)).toEqual([undefined, 'new-second', 'new-third']);
   } finally {
+    stopCatalogue();
     second(page('second', 'Fresh second', 'new-third'));
     stopPeer();
     unsubscribe();
