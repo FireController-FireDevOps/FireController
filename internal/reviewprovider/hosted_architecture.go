@@ -102,6 +102,18 @@ func architectureClosesParagraph(tag string) bool {
 	return false
 }
 
+// Only known block parents that can contain a terminal paragraph may
+// imply its end tag. This is not a general stack recovery rule.
+func architectureParagraphParent(tag string) bool {
+	switch tag {
+	case "article", "aside", "blockquote", "body", "dd", "details", "dialog", "div",
+		"fieldset", "figcaption", "figure", "footer", "form", "header", "li", "main",
+		"nav", "section", "td", "th":
+		return true
+	}
+	return false
+}
+
 type architectureRow struct {
 	severity, detail string
 	start, end       int
@@ -151,7 +163,7 @@ func readArchitectureRows(body string, lines []findingLine) (rows []architecture
 					scope = append(scope, name)
 				} else if len(scope) > 0 && scope[len(scope)-1] == name {
 					scope = scope[:len(scope)-1]
-				} else if name == "details" && len(scope) >= 2 &&
+				} else if architectureParagraphParent(name) && len(scope) >= 2 &&
 					scope[len(scope)-1] == "p" && scope[len(scope)-2] == name {
 					// A terminal child paragraph may omit its end tag.
 					// Never skip a required close or search farther up.

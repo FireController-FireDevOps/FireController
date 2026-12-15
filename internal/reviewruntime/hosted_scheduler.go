@@ -67,6 +67,7 @@ func (d *HostedDriver) recoveryLoop(ctx context.Context) (failure error) {
 		var optionalRetryAfter int64
 		normal := candidate == nil && err == nil
 		if candidate != nil {
+			var observed RecoveredHosted
 			lastCheck = d.engine.BeginHostedObserver(d.capability.ID, candidate.ProjectID, candidate.OperationID, candidate.AttemptID)
 			reason := "observation_unavailable"
 			query, queryErr := d.engine.ReadHostedAllowanceQuery(ctx, candidate.ProjectID, candidate.AttemptID)
@@ -78,7 +79,6 @@ func (d *HostedDriver) recoveryLoop(ctx context.Context) (failure error) {
 				} else {
 					// RecoverHosted accepts a read-only interface. Original posting identity
 					// survives credential revocation, policy pauses and a changed login actor.
-					var observed RecoveredHosted
 					observed, err = RecoverHosted(ctx, d.provider, d.captures, d.engine, candidate.ProjectID, candidate.AttemptID, d.capability.ID, query.PostingActor, actor, d.hostedOriginalCheckSelector())
 					// Pending observations retain useful raw source but consume the
 					// finite reference journal. Keep their cadence on bounded backoff;
@@ -88,7 +88,7 @@ func (d *HostedDriver) recoveryLoop(ctx context.Context) (failure error) {
 					normal = err == nil && observed.State == "completed"
 				}
 			}
-			d.engine.FinishHostedObserver(lastCheck, time.Now().UTC(), time.Time{}, reason, hostedObserverFailure(reason, err))
+			d.engine.FinishHostedObserver(lastCheck, time.Now().UTC(), time.Time{}, reason, observed.observerFailure(reason, err))
 		}
 		if ctx.Err() != nil {
 			return nil

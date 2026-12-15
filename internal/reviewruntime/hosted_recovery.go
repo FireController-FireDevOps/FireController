@@ -44,10 +44,10 @@ func hostedRecoveryRetryAfter(err error, now time.Time) int64 {
 	return 0
 }
 
-func hostedOriginalCheck(ctx context.Context, reader HostedRecoveryReader, repository string, anchor reviewexec.Anchor, trigger reviewprovider.HostedTriggerRecovery, selector reviewprovider.HostedActivitySelector) (reviewprovider.HostedActivity, int64) {
+func hostedOriginalCheck(ctx context.Context, reader HostedRecoveryReader, repository string, anchor reviewexec.Anchor, trigger reviewprovider.HostedTriggerRecovery, selector reviewprovider.HostedActivitySelector) (reviewprovider.HostedActivity, int64, error) {
 	checks, ok := reader.(hostedOriginalCheckReader)
 	if !ok || selector.Mode != "check_run" || trigger.State != "adopted" || trigger.CommentID <= 0 || trigger.CreatedAt.IsZero() {
-		return reviewprovider.HostedActivity{}, 0
+		return reviewprovider.HostedActivity{}, 0, nil
 	}
 	selector.TriggerAt = trigger.CreatedAt
 	if selector.CheckID != 0 {
@@ -60,13 +60,13 @@ func hostedOriginalCheck(ctx context.Context, reader HostedRecoveryReader, repos
 	defer cancel()
 	got, err := checks.ObserveHostedActivity(ctx, repository, anchor.CandidateSHA, selector)
 	if err != nil {
-		return reviewprovider.HostedActivity{}, hostedRecoveryRetryAfter(err, time.Now())
+		return reviewprovider.HostedActivity{}, hostedRecoveryRetryAfter(err, time.Now()), optionalHostedObserverFailure(err)
 	}
 	if got.SourceID <= 0 || selector.CheckID != 0 && got.SourceID != selector.CheckID || got.StartedAt.Before(trigger.CreatedAt) || got.StartedAt.After(got.ObservedAt) || !selector.StartedBefore.IsZero() && !got.StartedAt.Before(selector.StartedBefore) || got.State != "active" && got.State != "idle" {
-		return reviewprovider.HostedActivity{}, 0
+		return reviewprovider.HostedActivity{}, 0, nil
 	}
 	if got.State == "idle" && (got.CompletedAt.IsZero() || got.CompletedAt.Before(got.StartedAt) || got.CompletedAt.After(got.ObservedAt)) {
-		return reviewprovider.HostedActivity{}, 0
+		return reviewprovider.HostedActivity{}, 0, nil
 	}
 	if selector.CheckID == 0 {
 		// A competing command may have been posted after the publication
@@ -74,14 +74,14 @@ func hostedOriginalCheck(ctx context.Context, reader HostedRecoveryReader, repos
 		// unbound source without a post-activity command window.
 		history, ok := reader.(hostedOriginalCheckCommentReader)
 		if !ok || ctx.Err() != nil {
-			return reviewprovider.HostedActivity{}, 0
+			return reviewprovider.HostedActivity{}, 0, nil
 		}
 		comments, err := history.IssueComments(ctx, repository, anchor.PullNumber)
 		if err != nil {
-			return reviewprovider.HostedActivity{}, hostedRecoveryRetryAfter(err, time.Now())
+			return reviewprovider.HostedActivity{}, hostedRecoveryRetryAfter(err, time.Now()), optionalHostedObserverFailure(err)
 		}
 		if ctx.Err() != nil {
-			return reviewprovider.HostedActivity{}, 0
+			return reviewprovider.HostedActivity{}, 0, nil
 		}
 		var triggerPresent bool
 		for _, comment := range comments {
@@ -92,10 +92,10 @@ func hostedOriginalCheck(ctx context.Context, reader HostedRecoveryReader, repos
 		}
 		before := hostedOriginalCheckBefore(comments, trigger)
 		if !triggerPresent || !before.IsZero() && !got.StartedAt.Before(before) || hostedOriginalCheckHasAmbiguousEdit(comments, trigger, got.StartedAt) {
-			return reviewprovider.HostedActivity{}, 0
+			return reviewprovider.HostedActivity{}, 0, nil
 		}
 	}
-	return got, 0
+	return got, 0, nil
 }
 
 // A current body is not proof of the text a competing comment had when
@@ -132,11 +132,12 @@ func hostedOriginalCheckBefore(comments []reviewprovider.IssueComment, trigger r
 // RecoveredHosted reports one bounded recovery pass, not policy sufficiency or
 // finalization. Pending findings remain pending after execution completes.
 type RecoveredHosted struct {
-	State             string `json:"state"`
-	Reason            string `json:"reason"`
-	EvidenceID        string `json:"evidence_id,omitempty"`
-	TriggerCommentID  int64  `json:"trigger_comment_id,omitempty"`
-	retryAfterSeconds int64
+	State                   string `json:"state"`
+	Reason                  string `json:"reason"`
+	EvidenceID              string `json:"evidence_id,omitempty"`
+	TriggerCommentID        int64  `json:"trigger_comment_id,omitempty"`
+	retryAfterSeconds       int64
+	optionalObserverFailure error
 }
 
 // RecoverHosted observes exactly one retained attempt through its original
@@ -174,7 +175,7 @@ func observeHostedAttempt(ctx context.Context, reader HostedRecoveryReader, capt
 	var sourceAt time.Time
 	defer func() {
 		reason := hostedRecoveryObserverReason(result.Reason, failure)
-		engine.FinishHostedObserver(check, time.Now().UTC(), sourceAt, reason, hostedObserverFailure(reason, failure))
+		engine.FinishHostedObserver(check, time.Now().UTC(), sourceAt, reason, result.observerFailure(reason, failure))
 	}()
 	if !settle && attempt.State != "active" {
 		result.Reason = "trigger_recording_pending"
@@ -332,8 +333,9 @@ func observeHostedAttempt(ctx context.Context, reader HostedRecoveryReader, capt
 				if selector.CheckID == 0 {
 					selector.StartedBefore = hostedOriginalCheckBefore(snapshot.IssueComments, trigger)
 				}
-				activity, retryAfter := hostedOriginalCheck(ctx, reader, repository.FullName, anchor, trigger, selector)
+				activity, retryAfter, optionalFailure := hostedOriginalCheck(ctx, reader, repository.FullName, anchor, trigger, selector)
 				result.retryAfterSeconds = retryAfter
+				result.optionalObserverFailure = optionalFailure
 				engine.RecordHostedObserverCheckActivity(check, activity)
 			}
 		}
@@ -372,4 +374,30 @@ func hostedObserverFailure(reason string, failure error) error {
 		return &reviewprovider.Error{Code: "provider_invalid_response"}
 	}
 	return failure
+}
+
+// Keep the optional observer diagnostic separate from settlement and retain no
+// upstream detail in the result shared with the scheduler.
+func optionalHostedObserverFailure(err error) error {
+	if errors.Is(err, context.Canceled) {
+		return context.Canceled
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return context.DeadlineExceeded
+	}
+	var failure *reviewprovider.Error
+	if errors.As(err, &failure) && failure != nil {
+		switch failure.Code {
+		case "provider_rate_limited", "provider_unauthorized", "provider_not_found", "provider_invalid_response", "provider_unavailable":
+			return &reviewprovider.Error{Code: failure.Code}
+		}
+	}
+	return &reviewprovider.Error{Code: "provider_unavailable"}
+}
+
+func (result RecoveredHosted) observerFailure(reason string, failure error) error {
+	if failure == nil && result.optionalObserverFailure != nil {
+		return result.optionalObserverFailure
+	}
+	return hostedObserverFailure(reason, failure)
 }

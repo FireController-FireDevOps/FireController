@@ -92,6 +92,7 @@ func TestHostedArchitectureInExtraEligibleReviewCannotDisappear(t *testing.T) {
 		{"exact top-level row", extraBody, 2, true},
 		{"multiline prompt opener retains following top-level row", "<details\n open>Example\n\n" + extraBody + "\n</details>\n\n" + extraBody, 2, true},
 		{"details implicitly closes terminal child paragraph", "<details>\n<p>Example\n" + extraBody + "\n</details>\n\n" + extraBody, 2, true},
+		{"div ends its terminal paragraph", "<details>Example\n<div>Notes\n<p>Explanation\n</div>\n</details>\n\n" + extraBody, 2, true},
 		{"mismatched close cannot pop paragraph or details", "<details>\n<p>Example\n</div>\n</unknown>\n" + extraBody, 1, false},
 		{"details cannot skip a required inner close", "<details>\n<div>\n<p>Example\n</details>\n" + extraBody, 1, false},
 		{"outer details stays open when inner details closes", "<details>\n<details>\n<p>Example\n</details>\n" + extraBody, 1, false},
@@ -134,6 +135,21 @@ func TestArchitectureHTMLScopeIgnoresQuotedAttributeExamples(t *testing.T) {
 		if len(got) != 2 || got[0] != (architectureScopeTag{name: "details"}) ||
 			got[1] != (architectureScopeTag{name: "details", closing: true}) {
 			t.Fatalf("example title should not create an additional scope tag: %#v", got)
+		}
+	}
+}
+
+func TestArchitectureOptionalParagraphEndOnlyClosesImmediateParent(t *testing.T) {
+	for _, tc := range []struct {
+		body string
+		want bool
+	}{
+		{"<details>\n<div>\n<p>Ordinary explanation\n</div>\n</details>", true},
+		{"<details>\n<div>\n<p>Ordinary explanation\n</details>", false},
+	} {
+		lines, _ := findingLines(tc.body)
+		if _, _, valid := readArchitectureRows(tc.body, lines); valid != tc.want {
+			t.Errorf("scope validity = %v, want %v for %q", valid, tc.want, tc.body)
 		}
 	}
 }
