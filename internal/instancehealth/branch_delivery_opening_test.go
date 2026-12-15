@@ -208,6 +208,19 @@ AND body LIKE '%second-build%'`, f.home, f.operator).Scan(&count); err != nil ||
 				return
 			}
 			assertNotices(0)
+			var originalID string
+			if scenario == "snapshot failure" || scenario == "green rollback" {
+				if err := f.store.DB().QueryRowContext(t.Context(), `SELECT id FROM instance_health_issues WHERE kind='branch_ci_failed' AND subject=? AND state='open'`, f.home+" develop").Scan(&originalID); err != nil || originalID == "" {
+					t.Fatalf("initial branch issue not retained: id=%q err=%v", originalID, err)
+				}
+			}
+			assertIssueState := func(want string) {
+				t.Helper()
+				var state string
+				if err := f.store.DB().QueryRowContext(t.Context(), `SELECT state FROM instance_health_issues WHERE id=?`, originalID).Scan(&state); err != nil || state != want {
+					t.Fatalf("original branch issue %q state=%q want=%q err=%v", originalID, state, want, err)
+				}
+			}
 			if scenario == "snapshot failure" {
 				p.red = false
 				p.workflowConclusion = "success"
@@ -216,11 +229,13 @@ AND body LIKE '%second-build%'`, f.home, f.operator).Scan(&count); err != nil ||
 					t.Fatal("expected local branch snapshot failure")
 				}
 				assertNotices(0)
+				assertIssueState("open")
 				exec(`UPDATE project_watched_branches SET branches_json='["develop"]' WHERE project_id=?`, f.home)
 				if err := m.Check(t.Context()); err != nil {
 					t.Fatal(err)
 				}
 				assertNotices(0)
+				assertIssueState("resolved")
 				return
 			}
 			if scenario == "green rollback" {
@@ -232,11 +247,13 @@ AND body LIKE '%second-build%'`, f.home, f.operator).Scan(&count); err != nil ||
 					t.Fatal("expected branch detector transaction rollback")
 				}
 				assertNotices(0)
+				assertIssueState("open")
 				exec(`DROP TRIGGER refuse_branch_resolution`)
 				if err := m.Check(t.Context()); err != nil {
 					t.Fatal(err)
 				}
 				assertNotices(0)
+				assertIssueState("resolved")
 				return
 			}
 			if err := m.Check(t.Context()); err != nil {
