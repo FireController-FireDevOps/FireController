@@ -438,6 +438,7 @@ func appendRequestSegments(u url.URL, segments []string) url.URL {
 
 func (c *Client) requestWithCapabilities(ctx context.Context, method string, segments []string, query url.Values, scoped bool, key string, body []byte, expectedStatus int, mutation bool, dst any, maxBytes int, decode func([]byte, any) error, wait *sourceWaitOptions, timeout time.Duration, ciAssessmentFacts bool, bodyBudgets ...time.Duration) error {
 	operation := requestOperation(method, segments)
+	preserveWakeReadStatus := !mutation && method == http.MethodGet && isHostWakeBoundedRead(segments)
 	if err := ctx.Err(); err != nil {
 		if mutation {
 			return mutationContextError(err, operation, false)
@@ -584,6 +585,13 @@ func (c *Client) requestWithCapabilities(ctx context.Context, method string, seg
 		}
 		return fail("redirect_rejected", "The service attempted an unsupported redirect.", "Configure the final service address; credentials are not forwarded through redirects.", response.StatusCode)
 	}
+	invalidReadResponse := func() *Error {
+		failure := invalidResponse()
+		if preserveWakeReadStatus && response.StatusCode != expectedStatus {
+			failure.Status = response.StatusCode
+		}
+		return failure
+	}
 	media, _, err := mime.ParseMediaType(response.Header.Get("Content-Type"))
 	if err != nil || media != "application/json" || response.Header.Get("Content-Encoding") != "" {
 		if response.StatusCode >= 500 && response.StatusCode < 600 {
@@ -595,7 +603,7 @@ func (c *Client) requestWithCapabilities(ctx context.Context, method string, seg
 		if mutation {
 			return unknownRequest("invalid_response", operation, "response was invalid", response.StatusCode)
 		}
-		return invalidResponse()
+		return invalidReadResponse()
 	}
 	responseLimit := maxBytes
 	success := response.StatusCode == expectedStatus || wait != nil && response.StatusCode == http.StatusOK
@@ -619,13 +627,13 @@ func (c *Client) requestWithCapabilities(ctx context.Context, method string, seg
 		if mutation {
 			return unknownRequest("invalid_response", operation, "response could not be read", response.StatusCode)
 		}
-		return invalidResponse()
+		return invalidReadResponse()
 	}
 	if len(data) > responseLimit {
 		if mutation {
 			return unknownRequest("invalid_response", operation, "response was oversized", response.StatusCode)
 		}
-		return invalidResponse()
+		return invalidReadResponse()
 	}
 	if !success {
 		// These details belong only to the exact History wait envelopes,
@@ -656,6 +664,9 @@ func (c *Client) requestWithCapabilities(ctx context.Context, method string, seg
 			return unknownRequest("unexpected_status", operation, "returned an unexpected status", response.StatusCode)
 		}
 		failure, _ := c.serviceWaitError(data, response.StatusCode, historyRead, false)
+		if preserveWakeReadStatus {
+			failure.Status = response.StatusCode
+		}
 		return failure
 	}
 	if wait != nil {

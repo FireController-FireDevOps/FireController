@@ -184,16 +184,14 @@ func claimWakeLocation(store *core.Store) http.HandlerFunc {
 			core.WriteError(w, err)
 			return
 		}
-		if err = store.ReadForWrite(r.Context(), scope, func(ctx context.Context, tx *sql.Tx) error {
+		authorize := func(ctx context.Context, tx *sql.Tx) error {
 			return requireBoundWakeWorker(ctx, tx, scope)
-		}); err != nil {
+		}
+		if err = store.ReadForWrite(r.Context(), scope, authorize); err != nil {
 			core.WriteError(w, err)
 			return
 		}
-		result, err := store.Mutate(r.Context(), scope, core.Mutation{Operation: "workers.wake_location", Target: worker, Key: key, Request: req}, func(ctx context.Context, tx *sql.Tx) (any, error) {
-			if err := requireBoundWakeWorker(ctx, tx, scope); err != nil {
-				return nil, err
-			}
+		result, err := store.Mutate(r.Context(), scope, core.Mutation{Operation: "workers.wake_location", Target: worker, Key: key, Request: req, Authorize: authorize}, func(ctx context.Context, tx *sql.Tx) (any, error) {
 			if err := activePrimaryWorker(ctx, tx, scope.ProjectID, worker); err != nil {
 				return nil, err
 			}
@@ -268,16 +266,14 @@ func clearWakeLocation(store *core.Store) http.HandlerFunc {
 			core.WriteError(w, err)
 			return
 		}
-		if err = store.ReadForWrite(r.Context(), scope, func(ctx context.Context, tx *sql.Tx) error {
+		authorize := func(ctx context.Context, tx *sql.Tx) error {
 			return requireBoundWakeWorker(ctx, tx, scope)
-		}); err != nil {
+		}
+		if err = store.ReadForWrite(r.Context(), scope, authorize); err != nil {
 			core.WriteError(w, err)
 			return
 		}
-		result, err := store.Mutate(r.Context(), scope, core.Mutation{Operation: "workers.wake_location.clear", Target: worker, Key: key, Request: req}, func(ctx context.Context, tx *sql.Tx) (any, error) {
-			if err := requireBoundWakeWorker(ctx, tx, scope); err != nil {
-				return nil, err
-			}
+		result, err := store.Mutate(r.Context(), scope, core.Mutation{Operation: "workers.wake_location.clear", Target: worker, Key: key, Request: req, Authorize: authorize}, func(ctx context.Context, tx *sql.Tx) (any, error) {
 			if err := activePrimaryWorker(ctx, tx, scope.ProjectID, worker); err != nil {
 				return nil, err
 			}
