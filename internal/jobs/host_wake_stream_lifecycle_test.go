@@ -21,6 +21,7 @@ type wakeStreamLifecycleWriter struct {
 	*httptest.ResponseRecorder
 	initial           func()
 	afterFlush        func()
+	beforeFirstFrame  func()
 	deadline          time.Time
 	readDeadline      time.Time
 	writes            int
@@ -30,6 +31,11 @@ type wakeStreamLifecycleWriter struct {
 func (w *wakeStreamLifecycleWriter) SetWriteDeadline(at time.Time) error {
 	w.deadline = at
 	w.writes++
+	if !at.IsZero() && w.beforeFirstFrame != nil {
+		callback := w.beforeFirstFrame
+		w.beforeFirstFrame = nil
+		callback()
+	}
 	if at.IsZero() && w.Flushed {
 		w.clearedAfterFrame = true
 	}
@@ -161,5 +167,24 @@ func TestHostWakeStreamRejectsOrdinaryRequestBody(t *testing.T) {
 				t.Fatal("body-bearing HEAD lost the GET-only route contract")
 			}
 		})
+	}
+}
+
+func TestHostWakeShutdownWhileFirstFrameIsBeingPrepared(t *testing.T) {
+	a, project, _, _, _, _, _ := primaryFixture(t)
+	if err := inbox.EnsureSchema(t.Context(), a.store); err != nil {
+		t.Fatal(err)
+	}
+	const manager = "wake-preparing-frame-manager"
+	a.grant(project, manager, "read", "write", "manage")
+	shutdown, stop := context.WithCancel(t.Context())
+	defer stop()
+	jobs.RegisterHostWakeStream(a.mux, a.store, shutdown)
+	req := lifecycleWakeStreamRequest(t, a, t.Context(), http.MethodGet, project, manager)
+	writer := &wakeStreamLifecycleWriter{ResponseRecorder: httptest.NewRecorder(), beforeFirstFrame: stop}
+	a.mux.ServeHTTP(writer, req)
+	if writer.Code != http.StatusServiceUnavailable || writer.Flushed || writer.deadline.IsZero() ||
+		!strings.Contains(writer.Body.String(), "stream_unavailable") {
+		t.Fatalf("unexpected first-frame shutdown response: status=%d, body=%q", writer.Code, writer.Body.String())
 	}
 }
