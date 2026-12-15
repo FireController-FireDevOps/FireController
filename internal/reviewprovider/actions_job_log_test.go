@@ -1028,21 +1028,29 @@ func TestReadActionsJobLogShortValidRangeDoesNotSkipFirstLine(t *testing.T) {
 
 func TestReadActionsJobLogTailProbeSizeSurvivesInterruptedUnknownLength(t *testing.T) {
 	for _, tc := range []struct {
-		name  string
-		body  string
-		tag   string
-		total int64
+		name       string
+		body       string
+		tag        string
+		total      int64
+		emptyProbe bool
 	}{
-		{"bound partial", "one\npa", "\"fixture-log\"", 8},
-		{"probe contradicted by partial line", "one\nabcde", "\"fixture-log\"", -1},
-		{"unbound partial", "one\npa", "", -1},
-		{"different representation", "one\npa", "\"fixture-other\"", -1},
-		{"weak validator", "one\npa", "W/\"fixture-log\"", -1},
+		{"bound partial", "one\npa", "\"fixture-log\"", 8, false},
+		{"empty bound probe", "one\npa", "\"fixture-log\"", -1, true},
+		{"probe contradicted by partial line", "one\nabcde", "\"fixture-log\"", -1, false},
+		{"unbound partial", "one\npa", "", -1, false},
+		{"different representation", "one\npa", "\"fixture-other\"", -1, false},
+		{"weak validator", "one\npa", "W/\"fixture-log\"", -1, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.Header.Get("Range") == "bytes=0-0" {
 					w.Header().Set("ETag", "\"fixture-log\"")
+					if tc.emptyProbe {
+						w.Header().Set("Content-Range", "bytes 0-0/8")
+						w.Header().Set("Content-Length", "1")
+						w.WriteHeader(http.StatusPartialContent)
+						return
+					}
 					http.ServeContent(w, r, "job.log", time.Time{}, strings.NewReader("one\ntwo\n"))
 					return
 				}
