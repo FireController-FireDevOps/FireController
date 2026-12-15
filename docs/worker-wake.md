@@ -40,7 +40,7 @@ block other workers on the host. Resuming does not backfill those skipped
 wake notifications. The original messages and jobs are not acknowledged or
 changed and remain available in FireController.
 
-### Moving a binding without a late wake from the old helper
+## Moving a binding without a late wake from the old helper
 
 For a coordinated handoff, pause the worker and stop all Codex wake helpers
 serving the old project/host. Stop gracefully and wait for both the helpers and
