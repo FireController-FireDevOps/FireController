@@ -1213,3 +1213,37 @@ func TestActionsLogTailTimeoutAcceptsEmptyFramedHead(t *testing.T) {
 		t.Fatalf("empty framed fallback: %+v, %v", got, err)
 	}
 }
+
+func TestReadActionsJobLogEmptyPartialProbeDoesNotProveFinalLine(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Range") == "bytes=0-0" {
+			w.Header().Set("Content-Range", "bytes 0-0/7")
+			w.Header().Set("Content-Length", "1")
+			w.WriteHeader(http.StatusPartialContent)
+			return
+		}
+		conn, wire, err := w.(http.Hijacker).Hijack()
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		defer conn.Close()
+		fmt.Fprint(wire, "HTTP/1.0 200 OK\r\nConnection: close\r\n\r\none\npar")
+		wire.Flush()
+	}))
+	defer server.Close()
+	location := mustURL(t, server.URL)
+	page, err := readJobLogPage(t.Context(), location, 0)
+	if err != nil || page.TotalBytes != -1 || page.NextOffset != 4 || len(page.Page) != 1 {
+		t.Fatalf("incomplete probe supplied page coverage: %+v, %v", page, err)
+	}
+	for _, read := range []func() (ActionsJobLog, error){
+		func() (ActionsJobLog, error) { return readJobLogExcerpt(t.Context(), location) },
+		func() (ActionsJobLog, error) { return readJobLogExcerptFrom(t.Context(), location, 0) },
+	} {
+		out, err := read()
+		if err != nil || out.TotalBytes != -1 || out.ResumeOffset != 4 || len(out.Tail) != 1 {
+			t.Fatalf("incomplete probe supplied excerpt coverage: %+v, %v", out, err)
+		}
+	}
+}

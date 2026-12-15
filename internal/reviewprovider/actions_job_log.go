@@ -494,10 +494,15 @@ func probeJobLogSize(ctx context.Context, location *url.URL) int64 {
 	if err != nil {
 		return -1
 	}
-	response.Body.Close()
-	if response.StatusCode == http.StatusPartialContent ||
-		response.StatusCode == http.StatusRequestedRangeNotSatisfiable && size == 0 {
-		return size
+	defer response.Body.Close()
+	if response.StatusCode == http.StatusPartialContent {
+		var probeByte [1]byte
+		if _, err := io.ReadFull(response.Body, probeByte[:]); err == nil {
+			return size
+		}
+	}
+	if response.StatusCode == http.StatusRequestedRangeNotSatisfiable && size == 0 {
+		return 0
 	}
 	return -1
 }
@@ -542,6 +547,7 @@ func readJobLogPage(ctx context.Context, location *url.URL, offset int64) (Actio
 	}
 	out, end, err := scanJobLog(body, start, offset, skipFirst, unframed && sized == nil || ranged && rangeEnd < total, true)
 	unframed = unframed && (sized == nil || !sized.confirmed)
+	markUnresumableExcerptCap(&out, unframed, end)
 	if err != nil && len(out.Page) == 0 {
 		return ActionsJobLog{}, providerTransportError(ctx, err, false)
 	}
