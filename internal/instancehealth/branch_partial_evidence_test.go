@@ -3,6 +3,7 @@ package instancehealth
 import (
 	"context"
 	"errors"
+	"slices"
 	"testing"
 
 	"github.com/benhook1013/FireController/internal/reviewprovider"
@@ -26,7 +27,10 @@ func TestIndexedRedSurvivesKnownSiblingCompletion(t *testing.T) {
 			used := []reviewprovider.CICheckRun{red, sibling}
 			workflows := map[int64]reviewprovider.ActionsHeadRun{10: {CheckSuiteID: 10, WorkflowID: 1, RunAttempt: 1, Status: "in_progress"}}
 			confirmed, changed := discardSupersededRedChecks(reviewprovider.CIResultInventory{Checks: used}, workflows, used, tc.final)
-			if !changed || (len(confirmed.Checks) == 1 && len(workflows) == 1) != tc.retain {
+			wantRun := reviewprovider.ActionsHeadRun{CheckSuiteID: 10, WorkflowID: 1, RunAttempt: 1, Status: "in_progress"}
+			if !changed || (tc.retain && (!slices.Equal(confirmed.Checks, []reviewprovider.CICheckRun{red}) ||
+				len(workflows) != 1 || workflows[10] != wantRun)) ||
+				(!tc.retain && (len(confirmed.Checks) != 0 || len(workflows) != 0)) {
 				t.Fatalf("incorrect proof retention: changed=%v checks=%+v workflows=%+v", changed, confirmed.Checks, workflows)
 			}
 		})
