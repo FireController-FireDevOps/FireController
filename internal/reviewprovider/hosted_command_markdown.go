@@ -8,6 +8,25 @@ import (
 var publicationStandaloneMarkdownBlock = regexp.MustCompile(`^(?:#{1,6}(?:[ \t]|$)|(?:[ \t]*[-*_]){3,}[ \t]*$|(?:=+|-+)[ \t]*$)`)
 var publicationMarkdownListItem = regexp.MustCompile(`^(?:[-+*]|[0-9]{1,9}[.)])[ \t]+`)
 
+// Standard block HTML can interrupt a paragraph. Custom-tag-only blocks start
+// only outside one. Both leave their entire raw block unparsed through a blank
+// line (CommonMark 0.31.2, HTML block kinds 6 and 7).
+var publicationBlockHTML = regexp.MustCompile(`(?i)^</?(?:address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|dd|details|dialog|dir|div|dl|dt|fieldset|figcaption|figure|footer|form|frame|frameset|h[1-6]|head|header|hr|html|iframe|legend|li|link|main|menu|menuitem|nav|noframes|ol|optgroup|option|p|param|search|section|summary|table|tbody|td|tfoot|th|thead|title|tr|track|ul)(?:[ \t]|/?>|$)`)
+
+const publicationMarkupSpace = `[ \t]*(?:\r?\n[ \t]*)?`
+const publicationMarkupAttribute = `[a-zA-Z_:][a-zA-Z0-9_.:-]*(?:` + publicationMarkupSpace +
+	`=` + publicationMarkupSpace + "(?:[^ \t\r\n\"'=<>`]+|\"[^\"]*\"|'[^']*'))?"
+const publicationInlineHTMLTag = `</[a-zA-Z][a-zA-Z0-9-]*` + publicationMarkupSpace + `>|<[a-zA-Z][a-zA-Z0-9-]*(?:(?:[ \t]+|[ \t]*\r?\n[ \t]*)` +
+	publicationMarkupAttribute + `)*` + publicationMarkupSpace + `/?>`
+const publicationAutolinkDomainPart = `[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?`
+
+var publicationInlineOwner = regexp.MustCompile(publicationInlineHTMLTag +
+	`|<[a-zA-Z][a-zA-Z0-9+.-]{1,31}:[^\x00-\x20<>]*>` +
+	"|<[a-zA-Z0-9.!#$%&'*+/=?^_`{|}~-]+@" + publicationAutolinkDomainPart +
+	`(?:\.` + publicationAutolinkDomainPart + `)*>`)
+var publicationRawTextHTML = regexp.MustCompile(`(?i)^<(?:pre|script|style|textarea)(?:[ \t>]|$)`)
+var publicationStandaloneHTML = regexp.MustCompile(`^(?:` + publicationInlineHTMLTag + `)[ \t]*$`)
+
 // publicationMaskInlineCode is a command-only lexer. It keeps exact line
 // boundaries and masks code bytes with non-space sentinels so neither commands
 // nor HTML tokens can be made by joining text across a literal span.
@@ -17,7 +36,7 @@ func publicationMaskInlineCode(body string) string {
 	}
 	masked := []byte(body)
 	start, offset := 0, 0
-	hiddenComment := false
+	hiddenComment, rawHTML := false, false
 	var fence byte
 	var fenceLength int
 	for _, raw := range strings.SplitAfter(body, "\n") {
@@ -25,6 +44,13 @@ func publicationMaskInlineCode(body string) string {
 		trimmed := strings.TrimLeft(line, " ")
 		indent := len(line) - len(trimmed)
 		end := offset + len(raw)
+		blank := strings.Trim(trimmed, " \t") == ""
+		if rawHTML && !blank {
+			publicationTrackRawComments(raw, &hiddenComment)
+			start, offset = end, end
+			continue
+		}
+		rawHTML = false
 		marker, width := publicationFenceDelimiter(trimmed, indent)
 		if fence != 0 {
 			if marker == fence && width >= fenceLength && strings.TrimSpace(trimmed[width:]) == "" {
@@ -35,8 +61,10 @@ func publicationMaskInlineCode(body string) string {
 		}
 		html := publicationHTMLBlockTag.FindStringIndex(trimmed)
 		indentedBlock := offset == start && (indent > 3 || strings.HasPrefix(trimmed, "\t"))
-		opaque := marker != 0 || indentedBlock || strings.HasPrefix(trimmed, ">") || html != nil && html[0] == 0
-		standalone := strings.Trim(trimmed, " \t") == "" || publicationStandaloneMarkdownBlock.MatchString(trimmed) ||
+		htmlBlock := indent <= 3 && (publicationBlockHTML.MatchString(trimmed) ||
+			offset == start && !publicationRawTextHTML.MatchString(trimmed) && publicationStandaloneHTML.MatchString(trimmed))
+		opaque := marker != 0 || indentedBlock || htmlBlock || strings.HasPrefix(trimmed, ">") || html != nil && html[0] == 0
+		standalone := blank || publicationStandaloneMarkdownBlock.MatchString(trimmed) ||
 			indent <= 3 && strings.HasPrefix(trimmed, "<!--")
 		list := publicationMarkdownListItem.MatchString(trimmed)
 		if opaque || standalone || list {
@@ -49,6 +77,10 @@ func publicationMaskInlineCode(body string) string {
 				if marker != 0 {
 					fence, fenceLength = marker, width
 				}
+				rawHTML = htmlBlock
+				if rawHTML {
+					publicationTrackRawComments(raw, &hiddenComment)
+				}
 				start = end
 			}
 		}
@@ -56,6 +88,23 @@ func publicationMaskInlineCode(body string) string {
 	}
 	publicationMaskCodeBlock(body[start:], masked[start:], &hiddenComment)
 	return string(masked)
+}
+
+func publicationTrackRawComments(line string, hidden *bool) {
+	// The visibility pass still tracks comments in raw blocks. Keep this
+	// preparatory pass in sync, without interpreting backticks in raw HTML.
+	for line != "" {
+		marker := "<!--"
+		if *hidden {
+			marker = "-->"
+		}
+		at := strings.Index(line, marker)
+		if at < 0 {
+			return
+		}
+		*hidden = !*hidden
+		line = line[at+len(marker):]
+	}
 }
 
 func publicationFenceDelimiter(trimmed string, indent int) (byte, int) {
@@ -81,8 +130,9 @@ func publicationMaskCodeBlock(block string, masked []byte, hiddenComment *bool) 
 		next[i] = lastByLength[width]
 		lastByLength[width] = i + 1
 	}
+	owners := publicationInlineOwner.FindAllStringIndex(block, -1)
 	offset, open := 0, strings.Index(block, "<!--")
-	for i := 0; offset < len(block); {
+	for i, owner := 0, 0; offset < len(block); {
 		if *hiddenComment {
 			close := strings.Index(block[offset:], "-->")
 			if close < 0 {
@@ -95,6 +145,24 @@ func publicationMaskCodeBlock(block string, masked []byte, hiddenComment *bool) 
 		for i < len(ticks) && ticks[i][0] < offset {
 			i++
 		}
+		for owner < len(owners) && owners[owner][0] < offset {
+			owner++
+		}
+		// A tag or autolink that starts first owns any backticks inside it.
+		// If a code opener starts first, its closer is still matched in the
+		// raw text; HTML-looking content inside code stays literal.
+		if owner < len(owners) && (i == len(ticks) || owners[owner][0] < ticks[i][0]) &&
+			(open < 0 || owners[owner][0] < open) {
+			token := owners[owner]
+			owner++
+			if !publicationMarkdownEscaped(block, token[0]) {
+				offset = token[1]
+				if open >= 0 && open < offset {
+					open = publicationNextComment(block, offset)
+				}
+			}
+			continue
+		}
 		if open >= 0 && (i == len(ticks) || open < ticks[i][0]) {
 			offset = open + len("<!--")
 			*hiddenComment = true
@@ -104,11 +172,7 @@ func publicationMaskCodeBlock(block string, masked []byte, hiddenComment *bool) 
 			break
 		}
 		start := ticks[i][0]
-		backslashes := 0
-		for pos := start - 1; pos >= 0 && block[pos] == '\\'; pos-- {
-			backslashes++
-		}
-		if next[i] == 0 || backslashes%2 != 0 {
+		if next[i] == 0 || publicationMarkdownEscaped(block, start) {
 			i++
 			continue
 		}
@@ -124,6 +188,14 @@ func publicationMaskCodeBlock(block string, masked []byte, hiddenComment *bool) 
 		}
 		i++
 	}
+}
+
+func publicationMarkdownEscaped(block string, at int) bool {
+	backslashes := 0
+	for pos := at - 1; pos >= 0 && block[pos] == '\\'; pos-- {
+		backslashes++
+	}
+	return backslashes%2 != 0
 }
 
 func publicationNextComment(block string, offset int) int {
