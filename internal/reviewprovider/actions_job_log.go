@@ -674,8 +674,7 @@ func readJobLogExcerpt(ctx context.Context, location *url.URL) (ActionsJobLog, e
 	if ctx.Err() == nil && tail.scanFrom > 0 {
 		response, headStart, headRangeEnd, headTotal, rangeErr := jobLogRange(ctx, location, "bytes=0-"+strconv.FormatInt(tail.scanFrom-1, 10))
 		if rangeErr == nil {
-			sizeChanged = total >= 0 && headTotal >= 0 && headTotal != total &&
-				(response.StatusCode == http.StatusPartialContent || response.StatusCode == http.StatusRequestedRangeNotSatisfiable)
+			sizeChanged = total >= 0 && headTotal >= 0 && headTotal != total
 			if headStart == 0 && response.StatusCode != http.StatusRequestedRangeNotSatisfiable {
 				cutLast := tail.scanFrom != total || headRangeEnd != total || headTotal != total
 				head, headEnd, _ = scanJobLog(io.LimitReader(response.Body, tail.scanFrom), 0, -1, false, cutLast, false)
@@ -801,7 +800,7 @@ func readJobLogExcerptFrom(ctx context.Context, location *url.URL, from int64) (
 	out.ResumeOffset = -1
 	// A framed zero-length response or an exact zero-byte witness confirms EOF.
 	out.confirmedEmpty = response.StatusCode == http.StatusOK && from == 0 &&
-		(total == 0 || sized != nil && sized.confirmed && sized.expected == 0) && end == 0 && err == nil && !out.Truncated
+		!unframed && total <= 0 && end == 0 && err == nil && !out.Truncated
 	out.TotalBytes = retainedJobLogProbeSize(jobLogExactByteTotal(total, end, err == nil && !out.Truncated && !unframed), end, sized)
 	if err != nil || out.Truncated || unframed || total >= 0 && end < total {
 		if end <= from {

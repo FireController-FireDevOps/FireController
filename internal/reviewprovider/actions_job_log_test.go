@@ -1173,11 +1173,21 @@ func TestUnverifiedExcerptAtCapCannotLookComplete(t *testing.T) {
 
 func TestActionsLogChangedRangeSizeDoesNotConfirmCoverage(t *testing.T) {
 	log := jobLogFixture(90000, nil)
-	for _, changed := range []bool{false, true} {
+	for _, mode := range []string{"matching", "changed partial", "changed full", "unknown full"} {
+		changed := mode == "changed partial" || mode == "changed full"
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			body := log
 			if changed && !strings.HasPrefix(r.Header.Get("Range"), "bytes=-") {
 				body += "later ordinary line\n"
+			}
+			if !strings.HasPrefix(r.Header.Get("Range"), "bytes=-") && (mode == "changed full" || mode == "unknown full") {
+				if mode == "changed full" {
+					w.Header().Set("Content-Length", strconv.Itoa(len(body)))
+				} else {
+					w.(http.Flusher).Flush()
+				}
+				fmt.Fprint(w, body)
+				return
 			}
 			http.ServeContent(w, r, "job.log", time.Time{}, strings.NewReader(body))
 		}))
@@ -1185,7 +1195,21 @@ func TestActionsLogChangedRangeSizeDoesNotConfirmCoverage(t *testing.T) {
 		server.Close()
 		if err != nil || changed && (!got.Truncated || got.TotalBytes != -1 || got.ResumeOffset != 0) ||
 			!changed && (got.Truncated || got.TotalBytes != int64(len(log)) || got.ResumeOffset != -1) {
-			t.Fatalf("changed=%v: total=%d resume=%d truncated=%v err=%v", changed, got.TotalBytes, got.ResumeOffset, got.Truncated, err)
+			t.Fatalf("mode=%s: total=%d resume=%d truncated=%v err=%v", mode, got.TotalBytes, got.ResumeOffset, got.Truncated, err)
 		}
+	}
+}
+
+func TestActionsLogTailTimeoutAcceptsEmptyFramedHead(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		w.(http.Flusher).Flush() // clean empty chunked body, no Content-Length
+	}))
+	defer server.Close()
+	expired, cancel := context.WithDeadline(t.Context(), time.Now().Add(-time.Second))
+	defer cancel()
+	got, err := readJobLogHeadAfterTailTimeout(t.Context(), expired, mustURL(t, server.URL), context.DeadlineExceeded)
+	if err != nil || !got.confirmedEmpty || got.TotalBytes != 0 || got.ResumeOffset != -1 {
+		t.Fatalf("empty framed fallback: %+v, %v", got, err)
 	}
 }

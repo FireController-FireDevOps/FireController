@@ -35,6 +35,10 @@ func (r *jobLogTransportReader) ReadActionsJobLog(_ context.Context, repo string
 	if offset >= 0 {
 		answer.Page = []reviewprovider.ActionsJobLogLine{{Offset: offset, Text: "ordinary output"}}
 		switch offset {
+		case 5:
+			answer.Page = nil
+			answer.Truncated = true
+			answer.NextOffset = 24
 		case 10:
 			answer.Page[0].Text = "first output"
 			answer.NextOffset = 24
@@ -112,6 +116,14 @@ func TestActionsJobLogCLIMCPContinueOrdinaryPage(t *testing.T) {
 		return answer
 	}
 	for _, read := range []func(int64) client.ActionsJobLog{mcpPage, cliPage} {
+		empty := read(5)
+		if empty.Page == nil || empty.Page.Text != "" || !empty.Truncated || empty.NextOffset == nil || *empty.NextOffset != 24 {
+			t.Fatalf("empty page lost its continuation: %+v", empty)
+		}
+		afterEmpty := read(*empty.NextOffset)
+		if afterEmpty.Page == nil || afterEmpty.Page.Offset != 24 || afterEmpty.Page.Text != "next output" {
+			t.Fatalf("empty page continuation skipped next line: %+v", afterEmpty)
+		}
 		first := read(10)
 		if first.Page == nil || first.Page.Offset != 10 || first.NextOffset == nil || *first.NextOffset != 24 {
 			t.Fatal("first page did not retain its continuation")
