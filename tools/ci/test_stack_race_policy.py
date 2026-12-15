@@ -99,6 +99,34 @@ class StackRacePolicyTests(unittest.TestCase):
                                        REPOSITORY["full_name"], contains), "full")
         self.assertEqual(candidates, [14])
 
+    def test_indeterminate_terminal_tip_still_checks_next_tip_for_exact_proof(self):
+        selected = pull(12, "stack/parent", "stack/child", head_sha=sha("b"))
+        first = pull(13, "stack/child", "stack/first", base_sha=sha("b"), head_sha=sha("c"))
+        second = pull(14, "stack/child", "stack/second", base_sha=sha("b"), head_sha=sha("d"))
+        merge = sha("e")
+        second_current = dict(second, mergeable=True, merge_commit_sha=merge)
+        repo = REPOSITORY["full_name"]
+        replies = {
+            "pulls/13": dict(first, mergeable=None),
+            "pulls/14": second_current,
+            f"git/commits/{merge}": {"parents": [{"sha": sha("b")}, {"sha": sha("d")}]},
+            f"compare/{sha('a')}...{merge}?per_page=1": {"merge_base_commit": {"sha": sha("a")}},
+            "contents/.github/workflows/stack-tip-change.yml": {"type": "file"},
+        }
+        for exact, mode in ((True, "scoped"), (False, "full")):
+            with (self.subTest(mode=mode),
+                  patch.object(policy, "github_get", side_effect=lambda _repo, path: replies[path]) as read,
+                  patch.object(policy, "supports_dispatch", return_value=True),
+                  patch.object(policy.exact_ci, "has_exact_full_tip_ci", return_value=exact) as proof):
+                result = policy.decide(
+                    event_for(selected), [selected, first, second], repo,
+                    lambda upstream, tip: policy.contains_upstream(repo, upstream, tip),
+                )
+                self.assertEqual(result, mode)
+                self.assertEqual([call.args[1] for call in read.call_args_list][:2], ["pulls/13", "pulls/14"])
+                proof.assert_called_once()
+                self.assertEqual(proof.call_args.args[:3], (repo, second_current, merge))
+
     def test_github_tip_comparison_must_include_both_upstream_revisions(self):
         selected = pull(12, "stack/parent", "stack/child", head_sha=sha("b"))
         tip = pull(14, "stack/middle", "stack/tip", base_sha=sha("c"), head_sha=sha("d"))
@@ -450,10 +478,13 @@ class StackRacePolicyTests(unittest.TestCase):
 
     def test_reachable_stale_base_cannot_stand_in_for_a_same_repo_tip(self):
         selected = pull(12, "stack/parent", "stack/child")
-        child = pull(13, "stack/child", "stack/tip", base_sha=sha("c"))
+        eligible = pull(13, "stack/child", "stack/eligible", base_sha=sha("b"))
+        stale = pull(14, "stack/child", "stack/stale", base_sha=sha("c"))
 
-        with self.assertRaises(policy.InvalidInput):
-            decide(event_for(selected), [selected, child], "FireController/FireController")
+        with patch.object(policy, "contains_upstream", return_value=True) as proof:
+            with self.assertRaises(policy.InvalidInput):
+                policy.decide(event_for(selected), [selected, eligible, stale], REPOSITORY["full_name"], proof)
+        proof.assert_not_called()
 
     def test_unrelated_fork_row_with_invalid_head_does_not_reject_the_chain(self):
         selected = pull(12, "stack/parent", "stack/child")

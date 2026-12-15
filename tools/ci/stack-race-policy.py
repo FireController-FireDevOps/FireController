@@ -274,8 +274,14 @@ def decide(event, pulls, expected_repository, contains_upstream):
         frames.append((child_head, pull["head"]["sha"], iter(children.get(child_head, ()))))
 
     for node, tip in ready.items():
-        if node not in nonterminal and contains_upstream(selected, tip):
-            return "scoped"
+        if node in nonterminal:
+            continue
+        try:
+            if contains_upstream(selected, tip):
+                return "scoped"
+        except PROVIDER_READ_ERRORS:
+            # This tip supplied no proof. Other validated tips still may.
+            continue
     return "full"
 
 
@@ -451,16 +457,10 @@ def predecessors_needing_full(event, current, pulls, repo, contains_upstream):
             continue
 
         parent_event = {"repository": event["repository"], "pull_request": parent}
-        def remaining_proof(upstream, tip):
-            try:
-                return contains_upstream(upstream, tip)
-            except PROVIDER_READ_ERRORS:
-                return False
-
         # Concurrent departures can erase the old delegation path. Only
         # positive proof in the live graph can suppress exact full recovery.
         try:
-            covered = decide(parent_event, after, repo, remaining_proof) == "scoped"
+            covered = decide(parent_event, after, repo, contains_upstream) == "scoped"
         except InvalidInput:
             covered = False
         if not covered:
