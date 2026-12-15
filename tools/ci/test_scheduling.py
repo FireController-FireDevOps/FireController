@@ -8,7 +8,7 @@ import unittest
 ROOT = Path(__file__).resolve().parents[2]
 WORKFLOW = ROOT / '.github/workflows/ci.yml'
 WORKFLOW_SUPERSESSION = """concurrency:
-  group: firecontroller-ci-${{ github.event_name }}-${{ github.ref }}${{ github.event.action == 'ready_for_review' && '-ready' || '' }}
+  group: ${{ github.event_name == 'workflow_dispatch' && format('firecontroller-ci-stack-tip-{0}-{1}-{2}-{3}', inputs.pull, inputs.head, inputs.base, inputs.merge) || format('firecontroller-ci-{0}-{1}{2}', github.event_name, github.ref, github.event.action == 'ready_for_review' && '-ready' || '') }}
   cancel-in-progress: ${{ github.event_name != 'push' }}
 """
 STACK_GATE_NAME = (
@@ -158,8 +158,11 @@ class WorkflowAdmission:
         self.pending = {}
         self.cancelled = []
 
-    def submit(self, run, event, ref, ready=False):
-        group = f'firecontroller-ci-{event}-{ref}'.lower()
+    def submit(self, run, event, ref, ready=False, comparison=None):
+        if event == 'workflow_dispatch':
+            group = 'firecontroller-ci-stack-tip-' + '-'.join(comparison)
+        else:
+            group = f'firecontroller-ci-{event}-{ref}'.lower()
         if ready:
             group += '-ready'
         if group not in self.active:
@@ -184,6 +187,26 @@ class SchedulingTests(unittest.TestCase):
     def setUp(self):
         self.text = WORKFLOW.read_text()
         self.jobs = inventory(self.text)
+
+    def test_late_dispatch_cannot_cancel_the_newer_comparison_on_the_same_branch(self):
+        admission = WorkflowAdmission()
+        ref = 'refs/heads/stack/tip'
+        newer = ('12', 'head-new', 'base-new', 'merge-new')
+        older = ('12', 'head-old', 'base-old', 'merge-old')
+        admission.submit('new', 'workflow_dispatch', ref, comparison=newer)
+        admission.submit('late-old', 'workflow_dispatch', ref, comparison=older)
+        self.assertEqual(set(admission.active.values()), {'new', 'late-old'})
+        self.assertEqual(admission.cancelled, [])
+        admission.submit('new-again', 'workflow_dispatch', ref, comparison=newer)
+        self.assertEqual(set(admission.active.values()), {'new-again', 'late-old'})
+        self.assertEqual(admission.cancelled, ['new'])
+
+    def test_tip_change_workflow_accepts_real_base_edits_including_to_protected_branches(self):
+        handler = (WORKFLOW.parent / 'stack-tip-change.yml').read_text()
+        self.assertIn('pull_request_target:\n    types: [closed, converted_to_draft, edited]', handler)
+        self.assertIn("github.event.action == 'edited' && github.event.changes.base.ref.from != null", handler)
+        self.assertIn("\n        || (github.event.action != 'edited'\n", handler)
+        self.assertIn('ref: ${{ github.workflow_sha }}', handler)
 
     def test_skipped_dispatch_verifier_does_not_skip_the_normal_check_graph(self):
         jobs = dict(re.findall(r"(?ms)^  ([\w-]+):\n(.*?)(?=^  [\w-]+:\n|\Z)", self.text))

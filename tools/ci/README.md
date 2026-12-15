@@ -24,9 +24,9 @@ Local `make check`, `make test`, build and smoke entry points retain their exist
 
 The [CI scheduling contract](scheduling.md) owns this workflow's job inventory and per-PR and per-branch supersession.
 
-## Full qualification after a tip closes or returns to draft
+## Full qualification after a stack topology change
 
-The [stack tip change workflow](../../.github/workflows/stack-tip-change.yml) runs from the trusted default branch. When a same-repository tip closes or returns to draft, it dispatches CI on the newly deepest ready upstream PR if that PR previously had a ready descendant. The dispatch verifies the PR number, head, base and synthetic merge before beginning full race, packaging and native checks. It skips reuse and uses `stack-tip-validate` so a dispatched stacked comparison cannot supply the protected `validate` context.
+The [stack tip change workflow](../../.github/workflows/stack-tip-change.yml) runs from the trusted default branch. When a same-repository tip closes, returns to draft or changes base, it dispatches CI on the former chain's newly deepest ready PR if that PR lost its last ready descendant. Title and body edits leave the workflow job skipped. The dispatch verifies the PR number, head, base and synthetic merge before beginning full race, packaging and native checks. Dispatch concurrency uses those same four inputs, so requests for a superseded comparison cannot cancel a run for the newer comparison. This full run skips reuse and uses `stack-tip-validate` so a dispatched stacked comparison cannot supply the protected `validate` context.
 
 ## Rerun CI on base change
 
