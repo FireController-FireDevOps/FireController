@@ -290,12 +290,24 @@ func follow(ctx context.Context, fc wakeService, host, path string, state *wakeS
 		}
 		var callbackErr error
 		err := fc.StreamHostWake(ctx, host, state.Cursor, func(page client.HostWakeAttentionPage) error {
+			// Bound the replay batch even when pages for one binding retain
+			// multiple fallback candidates. Drain only the durable batch;
+			// do not advance past this page until that drain succeeds.
+			count := len(state.Pending)
+			for _, older := range state.Alternatives {
+				count += len(older)
+			}
+			if count > 0 && count+len(page.Items) > maxPending {
+				if callbackErr = drain(ctx, fc, host, path, state, queue); callbackErr != nil {
+					return callbackErr
+				}
+			}
 			if callbackErr = acceptPage(path, state, page); callbackErr != nil {
 				return callbackErr
 			}
 			if page.HasMore {
 				return nil
-			} // coalesce across one bounded replay burst
+			} // coalesce within the bounded replay batch
 			callbackErr = drain(ctx, fc, host, path, state, queue)
 			return callbackErr
 		})
