@@ -724,7 +724,7 @@ export function saveReviewQueuePage(api: object, entry: string, state: ReviewQue
   reviewQueueHistory.set(api, entries);
 }
 
-export function scheduleReviewQueueScroll(queue: HTMLElement | null, offset: number, finish: (apply: boolean) => void) {
+export function scheduleReviewQueueScroll(queue: HTMLElement | null, offset: number, finish: (apply: boolean) => void, pageReady = true) {
   let frame: number | undefined;
   let observer: MutationObserver | undefined;
   function cleanup() {
@@ -765,7 +765,7 @@ export function scheduleReviewQueueScroll(queue: HTMLElement | null, offset: num
   window.addEventListener('touchmove', cancel, {passive: true});
   window.addEventListener('pointerdown', cancel, {passive: true});
   window.addEventListener('keydown', keydown);
-  schedule();
+  if (pageReady) schedule();
   return cleanup;
 }
 
@@ -832,16 +832,16 @@ function ReviewQueuePage({ entry, finished }: {entry: string; finished: boolean}
       setPaging(previous => ({ trail: [...previous.trail.slice(0, previous.index + 1), next], index: previous.index + 1, pinned: snapshot, scroll: 0 }));
     }
   };
-  useEffect(() => {
+  useLayoutEffect(() => {
     const scroll = restoreScroll.current;
-    // Apply paging resets and POP restoration only once the matching page
-    // has rendered, never to the old page during an in-flight read.
-    if (!page || !scroll || scroll.cursor !== cursor) return;
+    // Give user input priority as soon as the matching cursor is pending,
+    // but apply its reset only after the matching page has rendered.
+    if (!scroll || scroll.cursor !== cursor) return;
     return scheduleReviewQueueScroll(queueList.current, scroll.offset, apply => {
       if (restoreScroll.current !== scroll) return;
       if (apply) window.scrollTo(0, scroll.offset);
       restoreScroll.current = undefined;
-    });
+    }, !!page);
   }, [page, cursor]);
   useEffect(() => {
     if (!seekHead) return;
