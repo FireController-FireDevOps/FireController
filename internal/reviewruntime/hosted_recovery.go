@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"strconv"
-	"strings"
 	"time"
 
 	"github.com/benhook1013/FireController/internal/core"
@@ -115,9 +114,7 @@ func hostedOriginalCheckBefore(comments []reviewprovider.IssueComment, trigger r
 		if comment.ID == trigger.CommentID || comment.CreatedAt.Before(trigger.CreatedAt) {
 			continue
 		}
-		first, _, _ := strings.Cut(comment.Body, "\n")
-		first = strings.ToLower(strings.TrimSpace(first))
-		if first != "@coderabbitai review" && first != "@coderabbitai full review" {
+		if !reviewprovider.HasVisibleHostedReviewCommand(comment.Body) {
 			continue
 		}
 		if before.IsZero() || comment.CreatedAt.Before(before) {

@@ -115,7 +115,7 @@ func omittedHostedCountCompletions(s HostedPublicationSnapshot, provider Author,
 					}
 				}
 			}
-		} else if publicationHasReviewCommand(c.Body) {
+		} else if HasVisibleHostedReviewCommand(c.Body) {
 			commands = append(commands, c)
 		}
 	}

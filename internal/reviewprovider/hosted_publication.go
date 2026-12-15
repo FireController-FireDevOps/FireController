@@ -230,7 +230,9 @@ func publicationIssueClockValid(c IssueComment, observedAt time.Time) bool {
 	return !c.UpdatedAt.Before(c.CreatedAt) && !c.UpdatedAt.After(observedAt)
 }
 
-func publicationHasReviewCommand(body string) bool {
+// HasVisibleHostedReviewCommand detects a review command outside quoted, fenced,
+// indented, or HTML preformatted content.
+func HasVisibleHostedReviewCommand(body string) bool {
 	for _, line := range publicationVisibleLines(body) {
 		if publicationCommand.MatchString(line) {
 			return true
@@ -253,7 +255,7 @@ func validHostedSnapshot(s HostedPublicationSnapshot, archiveProvider *Author) b
 		if c.ID <= 0 || seen[c.ID] || !add(c.Body) || !publicationValidActor(c.Author) || !hostedTriggerTime(c.CreatedAt) || !hostedTriggerTime(c.UpdatedAt) {
 			return false
 		}
-		if !publicationIssueClockValid(c, s.ObservedAt) && (archiveProvider == nil || publicationActor(c.Author, *archiveProvider) || publicationHasReviewCommand(c.Body)) {
+		if !publicationIssueClockValid(c, s.ObservedAt) && (archiveProvider == nil || publicationActor(c.Author, *archiveProvider) || HasVisibleHostedReviewCommand(c.Body)) {
 			return false
 		}
 		seen[c.ID] = true
@@ -496,14 +498,7 @@ func publicationClosingTime(snapshot HostedPublicationSnapshot, trigger HostedTr
 			}
 			continue
 		}
-		command := false
-		for _, line := range publicationVisibleLines(comment.Body) {
-			if publicationCommand.MatchString(line) {
-				command = true
-				break
-			}
-		}
-		if !command {
+		if !HasVisibleHostedReviewCommand(comment.Body) {
 			continue
 		}
 		when := comment.CreatedAt
