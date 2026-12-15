@@ -180,11 +180,20 @@ func TestHostedAttemptDiagnosticRetainsDetachedSourceRetry(t *testing.T) {
 }
 
 func TestHostedAttemptDiagnosticRetainsDetachedPausedPreparation(t *testing.T) {
+	checkHostedAttemptDiagnosticDetachedPreparation(t, "pull_scheduling_paused", true)
+}
+
+func TestHostedAttemptDiagnosticRetainsDetachedAuthorizationHold(t *testing.T) {
+	checkHostedAttemptDiagnosticDetachedPreparation(t, "automation_authorization_changed", false)
+}
+
+func checkHostedAttemptDiagnosticDetachedPreparation(t *testing.T, reason string, checkScope bool) {
+	t.Helper()
 	f := supervisorFixture(t)
 	receipt := f.enqueue(t, attemptProject, "hosted-diagnostic-paused", "hosted", 2, 1)
 	attempt := f.start(t, attemptProject, receipt)
 	op := roundOperation(t, f, attempt.OperationID)
-	if _, err := f.e.Advance(t.Context(), attemptProject, attempt.ID, attempt.Revision, "held", "pull_scheduling_paused", ""); err != nil {
+	if _, err := f.e.Advance(t.Context(), attemptProject, attempt.ID, attempt.Revision, "held", reason, ""); err != nil {
 		t.Fatal(err)
 	}
 	read := func(pull, token string, status int) {
@@ -207,8 +216,10 @@ func TestHostedAttemptDiagnosticRetainsDetachedPausedPreparation(t *testing.T) {
 		}
 	}
 	read("2", f.reader, http.StatusOK)
-	read("1", f.reader, http.StatusNotFound)
-	read("2", "", http.StatusUnauthorized)
+	if checkScope {
+		read("1", f.reader, http.StatusNotFound)
+		read("2", "", http.StatusUnauthorized)
+	}
 	replacement := f.start(t, attemptProject, receipt)
 	if replacement.ID == attempt.ID {
 		t.Fatal("interrupted attempt reused")
