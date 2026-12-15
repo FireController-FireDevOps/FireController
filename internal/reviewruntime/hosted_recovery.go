@@ -50,6 +50,11 @@ func hostedOriginalCheck(ctx context.Context, reader HostedRecoveryReader, repos
 		return reviewprovider.HostedActivity{}, 0
 	}
 	selector.TriggerAt = trigger.CreatedAt
+	if selector.CheckID != 0 {
+		// The command window admits a new identity; it cannot revoke the
+		// already-bound check's exact diagnostic observation.
+		selector.StartedBefore = time.Time{}
+	}
 	// Share one optional budget between the activity and its attribution read.
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
@@ -324,7 +329,9 @@ func observeHostedAttempt(ctx context.Context, reader HostedRecoveryReader, capt
 			selector := selectors[0]
 			selector.CheckID = engine.HostedObserverOriginalCheckID(check)
 			if mayObserveOriginalHostedCheck(captured.Reason, selector.CheckID) {
-				selector.StartedBefore = hostedOriginalCheckBefore(snapshot.IssueComments, trigger)
+				if selector.CheckID == 0 {
+					selector.StartedBefore = hostedOriginalCheckBefore(snapshot.IssueComments, trigger)
+				}
 				activity, retryAfter := hostedOriginalCheck(ctx, reader, repository.FullName, anchor, trigger, selector)
 				result.retryAfterSeconds = retryAfter
 				engine.RecordHostedObserverCheckActivity(check, activity)
