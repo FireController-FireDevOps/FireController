@@ -607,13 +607,16 @@ func TestReadActionsJobLogSuffixDeadlineAcceptsOnlyConfirmedEmptyHead(t *testing
 	jobLogTailLimit = 60 * time.Millisecond
 	t.Cleanup(func() { jobLogTailLimit = old })
 	for _, tc := range []struct {
-		name      string
-		status    int
-		confirmed bool
+		name           string
+		status         int
+		confirmed      bool
+		explicitLength bool
+		unframed       bool
 	}{
-		{"unsatisfied range", http.StatusRequestedRangeNotSatisfiable, true},
-		{"explicit zero content length", http.StatusOK, true},
-		{"unknown length", http.StatusOK, false},
+		{"unsatisfied range", http.StatusRequestedRangeNotSatisfiable, true, false, false},
+		{"explicit zero content length", http.StatusOK, true, true, false},
+		{"clean chunked EOF", http.StatusOK, true, false, false},
+		{"unframed without corroboration", http.StatusOK, false, false, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -627,7 +630,18 @@ func TestReadActionsJobLogSuffixDeadlineAcceptsOnlyConfirmedEmptyHead(t *testing
 					fmt.Fprint(w, "Error: this is not a log line\n")
 					return
 				}
-				if tc.confirmed {
+				if tc.unframed {
+					conn, wire, err := w.(http.Hijacker).Hijack()
+					if err != nil {
+						t.Error(err)
+						return
+					}
+					defer conn.Close()
+					fmt.Fprint(wire, "HTTP/1.0 200 OK\r\nConnection: close\r\n\r\n")
+					wire.Flush()
+					return
+				}
+				if tc.explicitLength {
 					w.Header().Set("Content-Length", "0")
 				}
 				w.WriteHeader(http.StatusOK)
@@ -1149,6 +1163,101 @@ func TestJobLogPageScanSeparatesIgnoredRangePrefixFromCoverage(t *testing.T) {
 			out.PageSkippedBytes != tc.skipped || out.TotalLines != tc.totalLines ||
 			len(out.Page) != 2 || out.Page[0].Offset != 4 || out.Page[1].Offset != 8 {
 			t.Fatalf("page prefix accounting: %+v, end=%d, err=%v", out, end, err)
+		}
+	}
+}
+
+func TestUnverifiedExcerptAtCapCannotLookComplete(t *testing.T) {
+	for _, tc := range []struct {
+		unverified bool
+		end        int64
+		want       bool
+	}{
+		{true, jobLogStreamLimit, true},
+		{true, jobLogStreamLimit - 1, false},
+		{false, jobLogStreamLimit, false},
+	} {
+		var out ActionsJobLog
+		markUnresumableExcerptCap(&out, tc.unverified, tc.end)
+		if out.Truncated != tc.want {
+			t.Fatalf("cap state: %+v, want truncated=%v", tc, tc.want)
+		}
+	}
+}
+
+func TestActionsLogChangedRangeSizeDoesNotConfirmCoverage(t *testing.T) {
+	log := jobLogFixture(90000, nil)
+	for _, mode := range []string{"matching", "changed partial", "changed full", "unknown full"} {
+		changed := mode == "changed partial" || mode == "changed full"
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			body := log
+			if changed && !strings.HasPrefix(r.Header.Get("Range"), "bytes=-") {
+				body += "later ordinary line\n"
+			}
+			if !strings.HasPrefix(r.Header.Get("Range"), "bytes=-") && (mode == "changed full" || mode == "unknown full") {
+				if mode == "changed full" {
+					w.Header().Set("Content-Length", strconv.Itoa(len(body)))
+				} else {
+					w.(http.Flusher).Flush()
+				}
+				fmt.Fprint(w, body)
+				return
+			}
+			http.ServeContent(w, r, "job.log", time.Time{}, strings.NewReader(body))
+		}))
+		got, err := readJobLogExcerpt(t.Context(), mustURL(t, server.URL))
+		server.Close()
+		if err != nil || changed && (!got.Truncated || got.TotalBytes != -1 || got.ResumeOffset != 0) ||
+			!changed && (got.Truncated || got.TotalBytes != int64(len(log)) || got.ResumeOffset != -1) {
+			t.Fatalf("mode=%s: total=%d resume=%d truncated=%v err=%v", mode, got.TotalBytes, got.ResumeOffset, got.Truncated, err)
+		}
+	}
+}
+
+func TestActionsLogTailTimeoutAcceptsEmptyFramedHead(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		w.(http.Flusher).Flush() // clean empty chunked body, no Content-Length
+	}))
+	defer server.Close()
+	expired, cancel := context.WithDeadline(t.Context(), time.Now().Add(-time.Second))
+	defer cancel()
+	got, err := readJobLogHeadAfterTailTimeout(t.Context(), expired, mustURL(t, server.URL), context.DeadlineExceeded)
+	if err != nil || !got.confirmedEmpty || got.TotalBytes != 0 || got.ResumeOffset != -1 {
+		t.Fatalf("empty framed fallback: %+v, %v", got, err)
+	}
+}
+
+func TestReadActionsJobLogEmptyPartialProbeDoesNotProveFinalLine(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Range") == "bytes=0-0" {
+			w.Header().Set("Content-Range", "bytes 0-0/7")
+			w.Header().Set("Content-Length", "1")
+			w.WriteHeader(http.StatusPartialContent)
+			return
+		}
+		conn, wire, err := w.(http.Hijacker).Hijack()
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		defer conn.Close()
+		fmt.Fprint(wire, "HTTP/1.0 200 OK\r\nConnection: close\r\n\r\none\npar")
+		wire.Flush()
+	}))
+	defer server.Close()
+	location := mustURL(t, server.URL)
+	page, err := readJobLogPage(t.Context(), location, 0)
+	if err != nil || page.TotalBytes != -1 || page.NextOffset != 4 || len(page.Page) != 1 {
+		t.Fatalf("incomplete probe supplied page coverage: %+v, %v", page, err)
+	}
+	for _, read := range []func() (ActionsJobLog, error){
+		func() (ActionsJobLog, error) { return readJobLogExcerpt(t.Context(), location) },
+		func() (ActionsJobLog, error) { return readJobLogExcerptFrom(t.Context(), location, 0) },
+	} {
+		out, err := read()
+		if err != nil || out.TotalBytes != -1 || out.ResumeOffset != 4 || len(out.Tail) != 1 {
+			t.Fatalf("incomplete probe supplied excerpt coverage: %+v, %v", out, err)
 		}
 	}
 }

@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/benhook1013/FireController/internal/inbox"
 	"github.com/benhook1013/FireController/internal/instancehealth"
 	"github.com/benhook1013/FireController/internal/reviewprovider"
 )
@@ -75,6 +76,12 @@ func TestWatchedBranchRedConfirmationRejectsSameSHAReplacement(t *testing.T) {
 	if _, err := f.store.DB().Exec(`INSERT INTO project_watched_branches VALUES(?, '["develop"]',1,'test','2026-01-01T00:00:00Z')`, f.home); err != nil {
 		t.Fatal(err)
 	}
+	if err := inbox.EnsureRolesSchema(t.Context(), f.store); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.store.DB().Exec(`INSERT INTO project_roles VALUES(?,'contact',?,1,'test','2026-01-01T00:00:00Z')`, f.home, f.observer); err != nil {
+		t.Fatal(err)
+	}
 	p := &supersededRedBranchFixture{branchFixture: branchFixture{head: strings.Repeat("a", 40), red: true}, companion: true, replaceOnConfirmation: true}
 	m := instancehealth.New(f.store, instancehealth.Config{BranchCI: func(context.Context, string) instancehealth.BranchCIReader { return p }})
 	if err := m.Check(t.Context()); err != nil {
@@ -97,6 +104,13 @@ func TestWatchedBranchRedConfirmationRejectsSameSHAReplacement(t *testing.T) {
 		if strings.HasPrefix(message, "Branch develop is red") {
 			t.Fatal("replacement repository must not send a notice")
 		}
+	}
+	p.repositoryID, p.replaceOnConfirmation = 0, false
+	if err := m.Check(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if got := pending(t, f.store, f.observer); len(got) != 1 || !strings.Contains(got[0], "Failed checks: other branch check.") {
+		t.Fatalf("stable repository did not notify the same eligible contact: %v", got)
 	}
 }
 
@@ -153,5 +167,45 @@ func TestWatchedBranchRedConfirmationDropsOnlySupersededStatus(t *testing.T) {
 				t.Fatal("verified Actions failure lost")
 			}
 		})
+	}
+}
+
+type lateIndexedCheckFixture struct {
+	supersededRedBranchFixture
+	statusReads int
+}
+
+func (p *lateIndexedCheckFixture) CIResults(ctx context.Context, repo, head string) (reviewprovider.CIResultInventory, error) {
+	inv, err := p.branchFixture.CIResults(ctx, repo, head)
+	p.statusReads++
+	inv.Statuses = []reviewprovider.CICommitStatus{{ID: 7, Context: "external", State: "failure"}}
+	if p.statusReads == 3 {
+		inv.Checks = append(inv.Checks, reviewprovider.CICheckRun{ID: 8, SuiteID: 10, Name: "real check", Status: "queued"})
+	}
+	return inv, err
+}
+
+func (p *lateIndexedCheckFixture) ActionsRunsForHead(ctx context.Context, repo string, id int64, head string) (reviewprovider.ActionsHeadInventory, error) {
+	inv, err := p.branchFixture.ActionsRunsForHead(ctx, repo, id, head)
+	inv.Runs[2].HeadBranch, inv.Runs[2].WorkflowID = "develop", 300
+	return inv, err
+}
+
+func TestWatchedBranchLateIndexedCheckPreservesIndependentFailures(t *testing.T) {
+	f := setup(t)
+	if _, err := f.store.DB().Exec(`INSERT INTO project_watched_branches VALUES(?, '["develop"]',1,'test','2026-01-01T00:00:00Z')`, f.home); err != nil {
+		t.Fatal(err)
+	}
+	p := &lateIndexedCheckFixture{supersededRedBranchFixture: supersededRedBranchFixture{
+		branchFixture: branchFixture{head: strings.Repeat("a", 40), red: true},
+	}}
+	m := instancehealth.New(f.store, instancehealth.Config{BranchCI: func(context.Context, string) instancehealth.BranchCIReader { return p }})
+	if err := m.Check(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	var failed string
+	if err := f.store.DB().QueryRowContext(t.Context(), `SELECT json_extract(value,'$.failed') FROM metadata WHERE key=?`,
+		"instance_health:branch_ci:"+f.home+" develop").Scan(&failed); err != nil || failed != `["external","other branch check"]` {
+		t.Fatalf("expected only independent failures: got %s err=%v", failed, err)
 	}
 }
