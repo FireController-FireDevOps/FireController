@@ -866,13 +866,24 @@ func (m *Monitor) pushForExcept(ctx context.Context, now time.Time, filter healt
 		// Finish bookkeeping for an already accepted push even if the tick is
 		// shutting down. A storage failure can still lead to duplicate delivery.
 		finalize, cancel := context.WithTimeout(context.WithoutCancel(ctx), pushTimeout)
+		var receiptConstraint bool
 		err = m.store.BackgroundWrite(finalize, func(ctx context.Context, tx *sql.Tx) error {
 			_, err := tx.ExecContext(ctx, `UPDATE instance_health_issues SET `+column+`=? WHERE id=?`, at, issue.ID)
+			// Classify the exact update error here, before BackgroundWrite
+			// normalizes it. Other write and commit errors remain fatal.
+			var sqlite interface{ Code() int }
+			receiptConstraint = errors.As(err, &sqlite) && sqlite.Code()&0xff == 19 // SQLITE_CONSTRAINT
 			return err
 		})
 		cancel()
 		if err != nil {
-			return err
+			failed = errors.Join(failed, err)
+			if (openingsBlocked || clearOnly) && issue.State == "resolved" && receiptConstraint && ctx.Err() == nil {
+				// The send has already been accepted. Continue on this page,
+				// but never submit this ID again in the fallback.
+				continue
+			}
+			return failed
 		}
 	}
 	if openingsBlocked && !clearOnly && ctx.Err() == nil {
