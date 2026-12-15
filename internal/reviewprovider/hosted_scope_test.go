@@ -209,3 +209,15 @@ func TestHostedComparisonOnlyRecognizedMetadataAncestorsCanProveScope(t *testing
 		t.Fatal("same-line close/open scope order changed declaration authority")
 	}
 }
+
+func TestHostedContributorComparisonAllowsMarkerlessAndMatching(t *testing.T) {
+	head, base := strings.Repeat("a", 40), strings.Repeat("b", 40)
+	for _, body := range []string{
+		"Ordinary architecture note.",
+		"Reviewing files that changed from the base of the PR and between " + base + " and " + head + ".",
+	} {
+		if !HostedContributorComparisonCompatible(body, head, base) {
+			t.Fatal("compatible contributor could not use independently proved comparison")
+		}
+	}
+}
