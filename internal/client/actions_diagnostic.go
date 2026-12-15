@@ -118,6 +118,18 @@ func actionsDiagnosticEvent(value string) bool {
 	return true
 }
 
+// Keep the wire enum narrow: the provider failure mapper emits these
+// bounded categories rather than provider response text.
+func actionsDiagnosticRefusalReason(reason string) bool {
+	switch reason {
+	case "provider_unavailable", "provider_rate_limited", "provider_unauthorized", "provider_not_found",
+		"provider_invalid_response", "provider_response_too_large", "provider_inventory_incomplete", "provider_observation_changed":
+		return true
+	default:
+		return false
+	}
+}
+
 func actionsDiagnosticFailure(err error) error {
 	var failure *Error
 	if !errors.As(err, &failure) || failure.Status != http.StatusServiceUnavailable || (failure.Code != "actions_diagnostic_busy" && failure.Code != "actions_diagnostic_unavailable") {

@@ -857,7 +857,9 @@ func (c *Client) safeDetails(value any, code string) any {
 	for key, item := range object {
 		switch key {
 		case "reason":
-			if reason, ok := item.(string); ok && (code == "overloaded" && reason == "result_wait_lifetime" || (code == "overloaded" || code == "storage_unavailable") && ciWatchRefusalReason(reason)) {
+			if reason, ok := item.(string); ok && (code == "overloaded" && reason == "result_wait_lifetime" ||
+				(code == "overloaded" || code == "storage_unavailable") && ciWatchRefusalReason(reason) ||
+				code == "actions_diagnostic_unavailable" && actionsDiagnosticRefusalReason(reason)) {
 				result[key] = reason
 			}
 		case "current_revision":
