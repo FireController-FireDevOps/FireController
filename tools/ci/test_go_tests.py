@@ -42,25 +42,38 @@ class PlanTests(unittest.TestCase):
         skip = re.compile(GO.anchored(call["skip"])) if call["skip"] else None
         return {n for n in names if run.search(n) and not (skip and skip.fullmatch(n))}
 
-    def test_pr_race_closure_uses_both_trees_and_falls_back_for_unmapped_changes(self):
+    def test_pr_race_uses_direct_old_and_new_file_owners_and_falls_back(self):
         core, client, daemon, tool = (P + part for part in ("internal/core", "internal/client", "cmd/fcd", "cmd/tool"))
+        packages = {core, client, daemon, tool}
         owners = {"internal/core/service.go": {core}, "cmd/fcd/server_test.go": {daemon},
                   "internal/core/schema.sql": {core}}
-        # A test-only importer lost its edge in the candidate. The base still
-        # connects it to core, and the candidate adds the daemon's import.
-        before = ({core: set(), client: {core}, daemon: set(), tool: set()}, owners)
-        after = ({core: set(), client: set(), daemon: {client}, tool: set()}, owners)
+        # Ownership comes from both exact trees. Consumers are intentionally
+        # not added to the scoped CI slice.
+        before = (packages, owners)
+        after = (packages, owners)
         for status, path, expected in [
             ("M", "cmd/fcd/server_test.go", {daemon}),
-            ("M", "internal/core/service.go", {core, client, daemon}),
-            ("M", "internal/core/schema.sql", {core, client, daemon}),
+            ("M", "internal/core/service.go", {core}),
+            ("M", "internal/core/schema.sql", {core}),
         ]:
             with self.subTest(path=path):
                 self.assertEqual(GO.affected_packages([(status, path)], before, after, lambda _: False), sorted(expected))
+        self.assertNotIn(client, GO.affected_packages([("M", "internal/core/service.go")], before, after, lambda _: False))
+        self.assertNotIn(tool, GO.affected_packages([("M", "internal/core/service.go")], before, after, lambda _: False))
+        old_owner = {**owners, "internal/moved.go": {core}}
+        new_owner = {**owners, "internal/moved.go": {client}}
+        old_new = (packages, old_owner), (packages, new_owner)
+        self.assertEqual(
+            GO.affected_packages([("M", "internal/moved.go")], *old_new, lambda _: False),
+            sorted({core, client}),
+        )
         for change in [[], [("M", "go.mod")], [("M", "tools/ci/README.md")],
                        [("M", "cmd/fcd/unknown.json")], [("T", "cmd/fcd/server_test.go")]]:
             with self.subTest(change=change), self.assertRaises(ValueError):
                 GO.affected_packages(change, before, after, lambda _: False)
+
+        with self.assertRaisesRegex(ValueError, "a selected package was removed"):
+            GO.affected_packages([("D", "cmd/fcd/server_test.go")], before, (packages - {daemon}, {}), lambda _: False)
 
     def test_owned_non_go_paths_keep_their_required_witness(self):
         browser = GO.PREFIX + "internal/webui"
@@ -71,14 +84,14 @@ class PlanTests(unittest.TestCase):
         core = GO.PREFIX + "internal/core"
         browsertypes = GO.PREFIX + "tools/browsertypes"
         inventory = (
-            {browser: set(), mcp: set(), daemon: {browser}, unrelated: set(), wake: set(), core: set(), browsertypes: set()},
+            {browser, mcp, daemon, unrelated, wake, core, browsertypes},
             {"tools/wake/codexresume.go": {wake}},
         )
         cases = [
-            ([("M", "webapp/src/App.tsx")], {browser, daemon}),
-            ([("D", "webapp/src/old.ts")], {browser, daemon}),
-            ([("M", "webapp/src/project-event-types.ts")], {browser, core, daemon}),
-            ([("M", "webapp/src/generated/api-types.ts")], {browser, daemon, browsertypes}),
+            ([("M", "webapp/src/App.tsx")], {browser}),
+            ([("D", "webapp/src/old.ts")], {browser}),
+            ([("M", "webapp/src/project-event-types.ts")], {browser, core}),
+            ([("M", "webapp/src/generated/api-types.ts")], {browser, browsertypes}),
             ([("M", "docs/mcp.md")], {mcp}),
             ([("M", "tools/wake/codexresume.go")], {wake}),
             ([("M", "tools/wake/codexresume_socket_other.go")], {wake}),
@@ -117,7 +130,7 @@ class PlanTests(unittest.TestCase):
             git(root, "clone", "-q", "--depth=1", "--branch", "merge", source.as_uri(), str(shallow))
             git(shallow, "fetch", "-q", "--depth=1", "origin", base)
             daemon_pkg = P + "cmd/fcd"
-            inventory = ({daemon_pkg: set(), P + "cmd/fc": set()}, {"cmd/fcd/main.go": {daemon_pkg}})
+            inventory = ({daemon_pkg, P + "cmd/fc"}, {"cmd/fcd/main.go": {daemon_pkg}})
             output = io.StringIO()
             with mock.patch.object(GO, "ROOT", shallow), mock.patch.object(GO, "race_inventory", return_value=inventory):
                 with contextlib.redirect_stdout(output):
