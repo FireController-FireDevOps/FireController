@@ -110,6 +110,7 @@ func TestActionsDiagnosticOneSlotCancellationAndSourceProjectExclusion(t *testin
 	case <-time.After(time.Second):
 		t.Fatal("provider read not cancelled")
 	}
+	refreshWait(t, f, receipt.ID, "completed")
 	refreshStop(t, stop, done)
 	if reader.scans.Load() != 1 {
 		t.Fatal("cancellation retried", reader.scans.Load())
@@ -120,7 +121,6 @@ func TestActionsDiagnosticOneSlotCancellationAndSourceProjectExclusion(t *testin
 		return diagnosticFacts(repo, id, 0), nil
 	}
 	restart, restarted := refreshStart(t, f, reader)
-	refreshWait(t, f, receipt.ID, "completed")
 	if reader.scans.Load() != 1 {
 		t.Fatal("restart automatically replayed a diagnostic", reader.scans.Load())
 	}
@@ -129,6 +129,29 @@ func TestActionsDiagnosticOneSlotCancellationAndSourceProjectExclusion(t *testin
 		t.Fatal("restart replayed diagnostic", got, err, reader.scans.Load())
 	}
 	refreshStop(t, restart, restarted)
+}
+
+func TestFinishActionsDiagnosticWakesSourceAfterReleasingProject(t *testing.T) {
+	f, _, _ := diagnosticSetup(t)
+	active := &actionsDiagnosticRequest{result: make(chan actionsDiagnosticAnswer, 1)}
+	stale := &actionsDiagnosticRequest{result: make(chan actionsDiagnosticAnswer, 1)}
+	f.e.actionsDiagnosticCurrent = active
+	f.e.actionsDiagnosticProject = attemptProject
+	f.e.finishActionsDiagnostic(stale, actionsDiagnosticAnswer{})
+	select {
+	case <-f.e.sourceWake:
+		t.Fatal("stale diagnostic signaled source scheduler")
+	default:
+	}
+	f.e.finishActionsDiagnostic(active, actionsDiagnosticAnswer{})
+	select {
+	case <-f.e.sourceWake:
+		if f.e.actionsDiagnosticCurrent != nil || f.e.actionsDiagnosticProject != "" {
+			t.Fatal("scheduler was signaled before the project was released")
+		}
+	default:
+		t.Fatal("scheduler was not signaled when the project was released")
+	}
 }
 
 // Resolve fixture identity on the test goroutine. The source callback
