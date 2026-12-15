@@ -22,9 +22,10 @@ type syntheticHealthPushTransport func(*http.Request) (*http.Response, error)
 func (f syntheticHealthPushTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
 func TestBranchPushUsesCurrentWatchAndRetainsIndependentClearance(t *testing.T) {
-	for _, mode := range []string{"normal", "no-reader", "detector-failure", "initial-watch-error", "watch-error-after-first-push", "ambiguous-clear-before-fallback", "clear-receipt-error-before-fallback", "failed-openings", "normal-clear-receipt-error", "opening-receipt-error", "rotate-reserved-clearance"} {
+	for _, mode := range []string{"normal", "no-reader", "local-detector-failure", "detector-failure", "initial-watch-error", "watch-error-after-first-push", "ambiguous-clear-before-fallback", "clear-receipt-error-before-fallback", "failed-openings", "normal-clear-receipt-error", "opening-receipt-error", "rotate-reserved-clearance"} {
 		t.Run(mode, func(t *testing.T) {
 			failReconcile := mode == "detector-failure"
+			localFailure := mode == "local-detector-failure"
 			initialWatchError := mode == "initial-watch-error"
 			rotate := mode == "rotate-reserved-clearance"
 			failedOpenings := mode == "failed-openings" || rotate
@@ -72,6 +73,18 @@ func TestBranchPushUsesCurrentWatchAndRetainsIndependentClearance(t *testing.T) 
 				if receiptError {
 					if _, err := tx.ExecContext(ctx, `CREATE TRIGGER reject_one_clear_receipt BEFORE UPDATE OF clear_pushed_at ON instance_health_issues
  WHEN NEW.subject='project ambiguous' BEGIN SELECT RAISE(ABORT,'synthetic receipt refusal'); END`); err != nil {
+						return err
+					}
+				}
+				if localFailure {
+					if err := observe(ctx, tx, now.Add(-resolvedRetention-time.Hour), observation{kind: "backup_local", subject: "fixture", severity: "warning", detail: "synthetic"}, nil); err != nil {
+						return err
+					}
+					if _, err := tx.ExecContext(ctx, `UPDATE instance_health_issues SET state='resolved',resolved_at=? WHERE kind='backup_local' AND subject='fixture'`, stamp(now.Add(-resolvedRetention-time.Minute))); err != nil {
+						return err
+					}
+					if _, err := tx.ExecContext(ctx, `CREATE TRIGGER refuse_local_prune BEFORE DELETE ON instance_health_issues
+ WHEN OLD.kind='backup_local' BEGIN SELECT RAISE(ABORT,'synthetic detector failure'); END`); err != nil {
 						return err
 					}
 				}
@@ -147,7 +160,7 @@ func TestBranchPushUsesCurrentWatchAndRetainsIndependentClearance(t *testing.T) 
 				if err := monitor.Check(ctx); err != nil {
 					t.Fatal(err)
 				}
-			} else if failReconcile {
+			} else if failReconcile || localFailure {
 				if checkErr, _, pushErr := monitor.check(ctx); checkErr == nil || pushErr != nil {
 					t.Fatalf("detector=%v push=%v", checkErr, pushErr)
 				}
@@ -193,7 +206,7 @@ func TestBranchPushUsesCurrentWatchAndRetainsIndependentClearance(t *testing.T) 
 			if failedOpenings {
 				wantWatched = 19
 			}
-			if failReconcile || initialWatchError || mode == "no-reader" {
+			if failReconcile || localFailure || initialWatchError || mode == "no-reader" {
 				wantWatched = 0
 			}
 			// The rotating ordinary page may also retry the earlier refused

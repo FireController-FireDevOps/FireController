@@ -54,7 +54,15 @@ func assertBranchInboxRotates(t *testing.T, samePageSibling bool) {
 		exec("INSERT INTO project_watched_branches VALUES(?,?,1,'synthetic',?)", project, string(names), at)
 	}
 	exec(`CREATE TRIGGER refuse_first_notice_page BEFORE INSERT ON inbox_messages WHEN NEW.body LIKE '%fixture-refuse%' BEGIN SELECT RAISE(ABORT,'fixture refusal'); END`)
-	monitor := instancehealth.New(f.store, instancehealth.Config{Now: func() time.Time { return now }, BranchCI: func(context.Context, string) instancehealth.BranchCIReader { return nil }})
+	sampledTick := false
+	noticeTime := now.Add(2 * time.Minute)
+	monitor := instancehealth.New(f.store, instancehealth.Config{Now: func() time.Time {
+		if !sampledTick {
+			sampledTick = true
+			return now
+		}
+		return noticeTime
+	}, BranchCI: func(context.Context, string) instancehealth.BranchCIReader { return nil }})
 	assertNotice := func(marker string, want int) {
 		t.Helper()
 		var got int
@@ -69,6 +77,14 @@ func assertBranchInboxRotates(t *testing.T, samePageSibling bool) {
 	assertNotice("fixture-tail", 0)
 	if samePageSibling {
 		assertNotice("fixture-same-page-sibling", 1)
+		var marker string
+		if err := f.store.DB().QueryRowContext(t.Context(), "SELECT notified_at FROM instance_health_issues WHERE id='issue-001'").Scan(&marker); err != nil {
+			t.Fatal(err)
+		}
+		delivered, err := time.Parse(time.RFC3339Nano, marker)
+		if err != nil || !delivered.Equal(noticeTime) {
+			t.Fatalf("branch marker %q used tick start, want %s: %v", marker, noticeTime, err)
+		}
 	}
 	if err := monitor.Check(t.Context()); err != nil {
 		t.Fatalf("second pass: %v", err)

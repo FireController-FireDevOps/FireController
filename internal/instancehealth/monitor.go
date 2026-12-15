@@ -138,7 +138,10 @@ func (m *Monitor) Check(ctx context.Context) error {
 func (m *Monitor) check(ctx context.Context) (checkErr, inboxErr, pushErr error) {
 	now := m.config.Now().UTC()
 	if err := m.reconcileDetectors(ctx, now); err != nil {
-		return err, nil, nil
+		if ctx.Err() == nil {
+			pushErr = m.pushFor(ctx, m.config.Now().UTC(), branchDelivery, true)
+		}
+		return err, nil, pushErr
 	}
 	// Deliver unrelated issues before any remote branch polling. Keep
 	// branch delivery after its separately committed observation.
@@ -352,7 +355,11 @@ func (m *Monitor) writeInboxFor(ctx context.Context, now time.Time, startup bool
 			return err
 		}
 		// Per-issue failures are reported only after successful sibling writes commit.
-		return remindFor(ctx, tx, ops, now, startup, filter, &isolated, after, &next)
+		deliveryNow := func() time.Time { return now }
+		if filter == branchDelivery {
+			deliveryNow = m.config.Now
+		}
+		return remindFor(ctx, tx, ops, deliveryNow, startup, filter, &isolated, after, &next)
 	}); err != nil {
 		return errors.Join(ErrScheduledInbox, err)
 	}
