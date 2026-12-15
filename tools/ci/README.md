@@ -30,6 +30,8 @@ The [stack tip change workflow](../../.github/workflows/stack-tip-change.yml) ru
 
 Title and body edits leave the workflow job skipped. Each affected predecessor gets at most one dispatch per transition. The dispatch verifies the PR number, head, base and synthetic merge before beginning full race, packaging and native checks. Dispatch concurrency uses those same four inputs, so requests for a superseded comparison cannot cancel a run for the newer comparison. This full run skips reuse and uses `stack-tip-validate` so a dispatched stacked comparison cannot supply the protected `validate` context.
 
+If only the base SHA advances before dispatch, recovery rebuilds the open stack once. Only the same ready predecessor with the original repository, PR number, refs and head SHA can qualify on the fresh graph. Exact coverage from a remaining tip suppresses the dispatch. Indeterminate coverage or another comparison change leaves recovery refused.
+
 ## Rerun CI on base change
 
 A pull request's CI runs on `opened`, `synchronize`, `reopened` and `ready_for_review`. Changing only its base branch does not start CI for the new comparison. Required checks from the original base remain stale; both a full rerun and a partial rerun preserve the old event SHA. To validate the new base, synchronize the pull request head and check that the resulting run uses the expected comparison.

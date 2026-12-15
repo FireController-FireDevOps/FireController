@@ -8,7 +8,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import call, patch
 
 
 SCRIPT = Path(__file__).with_name("stack-race-policy.py")
@@ -429,6 +429,91 @@ class StackRacePolicyTests(unittest.TestCase):
             "ref": "stack/upstream",
             "inputs": {"pull": "12", "head": sha("b"), "base": sha("a"), "merge": sha("d")},
         })
+
+    def test_base_revision_drift_uses_one_fresh_chain_and_only_dispatches_the_new_exact_merge(self):
+        repo = REPOSITORY["full_name"]
+        predecessor = pull(12, "stack/parent", "stack/upstream", head_sha=sha("b"))
+        closed = dict(pull(13, "stack/upstream", "stack/tip", base_sha=sha("b")), state="closed")
+        fresh = dict(predecessor, base=dict(predecessor["base"], sha=sha("e")),
+                     mergeable=True, merge_commit_sha=sha("f"))
+        event = dict(event_for(closed), action="closed")
+        api = {
+            "pulls/13": closed,
+            "pulls/12": fresh,
+            f"git/commits/{sha('f')}": {"parents": [{"sha": sha("e")}, {"sha": sha("b")}]},
+        }
+        with (patch.object(policy, "github_get", side_effect=lambda _repo, path: api[path]) as read,
+              patch.object(policy, "github_open_pulls", return_value=[fresh]) as inventory,
+              patch.object(policy, "supports_dispatch", return_value=True),
+              patch.object(policy.subprocess, "run") as run,
+              contextlib.redirect_stdout(io.StringIO())):
+            policy.refresh_tip(repo, event, [predecessor])
+        inventory.assert_called_once_with(repo)
+        self.assertEqual(read.call_args_list.count(call(repo, "pulls/13")), 2)
+        run.assert_called_once()
+        self.assertEqual(json.loads(run.call_args.kwargs["input"]), {
+            "ref": "stack/upstream",
+            "inputs": {"pull": "12", "head": sha("b"), "base": sha("e"), "merge": sha("f")},
+        })
+
+    def test_base_revision_retry_refuses_a_replacement_pr_or_second_move(self):
+        repo = REPOSITORY["full_name"]
+        predecessor = pull(12, "stack/parent", "stack/upstream", head_sha=sha("b"))
+        closed = dict(pull(13, "stack/upstream", "stack/tip", base_sha=sha("b")), state="closed")
+        fresh = dict(predecessor, base=dict(predecessor["base"], sha=sha("e")), mergeable=True)
+        moved_again = dict(fresh, base=dict(fresh["base"], sha=sha("f")))
+        event = dict(event_for(closed), action="closed")
+        for fresh_pulls, reason in (
+            ([dict(fresh, number=22)], "same ready predecessor is no longer provable"),
+            ([fresh], "base revision moved before dispatch"),
+        ):
+            with self.subTest(reason=reason):
+                observations = iter([fresh, moved_again])
+
+                def read(_repo, path):
+                    if path == "pulls/13":
+                        return closed
+                    self.assertEqual(path, "pulls/12")
+                    return next(observations)
+
+                with (patch.object(policy, "github_get", side_effect=read),
+                      patch.object(policy, "github_open_pulls", return_value=fresh_pulls) as inventory,
+                      patch.object(policy.subprocess, "run") as run,
+                      self.assertRaisesRegex(policy.InvalidInput, reason)):
+                    policy.refresh_tip(repo, event, [predecessor])
+                inventory.assert_called_once_with(repo)
+                run.assert_not_called()
+
+    def test_base_revision_retry_rechecks_live_tip_coverage_and_refuses_indeterminate_proof(self):
+        repo = REPOSITORY["full_name"]
+        predecessor = pull(12, "stack/parent", "stack/upstream", head_sha=sha("b"))
+        closed = dict(pull(13, "stack/upstream", "stack/tip", base_sha=sha("b")), state="closed")
+        fresh = dict(predecessor, base=dict(predecessor["base"], sha=sha("e")), mergeable=True)
+        remaining = pull(14, "stack/upstream", "stack/remaining", base_sha=sha("b"), head_sha=sha("d"))
+        event = dict(event_for(closed), action="closed")
+        api = {"pulls/13": closed, "pulls/12": fresh}
+        for error in (None, policy.InvalidInput("the surviving merge is indeterminate")):
+            with self.subTest(error=error):
+                def proof(_repo, parent, tip, _read):
+                    self.assertEqual((parent, tip), (fresh, remaining))
+                    if error is not None:
+                        raise error
+                    return True
+
+                with (patch.object(policy, "github_get", side_effect=lambda _repo, path: api[path]),
+                      patch.object(policy, "github_open_pulls", return_value=[fresh, remaining]) as inventory,
+                      patch.object(policy, "contains_upstream", side_effect=proof) as coverage,
+                      patch.object(policy.subprocess, "run") as run,
+                      contextlib.redirect_stdout(io.StringIO()) as output):
+                    if error is None:
+                        policy.refresh_tip(repo, event, [predecessor])
+                        self.assertIn("already has exact full coverage", output.getvalue())
+                    else:
+                        with self.assertRaisesRegex(policy.InvalidInput, "could not determine coverage"):
+                            policy.refresh_tip(repo, event, [predecessor])
+                inventory.assert_called_once_with(repo)
+                coverage.assert_called_once()
+                run.assert_not_called()
 
     def test_intermediate_ready_pr_scopes_when_a_ready_descendant_exists(self):
         selected = pull(12, "stack/parent", "stack/child")

@@ -34,6 +34,10 @@ class InvalidInput(ValueError):
     """The event or API snapshot cannot safely support a scoped result."""
 
 
+class BaseRevisionMoved(InvalidInput):
+    """The same ready predecessor now compares against a different base SHA."""
+
+
 def valid_branch_ref(value):
     """Return whether value is a GitHub branch name accepted as a Git ref."""
     if not isinstance(value, str) or not value or value == "@":
@@ -294,6 +298,17 @@ def github_get(repo, endpoint):
     return json.loads(result.stdout)
 
 
+def github_open_pulls(repo):
+    result = subprocess.run(
+        ["gh", "api", "--paginate", "--slurp", f"repos/{repo}/pulls?state=open&per_page=100"],
+        capture_output=True, check=True, text=True, timeout=30,
+    )
+    pages = json.loads(result.stdout)
+    if not isinstance(pages, list) or not pages or not all(isinstance(page, list) for page in pages):
+        raise InvalidInput("invalid fresh open pull request inventory")
+    return [pull for page in pages for pull in page]
+
+
 def reader_with_git_cache():
     """Reuse SHA-addressed Git facts while reading the live proof each time."""
     git_fact = lru_cache(maxsize=128)(github_get)
@@ -390,15 +405,15 @@ def supports_dispatch(repo, head, read=None):
     return declares_stack_dispatch(workflow)
 
 
-def predecessors_needing_full(event, current, pulls, repo, contains_upstream):
-    """Return affected ready predecessors without a qualifying remaining tip."""
+def affected_predecessors(event, current, pulls, repo):
+    """Resolve ready ancestors of the changed stack edge in the live snapshot."""
     transition = event.get("action")
     event_tuple = immutable_event_tuple(event, repo)
     if event_tuple[1] != event_tuple[4]:
-        return []
+        return [], []
     now = snapshot_event_tuple(current)
     if now[:2] != event_tuple[:2] or now[4:7] != event_tuple[4:7]:
-        return []  # A newer branch topology superseded this event.
+        return [], []  # A newer branch topology superseded this event.
 
     after = [pull for pull in pulls if pull["number"] != current["number"]]
     if pull_state(current) == "open":
@@ -417,30 +432,30 @@ def predecessors_needing_full(event, current, pulls, repo, contains_upstream):
     if transition == "edited":
         change = event.get("changes", {}).get("base")
         if change is None:
-            return []  # Title and body edits change no stack edge.
+            return [], []  # Title and body edits change no stack edge.
         former_ref = branch(change["ref"]["from"])
         commit(change["sha"]["from"])
         if former_ref == event_tuple[2]:
-            return []  # The event did not change the base ref.
+            return [], []  # The event did not change the base ref.
         former_parents = head_rows[event_tuple[1], former_ref]
         if len(former_parents) != 1:
-            return []
+            return [], []
         # Overlay the old branch edge on the live graph only to pick a target.
         # A parent that advanced still needs its current exact comparison.
         former_base = dict(current["base"], ref=former_ref, sha=former_parents[0]["head"]["sha"])
         previous = dict(current, base=former_base)
     elif now[2] != event_tuple[2]:
-        return []  # The separate retarget event handles the former base.
+        return [], []  # The separate retarget event handles the former base.
     elif transition == "closed":
         if pull_state(current) != "closed":
-            return []
+            return [], []
         previous = current
     elif transition == "converted_to_draft":
         if pull_state(current) != "open" or current.get("draft") is not True:
-            return []
+            return [], []
         previous = current
     else:
-        return []
+        return [], []
 
     visited = {pull_head_node(previous)}
     child = previous
@@ -454,36 +469,95 @@ def predecessors_needing_full(event, current, pulls, repo, contains_upstream):
         if parent["head"]["sha"] != child["base"]["sha"] or node[0] != event_tuple[1]:
             break
         child = parent
-        if parent["draft"] or pull_base_node(parent)[1].lower() in ("main", "develop"):
-            continue
-
-        parent_event = {"repository": event["repository"], "pull_request": parent}
-        # Concurrent departures can erase the old delegation path. Only
-        # positive proof in the live graph can suppress exact full recovery.
-        try:
-            covered = decide(parent_event, after, repo, contains_upstream) == "scoped"
-        except InvalidInput:
-            covered = False
-        if not covered:
+        if not parent["draft"] and pull_base_node(parent)[1].lower() not in ("main", "develop"):
             targets.append(parent)
-    return targets
+    return targets, after
+
+
+def recovery_coverage(event, parent, after, repo, contains_upstream):
+    """Report whether a surviving tip covers the parent and whether proof was incomplete."""
+    parent_event = {"repository": event["repository"], "pull_request": parent}
+    incomplete = None
+
+    def observed_proof(upstream, tip):
+        nonlocal incomplete
+        try:
+            return contains_upstream(upstream, tip)
+        except PROVIDER_READ_ERRORS as error:
+            incomplete = error
+            return False
+
+    try:
+        return decide(parent_event, after, repo, observed_proof) == "scoped", incomplete
+    except InvalidInput as error:
+        return False, error
+
+
+def predecessors_needing_full(event, current, pulls, repo, contains_upstream):
+    """Initial recovery treats missing positive coverage conservatively."""
+    targets, after = affected_predecessors(event, current, pulls, repo)
+    return [parent for parent in targets
+            if not recovery_coverage(event, parent, after, repo, contains_upstream)[0]]
+
+
+def same_predecessor(expected, observed):
+    # Only the base SHA may change. The PR, repositories, refs, head SHA
+    # and draft state remain bound to the originally selected predecessor.
+    return expected[:3] == observed[:3] and expected[4:] == observed[4:]
 
 
 def refresh_tip(repo, event, pulls):
     number = positive_number(event["pull_request"]["number"])
+    repo_id = event["repository"]["id"]
     current = github_get(repo, f"pulls/{number}")
     read = reader_with_git_cache()
-    targets = predecessors_needing_full(
-        event, current, pulls, repo, lambda upstream, tip: contains_upstream(repo, upstream, tip, read),
-    )
+
+    def proof(upstream, tip):
+        return contains_upstream(repo, upstream, tip, read)
+
+    targets = predecessors_needing_full(event, current, pulls, repo, proof)
     failures = []
+    moved = []
     for target in targets:
         try:
-            dispatch_full(repo, event["repository"]["id"], target)
+            dispatch_full(repo, repo_id, target)
+        except BaseRevisionMoved:
+            moved.append(target)
         except PROVIDER_READ_ERRORS as error:
             failures.append(f"PR #{target['number']}: {error}")
+    if moved:
+        failures.extend(refresh_moved_bases(repo, event, number, moved, proof))
     if failures:
         raise InvalidInput("could not refresh " + "; ".join(failures))
+
+
+def refresh_moved_bases(repo, event, number, moved, proof):
+    """Recompute the affected chain once, without admitting new predecessors."""
+    try:
+        pulls = github_open_pulls(repo)
+        current = github_get(repo, f"pulls/{number}")
+        targets, after = affected_predecessors(event, current, pulls, repo)
+        by_number = {target["number"]: target for target in targets}
+    except PROVIDER_READ_ERRORS as error:
+        numbers = ", ".join(f"#{target['number']}" for target in moved)
+        return [f"PRs {numbers}: fresh recovery inventory unavailable: {error}"]
+
+    failures = []
+    for target in moved:
+        fresh = by_number.get(target["number"])
+        try:
+            if fresh is None or not same_predecessor(snapshot_event_tuple(target), snapshot_event_tuple(fresh)):
+                raise InvalidInput("the same ready predecessor is no longer provable in the affected chain")
+            covered, incomplete = recovery_coverage(event, fresh, after, repo, proof)
+            if covered:
+                print(f"PR #{target['number']} already has exact full coverage from a remaining tip.")
+                continue
+            if incomplete is not None:
+                raise InvalidInput(f"could not determine coverage for the fresh comparison: {incomplete}")
+            dispatch_full(repo, event["repository"]["id"], fresh)
+        except PROVIDER_READ_ERRORS as error:
+            failures.append(f"PR #{target['number']}: {error}")
+    return failures
 
 
 def dispatch_full(repo, repo_id, target):
@@ -494,9 +568,12 @@ def dispatch_full(repo, repo_id, target):
             break
         time.sleep(2)
         fresh = github_get(repo, endpoint)
-    if snapshot_event_tuple(fresh) != snapshot_event_tuple(target):
-        raise InvalidInput("the predecessor moved before dispatch")
     verify_stack_target(fresh, repo_id)
+    expected, observed = snapshot_event_tuple(target), snapshot_event_tuple(fresh)
+    if observed != expected:
+        if same_predecessor(expected, observed):
+            raise BaseRevisionMoved("the predecessor's base revision moved before dispatch")
+        raise InvalidInput("the predecessor moved before dispatch")
     if not supports_dispatch(repo, fresh["head"]["sha"]):
         raise InvalidInput("predecessor lacks the exact stack dispatch input contract")
     merge = exact_merge(repo, fresh)
