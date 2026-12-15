@@ -155,7 +155,9 @@ func readArchitectureRows(body string, lines []findingLine) (rows []architecture
 			}
 		}
 	}
-	return rows, header, rowStart < 0 && (header < 0 || len(rows) == expected)
+	// Unterminated markup is incomplete evidence, never an empty or
+	// fully verified architecture inventory.
+	return rows, header, len(scope) == 0 && rowStart < 0 && (header < 0 || len(rows) == expected)
 }
 
 func (d *findingDecoder) addArchitecture(row architectureRow, reviewID int64) {
