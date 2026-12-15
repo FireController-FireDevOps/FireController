@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"sort"
 	"strings"
 	"time"
@@ -453,6 +454,18 @@ func (e *Engine) observeCIWatch(ctx context.Context, target lifecycleTarget, s *
 		item.Reason = "ci_watch_gate_changed"
 		return nil
 	}
+	if reader, ok := target.reader.(scopedStackCIReader); ok && pull.HeadRepositoryID == repo.ID &&
+		reviewprovider.ScopedStackCIEligible(repo.ID, pull.BaseRef) &&
+		(observation.State == "pending" || observation.State == "unproven") && !ciWatchRequiredFailure(observation) {
+		proof, scopedErr := reader.ObserveScopedStackCI(readCtx, observation)
+		if scopedErr != nil {
+			if providerErr == nil || lifecycleProviderDelay(scopedErr, 0) > lifecycleProviderDelay(providerErr, 0) {
+				providerErr = scopedErr
+			}
+		} else if applyScopedStackCI(target.project, observation, &item, proof) {
+			return nil
+		}
+	}
 	summary := summarizeSourceCI(observation)
 	if observation.Reason == "ci_merge_base_mismatch" && observation.Candidate != nil && observation.Candidate.MergeBaseMismatch != nil {
 		facts := *observation.Candidate.MergeBaseMismatch
@@ -591,6 +604,42 @@ func ciWatchValidatedWorkflowFailures(o reviewprovider.CIObservation, ids []int6
 // A change key describes relevant proof, not its collection time or scheduling.
 // It cannot authorize CI or provider work; an equal eligible verdict only keeps
 // a reader subscribed to the same shared observer while preserving its facts.
+type scopedStackCIReader interface {
+	ObserveScopedStackCI(context.Context, reviewprovider.CIObservation) (*reviewprovider.ScopedStackCI, error)
+}
+
+// applyScopedStackCI projects the watch-only result without changing the
+// default branch's provider authority or any retained merge-gate evidence.
+func applyScopedStackCI(project string, observation reviewprovider.CIObservation, item *CIWatchItem, proof *reviewprovider.ScopedStackCI) bool {
+	if proof == nil || observation.Candidate == nil || observation.Candidate.MergeSHA != proof.MergeSHA ||
+		observation.Candidate.MergeState != "verified" || !sha.MatchString(proof.MergeSHA) ||
+		proof.Check.Name != reviewprovider.ScopedStackCIContext || proof.Check.HeadSHA != item.ObservedHeadSHA ||
+		proof.Check.ID <= 0 || proof.Check.AppID <= 0 || proof.Check.Status != "completed" ||
+		proof.RunID <= 0 || proof.RunAttempt <= 0 || proof.ObservedAt.Before(observation.ObservedAt) {
+		return false
+	}
+	detail := SourceCIContext{
+		Context:  proof.Check.Name,
+		AppID:    proof.Check.AppID,
+		CheckRun: &SourceCICheckRun{ID: proof.Check.ID, Status: proof.Check.Status, Conclusion: proof.Check.Conclusion},
+	}
+	switch proof.Check.Conclusion {
+	case "success":
+		item.State, item.Reason, item.Satisfied, detail.State = "passed", "", 1, "satisfied"
+	case "failure", "timed_out", "startup_failure":
+		item.State, item.Reason, item.Failed, detail.State = "failed", "ci_required_checks_failed", 1, "failed"
+	default:
+		return false
+	}
+	item.GateRef, item.CICommitSHA, item.Selection = item.BaseRef, proof.MergeSHA, "test_merge"
+	item.ObservedAt = proof.ObservedAt.UTC().Format(time.RFC3339Nano)
+	item.Required, item.Checks = 1, []SourceCIContext{detail}
+	key := ciWatchObservationKey(project, observation, *item)
+	digest := sha256.Sum256([]byte(fmt.Sprintf("stack-ci-v1 %s %d %d", key, proof.RunID, proof.RunAttempt)))
+	item.ObservationKey = hex.EncodeToString(digest[:])
+	return true
+}
+
 func ciWatchObservationKey(project string, observation reviewprovider.CIObservation, item CIWatchItem) string {
 	type check struct {
 		SourceCIContext

@@ -12,14 +12,15 @@ import (
 )
 
 type ActionsJob struct {
-	ID          int64     `json:"id"`
-	CheckRunID  int64     `json:"check_run_id"`
-	Name        string    `json:"name"`
-	HeadSHA     string    `json:"head_sha"`
-	Status      string    `json:"status"`
-	Conclusion  string    `json:"conclusion"`
-	StartedAt   time.Time `json:"started_at"`
-	CompletedAt time.Time `json:"completed_at"`
+	ID              int64     `json:"id"`
+	CheckRunID      int64     `json:"check_run_id"`
+	Name            string    `json:"name"`
+	HeadSHA         string    `json:"head_sha"`
+	Status          string    `json:"status"`
+	Conclusion      string    `json:"conclusion"`
+	StartedAt       time.Time `json:"started_at"`
+	CompletedAt     time.Time `json:"completed_at"`
+	StackComparison string    `json:"stack_comparison,omitempty"`
 }
 
 // ActionsAttempt proves a current attempt inventory, not successful required CI.
@@ -61,16 +62,17 @@ type githubActionsRun struct {
 }
 
 type githubActionsJob struct {
-	ID          int64   `json:"id,required"`
-	RunID       int64   `json:"run_id,required"`
-	RunAttempt  *int64  `json:"run_attempt"`
-	HeadSHA     string  `json:"head_sha,required"`
-	CheckRunURL string  `json:"check_run_url,required"`
-	Name        string  `json:"name,required"`
-	Status      string  `json:"status,required"`
-	Conclusion  *string `json:"conclusion,required"`
-	StartedAt   *string `json:"started_at,required"`
-	CompletedAt *string `json:"completed_at,required"`
+	ID          int64           `json:"id,required"`
+	RunID       int64           `json:"run_id,required"`
+	RunAttempt  *int64          `json:"run_attempt"`
+	HeadSHA     string          `json:"head_sha,required"`
+	CheckRunURL string          `json:"check_run_url,required"`
+	Name        string          `json:"name,required"`
+	Status      string          `json:"status,required"`
+	Conclusion  *string         `json:"conclusion,required"`
+	StartedAt   *string         `json:"started_at,required"`
+	CompletedAt *string         `json:"completed_at,required"`
+	Steps       json.RawMessage `json:"-"`
 }
 
 func (j *githubActionsJob) UnmarshalJSON(data []byte) error {
@@ -86,6 +88,9 @@ func (j *githubActionsJob) UnmarshalJSON(data []byte) error {
 	if _, present := fields["run_attempt"]; present && value.RunAttempt == nil {
 		return errors.New("invalid attempt identity")
 	}
+	// Step shape is optional evidence for one watch. Keep it out of the
+	// generic attempt decoder so unrelated jobs retain their existing contract.
+	value.Steps = fields["steps"]
 	*j = githubActionsJob(value)
 	return nil
 }
@@ -423,6 +428,9 @@ func normalizeActionsJob(raw githubActionsJob, repository string, run githubActi
 	}
 	if (raw.Status == "completed") != (raw.CompletedAt != nil) || raw.Status == "in_progress" && raw.StartedAt == nil {
 		return ActionsJob{}, false
+	}
+	if raw.Name == ScopedStackCIContext && run.WorkflowID == scopedStackCIWorkflowID && run.Repository.ID == scopedStackCIRepositoryID && strings.EqualFold(repository, scopedStackCIRepository) {
+		job.StackComparison = scopedStackCIMarker(raw.Steps)
 	}
 	return job, true
 }

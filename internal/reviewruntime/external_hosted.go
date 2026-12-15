@@ -66,6 +66,15 @@ func (r *hostedArchiveSource) ObserveCIGate(ctx context.Context, target reviewpr
 	return reviewprovider.CIObservation{}, &reviewprovider.Error{Code: "provider_unavailable", Message: "CI gate observation is unavailable for this source adapter."}
 }
 
+func (r *hostedArchiveSource) ObserveScopedStackCI(ctx context.Context, original reviewprovider.CIObservation) (*reviewprovider.ScopedStackCI, error) {
+	if reader, ok := r.provider.(interface {
+		ObserveScopedStackCI(context.Context, reviewprovider.CIObservation) (*reviewprovider.ScopedStackCI, error)
+	}); ok {
+		return reader.ObserveScopedStackCI(ctx, original)
+	}
+	return nil, nil
+}
+
 func (r *hostedArchiveSource) SupportsCIWorkflowFailures() bool {
 	_, ok := r.provider.(interface {
 		ObserveCIGateWithWorkflows(context.Context, reviewprovider.CITarget, string, []int64) (reviewprovider.CIObservation, []reviewprovider.CIWorkflowFailure, error)

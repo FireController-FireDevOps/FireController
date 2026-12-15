@@ -126,6 +126,54 @@ func TestExternalHostedReaderDoesNotAdvertiseUnsupportedCI(t *testing.T) {
 	}
 }
 
+type externalScopedStackCIProvider struct {
+	*externalCIProvider
+	observation reviewprovider.CIObservation
+	proof       reviewprovider.ScopedStackCI
+}
+
+func (p *externalScopedStackCIProvider) ObserveScopedStackCI(ctx context.Context, observation reviewprovider.CIObservation) (*reviewprovider.ScopedStackCI, error) {
+	p.observation = observation
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return &p.proof, nil
+}
+
+func TestExternalHostedReaderForwardsOptionalScopedStackCI(t *testing.T) {
+	type scopedReader interface {
+		ObserveScopedStackCI(context.Context, reviewprovider.CIObservation) (*reviewprovider.ScopedStackCI, error)
+	}
+	f := newHostedDriverFixture(t)
+	observation := reviewprovider.CIObservation{
+		Target:    reviewprovider.CITarget{PullNumber: 7, BaseRef: "stack/parent"},
+		Authority: reviewprovider.RequiredCheckAuthority{Branch: "main", Checks: []reviewprovider.RequiredCheck{{Context: "validate", AppID: 15368}}},
+	}
+	provider := &externalScopedStackCIProvider{
+		externalCIProvider: &externalCIProvider{driverHostedProvider: f.provider},
+		proof:              reviewprovider.ScopedStackCI{RunID: 42, RunAttempt: 2},
+	}
+	f.hosted.provider = provider
+	reader, ok := f.hosted.HostedObservationReader().(scopedReader)
+	if !ok {
+		t.Fatal("Hosted observer hid scoped stack CI")
+	}
+	got, err := reader.ObserveScopedStackCI(t.Context(), observation)
+	if err != nil || got != &provider.proof || !reflect.DeepEqual(provider.observation, observation) {
+		t.Fatal("scoped stack observer changed the input or proof", got, err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if got, err := reader.ObserveScopedStackCI(ctx, observation); got != nil || !errors.Is(err, context.Canceled) {
+		t.Fatal("scoped stack observer lost provider cancellation", got, err)
+	}
+	f.hosted.provider = f.provider
+	unsupported := f.hosted.HostedObservationReader().(scopedReader)
+	if got, err := unsupported.ObserveScopedStackCI(t.Context(), observation); got != nil || err != nil {
+		t.Fatal("unsupported provider returned scoped proof or a provider error", got, err)
+	}
+}
+
 // This provider intentionally omits the older workflow method.
 type externalAttentionOnlyProvider struct {
 	*externalGateProvider

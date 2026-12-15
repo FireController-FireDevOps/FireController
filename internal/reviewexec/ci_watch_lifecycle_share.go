@@ -16,7 +16,9 @@ func (e *Engine) beginLifecycleCIShare(ctx context.Context, target lifecycleTarg
 	if target.ciPreparedBatch {
 		return nil
 	}
-	if target.lane != lifecycleEnrichment || target.comparison.state != "open" {
+	// Explicit watches can also see a separately proved scoped stack result.
+	if target.lane != lifecycleEnrichment || target.comparison.state != "open" ||
+		reviewprovider.ScopedStackCIEligible(target.repository, target.comparison.baseRef) {
 		return nil
 	}
 	outcome := shareNotDue
