@@ -62,6 +62,9 @@ func verifyManagedCodexSocket(alias string, aliasInfo os.FileInfo, privateDir st
 		return "", errUnverifiedCodexSocket
 	}
 	socketInfo, err := os.Lstat(expected)
+	if errors.Is(err, os.ErrNotExist) {
+		return "", errManagedCodexSocketAbsent
+	}
 	if err != nil || socketInfo.Mode()&os.ModeSocket == 0 ||
 		socketInfo.Mode().Perm() != 0600 || !wakeSocketOwnedBy(socketInfo, os.Geteuid()) {
 		return "", errUnverifiedCodexSocket

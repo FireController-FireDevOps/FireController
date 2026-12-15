@@ -28,6 +28,8 @@ type wakeService interface {
 // provider, job or inbox text: this local prompt is fixed in the binary.
 const wakePrompt = "[FireController wake] Check your bound worker's inbox and assigned jobs."
 
+var errManagedCodexSocketAbsent = errors.New("verified Codex daemon socket is temporarily absent")
+
 var errWakeQueueNotStarted = errors.New("Codex wake enqueue did not start")
 
 const (
@@ -76,7 +78,8 @@ func enqueueThenResumeWake(
 }
 
 func temporaryWakeResumeFailure(err error) bool {
-	return errors.Is(err, context.DeadlineExceeded) || errors.Is(err, os.ErrDeadlineExceeded) ||
+	return errors.Is(err, errManagedCodexSocketAbsent) ||
+		errors.Is(err, context.DeadlineExceeded) || errors.Is(err, os.ErrDeadlineExceeded) ||
 		errors.Is(err, syscall.ECONNREFUSED) || errors.Is(err, syscall.ECONNRESET) ||
 		errors.Is(err, syscall.ETIMEDOUT) || errors.Is(err, syscall.EPIPE) ||
 		errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF)
