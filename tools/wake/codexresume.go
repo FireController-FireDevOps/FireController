@@ -104,7 +104,32 @@ func dialAppServer(ctx context.Context, socket string) (*appServerRPC, error) {
 	if err != nil {
 		return nil, fmt.Errorf("shared Codex app-server: %w", err)
 	}
+	if err := verifyCodexSocketPeer(conn); err != nil {
+		_ = conn.Close()
+		return nil, err
+	}
 	return initializeAppServer(ctx, conn)
+}
+
+var errUnverifiedCodexPeer = errors.New("could not verify that the Codex control socket peer is the current user")
+
+// Authenticate the connected endpoint before sending even the upgrade, not
+// merely an owner inferred from its filesystem entry. Both the managed alias
+// and the direct socket use this check.
+func verifyCodexSocketPeer(conn net.Conn) error {
+	socket, ok := conn.(*net.UnixConn)
+	if !ok {
+		return errUnverifiedCodexPeer
+	}
+	raw, err := socket.SyscallConn()
+	if err != nil {
+		return errUnverifiedCodexPeer
+	}
+	verified := false
+	if err := raw.Control(func(fd uintptr) { verified = codexPeerIsCurrentUser(fd) }); err != nil || !verified {
+		return errUnverifiedCodexPeer
+	}
+	return nil
 }
 
 // DialContext stops owning the connected socket after dial. Keep the caller's

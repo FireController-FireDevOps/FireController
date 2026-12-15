@@ -585,8 +585,7 @@ func (c *Client) requestWithCapabilities(ctx context.Context, method string, seg
 		}
 		return fail("redirect_rejected", "The service attempted an unsupported redirect.", "Configure the final service address; credentials are not forwarded through redirects.", response.StatusCode)
 	}
-	invalidReadResponse := func() *Error {
-		failure := invalidResponse()
+	withWakeRefusalStatus := func(failure *Error) *Error {
 		if preserveWakeReadStatus && response.StatusCode != expectedStatus {
 			failure.Status = response.StatusCode
 		}
@@ -603,7 +602,7 @@ func (c *Client) requestWithCapabilities(ctx context.Context, method string, seg
 		if mutation {
 			return unknownRequest("invalid_response", operation, "response was invalid", response.StatusCode)
 		}
-		return invalidReadResponse()
+		return withWakeRefusalStatus(invalidResponse())
 	}
 	responseLimit := maxBytes
 	success := response.StatusCode == expectedStatus || wait != nil && response.StatusCode == http.StatusOK
@@ -613,27 +612,27 @@ func (c *Client) requestWithCapabilities(ctx context.Context, method string, seg
 	data, err := io.ReadAll(io.LimitReader(response.Body, int64(responseLimit)+1))
 	if bodyTimer != nil && !bodyTimer.Stop() {
 		if cause := context.Cause(ctx); cause != nil {
-			return contextError(cause)
+			return withWakeRefusalStatus(contextError(cause))
 		}
-		return contextError(context.DeadlineExceeded)
+		return withWakeRefusalStatus(contextError(context.DeadlineExceeded))
 	}
 	if err != nil {
 		if cause := requestContextError(ctx, err); cause != nil {
 			if mutation {
 				return mutationContextError(cause, operation, true)
 			}
-			return contextError(cause)
+			return withWakeRefusalStatus(contextError(cause))
 		}
 		if mutation {
 			return unknownRequest("invalid_response", operation, "response could not be read", response.StatusCode)
 		}
-		return invalidReadResponse()
+		return withWakeRefusalStatus(invalidResponse())
 	}
 	if len(data) > responseLimit {
 		if mutation {
 			return unknownRequest("invalid_response", operation, "response was oversized", response.StatusCode)
 		}
-		return invalidReadResponse()
+		return withWakeRefusalStatus(invalidResponse())
 	}
 	if !success {
 		// These details belong only to the exact History wait envelopes,

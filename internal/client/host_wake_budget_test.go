@@ -1,11 +1,13 @@
 package client_test
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/benhook1013/FireController/internal/client"
 )
@@ -39,6 +41,39 @@ func TestHostWakeBoundedReadsPreserveGatewayStatus(t *testing.T) {
 		})
 	}
 }
+func TestHostWakeRefusalRetainsStatusAfterBodyDeadline(t *testing.T) {
+	for _, read := range []string{"claim", "stream"} {
+		for _, status := range []int{http.StatusForbidden, http.StatusTooManyRequests} {
+			t.Run(fmt.Sprintf("%s/%d", read, status), func(t *testing.T) {
+				t.Parallel()
+				s := waitServer(t, func(w http.ResponseWriter, r *http.Request) {
+					w.Header().Set("Content-Type", "application/json")
+					w.WriteHeader(status)
+					fmt.Fprint(w, "{")
+					w.(http.Flusher).Flush()
+					<-r.Context().Done()
+				})
+				c := newClient(t, s)
+				ctx, cancel := context.WithTimeout(t.Context(), 500*time.Millisecond)
+				defer cancel()
+				var err error
+				if read == "claim" {
+					_, err = c.RevalidateHostWake(ctx, "host-one", "worker-one", 1, 2)
+				} else {
+					err = c.StreamHostWake(ctx, "host-one", "start", func(client.HostWakeAttentionPage) error {
+						t.Error("refusal must not deliver a page")
+						return nil
+					})
+				}
+				var failure *client.Error
+				if !errors.As(err, &failure) || failure.Code != "deadline_exceeded" || failure.Status != status {
+					t.Fatalf("got %v, want deadline_exceeded with HTTP status %d", err, status)
+				}
+			})
+		}
+	}
+}
+
 func TestHostWakeWireBudgetReconnectsFromDeliveredCursor(t *testing.T) {
 	s := waitServer(t, func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")

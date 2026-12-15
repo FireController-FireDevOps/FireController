@@ -65,10 +65,15 @@ enqueue whose outcome is uncertain; Codex queue does not expose an idempotency
 receipt. A crash exactly at that boundary can lose a notification, but does not
 acknowledge the original message or job. Those remain available in FireController.
 
+Separately, persisted attention is eligible for restart delivery only while its original event is at most seven days old. Revalidation drops older candidates without attempting to enqueue them, even if the binding is unchanged and the message is still unacknowledged or work remains assigned. This is expiry before enqueue, not an uncertain enqueue, and does not remove or acknowledge the original work. After an outage longer than seven days, check remaining inbox messages and assigned jobs directly in FireController.
+
 The delivery is one fixed reminder to check the inbox and assigned jobs, never
 content supplied by a job or message. It does not open new chats, start arbitrary
 programs, send a digest or steer a running turn. When the same user's local
 Codex control socket is available, the helper ensures the selected existing
 chat is loaded so it can process its queue. A temporary load failure can get
 one retry with its own short timeout; this never runs the queue command again.
-If the local app-server is unavailable, the wake can wait until the chat opens.
+Before sending the local request, the helper verifies that the connected socket
+peer is the current user (Linux, macOS, and FreeBSD). This verifies the OS
+account, not the peer executable. If the platform cannot verify the peer, or
+the app-server is unavailable, the wake remains queued until the chat opens.
