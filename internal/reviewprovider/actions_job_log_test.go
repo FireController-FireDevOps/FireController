@@ -1212,7 +1212,7 @@ func TestIncompleteUnrangedJobLogCapOmitsUnusableCursors(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			out := ActionsJobLog{NextOffset: tc.cursor, ResumeOffset: tc.cursor}
-			markUnresumableJobLogCap(&out, tc.unranged, tc.incomplete, tc.end)
+			markUnresumableJobLogCap(&out, tc.unranged, tc.incomplete, tc.end, jobLogStreamLimit)
 			if out.Truncated != tc.wantTruncated || out.NextOffset != tc.wantCursor || out.ResumeOffset != tc.wantCursor {
 				t.Fatalf("wrong cap result: %+v", out)
 			}
@@ -1317,5 +1317,29 @@ func TestReadActionsJobLogResumeAtFramedStreamCap(t *testing.T) {
 	out, err := readJobLogExcerptFromWithLimit(t.Context(), mustURL(t, server.URL), at, at)
 	if err != nil || out.TotalBytes != at || out.TotalLines != 0 || out.Truncated || out.ResumeOffset != -1 {
 		t.Fatalf("current framed log should be complete exactly at cap: %+v, err=%v", out, err)
+	}
+}
+
+func TestReadActionsJobLogConfiguredCapDistinguishesVerifiedEOF(t *testing.T) {
+	for _, framed := range []bool{false, true} {
+		t.Run(fmt.Sprint(framed), func(t *testing.T) {
+			const log = "one\n"
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				if framed {
+					w.Header().Set("Content-Length", fmt.Sprint(len(log)))
+				} else {
+					w.Header().Set("Transfer-Encoding", "identity")
+					w.Header().Set("Connection", "close")
+					w.(http.Flusher).Flush()
+				}
+				fmt.Fprint(w, log)
+			}))
+			defer server.Close()
+			got, err := readJobLogExcerptFromWithLimit(t.Context(), mustURL(t, server.URL), 0, int64(len(log)))
+			if err != nil || got.Truncated == framed || got.ResumeOffset != -1 ||
+				len(got.Tail) != 1 || got.Tail[0].Text != "one" {
+				t.Fatalf("framed=%t result=%+v err=%v", framed, got, err)
+			}
+		})
 	}
 }
