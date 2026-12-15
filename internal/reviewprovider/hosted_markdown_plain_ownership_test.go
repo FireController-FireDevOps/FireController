@@ -22,3 +22,16 @@ func TestPublicationMarkdownPlainTitleAndIndentOwnership(t *testing.T) {
 		}
 	}
 }
+
+func TestPublicationMarkdownBlockTerminators(t *testing.T) {
+	for _, source := range []string{
+		"Example: TICKfirst\r\r\nDocumentation note\nlastTICK",
+		"<!-- docs\n--> TICK\nDocumentation note\nlastTICK",
+		"<!-- docs --> TICK\nDocumentation note\nlastTICK",
+	} {
+		body := strings.ReplaceAll(source, "TICK", string(rune(96)))
+		if got := publicationMaskInlineCode(body); !strings.Contains(got, "Documentation note") {
+			t.Fatalf("block boundary masked following ordinary prose: %q", got)
+		}
+	}
+}
