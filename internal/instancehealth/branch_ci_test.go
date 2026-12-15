@@ -742,7 +742,7 @@ func (f *movingStatusFixture) CIResults(ctx context.Context, repo, head string) 
 	inv, err := f.branchFixture.CIResults(ctx, repo, head)
 	f.reads++
 	if f.fromEmpty {
-		if f.reads == 3 {
+		if f.reads == 4 {
 			inv.Statuses = []reviewprovider.CICommitStatus{{ID: 2, Context: "external check", State: "pending"}}
 		}
 		return inv, err
@@ -785,10 +785,7 @@ func TestWatchedBranchConfirmsExternalStatusesBeforeRecovery(t *testing.T) {
 				}
 				t.Fatalf("expected branch issue %s", want)
 			}
-			redReads := 2
-			if fromEmpty {
-				redReads = 1
-			}
+			const redReads = 2 // A late status read also confirms Actions-only red.
 			check(redReads, "open")
 			p.red = false
 			check(redReads+2, "open")     // First confirmation sees the change and stops.

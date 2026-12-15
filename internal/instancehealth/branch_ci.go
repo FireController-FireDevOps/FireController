@@ -99,7 +99,7 @@ func confirmGreenBranchAttempts(ctx context.Context, reader BranchCIReader, repo
 // Confirm red Actions evidence independently per selected workflow. A queued
 // rerun invalidates that workflow's older checks, not a stable companion failure.
 func confirmRedBranchAttempts(ctx context.Context, reader BranchCIReader, repository string, repositoryID int64, head, branch string, used map[int64]reviewprovider.ActionsHeadRun, inv reviewprovider.CIResultInventory, qualified map[int64]reviewprovider.ActionsHeadRun) (reviewprovider.CIResultInventory, map[int64]reviewprovider.ActionsHeadRun, bool) {
-	if len(used) == 0 {
+	if used == nil {
 		return inv, qualified, false
 	}
 	runs, err := reader.ActionsRunsForHead(ctx, repository, repositoryID, head)
@@ -110,7 +110,7 @@ func confirmRedBranchAttempts(ctx context.Context, reader BranchCIReader, reposi
 		}
 	}
 	previous := selectedBranchAttempts(used)
-	changed := hasUnattributedBranchPush(runs)
+	changed := current == nil || hasUnattributedBranchPush(runs)
 	for key := range current {
 		if _, known := previous[key]; !known {
 			changed = true
@@ -154,13 +154,13 @@ func sameBranchStatus(a, b reviewprovider.CICommitStatus) bool {
 // Red may publish only failures that were observed and are still current.
 // Ignore newly discovered contexts until the next poll, and never discard
 // an independently confirmed Actions failure on a status-source error.
-func confirmRedBranchStatuses(ctx context.Context, reader BranchCIReader, repository, head string, inv reviewprovider.CIResultInventory) (reviewprovider.CIResultInventory, bool, []reviewprovider.CICheckRun) {
+func confirmRedBranchStatuses(ctx context.Context, reader BranchCIReader, repository, head string, inv reviewprovider.CIResultInventory, requireComplete bool) (reviewprovider.CIResultInventory, bool, []reviewprovider.CICheckRun) {
 	used := latestBranchStatuses(inv.Statuses)
 	hasFailure := false
 	for _, status := range used {
 		hasFailure = hasFailure || failedBranchStatus(status)
 	}
-	if !hasFailure {
+	if !hasFailure && !requireComplete {
 		return inv, false, nil
 	}
 	current, err := reader.CIResults(ctx, repository, head)
@@ -170,7 +170,7 @@ func confirmRedBranchStatuses(ctx context.Context, reader BranchCIReader, reposi
 		fresh = latestBranchStatuses(current.Statuses)
 		checks = current.Checks
 	}
-	changed := false
+	changed := fresh == nil
 	for key, status := range fresh {
 		previous, known := used[key]
 		if status.State == "pending" && (!known || !sameBranchStatus(previous, status)) {
@@ -514,14 +514,16 @@ func verdictOf(inv reviewprovider.CIResultInventory, workflows map[int64]reviewp
 		if names[name] == 1 {
 			return name
 		}
+		var suffix string
 		switch {
 		case key.status:
-			return name + " (commit status)"
+			suffix = " (commit status)"
 		case key.workflow > 0:
-			return fmt.Sprintf("%s (workflow %d)", name, key.workflow)
+			suffix = fmt.Sprintf(" (workflow %d)", key.workflow)
 		default:
-			return fmt.Sprintf("%s (check suite %d)", name, key.suite)
+			suffix = fmt.Sprintf(" (check suite %d)", key.suite)
 		}
+		return branchContactLabel(name, suffix)
 	}
 	rendered := map[string]int{}
 	for key := range newest {
@@ -542,8 +544,7 @@ func verdictOf(inv reviewprovider.CIResultInventory, workflows map[int64]reviewp
 				// Labels may collide even when raw identities are distinct.
 				suffix := fmt.Sprintf(" [check %d]", key.checkID)
 				// Contact delivery keeps the first 48 normalized runes.
-				label := []rune(strings.Join(strings.Fields(name), " "))
-				name = string(label[:min(len(label), 48-len(suffix))]) + suffix
+				name = branchContactLabel(name, suffix)
 			}
 			if !key.status && identities[id] > 1 {
 				// GitHub exposes check run IDs but no stable logical matrix
@@ -559,6 +560,12 @@ func verdictOf(inv reviewprovider.CIResultInventory, workflows map[int64]reviewp
 	sort.Strings(v.failed)
 	sort.Strings(v.ids)
 	return v
+}
+
+func branchContactLabel(name, suffix string) string {
+	// Inbox uses the first 48 whitespace-normalized runes.
+	label := []rune(strings.Join(strings.Fields(name), " "))
+	return string(label[:min(len(label), 48-len([]rune(suffix)))]) + suffix
 }
 
 func branchSubject(project, branch string) string { return project + " " + branch }
@@ -857,7 +864,7 @@ func (m *Monitor) branchCI(ctx context.Context) (finding, error) {
 			confirmed := inv
 			var statusesChanged bool
 			if len(observedWorkflows) > 0 {
-				confirmed, statusesChanged, _ = confirmRedBranchStatuses(ctx, reader, w.Repository, head, confirmed)
+				confirmed, statusesChanged, _ = confirmRedBranchStatuses(ctx, reader, w.Repository, head, confirmed, false)
 			}
 			if ctx.Err() != nil {
 				f.keep[branchHealthSubject(subject)] = true
@@ -878,7 +885,7 @@ func (m *Monitor) branchCI(ctx context.Context) (finding, error) {
 			// A status-only verdict needs just this late confirmation. With
 			// Actions, confirm again because the external result could have
 			// changed while reading the exact attempts.
-			confirmed, finalStatusesChanged, finalChecks := confirmRedBranchStatuses(ctx, reader, w.Repository, head, confirmed)
+			confirmed, finalStatusesChanged, finalChecks := confirmRedBranchStatuses(ctx, reader, w.Repository, head, confirmed, true)
 			confirmed, checksChanged := discardSupersededRedChecks(confirmed, confirmedWorkflows, initiallyIndexed, finalChecks)
 			if attemptsChanged || statusesChanged || finalStatusesChanged || checksChanged {
 				v = verdictOf(confirmed, confirmedWorkflows)
