@@ -1152,3 +1152,40 @@ func TestJobLogPageScanSeparatesIgnoredRangePrefixFromCoverage(t *testing.T) {
 		}
 	}
 }
+
+func TestUnverifiedExcerptAtCapCannotLookComplete(t *testing.T) {
+	for _, tc := range []struct {
+		unverified bool
+		end        int64
+		want       bool
+	}{
+		{true, jobLogStreamLimit, true},
+		{true, jobLogStreamLimit - 1, false},
+		{false, jobLogStreamLimit, false},
+	} {
+		var out ActionsJobLog
+		markUnresumableExcerptCap(&out, tc.unverified, tc.end)
+		if out.Truncated != tc.want {
+			t.Fatalf("cap state: %+v, want truncated=%v", tc, tc.want)
+		}
+	}
+}
+
+func TestActionsLogChangedRangeSizeDoesNotConfirmCoverage(t *testing.T) {
+	log := jobLogFixture(90000, nil)
+	for _, changed := range []bool{false, true} {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			body := log
+			if changed && !strings.HasPrefix(r.Header.Get("Range"), "bytes=-") {
+				body += "later ordinary line\n"
+			}
+			http.ServeContent(w, r, "job.log", time.Time{}, strings.NewReader(body))
+		}))
+		got, err := readJobLogExcerpt(t.Context(), mustURL(t, server.URL))
+		server.Close()
+		if err != nil || changed && (!got.Truncated || got.TotalBytes != -1 || got.ResumeOffset != 0) ||
+			!changed && (got.Truncated || got.TotalBytes != int64(len(log)) || got.ResumeOffset != -1) {
+			t.Fatalf("changed=%v: total=%d resume=%d truncated=%v err=%v", changed, got.TotalBytes, got.ResumeOffset, got.Truncated, err)
+		}
+	}
+}

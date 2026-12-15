@@ -570,6 +570,12 @@ func readJobLogPage(ctx context.Context, location *url.URL, offset int64) (Actio
 	return out, nil
 }
 
+func markUnresumableExcerptCap(out *ActionsJobLog, unframedEOF bool, end int64) {
+	if unframedEOF && end >= jobLogStreamLimit {
+		out.Truncated = true
+	}
+}
+
 func readJobLogExcerpt(ctx context.Context, location *url.URL) (ActionsJobLog, error) {
 	tailCtx, cancel := context.WithTimeout(ctx, jobLogTailLimit)
 	defer cancel()
@@ -647,6 +653,7 @@ func readJobLogExcerpt(ctx context.Context, location *url.URL) (ActionsJobLog, e
 	out := tail
 	out.TotalBytes, out.ResumeOffset = total, -1
 	if start == 0 {
+		markUnresumableExcerptCap(&out, uncertainEOF, tailEnd)
 		if (out.Truncated || uncertainEOF) && out.TotalLines == 0 {
 			if uncertainEOF && err == nil && !out.Truncated {
 				return ActionsJobLog{}, invalidResponse(false, response.StatusCode)
@@ -663,9 +670,12 @@ func readJobLogExcerpt(ctx context.Context, location *url.URL) (ActionsJobLog, e
 	// time that is left; whatever it reaches is kept.
 	head := ActionsJobLog{}
 	headEnd := int64(0)
+	sizeChanged := false
 	if ctx.Err() == nil && tail.scanFrom > 0 {
 		response, headStart, headRangeEnd, headTotal, rangeErr := jobLogRange(ctx, location, "bytes=0-"+strconv.FormatInt(tail.scanFrom-1, 10))
 		if rangeErr == nil {
+			sizeChanged = total >= 0 && headTotal >= 0 && headTotal != total &&
+				(response.StatusCode == http.StatusPartialContent || response.StatusCode == http.StatusRequestedRangeNotSatisfiable)
 			if headStart == 0 && response.StatusCode != http.StatusRequestedRangeNotSatisfiable {
 				cutLast := tail.scanFrom != total || headRangeEnd != total || headTotal != total
 				head, headEnd, _ = scanJobLog(io.LimitReader(response.Body, tail.scanFrom), 0, -1, false, cutLast, false)
@@ -680,6 +690,11 @@ func readJobLogExcerpt(ctx context.Context, location *url.URL) (ActionsJobLog, e
 		out.ResumeOffset = headEnd
 	} else if err != nil || out.Truncated || tailEnd < total {
 		out.ResumeOffset = tailEnd
+	}
+	if sizeChanged {
+		// Different range sizes cannot establish a joined snapshot. Resume
+		// from zero because even the previously read suffix may have moved.
+		out.TotalBytes, out.ResumeOffset, out.Truncated = -1, 0, true
 	}
 	if out.ResumeOffset < 0 && headEnd == tail.scanFrom {
 		// The suffix can have fewer than a full tail, or no whole line
@@ -779,6 +794,7 @@ func readJobLogExcerptFrom(ctx context.Context, location *url.URL, from int64) (
 	}
 	out, end, err := scanJobLogWithLimit(body, start, -1, skipFirst, unframed && sized == nil || response.StatusCode == http.StatusPartialContent && rangeEnd < total, false, scanLimit)
 	unframed = unframed && (sized == nil || !sized.confirmed)
+	markUnresumableExcerptCap(&out, unframed, end)
 	if err != nil && out.ScannedBytes == 0 {
 		return ActionsJobLog{}, providerTransportError(ctx, err, false)
 	}
