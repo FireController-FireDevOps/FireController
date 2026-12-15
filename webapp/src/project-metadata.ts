@@ -69,9 +69,12 @@ async function refreshEditorialFirstPage(client: QueryClient, queryKey: QueryKey
     // identity. An editorial cursor is live: after a map event the first
     // verified page starts a new chain rather than replaying loaded pages.
     const options = { ...query.options, pages: 1, retry: false, networkMode: 'always' as const };
+    const before = query.state.dataUpdateCount;
     await query.fetch(options, { cancelRefetch: true });
     // With cached data, TanStack can resolve a cancellation by reverting it.
-    if (signal.aborted) throw new ApiError('cancelled', 'The Project refresh was cancelled.');
+    if (signal.aborted || query.isActive() && (query.state.dataUpdateCount === before || query.state.isInvalidated)) {
+      throw new ApiError('cancelled', 'The Project refresh was cancelled.');
+    }
   } catch (error) {
     if (isViewCancellation(error)) {
       // Route unmount is independent of the owning metadata lifetime.

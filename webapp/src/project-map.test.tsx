@@ -322,3 +322,35 @@ it('labels retained editorial content as stale until an independent retry succee
     expect(render()).toContain('Fresh continuation');
   } finally { unsubscribe(); client.clear(); }
 });
+
+it('does not treat an active reverted editorial read as a completed refresh', async () => {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const key = ['workspace', 'project_one'];
+  const controller = new AbortController();
+  const queryKey = [...key, 'map-editorial'];
+  const cached = { pages: [{ items: [entry], has_more: true, cursor: 'old-cursor' }], pageParams: [undefined] };
+  client.setQueryData(queryKey, cached);
+  let finish!: (value: Page<ProjectMapEntry>) => void;
+  const reply = new Promise<Page<ProjectMapEntry>>(resolve => { finish = resolve; });
+  const projectMapEditorial = vi.fn(() => reply);
+  const session = { api: { projectMapEditorial }, controller } as unknown as Session;
+  const observer = new InfiniteQueryObserver(client, projectEditorialQueryOptions(session, key));
+  const unsubscribe = observer.subscribe(() => {});
+  try {
+    const refresh = refreshProjectMetadata(client, key, {
+      items: [{ event_type: 'map.entry_updated', resource_id: entry.id, revision: 5, event_cursor: 'event-cursor' }],
+      event_cursor: 'event-cursor', has_more: false,
+    }, controller.signal);
+    const rejected = expect(refresh).rejects.toMatchObject({ code: 'cancelled' });
+    await vi.waitFor(() => expect(projectMapEditorial).toHaveBeenCalledTimes(1));
+    await client.cancelQueries({ queryKey, exact: true });
+    await rejected;
+    expect(client.getQueryData(queryKey)).toEqual(cached);
+    expect(client.getQueryState(queryKey)?.isInvalidated).toBe(true);
+    expect(projectMapEditorial).toHaveBeenCalledTimes(1);
+  } finally {
+    finish({ items: [], has_more: false });
+    unsubscribe();
+    client.clear();
+  }
+});
