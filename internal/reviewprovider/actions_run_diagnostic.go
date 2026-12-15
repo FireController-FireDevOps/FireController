@@ -48,11 +48,14 @@ func (g *GitHub) ObserveActionsRunAttempt(ctx context.Context, repository string
 	}
 	created, _ := actionsTime(first.CreatedAt)
 	finalCreated, _ := actionsTime(final.CreatedAt)
-	if !validActionsRun(final, repository, first.HeadSHA, first.CheckSuiteID) || final.ID != first.ID || final.Repository.ID != first.Repository.ID || !strings.EqualFold(final.Repository.FullName, first.Repository.FullName) || final.WorkflowID != first.WorkflowID || final.RunNumber != first.RunNumber || final.RunAttempt != first.RunAttempt || final.Event != first.Event || !created.Equal(finalCreated) || final.Status != first.Status || !sameActionsConclusion(final.Conclusion, first.Conclusion) {
+	if !validActionsRun(final, repository, first.HeadSHA, first.CheckSuiteID) || final.ID != first.ID || final.Repository.ID != first.Repository.ID || !strings.EqualFold(final.Repository.FullName, first.Repository.FullName) || final.WorkflowID != first.WorkflowID || final.RunNumber != first.RunNumber || final.RunAttempt != first.RunAttempt || final.Event != first.Event || !created.Equal(finalCreated) {
 		return ActionsRunObservation{}, invalidResponse(false, http.StatusOK)
 	}
 	if ctx.Err() != nil {
 		return ActionsRunObservation{}, providerError("provider_unavailable", "The provider request was canceled.", 0, 0, false)
+	}
+	if final.Status != first.Status || !sameActionsConclusion(final.Conclusion, first.Conclusion) {
+		return ActionsRunObservation{}, providerError("provider_observation_changed", "Actions run state changed during observation.", http.StatusOK, 0, false)
 	}
 	updated, _ := actionsTime(final.UpdatedAt)
 	conclusion, _ := actionsState(final.Status, final.Conclusion)

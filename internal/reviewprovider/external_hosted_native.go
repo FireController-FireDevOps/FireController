@@ -30,14 +30,7 @@ func externalHostedNativeWindows(comments []IssueComment, provider Author) exter
 			w.edits = append(w.edits, comment)
 			continue
 		}
-		command := false
-		for _, line := range publicationVisibleLines(comment.Body) {
-			if publicationCommand.MatchString(line) {
-				command = true
-				break
-			}
-		}
-		if !command {
+		if !HasVisibleHostedReviewCommand(comment.Body) {
 			continue
 		}
 		c := externalNativeCommand{at: comment.CreatedAt}

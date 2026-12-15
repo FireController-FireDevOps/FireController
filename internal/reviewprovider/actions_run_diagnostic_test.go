@@ -91,7 +91,11 @@ func TestObserveActionsRunAttemptRefusesChangedOrInvalidIdentity(t *testing.T) {
 				}))
 				defer server.Close()
 				got, err := testGitHub(server, "").ObserveActionsRunAttempt(t.Context(), "owner/repo", 20, 50, 2)
-				if err == nil || !reflect.DeepEqual(got, ActionsRunObservation{}) {
+				want := "provider_invalid_response"
+				if name == "status" || name == "conclusion" {
+					want = "provider_observation_changed"
+				}
+				if !hasCode(err, want) || !reflect.DeepEqual(got, ActionsRunObservation{}) {
 					t.Fatal("mismatch credited", got, err)
 				}
 			})

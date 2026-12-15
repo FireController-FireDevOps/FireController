@@ -238,7 +238,7 @@ func connectorToolServer(stdioBinding profile.Binding, remote *remoteMCP, multiP
 			}
 			timeout := 5 * time.Second
 			if tool.name == "wait_for_ci" {
-				timeout = toolCallBudget(tool.name, args)
+				timeout = toolCallBudget(args)
 			}
 			if tool.name == "wait_for_messages" {
 				timeout = client.MessageWaitBudget(args.messageWaitSeconds)
@@ -261,10 +261,10 @@ func connectorToolServer(stdioBinding profile.Binding, remote *remoteMCP, multiP
 			} else {
 				stop := context.AfterFunc(connector.lifetime, cancel)
 				defer stop()
-				if tool.name == "wait_for_messages" || timeout > 15*time.Second || args.waitMS > 0 {
+				if slots := remote.waitPool(tool.name, timeout, args.waitMS > 0); slots != nil {
 					select {
-					case remote.waits <- struct{}{}:
-						defer func() { <-remote.waits }()
+					case slots <- struct{}{}:
+						defer func() { <-slots }()
 					default:
 						return resultFailure(diagnostic("overloaded", "Remote tool wait capacity is occupied.", "Retry the selected call later with its original arguments and key.")), nil
 					}
@@ -503,4 +503,16 @@ func resultFailure(err error) *mcp.CallToolResult {
 	return result(struct {
 		Error *Diagnostic `json:"error"`
 	}{d}, true)
+}
+
+// Actions reads have their own bounded admission from bootstrap through
+// result. Their longer dispatch budget must not consume ordinary wait slots.
+func (remote *remoteMCP) waitPool(name string, timeout time.Duration, explicitWait bool) chan struct{} {
+	if actionsReadTool(name) {
+		return remote.actionsReads
+	}
+	if name == "wait_for_messages" || timeout > 15*time.Second || explicitWait {
+		return remote.waits
+	}
+	return nil
 }

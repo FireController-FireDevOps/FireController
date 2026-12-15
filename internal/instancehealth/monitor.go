@@ -69,6 +69,7 @@ type Monitor struct {
 	branchNext      uint64 // rotates the first provider read across budget-limited passes
 	branchWitnesses branchAttemptWitnessCache
 	clearanceAfter  struct{ resolvedAt, id string } // bounded in-memory reserved-slot cursor
+	clearOnlyAfter  [branchDelivery + 1]struct{ resolvedAt, id string }
 
 	// Serialize recovery pagination and publish its checkpoint only after
 	// detector reconciliation commits.
@@ -769,6 +770,9 @@ func (m *Monitor) pushForExcept(ctx context.Context, now time.Time, filter healt
 	var reservedClearanceID string
 	m.mu.Lock()
 	after := m.clearanceAfter
+	if clearOnly {
+		after = m.clearOnlyAfter[filter]
+	}
 	m.mu.Unlock()
 	err := m.store.BackgroundWrite(ctx, func(ctx context.Context, tx *sql.Tx) error {
 		scope := due
@@ -787,8 +791,17 @@ func (m *Monitor) pushForExcept(ctx context.Context, now time.Time, filter healt
 			scope += watch
 			args = append(args, params...)
 		}
-		rows, err := tx.QueryContext(ctx, `SELECT `+issueColumns+` FROM instance_health_issues WHERE `+scope+`
- ORDER BY kind IN ('wake_failed','wake_stuck','controller_fault'),last_push_at,id LIMIT ?`, append(args, pushPageSize)...)
+		order := `kind IN ('wake_failed','wake_stuck','controller_fault'),last_push_at,id`
+		if clearOnly {
+			order = "resolved_at,id"
+			if after.id != "" {
+				// Seek forward, then wrap within the same bounded page.
+				order = "(resolved_at,id)<=(?,?),resolved_at,id"
+				args = append(args, after.resolvedAt, after.id)
+			}
+		}
+		rows, err := tx.QueryContext(ctx, `SELECT `+issueColumns+` FROM instance_health_issues WHERE `+scope+
+			" ORDER BY "+order+" LIMIT ?", append(args, pushPageSize)...)
 		if err != nil {
 			return err
 		}
@@ -895,9 +908,13 @@ func (m *Monitor) pushForExcept(ctx context.Context, now time.Time, filter healt
 			}
 			title, priority, body, column = eventPushTitle("FireController cleared: ", issue), "default", "Resolved "+issue.ResolvedAt+". Issue "+issue.ID+".", "clear_pushed_at"
 		}
-		if issue.ID == reservedClearanceID && ctx.Err() == nil {
+		if (clearOnly || issue.ID == reservedClearanceID) && ctx.Err() == nil {
 			m.mu.Lock()
-			m.clearanceAfter.resolvedAt, m.clearanceAfter.id = issue.ResolvedAt, issue.ID
+			cursor := &m.clearanceAfter
+			if clearOnly {
+				cursor = &m.clearOnlyAfter[filter]
+			}
+			cursor.resolvedAt, cursor.id = issue.ResolvedAt, issue.ID
 			m.mu.Unlock()
 		}
 		if err := m.config.Pusher.Send(ctx, title, priority, body); err != nil {
