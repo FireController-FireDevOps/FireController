@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"encoding/json"
 	"net/http"
-	"strings"
 
 	"github.com/benhook1013/FireController/internal/core"
 )
@@ -110,7 +109,7 @@ func approveWakeLocation(store *core.Store) http.HandlerFunc {
 			core.WriteError(w, err)
 			return
 		}
-		request.Host = strings.ToLower(request.Host)
+		request.Host = canonicalWakeHost(request.Host)
 		if request.ExpectedRevision < 1 || request.ExpectedClaimGeneration < 1 || !validWakeClaim(wakeLocationClaim{Kind: "codex", Host: request.Host, Target: request.Target}) {
 			core.WriteError(w, core.Fail("validation_failed", "Confirm the current revision, claim generation and exact Codex host and destination.", 400))
 			return

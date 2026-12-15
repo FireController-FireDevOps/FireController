@@ -16,14 +16,10 @@ import (
 // worker/project feeds; the shared core loop owns commit hints and replay.
 func RegisterHostWakeStream(mux apiroutes.Registrar, store *core.Store, shutdown context.Context) {
 	apiroutes.Private(mux).HandleFunc("GET /api/v1/projects/{project_id}/wake/attention/stream", func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodGet {
-			w.Header().Set("Allow", http.MethodGet)
-			core.WriteError(w, core.Fail("method_not_allowed", "The host wake stream requires GET.", http.StatusMethodNotAllowed))
-			return
-		}
 		requestCtx := r.Context()
 		controller := http.NewResponseController(w)
-		if r.ContentLength != 0 || len(r.TransferEncoding) != 0 || r.Body != nil && r.Body != http.NoBody {
+		hasBody := r.ContentLength != 0 || len(r.TransferEncoding) != 0 || r.Body != nil && r.Body != http.NoBody
+		if hasBody {
 			if r.ProtoMajor == 1 {
 				// Do not reuse the HTTP/1 connection or wait to finish its
 				// request body, including net/http's post-handler cleanup.
@@ -31,6 +27,13 @@ func RegisterHostWakeStream(mux apiroutes.Registrar, store *core.Store, shutdown
 				_ = controller.SetReadDeadline(time.Now())
 			}
 			_ = controller.SetWriteDeadline(time.Now().Add(2 * time.Second))
+		}
+		if r.Method != http.MethodGet {
+			w.Header().Set("Allow", http.MethodGet)
+			core.WriteError(w, core.Fail("method_not_allowed", "The host wake stream requires GET.", http.StatusMethodNotAllowed))
+			return
+		}
+		if hasBody {
 			core.WriteError(w, core.Fail("invalid_request", "The host wake stream does not accept a request body.", http.StatusBadRequest))
 			return
 		}
@@ -83,6 +86,13 @@ func RegisterHostWakeStream(mux apiroutes.Registrar, store *core.Store, shutdown
 			return
 		}
 		started, failed := false, false
+		defer func() {
+			if started {
+				// Idle waits have no deadline. At exit, bound the final
+				// transport flush that happens after the handler returns.
+				_ = controller.SetWriteDeadline(time.Now().Add(2 * time.Second))
+			}
+		}()
 		send := func(frame []byte) error {
 			if err := shutdown.Err(); err != nil {
 				return err

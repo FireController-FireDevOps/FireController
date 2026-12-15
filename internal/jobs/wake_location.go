@@ -44,6 +44,15 @@ func wakeToken(value string, max int) bool {
 	return true
 }
 
+// Canonicalize only an already valid ASCII wake host. Unicode case
+// folding must not turn a different spelling into an accepted token.
+func canonicalWakeHost(host string) string {
+	if !wakeToken(host, 253) {
+		return ""
+	}
+	return strings.ToLower(host)
+}
+
 // Retained Codex locations use the historical token grammar for maintenance
 // only. Enrollment, approval, and delivery require the stricter predicate.
 func validStoredCodexWakeLocation(c wakeLocationClaim) bool {
@@ -165,7 +174,7 @@ func claimWakeLocation(store *core.Store) http.HandlerFunc {
 			core.WriteError(w, err)
 			return
 		}
-		req.Host = strings.ToLower(req.Host)
+		req.Host = canonicalWakeHost(req.Host)
 		if !validWakeClaim(req) {
 			core.WriteError(w, core.Fail("validation_failed", "Supply a Codex chat target and host name using letters, digits and . _ - : only.", 400))
 			return

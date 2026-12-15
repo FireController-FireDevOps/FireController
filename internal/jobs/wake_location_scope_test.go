@@ -19,3 +19,17 @@ func TestWakeSelfGuardKeepsSelectedActorExact(t *testing.T) {
 		t.Fatalf("expected the guard's scope denial, got %v", err)
 	}
 }
+
+func TestCanonicalWakeHostPreservesOrdinaryASCIICaseMatching(t *testing.T) {
+	for input, want := range map[string]string{
+		"Kiosk.Example": "kiosk.example",
+		"kiosk.example": "kiosk.example",
+		"":              "",
+		"Café.example":  "",
+		" Kiosk":        "",
+	} {
+		if got := canonicalWakeHost(input); got != want {
+			t.Errorf("host %q: got %q, want %q", input, got, want)
+		}
+	}
+}

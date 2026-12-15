@@ -78,7 +78,7 @@ func getHostWakeAttention(store *core.Store) http.HandlerFunc {
 			core.WriteError(w, err)
 			return
 		}
-		host := strings.ToLower(q.Get("host"))
+		host := canonicalWakeHost(q.Get("host"))
 		limit, err := core.PageLimit(r)
 		if err != nil {
 			core.WriteError(w, err)
@@ -122,7 +122,7 @@ func getHostWakeClaim(store *core.Store) http.HandlerFunc {
 			core.WriteError(w, err)
 			return
 		}
-		host, worker := strings.ToLower(q.Get("host")), r.PathValue("worker_id")
+		host, worker := canonicalWakeHost(q.Get("host")), r.PathValue("worker_id")
 		generation, err := strconv.ParseInt(q.Get("generation"), 10, 64)
 		sequence, seqErr := strconv.ParseInt(q.Get("sequence"), 10, 64)
 		if err != nil || seqErr != nil || generation < 1 || sequence <= generation || !validPrimaryID(worker) || !wakeToken(host, 253) {
@@ -206,7 +206,7 @@ func readHostWakeAttention(ctx context.Context, store *core.Store, scope core.Sc
 // read (GET wake/attention without a cursor). deliver receives the encoded
 // page and its next cursor.
 func StreamHostWakeAttention(ctx context.Context, store *core.Store, scope core.Scope, host, cursor string, limit int, deliver func(cursor string, data []byte) error, heartbeat func() error) error {
-	host = strings.ToLower(host)
+	host = canonicalWakeHost(host)
 	if !wakeToken(host, 253) || limit < 1 || limit > 100 {
 		return core.Fail("validation_failed", "Supply a valid host and a limit from 1 to 100.", 400)
 	}

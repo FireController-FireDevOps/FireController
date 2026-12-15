@@ -19,16 +19,20 @@ import (
 // streaming deadline setup, before the handler starts the first event read.
 type wakeStreamLifecycleWriter struct {
 	*httptest.ResponseRecorder
-	initial      func()
-	afterFlush   func()
-	deadline     time.Time
-	readDeadline time.Time
-	writes       int
+	initial           func()
+	afterFlush        func()
+	deadline          time.Time
+	readDeadline      time.Time
+	writes            int
+	clearedAfterFrame bool
 }
 
 func (w *wakeStreamLifecycleWriter) SetWriteDeadline(at time.Time) error {
 	w.deadline = at
 	w.writes++
+	if at.IsZero() && w.Flushed {
+		w.clearedAfterFrame = true
+	}
 	if at.IsZero() && w.initial != nil {
 		w.initial()
 	}
@@ -116,6 +120,7 @@ func TestHostWakeShutdownAfterFirstFrameKeepsStartedStream(t *testing.T) {
 	writer := &wakeStreamLifecycleWriter{ResponseRecorder: httptest.NewRecorder(), afterFlush: stop}
 	a.mux.ServeHTTP(writer, req)
 	if writer.Code != http.StatusOK || writer.Header().Get("Content-Type") != "text/event-stream" ||
+		writer.deadline.IsZero() || !writer.clearedAfterFrame ||
 		!strings.HasPrefix(writer.Body.String(), "event: host-wake\n") ||
 		!strings.HasSuffix(writer.Body.String(), "\n\n") || strings.Contains(writer.Body.String(), "stream_unavailable") {
 		t.Fatalf("started stream status=%d body=%q", writer.Code, writer.Body.String())
@@ -132,18 +137,29 @@ func TestHostWakeStreamRejectsOrdinaryRequestBody(t *testing.T) {
 	const manager = "wake-body-manager"
 	a.grant(project, manager, "read", "write", "manage")
 	jobs.RegisterHostWakeStream(a.mux, a.store, t.Context())
-	const payload = "ordinary request body"
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/projects/"+project+"/wake/attention/stream?host=desktop", strings.NewReader(payload))
-	req.Header.Set("Authorization", "Bearer "+manager)
-	writer := &wakeStreamLifecycleWriter{ResponseRecorder: httptest.NewRecorder()}
-	a.mux.ServeHTTP(writer, req)
-	remaining, err := io.ReadAll(req.Body)
-	if err != nil || string(remaining) != payload {
-		t.Fatal("handler consumed ordinary request content", err)
-	}
-	if writer.Code != http.StatusBadRequest || writer.Header().Get("Connection") != "close" ||
-		writer.Header().Get("Content-Type") == "text/event-stream" || writer.Flushed ||
-		writer.readDeadline.IsZero() || writer.deadline.IsZero() {
-		t.Fatalf("body rejection: status=%d headers=%v flushed=%v", writer.Code, writer.Header(), writer.Flushed)
+	for _, method := range []string{http.MethodGet, http.MethodHead} {
+		wantStatus := http.StatusBadRequest
+		if method == http.MethodHead {
+			wantStatus = http.StatusMethodNotAllowed
+		}
+		t.Run(method, func(t *testing.T) {
+			const payload = "ordinary request body"
+			req := httptest.NewRequest(method, "/api/v1/projects/"+project+"/wake/attention/stream?host=desktop", strings.NewReader(payload))
+			req.Header.Set("Authorization", "Bearer "+manager)
+			writer := &wakeStreamLifecycleWriter{ResponseRecorder: httptest.NewRecorder()}
+			a.mux.ServeHTTP(writer, req)
+			remaining, err := io.ReadAll(req.Body)
+			if err != nil || string(remaining) != payload {
+				t.Fatal("handler consumed ordinary request content", err)
+			}
+			if writer.Code != wantStatus || writer.Header().Get("Connection") != "close" ||
+				writer.Header().Get("Content-Type") == "text/event-stream" || writer.Flushed ||
+				writer.readDeadline.IsZero() || writer.deadline.IsZero() {
+				t.Fatalf("body rejection: status=%d headers=%v flushed=%v", writer.Code, writer.Header(), writer.Flushed)
+			}
+			if method == http.MethodHead && writer.Header().Get("Allow") != http.MethodGet {
+				t.Fatal("body-bearing HEAD lost the GET-only route contract")
+			}
+		})
 	}
 }
