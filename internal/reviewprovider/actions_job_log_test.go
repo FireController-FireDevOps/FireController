@@ -607,13 +607,16 @@ func TestReadActionsJobLogSuffixDeadlineAcceptsOnlyConfirmedEmptyHead(t *testing
 	jobLogTailLimit = 60 * time.Millisecond
 	t.Cleanup(func() { jobLogTailLimit = old })
 	for _, tc := range []struct {
-		name      string
-		status    int
-		confirmed bool
+		name           string
+		status         int
+		confirmed      bool
+		explicitLength bool
+		unframed       bool
 	}{
-		{"unsatisfied range", http.StatusRequestedRangeNotSatisfiable, true},
-		{"explicit zero content length", http.StatusOK, true},
-		{"unknown length", http.StatusOK, false},
+		{"unsatisfied range", http.StatusRequestedRangeNotSatisfiable, true, false, false},
+		{"explicit zero content length", http.StatusOK, true, true, false},
+		{"clean chunked EOF", http.StatusOK, true, false, false},
+		{"unframed without corroboration", http.StatusOK, false, false, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -627,7 +630,18 @@ func TestReadActionsJobLogSuffixDeadlineAcceptsOnlyConfirmedEmptyHead(t *testing
 					fmt.Fprint(w, "Error: this is not a log line\n")
 					return
 				}
-				if tc.confirmed {
+				if tc.unframed {
+					conn, wire, err := w.(http.Hijacker).Hijack()
+					if err != nil {
+						t.Error(err)
+						return
+					}
+					defer conn.Close()
+					fmt.Fprint(wire, "HTTP/1.0 200 OK\r\nConnection: close\r\n\r\n")
+					wire.Flush()
+					return
+				}
+				if tc.explicitLength {
 					w.Header().Set("Content-Length", "0")
 				}
 				w.WriteHeader(http.StatusOK)
