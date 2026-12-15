@@ -280,7 +280,9 @@ func qualifyBranchRerunsWithWitnesses(ctx context.Context, reader BranchCIReader
 		if err != nil || r.ID != run.ID || r.CheckSuiteID != run.CheckSuiteID || r.WorkflowID != run.WorkflowID ||
 			r.RunNumber != run.RunNumber || r.RunAttempt != run.RunAttempt || r.RepositoryID != run.RepositoryID ||
 			!strings.EqualFold(r.Repository, run.Repository) || r.HeadSHA != run.HeadSHA || r.Event != run.Event ||
-			r.Status != run.Status || r.Conclusion != run.Conclusion || (len(a.Jobs) == 0 && !branchFailure(run.Conclusion)) {
+			r.Status != run.Status || r.Conclusion != run.Conclusion ||
+			(!run.UpdatedAt.IsZero() && !r.UpdatedAt.Equal(run.UpdatedAt)) ||
+			(len(a.Jobs) == 0 && !branchFailure(run.Conclusion)) {
 			unavailable(run)
 			continue
 		}
@@ -295,7 +297,7 @@ func qualifyBranchRerunsWithWitnesses(ctx context.Context, reader BranchCIReader
 		// Persist no failure or liveness estimate in the continuation cache.
 		// A witness captures immutable completed jobs only, and reuse still
 		// requires exact fresh inventory and normal green confirmation.
-		if keep != nil && !run.UpdatedAt.IsZero() && r.UpdatedAt.Equal(run.UpdatedAt) && (run.Conclusion == "success" || run.Conclusion == "neutral" || run.Conclusion == "skipped") && len(checks) > 0 && !slices.ContainsFunc(checks, func(c reviewprovider.CICheckRun) bool {
+		if keep != nil && !run.UpdatedAt.IsZero() && (run.Conclusion == "success" || run.Conclusion == "neutral" || run.Conclusion == "skipped") && len(checks) > 0 && !slices.ContainsFunc(checks, func(c reviewprovider.CICheckRun) bool {
 			return c.Status != "completed" || c.Conclusion == "stale" || branchFailure(c.Conclusion)
 		}) {
 			keep(run, checks)

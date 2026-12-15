@@ -52,6 +52,10 @@ func TestBranchContactOpeningsRetainRotatedRecipientsDuringOperatorRetry(t *test
 			t.Fatalf("worker %s expected one contact opening and no duplicate: %v", worker, got)
 		}
 	}
+	var notified string
+	if err := f.store.DB().QueryRowContext(t.Context(), `SELECT notified_at FROM instance_health_issues WHERE kind='branch_ci_failed' AND subject=? AND state='open'`, f.home+" develop").Scan(&notified); err != nil || notified == "" {
+		t.Fatalf("operator opening should be complete after contact rotation: notified_at=%q err=%v", notified, err)
+	}
 }
 
 func TestBranchContactOpeningSurvivesHeadOnlyDrift(t *testing.T) {
