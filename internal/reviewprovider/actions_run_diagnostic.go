@@ -57,7 +57,11 @@ func (g *GitHub) ObserveActionsRunAttempt(ctx context.Context, repository string
 	if final.Status != first.Status || !sameActionsConclusion(final.Conclusion, first.Conclusion) {
 		return ActionsRunObservation{}, providerError("provider_observation_changed", "Actions run state changed during observation.", http.StatusOK, 0, false)
 	}
+	observedAt := time.Now().UTC()
 	updated, _ := actionsTime(final.UpdatedAt)
+	if updated.After(observedAt) {
+		return ActionsRunObservation{}, invalidResponse(false, http.StatusOK)
+	}
 	conclusion, _ := actionsState(final.Status, final.Conclusion)
-	return ActionsRunObservation{Run: ActionsHeadRun{ID: final.ID, CheckSuiteID: final.CheckSuiteID, WorkflowID: final.WorkflowID, RunNumber: final.RunNumber, RunAttempt: final.RunAttempt, RepositoryID: final.Repository.ID, Repository: final.Repository.FullName, HeadSHA: final.HeadSHA, Event: final.Event, Status: final.Status, Conclusion: conclusion, CreatedAt: finalCreated, UpdatedAt: updated}, Jobs: jobs, ObservedAt: time.Now().UTC()}, nil
+	return ActionsRunObservation{Run: ActionsHeadRun{ID: final.ID, CheckSuiteID: final.CheckSuiteID, WorkflowID: final.WorkflowID, RunNumber: final.RunNumber, RunAttempt: final.RunAttempt, RepositoryID: final.Repository.ID, Repository: final.Repository.FullName, HeadSHA: final.HeadSHA, Event: final.Event, Status: final.Status, Conclusion: conclusion, CreatedAt: finalCreated, UpdatedAt: updated}, Jobs: jobs, ObservedAt: observedAt}, nil
 }

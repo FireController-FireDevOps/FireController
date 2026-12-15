@@ -57,7 +57,7 @@ func (r *jobLogTransportReader) ReadActionsJobLog(_ context.Context, repo string
 func TestActionsJobLogCLIAndMCPPagedReadAndAnonymousDenial(t *testing.T) {
 	f, _, base := diagnosticSetup(t)
 	reader := &jobLogTransportReader{actionsDiagnosticTestReader: base}
-	session, path := actionsTransportHarness(t, f, reader)
+	session, path, _ := actionsTransportHarness(t, f, reader)
 	result, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: "actions_job_log_read", Arguments: map[string]any{"job_id": 51, "offset": 4}})
 	if err != nil || result.IsError {
 		t.Fatal(result, err)
@@ -83,7 +83,7 @@ func TestActionsJobLogCLIAndMCPPagedReadAndAnonymousDenial(t *testing.T) {
 func TestActionsJobLogCLIMCPContinueOrdinaryPage(t *testing.T) {
 	f, _, base := diagnosticSetup(t)
 	reader := &jobLogTransportReader{actionsDiagnosticTestReader: base}
-	session, path := actionsTransportHarness(t, f, reader)
+	session, path, _ := actionsTransportHarness(t, f, reader)
 	mcpPage := func(offset int64) client.ActionsJobLog {
 		t.Helper()
 		result, err := session.CallTool(t.Context(), &mcp.CallToolParams{
