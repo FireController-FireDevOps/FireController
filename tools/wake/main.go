@@ -63,8 +63,8 @@ func run(file, name string) error {
 		}
 		base = filepath.Join(home, ".local", "state")
 	}
-	dir := filepath.Join(base, "fc-wake")
-	if err = os.MkdirAll(dir, 0700); err != nil {
+	dir, err := preparePrivateWakeDirectory(base)
+	if err != nil {
 		return err
 	}
 	// One consumer per instance/project/host regardless of which manager profile
