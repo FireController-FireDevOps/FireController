@@ -68,6 +68,7 @@ type Monitor struct {
 	lastTestPush    time.Time
 	branchNext      uint64 // rotates the first provider read across budget-limited passes
 	branchWitnesses branchAttemptWitnessCache
+	clearanceAfter  struct{ resolvedAt, id string } // bounded in-memory reserved-slot cursor
 
 	// Serialize recovery pagination and publish its checkpoint only after
 	// detector reconciliation commits.
@@ -768,6 +769,10 @@ func (m *Monitor) pushForExcept(ctx context.Context, now time.Time, filter healt
 	const pushPageSize = 20
 	repeatCutoff, clearCutoff := stamp(now.Add(-pushRepeatAfter)), stamp(now.Add(-clearRetryWindow))
 	var pending []Issue
+	var reservedClearanceID string
+	m.mu.Lock()
+	after := m.clearanceAfter
+	m.mu.Unlock()
 	err := m.store.BackgroundWrite(ctx, func(ctx context.Context, tx *sql.Tx) error {
 		scope := due
 		args := []any{repeatCutoff, clearCutoff}
@@ -812,10 +817,18 @@ func (m *Monitor) pushForExcept(ctx context.Context, now time.Time, filter healt
 		// A full page of retrying openings must not strand an eligible
 		// branch clearance. Reserve the final slot, without starting a
 		// second transaction or growing the normal delivery budget.
-		clearance, err := scanIssue(tx.QueryRowContext(ctx, `SELECT `+issueColumns+` FROM instance_health_issues
- WHERE `+operatorIssue+` AND kind='branch_ci_failed' AND state='resolved'
- AND last_push_at<>'' AND clear_pushed_at='' AND resolved_at>=?
- ORDER BY resolved_at,id LIMIT 1`, clearCutoff))
+		const clearanceQuery = `SELECT ` + issueColumns + ` FROM instance_health_issues
+ WHERE ` + operatorIssue + ` AND kind='branch_ci_failed' AND state='resolved'
+ AND last_push_at<>'' AND clear_pushed_at='' AND resolved_at>=?`
+		const clearanceOrder = ` ORDER BY resolved_at,id LIMIT 1`
+		var clearance Issue
+		err = sql.ErrNoRows
+		if after.id != "" {
+			clearance, err = scanIssue(tx.QueryRowContext(ctx, clearanceQuery+` AND (resolved_at,id)>(?,?)`+clearanceOrder, clearCutoff, after.resolvedAt, after.id))
+		}
+		if errors.Is(err, sql.ErrNoRows) {
+			clearance, err = scanIssue(tx.QueryRowContext(ctx, clearanceQuery+clearanceOrder, clearCutoff))
+		}
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil
 		}
@@ -823,6 +836,7 @@ func (m *Monitor) pushForExcept(ctx context.Context, now time.Time, filter healt
 			return err
 		}
 		pending[len(pending)-1] = clearance
+		reservedClearanceID = clearance.ID
 		return nil
 	})
 	if err != nil {
@@ -884,6 +898,11 @@ func (m *Monitor) pushForExcept(ctx context.Context, now time.Time, filter healt
 			}
 			title, priority, body, column = eventPushTitle("FireController cleared: ", issue), "default", "Resolved "+issue.ResolvedAt+". Issue "+issue.ID+".", "clear_pushed_at"
 		}
+		if issue.ID == reservedClearanceID && ctx.Err() == nil {
+			m.mu.Lock()
+			m.clearanceAfter.resolvedAt, m.clearanceAfter.id = issue.ResolvedAt, issue.ID
+			m.mu.Unlock()
+		}
 		if err := m.config.Pusher.Send(ctx, title, priority, body); err != nil {
 			failed = errors.Join(failed, ErrScheduledPush)
 			continue
@@ -904,7 +923,7 @@ func (m *Monitor) pushForExcept(ctx context.Context, now time.Time, filter healt
 		cancel()
 		if err != nil {
 			failed = errors.Join(failed, err)
-			if (openingsBlocked || clearOnly) && issue.State == "resolved" && receiptConstraint && ctx.Err() == nil {
+			if (issue.Kind == branchCIKind || openingsBlocked || clearOnly) && issue.State == "resolved" && receiptConstraint && ctx.Err() == nil {
 				// The send has already been accepted. Continue on this page,
 				// but never submit this ID again in the fallback.
 				continue
