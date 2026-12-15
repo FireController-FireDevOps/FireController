@@ -2,9 +2,13 @@
 """Choose the race policy for one immutable pull-request event and PR snapshot."""
 
 import argparse
+import base64
 import json
+import os
 import re
+import subprocess
 import sys
+import time
 from collections import defaultdict
 from pathlib import Path
 
@@ -156,7 +160,7 @@ def snapshot_event_tuple(pull):
     )
 
 
-def decide(event, pulls, expected_repository):
+def decide(event, pulls, expected_repository, contains_upstream):
     """Return full/scoped; every uncertainty is represented by InvalidInput."""
     if not isinstance(expected_repository, str) or not REPOSITORY_RE.fullmatch(expected_repository):
         raise InvalidInput("requested repository name is invalid")
@@ -216,7 +220,8 @@ def decide(event, pulls, expected_repository):
         if len(rows) > 1 and any(number == event_tuple[0] for number, _ in rows):
             raise InvalidInput("selected head branch is ambiguous")
 
-    has_ready_descendant = False
+    ready = {}
+    nonterminal = set()
     # Include the selected PR's base in the path so a descendant that loops back
     # to it is recognized as a cycle.
     path = [selected_base, selected_head]
@@ -245,7 +250,8 @@ def decide(event, pulls, expected_repository):
         validate_edge(pull)
         draft = pull["draft"]
         if not draft:
-            has_ready_descendant = True
+            ready[child_head] = pull
+            nonterminal.update(path)
         if child_head in path_set:
             raise InvalidInput("reachable pull request branches contain a cycle")
         if color.get(child_head) == 2:
@@ -255,7 +261,168 @@ def decide(event, pulls, expected_repository):
         path_set.add(child_head)
         frames.append((child_head, pull["head"]["sha"], iter(children.get(child_head, ()))))
 
-    return "scoped" if has_ready_descendant else "full"
+    for node, tip in ready.items():
+        if node not in nonterminal and contains_upstream(selected, tip):
+            return "scoped"
+    return "full"
+
+
+def github_get(repo, endpoint):
+    result = subprocess.run(
+        ["gh", "api", f"repos/{repo}/{endpoint}"], capture_output=True,
+        check=True, text=True, timeout=12,
+    )
+    return json.loads(result.stdout)
+
+
+def exact_merge(repo, pull):
+    """Resolve GitHub's synthetic merge and verify its two immutable parents."""
+    if pull.get("mergeable") is not True:
+        raise InvalidInput("GitHub has not provided a mergeable comparison")
+    merge = commit(pull.get("merge_commit_sha"))
+    parents = github_get(repo, f"git/commits/{merge}").get("parents", [])
+    expected = [pull["base"]["sha"], pull["head"]["sha"]]
+    if [item.get("sha") for item in parents] != expected:
+        raise InvalidInput("test merge parents differ from the PR comparison")
+    return merge
+
+
+def contains_upstream(repo, upstream, tip):
+    current = github_get(repo, f"pulls/{tip['number']}")
+    if pull_state(current) != "open" or snapshot_event_tuple(current) != snapshot_event_tuple(tip):
+        return False
+    merge = exact_merge(repo, current)
+    parents = {current["base"]["sha"], current["head"]["sha"]}
+    for revision in {upstream["base"]["sha"], upstream["head"]["sha"]} - parents:
+        comparison = github_get(repo, f"compare/{revision}...{merge}?per_page=1")
+        if comparison.get("merge_base_commit", {}).get("sha") != revision:
+            return False
+    # A develop-only rollout cannot delegate until the default branch receives
+    # the trusted close/draft workflow. The descendant's branch must also
+    # accept a dispatch if it later becomes the new tip of a shorter stack.
+    handler = github_get(repo, "contents/.github/workflows/stack-tip-change.yml")
+    if handler.get("type") != "file":
+        return False
+    return supports_dispatch(repo, upstream["head"]["sha"])
+
+
+def supports_dispatch(repo, head):
+    source = github_get(repo, f"contents/.github/workflows/ci.yml?ref={head}")
+    if source.get("type") != "file" or source.get("encoding") != "base64":
+        return False
+    workflow = base64.b64decode(source["content"]).decode("utf-8")
+    return ("\n  workflow_dispatch:\n" in workflow
+            and "\n  stack-comparison:\n" in workflow)
+
+
+def newly_deepest_ready(event, current, pulls, repo):
+    """Return the ready predecessor that lost its ready descendant, if any."""
+    transition = event.get("action")
+    event_tuple = immutable_event_tuple(event, repo)
+    if event_tuple[1] != event_tuple[4]:
+        return None
+    now = snapshot_event_tuple(current)
+    if now[:3] != event_tuple[:3] or now[4:7] != event_tuple[4:7]:
+        return None  # A newer branch topology superseded this event.
+    if transition == "closed":
+        if pull_state(current) != "closed":
+            return None
+        previous = dict(current, draft=event_tuple[-1])
+    elif transition == "converted_to_draft":
+        if pull_state(current) != "open" or current.get("draft") is not True:
+            return None
+        previous = dict(current, draft=False)
+    else:
+        return None
+
+    after = [pull for pull in pulls if pull["number"] != current["number"]]
+    if current["state"] == "open":
+        after.append(current)
+    before = [pull for pull in after if pull["number"] != current["number"]]
+    before.append(dict(previous, state="open"))
+    head_rows = defaultdict(list)
+    for pull in after:
+        if pull_state(pull) == "open":
+            head_rows[pull_head_node(pull)].append(pull)
+
+    visited = {pull_head_node(previous)}
+    child = previous
+    while (node := pull_base_node(child)) not in visited:
+        visited.add(node)
+        parents = head_rows[node]
+        if len(parents) != 1:
+            return None
+        parent = parents[0]
+        if parent["head"]["sha"] != child["base"]["sha"] or node[0] != event_tuple[1]:
+            return None
+        if parent["draft"]:
+            child = parent
+            continue
+        if pull_base_node(parent)[1] in ("main", "develop"):
+            return None  # This PR already owns full qualification.
+        parent_event = {"repository": event["repository"], "pull_request": parent}
+        # Compare topology here. The full dispatch validates its own exact merge.
+        if (decide(parent_event, before, repo, lambda *_: True) == "scoped"
+                and decide(parent_event, after, repo, lambda *_: True) == "full"):
+            return parent
+        return None
+    return None
+
+
+def refresh_tip(repo, event, pulls):
+    number = positive_number(event["pull_request"]["number"])
+    current = github_get(repo, f"pulls/{number}")
+    target = newly_deepest_ready(event, current, pulls, repo)
+    if target is None:
+        return
+    endpoint = f"pulls/{target['number']}"
+    fresh = github_get(repo, endpoint)
+    for _ in range(3):
+        if fresh.get("mergeable") is not None:
+            break
+        time.sleep(2)
+        fresh = github_get(repo, endpoint)
+    if snapshot_event_tuple(fresh) != snapshot_event_tuple(target):
+        raise InvalidInput("the predecessor moved before dispatch")
+    verify_stack_target(fresh, event["repository"]["id"])
+    merge = exact_merge(repo, fresh)
+    payload = {"ref": target["head"]["ref"], "inputs": {
+        "pull": str(target["number"]), "head": target["head"]["sha"],
+        "base": target["base"]["sha"], "merge": merge,
+    }}
+    subprocess.run(
+        ["gh", "api", "--method", "POST", f"repos/{repo}/actions/workflows/ci.yml/dispatches",
+         "--input", "-"], input=json.dumps(payload), check=True, text=True, timeout=20,
+    )
+    print(f"Requested full stack CI for PR #{target['number']} at {merge}.")
+
+
+def verify_stack_target(pull, repo_id):
+    if (pull_state(pull) != "open" or pull.get("draft") is not False
+            or pull_head_node(pull)[0] != repo_id
+            or pull_base_node(pull)[0] != repo_id
+            or pull_base_node(pull)[1] in ("main", "develop")):
+        raise InvalidInput("the requested PR is not a ready same-repository stack comparison")
+
+
+def verify_dispatch(repo, event, event_head, event_ref):
+    inputs = event["inputs"]
+    number_text = inputs["pull"]
+    if not isinstance(number_text, str) or not re.fullmatch(r"[1-9][0-9]*", number_text):
+        raise InvalidInput("invalid dispatch PR number")
+    number = int(number_text)
+    repository_id, repository_name = repository(event["repository"])
+    if repository_name != repo.casefold():
+        raise InvalidInput("dispatch belongs to another repository")
+    current = github_get(repo, f"pulls/{number}")
+    verify_stack_target(current, repository_id)
+    head, base, merge = (commit(inputs[name]) for name in ("head", "base", "merge"))
+    if (current["number"] != number or head != event_head or head != current["head"]["sha"]
+            or base != current["base"]["sha"]
+            or event_ref != f"refs/heads/{current['head']['ref']}"
+            or merge != exact_merge(repo, current)):
+        raise InvalidInput("the dispatch does not match the current immutable stack comparison")
+    return merge
 
 
 def load_json(path):
@@ -266,12 +433,29 @@ def load_json(path):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--event", required=True, help="path to the exact GitHub pull_request event JSON")
-    parser.add_argument("--pulls", required=True, help="path to a flattened GitHub open pull request JSON array")
+    parser.add_argument("--pulls", help="path to a flattened GitHub open pull request JSON array")
     parser.add_argument("--repository", required=True, help="expected OWNER/REPO")
+    parser.add_argument("--mode", choices=("scope", "refresh", "verify-dispatch"), default="scope")
     args = parser.parse_args(argv)
     try:
-        verdict = decide(load_json(args.event), load_json(args.pulls), args.repository)
-    except (OSError, UnicodeError, json.JSONDecodeError, InvalidInput, RecursionError, TypeError):
+        event = load_json(args.event)
+        if args.mode == "verify-dispatch":
+            merge = verify_dispatch(args.repository, event, os.environ["GITHUB_SHA"], os.environ["GITHUB_REF"])
+            print(f"merge={merge}")
+            return 0
+        pulls = load_json(args.pulls)
+        if args.mode == "refresh":
+            refresh_tip(args.repository, event, pulls)
+            return 0
+        verdict = decide(
+            event, pulls, args.repository,
+            lambda upstream, tip: contains_upstream(args.repository, upstream, tip),
+        )
+    except (OSError, UnicodeError, json.JSONDecodeError, InvalidInput, RecursionError,
+            TypeError, AttributeError, KeyError, subprocess.SubprocessError) as error:
+        if args.mode != "scope":
+            print(f"Stack CI {args.mode} failed: {error}", file=sys.stderr)
+            return 1
         verdict = "full"
     print(verdict)
     return 0

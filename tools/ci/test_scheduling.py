@@ -15,10 +15,12 @@ PUBLICATION = """    concurrency:
       queue: max
       cancel-in-progress: false
 """
-VALIDATE_NAME = "${{ github.event_name == 'pull_request' && github.base_ref != 'main' && github.base_ref != 'develop' && (needs.changes.outputs.race_mode == 'scoped' || needs.changes.outputs.race_mode == 'draft' || needs.changes.outputs.docs_only == 'true') && 'stack-validate' || 'validate' }}"
+VALIDATE_NAME = "${{ github.event_name == 'workflow_dispatch' && 'stack-tip-validate' || github.event_name == 'pull_request' && github.base_ref != 'main' && github.base_ref != 'develop' && (needs.changes.outputs.race_mode == 'scoped' || needs.changes.outputs.race_mode == 'draft' || needs.changes.outputs.docs_only == 'true') && 'stack-validate' || 'validate' }}"
 
 
 def validate_display(event, base, race_mode, docs_only):
+    if event == 'workflow_dispatch':
+        return 'stack-tip-validate'
     if (event == 'pull_request' and base not in ('main', 'develop')
             and (race_mode in ('scoped', 'draft') or docs_only == 'true')):
         return 'stack-validate'
@@ -34,6 +36,10 @@ def inventory(text):
     blocks = re.split(r'^  ([\w-]+):\n', body, flags=re.M)
     jobs = dict(zip(blocks[1::2], blocks[2::2]))
     expected = {'changes', 'static', 'linux', 'qualification', 'container', 'native-smoke', 'validate', 'publish'}
+    comparison = jobs.pop('stack-comparison')
+    assert "if: github.event_name == 'workflow_dispatch'" in comparison
+    assert "ref: ${{ github.sha }}" in comparison
+    assert '--mode verify-dispatch' in comparison
     assert set(jobs) == expected
     names = {
         'changes': 'Select development checks', 'static': 'Source and browser checks',
@@ -47,7 +53,12 @@ def inventory(text):
         assert f'    name: {expected_name}\n' in block
         refs = re.findall(r'^\s+ref:\s*(.*)$', block, re.M)
         assert len(refs) == block.count('uses: actions/checkout@')
-        assert all(ref == '${{ github.sha }}' for ref in refs), 'all attempts must test immutable event SHA'
+        expected_ref = ('needs.stack-comparison.outputs.merge || github.sha'
+                        if name == 'changes' else 'needs.changes.outputs.comparison')
+        assert all(ref == '${{ ' + expected_ref + ' }}' for ref in refs)
+        if name == 'changes':
+            assert 'needs: [stack-comparison]' in block
+            assert "needs.stack-comparison.result == 'success'" in block
         if name == 'publish':
             assert PUBLICATION in block
         else:
