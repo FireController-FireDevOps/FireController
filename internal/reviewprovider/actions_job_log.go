@@ -524,7 +524,8 @@ func probeJobLogSize(ctx context.Context, location *url.URL) (int64, string) {
 
 func readJobLogPage(ctx context.Context, location *url.URL, offset int64) (ActionsJobLog, error) {
 	readStart := max(offset-1, 0)
-	limit := min(readStart, math.MaxInt64-jobLogPageRead+1) + jobLogPageRead - 1
+	// Budget the page from the requested offset, not the optional lookbehind.
+	limit := min(offset, math.MaxInt64-(jobLogPageRead-1)) + (jobLogPageRead - 1)
 	response, start, rangeEnd, total, err := jobLogRange(ctx, location, "bytes="+strconv.FormatInt(readStart, 10)+"-"+strconv.FormatInt(limit, 10))
 	if err != nil {
 		return ActionsJobLog{}, err
@@ -561,7 +562,13 @@ func readJobLogPage(ctx context.Context, location *url.URL, offset int64) (Actio
 				// The complete, validated range was inside one oversized
 				// line. Skip that fragment and let the next bounded page
 				// continue looking for the newline without counting it.
-				out.TotalBytes, out.Truncated, out.NextOffset = total, true, rangeEnd
+				nextOffset := rangeEnd
+				if limit-readStart >= jobLogPageRead {
+					// The extra fetched byte only preserves a complete payload.
+					// Keep the original cursor step for oversized fragments.
+					nextOffset--
+				}
+				out.TotalBytes, out.Truncated, out.NextOffset = total, true, nextOffset
 				return out, nil
 			}
 			if unframed && err == nil && !out.Truncated {
