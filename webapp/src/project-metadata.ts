@@ -132,11 +132,11 @@ async function refreshEditorialFirstPage(client: QueryClient, queryKey: QueryKey
 
 // An inbox selection can cancel the old query scope without cancelling project
 // metadata. Require the same batch to reach the new scope before advancing.
-export async function refreshMetadataView(client: QueryClient, current: () => MetadataView, page: ProjectMetadataPage | undefined, signal: AbortSignal): Promise<void> {
+export async function refreshMetadataView(client: QueryClient, current: () => MetadataView, page: ProjectMetadataPage | undefined, signal: AbortSignal, editorialTerminal?: (error: unknown) => void): Promise<void> {
   while (!signal.aborted) {
     const view = current();
     try {
-      await refreshProjectMetadata(client, view.key, page, signal, view.workers, view.signal);
+      await refreshProjectMetadata(client, view.key, page, signal, view.workers, view.signal, editorialTerminal);
     } catch (error) {
       if (signal.aborted) return;
       if (!view.signal.aborted || current().signal === view.signal
@@ -146,7 +146,7 @@ export async function refreshMetadataView(client: QueryClient, current: () => Me
   }
 }
 
-export async function refreshProjectMetadata(client: QueryClient, key: QueryKey, page: ProjectMetadataPage | undefined, signal: AbortSignal, workers?: WorkerPageRefresh, viewSignal?: AbortSignal): Promise<void> {
+export async function refreshProjectMetadata(client: QueryClient, key: QueryKey, page: ProjectMetadataPage | undefined, signal: AbortSignal, workers?: WorkerPageRefresh, viewSignal?: AbortSignal, editorialTerminal?: (error: unknown) => void): Promise<void> {
   const viewLifetime = viewSignal ? AbortSignal.any([signal, viewSignal]) : signal;
   const interrupted = () => viewLifetime.aborted;
   if (interrupted()) return;
@@ -331,6 +331,19 @@ export async function refreshProjectMetadata(client: QueryClient, key: QueryKey,
     // do not start another authenticated read after learning it is terminal.
     if (isTerminalMetadataFailure(error)) throw error;
     otherFailure = { error };
+  }
+  // A live page already invalidated the editorial chain. Its optional backing
+  // read must not stop the shared parser from consuming a terminal frame.
+  // Snapshot recovery still waits for active reads before acknowledging its
+  // watermark. Detached findings only end their still-current owning view.
+  if (page && editorialTerminal) {
+    if (editorial && !interrupted()) {
+      void refreshEditorialFirstPage(client, editorial, viewLifetime).catch(error => {
+        if (!interrupted() && isTerminalMetadataFailure(error)) editorialTerminal(error);
+      });
+    }
+    if (otherFailure) throw otherFailure.error;
+    return;
   }
   const editorialFailure = editorial && !interrupted()
     ? await refreshEditorialFirstPage(client, editorial, viewLifetime).then(() => undefined, (error: unknown) => ({ error }))

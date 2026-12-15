@@ -16,7 +16,6 @@ import (
 	"path/filepath"
 	"strings"
 	"sync/atomic"
-	"syscall"
 	"testing"
 	"time"
 
@@ -113,48 +112,21 @@ func TestPackagedEditorialBrowserSmoke(t *testing.T) {
 		t.Fatal("private editorial browser configuration unavailable")
 	}
 	script, _ := filepath.Abs("editorial_browser.mjs")
-	command := exec.Command(node, script, configFile)
-	command.Env, command.WaitDelay = env, time.Second
+	// Run the driver under an isolated subreaper: Playwright can detach Chromium,
+	// so joining or killing Node alone does not settle ownership.
+	command, finish, err := editorialDriverCommand(ctx, env, node, script, configFile)
+	if err != nil {
+		t.Fatal("editorial browser supervisor unavailable")
+	}
+	defer finish()
 	output, stderr := &boundedOutput{}, &boundedOutput{}
 	command.Stdout, command.Stderr = output, stderr
-	if command.Start() != nil {
-		t.Fatal("editorial browser driver could not start")
+	err = command.Run()
+	if command.ProcessState != nil && command.ProcessState.ExitCode() == editorialTimeoutExit {
+		t.Fatal("packaged editorial browser workload exceeded 45 seconds; owned processes joined")
 	}
-	done := make(chan error, 1)
-	go func() { done <- command.Wait() }()
-	joined := false
-	defer func() {
-		if joined {
-			return
-		}
-		// Signal only the owned child handle. Never signal a recorded
-		// Chromium PID or an already reaped process group.
-		_ = command.Process.Kill()
-		select {
-		case <-done:
-		case <-time.After(stepTimeout):
-			t.Error("owned editorial browser driver did not join")
-		}
-	}()
-	select {
-	case err = <-done:
-		joined = true
-	case <-ctx.Done():
-		// Give the driver and Playwright time to close the owned browser.
-		_ = command.Process.Signal(syscall.SIGTERM)
-		select {
-		case <-done:
-			joined = true
-		case <-time.After(stepTimeout):
-		}
-		if !joined {
-			t.Fatal("packaged editorial browser workload exceeded 45 seconds; driver did not join during shutdown grace")
-		}
-		confirmed := false
-		for _, line := range bytes.Split(bytes.TrimSpace(output.bytes()), []byte("\n")) {
-			confirmed = confirmed || editorialShutdownConfirmed(line)
-		}
-		t.Fatalf("packaged editorial browser workload exceeded 45 seconds; browser shutdown confirmed: %t", confirmed)
+	if ctx.Err() != nil {
+		t.Fatal("packaged editorial browser workload exceeded 45 seconds without verified supervisor cleanup")
 	}
 	lines := bytes.Split(bytes.TrimSpace(output.bytes()), []byte("\n"))
 	shutdownConfirmed := len(lines) >= 2 && editorialShutdownConfirmed(lines[len(lines)-2])

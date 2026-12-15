@@ -341,7 +341,8 @@ func TestPackagedTextAuthoringSmoke(t *testing.T) {
 	// The small plan preserves unrelated approved editorial cards and exact
 	// reference revisions. Preparation previews but does not publish or silently
 	// pick later private/source revisions.
-	planBody, err := json.Marshal(map[string]any{"expected_revision": 1, "description": "Changed introduction only", "worker_refs": map[string]any{"upsert": []any{map[string]any{"key": "selected_worker", "worker_id": worker, "label": "Builder"}}}})
+	selectedWorker := publicsitemodel.WorkerRef{Key: "selected_worker", WorkerID: worker, Label: "Builder"}
+	planBody, err := json.Marshal(map[string]any{"expected_revision": 1, "description": "Changed introduction only", "worker_refs": map[string]any{"upsert": []publicsitemodel.WorkerRef{selectedWorker}}})
 	if err != nil {
 		t.Fatal("approved publication plan unavailable")
 	}
@@ -383,7 +384,7 @@ func TestPackagedTextAuthoringSmoke(t *testing.T) {
 		t.Fatal("prepared approved file unavailable or too large")
 	}
 	approved, err := client.DecodePublicationInput(approvedRaw)
-	if err != nil || approved.ExpectedRevision != 1 || !approved.Enabled || approved.Manifest.Slug != "authoring-smoke" || approved.Manifest.Description != "Changed introduction only" || !reflect.DeepEqual(approved.Manifest.ProjectMap, initialPreview.Manifest.ProjectMap) || !reflect.DeepEqual(approved.Manifest.JobRefs, initialPreview.Manifest.JobRefs) || !reflect.DeepEqual(approved.Manifest.MapRefs, initialPreview.Manifest.MapRefs) || len(approved.Manifest.WorkerRefs) != 1 {
+	if err != nil || approved.ExpectedRevision != 1 || !approved.Enabled || approved.Manifest.Slug != "authoring-smoke" || approved.Manifest.Description != "Changed introduction only" || !reflect.DeepEqual(approved.Manifest.ProjectMap, initialPreview.Manifest.ProjectMap) || !reflect.DeepEqual(approved.Manifest.JobRefs, initialPreview.Manifest.JobRefs) || !reflect.DeepEqual(approved.Manifest.MapRefs, initialPreview.Manifest.MapRefs) || !reflect.DeepEqual(approved.Manifest.WorkerRefs, []publicsitemodel.WorkerRef{selectedWorker}) {
 		t.Fatal("preparation changed unrelated approved fields or pinned selections")
 	}
 	var config client.PublicationConfiguration
@@ -446,11 +447,13 @@ func TestPackagedTextAuthoringSmoke(t *testing.T) {
 	var snapshot struct {
 		Slug    string `json:"slug"`
 		Content struct {
-			Description string `json:"description"`
+			Description string                       `json:"description"`
+			WorkerLanes []publicsitemodel.WorkerLane `json:"worker_lanes"`
 		} `json:"content"`
 	}
 	if json.Unmarshal(body, &snapshot) != nil || snapshot.Slug != "authoring-smoke" ||
-		snapshot.Content.Description != "Changed introduction only" {
+		snapshot.Content.Description != "Changed introduction only" || len(snapshot.Content.WorkerLanes) != 1 ||
+		snapshot.Content.WorkerLanes[0].Key != selectedWorker.Key || snapshot.Content.WorkerLanes[0].Label != selectedWorker.Label {
 		t.Fatal("anonymous selected publication did not return the complete expected JSON snapshot")
 	}
 	if !bytes.Contains(body, []byte("APPROVED_SUMMARY_ONE")) || !bytes.Contains(body, []byte("Unrelated editorial card")) || !bytes.Contains(body, []byte("Changed introduction only")) || !bytes.Contains(body, []byte("UNCHANGED_DESCRIPTION")) {
@@ -463,6 +466,10 @@ func TestPackagedTextAuthoringSmoke(t *testing.T) {
 	}
 	if external.Load() != 0 || patchCalls.Load() != 8 {
 		t.Fatal("authoring workload made external traffic or changed the exact PATCH count")
+	}
+	daemon.stop(t)
+	if t.Failed() {
+		return
 	}
 	t.Logf("packaged text authoring passed: elapsed=%s map_patch_calls=%d map_patch_bytes=%d unchanged_description_bytes=%d unchanged_where_bytes=%d prepare_receipt_bytes=%d publication_revision=%s discarded_receipt_replay=true official_sdk_mcp=true external=0 owned_processes=0", time.Since(started).Round(time.Millisecond), patchCalls.Load(), patchBytes.Load(), len(entry.Description), len(entry.Where), len(prepareReceipt), strconv.FormatInt(config.Revision, 10))
 }
