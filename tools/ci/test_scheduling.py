@@ -15,6 +15,14 @@ PUBLICATION = """    concurrency:
       queue: max
       cancel-in-progress: false
 """
+VALIDATE_NAME = "${{ github.event_name == 'pull_request' && github.base_ref != 'main' && github.base_ref != 'develop' && (needs.changes.outputs.race_mode == 'scoped' || needs.changes.outputs.race_mode == 'draft' || needs.changes.outputs.docs_only == 'true') && 'stack-validate' || 'validate' }}"
+
+
+def validate_display(event, base, race_mode, docs_only):
+    if (event == 'pull_request' and base not in ('main', 'develop')
+            and (race_mode in ('scoped', 'draft') or docs_only == 'true')):
+        return 'stack-validate'
+    return 'validate'
 
 
 def inventory(text):
@@ -35,7 +43,8 @@ def inventory(text):
     }
     result = []
     for name, block in jobs.items():
-        assert f'    name: {names[name]}\n' in block
+        expected_name = VALIDATE_NAME if name == 'validate' else names[name]
+        assert f'    name: {expected_name}\n' in block
         refs = re.findall(r'^\s+ref:\s*(.*)$', block, re.M)
         assert len(refs) == block.count('uses: actions/checkout@')
         assert all(ref == '${{ github.sha }}' for ref in refs), 'all attempts must test immutable event SHA'
@@ -128,6 +137,16 @@ class SchedulingTests(unittest.TestCase):
         self.assertIn("steps.select.outputs.docs_only", self.text)
         self.assertIn("steps.race.outputs.mode == 'full'", self.text)
         self.assertIn("steps.reuse.outputs.macos", self.text)
+
+    def test_validate_display_name_is_scoped_away_from_protected_checks(self):
+        self.assertEqual(validate_display('pull_request', 'topic', 'scoped', 'false'), 'stack-validate')
+        self.assertEqual(validate_display('pull_request', 'topic', 'draft', 'false'), 'stack-validate')
+        self.assertEqual(validate_display('pull_request', 'topic', 'full', 'true'), 'stack-validate')
+        self.assertEqual(validate_display('pull_request', 'main', 'scoped', 'false'), 'validate')
+        self.assertEqual(validate_display('pull_request', 'develop', 'draft', 'true'), 'validate')
+        self.assertEqual(validate_display('push', 'topic', 'scoped', 'true'), 'validate')
+        validate_job = re.search(r'(?ms)^  validate:\n(.*?)(?=^  [\w-]+:|\Z)', self.text)[1]
+        self.assertIn(f'    name: {VALIDATE_NAME}\n', validate_job)
 
     def test_every_attempt_keeps_immutable_event_checkout(self):
         changed = self.text.replace('ref: ${{ github.sha }}', 'ref: ${{ github.event.pull_request.head.sha }}', 1)
