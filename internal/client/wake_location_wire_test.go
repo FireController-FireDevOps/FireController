@@ -48,3 +48,21 @@ func TestDecodeHostWakeAttentionWire(t *testing.T) {
 		t.Fatal("accepted missing claim generation")
 	}
 }
+
+func TestHostWakeStreamErrorKeepsHostRecoveryAndTransportStatus(t *testing.T) {
+	c := &Client{token: "inert-local-fixture-token"}
+	resync := []byte(`{"error":{"code":"resync_required","message":"Get a scoped snapshot."},"request_id":"request-one"}`)
+	for _, status := range []int{0, 409} {
+		got := c.hostWakeStreamError(resync, status)
+		if got.Status != 409 || got.Code != "resync_required" ||
+			got.Action != "Call HostWakeHead for the same host, then resume the host wake stream from its cursor." {
+			t.Fatalf("status %d: %#v", status, got)
+		}
+	}
+	for _, status := range []int{401, 403, 404, 502, 503, 504} {
+		got := c.hostWakeStreamError(nil, status)
+		if got.Status != status || got.Code != "invalid_response" {
+			t.Fatalf("status %d without a service envelope: %#v", status, got)
+		}
+	}
+}

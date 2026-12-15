@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { ApiError } from './api';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { createMemoryRouter, MemoryRouter } from 'react-router';
-import { ArchivedHostedAttemptControl, HostedAttemptDetails, CapturedComparisonRefusal, CapturedComparisonResult, JobOwnerAttribution, projectOptionLabels, restoredWorker, WorkspaceHealthStatus, forwardTerminalHealthFailure, restoreReviewQueuePage, restoreReviewQueueScroll, saveReviewQueuePage } from './App';
+import { ArchivedHostedAttemptControl, HostedAttemptDetails, CapturedComparisonRefusal, CapturedComparisonResult, JobOwnerAttribution, projectOptionLabels, restoredWorker, WorkspaceHealthStatus, forwardTerminalHealthFailure, restoreReviewQueuePage, restoreReviewQueueScroll, saveReviewQueuePage, scheduleReviewQueueScroll } from './App';
 
 describe('health poll session ownership', () => {
   it('forwards an authoritative terminal failure only to the active owner', () => {
@@ -263,5 +263,84 @@ describe('review queue history entries', () => {
     } finally {
       router.dispose();
     }
+  });
+});
+
+describe('review queue scroll restoration', () => {
+  function fixture(run: (view: {
+    queue: HTMLElement; finish: (apply: boolean) => void; layout: {pending: boolean; scrollHeight: number};
+    paint: () => void; changed: () => void; wheel: () => void;
+  }) => void) {
+    const layout = {pending: true, scrollHeight: 800, clientHeight: 600};
+    const queue = {querySelector: () => layout.pending ? {} : null} as unknown as HTMLElement;
+    const listeners = new Map<string, () => void>();
+    let nextFrame = 0;
+    const frames = new Map<number, FrameRequestCallback>();
+    let changed: (() => void) | undefined;
+    vi.stubGlobal('document', {scrollingElement: layout});
+    vi.stubGlobal('MutationObserver', class {
+      constructor(callback: () => void) { changed = callback; }
+      observe() { /* The fixture commits layout before notifying the observer. */ }
+      disconnect() { changed = undefined; }
+    });
+    vi.stubGlobal('window', {
+      requestAnimationFrame: (callback: FrameRequestCallback) => { frames.set(++nextFrame, callback); return nextFrame; },
+      cancelAnimationFrame: (id: number) => frames.delete(id),
+      addEventListener: (type: string, callback: () => void) => listeners.set(type, callback),
+      removeEventListener: (type: string) => listeners.delete(type),
+    });
+    const finish = vi.fn();
+    try {
+      run({
+        queue, finish, layout,
+        paint: () => { for (const [id, frame] of [...frames]) { frames.delete(id); frame(0); } },
+        changed: () => changed?.(),
+        wheel: () => listeners.get('wheel')?.(),
+      });
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  }
+
+  it('does not record a clamped offset while uncached rounds are still loading', () => fixture(view => {
+    scheduleReviewQueueScroll(view.queue, 900, view.finish);
+    view.paint();
+    expect(view.finish).not.toHaveBeenCalled();
+    view.layout.scrollHeight = 1200; // An earlier lane rendered, but 900 still cannot fit.
+    view.changed();
+    view.paint();
+    expect(view.finish).not.toHaveBeenCalled();
+    view.layout.scrollHeight = 1800;
+    view.layout.pending = false;
+    view.changed();
+    view.paint();
+    expect(view.finish).toHaveBeenCalledExactlyOnceWith(true);
+  }));
+
+  it('restores cached and settled-short pages once, but never moves after user scrolling', () => {
+    fixture(view => {
+      view.layout.pending = false;
+      view.layout.scrollHeight = 1800;
+      scheduleReviewQueueScroll(view.queue, 900, view.finish);
+      view.paint();
+      expect(view.finish).toHaveBeenCalledExactlyOnceWith(true);
+    });
+    fixture(view => {
+      scheduleReviewQueueScroll(view.queue, 900, view.finish);
+      view.paint();
+      view.layout.pending = false; // A settled error/no-round result may stay short.
+      view.changed();
+      view.paint();
+      expect(view.finish).toHaveBeenCalledExactlyOnceWith(true);
+    });
+    fixture(view => {
+      scheduleReviewQueueScroll(view.queue, 900, view.finish);
+      view.paint();
+      view.wheel();
+      view.layout.scrollHeight = 1800;
+      view.changed();
+      view.paint();
+      expect(view.finish).toHaveBeenCalledExactlyOnceWith(false);
+    });
   });
 });

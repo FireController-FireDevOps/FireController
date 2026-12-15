@@ -228,12 +228,28 @@ func appServerFrameFits(messageBytes int, frameBytes uint64) bool {
 // continuation frames.
 func (r *appServerRPC) read() ([]byte, error) {
 	var message []byte
+	fragmented := false
 	for {
 		head := make([]byte, 2)
 		if _, err := io.ReadFull(r.reader, head); err != nil {
 			return nil, err
 		}
 		final, opcode := head[0]&0x80 != 0, head[0]&0x0f
+		switch opcode {
+		case 0x0:
+			if !fragmented {
+				return nil, fmt.Errorf("app-server continuation without a fragmented text message")
+			}
+		case 0x1:
+			if fragmented {
+				return nil, fmt.Errorf("app-server text frame interrupted a fragmented text message")
+			}
+			fragmented = !final
+		case 0x8, 0x9, 0xA:
+			// Control frames do not change the data-message state.
+		default:
+			return nil, fmt.Errorf("unsupported app-server frame opcode")
+		}
 		length := uint64(head[1] & 0x7f)
 		switch length {
 		case 126:
