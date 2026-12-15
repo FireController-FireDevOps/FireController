@@ -14,14 +14,15 @@ import (
 )
 
 type ActionsJob struct {
-	ID          int64     `json:"id"`
-	CheckRunID  int64     `json:"check_run_id"`
-	Name        string    `json:"name"`
-	HeadSHA     string    `json:"head_sha"`
-	Status      string    `json:"status"`
-	Conclusion  string    `json:"conclusion"`
-	StartedAt   time.Time `json:"started_at"`
-	CompletedAt time.Time `json:"completed_at"`
+	ID           int64     `json:"id"`
+	CheckRunID   int64     `json:"check_run_id"`
+	Name         string    `json:"name"`
+	IdentityName string    `json:"-"`
+	HeadSHA      string    `json:"head_sha"`
+	Status       string    `json:"status"`
+	Conclusion   string    `json:"conclusion"`
+	StartedAt    time.Time `json:"started_at"`
+	CompletedAt  time.Time `json:"completed_at"`
 }
 
 // ActionsAttempt proves a current attempt inventory, not successful required CI.
@@ -323,6 +324,7 @@ func normalizeActionsJob(raw githubActionsJob, repository string, run githubActi
 	}
 	job.Conclusion = conclusion
 	if diagnostic {
+		job.IdentityName = job.Name
 		job.Name, valid = NormalizeActionsDiagnosticJobLabel(job.Name)
 		if !valid {
 			return ActionsJob{}, false
