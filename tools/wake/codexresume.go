@@ -24,8 +24,14 @@ import (
 func codexControlSocket() string {
 	home := os.Getenv("CODEX_HOME")
 	if home == "" {
-		dir, _ := os.UserHomeDir()
+		dir, err := os.UserHomeDir()
+		if err != nil || !filepath.IsAbs(dir) {
+			return ""
+		}
 		home = filepath.Join(dir, ".codex")
+	}
+	if !filepath.IsAbs(home) {
+		return ""
 	}
 	return filepath.Join(home, "app-server-control", "app-server-control.sock")
 }
@@ -37,6 +43,9 @@ func codexControlSocket() string {
 // next opened. It returns true when it loaded the thread. The helper
 // unsubscribes at once: it only needs the thread loaded, not its events.
 func loadCodexThread(ctx context.Context, socket, thread string) (bool, error) {
+	if socket == "" {
+		return false, nil
+	}
 	if err := ctx.Err(); err != nil {
 		return false, err
 	}

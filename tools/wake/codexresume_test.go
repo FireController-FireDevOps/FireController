@@ -183,3 +183,21 @@ func TestVerifiedManagedCodexSocketUsesExactPrivateEndpoint(t *testing.T) {
 		t.Fatal("unrelated alias accepted")
 	}
 }
+
+func TestCodexControlSocketRequiresAnAbsoluteKnownHome(t *testing.T) {
+	t.Setenv("CODEX_HOME", "")
+	t.Setenv("HOME", "")
+	if got := codexControlSocket(); got != "" {
+		t.Fatalf("no local home should yield no control socket: %q", got)
+	}
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	if got, want := codexControlSocket(), filepath.Join(home, ".codex", "app-server-control", "app-server-control.sock"); got != want {
+		t.Fatalf("default control socket %q, want %q", got, want)
+	}
+	configured := t.TempDir()
+	t.Setenv("CODEX_HOME", configured)
+	if got, want := codexControlSocket(), filepath.Join(configured, "app-server-control", "app-server-control.sock"); got != want {
+		t.Fatalf("configured control socket %q, want %q", got, want)
+	}
+}

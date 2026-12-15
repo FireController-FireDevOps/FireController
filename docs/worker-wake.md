@@ -71,5 +71,6 @@ The delivery is one fixed reminder to check the inbox and assigned jobs, never
 content supplied by a job or message. It does not open new chats, start arbitrary
 programs, send a digest or steer a running turn. When the same user's local
 Codex control socket is available, the helper ensures the selected existing
-chat is loaded so it can process its queue. Otherwise its wake can wait until
-the chat is opened.
+chat is loaded so it can process its queue. A temporary load failure can get
+one retry with its own short timeout; this never runs the queue command again.
+If the local app-server is unavailable, the wake can wait until the chat opens.

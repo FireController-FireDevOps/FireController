@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"maps"
+	"os"
 	"os/exec"
 	"slices"
 	"strings"
@@ -27,18 +29,67 @@ const wakePrompt = "[FireController wake] Check your bound worker's inbox and as
 
 var errWakeQueueNotStarted = errors.New("Codex wake enqueue did not start")
 
+const (
+	wakeQueueTimeout   = 10 * time.Second
+	wakeResumeTimeout  = 4 * time.Second
+	wakeResumeAttempts = 2
+)
+
 func codexQueueWake(ctx context.Context, target string) error {
+	return enqueueThenResumeWake(ctx, target, codexControlSocket(), enqueueCodexWake, loadCodexThread)
+}
+
+func enqueueThenResumeWake(
+	ctx context.Context, target, socket string,
+	enqueue func(context.Context, string) error,
+	resume func(context.Context, string, string) (bool, error),
+) error {
+	queueCtx, cancel := context.WithTimeout(ctx, wakeQueueTimeout)
+	err := enqueue(queueCtx, target)
+	cancel()
+	if err != nil {
+		return err
+	}
+	if socket == "" {
+		return nil
+	}
+
+	// The queue already accepted this wake. Resume is a separate bounded
+	// operation on the same chat and never restores or re-enqueues the wake.
+	for attempt := 0; attempt < wakeResumeAttempts; attempt++ {
+		if err = ctx.Err(); err != nil {
+			break
+		}
+		resumeCtx, cancel := context.WithTimeout(ctx, wakeResumeTimeout)
+		var loaded bool
+		loaded, err = resume(resumeCtx, socket, target)
+		cancel()
+		if err == nil {
+			return nil
+		}
+		if loaded || !temporaryWakeResumeFailure(err) {
+			break // A confirmed resume or permanent local error needs no second resume.
+		}
+	}
+	return fmt.Errorf("wake queued; the existing Codex chat could not be resumed: %w", err)
+}
+
+func temporaryWakeResumeFailure(err error) bool {
+	return errors.Is(err, context.DeadlineExceeded) || errors.Is(err, os.ErrDeadlineExceeded) ||
+		errors.Is(err, syscall.ECONNREFUSED) || errors.Is(err, syscall.ECONNRESET) ||
+		errors.Is(err, syscall.ETIMEDOUT) || errors.Is(err, syscall.EPIPE) ||
+		errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF)
+}
+
+func enqueueCodexWake(ctx context.Context, target string) error {
 	cmd := exec.CommandContext(ctx, "codex", "queue", "--thread", target, "--message", wakePrompt)
 	if err := cmd.Start(); err != nil {
 		return classifyWakeQueueStartFailure(cmd, err)
 	}
-	// A started process may have enqueued before exiting. A Wait or resume
-	// failure must never carry the no-start proof.
+	// A started process may have enqueued before exiting. A Wait failure
+	// must never carry the no-start proof.
 	if err := cmd.Wait(); err != nil {
 		return fmt.Errorf("the authorized Codex chat could not take its wake: %w", err)
-	}
-	if _, err := loadCodexThread(ctx, codexControlSocket(), target); err != nil {
-		return fmt.Errorf("wake queued; the existing Codex chat could not be resumed: %w", err)
 	}
 	return nil
 }
@@ -213,13 +264,11 @@ func drain(ctx context.Context, fc wakeService, host, path string, state *wakeSt
 			if err != nil {
 				continue
 			}
-			deliver, cancel := context.WithTimeout(ctx, 10*time.Second)
-			if notStarted := deliver.Err(); notStarted != nil {
+			if notStarted := ctx.Err(); notStarted != nil {
 				err = fmt.Errorf("%w: %w", errWakeQueueNotStarted, notStarted)
 			} else {
-				err = queue(deliver, current.Target)
+				err = queue(ctx, current.Target)
 			}
-			cancel()
 			if errors.Is(err, errWakeQueueNotStarted) {
 				// Persist even after cancellation: this is the original item and
 				// cursor, not a retry of an unknown delivery.
