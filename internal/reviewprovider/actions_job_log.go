@@ -562,7 +562,13 @@ func readJobLogPage(ctx context.Context, location *url.URL, offset int64) (Actio
 				// The complete, validated range was inside one oversized
 				// line. Skip that fragment and let the next bounded page
 				// continue looking for the newline without counting it.
-				out.TotalBytes, out.Truncated, out.NextOffset = total, true, rangeEnd
+				nextOffset := rangeEnd
+				if limit-readStart >= jobLogPageRead {
+					// The extra fetched byte only preserves a complete payload.
+					// Keep the original cursor step for oversized fragments.
+					nextOffset--
+				}
+				out.TotalBytes, out.Truncated, out.NextOffset = total, true, nextOffset
 				return out, nil
 			}
 			if unframed && err == nil && !out.Truncated {
