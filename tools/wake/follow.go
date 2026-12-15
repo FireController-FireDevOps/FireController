@@ -145,6 +145,22 @@ func classifyWakeFollowRead(err error) error {
 	return err
 }
 
+// Retry only the exact durable write for work known not to have started.
+// Keep this synchronous even during shutdown: neither reconnect nor a new
+// enqueue can proceed while rollback durability is unresolved.
+func restoreUnstartedWake(path string, prior wakeState) error {
+	var err error
+	for attempt := range 3 {
+		if attempt > 0 {
+			time.Sleep(time.Duration(attempt) * 50 * time.Millisecond)
+		}
+		if err = writeState(path, prior); err == nil {
+			return nil
+		}
+	}
+	return fmt.Errorf("restore pending wake journal after unstarted queue: %w", err)
+}
+
 func drain(ctx context.Context, fc wakeService, host, path string, state *wakeState, queue func(context.Context, string) error) error {
 	for worker := range state.Pending {
 		for {
@@ -207,8 +223,8 @@ func drain(ctx context.Context, fc wakeService, host, path string, state *wakeSt
 			if errors.Is(err, errWakeQueueNotStarted) {
 				// Persist even after cancellation: this is the original item and
 				// cursor, not a retry of an unknown delivery.
-				if restoreErr := writeState(path, prior); restoreErr != nil {
-					return restoreErr
+				if restoreErr := restoreUnstartedWake(path, prior); restoreErr != nil {
+					return restoreErr // Hard stop: do not reconnect with an unresolved journal.
 				}
 				*state = prior
 				if ctxErr := ctx.Err(); ctxErr != nil {
