@@ -2,8 +2,11 @@
 
 The enrollment tools bind a worker to an **existing Codex chat** on its own host.
 Run the claim from the chat's own FireController worker binding, using the chat's
-actual thread ID and the hostname visible to the Codex process. A worker can read,
-replace or clear its own binding only. There is no second local chat-to-worker map.
+actual thread ID and the hostname visible to the Codex process. Reading, replacing
+or clearing a location requires a connector credential explicitly bound to that
+worker in the project. Selecting a worker for request attribution on an ordinary
+project credential does not grant enrollment authority. The native project-manager
+profile used by the host helper is separate from enrollment.
 
 Run the Unix/WSL host helper as the same OS user as Codex, using a native
 FireController profile bound to one project with management permission. For
