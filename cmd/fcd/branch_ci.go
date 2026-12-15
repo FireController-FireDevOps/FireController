@@ -4,6 +4,9 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"log/slog"
+
+	"github.com/benhook1013/FireController/internal/core"
 
 	"github.com/benhook1013/FireController/internal/instancehealth"
 	"github.com/benhook1013/FireController/internal/reviewexec"
@@ -16,6 +19,16 @@ func branchCIReaders(execution *reviewexec.Engine, drivers map[string]reviewexec
 	return func(ctx context.Context, project string) instancehealth.BranchCIReader {
 		binding, err := execution.ReadBranchCIBinding(ctx, project)
 		if err != nil {
+			var failure *core.Error
+			code := "other"
+			if errors.As(err, &failure) {
+				code = failure.Code
+			}
+			// The monitor memoizes this factory per project per poll. A local
+			// lookup error retains its existing warnings and does not stop peers.
+			if code != "reviews_unconfigured" && code != "actions_diagnostic_unavailable" && ctx.Err() == nil {
+				slog.WarnContext(ctx, "Watched branch CI binding could not be read", "project", project, "code", code)
+			}
 			return nil
 		}
 		driver, ok := drivers[binding.CapabilityID].(sourceReaderProvider)

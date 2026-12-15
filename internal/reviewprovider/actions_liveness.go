@@ -30,6 +30,10 @@ type ActionsLivenessRun struct {
 // pages are not atomic; duplicates or any incomplete page refuse the entire scan.
 // Even a successful scan cannot prove absence of runs moving between buckets.
 func (g *GitHub) ObserveActionsLiveness(ctx context.Context, repository string, repositoryID int64, age time.Duration) (ActionsLiveness, error) {
+	return g.observeActionsLiveness(ctx, repository, repositoryID, age, time.Now)
+}
+
+func (g *GitHub) observeActionsLiveness(ctx context.Context, repository string, repositoryID int64, age time.Duration, now func() time.Time) (ActionsLiveness, error) {
 	if ctx == nil || !validRepositorySelector(repository) || repositoryID <= 0 || age < time.Hour || age > 30*24*time.Hour {
 		return ActionsLiveness{}, invalidSelector()
 	}
@@ -109,7 +113,7 @@ func (g *GitHub) ObserveActionsLiveness(ctx context.Context, repository string, 
 	}
 	// A run may legitimately update while its page is being fetched.
 	// Use the same completion observation for timestamp admission and age.
-	out.ObservedAt = time.Now().UTC()
+	out.ObservedAt = now().UTC()
 	for i := range out.Runs {
 		run := &out.Runs[i]
 		if run.UpdatedAt.After(out.ObservedAt) {

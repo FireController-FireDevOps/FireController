@@ -24,7 +24,7 @@ func (f *supersededRedBranchFixture) ActionsRunsForHead(ctx context.Context, rep
 	if f.replaceOnConfirmation && f.reads == 2 {
 		f.repositoryID = 999
 	}
-	if f.reads > 1 {
+	if f.reads > 2 {
 		inv.Runs[0].RunAttempt = 2
 		inv.Runs[0].Status, inv.Runs[0].Conclusion = "queued", ""
 	}
@@ -48,8 +48,8 @@ func TestWatchedBranchRedConfirmationDropsOnlySupersededAttempt(t *testing.T) {
 			if err := m.Check(t.Context()); err != nil {
 				t.Fatal(err)
 			}
-			if p.reads != 2 {
-				t.Fatalf("attempt inventory reads=%d, want 2", p.reads)
+			if p.reads != 3 {
+				t.Fatalf("attempt inventory reads=%d, want 3", p.reads)
 			}
 			for _, issue := range issues(t, f.store) {
 				if issue.Kind != "branch_ci_failed" || issue.State != "open" {

@@ -22,7 +22,8 @@ var architectureBadge = regexp.MustCompile(`^<sub><picture><source media="\(pref
 // Track Markdown HTML block containers; inline badge markup is not a scope.
 // Match complete tags before considering scope. A tag-shaped string in a
 // quoted attribute belongs to the containing token, not to the scope stack.
-var architectureHTMLTag = regexp.MustCompile(`(?i)<(/?)([a-z][a-z0-9-]*)(?:[ \t](?:[^<>"']|"[^"]*"|'[^']*')*)?>`)
+var architectureHTMLTag = regexp.MustCompile(`(?i)<(/?)([a-z][a-z0-9-]*)(?:[ \t\r\n](?:[^<>"']|"[^"]*"|'[^']*')*)?>`)
+var architectureHTMLStart = regexp.MustCompile(`(?i)^<([a-z][a-z0-9-]*)(?:[ \t]|$)`)
 var architectureHTMLScope = regexp.MustCompile(`(?i)^(?:address|article|aside|blockquote|body|caption|center|dd|details|dialog|div|dl|dt|fieldset|figure|figcaption|footer|form|h[1-6]|header|hgroup|html|iframe|li|main|menu|nav|noembed|noframes|ol|p|script|section|style|summary|table|template|tbody|td|tfoot|th|thead|tr|ul)$`)
 
 func startsArchitectureHTMLScope(text string) bool {
@@ -110,9 +111,29 @@ func readArchitectureRows(body string, lines []findingLine) (rows []architecture
 	header, expected, rowStart, detailStart := -1, -1, -1, -1
 	var severity string
 	var scope []string
-	for i, line := range lines {
+	for i := 0; i < len(lines); i++ {
+		line := lines[i]
 		if line.hidden || line.quote != 0 || line.text == "" {
 			continue
+		}
+		// A block opener's attributes can extend to adjacent lines. Keep
+		// finding offsets and detail intact; join only the scope token.
+		if prefix := architectureHTMLStart.FindStringSubmatch(line.text); prefix != nil &&
+			architectureHTMLScope.MatchString(prefix[1]) && !startsArchitectureHTMLScope(line.text) {
+			for n := 0; n < 8 && i+1 < len(lines) && len(line.text) <= 4096; n++ {
+				next := lines[i+1]
+				if next.hidden || next.quote != 0 || next.text == "" {
+					break
+				}
+				line.text += "\n" + next.text
+				i++
+				if startsArchitectureHTMLScope(line.text) {
+					break
+				}
+			}
+			if len(line.text) > 4096 || !startsArchitectureHTMLScope(line.text) {
+				return nil, -1, false
+			}
 		}
 		nested := len(scope) != 0
 		// A block already open can close after prose, but its closing line
