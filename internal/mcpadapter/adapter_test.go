@@ -213,6 +213,7 @@ func TestDiscoveryAndLocalContextAcrossSDKProtocolVersions(t *testing.T) {
 			expected["note_create"], expected["note_update"], expected["note_read"], expected["note_list"], expected["note_history"], expected["note_revision_read"] = true, true, true, true, true, true
 			expected["worker_pause_read"], expected["worker_pause_replace"], expected["worker_pause_history"] = true, true, true
 			expected["worker_wake_location_read"], expected["worker_wake_location_claim"] = true, true
+			expected["fleet_wake_report"] = true
 			expected["inbox_ack_batch"], expected["inbox_seen_batch"] = true, true
 			expected["batch"] = true
 			expected["worker_role_read"], expected["worker_role_replace"] = true, true
