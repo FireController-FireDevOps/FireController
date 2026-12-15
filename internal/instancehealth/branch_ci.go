@@ -986,7 +986,10 @@ func (m *Monitor) branchCI(ctx context.Context) (finding, error) {
 			// changed while reading the exact attempts.
 			confirmed, finalStatusesChanged, finalChecks := confirmRedBranchStatuses(ctx, reader, w.Repository, head, confirmed, true)
 			confirmed, checksChanged := discardSupersededRedChecks(confirmed, confirmedWorkflows, initiallyIndexed, finalChecks)
-			if attemptsChanged || statusesChanged || finalStatusesChanged || checksChanged {
+			// The final CI inventory can race a same-head rerun whose checks aren't
+			// indexed yet. Recheck Actions afterward; it only discards evidence.
+			confirmed, confirmedWorkflows, finalAttemptsChanged := confirmRedBranchAttempts(ctx, reader, w.Repository, w.RepositoryID, head, branch, observedWorkflows, confirmed, confirmedWorkflows)
+			if attemptsChanged || finalAttemptsChanged || statusesChanged || finalStatusesChanged || checksChanged {
 				v = verdictOf(confirmed, confirmedWorkflows)
 				v.pending = true
 			}
@@ -998,6 +1001,7 @@ func (m *Monitor) branchCI(ctx context.Context) (finding, error) {
 				v.pending = true
 			} else if !confirmGreenBranchAttempts(ctx, reader, w.Repository, w.RepositoryID, head, branch, workflows) ||
 				!confirmGreenBranchStatuses(ctx, reader, w.Repository, head, inv.Statuses, initiallyIndexed, inv.Checks, workflows) ||
+				!confirmGreenBranchAttempts(ctx, reader, w.Repository, w.RepositoryID, head, branch, workflows) ||
 				!repositoryMatches() {
 				// New status contexts and even a repository replacement may be
 				// hidden by an unchanged Actions inventory (including an empty one).
@@ -1235,8 +1239,12 @@ func reconcileBranchStates(ctx context.Context, tx *sql.Tx, f *finding, isolated
 					if _, rollbackErr := tx.ExecContext(ctx, "ROLLBACK TO branch_contact_subject"); rollbackErr != nil {
 						return errors.Join(openingErr, rollbackErr)
 					}
-					// The observation was also rolled back. Leave it for the
-					// ordinary reconciliation pass outside this savepoint.
+					// The observation was also rolled back. The ordinary pass
+					// can retain the issue, but a different old occurrence must
+					// not authorize a same-project opening for the new facts.
+					if err := retireSupersededBranchOpening(ctx, tx, health, transition); err != nil {
+						return err
+					}
 					delete(handled, health)
 					*isolated = append(*isolated, fmt.Errorf("branch CI opening %s: %w", subject, errors.Join(ErrBranchContactDelivery, openingErr)))
 				}

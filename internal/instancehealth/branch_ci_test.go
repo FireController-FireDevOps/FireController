@@ -501,7 +501,7 @@ func TestWatchedBranchConfirmsGreenAttemptEvenWithoutHeadMovement(t *testing.T) 
 	if _, err := f.store.DB().Exec(`INSERT INTO project_watched_branches VALUES(?, '["develop"]',1,'test','2026-01-01T00:00:00Z')`, f.home); err != nil {
 		t.Fatal(err)
 	}
-	p := &movingGreenAttemptFixture{branchFixture: branchFixture{head: strings.Repeat("a", 40), red: true}, moveOnRead: 4}
+	p := &movingGreenAttemptFixture{branchFixture: branchFixture{head: strings.Repeat("a", 40), red: true}, moveOnRead: 5}
 	m := instancehealth.New(f.store, instancehealth.Config{
 		BranchCI: func(context.Context, string) instancehealth.BranchCIReader { return p },
 	})
@@ -520,12 +520,12 @@ func TestWatchedBranchConfirmsGreenAttemptEvenWithoutHeadMovement(t *testing.T) 
 		}
 		t.Fatalf("no branch issue in state %s", state)
 	}
-	check(2, "open") // Red also rechecks the live attempt.
+	check(3, "open") // Red brackets the final checks read with attempt evidence.
 	p.red = false
 	p.workflowConclusion = "success"
-	check(4, "open")                     // Attempt 2 queues on the same SHA during confirmation.
+	check(5, "open")                     // Attempt 2 queues on the same SHA during confirmation.
 	p.rerunCompleted, p.red = true, true // Indexed attempt 1 check is still stale.
-	check(7, "resolved")                 // Exact passing jobs and both inventories must agree.
+	check(9, "resolved")                 // Exact passing jobs and both inventories must agree.
 	if p.rerunJobReads != 1 {
 		t.Fatalf("exact completed rerun job reads=%d, want 1", p.rerunJobReads)
 	}
@@ -551,7 +551,7 @@ func TestWatchedBranchWarningWaitsForConfirmationOfSameAttempt(t *testing.T) {
 	}
 	p := &movingGreenAttemptFixture{
 		branchFixture: branchFixture{head: strings.Repeat("a", 40), red: true},
-		moveOnRead:    4, rerunCompleted: true,
+		moveOnRead:    5, rerunCompleted: true,
 	}
 	m := instancehealth.New(f.store, instancehealth.Config{
 		BranchCI: func(context.Context, string) instancehealth.BranchCIReader { return p },
@@ -571,7 +571,7 @@ func TestWatchedBranchWarningWaitsForConfirmationOfSameAttempt(t *testing.T) {
 	check("open")
 	p.red, p.workflowConclusion = false, "success"
 	check("open") // Same run ID and completed status, but confirmation moved to attempt 2.
-	if p.inventoryReads != 4 || p.rerunJobReads != 0 {
+	if p.inventoryReads != 5 || p.rerunJobReads != 0 {
 		t.Fatalf("unexpected reads during confirmation: inventories=%d exact=%d", p.inventoryReads, p.rerunJobReads)
 	}
 	check("resolved") // Both confirmation inventories now agree with the exact attempt.
