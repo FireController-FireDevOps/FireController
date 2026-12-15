@@ -765,6 +765,7 @@ func (m *Monitor) pushForExcept(ctx context.Context, now time.Time, filter healt
 			[]any{watchedBranchHealthSubjects(watches)}, nil
 	}
 	const clearRetryWindow = 7 * 24 * time.Hour
+	const pushPageSize = 20
 	repeatCutoff, clearCutoff := stamp(now.Add(-pushRepeatAfter)), stamp(now.Add(-clearRetryWindow))
 	var pending []Issue
 	err := m.store.BackgroundWrite(ctx, func(ctx context.Context, tx *sql.Tx) error {
@@ -785,7 +786,7 @@ func (m *Monitor) pushForExcept(ctx context.Context, now time.Time, filter healt
 			args = append(args, params...)
 		}
 		rows, err := tx.QueryContext(ctx, `SELECT `+issueColumns+` FROM instance_health_issues WHERE `+scope+`
- ORDER BY kind IN ('wake_failed','wake_stuck','controller_fault'),last_push_at,id LIMIT 20`, args...)
+ ORDER BY kind IN ('wake_failed','wake_stuck','controller_fault'),last_push_at,id LIMIT ?`, append(args, pushPageSize)...)
 		if err != nil {
 			return err
 		}
@@ -797,7 +798,32 @@ func (m *Monitor) pushForExcept(ctx context.Context, now time.Time, filter healt
 			}
 			pending = append(pending, issue)
 		}
-		return rows.Err()
+		if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+			return err
+		}
+		if clearOnly || filter == nonBranchDelivery || len(pending) < pushPageSize {
+			return nil
+		}
+		for _, issue := range pending {
+			if issue.Kind == branchCIKind && issue.State == "resolved" {
+				return nil
+			}
+		}
+		// A full page of retrying openings must not strand an eligible
+		// branch clearance. Reserve the final slot, without starting a
+		// second transaction or growing the normal delivery budget.
+		clearance, err := scanIssue(tx.QueryRowContext(ctx, `SELECT `+issueColumns+` FROM instance_health_issues
+ WHERE `+operatorIssue+` AND kind='branch_ci_failed' AND state='resolved'
+ AND last_push_at<>'' AND clear_pushed_at='' AND resolved_at>=?
+ ORDER BY resolved_at,id LIMIT 1`, clearCutoff))
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		pending[len(pending)-1] = clearance
+		return nil
 	})
 	if err != nil {
 		var watchErr branchOpeningWatchReadError
