@@ -60,7 +60,7 @@ func TestWatchedBranchKeepsExactRedWhenCompanionAttemptUnavailable(t *testing.T)
 func TestWatchedBranchWithIncompleteRerunKeepsPreviouslyNotifiedSet(t *testing.T) {
 	before := branchState{RepositoryID: 1, Failed: []string{"A", "B"}, FailedIDs: []string{"workflow:1:A", "workflow:2:B"}}
 	v := branchVerdict{pending: true, failed: []string{"B"}, ids: []string{"workflow:2:B"}}
-	if got := withBranchFailureVerdict(before, v); !sameBranchFailures(before, got) {
+	if got := withBranchFailureVerdict(before, v); !slices.Equal(before.Failed, got.Failed) || !slices.Equal(before.FailedIDs, got.FailedIDs) {
 		t.Fatalf("incomplete A rerun was mistaken for recovery: %+v", got)
 	}
 	if got := withBranchFailureVerdict(branchState{RepositoryID: 1}, v); !slices.Equal(got.Failed, v.failed) {

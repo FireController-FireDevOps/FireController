@@ -171,8 +171,9 @@ func TestWatchedBranchDoesNotUseOldCheckForCompletedRerun(t *testing.T) {
 			}}}
 			inv, ok := qualifyBranchReruns(t.Context(), p, stale, runs)
 			v := verdictOf(inv, runs)
-			if !ok || v.checks != 1 || (len(v.failed) == 1) != (conclusion == "failure") || (conclusion == "success" && v.pending) ||
-				len(inv.Checks) != 1 || inv.Checks[0].ID != 2 {
+			exactVerdict := conclusion == "failure" && len(v.failed) == 1 && v.failed[0] == "test" ||
+				conclusion == "success" && v.passed && len(v.failed) == 0 && !v.pending
+			if !ok || v.checks != 1 || !exactVerdict || len(inv.Checks) != 1 || inv.Checks[0].ID != 2 {
 				t.Fatalf("exact attempt not used: ok=%t verdict=%+v", ok, v)
 			}
 			p.observed.Run.RunAttempt = 3

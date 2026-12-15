@@ -38,7 +38,7 @@ func assertBranchInboxRotates(t *testing.T, samePageSibling bool) {
 		for n := group * 10; n < min(51, (group+1)*10); n++ {
 			branch := fmt.Sprintf("branch-%03d", n)
 			branches = append(branches, branch)
-			detail := "fixture-refuse"
+			detail := fmt.Sprintf("fixture-refuse-%03d", n)
 			switch {
 			case n == 50:
 				detail = "fixture-tail"
@@ -78,4 +78,20 @@ func assertBranchInboxRotates(t *testing.T, samePageSibling bool) {
 		t.Fatalf("wrapped pass: %v", err)
 	}
 	assertNotice("fixture-tail", 1)
+	exec("DROP TRIGGER refuse_first_notice_page")
+	for range 4 {
+		if err := monitor.Check(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for n := range 50 {
+		if n != 1 || !samePageSibling {
+			assertNotice(fmt.Sprintf("fixture-refuse-%03d", n), 1)
+		}
+	}
+	assertNotice("fixture-tail", 1)
+	if samePageSibling {
+		assertNotice("fixture-same-page-sibling", 1)
+	}
+
 }
