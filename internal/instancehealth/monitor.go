@@ -726,6 +726,10 @@ func (m *Monitor) push(ctx context.Context, now time.Time) error {
 type branchOpeningWatchReadError struct{ error }
 
 func (m *Monitor) pushFor(ctx context.Context, now time.Time, filter healthDelivery, clearOnly bool) error {
+	return m.pushForExcept(ctx, now, filter, clearOnly, nil)
+}
+
+func (m *Monitor) pushForExcept(ctx context.Context, now time.Time, filter healthDelivery, clearOnly bool, attempted []string) error {
 	if m.config.Pusher == nil {
 		return nil
 	}
@@ -749,6 +753,12 @@ func (m *Monitor) pushFor(ctx context.Context, now time.Time, filter healthDeliv
 	err := m.store.BackgroundWrite(ctx, func(ctx context.Context, tx *sql.Tx) error {
 		scope := due
 		args := []any{repeatCutoff, clearCutoff}
+		if len(attempted) != 0 {
+			scope += " AND id NOT IN (" + strings.TrimSuffix(strings.Repeat("?,", len(attempted)), ",") + ")"
+			for _, id := range attempted {
+				args = append(args, id)
+			}
+		}
 		if !clearOnly && filter != nonBranchDelivery {
 			watch, params, err := watchScope(ctx, tx)
 			if err != nil {
@@ -781,6 +791,7 @@ func (m *Monitor) pushFor(ctx context.Context, now time.Time, filter healthDeliv
 	}
 	var failed error
 	openingsBlocked := false
+	var attemptedClearances []string
 	for _, queued := range pending {
 		if openingsBlocked && queued.Kind == branchCIKind && queued.State == "open" {
 			continue
@@ -825,6 +836,9 @@ func (m *Monitor) pushFor(ctx context.Context, now time.Time, filter healthDeliv
 		title, priority, body := eventPushTitle("FireController critical: ", issue), "urgent", issue.Detail+" Issue "+issue.ID+" opened "+issue.FirstSeenAt+"."
 		column := "last_push_at"
 		if issue.State == "resolved" {
+			if !clearOnly {
+				attemptedClearances = append(attemptedClearances, issue.ID)
+			}
 			title, priority, body, column = eventPushTitle("FireController cleared: ", issue), "default", "Resolved "+issue.ResolvedAt+". Issue "+issue.ID+".", "clear_pushed_at"
 		}
 		if err := m.config.Pusher.Send(ctx, title, priority, body); err != nil {
@@ -843,6 +857,11 @@ func (m *Monitor) pushFor(ctx context.Context, now time.Time, filter healthDeliv
 		if err != nil {
 			return err
 		}
+	}
+	if openingsBlocked && !clearOnly && ctx.Err() == nil {
+		// Openings may have filled the original page. Give still-due
+		// clearances one bounded pass without consulting the watch roster.
+		failed = errors.Join(failed, m.pushForExcept(ctx, now, filter, true, attemptedClearances))
 	}
 	return failed
 }
