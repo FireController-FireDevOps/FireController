@@ -1,20 +1,12 @@
 //go:build !windows
 
-package cli
+package privateartifact
 
 import "os"
 
-func createHistoryExportFile(dir string) (*os.File, error) {
-	return createProtectedArtifactFile(dir, ".fc-history-")
-}
-
-func createPrivatePublicationFile(dir string) (*os.File, error) {
-	return createProtectedArtifactFile(dir, ".fc-publication-")
-}
-
 // Create the still-empty artifact with its final access boundary before text
 // is written. Callers publish only via a no-replace same-directory link.
-func createProtectedArtifactFile(dir, prefix string) (*os.File, error) {
+func Create(dir, prefix string) (*os.File, error) {
 	file, err := os.CreateTemp(dir, prefix+"*")
 	if err != nil {
 		return nil, err
@@ -37,3 +29,7 @@ func createProtectedArtifactFile(dir, prefix string) (*os.File, error) {
 	}
 	return file, nil
 }
+
+// CheckOpenedOwnerACL adds no ACL check on platforms where callers enforce the
+// existing owner-private permission bits directly on the open file.
+func CheckOpenedOwnerACL(_ *os.File) bool { return true }

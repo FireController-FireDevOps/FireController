@@ -14,6 +14,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/benhook1013/FireController/internal/client"
+	"github.com/benhook1013/FireController/internal/privateartifact"
 )
 
 type publicationInvocation struct {
@@ -114,6 +115,9 @@ func preparePublication(ctx context.Context, in *publicationInvocation) error {
 	defer f.Close()
 	actual, err := f.Stat()
 	if err != nil || !private(actual) || !os.SameFile(before, actual) {
+		return invalid()
+	}
+	if in.operation == "prepare" && !privateartifact.CheckOpenedOwnerACL(f) {
 		return invalid()
 	}
 	raw, err := io.ReadAll(io.LimitReader(f, client.MaxPublicationDocumentBytes+1))

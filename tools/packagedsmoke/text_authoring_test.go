@@ -25,6 +25,7 @@ import (
 	"time"
 
 	"github.com/benhook1013/FireController/internal/client"
+	"github.com/benhook1013/FireController/internal/privateartifact"
 	"github.com/benhook1013/FireController/internal/publicsitemodel"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -323,7 +324,22 @@ func TestPackagedTextAuthoringSmoke(t *testing.T) {
 	// The small plan preserves unrelated approved editorial cards and exact
 	// reference revisions. Preparation previews but does not publish or silently
 	// pick later private/source revisions.
-	plan := write("publication-plan.json", map[string]any{"expected_revision": 1, "description": "Changed introduction only", "worker_refs": map[string]any{"upsert": []any{map[string]any{"key": "selected_worker", "worker_id": worker, "label": "Builder"}}}})
+	planBody, err := json.Marshal(map[string]any{"expected_revision": 1, "description": "Changed introduction only", "worker_refs": map[string]any{"upsert": []any{map[string]any{"key": "selected_worker", "worker_id": worker, "label": "Builder"}}}})
+	if err != nil {
+		t.Fatal("approved publication plan unavailable")
+	}
+	planFile, err := privateartifact.Create(private, "publication-plan-")
+	if err != nil {
+		t.Fatal("cannot create owner-private publication plan")
+	}
+	plan := planFile.Name()
+	if _, err := planFile.Write(planBody); err != nil {
+		planFile.Close()
+		t.Fatal("cannot write approved publication plan")
+	}
+	if err := planFile.Close(); err != nil {
+		t.Fatal("cannot close approved publication plan")
+	}
 	prepared := filepath.Join(private, "prepared-publication.json")
 	var preparation struct {
 		ExpectedRevision int64  `json:"expected_revision"`
