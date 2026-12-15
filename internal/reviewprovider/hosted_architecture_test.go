@@ -202,3 +202,48 @@ func TestOutsideTheDiffOnlyReviewImports(t *testing.T) {
 		t.Fatal("a wrong outside-the-diff count was accepted")
 	}
 }
+
+func TestGroupedArchitectureOnlyPublicationImports(t *testing.T) {
+	badge := `<sub><picture><source media="(prefers-color-scheme: dark)" srcset="https://storage.googleapis.com/coderabbit_public_assets/review-finding-badges-v1/compact-v1/minor-dark.svg" /><source media="(prefers-color-scheme: light)" srcset="https://storage.googleapis.com/coderabbit_public_assets/review-finding-badges-v1/compact-v1/minor.svg" /><img width="37" height="16" alt="Minor" src="https://storage.googleapis.com/coderabbit_public_assets/review-finding-badges-v1/compact-v1/minor.svg" /></picture></sub>`
+	row := func(title, text string) string {
+		return badge + " · " + title + "\n\n<dl><dd>\n\n" +
+			architectureRowStart + "\n\n<!-- severity:minor -->\n\n<div>" + text +
+			"</div>\n\n" + architectureRowEnd + "\n\n</dd></dl>\n\n"
+	}
+	body := "<!-- coderabbit-ai-generated:v1 -->\n\n" + hostedActionableLayoutMarker +
+		"\n\n## Review comments\n\n" + groupedArchitectureHeading +
+		"\n\n<dl><dd>\n\n<details>\n<summary>&nbsp;&nbsp;" + badge + " · 2</summary>\n\n<dl><dd>\n\n" +
+		row("Check incremental output…", "Check incremental output before replacing the previous report.") +
+		row("Document the ordering…", "Document the ordering of sibling records.") +
+		"</dd></dl>\n\n</details>\n\n</dd></dl>\n\n---\n" +
+		"\n<!-- coderabbit-review-publication v1 publication=996651c0-4aa1-4d94-b4be-5027ed7097e0 attempt=361aa421-a4b9-4173-8113-6f1e903a24a8 batch=1/1 -->\n"
+	if rows, ok := architectureRows(body); !ok || len(rows) != 2 || !bodyOnlyReview(body) {
+		t.Fatal("grouped body", rows, ok, bodyOnlyReview(body))
+	}
+	trigger := time.Date(2026, 12, 12, 13, 45, 36, 0, time.UTC)
+	submitted := trigger.Add(11 * time.Minute)
+	poster := Author{ID: 1, Login: "tester", Kind: "User"}
+	bot := Author{ID: 136622811, Login: "coderabbitai[bot]", Kind: "Bot"}
+	intent := HostedTriggerIntent{OperationID: "review_operation_d010613d595147ba6d21b3ae837a02dd", AttemptID: "review_attempt_0623bc9e835917b84471f6ad97e1a9a0", HeadSHA: "ef69bb41f68744aebd5e80bba577dc542c3b42e7"}
+	triggerBody, err := HostedTriggerBody(intent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	snapshot := HostedPublicationSnapshot{Complete: true, ObservedAt: submitted.Add(time.Hour),
+		IssueComments:  []IssueComment{{ID: 11, Body: triggerBody, Author: poster, CreatedAt: trigger, UpdatedAt: trigger}},
+		Reviews:        []HostedReview{{ID: 22, Body: body, State: "commented", HeadSHA: intent.HeadSHA, Author: bot, SubmittedAt: submitted}},
+		ReviewComments: []ReviewComment{}}
+	got, err := ExtractHostedFindings(snapshot, intent, poster, bot, trigger)
+	if err != nil || !got.Complete || got.Publication.State != "attributed" || len(got.Findings) != 2 {
+		t.Fatalf("extract: err=%v complete=%t reason=%s publication=%s/%s findings=%d", err, got.Complete, got.Reason, got.Publication.State, got.Publication.Reason, len(got.Findings))
+	}
+	for i, want := range []string{"Check incremental output before replacing the previous report.", "Document the ordering of sibling records."} {
+		f := got.Findings[i]
+		if f.Kind != "architecture" || f.Path != "" || f.StartLine != nil || f.Severity != "low" || f.Detail != want {
+			t.Fatal(i, f)
+		}
+	}
+	if _, ok := architectureRows(strings.Replace(body, " · 2</summary>", " · 3</summary>", 1)); ok {
+		t.Fatal("ordinary declared count mismatch accepted")
+	}
+}

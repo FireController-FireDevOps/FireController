@@ -10,7 +10,8 @@ import (
 
 // CodeRabbit's Security Architecture Review (seen from 12 Dec 2026) reports
 // PR-level findings that have no file or line. A review body lists them as
-// "### Architecture review (N)" rows; a run that posts no review lists them in
+// "### Architecture review (N)" rows or as "#### Architecture Findings"
+// severity groups; a run that posts no review lists them in
 // the standing summary's architecture section and says so in its status line.
 // They are findings like any other: FireController imports them with kind
 // "architecture", no path and no lines, rather than dropping them (#170).
@@ -60,9 +61,113 @@ func architectureFingerprint(f ArchitectureFinding) string {
 	return hex.EncodeToString(sum[:])[:24]
 }
 
-// architectureRows reads the architecture rows of a review body. ok is false
+const groupedArchitectureHeading = "#### Architecture Findings"
+const architectureRowStart = "<!-- actionable-architecture-row:start -->"
+const architectureRowEnd = "<!-- actionable-architecture-row:end -->"
+
+const groupedArchitectureBadge = `<sub><picture>[^
+]*<img [^<>]*alt="(Trivial|Minor|Major|Critical)"[^<>]*></picture></sub>`
+
+var groupedArchitectureCount = regexp.MustCompile(`^<summary>&nbsp;&nbsp;` + groupedArchitectureBadge + ` · ([1-9][0-9]{0,2})</summary>$`)
+var groupedArchitectureTitle = regexp.MustCompile(`^` + groupedArchitectureBadge + ` · [^<>]+$`)
+
+func architectureRows(body string) ([]ArchitectureFinding, bool) {
+	if !strings.Contains(body, groupedArchitectureHeading) {
+		return legacyArchitectureRows(body)
+	}
+	lines, sound := findingLines(body)
+	if !sound {
+		return nil, false
+	}
+	heading, layout, layouts := -1, -1, 0
+	for i, line := range lines {
+		if line.code || line.quote != 0 {
+			continue
+		}
+		if line.text == hostedActionableLayoutMarker && line.hidden {
+			layout = i
+			layouts++
+		}
+		if !line.hidden && line.text == groupedArchitectureHeading {
+			if heading >= 0 {
+				return nil, false
+			}
+			heading = i
+		}
+	}
+	if heading < 0 {
+		return legacyArchitectureRows(body)
+	}
+	// These two formats are alternatives, not independent inventories.
+	if layouts != 1 || layout >= heading || strings.Contains(body, "### Architecture review (") {
+		return nil, false
+	}
+
+	i := heading + 1
+	next := func(hidden bool) string {
+		for i < len(lines) {
+			line := lines[i]
+			i++
+			if line.code || line.quote != 0 {
+				return ""
+			}
+			if line.text != "" {
+				if line.hidden != hidden {
+					return ""
+				}
+				return line.text
+			}
+		}
+		return ""
+	}
+	if next(false) != "<dl><dd>" {
+		return nil, false
+	}
+	var rows []ArchitectureFinding
+	groups := map[string]bool{}
+	for section := next(false); section != "</dd></dl>"; section = next(false) {
+		if section != "<details>" {
+			return nil, false
+		}
+		group := groupedArchitectureCount.FindStringSubmatch(next(false))
+		if group == nil || groups[group[1]] || next(false) != "<dl><dd>" {
+			return nil, false
+		}
+		groups[group[1]] = true
+		declared, _ := strconv.Atoi(group[2])
+		if declared > 100-len(rows) {
+			return nil, false
+		}
+		for j := 0; j < declared; j++ {
+			title := groupedArchitectureTitle.FindStringSubmatch(next(false))
+			if title == nil || title[1] != group[1] || next(false) != "<dl><dd>" ||
+				next(true) != architectureRowStart || next(true) != "<!-- severity:"+strings.ToLower(group[1])+" -->" {
+				return nil, false
+			}
+			text, div := strings.CutPrefix(next(false), "<div>")
+			text, endDiv := strings.CutSuffix(text, "</div>")
+			text = strings.TrimSpace(text)
+			if !div || !endDiv || text == "" || len(text) > MaxFindingDetailBytes ||
+				next(true) != architectureRowEnd || next(false) != "</dd></dl>" {
+				return nil, false
+			}
+			rows = append(rows, ArchitectureFinding{Severity: group[1], Text: text})
+		}
+		if next(false) != "</dd></dl>" || next(false) != "</details>" {
+			return nil, false
+		}
+	}
+	// No rows elsewhere can silently disappear when the grouped format wins.
+	if len(rows) == 0 || strings.Count(body, architectureRowStart) != len(rows) ||
+		strings.Count(body, architectureRowEnd) != len(rows) {
+		return nil, false
+	}
+	return rows, true
+}
+
+// legacyArchitectureRows reads the architecture rows of a review body. ok is false
 // when a declared count disagrees with its rows or a row cannot be read.
-func architectureRows(body string) (rows []ArchitectureFinding, ok bool) {
+func legacyArchitectureRows(body string) (rows []ArchitectureFinding, ok bool) {
 	declared, inRow, fence := -1, false, false
 	var row []string
 	for _, raw := range strings.Split(body, "\n") {
@@ -76,12 +181,12 @@ func architectureRows(body string) (rows []ArchitectureFinding, ok bool) {
 			continue
 		}
 		switch {
-		case trimmed == "<!-- actionable-architecture-row:start -->":
+		case trimmed == architectureRowStart:
 			if inRow {
 				return nil, false
 			}
 			inRow, row = true, nil
-		case trimmed == "<!-- actionable-architecture-row:end -->":
+		case trimmed == architectureRowEnd:
 			if !inRow || len(row) == 0 {
 				return nil, false
 			}
