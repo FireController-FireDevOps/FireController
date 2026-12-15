@@ -753,8 +753,6 @@ func (m *Monitor) push(ctx context.Context, now time.Time) error {
 	return m.pushFor(ctx, now, allDelivery, false)
 }
 
-type branchOpeningWatchReadError struct{ error }
-
 func (m *Monitor) pushFor(ctx context.Context, now time.Time, filter healthDelivery, clearOnly bool) error {
 	// Keep selection, send, fallback, and recording in one local gate.
 	// pushForExcept can recurse for fallback without reacquiring it.
@@ -780,7 +778,7 @@ func (m *Monitor) pushForExcept(ctx context.Context, now time.Time, filter healt
 	watchScope := func(ctx context.Context, tx *sql.Tx) (string, []any, error) {
 		watches, err := core.AllWatchedBranches(ctx, tx)
 		if err != nil {
-			return "", nil, branchOpeningWatchReadError{err}
+			return "", nil, err
 		}
 		return ` AND (kind!='branch_ci_failed' OR state='resolved' OR subject IN (SELECT value FROM json_each(?)))`,
 			[]any{watchedBranchHealthSubjects(watches)}, nil
@@ -797,6 +795,7 @@ func (m *Monitor) pushForExcept(ctx context.Context, now time.Time, filter healt
 		after = m.clearOnlyAfter[filter]
 	}
 	m.mu.Unlock()
+	watchReadFailed := false
 	err := m.store.BackgroundWrite(ctx, func(ctx context.Context, tx *sql.Tx) error {
 		scope := due
 		if clearOnly {
@@ -812,7 +811,8 @@ func (m *Monitor) pushForExcept(ctx context.Context, now time.Time, filter healt
 		if !clearOnly && filter != nonBranchDelivery {
 			watch, params, err := watchScope(ctx, tx)
 			if err != nil {
-				return err
+				watchReadFailed = true
+				return core.NormalizeStorageError(err)
 			}
 			scope += watch
 			args = append(args, params...)
@@ -881,8 +881,7 @@ func (m *Monitor) pushForExcept(ctx context.Context, now time.Time, filter healt
 		return nil
 	})
 	if err != nil {
-		var watchErr branchOpeningWatchReadError
-		if !clearOnly && errors.As(err, &watchErr) && ctx.Err() == nil {
+		if !clearOnly && watchReadFailed && ctx.Err() == nil {
 			return errors.Join(err, m.pushForExcept(ctx, now, filter, true, nil))
 		}
 		return err
@@ -897,6 +896,7 @@ func (m *Monitor) pushForExcept(ctx context.Context, now time.Time, filter healt
 			continue
 		}
 		var issue Issue
+		watchReadFailed := false
 		err := m.store.BackgroundWrite(ctx, func(ctx context.Context, tx *sql.Tx) error {
 			itemClearCutoff := clearCutoff
 			if queued.State == "resolved" {
@@ -911,14 +911,16 @@ func (m *Monitor) pushForExcept(ctx context.Context, now time.Time, filter healt
 					var active bool
 					if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM projects p WHERE p.id=?
  AND NOT EXISTS(SELECT 1 FROM project_archives a WHERE a.project_id=p.id))`, project).Scan(&active); err != nil {
-						return branchOpeningWatchReadError{err}
+						watchReadFailed = true
+						return core.NormalizeStorageError(err)
 					}
 					if !active {
 						return nil
 					}
 					watches, err := core.ReadWatchedBranches(ctx, tx, project)
 					if err != nil {
-						return branchOpeningWatchReadError{err}
+						watchReadFailed = true
+						return core.NormalizeStorageError(err)
 					}
 					if !slices.ContainsFunc(watches.Branches, func(branch string) bool {
 						return branchHealthSubject(branchSubject(project, branch)) == queued.Subject
@@ -930,7 +932,8 @@ func (m *Monitor) pushForExcept(ctx context.Context, now time.Time, filter healt
 					// still gets the existing full, exact comparison.
 					watch, params, err := watchScope(ctx, tx)
 					if err != nil {
-						return err
+						watchReadFailed = true
+						return core.NormalizeStorageError(err)
 					}
 					scope += watch
 					args = append(args, params...)
@@ -945,8 +948,7 @@ func (m *Monitor) pushForExcept(ctx context.Context, now time.Time, filter healt
 			return err
 		})
 		if err != nil {
-			var watchErr branchOpeningWatchReadError
-			if errors.As(err, &watchErr) && ctx.Err() == nil {
+			if watchReadFailed && ctx.Err() == nil {
 				failed = errors.Join(failed, err)
 				openingWatchFailed = true
 				blockedWatchProjects[openingProject] = true

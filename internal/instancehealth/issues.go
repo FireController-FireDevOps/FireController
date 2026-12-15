@@ -524,6 +524,12 @@ func remindFor(ctx context.Context, tx *sql.Tx, ops operators, deliveryNow func(
 			if _, rollbackErr := tx.ExecContext(ctx, "ROLLBACK TO health_inbox_issue"); rollbackErr != nil {
 				return errors.Join(err, rollbackErr)
 			}
+			// The callback can commit later notices, so BackgroundWrite does not
+			// get to classify this isolated storage error.
+			var driverErr interface{ Code() int }
+			if errors.As(err, &driverErr) || errors.Is(err, sql.ErrTxDone) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+				err = core.NormalizeStorageError(err)
+			}
 			*isolated = append(*isolated, fmt.Errorf("health Inbox issue %s: %w", issue.ID, err))
 		}
 		if _, err = tx.ExecContext(ctx, "RELEASE health_inbox_issue"); err != nil {
