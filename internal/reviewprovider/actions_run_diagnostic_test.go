@@ -3,6 +3,7 @@ package reviewprovider
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -102,6 +103,52 @@ func TestObserveActionsRunAttemptRefusesChangedOrInvalidIdentity(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestObserveActionsRunAttemptChecksBothJobTimestampsAgainstObservation(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		start, end time.Duration
+		want       bool
+	}{
+		{"job within allowance", 1 * time.Second, 2 * time.Second, true},
+		{"completion outside allowance", time.Second, time.Minute, false},
+		{"start outside allowance", time.Minute, 2 * time.Second, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case actionsCurrentPath:
+					_ = json.NewEncoder(w).Encode(actionsRunFixture())
+				case actionsJobsPath:
+					row := actionsJobFixture(70)
+					now := time.Now().UTC()
+					row["started_at"] = now.Add(tc.start).Format(time.RFC3339Nano)
+					row["completed_at"] = now.Add(tc.end).Format(time.RFC3339Nano)
+					if tc.start > tc.end {
+						// GitHub can report reversed times for an ordinary canceled job.
+						row["conclusion"] = "cancelled"
+					}
+					_ = json.NewEncoder(w).Encode(actionsEnvelope("jobs", []map[string]any{row}, 1))
+				default:
+					http.NotFound(w, r)
+				}
+			}))
+			defer server.Close()
+
+			got, err := testGitHub(server, "synthetic-secret").ObserveActionsRunAttempt(t.Context(), "owner/repo", 20, 50, 2)
+			if tc.want {
+				if err != nil || len(got.Jobs) != 1 || got.Jobs[0].ID != 70 {
+					t.Fatal(got, err)
+				}
+				return
+			}
+			var failure *Error
+			if !errors.As(err, &failure) || failure.Code != "provider_invalid_response" || got.Jobs != nil {
+				t.Fatal(got, err)
+			}
+		})
 	}
 }
 
