@@ -49,6 +49,18 @@ func TestPackagedMapUpdateReceiptShape(t *testing.T) {
 	}
 }
 
+func isPublicationApplyReceipt(data []byte, revision int64) bool {
+	var receipt client.PublicationReceipt
+	return json.Unmarshal(data, &receipt) == nil &&
+		receipt.Revision == revision && receipt.Outcome == "updated"
+}
+
+func TestPackagedPublicationReplayReceiptShape(t *testing.T) {
+	if !isPublicationApplyReceipt([]byte(`{"revision":2,"outcome":"updated"}`), 2) {
+		t.Fatal("expected successful publication apply receipt was not recognized")
+	}
+}
+
 // Small edits travel as small edits, while explicit publication still pins the
 // selected audience-facing revision. All executable traffic is synthetic local
 // traffic; the test never builds binaries or borrows an installed profile.
@@ -356,6 +368,9 @@ func TestPackagedTextAuthoringSmoke(t *testing.T) {
 		t.Fatal("discarded-receipt apply did not finish")
 	}
 	recovered := call(applyArgs...)
+	if !isPublicationApplyReceipt(recovered, 2) {
+		t.Fatal("prepared publication replay did not recover the revision 2 apply receipt")
+	}
 	if !bytes.Equal(recovered, call(applyArgs...)) {
 		t.Fatal("prepared publication replay changed receipt")
 	}
