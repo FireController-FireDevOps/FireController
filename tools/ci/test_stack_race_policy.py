@@ -113,6 +113,46 @@ class StackRacePolicyTests(unittest.TestCase):
                 self.assertIsNone(policy.newly_deepest_ready(event, tip, [upstream, bridge],
                                                             REPOSITORY["full_name"]))
 
+    def test_retarget_refreshes_the_former_predecessor_only_when_it_loses_its_last_ready_tip(self):
+        upstream = pull(12, "stack/parent", "stack/upstream", head_sha=sha("b"))
+        departed = pull(13, "main", "stack/departed", base_sha=sha("e"), head_sha=sha("c"))
+        other_tip = pull(14, "stack/upstream", "stack/other", base_sha=sha("b"), head_sha=sha("d"))
+        event = dict(event_for(departed), action="edited", changes={
+            "base": {"ref": {"from": "stack/upstream"}, "sha": {"from": sha("b")}},
+        })
+        self.assertEqual(policy.newly_deepest_ready(event, departed, [upstream], REPOSITORY["full_name"]),
+                         upstream)
+        self.assertIsNone(policy.newly_deepest_ready(event, departed, [upstream, other_tip],
+                                                    REPOSITORY["full_name"]))
+        title_edit = dict(event, changes={"title": {"from": "old title"}})
+        self.assertIsNone(policy.newly_deepest_ready(title_edit, departed, [upstream],
+                                                    REPOSITORY["full_name"]))
+        returned = dict(departed, base=dict(departed["base"], ref="stack/upstream", sha=sha("b")))
+        self.assertIsNone(policy.newly_deepest_ready(event, returned, [upstream],
+                                                    REPOSITORY["full_name"]))
+
+    def test_retarget_dispatch_uses_the_former_predecessors_current_exact_comparison(self):
+        upstream = pull(12, "stack/parent", "stack/upstream", head_sha=sha("d"))
+        moved = pull(13, "main", "stack/departed", base_sha=sha("e"), head_sha=sha("c"))
+        moved_again = dict(moved, base=dict(moved["base"], ref="develop", sha=sha("f")))
+        event = dict(event_for(moved), action="edited", changes={
+            "base": {"ref": {"from": "stack/upstream"}, "sha": {"from": sha("b")}},
+        })
+        api = {
+            "pulls/13": moved_again,
+            "pulls/12": dict(upstream, mergeable=True, merge_commit_sha=sha("e")),
+            f"git/commits/{sha('e')}": {"parents": [{"sha": sha("a")}, {"sha": sha("d")}]},
+        }
+        with (patch.object(policy, "github_get", side_effect=lambda _repo, path: api[path]),
+              patch.object(policy.subprocess, "run") as run,
+              contextlib.redirect_stdout(io.StringIO())):
+            policy.refresh_tip(REPOSITORY["full_name"], event, [upstream])
+        run.assert_called_once()
+        self.assertEqual(json.loads(run.call_args.kwargs["input"]), {
+            "ref": "stack/upstream",
+            "inputs": {"pull": "12", "head": sha("d"), "base": sha("a"), "merge": sha("e")},
+        })
+
     def test_dispatch_requires_current_exact_head_base_merge_and_same_repository(self):
         tip = pull(12, "stack/parent", "stack/tip", head_sha=sha("b"))
         current = dict(tip, mergeable=True, merge_commit_sha=sha("c"))

@@ -2,7 +2,7 @@ name: Stack tip change
 
 on:
   pull_request_target:
-    types: [closed, converted_to_draft]
+    types: [closed, converted_to_draft, edited]
 
 permissions: {}
 
@@ -10,8 +10,10 @@ jobs:
   qualify:
     if: >-
       github.event.pull_request.head.repo.full_name == github.repository
-      && github.event.pull_request.base.ref != 'main'
-      && github.event.pull_request.base.ref != 'develop'
+      && ((github.event.action == 'edited' && github.event.changes.base.ref.from != null)
+        || (github.event.action != 'edited'
+          && github.event.pull_request.base.ref != 'main'
+          && github.event.pull_request.base.ref != 'develop'))
     name: Request full CI for the newly deepest ready PR
     runs-on: ubuntu-latest
     timeout-minutes: 5

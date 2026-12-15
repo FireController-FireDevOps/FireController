@@ -322,9 +322,35 @@ def newly_deepest_ready(event, current, pulls, repo):
     if event_tuple[1] != event_tuple[4]:
         return None
     now = snapshot_event_tuple(current)
-    if now[:3] != event_tuple[:3] or now[4:7] != event_tuple[4:7]:
+    if now[:2] != event_tuple[:2] or now[4:7] != event_tuple[4:7]:
         return None  # A newer branch topology superseded this event.
-    if transition == "closed":
+
+    after = [pull for pull in pulls if pull["number"] != current["number"]]
+    if pull_state(current) == "open":
+        after.append(current)
+    head_rows = defaultdict(list)
+    for pull in after:
+        if pull_state(pull) == "open":
+            head_rows[pull_head_node(pull)].append(pull)
+
+    if transition == "edited":
+        change = event.get("changes", {}).get("base")
+        if change is None:
+            return None  # Title and body edits change no stack edge.
+        former_ref = branch(change["ref"]["from"])
+        commit(change["sha"]["from"])
+        if former_ref in (event_tuple[2], now[2]):
+            return None  # No base change, or the child has returned to its former base.
+        former_parents = head_rows[event_tuple[1], former_ref]
+        if len(former_parents) != 1:
+            return None
+        # Overlay the old branch edge on the live graph only to pick a target.
+        # A parent that advanced still needs its current exact comparison.
+        former_base = dict(current["base"], ref=former_ref, sha=former_parents[0]["head"]["sha"])
+        previous = dict(current, base=former_base, draft=event_tuple[-1])
+    elif now[2] != event_tuple[2]:
+        return None  # The separate retarget event handles the former base.
+    elif transition == "closed":
         if pull_state(current) != "closed":
             return None
         previous = dict(current, draft=event_tuple[-1])
@@ -335,15 +361,8 @@ def newly_deepest_ready(event, current, pulls, repo):
     else:
         return None
 
-    after = [pull for pull in pulls if pull["number"] != current["number"]]
-    if current["state"] == "open":
-        after.append(current)
     before = [pull for pull in after if pull["number"] != current["number"]]
     before.append(dict(previous, state="open"))
-    head_rows = defaultdict(list)
-    for pull in after:
-        if pull_state(pull) == "open":
-            head_rows[pull_head_node(pull)].append(pull)
 
     visited = {pull_head_node(previous)}
     child = previous
