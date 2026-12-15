@@ -140,3 +140,14 @@ func TestWatchedBranchAttemptDeadlinePreservesFinalValidationTime(t *testing.T) 
 		t.Fatal("exact-attempt cancellation also stopped final validation")
 	}
 }
+
+func TestWatchedBranchDetailKeepsFailedCheckOnSameHead(t *testing.T) {
+	watch := core.ProjectBranchWatch{Repository: "example/home", ProjectName: strings.Repeat("Project team ", 15)}
+	sha := strings.Repeat("a", 40)
+	detail := branchDetail(watch, strings.Repeat("tracked-branch-", 15), sha, sha, []string{"Unit checks", "Browser checks"})
+	if len(detail) > 400 || !utf8.ValidString(detail) ||
+		!strings.Contains(detail, "Unit checks, Browser checks failed.") ||
+		!strings.Contains(detail, "fix the branch first.") {
+		t.Fatalf("same-head detail lost failed checks or exceeded budget: %q", detail)
+	}
+}

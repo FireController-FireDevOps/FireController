@@ -1227,7 +1227,7 @@ func TestActionsLogChangedRangeSizeDoesNotConfirmCoverage(t *testing.T) {
 			wantResume = 0
 		}
 		if err != nil || changed && (!got.Truncated || got.TotalBytes != -1 || got.ResumeOffset != 0) ||
-			!changed && (got.Truncated || got.TotalBytes != int64(len(log)) || got.ResumeOffset != wantResume) {
+			!changed && (got.Truncated != (mode == "no validator") || got.TotalBytes != int64(len(log)) || got.ResumeOffset != wantResume) {
 			t.Fatalf("mode=%s: total=%d resume=%d truncated=%v err=%v", mode, got.TotalBytes, got.ResumeOffset, got.Truncated, err)
 		}
 	}
