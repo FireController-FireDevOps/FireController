@@ -321,13 +321,14 @@ func (e *Engine) collectActionsDiagnostic(worker context.Context, readers map[st
 	case <-ctx.Done():
 		return
 	}
-	if worker.Err() != nil {
+	// Claim the project before taking its scoped snapshot. Durable enqueue
+	// does not use this scheduler token; any refresh committed before the
+	// reservation must be visible to the snapshot that decides priority.
+	if !e.reserveActionsDiagnosticProject(ctx, worker, request, request.binding.project) {
 		<-schedule.claim
 		return
 	}
 	binding, busy, err := e.actionsBinding(ctx, request.scope)
-	reserved := err == nil && binding == request.binding && !busy &&
-		e.reserveActionsDiagnosticProject(ctx, worker, request, binding.project)
 	<-schedule.claim
 	// AfterFunc is asynchronous. Fence all provider reads synchronously
 	// following the source binding/claim wait as well as on entry.
@@ -342,7 +343,7 @@ func (e *Engine) collectActionsDiagnostic(worker context.Context, readers map[st
 		answer.err = actionsDiagnosticBusy()
 		return
 	}
-	if !reserved || ctx.Err() != nil {
+	if binding != request.binding || ctx.Err() != nil {
 		return
 	}
 	if request.jobID != 0 {

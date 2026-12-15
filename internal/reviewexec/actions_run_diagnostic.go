@@ -94,7 +94,7 @@ func actionsRunJobTimes(status, conclusion string, start, end time.Time) bool {
 }
 func projectActionsRunDiagnostic(request *actionsDiagnosticRequest, facts reviewprovider.ActionsRunObservation) (ActionsRunDiagnostic, error) {
 	b, run := request.binding, facts.Run
-	latestObservedTime := facts.ObservedAt.Add(5 * time.Second)
+	latestObservedTime := facts.ObservedAt.Add(reviewprovider.ActionsDiagnosticClockSkew)
 	if run.RepositoryID != b.repositoryID || !strings.EqualFold(run.Repository, b.repository) || run.ID != request.runID || run.RunAttempt != request.attempt || run.ID <= 0 || run.CheckSuiteID <= 0 || run.WorkflowID <= 0 || run.RunNumber <= 0 || !sha.MatchString(run.HeadSHA) || !actionsDiagnosticEvent(run.Event) || !actionsRunState(run.Status, run.Conclusion) || run.CreatedAt.IsZero() || run.UpdatedAt.Before(run.CreatedAt) || run.UpdatedAt.After(latestObservedTime) || facts.ObservedAt.Before(request.started) || facts.ObservedAt.After(time.Now().Add(5*time.Second)) || facts.ObservedAt.IsZero() || facts.Jobs == nil || len(facts.Jobs) > 800 {
 		return ActionsRunDiagnostic{}, actionsDiagnosticUnavailable()
 	}
