@@ -222,3 +222,21 @@ func TestHostedContributorComparisonAllowsMarkerlessAndMatching(t *testing.T) {
 		}
 	}
 }
+
+func TestHostedContributorScopeUsesDeclarationLeadIn(t *testing.T) {
+	head, base, other := strings.Repeat("a", 40), strings.Repeat("b", 40), strings.Repeat("c", 40)
+	if !HostedContributorComparisonCompatible("Consider reviewing files from the generated directory separately.", head, base) {
+		t.Fatal("ordinary prose incorrectly treated as a declaration")
+	}
+	for _, tc := range []struct{ body, head, base string }{
+		{hostedScopeDeclaration(other, head), head, base},
+		{hostedScopeDeclaration(base, other), head, base},
+		{hostedScopeDeclaration(base, head), "invalid", base},
+		{hostedScopeDeclaration(base, head), head, "invalid"},
+		{hostedScopeDeclaration(base, head) + "\n</details>", head, base},
+	} {
+		if HostedContributorComparisonCompatible(tc.body, tc.head, tc.base) {
+			t.Error("accepted inconsistent comparison")
+		}
+	}
+}
