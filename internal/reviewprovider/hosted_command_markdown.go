@@ -33,9 +33,13 @@ var publicationRawTextHTML = regexp.MustCompile(`(?i)^<(pre|script|style|textare
 const publicationPlainLinkLabel = "[^\\[\\]\\\\\\x00-\\x1f`<>]+"
 const publicationPlainLinkDestination = "[^\\x00-\\x20()<>\\\\]+"
 
+// A title is a single bounded quoted or parenthesized token. Its backticks
+// belong to the link, not to the surrounding Markdown paragraph.
+const publicationPlainLinkTitle = `(?:[ 	]+(?:"[^"\r\n]*"|'[^'\r\n]*'|\([^()\r\n]*\)))?`
+
 var publicationLinkOwner = regexp.MustCompile(
-	`\[` + publicationPlainLinkLabel + `\]\([ \t]*(?:` + publicationPlainLinkDestination + `|<` + publicationPlainLinkDestination + `>)[ \t]*\)` +
-		`|^ {0,3}\[` + publicationPlainLinkLabel + `\]:[ \t]*(?:` + publicationPlainLinkDestination + `|<` + publicationPlainLinkDestination + `>)[ \t]*(?:\r?\n|$)`,
+	`\[` + publicationPlainLinkLabel + `\]\([ \t]*(?:` + publicationPlainLinkDestination + `|<` + publicationPlainLinkDestination + `>)` + publicationPlainLinkTitle + `[ \t]*\)` +
+		`|^ {0,3}\[` + publicationPlainLinkLabel + `\]:[ \t]*(?:` + publicationPlainLinkDestination + `|<` + publicationPlainLinkDestination + `>)` + publicationPlainLinkTitle + `[ \t]*(?:\r?\n|$)`,
 )
 var publicationStandaloneHTML = regexp.MustCompile(`^(?:` + publicationInlineHTMLTag + `)[ \t]*$`)
 
@@ -83,11 +87,12 @@ func publicationMaskInlineCode(body string) string {
 		}
 		html := publicationHTMLBlockTag.FindStringIndex(trimmed)
 		indentedBlock := offset == start && (indent > 3 || strings.HasPrefix(trimmed, "\t"))
-		htmlBlock := indent <= 3 && (publicationBlockHTML.MatchString(trimmed) ||
+		interruptible := indent <= 3 && !strings.HasPrefix(trimmed, "\t")
+		htmlBlock := interruptible && (publicationBlockHTML.MatchString(trimmed) ||
 			offset == start && !publicationRawTextHTML.MatchString(trimmed) && publicationStandaloneHTML.MatchString(trimmed))
-		opaque := marker != 0 || indentedBlock || htmlBlock || strings.HasPrefix(trimmed, ">") || html != nil && html[0] == 0
-		standalone := blank || publicationStandaloneMarkdownBlock.MatchString(trimmed) ||
-			indent <= 3 && strings.HasPrefix(trimmed, "<!--")
+		opaque := marker != 0 || indentedBlock || htmlBlock || interruptible && (strings.HasPrefix(trimmed, ">") || html != nil && html[0] == 0)
+		standalone := blank || interruptible && (publicationStandaloneMarkdownBlock.MatchString(trimmed) ||
+			strings.HasPrefix(trimmed, "<!--"))
 		rawText := publicationRawTextHTML.FindStringSubmatch(trimmed)
 		rawTextBlock := indent <= 3 && rawText != nil
 		list := false

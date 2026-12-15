@@ -1014,6 +1014,31 @@ func TestReadActionsJobLogResumeAtUnrangedBoundaryEOF(t *testing.T) {
 	})
 }
 
+func TestReadActionsJobLogLookbehindDoesNotConsumePagePayload(t *testing.T) {
+	const offset = int64(4)
+	log := "one\n" + strings.Repeat("x", jobLogPageRead-1) + "\n" + "tail\n"
+	wantRange := fmt.Sprintf("bytes=%d-%d", offset-1, offset+jobLogPageRead-1)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if got := r.Header.Get("Range"); got != wantRange {
+			t.Errorf("range = %q, want %q", got, wantRange)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		last := offset + jobLogPageRead - 1
+		w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", offset-1, last, len(log)))
+		w.WriteHeader(http.StatusPartialContent)
+		fmt.Fprint(w, log[offset-1:last+1])
+	}))
+	defer server.Close()
+
+	got, err := readJobLogPage(t.Context(), mustURL(t, server.URL), offset)
+	if err != nil || len(got.Page) != 1 || got.Page[0].Offset != offset ||
+		got.NextOffset != offset+jobLogPageRead {
+		t.Fatalf("the exact payload-sized line must be retained: lines=%d next=%d err=%v",
+			len(got.Page), got.NextOffset, err)
+	}
+}
+
 func TestReadActionsJobLogShortValidRangeDoesNotSkipFirstLine(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Range", "bytes 0-4/13")

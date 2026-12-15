@@ -326,7 +326,7 @@ func HostedContributorComparisonCompatible(body, head, base string) bool {
 	if !validBody(body) || !validSHA(head) || !validSHA(base) {
 		return false
 	}
-	if !strings.Contains(strings.ToLower(body), "reviewing files") {
+	if !hostedComparisonPrefix.MatchString(body) {
 		return true
 	}
 	scanner := hostedComparisonScanner{head: head, parent: base, merge: base, base: base}

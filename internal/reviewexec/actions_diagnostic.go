@@ -328,8 +328,10 @@ func (e *Engine) collectActionsDiagnostic(worker context.Context, readers map[st
 		<-schedule.claim
 		return
 	}
-	binding, busy, err := e.actionsBinding(ctx, request.scope)
+	// The reservation excludes this project, so the shared claim token is
+	// no longer needed while the scoped SQL reader acquires a connection.
 	<-schedule.claim
+	binding, busy, err := e.actionsBinding(ctx, request.scope)
 	// AfterFunc is asynchronous. Fence all provider reads synchronously
 	// following the source binding/claim wait as well as on entry.
 	if worker.Err() != nil {
