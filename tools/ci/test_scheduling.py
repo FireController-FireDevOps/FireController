@@ -140,6 +140,16 @@ class SchedulingTests(unittest.TestCase):
         self.text = WORKFLOW.read_text()
         self.jobs = inventory(self.text)
 
+    def test_skipped_dispatch_verifier_does_not_skip_the_normal_check_graph(self):
+        jobs = dict(re.findall(r"(?ms)^  ([\w-]+):\n(.*?)(?=^  [\w-]+:\n|\Z)", self.text))
+        self.assertIn("if: github.event_name == 'workflow_dispatch'", jobs['stack-comparison'])
+        for name, block in jobs.items():
+            if 'needs: [changes]' in block or name == 'publish':
+                with self.subTest(job=name):
+                    self.assertIn("!cancelled() && needs.changes.result == 'success'", block)
+        if 'publish' in jobs:
+            self.assertIn("needs.validate.result == 'success'", jobs['publish'])
+
     def test_exact_job_inventory_and_contract_boundaries(self):
         self.assertEqual(len(self.jobs), 20)
         self.assertIn(SUPERSESSION, self.text)
