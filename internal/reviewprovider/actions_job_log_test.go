@@ -447,7 +447,7 @@ func TestReadActionsJobLogRejectsResumeWithNoProgress(t *testing.T) {
 			fmt.Fprint(w, "head\nresume here\n")
 		}))
 		defer server.Close()
-		if _, err := readJobLogExcerptFrom(t.Context(), mustURL(t, server.URL), jobLogStreamLimit); err == nil ||
+		if _, err := readJobLogExcerptFrom(t.Context(), mustURL(t, server.URL), jobLogStreamLimit+1); err == nil ||
 			!strings.Contains(err.Error(), "bounded unranged excerpt read") {
 			t.Fatalf("err=%v", err)
 		}
