@@ -153,3 +153,17 @@ func TestArchitectureOptionalParagraphEndOnlyClosesImmediateParent(t *testing.T)
 		}
 	}
 }
+
+func TestFindingVisibilityKeepsTextareaInertAndSummaryDelimitersScoped(t *testing.T) {
+	body := "<textarea>\nOrdinary documentation\n</textarea>\nVisible notes\n" + architectureEnd
+	for _, summary := range []bool{false, true} {
+		lines, sound := scanFindingLines(body, summary)
+		if !sound || len(lines) != 5 || !lines[0].hidden || !lines[1].hidden || !lines[2].hidden ||
+			lines[3].hidden || lines[4].hidden == summary {
+			t.Fatalf("summary=%v: unexpected visibility: %+v", summary, lines)
+		}
+	}
+	if _, sound := findingLines("<textarea>\nOrdinary documentation"); sound {
+		t.Fatal("unterminated textarea reported complete")
+	}
+}
