@@ -23,7 +23,10 @@ type cursorStore struct {
 func openCursorStore(path string) *cursorStore {
 	s := &cursorStore{path: path, cursors: map[string]string{}}
 	if data, err := os.ReadFile(path); err == nil {
-		s.existed = json.Unmarshal(data, &s.cursors) == nil
+		var loaded map[string]string
+		if json.Unmarshal(data, &loaded) == nil && loaded != nil {
+			s.cursors, s.existed = loaded, true
+		}
 	}
 	return s
 }

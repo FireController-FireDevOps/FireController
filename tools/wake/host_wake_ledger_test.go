@@ -96,3 +96,51 @@ func TestHostWakeBatchSeparatesReadyStaleAndUncertainFromMessage(t *testing.T) {
 		t.Fatalf("message should proceed, only uncertain hint retained: handled %+v, held %+v", handled, held)
 	}
 }
+
+func TestHostWakeBusyRecipientRetainsOnlyItsOwnPendingDelivery(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "cursor.json")
+	ledger, err := openHostWakeLedger(openCursorStore(path), "host")
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := client.HostWakeAttentionItem{WorkerID: "busy", Kind: "codex", Target: "chat-busy", ClaimGeneration: 1, Sequence: 2, EventType: "message.sent"}
+	next := client.HostWakeAttentionItem{WorkerID: "free", Kind: "codex", Target: "chat-free", ClaimGeneration: 1, Sequence: 3, EventType: "message.sent"}
+	dispatch := func(work hostWakeWork, sendError error) bool {
+		n := newNotifier(&Config{}, &Worker{Name: work.Claim.WorkerID}, nil)
+		n.hostLookup = func(context.Context) (client.WakeLocation, error) {
+			return client.WakeLocation{Kind: "codex", Target: work.Claim.Target}, nil
+		}
+		n.inboxLookup = func(context.Context) (client.WakeInboxDigest, error) { return client.WakeInboxDigest{Pending: 1}, nil }
+		n.hostDone = func(b wakeBatch) {
+			if err := ledger.acknowledge(work.Claim, b); err != nil {
+				t.Fatal(err)
+			}
+		}
+		n.send = func(context.Context, *Config, client.WakeLocation, string) error { return sendError }
+		n.observe(work.batch())
+		n.fire(t.Context())
+		return n.outstanding()
+	}
+	delta, err := ledger.accept("c2", []client.HostWakeAttentionItem{first}, nil, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !dispatch(delta["busy"], errBusy) {
+		t.Fatal("busy delivery was consumed")
+	}
+	delta, err = ledger.accept("c3", []client.HostWakeAttentionItem{next}, nil, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if dispatch(delta["free"], nil) {
+		t.Fatal("successful delivery remained pending")
+	}
+	restored, err := openHostWakeLedger(openCursorStore(path), "host")
+	if err != nil {
+		t.Fatal(err)
+	}
+	state := restored.snapshot()
+	if state.Cursor != "c3" || len(state.Claims) != 1 || state.Claims["busy"].Messages != 1 {
+		t.Fatalf("restart replay scope: %+v", state)
+	}
+}

@@ -68,6 +68,7 @@ type notifier struct {
 	// Only the notifier goroutine reads and writes routine timing.
 	lastRoutineAttempt time.Time
 	loggedHoldUntil    time.Time
+	lastHostProbe      string
 }
 
 func newNotifier(config *Config, w *Worker, state *cursorStore) *notifier {
@@ -287,6 +288,16 @@ func (n *notifier) fire(ctx context.Context) time.Duration {
 		}
 		deliveredBatch, heldBatch = messageBatch, held
 		var message string
+		if n.hostReady != nil && messageBatch.empty() {
+			// All checked jobs were stale or unresolved; only a real message or
+			// reminder needs the independently authorized inbox read.
+			n.finish(messageBatch, false)
+			if !held.empty() {
+				n.observe(held)
+				return routineWakeRecheck
+			}
+			return 0
+		}
 		message, reminder, err = n.prepareWake(ctx, messageBatch)
 		if err != nil {
 			n.finish(batch, true)
@@ -360,12 +371,18 @@ func (n *notifier) recheckHostBatch(ctx context.Context, batch wakeBatch) (wakeB
 	slices.Sort(ids)
 	call, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
-	for i, id := range ids {
+	start, found := slices.BinarySearch(ids, n.lastHostProbe)
+	if found {
+		start++
+	}
+	for i := range ids {
+		id := ids[(start+i)%len(ids)]
 		seq := batch.hostJobs[id]
 		if i >= 64 || call.Err() != nil {
 			held.hostJobs[id] = seq
 			continue
 		}
+		n.lastHostProbe = id
 		ok, err := n.hostReady(call, []string{id})
 		if err != nil {
 			held.hostJobs[id] = seq
