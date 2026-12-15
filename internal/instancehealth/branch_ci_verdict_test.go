@@ -421,7 +421,7 @@ func TestGreenConfirmationRejectsOnlyNewPendingCheckOnSelectedSuite(t *testing.T
 			Repository: "owner/repo", HeadSHA: "head",
 			Checks: append(slices.Clone(initial), reviewprovider.CICheckRun{ID: 2, SuiteID: suite, Status: "queued"}),
 		}}
-		if got := confirmGreenBranchStatuses(t.Context(), reader, "owner/repo", "head", nil, initial, runs); got != (suite != 1) {
+		if got := confirmGreenBranchStatuses(t.Context(), reader, "owner/repo", "head", nil, initial, initial, runs); got != (suite != 1) {
 			t.Fatalf("pending suite=%d confirmed=%t", suite, got)
 		}
 	}
@@ -448,7 +448,7 @@ func TestGreenConfirmationChecksFirstAttemptResultsOnly(t *testing.T) {
 				Checks: append(slices.Clone(initial), reviewprovider.CICheckRun{ID: 2, SuiteID: 1, Status: "completed", Conclusion: result}),
 			}}
 			want := attempt == 2 || result == "success"
-			if got := confirmGreenBranchStatuses(t.Context(), reader, "owner/repo", "head", nil, initial, runs); got != want {
+			if got := confirmGreenBranchStatuses(t.Context(), reader, "owner/repo", "head", nil, initial, initial, runs); got != want {
 				t.Fatalf("attempt %d result %s: confirmed=%t want %t", attempt, result, got, want)
 			}
 		}
@@ -468,5 +468,20 @@ func TestRedConfirmationIgnoresChangesInSupersededSuite(t *testing.T) {
 	got, changed := discardSupersededRedChecks(inv, currentRuns, initial, late)
 	if changed || len(verdictOf(got, currentRuns).failed) != 1 {
 		t.Fatal("older suite update suppressed the current failure")
+	}
+}
+
+func TestGreenConfirmationNeedsCurrentPassButCanUseAnotherPassingCheck(t *testing.T) {
+	initial := []reviewprovider.CICheckRun{{ID: 1, SuiteID: 1, Status: "completed", Conclusion: "success"}}
+	runs := map[int64]reviewprovider.ActionsHeadRun{1: {CheckSuiteID: 1, WorkflowID: 1, RunAttempt: 1}}
+	for _, otherPass := range []bool{false, true} {
+		checks := []reviewprovider.CICheckRun{{ID: 1, SuiteID: 1, Status: "completed", Conclusion: "cancelled"}}
+		if otherPass {
+			checks = append(checks, reviewprovider.CICheckRun{ID: 2, SuiteID: 1, Status: "completed", Conclusion: "success"})
+		}
+		reader := lateStatusConfirmationFixture{inventory: reviewprovider.CIResultInventory{Repository: "owner/repo", HeadSHA: "head", Checks: checks}}
+		if got := confirmGreenBranchStatuses(t.Context(), reader, "owner/repo", "head", nil, initial, initial, runs); got != otherPass {
+			t.Fatalf("another current check passes=%t, confirmed=%t", otherPass, got)
+		}
 	}
 }
