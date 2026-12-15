@@ -135,16 +135,20 @@ class DevelopmentChecksTests(unittest.TestCase):
             self.assertRegex(jobs[job], r"(?m)^    needs: \[changes\]\n    if:(?: >-\n     |) .*needs\.changes\.outputs\.docs_only != 'true'")
 
     def run_selector(self, event, ref, gh_out="", gh_code=0, fetch_code=0, pr_base="",
-                     checkout_sha=None, parents=None, attempt=1, expect_rejected=None):
+                     checkout_sha=None, parents=None, attempt=1, expect_rejected=None, same_repository=True):
         """Execute the workflow's source-selection step with stubbed gh and git."""
         workflow = (SCRIPT.parents[2] / ".github/workflows/ci.yml").read_text()
         step = workflow.split("      - name: Select checks against a successfully qualified source\n", 1)[1]
+        self.assertIn(
+            'SAME_REPOSITORY: ${{ github.event.pull_request.head.repo.full_name == github.repository }}',
+            step.split('        run: |', 1)[0],
+        )
         body = step.split("        run: |\n", 1)[1].split("\n      - name:", 1)[0]
         script = "\n".join(line[10:] for line in body.splitlines())
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             (root / "bin").mkdir()
-            (root / "bin/gh").write_text(f"#!/bin/sh\nprintf '%s' '{gh_out}'\nexit {gh_code}\n")
+            (root / "bin/gh").write_text(f"#!/bin/sh\ntouch gh-called\nprintf '%s' '{gh_out}'\nexit {gh_code}\n")
             sha, pr_head = "c" * 40, "d" * 40
             if checkout_sha is None:
                 checkout_sha = sha
@@ -164,7 +168,7 @@ class DevelopmentChecksTests(unittest.TestCase):
                 (root / stub).chmod(0o755)
             env = dict(os.environ, PATH=f"{root / 'bin'}:{os.environ['PATH']}", GH_TOKEN="x", GH_REPO="o/r",
                        EVENT_NAME=event, SOURCE_REF=ref, PR_BASE_SHA=pr_base, PR_HEAD_SHA=pr_head, GITHUB_SHA=sha,
-                       GITHUB_RUN_ATTEMPT=str(attempt),
+                       GITHUB_RUN_ATTEMPT=str(attempt), SAME_REPOSITORY=str(same_repository).lower(),
                        GITHUB_OUTPUT=str(root / "out"), GITHUB_STEP_SUMMARY=str(root / "summary"))
             result = subprocess.run(["bash", "-e", "-c", script], cwd=root, env=env, capture_output=True, text=True)
             if expect_rejected:
@@ -173,6 +177,8 @@ class DevelopmentChecksTests(unittest.TestCase):
                 self.assertFalse((root / "out").exists(), "invalid comparison must emit no selection")
                 return None
             self.assertEqual(result.returncode, 0, result.stderr)
+            if event == "pull_request" and not same_repository:
+                self.assertFalse((root / "gh-called").exists())
             lines = (root / "out").read_text().splitlines()
             args = next(line.removeprefix("args=") for line in lines if line.startswith("args=")).split()
             emitted_base = next(line.removeprefix("base=") for line in lines if line.startswith("base="))
@@ -196,6 +202,12 @@ class DevelopmentChecksTests(unittest.TestCase):
         self.run_selector("pull_request", "refs/pull/7/merge", gh_out=good, pr_base="bad",
                           expect_rejected="does not match the recorded PR base and head")
         self.assertEqual(self.run_selector("pull_request", "refs/pull/7/merge", gh_out=good, pr_base=good, fetch_code=1)[0], "")
+
+    def test_fork_pull_request_falls_back_to_full_qualification(self):
+        base = "a" * 40
+        selected, _ = self.run_selector("pull_request", "refs/pull/7/merge",
+                                        gh_out=base, pr_base=base, same_repository=False)
+        self.assertEqual(selected, "")
 
     def test_reruns_keep_the_event_comparison_and_refuse_different_trees(self):
         base, head, moved = "a" * 40, "d" * 40, "e" * 40
