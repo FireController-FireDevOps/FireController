@@ -405,6 +405,33 @@ class StackRacePolicyTests(unittest.TestCase):
             with self.assertRaises(policy.InvalidInput):
                 policy.verify_dispatch(REPOSITORY["full_name"], event, sha("b"), "refs/heads/stack/tip")
 
+    def test_queued_dispatch_base_drift_reports_recovery_for_only_the_exact_old_comparison(self):
+        repo = REPOSITORY["full_name"]
+        current = pull(12, "stack/parent", "stack/tip", base_sha=sha("e"), head_sha=sha("b"))
+        event = {"repository": REPOSITORY, "inputs": {
+            "pull": "12", "head": sha("b"), "base": sha("a"), "merge": sha("c"),
+        }}
+        ref = "refs/heads/stack/tip"
+        original_merge = {"parents": [{"sha": sha("a")}, {"sha": sha("b")}]}
+        with patch.object(policy, "github_get", side_effect=[current, original_merge]) as read:
+            with self.assertRaisesRegex(
+                policy.InvalidInput,
+                f"PR #12 base advanced from {sha('a')} to {sha('e')}"
+                r".*Use a fresh pull-request comparison event for full CI.*do not rerun this stale dispatch",
+            ):
+                policy.verify_dispatch(repo, event, sha("b"), ref)
+            self.assertEqual(read.call_args_list, [call(repo, "pulls/12"), call(repo, f"git/commits/{sha('c')}")])
+
+        for head, event_ref, responses in (
+            (sha("d"), ref, [current]),
+            (sha("b"), "refs/heads/stack/other", [current]),
+            (sha("b"), ref, [current, {"parents": [{"sha": sha("d")}, {"sha": sha("b")}]}]),
+        ):
+            with (self.subTest(head=head, event_ref=event_ref, responses=responses),
+                  patch.object(policy, "github_get", side_effect=responses),
+                  self.assertRaisesRegex(policy.InvalidInput, "does not match the current immutable")):
+                policy.verify_dispatch(repo, event, head, event_ref)
+
     def test_close_dispatch_pins_predecessor_despite_an_unrelated_retired_fork(self):
         predecessor = pull(12, "stack/parent", "stack/upstream", head_sha=sha("b"))
         tip = pull(13, "stack/upstream", "stack/tip", base_sha=sha("b"), head_sha=sha("c"))

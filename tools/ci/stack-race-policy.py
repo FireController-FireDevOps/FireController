@@ -617,11 +617,24 @@ def verify_dispatch(repo, event, event_head, event_ref):
     current = github_get(repo, f"pulls/{number}")
     verify_stack_target(current, repository_id)
     head, base, merge = (commit(inputs[name]) for name in ("head", "base", "merge"))
+    mismatch = "the dispatch does not match the current immutable stack comparison"
     if (current["number"] != number or head != event_head or head != current["head"]["sha"]
-            or base != current["base"]["sha"]
-            or event_ref != f"refs/heads/{current['head']['ref']}"
-            or merge != exact_merge(repo, current)):
-        raise InvalidInput("the dispatch does not match the current immutable stack comparison")
+            or event_ref != f"refs/heads/{current['head']['ref']}"):
+        raise InvalidInput(mismatch)
+    current_base = commit(current["base"]["sha"])
+    if base != current_base:
+        # Only offer recovery for the original exact merge, never for an
+        # unrelated payload that merely names the current head.
+        parents = github_get(repo, f"git/commits/{merge}").get("parents", [])
+        if [item.get("sha") for item in parents] != [base, head]:
+            raise InvalidInput(mismatch)
+        raise InvalidInput(
+            f"PR #{number} base advanced from {base} to {current_base} before qualification. "
+            "Use a fresh pull-request comparison event for full CI; "
+            "do not rerun this stale dispatch."
+        )
+    if merge != exact_merge(repo, current):
+        raise InvalidInput(mismatch)
     return merge
 
 
@@ -647,11 +660,9 @@ def main(argv=None):
         if args.mode == "refresh":
             refresh_tip(args.repository, event, pulls)
             return 0
-        read = reader_with_git_cache()
-        verdict = decide(
-            event, pulls, args.repository,
-            lambda upstream, tip: contains_upstream(args.repository, upstream, tip, read),
-        )
+        # A topology change must not depend on an automatic branch-selected
+        # workflow. Keep ordinary full checks on ready comparisons.
+        verdict = decide(event, pulls, args.repository, lambda *_: False)
     except (OSError, UnicodeError, json.JSONDecodeError, InvalidInput, RecursionError,
             TypeError, AttributeError, KeyError, subprocess.SubprocessError) as error:
         if args.mode != "scope":

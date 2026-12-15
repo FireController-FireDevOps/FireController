@@ -35,9 +35,9 @@ permissions:
 # rerunning an existing run cannot change the comparison it validates.
 
 # New PR revisions cancel superseded work. Let an admitted push finish so each branch gets a verdict.
-# Dispatched qualification is superseded only by another run of the same comparison.
+# Isolate explicit dispatches until their comparison and ref are verified.
 concurrency:
-  group: ${{ github.event_name == 'workflow_dispatch' && format('firecontroller-ci-stack-tip-{0}-{1}-{2}-{3}', inputs.pull, inputs.head, inputs.base, inputs.merge) || format('firecontroller-ci-{0}-{1}{2}', github.event_name, github.ref, github.event.action == 'ready_for_review' && '-ready' || '') }}
+  group: ${{ github.event_name == 'workflow_dispatch' && format('firecontroller-ci-dispatch-{0}', github.run_id) || format('firecontroller-ci-{0}-{1}{2}', github.event_name, github.ref, github.event.action == 'ready_for_review' && '-ready' || '') }}
   cancel-in-progress: ${{ github.event_name != 'push' }}
 
 jobs:
