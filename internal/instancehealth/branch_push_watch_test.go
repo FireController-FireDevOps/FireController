@@ -170,9 +170,12 @@ func TestBranchPushUsesCurrentWatchAndRetainsIndependentClearance(t *testing.T) 
 				if !errors.As(err, &watchErr) || watchErr.Code != "storage_unavailable" {
 					t.Fatalf("expected classified watch read error, got %v", err)
 				}
+				if errors.Is(err, ErrBranchPushReceipt) != receiptError {
+					t.Fatalf("accepted branch receipt classification mismatch: %v", err)
+				}
 			} else if normalReceiptError || openingReceiptError {
-				if err == nil {
-					t.Fatal("expected accepted push receipt to fail")
+				if !errors.Is(err, ErrBranchPushReceipt) || errors.Is(err, ErrScheduledPush) {
+					t.Fatalf("expected only accepted branch receipt failure, got %v", err)
 				}
 			} else if failedOpenings {
 				if !errors.Is(err, ErrScheduledPush) {
@@ -182,7 +185,7 @@ func TestBranchPushUsesCurrentWatchAndRetainsIndependentClearance(t *testing.T) 
 				t.Fatal(err)
 			}
 			if rotate {
-				if len(titles) != 20 || !strings.Contains(titles[19], "project ambiguous") {
+				if len(titles) != 20 || !strings.Contains(titles[0], "project ambiguous") {
 					t.Fatalf("first reserved slot did not try oldest clearance: %v", titles)
 				}
 				titles = nil
@@ -336,8 +339,12 @@ func TestNormalBranchPushRotatesOpeningsAndClearances(t *testing.T) {
 			}
 			seen := map[string]bool{}
 			page := map[string]bool{}
+			var firstTitle string
 			pusher := NewPusher("https://unused.invalid/synthetic", &http.Client{Transport: syntheticHealthPushTransport(func(r *http.Request) (*http.Response, error) {
 				title := r.Header.Get("Title")
+				if firstTitle == "" {
+					firstTitle = title
+				}
 				if page[title] {
 					t.Errorf("duplicate clearance or opening in one page: %s", title)
 				}
@@ -345,10 +352,14 @@ func TestNormalBranchPushRotatesOpeningsAndClearances(t *testing.T) {
 				return nil, errors.New("synthetic refused delivery")
 			})})
 			m := New(store, Config{Now: func() time.Time { return now }, Pusher: pusher})
-			for range 2 {
+			for pass := range 2 {
 				page = map[string]bool{}
+				firstTitle = ""
 				if err := m.pushFor(ctx, now, branchDelivery, false); !errors.Is(err, ErrScheduledPush) {
 					t.Fatalf("expected pending retryable sends: %v", err)
+				}
+				if pass == 0 && !strings.Contains(firstTitle, "FireController cleared: branch_ci_failed:sample-20 main") {
+					t.Fatalf("reserved clearance was not first: %q", firstTitle)
 				}
 				if len(page) != 20 {
 					t.Fatalf("normal page has %d sends, want 20", len(page))

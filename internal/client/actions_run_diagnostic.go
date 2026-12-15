@@ -94,12 +94,17 @@ func actionsRunState(status, conclusion string) bool {
 	}
 	return false
 }
-func actionsRunPriority(status string) int {
+func actionsRunPriority(status, conclusion string) int {
 	if status == "in_progress" {
 		return 0
 	}
 	if status == "completed" {
-		return 2
+		switch conclusion {
+		case "success", "skipped", "neutral":
+			return 3
+		default:
+			return 2
+		}
 	}
 	return 1
 }
@@ -126,7 +131,7 @@ func validActionsRunDiagnostic(out ActionsRunDiagnostic, project string, o Actio
 	for _, job := range out.Jobs {
 		start, a := actionsRunOptionalTime(job.StartedAt)
 		end, b := actionsRunOptionalTime(job.CompletedAt)
-		priority := actionsRunPriority(job.Status)
+		priority := actionsRunPriority(job.Status, job.Conclusion)
 		if job.ID <= 0 || job.CheckRunID <= 0 || ids[job.ID] || checks[job.CheckRunID] || !reviewprovider.ValidActionsDiagnosticJobLabel(job.Name) || !actionsRunState(job.Status, job.Conclusion) || a != nil || b != nil || job.Status == "in_progress" && (start.IsZero() || start.After(observed.Add(5*time.Second))) || (job.Status == "completed") != !end.IsZero() || !start.IsZero() && !end.IsZero() && end.Before(start) && !(job.Status == "completed" && (job.Conclusion == "skipped" || job.Conclusion == "cancelled")) || end.After(observed.Add(5*time.Second)) || priority < previousPriority || priority == previousPriority && job.ID <= previousID {
 			return false
 		}

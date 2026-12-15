@@ -205,7 +205,7 @@ func TestActionsRunsForHeadRequiredFieldsAndBindingsFailClosed(t *testing.T) {
 }
 
 func TestActionsRunsForHeadPaginationTotalAndWorkflowNumberConflicts(t *testing.T) {
-	for _, mode := range []string{"total_drift", "missing_rows", "empty_next", "duplicate_id", "conflicting_id", "workflow_number", "missing_head", "changed_head", "suite_filter", "extra_event", "duplicate_head", "loop", "foreign", "encoded_path", "null_second", "partial_forbidden"} {
+	for _, mode := range []string{"total_drift", "drift_bad_identity", "missing_rows", "empty_next", "duplicate_id", "conflicting_id", "workflow_number", "missing_head", "changed_head", "suite_filter", "extra_event", "duplicate_head", "loop", "foreign", "encoded_path", "null_second", "partial_forbidden"} {
 		t.Run(mode, func(t *testing.T) {
 			var origin string
 			var calls atomic.Int64
@@ -256,6 +256,9 @@ func TestActionsRunsForHeadPaginationTotalAndWorkflowNumberConflicts(t *testing.
 					switch mode {
 					case "total_drift":
 						total = 3
+					case "drift_bad_identity":
+						total = 3
+						row["repository"] = map[string]any{"id": 99, "full_name": "Owner/Repo"}
 					case "duplicate_id":
 						row = headRunFixture(1)
 					case "conflicting_id":
@@ -277,6 +280,12 @@ func TestActionsRunsForHeadPaginationTotalAndWorkflowNumberConflicts(t *testing.
 			origin = server.URL
 			got, err := testGitHub(server, "").ActionsRunsForHead(t.Context(), "owner/repo", 20, headRunsSHA)
 			assertNoHeadRuns(t, got, err)
+			if mode == "total_drift" || mode == "drift_bad_identity" {
+				got, ok := err.(*Error)
+				if !ok || (got.Code == "provider_inventory_incomplete") != (mode == "total_drift") {
+					t.Fatalf("count classification for %s: %v", mode, err)
+				}
+			}
 			if calls.Load() > 2 {
 				t.Fatal("failure retried or followed unrelated scope", calls.Load())
 			}

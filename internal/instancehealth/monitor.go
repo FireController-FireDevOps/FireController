@@ -38,6 +38,10 @@ const (
 // provider error text, which can contain the private topic URL.
 var ErrScheduledPush = errors.New("scheduled health notification failed")
 
+// ErrBranchPushReceipt distinguishes an accepted branch notification from a
+// failed send when the durable delivery receipt could not be recorded.
+var ErrBranchPushReceipt = errors.New("accepted branch health notification receipt could not be recorded")
+
 // ErrScheduledInbox marks failure of the independent inbox notice pass.
 var ErrScheduledInbox = errors.New("scheduled health inbox notice failed")
 
@@ -872,12 +876,17 @@ func (m *Monitor) pushForExcept(ctx context.Context, now time.Time, filter healt
 			return err
 		}
 		reservedClearanceID = clearance.ID
-		for _, issue := range pending {
+		replace := len(pending) - 1
+		for i, issue := range pending {
 			if issue.ID == clearance.ID {
-				return nil
+				replace = i
+				break
 			}
 		}
-		pending[len(pending)-1] = clearance
+		// Try the reserved clearance before openings can consume the budget.
+		// Keep other rows in normal order and never exceed the page limit.
+		copy(pending[1:replace+1], pending[:replace])
+		pending[0] = clearance
 		return nil
 	})
 	if err != nil {
@@ -1004,6 +1013,9 @@ func (m *Monitor) pushForExcept(ctx context.Context, now time.Time, filter healt
 		cancel()
 		if err != nil {
 			failed = errors.Join(failed, err)
+			if issue.Kind == branchCIKind {
+				failed = errors.Join(failed, ErrBranchPushReceipt)
+			}
 			if receiptConstraint && finalizeErr == nil && ctx.Err() == nil {
 				// This send was accepted but its receipt did not persist.
 				// Keep the failure and let other entries proceed. The same
