@@ -256,14 +256,21 @@ func holdOperation(ctx context.Context, tx *sql.Tx, o Operation, reason, at stri
 func readAttempt(ctx context.Context, tx EvidenceQuery, project, id string) (Attempt, error) {
 	var a Attempt
 	var anchor string
-	err := tx.QueryRowContext(ctx, `SELECT id,operation_id,project_id,provider,account,state,revision,anchor_json,intent,external_id FROM review_execution_attempts WHERE project_id=? AND id=?`, project, id).Scan(&a.ID, &a.OperationID, &a.ProjectID, &a.Provider, &a.Account, &a.State, &a.Revision, &anchor, &a.Intent, &a.ExternalID)
+	var revision any
+	err := tx.QueryRowContext(ctx, `SELECT id,operation_id,project_id,provider,account,state,revision,anchor_json,intent,external_id FROM review_execution_attempts WHERE project_id=? AND id=?`, project, id).Scan(&a.ID, &a.OperationID, &a.ProjectID, &a.Provider, &a.Account, &a.State, &revision, &anchor, &a.Intent, &a.ExternalID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return a, core.Fail("not_found", "The review attempt is unavailable in this project.", 404)
 	}
-	if err == nil && json.Unmarshal([]byte(anchor), &a.Anchor) != nil {
+	if err != nil {
+		return a, err
+	}
+	// Distinguish a malformed retained value from database or context failures.
+	n, ok := revision.(int64)
+	if !ok || json.Unmarshal([]byte(anchor), &a.Anchor) != nil {
 		return a, newStoredUnavailable(storedReviewAdmission, "Stored review admission is unavailable.")
 	}
-	return a, err
+	a.Revision = n
+	return a, nil
 }
 
 // Admit persists the exact comparison and external intent before the adapter
