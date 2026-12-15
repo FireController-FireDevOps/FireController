@@ -70,6 +70,10 @@ type Monitor struct {
 	branchWitnesses branchAttemptWitnessCache
 	clearanceAfter  struct{ resolvedAt, id string } // bounded in-memory reserved-slot cursor
 	clearOnlyAfter  [branchDelivery + 1]struct{ resolvedAt, id string }
+	normalPushAfter [branchDelivery + 1]struct {
+		lowerPriority  bool
+		lastPushAt, id string
+	}
 
 	// Serialize recovery pagination and publish its checkpoint only after
 	// detector reconciliation commits.
@@ -770,6 +774,7 @@ func (m *Monitor) pushForExcept(ctx context.Context, now time.Time, filter healt
 	var reservedClearanceID string
 	m.mu.Lock()
 	after := m.clearanceAfter
+	normalAfter := m.normalPushAfter[filter]
 	if clearOnly {
 		after = m.clearOnlyAfter[filter]
 	}
@@ -791,7 +796,12 @@ func (m *Monitor) pushForExcept(ctx context.Context, now time.Time, filter healt
 			scope += watch
 			args = append(args, params...)
 		}
-		order := `kind IN ('wake_failed','wake_stuck','controller_fault'),last_push_at,id`
+		const normalOrder = `kind IN ('wake_failed','wake_stuck','controller_fault'),last_push_at,id`
+		order := normalOrder
+		if !clearOnly && filter != nonBranchDelivery && normalAfter.id != "" {
+			order = "(" + normalOrder + ")<=(?,?,?)," + normalOrder
+			args = append(args, normalAfter.lowerPriority, normalAfter.lastPushAt, normalAfter.id)
+		}
 		if clearOnly {
 			order = "resolved_at,id"
 			if after.id != "" {
@@ -819,14 +829,8 @@ func (m *Monitor) pushForExcept(ctx context.Context, now time.Time, filter healt
 		if clearOnly || filter == nonBranchDelivery || len(pending) < pushPageSize {
 			return nil
 		}
-		for _, issue := range pending {
-			if issue.Kind == branchCIKind && issue.State == "resolved" {
-				return nil
-			}
-		}
-		// A full page of retrying openings must not strand an eligible
-		// branch clearance. Reserve the final slot, without starting a
-		// second transaction or growing the normal delivery budget.
+		// A full normal page must give the rotating branch clearance
+		// one opportunity even if other clearances are on that page.
 		const clearanceQuery = `SELECT ` + issueColumns + ` FROM instance_health_issues
  WHERE ` + operatorIssue + ` AND kind='branch_ci_failed' AND state='resolved'
  AND last_push_at<>'' AND clear_pushed_at='' AND resolved_at>=?`
@@ -845,8 +849,13 @@ func (m *Monitor) pushForExcept(ctx context.Context, now time.Time, filter healt
 		if err != nil {
 			return err
 		}
-		pending[len(pending)-1] = clearance
 		reservedClearanceID = clearance.ID
+		for _, issue := range pending {
+			if issue.ID == clearance.ID {
+				return nil
+			}
+		}
+		pending[len(pending)-1] = clearance
 		return nil
 	})
 	if err != nil {
@@ -915,6 +924,13 @@ func (m *Monitor) pushForExcept(ctx context.Context, now time.Time, filter healt
 				cursor = &m.clearOnlyAfter[filter]
 			}
 			cursor.resolvedAt, cursor.id = issue.ResolvedAt, issue.ID
+			m.mu.Unlock()
+		}
+		if !clearOnly && filter != nonBranchDelivery && len(pending) == pushPageSize && issue.ID != reservedClearanceID && ctx.Err() == nil {
+			m.mu.Lock()
+			cursor := &m.normalPushAfter[filter]
+			cursor.lowerPriority = queued.Kind == "wake_failed" || queued.Kind == "wake_stuck" || queued.Kind == "controller_fault"
+			cursor.lastPushAt, cursor.id = queued.LastPushAt, queued.ID
 			m.mu.Unlock()
 		}
 		if err := m.config.Pusher.Send(ctx, title, priority, body); err != nil {

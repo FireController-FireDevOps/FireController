@@ -189,7 +189,12 @@ func TestBranchPushUsesCurrentWatchAndRetainsIndependentClearance(t *testing.T) 
 			if failReconcile || initialWatchError || mode == "no-reader" {
 				wantWatched = 0
 			}
-			if clear != 1 || watched != wantWatched || ambiguousClear && !rotate && ambiguous != 1 || rotate && ambiguous != 0 {
+			// The rotating ordinary page may also retry the earlier refused
+			// clearance, but it must not repeat either clearance in one page.
+			if rotate {
+				wantWatched -= ambiguous
+			}
+			if clear != 1 || watched != wantWatched || ambiguousClear && !rotate && ambiguous != 1 || rotate && ambiguous > 1 {
 				t.Fatalf("unexpected synthetic pushes: %v", titles)
 			}
 			if receiptError || rotate {
@@ -253,5 +258,73 @@ func TestClearOnlyPushRotatesBoundedPageAndRetriesFailures(t *testing.T) {
 	}
 	if len(sent) != 20 || !strings.Contains(sent[0], "project-20 sample") || !strings.Contains(sent[1], "project-00 sample") {
 		t.Fatalf("clearance page did not rotate and retry: %v", sent)
+	}
+}
+
+func TestNormalBranchPushRotatesOpeningsAndClearances(t *testing.T) {
+	for _, openings := range []bool{true, false} {
+		t.Run(fmt.Sprintf("openings=%t", openings), func(t *testing.T) {
+			ctx := t.Context()
+			store, err := core.Open(ctx, filepath.Join(t.TempDir(), "private"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer store.Close()
+			if err := EnsureSchema(ctx, store); err != nil {
+				t.Fatal(err)
+			}
+			now := time.Date(2026, 12, 14, 10, 0, 0, 0, time.UTC)
+			if err := store.BackgroundWrite(ctx, func(ctx context.Context, tx *sql.Tx) error {
+				for i := range 21 {
+					project := fmt.Sprintf("sample-%02d", i)
+					if _, err := tx.ExecContext(ctx, "INSERT INTO projects VALUES(?,?,?,?)", project, project, i+1, "owner/"+project); err != nil {
+						return err
+					}
+					if _, err := tx.ExecContext(ctx, "INSERT INTO project_watched_branches VALUES(?, '[\"main\"]', 1, 'synthetic', ?)", project, stamp(now)); err != nil {
+						return err
+					}
+					subject := branchSubject(project, "main")
+					if err := observe(ctx, tx, now, observation{kind: branchCIKind, subject: subject, severity: "critical", detail: "synthetic"}, nil); err != nil {
+						return err
+					}
+					if _, err := tx.ExecContext(ctx, `UPDATE instance_health_issues SET id=? WHERE subject=?`, project, subject); err != nil {
+						return err
+					}
+					if !openings || i == 20 {
+						// Make the late-sorting row an early clearance witness.
+						resolved := now.Add(-time.Duration(i) * time.Minute)
+						if _, err := tx.ExecContext(ctx, `UPDATE instance_health_issues SET state='resolved',resolved_at=?,last_push_at=? WHERE subject=?`, stamp(resolved), stamp(now.Add(-time.Hour)), subject); err != nil {
+							return err
+						}
+					}
+				}
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			seen := map[string]bool{}
+			page := map[string]bool{}
+			pusher := NewPusher("https://unused.invalid/synthetic", &http.Client{Transport: syntheticHealthPushTransport(func(r *http.Request) (*http.Response, error) {
+				title := r.Header.Get("Title")
+				if page[title] {
+					t.Errorf("duplicate clearance or opening in one page: %s", title)
+				}
+				page[title], seen[title] = true, true
+				return nil, errors.New("synthetic refused delivery")
+			})})
+			m := New(store, Config{Now: func() time.Time { return now }, Pusher: pusher})
+			for range 2 {
+				page = map[string]bool{}
+				if err := m.pushFor(ctx, now, branchDelivery, false); !errors.Is(err, ErrScheduledPush) {
+					t.Fatalf("expected pending retryable sends: %v", err)
+				}
+				if len(page) != 20 {
+					t.Fatalf("normal page has %d sends, want 20", len(page))
+				}
+			}
+			if len(seen) != 21 {
+				t.Fatalf("normal pages tried %d distinct episodes, want 21", len(seen))
+			}
+		})
 	}
 }
