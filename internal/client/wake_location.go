@@ -20,6 +20,7 @@ type WakeLocationClaim struct {
 	Target string `json:"target"`
 }
 type WakeLocation struct {
+	ClaimGeneration int64 `json:"claim_generation,omitempty"`
 	WakeLocationClaim
 	WorkerID  string `json:"worker_id"`
 	Revision  int64  `json:"revision"`
@@ -30,13 +31,14 @@ type WakeLocation struct {
 // The server flattens the claim and omits empty claim fields. The strict
 // decoder requires each response field to be declared explicitly.
 type wakeLocationWire struct {
-	WorkerID  string `json:"worker_id"`
-	Revision  int64  `json:"revision"`
-	Kind      string `json:"kind,omitempty"`
-	Host      string `json:"host,omitempty"`
-	Target    string `json:"target,omitempty"`
-	ClaimedAt string `json:"claimed_at,omitempty"`
-	HostWake  bool   `json:"host_wake,omitempty"`
+	ClaimGeneration int64  `json:"claim_generation,omitempty"`
+	WorkerID        string `json:"worker_id"`
+	Revision        int64  `json:"revision"`
+	Kind            string `json:"kind,omitempty"`
+	Host            string `json:"host,omitempty"`
+	Target          string `json:"target,omitempty"`
+	ClaimedAt       string `json:"claimed_at,omitempty"`
+	HostWake        bool   `json:"host_wake,omitempty"`
 }
 
 func decodeWakeLocation(data []byte, dst any) error {
@@ -46,9 +48,10 @@ func decodeWakeLocation(data []byte, dst any) error {
 	}
 	value := WakeLocation{
 		WakeLocationClaim: WakeLocationClaim{Kind: wire.Kind, Host: wire.Host, Target: wire.Target},
+		ClaimGeneration:   wire.ClaimGeneration,
 		WorkerID:          wire.WorkerID, Revision: wire.Revision, ClaimedAt: wire.ClaimedAt, HostWake: wire.HostWake,
 	}
-	if value.Revision < 0 || value.Kind == "codex" && ValidateWakeLocationClaim(value.WakeLocationClaim) != nil {
+	if value.Revision < 0 || value.ClaimGeneration < 0 || value.Kind == "codex" && ValidateWakeLocationClaim(value.WakeLocationClaim) != nil {
 		return invalidResponse()
 	}
 	*dst.(*WakeLocation) = value

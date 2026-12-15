@@ -10,10 +10,11 @@ profile used by the host helper is separate from enrollment.
 
 Enrollment records a proposal, not a delivery authorization. An instance
 administrator must independently verify the worker's intended existing chat on
-the named host, then approve its exact current revision, host, and target through
+the named host, then approve its exact current revision, claim generation, host, and target through
 the native `PUT /api/v1/projects/{project_id}/wake/approvals/{worker_id}` route.
-Use the usual idempotency key and JSON fields `expected_revision`, `host`, and
-`target`. Previously saved claims are not automatically approved. Clearing
+Use the usual idempotency key and JSON fields `expected_revision`, `expected_claim_generation`,
+`host`, and `target`. Read `claim_generation` with the revision from the same
+worker wake-location response. Refresh that response after an approval. Previously saved claims are not automatically approved. Clearing
 or changing a claim invalidates approval, and each new approval starts delivery
 at that point without replaying earlier attention. One host/chat destination
 cannot have two approved workers. Merely knowing its coordinates is not proof.

@@ -14,15 +14,15 @@ import (
 // wakeLocation is where a worker's agent last said it lives, so a local wake
 // helper knows which chat to wake. Last claim wins; see docs/worker-wake.md.
 type wakeLocation struct {
-	WorkerID      string `json:"worker_id"`
-	Revision      int64  `json:"revision"`
-	Kind          string `json:"kind,omitempty"`
-	Host          string `json:"host,omitempty"`
-	Target        string `json:"target,omitempty"`
-	ClaimedAt     string `json:"claimed_at,omitempty"`
-	HostWake      bool   `json:"host_wake,omitempty"`
-	ActorWorkerID string `json:"-"`
-	HasHostClaim  bool   `json:"-"`
+	WorkerID        string `json:"worker_id"`
+	Revision        int64  `json:"revision"`
+	Kind            string `json:"kind,omitempty"`
+	Host            string `json:"host,omitempty"`
+	Target          string `json:"target,omitempty"`
+	ClaimedAt       string `json:"claimed_at,omitempty"`
+	HostWake        bool   `json:"host_wake,omitempty"`
+	ActorWorkerID   string `json:"-"`
+	ClaimGeneration int64  `json:"claim_generation,omitempty"`
 }
 
 type wakeLocationClaim struct {
@@ -51,12 +51,12 @@ func validWakeClaim(c wakeLocationClaim) bool {
 
 func readWakeLocation(ctx context.Context, tx *sql.Tx, project, worker string) (wakeLocation, error) {
 	result := wakeLocation{WorkerID: worker}
-	err := tx.QueryRowContext(ctx, `SELECT revision,kind,host,target,claimed_at,actor_worker_id,EXISTS(
-            SELECT 1 FROM worker_host_wake_claims h WHERE h.project_id=l.project_id AND h.worker_id=l.worker_id),EXISTS(
+	err := tx.QueryRowContext(ctx, `SELECT revision,kind,host,target,claimed_at,actor_worker_id,COALESCE((
+            SELECT h.generation FROM worker_host_wake_claims h WHERE h.project_id=l.project_id AND h.worker_id=l.worker_id),0),EXISTS(
             SELECT 1 FROM worker_host_wake_claims h JOIN worker_host_wake_approvals a
               ON a.project_id=h.project_id AND a.worker_id=h.worker_id AND a.generation=h.generation
             WHERE h.project_id=l.project_id AND h.worker_id=l.worker_id AND a.host=lower(l.host) AND a.target=l.target)
-            FROM worker_wake_locations l WHERE project_id=? AND worker_id=?`, project, worker).Scan(&result.Revision, &result.Kind, &result.Host, &result.Target, &result.ClaimedAt, &result.ActorWorkerID, &result.HasHostClaim, &result.HostWake)
+            FROM worker_wake_locations l WHERE project_id=? AND worker_id=?`, project, worker).Scan(&result.Revision, &result.Kind, &result.Host, &result.Target, &result.ClaimedAt, &result.ActorWorkerID, &result.ClaimGeneration, &result.HostWake)
 	if errors.Is(err, sql.ErrNoRows) {
 		return wakeLocation{WorkerID: worker}, nil
 	}
@@ -189,7 +189,7 @@ func claimWakeLocation(store *core.Store) http.HandlerFunc {
 			// Repeating the current location changes nothing, so an enrolled
 			// self-claim keeps its attribution when another client repeats it.
 			sameLocation := current.Kind == req.Kind && current.Host == req.Host && current.Target == req.Target
-			if sameLocation && current.HasHostClaim && current.ActorWorkerID == worker {
+			if sameLocation && current.ClaimGeneration > 0 && current.ActorWorkerID == worker {
 				return value, nil
 			}
 			if current.Revision == int64(^uint64(0)>>1) {

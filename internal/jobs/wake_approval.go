@@ -27,9 +27,10 @@ const wakeApprovalDDL = `CREATE TABLE worker_host_wake_approvals (
 var wakeApprovalObjects = []core.SchemaObject{{Type: "table", Name: wakeApprovalTable, Table: wakeApprovalTable, SQL: wakeApprovalDDL}}
 
 type wakeApprovalRequest struct {
-	ExpectedRevision int64  `json:"expected_revision"`
-	Host             string `json:"host"`
-	Target           string `json:"target"`
+	ExpectedClaimGeneration int64  `json:"expected_claim_generation"`
+	ExpectedRevision        int64  `json:"expected_revision"`
+	Host                    string `json:"host"`
+	Target                  string `json:"target"`
 }
 
 // ValidateWakeApprovalLayout checks the exact stamped table definition for
@@ -78,8 +79,8 @@ func approveWakeLocation(store *core.Store) http.HandlerFunc {
 			return
 		}
 		request.Host = strings.ToLower(request.Host)
-		if request.ExpectedRevision < 1 || !validWakeClaim(wakeLocationClaim{Kind: "codex", Host: request.Host, Target: request.Target}) {
-			core.WriteError(w, core.Fail("validation_failed", "Confirm the current revision and exact Codex host and destination.", 400))
+		if request.ExpectedRevision < 1 || request.ExpectedClaimGeneration < 1 || !validWakeClaim(wakeLocationClaim{Kind: "codex", Host: request.Host, Target: request.Target}) {
+			core.WriteError(w, core.Fail("validation_failed", "Confirm the current revision, claim generation and exact Codex host and destination.", 400))
 			return
 		}
 		key, err := core.IdempotencyKey(r, "idempotency_key_required")
@@ -102,7 +103,7 @@ func approveWakeLocation(store *core.Store) http.HandlerFunc {
 			if err != nil {
 				return nil, err
 			}
-			if loc.Revision != request.ExpectedRevision || loc.Kind != "codex" || loc.ActorWorkerID != worker || loc.Host != request.Host || loc.Target != request.Target || !loc.HasHostClaim {
+			if loc.Revision != request.ExpectedRevision || loc.Kind != "codex" || loc.ActorWorkerID != worker || loc.Host != request.Host || loc.Target != request.Target || loc.ClaimGeneration != request.ExpectedClaimGeneration {
 				return nil, core.Fail("wake_location_changed", "The wake claim changed; confirm the currently enrolled destination.", 409)
 			}
 			value := receipt{ID: worker, Revision: loc.Revision, Outcome: "unchanged"}
