@@ -3,6 +3,7 @@ package reviewruntime
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -57,8 +58,18 @@ func TestHostedOriginalCheckIsBoundAndDiagnosticOnly(t *testing.T) {
 				}
 				return tc.activity, nil
 			}}
-			if got, retryAfter, failure := hostedOriginalCheck(t.Context(), f, "owner/repo", anchor, trigger, selector); got.SourceID != tc.want || retryAfter != 0 || failure != nil {
-				t.Fatalf("got %+v; want source %d", got, tc.want)
+			got, retryAfter, failure := hostedOriginalCheck(t.Context(), f, "owner/repo", anchor, trigger, selector)
+			if got.SourceID != tc.want || retryAfter != 0 {
+				t.Fatalf("got %+v retry=%d; want source %d with no retry", got, retryAfter, tc.want)
+			}
+			if tc.fail {
+				var safe *reviewprovider.Error
+				if !errors.As(failure, &safe) || safe == nil || safe.Code != "provider_unavailable" ||
+					safe.RetryAfterSeconds != 0 || strings.Contains(failure.Error(), "fixture failure") {
+					t.Fatalf("wanted sanitized observer-only provider failure, got %v", failure)
+				}
+			} else if failure != nil {
+				t.Fatalf("unexpected observer failure: %v", failure)
 			}
 		})
 	}
