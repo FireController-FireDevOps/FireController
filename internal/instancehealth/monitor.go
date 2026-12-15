@@ -68,6 +68,7 @@ type Monitor struct {
 	lastTestPush    time.Time
 	branchNext      uint64 // rotates the first provider read across budget-limited passes
 	branchWitnesses branchAttemptWitnessCache
+	clearanceAfter  struct{ resolvedAt, id string } // bounded in-memory reserved-slot cursor
 
 	// Serialize recovery pagination and publish its checkpoint only after
 	// detector reconciliation commits.
@@ -186,9 +187,7 @@ func (m *Monitor) reconcileBranchDetector(ctx context.Context, now time.Time) (b
 	var isolated []error
 	var recoveryNext string
 	err = m.store.BackgroundWrite(ctx, func(ctx context.Context, tx *sql.Tx) error {
-		openings := map[string]branchOpening{}
-		transitions := map[string]branchOperatorOpening{}
-		if err := reconcileBranchStates(ctx, tx, &f, &isolated, openings, transitions, now); err != nil {
+		if err := reconcileBranchStates(ctx, tx, &f, &isolated, now); err != nil {
 			return err
 		}
 		var err error
@@ -196,43 +195,7 @@ func (m *Monitor) reconcileBranchDetector(ctx context.Context, now time.Time) (b
 		if err != nil {
 			return err
 		}
-		if err := reconcileFindings(ctx, tx, now, []finding{f}); err != nil {
-			return err
-		}
-		for subject, transition := range transitions {
-			issue, err := openBranchEpisode(ctx, tx, subject)
-			if err != nil {
-				return err
-			}
-			if issue.ID == "" {
-				continue
-			}
-			old, err := readBranchOperatorOpening(ctx, tx, subject)
-			if err != nil {
-				return err
-			}
-			if old.Issue == issue.ID && (len(old.Delivered) > 0 || issue.NotifiedAt != "") {
-				continue
-			}
-			// A prior contact receipt covers this opening only while its
-			// exact failure occurrence is still the one awaiting delivery.
-			// Head-only changes do not retire a receipt for the same exact cohort.
-			sameFailureSet := old.FailureSet != "" && old.FailureSet == transition.FailureSet
-			if old.Issue == issue.ID && old.Transition != transition.Transition && !sameFailureSet {
-				if _, err := tx.ExecContext(ctx, `DELETE FROM metadata WHERE key=?`, branchOpeningKey(subject)); err != nil {
-					return err
-				}
-			}
-			transition.Issue = issue.ID
-			transition.ContactCursor, err = branchContactCursor(ctx, tx, transition.contactSubject)
-			if err != nil {
-				return err
-			}
-			if err := writeBranchOperatorOpening(ctx, tx, subject, transition); err != nil {
-				return err
-			}
-		}
-		return recordBranchOpenings(ctx, tx, openings)
+		return reconcileFindings(ctx, tx, now, []finding{f})
 	})
 	if err == nil {
 		m.branchRecoveryAfter = recoveryNext
@@ -243,6 +206,41 @@ func (m *Monitor) reconcileBranchDetector(ctx context.Context, now time.Time) (b
 		return false, err
 	}
 	return true, errors.Join(isolated...)
+}
+
+func persistBranchOperatorOpening(ctx context.Context, tx *sql.Tx, subject string, transition branchOperatorOpening) error {
+	issue, err := openBranchEpisode(ctx, tx, subject)
+	if err != nil {
+		return err
+	}
+	if issue.ID == "" {
+		return nil
+	}
+	old, err := readBranchOperatorOpening(ctx, tx, subject)
+	if err != nil {
+		return err
+	}
+	if old.Issue == issue.ID && (len(old.Delivered) > 0 || issue.NotifiedAt != "") {
+		return nil
+	}
+	// A prior contact receipt covers this opening only while its
+	// exact failure occurrence is still the one awaiting delivery.
+	// Head-only changes do not retire a receipt for the same exact cohort.
+	sameFailureSet := old.FailureSet != "" && old.FailureSet == transition.FailureSet
+	if old.Issue == issue.ID && old.Transition != transition.Transition && !sameFailureSet {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM metadata WHERE key=?`, branchOpeningKey(subject)); err != nil {
+			return err
+		}
+	}
+	transition.Issue = issue.ID
+	transition.ContactCursor, err = branchContactCursor(ctx, tx, transition.contactSubject)
+	if err != nil {
+		return err
+	}
+	if err := writeBranchOperatorOpening(ctx, tx, subject, transition); err != nil {
+		return err
+	}
+	return nil
 }
 
 func (m *Monitor) reconcileDetectors(ctx context.Context, now time.Time) error {
@@ -768,6 +766,10 @@ func (m *Monitor) pushForExcept(ctx context.Context, now time.Time, filter healt
 	const pushPageSize = 20
 	repeatCutoff, clearCutoff := stamp(now.Add(-pushRepeatAfter)), stamp(now.Add(-clearRetryWindow))
 	var pending []Issue
+	var reservedClearanceID string
+	m.mu.Lock()
+	after := m.clearanceAfter
+	m.mu.Unlock()
 	err := m.store.BackgroundWrite(ctx, func(ctx context.Context, tx *sql.Tx) error {
 		scope := due
 		args := []any{repeatCutoff, clearCutoff}
@@ -812,10 +814,18 @@ func (m *Monitor) pushForExcept(ctx context.Context, now time.Time, filter healt
 		// A full page of retrying openings must not strand an eligible
 		// branch clearance. Reserve the final slot, without starting a
 		// second transaction or growing the normal delivery budget.
-		clearance, err := scanIssue(tx.QueryRowContext(ctx, `SELECT `+issueColumns+` FROM instance_health_issues
- WHERE `+operatorIssue+` AND kind='branch_ci_failed' AND state='resolved'
- AND last_push_at<>'' AND clear_pushed_at='' AND resolved_at>=?
- ORDER BY resolved_at,id LIMIT 1`, clearCutoff))
+		const clearanceQuery = `SELECT ` + issueColumns + ` FROM instance_health_issues
+ WHERE ` + operatorIssue + ` AND kind='branch_ci_failed' AND state='resolved'
+ AND last_push_at<>'' AND clear_pushed_at='' AND resolved_at>=?`
+		const clearanceOrder = ` ORDER BY resolved_at,id LIMIT 1`
+		var clearance Issue
+		err = sql.ErrNoRows
+		if after.id != "" {
+			clearance, err = scanIssue(tx.QueryRowContext(ctx, clearanceQuery+` AND (resolved_at,id)>(?,?)`+clearanceOrder, clearCutoff, after.resolvedAt, after.id))
+		}
+		if errors.Is(err, sql.ErrNoRows) {
+			clearance, err = scanIssue(tx.QueryRowContext(ctx, clearanceQuery+clearanceOrder, clearCutoff))
+		}
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil
 		}
@@ -823,6 +833,7 @@ func (m *Monitor) pushForExcept(ctx context.Context, now time.Time, filter healt
 			return err
 		}
 		pending[len(pending)-1] = clearance
+		reservedClearanceID = clearance.ID
 		return nil
 	})
 	if err != nil {
@@ -884,6 +895,11 @@ func (m *Monitor) pushForExcept(ctx context.Context, now time.Time, filter healt
 			}
 			title, priority, body, column = eventPushTitle("FireController cleared: ", issue), "default", "Resolved "+issue.ResolvedAt+". Issue "+issue.ID+".", "clear_pushed_at"
 		}
+		if issue.ID == reservedClearanceID && ctx.Err() == nil {
+			m.mu.Lock()
+			m.clearanceAfter.resolvedAt, m.clearanceAfter.id = issue.ResolvedAt, issue.ID
+			m.mu.Unlock()
+		}
 		if err := m.config.Pusher.Send(ctx, title, priority, body); err != nil {
 			failed = errors.Join(failed, ErrScheduledPush)
 			continue
@@ -904,7 +920,7 @@ func (m *Monitor) pushForExcept(ctx context.Context, now time.Time, filter healt
 		cancel()
 		if err != nil {
 			failed = errors.Join(failed, err)
-			if (openingsBlocked || clearOnly) && issue.State == "resolved" && receiptConstraint && ctx.Err() == nil {
+			if (issue.Kind == branchCIKind || openingsBlocked || clearOnly) && issue.State == "resolved" && receiptConstraint && ctx.Err() == nil {
 				// The send has already been accepted. Continue on this page,
 				// but never submit this ID again in the fallback.
 				continue

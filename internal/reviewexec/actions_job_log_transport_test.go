@@ -161,6 +161,7 @@ func TestActionsJobLogHTTPRequiresNonNullSelectors(t *testing.T) {
 type diagnosticCanceledBody struct {
 	cancel   context.CancelFunc
 	deadline <-chan struct{}
+	timedOut chan<- struct{}
 }
 
 type diagnosticDeadlineRecorder struct {
@@ -175,8 +176,15 @@ func (r diagnosticDeadlineRecorder) SetReadDeadline(time.Time) error {
 
 func (b diagnosticCanceledBody) Read([]byte) (int, error) {
 	b.cancel()
-	<-b.deadline
-	return 0, context.Canceled
+	watchdog := time.NewTimer(2 * time.Second)
+	defer watchdog.Stop()
+	select {
+	case <-b.deadline:
+		return 0, context.Canceled
+	case <-watchdog.C:
+		close(b.timedOut)
+		return 0, context.DeadlineExceeded
+	}
 }
 
 func TestActionsDiagnosticHTTPDistinguishesCanceledAndMalformedBodies(t *testing.T) {
@@ -193,15 +201,28 @@ func TestActionsDiagnosticHTTPDistinguishesCanceledAndMalformedBodies(t *testing
 				req.Header.Set("Authorization", "Bearer "+f.reader)
 				want, code := http.StatusBadRequest, "validation_failed"
 				w := diagnosticDeadlineRecorder{httptest.NewRecorder(), make(chan struct{})}
+				timedOut := make(chan struct{})
 				if canceled {
 					ctx, cancel := context.WithCancel(t.Context())
 					defer cancel()
 					f.e.resultWaitLifetime = ctx
-					req.Body = io.NopCloser(diagnosticCanceledBody{cancel: cancel, deadline: w.readInterrupted})
+					req.Body = io.NopCloser(diagnosticCanceledBody{cancel: cancel, deadline: w.readInterrupted, timedOut: timedOut})
 					want, code = http.StatusServiceUnavailable, "actions_diagnostic_unavailable"
 				}
 				handler(w, req)
 				f.e.resultWaitLifetime = nil
+				if canceled {
+					select {
+					case <-timedOut:
+						t.Fatal("body read escaped through the fixture watchdog, not the read interruption")
+					default:
+					}
+					select {
+					case <-w.readInterrupted:
+					default:
+						t.Fatal("cancellation did not interrupt the body read")
+					}
+				}
 				if w.Code != want || !strings.Contains(w.Body.String(), code) {
 					t.Fatalf("canceled=%t status=%d body=%s", canceled, w.Code, w.Body.String())
 				}
