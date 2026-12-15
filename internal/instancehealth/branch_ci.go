@@ -1,6 +1,7 @@
 package instancehealth
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"database/sql"
@@ -653,14 +654,61 @@ func verdictOf(inv reviewprovider.CIResultInventory, workflows map[int64]reviewp
 				// check is a new failure rather than an identical notice.
 				id = fmt.Sprintf("ambiguous-check:%d:%s", key.checkID, id)
 			}
-			v.failed = append(v.failed, name)
 			v.ids = append(v.ids, id)
 			v.facts = append(v.facts, branchFailureFact{ID: id, Label: name, CheckID: key.checkID})
 		}
 	}
+	disambiguateBranchContactLabels(v.facts)
+	for _, fact := range v.facts {
+		v.failed = append(v.failed, fact.Label)
+	}
 	sort.Strings(v.failed)
 	sort.Strings(v.ids)
 	return v
+}
+
+// Reserve all final normalized labels before resolving collisions, including
+// labels added by the check/status decorators. Unique labels are unchanged.
+func disambiguateBranchContactLabels(facts []branchFailureFact) {
+	reserved := make(map[string]bool, len(facts))
+	for _, fact := range facts {
+		reserved[branchContactLabel(fact.Label, "")] = true
+	}
+	if len(reserved) == len(facts) {
+		return
+	}
+	indices := make([]int, len(facts))
+	for i := range facts {
+		indices[i] = i
+	}
+	slices.SortFunc(indices, func(a, b int) int {
+		if c := strings.Compare(facts[a].ID, facts[b].ID); c != 0 {
+			return c
+		}
+		if c := strings.Compare(facts[a].Label, facts[b].Label); c != 0 {
+			return c
+		}
+		return cmp.Compare(facts[a].CheckID, facts[b].CheckID)
+	})
+	seen := make(map[string]bool, len(facts))
+	next := 0
+	for _, i := range indices {
+		fact := &facts[i]
+		key := branchContactLabel(fact.Label, "")
+		if !seen[key] {
+			seen[key] = true
+			continue
+		}
+		for {
+			next++
+			label := branchContactLabel(fact.Label, fmt.Sprintf(" [failure %d]", next))
+			if !reserved[label] {
+				reserved[label] = true
+				fact.Label = label
+				break
+			}
+		}
+	}
 }
 
 func branchContactLabel(name, suffix string) string {
