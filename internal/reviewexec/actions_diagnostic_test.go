@@ -130,48 +130,96 @@ func TestActionsDiagnosticOneSlotCancellationAndSourceProjectExclusion(t *testin
 	}
 	refreshStop(t, restart, restarted)
 }
+
+// Resolve fixture identity on the test goroutine. The source callback
+// reports an ordinary error and can always return to its supervisor.
+func diagnosticBindingMutation(t *testing.T, f *attemptFixture, change, capability string) (func() error, <-chan error) {
+	t.Helper()
+	admin := f.scope(t, attemptProject, f.admin, true)
+	result := make(chan error, 1)
+	return func() (err error) {
+		defer func() {
+			select {
+			case result <- err:
+			default:
+			}
+		}()
+		var sql string
+		var args []any
+		switch change {
+		case "configuration":
+			previous := int64(1)
+			_, err = f.e.Configure(context.Background(), admin, "config-"+attemptProject+"-1", Configuration{
+				ExpectedRevision: &previous, CapabilityID: capability, Mode: "independent", Queue: []int64{2, 4}, Channels: []string{"cli", "hosted"}, Paused: true,
+			})
+			return err
+		case "repository":
+			sql, args = `UPDATE projects SET github_repository_id=999 WHERE id=?`, []any{attemptProject}
+		case "revoked":
+			sql = `UPDATE credentials SET revoked=1 WHERE id='exec-reader-cred'`
+		case "read_grant", "read_removed":
+			sql = `UPDATE grants SET can_read=0 WHERE credential_id='exec-reader-cred'`
+		case "restore_hold":
+			sql = `INSERT INTO metadata(key,value) VALUES('restore:provider_state','held')`
+		default:
+			return errors.New("unrecognized diagnostic fixture mutation")
+		}
+		_, err = f.store.DB().Exec(sql, args...)
+		return err
+	}, result
+}
+
+func requireDiagnosticMutation(t *testing.T, result <-chan error) {
+	t.Helper()
+	select {
+	case err := <-result:
+		if err != nil {
+			t.Fatalf("diagnostic fixture mutation: %v", err)
+		}
+	default:
+		t.Fatal("diagnostic fixture mutation was not attempted")
+	}
+}
+
 func TestActionsDiagnosticFreshBindingAndAuthorityRechecked(t *testing.T) {
 	for _, change := range []string{"configuration", "repository", "revoked", "read_grant", "restore_hold"} {
 		t.Run(change, func(t *testing.T) {
 			f, scope, reader := diagnosticSetup(t)
+			mutate, mutationResult := diagnosticBindingMutation(t, f, change, "other-account")
 			reader.observe = func(_ context.Context, repo string, id int64, _ time.Duration) (reviewprovider.ActionsLiveness, error) {
-				switch change {
-				case "configuration":
-					f.configure(t, attemptProject, "other-account", 1, true)
-				case "repository":
-					admissionSQL(t, f, `UPDATE projects SET github_repository_id=999 WHERE id=?`, attemptProject)
-				case "revoked":
-					admissionSQL(t, f, `UPDATE credentials SET revoked=1 WHERE id='exec-reader-cred'`)
-				case "read_grant":
-					admissionSQL(t, f, `UPDATE grants SET can_read=0 WHERE credential_id='exec-reader-cred'`)
-				case "restore_hold":
-					admissionSQL(t, f, `INSERT INTO metadata(key,value) VALUES('restore:provider_state','held')`)
+				if err := mutate(); err != nil {
+					return reviewprovider.ActionsLiveness{}, err
 				}
 				return diagnosticFacts(repo, id, 1), nil
 			}
 			cancel, done := refreshStart(t, f, reader)
 			got, err := f.e.ObserveActionsDiagnostic(t.Context(), scope, 24, 10)
+			refreshStop(t, cancel, done)
+			requireDiagnosticMutation(t, mutationResult)
 			if err == nil || !reflect.DeepEqual(got, ActionsDiagnostic{}) || reader.scans.Load() != 1 {
 				t.Fatal("stale scoped facts returned", got, err)
 			}
-			refreshStop(t, cancel, done)
 		})
 	}
 }
 func TestActionsDiagnosticProviderErrorRequiresCurrentBinding(t *testing.T) {
 	f, scope, reader := diagnosticSetup(t)
+	mutate, mutationResult := diagnosticBindingMutation(t, f, "configuration", "other-account")
 	reader.observe = func(context.Context, string, int64, time.Duration) (reviewprovider.ActionsLiveness, error) {
-		f.configure(t, attemptProject, "other-account", 1, true)
+		if err := mutate(); err != nil {
+			return reviewprovider.ActionsLiveness{}, err
+		}
 		return reviewprovider.ActionsLiveness{}, &reviewprovider.Error{Code: "provider_rate_limited"}
 	}
 	cancel, done := refreshStart(t, f, reader)
 	got, err := f.e.ObserveActionsDiagnostic(t.Context(), scope, 24, 10)
+	refreshStop(t, cancel, done)
+	requireDiagnosticMutation(t, mutationResult)
 	var stale, want *core.Error
 	if !errors.As(err, &stale) || !errors.As(actionsDiagnosticUnavailable(), &want) ||
 		stale.Code != want.Code || !reflect.DeepEqual(stale.Details, want.Details) || !reflect.DeepEqual(got, ActionsDiagnostic{}) {
 		t.Fatalf("stale diagnostic result: %+v, %v", got, err)
 	}
-	refreshStop(t, cancel, done)
 }
 
 func TestActionsDiagnosticPreservesOnlySafeProviderLimitReasons(t *testing.T) {

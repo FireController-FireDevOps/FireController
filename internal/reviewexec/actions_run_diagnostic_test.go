@@ -138,24 +138,17 @@ func TestActionsRunDiagnosticCurrentBindingRecheck(t *testing.T) {
 	for _, kind := range []string{"repository", "configuration", "read_removed", "revoked", "restore_hold"} {
 		t.Run(kind, func(t *testing.T) {
 			f, scope, r := runDiagnosticSetup(t)
+			mutate, mutationResult := diagnosticBindingMutation(t, f, kind, "test-capability")
 			r.readRun = func(_ context.Context, repo string, id, runID, attempt int64) (reviewprovider.ActionsRunObservation, error) {
-				switch kind {
-				case "repository":
-					admissionSQL(t, f, `UPDATE projects SET github_repository_id=999 WHERE id=?`, attemptProject)
-				case "configuration":
-					f.configure(t, attemptProject, "test-capability", 1, true)
-				case "read_removed":
-					admissionSQL(t, f, `UPDATE grants SET can_read=0 WHERE credential_id='exec-reader-cred'`)
-				case "revoked":
-					admissionSQL(t, f, `UPDATE credentials SET revoked=1 WHERE id='exec-reader-cred'`)
-				case "restore_hold":
-					admissionSQL(t, f, `INSERT INTO metadata(key,value) VALUES('restore:provider_state','held')`)
+				if err := mutate(); err != nil {
+					return reviewprovider.ActionsRunObservation{}, err
 				}
 				return diagnosticRunFacts(repo, id, runID, attempt), nil
 			}
 			stop, done := refreshStart(t, f, r)
 			got, err := f.e.ObserveActionsRunDiagnostic(t.Context(), scope, 50, 2, 10)
 			refreshStop(t, stop, done)
+			requireDiagnosticMutation(t, mutationResult)
 			if err == nil || !reflect.DeepEqual(got, ActionsRunDiagnostic{}) || r.runCalls.Load() != 1 {
 				t.Fatal("stale authority returned facts", got, err)
 			}
