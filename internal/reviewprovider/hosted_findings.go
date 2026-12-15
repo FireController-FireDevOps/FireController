@@ -46,6 +46,8 @@ var findingRange = regexp.MustCompile("^`([0-9]+)-([0-9]+)`: (.+)$")
 var findingTitle = regexp.MustCompile("^\\*\\*((?:[^*`\\r\\n]|`[^`\\r\\n]+`)+)\\*\\*$")
 var findingHTML = regexp.MustCompile(`</?(?:details|blockquote)>`)
 var findingPre = regexp.MustCompile(`(?i)</?pre(?:[ \t/>]|$)`)
+var findingTextareaOpen = regexp.MustCompile(`(?i)^<textarea(?:[ \t][^<>]*)?>`)
+var findingTextareaClose = regexp.MustCompile(`(?i)</textarea[ \t]*>`)
 var findingQuotedHTML = regexp.MustCompile(`(?i)</?blockquote(?:[ \t][^<>]*)?>`)
 var findingConfirmation = regexp.MustCompile(`^✅ Confirmed as addressed by @[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?$`)
 
@@ -58,10 +60,14 @@ type findingLine struct {
 // findingLines interprets quoting without changing source byte offsets. Hidden
 // examples never supply markers, titles, severity or HTML structural boundaries.
 func findingLines(body string) ([]findingLine, bool) {
+	return scanFindingLines(body, false)
+}
+
+func scanFindingLines(body string, architectureSummary bool) ([]findingLine, bool) {
 	var lines []findingLine
 	var fence byte
 	fenceLength, fenceQuote, pre := 0, 0, 0
-	comment := false
+	comment, textarea := false, false
 	for offset := 0; offset < len(body); {
 		end := strings.IndexByte(body[offset:], '\n')
 		next := len(body)
@@ -84,7 +90,10 @@ func findingLines(body string) ([]findingLine, bool) {
 		l := findingLine{start: offset, end: end, next: next, quote: quote, text: strings.TrimSpace(text)}
 		trimmed := strings.TrimLeft(text, " ")
 		indent := len(text) - len(trimmed)
-		if quote > 1 {
+		if textarea {
+			l.hidden = true
+			textarea = !findingTextareaClose.MatchString(trimmed)
+		} else if quote > 1 {
 			l.hidden = true
 		} else if fence != 0 {
 			l.hidden = true
@@ -108,12 +117,15 @@ func findingLines(body string) ([]findingLine, bool) {
 					pre++
 				}
 			}
+		} else if !comment && findingTextareaOpen.MatchString(trimmed) {
+			l.hidden = true
+			textarea = !findingTextareaClose.MatchString(trimmed)
 		} else if comment {
 			l.hidden = true
 			if strings.Contains(trimmed, "-->") {
 				comment = false
 			}
-		} else if strings.Contains(trimmed, "<!--") && !strings.HasPrefix(trimmed, "<!-- cr-comment") && !publicationMarker.MatchString(trimmed) && trimmed != architectureStart && trimmed != architectureEnd {
+		} else if strings.Contains(trimmed, "<!--") && !strings.HasPrefix(trimmed, "<!-- cr-comment") && !publicationMarker.MatchString(trimmed) && !(architectureSummary && (trimmed == architectureStart || trimmed == architectureEnd)) {
 			l.hidden = true
 			comment = !strings.Contains(trimmed[strings.Index(trimmed, "<!--")+4:], "-->")
 		} else if len(trimmed) >= 3 && (trimmed[0] == '`' || trimmed[0] == '~') {
@@ -129,7 +141,7 @@ func findingLines(body string) ([]findingLine, bool) {
 		lines = append(lines, l)
 		offset = next
 	}
-	return lines, fence == 0 && pre == 0 && !comment
+	return lines, fence == 0 && pre == 0 && !comment && !textarea
 }
 
 type findingDecoder struct {
@@ -864,7 +876,7 @@ func (d *findingDecoder) summary(review HostedReview, selected bool) {
 	if !selected && !hasArchitecture && !strings.Contains(review.Body, "cr-comment") && !strings.Contains(review.Body, "Outside diff range comments") && !strings.Contains(review.Body, "Duplicate comments") && !strings.Contains(review.Body, "Additional comments") {
 		return
 	}
-	lines, sound := findingLines(review.Body)
+	lines, sound := scanFindingLines(review.Body, true)
 	if !sound {
 		d.fail("summary_format_unsupported")
 	}
