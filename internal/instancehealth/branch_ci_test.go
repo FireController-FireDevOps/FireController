@@ -773,6 +773,11 @@ func TestWatchedBranchKeepsVerdictFromSupersededCapabilityOutOfStorage(t *testin
 	p.head, p.red, p.workflowConclusion = strings.Repeat("b", 40), true, "failure"
 	p.selected = "capability-a"
 	check("resolved")
+	for _, issue := range issues(t, f.store) {
+		if issue.Kind == "branch_ci_failed" && issue.State == "open" {
+			t.Fatalf("stale binding opened a branch issue for %q", issue.Subject)
+		}
+	}
 	assertNotices(wantNotices)
 	p.selected = "capability-b"
 	check("open")
@@ -910,6 +915,60 @@ func TestWatchedBranchRechecksStatusAfterFinalActionsRead(t *testing.T) {
 			p.status = "success"
 			check("resolved")
 
+		})
+	}
+}
+
+type headMovesDuringConfirmationFixture struct {
+	branchFixture
+	actionsReads int
+	moveOnRead   int
+}
+
+func (f *headMovesDuringConfirmationFixture) ActionsRunsForHead(ctx context.Context, repo string, id int64, head string) (reviewprovider.ActionsHeadInventory, error) {
+	f.actionsReads++
+	if f.actionsReads == f.moveOnRead {
+		f.head = strings.Repeat("b", 40)
+	}
+	return f.branchFixture.ActionsRunsForHead(ctx, repo, id, head)
+}
+
+func TestWatchedBranchKeepsIssueWhenHeadMovesDuringFinalProviderConfirmation(t *testing.T) {
+	for _, clearing := range []bool{false, true} {
+		name := "opening"
+		if clearing {
+			name = "clearing"
+		}
+		t.Run(name, func(t *testing.T) {
+			f := setup(t)
+			if _, err := f.store.DB().Exec(`INSERT INTO project_watched_branches VALUES(?, '["develop"]',1,'test','2026-01-01T00:00:00Z')`, f.home); err != nil {
+				t.Fatal(err)
+			}
+			p := &headMovesDuringConfirmationFixture{branchFixture: branchFixture{head: strings.Repeat("a", 40), red: true}}
+			m := instancehealth.New(f.store, instancehealth.Config{BranchCI: func(context.Context, string) instancehealth.BranchCIReader { return p }})
+			checkOpen := func(want int) {
+				t.Helper()
+				if err := m.Check(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+				var got int
+				if err := f.store.DB().QueryRow(`SELECT count(*) FROM instance_health_issues WHERE kind='branch_ci_failed' AND state='open'`).Scan(&got); err != nil || got != want {
+					t.Fatalf("open branch issues=%d, want %d: %v", got, want, err)
+				}
+			}
+			if clearing {
+				checkOpen(1)
+				p.red = false
+				p.workflowConclusion = "success"
+				p.moveOnRead = p.actionsReads + 3
+				checkOpen(1)
+			} else {
+				p.moveOnRead = 2
+				checkOpen(0)
+			}
+			if p.head != strings.Repeat("b", 40) {
+				t.Fatal("fixture did not move the branch during confirmation")
+			}
 		})
 	}
 }

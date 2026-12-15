@@ -287,7 +287,7 @@ func qualifyBranchRerunsWithWitnesses(ctx context.Context, reader BranchCIReader
 		checks := make([]reviewprovider.CICheckRun, 0, len(a.Jobs))
 		for _, job := range a.Jobs {
 			checks = append(checks, reviewprovider.CICheckRun{
-				ID: job.CheckRunID, SuiteID: run.CheckSuiteID, Name: job.Name, HeadSHA: job.HeadSHA,
+				ID: job.CheckRunID, SuiteID: run.CheckSuiteID, Name: job.Name, IdentityName: job.IdentityName, HeadSHA: job.HeadSHA,
 				Status: job.Status, Conclusion: job.Conclusion, StartedAt: job.StartedAt, CompletedAt: job.CompletedAt,
 			})
 		}
@@ -351,6 +351,7 @@ func branchFailure(conclusion string) bool {
 func verdictOf(inv reviewprovider.CIResultInventory, workflows map[int64]reviewprovider.ActionsHeadRun) branchVerdict {
 	type run struct {
 		at       time.Time
+		label    string
 		workflow reviewprovider.ActionsHeadRun
 		id       int64
 		fail     bool
@@ -405,14 +406,22 @@ func verdictOf(inv reviewprovider.CIResultInventory, workflows map[int64]reviewp
 			continue
 		}
 		observedSuites[c.SuiteID] = true
-		key := identity{name: c.Name, workflow: workflow.WorkflowID, checkID: c.ID}
+		name := c.IdentityName
+		if name == "" {
+			name = c.Name
+		}
+		label, ok := reviewprovider.NormalizeActionsDiagnosticJobLabel(c.Name)
+		if !ok {
+			label = c.Name
+		}
+		key := identity{name: name, workflow: workflow.WorkflowID, checkID: c.ID}
 		if key.workflow <= 0 {
 			key.suite = c.SuiteID
 		}
 		fail := branchFailure(c.Conclusion)
 		done := c.Status == "completed" && c.Conclusion != "stale"
 		failedSuites[c.SuiteID] = failedSuites[c.SuiteID] || (done && fail)
-		keep(key, run{workflow: workflow, id: c.ID, fail: fail, passed: c.Conclusion == "success" && workflow.Conclusion != "neutral" && workflow.Conclusion != "skipped", done: done})
+		keep(key, run{workflow: workflow, label: label, id: c.ID, fail: fail, passed: c.Conclusion == "success" && workflow.Conclusion != "neutral" && workflow.Conclusion != "skipped", done: done})
 	}
 	for _, workflow := range latestWorkflow {
 		if workflow.Status == "completed" && branchFailure(workflow.Conclusion) && !failedSuites[workflow.CheckSuiteID] {
@@ -431,6 +440,9 @@ func verdictOf(inv reviewprovider.CIResultInventory, workflows map[int64]reviewp
 	displayName := func(key identity) string {
 		if key.status {
 			return statuses[key.name].Context
+		}
+		if label := newest[key].label; label != "" {
+			return label
 		}
 		return key.name
 	}
@@ -760,7 +772,15 @@ func (m *Monitor) branchCI(ctx context.Context) (finding, error) {
 			continue
 		}
 		if len(v.failed) > 0 {
-			confirmed, statusesChanged := confirmRedBranchStatuses(ctx, reader, w.Repository, head, inv)
+			confirmed := inv
+			var statusesChanged bool
+			if len(observedWorkflows) > 0 {
+				confirmed, statusesChanged = confirmRedBranchStatuses(ctx, reader, w.Repository, head, confirmed)
+			}
+			if ctx.Err() != nil {
+				f.keep[branchHealthSubject(subject)] = true
+				continue
+			}
 			if latest, err := reader.BranchHead(ctx, w.Repository, branch); err != nil || latest != head {
 				f.keep[branchHealthSubject(subject)] = true
 				continue
@@ -769,11 +789,16 @@ func (m *Monitor) branchCI(ctx context.Context) (finding, error) {
 			// Reconfirm only the already observed Actions evidence and retain
 			// independently confirmed external statuses.
 			confirmed, confirmedWorkflows, attemptsChanged := confirmRedBranchAttempts(ctx, reader, w.Repository, w.RepositoryID, head, branch, observedWorkflows, confirmed, workflows)
-			if !repositoryMatches() {
+			if ctx.Err() != nil || !repositoryMatches() {
 				f.keep[branchHealthSubject(subject)] = true
 				continue
 			}
-			if attemptsChanged || statusesChanged {
+			// A status-only verdict needs just this late confirmation. With
+			// Actions, confirm again because the external result could have
+			// changed while reading the exact attempts.
+			var finalStatusesChanged bool
+			confirmed, finalStatusesChanged = confirmRedBranchStatuses(ctx, reader, w.Repository, head, confirmed)
+			if attemptsChanged || statusesChanged || finalStatusesChanged {
 				v = verdictOf(confirmed, confirmedWorkflows)
 				v.pending = true
 			}
@@ -789,6 +814,18 @@ func (m *Monitor) branchCI(ctx context.Context) (finding, error) {
 				// New status contexts and even a repository replacement may be
 				// hidden by an unchanged Actions inventory (including an empty one).
 				v.pending = true
+			}
+		}
+		// Confirm the exact head after the last provider confirmation, before
+		// either applying a failure or clearing its existing issue.
+		if len(v.failed) > 0 || (!v.pending && v.passed) {
+			if ctx.Err() != nil {
+				f.keep[branchHealthSubject(subject)] = true
+				continue
+			}
+			if latest, err := reader.BranchHead(ctx, w.Repository, branch); err != nil || latest != head || !repositoryMatches() {
+				f.keep[branchHealthSubject(subject)] = true
+				continue
 			}
 		}
 		state := branchStateForRepository(states[subject], w.RepositoryID)
