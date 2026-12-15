@@ -87,7 +87,7 @@ function ProjectEditorial({ label }: { label: string }) {
   const options = useMemo(() => projectEditorialQueryOptions(session, key), [session, key]);
   // An inactive metadata event invalidates the cache but deliberately leaves
   // its pages in place. Do not let mounting replay all their old cursors.
-  const refreshOnReturn = useRef(client.getQueryState(options.queryKey)?.isInvalidated === true);
+  const refreshOnReturn = useRef(isEditorialChainInvalidated(client, options.queryKey));
   const query = useInfiniteQuery({ ...options, refetchOnMount: false });
   const restartCursor = query.data?.pages.at(-1)?.restartCursor;
   const restartRequired = restartCursor !== undefined;
@@ -110,7 +110,7 @@ function ProjectEditorial({ label }: { label: string }) {
     refreshOnReturn.current = false;
     // A continuation restart, or a concurrent event's verified read, already
     // owns this refresh. Keep the retained prefix on a temporary failure.
-    if (restartCursor === undefined && client.getQueryState(options.queryKey)?.isInvalidated) {
+    if (restartCursor === undefined && isEditorialChainInvalidated(client, options.queryKey)) {
       void refreshProjectEditorialFirstPage(client, options).catch(() => {});
     }
   }, [accessEnded, client, options, query.fetchStatus, restartCursor]);

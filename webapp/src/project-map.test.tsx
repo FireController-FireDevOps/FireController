@@ -114,8 +114,13 @@ it.each([false, true])('bounds an event refresh to page one (catalogue failed: %
   const catalogueKey = [...key, 'map', 'catalogue'];
   const catalogueFailure = new ApiError('connection_failed', 'Catalogue temporarily unavailable', 503);
   client.setQueryData(catalogueKey, 'Prior catalogue');
+  let finishCatalogue!: () => void;
+  const heldCatalogue = new Promise<void>(resolve => { finishCatalogue = resolve; });
+  let catalogueStarted = false;
   const stopCatalogue = new QueryObserver(client, {
     queryKey: catalogueKey, queryFn: async () => {
+      catalogueStarted = true;
+      await heldCatalogue;
       if (catalogueFails) throw catalogueFailure;
       return 'Current catalogue';
     }, staleTime: Infinity,
@@ -129,6 +134,10 @@ it.each([false, true])('bounds an event refresh to page one (catalogue failed: %
       event_cursor: 'event-cursor', has_more: false,
     }, controller.signal);
     const checked = catalogueFails ? expect(refresh).rejects.toBe(catalogueFailure) : expect(refresh).resolves.toBeUndefined();
+    await vi.waitFor(() => expect(catalogueStarted).toBe(true));
+    expect(render()).not.toContain('Load more Project content');
+    expect(projectMapEditorial).not.toHaveBeenCalled();
+    finishCatalogue();
     await vi.waitFor(() => expect(projectMapEditorial).toHaveBeenCalledTimes(1));
     expect(render()).toMatch(disabled);
     if (!catalogueFails) {
@@ -151,6 +160,7 @@ it.each([false, true])('bounds an event refresh to page one (catalogue failed: %
     expect(render()).toContain('Third section');
     expect(projectMapEditorial.mock.calls.map(([options]) => options.cursor)).toEqual([undefined, 'new-second', 'new-third']);
   } finally {
+    finishCatalogue();
     stopCatalogue();
     second(page('second', 'Fresh second', 'new-third'));
     stopPeer();

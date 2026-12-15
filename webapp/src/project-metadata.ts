@@ -62,14 +62,19 @@ export function isEditorialChainInvalidated(client: QueryClient, queryKey: Query
   return !!query && editorialInvalidations.get(query) === query.state.dataUpdateCount;
 }
 
-async function refreshEditorialFirstPage(client: QueryClient, queryKey: QueryKey, signal: AbortSignal): Promise<void> {
+async function invalidateEditorialChain(client: QueryClient, queryKey: QueryKey, signal: AbortSignal): Promise<void> {
   const exact = { queryKey, exact: true } as const;
+  const current = client.getQueryCache().find(exact);
+  if (current) editorialInvalidations.set(current, current.state.dataUpdateCount);
   await client.cancelQueries({ ...exact, type: 'active' });
   if (signal.aborted) return;
   const query = client.getQueryCache().find(exact);
   if (query) editorialInvalidations.set(query, query.state.dataUpdateCount);
   await client.invalidateQueries({ ...exact, refetchType: 'none' });
-  if (signal.aborted) return;
+}
+
+async function refreshEditorialFirstPage(client: QueryClient, queryKey: QueryKey, signal: AbortSignal): Promise<void> {
+  const query = client.getQueryCache().find({ queryKey, exact: true });
   if (!query?.isActive()) return;
   const abort = () => { void query.cancel({ revert: true }); };
   signal.addEventListener('abort', abort, { once: true });
@@ -200,6 +205,7 @@ export async function refreshProjectMetadata(client: QueryClient, key: QueryKey,
   const firstWorkerKey = workers && [...workerPrefix, workers.orderKey, ''];
   let refreshFirstWorkerPage = false;
   const editorial = selected.find(prefix => prefix[key.length] === 'map-editorial');
+  if (editorial && !interrupted()) await invalidateEditorialChain(client, editorial, viewLifetime);
   // A catalogue or sibling read must not prevent the independent editorial
   // refresh. Settle both, but keep terminal session and owner cancellation.
   let otherFailure: { error: unknown } | undefined;
