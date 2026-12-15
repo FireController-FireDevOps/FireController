@@ -143,12 +143,16 @@ describe('per-PR inline retained review history', () => {
     [true, 2, 'Fixes pending'],
     [false, 0, 'Needs adjudication'],
   ] as const)('places status before unchanged start age and duration (%s, %s)', (finalized, pending, status) => {
-    const value = { ...run('status-row'), finalized, current_accepted: 1, current_pending_fixes: pending };
+    const value = { ...run('status-row'), finalized, current_accepted: 1, current_pending_fixes: pending, files: 16 };
     const html = markup(<ReviewHistoryRow number={27} run={value} snapshot={snapshot} head="head" />);
     const age = html.slice(html.indexOf('class="review-history-age"'), html.indexOf('class="review-history-counts"'));
     expect(age).toContain(`>${status}</span> · <time`);
     expect(age).toContain('dateTime="2026-10-18T00:00:00Z"');
     expect(age).toContain('</time> <span class="review-history-duration">· 1m 0s');
+    expect(age).toContain('>· 16 files</span>');
+    expect(
+      markup(<ReviewHistoryRow number={27} run={{ ...value, files: undefined }} snapshot={snapshot} head="head" />),
+    ).not.toContain('review-history-files');
     expect(html).toContain('aria-describedby="review-history-findings-status-row-summary"');
     expect(html).toContain('<div class="review-history-flags"></div>');
   });

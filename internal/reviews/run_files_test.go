@@ -3,6 +3,8 @@ package reviews
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
+	"fmt"
 	"testing"
 )
 
@@ -55,6 +57,88 @@ func TestAttachRunFilesReadsCheckpointCount(t *testing.T) {
 		}
 		if got != want[i] {
 			t.Errorf("run %s files = %d, want %d", run.SourceRunID, got, want[i])
+		}
+	}
+}
+
+func TestAttachRunFilesUsesExactNativeCLIInventoryBeforeCheckpoint(t *testing.T) {
+	ctx := t.Context()
+	db, err := sql.Open("sqlite", ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	for _, statement := range []string{
+		`CREATE TABLE review_execution_evidence(id TEXT PRIMARY KEY, project_id TEXT, operation_id TEXT, attempt_id TEXT, body_json TEXT)`,
+		`CREATE TABLE review_operations(id TEXT PRIMARY KEY, project_id TEXT, pull_number INTEGER, head_sha TEXT, channel TEXT)`,
+		`CREATE TABLE review_execution_attempts(id TEXT PRIMARY KEY, project_id TEXT, operation_id TEXT)`,
+	} {
+		if _, err := tx.Exec(statement); err != nil {
+			t.Fatal(err)
+		}
+	}
+	files := make([]string, 16)
+	for i := range files {
+		files[i] = fmt.Sprintf("src/file-%02d.go", i)
+	}
+	pendingFix := int64(1)
+	runs := []RunSummary{
+		{Source: nativeSource, SourceRunID: "adjudicate", PullNumber: 197, Channel: "cli", HeadSHA: "exact", Outcome: "completed", Complete: true},
+		{Source: nativeSource, SourceRunID: "fixes", PullNumber: 197, Channel: "cli", HeadSHA: "exact", Outcome: "completed", Complete: true, Finalized: true, CurrentPendingFixes: &pendingFix},
+		{Source: nativeSource, SourceRunID: "finished", PullNumber: 197, Channel: "cli", HeadSHA: "exact", Outcome: "completed", Complete: true, Finalized: true},
+		{Source: nativeSource, SourceRunID: "partial", PullNumber: 197, Channel: "cli", HeadSHA: "exact", Outcome: "failed"},
+		{Source: nativeSource, SourceRunID: "empty", PullNumber: 197, Channel: "cli", HeadSHA: "exact", Outcome: "failed"},
+		{Source: nativeSource, SourceRunID: "older", PullNumber: 197, Channel: "cli", HeadSHA: "exact", Outcome: "completed", Complete: true},
+		{Source: nativeSource, SourceRunID: "hosted", PullNumber: 197, Channel: "hosted", HeadSHA: "exact", Outcome: "completed", Complete: true},
+	}
+	for _, run := range runs {
+		head, reviewed := run.HeadSHA, files
+		if run.SourceRunID == "older" {
+			head = "older-comparison"
+		}
+		if run.SourceRunID == "empty" {
+			reviewed = []string{}
+		}
+		if run.SourceRunID == "partial" {
+			reviewed = files[:2]
+		}
+		id, op, attempt := run.SourceRunID, "operation-"+run.SourceRunID, "attempt-"+run.SourceRunID
+		anchor := map[string]any{"head_sha": head, "pull_number": run.PullNumber}
+		capture := map[string]any{"expected_anchor": anchor, "review": map[string]any{"ReviewedFiles": reviewed}}
+		body, err := json.Marshal(map[string]any{
+			"id": id, "project_id": "p", "operation_id": op, "attempt_id": attempt, "anchor": anchor, "capture": capture,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, entry := range []struct {
+			q    string
+			args []any
+		}{
+			{`INSERT INTO review_execution_evidence VALUES(?,?,?,?,?)`, []any{id, "p", op, attempt, string(body)}},
+			{`INSERT INTO review_operations VALUES(?,?,?,?,?)`, []any{op, "p", run.PullNumber, head, run.Channel}},
+			{`INSERT INTO review_execution_attempts VALUES(?,?,?)`, []any{attempt, "p", op}},
+		} {
+			if _, err := tx.Exec(entry.q, entry.args...); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if err := attachRunFiles(ctx, tx, "p", runs); err != nil {
+		t.Fatal(err)
+	}
+	for i, want := range []int64{16, 16, 16, 2, -1, -1, -1} {
+		got := int64(-1)
+		if runs[i].Files != nil {
+			got = *runs[i].Files
+		}
+		if got != want {
+			t.Errorf("run %q files=%d, want %d", runs[i].SourceRunID, got, want)
 		}
 	}
 }

@@ -3042,7 +3042,7 @@ export function ReviewHistoryRow({
             {run.files !== undefined && (
               <>
                 {' '}
-                <span className="review-history-files" title="Files in this round, as its PR comment states">
+                <span className="review-history-files" title="File count retained for this exact review round">
                   · {run.files} {run.files === 1 ? 'file' : 'files'}
                 </span>
               </>
