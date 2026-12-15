@@ -128,17 +128,30 @@ func TestWatchedBranchGreenRechecksStatusesAfterEarlierHeadCheck(t *testing.T) {
 				lateStatus: reviewprovider.CICommitStatus{ID: 3, Context: "late check", State: lateState},
 			}
 			m := instancehealth.New(f.store, instancehealth.Config{BranchCI: func(context.Context, string) instancehealth.BranchCIReader { return p }})
+			var originalID string
 			check := func(want string) {
 				t.Helper()
 				if err := m.Check(t.Context()); err != nil {
 					t.Fatal(err)
 				}
+				found := false
 				for _, issue := range issues(t, f.store) {
-					if issue.Kind == "branch_ci_failed" && issue.State == want {
-						return
+					if issue.Kind != "branch_ci_failed" {
+						continue
+					}
+					if originalID == "" && issue.State == "open" {
+						originalID = issue.ID
+					}
+					if issue.State == "open" && (issue.ID != originalID || want != "open") {
+						t.Fatalf("unexpected open branch episode %s", issue.ID)
+					}
+					if issue.ID == originalID && issue.State == want {
+						found = true
 					}
 				}
-				t.Fatalf("branch warning not %s", want)
+				if !found {
+					t.Fatalf("original branch warning %s not %s", originalID, want)
+				}
 			}
 			check("open")
 			p.statuses = []reviewprovider.CICommitStatus{{ID: 2, Context: "build", State: "success"}}

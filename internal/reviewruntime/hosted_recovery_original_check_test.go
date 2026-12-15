@@ -104,6 +104,7 @@ func TestHostedOriginalCheckRevalidatesUnboundCommandWindow(t *testing.T) {
 	}{
 		{"valid original", []reviewprovider.IssueComment{accepted}, nil, nil, 10, 0},
 		{"late competing command", []reviewprovider.IssueComment{accepted, {ID: 13, CreatedAt: at.Add(time.Second), Body: "@coderabbitai review"}}, nil, nil, 0, 0},
+		{"late competing command beside comment", []reviewprovider.IssueComment{accepted, {ID: 13, CreatedAt: at.Add(time.Second), Body: "@coderabbitai review <!-- note -->"}}, nil, nil, 0, 0},
 		{"same start competing command", []reviewprovider.IssueComment{accepted, {ID: 14, CreatedAt: at.Add(2 * time.Second), Body: "@coderabbitai full review"}}, nil, nil, 0, 0},
 		{"command after start", []reviewprovider.IssueComment{accepted, {ID: 15, CreatedAt: at.Add(3 * time.Second), Body: "@coderabbitai full review"}}, nil, nil, 10, 0},
 		{"edited competitor now benign", []reviewprovider.IssueComment{accepted, {ID: 16, CreatedAt: at.Add(time.Second), UpdatedAt: at.Add(2 * time.Second), Body: "edited"}}, nil, nil, 0, 0},

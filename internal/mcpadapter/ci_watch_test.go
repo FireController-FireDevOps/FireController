@@ -14,7 +14,7 @@ func TestCIWatchMCPArgumentsAndQuietBudget(t *testing.T) {
 	for _, seconds := range []int{0, 300, 900} {
 		raw, _ := json.Marshal(map[string]any{"targets": []json.RawMessage{json.RawMessage(target)}, "wait_seconds": seconds})
 		args, err := parseArguments("wait_for_ci", raw)
-		if err != nil || args.reviewSourceWait != seconds || len(args.ciWatchTargets) != 1 || args.key != "" || toolCallBudget("wait_for_ci", args) != max(15*time.Second, time.Duration(seconds+15)*time.Second) {
+		if err != nil || args.reviewSourceWait != seconds || len(args.ciWatchTargets) != 1 || args.key != "" || toolCallBudget(args) != max(15*time.Second, time.Duration(seconds+15)*time.Second) {
 			t.Fatal("CI quiet read did not retain its preference", args, err)
 		}
 	}
