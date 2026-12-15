@@ -456,6 +456,45 @@ class StackRacePolicyTests(unittest.TestCase):
             "inputs": {"pull": "12", "head": sha("b"), "base": sha("e"), "merge": sha("f")},
         })
 
+    def test_dispatch_acceptance_with_base_move_refreshes_exact_predecessor_once(self):
+        repo = REPOSITORY["full_name"]
+        prior = pull(12, "stack/parent", "stack/upstream", head_sha=sha("b"))
+        prior = dict(prior, mergeable=True, merge_commit_sha=sha("d"))
+        fresh = dict(prior, base=dict(prior["base"], sha=sha("e")), merge_commit_sha=sha("f"))
+        moved_twice = dict(fresh, base=dict(fresh["base"], sha=sha("c")))
+        closed = dict(pull(13, "stack/upstream", "stack/tip", base_sha=sha("b")), state="closed")
+        event = dict(event_for(closed), action="closed")
+        for second_accepted in (fresh, moved_twice):
+            with self.subTest(second_accepted=second_accepted):
+                observations = iter([prior, fresh, fresh, second_accepted])
+
+                def read(_repo, endpoint):
+                    if endpoint == "pulls/12":
+                        return next(observations)
+                    if endpoint == "pulls/13":
+                        return closed
+                    if endpoint == f"git/commits/{sha('d')}":
+                        return {"parents": [{"sha": sha("a")}, {"sha": sha("b")}]}
+                    self.assertEqual(endpoint, f"git/commits/{sha('f')}")
+                    return {"parents": [{"sha": sha("e")}, {"sha": sha("b")}]}
+
+                with (patch.object(policy, "github_get", side_effect=read),
+                      patch.object(policy, "github_open_pulls", return_value=[fresh]) as inventory,
+                      patch.object(policy, "supports_dispatch", return_value=True),
+                      patch.object(policy.subprocess, "run") as run,
+                      contextlib.redirect_stdout(io.StringIO()) as output):
+                    if second_accepted is moved_twice:
+                        with self.assertRaisesRegex(policy.InvalidInput, "after dispatch acceptance"):
+                            policy.refresh_tip(repo, event, [prior])
+                    else:
+                        policy.refresh_tip(repo, event, [prior])
+                inventory.assert_called_once_with(repo)
+                self.assertEqual([json.loads(c.kwargs["input"])["inputs"] for c in run.call_args_list], [
+                    {"pull": "12", "head": sha("b"), "base": sha("a"), "merge": sha("d")},
+                    {"pull": "12", "head": sha("b"), "base": sha("e"), "merge": sha("f")},
+                ])
+                self.assertIn("qualification pending", output.getvalue())
+
     def test_base_revision_retry_refuses_a_replacement_pr_or_second_move(self):
         repo = REPOSITORY["full_name"]
         predecessor = pull(12, "stack/parent", "stack/upstream", head_sha=sha("b"))

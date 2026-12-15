@@ -585,7 +585,16 @@ def dispatch_full(repo, repo_id, target):
         ["gh", "api", "--method", "POST", f"repos/{repo}/actions/workflows/ci.yml/dispatches",
          "--input", "-"], input=json.dumps(payload), check=True, text=True, timeout=20,
     )
-    print(f"Requested full stack CI for PR #{target['number']} at {merge}.")
+    print(f"GitHub accepted full stack CI request for PR #{target['number']} at {merge}; qualification pending.")
+    # Dispatch acceptance is not admission. Detect a move while the request
+    # was in flight; the dispatched verifier still guards later movement.
+    accepted = github_get(repo, endpoint)
+    verify_stack_target(accepted, repo_id)
+    accepted_comparison = snapshot_event_tuple(accepted)
+    if accepted_comparison != expected:
+        if same_predecessor(expected, accepted_comparison):
+            raise BaseRevisionMoved("the predecessor's base revision moved after dispatch acceptance")
+        raise InvalidInput("the predecessor moved after dispatch acceptance")
 
 
 def verify_stack_target(pull, repo_id):

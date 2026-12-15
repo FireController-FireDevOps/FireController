@@ -22,6 +22,11 @@ VERIFIER_DEPENDENT_ADMISSION = (
     " && needs.stack-comparison.outputs.merge == inputs.merge)) }}"
 )
 
+DISPATCH_DOCS_ONLY = (
+    "      docs_only: ${{ github.event_name == 'workflow_dispatch' && 'false'"
+    " || steps.select.outputs.docs_only }}"
+)
+
 
 def structure(text):
     """Drop comments and block-scalar bodies (step scripts), leaving YAML keys.
@@ -92,6 +97,11 @@ def inventory(text):
         }.get(job)
         mandatory = block.split(f'      - name: {optional_step}\n', 1)[0] if optional_step else block
         if job == 'changes':
+            outputs = mandatory.split('    outputs:\n', 1)[1].split('    steps:', 1)[0]
+            assert key('docs_only', '      ').findall(outputs) == ['      docs_only:']
+            assert DISPATCH_DOCS_ONLY in outputs.splitlines(), 'dispatch must emit false without the select step'
+            select = mandatory.split('        id: select\n', 1)[1].split('      - name:', 1)[0]
+            assert "        if: github.event_name != 'workflow_dispatch'\n" in select
             optional_setup = mandatory.split('        id: race_go\n', 1)[1].split('      - name:', 1)[0]
             assert "if: steps.topology.outputs.policy == 'scoped' && steps.select.outputs.docs_only != 'true'" in optional_setup
             assert optional_setup.count('continue-on-error: true') == 1
@@ -104,6 +114,7 @@ def inventory(text):
             assert 'needs: [changes, static, linux, qualification, native-smoke]' in mandatory
             assert 'if: ${{ always() }}' in mandatory
             assert 'run: bash tools/ci/validate-ci.sh' in mandatory
+            assert '          DOCS_ONLY: ${{ needs.changes.outputs.docs_only }}\n' in mandatory
         if job == 'linux':
             timing = block.removeprefix(mandatory)
             assert re.findall(r'^      - name: (.+)$', timing, re.M) == ['Collate race timings', 'Upload race timings']
@@ -239,6 +250,18 @@ class SchedulingTests(unittest.TestCase):
                     self.assertIn("!cancelled() && needs.changes.result == 'success'", block)
         if 'publish' in jobs:
             self.assertIn("needs.validate.result == 'success'", jobs['publish'])
+
+    def test_dispatch_supplies_docs_only_when_ordinary_selector_is_skipped(self):
+        for replacement in (
+            "      docs_only: ${{ steps.select.outputs.docs_only }}",
+            "      docs_only: ${{ github.event_name == 'workflow_dispatch' && 'true' || steps.select.outputs.docs_only }}",
+            "      docs_only: 'false'",
+        ):
+            with self.subTest(replacement=replacement):
+                mutated = self.text.replace(DISPATCH_DOCS_ONLY, replacement, 1)
+                self.assertNotEqual(mutated, self.text)
+                with self.assertRaisesRegex(AssertionError, 'dispatch must emit false'):
+                    inventory(mutated)
 
     def test_real_inventory_includes_every_required_context(self):
         self.assertEqual(len(self.jobs), 18)
