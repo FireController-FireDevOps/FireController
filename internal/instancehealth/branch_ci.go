@@ -650,7 +650,11 @@ func verdictOf(inv reviewprovider.CIResultInventory, workflows map[int64]reviewp
 				id = fmt.Sprintf("ambiguous-check:%d:%s", key.checkID, id)
 			}
 			v.ids = append(v.ids, id)
-			v.facts = append(v.facts, branchFailureFact{ID: id, Label: name, CheckID: key.checkID})
+			fact := branchFailureFact{ID: id, Label: name, CheckID: key.checkID}
+			if key.checkID > 0 {
+				fact.RunID, fact.RunAttempt = r.workflow.ID, r.workflow.RunAttempt
+			}
+			v.facts = append(v.facts, fact)
 		}
 	}
 	disambiguateBranchContactLabels(v.facts)
@@ -738,9 +742,11 @@ type branchState struct {
 }
 
 type branchFailureFact struct {
-	ID      string `json:"id"`
-	Label   string `json:"label"`
-	CheckID int64  `json:"check_id,omitempty"`
+	ID         string `json:"id"`
+	Label      string `json:"label"`
+	CheckID    int64  `json:"check_id,omitempty"`
+	RunID      int64  `json:"run_id,omitempty"`
+	RunAttempt int64  `json:"run_attempt,omitempty"`
 }
 
 // Cap retained notice state across arbitrarily many partial observations.
@@ -763,9 +769,11 @@ func branchStateForRepository(state branchState, repositoryID int64) branchState
 // distinguishing different failing matrix jobs when their name is ambiguous.
 func preserveBranchCheckIDs(state branchState, v branchVerdict) branchVerdict {
 	known := make(map[int64]string)
+	byID := make(map[string]branchFailureFact)
 	for _, fact := range state.FailureFacts {
 		if fact.CheckID > 0 {
 			known[fact.CheckID] = fact.ID
+			byID[fact.ID] = fact
 		}
 	}
 	if len(known) == 0 {
@@ -775,12 +783,18 @@ func preserveBranchCheckIDs(state branchState, v branchVerdict) branchVerdict {
 	changed := false
 	for i, fact := range facts {
 		before := known[fact.CheckID]
-		if before == "" || before == fact.ID {
-			continue
-		}
 		prefix := fmt.Sprintf("ambiguous-check:%d:", fact.CheckID)
-		if strings.TrimPrefix(before, prefix) == strings.TrimPrefix(fact.ID, prefix) {
+		if before != "" && strings.TrimPrefix(before, prefix) == strings.TrimPrefix(fact.ID, prefix) {
+			if before == fact.ID {
+				continue
+			}
 			facts[i].ID = before
+			changed = true
+		} else if prior, ok := byID[fact.ID]; ok && fact.CheckID > 0 && fact.CheckID != prior.CheckID &&
+			fact.RunID > 0 && fact.RunAttempt > 0 && fact.RunID == prior.RunID && fact.RunAttempt == prior.RunAttempt {
+			// The same attempt produced two different check IDs with this
+			// logical name. Do not inherit the earlier check's notice.
+			facts[i].ID = prefix + fact.ID
 			changed = true
 		}
 	}
@@ -1050,7 +1064,13 @@ func (m *Monitor) branchCI(ctx context.Context) (finding, error) {
 			if lateChecks != nil {
 				confirmed, lateChecksChanged = discardSupersededRedChecks(confirmed, confirmedWorkflows, initiallyIndexed, lateChecks)
 			}
-			if attemptsChanged || finalAttemptsChanged || statusesChanged || finalStatusesChanged || lateStatusesChanged || checksChanged || lateChecksChanged {
+			// If the optional late inventory was read, its result can race
+			// another attempt movement. Reconfirm only surviving Actions proof.
+			var afterLateAttemptsChanged bool
+			if len(confirmedWorkflows) > 0 && (lateChecks != nil || lateStatusesChanged) {
+				confirmed, confirmedWorkflows, afterLateAttemptsChanged = confirmRedBranchAttempts(ctx, reader, w.Repository, w.RepositoryID, head, branch, observedWorkflows, confirmed, confirmedWorkflows)
+			}
+			if attemptsChanged || finalAttemptsChanged || afterLateAttemptsChanged || statusesChanged || finalStatusesChanged || lateStatusesChanged || checksChanged || lateChecksChanged {
 				v = verdictOf(confirmed, confirmedWorkflows)
 				v.pending = true
 			}
@@ -1064,6 +1084,7 @@ func (m *Monitor) branchCI(ctx context.Context) (finding, error) {
 				!confirmGreenBranchStatuses(ctx, reader, w.Repository, head, inv.Statuses, initiallyIndexed, inv.Checks, workflows) ||
 				!confirmGreenBranchAttempts(ctx, reader, w.Repository, w.RepositoryID, head, branch, workflows) ||
 				!confirmGreenBranchStatuses(ctx, reader, w.Repository, head, inv.Statuses, initiallyIndexed, inv.Checks, workflows) ||
+				!confirmGreenBranchAttempts(ctx, reader, w.Repository, w.RepositoryID, head, branch, workflows) ||
 				!repositoryMatches() {
 				// New status contexts and even a repository replacement may be
 				// hidden by an unchanged Actions inventory (including an empty one).

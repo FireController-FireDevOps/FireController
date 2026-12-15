@@ -326,3 +326,92 @@ func TestWatchedBranchRedConfirmationRetainsEarlierFailureWhenNewStatusIsPending
 	p.confirmationStatuses = nil
 	check(`["B"]`)
 }
+
+type finalInventoryRerunFixture struct {
+	branchFixture
+	reads           int
+	queueOnFinal    bool
+	includeExternal bool
+	dropExternal    bool
+}
+
+func (p *finalInventoryRerunFixture) CIResults(ctx context.Context, repo, head string) (reviewprovider.CIResultInventory, error) {
+	p.reads++
+	inv, err := p.branchFixture.CIResults(ctx, repo, head)
+	if p.includeExternal && (!p.dropExternal || p.reads < 4) {
+		inv.Statuses = []reviewprovider.CICommitStatus{{ID: 7, Context: "External", State: "failure"}}
+	}
+	if p.queueOnFinal && p.reads == 4 {
+		p.pending = true
+	}
+	return inv, err
+}
+
+func TestWatchedBranchFinalStatusInventoryCannotApplySupersededActions(t *testing.T) {
+	for _, mode := range []string{"preserve-warning", "only-independent-status", "both-recovered"} {
+		t.Run(mode, func(t *testing.T) {
+			f := setup(t)
+			if _, err := f.store.DB().Exec(`INSERT INTO project_watched_branches VALUES(?, '["develop"]',1,'test','2026-01-01T00:00:00Z')`, f.home); err != nil {
+				t.Fatal(err)
+			}
+			p := &finalInventoryRerunFixture{branchFixture: branchFixture{head: strings.Repeat("a", 40), red: true}}
+			m := instancehealth.New(f.store, instancehealth.Config{BranchCI: func(context.Context, string) instancehealth.BranchCIReader { return p }})
+			check := func() {
+				t.Helper()
+				if err := m.Check(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+			}
+			open := func() int {
+				t.Helper()
+				count := 0
+				for _, issue := range issues(t, f.store) {
+					if issue.Kind == "branch_ci_failed" && issue.State == "open" {
+						count++
+					}
+				}
+				return count
+			}
+			if mode == "preserve-warning" {
+				check()
+				if open() != 1 {
+					t.Fatal("first confirmed failure did not open a warning")
+				}
+				p.red = false
+			} else {
+				p.includeExternal = true
+				p.dropExternal = mode == "both-recovered"
+			}
+			p.reads, p.queueOnFinal = 0, true
+			check()
+			if !p.pending {
+				t.Fatal("final CI read did not queue the next attempt")
+			}
+			if mode == "only-independent-status" {
+				var raw string
+				if err := f.store.DB().QueryRow(`SELECT value FROM metadata WHERE key=?`, "instance_health:branch_ci:"+f.home+" develop").Scan(&raw); err != nil {
+					t.Fatal(err)
+				}
+				var state struct {
+					Failed []string `json:"failed"`
+				}
+				if err := json.Unmarshal([]byte(raw), &state); err != nil || !slices.Equal(state.Failed, []string{"External"}) {
+					t.Fatalf("expected only independently confirmed external status: %q %v", raw, err)
+				}
+			} else if mode == "both-recovered" {
+				if open() != 0 {
+					t.Fatal("an obsolete Actions result opened a warning")
+				}
+			} else {
+				if open() != 1 {
+					t.Fatal("a queued attempt cleared the existing warning")
+				}
+				p.reads, p.pending, p.queueOnFinal = 0, false, false
+				check()
+				if open() != 0 {
+					t.Fatal("unchanged green did not clear the existing warning")
+				}
+			}
+		})
+	}
+}
