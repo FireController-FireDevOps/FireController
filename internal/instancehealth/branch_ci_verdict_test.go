@@ -390,3 +390,25 @@ func TestLongDuplicateCheckNamesKeepWorkflowInContactLabel(t *testing.T) {
 		t.Fatalf("contact labels or stable failure IDs changed incorrectly: %+v", v)
 	}
 }
+
+func TestDiscardSupersededRedChecksNeverRestoresAnOlderSuite(t *testing.T) {
+	for _, status := range []string{"queued", "completed"} {
+		t.Run(status, func(t *testing.T) {
+			initial := []reviewprovider.CICheckRun{
+				{ID: 1, SuiteID: 10, Status: "completed", Conclusion: "failure"},
+				{ID: 2, SuiteID: 20, Status: "completed", Conclusion: "failure"},
+				{ID: 3, SuiteID: 30, Status: "completed", Conclusion: "failure"},
+			}
+			replacement := reviewprovider.CICheckRun{ID: 4, SuiteID: 20, Status: status}
+			if status == "completed" {
+				replacement.Conclusion = "success"
+			}
+			runs := map[int64]reviewprovider.ActionsHeadRun{10: {WorkflowID: 1, RunNumber: 1}, 20: {WorkflowID: 1, RunNumber: 2}, 30: {WorkflowID: 2}}
+			inv := reviewprovider.CIResultInventory{Checks: slices.Clone(initial)}
+			got, changed := discardSupersededRedChecks(inv, runs, initial, append(slices.Clone(initial), replacement))
+			if !changed || len(got.Checks) != 1 || got.Checks[0].ID != 3 || len(runs) != 1 {
+				t.Fatalf("replacement should remove all superseded workflow evidence: %+v %+v", runs, got.Checks)
+			}
+		})
+	}
+}

@@ -82,6 +82,7 @@ type Monitor struct {
 
 	branchReconcileMu   sync.Mutex
 	branchRecoveryAfter string
+	pushMu              sync.Mutex
 
 	// Keep independent committed cursors for the scheduled notice filters.
 	inboxOnce  sync.Once
@@ -753,6 +754,14 @@ func (m *Monitor) push(ctx context.Context, now time.Time) error {
 type branchOpeningWatchReadError struct{ error }
 
 func (m *Monitor) pushFor(ctx context.Context, now time.Time, filter healthDelivery, clearOnly bool) error {
+	// Keep selection, send, fallback, and recording in one local gate.
+	// pushForExcept can recurse for fallback without reacquiring it.
+	if !m.pushMu.TryLock() {
+		// The in-flight pass owns delivery. The next poll can retry
+		// anything it could not commit.
+		return nil
+	}
+	defer m.pushMu.Unlock()
 	return m.pushForExcept(ctx, now, filter, clearOnly, nil)
 }
 
@@ -868,7 +877,7 @@ func (m *Monitor) pushForExcept(ctx context.Context, now time.Time, filter healt
 	if err != nil {
 		var watchErr branchOpeningWatchReadError
 		if !clearOnly && errors.As(err, &watchErr) && ctx.Err() == nil {
-			return errors.Join(err, m.pushFor(ctx, now, filter, true))
+			return errors.Join(err, m.pushForExcept(ctx, now, filter, true, nil))
 		}
 		return err
 	}

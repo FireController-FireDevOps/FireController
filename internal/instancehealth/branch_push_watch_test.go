@@ -354,3 +354,66 @@ func TestNormalBranchPushRotatesOpeningsAndClearances(t *testing.T) {
 		})
 	}
 }
+
+func TestConcurrentBranchPushDoesNotSendAnInFlightClearanceTwice(t *testing.T) {
+	ctx := t.Context()
+	store, err := core.Open(ctx, filepath.Join(t.TempDir(), "private"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	if err := EnsureSchema(ctx, store); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 12, 14, 10, 0, 0, 0, time.UTC)
+	if err := store.BackgroundWrite(ctx, func(ctx context.Context, tx *sql.Tx) error {
+		if err := observe(ctx, tx, now, observation{kind: branchCIKind, subject: "project sample", severity: "critical", detail: "synthetic"}, nil); err != nil {
+			return err
+		}
+		_, err := tx.ExecContext(ctx, `UPDATE instance_health_issues SET state='resolved',resolved_at=?,last_push_at=? WHERE subject='project sample'`, stamp(now), stamp(now.Add(-time.Minute)))
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	started := make(chan struct{}, 1)
+	release := make(chan struct{})
+	pusher := NewPusher("https://unused.invalid/synthetic", &http.Client{Transport: syntheticHealthPushTransport(func(r *http.Request) (*http.Response, error) {
+		select {
+		case started <- struct{}{}:
+			select {
+			case <-release:
+			case <-r.Context().Done():
+				return nil, r.Context().Err()
+			}
+		default:
+			return nil, errors.New("duplicate in-flight send")
+		}
+		return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody}, nil
+	})})
+	m := New(store, Config{Pusher: pusher})
+	done := make(chan error, 1)
+	go func() { done <- m.pushFor(ctx, now, branchDelivery, true) }()
+	defer close(release)
+	// Reinsert the signal after synchronization to identify any second send.
+	select {
+	case <-started:
+		started <- struct{}{}
+	case err := <-done:
+		t.Fatalf("first pass ended before its send: %v", err)
+	}
+	if err := m.pushFor(ctx, now, branchDelivery, true); err != nil {
+		t.Fatalf("overlapping pass did not yield to the active clearance: %v", err)
+	}
+	// Unblock the transport and let the first pass persist its receipt.
+	select {
+	case release <- struct{}{}:
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if err := m.pushFor(ctx, now, branchDelivery, true); err != nil {
+		t.Fatalf("committed clearance was attempted again: %v", err)
+	}
+}
