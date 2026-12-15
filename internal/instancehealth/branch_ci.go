@@ -466,6 +466,24 @@ func verdictOf(inv reviewprovider.CIResultInventory, workflows map[int64]reviewp
 		names[displayName(key)]++
 		identities[stableID(key)]++
 	}
+	decoratedLabel := func(key identity) string {
+		name := displayName(key)
+		if names[name] == 1 {
+			return name
+		}
+		switch {
+		case key.status:
+			return name + " (commit status)"
+		case key.workflow > 0:
+			return fmt.Sprintf("%s (workflow %d)", name, key.workflow)
+		default:
+			return fmt.Sprintf("%s (check suite %d)", name, key.suite)
+		}
+	}
+	rendered := map[string]int{}
+	for key := range newest {
+		rendered[decoratedLabel(key)]++
+	}
 	v := branchVerdict{pending: pending}
 	for key, r := range newest {
 		v.checks++
@@ -475,21 +493,13 @@ func verdictOf(inv reviewprovider.CIResultInventory, workflows map[int64]reviewp
 		}
 		v.passed = v.passed || r.passed
 		if r.fail {
-			name := displayName(key)
-			// Keep the familiar short label unless two identities share it.
-			if names[name] > 1 {
-				switch {
-				case key.status:
-					name += " (commit status)"
-				case key.workflow > 0:
-					name = fmt.Sprintf("%s (workflow %d)", name, key.workflow)
-				default:
-					name = fmt.Sprintf("%s (check suite %d)", name, key.suite)
-				}
-			}
+			name := decoratedLabel(key)
 			id := stableID(key)
-			if !key.status && identities[id] > 1 {
+			if !key.status && !key.aggregate && (rendered[name] > 1 || identities[id] > 1) {
+				// Labels may collide even when raw identities are distinct.
 				name = fmt.Sprintf("%s [check %d]", name, key.checkID)
+			}
+			if !key.status && identities[id] > 1 {
 				// GitHub exposes check run IDs but no stable logical matrix
 				// cell for this ambiguous name. A different observed failing
 				// check is a new failure rather than an identical notice.
@@ -1217,9 +1227,17 @@ func branchDetail(w core.ProjectBranchWatch, branch, head, green string, failed 
 		checks = short(checks, max(0, budget-len(prefix)))
 		return prefix + " " + checks + " failed." + comparison + advice
 	}
-	detail := prefix + " " + checks + " failed."
 	if green == "" {
-		detail += " FireController has not seen this branch green yet, so it cannot name the commit range of the break."
+		const explanation = " FireController has not seen this branch green yet, so it cannot name the commit range of the break."
+		const failedSuffix = " failed."
+		suffix := failedSuffix + explanation + advice
+		budget := 400 - len(suffix) - 1 // Includes the separating space after the prefix.
+		location := fmt.Sprintf(" is red at %s:", head[:12])
+		if len(prefix)+len(checks) > budget {
+			prefix = short(fmt.Sprintf("%s branch %s", w.ProjectName, branch), (budget-len(location))/2) + location
+		}
+		checks = short(checks, budget-len(prefix))
+		return prefix + " " + checks + suffix
 	}
-	return detail + advice
+	return prefix + " " + checks + " failed." + advice
 }

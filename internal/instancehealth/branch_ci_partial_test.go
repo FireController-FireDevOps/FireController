@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/benhook1013/FireController/internal/core"
 	"github.com/benhook1013/FireController/internal/reviewprovider"
@@ -112,6 +113,15 @@ func TestWatchedBranchDetailKeepsCompleteCompareURL(t *testing.T) {
 	if !strings.Contains(detail, "Last green bbbbbbbbbbbb") ||
 		!strings.Contains(detail, "https://github.com/example/home/compare/bbbbbbbbbbbb...aaaaaaaaaaaa .") {
 		t.Fatal("stored detail dropped the comparison", detail)
+	}
+}
+
+func TestWatchedBranchDetailKeepsMissingBaselineExplanation(t *testing.T) {
+	watch := core.ProjectBranchWatch{Repository: "example/home", ProjectName: strings.Repeat("今", 30)}
+	detail := branchDetail(watch, strings.Repeat("え", 60), strings.Repeat("a", 40), "", []string{strings.Repeat("水", 73)})
+	if len(detail) > 400 || !utf8.ValidString(detail) ||
+		!strings.Contains(detail, "has not seen this branch green yet, so it cannot name the commit range of the break.") {
+		t.Fatalf("bounded detail lost its explanation: bytes=%d detail=%q", len(detail), detail)
 	}
 }
 
