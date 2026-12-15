@@ -792,7 +792,7 @@ func readJobLogExcerptFromWithLimit(ctx context.Context, location *url.URL, from
 		// Storage may ignore Range after reporting an interrupted prefix.
 		// Retry within the same absolute stream budget, including discarded
 		// bytes and the byte reserved to detect an incomplete capped line.
-		if from > scanLimit || from == scanLimit && unframed {
+		if from > scanLimit || from == scanLimit && (unframed || total > scanLimit) {
 			return ActionsJobLog{}, providerError("provider_response_too_large", "A log resume offset exceeded the bounded unranged excerpt read.", response.StatusCode, 0, false)
 		}
 		body = io.LimitReader(body, scanLimit+1)
