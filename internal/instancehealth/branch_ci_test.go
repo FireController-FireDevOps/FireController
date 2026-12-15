@@ -470,10 +470,10 @@ type movingGreenAttemptFixture struct {
 func (f *movingGreenAttemptFixture) ActionsRunsForHead(ctx context.Context, repo string, id int64, head string) (reviewprovider.ActionsHeadInventory, error) {
 	inv, err := f.branchFixture.ActionsRunsForHead(ctx, repo, id, head)
 	f.inventoryReads++
+	run := &inv.Runs[0]
+	run.ID, run.Repository, run.RepositoryID, run.HeadSHA = 10, repo, id, head
 	if f.moveOnRead > 0 && f.inventoryReads >= f.moveOnRead {
-		run := &inv.Runs[0]
-		run.ID, run.RunAttempt = 10, 2
-		run.Repository, run.RepositoryID, run.HeadSHA = repo, id, head
+		run.RunAttempt = 2
 		if !f.rerunCompleted {
 			run.Status, run.Conclusion = "queued", ""
 		}
@@ -542,6 +542,42 @@ func (f *unattributedPushBranchFixture) ActionsRunsForHead(ctx context.Context, 
 	inv.Runs[2].WorkflowID = 300
 	inv.Runs[2].Status, inv.Runs[2].Conclusion = "completed", "failure"
 	return inv, err
+}
+
+func TestWatchedBranchWarningWaitsForConfirmationOfSameAttempt(t *testing.T) {
+	f := setup(t)
+	if _, err := f.store.DB().Exec(`INSERT INTO project_watched_branches VALUES(?, '["develop"]',1,'test','2026-01-01T00:00:00Z')`, f.home); err != nil {
+		t.Fatal(err)
+	}
+	p := &movingGreenAttemptFixture{
+		branchFixture: branchFixture{head: strings.Repeat("a", 40), red: true},
+		moveOnRead:    4, rerunCompleted: true,
+	}
+	m := instancehealth.New(f.store, instancehealth.Config{
+		BranchCI: func(context.Context, string) instancehealth.BranchCIReader { return p },
+	})
+	check := func(want string) {
+		t.Helper()
+		if err := m.Check(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		for _, issue := range issues(t, f.store) {
+			if issue.Kind == "branch_ci_failed" && issue.Subject == f.home+" develop" && issue.State == want {
+				return
+			}
+		}
+		t.Fatalf("no branch warning in state %s", want)
+	}
+	check("open")
+	p.red, p.workflowConclusion = false, "success"
+	check("open") // Same run ID and completed status, but confirmation moved to attempt 2.
+	if p.inventoryReads != 4 || p.rerunJobReads != 0 {
+		t.Fatalf("unexpected reads during confirmation: inventories=%d exact=%d", p.inventoryReads, p.rerunJobReads)
+	}
+	check("resolved") // Both confirmation inventories now agree with the exact attempt.
+	if p.rerunJobReads != 1 {
+		t.Fatalf("stable completed attempt was not read exactly once: %d", p.rerunJobReads)
+	}
 }
 
 func TestWatchedBranchWarningWaitsForPushAttribution(t *testing.T) {

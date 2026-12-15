@@ -1243,7 +1243,12 @@ func persistBranchSubject(ctx context.Context, tx *sql.Tx, subject string, upser
 	if err != nil {
 		return branchContactError{err}
 	}
-	if id != "" && transition != "" {
+	if id == "" {
+		// The inbox did not confirm an active recipient or a delivery.
+		// Roll back the branch transition and cursor so it can retry.
+		return branchContactError{errors.New("branch contact publication did not confirm delivery")}
+	}
+	if transition != "" {
 		identity := transition
 		if failureSet != "" {
 			identity = "set:" + failureSet
@@ -1253,7 +1258,7 @@ func persistBranchSubject(ctx context.Context, tx *sql.Tx, subject string, upser
 			return branchContactError{err}
 		}
 	}
-	if id != "" && issue.NotifiedAt == "" {
+	if issue.NotifiedAt == "" {
 		openings[health] = branchOpening{project, worker}
 	}
 	return nil
