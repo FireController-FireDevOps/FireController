@@ -71,12 +71,10 @@ func (g *GitHub) actionsHeadRuns(ctx context.Context, path, repository string, r
 			return nil, err
 		}
 		budget.items += len(envelope.Runs)
-		if envelope.Runs == nil || len(envelope.Runs) > githubPageSize || budget.items > githubMaxItems || envelope.Total < 0 || envelope.Total > githubMaxItems || total >= 0 && total != envelope.Total {
+		if envelope.Runs == nil || len(envelope.Runs) > githubPageSize || budget.items > githubMaxItems || envelope.Total < 0 || envelope.Total > githubMaxItems {
 			return nil, invalidResponse(false, http.StatusOK)
 		}
-		if envelope.Total >= 1000 {
-			return nil, ciInventoryIncomplete()
-		}
+		countChanged := total >= 0 && total != envelope.Total
 		total = envelope.Total
 		for _, raw := range envelope.Runs {
 			number := [2]int64{raw.WorkflowID, raw.RunNumber}
@@ -96,7 +94,13 @@ func (g *GitHub) actionsHeadRuns(ctx context.Context, path, repository string, r
 			rows = append(rows, ActionsHeadRun{ID: raw.ID, CheckSuiteID: raw.CheckSuiteID, WorkflowID: raw.WorkflowID, RunNumber: raw.RunNumber, RunAttempt: raw.RunAttempt, RepositoryID: raw.Repository.ID, Repository: raw.Repository.FullName, HeadSHA: raw.HeadSHA, HeadBranch: branch, Event: raw.Event, Status: raw.Status, Conclusion: conclusion, CreatedAt: created, UpdatedAt: updated})
 		}
 		next, more, err := nextPageWithQuery(headers.Values("Link"), g.baseURL, path, page, fixed)
-		if err != nil || more && (next != page+1 || len(envelope.Runs) == 0 || int64(len(rows)) >= total) {
+		if err != nil || more && (next != page+1 || len(envelope.Runs) == 0) {
+			return nil, invalidResponse(false, http.StatusOK)
+		}
+		if countChanged || total >= 1000 {
+			return nil, ciInventoryIncomplete()
+		}
+		if more && int64(len(rows)) >= total {
 			return nil, invalidResponse(false, http.StatusOK)
 		}
 		if !more {
