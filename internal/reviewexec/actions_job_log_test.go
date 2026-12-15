@@ -28,8 +28,7 @@ func TestProjectActionsJobLogTrimsEarliestExcerptsToTheAnswerBound(t *testing.T)
 		t.Fatal(len(raw), out.OmittedText, out.MoreFailures, err)
 	}
 	wantOffsets := slices.Clone(facts.ExcerptFailureOffsets[:out.OmittedText])
-	gotOffsets := slices.Clone(out.MoreFailures)
-	slices.Sort(gotOffsets)
+	gotOffsets := out.MoreFailures
 	if !slices.Equal(gotOffsets, wantOffsets) {
 		t.Fatalf("omitted offsets = %v, want %v", gotOffsets, wantOffsets)
 	}

@@ -495,3 +495,23 @@ func TestHostedPublicationOrdinaryCommandsRemainVisibleAfterMarkdownExamples(t *
 		}
 	}
 }
+
+func TestHostedPublicationOrdinaryFormattingPreservesVisibleCommands(t *testing.T) {
+	for _, example := range []struct {
+		name, body string
+		visible    bool
+	}{
+		{"before ordinary multiline note", "@coderabbitai review <!-- maintainer note\nabout the review -->", true},
+		{"before unfinished note", "@coderabbitai review <!-- maintainer note\nnot yet completed", false},
+		{"literal comment punctuation in code", "Documentation: `the HTML comment opens with <!--\n@coderabbitai review\nend of example`", false},
+		{"ordinary command after code", "Documentation: `the HTML comment opens with <!--\nend of example`\n@coderabbitai review", true},
+		{"heading separates examples", "Use the literal ` character here\n# Run the review\n@coderabbitai review\nAnother mention of `", true},
+		{"list item separates examples", "- Use the literal ` character here\n- Run the review: @coderabbitai review\n- Another mention of `", true},
+	} {
+		t.Run(example.name, func(t *testing.T) {
+			if got := HasVisibleHostedReviewCommand(example.body); got != example.visible {
+				t.Fatalf("visible command = %v, want %v", got, example.visible)
+			}
+		})
+	}
+}
