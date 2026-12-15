@@ -11,6 +11,7 @@ var hostedComparisonLine = regexp.MustCompile("^Reviewing files that changed fro
 var hostedComparisonTokens = regexp.MustCompile(`<!--|-->|<[^>]*>`)
 var hostedComparisonTag = regexp.MustCompile(`(?i)^</?([a-z][a-z0-9-]*)(?:[ \t/>]|$)`)
 var hostedComparisonDecoration = regexp.MustCompile(`<[^>]+>`)
+var hostedComparisonPrefix = regexp.MustCompile(`(?i)\breviewing[ \t]+files[ \t]+(?:that[ \t]+changed[ \t]+)?from\b`)
 
 func hostedComparisonLabel(summary string) string {
 	label := html.UnescapeString(hostedComparisonDecoration.ReplaceAllString(summary, ""))
@@ -50,7 +51,7 @@ func (s *hostedComparisonScanner) text(text, line string) bool {
 		s.label.WriteString(text)
 		return true
 	}
-	if s.visibilityOnly || s.blocked != 0 || !strings.Contains(strings.ToLower(text), "reviewing files") {
+	if s.visibilityOnly || s.blocked != 0 || !hostedComparisonPrefix.MatchString(strings.TrimSpace(text)) {
 		return true
 	}
 	declaration := hostedComparisonLine.FindStringSubmatch(line)
