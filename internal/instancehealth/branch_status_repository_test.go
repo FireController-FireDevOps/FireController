@@ -47,14 +47,14 @@ func TestWatchedBranchStatusContextAndFinalRepositoryBinding(t *testing.T) {
 	other := reviewprovider.CICommitStatus{ID: 3, Context: "OtherCi", State: "failure"}
 	p := &statusRepositoryFixture{branchFixture: branchFixture{head: strings.Repeat("a", 40), statusOnly: true}, statuses: []reviewprovider.CICommitStatus{old}}
 	m := instancehealth.New(f.store, instancehealth.Config{BranchCI: func(context.Context, string) instancehealth.BranchCIReader { return p }})
-	check := func(want, detail string) {
+	check := func(want, detail string) string {
 		t.Helper()
 		p.statusReads = 0
 		if err := m.Check(t.Context()); err != nil {
 			t.Fatal(err)
 		}
 		for _, issue := range issues(t, f.store) {
-			if issue.Kind == "branch_ci_failed" && issue.State == want {
+			if issue.Kind == "branch_ci_failed" && issue.Subject == f.home+" develop" && issue.State == want {
 				if detail != "" {
 					var state string
 					err := f.store.DB().QueryRow(`SELECT value FROM metadata WHERE key=?`, "instance_health:branch_ci:"+f.home+" develop").Scan(&state)
@@ -71,25 +71,32 @@ func TestWatchedBranchStatusContextAndFinalRepositoryBinding(t *testing.T) {
 						t.Fatalf("retained failures=%v, want only %q", retained.Failed, detail)
 					}
 				}
-				return
+				return issue.ID
 			}
 		}
 		t.Fatalf("no branch warning in state %s", want)
+		return ""
 	}
-	check("open", "Build")
+	original := check("open", "Build")
 	p.statuses = []reviewprovider.CICommitStatus{good, old, other}
-	check("open", "OtherCi")
+	if id := check("open", "OtherCi"); id != original {
+		t.Fatalf("second status replaced the warning: got %q want %q", id, original)
+	}
 	p.statuses = []reviewprovider.CICommitStatus{good, old}
 	// The confirmation's same latest record uses provider spelling, but
 	// neither that spelling nor the older Build failure is a second context.
 	p.confirmationStatuses = []reviewprovider.CICommitStatus{{ID: 2, Context: "BUILD", State: "success"}}
 	p.replaceOnActionsRead = p.actionsReads + 3
-	check("open", "")
+	if id := check("open", ""); id != original {
+		t.Fatalf("repository replacement changed the open warning: got %q want %q", id, original)
+	}
 	if p.repositoryID != 999 {
 		t.Fatal("fixture failed to move same-SHA repository during confirmation")
 	}
 	p.repositoryID = 0
-	check("resolved", "")
+	if id := check("resolved", ""); id != original {
+		t.Fatalf("final green resolved a different warning: got %q want %q", id, original)
+	}
 }
 
 type lateBranchStatusFixture struct {

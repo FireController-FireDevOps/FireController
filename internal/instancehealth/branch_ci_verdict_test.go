@@ -2,7 +2,9 @@ package instancehealth
 
 import (
 	"context"
+	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -75,13 +77,52 @@ func TestWatchedBranchVerdictPrefersCurrentRunAndUntimedCheck(t *testing.T) {
 	}
 }
 
+type cancellingBranchIterationReader struct {
+	BranchCIReader
+	cancel context.CancelFunc
+	heads  []string
+}
+
+func (*cancellingBranchIterationReader) BranchRepository(_ context.Context, repository string) (reviewprovider.Repository, error) {
+	ids := map[string]int64{"owner/first": 1, "owner/second": 2}
+	return reviewprovider.Repository{ID: ids[repository], FullName: repository}, nil
+}
+
+func (r *cancellingBranchIterationReader) BranchHead(_ context.Context, repository, branch string) (string, error) {
+	r.heads = append(r.heads, repository+":"+branch)
+	r.cancel()
+	return strings.Repeat("a", 40), nil
+}
+
+func (*cancellingBranchIterationReader) CIResults(ctx context.Context, _, _ string) (reviewprovider.CIResultInventory, error) {
+	return reviewprovider.CIResultInventory{}, ctx.Err()
+}
+
 func TestWatchedBranchReadOrderDoesNotStarveTail(t *testing.T) {
-	m := &Monitor{}
-	watches := []core.ProjectBranchWatch{{ProjectID: "first", Branches: []string{"main", "develop"}}, {ProjectID: "second", Branches: []string{"trunk"}}}
-	for _, want := range []string{"main", "develop", "trunk", "main"} {
-		got := m.branchWatchOrder(watches)
-		if len(got) != 3 || got[0].branch != want {
-			t.Fatalf("next first read = %+v, want %q", got, want)
+	store, err := core.Open(t.Context(), filepath.Join(t.TempDir(), "private"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	exec := func(query string, args ...any) {
+		t.Helper()
+		if _, err := store.DB().ExecContext(t.Context(), query, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exec(`INSERT INTO projects VALUES('first','First',1,'owner/first'),('second','Second',2,'owner/second')`)
+	exec(`INSERT INTO project_watched_branches VALUES
+		('first','["main","develop"]',1,'synthetic','2026-12-14T10:00:00Z'),
+		('second','["trunk"]',1,'synthetic','2026-12-14T10:00:00Z')`)
+	reader := &cancellingBranchIterationReader{}
+	m := New(store, Config{BranchCI: func(context.Context, string) BranchCIReader { return reader }})
+	for _, want := range []string{"owner/first:main", "owner/first:develop", "owner/second:trunk", "owner/first:main"} {
+		ctx, cancel := context.WithCancel(t.Context())
+		reader.cancel, reader.heads = cancel, nil
+		_, err := m.branchCI(ctx)
+		cancel()
+		if err != nil || !slices.Equal(reader.heads, []string{want}) {
+			t.Fatalf("head reads=%v, want exactly %q, err=%v", reader.heads, want, err)
 		}
 	}
 }
