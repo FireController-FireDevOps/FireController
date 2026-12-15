@@ -223,7 +223,11 @@ func TestFollowDoesNotReconnectTerminalDrainErrors(t *testing.T) {
 				t.Fatal("terminal error reached enqueue")
 				return nil
 			})
-			if !errors.Is(err, refused) || (stage == "callback") != (streams == 1) || len(state.Pending) != 1 {
+			wantStreams := 0
+			if stage == "callback" {
+				wantStreams = 1
+			}
+			if !errors.Is(err, refused) || streams != wantStreams || len(state.Pending) != 1 {
 				t.Fatalf("terminal claim not preserved: %+v streams=%d err=%v", state, streams, err)
 			}
 		})
