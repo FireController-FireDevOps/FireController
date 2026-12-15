@@ -667,6 +667,10 @@ func TestWatchedBranchNoticesOnlyExactHeadFailuresAndReportsOverflowOnce(t *test
 	p.passingCompanion = true
 	check()
 	assertNotices(1, "Branch develop is red at aaaaaaaaaaaa. Failed checks: old failure.")
+	var warningState string
+	if err := f.store.DB().QueryRowContext(t.Context(), `SELECT state FROM instance_health_issues WHERE kind='branch_ci_failed' AND subject=?`, f.home+" develop").Scan(&warningState); err != nil || warningState != "open" {
+		t.Fatalf("passing companion cleared same-head warning: state=%q err=%v", warningState, err)
+	}
 	p.passingCompanion = false
 	p.head, p.name, p.pendingStatus = strings.Repeat("b", 40), "current failure", true
 	check()

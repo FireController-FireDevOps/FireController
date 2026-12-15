@@ -154,19 +154,21 @@ func sameBranchStatus(a, b reviewprovider.CICommitStatus) bool {
 // Red may publish only failures that were observed and are still current.
 // Ignore newly discovered contexts until the next poll, and never discard
 // an independently confirmed Actions failure on a status-source error.
-func confirmRedBranchStatuses(ctx context.Context, reader BranchCIReader, repository, head string, inv reviewprovider.CIResultInventory) (reviewprovider.CIResultInventory, bool) {
+func confirmRedBranchStatuses(ctx context.Context, reader BranchCIReader, repository, head string, inv reviewprovider.CIResultInventory) (reviewprovider.CIResultInventory, bool, []reviewprovider.CICheckRun) {
 	used := latestBranchStatuses(inv.Statuses)
 	hasFailure := false
 	for _, status := range used {
 		hasFailure = hasFailure || failedBranchStatus(status)
 	}
 	if !hasFailure {
-		return inv, false
+		return inv, false, nil
 	}
 	current, err := reader.CIResults(ctx, repository, head)
 	var fresh map[string]reviewprovider.CICommitStatus
+	var checks []reviewprovider.CICheckRun
 	if err == nil && current.HeadSHA == head && strings.EqualFold(current.Repository, repository) {
 		fresh = latestBranchStatuses(current.Statuses)
+		checks = current.Checks
 	}
 	changed := false
 	for key, status := range fresh {
@@ -185,6 +187,34 @@ func confirmRedBranchStatuses(ctx context.Context, reader BranchCIReader, reposi
 			}
 		}
 		inv.Statuses = append(inv.Statuses, status)
+	}
+	return inv, changed, checks
+}
+
+// The final status read can also expose a new pending indexed check for
+// an otherwise confirmed Actions suite. It can invalidate old Actions
+// evidence but cannot establish a new workflow result.
+func discardSupersededRedChecks(inv reviewprovider.CIResultInventory, workflows map[int64]reviewprovider.ActionsHeadRun, initial, final []reviewprovider.CICheckRun) (reviewprovider.CIResultInventory, bool) {
+	type indexedCheck struct{ suite, id int64 }
+	seenPending := map[indexedCheck]bool{}
+	for _, check := range initial {
+		if check.Status != "completed" {
+			seenPending[indexedCheck{check.SuiteID, check.ID}] = true
+		}
+	}
+	changed := false
+	for _, check := range final {
+		if _, known := workflows[check.SuiteID]; known && check.Status != "completed" &&
+			!seenPending[indexedCheck{check.SuiteID, check.ID}] {
+			delete(workflows, check.SuiteID)
+			changed = true
+		}
+	}
+	if changed {
+		inv.Checks = slices.DeleteFunc(inv.Checks, func(check reviewprovider.CICheckRun) bool {
+			_, retained := workflows[check.SuiteID]
+			return !retained
+		})
 	}
 	return inv, changed
 }
@@ -777,6 +807,7 @@ func (m *Monitor) branchCI(ctx context.Context) (finding, error) {
 		// Qualify both red and green results using only this branch’s push runs.
 		runs, err := reader.ActionsRunsForHead(ctx, w.Repository, w.RepositoryID, head)
 		var workflows, observedWorkflows map[int64]reviewprovider.ActionsHeadRun
+		var initiallyIndexed []reviewprovider.CICheckRun
 		var v branchVerdict
 		if err != nil {
 			if ctx.Err() != nil {
@@ -810,6 +841,7 @@ func (m *Monitor) branchCI(ctx context.Context) (finding, error) {
 			}
 			attemptCtx, cancelAttempts := branchAttemptContext(ctx)
 			observedWorkflows = maps.Clone(workflows)
+			initiallyIndexed = slices.Clone(inv.Checks)
 			get, keep := m.branchAttemptWitnesses(reader, subject, w.Repository)
 			var complete bool
 			inv, complete = qualifyBranchRerunsWithWitnesses(attemptCtx, reader, inv, workflows, get, keep)
@@ -825,7 +857,7 @@ func (m *Monitor) branchCI(ctx context.Context) (finding, error) {
 			confirmed := inv
 			var statusesChanged bool
 			if len(observedWorkflows) > 0 {
-				confirmed, statusesChanged = confirmRedBranchStatuses(ctx, reader, w.Repository, head, confirmed)
+				confirmed, statusesChanged, _ = confirmRedBranchStatuses(ctx, reader, w.Repository, head, confirmed)
 			}
 			if ctx.Err() != nil {
 				f.keep[branchHealthSubject(subject)] = true
@@ -846,9 +878,9 @@ func (m *Monitor) branchCI(ctx context.Context) (finding, error) {
 			// A status-only verdict needs just this late confirmation. With
 			// Actions, confirm again because the external result could have
 			// changed while reading the exact attempts.
-			var finalStatusesChanged bool
-			confirmed, finalStatusesChanged = confirmRedBranchStatuses(ctx, reader, w.Repository, head, confirmed)
-			if attemptsChanged || statusesChanged || finalStatusesChanged {
+			confirmed, finalStatusesChanged, finalChecks := confirmRedBranchStatuses(ctx, reader, w.Repository, head, confirmed)
+			confirmed, checksChanged := discardSupersededRedChecks(confirmed, confirmedWorkflows, initiallyIndexed, finalChecks)
+			if attemptsChanged || statusesChanged || finalStatusesChanged || checksChanged {
 				v = verdictOf(confirmed, confirmedWorkflows)
 				v.pending = true
 			}
