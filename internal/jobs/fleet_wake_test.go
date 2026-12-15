@@ -182,3 +182,40 @@ func TestFleetWakeReportControllerMetadataAndQuietPolicy(t *testing.T) {
 		t.Fatal("controller notice absent", value)
 	}
 }
+
+func TestFleetWakeReportDistinguishesIdleAttentionFromAnUnacknowledgedInbox(t *testing.T) {
+	a, project, token, _, source, _, _ := primaryFixture(t)
+	if err := inbox.EnsureSchema(t.Context(), a.store); err != nil {
+		t.Fatal(err)
+	}
+	inbox.Register(a.mux, a.store)
+	idle := a.createWorker(project, "Waiting for stack parent")
+	manager := a.grant(project, "fleet-idle-manager", "manage")
+	base := "/api/v1/projects/" + project
+	progressOK(t, a.callWorker("POST", base+"/messages", token, source, "idle-retained-attention",
+		map[string]any{"recipient_worker_id": idle, "body": "Status: waiting for stack parent."}), 201)
+	read := func() client.FleetWakeReportItem {
+		t.Helper()
+		r := a.call("GET", base+"/wake/report?worker_id="+url.QueryEscape(idle), manager, "", nil)
+		progressOK(t, r, 200)
+		var report client.FleetWakeReport
+		decodeResponse(t, r, &report)
+		if len(report.Items) != 1 {
+			t.Fatalf("expected one retained attention observation: %+v", report)
+		}
+		return report.Items[0]
+	}
+	pending := read()
+	if !reflect.DeepEqual(pending.Flags, []string{"no_active_assigned_jobs_now"}) {
+		t.Fatalf("unacknowledged inbox work must not be marked empty: %+v", pending)
+	}
+	if _, err := a.store.DB().Exec("UPDATE inbox_recipient_state SET seen=1,acknowledged=1 WHERE project_id=? AND worker_id=? AND message_id=?",
+		project, idle, pending.SampleResourceID); err != nil {
+		t.Fatal(err)
+	}
+	empty := read()
+	if empty.Count != 1 || !reflect.DeepEqual(empty.Flags, []string{"no_active_assigned_jobs_now", "no_pending_inbox_receipts_now"}) ||
+		empty.AttemptedCount != nil || empty.DeliveredCount != nil || empty.NextFireAt != nil {
+		t.Fatalf("idle attention is not delivery evidence: %+v", empty)
+	}
+}

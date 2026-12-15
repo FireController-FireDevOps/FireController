@@ -92,6 +92,7 @@ func readFleetWakeReport(ctx context.Context, store *core.Store, scope core.Scop
 		"Attempt and delivery counts and exact next fire are unknown: helper state/logs and connector callbacks are not a durable delivery ledger.",
 		"At most 10000 newest project events and 10000 current wake locations are examined; worker filtering does not extend that suffix. Omitted counts only ranked rows within this scan.",
 		"History may have been pruned. Current destination, pause, retirement and job flags do not establish eligibility at the time of an event.",
+		"no_active_assigned_jobs_now means retained attention exists but no active job is currently assigned to that worker. The additional no_pending_inbox_receipts_now flag requires no retained unacknowledged inbox receipts. Neither establishes delivery, historical eligibility or work outside these sources.",
 		"Local helper configuration and hosted connector subscription configuration are not included; a missing location does not rule out hosted wakes.",
 	}}
 	err := store.Read(ctx, scope, func(ctx context.Context, tx *sql.Tx) error {
@@ -112,6 +113,8 @@ func readFleetWakeReport(ctx context.Context, store *core.Store, scope core.Scop
  SELECT e.event_type,e.resource_id,e.created_at,
  coalesce(e.recipient,''),coalesce(e.sender,''),
  coalesce(w.name,''),coalesce(l.kind,''),coalesce(l.host,''),coalesce(l.target,''),coalesce(p.paused,0),r.worker_id IS NOT NULL,
+ EXISTS(SELECT 1 FROM jobs active WHERE active.project_id=w.project_id AND active.worker_id=w.id AND active.status='active'),
+ EXISTS(SELECT 1 FROM inbox_messages pending WHERE pending.project_id=w.project_id AND pending.recipient_worker_id=w.id AND pending.outbox_state IN (1,2)),
  coalesce(j.status,''),coalesce(j.worker_id,''),
  coalesce(m.origin_kind,''),coalesce(a.kind,''),coalesce(a.operation_id,''),coalesce(a.evidence_id,''),coalesce(a.pull_number,0),coalesce(cf.kind,''),coalesce(cf.branch,''),coalesce(cf.pull_number,0),
  (e.event_type<>'message.sent' OR e.revision>1 OR NOT EXISTS(SELECT 1 FROM inbox_contact_notices c WHERE c.project_id=? AND c.message_id=e.resource_id AND (c.quiet=1 OR c.inactive=1)))
@@ -136,8 +139,8 @@ func readFleetWakeReport(ctx context.Context, store *core.Store, scope core.Scop
 			var jobStatus, jobWorker, noticeKind, operation, evidence string
 			var pull, contactPull int
 			var contactKind, branch string
-			var audible bool
-			if err := rows.Scan(&item.Cause, &item.SampleResourceID, &item.FirstAt, &item.WorkerID, &item.SourceWorkerID, &item.WorkerName, &item.Kind, &item.Host, &item.Target, &item.Paused, &item.Retired, &jobStatus, &jobWorker, &item.Source, &noticeKind, &operation, &evidence, &pull, &contactKind, &branch, &contactPull, &audible); err != nil {
+			var audible, activeAssigned, pendingInbox bool
+			if err := rows.Scan(&item.Cause, &item.SampleResourceID, &item.FirstAt, &item.WorkerID, &item.SourceWorkerID, &item.WorkerName, &item.Kind, &item.Host, &item.Target, &item.Paused, &item.Retired, &activeAssigned, &pendingInbox, &jobStatus, &jobWorker, &item.Source, &noticeKind, &operation, &evidence, &pull, &contactKind, &branch, &contactPull, &audible); err != nil {
 				rows.Close()
 				return err
 			}
@@ -155,6 +158,12 @@ func readFleetWakeReport(ctx context.Context, store *core.Store, scope core.Scop
 				continue
 			}
 			item.Flags = []string{}
+			if !activeAssigned {
+				item.Flags = append(item.Flags, "no_active_assigned_jobs_now")
+				if !pendingInbox {
+					item.Flags = append(item.Flags, "no_pending_inbox_receipts_now")
+				}
+			}
 			item.Configured = item.Kind != ""
 			if contactKind != "" {
 				noticeKind = contactKind
