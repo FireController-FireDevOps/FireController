@@ -155,7 +155,7 @@ func publicationScanLines(body string, commands bool) []string {
 					spans = append(spans, outside)
 				}
 				segment := strings.TrimLeft(outside, " ")
-				if strings.HasPrefix(segment, ">") || strings.HasPrefix(segment, "```") || strings.HasPrefix(segment, "~~~") || strings.Contains(outside, "`") || strings.Contains(outside, "-->") || strings.HasSuffix(outside, "\\") {
+				if strings.HasPrefix(segment, ">") || strings.HasPrefix(segment, "```") || strings.HasPrefix(segment, "~~~") || strings.Contains(outside, "-->") || strings.HasSuffix(outside, "\\") {
 					ambiguous = true
 				}
 			}
@@ -202,7 +202,7 @@ func publicationScanLines(body string, commands bool) []string {
 		if htmlBlock || sawComment {
 			continue
 		}
-		if len(trimmed) >= 3 && (trimmed[0] == '`' || trimmed[0] == '~') {
+		if !commands && len(trimmed) >= 3 && (trimmed[0] == '`' || trimmed[0] == '~') {
 			n := 0
 			for n < len(trimmed) && trimmed[n] == trimmed[0] {
 				n++
