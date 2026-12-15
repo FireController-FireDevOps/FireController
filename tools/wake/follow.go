@@ -200,20 +200,24 @@ func classifyWakeFollowRead(err error) error {
 // Retry only the exact durable write for work known not to have started.
 // Keep this synchronous even during shutdown: neither reconnect nor a new
 // enqueue can proceed while rollback durability is unresolved.
-func restoreUnstartedWake(path string, prior wakeState) error {
+func restoreUnstartedWake(path string, prior wakeState, write func(string, wakeState) error) error {
 	var err error
 	for attempt := range 3 {
 		if attempt > 0 {
 			time.Sleep(time.Duration(attempt) * 50 * time.Millisecond)
 		}
-		if err = writeState(path, prior); err == nil {
+		if err = write(path, prior); err == nil {
 			return nil
 		}
 	}
-	return fmt.Errorf("restore pending wake journal after unstarted queue: %w", err)
+	return fmt.Errorf("restore pending wake journal before confirmed enqueue: %w", err)
 }
 
 func drain(ctx context.Context, fc wakeService, host, path string, state *wakeState, queue func(context.Context, string) error) error {
+	return drainWithStateWriter(ctx, fc, host, path, state, queue, writeState)
+}
+
+func drainWithStateWriter(ctx context.Context, fc wakeService, host, path string, state *wakeState, queue func(context.Context, string) error, write func(string, wakeState) error) error {
 	for worker := range state.Pending {
 		for {
 			item, pending := state.Pending[worker]
@@ -258,7 +262,14 @@ func drain(ctx context.Context, fc wakeService, host, path string, state *wakeSt
 			// The Codex queue does not expose an idempotency receipt. Persist
 			// consumption before enqueue to avoid duplicate turns after a crash
 			// at the queue boundary. The original inbox/job is never acknowledged.
-			if errState := writeState(path, next); errState != nil {
+			if errState := write(path, next); errState != nil {
+				if errors.Is(errState, errWakeJournalCommitUncertain) {
+					// The rename may be visible, but queue has not been called.
+					// Restore the original pending work before releasing the lock.
+					if restoreErr := restoreUnstartedWake(path, prior, write); restoreErr != nil {
+						return errors.Join(errState, restoreErr)
+					}
+				}
 				return errState
 			}
 			*state = next
@@ -273,7 +284,7 @@ func drain(ctx context.Context, fc wakeService, host, path string, state *wakeSt
 			if errors.Is(err, errWakeQueueNotStarted) {
 				// Persist even after cancellation: this is the original item and
 				// cursor, not a retry of an unknown delivery.
-				if restoreErr := restoreUnstartedWake(path, prior); restoreErr != nil {
+				if restoreErr := restoreUnstartedWake(path, prior, write); restoreErr != nil {
 					return restoreErr // Hard stop: do not reconnect with an unresolved journal.
 				}
 				*state = prior
