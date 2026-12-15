@@ -173,3 +173,5 @@ func TestRestoreActivationFutureRunningBackupDoesNotBlockCoordination(t *testing
 		t.Fatal("disabled startup resumed predecessor backup", err)
 	}
 }
+
+// CI timing fixture for a daemon-only pull request.
