@@ -158,6 +158,7 @@ func connectorToolServer(stdioBinding profile.Binding, remote *remoteMCP, multiP
 			}
 			binding := stdioBinding
 			var connector *connectorRequest
+			var heldActionsSlot chan struct{}
 			if remote != nil {
 				connector, _ = ctx.Value(connectorRequestKey{}).(*connectorRequest)
 				if connector == nil {
@@ -188,6 +189,13 @@ func connectorToolServer(stdioBinding profile.Binding, remote *remoteMCP, multiP
 					return resultFailure(err), nil
 				}
 				binding.Context = connector.identity
+				// Register this first so it runs after the final authorization
+				// defer, even if client bootstrap fails after acquisition.
+				defer func() {
+					if heldActionsSlot != nil {
+						<-heldActionsSlot
+					}
+				}()
 				// The bearer and worker must still be authorized once a tool
 				// produces a response, including when the operation had to wait.
 				after := ctx
@@ -260,7 +268,11 @@ func connectorToolServer(stdioBinding profile.Binding, remote *remoteMCP, multiP
 				if slots := remote.waitPool(tool.name, timeout, args.waitMS > 0); slots != nil {
 					select {
 					case slots <- struct{}{}:
-						defer func() { <-slots }()
+						if actionsReadTool(tool.name) {
+							heldActionsSlot = slots
+						} else {
+							defer func() { <-slots }()
+						}
 					default:
 						return resultFailure(remoteWaitOverloaded(tool.name)), nil
 					}
