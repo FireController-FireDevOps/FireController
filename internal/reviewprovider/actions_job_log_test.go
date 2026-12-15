@@ -1280,3 +1280,17 @@ func TestReadActionsJobLogEmptyPartialProbeDoesNotProveFinalLine(t *testing.T) {
 		}
 	}
 }
+
+func TestReadActionsJobLogResumeAtFramedStreamCap(t *testing.T) {
+	const log = "one\ntwo\n"
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Length", strconv.Itoa(len(log)))
+		fmt.Fprint(w, log)
+	}))
+	defer server.Close()
+	at := int64(len(log))
+	out, err := readJobLogExcerptFromWithLimit(t.Context(), mustURL(t, server.URL), at, at)
+	if err != nil || out.TotalBytes != at || out.TotalLines != 0 || out.Truncated || out.ResumeOffset != -1 {
+		t.Fatalf("current framed log should be complete exactly at cap: %+v, err=%v", out, err)
+	}
+}

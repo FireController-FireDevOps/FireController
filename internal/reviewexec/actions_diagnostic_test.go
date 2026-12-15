@@ -129,6 +129,9 @@ func TestActionsDiagnosticOneSlotCancellationAndSourceProjectExclusion(t *testin
 		t.Fatal("restart replayed diagnostic", got, err, reader.scans.Load())
 	}
 	refreshStop(t, restart, restarted)
+	if got := reader.scans.Load(); got != 2 {
+		t.Fatalf("worker replayed a diagnostic before stopping: scans=%d, want 2", got)
+	}
 }
 
 func TestFinishActionsDiagnosticWakesSourceAfterReleasingProject(t *testing.T) {

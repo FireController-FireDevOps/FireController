@@ -31,10 +31,12 @@ func (r *jobLogTransportReader) ReadActionsJobLog(_ context.Context, repo string
 	if repoID != 801 || repo != "owner/repo" || job != 51 || scanFrom != -1 && scanFrom != 0 && scanFrom != 24 {
 		return reviewprovider.ActionsJobLog{}, context.Canceled
 	}
-	answer := reviewprovider.ActionsJobLog{JobID: job, TotalBytes: 48, NextOffset: -1, ResumeOffset: -1}
+	answer := reviewprovider.ActionsJobLog{JobID: job, TotalBytes: 36, NextOffset: -1, ResumeOffset: -1}
 	if offset >= 0 {
 		answer.Page = []reviewprovider.ActionsJobLogLine{{Offset: offset, Text: "ordinary output"}}
 		switch offset {
+		case 4:
+			answer.TotalBytes = 20
 		case 5:
 			answer.Page = nil
 			answer.Truncated = true
@@ -135,7 +137,7 @@ func TestActionsJobLogCLIMCPContinueOrdinaryPage(t *testing.T) {
 			t.Fatal("first page did not retain its continuation")
 		}
 		next := read(*first.NextOffset)
-		if next.Page == nil || next.Page.Offset != 24 || next.ScannedBytes != 12 || next.NextOffset != nil {
+		if next.Page == nil || next.Page.Offset != 24 || next.TotalBytes == nil || next.Page.Offset+next.ScannedBytes != *next.TotalBytes || next.NextOffset != nil {
 			t.Fatal("continued page did not start at the first omitted line")
 		}
 		raw, err := json.Marshal(next.Page)

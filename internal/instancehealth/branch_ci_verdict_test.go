@@ -403,7 +403,7 @@ func TestDiscardSupersededRedChecksNeverRestoresAnOlderSuite(t *testing.T) {
 			if status == "completed" {
 				replacement.Conclusion = "success"
 			}
-			runs := map[int64]reviewprovider.ActionsHeadRun{10: {WorkflowID: 1, RunNumber: 1}, 20: {WorkflowID: 1, RunNumber: 2}, 30: {WorkflowID: 2}}
+			runs := map[int64]reviewprovider.ActionsHeadRun{10: {CheckSuiteID: 10, WorkflowID: 1, RunNumber: 1}, 20: {CheckSuiteID: 20, WorkflowID: 1, RunNumber: 2}, 30: {CheckSuiteID: 30, WorkflowID: 2}}
 			inv := reviewprovider.CIResultInventory{Checks: slices.Clone(initial)}
 			got, changed := discardSupersededRedChecks(inv, runs, initial, append(slices.Clone(initial), replacement))
 			if !changed || len(got.Checks) != 1 || got.Checks[0].ID != 3 || len(runs) != 1 {
@@ -482,6 +482,35 @@ func TestGreenConfirmationNeedsCurrentPassButCanUseAnotherPassingCheck(t *testin
 		reader := lateStatusConfirmationFixture{inventory: reviewprovider.CIResultInventory{Repository: "owner/repo", HeadSHA: "head", Checks: checks}}
 		if got := confirmGreenBranchStatuses(t.Context(), reader, "owner/repo", "head", nil, initial, initial, runs); got != otherPass {
 			t.Fatalf("another current check passes=%t, confirmed=%t", otherPass, got)
+		}
+	}
+}
+
+func TestRedConfirmationKeepsExactRerunWhileIndexIsStable(t *testing.T) {
+	indexed := reviewprovider.CICheckRun{ID: 27, SuiteID: 10, Status: "in_progress"}
+	exact := reviewprovider.CICheckRun{ID: 27, SuiteID: 10, Status: "completed", Conclusion: "failure"}
+	runs := map[int64]reviewprovider.ActionsHeadRun{10: {CheckSuiteID: 10, WorkflowID: 5, RunAttempt: 2, Status: "completed"}}
+	inv := reviewprovider.CIResultInventory{Checks: []reviewprovider.CICheckRun{exact}}
+	got, changed := discardSupersededRedChecks(inv, runs, []reviewprovider.CICheckRun{indexed}, []reviewprovider.CICheckRun{indexed})
+	if changed || len(got.Checks) != 1 || got.Checks[0] != exact {
+		t.Fatal("unchanged stale index removed exact rerun result")
+	}
+}
+
+func TestGreenConfirmationChecksFreshResultForExactRerun(t *testing.T) {
+	indexed := reviewprovider.CICheckRun{ID: 27, SuiteID: 10, Status: "in_progress"}
+	exact := reviewprovider.CICheckRun{ID: 27, SuiteID: 10, Status: "completed", Conclusion: "success"}
+	stale := reviewprovider.CICheckRun{ID: 27, SuiteID: 10, Status: "completed", Conclusion: "stale"}
+	runs := map[int64]reviewprovider.ActionsHeadRun{10: {CheckSuiteID: 10, WorkflowID: 5, RunAttempt: 2, Status: "completed"}}
+	for _, candidate := range []struct {
+		result reviewprovider.CICheckRun
+		want   bool
+	}{{indexed, true}, {exact, true}, {stale, false}} {
+		reader := lateStatusConfirmationFixture{inventory: reviewprovider.CIResultInventory{
+			Repository: "owner/repo", HeadSHA: "head", Checks: []reviewprovider.CICheckRun{candidate.result},
+		}}
+		if got := confirmGreenBranchStatuses(t.Context(), reader, "owner/repo", "head", nil, []reviewprovider.CICheckRun{indexed}, []reviewprovider.CICheckRun{exact}, runs); got != candidate.want {
+			t.Fatalf("current same-job result %v: recovery=%t, want %t", candidate.result, got, candidate.want)
 		}
 	}
 }

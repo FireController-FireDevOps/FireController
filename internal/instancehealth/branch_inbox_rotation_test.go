@@ -55,14 +55,22 @@ func assertBranchInboxRotates(t *testing.T, samePageSibling bool) {
 	}
 	exec(`CREATE TRIGGER refuse_first_notice_page BEFORE INSERT ON inbox_messages WHEN NEW.body LIKE '%fixture-refuse%' BEGIN SELECT RAISE(ABORT,'fixture refusal'); END`)
 	sampledTick := false
+	pollTime := now.Add(time.Minute)
 	noticeTime := now.Add(2 * time.Minute)
+	pollStarted := false
 	monitor := instancehealth.New(f.store, instancehealth.Config{Now: func() time.Time {
 		if !sampledTick {
 			sampledTick = true
 			return now
 		}
+		if !pollStarted {
+			return pollTime
+		}
 		return noticeTime
-	}, BranchCI: func(context.Context, string) instancehealth.BranchCIReader { return nil }})
+	}, BranchCI: func(context.Context, string) instancehealth.BranchCIReader {
+		pollStarted = true
+		return nil
+	}})
 	assertNotice := func(marker string, want int) {
 		t.Helper()
 		var got int
