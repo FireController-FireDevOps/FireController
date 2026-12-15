@@ -33,13 +33,39 @@ type wakeApprovalRequest struct {
 	Target                  string `json:"target"`
 }
 
-// ValidateWakeApprovalLayout checks the exact stamped table definition for
-// inactive backup inspection. No predecessor claims are implicitly approved.
+// validateWakeApprovalIndexes permits the constraints in the exact table DDL
+// and ordinary non-unique lookup indexes on its columns. Standalone unique,
+// partial or expression indexes can add write-time requirements not in the DDL.
+func validateWakeApprovalIndexes(ctx context.Context, q interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}) error {
+	var incompatible bool
+	if err := q.QueryRowContext(ctx, `SELECT EXISTS(
+ SELECT 1 FROM pragma_index_list(?, 'main') AS idx
+ WHERE idx.origin NOT IN ('pk', 'u') AND (
+  idx.origin <> 'c' OR idx."unique" <> 0 OR idx.partial <> 0 OR EXISTS(
+   SELECT 1 FROM pragma_index_xinfo(idx.name, 'main') AS cols
+   WHERE cols.key = 1 AND (cols.cid < 0 OR COALESCE(cols.coll, '') COLLATE NOCASE NOT IN ('BINARY', 'NOCASE', 'RTRIM'))
+  )
+ ))`, wakeApprovalTable).Scan(&incompatible); err != nil {
+		return err
+	}
+	if incompatible {
+		return core.Fail("schema_invalid", "The wake approval table has an incompatible index.", 500)
+	}
+	return nil
+}
+
+// ValidateWakeApprovalLayout checks the stamped table and its write constraints
+// for inactive backup inspection. No predecessor claims are implicitly approved.
 func ValidateWakeApprovalLayout(ctx context.Context, q interface {
 	QueryRowContext(context.Context, string, ...any) *sql.Row
 }, required bool) error {
 	if required {
-		return core.ValidateSchemaObjects(ctx, q, WakeApprovalDomain, wakeApprovalObjects, matchJobsDDL)
+		if err := core.ValidateSchemaObjects(ctx, q, WakeApprovalDomain, wakeApprovalObjects, matchJobsDDL); err != nil {
+			return err
+		}
+		return validateWakeApprovalIndexes(ctx, q)
 	}
 	var count int
 	if err := q.QueryRowContext(ctx, `SELECT count(*) FROM sqlite_schema WHERE name=? COLLATE NOCASE`, wakeApprovalTable).Scan(&count); err != nil {
