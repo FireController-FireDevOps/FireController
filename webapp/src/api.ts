@@ -1089,7 +1089,7 @@ export class Api {
   }
   async hostedAttemptDiagnostic(number: number, attempt: string, head: string, signal?: AbortSignal): Promise<HostedAttemptDiagnostic> {
     if (!pullNumber(number) || !/^review_attempt_[a-f0-9]{32}$/u.test(attempt) || !head || !sha(head)) throw new ApiError('invalid_request', 'The Hosted attempt identity is invalid.');
-    const value = await this.finiteGet(this.projectRoute(`reviews/pulls/${number}/hosted-attempt/${attempt}`), signal);
+    const value = await this.finiteGet(this.projectRoute(`reviews/pulls/${number}/hosted-attempt/${attempt}`), signal, undefined, 4096, assessmentJSON);
     if (!record(value) || !keys(value, ['attempt_id','pull_number','head_sha','state'], ['check_state','check_observed_at']) || value.attempt_id !== attempt || value.pull_number !== number || value.head_sha !== head || typeof value.state !== 'string' || !['not_observed','check_observed','result_unavailable','abandoned_locally','closed_by_administrator'].includes(value.state) || (value.state === 'check_observed'
       ? !['active_when_observed','check_finished'].some(state => value.check_state === state) || !timestamp(value.check_observed_at)
       : value.check_state !== undefined || value.check_observed_at !== undefined)) throw new ApiError('invalid_response', 'The service returned invalid Hosted attempt diagnostics.');
