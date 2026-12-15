@@ -231,7 +231,8 @@ try {
   checkpoint='public-heading';await shared.getByRole('heading',{name:'Public editorial',exact:true}).waitFor();
   checkpoint='public-snapshot';const snapshot=await response.json();
   need(response.status()===200&&response.headers()['cache-control']==='no-store');
-  need(snapshot.revision===1&&JSON.stringify(snapshot.content.project_map)===JSON.stringify(manifest.project_map));
+  need(snapshot.revision===1);
+  expect(snapshot.content.project_map).toEqual(manifest.project_map);
   checkpoint='public-order';const publicEntries=shared.locator('#project-map .public-story');
   await expect(publicEntries).toHaveCount(2);
   need((await publicEntries.locator('h3').allTextContents()).join('|')==='Approved direction|Approved boundaries');

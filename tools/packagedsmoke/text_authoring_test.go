@@ -240,7 +240,7 @@ func TestPackagedTextAuthoringSmoke(t *testing.T) {
 	}
 	var updated client.ProjectMapEntry
 	decode(t, call("map", "read", created.ID), &updated)
-	if updated.Revision != 2 || updated.Description != entry.Description || updated.Where != entry.Where || updated.Next != "One new milestone" || !reflect.DeepEqual(updated.Phases, entry.Phases) || updated.Kind != entry.Kind {
+	if updated.Revision != 2 || updated.Title != entry.Title || updated.Description != entry.Description || updated.Where != entry.Where || updated.Next != "One new milestone" || !reflect.DeepEqual(updated.Phases, entry.Phases) || updated.Kind != entry.Kind {
 		t.Fatal("one-field edit did not preserve omitted source")
 	}
 	refuse("revision_conflict", "map", "update", created.ID, "--file", patch, "--expect-revision", "1", "--key", "authoring-stale")

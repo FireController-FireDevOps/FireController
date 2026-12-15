@@ -151,6 +151,15 @@ func TestPackagedEditorialBrowserSmoke(t *testing.T) {
 		}
 		t.Fatal("packaged editorial browser workload exceeded 45 seconds")
 	}
+	lines := bytes.Split(bytes.TrimSpace(output.bytes()), []byte("\n"))
+	// A clean exit and PASS occur after the driver closes Chromium. Disarm
+	// retired groups even if a separate stderr or counter assertion fails.
+	if err == nil && len(lines) == 2 && output.len() <= 64<<10 {
+		var result struct {
+			State string `json:"state"`
+		}
+		shutdownConfirmed = json.Unmarshal(lines[1], &result) == nil && result.State == "PASS"
+	}
 	if err != nil || stderr.len() != 0 || output.len() > 64<<10 {
 		for _, line := range bytes.Split(bytes.TrimSpace(output.bytes()), []byte("\n")) {
 			if phase, checkpoint, ok := editorialFailureLabel(line); ok {
@@ -159,7 +168,6 @@ func TestPackagedEditorialBrowserSmoke(t *testing.T) {
 		}
 		t.Fatalf("packaged editorial browser failed; raw output withheld to protect fixture credentials")
 	}
-	lines := bytes.Split(bytes.TrimSpace(output.bytes()), []byte("\n"))
 	if len(lines) != 2 {
 		t.Fatal("invalid editorial browser output record count")
 	}
@@ -167,9 +175,6 @@ func TestPackagedEditorialBrowserSmoke(t *testing.T) {
 	if !ok {
 		t.Fatal("invalid editorial browser result; raw output withheld")
 	}
-	// PASS follows successful Chromium shutdown in the driver; Wait also
-	// completed. Neither retired process group should be signaled now.
-	shutdownConfirmed = true
 	daemon.stop(t)
 	if external.Load() != 0 {
 		t.Fatal("editorial browser smoke attempted external HTTP")

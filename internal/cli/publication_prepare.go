@@ -2,12 +2,14 @@ package cli
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"io"
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 
 	"github.com/benhook1013/FireController/internal/client"
 )
@@ -42,14 +44,15 @@ func preparePublicationOutput(in *publicationInvocation) error {
 	if _, err := os.Lstat(in.output); !errors.Is(err, os.ErrNotExist) {
 		return publicationOutputFailure("prepared_file_exists")
 	}
-	parent, err := os.Stat(filepath.Dir(in.output))
+	parentPath, _ := filepath.Split(in.output)
+	parent, err := os.Stat(parentPath)
 	if err != nil || !parent.IsDir() {
 		return publicationOutputFailure("prepared_file_failed")
 	}
 	// Bound the complete model-facing receipt before credentials or requests.
-	receipt := publicationPreparedReceipt{in.changes.ExpectedRevision, string(make([]byte, 64)), in.output}
+	receipt := publicationPreparedReceipt{in.changes.ExpectedRevision, strings.Repeat("0", 64), in.output}
 	raw, err := json.Marshal(receipt)
-	if err != nil || len(raw) > 16<<10 {
+	if err != nil || len(raw)+1 > 16<<10 {
 		return publicationOutputFailure("prepared_receipt_too_large")
 	}
 	return nil
@@ -77,12 +80,30 @@ func savePreparedPublication(ctx context.Context, path string, data []byte) erro
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	f, err := createPrivatePublicationFile(filepath.Dir(path))
+	dirPath, basename := filepath.Split(path)
+	var f *os.File
+	var dir *os.Root
+	var stage string
+	var err error
+	if runtime.GOOS == "windows" {
+		f, err = createPrivatePublicationFile(dirPath)
+	} else {
+		dir, err = os.OpenRoot(dirPath)
+		if err == nil {
+			defer dir.Close()
+			stage = ".publication-prepare-" + rand.Text()
+			f, err = dir.OpenFile(stage, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+		}
+	}
 	if err != nil {
 		return publicationOutputFailure("prepared_file_failed")
 	}
 	defer f.Close()
-	defer os.Remove(f.Name())
+	if dir != nil {
+		defer dir.Remove(stage)
+	} else {
+		defer os.Remove(f.Name())
+	}
 	n, err := f.Write(data)
 	if err == nil && n != len(data) {
 		err = io.ErrShortWrite
@@ -97,7 +118,17 @@ func savePreparedPublication(ctx context.Context, path string, data []byte) erro
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if err := os.Link(f.Name(), path); err != nil {
+	if dir != nil {
+		parent, statErr := dir.Stat(".")
+		current, currentErr := os.Stat(dirPath)
+		if statErr != nil || currentErr != nil || !os.SameFile(parent, current) {
+			return publicationOutputFailure("prepared_file_failed")
+		}
+		err = dir.Link(stage, basename)
+	} else {
+		err = os.Link(f.Name(), path)
+	}
+	if err != nil {
 		if errors.Is(err, os.ErrExist) {
 			return publicationOutputFailure("prepared_file_exists")
 		}
@@ -105,14 +136,19 @@ func savePreparedPublication(ctx context.Context, path string, data []byte) erro
 	}
 	// A final file already exists on later durability failure. Preserve it so
 	// the operator can inspect/re-preview it rather than silently rebuilding.
-	if runtime.GOOS != "windows" {
-		dir, err := os.Open(filepath.Dir(path))
-		if err == nil {
-			err = dir.Sync()
-			_ = dir.Close()
+	if dir != nil {
+		parent, syncErr := dir.Open(".")
+		if syncErr == nil {
+			syncErr = parent.Sync()
+			_ = parent.Close()
 		}
-		if err != nil {
+		if syncErr != nil {
 			return &client.Error{Code: "prepared_file_uncertain", Message: "The prepared file exists but directory durability could not be confirmed.", Action: "Inspect the selected file and run publication preview with it; do not overwrite it. Publication was not changed."}
+		}
+		retained, retainedErr := dir.Stat(basename)
+		selected, selectedErr := os.Lstat(path)
+		if retainedErr != nil || selectedErr != nil || !os.SameFile(retained, selected) {
+			return &client.Error{Code: "prepared_file_uncertain", Message: "The prepared file was saved but its selected path could not be confirmed.", Action: "Inspect the original output directory before retrying. Publication was not changed."}
 		}
 	}
 	return nil
