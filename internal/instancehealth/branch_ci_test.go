@@ -527,7 +527,7 @@ func TestWatchedBranchConfirmsGreenAttemptEvenWithoutHeadMovement(t *testing.T) 
 	p.workflowConclusion = "success"
 	check(5, "open")                     // Attempt 2 queues on the same SHA during confirmation.
 	p.rerunCompleted, p.red = true, true // Indexed attempt 1 check is still stale.
-	check(9, "resolved")                 // Exact passing jobs and both inventories must agree.
+	check(10, "resolved")                // Exact passing jobs and final attempt inventories must agree.
 	if p.rerunJobReads != 1 {
 		t.Fatalf("exact completed rerun job reads=%d, want 1", p.rerunJobReads)
 	}
