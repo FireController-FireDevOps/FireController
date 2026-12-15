@@ -223,6 +223,28 @@ func TestActionsRunDiagnosticRefusesForgedFactsWithoutPartialRows(t *testing.T) 
 		})
 	}
 }
+func TestActionsRunDiagnosticKeepsFailedJobsAtBoundedCut(t *testing.T) {
+	facts := diagnosticRunFacts("owner/repo", 801, 50, 2)
+	facts.Run.Status, facts.Run.Conclusion = "completed", "failure"
+	facts.Jobs = []reviewprovider.ActionsJob{}
+	for _, row := range []struct {
+		id         int64
+		conclusion string
+	}{{50, "failure"}, {2, "neutral"}, {3, "skipped"}, {40, "timed_out"}, {1, "success"}, {4, "success"}} {
+		facts.Jobs = append(facts.Jobs, reviewprovider.ActionsJob{
+			ID: row.id, CheckRunID: row.id + 100, HeadSHA: facts.Run.HeadSHA,
+			Name: "matrix", Status: "completed", Conclusion: row.conclusion,
+			StartedAt: facts.ObservedAt.Add(-time.Minute), CompletedAt: facts.ObservedAt,
+		})
+	}
+	request := &actionsDiagnosticRequest{started: time.Now().Add(-time.Second), binding: actionsDiagnosticBinding{project: attemptProject, repository: "owner/repo", repositoryID: 801}, runID: 50, attempt: 2, limit: 2}
+	got, err := projectActionsRunDiagnostic(request, facts)
+	if err != nil || got.Run.RunAttempt != 2 || got.Completed != len(facts.Jobs) || got.Omitted != 4 || len(got.Jobs) != 2 ||
+		got.Jobs[0].ID != 40 || got.Jobs[0].CheckRunID != 140 || got.Jobs[1].ID != 50 || got.Jobs[1].CheckRunID != 150 {
+		t.Fatal(got, err)
+	}
+}
+
 func TestActionsRunDiagnosticByteBoundStableOrderAndCanonicalSkippedTimes(t *testing.T) {
 	facts := diagnosticRunFacts("owner/repo", 801, 50, 2)
 	request := &actionsDiagnosticRequest{started: time.Now().Add(-time.Second), binding: actionsDiagnosticBinding{project: attemptProject, repository: "owner/repo", repositoryID: 801}, runID: 50, attempt: 2, limit: 20}

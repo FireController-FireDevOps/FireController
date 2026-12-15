@@ -80,12 +80,17 @@ func actionsRunState(status, conclusion string) bool {
 	}
 	return false
 }
-func actionsRunPriority(status string) int {
+func actionsRunPriority(status, conclusion string) int {
 	if status == "in_progress" {
 		return 0
 	}
 	if status == "completed" {
-		return 2
+		switch conclusion {
+		case "success", "skipped", "neutral":
+			return 3
+		default:
+			return 2
+		}
 	}
 	return 1
 }
@@ -117,7 +122,7 @@ func projectActionsRunDiagnostic(request *actionsDiagnosticRequest, facts review
 		out.Jobs = append(out.Jobs, ActionsRunDiagnosticJob{job.ID, job.CheckRunID, label, job.Status, job.Conclusion, actionsRunTime(job.StartedAt), actionsRunTime(job.CompletedAt)})
 	}
 	sort.Slice(out.Jobs, func(i, j int) bool {
-		a, b := actionsRunPriority(out.Jobs[i].Status), actionsRunPriority(out.Jobs[j].Status)
+		a, b := actionsRunPriority(out.Jobs[i].Status, out.Jobs[i].Conclusion), actionsRunPriority(out.Jobs[j].Status, out.Jobs[j].Conclusion)
 		if a != b {
 			return a < b
 		}
