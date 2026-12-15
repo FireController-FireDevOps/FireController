@@ -178,6 +178,7 @@ func TestActionsDiagnosticPreservesOnlySafeProviderLimitReasons(t *testing.T) {
 	for _, tc := range []struct{ code, want string }{
 		{"provider_response_too_large", "provider_response_too_large"},
 		{"provider_inventory_incomplete", "provider_inventory_incomplete"},
+		{"provider_observation_changed", "provider_observation_changed"},
 		{"provider_internal_detail", "provider_unavailable"},
 	} {
 		t.Run(tc.code, func(t *testing.T) {
