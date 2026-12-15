@@ -773,6 +773,11 @@ func TestWatchedBranchKeepsVerdictFromSupersededCapabilityOutOfStorage(t *testin
 	p.head, p.red, p.workflowConclusion = strings.Repeat("b", 40), true, "failure"
 	p.selected = "capability-a"
 	check("resolved")
+	for _, issue := range issues(t, f.store) {
+		if issue.Kind == "branch_ci_failed" && issue.State == "open" {
+			t.Fatalf("stale binding opened a branch issue for %q", issue.Subject)
+		}
+	}
 	assertNotices(wantNotices)
 	p.selected = "capability-b"
 	check("open")

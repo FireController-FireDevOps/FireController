@@ -86,6 +86,7 @@ func TestProjectActionsJobLogSeparatesScannedAndExactTotals(t *testing.T) {
 		_, hasByteTotal := wire["total_bytes"]
 		_, hasLineTotal := wire["total_lines"]
 		if err != nil || hasByteTotal != tc.wantByteTotal || hasLineTotal != tc.wantLineTotal ||
+			(tc.wantLineTotal && string(wire["total_lines"]) != "2") ||
 			string(wire["scanned_lines"]) != "2" || (got.NextOffset != nil) != (facts.NextOffset >= 0) || got.Page == nil {
 			t.Fatalf("total=%d result=%s err=%v", tc.total, b, err)
 		}
