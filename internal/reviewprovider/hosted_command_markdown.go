@@ -47,12 +47,13 @@ var publicationStandaloneHTML = regexp.MustCompile(`^(?:` + publicationInlineHTM
 // boundaries and masks code bytes with non-space sentinels so neither commands
 // nor HTML tokens can be made by joining text across a literal span.
 func publicationMaskInlineCode(body string) string {
+	body = strings.ReplaceAll(strings.ReplaceAll(body, "\r\n", "\n"), "\r", "\n")
 	if !strings.ContainsRune(body, '`') {
 		return body
 	}
 	masked := []byte(body)
 	start, offset := 0, 0
-	hiddenComment, rawHTML := false, false
+	hiddenComment, rawHTML, blockComment := false, false, false
 	var fence byte
 	var fenceLength int
 	var rawTextClose string
@@ -64,6 +65,13 @@ func publicationMaskInlineCode(body string) string {
 		indent := len(line) - len(trimmed)
 		end := offset + len(raw)
 		blank := strings.Trim(trimmed, " \t") == ""
+		if blockComment {
+			if strings.Contains(raw, "-->") {
+				blockComment, hiddenComment = false, false
+			}
+			start, offset = end, end
+			continue
+		}
 		if rawTextClose != "" {
 			if strings.Contains(strings.ToLower(raw), rawTextClose) {
 				rawTextClose = ""
@@ -111,7 +119,12 @@ func publicationMaskInlineCode(body string) string {
 		if opaque || standalone || rawTextBlock || list {
 			publicationMaskCodeBlock(body[start:offset], masked[start:offset], &hiddenComment)
 			start = offset
-			if hiddenComment || standalone {
+			if interruptible && strings.HasPrefix(trimmed, "<!--") && !hiddenComment {
+				if !strings.Contains(raw, "-->") {
+					blockComment, hiddenComment = true, true
+				}
+				start = end
+			} else if hiddenComment || standalone {
 				publicationMaskCodeBlock(raw, masked[offset:end], &hiddenComment)
 				start = end
 			} else if opaque || rawTextBlock {
