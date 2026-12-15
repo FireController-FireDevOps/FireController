@@ -265,3 +265,43 @@ func TestHostWakeStreamDeliversOnCommit(t *testing.T) {
 		t.Fatalf("stream page %+v", got)
 	}
 }
+
+func TestHostWakeSnapshotUsesSharedDefaultPageSize(t *testing.T) {
+	a, p, writer, scout, dispatch, _, _ := primaryFixture(t)
+	if err := inbox.EnsureSchema(t.Context(), a.store); err != nil {
+		t.Fatal(err)
+	}
+	inbox.Register(a.mux, a.store)
+	base := "/api/v1/projects/" + p
+	credential := grantWakeConnector(t, a, p, scout, "snapshot-page-scout")
+	progressOK(t, a.callWorker("PUT", base+"/workers/"+scout+"/wake-location", credential, scout, "page-claim",
+		map[string]string{"kind": "codex", "host": "page-host", "target": "ordinary-thread"}), 200)
+	approveTestWake(t, a, base, scout, credential, "approve-page", "page-host", "ordinary-thread")
+	read := func(query string) client.HostWakeAttentionPage {
+		t.Helper()
+		response := a.call("GET", base+"/wake/attention?host=page-host"+query, a.admin, "", nil)
+		progressOK(t, response, 200)
+		var page client.HostWakeAttentionPage
+		decodeResponse(t, response, &page)
+		return page
+	}
+	head := read("")
+	for i := range 21 {
+		key := fmt.Sprintf("page-message-%d", i)
+		progressOK(t, a.callWorker("POST", base+"/messages", writer, dispatch, key,
+			map[string]any{"recipient_worker_id": scout, "body": "Ordinary attention " + key}), 201)
+	}
+	query := "&cursor=" + url.QueryEscape(head.NextCursor)
+	page := read(query)
+	if len(page.Items) != 20 || !page.HasMore {
+		t.Fatal("expected the shared 20-item page and continuation")
+	}
+	explicit := read(query + "&limit=21")
+	if len(explicit.Items) != 21 || explicit.HasMore {
+		t.Fatal("expected an explicit page limit to remain honored")
+	}
+	last := read("&cursor=" + url.QueryEscape(page.NextCursor))
+	if len(last.Items) != 1 || last.HasMore || last.Items[0].Sequence != explicit.Items[20].Sequence {
+		t.Fatal("expected the remaining ordinary event at the next cursor")
+	}
+}

@@ -77,12 +77,13 @@ func getHostWakeAttention(store *core.Store) http.HandlerFunc {
 			return
 		}
 		host := strings.ToLower(q.Get("host"))
-		limit := 50
-		if q.Has("limit") {
-			limit, err = strconv.Atoi(q.Get("limit"))
+		limit, err := core.PageLimit(r)
+		if err != nil {
+			core.WriteError(w, err)
+			return
 		}
-		if err != nil || limit < 1 || limit > 100 || !wakeToken(host, 253) {
-			core.WriteError(w, core.Fail("validation_failed", "Supply a valid host and a limit from 1 to 100.", 400))
+		if !wakeToken(host, 253) {
+			core.WriteError(w, core.Fail("validation_failed", "Supply a valid host.", 400))
 			return
 		}
 		value, err := store.ParseCursor(scope, HostWakeFeed(host), q.Get("cursor"))
