@@ -5,10 +5,12 @@ import (
 	"database/sql"
 	"fmt"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/benhook1013/FireController/internal/core"
+	"github.com/benhook1013/FireController/internal/reviewprovider"
 )
 
 func TestBranchRecoveryPagesPastPersistentOpenPrefix(t *testing.T) {
@@ -77,6 +79,11 @@ func TestBranchRecoveryPagesPastPersistentOpenPrefix(t *testing.T) {
 }
 
 func TestBranchMonitorRecoveryAdvancesPastOpenWatchedPrefix(t *testing.T) {
+	checkBranchMonitorRecoveryPastPrefix(t, false)
+}
+
+func checkBranchMonitorRecoveryPastPrefix(t *testing.T, confirmedGreen bool) {
+	t.Helper()
 	ctx := t.Context()
 	store, err := core.Open(ctx, filepath.Join(t.TempDir(), "private"))
 	if err != nil {
@@ -90,7 +97,7 @@ func TestBranchMonitorRecoveryAdvancesPastOpenWatchedPrefix(t *testing.T) {
 	subject := func(n int) string { return branchHealthSubject(branchSubject(fmt.Sprintf("project-%03d", n), "main")) }
 	if err := store.BackgroundWrite(ctx, func(ctx context.Context, tx *sql.Tx) error {
 		for n := range 201 {
-			if n < 200 {
+			if n < 200 || confirmedGreen {
 				project := fmt.Sprintf("project-%03d", n)
 				if _, err := tx.ExecContext(ctx, "INSERT INTO projects VALUES(?,?,?,?)", project, project, n+1, "owner/"+project); err != nil {
 					return err
@@ -107,7 +114,12 @@ func TestBranchMonitorRecoveryAdvancesPastOpenWatchedPrefix(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	m := New(store, Config{BranchCI: func(context.Context, string) BranchCIReader { return nil }})
+	m := New(store, Config{BranchCI: func(_ context.Context, project string) BranchCIReader {
+		if confirmedGreen && project == "project-200" {
+			return greenTailReader{}
+		}
+		return nil
+	}})
 	for pass, wantCursor := range []string{subject(199), ""} {
 		if committed, err := m.reconcileBranchDetector(ctx, now.Add(time.Duration(pass+1)*Tick)); err != nil || !committed {
 			t.Fatalf("pass %d: committed=%v err=%v", pass+1, committed, err)
@@ -117,7 +129,7 @@ func TestBranchMonitorRecoveryAdvancesPastOpenWatchedPrefix(t *testing.T) {
 		}
 		for n := range 201 {
 			want := "open"
-			if n == 200 && pass == 1 {
+			if n == 200 && (pass == 1 || confirmedGreen) {
 				want = "resolved"
 			}
 			var got string
@@ -129,36 +141,26 @@ func TestBranchMonitorRecoveryAdvancesPastOpenWatchedPrefix(t *testing.T) {
 }
 
 func TestConfirmedGreenBranchRecoveryDoesNotWaitForIssuePage(t *testing.T) {
-	ctx := t.Context()
-	store, err := core.Open(ctx, filepath.Join(t.TempDir(), "private"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer store.Close()
-	if err := EnsureSchema(ctx, store); err != nil {
-		t.Fatal(err)
-	}
-	now := time.Date(2026, 12, 14, 10, 0, 0, 0, time.UTC)
-	if err := store.BackgroundWrite(ctx, func(ctx context.Context, tx *sql.Tx) error {
-		for n := range 201 {
-			o := observation{kind: branchCIKind, subject: fmt.Sprintf("branch-%03d", n), severity: "warning", detail: "red"}
-			if err := observe(ctx, tx, now, o, nil); err != nil {
-				return err
-			}
-		}
-		if err := resolveConfirmedGreenBranch(ctx, tx, "branch-200", now); err != nil {
-			return err
-		}
-		for _, subject := range []string{"branch-000", "branch-200"} {
-			issue, err := openBranchEpisode(ctx, tx, subject)
-			if err != nil || (issue.ID != "") != (subject == "branch-000") {
-				t.Fatalf("open branch %s = %s err %v", subject, issue.ID, err)
-			}
-		}
-		return nil
-	}); err != nil {
-		t.Fatal(err)
-	}
+	checkBranchMonitorRecoveryPastPrefix(t, true)
+}
+
+type greenTailReader struct{}
+
+func (greenTailReader) BranchRepository(_ context.Context, repo string) (reviewprovider.Repository, error) {
+	return reviewprovider.Repository{ID: 201, FullName: repo}, nil
+}
+func (greenTailReader) BranchHead(context.Context, string, string) (string, error) {
+	return strings.Repeat("a", 40), nil
+}
+func (greenTailReader) CIResults(_ context.Context, repo, head string) (reviewprovider.CIResultInventory, error) {
+	return reviewprovider.CIResultInventory{Repository: repo, HeadSHA: head, Checks: []reviewprovider.CICheckRun{
+		{ID: 1, SuiteID: 10, Name: "ordinary check", Status: "completed", Conclusion: "success"},
+	}}, nil
+}
+func (greenTailReader) ActionsRunsForHead(_ context.Context, repo string, id int64, head string) (reviewprovider.ActionsHeadInventory, error) {
+	return reviewprovider.ActionsHeadInventory{Repository: repo, RepositoryID: id, HeadSHA: head, Runs: []reviewprovider.ActionsHeadRun{
+		{CheckSuiteID: 10, WorkflowID: 100, RunNumber: 10, RunAttempt: 1, Status: "completed", Conclusion: "success", Event: "push", HeadBranch: "main"},
+	}}, nil
 }
 
 func TestUnwatchedBranchResolvesExactEpisodeWithItsReceipts(t *testing.T) {

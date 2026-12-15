@@ -20,7 +20,7 @@ type syntheticHealthPushTransport func(*http.Request) (*http.Response, error)
 func (f syntheticHealthPushTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
 func TestBranchPushUsesCurrentWatchAndRetainsIndependentClearance(t *testing.T) {
-	for _, mode := range []string{"normal", "detector-failure", "initial-watch-error", "watch-error-after-first-push"} {
+	for _, mode := range []string{"normal", "no-reader", "detector-failure", "initial-watch-error", "watch-error-after-first-push"} {
 		t.Run(mode, func(t *testing.T) {
 			failReconcile := mode == "detector-failure"
 			initialWatchError := mode == "initial-watch-error"
@@ -80,7 +80,12 @@ func TestBranchPushUsesCurrentWatchAndRetainsIndependentClearance(t *testing.T) 
 				return &http.Response{StatusCode: 200, Body: http.NoBody}, nil
 			})}
 			monitor := New(store, Config{Now: func() time.Time { return now }, Pusher: NewPusher("https://unused.invalid/synthetic", client), BranchCI: func(context.Context, string) BranchCIReader { return nil }})
-			if failReconcile {
+			if mode == "no-reader" {
+				monitor.config.BranchCI = nil
+				if err := monitor.Check(ctx); err != nil {
+					t.Fatal(err)
+				}
+			} else if failReconcile {
 				if checkErr, _, pushErr := monitor.check(ctx); checkErr == nil || pushErr != nil {
 					t.Fatalf("detector=%v push=%v", checkErr, pushErr)
 				}
@@ -104,7 +109,7 @@ func TestBranchPushUsesCurrentWatchAndRetainsIndependentClearance(t *testing.T) 
 				}
 			}
 			wantWatched := 1
-			if failReconcile || initialWatchError {
+			if failReconcile || initialWatchError || mode == "no-reader" {
 				wantWatched = 0
 			}
 			if clear != 1 || watched != wantWatched {

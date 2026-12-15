@@ -27,6 +27,53 @@ func startsArchitectureHTMLScope(text string) bool {
 	return match != nil && match[0] == 0
 }
 
+// architectureScopeText masks complete, same-line Markdown code spans
+// without changing offsets or the original detail text. Unpaired runs are
+// left literal. Scope tags in prose outside a span still contribute.
+func architectureScopeText(line string) string {
+	ticks := hostedBacktickRun.FindAllStringIndex(line, -1)
+	if len(ticks) < 2 {
+		return line
+	}
+	next := make([]int, len(ticks))
+	lastByLength := make(map[int]int)
+	for i := len(ticks) - 1; i >= 0; i-- {
+		width := ticks[i][1] - ticks[i][0]
+		next[i] = lastByLength[width]
+		lastByLength[width] = i + 1
+	}
+	tags := architectureHTMLScope.FindAllStringIndex(line, -1)
+	tagIndex := 0
+	var masked []byte
+	for i := 0; i < len(ticks); i++ {
+		start := ticks[i][0]
+		for tagIndex < len(tags) && tags[tagIndex][1] <= start {
+			tagIndex++
+		}
+		if next[i] == 0 || tagIndex < len(tags) && tags[tagIndex][0] <= start {
+			continue // No same-line close, or run inside an HTML attribute.
+		}
+		backslashes := 0
+		for j := start - 1; j >= 0 && line[j] == '\\'; j-- {
+			backslashes++
+		}
+		if backslashes%2 != 0 {
+			continue
+		}
+		i = next[i] - 1
+		if masked == nil {
+			masked = []byte(line)
+		}
+		for j := start; j < ticks[i][1]; j++ {
+			masked[j] = ' '
+		}
+	}
+	if masked == nil {
+		return line
+	}
+	return string(masked)
+}
+
 type architectureRow struct {
 	severity, detail string
 	start, end       int
@@ -44,7 +91,7 @@ func readArchitectureRows(body string, lines []findingLine) (rows []architecture
 		// A block already open can close after prose, but its closing line
 		// remains nested. Outside a block, inline tags cannot open a scope.
 		if nested || startsArchitectureHTMLScope(line.text) {
-			for _, tag := range architectureHTMLScope.FindAllStringSubmatch(line.text, -1) {
+			for _, tag := range architectureHTMLScope.FindAllStringSubmatch(architectureScopeText(line.text), -1) {
 				nested = true
 				name := strings.ToLower(tag[2])
 				if tag[1] != "/" {

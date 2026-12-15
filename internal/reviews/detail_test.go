@@ -311,3 +311,66 @@ func TestRunDetailPagesPinSnapshotAndKeepCanonicalTotals(t *testing.T) {
 		}
 	}
 }
+
+func TestRunDetailPageReservesCursorBytes(t *testing.T) {
+	f := newAPIFixture(t)
+	scope := core.Scope{ProjectID: f.project, PrincipalID: "fixture-reader"}
+	run := nativeUndecidedRun("paged-cursor-budget", 100)
+	full := RunDetailResponse{
+		ProjectID: f.project, SnapshotID: core.NewID("review_snapshot"),
+		Run: summarizeRun(f.project, nativeSource, 1, run),
+	}
+	for _, finding := range run.Findings {
+		full.Findings = append(full.Findings, FindingView{Finding: finding})
+	}
+	size := func(response RunDetailResponse) int {
+		t.Helper()
+		n, err := encodedRunDetailSize(response)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	// Size an otherwise ordinary retained response to fit in the canonical
+	// encoding. The shorter final finding remains available on the next page.
+	remaining := maxRunDetailBytes - size(full)
+	for i := range full.Findings[:99] {
+		n := remaining / (99 - i)
+		full.Findings[i].Detail += strings.Repeat("<", n/6) + strings.Repeat("x", n%6)
+		remaining -= n
+	}
+
+	id := runOpaqueID(f.project, nativeSource, run.SourceRunID)
+	q := url.Values{"page": {"true"}, "limit": {"99"}}
+	page, _, _, err := selectRunDetailPage(f.store, scope, q, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	prefix := full
+	prefix.Findings = full.Findings[:99]
+	withoutCursor := size(prefix)
+	prefix.Cursor = f.store.Cursor(scope, page.filter, encodePosition(full.SnapshotID, 98))
+	if size(full) > maxRunDetailBytes || withoutCursor > maxRunDetailBytes || size(prefix) <= maxRunDetailBytes {
+		t.Fatalf("fixture did not isolate cursor overhead: full=%d, prefix=%d, with cursor=%d", size(full), withoutCursor, size(prefix))
+	}
+	first, err := page.pack(f.store, scope, full, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(first.Findings) == 0 || len(first.Findings) >= 99 || first.Cursor == "" || size(first) > maxRunDetailBytes {
+		t.Fatalf("invalid first page: count=%d, cursor=%t, bytes=%d", len(first.Findings), first.Cursor != "", size(first))
+	}
+	q.Set("cursor", first.Cursor)
+	nextPage, snapshot, start, err := selectRunDetailPage(f.store, scope, q, id)
+	if err != nil || snapshot != full.SnapshotID || start != len(first.Findings) {
+		t.Fatalf("continuation did not preserve page boundary: snapshot=%q, start=%d, err=%v", snapshot, start, err)
+	}
+	last, err := nextPage.pack(f.store, scope, full, start)
+	if err != nil {
+		t.Fatal(err)
+	}
+	combined := append(append([]FindingView{}, first.Findings...), last.Findings...)
+	if last.Cursor != "" || size(last) > maxRunDetailBytes || !reflect.DeepEqual(combined, full.Findings) {
+		t.Fatalf("continuation lost findings or exceeded the byte budget: count=%d, bytes=%d", len(combined), size(last))
+	}
+}

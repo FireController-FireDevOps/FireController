@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -33,6 +34,13 @@ func (r *jobLogTransportReader) ReadActionsJobLog(_ context.Context, repo string
 	answer := reviewprovider.ActionsJobLog{JobID: job, TotalBytes: 48, NextOffset: -1, ResumeOffset: -1}
 	if offset >= 0 {
 		answer.Page = []reviewprovider.ActionsJobLogLine{{Offset: offset, Text: "ordinary output"}}
+		switch offset {
+		case 10:
+			answer.Page[0].Text = "first output"
+			answer.NextOffset = 24
+		case 24:
+			answer.Page[0].Text = "next output"
+		}
 	} else {
 		answer.Tail = []reviewprovider.ActionsJobLogLine{{Offset: 24, Text: "ordinary last line"}}
 	}
@@ -62,6 +70,57 @@ func TestActionsJobLogCLIAndMCPPagedReadAndAnonymousDenial(t *testing.T) {
 	m.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/v1/projects/"+attemptProject+"/reviews/actions-job-log/observe", strings.NewReader(`{"job_id":51}`)))
 	if w.Code != http.StatusUnauthorized || reader.calls.Load() != 2 {
 		t.Fatal(w.Code, reader.calls.Load())
+	}
+}
+
+func TestActionsJobLogCLIMCPContinueOrdinaryPage(t *testing.T) {
+	f, _, base := diagnosticSetup(t)
+	reader := &jobLogTransportReader{actionsDiagnosticTestReader: base}
+	session, path := actionsTransportHarness(t, f, reader)
+	mcpPage := func(offset int64) client.ActionsJobLog {
+		t.Helper()
+		result, err := session.CallTool(t.Context(), &mcp.CallToolParams{
+			Name: "actions_job_log_read", Arguments: map[string]any{"job_id": 51, "offset": offset},
+		})
+		if err != nil || result == nil || result.IsError {
+			t.Fatalf("read project log page: %v", err)
+		}
+		body, err := json.Marshal(result.StructuredContent)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var answer client.ActionsJobLog
+		if err := json.Unmarshal(body, &answer); err != nil {
+			t.Fatal(err)
+		}
+		return answer
+	}
+	cliPage := func(offset int64) client.ActionsJobLog {
+		t.Helper()
+		var out, diag bytes.Buffer
+		code := cli.RunContext(t.Context(), []string{
+			"--profiles-file", path, "--profile", "chosen", "reviews", "actions-job-log",
+			"--job", "51", "--offset", strconv.FormatInt(offset, 10),
+		}, nil, &out, &diag)
+		var answer client.ActionsJobLog
+		if code != 0 || json.Unmarshal(out.Bytes(), &answer) != nil {
+			t.Fatal("read ordinary CLI job-log page", code)
+		}
+		return answer
+	}
+	for _, read := range []func(int64) client.ActionsJobLog{mcpPage, cliPage} {
+		first := read(10)
+		if first.Page == nil || first.Page.Offset != 10 || first.NextOffset == nil || *first.NextOffset != 24 {
+			t.Fatal("first page did not retain its continuation")
+		}
+		next := read(*first.NextOffset)
+		if next.Page == nil || next.Page.Offset != 24 || next.NextOffset != nil {
+			t.Fatal("continued page did not start at the first omitted line")
+		}
+		raw, err := json.Marshal(next.Page)
+		if err != nil || !bytes.Contains(raw, []byte("next output")) {
+			t.Fatal("continued page lost the first omitted line")
+		}
 	}
 }
 
