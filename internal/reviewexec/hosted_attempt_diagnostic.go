@@ -73,7 +73,7 @@ func (e *Engine) readHostedAttemptDiagnosticHTTP(w http.ResponseWriter, r *http.
 					if err != nil && !isWaitUnavailable(err) {
 						return err
 					}
-					unused = unused && historical.Reason == "pull_scheduling_paused"
+					unused = unused && (historical.Reason == "pull_scheduling_paused" || historical.Reason == "automation_authorization_changed")
 				}
 				if err == nil && unused {
 					// A retained Hosted observation also rules out claiming

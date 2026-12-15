@@ -64,6 +64,7 @@ type ActionsJobLog struct {
 	// beyond the bound); page from it to read the rest.
 	ResumeOffset          int64
 	ScannedBytes          int64
+	PageSkippedBytes      int64   // complete prefix bytes scanned before the first returned page line
 	ExcerptFailureOffsets []int64 `json:"-"` // first failure in each retained excerpt
 	scanFrom              int64   // start of the first whole line scanned
 	confirmedEmpty        bool    // storage independently confirmed a zero-length log
@@ -211,6 +212,8 @@ func scanJobLogWithLimit(r io.Reader, base, offset int64, skipFirst, cutLast, st
 	out.TotalBytes, out.ScannedBytes = position, position-out.scanFrom
 	if offset < 0 {
 		out.Tail = tail
+	} else if len(out.Page) > 0 {
+		out.PageSkippedBytes = out.Page[0].Offset - out.scanFrom
 	}
 	return out, position, failure
 }

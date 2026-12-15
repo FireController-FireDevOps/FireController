@@ -190,7 +190,7 @@ func TestUnwatchedBranchResolvesExactEpisodeWithItsReceipts(t *testing.T) {
 		// Call the specific cleanup transaction without any paged recovery.
 		f := finding{keep: map[string]bool{}, branches: &branchFindings{stored: map[string]string{subject: "{}"}}}
 		var isolated []error
-		if err := reconcileBranchStates(ctx, tx, &f, &isolated, nil, nil, now); err != nil {
+		if err := reconcileBranchStates(ctx, tx, &f, &isolated, now); err != nil {
 			return err
 		}
 		issue, err := openBranchEpisode(ctx, tx, subject)
