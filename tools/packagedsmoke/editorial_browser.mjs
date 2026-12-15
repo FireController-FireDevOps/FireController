@@ -152,7 +152,7 @@ try {
     } else if (editorialCursors.length === 3 && cursor === null) {
       await route.fulfill({json:{items:null,has_more:false}}); // Temporary unreadable page.
     } else if (editorialCursors.length === 4 && cursor === null) {
-      await route.fulfill({json:firstEditorialPage});
+      await route.fulfill({json:{...firstEditorialPage,items:firstEditorialPage.items.map((item,index) => index === 0 ? {...item,title:'Refreshed project intent'} : item)}});
     } else {
       await route.continue();
     }
@@ -172,6 +172,7 @@ try {
   await page.getByRole('button',{name:'Refresh Project content',exact:true}).click();
   await expect(page.getByRole('button',{name:'Refresh Project content',exact:true})).toHaveCount(0);
   await expect(entries).toHaveCount(3);
+  await expect(entries.locator('h3').first()).toHaveText('Refreshed project intent');
   expect(editorialCursors).toEqual([null,'discarded-next',null,null]);
   await page.unroute(editorialURL);
   checkpoint = 'closed-catalogue';

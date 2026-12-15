@@ -147,7 +147,14 @@ func TestPackagedEditorialBrowserSmoke(t *testing.T) {
 			joined = true
 		case <-time.After(stepTimeout):
 		}
-		t.Fatal("packaged editorial browser workload exceeded 45 seconds")
+		if !joined {
+			t.Fatal("packaged editorial browser workload exceeded 45 seconds; driver did not join during shutdown grace")
+		}
+		confirmed := false
+		for _, line := range bytes.Split(bytes.TrimSpace(output.bytes()), []byte("\n")) {
+			confirmed = confirmed || editorialShutdownConfirmed(line)
+		}
+		t.Fatalf("packaged editorial browser workload exceeded 45 seconds; browser shutdown confirmed: %t", confirmed)
 	}
 	lines := bytes.Split(bytes.TrimSpace(output.bytes()), []byte("\n"))
 	shutdownConfirmed := len(lines) >= 2 && editorialShutdownConfirmed(lines[len(lines)-2])

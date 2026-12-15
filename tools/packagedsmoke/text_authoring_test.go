@@ -123,6 +123,19 @@ func TestPackagedTextAuthoringSmoke(t *testing.T) {
 				w.WriteHeader(413)
 				return
 			}
+			field := map[string]string{
+				"authoring-map-update": "next", "authoring-stale": "next",
+				"authoring-phase-loss": "phases", "authoring-mcp-state": "state",
+				"authoring-map-clear": "next", "authoring-map-unselected": "description",
+			}[r.Header.Get("Idempotency-Key")]
+			var payload struct {
+				Changes map[string]json.RawMessage `json:"changes"`
+			}
+			if field == "" || json.Unmarshal(body, &payload) != nil || len(payload.Changes) != 1 || payload.Changes[field] == nil {
+				t.Error("unexpected fields in partial Map update")
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
 			patchBytes.Add(int64(len(body)))
 			r.Body = io.NopCloser(bytes.NewReader(body))
 		}
