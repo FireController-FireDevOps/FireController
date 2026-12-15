@@ -125,6 +125,8 @@ func fitActionsJobLogPage(out ActionsJobLog, lines []reviewprovider.ActionsJobLo
 		next := providerNext
 		if n < len(lines) {
 			next = lines[n].Offset
+			page.ScannedLines = int64(n)
+			page.ScannedBytes = next - requested
 		}
 		if next >= 0 {
 			page.NextOffset = &next

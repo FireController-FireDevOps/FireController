@@ -118,7 +118,7 @@ func (p *pruningWorkflowCI) CIResults(_ context.Context, repo, head string) (rev
 	case 2:
 		b.Conclusion, c.Conclusion = "success", "failure"
 	case 3:
-		c.Conclusion = "success"
+		b.Conclusion = "success"
 	case 4:
 		b.Conclusion, c.Conclusion = "success", "failure"
 	}
@@ -149,6 +149,10 @@ func TestBranchContactDoesNotRepeatExactSetWhenRetainedFailurePruned(t *testing.
 		got := pending(t, f.store, f.observer)
 		if len(got) != want {
 			t.Fatalf("tick %d want %d distinct notices, got %v", i, want, got)
+		}
+		if latest := got[len(got)-1]; i == 3 && !strings.HasSuffix(latest, "Failed checks: A.") ||
+			i == 4 && !strings.HasSuffix(latest, "Failed checks: A, C.") {
+			t.Fatalf("tick %d unexpected new notice: %q", i, latest)
 		}
 		if i == 1 || i == 2 {
 			var retained string

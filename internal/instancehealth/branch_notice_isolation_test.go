@@ -100,13 +100,17 @@ func TestScheduledBranchNoticeFailureDoesNotBlockBackupInboxOrPush(t *testing.T)
 		t.Fatal(err)
 	}
 	now = now.Add(time.Minute)
-	for range 2 {
-		if err := m.Check(t.Context()); err != nil {
-			t.Fatal(err)
-		}
+	if err := m.Check(t.Context()); err != nil {
+		t.Fatal(err)
 	}
 	contact := pending(t, f.store, f.observer)
 	if len(contact) != beforeContact+1 || !strings.Contains(contact[len(contact)-1], "Branch develop is red") {
 		t.Fatalf("next eligible check should deliver one recovered branch notice: %v", contact)
+	}
+	if err := m.Check(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if got := pending(t, f.store, f.observer); len(got) != len(contact) {
+		t.Fatalf("second check duplicated the recovered notice: %v", got)
 	}
 }
