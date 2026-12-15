@@ -22,6 +22,7 @@ type wakeLocation struct {
 	ClaimedAt     string `json:"claimed_at,omitempty"`
 	HostWake      bool   `json:"host_wake,omitempty"`
 	ActorWorkerID string `json:"-"`
+	HasHostClaim  bool   `json:"-"`
 }
 
 type wakeLocationClaim struct {
@@ -51,8 +52,11 @@ func validWakeClaim(c wakeLocationClaim) bool {
 func readWakeLocation(ctx context.Context, tx *sql.Tx, project, worker string) (wakeLocation, error) {
 	result := wakeLocation{WorkerID: worker}
 	err := tx.QueryRowContext(ctx, `SELECT revision,kind,host,target,claimed_at,actor_worker_id,EXISTS(
-            SELECT 1 FROM worker_host_wake_claims h WHERE h.project_id=l.project_id AND h.worker_id=l.worker_id)
-            FROM worker_wake_locations l WHERE project_id=? AND worker_id=?`, project, worker).Scan(&result.Revision, &result.Kind, &result.Host, &result.Target, &result.ClaimedAt, &result.ActorWorkerID, &result.HostWake)
+            SELECT 1 FROM worker_host_wake_claims h WHERE h.project_id=l.project_id AND h.worker_id=l.worker_id),EXISTS(
+            SELECT 1 FROM worker_host_wake_claims h JOIN worker_host_wake_approvals a
+              ON a.project_id=h.project_id AND a.worker_id=h.worker_id AND a.generation=h.generation
+            WHERE h.project_id=l.project_id AND h.worker_id=l.worker_id AND a.host=lower(l.host) AND a.target=l.target)
+            FROM worker_wake_locations l WHERE project_id=? AND worker_id=?`, project, worker).Scan(&result.Revision, &result.Kind, &result.Host, &result.Target, &result.ClaimedAt, &result.ActorWorkerID, &result.HasHostClaim, &result.HostWake)
 	if errors.Is(err, sql.ErrNoRows) {
 		return wakeLocation{WorkerID: worker}, nil
 	}
@@ -85,6 +89,19 @@ func requireWakeSelf(worker string, scope core.Scope) error {
 	return nil
 }
 
+// Wake enrollment requires the current connector's exact worker binding,
+// not merely a worker selected for request attribution.
+func requireBoundWakeWorker(ctx context.Context, tx *sql.Tx, scope core.Scope) error {
+	bound, err := core.IsBoundConnectorWorker(ctx, tx, scope)
+	if err != nil {
+		return err
+	}
+	if !bound {
+		return core.Fail("forbidden", "An exact worker-bound credential is required for Codex wake enrollment.", 403)
+	}
+	return nil
+}
+
 func getWakeLocation(store *core.Store) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		scope, err := store.Scope(r, "read")
@@ -102,6 +119,9 @@ func getWakeLocation(store *core.Store) http.HandlerFunc {
 		}
 		var result wakeLocation
 		err = store.Read(r.Context(), scope, func(ctx context.Context, tx *sql.Tx) error {
+			if err := requireBoundWakeWorker(ctx, tx, scope); err != nil {
+				return err
+			}
 			if err := activePrimaryWorker(ctx, tx, scope.ProjectID, worker); err != nil {
 				return err
 			}
@@ -148,7 +168,16 @@ func claimWakeLocation(store *core.Store) http.HandlerFunc {
 			core.WriteError(w, err)
 			return
 		}
+		if err = store.ReadForWrite(r.Context(), scope, func(ctx context.Context, tx *sql.Tx) error {
+			return requireBoundWakeWorker(ctx, tx, scope)
+		}); err != nil {
+			core.WriteError(w, err)
+			return
+		}
 		result, err := store.Mutate(r.Context(), scope, core.Mutation{Operation: "workers.wake_location", Target: worker, Key: key, Request: req}, func(ctx context.Context, tx *sql.Tx) (any, error) {
+			if err := requireBoundWakeWorker(ctx, tx, scope); err != nil {
+				return nil, err
+			}
 			if err := activePrimaryWorker(ctx, tx, scope.ProjectID, worker); err != nil {
 				return nil, err
 			}
@@ -160,7 +189,7 @@ func claimWakeLocation(store *core.Store) http.HandlerFunc {
 			// Repeating the current location changes nothing, so an enrolled
 			// self-claim keeps its attribution when another client repeats it.
 			sameLocation := current.Kind == req.Kind && current.Host == req.Host && current.Target == req.Target
-			if sameLocation && current.HostWake && current.ActorWorkerID == worker {
+			if sameLocation && current.HasHostClaim && current.ActorWorkerID == worker {
 				return value, nil
 			}
 			if current.Revision == int64(^uint64(0)>>1) {
@@ -175,6 +204,9 @@ func claimWakeLocation(store *core.Store) http.HandlerFunc {
 				_, err = tx.ExecContext(ctx, `INSERT INTO worker_wake_locations(project_id,worker_id,revision,kind,host,target,actor_id,actor_worker_id,claimed_at) VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(project_id,worker_id) DO UPDATE SET revision=excluded.revision,kind=excluded.kind,host=excluded.host,target=excluded.target,actor_id=excluded.actor_id,actor_worker_id=excluded.actor_worker_id,claimed_at=excluded.claimed_at`, scope.ProjectID, worker, value.Revision, req.Kind, req.Host, req.Target, scope.PrincipalID, scope.WorkerID, timestamp())
 			}
 			if err != nil {
+				return nil, err
+			}
+			if _, err := tx.ExecContext(ctx, `DELETE FROM worker_host_wake_approvals WHERE project_id=? AND worker_id=?`, scope.ProjectID, worker); err != nil {
 				return nil, err
 			}
 			generation, err := core.AppendEventSequence(ctx, tx, scope, "worker.host_wake_claimed", worker, value.Revision, struct{}{})
@@ -220,7 +252,16 @@ func clearWakeLocation(store *core.Store) http.HandlerFunc {
 			core.WriteError(w, err)
 			return
 		}
+		if err = store.ReadForWrite(r.Context(), scope, func(ctx context.Context, tx *sql.Tx) error {
+			return requireBoundWakeWorker(ctx, tx, scope)
+		}); err != nil {
+			core.WriteError(w, err)
+			return
+		}
 		result, err := store.Mutate(r.Context(), scope, core.Mutation{Operation: "workers.wake_location.clear", Target: worker, Key: key, Request: req}, func(ctx context.Context, tx *sql.Tx) (any, error) {
+			if err := requireBoundWakeWorker(ctx, tx, scope); err != nil {
+				return nil, err
+			}
 			if err := activePrimaryWorker(ctx, tx, scope.ProjectID, worker); err != nil {
 				return nil, err
 			}

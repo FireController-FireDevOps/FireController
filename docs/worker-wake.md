@@ -2,8 +2,21 @@
 
 The enrollment tools bind a worker to an **existing Codex chat** on its own host.
 Run the claim from the chat's own FireController worker binding, using the chat's
-actual thread ID and the hostname visible to the Codex process. A worker can read,
-replace or clear its own binding only. There is no second local chat-to-worker map.
+actual thread ID and the hostname visible to the Codex process. Reading, replacing
+or clearing a location requires a connector credential explicitly bound to that
+worker in the project. Selecting a worker for request attribution on an ordinary
+project credential does not grant enrollment authority. The native project-manager
+profile used by the host helper is separate from enrollment.
+
+Enrollment records a proposal, not a delivery authorization. An instance
+administrator must independently verify the worker's intended existing chat on
+the named host, then approve its exact current revision, host, and target through
+the native `PUT /api/v1/projects/{project_id}/wake/approvals/{worker_id}` route.
+Use the usual idempotency key and JSON fields `expected_revision`, `host`, and
+`target`. Previously saved claims are not automatically approved. Clearing
+or changing a claim invalidates approval, and each new approval starts delivery
+at that point without replaying earlier attention. One host/chat destination
+cannot have two approved workers. Merely knowing its coordinates is not proof.
 
 Run the Unix/WSL host helper as the same OS user as Codex, using a native
 FireController profile bound to one project with management permission. For
@@ -27,6 +40,21 @@ past events it observes while their worker is paused, so that worker cannot
 block other workers on the host. Resuming does not backfill those skipped
 wake notifications. The original messages and jobs are not acknowledged or
 changed and remain available in FireController.
+
+### Moving a binding without a late wake from the old helper
+
+For a coordinated handoff, pause the worker and stop all Codex wake helpers
+serving the old project/host. Verify they have exited before clearing or
+replacing the old binding. A pause or clear alone is not that barrier: an
+already-authorized delivery may still be in flight. If the old helper cannot be
+accounted for, do not claim an exclusive handoff. A reminder already accepted
+by Codex, including one whose enqueue result was uncertain, cannot be recalled.
+
+Once the new binding is verified, resume the worker and restart the helper
+under its normal project/host configuration. Stopping a helper affects all
+workers it serves; it does not discard their original FireController work. Keep the
+helpers stopped if rolling back to a Controller build without destination
+approval; that build cannot enforce the approval boundary.
 
 The helper starts at the current head; it does not replay old messages or jobs
 on first setup. It persists its cursor and current batch together in local state

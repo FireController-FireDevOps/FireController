@@ -40,6 +40,9 @@ func EnsureSchema(ctx context.Context, store *core.Store) error {
 	if err := store.EnsureCurrentSchema(ctx, ProgressRetentionDomain, 1, progressRetentionSchema, matchJobsDDL, nil); err != nil {
 		return err
 	}
+	if err := store.EnsureCurrentSchema(ctx, WakeApprovalDomain, WakeApprovalSchemaVersion, wakeApprovalObjects, matchJobsDDL, nil); err != nil {
+		return err
+	}
 	return store.EnsureCurrentSchemaWithInstall(ctx, AssignmentProvenanceDomain, 1, assignmentProvenanceSchema, matchJobsDDL,
 		func(ctx context.Context, conn *sql.Conn) error {
 			sequence, err := assignmentEventHighWater(ctx, conn)

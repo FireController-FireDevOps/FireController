@@ -3,6 +3,8 @@ package jobs_test
 import (
 	"bufio"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -17,6 +19,30 @@ import (
 	"github.com/benhook1013/FireController/internal/jobs"
 )
 
+func grantWakeConnector(t *testing.T, a *testAPI, project, worker, token string) string {
+	t.Helper()
+	digest := sha256.Sum256([]byte(token))
+	progressOK(t, a.call("POST", "/api/v1/projects/"+project+"/credentials", a.admin, "wake-grant-"+token, map[string]any{
+		"token_sha256":        hex.EncodeToString(digest[:]),
+		"permissions":         []string{"read", "write"},
+		"connector_worker_id": worker,
+	}), 200)
+	return token
+}
+
+func approveTestWake(t *testing.T, a *testAPI, base, worker, token, key string, host, target string) {
+	t.Helper()
+	r := a.callWorker("GET", base+"/workers/"+worker+"/wake-location", token, worker, "", nil)
+	progressOK(t, r, 200)
+	var location struct {
+		Revision int64 `json:"revision"`
+	}
+	decodeResponse(t, r, &location)
+	progressOK(t, a.call("PUT", base+"/wake/approvals/"+worker, a.admin, key, map[string]any{
+		"expected_revision": location.Revision, "host": host, "target": target,
+	}), 200)
+}
+
 func TestCodexHostWakeOnlyCurrentSelfClaimWithLiveAttention(t *testing.T) {
 	a, p, writer, scout, dispatch, _, _ := primaryFixture(t)
 	if err := inbox.EnsureSchema(t.Context(), a.store); err != nil {
@@ -25,16 +51,28 @@ func TestCodexHostWakeOnlyCurrentSelfClaimWithLiveAttention(t *testing.T) {
 	inbox.Register(a.mux, a.store)
 	const manager = "wake-operator"
 	a.grant(p, manager, "read", "write", "manage")
+	scoutCredential := grantWakeConnector(t, a, p, scout, "scout-bound-wake")
 	base := "/api/v1/projects/" + p
 	location := func(worker string) string { return base + "/workers/" + worker + "/wake-location" }
 	self := func(key, host, target string) {
-		progressOK(t, a.callWorker("PUT", location(scout), writer, scout, key, map[string]string{"kind": "codex", "host": host, "target": target}), 200)
+		progressOK(t, a.callWorker("PUT", location(scout), scoutCredential, scout, key, map[string]string{"kind": "codex", "host": host, "target": target}), 200)
 	}
 	self("scout-claim", "BenDesktop", "scout-thread")
+	pendingLocation := a.callWorker("GET", location(scout), scoutCredential, scout, "", nil)
+	progressOK(t, pendingLocation, 200)
+	var pending struct {
+		HostWake bool `json:"host_wake"`
+	}
+	decodeResponse(t, pendingLocation, &pending)
+	if pending.HostWake {
+		t.Fatal("new location must remain pending before operator approval")
+	}
+	approveTestWake(t, a, base, scout, scoutCredential, "approve-scout", "BenDesktop", "scout-thread")
+	progressOK(t, a.callWorker("GET", location(scout), scoutCredential, scout, "", nil), 200)
 	progressOK(t, a.callWorker("PUT", location(scout), manager, dispatch, "peer-claim", map[string]string{"kind": "codex", "host": "BenDesktop", "target": "not-scout"}), 403)
 	progressOK(t, a.callWorker("DELETE", location(scout), manager, dispatch, "peer-clear", struct{}{}), 403)
 	progressOK(t, a.callWorker("GET", location(scout), manager, dispatch, "", nil), 403)
-	progressOK(t, a.callWorker("PUT", location(dispatch), writer, dispatch, "other-claim", map[string]string{"kind": "codex", "host": "OtherHost", "target": "other-thread"}), 200)
+	progressOK(t, a.callWorker("PUT", location(dispatch), grantWakeConnector(t, a, p, dispatch, "dispatch-bound-wake"), dispatch, "other-claim", map[string]string{"kind": "codex", "host": "OtherHost", "target": "other-thread"}), 200)
 	msg := func(key string) string {
 		t.Helper()
 		r := a.callWorker("POST", base+"/messages", writer, dispatch, key, map[string]any{"recipient_worker_id": scout, "body": "private-note-" + key})
@@ -129,13 +167,17 @@ func TestCodexHostWakeOnlyCurrentSelfClaimWithLiveAttention(t *testing.T) {
 	check("BenDesktop", ready.Items[0], 404)
 	msg("retained-before-move")
 	self("new-claim", "BenDesktop", "moved-thread")
+	if pending := feed(p, manager, "BenDesktop", ready.NextCursor, 200); len(pending.Items) != 0 {
+		t.Fatalf("changed destination was eligible before operator approval: %+v", pending)
+	}
+	approveTestWake(t, a, base, scout, scoutCredential, "approve-move", "BenDesktop", "moved-thread")
 	msg("retained-after-move")
 	moved := feed(p, manager, "BenDesktop", ready.NextCursor, 200)
 	if len(moved.Items) != 1 || moved.Items[0].Target != "moved-thread" || moved.Items[0].ClaimGeneration <= item.ClaimGeneration {
 		t.Fatalf("prior generation replayed %+v", moved)
 	}
 	check("BenDesktop", moved.Items[0], 200)
-	progressOK(t, a.callWorker("DELETE", location(scout), writer, scout, "clear-host", struct{}{}), 200)
+	progressOK(t, a.callWorker("DELETE", location(scout), scoutCredential, scout, "clear-host", struct{}{}), 200)
 	check("BenDesktop", moved.Items[0], 404)
 }
 
@@ -149,8 +191,10 @@ func TestHostWakeStreamDeliversOnCommit(t *testing.T) {
 	manager := "wake-stream-operator"
 	base := "/api/v1/projects/" + p
 	a.grant(p, manager, "read", "write", "manage")
+	scoutCredential := grantWakeConnector(t, a, p, scout, "stream-scout-bound-wake")
 	location := base + "/workers/" + scout + "/wake-location"
-	progressOK(t, a.callWorker("PUT", location, manager, scout, "self", map[string]any{"kind": "codex", "host": "BenDesktop", "target": "test-thread"}), 200)
+	progressOK(t, a.callWorker("PUT", location, scoutCredential, scout, "self", map[string]any{"kind": "codex", "host": "BenDesktop", "target": "test-thread"}), 200)
+	approveTestWake(t, a, base, scout, scoutCredential, "approve-stream", "BenDesktop", "test-thread")
 	head := a.call("GET", base+"/wake/attention?host=BenDesktop", manager, "", nil)
 	progressOK(t, head, 200)
 	var snapshot client.HostWakeAttentionPage
