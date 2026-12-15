@@ -886,9 +886,24 @@ func (m *Monitor) pushForExcept(ctx context.Context, now time.Time, filter healt
 			replace = len(pending) - 1
 		}
 		// Try the reserved clearance before openings can consume the budget.
-		// Keep other rows in normal order and never exceed the page limit.
+		// Keep the reservation and never exceed the page limit.
 		copy(pending[1:replace+1], pending[:replace])
 		pending[0] = clearance
+		// Already-selected branch clearances share the same live retry window.
+		// Keep the reserved row first, then stably move other clearances ahead
+		// of potentially slow openings. Neither membership nor cutoff changes.
+		isClearance := func(issue Issue) bool {
+			return issue.Kind == branchCIKind && issue.State == "resolved"
+		}
+		slices.SortStableFunc(pending[1:], func(a, b Issue) int {
+			if isClearance(a) == isClearance(b) {
+				return 0
+			}
+			if isClearance(a) {
+				return -1
+			}
+			return 1
+		})
 		return nil
 	})
 	if err != nil {

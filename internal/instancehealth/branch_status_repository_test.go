@@ -333,6 +333,8 @@ type finalInventoryRerunFixture struct {
 	queueOnFinal    bool
 	includeExternal bool
 	dropExternal    bool
+	statusOnlyAtEnd bool
+	fallbackReads   int
 }
 
 func (p *finalInventoryRerunFixture) CIResults(ctx context.Context, repo, head string) (reviewprovider.CIResultInventory, error) {
@@ -341,14 +343,24 @@ func (p *finalInventoryRerunFixture) CIResults(ctx context.Context, repo, head s
 	if p.includeExternal && (!p.dropExternal || p.reads < 4) {
 		inv.Statuses = []reviewprovider.CICommitStatus{{ID: 7, Context: "External", State: "failure"}}
 	}
+	if p.statusOnlyAtEnd && p.reads == 4 {
+		return reviewprovider.CIResultInventory{}, &reviewprovider.Error{Code: "provider_unavailable"}
+	}
 	if p.queueOnFinal && p.reads == 4 {
 		p.pending = true
 	}
 	return inv, err
 }
 
+func (p *finalInventoryRerunFixture) CIStatuses(_ context.Context, repo, head string) (reviewprovider.CIResultInventory, error) {
+	p.fallbackReads++
+	p.pending = true
+	return reviewprovider.CIResultInventory{Repository: repo, HeadSHA: head,
+		Statuses: []reviewprovider.CICommitStatus{{ID: 7, Context: "External", State: "failure"}}}, nil
+}
+
 func TestWatchedBranchFinalStatusInventoryCannotApplySupersededActions(t *testing.T) {
-	for _, mode := range []string{"preserve-warning", "only-independent-status", "both-recovered"} {
+	for _, mode := range []string{"preserve-warning", "only-independent-status", "both-recovered", "late-status-only"} {
 		t.Run(mode, func(t *testing.T) {
 			f := setup(t)
 			if _, err := f.store.DB().Exec(`INSERT INTO project_watched_branches VALUES(?, '["develop"]',1,'test','2026-01-01T00:00:00Z')`, f.home); err != nil {
@@ -381,13 +393,17 @@ func TestWatchedBranchFinalStatusInventoryCannotApplySupersededActions(t *testin
 			} else {
 				p.includeExternal = true
 				p.dropExternal = mode == "both-recovered"
+				p.statusOnlyAtEnd = mode == "late-status-only"
 			}
 			p.reads, p.queueOnFinal = 0, true
 			check()
 			if !p.pending {
 				t.Fatal("final CI read did not queue the next attempt")
 			}
-			if mode == "only-independent-status" {
+			if mode == "only-independent-status" || mode == "late-status-only" {
+				if mode == "late-status-only" && p.fallbackReads != 1 {
+					t.Fatalf("wanted one late fallback read, got %d", p.fallbackReads)
+				}
 				var raw string
 				if err := f.store.DB().QueryRow(`SELECT value FROM metadata WHERE key=?`, "instance_health:branch_ci:"+f.home+" develop").Scan(&raw); err != nil {
 					t.Fatal(err)

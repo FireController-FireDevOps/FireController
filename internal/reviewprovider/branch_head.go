@@ -31,6 +31,9 @@ func (g *GitHub) BranchRepository(ctx context.Context, repository string) (Repos
 	if err != nil || !strings.EqualFold(resolved.FullName, repository) {
 		return Repository{}, invalidResponse(false, http.StatusOK)
 	}
+	if err := ctx.Err(); err != nil {
+		return Repository{}, providerTransportError(ctx, err, false)
+	}
 	return resolved, nil
 }
 
@@ -53,6 +56,9 @@ func (g *GitHub) BranchHead(ctx context.Context, repository, branch string) (str
 	}
 	if raw.Name != branch || !validSHA(raw.Commit.SHA) || strings.ToLower(raw.Commit.SHA) != raw.Commit.SHA {
 		return "", invalidResponse(false, http.StatusOK)
+	}
+	if err := ctx.Err(); err != nil {
+		return "", providerTransportError(ctx, err, false)
 	}
 	return raw.Commit.SHA, nil
 }

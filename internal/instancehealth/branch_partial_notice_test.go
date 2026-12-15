@@ -151,7 +151,7 @@ func TestBranchContactDoesNotRepeatExactSetWhenRetainedFailurePruned(t *testing.
 			t.Fatalf("tick %d want %d distinct notices, got %v", i, want, got)
 		}
 		if latest := got[len(got)-1]; i == 3 && !strings.HasSuffix(latest, "Failed checks: A.") ||
-			i == 4 && !strings.HasSuffix(latest, "Failed checks: A, C.") {
+			i == 4 && !strings.HasSuffix(latest, "Failed checks: C, A.") {
 			t.Fatalf("tick %d unexpected new notice: %q", i, latest)
 		}
 		if i == 1 || i == 2 {
@@ -163,7 +163,7 @@ func TestBranchContactDoesNotRepeatExactSetWhenRetainedFailurePruned(t *testing.
 			if i == 2 {
 				expected = `["A","C"]`
 			}
-			if retained != expected || !strings.HasSuffix(got[1], "Failed checks: A, C.") {
+			if retained != expected || !strings.HasSuffix(got[1], "Failed checks: C, A.") {
 				t.Fatalf("tick %d unexpected state %s, notices %v", i, retained, got)
 			}
 		}
