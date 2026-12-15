@@ -205,6 +205,11 @@ AND body LIKE '%second-build%'`, f.home, f.operator).Scan(&count); err != nil ||
 					t.Fatalf("retry duplicated the committed operator occurrence: %d, %v", count, err)
 				}
 				assertNotices(1)
+				p.name = "first-build"
+				if err := m.Check(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+				assertNotices(2)
 				return
 			}
 			assertNotices(0)
@@ -368,9 +373,18 @@ func TestCommittedRedChangeWithoutContactReleasesPriorOccurrence(t *testing.T) {
 			t.Fatalf("monitor check err=%v expected failure=%t", err, wantErr)
 		}
 	}
+	countContact := func(want int) {
+		t.Helper()
+		var count int
+		if err := f.store.DB().QueryRowContext(t.Context(), `SELECT count(*) FROM inbox_messages WHERE body LIKE 'Branch develop is red%original-build%' AND project_id=? AND recipient_worker_id=?`,
+			f.home, f.operator).Scan(&count); err != nil || count != want {
+			t.Fatalf("original-build contact notices=%d want=%d err=%v", count, want, err)
+		}
+	}
 	check(true) // Failing contact; same worker's operator opening commits A.
 	exec(`DROP TRIGGER refuse_first_contact`)
 	check(false) // Retry of the same A is suppressed, not a new occurrence.
+	countContact(0)
 	exec(`DELETE FROM project_roles WHERE project_id=? AND role='contact'`, f.home)
 	p.name = "intervening-build"
 	check(false) // A committed B without a recipient still advances occurrence.
@@ -394,8 +408,10 @@ func TestCommittedRedChangeWithoutContactReleasesPriorOccurrence(t *testing.T) {
 	if got := getCursor(); got != cursor {
 		t.Fatalf("contact eligibility advanced the cursor: %q -> %q", cursor, got)
 	}
+	countContact(0)
 	p.name = "original-build"
 	check(false)
+	countContact(1)
 	check(false)
 	for pattern, want := range map[string]int{
 		"FireController health %original-build%": 1,

@@ -291,3 +291,32 @@ func TestWatchedBranchUnavailableActionsKeepsOnlyConfirmedCommitStatus(t *testin
 		t.Fatalf("complete green inventory did not resolve original warning: got %q want %q", id, original)
 	}
 }
+
+func TestWatchedBranchRedConfirmationRetainsEarlierFailureWhenNewStatusIsPending(t *testing.T) {
+	f := setup(t)
+	if _, err := f.store.DB().Exec(`INSERT INTO project_watched_branches VALUES(?, '["develop"]',1,'test','2026-01-01T00:00:00Z')`, f.home); err != nil {
+		t.Fatal(err)
+	}
+	a := reviewprovider.CICommitStatus{ID: 1, Context: "A", State: "failure"}
+	b := reviewprovider.CICommitStatus{ID: 2, Context: "B", State: "failure"}
+	p := &statusRepositoryFixture{branchFixture: branchFixture{head: strings.Repeat("a", 40), statusOnly: true}, statuses: []reviewprovider.CICommitStatus{a, b}}
+	m := instancehealth.New(f.store, instancehealth.Config{BranchCI: func(context.Context, string) instancehealth.BranchCIReader { return p }})
+	check := func(want string) {
+		t.Helper()
+		p.statusReads = 0
+		if err := m.Check(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		var retained string
+		if err := f.store.DB().QueryRowContext(t.Context(), `SELECT json_extract(value,'$.failed') FROM metadata WHERE key=?`, "instance_health:branch_ci:"+f.home+" develop").Scan(&retained); err != nil || retained != want {
+			t.Fatalf("retained failures=%q want=%q err=%v", retained, want, err)
+		}
+	}
+	check(`["A","B"]`)
+	p.head = strings.Repeat("b", 40)
+	p.statuses = []reviewprovider.CICommitStatus{b}
+	p.confirmationStatuses = []reviewprovider.CICommitStatus{b, {ID: 3, Context: "A", State: "pending"}}
+	check(`["A","B"]`)
+	p.confirmationStatuses = nil
+	check(`["B"]`)
+}

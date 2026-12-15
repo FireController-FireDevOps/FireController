@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"reflect"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -75,8 +76,12 @@ func TestActionsRunDiagnosticSharedPermitSurvivesCallerCancellation(t *testing.T
 		t.Run(first, func(t *testing.T) {
 			f, scope, r := runDiagnosticSetup(t)
 			entered, release := make(chan struct{}), make(chan struct{})
+			unblock := sync.OnceFunc(func() { close(release) })
 			if first == "run" {
-				r.readRun = func(ctx context.Context, _ string, _, _, _ int64) (reviewprovider.ActionsRunObservation, error) {
+				r.readRun = func(ctx context.Context, repo string, id, runID, attempt int64) (reviewprovider.ActionsRunObservation, error) {
+					if r.runCalls.Load() > 1 {
+						return diagnosticRunFacts(repo, id, runID, attempt), nil
+					}
 					close(entered)
 					<-release
 					return reviewprovider.ActionsRunObservation{}, ctx.Err()
@@ -89,7 +94,7 @@ func TestActionsRunDiagnosticSharedPermitSurvivesCallerCancellation(t *testing.T
 				}
 			}
 			stop, done := refreshStart(t, f, r)
-			defer func() { close(release); refreshStop(t, stop, done) }()
+			defer func() { unblock(); refreshStop(t, stop, done) }()
 			ctx, cancel := context.WithCancel(t.Context())
 			answer := make(chan error, 1)
 			go func() {
@@ -127,9 +132,14 @@ func TestActionsRunDiagnosticSharedPermitSurvivesCallerCancellation(t *testing.T
 				t.Fatal("same-project source claim escaped", worked, err)
 			}
 			// Release the deliberately noncooperative controlled provider before stop.
-			release <- struct{}{}
+			unblock()
+			refreshWait(t, f, receipt.ID, "completed")
 			if r.scans.Load()+r.runCalls.Load() != 1 {
 				t.Fatal("diagnostic repeated", r.scans.Load(), r.runCalls.Load())
+			}
+			fresh, err := f.e.ObserveActionsRunDiagnostic(t.Context(), scope, 50, 2, 10)
+			if err != nil || fresh.Run.ID != 50 || r.scans.Load()+r.runCalls.Load() != 2 {
+				t.Fatal("fresh diagnostic did not acquire the released permit", fresh, err, r.scans.Load(), r.runCalls.Load())
 			}
 		})
 	}
@@ -138,24 +148,17 @@ func TestActionsRunDiagnosticCurrentBindingRecheck(t *testing.T) {
 	for _, kind := range []string{"repository", "configuration", "read_removed", "revoked", "restore_hold"} {
 		t.Run(kind, func(t *testing.T) {
 			f, scope, r := runDiagnosticSetup(t)
+			mutate, mutationResult := diagnosticBindingMutation(t, f, kind, "test-capability")
 			r.readRun = func(_ context.Context, repo string, id, runID, attempt int64) (reviewprovider.ActionsRunObservation, error) {
-				switch kind {
-				case "repository":
-					admissionSQL(t, f, `UPDATE projects SET github_repository_id=999 WHERE id=?`, attemptProject)
-				case "configuration":
-					f.configure(t, attemptProject, "test-capability", 1, true)
-				case "read_removed":
-					admissionSQL(t, f, `UPDATE grants SET can_read=0 WHERE credential_id='exec-reader-cred'`)
-				case "revoked":
-					admissionSQL(t, f, `UPDATE credentials SET revoked=1 WHERE id='exec-reader-cred'`)
-				case "restore_hold":
-					admissionSQL(t, f, `INSERT INTO metadata(key,value) VALUES('restore:provider_state','held')`)
+				if err := mutate(); err != nil {
+					return reviewprovider.ActionsRunObservation{}, err
 				}
 				return diagnosticRunFacts(repo, id, runID, attempt), nil
 			}
 			stop, done := refreshStart(t, f, r)
 			got, err := f.e.ObserveActionsRunDiagnostic(t.Context(), scope, 50, 2, 10)
 			refreshStop(t, stop, done)
+			requireDiagnosticMutation(t, mutationResult)
 			if err == nil || !reflect.DeepEqual(got, ActionsRunDiagnostic{}) || r.runCalls.Load() != 1 {
 				t.Fatal("stale authority returned facts", got, err)
 			}

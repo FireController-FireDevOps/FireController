@@ -349,3 +349,44 @@ func TestAmbiguousLongJobLabelsKeepCheckIDInContactBudget(t *testing.T) {
 		t.Fatalf("contact labels lost distinguishing IDs: %v", v.failed)
 	}
 }
+
+type lateStatusConfirmationFixture struct {
+	BranchCIReader
+	inventory reviewprovider.CIResultInventory
+}
+
+func (r lateStatusConfirmationFixture) CIResults(context.Context, string, string) (reviewprovider.CIResultInventory, error) {
+	return r.inventory, nil
+}
+
+func TestRedConfirmationRechecksInitiallyEmptyInventories(t *testing.T) {
+	ctx := t.Context()
+	for _, pending := range []bool{false, true} {
+		actions := redConfirmationInventoryFixture{inventory: reviewprovider.ActionsHeadInventory{Repository: "owner/repo", RepositoryID: 1, HeadSHA: "head"}}
+		statuses := lateStatusConfirmationFixture{inventory: reviewprovider.CIResultInventory{Repository: "owner/repo", HeadSHA: "head"}}
+		if pending {
+			actions.inventory.Runs = []reviewprovider.ActionsHeadRun{{CheckSuiteID: 1, WorkflowID: 1, Status: "queued", Event: "push", HeadBranch: "main"}}
+			statuses.inventory.Statuses = []reviewprovider.CICommitStatus{{ID: 2, Context: "external", State: "pending"}}
+		}
+		_, _, attemptsChanged := confirmRedBranchAttempts(ctx, actions, "owner/repo", 1, "head", "main",
+			map[int64]reviewprovider.ActionsHeadRun{}, reviewprovider.CIResultInventory{}, nil)
+		_, statusesChanged, _ := confirmRedBranchStatuses(ctx, statuses, "owner/repo", "head", reviewprovider.CIResultInventory{}, true)
+		if attemptsChanged != pending || statusesChanged != pending {
+			t.Fatalf("pending=%t: actions changed=%t statuses changed=%t", pending, attemptsChanged, statusesChanged)
+		}
+	}
+}
+
+func TestLongDuplicateCheckNamesKeepWorkflowInContactLabel(t *testing.T) {
+	name := strings.Repeat("界", 48)
+	a := reviewprovider.CICheckRun{ID: 1, SuiteID: 1, Name: name, Status: "completed", Conclusion: "failure"}
+	b := a
+	b.ID, b.SuiteID = 2, 2
+	runs := map[int64]reviewprovider.ActionsHeadRun{1: {WorkflowID: 1}, 2: {WorkflowID: 2}}
+	v := verdictOf(reviewprovider.CIResultInventory{Checks: []reviewprovider.CICheckRun{a, b}}, runs)
+	if len(v.failed) != 2 || len([]rune(v.failed[0])) != 48 || len([]rune(v.failed[1])) != 48 ||
+		!strings.HasSuffix(v.failed[0], " (workflow 1)") || !strings.HasSuffix(v.failed[1], " (workflow 2)") ||
+		!slices.Equal(v.ids, []string{"workflow:1:" + name, "workflow:2:" + name}) {
+		t.Fatalf("contact labels or stable failure IDs changed incorrectly: %+v", v)
+	}
+}
