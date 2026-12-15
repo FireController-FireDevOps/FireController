@@ -1,5 +1,6 @@
 import {
   useEffect,
+  useId,
   useRef,
   useState,
   useSyncExternalStore,
@@ -61,7 +62,9 @@ function ReviewPullPriorityEditor({ number }: { number: number }) {
         aria-label={`Priority for PR #${number}`}
         aria-pressed={priority}
         disabled={action.busy || (!action.locked && unavailable)}
-        title="Promote this PR’s stack in Auto order."
+        title={
+          priority ? 'Remove priority from this PR’s stack in Auto order.' : 'Promote this PR’s stack in Auto order.'
+        }
         onClick={() => {
           if (action.retained) void action.run(action.retained.input);
           else if (project.data) void action.run({ revision: project.data.revision, priority: !priority });
@@ -90,12 +93,14 @@ function ReviewPullPriorityEditor({ number }: { number: number }) {
 function SchedulingDetails({
   label,
   accessibleLabel,
+  help,
   children,
   onOpen,
   viewport = false,
 }: {
   label: string;
   accessibleLabel?: string;
+  help?: string;
   children: ReactNode;
   onOpen?(): void;
   viewport?: boolean;
@@ -177,7 +182,9 @@ function SchedulingDetails({
         }
       }}
     >
-      <summary aria-label={accessibleLabel}>{label}</summary>
+      <summary aria-label={accessibleLabel} title={help}>
+        {label}
+      </summary>
       <div className="review-scheduling-editor" ref={editorRef} popover={viewport ? 'manual' : undefined}>
         {children}
       </div>
@@ -474,6 +481,11 @@ export function ReviewPullSchedulingControl({ number }: { number: number }) {
       {writer && (
         <SchedulingDetails
           label={value?.paused ? 'Resume reviews' : 'Pause reviews'}
+          help={
+            value?.paused
+              ? 'Allow new Hosted and CLI reviews to start again.'
+              : 'Pause new Hosted and CLI reviews. Reviews already running can finish.'
+          }
           onOpen={() => {
             setEditEpoch((epoch) => epoch + 1);
             if (!value) void exact.refetch();
@@ -696,6 +708,7 @@ export function ReviewRoundsControl({
     <SchedulingDetails
       label={name}
       accessibleLabel={`${name} rounds`}
+      help={`Manage ${name} round limits and the clean-streak target.`}
       viewport
       onOpen={() => {
         setEditEpoch((epoch) => epoch + 1);
@@ -829,6 +842,7 @@ function CloseReviewRounds({ number, progress }: { number: number; progress?: Re
     <SchedulingDetails
       label="Close"
       accessibleLabel="Close reviews"
+      help="Close both review lanes. Reviews already running can finish."
       viewport
       onOpen={() => actions.forEach((action) => action.clearNotice())}
     >
@@ -895,22 +909,46 @@ function ReviewPullMergeControl({ pull, reviewClosed }: PullMergeControl) {
       ? 'The current PR head or base is unavailable.'
       : unavailableReason;
   const label = armed ? 'Auto-merge on' : intent === 'merge' ? 'Merge' : 'Auto-merge';
+  const helpID = useId();
+  const help = {
+    enable: 'Let GitHub merge this PR when its requirements are met.',
+    disable: 'Turn off GitHub auto-merge for this PR.',
+    merge: 'Merge this PR on GitHub now.',
+  }[intent];
+  const button = (
+    <button
+      type="button"
+      className="review-priority-toggle review-merge-toggle"
+      aria-pressed={intent !== 'merge' ? armed : undefined}
+      aria-describedby={reason ? helpID : undefined}
+      title={reason ? undefined : help}
+      disabled={Boolean(reason) || action.busy}
+      onClick={() =>
+        void action.run(action.retained?.input ?? { action: intent, head_sha: pull.head_sha, base_ref: pull.base_ref })
+      }
+    >
+      {action.busy ? 'Saving…' : action.locked ? 'Retry action' : label}
+    </button>
+  );
   return (
     <>
-      <button
-        type="button"
-        className="review-priority-toggle review-merge-toggle"
-        aria-pressed={intent !== 'merge' ? armed : undefined}
-        title={reason ?? (armed ? 'Turn off GitHub auto-merge' : label)}
-        disabled={Boolean(reason) || action.busy}
-        onClick={() =>
-          void action.run(
-            action.retained?.input ?? { action: intent, head_sha: pull.head_sha, base_ref: pull.base_ref },
-          )
-        }
-      >
-        {action.busy ? 'Saving…' : action.locked ? 'Retry action' : label}
-      </button>
+      {reason ? (
+        <span
+          className="review-merge-help-anchor"
+          role="group"
+          tabIndex={0}
+          aria-label={label}
+          aria-describedby={helpID}
+          title={reason}
+        >
+          {button}
+          <span id={helpID} className="review-merge-help" role="tooltip">
+            {reason}
+          </span>
+        </span>
+      ) : (
+        button
+      )}
       {action.error instanceof ApiError &&
       !action.error.outcomeUnknown &&
       (action.error.status === 403 || action.error.code.startsWith('github_merge_')) ? (

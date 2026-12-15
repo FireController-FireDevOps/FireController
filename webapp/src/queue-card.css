@@ -640,8 +640,35 @@
 .review-queue-controls {
   grid-template-columns: minmax(3.6rem, 0.85fr) minmax(0, 1fr) minmax(0, 1.15fr);
 }
-.review-split.review-queue-controls .review-merge-toggle {
+.review-split.review-queue-controls > :is(.review-merge-toggle, .review-merge-help-anchor) {
   grid-column: 3;
+}
+.review-merge-help-anchor {
+  position: relative;
+  display: grid;
+  grid-row: 1;
+  order: 0;
+}
+.review-merge-help-anchor > button:disabled {
+  pointer-events: none;
+}
+.review-merge-help {
+  display: none;
+  position: absolute;
+  inset: calc(100% + 4px) 0 auto auto;
+  z-index: 6;
+  box-sizing: border-box;
+  width: max-content;
+  max-width: min(15rem, calc(100vw - 16px));
+  padding: 6px 8px;
+  border: 1px solid var(--fc-surface_border, #cfccc7);
+  border-radius: 5px;
+  background: var(--fc-surface_background, #fff);
+  color: var(--fc-surface_text, #252833);
+  box-shadow: 0 5px 18px #0002;
+}
+.review-merge-help-anchor:focus-visible > .review-merge-help {
+  display: block;
 }
 .review-rounds-split {
   grid-template-columns: repeat(3, minmax(0, 1fr));

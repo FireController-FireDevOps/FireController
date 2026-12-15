@@ -93,10 +93,10 @@ describe('Scheduling inside the card at 900px or less', () => {
     const facts = html.indexOf('class="review-pull-facts"');
     const block = html.indexOf('aria-label="Scheduling for PR #7"');
     const hostedLane = html.indexOf('aria-label="Hosted CodeRabbit"');
-    const close = html.indexOf('<summary aria-label="Close reviews">Close</summary>');
-    const hosted = html.indexOf('<summary aria-label="Hosted rounds">Hosted</summary>');
+    const close = html.indexOf('<summary aria-label="Close reviews" title=');
+    const hosted = html.indexOf('<summary aria-label="Hosted rounds" title=');
     const cliLane = html.indexOf('aria-label="CLI CodeRabbit"');
-    const cli = html.indexOf('<summary aria-label="CLI rounds">CLI</summary>');
+    const cli = html.indexOf('<summary aria-label="CLI rounds" title=');
     expect(card).toBeGreaterThan(-1);
     const order = [card, facts, block, close, hosted, cli, hostedLane, cliLane];
     expect(order.every((index) => index >= 0)).toBe(true);
@@ -109,14 +109,14 @@ describe('Scheduling inside the card at 900px or less', () => {
   it('leaves out a lane the project has not set up', () => {
     const html = render(true, progress, ['hosted']);
     expect(html).toContain('aria-label="Hosted CodeRabbit"');
-    expect(html).toContain('<summary aria-label="Hosted rounds">Hosted</summary>');
+    expect(html).toContain('<summary aria-label="Hosted rounds" title=');
     expect(html).not.toContain('aria-label="CLI CodeRabbit"');
-    expect(html).not.toContain('<summary aria-label="CLI rounds">CLI</summary>');
+    expect(html).not.toContain('<summary aria-label="CLI rounds" title=');
   });
   it('shows read-only viewers no rounds buttons', () => {
     const html = render(false);
     expect(html).not.toMatch(/aria-label="(?:Hosted|CLI) rounds"|>Priority</u);
-    expect(html).not.toContain('<summary aria-label="Close reviews">Close</summary>');
+    expect(html).not.toContain('<summary aria-label="Close reviews" title=');
   });
   it('shows a manually closed lane in the finished tone', () => {
     const closed = { ...progress, channels: progress.channels.map((lane) => ({ ...lane, used: 1, closed: true })) };

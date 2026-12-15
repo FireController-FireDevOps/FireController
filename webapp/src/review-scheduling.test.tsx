@@ -77,7 +77,12 @@ describe('compact review scheduling controls', () => {
       expect(html).toContain('Reviews paused');
       expect(html).toContain('Prepared &lt;fixes&gt;');
       expect(html.includes('<summary>Scheduling</summary>')).toBe(writes);
-      expect(html.includes('<summary>Resume reviews</summary>')).toBe(writes);
+      expect(html.includes('title="Pause new Hosted and CLI reviews. Reviews already running can finish."')).toBe(
+        writes,
+      );
+      expect(
+        html.includes('<summary title="Allow new Hosted and CLI reviews to start again.">Resume reviews</summary>'),
+      ).toBe(writes);
       expect(html.includes('Authorizing worker')).toBe(writes);
       for (const read of [f.api.reviewScheduling, f.api.pullScheduling, f.api.workers])
         expect(read).not.toHaveBeenCalled();
@@ -174,14 +179,23 @@ describe('per-card Scheduling block', () => {
       />Queue<\/p><div class="review-split">[\s\S]*>Review rounds<\/p><div class="review-split review-rounds-split">/u,
     );
     expect(html).toContain('>Priority</button>');
-    expect(html).toContain('<summary>Resume reviews</summary>');
-    expect(html.indexOf('<summary aria-label="Close reviews">Close</summary>')).toBeGreaterThan(-1);
-    expect(html.indexOf('<summary aria-label="Close reviews">Close</summary>')).toBeLessThan(
-      html.indexOf('<summary aria-label="Hosted rounds">Hosted</summary>'),
+    expect(html).toContain(
+      '<summary title="Allow new Hosted and CLI reviews to start again.">Resume reviews</summary>',
     );
-    expect(html.indexOf('<summary aria-label="Hosted rounds">Hosted</summary>')).toBeLessThan(
-      html.indexOf('<summary aria-label="CLI rounds">CLI</summary>'),
+    expect(html.indexOf('<summary aria-label="Close reviews" title=')).toBeGreaterThan(-1);
+    expect(html.indexOf('<summary aria-label="Close reviews" title=')).toBeLessThan(
+      html.indexOf('<summary aria-label="Hosted rounds" title='),
     );
+    expect(html.indexOf('<summary aria-label="Hosted rounds" title=')).toBeLessThan(
+      html.indexOf('<summary aria-label="CLI rounds" title='),
+    );
+    for (const help of [
+      'Promote this PR’s stack in Auto order.',
+      'Close both review lanes. Reviews already running can finish.',
+      'Manage Hosted round limits and the clean-streak target.',
+      'Manage CLI round limits and the clean-streak target.',
+    ])
+      expect(html).toContain(`title="${help}"`);
     // Each menu offers more rounds, the clean-streak target and closing the lane.
     for (const text of ['Set remaining rounds', 'Clean-streak target', 'Close Hosted lane', 'Close CLI lane'])
       expect(html).toContain(text);
@@ -200,8 +214,17 @@ describe('per-card Scheduling block', () => {
       selected: typeof pull | NonNullable<ComponentProps<typeof ReviewPullScheduleBlock>['merge']>['pull'] = pull,
       writes = true,
     ) => block(writes, ['hosted', 'cli'], undefined, undefined, { pull: selected, reviewClosed });
-    expect(render(false)).toMatch(/title="Reviews must be closed[^"]*" disabled="">Auto-merge<\/button>/);
+    const blocked = render(false);
+    const helpID = blocked.match(/role="group" tabindex="0" aria-label="Auto-merge" aria-describedby="([^"]+)"/u)?.[1];
+    expect(helpID).toBeTruthy();
+    expect(blocked).toContain('title="Reviews must be closed before using this control."');
+    expect(blocked).toContain(`aria-describedby="${helpID}" disabled="">Auto-merge</button>`);
+    expect(blocked).toContain(
+      `id="${helpID}" class="review-merge-help" role="tooltip">Reviews must be closed before using this control.</span>`,
+    );
     const pending = render(true);
+    expect(pending).toContain('title="Let GitHub merge this PR when its requirements are met."');
+    expect(pending).not.toContain('review-merge-help-anchor');
     expect(pending).toMatch(/Priority<\/button>[\s\S]*Resume reviews<\/summary>[\s\S]*>Auto-merge<\/button>/);
     expect(render(true, { ...pull, merge_status: { state: 'ready', reason: 'github_clean' } })).toContain(
       '>Merge</button>',
@@ -233,13 +256,12 @@ describe('per-card Scheduling block', () => {
           ...(unavailable_action === 'disable' && { auto_merge: { method: 'merge', enabled_by: 'fixture' } }),
         },
       });
-      expect(html).toContain(
-        `title="GitHub does not allow the configured credential to ${action} this PR." disabled="">${label}</button>`,
-      );
+      expect(html).toContain(`title="GitHub does not allow the configured credential to ${action} this PR."><button`);
+      expect(html).toContain(`disabled="">${label}</button>`);
     }
     expect(
       render(true, { ...pull, merge_status: { state: 'ready', reason: 'github_clean', unavailable_action: 'enable' } }),
-    ).toContain('title="Merge">Merge</button>');
+    ).toContain('title="Merge this PR on GitHub now.">Merge</button>');
   });
   it('breaks rounds taken into decided, awaiting and running work and names uncounted runs', () => {
     const busy = {
@@ -282,12 +304,12 @@ describe('per-card Scheduling block', () => {
   });
   it('hides a lane button the PR does not have and all controls for read-only viewers', () => {
     const hostedOnly = block(true, ['hosted']);
-    expect(hostedOnly).toContain('<summary aria-label="Hosted rounds">Hosted</summary>');
+    expect(hostedOnly).toContain('<summary aria-label="Hosted rounds" title=');
     expect(hostedOnly).not.toContain('CLI rounds');
-    expect(hostedOnly).not.toContain('<summary aria-label="Close reviews">Close</summary>');
+    expect(hostedOnly).not.toContain('<summary aria-label="Close reviews" title=');
     const readonly = block(false, ['hosted', 'cli']);
     expect(readonly).not.toMatch(/aria-label="(?:Hosted|CLI) rounds"|>Priority</u);
-    expect(readonly).not.toContain('<summary aria-label="Close reviews">Close</summary>');
+    expect(readonly).not.toContain('<summary aria-label="Close reviews" title=');
     expect(readonly).toContain('Reviews paused');
   });
 });
