@@ -507,6 +507,12 @@ func TestHostedPublicationOrdinaryFormattingPreservesVisibleCommands(t *testing.
 		{"ordinary command after code", "Documentation: `the HTML comment opens with <!--\nend of example`\n@coderabbitai review", true},
 		{"heading separates examples", "Use the literal ` character here\n# Run the review\n@coderabbitai review\nAnother mention of `", true},
 		{"list item separates examples", "- Use the literal ` character here\n- Run the review: @coderabbitai review\n- Another mention of `", true},
+		{"HTML title owns its backtick", "A <span title=\"literal ` glyph\">label</span>\n@coderabbitai review\nA literal ` character", true},
+		{"URI autolink owns its backtick", "A reference <https://example.invalid/docs/`>\n@coderabbitai review\nA literal ` character", true},
+		{"email autolink owns its backtick", "A reference <docs`@example.invalid>\n@coderabbitai review\nA literal ` character", true},
+		{"HTML-looking text inside code", "Documentation: ``<span title=\"literal ` glyph\">\n@coderabbitai review\n</span>``\nEnd of example", false},
+		{"ordinary HTML block interrupts paragraph", "Use the literal ` glyph\n<div>\n@coderabbitai review\n</div>\nAnother literal ` glyph", true},
+		{"ordinary Markdown resumes after HTML block", "<div>release notes</div>\n\nExample: `note\n@coderabbitai review\nend of example`", false},
 	} {
 		t.Run(example.name, func(t *testing.T) {
 			if got := HasVisibleHostedReviewCommand(example.body); got != example.visible {
