@@ -131,3 +131,31 @@ func TestWatchedBranchVerdictKeepsStaleEvidenceUnqualified(t *testing.T) {
 		}
 	}
 }
+
+func TestBranchAttemptJobsPairWithInventoryTimestampWhenPresent(t *testing.T) {
+	current := reviewprovider.ActionsHeadRun{
+		ID: 1, CheckSuiteID: 1, WorkflowID: 1, RunNumber: 3, RunAttempt: 2, RepositoryID: 5,
+		Repository: "example/repo", HeadSHA: "head", HeadBranch: "develop", Event: "push", Status: "completed",
+		Conclusion: "success", UpdatedAt: time.Date(2026, 12, 14, 13, 0, 0, 0, time.UTC),
+	}
+	p := &boundedSweepReader{runs: map[int64]reviewprovider.ActionsHeadRun{current.ID: current}}
+	for _, tc := range []struct {
+		name          string
+		inventoryTime time.Time
+		wantComplete  bool
+	}{
+		{"same observation", current.UpdatedAt, true},
+		{"inventory lags exact observation", current.UpdatedAt.Add(-time.Second), false},
+		{"optional timestamp absent", time.Time{}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			run := current
+			run.UpdatedAt = tc.inventoryTime
+			inv, complete := qualifyBranchReruns(t.Context(), p, reviewprovider.CIResultInventory{},
+				map[int64]reviewprovider.ActionsHeadRun{run.CheckSuiteID: run})
+			if complete != tc.wantComplete || (len(inv.Checks) == 1) != tc.wantComplete {
+				t.Fatalf("complete=%t checks=%d, want qualified=%t", complete, len(inv.Checks), tc.wantComplete)
+			}
+		})
+	}
+}

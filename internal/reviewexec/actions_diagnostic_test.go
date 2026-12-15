@@ -158,6 +158,22 @@ func TestActionsDiagnosticFreshBindingAndAuthorityRechecked(t *testing.T) {
 		})
 	}
 }
+func TestActionsDiagnosticProviderErrorRequiresCurrentBinding(t *testing.T) {
+	f, scope, reader := diagnosticSetup(t)
+	reader.observe = func(context.Context, string, int64, time.Duration) (reviewprovider.ActionsLiveness, error) {
+		f.configure(t, attemptProject, "other-account", 1, true)
+		return reviewprovider.ActionsLiveness{}, &reviewprovider.Error{Code: "provider_rate_limited"}
+	}
+	cancel, done := refreshStart(t, f, reader)
+	got, err := f.e.ObserveActionsDiagnostic(t.Context(), scope, 24, 10)
+	var stale, want *core.Error
+	if !errors.As(err, &stale) || !errors.As(actionsDiagnosticUnavailable(), &want) ||
+		stale.Code != want.Code || !reflect.DeepEqual(stale.Details, want.Details) || !reflect.DeepEqual(got, ActionsDiagnostic{}) {
+		t.Fatalf("stale diagnostic result: %+v, %v", got, err)
+	}
+	refreshStop(t, cancel, done)
+}
+
 func TestActionsDiagnosticPreservesOnlySafeProviderLimitReasons(t *testing.T) {
 	for _, tc := range []struct{ code, want string }{
 		{"provider_response_too_large", "provider_response_too_large"},

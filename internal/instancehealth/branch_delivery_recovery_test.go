@@ -183,6 +183,10 @@ func TestUnwatchedBranchResolvesExactEpisodeWithItsReceipts(t *testing.T) {
 			branchStatePrefix+subject, branchOpeningKey(subject), branchOperatorOpeningKey(subject)); err != nil {
 			return err
 		}
+		original, err := openBranchEpisode(ctx, tx, subject)
+		if err != nil || original.ID == "" {
+			t.Fatalf("original watched episode not found: %v, %v", original, err)
+		}
 		// Call the specific cleanup transaction without any paged recovery.
 		f := finding{keep: map[string]bool{}, branches: &branchFindings{stored: map[string]string{subject: "{}"}}}
 		var isolated []error
@@ -192,6 +196,10 @@ func TestUnwatchedBranchResolvesExactEpisodeWithItsReceipts(t *testing.T) {
 		issue, err := openBranchEpisode(ctx, tx, subject)
 		if err != nil || issue.ID != "" {
 			t.Fatalf("unwatched episode still open: %v, %v", issue, err)
+		}
+		var state string
+		if err := tx.QueryRowContext(ctx, `SELECT state FROM instance_health_issues WHERE id=?`, original.ID).Scan(&state); err != nil || state != "resolved" {
+			t.Fatalf("original episode should remain resolved: id=%s state=%q err=%v", original.ID, state, err)
 		}
 		var remaining int
 		if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM metadata WHERE key IN (?,?,?)`,

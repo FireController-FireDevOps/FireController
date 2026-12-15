@@ -280,7 +280,9 @@ func qualifyBranchRerunsWithWitnesses(ctx context.Context, reader BranchCIReader
 		if err != nil || r.ID != run.ID || r.CheckSuiteID != run.CheckSuiteID || r.WorkflowID != run.WorkflowID ||
 			r.RunNumber != run.RunNumber || r.RunAttempt != run.RunAttempt || r.RepositoryID != run.RepositoryID ||
 			!strings.EqualFold(r.Repository, run.Repository) || r.HeadSHA != run.HeadSHA || r.Event != run.Event ||
-			r.Status != run.Status || r.Conclusion != run.Conclusion || (len(a.Jobs) == 0 && !branchFailure(run.Conclusion)) {
+			r.Status != run.Status || r.Conclusion != run.Conclusion ||
+			(!run.UpdatedAt.IsZero() && !r.UpdatedAt.Equal(run.UpdatedAt)) ||
+			(len(a.Jobs) == 0 && !branchFailure(run.Conclusion)) {
 			unavailable(run)
 			continue
 		}
@@ -295,7 +297,7 @@ func qualifyBranchRerunsWithWitnesses(ctx context.Context, reader BranchCIReader
 		// Persist no failure or liveness estimate in the continuation cache.
 		// A witness captures immutable completed jobs only, and reuse still
 		// requires exact fresh inventory and normal green confirmation.
-		if keep != nil && !run.UpdatedAt.IsZero() && r.UpdatedAt.Equal(run.UpdatedAt) && (run.Conclusion == "success" || run.Conclusion == "neutral" || run.Conclusion == "skipped") && len(checks) > 0 && !slices.ContainsFunc(checks, func(c reviewprovider.CICheckRun) bool {
+		if keep != nil && !run.UpdatedAt.IsZero() && (run.Conclusion == "success" || run.Conclusion == "neutral" || run.Conclusion == "skipped") && len(checks) > 0 && !slices.ContainsFunc(checks, func(c reviewprovider.CICheckRun) bool {
 			return c.Status != "completed" || c.Conclusion == "stale" || branchFailure(c.Conclusion)
 		}) {
 			keep(run, checks)
@@ -1118,7 +1120,8 @@ func persistBranchSubject(ctx context.Context, tx *sql.Tx, subject string, upser
 	// An operator opening covers the matching exact observation and
 	// contact occurrence, never a later red-to-red revisit of its set.
 	if !overflow && issue.ID != "" && receipt.Issue == issue.ID && receipt.Project == project &&
-		receipt.Transition == observed.redTransitions[subject] && slices.Contains(receipt.Delivered, worker) {
+		(receipt.Transition == observed.redTransitions[subject] ||
+			(receipt.FailureSet != "" && receipt.FailureSet == observed.redFailureSets[subject])) && slices.Contains(receipt.Delivered, worker) {
 		if receipt.ContactCursor != "" {
 			cursor, err := branchContactCursor(ctx, tx, subject)
 			if err != nil {
@@ -1137,15 +1140,18 @@ func persistBranchSubject(ctx context.Context, tx *sql.Tx, subject string, upser
 	// repeat the notice. Bind the delivered observation to the current
 	// occurrence and recipient so a real intervening transition may re-open it.
 	contactKey := "instance_health:branch_contact_exact:" + subject
-	transition := observed.redTransitions[subject]
+	transition, failureSet := observed.redTransitions[subject], observed.redFailureSets[subject]
 	if !overflow && transition != "" && (len(prior.Failed) != 0 || prior.Overflow) {
 		cursor, err := branchContactCursor(ctx, tx, subject)
 		if err != nil {
 			return branchContactError{err}
 		}
 		var exact bool
-		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM metadata WHERE key=? AND value=?)`,
-			contactKey, cursor+" "+worker+" "+transition).Scan(&exact); err != nil {
+		// Legacy receipts bind the original head; current receipts bind the
+		// same repository and failure set independently of head movement.
+		prefix := cursor + " " + worker + " "
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM metadata WHERE key=? AND (value=? OR (?<>'' AND value=?)))`,
+			contactKey, prefix+transition, failureSet, prefix+"set:"+failureSet).Scan(&exact); err != nil {
 			return branchContactError{err}
 		}
 		if cursor != "" && cursor != "0" && exact {
@@ -1162,8 +1168,12 @@ func persistBranchSubject(ctx context.Context, tx *sql.Tx, subject string, upser
 		return branchContactError{err}
 	}
 	if id != "" && transition != "" {
+		identity := transition
+		if failureSet != "" {
+			identity = "set:" + failureSet
+		}
 		if _, err := tx.ExecContext(ctx, `INSERT INTO metadata(key,value) VALUES(?,?)
- ON CONFLICT(key) DO UPDATE SET value=excluded.value`, contactKey, revision+" "+worker+" "+transition); err != nil {
+ ON CONFLICT(key) DO UPDATE SET value=excluded.value`, contactKey, revision+" "+worker+" "+identity); err != nil {
 			return branchContactError{err}
 		}
 	}
