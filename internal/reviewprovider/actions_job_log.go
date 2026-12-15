@@ -449,15 +449,16 @@ func contentRange(value string) (int64, int64, int64, bool) {
 // jobLogSizeWitness checks a stream's close against a validated range probe
 // without truncating a larger stream to the probe's size.
 type jobLogSizeWitness struct {
-	reader         io.Reader
-	expected, read int64
-	confirmed      bool
+	reader          io.Reader
+	expected, read  int64
+	requireExactEOF bool
+	confirmed       bool
 }
 
 func (w *jobLogSizeWitness) Read(p []byte) (int, error) {
 	n, err := w.reader.Read(p)
 	w.read += int64(n)
-	if err == io.EOF {
+	if err == io.EOF && w.requireExactEOF {
 		if w.read != w.expected {
 			return n, io.ErrUnexpectedEOF
 		}
@@ -579,10 +580,10 @@ func readJobLogExcerpt(ctx context.Context, location *url.URL) (ActionsJobLog, e
 	var body io.Reader = response.Body
 	unframed := response.StatusCode == http.StatusOK && !jobLogHasFramedEOF(response)
 	var sized *jobLogSizeWitness
-	if unframed && explicitTailSize >= 0 {
-		// Keep reading the bounded stream normally. Only an EOF at the
-		// independently observed size can make its unterminated last line whole.
-		sized = &jobLogSizeWitness{reader: body, expected: explicitTailSize}
+	if response.StatusCode == http.StatusOK && total < 0 && explicitTailSize >= 0 {
+		// Account for bytes beyond the last whole line before retaining the
+		// probe size. Only unframed EOF requires an exact size witness.
+		sized = &jobLogSizeWitness{reader: body, expected: explicitTailSize, requireExactEOF: unframed}
 		body = sized
 	}
 	if response.StatusCode == http.StatusOK {

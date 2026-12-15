@@ -3,7 +3,9 @@ package instancehealth
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"path/filepath"
 	"strings"
@@ -20,11 +22,12 @@ type syntheticHealthPushTransport func(*http.Request) (*http.Response, error)
 func (f syntheticHealthPushTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
 func TestBranchPushUsesCurrentWatchAndRetainsIndependentClearance(t *testing.T) {
-	for _, mode := range []string{"normal", "no-reader", "detector-failure", "initial-watch-error", "watch-error-after-first-push"} {
+	for _, mode := range []string{"normal", "no-reader", "detector-failure", "initial-watch-error", "watch-error-after-first-push", "ambiguous-clear-before-fallback"} {
 		t.Run(mode, func(t *testing.T) {
 			failReconcile := mode == "detector-failure"
 			initialWatchError := mode == "initial-watch-error"
-			laterWatchError := mode == "watch-error-after-first-push"
+			ambiguousClear := mode == "ambiguous-clear-before-fallback"
+			laterWatchError := mode == "watch-error-after-first-push" || ambiguousClear
 			ctx := t.Context()
 			store, err := core.Open(ctx, filepath.Join(t.TempDir(), "private"))
 			if err != nil {
@@ -56,6 +59,42 @@ func TestBranchPushUsesCurrentWatchAndRetainsIndependentClearance(t *testing.T) 
 					return err
 				}
 				watch := `["watched","removed-after-selection"]`
+				if laterWatchError {
+					// Fill the initial page with openings, leaving the
+					// independent clearance for the fallback pass.
+					for i := 0; i < 3; i++ {
+						project := fmt.Sprintf("overflow-%d", i)
+						if _, err := tx.ExecContext(ctx, "INSERT INTO projects VALUES(?,?,?,?)", project, project, i+2, "owner/"+project); err != nil {
+							return err
+						}
+						branches := make([]string, 0, 6)
+						for j := 0; j < 6; j++ {
+							if ambiguousClear && i == 2 && j == 5 {
+								break
+							}
+							branch := fmt.Sprintf("branch-%d", j)
+							branches = append(branches, branch)
+							if err := observe(ctx, tx, now, observation{kind: branchCIKind, subject: branchSubject(project, branch), severity: "critical", detail: branch}, nil); err != nil {
+								return err
+							}
+						}
+						raw, err := json.Marshal(branches)
+						if err != nil {
+							return err
+						}
+						if _, err := tx.ExecContext(ctx, "INSERT INTO project_watched_branches VALUES(?, ?, 1, 'synthetic', ?)", project, string(raw), stamp(now)); err != nil {
+							return err
+						}
+					}
+				}
+				if ambiguousClear {
+					if err := observe(ctx, tx, now, observation{kind: branchCIKind, subject: branchSubject("project", "ambiguous"), severity: "critical", detail: "ambiguous"}, nil); err != nil {
+						return err
+					}
+					if _, err := tx.ExecContext(ctx, `UPDATE instance_health_issues SET state='resolved', resolved_at=?, last_push_at=? WHERE subject='project ambiguous'`, stamp(now), stamp(now.Add(-2*time.Hour))); err != nil {
+						return err
+					}
+				}
 				if failReconcile || initialWatchError {
 					watch = "invalid stored watch"
 				}
@@ -68,6 +107,9 @@ func TestBranchPushUsesCurrentWatchAndRetainsIndependentClearance(t *testing.T) 
 			client := &http.Client{Transport: syntheticHealthPushTransport(func(r *http.Request) (*http.Response, error) {
 				title := r.Header.Get("Title")
 				titles = append(titles, title)
+				if ambiguousClear && strings.Contains(title, "project ambiguous") {
+					return nil, errors.New("ambiguous synthetic delivery")
+				}
 				if strings.HasPrefix(title, "FireController critical: ") {
 					watch := `["watched"]`
 					if laterWatchError {
@@ -97,9 +139,11 @@ func TestBranchPushUsesCurrentWatchAndRetainsIndependentClearance(t *testing.T) 
 			} else if err != nil {
 				t.Fatal(err)
 			}
-			var clear, watched int
+			var clear, watched, ambiguous int
 			for _, title := range titles {
 				switch {
+				case ambiguousClear && strings.HasPrefix(title, "FireController cleared: ") && strings.Contains(title, "project ambiguous"):
+					ambiguous++
 				case strings.HasPrefix(title, "FireController cleared: ") && strings.Contains(title, "project cleared"):
 					clear++
 				case strings.HasPrefix(title, "FireController critical: ") && strings.Contains(title, "project watched"):
@@ -112,7 +156,7 @@ func TestBranchPushUsesCurrentWatchAndRetainsIndependentClearance(t *testing.T) 
 			if failReconcile || initialWatchError || mode == "no-reader" {
 				wantWatched = 0
 			}
-			if clear != 1 || watched != wantWatched {
+			if clear != 1 || watched != wantWatched || ambiguousClear && ambiguous != 1 {
 				t.Fatalf("unexpected synthetic pushes: %v", titles)
 			}
 			var persisted string

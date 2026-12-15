@@ -86,12 +86,18 @@ func TestBranchContactReceivesNewExactRedWhilePriorFailureIsUnconfirmed(t *testi
 	}
 }
 
-type pruningWorkflowCI struct{ tick int }
+type pruningWorkflowCI struct {
+	tick int
+	head string
+}
 
 func (p *pruningWorkflowCI) BranchRepository(ctx context.Context, repository string) (reviewprovider.Repository, error) {
 	return (&branchFixture{}).BranchRepository(ctx, repository)
 }
 func (p *pruningWorkflowCI) BranchHead(context.Context, string, string) (string, error) {
+	if p.head != "" {
+		return p.head, nil
+	}
 	return strings.Repeat("a", 40), nil
 }
 func (p *pruningWorkflowCI) ActionsRunsForHead(_ context.Context, repo string, id int64, head string) (reviewprovider.ActionsHeadInventory, error) {
@@ -134,6 +140,9 @@ func TestBranchContactDoesNotRepeatExactSetWhenRetainedFailurePruned(t *testing.
 	m := instancehealth.New(f.store, instancehealth.Config{BranchCI: func(context.Context, string) instancehealth.BranchCIReader { return provider }})
 	for i, want := range []int{1, 2, 2, 3, 4} {
 		provider.tick = i
+		if i == 2 {
+			provider.head = strings.Repeat("b", 40)
+		}
 		if err := m.Check(t.Context()); err != nil {
 			t.Fatal(err)
 		}
