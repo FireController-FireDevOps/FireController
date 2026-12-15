@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"math"
 	"net/http"
+	"strings"
 	"unicode/utf8"
 
 	"github.com/benhook1013/FireController/internal/strictjson"
@@ -100,6 +101,24 @@ func validProjectMapChangeText(c ProjectMapChanges) bool {
 	return true
 }
 
+// Typed updates have no raw input document. Trim only the selected fields
+// before enforcing the same encoded budget used by their outgoing request.
+func normalizeTypedProjectMapChanges(c ProjectMapChanges) ProjectMapChanges {
+	if c.Title != nil {
+		title := strings.TrimSpace(*c.Title)
+		c.Title = &title
+	}
+	if c.Phases != nil && *c.Phases != nil {
+		phases := normalizeProjectMap(ProjectMapEditable{Phases: *c.Phases}).Phases
+		c.Phases = &phases
+	}
+	if c.Links != nil && *c.Links != nil {
+		links := normalizeProjectMap(ProjectMapEditable{Links: *c.Links}).Links
+		c.Links = &links
+	}
+	return c
+}
+
 func ValidateUpdateProjectMapEntryRequest(request UpdateProjectMapEntryRequest) error {
 	if request.ExpectedRevision < 1 || request.ExpectedRevision == math.MaxInt64 {
 		return fail("invalid_revision", "Supply a writable expected map-entry revision.", "Read the entry and supply its revision explicitly.", 400)
@@ -107,7 +126,7 @@ func ValidateUpdateProjectMapEntryRequest(request UpdateProjectMapEntryRequest) 
 	if !validProjectMapChangeText(request.Changes) {
 		return mutationValidation()
 	}
-	encoded, err := json.Marshal(request.Changes)
+	encoded, err := json.Marshal(normalizeTypedProjectMapChanges(request.Changes))
 	if err != nil {
 		return mutationValidation()
 	}
@@ -122,7 +141,7 @@ func (c *Client) UpdateProjectMapEntry(ctx context.Context, key, id string, requ
 	if err := ValidateUpdateProjectMapEntryRequest(request); err != nil {
 		return ProjectMapReceipt{}, err
 	}
-	encoded, _ := json.Marshal(request.Changes)
+	encoded, _ := json.Marshal(normalizeTypedProjectMapChanges(request.Changes))
 	request.Changes, _ = DecodeProjectMapChanges(encoded)
 	var result ProjectMapReceipt
 	if err := c.mutate(ctx, http.MethodPatch, c.projectMapPath(id), key, request, http.StatusOK, &result); err != nil {

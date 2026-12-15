@@ -96,8 +96,15 @@ func canonicalizeMapPositionField(raw json.RawMessage) (json.RawMessage, bool) {
 		return nil, false
 	}
 	fields["position"] = canonical
-	encoded, err := json.Marshal(fields)
-	return encoded, err == nil
+	// Preserve ordinary literal prose at this intermediate step. The
+	// client still checks the raw and the final canonical encoded bounds.
+	var encoded bytes.Buffer
+	encoder := json.NewEncoder(&encoded)
+	encoder.SetEscapeHTML(false)
+	if err := encoder.Encode(fields); err != nil {
+		return nil, false
+	}
+	return bytes.TrimSuffix(encoded.Bytes(), []byte("\n")), true
 }
 
 func projectMapArguments(name string, data json.RawMessage) (arguments, error) {

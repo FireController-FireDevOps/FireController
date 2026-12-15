@@ -73,3 +73,10 @@ func TestProjectMapReadUsesExactSchemaIntegers(t *testing.T) {
 		}
 	}
 }
+
+func TestProjectMapPositionNormalizationPreservesLiteralProse(t *testing.T) {
+	got, ok := canonicalizeMapPositionField(json.RawMessage(`{"description":"A < B & C > D","position":1.0}`))
+	if !ok || string(got) != `{"description":"A < B & C > D","position":1}` {
+		t.Fatalf("position normalization changed nearby prose encoding: %s", got)
+	}
+}

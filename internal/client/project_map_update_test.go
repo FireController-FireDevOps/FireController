@@ -50,7 +50,9 @@ func TestProjectMapPartialClientActualAPILostReceiptReplayAndPreservation(t *tes
 	}))
 	defer s.Close()
 	c := f.newClient(t, f.admin, f.sender, s.URL)
-	original, err := c.CreateProjectMapEntry(t.Context(), "create", mapEditable())
+	initial := mapEditable()
+	initial.Position = 42
+	original, err := c.CreateProjectMapEntry(t.Context(), "create", initial)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -70,7 +72,7 @@ func TestProjectMapPartialClientActualAPILostReceiptReplayAndPreservation(t *tes
 		t.Fatal(replay, err)
 	}
 	current, err := c.ProjectMapEntry(t.Context(), original.ID)
-	if err != nil || current.Title != "Renamed" || current.Description != "" || len(current.Links) != 0 || !reflect.DeepEqual(current.Phases, mapEditable().Phases) || current.Where != mapEditable().Where {
+	if err != nil || current.Title != "Renamed" || current.Position != 0 || current.Description != "" || len(current.Links) != 0 || !reflect.DeepEqual(current.Phases, mapEditable().Phases) || current.Where != mapEditable().Where {
 		t.Fatal(current, err)
 	}
 	_, err = c.UpdateProjectMapEntry(t.Context(), "stale", original.ID, request)
