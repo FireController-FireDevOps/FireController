@@ -42,6 +42,9 @@ var ErrScheduledPush = errors.New("scheduled health notification failed")
 // failed send when the durable delivery receipt could not be recorded.
 var ErrBranchPushReceipt = errors.New("accepted branch health notification receipt could not be recorded")
 
+// ErrBranchPushWatchRead identifies branch opening eligibility read failures.
+var ErrBranchPushWatchRead = errors.New("branch health notification watch state could not be read")
+
 // ErrScheduledInbox marks failure of the independent inbox notice pass.
 var ErrScheduledInbox = errors.New("scheduled health inbox notice failed")
 
@@ -908,7 +911,7 @@ func (m *Monitor) pushForExcept(ctx context.Context, now time.Time, filter healt
 	})
 	if err != nil {
 		if !clearOnly && watchReadFailed && ctx.Err() == nil {
-			return errors.Join(err, m.pushForExcept(ctx, now, filter, true, nil))
+			return errors.Join(ErrBranchPushWatchRead, err, m.pushForExcept(ctx, now, filter, true, nil))
 		}
 		return err
 	}
@@ -975,7 +978,7 @@ func (m *Monitor) pushForExcept(ctx context.Context, now time.Time, filter healt
 		})
 		if err != nil {
 			if watchReadFailed && ctx.Err() == nil {
-				failed = errors.Join(failed, err)
+				failed = errors.Join(failed, ErrBranchPushWatchRead, err)
 				openingWatchFailed = true
 				blockedWatchProjects[openingProject] = true
 				continue

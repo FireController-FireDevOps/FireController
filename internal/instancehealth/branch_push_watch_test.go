@@ -167,14 +167,14 @@ func TestBranchPushUsesCurrentWatchAndRetainsIndependentClearance(t *testing.T) 
 				}
 			} else if err := monitor.push(ctx, now); initialWatchError || laterWatchError {
 				var watchErr *core.Error
-				if !errors.As(err, &watchErr) || watchErr.Code != "storage_unavailable" {
+				if !errors.Is(err, ErrBranchPushWatchRead) || !errors.As(err, &watchErr) || watchErr.Code != "storage_unavailable" {
 					t.Fatalf("expected classified watch read error, got %v", err)
 				}
 				if errors.Is(err, ErrBranchPushReceipt) != receiptError {
 					t.Fatalf("accepted branch receipt classification mismatch: %v", err)
 				}
 			} else if normalReceiptError || openingReceiptError {
-				if !errors.Is(err, ErrBranchPushReceipt) || errors.Is(err, ErrScheduledPush) {
+				if !errors.Is(err, ErrBranchPushReceipt) || errors.Is(err, ErrScheduledPush) || errors.Is(err, ErrBranchPushWatchRead) {
 					t.Fatalf("expected only accepted branch receipt failure, got %v", err)
 				}
 			} else if failedOpenings {

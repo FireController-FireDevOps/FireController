@@ -205,7 +205,7 @@ func TestActionsRunsForHeadRequiredFieldsAndBindingsFailClosed(t *testing.T) {
 }
 
 func TestActionsRunsForHeadPaginationTotalAndWorkflowNumberConflicts(t *testing.T) {
-	for _, mode := range []string{"total_drift", "impossible_drift", "drift_bad_identity", "missing_rows", "empty_next", "duplicate_id", "conflicting_id", "workflow_number", "missing_head", "changed_head", "suite_filter", "extra_event", "duplicate_head", "loop", "foreign", "encoded_path", "null_second", "partial_forbidden"} {
+	for _, mode := range []string{"total_drift", "impossible_drift", "contradictory_next", "drift_bad_identity", "missing_rows", "empty_next", "duplicate_id", "conflicting_id", "workflow_number", "missing_head", "changed_head", "suite_filter", "extra_event", "duplicate_head", "loop", "foreign", "encoded_path", "null_second", "partial_forbidden"} {
 		t.Run(mode, func(t *testing.T) {
 			var origin string
 			var calls atomic.Int64
@@ -258,6 +258,9 @@ func TestActionsRunsForHeadPaginationTotalAndWorkflowNumberConflicts(t *testing.
 						total = 3
 					case "impossible_drift":
 						total = 0
+					case "contradictory_next":
+						total = 1
+						w.Header().Set("Link", "<"+origin+headRunsPath+"?page=3&per_page=100&head_sha="+headRunsSHA+">; rel=next")
 					case "drift_bad_identity":
 						total = 3
 						row["repository"] = map[string]any{"id": 99, "full_name": "Owner/Repo"}
@@ -282,9 +285,13 @@ func TestActionsRunsForHeadPaginationTotalAndWorkflowNumberConflicts(t *testing.
 			origin = server.URL
 			got, err := testGitHub(server, "").ActionsRunsForHead(t.Context(), "owner/repo", 20, headRunsSHA)
 			assertNoHeadRuns(t, got, err)
-			if mode == "total_drift" || mode == "drift_bad_identity" || mode == "impossible_drift" {
+			if mode == "total_drift" || mode == "drift_bad_identity" || mode == "impossible_drift" || mode == "contradictory_next" {
 				got, ok := err.(*Error)
-				if !ok || (got.Code == "provider_inventory_incomplete") != (mode == "total_drift") {
+				want := "provider_invalid_response"
+				if mode == "total_drift" {
+					want = "provider_inventory_incomplete"
+				}
+				if !ok || got.Code != want {
 					t.Fatalf("count classification for %s: %v", mode, err)
 				}
 			}
