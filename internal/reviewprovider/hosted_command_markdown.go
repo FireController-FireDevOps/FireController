@@ -39,7 +39,7 @@ const publicationPlainLinkTitle = `(?:[ 	]+(?:"[^"\r\n]*"|'[^'\r\n]*'|\([^()\r\n
 
 var publicationLinkOwner = regexp.MustCompile(
 	`\[` + publicationPlainLinkLabel + `\]\([ \t]*(?:` + publicationPlainLinkDestination + `|<` + publicationPlainLinkDestination + `>)` + publicationPlainLinkTitle + `[ \t]*\)` +
-		`|^ {0,3}\[` + publicationPlainLinkLabel + `\]:[ \t]*(?:` + publicationPlainLinkDestination + `|<` + publicationPlainLinkDestination + `>)` + publicationPlainLinkTitle + `[ \t]*(?:\r?\n|$)`,
+		`|^(?: {0,3}\[` + publicationPlainLinkLabel + `\]:[ \t]*(?:` + publicationPlainLinkDestination + `|<` + publicationPlainLinkDestination + `>)` + publicationPlainLinkTitle + `[ \t]*(?:\r?\n|$))+`,
 )
 var publicationStandaloneHTML = regexp.MustCompile(`^(?:` + publicationInlineHTMLTag + `)[ \t]*$`)
 
@@ -87,7 +87,7 @@ func publicationMaskInlineCode(body string) string {
 		rawHTML = false
 		marker, width := publicationFenceDelimiter(trimmed, indent)
 		if fence != 0 {
-			if marker == fence && width >= fenceLength && strings.TrimSpace(trimmed[width:]) == "" {
+			if marker == fence && width >= fenceLength && publicationFenceClosingSuffix(trimmed[width:]) {
 				fence = 0
 			}
 			start, offset = end, end
@@ -165,6 +165,11 @@ func publicationTrackRawComments(line string, hidden *bool) {
 		*hidden = !*hidden
 		line = line[at+len(marker):]
 	}
+}
+
+// CommonMark closing fences permit only ASCII spaces and tabs after the run.
+func publicationFenceClosingSuffix(suffix string) bool {
+	return strings.Trim(suffix, " \t") == ""
 }
 
 func publicationFenceDelimiter(trimmed string, indent int) (byte, int) {
