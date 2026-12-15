@@ -799,6 +799,9 @@ func (m *Monitor) pushForExcept(ctx context.Context, now time.Time, filter healt
 	m.mu.Unlock()
 	err := m.store.BackgroundWrite(ctx, func(ctx context.Context, tx *sql.Tx) error {
 		scope := due
+		if clearOnly {
+			clearCutoff = stamp(m.config.Now().Add(-clearRetryWindow))
+		}
 		args := []any{repeatCutoff, clearCutoff}
 		if len(attempted) != 0 {
 			scope += " AND id NOT IN (" + strings.TrimSuffix(strings.Repeat("?,", len(attempted)), ",") + ")"
@@ -814,10 +817,11 @@ func (m *Monitor) pushForExcept(ctx context.Context, now time.Time, filter healt
 			scope += watch
 			args = append(args, params...)
 		}
-		const normalOrder = `kind IN ('wake_failed','wake_stuck','controller_fault'),last_push_at,id`
+		const lowerTier = `kind IN ('wake_failed','wake_stuck','controller_fault')`
+		const normalOrder = lowerTier + ",last_push_at,id"
 		order := normalOrder
 		if !clearOnly && normalAfter.id != "" {
-			order = "(" + normalOrder + ")<=(?,?,?)," + normalOrder
+			order = lowerTier + ",CASE WHEN " + lowerTier + "=? THEN (last_push_at,id)<=(?,?) ELSE 0 END,last_push_at,id"
 			args = append(args, normalAfter.lowerPriority, normalAfter.lastPushAt, normalAfter.id)
 		}
 		if clearOnly {

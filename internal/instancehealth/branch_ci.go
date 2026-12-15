@@ -213,6 +213,9 @@ func confirmRedBranchStatuses(ctx context.Context, reader BranchCIReader, reposi
 	if err == nil && current.HeadSHA == head && strings.EqualFold(current.Repository, repository) {
 		fresh = latestBranchStatuses(current.Statuses)
 		checks = current.Checks
+		if checks == nil {
+			checks = []reviewprovider.CICheckRun{} // a successful empty check inventory
+		}
 	}
 	changed := fresh == nil
 	for key, status := range fresh {
@@ -263,7 +266,9 @@ func discardSupersededRedChecks(inv reviewprovider.CIResultInventory, workflows 
 		return branchAttemptKey{fallbackSuite: suite}
 	}
 	selected := selectedBranchAttempts(workflows)
+	finalIDs := make(map[indexedCheck]bool, len(final))
 	for _, check := range final {
+		finalIDs[indexedCheck{check.SuiteID, check.ID}] = true
 		run, known := workflows[check.SuiteID]
 		if !known || selected[key(check.SuiteID, run)].CheckSuiteID != run.CheckSuiteID {
 			continue
@@ -279,6 +284,21 @@ func discardSupersededRedChecks(inv reviewprovider.CIResultInventory, workflows 
 		}
 		if !seen || !sameIndexedBranchResult(before, check) {
 			invalidWorkflows[key(check.SuiteID, run)] = true
+		}
+	}
+	// Only a successful inventory can prove that an indexed failure
+	// disappeared. Rerun failures are established by exact-attempt jobs.
+	if final != nil {
+		for _, check := range initial {
+			run, known := workflows[check.SuiteID]
+			which := key(check.SuiteID, run)
+			if !known || selected[which].CheckSuiteID != run.CheckSuiteID || run.RunAttempt > 1 ||
+				check.Status != "completed" || !branchFailure(check.Conclusion) {
+				continue
+			}
+			if !finalIDs[indexedCheck{check.SuiteID, check.ID}] {
+				invalidWorkflows[which] = true
+			}
 		}
 	}
 	if len(invalidWorkflows) == 0 {
@@ -583,12 +603,12 @@ func verdictOf(inv reviewprovider.CIResultInventory, workflows map[int64]reviewp
 		}
 	}
 	for key := range newest {
-		names[displayName(key)]++
+		names[branchContactLabel(displayName(key), "")]++
 		identities[stableID(key)]++
 	}
 	decoratedLabel := func(key identity) string {
 		name := displayName(key)
-		if names[name] == 1 {
+		if names[branchContactLabel(name, "")] == 1 {
 			return name
 		}
 		var suffix string
@@ -604,7 +624,7 @@ func verdictOf(inv reviewprovider.CIResultInventory, workflows map[int64]reviewp
 	}
 	rendered := map[string]int{}
 	for key := range newest {
-		rendered[decoratedLabel(key)]++
+		rendered[branchContactLabel(decoratedLabel(key), "")]++
 	}
 	v := branchVerdict{pending: pending}
 	for key, r := range newest {
@@ -617,7 +637,7 @@ func verdictOf(inv reviewprovider.CIResultInventory, workflows map[int64]reviewp
 		if r.fail {
 			name := decoratedLabel(key)
 			id := stableID(key)
-			if !key.status && !key.aggregate && (rendered[name] > 1 || identities[id] > 1) {
+			if !key.status && !key.aggregate && (rendered[branchContactLabel(name, "")] > 1 || identities[id] > 1) {
 				// Labels may collide even when raw identities are distinct.
 				suffix := fmt.Sprintf(" [check %d]", key.checkID)
 				// Contact delivery keeps the first 48 normalized runes.
