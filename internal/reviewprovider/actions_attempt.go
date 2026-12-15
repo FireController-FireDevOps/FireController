@@ -131,7 +131,8 @@ func actionsState(status string, conclusion *string) (string, bool) {
 
 func actionsTime(value string) (time.Time, bool) {
 	instant, err := time.Parse(time.RFC3339Nano, value)
-	return instant.UTC(), err == nil && !instant.IsZero()
+	instant = instant.UTC()
+	return instant, err == nil && !instant.IsZero() && instant.Year() >= 0 && instant.Year() <= 9999
 }
 
 func validActionsRun(r githubActionsRun, repository, head string, suite int64) bool {

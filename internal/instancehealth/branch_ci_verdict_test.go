@@ -666,3 +666,71 @@ func TestPartialRerunAdvancesLogicalCheckIdentityWithoutDuplicateNotice(t *testi
 		t.Fatalf("second check on the newer attempt requires its own notice identity: %+v", peer)
 	}
 }
+
+type updatedFirstAttemptFixture struct {
+	redConfirmationInventoryFixture
+	results reviewprovider.CIResultInventory
+	reads   int
+}
+
+func (r *updatedFirstAttemptFixture) CIResults(context.Context, string, string) (reviewprovider.CIResultInventory, error) {
+	r.reads++
+	return r.results, nil
+}
+
+func TestRedConfirmationOnlyRetainsExactFirstAttemptFailureAfterVersionChange(t *testing.T) {
+	now := time.Now()
+	run := reviewprovider.ActionsHeadRun{ID: 10, CheckSuiteID: 1, WorkflowID: 1, RunAttempt: 1,
+		Status: "in_progress", Event: "push", HeadBranch: "main", UpdatedAt: now}
+	red := reviewprovider.CICheckRun{ID: 1, SuiteID: 1, Name: "known", Status: "completed", Conclusion: "failure"}
+	sibling := reviewprovider.CICheckRun{ID: 2, SuiteID: 1, Name: "sibling", Status: "in_progress"}
+	for _, mode := range []string{"exact", "different check", "attempt changed"} {
+		t.Run(mode, func(t *testing.T) {
+			current := run
+			current.UpdatedAt = now.Add(time.Second)
+			confirmed := red
+			if mode == "different check" {
+				confirmed.ID++
+			}
+			if mode == "attempt changed" {
+				current.RunAttempt++
+			}
+			r := &updatedFirstAttemptFixture{
+				redConfirmationInventoryFixture: redConfirmationInventoryFixture{inventory: reviewprovider.ActionsHeadInventory{
+					Repository: "owner/repo", RepositoryID: 1, HeadSHA: "head", Runs: []reviewprovider.ActionsHeadRun{current},
+				}},
+				results: reviewprovider.CIResultInventory{Repository: "owner/repo", HeadSHA: "head", Checks: []reviewprovider.CICheckRun{confirmed}},
+			}
+			inv := reviewprovider.CIResultInventory{Checks: []reviewprovider.CICheckRun{red, sibling}}
+			got, runs, changed := confirmRedBranchAttempts(t.Context(), r, "owner/repo", 1, "head", "main",
+				map[int64]reviewprovider.ActionsHeadRun{1: run}, inv, map[int64]reviewprovider.ActionsHeadRun{1: run})
+			if !changed {
+				t.Fatal("workflow timestamp or attempt movement must leave an incomplete observation")
+			}
+			if mode == "exact" {
+				gotVerdict := verdictOf(got, runs)
+				if r.reads != 1 || len(got.Checks) != 1 || got.Checks[0] != red || !gotVerdict.pending ||
+					!slices.Equal(gotVerdict.failed, []string{"known"}) {
+					t.Fatalf("expected only the freshly confirmed failure while pending, got %+v, %+v", got, gotVerdict)
+				}
+			} else if len(got.Checks) != 0 || len(runs) != 0 || (mode == "attempt changed" && r.reads != 0) {
+				t.Fatalf("obsolete rows must not survive: checks=%+v runs=%+v reads=%d", got.Checks, runs, r.reads)
+			}
+		})
+	}
+}
+
+func TestChangedBranchNoticePrioritizesNewExactFailureWithoutReorderingState(t *testing.T) {
+	prior := branchState{FailedIDs: []string{"A", "B", "C"}, Failed: []string{"A", "B", "C"}}
+	exact := branchVerdict{ids: []string{"A", "B", "D"}, failed: []string{"A", "B", "D"},
+		facts: []branchFailureFact{{ID: "A", Label: "A"}, {ID: "B", Label: "B"}, {ID: "D", Label: "D"}}}
+	if got := prioritizeBranchNoticeLabels(prior, exact); !slices.Equal(got, []string{"D", "A", "B"}) {
+		t.Fatalf("new exact failure omitted from the first two labels: %v", got)
+	}
+	if !slices.Equal(exact.ids, []string{"A", "B", "D"}) || !slices.Equal(exact.failed, []string{"A", "B", "D"}) {
+		t.Fatalf("canonical sets must be unchanged: %+v", exact)
+	}
+	if got := prioritizeBranchNoticeLabels(branchState{}, exact); !slices.Equal(got, exact.failed) {
+		t.Fatalf("initial notice must remain in normal order: %v", got)
+	}
+}

@@ -71,7 +71,7 @@ func (g *GitHub) actionsHeadRuns(ctx context.Context, path, repository string, r
 			return nil, err
 		}
 		budget.items += len(envelope.Runs)
-		if envelope.Runs == nil || len(envelope.Runs) > githubPageSize || budget.items > githubMaxItems || envelope.Total < 0 || envelope.Total > githubMaxItems {
+		if envelope.Runs == nil || len(envelope.Runs) > githubPageSize || budget.items > githubMaxItems || envelope.Total < int64(len(envelope.Runs)) || envelope.Total > githubMaxItems {
 			return nil, invalidResponse(false, http.StatusOK)
 		}
 		countChanged := total >= 0 && total != envelope.Total
