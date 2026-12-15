@@ -68,10 +68,6 @@ func validatePublicationChanges(in PublicationChanges) error {
 	if in.ExpectedRevision < 1 || in.ExpectedRevision == math.MaxInt64 {
 		return publicationChangesInvalid()
 	}
-	raw, err := json.Marshal(in)
-	if err != nil || len(raw) > MaxPublicationChangesBytes {
-		return publicationChangesInvalid()
-	}
 	selected := PublicationManifest{Slug: "preparation"}
 	selected.Presentation.Name = "Preparation validation"
 	changed := in.Description != nil
@@ -110,7 +106,7 @@ func validatePublicationChanges(in PublicationChanges) error {
 	if !changed {
 		return publicationChangesInvalid()
 	}
-	if _, err = publicsitemodel.NormalizeManifest(selected); err != nil {
+	if _, err := publicsitemodel.NormalizeManifest(selected); err != nil {
 		return publicationChangesInvalid()
 	}
 	return nil

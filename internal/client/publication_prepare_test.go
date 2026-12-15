@@ -13,6 +13,15 @@ import (
 	"github.com/benhook1013/FireController/internal/publicsitemodel"
 )
 
+func TestPublicationChangesSourceLimitDoesNotCountHTMLEscaping(t *testing.T) {
+	description := strings.Repeat("<", 1500)
+	raw := []byte(`{"expected_revision":1,"description":"` + description + `"}`)
+	plan, err := client.DecodePublicationChanges(raw)
+	if err != nil || plan.Description == nil || *plan.Description != description {
+		t.Fatal("bounded source description was rejected or changed")
+	}
+}
+
 func TestPublicationChangesRejectAmbiguousOrImplicitSelections(t *testing.T) {
 	good := `{"expected_revision":1,"job_refs":{"upsert":[{"key":"release","job_id":"job_` + strings.Repeat("a", 32) + `","summary_revision":2}]}}`
 	if _, err := client.DecodePublicationChanges([]byte(good)); err != nil {

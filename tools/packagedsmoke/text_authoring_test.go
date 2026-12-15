@@ -443,6 +443,16 @@ func TestPackagedTextAuthoringSmoke(t *testing.T) {
 	if readErr != nil || response.StatusCode != http.StatusOK {
 		t.Fatal("anonymous selected publication did not return a complete bounded response")
 	}
+	var snapshot struct {
+		Slug    string `json:"slug"`
+		Content struct {
+			Description string `json:"description"`
+		} `json:"content"`
+	}
+	if json.Unmarshal(body, &snapshot) != nil || snapshot.Slug != "authoring-smoke" ||
+		snapshot.Content.Description != "Changed introduction only" {
+		t.Fatal("anonymous selected publication did not return the complete expected JSON snapshot")
+	}
 	if !bytes.Contains(body, []byte("APPROVED_SUMMARY_ONE")) || !bytes.Contains(body, []byte("Unrelated editorial card")) || !bytes.Contains(body, []byte("Changed introduction only")) || !bytes.Contains(body, []byte("UNCHANGED_DESCRIPTION")) {
 		t.Fatal("prepared publication omitted approved content")
 	}
