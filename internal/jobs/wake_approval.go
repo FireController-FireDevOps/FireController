@@ -33,13 +33,13 @@ type wakeApprovalRequest struct {
 	Target                  string `json:"target"`
 }
 
-// validateWakeApprovalIndexes permits the constraints in the exact table DDL
-// and ordinary non-unique lookup indexes on its columns. Standalone unique,
-// partial or expression indexes can add write-time requirements not in the DDL.
-func validateWakeApprovalIndexes(ctx context.Context, q interface {
+// validateWakeApprovalAuxiliaryObjects permits the constraints in the exact
+// table DDL and ordinary non-unique lookup indexes on its columns, but no
+// undeclared triggers or indexes that add requirements to writes.
+func validateWakeApprovalAuxiliaryObjects(ctx context.Context, q interface {
 	QueryRowContext(context.Context, string, ...any) *sql.Row
 }) error {
-	var incompatible bool
+	var incompatible, trigger bool
 	if err := q.QueryRowContext(ctx, `SELECT EXISTS(
  SELECT 1 FROM pragma_index_list(?, 'main') AS idx
  WHERE idx.origin NOT IN ('pk', 'u') AND (
@@ -47,8 +47,14 @@ func validateWakeApprovalIndexes(ctx context.Context, q interface {
    SELECT 1 FROM pragma_index_xinfo(idx.name, 'main') AS cols
    WHERE cols.key = 1 AND (cols.cid < 0 OR COALESCE(cols.coll, '') COLLATE NOCASE NOT IN ('BINARY', 'NOCASE', 'RTRIM'))
   )
- ))`, wakeApprovalTable).Scan(&incompatible); err != nil {
+ )), EXISTS(
+ SELECT 1 FROM main.sqlite_schema
+ WHERE type='trigger' AND tbl_name=? COLLATE NOCASE
+ )`, wakeApprovalTable, wakeApprovalTable).Scan(&incompatible, &trigger); err != nil {
 		return err
+	}
+	if trigger {
+		return core.Fail("schema_invalid", "The wake approval table has an undeclared trigger.", 500)
 	}
 	if incompatible {
 		return core.Fail("schema_invalid", "The wake approval table has an incompatible index.", 500)
@@ -65,7 +71,7 @@ func ValidateWakeApprovalLayout(ctx context.Context, q interface {
 		if err := core.ValidateSchemaObjects(ctx, q, WakeApprovalDomain, wakeApprovalObjects, matchJobsDDL); err != nil {
 			return err
 		}
-		return validateWakeApprovalIndexes(ctx, q)
+		return validateWakeApprovalAuxiliaryObjects(ctx, q)
 	}
 	var count int
 	if err := q.QueryRowContext(ctx, `SELECT count(*) FROM sqlite_schema WHERE name=? COLLATE NOCASE`, wakeApprovalTable).Scan(&count); err != nil {
@@ -135,6 +141,15 @@ func approveWakeLocation(store *core.Store) http.HandlerFunc {
 			value := receipt{ID: worker, Revision: loc.Revision, Outcome: "unchanged"}
 			if loc.HostWake {
 				return value, nil
+			}
+			// Approval is instance-admin only. Release only a permanently
+			// retired holder of this exact destination, in the same write as
+			// its replacement. Active claims and retirement history stay intact.
+			if _, err := tx.ExecContext(ctx, `DELETE FROM worker_host_wake_approvals AS a
+ WHERE a.host=? AND a.target=? AND EXISTS (
+  SELECT 1 FROM worker_retirements r WHERE r.project_id=a.project_id AND r.worker_id=a.worker_id
+ )`, loc.Host, loc.Target); err != nil {
+				return nil, err
 			}
 			var inUse bool
 			if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM worker_host_wake_approvals WHERE host=? AND target=? AND (project_id<>? OR worker_id<>?))`, loc.Host, loc.Target, scope.ProjectID, worker).Scan(&inUse); err != nil {

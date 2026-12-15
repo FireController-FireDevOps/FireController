@@ -374,3 +374,48 @@ func TestWakeApprovalCurrentGenerationAndOrdinaryNoOps(t *testing.T) {
 		t.Fatal("fresh enrollment did not advance generation or approve normally")
 	}
 }
+
+func TestWakeApprovalReusesDestinationAfterOrdinaryRetirement(t *testing.T) {
+	a, project, _, _, _, _, _ := primaryFixture(t)
+	if err := inbox.EnsureSchema(t.Context(), a.store); err != nil {
+		t.Fatal(err)
+	}
+	base := "/api/v1/projects/" + project
+	first := a.createWorker(project, "Retiring wake worker")
+	next := a.createWorker(project, "Replacement wake worker")
+	const host, target = "fixture-host", "fixture-thread"
+	claim := func(worker, label string) string {
+		t.Helper()
+		token := grantWakeConnector(t, a, project, worker, "wake-bound-"+label)
+		progressOK(t, a.callWorker("PUT", base+"/workers/"+worker+"/wake-location", token, worker, "claim-"+label,
+			map[string]string{"kind": "codex", "host": host, "target": target}), 200)
+		return token
+	}
+	firstToken := claim(first, "original")
+	approveTestWake(t, a, base, first, firstToken, "approve-original", host, target)
+	progressOK(t, a.call("POST", base+"/workers/"+first+"/retire", a.admin, "ordinary-wake-retirement", struct{}{}), 200)
+
+	nextToken := claim(next, "replacement")
+	approveTestWake(t, a, base, next, nextToken, "approve-after-retirement", host, target)
+	r := a.callWorker("GET", base+"/workers/"+next+"/wake-location", nextToken, next, "", nil)
+	progressOK(t, r, 200)
+	var location client.WakeLocation
+	decodeResponse(t, r, &location)
+	if !location.HostWake || location.WorkerID != next || location.Host != host || location.Target != target {
+		t.Fatal("the exact replacement wake location was not approved")
+	}
+}
+
+func TestWakeApprovalLayoutRetainsOrdinaryLookupIndex(t *testing.T) {
+	a, _, _, _, _, _, _ := primaryFixture(t)
+	ctx := t.Context()
+	if _, err := a.store.DB().ExecContext(ctx, "CREATE INDEX wake_approval_fixture_lookup ON worker_host_wake_approvals(worker_id)"); err != nil {
+		t.Fatal(err)
+	}
+	if err := jobs.ValidateWakeApprovalLayout(ctx, a.store.DB(), true); err != nil {
+		t.Fatal(err)
+	}
+	if err := jobs.EnsureSchema(ctx, a.store); err != nil {
+		t.Fatal(err)
+	}
+}
