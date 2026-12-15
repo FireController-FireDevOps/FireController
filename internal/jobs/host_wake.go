@@ -122,6 +122,11 @@ func HostWakeFeed(host string) string { return "wake:codex-host:" + strings.ToLo
 
 // readHostWakeAttention reads enrolled chat attention after a position. A
 // new registration (resume false) starts at the current head with no items.
+// Initial Controller notices may be superseded before a host reads them.
+// A message.sent revision above one is a new retirement-forwarded delivery.
+const hostWakeCurrentAttention = ` AND (e.event_type<>'message.sent' OR e.revision>1 OR NOT EXISTS (
+ SELECT 1 FROM inbox_attention a WHERE a.project_id=e.project_id AND a.message_id=e.resource_id AND a.inactive=1))`
+
 func readHostWakeAttention(ctx context.Context, store *core.Store, scope core.Scope, host string, after int64, resume bool, limit int, includeJobIDs bool) (hostWakeAttentionPage, error) {
 	filter := HostWakeFeed(host)
 	page := hostWakeAttentionPage{Items: make([]hostWakeAttentionItem, 0)}
@@ -138,7 +143,7 @@ func readHostWakeAttention(ctx context.Context, store *core.Store, scope core.Sc
  SELECT e.sequence,e.event_type,c.worker_id,c.generation,c.kind,c.target, CASE WHEN ? AND e.event_type='job.ready' THEN e.resource_id ELSE '' END FROM events e
  JOIN eligible c ON c.worker_id=json_extract(e.payload_json,'$.recipient_worker_id')
  WHERE e.project_id=? AND e.sequence>? AND e.sequence<=? AND e.sequence>c.generation
- AND e.created_at>=? AND e.event_type IN ('message.sent','job.ready')`+core.WakeEventSQL("e")+`
+ AND e.created_at>=? AND e.event_type IN ('message.sent','job.ready')`+core.WakeEventSQL("e")+hostWakeCurrentAttention+`
  ORDER BY e.sequence LIMIT ?`, scope.ProjectID, host, includeJobIDs, scope.ProjectID, after, head, time.Now().UTC().Add(-7*24*time.Hour).Format(time.RFC3339Nano), limit+1)
 			if err != nil {
 				return err

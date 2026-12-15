@@ -194,6 +194,35 @@ func TestHostWakeAttention(t *testing.T) {
 	if retired := feed(p, manager, "BenDesktop", reclaimed.NextCursor, 10, 200); len(retired.Items) != 0 {
 		t.Fatalf("retired worker appeared %+v", retired)
 	}
+	claim(manager, scout, "enroll-health", "BenDesktop", "health-thread", true, 200)
+	origin := a.createWorker(p, "Notice origin")
+	claim(manager, origin, "enroll-health-origin", "BenDesktop", "health-origin-thread", true, 200)
+	healthHead := feed(p, manager, "BenDesktop", "", 10, 200)
+	publish := func(key string) {
+		t.Helper()
+		if err := a.store.BackgroundWrite(t.Context(), func(ctx context.Context, tx *sql.Tx) error {
+			_, err := inbox.PublishHealthNotice(ctx, tx, core.Scope{ProjectID: p, PrincipalID: "service-health"}, key, origin, "Health update", "health_issue_synthetic", true)
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	publish("first-health")
+	initialHealth := feed(p, manager, "BenDesktop", healthHead.NextCursor, 10, 200)
+	if len(initialHealth.Items) != 1 || initialHealth.Items[0].WorkerID != origin {
+		t.Fatalf("live Controller notice missing: %+v", initialHealth)
+	}
+	publish("new-health")
+	currentHealth := feed(p, manager, "BenDesktop", healthHead.NextCursor, 10, 200)
+	if len(currentHealth.Items) != 1 || currentHealth.Items[0].WorkerID != origin || currentHealth.Items[0].Sequence <= initialHealth.Items[0].Sequence {
+		t.Fatalf("expected only the newer Controller notice: %+v", currentHealth)
+	}
+	progressOK(t, a.callWorker("POST", base+"/workers/"+origin+"/retire", manager, scout, "forward-health-on-retire", struct{}{}), 200)
+	forwarded := feed(p, manager, "BenDesktop", currentHealth.NextCursor, 10, 200)
+	if len(forwarded.Items) != 2 || forwarded.Items[0].WorkerID != scout || forwarded.Items[1].WorkerID != scout ||
+		forwarded.Items[0].EventType != "message.sent" || forwarded.Items[1].EventType != "message.sent" {
+		t.Fatalf("retirement should forward both retained notices: %+v", forwarded)
+	}
 	progressOK(t, a.call("PUT", base+"/credentials/"+credential.ID, a.admin, "remove-manager", map[string]any{"expected_permissions": permissions, "permissions": []string{"read", "write"}}), 200)
 	feed(p, manager, "BenDesktop", reclaimed.NextCursor, 10, 403)
 }
