@@ -2,6 +2,7 @@ name: CI
 
 on:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
   push:
     branches:
       - main
@@ -10,19 +11,14 @@ on:
 permissions:
   contents: read
 
-# A rerun of a pull request run (rerun-ci-on-base-change.yml, or a manual
-# rerun) tests the current merge with the base, not the event's old merge
-# commit, and selects full checks.
-env:
-  CHECKOUT_REF: ${{ github.event_name == 'pull_request' && github.run_attempt != '1' && format('refs/pull/{0}/merge', github.event.pull_request.number) || '' }}
+# Every job checks out the immutable event commit, including on partial
+# reruns that retain other jobs' results. A new base needs a fresh PR event:
+# rerunning an existing run cannot change the comparison it validates.
 
-# Supersede a PR or branch push independently. Different PRs and pushes run at once.
-# A newer PR head cancels its PR's running run (89662f32a). A push run is never
-# cancelled: develop pushes land faster than a run finishes, so cancelling gave
-# develop no verdict for hours (12 Dec 2026). GitHub keeps the running push run
-# and only the newest pending one, so each finished run covers the latest head.
+# A ready event can qualify a draft without replacing an exact running comparison.
+# New source revisions supersede older runs. An admitted protected push finishes.
 concurrency:
-  group: firecontroller-ci-${{ github.event_name }}-${{ github.ref }}
+  group: firecontroller-ci-${{ github.event_name }}-${{ github.ref }}${{ github.event.action == 'ready_for_review' && '-ready' || '' }}
   cancel-in-progress: ${{ github.event_name != 'push' }}
 
 jobs:
@@ -33,43 +29,21 @@ jobs:
     permissions:
       contents: read
       actions: read
+      pull-requests: read
     outputs:
       website_only: ${{ steps.select.outputs.website_only }}
       docs_only: ${{ steps.select.outputs.docs_only }}
-      develop_stand_in: ${{ steps.stand_in.outputs.develop_stand_in }}
       race_packages: ${{ steps.race.outputs.packages }}
       race_shards: ${{ steps.race.outputs.shards }}
+      race_mode: ${{ steps.race.outputs.mode }}
+      heavy_reuse: ${{ steps.reuse.outputs.heavy }}
+      macos_reuse: ${{ steps.reuse.outputs.macos }}
+      native_os: ${{ steps.native.outputs.os }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-          ref: ${{ env.CHECKOUT_REF }}
-      - name: Let the develop push run stand in for the develop pull request
-        id: stand_in
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-          EVENT_NAME: ${{ github.event_name }}
-          HEAD_REF: ${{ github.head_ref }}
-          BASE_REF: ${{ github.base_ref }}
-          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-        run: |
-          set -euo pipefail
-          # Only a same-repository PR whose head is develop, and only while its
-          # base is contained in develop, so the merge it tests is the head that
-          # the develop push run tests in full.
-          if [ "$EVENT_NAME" = pull_request ] && [ "$HEAD_REF" = develop ] && [ "$BASE_REF" != main ] && [ "$HEAD_REPO" = "$GH_REPO" ] && [ -z "${CHECKOUT_REF:-}" ]; then
-            behind="$(timeout 20s gh api "repos/$GH_REPO/compare/$BASE_SHA...$HEAD_SHA" --jq .behind_by || echo unknown)"
-            if [ "$behind" = 0 ]; then
-              echo develop_stand_in=true >> "$GITHUB_OUTPUT"
-              printf 'Develop pull request: the develop push run for `%s` stands in; validate requires its validate.\n' "$HEAD_SHA" >> "$GITHUB_STEP_SUMMARY"
-              exit 0
-            fi
-            printf 'Develop pull request: the base has %s commit(s) not in develop, or the comparison is unavailable, so this run checks the merge in full.\n' "$behind" >> "$GITHUB_STEP_SUMMARY"
-          fi
-          echo develop_stand_in=false >> "$GITHUB_OUTPUT"
+          ref: ${{ github.sha }}
       - name: Select checks against a successfully qualified source
         id: select
         env:
@@ -78,15 +52,31 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
           SOURCE_REF: ${{ github.ref }}
           PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
           set -euo pipefail
+          if ! [[ "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ ]] || [ "$(git rev-parse HEAD)" != "$GITHUB_SHA" ]; then
+            echo 'Checkout does not match the immutable workflow event commit.' >&2
+            exit 1
+          fi
+          if [ "$EVENT_NAME" = pull_request ]; then
+            # Raw commit headers retain the parents even for a shallow checkout.
+            # Do not qualify results against a different PR head or base.
+            commit="$(git cat-file commit "$GITHUB_SHA")"
+            parents="$(awk '/^$/ {exit} /^parent / {print $2}' <<<"$commit")"
+            if ! [[ "$PR_BASE_SHA" =~ ^[0-9a-f]{40}$ && "$PR_HEAD_SHA" =~ ^[0-9a-f]{40}$ ]] ||
+               [ "$parents" != "$(printf '%s\n%s' "$PR_BASE_SHA" "$PR_HEAD_SHA")" ]; then
+              echo 'The event merge commit does not match the recorded PR base and head; use a fresh PR event.' >&2
+              exit 1
+            fi
+          fi
           base=''
           website=--no-website
           if [ "$EVENT_NAME" = push ] && { [ "$SOURCE_REF" = refs/heads/develop ] || [ "$SOURCE_REF" = refs/heads/main ]; }; then
             # The latest successful push run on the same branch.
             base="$(timeout 20s gh api "repos/$GH_REPO/actions/workflows/ci.yml/runs?branch=${SOURCE_REF#refs/heads/}&event=push&status=success&per_page=1" --jq '.workflow_runs[0].head_sha // empty' 2>/dev/null || true)"
             if [ "$SOURCE_REF" = refs/heads/develop ]; then website=--website; fi
-          elif [ "$EVENT_NAME" = pull_request ] && [ -z "${CHECKOUT_REF:-}" ] && [[ "$PR_BASE_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+          elif [ "$EVENT_NAME" = pull_request ]; then
             # The PR merge commit against its base tip, only when a push run
             # already succeeded for exactly that base commit.
             found="$(timeout 20s gh api "repos/$GH_REPO/actions/workflows/ci.yml/runs?event=push&status=success&head_sha=$PR_BASE_SHA&per_page=1" --jq '.workflow_runs[0].head_sha // empty' 2>/dev/null || true)"
@@ -100,39 +90,20 @@ jobs:
           python3 tools/ci/development-checks.py --base "$base" --head "$GITHUB_SHA" "$website" >> "$GITHUB_OUTPUT"
           printf 'base=%s\n' "$base" >> "$GITHUB_OUTPUT"
           if [ -n "$base" ]; then
-            printf 'Qualified comparison source: `%s`. Eligible documentation and develop website changes can reuse qualification.\n' "$base" >> "$GITHUB_STEP_SUMMARY"
+            printf 'Qualified comparison source: `%s`. Documentation-only changes may reuse it.\n' "$base" >> "$GITHUB_STEP_SUMMARY"
           else
             printf 'Full checks selected: no verified qualification reference is available for this event.\n' >> "$GITHUB_STEP_SUMMARY"
           fi
-      - name: Verify full race on the PR base
-        id: race_base
-        if: >-
-          github.event_name == 'pull_request' && github.base_ref != 'main'
-          && github.event.pull_request.head.repo.full_name == github.repository
-          && steps.select.outputs.base != '' && steps.select.outputs.docs_only != 'true'
-          && steps.stand_in.outputs.develop_stand_in != 'true'
+      - name: Select full race targets from the open stack
+        id: topology
         env:
           GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-          QUALIFIED_BASE: ${{ steps.select.outputs.base }}
-        run: |
-          set -euo pipefail
-          # The qualified source can be a previously raced develop/main commit
-          # even when a stack branch points at it. Older docs/web pushes could
-          # pass validate with race skipped, so check the exact run attempt.
-          run="$(timeout 20s gh api "repos/$GH_REPO/actions/workflows/ci.yml/runs?event=push&status=success&head_sha=$QUALIFIED_BASE&per_page=20" \
-            --jq '[.workflow_runs[] | select(.head_branch == "develop" or .head_branch == "main")][0] | "\(.id)/attempts/\(.run_attempt)"' 2>/dev/null || true)"
-          if [[ "$run" =~ ^[0-9]+/attempts/[0-9]+$ ]] &&
-             timeout 20s gh api "repos/$GH_REPO/actions/runs/$run/jobs?per_page=100" 2>/dev/null |
-               jq -e '[.jobs[] | select(.conclusion == "success") | .name] as $passed
-                 | all(range(12); "Go race (\(.))" as $shard | ($passed | index($shard)) != null)' >/dev/null; then
-            echo verified=true >> "$GITHUB_OUTPUT"
-          else
-            echo 'Full race suite selected: no complete race proof for the PR base.' >> "$GITHUB_STEP_SUMMARY"
-          fi
+          BASE_REF: ${{ github.base_ref }}
+          SAME_REPOSITORY: ${{ github.event.pull_request.head.repo.full_name == github.repository }}
+        run: bash tools/ci/select-stack-qualification.sh topology
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         id: race_go
-        if: steps.race_base.outputs.verified == 'true'
+        if: steps.topology.outputs.policy == 'scoped' && steps.select.outputs.docs_only != 'true' && !github.event.pull_request.draft
         continue-on-error: true # Failure only disables scope selection.
         timeout-minutes: 2
         with:
@@ -140,29 +111,36 @@ jobs:
           cache: false
       - name: Plan race for changed packages and reverse dependencies
         id: race
-        if: steps.race_go.outcome == 'success'
         env:
-          QUALIFIED_BASE: ${{ steps.select.outputs.base }}
+          STACK_POLICY: ${{ steps.topology.outputs.policy }}
+          GO_READY: ${{ steps.race_go.outcome }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
           PR_HEAD: ${{ github.event.pull_request.head.sha }}
-        run: |
-          set -euo pipefail
-          if plan="$(timeout 170s python3 tools/ci/go-tests.py pr-race-scope --base "$QUALIFIED_BASE" --head "$GITHUB_SHA" --pr-head "$PR_HEAD" --max-shards 12)"; then
-            printf '%s\n' "$plan" >> "$GITHUB_OUTPUT"
-            printf 'Scoped Go race plan:\n\n```\n%s\n```\n' "$plan" >> "$GITHUB_STEP_SUMMARY"
-          else
-            echo 'Full race suite selected: see the selector log for the fallback reason.' >> "$GITHUB_STEP_SUMMARY"
-          fi
+          IS_DRAFT: ${{ github.event.pull_request.draft }}
+        run: bash tools/ci/select-stack-qualification.sh race
+      - name: Find passing CI for this exact comparison
+        id: reuse
+        if: steps.race.outputs.mode == 'full' && steps.select.outputs.docs_only != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FC_CI_DEVELOPMENT: "true"
+        run: python3 tools/ci/exact-ci-proof.py >> "$GITHUB_OUTPUT"
+      - name: Select native qualification platforms
+        id: native
+        env:
+          RACE_MODE: ${{ steps.race.outputs.mode }}
+          MACOS_REUSE: ${{ steps.reuse.outputs.macos }}
+        run: bash tools/ci/select-stack-qualification.sh native
 
   static:
     name: Source and browser checks
     needs: [changes]
-    if: needs.changes.outputs.develop_stand_in != 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-          ref: ${{ env.CHECKOUT_REF }}
+          ref: ${{ github.sha }}
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
           go-version-file: go.mod
@@ -191,7 +169,7 @@ jobs:
     name: Go race (${{ matrix.shard }})
     needs: [changes]
     if: >-
-      needs.changes.outputs.develop_stand_in != 'true'
+      needs.changes.outputs.race_mode != 'draft' && needs.changes.outputs.heavy_reuse != 'true'
       && (needs.changes.outputs.docs_only != 'true' || github.base_ref == 'main' || github.ref == 'refs/heads/develop')
     runs-on: ubuntu-latest
     # A shard normally takes 11-19 minutes; a stuck shard must not hold a
@@ -205,7 +183,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-          ref: ${{ env.CHECKOUT_REF }}
+          ref: ${{ github.sha }}
       - name: Isolate the race build cache
         run: printf 'GOCACHE=%s/firecontroller-go-race\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
@@ -238,14 +216,14 @@ jobs:
   qualification:
     name: Packaged qualification
     needs: [changes]
-    if: needs.changes.outputs.docs_only != 'true' && needs.changes.outputs.develop_stand_in != 'true'
+    if: needs.changes.outputs.docs_only != 'true' && needs.changes.outputs.heavy_reuse != 'true'
     # Keep the browser dependency baseline explicit across hosted image rollouts.
     runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-          ref: ${{ env.CHECKOUT_REF }}
+          ref: ${{ github.sha }}
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
           go-version-file: go.mod
@@ -311,14 +289,14 @@ jobs:
   container:
     name: Container runtime
     needs: [changes]
-    if: needs.changes.outputs.docs_only != 'true' && needs.changes.outputs.develop_stand_in != 'true'
+    if: needs.changes.outputs.docs_only != 'true' && needs.changes.outputs.heavy_reuse != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-          ref: ${{ env.CHECKOUT_REF }}
+          ref: ${{ github.sha }}
       - name: Build and check provider container runtime
         run: |
           docker build --platform linux/amd64 \
@@ -359,13 +337,13 @@ jobs:
   native-smoke:
     name: Native smoke (${{ matrix.os }})
     needs: [changes]
-    if: needs.changes.outputs.website_only != 'true' && needs.changes.outputs.docs_only != 'true' && needs.changes.outputs.develop_stand_in != 'true'
+    if: needs.changes.outputs.website_only != 'true' && needs.changes.outputs.docs_only != 'true' && needs.changes.outputs.heavy_reuse != 'true'
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, macos-latest]
+        os: ${{ fromJSON(needs.changes.outputs.native_os || '["windows-latest","macos-latest"]') }}
     env:
       CGO_ENABLED: "0"
     defaults:
@@ -375,7 +353,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-          ref: ${{ env.CHECKOUT_REF }}
+          ref: ${{ github.sha }}
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
           go-version-file: go.mod
@@ -407,8 +385,6 @@ jobs:
         env:
           FC_SMOKE_BIN_DIR: ${{ runner.temp }}/firecontroller-native-bin
         run: go test -v -tags=packaged_smoke -run '^TestPackagedSmoke$' -count=1 -timeout=60s ./tools/packagedsmoke
-
-
       - name: Package tested native clients
         run: python3 tools/release/package-clients.py "$FC_SMOKE_BIN_DIR" "$(go env GOOS)-$(go env GOARCH)" "$RUNNER_TEMP/client-release" "$GITHUB_SHA"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
@@ -417,91 +393,70 @@ jobs:
           path: ${{ runner.temp }}/client-release/*
           if-no-files-found: error
           retention-days: 14
+      - name: Write exact macOS proof
+        if: matrix.os == 'macos-latest' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+        run: printf '%s\n' "$GITHUB_SHA" > "$RUNNER_TEMP/fc-macos-proof"
+      - name: Retain exact macOS proof
+        if: matrix.os == 'macos-latest' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+        continue-on-error: true # CI still passed if optional reuse evidence cannot be stored.
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: fc-macos-${{ github.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/fc-macos-proof
+          if-no-files-found: error
+          retention-days: 7
 
   validate:
     name: validate
     runs-on: ubuntu-latest
     needs: [changes, static, linux, qualification, container, native-smoke]
     if: ${{ always() }}
-    permissions:
-      contents: read
-      actions: read
     steps:
-      - name: Require the develop push run's validation for this exact head
-        if: ${{ github.base_ref != 'main' && needs.changes.outputs.develop_stand_in == 'true' }}
-        timeout-minutes: 150
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-        run: |
-          set -euo pipefail
-          while true; do
-            run="$(gh api "repos/$GH_REPO/actions/workflows/ci.yml/runs?event=push&branch=develop&head_sha=$HEAD_SHA&per_page=20" \
-              --jq "[.workflow_runs[] | select(.head_sha == \"$HEAD_SHA\")] | max_by(.id) | .id // empty")"
-            if [ -n "$run" ]; then
-              state="$(gh api "repos/$GH_REPO/actions/runs/$run/jobs?per_page=100" \
-                --jq '[.jobs[] | select(.name == "validate")] | if length == 1 then .[0].status + " " + (.[0].conclusion // "") else "missing" end')"
-              case "$state" in
-                "completed success") echo "Develop push run $run validated $HEAD_SHA."; exit 0 ;;
-                completed*) echo "Develop push run $run did not validate $HEAD_SHA: $state." >&2; exit 1 ;;
-              esac
-              if [ "$(gh api "repos/$GH_REPO/actions/runs/$run" --jq .status)" = completed ] && [ "$state" = missing ]; then
-                echo "Develop push run $run finished without a validate job." >&2
-                exit 1
-              fi
-            fi
-            sleep 30
-          done
-      - name: Require every check family
-        if: ${{ github.base_ref == 'main' || needs.changes.outputs.develop_stand_in != 'true' }}
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          ref: ${{ github.sha }}
+      - name: Require the selected checks for this exact comparison
         env:
           CHANGES_RESULT: ${{ needs.changes.result }}
-          WEBSITE_ONLY: ${{ needs.changes.outputs.website_only }}
           DOCS_ONLY: ${{ needs.changes.outputs.docs_only }}
+          WEBSITE_ONLY: ${{ needs.changes.outputs.website_only }}
+          DEVELOPMENT: "true"
           EVENT_NAME: ${{ github.event_name }}
           SOURCE_REF: ${{ github.ref }}
           BASE_REF: ${{ github.base_ref }}
+          SAME_REPOSITORY: ${{ github.event.pull_request.head.repo.full_name == github.repository }}
+          IS_DRAFT: ${{ github.event.pull_request.draft }}
+          RACE_MODE: ${{ needs.changes.outputs.race_mode }}
           RACE_PACKAGES: ${{ needs.changes.outputs.race_packages }}
           RACE_SHARDS: ${{ needs.changes.outputs.race_shards }}
+          HEAVY_REUSE: ${{ needs.changes.outputs.heavy_reuse }}
+          MACOS_REUSE: ${{ needs.changes.outputs.macos_reuse }}
           STATIC_RESULT: ${{ needs.static.result }}
           LINUX_RESULT: ${{ needs.linux.result }}
           QUALIFICATION_RESULT: ${{ needs.qualification.result }}
           CONTAINER_RESULT: ${{ needs.container.result }}
           NATIVE_RESULT: ${{ needs.native-smoke.result }}
-        run: |
-          set -euo pipefail
-          test "$CHANGES_RESULT" = success
-          test "$STATIC_RESULT" = success
-          if [ -n "$RACE_PACKAGES" ]; then
-            test -n "$RACE_SHARDS"
-          else
-            test -z "$RACE_SHARDS"
-          fi
-          if [ "$BASE_REF" = main ] || [ "$SOURCE_REF" = refs/heads/develop ]; then
-            test -z "$RACE_PACKAGES$RACE_SHARDS"
-            test "$LINUX_RESULT" = success
-          elif [ "$DOCS_ONLY" = true ]; then
-            test "$LINUX_RESULT" = skipped
-          else
-            test "$LINUX_RESULT" = success
-          fi
-          if [ "$DOCS_ONLY" = true ]; then
-            # Documentation only: source/browser and documentation checks still run.
-            test "$QUALIFICATION_RESULT" = skipped
-            test "$CONTAINER_RESULT" = skipped
-            test "$NATIVE_RESULT" = skipped
-            exit 0
-          fi
-          test "$QUALIFICATION_RESULT" = success
-          test "$CONTAINER_RESULT" = success
-          if [ "$WEBSITE_ONLY" = true ]; then
-            test "$EVENT_NAME" = push
-            test "$SOURCE_REF" = refs/heads/develop
-            test "$NATIVE_RESULT" = skipped
-          else
-            test "$NATIVE_RESULT" = success
-          fi
+          NATIVE_OS: ${{ needs.changes.outputs.native_os }}
+        run: bash tools/ci/validate-ci.sh
+      - name: Write exact full CI proof
+        if: >-
+          github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+          && needs.changes.outputs.docs_only != 'true' && needs.changes.outputs.race_mode == 'full'
+          && needs.changes.outputs.macos_reuse != 'true' && needs.native-smoke.result == 'success'
+        run: printf '%s\n' "$GITHUB_SHA" > "$RUNNER_TEMP/fc-full-ci-proof"
+      - name: Retain exact full CI proof
+        if: >-
+          github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+          && needs.changes.outputs.docs_only != 'true' && needs.changes.outputs.race_mode == 'full'
+          && needs.changes.outputs.macos_reuse != 'true' && needs.native-smoke.result == 'success'
+        continue-on-error: true # CI still passed if optional reuse evidence cannot be stored.
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: fc-full-ci-${{ github.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/fc-full-ci-proof
+          if-no-files-found: error
+          retention-days: 7
 
   publish:
     name: Publish tested container
