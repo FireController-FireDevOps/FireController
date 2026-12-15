@@ -799,7 +799,12 @@ function ReviewQueuePage({ entry, finished }: {entry: string; finished: boolean}
     return () => window.cancelAnimationFrame(frame);
   }, [page, cursor]);
   useEffect(() => {
-    if (!seekHead || !page) return;
+    if (!seekHead) return;
+    if (query.isError && !query.isFetching) {
+      setSeekHead(false);
+      return;
+    }
+    if (!page) return;
     const matched = page.items.find(pull => pull.state === 'open' && pull.queue_position === page.head_position);
     if (matched) {
       const target = document.getElementById(`review-queue-pr-${matched.number}`);
@@ -814,7 +819,7 @@ function ReviewQueuePage({ entry, finished }: {entry: string; finished: boolean}
       return;
     }
     setPaging(previous => ({ trail: [...previous.trail.slice(0, previous.index + 1), next], index: previous.index + 1, pinned: page.snapshot_id, scroll: 0 }));
-  }, [seekHead, page, paging.trail]);
+  }, [seekHead, page, paging.trail, query.isError, query.isFetching]);
   function jumpToHead() {
     if (!page || head === undefined) return;
     restoreScroll.current = undefined; // Head navigation owns its own focus and scroll.
