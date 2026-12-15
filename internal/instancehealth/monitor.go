@@ -137,7 +137,10 @@ func (m *Monitor) check(ctx context.Context) (checkErr, inboxErr, pushErr error)
 	// branch delivery after its separately committed observation.
 	inboxErr = m.deliverInboxFor(ctx, now, false, nonBranchDelivery)
 	pushErr = m.pushFor(ctx, now, nonBranchDelivery, false)
-	if m.config.BranchCI != nil && m.branchReconcileMu.TryLock() {
+	if m.config.BranchCI == nil {
+		// Persisted branch clearances remain deliverable without polling.
+		pushErr = errors.Join(pushErr, m.pushFor(ctx, now, branchDelivery, true))
+	} else if m.branchReconcileMu.TryLock() {
 		defer m.branchReconcileMu.Unlock()
 		var branchCommitted bool
 		branchCommitted, checkErr = m.reconcileBranchDetector(ctx, now)

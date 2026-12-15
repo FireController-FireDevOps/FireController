@@ -791,6 +791,14 @@ func (m *Monitor) branchCI(ctx context.Context) (finding, error) {
 				v.pending = true
 			}
 		}
+		// Confirm the exact head after the last provider confirmation, before
+		// either applying a failure or clearing its existing issue.
+		if len(v.failed) > 0 || (!v.pending && v.passed) {
+			if latest, err := reader.BranchHead(ctx, w.Repository, branch); err != nil || latest != head || !repositoryMatches() {
+				f.keep[branchHealthSubject(subject)] = true
+				continue
+			}
+		}
 		state := branchStateForRepository(states[subject], w.RepositoryID)
 		switch {
 		case len(v.failed) > 0:
