@@ -190,13 +190,15 @@ func TestBranchPushUsesCurrentWatchAndRetainsIndependentClearance(t *testing.T) 
 					t.Fatalf("expected synthetic opening failures, got %v", err)
 				}
 			}
-			var clear, watched, ambiguous int
+			var clear, watched, ambiguous, independent int
 			for _, title := range titles {
 				switch {
 				case ambiguousClear && strings.HasPrefix(title, "FireController cleared: ") && strings.Contains(title, "project ambiguous"):
 					ambiguous++
 				case strings.HasPrefix(title, "FireController cleared: ") && strings.Contains(title, "project cleared"):
 					clear++
+				case laterWatchError && strings.HasPrefix(title, "FireController critical: branch_ci_failed:overflow-"):
+					independent++
 				case strings.HasPrefix(title, "FireController critical: ") && (failedOpenings || strings.Contains(title, "project watched")):
 					watched++
 				default:
@@ -214,6 +216,9 @@ func TestBranchPushUsesCurrentWatchAndRetainsIndependentClearance(t *testing.T) 
 			// clearance, but it must not repeat either clearance in one page.
 			if rotate {
 				wantWatched -= ambiguous
+			}
+			if laterWatchError && independent == 0 {
+				t.Fatalf("watch error suppressed other projects' openings: %v", titles)
 			}
 			if clear != 1 || watched != wantWatched || ambiguousClear && !rotate && ambiguous != 1 || rotate && ambiguous > 1 {
 				t.Fatalf("unexpected synthetic pushes: %v", titles)

@@ -162,10 +162,45 @@ func writeBranchOperatorOpening(ctx context.Context, tx *sql.Tx, subject string,
 	return err
 }
 
+var errBranchOpeningCoverage = errors.New("same-project branch opening coverage is unavailable")
+
+func canRetainBranchOperatorCoverage(row branchOperatorOpening, issue Issue, project string) bool {
+	return row.Issue == issue.ID && row.Project == project && row.Transition != ""
+}
+
+func retireSupersededBranchOpening(ctx context.Context, tx *sql.Tx, subject string, observed branchOperatorOpening) error {
+	previous, err := readBranchOperatorOpening(ctx, tx, subject)
+	if err != nil {
+		return err
+	}
+	if previous.Transition == observed.Transition ||
+		(previous.FailureSet != "" && previous.FailureSet == observed.FailureSet) {
+		return nil
+	}
+	// The issue can still be reconciled, but an old-set opening must never
+	// cover its replacement. A later poll recreates the exact receipts.
+	_, err = tx.ExecContext(ctx, `DELETE FROM metadata WHERE key IN (?,?)`,
+		branchOpeningKey(subject), branchOperatorOpeningKey(subject))
+	return err
+}
+
 func recordBranchOperatorDelivery(ctx context.Context, tx *sql.Tx, issue Issue, project, worker string) error {
 	row, err := readBranchOperatorOpening(ctx, tx, issue.Subject)
-	if err != nil || row.Issue != issue.ID || row.Project != project || slices.Contains(row.Delivered, worker) || len(row.Delivered) >= 16 {
+	if err != nil {
 		return err
+	}
+	origin, _, _ := strings.Cut(issue.Subject, " ")
+	if origin != project {
+		return nil
+	}
+	if !canRetainBranchOperatorCoverage(row, issue, project) {
+		return errBranchOpeningCoverage
+	}
+	if slices.Contains(row.Delivered, worker) {
+		return nil
+	}
+	if len(row.Delivered) >= 16 {
+		return errBranchOpeningCoverage
 	}
 	row.Delivered = append(row.Delivered, worker)
 	return writeBranchOperatorOpening(ctx, tx, issue.Subject, row)
