@@ -772,7 +772,15 @@ func (m *Monitor) branchCI(ctx context.Context) (finding, error) {
 			continue
 		}
 		if len(v.failed) > 0 {
-			confirmed, statusesChanged := confirmRedBranchStatuses(ctx, reader, w.Repository, head, inv)
+			confirmed := inv
+			var statusesChanged bool
+			if len(observedWorkflows) > 0 {
+				confirmed, statusesChanged = confirmRedBranchStatuses(ctx, reader, w.Repository, head, confirmed)
+			}
+			if ctx.Err() != nil {
+				f.keep[branchHealthSubject(subject)] = true
+				continue
+			}
 			if latest, err := reader.BranchHead(ctx, w.Repository, branch); err != nil || latest != head {
 				f.keep[branchHealthSubject(subject)] = true
 				continue
@@ -785,7 +793,9 @@ func (m *Monitor) branchCI(ctx context.Context) (finding, error) {
 				f.keep[branchHealthSubject(subject)] = true
 				continue
 			}
-			// An external status may have changed while confirming Actions.
+			// A status-only verdict needs just this late confirmation. With
+			// Actions, confirm again because the external result could have
+			// changed while reading the exact attempts.
 			var finalStatusesChanged bool
 			confirmed, finalStatusesChanged = confirmRedBranchStatuses(ctx, reader, w.Repository, head, confirmed)
 			if attemptsChanged || statusesChanged || finalStatusesChanged {
@@ -809,6 +819,10 @@ func (m *Monitor) branchCI(ctx context.Context) (finding, error) {
 		// Confirm the exact head after the last provider confirmation, before
 		// either applying a failure or clearing its existing issue.
 		if len(v.failed) > 0 || (!v.pending && v.passed) {
+			if ctx.Err() != nil {
+				f.keep[branchHealthSubject(subject)] = true
+				continue
+			}
 			if latest, err := reader.BranchHead(ctx, w.Repository, branch); err != nil || latest != head || !repositoryMatches() {
 				f.keep[branchHealthSubject(subject)] = true
 				continue
