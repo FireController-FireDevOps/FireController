@@ -92,7 +92,7 @@ func publicationScanLines(body string, commands bool) []string {
 				for n < len(trimmed) && trimmed[n] == fence {
 					n++
 				}
-				if n >= fenceLength && strings.TrimSpace(trimmed[n:]) == "" {
+				if n >= fenceLength && publicationFenceClosingSuffix(trimmed[n:]) {
 					fence = 0
 				}
 			}
