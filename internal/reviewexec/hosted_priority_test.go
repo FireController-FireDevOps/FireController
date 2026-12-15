@@ -19,6 +19,44 @@ import (
 	"github.com/benhook1013/FireController/internal/reviewprovider"
 )
 
+// The process logger can still receive asynchronous diagnostic writes while
+// a test reads its captured scheduler evidence.
+type priorityLogBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *priorityLogBuffer) Write(data []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(data)
+}
+
+func (b *priorityLogBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+func TestPriorityLogCaptureAllowsConcurrentSnapshots(t *testing.T) {
+	var output priorityLogBuffer
+	logger := slog.New(slog.NewJSONHandler(&output, nil))
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for range 100 {
+			logger.Info("ordinary diagnostic")
+		}
+	}()
+	for range 100 {
+		_ = output.String()
+	}
+	<-done
+	if got := strings.Count(output.String(), "ordinary diagnostic"); got != 100 {
+		t.Fatalf("captured %d diagnostic records, want 100", got)
+	}
+}
+
 func priorityCooldown(t *testing.T, f *attemptFixture, request Receipt, number int64, delay time.Duration) time.Time {
 	t.Helper()
 	a := f.start(t, attemptProject, request)
@@ -306,7 +344,7 @@ func TestPriorityConfigurationHistoryIsolation(t *testing.T) {
 					if err != nil {
 						t.Fatal(err)
 					}
-					var output bytes.Buffer
+					var output priorityLogBuffer
 					previous := slog.Default()
 					slog.SetDefault(slog.New(slog.NewJSONHandler(&output, nil)))
 					defer slog.SetDefault(previous)
@@ -333,10 +371,11 @@ func TestPriorityConfigurationHistoryIsolation(t *testing.T) {
 					if attemptCount(t, f.store, `SELECT count(*) FROM review_execution_reservations`) != 0 {
 						t.Fatal("history failure retained capacity")
 					}
-					if !strings.Contains(output.String(), bad.ID) || strings.Contains(output.String(), "private-corrupt-history") {
-						t.Fatal("missing or unsafe candidate diagnostic", output.String())
+					logged := output.String()
+					if !strings.Contains(logged, bad.ID) || strings.Contains(logged, "private-corrupt-history") {
+						t.Fatal("missing or unsafe candidate diagnostic", logged)
 					}
-					if got := strings.Count(output.String(), `"operation_id":"`+bad.ID+`"`); got != 1 {
+					if got := strings.Count(logged, `"operation_id":"`+bad.ID+`"`); got != 1 {
 						t.Fatal("repeated diagnostic was not bounded", got, output.String())
 					}
 				})
@@ -354,7 +393,7 @@ func TestConfigurationHistoryIsolationIsTypedAndBounded(t *testing.T) {
 			t.Fatal("real storage error isolated", err)
 		}
 	}
-	var output bytes.Buffer
+	var output priorityLogBuffer
 	previous := slog.Default()
 	slog.SetDefault(slog.New(slog.NewJSONHandler(&output, nil)))
 	defer slog.SetDefault(previous)
