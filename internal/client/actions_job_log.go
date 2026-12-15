@@ -28,7 +28,7 @@ type ActionsJobLog struct {
 	Truncated    bool                `json:"truncated"`
 	ScannedBytes int64               `json:"scanned_bytes"`
 	ResumeOffset *int64              `json:"resume_offset,omitempty"`
-	FailureLines int64               `json:"failure_lines"`
+	FailureLines *int64              `json:"failure_lines,omitempty"`
 	Excerpts     []ActionsJobLogText `json:"excerpts,omitempty"`
 	MoreFailures []int64             `json:"more_failure_offsets,omitempty"`
 	OmittedText  int                 `json:"omitted_excerpts,omitempty"`
@@ -77,7 +77,7 @@ func validActionsJobLog(out ActionsJobLog, project string, o ActionsJobLogOption
 			return false
 		}
 	}
-	if out.ScannedBytes < 0 || out.ScannedLines < 0 || out.FailureLines < 0 || out.OmittedText < 0 ||
+	if out.ScannedBytes < 0 || out.ScannedLines < 0 || out.FailureLines != nil && *out.FailureLines < 0 || out.OmittedText < 0 ||
 		(o.Offset == nil) != (out.Page == nil) || out.Tail != nil && out.Tail.Offset < 0 {
 		return false
 	}

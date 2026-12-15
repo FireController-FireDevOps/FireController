@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	"slices"
 	"sort"
@@ -723,6 +724,7 @@ func (m *Monitor) branchCI(ctx context.Context) (finding, error) {
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
 	readers := map[string]BranchCIReader{}
+	actionsReadErrors := 0
 	for _, target := range m.branchWatchOrder(watches) {
 		w, branch := target.watch, target.branch
 		subject := branchSubject(w.ProjectID, branch)
@@ -759,26 +761,47 @@ func (m *Monitor) branchCI(ctx context.Context) (finding, error) {
 		}
 		// Qualify both red and green results using only this branch’s push runs.
 		runs, err := reader.ActionsRunsForHead(ctx, w.Repository, w.RepositoryID, head)
+		var workflows, observedWorkflows map[int64]reviewprovider.ActionsHeadRun
+		var v branchVerdict
 		if err != nil {
-			f.keep[branchHealthSubject(subject)] = true
-			continue
+			if ctx.Err() != nil {
+				f.keep[branchHealthSubject(subject)] = true
+				continue
+			}
+			actionsReadErrors++
+			var providerErr *reviewprovider.Error
+			if !errors.As(err, &providerErr) || (providerErr.Code != "provider_unavailable" &&
+				providerErr.Code != "provider_rate_limited" && providerErr.Code != "provider_inventory_incomplete") {
+				// Retain the strict refusal for unverifiable identity and
+				// other unexpected provider errors.
+				f.keep[branchHealthSubject(subject)] = true
+				continue
+			}
+			// Commit statuses are independent of Actions attribution. Do
+			// not use any check result or authorize green from this poll.
+			inv.Checks = nil
+			v = verdictOf(inv, nil)
+			v.pending = true
+		} else {
+			if runs.RepositoryID != w.RepositoryID || !strings.EqualFold(runs.Repository, w.Repository) || runs.HeadSHA != head {
+				f.keep[branchHealthSubject(subject)] = true
+				continue
+			}
+			var bound bool
+			inv, workflows, bound = ownChecks(inv, runs, branch)
+			if !bound {
+				f.keep[branchHealthSubject(subject)] = true
+				continue
+			}
+			attemptCtx, cancelAttempts := branchAttemptContext(ctx)
+			observedWorkflows = maps.Clone(workflows)
+			get, keep := m.branchAttemptWitnesses(reader, subject, w.Repository)
+			var complete bool
+			inv, complete = qualifyBranchRerunsWithWitnesses(attemptCtx, reader, inv, workflows, get, keep)
+			cancelAttempts()
+			v = verdictOf(inv, workflows)
+			v.pending = v.pending || !complete || hasUnattributedBranchPush(runs)
 		}
-		if runs.RepositoryID != w.RepositoryID || !strings.EqualFold(runs.Repository, w.Repository) || runs.HeadSHA != head {
-			f.keep[branchHealthSubject(subject)] = true
-			continue
-		}
-		inv, workflows, bound := ownChecks(inv, runs, branch)
-		if !bound {
-			f.keep[branchHealthSubject(subject)] = true
-			continue
-		}
-		attemptCtx, cancelAttempts := branchAttemptContext(ctx)
-		observedWorkflows := maps.Clone(workflows)
-		get, keep := m.branchAttemptWitnesses(reader, subject, w.Repository)
-		inv, complete := qualifyBranchRerunsWithWitnesses(attemptCtx, reader, inv, workflows, get, keep)
-		cancelAttempts()
-		v := verdictOf(inv, workflows)
-		v.pending = v.pending || !complete || hasUnattributedBranchPush(runs)
 		if latest, err := reader.BranchHead(ctx, w.Repository, branch); err != nil || latest != head || !repositoryMatches() {
 			f.keep[branchHealthSubject(subject)] = true
 			continue
@@ -860,6 +883,9 @@ func (m *Monitor) branchCI(ctx context.Context) (finding, error) {
 		}
 		states[subject] = state
 	}
+	if actionsReadErrors > 0 {
+		slog.WarnContext(ctx, "Watched branch Actions inventory could not be read", "branches", actionsReadErrors)
+	}
 	f.branches = &branchFindings{watches, states, stored, redHeads, redFailures, redTransitions, redFailureSets, readers}
 	f.ok = true
 	return f, nil
@@ -939,7 +965,7 @@ func discardStaleBranchObservations(f *finding, observed, current []core.Project
 
 // reconcileBranchStates commits the failure-set transition, the contact
 // notice and the operator alert under the same health reconciliation.
-func reconcileBranchStates(ctx context.Context, tx *sql.Tx, f *finding, isolated *[]error, openings map[string]branchOpening, transitions map[string]branchOperatorOpening, now time.Time) error {
+func reconcileBranchStates(ctx context.Context, tx *sql.Tx, f *finding, isolated *[]error, now time.Time) error {
 	observed := f.branches
 	watches, states, stored, redHeads := observed.watches, observed.states, observed.stored, observed.redHeads
 	watched := map[string]bool{}
@@ -1001,6 +1027,11 @@ func reconcileBranchStates(ctx context.Context, tx *sql.Tx, f *finding, isolated
 			current[branchSubject(watch.ProjectID, branch)] = true
 		}
 	}
+	redProblems := make(map[string]observation, len(f.problems))
+	for _, problem := range f.problems {
+		redProblems[problem.subject] = problem
+	}
+	handled := make(map[string]bool, len(redProblems))
 	for subject := range upsert {
 		if !current[subject] {
 			continue
@@ -1008,6 +1039,7 @@ func reconcileBranchStates(ctx context.Context, tx *sql.Tx, f *finding, isolated
 		if _, err := tx.ExecContext(ctx, "SAVEPOINT branch_contact_subject"); err != nil {
 			return err
 		}
+		openings := make(map[string]branchOpening, 1)
 		err := persistBranchSubject(ctx, tx, subject, upsert, observed, openings)
 		if errors.Is(err, errStaleBranchState) {
 			healthSubject := branchHealthSubject(subject)
@@ -1030,7 +1062,29 @@ func reconcileBranchStates(ctx context.Context, tx *sql.Tx, f *finding, isolated
 			state := states[subject]
 			if redHeads[subject] != "" {
 				project, _, _ := strings.Cut(subject, " ")
-				transitions[health] = branchOperatorOpening{Project: project, Transition: observed.redTransitions[subject], FailureSet: observed.redFailureSets[subject], contactSubject: subject}
+				if problem, ok := redProblems[health]; ok {
+					problem.subject = short(problem.subject, 160)
+					if err := observe(ctx, tx, now, problem, nil); err != nil {
+						return err
+					}
+					handled[health] = true
+					f.keep[problem.subject] = true
+				}
+				transition := branchOperatorOpening{Project: project, Transition: observed.redTransitions[subject], FailureSet: observed.redFailureSets[subject], contactSubject: subject}
+				openingErr := persistBranchOperatorOpening(ctx, tx, health, transition)
+				if openingErr == nil {
+					openingErr = recordBranchOpenings(ctx, tx, openings)
+				}
+				if openingErr != nil {
+					var sqlite interface{ Code() int }
+					if ctx.Err() != nil || !errors.As(openingErr, &sqlite) || sqlite.Code()&0xff != 19 {
+						return openingErr
+					}
+					if _, rollbackErr := tx.ExecContext(ctx, "ROLLBACK TO branch_contact_subject"); rollbackErr != nil {
+						return errors.Join(openingErr, rollbackErr)
+					}
+					*isolated = append(*isolated, fmt.Errorf("branch CI opening %s: %w", subject, errors.Join(ErrBranchContactDelivery, openingErr)))
+				}
 			} else if err == nil && state.Green != "" && !f.keep[health] {
 				if err := resolveConfirmedGreenBranch(ctx, tx, health, now); err != nil {
 					return err
@@ -1041,6 +1095,7 @@ func reconcileBranchStates(ctx context.Context, tx *sql.Tx, f *finding, isolated
 			return err
 		}
 	}
+	f.problems = slices.DeleteFunc(f.problems, func(p observation) bool { return handled[p.subject] })
 	for _, subject := range drop {
 		if current[subject] {
 			continue

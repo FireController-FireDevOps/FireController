@@ -51,13 +51,13 @@ type ActionsDiagnostic struct {
 
 func ValidateActionsDiagnosticOptions(options ActionsDiagnosticOptions) error {
 	if options.AgeHours < 0 || options.AgeHours > 720 || options.Limit < 0 || options.Limit > 20 {
-		return validation()
+		return fail("validation_failed", "The Actions diagnostic requires a bounded age and run limit.", "Use an age from 1 to 720 hours and a limit from 1 to 20 runs. Zero uses the defaults (24 hours and 10 runs).", http.StatusBadRequest)
 	}
 	return nil
 }
 func (c *Client) ActionsLiveness(ctx context.Context, options ActionsDiagnosticOptions) (ActionsDiagnostic, error) {
-	if ValidateActionsDiagnosticOptions(options) != nil {
-		return ActionsDiagnostic{}, validation()
+	if err := ValidateActionsDiagnosticOptions(options); err != nil {
+		return ActionsDiagnostic{}, err
 	}
 	if options.AgeHours == 0 {
 		options.AgeHours = 24

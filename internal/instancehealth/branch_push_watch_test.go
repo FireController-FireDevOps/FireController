@@ -22,14 +22,16 @@ type syntheticHealthPushTransport func(*http.Request) (*http.Response, error)
 func (f syntheticHealthPushTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
 func TestBranchPushUsesCurrentWatchAndRetainsIndependentClearance(t *testing.T) {
-	for _, mode := range []string{"normal", "no-reader", "detector-failure", "initial-watch-error", "watch-error-after-first-push", "ambiguous-clear-before-fallback", "clear-receipt-error-before-fallback", "failed-openings"} {
+	for _, mode := range []string{"normal", "no-reader", "detector-failure", "initial-watch-error", "watch-error-after-first-push", "ambiguous-clear-before-fallback", "clear-receipt-error-before-fallback", "failed-openings", "normal-clear-receipt-error", "rotate-reserved-clearance"} {
 		t.Run(mode, func(t *testing.T) {
 			failReconcile := mode == "detector-failure"
 			initialWatchError := mode == "initial-watch-error"
-			failedOpenings := mode == "failed-openings"
-			receiptError := mode == "clear-receipt-error-before-fallback"
-			ambiguousClear := mode == "ambiguous-clear-before-fallback" || receiptError
-			laterWatchError := mode == "watch-error-after-first-push" || ambiguousClear
+			rotate := mode == "rotate-reserved-clearance"
+			failedOpenings := mode == "failed-openings" || rotate
+			normalReceiptError := mode == "normal-clear-receipt-error"
+			receiptError := mode == "clear-receipt-error-before-fallback" || normalReceiptError
+			ambiguousClear := mode == "ambiguous-clear-before-fallback" || receiptError || rotate
+			laterWatchError := mode == "watch-error-after-first-push" || (ambiguousClear && !normalReceiptError && !rotate)
 			ctx := t.Context()
 			store, err := core.Open(ctx, filepath.Join(t.TempDir(), "private"))
 			if err != nil {
@@ -77,7 +79,7 @@ func TestBranchPushUsesCurrentWatchAndRetainsIndependentClearance(t *testing.T) 
 						}
 						branches := make([]string, 0, 6)
 						for j := 0; j < 6; j++ {
-							if ambiguousClear && i == 2 && j == 5 {
+							if ambiguousClear && !rotate && i == 2 && j == 5 {
 								break
 							}
 							branch := fmt.Sprintf("branch-%d", j)
@@ -99,7 +101,7 @@ func TestBranchPushUsesCurrentWatchAndRetainsIndependentClearance(t *testing.T) 
 					if err := observe(ctx, tx, now, observation{kind: branchCIKind, subject: branchSubject("project", "ambiguous"), severity: "critical", detail: "ambiguous"}, nil); err != nil {
 						return err
 					}
-					if _, err := tx.ExecContext(ctx, `UPDATE instance_health_issues SET state='resolved', resolved_at=?, last_push_at=? WHERE subject='project ambiguous'`, stamp(now), stamp(now.Add(-2*time.Hour))); err != nil {
+					if _, err := tx.ExecContext(ctx, `UPDATE instance_health_issues SET state='resolved', resolved_at=?, last_push_at=? WHERE subject='project ambiguous'`, stamp(now.Add(-time.Minute)), stamp(now.Add(-2*time.Hour))); err != nil {
 						return err
 					}
 				}
@@ -147,12 +149,25 @@ func TestBranchPushUsesCurrentWatchAndRetainsIndependentClearance(t *testing.T) 
 				if !errors.As(err, &watchErr) {
 					t.Fatalf("expected watch read error, got %v", err)
 				}
+			} else if normalReceiptError {
+				if err == nil {
+					t.Fatal("expected accepted clearance receipt to fail")
+				}
 			} else if failedOpenings {
 				if !errors.Is(err, ErrScheduledPush) {
 					t.Fatalf("expected synthetic opening delivery failures: %v", err)
 				}
 			} else if err != nil {
 				t.Fatal(err)
+			}
+			if rotate {
+				if len(titles) != 20 || !strings.Contains(titles[19], "project ambiguous") {
+					t.Fatalf("first reserved slot did not try oldest clearance: %v", titles)
+				}
+				titles = nil
+				if err := monitor.push(ctx, now.Add(time.Minute)); !errors.Is(err, ErrScheduledPush) {
+					t.Fatalf("expected synthetic opening failures, got %v", err)
+				}
 			}
 			var clear, watched, ambiguous int
 			for _, title := range titles {
@@ -174,8 +189,14 @@ func TestBranchPushUsesCurrentWatchAndRetainsIndependentClearance(t *testing.T) 
 			if failReconcile || initialWatchError || mode == "no-reader" {
 				wantWatched = 0
 			}
-			if clear != 1 || watched != wantWatched || ambiguousClear && ambiguous != 1 {
+			if clear != 1 || watched != wantWatched || ambiguousClear && !rotate && ambiguous != 1 || rotate && ambiguous != 0 {
 				t.Fatalf("unexpected synthetic pushes: %v", titles)
+			}
+			if receiptError || rotate {
+				var withheld string
+				if err := store.DB().QueryRowContext(ctx, "SELECT clear_pushed_at FROM instance_health_issues WHERE subject='project ambiguous'").Scan(&withheld); err != nil || withheld != "" {
+					t.Fatalf("refused or failed clearance had receipt=%q err=%v", withheld, err)
+				}
 			}
 			var persisted string
 			if err := store.DB().QueryRowContext(ctx, "SELECT clear_pushed_at FROM instance_health_issues WHERE subject='project cleared'").Scan(&persisted); err != nil || persisted == "" {
