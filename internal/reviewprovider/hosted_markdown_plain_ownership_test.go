@@ -35,3 +35,19 @@ func TestPublicationMarkdownBlockTerminators(t *testing.T) {
 		}
 	}
 }
+
+func TestPublicationFenceDelimiterInfoString(t *testing.T) {
+	tick := string(rune(96))
+	for _, tc := range []struct {
+		line  string
+		width int
+	}{
+		{strings.Repeat(tick, 3) + "go", 3},
+		{strings.Repeat(tick, 3) + "example" + strings.Repeat(tick, 3) + " ordinary text", 0},
+		{"~~~ info" + tick, 3},
+	} {
+		if _, width := publicationFenceDelimiter(tc.line, 0); width != tc.width {
+			t.Errorf("fence width for %q = %d, want %d", tc.line, width, tc.width)
+		}
+	}
+}

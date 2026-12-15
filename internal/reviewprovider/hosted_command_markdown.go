@@ -178,6 +178,9 @@ func publicationFenceDelimiter(trimmed string, indent int) (byte, int) {
 	if n < 3 {
 		return 0, 0
 	}
+	if trimmed[0] == '`' && strings.ContainsRune(trimmed[n:], '`') {
+		return 0, 0
+	}
 	return trimmed[0], n
 }
 

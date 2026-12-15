@@ -109,13 +109,9 @@ func publicationScanLines(body string, commands bool) []string {
 		if !hiddenComment && (indent > 3 || strings.HasPrefix(trimmed, "\t")) {
 			continue
 		}
-		if commands && !hiddenComment && pre == 0 && quote == 0 && len(trimmed) >= 3 && (trimmed[0] == '`' || trimmed[0] == '~') {
-			n := 0
-			for n < len(trimmed) && trimmed[n] == trimmed[0] {
-				n++
-			}
-			if n >= 3 {
-				fence, fenceLength = trimmed[0], n
+		if commands && !hiddenComment && pre == 0 && quote == 0 {
+			if marker, width := publicationFenceDelimiter(trimmed, indent); marker != 0 {
+				fence, fenceLength = marker, width
 				continue
 			}
 		}
