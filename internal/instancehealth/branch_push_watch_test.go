@@ -377,10 +377,12 @@ func TestNormalBranchPushUsesLiveCutoffAndPrioritizesShortPageClearance(t *testi
 		name         string
 		openings     int
 		preselection time.Duration
-		wantClear    bool
+		clearances   int
+		wantClear    int
 	}{
-		{"expired before selection does not displace an opening", 20, 2 * time.Second, false},
-		{"short page clearance goes first before send consumes window", 1, 0, true},
+		{"expired before selection does not displace an opening", 20, 2 * time.Second, 1, 0},
+		{"short page clearance goes first before send consumes window", 1, 0, 1, 1},
+		{"all selected clearances go first on a short page", 1, 0, 2, 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()
@@ -394,7 +396,7 @@ func TestNormalBranchPushUsesLiveCutoffAndPrioritizesShortPageClearance(t *testi
 			}
 			now := time.Date(2026, 12, 14, 10, 0, 0, 0, time.UTC)
 			if err := store.BackgroundWrite(ctx, func(ctx context.Context, tx *sql.Tx) error {
-				for i := range tc.openings + 1 {
+				for i := range tc.openings + tc.clearances {
 					project := fmt.Sprintf("sample-%02d", i)
 					if _, err := tx.ExecContext(ctx, "INSERT INTO projects VALUES(?,?,?,?)", project, project, i+1, "owner/"+project); err != nil {
 						return err
@@ -406,7 +408,7 @@ func TestNormalBranchPushUsesLiveCutoffAndPrioritizesShortPageClearance(t *testi
 					if err := observe(ctx, tx, now, observation{kind: branchCIKind, subject: subject, severity: "critical", detail: "synthetic"}, nil); err != nil {
 						return err
 					}
-					if i == tc.openings {
+					if i >= tc.openings {
 						resolved := now.Add(-7*24*time.Hour + time.Second)
 						if _, err := tx.ExecContext(ctx, `UPDATE instance_health_issues SET state='resolved',resolved_at=?,last_push_at=? WHERE subject=?`, stamp(resolved), stamp(resolved.Add(-time.Hour)), subject); err != nil {
 							return err
@@ -421,19 +423,22 @@ func TestNormalBranchPushUsesLiveCutoffAndPrioritizesShortPageClearance(t *testi
 			var titles []string
 			pusher := NewPusher("https://unused.invalid/synthetic", &http.Client{Transport: syntheticHealthPushTransport(func(r *http.Request) (*http.Response, error) {
 				titles = append(titles, r.Header.Get("Title"))
-				live = live.Add(2 * time.Second)
+				if !strings.HasPrefix(titles[len(titles)-1], "FireController cleared: ") {
+					live = live.Add(2 * time.Second)
+				}
 				return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody}, nil
 			})})
 			m := New(store, Config{Now: func() time.Time { return live }, Pusher: pusher})
 			if err := m.pushFor(ctx, now, branchDelivery, false); err != nil {
 				t.Fatal(err)
 			}
-			want := tc.openings
-			if tc.wantClear {
-				want++
+			if want := tc.openings + tc.wantClear; len(titles) != want {
+				t.Fatalf("got %v; want %d attempts", titles, want)
 			}
-			if len(titles) != want || strings.HasPrefix(titles[0], "FireController cleared: ") != tc.wantClear {
-				t.Fatalf("got %v; want %d attempts with clearance first=%t", titles, want, tc.wantClear)
+			for i, title := range titles {
+				if strings.HasPrefix(title, "FireController cleared: ") != (i < tc.wantClear) {
+					t.Fatalf("got %v; want first %d attempts to be clearances", titles, tc.wantClear)
+				}
 			}
 		})
 	}

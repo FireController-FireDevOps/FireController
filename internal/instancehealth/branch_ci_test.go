@@ -1099,12 +1099,15 @@ func (f *headMovesDuringConfirmationFixture) ActionsRunsForHead(ctx context.Cont
 }
 
 func TestWatchedBranchKeepsIssueWhenHeadMovesDuringFinalProviderConfirmation(t *testing.T) {
-	for _, clearing := range []bool{false, true} {
-		name := "opening"
-		if clearing {
-			name = "clearing"
-		}
-		t.Run(name, func(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		clearing bool
+		read     int
+	}{
+		{"opening earlier", false, 2}, {"opening final", false, 3},
+		{"clearing earlier", true, 3}, {"clearing final", true, 5},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			f := setup(t)
 			if _, err := f.store.DB().Exec(`INSERT INTO project_watched_branches VALUES(?, '["develop"]',1,'test','2026-01-01T00:00:00Z')`, f.home); err != nil {
 				t.Fatal(err)
@@ -1121,17 +1124,17 @@ func TestWatchedBranchKeepsIssueWhenHeadMovesDuringFinalProviderConfirmation(t *
 					t.Fatalf("open branch issues=%d, want %d: %v", got, want, err)
 				}
 			}
-			if clearing {
+			if tc.clearing {
 				checkOpen(1)
 				p.red = false
 				p.workflowConclusion = "success"
-				p.moveOnRead = p.actionsReads + 3
+				p.moveOnRead = p.actionsReads + tc.read
 				checkOpen(1)
 			} else {
-				p.moveOnRead = 2
+				p.moveOnRead = tc.read
 				checkOpen(0)
 			}
-			if p.head != strings.Repeat("b", 40) {
+			if p.head != strings.Repeat("b", 40) || p.actionsReads < p.moveOnRead {
 				t.Fatal("fixture did not move the branch during confirmation")
 			}
 		})
