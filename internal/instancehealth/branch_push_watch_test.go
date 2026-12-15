@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -394,7 +395,9 @@ func TestConcurrentBranchPushDoesNotSendAnInFlightClearanceTwice(t *testing.T) {
 	m := New(store, Config{Pusher: pusher})
 	done := make(chan error, 1)
 	go func() { done <- m.pushFor(ctx, now, branchDelivery, true) }()
-	defer close(release)
+	var releaseOnce sync.Once
+	unblock := func() { releaseOnce.Do(func() { close(release) }) }
+	defer unblock()
 	// Reinsert the signal after synchronization to identify any second send.
 	select {
 	case <-started:
@@ -408,11 +411,7 @@ func TestConcurrentBranchPushDoesNotSendAnInFlightClearanceTwice(t *testing.T) {
 		t.Fatalf("overlapping pass did not yield to the active clearance: %v", err)
 	}
 	// Unblock the transport and let the first pass persist its receipt.
-	select {
-	case release <- struct{}{}:
-	case <-ctx.Done():
-		t.Fatal(ctx.Err())
-	}
+	unblock()
 	select {
 	case err := <-done:
 		if err != nil {

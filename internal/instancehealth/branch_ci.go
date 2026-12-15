@@ -239,9 +239,10 @@ func discardSupersededRedChecks(inv reviewprovider.CIResultInventory, workflows 
 		}
 		return branchAttemptKey{fallbackSuite: suite}
 	}
+	selected := selectedBranchAttempts(workflows)
 	for _, check := range final {
 		run, known := workflows[check.SuiteID]
-		if !known {
+		if !known || selected[key(check.SuiteID, run)].CheckSuiteID != run.CheckSuiteID {
 			continue
 		}
 		identity := indexedCheck{check.SuiteID, check.ID}
@@ -1095,11 +1096,6 @@ func reconcileBranchStates(ctx context.Context, tx *sql.Tx, f *finding, isolated
 			upsert[subject] = string(raw)
 		}
 	}
-	for subject := range stored {
-		if !watched[subject] {
-			drop = append(drop, subject)
-		}
-	}
 	currentWatches, err := core.AllWatchedBranches(ctx, tx)
 	if err != nil {
 		return err
@@ -1125,15 +1121,19 @@ func reconcileBranchStates(ctx context.Context, tx *sql.Tx, f *finding, isolated
 		}
 	}
 	discardStaleBranchObservations(f, watches, currentWatches, stored, upsert, stale)
-	drop = slices.DeleteFunc(drop, func(subject string) bool { return f.keep[branchHealthSubject(subject)] })
-	if len(upsert) == 0 && len(drop) == 0 {
-		return nil
-	}
 	current := map[string]bool{}
 	for _, watch := range currentWatches {
 		for _, branch := range watch.Branches {
 			current[branchSubject(watch.ProjectID, branch)] = true
 		}
+	}
+	for subject := range stored {
+		if !current[subject] {
+			drop = append(drop, subject)
+		}
+	}
+	if len(upsert) == 0 && len(drop) == 0 {
+		return nil
 	}
 	redProblems := make(map[string]observation, len(f.problems))
 	for _, problem := range f.problems {
@@ -1293,6 +1293,20 @@ func persistBranchSubject(ctx context.Context, tx *sql.Tx, subject string, upser
 	if err != nil {
 		return branchContactError{err}
 	}
+	contactKey := "instance_health:branch_contact_exact:" + subject
+	transition, failureSet := observed.redTransitions[subject], observed.redFailureSets[subject]
+	recordExactCoverage := func(revision string) error {
+		if transition == "" {
+			return nil
+		}
+		identity := transition
+		if failureSet != "" {
+			identity = "set:" + failureSet
+		}
+		_, err := tx.ExecContext(ctx, `INSERT INTO metadata(key,value) VALUES(?,?)
+ ON CONFLICT(key) DO UPDATE SET value=excluded.value`, contactKey, revision+" "+worker+" "+identity)
+		return err
+	}
 	// An operator opening covers the matching exact observation and
 	// contact occurrence, never a later red-to-red revisit of its set.
 	if !overflow && issue.ID != "" && receipt.Issue == issue.ID && receipt.Project == project &&
@@ -1307,8 +1321,11 @@ func persistBranchSubject(ctx context.Context, tx *sql.Tx, subject string, upser
 				// This exact changed occurrence was already delivered by the
 				// operator path. Retire the previous contact receipt without
 				// sending the same worker another message.
-				_, err := advanceBranchContactCursor(ctx, tx, subject)
+				revision, err := advanceBranchContactCursor(ctx, tx, subject)
 				if err != nil {
+					return branchContactError{err}
+				}
+				if err := recordExactCoverage(revision); err != nil {
 					return branchContactError{err}
 				}
 				return nil
@@ -1322,8 +1339,6 @@ func persistBranchSubject(ctx context.Context, tx *sql.Tx, subject string, upser
 	// retaining an older failure in state. Pruning that older failure must not
 	// repeat the notice. Bind the delivered observation to the current
 	// occurrence and recipient so a real intervening transition may re-open it.
-	contactKey := "instance_health:branch_contact_exact:" + subject
-	transition, failureSet := observed.redTransitions[subject], observed.redFailureSets[subject]
 	if !overflow && transition != "" && (len(prior.Failed) != 0 || prior.Overflow) {
 		cursor, err := branchContactCursor(ctx, tx, subject)
 		if err != nil {
@@ -1355,15 +1370,8 @@ func persistBranchSubject(ctx context.Context, tx *sql.Tx, subject string, upser
 		// Roll back the branch transition and cursor so it can retry.
 		return branchContactError{errors.New("branch contact publication did not confirm delivery")}
 	}
-	if transition != "" {
-		identity := transition
-		if failureSet != "" {
-			identity = "set:" + failureSet
-		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO metadata(key,value) VALUES(?,?)
- ON CONFLICT(key) DO UPDATE SET value=excluded.value`, contactKey, revision+" "+worker+" "+identity); err != nil {
-			return branchContactError{err}
-		}
+	if err := recordExactCoverage(revision); err != nil {
+		return branchContactError{err}
 	}
 	if issue.NotifiedAt == "" {
 		openings[health] = branchOpening{project, worker}

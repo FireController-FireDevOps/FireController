@@ -454,3 +454,19 @@ func TestGreenConfirmationChecksFirstAttemptResultsOnly(t *testing.T) {
 		}
 	}
 }
+
+func TestRedConfirmationIgnoresChangesInSupersededSuite(t *testing.T) {
+	old := reviewprovider.CICheckRun{ID: 1, SuiteID: 10, Status: "completed", Conclusion: "failure"}
+	current := reviewprovider.CICheckRun{ID: 2, SuiteID: 20, Status: "completed", Conclusion: "failure"}
+	currentRuns := map[int64]reviewprovider.ActionsHeadRun{
+		10: {CheckSuiteID: 10, WorkflowID: 1, RunNumber: 1},
+		20: {CheckSuiteID: 20, WorkflowID: 1, RunNumber: 2},
+	}
+	initial := []reviewprovider.CICheckRun{old, current}
+	late := append(slices.Clone(initial), reviewprovider.CICheckRun{ID: 3, SuiteID: 10, Status: "completed", Conclusion: "success"})
+	inv := reviewprovider.CIResultInventory{Checks: slices.Clone(initial)}
+	got, changed := discardSupersededRedChecks(inv, currentRuns, initial, late)
+	if changed || len(verdictOf(got, currentRuns).failed) != 1 {
+		t.Fatal("older suite update suppressed the current failure")
+	}
+}
