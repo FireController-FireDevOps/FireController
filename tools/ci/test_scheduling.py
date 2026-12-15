@@ -11,6 +11,11 @@ WORKFLOW_SUPERSESSION = """concurrency:
   group: firecontroller-ci-${{ github.event_name }}-${{ github.ref }}${{ github.event.action == 'ready_for_review' && '-ready' || '' }}
   cancel-in-progress: ${{ github.event_name != 'push' }}
 """
+STACK_GATE_NAME = (
+    "${{ github.event_name == 'pull_request' && github.base_ref != 'main' && github.base_ref != 'develop'"
+    " && (needs.changes.outputs.race_mode == 'scoped' || needs.changes.outputs.race_mode == 'draft' || needs.changes.outputs.docs_only == 'true')"
+    " && 'stack-validate' || 'validate' }}"
+)
 
 
 def structure(text):
@@ -65,7 +70,7 @@ def inventory(text):
     expected_names = {
         'changes': 'Select checks', 'static': 'Source and browser checks', 'linux': 'Go race (${{ matrix.shard }})',
         'qualification': 'Packaged qualification',
-        'native-smoke': 'Native smoke (${{ matrix.os }})', 'validate': 'validate',
+        'native-smoke': 'Native smoke (${{ matrix.os }})', 'validate': STACK_GATE_NAME,
     }
     result = []
     for job, block in jobs.items():
@@ -173,7 +178,7 @@ class SchedulingTests(unittest.TestCase):
     def test_real_inventory_includes_every_required_context(self):
         self.assertEqual(len(self.jobs), 18)
         self.assertIn(('Select checks', 'changes'), self.jobs)
-        self.assertIn(('validate', 'validate'), self.jobs)
+        self.assertIn((STACK_GATE_NAME, 'validate'), self.jobs)
 
     def test_guards_refuse_lanes_extra_jobs_and_revision_changes(self):
         mutations = [
@@ -186,7 +191,7 @@ class SchedulingTests(unittest.TestCase):
                               '      - name: Run fresh race tests\n        continue-on-error: true\n', 1),
             self.text.replace('      fail-fast: false\n      matrix:', '      fail-fast: false\n      max-parallel: 6\n      matrix:', 1),
             self.text.replace('    steps:\n', '    steps:\n      - with:\n          ref: main\n', 1),
-            self.text.replace('    name: validate', '    name: renamed'),
+            self.text.replace(STACK_GATE_NAME, 'renamed'),
             self.text.replace('      - develop\n', ''),
             re.sub(r'(?m)^(        os: .*?)windows-latest', r'\1ubuntu-latest', self.text, count=1),
             self.text.replace('    runs-on: ${{ matrix.os }}\n', '    runs-on: ubuntu-latest\n', 1),

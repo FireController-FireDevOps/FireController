@@ -22,7 +22,9 @@ Jobs share no repository-wide lanes. Runs for different PRs and push branches ca
 
 From 7 November to 12 December 2026 every job held one of twenty fixed lanes (`firecontroller-ci-slot-0` to `-19`), capping this repository at twenty concurrent jobs. Fixed assignment made a job wait for the same lane in another run while runners sat free, and the stack PRs and `main` queued behind each other's lanes. Ben removed the cap on `develop` (fecf7ef1f) and this workflow follows.
 
-A full run of this main workflow has eighteen jobs, and an eligible middle-stack comparison narrows race and selects Windows native smoke only. The full path runs the selector, twelve Go race shards, source and browser checks, packaged qualification, Windows and macOS smoke, and the final gate. The [Go planner](README.md) owns race coverage and timing refresh. The required `validate` check retains its name, exact event revision and success criteria.
+A full run of this main workflow has eighteen jobs, and an eligible middle-stack comparison narrows race and selects Windows native smoke only. The full path runs the selector, twelve Go race shards, source and browser checks, packaged qualification, Windows and macOS smoke, and the final gate. The [Go planner](README.md) owns race coverage and timing refresh. The protected `validate` check retains its name, exact event revision and success criteria.
+
+Reduced stack comparisons report `stack-validate`. This keeps a reduced result on a PR head from satisfying protected branch rules after a retarget.
 
 ## Local verification
 
