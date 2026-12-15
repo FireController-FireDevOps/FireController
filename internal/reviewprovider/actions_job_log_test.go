@@ -1118,3 +1118,20 @@ func TestReadActionsJobLogUnframedEmptyUsesValidatedZeroProbe(t *testing.T) {
 		t.Fatalf("validated zero probe did not confirm an empty log: %+v, %v", got, err)
 	}
 }
+
+func TestJobLogPageScanSeparatesIgnoredRangePrefixFromCoverage(t *testing.T) {
+	for _, tc := range []struct {
+		body                           string
+		base, raw, skipped, totalLines int64
+	}{
+		{"one\ntwo\nthree\n", 0, 14, 4, 3},
+		{"two\nthree\n", 4, 10, 0, 2},
+	} {
+		out, end, err := scanJobLog(strings.NewReader(tc.body), tc.base, 4, false, false, true)
+		if err != nil || end != 14 || out.ScannedBytes != tc.raw ||
+			out.PageSkippedBytes != tc.skipped || out.TotalLines != tc.totalLines ||
+			len(out.Page) != 2 || out.Page[0].Offset != 4 || out.Page[1].Offset != 8 {
+			t.Fatalf("page prefix accounting: %+v, end=%d, err=%v", out, end, err)
+		}
+	}
+}
