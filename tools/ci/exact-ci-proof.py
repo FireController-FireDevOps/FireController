@@ -175,7 +175,7 @@ def find_proof(env, read):
     base, head = pull["base"], pull["head"]
     if (not identifier(repository_id) or not identifier(number) or pull["number"] != number
             or env["GITHUB_REF"] != f"refs/pull/{number}/merge"
-            or base["ref"] in ("main", "develop") or not base["ref"] or not head["ref"]
+            or not base["ref"] or base["ref"].lower() in ("main", "develop") or not head["ref"]
             or not sha(base["sha"]) or not sha(head["sha"])
             or event["repository"]["full_name"].lower() != repository.lower()
             or any(side["repo"]["id"] != repository_id or side["repo"]["full_name"].lower() != repository.lower()

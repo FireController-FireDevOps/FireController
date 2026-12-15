@@ -200,7 +200,8 @@ def decide(event, pulls, expected_repository, contains_upstream):
     if selected_base[0] != event_repo_id:
         raise InvalidInput("selected pull request targets another repository")
     selected_draft = required_bool(selected.get("draft"), "selected draft state")
-    if selected_base[1] in ("main", "develop"):
+    # Classify protected names as Actions does while keeping Git refs exact.
+    if selected_base[1].lower() in ("main", "develop"):
         return "full"
     if selected_head[0] != event_repo_id:
         return "full"
@@ -453,7 +454,7 @@ def predecessors_needing_full(event, current, pulls, repo, contains_upstream):
         if parent["head"]["sha"] != child["base"]["sha"] or node[0] != event_tuple[1]:
             break
         child = parent
-        if parent["draft"] or pull_base_node(parent)[1] in ("main", "develop"):
+        if parent["draft"] or pull_base_node(parent)[1].lower() in ("main", "develop"):
             continue
 
         parent_event = {"repository": event["repository"], "pull_request": parent}
@@ -514,7 +515,7 @@ def verify_stack_target(pull, repo_id):
     if (pull_state(pull) != "open" or pull.get("draft") is not False
             or pull_head_node(pull)[0] != repo_id
             or pull_base_node(pull)[0] != repo_id
-            or pull_base_node(pull)[1] in ("main", "develop")):
+            or pull_base_node(pull)[1].lower() in ("main", "develop")):
         raise InvalidInput("the requested PR is not a ready same-repository stack comparison")
 
 

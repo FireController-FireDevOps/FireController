@@ -129,8 +129,10 @@ class ExactCIProofTests(unittest.TestCase):
         for name, value in (("GITHUB_RUN_ATTEMPT", "2"), ("GITHUB_EVENT_NAME", "push")):
             with self.subTest(name=name), patch.dict(self.env, {name: value}):
                 self.assertEqual(self.evaluate(), (False, False))
-        self.event["pull_request"]["base"]["ref"] = "develop"
-        self.assertEqual(self.evaluate(), (False, False))
+        for base in ("develop", "DeVeLoP", "Main"):
+            with self.subTest(base=base):
+                self.event["pull_request"]["base"]["ref"] = base
+                self.assertEqual(self.evaluate(), (False, False))
         self.event["pull_request"]["base"]["ref"] = "stack/parent"
         self.event["pull_request"]["head"]["repo"] = {"id": 102, "full_name": "example/fork"}
         self.assertEqual(self.evaluate(), (False, False))

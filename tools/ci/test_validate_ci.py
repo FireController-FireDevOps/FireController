@@ -3,10 +3,12 @@
 import os
 from pathlib import Path
 import subprocess
+from tempfile import TemporaryDirectory
 import unittest
 
 
 GATE = Path(__file__).with_name("validate-ci.sh")
+SELECTOR = GATE.with_name("select-stack-qualification.sh")
 
 
 class ValidateCiTests(unittest.TestCase):
@@ -62,6 +64,48 @@ class ValidateCiTests(unittest.TestCase):
             0,
         )
 
+    def test_dispatch_requires_successful_full_race_and_native_smoke(self):
+        dispatch = {
+            "EVENT_NAME": "workflow_dispatch",
+            "BASE_REF": "",
+            "SAME_REPOSITORY": "false",
+            "SOURCE_REF": "refs/heads/feature/stack",
+            "DOCS_ONLY": "false",
+            "RACE_MODE": "full",
+        }
+        result = self.gate(**dispatch)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        for job in ("LINUX_RESULT", "NATIVE_RESULT"):
+            with self.subTest(job=job):
+                self.assert_rejected(**{**dispatch, job: "skipped"})
+
+    def test_selector_uses_full_policy_for_protected_case_variants(self):
+        with TemporaryDirectory() as path:
+            directory = Path(path)
+            provider = directory / "gh"
+            provider.write_text('#!/bin/sh\ntouch "$PROVIDER_READS"\nexit 1\n', encoding="utf-8")
+            provider.chmod(0o700)
+            output = directory / "output"
+            reads = directory / "provider-reads"
+            for base in ("Main", "DEVELOP"):
+                with self.subTest(base=base):
+                    output.write_text("", encoding="utf-8")
+                    result = subprocess.run(
+                        ["bash", str(SELECTOR), "topology"], capture_output=True, text=True, env={
+                            "PATH": f"{directory}:{os.defpath}",
+                            "GITHUB_EVENT_NAME": "pull_request",
+                            "SAME_REPOSITORY": "true",
+                            "BASE_REF": base,
+                            "GITHUB_OUTPUT": str(output),
+                            "GITHUB_REPOSITORY": "example/unit",
+                            "RUNNER_TEMP": path,
+                            "PROVIDER_READS": str(reads),
+                        },
+                    )
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(output.read_text(encoding="utf-8"), "policy=full\n")
+                    self.assertFalse(reads.exists())
+
     def test_full_protected_run_cannot_skip_macos_without_reuse_proof(self):
         self.assert_rejected(NATIVE_OS='["windows-latest"]')
 
@@ -76,6 +120,8 @@ class ValidateCiTests(unittest.TestCase):
         for case, overrides in {
             "main": {"BASE_REF": "main"},
             "develop": {"BASE_REF": "develop"},
+            "mixed main": {"BASE_REF": "Main"},
+            "mixed develop": {"BASE_REF": "DeVeLoP"},
             "fork": {"SAME_REPOSITORY": "false"},
             "push": {"EVENT_NAME": "push", "BASE_REF": ""},
         }.items():
@@ -118,7 +164,9 @@ class ValidateCiTests(unittest.TestCase):
             "BASE_REF": "feature/stack",
         }
         self.assertEqual(self.gate(**scoped).returncode, 0)
-        self.assert_rejected(**{**scoped, "BASE_REF": "main"})
+        for base in ("main", "MAIN", "DeVeLoP"):
+            with self.subTest(base=base):
+                self.assert_rejected(**{**scoped, "BASE_REF": base})
         self.assert_rejected(**{**scoped, "SAME_REPOSITORY": "false"})
 
     def test_draft_mode_is_limited_to_verified_stack_pr_shape(self):

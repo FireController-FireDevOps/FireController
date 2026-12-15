@@ -12,7 +12,7 @@ case "$DOCS_ONLY" in
         if [[ "$DEVELOPMENT" == true ]]; then
             test "$CONTAINER_RESULT" = skipped
         fi
-        if [[ "$DEVELOPMENT" != true || ( "$BASE_REF" != main && "$SOURCE_REF" != refs/heads/develop ) ]]; then
+        if [[ "$DEVELOPMENT" != true || ( "$BASE_REF" != [Mm][Aa][Ii][Nn] && "$SOURCE_REF" != refs/heads/develop ) ]]; then
             test "$LINUX_RESULT" = skipped
             exit 0
         fi
@@ -41,8 +41,8 @@ require_stack_pr() {
     test "$EVENT_NAME" = pull_request
     test "$SAME_REPOSITORY" = true
     test -n "$BASE_REF"
-    test "$BASE_REF" != main
-    test "$BASE_REF" != develop
+    # Actions compares the protected names case-insensitively.
+    [[ "$BASE_REF" != [Mm][Aa][Ii][Nn] && "$BASE_REF" != [Dd][Ee][Vv][Ee][Ll][Oo][Pp] ]]
 }
 
 if [[ "$HEAVY_REUSE" == true ]]; then

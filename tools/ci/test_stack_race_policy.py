@@ -476,6 +476,16 @@ class StackRacePolicyTests(unittest.TestCase):
         self.assertEqual(decide(event_for(selected), [selected, fork_child],
                                        "FireController/FireController"), "full")
 
+    def test_protected_case_variants_always_use_full_ci(self):
+        child = pull(13, "stack/child", "stack/tip", base_sha=sha("b"), head_sha=sha("c"))
+        for base in ("Main", "DEVELop"):
+            with self.subTest(base=base):
+                selected = pull(12, base, "stack/child")
+                with patch.object(policy, "contains_upstream", return_value=True) as proof:
+                    self.assertEqual(policy.decide(event_for(selected), [selected, child],
+                                                   REPOSITORY["full_name"], proof), "full")
+                proof.assert_not_called()
+
     def test_reachable_stale_base_cannot_stand_in_for_a_same_repo_tip(self):
         selected = pull(12, "stack/parent", "stack/child")
         eligible = pull(13, "stack/child", "stack/eligible", base_sha=sha("b"))
