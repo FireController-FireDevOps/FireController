@@ -3,12 +3,11 @@ package reviewprovider
 import (
 	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 )
 
-var publicationStandaloneMarkdownBlock = regexp.MustCompile(`^(?:#{1,6}(?:[ \t]|$)|(?:[ \t]*[-*_]){3,}[ \t]*$|(?:=+|-+)[ \t]*$)`)
-var publicationMarkdownListItem = regexp.MustCompile(`^(?:[-+*]|([0-9]{1,9})[.)])[ \t]+([^ \t]?)`)
+var publicationStandaloneMarkdownBlock = regexp.MustCompile(`^(?:#{1,6}(?:[ \t]|$)|(?:(?:[ \t]*-){3,}|(?:[ \t]*_){3,}|(?:[ \t]*\*){3,})[ \t]*$|(?:=+|-+)[ \t]*$)`)
+var publicationMarkdownListItem = regexp.MustCompile(`^([-+*]|([0-9]{1,9})([.)]))[ \t]+`)
 
 // Standard block HTML can interrupt a paragraph. Custom-tag-only blocks start
 // only outside one. Both leave their entire raw block unparsed through a blank
@@ -49,10 +48,12 @@ func publicationMaskInlineCode(body string) string {
 	}
 	masked := []byte(body)
 	start, offset := 0, 0
-	hiddenComment, rawHTML, listBlock := false, false, false
-	var rawTextClose string
+	hiddenComment, rawHTML := false, false
 	var fence byte
 	var fenceLength int
+	var rawTextClose string
+	var orderedDelimiter string
+	var orderedIndent int
 	for _, raw := range strings.SplitAfter(body, "\n") {
 		line := strings.TrimRight(raw, "\r\n")
 		trimmed := strings.TrimLeft(line, " ")
@@ -60,7 +61,7 @@ func publicationMaskInlineCode(body string) string {
 		end := offset + len(raw)
 		blank := strings.Trim(trimmed, " \t") == ""
 		if rawTextClose != "" {
-			if strings.Contains(strings.ToLower(line), rawTextClose) {
+			if strings.Contains(strings.ToLower(raw), rawTextClose) {
 				rawTextClose = ""
 			}
 			start, offset = end, end
@@ -81,39 +82,44 @@ func publicationMaskInlineCode(body string) string {
 			continue
 		}
 		html := publicationHTMLBlockTag.FindStringIndex(trimmed)
-		rawText := publicationRawTextHTML.FindStringSubmatch(trimmed)
-		otherRawText := rawText != nil && !strings.EqualFold(rawText[1], "pre")
 		indentedBlock := offset == start && (indent > 3 || strings.HasPrefix(trimmed, "\t"))
 		htmlBlock := indent <= 3 && (publicationBlockHTML.MatchString(trimmed) ||
 			offset == start && !publicationRawTextHTML.MatchString(trimmed) && publicationStandaloneHTML.MatchString(trimmed))
-		opaque := marker != 0 || indentedBlock || htmlBlock || strings.HasPrefix(trimmed, ">") || html != nil && html[0] == 0 || indent <= 3 && otherRawText
+		opaque := marker != 0 || indentedBlock || htmlBlock || strings.HasPrefix(trimmed, ">") || html != nil && html[0] == 0
 		standalone := blank || publicationStandaloneMarkdownBlock.MatchString(trimmed) ||
 			indent <= 3 && strings.HasPrefix(trimmed, "<!--")
-		listMatch := publicationMarkdownListItem.FindStringSubmatch(trimmed)
+		rawText := publicationRawTextHTML.FindStringSubmatch(trimmed)
+		rawTextBlock := indent <= 3 && rawText != nil
 		list := false
-		if listMatch != nil && indent <= 3 {
-			number, _ := strconv.Atoi(listMatch[1])
-			list = offset == start || listBlock || listMatch[2] != "" && (listMatch[1] == "" || number == 1)
+		if item := publicationMarkdownListItem.FindStringSubmatch(trimmed); indent <= 3 && item != nil {
+			markerHasText := strings.TrimSpace(trimmed[len(item[0]):]) != ""
+			orderedContinuation := item[3] != "" && orderedDelimiter == item[3] && orderedIndent == indent
+			interruptsParagraph := markerHasText && (item[2] == "" || strings.TrimLeft(item[2], "0") == "1")
+			list = offset == start || orderedContinuation || interruptsParagraph
+			if list {
+				orderedDelimiter, orderedIndent = item[3], indent
+			}
 		}
-		if opaque || standalone || list {
+		if opaque || standalone || rawTextBlock {
+			orderedDelimiter = ""
+		}
+		if opaque || standalone || rawTextBlock || list {
 			publicationMaskCodeBlock(body[start:offset], masked[start:offset], &hiddenComment)
 			start = offset
-			listBlock = list && !opaque && !standalone
 			if hiddenComment || standalone {
 				publicationMaskCodeBlock(raw, masked[offset:end], &hiddenComment)
 				start = end
-			} else if opaque {
+			} else if opaque || rawTextBlock {
+				if rawTextBlock {
+					closing := "</" + strings.ToLower(rawText[1]) + ">"
+					if !strings.Contains(strings.ToLower(raw), closing) {
+						rawTextClose = closing
+					}
+				}
 				if marker != 0 {
 					fence, fenceLength = marker, width
 				}
-				if otherRawText && indent <= 3 {
-					close := "</" + strings.ToLower(rawText[1]) + ">"
-					if !strings.Contains(strings.ToLower(line), close) {
-						rawTextClose = close
-					}
-				} else {
-					rawHTML = htmlBlock
-				}
+				rawHTML = htmlBlock
 				if rawHTML {
 					publicationTrackRawComments(raw, &hiddenComment)
 				}
