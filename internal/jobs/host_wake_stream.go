@@ -16,7 +16,25 @@ import (
 // worker/project feeds; the shared core loop owns commit hints and replay.
 func RegisterHostWakeStream(mux apiroutes.Registrar, store *core.Store, shutdown context.Context) {
 	apiroutes.Private(mux).HandleFunc("GET /api/v1/projects/{project_id}/wake/attention/stream", func(w http.ResponseWriter, r *http.Request) {
-		ctx, cancel := context.WithCancel(r.Context())
+		if r.Method != http.MethodGet {
+			w.Header().Set("Allow", http.MethodGet)
+			core.WriteError(w, core.Fail("method_not_allowed", "The host wake stream requires GET.", http.StatusMethodNotAllowed))
+			return
+		}
+		requestCtx := r.Context()
+		controller := http.NewResponseController(w)
+		stoppedBeforeStart := func() bool {
+			if requestCtx.Err() != nil {
+				return true // There is no client to receive an error.
+			}
+			if shutdown.Err() == nil {
+				return false
+			}
+			_ = controller.SetWriteDeadline(time.Now().Add(2 * time.Second))
+			core.WriteError(w, core.Fail("stream_unavailable", "The host wake stream cannot start during shutdown.", http.StatusServiceUnavailable))
+			return true
+		}
+		ctx, cancel := context.WithCancel(requestCtx)
 		stop := context.AfterFunc(shutdown, cancel)
 		defer func() { stop(); cancel() }()
 		if shutdown.Err() != nil {
@@ -27,6 +45,9 @@ func RegisterHostWakeStream(mux apiroutes.Registrar, store *core.Store, shutdown
 		scope, err := store.WakeManagerScope(r.WithContext(authCtx))
 		authCancel()
 		if err != nil {
+			if ctx.Err() != nil && stoppedBeforeStart() {
+				return
+			}
 			core.WriteError(w, err)
 			return
 		}
@@ -40,13 +61,21 @@ func RegisterHostWakeStream(mux apiroutes.Registrar, store *core.Store, shutdown
 			core.WriteError(w, err)
 			return
 		}
-		controller := http.NewResponseController(w)
+		if stoppedBeforeStart() {
+			return
+		}
 		if err = controller.SetWriteDeadline(time.Time{}); err != nil {
 			core.WriteError(w, core.Fail("stream_unavailable", "This transport cannot provide bounded streaming writes.", 503))
 			return
 		}
+		if stoppedBeforeStart() {
+			return
+		}
 		started, failed := false, false
 		send := func(frame []byte) error {
+			if err := shutdown.Err(); err != nil {
+				return err
+			}
 			if err := ctx.Err(); err != nil {
 				return err
 			}
@@ -58,6 +87,12 @@ func RegisterHostWakeStream(mux apiroutes.Registrar, store *core.Store, shutdown
 				return err
 			}
 			if !started {
+				if err := shutdown.Err(); err != nil {
+					return err
+				}
+				if err := requestCtx.Err(); err != nil {
+					return err
+				}
 				w.Header().Set("Content-Type", "text/event-stream")
 				w.Header().Set("Cache-Control", "no-store")
 				w.Header().Set("X-Accel-Buffering", "no")
@@ -84,7 +119,10 @@ func RegisterHostWakeStream(mux apiroutes.Registrar, store *core.Store, shutdown
 				return send([]byte("event: host-wake\nid: " + cursor + "\ndata: " + string(data) + "\n\n"))
 			},
 			func() error { return send([]byte(": keepalive\n\n")) })
-		if err == nil || ctx.Err() != nil || failed {
+		if !started && stoppedBeforeStart() {
+			return
+		}
+		if err == nil || ctx.Err() != nil || shutdown.Err() != nil || failed {
 			return
 		}
 		if !started {

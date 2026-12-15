@@ -1,0 +1,121 @@
+package jobs_test
+
+import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/benhook1013/FireController/internal/client"
+	"github.com/benhook1013/FireController/internal/inbox"
+	"github.com/benhook1013/FireController/internal/jobs"
+)
+
+// A normal writer with a deterministic notification at the successful
+// streaming deadline setup, before the handler starts the first event read.
+type wakeStreamLifecycleWriter struct {
+	*httptest.ResponseRecorder
+	initial    func()
+	afterFlush func()
+	deadline   time.Time
+	writes     int
+}
+
+func (w *wakeStreamLifecycleWriter) SetWriteDeadline(at time.Time) error {
+	w.deadline = at
+	w.writes++
+	if at.IsZero() && w.initial != nil {
+		w.initial()
+	}
+	return nil
+}
+
+func (w *wakeStreamLifecycleWriter) Flush() {
+	w.ResponseRecorder.Flush()
+	if w.afterFlush != nil {
+		w.afterFlush()
+	}
+}
+
+func lifecycleWakeStreamRequest(t *testing.T, a *testAPI, ctx context.Context, method, project, manager string) *http.Request {
+	t.Helper()
+	path := "/api/v1/projects/" + project + "/wake/attention"
+	head := a.call(http.MethodGet, path+"?host=desktop", manager, "", nil)
+	progressOK(t, head, http.StatusOK)
+	var snapshot client.HostWakeAttentionPage
+	decodeResponse(t, head, &snapshot)
+	req := httptest.NewRequestWithContext(ctx, method, path+"/stream?host=desktop&cursor="+url.QueryEscape(snapshot.NextCursor), nil)
+	req.Header.Set("Authorization", "Bearer "+manager)
+	return req
+}
+
+func TestHostWakeHeadNeverStartsAStream(t *testing.T) {
+	a, project, _, _, _, _, _ := primaryFixture(t)
+	const manager = "wake-lifecycle-manager"
+	a.grant(project, manager, "read", "write", "manage")
+	jobs.RegisterHostWakeStream(a.mux, a.store, t.Context())
+	req := lifecycleWakeStreamRequest(t, a, t.Context(), http.MethodHead, project, manager)
+	writer := &wakeStreamLifecycleWriter{ResponseRecorder: httptest.NewRecorder()}
+	a.mux.ServeHTTP(writer, req)
+	if writer.Code != http.StatusMethodNotAllowed || writer.Header().Get("Allow") != http.MethodGet || writer.writes != 0 {
+		t.Fatalf("HEAD status=%d allow=%q deadlines=%d", writer.Code, writer.Header().Get("Allow"), writer.writes)
+	}
+}
+
+func TestHostWakeStartupCancellationWhileClientConnected(t *testing.T) {
+	for _, disconnect := range []bool{false, true} {
+		name := "daemon-shutdown"
+		if disconnect {
+			name = "client-disconnect"
+		}
+		t.Run(name, func(t *testing.T) {
+			a, project, _, _, _, _, _ := primaryFixture(t)
+			const manager = "wake-startup-manager"
+			a.grant(project, manager, "read", "write", "manage")
+			shutdown, stop := context.WithCancel(t.Context())
+			defer stop()
+			clientCtx, closeClient := context.WithCancel(t.Context())
+			defer closeClient()
+			jobs.RegisterHostWakeStream(a.mux, a.store, shutdown)
+			req := lifecycleWakeStreamRequest(t, a, clientCtx, http.MethodGet, project, manager)
+			writer := &wakeStreamLifecycleWriter{ResponseRecorder: httptest.NewRecorder(), initial: stop}
+			if disconnect {
+				writer.initial = closeClient
+			}
+			a.mux.ServeHTTP(writer, req)
+			if disconnect {
+				if writer.Body.Len() != 0 || writer.writes != 1 {
+					t.Fatalf("client disconnect wrote a response: deadlines=%d body=%q", writer.writes, writer.Body.String())
+				}
+				return
+			}
+			if writer.Code != http.StatusServiceUnavailable || !strings.Contains(writer.Body.String(), "stream_unavailable") ||
+				writer.deadline.IsZero() || writer.Header().Get("Content-Type") == "text/event-stream" {
+				t.Fatalf("pre-frame shutdown status=%d deadline=%v body=%q", writer.Code, writer.deadline, writer.Body.String())
+			}
+		})
+	}
+}
+
+func TestHostWakeShutdownAfterFirstFrameKeepsStartedStream(t *testing.T) {
+	a, project, _, _, _, _, _ := primaryFixture(t)
+	if err := inbox.EnsureSchema(t.Context(), a.store); err != nil {
+		t.Fatal(err)
+	}
+	const manager = "wake-started-manager"
+	a.grant(project, manager, "read", "write", "manage")
+	shutdown, stop := context.WithCancel(t.Context())
+	defer stop()
+	jobs.RegisterHostWakeStream(a.mux, a.store, shutdown)
+	req := lifecycleWakeStreamRequest(t, a, t.Context(), http.MethodGet, project, manager)
+	writer := &wakeStreamLifecycleWriter{ResponseRecorder: httptest.NewRecorder(), afterFlush: stop}
+	a.mux.ServeHTTP(writer, req)
+	if writer.Code != http.StatusOK || writer.Header().Get("Content-Type") != "text/event-stream" ||
+		!strings.HasPrefix(writer.Body.String(), "event: host-wake\n") ||
+		!strings.HasSuffix(writer.Body.String(), "\n\n") || strings.Contains(writer.Body.String(), "stream_unavailable") {
+		t.Fatalf("started stream status=%d body=%q", writer.Code, writer.Body.String())
+	}
+}

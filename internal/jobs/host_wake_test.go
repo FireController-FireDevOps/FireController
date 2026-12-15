@@ -336,7 +336,7 @@ func TestWakeApprovalCurrentGenerationAndOrdinaryNoOps(t *testing.T) {
 		decodeResponse(t, r, &v)
 		return
 	}
-	approve := func(location client.WakeLocation, key string) string {
+	approve := func(location client.WakeLocation, key string) client.WakeLocationReceipt {
 		r := a.call("PUT", base+"/wake/approvals/"+worker, a.admin, key, map[string]any{
 			"expected_revision": location.Revision, "expected_claim_generation": location.ClaimGeneration,
 			"host": location.Host, "target": location.Target,
@@ -344,7 +344,7 @@ func TestWakeApprovalCurrentGenerationAndOrdinaryNoOps(t *testing.T) {
 		progressOK(t, r, 200)
 		var v client.WakeLocationReceipt
 		decodeResponse(t, r, &v)
-		return v.Outcome
+		return v
 	}
 	claim("claim-one")
 	first := read()
@@ -352,11 +352,16 @@ func TestWakeApprovalCurrentGenerationAndOrdinaryNoOps(t *testing.T) {
 	if again := read(); first.ClaimGeneration <= 0 || again.ClaimGeneration != first.ClaimGeneration {
 		t.Fatal("identical enrollment did not retain its claim generation")
 	}
-	if approve(first, "approve-one") != "updated" || approve(first, "approve-one") != "updated" {
+	receipt := approve(first, "approve-one")
+	approved := read()
+	replayed := approve(first, "approve-one")
+	if receipt.Outcome != "updated" || replayed != receipt {
 		t.Fatal("ordinary approval or exact receipt replay failed")
 	}
-	approved := read()
-	if !approved.HostWake || approved.ClaimGeneration <= first.ClaimGeneration || approve(approved, "approve-no-op") != "unchanged" {
+	if again := read(); !again.HostWake || again.ClaimGeneration != approved.ClaimGeneration {
+		t.Fatal("exact approval replay changed the stored approved generation")
+	}
+	if !approved.HostWake || approved.ClaimGeneration <= first.ClaimGeneration || approve(approved, "approve-no-op").Outcome != "unchanged" {
 		t.Fatal("ordinary observed approval/no-op did not retain the current fence")
 	}
 	if again := read(); !again.HostWake || again.ClaimGeneration != approved.ClaimGeneration {
@@ -365,7 +370,7 @@ func TestWakeApprovalCurrentGenerationAndOrdinaryNoOps(t *testing.T) {
 	progressOK(t, a.callWorker("DELETE", path, token, worker, "clear-one", struct{}{}), 200)
 	claim("claim-two")
 	replacement := read()
-	if replacement.HostWake || replacement.ClaimGeneration <= approved.ClaimGeneration || approve(replacement, "approve-two") != "updated" {
+	if replacement.HostWake || replacement.ClaimGeneration <= approved.ClaimGeneration || approve(replacement, "approve-two").Outcome != "updated" {
 		t.Fatal("fresh enrollment did not advance generation or approve normally")
 	}
 }
