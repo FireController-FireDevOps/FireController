@@ -368,10 +368,19 @@ func TestPackagedTextAuthoringSmoke(t *testing.T) {
 	if preparation.ExpectedRevision != 1 || len(preparation.SHA256) != 64 || preparation.PreparedFile != prepared || len(prepareReceipt) > 2048 {
 		t.Fatal("publication preparation receipt invalid")
 	}
-	approvedRaw, err := os.ReadFile(prepared)
-	info, statErr := os.Stat(prepared)
-	if err != nil || statErr != nil || runtime.GOOS != "windows" && info.Mode().Perm() != 0600 {
+	preparedFile, err := os.Open(prepared)
+	if err != nil {
+		t.Fatal("prepared approved file unavailable")
+	}
+	info, statErr := preparedFile.Stat()
+	if statErr != nil || !info.Mode().IsRegular() || (runtime.GOOS != "windows" && info.Mode().Perm() != 0600) ||
+		!privateartifact.CheckOpenedOwnerACL(preparedFile) {
+		_ = preparedFile.Close()
 		t.Fatal("prepared approved file is not private")
+	}
+	approvedRaw, err := io.ReadAll(io.LimitReader(preparedFile, client.MaxPublicationDocumentBytes+1))
+	if closeErr := preparedFile.Close(); err != nil || closeErr != nil || len(approvedRaw) > client.MaxPublicationDocumentBytes {
+		t.Fatal("prepared approved file unavailable or too large")
 	}
 	approved, err := client.DecodePublicationInput(approvedRaw)
 	if err != nil || approved.ExpectedRevision != 1 || !approved.Enabled || approved.Manifest.Slug != "authoring-smoke" || approved.Manifest.Description != "Changed introduction only" || !reflect.DeepEqual(approved.Manifest.ProjectMap, initialPreview.Manifest.ProjectMap) || !reflect.DeepEqual(approved.Manifest.JobRefs, initialPreview.Manifest.JobRefs) || !reflect.DeepEqual(approved.Manifest.MapRefs, initialPreview.Manifest.MapRefs) || len(approved.Manifest.WorkerRefs) != 1 {
