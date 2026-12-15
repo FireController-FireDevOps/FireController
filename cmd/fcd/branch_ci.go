@@ -66,3 +66,13 @@ func (r boundBranchCIReader) ObserveActionsRunAttempt(ctx context.Context, repos
 	}
 	return observer.ObserveActionsRunAttempt(ctx, repository, repositoryID, runID, attempt)
 }
+
+func (r boundBranchCIReader) CIStatuses(ctx context.Context, repository, head string) (reviewprovider.CIResultInventory, error) {
+	source, ok := r.BranchCIReader.(interface {
+		CIStatuses(context.Context, string, string) (reviewprovider.CIResultInventory, error)
+	})
+	if !ok {
+		return reviewprovider.CIResultInventory{}, errors.New("branch source has no status-only reader")
+	}
+	return source.CIStatuses(ctx, repository, head)
+}

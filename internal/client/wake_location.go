@@ -186,6 +186,13 @@ func coreIDForHostWake(v string) bool {
 	return v != "" && len(v) <= 128 && !strings.ContainsAny(v, "/\\%?# \t\r\n")
 }
 
+// isHostWakeBoundedRead restricts gateway status preservation to the
+// two bounded reads used by the host wake follower.
+func isHostWakeBoundedRead(segments []string) bool {
+	return len(segments) >= 6 && segments[0] == "api" && segments[1] == "v1" && segments[2] == "projects" && segments[4] == "wake" &&
+		(len(segments) == 6 && segments[5] == "attention" || len(segments) == 7 && segments[5] == "claims")
+}
+
 func (c *Client) HostWakeHead(ctx context.Context, host string) (string, error) {
 	var page HostWakeAttentionPage
 	if !wakeToken(host, 253) {
@@ -281,13 +288,16 @@ func (c *Client) StreamHostWake(ctx context.Context, host, cursor string, delive
 	if err != nil || media != "text/event-stream" || res.Header.Get("Content-Encoding") != "" {
 		return invalidResponse()
 	}
-	rd := messageWaitReader{reader: bufio.NewReader(res.Body)}
+	rd := messageWaitReader{reader: bufio.NewReader(res.Body), reconnectAtWireBudget: true}
 	var sequence int64
 	for {
 		frame, e := rd.next()
 		if e != nil {
 			if ctx.Err() != nil {
 				return ctx.Err()
+			}
+			if errors.Is(e, errMessageWaitWireBudget) {
+				return fail("host_wake_stream_budget_spent", "The host wake connection reached its byte budget.", "Reconnect from the last durable wake cursor.", 0)
 			}
 			if errors.Is(e, io.EOF) {
 				return messageWaitConnectionFailure("The host wake connection ended.")
