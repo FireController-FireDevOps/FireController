@@ -121,7 +121,7 @@ func (c *Client) WaitForHostWake(ctx context.Context, host, cursor string, limit
 			return "", false, invalidResponse()
 		}
 		for _, item := range page.Items {
-			if !validHostWakeClaim(HostWakeClaim{WorkerID: item.WorkerID, Kind: item.Kind, Target: item.Target, ClaimGeneration: item.ClaimGeneration}) || item.Sequence <= max(last, item.ClaimGeneration) || item.EventType != "message.sent" && item.EventType != "job.ready" {
+			if !validHostWakeClaim(HostWakeClaim{WorkerID: item.WorkerID, Kind: item.Kind, Target: item.Target, ClaimGeneration: item.ClaimGeneration}) || item.Sequence <= max(last, item.ClaimGeneration) || !validHostWakeJobIdentity(item) {
 				return "", false, invalidResponse()
 			}
 			last = item.Sequence
@@ -218,6 +218,9 @@ func (c *Client) waitOnStream(ctx context.Context, cursor string, limit, waitSec
 		}
 		r.Header.Set("Accept", "text/event-stream")
 		r.Header.Set("X-FC-Inbox-Origin", "controller-v1")
+		if query.Has("host") {
+			r.Header.Set("X-FC-Host-Wake-Job-IDs", "1")
+		}
 		r.Header.Set("Authorization", "Bearer "+c.token)
 		r.Header.Set("X-FC-Instance", c.identity.InstanceID)
 		// A manager's ForProject client has no acting worker there.

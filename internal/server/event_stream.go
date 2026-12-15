@@ -167,7 +167,7 @@ func (a *api) eventStream(w http.ResponseWriter, r *http.Request, project bool) 
 		if stream == nil {
 			err = core.Fail("not_found", "Host wakes are not available on this service.", 404)
 		} else {
-			err = stream(r.Context(), scope, query.Get("host"), query.Get("cursor"), limit, func(cursor string, data []byte) error {
+			err = stream(r.Context(), scope, query.Get("host"), query.Get("cursor"), limit, core.HostWakeJobIDs(r.Header), func(cursor string, data []byte) error {
 				return frame("host-wake", cursor, data)
 			}, heartbeat)
 		}

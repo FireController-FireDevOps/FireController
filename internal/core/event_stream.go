@@ -131,7 +131,7 @@ func (s *Store) StreamHostWakeAttention(ctx context.Context, scope Scope, cursor
 // HostWakeStreamFunc serves one host's enrolled Codex attention over the event
 // stream. The jobs domain owns the projection and registers it here, so the
 // transport (internal/server) needs no dependency on that domain.
-type HostWakeStreamFunc func(ctx context.Context, scope Scope, host, cursor string, limit int, deliver func(cursor string, data []byte) error, heartbeat func() error) error
+type HostWakeStreamFunc func(ctx context.Context, scope Scope, host, cursor string, limit int, includeJobIDs bool, deliver func(cursor string, data []byte) error, heartbeat func() error) error
 
 func (s *Store) SetHostWakeStream(f HostWakeStreamFunc) { s.hostWakeStream.Store(&f) }
 

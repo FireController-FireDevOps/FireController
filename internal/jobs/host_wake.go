@@ -31,6 +31,7 @@ type hostWakeAttentionItem struct {
 	hostWakeClaim
 	Sequence  int64  `json:"sequence"`
 	EventType string `json:"event_type"`
+	JobID     string `json:"job_id,omitempty"`
 }
 
 type hostWakeAttentionPage struct {
@@ -73,7 +74,7 @@ func getHostWakeAttention(store *core.Store) http.HandlerFunc {
 				return
 			}
 		}
-		page, err := readHostWakeAttention(r.Context(), store, scope, host, after, value != "", limit)
+		page, err := readHostWakeAttention(r.Context(), store, scope, host, after, value != "", limit, core.HostWakeJobIDs(r.Header))
 		if err != nil {
 			core.WriteError(w, err)
 			return
@@ -121,7 +122,7 @@ func HostWakeFeed(host string) string { return "wake:codex-host:" + strings.ToLo
 
 // readHostWakeAttention reads enrolled chat attention after a position. A
 // new registration (resume false) starts at the current head with no items.
-func readHostWakeAttention(ctx context.Context, store *core.Store, scope core.Scope, host string, after int64, resume bool, limit int) (hostWakeAttentionPage, error) {
+func readHostWakeAttention(ctx context.Context, store *core.Store, scope core.Scope, host string, after int64, resume bool, limit int, includeJobIDs bool) (hostWakeAttentionPage, error) {
 	filter := HostWakeFeed(host)
 	page := hostWakeAttentionPage{Items: make([]hostWakeAttentionItem, 0)}
 	err := store.Read(ctx, scope, func(ctx context.Context, tx *sql.Tx) error {
@@ -134,21 +135,22 @@ func readHostWakeAttention(ctx context.Context, store *core.Store, scope core.Sc
 		head = max(head, after)
 		if resume {
 			rows, err := tx.QueryContext(ctx, `WITH eligible AS (SELECT h.worker_id,h.generation,l.kind,l.target`+hostWakeEligible+`)
- SELECT e.sequence,e.event_type,c.worker_id,c.generation,c.kind,c.target FROM events e
+ SELECT e.sequence,e.event_type,c.worker_id,c.generation,c.kind,c.target, CASE WHEN ? AND e.event_type='job.ready' THEN e.resource_id ELSE '' END FROM events e
  JOIN eligible c ON c.worker_id=json_extract(e.payload_json,'$.recipient_worker_id')
  WHERE e.project_id=? AND e.sequence>? AND e.sequence<=? AND e.sequence>c.generation
  AND e.created_at>=? AND e.event_type IN ('message.sent','job.ready')`+core.WakeEventSQL("e")+`
- ORDER BY e.sequence LIMIT ?`, scope.ProjectID, host, scope.ProjectID, after, head, time.Now().UTC().Add(-7*24*time.Hour).Format(time.RFC3339Nano), limit+1)
+ ORDER BY e.sequence LIMIT ?`, scope.ProjectID, host, includeJobIDs, scope.ProjectID, after, head, time.Now().UTC().Add(-7*24*time.Hour).Format(time.RFC3339Nano), limit+1)
 			if err != nil {
 				return err
 			}
 			defer rows.Close()
 			for rows.Next() {
 				var item hostWakeAttentionItem
-				if err := rows.Scan(&item.Sequence, &item.EventType, &item.WorkerID, &item.ClaimGeneration, &item.Kind, &item.Target); err != nil {
+				if err := rows.Scan(&item.Sequence, &item.EventType, &item.WorkerID, &item.ClaimGeneration, &item.Kind, &item.Target, &item.JobID); err != nil {
 					return err
 				}
-				if !validPrimaryID(item.WorkerID) || !wakeToken(item.Target, 200) || item.ClaimGeneration <= 0 {
+				if !validPrimaryID(item.WorkerID) || !wakeToken(item.Target, 200) || item.ClaimGeneration <= 0 ||
+					includeJobIDs && item.EventType == "job.ready" && !validPrimaryID(item.JobID) {
 					return core.Fail("storage_unavailable", "Stored host wake claim is unavailable.", 500)
 				}
 				if len(page.Items) == limit {
@@ -173,7 +175,7 @@ func readHostWakeAttention(ctx context.Context, store *core.Store, scope core.Sc
 // jobs trigger a durable read, with no polling. cursor comes from a snapshot
 // read (GET wake/attention without a cursor). deliver receives the encoded
 // page and its next cursor.
-func streamHostWakeAttention(ctx context.Context, store *core.Store, scope core.Scope, host, cursor string, limit int, deliver func(cursor string, data []byte) error, heartbeat func() error) error {
+func streamHostWakeAttention(ctx context.Context, store *core.Store, scope core.Scope, host, cursor string, limit int, includeJobIDs bool, deliver func(cursor string, data []byte) error, heartbeat func() error) error {
 	host = strings.ToLower(host)
 	if !wakeToken(host, 253) || limit < 1 || limit > 100 {
 		return core.Fail("validation_failed", "Supply a valid host and a limit from 1 to 100.", 400)
@@ -183,7 +185,7 @@ func streamHostWakeAttention(ctx context.Context, store *core.Store, scope core.
 		return core.Fail("wake_cursor_unavailable", "The wake cursor is unavailable; start at the current head.", 400)
 	}
 	return store.StreamHostWakeAttention(ctx, scope, cursor, HostWakeFeed(host), func(after int64) (core.StreamFeedPage, error) {
-		page, err := readHostWakeAttention(ctx, store, scope, host, after, true, limit)
+		page, err := readHostWakeAttention(ctx, store, scope, host, after, true, limit, includeJobIDs)
 		if err != nil {
 			return core.StreamFeedPage{}, err
 		}

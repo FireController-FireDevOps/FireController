@@ -128,7 +128,7 @@ func TestHostWakeAttention(t *testing.T) {
 		t.Fatalf("first page %+v", page1)
 	}
 	page2 := feed(p, manager, "BenDesktop", page1.NextCursor, 1, 200)
-	if len(page2.Items) != 1 || page2.HasMore || page2.Items[0].WorkerID != scout || page2.Items[0].EventType != "job.ready" || page2.Items[0].Sequence <= page1.Items[0].Sequence {
+	if len(page2.Items) != 1 || page2.HasMore || page2.Items[0].WorkerID != scout || page2.Items[0].EventType != "job.ready" || page2.Items[0].JobID != "" || page2.Items[0].Sequence <= page1.Items[0].Sequence {
 		t.Fatalf("second page %+v", page2)
 	}
 	generation := page1.Items[0].ClaimGeneration
@@ -228,6 +228,7 @@ func TestHostWakeStreamDeliversOnCommit(t *testing.T) {
 	}
 	request.Header.Set("Authorization", "Bearer "+manager)
 	request.Header.Set("Accept", "text/event-stream")
+	request.Header.Set("X-FC-Host-Wake-Job-IDs", "1")
 	response, err := http.DefaultClient.Do(request)
 	if err != nil {
 		t.Fatal(err)
@@ -276,7 +277,16 @@ func TestHostWakeStreamDeliversOnCommit(t *testing.T) {
 	for len(got.Items) == 0 {
 		got = next()
 	}
-	if len(got.Items) != 1 || got.Items[0].WorkerID != scout || got.Items[0].EventType != "message.sent" || got.Items[0].Target != "test-thread" {
+	if len(got.Items) != 1 || got.Items[0].WorkerID != scout || got.Items[0].EventType != "message.sent" || got.Items[0].Target != "test-thread" || got.Items[0].JobID != "" {
 		t.Fatalf("stream page %+v", got)
 	}
+	job := a.callWorker("POST", base+"/jobs", writer, dispatch, "ready-job-on-stream", map[string]any{"worker_id": scout, "title": "Private ready job"})
+	progressOK(t, job, 201)
+	var ready receipt
+	decodeResponse(t, job, &ready)
+	got = next()
+	if len(got.Items) != 1 || got.Items[0].WorkerID != scout || got.Items[0].EventType != "job.ready" || got.Items[0].JobID == "" || got.Items[0].JobID != ready.ID {
+		t.Fatalf("stream did not bind the exact ready job: %+v", got)
+	}
+
 }

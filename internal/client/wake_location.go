@@ -118,6 +118,7 @@ type HostWakeAttentionItem struct {
 	ClaimGeneration int64  `json:"claim_generation"`
 	Sequence        int64  `json:"sequence"`
 	EventType       string `json:"event_type"`
+	JobID           string `json:"job_id,omitempty"`
 }
 
 type HostWakeAttentionPage struct {
@@ -147,12 +148,24 @@ func (c *Client) HostWakeAttention(ctx context.Context, host, cursor string, lim
 	var last int64
 	for _, item := range page.Items {
 		if !validHostWakeClaim(HostWakeClaim{WorkerID: item.WorkerID, Kind: item.Kind, Target: item.Target, ClaimGeneration: item.ClaimGeneration}) || item.Sequence <= max(last, item.ClaimGeneration) ||
-			item.EventType != "message.sent" && item.EventType != "job.ready" {
+			!validHostWakeJobIdentity(item) {
 			return HostWakeAttentionPage{}, invalidResponse()
 		}
 		last = item.Sequence
 	}
 	return page, nil
+}
+
+// Old servers omit job IDs. No non-job event may carry one.
+func validHostWakeJobIdentity(item HostWakeAttentionItem) bool {
+	switch item.EventType {
+	case "message.sent":
+		return item.JobID == ""
+	case "job.ready":
+		return item.JobID == "" || validID(item.JobID)
+	default:
+		return false
+	}
 }
 
 // RevalidateHostWake checks that the exact enrolled claim is still active
