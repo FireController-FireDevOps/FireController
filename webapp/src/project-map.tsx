@@ -102,7 +102,7 @@ function ProjectEditorial({ label }: { label: string }) {
     else if (!accessEnded && query.fetchStatus === 'idle' && attemptedRestart.current !== restartCursor) restart();
   }, [accessEnded, query.fetchStatus, restart, restartCursor]);
   const entries = accessEnded ? [] : (query.data?.pages.flatMap(page => page.items) ?? []);
-  const editorialRefreshFailed = !accessEnded && !restartRequired && (query.isRefetchError || query.isLoadingError);
+  const editorialRefreshFailed = !accessEnded && !restartRequired && !query.isFetchNextPageError && (query.isRefetchError || query.isLoadingError);
   // Event refetches replace loaded pages and their cursors together. Even an
   // already-queued click must not supersede that refresh.
   return <>

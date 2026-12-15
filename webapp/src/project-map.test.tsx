@@ -152,21 +152,27 @@ it.each([
   ['changed instance', new ApiError('instance_mismatch', 'Instance mismatch', 409), 'The service identity changed. Connect again'],
   ['temporary failure', new ApiError('connection_failed', 'Temporary read failure', 503), ''],
 ])('handles a cached Project load-more error: %s', async (_name, failure, terminalNotice) => {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  // Static rendering uses a new observer. Keep it from optimistically
+  // refetching on mount so the HTML reflects the settled mounted result.
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false, refetchOnMount: false } } });
   const key = ['workspace', 'project_one'];
   const queryKey = [...key, 'map-editorial'];
-  const projectMapEditorial = vi.fn(async () => { throw failure; });
+  let available = false;
+  const continuation: Page<ProjectMapEntry> = {
+    items: [{ ...entry, id: 'third', title: 'Recovered continuation' }],
+    has_more: false,
+  };
+  const projectMapEditorial = vi.fn(async (_request: { cursor?: string }): Promise<Page<ProjectMapEntry>> => {
+    if (!available) throw failure;
+    return continuation;
+  });
   const session = { api: { projectMapEditorial }, controller: new AbortController() } as unknown as Session;
   const cached: Page<ProjectMapEntry> = {
     items: [{ ...entry, id: 'first', title: 'First cached section' }, { ...entry, id: 'second', title: 'Second cached section' }],
     cursor: 'next-page', has_more: true,
   };
   client.setQueryData(queryKey, { pages: [cached], pageParams: [undefined] });
-  const observer = new InfiniteQueryObserver(client, {
-    queryKey, staleTime: Infinity, initialPageParam: undefined as string | undefined,
-    queryFn: projectMapEditorial,
-    getNextPageParam: (result: Page<ProjectMapEntry>) => result.cursor,
-  });
+  const observer = new InfiniteQueryObserver(client, projectEditorialQueryOptions(session, key));
   const unsubscribe = observer.subscribe(() => {});
   try {
     const result = await observer.fetchNextPage({ cancelRefetch: false });
@@ -188,8 +194,14 @@ it.each([
     } else {
       expect(html).toContain('First cached section');
       expect(html).toContain('Second cached section');
-      expect(html).toContain('class="editorial-more"');
+      expect(html).toContain('Load more Project content');
+      expect(html).not.toContain('Showing previously loaded Project content');
+      expect(html).not.toContain('Retry Project refresh');
       expect(html).toContain('More Project content could not be loaded. Try again.');
+      available = true;
+      const retried = await observer.fetchNextPage({ cancelRefetch: false });
+      expect(retried.data?.pages).toEqual([cached, continuation]);
+      expect(projectMapEditorial.mock.calls.map(([request]) => request.cursor)).toEqual(['next-page', 'next-page']);
     }
   } finally {
     unsubscribe();
