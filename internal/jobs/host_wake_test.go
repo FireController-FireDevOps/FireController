@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -15,6 +16,7 @@ import (
 	"time"
 
 	"github.com/benhook1013/FireController/internal/client"
+	"github.com/benhook1013/FireController/internal/core"
 	"github.com/benhook1013/FireController/internal/inbox"
 	"github.com/benhook1013/FireController/internal/jobs"
 )
@@ -155,6 +157,32 @@ func TestCodexHostWakeOnlyCurrentSelfClaimWithLiveAttention(t *testing.T) {
 	if v := feed(p, manager, "BenDesktop", head.NextCursor, 200); len(v.Items) != 0 {
 		t.Fatalf("acknowledged item returned %+v", v)
 	}
+	publishHealth := func(key string) string {
+		t.Helper()
+		var id string
+		if err := a.store.BackgroundWrite(t.Context(), func(ctx context.Context, tx *sql.Tx) error {
+			var err error
+			id, err = inbox.PublishHealthNotice(ctx, tx, core.Scope{ProjectID: p, PrincipalID: "service-health"}, key, scout, "Health notice", "health_issue_synthetic", true)
+			return err
+		}); err != nil || id == "" {
+			t.Fatalf("publish ordinary health notice: %q %v", id, err)
+		}
+		return id
+	}
+	publishHealth("initial-health")
+	prior := feed(p, manager, "BenDesktop", page.NextCursor, 200)
+	if len(prior.Items) != 1 {
+		t.Fatalf("initial health attention not present: %+v", prior)
+	}
+	check("BenDesktop", prior.Items[0], 200)
+	currentHealth := publishHealth("current-health")
+	latest := feed(p, manager, "BenDesktop", page.NextCursor, 200)
+	if len(latest.Items) != 1 || latest.Items[0].Sequence <= prior.Items[0].Sequence {
+		t.Fatalf("expected only current health attention: %+v", latest)
+	}
+	check("BenDesktop", prior.Items[0], 404)
+	check("BenDesktop", latest.Items[0], 200)
+	progressOK(t, a.callWorker("POST", base+"/messages/"+currentHealth+"/ack", writer, scout, "ack-health", map[string]string{"worker_id": scout}), 200)
 	job := a.callWorker("POST", base+"/jobs", writer, dispatch, "host-ready", map[string]any{"worker_id": scout, "title": "Private job", "status": "active"})
 	progressOK(t, job, 201)
 	var jr receipt

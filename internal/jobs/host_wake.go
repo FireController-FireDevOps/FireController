@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/benhook1013/FireController/internal/core"
+	"github.com/benhook1013/FireController/internal/inbox"
 )
 
 const hostWakeEligible = ` FROM worker_host_wake_claims h
@@ -39,7 +40,8 @@ const hostWakeLiveEvent = ` AND (e.event_type='message.sent' AND EXISTS (
     SELECT 1 FROM inbox_messages m WHERE m.project_id=e.project_id AND m.id=e.resource_id
     AND m.recipient_worker_id=c.worker_id AND NOT EXISTS (
        SELECT 1 FROM inbox_recipient_state s WHERE s.project_id=m.project_id AND s.message_id=m.id
-       AND s.worker_id=c.worker_id AND s.acknowledged=1))
+       AND s.worker_id=c.worker_id AND s.acknowledged=1)
+    AND ` + inbox.PendingAttentionVisibilitySQL + `)
  OR e.event_type='job.ready' AND EXISTS (
     SELECT 1 FROM jobs j WHERE j.project_id=e.project_id AND j.id=e.resource_id
     AND j.worker_id=c.worker_id AND j.status='active'
