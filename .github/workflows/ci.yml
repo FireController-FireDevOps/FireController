@@ -46,6 +46,7 @@ jobs:
     if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 3
+    # The exact dispatch verifier reads GET /pulls/{number}.
     permissions:
       contents: read
       pull-requests: read
@@ -70,6 +71,7 @@ jobs:
     name: Select checks
     runs-on: ubuntu-latest
     timeout-minutes: 8
+    # Stack qualification lists open PRs and reads each candidate tip comparison.
     permissions:
       contents: read
       actions: read

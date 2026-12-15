@@ -113,6 +113,8 @@ def predecessor_proof(read, endpoint, run, repository_id, merge, development):
         return NO_PROOF
     jobs = complete_items(read(f"{endpoint}/attempts/1/jobs?per_page=100"), "jobs")
     run_id = run["id"]
+    if development is None:
+        development = any(job["name"] == "Select development checks" for job in jobs)
     full_jobs = [
         "Select development checks" if development else "Select checks",
         "Source and browser checks", "Packaged qualification", "Native smoke (windows-latest)",
@@ -127,6 +129,33 @@ def predecessor_proof(read, endpoint, run, repository_id, merge, development):
         and all(successful_job(jobs, name, run_id) for name in full_jobs)
     )
     return full, macos
+
+
+def has_exact_full_tip_ci(repository, pull, merge, read):
+    """Prove full CI on the latest ordinary run for this immutable tip."""
+    base, head = pull["base"], pull["head"]
+    repository_id = base["repo"]["id"]
+    number = pull["number"]
+    actions = f"repos/{repository}/actions"
+    runs = complete_items(read(
+        f"{actions}/workflows/ci.yml/runs?event=pull_request&head_sha={head['sha']}&per_page=100",
+    ), "workflow_runs")
+
+    def matches(run):
+        return matches_comparison(run, repository, repository_id, number, base, head, merge)
+
+    run = max((run for run in runs if matches(run)), key=lambda run: run["id"], default=None)
+    if (run is None or run["status"] != "completed" or run["conclusion"] != "success"
+            or type(run["run_attempt"]) is not int or run["run_attempt"] != 1):
+        return False
+    endpoint = f"{actions}/runs/{run['id']}"
+    full, _ = predecessor_proof(read, endpoint, run, repository_id, merge, development=None)
+    if not full:
+        return False
+    current = read(endpoint)
+    return matches(current) and all(
+        current[key] == run[key] for key in ("id", "workflow_id", "head_sha", "run_attempt", "status", "conclusion")
+    )
 
 
 def find_proof(env, read):

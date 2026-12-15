@@ -94,13 +94,54 @@ class StackRacePolicyTests(unittest.TestCase):
         with patch.object(policy, "github_get", side_effect=lambda _repo, path: responses[path]):
             self.assertFalse(policy.contains_upstream(REPOSITORY["full_name"], selected, tip))
             responses[f"compare/{sha('b')}...{sha('e')}?per_page=1"]["merge_base_commit"]["sha"] = sha("b")
-            with patch.object(policy, "supports_dispatch", return_value=True):
+            with (patch.object(policy, "supports_dispatch", return_value=True),
+                  patch.object(policy.exact_ci, "has_exact_full_tip_ci", return_value=True)):
                 self.assertTrue(policy.contains_upstream(REPOSITORY["full_name"], selected, tip))
+            with (patch.object(policy, "supports_dispatch", return_value=True),
+                  patch.object(policy.exact_ci, "has_exact_full_tip_ci", return_value=False)):
+                self.assertFalse(policy.contains_upstream(REPOSITORY["full_name"], selected, tip))
             with patch.object(policy, "supports_dispatch", return_value=False):
                 self.assertFalse(policy.contains_upstream(REPOSITORY["full_name"], selected, tip))
             responses[f"git/commits/{sha('e')}"]["parents"].reverse()
             with self.assertRaises(policy.InvalidInput):
                 policy.contains_upstream(REPOSITORY["full_name"], selected, tip)
+
+    def test_canonical_dispatch_declares_all_input_names_as_required_strings(self):
+        workflow = (SCRIPT.parents[2] / ".github/workflows/ci.yml").read_text()
+        self.assertTrue(policy.declares_stack_dispatch(workflow))
+        for name in sorted(policy.DISPATCH_INPUTS):
+            with self.subTest(input_name=name):
+                self.assertFalse(policy.declares_stack_dispatch(
+                    workflow.replace(f"      {name}:\n", f"      legacy_{name}:\n", 1),
+                ))
+        wrong_type = workflow.replace("        type: string", "        type: boolean", 1)
+        self.assertFalse(policy.declares_stack_dispatch(wrong_type))
+
+    def test_concurrent_tip_close_and_draft_bridge_retarget_still_refresh_former_predecessor(self):
+        upstream = pull(12, "stack/parent", "stack/upstream", head_sha=sha("b"))
+        bridge = pull(13, "develop", "stack/draft", base_sha=sha("f"), head_sha=sha("c"), draft=True)
+        closed = pull(14, "stack/draft", "stack/tip", base_sha=sha("c"), head_sha=sha("d"))
+        closed["state"] = "closed"
+        edit = dict(event_for(bridge), action="edited", changes={
+            "base": {"ref": {"from": "stack/upstream"}, "sha": {"from": sha("b")}},
+        })
+        close = dict(event_for(closed), action="closed")
+        live = [upstream, bridge]
+        repo = REPOSITORY["full_name"]
+        self.assertEqual(refresh_candidates(close, closed, live, repo), [])
+        self.assertEqual(refresh_candidates(edit, bridge, live, repo), [upstream])
+
+    def test_reachable_unusable_head_cannot_grant_scope_or_suppress_exact_recovery(self):
+        upstream = pull(12, "stack/parent", "stack/upstream", head_sha=sha("b"))
+        tip = pull(13, "stack/upstream", "stack/tip", base_sha=sha("b"), head_sha=sha("c"))
+        fork = pull(90, "stack/upstream", "retired-fork", base_sha=sha("b"), head_repo=FORK)
+        fork["head"]["repo"] = None
+        closed = dict(tip, state="closed")
+        event = dict(event_for(closed), action="closed")
+        repo = REPOSITORY["full_name"]
+        with self.assertRaises(policy.InvalidInput):
+            decide(event_for(upstream), [upstream, fork], repo)
+        self.assertEqual(refresh_candidates(event, closed, [upstream, fork], repo), [upstream])
 
     def test_close_or_draft_selects_nearest_ready_ancestor_once_no_other_tip_qualifies(self):
         upstream = pull(12, "stack/parent", "stack/upstream", head_sha=sha("b"))
@@ -188,7 +229,8 @@ class StackRacePolicyTests(unittest.TestCase):
             def proof(upstream, tip):
                 return policy.contains_upstream(repo, upstream, tip, read)
 
-            with patch.object(policy, "supports_dispatch", return_value=True):
+            with (patch.object(policy, "supports_dispatch", return_value=True),
+                  patch.object(policy.exact_ci, "has_exact_full_tip_ci", return_value=True)):
                 self.assertTrue(proof(a, c))
                 self.assertTrue(proof(b, d))
                 self.assertFalse(proof(a, d))
@@ -196,14 +238,14 @@ class StackRacePolicyTests(unittest.TestCase):
                 self.assertEqual(policy.predecessors_needing_full(event, closed, [a, b], repo, proof), [b, a])
                 self.assertEqual(policy.predecessors_needing_full(event, closed, [a, b, e], repo, proof), [])
 
-    def test_unrelated_draft_leaf_removal_does_not_repeat_full_ci_for_unchanged_tips(self):
+    def test_draft_leaf_removal_with_an_exact_surviving_tip_does_not_refresh(self):
         predecessor = pull(12, "stack/parent", "stack/upstream", head_sha=sha("b"))
         draft = pull(13, "stack/upstream", "stack/departed", base_sha=sha("b"), head_sha=sha("c"), draft=True)
         other = pull(14, "stack/upstream", "stack/other", base_sha=sha("b"), head_sha=sha("d"))
         closed = dict(draft, state="closed")
         event = dict(event_for(closed), action="closed")
         self.assertEqual(policy.predecessors_needing_full(event, closed, [predecessor, other],
-                                                        REPOSITORY["full_name"], lambda *_: False), [])
+                                                        REPOSITORY["full_name"], lambda *_: True), [])
 
     def test_refresh_attempts_other_exact_targets_when_one_dispatch_fails(self):
         earlier = pull(12, "stack/parent", "stack/earlier", head_sha=sha("b"))
@@ -232,6 +274,7 @@ class StackRacePolicyTests(unittest.TestCase):
             f"git/commits/{sha('e')}": {"parents": [{"sha": sha("a")}, {"sha": sha("d")}]},
         }
         with (patch.object(policy, "github_get", side_effect=lambda _repo, path: api[path]),
+              patch.object(policy, "supports_dispatch", return_value=True),
               patch.object(policy.subprocess, "run") as run,
               contextlib.redirect_stdout(io.StringIO())):
             policy.refresh_tip(REPOSITORY["full_name"], event, [upstream])
@@ -276,6 +319,7 @@ class StackRacePolicyTests(unittest.TestCase):
             f"git/commits/{sha('d')}": {"parents": [{"sha": sha("a")}, {"sha": sha("b")}]},
         }
         with (patch.object(policy, "github_get", side_effect=lambda _repo, path: api[path]),
+              patch.object(policy, "supports_dispatch", return_value=True),
               patch.object(policy.subprocess, "run") as run,
               contextlib.redirect_stdout(io.StringIO())):
             policy.refresh_tip(REPOSITORY["full_name"], event, [predecessor, retired_fork])
@@ -294,13 +338,15 @@ class StackRacePolicyTests(unittest.TestCase):
         self.assertEqual(decide(event_for(selected), [selected, child], "FireController/FireController"),
                          "scoped")
 
-    def test_draft_edges_connect_to_a_ready_tip_and_draft_intermediate_can_scope(self):
-        selected = pull(12, "stack/parent", "stack/child", draft=True)
-        draft_child = pull(13, "stack/child", "stack/middle", base_sha=sha("b"), draft=True)
-        ready_tip = pull(14, "stack/middle", "stack/tip", base_sha=sha("b"))
+    def test_ready_predecessor_can_delegate_through_a_draft_bridge(self):
+        selected = pull(12, "stack/parent", "stack/child")
+        draft_child = pull(13, "stack/child", "stack/middle", base_sha=sha("b"), head_sha=sha("c"), draft=True)
+        ready_tip = pull(14, "stack/middle", "stack/tip", base_sha=sha("c"), head_sha=sha("d"))
 
         self.assertEqual(decide(event_for(selected), [selected, draft_child, ready_tip],
                                        "FireController/FireController"), "scoped")
+        self.assertEqual(decide(event_for(selected), [selected, draft_child],
+                                "FireController/FireController"), "full")
 
     def test_ready_leaf_uses_full_and_verified_draft_without_descendant_scopes(self):
         ready_leaf = pull(12, "stack/parent", "stack/child")

@@ -3,6 +3,7 @@
 
 import argparse
 import base64
+import importlib
 import json
 import os
 import re
@@ -12,6 +13,10 @@ import time
 from collections import defaultdict
 from functools import lru_cache
 from pathlib import Path
+
+
+exact_ci = importlib.import_module("exact-ci-proof")
+DISPATCH_INPUTS = frozenset({"pull", "head", "base", "merge"})
 
 
 SHA_RE = re.compile(r"^[0-9a-f]{40}$")
@@ -305,7 +310,51 @@ def contains_upstream(repo, upstream, tip, read=None):
     handler = read(repo, "contents/.github/workflows/stack-tip-change.yml")
     if handler.get("type") != "file":
         return False
-    return supports_dispatch(repo, upstream["head"]["sha"], read)
+
+    def actions_read(endpoint):
+        return read(repo, endpoint.removeprefix(f"repos/{repo}/"))
+
+    return (supports_dispatch(repo, upstream["head"]["sha"], read)
+            and exact_ci.has_exact_full_tip_ci(repo, current, merge, actions_read))
+
+
+def block_entries(lines, indent):
+    """Read unquoted block keys at one level of the checked-in workflow style."""
+    entries = {}
+    for line in lines:
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        if len(line) - len(line.lstrip(" ")) > indent and entries:
+            body.append(line)
+            continue
+        key = re.fullmatch(rf" {{{indent}}}([A-Za-z0-9_.-]+): *(.*?)\s*", line)
+        if key is None or key[1] in entries:
+            raise InvalidInput("cannot prove the workflow dispatch input mapping")
+        body = []
+        entries[key[1]] = (key[2], body)
+    return entries
+
+
+def declares_stack_dispatch(workflow):
+    def mapping(entries, key, indent):
+        value, body = entries.get(key, ("", []))
+        return block_entries(body, indent) if not value else {}
+
+    try:
+        root = block_entries(workflow.splitlines(), 0)
+        events = mapping(root, "on", 2)
+        dispatch = mapping(events, "workflow_dispatch", 4)
+        inputs = mapping(dispatch, "inputs", 6)
+        jobs = mapping(root, "jobs", 2)
+        if set(inputs) != DISPATCH_INPUTS or "stack-comparison" not in jobs:
+            return False
+        for name in inputs:
+            fields = mapping(inputs, name, 8)
+            if fields.get("type") != ("string", []) or fields.get("required") != ("true", []):
+                return False
+        return True
+    except InvalidInput:
+        return False
 
 
 def supports_dispatch(repo, head, read=None):
@@ -313,8 +362,7 @@ def supports_dispatch(repo, head, read=None):
     if source.get("type") != "file" or source.get("encoding") != "base64":
         return False
     workflow = base64.b64decode(source["content"]).decode("utf-8")
-    return ("\n  workflow_dispatch:\n" in workflow
-            and "\n  stack-comparison:\n" in workflow)
+    return declares_stack_dispatch(workflow)
 
 
 def predecessors_needing_full(event, current, pulls, repo, contains_upstream):
@@ -355,22 +403,19 @@ def predecessors_needing_full(event, current, pulls, repo, contains_upstream):
         # Overlay the old branch edge on the live graph only to pick a target.
         # A parent that advanced still needs its current exact comparison.
         former_base = dict(current["base"], ref=former_ref, sha=former_parents[0]["head"]["sha"])
-        previous = dict(current, base=former_base, draft=event_tuple[-1])
+        previous = dict(current, base=former_base)
     elif now[2] != event_tuple[2]:
         return []  # The separate retarget event handles the former base.
     elif transition == "closed":
         if pull_state(current) != "closed":
             return []
-        previous = dict(current, draft=event_tuple[-1])
+        previous = current
     elif transition == "converted_to_draft":
         if pull_state(current) != "open" or current.get("draft") is not True:
             return []
-        previous = dict(current, draft=False)
+        previous = current
     else:
         return []
-
-    before = [pull for pull in after if pull["number"] != current["number"]]
-    before.append(dict(previous, state="open"))
 
     visited = {pull_head_node(previous)}
     child = previous
@@ -388,22 +433,19 @@ def predecessors_needing_full(event, current, pulls, repo, contains_upstream):
             continue
 
         parent_event = {"repository": event["repository"], "pull_request": parent}
-        remaining = set()
-
         def remaining_proof(upstream, tip):
-            remaining.add(snapshot_event_tuple(tip))
             try:
                 return contains_upstream(upstream, tip)
             except (OSError, ValueError, TypeError, AttributeError, KeyError, subprocess.SubprocessError):
                 return False
 
-        if decide(parent_event, after, repo, remaining_proof) == "scoped":
-            continue
-        # The departed comparison may no longer exist at GitHub. Its former
-        # topology can show possible delegation, but only exact live proof can
-        # keep a predecessor scoped. An unchanged set of tips needs no refresh.
-        if decide(parent_event, before, repo,
-                  lambda _, tip: snapshot_event_tuple(tip) not in remaining) == "scoped":
+        # Concurrent departures can erase the old delegation path. Only
+        # positive proof in the live graph can suppress exact full recovery.
+        try:
+            covered = decide(parent_event, after, repo, remaining_proof) == "scoped"
+        except InvalidInput:
+            covered = False
+        if not covered:
             targets.append(parent)
     return targets
 
@@ -436,6 +478,8 @@ def dispatch_full(repo, repo_id, target):
     if snapshot_event_tuple(fresh) != snapshot_event_tuple(target):
         raise InvalidInput("the predecessor moved before dispatch")
     verify_stack_target(fresh, repo_id)
+    if not supports_dispatch(repo, fresh["head"]["sha"]):
+        raise InvalidInput("predecessor lacks the exact stack dispatch input contract")
     merge = exact_merge(repo, fresh)
     payload = {"ref": target["head"]["ref"], "inputs": {
         "pull": str(target["number"]), "head": target["head"]["sha"],
@@ -498,9 +542,10 @@ def main(argv=None):
         if args.mode == "refresh":
             refresh_tip(args.repository, event, pulls)
             return 0
+        read = lru_cache(maxsize=128)(github_get)
         verdict = decide(
             event, pulls, args.repository,
-            lambda upstream, tip: contains_upstream(args.repository, upstream, tip),
+            lambda upstream, tip: contains_upstream(args.repository, upstream, tip, read),
         )
     except (OSError, UnicodeError, json.JSONDecodeError, InvalidInput, RecursionError,
             TypeError, AttributeError, KeyError, subprocess.SubprocessError) as error:

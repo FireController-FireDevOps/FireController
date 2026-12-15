@@ -90,6 +90,18 @@ class ExactCIProofTests(unittest.TestCase):
         self.assertEqual(self.evaluate(), (True, True))
         self.assertEqual(self.calls, [RUNS, ARTIFACTS, JOBS, PRIOR])
 
+    def test_tip_delegation_requires_the_latest_exact_successful_full_run(self):
+        self.assertTrue(proof.has_exact_full_tip_ci(REPOSITORY["full_name"], PULL, MERGE, self.read))
+        self.extra[RUNS] = complete("workflow_runs", [])
+        self.assertFalse(proof.has_exact_full_tip_ci(REPOSITORY["full_name"], PULL, MERGE, self.read))
+        newer = {**self.run, "id": 91, "status": "queued", "conclusion": None}
+        self.extra[RUNS] = complete("workflow_runs", [newer, self.run])
+        self.assertFalse(proof.has_exact_full_tip_ci(REPOSITORY["full_name"], PULL, MERGE, self.read))
+        del self.extra[RUNS]
+        self.assertFalse(proof.has_exact_full_tip_ci(REPOSITORY["full_name"], PULL, "d" * 40, self.read))
+        self.job(proof.MACOS)["conclusion"] = "skipped"
+        self.assertFalse(proof.has_exact_full_tip_ci(REPOSITORY["full_name"], PULL, MERGE, self.read))
+
     def test_macos_only_when_another_family_failed(self):
         self.run["conclusion"] = "failure"
         self.job("Packaged qualification")["conclusion"] = "failure"

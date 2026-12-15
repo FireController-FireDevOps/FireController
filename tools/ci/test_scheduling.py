@@ -16,6 +16,11 @@ STACK_GATE_NAME = (
     " && (needs.changes.outputs.race_mode == 'scoped' || needs.changes.outputs.race_mode == 'draft' || needs.changes.outputs.docs_only == 'true')"
     " && 'stack-validate' || 'validate' }}"
 )
+VERIFIER_DEPENDENT_ADMISSION = (
+    "    if: ${{ !cancelled() && (github.event_name != 'workflow_dispatch' || "
+    "(needs.stack-comparison.result == 'success' && needs.stack-comparison.outputs.merge != ''"
+    " && needs.stack-comparison.outputs.merge == inputs.merge)) }}"
+)
 
 
 def structure(text):
@@ -111,7 +116,7 @@ def inventory(text):
         assert all(r.strip() == 'ref: ${{ ' + expected_ref + ' }}' for r in refs)
         if job in ('changes', 'static'):
             assert 'needs: [stack-comparison]' in block
-            assert "needs.stack-comparison.result == 'success'" in block
+            assert VERIFIER_DEPENDENT_ADMISSION in block
         assert not key('max-parallel', r'\s+').search(block)
         assert not key('concurrency').search(block), f'job {job} must not join a shared lane'
         assert len(key('runs-on', '    ').findall(block)) == 1
@@ -211,6 +216,23 @@ class SchedulingTests(unittest.TestCase):
     def test_skipped_dispatch_verifier_does_not_skip_the_normal_check_graph(self):
         jobs = dict(re.findall(r"(?ms)^  ([\w-]+):\n(.*?)(?=^  [\w-]+:\n|\Z)", self.text))
         self.assertIn("if: github.event_name == 'workflow_dispatch'", jobs['stack-comparison'])
+        for name in ('changes', 'static'):
+            with self.subTest(producer=name):
+                self.assertIn(VERIFIER_DEPENDENT_ADMISSION, jobs[name])
+                # The ordinary case must remain admissible with the verifier skipped.
+                without_ordinary_path = VERIFIER_DEPENDENT_ADMISSION.replace(
+                    "github.event_name != 'workflow_dispatch' || ", "",
+                )
+                mutated = jobs[name].replace(VERIFIER_DEPENDENT_ADMISSION, without_ordinary_path)
+                with self.assertRaises(AssertionError):
+                    inventory(self.text.replace(jobs[name], mutated, 1))
+                # A dispatch must reject a failed verifier even with a populated output.
+                without_success = VERIFIER_DEPENDENT_ADMISSION.replace(
+                    "needs.stack-comparison.result == 'success' && ", "",
+                )
+                mutated = jobs[name].replace(VERIFIER_DEPENDENT_ADMISSION, without_success)
+                with self.assertRaises(AssertionError):
+                    inventory(self.text.replace(jobs[name], mutated, 1))
         for name, block in jobs.items():
             if 'needs: [changes]' in block or name == 'publish':
                 with self.subTest(job=name):
