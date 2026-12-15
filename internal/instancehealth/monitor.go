@@ -76,8 +76,8 @@ type Monitor struct {
 	clearanceAfter  struct{ resolvedAt, id string } // bounded in-memory reserved-slot cursor
 	clearOnlyAfter  [branchDelivery + 1]struct{ resolvedAt, id string }
 	normalPushAfter [branchDelivery + 1]struct {
-		lowerPriority  bool
-		lastPushAt, id string
+		lowerPriority, previouslySent bool
+		lastPushAt, id                string
 	}
 
 	// Serialize recovery pagination and publish its checkpoint only after
@@ -789,7 +789,8 @@ func (m *Monitor) pushForExcept(ctx context.Context, now time.Time, filter healt
 	}
 	const clearRetryWindow = 7 * 24 * time.Hour
 	const pushPageSize = 20
-	repeatCutoff, clearCutoff := stamp(now.Add(-pushRepeatAfter)), stamp(now.Add(-clearRetryWindow))
+	repeatCutoff := stamp(now.Add(-pushRepeatAfter))
+	var clearCutoff string
 	var pending []Issue
 	var reservedClearanceID string
 	m.mu.Lock()
@@ -802,10 +803,7 @@ func (m *Monitor) pushForExcept(ctx context.Context, now time.Time, filter healt
 	watchReadFailed := false
 	err := m.store.BackgroundWrite(ctx, func(ctx context.Context, tx *sql.Tx) error {
 		scope := due
-		if clearOnly {
-			clearCutoff = stamp(m.config.Now().Add(-clearRetryWindow))
-		}
-		args := []any{repeatCutoff, clearCutoff}
+		args := []any{repeatCutoff, nil}
 		if len(attempted) != 0 {
 			scope += " AND id NOT IN (" + strings.TrimSuffix(strings.Repeat("?,", len(attempted)), ",") + ")"
 			for _, id := range attempted {
@@ -822,11 +820,13 @@ func (m *Monitor) pushForExcept(ctx context.Context, now time.Time, filter healt
 			args = append(args, params...)
 		}
 		const lowerTier = `kind IN ('wake_failed','wake_stuck','controller_fault')`
-		const normalOrder = lowerTier + ",last_push_at,id"
+		const previouslySent = `(last_push_at<>'')`
+		const normalOrder = lowerTier + "," + previouslySent + ",last_push_at,id"
 		order := normalOrder
 		if !clearOnly && normalAfter.id != "" {
-			order = lowerTier + ",CASE WHEN " + lowerTier + "=? THEN (last_push_at,id)<=(?,?) ELSE 0 END,last_push_at,id"
-			args = append(args, normalAfter.lowerPriority, normalAfter.lastPushAt, normalAfter.id)
+			// Seek and wrap within the same kind tier and delivery-history group.
+			order = lowerTier + "," + previouslySent + ",CASE WHEN " + lowerTier + "=? AND " + previouslySent + "=? THEN (last_push_at,id)<=(?,?) ELSE 0 END,last_push_at,id"
+			args = append(args, normalAfter.lowerPriority, normalAfter.previouslySent, normalAfter.lastPushAt, normalAfter.id)
 		}
 		if clearOnly {
 			order = "resolved_at,id"
@@ -836,6 +836,9 @@ func (m *Monitor) pushForExcept(ctx context.Context, now time.Time, filter healt
 				args = append(args, after.resolvedAt, after.id)
 			}
 		}
+		// Provider polling, the writer wait, or watch loading can expire a clearance.
+		clearCutoff = stamp(m.config.Now().Add(-clearRetryWindow))
+		args[1] = clearCutoff
 		rows, err := tx.QueryContext(ctx, `SELECT `+issueColumns+` FROM instance_health_issues WHERE `+scope+
 			" ORDER BY "+order+" LIMIT ?", append(args, pushPageSize)...)
 		if err != nil {
@@ -852,11 +855,10 @@ func (m *Monitor) pushForExcept(ctx context.Context, now time.Time, filter healt
 		if err := errors.Join(rows.Err(), rows.Close()); err != nil {
 			return err
 		}
-		if clearOnly || filter == nonBranchDelivery || len(pending) < pushPageSize {
+		if clearOnly || filter == nonBranchDelivery {
 			return nil
 		}
-		// A full normal page must give the rotating branch clearance
-		// one opportunity even if other clearances are on that page.
+		// Even a short page gives the rotating branch clearance an early opportunity.
 		const clearanceQuery = `SELECT ` + issueColumns + ` FROM instance_health_issues
  WHERE ` + operatorIssue + ` AND kind='branch_ci_failed' AND state='resolved'
  AND last_push_at<>'' AND clear_pushed_at='' AND resolved_at>=?`
@@ -876,12 +878,12 @@ func (m *Monitor) pushForExcept(ctx context.Context, now time.Time, filter healt
 			return err
 		}
 		reservedClearanceID = clearance.ID
-		replace := len(pending) - 1
-		for i, issue := range pending {
-			if issue.ID == clearance.ID {
-				replace = i
-				break
+		replace := slices.IndexFunc(pending, func(issue Issue) bool { return issue.ID == clearance.ID })
+		if replace < 0 {
+			if len(pending) < pushPageSize {
+				pending = append(pending, Issue{})
 			}
+			replace = len(pending) - 1
 		}
 		// Try the reserved clearance before openings can consume the budget.
 		// Keep other rows in normal order and never exceed the page limit.
@@ -989,6 +991,7 @@ func (m *Monitor) pushForExcept(ctx context.Context, now time.Time, filter healt
 			m.mu.Lock()
 			cursor := &m.normalPushAfter[filter]
 			cursor.lowerPriority = queued.Kind == "wake_failed" || queued.Kind == "wake_stuck" || queued.Kind == "controller_fault"
+			cursor.previouslySent = queued.LastPushAt != ""
 			cursor.lastPushAt, cursor.id = queued.LastPushAt, queued.ID
 			m.mu.Unlock()
 		}

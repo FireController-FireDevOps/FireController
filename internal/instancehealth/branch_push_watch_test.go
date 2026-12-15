@@ -372,6 +372,142 @@ func TestNormalBranchPushRotatesOpeningsAndClearances(t *testing.T) {
 	}
 }
 
+func TestNormalBranchPushUsesLiveCutoffAndPrioritizesShortPageClearance(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		openings     int
+		preselection time.Duration
+		wantClear    bool
+	}{
+		{"expired before selection does not displace an opening", 20, 2 * time.Second, false},
+		{"short page clearance goes first before send consumes window", 1, 0, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			store, err := core.Open(ctx, filepath.Join(t.TempDir(), "private"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer store.Close()
+			if err := EnsureSchema(ctx, store); err != nil {
+				t.Fatal(err)
+			}
+			now := time.Date(2026, 12, 14, 10, 0, 0, 0, time.UTC)
+			if err := store.BackgroundWrite(ctx, func(ctx context.Context, tx *sql.Tx) error {
+				for i := range tc.openings + 1 {
+					project := fmt.Sprintf("sample-%02d", i)
+					if _, err := tx.ExecContext(ctx, "INSERT INTO projects VALUES(?,?,?,?)", project, project, i+1, "owner/"+project); err != nil {
+						return err
+					}
+					if _, err := tx.ExecContext(ctx, `INSERT INTO project_watched_branches VALUES(?, '["main"]', 1, 'synthetic', ?)`, project, stamp(now)); err != nil {
+						return err
+					}
+					subject := branchSubject(project, "main")
+					if err := observe(ctx, tx, now, observation{kind: branchCIKind, subject: subject, severity: "critical", detail: "synthetic"}, nil); err != nil {
+						return err
+					}
+					if i == tc.openings {
+						resolved := now.Add(-7*24*time.Hour + time.Second)
+						if _, err := tx.ExecContext(ctx, `UPDATE instance_health_issues SET state='resolved',resolved_at=?,last_push_at=? WHERE subject=?`, stamp(resolved), stamp(resolved.Add(-time.Hour)), subject); err != nil {
+							return err
+						}
+					}
+				}
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			live := now.Add(tc.preselection)
+			var titles []string
+			pusher := NewPusher("https://unused.invalid/synthetic", &http.Client{Transport: syntheticHealthPushTransport(func(r *http.Request) (*http.Response, error) {
+				titles = append(titles, r.Header.Get("Title"))
+				live = live.Add(2 * time.Second)
+				return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody}, nil
+			})})
+			m := New(store, Config{Now: func() time.Time { return live }, Pusher: pusher})
+			if err := m.pushFor(ctx, now, branchDelivery, false); err != nil {
+				t.Fatal(err)
+			}
+			want := tc.openings
+			if tc.wantClear {
+				want++
+			}
+			if len(titles) != want || strings.HasPrefix(titles[0], "FireController cleared: ") != tc.wantClear {
+				t.Fatalf("got %v; want %d attempts with clearance first=%t", titles, want, tc.wantClear)
+			}
+		})
+	}
+}
+
+func TestNormalPushPrioritizesFirstAlertsAndRotatesTheirOwnGroup(t *testing.T) {
+	ctx := t.Context()
+	store, err := core.Open(ctx, filepath.Join(t.TempDir(), "private"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	if err := EnsureSchema(ctx, store); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 12, 14, 10, 0, 0, 0, time.UTC)
+	insert := func(prefix string, count int, previouslySent bool) {
+		t.Helper()
+		if err := store.BackgroundWrite(ctx, func(ctx context.Context, tx *sql.Tx) error {
+			for i := range count {
+				subject := fmt.Sprintf("%s-%02d", prefix, i)
+				if err := observe(ctx, tx, now, observation{kind: "controller_fault", subject: subject, severity: "critical", detail: "synthetic"}, nil); err != nil {
+					return err
+				}
+				if previouslySent {
+					if _, err := tx.ExecContext(ctx, `UPDATE instance_health_issues SET last_push_at=? WHERE subject=?`, stamp(now.Add(-48*time.Hour)), subject); err != nil {
+						return err
+					}
+				}
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var titles []string
+	pusher := NewPusher("https://unused.invalid/synthetic", &http.Client{Transport: syntheticHealthPushTransport(func(r *http.Request) (*http.Response, error) {
+		titles = append(titles, r.Header.Get("Title"))
+		return nil, errors.New("synthetic refused delivery")
+	})})
+	m := New(store, Config{Now: func() time.Time { return now }, Pusher: pusher})
+	page := func() []string {
+		t.Helper()
+		titles = nil
+		if err := m.pushFor(ctx, now, nonBranchDelivery, false); !errors.Is(err, ErrScheduledPush) {
+			t.Fatalf("expected refusals to stay retryable: %v", err)
+		}
+		if len(titles) != 20 {
+			t.Fatalf("got %d attempts, want 20", len(titles))
+		}
+		return titles
+	}
+	insert("repeat", 21, true)
+	page() // Establish a cursor among due repeats.
+	insert("first", 1, false)
+	if got := page()[0]; !strings.Contains(got, "controller_fault:first-00") {
+		t.Fatalf("new critical opening did not precede repeats: %q", got)
+	}
+
+	insert("another-first", 20, false)
+	seen := make(map[string]bool)
+	for range 2 {
+		for _, title := range page() {
+			if strings.Contains(title, "controller_fault:repeat") {
+				t.Fatalf("repeat displaced a first alert: %q", title)
+			}
+			seen[title] = true
+		}
+	}
+	if len(seen) != 21 {
+		t.Fatalf("first-alert rotation tried %d distinct openings, want 21", len(seen))
+	}
+}
+
 func TestConcurrentBranchPushDoesNotSendAnInFlightClearanceTwice(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()

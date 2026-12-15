@@ -643,3 +643,26 @@ func TestSameAttemptCheckReplacementKeepsDistinctNoticeIdentity(t *testing.T) {
 		t.Fatal("ordinary rerun of an unambiguous logical check changed its notice identity")
 	}
 }
+
+func TestPartialRerunAdvancesLogicalCheckIdentityWithoutDuplicateNotice(t *testing.T) {
+	const logical = "workflow:100:test"
+	makeVerdict := func(check, attempt int64, pending bool) branchVerdict {
+		return branchVerdict{pending: pending, ids: []string{logical}, failed: []string{"test"},
+			facts: []branchFailureFact{{ID: logical, Label: "test", CheckID: check, RunID: 50, RunAttempt: attempt}}}
+	}
+	first := withBranchFailureVerdict(branchState{}, makeVerdict(17, 1, false))
+	advanced := withBranchFailureVerdict(first, makeVerdict(27, 2, true))
+	if !sameBranchFailures(first, advanced) || first.FailureFacts[0].CheckID != 17 ||
+		advanced.FailureFacts[0].CheckID != 27 || advanced.FailureFacts[0].RunAttempt != 2 {
+		t.Fatalf("partial attempt refresh must update only exact metadata: before=%+v after=%+v", first, advanced)
+	}
+	older := withBranchFailureVerdict(advanced, makeVerdict(17, 1, true))
+	if !slices.Equal(advanced.FailureFacts, older.FailureFacts) {
+		t.Fatalf("partial evidence moved exact metadata backward: %+v", older)
+	}
+	peer := withBranchFailureVerdict(advanced, makeVerdict(28, 2, true))
+	want := []string{"ambiguous-check:28:" + logical, logical}
+	if !slices.Equal(peer.FailedIDs, want) {
+		t.Fatalf("second check on the newer attempt requires its own notice identity: %+v", peer)
+	}
+}
