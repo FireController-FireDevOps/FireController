@@ -41,7 +41,9 @@ func EnsureSchema(ctx context.Context, store *core.Store) error {
 		return err
 	}
 	if err := store.EnsureCurrentSchema(ctx, WakeApprovalDomain, WakeApprovalSchemaVersion, wakeApprovalObjects, matchJobsDDL,
-		func(ctx context.Context, conn *sql.Conn) error { return validateWakeApprovalIndexes(ctx, conn) }); err != nil {
+		func(ctx context.Context, conn *sql.Conn) error {
+			return validateWakeApprovalAuxiliaryObjects(ctx, conn)
+		}); err != nil {
 		return err
 	}
 	return store.EnsureCurrentSchemaWithInstall(ctx, AssignmentProvenanceDomain, 1, assignmentProvenanceSchema, matchJobsDDL,

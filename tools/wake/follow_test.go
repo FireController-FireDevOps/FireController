@@ -201,6 +201,40 @@ func TestFollowRetriesTransientPreStreamClaimAndCancelsBackoff(t *testing.T) {
 	}
 }
 
+func TestFollowDistinguishesProtocolFailureFromTransientGatewayResponse(t *testing.T) {
+	for _, status := range []int{200, 429, 502, 503, 504} {
+		t.Run(fmt.Sprint(status), func(t *testing.T) {
+			path, state, _ := persistedTestWake(t)
+			state.Pending = map[string]client.HostWakeAttentionItem{}
+			ctx, cancel := context.WithTimeout(t.Context(), 4*time.Second)
+			defer cancel()
+			failure := &client.Error{Code: "invalid_response", Status: status}
+			streams := 0
+			svc := &scriptedHostWake{
+				stream: func(func(client.HostWakeAttentionPage) error) error {
+					streams++
+					if streams == 2 {
+						cancel()
+						return context.Canceled
+					}
+					return failure
+				},
+			}
+			err := follow(ctx, svc, "local-host", path, &state, func(context.Context, string) error {
+				t.Fatal("unexpected wake delivery")
+				return nil
+			})
+			if status == 200 {
+				if !errors.Is(err, failure) || streams != 1 {
+					t.Fatalf("protocol failure not returned: streams=%d err=%v", streams, err)
+				}
+			} else if !errors.Is(err, context.Canceled) || streams != 2 {
+				t.Fatalf("expected transient reconnect: streams=%d err=%v", streams, err)
+			}
+		})
+	}
+}
+
 func TestFollowDoesNotReconnectTerminalDrainErrors(t *testing.T) {
 	for _, stage := range []string{"pre-stream", "callback"} {
 		t.Run(stage, func(t *testing.T) {

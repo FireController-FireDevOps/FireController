@@ -569,3 +569,22 @@ func TestLongCommitStatusesKeepDistinctContactLabels(t *testing.T) {
 		t.Fatalf("distinct commit statuses lost their contact labels: %+v", v)
 	}
 }
+
+func TestFinalBranchContactLabelsReserveUniqueDescriptions(t *testing.T) {
+	for _, facts := range [][]branchFailureFact{
+		{{ID: "workflow:1", Label: "Compiler [check 42]"}, {ID: "status:compiler", Label: "Compiler [check 42]"}, {ID: "status:qa", Label: "Compiler [check 42] [failure 1]"}},
+		{{ID: "status:qa", Label: "Compiler [check 42] [failure 1]"}, {ID: "status:compiler", Label: "Compiler [check 42]"}, {ID: "workflow:1", Label: "Compiler [check 42]"}},
+	} {
+		disambiguateBranchContactLabels(facts)
+		for _, fact := range facts {
+			want := map[string]string{
+				"status:compiler": "Compiler [check 42]",
+				"status:qa":       "Compiler [check 42] [failure 1]",
+				"workflow:1":      "Compiler [check 42] [failure 2]",
+			}[fact.ID]
+			if fact.Label != want {
+				t.Errorf("label for %s = %q; want %q", fact.ID, fact.Label, want)
+			}
+		}
+	}
+}

@@ -7,6 +7,7 @@ import (
 	"io"
 	"log"
 	"maps"
+	"net/http"
 	"os"
 	"os/exec"
 	"slices"
@@ -373,6 +374,15 @@ func follow(ctx context.Context, fc wakeService, host, path string, state *wakeS
 		if errors.As(err, &failure) {
 			if failure.Status == 401 || failure.Status == 403 || failure.Status == 404 {
 				return err
+			}
+			if failure.Code == "invalid_response" {
+				switch failure.Status {
+				case http.StatusTooManyRequests, http.StatusBadGateway, http.StatusServiceUnavailable,
+					http.StatusGatewayTimeout:
+					// An intermediary may send a transient response without an error envelope.
+				default:
+					return err
+				}
 			}
 			if failure.Code == "wake_cursor_unavailable" || failure.Code == "resync_required" {
 				if err = acceptPage(path, state, client.HostWakeAttentionPage{}); err != nil {
