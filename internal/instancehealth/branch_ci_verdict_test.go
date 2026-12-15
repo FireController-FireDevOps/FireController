@@ -588,3 +588,36 @@ func TestFinalBranchContactLabelsReserveUniqueDescriptions(t *testing.T) {
 		}
 	}
 }
+
+func TestBranchContactFallbackReservesTrimmedLabel(t *testing.T) {
+	prefix := strings.Repeat("a", 35)
+	label := prefix + " job"
+	existing := prefix + " [failure 1]"
+	facts := []branchFailureFact{{ID: "a", Label: label}, {ID: "b", Label: label}, {ID: "c", Label: existing}}
+	disambiguateBranchContactLabels(facts)
+	if facts[0].Label != label || facts[1].Label != prefix+" [failure 2]" || facts[2].Label != existing {
+		t.Fatalf("normalized fallback overlaps a reserved label: %+v", facts)
+	}
+}
+
+func TestWatchedBranchQualifiesExactRerunAlongsideAnotherUnattributedSuite(t *testing.T) {
+	run := reviewprovider.ActionsHeadRun{
+		ID: 10, CheckSuiteID: 10, RunNumber: 20, RunAttempt: 2,
+		RepositoryID: 1, Repository: "owner/repo", HeadSHA: "head", Event: "push",
+		Status: "completed", Conclusion: "success",
+	}
+	sibling := run
+	sibling.ID, sibling.CheckSuiteID, sibling.RunNumber, sibling.RunAttempt = 20, 20, 21, 1
+	p := exactBranchAttemptFixture{t: t, observed: reviewprovider.ActionsRunObservation{Run: run, Jobs: []reviewprovider.ActionsJob{
+		{ID: 2, CheckRunID: 2, Name: "test", HeadSHA: "head", Status: "completed", Conclusion: "success"},
+	}}}
+	stale := reviewprovider.CIResultInventory{Checks: []reviewprovider.CICheckRun{
+		{ID: 1, SuiteID: 10, Name: "test", Status: "completed", Conclusion: "success"},
+		{ID: 3, SuiteID: 20, Name: "build", Status: "completed", Conclusion: "success"},
+	}}
+	got, ok := qualifyBranchReruns(t.Context(), p, stale, map[int64]reviewprovider.ActionsHeadRun{10: run, 20: sibling})
+	if !ok || len(got.Checks) != 2 || !slices.ContainsFunc(got.Checks, func(c reviewprovider.CICheckRun) bool { return c.SuiteID == 10 && c.ID == 2 }) ||
+		!slices.ContainsFunc(got.Checks, func(c reviewprovider.CICheckRun) bool { return c.SuiteID == 20 && c.ID == 3 }) {
+		t.Fatalf("exact rerun and current sibling must both qualify: %+v, complete = %v", got.Checks, ok)
+	}
+}
