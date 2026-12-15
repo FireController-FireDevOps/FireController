@@ -96,6 +96,15 @@ func hostedRetainClone(t *testing.T, r HostedCaptureRecord) HostedCaptureRecord 
 }
 
 func TestRetainHostedExtraEligibleArchitectureReviewID(t *testing.T) {
+	for _, name := range []string{"matching comparison", "earlier base"} {
+		t.Run(name, func(t *testing.T) {
+			checkHostedExtraEligibleArchitectureReviewID(t, name == "earlier base")
+		})
+	}
+}
+
+func checkHostedExtraEligibleArchitectureReviewID(t *testing.T, earlierBase bool) {
+	t.Helper()
 	f, captures, attempt, record := hostedRetainFixture(t, false)
 	extra := record.Snapshot.Reviews[0]
 	extra.ID = 201
@@ -104,6 +113,13 @@ func TestRetainHostedExtraEligibleArchitectureReviewID(t *testing.T) {
 <!-- actionable-architecture-row:start -->
 <sub><picture><source media="(prefers-color-scheme: dark)" srcset="https://example.invalid/minor-dark.svg" /><source media="(prefers-color-scheme: light)" srcset="https://example.invalid/minor.svg" /><img width="72" height="16" alt="Minor" src="https://example.invalid/minor.svg" /></picture></sub> Give the settings example a clearer title
 <!-- actionable-architecture-row:end -->`
+	if earlierBase {
+		base := strings.Repeat("7", 40)
+		if base == f.baseSHA {
+			t.Fatal("fixture base did not move")
+		}
+		extra.Body = hostedRetainScope(base, f.headSHA) + "\n\n" + extra.Body
+	}
 	unrelated := extra
 	unrelated.ID = 202
 	unrelated.SubmittedAt = extra.SubmittedAt.Add(time.Second)
@@ -111,6 +127,15 @@ func TestRetainHostedExtraEligibleArchitectureReviewID(t *testing.T) {
 	record.Snapshot.Reviews = append(record.Snapshot.Reviews, extra, unrelated)
 
 	result, err := RetainHosted(t.Context(), captures, f.engine, attempt, record)
+	if earlierBase {
+		if err != nil || result.Complete || result.Reason != "comparison_unproven" {
+			t.Fatalf("earlier-base contributor did not leave comparison unproven: %+v %v", result, err)
+		}
+		if got := cliCount(t, f.store, `SELECT count(*) FROM review_execution_evidence WHERE attempt_id=?`, attempt.ID); got != 0 {
+			t.Fatalf("evidence rows = %d, want 0", got)
+		}
+		return
+	}
 	if err != nil || !result.Complete {
 		t.Fatalf("extra eligible architecture source not retained: %+v %v", result, err)
 	}
