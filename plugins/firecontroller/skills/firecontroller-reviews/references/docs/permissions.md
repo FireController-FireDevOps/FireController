@@ -1,6 +1,6 @@
 # Permission reference
 
-Generated from [the permission table](https://github.com/FireController-FireDevOps/FireController/blob/41bd7e658d26b81642d0e1149ae308cf67bc308d/internal/permissions/table.go). Regenerate with `go generate ./internal/permissions`.
+Generated from [the permission table](https://github.com/FireController-FireDevOps/FireController/blob/d525221cc87a0c12e491ce29e1ada3dab834849c/internal/permissions/table.go). Regenerate with `go generate ./internal/permissions`.
 
 The base level is the admission requirement. Any additional rule in the last column also applies in the circumstances it describes. An authenticated request may still require a bound worker, a valid resource selector or a supported transport. The [local API](local-api.md) and [remote MCP](remote-mcp.md) describe those contracts.
 
@@ -147,6 +147,7 @@ These rows cover classified Client, Private and Public registrations, including 
 | `GET /api/v1/projects/{project_id}/wake/backlog` | client | manager | Native bearer only. |
 | `GET /api/v1/projects/{project_id}/wake/claims/{worker_id}` | client | manager | Native bearer only. |
 | `GET /api/v1/projects/{project_id}/wake/launches/next` | private | manager | Native bearer only. |
+| `GET /api/v1/projects/{project_id}/wake/report` | client | manager | |
 | `GET /api/v1/projects/{project_id}/watched-branches` | client | read | |
 | `GET /api/v1/projects/{project_id}/workers` | client | read | |
 | `GET /api/v1/projects/{project_id}/workers/presence` | client | read | |
@@ -305,6 +306,7 @@ Tools that call the service inherit native authorization. The MCP read-only anno
 | `coordination_import_preview` | manager | |
 | `coordination_import_read` | manager | |
 | `doctor` | read | |
+| `fleet_wake_report` | manager | |
 | `health_issue_read` | read | Requires instance administration, or the operations home project with a configured operator worker or a principal with project management there. |
 | `health_issue_report` | write | |
 | `health_issue_resolve` | write | Requires instance administration, or the operations home project with a configured operator worker or a principal with project management there. |

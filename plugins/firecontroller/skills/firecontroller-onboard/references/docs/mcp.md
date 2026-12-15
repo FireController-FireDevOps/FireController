@@ -69,6 +69,7 @@ The combined `job_update` body supports the API's 384 KiB encoded JSON limit, in
 | `project_role_set` | role, worker_id (empty vacates), idempotency_key and expected_revision; moves a role. |
 | `project_role_history` | role plus optional limit and cursor; the role's changes, newest first. |
 | `worker_wake_location_read` | Optional same-project worker_id; the worker's current wake location, revision 0 when unclaimed. |
+| `fleet_wake_report` | Project manager/coordinator only, using the existing manage grant. Optional worker_id, hours (1–168/default 24) and limit (1–100/default 50); one [fleet wake report](worker-wake.md#fleet-wake-report), ranked by retained attention-cause count. Shows source, related work and current claimed target; attempted/delivered counts and next fire remain unknown. Ordinary readers and writers cannot inspect this fleet view. Scan limits and omitted rows are explicit; no provider work, runtime contact or writes. |
 | `worker_wake_location_claim` | Optional same-project worker_id plus idempotency_key, kind, host and target; says which chat the worker's agent lives in so a local wake helper can wake it. Newest claim wins. See [worker wake-ups](worker-wake.md). |
 | `jobs_list` | Optional worker_id/status/limit/cursor; one compact job page. |
 | `jobs_assigned` | Optional status/limit/cursor; default status:open selects active/blocked/parked assignments. Explicit status:all includes completed history. |
