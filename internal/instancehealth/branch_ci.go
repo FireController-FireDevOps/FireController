@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	"slices"
 	"sort"
@@ -723,6 +724,7 @@ func (m *Monitor) branchCI(ctx context.Context) (finding, error) {
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
 	readers := map[string]BranchCIReader{}
+	actionsReadErrors := 0
 	for _, target := range m.branchWatchOrder(watches) {
 		w, branch := target.watch, target.branch
 		subject := branchSubject(w.ProjectID, branch)
@@ -759,26 +761,47 @@ func (m *Monitor) branchCI(ctx context.Context) (finding, error) {
 		}
 		// Qualify both red and green results using only this branch’s push runs.
 		runs, err := reader.ActionsRunsForHead(ctx, w.Repository, w.RepositoryID, head)
+		var workflows, observedWorkflows map[int64]reviewprovider.ActionsHeadRun
+		var v branchVerdict
 		if err != nil {
-			f.keep[branchHealthSubject(subject)] = true
-			continue
+			if ctx.Err() != nil {
+				f.keep[branchHealthSubject(subject)] = true
+				continue
+			}
+			actionsReadErrors++
+			var providerErr *reviewprovider.Error
+			if !errors.As(err, &providerErr) || (providerErr.Code != "provider_unavailable" &&
+				providerErr.Code != "provider_rate_limited" && providerErr.Code != "provider_inventory_incomplete") {
+				// Retain the strict refusal for unverifiable identity and
+				// other unexpected provider errors.
+				f.keep[branchHealthSubject(subject)] = true
+				continue
+			}
+			// Commit statuses are independent of Actions attribution. Do
+			// not use any check result or authorize green from this poll.
+			inv.Checks = nil
+			v = verdictOf(inv, nil)
+			v.pending = true
+		} else {
+			if runs.RepositoryID != w.RepositoryID || !strings.EqualFold(runs.Repository, w.Repository) || runs.HeadSHA != head {
+				f.keep[branchHealthSubject(subject)] = true
+				continue
+			}
+			var bound bool
+			inv, workflows, bound = ownChecks(inv, runs, branch)
+			if !bound {
+				f.keep[branchHealthSubject(subject)] = true
+				continue
+			}
+			attemptCtx, cancelAttempts := branchAttemptContext(ctx)
+			observedWorkflows = maps.Clone(workflows)
+			get, keep := m.branchAttemptWitnesses(reader, subject, w.Repository)
+			var complete bool
+			inv, complete = qualifyBranchRerunsWithWitnesses(attemptCtx, reader, inv, workflows, get, keep)
+			cancelAttempts()
+			v = verdictOf(inv, workflows)
+			v.pending = v.pending || !complete || hasUnattributedBranchPush(runs)
 		}
-		if runs.RepositoryID != w.RepositoryID || !strings.EqualFold(runs.Repository, w.Repository) || runs.HeadSHA != head {
-			f.keep[branchHealthSubject(subject)] = true
-			continue
-		}
-		inv, workflows, bound := ownChecks(inv, runs, branch)
-		if !bound {
-			f.keep[branchHealthSubject(subject)] = true
-			continue
-		}
-		attemptCtx, cancelAttempts := branchAttemptContext(ctx)
-		observedWorkflows := maps.Clone(workflows)
-		get, keep := m.branchAttemptWitnesses(reader, subject, w.Repository)
-		inv, complete := qualifyBranchRerunsWithWitnesses(attemptCtx, reader, inv, workflows, get, keep)
-		cancelAttempts()
-		v := verdictOf(inv, workflows)
-		v.pending = v.pending || !complete || hasUnattributedBranchPush(runs)
 		if latest, err := reader.BranchHead(ctx, w.Repository, branch); err != nil || latest != head || !repositoryMatches() {
 			f.keep[branchHealthSubject(subject)] = true
 			continue
@@ -859,6 +882,9 @@ func (m *Monitor) branchCI(ctx context.Context) (finding, error) {
 			state = branchState{RepositoryID: w.RepositoryID, Green: head}
 		}
 		states[subject] = state
+	}
+	if actionsReadErrors > 0 {
+		slog.WarnContext(ctx, "Watched branch Actions inventory could not be read", "branches", actionsReadErrors)
 	}
 	f.branches = &branchFindings{watches, states, stored, redHeads, redFailures, redTransitions, redFailureSets, readers}
 	f.ok = true
