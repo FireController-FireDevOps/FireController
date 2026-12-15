@@ -3,6 +3,7 @@ import {
   roundProgressStop,
   validActivityEvidence,
   validCancelledWait,
+  validSubmissionEvidence,
   type ReviewActivityEvidence,
   type ReviewRoundProgress,
 } from './review-progress';
@@ -17,10 +18,29 @@ export interface ReviewAttemptStatus {
   activity?: { startedAt: string; explanation: string; stage?: string; evidence?: ReviewActivityEvidence };
 }
 
+// Use the same 45-minute window as the local lane policy for the display
+// only. Age is not evidence of external termination or available capacity.
+const hostedResultDiagnosticAfter = 45 * 60 * 1000;
+export function issuedHostedResultWait(attempt?: ReviewAttemptSummary): boolean {
+  return (
+    attempt?.channel === 'hosted' &&
+    !attempt.finished_at &&
+    !attempt.source_run_id &&
+    (attempt.state === 'active' ||
+      (attempt.state === 'uncertain' && attempt.reason === 'hosted_observation_pending')) &&
+    /^review_attempt_[a-f0-9]{32}$/u.test(attempt.source_attempt_id) &&
+    /^[1-9][0-9]{0,18}$/u.test(attempt.trigger_id)
+  );
+}
+
 // The browser attempt timestamp is the first journal transition (preparation),
 // not provider execution. In particular, CLI admission precedes process launch
 // and Hosted activity follows trigger delivery, not a provider start receipt.
-function activeAttemptStatus(attempt: ReviewAttemptSummary, progress?: ReviewRoundProgress): ReviewAttemptStatus {
+function activeAttemptStatus(
+  attempt: ReviewAttemptSummary,
+  progress?: ReviewRoundProgress,
+  now = Date.now(),
+): ReviewAttemptStatus {
   // Preparation checks the source and the provider limit before anything is
   // requested; it often ends in a limit wait. It is a lane state, not a run:
   // no activity, so no pill appears and then vanishes.
@@ -46,6 +66,40 @@ function activeAttemptStatus(attempt: ReviewAttemptSummary, progress?: ReviewRou
     (candidate.kind === 'cli_process_spawned' || candidate.trigger_id === attempt.trigger_id)
       ? candidate
       : undefined;
+  const submission = progress?.submission_evidence;
+  const submitted =
+    progress?.channel === 'hosted' &&
+    validSubmissionEvidence(submission) &&
+    submission.attempt_id === attempt.source_attempt_id &&
+    submission.head_sha === attempt.head_sha &&
+    submission.trigger_id === attempt.trigger_id &&
+    (!startedAt || Date.parse(submission.submitted_at) >= Date.parse(startedAt))
+      ? Date.parse(submission.submitted_at)
+      : undefined;
+  const hostedActivity = evidence && evidence.kind !== 'cli_process_spawned' ? evidence : undefined;
+  const lastHostedSignal = Math.max(
+    submitted ?? -Infinity,
+    hostedActivity ? Date.parse(hostedActivity.observed_at) : -Infinity,
+  );
+  if (
+    issuedHostedResultWait(attempt) &&
+    Number.isFinite(lastHostedSignal) &&
+    now - lastHostedSignal >= hostedResultDiagnosticAfter
+  ) {
+    const description =
+      'No result is verified. Check the original operation and observer in Attempts before retrying. If nothing is recoverable, a project writer can explicitly abandon that pending request without claiming CodeRabbit stopped.';
+    return {
+      text: 'Waiting for result',
+      kind: 'attention',
+      description,
+      activity: {
+        startedAt,
+        stage: 'Waiting for result',
+        explanation: description,
+        ...(hostedActivity ? { evidence: hostedActivity } : {}),
+      },
+    };
+  }
   const explanation =
     evidence?.kind === 'cli_process_spawned'
       ? 'Waiting for the CLI result.'
@@ -200,6 +254,7 @@ export function reviewAttemptStatus(
   position?: ReviewChannelPosition,
   historical = false,
   currentHead?: string,
+  now = Date.now(),
 ): ReviewAttemptStatus | undefined {
   const diagnostic = attempt
     ? `Retained attempt: ${attempt.state}${attempt.reason ? ` (${attempt.reason})` : ''}. See Attempts in review details.`
@@ -216,7 +271,9 @@ export function reviewAttemptStatus(
     };
   }
   if (attempt?.state === 'uncertain') {
-    const activity = activeAttemptStatus(attempt, progress).activity;
+    const current = activeAttemptStatus(attempt, progress, now);
+    if (current.text === 'Waiting for result') return current;
+    const activity = current.activity;
     // A verified Hosted trigger can wait for the scheduled observer before
     // CodeRabbit reports activity. That handoff requires no operator action.
     if (
@@ -258,7 +315,7 @@ export function reviewAttemptStatus(
   const roundStop = roundProgressStop(progress);
   if (progress?.wait && !roundStop && (!progress.source_retry || progress.wait.paused)) return undefined; // Render the actual retained wait badge.
   if (attempt && !attempt.finished_at && ['preparing', 'prepared', 'posting', 'active'].includes(attempt.state)) {
-    return activeAttemptStatus(attempt, progress);
+    return activeAttemptStatus(attempt, progress, now);
   }
   if (progress?.configured && progress.closed) {
     if ((progress.pending_adjudication ?? 0) > 0) return { text: 'Needs adjudication' };

@@ -1,6 +1,11 @@
 import { finishedAt, recentMergedDisplayOrder, recentMergedDisplayDistances } from './review-merged-order';
 import { validSubmissionEvidence } from './review-progress';
-import { hostedImportIncomplete, reviewAttemptCause, reviewAttemptStatus } from './review-attempt-status';
+import {
+  hostedImportIncomplete,
+  issuedHostedResultWait,
+  reviewAttemptCause,
+  reviewAttemptStatus,
+} from './review-attempt-status';
 import { HostedUnreadReview } from './review-hosted-unread';
 import { ReviewAttemptBadge, ReviewLaneDetailsBadge } from './review-attempt-badge';
 import { useReviewPillCapacity } from './review-pill-capacity';
@@ -1859,6 +1864,7 @@ function RunningReviewPill({
   submittedAt,
   awaitingStart,
   importIncomplete,
+  waitingForResult,
   abandoned,
   abandonedAt,
   stage,
@@ -1873,6 +1879,7 @@ function RunningReviewPill({
   submittedAt?: string;
   awaitingStart?: boolean;
   importIncomplete?: boolean;
+  waitingForResult?: boolean;
   abandoned?: boolean;
   abandonedAt?: string;
 }) {
@@ -1882,43 +1889,51 @@ function RunningReviewPill({
     ended ??
     abandonedAt ??
     (evidence
-      ? evidence.kind === 'cli_process_spawned'
-        ? evidence.process_started_at
-        : evidence.kind === 'hosted_check_observed'
-          ? evidence.check_started_at
-          : evidence.observed_at
+      ? waitingForResult
+        ? evidence.observed_at
+        : evidence.kind === 'cli_process_spawned'
+          ? evidence.process_started_at
+          : evidence.kind === 'hosted_check_observed'
+            ? evidence.check_started_at
+            : evidence.observed_at
       : submittedAt);
   const estimated = !evidence && !!submittedAt;
   const timeLabel = ended
     ? 'Newer CodeRabbit check finished'
     : abandonedAt
       ? 'Abandoned'
-      : evidence
-        ? cli
-          ? 'CLI started'
-          : evidence.kind === 'hosted_check_observed'
-            ? 'CodeRabbit check started'
-            : 'Assumed start (CodeRabbit activity seen)'
-        : awaitingStart
-          ? 'Requested'
-          : 'Estimated start (request submission acknowledged)';
+      : waitingForResult
+        ? evidence
+          ? 'Last recorded CodeRabbit activity'
+          : 'Request acknowledged'
+        : evidence
+          ? cli
+            ? 'CLI started'
+            : evidence.kind === 'hosted_check_observed'
+              ? 'CodeRabbit check started'
+              : 'Assumed start (CodeRabbit activity seen)'
+          : awaitingStart
+            ? 'Requested'
+            : 'Estimated start (request submission acknowledged)';
   const timing = date ? `${timeLabel} ${time(date)}` : 'Start time unknown';
   const description =
     ended && evidence
       ? `Hosted review for ${evidence.head_sha.slice(0, 8)} ended without a result after a newer review completed. ${timing}.`
-      : importIncomplete
-        ? `${attention} Finding count unverified. ${timing}.`
-        : `${channel === 'cli' ? 'CLI' : 'Hosted'} ${
-            attention
-              ? 'review needs attention. ' + attention
-              : awaitingStart
-                ? explanation
-                  ? `review ${stage?.toLowerCase()}. ${explanation}`
-                  : 'review requested. Waiting for a start signal.'
-                : abandoned && evidence
-                  ? `review for ${evidence.head_sha.slice(0, 8)} was abandoned. FireController stopped waiting. CodeRabbit may still return a result.`
-                  : 'review running.'
-          } Counts pending. ${timing}.`;
+      : waitingForResult
+        ? `Hosted review waiting for result. ${attention ?? ''} ${timing}.`
+        : importIncomplete
+          ? `${attention} Finding count unverified. ${timing}.`
+          : `${channel === 'cli' ? 'CLI' : 'Hosted'} ${
+              attention
+                ? 'review needs attention. ' + attention
+                : awaitingStart
+                  ? explanation
+                    ? `review ${stage?.toLowerCase()}. ${explanation}`
+                    : 'review requested. Waiting for a start signal.'
+                  : abandoned && evidence
+                    ? `review for ${evidence.head_sha.slice(0, 8)} was abandoned. FireController stopped waiting. CodeRabbit may still return a result.`
+                    : 'review running.'
+            } Counts pending. ${timing}.`;
   const instanceID = useId();
   const detailID = `review-attention-${attemptID}-${instanceID}`;
   return (
@@ -1931,13 +1946,15 @@ function RunningReviewPill({
         status={
           ended
             ? 'Ended without result'
-            : importIncomplete
-              ? 'Import failed'
-              : attention
-                ? 'Needs attention'
-                : abandoned
-                  ? 'Abandoned'
-                  : (stage ?? (awaitingStart ? 'Requested' : 'Running'))
+            : waitingForResult
+              ? 'Waiting for result'
+              : importIncomplete
+                ? 'Import failed'
+                : attention
+                  ? 'Needs attention'
+                  : abandoned
+                    ? 'Abandoned'
+                    : (stage ?? (awaitingStart ? 'Requested' : 'Running'))
         }
         title={description}
         label={description}
@@ -1946,7 +1963,7 @@ function RunningReviewPill({
         }
       >
         {date ? (
-          estimated && !awaitingStart ? (
+          estimated && !awaitingStart && !waitingForResult ? (
             <span className="review-pill-age">
               ~ <RelativeTime value={date} label={timeLabel} />
             </span>
@@ -2180,10 +2197,10 @@ function ReviewLane({
 }) {
   // A queued lane shows how long it has waited; a started one shows elapsed on its pill instead.
   const queuedSince = !historical && progress?.queued_since ? progress.queued_since : undefined;
-  useMinuteRefresh(!!queuedSince);
   const hostedHold = channel === 'hosted' && !historical ? hostedLaneHold : undefined;
   const holder = hostedHold?.pull_number === number ? hostedHold.attempt : undefined;
   const attempt = holder ?? [...attempts].reverse().find((item) => item.channel === channel);
+  useMinuteRefresh(!!queuedSince || (!historical && issuedHostedResultWait(attempt)));
   const activeAttempt =
     attempt && !attempt.finished_at && ['preparing', 'prepared', 'posting', 'active'].includes(attempt.state);
   const returned =
@@ -2209,6 +2226,7 @@ function ReviewLane({
       : attempt;
   const status = reviewAttemptStatus(statusAttempt, progress, positionHint, historical, head);
   const running = returned ? undefined : status?.activity?.evidence;
+  const waitingForResult = status?.text === 'Waiting for result';
   // This capture-stage reason proves a finished Hosted response was observed.
   // A posted trigger alone does not prove a review ran. Never substitute the
   // attempt journal/preparation time when no provider-start signal survives.
@@ -2222,7 +2240,7 @@ function ReviewLane({
   const submission = progress?.submission_evidence;
   const submittedAt =
     !historical &&
-    ((holder && status?.kind !== 'attention') || status?.text === 'Import incomplete') &&
+    ((holder && status?.kind !== 'attention') || waitingForResult || status?.text === 'Import incomplete') &&
     submission &&
     validSubmissionEvidence(submission) &&
     submission.attempt_id === attempt?.source_attempt_id &&
@@ -2243,7 +2261,11 @@ function ReviewLane({
     status?.kind === 'attention'
       ? [
           status.cause,
-          holder ? 'This attempt still holds the Hosted lane.' : status.description,
+          waitingForResult
+            ? status.description
+            : holder
+              ? 'This attempt still holds the Hosted lane.'
+              : status.description,
           holder && holder.head_sha !== head
             ? `Review head ${holder.head_sha.slice(0, 8)} is older than the displayed head.`
             : undefined,
@@ -2619,6 +2641,7 @@ function ReviewLane({
                 channel={channel}
                 attention={attention}
                 importIncomplete={status?.text === 'Import incomplete'}
+                waitingForResult={waitingForResult}
                 awaitingStart={(!!holder || liveAttempt) && !running && !attention}
                 stage={running || holder ? undefined : status?.activity?.stage}
                 explanation={running || holder ? undefined : status?.activity?.explanation}

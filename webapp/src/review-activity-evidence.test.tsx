@@ -115,6 +115,10 @@ describe('current native activity evidence', () => {
     const status = reviewAttemptStatus(
       { ...attempt, channel: 'hosted', trigger_id: '42' },
       { ...progress, channel: 'hosted', activity_evidence: hosted },
+      undefined,
+      false,
+      undefined,
+      Date.parse(hosted.observed_at) + 60_000,
     )!;
     expect(status.activity?.evidence).toEqual(hosted);
     const html = renderToStaticMarkup(<ReviewAttemptBadge channel="hosted" status={status} />);
@@ -132,6 +136,10 @@ describe('current native activity evidence', () => {
     const status = reviewAttemptStatus(
       { ...attempt, channel: 'hosted', trigger_id: '42' },
       { ...progress, channel: 'hosted', activity_evidence: hostedCheck },
+      undefined,
+      false,
+      undefined,
+      Date.parse(hostedCheck.observed_at) + 60_000,
     )!;
     expect(status.text).toBe('Reviewing');
     expect(status.activity?.stage).toBe('Running');

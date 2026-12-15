@@ -769,6 +769,7 @@ it('keeps a verified Hosted request visible while scheduled observation takes ov
     trigger_id: '42',
     submitted_at: '2026-11-15T05:34:52Z',
   };
+  const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.parse(stamp) + 60_000);
   for (const holder of [requested, pending]) {
     const html = render(holder, undefined, submission);
     expect(html).toMatch(
@@ -784,6 +785,15 @@ it('keeps a verified Hosted request visible while scheduled observation takes ov
   }
   expect(markup([], [pending], current)).toContain('review-pill-status">Requested<');
   expect(render(pending, processing)).toContain('review-pill-status">Running');
+  clock.mockReturnValue(Date.parse(submission.submitted_at) + 45 * 60_000);
+  for (const html of [render(requested, undefined, submission), render(pending, processing)]) {
+    expect(html).toContain('review-pill-status">Waiting for result');
+    expect(html).toContain('No result is verified.');
+    expect(html).not.toContain('review-pill-status">Running');
+    expect(html).not.toContain('Estimated start');
+  }
+  expect(render(pending, { ...processing, trigger_id: '43' })).toContain('review-pill-status">Requested');
+  clock.mockReturnValue(Date.parse(stamp) + 60_000);
   const observedAt = '2026-11-15T05:35:11Z';
   const running = render(pending, { ...processing, observed_at: observedAt }, submission);
   expect(running).toContain(
@@ -794,6 +804,7 @@ it('keeps a verified Hosted request visible while scheduled observation takes ov
   expect(running).not.toContain(`dateTime="${submission.submitted_at}"`);
   expect(render({ ...pending, reason: 'trigger_post_unproven' })).toContain('review-pill-status">Needs attention');
   expect(render({ ...pending, trigger_id: '' })).toContain('review-pill-status">Needs attention');
+  clock.mockRestore();
 });
 
 it('keeps hosted uncertain evidence matched to its trigger and replaces it with its exact result', () => {
