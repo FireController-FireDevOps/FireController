@@ -318,6 +318,10 @@ func TestWatchedBranchRedConfirmationRetainsEarlierFailureWhenNewStatusIsPending
 	for _, lateState := range []string{"pending", "failure"} {
 		p.confirmationStatuses = []reviewprovider.CICommitStatus{b, {ID: 3, Context: "A", State: lateState}}
 		check(`["A","B"]`)
+		var detail string
+		if err := f.store.DB().QueryRowContext(t.Context(), "SELECT detail FROM instance_health_issues WHERE kind='branch_ci_failed' AND subject=? AND state='open'", f.home+" develop").Scan(&detail); err != nil || !strings.Contains(detail, ": B failed.") {
+			t.Fatalf("current warning must name only B: %q, err=%v", detail, err)
+		}
 	}
 	p.confirmationStatuses = nil
 	check(`["B"]`)
