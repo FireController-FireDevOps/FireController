@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"strconv"
-	"strings"
 	"time"
 
 	"github.com/benhook1013/FireController/internal/core"
@@ -27,10 +26,20 @@ type hostedOriginalCheckCommentReader interface {
 	IssueComments(context.Context, string, int64) ([]reviewprovider.IssueComment, error)
 }
 
-func hostedRecoveryRetryAfter(err error) int64 {
+func hostedRecoveryRetryAfter(err error, now time.Time) int64 {
 	var failure *reviewprovider.Error
 	if errors.As(err, &failure) && failure != nil {
-		return max(0, failure.RetryAfterSeconds)
+		retry := max(0, failure.RetryAfterSeconds)
+		if failure.RetryTiming.State == "proven" {
+			if remaining := failure.RetryTiming.NotBefore.Sub(now); remaining > 0 {
+				seconds := int64(remaining / time.Second)
+				if remaining%time.Second != 0 {
+					seconds++
+				}
+				retry = max(retry, seconds)
+			}
+		}
+		return retry
 	}
 	return 0
 }
@@ -46,7 +55,7 @@ func hostedOriginalCheck(ctx context.Context, reader HostedRecoveryReader, repos
 	defer cancel()
 	got, err := checks.ObserveHostedActivity(ctx, repository, anchor.CandidateSHA, selector)
 	if err != nil {
-		return reviewprovider.HostedActivity{}, hostedRecoveryRetryAfter(err)
+		return reviewprovider.HostedActivity{}, hostedRecoveryRetryAfter(err, time.Now())
 	}
 	if got.SourceID <= 0 || selector.CheckID != 0 && got.SourceID != selector.CheckID || got.StartedAt.Before(trigger.CreatedAt) || got.StartedAt.After(got.ObservedAt) || !selector.StartedBefore.IsZero() && !got.StartedAt.Before(selector.StartedBefore) || got.State != "active" && got.State != "idle" {
 		return reviewprovider.HostedActivity{}, 0
@@ -64,7 +73,7 @@ func hostedOriginalCheck(ctx context.Context, reader HostedRecoveryReader, repos
 		}
 		comments, err := history.IssueComments(ctx, repository, anchor.PullNumber)
 		if err != nil {
-			return reviewprovider.HostedActivity{}, hostedRecoveryRetryAfter(err)
+			return reviewprovider.HostedActivity{}, hostedRecoveryRetryAfter(err, time.Now())
 		}
 		if ctx.Err() != nil {
 			return reviewprovider.HostedActivity{}, 0
@@ -77,11 +86,24 @@ func hostedOriginalCheck(ctx context.Context, reader HostedRecoveryReader, repos
 			}
 		}
 		before := hostedOriginalCheckBefore(comments, trigger)
-		if !triggerPresent || !before.IsZero() && !got.StartedAt.Before(before) {
+		if !triggerPresent || !before.IsZero() && !got.StartedAt.Before(before) || hostedOriginalCheckHasAmbiguousEdit(comments, trigger, got.StartedAt) {
 			return reviewprovider.HostedActivity{}, 0
 		}
 	}
 	return got, 0
+}
+
+// A current body is not proof of the text a competing comment had when
+// the check started. An edit can introduce a command during attribution, or
+// remove a command after the check has already started.
+func hostedOriginalCheckHasAmbiguousEdit(comments []reviewprovider.IssueComment, trigger reviewprovider.HostedTriggerRecovery, startedAt time.Time) bool {
+	for _, comment := range comments {
+		if comment.ID != trigger.CommentID && !comment.CreatedAt.After(startedAt) &&
+			comment.UpdatedAt.After(comment.CreatedAt) && !comment.UpdatedAt.Before(trigger.CreatedAt) {
+			return true
+		}
+	}
+	return false
 }
 
 // Later explicit review commands bound attribution of an as-yet-unbound
@@ -92,9 +114,7 @@ func hostedOriginalCheckBefore(comments []reviewprovider.IssueComment, trigger r
 		if comment.ID == trigger.CommentID || comment.CreatedAt.Before(trigger.CreatedAt) {
 			continue
 		}
-		first, _, _ := strings.Cut(comment.Body, "\n")
-		first = strings.ToLower(strings.TrimSpace(first))
-		if first != "@coderabbitai review" && first != "@coderabbitai full review" {
+		if !reviewprovider.HasVisibleHostedReviewCommand(comment.Body) {
 			continue
 		}
 		if before.IsZero() || comment.CreatedAt.Before(before) {

@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { ApiError } from './api';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { createMemoryRouter, MemoryRouter } from 'react-router';
-import { ArchivedHostedAttemptControl, CapturedComparisonRefusal, CapturedComparisonResult, JobOwnerAttribution, projectOptionLabels, restoredWorker, WorkspaceHealthStatus, forwardTerminalHealthFailure, restoreReviewQueuePage, saveReviewQueuePage } from './App';
+import { ArchivedHostedAttemptControl, HostedAttemptDetails, CapturedComparisonRefusal, CapturedComparisonResult, JobOwnerAttribution, projectOptionLabels, restoredWorker, WorkspaceHealthStatus, forwardTerminalHealthFailure, restoreReviewQueuePage, restoreReviewQueueScroll, saveReviewQueuePage } from './App';
 
 describe('health poll session ownership', () => {
   it('forwards an authoritative terminal failure only to the active owner', () => {
@@ -41,14 +41,19 @@ describe('captured comparison refusal presentation', () => {
 
 const assessmentContext = vi.hoisted(() => ({
   data: {} as Record<string, unknown>,
+  error: null as unknown,
+  readState: vi.fn(),
   diagnostic: vi.fn(),
   query: vi.fn(),
 }));
 vi.mock('@tanstack/react-query', async importOriginal => ({ ...await importOriginal<object>(), useQuery: (options: unknown) => {
   assessmentContext.query(options);
-  return { data: assessmentContext.data, isPending: false };
+  return { data: assessmentContext.data, isPending: false, error: assessmentContext.error };
 } }));
-vi.mock('./workspace', async importOriginal => ({ ...await importOriginal<object>(), useWorkspace: () => ({ session: { api: { hostedAttemptDiagnostic: assessmentContext.diagnostic }, controller: new AbortController() }, key: ['test'] }), ReadState: ({ children }: { children: React.ReactNode }) => <>{children}</> }));
+vi.mock('./workspace', async importOriginal => ({ ...await importOriginal<object>(), useWorkspace: () => ({ session: { api: { hostedAttemptDiagnostic: assessmentContext.diagnostic }, controller: new AbortController() }, key: ['test'] }), ReadState: ({ children, error }: { children: React.ReactNode; error?: unknown }) => {
+  assessmentContext.readState(error);
+  return <>{children}</>;
+} }));
 describe('carried captured assessment presentation', () => {
   it.each([false, true])('shows carried holds and configured round completion %s', complete => {
     assessmentContext.data = { state: 'held', source_obligations_pending: 2, incoming_routes_pending: 1, policy_revision: 1, anchor: { pull_number: 7 }, channels: [{ channel: 'hosted', covered: true, pending: false, rounds_configured: true, rounds_complete: complete }] };
@@ -172,6 +177,26 @@ describe('retained Hosted attempt diagnostics', () => {
     state: 'cancelled', started_at: '', finished_at: '', duration_seconds: null,
     source_run_id: '', trigger_id: '', provider_review_id: '',
   } as const;
+  it.each([false, true])('routes terminal diagnostic errors through ReadState (%s = archived)', archived => {
+    const render = () => renderToStaticMarkup(archived
+      ? <ArchivedHostedAttemptControl number={192} snapshot="test" observedHead={head} attempt={attempt} selected onSelect={vi.fn()} />
+      : <HostedAttemptDetails number={192} attempts={[attempt]} />);
+    const ended = new ApiError('unauthorized', 'Synthetic ended session', 401);
+    assessmentContext.readState.mockClear();
+    try {
+      assessmentContext.error = ended;
+      expect(render()).not.toContain('diagnostics could not be loaded');
+      expect(assessmentContext.readState).toHaveBeenCalledExactlyOnceWith(ended);
+
+      assessmentContext.readState.mockClear();
+      assessmentContext.error = new ApiError('store_unavailable', 'Synthetic store failure', 503);
+      expect(render()).toContain(archived ? 'Stored Hosted diagnostics could not be loaded.' : 'Hosted diagnostics could not be loaded.');
+      expect(assessmentContext.readState).not.toHaveBeenCalled();
+    } finally {
+      assessmentContext.error = null;
+    }
+  });
+
   it('does not query a closed diagnostic or offer control on imported and non-Hosted rows', () => {
     assessmentContext.query.mockClear();
     const props = { number: 192, snapshot: 'historical-snapshot', observedHead: head, selected: false, onSelect: vi.fn() };
@@ -214,7 +239,7 @@ describe('review queue history entries', () => {
     const router = createMemoryRouter(routes, {initialEntries: ['/projects/project_one/reviews']});
     try {
       const active = router.state.location.key;
-      const activePage = {trail: ['', 'active-cursor'], index: 1, pinned: 'active-snapshot', scroll: 140};
+      const activePage = {trail: ['', 'active-cursor'], index: 1, pinned: 'active-snapshot', scroll: 0};
       saveReviewQueuePage(session, active, activePage);
       await router.navigate('/projects/project_one/reviews?view=finished');
       const finished = router.state.location.key;
@@ -223,14 +248,18 @@ describe('review queue history entries', () => {
       saveReviewQueuePage(session, finished, finishedPage);
       await router.navigate(-1);
       expect(restoreReviewQueuePage(session, router.state.location.key, router.state.historyAction)).toEqual(activePage);
+      expect(restoreReviewQueueScroll(session, router.state.location.key, router.state.historyAction)).toEqual({cursor: 'active-cursor', offset: 0});
+      expect(restoreReviewQueueScroll({}, router.state.location.key, router.state.historyAction)).toBeUndefined();
       await router.navigate(1);
       expect(restoreReviewQueuePage(session, router.state.location.key, router.state.historyAction)).toEqual(finishedPage);
+      expect(restoreReviewQueueScroll(session, router.state.location.key, router.state.historyAction)).toEqual({cursor: 'finished-cursor', offset: 560});
       await router.navigate('/projects/project_one/settings');
       await router.navigate(-1);
       expect(restoreReviewQueuePage(session, router.state.location.key, router.state.historyAction)).toEqual(finishedPage);
       expect(restoreReviewQueuePage({}, finished, router.state.historyAction).index).toBe(0);
       await router.navigate('/projects/project_one/reviews?view=finished');
       expect(restoreReviewQueuePage(session, router.state.location.key, router.state.historyAction).index).toBe(0);
+      expect(restoreReviewQueueScroll(session, finished, router.state.historyAction)).toBeUndefined();
     } finally {
       router.dispose();
     }

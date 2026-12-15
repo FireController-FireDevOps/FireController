@@ -29,7 +29,7 @@ type ActionsJobLog struct {
 	Truncated    bool                `json:"truncated"`
 	ScannedBytes int64               `json:"scanned_bytes"`
 	ResumeOffset *int64              `json:"resume_offset,omitempty"`
-	FailureLines int64               `json:"failure_lines"`
+	FailureLines *int64              `json:"failure_lines,omitempty"`
 	Excerpts     []ActionsJobLogText `json:"excerpts,omitempty"`
 	MoreFailures []int64             `json:"more_failure_offsets,omitempty"`
 	OmittedText  int                 `json:"omitted_excerpts,omitempty"`
@@ -68,7 +68,7 @@ func projectActionsJobLog(request *actionsDiagnosticRequest, facts reviewprovide
 	if facts.JobID != request.jobID || facts.TotalBytes < -1 {
 		return ActionsJobLog{}, actionsDiagnosticUnavailable()
 	}
-	out := ActionsJobLog{ProjectID: b.project, Repository: b.repository, RepositoryID: b.repositoryID, ObservedAt: time.Now().UTC().Format(time.RFC3339Nano), JobID: facts.JobID, ScannedLines: facts.TotalLines, Truncated: facts.Truncated, FailureLines: facts.Failures, MoreFailures: facts.MoreMarks, ScannedBytes: facts.ScannedBytes}
+	out := ActionsJobLog{ProjectID: b.project, Repository: b.repository, RepositoryID: b.repositoryID, ObservedAt: time.Now().UTC().Format(time.RFC3339Nano), JobID: facts.JobID, ScannedLines: facts.TotalLines, Truncated: facts.Truncated, MoreFailures: facts.MoreMarks, ScannedBytes: facts.ScannedBytes}
 	if facts.TotalBytes >= 0 {
 		out.TotalBytes = &facts.TotalBytes
 		if !facts.Truncated && facts.ResumeOffset < 0 && facts.NextOffset < 0 && facts.ScannedBytes == facts.TotalBytes {
@@ -80,8 +80,17 @@ func projectActionsJobLog(request *actionsDiagnosticRequest, facts reviewprovide
 		out.ResumeOffset = &resume
 	}
 	if request.offset >= 0 {
+		out.ScannedLines = int64(len(facts.Page))
+		out.ScannedBytes = 0
+		if len(facts.Page) > 0 {
+			if facts.PageSkippedBytes < 0 || facts.PageSkippedBytes > facts.ScannedBytes {
+				return ActionsJobLog{}, actionsDiagnosticUnavailable()
+			}
+			out.ScannedBytes = facts.ScannedBytes - facts.PageSkippedBytes
+		}
 		return fitActionsJobLogPage(out, facts.Page, request.offset, facts.NextOffset)
 	}
+	out.FailureLines = &facts.Failures
 	if len(facts.Excerpts) != len(facts.ExcerptFailureOffsets) {
 		return ActionsJobLog{}, actionsDiagnosticUnavailable()
 	}
@@ -125,6 +134,8 @@ func fitActionsJobLogPage(out ActionsJobLog, lines []reviewprovider.ActionsJobLo
 		next := providerNext
 		if n < len(lines) {
 			next = lines[n].Offset
+			page.ScannedLines = int64(n)
+			page.ScannedBytes = next - page.Page.Offset
 		}
 		if next >= 0 {
 			page.NextOffset = &next

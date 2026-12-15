@@ -22,7 +22,11 @@ and claim are still valid for the same worker, project, host and generation.
 Paused/retired workers, superseded locations, and no-longer-pending work are not
 eligible. Clearing, replacing, or pausing a claim takes effect on the next
 check; a wake that already passed its final check can still enqueue afterward.
-There is no recall or strict handoff fence.
+There is no recall or strict handoff fence. The host cursor still advances
+past events it observes while their worker is paused, so that worker cannot
+block other workers on the host. Resuming does not backfill those skipped
+wake notifications. The original messages and jobs are not acknowledged or
+changed and remain available in FireController.
 
 The helper starts at the current head; it does not replay old messages or jobs
 on first setup. It persists its cursor and current batch together in local state

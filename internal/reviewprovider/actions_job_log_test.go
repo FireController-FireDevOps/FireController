@@ -973,3 +973,182 @@ func TestReadActionsJobLogResumeAtUnrangedBoundaryEOF(t *testing.T) {
 		}
 	})
 }
+
+func TestReadActionsJobLogShortValidRangeDoesNotSkipFirstLine(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Range", "bytes 0-4/13")
+		w.WriteHeader(http.StatusPartialContent)
+		fmt.Fprint(w, "first")
+	}))
+	defer server.Close()
+	if got, err := readJobLogPage(t.Context(), mustURL(t, server.URL), 0); err == nil {
+		t.Fatalf("short storage range advanced past a fitting line: %+v", got)
+	}
+}
+
+func TestReadActionsJobLogTailProbeSizeSurvivesInterruptedUnknownLength(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		body  string
+		total int64
+	}{
+		{"consistent partial", "one\npa", 8},
+		{"probe contradicted by partial line", "one\nabcde", -1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Header.Get("Range") == "bytes=0-0" {
+					http.ServeContent(w, r, "job.log", time.Time{}, strings.NewReader("one\ntwo\n"))
+					return
+				}
+				fmt.Fprint(w, tc.body)
+				w.(http.Flusher).Flush()
+				panic(http.ErrAbortHandler)
+			}))
+			defer server.Close()
+			got, err := readJobLogExcerpt(t.Context(), mustURL(t, server.URL))
+			if err != nil || got.TotalBytes != tc.total || got.TotalLines != 1 || got.ResumeOffset != 4 {
+				t.Fatalf("lost validated probe size or whole-line progress: %+v, %v", got, err)
+			}
+		})
+	}
+}
+
+func TestReadActionsJobLogCloseDelimitedResumeDoesNotInventEOF(t *testing.T) {
+	for _, from := range []int64{4, 9, 10} {
+		t.Run(strconv.FormatInt(from, 10), func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				conn, wire, err := w.(http.Hijacker).Hijack()
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				defer conn.Close()
+				fmt.Fprint(wire, "HTTP/1.0 200 OK\r\nConnection: close\r\n\r\none\ntwo\n")
+				wire.Flush()
+			}))
+			defer server.Close()
+			got, err := readJobLogExcerptFrom(t.Context(), mustURL(t, server.URL), from)
+			if from == 4 {
+				if err != nil || got.TotalBytes != -1 || got.ResumeOffset != 8 || len(got.Tail) != 1 || got.Tail[0].Text != "two" {
+					t.Fatalf("unframed prefix lost progress or invented an exact EOF: %+v, %v", got, err)
+				}
+			} else if err == nil {
+				t.Fatalf("unframed prefix/boundary close invented an exact EOF: %+v", got)
+			}
+		})
+	}
+}
+
+func TestReadActionsJobLogInitialUnframedCloseCannotProveEOF(t *testing.T) {
+	for _, probe := range []string{"", "one\n", "one\npar", "one\npartial\n"} {
+		t.Run(strconv.Itoa(len(probe)), func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if probe != "" && r.Header.Get("Range") == "bytes=0-0" {
+					http.ServeContent(w, r, "job.log", time.Time{}, strings.NewReader(probe))
+					return
+				}
+				conn, wire, err := w.(http.Hijacker).Hijack()
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				defer conn.Close()
+				fmt.Fprint(wire, "HTTP/1.0 200 OK\r\nConnection: close\r\n\r\none\npar")
+				wire.Flush()
+			}))
+			defer server.Close()
+			location := mustURL(t, server.URL)
+			page, err := readJobLogPage(t.Context(), location, 0)
+			if probe == "one\npar" {
+				if err != nil || page.TotalBytes != 7 || len(page.Page) != 2 || page.NextOffset != -1 {
+					t.Fatalf("page lost proven boundary: %+v, %v", page, err)
+				}
+				page, err = readJobLogPage(t.Context(), location, 4)
+				if err != nil || page.TotalBytes != 7 || page.NextOffset != -1 || len(page.Page) != 1 || page.Page[0].Text != "par" {
+					t.Fatalf("second page lost proven final line: %+v, %v", page, err)
+				}
+				resumed, err := readJobLogExcerptFrom(t.Context(), location, 4)
+				if err != nil || resumed.TotalBytes != 7 || resumed.ResumeOffset != -1 || len(resumed.Tail) != 1 || resumed.Tail[0].Text != "par" {
+					t.Fatalf("resume lost proven final line or prefix accounting: %+v, %v", resumed, err)
+				}
+			} else {
+				wantTotal := int64(-1)
+				if len(probe) > 7 {
+					wantTotal = int64(len(probe))
+				}
+				if err != nil || page.TotalBytes != wantTotal || page.NextOffset != 4 || len(page.Page) != 1 || page.Page[0].Text != "one" {
+					t.Fatalf("partial page coverage: %+v, %v", page, err)
+				}
+				resumed, err := readJobLogExcerptFrom(t.Context(), location, 0)
+				if err != nil || resumed.TotalBytes != wantTotal || resumed.ResumeOffset != 4 ||
+					len(resumed.Tail) != 1 || resumed.Tail[0].Text != "one" {
+					t.Fatalf("partial resumed coverage: %+v, %v", resumed, err)
+				}
+			}
+			excerpt, err := readJobLogExcerpt(t.Context(), location)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if probe == "one\npar" {
+				if excerpt.TotalBytes != 7 || excerpt.ResumeOffset != -1 || len(excerpt.Tail) != 2 || excerpt.Tail[1].Text != "par" {
+					t.Fatalf("exact validated size did not preserve final unterminated line: %+v", excerpt)
+				}
+			} else {
+				wantTotal := int64(-1)
+				if len(probe) > 7 {
+					wantTotal = int64(len(probe))
+				}
+				if excerpt.TotalBytes != wantTotal || excerpt.ResumeOffset != 4 || len(excerpt.Tail) != 1 || excerpt.Tail[0].Text != "one" {
+					t.Fatalf("excerpt promoted an unframed fragment: %+v", excerpt)
+				}
+			}
+		})
+	}
+}
+
+func TestReadActionsJobLogUnframedEmptyUsesValidatedZeroProbe(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Range") == "bytes=0-0" {
+			w.Header().Set("Content-Range", "bytes */0")
+			w.WriteHeader(http.StatusRequestedRangeNotSatisfiable)
+			return
+		}
+		conn, wire, err := w.(http.Hijacker).Hijack()
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		defer conn.Close()
+		fmt.Fprint(wire, "HTTP/1.0 200 OK\r\nConnection: close\r\n\r\n")
+		wire.Flush()
+	}))
+	defer server.Close()
+	got, err := readJobLogExcerpt(t.Context(), mustURL(t, server.URL))
+	if err != nil || got.TotalBytes != 0 || got.TotalLines != 0 || got.ResumeOffset != -1 {
+		t.Fatalf("validated zero probe did not confirm an empty log: %+v, %v", got, err)
+	}
+	expired, cancel := context.WithDeadline(t.Context(), time.Now().Add(-time.Second))
+	defer cancel()
+	fallback, err := readJobLogHeadAfterTailTimeout(t.Context(), expired, mustURL(t, server.URL), context.DeadlineExceeded)
+	if err != nil || fallback.TotalBytes != 0 || !fallback.confirmedEmpty || fallback.ResumeOffset != -1 {
+		t.Fatalf("head fallback did not accept a proven empty log: %+v, %v", fallback, err)
+	}
+}
+
+func TestJobLogPageScanSeparatesIgnoredRangePrefixFromCoverage(t *testing.T) {
+	for _, tc := range []struct {
+		body                           string
+		base, raw, skipped, totalLines int64
+	}{
+		{"one\ntwo\nthree\n", 0, 14, 4, 3},
+		{"two\nthree\n", 4, 10, 0, 2},
+	} {
+		out, end, err := scanJobLog(strings.NewReader(tc.body), tc.base, 4, false, false, true)
+		if err != nil || end != 14 || out.ScannedBytes != tc.raw ||
+			out.PageSkippedBytes != tc.skipped || out.TotalLines != tc.totalLines ||
+			len(out.Page) != 2 || out.Page[0].Offset != 4 || out.Page[1].Offset != 8 {
+			t.Fatalf("page prefix accounting: %+v, end=%d, err=%v", out, end, err)
+		}
+	}
+}

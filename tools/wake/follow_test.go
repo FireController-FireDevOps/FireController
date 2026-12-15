@@ -287,3 +287,60 @@ func TestWakeStartFailureRestoresJournalAndClassifiesRetry(t *testing.T) {
 		t.Fatalf("existing process accepted as proof of no start: %v", err)
 	}
 }
+
+type headRetryHostWake struct {
+	fakeHostWake
+	headFailure error
+	headReads   int
+	cursors     []string
+	cancel      context.CancelFunc
+}
+
+func (s *headRetryHostWake) HostWakeHead(context.Context, string) (string, error) {
+	s.headReads++
+	if s.headReads == 1 {
+		return "", s.headFailure
+	}
+	return "fresh", nil
+}
+
+func (s *headRetryHostWake) StreamHostWake(_ context.Context, _, cursor string, _ func(client.HostWakeAttentionPage) error) error {
+	s.cursors = append(s.cursors, cursor)
+	if len(s.cursors) == 1 {
+		return &client.Error{Code: "wake_cursor_unavailable"}
+	}
+	s.cancel()
+	return context.Canceled
+}
+
+func TestFollowRetriesTransientHeadAfterCursorResync(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		err  error
+	}{
+		{"unavailable", &client.Error{Status: 503}},
+		{"timeout", context.DeadlineExceeded},
+		{"forbidden", &client.Error{Status: 403, Code: "connection_failed"}},
+		{"trust", errors.New("untrusted host response")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			path := filepath.Join(t.TempDir(), "state.json")
+			state := wakeState{Cursor: "expired", Pending: map[string]client.HostWakeAttentionItem{}}
+			svc := &headRetryHostWake{headFailure: tc.err, cancel: cancel}
+			err := follow(ctx, svc, "local-host", path, &state, func(context.Context, string) error {
+				t.Fatal("unexpected wake delivery")
+				return nil
+			})
+			if tc.name == "unavailable" || tc.name == "timeout" {
+				if !errors.Is(err, context.Canceled) || svc.headReads != 2 ||
+					len(svc.cursors) != 2 || svc.cursors[0] != "expired" || svc.cursors[1] != "fresh" || state.Cursor != "fresh" {
+					t.Fatalf("unexpected resync result: %v, heads=%d, streams=%v, cursor=%q", err, svc.headReads, svc.cursors, state.Cursor)
+				}
+			} else if !errors.Is(err, tc.err) || svc.headReads != 1 || len(svc.cursors) != 1 || state.Cursor != "" {
+				t.Fatalf("terminal head error was not preserved: %v, heads=%d, streams=%v, cursor=%q", err, svc.headReads, svc.cursors, state.Cursor)
+			}
+		})
+	}
+}

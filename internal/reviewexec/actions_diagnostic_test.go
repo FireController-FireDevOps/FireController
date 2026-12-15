@@ -158,10 +158,27 @@ func TestActionsDiagnosticFreshBindingAndAuthorityRechecked(t *testing.T) {
 		})
 	}
 }
+func TestActionsDiagnosticProviderErrorRequiresCurrentBinding(t *testing.T) {
+	f, scope, reader := diagnosticSetup(t)
+	reader.observe = func(context.Context, string, int64, time.Duration) (reviewprovider.ActionsLiveness, error) {
+		f.configure(t, attemptProject, "other-account", 1, true)
+		return reviewprovider.ActionsLiveness{}, &reviewprovider.Error{Code: "provider_rate_limited"}
+	}
+	cancel, done := refreshStart(t, f, reader)
+	got, err := f.e.ObserveActionsDiagnostic(t.Context(), scope, 24, 10)
+	var stale, want *core.Error
+	if !errors.As(err, &stale) || !errors.As(actionsDiagnosticUnavailable(), &want) ||
+		stale.Code != want.Code || !reflect.DeepEqual(stale.Details, want.Details) || !reflect.DeepEqual(got, ActionsDiagnostic{}) {
+		t.Fatalf("stale diagnostic result: %+v, %v", got, err)
+	}
+	refreshStop(t, cancel, done)
+}
+
 func TestActionsDiagnosticPreservesOnlySafeProviderLimitReasons(t *testing.T) {
 	for _, tc := range []struct{ code, want string }{
 		{"provider_response_too_large", "provider_response_too_large"},
 		{"provider_inventory_incomplete", "provider_inventory_incomplete"},
+		{"provider_observation_changed", "provider_observation_changed"},
 		{"provider_internal_detail", "provider_unavailable"},
 	} {
 		t.Run(tc.code, func(t *testing.T) {
@@ -269,10 +286,10 @@ func TestActionsDiagnosticProjectionByteBoundAndStableOrdering(t *testing.T) {
 	for i := range facts.Runs {
 		facts.Runs[i].Event = strings.Repeat("e", 64)
 		facts.Runs[i].UpdatedAt = now.Add(-48 * time.Hour)
-		facts.Runs[i].ID = int64(9223372036854775807 - i)
+		facts.Runs[i].ID = 9223372036854775807 - int64(i)
 		facts.Runs[i].WorkflowID = 9223372036854775807
 		facts.Runs[i].CheckSuiteID = 9223372036854775807
-		facts.Runs[i].RunNumber = int64(9223372036854775807 - i)
+		facts.Runs[i].RunNumber = 9223372036854775807 - int64(i)
 		facts.Runs[i].RunAttempt = 9223372036854775807
 	}
 	got, err := projectActionsDiagnostic(request, facts)
@@ -281,7 +298,7 @@ func TestActionsDiagnosticProjectionByteBoundAndStableOrdering(t *testing.T) {
 		t.Fatal("byte bound did not retain truthful compact facts", len(raw), got, err)
 	}
 	for i, row := range got.Runs {
-		if row.ID != int64(9223372036854775788+i) {
+		if row.ID != 9223372036854775788+int64(i) {
 			t.Fatal("equal-time rows did not use stable identity ordering", got.Runs)
 		}
 	}
@@ -442,26 +459,38 @@ func TestCanceledWorkerDoesNotDispatchQueuedActionsDiagnostics(t *testing.T) {
 		reader.dispatches++
 		return reviewprovider.ActionsLiveness{}, errors.New("unexpected liveness reader dispatch")
 	}
-	worker, stop := context.WithCancel(t.Context())
-	stop()
+	f.e.startActionsDiagnostics()
+	defer f.e.stopActionsDiagnostics()
 	readers := map[string]TargetReader{binding.capability: reader}
 	for _, tc := range []struct {
 		name     string
 		run, job int64
 	}{{"liveness", 0, 0}, {"attempt", 101, 0}, {"log", 0, 102}} {
 		t.Run(tc.name, func(t *testing.T) {
-			request := &actionsDiagnosticRequest{ctx: t.Context(), scope: scope, binding: binding, age: 24,
+			request := &actionsDiagnosticRequest{started: time.Now(), limit: 10, offset: -1, scanFrom: -1, ctx: t.Context(), scope: scope, binding: binding, age: 24,
 				runID: tc.run, attempt: 1, jobID: tc.job, result: make(chan actionsDiagnosticAnswer, 1)}
 			f.e.actionsDiagnosticCurrent = request
 			schedule := newSourceRefreshSchedule()
+			worker, stop := context.WithCancel(t.Context())
+			stop()
+			before := reader.dispatches
 			// Directly model the queue case winning the select after stop.
 			f.e.collectActionsDiagnostic(worker, readers, schedule, request)
 			got := <-request.result
 			var failure *core.Error
 			if !errors.As(got.err, &failure) || failure.Code != "actions_diagnostic_unavailable" ||
-				f.e.actionsDiagnosticCurrent != nil || len(schedule.claim) != 0 || reader.dispatches != 0 {
+				f.e.actionsDiagnosticCurrent != nil || len(schedule.claim) != 0 || reader.dispatches != before {
 				t.Fatalf("shutdown leaked dispatch or reservation: result=%v dispatches=%d", got.err, reader.dispatches)
 			}
+			// Repeat with the identical setup and a live worker to prove each fake is reachable.
+			request.result = make(chan actionsDiagnosticAnswer, 1)
+			f.e.actionsDiagnosticCurrent = request
+			f.e.collectActionsDiagnostic(t.Context(), readers, schedule, request)
+			<-request.result
+			if reader.dispatches != before+1 {
+				t.Fatalf("live worker did not reach reader: dispatches=%d want=%d", reader.dispatches, before+1)
+			}
+
 		})
 	}
 }

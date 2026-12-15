@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -175,18 +176,21 @@ func readOperators(ctx context.Context, tx *sql.Tx) (operators, error) {
 // notify sends one Controller notice per operator and reports whether any
 // operator received it.
 func notify(ctx context.Context, tx *sql.Tx, ops operators, issue Issue, key, body string) (bool, error) {
+	var covered []string
+	if issue.Kind == branchCIKind && key == "open" && len(ops.workers) > 0 {
+		receipt, err := readBranchContactOpening(ctx, tx, issue.Subject)
+		if err != nil {
+			return false, err
+		}
+		if receipt.Issue == issue.ID && receipt.Project == ops.home {
+			covered = receipt.Workers
+		}
+	}
 	sent := false
 	for _, worker := range ops.workers {
-		if issue.Kind == branchCIKind && key == "open" {
-			var delivered bool
-			if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM metadata WHERE key=? AND value=?)",
-				branchOpeningKey(issue.Subject), branchOpeningValue(issue.ID, ops.home, worker)).Scan(&delivered); err != nil {
-				return sent, err
-			}
-			if delivered {
-				sent = true
-				continue
-			}
+		if slices.Contains(covered, worker) {
+			sent = true
+			continue
 		}
 		id, err := inbox.PublishControllerMessage(ctx, tx, core.Scope{ProjectID: ops.home, PrincipalID: servicePrincipal}, "health:"+issue.ID+":"+key, worker, body)
 		if err != nil {
@@ -449,7 +453,7 @@ func (h healthDelivery) where() string {
 	}
 }
 
-func remindFor(ctx context.Context, tx *sql.Tx, ops operators, now time.Time, startup bool, filter healthDelivery, isolated *[]error) error {
+func remindFor(ctx context.Context, tx *sql.Tx, ops operators, now time.Time, startup bool, filter healthDelivery, isolated *[]error, after string, next *string) error {
 	if len(ops.workers) == 0 {
 		return nil
 	}
@@ -471,8 +475,9 @@ func remindFor(ctx context.Context, tx *sql.Tx, ops operators, now time.Time, st
 		scope += ` AND (kind!='branch_ci_failed' OR subject IN (SELECT value FROM json_each(?)))`
 		args = append(args, watchedBranchHealthSubjects(watches))
 	}
-	args = append(args, maxReminders, cutoff)
-	rows, err := tx.QueryContext(ctx, `SELECT `+issueColumns+` FROM instance_health_issues WHERE state='open' AND `+scope+` AND (notified_at='' OR reminders<? AND max(notified_at,last_reminder_at)<=?) LIMIT 50`, args...)
+	const pageSize = 50
+	args = append(args, maxReminders, cutoff, after, pageSize)
+	rows, err := tx.QueryContext(ctx, `SELECT `+issueColumns+` FROM instance_health_issues WHERE state='open' AND `+scope+` AND (notified_at='' OR reminders<? AND max(notified_at,last_reminder_at)<=?) AND id>? ORDER BY id LIMIT ?`, args...)
 	if err != nil {
 		return err
 	}
@@ -491,6 +496,12 @@ func remindFor(ctx context.Context, tx *sql.Tx, ops operators, now time.Time, st
 	}
 	if err = rows.Close(); err != nil {
 		return err
+	}
+	// Advance over the whole selected page even if an issue's isolated send
+	// fails. A short page wraps for retries on the next scheduled pass.
+	*next = ""
+	if len(due) == pageSize {
+		*next = due[len(due)-1].ID
 	}
 	at := stamp(now)
 	for _, issue := range due {

@@ -95,6 +95,40 @@ func hostedRetainClone(t *testing.T, r HostedCaptureRecord) HostedCaptureRecord 
 	return copy
 }
 
+func TestRetainHostedExtraEligibleArchitectureReviewID(t *testing.T) {
+	f, captures, attempt, record := hostedRetainFixture(t, false)
+	extra := record.Snapshot.Reviews[0]
+	extra.ID = 201
+	extra.SubmittedAt = extra.SubmittedAt.Add(2 * time.Second)
+	extra.Body = `### Architecture review (1)
+<!-- actionable-architecture-row:start -->
+<sub><picture><source media="(prefers-color-scheme: dark)" srcset="https://example.invalid/minor-dark.svg" /><source media="(prefers-color-scheme: light)" srcset="https://example.invalid/minor.svg" /><img width="72" height="16" alt="Minor" src="https://example.invalid/minor.svg" /></picture></sub> Give the settings example a clearer title
+<!-- actionable-architecture-row:end -->`
+	unrelated := extra
+	unrelated.ID = 202
+	unrelated.SubmittedAt = extra.SubmittedAt.Add(time.Second)
+	unrelated.Body = "No actionable architecture."
+	record.Snapshot.Reviews = append(record.Snapshot.Reviews, extra, unrelated)
+
+	result, err := RetainHosted(t.Context(), captures, f.engine, attempt, record)
+	if err != nil || !result.Complete {
+		t.Fatalf("extra eligible architecture source not retained: %+v %v", result, err)
+	}
+	evidence, err := f.engine.ReadReviewEvidence(t.Context(), f.scopeWithAccess(t, f.reader, false, "read"), result.Receipt.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := extra.SubmittedAt.Format(time.RFC3339Nano); evidence.Capture.FinishedAt != want {
+		t.Fatalf("finish time = %q, want last contributing review %q", evidence.Capture.FinishedAt, want)
+	}
+	h := evidence.Capture.Hosted
+	if h == nil || !reflect.DeepEqual(h.ReviewIDs, []int64{200, 201}) || len(h.Sources) != 2 ||
+		!strings.HasPrefix(h.Sources[1].SourceKey, "hosted-review:201:architecture:") ||
+		h.TriggerCommentID != 100 || h.ObservedBaseSHA != f.baseSHA || evidence.Anchor != *attempt.Anchor {
+		t.Fatalf("wrong hosted provenance: %+v", h)
+	}
+}
+
 func TestRetainHostedCompleteEvidenceIdentityTimingAndReplay(t *testing.T) {
 	f, captures, attempt, record := hostedRetainFixture(t, false)
 	before := cliAttemptState(t, f.store, attempt.ID)

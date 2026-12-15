@@ -102,7 +102,7 @@ func (d *HostedDriver) recoveryLoop(ctx context.Context) (failure error) {
 				backoff = min(backoff*2, hostedRecoveryBackoffMaximum)
 			}
 			delay = backoff
-			retryAfter := max(hostedRecoveryRetryAfter(err), optionalRetryAfter)
+			retryAfter := max(hostedRecoveryRetryAfter(err, time.Now()), optionalRetryAfter)
 			retry := time.Duration(min(retryAfter, int64(hostedRecoveryRetryMaximum/time.Second))) * time.Second
 			delay = max(delay, retry)
 		}

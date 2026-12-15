@@ -1,4 +1,4 @@
-import { hostedAttemptLabel, HostedAttemptObservation } from './hosted-attempt-diagnostic';
+import { hostedAttemptLabel, HostedAttemptObservation, ReviewAttemptState } from './hosted-attempt-diagnostic';
 import { useCallback, useEffect, useMemo, useRef, useState, useLayoutEffect } from 'react';
 import type { FormEvent } from 'react';
 import { Link, NavLink, Route, Routes, matchPath, useBlocker, useLocation, useMatch, useNavigate, useNavigationType, useParams, useSearchParams } from 'react-router';
@@ -704,8 +704,15 @@ function PullFacts({ pull }: { pull: ReviewPullSummary }) {
 type ReviewQueuePageState = {trail: string[]; index: number; pinned: string; scroll: number};
 const reviewQueueHistory = new WeakMap<object, Map<string, ReviewQueuePageState>>();
 const initialQueuePage = (): ReviewQueuePageState => ({trail: [''], index: 0, pinned: '', scroll: 0});
+function savedReviewQueuePage(api: object, entry: string, navigationType: ReturnType<typeof useNavigationType>) {
+  return navigationType === 'POP' ? reviewQueueHistory.get(api)?.get(entry) : undefined;
+}
 export function restoreReviewQueuePage(api: object, entry: string, navigationType: ReturnType<typeof useNavigationType>): ReviewQueuePageState {
-  return navigationType === 'POP' ? reviewQueueHistory.get(api)?.get(entry) ?? initialQueuePage() : initialQueuePage();
+  return savedReviewQueuePage(api, entry, navigationType) ?? initialQueuePage();
+}
+export function restoreReviewQueueScroll(api: object, entry: string, navigationType: ReturnType<typeof useNavigationType>) {
+  const saved = savedReviewQueuePage(api, entry, navigationType);
+  return saved === undefined ? undefined : {cursor: saved.trail[saved.index], offset: saved.scroll};
 }
 export function saveReviewQueuePage(api: object, entry: string, state: ReviewQueuePageState) {
   const entries = reviewQueueHistory.get(api) ?? new Map<string, ReviewQueuePageState>();
@@ -734,7 +741,7 @@ function ReviewQueuePage({ entry, finished }: {entry: string; finished: boolean}
   const [paging, setPaging] = useState(() => restoreReviewQueuePage(session.api, entry, navType));
   const [seekHead, setSeekHead] = useState(false);
   const cursor = paging.trail[paging.index];
-  const restoreScroll = useRef<{cursor: string; offset: number} | undefined>(paging.scroll ? {cursor, offset: paging.scroll} : undefined);
+  const restoreScroll = useRef(restoreReviewQueueScroll(session.api, entry, navType));
   const view = finished ? 'finished' : 'active';
   const query = useQuery({ queryKey: [...key, 'reviews', paging.index === 0 ? 'current' : paging.pinned, 'queue', view, cursor], queryFn: ({ signal }) => session.api.reviewQueue({ view, limit: pageSize, ...(cursor ? { cursor } : {}) }, signalFor(session, signal)), staleTime: Infinity });
   const page = query.data;
@@ -842,7 +849,7 @@ function ReviewAttempts({ number, snapshot, head, total }: { number:number; snap
   }}><summary>Attempts ({total})</summary>{expanded && <>
     <ReadState error={query.error} loading={query.isPending} empty={!query.data?.items.length}>
       <ul>{query.data?.items.map(attempt => <li key={`${attempt.source}:${attempt.source_attempt_id}`}>
-        <div><span className="review-channel">{attempt.channel}</span><strong>{attempt.state.replaceAll('_', ' ')}</strong></div>
+        <div><span className="review-channel">{attempt.channel}</span><ReviewAttemptState attempt={attempt} head={head} /></div>
         <div><small>Started</small>{attempt.started_at ? time(attempt.started_at) : 'Unknown'}</div>
         <div><small>Duration</small>{attempt.duration_seconds === null ? 'Unknown' : `${attempt.duration_seconds}s`}</div>
         <div><small>Head</small><code>{attempt.head_sha || 'Unknown'}</code></div>
@@ -870,6 +877,13 @@ export function ArchivedHostedAttemptControl({ number, snapshot, observedHead, a
   </div>;
 }
 
+function HostedDiagnosticFailure({ error, archived = false }: { error: unknown; archived?: boolean }) {
+  const { session } = useWorkspace();
+  if (session.controller.signal.aborted) return null;
+  if (terminal(error)) return <ReadState error={error} loading={false} empty={false}>{null}</ReadState>;
+  return <p role="status">{archived ? 'Stored Hosted diagnostics could not be loaded.' : 'Hosted diagnostics could not be loaded.'}</p>;
+}
+
 function ArchivedHostedAttemptDetails({ number, snapshot, attempt }: {
   number: number; snapshot: string; attempt: ReviewAttemptHistoryItem;
 }) {
@@ -883,18 +897,19 @@ function ArchivedHostedAttemptDetails({ number, snapshot, attempt }: {
     refetchOnReconnect: false,
   });
   if (query.isPending) return <p role="status">Reading stored Hosted diagnostics…</p>;
-  if (query.error) return <p role="status">Stored Hosted diagnostics could not be loaded.</p>;
+  if (query.error) return <HostedDiagnosticFailure error={query.error} archived />;
   return query.data?.state === 'not_observed'
     ? <p>No stored Hosted diagnostic is available for this attempt.</p>
     : <HostedAttemptObservation value={query.data} />;
 }
 
-function HostedAttemptDetails({ number, attempts }: {number:number; attempts:ReviewAttemptSummary[]}) {
+export function HostedAttemptDetails({ number, attempts }: {number:number; attempts:ReviewAttemptSummary[]}) {
   const {session, key}=useWorkspace();
   const attempt=attempts.find(item => item.channel==='hosted' && /^review_attempt_[a-f0-9]{32}$/u.test(item.source_attempt_id) && /^[a-f0-9]{40}$/u.test(item.head_sha));
   const query=useQuery({queryKey:[...key,'reviews','pull',number,'hosted-observation',attempt?.source_attempt_id,attempt?.head_sha],
     queryFn:({signal})=>session.api.hostedAttemptDiagnostic(number,attempt!.source_attempt_id,attempt!.head_sha,signalFor(session,signal)),
     enabled:!!attempt,retry:false,staleTime:15000});
+  if (attempt && query.error) return <HostedDiagnosticFailure error={query.error} />;
   return <HostedAttemptObservation value={query.data} />;
 }
 

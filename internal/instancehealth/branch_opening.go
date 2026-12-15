@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"slices"
 	"strconv"
+	"strings"
 )
 
 type branchOpening struct {
@@ -19,25 +20,68 @@ type branchOpening struct {
 func branchOpeningKey(subject string) string {
 	return "instance_health:branch_contact_opening:" + subject
 }
-func branchOpeningValue(issue, project, worker string) string {
-	return issue + " " + project + " " + worker
+
+const (
+	maxBranchOpeningContacts = 256
+	maxBranchOpeningBytes    = 65536
+)
+
+type branchContactOpening struct {
+	Issue   string   `json:"issue"`
+	Project string   `json:"project"`
+	Workers []string `json:"workers"`
 }
 
-// Bind a successful branch contact opening to the exact committed issue and
-// worker. The later operator pass may read a different roster. It skips only
-// this delivered recipient, not the opening for any other operator.
+func readBranchContactOpening(ctx context.Context, tx *sql.Tx, subject string) (branchContactOpening, error) {
+	var raw string
+	err := tx.QueryRowContext(ctx, `SELECT CASE WHEN length(CAST(value AS BLOB))<=? THEN value ELSE '' END FROM metadata WHERE key=?`, maxBranchOpeningBytes, branchOpeningKey(subject)).Scan(&raw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return branchContactOpening{}, nil
+	}
+	if err != nil {
+		return branchContactOpening{}, err
+	}
+	var receipt branchContactOpening
+	if json.Unmarshal([]byte(raw), &receipt) == nil && len(receipt.Workers) <= maxBranchOpeningContacts {
+		return receipt, nil
+	}
+	// Preserve the original one-recipient metadata format through upgrades.
+	if parts := strings.Split(raw, " "); len(parts) == 3 && parts[0] != "" && parts[1] != "" && parts[2] != "" {
+		return branchContactOpening{Issue: parts[0], Project: parts[1], Workers: []string{parts[2]}}, nil
+	}
+	return branchContactOpening{}, nil
+}
+
+// Bind each successful branch contact opening to the exact committed issue,
+// project and worker. A later roster can skip only previously covered recipients.
 func recordBranchOpenings(ctx context.Context, tx *sql.Tx, openings map[string]branchOpening) error {
 	for subject, opening := range openings {
 		var issue string
 		if err := tx.QueryRowContext(ctx, `SELECT id FROM instance_health_issues
- WHERE kind=? AND subject=? AND report_identity='' AND state='open'`,
-			branchCIKind, subject).Scan(&issue); err != nil {
+ WHERE kind=? AND subject=? AND report_identity='' AND state='open'`, branchCIKind, subject).Scan(&issue); err != nil {
 			return err
 		}
+		receipt, err := readBranchContactOpening(ctx, tx, subject)
+		if err != nil {
+			return err
+		}
+		if receipt.Issue != issue || receipt.Project != opening.project {
+			receipt = branchContactOpening{Issue: issue, Project: opening.project}
+		}
+		if slices.Contains(receipt.Workers, opening.worker) || len(receipt.Workers) >= maxBranchOpeningContacts {
+			continue
+		}
+		receipt.Workers = append(receipt.Workers, opening.worker)
+		raw, err := json.Marshal(receipt)
+		if err != nil {
+			return err
+		}
+		// Preserve known receipts at the cap rather than replace them with an unreadable record.
+		if len(raw) > maxBranchOpeningBytes {
+			continue
+		}
 		if _, err := tx.ExecContext(ctx, `INSERT INTO metadata(key,value) VALUES(?,?)
- ON CONFLICT(key) DO UPDATE SET value=excluded.value
- WHERE substr(metadata.value,1,length(?))<>?`,
-			branchOpeningKey(subject), branchOpeningValue(issue, opening.project, opening.worker), issue+" ", issue+" "); err != nil {
+ ON CONFLICT(key) DO UPDATE SET value=excluded.value`, branchOpeningKey(subject), string(raw)); err != nil {
 			return err
 		}
 	}
@@ -50,6 +94,7 @@ type branchOperatorOpening struct {
 	Issue          string   `json:"issue"`
 	Project        string   `json:"project"`
 	Transition     string   `json:"transition"`
+	FailureSet     string   `json:"failure_set,omitempty"`
 	Delivered      []string `json:"delivered,omitempty"`
 	ContactCursor  string   `json:"contact_cursor,omitempty"`
 	contactSubject string

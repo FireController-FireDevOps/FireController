@@ -2,6 +2,8 @@ package instancehealth_test
 
 import (
 	"context"
+	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 
@@ -45,38 +47,247 @@ func TestWatchedBranchStatusContextAndFinalRepositoryBinding(t *testing.T) {
 	other := reviewprovider.CICommitStatus{ID: 3, Context: "OtherCi", State: "failure"}
 	p := &statusRepositoryFixture{branchFixture: branchFixture{head: strings.Repeat("a", 40), statusOnly: true}, statuses: []reviewprovider.CICommitStatus{old}}
 	m := instancehealth.New(f.store, instancehealth.Config{BranchCI: func(context.Context, string) instancehealth.BranchCIReader { return p }})
-	check := func(want, detail string) {
+	check := func(want, detail string) string {
 		t.Helper()
 		p.statusReads = 0
 		if err := m.Check(t.Context()); err != nil {
 			t.Fatal(err)
 		}
 		for _, issue := range issues(t, f.store) {
-			if issue.Kind == "branch_ci_failed" && issue.State == want {
+			if issue.Kind == "branch_ci_failed" && issue.Subject == f.home+" develop" && issue.State == want {
 				if detail != "" {
 					var state string
 					err := f.store.DB().QueryRow(`SELECT value FROM metadata WHERE key=?`, "instance_health:branch_ci:"+f.home+" develop").Scan(&state)
-					if err != nil || !strings.Contains(state, `"`+detail+`"`) {
-						t.Fatalf("want provider spelling %q, got %s, err=%v", detail, state, err)
+					if err != nil {
+						t.Fatal(err)
+					}
+					var retained struct {
+						Failed []string `json:"failed"`
+					}
+					if err := json.Unmarshal([]byte(state), &retained); err != nil {
+						t.Fatal(err)
+					}
+					if !slices.Equal(retained.Failed, []string{detail}) {
+						t.Fatalf("retained failures=%v, want only %q", retained.Failed, detail)
 					}
 				}
-				return
+				return issue.ID
 			}
 		}
 		t.Fatalf("no branch warning in state %s", want)
+		return ""
 	}
-	check("open", "Build")
+	original := check("open", "Build")
 	p.statuses = []reviewprovider.CICommitStatus{good, old, other}
-	check("open", "OtherCi")
+	if id := check("open", "OtherCi"); id != original {
+		t.Fatalf("second status replaced the warning: got %q want %q", id, original)
+	}
 	p.statuses = []reviewprovider.CICommitStatus{good, old}
 	// The confirmation's same latest record uses provider spelling, but
 	// neither that spelling nor the older Build failure is a second context.
 	p.confirmationStatuses = []reviewprovider.CICommitStatus{{ID: 2, Context: "BUILD", State: "success"}}
-	p.replaceOnActionsRead = p.actionsReads + 2
-	check("open", "")
+	p.replaceOnActionsRead = p.actionsReads + 3
+	if id := check("open", ""); id != original {
+		t.Fatalf("repository replacement changed the open warning: got %q want %q", id, original)
+	}
 	if p.repositoryID != 999 {
 		t.Fatal("fixture failed to move same-SHA repository during confirmation")
 	}
 	p.repositoryID = 0
-	check("resolved", "")
+	if id := check("resolved", ""); id != original {
+		t.Fatalf("final green resolved a different warning: got %q want %q", id, original)
+	}
+}
+
+type lateBranchStatusFixture struct {
+	statusRepositoryFixture
+	addOnHeadRead int
+	lateStatus    reviewprovider.CICommitStatus
+}
+
+func (p *lateBranchStatusFixture) BranchHead(ctx context.Context, repo, branch string) (string, error) {
+	head, err := p.branchFixture.BranchHead(ctx, repo, branch)
+	if p.readHeads == p.addOnHeadRead {
+		p.statuses = append(p.statuses, p.lateStatus)
+	}
+	return head, err
+}
+
+func TestWatchedBranchGreenRechecksStatusesAfterEarlierHeadCheck(t *testing.T) {
+	for _, lateState := range []string{"pending", "failure"} {
+		t.Run(lateState, func(t *testing.T) {
+			f := setup(t)
+			if _, err := f.store.DB().Exec(`INSERT INTO project_watched_branches VALUES(?, '["develop"]',1,'test','2026-01-01T00:00:00Z')`, f.home); err != nil {
+				t.Fatal(err)
+			}
+			p := &lateBranchStatusFixture{
+				statusRepositoryFixture: statusRepositoryFixture{
+					branchFixture: branchFixture{head: strings.Repeat("a", 40), statusOnly: true},
+					statuses:      []reviewprovider.CICommitStatus{{ID: 1, Context: "build", State: "failure"}},
+				},
+				lateStatus: reviewprovider.CICommitStatus{ID: 3, Context: "late check", State: lateState},
+			}
+			m := instancehealth.New(f.store, instancehealth.Config{BranchCI: func(context.Context, string) instancehealth.BranchCIReader { return p }})
+			var originalID string
+			check := func(want string) {
+				t.Helper()
+				if err := m.Check(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+				found := false
+				for _, issue := range issues(t, f.store) {
+					if issue.Kind != "branch_ci_failed" {
+						continue
+					}
+					if originalID == "" && issue.State == "open" {
+						originalID = issue.ID
+					}
+					if issue.State == "open" && (issue.ID != originalID || want != "open") {
+						t.Fatalf("unexpected open branch episode %s", issue.ID)
+					}
+					if issue.ID == originalID && issue.State == want {
+						found = true
+					}
+				}
+				if !found {
+					t.Fatalf("original branch warning %s not %s", originalID, want)
+				}
+			}
+			check("open")
+			p.statuses = []reviewprovider.CICommitStatus{{ID: 2, Context: "build", State: "success"}}
+			p.addOnHeadRead = p.readHeads + 3
+			check("open")
+			if len(p.statuses) != 2 {
+				t.Fatal("fixture did not publish late status during the pre-final confirmation head read")
+			}
+			p.statuses[1] = reviewprovider.CICommitStatus{ID: 4, Context: "late check", State: "success"}
+			check("resolved")
+		})
+	}
+}
+
+type rerunDuringRedConfirmationFixture struct {
+	branchFixture
+	queueDuringStatus bool
+	statusReads       int
+}
+
+func (p *rerunDuringRedConfirmationFixture) CIResults(ctx context.Context, repo, head string) (reviewprovider.CIResultInventory, error) {
+	p.statusReads++
+	if p.queueDuringStatus && p.statusReads == 2 {
+		p.pending = true
+	}
+	inv, err := p.branchFixture.CIResults(ctx, repo, head)
+	inv.Statuses = []reviewprovider.CICommitStatus{{ID: 1, Context: "external", State: "failure"}}
+	return inv, err
+}
+
+func TestWatchedBranchRedRechecksAttemptsAfterStatusesAndHead(t *testing.T) {
+	for _, during := range []string{"status confirmation", "pre-final confirmation head"} {
+		t.Run(during, func(t *testing.T) {
+			f := setup(t)
+			if _, err := f.store.DB().Exec(`INSERT INTO project_watched_branches VALUES(?, '["develop"]',1,'test','2026-01-01T00:00:00Z')`, f.home); err != nil {
+				t.Fatal(err)
+			}
+			p := &rerunDuringRedConfirmationFixture{
+				branchFixture:     branchFixture{head: strings.Repeat("a", 40), red: true},
+				queueDuringStatus: during == "status confirmation",
+			}
+			if !p.queueDuringStatus {
+				p.queueOnHeadRead = 3
+			}
+			m := instancehealth.New(f.store, instancehealth.Config{BranchCI: func(context.Context, string) instancehealth.BranchCIReader { return p }})
+			if err := m.Check(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			if !p.pending {
+				t.Fatal("fixture did not queue rerun")
+			}
+			var raw string
+			if err := f.store.DB().QueryRow(`SELECT value FROM metadata WHERE key=?`, "instance_health:branch_ci:"+f.home+" develop").Scan(&raw); err != nil {
+				t.Fatal(err)
+			}
+			var retained struct {
+				Failed []string `json:"failed"`
+			}
+			if err := json.Unmarshal([]byte(raw), &retained); err != nil || !slices.Equal(retained.Failed, []string{"external"}) {
+				t.Fatalf("expected only the independently confirmed status failure, got %q: %v", raw, err)
+			}
+		})
+	}
+}
+
+type unavailableBranchActionsFixture struct {
+	statusRepositoryFixture
+	unavailable bool
+}
+
+func (p *unavailableBranchActionsFixture) ActionsRunsForHead(ctx context.Context, repo string, id int64, head string) (reviewprovider.ActionsHeadInventory, error) {
+	if p.unavailable {
+		return reviewprovider.ActionsHeadInventory{}, &reviewprovider.Error{Code: "provider_unavailable", Message: "Fixture Actions read unavailable."}
+	}
+	return p.branchFixture.ActionsRunsForHead(ctx, repo, id, head)
+}
+
+func (p *unavailableBranchActionsFixture) CIResults(ctx context.Context, repo, head string) (reviewprovider.CIResultInventory, error) {
+	inv, err := p.statusRepositoryFixture.CIResults(ctx, repo, head)
+	if p.unavailable {
+		inv.Checks = []reviewprovider.CICheckRun{
+			{ID: 9, SuiteID: 10, Name: "unattributed check", Status: "completed", Conclusion: "failure"},
+		}
+	}
+	return inv, err
+}
+
+func TestWatchedBranchUnavailableActionsKeepsOnlyConfirmedCommitStatus(t *testing.T) {
+	f := setup(t)
+	if _, err := f.store.DB().Exec(`INSERT INTO project_watched_branches VALUES(?, '["develop"]',1,'test','2026-01-01T00:00:00Z')`, f.home); err != nil {
+		t.Fatal(err)
+	}
+	failed := reviewprovider.CICommitStatus{ID: 1, Context: "external", State: "failure"}
+	passed := reviewprovider.CICommitStatus{ID: 2, Context: "external", State: "success"}
+	p := &unavailableBranchActionsFixture{statusRepositoryFixture: statusRepositoryFixture{
+		branchFixture: branchFixture{head: strings.Repeat("a", 40), statusOnly: true},
+		statuses:      []reviewprovider.CICommitStatus{failed},
+	}, unavailable: true}
+	m := instancehealth.New(f.store, instancehealth.Config{BranchCI: func(context.Context, string) instancehealth.BranchCIReader { return p }})
+	check := func() {
+		t.Helper()
+		p.statusReads = 0
+		if err := m.Check(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	find := func(want string) instancehealth.Issue {
+		t.Helper()
+		for _, issue := range issues(t, f.store) {
+			if issue.Kind == "branch_ci_failed" && issue.Subject == f.home+" develop" && issue.State == want {
+				return issue
+			}
+		}
+		return instancehealth.Issue{}
+	}
+
+	p.confirmationStatuses = []reviewprovider.CICommitStatus{passed}
+	check()
+	if find("open").ID != "" {
+		t.Fatal("superseded status or unattributed Actions check opened a warning")
+	}
+	p.confirmationStatuses = nil
+	check()
+	original := find("open").ID
+	var retained string
+	if err := f.store.DB().QueryRowContext(t.Context(), `SELECT json_extract(value,'$.failed') FROM metadata WHERE key=?`, "instance_health:branch_ci:"+f.home+" develop").Scan(&retained); err != nil || original == "" || retained != `["external"]` {
+		t.Fatalf("expected only confirmed external status: id=%q failures=%q err=%v", original, retained, err)
+	}
+	p.statuses = []reviewprovider.CICommitStatus{passed}
+	check()
+	if id := find("open").ID; id != original {
+		t.Fatalf("status green with Actions unavailable changed original warning: got %q want %q", id, original)
+	}
+	p.unavailable = false
+	check()
+	if id := find("resolved").ID; id != original {
+		t.Fatalf("complete green inventory did not resolve original warning: got %q want %q", id, original)
+	}
 }

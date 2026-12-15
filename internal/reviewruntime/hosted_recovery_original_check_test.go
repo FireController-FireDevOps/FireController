@@ -67,18 +67,25 @@ func TestHostedOriginalCheckIsBoundAndDiagnosticOnly(t *testing.T) {
 func TestHostedOriginalCheckLaterCommandsBoundAttribution(t *testing.T) {
 	at := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	trigger := reviewprovider.HostedTriggerRecovery{CommentID: 12, CreatedAt: at}
-	comments := []reviewprovider.IssueComment{
-		{ID: 12, CreatedAt: at, Body: "@coderabbitai full review"},
-		{ID: 13, CreatedAt: at.Add(2 * time.Second), Body: "unrelated"},
-		{ID: 14, CreatedAt: at.Add(3 * time.Second), Body: "@coderabbitai review"},
-		{ID: 15, CreatedAt: at.Add(5 * time.Second), Body: "@coderabbitai full review"},
-	}
-	if got := hostedOriginalCheckBefore(comments, trigger); !got.Equal(at.Add(3 * time.Second)) {
-		t.Fatal(got)
-	}
-	comments = append(comments, reviewprovider.IssueComment{ID: 16, CreatedAt: at, Body: "@CodeRabbitAI full review"})
-	if got := hostedOriginalCheckBefore(comments, trigger); !got.Equal(at) {
-		t.Fatal(got)
+	for _, command := range []string{"review", "full review", "resume"} {
+		t.Run(command, func(t *testing.T) {
+			comments := []reviewprovider.IssueComment{
+				{ID: 12, CreatedAt: at, Body: "@coderabbitai full review"},
+				{ID: 13, CreatedAt: at.Add(time.Second), Body: "> @coderabbitai review"},
+				{ID: 14, CreatedAt: at.Add(time.Second), Body: "~~~\n@coderabbitai review\n~~~"},
+				{ID: 15, CreatedAt: at.Add(time.Second), Body: "    @coderabbitai review"},
+				{ID: 16, CreatedAt: at.Add(time.Second), Body: "<pre>\n@coderabbitai review\n</pre>"},
+				{ID: 17, CreatedAt: at.Add(time.Second), Body: "<blockquote>\n@coderabbitai review\n</blockquote>"},
+				{ID: 18, CreatedAt: at.Add(3 * time.Second), Body: "Please check this.\n@coderabbitai " + command + " now"},
+			}
+			if got := hostedOriginalCheckBefore(comments, trigger); !got.Equal(at.Add(3 * time.Second)) {
+				t.Fatal(got)
+			}
+			comments = append(comments, reviewprovider.IssueComment{ID: 19, CreatedAt: at, Body: "@CodeRabbitAI full review"})
+			if got := hostedOriginalCheckBefore(comments, trigger); !got.Equal(at) {
+				t.Fatal(got)
+			}
+		})
 	}
 }
 
@@ -97,8 +104,14 @@ func TestHostedOriginalCheckRevalidatesUnboundCommandWindow(t *testing.T) {
 	}{
 		{"valid original", []reviewprovider.IssueComment{accepted}, nil, nil, 10, 0},
 		{"late competing command", []reviewprovider.IssueComment{accepted, {ID: 13, CreatedAt: at.Add(time.Second), Body: "@coderabbitai review"}}, nil, nil, 0, 0},
+		{"late competing command beside comment", []reviewprovider.IssueComment{accepted, {ID: 13, CreatedAt: at.Add(time.Second), Body: "@coderabbitai review <!-- note -->"}}, nil, nil, 0, 0},
 		{"same start competing command", []reviewprovider.IssueComment{accepted, {ID: 14, CreatedAt: at.Add(2 * time.Second), Body: "@coderabbitai full review"}}, nil, nil, 0, 0},
 		{"command after start", []reviewprovider.IssueComment{accepted, {ID: 15, CreatedAt: at.Add(3 * time.Second), Body: "@coderabbitai full review"}}, nil, nil, 10, 0},
+		{"edited competitor now benign", []reviewprovider.IssueComment{accepted, {ID: 16, CreatedAt: at.Add(time.Second), UpdatedAt: at.Add(2 * time.Second), Body: "edited"}}, nil, nil, 0, 0},
+		{"older comment edited into attribution window", []reviewprovider.IssueComment{accepted, {ID: 17, CreatedAt: at.Add(-time.Second), UpdatedAt: at.Add(time.Second), Body: "edited"}}, nil, nil, 0, 0},
+		{"edit after start can erase earlier competing command", []reviewprovider.IssueComment{accepted, {ID: 18, CreatedAt: at.Add(time.Second), UpdatedAt: at.Add(3 * time.Second), Body: "edited"}}, nil, nil, 0, 0},
+		{"only edited before window", []reviewprovider.IssueComment{accepted, {ID: 19, CreatedAt: at.Add(-2 * time.Second), UpdatedAt: at.Add(-time.Second), Body: "edited"}}, nil, nil, 10, 0},
+		{"edit on comment posted after check started", []reviewprovider.IssueComment{accepted, {ID: 20, CreatedAt: at.Add(3 * time.Second), UpdatedAt: at.Add(4 * time.Second), Body: "edited"}}, nil, nil, 10, 0},
 		{"missing original", nil, nil, nil, 0, 0},
 		{"rate-limited history", nil, nil, limited, 0, 3600},
 		{"rate-limited activity", nil, limited, nil, 0, 3600},

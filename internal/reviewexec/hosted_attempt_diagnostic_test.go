@@ -103,3 +103,126 @@ func TestHostedAttemptDiagnosticRetainsDetachedCooldown(t *testing.T) {
 		t.Fatal("replacement is a separate preparation", got)
 	}
 }
+
+func TestHostedAttemptDiagnosticRetainsDetachedUnqueriedRetry(t *testing.T) {
+	f, original, in, now := queuedCooldown(t)
+	*now = in.Observation.RetryNotBefore
+	retry := f.start(t, attemptProject, Receipt{ID: original.OperationID})
+	if err := f.e.RecoverInterrupted(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	check := func(path string, status int) {
+		t.Helper()
+		r := httptest.NewRequest(http.MethodGet, "/api/v1/projects/"+attemptProject+"/reviews/pulls/"+path+"/hosted-attempt/"+retry.ID, nil)
+		r.Header.Set("Authorization", "Bearer "+f.reader)
+		w := httptest.NewRecorder()
+		f.handler.ServeHTTP(w, r)
+		if w.Code != status {
+			t.Fatal(w.Code, w.Body.String())
+		}
+		if status == http.StatusOK {
+			var got hostedAttemptDiagnostic
+			want := hostedAttemptDiagnostic{AttemptID: retry.ID, PullNumber: 2, HeadSHA: in.Anchor.CandidateSHA, State: "not_observed"}
+			if json.Unmarshal(w.Body.Bytes(), &got) != nil || got != want || w.Header().Get("Cache-Control") != "no-store" {
+				t.Fatal(w.Body.String())
+			}
+		}
+	}
+	check("2", http.StatusOK)
+	check("1", http.StatusNotFound)
+	replacement := f.start(t, attemptProject, Receipt{ID: original.OperationID})
+	if replacement.ID == retry.ID {
+		t.Fatal("replacement reused interrupted attempt")
+	}
+	check("2", http.StatusOK)
+}
+
+func TestHostedAttemptDiagnosticRetainsDetachedSourceRetry(t *testing.T) {
+	f, original, in, now := queuedCooldown(t)
+	*now = in.Observation.RetryNotBefore.Add(time.Second)
+	f.e.attemptNow = func() time.Time { return *now }
+	f.e.sourceReadGroups = map[string]string{"test-capability": strings.Repeat("a", 64)}
+	attempt := f.start(t, attemptProject, Receipt{ID: original.OperationID})
+	scheduled, err := f.e.ScheduleSourceRetry(t.Context(), attemptProject, attempt.ID, attempt.Revision, sourceFailure(*now))
+	if err != nil || !scheduled {
+		t.Fatal(scheduled, err)
+	}
+	read := func(project, pull, token string, status int) {
+		t.Helper()
+		r := httptest.NewRequest(http.MethodGet, "/api/v1/projects/"+project+"/reviews/pulls/"+pull+"/hosted-attempt/"+attempt.ID, nil)
+		if token != "" {
+			r.Header.Set("Authorization", "Bearer "+token)
+		}
+		w := httptest.NewRecorder()
+		f.handler.ServeHTTP(w, r)
+		if w.Code != status {
+			t.Fatal(w.Code, w.Body.String())
+		}
+		if status == http.StatusOK {
+			var got hostedAttemptDiagnostic
+			want := hostedAttemptDiagnostic{AttemptID: attempt.ID, PullNumber: 2, HeadSHA: in.Anchor.CandidateSHA, State: "not_observed"}
+			if json.Unmarshal(w.Body.Bytes(), &got) != nil || got != want {
+				t.Fatal(w.Body.String())
+			}
+		}
+	}
+	read(attemptProject, "2", f.reader, http.StatusOK)
+	read(attemptProject, "1", f.reader, http.StatusNotFound)
+	read(attemptProject, "2", "", http.StatusUnauthorized)
+	read(otherAttemptProject, "2", f.other, http.StatusNotFound)
+	o := roundOperation(t, f, original.OperationID)
+	*now = mustWaitTime(o.Wait.SourceRetry.RetryNotBefore).Add(time.Second)
+	next := f.start(t, attemptProject, Receipt{ID: o.ID})
+	if next.ID == attempt.ID || next.OperationID != o.ID {
+		t.Fatal(next)
+	}
+	read(attemptProject, "2", f.reader, http.StatusOK)
+}
+
+func TestHostedAttemptDiagnosticRetainsDetachedPausedPreparation(t *testing.T) {
+	checkHostedAttemptDiagnosticDetachedPreparation(t, "pull_scheduling_paused", true)
+}
+
+func TestHostedAttemptDiagnosticRetainsDetachedAuthorizationHold(t *testing.T) {
+	checkHostedAttemptDiagnosticDetachedPreparation(t, "automation_authorization_changed", false)
+}
+
+func checkHostedAttemptDiagnosticDetachedPreparation(t *testing.T, reason string, checkScope bool) {
+	t.Helper()
+	f := supervisorFixture(t)
+	receipt := f.enqueue(t, attemptProject, "hosted-diagnostic-paused", "hosted", 2, 1)
+	attempt := f.start(t, attemptProject, receipt)
+	op := roundOperation(t, f, attempt.OperationID)
+	if _, err := f.e.Advance(t.Context(), attemptProject, attempt.ID, attempt.Revision, "held", reason, ""); err != nil {
+		t.Fatal(err)
+	}
+	read := func(pull, token string, status int) {
+		t.Helper()
+		r := httptest.NewRequest(http.MethodGet, "/api/v1/projects/"+attemptProject+"/reviews/pulls/"+pull+"/hosted-attempt/"+attempt.ID, nil)
+		if token != "" {
+			r.Header.Set("Authorization", "Bearer "+token)
+		}
+		w := httptest.NewRecorder()
+		f.handler.ServeHTTP(w, r)
+		if w.Code != status {
+			t.Fatal(w.Code, w.Body.String())
+		}
+		if status == http.StatusOK {
+			var got hostedAttemptDiagnostic
+			want := hostedAttemptDiagnostic{AttemptID: attempt.ID, PullNumber: 2, HeadSHA: op.HeadSHA, State: "not_observed"}
+			if json.Unmarshal(w.Body.Bytes(), &got) != nil || got != want {
+				t.Fatal(w.Body.String())
+			}
+		}
+	}
+	read("2", f.reader, http.StatusOK)
+	if checkScope {
+		read("1", f.reader, http.StatusNotFound)
+		read("2", "", http.StatusUnauthorized)
+	}
+	replacement := f.start(t, attemptProject, receipt)
+	if replacement.ID == attempt.ID {
+		t.Fatal("interrupted attempt reused")
+	}
+	read("2", f.reader, http.StatusOK)
+}

@@ -3,10 +3,12 @@ package instancehealth
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/benhook1013/FireController/internal/core"
 	"github.com/benhook1013/FireController/internal/reviewprovider"
@@ -58,7 +60,7 @@ func TestWatchedBranchKeepsExactRedWhenCompanionAttemptUnavailable(t *testing.T)
 func TestWatchedBranchWithIncompleteRerunKeepsPreviouslyNotifiedSet(t *testing.T) {
 	before := branchState{RepositoryID: 1, Failed: []string{"A", "B"}, FailedIDs: []string{"workflow:1:A", "workflow:2:B"}}
 	v := branchVerdict{pending: true, failed: []string{"B"}, ids: []string{"workflow:2:B"}}
-	if got := withBranchFailureVerdict(before, v); !sameBranchFailures(before, got) {
+	if got := withBranchFailureVerdict(before, v); !slices.Equal(before.Failed, got.Failed) || !slices.Equal(before.FailedIDs, got.FailedIDs) {
 		t.Fatalf("incomplete A rerun was mistaken for recovery: %+v", got)
 	}
 	if got := withBranchFailureVerdict(branchState{RepositoryID: 1}, v); !slices.Equal(got.Failed, v.failed) {
@@ -93,9 +95,14 @@ func TestPartialBranchFailureFactsAppendWithoutPairingLegacyRows(t *testing.T) {
 
 func TestPartialBranchFailureFactsBoundRetainedState(t *testing.T) {
 	before := branchState{Failed: make([]string, maxBranchFailureFacts), FailedIDs: make([]string, maxBranchFailureFacts)}
+	for i := range before.Failed {
+		before.Failed[i] = fmt.Sprintf("job-%04d", i)
+		before.FailedIDs[i] = fmt.Sprintf("workflow:%04d:check", i)
+	}
+	wantLabels, wantIDs := slices.Clone(before.Failed), slices.Clone(before.FailedIDs)
 	v := branchVerdict{pending: true, facts: []branchFailureFact{{ID: "new", Label: "new"}}}
-	if got := withBranchFailureVerdict(before, v); len(got.FailureFacts) != 0 || len(got.Failed) != maxBranchFailureFacts {
-		t.Fatal("capped partial update added state or removed prior facts")
+	if got := withBranchFailureVerdict(before, v); !got.Overflow || len(got.FailureFacts) != 0 || !slices.Equal(got.Failed, wantLabels) || !slices.Equal(got.FailedIDs, wantIDs) {
+		t.Fatal("capped partial update changed the retained labels or IDs, added facts, or failed to mark overflow")
 	}
 }
 
@@ -106,6 +113,15 @@ func TestWatchedBranchDetailKeepsCompleteCompareURL(t *testing.T) {
 	if !strings.Contains(detail, "Last green bbbbbbbbbbbb") ||
 		!strings.Contains(detail, "https://github.com/example/home/compare/bbbbbbbbbbbb...aaaaaaaaaaaa .") {
 		t.Fatal("stored detail dropped the comparison", detail)
+	}
+}
+
+func TestWatchedBranchDetailKeepsMissingBaselineExplanation(t *testing.T) {
+	watch := core.ProjectBranchWatch{Repository: "example/home", ProjectName: strings.Repeat("今", 30)}
+	detail := branchDetail(watch, strings.Repeat("え", 60), strings.Repeat("a", 40), "", []string{strings.Repeat("水", 73)})
+	if len(detail) > 400 || !utf8.ValidString(detail) ||
+		!strings.Contains(detail, "has not seen this branch green yet, so it cannot name the commit range of the break.") {
+		t.Fatalf("bounded detail lost its explanation: bytes=%d detail=%q", len(detail), detail)
 	}
 }
 

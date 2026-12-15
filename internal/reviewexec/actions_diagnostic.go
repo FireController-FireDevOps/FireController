@@ -195,15 +195,21 @@ func (e *Engine) observeActionsRead(ctx context.Context, scope core.Scope, reque
 		e.cancelQueuedActionsDiagnostic(request)
 		return actionsDiagnosticAnswer{}, actionsDiagnosticUnavailable()
 	case answer := <-request.result:
-		if answer.err != nil {
-			return actionsDiagnosticAnswer{}, answer.err
+		if ctx.Err() != nil {
+			return actionsDiagnosticAnswer{}, actionsDiagnosticUnavailable()
 		}
 		current, _, err := e.actionsBinding(ctx, scope)
+		if ctx.Err() != nil {
+			return actionsDiagnosticAnswer{}, actionsDiagnosticUnavailable()
+		}
 		if err != nil {
 			return actionsDiagnosticAnswer{}, err
 		}
-		if ctx.Err() != nil || current != binding {
+		if current != binding {
 			return actionsDiagnosticAnswer{}, actionsDiagnosticUnavailable()
+		}
+		if answer.err != nil {
+			return actionsDiagnosticAnswer{}, answer.err
 		}
 		return answer, nil
 	}
@@ -441,7 +447,7 @@ func actionsDiagnosticProviderFailure(err error) error {
 	if errors.As(err, &failure) {
 		switch failure.Code {
 		case "provider_rate_limited", "provider_forbidden", "provider_not_found", "provider_invalid_response",
-			"provider_response_too_large", "provider_inventory_incomplete":
+			"provider_response_too_large", "provider_inventory_incomplete", "provider_observation_changed":
 			reason = failure.Code
 		}
 	}

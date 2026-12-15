@@ -4,11 +4,14 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/benhook1013/FireController/internal/cli"
 	"github.com/benhook1013/FireController/internal/client"
@@ -18,10 +21,12 @@ import (
 
 type jobLogTransportReader struct {
 	*actionsDiagnosticTestReader
-	calls atomic.Int64
+	calls        atomic.Int64
+	lastScanFrom atomic.Int64
 }
 
 func (r *jobLogTransportReader) ReadActionsJobLog(_ context.Context, repo string, repoID, job, offset, scanFrom int64) (reviewprovider.ActionsJobLog, error) {
+	r.lastScanFrom.Store(scanFrom)
 	r.calls.Add(1)
 	if repoID != 801 || repo != "owner/repo" || job != 51 || scanFrom != -1 && scanFrom != 0 {
 		return reviewprovider.ActionsJobLog{}, context.Canceled
@@ -29,6 +34,13 @@ func (r *jobLogTransportReader) ReadActionsJobLog(_ context.Context, repo string
 	answer := reviewprovider.ActionsJobLog{JobID: job, TotalBytes: 48, NextOffset: -1, ResumeOffset: -1}
 	if offset >= 0 {
 		answer.Page = []reviewprovider.ActionsJobLogLine{{Offset: offset, Text: "ordinary output"}}
+		switch offset {
+		case 10:
+			answer.Page[0].Text = "first output"
+			answer.NextOffset = 24
+		case 24:
+			answer.Page[0].Text = "next output"
+		}
 	} else {
 		answer.Tail = []reviewprovider.ActionsJobLogLine{{Offset: 24, Text: "ordinary last line"}}
 	}
@@ -61,6 +73,57 @@ func TestActionsJobLogCLIAndMCPPagedReadAndAnonymousDenial(t *testing.T) {
 	}
 }
 
+func TestActionsJobLogCLIMCPContinueOrdinaryPage(t *testing.T) {
+	f, _, base := diagnosticSetup(t)
+	reader := &jobLogTransportReader{actionsDiagnosticTestReader: base}
+	session, path := actionsTransportHarness(t, f, reader)
+	mcpPage := func(offset int64) client.ActionsJobLog {
+		t.Helper()
+		result, err := session.CallTool(t.Context(), &mcp.CallToolParams{
+			Name: "actions_job_log_read", Arguments: map[string]any{"job_id": 51, "offset": offset},
+		})
+		if err != nil || result == nil || result.IsError {
+			t.Fatalf("read project log page: %v", err)
+		}
+		body, err := json.Marshal(result.StructuredContent)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var answer client.ActionsJobLog
+		if err := json.Unmarshal(body, &answer); err != nil {
+			t.Fatal(err)
+		}
+		return answer
+	}
+	cliPage := func(offset int64) client.ActionsJobLog {
+		t.Helper()
+		var out, diag bytes.Buffer
+		code := cli.RunContext(t.Context(), []string{
+			"--profiles-file", path, "--profile", "chosen", "reviews", "actions-job-log",
+			"--job", "51", "--offset", strconv.FormatInt(offset, 10),
+		}, nil, &out, &diag)
+		var answer client.ActionsJobLog
+		if code != 0 || json.Unmarshal(out.Bytes(), &answer) != nil {
+			t.Fatal("read ordinary CLI job-log page", code)
+		}
+		return answer
+	}
+	for _, read := range []func(int64) client.ActionsJobLog{mcpPage, cliPage} {
+		first := read(10)
+		if first.Page == nil || first.Page.Offset != 10 || first.NextOffset == nil || *first.NextOffset != 24 {
+			t.Fatal("first page did not retain its continuation")
+		}
+		next := read(*first.NextOffset)
+		if next.Page == nil || next.Page.Offset != 24 || next.NextOffset != nil {
+			t.Fatal("continued page did not start at the first omitted line")
+		}
+		raw, err := json.Marshal(next.Page)
+		if err != nil || !bytes.Contains(raw, []byte("next output")) {
+			t.Fatal("continued page lost the first omitted line")
+		}
+	}
+}
+
 func TestActionsJobLogHTTPRequiresNonNullSelectors(t *testing.T) {
 	f, _, base := diagnosticSetup(t)
 	reader := &jobLogTransportReader{actionsDiagnosticTestReader: base}
@@ -69,24 +132,101 @@ func TestActionsJobLogHTTPRequiresNonNullSelectors(t *testing.T) {
 	f.e.Register(mux)
 	path := "/api/v1/projects/" + attemptProject + "/reviews/actions-job-log/observe"
 	for _, tc := range []struct {
-		body       string
-		wantStatus int
-		wantCalls  int64
-		wantText   string
+		body         string
+		wantStatus   int
+		wantCalls    int64
+		wantText     string
+		wantScanFrom int64
 	}{
-		{`{"job_id":51,"offset":null}`, http.StatusBadRequest, 0, "validation_failed"},
-		{`{"job_id":51,"scan_from":null}`, http.StatusBadRequest, 0, "validation_failed"},
-		{`{"job_id":51,"offset":0,"scan_from":0}`, http.StatusBadRequest, 0, "validation_failed"},
-		{`{"job_id":51}`, http.StatusOK, 1, "ordinary last line"},
-		{`{"job_id":51,"offset":0}`, http.StatusOK, 2, "ordinary output"},
-		{`{"job_id":51,"scan_from":0}`, http.StatusOK, 3, "ordinary last line"},
+		{`{"job_id":51,"offset":null}`, http.StatusBadRequest, 0, "validation_failed", -1},
+		{`{"job_id":51,"scan_from":null}`, http.StatusBadRequest, 0, "validation_failed", -1},
+		{`{"job_id":51,"offset":0,"scan_from":0}`, http.StatusBadRequest, 0, "validation_failed", -1},
+		{`{"job_id":51}`, http.StatusOK, 1, "ordinary last line", -1},
+		{`{"job_id":51,"offset":0}`, http.StatusOK, 2, "ordinary output", -1},
+		{`{"job_id":51,"scan_from":0}`, http.StatusOK, 3, "ordinary last line", 0},
 	} {
 		request := httptest.NewRequest(http.MethodPost, path, strings.NewReader(tc.body))
 		request.Header.Set("Authorization", "Bearer "+f.reader)
 		w := httptest.NewRecorder()
 		mux.ServeHTTP(w, request)
+		if w.Code == http.StatusOK && reader.lastScanFrom.Load() != tc.wantScanFrom {
+			t.Fatalf("%s: scan_from=%d want=%d", tc.body, reader.lastScanFrom.Load(), tc.wantScanFrom)
+		}
 		if w.Code != tc.wantStatus || !strings.Contains(w.Body.String(), tc.wantText) || reader.calls.Load() != tc.wantCalls {
 			t.Fatalf("%s: got status=%d body=%s provider calls=%d", tc.body, w.Code, w.Body, reader.calls.Load())
 		}
+	}
+}
+
+type diagnosticCanceledBody struct {
+	cancel   context.CancelFunc
+	deadline <-chan struct{}
+	timedOut chan<- struct{}
+}
+
+type diagnosticDeadlineRecorder struct {
+	*httptest.ResponseRecorder
+	readInterrupted chan struct{}
+}
+
+func (r diagnosticDeadlineRecorder) SetReadDeadline(time.Time) error {
+	close(r.readInterrupted)
+	return nil
+}
+
+func (b diagnosticCanceledBody) Read([]byte) (int, error) {
+	b.cancel()
+	watchdog := time.NewTimer(2 * time.Second)
+	defer watchdog.Stop()
+	select {
+	case <-b.deadline:
+		return 0, context.Canceled
+	case <-watchdog.C:
+		close(b.timedOut)
+		return 0, context.DeadlineExceeded
+	}
+}
+
+func TestActionsDiagnosticHTTPDistinguishesCanceledAndMalformedBodies(t *testing.T) {
+	f, _, _ := diagnosticSetup(t)
+	for name, handler := range map[string]http.HandlerFunc{
+		"liveness": f.e.actionsDiagnosticHTTP,
+		"attempt":  f.e.actionsRunDiagnosticHTTP,
+		"log":      f.e.actionsJobLogHTTP,
+	} {
+		t.Run(name, func(t *testing.T) {
+			for _, canceled := range []bool{false, true} {
+				req := httptest.NewRequest(http.MethodPost, "/", strings.NewReader("{"))
+				req.SetPathValue("project_id", attemptProject)
+				req.Header.Set("Authorization", "Bearer "+f.reader)
+				want, code := http.StatusBadRequest, "validation_failed"
+				w := diagnosticDeadlineRecorder{httptest.NewRecorder(), make(chan struct{})}
+				timedOut := make(chan struct{})
+				if canceled {
+					ctx, cancel := context.WithCancel(t.Context())
+					defer cancel()
+					f.e.resultWaitLifetime = ctx
+					req.Body = io.NopCloser(diagnosticCanceledBody{cancel: cancel, deadline: w.readInterrupted, timedOut: timedOut})
+					want, code = http.StatusServiceUnavailable, "actions_diagnostic_unavailable"
+				}
+				handler(w, req)
+				f.e.resultWaitLifetime = nil
+				if canceled {
+					select {
+					case <-timedOut:
+						t.Fatal("body read escaped through the fixture watchdog, not the read interruption")
+					default:
+					}
+					select {
+					case <-w.readInterrupted:
+					default:
+						t.Fatal("cancellation did not interrupt the body read")
+					}
+				}
+				if w.Code != want || !strings.Contains(w.Body.String(), code) {
+					t.Fatalf("canceled=%t status=%d body=%s", canceled, w.Code, w.Body.String())
+				}
+			}
+		})
 	}
 }

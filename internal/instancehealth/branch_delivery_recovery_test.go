@@ -5,10 +5,12 @@ import (
 	"database/sql"
 	"fmt"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/benhook1013/FireController/internal/core"
+	"github.com/benhook1013/FireController/internal/reviewprovider"
 )
 
 func TestBranchRecoveryPagesPastPersistentOpenPrefix(t *testing.T) {
@@ -47,13 +49,41 @@ func TestBranchRecoveryPagesPastPersistentOpenPrefix(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	var open, resolved int
-	if err := store.DB().QueryRow(`SELECT sum(state='open'),sum(state='resolved') FROM instance_health_issues`).Scan(&open, &resolved); err != nil || open != 200 || resolved != 1 {
-		t.Fatalf("prefix or tail result open=%d resolved=%d: %v", open, resolved, err)
+	rows, err := store.DB().QueryContext(ctx, `SELECT subject,state FROM instance_health_issues ORDER BY subject`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	for n := range 201 {
+		var subject, state string
+		if !rows.Next() {
+			t.Fatalf("missing branch-%03d: %v", n, rows.Err())
+		}
+		if err := rows.Scan(&subject, &state); err != nil {
+			t.Fatal(err)
+		}
+		wantSubject, wantState := fmt.Sprintf("branch-%03d", n), "open"
+		if n == 200 {
+			wantState = "resolved"
+		}
+		if subject != wantSubject || state != wantState {
+			t.Fatalf("got %s %s, want %s %s", subject, state, wantSubject, wantState)
+		}
+	}
+	if rows.Next() {
+		t.Fatal("unexpected extra branch issue")
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
 	}
 }
 
-func TestConfirmedGreenBranchRecoveryDoesNotWaitForIssuePage(t *testing.T) {
+func TestBranchMonitorRecoveryAdvancesPastOpenWatchedPrefix(t *testing.T) {
+	checkBranchMonitorRecoveryPastPrefix(t, false)
+}
+
+func checkBranchMonitorRecoveryPastPrefix(t *testing.T, confirmedGreen bool) {
+	t.Helper()
 	ctx := t.Context()
 	store, err := core.Open(ctx, filepath.Join(t.TempDir(), "private"))
 	if err != nil {
@@ -64,26 +94,73 @@ func TestConfirmedGreenBranchRecoveryDoesNotWaitForIssuePage(t *testing.T) {
 		t.Fatal(err)
 	}
 	now := time.Date(2026, 12, 14, 10, 0, 0, 0, time.UTC)
+	subject := func(n int) string { return branchHealthSubject(branchSubject(fmt.Sprintf("project-%03d", n), "main")) }
 	if err := store.BackgroundWrite(ctx, func(ctx context.Context, tx *sql.Tx) error {
 		for n := range 201 {
-			o := observation{kind: branchCIKind, subject: fmt.Sprintf("branch-%03d", n), severity: "warning", detail: "red"}
-			if err := observe(ctx, tx, now, o, nil); err != nil {
-				return err
+			if n < 200 || confirmedGreen {
+				project := fmt.Sprintf("project-%03d", n)
+				if _, err := tx.ExecContext(ctx, "INSERT INTO projects VALUES(?,?,?,?)", project, project, n+1, "owner/"+project); err != nil {
+					return err
+				}
+				if _, err := tx.ExecContext(ctx, "INSERT INTO project_watched_branches VALUES(?, ?, 1, 'synthetic', ?)", project, `["main"]`, now.Format(time.RFC3339)); err != nil {
+					return err
+				}
 			}
-		}
-		if err := resolveConfirmedGreenBranch(ctx, tx, "branch-200", now); err != nil {
-			return err
-		}
-		for _, subject := range []string{"branch-000", "branch-200"} {
-			issue, err := openBranchEpisode(ctx, tx, subject)
-			if err != nil || (issue.ID != "") != (subject == "branch-000") {
-				t.Fatalf("open branch %s = %s err %v", subject, issue.ID, err)
+			if err := observe(ctx, tx, now, observation{kind: branchCIKind, subject: subject(n), severity: "warning", detail: "red"}, nil); err != nil {
+				return err
 			}
 		}
 		return nil
 	}); err != nil {
 		t.Fatal(err)
 	}
+	m := New(store, Config{BranchCI: func(_ context.Context, project string) BranchCIReader {
+		if confirmedGreen && project == "project-200" {
+			return greenTailReader{}
+		}
+		return nil
+	}})
+	for pass, wantCursor := range []string{subject(199), ""} {
+		if committed, err := m.reconcileBranchDetector(ctx, now.Add(time.Duration(pass+1)*Tick)); err != nil || !committed {
+			t.Fatalf("pass %d: committed=%v err=%v", pass+1, committed, err)
+		}
+		if m.branchRecoveryAfter != wantCursor {
+			t.Fatalf("pass %d cursor=%q want %q", pass+1, m.branchRecoveryAfter, wantCursor)
+		}
+		for n := range 201 {
+			want := "open"
+			if n == 200 && (pass == 1 || confirmedGreen) {
+				want = "resolved"
+			}
+			var got string
+			if err := store.DB().QueryRowContext(ctx, "SELECT state FROM instance_health_issues WHERE kind=? AND subject=?", branchCIKind, subject(n)).Scan(&got); err != nil || got != want {
+				t.Fatalf("pass %d subject %q: got %q, want %q, err=%v", pass+1, subject(n), got, want, err)
+			}
+		}
+	}
+}
+
+func TestConfirmedGreenBranchRecoveryDoesNotWaitForIssuePage(t *testing.T) {
+	checkBranchMonitorRecoveryPastPrefix(t, true)
+}
+
+type greenTailReader struct{}
+
+func (greenTailReader) BranchRepository(_ context.Context, repo string) (reviewprovider.Repository, error) {
+	return reviewprovider.Repository{ID: 201, FullName: repo}, nil
+}
+func (greenTailReader) BranchHead(context.Context, string, string) (string, error) {
+	return strings.Repeat("a", 40), nil
+}
+func (greenTailReader) CIResults(_ context.Context, repo, head string) (reviewprovider.CIResultInventory, error) {
+	return reviewprovider.CIResultInventory{Repository: repo, HeadSHA: head, Checks: []reviewprovider.CICheckRun{
+		{ID: 1, SuiteID: 10, Name: "ordinary check", Status: "completed", Conclusion: "success"},
+	}}, nil
+}
+func (greenTailReader) ActionsRunsForHead(_ context.Context, repo string, id int64, head string) (reviewprovider.ActionsHeadInventory, error) {
+	return reviewprovider.ActionsHeadInventory{Repository: repo, RepositoryID: id, HeadSHA: head, Runs: []reviewprovider.ActionsHeadRun{
+		{CheckSuiteID: 10, WorkflowID: 100, RunNumber: 10, RunAttempt: 1, Status: "completed", Conclusion: "success", Event: "push", HeadBranch: "main"},
+	}}, nil
 }
 
 func TestUnwatchedBranchResolvesExactEpisodeWithItsReceipts(t *testing.T) {
@@ -106,15 +183,23 @@ func TestUnwatchedBranchResolvesExactEpisodeWithItsReceipts(t *testing.T) {
 			branchStatePrefix+subject, branchOpeningKey(subject), branchOperatorOpeningKey(subject)); err != nil {
 			return err
 		}
+		original, err := openBranchEpisode(ctx, tx, subject)
+		if err != nil || original.ID == "" {
+			t.Fatalf("original watched episode not found: %v, %v", original, err)
+		}
 		// Call the specific cleanup transaction without any paged recovery.
 		f := finding{keep: map[string]bool{}, branches: &branchFindings{stored: map[string]string{subject: "{}"}}}
 		var isolated []error
-		if err := reconcileBranchStates(ctx, tx, &f, &isolated, nil, nil, now); err != nil {
+		if err := reconcileBranchStates(ctx, tx, &f, &isolated, now); err != nil {
 			return err
 		}
 		issue, err := openBranchEpisode(ctx, tx, subject)
 		if err != nil || issue.ID != "" {
 			t.Fatalf("unwatched episode still open: %v, %v", issue, err)
+		}
+		var state string
+		if err := tx.QueryRowContext(ctx, `SELECT state FROM instance_health_issues WHERE id=?`, original.ID).Scan(&state); err != nil || state != "resolved" {
+			t.Fatalf("original episode should remain resolved: id=%s state=%q err=%v", original.ID, state, err)
 		}
 		var remaining int
 		if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM metadata WHERE key IN (?,?,?)`,

@@ -77,6 +77,7 @@ func TestActionsRunDiagnosticClientPreservesPaddedJobName(t *testing.T) {
 func TestActionsRunDiagnosticClientRefusesInvalidFacts(t *testing.T) {
 	cases := map[string]func(*client.ActionsRunDiagnostic){
 		"project": func(v *client.ActionsRunDiagnostic) { v.ProjectID = "foreign" }, "repo": func(v *client.ActionsRunDiagnostic) { v.Repository = "foreign/path/extra" }, "repo_id": func(v *client.ActionsRunDiagnostic) { v.RepositoryID = 0 }, "run": func(v *client.ActionsRunDiagnostic) { v.Run.ID++ }, "attempt": func(v *client.ActionsRunDiagnostic) { v.Run.RunAttempt++ }, "suite": func(v *client.ActionsRunDiagnostic) { v.Run.CheckSuiteID = 0 }, "workflow": func(v *client.ActionsRunDiagnostic) { v.Run.WorkflowID = 0 }, "number": func(v *client.ActionsRunDiagnostic) { v.Run.RunNumber = 0 }, "head": func(v *client.ActionsRunDiagnostic) { v.Run.HeadSHA = "wrong" }, "event": func(v *client.ActionsRunDiagnostic) { v.Run.Event = "bad\nevent" }, "run_state": func(v *client.ActionsRunDiagnostic) { v.Run.Status = "unknown" }, "run_conclusion": func(v *client.ActionsRunDiagnostic) { v.Run.Conclusion = "success" }, "observation": func(v *client.ActionsRunDiagnostic) { v.ObservedAt = "wrong" }, "future_run": func(v *client.ActionsRunDiagnostic) { v.Run.UpdatedAt = "2027-01-01T00:00:00Z" }, "counts": func(v *client.ActionsRunDiagnostic) { v.Total++ }, "omitted": func(v *client.ActionsRunDiagnostic) { v.Omitted-- }, "negative": func(v *client.ActionsRunDiagnostic) { v.Pending = -1 }, "over_capacity": func(v *client.ActionsRunDiagnostic) { v.Total = 801; v.Pending = 799; v.Omitted = 800 }, "limit": func(v *client.ActionsRunDiagnostic) { v.Limit++ }, "capacity": func(v *client.ActionsRunDiagnostic) { v.Capacity = "available" }, "marker": func(v *client.ActionsRunDiagnostic) { v.Completeness = "atomic" }, "nil_jobs": func(v *client.ActionsRunDiagnostic) { v.Jobs = nil }, "job_id": func(v *client.ActionsRunDiagnostic) { v.Jobs[0].ID = 0 }, "check_id": func(v *client.ActionsRunDiagnostic) { v.Jobs[0].CheckRunID = 0 }, "job_name": func(v *client.ActionsRunDiagnostic) { v.Jobs[0].Name = "bad\nname" }, "job_name_blank": func(v *client.ActionsRunDiagnostic) { v.Jobs[0].Name = "   " }, "job_state": func(v *client.ActionsRunDiagnostic) { v.Jobs[0].Status = "unknown" }, "job_conclusion": func(v *client.ActionsRunDiagnostic) { v.Jobs[0].Conclusion = "success" }, "missing_start": func(v *client.ActionsRunDiagnostic) { v.Jobs[0].StartedAt = "" }, "bad_time": func(v *client.ActionsRunDiagnostic) { v.Jobs[0].StartedAt = "wrong" },
+		"future_executing_start": func(v *client.ActionsRunDiagnostic) { v.Jobs[0].StartedAt = "2027-01-01T00:00:00Z" },
 		"duplicate_check": func(v *client.ActionsRunDiagnostic) {
 			j := v.Jobs[0]
 			j.ID++
@@ -215,13 +216,13 @@ func TestActionsRunDiagnosticClientNeverRetriesRefusalOrMalformedBody(t *testing
 }
 
 func TestActionsJobLogValidatesResponseAndPreservesSupportedPages(t *testing.T) {
-	offset, next, negative := int64(12), int64(25), int64(-1)
+	offset, next, negative, zero := int64(12), int64(25), int64(-1), int64(0)
 	for _, tc := range []struct {
 		name   string
 		paged  bool
 		mutate func(*client.ActionsJobLog)
 	}{
-		{"empty excerpts", false, nil},
+		{"empty excerpts", false, func(v *client.ActionsJobLog) { v.FailureLines = &zero }},
 		{"excerpt resume", false, func(v *client.ActionsJobLog) { v.ResumeOffset = &next }},
 		{"empty EOF page", true, nil},
 		{"empty bounded fragment", true, func(v *client.ActionsJobLog) { v.NextOffset = &next }},
@@ -231,7 +232,7 @@ func TestActionsJobLogValidatesResponseAndPreservesSupportedPages(t *testing.T) 
 		{"missing time", false, func(v *client.ActionsJobLog) { v.ObservedAt = "" }},
 		{"bad time", false, func(v *client.ActionsJobLog) { v.ObservedAt = "yesterday" }},
 		{"negative scanned bytes", false, func(v *client.ActionsJobLog) { v.ScannedBytes = -1 }},
-		{"negative failures", false, func(v *client.ActionsJobLog) { v.FailureLines = -1 }},
+		{"negative failures", false, func(v *client.ActionsJobLog) { v.FailureLines = &negative }},
 		{"negative resume", false, func(v *client.ActionsJobLog) { v.ResumeOffset = &negative }},
 		{"negative next", true, func(v *client.ActionsJobLog) { v.NextOffset = &negative }},
 		{"negative page", true, func(v *client.ActionsJobLog) { v.Page.Offset = -1 }},

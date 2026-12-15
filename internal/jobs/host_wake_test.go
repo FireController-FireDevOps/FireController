@@ -97,8 +97,20 @@ func TestCodexHostWakeOnlyCurrentSelfClaimWithLiveAttention(t *testing.T) {
 	check("BenDesktop", item, 200)
 	progressOK(t, a.call("PUT", pausePath(p, scout), writer, "pause-host", pauseRequest(0, true, "Quiet")), 200)
 	check("BenDesktop", item, 404)
+	pausedID := msg("during pause")
+	paused := feed(p, manager, "BenDesktop", page.NextCursor, 200)
+	if len(paused.Items) != 0 || paused.HasMore || paused.NextCursor == page.NextCursor {
+		t.Fatalf("paused attention leaked or blocked the host cursor: %+v", paused)
+	}
 	progressOK(t, a.call("PUT", pausePath(p, scout), writer, "resume-host", pauseRequest(1, false, "")), 200)
 	check("BenDesktop", item, 200)
+	if resumed := feed(p, manager, "BenDesktop", paused.NextCursor, 200); len(resumed.Items) != 0 {
+		t.Fatalf("resume backfilled skipped wake notifications: %+v", resumed)
+	}
+	if pending := feed(p, manager, "BenDesktop", page.NextCursor, 200); len(pending.Items) != 1 || pending.Items[0].WorkerID != scout {
+		t.Fatalf("pause incorrectly removed pending attention: %+v", pending)
+	}
+	progressOK(t, a.callWorker("POST", base+"/messages/"+pausedID+"/ack", writer, scout, "ack-paused-host", map[string]string{"worker_id": scout}), 200)
 	progressOK(t, a.callWorker("POST", base+"/messages/"+id+"/ack", writer, scout, "ack-host", map[string]string{"worker_id": scout}), 200)
 	check("BenDesktop", item, 404)
 	if v := feed(p, manager, "BenDesktop", head.NextCursor, 200); len(v.Items) != 0 {

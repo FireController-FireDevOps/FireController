@@ -40,6 +40,9 @@ var ErrScheduledPush = errors.New("scheduled health notification failed")
 // ErrScheduledInbox marks failure of the independent inbox notice pass.
 var ErrScheduledInbox = errors.New("scheduled health inbox notice failed")
 
+// ErrBranchContactDelivery marks an isolated branch contact write failure.
+var ErrBranchContactDelivery = errors.New("scheduled branch contact notice failed")
+
 // Config selects the facts the monitor reads. Paths are operator files; the
 // monitor never lists directories or contacts storage providers.
 type Config struct {
@@ -65,6 +68,8 @@ type Monitor struct {
 	lastTestPush    time.Time
 	branchNext      uint64 // rotates the first provider read across budget-limited passes
 	branchWitnesses branchAttemptWitnessCache
+	clearanceAfter  struct{ resolvedAt, id string } // bounded in-memory reserved-slot cursor
+	clearOnlyAfter  [branchDelivery + 1]struct{ resolvedAt, id string }
 
 	// Serialize recovery pagination and publish its checkpoint only after
 	// detector reconciliation commits.
@@ -73,6 +78,11 @@ type Monitor struct {
 
 	branchReconcileMu   sync.Mutex
 	branchRecoveryAfter string
+
+	// Keep independent committed cursors for the scheduled notice filters.
+	inboxOnce  sync.Once
+	inboxGate  chan struct{}
+	inboxAfter [3]string
 }
 
 func New(store *core.Store, config Config) *Monitor {
@@ -129,17 +139,45 @@ func (m *Monitor) check(ctx context.Context) (checkErr, inboxErr, pushErr error)
 	// Deliver unrelated issues before any remote branch polling. Keep
 	// branch delivery after its separately committed observation.
 	inboxErr = m.deliverInboxFor(ctx, now, false, nonBranchDelivery)
-	pushErr = m.pushFor(ctx, now, nonBranchDelivery)
-	if m.config.BranchCI != nil && m.branchReconcileMu.TryLock() {
+	pushErr = m.pushFor(ctx, now, nonBranchDelivery, false)
+	if m.config.BranchCI == nil {
+		// Persisted branch clearances remain deliverable without polling.
+		if ctx.Err() == nil {
+			pushErr = errors.Join(pushErr, m.pushFor(ctx, now, branchDelivery, true))
+		}
+	} else if m.branchReconcileMu.TryLock() {
 		defer m.branchReconcileMu.Unlock()
 		var branchCommitted bool
 		branchCommitted, checkErr = m.reconcileBranchDetector(ctx, now)
 		if branchCommitted {
-			inboxErr = errors.Join(inboxErr, m.deliverInboxFor(ctx, now, false, branchDelivery))
-			pushErr = errors.Join(pushErr, m.pushFor(ctx, now, branchDelivery))
+			var contactErr error
+			checkErr, contactErr = splitBranchContactDelivery(checkErr)
+			inboxErr = errors.Join(inboxErr, contactErr, m.deliverInboxFor(ctx, now, false, branchDelivery))
+			pushErr = errors.Join(pushErr, m.pushFor(ctx, now, branchDelivery, false))
+		} else {
+			// A committed clearance does not depend on a new branch observation.
+			pushErr = errors.Join(pushErr, m.pushFor(ctx, now, branchDelivery, true))
 		}
 	}
 	return checkErr, inboxErr, pushErr
+}
+
+// Separate delivery diagnostics only after the detector's transaction commits.
+func splitBranchContactDelivery(err error) (detector, delivery error) {
+	if joined, ok := err.(interface{ Unwrap() []error }); ok {
+		for _, issue := range joined.Unwrap() {
+			if errors.Is(issue, ErrBranchContactDelivery) {
+				delivery = errors.Join(delivery, issue)
+			} else {
+				detector = errors.Join(detector, issue)
+			}
+		}
+		return
+	}
+	if errors.Is(err, ErrBranchContactDelivery) {
+		return nil, err
+	}
+	return err, nil
 }
 
 func (m *Monitor) reconcileBranchDetector(ctx context.Context, now time.Time) (bool, error) {
@@ -150,9 +188,7 @@ func (m *Monitor) reconcileBranchDetector(ctx context.Context, now time.Time) (b
 	var isolated []error
 	var recoveryNext string
 	err = m.store.BackgroundWrite(ctx, func(ctx context.Context, tx *sql.Tx) error {
-		openings := map[string]branchOpening{}
-		transitions := map[string]branchOperatorOpening{}
-		if err := reconcileBranchStates(ctx, tx, &f, &isolated, openings, transitions, now); err != nil {
+		if err := reconcileBranchStates(ctx, tx, &f, &isolated, now); err != nil {
 			return err
 		}
 		var err error
@@ -160,49 +196,52 @@ func (m *Monitor) reconcileBranchDetector(ctx context.Context, now time.Time) (b
 		if err != nil {
 			return err
 		}
-		if err := reconcileFindings(ctx, tx, now, []finding{f}); err != nil {
-			return err
-		}
-		for subject, transition := range transitions {
-			issue, err := openBranchEpisode(ctx, tx, subject)
-			if err != nil {
-				return err
-			}
-			if issue.ID == "" {
-				continue
-			}
-			old, err := readBranchOperatorOpening(ctx, tx, subject)
-			if err != nil {
-				return err
-			}
-			if old.Issue == issue.ID && (len(old.Delivered) > 0 || issue.NotifiedAt != "") {
-				continue
-			}
-			// A prior contact receipt covers this opening only while its
-			// exact failure occurrence is still the one awaiting delivery.
-			// Invalidate it before recording a successfully sent new receipt.
-			if old.Issue == issue.ID && old.Transition != transition.Transition {
-				if _, err := tx.ExecContext(ctx, `DELETE FROM metadata WHERE key=?`, branchOpeningKey(subject)); err != nil {
-					return err
-				}
-			}
-			transition.Issue = issue.ID
-			transition.ContactCursor, err = branchContactCursor(ctx, tx, transition.contactSubject)
-			if err != nil {
-				return err
-			}
-			if err := writeBranchOperatorOpening(ctx, tx, subject, transition); err != nil {
-				return err
-			}
-		}
-		return recordBranchOpenings(ctx, tx, openings)
+		return reconcileFindings(ctx, tx, now, []finding{f})
 	})
 	if err == nil {
 		m.branchRecoveryAfter = recoveryNext
 	}
 	// An isolated contact failure can coexist with a committed issue. Only
 	// the failed detector commit makes branch delivery unsafe this pass.
-	return err == nil, errors.Join(append(isolated, err)...)
+	if err != nil {
+		return false, err
+	}
+	return true, errors.Join(isolated...)
+}
+
+func persistBranchOperatorOpening(ctx context.Context, tx *sql.Tx, subject string, transition branchOperatorOpening) error {
+	issue, err := openBranchEpisode(ctx, tx, subject)
+	if err != nil {
+		return err
+	}
+	if issue.ID == "" {
+		return nil
+	}
+	old, err := readBranchOperatorOpening(ctx, tx, subject)
+	if err != nil {
+		return err
+	}
+	if old.Issue == issue.ID && (len(old.Delivered) > 0 || issue.NotifiedAt != "") {
+		return nil
+	}
+	// A prior contact receipt covers this opening only while its
+	// exact failure occurrence is still the one awaiting delivery.
+	// Head-only changes do not retire a receipt for the same exact cohort.
+	sameFailureSet := old.FailureSet != "" && old.FailureSet == transition.FailureSet
+	if old.Issue == issue.ID && old.Transition != transition.Transition && !sameFailureSet {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM metadata WHERE key=?`, branchOpeningKey(subject)); err != nil {
+			return err
+		}
+	}
+	transition.Issue = issue.ID
+	transition.ContactCursor, err = branchContactCursor(ctx, tx, transition.contactSubject)
+	if err != nil {
+		return err
+	}
+	if err := writeBranchOperatorOpening(ctx, tx, subject, transition); err != nil {
+		return err
+	}
+	return nil
 }
 
 func (m *Monitor) reconcileDetectors(ctx context.Context, now time.Time) error {
@@ -279,7 +318,29 @@ func (m *Monitor) writeInbox(ctx context.Context, now time.Time, startup bool) e
 	return m.writeInboxFor(ctx, now, startup, allDelivery)
 }
 
+// acquireInbox serializes both durable delivery and in-memory cursor publication.
+func (m *Monitor) acquireInbox(ctx context.Context) error {
+	m.inboxOnce.Do(func() { m.inboxGate = make(chan struct{}, 1) })
+	select {
+	case m.inboxGate <- struct{}{}:
+		if ctx.Err() == nil {
+			return nil
+		}
+		<-m.inboxGate
+	case <-ctx.Done():
+	}
+	return errors.Join(ErrScheduledInbox, ctx.Err(), context.Cause(ctx))
+}
+
 func (m *Monitor) writeInboxFor(ctx context.Context, now time.Time, startup bool, filter healthDelivery) error {
+	if err := m.acquireInbox(ctx); err != nil {
+		return err
+	}
+	defer func() { <-m.inboxGate }()
+	var after, next string
+	if !startup {
+		after = m.inboxAfter[filter]
+	}
 	var isolated []error
 	if err := m.store.BackgroundWrite(ctx, func(ctx context.Context, tx *sql.Tx) error {
 		ops, err := readOperators(ctx, tx)
@@ -287,9 +348,12 @@ func (m *Monitor) writeInboxFor(ctx context.Context, now time.Time, startup bool
 			return err
 		}
 		// Per-issue failures are reported only after successful sibling writes commit.
-		return remindFor(ctx, tx, ops, now, startup, filter, &isolated)
+		return remindFor(ctx, tx, ops, now, startup, filter, &isolated, after, &next)
 	}); err != nil {
 		return errors.Join(ErrScheduledInbox, err)
+	}
+	if !startup {
+		m.inboxAfter[filter] = next
 	}
 	if len(isolated) != 0 {
 		return errors.Join(ErrScheduledInbox, errors.Join(isolated...))
@@ -672,21 +736,72 @@ func stuckRecoveryPage(ctx context.Context, tx *sql.Tx, kind, after string) ([]I
 // push sends due critical pushes and clear notices. A failed push leaves
 // last_push_at unchanged so the next tick retries.
 func (m *Monitor) push(ctx context.Context, now time.Time) error {
-	return m.pushFor(ctx, now, allDelivery)
+	return m.pushFor(ctx, now, allDelivery, false)
 }
 
-func (m *Monitor) pushFor(ctx context.Context, now time.Time, filter healthDelivery) error {
+type branchOpeningWatchReadError struct{ error }
+
+func (m *Monitor) pushFor(ctx context.Context, now time.Time, filter healthDelivery, clearOnly bool) error {
+	return m.pushForExcept(ctx, now, filter, clearOnly, nil)
+}
+
+func (m *Monitor) pushForExcept(ctx context.Context, now time.Time, filter healthDelivery, clearOnly bool, attempted []string) error {
 	if m.config.Pusher == nil {
 		return nil
 	}
 	due := operatorIssue + filter.where() + ` AND (state='open' AND severity='critical' AND (last_push_at='' OR last_push_at<=?)
  OR state='resolved' AND last_push_at<>'' AND clear_pushed_at='' AND resolved_at>=?)`
+	if clearOnly {
+		due += ` AND state='resolved'`
+	}
+	// Only openings require a current watch. Clearances settle previously accepted pushes.
+	watchScope := func(ctx context.Context, tx *sql.Tx) (string, []any, error) {
+		watches, err := core.AllWatchedBranches(ctx, tx)
+		if err != nil {
+			return "", nil, branchOpeningWatchReadError{err}
+		}
+		return ` AND (kind!='branch_ci_failed' OR state='resolved' OR subject IN (SELECT value FROM json_each(?)))`,
+			[]any{watchedBranchHealthSubjects(watches)}, nil
+	}
 	const clearRetryWindow = 7 * 24 * time.Hour
+	const pushPageSize = 20
 	repeatCutoff, clearCutoff := stamp(now.Add(-pushRepeatAfter)), stamp(now.Add(-clearRetryWindow))
 	var pending []Issue
+	var reservedClearanceID string
+	m.mu.Lock()
+	after := m.clearanceAfter
+	if clearOnly {
+		after = m.clearOnlyAfter[filter]
+	}
+	m.mu.Unlock()
 	err := m.store.BackgroundWrite(ctx, func(ctx context.Context, tx *sql.Tx) error {
-		rows, err := tx.QueryContext(ctx, `SELECT `+issueColumns+` FROM instance_health_issues WHERE `+due+`
- ORDER BY kind IN ('wake_failed','wake_stuck','controller_fault'),last_push_at,id LIMIT 20`, repeatCutoff, clearCutoff)
+		scope := due
+		args := []any{repeatCutoff, clearCutoff}
+		if len(attempted) != 0 {
+			scope += " AND id NOT IN (" + strings.TrimSuffix(strings.Repeat("?,", len(attempted)), ",") + ")"
+			for _, id := range attempted {
+				args = append(args, id)
+			}
+		}
+		if !clearOnly && filter != nonBranchDelivery {
+			watch, params, err := watchScope(ctx, tx)
+			if err != nil {
+				return err
+			}
+			scope += watch
+			args = append(args, params...)
+		}
+		order := `kind IN ('wake_failed','wake_stuck','controller_fault'),last_push_at,id`
+		if clearOnly {
+			order = "resolved_at,id"
+			if after.id != "" {
+				// Seek forward, then wrap within the same bounded page.
+				order = "(resolved_at,id)<=(?,?),resolved_at,id"
+				args = append(args, after.resolvedAt, after.id)
+			}
+		}
+		rows, err := tx.QueryContext(ctx, `SELECT `+issueColumns+` FROM instance_health_issues WHERE `+scope+
+			" ORDER BY "+order+" LIMIT ?", append(args, pushPageSize)...)
 		if err != nil {
 			return err
 		}
@@ -698,13 +813,56 @@ func (m *Monitor) pushFor(ctx context.Context, now time.Time, filter healthDeliv
 			}
 			pending = append(pending, issue)
 		}
-		return rows.Err()
+		if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+			return err
+		}
+		if clearOnly || filter == nonBranchDelivery || len(pending) < pushPageSize {
+			return nil
+		}
+		for _, issue := range pending {
+			if issue.Kind == branchCIKind && issue.State == "resolved" {
+				return nil
+			}
+		}
+		// A full page of retrying openings must not strand an eligible
+		// branch clearance. Reserve the final slot, without starting a
+		// second transaction or growing the normal delivery budget.
+		const clearanceQuery = `SELECT ` + issueColumns + ` FROM instance_health_issues
+ WHERE ` + operatorIssue + ` AND kind='branch_ci_failed' AND state='resolved'
+ AND last_push_at<>'' AND clear_pushed_at='' AND resolved_at>=?`
+		const clearanceOrder = ` ORDER BY resolved_at,id LIMIT 1`
+		var clearance Issue
+		err = sql.ErrNoRows
+		if after.id != "" {
+			clearance, err = scanIssue(tx.QueryRowContext(ctx, clearanceQuery+` AND (resolved_at,id)>(?,?)`+clearanceOrder, clearCutoff, after.resolvedAt, after.id))
+		}
+		if errors.Is(err, sql.ErrNoRows) {
+			clearance, err = scanIssue(tx.QueryRowContext(ctx, clearanceQuery+clearanceOrder, clearCutoff))
+		}
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		pending[len(pending)-1] = clearance
+		reservedClearanceID = clearance.ID
+		return nil
 	})
 	if err != nil {
+		var watchErr branchOpeningWatchReadError
+		if !clearOnly && errors.As(err, &watchErr) && ctx.Err() == nil {
+			return errors.Join(err, m.pushFor(ctx, now, filter, true))
+		}
 		return err
 	}
 	var failed error
+	openingsBlocked := false
+	var attemptedClearances []string
 	for _, queued := range pending {
+		if openingsBlocked && queued.Kind == branchCIKind && queued.State == "open" {
+			continue
+		}
 		var issue Issue
 		err := m.store.BackgroundWrite(ctx, func(ctx context.Context, tx *sql.Tx) error {
 			itemClearCutoff := clearCutoff
@@ -712,16 +870,32 @@ func (m *Monitor) pushFor(ctx context.Context, now time.Time, filter healthDeliv
 				// An earlier push or writer wait can consume the remaining window.
 				itemClearCutoff = stamp(m.config.Now().Add(-clearRetryWindow))
 			}
+			scope := due
+			args := []any{queued.ID, queued.State, repeatCutoff, itemClearCutoff}
+			if queued.Kind == branchCIKind && queued.State == "open" {
+				watch, params, err := watchScope(ctx, tx)
+				if err != nil {
+					return err
+				}
+				scope += watch
+				args = append(args, params...)
+			}
 			var err error
 			issue, err = scanIssue(tx.QueryRowContext(ctx, `SELECT `+issueColumns+` FROM instance_health_issues
- WHERE id=? AND state=? AND `+due, queued.ID, queued.State, repeatCutoff, itemClearCutoff))
+ WHERE id=? AND state=? AND `+scope, args...))
 			if errors.Is(err, sql.ErrNoRows) {
 				return nil
 			}
 			return err
 		})
 		if err != nil {
-			return err
+			var watchErr branchOpeningWatchReadError
+			if errors.As(err, &watchErr) && ctx.Err() == nil {
+				failed = errors.Join(failed, err)
+				openingsBlocked = true
+				continue
+			}
+			return errors.Join(failed, err)
 		}
 		if issue.ID == "" {
 			continue
@@ -729,24 +903,52 @@ func (m *Monitor) pushFor(ctx context.Context, now time.Time, filter healthDeliv
 		title, priority, body := eventPushTitle("FireController critical: ", issue), "urgent", issue.Detail+" Issue "+issue.ID+" opened "+issue.FirstSeenAt+"."
 		column := "last_push_at"
 		if issue.State == "resolved" {
+			if !clearOnly {
+				attemptedClearances = append(attemptedClearances, issue.ID)
+			}
 			title, priority, body, column = eventPushTitle("FireController cleared: ", issue), "default", "Resolved "+issue.ResolvedAt+". Issue "+issue.ID+".", "clear_pushed_at"
 		}
+		if (clearOnly || issue.ID == reservedClearanceID) && ctx.Err() == nil {
+			m.mu.Lock()
+			cursor := &m.clearanceAfter
+			if clearOnly {
+				cursor = &m.clearOnlyAfter[filter]
+			}
+			cursor.resolvedAt, cursor.id = issue.ResolvedAt, issue.ID
+			m.mu.Unlock()
+		}
 		if err := m.config.Pusher.Send(ctx, title, priority, body); err != nil {
-			failed = ErrScheduledPush
+			failed = errors.Join(failed, ErrScheduledPush)
 			continue
 		}
 		at := stamp(m.config.Now())
 		// Finish bookkeeping for an already accepted push even if the tick is
 		// shutting down. A storage failure can still lead to duplicate delivery.
 		finalize, cancel := context.WithTimeout(context.WithoutCancel(ctx), pushTimeout)
+		var receiptConstraint bool
 		err = m.store.BackgroundWrite(finalize, func(ctx context.Context, tx *sql.Tx) error {
 			_, err := tx.ExecContext(ctx, `UPDATE instance_health_issues SET `+column+`=? WHERE id=?`, at, issue.ID)
+			// Classify the exact update error here, before BackgroundWrite
+			// normalizes it. Other write and commit errors remain fatal.
+			var sqlite interface{ Code() int }
+			receiptConstraint = errors.As(err, &sqlite) && sqlite.Code()&0xff == 19 // SQLITE_CONSTRAINT
 			return err
 		})
 		cancel()
 		if err != nil {
-			return err
+			failed = errors.Join(failed, err)
+			if (issue.Kind == branchCIKind || openingsBlocked || clearOnly) && issue.State == "resolved" && receiptConstraint && ctx.Err() == nil {
+				// The send has already been accepted. Continue on this page,
+				// but never submit this ID again in the fallback.
+				continue
+			}
+			return failed
 		}
+	}
+	if openingsBlocked && !clearOnly && ctx.Err() == nil {
+		// Openings may have filled the original page. Give still-due
+		// clearances one bounded pass without consulting the watch roster.
+		failed = errors.Join(failed, m.pushForExcept(ctx, now, filter, true, attemptedClearances))
 	}
 	return failed
 }

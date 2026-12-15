@@ -32,7 +32,7 @@ func TestProjectActionsJobLogTrimsEarliestExcerptsToTheAnswerBound(t *testing.T)
 }
 
 func TestProjectActionsJobLogFitsEncodedPageAtWholeLineBoundary(t *testing.T) {
-	request := &actionsDiagnosticRequest{jobID: 9, offset: 7, binding: actionsDiagnosticBinding{
+	request := &actionsDiagnosticRequest{jobID: 9, offset: 3, binding: actionsDiagnosticBinding{
 		project: "project_x", repository: "owner/repo", repositoryID: 1,
 	}}
 	var rawLines []reviewprovider.ActionsJobLogLine
@@ -42,22 +42,29 @@ func TestProjectActionsJobLogFitsEncodedPageAtWholeLineBoundary(t *testing.T) {
 		texts = append(texts, txt)
 		rawLines = append(rawLines, reviewprovider.ActionsJobLogLine{Offset: int64(7 + i*401), Text: txt})
 	}
-	facts := reviewprovider.ActionsJobLog{JobID: 9, TotalBytes: 100000, Page: rawLines, NextOffset: 35000}
+	facts := reviewprovider.ActionsJobLog{JobID: 9, TotalBytes: 100000, TotalLines: int64(len(rawLines)), ScannedBytes: int64(len(rawLines) * 401), Page: rawLines, NextOffset: 7 + int64(len(rawLines)*401)}
 	first, err := projectActionsJobLog(request, facts)
 	encoded, _ := json.Marshal(first)
 	if err != nil || first.Page == nil || first.NextOffset == nil || len(encoded)+1 > ActionsJobLogBytes {
 		t.Fatalf("encoded=%d page=%v next=%v err=%v", len(encoded), first.Page != nil, first.NextOffset, err)
 	}
 	count := len(strings.Split(first.Page.Text, "\n"))
-	if count < 1 || count >= len(rawLines) || *first.NextOffset != rawLines[count].Offset || first.Page.Offset != request.offset {
+	if count < 1 || count >= len(rawLines) || *first.NextOffset != rawLines[count].Offset || first.Page.Offset != rawLines[0].Offset {
 		t.Fatalf("page line count=%d next=%d", count, *first.NextOffset)
+	}
+	if first.ScannedLines != int64(count) || first.ScannedBytes != *first.NextOffset-rawLines[0].Offset ||
+		first.TotalBytes == nil || *first.TotalBytes != facts.TotalBytes || first.TotalLines != nil {
+		t.Fatalf("shortened page coverage lines=%d bytes=%d", first.ScannedLines, first.ScannedBytes)
 	}
 	request.offset = *first.NextOffset
 	facts.Page = rawLines[count:]
+	facts.TotalLines = int64(len(facts.Page))
+	facts.ScannedBytes = facts.NextOffset - request.offset
 	second, err := projectActionsJobLog(request, facts)
 	encoded, _ = json.Marshal(second)
 	if err != nil || second.Page == nil || second.NextOffset == nil || *second.NextOffset != facts.NextOffset ||
 		len(encoded)+1 > ActionsJobLogBytes || second.Page.Offset != request.offset ||
+		second.ScannedLines != facts.TotalLines || second.ScannedBytes != facts.ScannedBytes ||
 		first.Page.Text+"\n"+second.Page.Text != strings.Join(texts, "\n") {
 		t.Fatalf("second page did not continue exactly: encoded=%d next=%v err=%v", len(encoded), second.NextOffset, err)
 	}
@@ -86,6 +93,7 @@ func TestProjectActionsJobLogSeparatesScannedAndExactTotals(t *testing.T) {
 		_, hasByteTotal := wire["total_bytes"]
 		_, hasLineTotal := wire["total_lines"]
 		if err != nil || hasByteTotal != tc.wantByteTotal || hasLineTotal != tc.wantLineTotal ||
+			(tc.wantLineTotal && string(wire["total_lines"]) != "2") ||
 			string(wire["scanned_lines"]) != "2" || (got.NextOffset != nil) != (facts.NextOffset >= 0) || got.Page == nil {
 			t.Fatalf("total=%d result=%s err=%v", tc.total, b, err)
 		}
@@ -99,5 +107,30 @@ func TestProjectActionsJobLogDoesNotTreatContinuationAsComplete(t *testing.T) {
 	if err != nil || got.TotalBytes == nil || *got.TotalBytes != 20 || got.TotalLines != nil ||
 		got.ScannedLines != 2 || got.ResumeOffset == nil || *got.ResumeOffset != 20 {
 		t.Fatalf("got=%+v err=%v", got, err)
+	}
+}
+
+func TestProjectActionsJobLogPageCoverageExcludesSkippedPrefix(t *testing.T) {
+	request := &actionsDiagnosticRequest{jobID: 9, offset: 4}
+	facts := reviewprovider.ActionsJobLog{
+		JobID: 9, TotalBytes: 14, TotalLines: 3, ScannedBytes: 14, PageSkippedBytes: 4,
+		NextOffset: -1, ResumeOffset: -1, Page: []reviewprovider.ActionsJobLogLine{
+			{Offset: 4, Text: "two"}, {Offset: 8, Text: "three"},
+		},
+	}
+	got, err := projectActionsJobLog(request, facts)
+	if err != nil || got.ScannedBytes != 10 || got.ScannedLines != 2 || got.TotalBytes == nil ||
+		*got.TotalBytes != 14 || got.TotalLines == nil || *got.TotalLines != 3 {
+		t.Fatalf("page coverage or proved whole-log totals changed: %+v, %v", got, err)
+	}
+	raw, _ := json.Marshal(got)
+	if strings.Contains(string(raw), `"failure_lines"`) {
+		t.Fatal("page reported a count it did not compute")
+	}
+	request.offset = -1
+	got, err = projectActionsJobLog(request, facts)
+	raw, _ = json.Marshal(got)
+	if err != nil || !strings.Contains(string(raw), `"failure_lines":0`) {
+		t.Fatalf("excerpt did not report an explicit zero: %s, %v", raw, err)
 	}
 }

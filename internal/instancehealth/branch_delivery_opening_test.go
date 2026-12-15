@@ -2,7 +2,9 @@ package instancehealth_test
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -90,15 +92,38 @@ func TestBranchContactRetryDoesNotRepeatCommittedOperatorOpening(t *testing.T) {
 			t.Fatalf("%s messages=%d want %d: %v", name, got, want, err)
 		}
 	}
+	inboxCount := func() int {
+		t.Helper()
+		var n int
+		if err := f.store.DB().QueryRow(`SELECT count(*) FROM inbox_messages WHERE project_id=?`, f.home).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
 	count("first-build", 1)
+	beforeRetry := inboxCount()
 	if _, err := f.store.DB().Exec(`DROP TRIGGER refuse_contact_opening`); err != nil {
 		t.Fatal(err)
 	}
+	p.head = strings.Repeat("b", 40) // Same failure occurrence on a later head.
 	now = now.Add(time.Minute)
 	if err := m.Check(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 	count("first-build", 1)
+	if afterRetry := inboxCount(); afterRetry != beforeRetry {
+		t.Fatalf("retry added an inbox message: before=%d after=%d", beforeRetry, afterRetry)
+	}
+	var raw string
+	var committed struct {
+		Failed []string `json:"failed"`
+	}
+	if err := f.store.DB().QueryRow(`SELECT value FROM metadata WHERE key=?`, "instance_health:branch_ci:"+f.home+" develop").Scan(&raw); err != nil {
+		t.Fatalf("retry did not persist the first failure transition: %v", err)
+	}
+	if err := json.Unmarshal([]byte(raw), &committed); err != nil || !slices.Equal(committed.Failed, []string{"first-build"}) {
+		t.Fatalf("retry persisted the wrong branch failure: %q, %v", raw, err)
+	}
 	p.name = "second-build"
 	now = now.Add(time.Minute)
 	if err := m.Check(t.Context()); err != nil {
@@ -183,6 +208,19 @@ AND body LIKE '%second-build%'`, f.home, f.operator).Scan(&count); err != nil ||
 				return
 			}
 			assertNotices(0)
+			var originalID string
+			if scenario == "snapshot failure" || scenario == "green rollback" {
+				if err := f.store.DB().QueryRowContext(t.Context(), `SELECT id FROM instance_health_issues WHERE kind='branch_ci_failed' AND subject=? AND state='open'`, f.home+" develop").Scan(&originalID); err != nil || originalID == "" {
+					t.Fatalf("initial branch issue not retained: id=%q err=%v", originalID, err)
+				}
+			}
+			assertIssueState := func(want string) {
+				t.Helper()
+				var state string
+				if err := f.store.DB().QueryRowContext(t.Context(), `SELECT state FROM instance_health_issues WHERE id=?`, originalID).Scan(&state); err != nil || state != want {
+					t.Fatalf("original branch issue %q state=%q want=%q err=%v", originalID, state, want, err)
+				}
+			}
 			if scenario == "snapshot failure" {
 				p.red = false
 				p.workflowConclusion = "success"
@@ -191,11 +229,13 @@ AND body LIKE '%second-build%'`, f.home, f.operator).Scan(&count); err != nil ||
 					t.Fatal("expected local branch snapshot failure")
 				}
 				assertNotices(0)
+				assertIssueState("open")
 				exec(`UPDATE project_watched_branches SET branches_json='["develop"]' WHERE project_id=?`, f.home)
 				if err := m.Check(t.Context()); err != nil {
 					t.Fatal(err)
 				}
 				assertNotices(0)
+				assertIssueState("resolved")
 				return
 			}
 			if scenario == "green rollback" {
@@ -207,11 +247,13 @@ AND body LIKE '%second-build%'`, f.home, f.operator).Scan(&count); err != nil ||
 					t.Fatal("expected branch detector transaction rollback")
 				}
 				assertNotices(0)
+				assertIssueState("open")
 				exec(`DROP TRIGGER refuse_branch_resolution`)
 				if err := m.Check(t.Context()); err != nil {
 					t.Fatal(err)
 				}
 				assertNotices(0)
+				assertIssueState("resolved")
 				return
 			}
 			if err := m.Check(t.Context()); err != nil {

@@ -3,6 +3,7 @@ package instancehealth_test
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -77,8 +78,8 @@ func TestScheduledBranchNoticeFailureDoesNotBlockBackupInboxOrPush(t *testing.T)
 	}
 	beforeOperator, beforeContact := len(pending(t, f.store, f.operator)), len(pending(t, f.store, f.observer))
 	now = now.Add(25 * time.Hour)
-	if err := m.Check(t.Context()); err == nil {
-		t.Fatal("branch notice failure was swallowed")
+	if err := m.Check(t.Context()); !errors.Is(err, instancehealth.ErrBranchContactDelivery) || !strings.Contains(err.Error(), "fixture branch notice refused") {
+		t.Fatalf("Check did not report the injected branch contact failure: %v", err)
 	}
 	retained := issues(t, f.store)
 	backup := retained["backup_local/open"]
@@ -99,13 +100,17 @@ func TestScheduledBranchNoticeFailureDoesNotBlockBackupInboxOrPush(t *testing.T)
 		t.Fatal(err)
 	}
 	now = now.Add(time.Minute)
-	for range 2 {
-		if err := m.Check(t.Context()); err != nil {
-			t.Fatal(err)
-		}
+	if err := m.Check(t.Context()); err != nil {
+		t.Fatal(err)
 	}
 	contact := pending(t, f.store, f.observer)
 	if len(contact) != beforeContact+1 || !strings.Contains(contact[len(contact)-1], "Branch develop is red") {
 		t.Fatalf("next eligible check should deliver one recovered branch notice: %v", contact)
+	}
+	if err := m.Check(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if got := pending(t, f.store, f.observer); len(got) != len(contact) {
+		t.Fatalf("second check duplicated the recovered notice: %v", got)
 	}
 }

@@ -53,19 +53,50 @@ func (e *Engine) readHostedAttemptDiagnosticHTTP(w http.ResponseWriter, r *http.
 			return adjudicationStorageError()
 		}
 		if o.AttemptID != id {
-			var detachedCooldown bool
+			var detachedNeverStarted bool
 			if a.State == "held" {
 				err := tx.QueryRowContext(ctx, `SELECT EXISTS(
  SELECT 1 FROM review_execution_transitions
- WHERE attempt_id=? AND revision=? AND state='held' AND reason='hosted_allowance_cooldown')`, a.ID, a.Revision).Scan(&detachedCooldown)
+ WHERE attempt_id=? AND revision=? AND state='held' AND reason='hosted_allowance_cooldown')`, a.ID, a.Revision).Scan(&detachedNeverStarted)
 				if err != nil {
 					return err
 				}
 			}
-			if !detachedCooldown {
+			if a.State == "held" && !detachedNeverStarted {
+				_, unused, err := historicalSourceRetryOperation(ctx, tx, o, a)
+				if err != nil && !isWaitUnavailable(err) {
+					return err
+				}
+				if err == nil && !unused {
+					var historical Operation
+					historical, unused, err = historicalUnusedPreparationOperation(ctx, tx, o, a)
+					if err != nil && !isWaitUnavailable(err) {
+						return err
+					}
+					unused = unused && (historical.Reason == "pull_scheduling_paused" || historical.Reason == "automation_authorization_changed")
+				}
+				if err == nil && unused {
+					// A retained Hosted observation also rules out claiming
+					// that this exact attempt never started.
+					var observed bool
+					if err := tx.QueryRowContext(ctx, `SELECT EXISTS(
+ SELECT 1 FROM review_hosted_observations WHERE attempt_id=?)`, a.ID).Scan(&observed); err != nil {
+						return err
+					}
+					detachedNeverStarted = !observed
+				}
+			}
+			if a.State == "cancelled" && o.Wait != nil && o.Wait.BaselineAttemptID != "" {
+				err := validateUnqueriedRetryHistory(ctx, tx, o, a.ID, o.Wait.BaselineAttemptID)
+				if err != nil && !isWaitUnavailable(err) {
+					return err
+				}
+				detachedNeverStarted = err == nil
+			}
+			if !detachedNeverStarted {
 				return core.Fail("not_found", "The Hosted review attempt is unavailable for this PR.", 404)
 			}
-			// An allowance hold did not start a review. Never project the
+			// A cooldown or proven unused retry did not start a review. Never project the
 			// replacement attempt's state or observer onto the selected row.
 			value = hostedAttemptDiagnostic{AttemptID: a.ID, PullNumber: number, HeadSHA: o.HeadSHA, State: "not_observed"}
 			return nil
