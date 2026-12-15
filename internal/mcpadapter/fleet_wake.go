@@ -32,7 +32,7 @@ func fleetWakeReportArguments(raw json.RawMessage) (arguments, error) {
 }
 
 func fleetWakeReportDefinition() definition {
-	return definition{"fleet_wake_report", "Read a project-scoped fleet wake report, noisiest first, optionally selecting one worker. Uses retained evidence only, with configured sources, attention causes and related work separate from attempted or delivered wakes; unknown timing and missing delivery evidence stay explicit. hours defaults to 24 (1–168); limit defaults to 50 (1–100), with omitted rows reported. No GUI, provider calls, scheduling changes or writes. See docs/worker-wake.md.", map[string]any{"type": "object", "additionalProperties": false, "properties": map[string]any{
+	return definition{"fleet_wake_report", "Project manager/coordinator: read a project-scoped fleet wake report, noisiest first, optionally selecting one worker. Requires the existing manage grant; ordinary readers and writers cannot inspect this fleet view. Uses retained evidence only, with configured sources, attention causes and related work separate from attempted or delivered wakes; unknown timing and missing delivery evidence stay explicit. hours defaults to 24 (1–168); limit defaults to 50 (1–100), with omitted rows reported. No GUI, provider calls, scheduling changes or writes. See docs/worker-wake.md.", map[string]any{"type": "object", "additionalProperties": false, "properties": map[string]any{
 		"hours":     map[string]any{"type": "integer", "minimum": 1, "maximum": 168},
 		"limit":     map[string]any{"type": "integer", "minimum": 1, "maximum": 100},
 		"worker_id": map[string]any{"type": "string", "minLength": 1, "maxLength": 128},

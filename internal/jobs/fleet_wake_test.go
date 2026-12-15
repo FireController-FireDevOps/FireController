@@ -34,9 +34,14 @@ func TestFleetWakeReportRetainedCausesAndIsolation(t *testing.T) {
 	otherToken := a.grant(otherProject, "report-other-token", "read", "write")
 	progressOK(t, a.callWorker("PUT", "/api/v1/projects/"+otherProject+"/workers/"+otherWorker+"/wake-location", otherToken, otherWorker, "report-other-claim", map[string]any{"kind": "codex", "host": "private-host", "target": "private-target"}), 200)
 	reader := a.grant(p, "report-reader", "read")
+	manager := a.grant(p, "report-manager", "manage")
+	// Same credential can read the other project, but manages only this one.
+	if _, err := a.store.DB().Exec(`INSERT INTO grants(credential_id,project_id,can_read,can_write,can_manage) SELECT credential_id,?,1,0,0 FROM grants WHERE project_id=? AND can_manage=1`, otherProject, p); err != nil {
+		t.Fatal(err)
+	}
 	read := func(query string) client.FleetWakeReport {
 		t.Helper()
-		r := a.call("GET", base+"/wake/report"+query, reader, "", nil)
+		r := a.call("GET", base+"/wake/report"+query, manager, "", nil)
 		progressOK(t, r, 200)
 		if strings.Contains(r.Body.String(), "PRIVATE") || strings.Contains(r.Body.String(), "private-target") || strings.Contains(r.Body.String(), otherWorker) {
 			t.Fatalf("private source exposed: %s", r.Body)
@@ -76,15 +81,25 @@ func TestFleetWakeReportRetainedCausesAndIsolation(t *testing.T) {
 		t.Fatal("read changed durable job/event/receipt state")
 	}
 	for _, query := range []string{"?hours=0", "?hours=169", "?limit=0", "?limit=101", "?limit=1&limit=2", "?worker_id=", "?unknown=1"} {
-		progressOK(t, a.call("GET", base+"/wake/report"+query, reader, "", nil), 400)
+		progressOK(t, a.call("GET", base+"/wake/report"+query, manager, "", nil), 400)
 	}
-	progressOK(t, a.call("GET", base+"/wake/report?worker_id="+otherWorker, reader, "", nil), 404)
-	progressOK(t, a.call("GET", "/api/v1/projects/"+otherProject+"/wake/report", reader, "", nil), 403)
+	progressOK(t, a.call("GET", base+"/wake/report?worker_id="+otherWorker, manager, "", nil), 404)
+	progressOK(t, a.call("GET", "/api/v1/projects/"+otherProject+"/wake/report", manager, "", nil), 403)
+	for _, unauthorized := range []string{reader, token} {
+		for _, query := range []string{"", "?worker_id=" + source, "?worker_id=" + worker} {
+			r := a.call("GET", base+"/wake/report"+query, unauthorized, "", nil)
+			progressOK(t, r, 403)
+			if strings.Contains(r.Body.String(), "items") || strings.Contains(r.Body.String(), worker) || strings.Contains(r.Body.String(), source) {
+				t.Fatal("report details exposed in refusal", r.Body)
+			}
+		}
+	}
 	progressOK(t, a.call("GET", base+"/wake/report", "", "", nil), 401)
 }
 
 func TestFleetWakeReportBoundedSuffixAndTimeWindow(t *testing.T) {
-	a, p, token, worker, _, _, _ := primaryFixture(t)
+	a, p, _, worker, _, _, _ := primaryFixture(t)
+	token := a.grant(p, "report-window-manager", "manage")
 	if err := inbox.EnsureSchema(t.Context(), a.store); err != nil {
 		t.Fatal(err)
 	}
@@ -139,7 +154,8 @@ func TestFleetWakeReportControllerMetadataAndQuietPolicy(t *testing.T) {
 		t.Fatal(err)
 	}
 	progressOK(t, a.callWorker("PUT", "/api/v1/projects/"+p+"/workers/"+worker+"/pause", token, worker, "report-pause", map[string]any{"expected_revision": 0, "paused": true, "reason": "PRIVATE pause prose"}), 200)
-	r := a.call("GET", "/api/v1/projects/"+p+"/wake/report?worker_id="+worker, token, "", nil)
+	manager := a.grant(p, "report-notice-manager", "manage")
+	r := a.call("GET", "/api/v1/projects/"+p+"/wake/report?worker_id="+worker, manager, "", nil)
 	progressOK(t, r, 200)
 	if strings.Contains(r.Body.String(), "PRIVATE") {
 		t.Fatal(r.Body.String())

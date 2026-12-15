@@ -58,7 +58,7 @@ func operationHelp(operation string) (operationHelpResponse, bool) {
 	case "workers wake-report":
 		out.Usage = "<bound launcher> workers wake-report [--hours N] [--limit N] [--worker WORKER_ID]"
 		out.Optional = []string{"--hours N (1-168, default 24)", "--limit N (1-100, default 50)", "--worker WORKER_ID"}
-		out.Semantics = []string{"Read-only project-scoped report of retained wake evidence, noisiest first. Configuration and attention causes do not prove a wake was attempted or delivered. Omitted rows, unknown timing and unavailable delivery evidence remain explicit.", "No writes, provider calls or automatic pagination; does not change wake policies or live settings."}
+		out.Semantics = []string{"Read-only project-scoped report of retained wake evidence, noisiest first. Requires the existing manage grant in the selected project. Configuration and attention causes do not prove a wake was attempted or delivered. Omitted rows, unknown timing and unavailable delivery evidence remain explicit.", "No writes, provider calls or automatic pagination; does not change wake policies or live settings."}
 		out.Example = "<bound launcher> workers wake-report --hours 24 --worker WORKER_ID"
 		out.Documentation = "docs/worker-wake.md"
 	case "workers list":
