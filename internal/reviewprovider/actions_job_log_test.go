@@ -1129,21 +1129,27 @@ func TestJobLogPageScanSeparatesIgnoredRangePrefixFromCoverage(t *testing.T) {
 	}
 }
 
-func TestUnverifiedExcerptAtCapCannotLookComplete(t *testing.T) {
+func TestIncompleteUnrangedJobLogCapOmitsUnusableCursors(t *testing.T) {
 	for _, tc := range []struct {
-		unverified bool
-		end        int64
-		want       bool
+		name                 string
+		unranged, incomplete bool
+		end, cursor          int64
+		wantTruncated        bool
+		wantCursor           int64
 	}{
-		{true, jobLogStreamLimit, true},
-		{true, jobLogStreamLimit - 1, false},
-		{false, jobLogStreamLimit, false},
+		{"incomplete prefix at cap", true, true, jobLogStreamLimit, jobLogStreamLimit, true, -1},
+		{"earlier whole-line continuation", true, true, jobLogStreamLimit, jobLogStreamLimit - 8, true, jobLogStreamLimit - 8},
+		{"within cap", true, true, jobLogStreamLimit - 1, jobLogStreamLimit - 1, false, jobLogStreamLimit - 1},
+		{"verified EOF at cap", true, false, jobLogStreamLimit, -1, false, -1},
+		{"validated range may continue", false, true, jobLogStreamLimit, jobLogStreamLimit, false, jobLogStreamLimit},
 	} {
-		var out ActionsJobLog
-		markUnresumableExcerptCap(&out, tc.unverified, tc.end)
-		if out.Truncated != tc.want {
-			t.Fatalf("cap state: %+v, want truncated=%v", tc, tc.want)
-		}
+		t.Run(tc.name, func(t *testing.T) {
+			out := ActionsJobLog{NextOffset: tc.cursor, ResumeOffset: tc.cursor}
+			markUnresumableJobLogCap(&out, tc.unranged, tc.incomplete, tc.end)
+			if out.Truncated != tc.wantTruncated || out.NextOffset != tc.wantCursor || out.ResumeOffset != tc.wantCursor {
+				t.Fatalf("wrong cap result: %+v", out)
+			}
+		})
 	}
 }
 
