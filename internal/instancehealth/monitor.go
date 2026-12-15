@@ -70,6 +70,10 @@ type Monitor struct {
 	branchWitnesses branchAttemptWitnessCache
 	clearanceAfter  struct{ resolvedAt, id string } // bounded in-memory reserved-slot cursor
 	clearOnlyAfter  [branchDelivery + 1]struct{ resolvedAt, id string }
+	normalPushAfter [branchDelivery + 1]struct {
+		lowerPriority  bool
+		lastPushAt, id string
+	}
 
 	// Serialize recovery pagination and publish its checkpoint only after
 	// detector reconciliation commits.
@@ -134,7 +138,10 @@ func (m *Monitor) Check(ctx context.Context) error {
 func (m *Monitor) check(ctx context.Context) (checkErr, inboxErr, pushErr error) {
 	now := m.config.Now().UTC()
 	if err := m.reconcileDetectors(ctx, now); err != nil {
-		return err, nil, nil
+		if ctx.Err() == nil {
+			pushErr = m.pushFor(ctx, m.config.Now().UTC(), branchDelivery, true)
+		}
+		return err, nil, pushErr
 	}
 	// Deliver unrelated issues before any remote branch polling. Keep
 	// branch delivery after its separately committed observation.
@@ -348,7 +355,11 @@ func (m *Monitor) writeInboxFor(ctx context.Context, now time.Time, startup bool
 			return err
 		}
 		// Per-issue failures are reported only after successful sibling writes commit.
-		return remindFor(ctx, tx, ops, now, startup, filter, &isolated, after, &next)
+		deliveryNow := func() time.Time { return now }
+		if filter == branchDelivery {
+			deliveryNow = m.config.Now
+		}
+		return remindFor(ctx, tx, ops, deliveryNow, startup, filter, &isolated, after, &next)
 	}); err != nil {
 		return errors.Join(ErrScheduledInbox, err)
 	}
@@ -770,6 +781,7 @@ func (m *Monitor) pushForExcept(ctx context.Context, now time.Time, filter healt
 	var reservedClearanceID string
 	m.mu.Lock()
 	after := m.clearanceAfter
+	normalAfter := m.normalPushAfter[filter]
 	if clearOnly {
 		after = m.clearOnlyAfter[filter]
 	}
@@ -791,7 +803,12 @@ func (m *Monitor) pushForExcept(ctx context.Context, now time.Time, filter healt
 			scope += watch
 			args = append(args, params...)
 		}
-		order := `kind IN ('wake_failed','wake_stuck','controller_fault'),last_push_at,id`
+		const normalOrder = `kind IN ('wake_failed','wake_stuck','controller_fault'),last_push_at,id`
+		order := normalOrder
+		if !clearOnly && filter != nonBranchDelivery && normalAfter.id != "" {
+			order = "(" + normalOrder + ")<=(?,?,?)," + normalOrder
+			args = append(args, normalAfter.lowerPriority, normalAfter.lastPushAt, normalAfter.id)
+		}
 		if clearOnly {
 			order = "resolved_at,id"
 			if after.id != "" {
@@ -819,14 +836,8 @@ func (m *Monitor) pushForExcept(ctx context.Context, now time.Time, filter healt
 		if clearOnly || filter == nonBranchDelivery || len(pending) < pushPageSize {
 			return nil
 		}
-		for _, issue := range pending {
-			if issue.Kind == branchCIKind && issue.State == "resolved" {
-				return nil
-			}
-		}
-		// A full page of retrying openings must not strand an eligible
-		// branch clearance. Reserve the final slot, without starting a
-		// second transaction or growing the normal delivery budget.
+		// A full normal page must give the rotating branch clearance
+		// one opportunity even if other clearances are on that page.
 		const clearanceQuery = `SELECT ` + issueColumns + ` FROM instance_health_issues
  WHERE ` + operatorIssue + ` AND kind='branch_ci_failed' AND state='resolved'
  AND last_push_at<>'' AND clear_pushed_at='' AND resolved_at>=?`
@@ -845,8 +856,13 @@ func (m *Monitor) pushForExcept(ctx context.Context, now time.Time, filter healt
 		if err != nil {
 			return err
 		}
-		pending[len(pending)-1] = clearance
 		reservedClearanceID = clearance.ID
+		for _, issue := range pending {
+			if issue.ID == clearance.ID {
+				return nil
+			}
+		}
+		pending[len(pending)-1] = clearance
 		return nil
 	})
 	if err != nil {
@@ -917,6 +933,13 @@ func (m *Monitor) pushForExcept(ctx context.Context, now time.Time, filter healt
 			cursor.resolvedAt, cursor.id = issue.ResolvedAt, issue.ID
 			m.mu.Unlock()
 		}
+		if !clearOnly && filter != nonBranchDelivery && len(pending) == pushPageSize && issue.ID != reservedClearanceID && ctx.Err() == nil {
+			m.mu.Lock()
+			cursor := &m.normalPushAfter[filter]
+			cursor.lowerPriority = queued.Kind == "wake_failed" || queued.Kind == "wake_stuck" || queued.Kind == "controller_fault"
+			cursor.lastPushAt, cursor.id = queued.LastPushAt, queued.ID
+			m.mu.Unlock()
+		}
 		if err := m.config.Pusher.Send(ctx, title, priority, body); err != nil {
 			failed = errors.Join(failed, ErrScheduledPush)
 			continue
@@ -934,12 +957,15 @@ func (m *Monitor) pushForExcept(ctx context.Context, now time.Time, filter healt
 			receiptConstraint = errors.As(err, &sqlite) && sqlite.Code()&0xff == 19 // SQLITE_CONSTRAINT
 			return err
 		})
+		finalizeErr := finalize.Err()
 		cancel()
 		if err != nil {
 			failed = errors.Join(failed, err)
-			if (issue.Kind == branchCIKind || openingsBlocked || clearOnly) && issue.State == "resolved" && receiptConstraint && ctx.Err() == nil {
-				// The send has already been accepted. Continue on this page,
-				// but never submit this ID again in the fallback.
+			if receiptConstraint && finalizeErr == nil && ctx.Err() == nil {
+				// This send was accepted but its receipt did not persist.
+				// Keep the failure and let other entries proceed. The same
+				// clearance is excluded from fallback by attemptedClearances;
+				// a later pass can still retry an unrecorded receipt.
 				continue
 			}
 			return failed

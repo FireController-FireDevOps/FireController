@@ -22,13 +22,15 @@ type syntheticHealthPushTransport func(*http.Request) (*http.Response, error)
 func (f syntheticHealthPushTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
 func TestBranchPushUsesCurrentWatchAndRetainsIndependentClearance(t *testing.T) {
-	for _, mode := range []string{"normal", "no-reader", "detector-failure", "initial-watch-error", "watch-error-after-first-push", "ambiguous-clear-before-fallback", "clear-receipt-error-before-fallback", "failed-openings", "normal-clear-receipt-error", "rotate-reserved-clearance"} {
+	for _, mode := range []string{"normal", "no-reader", "local-detector-failure", "detector-failure", "initial-watch-error", "watch-error-after-first-push", "ambiguous-clear-before-fallback", "clear-receipt-error-before-fallback", "failed-openings", "normal-clear-receipt-error", "opening-receipt-error", "rotate-reserved-clearance"} {
 		t.Run(mode, func(t *testing.T) {
 			failReconcile := mode == "detector-failure"
+			localFailure := mode == "local-detector-failure"
 			initialWatchError := mode == "initial-watch-error"
 			rotate := mode == "rotate-reserved-clearance"
 			failedOpenings := mode == "failed-openings" || rotate
 			normalReceiptError := mode == "normal-clear-receipt-error"
+			openingReceiptError := mode == "opening-receipt-error"
 			receiptError := mode == "clear-receipt-error-before-fallback" || normalReceiptError
 			ambiguousClear := mode == "ambiguous-clear-before-fallback" || receiptError || rotate
 			laterWatchError := mode == "watch-error-after-first-push" || (ambiguousClear && !normalReceiptError && !rotate)
@@ -62,9 +64,27 @@ func TestBranchPushUsesCurrentWatchAndRetainsIndependentClearance(t *testing.T) 
 				if _, err := tx.ExecContext(ctx, `UPDATE instance_health_issues SET state='resolved', resolved_at=?, last_push_at=? WHERE subject='project cleared'`, stamp(now), stamp(now.Add(-time.Hour))); err != nil {
 					return err
 				}
+				if openingReceiptError {
+					if _, err := tx.ExecContext(ctx, `CREATE TRIGGER reject_one_open_receipt BEFORE UPDATE OF last_push_at ON instance_health_issues
+ WHEN NEW.id='a-watched' BEGIN SELECT RAISE(ABORT,'synthetic receipt refusal'); END`); err != nil {
+						return err
+					}
+				}
 				if receiptError {
 					if _, err := tx.ExecContext(ctx, `CREATE TRIGGER reject_one_clear_receipt BEFORE UPDATE OF clear_pushed_at ON instance_health_issues
  WHEN NEW.subject='project ambiguous' BEGIN SELECT RAISE(ABORT,'synthetic receipt refusal'); END`); err != nil {
+						return err
+					}
+				}
+				if localFailure {
+					if err := observe(ctx, tx, now.Add(-resolvedRetention-time.Hour), observation{kind: "backup_local", subject: "fixture", severity: "warning", detail: "synthetic"}, nil); err != nil {
+						return err
+					}
+					if _, err := tx.ExecContext(ctx, `UPDATE instance_health_issues SET state='resolved',resolved_at=? WHERE kind='backup_local' AND subject='fixture'`, stamp(now.Add(-resolvedRetention-time.Minute))); err != nil {
+						return err
+					}
+					if _, err := tx.ExecContext(ctx, `CREATE TRIGGER refuse_local_prune BEFORE DELETE ON instance_health_issues
+ WHEN OLD.kind='backup_local' BEGIN SELECT RAISE(ABORT,'synthetic detector failure'); END`); err != nil {
 						return err
 					}
 				}
@@ -140,7 +160,7 @@ func TestBranchPushUsesCurrentWatchAndRetainsIndependentClearance(t *testing.T) 
 				if err := monitor.Check(ctx); err != nil {
 					t.Fatal(err)
 				}
-			} else if failReconcile {
+			} else if failReconcile || localFailure {
 				if checkErr, _, pushErr := monitor.check(ctx); checkErr == nil || pushErr != nil {
 					t.Fatalf("detector=%v push=%v", checkErr, pushErr)
 				}
@@ -149,9 +169,9 @@ func TestBranchPushUsesCurrentWatchAndRetainsIndependentClearance(t *testing.T) 
 				if !errors.As(err, &watchErr) {
 					t.Fatalf("expected watch read error, got %v", err)
 				}
-			} else if normalReceiptError {
+			} else if normalReceiptError || openingReceiptError {
 				if err == nil {
-					t.Fatal("expected accepted clearance receipt to fail")
+					t.Fatal("expected accepted push receipt to fail")
 				}
 			} else if failedOpenings {
 				if !errors.Is(err, ErrScheduledPush) {
@@ -186,16 +206,27 @@ func TestBranchPushUsesCurrentWatchAndRetainsIndependentClearance(t *testing.T) 
 			if failedOpenings {
 				wantWatched = 19
 			}
-			if failReconcile || initialWatchError || mode == "no-reader" {
+			if failReconcile || localFailure || initialWatchError || mode == "no-reader" {
 				wantWatched = 0
 			}
-			if clear != 1 || watched != wantWatched || ambiguousClear && !rotate && ambiguous != 1 || rotate && ambiguous != 0 {
+			// The rotating ordinary page may also retry the earlier refused
+			// clearance, but it must not repeat either clearance in one page.
+			if rotate {
+				wantWatched -= ambiguous
+			}
+			if clear != 1 || watched != wantWatched || ambiguousClear && !rotate && ambiguous != 1 || rotate && ambiguous > 1 {
 				t.Fatalf("unexpected synthetic pushes: %v", titles)
 			}
 			if receiptError || rotate {
 				var withheld string
 				if err := store.DB().QueryRowContext(ctx, "SELECT clear_pushed_at FROM instance_health_issues WHERE subject='project ambiguous'").Scan(&withheld); err != nil || withheld != "" {
 					t.Fatalf("refused or failed clearance had receipt=%q err=%v", withheld, err)
+				}
+			}
+			if openingReceiptError {
+				var receipt string
+				if err := store.DB().QueryRowContext(ctx, "SELECT last_push_at FROM instance_health_issues WHERE id='a-watched'").Scan(&receipt); err != nil || receipt != "" {
+					t.Fatalf("failed opening receipt=%q err=%v", receipt, err)
 				}
 			}
 			var persisted string
@@ -253,5 +284,73 @@ func TestClearOnlyPushRotatesBoundedPageAndRetriesFailures(t *testing.T) {
 	}
 	if len(sent) != 20 || !strings.Contains(sent[0], "project-20 sample") || !strings.Contains(sent[1], "project-00 sample") {
 		t.Fatalf("clearance page did not rotate and retry: %v", sent)
+	}
+}
+
+func TestNormalBranchPushRotatesOpeningsAndClearances(t *testing.T) {
+	for _, openings := range []bool{true, false} {
+		t.Run(fmt.Sprintf("openings=%t", openings), func(t *testing.T) {
+			ctx := t.Context()
+			store, err := core.Open(ctx, filepath.Join(t.TempDir(), "private"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer store.Close()
+			if err := EnsureSchema(ctx, store); err != nil {
+				t.Fatal(err)
+			}
+			now := time.Date(2026, 12, 14, 10, 0, 0, 0, time.UTC)
+			if err := store.BackgroundWrite(ctx, func(ctx context.Context, tx *sql.Tx) error {
+				for i := range 21 {
+					project := fmt.Sprintf("sample-%02d", i)
+					if _, err := tx.ExecContext(ctx, "INSERT INTO projects VALUES(?,?,?,?)", project, project, i+1, "owner/"+project); err != nil {
+						return err
+					}
+					if _, err := tx.ExecContext(ctx, "INSERT INTO project_watched_branches VALUES(?, '[\"main\"]', 1, 'synthetic', ?)", project, stamp(now)); err != nil {
+						return err
+					}
+					subject := branchSubject(project, "main")
+					if err := observe(ctx, tx, now, observation{kind: branchCIKind, subject: subject, severity: "critical", detail: "synthetic"}, nil); err != nil {
+						return err
+					}
+					if _, err := tx.ExecContext(ctx, `UPDATE instance_health_issues SET id=? WHERE subject=?`, project, subject); err != nil {
+						return err
+					}
+					if !openings || i == 20 {
+						// Make the late-sorting row an early clearance witness.
+						resolved := now.Add(-time.Duration(i) * time.Minute)
+						if _, err := tx.ExecContext(ctx, `UPDATE instance_health_issues SET state='resolved',resolved_at=?,last_push_at=? WHERE subject=?`, stamp(resolved), stamp(now.Add(-time.Hour)), subject); err != nil {
+							return err
+						}
+					}
+				}
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			seen := map[string]bool{}
+			page := map[string]bool{}
+			pusher := NewPusher("https://unused.invalid/synthetic", &http.Client{Transport: syntheticHealthPushTransport(func(r *http.Request) (*http.Response, error) {
+				title := r.Header.Get("Title")
+				if page[title] {
+					t.Errorf("duplicate clearance or opening in one page: %s", title)
+				}
+				page[title], seen[title] = true, true
+				return nil, errors.New("synthetic refused delivery")
+			})})
+			m := New(store, Config{Now: func() time.Time { return now }, Pusher: pusher})
+			for range 2 {
+				page = map[string]bool{}
+				if err := m.pushFor(ctx, now, branchDelivery, false); !errors.Is(err, ErrScheduledPush) {
+					t.Fatalf("expected pending retryable sends: %v", err)
+				}
+				if len(page) != 20 {
+					t.Fatalf("normal page has %d sends, want 20", len(page))
+				}
+			}
+			if len(seen) != 21 {
+				t.Fatalf("normal pages tried %d distinct episodes, want 21", len(seen))
+			}
+		})
 	}
 }

@@ -453,11 +453,11 @@ func (h healthDelivery) where() string {
 	}
 }
 
-func remindFor(ctx context.Context, tx *sql.Tx, ops operators, now time.Time, startup bool, filter healthDelivery, isolated *[]error, after string, next *string) error {
+func remindFor(ctx context.Context, tx *sql.Tx, ops operators, deliveryNow func() time.Time, startup bool, filter healthDelivery, isolated *[]error, after string, next *string) error {
 	if len(ops.workers) == 0 {
 		return nil
 	}
-	cutoff := stamp(now.Add(-reminderInterval))
+	cutoff := stamp(deliveryNow().Add(-reminderInterval))
 	scope := operatorIssue + filter.where()
 	if startup {
 		// Passive reports are age-checked and boot has already observed
@@ -503,12 +503,11 @@ func remindFor(ctx context.Context, tx *sql.Tx, ops operators, now time.Time, st
 	if len(due) == pageSize {
 		*next = due[len(due)-1].ID
 	}
-	at := stamp(now)
 	for _, issue := range due {
 		if _, err = tx.ExecContext(ctx, "SAVEPOINT health_inbox_issue"); err != nil {
 			return err
 		}
-		if err = deliverDueIssue(ctx, tx, ops, issue, at); err != nil {
+		if err = deliverDueIssue(ctx, tx, ops, issue, deliveryNow); err != nil {
 			if ctx.Err() != nil {
 				return err
 			}
@@ -524,13 +523,13 @@ func remindFor(ctx context.Context, tx *sql.Tx, ops operators, now time.Time, st
 	return nil
 }
 
-func deliverDueIssue(ctx context.Context, tx *sql.Tx, ops operators, issue Issue, at string) error {
+func deliverDueIssue(ctx context.Context, tx *sql.Tx, ops operators, issue Issue, deliveryNow func() time.Time) error {
 	if issue.NotifiedAt == "" {
 		sent, err := notify(ctx, tx, ops, issue, "open", noticeBody(issue, "issue opened"))
 		if err != nil || !sent {
 			return err
 		}
-		_, err = tx.ExecContext(ctx, `UPDATE instance_health_issues SET notified_at=? WHERE id=?`, at, issue.ID)
+		_, err = tx.ExecContext(ctx, `UPDATE instance_health_issues SET notified_at=? WHERE id=?`, stamp(deliveryNow()), issue.ID)
 		return err
 	}
 	n := issue.Reminders + 1
@@ -538,7 +537,7 @@ func deliverDueIssue(ctx context.Context, tx *sql.Tx, ops operators, issue Issue
 	if err != nil || !sent {
 		return err
 	}
-	_, err = tx.ExecContext(ctx, `UPDATE instance_health_issues SET reminders=?,last_reminder_at=? WHERE id=?`, n, at, issue.ID)
+	_, err = tx.ExecContext(ctx, `UPDATE instance_health_issues SET reminders=?,last_reminder_at=? WHERE id=?`, n, stamp(deliveryNow()), issue.ID)
 	return err
 }
 
