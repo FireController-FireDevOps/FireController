@@ -210,6 +210,16 @@ class SelectionTests(unittest.TestCase):
             self.assertIsNone(re.fullmatch(call.skip, omitted + "Other"))
             self.assertIsNotNone(re.search(call.run, "TestRegular"))
 
+    def test_adoption_maximum_batch_uses_ordinary_budget_not_race_shards(self):
+        package = GO.MODULE + "/internal/adoptionholds"
+        witness = "TestAdoptionObligationsMaximumBatchUsesOrdinaryWriteBudget"
+        budget = GO.ordinary_budget_tests()
+        durations = {package: (20, {witness: 15, "TestConcurrentExactReplayAndSourceCAS": 1})}
+        units = list(GO.units_for([package], durations, budget))
+        call, = GO.invocations(units, durations, budget)
+        self.assertIsNotNone(re.fullmatch(call.skip, witness))
+        self.assertIsNone(re.fullmatch(call.skip, "TestConcurrentExactReplayAndSourceCAS"))
+
     def test_package_inventory_refuses_empty_invalid_and_duplicate_inputs(self):
         for raw in ["", "other.example/package\n", f"{GO.MODULE}/cmd/fcd\n{GO.MODULE}/cmd/fcd\n"]:
             with self.subTest(inventory=raw), mock.patch.object(GO.subprocess, "check_output", return_value=raw):
