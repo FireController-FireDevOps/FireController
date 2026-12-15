@@ -1045,8 +1045,11 @@ export class Api {
     const value = await this.finiteGet(withQuery(this.projectRoute('map/editorial'), query), signal, undefined, maxBytes, assessmentJSON);
     if (!coordinationPage(value, limit)) throw new ApiError('invalid_response', 'The service returned an invalid Project page.');
     let previousPosition = -1, previousID = '';
+    const seenIDs = new Set<string>();
     for (const item of value.items) {
       if (!record(item) || typeof item.id !== 'string' || !validMapEntry(item, this.projectId, item.id) || item.archived) throw new ApiError('invalid_response', 'The service returned invalid Project content.');
+      if (seenIDs.has(item.id)) throw new ApiError('invalid_response', 'The service returned duplicate Project content.');
+      seenIDs.add(item.id);
       const position = item.position ?? 0;
       if (position < previousPosition || position === previousPosition && item.id <= previousID) throw new ApiError('invalid_response', 'The service returned unordered Project content.');
       previousPosition = position; previousID = item.id;

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useParams } from 'react-router';
 import { infiniteQueryOptions, replaceEqualDeep, useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query';
-import type { InfiniteData } from '@tanstack/react-query';
+import type { InfiniteData, QueryClient } from '@tanstack/react-query';
 import { Pager, ReadState, signalFor, usePaging, useWorkspace, type Session } from './workspace';
 import { useProjectHeading } from './presentation-context';
 import { ApiError, projectMapURL } from './api';
@@ -75,6 +75,11 @@ export function projectEditorialQueryOptions(session: Session, key: readonly str
   });
 }
 
+export async function refreshProjectEditorialFirstPage(client: QueryClient, options: ReturnType<typeof projectEditorialQueryOptions>) {
+  if (client.getQueryState(options.queryKey)?.fetchStatus !== 'idle') return;
+  return client.fetchInfiniteQuery({ ...options, pages: 1, staleTime: 0, retry: false });
+}
+
 function ProjectEditorial({ label }: { label: string }) {
   const { session, key } = useWorkspace();
   const client = useQueryClient();
@@ -88,7 +93,7 @@ function ProjectEditorial({ label }: { label: string }) {
     attemptedRestart.current = restartCursor;
     // Keep the clean prefix on temporary failure; only fresh success
     // replaces it. A retry never starts with the discarded cursor.
-    void client.fetchInfiniteQuery({ ...options, pages: 1, staleTime: 0, retry: false }).catch(() => {});
+    void refreshProjectEditorialFirstPage(client, options).catch(() => {});
   }, [client, options, restartCursor]);
   // Let ReadState invoke the workspace reconnect policy even with cached pages.
   const accessEnded = query.error instanceof ApiError && terminalBrowserSession(query.error);
@@ -108,7 +113,7 @@ function ProjectEditorial({ label }: { label: string }) {
     <ReadState error={entries.length ? undefined : query.error} loading={query.isPending} empty={false}>
       {entries.length ? <div className="project-editorial-body">{entries.map(entry => <ProjectEditorialEntry key={entry.id} entry={entry} />)}</div> : <p className="editorial-empty">No Project content has been added yet.</p>}
     </ReadState>
-    {editorialRefreshFailed && <div className="editorial-more">{entries.length > 0 && <p className="notice" role="status">Showing previously loaded Project content. The latest version could not be loaded.</p>}<button type="button" disabled={query.fetchStatus !== 'idle'} onClick={() => { void query.refetch({ cancelRefetch: false }); }}>{query.isFetching ? 'Refreshing Project content&' : 'Retry Project refresh'}</button></div>}
+    {editorialRefreshFailed && <div className="editorial-more">{entries.length > 0 && <p className="notice" role="status">Showing previously loaded Project content. The latest version could not be loaded.</p>}<button type="button" disabled={query.fetchStatus !== 'idle'} onClick={() => { void refreshProjectEditorialFirstPage(client, options).catch(() => {}); }}>{query.isFetching ? 'Refreshing Project content&' : 'Retry Project refresh'}</button></div>}
     {!accessEnded && restartRequired && <div className="editorial-more"><button type="button" disabled={query.fetchStatus !== 'idle'} onClick={restart}>{query.isFetching ? 'Refreshing Project content&' : 'Refresh Project content'}</button></div>}
     {!accessEnded && !editorialRefreshFailed && !restartRequired && query.hasNextPage && <div className="editorial-more"><button type="button" disabled={query.fetchStatus !== 'idle'} onClick={() => { void query.fetchNextPage({ cancelRefetch: false }); }}>{query.isFetchingNextPage ? 'Loading more&' : 'Load more Project content'}</button></div>}
     {!accessEnded && (query.isFetchNextPageError || restartRequired && query.isError) && <p className="notice" role="alert">{restartRequired ? 'Project content could not be refreshed. Try again.' : 'More Project content could not be loaded. Try again.'}</p>}

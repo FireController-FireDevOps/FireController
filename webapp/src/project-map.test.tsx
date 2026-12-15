@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { InfiniteQueryObserver, QueryClient, QueryClientProvider, QueryObserver } from '@tanstack/react-query';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { MemoryRouter } from 'react-router';
-import { JobWorkstreamPanel, MapEntryContent, MapSummaryRows, MapHistoryRows, MapRevisionContent, ProjectMap, projectEditorialQueryOptions, WorkstreamReferenceContent } from './project-map';
+import { JobWorkstreamPanel, MapEntryContent, MapSummaryRows, MapHistoryRows, MapRevisionContent, ProjectMap, projectEditorialQueryOptions, refreshProjectEditorialFirstPage, WorkstreamReferenceContent } from './project-map';
 import type { Page, ProjectMapEntry } from './types';
 import { refreshProjectMetadata } from './project-metadata';
 import { ApiError } from './api';
@@ -273,9 +273,10 @@ it('labels retained editorial content as stale until an independent retry succee
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const key = ['workspace', 'project_one'];
   let available = false;
-  const projectMapEditorial = vi.fn(async (): Promise<Page<ProjectMapEntry>> => {
+  const projectMapEditorial = vi.fn(async (request: { cursor?: string }): Promise<Page<ProjectMapEntry>> => {
     if (!available) throw new ApiError('invalid_response', 'Temporary editorial response error');
-    return { items: [{ ...entry, title: 'Current Project section' }], has_more: false };
+    if (request.cursor) return { items: [{ ...entry, id: 'fresh_continuation', title: 'Fresh continuation' }], has_more: false };
+    return { items: [{ ...entry, title: 'Current Project section' }], has_more: true, cursor: 'fresh-next' };
   });
   const session = { api: { projectMapEditorial }, controller: new AbortController() } as unknown as Session;
   const options = projectEditorialQueryOptions(session, key);
@@ -307,12 +308,17 @@ it('labels retained editorial content as stale until an independent retry succee
     expect(projectMapEditorial).toHaveBeenCalledTimes(1);
 
     available = true;
-    await observer.refetch({ cancelRefetch: false });
+    await refreshProjectEditorialFirstPage(client, options);
     const fresh = render();
     expect(fresh).toContain('Current Project section');
     expect(fresh).not.toContain('Previously loaded section');
     expect(fresh).not.toContain('Previously loaded continuation');
     expect(fresh).not.toContain('Showing previously loaded Project content.');
     expect(projectMapEditorial).toHaveBeenCalledTimes(2);
+    expect(projectMapEditorial.mock.calls.map(([request]) => request.cursor)).toEqual([undefined, undefined]);
+    expect(fresh).toContain('Load more Project content');
+    await observer.fetchNextPage();
+    expect(projectMapEditorial.mock.calls.map(([request]) => request.cursor)).toEqual([undefined, undefined, 'fresh-next']);
+    expect(render()).toContain('Fresh continuation');
   } finally { unsubscribe(); client.clear(); }
 });
