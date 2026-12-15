@@ -14,6 +14,8 @@ func TestDecodeWakeLocationWire(t *testing.T) {
 		{"never claimed", `{"worker_id":"worker","revision":0}`, true, WakeLocation{WorkerID: "worker"}},
 		{"cleared", `{"worker_id":"worker","revision":3}`, true, WakeLocation{WorkerID: "worker", Revision: 3}},
 		{"present", `{"worker_id":"worker","revision":3,"kind":"codex","host":"machine","target":"chat","claimed_at":"2026-12-14T00:00:00Z","host_wake":true}`, true, WakeLocation{WorkerID: "worker", Revision: 3, WakeLocationClaim: WakeLocationClaim{"codex", "machine", "chat"}, ClaimedAt: "2026-12-14T00:00:00Z", HostWake: true}},
+		{"retained maintenance only", `{"worker_id":"worker","revision":3,"kind":"codex","host":"machine","target":"-archived-thread"}`, true, WakeLocation{WorkerID: "worker", Revision: 3, WakeLocationClaim: WakeLocationClaim{"codex", "machine", "-archived-thread"}}},
+		{"retained location cannot advertise approval", `{"worker_id":"worker","revision":3,"kind":"codex","host":"machine","target":"-archived-thread","host_wake":true}`, false, WakeLocation{}},
 		{"incomplete Codex", `{"worker_id":"worker","revision":3,"kind":"codex","host":"machine"}`, false, WakeLocation{}},
 		{"no revision", `{"worker_id":"worker"}`, false, WakeLocation{}},
 		{"unexpected", `{"worker_id":"worker","revision":3,"unknown":true}`, false, WakeLocation{}},

@@ -12,9 +12,7 @@ Enrollment records a proposal, not a delivery authorization. An instance
 administrator must independently verify the worker's intended existing chat on
 the named host, then approve its exact current revision, claim generation, host, and target through
 the native `PUT /api/v1/projects/{project_id}/wake/approvals/{worker_id}` route.
-Use the usual idempotency key and JSON fields `expected_revision`, `expected_claim_generation`,
-`host`, and `target`. Read `claim_generation` with the revision from the same
-worker wake-location response. Refresh that response after an approval. Previously saved claims are not automatically approved. Clearing
+Use the usual idempotency key and JSON fields `expected_revision`, `expected_claim_generation`, `host`, and `target`. The worker reads its own `GET /api/v1/projects/{project_id}/workers/{worker_id}/wake-location` using a connector credential with project read access explicitly bound to that worker. It passes the response's `revision`, `claim_generation`, `host`, and `target` to the instance administrator; the first two map to `expected_revision` and `expected_claim_generation`. The worker refreshes the same read after approval to see the new generation and `host_wake: true`. Administrator or manager access alone does not grant this self-read. The manager's `GET /api/v1/projects/{project_id}/wake/claims/{worker_id}` revalidates an existing approved delivery against its known host, generation, and attention sequence; it does not supply the enrollment revision. Previously saved claims are not automatically approved.  Clearing
 or changing a claim invalidates approval, and each new approval starts delivery
 at that point without replaying earlier attention. One host/chat destination
 cannot have two approved workers. Merely knowing its coordinates is not proof.

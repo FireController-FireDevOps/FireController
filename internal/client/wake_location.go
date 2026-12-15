@@ -51,7 +51,11 @@ func decodeWakeLocation(data []byte, dst any) error {
 		ClaimGeneration:   wire.ClaimGeneration,
 		WorkerID:          wire.WorkerID, Revision: wire.Revision, ClaimedAt: wire.ClaimedAt, HostWake: wire.HostWake,
 	}
-	if value.Revision < 0 || value.ClaimGeneration < 0 || value.Kind == "codex" && ValidateWakeLocationClaim(value.WakeLocationClaim) != nil {
+	// This is an owner maintenance read; a retained location can predate
+	// today's destination rules, but it must never advertise host approval.
+	if value.Revision < 0 || value.ClaimGeneration < 0 ||
+		value.Kind == "codex" && (!wakeToken(value.Host, 253) || !wakeToken(value.Target, 200)) ||
+		value.HostWake && ValidateWakeLocationClaim(value.WakeLocationClaim) != nil {
 		return invalidResponse()
 	}
 	*dst.(*WakeLocation) = value
