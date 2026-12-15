@@ -29,6 +29,26 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
+func isMapUpdateReceipt(data []byte, entryID string, revision int64) bool {
+	var receipt client.ProjectMapReceipt
+	return json.Unmarshal(data, &receipt) == nil &&
+		receipt.ID == entryID && receipt.Revision == revision && receipt.Outcome == "updated"
+}
+
+func TestPackagedMapUpdateReceiptShape(t *testing.T) {
+	for _, fixture := range []struct {
+		body     string
+		revision int64
+	}{
+		{`{"id":"entry_fixture","revision":2,"outcome":"updated"}`, 2},
+		{`{"outcome":"updated","revision":3,"id":"entry_fixture"}`, 3},
+	} {
+		if !isMapUpdateReceipt([]byte(fixture.body), "entry_fixture", fixture.revision) {
+			t.Fatal("expected successful Map update receipt was not recognized")
+		}
+	}
+}
+
 // Small edits travel as small edits, while explicit publication still pins the
 // selected audience-facing revision. All executable traffic is synthetic local
 // traffic; the test never builds binaries or borrows an installed profile.
@@ -200,6 +220,9 @@ func TestPackagedTextAuthoringSmoke(t *testing.T) {
 	patch := write("next-change.json", map[string]any{"next": "One new milestone"})
 	args := []string{"map", "update", created.ID, "--file", patch, "--expect-revision", "1", "--key", "authoring-map-update"}
 	firstReceipt := call(args...)
+	if !isMapUpdateReceipt(firstReceipt, created.ID, 2) {
+		t.Fatal("CLI Map update did not return the expected ID, revision and outcome")
+	}
 	if !bytes.Equal(firstReceipt, call(args...)) || len(firstReceipt) > 512 {
 		t.Fatal("compact map update replay failed")
 	}
@@ -254,7 +277,10 @@ func TestPackagedTextAuthoringSmoke(t *testing.T) {
 	}
 	mcpBody, err := json.Marshal(result.StructuredContent)
 	text, ok := result.Content[0].(*mcp.TextContent)
-	if err != nil || !ok || !jsonEqual(mcpBody, []byte(text.Text)) || len(mcpBody) > 512 {
+	if err != nil || !ok || !isMapUpdateReceipt(mcpBody, created.ID, 3) || !isMapUpdateReceipt([]byte(text.Text), created.ID, 3) {
+		t.Fatal("MCP Map update did not return the expected ID, revision and outcome")
+	}
+	if !jsonEqual(mcpBody, []byte(text.Text)) || len(mcpBody) > 512 {
 		t.Fatal("authoring MCP receipt is not compact matching JSON")
 	}
 	closeMCP()
