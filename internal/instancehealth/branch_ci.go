@@ -1120,7 +1120,8 @@ func persistBranchSubject(ctx context.Context, tx *sql.Tx, subject string, upser
 	// An operator opening covers the matching exact observation and
 	// contact occurrence, never a later red-to-red revisit of its set.
 	if !overflow && issue.ID != "" && receipt.Issue == issue.ID && receipt.Project == project &&
-		receipt.Transition == observed.redTransitions[subject] && slices.Contains(receipt.Delivered, worker) {
+		(receipt.Transition == observed.redTransitions[subject] ||
+			(receipt.FailureSet != "" && receipt.FailureSet == observed.redFailureSets[subject])) && slices.Contains(receipt.Delivered, worker) {
 		if receipt.ContactCursor != "" {
 			cursor, err := branchContactCursor(ctx, tx, subject)
 			if err != nil {
@@ -1139,15 +1140,18 @@ func persistBranchSubject(ctx context.Context, tx *sql.Tx, subject string, upser
 	// repeat the notice. Bind the delivered observation to the current
 	// occurrence and recipient so a real intervening transition may re-open it.
 	contactKey := "instance_health:branch_contact_exact:" + subject
-	transition := observed.redTransitions[subject]
+	transition, failureSet := observed.redTransitions[subject], observed.redFailureSets[subject]
 	if !overflow && transition != "" && (len(prior.Failed) != 0 || prior.Overflow) {
 		cursor, err := branchContactCursor(ctx, tx, subject)
 		if err != nil {
 			return branchContactError{err}
 		}
 		var exact bool
-		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM metadata WHERE key=? AND value=?)`,
-			contactKey, cursor+" "+worker+" "+transition).Scan(&exact); err != nil {
+		// Legacy receipts bind the original head; current receipts bind the
+		// same repository and failure set independently of head movement.
+		prefix := cursor + " " + worker + " "
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM metadata WHERE key=? AND (value=? OR (?<>'' AND value=?)))`,
+			contactKey, prefix+transition, failureSet, prefix+"set:"+failureSet).Scan(&exact); err != nil {
 			return branchContactError{err}
 		}
 		if cursor != "" && cursor != "0" && exact {
@@ -1164,8 +1168,12 @@ func persistBranchSubject(ctx context.Context, tx *sql.Tx, subject string, upser
 		return branchContactError{err}
 	}
 	if id != "" && transition != "" {
+		identity := transition
+		if failureSet != "" {
+			identity = "set:" + failureSet
+		}
 		if _, err := tx.ExecContext(ctx, `INSERT INTO metadata(key,value) VALUES(?,?)
- ON CONFLICT(key) DO UPDATE SET value=excluded.value`, contactKey, revision+" "+worker+" "+transition); err != nil {
+ ON CONFLICT(key) DO UPDATE SET value=excluded.value`, contactKey, revision+" "+worker+" "+identity); err != nil {
 			return branchContactError{err}
 		}
 	}
