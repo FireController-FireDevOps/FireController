@@ -78,7 +78,8 @@ type Monitor struct {
 	branchRecoveryAfter string
 
 	// Keep independent committed cursors for the scheduled notice filters.
-	inboxMu    sync.Mutex
+	inboxOnce  sync.Once
+	inboxGate  chan struct{}
 	inboxAfter [3]string
 }
 
@@ -318,9 +319,25 @@ func (m *Monitor) writeInbox(ctx context.Context, now time.Time, startup bool) e
 	return m.writeInboxFor(ctx, now, startup, allDelivery)
 }
 
+// acquireInbox serializes both durable delivery and in-memory cursor publication.
+func (m *Monitor) acquireInbox(ctx context.Context) error {
+	m.inboxOnce.Do(func() { m.inboxGate = make(chan struct{}, 1) })
+	select {
+	case m.inboxGate <- struct{}{}:
+		if ctx.Err() == nil {
+			return nil
+		}
+		<-m.inboxGate
+	case <-ctx.Done():
+	}
+	return errors.Join(ErrScheduledInbox, ctx.Err(), context.Cause(ctx))
+}
+
 func (m *Monitor) writeInboxFor(ctx context.Context, now time.Time, startup bool, filter healthDelivery) error {
-	m.inboxMu.Lock()
-	defer m.inboxMu.Unlock()
+	if err := m.acquireInbox(ctx); err != nil {
+		return err
+	}
+	defer func() { <-m.inboxGate }()
 	var after, next string
 	if !startup {
 		after = m.inboxAfter[filter]
