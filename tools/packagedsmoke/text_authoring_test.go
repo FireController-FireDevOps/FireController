@@ -383,6 +383,10 @@ func TestPackagedTextAuthoringSmoke(t *testing.T) {
 	if lostErr != nil || lostDiagnostic.len() != 0 {
 		t.Fatal("discarded-receipt apply did not finish")
 	}
+	decode(t, call("publication", "read"), &config)
+	if config.Revision != 2 || config.Manifest.Description != "Changed introduction only" {
+		t.Fatal("discarded-receipt apply did not commit the approved revision before replay")
+	}
 	recovered := call(applyArgs...)
 	if !isPublicationApplyReceipt(recovered, 2) {
 		t.Fatal("prepared publication replay did not recover the revision 2 apply receipt")

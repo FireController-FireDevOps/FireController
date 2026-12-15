@@ -183,8 +183,9 @@ func TestPublicationPrepareRacingOutputAndFailedReceiptKeepRecoverableFiles(t *t
 	if raw, _ := os.ReadFile(collisionPath); string(raw) != "concurrent file" {
 		t.Fatal("concurrent file replaced")
 	}
-	if files, _ := filepath.Glob(filepath.Join(filepath.Dir(collisionPath), ".fc-publication-*")); len(files) != 0 {
-		t.Fatal("staging file leaked", files)
+	files, err := os.ReadDir(filepath.Dir(collisionPath))
+	if err != nil || len(files) != 1 || files[0].Name() != filepath.Base(collisionPath) {
+		t.Fatal("collision path or staging cleanup changed", files, err)
 	}
 	for _, writer := range []interface{ Write([]byte) (int, error) }{failedMutationOutput{}, shortMapOutput{}} {
 		output := filepath.Join(t.TempDir(), "approved.json")

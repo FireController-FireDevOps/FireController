@@ -1,7 +1,8 @@
 import { chromium, expect } from '../../webapp/node_modules/@playwright/test/index.mjs';
 import fs from 'node:fs/promises';
 
-let browser, server;
+let browser, server, result;
+let browserClosed = false;
 let phase = 'configuration';
 let checkpoint = '';
 let external = 0;
@@ -30,7 +31,8 @@ try {
   need(appearance.status===200&&(await appearance.json()).revision===1);
 
   server = await chromium.launchServer({headless:true, ...(config.executable ? {executablePath:config.executable} : {}), timeout:5000, proxy:{server:config.proxy, bypass:'127.0.0.1,localhost'}, args:['--disable-background-networking','--no-first-run']});
-  console.log(JSON.stringify({event:'browser_started', pid:server.process().pid}));
+  server.once('close', () => { browserClosed = true; });
+  console.log(JSON.stringify({event:'browser_started'}));
   browser = await chromium.connect(server.wsEndpoint(), {timeout:5000});
   const context = await browser.newContext({viewport:{width:390,height:900}});
   context.on('request', request => {
@@ -276,12 +278,24 @@ try {
   need(publicPrivateSessionLookups===0);
   await anonymous.close();
   need(publicReads===2&&publicSnapshots===1&&publicHistory===0&&publicPrivateRequests===0&&publicWrites===0&&publicErrors===0&&external===0);
-  await browser.close(); browser = undefined; await server.close(); server = undefined;
-  console.log(JSON.stringify({state:'PASS',editorial_reads:editorialReads,compact_reads:compactReads,individual_reads:individualReads,external_page_requests:external,fixture_entries:writes,appearance_fixture_calls:1,session_posts:sessionPosts,session_deletes:sessionDeletes,session_renewals:sessionRenewals,domain_writes:domainWrites,errors,publication_fixture_calls:publicationCalls,public_reads:publicReads,public_snapshots:publicSnapshots,public_history:publicHistory,public_private_requests:publicPrivateRequests,public_private_session_lookups:publicPrivateSessionLookups,public_writes:publicWrites,public_errors:publicErrors,viewports:[1440,390,320]}));
+  result={state:'PASS',editorial_reads:editorialReads,compact_reads:compactReads,individual_reads:individualReads,external_page_requests:external,fixture_entries:writes,appearance_fixture_calls:1,session_posts:sessionPosts,session_deletes:sessionDeletes,session_renewals:sessionRenewals,domain_writes:domainWrites,errors,publication_fixture_calls:publicationCalls,public_reads:publicReads,public_snapshots:publicSnapshots,public_history:publicHistory,public_private_requests:publicPrivateRequests,public_private_session_lookups:publicPrivateSessionLookups,public_writes:publicWrites,public_errors:publicErrors,viewports:[1440,390,320]};
 } catch {
-  console.log(JSON.stringify({state:'FAIL',phase,checkpoint}));
+  result={state:'FAIL',phase,checkpoint};
   process.exitCode = 1;
 } finally {
-  if (browser) await browser.close().catch(() => {});
-  if (server) await server.close().catch(() => {});
+  if (server && !browserClosed) {
+    const child = server.process();
+    if (child.exitCode === null && child.signalCode === null) {
+      // Playwright owns the live child. Do not explicitly force-kill a
+      // Chromium group or act on a child that has already exited.
+      try { await server.close(); browserClosed = true; } catch {}
+    }
+  }
+  const closed = !server || browserClosed;
+  console.log(JSON.stringify({event:'browser_shutdown',closed}));
+  if (!closed && result.state === 'PASS') {
+    result={state:'FAIL',phase,checkpoint};
+    process.exitCode = 1;
+  }
+  console.log(JSON.stringify(result));
 }

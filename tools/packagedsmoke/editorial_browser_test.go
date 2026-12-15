@@ -114,36 +114,34 @@ func TestPackagedEditorialBrowserSmoke(t *testing.T) {
 	}
 	script, _ := filepath.Abs("editorial_browser.mjs")
 	command := exec.Command(node, script, configFile)
-	command.Env, command.SysProcAttr, command.WaitDelay = env, &syscall.SysProcAttr{Setpgid: true}, time.Second
-	output, stderr := &browserOutput{}, &boundedOutput{}
+	command.Env, command.WaitDelay = env, time.Second
+	output, stderr := &boundedOutput{}, &boundedOutput{}
 	command.Stdout, command.Stderr = output, stderr
 	if command.Start() != nil {
 		t.Fatal("editorial browser driver could not start")
 	}
 	done := make(chan error, 1)
 	go func() { done <- command.Wait() }()
-	joined, shutdownConfirmed := false, false
+	joined := false
 	defer func() {
-		if shutdownConfirmed {
+		if joined {
 			return
 		}
-		if pid := output.browserPID(); pid > 1 {
-			_ = syscall.Kill(-pid, syscall.SIGKILL)
-		}
-		_ = syscall.Kill(-command.Process.Pid, syscall.SIGKILL)
-		if !joined {
-			select {
-			case <-done:
-			case <-time.After(stepTimeout):
-				t.Error("owned editorial browser driver did not join")
-			}
+		// Signal only the owned child handle. Never signal a recorded
+		// Chromium PID or an already reaped process group.
+		_ = command.Process.Kill()
+		select {
+		case <-done:
+		case <-time.After(stepTimeout):
+			t.Error("owned editorial browser driver did not join")
 		}
 	}()
 	select {
 	case err = <-done:
 		joined = true
 	case <-ctx.Done():
-		_ = syscall.Kill(-command.Process.Pid, syscall.SIGTERM)
+		// Give the driver and Playwright time to close the owned browser.
+		_ = command.Process.Signal(syscall.SIGTERM)
 		select {
 		case <-done:
 			joined = true
@@ -152,26 +150,19 @@ func TestPackagedEditorialBrowserSmoke(t *testing.T) {
 		t.Fatal("packaged editorial browser workload exceeded 45 seconds")
 	}
 	lines := bytes.Split(bytes.TrimSpace(output.bytes()), []byte("\n"))
-	// A clean exit and PASS occur after the driver closes Chromium. Disarm
-	// retired groups even if a separate stderr or counter assertion fails.
-	if err == nil && len(lines) == 2 && output.len() <= 64<<10 {
-		var result struct {
-			State string `json:"state"`
-		}
-		shutdownConfirmed = json.Unmarshal(lines[1], &result) == nil && result.State == "PASS"
-	}
+	shutdownConfirmed := len(lines) >= 2 && editorialShutdownConfirmed(lines[len(lines)-2])
 	if err != nil || stderr.len() != 0 || output.len() > 64<<10 {
 		for _, line := range bytes.Split(bytes.TrimSpace(output.bytes()), []byte("\n")) {
 			if phase, checkpoint, ok := editorialFailureLabel(line); ok {
 				t.Logf("editorial safe failure phase=%s checkpoint=%s", phase, checkpoint)
 			}
 		}
-		t.Fatalf("packaged editorial browser failed; raw output withheld to protect fixture credentials")
+		t.Fatalf("packaged editorial browser failed; browser shutdown confirmed: %t; raw output withheld to protect fixture credentials", shutdownConfirmed)
 	}
-	if len(lines) != 2 {
-		t.Fatal("invalid editorial browser output record count")
+	if len(lines) != 3 || !shutdownConfirmed {
+		t.Fatal("missing editorial browser shutdown proof or invalid output record count")
 	}
-	counters, ok := editorialResultCounters(lines[1])
+	counters, ok := editorialResultCounters(lines[2])
 	if !ok {
 		t.Fatal("invalid editorial browser result; raw output withheld")
 	}
@@ -183,6 +174,25 @@ func TestPackagedEditorialBrowserSmoke(t *testing.T) {
 		t.Fatal("editorial browser smoke changed fcd")
 	}
 	t.Logf("packaged editorial browser passed: elapsed=%s editorial_reads=%d compact_reads=%d individual_reads=%d external_http=0 browser_domain_writes=0 browser_errors=0 session_posts=1 session_deletes=1 fixture_entries=%d appearance_fixture_calls=1 publication_fixture_calls=5 public_reads=2 public_snapshots=1 public_history=0 public_private_requests=0 public_private_session_lookups=0 public_writes=0 public_errors=0 viewports=1440,390,320", time.Since(started).Round(time.Millisecond), counters["editorial_reads"], counters["compact_reads"], counters["individual_reads"], counters["fixture_entries"])
+}
+
+func editorialShutdownConfirmed(line []byte) bool {
+	var proof struct {
+		Event  string `json:"event"`
+		Closed bool   `json:"closed"`
+	}
+	return json.Unmarshal(line, &proof) == nil && proof.Event == "browser_shutdown" && proof.Closed
+}
+
+func TestEditorialBrowserShutdownProofDoesNotDependOnPass(t *testing.T) {
+	if !editorialShutdownConfirmed([]byte(`{"event":"browser_shutdown","closed":true}`)) {
+		t.Fatal("confirmed browser shutdown was not recognized")
+	}
+	for _, record := range []string{`{"state":"PASS"}`, `{"state":"FAIL"}`, `{"event":"browser_shutdown","closed":false}`} {
+		if editorialShutdownConfirmed([]byte(record)) {
+			t.Fatal("assertion outcome or failed close became shutdown proof")
+		}
+	}
 }
 
 // Every measured counter must decode as an explicit integer, even when the
