@@ -65,6 +65,23 @@ class ValidateCiTests(unittest.TestCase):
     def test_full_protected_run_cannot_skip_macos_without_reuse_proof(self):
         self.assert_rejected(NATIVE_OS='["windows-latest"]')
 
+    def test_full_macos_reuse_requires_same_repository_stack_pr(self):
+        reuse = {
+            "BASE_REF": "feature/stack",
+            "MACOS_REUSE": "true",
+            "NATIVE_OS": '["windows-latest"]',
+        }
+        result = self.gate(**reuse)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        for case, overrides in {
+            "main": {"BASE_REF": "main"},
+            "develop": {"BASE_REF": "develop"},
+            "fork": {"SAME_REPOSITORY": "false"},
+            "push": {"EVENT_NAME": "push", "BASE_REF": ""},
+        }.items():
+            with self.subTest(case=case):
+                self.assert_rejected(**{**reuse, **overrides})
+
     def test_docs_only_branch_preserves_required_linux_proof(self):
         docs = {
             "DOCS_ONLY": "true",
@@ -88,7 +105,6 @@ class ValidateCiTests(unittest.TestCase):
             "WEBSITE_ONLY": "true",
             "NATIVE_RESULT": "skipped",
             "NATIVE_OS": '["windows-latest"]',
-            "BASE_REF": "feature/stack",
         }
         self.assertEqual(self.gate(**website).returncode, 0)
         self.assert_rejected(**{**website, "RACE_MODE": "draft"})
