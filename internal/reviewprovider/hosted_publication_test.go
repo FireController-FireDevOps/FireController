@@ -464,3 +464,34 @@ func TestHostedPublicationEditedOwnTriggerStillCannotBeAdopted(t *testing.T) {
 		t.Fatal("own edited trigger bypassed original command validation")
 	}
 }
+
+func TestHostedPublicationOrdinaryMarkdownCodeDoesNotCloseCommandWindow(t *testing.T) {
+	for _, body := range []string{
+		"Documentation: `a review example\n@coderabbitai review\nend of example`",
+		"Documentation: ``a review example using a ` delimiter\n@coderabbitai review\nend of example``",
+	} {
+		s, intent, poster, bot, earliest := publicationFixture(t)
+		trigger := s.IssueComments[0]
+		at := trigger.CreatedAt.Add(time.Second)
+		s.IssueComments = append(s.IssueComments, IssueComment{
+			ID: trigger.ID + 1, Body: body, CreatedAt: at, UpdatedAt: at,
+			Author: Author{ID: 777, Login: "another-user", Kind: "User"},
+		})
+		got := resolvePublication(t, s, intent, poster, bot, earliest, "attributed", "")
+		if got.Trigger.CommentID != trigger.ID || len(got.EligibleReviews) != 1 {
+			t.Fatal("literal documentation changed the already-bound publication evidence")
+		}
+	}
+}
+
+func TestHostedPublicationOrdinaryCommandsRemainVisibleAfterMarkdownExamples(t *testing.T) {
+	for _, body := range []string{
+		"Documentation: `first line\nlast line`\n@coderabbitai review",
+		"Documentation with an unmatched ` delimiter\n@coderabbitai review",
+		"Documentation: `short example`\n<!-- ordinary note --> @coderabbitai review",
+	} {
+		if !HasVisibleHostedReviewCommand(body) {
+			t.Fatalf("ordinary command not recognized in %q", body)
+		}
+	}
+}

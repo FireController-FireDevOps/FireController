@@ -64,6 +64,13 @@ func publicationScanLines(body string, commands bool) []string {
 	fenceLength := 0
 	pre, quote := 0, 0
 	hiddenComment, ambiguousComment := false, false
+	// A block that was excluded by the outer scan cannot pair backticks with
+	// ordinary Markdown on either side. Marker-mode output stays unchanged.
+	commandBoundary := func() {
+		if commands && len(lines) > 0 && lines[len(lines)-1] != "" {
+			lines = append(lines, "")
+		}
+	}
 	updateDepth := func(text string) bool {
 		tags := publicationHTMLBlockTag.FindAllStringSubmatch(text, -1)
 		for _, tag := range tags {
@@ -100,6 +107,11 @@ func publicationScanLines(body string, commands bool) []string {
 		// Inside an ordinary HTML comment these are comment bytes, not
 		// Markdown quoting/code. Its terminator must still end that scope.
 		if !hiddenComment && strings.HasPrefix(trimmed, ">") {
+			commandBoundary()
+			continue
+		}
+		if commands && !hiddenComment && strings.Trim(line, " \t") == "" {
+			commandBoundary()
 			continue
 		}
 		if !hiddenComment && (indent > 3 || strings.HasPrefix(trimmed, "\t")) {
@@ -111,6 +123,7 @@ func publicationScanLines(body string, commands bool) []string {
 				n++
 			}
 			if n >= 3 {
+				commandBoundary()
 				fence, fenceLength = trimmed[0], n
 				continue
 			}
@@ -181,7 +194,9 @@ func publicationScanLines(body string, commands bool) []string {
 			hiddenComment, sawComment = true, true
 		}
 		if commands && sawComment {
-			if !htmlBlock && !hiddenComment && !ambiguous {
+			if htmlBlock {
+				commandBoundary()
+			} else if !hiddenComment && !ambiguous {
 				lines = append(lines, spans...)
 			}
 			continue
@@ -191,6 +206,9 @@ func publicationScanLines(body string, commands bool) []string {
 			continue
 		}
 		if htmlBlock || sawComment {
+			if htmlBlock {
+				commandBoundary()
+			}
 			continue
 		}
 		if len(trimmed) >= 3 && (trimmed[0] == '`' || trimmed[0] == '~') {
@@ -199,6 +217,7 @@ func publicationScanLines(body string, commands bool) []string {
 				n++
 			}
 			if n >= 3 {
+				commandBoundary()
 				fence, fenceLength = trimmed[0], n
 				continue
 			}
@@ -274,13 +293,63 @@ func publicationIssueClockValid(c IssueComment, observedAt time.Time) bool {
 	return !c.UpdatedAt.Before(c.CreatedAt) && !c.UpdatedAt.After(observedAt)
 }
 
-// HasVisibleHostedReviewCommand detects a review command outside quoted, fenced,
-// indented, or HTML preformatted content.
+// HasVisibleHostedReviewCommand detects a review command outside quoted,
+// fenced, inline-code, indented, or HTML preformatted content.
 func HasVisibleHostedReviewCommand(body string) bool {
-	for _, line := range publicationScanLines(body, true) {
-		if publicationCommand.MatchString(line) {
+	lines := publicationScanLines(body, true)
+	for start := 0; start < len(lines); {
+		end := start
+		for end < len(lines) && strings.Trim(lines[end], " \t") != "" {
+			end++
+		}
+		if publicationParagraphCommand(lines[start:end]) {
 			return true
 		}
+		start = end + 1
+	}
+	return false
+}
+
+func publicationParagraphCommand(lines []string) bool {
+	// Newlines only carry delimiter scope; command words still have to occur
+	// together in one literal span returned by the visibility scan.
+	paragraph := strings.Join(lines, "\n")
+	ticks := hostedBacktickRun.FindAllStringIndex(paragraph, -1)
+	next := make([]int, len(ticks))
+	lastByLength := make(map[int]int)
+	for i := len(ticks) - 1; i >= 0; i-- {
+		length := ticks[i][1] - ticks[i][0]
+		next[i] = lastByLength[length]
+		lastByLength[length] = i + 1
+	}
+	var code [][2]int
+	for i := 0; i < len(ticks); i++ {
+		if next[i] == 0 {
+			continue // Literal unmatched run, not code.
+		}
+		backslashes := 0
+		for pos := ticks[i][0] - 1; pos >= 0 && paragraph[pos] == '\\'; pos-- {
+			backslashes++
+		}
+		if backslashes%2 != 0 {
+			continue
+		}
+		closer := next[i] - 1
+		code = append(code, [2]int{ticks[i][0], ticks[closer][1]})
+		i = closer
+	}
+	offset, scope := 0, 0
+	for _, line := range lines {
+		for _, match := range publicationCommand.FindAllStringIndex(line, -1) {
+			start, end := offset+match[0], offset+match[1]
+			for scope < len(code) && code[scope][1] <= start {
+				scope++
+			}
+			if scope == len(code) || end <= code[scope][0] {
+				return true
+			}
+		}
+		offset += len(line) + 1
 	}
 	return false
 }
