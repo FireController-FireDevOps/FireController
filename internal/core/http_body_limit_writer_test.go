@@ -33,3 +33,37 @@ func TestReadJSONLimitKeepsFragmentedBodyBoundary(t *testing.T) {
 		}
 	}
 }
+
+// A tiny JSON request exercises the server writer hook without relying on
+// throughput, request compression, or pressure on the test server.
+func TestReadJSONLimitPreservesHTTPKeepAliveContractWithCompressedResponse(t *testing.T) {
+	server := httptest.NewServer(CompressJSON(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if err := ReadJSONLimit(w, r, &struct{}{}, 2); err != nil {
+			WriteError(w, err)
+			return
+		}
+		WriteJSON(w, http.StatusOK, struct{}{})
+	})))
+	defer server.Close()
+	for _, tc := range []struct {
+		body   string
+		status int
+		close  bool
+	}{{"{}", http.StatusOK, false}, {"{} ", http.StatusBadRequest, true}} {
+		req, err := http.NewRequest(http.MethodPost, server.URL, strings.NewReader(tc.body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Accept-Encoding", "gzip")
+		resp, err := server.Client().Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, copyErr := io.Copy(io.Discard, resp.Body)
+		closeErr := resp.Body.Close()
+		if copyErr != nil || closeErr != nil || resp.StatusCode != tc.status || resp.Close != tc.close ||
+			resp.Header.Get("Content-Encoding") != "gzip" {
+			t.Fatalf("HTTP response status=%d close=%v encoding=%q read=%v close body=%v", resp.StatusCode, resp.Close, resp.Header.Get("Content-Encoding"), copyErr, closeErr)
+		}
+	}
+}

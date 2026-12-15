@@ -1042,10 +1042,15 @@ func (m *Monitor) branchCI(ctx context.Context) (finding, error) {
 			// indexed yet. Recheck Actions afterward; it only discards evidence.
 			confirmed, confirmedWorkflows, finalAttemptsChanged := confirmRedBranchAttempts(ctx, reader, w.Repository, w.RepositoryID, head, branch, observedWorkflows, confirmed, confirmedWorkflows)
 			// A previously confirmed external failure may recover during
-			// that last Actions read. Only remove contradicted external
-			// statuses here; never add new facts or replace Actions proof.
-			confirmed, lateStatusesChanged, _ := confirmRedBranchStatuses(ctx, reader, w.Repository, head, confirmed, false)
-			if attemptsChanged || finalAttemptsChanged || statusesChanged || finalStatusesChanged || lateStatusesChanged || checksChanged {
+			// that last Actions read. If this late status check supplies a
+			// successful check inventory, it can also contradict existing
+			// workflow evidence, but cannot add a result or restore proof.
+			confirmed, lateStatusesChanged, lateChecks := confirmRedBranchStatuses(ctx, reader, w.Repository, head, confirmed, false)
+			var lateChecksChanged bool
+			if lateChecks != nil {
+				confirmed, lateChecksChanged = discardSupersededRedChecks(confirmed, confirmedWorkflows, initiallyIndexed, lateChecks)
+			}
+			if attemptsChanged || finalAttemptsChanged || statusesChanged || finalStatusesChanged || lateStatusesChanged || checksChanged || lateChecksChanged {
 				v = verdictOf(confirmed, confirmedWorkflows)
 				v.pending = true
 			}
