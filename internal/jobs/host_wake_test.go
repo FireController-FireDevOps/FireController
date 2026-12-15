@@ -446,4 +446,14 @@ func TestWakeApprovalLayoutRetainsOrdinaryLookupIndex(t *testing.T) {
 	if err := jobs.EnsureSchema(ctx, a.store); err != nil {
 		t.Fatal(err)
 	}
+	assertWakeApprovalLookupIndex(t, a.store.DB(), "wake_approval_fixture_lookup")
+}
+
+func assertWakeApprovalLookupIndex(t *testing.T, db *sql.DB, name string) {
+	t.Helper()
+	var found string
+	if err := db.QueryRowContext(t.Context(), `SELECT name FROM main.sqlite_schema
+ WHERE type='index' AND tbl_name='worker_host_wake_approvals' AND name=?`, name).Scan(&found); err != nil {
+		t.Fatalf("expected wake approval index %q after setup: %v", name, err)
+	}
 }
