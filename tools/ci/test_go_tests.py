@@ -62,6 +62,35 @@ class PlanTests(unittest.TestCase):
             with self.subTest(change=change), self.assertRaises(ValueError):
                 GO.affected_packages(change, before, after, lambda _: False)
 
+    def test_owned_non_go_paths_keep_their_required_witness(self):
+        browser = GO.PREFIX + "internal/webui"
+        mcp = GO.PREFIX + "internal/mcpadapter"
+        daemon = GO.PREFIX + "cmd/fcd"
+        unrelated = GO.PREFIX + "internal/backup"
+        wake = GO.PREFIX + "tools/wake"
+        core = GO.PREFIX + "internal/core"
+        browsertypes = GO.PREFIX + "tools/browsertypes"
+        inventory = (
+            {browser: set(), mcp: set(), daemon: {browser}, unrelated: set(), wake: set(), core: set(), browsertypes: set()},
+            {"tools/wake/codexresume.go": {wake}},
+        )
+        cases = [
+            ([("M", "webapp/src/App.tsx")], {browser, daemon}),
+            ([("D", "webapp/src/old.ts")], {browser, daemon}),
+            ([("M", "webapp/src/project-event-types.ts")], {browser, core, daemon}),
+            ([("M", "webapp/src/generated/api-types.ts")], {browser, daemon, browsertypes}),
+            ([("M", "docs/mcp.md")], {mcp}),
+            ([("M", "tools/wake/codexresume.go")], {wake}),
+            ([("M", "tools/wake/codexresume_socket_other.go")], {wake}),
+            ([("M", "tools/packagedsmoke/browser.mjs"), ("M", "docs/mcp.md")], {mcp}),
+        ]
+        for changes, expected in cases:
+            with self.subTest(changes=changes):
+                self.assertEqual(GO.affected_packages(changes, inventory, inventory, lambda _: False), sorted(expected))
+        for path in ("webapp/package-lock.json", ".github/workflows/ci.yml", "tools/packagedsmoke/other.mjs", "tools/wake/install.sh"):
+            with self.subTest(path=path), self.assertRaises(ValueError):
+                GO.affected_packages([("M", path)], inventory, inventory, lambda _: False)
+
     def test_pr_race_scope_checks_the_merge_parents_in_a_shallow_checkout(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

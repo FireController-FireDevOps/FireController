@@ -251,6 +251,26 @@ def affected_packages(changes, before, after, docs_eligible):
     for status, path in changes:
         if status in ("A", "M") and docs_eligible(path):
             continue
+        if status in ("A", "M", "D"):
+            if path == "tools/packagedsmoke/browser.mjs":
+                # The required packaged browser smoke runs this driver.
+                continue
+            if path == "docs/mcp.md":
+                # TestMCPDocumentInventoryMatchesSDKDiscovery reads this file.
+                selected.add(PREFIX + "internal/mcpadapter")
+                continue
+            if path.startswith("webapp/src/"):
+                # Source/browser and packaged checks build the embed. Race its Go consumers.
+                selected.add(PREFIX + "internal/webui")
+                if path == "webapp/src/project-event-types.ts":
+                    selected.add(PREFIX + "internal/core")
+                elif path == "webapp/src/generated/api-types.ts":
+                    selected.add(PREFIX + "tools/browsertypes")
+                continue
+            if Path(path).parent == Path("tools/wake") and path.endswith(".go"):
+                # A platform-specific source can belong to wake while inactive on Linux.
+                selected.add(PREFIX + "tools/wake")
+                continue
         if path.startswith((".github/", "tools/", "webapp/", "internal/webui/assets/")):
             raise ValueError(f"shared build or CI input changed: {path!r}")
         if (status not in ("A", "M", "D")
