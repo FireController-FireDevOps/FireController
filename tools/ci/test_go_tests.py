@@ -304,12 +304,12 @@ func TestNew(t *testing.T) { t.Log("remainder case passed") }
         self.assertIsNotNone(matrix, "Explicit full fallback matrix is required")
         self.assertEqual(json.loads(matrix[1]), list(range(GO.SHARDS)))
         jobs = set(re.findall(r"^  ([\w-]+):$", workflow.split("\njobs:\n", 1)[1], re.MULTILINE))
-        self.assertEqual(jobs, {"changes", "static", "linux", "qualification", "native-smoke", "validate"})
+        self.assertEqual(jobs, {"stack-comparison", "changes", "static", "linux", "qualification", "native-smoke", "validate"})
         gate = workflow.split("\n  validate:\n", 1)[1]
         needs = re.search(r"^    needs: \[([^\]]+)\]$", gate, re.MULTILINE)
         self.assertIsNotNone(needs)
         required = {name.strip() for name in needs[1].split(",")}
-        self.assertEqual(required, jobs - {"validate"})
+        self.assertEqual(required, jobs - {"validate", "stack-comparison"})
         for job in required:
             self.assertIn("needs." + job + ".result", gate)
         self.assertIn("if: ${{ always() }}", gate)
@@ -339,7 +339,7 @@ func TestNew(t *testing.T) { t.Log("remainder case passed") }
         self.assertIn("name: Isolate the race build cache", linux)
         self.assertIn("cache: true\n          cache-dependency-path: go.sum", linux)
         # Only the selector reads earlier Actions runs, and only that.
-        body = workflow.split("\njobs:\n", 1)[1]
+        body = workflow.split("\n  changes:\n", 1)[1]
         selector, checks = body.split("\n  static:\n", 1)
         self.assertEqual(selector.count("permissions:"), 1)
         self.assertIn("    permissions:\n      contents: read\n      actions: read\n      pull-requests: read\n    outputs:", selector)

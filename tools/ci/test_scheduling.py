@@ -12,7 +12,7 @@ WORKFLOW_SUPERSESSION = """concurrency:
   cancel-in-progress: ${{ github.event_name != 'push' }}
 """
 STACK_GATE_NAME = (
-    "${{ github.event_name == 'pull_request' && github.base_ref != 'main' && github.base_ref != 'develop'"
+    "${{ github.event_name == 'workflow_dispatch' && 'stack-tip-validate' || github.event_name == 'pull_request' && github.base_ref != 'main' && github.base_ref != 'develop'"
     " && (needs.changes.outputs.race_mode == 'scoped' || needs.changes.outputs.race_mode == 'draft' || needs.changes.outputs.docs_only == 'true')"
     " && 'stack-validate' || 'validate' }}"
 )
@@ -60,6 +60,11 @@ def inventory(text):
     assert all(re.fullmatch(r'[\w-]+:', line) for line in re.findall(r'^  (\S.*)$', body, re.M)), 'jobs must be block mappings'
     blocks = re.split(r'^  ([\w-]+):\n', body, flags=re.M)
     jobs = dict(zip(blocks[1::2], blocks[2::2]))
+    comparison = jobs.pop('stack-comparison')
+    assert "if: github.event_name == 'workflow_dispatch'" in comparison
+    assert 'Verify the exact current PR and synthetic merge' in comparison
+    assert re.findall(r'^\s+ref[ \t]*:.*$', comparison, re.M) == ['          ref: ${{ github.sha }}']
+    assert not key('concurrency').search(comparison)
     assert set(jobs) == {'changes', 'static', 'linux', 'qualification', 'native-smoke', 'validate'}
     # Keys are read as text, so a quoted key could hide from these checks.
     assert not re.search(r'''^\s*(- )?['"][^'"]+['"]\s*:''', text, re.M), 'workflow keys must be unquoted'
@@ -101,7 +106,12 @@ def inventory(text):
             assert timing.count("if: ${{ success() && needs.changes.outputs.race_packages == '' }}") == 2
         refs = re.findall(r'^\s+ref[ \t]*:.*$', block, re.M)
         assert len(refs) == block.count('uses: actions/checkout@')
-        assert all(r.strip() == 'ref: ${{ github.sha }}' for r in refs), 'Every checkout must use the same immutable event commit on all attempts'
+        expected_ref = ('needs.stack-comparison.outputs.merge || github.sha'
+                        if job in ('changes', 'static') else 'needs.changes.outputs.comparison')
+        assert all(r.strip() == 'ref: ${{ ' + expected_ref + ' }}' for r in refs)
+        if job in ('changes', 'static'):
+            assert 'needs: [stack-comparison]' in block
+            assert "needs.stack-comparison.result == 'success'" in block
         assert not key('max-parallel', r'\s+').search(block)
         assert not key('concurrency').search(block), f'job {job} must not join a shared lane'
         assert len(key('runs-on', '    ').findall(block)) == 1

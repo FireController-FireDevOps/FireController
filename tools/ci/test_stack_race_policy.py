@@ -7,6 +7,7 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
 
 SCRIPT = Path(__file__).with_name("stack-race-policy.py")
@@ -55,12 +56,112 @@ def event_for(selected):
     }
 
 
+def decide(event, pulls, repo):
+    return policy.decide(event, pulls, repo, lambda *_: True)
+
+
 class StackRacePolicyTests(unittest.TestCase):
+    def test_only_the_deepest_ready_comparison_can_supply_upstream_coverage(self):
+        selected = pull(12, "stack/parent", "stack/child", head_sha=sha("b"))
+        child = pull(13, "stack/child", "stack/middle", base_sha=sha("b"), head_sha=sha("c"))
+        tip = pull(14, "stack/middle", "stack/tip", base_sha=sha("c"), head_sha=sha("d"))
+        candidates = []
+
+        def contains(_upstream, candidate):
+            candidates.append(candidate["number"])
+            return False
+
+        self.assertEqual(policy.decide(event_for(selected), [selected, child, tip],
+                                       REPOSITORY["full_name"], contains), "full")
+        self.assertEqual(candidates, [14])
+
+    def test_github_tip_comparison_must_include_both_upstream_revisions(self):
+        selected = pull(12, "stack/parent", "stack/child", head_sha=sha("b"))
+        tip = pull(14, "stack/middle", "stack/tip", base_sha=sha("c"), head_sha=sha("d"))
+        current = dict(tip, mergeable=True, merge_commit_sha=sha("e"))
+        responses = {
+            "pulls/14": current,
+            f"git/commits/{sha('e')}": {"parents": [{"sha": sha("c")}, {"sha": sha("d")}]},
+            f"compare/{sha('a')}...{sha('e')}?per_page=1": {"merge_base_commit": {"sha": sha("a")}},
+            f"compare/{sha('b')}...{sha('e')}?per_page=1": {"merge_base_commit": {"sha": sha("a")}},
+            "contents/.github/workflows/stack-tip-change.yml": {"type": "file"},
+        }
+        with patch.object(policy, "github_get", side_effect=lambda _repo, path: responses[path]):
+            self.assertFalse(policy.contains_upstream(REPOSITORY["full_name"], selected, tip))
+            responses[f"compare/{sha('b')}...{sha('e')}?per_page=1"]["merge_base_commit"]["sha"] = sha("b")
+            with patch.object(policy, "supports_dispatch", return_value=True):
+                self.assertTrue(policy.contains_upstream(REPOSITORY["full_name"], selected, tip))
+            with patch.object(policy, "supports_dispatch", return_value=False):
+                self.assertFalse(policy.contains_upstream(REPOSITORY["full_name"], selected, tip))
+            responses[f"git/commits/{sha('e')}"]["parents"].reverse()
+            with self.assertRaises(policy.InvalidInput):
+                policy.contains_upstream(REPOSITORY["full_name"], selected, tip)
+
+    def test_close_or_draft_selects_nearest_ready_ancestor_once_no_other_tip_qualifies(self):
+        upstream = pull(12, "stack/parent", "stack/upstream", head_sha=sha("b"))
+        bridge = pull(13, "stack/upstream", "stack/draft", base_sha=sha("b"), head_sha=sha("c"), draft=True)
+        tip = pull(14, "stack/draft", "stack/tip", base_sha=sha("c"), head_sha=sha("d"))
+        sibling = pull(15, "stack/draft", "stack/other", base_sha=sha("c"), head_sha=sha("e"))
+        for action, transition in (("closed", {"state": "closed"}), ("converted_to_draft", {"draft": True})):
+            with self.subTest(action=action):
+                current = dict(tip, **transition)
+                event = dict(event_for(current), action=action)
+                self.assertEqual(policy.newly_deepest_ready(event, current, [upstream, bridge],
+                                                            REPOSITORY["full_name"]), upstream)
+                self.assertIsNone(policy.newly_deepest_ready(event, current, [upstream, bridge, sibling],
+                                                            REPOSITORY["full_name"]))
+                self.assertIsNone(policy.newly_deepest_ready(event, tip, [upstream, bridge],
+                                                            REPOSITORY["full_name"]))
+
+    def test_dispatch_requires_current_exact_head_base_merge_and_same_repository(self):
+        tip = pull(12, "stack/parent", "stack/tip", head_sha=sha("b"))
+        current = dict(tip, mergeable=True, merge_commit_sha=sha("c"))
+        event = {"repository": REPOSITORY, "inputs": {
+            "pull": "12", "head": sha("b"), "base": sha("a"), "merge": sha("c"),
+        }}
+
+        def github(_repo, endpoint):
+            if endpoint == "pulls/12":
+                return current
+            self.assertEqual(endpoint, f"git/commits/{sha('c')}")
+            return {"parents": [{"sha": sha("a")}, {"sha": sha("b")}]}
+
+        with patch.object(policy, "github_get", side_effect=github):
+            self.assertEqual(policy.verify_dispatch(REPOSITORY["full_name"], event, sha("b"),
+                                                    "refs/heads/stack/tip"), sha("c"))
+            with self.assertRaises(policy.InvalidInput):
+                policy.verify_dispatch(REPOSITORY["full_name"], event, sha("d"), "refs/heads/stack/tip")
+            current["draft"] = True
+            with self.assertRaises(policy.InvalidInput):
+                policy.verify_dispatch(REPOSITORY["full_name"], event, sha("b"), "refs/heads/stack/tip")
+
+    def test_close_dispatch_pins_predecessor_branch_and_all_three_revisions(self):
+        predecessor = pull(12, "stack/parent", "stack/upstream", head_sha=sha("b"))
+        tip = pull(13, "stack/upstream", "stack/tip", base_sha=sha("b"), head_sha=sha("c"))
+        current = dict(tip, state="closed")
+        event = dict(event_for(current), action="closed")
+        api = {
+            "pulls/13": current,
+            "pulls/12": dict(predecessor, mergeable=True, merge_commit_sha=sha("d")),
+            f"git/commits/{sha('d')}": {"parents": [{"sha": sha("a")}, {"sha": sha("b")}]},
+        }
+        with (patch.object(policy, "github_get", side_effect=lambda _repo, path: api[path]),
+              patch.object(policy.subprocess, "run") as run,
+              contextlib.redirect_stdout(io.StringIO())):
+            policy.refresh_tip(REPOSITORY["full_name"], event, [predecessor])
+        run.assert_called_once()
+        command = run.call_args.args[0]
+        self.assertIn("repos/FireController/FireController/actions/workflows/ci.yml/dispatches", command)
+        self.assertEqual(json.loads(run.call_args.kwargs["input"]), {
+            "ref": "stack/upstream",
+            "inputs": {"pull": "12", "head": sha("b"), "base": sha("a"), "merge": sha("d")},
+        })
+
     def test_intermediate_ready_pr_scopes_when_a_ready_descendant_exists(self):
         selected = pull(12, "stack/parent", "stack/child")
         child = pull(13, "stack/child", "stack/tip", base_sha=sha("b"))
 
-        self.assertEqual(policy.decide(event_for(selected), [selected, child], "FireController/FireController"),
+        self.assertEqual(decide(event_for(selected), [selected, child], "FireController/FireController"),
                          "scoped")
 
     def test_draft_edges_connect_to_a_ready_tip_and_draft_intermediate_can_scope(self):
@@ -68,16 +169,16 @@ class StackRacePolicyTests(unittest.TestCase):
         draft_child = pull(13, "stack/child", "stack/middle", base_sha=sha("b"), draft=True)
         ready_tip = pull(14, "stack/middle", "stack/tip", base_sha=sha("b"))
 
-        self.assertEqual(policy.decide(event_for(selected), [selected, draft_child, ready_tip],
+        self.assertEqual(decide(event_for(selected), [selected, draft_child, ready_tip],
                                        "FireController/FireController"), "scoped")
 
     def test_ready_leaf_uses_full_and_verified_draft_without_descendant_scopes(self):
         ready_leaf = pull(12, "stack/parent", "stack/child")
         draft_leaf = pull(13, "stack/parent", "stack/draft", draft=True)
 
-        self.assertEqual(policy.decide(event_for(ready_leaf), [ready_leaf], "FireController/FireController"),
+        self.assertEqual(decide(event_for(ready_leaf), [ready_leaf], "FireController/FireController"),
                          "full")
-        self.assertEqual(policy.decide(event_for(draft_leaf), [draft_leaf], "FireController/FireController"),
+        self.assertEqual(decide(event_for(draft_leaf), [draft_leaf], "FireController/FireController"),
                          "scoped")
 
     def test_fork_leaf_and_protected_target_always_use_full(self):
@@ -85,19 +186,19 @@ class StackRacePolicyTests(unittest.TestCase):
         protected = pull(13, "develop", "feature")
         child = pull(14, "feature", "next", base_sha=sha("b"))
 
-        self.assertEqual(policy.decide(event_for(fork_leaf), [fork_leaf], "FireController/FireController"),
+        self.assertEqual(decide(event_for(fork_leaf), [fork_leaf], "FireController/FireController"),
                          "full")
         fork_draft = pull(15, "stack/parent", "draft-fork", head_repo=FORK, draft=True)
-        self.assertEqual(policy.decide(event_for(fork_draft), [fork_draft],
+        self.assertEqual(decide(event_for(fork_draft), [fork_draft],
                                       "FireController/FireController"), "full")
-        self.assertEqual(policy.decide(event_for(protected), [protected, child],
+        self.assertEqual(decide(event_for(protected), [protected, child],
                                        "FireController/FireController"), "full")
 
     def test_fork_descendant_cannot_stand_in_for_a_same_repo_tip(self):
         selected = pull(12, "stack/parent", "stack/child")
         fork_child = pull(13, "stack/child", "stack/tip", head_repo=FORK, base_sha=sha("b"))
 
-        self.assertEqual(policy.decide(event_for(selected), [selected, fork_child],
+        self.assertEqual(decide(event_for(selected), [selected, fork_child],
                                        "FireController/FireController"), "full")
 
     def test_reachable_stale_base_cannot_stand_in_for_a_same_repo_tip(self):
@@ -105,7 +206,7 @@ class StackRacePolicyTests(unittest.TestCase):
         child = pull(13, "stack/child", "stack/tip", base_sha=sha("c"))
 
         with self.assertRaises(policy.InvalidInput):
-            policy.decide(event_for(selected), [selected, child], "FireController/FireController")
+            decide(event_for(selected), [selected, child], "FireController/FireController")
 
     def test_unrelated_fork_row_with_invalid_head_does_not_reject_the_chain(self):
         selected = pull(12, "stack/parent", "stack/child")
@@ -113,7 +214,7 @@ class StackRacePolicyTests(unittest.TestCase):
         unrelated = pull(90, "unrelated", "ignored", base_repo=REPOSITORY, head_repo=FORK)
         unrelated["head"] = {"ref": "bad..ref", "sha": "unknown", "repo": None}
 
-        self.assertEqual(policy.decide(event_for(selected), [selected, child, unrelated],
+        self.assertEqual(decide(event_for(selected), [selected, child, unrelated],
                                        "FireController/FireController"), "scoped")
 
     def test_matching_malformed_edge_duplicate_heads_and_cycles_fail_closed(self):
@@ -121,16 +222,16 @@ class StackRacePolicyTests(unittest.TestCase):
         malformed = pull(13, "stack/child", "stack/tip", base_sha=sha("b"))
         malformed["head"]["sha"] = "short"
         with self.assertRaises(policy.InvalidInput):
-            policy.decide(event_for(selected), [selected, malformed], "FireController/FireController")
+            decide(event_for(selected), [selected, malformed], "FireController/FireController")
 
         child_a = pull(13, "stack/child", "stack/tip", base_sha=sha("b"))
         child_b = pull(14, "stack/child", "stack/tip", base_sha=sha("b"))
         with self.assertRaises(policy.InvalidInput):
-            policy.decide(event_for(selected), [selected, child_a, child_b], "FireController/FireController")
+            decide(event_for(selected), [selected, child_a, child_b], "FireController/FireController")
 
         cycle = pull(15, "stack/child", "stack/parent", base_sha=sha("b"))
         with self.assertRaises(policy.InvalidInput):
-            policy.decide(event_for(selected), [selected, cycle], "FireController/FireController")
+            decide(event_for(selected), [selected, cycle], "FireController/FireController")
 
     def test_stale_event_snapshot_mismatch_fails_closed(self):
         selected = pull(12, "stack/parent", "stack/child")
@@ -138,11 +239,11 @@ class StackRacePolicyTests(unittest.TestCase):
         changed_head = pull(12, "stack/parent", "stack/child", head_sha=sha("c"))
 
         with self.assertRaises(policy.InvalidInput):
-            policy.decide(event, [changed_head], "FireController/FireController")
+            decide(event, [changed_head], "FireController/FireController")
 
         event["pull_request"]["draft"] = True
         with self.assertRaises(policy.InvalidInput):
-            policy.decide(event, [selected], "FireController/FireController")
+            decide(event, [selected], "FireController/FireController")
 
     def test_malformed_or_unavailable_files_print_full(self):
         with tempfile.TemporaryDirectory() as directory:

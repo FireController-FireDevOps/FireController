@@ -10,7 +10,7 @@ case "${1:-}" in
             # A failed or incomplete provider read must never turn off full CI.
             if timeout 20s gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/pulls?state=open&per_page=100" |
                 jq -e 'if length > 0 and all(.[]; type == "array") then add else error("invalid pull list") end' > "$snapshot" &&
-                selected="$(python3 tools/ci/stack-race-policy.py --event "$GITHUB_EVENT_PATH" --pulls "$snapshot" --repository "$GITHUB_REPOSITORY")" &&
+                selected="$(timeout 75s python3 tools/ci/stack-race-policy.py --event "$GITHUB_EVENT_PATH" --pulls "$snapshot" --repository "$GITHUB_REPOSITORY")" &&
                 [[ "$selected" == scoped ]]; then
                 policy=scoped
             fi
