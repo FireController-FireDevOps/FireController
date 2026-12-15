@@ -464,3 +464,35 @@ func TestJournalRevalidatesOlderSameBindingOnlyAfterDefinitiveRefusal(t *testing
 		t.Fatal("uncertain enqueue replayed", err)
 	}
 }
+
+func TestUncertainConsumeRestoresPendingBeforeEnqueue(t *testing.T) {
+	path, state, page := persistedTestWake(t)
+	syncErr := errors.New("synthetic one-time journal sync failure")
+	writes := 0
+	write := func(path string, next wakeState) error {
+		writes++
+		if writes == 1 {
+			return writeStateWithDirectory(path, next, func(string) (wakeJournalDirectory, error) {
+				return wakeTestDirectory{sync: func() error {
+					onDisk, err := readState(path)
+					if err != nil || len(onDisk.Pending) != 0 {
+						t.Fatalf("expected visible consumed journal after rename: %+v %v", onDisk, err)
+					}
+					return syncErr
+				}}, nil
+			})
+		}
+		return writeState(path, next)
+	}
+	queue := func(context.Context, string) error {
+		t.Fatal("queue started without confirmed journal consumption")
+		return nil
+	}
+	err := drainWithStateWriter(t.Context(), &scriptedHostWake{}, "local-host", path, &state, queue, write)
+	got, readErr := readState(path)
+	if !errors.Is(err, errWakeJournalCommitUncertain) || !errors.Is(err, syncErr) || writes != 2 ||
+		readErr != nil || got.Cursor != page.NextCursor || got.Pending["worker"] != page.Items[0] ||
+		state.Pending["worker"] != page.Items[0] {
+		t.Fatalf("pending journal not restored after uncertain consume: writes=%d disk=%+v diskErr=%v drainErr=%v", writes, got, readErr, err)
+	}
+}

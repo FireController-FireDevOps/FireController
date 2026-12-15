@@ -394,8 +394,7 @@ func messagePageSQL(ctx context.Context, projectID, workerID string, unread, una
 		if !core.IncludesControllerInbox(ctx) {
 			query += " AND " + recipientWorkerOnlyWhere
 		} else if projected && direction == incomingMessages {
-			query += ` AND (m.origin_kind<>'controller' OR NOT EXISTS(
- SELECT 1 FROM inbox_attention a WHERE a.project_id=m.project_id AND a.message_id=m.id AND a.inactive=1))`
+			query += " AND " + PendingAttentionVisibilitySQL
 		}
 	}
 	if after > 0 {
