@@ -686,7 +686,7 @@ func readJobLogExcerpt(ctx context.Context, location *url.URL) (ActionsJobLog, e
 	// Without a strong validator the suffix cannot be joined to a new
 	// request. Keep its excerpts but leave the missing prefix resumable.
 	if tail.scanFrom > 0 && tailETag == "" {
-		out.ResumeOffset = 0
+		out.ResumeOffset, out.Truncated = 0, true
 		return out, nil
 	}
 	// Scan the start of the log, up to the tail's first whole line, with the

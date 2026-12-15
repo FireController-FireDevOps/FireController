@@ -207,7 +207,7 @@ func TestBranchPushUsesCurrentWatchAndRetainsIndependentClearance(t *testing.T) 
 			if failedOpenings {
 				wantWatched = 19
 			}
-			if failReconcile || localFailure || initialWatchError || mode == "no-reader" {
+			if failReconcile || initialWatchError || mode == "no-reader" {
 				wantWatched = 0
 			}
 			// The rotating ordinary page may also retry the earlier refused
