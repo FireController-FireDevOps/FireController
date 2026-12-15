@@ -755,7 +755,9 @@ function ReviewAttempts({ number, snapshot, head, total }: { number:number; snap
 export function ArchivedHostedAttemptControl({ number, snapshot, observedHead, attempt, selected, onSelect }: {
   number: number; snapshot: string; observedHead: string; attempt: ReviewAttemptHistoryItem; selected: boolean; onSelect: () => void;
 }) {
+  // Retained source-gate holds do not carry archived diagnostic proof.
   if (attempt.source !== 'native-executor' || attempt.channel !== 'hosted' ||
+      (attempt.state === 'held' && attempt.reason === 'source_retained_gate') ||
       !/^review_attempt_[a-f0-9]{32}$/u.test(attempt.source_attempt_id) || !/^[a-f0-9]{40}$/u.test(attempt.head_sha)) return null;
   const differentHead = /^[a-f0-9]{40}$/u.test(observedHead) && observedHead !== attempt.head_sha;
   return <div>

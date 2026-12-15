@@ -206,6 +206,14 @@ describe('retained Hosted attempt diagnostics', () => {
     expect(renderToStaticMarkup(<ArchivedHostedAttemptControl {...props} selected attempt={{...attempt, head_sha: ''}} />)).toBe('');
     expect(assessmentContext.query).not.toHaveBeenCalled();
   });
+  it('does not offer stored diagnostics for a retained source-gate hold', () => {
+    assessmentContext.query.mockClear();
+    const props = { number: 192, snapshot: 'historical-snapshot', observedHead: head, selected: false, onSelect: vi.fn() };
+    const held = {...attempt, state: 'held'} as const;
+    expect(renderToStaticMarkup(<ArchivedHostedAttemptControl {...props} selected attempt={{...held, reason: 'source_retained_gate'}} />)).toBe('');
+    expect(renderToStaticMarkup(<ArchivedHostedAttemptControl {...props} attempt={{...held, reason: 'hosted_allowance_cooldown'}} />)).toContain('Read Hosted diagnostics');
+    expect(assessmentContext.query).not.toHaveBeenCalled();
+  });
   it('does not label same-head or unknown-head attempts as different', () => {
     const props = { number: 192, snapshot: 'historical-snapshot', attempt, selected: false, onSelect: vi.fn() };
     for (const observedHead of [head, '']) {
