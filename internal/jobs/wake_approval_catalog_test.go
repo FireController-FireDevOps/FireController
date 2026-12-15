@@ -20,6 +20,7 @@ func TestWakeApprovalLookupIndexPreservesOrdinarySharedHostOwners(t *testing.T) 
 	if err := jobs.ValidateWakeApprovalLayout(ctx, a.store.DB(), true); err != nil {
 		t.Fatal(err)
 	}
+	assertWakeApprovalLookupIndex(t, a.store.DB(), "wake_approval_host_lookup")
 	base := "/api/v1/projects/" + project
 	const host = "shared-host"
 	owners := []struct{ worker, target string }{{first, "fixture-chat-one"}, {second, "fixture-chat-two"}}

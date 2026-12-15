@@ -140,15 +140,21 @@ func RegisterHostWakeStream(mux apiroutes.Registrar, store *core.Store, shutdown
 				return send([]byte("event: host-wake\nid: " + cursor + "\ndata: " + string(data) + "\n\n"))
 			},
 			func() error { return send([]byte(": keepalive\n\n")) })
-		if !started && stoppedBeforeStart() {
+		if !started {
+			// A connected caller must get a startup response, not an
+			// implicit HTTP 200. Silent cancellation is for an already
+			// started stream or a disconnected request only.
+			if stoppedBeforeStart() {
+				return
+			}
+			if err == nil {
+				err = core.Fail("stream_unavailable", "The host wake stream could not start.", http.StatusServiceUnavailable)
+			}
+			_ = controller.SetWriteDeadline(time.Now().Add(2 * time.Second))
+			core.WriteError(w, err)
 			return
 		}
 		if err == nil || ctx.Err() != nil || shutdown.Err() != nil || failed {
-			return
-		}
-		if !started {
-			_ = controller.SetWriteDeadline(time.Now().Add(2 * time.Second))
-			core.WriteError(w, err)
 			return
 		}
 		fault := &core.Error{Code: "stream_failed", Message: "The host wake stream could not continue."}
