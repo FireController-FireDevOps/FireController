@@ -322,14 +322,14 @@ func follow(ctx context.Context, fc wakeService, host, path string, state *wakeS
 		}
 		var failure *client.Error
 		if errors.As(err, &failure) {
+			if failure.Status == 401 || failure.Status == 403 || failure.Status == 404 {
+				return err
+			}
 			if failure.Code == "wake_cursor_unavailable" || failure.Code == "resync_required" {
 				if err = acceptPage(path, state, client.HostWakeAttentionPage{}); err != nil {
 					return err
 				}
 				continue
-			}
-			if failure.Status == 401 || failure.Status == 403 || failure.Status == 404 {
-				return err
 			}
 		}
 		if err := pauseWakeReconnect(ctx); err != nil {

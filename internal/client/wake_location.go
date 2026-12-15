@@ -102,7 +102,7 @@ func (c *Client) ClaimOwnWakeLocation(ctx context.Context, key string, req WakeL
 		return value, err
 	}
 	if value.ID != c.identity.WorkerID || value.Revision < 1 || value.Outcome != "updated" && value.Outcome != "unchanged" {
-		return WakeLocationReceipt{}, invalidResponse()
+		return WakeLocationReceipt{}, unknownMutation("invalid_response", "The service returned an invalid wake-location receipt; its outcome is unknown.", http.StatusOK)
 	}
 	return value, nil
 }
@@ -115,7 +115,7 @@ func (c *Client) ClearOwnWakeLocation(ctx context.Context, key string) (WakeLoca
 		return value, err
 	}
 	if value.ID != c.identity.WorkerID || value.Outcome != "cleared" && value.Outcome != "unchanged" {
-		return WakeLocationReceipt{}, invalidResponse()
+		return WakeLocationReceipt{}, unknownMutation("invalid_response", "The service returned an invalid wake-location receipt; its outcome is unknown.", http.StatusOK)
 	}
 	return value, nil
 }
@@ -207,6 +207,22 @@ func (c *Client) RevalidateHostWake(ctx context.Context, host, worker string, ge
 	return v, nil
 }
 
+func (c *Client) hostWakeStreamError(data []byte, status int) *Error {
+	failure, valid := c.serviceError(data, status)
+	if status != 0 {
+		// The transport status remains authoritative even when a gateway
+		// sends no usable service envelope.
+		failure.Status = status
+	}
+	if valid && failure.Code == "resync_required" {
+		if status == 0 {
+			failure.Status = http.StatusConflict
+		}
+		failure.Action = "Call HostWakeHead for the same host, then resume the host wake stream from its cursor."
+	}
+	return failure
+}
+
 // StreamHostWake reads one bounded transport of manager-only attention. The
 // caller persists only a cursor for which the callback's work is durable.
 func (c *Client) StreamHostWake(ctx context.Context, host, cursor string, deliver func(HostWakeAttentionPage) error) error {
@@ -248,9 +264,12 @@ func (c *Client) StreamHostWake(ctx context.Context, host, cursor string, delive
 	if res.StatusCode != 200 {
 		body, e := io.ReadAll(io.LimitReader(res.Body, (64<<10)+1))
 		if e != nil || len(body) > 64<<10 || media != "application/json" {
-			return invalidResponse()
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			return c.hostWakeStreamError(nil, res.StatusCode)
 		}
-		return c.messageWaitError(body, res.StatusCode)
+		return c.hostWakeStreamError(body, res.StatusCode)
 	}
 	if err != nil || media != "text/event-stream" || res.Header.Get("Content-Encoding") != "" {
 		return invalidResponse()
@@ -269,7 +288,7 @@ func (c *Client) StreamHostWake(ctx context.Context, host, cursor string, delive
 			return e
 		}
 		if frame.event == "error" && frame.id == "" {
-			return c.messageWaitError([]byte(frame.data), 0)
+			return c.hostWakeStreamError([]byte(frame.data), 0)
 		}
 		var p HostWakeAttentionPage
 		if frame.event != "host-wake" || decodeHostWakeAttention([]byte(frame.data), &p) != nil || p.Items == nil || len(p.Items) > 50 || !validOpaqueCursor(p.NextCursor) || p.NextCursor != frame.id || p.HasMore && len(p.Items) == 0 || c.hasSensitive(&p) {
