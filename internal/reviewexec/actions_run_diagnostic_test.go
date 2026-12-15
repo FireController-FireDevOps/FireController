@@ -315,12 +315,12 @@ func TestActionsRunDiagnosticPreservesPaddedJobName(t *testing.T) {
 	if err != nil || got.Total != 3 || got.Pending != 1 || got.Running != 1 || got.Completed != 1 || len(got.Jobs) != 3 || got.Jobs[2].Name != " build " {
 		t.Fatalf("provider job text and counts must be retained: %+v %v", got, err)
 	}
-	facts.Jobs[0].Name = "build\tlinux\r\nstep\u2028next"
+	facts.Jobs[0].Name = "build\tlinux\r\nstep\u2028next\u0085finish"
 	got, err = projectActionsRunDiagnostic(request, facts)
-	if err != nil || len(got.Jobs) != 3 || got.Jobs[2].Name != "build linux step next" || got.Jobs[2].ID != facts.Jobs[0].ID {
+	if err != nil || len(got.Jobs) != 3 || got.Jobs[2].Name != "build linux step next finish" || got.Jobs[2].ID != facts.Jobs[0].ID {
 		t.Fatalf("display normalization changed identity or leaked line controls: %+v %v", got, err)
 	}
-	for _, name := range []string{"", "   ", "\t\r\n", "bad\x1bname", "bad\u0085name", strings.Repeat("x", 256), string([]byte{0xff})} {
+	for _, name := range []string{"", "   ", "\t\r\n", "bad\x1bname", "bad\u0086name", strings.Repeat("x", 256), string([]byte{0xff})} {
 		facts.Jobs[0].Name = name
 		if _, err := projectActionsRunDiagnostic(request, facts); err == nil {
 			t.Fatalf("unsafe or empty job name accepted: %q", name)
