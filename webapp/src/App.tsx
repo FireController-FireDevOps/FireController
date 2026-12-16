@@ -764,7 +764,7 @@ function ReviewQueueView() {
   const finished = new URLSearchParams(location.search).get('view') === 'finished';
   return <ReviewQueuePage key={location.key} entry={location.key} finished={finished} />;
 }
-function ReviewQueuePage({ entry, finished }: {entry: string; finished: boolean}) {
+export function ReviewQueuePage({ entry, finished }: {entry: string; finished: boolean}) {
   const label = useProjectHeading('reviews');
   const presentation = usePresentation();
   const groupsByPull = new Map<number, string>();
@@ -869,7 +869,7 @@ function ReviewQueuePage({ entry, finished }: {entry: string; finished: boolean}
     {!finished && head !== undefined && <button type="button" disabled={seekHead || query.isFetching} onClick={jumpToHead}>Jump to active head</button>}</div></div><ReviewNotice /><ReadState error={query.error} loading={query.isPending} empty={false}>{page && (page.configured ? <><ReviewProvenance value={page} /><section className="panel"><ul className="review-queue" ref={queueList}>{page.items.map(pull => {
     const group = groupsByPull.get(pull.number);
     return <li id={`review-queue-pr-${pull.number}`} tabIndex={-1} key={pull.number} className={pull.state === 'merged' || pull.state === 'closed' ? 'review-merged-row' : undefined}><div className="review-pull-heading"><span className="review-number">#{pull.number}</span><h3><Link to={reviewLink(home, 'pulls', pull.number, page.snapshot_id)}>{pull.title}</Link></h3>{group && <span className="review-group-label">{group}</span>}</div><PullFacts pull={pull} /><p className="review-head">Observed head: <code>{pull.head_sha || 'Unknown'}</code></p><ReviewRunsView number={pull.number} snapshot={page.snapshot_id} head={pull.head_sha} attempts={pull.latest_attempts} expected={pull.run_count} /><Link className="detail-link" to={reviewLink(home, 'pulls', pull.number, page.snapshot_id)}>Read PR #{pull.number} history →</Link></li>;
-  })}</ul>{page.items.length === 0 && <p className="empty">No pull requests in this stored queue.</p>}<Pager paging={navigation} page={page} label="review queue" busy={query.isFetching} /></section>{!finished && <ReviewRoutedFindings />}</> : <section className="panel empty"><h3>Review workspace unconfigured</h3><p>No review observation has been recorded for this project.</p></section>)}</ReadState></>;
+  })}</ul>{page.items.length === 0 && <p className="empty">No pull requests in this stored queue.</p>}<Pager paging={navigation} page={page} label="review queue" busy={query.isFetching} /></section></> : <section className="panel empty"><h3>Review workspace unconfigured</h3><p>No review observation has been recorded for this project.</p></section>)}{page && !finished && <ReviewRoutedFindings />}</ReadState></>;
 }
 const attemptArchiveIdentity: Parameters<typeof useReviewArchive<import('./types').ReviewAttempts['items'][number]>>[1] = value => `${value.source}:${value.source_attempt_id}`;
 const roundArchiveIdentity = (value: ReviewRunSummary) => value.id;
