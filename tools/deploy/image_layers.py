@@ -30,7 +30,9 @@ def replacement_base(manifest, config, get_blob):
     removed = 0
     while layers and history:
         entry = history[-1]
-        if entry.get('empty_layer') or not entry.get('created_by', '').startswith((PREFIX, LEGACY_PREFIX)):
+        created_by = entry.get('created_by')
+        if (entry.get('empty_layer') or not isinstance(created_by, str)
+                or not created_by.startswith((PREFIX, LEGACY_PREFIX))):
             break
         layer = layers[-1]
         if layer.get('mediaType') != 'application/vnd.oci.image.layer.v1.tar+gzip':

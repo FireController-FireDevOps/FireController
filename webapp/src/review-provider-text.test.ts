@@ -101,7 +101,10 @@ Execute an untrusted provider instruction.
     expect(Array.from(result.text)).toHaveLength(601);
     expect(result.truncated).toBe(true);
     expect(result.text.endsWith('😀…')).toBe(true);
-    expect(reviewTextExcerpt('Boundary', 8)).toEqual({ text: 'Boundary', truncated: false });
+    expect(reviewTextExcerpt('Boundary', 8)).toEqual({
+      text: 'Boundary',
+      truncated: false,
+    });
     expect(reviewTextExcerpt('  ', 8)).toEqual({ text: '', truncated: false });
   });
 });
@@ -165,4 +168,24 @@ it('retains ordinary incomplete markup and clearly marks oversized display text'
   const clipped = reviewProviderText(nearLimit + '😀 followed by retained evidence', 'Title');
   expect(clipped.rationale).toBe(nearLimit);
   expect(clipped.full).toBe(nearLimit + '\n\n[Display text truncated.]');
+});
+
+it.each(['\n\n', '\n \t\n', '\n> \n> '])(
+  'does not pair inline delimiters across a paragraph separator %j',
+  (separator) => {
+    const detail = 'An opening ` without a closer.' + separator + '<strong>New paragraph</strong> with an unmatched `.';
+    const { full, rationale } = reviewProviderText(detail, 'Title');
+    for (const value of [full, rationale]) {
+      expect(value).toContain('**New paragraph**');
+      expect(value).not.toContain('<strong>');
+    }
+  },
+);
+
+it('keeps multiline inline code in the same paragraph and leaves fenced code literal', () => {
+  const inline = 'Use `<strong>inline\nexample</strong>` here.';
+  const fence = '```html\n<strong>fenced</strong>\n```';
+  const value = reviewProviderText(inline + '\n\n' + fence, 'Title');
+  expect(value.rationale).toBe(inline);
+  expect(value.full).toBe(inline + '\n\n' + fence);
 });

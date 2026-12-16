@@ -36,8 +36,8 @@ function protectCode(source: string) {
     blocks.push(protect(lines.slice(start, Math.min(i + 1, lines.length)).join('\n'), true));
   }
   const fenced = blocks.join('\n');
-  // Backtick spans can cross lines. Match equal-length delimiters so a tag in a
-  // double-backtick example cannot accidentally become presentation markup.
+  // Backtick spans can cross lines within one paragraph. Match equal-length
+  // delimiters so a tag inside an inline example stays literal.
   const protectInline = (text: string) => {
     const spans = Array.from(text.matchAll(/`+/gu));
     // Index the next run of each length once. Unmatched runs are literal,
@@ -62,10 +62,18 @@ function protectCode(source: string) {
     }
     return result + text.slice(from);
   };
-  // An inline span cannot cross a fenced block boundary.
+  // Neither a fenced block nor an empty line (including inside a quote)
+  // permits an inline span to cross into the next paragraph.
   const text = fenced
     .split(new RegExp(`(${prefix}\\d+\uE001)`, 'gu'))
-    .map((part) => (part.startsWith(prefix) ? part : protectInline(part)))
+    .map((part) =>
+      part.startsWith(prefix)
+        ? part
+        : part
+            .split(/(\n[ \t]*(?:>[ \t]*)*\n)/u)
+            .map((segment, index) => (index % 2 ? segment : protectInline(segment)))
+            .join(''),
+    )
     .join('');
   return {
     text,

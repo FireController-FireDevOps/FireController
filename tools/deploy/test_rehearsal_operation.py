@@ -165,11 +165,14 @@ with os.fdopen(fd,'w') as f:json.dump(report,f)
         def launch(command, *, stdout, stderr, env):
             self.assertEqual(stdout,subprocess.DEVNULL)
             self.assertEqual(env['LC_ALL'],'C')
-            stderr.write(f'Running as unit: {unit}; invocation ID: {invocation}\n'.encode())
+            if env.get('SYSTEMD_LOG_LEVEL') == 'info':
+                stderr.write(f'Running as unit: {unit}; invocation ID: {invocation}\n'.encode())
             return child
-        with patch.object(supervisor,'properties',return_value={'LoadState':'not-found'}) as inspect, \
+        with patch.dict(os.environ, {'SYSTEMD_LOG_LEVEL': 'err'}), \
+                patch.object(supervisor,'properties',return_value={'LoadState':'not-found'}) as inspect, \
                 patch.object(supervisor.subprocess,'Popen',side_effect=launch):
             code,observed=supervisor.run_observed(work,self.lease,lease_id,command)
+            self.assertEqual(os.environ['SYSTEMD_LOG_LEVEL'], 'err')
         inspect.assert_called_once_with(unit)
         self.assertEqual(code,7)
         self.assertEqual(observed['invocation'],invocation)

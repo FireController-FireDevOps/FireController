@@ -46,7 +46,7 @@ class InspectorTests(unittest.TestCase):
                             "files": [{"path": "private/output", "state": "eligible"},
                                       {"path": "private/retained", "state": "retained",
                                        "reason": "active_reference"}],
-                            "verified_bytes": 12, "reclaimed_allocated_bytes": 0,
+                            "verified_bytes": 12, "removed_attributed_allocated_bytes": 0,
                             "free_bytes": 100, "headroom_alert": False}
 
                 with patch.object(inspector, "collect_locked", side_effect=collect):
@@ -81,6 +81,25 @@ class InspectorTests(unittest.TestCase):
                 self.assertEqual(process.returncode, 1, process.stderr)
                 self.assertEqual(json.loads(process.stdout)["state"], "refused")
                 self.assertEqual(process.stderr, "")
+
+    def test_refused_direct_invocation_does_not_write_bytecode(self):
+        import shutil
+        import subprocess
+        import sys
+
+        tools = self.root / "fresh"
+        tools.mkdir()
+        source = Path(inspector.__file__).parent
+        for name in ("artifact_schedule.py", "artifact_retention.py"):
+            shutil.copyfile(source / name, tools / name)
+        env = dict(os.environ)
+        env.pop("PYTHONDONTWRITEBYTECODE", None)
+        process = subprocess.run(
+            [sys.executable, str(tools / "artifact_schedule.py"), "--config", str(self.config),
+             "--lock-file", str(self.lease)], capture_output=True, text=True, timeout=5, env=env)
+        self.assertEqual(process.returncode, 1, process.stderr)
+        self.assertEqual(json.loads(process.stdout)["state"], "refused")
+        self.assertEqual(sorted(p.name for p in tools.iterdir()), ["artifact_retention.py", "artifact_schedule.py"])
 
     def test_ambiguous_duplicate_apply_flag_fails_closed(self):
         self.write(apply=False)
