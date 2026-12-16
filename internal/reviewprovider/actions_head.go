@@ -7,6 +7,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/benhook1013/FireController/internal/core"
 )
 
 type ActionsHeadRun struct {
@@ -53,7 +55,7 @@ func (g *GitHub) ActionsRunsForHead(ctx context.Context, repository string, repo
 
 func (g *GitHub) actionsHeadRuns(ctx context.Context, path, repository string, repositoryID int64, head string, budget *actionsBudget) ([]ActionsHeadRun, error) {
 	rows := make([]ActionsHeadRun, 0)
-	seen := make(map[int64]bool)
+	seen := make(map[int64]ActionsHeadRun)
 	numbers := make(map[[2]int64]bool)
 	total := int64(-1)
 	fixed := url.Values{"head_sha": {head}}
@@ -77,22 +79,40 @@ func (g *GitHub) actionsHeadRuns(ctx context.Context, path, repository string, r
 		}
 		countChanged := total >= 0 && total != envelope.Total
 		total = envelope.Total
+		pageSeen := make(map[int64]bool, len(envelope.Runs))
 		for _, raw := range envelope.Runs {
-			number := [2]int64{raw.WorkflowID, raw.RunNumber}
-			if !validActionsRun(raw, repository, head, raw.CheckSuiteID) || raw.Repository.ID != repositoryID || seen[raw.ID] || numbers[number] {
+			if !validActionsRun(raw, repository, head, raw.CheckSuiteID) || raw.Repository.ID != repositoryID || pageSeen[raw.ID] {
 				return nil, invalidResponse(false, http.StatusOK)
 			}
-			seen[raw.ID], numbers[number] = true, true
+			pageSeen[raw.ID] = true
 			created, _ := actionsTime(raw.CreatedAt)
 			updated, _ := actionsTime(raw.UpdatedAt)
 			conclusion, _ := actionsState(raw.Status, raw.Conclusion)
-			// A null or missing branch supplies no branch attribution. Keep
-			// named branches exact; never infer one from the selected head.
+			// Missing branch metadata is unattributed. Keep valid supplied names
+			// exact; never repair or infer a name from the selected head.
 			branch := ""
 			if raw.HeadBranch != nil {
 				branch = *raw.HeadBranch
+				if branch != "" && !core.ValidBranchName(branch) {
+					return nil, invalidResponse(false, http.StatusOK)
+				}
 			}
-			rows = append(rows, ActionsHeadRun{ID: raw.ID, CheckSuiteID: raw.CheckSuiteID, WorkflowID: raw.WorkflowID, RunNumber: raw.RunNumber, RunAttempt: raw.RunAttempt, RepositoryID: raw.Repository.ID, Repository: raw.Repository.FullName, HeadSHA: raw.HeadSHA, HeadBranch: branch, Event: raw.Event, Status: raw.Status, Conclusion: conclusion, CreatedAt: created, UpdatedAt: updated})
+			row := ActionsHeadRun{ID: raw.ID, CheckSuiteID: raw.CheckSuiteID, WorkflowID: raw.WorkflowID, RunNumber: raw.RunNumber, RunAttempt: raw.RunAttempt, RepositoryID: raw.Repository.ID, Repository: raw.Repository.FullName, HeadSHA: raw.HeadSHA, HeadBranch: branch, Event: raw.Event, Status: raw.Status, Conclusion: conclusion, CreatedAt: created, UpdatedAt: updated}
+			if prior, duplicate := seen[raw.ID]; duplicate {
+				// An identical record on a later page can move across the page
+				// boundary during count drift. Still validate the entire page and
+				// its selector below before reporting the inventory incomplete.
+				if countChanged && prior == row {
+					continue
+				}
+				return nil, invalidResponse(false, http.StatusOK)
+			}
+			number := [2]int64{raw.WorkflowID, raw.RunNumber}
+			if numbers[number] {
+				return nil, invalidResponse(false, http.StatusOK)
+			}
+			seen[raw.ID], numbers[number] = row, true
+			rows = append(rows, row)
 		}
 		next, more, err := nextPageWithQuery(headers.Values("Link"), g.baseURL, path, page, fixed)
 		if err != nil || more && (next != page+1 || len(envelope.Runs) == 0 || int64(len(envelope.Runs)) >= envelope.Total) {

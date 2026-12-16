@@ -1,6 +1,7 @@
 package core
 
 import (
+	"compress/gzip"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -59,11 +60,17 @@ func TestReadJSONLimitPreservesHTTPKeepAliveContractWithCompressedResponse(t *te
 		if err != nil {
 			t.Fatal(err)
 		}
-		_, copyErr := io.Copy(io.Discard, resp.Body)
+		gzipBody, gzipErr := gzip.NewReader(resp.Body)
+		if gzipErr != nil {
+			resp.Body.Close()
+			t.Fatalf("open gzip response: %v", gzipErr)
+		}
+		_, copyErr := io.Copy(io.Discard, gzipBody)
+		gzipCloseErr := gzipBody.Close()
 		closeErr := resp.Body.Close()
-		if copyErr != nil || closeErr != nil || resp.StatusCode != tc.status || resp.Close != tc.close ||
+		if copyErr != nil || gzipCloseErr != nil || closeErr != nil || resp.StatusCode != tc.status || resp.Close != tc.close ||
 			resp.Header.Get("Content-Encoding") != "gzip" {
-			t.Fatalf("HTTP response status=%d close=%v encoding=%q read=%v close body=%v", resp.StatusCode, resp.Close, resp.Header.Get("Content-Encoding"), copyErr, closeErr)
+			t.Fatalf("HTTP response status=%d close=%v encoding=%q read=%v close gzip=%v close body=%v", resp.StatusCode, resp.Close, resp.Header.Get("Content-Encoding"), copyErr, gzipCloseErr, closeErr)
 		}
 	}
 }

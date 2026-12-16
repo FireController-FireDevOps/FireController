@@ -136,6 +136,18 @@ func TestActionsRunsForHeadEmptyAndEveryLifecycleRemainInventories(t *testing.T)
 	}
 }
 
+func TestActionsRunsForHeadRetainsPlainBranchNamesExactly(t *testing.T) {
+	for _, branch := range []string{"Release/2026.12", "entwicklúng/next", ""} {
+		row := headRunFixture(1)
+		row["head_branch"] = branch
+		g, _ := headRunServer(t, headRunJSON(headRunEnvelope([]map[string]any{row}, 1)))
+		got, err := g.ActionsRunsForHead(t.Context(), "owner/repo", 20, headRunsSHA)
+		if err != nil || len(got.Runs) != 1 || got.Runs[0].HeadBranch != branch {
+			t.Fatalf("plain branch changed: %q, %+v, %v", branch, got, err)
+		}
+	}
+}
+
 func TestActionsRunsForHeadRequiredFieldsAndBindingsFailClosed(t *testing.T) {
 	for _, field := range []string{"id", "check_suite_id", "workflow_id", "run_number", "run_attempt", "head_sha", "event", "status", "conclusion", "created_at", "updated_at", "repository"} {
 		for _, mode := range []string{"missing", "null", "wrongtype", "case"} {
@@ -178,6 +190,7 @@ func TestActionsRunsForHeadRequiredFieldsAndBindingsFailClosed(t *testing.T) {
 		"repo_name":               func(r map[string]any) { r["repository"] = map[string]any{"id": 20, "full_name": "other/repo"} },
 		"repo_missing_id":         func(r map[string]any) { r["repository"] = map[string]any{"full_name": "owner/repo"} },
 		"repo_null_name":          func(r map[string]any) { r["repository"] = map[string]any{"id": 20, "full_name": nil} },
+		"branch_non_plain":        func(r map[string]any) { r["head_branch"] = "release notes" },
 		"event_empty":             func(r map[string]any) { r["event"] = "" },
 		"event_control":           func(r map[string]any) { r["event"] = "pull_request\n" },
 		"status_unknown":          func(r map[string]any) { r["status"] = "future" },
@@ -205,7 +218,7 @@ func TestActionsRunsForHeadRequiredFieldsAndBindingsFailClosed(t *testing.T) {
 }
 
 func TestActionsRunsForHeadPaginationTotalAndWorkflowNumberConflicts(t *testing.T) {
-	for _, mode := range []string{"total_drift", "impossible_drift", "contradictory_next", "drift_bad_identity", "missing_rows", "empty_next", "duplicate_id", "conflicting_id", "workflow_number", "missing_head", "changed_head", "suite_filter", "extra_event", "duplicate_head", "loop", "foreign", "encoded_path", "null_second", "partial_forbidden"} {
+	for _, mode := range []string{"total_drift", "overlap_drift", "same_page_drift", "conflicting_overlap_drift", "impossible_drift", "contradictory_next", "drift_bad_identity", "missing_rows", "empty_next", "duplicate_id", "conflicting_id", "workflow_number", "missing_head", "changed_head", "suite_filter", "extra_event", "duplicate_head", "loop", "foreign", "encoded_path", "null_second", "partial_forbidden"} {
 		t.Run(mode, func(t *testing.T) {
 			var origin string
 			var calls atomic.Int64
@@ -256,6 +269,12 @@ func TestActionsRunsForHeadPaginationTotalAndWorkflowNumberConflicts(t *testing.
 					switch mode {
 					case "total_drift":
 						total = 3
+					case "overlap_drift", "same_page_drift", "conflicting_overlap_drift":
+						total = 3
+						row = headRunFixture(1)
+						if mode == "conflicting_overlap_drift" {
+							row["run_attempt"] = 3
+						}
 					case "impossible_drift":
 						total = 0
 					case "contradictory_next":
@@ -276,6 +295,9 @@ func TestActionsRunsForHeadPaginationTotalAndWorkflowNumberConflicts(t *testing.
 					}
 				}
 				rows := []map[string]any{row}
+				if page == "2" && mode == "same_page_drift" {
+					rows = append(rows, row)
+				}
 				if mode == "empty_next" {
 					rows = []map[string]any{}
 				}
@@ -285,10 +307,10 @@ func TestActionsRunsForHeadPaginationTotalAndWorkflowNumberConflicts(t *testing.
 			origin = server.URL
 			got, err := testGitHub(server, "").ActionsRunsForHead(t.Context(), "owner/repo", 20, headRunsSHA)
 			assertNoHeadRuns(t, got, err)
-			if mode == "total_drift" || mode == "drift_bad_identity" || mode == "impossible_drift" || mode == "contradictory_next" {
+			if mode == "overlap_drift" || mode == "same_page_drift" || mode == "conflicting_overlap_drift" || mode == "total_drift" || mode == "drift_bad_identity" || mode == "impossible_drift" || mode == "contradictory_next" {
 				got, ok := err.(*Error)
 				want := "provider_invalid_response"
-				if mode == "total_drift" {
+				if mode == "total_drift" || mode == "overlap_drift" {
 					want = "provider_inventory_incomplete"
 				}
 				if !ok || got.Code != want {

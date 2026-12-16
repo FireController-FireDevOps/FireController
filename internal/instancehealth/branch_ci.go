@@ -353,8 +353,10 @@ func discardSupersededRedChecks(inv reviewprovider.CIResultInventory, workflows 
 	}
 	selected := selectedBranchAttempts(workflows)
 	finalIDs := make(map[indexedCheck]bool, len(final))
+	finalSuites := make(map[int64]bool)
 	for _, check := range final {
 		finalIDs[indexedCheck{check.SuiteID, check.ID}] = true
+		finalSuites[check.SuiteID] = true
 		run, known := workflows[check.SuiteID]
 		if !known || selected[key(check.SuiteID, run)].CheckSuiteID != run.CheckSuiteID {
 			continue
@@ -368,6 +370,12 @@ func discardSupersededRedChecks(inv reviewprovider.CIResultInventory, workflows 
 			}
 			continue
 		}
+		// The exact completed rerun owns its jobs. A check with another
+		// ID in this suite can be delayed indexing from a prior attempt.
+		// A selected-attempt change still invalidates proof independently.
+		if rerunSuites[check.SuiteID] {
+			continue
+		}
 		if !seen || !sameIndexedBranchResult(before, check) {
 			which := key(check.SuiteID, run)
 			invalidWorkflows[which] = true
@@ -379,24 +387,28 @@ func discardSupersededRedChecks(inv reviewprovider.CIResultInventory, workflows 
 			}
 		}
 	}
-	// Only a successful inventory can prove that an indexed failure
-	// disappeared. Rerun failures are established by exact-attempt jobs.
+	// Only a successful inventory can prove an indexed row disappeared.
+	// A completed first-attempt suite without its previously observed
+	// checks is incomplete, even when its original checks were green.
+	missingFirstAttemptChecks := false
 	if final != nil {
 		for _, check := range initial {
 			run, known := workflows[check.SuiteID]
 			which := key(check.SuiteID, run)
-			if !known || selected[which].CheckSuiteID != run.CheckSuiteID || run.RunAttempt > 1 ||
-				check.Status != "completed" || !branchFailure(check.Conclusion) {
+			if !known || selected[which].CheckSuiteID != run.CheckSuiteID || run.RunAttempt > 1 {
 				continue
 			}
-			if !finalIDs[indexedCheck{check.SuiteID, check.ID}] {
+			if run.RunAttempt == 1 && run.Status == "completed" && run.Conclusion != "skipped" && !finalSuites[check.SuiteID] {
+				missingFirstAttemptChecks = true
+			}
+			if check.Status == "completed" && branchFailure(check.Conclusion) && !finalIDs[indexedCheck{check.SuiteID, check.ID}] {
 				invalidWorkflows[which] = true
 				unprovenIdentity[checkIdentity{which, check.Name}] = true
 			}
 		}
 	}
 	if len(invalidWorkflows) == 0 {
-		return inv, false
+		return inv, missingFirstAttemptChecks
 	}
 	confirmedRed := map[indexedCheck]bool{}
 	for _, check := range final {
@@ -1238,11 +1250,18 @@ func (m *Monitor) branchCI(ctx context.Context) (finding, error) {
 			}
 			// If the optional late inventory was read, its result can race
 			// another attempt movement. Reconfirm only surviving Actions proof.
-			var afterLateAttemptsChanged bool
+			var afterLateAttemptsChanged, afterActionsStatusesChanged, afterActionsChecksChanged bool
 			if observedWorkflows != nil && lateStatusRead {
 				confirmed, confirmedWorkflows, afterLateAttemptsChanged = confirmRedBranchAttempts(ctx, reader, w.Repository, w.RepositoryID, head, branch, observedWorkflows, confirmed, confirmedWorkflows)
+				// Confirm only surviving external failures after the final Actions
+				// read. It cannot restore a discarded check or introduce a failure.
+				var afterActionsChecks []reviewprovider.CICheckRun
+				confirmed, afterActionsStatusesChanged, afterActionsChecks = confirmRedBranchStatuses(ctx, reader, w.Repository, head, confirmed, false)
+				if afterActionsChecks != nil {
+					confirmed, afterActionsChecksChanged = discardSupersededRedChecks(confirmed, confirmedWorkflows, initiallyIndexed, afterActionsChecks)
+				}
 			}
-			if attemptsChanged || finalAttemptsChanged || afterLateAttemptsChanged || statusesChanged || finalStatusesChanged || lateStatusesChanged || checksChanged || lateChecksChanged || incompleteFinalChecks || (lateStatusRead && lateChecks == nil) {
+			if attemptsChanged || finalAttemptsChanged || afterLateAttemptsChanged || afterActionsStatusesChanged || afterActionsChecksChanged || statusesChanged || finalStatusesChanged || lateStatusesChanged || checksChanged || lateChecksChanged || incompleteFinalChecks || (lateStatusRead && lateChecks == nil) {
 				v = verdictOf(confirmed, confirmedWorkflows)
 				v.pending = true
 			}
@@ -1263,6 +1282,13 @@ func (m *Monitor) branchCI(ctx context.Context) (finding, error) {
 				// hidden by an unchanged Actions inventory (including an empty one).
 				v.pending = true
 			}
+		}
+		// A newly queued same-head rerun need not have an indexed check. Look
+		// for it after the final result read and before declaring
+		// recovery. These are bounded observations, not an atomic provider snapshot.
+		if len(v.failed) == 0 && !v.pending && v.passed &&
+			!confirmGreenBranchAttempts(ctx, reader, w.Repository, w.RepositoryID, head, branch, workflows) {
+			v.pending = true
 		}
 		// Confirm the exact head after the last provider confirmation, before
 		// either applying a failure or clearing its existing issue.
@@ -1484,7 +1510,10 @@ func reconcileBranchStates(ctx context.Context, tx *sql.Tx, f *finding, isolated
 					f.keep[problem.subject] = true
 				}
 				transition := branchOperatorOpening{Project: project, Transition: observed.redTransitions[subject], FailureSet: observed.redFailureSets[subject], contactSubject: subject}
-				openingErr := persistBranchOperatorOpening(ctx, tx, health, transition)
+				var prior branchState
+				_ = json.Unmarshal([]byte(stored[subject]), &prior)
+				newOccurrence := shouldNotifyBranchFailure(prior, state)
+				openingErr := persistBranchOperatorOpening(ctx, tx, health, transition, newOccurrence)
 				if openingErr == nil {
 					openingErr = recordBranchOpenings(ctx, tx, openings)
 				}
@@ -1499,8 +1528,10 @@ func reconcileBranchStates(ctx context.Context, tx *sql.Tx, f *finding, isolated
 					// The observation was also rolled back. The ordinary pass
 					// can retain the issue, but a different old occurrence must
 					// not authorize a same-project opening for the new facts.
-					if err := retireSupersededBranchOpening(ctx, tx, health, transition); err != nil {
-						return err
+					if newOccurrence {
+						if err := retireSupersededBranchOpening(ctx, tx, health, transition); err != nil {
+							return err
+						}
 					}
 					delete(handled, health)
 					*isolated = append(*isolated, fmt.Errorf("branch CI opening %s: %w", subject, errors.Join(ErrBranchContactDelivery, openingErr)))
@@ -1549,6 +1580,11 @@ var errStaleBranchState = errors.New("branch CI state no longer matches collecti
 
 type branchContactError struct{ error }
 
+func shouldNotifyBranchFailure(before, after branchState) bool {
+	prior := branchStateForRepository(before, after.RepositoryID)
+	return !sameBranchFailures(before, after) || after.Overflow && !prior.Overflow
+}
+
 func persistBranchSubject(ctx context.Context, tx *sql.Tx, subject string, upsert map[string]string, observed *branchFindings, openings map[string]branchOpening) error {
 	stored, redHeads, states := observed.stored, observed.redHeads, observed.states
 	project, branch, _ := strings.Cut(subject, " ")
@@ -1574,7 +1610,7 @@ func persistBranchSubject(ctx context.Context, tx *sql.Tx, subject string, upser
 	// while the incomplete evidence prevents recording the newly verified facts.
 	prior := branchStateForRepository(before, states[subject].RepositoryID)
 	overflow := states[subject].Overflow && !prior.Overflow
-	if sameBranchFailures(before, states[subject]) && !overflow {
+	if !shouldNotifyBranchFailure(before, states[subject]) {
 		return nil
 	}
 	if len(failed) == 0 {
