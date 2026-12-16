@@ -353,6 +353,8 @@ func RunContext(ctx context.Context, args []string, env map[string]string, stdou
 		value, err = service.WaitForMessages(requestCtx, call.cursor, call.limit, call.waitSeconds)
 	case call.command == "inbox" && call.subcommand == "events":
 		value, err = service.MessageEvents(requestCtx, call.cursor, call.limit, call.waitMS)
+	case call.command == "inbox" && call.subcommand == "delivery":
+		value, err = service.MessageDelivery(requestCtx, call.position[0])
 	case call.command == "inbox" && call.subcommand == "thread":
 		value, err = service.Conversation(requestCtx, call.position[0], client.PageOptions{Limit: call.limit, Cursor: call.cursor})
 	default:
@@ -548,6 +550,10 @@ func parseInvocation(args []string) (invocation, bool) {
 	if call.command == "reviews" && (call.subcommand == "import-preview" || call.subcommand == "import-apply") {
 		return parseReviewImport(call, operationArgs)
 	}
+	if call.command == "inbox" && call.subcommand == "delivery" && len(operationArgs) == 1 && operationArgs[0] == "--help" {
+		call.operationHelp = "inbox delivery"
+		return call, true
+	}
 	if call.command == "inbox" && call.subcommand == "wait" {
 		return parseMessageWait(call, operationArgs)
 	}
@@ -584,7 +590,7 @@ func parseInvocation(args []string) (invocation, bool) {
 		allowed["--limit"], allowed["--cursor"], allowed["--unread"], allowed["--unacknowledged"] = true, true, true, true
 	case "inbox events":
 		allowed["--cursor"], allowed["--limit"], allowed["--wait-ms"] = true, true, true
-	case "workers pause-state", "jobs primary", "jobs read", "jobs checklist":
+	case "workers pause-state", "jobs primary", "jobs read", "jobs checklist", "inbox delivery":
 	default:
 		return call, false
 	}
@@ -670,7 +676,7 @@ func parseInvocation(args []string) (invocation, bool) {
 		}
 	}
 	expected := 0
-	if call.command == "jobs" && (call.subcommand == "read" || call.subcommand == "history" || call.subcommand == "progress-history" || call.subcommand == "checklist" || call.subcommand == "checklist-history") || call.command == "inbox" && call.subcommand == "thread" {
+	if call.command == "jobs" && (call.subcommand == "read" || call.subcommand == "history" || call.subcommand == "progress-history" || call.subcommand == "checklist" || call.subcommand == "checklist-history") || call.command == "inbox" && (call.subcommand == "thread" || call.subcommand == "delivery") {
 		expected = 1
 	}
 	if len(call.position) != expected {

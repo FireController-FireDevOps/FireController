@@ -183,7 +183,7 @@ export async function refreshProjectMetadata(client: QueryClient, key: QueryKey,
     const prefix = [...key, ...parts]; prefixes.set(JSON.stringify(prefix), prefix);
   };
   if (all) {
-    for (const domain of ['map-editorial', 'map', 'map-entry', 'map-history', 'job-workstream', 'job-workstream-history', 'jobs', 'job', 'workers', 'worker', 'worker-pause', 'worker-pause-history', 'worker-primary', 'worker-primary-history', 'notes', 'note', 'note-history', 'checklist-current', 'checklist-history', 'checkpoint-latest', 'checkpoints', 'job-updates']) add(domain);
+    for (const domain of ['map-editorial', 'map', 'map-entry', 'map-history', 'job-workstream', 'job-workstream-history', 'jobs', 'job', 'workers', 'worker', 'worker-pause', 'worker-pause-history', 'worker-primary', 'worker-primary-history', 'worker-delivery-console', 'notes', 'note', 'note-history', 'checklist-current', 'checklist-history', 'checkpoint-latest', 'checkpoints', 'job-updates']) add(domain);
     add('thread');
     add('reviews', 'current'); add('reviews', 'policy-assessment');
   }
@@ -192,7 +192,7 @@ export async function refreshProjectMetadata(client: QueryClient, key: QueryKey,
       add('workers');
     } else if (type === 'coordination.imported') {
       // Import emits a single project notification, not one event per retained record.
-      for (const domain of ['jobs', 'job', 'checklist-current', 'checklist-history', 'checkpoint-latest', 'checkpoints', 'job-updates', 'thread']) add(domain);
+      for (const domain of ['jobs', 'job', 'checklist-current', 'checklist-history', 'checkpoint-latest', 'checkpoints', 'job-updates', 'thread', 'worker-delivery-console']) add(domain);
     } else if (type.startsWith('map.')) {
       add('map-editorial'); add('map'); add('map-entry', id); add('map-history', id);
       // An entry rename/archive affects recorded references in current views.
@@ -201,6 +201,8 @@ export async function refreshProjectMetadata(client: QueryClient, key: QueryKey,
       add('jobs'); add('job', id);
       // Captured revision labels must be compared with the new job revision.
       add('checklist-current', id); add('checkpoint-latest', id);
+      // Job events identify the job, not its previous and current workers.
+      add('worker-delivery-console');
       // Assigned-job note lists depend on the job's current worker.
       add('notes');
     } else if (type === 'job.workstream_changed') {
@@ -215,10 +217,11 @@ export async function refreshProjectMetadata(client: QueryClient, key: QueryKey,
       add('checklist-current', id); add('checklist-history', id);
     } else if (type === 'workers.created' || type === 'workers.retired' || type === 'workers.renamed') {
       add('workers'); add('worker', id);
+      if (type === 'workers.retired') add('worker-delivery-console', id);
     } else if (type === 'worker.pause_changed') {
-      add('worker-pause', id); add('worker-pause-history', id);
+      add('worker-pause', id); add('worker-pause-history', id); add('worker-delivery-console', id);
     } else if (type === 'worker.primary_job_changed') {
-      add('worker-primary', id); add('worker-primary-history', id);
+      add('worker-primary', id); add('worker-primary-history', id); add('worker-delivery-console', id);
     } else if (type === 'note.created' || type === 'note.updated') {
       add('notes'); add('note', id); add('note-history', id);
     } else if (type.startsWith('review.') || type.startsWith('reviews.')) {

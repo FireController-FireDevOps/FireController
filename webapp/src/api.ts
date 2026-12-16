@@ -1,3 +1,4 @@
+import { validWorkerDeliverySnapshot, type WorkerDeliverySnapshot } from './worker-delivery-wire';
 import type { WorkerPrimary, WorkerPrimaryHistoryEntry, WorkerPause, WorkerPauseHistoryEntry, NoteOptions, NoteSummary, Note, NoteHistorySummary, NoteRevision } from './types';
 import type {
   Checkpoint, ConversationPage, InboxItem, InboxOptions, InboxSnapshot, Job, JobOptions, LatestCheckpoint,
@@ -916,6 +917,12 @@ export class Api {
       previous = item.revision;
     }
     return value as Page<WorkerPrimaryHistoryEntry>;
+  }
+  async workerDeliveryConsole(workerId: string, signal?: AbortSignal): Promise<WorkerDeliverySnapshot> {
+    if (!workerIdentity(workerId)) throw new ApiError('invalid_request', 'The worker identifier is invalid.');
+    const value = await this.finiteGet(this.projectRoute(`workers/${encodeURIComponent(workerId)}/delivery`), signal, undefined, 96 << 10, assessmentJSON);
+    if (!this.projectId || !validWorkerDeliverySnapshot(value, this.projectId, workerId)) throw new ApiError('invalid_response', 'The service returned an invalid worker delivery snapshot.');
+    return value;
   }
   async workerPause(workerId: string, signal?: AbortSignal): Promise<WorkerPause> {
     if (!workerIdentity(workerId)) throw new ApiError('invalid_request', 'The worker identifier is invalid.');
