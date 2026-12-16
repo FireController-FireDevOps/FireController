@@ -128,3 +128,56 @@ func TestBackupHealthMissingStaleWrongInstanceAndNoReporterAreDistinct(t *testin
 		})
 	}
 }
+
+func TestBackupHealthRetainedRestoreAndTransferProjection(t *testing.T) {
+	f := setup(t)
+	project := f.project(t, "owner/backup")
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	mirrorPath := filepath.Join(dir, "mirror.json")
+	proofPath := filepath.Join(dir, "restore.json")
+	now := time.Now().UTC().Truncate(time.Second)
+	timestamp := func(t time.Time) string { return t.Format(time.RFC3339Nano) }
+	proof := backuphealth.RestoreProof{
+		Version: 2, InstanceID: f.store.InstanceID(), AttemptID: strings.Repeat("a", 32),
+		CustodyAcquiredAt: timestamp(now.Add(-2 * time.Minute)), AttemptDeadlineAt: timestamp(now.Add(time.Hour)),
+		ObservedAt: timestamp(now.Add(-time.Minute)), State: "succeeded",
+		CompletedAt: timestamp(now.Add(-time.Minute)), LastSuccessAt: timestamp(now.Add(-time.Minute)),
+		LastAttemptAt: timestamp(now.Add(-2 * time.Minute)), BundleBytes: 17,
+	}
+	body, err := json.Marshal(proof)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(proofPath, body, 0600); err != nil {
+		t.Fatal(err)
+	}
+	mirror := backuphealth.Mirror{
+		Version: 1, InstanceID: f.store.InstanceID(), ObservedAt: timestamp(now.Add(-time.Minute)),
+		Label: "Synced", MaxAgeSeconds: 3600, LastSnapshotAt: timestamp(now.Add(-15 * time.Minute)),
+		LastAttemptAt: timestamp(now.Add(-2 * time.Minute)), AttemptState: "complete",
+	}
+	if err := backuphealth.WriteMirror(mirrorPath, mirror); err != nil {
+		t.Fatal(err)
+	}
+	f.handler = server.New(f.store, server.WithBackupHealthFiles([]string{mirrorPath}), server.WithBackupRestoreProofFile(proofPath))
+	endpoint := "/api/v1/projects/" + project + "/backup-health"
+	w := request(f.handler, "GET", endpoint, f.admin, "", "", "")
+	require(t, w, 200)
+	var result backuphealth.Snapshot
+	if err := json.Unmarshal(w.Body.Bytes(), &result); err != nil {
+		t.Fatal(err)
+	}
+	if result.Restore == nil || result.Restore.State != "healthy" || result.Restore.LastSuccessAt != proof.LastSuccessAt ||
+		len(result.Offsite) != 1 || result.Offsite[0].LastTransferAt != mirror.LastAttemptAt ||
+		result.Offsite[0].LastSuccessAt != mirror.LastSnapshotAt || w.Header().Get("Cache-Control") != "no-store" {
+		t.Fatal(w.Body.String(), w.Header())
+	}
+	for _, private := range []string{proofPath, proof.AttemptID, "bundle_bytes", "custody_acquired_at"} {
+		if strings.Contains(w.Body.String(), private) {
+			t.Fatal("private receipt data leaked", private)
+		}
+	}
+}

@@ -10,7 +10,10 @@ from pathlib import Path
 import subprocess
 import time
 
-from artifact_retention import Refuse, canonical_relative, open_lease, validate_lease
+from artifact_retention import (
+    MAX_MANIFEST_BYTES, Refuse, bounded_regular_file, canonical_relative, open_lease,
+    validate_lease, validated_entries,
+)
 
 
 def lease_subprocess_options(*, required=False):
@@ -42,10 +45,11 @@ def execute(root, lock_path, command, manifest_path=None, consumer=False, produc
             if manifest_path is not None:
                 raise Refuse("unenrolled operations cannot issue terminal receipts")
         else:
-            if manifest_path is None or Path(manifest_path).stat().st_size > 1024**2:
+            if manifest_path is None:
                 raise Refuse("bounded enrollment manifest required")
-            data = Path(manifest_path).read_bytes()
+            data, _ = bounded_regular_file(manifest_path, MAX_MANIFEST_BYTES)
             manifest = json.loads(data)
+            validated_entries(manifest)
             relative = canonical_relative(manifest.get("workflow_receipt"))
             # Receipt is top-level and new, never an alias to an earlier operation.
             if "/" in relative:
@@ -67,7 +71,8 @@ def execute(root, lock_path, command, manifest_path=None, consumer=False, produc
             raise Refuse("operation failed; no terminal receipt issued")
         if consumer or producer_only:
             return {"state": "consumer_finished" if consumer else "producer_finished_unenrolled"}
-        if Path(manifest_path).read_bytes() != data:
+        final_data, _ = bounded_regular_file(manifest_path, MAX_MANIFEST_BYTES)
+        if final_data != data:
             raise Refuse("enrollment changed during operation")
         result = {"state": "terminal", "finished_at": time.time(), "root": str(root),
                   "manifest_sha256": hashlib.sha256(data).hexdigest(),

@@ -1,3 +1,4 @@
+import { isCancelledError } from '@tanstack/react-query';
 import type { QueryClient, QueryKey } from '@tanstack/react-query';
 import { ApiError } from './api';
 
@@ -9,6 +10,7 @@ export async function refreshEventQueries(
   queryKey: QueryKey,
   signal: AbortSignal,
   skipFirstPage = false,
+  ignoreInactiveCancellation = false,
 ): Promise<void> {
   if (signal.aborted) return;
   const predicate = (query: { queryKey: QueryKey }) => !skipFirstPage || query.queryKey.at(-1) !== '';
@@ -19,18 +21,26 @@ export async function refreshEventQueries(
   if (signal.aborted) return;
   // Observe every result: an unavailable view must not hide another query's
   // authorization failure or prevent healthy views from completing their read.
+  const active = client.getQueryCache().findAll({ queryKey, predicate, type: 'active' });
   const results = await Promise.allSettled(
-    client
-      .getQueryCache()
-      .findAll({ queryKey, predicate, type: 'active' })
-      .map((query) =>
-        client.refetchQueries({ queryKey: query.queryKey, exact: true, type: 'active' }, { throwOnError: true }),
-      ),
+    active.map((query) =>
+      client.refetchQueries({ queryKey: query.queryKey, exact: true, type: 'active' }, { throwOnError: true }),
+    ),
   );
-  const failures = results
-    .filter((result): result is PromiseRejectedResult => result.status === 'rejected')
-    .map((result) => result.reason as unknown)
-    .filter((error) => !(error instanceof ApiError && error.code === 'not_found' && error.status === 404));
+  const failures = results.flatMap((result, index) => {
+    if (result.status !== 'rejected') return [];
+    const error: unknown = result.reason;
+    if (error instanceof ApiError && error.code === 'not_found' && error.status === 404) return [];
+    // Only a cancelled observer fetch that no current view needs can be ignored.
+    // Its active peers still owe a read; real authorization failures still propagate.
+    if (
+      ignoreInactiveCancellation &&
+      isCancelledError(error) &&
+      !client.getQueryCache().find({ queryKey: active[index].queryKey, exact: true })?.isActive()
+    )
+      return [];
+    return [error];
+  });
   throwEventQueryFailures(failures);
 }
 

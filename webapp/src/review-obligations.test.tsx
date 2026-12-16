@@ -119,6 +119,23 @@ describe('private carried review work', () => {
     }
   });
 
+  it('keeps a route-only page with a continuation distinct from an empty PR', () => {
+    const f = fixture({
+      items: [{ ...item, kind: 'route', affected_pull_numbers: [3251] }],
+      next_cursor: 'cursor_next',
+    });
+    try {
+      const html = f.render(<ReviewObligations number={3251} excludeRoutes />);
+      expect(html).toContain('No open carried items on this page. Use Next to continue.');
+      expect(html).toContain('aria-label="Next carried obligations"');
+      expect(html).not.toContain('aria-label="Next carried obligations" disabled');
+      expect(html).not.toContain('No open carried review work for this PR.');
+      expect(f.api.reviewObligations).not.toHaveBeenCalled();
+    } finally {
+      f.client.clear();
+    }
+  });
+
   it('loads the initial component page through the real API without an empty cursor or detail fanout', async () => {
     vi.stubGlobal('location', { origin: 'https://service.example' });
     const api = new Api('private-obligations-token', 'project_one');

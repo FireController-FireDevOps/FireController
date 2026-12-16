@@ -886,6 +886,7 @@ export interface BackupHealthRow {
   state: import('../backup-health-model').BackupState;
   last_success_at?: string;
   last_attempt_at?: string;
+  last_transfer_at?: string;
   reason?: string;
 }
 
@@ -894,6 +895,7 @@ export interface BackupHealth {
   checked_at: string;
   local: BackupHealthRow;
   offsite: BackupHealthRow[];
+  restore?: BackupHealthRow;
 }
 
 export interface WorkerContact {
@@ -1237,8 +1239,8 @@ export interface ReviewAllowanceObservation {
 // are accepted. Field codes: ? optional, ~ nullable, s string, i safe integer,
 // n number, b boolean, u any value, @Name nested shape, []X array, {}X object map.
 export const apiShapes = {
-  BackupHealth: { version: 'i', checked_at: 's', local: '@BackupHealthRow', offsite: '[]@BackupHealthRow' },
-  BackupHealthRow: { label: '?s', state: 's', last_success_at: '?s', last_attempt_at: '?s', reason: '?s' },
+  BackupHealth: { version: 'i', checked_at: 's', local: '@BackupHealthRow', offsite: '[]@BackupHealthRow', restore: '?@BackupHealthRow' },
+  BackupHealthRow: { label: '?s', state: 's', last_success_at: '?s', last_attempt_at: '?s', last_transfer_at: '?s', reason: '?s' },
   ChecklistHistoryEntry: { revision: 'i', job_revision: 'i', actor_id: 's', worker_id: 's', items: '[]@ChecklistItem', created_at: 's' },
   ChecklistItem: { id: 's', text: 's', done: 'b' },
   Checkpoint: { id: 's', project_id: 's', job_id: 's', job_revision: 'i', sequence: 'i', actor_id: 's', worker_id: 's', done: 's', next: 's', blocker: 's', evidence: '[]s', created_at: 's' },

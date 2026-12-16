@@ -69,8 +69,18 @@ func (c *Client) ReviewDeferred(ctx context.Context, options ReviewDeferredOptio
 	if err := c.requestBounded(ctx, http.MethodGet, c.projectPath("reviews", "deferred"), query, true, "", nil, http.StatusOK, false, &result, 4<<20, decodeReviewResponse); err != nil {
 		return ReviewDeferredFindings{}, err
 	}
-	if result.ProjectID != c.identity.ProjectID || result.Items == nil || result.Total < int64(len(result.Items)) || len(result.Items) > 100 || result.HasMore != (result.Cursor != "") {
+	limit := options.Limit
+	if limit == 0 {
+		limit = 50
+	}
+	if result.ProjectID != c.identity.ProjectID || result.PullNumber != options.PullNumber || result.Items == nil || result.Total < int64(len(result.Items)) || len(result.Items) > limit || result.HasMore != (result.Cursor != "") || len(result.Cursor) > 4096 || result.HasMore && len(result.Items) == 0 {
 		return ReviewDeferredFindings{}, invalidResponse()
+	}
+	for _, row := range result.Items {
+		if !validPullNumber(row.PullNumber) || !validReviewRunID(row.RunID) ||
+			options.PullNumber != 0 && row.PullNumber != options.PullNumber && row.TargetPullNumber != options.PullNumber {
+			return ReviewDeferredFindings{}, invalidResponse()
+		}
 	}
 	return result, nil
 }

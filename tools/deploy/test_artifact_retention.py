@@ -150,10 +150,6 @@ class RetentionTests(unittest.TestCase):
         self.assertTrue((self.root / "old").exists())
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class LeaseSafetyTests(unittest.TestCase):
     def setUp(self):
         self.tmp=tempfile.TemporaryDirectory()
@@ -185,6 +181,33 @@ class LeaseSafetyTests(unittest.TestCase):
         with self.lock.open("r+") as lease:
             self.lock.chmod(0o666)
             with self.assertRaises(r.Refuse):r.collect_locked(SimpleNamespace(),lease)
+
+    def test_manifest_structure_checked_before_receipt_or_artifact_walk(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        manifest = self.root / "manifest.json"
+        options = SimpleNamespace(manifest=manifest, root=self.root)
+        entry = {"revision": "a" * 40, "expires_at": 1,
+                 "path": "output", "recovery_path": "recovery"}
+        for document in ([], {"version": 1, "artifacts": [entry] * 1025},
+                         {"version": 1, "artifacts": [entry | {"path": None}]}):
+            with self.subTest(kind=type(document)):
+                manifest.write_text(json.dumps(document))
+                with self.lock.open("r+") as lease, patch.object(r, "regular") as regular:
+                    with self.assertRaises(r.Refuse):
+                        r.collect_locked(options, lease)
+                regular.assert_not_called()
+
+    def test_bounded_metadata_rejects_directory_and_explicit_size_limit(self):
+        with self.assertRaises(r.Refuse):
+            r.bounded_regular_file(self.root, 1024)
+        manifest = self.root / "manifest.json"
+        manifest.write_bytes(b"{}")
+        with self.assertRaises(r.Refuse):
+            r.bounded_regular_file(manifest, 1)
+        content, identity = r.bounded_regular_file(manifest, 2)
+        self.assertEqual(content, b"{}")
+        self.assertEqual(identity.st_ino, manifest.stat().st_ino)
 
     def test_invalid_lease_stops_all_entrypoints_before_actions(self):
         from unittest.mock import patch
@@ -251,6 +274,17 @@ sys.stdin.buffer.read(1)
                     child.kill()
                     child.communicate(timeout=5)
 
+    def test_literal_reference_with_kernel_marker_spelling_is_not_lost(self):
+        from unittest.mock import patch
+        proc = Path("/proc/123")
+        target = "/artifacts/copy (deleted)"
+        def directories(path):
+            return iter([proc]) if path == Path("/proc") else iter([])
+        with patch.object(Path, "iterdir", directories), patch.object(Path, "read_text", return_value=""), \
+             patch.object(r.os, "readlink", return_value=target):
+            references = r.active_paths()
+        self.assertTrue(r.retained_by_reference(Path(target), references))
+
     def test_inaccessible_mapping_inventory_refuses(self):
         from unittest.mock import patch
         original = Path.iterdir
@@ -292,3 +326,7 @@ class MountReferenceTests(unittest.TestCase):
                 self.assertEqual(refs, [decoded])
                 self.assertTrue(r.retained_by_reference(Path(decoded) / 'old', refs))
                 self.assertFalse(r.retained_by_reference(Path(decoded + '-other') / 'old', refs))
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,4 +1,5 @@
 import ast
+import types
 from pathlib import Path
 import unittest
 from render_split_coordinator import render
@@ -16,6 +17,10 @@ class RenderTest(unittest.TestCase):
         self.assertIn('run(globals(),sys.argv[1])',result)
         self.assertLess(result.index("review=json.loads"),result.index('from coordinator_split_adapter import run'))
         self.assertLess(result.index('hashlib.sha256(target.read_bytes())'),result.index('from coordinator_split_adapter import run'))
+        main = result.split("if __name__=='__main__':", 1)[1]
+        code = compile('if True:' + main, '<rendered entrypoint>', 'exec', optimize=2)
+        with self.assertRaisesRegex(SystemExit, 'explicit split operation mode required'):
+            exec(code, {'sys': types.SimpleNamespace(argv=['script'])})
         for invalid in [OLD_ROOT,fresh+'/../old','/tmp/operation']:
             with self.assertRaises(ValueError):render(raw,invalid,hashlib.sha256(raw).hexdigest(),OLD_ROOT)
         with self.assertRaises(ValueError):render(raw+b'\n',fresh,hashlib.sha256(raw).hexdigest(),OLD_ROOT)

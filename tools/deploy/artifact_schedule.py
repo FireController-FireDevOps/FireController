@@ -10,25 +10,25 @@ import stat
 import time
 from types import SimpleNamespace
 
-from artifact_retention import Refuse, collect_locked, open_lease
+from artifact_retention import Refuse, bounded_regular_file, collect_locked, open_lease
 
 
 def private_file(path, limit):
-    # A FIFO must reach the regular-file check instead of waiting for a writer.
-    # O_NONBLOCK does not change ordinary regular-file reads.
-    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-    with os.fdopen(fd, "rb") as f:
-        s = os.fstat(f.fileno())
-        if not stat.S_ISREG(s.st_mode) or s.st_uid != os.geteuid() or s.st_mode & 0o077 or s.st_size > limit:
-            raise Refuse("unsafe scheduler state")
-        body = f.read(limit + 1)
-        if len(body) > limit:
-            raise Refuse("oversized scheduler state")
-        return body
+    data, _ = bounded_regular_file(path, limit, private_mask=0o077)
+    return data
+
+
+def unique_fields(items):
+    result = {}
+    for key, value in items:
+        if key in result:
+            raise Refuse("duplicate collector configuration field")
+        result[key] = value
+    return result
 
 
 def configuration(path, now):
-    c = json.loads(private_file(path, 16384))
+    c = json.loads(private_file(path, 16384), object_pairs_hook=unique_fields)
     required = {"root", "manifest", "current_revision", "verified_rollback_revision", "valid_until"}
     optional = {"apply", "max_verify_bytes", "min_free_bytes"}
     if not isinstance(c, dict) or not required <= c.keys() or c.keys() - required - optional:

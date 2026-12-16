@@ -1,5 +1,10 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Api } from './api';
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { WorkspaceContext, type Session } from './workspace';
+import { ReviewRoutedFindingDetails } from './review-routed-findings';
 import type {
   ReviewRoutedFindingDetail,
   ReviewRoutedFindingItem,
@@ -272,4 +277,188 @@ it('preserves explicit unassigned native detail and summary without manufacturin
     vi.fn(async () => json(listing)),
   );
   expect(await api.reviewRoutedFindings({ pullNumber: 27 })).toEqual(listing);
+});
+describe('current review row reconciliation', () => {
+  it.each([
+    [2, 29, 27, evidenceID, routeID, project.id, true],
+    [2, 0, 27, evidenceID, routeID, project.id, true],
+    [1, 28, 27, evidenceID, routeID, project.id, true],
+    [1, 29, 27, evidenceID, routeID, project.id, false],
+    [0, 28, 27, evidenceID, routeID, project.id, false],
+    [2, 29, 30, evidenceID, routeID, project.id, false],
+    [2, 29, 27, 'other_evidence', routeID, project.id, false],
+    [2, 29, 27, evidenceID, 'other_route', project.id, false],
+    [2, 29, 27, evidenceID, routeID, 'other_project', false],
+  ] as const)(
+    'binds detail revision %s, target %s and source %s to the listed route',
+    async (revision, target, source, evidence, id, projectID, accepted) => {
+      const value = detail();
+      Object.assign(value.route, {
+        revision,
+        target_pull_number: target,
+        source_pull_number: source,
+        source_evidence_id: evidence,
+        id,
+        project_id: projectID,
+      });
+      const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+      const key = ['route-fixture', project.id];
+      const session = {
+        api: { reviewRoute: vi.fn(async () => value) },
+        controller: new AbortController(),
+        project,
+      } as unknown as Session;
+      const workspace = {
+        session,
+        key,
+        home: '/projects/project_one',
+        selectWorker: () => {},
+        fail: () => {},
+        ready: true,
+      };
+      try {
+        renderToStaticMarkup(
+          createElement(
+            QueryClientProvider,
+            { client },
+            createElement(
+              WorkspaceContext.Provider,
+              { value: workspace },
+              createElement(ReviewRoutedFindingDetails, { item: item() }),
+            ),
+          ),
+        );
+        const queryKey = [...key, 'reviews', 'current', 'routed-findings', 'detail', 'native', routeID, 1];
+        const query = client.getQueryCache().find({ queryKey })!;
+        const read = client.fetchQuery({ ...query.options, queryKey });
+        if (accepted) await expect(read).resolves.toEqual({ kind: 'native', value });
+        else await expect(read).rejects.toMatchObject({ code: 'invalid_response' });
+      } finally {
+        client.clear();
+      }
+    },
+  );
+
+  it('accepts deferred decisions by source or receiving PR and preserves optional legacy values', async () => {
+    const api = await connected();
+    const source = {
+      pull_number: 27,
+      run_id: `review_run_${'a'.repeat(32)}`,
+      title: 'Deferred',
+      reason: '',
+      finding: 0,
+      actor: '',
+      decided_at: '',
+    };
+    const receiver = { ...source, actor: 'principal_one', decided_at: at, target_pull_number: 28 };
+    for (const [pull, row] of [
+      [27, source],
+      [28, receiver],
+    ] as const) {
+      const body = { project_id: project.id, pull_number: pull, total: 1, items: [row], has_more: false };
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async () => json(body)),
+      );
+      await expect(api.reviewDeferredFindings({ pullNumber: pull })).resolves.toEqual(body);
+    }
+  });
+
+  it.each([
+    { finding: '0' },
+    { finding: -1 },
+    { actor: 3 },
+    { decided_at: [] },
+    { decided_at: 'not a timestamp' },
+    { target_pull_number: '28' },
+    { target_pull_number: 0 },
+  ])('rejects a malformed deferred row: %o', async (bad) => {
+    const api = await connected();
+    const row = {
+      pull_number: 27,
+      run_id: `review_run_${'a'.repeat(32)}`,
+      title: 'Deferred',
+      reason: 'Reason',
+      finding: 0,
+      actor: 'principal_one',
+      decided_at: at,
+      ...bad,
+    };
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () =>
+        json({
+          project_id: project.id,
+          pull_number: 27,
+          total: 1,
+          items: [row],
+          has_more: false,
+        }),
+      ),
+    );
+    await expect(api.reviewDeferredFindings({ pullNumber: 27 })).rejects.toMatchObject({ code: 'invalid_response' });
+  });
+});
+
+describe('deferred findings page binding', () => {
+  it.each([{ target_pull_number: 29 }, { pull_number: '27' }])(
+    'rejects inconsistent deferred row fields: %j',
+    async (changes) => {
+      const api = await connected();
+      const row = {
+        pull_number: 27,
+        run_id: 'review_run_' + 'd'.repeat(32),
+        title: 'Retained finding',
+        finding: 0,
+        reason: 'Not applicable yet',
+        actor: 'reviewer',
+        decided_at: at,
+        target_pull_number: 28,
+        ...changes,
+      };
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async () =>
+          json({
+            project_id: project.id,
+            pull_number: 28,
+            total: 1,
+            items: [row],
+            has_more: false,
+          }),
+        ),
+      );
+      await expect(api.reviewDeferredFindings({ pullNumber: 28 })).rejects.toMatchObject({ code: 'invalid_response' });
+    },
+  );
+
+  it.each([{ total: 0 }, { pull_number: 29 }, { has_more: true }, { cursor: 'unexpected' }])(
+    'rejects inconsistent deferred page fields: %j',
+    async (changes) => {
+      const api = await connected();
+      const row = {
+        pull_number: 28,
+        run_id: 'review_run_' + 'd'.repeat(32),
+        title: 'Retained finding',
+        finding: 0,
+        reason: 'Not applicable yet',
+        actor: 'reviewer',
+        decided_at: at,
+      };
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async () =>
+          json({
+            project_id: project.id,
+            pull_number: 28,
+            total: 1,
+            items: [row],
+            has_more: false,
+            ...changes,
+          }),
+        ),
+      );
+      await expect(api.reviewDeferredFindings({ pullNumber: 28 })).rejects.toMatchObject({ code: 'invalid_response' });
+    },
+  );
 });

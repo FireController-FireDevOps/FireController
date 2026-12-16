@@ -34,7 +34,7 @@ class ScheduleTests(unittest.TestCase):
         self.config.chmod(0o600)
 
     def detail(self):
-        return {"mode":"dry-run", "files":[{"state":"eligible"}], "verified_bytes":8,
+        return {"mode":"dry-run", "files":[{"state":"eligible","path":"private/enrolled"}], "verified_bytes":8,
                 "reclaimed_allocated_bytes":0, "free_bytes":10, "headroom_alert":True}
 
     def execute(self):
@@ -83,6 +83,7 @@ raise AssertionError('FIFO was not refused')
         self.assertEqual(result["files_eligible"],1)
         self.assertTrue(result["headroom_alert"])
         self.assertNotIn("files",result)
+        self.assertNotIn("private/enrolled", (self.results/"latest.json").read_text())
         self.assertLess((self.results/"latest.json").stat().st_size,4096)
 
     def test_explicit_apply_only(self):
@@ -94,6 +95,13 @@ raise AssertionError('FIFO was not refused')
         with patch.object(schedule,"collect_locked") as collect,self.assertRaises(Refuse):
             self.execute()
         collect.assert_not_called()
+
+    def test_duplicate_apply_setting_refuses_before_collection(self):
+        self.config.write_text('{"apply": false, "apply": true, ' + self.config.read_text()[1:])
+        with patch.object(schedule, "collect_locked") as collect, self.assertRaises(Refuse):
+            self.execute()
+        collect.assert_not_called()
+        self.assertEqual(list(self.results.iterdir()), [])
 
     def test_expiry_unknown_fields_and_budget_fail_closed(self):
         for change in ({"valid_until":time.time()-1},{"valid_until":float('nan')},{"valid_until":time.time()+90000},{"max_verify_bytes":2**30+1},{"max_verify_bytes":True},{"purge":True}):

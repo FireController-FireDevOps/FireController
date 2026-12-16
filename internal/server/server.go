@@ -24,11 +24,12 @@ type RepositoryIdentity struct {
 type RepositoryResolver func(context.Context, string) (RepositoryIdentity, error)
 type Option func(*api)
 type api struct {
-	store              *core.Store
-	resolver           RepositoryResolver
-	browser            http.Handler
-	backupHealthFiles  []string
-	backupHealthReader BackupHealthReader
+	store                  *core.Store
+	resolver               RepositoryResolver
+	browser                http.Handler
+	backupHealthFiles      []string
+	backupHealthReader     BackupHealthReader
+	backupRestoreProofFile string
 }
 
 func WithRepositoryResolver(resolver RepositoryResolver) Option {

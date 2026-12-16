@@ -26,6 +26,12 @@ func WithBackupHealthReader(reader BackupHealthReader) Option {
 	return func(a *api) { a.backupHealthReader = reader }
 }
 
+// WithBackupRestoreProofFile selects the existing redacted, read-only host
+// receipt, never an archive or restore operation.
+func WithBackupRestoreProofFile(path string) Option {
+	return func(a *api) { a.backupRestoreProofFile = path }
+}
+
 // BackupHealthFiles is a bounded repeatable daemon flag. Missing files remain a
 // reportable unknown; flag validation never opens an operator file.
 type BackupHealthFiles []string
@@ -75,8 +81,17 @@ func (a *api) backupHealth(w http.ResponseWriter, r *http.Request) {
 				result.Offsite = append(result.Offsite, backuphealth.Unknown())
 				continue
 			}
-			result.Offsite = append(result.Offsite, backuphealth.Offsite(mirror, a.store.InstanceID(), now))
+			result.Offsite = append(result.Offsite, backuphealth.Transfer(mirror, a.store.InstanceID(), now))
 		}
 	}
+	// Authorization and project locking have already passed. Never expose the
+	// raw receipt or inspect a caller-selected path.
+	restore := backuphealth.Restore(backuphealth.RestoreProof{}, a.store.InstanceID(), now)
+	if path := a.backupRestoreProofFile; path != "" && backuphealth.ValidateFiles([]string{path}) == nil {
+		if proof, err := backuphealth.ReadRestoreProof(path); err == nil {
+			restore = backuphealth.Restore(proof, a.store.InstanceID(), now)
+		}
+	}
+	result.Restore = &restore
 	core.WriteJSON(w, http.StatusOK, result)
 }

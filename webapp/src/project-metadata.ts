@@ -228,7 +228,7 @@ export async function refreshProjectMetadata(
     if (signal.aborted) return;
     try {
       if (prefix.at(-1) === 'map-editorial') await prepareMetadataEditorial(client, key, signal);
-      await refreshEventQueries(client, prefix, signal);
+      await refreshEventQueries(client, prefix, signal, false, prefix[key.length] === 'delivery');
     } catch (error) {
       failures.push(error);
     }

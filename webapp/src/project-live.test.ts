@@ -47,6 +47,49 @@ function fixture() {
 }
 
 describe('live private project views', () => {
+  it.each([false, true])(
+    'isolates delivery observer cancellation only after the view leaves (active=%s)',
+    async (active) => {
+      const f = fixture();
+      const owner = new AbortController();
+      const queryKey = [...key, 'delivery', '', ''];
+      let refetch: (signal: AbortSignal) => void = () => {};
+      const started = new Promise<AbortSignal>((resolve) => {
+        refetch = resolve;
+      });
+      let requests = 0;
+      const detach = new QueryObserver(f.client, {
+        queryKey,
+        queryFn: ({ signal }) => {
+          if (++requests === 2) refetch(signal);
+          return new Promise<string>(() => {});
+        },
+      }).subscribe(() => {});
+      try {
+        const refresh = refreshProjectMetadata(
+          f.client,
+          key,
+          page([{ event_type: 'job.updated', resource_id: 'job_one' }]),
+          owner.signal,
+        );
+        const completed = refresh.then(
+          () => true,
+          () => false,
+        );
+        const querySignal = await started;
+        if (active) await f.client.cancelQueries({ queryKey, exact: true });
+        else detach();
+        expect(querySignal.aborted).toBe(true);
+        expect(owner.signal.aborted).toBe(false);
+        expect(await completed).toBe(!active);
+        expect(f.client.getQueryState(queryKey)?.isInvalidated).toBe(true);
+      } finally {
+        detach();
+        f.close();
+      }
+    },
+  );
+
   it('refreshes only current round progress when a live activity signal arrives', async () => {
     const f = fixture(),
       progress = f.add(['reviews', 'current', 'round-progress', [31]]),

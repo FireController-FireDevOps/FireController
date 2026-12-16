@@ -3059,14 +3059,25 @@ export class Api {
     if (
       !validPage(value) ||
       value.project_id !== this.projectId ||
-      typeof value.total !== 'number' ||
+      !nonnegative(value.total) ||
+      value.items.length > Math.min(value.total, options.limit ?? 50) ||
+      (value.pull_number ?? 0) !== (options.pullNumber ?? 0) ||
+      (value.has_more ? !cursor(value.cursor) : value.cursor !== undefined) ||
       !value.items.every(
         (item) =>
           record(item) &&
           typeof item.title === 'string' &&
           typeof item.reason === 'string' &&
           typeof item.run_id === 'string' &&
-          pullNumber(Number(item.pull_number)),
+          /^review_run_[a-f0-9]{32}$/u.test(item.run_id) &&
+          pullNumber(item.pull_number) &&
+          nonnegative(item.finding) &&
+          typeof item.actor === 'string' &&
+          (item.decided_at === '' || timestamp(item.decided_at)) &&
+          (item.target_pull_number === undefined || pullNumber(item.target_pull_number)) &&
+          (options.pullNumber === undefined ||
+            item.pull_number === options.pullNumber ||
+            item.target_pull_number === options.pullNumber),
       )
     )
       throw new ApiError('invalid_response', 'The service returned invalid deferred findings.');
