@@ -21,9 +21,12 @@ func TestWorkerDeliveryConsoleExactReadAndBoundedActivity(t *testing.T) {
 		"expected_revision": 1, "worker_id": worker, "status": "blocked",
 		"brief": "PRIVATE_JOB_BRIEF", "progress": map[string]any{"blocker": "Waiting for CI", "evidence": []string{"PRIVATE_PROGRESS_EVIDENCE"}},
 	}), http.StatusOK)
+	progressOK(t, a.call("PATCH", "/api/v1/projects/"+project+"/jobs/"+second, writer, "console-title-only", map[string]any{
+		"expected_revision": 2, "title": "Updated blocked title",
+	}), http.StatusOK)
 	early := a.call(http.MethodGet, path, reader, "", nil)
 	progressOK(t, early, http.StatusOK)
-	if !strings.Contains(early.Body.String(), "Waiting for CI") || !strings.Contains(early.Body.String(), "focus_selected") {
+	if !strings.Contains(early.Body.String(), "Waiting for CI") || !strings.Contains(early.Body.String(), "Updated blocked title") || !strings.Contains(early.Body.String(), "focus_selected") {
 		t.Fatalf("normal exact blocked/focus state missing: %s", early.Body)
 	}
 	for i := range 13 {
@@ -81,4 +84,59 @@ func TestWorkerDeliveryConsoleExactReadAndBoundedActivity(t *testing.T) {
 	if after := pauseCounts(t, a); !reflect.DeepEqual(before, after) || a.lookups != lookups {
 		t.Fatal("read changed receipts or attempted source-provider work")
 	}
+}
+
+func TestWorkerDeliveryConsoleOrdersFractionalActivityBeforeFinalCutoff(t *testing.T) {
+	a, project, writer, worker, _, first, _ := primaryFixture(t)
+	path := "/api/v1/projects/" + project + "/workers/" + worker + "/delivery"
+	reader := a.grant(project, "console-order-reader", "read")
+	progressOK(t, a.call(http.MethodPut, primaryPath(project, worker), writer, "console-order-focus", primaryRequest(0, first)), http.StatusOK)
+	for i := range 13 {
+		progressOK(t, a.call(http.MethodPut, pausePath(project, worker), writer, fmt.Sprintf("console-order-pause-%d", i), pauseRequest(int64(i), i%2 == 0, "")), http.StatusOK)
+	}
+	db := a.store.DB()
+	for revision := 1; revision <= 13; revision++ {
+		at := fmt.Sprintf("2026-12-01T00:00:%02dZ", revision-2)
+		if revision == 1 {
+			at = "2026-11-30T23:59:59Z"
+		}
+		if revision == 12 || revision == 10 {
+			// Same kind and same exact instant: prefer the larger revision.
+			at = "2026-12-01T00:00:10Z"
+		}
+		if _, err := db.Exec("UPDATE worker_pause_history SET created_at=? WHERE project_id=? AND worker_id=? AND revision=?", at, project, worker, revision); err != nil {
+			t.Fatal(err)
+		}
+	}
+	setFocus := func(at string) {
+		t.Helper()
+		if _, err := db.Exec("UPDATE worker_primary_job_history SET created_at=? WHERE project_id=? AND worker_id=? AND revision=1", at, project, worker); err != nil {
+			t.Fatal(err)
+		}
+	}
+	read := func() {
+		t.Helper()
+		var result struct {
+			Activity []struct {
+				Kind     string `json:"kind"`
+				Revision int64  `json:"revision"`
+			} `json:"activity"`
+			ActivityHasMore bool `json:"activity_has_more"`
+		}
+		response := a.call(http.MethodGet, path, reader, "", nil)
+		progressOK(t, response, http.StatusOK)
+		decodeResponse(t, response, &result)
+		if len(result.Activity) != 12 || !result.ActivityHasMore || result.Activity[11].Kind != "focus_selected" {
+			t.Fatalf("newest focus lost at merge limit: %s", response.Body)
+		}
+		if result.Activity[1].Revision != 12 || result.Activity[2].Revision != 10 {
+			t.Fatalf("equal-time, same-kind activity ignored revision order: %s", response.Body)
+		}
+	}
+	// A fractional second is newer than the whole-second pause at the cutoff.
+	setFocus("2026-12-01T00:00:00.1Z")
+	read()
+	// For an equal instant, the existing stable kind tie-break puts focus first.
+	setFocus("2026-12-01T00:00:00Z")
+	read()
 }

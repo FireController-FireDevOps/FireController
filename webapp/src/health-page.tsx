@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { queryOptions, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useParams, useSearchParams } from 'react-router';
 import { ApiError, type HealthIssue, type HealthIssueList } from './api';
 import { ActionNotice, useBrowserAction } from './browser-actions';
@@ -397,15 +397,22 @@ function HealthDetail({ id, open, bannerRevision }: { id: string; open?: HealthI
   );
 }
 
-function BackupHealthSection({ session }: { session: Session }) {
-  const query = useQuery({
+export function backupHealthQueryOptions(session: Session) {
+  return queryOptions({
     queryKey: [...healthQueryKey(session), 'backups'],
     queryFn: ({ signal }) => session.api.backupHealth(signal, session.worker?.id),
     staleTime: 60000,
     retry: false,
+    refetchInterval: ({ state: { error } }) =>
+      error instanceof ApiError && terminalBrowserSession(error) ? false : 120000,
+    refetchIntervalInBackground: false,
     refetchOnWindowFocus: false,
     refetchOnReconnect: false,
   });
+}
+
+function BackupHealthSection({ session }: { session: Session }) {
+  const query = useQuery(backupHealthQueryOptions(session));
   return <BackupStatusPanel result={query.isSuccess ? query.data : undefined} loading={query.isPending} />;
 }
 

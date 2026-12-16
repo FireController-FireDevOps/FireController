@@ -23,6 +23,7 @@ export function BackupStatusPanel({ result, loading = false }: { result?: Backup
       ) : (
         <>
           <p>Retained evidence only; this view does not test current copies.</p>
+          <p className="item-meta">Last checked <RelativeTime value={result.checked_at} /></p>
           <section aria-label="Local backup">
             <h3>Local backup</h3>
             <p>{stateLabels[result.local.state]}</p>
