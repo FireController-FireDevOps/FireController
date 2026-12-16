@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { queryOptions, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useParams, useSearchParams } from 'react-router';
 import { ApiError, type HealthIssue, type HealthIssueList } from './api';
 import { ActionNotice, useBrowserAction } from './browser-actions';
@@ -12,7 +12,8 @@ import {
   useHealthIssue,
 } from './health-banner';
 import { RelativeTime } from './relative-time';
-import { ReadState, useWorkspace } from './workspace';
+import { ReadState, useWorkspace, type Session } from './workspace';
+import { BackupStatusPanel } from './backup-status-panel';
 
 function handoff(issue: HealthIssue): string {
   return [
@@ -396,6 +397,25 @@ function HealthDetail({ id, open, bannerRevision }: { id: string; open?: HealthI
   );
 }
 
+export function backupHealthQueryOptions(session: Session) {
+  return queryOptions({
+    queryKey: [...healthQueryKey(session), 'backups'],
+    queryFn: ({ signal }) => session.api.backupHealth(signal, session.worker?.id),
+    staleTime: 60000,
+    retry: false,
+    refetchInterval: ({ state: { error } }) =>
+      error instanceof ApiError && terminalBrowserSession(error) ? false : 120000,
+    refetchIntervalInBackground: false,
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
+  });
+}
+
+function BackupHealthSection({ session }: { session: Session }) {
+  const query = useQuery(backupHealthQueryOptions(session));
+  return <BackupStatusPanel result={query.isSuccess ? query.data : undefined} loading={query.isPending} />;
+}
+
 export function HealthPage() {
   const { home, session } = useWorkspace();
   const { issueId } = useParams();
@@ -421,7 +441,10 @@ export function HealthPage() {
               bannerRevision={visibility.isSuccess ? visibility.dataUpdatedAt : undefined}
             />
           ) : (
-            <HealthList open={visibility.data?.issues ?? []} />
+            <>
+              {visibility.isSuccess && <BackupHealthSection session={session} />}
+              <HealthList open={visibility.data?.issues ?? []} />
+            </>
           )
         ) : (
           <p className="empty">Health issues are unavailable in this project.</p>

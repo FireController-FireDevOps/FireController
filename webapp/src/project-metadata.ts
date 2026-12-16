@@ -183,7 +183,7 @@ export async function refreshProjectMetadata(client: QueryClient, key: QueryKey,
     const prefix = [...key, ...parts]; prefixes.set(JSON.stringify(prefix), prefix);
   };
   if (all) {
-    for (const domain of ['map-editorial', 'map', 'map-entry', 'map-history', 'job-workstream', 'job-workstream-history', 'jobs', 'job', 'workers', 'worker', 'worker-pause', 'worker-pause-history', 'worker-primary', 'worker-primary-history', 'notes', 'note', 'note-history', 'checklist-current', 'checklist-history', 'checkpoint-latest', 'checkpoints', 'job-updates']) add(domain);
+    for (const domain of ['map-editorial', 'map', 'map-entry', 'map-history', 'job-workstream', 'job-workstream-history', 'jobs', 'job', 'workers', 'worker', 'worker-pause', 'worker-pause-history', 'worker-primary', 'worker-primary-history', 'worker-delivery-console', 'notes', 'note', 'note-history', 'checklist-current', 'checklist-history', 'checkpoint-latest', 'checkpoints', 'job-updates']) add(domain);
     add('thread');
     add('reviews', 'current'); add('reviews', 'policy-assessment');
   }
@@ -192,7 +192,7 @@ export async function refreshProjectMetadata(client: QueryClient, key: QueryKey,
       add('workers');
     } else if (type === 'coordination.imported') {
       // Import emits a single project notification, not one event per retained record.
-      for (const domain of ['jobs', 'job', 'checklist-current', 'checklist-history', 'checkpoint-latest', 'checkpoints', 'job-updates', 'thread']) add(domain);
+      for (const domain of ['jobs', 'job', 'checklist-current', 'checklist-history', 'checkpoint-latest', 'checkpoints', 'job-updates', 'thread', 'worker-delivery-console']) add(domain);
     } else if (type.startsWith('map.')) {
       add('map-editorial'); add('map'); add('map-entry', id); add('map-history', id);
       // An entry rename/archive affects recorded references in current views.
@@ -201,6 +201,8 @@ export async function refreshProjectMetadata(client: QueryClient, key: QueryKey,
       add('jobs'); add('job', id);
       // Captured revision labels must be compared with the new job revision.
       add('checklist-current', id); add('checkpoint-latest', id);
+      // Job events identify the job, not its previous and current workers.
+      add('worker-delivery-console');
       // Assigned-job note lists depend on the job's current worker.
       add('notes');
     } else if (type === 'job.workstream_changed') {
@@ -215,10 +217,11 @@ export async function refreshProjectMetadata(client: QueryClient, key: QueryKey,
       add('checklist-current', id); add('checklist-history', id);
     } else if (type === 'workers.created' || type === 'workers.retired' || type === 'workers.renamed') {
       add('workers'); add('worker', id);
+      if (type === 'workers.retired') add('worker-delivery-console', id);
     } else if (type === 'worker.pause_changed') {
-      add('worker-pause', id); add('worker-pause-history', id);
+      add('worker-pause', id); add('worker-pause-history', id); add('worker-delivery-console', id);
     } else if (type === 'worker.primary_job_changed') {
-      add('worker-primary', id); add('worker-primary-history', id);
+      add('worker-primary', id); add('worker-primary-history', id); add('worker-delivery-console', id);
     } else if (type === 'note.created' || type === 'note.updated') {
       add('notes'); add('note', id); add('note-history', id);
     } else if (type.startsWith('review.') || type.startsWith('reviews.')) {
@@ -265,8 +268,14 @@ export async function refreshProjectMetadata(client: QueryClient, key: QueryKey,
       // Leaving the Workers route can abandon only its continuation while
       // the sidebar and project watch stay active. An inactive cancellation
       // does not owe a read; still verify any sidebar page before advancing.
+      const deliveryView = (queryKey: QueryKey) =>
+        prefix[key.length] === 'worker-delivery-console' && queryKey.length === key.length + 2;
+      // A delivery console can also unmount during its first post-event read.
+      // The query stays stale for a later visit; its cancelled request is not
+      // a failure of the project watch or of a different still-mounted view.
       const remaining = failures.filter(({ queryKey, error }) =>
-        !(workerContinuation(queryKey) && isViewCancellation(error)
+        !((workerContinuation(queryKey) || deliveryView(queryKey)) && isViewCancellation(error)
+          && !isTerminalMetadataFailure(error)
           && !client.getQueryCache().find({ queryKey, exact: true })?.isActive()));
       if (failures.length > 0 && remaining.length === 0) continue;
       const continuation = ({ queryKey, error }: EventQueryFailure) =>

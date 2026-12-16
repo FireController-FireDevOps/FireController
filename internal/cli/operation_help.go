@@ -24,6 +24,15 @@ func emitOperationHelp(operation string, stdout, stderr io.Writer) int {
 	if help, ok := ownerManagementHelp(operation); ok {
 		return emit(stdout, stderr, help)
 	}
+	if operation == "inbox delivery" {
+		return emit(stdout, stderr, operationHelpResponse{
+			Usage:         "<bound launcher> inbox delivery MESSAGE_ID",
+			Required:      []string{"Stable message ID from an authorized inbox view"},
+			Semantics:     []string{"Read one stored receipt and its workflow state. No message body, receipt changes, or provider work. Use the bound project profile."},
+			Example:       "<bound launcher> inbox delivery MESSAGE_ID",
+			Documentation: "docs/inbox-workflow-cutover.md",
+		})
+	}
 	if operation == "health help" {
 		return emit(stdout, stderr, operationHelpResponse{
 			Usage: "<bound launcher> health list|read|resolve|settings|settings-set|test-push|report",

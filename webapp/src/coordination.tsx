@@ -5,6 +5,7 @@ import { useQuery } from '@tanstack/react-query';
 import { Pager, ReadState, signalFor, usePaging, useWorkspace } from './workspace';
 import type { Note, NoteHistorySummary, NoteOptions, NoteRevision, NoteSummary, WorkerPause, WorkerPrimary } from './types';
 import { useProjectHeading } from './presentation-context';
+import { WorkerDeliveryConsole } from './worker-delivery-console';
 import './coordination.css';
 
 const pageSize = 20;
@@ -26,17 +27,22 @@ export function PrimaryContent({ value, home }: { value: WorkerPrimary; home: st
   return <><h3>Primary job</h3>{value.job_id ? <p><Link to={jobPath(home, value.job_id)}>Open primary job {value.job_id}</Link></p> : <p>No primary job selected.</p>}<p className="item-meta">Focus revision {value.revision}. Focus is independent of job status and other assignments.</p></>;
 }
 export function WorkerCoordinationView() {
-  const { workerId = '' } = useParams();
-  return <WorkerDetails key={workerId} workerId={workerId} />;
+  const { projectId = '', workerId = '' } = useParams();
+  return <WorkerDetails key={workerId} projectId={projectId} workerId={workerId} />;
 }
-function WorkerDetails({ workerId }: { workerId: string }) {
+function WorkerDetails({ projectId, workerId }: { projectId: string; workerId: string }) {
   const { session, key, home } = useWorkspace();
   const [pauseHistory, setPauseHistory] = useState(false);
   const [primaryHistory, setPrimaryHistory] = useState(false);
   const worker = useQuery({ queryKey: [...key, 'worker', workerId], queryFn: ({ signal }) => session.api.worker(workerId, signalFor(session, signal)), staleTime: Infinity });
   const pause = useQuery({ queryKey: [...key, 'worker-pause', workerId], queryFn: ({ signal }) => session.api.workerPause(workerId, signalFor(session, signal)), staleTime: Infinity });
   const primary = useQuery({ queryKey: [...key, 'worker-primary', workerId], queryFn: ({ signal }) => session.api.workerPrimary(workerId, signalFor(session, signal)), staleTime: Infinity });
+  // Delivery is a scoped worker read, independent of the selected inbox feed.
+  const exactWorker = projectId === session.project.id && !session.controller.signal.aborted && !session.projectController.signal.aborted &&
+    worker.isSuccess && !worker.isStale && !worker.isPlaceholderData && worker.data.id === workerId && worker.data.project_id === projectId && !worker.data.retired
+    ? worker.data : undefined;
   return <div className="coordination"><section className="panel"><ReadState error={worker.error} loading={worker.isPending} empty={false}>{worker.data && <><p className="eyebrow">Worker details</p><h2>{worker.data.name}</h2><p className="item-meta">{worker.data.id}</p><Link to={notesPath(home, { worker_id: workerId })}>Notes for this worker</Link></>}</ReadState></section>
+    {exactWorker && <div className="panel"><WorkerDeliveryConsole workerId={exactWorker.id} /></div>}
     <section className="panel"><ReadState error={pause.error} loading={pause.isPending} empty={false}>{pause.data && <PauseContent value={pause.data} />}</ReadState><button type="button" aria-expanded={pauseHistory} onClick={() => setPauseHistory(value => !value)}>{pauseHistory ? 'Hide pause history' : 'Show pause history'}</button>{pauseHistory && <PauseHistory workerId={workerId} />}</section>
     <section className="panel"><ReadState error={primary.error} loading={primary.isPending} empty={false}>{primary.data && <PrimaryContent value={primary.data} home={home} />}</ReadState><button type="button" aria-expanded={primaryHistory} onClick={() => setPrimaryHistory(value => !value)}>{primaryHistory ? 'Hide focus history' : 'Show focus history'}</button>{primaryHistory && <PrimaryHistory workerId={workerId} />}</section>
   </div>;

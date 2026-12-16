@@ -1896,3 +1896,22 @@ it('keeps a retained operations home project ID in a visible health response', a
   vi.stubGlobal('fetch', vi.fn().mockResolvedValue(json(body)));
   await expect(client.healthIssues()).resolves.toEqual(body);
 });
+
+it('reads backup health once for the connected project and selected worker', async () => {
+  setupLocation();
+  const client = api();
+  await connect(client);
+  const body = {
+    version: 1, checked_at: '2026-12-15T10:00:00Z',
+    local: { state: 'unknown' }, offsite: [], restore: { state: 'unknown' },
+  };
+  const fetch = vi.fn().mockResolvedValue(json(body));
+  vi.stubGlobal('fetch', fetch);
+  await expect(client.backupHealth(undefined, 'worker_operator')).resolves.toEqual(body);
+  expect(fetch).toHaveBeenCalledTimes(1);
+  const [address, options] = fetch.mock.calls[0] ?? [];
+  expect(String(address)).toBe('https://service.example/api/v1/projects/project_one/health/backups');
+  expect(options.method).toBe('GET');
+  expect(options.headers.get('X-FC-Worker')).toBe('worker_operator');
+  expect(options.cache).toBe('no-store');
+});

@@ -90,6 +90,13 @@ func TestOutboxDiscoveryAndSelectedDeliveryKeepRecipientStateExplicit(t *testing
 			t.Fatal("selected receipt must be compact and complete", value)
 		}
 	}
+	var workflow map[string]any
+	decode(t, f.request(http.MethodGet, f.path(f.a, "messages/"+seen.ID+"/delivery?include_workflow=true"), f.readonly, "", "", nil), http.StatusOK, &workflow)
+	if len(workflow) != 7 || workflow["kind"] != "report" || workflow["receipt_revision"] != float64(2) ||
+		workflow["seen"] != true || workflow["acknowledged"] != false {
+		t.Fatal("opt-in delivery read lost the exact stored report or receipt", workflow)
+	}
+	errorCode(t, f.request(http.MethodGet, f.path(f.a, "messages/"+seen.ID+"/delivery?include_workflow=false"), f.readonly, "", "", nil), http.StatusBadRequest, "validation_failed")
 	after := f.request(http.MethodGet, f.path(f.a, "inbox/"+f.sender), f.readonly, "", "", nil)
 	if after.Code != http.StatusOK {
 		t.Fatalf("inbox read after outbox discovery = HTTP %d, want %d", after.Code, http.StatusOK)
