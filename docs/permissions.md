@@ -260,7 +260,10 @@ These rows cover classified Client, Private and Public registrations, including 
 | `POST /api/v1/projects/{project_id}/tracking/batch` | client | write | |
 | `POST /api/v1/projects/{project_id}/tracking/items/{key}/links` | client | write | |
 | `POST /api/v1/projects/{project_id}/wake/launches/{launch_id}/claim` | private | manager | Native bearer only. |
+| `POST /api/v1/projects/{project_id}/wake/launches/{launch_id}/claim-existing` | private | manager | Native bearer only; exact existing active assignment. |
+| `POST /api/v1/projects/{project_id}/wake/launches/{launch_id}/claim-verified` | private | manager | Native bearer only. |
 | `POST /api/v1/projects/{project_id}/wake/launches/{launch_id}/finish` | private | manager | Native bearer only. |
+| `POST /api/v1/projects/{project_id}/wake/launches/{launch_id}/register-wake` | private | manager | Native bearer only; exact fresh launch claim. |
 | `POST /api/v1/projects/{project_id}/workers` | client | write | |
 | `POST /api/v1/projects/{project_id}/workers/launches/{launch_id}/startup-receipt` | client | write | |
 | `POST /api/v1/projects/{project_id}/workers/spawn` | client | write | |

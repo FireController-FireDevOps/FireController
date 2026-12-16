@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/FireController-FireDevOps/FireController/internal/workerspawn"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -15,13 +16,14 @@ import (
 // launchRequest starts a new chat on the shared Codex app-server, so a new
 // worker needs no hand-made chat or paste. See tools/wake/README.md.
 type launchRequest struct {
-	Kind       string // "codex" (default) or "claude"
-	Permission string // Claude Code permission mode (required for claude)
-	Directory  string // folder the chat works in; the Codex app groups chats by it
-	Model      string // optional; empty keeps the user's default model
-	Effort     string // optional reasoning effort; empty keeps the default
-	Name       string // chat title shown in the app
-	Message    string // first message, run at once as the chat's first turn
+	Kind       string             // "codex" (default) or "claude"
+	Permission string             // Claude Code permission mode (required for claude)
+	Directory  string             // folder the chat works in; the Codex app groups chats by it
+	Model      string             // optional; empty keeps the user's default model
+	Effort     string             // optional reasoning effort; empty keeps the default
+	Name       string             // chat title shown in the app
+	Message    string             // first message, run at once as the chat's first turn
+	Register   func(string) error // optional durable registration before first turn
 }
 
 // launchCodex creates the chat with its settings fixed at thread start, names
@@ -40,6 +42,10 @@ func launchCodex(ctx context.Context, socket string, req launchRequest) (string,
 		return "", err
 	}
 	defer rpc.Close()
+	return launchCodexRPC(rpc, req)
+}
+
+func launchCodexRPC(rpc *appServerRPC, req launchRequest) (string, error) {
 	params := map[string]any{"cwd": req.Directory, "threadSource": "user"}
 	if req.Model != "" {
 		params["model"] = req.Model
@@ -48,7 +54,9 @@ func launchCodex(ctx context.Context, socket string, req launchRequest) (string,
 		params["config"] = map[string]any{"model_reasoning_effort": req.Effort}
 	}
 	var started struct {
-		Thread struct {
+		Model           string `json:"model"`
+		ReasoningEffort string `json:"reasoningEffort"`
+		Thread          struct {
 			ID string `json:"id"`
 		} `json:"thread"`
 	}
@@ -62,6 +70,14 @@ func launchCodex(ctx context.Context, socket string, req launchRequest) (string,
 	if err := rpc.call("thread/name/set", map[string]any{"threadId": thread, "name": req.Name}, nil); err != nil {
 		return thread, err
 	}
+	if req.Register != nil {
+		if started.Model != req.Model || started.ReasoningEffort != req.Effort {
+			return thread, errors.New("thread/start did not confirm the requested model and effort; no wake or task sent")
+		}
+		if err := req.Register(thread); err != nil {
+			return thread, err
+		}
+	}
 	var turn struct {
 		Turn struct {
 			ID string `json:"id"`
@@ -71,6 +87,9 @@ func launchCodex(ctx context.Context, socket string, req launchRequest) (string,
 	if err := rpc.call("turn/start", map[string]any{"threadId": thread, "input": input}, &turn); err != nil {
 		return thread, err
 	}
+	if !workerspawn.Token(turn.Turn.ID, 128) {
+		return thread, errors.New("turn/start did not confirm an actual turn ID")
+	}
 	return thread, nil
 }
 
@@ -79,6 +98,9 @@ func launchCodex(ctx context.Context, socket string, req launchRequest) (string,
 // wakes through its messaging socket. Model, effort and permission mode are
 // fixed at start; the first message runs at once.
 func launchClaude(ctx context.Context, req launchRequest) (string, error) {
+	if req.Register != nil {
+		return "", errors.New("Claude background launch cannot register a chat before its first prompt")
+	}
 	if strings.TrimSpace(req.Message) == "" || strings.TrimSpace(req.Name) == "" || req.Permission == "" {
 		return "", errors.New("a Claude launch needs a -name, -permission-mode and a first message")
 	}
@@ -114,7 +136,7 @@ func projectCheckoutSetting(project string) string {
 	return fmt.Sprintf("project_checkouts[%q]", project)
 }
 
-func runLaunch(config *Config, project, kind, permission, model, effort, name, messageFile string) int {
+func runLegacyLaunch(config *Config, project, kind, permission, model, effort, name, messageFile string) int {
 	if project == "" {
 		fmt.Fprintln(os.Stderr, "launch: supply -project HANDLE from project_checkouts")
 		return 1

@@ -91,6 +91,14 @@ func workerLaunchRouteUnavailable() error {
 }
 
 func (c *Client) ClaimWorkerLaunch(ctx context.Context, id, host, key string) (workerspawn.Claim, error) {
+	return c.claimWorkerLaunch(ctx, id, host, key, false)
+}
+
+func (c *Client) ClaimVerifiedWorkerLaunch(ctx context.Context, id, host, key string) (workerspawn.Claim, error) {
+	return c.claimWorkerLaunch(ctx, id, host, key, true)
+}
+
+func (c *Client) claimWorkerLaunch(ctx context.Context, id, host, key string, verified bool) (workerspawn.Claim, error) {
 	var result workerspawn.Claim
 	if !workerspawn.Token(id, 128) || !workerspawn.Token(host, 253) || !workerspawn.Token(key, 128) {
 		return result, mutationValidation()
@@ -98,13 +106,52 @@ func (c *Client) ClaimWorkerLaunch(ctx context.Context, id, host, key string) (w
 	request := struct {
 		Host string `json:"host"`
 	}{host}
-	if err := c.mutate(ctx, http.MethodPost, c.projectPath("wake", "launches", id, "claim"), key, request, http.StatusOK, &result); err != nil {
+	operation := "claim"
+	if verified {
+		operation = "claim-verified"
+	}
+	if err := c.mutate(ctx, http.MethodPost, c.projectPath("wake", "launches", id, operation), key, request, http.StatusOK, &result); err != nil {
 		return result, err
 	}
-	if result.Launch != nil && (!result.Launch.Valid() || result.Launch.Host != strings.ToLower(host)) {
+	if result.Launch != nil && (!result.Launch.Valid() || result.Launch.Host != strings.ToLower(host) ||
+		(verified && (result.Assignment == nil || !result.Assignment.Valid())) || (!verified && result.Assignment != nil)) ||
+		result.Launch == nil && result.Assignment != nil {
 		return workerspawn.Claim{}, unknownMutation("invalid_response", "The launch claim receipt was invalid; retain the original request and key.", http.StatusOK)
 	}
 	return result, nil
+}
+
+// ClaimExistingWorkerLaunch atomically takes a new manual launch on an existing
+// active assignment without queueing any launch for the automatic host helper.
+func (c *Client) ClaimExistingWorkerLaunch(ctx context.Context, id, key string, req workerspawn.ExistingLaunch) (workerspawn.Assignment, error) {
+	var out workerspawn.Assignment
+	if !workerspawn.Token(id, 128) || !workerspawn.Token(key, 128) || !req.Valid() {
+		return out, mutationValidation()
+	}
+	if err := c.mutate(ctx, http.MethodPost, c.projectPath("wake", "launches", id, "claim-existing"), key, req, http.StatusOK, &out); err != nil {
+		return out, err
+	}
+	if out != req.Assignment {
+		return workerspawn.Assignment{}, unknownMutation("invalid_response", "The manual launch receipt did not match the requested assignment.", http.StatusOK)
+	}
+	return out, nil
+}
+
+// RegisterWorkerLaunchWake records the exact newly created chat before task handoff.
+// It cannot replace a worker's current wake destination.
+func (c *Client) RegisterWorkerLaunchWake(ctx context.Context, id, key string, req workerspawn.WakeRegistration, expected workerspawn.Assignment, kind string) (WakeLocation, error) {
+	var out WakeLocation
+	if !workerspawn.Token(id, 128) || !workerspawn.Token(key, 128) || !req.Valid() || !expected.Valid() ||
+		req.ExpectedJobRevision != expected.Revision || (kind != "codex" && kind != "claude") {
+		return out, mutationValidation()
+	}
+	if err := c.mutate(ctx, http.MethodPost, c.projectPath("wake", "launches", id, "register-wake"), key, req, http.StatusOK, &out); err != nil {
+		return WakeLocation{}, err
+	}
+	if out.WorkerID != expected.WorkerID || out.Kind != kind || out.Host != strings.ToLower(req.Host) || out.Target != req.ChatID || out.Revision != 1 || !out.HostWake {
+		return WakeLocation{}, unknownMutation("invalid_response", "The wake registration receipt was invalid; retain the original request and key.", http.StatusOK)
+	}
+	return out, nil
 }
 
 func (c *Client) FinishWorkerLaunch(ctx context.Context, id, key string, result workerspawn.Finish) error {

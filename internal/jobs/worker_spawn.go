@@ -51,7 +51,10 @@ func registerWorkerSpawn(mux apiroutes.Registrar, store *core.Store, config regi
 	apiroutes.Client(mux).HandleFunc("POST "+project+"/workers/launches/{launch_id}/startup-receipt", workerStartupReceipt(store))
 	host := apiroutes.Private(mux)
 	host.HandleFunc("GET "+project+"/wake/launches/next", nextWorkerLaunch(store))
-	host.HandleFunc("POST "+project+"/wake/launches/{launch_id}/claim", claimWorkerLaunch(store))
+	host.HandleFunc("POST "+project+"/wake/launches/{launch_id}/claim", claimWorkerLaunch(store, false))
+	host.HandleFunc("POST "+project+"/wake/launches/{launch_id}/claim-verified", claimWorkerLaunch(store, true))
+	host.HandleFunc("POST "+project+"/wake/launches/{launch_id}/register-wake", registerFreshLaunchWake(store))
+	host.HandleFunc("POST "+project+"/wake/launches/{launch_id}/claim-existing", claimExistingWorkerLaunch(store))
 	host.HandleFunc("POST "+project+"/wake/launches/{launch_id}/finish", finishWorkerLaunch(store))
 }
 
@@ -252,7 +255,7 @@ func nextWorkerLaunch(store *core.Store) http.HandlerFunc {
 	}
 }
 
-func claimWorkerLaunch(store *core.Store) http.HandlerFunc {
+func claimWorkerLaunch(store *core.Store, verified bool) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
 			Host string `json:"host"`
@@ -267,10 +270,14 @@ func claimWorkerLaunch(store *core.Store) http.HandlerFunc {
 			core.WriteError(w, core.Fail("validation_failed", "Supply one valid host.", 400))
 			return
 		}
+		operation := "worker.launch.claim"
+		if verified {
+			operation = "worker.launch.claim.verified"
+		}
 		result, err := store.Mutate(r.Context(), scope, core.Mutation{
-			Operation: "worker.launch.claim", Target: id, Key: key, Request: req,
+			Operation: operation, Target: id, Key: key, Request: req,
 		}, func(ctx context.Context, tx *sql.Tx) (any, error) {
-			return takeWorkerLaunch(ctx, tx, scope.ProjectID, store.InstanceID(), id, req.Host, key)
+			return takeWorkerLaunch(ctx, tx, scope.ProjectID, store.InstanceID(), id, req.Host, key, verified)
 		})
 		if err != nil {
 			core.WriteError(w, err)
@@ -280,18 +287,20 @@ func claimWorkerLaunch(store *core.Store) http.HandlerFunc {
 	}
 }
 
-func takeWorkerLaunch(ctx context.Context, tx *sql.Tx, project, instance, id, host, key string) (workerspawn.Claim, error) {
+func takeWorkerLaunch(ctx context.Context, tx *sql.Tx, project, instance, id, host, key string, verified bool) (workerspawn.Claim, error) {
 	var payload string
+	var assignment workerspawn.Assignment
 	var eligible bool
 	now := time.Now()
 	where := ` WHERE project_id=? AND instance_id=? AND id=? AND host=? AND state='pending' AND created_unix>?`
 	args := []any{project, instance, id, host, now.Add(-launchMaxPending).Unix()}
-	err := tx.QueryRowContext(ctx, `SELECT launch_json, EXISTS(
+	err := tx.QueryRowContext(ctx, `SELECT launch_json,worker_id,job_id,COALESCE((SELECT j.revision FROM jobs j WHERE
+        j.project_id=worker_launches.project_id AND j.id=worker_launches.job_id),0), EXISTS(
 		SELECT 1 FROM jobs j JOIN workers w ON w.project_id=j.project_id AND w.id=j.worker_id
 		WHERE j.project_id=worker_launches.project_id AND j.id=worker_launches.job_id AND w.id=worker_launches.worker_id AND j.status='active'
 		AND NOT EXISTS(SELECT 1 FROM worker_retirements r WHERE r.project_id=w.project_id AND r.worker_id=w.id)
 		AND NOT EXISTS(SELECT 1 FROM worker_pause_state p WHERE p.project_id=w.project_id AND p.worker_id=w.id AND p.paused<>0)
-	) FROM worker_launches`+where, args...).Scan(&payload, &eligible)
+	) FROM worker_launches`+where, args...).Scan(&payload, &assignment.WorkerID, &assignment.JobID, &assignment.Revision, &eligible)
 	if errors.Is(err, sql.ErrNoRows) {
 		return workerspawn.Claim{}, nil
 	}
@@ -303,11 +312,23 @@ func takeWorkerLaunch(ctx context.Context, tx *sql.Tx, project, instance, id, ho
 		return workerspawn.Claim{}, err
 	}
 	var launch workerspawn.Launch
-	if err = json.Unmarshal([]byte(payload), &launch); err != nil || !launch.Valid() || launch.Host != host {
+	if err = json.Unmarshal([]byte(payload), &launch); err != nil || !launch.Valid() || !assignment.Valid() || launch.Host != host {
 		return workerspawn.Claim{}, core.Fail("storage_unavailable", "The stored worker launch is unavailable.", 500)
 	}
-	_, err = tx.ExecContext(ctx, `UPDATE worker_launches SET state='claimed',claim_key=?,claimed_unix=?,launch_json=''`+where, append([]any{key, now.Unix()}, args...)...)
-	return workerspawn.Claim{Launch: &launch}, err
+	verifiedPayload := ""
+	if verified {
+		value, err := json.Marshal(map[string]int64{"verified_job_revision": assignment.Revision})
+		if err != nil {
+			return workerspawn.Claim{}, err
+		}
+		verifiedPayload = string(value)
+	}
+	_, err = tx.ExecContext(ctx, `UPDATE worker_launches SET state='claimed',claim_key=?,claimed_unix=?,launch_json=?`+where, append([]any{key, now.Unix(), verifiedPayload}, args...)...)
+	result := workerspawn.Claim{Launch: &launch}
+	if verified {
+		result.Assignment = &assignment
+	}
+	return result, err
 }
 
 func finishWorkerLaunch(store *core.Store) http.HandlerFunc {
@@ -333,9 +354,27 @@ func finishWorkerLaunch(store *core.Store) http.HandlerFunc {
 			case "launch_unconfirmed":
 				state = "unknown"
 			}
+			if state == "started" {
+				// Verified launches may have received a runtime acknowledgement
+				// after the assignment changed. Do not enable delivery for them.
+				var valid bool
+				if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM worker_launches l WHERE l.project_id=? AND l.instance_id=? AND l.id=? AND l.host=? AND l.claim_key=? AND l.state='claimed'
+               AND (l.launch_json='' OR (json_valid(l.launch_json) AND l.chat_id=? AND EXISTS(
+                 SELECT 1 FROM jobs j JOIN worker_wake_locations c ON c.project_id=j.project_id AND c.worker_id=j.worker_id AND c.target=l.chat_id AND c.kind=l.kind AND lower(c.host)=l.host
+                 WHERE j.project_id=l.project_id AND j.id=l.job_id AND j.worker_id=l.worker_id AND j.status='active'
+                 AND j.revision=json_extract(l.launch_json,'$.verified_job_revision')
+                 AND NOT EXISTS(SELECT 1 FROM worker_retirements r WHERE r.project_id=l.project_id AND r.worker_id=l.worker_id)
+                 AND NOT EXISTS(SELECT 1 FROM worker_pause_state p WHERE p.project_id=l.project_id AND p.worker_id=l.worker_id AND p.paused<>0)
+               ))))`, scope.ProjectID, store.InstanceID(), id, req.Host, req.Claim, req.ChatID).Scan(&valid); err != nil {
+					return nil, err
+				}
+				if !valid {
+					return nil, core.Fail("launch_claim_unavailable", "The current assignment or registered target changed before acknowledgement.", 409)
+				}
+			}
 			res, err := tx.ExecContext(ctx, `UPDATE worker_launches SET state=?,reason=?,chat_id=?
-				WHERE project_id=? AND instance_id=? AND id=? AND host=? AND claim_key=? AND state='claimed'`,
-				state, req.Reason, req.ChatID, scope.ProjectID, store.InstanceID(), id, req.Host, req.Claim)
+				WHERE project_id=? AND instance_id=? AND id=? AND host=? AND claim_key=? AND state='claimed' AND (chat_id='' OR chat_id=?)`,
+				state, req.Reason, req.ChatID, scope.ProjectID, store.InstanceID(), id, req.Host, req.Claim, req.ChatID)
 			if err != nil {
 				return nil, err
 			}

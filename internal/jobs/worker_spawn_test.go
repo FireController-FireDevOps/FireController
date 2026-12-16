@@ -95,6 +95,9 @@ func TestWorkerSpawnProvisionClaimAndReplay(t *testing.T) {
 		}
 	}
 	launched := acquired.value.Launch
+	if acquired.value.Assignment != nil {
+		t.Fatal("legacy host claim response must not include new assignment metadata")
+	}
 	if launched == nil || launched.Kind != req.Kind || launched.PermissionMode != req.PermissionMode ||
 		launched.Model != req.Model || launched.Effort != req.Effort {
 		t.Fatal(launched)
@@ -172,4 +175,133 @@ func TestWorkerSpawnExistingJobGuardAndReassignmentBeforeLaunch(t *testing.T) {
 	if receipt.State != "failed" || receipt.Reason != "worker_or_job_unavailable" {
 		t.Fatal(receipt)
 	}
+}
+
+func TestFreshLaunchWakeRegistrationBindsClaimAndAssignment(t *testing.T) {
+	a, project, writer, _, dispatcher, _, _ := primaryFixture(t)
+	base := "/api/v1/projects/" + project
+	req := workerspawn.Request{Name: "Fresh worker", RoleBrief: "Follow assigned brief.", Title: "Bound task", Brief: "Private", Host: "devhost", Kind: "codex"}
+	var spawned workerspawn.Receipt
+	decodeResponse(t, a.callWorker("POST", base+"/workers/spawn", writer, dispatcher, "fresh-wake-spawn", req), &spawned)
+	path := base + "/wake/launches/" + spawned.LaunchID
+	var claim workerspawn.Claim
+	decodeResponse(t, a.call("POST", path+"/claim-verified", a.admin, "native-claim", map[string]string{"host": "devhost"}), &claim)
+	if claim.Assignment == nil || claim.Assignment.WorkerID != spawned.WorkerID || claim.Assignment.JobID != spawned.JobID {
+		t.Fatal(claim.Assignment)
+	}
+	register := workerspawn.WakeRegistration{Host: "devhost", Claim: "native-claim", ChatID: "fresh-chat-123", ExpectedJobRevision: claim.Assignment.Revision}
+	progressOK(t, a.call("POST", path+"/register-wake", writer, "writer-refused", register), 403)
+	anotherManager := a.grant(project, "another-authorized-host", "manage")
+	progressOK(t, a.call("POST", path+"/register-wake", anotherManager, "another-principal", register), 409)
+	wrong := register
+	wrong.Host = "another-host"
+	progressOK(t, a.call("POST", path+"/register-wake", a.admin, "host-refused", wrong), 409)
+	wrong = register
+	wrong.ExpectedJobRevision++
+	progressOK(t, a.call("POST", path+"/register-wake", a.admin, "stale-refused", wrong), 409)
+	got := a.call("POST", path+"/register-wake", a.admin, "one-binding", register)
+	progressOK(t, got, 200)
+	var loc client.WakeLocation
+	decodeResponse(t, got, &loc)
+	if loc.WorkerID != spawned.WorkerID || loc.Target != register.ChatID || !loc.HostWake || loc.Revision != 1 {
+		t.Fatal(loc)
+	}
+	var generation string
+	if err := a.store.DB().QueryRow("SELECT CAST(generation AS TEXT) FROM worker_host_wake_claims WHERE project_id=? AND worker_id=?", project, spawned.WorkerID).Scan(&generation); err != nil {
+		t.Fatal(err)
+	}
+	wakeRoute := base + "/wake/claims/" + spawned.WorkerID + "?host=devhost&generation=" + generation
+	progressOK(t, a.call("GET", wakeRoute, a.admin, "", nil), 404)
+	replay := a.call("POST", path+"/register-wake", a.admin, "one-binding", register)
+	progressOK(t, replay, 200)
+	if replay.Body.String() != got.Body.String() {
+		t.Fatal("registration replay changed")
+	}
+	wrong = register
+	wrong.ChatID = "replacement"
+	progressOK(t, a.call("POST", path+"/register-wake", a.admin, "replacement-refused", wrong), 409)
+	progressOK(t, a.call("POST", path+"/finish", a.admin, "wrong-chat", workerspawn.Finish{Host: "devhost", Claim: "native-claim", ChatID: "replacement"}), 409)
+	receipt := base + "/workers/launches/" + spawned.LaunchID + "/startup-receipt"
+	progressOK(t, a.callWorker("POST", receipt, writer, dispatcher, "wrong-worker", struct{}{}), 404)
+	progressOK(t, a.call("POST", path+"/finish", a.admin, "correct-chat", workerspawn.Finish{Host: "devhost", Claim: "native-claim", ChatID: register.ChatID}), 200)
+	// A provider turn acknowledgment is not a worker-side startup receipt.
+	progressOK(t, a.call("GET", wakeRoute, a.admin, "", nil), 404)
+	progressOK(t, a.callWorker("POST", receipt, writer, spawned.WorkerID, "exact-worker", struct{}{}), 200)
+	progressOK(t, a.call("GET", wakeRoute, a.admin, "", nil), 200)
+	progressOK(t, a.call("POST", path+"/register-wake", a.admin, "one-binding", register), 409)
+	if _, err := a.store.DB().Exec("UPDATE jobs SET revision=revision+1 WHERE project_id=? AND id=?", project, spawned.JobID); err != nil {
+		t.Fatal(err)
+	}
+	progressOK(t, a.call("GET", wakeRoute, a.admin, "", nil), 404)
+	progressOK(t, a.callWorker("POST", receipt, writer, spawned.WorkerID, "exact-worker", struct{}{}), 409)
+	if _, err := a.store.DB().Exec("UPDATE jobs SET revision=revision-1 WHERE project_id=? AND id=?", project, spawned.JobID); err != nil {
+		t.Fatal(err)
+	}
+	progressOK(t, a.call("GET", wakeRoute, a.admin, "", nil), 200)
+	if _, err := a.store.DB().Exec("INSERT INTO worker_retirements(project_id,worker_id,retired_at,actor_id) VALUES(?,?,CURRENT_TIMESTAMP,?)", project, spawned.WorkerID, dispatcher); err != nil {
+		t.Fatal(err)
+	}
+	progressOK(t, a.call("GET", wakeRoute, a.admin, "", nil), 404)
+}
+
+func TestFreshLaunchWakeReplayRechecksChangedAssignment(t *testing.T) {
+	a, project, writer, _, dispatcher, _, _ := primaryFixture(t)
+	base := "/api/v1/projects/" + project
+	var spawned workerspawn.Receipt
+	decodeResponse(t, a.callWorker("POST", base+"/workers/spawn", writer, dispatcher, "spawn-stale-registration", workerspawn.Request{
+		Name: "Change worker", RoleBrief: "Read exact brief.", Title: "Valid fixture", Brief: "Only the test.", Host: "devhost", Kind: "codex"}), &spawned)
+	path := base + "/wake/launches/" + spawned.LaunchID
+	var claim workerspawn.Claim
+	decodeResponse(t, a.call("POST", path+"/claim-verified", a.admin, "claim-stale", map[string]string{"host": "devhost"}), &claim)
+	if claim.Assignment == nil {
+		t.Fatal("claim did not bind an exact assignment")
+	}
+	register := workerspawn.WakeRegistration{Host: "devhost", Claim: "claim-stale", ChatID: "chat-original", ExpectedJobRevision: claim.Assignment.Revision}
+	progressOK(t, a.call("POST", path+"/register-wake", a.admin, "first-registered", register), 200)
+	progressOK(t, a.callWorker("PATCH", base+"/jobs/"+spawned.JobID, writer, dispatcher, "assignment-change", map[string]any{
+		"expected_revision": claim.Assignment.Revision, "worker_id": dispatcher}), 200)
+	progressOK(t, a.call("POST", path+"/register-wake", a.admin, "first-registered", register), 409)
+}
+
+func TestExistingWorkerLaunchNeverQueuesAndStaleWorkerStartupRefuses(t *testing.T) {
+	a, project, writer, _, dispatcher, _, _ := primaryFixture(t)
+	base := "/api/v1/projects/" + project
+	var created receipt
+	decodeResponse(t, a.callWorker("POST", base+"/jobs", writer, dispatcher, "existing-launch-job",
+		map[string]any{"title": "Existing assignment", "brief": "Fixture is not prompt payload.", "worker_id": dispatcher, "status": "active"}), &created)
+	if created.Revision < 1 {
+		t.Fatal(created)
+	}
+	req := workerspawn.ExistingLaunch{Host: "devhost", Assignment: workerspawn.Assignment{WorkerID: dispatcher, JobID: created.ID, Revision: created.Revision}}
+	id := "worker_launch_1234567890123456"
+	path := base + "/wake/launches/" + id
+	progressOK(t, a.call("POST", path+"/claim-existing", writer, "manual-claim", req), 403)
+	got := a.call("POST", path+"/claim-existing", a.admin, "manual-claim", req)
+	progressOK(t, got, 200)
+	var out workerspawn.Assignment
+	decodeResponse(t, got, &out)
+	if out != req.Assignment {
+		t.Fatal(out)
+	}
+	var state string
+	if err := a.store.DB().QueryRow("SELECT state FROM worker_launches WHERE id=?", id).Scan(&state); err != nil || state != "claimed" {
+		t.Fatal(state, err)
+	}
+	var auto workerspawn.Claim
+	decodeResponse(t, a.call("POST", path+"/claim", a.admin, "automatic-claim", map[string]string{"host": "devhost"}), &auto)
+	if auto.Launch != nil {
+		t.Fatal("automatic helper acquired an explicit manual launch")
+	}
+	duplicate := base + "/wake/launches/worker_launch_6543210987654321/claim-existing"
+	progressOK(t, a.call("POST", duplicate, a.admin, "duplicate-manual", req), 409)
+	reg := workerspawn.WakeRegistration{Host: "devhost", Claim: "manual-claim", ChatID: "created-chat-1", ExpectedJobRevision: created.Revision}
+	progressOK(t, a.call("POST", path+"/register-wake", a.admin, "manual-register", reg), 200)
+	startup := base + "/workers/launches/" + id + "/startup-receipt"
+	progressOK(t, a.callWorker("POST", startup, writer, dispatcher, "one-worker-startup", struct{}{}), 200)
+	progressOK(t, a.callWorker("PATCH", base+"/jobs/"+created.ID, writer, dispatcher, "revision-moved",
+		map[string]any{"expected_revision": created.Revision, "title": "Revised assignment"}), 200)
+	progressOK(t, a.callWorker("POST", base+"/workers/launches/"+id+"/startup-receipt", writer, dispatcher, "stale-startup", struct{}{}), 409)
+	progressOK(t, a.callWorker("POST", startup, writer, dispatcher, "one-worker-startup", struct{}{}), 409)
+	progressOK(t, a.call("POST", path+"/finish", a.admin, "stale-finish", workerspawn.Finish{Host: "devhost", Claim: "manual-claim", ChatID: "created-chat-1"}), 409)
+	progressOK(t, a.call("POST", path+"/register-wake", a.admin, "manual-register", reg), 409)
 }

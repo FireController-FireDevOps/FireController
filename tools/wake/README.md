@@ -62,15 +62,24 @@ Install or upgrade `fc-wake` before adding a new config field. A managed deploy 
 
 Use the existing absolute path of each project’s main checkout. The helper opens Codex and Claude Code chats in that exact directory. Managers who can enqueue work can start the selected runtime under the local user's normal agent configuration. The host name is a destination selector and the configured profile authenticates the host helper to the project. See [worker spawn](../../docs/worker-wake.md#spawn-a-worker) for the one-call CLI/MCP recipe and launch states.
 
-For a manual start of an already provisioned worker, `fc-wake -launch` starts a new chat for a worker, so the human makes no chat and pastes nothing. The first message runs at once; it is normally the worker's onboarding text: who it is, which tools to use, claim wakes with `worker_wake_location_claim`, then read its assigned job and create a worktree from inside the checkout if it needs to edit the repository. See the onboarding skill's "Add a worker for a new chat".
+## Start an approved Codex launch manually
 
-```sh
-# Codex: a chat on the shared app-server (codex app-server daemon), shown in the Codex app under its folder's project
-fc-wake -launch -project project-handle -name "Worker name" -message-file /private/first-message.txt [-model MODEL] [-effort EFFORT]
-# Claude Code: a background session with Remote Control, shown in claude.ai/code and the Claude app
-fc-wake -launch -kind claude -permission-mode MODE -project project-handle -name "Worker name" -message-file /private/first-message.txt [-model MODEL] [-effort EFFORT]
+Select the exact active assignment and use the existing host manager binding. The launcher never creates worker credentials, a worker, or a job; it never reassigns either. Configure the current verified Codex model IDs centrally in the host wake configuration:
+
+```json
+{
+  "launch_models": {"sol": "gpt-6.2-sol", "astra": "gpt-6.3-astra"}
+}
 ```
 
-It prints `{"kind": ..., "id": ..., "started": true}` once the session is running and exits; the session keeps running. Model, reasoning effort and (Claude) permission mode are fixed when the session starts; omit model and effort for the user's defaults. The first message carries no per-turn overrides and wakes send text only, so nothing later changes the settings.
+Update these example IDs to the current models listed by the local Codex app-server. The verified launcher checks catalog availability and effort before claiming the assignment, refuses a catalog-advertised same-role replacement unless you update the configuration or deliberately override, and verifies the actual thread-start model and effort before registering the wake. Catalog presence does not prove account entitlement for inference. To select a role and a per-job effort, run:
 
-Claude Code limits: the folder must be one whose trust prompt was accepted (`claude` refuses others), and choose the permission mode the human uses for their other sessions; a background session started in `auto` mode stayed at "starting" in testing (Claude Code 2.1.345). A stopped background session (`claude --bg`) is restarted under its own session id with `claude respawn` and then given the wake; a session that is not a background job is woken only while it runs.
+```sh
+fc-wake -launch -project project-handle -worker worker_ID -job job_ID -job-revision N -model-role sol -effort high
+```
+
+Use `-override-model MODEL_ID` deliberately to pin another version; the launcher warns if it differs from the configured current model for that role. The verified mode sends a fixed startup message with no task prose or free-form setup text. FireController checks the current assignment and registers the fresh chat before the launcher sends that message. The worker must receive a valid startup receipt and re-read the matching job before it can act. Ordinary wakes for a manager-registered chat require both the runtime turn acknowledgement and that exact worker receipt, and stop if the original active assignment, revision or chat binding no longer matches. Legacy self-claimed wake locations are unchanged. Manual launch never writes a pending launch for the automatic helper to race, and refuses an existing live launch or wake target. If the first turn is unconfirmed, keep the returned chat ID and inspect the held launch; do not create another chat until the original is accounted for.
+
+In the new chat a successful doctor on the already configured connector is sufficient. The worker does not need a local profile and must not re-register the launcher-owned wake target.
+
+The new registration-first mode currently supports Codex. The existing Claude Code immediate-prompt command remains available unchanged (without the new exact assignment or model role flags) and does not provide this registration guarantee. Claude Code's current background command starts its first prompt before yielding a target; the registration-first mode refuses it rather than starting prematurely. Automatic managed launch continues through its existing host-wake lane.

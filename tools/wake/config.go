@@ -50,6 +50,7 @@ type Config struct {
 	HostWakeProfiles []string `json:"host_wake_profiles,omitempty"`
 	// ProjectCheckouts maps canonical project handles to their main checkout on this host.
 	ProjectCheckouts map[string]string `json:"project_checkouts,omitempty"`
+	LaunchModels     LaunchModels      `json:"launch_models,omitempty"`
 	hostWakeSources  []profileRef
 
 	Workers []*Worker `json:"-"`

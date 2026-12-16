@@ -25,6 +25,7 @@ import (
 
 	"github.com/FireController-FireDevOps/FireController/internal/client"
 	"github.com/FireController-FireDevOps/FireController/internal/profile"
+	"github.com/FireController-FireDevOps/FireController/internal/workerspawn"
 )
 
 func main() {
@@ -33,12 +34,17 @@ func main() {
 	profilesDir := flag.String("profiles", filepath.Join(profile.ConfigDirectory(environ()), "firecontroller"), "directory holding worker profiles")
 	check := flag.Bool("check", false, "validate local configuration, list workers and check managed project launch checkouts, then exit")
 	testWake := flag.String("test-wake", "", "deliver one wake to the named worker's chat now, then exit")
-	launch := flag.Bool("launch", false, "start a new chat (-kind codex|claude, -project, -name, -message-file, optional -model, -effort; claude also -permission-mode), print its ID, then exit")
+	launch := flag.Bool("launch", false, "start one approved Codex launch, register wakes before sending its first job message, then exit")
 	launchKind := flag.String("kind", "codex", "with -launch: codex (shared Codex app-server) or claude (background Claude Code session with Remote Control)")
 	launchPermission := flag.String("permission-mode", "", "with -launch -kind claude: Claude Code permission mode for the session")
 	launchProject := flag.String("project", "", "with -launch: project handle in project_checkouts")
+	launchWorker := flag.String("worker", "", "with -launch: exact existing authorized worker ID")
+	launchJob := flag.String("job", "", "with -launch: exact active assigned job ID")
+	launchJobRevision := flag.Int64("job-revision", 0, "with -launch: exact active assigned job revision")
+	launchRole := flag.String("model-role", "", "with -launch: model role sol or astra")
+	launchOverride := flag.String("override-model", "", "with -launch: deliberately override the configured current role model")
 	launchName := flag.String("name", "", "with -launch: chat title")
-	launchModel := flag.String("model", "", "with -launch: model (default: the user's default)")
+	launchModel := flag.String("model", "", "obsolete; use -model-role or deliberate -override-model")
 	launchEffort := flag.String("effort", "", "with -launch: reasoning effort (default: the user's default)")
 	launchMessage := flag.String("message-file", "", "with -launch: file holding the first message")
 	flag.Parse()
@@ -48,7 +54,26 @@ func main() {
 		log.Fatalf("config: %v", err)
 	}
 	if *launch {
-		os.Exit(runLaunch(config, *launchProject, *launchKind, *launchPermission, *launchModel, *launchEffort, *launchName, *launchMessage))
+		if *launchWorker == "" && *launchJob == "" && *launchJobRevision == 0 && *launchRole == "" && *launchOverride == "" {
+			log.Print("WARNING: legacy launch starts immediately and does not register the wake target; use exact assignment flags for verified Codex launch")
+			os.Exit(runLegacyLaunch(config, *launchProject, *launchKind, *launchPermission, *launchModel, *launchEffort, *launchName, *launchMessage))
+		}
+		if *launchKind != "codex" || *launchPermission != "" || *launchName != "" || *launchModel != "" || *launchMessage != "" {
+			log.Fatal("launch: registration-first launch currently requires Codex and exact assignment flags, with no legacy prompt or model arguments")
+		}
+		if err := config.discover(*profilesDir); err != nil {
+			log.Fatal(err)
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+		chat, err := registeredLaunch(ctx, config, *launchProject, workerspawn.Assignment{WorkerID: *launchWorker, JobID: *launchJob, Revision: *launchJobRevision}, *launchRole, *launchOverride, *launchEffort)
+		cancel()
+		if chat != "" {
+			fmt.Println(chat)
+		}
+		if err != nil {
+			log.Fatal(err)
+		}
+		return
 	}
 	if err := config.discover(*profilesDir); err != nil {
 		log.Fatal(err)

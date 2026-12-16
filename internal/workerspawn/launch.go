@@ -91,7 +91,40 @@ func (l Launch) Valid() bool {
 
 // Claim returns launch content only to the helper that acquired the claim.
 type Claim struct {
-	Launch *Launch `json:"launch,omitempty"`
+	Launch     *Launch     `json:"launch,omitempty"`
+	Assignment *Assignment `json:"assignment,omitempty"`
+}
+
+// Assignment is the server-read exact job binding returned at claim time.
+type Assignment struct {
+	WorkerID string `json:"worker_id"`
+	JobID    string `json:"job_id"`
+	Revision int64  `json:"revision"`
+}
+
+func (a Assignment) Valid() bool {
+	return Token(a.WorkerID, 128) && Token(a.JobID, 128) && a.Revision > 0
+}
+
+// ExistingLaunch is an explicit manual claim for a currently assigned job.
+// There is no pending queue row for the automatic launcher to select.
+type ExistingLaunch struct {
+	Host       string     `json:"host"`
+	Assignment Assignment `json:"assignment"`
+}
+
+func (l ExistingLaunch) Valid() bool { return Token(l.Host, 253) && l.Assignment.Valid() }
+
+// WakeRegistration binds a new runtime chat to an exact claimed launch.
+type WakeRegistration struct {
+	Host                string `json:"host"`
+	Claim               string `json:"claim"`
+	ChatID              string `json:"chat_id"`
+	ExpectedJobRevision int64  `json:"expected_job_revision"`
+}
+
+func (r WakeRegistration) Valid() bool {
+	return Token(r.Host, 253) && Token(r.Claim, 128) && Token(r.ChatID, 128) && r.ExpectedJobRevision > 0
 }
 
 type Finish struct {

@@ -16,7 +16,15 @@ import (
 
 const hostWakeEligible = ` FROM worker_host_wake_claims h
  JOIN worker_wake_locations l ON l.project_id=h.project_id AND l.worker_id=h.worker_id
- WHERE h.project_id=? AND l.kind IN ('codex','claude') AND lower(l.host)=? AND l.actor_worker_id=h.worker_id
+ WHERE h.project_id=? AND l.kind IN ('codex','claude') AND lower(l.host)=? AND (l.actor_worker_id=h.worker_id OR EXISTS(SELECT 1 FROM worker_launches start
+  WHERE start.project_id=l.project_id AND start.worker_id=l.worker_id AND start.kind=l.kind AND start.host=lower(l.host)
+  AND start.instance_id=(SELECT value FROM metadata WHERE key='instance_id')
+  AND start.chat_id=l.target AND start.state='started' AND unixepoch(l.claimed_at)>=start.claimed_unix
+  AND EXISTS(SELECT 1 FROM worker_startup_receipts s WHERE s.project_id=start.project_id AND s.launch_id=start.id
+    AND s.received_unix>0 AND s.received_unix>=unixepoch(l.claimed_at))
+  AND CASE WHEN json_valid(start.launch_json) THEN EXISTS(SELECT 1 FROM jobs j
+    WHERE j.project_id=start.project_id AND j.id=start.job_id AND j.worker_id=start.worker_id AND j.status='active'
+    AND j.revision=json_extract(start.launch_json,'$.verified_job_revision')) ELSE 0 END))
  AND NOT EXISTS(SELECT 1 FROM worker_retirements r WHERE r.project_id=h.project_id AND r.worker_id=h.worker_id)
  AND NOT EXISTS(SELECT 1 FROM worker_pause_state p WHERE p.project_id=h.project_id AND p.worker_id=h.worker_id AND p.paused<>0)`
 
