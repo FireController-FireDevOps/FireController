@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import sqlite3
+import stat
 import signal
 import subprocess
 import time
@@ -180,7 +181,17 @@ with os.fdopen(fd,'w') as f:json.dump(report,f)
             with self.assertRaisesRegex(Refuse,'outcome unresolved'):
                 supervisor.qualify_failure(work,self.lease,lock,observed,code)
             failed['InvocationID']=invocation
-            with patch.object(supervisor.Path,'exists',return_value=False):
+            real_lstat=supervisor.Path.lstat
+            group=Path('/sys/fs/cgroup/system.slice')/unit
+            def invisible(path):
+                if path==group:
+                    raise FileNotFoundError(str(path))
+                return real_lstat(path)
+            with patch.object(supervisor.Path,'lstat',autospec=True,side_effect=invisible):
+                failed['ControlGroup']=observed['cgroup']
+                with self.assertRaisesRegex(Refuse,'reported supervisor cgroup is not visible'):
+                    supervisor.qualify_failure(work,self.lease,lock,observed,code)
+                failed['ControlGroup']=''
                 result=supervisor.qualify_failure(work,self.lease,lock,observed,code)
         self.assertEqual(result['state'],'known_failed_unit')
 
@@ -221,6 +232,46 @@ with os.fdopen(fd,'w') as f:json.dump(report,f)
                     patch.object(supervisor.subprocess,'Popen',side_effect=launch):
                 self.assertEqual(supervisor.run_observed(work,self.lease,lease_id,command),(7,None))
             self.assertFalse((work/'supervisor-observed.json').exists())
+
+    def test_work_entry_synced_before_started_receipt(self):
+        original_sync=operation.sync_directory
+        with patch.object(operation,'sync_directory',side_effect=OSError('directory sync failed')) as sync:
+            with self.assertRaisesRegex(OSError,'directory sync failed'):
+                self.run_operation()
+        sync.assert_called_once_with(self.root)
+        self.assertFalse((self.root/'first/started.json').exists())
+        sequence=[]
+        original_receipt=operation.new_json
+        def write(path,value):
+            sequence.append(path)
+            original_receipt(path,value)
+        def sync_dir(path):
+            sequence.append(path)
+            original_sync(path)
+        with patch.object(operation,'new_json',side_effect=write), patch.object(operation,'sync_directory',side_effect=sync_dir):
+            self.run_operation(operation='synced')
+        self.assertEqual(sequence[:2],[self.root,self.root/'synced/started.json'])
+
+    def test_checked_digest_rejects_invalid_descriptor_without_reading(self):
+        valid=self.base/'output'
+        valid.write_bytes(b'bytes')
+        self.assertEqual(operation.checked_digest(valid,5)[0],hashlib.sha256(b'bytes').hexdigest())
+        with self.assertRaisesRegex(Refuse,'unsafe or oversized'):
+            operation.checked_digest(valid,4)
+        with patch.object(operation.os,'fstat',return_value=Mock(st_mode=stat.S_IFDIR)):
+            with self.assertRaisesRegex(Refuse,'unsafe or oversized'):
+                operation.checked_digest(valid,5)
+
+    def test_supervisor_timeout_retains_refusal_when_client_lease_busy(self):
+        with self.lease.open() as service:
+            def launcher(command, **kwargs):
+                fcntl.flock(service,fcntl.LOCK_EX|fcntl.LOCK_NB)
+                raise subprocess.TimeoutExpired(command,210)
+            with patch.object(operation.subprocess,'run',side_effect=launcher):
+                with self.assertRaisesRegex(Refuse,'supervisor outcome unresolved'):
+                    self.run_operation(supervised=True)
+        self.assertFalse((self.root/'first/terminal.json').exists())
+        self.assertTrue((self.root/'first/started.json').exists())
 
     def test_supervised_handoff_same_lease_and_original_isolation(self):
         actual_run = subprocess.run
@@ -274,7 +325,8 @@ with os.fdopen(fd,'w') as f:json.dump(report,f)
 
     def test_wrapper_crash_keeps_child_lease_and_no_terminal(self):
         self.set_runner(self.code + "\nfrom pathlib import Path;import time;"
-                        "Path(a.data_dir).parent.joinpath('runner.pid').write_text(str(os.getpid()));time.sleep(20)\n")
+                        "ready=Path(a.data_dir).parent.joinpath('runner.pid');tmp=ready.with_suffix('.tmp');"
+                        "tmp.write_text(str(os.getpid()));tmp.replace(ready);time.sleep(20)\n")
         command = [sys.executable, str(Path(operation.__file__))]
         for key in ('root','lease','source','source_sha256','runner','runner_sha256','revision','operation'):
             command.extend(['--'+key.replace('_','-'),str(self.args[key])])

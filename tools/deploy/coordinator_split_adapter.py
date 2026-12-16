@@ -53,7 +53,7 @@ def run(namespace, mode):
     from artifact_retention import open_lease, validate_lease
     artifact_held=[None]
 
-    def inputs(fd):
+    def reviewed_inputs(fd):
         review=json.loads((root/'execution-review.json').read_text())
         if review['state']!='independently_reviewed' or review['source']!=source or review['hashes']!=hashes:
             raise ValueError('unreviewed operation')
@@ -67,10 +67,15 @@ def run(namespace, mode):
         prepared_release.validate_custody(fd,release_lease)
         os.environ['FC_PREP_ROLLOUT_FD']=str(fd)
         os.environ['FC_ROLLOUT_FD']=str(fd)
+    def current_preimage():
         current=preimage() # Original exact source/image/readiness validation.
         return {'uid':current['metadata']['uid'],'generation':current['metadata']['generation'],
                 'revision':current['metadata']['annotations']['deployment.kubernetes.io/revision'],
                 'spec':current['spec']}
+
+    def inputs(fd):
+        reviewed_inputs(fd)
+        return current_preimage()
 
     def image_content(fd):
         if artifact_held[0] is None:raise ValueError('artifact custody missing')
@@ -105,9 +110,13 @@ def run(namespace, mode):
             image_content(fd)
 
     def admission_inputs(fd):
-        current=inputs(fd)
+        reviewed_inputs(fd)
         image_content(fd)
-        return current
+        # Keep the exact current deployment observation after the slow content
+        # reads, including on admit's final verification after the window check.
+        validate_lease(artifact_held[0])
+        prepared_release.validate_custody(fd,release_lease)
+        return current_preimage()
 
     def rollout(fd):
         validate_lease(artifact_held[0])

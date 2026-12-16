@@ -26,6 +26,7 @@ class AdapterTest(unittest.TestCase):
             (root/'execution-hashes.json').write_text(json.dumps(hashes))
             (root/'execution-review.json').write_text(json.dumps({'state':'independently_reviewed','source':'source','hashes':hashes}))
             blobs={};events=[];ready=[False]
+            generation=[1]; touch_next_window=[False]; advance_on_final_read=[False]
             def blob(raw):
                 digest='sha256:'+hashlib.sha256(raw).hexdigest();blobs[digest]=raw
                 return {'digest':digest,'size':len(raw)}
@@ -46,17 +47,23 @@ class AdapterTest(unittest.TestCase):
                 return subprocess.CompletedProcess(args,0,'active\n','')
             def window():
                 events.append('window')
+                if touch_next_window[0]:
+                    advance_on_final_read[0] = True
+                    touch_next_window[0] = False
                 if not ready[0]:raise ValueError('original20m window closed')
             def rollout(path,**kw):
                 assert_artifact_held()
                 self.assertEqual(Path(path),root/'rollout.py');events.append('rollout')
                 (root/'live-proof.json').write_text(json.dumps({'source':'source','state':'verified_deployed'}))
             ns=dict(R=root,RELEASE_LEASE=lease,SOURCE='source',IMAGE='old',call=call,window=window,
-                    preimage=lambda:{'metadata':{'uid':'same','generation':1,'annotations':{'deployment.kubernetes.io/revision':'334'}},'spec':{'exact':'original'}})
+                    preimage=lambda:{'metadata':{'uid':'same','generation':generation[0],'annotations':{'deployment.kubernetes.io/revision':'334'}},'spec':{'exact':'original'}})
             def content(args,fds,timeout=30):
                 assert_artifact_held()
                 self.assertEqual(args[:6],['k3s','ctr','-n','k8s.io','content','get'])
                 self.assertEqual(timeout,30);self.assertEqual(len(fds),2)
+                if advance_on_final_read[0]:
+                    generation[0] += 1
+                    advance_on_final_read[0] = False
                 return blobs[args[-1]]
             def assert_artifact_held():
                 with (root/'image-artifact.lock').open('r+') as competing:
@@ -75,8 +82,15 @@ class AdapterTest(unittest.TestCase):
                 with self.assertRaises(KeyError):adapter.run(ns,'--admit-reviewed-operation')
                 self.assertFalse((root/'admission-started.json').exists())
                 blobs[layer['digest']]=saved
+                # Model a deployment update while the post-window OCI read is in progress.
+                touch_next_window[0] = True
+                with self.assertRaisesRegex(ValueError, 'admission observation changed'):
+                    adapter.run(ns,'--admit-reviewed-operation')
+                self.assertFalse((root/'admission-started.json').exists())
+                self.assertNotIn('rollout', events)
+                generation[0] = 1
                 adapter.run(ns,'--admit-reviewed-operation')
-                self.assertEqual(events,['image','window','window','rollout'])
+                self.assertEqual(events,['image','window','window','window','rollout'])
                 with self.assertRaises(FileExistsError):adapter.run(ns,'--admit-reviewed-operation')
                 self.assertEqual(events.count('image'),1);self.assertEqual(events.count('rollout'),1)
 

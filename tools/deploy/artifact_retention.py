@@ -143,11 +143,18 @@ def active_paths():
             pass
         except PermissionError as exc:
             raise Refuse("cannot establish complete active-process inventory") from exc
-    for line in Path("/proc/self/mountinfo").read_text().splitlines():
+    for line in Path("/proc/self/mountinfo").read_bytes().split(b"\n"):
+        if not line:
+            continue
+        # Linux delimits fields with ASCII spaces, not Unicode whitespace.
+        fields = line.split(b" ", 5)
+        if len(fields) < 6 or not fields[4].startswith(b"/"):
+            raise Refuse("cannot establish complete mount inventory")
+        mount_path = os.fsdecode(fields[4])
         # Decode exactly the kernel mountinfo escapes in one pass. In
         # particular a literal backslash followed by 012 is not a newline.
         escapes = {"040": " ", "011": "\t", "012": "\n", "134": "\\"}
-        result.append(re.sub(r"\\(040|011|012|134)", lambda m: escapes[m[1]], line.split()[4]))
+        result.append(re.sub(r"\\(040|011|012|134)", lambda m: escapes[m[1]], mount_path))
     return result
 
 
@@ -244,13 +251,24 @@ def run(root, manifest, current, rollback, references, *, apply=False,
         removals.append((path, verified_stat, item))
     # Complete validation before deleting any selected file.
     if apply:
-        for path, verified_stat, item in removals:
+        for index, (path, verified_stat, item) in enumerate(removals):
             # All producers must hold the same lock, including recovery-copy writers.
-            last = path.lstat()
-            if (last.st_ino, last.st_dev, last.st_size, last.st_mtime_ns) != (
-                    verified_stat.st_ino, verified_stat.st_dev, verified_stat.st_size, verified_stat.st_mtime_ns):
-                raise Refuse("artifact changed before removal")
-            path.unlink()
+            failure = None
+            try:
+                last = path.lstat()
+                if (last.st_ino, last.st_dev, last.st_size, last.st_mtime_ns) != (
+                        verified_stat.st_ino, verified_stat.st_dev, verified_stat.st_size, verified_stat.st_mtime_ns):
+                    failure = "changed_before_removal"
+                else:
+                    path.unlink()
+            except OSError:
+                failure = "removal_failed"
+            if failure is not None:
+                item.update(state="failed", reason=failure)
+                result["removal_failed"] = True
+                for _, _, untouched in removals[index + 1:]:
+                    untouched.update(state="retained", reason="not_attempted_after_failure")
+                break
             item["state"] = "removed"
             if last.st_nlink == 1:
                 result["reclaimed_allocated_bytes"] += last.st_blocks * 512
@@ -276,7 +294,10 @@ def main():
     # Use an existing operator-owned lock; never silently create a different lock.
     with open_lease(a.lock_file) as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        print(json.dumps(collect_locked(a, lock), sort_keys=True))
+        result = collect_locked(a, lock)
+    print(json.dumps(result, sort_keys=True))
+    if result.get("removal_failed"):
+        raise SystemExit(1)
 
 
 def collect_locked(a, lock):

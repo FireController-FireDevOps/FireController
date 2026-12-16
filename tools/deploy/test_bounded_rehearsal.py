@@ -42,6 +42,18 @@ class BoundedTests(RehearsalOperationTests):
             self.assertTrue((self.root/name/'terminal.json').exists())
         self.assertEqual(self.source.read_bytes(), self.original)
 
+    def test_completed_read_uses_same_bound_before_hashing(self):
+        execute=bounded.operation.execute
+        limit=64*1024
+        def completed(**args):
+            result=execute(**args)
+            (self.root/'first/data/firecontroller.sqlite').write_bytes(b'x'*(limit+1))
+            return result
+        with patch.object(bounded.operation,'execute',side_effect=completed):
+            with self.assertRaisesRegex(Refuse,'unsafe or oversized'):
+                self.bounded(max_database_bytes=limit)
+        self.assertFalse((self.root/'first/equivalent-output-disposal.json').exists())
+
     def test_busy_locks_do_not_allocate(self):
         for path in (self.budget, self.source_lock, self.lease):
             with path.open() as fd:

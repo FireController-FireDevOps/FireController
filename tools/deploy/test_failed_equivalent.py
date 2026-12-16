@@ -1,3 +1,4 @@
+import hashlib
 import json
 from unittest.mock import patch
 from test_bounded_rehearsal import BoundedTests
@@ -21,6 +22,19 @@ class FailedEquivalentTests(BoundedTests):
             self.assertEqual(receipt['evidence']['exit_code'],7)
             self.assertEqual(self.source.read_bytes(),self.original)
             self.assertFalse((work/'terminal.json').exists())
+
+    def test_failed_empty_equivalent_receipt_does_not_hold_admission(self):
+        self.source.write_bytes(b'')
+        self.args['source_sha256']=hashlib.sha256(b'').hexdigest()
+        self.set_runner('raise SystemExit(7)')
+        for name in ('first','second'):
+            with self.assertRaises(operation.KnownForegroundFailure):
+                self.bounded(operation=name, discard_failed_equivalent=True)
+            work=self.root/name
+            self.assertFalse((work/'data/firecontroller.sqlite').exists())
+            receipt=json.loads((work/'failed-equivalent-disposal.json').read_text())
+            self.assertEqual(receipt['bytes'],0)
+            self.assertEqual(self.source.read_bytes(),b'')
 
     def test_failed_unique_retained_even_opt_in(self):
         self.set_runner(self.code+'\nraise SystemExit(7)')

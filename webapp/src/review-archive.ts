@@ -30,13 +30,18 @@ export class ReviewArchive<T> {
     this.state = state;
     for (const listener of this.listeners) listener();
   }
-  cancel(): void {
+  private invalidate(): void {
     this.generation++;
-    this.controller?.abort();
+    const controller = this.controller;
     this.controller = undefined;
+    controller?.abort();
+  }
+  cancel(): void {
+    this.invalidate();
+    if (this.state.busy) this.publish({ ...this.state, busy: false });
   }
   reset(first?: ReviewArchivePage<T>, busy = false, error?: unknown): void {
-    this.cancel();
+    this.invalidate();
     this.first = first;
     this.cursor = first?.cursor;
     this.seenCursors = new Set(first?.cursor ? [first.cursor] : []);

@@ -5,6 +5,7 @@ from collections import Counter
 import fcntl
 import json
 import math
+import re
 from pathlib import Path
 import time
 from types import SimpleNamespace
@@ -28,8 +29,16 @@ def configuration(path, now):
     optional = {"apply", "max_verify_bytes", "min_free_bytes"}
     if not isinstance(c, dict) or not required <= c.keys() or c.keys() - required - optional:
         raise Refuse("invalid collector configuration")
-    if type(c["valid_until"]) not in (int, float) or not math.isfinite(c["valid_until"]) or not now < c["valid_until"] <= now + 86400:
+    valid_until = c["valid_until"]
+    if (type(valid_until) not in (int, float)
+            or type(valid_until) is float and not math.isfinite(valid_until)
+            or not now < valid_until <= now + 86400):
         raise Refuse("release custody configuration expired or unbounded")
+    current = c["current_revision"]
+    rollback = c["verified_rollback_revision"]
+    if (not all(isinstance(revision, str) and re.fullmatch(r"[0-9a-f]{40}", revision)
+                for revision in (current, rollback)) or current == rollback):
+        raise Refuse("distinct current and verified rollback revisions required")
     if type(c.get("apply", False)) is not bool:
         raise Refuse("invalid collection mode")
     if c.get("apply", False):

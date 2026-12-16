@@ -87,6 +87,58 @@ describe('explicit bounded review archive continuation', () => {
     }
   });
 
+  it.each(['resolve', 'reject'] as const)(
+    'clears cancel-only busy state and leaves a retry untouched by an old %s',
+    async (late) => {
+      const old = deferred<ReviewArchivePage<Item>>();
+      const next = deferred<ReviewArchivePage<Item>>();
+      const read = vi
+        .fn<(cursor: string, signal: AbortSignal) => Promise<ReviewArchivePage<Item>>>()
+        .mockImplementationOnce(() => old.promise)
+        .mockImplementationOnce(() => next.promise);
+      const archive = new ReviewArchive(read, identity);
+      const states: boolean[] = [];
+      archive.subscribe(() => states.push(archive.snapshot().busy));
+      archive.reset(page(0));
+      const abandoned = archive.more();
+      archive.cancel();
+      expect(read.mock.calls[0][1].aborted).toBe(true);
+      expect(archive.snapshot()).toMatchObject({
+        busy: false,
+        hasMore: true,
+        error: undefined,
+        snapshot: 'snapshot_one',
+      });
+      expect(archive.snapshot().items).toHaveLength(20);
+      expect(states).toEqual([false, true, false]);
+
+      const pending = archive.more();
+      expect(read).toHaveBeenCalledTimes(2);
+      expect(read.mock.calls[1][0]).toBe('after_20');
+      if (late === 'resolve') old.resolve(page(20, 20, 137, 'stale_snapshot'));
+      else old.reject(new Error('old continuation failed'));
+      await abandoned;
+      expect(archive.snapshot()).toMatchObject({
+        busy: true,
+        hasMore: true,
+        error: undefined,
+        snapshot: 'snapshot_one',
+      });
+      expect(read.mock.calls[1][1].aborted).toBe(false);
+
+      next.resolve(page(20));
+      await pending;
+      expect(archive.snapshot()).toMatchObject({
+        busy: false,
+        hasMore: true,
+        error: undefined,
+        snapshot: 'snapshot_one',
+      });
+      expect(archive.snapshot().items).toHaveLength(40);
+      expect(states).toEqual([false, true, false, true, false]);
+    },
+  );
+
   it('clears loaded tails immediately while refetching first page and never auto-drains them again', async () => {
     const read = vi.fn(async () => page(20));
     const archive = new ReviewArchive(read, identity);

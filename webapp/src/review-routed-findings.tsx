@@ -229,6 +229,7 @@ function RoutedFindingRow({ item, number }: { item: ReviewRoutedFindingItem; num
   const { home } = useWorkspace();
   const [open, setOpen] = useState(false);
   const detailsID = useId();
+  const attentionID = `${detailsID}-attention`;
   const direction =
     number === undefined
       ? ''
@@ -248,6 +249,7 @@ function RoutedFindingRow({ item, number }: { item: ReviewRoutedFindingItem; num
           : item.target_state === 'unknown'
             ? 'Receiving PR status is unknown.'
             : '';
+  const attention = item.state === 'open' && issue;
   return (
     <li className={`review-routed-item review-routed-${item.state}`}>
       <div
@@ -263,6 +265,7 @@ function RoutedFindingRow({ item, number }: { item: ReviewRoutedFindingItem; num
               className="review-routed-toggle"
               aria-expanded={open}
               aria-controls={detailsID}
+              aria-describedby={attention ? attentionID : undefined}
               onClick={() => setOpen((value) => !value)}
             >
               {item.title || (item.kind === 'carried' ? 'Carried routed finding' : 'Routed finding')}
@@ -295,8 +298,8 @@ function RoutedFindingRow({ item, number }: { item: ReviewRoutedFindingItem; num
           </span>
         </div>
       </div>
+      {attention && <p id={attentionID} className="review-routed-attention-reason">{attention}</p>}
       <div id={detailsID} hidden={!open} className="review-routed-expanded">
-        {item.state === 'open' && issue && <p className="review-routed-attention-reason">{issue}</p>}
         {open && <ReviewRoutedFindingDetails item={item} />}
       </div>
     </li>
