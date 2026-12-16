@@ -1,0 +1,47 @@
+import hashlib
+import json
+from pathlib import Path
+import tempfile
+import unittest
+
+import prepare_rehearsal
+import prepare_successor
+
+
+class SuccessorPathTests(unittest.TestCase):
+    def test_successor_checks_complete_old_and_new_root_references(self):
+        with tempfile.TemporaryDirectory() as temp:
+            self.check_paths(Path(temp))
+
+    def check_paths(self, base):
+        package = base/'package'
+        package.mkdir()
+        old_root = base/'op'
+        target = base/'op-next'
+        target.mkdir()
+        policy = {name: str(base/name) for name in prepare_rehearsal.FIELDS}
+        proof = dict(state='passed', storage_schema_unchanged=True, new_populated_rehearsal=False)
+        config = dict(mode='schema-unchanged', proof=proof)
+        replacements = {name: {'FRESH': str(target)} for name in ('image.py', 'rollout.py')}
+        for tail, stale in [('', True), ('/release', True), ('-sibling', False), (None, False)]:
+            with self.subTest(tail=tail):
+                template = "p='FRESH'\n"
+                if tail is not None:
+                    template += f"retained={str(old_root)+tail!r}\n"
+                templates = {'image-next-template.py': template,
+                             'rollout-next-template.py': "p='FRESH/release'\n",
+                             'image_layers.py': '# helper\n'}
+                for name, content in templates.items():
+                    (package/name).write_text(content)
+                (package/'manifest.json').write_text(json.dumps(dict(
+                    source='a'*40, original_operation=str(old_root), rehearsal_policy=policy,
+                    sha256={n: hashlib.sha256(v.encode()).hexdigest() for n, v in templates.items()})))
+                if stale:
+                    with self.assertRaisesRegex(ValueError, 'operation path replacement incomplete'):
+                        prepare_successor.prepare(package, target, replacements, config)
+                    self.assertEqual(list(target.iterdir()), [])
+                else:
+                    self.assertEqual(prepare_successor.prepare(package, target, replacements, config)
+                                     ['state'], 'prepared_only')
+                    for path in target.iterdir():
+                        path.unlink()

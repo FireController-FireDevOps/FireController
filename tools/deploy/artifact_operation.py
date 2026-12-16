@@ -11,7 +11,7 @@ import subprocess
 import time
 
 from artifact_retention import (
-    MAX_MANIFEST_BYTES, Refuse, bounded_regular_file, canonical_relative, lease_environment, open_lease,
+    MAX_MANIFEST_BYTES, Refuse, bounded_json, bounded_regular_file, canonical_relative, lease_environment, open_lease,
     validate_lease, validated_entries,
 )
 
@@ -67,7 +67,7 @@ def execute(root, lock_path, command, manifest_path=None, consumer=False, produc
             if manifest_path is None:
                 raise Refuse("bounded enrollment manifest required")
             data, _ = bounded_regular_file(manifest_path, MAX_MANIFEST_BYTES)
-            manifest = json.loads(data)
+            manifest = bounded_json(data)
             validated_entries(manifest)
             relative = canonical_relative(manifest.get("workflow_receipt"))
             # Receipt is top-level and new, never an alias to an earlier operation.
@@ -78,7 +78,7 @@ def execute(root, lock_path, command, manifest_path=None, consumer=False, produc
                 raise Refuse("terminal receipt already exists")
         env = dict(os.environ, **lease_environment(lock, exclusive=not consumer))
         process = subprocess.Popen(command, cwd=root, start_new_session=True,
-                                   pass_fds=(lock.fileno(),), env=env)
+                                   stdout=2, pass_fds=(lock.fileno(),), env=env)
         code = process.wait()
         try:
             os.killpg(process.pid, 0)

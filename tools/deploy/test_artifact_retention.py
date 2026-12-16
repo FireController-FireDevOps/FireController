@@ -377,7 +377,58 @@ sys.stdin.buffer.read(1)
             self.assertEqual(r.mapping_links(proc), [])
 
 
+class ThreadReferenceTests(unittest.TestCase):
+    def test_thread_only_descriptor_and_disappearing_thread(self):
+        from unittest.mock import patch
+
+        with tempfile.TemporaryDirectory() as tmp:
+            proc = Path(tmp) / "123"
+            busy = proc / "task/124"
+            gone = proc / "task/125"
+            (busy / "fd").mkdir(parents=True)
+            (proc / "map_files").mkdir()
+            enrolled = Path(tmp) / "artifact"
+            enrolled.write_text("kept")
+            (busy / "fd/3").symlink_to(enrolled)
+            original = Path.iterdir
+
+            def directories(path):
+                if path == Path("/proc"):
+                    return iter([proc])
+                if path == proc / "task":
+                    return iter([gone, busy])
+                return original(path)
+
+            with patch.object(Path, "iterdir", directories), patch.object(Path, "read_bytes", return_value=b""):
+                self.assertIn(str(enrolled), r.active_paths())
+
+            def denied(path):
+                if path == busy / "fd":
+                    raise PermissionError("fixture access denied")
+                return directories(path)
+
+            with patch.object(Path, "iterdir", denied), self.assertRaisesRegex(r.Refuse, "active-process inventory"):
+                r.active_paths()
+            (busy / "fd/3").unlink()
+            (busy / "fd").rmdir()
+            with self.assertRaisesRegex(r.Refuse, "live thread"):
+                r.thread_fd_links(proc)
+
+
 class MountReferenceTests(unittest.TestCase):
+    def test_backing_mount_does_not_hide_nested_mount_or_process_reference(self):
+        from unittest.mock import patch
+        root = Path("/srv/artifacts")
+        nested = root / "nested"
+        entries = "".join(f"42 1 0:1 / {name} rw - tmpfs tmpfs rw\n"
+                          for name in ("/", "/srv", str(root), str(nested))).encode()
+        with patch.object(Path, "iterdir", return_value=iter([])), patch.object(Path, "read_bytes", return_value=entries):
+            refs = r.active_paths(root)
+        self.assertEqual(refs, [str(nested)])
+        self.assertFalse(r.retained_by_reference(root / "candidate", refs))
+        self.assertTrue(r.retained_by_reference(nested / "candidate", refs))
+        self.assertTrue(r.retained_by_reference(root / "candidate", [str(root), *refs]))
+
     def test_kernel_mount_escapes_preserve_exact_reference(self):
         from unittest.mock import patch
         cases = [

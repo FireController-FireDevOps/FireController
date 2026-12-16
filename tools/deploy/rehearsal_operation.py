@@ -40,8 +40,8 @@ class KnownSupervisedFailure(Refuse):
         self.evidence = evidence
 
 
-def checked_digest(path, limit, owner_uid=None):
-    """Validate and hash one bounded opened file, then rebind its pathname."""
+def verified_file(path, limit, owner_uid=None, *, durable=False, retain_bytes=False):
+    """Hash, optionally capture/sync, and rebind one bounded opened file."""
     path = Path(path)
     if not path.is_absolute() or path.resolve() != path:
         raise Refuse("input must be canonical")
@@ -56,18 +56,28 @@ def checked_digest(path, limit, owner_uid=None):
             raise Refuse("unsafe or oversized input")
         checksum = hashlib.sha256()
         remaining = limit
+        body = bytearray() if retain_bytes else None
         while chunk := source.read(min(65536, remaining + 1)):
             if len(chunk) > remaining:
                 raise Refuse("unsafe or oversized input")
             remaining -= len(chunk)
             checksum.update(chunk)
+            if body is not None:
+                body.extend(chunk)
+        if durable:
+            os.fsync(source.fileno())
         after = os.fstat(source.fileno())
         def identity(info):
             return (info.st_dev, info.st_ino, info.st_mode, info.st_uid, info.st_nlink,
                     info.st_size, info.st_mtime_ns, info.st_ctime_ns)
         if limit - remaining != before.st_size or identity(before) != identity(after) or identity(after) != identity(path.lstat()):
             raise Refuse("rehearsal file changed during verification")
-    return checksum.hexdigest(), after
+    return checksum.hexdigest(), after, bytes(body) if body is not None else None
+
+
+def checked_digest(path, limit, owner_uid=None, *, durable=False):
+    digest, info, _ = verified_file(path, limit, owner_uid, durable=durable)
+    return digest, info
 
 
 def checked_file(path, expected, limit, owner_uid=None):
@@ -95,11 +105,7 @@ def new_json(path, data):
 
 
 def checked_report(path, revision):
-    s = path.lstat()
-    if (not stat.S_ISREG(s.st_mode) or s.st_uid != os.geteuid() or s.st_mode & 0o022
-            or s.st_size > MAX_REPORT):
-        raise Refuse("unsafe rehearsal report")
-    body = path.read_bytes()
+    digest, _, body = verified_file(path, MAX_REPORT, durable=True, retain_bytes=True)
     report = json.loads(body)
     expected = {"state": "passed", "source_revision": revision,
                 "harness": "candidate-specific-schema-init-v1",
@@ -122,7 +128,7 @@ def checked_report(path, revision):
                 or not re.fullmatch(r"[0-9a-f]{64}", proof["sha256"])):
             raise Refuse("invalid table proof")
     semantic = hashlib.sha256(json.dumps(tables, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
-    return hashlib.sha256(body).hexdigest(), semantic
+    return digest, semantic
 
 
 def supervised_command(work, lease, lock_stat):
@@ -204,6 +210,7 @@ def execute(root, lease, source, source_sha256, runner, runner_sha256, revision,
             if observe_supervised_failure:
                 import supervised_failure as supervisor
                 command = supervisor.observed_command(work, Path(lease), lock_stat)
+                supervisor.require_invocation_launcher(command[0])
             else:
                 command = supervised_command(work, Path(lease), lock_stat)
         work.mkdir(mode=0o700)  # Existing, failed and crashed operations are never adopted.
@@ -328,13 +335,16 @@ def execute(root, lease, source, source_sha256, runner, runner_sha256, revision,
                 raise Refuse("recovery source acquired a SQLite sidecar")
         if sorted(p.name for p in data.iterdir()) != ["firecontroller.sqlite"]:
             raise Refuse("unexpected rehearsal data or active SQLite sidecar")
-        output_sha, output_stat = checked_digest(copied, max_database_bytes)
+        output_sha, output_stat = checked_digest(copied, max_database_bytes, durable=True)
         if (output_stat.st_dev, output_stat.st_ino) == (source_stat.st_dev, source_stat.st_ino):
             raise Refuse("output aliases recovery source")
         report_sha, semantic_sha = checked_report(report, revision)
         terminal = dict(identity, state="passed", finished_at=time.time(),
                         output_sha256=output_sha, report_sha256=report_sha,
                         logical_tables_sha256=semantic_sha, byte_equivalent_recovery=False)
+        # Make both output directory entries durable before publishing success.
+        sync_directory(data)
+        sync_directory(work)
         mode = "supervised" if supervised else "foreground"
         require_current_lease(lease, lock_stat, mode)
         new_json(work / "terminal.json", terminal)

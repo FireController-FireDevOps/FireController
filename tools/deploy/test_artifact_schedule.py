@@ -100,6 +100,23 @@ class InspectorTests(unittest.TestCase):
                 self.assertEqual(json.loads(process.stdout)["state"], "refused")
                 self.assertEqual(process.stderr, "")
 
+    def test_nested_metadata_returns_refusal_from_both_entry_paths(self):
+        import subprocess
+        import sys
+
+        manifest = self.root / "enrollment.json"
+        nested = "[" * 1200 + "0" + "]" * 1200
+        for destination in (self.config, manifest):
+            with self.subTest(destination=destination.name):
+                self.write()
+                destination.write_text(nested)
+                result = subprocess.run(
+                    [sys.executable, inspector.__file__, "--config", str(self.config),
+                     "--lock-file", str(self.lease)], capture_output=True, text=True, timeout=5)
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertEqual(json.loads(result.stdout)["state"], "refused")
+                self.assertEqual(result.stderr, "")
+
     def test_refused_direct_invocation_does_not_write_bytecode(self):
         import shutil
         import subprocess
