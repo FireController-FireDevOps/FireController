@@ -47,7 +47,8 @@ class FailureEvidenceTests(RehearsalFixture, unittest.TestCase):
 
     def test_observed_supervised_unknown_never_becomes_foreground_disposable(self):
         import supervised_failure
-        with patch.object(supervised_failure,'run_observed',return_value=(7,None)):
+        with patch.object(supervised_failure,'require_invocation_launcher'), \
+                patch.object(supervised_failure,'run_observed',return_value=(7,None)):
             with self.assertRaisesRegex(Refuse,'unknown supervised failure'):
                 self.run_operation(supervised=True,observe_supervised_failure=True)
         work=self.root/'first'
@@ -62,3 +63,27 @@ class FailureEvidenceTests(RehearsalFixture, unittest.TestCase):
             with self.assertRaisesRegex(Refuse,'observation mode'):
                 self.run_operation(observe_supervised_failure=value)
         self.assertFalse((self.root/'first').exists())
+
+    def test_supervised_disposal_matches_producer_paths_without_accepting_symlinks(self):
+        import supervised_equivalent
+        kwargs = dict(root=self.root, source=self.source, runner=self.runner, lease=self.lease,
+                      operation='one', revision='a'*40, source_sha256='b'*64, runner_sha256='c'*64)
+        proof = dict(root=str(self.root), source_path=str(self.source), runner_path=str(self.runner),
+                     source_revision=kwargs['revision'],
+                     output_sha256=kwargs['source_sha256'],
+                     **{key:kwargs[key] for key in ('operation','source_sha256','runner_sha256')})
+        failure = operation.KnownSupervisedFailure(proof)
+        kwargs['source'] = str(self.source.parent)+'//'+self.source.name
+        kwargs['runner'] = str(self.runner.parent)+'/./'+self.runner.name
+        with patch.object(supervised_equivalent, 'validate_record'), \
+                patch.object(supervised_equivalent, 'open_lease', side_effect=Refuse('custody checkpoint')) as acquire:
+            with self.assertRaisesRegex(Refuse, 'custody checkpoint'):
+                supervised_equivalent.dispose(kwargs, failure, [])
+            acquire.assert_called_once_with(self.lease)
+        symlink = self.source.with_name('source-link')
+        symlink.symlink_to(self.source)
+        kwargs['source'] = symlink
+        with patch.object(supervised_equivalent, 'validate_record') as validate, \
+                self.assertRaisesRegex(Refuse, 'canonical supervised argument'):
+            supervised_equivalent.dispose(kwargs, failure, [])
+        validate.assert_not_called()

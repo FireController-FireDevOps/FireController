@@ -27,12 +27,29 @@ def render(original, fresh_root, expected_sha256, old_root):
          'release/tools/deploy/artifact_retention.py','image.py','rollout.py',
          'canonical-proof.json','release/bin/fcd'} <= set(hashes):
   raise SystemExit('execution manifest is incomplete')
+ module_names=('prepared_release','prepared_image_content','coordinator_split_adapter')
+ verified_sources={}
  for name,digest in hashes.items():
   target=R/name
-  if target.is_symlink() or not target.is_file() or hashlib.sha256(target.read_bytes()).hexdigest()!=digest:
+  if target.is_symlink() or not target.is_file():
    raise SystemExit('operation input changed: '+name)
- from coordinator_split_adapter import run
- run(globals(),sys.argv[1])
+  content=target.read_bytes()
+  if hashlib.sha256(content).hexdigest()!=digest:
+   raise SystemExit('operation input changed: '+name)
+  if name in {module+'.py' for module in module_names}:
+   verified_sources[name]=content
+ # Isolated Python omits the script directory. Use the exact checked bytes
+ # instead of modifying sys.path or executing a stale bytecode cache.
+ import types
+ for name in module_names:
+  if name in sys.modules:
+   raise SystemExit('operation module already loaded: '+name)
+  filename=name+'.py'
+  module=types.ModuleType(name)
+  module.__file__=str(R/filename)
+  sys.modules[name]=module
+  exec(compile(verified_sources[filename],module.__file__,'exec',dont_inherit=True),module.__dict__)
+ sys.modules['coordinator_split_adapter'].run(globals(),sys.argv[1])
 '''
 
 if __name__=='__main__':

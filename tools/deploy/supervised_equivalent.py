@@ -69,7 +69,13 @@ def sync(path):
 
 def dispose(args, failure, held_locks):
     if not isinstance(failure,operation.KnownSupervisedFailure):raise Refuse('fresh supervised invocation required')
-    work=Path(args['root'])/args['operation'];proof=failure.evidence
+    # Match the producer's lexical Path normalization, without resolving
+    # symlinks or broadening what counts as a canonical protected path.
+    paths={name:Path(args[name]) for name in ('root','source','runner','lease')}
+    if any(not path.is_absolute() or path.resolve()!=path for path in paths.values()):
+        raise Refuse('canonical supervised argument required')
+    args=dict(args, **paths)
+    work=args['root']/args['operation'];proof=failure.evidence
     observed=validate_record(work,proof)
     if proof['output_sha256']!=args['source_sha256']:return 0
     expected={'root':str(args['root']),'operation':args['operation'],'source_path':str(args['source']),

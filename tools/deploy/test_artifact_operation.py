@@ -47,6 +47,16 @@ class OperationTests(unittest.TestCase):
             with self.assertRaises(BlockingIOError):
                 self.execute()
 
+    def test_child_output_is_separate_from_wrapper_json(self):
+        result = subprocess.run(
+            [sys.executable, operation.__file__, "--root", str(self.root),
+             "--lock-file", str(self.lock), "--consumer", "--", sys.executable, "-c",
+             "import os; os.fstat(int(os.environ['FC_ARTIFACT_LEASE_FD'])); print('fixture detail')"],
+            capture_output=True, text=True, timeout=5)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout), {"state": "consumer_finished"})
+        self.assertIn("fixture detail", result.stderr)
+
     def test_consumer_does_not_issue_receipt(self):
         self.assertEqual(self.execute(manifest=None, consumer=True)["state"], "consumer_finished")
         self.assertFalse((self.root / "terminal.json").exists())

@@ -53,6 +53,13 @@ def lease_environment(lease, *, exclusive):
             "FC_ARTIFACT_LEASE_IDENTITY": f"{info.st_dev}:{info.st_ino}:{mode}"}
 
 
+def bounded_json(data, **kwargs):
+    try:
+        return json.loads(data, **kwargs)
+    except RecursionError as error:
+        raise Refuse("metadata nesting exceeds parser limit") from error
+
+
 def validate_lease(lease):
     s = os.fstat(lease.fileno())
     if not stat.S_ISREG(s.st_mode) or s.st_uid != os.geteuid() or s.st_mode & 0o022:
@@ -127,7 +134,28 @@ def mapping_links(proc):
         return []  # Process exited during inventory.
 
 
-def active_paths():
+def thread_fd_links(proc):
+    """Each live thread can own a separate file-descriptor table."""
+    try:
+        threads = list((proc / "task").iterdir())
+    except FileNotFoundError:
+        if proc.exists():
+            raise Refuse("thread inventory unavailable for a live process")
+        return []
+    links = []
+    for thread in threads:
+        if not thread.name.isdigit():
+            continue
+        try:
+            links.extend((thread / "fd").iterdir())
+        except FileNotFoundError:
+            if thread.exists():
+                raise Refuse("descriptor inventory unavailable for a live thread")
+            # A thread exited; continue searching the rest of its process.
+    return links
+
+
+def active_paths(root=None):
     """Retain open/mapped files, process directories and mount trees."""
     result = []
     for proc in Path("/proc").iterdir():
@@ -138,7 +166,7 @@ def active_paths():
             # map_files links preserve the actual pathname (including whitespace),
             # unlike parsing the escaped/ambiguous textual /proc/PID/maps column.
             entries = ([proc / "cwd", proc / "exe"] +
-                       list((proc / "fd").iterdir()) +
+                       thread_fd_links(proc) +
                        mapping_links(proc))
             for item in entries:
                 try:
@@ -164,7 +192,10 @@ def active_paths():
         # Decode exactly the kernel mountinfo escapes in one pass. In
         # particular a literal backslash followed by 012 is not a newline.
         escapes = {"040": " ", "011": "\t", "012": "\n", "134": "\\"}
-        result.append(re.sub(r"\\(040|011|012|134)", lambda m: escapes[m[1]], mount_path))
+        mount = re.sub(r"\\(040|011|012|134)", lambda m: escapes[m[1]], mount_path)
+        # The backing mount and its ancestors hold storage, not an active consumer.
+        if root is None or not Path(root).is_relative_to(mount):
+            result.append(mount)
     return result
 
 
@@ -324,11 +355,11 @@ def collect_locked(a, lock):
     """Caller holds the existing exclusive artifact lease throughout this call."""
     validate_lease(lock)
     raw, manifest_stat = bounded_regular_file(a.manifest, MAX_MANIFEST_BYTES)
-    manifest = json.loads(raw)
+    manifest = bounded_json(raw)
     entries = validated_entries(manifest)
     receipt_path, _ = regular(a.root, manifest.get("workflow_receipt"))
     receipt_data, receipt_stat = bounded_regular_file(receipt_path, 16384, private_mask=0o022)
-    receipt = json.loads(receipt_data)
+    receipt = bounded_json(receipt_data)
     lock_stat = os.fstat(lock.fileno())
     protected_metadata = {(s.st_dev, s.st_ino) for s in (receipt_stat, lock_stat, manifest_stat)}
     expected = hashlib.sha256(raw).hexdigest()
@@ -345,7 +376,7 @@ def collect_locked(a, lock):
         except FileNotFoundError:
             pass
     return run(a.root, manifest, a.current_revision, a.verified_rollback_revision,
-        active_paths(), apply=a.apply, max_verify_bytes=a.max_verify_bytes,
+        active_paths(a.root), apply=a.apply, max_verify_bytes=a.max_verify_bytes,
         min_free_bytes=a.min_free_bytes)
 
 

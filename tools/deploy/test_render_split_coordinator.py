@@ -15,8 +15,11 @@ class RenderTest(unittest.TestCase):
         self.assertEqual(result.split("if __name__=='__main__':",1)[0],original.replace(OLD_ROOT,fresh))
         self.assertNotIn(OLD_ROOT,result)
         self.assertIn('run(globals(),sys.argv[1])',result)
-        self.assertLess(result.index("review=json.loads"),result.index('from coordinator_split_adapter import run'))
-        self.assertLess(result.index('hashlib.sha256(target.read_bytes())'),result.index('from coordinator_split_adapter import run'))
+        load = result.index("exec(compile(verified_sources[filename]")
+        self.assertLess(result.index("review=json.loads"), load)
+        self.assertLess(result.index("execution manifest is incomplete"), load)
+        self.assertLess(result.index("hashlib.sha256(content).hexdigest()"), load)
+        self.assertNotIn("sys.path.insert(", result)
         main = result.split("if __name__=='__main__':", 1)[1]
         code = compile('if True:' + main, '<rendered entrypoint>', 'exec', optimize=2)
         with self.assertRaisesRegex(SystemExit, 'explicit split operation mode required'):
