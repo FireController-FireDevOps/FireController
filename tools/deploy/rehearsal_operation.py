@@ -6,6 +6,7 @@ Explicit disposable mode removes only this successful invocation's temporary DB.
 The trusted foreground runner must preserve the lease in every descendant.
 """
 import argparse
+from contextlib import nullcontext
 import fcntl
 import hashlib
 import json
@@ -17,9 +18,10 @@ import shutil
 import signal
 import stat
 import subprocess
+import tempfile
 import time
 
-from artifact_retention import Refuse, lease_environment, open_lease
+from artifact_retention import Refuse, lease_environment, open_lease, validate_lease
 
 
 MAX_REPORT = 1024 * 1024
@@ -96,12 +98,9 @@ def sync_directory(path):
 
 
 def new_json(path, data):
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
-    with os.fdopen(fd, "w") as out:
-        json.dump(data, out, sort_keys=True)
-        out.flush()
-        os.fsync(out.fileno())
-    sync_directory(path.parent)
+    from artifact_retention import publish_new_json
+
+    publish_new_json(path, data)
 
 
 def checked_report(path, revision):
@@ -131,14 +130,17 @@ def checked_report(path, revision):
     return digest, semantic
 
 
-def supervised_command(work, lease, lock_stat):
+def supervised_command(work, lease, lock_stat, *, observe_failure=False):
     # Exact existing deployment isolation; no host-root fallback and no timer.
     for path in (work, lease):
         if not re.fullmatch(r"/[A-Za-z0-9_./-]+", str(path)):
             raise Refuse("supervised paths require literal systemd-safe characters")
     unit = "fc-rehearsal-" + hashlib.sha256(str(work).encode()).hexdigest()[:24]
-    return ["/usr/bin/systemd-run", "--unit=" + unit, "--wait", "--pipe", "--collect",
-            "--property=Type=exec", "--property=RootDirectory=" + str(work),
+    flags = [] if observe_failure else ["--property=StandardInput=null",
+                                       "--property=StandardOutput=null",
+                                       "--property=StandardError=null"]
+    return ["/usr/bin/systemd-run", "--unit=" + unit, "--wait", "--collect",
+            *flags, "--property=Type=exec", "--property=RootDirectory=" + str(work),
             "--property=WorkingDirectory=/", "--property=CPUQuota=100%",
             "--property=MemoryMax=512M", "--property=MemorySwapMax=0",
             "--property=RuntimeMaxSec=180", "--property=TimeoutStopSec=5",
@@ -150,6 +152,36 @@ def supervised_command(work, lease, lock_stat):
             "--lease-inode", str(lock_stat.st_ino)]
 
 
+def run_supervised(work, command):
+    # Without --pipe (and with explicit null unit streams), the trusted
+    # launcher's own terminal summary cannot be supplied by the runner.
+    limit = 16384
+    with tempfile.TemporaryFile(dir=work) as receipt:
+        result = subprocess.run(command, stdout=subprocess.DEVNULL, stderr=receipt,
+                                timeout=210, env=dict(os.environ, LC_ALL='C', LANG='C',
+                                    SYSTEMD_LOG_COLOR='0', SYSTEMD_LOG_TARGET='console',
+                                    SYSTEMD_LOG_LEVEL='info', SYSTEMD_LOG_LOCATION='0',
+                                    SYSTEMD_LOG_TIME='0', SYSTEMD_LOG_TID='0'))
+        if result.returncode != 0:
+            return result.returncode
+        receipt.seek(0)
+        body = receipt.read(limit + 1)
+    # Type=exec may report a signal as a clean unit result. Require the
+    # manager-reported child wait code and status as well as launcher success.
+    lines = body.splitlines()
+    normal_status = (  # Exact upstream v252/v255 and v256+ forms; other forms refuse.
+        [b'Main processes terminated with: code=exited/status=0'],
+        [b'Main processes terminated with: code=exited, status=0/SUCCESS'],
+    )
+    if (len(body) > limit or
+            [line for line in lines if line.startswith(b'Finished with result: ')]
+            != [b'Finished with result: success'] or
+            [line for line in lines if line.startswith(b'Main processes terminated with: ')]
+            not in normal_status):
+        raise Refuse("normal supervised exit unproven")
+    return 0
+
+
 def require_current_lease(lease, lock_stat, mode):
     try:
         current = Path(lease).lstat()
@@ -159,8 +191,41 @@ def require_current_lease(lease, lock_stat, mode):
         raise Refuse(mode + " lease identity changed")
 
 
+def wait_foreground(process, timeout):
+    """Observe an owned, still-waitable leader until normal exit or cancellation."""
+    deadline = time.monotonic() + timeout
+    observe = os.WEXITED | os.WNOHANG | os.WNOWAIT
+    try:
+        # Popen.wait catches KeyboardInterrupt by making a short further wait
+        # that can reap the leader before the caller can signal its group.
+        while os.waitid(os.P_PID, process.pid, observe) is None:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise subprocess.TimeoutExpired(process.args, timeout)
+            time.sleep(min(remaining, .01))
+        _, status = os.waitpid(process.pid, 0)
+    except (subprocess.TimeoutExpired, KeyboardInterrupt) as error:
+        try:
+            os.waitid(os.P_PID, process.pid, observe)
+        except ChildProcessError:
+            # Never signal a numeric group after losing the child identity.
+            pass
+        else:
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            _, status = os.waitpid(process.pid, 0)
+            process.returncode = os.waitstatus_to_exitcode(status)
+        if isinstance(error, KeyboardInterrupt):
+            raise
+        raise Refuse("rehearsal deadline exceeded") from None
+    process.returncode = os.waitstatus_to_exitcode(status)
+    return process.returncode
+
+
 def execute(root, lease, source, source_sha256, runner, runner_sha256, revision,
-            operation, *, timeout=180, max_database_bytes=1024**3, reserve_bytes=1024**3, supervised=False, discard_passed_output=False, source_owner_uid=None, observe_supervised_failure=False):
+            operation, *, timeout=180, max_database_bytes=1024**3, reserve_bytes=1024**3, supervised=False, discard_passed_output=False, source_owner_uid=None, observe_supervised_failure=False, _consumer=None):
     if type(observe_supervised_failure) is not bool or (observe_supervised_failure and not supervised):
         raise Refuse("explicit supervised observation mode required")
     if type(discard_passed_output) is not bool:
@@ -186,7 +251,15 @@ def execute(root, lease, source, source_sha256, runner, runner_sha256, revision,
     st = root.stat()
     if not stat.S_ISDIR(st.st_mode) or st.st_uid != os.geteuid() or st.st_mode & 0o077:
         raise Refuse("private operator root required")
-    with open_lease(lease) as lock:
+    # The bounded producer can lend its held descriptor without releasing it
+    # between terminal evidence and duplicate disposition.
+    lease_path = Path(lease)
+    if not lease_path.is_absolute() or lease_path.resolve() != lease_path:
+        raise Refuse("lease must have a canonical absolute path")
+    lease_context = open_lease(lease_path) if _consumer is None else nullcontext(_consumer)
+    with lease_context as lock:
+        validate_lease(lock)
+        require_current_lease(lease_path, os.fstat(lock.fileno()), "consumer")
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         source, source_stat = checked_file(source, source_sha256, max_database_bytes, source_owner_uid)
         runner, runner_stat = checked_file(runner, runner_sha256, 128 * 1024**2)
@@ -250,12 +323,10 @@ def execute(root, lease, source, source_sha256, runner, runner_sha256, revision,
                     code, observed_supervisor = supervisor.run_observed(
                         work, Path(lease), [lock_stat.st_dev, lock_stat.st_ino], command)
                 else:
-                    result = subprocess.run(command, stdout=subprocess.DEVNULL,
-                                            stderr=subprocess.DEVNULL, timeout=210)
-                    code = result.returncode
+                    code = run_supervised(work, command)
             except subprocess.TimeoutExpired:
                 # Do not rerun or assume client death stopped the external service.
-                # RuntimeMaxSec/KillMode remain systemd's independent responsibility.
+                # The unit's deadline and KillMode remain systemd's responsibility.
                 raise Refuse("supervisor outcome unresolved") from None
             try:
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -268,27 +339,7 @@ def execute(root, lease, source, source_sha256, runner, runner_sha256, revision,
                                        cwd=work, start_new_session=True, pass_fds=(lock.fileno(),),
                                        env=dict(os.environ, **lease_environment(lock, exclusive=True)),
                                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            try:
-                code = process.wait(timeout=timeout)
-            except (subprocess.TimeoutExpired, KeyboardInterrupt) as error:
-                # This child created its own session. Signal its group before
-                # reaping the leader; do not turn cancellation into a receipt.
-                try:
-                    # A signal can arrive just after waitpid reaps. Require
-                    # the original child to still hold its identity before
-                    # using the numeric process group; never signal a reused ID.
-                    os.waitid(os.P_PID, process.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT)
-                except ChildProcessError:
-                    pass
-                else:
-                    try:
-                        os.killpg(process.pid, signal.SIGKILL)
-                    except ProcessLookupError:
-                        pass
-                process.wait()
-                if isinstance(error, KeyboardInterrupt):
-                    raise
-                raise Refuse("rehearsal deadline exceeded") from None
+            code = wait_foreground(process, timeout)
             try:
                 os.killpg(process.pid, 0)
             except ProcessLookupError:

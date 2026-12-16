@@ -8,6 +8,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 import coordinator_split_adapter as adapter
+from prepared_image_content import MAX_METADATA
 from test_image_layers import layer as build_layer
 
 class AdapterTest(unittest.TestCase):
@@ -30,6 +31,7 @@ class AdapterTest(unittest.TestCase):
             (root/'execution-review.json').write_text(json.dumps({'state':'independently_reviewed','source':'source','hashes':hashes}))
             blobs={};events=[];ready=[False]
             generation=[1]; touch_next_window=[False]; advance_on_final_read=[False]
+            change_at_window=[None]
             def blob(raw):
                 digest='sha256:'+hashlib.sha256(raw).hexdigest();blobs[digest]=raw
                 return {'digest':digest,'size':len(raw)}
@@ -55,6 +57,8 @@ class AdapterTest(unittest.TestCase):
                 return subprocess.CompletedProcess(args,0,'active\n','')
             def window():
                 events.append('window')
+                if events.count('window') == change_at_window[0]:
+                    generation[0] += 1
                 if touch_next_window[0]:
                     advance_on_final_read[0] = True
                     touch_next_window[0] = False
@@ -65,14 +69,22 @@ class AdapterTest(unittest.TestCase):
                 (root/'live-proof.json').write_text(json.dumps({'source':'source','state':'verified_deployed'}))
             ns=dict(R=root,RELEASE_LEASE=lease,SOURCE='source',IMAGE=prior,call=call,window=window,
                     preimage=lambda:{'metadata':{'uid':'same','generation':generation[0],'annotations':{'deployment.kubernetes.io/revision':'334'}},'spec':{'exact':'original'}})
-            def content(args,fds,timeout=30):
+            def content(args,fds,timeout=30,*,max_bytes,expected_digest):
                 assert_artifact_held()
                 self.assertEqual(args[:6],['k3s','ctr','-n','k8s.io','content','get'])
                 self.assertEqual(timeout,30);self.assertEqual(len(fds),2)
                 if advance_on_final_read[0]:
                     generation[0] += 1
                     advance_on_final_read[0] = False
-                return blobs[args[-1]]
+                raw = blobs[args[-1]]
+                if args[-1] == base_layer['digest']:
+                    self.assertEqual(max_bytes, len(raw))
+                    self.assertEqual(expected_digest, base_layer['digest'])
+                    return None
+                self.assertIsNone(expected_digest)
+                self.assertEqual(max_bytes, MAX_METADATA if max_bytes > len(raw)
+                                 else len(raw))
+                return raw
             def assert_artifact_held():
                 with (root/'image-artifact.lock').open('r+') as competing:
                     with self.assertRaises(BlockingIOError):
@@ -97,8 +109,16 @@ class AdapterTest(unittest.TestCase):
                 self.assertFalse((root/'admission-started.json').exists())
                 self.assertNotIn('rollout', events)
                 generation[0] = 1
+                # Change the actual deployment at the second window, after the
+                # deferred candidate has passed its full OCI re-verification.
+                change_at_window[0] = events.count('window') + 2
+                with self.assertRaisesRegex(ValueError, 'admission observation changed'):
+                    adapter.run(ns,'--admit-reviewed-operation')
+                self.assertFalse((root/'admission-started.json').exists())
+                self.assertNotIn('rollout', events)
+                generation[0] = 1
                 adapter.run(ns,'--admit-reviewed-operation')
-                self.assertEqual(events,['image','window','window','window','window','rollout'])
+                self.assertEqual(events, ['image'] + ['window'] * 6 + ['rollout'])
                 with self.assertRaises(FileExistsError):adapter.run(ns,'--admit-reviewed-operation')
                 self.assertEqual(events.count('image'),1);self.assertEqual(events.count('rollout'),1)
 

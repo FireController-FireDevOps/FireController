@@ -11,8 +11,9 @@ import subprocess
 import time
 
 from artifact_retention import (
-    MAX_MANIFEST_BYTES, Refuse, bounded_json, bounded_regular_file, canonical_relative, lease_environment, open_lease,
-    validate_lease, validated_entries,
+    MAX_MANIFEST_BYTES, Refuse, artifact_identity, bounded_json, bounded_regular_file,
+    canonical_relative, lease_environment, open_lease, publish_new_json, regular, validate_lease,
+    validated_entries,
 )
 
 
@@ -68,7 +69,7 @@ def execute(root, lock_path, command, manifest_path=None, consumer=False, produc
                 raise Refuse("bounded enrollment manifest required")
             data, _ = bounded_regular_file(manifest_path, MAX_MANIFEST_BYTES)
             manifest = bounded_json(data)
-            validated_entries(manifest)
+            entries = validated_entries(manifest)
             relative = canonical_relative(manifest.get("workflow_receipt"))
             # Receipt is top-level and new, never an alias to an earlier operation.
             if "/" in relative:
@@ -93,14 +94,19 @@ def execute(root, lock_path, command, manifest_path=None, consumer=False, produc
         final_data, _ = bounded_regular_file(manifest_path, MAX_MANIFEST_BYTES)
         if final_data != data:
             raise Refuse("enrollment changed during operation")
+        identities = []
+        for entry in entries:
+            try:
+                _, info = regular(root, entry["path"])
+            except FileNotFoundError:
+                identities.append(None)
+            else:
+                identities.append(artifact_identity(info))
         result = {"state": "terminal", "finished_at": time.time(), "root": str(root),
                   "manifest_sha256": hashlib.sha256(data).hexdigest(),
-                  "lock_identity": [lock_stat.st_dev, lock_stat.st_ino]}
-        fd = os.open(receipt_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
-        with os.fdopen(fd, "w") as output:
-            json.dump(result, output, sort_keys=True)
-            output.flush()
-            os.fsync(output.fileno())
+                  "lock_identity": [lock_stat.st_dev, lock_stat.st_ino],
+                  "identity_version": 1, "artifact_identities": identities}
+        publish_new_json(receipt_path, result)
         return result
 
 

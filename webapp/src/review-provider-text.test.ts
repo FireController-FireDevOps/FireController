@@ -203,3 +203,30 @@ it('omits quoted technical disclosure without swallowing later public rationale'
   expect(value.rationale).toBe('Public lead.\n\nPublic impact.');
   expect(value.full).toContain('Private details.');
 });
+
+it('keeps indented literal examples only at block boundaries and strips provider images', () => {
+  const code = '    <img src="literal-example">\n\n    <strong>still literal</strong>';
+  const source = 'Example:\n\n' + code +
+    '\n\nExplanation.\n    <img src="paragraph-continuation">\n\n<img src="provider-decoration">';
+  const value = reviewProviderText(source, 'Title');
+  expect(value.full).toContain(code);
+  expect(value.full).not.toContain('paragraph-continuation');
+  expect(value.full).not.toContain('provider-decoration');
+  expect(value.rationale).toBe('Example:\n\nExplanation.');
+});
+
+it('preserves leading and quoted indented code without treating it as a repeated title', () => {
+  const head = '    Example title';
+  const quote = '> Intro\n>\n>     <strong>literal quote</strong>\n>\n> Back.';
+  const value = reviewProviderText(head + '\n\n' + quote, 'Example title');
+  expect(value.full).toContain(head);
+  expect(value.full).toContain('>     <strong>literal quote</strong>');
+  expect(value.rationale).not.toContain('literal quote');
+});
+
+it('keeps the display cap when an indented block fills the excerpt', () => {
+  const detail = 'Example:\n\n' + '    inert literal text\n'.repeat(6000) + 'outside the display budget';
+  const { full, rationale } = reviewProviderText(detail, 'Title');
+  expect(full).toBe(detail.slice(0, 32 * 1024) + '\n\n[Display text truncated.]');
+  expect(rationale).toBe('Example:');
+});

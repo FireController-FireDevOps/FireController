@@ -33,7 +33,7 @@ class PreparedReleaseTest(unittest.TestCase):
 
     def admit(self, window=lambda: None):
         return p.admit(self.root, self.lease, self.identity, self.verify, window,
-                       lambda fd: self.events.append('rollout'))
+                       lambda fd: self.events.append('rollout'), observe_preimage=self.verify)
 
     def test_prepare_then_defer_and_prompt_admission_builds_once(self):
         self.prepare()
@@ -108,11 +108,43 @@ class PreparedReleaseTest(unittest.TestCase):
                 raise ValueError('window closed during final verification')
         with self.assertRaisesRegex(ValueError, 'window closed during final verification'):
             p.admit(self.root, self.lease, self.identity, verify, window,
-                    lambda fd: self.events.append('rollout'))
+                    lambda fd: self.events.append('rollout'), observe_preimage=self.verify)
         self.assertEqual(calls, 2)
         self.assertFalse((self.root/'admission-started.json').exists())
         self.admit()
         self.assertEqual(self.events, ['build', 'rollout'])
+
+    def test_final_window_preimage_change_refuses_without_consuming_preparation(self):
+        self.prepare()
+        steps = []
+        change_on_last_window = True
+        def verify(fd):
+            steps.append('full OCI verification')
+            return self.verify(fd)
+        def window():
+            steps.append('window')
+            if change_on_last_window and steps.count('window') == 2:
+                self.current['generation'] += 1
+        def observe(fd):
+            steps.append('exact preimage refresh')
+            return self.verify(fd)
+        def rollout(fd):
+            self.assertTrue((self.root/'admission-started.json').is_file())
+            steps.append('rollout')
+        args = (self.root, self.lease, self.identity, verify, window, rollout)
+        expected = ['full OCI verification', 'window', 'full OCI verification',
+                    'window', 'exact preimage refresh']
+        with self.assertRaisesRegex(ValueError, 'admission observation changed'):
+            p.admit(*args, observe_preimage=observe)
+        self.assertFalse((self.root/'admission-started.json').exists())
+        self.assertTrue((self.root/'prepared-image.json').exists())
+        self.assertEqual(steps, expected)
+
+        self.current['generation'] -= 1
+        steps.clear()
+        change_on_last_window = False
+        p.admit(*args, observe_preimage=observe)
+        self.assertEqual(steps, expected + ['rollout'])
 
     def test_changed_preimage_output_or_identity_refuses(self):
         for change in ['preimage','output','identity','during_window']:
@@ -152,7 +184,7 @@ class PreparedReleaseTest(unittest.TestCase):
         # enforce lease identity rather than relying on this callback to do it.
         with self.assertRaises(ValueError):
             p.admit(self.root,self.lease,self.identity,lambda fd:dict(self.current),window,
-                    lambda fd:self.events.append('rollout'))
+                    lambda fd:self.events.append('rollout'), observe_preimage=self.verify)
         self.assertEqual(self.events,['build'])
         self.assertFalse((self.root/'admission-started.json').exists())
 

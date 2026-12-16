@@ -34,9 +34,11 @@ def admit(root, *, reserve_new=False):
             work = root / child.name
             if (work / supervised_equivalent.RECEIPT).exists():
                 supervised_equivalent.verify_disposed(work)
+                operation.sync_directory(work)
                 continue
             if (work / 'failed-equivalent-disposal.json').exists():
                 failed_equivalent.verify_disposed(work)
+                operation.sync_directory(work)
                 continue
             receipt = work / 'equivalent-output-disposal.json'
             if not receipt.exists() or (work / 'data' / 'firecontroller.sqlite').exists():
@@ -47,18 +49,21 @@ def admit(root, *, reserve_new=False):
                     or body.get('operation') != child.name or type(supervised) is not bool):
                 raise Refuse('unproven rehearsal disposition')
             success_inventory(work, supervised=supervised, removed=True, receipt_present=True)
+            operation.sync_directory(work)
     return root
 
 
 def success_inventory(work, *, supervised, removed, receipt_present=False):
     """Allow only the artifacts this mode can leave, without deleting its proof."""
-    records = {'started.json', 'terminal.json', 'rehearsal.json'}
+    required_records = {'started.json', 'terminal.json', 'rehearsal.json'}
+    records = set(required_records)
     if supervised:
         records.add('supervisor-start.json')
     if receipt_present:
         records.add('equivalent-output-disposal.json')
     empty_dirs = supervised_equivalent.EMPTY_DIRS if supervised else {'tmp'}
     expected_data = set() if removed else {'firecontroller.sqlite'}
+    found_records = set()
     for p in work.iterdir():
         info = p.lstat()
         if info.st_uid != os.geteuid() or stat.S_ISLNK(info.st_mode):
@@ -71,6 +76,7 @@ def success_inventory(work, *, supervised, removed, receipt_present=False):
         elif p.name in records:
             if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_size > operation.MAX_REPORT:
                 raise Refuse('unsafe retained rehearsal proof')
+            found_records.add(p.name)
         elif supervised and p.name == 'artifact.lease':
             if not stat.S_ISREG(info.st_mode) or info.st_size != 0 or info.st_nlink != 1 or info.st_mode & 0o022:
                 raise Refuse('unsafe lease mountpoint')
@@ -79,6 +85,8 @@ def success_inventory(work, *, supervised, removed, receipt_present=False):
                 raise Refuse('unsafe staged rehearsal runner')
         else:
             raise Refuse('unexpected retained rehearsal artifact')
+    if not required_records <= found_records:
+        raise Refuse('missing retained rehearsal proof')
     if not (work / 'data').is_dir():
         raise Refuse('missing rehearsal data directory')
 
@@ -116,15 +124,17 @@ def execute(*, budget_lease, source_lease, source_lease_uid=None, discard_failed
         source_custody = locks.enter_context(open_source_lease(source_lock, os.geteuid() if source_lease_uid is None else source_lease_uid))
         fcntl.flock(source_custody, fcntl.LOCK_EX | fcntl.LOCK_NB)
         admit(root, reserve_new=True)
+        consumer = locks.enter_context(open_lease(args['lease']))
+        fcntl.flock(consumer, fcntl.LOCK_EX | fcntl.LOCK_NB)
         try:
-            result = operation.execute(**args)
+            result = operation.execute(**args, _consumer=consumer)
         except operation.KnownForegroundFailure as failure:
             if discard_failed_equivalent:
-                failed_equivalent.dispose(args, failure, [(budget,custody),(source_lock,source_custody)])
+                failed_equivalent.dispose(args, failure, [(budget,custody),(source_lock,source_custody)], _consumer=consumer)
             raise  # Removing a redundant copy never turns a failed rehearsal into success.
         except operation.KnownSupervisedFailure as failure:
             if discard_failed_equivalent:
-                supervised_equivalent.dispose(args,failure,[(budget,custody),(source_lock,source_custody)])
+                supervised_equivalent.dispose(args,failure,[(budget,custody),(source_lock,source_custody)], _consumer=consumer)
             raise
         work = root / args['operation']
         source, _ = operation.checked_file(args['source'], args['source_sha256'], args.get('max_database_bytes', 1024**3), args.get('source_owner_uid'))
@@ -136,39 +146,37 @@ def execute(*, budget_lease, source_lease, source_lease_uid=None, discard_failed
         if output_sha != args['source_sha256']:
             return dict(result, retention='explicit_disposition_required', retained_database_bytes=output_info.st_size)
         # This invocation created the exact duplicate; retain the original and all proofs.
-        # Reacquire its consumer lease before unlink, and never collect old work.
-        with open_lease(args['lease']) as consumer:
-            fcntl.flock(consumer, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            for path, held in ((budget, custody), (source_lock, source_custody), (args['lease'], consumer)):
-                opened = os.fstat(held.fileno())
-                if failed_equivalent.identity(path) != [opened.st_dev, opened.st_ino]:
-                    raise Refuse('rehearsal custody lease replaced')
-            if failed_equivalent.identity(args['lease']) != terminal.get('lease_identity'):
-                raise Refuse('rehearsal consumer lease does not match completion')
-            supervised = args.get('supervised') is True
-            success_inventory(work, supervised=supervised, removed=False)
-            operation.checked_file(source, output_sha, args.get('max_database_bytes', 1024**3), args.get('source_owner_uid'))
-            current, info = operation.checked_file(output, output_sha, args.get('max_database_bytes', 1024**3))
-            if info.st_nlink != 1:
-                raise Refuse('temporary output acquired another link')
-            runner_copy = work / 'migration-runner'
-            if runner_copy.exists():
-                operation.checked_file(args['runner'], args['runner_sha256'], 1024**3)
-                runner_copy, runner_info = operation.checked_file(runner_copy, args['runner_sha256'], 1024**3)
-                if runner_info.st_nlink != 1:
-                    raise Refuse('temporary runner acquired another link')
-                runner_copy.unlink()
-                supervised_equivalent.sync(work)
-            current.unlink()
-            fd = os.open(current.parent, os.O_RDONLY | os.O_DIRECTORY)
-            try:
-                os.fsync(fd)
-            finally:
-                os.close(fd)
-            success_inventory(work, supervised=supervised, removed=True)
-            operation.new_json(work / 'equivalent-output-disposal.json', {
-                'state':'verified_equivalent_output_removed', 'operation':args['operation'],
-                'supervised':supervised, 'sha256':output_sha, 'source':str(source), 'logical_bytes_removed':info.st_size})
+        # Keep the original consumer descriptor through receipt publication.
+        for path, held in ((budget, custody), (source_lock, source_custody), (args['lease'], consumer)):
+            opened = os.fstat(held.fileno())
+            if failed_equivalent.identity(path) != [opened.st_dev, opened.st_ino]:
+                raise Refuse('rehearsal custody lease replaced')
+        if failed_equivalent.identity(args['lease']) != terminal.get('lease_identity'):
+            raise Refuse('rehearsal consumer lease does not match completion')
+        supervised = args.get('supervised') is True
+        success_inventory(work, supervised=supervised, removed=False)
+        operation.checked_file(source, output_sha, args.get('max_database_bytes', 1024**3), args.get('source_owner_uid'))
+        current, info = operation.checked_file(output, output_sha, args.get('max_database_bytes', 1024**3))
+        if info.st_nlink != 1:
+            raise Refuse('temporary output acquired another link')
+        runner_copy = work / 'migration-runner'
+        if runner_copy.exists():
+            operation.checked_file(args['runner'], args['runner_sha256'], 1024**3)
+            runner_copy, runner_info = operation.checked_file(runner_copy, args['runner_sha256'], 1024**3)
+            if runner_info.st_nlink != 1:
+                raise Refuse('temporary runner acquired another link')
+            runner_copy.unlink()
+            supervised_equivalent.sync(work)
+        current.unlink()
+        fd = os.open(current.parent, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        success_inventory(work, supervised=supervised, removed=True)
+        operation.new_json(work / 'equivalent-output-disposal.json', {
+            'state':'verified_equivalent_output_removed', 'operation':args['operation'],
+            'supervised':supervised, 'sha256':output_sha, 'source':str(source), 'logical_bytes_removed':info.st_size})
         return dict(result, retention='verified_equivalent_output_removed')
 
 

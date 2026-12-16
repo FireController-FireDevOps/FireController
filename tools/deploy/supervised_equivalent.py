@@ -1,4 +1,5 @@
 """Explicit fresh supervised duplicate disposal; never adopts old operations."""
+from contextlib import nullcontext
 import fcntl
 import hashlib
 import os
@@ -67,7 +68,7 @@ def sync(path):
     finally:os.close(fd)
 
 
-def dispose(args, failure, held_locks):
+def dispose(args, failure, held_locks, *, _consumer=None):
     if not isinstance(failure,operation.KnownSupervisedFailure):raise Refuse('fresh supervised invocation required')
     # Match the producer's lexical Path normalization, without resolving
     # symlinks or broadening what counts as a canonical protected path.
@@ -82,7 +83,8 @@ def dispose(args, failure, held_locks):
         'source_sha256':args['source_sha256'],'runner_path':str(args['runner']),'runner_sha256':args['runner_sha256'],'source_revision':args['revision']}
     if any(proof[k]!=v for k,v in expected.items()):raise Refuse('supervised argument mismatch')
     output=work/'data/firecontroller.sqlite';runner_copy=work/'migration-runner'
-    with open_lease(args['lease']) as consumer:
+    lease_context = open_lease(args['lease']) if _consumer is None else nullcontext(_consumer)
+    with lease_context as consumer:
         fcntl.flock(consumer,fcntl.LOCK_EX|fcntl.LOCK_NB)
         def custody():
             for path,fd in held_locks+[(args['lease'],consumer)]:

@@ -27,6 +27,16 @@ def unique_fields(items):
     return result
 
 
+def canonical_path(value, message):
+    path = Path(value)
+    try:
+        if path.is_absolute() and str(path.resolve()) == str(value):
+            return path
+    except (OSError, RuntimeError, ValueError) as exc:
+        raise Refuse(message) from exc
+    raise Refuse(message)
+
+
 def configuration(path, now):
     data, _ = bounded_regular_file(path, 16384, private_mask=0o077)
     c = bounded_json(data, object_pairs_hook=unique_fields)
@@ -54,9 +64,10 @@ def configuration(path, now):
             raise Refuse("invalid collector budget")
         c[field] = value
     for field in ("root", "manifest"):
-        if not isinstance(c[field], str) or not Path(c[field]).is_absolute() or str(Path(c[field]).resolve()) != c[field]:
-            raise Refuse("collector paths must be canonical and absolute")
-    c["root"], c["manifest"] = Path(c["root"]), Path(c["manifest"])
+        message = "collector paths must be canonical and absolute"
+        if not isinstance(c[field], str):
+            raise Refuse(message)
+        c[field] = canonical_path(c[field], message)
     c["apply"] = False
     c.pop("valid_until")
     return SimpleNamespace(**c)
@@ -65,7 +76,13 @@ def configuration(path, now):
 
 def inspect(config, lock_path):
     # Use the existing collector's lock contract without invoking its apply path.
-    with open_lease(lock_path) as lock:
+    # Translate resolution exceptions from the shared lease boundary without
+    # catching failures from later inspection work.
+    try:
+        lease = open_lease(lock_path)
+    except RuntimeError as exc:
+        raise Refuse("lease must have a canonical absolute path") from exc
+    with lease as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         result = collect_locked(configuration(config, time.time()), lock)
     return {

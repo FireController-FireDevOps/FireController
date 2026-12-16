@@ -21,11 +21,13 @@ Inspect the two named duplicate paths against the durable intent:
 
 Do not reset a failed systemd unit merely to make a dashboard green. Terminal-unit retirement must be limited to the same captured invocation after fresh verification under the owning operation's custody; changed or uncertain units remain unresolved. Existing systemd observation is not a general service-cleanup tool.
 
-The local suite exercises fresh foreground failure disposition and interruption recovery,
-including child-process interruption around intent, unlink and receipt. The supervised
-handoff tests model dispatch; they are not proof of real systemd execution, RootDirectory
-mounts, service cgroup termination or complete platform cleanup. No privileged test
-suite is available in this checkout.
+The local suite exercises fresh foreground failure disposition and interruption recovery.
+Its child-process crash cases stop after publishing the disposition intent or after
+unlinking the temporary database, in both cases before writing the disposal receipt.
+They do not exercise interruption during receipt writing or synchronization. The
+supervised handoff tests model dispatch; they are not proof of real systemd execution,
+RootDirectory mounts, service cgroup termination or complete platform cleanup. No
+privileged test suite is available in this checkout.
 
 Run the checked-in helper tests from the repository root:
 

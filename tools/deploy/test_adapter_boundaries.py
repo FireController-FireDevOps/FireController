@@ -63,6 +63,31 @@ class BoundaryTest(unittest.TestCase):
                 self.assertEqual(result.returncode==0,mode=='good',result.stderr)
                 self.assertEqual(marker.exists(),mode=='good')
 
+    def test_content_reader_bounds_stdout_and_stderr_separately(self):
+        for stream, limit in [(1, 16), (2, adapter.MAX_CONTENT_STDERR)]:
+            with self.subTest(stream=stream):
+                amount = limit + 1
+                command = [sys.executable, '-c',
+                           f'import os; os.write({stream}, b"x" * {amount})']
+                with self.assertRaisesRegex(ValueError, ('stdout' if stream == 1 else 'stderr')):
+                    adapter.read_blob(command, (), max_bytes=16)
+        command = [sys.executable, '-c', 'import os; os.write(1, b"fixed")']
+        self.assertEqual(adapter.read_blob(command, (), max_bytes=5), b'fixed')
+
+    def test_retained_layer_stream_checks_size_and_digest_without_returning_bytes(self):
+        command = [sys.executable, '-c',
+                   'import sys; sys.stdout.buffer.write(b"fixed" * 30000)']
+        content = b'fixed' * 30000
+        digest = 'sha256:' + hashlib.sha256(content).hexdigest()
+        self.assertIsNone(adapter.read_blob(command, (), max_bytes=len(content),
+                                            expected_digest=digest))
+        with self.assertRaisesRegex(ValueError, 'size changed'):
+            adapter.read_blob(command, (), max_bytes=len(content) + 1,
+                              expected_digest=digest)
+        with self.assertRaisesRegex(ValueError, 'digest changed'):
+            adapter.read_blob(command, (), max_bytes=len(content),
+                              expected_digest='sha256:' + '0' * 64)
+
     def test_content_reader_timeout_kills_inherited_lock_holder(self):
         if not hasattr(os,'pidfd_open') or not hasattr(signal,'pidfd_send_signal'):
             self.skipTest('pidfd support required for timeout containment check')
@@ -114,10 +139,13 @@ time.sleep(30)
                         child.communicate(timeout=5)
                         raise
                 try:
+                    started = time.monotonic()
                     with patch.object(adapter.subprocess,'Popen',side_effect=start):
                         with self.assertRaises(subprocess.TimeoutExpired):
                             adapter.read_blob([sys.executable,'-c',code,str(held.fileno()),str(ready)],
                                               (held.fileno(),),timeout=.1)
+                    self.assertLess(time.monotonic() - started, 12,
+                                    'reader cleanup waited for the 30-second natural exit')
                     self.assertIsNotNone(descendant_fd)
                     self.assertTrue(select.select([descendant_fd],[],[],5)[0],
                                     'the lease-holding descendant did not exit')

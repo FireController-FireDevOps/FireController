@@ -117,6 +117,20 @@ class InspectorTests(unittest.TestCase):
                 self.assertEqual(json.loads(result.stdout)["state"], "refused")
                 self.assertEqual(result.stderr, "")
 
+    def test_path_resolution_runtime_errors_receive_json_refusal(self):
+        self.write()
+        for field in ("root", "manifest", "lease"):
+            with self.subTest(field=field):
+                needle = self.lease if field == "lease" else Path(json.loads(self.config.read_text())[field])
+                resolve = Path.resolve
+                def broken(path, *args, **kwargs):
+                    if path == needle:
+                        raise RuntimeError("simulated Python 3.12 path resolution failure")
+                    return resolve(path, *args, **kwargs)
+                with patch.object(Path, "resolve", broken):
+                    with self.assertRaises(Refuse):
+                        inspector.inspect(self.config, self.lease)
+
     def test_refused_direct_invocation_does_not_write_bytecode(self):
         import shutil
         import subprocess
@@ -129,11 +143,22 @@ class InspectorTests(unittest.TestCase):
             shutil.copyfile(source / name, tools / name)
         env = dict(os.environ)
         env.pop("PYTHONDONTWRITEBYTECODE", None)
+        cache = self.root / "pycache"
+        cache.mkdir()
+        env["PYTHONPYCACHEPREFIX"] = str(cache)
+        # Avoid interpreter startup alone populating the prefix: preload the CLI's
+        # stdlib imports under -B, then enable normal writes before its local import.
+        launcher = ("import argparse,collections,fcntl,json,math,re,sys,pathlib,time,types; "
+                    "sys.dont_write_bytecode=False; "
+                    "sys.pycache_prefix=sys.argv.pop(1); sys.path.insert(0,sys.argv.pop(1)); "
+                    "source=sys.argv.pop(1); exec(compile(open(source,'rb').read(),source,'exec'),{'__name__':'__main__'})")
         process = subprocess.run(
-            [sys.executable, str(tools / "artifact_schedule.py"), "--config", str(self.config),
+            [sys.executable, "-B", "-c", launcher, str(cache), str(tools),
+             str(tools / "artifact_schedule.py"), "--config", str(self.config),
              "--lock-file", str(self.lease)], capture_output=True, text=True, timeout=5, env=env)
         self.assertEqual(process.returncode, 1, process.stderr)
         self.assertEqual(json.loads(process.stdout)["state"], "refused")
+        self.assertEqual(list(cache.iterdir()), [])
         self.assertEqual(sorted(p.name for p in tools.iterdir()), ["artifact_retention.py", "artifact_schedule.py"])
 
     def test_ambiguous_duplicate_apply_flag_fails_closed(self):

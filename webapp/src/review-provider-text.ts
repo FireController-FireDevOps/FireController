@@ -2,7 +2,7 @@
 // before recognizing provider HTML, including code inside quoted wrappers.
 interface ProtectedCode {
   source: string;
-  fenced: boolean;
+  block: boolean;
 }
 
 function protectCode(source: string) {
@@ -14,19 +14,44 @@ function protectCode(source: string) {
   const prefix = tokenBase + '-'.repeat(longestSuffix + 1);
   const tokenPattern = () => new RegExp(`${prefix}(\\d+)\uE001`, 'gu');
   const code: ProtectedCode[] = [];
-  const protect = (value: string, fenced: boolean) => {
+  const protect = (value: string, block: boolean) => {
     const token = `${prefix}${code.length}\uE001`;
-    code.push({ source: value, fenced });
+    code.push({ source: value, block });
     return token;
   };
   const lines = source.replace(/\r\n?/gu, '\n').split('\n');
   const blocks: string[] = [];
+  const quoteLine = (line: string) => {
+    const prefix = line.match(/^(?: {0,3}>[ \t]?)+/u)?.[0] ?? '';
+    return { depth: prefix.split('>').length - 1, body: line.slice(prefix.length) };
+  };
+  const codeIndent = /^(?: {4}| {0,3}\t)/u;
+  let boundary = true, previousDepth = 0;
   for (let i = 0; i < lines.length; i++) {
+    const { depth, body } = quoteLine(lines[i]);
     const opening = lines[i].match(/^[ \t]{0,3}(?:>[ \t]?)*(`{3,}|~{3,})/u);
     if (!opening) {
-      blocks.push(lines[i]);
+      if ((boundary || depth !== previousDepth) && body.trim() && codeIndent.test(body)) {
+        // Indented code starts at a block boundary, not in a running paragraph.
+        // Keep intervening blanks only when the same block resumes.
+        let end = i;
+        for (let j = i + 1; j < lines.length; j++) {
+          const next = quoteLine(lines[j]);
+          if (next.depth !== depth || (next.body.trim() && !codeIndent.test(next.body))) break;
+          if (next.body.trim()) end = j;
+        }
+        blocks.push(protect(lines.slice(i, end + 1).join('\n'), true));
+        i = end;
+        boundary = true;
+      } else {
+        blocks.push(lines[i]);
+        boundary = body.trim() === '';
+      }
+      previousDepth = depth;
       continue;
     }
+    boundary = true;
+    previousDepth = depth;
     const fence = opening[1];
     const closing = new RegExp(`^[ \\t]{0,3}(?:>[ \\t]?)*${fence[0]}{${fence.length},}[ \\t]*$`, 'u');
     const start = i;
@@ -35,7 +60,7 @@ function protectCode(source: string) {
     }
     blocks.push(protect(lines.slice(start, Math.min(i + 1, lines.length)).join('\n'), true));
   }
-  const fenced = blocks.join('\n');
+  const blocked = blocks.join('\n');
   // Backtick spans can cross lines within one paragraph. Match equal-length
   // delimiters so a tag inside an inline example stays literal.
   const protectInline = (text: string) => {
@@ -62,9 +87,9 @@ function protectCode(source: string) {
     }
     return result + text.slice(from);
   };
-  // Neither a fenced block nor an empty line (including inside a quote)
+  // Neither a code block nor an empty line (including inside a quote)
   // permits an inline span to cross into the next paragraph.
-  const text = fenced
+  const text = blocked
     .split(new RegExp(`(${prefix}\\d+\uE001)`, 'gu'))
     .map((part) =>
       part.startsWith(prefix)
@@ -77,11 +102,14 @@ function protectCode(source: string) {
     .join('');
   return {
     text,
-    withoutFences(value: string) {
-      return value.replace(tokenPattern(), (token, index: string) => (code[Number(index)]?.fenced ? '\n' : token));
+    withoutCodeBlocks(value: string) {
+      return value.replace(tokenPattern(), (token, index: string) => (code[Number(index)]?.block ? '\n' : token));
     },
-    restore(value: string) {
-      return value.replace(tokenPattern(), (token, index: string) => code[Number(index)]?.source ?? token);
+    restore(value: string, includeBlocks = true) {
+      return value.replace(tokenPattern(), (token, index: string) => {
+        const entry = code[Number(index)];
+        return entry && (includeBlocks || !entry.block) ? entry.source : token;
+      });
     },
   };
 }
@@ -245,14 +273,15 @@ export function reviewProviderText(detail: string, title: string): ReviewProvide
   const truncated = detail.length > providerDisplayLimit;
   const protectedCode = protectCode(truncated ? displayExcerpt(detail) : detail);
   const boundedTitle = title.slice(0, providerDisplayLimit);
-  const full = protectedCode.restore(cleanedLines(protectedCode.text, boundedTitle, false, protectedCode.restore));
+  const restoreInline = (value: string) => protectedCode.restore(value, false);
+  const full = protectedCode.restore(cleanedLines(protectedCode.text, boundedTitle, false, restoreInline));
   return {
     rationale: protectedCode.restore(
       cleanedLines(
-        protectedCode.withoutFences(omitTechnicalDetails(protectedCode.text)),
+        protectedCode.withoutCodeBlocks(omitTechnicalDetails(protectedCode.text)),
         boundedTitle,
         true,
-        protectedCode.restore,
+        restoreInline,
       ),
     ),
     full: truncated ? full + '\n\n[Display text truncated.]' : full,

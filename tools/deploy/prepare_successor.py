@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Render a qualified successor, with an explicit bounded-rehearsal decision."""
 import argparse
+from contextlib import ExitStack
+import fcntl
 import hashlib
 import json
 import os
@@ -48,17 +50,60 @@ def prepare(base, operation_dir, replacements, rehearsal):
         outputs[target] = text.encode()
     for name, body in outputs.items():
         compile(body, name, 'exec')
-        if (r/name).exists() or (r/name).is_symlink():
-            raise ValueError('output exists: '+name)
-    for name, body in outputs.items():
-        fd = os.open(r/name, os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW, 0o600)
-        with os.fdopen(fd, 'wb') as out:
-            out.write(body)
-            out.flush()
-            os.fsync(out.fileno())
+    publish_outputs(r, outputs)
     return {'state':'prepared_only', 'template_source':source_revision,
             'rehearsal_mode':rehearsal['mode'],
             'outputs':{name:hashlib.sha256(body).hexdigest() for name,body in outputs.items()}}
+
+
+def publish_outputs(directory, outputs):
+    """No overwrite, and rollback only the names this invocation still owns."""
+    with ExitStack() as opened:
+        dir_fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        opened.callback(os.close, dir_fd)
+        # Cooperating preparers cannot race publication or rollback, even
+        # if their Path objects differ. Other writers are never overwritten.
+        fcntl.flock(dir_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        for name in outputs:
+            try:
+                os.stat(name, dir_fd=dir_fd, follow_symlinks=False)
+            except FileNotFoundError:
+                continue
+            raise ValueError('output exists: ' + name)
+        created = {}
+        try:
+            for name, body in outputs.items():
+                fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+                             0o600, dir_fd=dir_fd)
+                opened.callback(os.close, fd)
+                # Keep each opened inode pinned until publication or rollback.
+                created[name] = fd
+                with os.fdopen(fd, 'wb', closefd=False) as out:
+                    out.write(body)
+                    out.flush()
+                    os.fsync(fd)
+            os.fsync(dir_fd)
+        except BaseException as exc:
+            failures = []
+            for name, fd in reversed(list(created.items())):
+                try:
+                    current = os.stat(name, dir_fd=dir_fd, follow_symlinks=False)
+                    if not os.path.samestat(current, os.fstat(fd)):
+                        failures.append(name + ' was replaced')
+                        continue
+                    os.unlink(name, dir_fd=dir_fd)
+                except FileNotFoundError:
+                    continue
+                except OSError:
+                    failures.append(name)
+            if created:
+                try:
+                    os.fsync(dir_fd)
+                except OSError:
+                    failures.append('directory sync')
+            if failures:
+                raise RuntimeError('incomplete successor rollback: ' + ', '.join(failures)) from exc
+            raise
 
 
 def main():

@@ -72,7 +72,8 @@ def run_observed(work, lease, lease_identity, command, *, timeout=210):
     with tempfile.TemporaryFile(dir=work) as launcher_output:
         child=subprocess.Popen(command,stdout=subprocess.DEVNULL,stderr=launcher_output,
             env=dict(os.environ, LC_ALL='C', SYSTEMD_LOG_COLOR='0', SYSTEMD_LOG_TARGET='console',
-                     SYSTEMD_LOG_LEVEL='info'))
+                     SYSTEMD_LOG_LEVEL='info', SYSTEMD_LOG_LOCATION='0',
+                     SYSTEMD_LOG_TIME='0', SYSTEMD_LOG_TID='0'))
         try:
             code=child.wait(timeout=timeout)
         except BaseException as error:
@@ -109,7 +110,7 @@ def run_observed(work, lease, lease_identity, command, *, timeout=210):
 
 
 def observed_command(work, lease, lock_stat):
-    command=supervised_command(work,lease,lock_stat)
+    command=supervised_command(work,lease,lock_stat,observe_failure=True)
     runner=command.index('/migration-runner')
     flags=[part for part in command[:runner] if part not in ('--pipe','--collect')]
     flags+=['--property=StandardInput=null','--property=StandardOutput=null','--property=StandardError=null']

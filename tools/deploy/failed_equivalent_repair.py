@@ -29,9 +29,7 @@ def _settle_absent(args, held_locks):
         intent=failed.read_record(work/'failed-disposal-intent.json')
         if set(intent)!={'version','state','evidence','bytes'} or type(intent['version']) is not int or intent['version']!=1 or intent['state']!='failed_equivalent_disposal_prepared' or intent['evidence']!=proof:
             raise Refuse('unqualified interrupted intent')
-        expected={'root':str(root),'operation':args['operation'],'source_path':str(args['source']),
-            'source_sha256':args['source_sha256'],'runner_path':str(args['runner']),
-            'runner_sha256':args['runner_sha256'],'source_revision':args['revision']}
+        expected=failed.invocation_identity(args,root)
         if any(proof.get(k)!=v for k,v in expected.items()) or proof['output_sha256']!=args['source_sha256']:
             raise Refuse('repair invocation mismatch')
         for path,fd in held_locks+[(args['lease'],consumer)]:
