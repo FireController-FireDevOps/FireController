@@ -33,6 +33,15 @@ import (
 
 const stepTimeout = 5 * time.Second
 
+// Windows hosted runners can need longer to start native processes or finish
+// their first writes. Only those steps get extra room; the suite stays bounded.
+func nativeProcessTimeout() time.Duration {
+	if runtime.GOOS == "windows" {
+		return 10 * time.Second
+	}
+	return stepTimeout
+}
+
 // The tag keeps binary execution out of ordinary package tests. This test never
 // builds binaries: CI runs it after make check build, using those exact outputs.
 func TestPackagedSmoke(t *testing.T) {
@@ -461,15 +470,24 @@ func (b *boundedOutput) len() int {
 
 func runCLI(t *testing.T, ctx context.Context, binary string, env []string, args ...string) json.RawMessage {
 	t.Helper()
-	bounded, cancel := context.WithTimeout(ctx, stepTimeout)
+	bounded, cancel := context.WithTimeout(ctx, nativeProcessTimeout())
 	defer cancel()
 	command := exec.CommandContext(bounded, binary, args...)
 	command.Env = env
 	command.WaitDelay = time.Second
 	stdout, stderr := &boundedOutput{}, &boundedOutput{}
 	command.Stdout, command.Stderr = stdout, stderr
-	if err := command.Run(); err != nil || stderr.len() != 0 || stdout.len() > 64<<10 {
-		t.Fatal("packaged CLI failed or emitted unexpected output")
+	if err := command.Run(); err != nil {
+		if bounded.Err() == context.DeadlineExceeded {
+			t.Fatal("packaged CLI exceeded its execution deadline")
+		}
+		if command.ProcessState != nil && !command.ProcessState.Success() {
+			t.Fatalf("packaged CLI exited unsuccessfully (exit=%d)", command.ProcessState.ExitCode())
+		}
+		t.Fatal("packaged CLI could not start or join cleanly")
+	}
+	if stderr.len() != 0 || stdout.len() > 64<<10 {
+		t.Fatal("packaged CLI emitted unexpected output")
 	}
 	body := stdout.bytes()
 	if !json.Valid(body) {
@@ -610,8 +628,8 @@ func startDaemon(t *testing.T, ctx context.Context, binary, data string, env []s
 		// Report bounded fingerprints, never captured diagnostics or private values.
 		diagnostic := d.stderr.bytes()
 		t.Fatalf("packaged daemon exited before readiness (exit=%d stderr_bytes=%d stderr_sha256=%x)", d.command.ProcessState.ExitCode(), len(diagnostic), sha256.Sum256(diagnostic))
-	case <-time.After(stepTimeout):
-		t.Fatal("packaged daemon readiness exceeded five seconds")
+	case <-time.After(nativeProcessTimeout()):
+		t.Fatalf("packaged daemon readiness exceeded %s", nativeProcessTimeout())
 	}
 	return d
 }
