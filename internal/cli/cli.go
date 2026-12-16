@@ -54,6 +54,8 @@ type invocation struct {
 	history                *historyInvocation
 	ownerManagement        *ownerManagementInvocation
 	includeRetired         bool
+	includeBlockers        bool
+	jobRevision            int64
 	ciWatch                *ciWatchInvocation
 	reviewRun              *reviewRunInvocation
 	operationHelp          string
@@ -332,10 +334,20 @@ func RunContext(ctx context.Context, args []string, env map[string]string, stdou
 		value, err = service.Jobs(requestCtx, client.PageOptions{Limit: call.limit, Cursor: call.cursor}, client.JobFilter{WorkerID: call.worker, Status: call.status})
 	case call.command == "jobs" && call.subcommand == "assigned":
 		value, err = service.Jobs(requestCtx, client.PageOptions{Limit: call.limit, Cursor: call.cursor}, client.JobFilter{WorkerID: binding.Context.WorkerID, Status: call.status})
+	case call.command == "jobs" && call.subcommand == "summary":
+		value, err = service.JobSummary(requestCtx, call.position[0])
 	case call.command == "jobs" && call.subcommand == "read":
-		value, err = service.Job(requestCtx, call.position[0])
+		if call.includeBlockers {
+			value, err = service.JobWithBlockers(requestCtx, call.position[0])
+		} else {
+			value, err = service.Job(requestCtx, call.position[0])
+		}
 	case call.command == "jobs" && call.subcommand == "history":
-		value, err = service.JobHistory(requestCtx, call.position[0], client.PageOptions{Limit: call.limit, Cursor: call.cursor})
+		if call.jobRevision > 0 {
+			value, err = service.JobRevision(requestCtx, call.position[0], call.jobRevision)
+		} else {
+			value, err = service.JobHistory(requestCtx, call.position[0], client.PageOptions{Limit: call.limit, Cursor: call.cursor})
+		}
 	case call.command == "jobs" && call.subcommand == "progress-history":
 		value, err = service.JobProgressHistory(requestCtx, call.position[0], client.PageOptions{Limit: call.limit, Cursor: call.cursor})
 	case call.command == "jobs" && call.subcommand == "checkpoints":
@@ -551,6 +563,13 @@ func parseInvocation(args []string) (invocation, bool) {
 	if call.command == "reviews" && (call.subcommand == "import-preview" || call.subcommand == "import-apply") {
 		return parseReviewImport(call, operationArgs)
 	}
+	if call.command == "jobs" && len(operationArgs) == 1 && operationArgs[0] == "--help" {
+		switch call.subcommand {
+		case "read", "history", "checklist-item", "summary", "summary-set":
+			call.operationHelp = "jobs " + call.subcommand
+			return call, true
+		}
+	}
 	if call.command == "inbox" && call.subcommand == "delivery" && len(operationArgs) == 1 && operationArgs[0] == "--help" {
 		call.operationHelp = "inbox delivery"
 		return call, true
@@ -578,7 +597,9 @@ func parseInvocation(args []string) (invocation, bool) {
 	}
 	allowed := map[string]bool{}
 	switch call.command + " " + call.subcommand {
-	case "workers pause-history", "jobs primary-history", "workers list", "jobs history", "jobs progress-history", "jobs checklist-history", "inbox thread":
+	case "jobs history":
+		allowed["--limit"], allowed["--cursor"], allowed["--revision"] = true, true, true
+	case "workers pause-history", "jobs primary-history", "workers list", "jobs progress-history", "jobs checklist-history", "inbox thread":
 		allowed["--limit"], allowed["--cursor"] = true, true
 	case "jobs list":
 		allowed["--limit"], allowed["--cursor"], allowed["--worker"], allowed["--status"] = true, true, true, true
@@ -591,7 +612,9 @@ func parseInvocation(args []string) (invocation, bool) {
 		allowed["--limit"], allowed["--cursor"], allowed["--unread"], allowed["--unacknowledged"] = true, true, true, true
 	case "inbox events":
 		allowed["--cursor"], allowed["--limit"], allowed["--wait-ms"] = true, true, true
-	case "workers pause-state", "jobs primary", "jobs read", "jobs checklist", "inbox delivery":
+	case "jobs read":
+		allowed["--include-blockers"] = true
+	case "workers pause-state", "jobs primary", "jobs checklist", "jobs summary", "inbox delivery":
 	default:
 		return call, false
 	}
@@ -611,6 +634,11 @@ func parseInvocation(args []string) (invocation, bool) {
 		}
 		seen[flag] = true
 		switch flag {
+		case "--include-blockers":
+			if assigned {
+				return call, false
+			}
+			call.includeBlockers = true
 		case "--include-retired":
 			if assigned {
 				return call, false
@@ -666,6 +694,12 @@ func parseInvocation(args []string) (invocation, bool) {
 					return call, false
 				}
 				call.cursor = value
+			case "--revision":
+				n, err := strconv.ParseInt(value, 10, 64)
+				if err != nil || n < 1 || strconv.FormatInt(n, 10) != value {
+					return call, false
+				}
+				call.jobRevision = n
 			case "--worker":
 				call.worker = value
 			case "--status":
@@ -676,8 +710,11 @@ func parseInvocation(args []string) (invocation, bool) {
 			}
 		}
 	}
+	if call.jobRevision > 0 && (seen["--limit"] || seen["--cursor"]) {
+		return call, false
+	}
 	expected := 0
-	if call.command == "jobs" && (call.subcommand == "read" || call.subcommand == "history" || call.subcommand == "progress-history" || call.subcommand == "checklist" || call.subcommand == "checklist-history") || call.command == "inbox" && (call.subcommand == "thread" || call.subcommand == "delivery") {
+	if call.command == "jobs" && (call.subcommand == "read" || call.subcommand == "summary" || call.subcommand == "history" || call.subcommand == "progress-history" || call.subcommand == "checklist" || call.subcommand == "checklist-history") || call.command == "inbox" && (call.subcommand == "thread" || call.subcommand == "delivery") {
 		expected = 1
 	}
 	if len(call.position) != expected {

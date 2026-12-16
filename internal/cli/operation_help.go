@@ -18,6 +18,16 @@ type operationHelpResponse struct {
 }
 
 func emitOperationHelp(operation string, stdout, stderr io.Writer) int {
+	switch operation {
+	case "jobs read":
+		return emit(stdout, stderr, operationHelpResponse{Usage: "<bound launcher> jobs read JOB_ID [--include-blockers]", Required: []string{"Exact current job ID"}, Semantics: []string{"Read current progress. Typed waits are an explicit expansion; no additional endpoint or provider call."}, Example: "<bound launcher> jobs read JOB_ID --include-blockers", Documentation: "docs/job-context.md"})
+	case "jobs history":
+		return emit(stdout, stderr, operationHelpResponse{Usage: "<bound launcher> jobs history JOB_ID [--limit N --cursor CURSOR | --revision N]", Required: []string{"Exact job ID"}, Semantics: []string{"Read one archive page or one explicitly retained revision. Never fall back to current state."}, Example: "<bound launcher> jobs history JOB_ID --revision 5", Documentation: "docs/job-context.md"})
+	case "jobs checklist-item":
+		return emit(stdout, stderr, operationHelpResponse{Usage: "<bound launcher> jobs checklist-item JOB_ID ITEM_ID --done true|false --expect-checklist-revision N --key KEY", Required: []string{"Exact job ID, retained item ID, current checklist revision, boolean and mutation key"}, Semantics: []string{"Edit only an existing item's completion under its independent checklist guard."}, Example: "<bound launcher> jobs checklist-item JOB_ID ITEM_ID --done true --expect-checklist-revision 5 --key KEY", Documentation: "docs/job-progress.md"})
+	case "jobs summary", "jobs summary-set":
+		return emit(stdout, stderr, operationHelpResponse{Usage: "<bound launcher> jobs summary JOB_ID or jobs summary-set JOB_ID --expect-revision N --expect-summary-revision N --title TITLE --body BODY --key KEY", Semantics: []string{"Access or edit explicitly authored summary prose. Does not copy the private brief or publish it."}, Example: "<bound launcher> jobs summary JOB_ID", Documentation: "docs/job-summaries.md"})
+	}
 	if command, ok := strings.CutPrefix(operation, "reviews "); ok && isReviewQueueChangeCommand(command) {
 		return emitReviewQueueChangeHelp(command, stdout, stderr)
 	}

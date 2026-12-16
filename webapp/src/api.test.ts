@@ -1915,3 +1915,32 @@ it('reads backup health once for the connected project and selected worker', asy
   expect(options.headers.get('X-FC-Worker')).toBe('worker_operator');
   expect(options.cache).toBe('no-store');
 });
+
+describe('coordinator job waits and retained revision transport', () => {
+  it('reads only the requested typed wait view and rejects conflicting IDs', async () => {
+    setupLocation();
+    const client = api();
+    await connect(client);
+    const waits = [{id:'wait-1',kind:'text',text:'Check the winning revision.'}];
+    const fetcher = vi.fn(async (_input: RequestInfo | URL) => json({...job, blockers: waits}));
+    vi.stubGlobal('fetch', fetcher);
+    await expect(client.jobWithBlockers(job.id)).resolves.toEqual({...job, blockers: waits});
+    expect(String(fetcher.mock.calls[0]?.[0])).toContain('include_blockers=true');
+    fetcher.mockImplementation(async () => json({...job, blockers: [...waits, ...waits]}));
+    await expect(client.jobWithBlockers(job.id)).rejects.toMatchObject({code:'invalid_response'});
+  });
+
+  it('reads one bounded page or exactly the directly selected revision', async () => {
+    setupLocation();
+    const client = api();
+    await connect(client);
+    const entry = {revision: 1, actor_id: 'actor_one', state: job, created_at: job.created_at};
+    const fetcher = vi.fn(async (input: RequestInfo | URL) => String(input).includes('/history/1') ? json(entry) : json({items:[entry],has_more:false}));
+    vi.stubGlobal('fetch', fetcher);
+    await expect(client.jobHistory(job.id,{limit:5})).resolves.toMatchObject({items:[entry]});
+    await expect(client.jobRevision(job.id,1)).resolves.toEqual(entry);
+    expect(fetcher).toHaveBeenCalledTimes(2);
+    fetcher.mockImplementation(async () => json({...entry,state:{...entry.state, id:'job_foreign'}}));
+    await expect(client.jobRevision(job.id,1)).rejects.toMatchObject({code:'invalid_response'});
+  });
+});

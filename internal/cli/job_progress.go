@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"encoding/json"
 	"io"
 	"os"
 	"strconv"
@@ -8,13 +9,14 @@ import (
 	"unicode/utf8"
 
 	"github.com/benhook1013/FireController/internal/client"
+	"github.com/benhook1013/FireController/internal/jobblocker"
 )
 
 func parseJobProgress(operation string, args []string) (*mutationInvocation, bool) {
 	call := &mutationInvocation{operation: "jobs " + operation}
 	allowed := map[string]bool{"--key": true, "--expect-revision": true}
 	if operation == "update" {
-		for _, flag := range []string{"--title", "--brief", "--worker", "--status", "--progress", "--next", "--blocker", "--evidence"} {
+		for _, flag := range []string{"--title", "--brief", "--worker", "--status", "--progress", "--next", "--blocker", "--evidence", "--add-blocker", "--clear-blocker", "--clear-reason"} {
 			allowed[flag] = true
 		}
 	} else {
@@ -63,6 +65,22 @@ func parseJobProgress(operation string, args []string) (*mutationInvocation, boo
 	call.id, call.key = positions[0], values["--key"]
 	if operation == "update" {
 		call.patch = client.UpdateJobRequest{ExpectedRevision: revision}
+		if raw, ok := values["--add-blocker"]; ok {
+			encoded, err := json.Marshal(map[string]any{"expected_revision": 1, "add_blocker": json.RawMessage(raw)})
+			if err != nil {
+				return nil, false
+			}
+			patch, err := client.DecodeJobPatch(encoded)
+			if err != nil || patch.AddBlocker == nil {
+				return nil, false
+			}
+			call.patch.AddBlocker = patch.AddBlocker
+		}
+		if id, ok := values["--clear-blocker"]; ok {
+			call.patch.ClearBlocker = &jobblocker.Clear{ID: id, Reason: values["--clear-reason"]}
+		} else if _, ok := values["--clear-reason"]; ok {
+			return nil, false
+		}
 		for flag, dst := range map[string]**string{"--title": &call.patch.Title, "--brief": &call.patch.Brief, "--worker": &call.patch.WorkerID, "--status": &call.patch.Status} {
 			if v, ok := values[flag]; ok {
 				value := v

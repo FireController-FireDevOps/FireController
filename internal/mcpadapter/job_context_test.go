@@ -41,7 +41,7 @@ func TestJobReadToolsSDKOneSnapshotAndExplicitDisclosure(t *testing.T) {
 			Additional bool `json:"additionalProperties"`
 		}
 		raw, _ := json.Marshal(tool.InputSchema)
-		if json.Unmarshal(raw, &schema) != nil || len(schema.Properties) != 1 || len(schema.Required) != 1 || schema.Required[0] != "job_id" || schema.Additional || !tool.Annotations.ReadOnlyHint || !tool.Annotations.IdempotentHint || tool.Annotations.OpenWorldHint == nil || *tool.Annotations.OpenWorldHint || tool.Annotations.DestructiveHint == nil || *tool.Annotations.DestructiveHint {
+		if json.Unmarshal(raw, &schema) != nil || len(schema.Properties) != 2 || schema.Properties["include_blockers"] == nil || len(schema.Required) != 1 || schema.Required[0] != "job_id" || schema.Additional || !tool.Annotations.ReadOnlyHint || !tool.Annotations.IdempotentHint || tool.Annotations.OpenWorldHint == nil || *tool.Annotations.OpenWorldHint || tool.Annotations.DestructiveHint == nil || *tool.Annotations.DestructiveHint {
 			t.Fatal("schema/annotations")
 		}
 	}
@@ -55,6 +55,12 @@ func TestJobReadToolsSDKOneSnapshotAndExplicitDisclosure(t *testing.T) {
 	decodeResult(t, call(t, session, "job_read", map[string]any{"job_id": job.ID}), &got)
 	if got.Progress.Evidence == nil || got.Checklist.Remaining == nil || got.Notes.Items == nil || len(got.Notes.Items) != 0 || got.WorkerID != f.recipient || requests.Load() != start+2 {
 		t.Fatal("single endpoint/defaults", got, requests.Load()-start)
+	}
+	start = requests.Load()
+	var waits client.JobWaitView
+	decodeResult(t, call(t, session, "job_read", map[string]any{"job_id": job.ID, "include_blockers": true}), &waits)
+	if waits.ID != job.ID || waits.Blockers == nil || len(waits.Blockers) != 0 || requests.Load() != start+2 {
+		t.Fatal("typed wait view fanout or binding", waits, requests.Load()-start)
 	}
 	var note client.NoteReceipt
 	decodeResult(t, call(t, session, "note_create", map[string]any{"idempotency_key": "context-note", "job_id": job.ID, "body": "Short pending preview"}), &note)

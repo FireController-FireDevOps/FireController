@@ -70,3 +70,9 @@ Clean checkpoint `99e92ec49c642278fb799feb10fe269a61f575f8` passed actual embedd
 Screenshot inspection found checklist content against the card edge. Reusing the existing padded content wrapper corrected it; focused actual packaged checks at both widths passed with the same content, ordering, archive and read-only assertions. Clean checkpoint `ddd9ad1646c4f2d2b9e7bc0cbd78283aa7352cfa` then passed full `make check build`: 182 browser tests, all Go race tests/vet, documentation checks, generated assets and three binaries. An earlier combined run failed because an inherited capture-store test had not been adapted to its newer record type; that fixture was corrected before the passing run. These results do not establish installed deployment, physical-phone behavior, accessibility conformance, model-host wakeup or fleet performance.
 
 A later inspection correction reproduced a resealed bundle whose missing checklist primary key passed inspection and would fail at the next checklist write. Inspection now validates column types, nullability, defaults and primary-key positions for checklist/current history and updates, plus generated update sequences and opaque-ID uniqueness. Focused normal and race groups rejected 20 malformed resealed schemas without modifying their bundles or creating restore destinations, while populated round-trips and supported older jobs schemas 1–3 remained accepted. This is focused backup-schema proof; it does not replace the earlier packaged progress checks.
+
+Use `fc jobs checklist-item JOB_ID ITEM_ID --done true --expect-checklist-revision N --key KEY`
+to complete an existing item without resending the plan. Use `--done false` to
+reopen it. A brief/progress edit does not invalidate the independent checklist
+revision; editing the checklist does. Reuse the original key after an uncertain
+response. No other item or job field changes.

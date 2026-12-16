@@ -8,6 +8,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/benhook1013/FireController/internal/jobblocker"
 	"github.com/benhook1013/FireController/internal/strictjson"
 )
 
@@ -65,7 +66,7 @@ func normalizeJobPatch(p UpdateJobRequest) (UpdateJobRequest, error) {
 	if p.ExpectedRevision < 1 || p.ExpectedRevision == math.MaxInt64 {
 		return p, fail("invalid_revision", "A positive writable job revision is required.", "Read the current job and supply its revision.", 400)
 	}
-	if p.Title == nil && p.Brief == nil && p.WorkerID == nil && p.Status == nil && p.Progress == nil && p.BlockedBy == nil {
+	if p.Title == nil && p.Brief == nil && p.WorkerID == nil && p.Status == nil && p.Progress == nil && p.BlockedBy == nil && p.AddBlocker == nil && p.ClearBlocker == nil {
 		return p, mutationValidation()
 	}
 	if p.Title != nil {
@@ -84,6 +85,15 @@ func normalizeJobPatch(p UpdateJobRequest) (UpdateJobRequest, error) {
 			return p, mutationValidation()
 		}
 		p.WorkerID = &v
+	}
+	if p.AddBlocker != nil && p.ClearBlocker != nil || p.BlockedBy != nil && (p.AddBlocker != nil || p.ClearBlocker != nil) || p.Status != nil && *p.Status == "completed" && (p.AddBlocker != nil || p.ClearBlocker != nil) {
+		return p, mutationValidation()
+	}
+	if a := p.AddBlocker; a != nil && (!a.Valid() || a.Kind == jobblocker.CI || a.Kind == jobblocker.PRMerged) {
+		return p, mutationValidation()
+	}
+	if c := p.ClearBlocker; c != nil && (!c.Valid() || strings.TrimSpace(c.Reason) == "") {
+		return p, mutationValidation()
 	}
 	if p.BlockedBy != nil {
 		if *p.BlockedBy == nil {
@@ -151,7 +161,7 @@ func nonnullJobPatch(data []byte) bool {
 		if strings.TrimSpace(string(raw)) == "null" {
 			return false
 		}
-		if name == "progress" {
+		if name == "progress" || name == "add_blocker" || name == "clear_blocker" {
 			var nested map[string]json.RawMessage
 			if json.Unmarshal(raw, &nested) != nil || nested == nil {
 				return false

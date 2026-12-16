@@ -1,6 +1,8 @@
 // Package client provides explicitly bound service calls.
 package client
 
+import "github.com/benhook1013/FireController/internal/jobblocker"
+
 type Error struct {
 	Code           string `json:"code"`
 	Message        string `json:"message"`
@@ -28,7 +30,9 @@ type UpdateJobRequest struct {
 	Status           *string        `json:"status,omitempty"`
 	Progress         *ProgressPatch `json:"progress,omitempty"`
 	// BlockedBy replaces the job ids that block this job; an empty list clears it.
-	BlockedBy *[]string `json:"blocked_by,omitempty"`
+	BlockedBy    *[]string         `json:"blocked_by,omitempty"`
+	AddBlocker   *jobblocker.Input `json:"add_blocker,omitempty"`
+	ClearBlocker *jobblocker.Clear `json:"clear_blocker,omitempty"`
 }
 
 type SendMessageRequest struct {

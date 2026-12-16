@@ -19,6 +19,9 @@ type mutationInvocation struct {
 	send                     client.SendMessageRequest
 	patch                    client.UpdateJobRequest
 	checklist                client.ReplaceChecklistRequest
+	checklistItem            client.UpdateChecklistItemRequest
+	summary                  client.SetJobSummaryRequest
+	itemID                   string
 	primary                  client.ReplacePrimaryJobRequest
 	pause                    client.ReplaceWorkerPauseRequest
 	reviewRoute              client.ReviewRouteRequest
@@ -39,7 +42,7 @@ func isMutation(command, operation string) bool {
 	if command == "jobs" && (operation == "primary-set" || operation == "primary-clear") {
 		return true
 	}
-	if command == "jobs" && (operation == "update" || operation == "checklist-set") {
+	if command == "jobs" && (operation == "update" || operation == "checklist-set" || operation == "checklist-item" || operation == "summary-set") {
 		return true
 	}
 	switch command + " " + operation {
@@ -53,6 +56,12 @@ func isMutation(command, operation string) bool {
 // keys make retries recoverable across separate CLI processes without a global
 // retry identity or silently regenerated key.
 func parseMutation(command, operation string, args []string) (*mutationInvocation, bool) {
+	if command == "jobs" && operation == "summary-set" {
+		return parseJobSummary(args)
+	}
+	if command == "jobs" && operation == "checklist-item" {
+		return parseChecklistItem(args)
+	}
 	if command == "workers" && (operation == "pause" || operation == "resume") {
 		return parseWorkerPause(operation, args)
 	}
@@ -164,6 +173,10 @@ func executeMutation(ctx context.Context, service *client.Client, call *mutation
 		return service.CreateJob(ctx, call.key, call.create)
 	case "jobs update":
 		return service.UpdateJob(ctx, call.key, call.id, call.patch)
+	case "jobs summary-set":
+		return service.SetJobSummary(ctx, call.key, call.id, call.summary)
+	case "jobs checklist-item":
+		return service.UpdateJobChecklistItem(ctx, call.key, call.id, call.itemID, call.checklistItem)
 	case "jobs checklist-set":
 		return service.ReplaceJobChecklist(ctx, call.key, call.id, call.checklist)
 	case "inbox send":

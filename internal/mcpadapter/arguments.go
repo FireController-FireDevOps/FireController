@@ -31,13 +31,18 @@ type assignedInput struct {
 	Cursor string `json:"cursor,omitempty"`
 	Status string `json:"status,omitempty"`
 }
+type jobReadInput struct {
+	JobID           string `json:"job_id"`
+	IncludeBlockers bool   `json:"include_blockers,omitempty"`
+}
 type jobInput struct {
 	JobID string `json:"job_id"`
 }
 type historyInput struct {
-	JobID  string `json:"job_id"`
-	Limit  *int   `json:"limit,omitempty"`
-	Cursor string `json:"cursor,omitempty"`
+	Revision *int64 `json:"revision,omitempty"`
+	JobID    string `json:"job_id"`
+	Limit    *int   `json:"limit,omitempty"`
+	Cursor   string `json:"cursor,omitempty"`
 }
 type inboxInput struct {
 	WorkerID       string `json:"worker_id,omitempty"`
@@ -162,7 +167,7 @@ func parseArguments(name string, data json.RawMessage) (arguments, error) {
 	case "jobs_assigned":
 		dst = new(assignedInput)
 	case "job_read":
-		dst = new(jobInput)
+		dst = new(jobReadInput)
 	case "job_history":
 		dst = new(historyInput)
 	case "inbox_list":
@@ -188,10 +193,18 @@ func parseArguments(name string, data json.RawMessage) (arguments, error) {
 		limit, args.cursor, args.worker, args.status = v.Limit, v.Cursor, v.WorkerID, v.Status
 	case *assignedInput:
 		limit, args.cursor, args.status = v.Limit, v.Cursor, v.Status
+	case *jobReadInput:
+		args.id, args.includeBlockers = v.JobID, v.IncludeBlockers
 	case *jobInput:
 		args.id = v.JobID
 	case *historyInput:
 		limit, args.cursor, args.id = v.Limit, v.Cursor, v.JobID
+		if v.Revision != nil {
+			if *v.Revision < 1 || v.Limit != nil || fields["cursor"] != nil {
+				return args, invalidArguments()
+			}
+			args.jobRevision = *v.Revision
+		}
 	case *inboxInput:
 		if name != "inbox_list" && (v.WorkerID != "" || fields["attention"] != nil) {
 			return args, invalidArguments()
@@ -377,8 +390,8 @@ func toolDefinitions() []definition {
 		{"workers_list", "Read one compact active-worker page; include_retired explicitly includes retained historical identities.", schema(map[string]any{"limit": limit, "cursor": cursor, "include_retired": map[string]any{"type": "boolean"}})},
 		{"jobs_list", "Read one compact job page with explicit optional worker/status filters.", schema(map[string]any{"limit": limit, "cursor": cursor, "worker_id": id, "status": status})},
 		{"jobs_assigned", "Read one compact job page assigned to the bound worker; no primary/resume-context claim.", schema(map[string]any{"limit": limit, "cursor": cursor, "status": status})},
-		{"job_read", "Read explicit full detail and brief for one job.", schema(map[string]any{"job_id": id}, "job_id")},
-		{"job_history", "Read one explicit bounded full-state history page for a job.", schema(map[string]any{"job_id": id, "limit": limit, "cursor": cursor}, "job_id")},
+		{"job_read", "Read explicit full detail and brief for one job; optionally include typed live waits.", schema(map[string]any{"job_id": id, "include_blockers": map[string]any{"type": "boolean"}}, "job_id")},
+		{"job_history", "Read one bounded history page or select an exact retained revision instead of limit/cursor.", schema(map[string]any{"job_id": id, "limit": limit, "cursor": cursor, "revision": map[string]any{"type": "integer", "minimum": 1}}, "job_id")},
 		{"inbox_list", "Read one compact preview page for the bound worker, or a recipient selected by worker_id, with project read permission and the acting identity unchanged; never mark seen or acknowledged.", schema(map[string]any{"worker_id": id, "limit": limit, "cursor": cursor, "attention": map[string]any{"type": "boolean", "description": "Include recorded structured Controller attention subjects when available, not full Controller notice bodies."}, "unread": map[string]any{"type": "boolean"}, "unacknowledged": map[string]any{"type": "boolean"}})},
 		{"inbox_snapshot", "Read one bounded compact inbox page and its explicit scoped event cursor; no cursor is saved, no messages are marked seen or acknowledged, and no provider work occurs.", schema(map[string]any{"limit": limit, "cursor": cursor, "unread": map[string]any{"type": "boolean"}, "unacknowledged": map[string]any{"type": "boolean"}})},
 		{"inbox_events", "Read one bounded incoming-message event page after an explicit cursor, optionally waiting up to 4000 ms. No cursor is saved, no automatic polling or subscription occurs, messages are never marked seen or acknowledged, and no provider work occurs.", schema(map[string]any{"cursor": map[string]any{"type": "string", "minLength": 1, "maxLength": 4096, "description": "Required explicit cursor from a scoped snapshot or replay page."}, "limit": limit, "wait_ms": map[string]any{"type": "integer", "minimum": 0, "maximum": 4000, "description": "One bounded wait; omission returns immediately."}}, "cursor")},
