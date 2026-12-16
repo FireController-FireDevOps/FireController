@@ -11,9 +11,11 @@ without the opt-in read reports an error; use the existing inbox list or
 thread on that server rather than treating missing workflow state as a report.
 
 This read step does not enable question messages, change receipt actions, introduce
-new routes or alter the database. The current report-only boot, snapshot and V7
-cutover checks still reject retained question rows. Physical columns do not imply
-operational compatibility.
+new routes or alter the database. Startup validates the installed Inbox schema
+and outbox projection; those checks are not a report-only content scan.
+Snapshot and V7 cutover validation still reject retained question rows.
+Passing startup validation therefore does not establish rollback or restore
+compatibility.
 
 Before enabling writes, deploy and qualify version-aware reads/retention for
 inbox, outbox, conversation, replay, backup, restore, browser, CLI and MCP. Preserve
