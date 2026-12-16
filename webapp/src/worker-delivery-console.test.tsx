@@ -41,7 +41,6 @@ it('reads only one exact worker/project snapshot using the existing GET transpor
 it('rejects unsupported source states and receipt or actor expansion', () => {
   const invalid = [
     { ...first, worker_id: 'worker_two' },
-    { ...first, activity_has_more: true },
     { ...first, jobs: [{ ...first.jobs[0], status: 'running' }] },
     { ...first, jobs: [{ ...first.jobs[0], status: 'active', blocker: 'a'.repeat(241) }] },
     { ...first, jobs: [{ ...first.jobs[0], status: 'parked', blocker_truncated: 'yes' }] },
@@ -50,6 +49,32 @@ it('rejects unsupported source states and receipt or actor expansion', () => {
   ];
   expect(validWorkerDeliverySnapshot(first, first.project_id, first.worker_id)).toBe(true);
   for (const item of invalid) expect(validWorkerDeliverySnapshot(item, first.project_id, first.worker_id)).toBe(false);
+});
+
+it('shows more markers for full bounded lists and rejects overlong or short flagged lists', () => {
+  const jobs = Array.from({ length: 12 }, (_, index) => ({
+    ...first.jobs[0], id: 'job_' + (index + 1),
+  }));
+  const activity = Array.from({ length: 12 }, (_, index) => ({
+    ...first.activity[0], revision: index + 1,
+  }));
+  const value = { ...first, primary_job_id: jobs[0].id, jobs, activity, jobs_have_more: true, activity_has_more: true };
+  const validate = (snapshot: WorkerDeliverySnapshot) => validWorkerDeliverySnapshot(snapshot, first.project_id, first.worker_id);
+  expect(validate(value)).toBe(true);
+  const render = (snapshot: WorkerDeliverySnapshot) => renderToStaticMarkup(
+    <MemoryRouter><WorkerDeliveryContent home="/project/example" value={snapshot} /></MemoryRouter>,
+  );
+  const markup = render(value);
+  expect(markup).toContain('More assigned jobs are not shown.');
+  expect(markup).toContain('Older changes are not shown.');
+  const unflagged = render({ ...value, jobs_have_more: false, activity_has_more: false });
+  expect(unflagged).not.toContain('More assigned jobs are not shown.');
+  expect(unflagged).not.toContain('Older changes are not shown.');
+
+  expect(validate({ ...value, jobs: [...jobs, { ...jobs[0], id: 'job_13' }] })).toBe(false);
+  expect(validate({ ...value, activity: [...activity, { ...activity[0], revision: 13 }] })).toBe(false);
+  expect(validate({ ...value, jobs: jobs.slice(1) })).toBe(false);
+  expect(validate({ ...value, activity: activity.slice(1) })).toBe(false);
 });
 
 it('requires well-formed Unicode in assigned and primary job identifiers', () => {
