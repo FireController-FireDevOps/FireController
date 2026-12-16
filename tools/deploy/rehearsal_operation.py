@@ -19,7 +19,7 @@ import stat
 import subprocess
 import time
 
-from artifact_retention import Refuse, open_lease
+from artifact_retention import Refuse, lease_environment, open_lease
 
 
 MAX_REPORT = 1024 * 1024
@@ -250,7 +250,7 @@ def execute(root, lease, source, source_sha256, runner, runner_sha256, revision,
         else:
             process = subprocess.Popen([str(runner), "--data-dir", str(data), "--report", str(report)],
                                        cwd=work, start_new_session=True, pass_fds=(lock.fileno(),),
-                                       env=dict(os.environ, FC_ARTIFACT_LEASE_FD=str(lock.fileno())),
+                                       env=dict(os.environ, **lease_environment(lock, exclusive=True)),
                                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             try:
                 code = process.wait(timeout=timeout)

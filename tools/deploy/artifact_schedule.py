@@ -6,9 +6,14 @@ import fcntl
 import json
 import math
 import re
+import sys
 from pathlib import Path
 import time
 from types import SimpleNamespace
+
+# The documented direct inspection must not write a cache during local imports.
+if __name__ == "__main__":
+    sys.dont_write_bytecode = True
 
 from artifact_retention import Refuse, bounded_regular_file, collect_locked, open_lease
 
@@ -68,7 +73,7 @@ def inspect(config, lock_path):
         "dispositions": dict(Counter(row["state"] for row in result["files"])),
         "reasons": dict(Counter(row["reason"] for row in result["files"] if "reason" in row)),
         "verified_bytes": result["verified_bytes"],
-        "reclaimed_allocated_bytes": result["reclaimed_allocated_bytes"],
+        "removed_attributed_allocated_bytes": result["removed_attributed_allocated_bytes"],
         "free_bytes": result["free_bytes"],
         "headroom_alert": result["headroom_alert"],
     }

@@ -64,7 +64,7 @@ class RetentionTests(unittest.TestCase):
         self.assertTrue((self.root / "later").exists())
         self.assertTrue((self.root / "untouched").exists())
         self.assertTrue(result["removal_failed"])
-        self.assertEqual(result["reclaimed_allocated_bytes"], allocated)
+        self.assertEqual(result["removed_attributed_allocated_bytes"], allocated)
         self.assertEqual([row["state"] for row in result["files"]], ["removed", "failed", "retained"])
         self.assertEqual(result["files"][1]["reason"], "removal_failed")
         self.assertEqual(result["files"][2]["reason"], "not_attempted_after_failure")
@@ -118,9 +118,36 @@ class RetentionTests(unittest.TestCase):
 
     def test_budget_and_low_headroom_alert(self):
         result = self.run_gc(apply=True, max_verify_bytes=1, min_free_bytes=10**18)
-        self.assertEqual(result["files"][0]["reason"], "verification_budget")
+        self.assertEqual(result["files"][0]["reason"], "pair_exceeds_verification_budget")
         self.assertTrue(result["headroom_alert"])
         self.assertEqual(result["verified_bytes"], 0)
+
+    def test_pair_fits_full_budget_but_can_wait_for_another_invocation(self):
+        source = self.root / "extra"
+        source.write_bytes(b"reproducible")
+        pair_bytes = 2 * source.stat().st_size
+        entries = [self.entry, dict(self.entry, path=source.name)]
+        result = r.run(self.root, {"version": 1, "artifacts": entries},
+                       "1" * 40, "2" * 40, [], now=20, max_verify_bytes=pair_bytes)
+        self.assertEqual(result["files"][0]["state"], "eligible")
+        self.assertEqual(result["files"][1]["reason"], "verification_budget")
+        self.assertEqual(result["verified_bytes"], pair_bytes)
+
+    def test_manifest_rejects_invalid_expiry_or_digest_before_filesystem_work(self):
+        from unittest.mock import patch
+
+        for field, invalid_values in (
+            ("expires_at", (10**320, -1, True, float("inf"))),
+            ("sha256", (None, 123, ["f" * 64], "F" * 64, "f" * 63)),
+        ):
+            for invalid in invalid_values:
+                with self.subTest(field=field, value=invalid), patch.object(r, "regular") as regular:
+                    manifest = {"version": 1, "artifacts": [dict(self.entry, **{field: invalid})]}
+                    with self.assertRaises(r.Refuse):
+                        r.run(self.root, manifest, "1" * 40, "2" * 40, [], now=20)
+                    regular.assert_not_called()
+        boundary = dict(self.entry, expires_at=r.MAX_EXPIRY_TIMESTAMP)
+        self.assertEqual(r.validated_entries({"version": 1, "artifacts": [boundary]}), [boundary])
 
     def test_aliases_cannot_delete_only_copy(self):
         for alias in ("./old", "old/", "folder//old", "folder/../old"):
@@ -229,7 +256,7 @@ class LeaseSafetyTests(unittest.TestCase):
         from unittest.mock import patch
         manifest = self.root / "manifest.json"
         options = SimpleNamespace(manifest=manifest, root=self.root)
-        entry = {"revision": "a" * 40, "expires_at": 1,
+        entry = {"revision": "a" * 40, "expires_at": 1, "sha256": "b" * 64,
                  "path": "output", "recovery_path": "recovery"}
         for document in ([], {"version": 1, "artifacts": [entry] * 1025},
                          {"version": 1, "artifacts": [entry | {"path": None}]}):

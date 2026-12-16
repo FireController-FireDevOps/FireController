@@ -48,6 +48,16 @@ class ReplacementTests(unittest.TestCase):
             mf, cfg, blobs = self.fixture(); cfg['history'][-1] = history
             self.assertEqual(replacement_base(mf, cfg, blobs.__getitem__)[2], 0)
 
+    def test_nonstring_history_is_an_unknown_boundary(self):
+        for value in (None, 1, ['unknown'], {'description': 'unknown'}):
+            with self.subTest(value=value):
+                mf, cfg, blobs = self.fixture()
+                cfg['history'][-2]['created_by'] = value
+                result, config, removed = replacement_base(mf, cfg, blobs.__getitem__)
+                self.assertEqual(removed, 1)
+                self.assertEqual(result['layers'], mf['layers'][:-1])
+                self.assertEqual(config['history'], cfg['history'][:-1])
+
     def test_content_and_diff_corruption_refused(self):
         mf, cfg, blobs = self.fixture()
         blobs[mf['layers'][-1]['digest']] += b'x'

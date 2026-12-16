@@ -45,6 +45,41 @@ class UnenrolledProducerTests(unittest.TestCase):
                 with self.assertRaises(Refuse):
                     operation.lease_subprocess_options(required=True)
 
+    def test_required_handoff_rejects_unlocked_correct_inode(self):
+        from artifact_retention import lease_environment
+        with open_lease(self.lock) as lease:
+            hints=lease_environment(lease, exclusive=True)
+            with patch.dict(os.environ,hints,clear=True):
+                with self.assertRaisesRegex(Refuse,"flock is not held"):
+                    operation.lease_subprocess_options(required=True)
+            fcntl.flock(lease,fcntl.LOCK_EX|fcntl.LOCK_NB)
+            # A second open description of the very same inode has no lock.
+            with open_lease(self.lock) as independent, patch.dict(os.environ,
+                    lease_environment(independent,exclusive=True),clear=True):
+                with self.assertRaisesRegex(Refuse,"flock is not held"):
+                    operation.lease_subprocess_options(required=True)
+            fd=lease.fileno()
+            with patch.dict(os.environ,hints,clear=True):
+                self.assertEqual(operation.lease_subprocess_options(required=True),{"pass_fds":(fd,)})
+            with patch.dict(os.environ,dict(hints,FC_ARTIFACT_LEASE_IDENTITY=hints["FC_ARTIFACT_LEASE_IDENTITY"][:-5]+"READ"),clear=True):
+                with self.assertRaisesRegex(Refuse,"flock is not held"):
+                    operation.lease_subprocess_options(required=True)
+            mismatched=f"{os.fstat(fd).st_dev}:{os.fstat(fd).st_ino+1}:WRITE"
+            with patch.dict(os.environ,dict(hints,FC_ARTIFACT_LEASE_IDENTITY=mismatched),clear=True):
+                with self.assertRaisesRegex(Refuse,"lease identity changed"):
+                    operation.lease_subprocess_options(required=True)
+
+    def test_actual_wrappers_bind_both_lease_modes(self):
+        for consumer,mode in ((True,"READ"),(False,"WRITE")):
+            with self.subTest(mode=mode):
+                child=("import os,sys; sys.path.insert(0,"+repr(str(Path(operation.__file__).parent))+"); "
+                       "from artifact_operation import lease_subprocess_options; "
+                       "fd=int(os.environ['FC_ARTIFACT_LEASE_FD']); info=os.fstat(fd); "
+                       "assert os.environ['FC_ARTIFACT_LEASE_IDENTITY']==f'{info.st_dev}:{info.st_ino}:"+mode+"'; "
+                       "assert lease_subprocess_options(required=True)=={'pass_fds':(fd,)}")
+                operation.execute(self.root,self.lock,[sys.executable,"-c",child],
+                                  consumer=consumer,producer_only=not consumer)
+
     def test_failed_producer_preserves_original_archive_without_receipt(self):
         with self.assertRaises(Refuse):
             operation.execute(self.root, self.lock,
@@ -57,7 +92,8 @@ class UnenrolledProducerTests(unittest.TestCase):
         ready, finish = self.root/'ready', self.root/'finish'
         leaf = ("import os,time,json; from pathlib import Path; "
             "fd=int(os.environ['FC_ARTIFACT_LEASE_FD']); s=os.fstat(fd); "
-            "Path('ready').write_text(json.dumps([s.st_dev,s.st_ino])); "
+            "ready=Path('ready'); tmp=ready.with_suffix('.tmp'); "
+            "tmp.write_text(json.dumps([s.st_dev,s.st_ino])); tmp.replace(ready); "
             "exec('for _ in range(1000):\\n if Path(\"finish\").exists(): break\\n time.sleep(.01)\\nelse: raise RuntimeError(\"import timed out\")')")
         middle = ("import sys,subprocess; sys.path.insert(0,"+repr(str(Path(operation.__file__).parent))+"); "
             "from artifact_operation import lease_subprocess_options; "

@@ -11,7 +11,7 @@ import subprocess
 import time
 
 from artifact_retention import (
-    MAX_MANIFEST_BYTES, Refuse, bounded_regular_file, canonical_relative, open_lease,
+    MAX_MANIFEST_BYTES, Refuse, bounded_regular_file, canonical_relative, lease_environment, open_lease,
     validate_lease, validated_entries,
 )
 
@@ -19,14 +19,33 @@ from artifact_retention import (
 def lease_subprocess_options(*, required=False):
     """Preserve managed custody through a foreground local subprocess boundary."""
     raw = os.environ.get("FC_ARTIFACT_LEASE_FD")
-    if raw is None and not required:
+    identity = os.environ.get("FC_ARTIFACT_LEASE_IDENTITY")
+    if raw is None and identity is None and not required:
         return {}
-    if raw is None or not re.fullmatch(r"[0-9]{1,10}", raw) or int(raw) < 3:
+    expected = re.fullmatch(r"([0-9]{1,20}):([0-9]{1,20}):(READ|WRITE)", identity or "")
+    if raw is None or not re.fullmatch(r"[0-9]{1,10}", raw) or int(raw) < 3 or expected is None:
         raise Refuse("valid inherited artifact lease required")
     fd = int(raw)
     try:
         with os.fdopen(os.dup(fd), "r+") as lease:
             validate_lease(lease)
+            st = os.fstat(lease.fileno())
+            if (st.st_dev, st.st_ino) != (int(expected[1]), int(expected[2])):
+                raise Refuse("inherited artifact lease identity changed")
+            # fdinfo reports locks on this open file description (including
+            # stdlib dup), not locks that happen to exist on the same pathname.
+            # Never probe by taking a new lock or upgrading/dropping this one.
+            with open(f"/proc/self/fdinfo/{lease.fileno()}", "rb") as status:
+                body = status.read(8193)
+            flock_lines = [line for line in body.splitlines()
+                           if line.startswith(b"lock:") and b"FLOCK" in line.split()]
+            matching = None if len(flock_lines) != 1 else re.fullmatch(
+                rb"lock:\s+\d+:\s+FLOCK\s+ADVISORY\s+(READ|WRITE)\s+-?\d+\s+"
+                rb"([0-9a-f]+):([0-9a-f]+):([0-9]+)\s+0\s+EOF", flock_lines[0])
+            if (len(body) > 8192 or matching is None or matching[1] != expected[3].encode("ascii")
+                    or (int(matching[2],16), int(matching[3],16), int(matching[4])) !=
+                    (os.major(st.st_dev), os.minor(st.st_dev), st.st_ino)):
+                raise Refuse("expected inherited artifact flock is not held")
     except (OSError, OverflowError) as error:
         raise Refuse("unavailable inherited artifact lease") from error
     return {"pass_fds": (fd,)}
@@ -57,7 +76,7 @@ def execute(root, lock_path, command, manifest_path=None, consumer=False, produc
             receipt_path = root / relative
             if receipt_path.exists() or receipt_path.is_symlink():
                 raise Refuse("terminal receipt already exists")
-        env = dict(os.environ, FC_ARTIFACT_LEASE_FD=str(lock.fileno()))
+        env = dict(os.environ, **lease_environment(lock, exclusive=not consumer))
         process = subprocess.Popen(command, cwd=root, start_new_session=True,
                                    pass_fds=(lock.fileno(),), env=env)
         code = process.wait()

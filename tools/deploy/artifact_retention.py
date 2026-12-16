@@ -17,6 +17,7 @@ class Refuse(ValueError):
 
 
 MAX_MANIFEST_BYTES = 1024**2
+MAX_EXPIRY_TIMESTAMP = 253402300799  # 9999-12-31T23:59:59Z
 
 
 def bounded_regular_file(path, limit, *, private_mask=None):
@@ -41,6 +42,15 @@ def bounded_regular_file(path, limit, *, private_mask=None):
             after.st_size, after.st_mtime_ns, after.st_ctime_ns):
         raise Refuse("oversized or changed metadata file")
     return bytes(data), after
+
+
+def lease_environment(lease, *, exclusive):
+    """Describe the exact descriptor and mode acquired by the trusted wrapper."""
+    fd = lease.fileno()
+    info = os.fstat(fd)
+    mode = "WRITE" if exclusive else "READ"
+    return {"FC_ARTIFACT_LEASE_FD": str(fd),
+            "FC_ARTIFACT_LEASE_IDENTITY": f"{info.st_dev}:{info.st_ino}:{mode}"}
 
 
 def validate_lease(lease):
@@ -164,6 +174,12 @@ def retained_by_reference(path, references):
     return any(r != "/" and (str(path) == r or str(path).startswith(r.rstrip("/") + "/")) for r in references)
 
 
+def valid_expiry(value):
+    return (type(value) in (int, float)
+            and (type(value) is int or math.isfinite(value))
+            and 0 <= value <= MAX_EXPIRY_TIMESTAMP)
+
+
 def validated_entries(manifest):
     if not isinstance(manifest, dict):
         raise Refuse("invalid enrollment manifest")
@@ -174,8 +190,11 @@ def validated_entries(manifest):
         if (not isinstance(e, dict) or not isinstance(e.get("revision"), str) or
                 not re.fullmatch(r"[0-9a-f]{40}", e["revision"])):
             raise Refuse("enrollment revision is required")
-        if type(e.get("expires_at")) not in (int, float) or not math.isfinite(e["expires_at"]):
-            raise Refuse("finite enrollment expiry is required")
+        if not valid_expiry(e.get("expires_at")):
+            raise Refuse("finite enrollment expiry within the Unix timestamp bounds is required")
+        expected_hash = e.get("sha256")
+        if not isinstance(expected_hash, str) or not re.fullmatch(r"[0-9a-f]{64}", expected_hash):
+            raise Refuse("valid SHA-256 enrollment digest required")
         canonical_relative(e.get("path"))
         canonical_relative(e.get("recovery_path"))
     paths = [e["path"] for e in entries]
@@ -209,7 +228,7 @@ def run(root, manifest, current, rollback, references, *, apply=False,
         except FileNotFoundError:
             pass
     result = {"mode": "apply" if apply else "dry-run", "files": [],
-              "verified_bytes": 0, "reclaimed_allocated_bytes": 0}
+              "verified_bytes": 0, "removed_attributed_allocated_bytes": 0}
     removals = []
     for e in entries:
         item = {"path": e["path"], "state": "retained"}
@@ -218,12 +237,9 @@ def run(root, manifest, current, rollback, references, *, apply=False,
             item["reason"] = "current_or_rollback"
             continue
         if (e.get("kind") not in ("build", "rehearsal-copy") or
-                e.get("terminal") is not True or type(e.get("expires_at")) not in (int, float) or
-                not math.isfinite(e["expires_at"]) or e["expires_at"] > now):
+                e.get("terminal") is not True or e["expires_at"] > now):
             item["reason"] = "not_expired_terminal_enrollment"
             continue
-        if not isinstance(e.get("recovery_path"), str) or not re.fullmatch(r"[0-9a-f]{64}", e.get("sha256", "")):
-            raise Refuse("verified equivalent recovery copy is required")
         try:
             path, source_stat = regular(root, e["path"])
         except FileNotFoundError:
@@ -236,6 +252,9 @@ def run(root, manifest, current, rollback, references, *, apply=False,
             item["reason"] = "active_reference"
             continue
         cost = source_stat.st_size + recovery_stat.st_size
+        if cost > max_verify_bytes:
+            item["reason"] = "pair_exceeds_verification_budget"
+            continue
         if result["verified_bytes"] + cost > max_verify_bytes:
             item["reason"] = "verification_budget"
             continue
@@ -271,7 +290,8 @@ def run(root, manifest, current, rollback, references, *, apply=False,
                 break
             item["state"] = "removed"
             if last.st_nlink == 1:
-                result["reclaimed_allocated_bytes"] += last.st_blocks * 512
+                # File allocation is not freed space: other inodes may share extents.
+                result["removed_attributed_allocated_bytes"] += last.st_blocks * 512
     fs = os.statvfs(root)
     result["free_bytes"] = fs.f_bavail * fs.f_frsize
     result["headroom_alert"] = result["free_bytes"] < min_free_bytes
