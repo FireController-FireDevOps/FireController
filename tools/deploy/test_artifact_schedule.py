@@ -42,10 +42,20 @@ class InspectorTests(unittest.TestCase):
                     self.assertEqual(os.fstat(lock.fileno()).st_ino, self.lease.stat().st_ino)
                     with self.lease.open("rb") as competing, self.assertRaises(BlockingIOError):
                         fcntl.flock(competing, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                    return {"mode": "dry-run"}
+                    return {"mode": "dry-run",
+                            "files": [{"path": "private/output", "state": "eligible"},
+                                      {"path": "private/retained", "state": "retained",
+                                       "reason": "active_reference"}],
+                            "verified_bytes": 12, "reclaimed_allocated_bytes": 0,
+                            "free_bytes": 100, "headroom_alert": False}
 
                 with patch.object(inspector, "collect_locked", side_effect=collect):
-                    self.assertEqual(inspector.inspect(self.config, self.lease), {"mode": "dry-run"})
+                    result = inspector.inspect(self.config, self.lease)
+                self.assertEqual(result["dispositions"], {"eligible": 1, "retained": 1})
+                self.assertEqual(result["reasons"], {"active_reference": 1})
+                self.assertEqual(result["verified_bytes"], 12)
+                self.assertEqual(result["free_bytes"], 100)
+                self.assertNotIn("private/", json.dumps(result))
                 self.assertEqual({p.name: p.read_bytes() for p in self.root.iterdir()}, before)
 
     def test_apply_and_unproven_custody_never_reach_collection(self):
