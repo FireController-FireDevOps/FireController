@@ -1,11 +1,11 @@
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { environmentManager, focusManager, QueryClient, QueryClientProvider, QueryObserver } from '@tanstack/react-query';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { MemoryRouter, Route, Routes } from 'react-router';
 import { describe, expect, it, vi } from 'vitest';
 import { ApiError, type HealthIssue, type HealthIssueList } from './api';
 import { BrowserActionMemory } from './browser-actions';
 import { healthQueryKey } from './health-banner';
-import { applyConfirmedHealthResolution, healthDetailDisappearanceRefresh, HealthPage } from './health-page';
+import { applyConfirmedHealthResolution, backupHealthQueryOptions, healthDetailDisappearanceRefresh, HealthPage } from './health-page';
 import { WorkspaceContext, type Session } from './workspace';
 
 const open: HealthIssue = {
@@ -58,6 +58,13 @@ function render(
     issues: [...issues],
   };
   client.setQueryData([...key, 'banner'], { ...list, issues: issues.filter((issue) => issue.state === 'open') });
+  client.setQueryData([...key, 'backups'], {
+    version: 1,
+    checked_at: '2026-12-12T10:00:00Z',
+    local: { state: 'healthy', last_success_at: '2026-12-12T09:00:00Z' },
+    offsite: [],
+    restore: { state: 'unknown' },
+  });
   const recentKey = [...key, 'recent'];
   client.setQueryData(recentKey, { ...list, issues: history?.issues ?? list.issues });
   if (history?.error) {
@@ -114,6 +121,15 @@ describe('confirmed Health resolution cache', () => {
 });
 
 describe('Health page', () => {
+  it('shows retained backup health only on the authorized Health list', () => {
+    expect(render('')).toContain('Snapshot time of last successful local backup');
+    expect(render('')).toContain('Last checked <time dateTime="2026-12-12T10:00:00Z">');
+    expect(render('')).toContain('Last verified restore</strong> Not recorded');
+    expect(render('', true, [open], 'project_other')).not.toContain('Backup health');
+    expect(render('/' + open.id)).not.toContain('Backup health');
+    expect(render('', true, [open], 'project_home', undefined, open, { banner: new ApiError('storage_unavailable', 'Unavailable') })).not.toContain('Backup health');
+  });
+
   it.each([
     ['', true, false],
     ['?status=all', true, true],
@@ -385,5 +401,52 @@ describe('Health detail disappearance refresh', () => {
     refresh.finish(first, true);
     expect(refresh.observe(2, false, true)).toBeUndefined();
     expect(refresh.observe(3, false, true)).toBeUndefined();
+  });
+});
+
+describe('visible Backup Health refresh', () => {
+  it('reads at the bounded interval while foregrounded, not hidden or denied', async () => {
+    vi.useFakeTimers();
+    const wasServer = environmentManager.isServer();
+    environmentManager.setIsServer(() => false);
+    focusManager.setFocused(true);
+    const client = new QueryClient();
+    const reading = vi.fn().mockResolvedValue({
+      version: 1, checked_at: '2026-12-12T10:00:00Z',
+      local: { state: 'healthy' }, offsite: [], restore: { state: 'unknown' },
+    });
+    const session = {
+      nonce: 'session-epoch', instanceId: 'instance_current', project: { id: 'project_home' },
+      worker: { id: 'worker_operator' }, api: { backupHealth: reading },
+    } as unknown as Session;
+    const observer = new QueryObserver(client, backupHealthQueryOptions(session));
+    const unsubscribe = observer.subscribe(() => {});
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+      expect(reading).toHaveBeenCalledTimes(1);
+      expect(reading).toHaveBeenLastCalledWith(expect.any(AbortSignal), 'worker_operator');
+      await vi.advanceTimersByTimeAsync(119999);
+      expect(reading).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(reading).toHaveBeenCalledTimes(2);
+
+      focusManager.setFocused(false);
+      await vi.advanceTimersByTimeAsync(240000);
+      expect(reading).toHaveBeenCalledTimes(2);
+
+      focusManager.setFocused(true);
+      reading.mockRejectedValueOnce(new ApiError('forbidden', 'Not allowed', 403));
+      await vi.advanceTimersByTimeAsync(120000);
+      expect(reading).toHaveBeenCalledTimes(3);
+      expect(observer.getCurrentResult().isError).toBe(true);
+      await vi.advanceTimersByTimeAsync(240000);
+      expect(reading).toHaveBeenCalledTimes(3);
+    } finally {
+      unsubscribe();
+      client.clear();
+      focusManager.setFocused(undefined);
+      environmentManager.setIsServer(() => wasServer);
+      vi.useRealTimers();
+    }
   });
 });

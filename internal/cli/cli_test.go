@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"strings"
 	"sync/atomic"
@@ -643,7 +644,7 @@ func TestReadOnlyServiceCommandsUseBoundProfileAndPublicAPIs(t *testing.T) {
 	_ = f.createJob(t, alphaProject, "Second compact job", "SECOND_PRIVATE_BRIEF", alphaBuilder)
 	betaJob := f.createJob(t, betaProject, "Beta private title", "BETA_PRIVATE_BRIEF", betaOverseer)
 	longBody := strings.Repeat("ALPHA_PRIVATE_MESSAGE_", 12)
-	_, alphaConversation := f.sendMessage(t, alphaProject, alphaBuilder, alphaOverseer, longBody)
+	alphaMessage, alphaConversation := f.sendMessage(t, alphaProject, alphaBuilder, alphaOverseer, longBody)
 	_, _ = f.sendMessage(t, betaProject, betaBuilder, betaOverseer, "BETA_PRIVATE_MESSAGE")
 	resolverCalls := f.resolverHit.Load()
 
@@ -728,6 +729,15 @@ func TestReadOnlyServiceCommandsUseBoundProfileAndPublicAPIs(t *testing.T) {
 	message := inboxItems[0].(map[string]any)
 	if message["recipient_worker_id"] != alphaOverseer || message["seen"] != false || message["acknowledged"] != false || message["preview_truncated"] != true || strings.Contains(message["preview"].(string), longBody) {
 		t.Fatalf("inbox list returned incorrect compact receipt: %v", message)
+	}
+	receipt := decodeSuccess("inbox", "delivery", alphaMessage)
+	if receipt["id"] != alphaMessage || receipt["kind"] != "report" || receipt["seen"] != false ||
+		receipt["acknowledged"] != false || receipt["receipt_revision"] != float64(1) || receipt["body"] != nil {
+		t.Fatalf("delivery read lost or changed the selected receipt: %v", receipt)
+	}
+	afterDelivery := decodeSuccess("inbox", "list", "--unread", "--unacknowledged")
+	if !reflect.DeepEqual(inboxPage, afterDelivery) {
+		t.Fatal("delivery read changed unread inbox results")
 	}
 	thread := decodeSuccess("inbox", "thread", alphaConversation, "--limit", "10")
 	threadItems := thread["items"].([]any)

@@ -64,6 +64,7 @@ func Register(mux apiroutes.Registrar, store *core.Store, options ...Option) {
 	apiroutes.Client(mux).HandleFunc("POST /api/v1/projects/{project_id}/jobs", createJob(store))
 	apiroutes.Client(mux).HandleFunc("GET /api/v1/projects/{project_id}/jobs", listJobs(store))
 	apiroutes.Client(mux).HandleFunc("GET /api/v1/projects/{project_id}/delivery", delivery(store))
+	apiroutes.Client(mux).HandleFunc("GET /api/v1/projects/{project_id}/workers/{worker_id}/delivery", workerDeliveryConsole(store))
 	apiroutes.Client(mux).HandleFunc("GET /api/v1/projects/{project_id}/jobs/{job_id}", getJob(store))
 	apiroutes.Client(mux).HandleFunc("GET /api/v1/projects/{project_id}/jobs/{job_id}/status", getJobStatus(store))
 	apiroutes.Client(mux).HandleFunc("GET /api/v1/projects/{project_id}/jobs/{job_id}/summary", getSummary(store))

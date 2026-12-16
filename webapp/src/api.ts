@@ -1,3 +1,4 @@
+import { validWorkerDeliverySnapshot, type WorkerDeliverySnapshot } from './worker-delivery-wire';
 import type { WorkerPrimary, WorkerPrimaryHistoryEntry, WorkerPause, WorkerPauseHistoryEntry, NoteOptions, NoteSummary, Note, NoteHistorySummary, NoteRevision } from './types';
 import type {
   Checkpoint, ConversationPage, InboxItem, InboxOptions, InboxSnapshot, Job, JobOptions, LatestCheckpoint,
@@ -10,6 +11,7 @@ import { runMessageWatch, runEventWatch, type MessageWatchSource, type EventWatc
 import { validPresentationSnapshot, validPresentation, validMetadataPage, validPresentationConfig, type PresentationConfig } from './presentation';
 import type { PresentationSnapshot, PresentationRevision, ProjectMetadataPage } from './types';
 import { newSessionID, sessionExpiry, sessionIdentity, sessionProjectIdentity, sessionSelector, workerIdentity } from './browser-session';
+import { decodeBackupStatus, type BackupStatus } from './backup-status-model';
 
 const maxBytes = 1 << 20;
 const maxItems = 100;
@@ -916,6 +918,12 @@ export class Api {
     }
     return value as Page<WorkerPrimaryHistoryEntry>;
   }
+  async workerDeliveryConsole(workerId: string, signal?: AbortSignal): Promise<WorkerDeliverySnapshot> {
+    if (!workerIdentity(workerId)) throw new ApiError('invalid_request', 'The worker identifier is invalid.');
+    const value = await this.finiteGet(this.projectRoute(`workers/${encodeURIComponent(workerId)}/delivery`), signal, undefined, 96 << 10, assessmentJSON);
+    if (!this.projectId || !validWorkerDeliverySnapshot(value, this.projectId, workerId)) throw new ApiError('invalid_response', 'The service returned an invalid worker delivery snapshot.');
+    return value;
+  }
   async workerPause(workerId: string, signal?: AbortSignal): Promise<WorkerPause> {
     if (!workerIdentity(workerId)) throw new ApiError('invalid_request', 'The worker identifier is invalid.');
     const value = await this.finiteGet(this.projectRoute(`workers/${encodeURIComponent(workerId)}/pause`), signal, undefined, 8 << 10, assessmentJSON);
@@ -1153,6 +1161,11 @@ export class Api {
     const value = await this.finiteGet(this.projectRoute(`reviews/evidence/${evidenceId}/policy`), signal, undefined, 16 << 10, assessmentJSON);
     if (!validPolicyAssessment(value, this.projectId, evidenceId)) throw new ApiError('invalid_response', 'The service returned an invalid captured comparison assessment.');
     return value;
+  }
+  async backupHealth(signal?: AbortSignal, worker?: string): Promise<BackupStatus> {
+    const decoded = decodeBackupStatus(await this.finiteGet(this.projectRoute('health/backups'), signal, worker, 16 << 10));
+    if (!decoded) throw new ApiError('invalid_response', 'The service returned invalid backup health status.');
+    return decoded;
   }
   async healthIssues(signal?: AbortSignal, worker?: string, all = false): Promise<HealthIssueList> {
     const query = new URLSearchParams({ limit: '100' });

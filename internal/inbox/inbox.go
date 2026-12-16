@@ -878,18 +878,25 @@ func (h *handler) readDelivery(w http.ResponseWriter, r *http.Request) {
 		core.WriteError(w, err)
 		return
 	}
-	if _, err := core.QueryKeys(r, "validation_failed"); err != nil {
+	query, err := core.QueryKeys(r, "validation_failed", "include_workflow")
+	if err != nil {
 		core.WriteError(w, err)
 		return
 	}
+	includeWorkflow := query.Get("include_workflow")
+	if query.Has("include_workflow") && includeWorkflow != "true" {
+		core.WriteError(w, core.Fail("validation_failed", "include_workflow must be true.", http.StatusBadRequest))
+		return
+	}
 	var value messageDelivery
+	var lifecycle deliveryLifecycle
 	var nativeSend sql.NullString
 	var validRoot sql.NullBool
 	var seen, acknowledged sql.NullBool
 	var revision sql.NullInt64
 	var validRevision bool
 	err = h.store.Read(r.Context(), scope, func(ctx context.Context, tx *sql.Tx) error {
-		err := tx.QueryRowContext(ctx, `SELECT m.id,COALESCE(m.sender_worker_id,''),m.recipient_worker_id,s.seen,s.acknowledged,CASE WHEN typeof(s.revision)='integer' THEN s.revision END,m.origin_kind,`+workerCreationEvidenceSQL+","+controllerRootValidSQL+` FROM inbox_messages m LEFT JOIN inbox_recipient_state s ON s.project_id=m.project_id AND s.message_id=m.id AND s.worker_id=m.recipient_worker_id LEFT JOIN inbox_worker_creation wc ON wc.message_sequence=m.sequence WHERE m.project_id=? AND m.id=?`+originSQL(ctx, "m."), scope.ProjectID, r.PathValue("message_id")).Scan(&value.ID, &value.SenderWorkerID, &value.RecipientWorkerID, &seen, &acknowledged, &revision, &value.OriginKind, &nativeSend, &validRoot)
+		err := tx.QueryRowContext(ctx, `SELECT m.id,COALESCE(m.sender_worker_id,''),m.recipient_worker_id,s.seen,s.acknowledged,CASE WHEN typeof(s.revision)='integer' THEN s.revision END,m.origin_kind,m.kind,m.question_state,m.close_reason,`+workerCreationEvidenceSQL+","+controllerRootValidSQL+` FROM inbox_messages m LEFT JOIN inbox_recipient_state s ON s.project_id=m.project_id AND s.message_id=m.id AND s.worker_id=m.recipient_worker_id LEFT JOIN inbox_worker_creation wc ON wc.message_sequence=m.sequence WHERE m.project_id=? AND m.id=?`+originSQL(ctx, "m."), scope.ProjectID, r.PathValue("message_id")).Scan(&value.ID, &value.SenderWorkerID, &value.RecipientWorkerID, &seen, &acknowledged, &revision, &value.OriginKind, &lifecycle.Kind, &lifecycle.QuestionState, &lifecycle.CloseReason, &nativeSend, &validRoot)
 		if err != nil {
 			return selectedMessageReadError(err)
 		}
@@ -903,11 +910,15 @@ func (h *handler) readDelivery(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	value.OriginKind = wireOrigin(value.OriginKind)
-	if !validRevision || !validWorkerSendEvidence(nativeSend) || !validRoot.Valid || !validRoot.Bool || !cleanID(value.ID) || !utf8.ValidString(value.ID) || !validMessageOrigin(value.OriginKind, value.SenderWorkerID) || !validStoredRecipientID(value.RecipientWorkerID) {
+	if (includeWorkflow == "true" && !lifecycle.valid(value.OriginKind)) || !validRevision || !validWorkerSendEvidence(nativeSend) || !validRoot.Valid || !validRoot.Bool || !cleanID(value.ID) || !utf8.ValidString(value.ID) || !validMessageOrigin(value.OriginKind, value.SenderWorkerID) || !validStoredRecipientID(value.RecipientWorkerID) {
 		core.WriteError(w, core.Fail("storage_unavailable", "Stored message delivery is unavailable.", http.StatusInternalServerError))
 		return
 	}
 	value.Seen, value.Acknowledged = seen.Bool, acknowledged.Bool
+	if includeWorkflow == "true" {
+		core.WriteJSON(w, http.StatusOK, deliveryWorkflow{value, lifecycle, revision.Int64})
+		return
+	}
 	core.WriteJSON(w, http.StatusOK, value)
 }
 

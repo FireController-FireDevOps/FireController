@@ -518,6 +518,7 @@ func newDaemonRoutes(ctx context.Context, store *core.Store, execution *reviewex
 	presentation.Register(mux, store)
 	inbox.Register(mux, store)
 	instancehealth.Register(mux, store, monitor)
+	instancehealth.RegisterBackupHealth(mux, store, monitor, nil)
 	reviews.Register(mux, store, execution.ObservationHealth)
 	publicsite.New(store, reviews.PublicSiteReviewFacts).Register(mux, ctx)
 	execution.Register(mux)
