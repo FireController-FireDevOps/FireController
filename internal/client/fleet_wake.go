@@ -48,6 +48,7 @@ type FleetWakeReportItem struct {
 }
 
 type FleetWakeReport struct {
+	Projection    string                `json:"projection,omitempty"`
 	ProjectID     string                `json:"project_id"`
 	Since         string                `json:"since"`
 	Until         string                `json:"until"`
@@ -137,6 +138,10 @@ func decodeFleetWakeReport(data []byte, dst any) error {
 }
 
 func validFleetWakeReport(v FleetWakeReport, o FleetWakeReportOptions) bool {
+	if v.Projection != "" && v.Projection != "project_read" {
+		return false
+	}
+	projectRead := v.Projection == "project_read"
 	since, a := activityTime(v.Since)
 	until, b := activityTime(v.Until)
 	hours, limit := o.Hours, o.Limit
@@ -174,7 +179,15 @@ func validFleetWakeReport(v FleetWakeReport, o FleetWakeReportOptions) bool {
 				return false
 			}
 		}
-		if item.Configured {
+		if projectRead {
+			if item.Cause == "message.sent" || item.Source != item.Cause ||
+				item.SourceWorkerID != "" || item.SampleResourceID != "" ||
+				item.RelatedKind != "" && (item.Cause != "job.ready" || item.RelatedKind != "job" || item.RelatedID == "") ||
+				item.RelatedKind == "" && item.RelatedID != "" ||
+				item.Kind != "" || item.Host != "" || item.Target != "" {
+				return false
+			}
+		} else if item.Configured {
 			if ValidateWakeLocationClaim(WakeLocationClaim{Kind: item.Kind, Host: item.Host, Target: item.Target}) != nil {
 				return false
 			}
@@ -182,6 +195,13 @@ func validFleetWakeReport(v FleetWakeReport, o FleetWakeReportOptions) bool {
 			return false
 		}
 		for _, flag := range item.Flags {
+			if projectRead {
+				switch flag {
+				case "no_active_assigned_jobs_now", "job_missing_now", "job_parked_now", "job_blocked_now", "job_completed_now", "job_reassigned_now":
+				default:
+					return false
+				}
+			}
 			if flag == "" || len(flag) > 128 {
 				return false
 			}

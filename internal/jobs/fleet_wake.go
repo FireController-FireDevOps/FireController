@@ -3,6 +3,7 @@ package jobs
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"net/http"
 	"sort"
 	"strconv"
@@ -39,6 +40,7 @@ type fleetWakeItem struct {
 }
 
 type fleetWakeReport struct {
+	Projection    string          `json:"projection,omitempty"`
 	ProjectID     string          `json:"project_id"`
 	Since         string          `json:"since"`
 	Until         string          `json:"until"`
@@ -96,6 +98,20 @@ func readFleetWakeReport(ctx context.Context, store *core.Store, scope core.Scop
 		"Local helper configuration and hosted connector subscription configuration are not included; a missing location does not rule out hosted wakes.",
 	}}
 	err := store.Read(ctx, scope, func(ctx context.Context, tx *sql.Tx) error {
+		manager := true
+		if err := store.AuthorizeProjectManager(ctx, tx, scope); err != nil {
+			var denied *core.Error
+			if !errors.As(err, &denied) || denied.Code != "forbidden" {
+				return err
+			}
+			manager = false
+			result.Projection = "project_read"
+			result.Coverage = []string{
+				"Project read shows retained job-ready causes and current worker configuration status, not inbox or destination details.",
+				"Job-ready events are counted only within the bounded retained project suffix. Private event counts are not included.",
+				"Current state does not establish wake eligibility at the time of an event. Attempt and delivery counts and exact next fire remain unknown.",
+			}
+		}
 		if worker != "" {
 			var exists bool
 			if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM workers WHERE project_id=? AND id=?)`, scope.ProjectID, worker).Scan(&exists); err != nil {
@@ -134,6 +150,7 @@ func readFleetWakeReport(ctx context.Context, store *core.Store, scope core.Scop
 		type groupKey struct{ worker, cause, source, sourceWorker, relatedKind, related string }
 		groups := map[groupKey]*fleetWakeItem{}
 		hasEvents := map[string]bool{}
+		scanned := 0
 		for rows.Next() {
 			var item fleetWakeItem
 			var jobStatus, jobWorker, noticeKind, operation, evidence string
@@ -144,9 +161,13 @@ func readFleetWakeReport(ctx context.Context, store *core.Store, scope core.Scop
 				rows.Close()
 				return err
 			}
-			if result.EventsScanned == fleetWakeScanLimit {
-				result.ScanLimited = true
+			if scanned == fleetWakeScanLimit {
+				result.ScanLimited = manager
 				break
+			}
+			scanned++
+			if !manager && item.Cause != "job.ready" {
+				continue
 			}
 			result.EventsScanned++
 			at, err := time.Parse(time.RFC3339Nano, item.FirstAt)
@@ -160,7 +181,7 @@ func readFleetWakeReport(ctx context.Context, store *core.Store, scope core.Scop
 			item.Flags = []string{}
 			if !activeAssigned {
 				item.Flags = append(item.Flags, "no_active_assigned_jobs_now")
-				if !pendingInbox {
+				if manager && !pendingInbox {
 					item.Flags = append(item.Flags, "no_pending_inbox_receipts_now")
 				}
 			}
@@ -195,6 +216,13 @@ func readFleetWakeReport(ctx context.Context, store *core.Store, scope core.Scop
 				}
 				if jobStatus != "" && jobWorker != item.WorkerID {
 					item.Flags = append(item.Flags, "job_reassigned_now")
+				}
+			}
+			if !manager {
+				item.SourceWorkerID, item.SampleResourceID = "", ""
+				item.Kind, item.Host, item.Target = "", "", ""
+				if jobStatus == "" {
+					item.RelatedKind, item.RelatedID = "", ""
 				}
 			}
 			key := groupKey{item.WorkerID, item.Cause, item.Source, item.SourceWorkerID, item.RelatedKind, item.RelatedID}
@@ -243,6 +271,9 @@ func readFleetWakeReport(ctx context.Context, store *core.Store, scope core.Scop
 				break
 			}
 			locations++
+			if !manager {
+				item.Kind, item.Host, item.Target = "", "", ""
+			}
 			if !hasEvents[item.WorkerID] {
 				result.Items = append(result.Items, item)
 			}

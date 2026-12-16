@@ -77,21 +77,48 @@ func TestFleetWakeReportRetainedCausesAndIsolation(t *testing.T) {
 	if quiet := read("?worker_id=" + url.QueryEscape(source)); len(quiet.Items) != 1 || quiet.Items[0].WorkerID != source {
 		t.Fatal(quiet)
 	}
+	projectReadResponse := a.call("GET", base+"/wake/report", reader, "", nil)
+	progressOK(t, projectReadResponse, 200)
+	var projected client.FleetWakeReport
+	decodeResponse(t, projectReadResponse, &projected)
+	if projected.ProjectID != p || projected.Projection != "project_read" || projected.EventsScanned != 2 || len(projected.Items) != 3 {
+		t.Fatalf("unexpected project-read projection: %+v", projected)
+	}
+	if value.Projection != "" {
+		t.Fatal("manager wire shape changed")
+	}
+	for _, row := range projected.Items {
+		if row.Cause == "message.sent" || row.SourceWorkerID != "" || row.SampleResourceID != "" || row.Kind != "" || row.Host != "" || row.Target != "" {
+			t.Fatalf("project read exposed private fleet metadata: %+v", row)
+		}
+	}
+	var readParked, readConfigured bool
+	for _, row := range projected.Items {
+		if row.RelatedID == job {
+			readParked = row.RelatedKind == "job" && row.Configured &&
+				reflect.DeepEqual(row.Flags, []string{"job_parked_now"})
+		}
+		if row.Cause == "wake_location" && row.WorkerID == source {
+			readConfigured = row.Configured
+		}
+	}
+	if !readParked || !readConfigured {
+		t.Fatalf("safe blocker or worker state dropped: %+v", projected.Items)
+	}
 	if !reflect.DeepEqual(before, progressState(t, a)) {
 		t.Fatal("read changed durable job/event/receipt state")
 	}
 	for _, query := range []string{"?hours=0", "?hours=169", "?limit=0", "?limit=101", "?limit=1&limit=2", "?worker_id=", "?unknown=1"} {
 		progressOK(t, a.call("GET", base+"/wake/report"+query, manager, "", nil), 400)
 	}
-	progressOK(t, a.call("GET", base+"/wake/report?worker_id="+otherWorker, manager, "", nil), 404)
-	progressOK(t, a.call("GET", "/api/v1/projects/"+otherProject+"/wake/report", manager, "", nil), 403)
-	for _, unauthorized := range []string{reader, token} {
-		for _, query := range []string{"", "?worker_id=" + source, "?worker_id=" + worker} {
-			r := a.call("GET", base+"/wake/report"+query, unauthorized, "", nil)
-			progressOK(t, r, 403)
-			if strings.Contains(r.Body.String(), "items") || strings.Contains(r.Body.String(), worker) || strings.Contains(r.Body.String(), source) {
-				t.Fatal("report details exposed in refusal", r.Body)
-			}
+	progressOK(t, a.call("GET", base+"/wake/report?worker_id="+otherWorker, reader, "", nil), 404)
+	progressOK(t, a.call("GET", "/api/v1/projects/"+otherProject+"/wake/report", manager, "", nil), 200)
+	progressOK(t, a.call("GET", "/api/v1/projects/"+otherProject+"/wake/report", reader, "", nil), 403)
+	for _, query := range []string{"", "?worker_id=" + source, "?worker_id=" + worker} {
+		r := a.call("GET", base+"/wake/report"+query, otherToken, "", nil)
+		progressOK(t, r, 403)
+		if strings.Contains(r.Body.String(), "items") || strings.Contains(r.Body.String(), worker) || strings.Contains(r.Body.String(), source) {
+			t.Fatal("report details exposed in refusal", r.Body)
 		}
 	}
 	progressOK(t, a.call("GET", base+"/wake/report", "", "", nil), 401)

@@ -147,7 +147,7 @@ These rows cover classified Client, Private and Public registrations, including 
 | `GET /api/v1/projects/{project_id}/wake/backlog` | client | manager | Native bearer only. |
 | `GET /api/v1/projects/{project_id}/wake/claims/{worker_id}` | client | manager | Native bearer only. |
 | `GET /api/v1/projects/{project_id}/wake/launches/next` | private | manager | Native bearer only. |
-| `GET /api/v1/projects/{project_id}/wake/report` | client | manager | |
+| `GET /api/v1/projects/{project_id}/wake/report` | client | read | |
 | `GET /api/v1/projects/{project_id}/watched-branches` | client | read | |
 | `GET /api/v1/projects/{project_id}/workers` | client | read | |
 | `GET /api/v1/projects/{project_id}/workers/presence` | client | read | |
@@ -306,7 +306,7 @@ Tools that call the service inherit native authorization. The MCP read-only anno
 | `coordination_import_preview` | manager | |
 | `coordination_import_read` | manager | |
 | `doctor` | read | |
-| `fleet_wake_report` | manager | |
+| `fleet_wake_report` | read | |
 | `health_issue_read` | read | Requires instance administration, or the operations home project with a configured operator worker or a principal with project management there. |
 | `health_issue_report` | write | |
 | `health_issue_resolve` | write | Requires instance administration, or the operations home project with a configured operator worker or a principal with project management there. |

@@ -89,20 +89,25 @@ func TestFleetWakeReportSDKAndCLIReadOnlyParity(t *testing.T) {
 	if json.Unmarshal(stdout.Bytes(), &command) != nil || len(command.Items) != 1 || command.Items[0].Count != sdk.Items[0].Count || command.Items[0].WorkerID != sdk.Items[0].WorkerID || command.Items[0].Cause != sdk.Items[0].Cause {
 		t.Fatal("CLI and MCP disagree", command, sdk)
 	}
-	for _, credential := range []struct{ name, path string }{{"reader", readerCredential}, {"writer", f.credential}} {
+	for _, credential := range []struct{ name, path string }{{"reader", readerCredential}, {"read_writer", f.credential}} {
 		t.Run(credential.name, func(t *testing.T) {
 			limitedPath := profiles(t, map[string]profile.Context{"chosen": identity}, credential.path)
 			limitedSession := connect(t, adapter(t, limitedPath, "chosen"), "2025-06-18")
-			refusal := call(t, limitedSession, "fleet_wake_report", map[string]any{})
-			diagnosticResult(t, refusal, "forbidden", false)
-			encoded, _ := json.Marshal(refusal.StructuredContent)
-			if strings.Contains(string(encoded), f.recipient) || strings.Contains(string(encoded), "PRIVATE_WAKE_REPORT_BODY") || strings.Contains(string(encoded), `"items"`) || strings.Contains(string(encoded), `"target"`) {
-				t.Fatal("denied report exposed peer fields", string(encoded))
+			allowed := call(t, limitedSession, "fleet_wake_report", map[string]any{"hours": 1, "limit": 2, "worker_id": f.recipient})
+			var projected client.FleetWakeReport
+			decodeResult(t, allowed, &projected)
+			encoded, _ := json.Marshal(allowed.StructuredContent)
+			if projected.ProjectID != f.project || projected.Projection != "project_read" || len(projected.Items) != 0 || projected.EventsScanned != 0 || strings.Contains(string(encoded), "PRIVATE_WAKE_REPORT_BODY") {
+				t.Fatal("project read changed or exposed report evidence", projected)
 			}
 			stdout.Reset()
 			stderr.Reset()
-			if code := cli.RunContext(t.Context(), []string{"--profiles-file", limitedPath, "--profile", "chosen", "workers", "wake-report"}, nil, &stdout, &stderr); code == cli.ExitSuccess || stdout.Len() != 0 || !strings.Contains(stderr.String(), "forbidden") || strings.Contains(stderr.String(), f.recipient) {
-				t.Fatal("CLI failed to deny ordinary credential", code, stdout.String(), stderr.String())
+			if code := cli.RunContext(t.Context(), []string{"--profiles-file", limitedPath, "--profile", "chosen", "workers", "wake-report", "--hours", "1", "--limit", "2", "--worker", f.recipient}, nil, &stdout, &stderr); code != cli.ExitSuccess || stderr.Len() != 0 || strings.Contains(stdout.String(), "PRIVATE_WAKE_REPORT_BODY") {
+				t.Fatal(code, stdout.String(), stderr.String())
+			}
+			var command client.FleetWakeReport
+			if json.Unmarshal(stdout.Bytes(), &command) != nil || command.ProjectID != f.project || command.Projection != projected.Projection || len(command.Items) != 0 || command.EventsScanned != 0 {
+				t.Fatal("project reader CLI and MCP disagree", command, projected)
 			}
 		})
 	}
@@ -112,7 +117,7 @@ func TestFleetWakeReportSDKAndCLIReadOnlyParity(t *testing.T) {
 	foreignSession := connect(t, adapter(t, foreignPath, "chosen"), "2025-06-18")
 	var ownForeign client.FleetWakeReport
 	decodeResult(t, call(t, foreignSession, "fleet_wake_report", map[string]any{}), &ownForeign)
-	if ownForeign.ProjectID != foreignProject || len(ownForeign.Items) != 0 {
+	if ownForeign.ProjectID != foreignProject || ownForeign.Projection != "" || len(ownForeign.Items) != 0 {
 		t.Fatal("foreign manager escaped its project", ownForeign)
 	}
 	refusal := call(t, foreignSession, "fleet_wake_report", map[string]any{"worker_id": f.recipient})
@@ -124,8 +129,13 @@ func TestFleetWakeReportSDKAndCLIReadOnlyParity(t *testing.T) {
 	wrongProjectPath := profiles(t, map[string]profile.Context{"chosen": identity}, foreignCredential)
 	wrongProjectSession := connect(t, adapter(t, wrongProjectPath, "chosen"), "2025-06-18")
 	diagnosticResult(t, call(t, wrongProjectSession, "fleet_wake_report", map[string]any{}), "forbidden", false)
+	stdout.Reset()
+	stderr.Reset()
+	if code := cli.RunContext(t.Context(), []string{"--profiles-file", wrongProjectPath, "--profile", "chosen", "workers", "wake-report"}, nil, &stdout, &stderr); code == cli.ExitSuccess || stdout.Len() != 0 || !strings.Contains(stderr.String(), "forbidden") {
+		t.Fatal("wrong project CLI did not fail closed", code, stdout.String(), stderr.String())
+	}
 	var eventsAfter int
-	if err := f.store.DB().QueryRow(`SELECT count(*) FROM events`).Scan(&eventsAfter); err != nil || eventsAfter != eventsBefore || reportReads.Load() != 9 || f.providers.Load() != providersBefore {
+	if err := f.store.DB().QueryRow(`SELECT count(*) FROM events`).Scan(&eventsAfter); err != nil || eventsAfter != eventsBefore || reportReads.Load() != 10 || f.providers.Load() != providersBefore {
 		t.Fatal("report mutated, retried or accessed provider", err, eventsBefore, eventsAfter, reportReads.Load(), f.providers.Load())
 	}
 }
