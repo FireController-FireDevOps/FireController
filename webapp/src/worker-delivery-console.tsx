@@ -21,7 +21,7 @@ export function WorkerDeliveryContent({ value, home }: { value: WorkerDeliverySn
         <Link to={home + '/jobs/' + encodeURIComponent(job.id)}>{job.title}</Link>{' '}
         <span>{job.status === 'blocked' ? 'Blocked' : job.status === 'parked' ? 'Parked' : 'Active'}</span>
         {job.id === value.primary_job_id && <span> · Primary focus</span>}
-        {job.status === 'blocked' && <p>{job.blocker ? 'Waiting: ' + job.blocker + (job.blocker_truncated ? '…' : '') : 'No wait reason recorded.'}</p>}
+        {(job.blocker || job.status === 'blocked') && <p>{job.blocker ? 'Waiting: ' + job.blocker + (job.blocker_truncated ? '…' : '') : 'No wait reason recorded.'}</p>}
       </li>)}</ul> : <p>No open jobs assigned.</p>}
       {value.jobs_have_more && <p>More assigned jobs are not shown.</p>}
     </section>

@@ -132,11 +132,7 @@ func workerConsoleJobs(ctx context.Context, tx *sql.Tx, out *workerConsole) erro
 			!validCheckpointText(summary.String, 8<<10, false) || !validCheckpointText(blocker.String, 4<<10, false) {
 			return progressUnavailable()
 		}
-		if job.Status == "blocked" {
-			job.Blocker, job.BlockerTruncated = deliveryPreview(blocker.String)
-		} else {
-			job.Blocker = ""
-		}
+		job.Blocker, job.BlockerTruncated = deliveryPreview(blocker.String)
 		out.Jobs = append(out.Jobs, job)
 	}
 	return rows.Err()

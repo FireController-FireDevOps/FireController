@@ -47,7 +47,7 @@ export function validWorkerDeliverySnapshot(value: unknown, project: string, wor
   for (const job of value.jobs) {
     if (!record(job) || !exact(job, ['id', 'title', 'status', 'blocker', 'blocker_truncated']) || !jobID(job.id) ||
       jobs.has(job.id) || !bounded(job.title, 4096) || job.title.trim() === '' || !isKnown(statuses, job.status) ||
-      !bounded(job.blocker, 240) || typeof job.blocker_truncated !== 'boolean' || job.status !== 'blocked' && (job.blocker !== '' || job.blocker_truncated)) return false;
+      !bounded(job.blocker, 240) || typeof job.blocker_truncated !== 'boolean') return false;
     jobs.add(job.id);
   }
   const activities = new Set<string>();
