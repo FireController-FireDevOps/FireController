@@ -331,22 +331,24 @@ func watchedBranchHealthSubjects(watches []core.ProjectBranchWatch) string {
 	return string(raw)
 }
 
-func resolveUnwatchedBranchIssues(ctx context.Context, tx *sql.Tx, watches []core.ProjectBranchWatch, now time.Time) error {
+func resolveUnwatchedBranchIssues(ctx context.Context, tx *sql.Tx, watches []core.ProjectBranchWatch, unreadable map[string]bool, now time.Time) error {
 	// Only the detector's own open project episodes are authoritatively
 	// reconciled here. Human reports and unattributed rows are not inferred
 	// to be former watches. Keep existing contact occurrence cursors.
 	const ownedUnwatched = `state='open' AND kind='branch_ci_failed' AND report_identity=''
  AND EXISTS(SELECT 1 FROM projects p WHERE p.id=substr(subject,1,instr(subject,' ')-1))
  AND instr(subject,' ')<length(subject) AND instr(substr(subject,instr(subject,' ')+1),' ')=0
- AND subject NOT IN (SELECT value FROM json_each(?))`
+ AND subject NOT IN (SELECT value FROM json_each(?))
+ AND NOT EXISTS(SELECT 1 FROM json_each(?) AS unreadable WHERE unreadable.key=substr(subject,1,instr(subject,' ')-1))`
 	subjects := watchedBranchHealthSubjects(watches)
+	held, _ := json.Marshal(unreadable)
 	_, err := tx.ExecContext(ctx, `WITH expired AS MATERIALIZED (SELECT subject FROM instance_health_issues WHERE `+ownedUnwatched+`)
  DELETE FROM metadata WHERE key IN (SELECT ? || subject FROM expired UNION ALL SELECT ? || subject FROM expired)`,
-		subjects, branchOpeningKey(""), branchOperatorOpeningKey(""))
+		subjects, string(held), branchOpeningKey(""), branchOperatorOpeningKey(""))
 	if err != nil {
 		return err
 	}
-	_, err = tx.ExecContext(ctx, `UPDATE instance_health_issues SET state='resolved',resolved_at=?,resolution_note='cleared' WHERE `+ownedUnwatched, stamp(now), subjects)
+	_, err = tx.ExecContext(ctx, `UPDATE instance_health_issues SET state='resolved',resolved_at=?,resolution_note='cleared' WHERE `+ownedUnwatched, stamp(now), subjects, string(held))
 	return err
 }
 
@@ -476,7 +478,7 @@ func remindFor(ctx context.Context, tx *sql.Tx, ops operators, deliveryNow func(
 	}
 	var args []any
 	if !startup && filter != nonBranchDelivery {
-		watches, err := core.AllWatchedBranches(ctx, tx)
+		watches, _, err := core.WatchedBranchRoster(ctx, tx)
 		if err != nil {
 			return err
 		}

@@ -27,9 +27,9 @@ func TestJobLogUnverifiedTailCountsAgainstRawCap(t *testing.T) {
 	if err != nil || end != 3 || out.consumedThrough != 13 || out.Truncated {
 		t.Fatalf("whole-line coverage and raw consumption differ: end=%d log=%+v err=%v", end, out, err)
 	}
-	markUnresumableJobLogCap(&out, true, true, out.consumedThrough, 13)
-	if !out.Truncated {
-		t.Fatal("unverified tail within absolute cap was not marked truncated")
+	markUnresumableJobLogCap(&out, true, true, end, -1, 13)
+	if out.Truncated {
+		t.Fatal("unverified tail consumed the budget but did not prove overflow")
 	}
 }
 

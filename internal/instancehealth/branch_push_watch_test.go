@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -162,7 +163,9 @@ func TestBranchPushUsesCurrentWatchAndRetainsIndependentClearance(t *testing.T) 
 					t.Fatal(err)
 				}
 			} else if failReconcile || localFailure {
-				if checkErr, _, pushErr := monitor.check(ctx); checkErr == nil || pushErr != nil {
+				if checkErr, _, pushErr := monitor.check(ctx); checkErr == nil ||
+					(failReconcile && !errors.Is(pushErr, ErrBranchPushWatchRead)) ||
+					(!failReconcile && pushErr != nil) {
 					t.Fatalf("detector=%v push=%v", checkErr, pushErr)
 				}
 			} else if err := monitor.push(ctx, now); initialWatchError || laterWatchError {
@@ -579,5 +582,70 @@ func TestConcurrentBranchPushDoesNotSendAnInFlightClearanceTwice(t *testing.T) {
 	}
 	if err := m.pushFor(ctx, now, branchDelivery, true); err != nil {
 		t.Fatalf("committed clearance was attempted again: %v", err)
+	}
+}
+
+func TestNormalBranchPushSeeksInSelectionOrderAfterPrioritizingClearance(t *testing.T) {
+	ctx := t.Context()
+	store, err := core.Open(ctx, filepath.Join(t.TempDir(), "private"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	if err := EnsureSchema(ctx, store); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 12, 14, 10, 0, 0, 0, time.UTC)
+	if err := store.BackgroundWrite(ctx, func(ctx context.Context, tx *sql.Tx) error {
+		for i := range 21 {
+			project := fmt.Sprintf("sample-%02d", i)
+			if _, err := tx.ExecContext(ctx, "INSERT INTO projects VALUES(?,?,?,?)", project, project, i+1, "owner/"+project); err != nil {
+				return err
+			}
+			if _, err := tx.ExecContext(ctx, "INSERT INTO project_watched_branches VALUES(?, '[\"main\"]', 1, 'synthetic', ?)", project, stamp(now)); err != nil {
+				return err
+			}
+			subject := branchSubject(project, "main")
+			if err := observe(ctx, tx, now, observation{kind: branchCIKind, subject: subject, severity: "critical", detail: "synthetic"}, nil); err != nil {
+				return err
+			}
+			if _, err := tx.ExecContext(ctx, `UPDATE instance_health_issues SET id=? WHERE subject=?`, project, subject); err != nil {
+				return err
+			}
+			if i == 20 {
+				if _, err := tx.ExecContext(ctx, `UPDATE instance_health_issues SET last_push_at=? WHERE subject=?`, stamp(now.Add(-24*time.Hour)), subject); err != nil {
+					return err
+				}
+			}
+			if i == 18 || i == 19 {
+				// Make the late-sorting row an early clearance witness.
+				resolved := now.Add(-time.Duration(i) * time.Minute)
+				if _, err := tx.ExecContext(ctx, `UPDATE instance_health_issues SET state='resolved',resolved_at=?,last_push_at=? WHERE subject=?`, stamp(resolved), stamp(now.Add(-48*time.Hour)), subject); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var titles []string
+	pusher := NewPusher("https://unused.invalid/synthetic", &http.Client{Transport: syntheticHealthPushTransport(func(r *http.Request) (*http.Response, error) {
+		titles = append(titles, r.Header.Get("Title"))
+		return nil, errors.New("temporarily unavailable fixture transport")
+	})})
+	m := New(store, Config{Now: func() time.Time { return now }, Pusher: pusher})
+	for pass := range 2 {
+		titles = nil
+		if err := m.pushFor(ctx, now, branchDelivery, false); !errors.Is(err, ErrScheduledPush) {
+			t.Fatalf("expected routine retryable transport failure: %v", err)
+		}
+		if len(titles) != 20 || !strings.Contains(titles[0], "cleared:") {
+			t.Fatalf("pass %d did not preserve clearance priority and page size: %v", pass, titles)
+		}
+		repeat := slices.ContainsFunc(titles, func(title string) bool { return strings.Contains(title, "sample-20") })
+		if repeat != (pass == 1) {
+			t.Fatalf("pass %d repeat delivery = %t, titles: %v", pass, repeat, titles)
+		}
 	}
 }

@@ -117,29 +117,54 @@ type ProjectBranchWatch struct {
 }
 
 // AllWatchedBranches lists every unarchived project's non-empty list, for the
-// health monitor. Read-only.
+// strict callers. Read-only.
 func AllWatchedBranches(ctx context.Context, q interface {
 	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
 }) ([]ProjectBranchWatch, error) {
+	watches, unreadable, err := WatchedBranchRoster(ctx, q)
+	if err == nil && len(unreadable) != 0 {
+		err = UnreadableWatchedBranchesError()
+	}
+	if err != nil {
+		return nil, err
+	}
+	return watches, nil
+}
+
+// UnreadableWatchedBranchesError reports invalid retained data without echoing it.
+func UnreadableWatchedBranchesError() error {
+	return Fail("storage_unavailable", "Stored watched branches are unavailable.", 500)
+}
+
+// WatchedBranchRoster isolates only retained watch-list validation failures.
+// SQL query, scan and iteration errors mean the whole snapshot is untrusted.
+func WatchedBranchRoster(ctx context.Context, q interface {
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+}) ([]ProjectBranchWatch, map[string]bool, error) {
 	rows, err := q.QueryContext(ctx, `SELECT w.project_id,p.name,p.repository,p.github_repository_id,w.revision,w.branches_json FROM project_watched_branches w JOIN projects p ON p.id=w.project_id
  WHERE NOT EXISTS(SELECT 1 FROM project_archives a WHERE a.project_id=w.project_id) ORDER BY w.project_id`)
 	if err != nil {
-		return nil, storageError(err)
+		return nil, nil, storageError(err)
 	}
 	defer rows.Close()
 	var out []ProjectBranchWatch
+	unreadable := make(map[string]bool)
 	for rows.Next() {
 		var p ProjectBranchWatch
 		var raw string
 		if err = rows.Scan(&p.ProjectID, &p.ProjectName, &p.Repository, &p.RepositoryID, &p.Revision, &raw); err != nil {
-			return nil, storageError(err)
+			return nil, nil, storageError(err)
 		}
 		if json.Unmarshal([]byte(raw), &p.Branches) != nil || !validWatchedBranches(p.Branches, true) {
-			return nil, Fail("storage_unavailable", "Stored watched branches are unavailable.", 500)
+			unreadable[p.ProjectID] = true
+			continue
 		}
 		if len(p.Branches) > 0 {
 			out = append(out, p)
 		}
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, nil, storageError(err)
+	}
+	return out, unreadable, nil
 }
