@@ -13,6 +13,7 @@ import (
 	"github.com/benhook1013/FireController/internal/cli"
 	"github.com/benhook1013/FireController/internal/client"
 	"github.com/benhook1013/FireController/internal/mcpadapter"
+	"github.com/benhook1013/FireController/internal/server"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -59,10 +60,7 @@ func actionsTransportHarness(t *testing.T, f *attemptFixture, reader TargetReade
 	t.Cleanup(func() { refreshStop(t, stop, done) })
 	mux := http.NewServeMux()
 	f.e.Register(mux)
-	mux.HandleFunc("GET /api/v1/instance", func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]string{"instance_id": f.store.InstanceID()})
-	})
+	server.Register(mux, f.store)
 	var requests atomic.Int64
 	service := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		requests.Add(1)

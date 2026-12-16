@@ -34,16 +34,7 @@ func (e *Engine) actionsJobLogHTTP(w http.ResponseWriter, r *http.Request) {
 		Offset   json.RawMessage `json:"offset,omitempty"`
 		ScanFrom json.RawMessage `json:"scan_from,omitempty"`
 	}
-	finished := make(chan struct{})
-	stop := context.AfterFunc(r.Context(), func() { defer close(finished); _ = http.NewResponseController(w).SetReadDeadline(time.Now()) })
-	err = core.ReadJSONLimit(w, r, &input, 4096)
-	if !stop() {
-		<-finished
-	}
-	if r.Context().Err() != nil {
-		core.WriteError(w, actionsDiagnosticUnavailable())
-		return
-	}
+	err = readActionsDiagnosticJSON(w, r, &input)
 	if err != nil {
 		core.WriteError(w, err)
 		return

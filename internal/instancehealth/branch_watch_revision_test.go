@@ -3,6 +3,7 @@ package instancehealth_test
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -48,6 +49,10 @@ func TestWatchedBranchRemoveReaddRefusesObservationFromOldSelection(t *testing.T
 		}
 	}
 	check(0)
+	var stale string
+	if err := f.store.DB().QueryRowContext(t.Context(), "SELECT value FROM metadata WHERE key=?", "instance_health:branch_ci:"+f.home+" develop").Scan(&stale); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("old watch wrote branch CI state %q, err=%v", stale, err)
+	}
 	if !changed || provider.readHeads == 0 {
 		t.Fatal("old observation was not exercised")
 	}

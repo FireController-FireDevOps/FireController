@@ -510,6 +510,60 @@ func TestActionsDiagnosticYieldsToQueuedSourceRefresh(t *testing.T) {
 	}
 }
 
+func TestActionsDiagnosticYieldsToRefreshQueuedAfterAdmission(t *testing.T) {
+	f, scope, reader := diagnosticSetup(t)
+	e := f.e
+	e.startActionsDiagnostics()
+	defer e.stopActionsDiagnostics()
+
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	schedule := newSourceRefreshSchedule()
+	schedule.claim <- struct{}{}
+	result := make(chan error, 1)
+	go func() {
+		_, err := e.ObserveActionsDiagnostic(ctx, scope, 24, 10)
+		result <- err
+	}()
+
+	// Receiving the request proves ObserveActionsDiagnostic already admitted
+	// it. Holding the scheduler claim prevents the reserved worker read.
+	var request *actionsDiagnosticRequest
+	select {
+	case request = <-e.actionsDiagnosticQueue:
+	case err := <-result:
+		t.Fatalf("diagnostic exited before admission: %v", err)
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	readers := map[string]TargetReader{"test-capability": reader}
+	workerDone := make(chan struct{})
+	go func() {
+		defer close(workerDone)
+		e.collectActionsDiagnostic(ctx, readers, schedule, request)
+	}()
+	receipt := refreshEnqueue(t, f, "refresh-queued-after-diagnostic-admission", refreshRequest())
+	<-schedule.claim
+
+	select {
+	case err := <-result:
+		var failure *core.Error
+		if !errors.As(err, &failure) || failure.Code != "actions_diagnostic_busy" {
+			t.Fatalf("wrong busy classification: %v", err)
+		}
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	<-workerDone
+	if reader.scans.Load() != 0 {
+		t.Fatal("diagnostic reader ran despite the late refresh")
+	}
+	worked, err := e.refreshNext(ctx, readers)
+	if err != nil || !worked || refreshRead(t, f, receipt.ID).State != "completed" {
+		t.Fatalf("queued refresh did not complete: worked=%v error=%v", worked, err)
+	}
+}
+
 type shutdownDiagnosticReader struct {
 	actionsDiagnosticTestReader
 	dispatches int

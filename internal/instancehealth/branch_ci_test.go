@@ -527,7 +527,7 @@ func TestWatchedBranchConfirmsGreenAttemptEvenWithoutHeadMovement(t *testing.T) 
 	p.workflowConclusion = "success"
 	check(5, "open")                     // Attempt 2 queues on the same SHA during confirmation.
 	p.rerunCompleted, p.red = true, true // Indexed attempt 1 check is still stale.
-	check(10, "resolved")                // Exact passing jobs and final attempt inventories must agree.
+	check(11, "resolved")                // Includes one last bounded attempt read after results.
 	if p.rerunJobReads != 1 {
 		t.Fatalf("exact completed rerun job reads=%d, want 1", p.rerunJobReads)
 	}
@@ -750,9 +750,9 @@ func (f *movingStatusFixture) CIResults(ctx context.Context, repo, head string) 
 		return inv, err
 	}
 	switch f.reads {
-	case 1, 2, 3:
+	case 1, 2, 3, 4:
 		inv.Statuses[0].State = "failure"
-	case 5:
+	case 6:
 		inv.Statuses[0].State = "pending"
 		inv.Statuses[0].ID = 2
 	}
@@ -789,7 +789,7 @@ func TestWatchedBranchConfirmsExternalStatusesBeforeRecovery(t *testing.T) {
 			}
 			redReads := 2 // Actions-only red needs no additional status-only proof.
 			if !fromEmpty {
-				redReads = 3 // Status red also confirms after the final Actions read.
+				redReads = 4 // Recheck the external fact after the final Actions read.
 			}
 			check(redReads, "open")
 			p.red = false

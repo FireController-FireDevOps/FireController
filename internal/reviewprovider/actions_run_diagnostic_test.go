@@ -69,19 +69,19 @@ func TestObserveActionsRunAttemptExactTenGETBoundaryAndSafeFacts(t *testing.T) {
 }
 
 func TestObserveActionsRunAttemptRefusesChangedOrInvalidIdentity(t *testing.T) {
-	for _, phase := range []int64{1, 2} {
+	for _, phase := range []int64{0, 1, 2} {
 		for name, change := range map[string]func(map[string]any){
 			"run": func(r map[string]any) { r["id"] = 51 }, "repository ID": func(r map[string]any) { r["repository"] = map[string]any{"id": 21, "full_name": "owner/repo"} }, "repository name": func(r map[string]any) { r["repository"] = map[string]any{"id": 20, "full_name": "other/repo"} }, "attempt": func(r map[string]any) { r["run_attempt"] = 3 }, "workflow": func(r map[string]any) { r["workflow_id"] = 31 }, "run number": func(r map[string]any) { r["run_number"] = 8 }, "suite": func(r map[string]any) { r["check_suite_id"] = 41 }, "head": func(r map[string]any) { r["head_sha"] = strings.Repeat("b", 40) }, "event": func(r map[string]any) { r["event"] = "push" }, "created": func(r map[string]any) { r["created_at"] = "2025-12-31T23:59:00Z" }, "status": func(r map[string]any) { r["status"] = "in_progress"; r["conclusion"] = nil }, "conclusion": func(r map[string]any) { r["conclusion"] = "failure" }, "invalid state": func(r map[string]any) { r["status"] = "unknown" }, "missing field": func(r map[string]any) { delete(r, "run_number") },
 		} {
-			if phase == 1 && name != "run" && name != "repository ID" && name != "repository name" && name != "attempt" && name != "invalid state" && name != "missing field" {
+			if phase != 2 && name != "run" && name != "repository ID" && name != "repository name" && name != "attempt" && name != "invalid state" && name != "missing field" {
 				continue
 			}
 			t.Run(fmt.Sprintf("%d/%s", phase, name), func(t *testing.T) {
-				var metadata atomic.Int64
+				var metadata, jobs atomic.Int64
 				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 					if r.URL.Path == actionsCurrentPath {
 						run := actionsRunFixture()
-						if metadata.Add(1) == phase {
+						if count := metadata.Add(1); phase == 0 || count == phase {
 							change(run)
 						}
 						_ = json.NewEncoder(w).Encode(run)
@@ -90,6 +90,7 @@ func TestObserveActionsRunAttemptRefusesChangedOrInvalidIdentity(t *testing.T) {
 					if r.URL.Path != actionsJobsPath {
 						t.Error("unexpected path", r.URL.Path)
 					}
+					jobs.Add(1)
 					_ = json.NewEncoder(w).Encode(actionsEnvelope("jobs", []map[string]any{}, 0))
 				}))
 				defer server.Close()
@@ -100,6 +101,9 @@ func TestObserveActionsRunAttemptRefusesChangedOrInvalidIdentity(t *testing.T) {
 				}
 				if !hasCode(err, want) || !reflect.DeepEqual(got, ActionsRunObservation{}) {
 					t.Fatal("mismatch credited", got, err)
+				}
+				if phase != 2 && (jobs.Load() != 0 || metadata.Load() != 1) {
+					t.Fatalf("unvalidated initial identity reached further reads, jobs=%d metadata=%d", jobs.Load(), metadata.Load())
 				}
 			})
 		}
