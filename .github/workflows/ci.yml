@@ -317,7 +317,8 @@ jobs:
         timeout-minutes: 5
         run: npx --no-install playwright install chromium
       - name: Smoke embedded browser lifecycle
-        timeout-minutes: 2
+        # Four independently bounded Go invocations, plus compile/startup headroom.
+        timeout-minutes: 6
         run: make browser-smoke
       - name: Install pinned optional backup transport
         timeout-minutes: 2

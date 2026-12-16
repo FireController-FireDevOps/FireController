@@ -19,6 +19,15 @@ async function api(): Promise<Api> {
 afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers(); });
 
 describe('scoped read-only project map API', () => {
+  it('retains distinct editorial entries at equal positions in ID order', async () => {
+    const client = await api();
+    const items = [{ ...entry, position: 4 }, { ...entry, id: 'entry_two', position: 4 }];
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(json({ items, has_more: false })));
+    try {
+      expect((await client.projectMapEditorial()).items).toEqual(items);
+    } finally { client.close(); }
+  });
+
   it('reads section catalogue, current detail, and stored history with editorial position', async () => {
     const client = await api();
     const section = { ...entry, kind: 'section', where: '', next: '', phases: [], links: [], position: 27 };

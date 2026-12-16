@@ -1,7 +1,8 @@
-import { QueryClient, QueryObserver, type QueryKey } from '@tanstack/react-query';
-import { describe, expect, it } from 'vitest';
+import { InfiniteQueryObserver, QueryClient, QueryObserver, type QueryKey } from '@tanstack/react-query';
+import { describe, expect, it, vi } from 'vitest';
+import { ApiError } from './api';
 import { projectEventTypes } from './project-event-types';
-import { refreshProjectMetadata } from './project-metadata';
+import { isEditorialChainInvalidated, refreshProjectMetadata, subscribeEditorialInvalidation } from './project-metadata';
 import { validMetadataPage } from './presentation';
 import type { ProjectMetadataEvent, ProjectMetadataPage } from './types';
 
@@ -193,4 +194,214 @@ describe('live private project views', () => {
     }
     expect(validMetadataPage({ ...complete, items: [{ ...complete.items[0], payload: { body: 'private' } }] }, 25, 'record_one')).toBe(false);
   });
+});
+
+it.each([
+  new ApiError('invalid_response', 'Editorial response did not decode'),
+  new ApiError('deadline_exceeded', 'Editorial read exceeded its deadline'),
+  new ApiError('forbidden', 'Project access ended', 403),
+  new ApiError('instance_mismatch', 'Server identity changed', 409),
+  new ApiError('invalid_binding', 'Project binding ended', 400),
+])('keeps editorial refresh failures isolated without swallowing session failure: $code', async failure => {
+  const f = fixture();
+  const mapEntry = f.add(['map-entry', 'entry_one']);
+  const workstream = f.add(['job-workstream', 'job_one']);
+  const job = f.add(['job', 'job_one']);
+  const queryKey = [...key, 'map-editorial'];
+  const terminal = ['forbidden', 'instance_mismatch', 'invalid_binding'].includes(failure.code);
+  let reads = 0;
+  let available = false;
+  f.client.setQueryData(queryKey, { pages: ['cached editorial'], pageParams: [undefined] });
+  const editorial = new InfiniteQueryObserver(f.client, { queryKey, initialPageParam: undefined, getNextPageParam: () => undefined, queryFn: async () => {
+    reads++;
+    if (!available) throw failure;
+    return 'fresh editorial';
+  } });
+  const unsubscribe = editorial.subscribe(() => {});
+  try {
+    const signal = new AbortController().signal;
+    const mapPage = refreshProjectMetadata(f.client, key, page([{ event_type: 'map.entry_updated', resource_id: 'entry_one' }]), signal);
+    if (terminal) {
+      await expect(mapPage).rejects.toBe(failure);
+      expect(mapEntry.reads()).toBe(1);
+      expect(workstream.reads()).toBe(1);
+    } else {
+      await expect(mapPage).resolves.toBeUndefined();
+      expect(mapEntry.reads()).toBe(1);
+      expect(workstream.reads()).toBe(1);
+    }
+    expect(f.client.getQueryState(queryKey)).toMatchObject({ isInvalidated: true, error: failure, data: { pages: ['cached editorial'], pageParams: [undefined] } });
+    expect(reads).toBe(1);
+    if (!terminal) {
+      await refreshProjectMetadata(f.client, key, page([{ event_type: 'job.updated', resource_id: 'job_one' }]), signal);
+      expect(job.reads()).toBe(1);
+      expect(reads).toBe(1);
+      available = true;
+      const retry = await editorial.refetch({ cancelRefetch: false });
+      expect(retry.data?.pages).toEqual(['fresh editorial']);
+      expect(f.client.getQueryState(queryKey)?.isInvalidated).toBe(false);
+      expect(reads).toBe(2);
+    }
+  } finally { unsubscribe(); f.close(); }
+});
+
+it('notifies a mounted subscriber while the already-invalidated editorial query is idle', async () => {
+  const f = fixture();
+  const queryKey = [...key, 'map-editorial'];
+  const mapKey = [...key, 'map', 'catalogue'];
+  const cached = { pages: [{ cursor: 'old-next' }], pageParams: [undefined] };
+  f.client.setQueryData(queryKey, cached);
+  f.client.setQueryData(mapKey, 'Previous catalogue');
+  const editor = new InfiniteQueryObserver(f.client, {
+    queryKey, initialPageParam: undefined as string | undefined, getNextPageParam: (row: { cursor: string }) => row.cursor,
+    queryFn: async ({ pageParam }) => {
+      if (pageParam) throw new ApiError('connection_failed', 'Continuation unavailable', 503);
+      return { cursor: 'new-next' };
+    },
+  });
+  const stopEditor = editor.subscribe(() => {});
+  let finishCatalogue!: () => void;
+  const catalogueHeld = new Promise<void>(resolve => { finishCatalogue = resolve; });
+  const stopCatalogue = new QueryObserver(f.client, { queryKey: mapKey, queryFn: async () => { await catalogueHeld; return 'Current catalogue'; } }).subscribe(() => {});
+  let observedInvalidation = false;
+  const unsubscribe = subscribeEditorialInvalidation(f.client, () => {
+    if (isEditorialChainInvalidated(f.client, queryKey) && f.client.getQueryState(mapKey)?.fetchStatus === 'idle') {
+      observedInvalidation = true;
+    }
+  });
+  try {
+    await editor.fetchNextPage();
+    expect(editor.getCurrentResult().isFetchNextPageError).toBe(true);
+    expect(f.client.getQueryState(queryKey)).toMatchObject({ fetchStatus: 'idle', isInvalidated: true });
+    expect(observedInvalidation).toBe(false);
+    const refresh = refreshProjectMetadata(f.client, key, page([{ event_type: 'map.entry_updated', resource_id: 'entry_one' }]), new AbortController().signal);
+    // The refresh marks the existing chain synchronously and must tell the
+    // subscriber before the sibling read can emit another cache notification.
+    expect(observedInvalidation).toBe(true);
+    expect(f.client.getQueryData(queryKey)).toEqual(cached);
+    finishCatalogue();
+    await refresh;
+    expect(isEditorialChainInvalidated(f.client, queryKey)).toBe(false);
+    expect(f.client.getQueryData(queryKey)).toEqual({ pages: [{ cursor: 'new-next' }], pageParams: [undefined] });
+  } finally { finishCatalogue(); unsubscribe(); stopCatalogue(); stopEditor(); f.close(); }
+});
+
+it.each([
+  new ApiError('forbidden', 'Project access ended', 403),
+  new ApiError('instance_mismatch', 'Server identity changed', 409),
+  new ApiError('invalid_binding', 'Project binding ended', 400),
+])('propagates terminal sibling failure before a further editorial read: $code', async failure => {
+  const f = fixture();
+  const mapKey = [...key, 'map', '', false, ''];
+  const queryKey = [...key, 'map-editorial'];
+  f.client.setQueryData(mapKey, 'Previous catalogue');
+  f.client.setQueryData(queryKey, { pages: ['Previous editorial'], pageParams: [undefined] });
+  const sibling = new QueryObserver(f.client, { queryKey: mapKey, queryFn: async () => { throw failure; } });
+  let editorialReads = 0;
+  const editorial = new InfiniteQueryObserver(f.client, { queryKey, initialPageParam: undefined, getNextPageParam: () => undefined, queryFn: async () => {
+    editorialReads++;
+    return 'Fresh editorial';
+  } });
+  const stopSibling = sibling.subscribe(() => {});
+  const stopEditorial = editorial.subscribe(() => {});
+  try {
+    await expect(refreshProjectMetadata(f.client, key, page([{ event_type: 'map.entry_updated', resource_id: 'entry_one' }]), new AbortController().signal)).rejects.toBe(failure);
+    expect(editorialReads).toBe(0);
+    expect(f.client.getQueryState(queryKey)).toMatchObject({ isInvalidated: true });
+  } finally { stopEditorial(); stopSibling(); f.close(); }
+});
+
+it.each(['route left without data', 'route left with cache', 'owning project aborted', 'editorial still active'] as const)(
+  'distinguishes editorial observer cancellation from owner/active cancellation: %s', async mode => {
+    const f = fixture();
+    const mapEntry = f.add(['map-entry', 'entry_one']);
+    const workstream = f.add(['job-workstream', 'job_one']);
+    const job = f.add(['job', 'job_one']);
+    const queryKey = [...key, 'map-editorial'];
+    const owning = new AbortController();
+    const failure = new ApiError('cancelled', 'Read was cancelled');
+    let activeSignal: AbortSignal | undefined;
+    let markStarted!: () => void;
+    const started = new Promise<void>(resolve => { markStarted = resolve; });
+    const cold = mode === 'route left without data';
+    if (!cold) f.client.setQueryData(queryKey, { pages: ['previous editorial'], pageParams: [undefined] });
+    let reads = 0;
+    const editorial = new InfiniteQueryObserver(f.client, { queryKey, initialPageParam: undefined, getNextPageParam: () => undefined, queryFn: ({ signal }) => {
+      activeSignal = signal;
+      if (++reads === (cold ? 2 : 1)) markStarted();
+      return new Promise((_resolve, reject) => {
+        activeSignal!.addEventListener('abort', () => reject(failure), { once: true });
+      });
+    } });
+    const unsubscribe = editorial.subscribe(() => {});
+    try {
+      const refreshing = refreshProjectMetadata(f.client, key, page([{ event_type: 'map.entry_updated', resource_id: 'entry_one' }]), owning.signal);
+      // Attach the rejection handler before canceling the in-flight observer.
+      const settled = refreshing.then(() => ({ completed: true }), error => ({ completed: false, error }));
+      await started;
+      expect(activeSignal?.aborted).toBe(false);
+      if (mode === 'owning project aborted') owning.abort();
+      else if (mode.startsWith('route left')) unsubscribe();
+      else await f.client.cancelQueries({ queryKey, exact: true }, { revert: false });
+      expect(activeSignal?.aborted).toBe(true);
+      if (mode.startsWith('route left')) {
+        expect(owning.signal.aborted).toBe(false);
+        await expect(settled).resolves.toEqual({ completed: true });
+        expect(f.client.getQueryState(queryKey)).toMatchObject({ data: cold ? undefined : { pages: ['previous editorial'], pageParams: [undefined] }, isInvalidated: true });
+        expect(mapEntry.reads()).toBe(1);
+        expect(workstream.reads()).toBe(1);
+        await refreshProjectMetadata(f.client, key, page([{ event_type: 'job.updated', resource_id: 'job_one' }]), owning.signal);
+        expect(job.reads()).toBe(1);
+      } else {
+        const result = await settled;
+        expect(result.completed).toBe(false);
+        if ('error' in result && mode === 'owning project aborted') expect(result.error).toMatchObject({ code: 'cancelled' });
+        expect(mapEntry.reads()).toBe(1);
+        expect(workstream.reads()).toBe(1);
+      }
+    } finally { unsubscribe(); f.close(); }
+  },
+);
+
+it('replaces an ordinary editorial chain started while a sibling was refreshing', async () => {
+  const f = fixture();
+  const queryKey = [...key, 'map-editorial'];
+  const mapKey = [...key, 'map', 'catalogue'];
+  f.client.setQueryData(queryKey, { pages: [{ cursor: 'continuation' }, {}], pageParams: [undefined, 'continuation'] });
+  f.client.setQueryData(mapKey, 'old');
+  let releaseCatalogue!: () => void;
+  const heldCatalogue = new Promise<void>(resolve => { releaseCatalogue = resolve; });
+  let releaseOrdinary!: () => void;
+  const heldOrdinary = new Promise<void>(resolve => { releaseOrdinary = resolve; });
+  let firstPages = 0;
+  let ordinarySignal: AbortSignal | undefined;
+  let continuations = 0;
+  const editor = new InfiniteQueryObserver(f.client, {
+    queryKey, initialPageParam: undefined as string | undefined,
+    getNextPageParam: (value: { cursor?: string }) => value.cursor,
+    queryFn: async ({ pageParam, signal }) => {
+      if (pageParam) { continuations++; return {}; }
+      if (++firstPages === 1) { ordinarySignal = signal; await heldOrdinary; }
+      return { cursor: 'continuation' };
+    },
+  });
+  const stopEditor = editor.subscribe(() => {});
+  const stopCatalogue = new QueryObserver(f.client, { queryKey: mapKey, queryFn: async () => {
+    await heldCatalogue;
+    return 'new';
+  } }).subscribe(() => {});
+  try {
+    const refresh = refreshProjectMetadata(f.client, key, page([{ event_type: 'map.entry_updated', resource_id: 'entry_one' }]), new AbortController().signal);
+    await vi.waitFor(() => expect(f.client.getQueryState(mapKey)?.fetchStatus).toBe('fetching'));
+    const ordinary = editor.refetch();
+    await vi.waitFor(() => expect(ordinarySignal).toBeDefined());
+    releaseCatalogue();
+    await vi.waitFor(() => expect(ordinarySignal?.aborted).toBe(true));
+    await refresh;
+    expect(f.client.getQueryData(queryKey)).toEqual({ pages: [{ cursor: 'continuation' }], pageParams: [undefined] });
+    releaseOrdinary();
+    await ordinary;
+    expect(firstPages).toBe(2);
+    expect(continuations).toBe(0);
+  } finally { releaseCatalogue(); releaseOrdinary(); stopCatalogue(); stopEditor(); f.close(); }
 });

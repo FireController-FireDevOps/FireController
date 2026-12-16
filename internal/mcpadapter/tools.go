@@ -61,6 +61,7 @@ type arguments struct {
 	checklist                  client.ReplaceChecklistRequest
 	primary                    client.ReplacePrimaryJobRequest
 	pause                      client.ReplaceWorkerPauseRequest
+	wakeLocation               client.WakeLocationClaim
 	reviewRoute                client.ReviewRouteRequest
 	reviewRouteDecision        client.ReviewRouteDecisionRequest
 	reviewRouteFix             client.ReviewRouteFixRequest
@@ -99,6 +100,7 @@ func connectorToolServer(stdioBinding profile.Binding, remote *remoteMCP, multiP
 	definitions = append(definitions, jobProgressDefinitions()...)
 	definitions = append(definitions, primaryJobDefinitions()...)
 	definitions = append(definitions, workerPauseDefinitions()...)
+	definitions = append(definitions, wakeLocationDefinitions()...)
 	definitions = append(definitions, noteDefinitions()...)
 	definitions = append(definitions, healthDefinitions()...)
 	definitions = append(definitions, projectMapDefinitions()...)
@@ -112,7 +114,7 @@ func connectorToolServer(stdioBinding profile.Binding, remote *remoteMCP, multiP
 	for _, tool := range definitions {
 		known[tool.name] = true
 		queueChange := queueChangeTool(tool.name)
-		write := healthWrite(tool.name) || queueChange || ownerManagementWrite(tool.name) || existingManagementWrite(tool.name) || tool.name == "review_operation_control" || adoptionWrite(tool.name) || tool.name == "review_rounds_configure" || tool.name == "review_queue_edit" || projectMapWrite(tool.name) || noteWrite(tool.name) || tool.name == "worker_pause_replace" || checkpointWrite(tool.name) || mutationTool(tool.name) || tool.name == "review_request" || tool.name == "review_source_refresh"
+		write := healthWrite(tool.name) || queueChange || ownerManagementWrite(tool.name) || existingManagementWrite(tool.name) || tool.name == "review_operation_control" || adoptionWrite(tool.name) || tool.name == "review_rounds_configure" || tool.name == "review_queue_edit" || projectMapWrite(tool.name) || noteWrite(tool.name) || tool.name == "worker_pause_replace" || wakeLocationWrite(tool.name) || checkpointWrite(tool.name) || mutationTool(tool.name) || tool.name == "review_request" || tool.name == "review_source_refresh"
 		remoteWrite := remote != nil && write
 		selectActor := tool.name != connectorProjectsTool && (multiWorker || remoteWrite)
 		if selectActor {
@@ -122,7 +124,7 @@ func connectorToolServer(stdioBinding profile.Binding, remote *remoteMCP, multiP
 			tool = multiProjectDefinition(tool)
 		}
 		openWorld := actionsReadTool(tool.name) || existingManagementExternal(tool.name) || tool.name == "health_test_push" || tool.name == "wait_for_ci" || tool.name == "review_start" || checkpointWrite(tool.name) || tool.name == "review_request" || tool.name == "review_source_refresh"
-		destructive := tool.name == "health_settings_replace" || tool.name == "review_queue_remove" || ownerManagementDestructive(tool.name) || existingManagementDestructive(tool.name) || tool.name == "review_operation_control" || adoptionDestructive(tool.name) || tool.name == "review_rounds_configure" || tool.name == "review_queue_edit" || tool.name == "worker_pause_replace" || tool.name == "job_primary_replace" || tool.name == "map_entry_replace" || tool.name == "job_workstream_replace" || tool.name == "note_update" || tool.name == "job_update" || tool.name == "job_checklist_replace" || tool.name == "review_finding_decide" || tool.name == "review_finding_fix" || tool.name == "review_finding_route" || tool.name == "review_route_decide" || tool.name == "review_route_fix"
+		destructive := wakeLocationWrite(tool.name) || tool.name == "health_settings_replace" || tool.name == "review_queue_remove" || ownerManagementDestructive(tool.name) || existingManagementDestructive(tool.name) || tool.name == "review_operation_control" || adoptionDestructive(tool.name) || tool.name == "review_rounds_configure" || tool.name == "review_queue_edit" || tool.name == "worker_pause_replace" || tool.name == "job_primary_replace" || tool.name == "map_entry_replace" || tool.name == "map_entry_update" || tool.name == "job_workstream_replace" || tool.name == "note_update" || tool.name == "job_update" || tool.name == "job_checklist_replace" || tool.name == "review_finding_decide" || tool.name == "review_finding_fix" || tool.name == "review_finding_route" || tool.name == "review_route_decide" || tool.name == "review_route_fix"
 		s.AddTool(&mcp.Tool{Name: tool.name, Description: tool.description, InputSchema: tool.schema, Annotations: &mcp.ToolAnnotations{ReadOnlyHint: !write, IdempotentHint: tool.name != "health_test_push", DestructiveHint: &destructive, OpenWorldHint: &openWorld}}, func(ctx context.Context, request *mcp.CallToolRequest) (response *mcp.CallToolResult, protocolErr error) {
 			var args arguments
 			var err error
@@ -228,6 +230,8 @@ func connectorToolServer(stdioBinding profile.Binding, remote *remoteMCP, multiP
 				args, err = healthArguments(tool.name, raw)
 			} else if workerPauseTool(tool.name) {
 				args, err = workerPauseArguments(tool.name, raw)
+			} else if wakeLocationTool(tool.name) {
+				args, err = wakeLocationArguments(tool.name, raw)
 			} else {
 				args, err = parseArguments(tool.name, raw)
 			}
@@ -317,7 +321,7 @@ func connectorToolServer(stdioBinding profile.Binding, remote *remoteMCP, multiP
 				value, err = service.EditReviewQueue(ctx, args.key, args.queueEdit)
 			case "review_queue_add", "review_queue_move", "review_queue_remove", "review_queue_restore", "review_queue_reorder":
 				value, err = service.ChangeReviewQueue(ctx, strings.TrimPrefix(tool.name, "review_queue_"), args.key, args.queueChange)
-			case "map_entry_create", "map_entry_replace", "map_entry_list", "map_entry_read", "map_entry_history", "map_entry_revision_read", "job_workstream_read", "job_workstream_replace", "job_workstream_history":
+			case "map_entry_create", "map_entry_replace", "map_entry_update", "map_entry_list", "map_entry_read", "map_entry_history", "map_entry_revision_read", "job_workstream_read", "job_workstream_replace", "job_workstream_history":
 				value, err = executeProjectMapTool(ctx, service, args.projectMap)
 			case "wait_for_messages":
 				value, err = service.WaitForMessages(ctx, args.cursor, args.limit, args.messageWaitSeconds)
@@ -405,6 +409,12 @@ func connectorToolServer(stdioBinding profile.Binding, remote *remoteMCP, multiP
 				value, err = service.RecordReviewFix(ctx, args.key, args.id, args.reviewFix)
 			case "review_source_finalize":
 				value, err = service.FinalizeReviewSource(ctx, args.key, args.id, args.reviewFinalize)
+			case "worker_wake_location_read":
+				value, err = service.OwnWakeLocation(ctx)
+			case "worker_wake_location_claim":
+				value, err = service.ClaimOwnWakeLocation(ctx, args.key, args.wakeLocation)
+			case "worker_wake_location_clear":
+				value, err = service.ClearOwnWakeLocation(ctx, args.key)
 			case "worker_pause_read":
 				value, err = service.WorkerPause(ctx)
 			case "worker_pause_replace":

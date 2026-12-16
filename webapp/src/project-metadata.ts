@@ -1,8 +1,9 @@
 import { isCancelledError } from '@tanstack/react-query';
-import type { QueryClient, QueryKey } from '@tanstack/react-query';
+import type { QueryClient, QueryFunction, QueryKey } from '@tanstack/react-query';
 import type { Page, Presentation, ProjectMetadataPage, Worker } from './types';
 import { refreshEventQueries, type EventQueryFailure } from './queries';
 import { ApiError, type Api } from './api';
+import { terminalBrowserSession } from './browser-session';
 
 export function isCurrentProjectView(project: string, pathname: string, lifetime: AbortController, current: AbortController | undefined): boolean {
   const path = `/projects/${encodeURIComponent(project)}`;
@@ -53,13 +54,94 @@ function isViewCancellation(error: unknown): boolean {
   return isCancelledError(error) || (error instanceof ApiError && error.code === 'cancelled');
 }
 
+// Keep event invalidation separate from TanStack continuation errors.
+const editorialInvalidations = new WeakMap<object, number>();
+const editorialListeners = new WeakMap<QueryClient, Set<() => void>>();
+
+export function subscribeEditorialInvalidation(client: QueryClient, listener: () => void): () => void {
+  let listeners = editorialListeners.get(client);
+  if (!listeners) editorialListeners.set(client, listeners = new Set());
+  listeners.add(listener);
+  // A successful read (or cache removal) clears the marker by changing its
+  // query version. Observe that as well as explicit editorial invalidations.
+  const unsubscribe = client.getQueryCache().subscribe(listener);
+  return () => { listeners.delete(listener); unsubscribe(); };
+}
+
+function markEditorialInvalidated(client: QueryClient, exact: { queryKey: QueryKey; exact: true }): void {
+  const query = client.getQueryCache().find(exact);
+  if (!query || editorialInvalidations.get(query) === query.state.dataUpdateCount) return;
+  editorialInvalidations.set(query, query.state.dataUpdateCount);
+  // An idle, already-invalidated query will not emit a cache event.
+  editorialListeners.get(client)?.forEach(listener => listener());
+}
+
+function isTerminalMetadataFailure(error: unknown): boolean {
+  return error instanceof ApiError && (terminalBrowserSession(error) || error.code === 'invalid_binding');
+}
+
+export function isEditorialChainInvalidated(client: QueryClient, queryKey: QueryKey): boolean {
+  const query = client.getQueryCache().find({ queryKey, exact: true });
+  return !!query && editorialInvalidations.get(query) === query.state.dataUpdateCount;
+}
+
+async function invalidateEditorialChain(client: QueryClient, queryKey: QueryKey, signal: AbortSignal): Promise<void> {
+  const exact = { queryKey, exact: true } as const;
+  markEditorialInvalidated(client, exact);
+  await client.cancelQueries({ ...exact, type: 'active' });
+  if (signal.aborted) return;
+  markEditorialInvalidated(client, exact);
+  await client.invalidateQueries({ ...exact, refetchType: 'none' });
+}
+
+async function refreshEditorialFirstPage(client: QueryClient, queryKey: QueryKey, signal: AbortSignal): Promise<void> {
+  const query = client.getQueryCache().find({ queryKey, exact: true });
+  if (!query?.isActive() || signal.aborted) return;
+  const abort = () => { void query.cancel({ revert: true }); };
+  signal.addEventListener('abort', abort, { once: true });
+  try {
+    // Use the active observer's validated query function, page handling and
+    // identity. An editorial cursor is live: after a map event the first
+    // verified page starts a new chain rather than replaying loaded pages.
+    const read = query.options.queryFn;
+    // Focus, reconnect or a mounted observer can start an ordinary chain
+    // since invalidation. Cancel that retryer and begin the one-page fetch
+    // in the same turn; awaiting cancellation here reopens the gap.
+    void query.cancel({ revert: true });
+    query.invalidate();
+    const before = query.state.dataUpdateCount;
+    if (typeof read !== 'function') throw new ApiError('invalid_response', 'The Project read is unavailable.');
+    await client.fetchInfiniteQuery({
+      queryKey, initialPageParam: undefined,
+      queryFn: read as QueryFunction<unknown, QueryKey, undefined>,
+      structuralSharing: query.options.structuralSharing,
+      pages: 1, getNextPageParam: () => undefined, staleTime: 0, retry: false, networkMode: 'always',
+    });
+    // With cached data, TanStack can resolve a cancellation by reverting it.
+    if (signal.aborted || query.isActive() && (query.state.dataUpdateCount === before || query.state.isInvalidated)) {
+      throw new ApiError('cancelled', 'The Project refresh was cancelled.');
+    }
+  } catch (error) {
+    if (isViewCancellation(error)) {
+      // Route unmount is independent of the owning metadata lifetime.
+      if (signal.aborted || query.isActive()) throw error;
+    } else if (isTerminalMetadataFailure(error)) {
+      throw error;
+    }
+    // A failed read leaves prior pages invalidated and the error available
+    // for the Project view's stale indicator and independent retry.
+  } finally {
+    signal.removeEventListener('abort', abort);
+  }
+}
+
 // An inbox selection can cancel the old query scope without cancelling project
 // metadata. Require the same batch to reach the new scope before advancing.
-export async function refreshMetadataView(client: QueryClient, current: () => MetadataView, page: ProjectMetadataPage | undefined, signal: AbortSignal): Promise<void> {
+export async function refreshMetadataView(client: QueryClient, current: () => MetadataView, page: ProjectMetadataPage | undefined, signal: AbortSignal, editorialTerminal?: (error: unknown) => void): Promise<void> {
   while (!signal.aborted) {
     const view = current();
     try {
-      await refreshProjectMetadata(client, view.key, page, signal, view.workers, view.signal);
+      await refreshProjectMetadata(client, view.key, page, signal, view.workers, view.signal, editorialTerminal);
     } catch (error) {
       if (signal.aborted) return;
       if (!view.signal.aborted || current().signal === view.signal
@@ -69,7 +151,7 @@ export async function refreshMetadataView(client: QueryClient, current: () => Me
   }
 }
 
-export async function refreshProjectMetadata(client: QueryClient, key: QueryKey, page: ProjectMetadataPage | undefined, signal: AbortSignal, workers?: WorkerPageRefresh, viewSignal?: AbortSignal): Promise<void> {
+export async function refreshProjectMetadata(client: QueryClient, key: QueryKey, page: ProjectMetadataPage | undefined, signal: AbortSignal, workers?: WorkerPageRefresh, viewSignal?: AbortSignal, editorialTerminal?: (error: unknown) => void): Promise<void> {
   const viewLifetime = viewSignal ? AbortSignal.any([signal, viewSignal]) : signal;
   const interrupted = () => viewLifetime.aborted;
   if (interrupted()) return;
@@ -101,7 +183,7 @@ export async function refreshProjectMetadata(client: QueryClient, key: QueryKey,
     const prefix = [...key, ...parts]; prefixes.set(JSON.stringify(prefix), prefix);
   };
   if (all) {
-    for (const domain of ['map', 'map-entry', 'map-history', 'job-workstream', 'job-workstream-history', 'jobs', 'job', 'workers', 'worker', 'worker-pause', 'worker-pause-history', 'worker-primary', 'worker-primary-history', 'notes', 'note', 'note-history', 'checklist-current', 'checklist-history', 'checkpoint-latest', 'checkpoints', 'job-updates']) add(domain);
+    for (const domain of ['map-editorial', 'map', 'map-entry', 'map-history', 'job-workstream', 'job-workstream-history', 'jobs', 'job', 'workers', 'worker', 'worker-pause', 'worker-pause-history', 'worker-primary', 'worker-primary-history', 'notes', 'note', 'note-history', 'checklist-current', 'checklist-history', 'checkpoint-latest', 'checkpoints', 'job-updates']) add(domain);
     add('thread');
     add('reviews', 'current'); add('reviews', 'policy-assessment');
   }
@@ -112,7 +194,7 @@ export async function refreshProjectMetadata(client: QueryClient, key: QueryKey,
       // Import emits a single project notification, not one event per retained record.
       for (const domain of ['jobs', 'job', 'checklist-current', 'checklist-history', 'checkpoint-latest', 'checkpoints', 'job-updates', 'thread']) add(domain);
     } else if (type.startsWith('map.')) {
-      add('map'); add('map-entry', id); add('map-history', id);
+      add('map-editorial'); add('map'); add('map-entry', id); add('map-history', id);
       // An entry rename/archive affects recorded references in current views.
       add('job-workstream');
     } else if (type === 'job.created' || type === 'job.updated' || type === 'job.summary_replaced') {
@@ -148,8 +230,15 @@ export async function refreshProjectMetadata(client: QueryClient, key: QueryKey,
   const selected = [...prefixes.values()].filter(prefix => ![...prefixes.values()].some(other => other.length < prefix.length && other.every((part, index) => part === prefix[index])));
   const firstWorkerKey = workers && [...workerPrefix, workers.orderKey, ''];
   let refreshFirstWorkerPage = false;
+  const editorial = selected.find(prefix => prefix[key.length] === 'map-editorial');
+  if (editorial && !interrupted()) await invalidateEditorialChain(client, editorial, viewLifetime);
+  // An ordinary catalogue or sibling failure must not prevent the independent
+  // editorial refresh. A known terminal session failure ends all reads.
+  let otherFailure: { error: unknown } | undefined;
+  try {
   for (const prefix of selected) {
     if (interrupted()) return;
+    if (prefix === editorial) continue;
     let failures: EventQueryFailure[] = [];
     try {
       const workerFirst = firstWorkerKey && prefix[key.length] === 'workers' ? firstWorkerKey : undefined;
@@ -201,13 +290,11 @@ export async function refreshProjectMetadata(client: QueryClient, key: QueryKey,
     const exact = { queryKey: firstWorkerKey, exact: true };
     const needed = () => !!client.getQueryCache().find(exact)?.isActive() ||
       !!(replaceWorkers && oldWorkerPages && client.getQueryCache().findAll(oldWorkerPages).length);
+    let workerRefreshed = false;
     for (let attempt = 0; attempt < 2; attempt++) {
       await client.cancelQueries(exact);
       if (interrupted()) return;
-      if (!needed()) {
-        await client.invalidateQueries({ ...exact, refetchType: 'none' });
-        return;
-      }
+      if (!needed()) break;
       const verified: { signal?: AbortSignal } = {};
       try {
         await client.fetchQuery({
@@ -224,18 +311,48 @@ export async function refreshProjectMetadata(client: QueryClient, key: QueryKey,
           retry: false,
         });
         // A cancelled query can resolve with reverted cached data.
-        if (verified.signal && !verified.signal.aborted) return;
+        if (verified.signal && !verified.signal.aborted) {
+          workerRefreshed = true;
+          break;
+        }
       } catch (error) {
         if (isWorkerPresentationConflict(error)) throw new WorkerOrderRefreshMismatch(error);
         if (!isCancelledError(error) || interrupted()) throw error;
       }
     }
-    await client.invalidateQueries({ ...exact, refetchType: 'none' });
-    if (interrupted() || !needed()) return;
-    if (page !== undefined) throw new ApiError('stream_disconnected', 'The worker page refresh was interrupted.');
-    throw new ApiError('cancelled', 'The worker page refresh was interrupted.');
+    if (!workerRefreshed) {
+      await client.invalidateQueries({ ...exact, refetchType: 'none' });
+      if (!interrupted() && needed()) {
+        if (page !== undefined) throw new ApiError('stream_disconnected', 'The worker page refresh was interrupted.');
+        throw new ApiError('cancelled', 'The worker page refresh was interrupted.');
+      }
+    }
   } else if (firstWorkerKey && presentationFrame && !interrupted()) {
     // An order without a prefetched first page must not reuse an old cache entry.
     await client.invalidateQueries({ queryKey: firstWorkerKey, exact: true, refetchType: 'none' });
   }
+  } catch (error) {
+    // Let the metadata owner tear down the binding and private cache now;
+    // do not start another authenticated read after learning it is terminal.
+    if (isTerminalMetadataFailure(error)) throw error;
+    otherFailure = { error };
+  }
+  // A live page or a recovery snapshot already invalidated this chain.
+  // Editorial is optional: do not delay terminal watch frames or reopening
+  // the watch. Its terminal refusal still ends the current owning attempt.
+  if (editorialTerminal) {
+    if (editorial && !interrupted()) {
+      void refreshEditorialFirstPage(client, editorial, viewLifetime).catch(error => {
+        if (!interrupted() && isTerminalMetadataFailure(error)) editorialTerminal(error);
+      });
+    }
+    if (otherFailure) throw otherFailure.error;
+    return;
+  }
+  const editorialFailure = editorial && !interrupted()
+    ? await refreshEditorialFirstPage(client, editorial, viewLifetime).then(() => undefined, (error: unknown) => ({ error }))
+    : undefined;
+  if (editorialFailure && isTerminalMetadataFailure(editorialFailure.error)) throw editorialFailure.error;
+  if (otherFailure) throw otherFailure.error;
+  if (editorialFailure) throw editorialFailure.error;
 }
