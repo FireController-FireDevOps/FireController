@@ -122,17 +122,16 @@ func (e *Engine) scheduleCLICooldown(ctx context.Context, tx *sql.Tx, project, a
 	})
 }
 
-// CLI does not report the next available slot. Probe the same login no
-// sooner than this interval after its last proven exhaustion, irrespective of
-// which eligible PR asked. Do not change old comparison pins or treat the
-// provider's full-capacity estimate as the next available review.
+// CLI does not report the next available slot. This is the account-wide
+// fallback when a conservative local recheck estimate is unavailable. The
+// provider's full-capacity estimate is never a next-slot estimate.
 const cliExhaustionRecheckInterval = 10 * time.Minute
 
 func cliAccountRetryDeadline(ctx context.Context, q EvidenceQuery, capability Capability, now time.Time) (time.Time, error) {
 	// First validate the projected future winner as before. Then separately
 	// inspect the latest live retained exhaustion for this exact login, even
-	// if an old short per-operation projection has elapsed. The effective
-	// delay is fixed per login, so only the newest live transition can win.
+	// if an old short per-operation projection has elapsed. This newest
+	// exhaustion supersedes any prior account estimate.
 	var project, id string
 	err := q.QueryRowContext(ctx, `SELECT o.project_id,o.id FROM review_operation_waits w INDEXED BY review_waits_live_retry
 		CROSS JOIN review_operations o ON o.id=w.operation_id
@@ -214,6 +213,11 @@ func cliAccountRetryDeadline(ctx context.Context, q EvidenceQuery, capability Ca
 		}
 		if remaining > admitted+preparing {
 			return time.Time{}, nil
+		}
+	}
+	if !now.Before(ended) {
+		if estimate := retainedCLIQuotaEstimate(ctx, q, record, ended); !estimate.IsZero() {
+			return estimate, nil
 		}
 	}
 	return ended.Add(cliExhaustionRecheckInterval), nil
