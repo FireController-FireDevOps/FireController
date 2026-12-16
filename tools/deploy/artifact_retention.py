@@ -17,6 +17,7 @@ class Refuse(ValueError):
 
 
 MAX_MANIFEST_BYTES = 1024**2
+MAX_TERMINAL_RECEIPT_BYTES = 128 * 1024
 MAX_EXPIRY_TIMESTAMP = 253402300799  # 9999-12-31T23:59:59Z
 
 
@@ -42,6 +43,46 @@ def bounded_regular_file(path, limit, *, private_mask=None):
             after.st_size, after.st_mtime_ns, after.st_ctime_ns):
         raise Refuse("oversized or changed metadata file")
     return bytes(data), after
+
+
+def publish_new_json(path, data):
+    """Publish a complete, synced record without replacing any existing name."""
+    path = Path(path)
+    directory = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        try:
+            fd = os.open(".", os.O_TMPFILE | os.O_WRONLY, 0o600, dir_fd=directory)
+        except OSError as exc:
+            raise Refuse("anonymous receipt staging unavailable on the operation filesystem") from exc
+        with os.fdopen(fd, "w", encoding="utf-8") as out:
+            json.dump(data, out, sort_keys=True)
+            out.flush()
+            os.fsync(fd)
+            staged = os.fstat(fd)
+            try:
+                # Supplying the destination dirfd makes Python use linkat.
+                # Following the procfd link publishes the opened anonymous inode.
+                os.link(f"/proc/self/fd/{fd}", path.name, dst_dir_fd=directory, follow_symlinks=True)
+                os.fsync(directory)
+            except BaseException:
+                try:
+                    final = os.stat(path.name, dir_fd=directory, follow_symlinks=False)
+                except FileNotFoundError:
+                    pass
+                else:
+                    if (final.st_dev, final.st_ino) == (staged.st_dev, staged.st_ino):
+                        # This call owns only its own in-flight link. Keep any
+                        # prior published evidence intact, even on a collision.
+                        os.unlink(path.name, dir_fd=directory)
+                        os.fsync(directory)
+                raise
+    finally:
+        os.close(directory)
+
+
+def artifact_identity(info):
+    """Bind a terminal observation to a file instance, not just its pathname."""
+    return [info.st_dev, info.st_ino, info.st_ctime_ns]
 
 
 def lease_environment(lease, *, exclusive):
@@ -135,68 +176,89 @@ def mapping_links(proc):
 
 
 def thread_fd_links(proc):
-    """Each live thread can own a separate file-descriptor table."""
+    """Stream descriptor entries; each thread can own a separate table."""
     try:
-        threads = list((proc / "task").iterdir())
+        for thread in (proc / "task").iterdir():
+            if not thread.name.isdigit():
+                continue
+            try:
+                yield from (thread / "fd").iterdir()
+            except FileNotFoundError:
+                if thread.exists():
+                    raise Refuse("descriptor inventory unavailable for a live thread") from None
     except FileNotFoundError:
         if proc.exists():
-            raise Refuse("thread inventory unavailable for a live process")
-        return []
-    links = []
-    for thread in threads:
-        if not thread.name.isdigit():
+            raise Refuse("thread inventory unavailable for a live process") from None
+
+
+def mount_inventory():
+    """Read the mount inventory once and reject a restricted procfs view."""
+    mounts = []
+    full_proc = False
+    for line in Path("/proc/self/mountinfo").read_bytes().split(b"\n"):
+        if not line:
             continue
-        try:
-            links.extend((thread / "fd").iterdir())
-        except FileNotFoundError:
-            if thread.exists():
-                raise Refuse("descriptor inventory unavailable for a live thread")
-            # A thread exited; continue searching the rest of its process.
-    return links
+        # Linux delimits fields with ASCII spaces, not Unicode whitespace.
+        before, sep, after = line.partition(b" - ")
+        fields, filesystem = before.split(b" "), after.split(b" ")
+        if not sep or len(fields) < 6 or len(filesystem) != 3 or not fields[4].startswith(b"/"):
+            raise Refuse("cannot establish complete mount inventory")
+        mounts.append(fields[4])
+        if fields[4] == b"/proc":
+            if fields[3] != b"/" or filesystem[0] != b"proc":
+                raise Refuse("cannot establish an unfiltered procfs inventory")
+            options = fields[5].split(b",") + filesystem[2].split(b",")
+            if any((opt.startswith(b"hidepid=") and opt not in {b"hidepid=0", b"hidepid=off"})
+                   or opt.startswith(b"subset=") for opt in options):
+                raise Refuse("cannot establish an unfiltered procfs inventory")
+            full_proc = True
+    if not full_proc:
+        raise Refuse("cannot establish an unfiltered procfs inventory")
+    return mounts
 
 
 def active_paths(root=None):
     """Retain open/mapped files, process directories and mount trees."""
-    result = []
+    try:
+        mounts = mount_inventory()
+    except OSError as exc:
+        raise Refuse("cannot establish complete mount inventory") from exc
+    result = {}
+
+    def process_entries(proc):
+        yield proc / "cwd"
+        yield proc / "exe"
+        yield from thread_fd_links(proc)
+        yield from mapping_links(proc)
+
     for proc in Path("/proc").iterdir():
         if not proc.name.isdigit():
             continue
         try:
-            # A file-backed mmap can survive closing every descriptor. Kernel
-            # map_files links preserve the actual pathname (including whitespace),
-            # unlike parsing the escaped/ambiguous textual /proc/PID/maps column.
-            entries = ([proc / "cwd", proc / "exe"] +
-                       thread_fd_links(proc) +
-                       mapping_links(proc))
-            for item in entries:
+            # A file-backed mmap outlives its descriptor. map_files links retain
+            # exact pathnames, unlike the ambiguous textual /proc/PID/maps column.
+            for item in process_entries(proc):
                 try:
                     target = os.readlink(item)
-                    result.append(target)
-                    # Keep literal names as well as the possible kernel marker.
+                    result[target] = None
                     if target.endswith(" (deleted)"):
-                        result.append(target.removesuffix(" (deleted)"))
+                        result[target.removesuffix(" (deleted)")] = None
                 except FileNotFoundError:
                     pass  # Process exited or descriptor closed.
         except FileNotFoundError:
             pass
         except PermissionError as exc:
             raise Refuse("cannot establish complete active-process inventory") from exc
-    for line in Path("/proc/self/mountinfo").read_bytes().split(b"\n"):
-        if not line:
-            continue
-        # Linux delimits fields with ASCII spaces, not Unicode whitespace.
-        fields = line.split(b" ", 5)
-        if len(fields) < 6 or not fields[4].startswith(b"/"):
-            raise Refuse("cannot establish complete mount inventory")
-        mount_path = os.fsdecode(fields[4])
+    for encoded in mounts:
+        mount_path = os.fsdecode(encoded)
         # Decode exactly the kernel mountinfo escapes in one pass. In
         # particular a literal backslash followed by 012 is not a newline.
         escapes = {"040": " ", "011": "\t", "012": "\n", "134": "\\"}
         mount = re.sub(r"\\(040|011|012|134)", lambda m: escapes[m[1]], mount_path)
         # The backing mount and its ancestors hold storage, not an active consumer.
         if root is None or not Path(root).is_relative_to(mount):
-            result.append(mount)
-    return result
+            result[mount] = None
+    return list(result)
 
 
 def retained_by_reference(path, references):
@@ -239,7 +301,8 @@ def validated_entries(manifest):
 
 
 def run(root, manifest, current, rollback, references, *, apply=False,
-        now=None, max_verify_bytes=1024**3, min_free_bytes=0):
+        now=None, max_verify_bytes=1024**3, min_free_bytes=0,
+        enrolled_identities=None):
     now = time.time() if now is None else now
     root = Path(root)
     if root.resolve() != root or not root.is_dir():
@@ -276,6 +339,9 @@ def run(root, manifest, current, rollback, references, *, apply=False,
         except FileNotFoundError:
             item["reason"] = "already_absent"
             continue
+        if enrolled_identities is not None and enrolled_identities[e["path"]] != artifact_identity(source_stat):
+            item["reason"] = "artifact_instance_not_enrolled"
+            continue
         recovery, recovery_stat = regular(root, e["recovery_path"])
         if (recovery_stat.st_dev, recovery_stat.st_ino) in source_identities:
             raise Refuse("recovery copy aliases a deletion candidate")
@@ -297,6 +363,9 @@ def run(root, manifest, current, rollback, references, *, apply=False,
         if (verified_stat.st_dev, verified_stat.st_ino, verified_stat.st_size, verified_stat.st_mtime_ns) != (
                 source_stat.st_dev, source_stat.st_ino, source_stat.st_size, source_stat.st_mtime_ns):
             raise Refuse("artifact changed since enrollment selection")
+        if (enrolled_identities is not None
+                and artifact_identity(verified_stat) != enrolled_identities[e["path"]]):
+            raise Refuse("enrolled artifact identity changed during verification")
         item["state"] = "eligible"
         removals.append((path, verified_stat, item))
     # Complete validation before deleting any selected file.
@@ -308,6 +377,8 @@ def run(root, manifest, current, rollback, references, *, apply=False,
                 last = path.lstat()
                 if (last.st_ino, last.st_dev, last.st_size, last.st_mtime_ns) != (
                         verified_stat.st_ino, verified_stat.st_dev, verified_stat.st_size, verified_stat.st_mtime_ns):
+                    failure = "changed_before_removal"
+                elif enrolled_identities is not None and artifact_identity(last) != artifact_identity(verified_stat):
                     failure = "changed_before_removal"
                 else:
                     path.unlink()
@@ -358,7 +429,7 @@ def collect_locked(a, lock):
     manifest = bounded_json(raw)
     entries = validated_entries(manifest)
     receipt_path, _ = regular(a.root, manifest.get("workflow_receipt"))
-    receipt_data, receipt_stat = bounded_regular_file(receipt_path, 16384, private_mask=0o022)
+    receipt_data, receipt_stat = bounded_regular_file(receipt_path, MAX_TERMINAL_RECEIPT_BYTES, private_mask=0o022)
     receipt = bounded_json(receipt_data)
     lock_stat = os.fstat(lock.fileno())
     protected_metadata = {(s.st_dev, s.st_ino) for s in (receipt_stat, lock_stat, manifest_stat)}
@@ -368,6 +439,20 @@ def collect_locked(a, lock):
             receipt.get("root") != str(a.root.resolve()) or
             receipt.get("lock_identity") != [lock_stat.st_dev, lock_stat.st_ino]):
         raise Refuse("managed-operation terminal receipt does not match")
+    if "identity_version" not in receipt and "artifact_identities" not in receipt:
+        if a.apply:
+            raise Refuse("legacy receipt cannot authorize deletion without artifact identity")
+        # An old terminal receipt remains inspectable, but no present file
+        # may appear eligible without a bound artifact instance.
+        identities = [None] * len(entries)
+    else:
+        identities = receipt.get("artifact_identities")
+        if (type(receipt.get("identity_version")) is not int or receipt["identity_version"] != 1
+                or not isinstance(identities, list) or len(identities) != len(entries)
+                or any(value is not None and (not isinstance(value, list) or len(value) != 3
+                    or any(type(field) is not int or not 0 <= field < 2**64 for field in value))
+                    for value in identities)):
+            raise Refuse("invalid terminal artifact identities")
     for e in entries:
         try:
             _, s = regular(a.root, e["path"])
@@ -375,9 +460,18 @@ def collect_locked(a, lock):
                 raise Refuse("workflow metadata cannot be a cleanup artifact")
         except FileNotFoundError:
             pass
+    if a.apply:
+        # A prior publisher might have died after the complete link but before
+        # syncing its directory. Settle directory durability before any unlink.
+        directory = os.open(receipt_path.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            os.fsync(directory)
+        finally:
+            os.close(directory)
     return run(a.root, manifest, a.current_revision, a.verified_rollback_revision,
         active_paths(a.root), apply=a.apply, max_verify_bytes=a.max_verify_bytes,
-        min_free_bytes=a.min_free_bytes)
+        min_free_bytes=a.min_free_bytes,
+        enrolled_identities={e["path"]: identity for e, identity in zip(entries, identities)})
 
 
 if __name__ == "__main__":

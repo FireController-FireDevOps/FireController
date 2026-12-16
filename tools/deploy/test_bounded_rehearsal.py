@@ -39,11 +39,14 @@ class BoundedTests(BoundedFixture, unittest.TestCase):
             (work / 'artifact.lease').touch(mode=0o600)
             shutil.copyfile(self.source, work / 'data/firecontroller.sqlite')
             shutil.copyfile(self.runner, work / 'migration-runner')
-            bounded.operation.new_json(work / 'supervisor-start.json', {})
+            for record in ('supervisor-start.json', 'started.json', 'rehearsal.json'):
+                bounded.operation.new_json(work / record, {})
             lease = self.lease.stat()
             bounded.operation.new_json(work / 'terminal.json', {
                 'lease_identity': [lease.st_dev, lease.st_ino], 'output_sha256': self.hash(self.source),
             })
+            with self.lease.open() as other, self.assertRaises(BlockingIOError):
+                fcntl.flock(other, fcntl.LOCK_SH | fcntl.LOCK_NB)
             return {'state': 'passed'}
 
         with patch.object(bounded.operation, 'execute', side_effect=modeled_supervised):
@@ -107,6 +110,56 @@ class BoundedTests(BoundedFixture, unittest.TestCase):
             self.assertFalse((self.root/name/'migration-runner').exists())
             self.assertTrue((self.root/name/'terminal.json').exists())
         self.assertEqual(self.source.read_bytes(), self.original)
+
+    def test_consumer_cannot_enter_between_execution_and_disposition(self):
+        actual = bounded.operation.execute
+        def execute_and_probe(**args):
+            try:
+                return actual(**args)
+            finally:
+                # Different open-file description: it must not acquire a lock
+                # even immediately after inner execute returned or raised.
+                with self.lease.open() as other, self.assertRaises(BlockingIOError):
+                    fcntl.flock(other, fcntl.LOCK_SH | fcntl.LOCK_NB)
+
+        with patch.object(bounded.operation, 'execute', side_effect=execute_and_probe):
+            self.set_runner(self.code.replace(" db.execute('PRAGMA user_version=7')", ' pass'))
+            self.assertEqual(self.bounded()['retention'], 'verified_equivalent_output_removed')
+            self.set_runner('raise SystemExit(7)')
+            with self.assertRaises(bounded.operation.KnownForegroundFailure):
+                self.bounded(operation='failed', discard_failed_equivalent=True)
+            bounded.admit(self.root)
+        with self.lease.open() as other:
+            fcntl.flock(other, fcntl.LOCK_SH | fcntl.LOCK_NB)
+
+    def test_failed_report_must_be_bounded_before_disposal_and_on_admission(self):
+        for name, command in (
+            ('oversized', "p.write_bytes(b'x' * " + str(bounded.operation.MAX_REPORT+1) + ")"),
+            ('directory', 'p.mkdir()'),
+            ('hardlink', 'p.hardlink_to(source)'),
+        ):
+            with self.subTest(name=name):
+                work = self.root / name
+                work.mkdir(mode=0o700)
+                source = self.base / ('unrelated-' + name)
+                source.touch()
+                self.set_runner("from pathlib import Path; p=Path('rehearsal.json'); source=Path("
+                                + repr(str(source)) + "); " + command + "; raise SystemExit(7)")
+                with self.assertRaisesRegex(Refuse, 'unsafe retained failure report'):
+                    self.bounded(root=work, discard_failed_equivalent=True)
+                self.assertTrue((work / 'first/data/firecontroller.sqlite').is_file())
+                self.assertFalse((work / 'first/failed-disposal-intent.json').exists())
+
+        self.set_runner('raise SystemExit(7)')
+        good = self.root / 'good'
+        good.mkdir(mode=0o700)
+        with self.assertRaises(bounded.operation.KnownForegroundFailure):
+            self.bounded(root=good, discard_failed_equivalent=True)
+        bounded.admit(good)
+        report = good / 'first/rehearsal.json'
+        report.write_bytes(b'x' * (bounded.operation.MAX_REPORT+1))
+        with self.assertRaisesRegex(Refuse, 'unsafe retained failure report'):
+            bounded.admit(good)
 
     def test_completed_read_uses_same_bound_before_hashing(self):
         execute=bounded.operation.execute
@@ -176,7 +229,7 @@ class BoundedTests(BoundedFixture, unittest.TestCase):
         config = {k:str(self.args[k]) for k in prepare_rehearsal.INPUTS}
         script = prepare_rehearsal.render(dict(config, mode='bounded'), policy, self.base)
         compile(script, 'rehearse.py', 'exec')
-        self.assertIn("'supervised': True", script)
+        self.assertIn('"supervised": true', script)
         self.assertIn(str(self.root), script)
         proof = dict(state='passed', storage_schema_unchanged=True, new_populated_rehearsal=False)
         skip = prepare_rehearsal.render(dict(mode='schema-unchanged', proof=proof), policy, self.base)

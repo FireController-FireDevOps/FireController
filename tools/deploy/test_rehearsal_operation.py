@@ -127,15 +127,20 @@ class RehearsalOperationTests(RehearsalFixture, unittest.TestCase):
 
     def test_operator_cancel_reaps_only_spawned_session_without_receipt(self):
         child=Mock(pid=123)
-        child.wait.side_effect=[KeyboardInterrupt(), -signal.SIGKILL]
         with patch.object(operation.subprocess,'Popen',return_value=child) as launch, \
                 patch.object(operation.os,'killpg') as kill_group, \
-                patch.object(operation.os,'waitid',return_value=None):
+                patch.object(operation.os,'waitid',side_effect=[KeyboardInterrupt(), None]) as observe, \
+                patch.object(operation.os,'waitpid') as reap:
+            def reap_owned(pid, options):
+                kill_group.assert_called_once_with(child.pid, signal.SIGKILL)
+                return pid, signal.SIGKILL
+            reap.side_effect = reap_owned
             with self.assertRaises(KeyboardInterrupt):
                 self.run_operation()
         self.assertTrue(launch.call_args.kwargs['start_new_session'])
-        kill_group.assert_called_once_with(child.pid,signal.SIGKILL)
-        self.assertEqual(child.wait.call_count,2)
+        self.assertTrue(all(call.args[2] & os.WNOWAIT for call in observe.call_args_list))
+        reap.assert_called_once_with(child.pid, 0)
+        child.wait.assert_not_called()
         work=self.root/'first'
         self.assertFalse((work/'terminal.json').exists())
         self.assertFalse((work/'failure.json').exists())
@@ -143,13 +148,15 @@ class RehearsalOperationTests(RehearsalFixture, unittest.TestCase):
 
     def test_operator_cancel_does_not_signal_reused_group(self):
         child=Mock(pid=123)
-        child.wait.side_effect=[KeyboardInterrupt(), 0]
         with patch.object(operation.subprocess,'Popen',return_value=child), \
                 patch.object(operation.os,'killpg') as kill_group, \
-                patch.object(operation.os,'waitid',side_effect=ChildProcessError):
+                patch.object(operation.os,'waitid',side_effect=[KeyboardInterrupt(), ChildProcessError]), \
+                patch.object(operation.os,'waitpid') as reap:
             with self.assertRaises(KeyboardInterrupt):
                 self.run_operation()
         kill_group.assert_not_called()
+        reap.assert_not_called()
+        child.wait.assert_not_called()
         self.assertFalse((self.root/'first/terminal.json').exists())
 
     def test_quick_supervised_failure_bound_to_launcher_not_active_poll(self):
@@ -167,14 +174,18 @@ class RehearsalOperationTests(RehearsalFixture, unittest.TestCase):
         def launch(command, *, stdout, stderr, env):
             self.assertEqual(stdout,subprocess.DEVNULL)
             self.assertEqual(env['LC_ALL'],'C')
-            if env.get('SYSTEMD_LOG_LEVEL') == 'info':
+            if env.get('SYSTEMD_LOG_LEVEL') == 'info' and all(
+                    env.get('SYSTEMD_LOG_' + key) == '0' for key in ('LOCATION', 'TIME', 'TID')):
                 stderr.write(f'Running as unit: {unit}; invocation ID: {invocation}\n'.encode())
             return child
-        with patch.dict(os.environ, {'SYSTEMD_LOG_LEVEL': 'err'}), \
+        with patch.dict(os.environ, {'SYSTEMD_LOG_LEVEL': 'err', 'SYSTEMD_LOG_LOCATION': '1',
+                                     'SYSTEMD_LOG_TIME': '1', 'SYSTEMD_LOG_TID': '1'}), \
                 patch.object(supervisor,'properties',return_value={'LoadState':'not-found'}) as inspect, \
                 patch.object(supervisor.subprocess,'Popen',side_effect=launch):
             code,observed=supervisor.run_observed(work,self.lease,lease_id,command)
             self.assertEqual(os.environ['SYSTEMD_LOG_LEVEL'], 'err')
+            self.assertTrue(all(os.environ['SYSTEMD_LOG_' + key] == '1'
+                                for key in ('LOCATION', 'TIME', 'TID')))
         inspect.assert_called_once_with(unit)
         self.assertEqual(code,7)
         self.assertEqual(observed['invocation'],invocation)
@@ -291,11 +302,14 @@ class RehearsalOperationTests(RehearsalFixture, unittest.TestCase):
                 with self.lease.open() as other:
                     with self.assertRaises(BlockingIOError):
                         fcntl.flock(other,fcntl.LOCK_EX|fcntl.LOCK_NB)
-                return actual_run([str(work/'migration-runner'),'--data-dir',str(work/'data'),
+                result = actual_run([str(work/'migration-runner'),'--data-dir',str(work/'data'),
                                    '--report',str(work/'rehearsal.json')],
                                   pass_fds=(child_lease.fileno(),),
                                   env=dict(os.environ,FC_ARTIFACT_LEASE_FD=str(child_lease.fileno())),
                                   stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=5)
+            options['stderr'].write(b'Finished with result: success\n'
+                                    b'Main processes terminated with: code=exited, status=0/SUCCESS\n')
+            return result
         with patch.object(operation.subprocess,'run',side_effect=service):
             self.run_operation(supervised=True)
         self.assertTrue((self.root/'first/terminal.json').exists())

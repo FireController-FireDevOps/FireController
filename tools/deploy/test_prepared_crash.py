@@ -26,7 +26,7 @@ def durable(path,value,**kwargs):
 p.durable_new=durable
 try:
  if mode=='prepare':p.prepare(root,root/'release.lock',identity,verify,build)
- else:p.admit(root,root/'release.lock',identity,verify,lambda:None,rollout)
+ else:p.admit(root,root/'release.lock',identity,verify,lambda:None,rollout,observe_preimage=verify)
 except (ValueError,FileExistsError,FileNotFoundError):sys.exit(19)
 '''
 

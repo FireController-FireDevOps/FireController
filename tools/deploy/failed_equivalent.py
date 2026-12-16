@@ -1,8 +1,10 @@
 """Opt-in producer-owned equivalent failure output, never historical adoption."""
+from contextlib import nullcontext
 import fcntl
 import hashlib
 import json
 import os
+import stat
 import re
 import math
 from pathlib import Path
@@ -49,7 +51,24 @@ def validate_proof(proof, started):
         if not isinstance(value,list) or len(value)!=2 or any(type(n) is not int or n<0 for n in value):raise Refuse('invalid failure inode')
 
 
-def dispose(args, failure, held_locks):
+def require_bounded_report(work):
+    try:
+        info = (work / 'rehearsal.json').lstat()
+    except FileNotFoundError:
+        return  # A failed runner may never have created a report.
+    if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid()
+            or info.st_nlink != 1 or info.st_size > operation.MAX_REPORT):
+        raise Refuse('unsafe retained failure report')
+
+
+def invocation_identity(args, root):
+    # Match the producer's lexical Path spelling, never resolve symlinks.
+    return {'root':str(root),'operation':args['operation'],'source_path':str(Path(args['source'])),
+        'source_sha256':args['source_sha256'],'runner_path':str(Path(args['runner'])),
+        'runner_sha256':args['runner_sha256'],'source_revision':args['revision']}
+
+
+def dispose(args, failure, held_locks, *, _consumer=None):
     # Only the catch site surrounding this invocation may call this helper.
     # The durable record alone is deliberately not an enrollment API.
     if not isinstance(failure, operation.KnownForegroundFailure):
@@ -61,14 +80,13 @@ def dispose(args, failure, held_locks):
     limit=args.get('max_database_bytes',1024**3)
     if args.get('supervised') or proof['state']!='failed_foreground_reaped':
         raise Refuse('supervised failure remains unresolved')
-    expected={'root':str(root),'operation':args['operation'],'source_path':str(args['source']),
-        'source_sha256':args['source_sha256'],'runner_path':str(args['runner']),
-        'runner_sha256':args['runner_sha256'],'source_revision':args['revision']}
+    expected=invocation_identity(args,root)
     if any(proof.get(k)!=v for k,v in expected.items()):
         raise Refuse('failure invocation identity mismatch')
     if proof['output_sha256']!=args['source_sha256']:
         return 0  # Unique failure state is diagnostic/recovery material.
-    with open_lease(args['lease']) as consumer:
+    lease_context = open_lease(args['lease']) if _consumer is None else nullcontext(_consumer)
+    with lease_context as consumer:
         fcntl.flock(consumer,fcntl.LOCK_EX|fcntl.LOCK_NB)
         def validate():
             for path,fd in held_locks+[(args['lease'],consumer)]:
@@ -81,6 +99,7 @@ def dispose(args, failure, held_locks):
             validate_proof(proof,started)
             allowed={'started.json','failure.json','rehearsal.json','data','failed-disposal-intent.json'}
             if any(p.name not in allowed or p.is_symlink() for p in work.iterdir()):raise Refuse('unexpected failure artifact')
+            require_bounded_report(work)
             if sorted(p.name for p in (work/'data').iterdir())!=['firecontroller.sqlite']:
                 raise Refuse('unexpected data or sidecar')
             for suffix in ('-wal','-shm','-journal'):
@@ -120,4 +139,5 @@ def verify_disposed(work):
         raise Refuse('unproven failed disposition')
     allowed={'started.json','failure.json','rehearsal.json','data','failed-disposal-intent.json','failed-equivalent-disposal.json'}
     if any(p.name not in allowed or p.is_symlink() for p in work.iterdir()):raise Refuse('unexpected retained failure artifact')
+    require_bounded_report(work)
     if not (work/'data').is_dir() or any((work/'data').iterdir()):raise Refuse('unresolved failed data')

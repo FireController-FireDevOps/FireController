@@ -115,11 +115,12 @@ def prepare(root, release_lease, identity, verify, build):
         return receipt
 
 
-def admit(root, release_lease, identity, verify, window, rollout):
+def admit(root, release_lease, identity, verify, window, rollout, *, observe_preimage):
     """Fresh custody, exact prepared output and unchanged window before launch.
 
     A failed window check leaves preparation reusable; it cannot start rollout.
     Once admission-started is durable, no replay, even if rollout raises.
+    observe_preimage(fd) refreshes the exact deployment without re-reading OCI.
     rollout(fd) must retain all existing post-acquisition window/preimage guards.
     """
     root = Path(root)
@@ -137,6 +138,9 @@ def admit(root, release_lease, identity, verify, window, rollout):
             raise ValueError('admission observation changed')
         # Full OCI verification can outlast the prior window observation.
         window()
+        validate_custody(fd, release_lease)
+        if observe_preimage(fd) != receipt['preimage']:
+            raise ValueError('admission observation changed')
         validate_custody(fd, release_lease)
         durable_new(root / 'admission-started.json', {'identity': identity})
         validate_custody(fd, release_lease)

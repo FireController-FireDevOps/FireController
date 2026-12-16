@@ -7,36 +7,91 @@ import hashlib
 import json
 import os
 import runpy
+import selectors
 import subprocess
 import sys
+import time
 from pathlib import Path
 import fcntl
 import signal
 
 import prepared_release
-from prepared_image_content import verify_content
+from prepared_image_content import MAX_CONTENT, verify_content
 
 
 
-def read_blob(args, fds, timeout=30):
-    """Existing coordinator process-group discipline, with binary stdout."""
-    child=subprocess.Popen(args,stdout=subprocess.PIPE,stderr=subprocess.PIPE,
-                           start_new_session=True,pass_fds=tuple(fds))
+MAX_CONTENT_STDERR = 64 * 1024
+CONTENT_CHUNK = 64 * 1024
+
+
+def read_blob(args, fds, timeout=30, *, max_bytes=MAX_CONTENT, expected_digest=None):
+    """Read content under one deadline; stream descriptor checks without retaining bytes."""
+    child = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                             start_new_session=True, pass_fds=tuple(fds))
+    deadline = time.monotonic() + timeout
+    size = 0
+    out = bytearray()
+    err = bytearray()
+    digest = hashlib.sha256() if expected_digest is not None else None
+
+    def remaining():
+        left = deadline - time.monotonic()
+        if left <= 0:
+            raise subprocess.TimeoutExpired(args, timeout)
+        return left
+
+    def stop_group():
+        try:
+            os.killpg(child.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+
     try:
-        out,err=child.communicate(timeout=timeout)
+        with selectors.DefaultSelector() as streams:
+            streams.register(child.stdout, selectors.EVENT_READ, True)
+            streams.register(child.stderr, selectors.EVENT_READ, False)
+            while streams.get_map():
+                for key, _ in streams.select(remaining()):
+                    allowance = max_bytes - size if key.data else MAX_CONTENT_STDERR - len(err)
+                    block = os.read(key.fd, min(CONTENT_CHUNK, allowance + 1))
+                    if not block:
+                        streams.unregister(key.fileobj)
+                    elif len(block) > allowance:
+                        raise ValueError('content reader stdout exceeds its byte limit' if key.data
+                                         else 'content reader stderr exceeds its byte limit')
+                    elif key.data:
+                        size += len(block)
+                        if digest is None:
+                            out.extend(block)
+                        else:
+                            digest.update(block)
+                    else:
+                        err.extend(block)
+        child.wait(timeout=remaining())
     except BaseException:
-        try:os.killpg(child.pid,signal.SIGKILL)
-        except ProcessLookupError:pass
-        child.communicate()
+        stop_group()
+        # Do not wait for EOF on pipes that could still be held by descendants.
+        child.wait(timeout=5)
         raise
-    try:os.killpg(child.pid,0)
-    except ProcessLookupError:pass
+    finally:
+        child.stdout.close()
+        child.stderr.close()
+    try:
+        os.killpg(child.pid, 0)
+    except ProcessLookupError:
+        pass
     else:
-        os.killpg(child.pid,signal.SIGKILL)
+        stop_group()
         raise RuntimeError('content reader descendants remain; inspect custody')
     if child.returncode:
-        raise subprocess.CalledProcessError(child.returncode,args,stderr=err)
-    return out
+        raise subprocess.CalledProcessError(child.returncode, args, stderr=bytes(err))
+    if digest is not None:
+        if size != max_bytes:
+            raise ValueError('content size changed')
+        if 'sha256:' + digest.hexdigest() != expected_digest:
+            raise ValueError('content digest changed')
+        return None
+    return bytes(out)
 
 
 def run(namespace, mode):
@@ -91,13 +146,19 @@ def run(namespace, mode):
         digest=hashlib.sha256()
         with archive.open('rb') as src:
             while block:=src.read(1024*1024):digest.update(block)
-        def get_blob(value):
-            # Same trusted local content-store reader used by the existing image
-            # producer, now with explicit per-command timeout and inherited lease.
+        def get_blob(value, max_bytes=MAX_CONTENT, expected_digest=None):
+            # The existing trusted content-store reader keeps both leases during
+            # bounded reads and during streaming verification of retained layers.
             return read_blob(['k3s','ctr','-n','k8s.io','content','get',value],
-                             (fd,artifact_held[0].fileno()))
+                             (fd,artifact_held[0].fileno()),max_bytes=max_bytes,
+                             expected_digest=expected_digest)
+
+        def verify_retained(value, size):
+            get_blob(value, size, expected_digest=value)
+
         binary=hashes['release/bin/fcd']
-        return verify_content(report,source,binary,namespace['IMAGE'],digest.hexdigest(),get_blob)
+        return verify_content(report,source,binary,namespace['IMAGE'],digest.hexdigest(),get_blob,
+                              read_bounded=get_blob,verify_retained=verify_retained)
 
     def build(fd):
         with open_lease(root/'image-artifact.lock') as artifact:
@@ -117,14 +178,19 @@ def run(namespace, mode):
             if result.returncode!=0:raise ValueError('producer failed; never replay')
             image_content(fd)
 
+    def observed_admission_preimage(fd):
+        validate_lease(artifact_held[0])
+        prepared_release.validate_custody(fd,release_lease)
+        observed = current_preimage()
+        validate_lease(artifact_held[0])
+        return observed
+
     def admission_inputs(fd):
         reviewed_inputs(fd)
         image_content(fd)
         # Keep the exact current deployment observation after the slow content
-        # reads, including on admit's final verification after the window check.
-        validate_lease(artifact_held[0])
-        prepared_release.validate_custody(fd,release_lease)
-        return current_preimage()
+        # reads; the final window then needs only another preimage read.
+        return observed_admission_preimage(fd)
 
     def rollout(fd):
         validate_lease(artifact_held[0])
@@ -153,6 +219,7 @@ def run(namespace, mode):
             artifact_held[0]=artifact
         return admission_inputs(fd)
     try:
-        return prepared_release.admit(root,release_lease,identity,held_inputs,window,rollout)
+        return prepared_release.admit(root,release_lease,identity,held_inputs,window,rollout,
+                                      observe_preimage=observed_admission_preimage)
     finally:
         if artifact_held[0] is not None:artifact_held[0].close()

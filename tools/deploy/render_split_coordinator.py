@@ -7,15 +7,22 @@ import re
 def render(original, fresh_root, expected_sha256, old_root):
     if hashlib.sha256(original).hexdigest()!=expected_sha256 or not re.fullmatch(r'[0-9a-f]{64}',expected_sha256):
         raise ValueError('unqualified coordinator template')
-    if not re.fullmatch(r'/root/firecontroller-operations/release-[a-z0-9-]+',fresh_root) or fresh_root==old_root:
+    root_pattern = r'/root/firecontroller-operations/release-[a-z0-9-]+'
+    if (not re.fullmatch(root_pattern, fresh_root) or
+            not re.fullmatch(root_pattern, old_root) or fresh_root == old_root):
         raise ValueError('fresh canonical operation root required')
     text=original.decode()
     prefix,main=text.split("if __name__=='__main__':",1)
-    if prefix.count(old_root)!=1:
-        raise ValueError('coordinator template must contain exactly one operation root')
+    binding = re.compile(
+        r"""^R[ \t]*=[ \t]*Path\([ \t]*(?P<quote>['"])(?P<root>"""
+        + root_pattern + r""")(?P=quote)[ \t]*\)[ \t]*$""", re.MULTILINE)
+    bindings = list(binding.finditer(prefix))
+    if len(bindings) != 1 or bindings[0]['root'] != old_root or prefix.count(old_root) != 1:
+        raise ValueError('coordinator template must bind the exact original operation root')
+    start, end = bindings[0].span('root')
     # Preserve the exact reviewed call timeout/reaping, preimage and natural
-    # window functions. Only operation root and explicitly reviewed entry change.
-    prefix=prefix.replace(old_root,fresh_root)
+    # window functions. Only operation root binding and reviewed entry change.
+    prefix = prefix[:start] + fresh_root + prefix[end:]
     return prefix+'''if __name__=='__main__':
  if len(sys.argv)!=2:
   raise SystemExit('explicit split operation mode required')
@@ -27,7 +34,10 @@ def render(original, fresh_root, expected_sha256, old_root):
          'release/tools/deploy/artifact_retention.py','image.py','rollout.py',
          'canonical-proof.json','release/bin/fcd'} <= set(hashes):
   raise SystemExit('execution manifest is incomplete')
- module_names=('prepared_release','prepared_image_content','coordinator_split_adapter')
+ module_paths={'artifact_retention':'release/tools/deploy/artifact_retention.py',
+               'prepared_release':'prepared_release.py',
+               'prepared_image_content':'prepared_image_content.py',
+               'coordinator_split_adapter':'coordinator_split_adapter.py'}
  verified_sources={}
  for name,digest in hashes.items():
   target=R/name
@@ -36,15 +46,14 @@ def render(original, fresh_root, expected_sha256, old_root):
   content=target.read_bytes()
   if hashlib.sha256(content).hexdigest()!=digest:
    raise SystemExit('operation input changed: '+name)
-  if name in {module+'.py' for module in module_names}:
+  if name in module_paths.values():
    verified_sources[name]=content
  # Isolated Python omits the script directory. Use the exact checked bytes
  # instead of modifying sys.path or executing a stale bytecode cache.
  import types
- for name in module_names:
+ for name,filename in module_paths.items():
   if name in sys.modules:
    raise SystemExit('operation module already loaded: '+name)
-  filename=name+'.py'
   module=types.ModuleType(name)
   module.__file__=str(R/filename)
   sys.modules[name]=module
