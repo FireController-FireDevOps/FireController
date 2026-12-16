@@ -14,6 +14,8 @@ const architectureStart = "<!-- actionable-architecture-row:start -->"
 const architectureEnd = "<!-- actionable-architecture-row:end -->"
 const architectureKind = "architecture"
 
+const architectureHeading = "### Architecture review"
+
 var architectureHeader = regexp.MustCompile(`^### Architecture review \(([1-9][0-9]{0,2})\)$`)
 
 // Marker words can occur in ordinary detail. Recognize the comment token
@@ -129,39 +131,51 @@ type architectureRow struct {
 	start, end       int
 }
 
+// architectureScopeLines uses the same bounded inline ownership rules as the
+// publication lexer. Keep one element per source line; caller offsets still
+// belong to the original body and are never used to slice the masked body.
+func architectureScopeLines(body string) []string {
+	body = strings.ReplaceAll(body, "\r\n", "\n")
+	body = strings.ReplaceAll(body, "\r", " ")
+	return strings.Split(publicationMaskInlineCode(body), "\n")
+}
+
 func readArchitectureRows(body string, lines []findingLine) (rows []architectureRow, header int, valid bool) {
 	header, expected, rowStart, detailStart := -1, -1, -1, -1
 	var severity string
 	var scope []string
+	scopeLines := architectureScopeLines(body)
 	for i := 0; i < len(lines); i++ {
 		line := lines[i]
 		if line.hidden || line.quote != 0 || line.text == "" {
 			continue
 		}
+		scopeText := strings.TrimSpace(scopeLines[i])
 		// A block opener's attributes can extend to adjacent lines. Keep
 		// finding offsets and detail intact; join only the scope token.
-		if prefix := architectureHTMLStart.FindStringSubmatch(line.text); prefix != nil &&
-			architectureHTMLScope.MatchString(prefix[1]) && !startsArchitectureHTMLScope(line.text) {
+		if prefix := architectureHTMLStart.FindStringSubmatch(scopeText); prefix != nil &&
+			architectureHTMLScope.MatchString(prefix[1]) && !startsArchitectureHTMLScope(scopeText) {
 			for n := 0; n < 8 && i+1 < len(lines) && len(line.text) <= 4096; n++ {
 				next := lines[i+1]
 				if next.hidden || next.quote != 0 || next.text == "" {
 					break
 				}
+				scopeText += "\n" + strings.TrimSpace(scopeLines[i+1])
 				line.text += "\n" + next.text
 				i++
-				if startsArchitectureHTMLScope(line.text) {
+				if startsArchitectureHTMLScope(scopeText) {
 					break
 				}
 			}
-			if len(line.text) > 4096 || !startsArchitectureHTMLScope(line.text) {
+			if len(line.text) > 4096 || !startsArchitectureHTMLScope(scopeText) {
 				return nil, -1, false
 			}
 		}
 		nested := len(scope) != 0
 		// A block already open can close after prose, but its closing line
 		// remains nested. Outside a block, inline tags cannot open a scope.
-		if nested || startsArchitectureHTMLScope(line.text) {
-			for _, tag := range architectureScopeTags(line.text) {
+		if nested || startsArchitectureHTMLScope(scopeText) {
+			for _, tag := range architectureScopeTags(scopeText) {
 				name := tag.name
 				nested = true
 				if !tag.closing {
@@ -184,7 +198,8 @@ func readArchitectureRows(body string, lines []findingLine) (rows []architecture
 		if nested {
 			continue
 		}
-		if strings.HasPrefix(line.text, "### Architecture review") {
+		if suffix, ok := strings.CutPrefix(scopeText, architectureHeading); ok &&
+			strings.HasPrefix(strings.TrimLeft(suffix, " \t"), "(") {
 			m := architectureHeader.FindStringSubmatch(line.text)
 			if m == nil || header >= 0 || rowStart >= 0 {
 				return nil, -1, false
@@ -193,14 +208,14 @@ func readArchitectureRows(body string, lines []findingLine) (rows []architecture
 			expected, _ = strconv.Atoi(m[1])
 			continue
 		}
-		switch line.text {
-		case architectureStart:
+		switch {
+		case scopeText == architectureStart && line.text == architectureStart:
 			if header < 0 || rowStart >= 0 {
 				return nil, -1, false
 			}
 			rowStart, detailStart = i, -1
 			severity = ""
-		case architectureEnd:
+		case scopeText == architectureEnd && line.text == architectureEnd:
 			if rowStart < 0 || detailStart < 0 {
 				return nil, -1, false
 			}
@@ -224,7 +239,7 @@ func readArchitectureRows(body string, lines []findingLine) (rows []architecture
 				severity = line.text[m[2]:m[3]]
 				raw := body[line.start:line.end]
 				detailStart = line.start + len(raw) - len(strings.TrimLeftFunc(raw, unicode.IsSpace)) + m[4]
-			} else if architectureMarkerSyntax.MatchString(line.text) {
+			} else if architectureMarkerSyntax.MatchString(scopeText) {
 				// Additional visible finding markers at row level are ambiguous.
 				return nil, -1, false
 			}
