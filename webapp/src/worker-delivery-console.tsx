@@ -37,8 +37,8 @@ export function WorkerDeliveryContent({ value, home }: { value: WorkerDeliverySn
 }
 
 export function WorkerDeliveryConsole({ workerId }: { workerId: string }) {
-  const { session, key, home, ready } = useWorkspace();
-  const available = ready && !!workerId && !session.controller.signal.aborted && !session.projectController.signal.aborted;
+  const { session, key, home } = useWorkspace();
+  const available = !!workerId && !session.controller.signal.aborted && !session.projectController.signal.aborted;
   const result = useQuery({
     queryKey: [...key, 'worker-delivery-console', workerId],
     queryFn: ({ signal }) => {

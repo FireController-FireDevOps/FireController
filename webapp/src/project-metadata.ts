@@ -268,8 +268,14 @@ export async function refreshProjectMetadata(client: QueryClient, key: QueryKey,
       // Leaving the Workers route can abandon only its continuation while
       // the sidebar and project watch stay active. An inactive cancellation
       // does not owe a read; still verify any sidebar page before advancing.
+      const deliveryView = (queryKey: QueryKey) =>
+        prefix[key.length] === 'worker-delivery-console' && queryKey.length === key.length + 2;
+      // A delivery console can also unmount during its first post-event read.
+      // The query stays stale for a later visit; its cancelled request is not
+      // a failure of the project watch or of a different still-mounted view.
       const remaining = failures.filter(({ queryKey, error }) =>
-        !(workerContinuation(queryKey) && isViewCancellation(error)
+        !((workerContinuation(queryKey) || deliveryView(queryKey)) && isViewCancellation(error)
+          && !isTerminalMetadataFailure(error)
           && !client.getQueryCache().find({ queryKey, exact: true })?.isActive()));
       if (failures.length > 0 && remaining.length === 0) continue;
       const continuation = ({ queryKey, error }: EventQueryFailure) =>
