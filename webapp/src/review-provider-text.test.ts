@@ -189,3 +189,17 @@ it('keeps multiline inline code in the same paragraph and leaves fenced code lit
   expect(value.rationale).toBe(inline);
   expect(value.full).toBe(inline + '\n\n' + fence);
 });
+
+it('retains the outer technical scope across deeper technical and public headings', () => {
+  const source = 'Public lead.\n\n## Diagnostics\nPrivate outer.\n### Suggested fix\nPrivate inner.\n### Measurement\nStill private.\n## Impact\nPublic impact.';
+  const value = reviewProviderText(source, 'Title');
+  expect(value.rationale).toBe('Public lead.\n\n## Impact\nPublic impact.');
+  expect(value.full).toContain('Still private.');
+});
+
+it('omits quoted technical disclosure without swallowing later public rationale', () => {
+  const source = 'Public lead.\n> > <details>\n> >\n> > <summary>Supported by static\n> > analysis</summary>\n> > Private details.\n> > </details>\n\nPublic impact.';
+  const value = reviewProviderText(source, 'Title');
+  expect(value.rationale).toBe('Public lead.\n\nPublic impact.');
+  expect(value.full).toContain('Private details.');
+});

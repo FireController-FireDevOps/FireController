@@ -111,8 +111,14 @@ function omitTechnicalDetails(text: string): string {
   const omitted: { start: number; end: number }[] = [];
   let tag: RegExpExecArray | null;
   const close = (item: { start: number; body: number }, end: number) => {
-    const summary = text.slice(item.body, end).match(/^\s*<summary\b[^>]*>([\s\S]*?)<\/summary\s*>/iu);
-    if (summary && technicalHeading(summary[1])) omitted.push({ start: item.start, end });
+    // Markdown quote markers belong to the wrapper, not the disclosure label.
+    // Only consume them at the start of a line; keep ordinary text untouched.
+    const summary = text
+      .slice(item.body, end)
+      .match(/^[ \t]*(?:\n[ \t]*(?:>[ \t]*)*)*<summary\b[^>]*>([\s\S]*?)<\/summary\s*>/iu);
+    if (summary && technicalHeading(summary[1].replace(/\n[ \t]*(?:>[ \t]*)+/gu, '\n'))) {
+      omitted.push({ start: item.start, end });
+    }
   };
   while ((tag = tags.exec(text))) {
     if (/^<\//u.test(tag[0])) {
@@ -203,13 +209,13 @@ function cleanedLines(text: string, title: string, compact: boolean, restore: (v
       if (headingText(restore(line)) === headingText(title)) continue;
     }
     const level = line.match(/^\s*(?:>\s*)*(#{1,6})\s/u)?.[1].length;
+    if (technicalLevel !== undefined) {
+      if (level === undefined || level > technicalLevel) continue;
+      technicalLevel = undefined;
+    }
     if (compact && technicalHeading(line)) {
       technicalLevel = level ?? 7;
       continue;
-    }
-    if (technicalLevel !== undefined) {
-      if (level !== undefined && level <= technicalLevel) technicalLevel = undefined;
-      else continue;
     }
     result.push(line);
   }
