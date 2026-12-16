@@ -204,6 +204,53 @@ describe('live private project views', () => {
     } finally { f.close(); }
   });
 
+  it.each([false, true])('ignores first delivery refetch cancellation only after the view leaves (active=%s)', async (active) => {
+    const f = fixture();
+    const scope = new AbortController();
+    const queryKey = [...key, 'worker-delivery-console', 'worker_one'];
+    let refetch: (signal: AbortSignal) => void = () => {};
+    const started = new Promise<AbortSignal>(resolve => { refetch = resolve; });
+    let requests = 0;
+    const observer = new QueryObserver(f.client, {
+      queryKey,
+      queryFn: ({ signal }) => {
+        if (++requests === 2) refetch(signal);
+        return new Promise<string>(() => {});
+      },
+    });
+    const detach = observer.subscribe(() => {});
+    const changed = page([{ event_type: 'worker.pause_changed', resource_id: 'worker_one' }]);
+    try {
+      const refresh = refreshProjectMetadata(f.client, key, changed, scope.signal);
+      const completed = refresh.then(() => ({ advanced: true }), error => ({ advanced: false, error }));
+      const fetchSignal = await started;
+      if (active) await f.client.cancelQueries({ queryKey, exact: true });
+      else detach();
+      expect(fetchSignal.aborted).toBe(true);
+      expect(scope.signal.aborted).toBe(false);
+      expect(await completed).toMatchObject({ advanced: !active });
+      expect(f.client.getQueryState(queryKey)?.isInvalidated).toBe(true);
+      if (!active) {
+        const another = f.add(['worker-delivery-console', 'worker_two']);
+        await refreshProjectMetadata(f.client, key, page([{ event_type: 'worker.pause_changed', resource_id: 'worker_two' }]), scope.signal);
+        expect(another.reads()).toBe(1);
+      }
+    } finally { detach(); f.close(); }
+  });
+
+  it('propagates an actual authorization failure from delivery-console refresh', async () => {
+    const f = fixture();
+    const queryKey = [...key, 'worker-delivery-console', 'worker_one'];
+    f.client.setQueryData(queryKey, 'old');
+    const forbidden = new ApiError('forbidden', 'Access revoked', 403);
+    const detach = new QueryObserver(f.client, { queryKey, queryFn: async () => { throw forbidden; } }).subscribe(() => {});
+    try {
+      await expect(refreshProjectMetadata(f.client, key,
+        page([{ event_type: 'worker.pause_changed', resource_id: 'worker_one' }]),
+        new AbortController().signal)).rejects.toBe(forbidden);
+    } finally { detach(); f.close(); }
+  });
+
   it('binds project-owned resources exactly and keeps ordinary job and worker identifiers strict', () => {
     const projectId = 'release.β';
     for (const event_type of ['project.presentation_changed', 'reviews.configured', 'reviews.policy_configured', 'reviews.adoption_obligations_imported', 'coordination.imported'] as const) {

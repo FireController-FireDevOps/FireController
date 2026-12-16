@@ -74,6 +74,9 @@ func TestWorkerDeliveryConsoleExactReadAndBoundedActivity(t *testing.T) {
 	if !strings.Contains(peerView.Body.String(), "PRIVATE_PEER_TITLE") || strings.Contains(peerView.Body.String(), "Waiting for CI") {
 		t.Fatal("worker selectors shared job facts")
 	}
+	if got := a.call(http.MethodGet, path, "", "", nil); got.Code != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated delivery status %d", got.Code)
+	}
 	if got := a.call("GET", path, foreignReader, "", nil); got.Code != http.StatusForbidden {
 		t.Fatalf("wrong-project credential status %d", got.Code)
 	}
