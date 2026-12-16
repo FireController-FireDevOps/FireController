@@ -21,26 +21,58 @@ SPEC.loader.exec_module(GO)
 
 
 class SelectionTests(unittest.TestCase):
-    def test_pr_race_closure_uses_both_trees_and_falls_back_for_unmapped_changes(self):
+    def test_pr_race_uses_direct_owners_in_both_trees_and_falls_back_when_unknown(self):
         prefix = GO.MODULE + "/"
         core, client, daemon, tool = (prefix + part for part in ("internal/core", "internal/client", "cmd/fcd", "cmd/tool"))
-        owners = {"internal/core/service.go": {core}, "cmd/fcd/server_test.go": {daemon},
-                  "internal/core/schema.sql": {core}}
-        # A test-only importer lost its edge in the candidate. The base still
-        # connects it to core, and the candidate adds the daemon's import.
-        before = ({core: set(), client: {core}, daemon: set(), tool: set()}, owners)
-        after = ({core: set(), client: set(), daemon: {client}, tool: set()}, owners)
+        before = ({core, client, daemon, tool}, {
+            "internal/core/service.go": {core},
+            "internal/core/schema.sql": {core, daemon},
+            "cmd/tool/remove.go": {tool},
+        })
+        after = ({core, client, daemon}, {
+            "internal/core/service.go": {core},
+            "internal/core/schema.sql": {core, client},
+            "cmd/fcd/new_test.go": {daemon},
+        })
         for status, path, expected in [
-            ("M", "cmd/fcd/server_test.go", {daemon}),
-            ("M", "internal/core/service.go", {core, client, daemon}),
+            ("M", "internal/core/service.go", {core}),
             ("M", "internal/core/schema.sql", {core, client, daemon}),
+            ("A", "cmd/fcd/new_test.go", {daemon}),
         ]:
             with self.subTest(path=path):
                 self.assertEqual(GO.affected_packages([(status, path)], before, after, lambda _: False), sorted(expected))
         for change in [[], [("M", "go.mod")], [("M", "tools/ci/README.md")],
-                       [("M", "cmd/fcd/unknown.json")], [("T", "cmd/fcd/server_test.go")]]:
+                       [("M", "cmd/fcd/unknown.json")], [("T", "internal/core/service.go")],
+                       [("D", "cmd/tool/remove.go")], [("M", "cmd/fcd/new_test.go")]]:
             with self.subTest(change=change), self.assertRaises(ValueError):
                 GO.affected_packages(change, before, after, lambda _: False)
+
+    def test_owned_non_go_paths_keep_their_required_witness(self):
+        browser = GO.MODULE + "/internal/webui"
+        mcp = GO.MODULE + "/internal/mcpadapter"
+        daemon = GO.MODULE + "/cmd/fcd"
+        unrelated = GO.MODULE + "/internal/backup"
+        wake = GO.MODULE + "/tools/wake"
+        core = GO.MODULE + "/internal/core"
+        inventory = (
+            {browser, mcp, daemon, unrelated, wake, core},
+            {"tools/wake/codexresume.go": {wake}},
+        )
+        cases = [
+            ([("M", "webapp/src/App.tsx")], {browser}),
+            ([("D", "webapp/src/old.ts")], {browser}),
+            ([("M", "webapp/src/project-event-types.ts")], {browser, core}),
+            ([("M", "docs/mcp.md")], {mcp}),
+            ([("M", "tools/wake/codexresume.go")], {wake}),
+            ([("M", "tools/wake/codexresume_socket_other.go")], {wake}),
+            ([("M", "tools/packagedsmoke/browser.mjs"), ("M", "docs/mcp.md")], {mcp}),
+        ]
+        for changes, expected in cases:
+            with self.subTest(changes=changes):
+                self.assertEqual(GO.affected_packages(changes, inventory, inventory, lambda _: False), sorted(expected))
+        for path in ("webapp/package-lock.json", ".github/workflows/ci.yml", "tools/packagedsmoke/other.mjs", "tools/wake/install.sh", "webapp/src/generated/api-types.ts"):
+            with self.subTest(path=path), self.assertRaises(ValueError):
+                GO.affected_packages([("M", path)], inventory, inventory, lambda _: False)
 
     @unittest.skipUnless(shutil.which(os.environ.get("GO", "go")), "go is not installed")
     def test_pr_race_scope_checks_actual_packages_and_merge_parents_in_shallow_checkout(self):
@@ -55,17 +87,17 @@ class SelectionTests(unittest.TestCase):
             git(root, "init", "-q", str(source))
             git(source, "config", "user.name", "CI fixture")
             git(source, "config", "user.email", "ci@example.invalid")
-            daemon = source / "cmd/fcd/main.go"
+            daemon = source / "internal/daemon/daemon.go"
             daemon.parent.mkdir(parents=True)
-            daemon.write_text("package main\n")
+            daemon.write_text("package daemon\n")
             (source / "go.mod").write_text(f"module {GO.MODULE}\n\ngo 1.27\n")
             client = source / "cmd/fc"
-            client.mkdir()
-            (client / "main.go").write_text("package main\nfunc main() {}\n")
+            client.mkdir(parents=True)
+            (client / "main.go").write_text(f'package main\nimport _ "{prefix}internal/daemon"\nfunc main() {{}}\n')
             git(source, "add", ".")
             git(source, "commit", "-qm", "base")
             base = git(source, "rev-parse", "HEAD")
-            daemon.write_text("package main\n\nfunc main() {}\n")
+            daemon.write_text("package daemon\n\nfunc NewFunction() {}\n")
             git(source, "commit", "-qam", "daemon")
             head = git(source, "rev-parse", "HEAD")
             tree = git(source, "rev-parse", "HEAD^{tree}")
@@ -73,16 +105,16 @@ class SelectionTests(unittest.TestCase):
             git(source, "branch", "merge", merge)
             git(root, "clone", "-q", "--depth=1", "--branch", "merge", source.as_uri(), str(shallow))
             git(shallow, "fetch", "-q", "--depth=1", "origin", base)
-            daemon_pkg = prefix + "cmd/fcd"
+            daemon_pkg = prefix + "internal/daemon"
             output = io.StringIO()
             go = os.environ.get("GO", "go")
             with (mock.patch.object(GO, "ROOT", shallow),
                   mock.patch.object(GO, "load_durations", return_value={daemon_pkg: (3000, {})})):
                 with contextlib.redirect_stdout(output):
-                    GO.pr_race_scope(go, base, merge, head, 12)
+                    GO.pr_race_scope(go, base, merge, head)
                 self.assertEqual(output.getvalue(), f"packages={daemon_pkg}\nshards=[0]\n")
                 with self.assertRaisesRegex(ValueError, "expected PR merge"):
-                    GO.pr_race_scope(go, base, merge, base, 12)
+                    GO.pr_race_scope(go, base, merge, base)
 
     def test_changed_local_files_select_reverse_imports_and_fall_back_for_shared_changes(self):
         leaf = GO.MODULE + "/internal/leaf"
@@ -272,12 +304,12 @@ func TestNew(t *testing.T) { t.Log("remainder case passed") }
         self.assertIsNotNone(matrix, "Explicit full fallback matrix is required")
         self.assertEqual(json.loads(matrix[1]), list(range(GO.SHARDS)))
         jobs = set(re.findall(r"^  ([\w-]+):$", workflow.split("\njobs:\n", 1)[1], re.MULTILINE))
-        self.assertEqual(jobs, {"changes", "static", "linux", "qualification", "native-smoke", "validate"})
+        self.assertEqual(jobs, {"stack-comparison", "changes", "static", "linux", "qualification", "native-smoke", "validate"})
         gate = workflow.split("\n  validate:\n", 1)[1]
         needs = re.search(r"^    needs: \[([^\]]+)\]$", gate, re.MULTILINE)
         self.assertIsNotNone(needs)
         required = {name.strip() for name in needs[1].split(",")}
-        self.assertEqual(required, jobs - {"validate"})
+        self.assertEqual(required, jobs - {"validate", "stack-comparison"})
         for job in required:
             self.assertIn("needs." + job + ".result", gate)
         self.assertIn("if: ${{ always() }}", gate)
@@ -303,12 +335,14 @@ func TestNew(t *testing.T) { t.Log("remainder case passed") }
             self.assertIn(test, budget_target)
         qualification = workflow.split("\n  qualification:\n", 1)[1].split("\n  native-smoke:\n", 1)[0]
         self.assertIn("run: make test-budgets", qualification)
-        self.assertNotIn("cache: true", workflow)
+        self.assertEqual(workflow.count("cache: true"), 1)
+        self.assertIn("name: Isolate the race build cache", linux)
+        self.assertIn("cache: true\n          cache-dependency-path: go.sum", linux)
         # Only the selector reads earlier Actions runs, and only that.
-        body = workflow.split("\njobs:\n", 1)[1]
+        body = workflow.split("\n  changes:\n", 1)[1]
         selector, checks = body.split("\n  static:\n", 1)
         self.assertEqual(selector.count("permissions:"), 1)
-        self.assertIn("    permissions:\n      contents: read\n      actions: read\n    outputs:", selector)
+        self.assertIn("    permissions:\n      contents: read\n      actions: read\n      pull-requests: read\n    outputs:", selector)
         self.assertNotIn("permissions:", checks)
         self.assertNotIn("website_only", workflow)
         self.assertNotIn("secrets.", workflow)
@@ -316,26 +350,28 @@ func TestNew(t *testing.T) { t.Log("remainder case passed") }
     def test_validate_refuses_every_non_success_family_result(self):
         workflow = (ROOT / ".github/workflows/ci.yml").read_text()
         gate = workflow.split("\n  validate:\n", 1)[1]
-        script = gate.split("        run: |\n", 1)[1]
+        self.assertIn("run: bash tools/ci/validate-ci.sh", gate)
+        script = str(ROOT / "tools/ci/validate-ci.sh")
         env = dict(CHANGES_RESULT="success", STATIC_RESULT="success", LINUX_RESULT="success", QUALIFICATION_RESULT="success", NATIVE_RESULT="success", DOCS_ONLY="false", EVENT_NAME="pull_request", BASE_REF="main",
-                   SAME_REPOSITORY="true", RACE_PACKAGES="", RACE_SHARDS="")
+                   SAME_REPOSITORY="true", RACE_PACKAGES="", RACE_SHARDS="", RACE_MODE="full",
+                   DEVELOPMENT="false", WEBSITE_ONLY="false", HEAVY_REUSE="false", MACOS_REUSE="false",
+                   NATIVE_OS='["windows-latest","macos-latest"]')
         def accepted(values):
-            return subprocess.run(["bash", "-e", "-c", script], env=values, capture_output=True).returncode == 0
+            return subprocess.run(["bash", script], env=values, capture_output=True).returncode == 0
         self.assertTrue(accepted(env))
         for family in [name for name in env if name.endswith("_RESULT")]:
             for outcome in ["failure", "cancelled", "skipped", "", "timed_out", "neutral"]:
                 with self.subTest(family=family, outcome=outcome):
                     self.assertFalse(accepted(env | {family: outcome}))
 
-        scoped = {"RACE_PACKAGES": GO.MODULE + "/cmd/fc", "RACE_SHARDS": "[0]"}
+        scoped = {"RACE_PACKAGES": GO.MODULE + "/cmd/fc", "RACE_SHARDS": "[0]",
+                  "RACE_MODE": "scoped", "NATIVE_OS": '["windows-latest"]'}
         self.assertTrue(accepted(env | scoped | {"BASE_REF": "reslice-stack"}))
         for forbidden in [
             {}, {"BASE_REF": "develop"}, {"BASE_REF": "reslice-stack", "EVENT_NAME": "push"},
             {"BASE_REF": "reslice-stack", "SAME_REPOSITORY": "false"},
             {"BASE_REF": "reslice-stack", "RACE_PACKAGES": ""},
             {"BASE_REF": "reslice-stack", "RACE_SHARDS": ""},
-            {"BASE_REF": "reslice-stack", "DOCS_ONLY": "true", "LINUX_RESULT": "skipped",
-             "NATIVE_RESULT": "skipped", "QUALIFICATION_RESULT": "skipped"},
         ]:
             with self.subTest(forbidden=forbidden):
                 self.assertFalse(accepted(env | scoped | forbidden))
