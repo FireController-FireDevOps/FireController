@@ -12,7 +12,8 @@ import {
   useHealthIssue,
 } from './health-banner';
 import { RelativeTime } from './relative-time';
-import { ReadState, useWorkspace } from './workspace';
+import { ReadState, useWorkspace, type Session } from './workspace';
+import { BackupStatusPanel } from './backup-status-panel';
 
 function handoff(issue: HealthIssue): string {
   return [
@@ -396,6 +397,18 @@ function HealthDetail({ id, open, bannerRevision }: { id: string; open?: HealthI
   );
 }
 
+function BackupHealthSection({ session }: { session: Session }) {
+  const query = useQuery({
+    queryKey: [...healthQueryKey(session), 'backups'],
+    queryFn: ({ signal }) => session.api.backupHealth(signal, session.worker?.id),
+    staleTime: 60000,
+    retry: false,
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
+  });
+  return <BackupStatusPanel result={query.isSuccess ? query.data : undefined} loading={query.isPending} />;
+}
+
 export function HealthPage() {
   const { home, session } = useWorkspace();
   const { issueId } = useParams();
@@ -421,7 +434,10 @@ export function HealthPage() {
               bannerRevision={visibility.isSuccess ? visibility.dataUpdatedAt : undefined}
             />
           ) : (
-            <HealthList open={visibility.data?.issues ?? []} />
+            <>
+              {visibility.isSuccess && <BackupHealthSection session={session} />}
+              <HealthList open={visibility.data?.issues ?? []} />
+            </>
           )
         ) : (
           <p className="empty">Health issues are unavailable in this project.</p>

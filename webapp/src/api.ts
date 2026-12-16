@@ -10,6 +10,7 @@ import { runMessageWatch, runEventWatch, type MessageWatchSource, type EventWatc
 import { validPresentationSnapshot, validPresentation, validMetadataPage, validPresentationConfig, type PresentationConfig } from './presentation';
 import type { PresentationSnapshot, PresentationRevision, ProjectMetadataPage } from './types';
 import { newSessionID, sessionExpiry, sessionIdentity, sessionProjectIdentity, sessionSelector, workerIdentity } from './browser-session';
+import { decodeBackupStatus, type BackupStatus } from './backup-status-model';
 
 const maxBytes = 1 << 20;
 const maxItems = 100;
@@ -1153,6 +1154,11 @@ export class Api {
     const value = await this.finiteGet(this.projectRoute(`reviews/evidence/${evidenceId}/policy`), signal, undefined, 16 << 10, assessmentJSON);
     if (!validPolicyAssessment(value, this.projectId, evidenceId)) throw new ApiError('invalid_response', 'The service returned an invalid captured comparison assessment.');
     return value;
+  }
+  async backupHealth(signal?: AbortSignal, worker?: string): Promise<BackupStatus> {
+    const decoded = decodeBackupStatus(await this.finiteGet(this.projectRoute('health/backups'), signal, worker, 16 << 10));
+    if (!decoded) throw new ApiError('invalid_response', 'The service returned invalid backup health status.');
+    return decoded;
   }
   async healthIssues(signal?: AbortSignal, worker?: string, all = false): Promise<HealthIssueList> {
     const query = new URLSearchParams({ limit: '100' });

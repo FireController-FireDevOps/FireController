@@ -58,6 +58,13 @@ function render(
     issues: [...issues],
   };
   client.setQueryData([...key, 'banner'], { ...list, issues: issues.filter((issue) => issue.state === 'open') });
+  client.setQueryData([...key, 'backups'], {
+    version: 1,
+    checked_at: '2026-12-12T10:00:00Z',
+    local: { state: 'healthy', last_success_at: '2026-12-12T09:00:00Z' },
+    offsite: [],
+    restore: { state: 'unknown' },
+  });
   const recentKey = [...key, 'recent'];
   client.setQueryData(recentKey, { ...list, issues: history?.issues ?? list.issues });
   if (history?.error) {
@@ -114,6 +121,14 @@ describe('confirmed Health resolution cache', () => {
 });
 
 describe('Health page', () => {
+  it('shows retained backup health only on the authorized Health list', () => {
+    expect(render('')).toContain('Last completed local copy');
+    expect(render('')).toContain('Last verified restore</strong> Not recorded');
+    expect(render('', true, [open], 'project_other')).not.toContain('Backup health');
+    expect(render('/' + open.id)).not.toContain('Backup health');
+    expect(render('', true, [open], 'project_home', undefined, open, { banner: new ApiError('storage_unavailable', 'Unavailable') })).not.toContain('Backup health');
+  });
+
   it.each([
     ['', true, false],
     ['?status=all', true, true],
