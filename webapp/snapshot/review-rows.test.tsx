@@ -300,6 +300,9 @@ function describeRow(html: string, number: number): string {
   const tone = (chunk: string) => /review-lane-state-([a-z]+)/u.exec(chunk)?.[1] ?? 'none';
   return [
     `  heading: ${visible(heading).join(' | ')}`,
+    ...(heading.includes('review-status-incoming')
+      ? [`  rail: incoming${heading.includes('review-rail-incoming-closed') ? ' + review closed' : ''}`]
+      : []),
     `  strip: ${visible('<div' + facts.split('<section class="review-history"')[0]).join(' | ')}`,
     ...lanes.map((chunk) => {
       const [title, ...rest] = visible(chunk);

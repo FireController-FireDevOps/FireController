@@ -60,6 +60,7 @@
 
 ## Rounds used up with incoming findings
   heading: +01 | #10 Change 10
+  rail: incoming + review closed
   strip: 2 incoming findings | Based on develop | Required CI: Success {ok} | Merge: Ready {ok}
   Hosted CodeRabbit [ok]: 0 runs | Rounds used up
   CLI CodeRabbit [ok]: 0 runs | Rounds used up

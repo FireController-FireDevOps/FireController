@@ -953,6 +953,8 @@ export function ReviewQueueRow({
     (order.distance === undefined ? String(order.index + 1).padStart(2, '0') : formatQueueDistance(order.distance));
   const front = order?.distance === 1;
   const [badge] = awaitProgress && !progress ? [] : reviewQueueBadges(pull, snapshot, fronts, progress, channels);
+  // The incoming badge replaces the closed badge only when all selected lanes are closed.
+  const incomingClosedRail = badge?.kind === 'incoming' ? 'review-rail-incoming-closed ' : '';
   const channelPosition = (channel: 'hosted' | 'cli') => {
     const position = reviewChannelPosition(pull, snapshot, channel, fronts, progress);
     // A recorded request can still say Queued through the lane's own progress.
@@ -1015,7 +1017,7 @@ export function ReviewQueueRow({
         number={pull.number}
         title={pull.title}
         url={external}
-        className={`${pull.state === 'open' && pull.is_draft ? 'review-row-draft ' : ''}${front ? 'review-row-front ' : ''}${badge ? `review-status-${badge.kind} ` : ''}${highlight}`}
+        className={`${pull.state === 'open' && pull.is_draft ? 'review-row-draft ' : ''}${front ? 'review-row-front ' : ''}${badge ? `review-status-${badge.kind} ` : ''}${incomingClosedRail}${highlight}`}
         priority={pull.priority === true}
         facts={<ReviewPullFacts pull={pull} status={badge} />}
         footer={
