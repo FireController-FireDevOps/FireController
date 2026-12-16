@@ -28,3 +28,15 @@ func TestPublicationMarkdownOrdinaryLiteralOwnership(t *testing.T) {
 		})
 	}
 }
+
+func TestPublicationOwnsEmptyAngleLinkDestinations(t *testing.T) {
+	for _, link := range []string{
+		"[manual](<> \"local ` title\")",
+		"[manual]: <> \"local ` title\"",
+	} {
+		got := publicationLinkOwner.FindStringIndex(link)
+		if len(got) != 2 || got[0] != 0 || got[1] != len(link) {
+			t.Fatalf("expected ownership of the entire local link: %q, %v", link, got)
+		}
+	}
+}

@@ -167,3 +167,33 @@ func TestFindingVisibilityKeepsTextareaInertAndSummaryDelimitersScoped(t *testin
 		t.Fatal("unterminated textarea reported complete")
 	}
 }
+
+func TestArchitectureDetailRetainsDocumentationMarkerNames(t *testing.T) {
+	body := strings.Join([]string{"### Architecture review (1)", architectureStart, architectureFixtureBadge,
+		"The cr-comment and actionable-architecture-row names belong in the glossary.", architectureEnd}, "\n")
+	lines, sound := scanFindingLines(body, true)
+	rows, _, valid := readArchitectureRows(body, lines)
+	if !sound || !valid || len(rows) != 1 || !strings.Contains(rows[0].detail, "belong in the glossary") {
+		t.Fatalf("ordinary documentation text was not retained: %+v", rows)
+	}
+}
+
+func TestArchitectureScopeTreatsEscapedProseTagAsText(t *testing.T) {
+	got := architectureScopeTags(`The guide prints \</details> as text, then closes the note.</details>`)
+	if len(got) != 1 || got[0] != (architectureScopeTag{name: "details", closing: true}) {
+		t.Fatalf("expected just the ordinary closing tag: %#v", got)
+	}
+}
+
+func TestFindingVisibilityHandlesMultilineTextareaForSettingsNotes(t *testing.T) {
+	body := "<textarea\n rows=\"4\">\nOrdinary settings notes.\n</textarea>\nVisible help."
+	lines, sound := scanFindingLines(body, true)
+	if !sound || len(lines) != 5 || lines[4].hidden || lines[4].text != "Visible help." {
+		t.Fatalf("text after the notes field was not visible: %+v", lines)
+	}
+	for _, line := range lines[:4] {
+		if !line.hidden {
+			t.Fatalf("settings notes field was visible: %+v", line)
+		}
+	}
+}

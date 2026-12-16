@@ -15,6 +15,11 @@ const architectureEnd = "<!-- actionable-architecture-row:end -->"
 const architectureKind = "architecture"
 
 var architectureHeader = regexp.MustCompile(`^### Architecture review \(([1-9][0-9]{0,2})\)$`)
+
+// Marker words can occur in ordinary detail. Recognize the comment token
+// prefix (including malformed marker payloads) rather than prose mentions.
+var architectureMarkerSyntax = regexp.MustCompile(`<!--[ \t]*(?:cr-comment|actionable-architecture-row)(?:[: \t]|-->|$)`)
+
 var architectureBadge = regexp.MustCompile(`^<sub><picture><source media="\(prefers-color-scheme: dark\)" srcset="https://[^"<>\s]+" /><source media="\(prefers-color-scheme: light\)" srcset="https://[^"<>\s]+" /><img width="[1-9][0-9]{0,2}" height="[1-9][0-9]{0,2}" alt="(Trivial|Minor|Major|Critical)" src="https://[^"<>\s]+" /></picture></sub> (.+)$`)
 
 // Architecture markers have authority at review-body level only. In
@@ -85,9 +90,14 @@ type architectureScopeTag struct {
 
 func architectureScopeTags(line string) []architectureScopeTag {
 	var scopes []architectureScopeTag
-	for _, tag := range architectureHTMLTag.FindAllStringSubmatch(architectureScopeText(line), -1) {
-		if architectureHTMLScope.MatchString(tag[2]) {
-			scopes = append(scopes, architectureScopeTag{strings.ToLower(tag[2]), tag[1] == "/"})
+	text := architectureScopeText(line)
+	for _, tag := range architectureHTMLTag.FindAllStringSubmatchIndex(text, -1) {
+		if publicationMarkdownEscaped(line, tag[0]) {
+			continue
+		}
+		name := text[tag[4]:tag[5]]
+		if architectureHTMLScope.MatchString(name) {
+			scopes = append(scopes, architectureScopeTag{strings.ToLower(name), text[tag[2]:tag[3]] == "/"})
 		}
 	}
 	return scopes
@@ -214,7 +224,7 @@ func readArchitectureRows(body string, lines []findingLine) (rows []architecture
 				severity = line.text[m[2]:m[3]]
 				raw := body[line.start:line.end]
 				detailStart = line.start + len(raw) - len(strings.TrimLeftFunc(raw, unicode.IsSpace)) + m[4]
-			} else if strings.Contains(line.text, "cr-comment") || strings.Contains(line.text, "actionable-architecture-row") {
+			} else if architectureMarkerSyntax.MatchString(line.text) {
 				// Additional visible finding markers at row level are ambiguous.
 				return nil, -1, false
 			}
