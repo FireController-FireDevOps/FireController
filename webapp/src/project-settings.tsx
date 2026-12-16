@@ -6,7 +6,9 @@ import type { BrowserPresentationConfig, BrowserPresentationReceipt } from './ap
 import { ReadState, signalFor, useWorkspace } from './workspace';
 import { ActionNotice, useBrowserAction } from './browser-actions';
 import { validPresentationConfig } from './presentation';
-import type { Presentation } from './types';
+import type { LiveStatus, Presentation } from './types';
+import { usePresentation } from './presentation-context';
+import { ProjectWorkspaceOverview } from './project-workspace';
 
 type RetainedPresentationFields = Pick<BrowserPresentationConfig, 'review_groups' | 'worker_order' | 'suggested_max_pr_files'>;
 type AppearanceField = 'name' | 'brand_name' | 'tagline' | 'headings' | 'theme';
@@ -36,12 +38,20 @@ export function decodePresentationDraft(draft: PresentationDraft): BrowserPresen
 }
 type PresentationAction = { worker: string; config: BrowserPresentationConfig; revision: number };
 
-export function ProjectSettings() {
+export function ProjectSettings({ metadataStatus }: { metadataStatus?: LiveStatus } = {}) {
   const { session, key } = useWorkspace();
+  const presentation = usePresentation();
+  const canEdit = session.api.browserCapabilities.can_edit_presentation;
   const [reload, setReload] = useState(0);
-  const query = useQuery({ queryKey: [...key, 'settings', 'presentation'], queryFn: ({ signal }) => session.api.presentation(signalFor(session, signal)), staleTime: Infinity, enabled: session.api.browserCapabilities.can_edit_presentation });
-  if (!session.api.browserCapabilities.can_edit_presentation) return <section className="panel"><h2>Settings unavailable</h2><p>This connection does not permit project appearance changes.</p></section>;
-  return <><div className="page-heading"><p className="eyebrow">Project settings</p><h2>Appearance</h2><p>Complete private-workspace presentation. Public website approvals are separate.</p></div><ReadState error={query.error} loading={query.isPending} empty={false}>{query.data && <PresentationEditor key={`${session.nonce}:${reload}`} initial={query.data.presentation} reload={async () => { const fresh = await query.refetch(); if (!fresh.error && !session.controller.signal.aborted) setReload(value => value + 1); }} />}</ReadState></>;
+  const query = useQuery({ queryKey: [...key, 'settings', 'presentation'], queryFn: ({ signal }) => session.api.presentation(signalFor(session, signal)), staleTime: Infinity, enabled: canEdit });
+  return <>
+    <div className="page-heading"><p className="eyebrow">Project workspace</p><h2>Project settings</h2><p>Review this project's identity, connection, and appearance.</p></div>
+    <ProjectWorkspaceOverview project={session.project} displayName={presentation?.name ?? session.project.name}
+      metadataStatus={metadataStatus} allowsWrites={session.api.browserCapabilities.allow_writes} />
+    <div className="page-heading project-workspace-appearance"><h3>Appearance</h3><p>Private workspace appearance is separate from public website approvals.</p></div>
+    {canEdit ? <ReadState error={query.error} loading={query.isPending} empty={false}>{query.data && <PresentationEditor key={`${session.nonce}:${reload}`} initial={query.data.presentation} reload={async () => { const fresh = await query.refetch(); if (!fresh.error && !session.controller.signal.aborted) setReload(value => value + 1); }} />}</ReadState>
+      : <p className="notice">This connection does not permit project appearance changes.</p>}
+  </>;
 }
 
 function PresentationEditor({ initial, reload }: { initial: Presentation; reload(): Promise<void> }) {

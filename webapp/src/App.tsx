@@ -3,7 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, useLayoutEffect } fr
 import type { FormEvent } from 'react';
 import { Link, NavLink, Route, Routes, matchPath, useBlocker, useLocation, useMatch, useNavigate, useNavigationType, useParams, useSearchParams } from 'react-router';
 import { useQuery, useQueryClient, type QueryClient, type QueryKey } from '@tanstack/react-query';
-import { Api, ApiError, operationalProofDate, withBrowserCookieLock, type BrowserCookieLease, type BrowserProjectOption } from './api';
+import { Api, ApiError, operationalProofDate, withBrowserCookieLock, type BrowserCookieLease } from './api';
 import { WorkspaceContext, useWorkspace, signalFor, usePaging, Pager, ReadState, errorText } from './workspace';
 import type { Session } from './workspace';
 import { PublicSiteRouter } from './public-site';
@@ -11,6 +11,7 @@ import { BrowserActionMemory, MessageComposer, RecipientActions } from './browse
 import { HealthBanner, healthVisible, useHealthBannerIssues } from './health-banner';
 import { HealthPage } from './health-page';
 import { ProjectSettings } from './project-settings';
+import { ProjectSwitcher } from './project-workspace';
 import { ProjectMap, ProjectMapEntryView, ProjectMapRevisionView, JobWorkstreamPanel } from './project-map';
 import { WorkerCoordinationView, NotesView, NoteView, NoteRevisionView, notesPath } from './coordination';
 import { refreshEventQueries } from './queries';
@@ -34,19 +35,7 @@ export function leavesActionProject(projectId: string, pathname: string): boolea
   return matchPath('/projects/:projectId/*', pathname)?.params.projectId !== projectId;
 }
 
-export function projectOptionLabels(projects: readonly BrowserProjectOption[]): string[] {
-  // Native option labels strip and collapse ASCII whitespace before display.
-  const names = projects.map(project => {
-    const label = project.name.replace(/[\t\n\f\r ]+/g, ' ').replace(/^ | $/g, '');
-    return /^\p{White_Space}*$/u.test(label) ? project.handle : label;
-  });
-  const counts = new Map<string, number>();
-  for (const name of names) counts.set(name, (counts.get(name) ?? 0) + 1);
-  const labels = projects.map((project, index) => counts.get(names[index]!) === 1 ? names[index]! : `${names[index]} (${project.handle})`);
-  // A name can itself look like a disambiguated label. In that case put
-  // verified unique IDs first, where display names cannot create a collision.
-  return new Set(labels).size === labels.length ? labels : projects.map((project, index) => `${project.id}: ${names[index]}`);
-}
+export { projectOptionLabels } from './project-workspace';
 
 export default function App() {
   const location = useLocation();
@@ -335,13 +324,10 @@ function PrivateApp() {
   const connected = session && routeProject === session.project.id;
   const visibleAppearance = connected ? appearance : undefined;
   const projects = connected ? session.api.browserSession?.projects ?? [] : [];
-  const projectLabels = projectOptionLabels(projects);
   useLayoutEffect(() => { applyPresentationRoot(document.documentElement, document, visibleAppearance); }, [visibleAppearance]);
   return <PresentationContext.Provider value={visibleAppearance}>
     <header className="mast"><div className="mast-inner"><Link className="brand" to={connected ? `/projects/${encodeURIComponent(session.project.id)}` : '/'}><Flame />{visibleAppearance?.brand_name ?? 'FireController'}</Link><span className="mast-label">{visibleAppearance?.tagline ?? 'Project workspace'}</span>
-      {connected && projects.length > 1 && <label>Project <select aria-label="Switch project" value={session.project.id} disabled={switchBusy || disconnectBusy} onChange={event => void switchProject(event.target.value)}>
-        {projects.map((project, index) => <option key={project.id} value={project.id}>{projectLabels[index]}</option>)}
-      </select></label>}</div></header>
+      {connected && <ProjectSwitcher projectID={session.project.id} activeName={visibleAppearance?.name ?? session.project.name} projects={projects} busy={switchBusy || disconnectBusy} select={target => void switchProject(target)} />}</div></header>
     {switchNotice && <p className="notice" role="alert">{switchNotice}</p>}
     {connected ? <div inert={switchBusy || disconnectBusy}><Workspace key={session.nonce} session={session} metadataStatus={metadataStatus} reconnectProjectUpdates={reconnectProjectUpdates} selectWorker={selectWorker} disconnect={() => void disconnectProject()} fail={error => { if (terminal(error)) clear(errorText(error)); }} /></div>
       : <Connect key={routeProject ?? 'root'} projectId={routeProject ?? ''} busy={connecting} notice={notice} onConnect={(project, token, allowWrites, allowProjectSwitching) => void connect(project, token, undefined, allowWrites, allowProjectSwitching)} reconnect={resumable ? () => setReconnect(value => value + 1) : undefined} cancel={() => clear('Connection cancelled.')} />}
@@ -513,12 +499,12 @@ function Workspace({ session, metadataStatus, reconnectProjectUpdates, selectWor
   return <WorkspaceContext.Provider value={value}><main className="workspace">
     <section className="hero"><div className="hero-project"><p className="eyebrow">{presentation?.tagline ?? 'Project workspace'} <span className="read-only">{session.api.browserCapabilities.allow_writes ? 'Changes enabled' : 'Read only'}</span></p><h1>{presentation?.name ?? session.project.name}</h1><p className="repository">{session.project.repository}</p><p className="identity">Project {session.project.id}</p></div>
       <div className="hero-side"><div className="connection-card"><span className="eyebrow">{heroEyebrow}</span><strong>{heroTitle}</strong><p>{heroDescription}</p><div className="hero-actions"><button type="button" onClick={() => void refresh()} disabled={refreshing}>{refreshing ? 'Refreshing…' : 'Refresh visible data'}</button><button className="quiet-button" type="button" onClick={disconnect}>Disconnect</button></div></div></div></section>
-    <nav className="navigation" aria-label="Project navigation"><NavLink to={home} end>{jobsHeading}</NavLink><NavLink to={`${home}/workers`}>{workersHeading}</NavLink><NavLink to={`${home}/inbox`}>{inboxHeading}</NavLink><NavLink to={`${home}/reviews`}>{reviewsHeading}</NavLink><NavLink to={`${home}/map`}>{mapHeading}</NavLink><NavLink to={`${home}/notes`}>{notesHeading}</NavLink>{!healthAccessEnded && healthVisible(health.data, session.project.id) && <NavLink to={`${home}/health`}>Health</NavLink>}{session.api.browserCapabilities.can_edit_presentation && <NavLink to={`${home}/settings`}>Settings</NavLink>}{connectedAppsAvailable() && <a className="connection-note" href="/oauth/apps" target="_blank" rel="noopener">Connected apps</a>}</nav>
+    <nav className="navigation" aria-label="Project navigation"><NavLink to={home} end>{jobsHeading}</NavLink><NavLink to={`${home}/workers`}>{workersHeading}</NavLink><NavLink to={`${home}/inbox`}>{inboxHeading}</NavLink><NavLink to={`${home}/reviews`}>{reviewsHeading}</NavLink><NavLink to={`${home}/map`}>{mapHeading}</NavLink><NavLink to={`${home}/notes`}>{notesHeading}</NavLink>{!healthAccessEnded && healthVisible(health.data, session.project.id) && <NavLink to={`${home}/health`}>Health</NavLink>}<NavLink to={`${home}/settings`}>Settings</NavLink>{connectedAppsAvailable() && <a className="connection-note" href="/oauth/apps" target="_blank" rel="noopener">Connected apps</a>}</nav>
     <WorkspaceHealthStatus list={health.data} projectID={session.project.id} failed={health.isError} accessEnded={healthAccessEnded} />
     <ProjectUpdateNotice status={metadataStatus} reconnect={reconnectProjectUpdates} />
     {unresolved > 0 && <p className="notice" role="status">{unresolved} pending or uncertain action{unresolved === 1 ? '' : 's'} retained in this connection. Return to the original worker and view to retry before reloading or disconnecting.</p>}
     <div className="workspace-grid"><aside className="sidebar"><WorkerList compact /><section className="feed-card" aria-label="Inbox connection"><span className={`status-dot ${live === 'live' && session.worker ? 'online' : ''}`} /><strong role="status">{liveLabel}</strong><p>{session.worker ? session.worker.name : 'Select a worker to follow incoming messages.'}</p>{Boolean(feedError) && <><p className="error-copy">{errorText(feedError)}</p><button type="button" onClick={() => { setReady(false); setAttempt(value => value + 1); }}>Reconnect inbox</button></>}</section></aside>
-      <div className="main-content"><Routes><Route path="/projects/:projectId" element={<Jobs />} /><Route path="/projects/:projectId/health" element={<HealthPage />} /><Route path="/projects/:projectId/health/:issueId" element={<HealthPage />} /><Route path="/projects/:projectId/settings" element={<ProjectSettings />} /><Route path="/projects/:projectId/workers" element={<Workers />} /><Route path="/projects/:projectId/workers/:workerId" element={<WorkerCoordinationView />} /><Route path="/projects/:projectId/notes" element={<NotesView />} /><Route path="/projects/:projectId/notes/:noteId" element={<NoteView />} /><Route path="/projects/:projectId/notes/:noteId/history/:revision" element={<NoteRevisionView />} /><Route path="/projects/:projectId/jobs/:jobId" element={<JobDetail />} /><Route path="/projects/:projectId/inbox" element={<Inbox />} /><Route path="/projects/:projectId/inbox/:conversationId" element={<Conversation />} /><Route path="/projects/:projectId/reviews" element={<ReviewQueueView />} /><Route path="/projects/:projectId/reviews/pulls/:number" element={<ReviewPullView />} /><Route path="/projects/:projectId/reviews/runs/:runId" element={<ReviewRunView />} /><Route path="/projects/:projectId/map" element={<ProjectMap />} /><Route path="/projects/:projectId/map/entries/:entryId" element={<ProjectMapEntryView />} /><Route path="/projects/:projectId/map/entries/:entryId/history/:revision" element={<ProjectMapRevisionView />} /><Route path="*" element={<section className="panel"><h2>Page unavailable</h2><Link to={home}>Return to project jobs</Link></section>} /></Routes></div></div>
+      <div className="main-content"><Routes><Route path="/projects/:projectId" element={<Jobs />} /><Route path="/projects/:projectId/health" element={<HealthPage />} /><Route path="/projects/:projectId/health/:issueId" element={<HealthPage />} /><Route path="/projects/:projectId/settings" element={<ProjectSettings metadataStatus={metadataStatus} />} /><Route path="/projects/:projectId/workers" element={<Workers />} /><Route path="/projects/:projectId/workers/:workerId" element={<WorkerCoordinationView />} /><Route path="/projects/:projectId/notes" element={<NotesView />} /><Route path="/projects/:projectId/notes/:noteId" element={<NoteView />} /><Route path="/projects/:projectId/notes/:noteId/history/:revision" element={<NoteRevisionView />} /><Route path="/projects/:projectId/jobs/:jobId" element={<JobDetail />} /><Route path="/projects/:projectId/inbox" element={<Inbox />} /><Route path="/projects/:projectId/inbox/:conversationId" element={<Conversation />} /><Route path="/projects/:projectId/reviews" element={<ReviewQueueView />} /><Route path="/projects/:projectId/reviews/pulls/:number" element={<ReviewPullView />} /><Route path="/projects/:projectId/reviews/runs/:runId" element={<ReviewRunView />} /><Route path="/projects/:projectId/map" element={<ProjectMap />} /><Route path="/projects/:projectId/map/entries/:entryId" element={<ProjectMapEntryView />} /><Route path="/projects/:projectId/map/entries/:entryId/history/:revision" element={<ProjectMapRevisionView />} /><Route path="*" element={<section className="panel"><h2>Page unavailable</h2><Link to={home}>Return to project jobs</Link></section>} /></Routes></div></div>
   </main></WorkspaceContext.Provider>;
 }
 
