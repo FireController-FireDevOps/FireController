@@ -153,6 +153,57 @@ describe('live private project views', () => {
     } finally { f.close(); }
   });
 
+  it('refreshes worker delivery after job reassignment, bulk import and full recovery without opening dormant views', async () => {
+    const f = fixture();
+    const first = f.add(['worker-delivery-console', 'worker_one']);
+    const second = f.add(['worker-delivery-console', 'worker_two']);
+    const dormant = f.add(['worker-delivery-console', 'worker_three'], false);
+    const otherProject = f.add(['worker-delivery-console', 'worker_one'], true, ['fc', 'session', 'instance', 'other', 'worker']);
+    const unrelated = f.add(['inbox', '']);
+    const signal = new AbortController().signal;
+    try {
+      await refreshProjectMetadata(f.client, key, page([
+        { event_type: 'job.updated', resource_id: 'job_one' },
+        { event_type: 'job.summary_replaced', resource_id: 'job_one' },
+        { event_type: 'worker.pause_changed', resource_id: 'worker_one' },
+      ]), signal);
+      expect(first.reads()).toBe(1); expect(second.reads()).toBe(1);
+      await refreshProjectMetadata(f.client, key, page([{ event_type: 'coordination.imported', resource_id: 'project' }]), signal);
+      expect(first.reads()).toBe(2); expect(second.reads()).toBe(2);
+      await refreshProjectMetadata(f.client, key, undefined, signal);
+      for (const query of [first, second]) {
+        expect(query.reads()).toBe(3);
+        expect(query.state()?.data).toBe('committed');
+      }
+      expect(dormant.reads()).toBe(0); expect(dormant.state()?.isInvalidated).toBe(true);
+      for (const query of [otherProject, unrelated]) {
+        expect(query.reads()).toBe(0);
+        expect(query.state()?.isInvalidated).toBe(false);
+      }
+    } finally { f.close(); }
+  });
+
+  it('refetches only the named delivery console for pause, primary focus and worker retirement events', async () => {
+    const f = fixture();
+    const target = f.add(['worker-delivery-console', 'worker_one']);
+    const other = f.add(['worker-delivery-console', 'worker_two']);
+    const inactive = f.add(['worker-delivery-console', 'worker_three'], false);
+    const signal = new AbortController().signal;
+    try {
+      await refreshProjectMetadata(f.client, key, page([{ event_type: 'note.updated', resource_id: 'note_one' }]), signal);
+      expect(target.reads()).toBe(0);
+      for (const [i, event_type] of (['worker.pause_changed', 'worker.primary_job_changed', 'workers.retired'] as const).entries()) {
+        await refreshProjectMetadata(f.client, key, page([{ event_type, resource_id: 'worker_one' }]), signal);
+        expect(target.reads()).toBe(i + 1);
+        expect(target.state()?.data).toBe('committed');
+      }
+      expect(other.reads()).toBe(0); expect(other.state()?.isInvalidated).toBe(false);
+      await refreshProjectMetadata(f.client, key, page([{ event_type: 'worker.pause_changed', resource_id: 'worker_three' }]), signal);
+      expect(inactive.reads()).toBe(0); expect(inactive.state()?.isInvalidated).toBe(true);
+      expect(target.reads()).toBe(3);
+    } finally { f.close(); }
+  });
+
   it('binds project-owned resources exactly and keeps ordinary job and worker identifiers strict', () => {
     const projectId = 'release.β';
     for (const event_type of ['project.presentation_changed', 'reviews.configured', 'reviews.policy_configured', 'reviews.adoption_obligations_imported', 'coordination.imported'] as const) {

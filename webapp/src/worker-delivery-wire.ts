@@ -27,6 +27,10 @@ const encoder = new TextEncoder();
 function bounded(value: unknown, max: number): value is string {
   return typeof value === 'string' && encoder.encode(value).length <= max;
 }
+function jobTitle(value: unknown): value is string {
+  // Go strings.TrimSpace uses Unicode White_Space, not the JS trim set.
+  return bounded(value, 4096) && /\P{White_Space}/u.test(value);
+}
 function jobID(value: unknown): value is string {
   // In Unicode mode Cs matches isolated surrogate code units, not valid pairs.
   return bounded(value, 128) && value !== '' && value !== '.' && value !== '..' && !/[\s\p{Cc}\p{Cs}/\\%?#]/u.test(value);
@@ -47,7 +51,7 @@ export function validWorkerDeliverySnapshot(value: unknown, project: string, wor
   const jobs = new Set<string>();
   for (const job of value.jobs) {
     if (!record(job) || !exact(job, ['id', 'title', 'status', 'blocker', 'blocker_truncated']) || !jobID(job.id) ||
-      jobs.has(job.id) || !bounded(job.title, 4096) || job.title.trim() === '' || !isKnown(statuses, job.status) ||
+      jobs.has(job.id) || !jobTitle(job.title) || !isKnown(statuses, job.status) ||
       !bounded(job.blocker, 240) || typeof job.blocker_truncated !== 'boolean') return false;
     jobs.add(job.id);
   }
