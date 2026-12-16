@@ -33,16 +33,7 @@ func (e *Engine) actionsRunDiagnosticHTTP(w http.ResponseWriter, r *http.Request
 		RunAttempt *int64 `json:"run_attempt"`
 		Limit      *int   `json:"limit"`
 	}
-	finished := make(chan struct{})
-	stop := context.AfterFunc(r.Context(), func() { defer close(finished); _ = http.NewResponseController(w).SetReadDeadline(time.Now()) })
-	err = core.ReadJSONLimit(w, r, &input, 4096)
-	if !stop() {
-		<-finished
-	}
-	if r.Context().Err() != nil {
-		core.WriteError(w, actionsDiagnosticUnavailable())
-		return
-	}
+	err = readActionsDiagnosticJSON(w, r, &input)
 	if err != nil {
 		core.WriteError(w, err)
 		return

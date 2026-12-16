@@ -35,11 +35,11 @@ const publicationPlainLinkDestination = "[^\\x00-\\x20()<>\\\\]+"
 
 // A title is a single bounded quoted or parenthesized token. Its backticks
 // belong to the link, not to the surrounding Markdown paragraph.
-const publicationPlainLinkTitle = `(?:[ 	]+(?:"[^"\r\n]*"|'[^'\r\n]*'|\([^()\r\n]*\)))?`
+const publicationPlainLinkTitle = `(?:[ \t]+(?:"(?:[^"\\\r\n]|\\[^\r\n])*"|'(?:[^'\\\r\n]|\\[^\r\n])*'|\((?:[^()\\\r\n]|\\[^\r\n])*\)))?`
 
 var publicationLinkOwner = regexp.MustCompile(
-	`\[` + publicationPlainLinkLabel + `\]\([ \t]*(?:` + publicationPlainLinkDestination + `|<` + publicationPlainLinkDestination + `>)` + publicationPlainLinkTitle + `[ \t]*\)` +
-		`|^(?: {0,3}\[` + publicationPlainLinkLabel + `\]:[ \t]*(?:` + publicationPlainLinkDestination + `|<` + publicationPlainLinkDestination + `>)` + publicationPlainLinkTitle + `[ \t]*(?:\r?\n|$))+`,
+	`\[` + publicationPlainLinkLabel + `\]\([ \t]*(?:` + publicationPlainLinkDestination + `|<(?:` + publicationPlainLinkDestination + `)?>)` + publicationPlainLinkTitle + `[ \t]*\)` +
+		`|^(?: {0,3}\[` + publicationPlainLinkLabel + `\]:[ \t]*(?:` + publicationPlainLinkDestination + `|<(?:` + publicationPlainLinkDestination + `)?>)` + publicationPlainLinkTitle + `[ \t]*(?:\r?\n|$))+`,
 )
 var publicationStandaloneHTML = regexp.MustCompile(`^(?:` + publicationInlineHTMLTag + `)[ \t]*$`)
 

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -527,7 +528,7 @@ func TestWatchedBranchConfirmsGreenAttemptEvenWithoutHeadMovement(t *testing.T) 
 	p.workflowConclusion = "success"
 	check(5, "open")                     // Attempt 2 queues on the same SHA during confirmation.
 	p.rerunCompleted, p.red = true, true // Indexed attempt 1 check is still stale.
-	check(10, "resolved")                // Exact passing jobs and final attempt inventories must agree.
+	check(11, "resolved")                // Includes one last bounded attempt read after results.
 	if p.rerunJobReads != 1 {
 		t.Fatalf("exact completed rerun job reads=%d, want 1", p.rerunJobReads)
 	}
@@ -750,9 +751,9 @@ func (f *movingStatusFixture) CIResults(ctx context.Context, repo, head string) 
 		return inv, err
 	}
 	switch f.reads {
-	case 1, 2, 3:
+	case 1, 2, 3, 4:
 		inv.Statuses[0].State = "failure"
-	case 5:
+	case 6:
 		inv.Statuses[0].State = "pending"
 		inv.Statuses[0].ID = 2
 	}
@@ -789,7 +790,7 @@ func TestWatchedBranchConfirmsExternalStatusesBeforeRecovery(t *testing.T) {
 			}
 			redReads := 2 // Actions-only red needs no additional status-only proof.
 			if !fromEmpty {
-				redReads = 3 // Status red also confirms after the final Actions read.
+				redReads = 4 // Recheck the external fact after the final Actions read.
 			}
 			check(redReads, "open")
 			p.red = false
@@ -1031,11 +1032,12 @@ func TestWatchedBranchRechecksStatusAfterFinalActionsRead(t *testing.T) {
 
 type partialCheckInventoryFixture struct {
 	branchFixture
-	statusOnlyConfirmation int
-	statusFallbacks        int
-	actionsReads           int
-	pendingOnFinalActions  bool
-	checkReads             int
+	statusOnlyConfirmation  int
+	statusFallbacks         int
+	actionsReads            int
+	pendingOnFinalActions   bool
+	omitCheckAfterFirstRead bool
+	checkReads              int
 }
 
 func (f *partialCheckInventoryFixture) CIResults(ctx context.Context, repo, head string) (reviewprovider.CIResultInventory, error) {
@@ -1044,6 +1046,9 @@ func (f *partialCheckInventoryFixture) CIResults(ctx context.Context, repo, head
 		return reviewprovider.CIResultInventory{}, &reviewprovider.Error{Code: "provider_unavailable"}
 	}
 	inv, err := f.branchFixture.CIResults(ctx, repo, head)
+	if f.omitCheckAfterFirstRead && f.checkReads > 1 {
+		inv.Checks = slices.DeleteFunc(inv.Checks, func(check reviewprovider.CICheckRun) bool { return check.ID == 1 })
+	}
 	inv.Statuses = []reviewprovider.CICommitStatus{{ID: 4, Context: "external", State: "failure"}}
 	return inv, err
 }
@@ -1103,6 +1108,9 @@ func TestWatchedBranchRetainsPriorRedCheckUntilFinalInventoryComplete(t *testing
 		t.Fatalf("Actions after late read = %d, want 4", p.actionsReads)
 	}
 	p.pendingOnFinalActions = false
+	p.statusOnly, p.passingCompanion, p.omitCheckAfterFirstRead = false, true, true
+	check(`["external","real check"]`)
+	p.omitCheckAfterFirstRead = false
 	check(`["external"]`)
 }
 
