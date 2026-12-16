@@ -1,6 +1,8 @@
 package reviews
 
 import (
+	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -9,6 +11,9 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/benhook1013/FireController/internal/core"
+	"github.com/benhook1013/FireController/internal/reviewprovider"
 )
 
 func historyObservationFixture(t *testing.T) *apiFixture {
@@ -36,6 +41,56 @@ func historyObservationPost(t *testing.T, f *apiFixture, req ObservationRequest,
 		t.Fatal("versioned observation refused", response.Code, response.Body.String())
 	}
 	return receipt
+}
+
+func TestFullObservationRetainsOnlySameClosedHeadFinishTime(t *testing.T) {
+	f := historyObservationFixture(t)
+	pull := samplePull(1, "Verified closing pull")
+	pull.State = "open"
+	initial := historyObservationPost(t, f, reviewRequest(0, []PullInput{pull}), "seed-close-observation")
+	const closeAt = "2026-12-14T05:11:00.05Z"
+	publishClose := func() int64 {
+		t.Helper()
+		pull.State, pull.Complete = "closed", false
+		pins := sourcePins(t, f, pull.Number)
+		var source SourcePublication
+		if err := f.store.BackgroundWrite(t.Context(), func(ctx context.Context, tx *sql.Tx) error {
+			var err error
+			verified := pull
+			verified.CIState, verified.Mergeability = "", ""
+			source, err = PublishVerifiedSourceStatus(ctx, tx, core.Scope{ProjectID: f.project, PrincipalID: "service-lifecycle-sync"}, 701, pins,
+				SourceStatus{Pull: verified, VerifiedRepository: reviewprovider.Repository{ID: 701, FullName: "owner/repository"}}, closeAt)
+			return err
+		}); err != nil || source.ID == "" {
+			t.Fatalf("verified closure did not settle: %+v, %v", source, err)
+		}
+		return source.Revision
+	}
+	check := func(want string) {
+		t.Helper()
+		body, _, err := retainedTransferPullBody(t.Context(), f.store.DB(), f.project, pull.Number)
+		if err != nil {
+			t.Fatal(err)
+		}
+		metadata, err := ReadPullMetadata(body[12].(string), pull.State)
+		if metadata.ClosedAt != want || err != nil {
+			t.Fatalf("finish time = %q, want %q, %v", metadata.ClosedAt, want, err)
+		}
+	}
+	if initial.Revision != 1 {
+		t.Fatal(initial)
+	}
+	revision := publishClose()
+	pull.Title = "Refreshed closed title"
+	replaced := historyObservationPost(t, f, reviewRequest(revision, []PullInput{pull}), "replace-close-observation")
+	check(closeAt)
+	pull.State = "open"
+	historyObservationPost(t, f, reviewRequest(replaced.Revision, []PullInput{pull}), "reopen-close-observation")
+	check("")
+	revision = publishClose()
+	pull.HeadSHA = strings.Repeat("b", 40)
+	historyObservationPost(t, f, reviewRequest(revision, []PullInput{pull}), "move-closed-head-observation")
+	check("")
 }
 
 func TestHistoryObservationVersionedReplayCASAndOldCursors(t *testing.T) {

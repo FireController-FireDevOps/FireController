@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/benhook1013/FireController/internal/core"
@@ -45,6 +46,11 @@ func TestManagedRetentionSkipsVerificationWithoutPruningCandidate(t *testing.T) 
 }
 
 func TestManagedRetentionGetsFreshBudgetAfterCompletedCreationExpires(t *testing.T) {
+	// Advance only the scheduler clock, not the runner's SQLite/restore execution time.
+	synctest.Test(t, testManagedRetentionGetsFreshBudgetAfterCompletedCreationExpires)
+}
+
+func testManagedRetentionGetsFreshBudgetAfterCompletedCreationExpires(t *testing.T) {
 	f, initial := newManagedFixture(t, 1)
 	if reports := runManaged(t, initial, 1); len(reports) != 0 {
 		t.Fatal(reports)
@@ -59,15 +65,20 @@ func TestManagedRetentionGetsFreshBudgetAfterCompletedCreationExpires(t *testing
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Prepare a genuinely verified bundle without racing its validation
+	// against the short deadline this test deliberately exhausts. The
+	// manager still registers and prunes the real on-disk bundles below.
+	fixtureCtx, stopFixture := context.WithTimeout(t.Context(), time.Minute)
+	completed, err := m.create(fixtureCtx, f.store, f.dir, cfg.Destination)
+	stopFixture()
+	if err != nil {
+		t.Fatal("could not create the completed fixture bundle", err)
+	}
 	parent, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
-	create, remove := m.create, m.remove
+	remove := m.remove
 	var creationDeadline, retentionDeadline time.Time
-	m.create = func(ctx context.Context, store *core.Store, source, destination string) (createdBundle, error) {
-		result, err := create(ctx, store, source, destination)
-		if err != nil {
-			return result, err
-		}
+	m.create = func(ctx context.Context, _ *core.Store, _, _ string) (createdBundle, error) {
 		var ok bool
 		creationDeadline, ok = ctx.Deadline()
 		if !ok {
@@ -76,7 +87,7 @@ func TestManagedRetentionGetsFreshBudgetAfterCompletedCreationExpires(t *testing
 		// Preserve actual completed creation evidence while exhausting only
 		// that phase's context before managed registration/retention begins.
 		<-ctx.Done()
-		return result, nil
+		return completed, nil
 	}
 	m.remove = func(ctx context.Context, path string, manifest Manifest) error {
 		var ok bool
@@ -94,7 +105,7 @@ func TestManagedRetentionGetsFreshBudgetAfterCompletedCreationExpires(t *testing
 		t.Fatal("real pruning did not run under the live parent context")
 	}
 	status, err := ReadStatus(t.Context(), f.dir)
-	if err != nil || status.LastSuccess == nil || status.LastSuccess.ID == previous.LastSuccess.ID || status.LastAttempt.State != "complete" || status.Retention == nil || status.Retention.State != "complete" {
+	if err != nil || status.LastSuccess == nil || status.LastSuccess.ID != completed.ID || status.LastAttempt.State != "complete" || status.Retention == nil || status.Retention.State != "complete" {
 		t.Fatal("fresh retention budget lost settled success", status, err)
 	}
 	if _, err := os.Lstat(previous.LastSuccess.Path); !os.IsNotExist(err) {

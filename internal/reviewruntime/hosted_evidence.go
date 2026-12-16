@@ -129,8 +129,35 @@ func RetainHosted(ctx context.Context, captures *HostedCaptureStore, engine *rev
 	if submitted := publication.SubmittedReview; submitted != nil {
 		metadata.SubmittedReview = &reviewexec.HostedSubmittedReviewMetadata{ProviderRunID: submitted.ProviderRunID, AcknowledgementCommentID: submitted.Acknowledgement.ID}
 	}
+	finishedAt := publication.FinishedAt
+	seenReviewIDs := make(map[int64]bool, len(publication.Batches))
 	for _, batch := range publication.Batches {
 		metadata.ReviewIDs = append(metadata.ReviewIDs, batch.ID)
+		seenReviewIDs[batch.ID] = true
+	}
+	// The marked publication still owns comparison proof. Only retain extra
+	// provider/head/trigger-window eligible reviews that supplied decoded
+	// architecture findings, not every review observed in that window.
+	if publication.PublicationID != "" && publication.ProviderAttemptID != "" {
+		contributors := make(map[int64]bool)
+		for _, finding := range inventory.Findings {
+			if finding.Kind == "architecture" {
+				contributors[finding.ReviewID] = true
+			}
+		}
+		for _, eligible := range publication.EligibleReviews {
+			if contributors[eligible.ID] && !seenReviewIDs[eligible.ID] {
+				if !reviewprovider.HostedContributorComparisonCompatible(eligible.Body, anchor.CandidateSHA, base) {
+					result.Reason = "comparison_unproven"
+					return result, nil
+				}
+				metadata.ReviewIDs = append(metadata.ReviewIDs, eligible.ID)
+				seenReviewIDs[eligible.ID] = true
+				if eligible.SubmittedAt.After(finishedAt) {
+					finishedAt = eligible.SubmittedAt
+				}
+			}
+		}
 	}
 	for _, finding := range inventory.Findings {
 		plain := reviewprovider.ParsedFinding{Title: finding.Title, Detail: finding.Detail, Severity: finding.Severity, Path: finding.Path}
@@ -143,7 +170,7 @@ func RetainHosted(ctx context.Context, captures *HostedCaptureStore, engine *rev
 		review.Findings = append(review.Findings, plain)
 		metadata.Sources = append(metadata.Sources, reviewexec.HostedFindingSource{SourceKey: finding.SourceKey, Fingerprint: finding.Fingerprint, Kind: finding.Kind, Side: finding.Side, ReviewID: finding.ReviewID, CommentID: finding.CommentID})
 	}
-	input := reviewexec.ReviewEvidenceInput{CaptureID: ref.ID, CaptureSHA256: ref.SHA256, CaptureBytes: ref.Bytes, StartedAt: publication.Trigger.CreatedAt.Format(time.RFC3339Nano), FinishedAt: publication.FinishedAt.Format(time.RFC3339Nano), ExpectedAnchor: anchor, Review: review, Hosted: metadata}
+	input := reviewexec.ReviewEvidenceInput{CaptureID: ref.ID, CaptureSHA256: ref.SHA256, CaptureBytes: ref.Bytes, StartedAt: publication.Trigger.CreatedAt.Format(time.RFC3339Nano), FinishedAt: finishedAt.Format(time.RFC3339Nano), ExpectedAnchor: anchor, Review: review, Hosted: metadata}
 	canonical, err := json.Marshal(input)
 	if err != nil {
 		result.Reason = "evidence_unavailable"

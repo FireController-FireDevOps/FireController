@@ -54,6 +54,20 @@ function json(value: unknown, status = 200): Response {
 }
 function setupLocation(): void { vi.stubGlobal('location', { origin: 'https://service.example' }); }
 function api(): Api { return new Api('private-token-do-not-leak', 'project_one'); }
+
+it('reads a bounded Hosted attempt diagnostic with its optional observation', async () => {
+  setupLocation();
+  const attempt_id = 'review_attempt_' + 'a'.repeat(32);
+  const head_sha = 'b'.repeat(40);
+  const value = {
+    attempt_id, pull_number: 1, head_sha, state: 'check_observed',
+    check_state: 'check_finished', check_observed_at: '2026-10-15T12:00:00Z',
+  };
+  const client = api();
+  await connect(client);
+  vi.stubGlobal('fetch', vi.fn(async () => json(value)));
+  await expect(client.hostedAttemptDiagnostic(1, attempt_id, head_sha)).resolves.toEqual(value);
+});
 async function connect(client: Api): Promise<void> {
   vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => String(input).endsWith('/instance') ? json({ instance_id: 'instance_one' }) : String(input).endsWith('/browser-session') ? json({ session_id: 'a'.repeat(32), instance_id: 'instance_one', project_id: 'project_one', expires_at: new Date(Date.now() + 3600000).toISOString(), allow_writes: false, can_edit_presentation: false }) : json(project)));
   await client.connect();
@@ -543,6 +557,25 @@ describe('Api stored review workspace', () => {
       expect(urls[index].href).not.toContain('private-token');
       if (index >= 1 && index <= 3) expect(urls[index].searchParams.get('snapshot')).toBe(reviewSnapshot.snapshot_id);
     }
+  });
+
+  it('opts into active and finished queue projections without broadening the legacy wire', async () => {
+    setupLocation();
+    const client = api();
+    await connect(client);
+    const closed = { ...reviewPull, merged_at: undefined, state: 'closed', closed_at: '2026-09-01T00:00:00Z', queue_position: 0 };
+    const active = { ...reviewQueue, items: [closed], head_position: 10, has_more: true, cursor: 'active_cursor' };
+    const merged = { ...reviewPull, number: 2, queue_position: 1, recent_runs: [{ ...reviewRun, pull_number: 2 }] };
+    const finished = { ...reviewQueue, items: [merged, closed] };
+    const wrongState = { ...finished, items: [{ ...closed, state: 'open', closed_at: undefined }] };
+    const fetchMock = vi.fn().mockResolvedValueOnce(json(active)).mockResolvedValueOnce(json(finished))
+      .mockResolvedValueOnce(json(wrongState)).mockResolvedValueOnce(json(finished));
+    vi.stubGlobal('fetch', fetchMock);
+    expect((await client.reviewQueue({ view: 'active' })).head_position).toBe(10);
+    expect((await client.reviewQueue({ view: 'finished' })).items.map(item => item.state)).toEqual(['merged', 'closed']);
+    await expect(client.reviewQueue({ view: 'finished' })).rejects.toMatchObject({ code: 'invalid_response' });
+    await expect(client.reviewQueue()).rejects.toMatchObject({ code: 'invalid_response' });
+    expect(fetchMock.mock.calls.map(call => new URL(call[0]).searchParams.get('view'))).toEqual(['active', 'finished', 'finished', null]);
   });
 
   it.each(['preparing', 'held', 'prepared'])('preserves the distinct %s attempt state in queue and pull reads', async (state) => {

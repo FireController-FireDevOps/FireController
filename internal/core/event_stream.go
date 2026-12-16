@@ -30,6 +30,26 @@ func (s *Store) streamMessageEvents(ctx context.Context, scope Scope, cursor str
 		}, heartbeat, heartbeatInterval)
 }
 
+// StreamFeedPage is a bounded, typed host projection read outside network writes.
+type StreamFeedPage struct {
+	Cursor  string
+	HasMore bool
+	Count   int
+	Deliver func() error
+}
+
+// StreamHostWakeAttention shares the native commit-backed stream loop but
+// retains its independent manager scope and signed project/host cursor.
+func (s *Store) StreamHostWakeAttention(ctx context.Context, scope Scope, cursor, feed string, read func(int64) (StreamFeedPage, error), heartbeat func() error) error {
+	if !scope.Administrative() || scope.BrowserSession() || scope.ProjectID == "" {
+		return Fail("forbidden", "A project manager bearer is required for the Codex host feed.", 403)
+	}
+	return s.streamEvents(ctx, scope, cursor, feed, hostWakeTopic(scope.ProjectID), func(after int64) (streamEventPage, error) {
+		p, err := read(after)
+		return streamEventPage{p.Cursor, p.HasMore, p.Count, p.Deliver}, err
+	}, heartbeat, 15*time.Second)
+}
+
 // Both feeds share subscription ownership, authorization heartbeats and delivery
 // advancement. Typed readers retain each feed's independent wire and filtering.
 type streamEventPage struct {
@@ -130,7 +150,11 @@ func streamWithPosition[P any](s *Store, ctx context.Context, scope Scope, curso
 			case <-heartbeats.C:
 				// Check current authorization, without replay/domain scans, and
 				// close the read transaction before touching a slow transport.
-				err = s.Read(ctx, scope, func(context.Context, *sql.Tx) error { return nil })
+				readAuthorization := s.Read
+				if topic == hostWakeTopic(scope.ProjectID) {
+					readAuthorization = s.ReadWakeManager
+				}
+				err = readAuthorization(ctx, scope, func(context.Context, *sql.Tx) error { return nil })
 				if ctxErr := ctx.Err(); ctxErr != nil {
 					return ctxErr
 				}

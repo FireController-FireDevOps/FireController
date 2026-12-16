@@ -17,6 +17,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/benhook1013/FireController/internal/client"
+	"github.com/benhook1013/FireController/internal/privateartifact"
 )
 
 type historyInvocation struct {
@@ -239,8 +240,6 @@ func prepareHistoryExport(h *historyInvocation) error {
 	return nil
 }
 
-var errHistoryExportVolumeACL = errors.New("export volume does not enforce file ACLs")
-
 // Publish the completed private file atomically without replacing an existing
 // path, including a symlink. No provider text is written to the agent's stdout.
 func exportHistoryPage(ctx context.Context, h *historyInvocation, capture client.HistoryCapture) (historyExportReceipt, error) {
@@ -257,7 +256,7 @@ func exportHistoryPage(ctx context.Context, h *historyInvocation, capture client
 		return receipt, err
 	}
 	file, err := createHistoryExportFile(h.outputDirectory)
-	if errors.Is(err, errHistoryExportVolumeACL) {
+	if errors.Is(err, privateartifact.ErrACLUnsupported) {
 		return receipt, &client.Error{Code: "export_failed", Message: "The selected volume does not support persistent file ACLs.", Action: "Choose an output directory on a volume that supports persistent ACLs, such as NTFS.", Status: 400}
 	}
 	if err != nil {

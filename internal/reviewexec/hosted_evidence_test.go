@@ -320,3 +320,34 @@ func TestHostedStandingZeroRejectsSubmittedReviewVariant(t *testing.T) {
 		t.Fatal("standing zero-finding evidence accepted submitted-review metadata")
 	}
 }
+
+func TestHostedEvidenceArchitectureRemainsPathlessAndBound(t *testing.T) {
+	for _, change := range []string{"valid", "inline path", "line", "side", "comment", "foreign review", "source mismatch"} {
+		t.Run(change, func(t *testing.T) {
+			h, a, r := hostedEvidenceMetadataFixture()
+			s := &h.Sources[1]
+			s.Kind = "architecture"
+			s.SourceKey = fmt.Sprintf("hosted-review:%d:architecture:%s", s.ReviewID, s.Fingerprint)
+			r.Findings[1] = reviewprovider.ParsedFinding{Title: "Architecture: clearer settings"}
+			switch change {
+			case "inline path":
+				r.Findings[1].Path = "settings.go"
+			case "line":
+				r.Findings[1].StartLine = 1
+			case "side":
+				s.Side = "RIGHT"
+			case "comment":
+				s.CommentID = 12
+			case "foreign review":
+				s.ReviewID = 30
+				s.SourceKey = fmt.Sprintf("hosted-review:%d:architecture:%s", s.ReviewID, s.Fingerprint)
+			case "source mismatch":
+				s.SourceKey += "x"
+			}
+			err := validateHostedEvidenceMetadata(h, a, r)
+			if (err == nil) != (change == "valid") {
+				t.Fatalf("unexpected validation: %v", err)
+			}
+		})
+	}
+}

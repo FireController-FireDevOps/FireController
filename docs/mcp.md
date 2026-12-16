@@ -69,6 +69,7 @@ Startup validates configuration without opening the credential or contacting the
 | `doctor` | No fields; verified instance/project/worker identity. |
 | `workers_list` | Optional limit/cursor/include_retired; one compact active or explicitly historical worker page. |
 | `worker_pause_read` | No fields; bound worker’s explicit pause, reason and independent revision. |
+| `worker_wake_location_read` | No fields; read only the [bound worker’s own Codex chat enrollment](worker-wake.md). |
 | `worker_pause_history` | Optional limit/cursor; one explicit newest-first pause-history page. |
 | `jobs_list` | Optional worker_id/status/limit/cursor; one compact job page. |
 | `jobs_assigned` | Optional status/limit/cursor; one compact page assigned to the bound worker. |
@@ -84,6 +85,7 @@ Startup validates configuration without opening the credential or contacting the
 | `map_entry_history` | Required entry_id and optional limit/cursor; compact newest-first revision summaries. |
 | `map_entry_revision_read` | Required entry_id/revision; one complete immutable editorial snapshot. |
 | `map_entry_create` | Required idempotency_key/entry; create one bounded workstream, return point or section. |
+| `map_entry_update` | Required idempotency key, entry ID, expected revision and selected changes. Omitted fields are preserved. |
 | `map_entry_replace` | Required idempotency_key/entry_id/expected_revision/entry; full guarded replacement, preserving retained phase IDs; include the current position to keep it. |
 | `job_workstream_read` | Required job_id; independent association revision and captured-at-association title. |
 | `job_workstream_replace` | Required idempotency_key/job_id/expected_revision/workstream_id; select a scoped active workstream or explicitly clear with empty text. |
@@ -152,6 +154,8 @@ Startup validates configuration without opening the credential or contacting the
 | `jobs_create` | Required idempotency_key/title; optional brief/worker_id/status; compact job receipt. |
 | `job_update` | Required job_id/expected_revision/idempotency_key and at least one of title, brief, worker_id, status, blocked_by or progress. Progress may include summary, next, blocker and evidence. One guarded atomic update and compact receipt. |
 | `worker_pause_replace` | Required idempotency_key/expected_revision/paused/reason; guarded bound-worker pause, with empty reason required for resume. |
+| `worker_wake_location_claim` | Required idempotency_key/kind/host/target; enroll the bound worker’s existing Codex chat using its own host and thread. An identical claim does not replay history. See [wake delivery](worker-wake.md). |
+| `worker_wake_location_clear` | Required idempotency_key; clear the bound worker’s own enrollment, invalidating later checks for its former generation. Does not recall a wake already handed off. |
 | `job_primary_replace` | Required idempotency_key/expected_revision/job_id; bound worker’s guarded focus replacement, empty job ID clears. |
 | `job_checklist_replace` | Required idempotency_key/job_id/expected_job_revision/expected_revision/items; guarded ordered replacement and compact changed/unchanged receipt. |
 | `note_create` | Required idempotency_key/body; optional worker_id/job_id/phase/kind; compact creation receipt. |
@@ -192,7 +196,7 @@ The [worker primary-job contract](worker-focus.md) owns focus semantics and proo
 
 ## Discovery page boundary
 
-The bounded current catalog fits on the first `tools/list` page (configured page size 128), including messaging, worker listing and pause tools. Cursor-aware clients still follow `nextCursor` for a larger catalog. Default discovery checks compare the complete expected tool set; a synthetic 129-tool server exercises actual 128-plus-one SDK pagination without changing production tools.
+The bounded current catalog fits on the first `tools/list` page (configured page size 160), including messaging, worker listing and pause tools. Cursor-aware clients still follow `nextCursor` for a larger catalog. Default discovery checks compare the complete expected tool set; a synthetic 161-tool server exercises actual 160-plus-one SDK pagination without changing production tools.
 
 Clean source `e65315f3141fcba180499110cb0a5ad6f4948d6c` passed the actual packaged daemon/CLI/MCP stdio workload on its first run in 0.208 seconds, including first-page critical-tool assertions. All 567 tracked source/asset hashes and three clean CGO-free executable hashes stayed unchanged. The tested `fcmcp` SHA-256 was `36f9954648d3c12cbc45fd26212d22bf3cb8a234a90e603f258971c73ad2cf75`. Focused discovery/map and documentation-inventory checks, race and vet passed separately. This establishes the supplied server and official SDK behavior; it makes no claim about a particular installed agent host's pagination.
 

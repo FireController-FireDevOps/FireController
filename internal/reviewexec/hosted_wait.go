@@ -384,39 +384,7 @@ func (e *Engine) ControlOperation(ctx context.Context, scope core.Scope, key, id
 		if input.Action == "abandon_reply_wait" {
 			return e.abandonHostedReplyWait(ctx, tx, scope, o)
 		}
-		if o.State != "queued" || o.AttemptID != "" {
-			return nil, core.Fail("review_operation_started", "Only an undispatched queued review can be paused, resumed or cancelled; provider work is unchanged.", 409)
-		}
-		if err := rejectMissingRetryWait(ctx, tx, o); err != nil {
-			return nil, err
-		}
-		paused := input.Action == "pause"
-		state := "queued"
-		if input.Action == "cancel" {
-			state = "cancelled"
-		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO review_operation_waits(operation_id,paused) VALUES(?,?) ON CONFLICT(operation_id) DO UPDATE SET paused=excluded.paused`, id, paused); err != nil {
-			return nil, err
-		}
-		at, err := attemptRecordingStamp(ctx, tx, o, nil, e.sampleAttemptTime())
-		if err != nil {
-			return nil, err
-		}
-		reason := ""
-		if state == "queued" && o.Reason == cliDraftWait {
-			reason = o.Reason
-		}
-		if _, err := tx.ExecContext(ctx, `UPDATE review_operations SET state=?,revision=revision+1,reason=?,updated_at=? WHERE id=?`, state, reason, at, id); err != nil {
-			return nil, err
-		}
-		if err := core.AppendEvent(ctx, tx, scope, "review.operation_updated", id, o.Revision+1, map[string]string{"action": input.Action}); err != nil {
-			return nil, err
-		}
-		receipt := OperationControlReceipt{ID: id, State: state, Revision: o.Revision + 1, Paused: paused}
-		if o.Wait != nil {
-			receipt.RetryNotBefore = o.Wait.RetryNotBefore
-		}
-		return receipt, nil
+		return e.applyQueuedOperationControl(ctx, tx, scope, o, input.Action, "")
 	})
 	if err == nil {
 		e.notifyOperation(id)
@@ -426,6 +394,50 @@ func (e *Engine) ControlOperation(ctx context.Context, scope core.Scope, key, id
 		}
 	}
 	return result, err
+}
+
+// applyQueuedOperationControl keeps manual and lifecycle withdrawal on the same
+// wait/update path. It never controls an admitted attempt.
+func (e *Engine) applyQueuedOperationControl(ctx context.Context, tx *sql.Tx, scope core.Scope, o Operation, action, terminalReason string) (any, error) {
+	id := o.ID
+	if o.Revision == math.MaxInt64 {
+		return nil, conflict()
+	}
+	if o.State != "queued" || o.AttemptID != "" {
+		return nil, core.Fail("review_operation_started", "Only an undispatched queued review can be paused, resumed or cancelled; provider work is unchanged.", 409)
+	}
+	// With no admitted attempt, recording time validates only this
+	// operation's timestamps. Refuse malformed timing before any write.
+	at, err := attemptRecordingStamp(ctx, tx, o, nil, e.sampleAttemptTime())
+	if err != nil {
+		return nil, newStoredUnavailable(storedOperationIdentity, "Stored review attempt timing is unavailable.")
+	}
+	if err := rejectMissingRetryWait(ctx, tx, o); err != nil {
+		return nil, err
+	}
+	paused := action == "pause"
+	state := "queued"
+	if action == "cancel" {
+		state = "cancelled"
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO review_operation_waits(operation_id,paused) VALUES(?,?) ON CONFLICT(operation_id) DO UPDATE SET paused=excluded.paused`, id, paused); err != nil {
+		return nil, err
+	}
+	reason := terminalReason
+	if state == "queued" && o.Reason == cliDraftWait {
+		reason = o.Reason
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE review_operations SET state=?,revision=revision+1,reason=?,updated_at=? WHERE id=?`, state, reason, at, id); err != nil {
+		return nil, err
+	}
+	if err := core.AppendEvent(ctx, tx, scope, "review.operation_updated", id, o.Revision+1, map[string]string{"action": action}); err != nil {
+		return nil, err
+	}
+	receipt := OperationControlReceipt{ID: id, State: state, Revision: o.Revision + 1, Paused: paused}
+	if o.Wait != nil {
+		receipt.RetryNotBefore = o.Wait.RetryNotBefore
+	}
+	return receipt, nil
 }
 
 func (e *Engine) controlOperationHTTP(w http.ResponseWriter, r *http.Request) {

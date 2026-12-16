@@ -78,6 +78,7 @@ func schedulerDone(t *testing.T, done <-chan error, wantError bool) {
 type schedulerProvider struct {
 	*driverHostedProvider
 	repositoryError   error
+	activityError     error
 	alterSnapshot     func(*reviewprovider.HostedPublicationSnapshot)
 	repositoryStarted chan struct{}
 	repositories      atomic.Int64
@@ -102,6 +103,12 @@ func (p *schedulerProvider) ObserveHosted(ctx context.Context, repo string, numb
 		p.alterSnapshot(&snapshot)
 	}
 	return snapshot, err
+}
+func (p *schedulerProvider) ObserveHostedActivity(ctx context.Context, repo, head string, selector reviewprovider.HostedActivitySelector) (reviewprovider.HostedActivity, error) {
+	if p.activityError != nil {
+		return reviewprovider.HostedActivity{}, p.activityError
+	}
+	return p.driverHostedProvider.ObserveHostedActivity(ctx, repo, head, selector)
 }
 func (p *schedulerProvider) CurrentActor(context.Context) (reviewprovider.Author, error) {
 	p.currentActors.Add(1)
@@ -316,6 +323,55 @@ func TestHostedSchedulerProviderBackoffCapsAndHonorsRetryAfter(t *testing.T) {
 	gate.interval(t, 5*time.Minute)
 	if f.provider.queries != 1 || f.provider.reviews != 1 || p.currentActors.Load() != 0 {
 		t.Fatal("provider backoff invoked another action")
+	}
+	cancel()
+	schedulerDone(t, done, false)
+}
+
+type hostedDispatchActivityProvider struct {
+	*driverHostedProvider
+	originalChecks int
+}
+
+func (p *hostedDispatchActivityProvider) ObserveHostedActivity(ctx context.Context, repo, head string, selector reviewprovider.HostedActivitySelector) (reviewprovider.HostedActivity, error) {
+	if !selector.TriggerAt.IsZero() {
+		p.originalChecks++
+		return reviewprovider.HostedActivity{}, &reviewprovider.Error{Code: "provider_rate_limited", RetryAfterSeconds: 3600}
+	}
+	return p.driverHostedProvider.ObserveHostedActivity(ctx, repo, head, selector)
+}
+
+func TestHostedDispatchLeavesOptionalActivityToRecovery(t *testing.T) {
+	f := newHostedDriverFixture(t)
+	op, attempt := f.prepareHosted(t)
+	f.hosted.capability.Hosted.ProgressMode = "check_run"
+	f.hosted.capability.Hosted.ProgressAppID = 17
+	f.provider.partial = true
+	provider := &hostedDispatchActivityProvider{driverHostedProvider: f.provider}
+	f.hosted.provider = provider
+	result, err := f.hosted.Dispatch(t.Context(), op, attempt, f.callback(t, &attempt))
+	if err != nil || result.State != "uncertain" || f.provider.observations != 1 || f.provider.reviews != 1 || provider.originalChecks != 0 {
+		t.Fatalf("dispatch states or reads changed: result=%+v err=%v observations=%d reviews=%d original checks=%d", result, err, f.provider.observations, f.provider.reviews, provider.originalChecks)
+	}
+}
+
+func TestHostedSchedulerRetainsOptionalActivityRetryFloor(t *testing.T) {
+	f, attempt, provider := schedulerUncertainFixture(t)
+	f.hosted.capability.Hosted.ProgressMode = "check_run"
+	f.hosted.capability.Hosted.ProgressAppID = 17
+	f.provider.partial = true
+	provider.activityError = &reviewprovider.Error{Code: "provider_rate_limited", RetryAfterSeconds: 3600}
+	gate := newSchedulerGate(f.hosted)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	done, err := f.hosted.StartRecovery(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gate.interval(t, time.Hour)
+	if hostedDriverJournal(t, f, attempt.ID) != "active" || f.provider.observations != 1 ||
+		f.provider.reviews != 1 || cliCount(t, f.store, `SELECT count(*) FROM review_execution_reservations`) != 1 {
+		t.Fatal("optional retry timing changed attempt settlement, reservation, or trigger")
 	}
 	cancel()
 	schedulerDone(t, done, false)

@@ -8,7 +8,7 @@ type MetadataOwner = {
   current(): boolean;
   retry: boolean;
   appearance(value: Presentation): void;
-  refresh(page: ProjectMetadataPage | undefined, signal: AbortSignal, presentation: Presentation): Promise<void>;
+  refresh(page: ProjectMetadataPage | undefined, signal: AbortSignal, presentation: Presentation, editorialTerminal: (error: unknown) => void): Promise<void>;
   status(value: LiveStatus): void;
   failure(error: unknown): void;
 };
@@ -20,6 +20,12 @@ export function startMetadataAttempt(source: MetadataSource, initial: Presentati
   const controller = new AbortController();
   const signal = AbortSignal.any([owner.lifetime, controller.signal]);
   const current = () => !signal.aborted && owner.current();
+  const fail = (error: unknown) => {
+    if (!current()) return;
+    controller.abort();
+    owner.status('closed');
+    owner.failure(error);
+  };
   const done = (async () => {
     if (!current()) return;
     owner.status('connecting');
@@ -31,7 +37,7 @@ export function startMetadataAttempt(source: MetadataSource, initial: Presentati
       let candidate = visible;
       for (let retries = 0; current(); retries++) {
         try {
-          await owner.refresh(page, signal, candidate);
+          await owner.refresh(page, signal, candidate, fail);
           return candidate;
         } catch (error) {
           if (!(error instanceof WorkerOrderRefreshMismatch) || !current()) throw error;
@@ -70,10 +76,6 @@ export function startMetadataAttempt(source: MetadataSource, initial: Presentati
       },
       status: value => { if (current()) owner.status(value); },
     }, signal);
-  })().catch(error => {
-    if (!current()) return;
-    owner.status('closed');
-    owner.failure(error);
-  });
+  })().catch(fail);
   return { cancel: () => controller.abort(), done };
 }

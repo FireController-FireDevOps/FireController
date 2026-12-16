@@ -1,0 +1,79 @@
+# Codex worker wake delivery
+
+The enrollment tools bind a worker to an **existing Codex chat** on its own host.
+Run the claim from the chat's own FireController worker binding, using the chat's
+actual thread ID and the hostname visible to the Codex process. Reading, replacing
+or clearing a location requires a connector credential explicitly bound to that
+worker in the project. Selecting a worker for request attribution on an ordinary
+project credential does not grant enrollment authority. The native project-manager
+profile used by the host helper is separate from enrollment.
+
+Enrollment records a proposal, not a delivery authorization. An instance
+administrator must independently verify the worker's intended existing chat on
+the named host, then approve its exact current revision, claim generation, host, and target through
+the native `PUT /api/v1/projects/{project_id}/wake/approvals/{worker_id}` route.
+Use the usual idempotency key and JSON fields `expected_revision`, `expected_claim_generation`, `host`, and `target`. The worker reads its own `GET /api/v1/projects/{project_id}/workers/{worker_id}/wake-location` using a connector credential with project read access explicitly bound to that worker. It passes the response's `revision`, `claim_generation`, `host`, and `target` to the instance administrator; the first two map to `expected_revision` and `expected_claim_generation`. The worker refreshes the same read after approval to see the new generation and `host_wake: true`. Administrator or manager access alone does not grant this self-read. The manager's `GET /api/v1/projects/{project_id}/wake/claims/{worker_id}` revalidates an existing approved delivery against its known host, generation, and attention sequence; it does not supply the enrollment revision. Previously saved claims are not automatically approved.  Clearing
+or changing a claim invalidates approval, and each new approval starts delivery
+at that point without replaying earlier attention. One host/chat destination
+cannot have two approved workers. Merely knowing its coordinates is not proof.
+
+Run the Unix/WSL host helper as the same OS user as Codex, using a native
+FireController profile bound to one project with management permission. For
+example, from the repository root:
+
+```sh
+go build -o /tmp/fc-wake ./tools/wake
+/tmp/fc-wake --profile-file /path/to/profiles.json --profile project-manager
+```
+
+Run one helper per selected project and host. The helper subscribes to a
+project-manager host feed; ordinary worker/project event subscriptions are
+unchanged. The feed transmits only eligible wake coordinates, not message or
+job contents. Before a local enqueue the helper checks that the exact attention
+and claim are still valid for the same worker, project, host and generation.
+Paused/retired workers, superseded locations, and no-longer-pending work are not
+eligible. Clearing, replacing, or pausing a claim takes effect on the next
+check; a wake that already passed its final check can still enqueue afterward.
+There is no recall or strict handoff fence. The host cursor still advances
+past events it observes while their worker is paused, so that worker cannot
+block other workers on the host. Resuming does not backfill those skipped
+wake notifications. The original messages and jobs are not acknowledged or
+changed and remain available in FireController.
+
+## Moving a binding without a late wake from the old helper
+
+For a coordinated handoff, pause the worker and stop all Codex wake helpers
+serving the old project/host. Stop gracefully and wait for both the helpers and
+any in-flight `codex queue` child processes for the old binding to exit before
+clearing or replacing it. If a helper was forced to stop, separately verify its
+queue child is no longer running; the parent exiting does not prove that. Do not
+interrupt unrelated queue work. A pause or clear alone is not the barrier. If
+any old helper or its queue child cannot be accounted for, do not claim an
+exclusive handoff. A reminder already accepted
+by Codex, including one whose enqueue result was uncertain, cannot be recalled.
+
+Once the new binding is verified, resume the worker and restart the helper
+under its normal project/host configuration. Stopping a helper affects all
+workers it serves; it does not discard their original FireController work. Keep the
+helpers stopped if rolling back to a Controller build without destination
+approval; that build cannot enforce the approval boundary.
+
+The helper starts at the current head; it does not replay old messages or jobs
+on first setup. It persists its cursor and current batch together in local state
+and coalesces pending attention per worker. After a restart it does not retry an
+enqueue whose outcome is uncertain; Codex queue does not expose an idempotency
+receipt. A crash exactly at that boundary can lose a notification, but does not
+acknowledge the original message or job. Those remain available in FireController.
+
+Separately, persisted attention is eligible for restart delivery only while its original event is at most seven days old. Revalidation drops older candidates without attempting to enqueue them, even if the binding is unchanged and the message is still unacknowledged or work remains assigned. This is expiry before enqueue, not an uncertain enqueue, and does not remove or acknowledge the original work. After an outage longer than seven days, check remaining inbox messages and assigned jobs directly in FireController.
+
+The delivery is one fixed reminder to check the inbox and assigned jobs, never
+content supplied by a job or message. It does not open new chats, start arbitrary
+programs, send a digest or steer a running turn. When the same user's local
+Codex control socket is available, the helper ensures the selected existing
+chat is loaded so it can process its queue. A temporary load failure can get
+one retry with its own short timeout; this never runs the queue command again.
+Before sending the local request, the helper verifies that the connected socket
+peer is the current user (Linux, macOS, and FreeBSD). This verifies the OS
+account, not the peer executable. If the platform cannot verify the peer, or
+the app-server is unavailable, the wake remains queued until the chat opens.

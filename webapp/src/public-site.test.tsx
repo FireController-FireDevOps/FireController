@@ -19,13 +19,27 @@ describe('public project browser', () => {
     const html = renderToStaticMarkup(<MemoryRouter><PublicSnapshotView snapshot={fixture()} /></MemoryRouter>);
     expect(html).toContain('Roadmap'); expect(html).toContain('Builder lane'); expect(html).toContain('Public milestone'); expect(html).toContain('Retain merged work'); expect(html).toContain('merged');
     expect(html).toContain('aria-label="Hosted review rounds"'); expect(html).toContain('aria-label="CLI review rounds"'); expect(html).toContain('Incomplete coverage'); expect(html).toContain('Time unknown'); expect(html).toContain('Duration unknown');
-    expect(html).toContain('No progress summaries have been published'); expect(html).toContain('Powered by'); expect(html).toContain('flame'); expect(html).toContain('href="/"');
+    expect(html).not.toContain('No progress summaries have been published'); expect(html).not.toContain('href="#progress"'); expect(html).toContain('Powered by'); expect(html).toContain('flame'); expect(html).toContain('href="/"');
     expect(html).toContain('&lt;script&gt;literal approved text&lt;/script&gt;'); expect(html).not.toContain('<script>'); expect(html).not.toContain('iframe'); expect(html).not.toMatch(/project_id|actor_id|snapshot_id|review_evidence_|public_round_/u);
   });
   it('labels approved history as frozen and only links to public current view', () => {
     const html = renderToStaticMarkup(<MemoryRouter><PublicSnapshotView snapshot={fixture()} historical /></MemoryRouter>);
     expect(html).toContain('Revision 2 · frozen'); expect(html).toContain('approved revision is frozen'); expect(html).toContain('href="/public/showcase"'); expect(html).not.toContain('/projects/'); expect(html).not.toContain('Live published view');
   });
+  it.each([false, true])('renders public Markdown without activating prose links (historical=%s)', historical => {
+    const value = fixture();
+    value.content.description = '## Purpose\n\nUse **agents** together. [About reference](https://elsewhere.example/about) ![Private image](https://elsewhere.example/track.png)';
+    value.content.project_map[0].description = '## Card detail\n\nA short *update*.\n\n- A milestone\n- [Map reference](https://elsewhere.example/map)';
+    value.content.progress = [{ key: 'job', title: 'Approved progress', description: '[Job reference](#borrowed-details)', phase: '', status: '', links: [{key: 'approved', label: 'Approved guide', url: 'https://example.com/guide' }] }];
+    const html = renderToStaticMarkup(<MemoryRouter><PublicSnapshotView snapshot={value} historical={historical} /></MemoryRouter>);
+    expect(html).toContain('<h3>Purpose</h3>'); expect(html).toContain('<h4>Card detail</h4>');
+    expect(html).toContain('<strong>agents</strong>'); expect(html).toContain('<em>update</em>'); expect(html).toContain('public-editorial'); expect(html).toContain('public-story');
+    for (const label of ['About reference', 'Map reference', 'Job reference']) expect(html).toContain(`<span>${label}</span>`);
+    expect(html).not.toContain('elsewhere.example'); expect(html).not.toContain('borrowed-details');
+    expect(html).toContain('href="https://example.com/guide"'); expect(html).toContain('href="https://example.com/project"'); expect(html).toContain('rel="noreferrer noopener"');
+    expect(html).not.toContain('private_extra'); expect(html).not.toContain('/projects/');
+  });
+
 });
 
 it.each([

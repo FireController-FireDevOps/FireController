@@ -162,3 +162,27 @@ func TestHostedObserverSafeCodesAndRace(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+func TestHostedObserverOriginalCheckIdentityAndFinishAreNotRebound(t *testing.T) {
+	e, o := observerFixture(t)
+	first := e.BeginHostedObserver("test-capability", o.ProjectID, o.ID, o.AttemptID)
+	at := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	e.RecordHostedObserverCheckActivity(first, reviewprovider.HostedActivity{SourceID: 1, State: "active", ObservedAt: at})
+	if got := e.HostedObserverOriginalCheckID(first); got != 1 {
+		t.Fatal(got)
+	}
+	e.RecordHostedObserverCheckActivity(first, reviewprovider.HostedActivity{SourceID: 2, State: "idle", ObservedAt: at.Add(time.Second)})
+	if got := e.observerStatus(o); got.OriginalCheckState != "active_when_observed" || got.OriginalCheckObservedAt != hostedObserverTime(at) {
+		t.Fatal(got)
+	}
+	end := at.Add(2 * time.Second)
+	e.RecordHostedObserverCheckActivity(first, reviewprovider.HostedActivity{SourceID: 1, State: "idle", ObservedAt: end})
+	e.RecordHostedObserverCheckActivity(first, reviewprovider.HostedActivity{SourceID: 1, State: "active", ObservedAt: end.Add(time.Second)})
+	if got := e.observerStatus(o); got.OriginalCheckState != "check_finished" || got.OriginalCheckObservedAt != hostedObserverTime(end) {
+		t.Fatal(got)
+	}
+	e.FinishHostedObserver(first, end, time.Time{}, "publication_not_proven", nil)
+	if got := e.observerStatus(o); got.State != "waiting" {
+		t.Fatal(got)
+	}
+}

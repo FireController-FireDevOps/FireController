@@ -101,7 +101,7 @@ func (c *queueWindowCache) put(key queueWindowPlanKey, plan *queueWindowPlan) {
 
 func buildQueueWindowPlan(ctx context.Context, tx *sql.Tx, key queueWindowPlanKey, configured []int64, priority QueuePriority) (*queueWindowPlan, error) {
 	plan := &queueWindowPlan{head: -1}
-	if !key.topology && key.view != "merged" {
+	if !key.topology && key.view != "merged" && key.view != "finished" {
 		newest, head, err := inspectQueueWindow(ctx, tx, key.project, key.snapshot)
 		if err != nil {
 			return nil, err
@@ -118,7 +118,7 @@ func buildQueueWindowPlan(ctx context.Context, tx *sql.Tx, key queueWindowPlanKe
 	if err != nil {
 		return nil, err
 	}
-	if !key.topology && key.view != "merged" {
+	if !key.topology && key.view != "merged" && key.view != "finished" {
 		parents := displayParents(nodes, repository)
 		moved := parentBaseMovedFromParents(nodes, repository, parents)
 		plan.moves = make([]queueWindowMove, 0, len(moved))
@@ -141,11 +141,17 @@ func buildQueueWindowPlan(ctx context.Context, tx *sql.Tx, key queueWindowPlanKe
 	var moved map[int64]bool
 	if key.view == "merged" {
 		ordered = mergedQueueNodes(nodes)
+	} else if key.view == "finished" {
+		ordered = finishedQueueNodes(nodes)
 	} else {
 		cutoff, _ := time.Parse(time.RFC3339Nano, key.cutoff)
 		nodes = savedQueueNodes(nodes, configured)
 		markPriorityNodes(nodes, priority)
-		ordered, parents = orderedRecentNodesWithTie(nodes, repository, cutoff, key.mode, key.retainedMergeOrder)
+		if key.view == "active" {
+			ordered, parents = activeQueueNodes(nodes, repository, cutoff, key.mode)
+		} else {
+			ordered, parents = orderedRecentNodesWithTie(nodes, repository, cutoff, key.mode, key.retainedMergeOrder)
+		}
 		if key.moved {
 			moved = parentBaseMovedFromParents(nodes, repository, parents)
 		}
