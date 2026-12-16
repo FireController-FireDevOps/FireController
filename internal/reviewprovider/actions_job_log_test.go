@@ -1243,8 +1243,8 @@ func TestIncompleteUnrangedJobLogCapOmitsUnusableCursors(t *testing.T) {
 		{"validated range may continue", false, true, jobLogStreamLimit, jobLogStreamLimit, false, jobLogStreamLimit},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			out := ActionsJobLog{NextOffset: tc.cursor, ResumeOffset: tc.cursor}
-			markUnresumableJobLogCap(&out, tc.unranged, tc.incomplete, tc.end, jobLogStreamLimit)
+			out := ActionsJobLog{NextOffset: tc.cursor, ResumeOffset: tc.cursor, consumedThrough: tc.end}
+			markUnresumableJobLogCap(&out, tc.unranged, tc.incomplete, tc.end, -1, jobLogStreamLimit)
 			if out.Truncated != tc.wantTruncated || out.NextOffset != tc.wantCursor || out.ResumeOffset != tc.wantCursor {
 				t.Fatalf("wrong cap result: %+v", out)
 			}

@@ -217,6 +217,9 @@ func (m *Monitor) reconcileBranchDetector(ctx context.Context, now time.Time) (b
 		if err != nil {
 			return err
 		}
+		f.recovered = slices.DeleteFunc(f.recovered, func(issue Issue) bool {
+			return unreadableBranchIssueProject(issue.Subject, f.branches.unreadable)
+		})
 		return reconcileFindings(ctx, tx, now, []finding{f})
 	})
 	if err == nil {
@@ -789,11 +792,13 @@ func (m *Monitor) pushForExcept(ctx context.Context, now time.Time, filter healt
 	}
 	// Only openings require a current watch. Clearances settle previously accepted pushes.
 	openingProjects := map[string]string{}
+	var unreadableOpeningRoster bool
 	watchScope := func(ctx context.Context, tx *sql.Tx) (string, []any, error) {
-		watches, err := core.AllWatchedBranches(ctx, tx)
+		watches, unreadable, err := core.WatchedBranchRoster(ctx, tx)
 		if err != nil {
 			return "", nil, err
 		}
+		unreadableOpeningRoster = len(unreadable) > 0
 		for _, watch := range watches {
 			for _, branch := range watch.Branches {
 				subject := branchHealthSubject(branchSubject(watch.ProjectID, branch))
@@ -813,6 +818,7 @@ func (m *Monitor) pushForExcept(ctx context.Context, now time.Time, filter healt
 	repeatCutoff := stamp(now.Add(-pushRepeatAfter))
 	var clearCutoff string
 	var pending []Issue
+	normalRank := make(map[string]int, pushPageSize)
 	var reservedClearanceID string
 	m.mu.Lock()
 	after := m.clearanceAfter
@@ -872,6 +878,9 @@ func (m *Monitor) pushForExcept(ctx context.Context, now time.Time, filter healt
 			issue, err := scanIssue(rows)
 			if err != nil {
 				return err
+			}
+			if !clearOnly {
+				normalRank[issue.ID] = len(pending) + 1
 			}
 			pending = append(pending, issue)
 		}
@@ -948,9 +957,13 @@ func (m *Monitor) pushForExcept(ctx context.Context, now time.Time, filter healt
 		m.mu.Unlock()
 	}
 	var failed error
+	if unreadableOpeningRoster {
+		failed = errors.Join(ErrBranchPushWatchRead, core.UnreadableWatchedBranchesError())
+	}
 	blockedWatchProjects := map[string]bool{}
 	openingWatchFailed := false
 	var attemptedClearances []string
+	consumedRank := 0
 	for _, queued := range pending {
 		openingProject := openingProjects[queued.Subject]
 		if blockedWatchProjects[openingProject] && queued.Kind == branchCIKind && queued.State == "open" {
@@ -1033,7 +1046,10 @@ func (m *Monitor) pushForExcept(ctx context.Context, now time.Time, filter healt
 			cursor.resolvedAt, cursor.id = issue.ResolvedAt, issue.ID
 			m.mu.Unlock()
 		}
-		if !clearOnly && len(pending) == pushPageSize && issue.ID != reservedClearanceID && ctx.Err() == nil {
+		// Clearance-first transport order must not rewind the normal SQL
+		// seek. Reserved rows count only if originally on the normal page.
+		if rank := normalRank[issue.ID]; len(normalRank) == pushPageSize && rank > consumedRank && ctx.Err() == nil {
+			consumedRank = rank
 			m.mu.Lock()
 			cursor := &m.normalPushAfter[filter]
 			cursor.lowerPriority = queued.Kind == "wake_failed" || queued.Kind == "wake_stuck" || queued.Kind == "controller_fault"
