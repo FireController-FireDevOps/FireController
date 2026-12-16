@@ -1119,6 +1119,12 @@ export class Api {
           record(item) &&
           typeof item.title === 'string' &&
           typeof item.reason === 'string' &&
+          typeof item.source_run_id === 'string' &&
+          typeof item.source === 'string' &&
+          typeof item.channel === 'string' &&
+          typeof item.source_finding_id === 'string' &&
+          typeof item.severity === 'string' &&
+          (item.route_id === undefined || typeof item.route_id === 'string') &&
           reviewRunID(item.run_id) &&
           pullNumber(item.pull_number) &&
           nonnegative(item.finding) &&
@@ -1472,17 +1478,42 @@ function validRoutedFindingDetail(
   project: string,
   selected: string,
 ): value is ReviewRoutedFindingDetail {
+  if (!record(value) || !record(value.route) || !record(value.source_anchor) || !record(value.source_finding))
+    return false;
+  const { route, source_anchor: anchor, source_finding: finding } = value;
+  const severity = finding.severity;
   return (
-    record(value) &&
-    record(value.route) &&
-    record(value.source_anchor) &&
-    record(value.source_finding) &&
-    value.route.id === selected &&
-    value.route.project_id === project &&
-    ['active', 'superseded'].includes(String(value.route.state)) &&
-    (['unadjudicated', 'accepted', 'rejected', 'deferred']).includes(String(value.route.disposition)) &&
-    ['info', 'low', 'medium', 'high', 'critical', 'unknown'].includes(String(value.source_finding.severity)) &&
-    typeof value.source_finding.title === 'string'
+    route.id === selected &&
+    route.project_id === project &&
+    validAssessmentAnchor(anchor) &&
+    route.repository_id === anchor.repository_id &&
+    pullNumber(route.source_pull_number) &&
+    route.source_pull_number === anchor.pull_number &&
+    route.source_head_sha === anchor.candidate_sha &&
+    typeof route.source_evidence_id === 'string' &&
+    /^review_evidence_[a-f0-9]{32}$/u.test(route.source_evidence_id) &&
+    nonnegative(route.finding) &&
+    route.finding < 100 &&
+    route.finding === finding.finding &&
+    positive(route.revision) &&
+    (route.target_pull_number === 0 || pullNumber(route.target_pull_number)) &&
+    (route.state === 'active' || route.state === 'superseded') &&
+    (route.disposition === 'unadjudicated' || route.disposition === 'accepted' || route.disposition === 'rejected' || route.disposition === 'deferred') &&
+    checkpointText(route.routing_reason, 2048, true) &&
+    checkpointText(route.reason, 2048, false) &&
+    (typeof route.actor_id === 'string' && /^[A-Za-z0-9_-]{0,128}$/u.test(route.actor_id)) &&
+    maybeTimestamp(route.decided_at) &&
+    sha(route.fix_sha) &&
+    checkpointText(route.proof_note, 2048, false) &&
+    maybeTimestamp(route.fixed_at) &&
+    typeof severity === 'string' &&
+    ['info', 'low', 'medium', 'high', 'critical', 'unknown'].includes(severity) &&
+    typeof finding.title === 'string' &&
+    typeof finding.detail === 'string' &&
+    typeof finding.path === 'string' &&
+    nonnegative(finding.start_line) &&
+    nonnegative(finding.end_line) &&
+    (finding.start_line === 0 || finding.end_line === 0 || finding.end_line >= finding.start_line)
   );
 }
 function validObligationItem(value: unknown, number: number): boolean {

@@ -2,7 +2,8 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { WorkspaceContext, type Session } from './workspace';
-import { ReviewRoutedFindingDetails } from './review-routed-findings';
+import { MemoryRouter } from 'react-router';
+import { ReviewRoutedFindingDetails, ReviewRoutedFindings } from './review-routed-findings';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Api } from './api';
 import type {
@@ -122,7 +123,7 @@ describe('routed findings API boundary', () => {
           disposition: state === 'fixed' ? 'accepted' : state,
           revision: 2,
           reason: 'Explicit receiving decision',
-          actor_id: 'principal_receiver',
+          actor_id: '_retained_receiver',
           decided_at: at,
         });
       if (state === 'fixed')
@@ -319,11 +320,56 @@ describe('current review row reconciliation', () => {
     }
   });
 
+  const deferredProvenance = {
+    source_run_id: '', source: 'native', channel: 'cli', source_finding_id: '', severity: 'low',
+  };
+
+  it.each([
+    ['route', { revision: '2' }], ['route', { target_pull_number: -1 }],
+    ['route', { source_evidence_id: 'other-evidence' }], ['route', { source_pull_number: 29 }],
+    ['route', { reason: [] }], ['route', { actor_id: {} }], ['route', { decided_at: 0 }],
+    ['route', { fix_sha: 'not-a-commit' }], ['route', { proof_note: [] }], ['route', { fixed_at: 'invalid' }],
+    ['source_anchor', { repository_id: 18 }], ['source_anchor', { pull_number: 30 }],
+    ['source_anchor', { candidate_sha: 'f'.repeat(40) }], ['source_anchor', { base_sha: 'invalid' }],
+    ['source_finding', { finding: 1 }], ['source_finding', { detail: {} }], ['source_finding', { path: [] }],
+    ['source_finding', { start_line: 3.1 }], ['source_finding', { start_line: 13, end_line: 12 }],
+  ] as const)('rejects malformed routed detail in %s (%o)', async (section, bad) => {
+    const api = await connected();
+    const value = detail();
+    Object.assign(value[section], bad);
+    vi.stubGlobal('fetch', vi.fn(async () => json(value)));
+    await expect(api.reviewRoute(routeID)).rejects.toMatchObject({ code: 'invalid_response' });
+  });
+
+  it('exposes the attention reason outside the collapsed detail and does not fetch private detail', () => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const key = ['route-fixture', project.id];
+    const api = { reviewRoute: vi.fn(), reviewRoutedFindings: vi.fn() };
+    const session = { api, controller: new AbortController(), project } as unknown as Session;
+    const workspace = { session, key, home: '/projects/project_one', selectWorker: () => {}, fail: () => {}, ready: true };
+    client.setQueryData([...key, 'reviews', 'current', 'routed-findings', 'attention', ''], {
+      ...page(), view: 'attention', pull_number: 0, items: [{ ...item(), target_state: 'closed' }],
+    });
+    try {
+      const html = renderToStaticMarkup(createElement(MemoryRouter, null,
+        createElement(QueryClientProvider, { client }, createElement(WorkspaceContext.Provider, { value: workspace },
+          createElement(ReviewRoutedFindings, null)))));
+      const reason = html.indexOf('Receiving PR is closed; this route remains open.');
+      const hidden = html.indexOf('hidden=""');
+      expect(reason).toBeGreaterThan(-1);
+      expect(hidden).toBeGreaterThan(reason);
+      const describedBy = /aria-describedby="([^"]+)"/u.exec(html)?.[1];
+      expect(describedBy).toBeTruthy();
+      expect(html).toContain(`id="${describedBy}" class="review-routed-attention-reason"`);
+      expect(api.reviewRoute).not.toHaveBeenCalled();
+    } finally { client.clear(); }
+  });
+
   it('accepts deferred decisions by source or receiving PR and preserves optional legacy values', async () => {
     const api = await connected();
-    const source = { pull_number: 27, run_id: `review_run_${'a'.repeat(32)}`, title: 'Deferred', reason: '',
+    const source = { ...deferredProvenance, pull_number: 27, run_id: `review_run_${'a'.repeat(32)}`, title: 'Deferred', reason: '',
       finding: 0, actor: '', decided_at: '' };
-    const receiver = { ...source, actor: 'principal_one', decided_at: at, target_pull_number: 28 };
+    const receiver = { ...source, actor: 'principal_one', decided_at: at, target_pull_number: 28, route_id: routeID };
     for (const [pull, row] of [[27, source], [28, receiver]] as const) {
       const body = { project_id: project.id, pull_number: pull, total: 1, items: [row], has_more: false };
       vi.stubGlobal('fetch', vi.fn(async () => json(body)));
@@ -334,9 +380,10 @@ describe('current review row reconciliation', () => {
   it.each([
     { finding: '0' }, { finding: -1 }, { actor: 3 }, { decided_at: [] },
     { decided_at: 'not a timestamp' }, { target_pull_number: '28' }, { target_pull_number: 0 },
+    { source_run_id: 0 }, { source: [] }, { channel: false }, { source_finding_id: {} }, { severity: null }, { route_id: [] },
   ])('rejects a malformed deferred row: %o', async (bad) => {
     const api = await connected();
-    const row = { pull_number: 27, run_id: `review_run_${'a'.repeat(32)}`, title: 'Deferred', reason: 'Reason',
+    const row = { ...deferredProvenance, pull_number: 27, run_id: `review_run_${'a'.repeat(32)}`, title: 'Deferred', reason: 'Reason',
       finding: 0, actor: 'principal_one', decided_at: at, ...bad };
     vi.stubGlobal('fetch', vi.fn(async () => json({
       project_id: project.id, pull_number: 27, total: 1, items: [row], has_more: false,
