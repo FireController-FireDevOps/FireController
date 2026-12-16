@@ -52,6 +52,17 @@ it('rejects unsupported source states and receipt or actor expansion', () => {
   for (const item of invalid) expect(validWorkerDeliverySnapshot(item, first.project_id, first.worker_id)).toBe(false);
 });
 
+it('requires well-formed Unicode in assigned and primary job identifiers', () => {
+  const validate = (value: unknown) => validWorkerDeliverySnapshot(value, first.project_id, first.worker_id);
+  for (const id of ['job_\uD800', 'job_\uDC00']) {
+    expect(validate({ ...first, primary_job_id: id })).toBe(false);
+    expect(validate({ ...first, jobs: [{ ...first.jobs[0], id }] })).toBe(false);
+  }
+  const id = 'job_\u{1F680}';
+  expect(validate({ ...first, primary_job_id: id, jobs: [{ ...first.jobs[0], id }] })).toBe(true);
+  expect(validate({ ...first, primary_job_id: '' })).toBe(true);
+});
+
 it('renders literal recorded wait and focus evidence without claiming wake delivery', () => {
   const value = { ...first, jobs: [{ ...first.jobs[0], blocker: '<script>plain text</script>' }] };
   const markup = renderToStaticMarkup(<MemoryRouter><WorkerDeliveryContent home="/project/example" value={value} /></MemoryRouter>);
