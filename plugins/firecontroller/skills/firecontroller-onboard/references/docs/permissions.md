@@ -1,6 +1,6 @@
 # Permission reference
 
-Generated from [the permission table](https://github.com/FireController-FireDevOps/FireController/blob/8e34670b64ec8f0ac8922ad9a031c521b5b1f6dd/internal/permissions/table.go). Regenerate with `go generate ./internal/permissions`.
+Generated from [the permission table](https://github.com/FireController-FireDevOps/FireController/blob/ea33976c6d7adc4ac10a3e3b4fb049cd28fa0f51/internal/permissions/table.go). Regenerate with `go generate ./internal/permissions`.
 
 The base level is the admission requirement. Any additional rule in the last column also applies in the circumstances it describes. An authenticated request may still require a bound worker, a valid resource selector or a supported transport. The [local API](local-api.md) and [remote MCP](remote-mcp.md) describe those contracts.
 
@@ -106,6 +106,7 @@ These rows cover classified Client, Private and Public registrations, including 
 | `GET /api/v1/projects/{project_id}/reviews/publications/{publication_id}` | client | read | |
 | `GET /api/v1/projects/{project_id}/reviews/pulls/{number}` | client | read | |
 | `GET /api/v1/projects/{project_id}/reviews/pulls/{number}/attempts` | client | read | |
+| `GET /api/v1/projects/{project_id}/reviews/pulls/{number}/hosted-attempt/{attempt_id}` | client | read | |
 | `GET /api/v1/projects/{project_id}/reviews/pulls/{number}/runs` | client | read | |
 | `GET /api/v1/projects/{project_id}/reviews/pulls/{pull_number}/following` | client | read | |
 | `GET /api/v1/projects/{project_id}/reviews/pulls/{pull_number}/scheduling` | client | read | |
