@@ -22,8 +22,8 @@ export function JobRevisionArchive({ scopeKey, job, loadPage, loadRevision }: Pr
       {page.isFetching ? <p role="status">Loading job revisions…</p> : page.error ? <p role="status">Job revisions are unavailable.</p> : page.data?.items.length ? <ol>{page.data.items.map(entry => <li key={entry.revision}>
         <button type="button" aria-pressed={revision === entry.revision} onClick={() => setRevision(entry.revision)}>Revision {entry.revision}</button> <span>{entry.state.status}</span>
       </li>)}</ol> : <p className="empty">No retained job revisions.</p>}
-      {cursor && <button type="button" onClick={() => { setCursor(undefined); setRevision(undefined); }}>Newest revisions</button>}
-      {page.data?.has_more && <button type="button" disabled={page.isFetching} onClick={() => { setCursor(page.data?.cursor); setRevision(undefined); }}>Older revisions</button>}
+      {cursor && <button type="button" onClick={() => { setCursor(undefined); setRevision(undefined); }}>First page</button>}
+      {page.data?.has_more && <button type="button" disabled={page.isFetching} onClick={() => { setCursor(page.data?.cursor); setRevision(undefined); }}>Next page</button>}
       {revision !== undefined && (exact.isFetching ? <p role="status">Loading revision {revision}…</p> : exact.error ? <p role="status">Revision {revision} is unavailable.</p> : exact.data && <article aria-label={`Retained revision ${exact.data.revision}`}>
         <h4>{exact.data.state.title}</h4><p className="full-text">{exact.data.state.brief || 'No brief recorded.'}</p>
         {exact.data.state.progress && <JobResumeProgress progress={exact.data.state.progress} revision={exact.data.revision} />}

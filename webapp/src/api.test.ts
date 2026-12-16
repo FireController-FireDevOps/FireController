@@ -1930,6 +1930,35 @@ describe('coordinator job waits and retained revision transport', () => {
     await expect(client.jobWithBlockers(job.id)).rejects.toMatchObject({code:'invalid_response'});
   });
 
+  it('accepts increasing server revision pages and reuses their opaque cursor', async () => {
+    setupLocation();
+    const client = api();
+    await connect(client);
+    const entry = (revision: number) => ({
+      revision, actor_id: 'actor_one', state: { ...job, revision }, created_at: job.created_at,
+    });
+    const first = { items: [entry(1), entry(2)], has_more: true, cursor: 'retained-next' };
+    const second = { items: [entry(3)], has_more: false };
+    const fetcher = vi.fn(async (input: RequestInfo | URL) =>
+      json(new URL(String(input)).searchParams.has('cursor') ? second : first),
+    );
+    vi.stubGlobal('fetch', fetcher);
+    const page = await client.jobHistory(job.id, { limit: 100 });
+    expect(page).toEqual(first);
+    await expect(client.jobHistory(job.id, { limit: 100, cursor: page.cursor })).resolves.toEqual(second);
+    expect(fetcher).toHaveBeenCalledTimes(2);
+    for (const [input] of fetcher.mock.calls) {
+      const request = new URL(String(input));
+      expect(request.pathname).toBe(`/api/v1/projects/project_one/jobs/${job.id}/history`);
+      expect(request.searchParams.get('limit')).toBe('100');
+    }
+    expect(new URL(String(fetcher.mock.calls[1]?.[0])).searchParams.get('cursor')).toBe('retained-next');
+    for (const items of [[entry(2), entry(1)], [entry(1), entry(1)]]) {
+      fetcher.mockImplementationOnce(async () => json({ items, has_more: false }));
+      await expect(client.jobHistory(job.id)).rejects.toMatchObject({ code: 'invalid_response' });
+    }
+  });
+
   it('reads one bounded page or exactly the directly selected revision', async () => {
     setupLocation();
     const client = api();

@@ -1024,9 +1024,10 @@ export class Api {
     const path = this.projectRoute(`jobs/${encodeURIComponent(jobId)}/history`);
     const value = await this.finiteGet(withQuery(path, pageOptions(options)), signal, undefined, 4 << 20);
     if (!validPage(value, defaultLimit(options))) throw new ApiError("invalid_response", "The service returned invalid job revision history.");
-    let previous = Infinity;
+    // The retained history cursor advances from the last emitted revision.
+    let previous = 0;
     for (const item of value.items) {
-      if (!validJobHistoryEntry(item, this.projectId, jobId) || item.revision >= previous) throw new ApiError("invalid_response", "The service returned invalid job revision history.");
+      if (!validJobHistoryEntry(item, this.projectId, jobId) || item.revision <= previous) throw new ApiError("invalid_response", "The service returned invalid job revision history.");
       previous = item.revision;
     }
     return value as Page<import("./types").JobHistoryEntry>;
