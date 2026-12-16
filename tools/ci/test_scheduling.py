@@ -22,6 +22,8 @@ VERIFIER_DEPENDENT_ADMISSION = (
     " && needs.stack-comparison.outputs.merge == inputs.merge)) }}"
 )
 
+VERIFIER_DEPENDENT_EXPRESSION = VERIFIER_DEPENDENT_ADMISSION.removeprefix("    if: ${{ ").removesuffix(" }}")
+
 DISPATCH_DOCS_ONLY = (
     "      docs_only: ${{ github.event_name == 'workflow_dispatch' && 'false'"
     " || steps.select.outputs.docs_only }}"
@@ -73,6 +75,7 @@ def inventory(text):
     """Read the deliberately explicit workflow shape; reject unmapped jobs."""
     raw_jobs = dict(re.findall(r"(?ms)^  ([\w-]+):\n(.*?)(?=^  [\w-]+:\n|\Z)", text.split('\njobs:\n', 1)[1]))
     for name, expected in (
+        ('changes', VERIFIER_DEPENDENT_EXPRESSION), ('static', VERIFIER_DEPENDENT_EXPRESSION),
         ('linux', RACE_ADMISSION), ('qualification', PACKAGED_ADMISSION),
         ('native-smoke', PACKAGED_ADMISSION),
     ):
@@ -150,7 +153,12 @@ def inventory(text):
         assert all(r.strip() == 'ref: ${{ ' + expected_ref + ' }}' for r in refs)
         if job in ('changes', 'static'):
             assert 'needs: [stack-comparison]' in block
-            assert VERIFIER_DEPENDENT_ADMISSION in block
+        if job == 'changes':
+            outputs = re.search(r'(?m)^    outputs:\n((?:^      [^\n]+\n)+)', block)
+            assert outputs is not None, 'changes must declare job outputs'
+            assert re.findall(r'(?m)^      comparison: (.+)$', outputs[1]) == [
+                '${{ needs.stack-comparison.outputs.merge || github.sha }}',
+            ], 'changes must export the verified comparison'
         assert not key('max-parallel', r'\s+').search(block)
         assert not key('concurrency').search(block), f'job {job} must not join a shared lane'
         assert len(key('runs-on', '    ').findall(block)) == 1
@@ -270,7 +278,18 @@ class SchedulingTests(unittest.TestCase):
             inventory(mutated)
         for name in ('changes', 'static'):
             with self.subTest(producer=name):
-                self.assertIn(VERIFIER_DEPENDENT_ADMISSION, jobs[name])
+                self.assertEqual(job_admission(jobs[name]), VERIFIER_DEPENDENT_EXPRESSION)
+                condition = VERIFIER_DEPENDENT_ADMISSION + '\n'
+                moved = jobs[name].replace(condition, '', 1)
+                moved, checkouts = re.subn(
+                    r'(?m)^      - uses: actions/checkout@[^\n]+\n',
+                    lambda match: match[0] + '    ' + condition,
+                    moved, count=1,
+                )
+                self.assertEqual(checkouts, 1)
+                self.assertNotEqual(moved, jobs[name])
+                with self.assertRaises(AssertionError):
+                    inventory(self.text.replace(jobs[name], moved, 1))
                 # The ordinary case must remain admissible with the verifier skipped.
                 without_ordinary_path = VERIFIER_DEPENDENT_ADMISSION.replace(
                     "github.event_name != 'workflow_dispatch' || ", "",
@@ -285,6 +304,13 @@ class SchedulingTests(unittest.TestCase):
                 mutated = jobs[name].replace(VERIFIER_DEPENDENT_ADMISSION, without_success)
                 with self.assertRaises(AssertionError):
                     inventory(self.text.replace(jobs[name], mutated, 1))
+    def test_changes_output_must_export_the_verified_comparison(self):
+        producer = '      comparison: ${{ needs.stack-comparison.outputs.merge || github.sha }}'
+        self.assertEqual(self.text.count(producer), 1)
+        changed = self.text.replace(producer, '      comparison: ${{ github.sha }}', 1)
+        with self.assertRaises(AssertionError):
+            inventory(changed)
+
     def test_dispatch_qualification_cannot_be_excluded(self):
         qualification = self.text.split('\n  qualification:\n', 1)[1].split('\n  native-smoke:\n', 1)[0]
         exclusion = " && github.event_name != 'workflow_dispatch'"
