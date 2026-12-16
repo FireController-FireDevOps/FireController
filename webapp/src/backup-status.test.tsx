@@ -18,9 +18,15 @@ describe('backup health evidence', () => {
     const result = decodeBackupStatus(status);
     expect(result).toBeDefined();
     const html = renderToStaticMarkup(<BackupStatusPanel result={result} />);
-    expect(html).toMatch(/Last completed local copy<\/strong> <time dateTime="2026-12-15T09:15:00Z"/);
+    expect(html).toMatch(/Snapshot time of last successful local backup<\/strong> <time dateTime="2026-12-15T09:15:00Z"/);
     expect(html).toMatch(/Last recorded transfer completion<\/strong> <time dateTime="2026-12-15T09:55:00Z"/);
     expect(html).toContain('Last verified restore</strong> Not recorded');
+  });
+  it('labels a missing local snapshot time as not recorded', () => {
+    const result = decodeBackupStatus({ ...status, local: { state: 'unknown' } });
+    expect(result).toBeDefined();
+    const html = renderToStaticMarkup(<BackupStatusPanel result={result} />);
+    expect(html).toContain('Snapshot time of last successful local backup</strong> Not recorded');
   });
   it('rejects an unbound transfer clock, private extras, and future evidence', () => {
     expect(decodeBackupStatus({...status, offsite: [{...status.offsite[0], last_transfer_at: b}]})).toBeUndefined();

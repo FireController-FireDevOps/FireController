@@ -26,11 +26,9 @@ func Transfer(m Mirror, instance string, now time.Time) TransferStatus {
 	if row.Reason == "report_unavailable" || m.AttemptState != "complete" || row.LastSuccessAt == "" {
 		return result
 	}
-	snapshot, snapshotOK := timestamp(row.LastSuccessAt)
-	attempt, attemptOK := timestamp(row.LastAttemptAt)
-	if snapshotOK && attemptOK && !attempt.Before(snapshot) {
-		result.LastTransferAt = row.LastAttemptAt
-	}
+	// The snapshot's source clock and the transfer completion clock are
+	// independent. Offsite has already validated both against the report.
+	result.LastTransferAt = row.LastAttemptAt
 	return result
 }
 
