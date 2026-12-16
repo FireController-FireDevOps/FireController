@@ -102,7 +102,7 @@ class ValidateCiTests(unittest.TestCase):
             with self.subTest(field=field, value=value):
                 self.assert_rejected(**{**dispatch, field: value})
 
-    def test_selector_uses_full_policy_for_protected_case_variants(self):
+    def test_selector_only_reads_inventory_for_draft_unprotected_comparisons(self):
         with TemporaryDirectory() as path:
             directory = Path(path)
             provider = directory / "gh"
@@ -110,8 +110,8 @@ class ValidateCiTests(unittest.TestCase):
             provider.chmod(0o700)
             output = directory / "output"
             reads = directory / "provider-reads"
-            for base in ("Main", "DEVELOP"):
-                with self.subTest(base=base):
+            for base, draft in (("Main", "true"), ("DEVELOP", "true"), ("feature/stack", "false"), ("feature/stack", ""), ("feature/stack", "true")):
+                with self.subTest(base=base, draft=draft):
                     output.write_text("", encoding="utf-8")
                     result = subprocess.run(
                         ["bash", str(SELECTOR), "topology"], capture_output=True, text=True, env={
@@ -119,6 +119,7 @@ class ValidateCiTests(unittest.TestCase):
                             "GITHUB_EVENT_NAME": "pull_request",
                             "SAME_REPOSITORY": "true",
                             "BASE_REF": base,
+                            "IS_DRAFT": draft,
                             "GITHUB_OUTPUT": str(output),
                             "GITHUB_REPOSITORY": "example/unit",
                             "RUNNER_TEMP": path,
@@ -127,7 +128,7 @@ class ValidateCiTests(unittest.TestCase):
                     )
                     self.assertEqual(result.returncode, 0, result.stderr)
                     self.assertEqual(output.read_text(encoding="utf-8"), "policy=full\n")
-                    self.assertFalse(reads.exists())
+                    self.assertEqual(reads.exists(), base == "feature/stack" and draft == "true")
 
     def test_full_protected_run_cannot_skip_macos_without_reuse_proof(self):
         self.assert_rejected(NATIVE_OS='["windows-latest"]')

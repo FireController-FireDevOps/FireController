@@ -111,10 +111,10 @@ class SelectionTests(unittest.TestCase):
             with (mock.patch.object(GO, "ROOT", shallow),
                   mock.patch.object(GO, "load_durations", return_value={daemon_pkg: (3000, {})})):
                 with contextlib.redirect_stdout(output):
-                    GO.pr_race_scope(go, base, merge, head, 12)
+                    GO.pr_race_scope(go, base, merge, head)
                 self.assertEqual(output.getvalue(), f"packages={daemon_pkg}\nshards=[0]\n")
                 with self.assertRaisesRegex(ValueError, "expected PR merge"):
-                    GO.pr_race_scope(go, base, merge, base, 12)
+                    GO.pr_race_scope(go, base, merge, base)
 
     def test_changed_local_files_select_reverse_imports_and_fall_back_for_shared_changes(self):
         leaf = GO.MODULE + "/internal/leaf"

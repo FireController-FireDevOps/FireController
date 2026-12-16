@@ -147,6 +147,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           BASE_REF: ${{ github.base_ref }}
           SAME_REPOSITORY: ${{ github.event.pull_request.head.repo.full_name == github.repository }}
+          IS_DRAFT: ${{ github.event.pull_request.draft }}
         run: bash tools/ci/select-stack-qualification.sh topology
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         id: race_go

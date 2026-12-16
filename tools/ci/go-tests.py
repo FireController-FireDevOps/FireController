@@ -331,7 +331,7 @@ def affected_packages(changes, before, after, docs_eligible):
     return sorted(selected)
 
 
-def pr_race_scope(go, base, head, pr_head, max_shards):
+def pr_race_scope(go, base, head, pr_head):
     """Print a complete scoped matrix or fail so CI uses its full matrix."""
     checks = importlib.import_module("development-checks")
 
@@ -360,7 +360,7 @@ def pr_race_scope(go, base, head, pr_head, max_shards):
         raise ValueError("the affected packages cover the full suite")
     durations = with_declared(load_durations())
     seconds = sum(durations.get(p, (UNKNOWN_PACKAGE_SECONDS, {}))[0] for p in selected)
-    shards = min(max_shards, max(1, math.ceil(seconds / 480)))
+    shards = min(SHARDS, max(1, math.ceil(seconds / 480)))
     units = list(units_for(selected, durations, ordinary_budget_tests()))
     shards = min(shards, len(units))
     if not all(pack(units, shards)):
@@ -431,7 +431,6 @@ def main():
     scope.add_argument("--base", required=True)
     scope.add_argument("--head", required=True)
     scope.add_argument("--pr-head", required=True)
-    scope.add_argument("--max-shards", type=int, choices=range(1, SHARDS + 1), default=SHARDS)
     for command in ("plan", "run"):
         shard = sub.add_parser(command)
         shard.add_argument("--shard", type=int, choices=range(SHARDS), required=True)
@@ -455,7 +454,7 @@ def main():
         if args.command == "changed":
             return run_changed(go, args.base, args.timeout, args.tmpfs)
         if args.command == "pr-race-scope":
-            pr_race_scope(go, args.base, args.head, args.pr_head, args.max_shards)
+            pr_race_scope(go, args.base, args.head, args.pr_head)
             return 0
         if args.shard >= args.shards or (not args.packages and args.shards != SHARDS):
             raise ValueError("invalid shard count for the selected packages")

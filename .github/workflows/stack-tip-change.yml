@@ -1,6 +1,8 @@
 name: Stack tip change
 
 on:
+  # Base-context reporting only: no checkout, permissions, or PR-controlled
+  # expressions in shell commands. Keep the summary text constant.
   pull_request_target:
     types: [closed, converted_to_draft, edited]
 

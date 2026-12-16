@@ -4,8 +4,10 @@ set -euo pipefail
 case "${1:-}" in
     topology)
         policy=full
+        # Ready comparisons always need full qualification; only drafts can scope.
         # Match the case-insensitive protected-target checks in Actions.
         if [[ "$GITHUB_EVENT_NAME" == pull_request && "$SAME_REPOSITORY" == true &&
+              "${IS_DRAFT:-}" == true &&
               -n "$BASE_REF" && "$BASE_REF" != [Mm][Aa][Ii][Nn] &&
               "$BASE_REF" != [Dd][Ee][Vv][Ee][Ll][Oo][Pp] ]]; then
             snapshot="$RUNNER_TEMP/firecontroller-open-pulls.json"

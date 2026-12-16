@@ -1,5 +1,7 @@
 import copy
+from contextlib import redirect_stderr, redirect_stdout
 import importlib
+from io import StringIO
 import json
 from pathlib import Path
 import subprocess
@@ -199,20 +201,25 @@ class ExactCIProofTests(unittest.TestCase):
 
     def test_cli_fails_closed_on_malformed_truncated_and_unavailable_provider_evidence(self):
         self.event_file.write_text(json.dumps(self.event), encoding="utf-8")
-        errors = [
-            {"total_count": 2, "workflow_runs": [self.run]},
-            complete("workflow_runs", [{**self.run, "pull_requests": [{**PULL, "base": {}}]}]),
-            subprocess.TimeoutExpired("gh", 8),
+        cases = [
+            ({"total_count": 2, "workflow_runs": [self.run]}, "ValueError"),
+            (complete("workflow_runs", [{**self.run, "pull_requests": [{**PULL, "base": {}}]}]), "KeyError"),
+            (complete("workflow_runs", []), ""),
+            (subprocess.TimeoutExpired("private provider detail", 8), "TimeoutExpired"),
         ]
-        for result in errors:
-            with self.subTest(result=result), patch.dict(proof.os.environ, self.env, clear=True):
-                with patch.object(proof.subprocess, "run") as process, patch("builtins.print") as output:
+        for result, expected_error in cases:
+            with self.subTest(expected_error=expected_error), patch.dict(proof.os.environ, self.env, clear=True):
+                stdout, stderr = StringIO(), StringIO()
+                with patch.object(proof.subprocess, "run") as process, redirect_stdout(stdout), redirect_stderr(stderr):
                     if isinstance(result, Exception):
                         process.side_effect = result
                     else:
                         process.return_value = subprocess.CompletedProcess([], 0, json.dumps(result).encode())
                     proof.main()
-                self.assertEqual([call.args for call in output.call_args_list], [("heavy=false",), ("macos=false",)])
+                self.assertEqual(stdout.getvalue(), "heavy=false\nmacos=false\n")
+                self.assertEqual(stderr.getvalue(), (
+                    f"Exact CI proof lookup failed: {expected_error}; running normal checks.\n" if expected_error else ""
+                ))
                 self.assertEqual(process.call_args.args[0], ["gh", "api", "--method", "GET", RUNS])
 
 

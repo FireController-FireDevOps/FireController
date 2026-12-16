@@ -28,6 +28,21 @@ DISPATCH_DOCS_ONLY = (
 )
 
 
+DOWNSTREAM_ADMISSION = "!cancelled() && needs.changes.result == 'success' && needs.changes.outputs.docs_only != 'true'"
+PACKAGED_ADMISSION = DOWNSTREAM_ADMISSION + " && needs.changes.outputs.heavy_reuse != 'true'"
+RACE_ADMISSION = DOWNSTREAM_ADMISSION + " && needs.changes.outputs.race_mode != 'draft' && needs.changes.outputs.heavy_reuse != 'true'"
+
+
+def job_admission(block):
+    """Read the single job-level condition, including a folded scalar."""
+    conditions = re.findall(r"(?m)^    if: (>-\n(?:      [^\n]+\n)+|[^\n]+)", block)
+    assert len(conditions) == 1, 'expected exactly one job-level if'
+    expression = conditions[0]
+    if expression.startswith('>-\n'):
+        return ' '.join(line.strip() for line in expression.splitlines()[1:])
+    return expression.removeprefix('${{ ').removesuffix(' }}')
+
+
 def structure(text):
     """Drop comments and block-scalar bodies (step scripts), leaving YAML keys.
 
@@ -56,6 +71,12 @@ def key(name, indent=r'\s*'):
 
 def inventory(text):
     """Read the deliberately explicit workflow shape; reject unmapped jobs."""
+    raw_jobs = dict(re.findall(r"(?ms)^  ([\w-]+):\n(.*?)(?=^  [\w-]+:\n|\Z)", text.split('\njobs:\n', 1)[1]))
+    for name, expected in (
+        ('linux', RACE_ADMISSION), ('qualification', PACKAGED_ADMISSION),
+        ('native-smoke', PACKAGED_ADMISSION),
+    ):
+        assert job_admission(raw_jobs[name]) == expected, f'{name} admission must include dispatch'
     text = structure(text)
     header, body = text.split('\njobs:\n', 1)
     assert WORKFLOW_SUPERSESSION in header
@@ -102,6 +123,8 @@ def inventory(text):
             assert DISPATCH_DOCS_ONLY in outputs.splitlines(), 'dispatch must emit false without the select step'
             select = mandatory.split('        id: select\n', 1)[1].split('      - name:', 1)[0]
             assert "        if: github.event_name != 'workflow_dispatch'\n" in select
+            topology = mandatory.split('        id: topology\n', 1)[1].split('      - ', 1)[0]
+            assert "          IS_DRAFT: ${{ github.event.pull_request.draft }}\n" in topology
             optional_setup = mandatory.split('        id: race_go\n', 1)[1].split('      - name:', 1)[0]
             assert "if: steps.topology.outputs.policy == 'scoped' && steps.select.outputs.docs_only != 'true'" in optional_setup
             assert optional_setup.count('continue-on-error: true') == 1
@@ -262,12 +285,16 @@ class SchedulingTests(unittest.TestCase):
                 mutated = jobs[name].replace(VERIFIER_DEPENDENT_ADMISSION, without_success)
                 with self.assertRaises(AssertionError):
                     inventory(self.text.replace(jobs[name], mutated, 1))
-        for name, block in jobs.items():
-            if 'needs: [changes]' in block or name == 'publish':
-                with self.subTest(job=name):
-                    self.assertIn("!cancelled() && needs.changes.result == 'success'", block)
-        if 'publish' in jobs:
-            self.assertIn("needs.validate.result == 'success'", jobs['publish'])
+    def test_dispatch_qualification_cannot_be_excluded(self):
+        qualification = self.text.split('\n  qualification:\n', 1)[1].split('\n  native-smoke:\n', 1)[0]
+        exclusion = " && github.event_name != 'workflow_dispatch'"
+        original = "    if: ${{ " + PACKAGED_ADMISSION + " }}"
+        self.assertIn(original, qualification)
+        mutated = qualification.replace(
+            original, "    if: ${{ " + PACKAGED_ADMISSION + exclusion + " }}", 1,
+        )
+        with self.assertRaisesRegex(AssertionError, 'qualification admission'):
+            inventory(self.text.replace(qualification, mutated, 1))
 
     def test_dispatch_supplies_docs_only_when_ordinary_selector_is_skipped(self):
         for replacement in (
