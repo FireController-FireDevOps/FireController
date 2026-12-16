@@ -46,7 +46,7 @@ var findingRange = regexp.MustCompile("^`([0-9]+)-([0-9]+)`: (.+)$")
 var findingTitle = regexp.MustCompile("^\\*\\*((?:[^*`\\r\\n]|`[^`\\r\\n]+`)+)\\*\\*$")
 var findingHTML = regexp.MustCompile(`</?(?:details|blockquote)>`)
 var findingPre = regexp.MustCompile(`(?i)</?pre(?:[ \t/>]|$)`)
-var findingTextareaOpen = regexp.MustCompile(`(?i)^<textarea(?:[ \t][^<>]*)?>`)
+var findingTextareaOpen = regexp.MustCompile(`(?i)^<textarea(?:[ \t>]|$)`)
 var findingTextareaClose = regexp.MustCompile(`(?i)</textarea[ \t]*>`)
 var findingQuotedHTML = regexp.MustCompile(`(?i)</?blockquote(?:[ \t][^<>]*)?>`)
 var findingConfirmation = regexp.MustCompile(`^✅ Confirmed as addressed by @[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?$`)
@@ -67,7 +67,8 @@ func scanFindingLines(body string, architectureSummary bool) ([]findingLine, boo
 	var lines []findingLine
 	var fence byte
 	fenceLength, fenceQuote, pre := 0, 0, 0
-	comment, textarea := false, false
+	comment, textarea, textareaOpening := false, false, false
+	var textareaQuote byte
 	for offset := 0; offset < len(body); {
 		end := strings.IndexByte(body[offset:], '\n')
 		next := len(body)
@@ -90,7 +91,13 @@ func scanFindingLines(body string, architectureSummary bool) ([]findingLine, boo
 		l := findingLine{start: offset, end: end, next: next, quote: quote, text: strings.TrimSpace(text)}
 		trimmed := strings.TrimLeft(text, " ")
 		indent := len(text) - len(trimmed)
-		if textarea {
+		if textareaOpening {
+			l.hidden = true
+			if end := findingTextareaTagEnd(trimmed, &textareaQuote); end >= 0 {
+				textareaOpening = false
+				textarea = !findingTextareaClose.MatchString(trimmed[end+1:])
+			}
+		} else if textarea {
 			l.hidden = true
 			textarea = !findingTextareaClose.MatchString(trimmed)
 		} else if quote > 1 {
@@ -119,7 +126,11 @@ func scanFindingLines(body string, architectureSummary bool) ([]findingLine, boo
 			}
 		} else if !comment && findingTextareaOpen.MatchString(trimmed) {
 			l.hidden = true
-			textarea = !findingTextareaClose.MatchString(trimmed)
+			if end := findingTextareaTagEnd(trimmed, &textareaQuote); end >= 0 {
+				textarea = !findingTextareaClose.MatchString(trimmed[end+1:])
+			} else {
+				textareaOpening = true
+			}
 		} else if comment {
 			l.hidden = true
 			if strings.Contains(trimmed, "-->") {
@@ -141,7 +152,28 @@ func scanFindingLines(body string, architectureSummary bool) ([]findingLine, boo
 		lines = append(lines, l)
 		offset = next
 	}
-	return lines, fence == 0 && pre == 0 && !comment && !textarea
+	return lines, fence == 0 && pre == 0 && !comment && !textarea && !textareaOpening
+}
+
+// findingTextareaTagEnd returns the first unquoted opening-tag terminator.
+// Carry the quote across lines when attributes span a line boundary.
+func findingTextareaTagEnd(line string, quote *byte) int {
+	for i := 0; i < len(line); i++ {
+		c := line[i]
+		if *quote != 0 {
+			if c == *quote {
+				*quote = 0
+			}
+			continue
+		}
+		switch c {
+		case '"', '\'':
+			*quote = c
+		case '>':
+			return i
+		}
+	}
+	return -1
 }
 
 type findingDecoder struct {

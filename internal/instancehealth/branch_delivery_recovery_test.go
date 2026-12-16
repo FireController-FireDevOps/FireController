@@ -187,8 +187,26 @@ func TestUnwatchedBranchResolvesExactEpisodeWithItsReceipts(t *testing.T) {
 		if err != nil || original.ID == "" {
 			t.Fatalf("original watched episode not found: %v, %v", original, err)
 		}
+		const other = "watch-project kept-branch"
+		if _, err := tx.ExecContext(ctx, `INSERT INTO projects VALUES ('watch-project', 'Watch project', 201, 'owner/watch-project')`); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO project_watched_branches VALUES ('watch-project', '["kept-branch"]', 1, 'test', ?)`, now.Format(time.RFC3339)); err != nil {
+			return err
+		}
+		if err := observe(ctx, tx, now, observation{kind: branchCIKind, subject: other, severity: "warning", detail: "unrelated red"}, nil); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO metadata(key,value) VALUES (?, '{}'),(?, 'other contact'),(?, 'other operator')`,
+			branchStatePrefix+other, branchOpeningKey(other), branchOperatorOpeningKey(other)); err != nil {
+			return err
+		}
+		otherBefore, err := openBranchEpisode(ctx, tx, other)
+		if err != nil || otherBefore.ID == "" {
+			t.Fatalf("unrelated watched episode not found: %v, %v", otherBefore, err)
+		}
 		// Call the specific cleanup transaction without any paged recovery.
-		f := finding{keep: map[string]bool{}, branches: &branchFindings{stored: map[string]string{subject: "{}"}}}
+		f := finding{keep: map[string]bool{branchHealthSubject(other): true}, branches: &branchFindings{stored: map[string]string{subject: "{}", other: "{}"}}}
 		var isolated []error
 		if err := reconcileBranchStates(ctx, tx, &f, &isolated, now); err != nil {
 			return err
@@ -205,6 +223,18 @@ func TestUnwatchedBranchResolvesExactEpisodeWithItsReceipts(t *testing.T) {
 		if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM metadata WHERE key IN (?,?,?)`,
 			branchStatePrefix+subject, branchOpeningKey(subject), branchOperatorOpeningKey(subject)).Scan(&remaining); err != nil || remaining != 0 {
 			t.Fatalf("unwatched receipts=%d err=%v", remaining, err)
+		}
+		otherAfter, err := openBranchEpisode(ctx, tx, other)
+		if err != nil || otherAfter.ID != otherBefore.ID {
+			t.Fatalf("unrelated open episode changed: before=%v after=%v err=%v", otherBefore, otherAfter, err)
+		}
+		for key, want := range map[string]string{
+			branchStatePrefix + other: "{}", branchOpeningKey(other): "other contact", branchOperatorOpeningKey(other): "other operator",
+		} {
+			var got string
+			if err := tx.QueryRowContext(ctx, `SELECT value FROM metadata WHERE key=?`, key).Scan(&got); err != nil || got != want {
+				t.Fatalf("unrelated receipt %q changed: got=%q want=%q err=%v", key, got, want, err)
+			}
 		}
 		return nil
 	}); err != nil {

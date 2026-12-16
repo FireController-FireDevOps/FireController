@@ -117,6 +117,22 @@ func scanJobLog(r io.Reader, base, offset int64, skipFirst, cutLast, stopAtNext 
 	return scanJobLogWithLimit(r, base, offset, skipFirst, cutLast, stopAtNext, jobLogStreamLimit)
 }
 
+// A validated partial response is itself bounded to the requested prefix.
+// Keep a separate limit for a full response that ignored the Range request.
+func scanJobLogHead(response *http.Response, prefixEnd int64, cutLast bool) (ActionsJobLog, int64) {
+	var reader io.Reader = response.Body
+	if response.StatusCode == http.StatusOK {
+		reader = io.LimitReader(reader, prefixEnd)
+	}
+	head, end, err := scanJobLog(reader, 0, -1, false, cutLast, false)
+	if response.StatusCode == http.StatusPartialContent && err != nil {
+		// The complete range was not verified. Do not blend its excerpts
+		// or line counts with the independently retained suffix.
+		return ActionsJobLog{}, 0
+	}
+	return head, end
+}
+
 func scanJobLogWithLimit(r io.Reader, base, offset int64, skipFirst, cutLast, stopAtNext bool, limit int64) (ActionsJobLog, int64, error) {
 	out := ActionsJobLog{NextOffset: -1, ResumeOffset: -1, consumedThrough: base}
 	reader := bufio.NewReaderSize(io.LimitReader(r, limit+1), 64<<10)
@@ -744,7 +760,7 @@ func readJobLogExcerpt(ctx context.Context, location *url.URL) (ActionsJobLog, e
 			}
 			if headStart == 0 && response.StatusCode != http.StatusRequestedRangeNotSatisfiable {
 				cutLast := tail.scanFrom != total || headRangeEnd != total || headTotal != total
-				head, headEnd, _ = scanJobLog(io.LimitReader(response.Body, tail.scanFrom), 0, -1, false, cutLast, false)
+				head, headEnd = scanJobLogHead(response, tail.scanFrom, cutLast)
 			}
 			response.Body.Close()
 		}
