@@ -1594,7 +1594,13 @@ export function ReviewAttempts({
                     <span>{attempt.source_run_id || 'No run attached'}</span>
                   </div>
                   <SelectedHostedAttempt
-                    key={JSON.stringify([session.nonce, session.project.id, snapshot, attempt.source_attempt_id, attempt.head_sha])}
+                    key={JSON.stringify([
+                      session.nonce,
+                      session.project.id,
+                      snapshot,
+                      attempt.source_attempt_id,
+                      attempt.head_sha,
+                    ])}
                     number={number}
                     snapshot={snapshot}
                     attempt={attempt}

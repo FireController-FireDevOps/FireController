@@ -765,7 +765,10 @@ function PrivateApp() {
     const view = () => {
       const live = current.current;
       if (!live || !valid()) return;
-      return { key: ['fc', live.nonce, live.instanceId, live.project.id, live.worker?.id ?? ''], signal: live.controller.signal };
+      return {
+        key: ['fc', live.nonce, live.instanceId, live.project.id, live.worker?.id ?? ''],
+        signal: live.controller.signal,
+      };
     };
     const attempt = startMetadataAttempt(api, session.presentationSnapshot, {
       lifetime: projectLifetime.signal,

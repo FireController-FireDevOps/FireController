@@ -8,7 +8,14 @@ export type HostedAttemptDiagnostic = {
   head_sha: string;
 } & (
   | { state: 'check_observed'; observed_at: string }
-  | { state: 'not_observed' | 'check_evidence_unavailable' | 'result_unavailable' | 'abandoned_locally' | 'closed_by_administrator' }
+  | {
+      state:
+        | 'not_observed'
+        | 'check_evidence_unavailable'
+        | 'result_unavailable'
+        | 'abandoned_locally'
+        | 'closed_by_administrator';
+    }
 );
 
 type Attempt = { source: string; channel: string; source_attempt_id: string; head_sha: string };
@@ -23,10 +30,17 @@ export function HostedAttemptObservation({ value }: { value: HostedAttemptDiagno
   } as const;
   return (
     <section aria-label="Original Hosted attempt">
-      <p>Stored attempt head <code>{value.head_sha.slice(0, 12)}</code></p>
+      <p>
+        Stored attempt head <code>{value.head_sha.slice(0, 12)}</code>
+      </p>
       {value.state === 'check_observed' ? (
-        <p>Provider activity was observed for this attempt at <time dateTime={value.observed_at}>{value.observed_at}</time>. This does not confirm a review result.</p>
-      ) : <p>{copy[value.state]}</p>}
+        <p>
+          Provider activity was observed for this attempt at{' '}
+          <time dateTime={value.observed_at}>{value.observed_at}</time>. This does not confirm a review result.
+        </p>
+      ) : (
+        <p>{copy[value.state]}</p>
+      )}
     </section>
   );
 }
@@ -52,17 +66,41 @@ export function hostedAttemptReadOptions(
   });
 }
 
-function HostedAttemptDetails({ number, snapshot, attempt, opening }: { number: number; snapshot: string; attempt: Attempt; opening: string }) {
+function HostedAttemptDetails({
+  number,
+  snapshot,
+  attempt,
+  opening,
+}: {
+  number: number;
+  snapshot: string;
+  attempt: Attempt;
+  opening: string;
+}) {
   const { session, key, fail } = useWorkspace();
-  const query = useQuery(hostedAttemptReadOptions(
-    [...key, 'reviews', snapshot, 'pull', number, 'selected-hosted-attempt', attempt.source_attempt_id, attempt.head_sha],
-    opening,
-    (signal) => session.api.hostedAttemptDiagnostic(
-      number, attempt.source_attempt_id, attempt.head_sha,
-      AbortSignal.any([signalFor(session, signal), session.projectController.signal]),
+  const query = useQuery(
+    hostedAttemptReadOptions(
+      [
+        ...key,
+        'reviews',
+        snapshot,
+        'pull',
+        number,
+        'selected-hosted-attempt',
+        attempt.source_attempt_id,
+        attempt.head_sha,
+      ],
+      opening,
+      (signal) =>
+        session.api.hostedAttemptDiagnostic(
+          number,
+          attempt.source_attempt_id,
+          attempt.head_sha,
+          AbortSignal.any([signalFor(session, signal), session.projectController.signal]),
+        ),
+      !session.controller.signal.aborted && !session.projectController.signal.aborted,
     ),
-    !session.controller.signal.aborted && !session.projectController.signal.aborted,
-  ));
+  );
   useEffect(() => {
     if (query.error) fail(query.error);
   }, [fail, query.error]);
@@ -72,22 +110,47 @@ function HostedAttemptDetails({ number, snapshot, attempt, opening }: { number: 
   return <HostedAttemptObservation value={query.data} />;
 }
 
-export function SelectedHostedAttempt({ number, snapshot, attempt }: { number: number; snapshot: string; attempt: Attempt }) {
+export function SelectedHostedAttempt({
+  number,
+  snapshot,
+  attempt,
+}: {
+  number: number;
+  snapshot: string;
+  attempt: Attempt;
+}) {
   const drawer = useId();
   const [selection, setSelection] = useState({ open: false, generation: 0 });
   const selected = selection.open;
-  if (attempt.source !== 'native-executor' || attempt.channel !== 'hosted' ||
-      !/^review_attempt_[a-f0-9]{32}$/u.test(attempt.source_attempt_id) ||
-      !/^[a-f0-9]{40}$/u.test(attempt.head_sha)) return null;
+  if (
+    attempt.source !== 'native-executor' ||
+    attempt.channel !== 'hosted' ||
+    !/^review_attempt_[a-f0-9]{32}$/u.test(attempt.source_attempt_id) ||
+    !/^[a-f0-9]{40}$/u.test(attempt.head_sha)
+  )
+    return null;
   return (
     <div>
-      <button type="button" aria-expanded={selected} onClick={() => setSelection(({ open, generation }) => ({
-        open: !open,
-        generation: open ? generation : generation + 1,
-      }))}>
+      <button
+        type="button"
+        aria-expanded={selected}
+        onClick={() =>
+          setSelection(({ open, generation }) => ({
+            open: !open,
+            generation: open ? generation : generation + 1,
+          }))
+        }
+      >
         {selected ? 'Close Hosted diagnostics' : 'Read Hosted diagnostics'}
       </button>
-      {selected && <HostedAttemptDetails number={number} snapshot={snapshot} attempt={attempt} opening={drawer + ":" + selection.generation} />}
+      {selected && (
+        <HostedAttemptDetails
+          number={number}
+          snapshot={snapshot}
+          attempt={attempt}
+          opening={drawer + ':' + selection.generation}
+        />
+      )}
     </div>
   );
 }

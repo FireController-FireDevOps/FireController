@@ -134,49 +134,103 @@ class DevelopmentChecksTests(unittest.TestCase):
         for job in ("qualification", "native-smoke") + (("container",) if "container" in jobs else ()):
             self.assertRegex(jobs[job], r"(?m)^    needs: \[changes\]\n    if:(?: >-\n     |) .*needs\.changes\.outputs\.docs_only != 'true'")
 
-    def run_selector(self, event, ref, gh_out="", gh_code=0, fetch_code=0, pr_base=""):
-        """Execute the workflow's source-selection step with stubbed gh and git."""
+    def run_selector(self, event, ref, gh_out="", gh_code=0, fetch_code=0,
+                     pr_base="base", pr_head="head", same_repository="true", checkout="event"):
+        """Use real commit headers; only the provider lookup and fetch are inert."""
         workflow = (SCRIPT.parents[2] / ".github/workflows/ci.yml").read_text()
         step = workflow.split("      - name: Select checks against a successfully qualified source\n", 1)[1]
         body = step.split("        run: |\n", 1)[1].split("\n      - name:", 1)[0]
         script = "\n".join(line[10:] for line in body.splitlines())
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            (root / "bin").mkdir()
-            (root / "bin/gh").write_text(f"#!/bin/sh\nprintf '%s' '{gh_out}'\nexit {gh_code}\n")
-            sha, head = "a" * 40, "d" * 40
-            (root / "bin/git").write_text(
-                f"#!/bin/sh\ncase \"$1\" in\nrev-parse) echo {sha} ;;\n"
-                f"cat-file) printf 'tree fixture\\nparent %s\\nparent %s\\n' \"$PR_BASE_SHA\" {head} ;;\n"
-                f"fetch) exit {fetch_code} ;;\n*) exit 98 ;;\nesac\n"
-            )
+
+            def git(*args):
+                return subprocess.check_output(["git", *args], cwd=root, text=True).strip()
+
+            git("init", "-q")
+            git("config", "user.name", "CI fixture")
+            git("config", "user.email", "fixture@example.invalid")
+            (root / "README.md").write_text("Documentation\n")
+            git("add", ".")
+            git("commit", "-qm", "common ancestor")
+            ancestor = git("rev-parse", "HEAD")
+            (root / "backend.go").write_text("package backend\n")
+            git("add", ".")
+            git("commit", "-qm", "base change")
+            base = git("rev-parse", "HEAD")
+            git("checkout", "-qb", "fixture-head", ancestor)
+            (root / "README.md").write_text("Updated documentation\n")
+            git("commit", "-qam", "head change")
+            head = git("rev-parse", "HEAD")
+            git("checkout", "-q", "--detach", base)
+            git("merge", "--no-ff", "-qm", "event merge", head)
+            event_sha = git("rev-parse", "HEAD")
+            if checkout != "event":
+                git("checkout", "-q", "--detach", base)
+            shas = {"base": base, "head": head, "event": event_sha}
+
             (root / "tools/ci").mkdir(parents=True)
-            (root / "tools/ci/development-checks.py").write_text("import sys\nprint('args=' + ' '.join(sys.argv[1:]))\n")
-            for stub in ("bin/gh", "bin/git"):
-                (root / stub).chmod(0o755)
-            env = dict(os.environ, PATH=f"{root / 'bin'}:{os.environ['PATH']}", GH_TOKEN="x", GH_REPO="o/r",
-                       EVENT_NAME=event, SOURCE_REF=ref, PR_BASE_SHA=pr_base, PR_HEAD_SHA=head, GITHUB_SHA=sha,
+            (root / "tools/ci/development-checks.py").write_bytes(SCRIPT.read_bytes())
+            env = dict(os.environ, GH_REPO="o/r", EVENT_NAME=event, SOURCE_REF=ref,
+                       PR_BASE_SHA=shas.get(pr_base, pr_base), PR_HEAD_SHA=shas.get(pr_head, pr_head),
+                       SAME_REPOSITORY=same_repository, GITHUB_SHA=event_sha,
+                       FIXTURE_GH_OUTPUT=shas.get(gh_out, gh_out), FIXTURE_GH_CODE=str(gh_code),
+                       FIXTURE_FETCH_CODE=str(fetch_code), FIXTURE_TRACE=str(root / "trace"),
                        GITHUB_OUTPUT=str(root / "out"), GITHUB_STEP_SUMMARY=str(root / "summary"))
-            subprocess.run(["bash", "-e", "-c", script], cwd=root, env=env, check=True, capture_output=True)
-            args = (root / "out").read_text().split("args=", 1)[1].split()
-            return args[args.index("--base") + 1] if args[args.index("--base") + 1] != "--head" else "", args
+            stubs = """
+gh() { printf 'lookup\n' >> "$FIXTURE_TRACE"; printf '%s' "$FIXTURE_GH_OUTPUT"; return "$FIXTURE_GH_CODE"; }
+git() {
+  if [ "$1" = fetch ]; then
+    printf 'fetch\n' >> "$FIXTURE_TRACE"
+    return "$FIXTURE_FETCH_CODE"
+  fi
+  command git "$@"
+}
+timeout() { shift; "$@"; }
+python3() { printf '%s\n' "$*" >> "$FIXTURE_TRACE"; command python3 "$@"; }
+"""
+            result = subprocess.run(["bash", "-e", "-c", stubs + script], cwd=root, env=env,
+                                    text=True, capture_output=True)
+            trace = (root / "trace").read_text().splitlines() if (root / "trace").exists() else []
+            if result.returncode:
+                self.assertEqual(trace, [], "source work ran before the immutable event guard")
+                result.check_returncode()
+            outputs = dict(line.split("=", 1) for line in (root / "out").read_text().splitlines())
+            return outputs, trace, base
 
     def test_selector_step_picks_only_a_verified_source(self):
-        good, other = "a" * 40, "b" * 40
         for ref in ("refs/heads/develop", "refs/heads/main"):
-            base, args = self.run_selector("push", ref, gh_out=good)
-            self.assertEqual(base, good, ref)
-            self.assertEqual("--website" in args, ref.endswith("develop") and "--no-website" not in args)
-            self.assertEqual(self.run_selector("push", ref, gh_out=good, fetch_code=1)[0], "", ref)
-            self.assertEqual(self.run_selector("push", ref, gh_out="", gh_code=1)[0], "", ref)
-            self.assertEqual(self.run_selector("push", ref, gh_out="not-a-sha")[0], "", ref)
-        self.assertEqual(self.run_selector("push", "refs/heads/feature", gh_out=good)[0], "")
-        self.assertEqual(self.run_selector("pull_request", "refs/pull/7/merge", gh_out=good, pr_base=good)[0], good)
-        self.assertEqual(self.run_selector("pull_request", "refs/pull/7/merge", gh_out=other, pr_base=good)[0], "")
-        self.assertEqual(self.run_selector("pull_request", "refs/pull/7/merge", gh_out="", gh_code=1, pr_base=good)[0], "")
-        with self.assertRaises(subprocess.CalledProcessError):
-            self.run_selector("pull_request", "refs/pull/7/merge", gh_out=good, pr_base="bad")
-        self.assertEqual(self.run_selector("pull_request", "refs/pull/7/merge", gh_out=good, pr_base=good, fetch_code=1)[0], "")
+            outputs, trace, base = self.run_selector("push", ref, gh_out="base")
+            self.assertEqual(outputs["base"], base, ref)
+            self.assertEqual(trace[-1].endswith(" --website"), ref.endswith("develop"))
+            self.assertEqual(self.run_selector("push", ref, gh_out="base", fetch_code=1)[0]["base"], "", ref)
+            self.assertEqual(self.run_selector("push", ref, gh_code=1)[0]["base"], "", ref)
+            self.assertEqual(self.run_selector("push", ref, gh_out="not-a-sha")[0]["base"], "", ref)
+        self.assertEqual(self.run_selector("push", "refs/heads/feature", gh_out="base")[0]["base"], "")
+        ref = "refs/pull/7/merge"
+        outputs, trace, base = self.run_selector("pull_request", ref, gh_out="base")
+        self.assertEqual(outputs["base"], base)
+        self.assertEqual(outputs["docs_only"], "true")
+        self.assertEqual(trace[:2], ["lookup", "fetch"])
+        for options in ({"gh_out": "head"}, {"gh_code": 1}, {"gh_out": "base", "fetch_code": 1}):
+            self.assertEqual(self.run_selector("pull_request", ref, **options)[0]["base"], "")
+        for origin in ("false", ""):
+            outputs, trace, _ = self.run_selector("pull_request", ref, gh_out="base", same_repository=origin)
+            self.assertEqual(outputs["base"], "")
+            self.assertEqual(outputs["docs_only"], "false")
+            self.assertNotIn("lookup", trace)
+            self.assertNotIn("fetch", trace)
+        for options, diagnostic in (
+            ({"pr_base": "bad"}, "recorded PR base and head"),
+            ({"pr_head": ""}, "recorded PR base and head"),
+            ({"pr_base": "head", "pr_head": "base"}, "recorded PR base and head"),
+            ({"pr_head": "base"}, "recorded PR base and head"),
+            ({"checkout": "base"}, "immutable workflow event commit"),
+        ):
+            with self.subTest(options=options):
+                with self.assertRaises(subprocess.CalledProcessError) as raised:
+                    self.run_selector("pull_request", ref, gh_out="base", **options)
+                self.assertIn(diagnostic, raised.exception.stderr)
 
     def test_actual_git_diff_selects_docs_only(self):
         with tempfile.TemporaryDirectory() as directory:

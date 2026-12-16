@@ -246,10 +246,16 @@ describe('public project browser', () => {
       '## Purpose\n\n### Delivery\n\nUse **agents** together. [About reference](https://elsewhere.example/about) ![Private image](https://elsewhere.example/track.png)';
     value.content.project_map[0].description =
       '## Card detail\n\nA short *update*.\n\n- A milestone\n- [Map reference](https://example.com/reference)';
-    value.content.progress = [{
-      key: 'work', title: 'Approved work', description: '[Job reference](#borrowed-details)',
-      phase: '', status: '', links: [{ key: 'guide', label: 'Approved guide', url: 'https://example.com/guide' }],
-    }];
+    value.content.progress = [
+      {
+        key: 'work',
+        title: 'Approved work',
+        description: '[Job reference](#borrowed-details)',
+        phase: '',
+        status: '',
+        links: [{ key: 'guide', label: 'Approved guide', url: 'https://example.com/guide' }],
+      },
+    ];
     const html = renderToStaticMarkup(
       <MemoryRouter>
         <PublicSnapshotView snapshot={value} historical={historical} />

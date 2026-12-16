@@ -630,7 +630,8 @@ describe('Api stored review workspace', () => {
     const attempt = 'review_attempt_' + 'a'.repeat(32);
     const head = 'b'.repeat(40);
     const value = { attempt_id: attempt, pull_number: 2, head_sha: head, state: 'check_evidence_unavailable' };
-    const fetchMock = vi.fn()
+    const fetchMock = vi
+      .fn()
       .mockResolvedValueOnce(json(value))
       .mockResolvedValueOnce(json({ ...value, head_sha: 'c'.repeat(40) }))
       .mockResolvedValueOnce(json({ ...value, observed_at: '2026-12-16T10:00:00Z' }));

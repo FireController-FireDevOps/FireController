@@ -428,7 +428,10 @@ describe('owned metadata refresh boundaries', () => {
     const client = new QueryClient();
     const key = ['fc', 'owner', 'instance_one', project.id, 'worker_one'];
     const queryKey = [...key, 'map-editorial'];
-    client.setQueryData(queryKey, { pages: [{ cursor: 'old' }, { cursor: 'old_later' }], pageParams: [undefined, 'old'] });
+    client.setQueryData(queryKey, {
+      pages: [{ cursor: 'old' }, { cursor: 'old_later' }],
+      pageParams: [undefined, 'old'],
+    });
     const reads = vi.fn(async (_page: string | undefined) => ({ cursor: 'new' }));
     const observer = new InfiniteQueryObserver(client, {
       queryKey,

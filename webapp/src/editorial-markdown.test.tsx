@@ -157,7 +157,8 @@ Paragraph with **emphasis**, \`inline code\`, and https://example.com.
 
   it('preserves CommonMark starts for numbered and nested lists', () => {
     const list = 'class="editorial-list editorial-list-ordered"';
-    const body = '1. Default start\n\nSection break.\n\n7. Continue at seven\n\n   0. Nested from zero\n   1. Nested next\n8. Continue at eight';
+    const body =
+      '1. Default start\n\nSection break.\n\n7. Continue at seven\n\n   0. Nested from zero\n   1. Nested next\n8. Continue at eight';
     const html = renderToStaticMarkup(<EditorialMarkdown headingBase={4}>{body}</EditorialMarkdown>);
     expect(html).toContain(`<ol ${list}>`);
     expect(html).toContain(`<ol ${list} start="7">`);

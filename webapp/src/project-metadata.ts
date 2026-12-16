@@ -28,10 +28,14 @@ export async function prepareMetadataEditorial(client: QueryClient, key: QueryKe
   if (!retained || retained.pages.length < 2) return;
   await client.cancelQueries({ queryKey, exact: true });
   if (!signal.aborted) {
-    client.setQueryData<InfiniteData<unknown>>(queryKey, (data) => data && ({
-      pages: data.pages.slice(0, 1),
-      pageParams: data.pageParams.slice(0, 1),
-    }));
+    client.setQueryData<InfiniteData<unknown>>(
+      queryKey,
+      (data) =>
+        data && {
+          pages: data.pages.slice(0, 1),
+          pageParams: data.pageParams.slice(0, 1),
+        },
+    );
   }
 }
 
