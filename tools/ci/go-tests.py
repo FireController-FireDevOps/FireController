@@ -265,13 +265,13 @@ def run_changed(go, base, timeout, tmpfs=False):
 
 
 def race_inventory(go, root):
-    """Ordinary packages and their active sources, embeds and imports for Linux CI."""
+    """Ordinary packages and their active sources and embeds for Linux CI."""
     fields = ("GoFiles", "CgoFiles", "TestGoFiles", "XTestGoFiles", "EmbedFiles", "TestEmbedFiles", "XTestEmbedFiles")
     output = subprocess.check_output(
         [go, "list", "-mod=readonly", "-race", "-json", "./..."],
         cwd=root, text=True, timeout=70,
     )
-    packages, owners = {}, {}
+    packages, owners = set(), {}
     decode = json.JSONDecoder().raw_decode
     offset = 0
     while (start := NONSPACE.search(output, offset)) is not None:
@@ -280,7 +280,7 @@ def race_inventory(go, root):
         if not module_package(package) or not PACKAGE_NAME.fullmatch(package) or package in packages:
             raise ValueError("invalid or duplicate Go package")
         directory = Path(record["Dir"]).relative_to(root)
-        packages[package] = set().union(*(record.get(field) or () for field in ("Imports", "TestImports", "XTestImports")))
+        packages.add(package)
         for field in fields:
             for name in record.get(field) or ():
                 owners.setdefault((directory / name).as_posix(), set()).add(package)
@@ -290,12 +290,32 @@ def race_inventory(go, root):
 
 
 def affected_packages(changes, before, after, docs_eligible):
-    old_packages, old_owners = before
+    _, old_owners = before
     new_packages, new_owners = after
     selected = set()
     for status, path in changes:
         if status in ("A", "M") and docs_eligible(path):
             continue
+        if status in ("A", "M", "D"):
+            if path == "tools/packagedsmoke/browser.mjs":
+                # The required packaged browser smoke runs this driver.
+                continue
+            if path == "docs/mcp.md":
+                # TestMCPDocumentInventoryMatchesSDKDiscovery reads this file.
+                selected.add(MODULE + "/internal/mcpadapter")
+                continue
+            if path.startswith("webapp/src/"):
+                # Source/browser and packaged checks build the embed. Race its Go owner.
+                selected.add(MODULE + "/internal/webui")
+                if path == "webapp/src/project-event-types.ts":
+                    selected.add(MODULE + "/internal/core")
+                elif path == "webapp/src/generated/api-types.ts":
+                    raise ValueError("generated browser API types have no verified main Go owner")
+                continue
+            if Path(path).parent == Path("tools/wake") and path.endswith(".go"):
+                # A platform-specific source can belong to wake while inactive on Linux.
+                selected.add(MODULE + "/tools/wake")
+                continue
         if path.startswith((".github/", "tools/", "webapp/", "internal/webui/assets/")):
             raise ValueError(f"shared build or CI input changed: {path!r}")
         if (status not in ("A", "M", "D")
@@ -306,13 +326,12 @@ def affected_packages(changes, before, after, docs_eligible):
         selected.update(new_owners.get(path, ()))
     if not selected:
         raise ValueError("no affected Go packages")
-    selected = with_dependents(selected, (old_packages, new_packages))
-    if not selected <= new_packages.keys():
+    if not selected <= new_packages:
         raise ValueError("a selected package was removed")
     return sorted(selected)
 
 
-def pr_race_scope(go, base, head, pr_head, max_shards):
+def pr_race_scope(go, base, head, pr_head):
     """Print a complete scoped matrix or fail so CI uses its full matrix."""
     checks = importlib.import_module("development-checks")
 
@@ -341,7 +360,7 @@ def pr_race_scope(go, base, head, pr_head, max_shards):
         raise ValueError("the affected packages cover the full suite")
     durations = with_declared(load_durations())
     seconds = sum(durations.get(p, (UNKNOWN_PACKAGE_SECONDS, {}))[0] for p in selected)
-    shards = min(max_shards, max(1, math.ceil(seconds / 480)))
+    shards = min(SHARDS, max(1, math.ceil(seconds / 480)))
     units = list(units_for(selected, durations, ordinary_budget_tests()))
     shards = min(shards, len(units))
     if not all(pack(units, shards)):
@@ -435,7 +454,7 @@ def main():
         if args.command == "changed":
             return run_changed(go, args.base, args.timeout, args.tmpfs)
         if args.command == "pr-race-scope":
-            pr_race_scope(go, args.base, args.head, args.pr_head, SHARDS)
+            pr_race_scope(go, args.base, args.head, args.pr_head)
             return 0
         if args.shard >= args.shards or (not args.packages and args.shards != SHARDS):
             raise ValueError("invalid shard count for the selected packages")

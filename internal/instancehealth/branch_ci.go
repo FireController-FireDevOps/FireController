@@ -353,10 +353,8 @@ func discardSupersededRedChecks(inv reviewprovider.CIResultInventory, workflows 
 	}
 	selected := selectedBranchAttempts(workflows)
 	finalIDs := make(map[indexedCheck]bool, len(final))
-	finalSuites := make(map[int64]bool)
 	for _, check := range final {
 		finalIDs[indexedCheck{check.SuiteID, check.ID}] = true
-		finalSuites[check.SuiteID] = true
 		run, known := workflows[check.SuiteID]
 		if !known || selected[key(check.SuiteID, run)].CheckSuiteID != run.CheckSuiteID {
 			continue
@@ -398,10 +396,13 @@ func discardSupersededRedChecks(inv reviewprovider.CIResultInventory, workflows 
 			if !known || selected[which].CheckSuiteID != run.CheckSuiteID || run.RunAttempt > 1 {
 				continue
 			}
-			if run.RunAttempt == 1 && run.Status == "completed" && run.Conclusion != "skipped" && !finalSuites[check.SuiteID] {
+			if finalIDs[indexedCheck{check.SuiteID, check.ID}] {
+				continue
+			}
+			if run.RunAttempt == 1 && run.Status == "completed" && run.Conclusion != "skipped" {
 				missingFirstAttemptChecks = true
 			}
-			if check.Status == "completed" && branchFailure(check.Conclusion) && !finalIDs[indexedCheck{check.SuiteID, check.ID}] {
+			if check.Status == "completed" && branchFailure(check.Conclusion) {
 				invalidWorkflows[which] = true
 				unprovenIdentity[checkIdentity{which, check.Name}] = true
 			}
@@ -1067,6 +1068,7 @@ func sameBranchFailures(a, b branchState) bool {
 func (m *Monitor) branchCI(ctx context.Context) (finding, error) {
 	f := finding{kind: branchCIKind, keep: map[string]bool{}}
 	var watches []core.ProjectBranchWatch
+	var unreadable map[string]bool
 	states, stored := map[string]branchState{}, map[string]string{}
 	redHeads := map[string]string{}
 	redFailures := map[string][]string{}
@@ -1081,7 +1083,7 @@ func (m *Monitor) branchCI(ctx context.Context) (finding, error) {
 		}
 		defer tx.Rollback()
 		ctx := readCtx
-		if watches, err = core.AllWatchedBranches(ctx, tx); err != nil {
+		if watches, unreadable, err = core.WatchedBranchRoster(ctx, tx); err != nil {
 			return err
 		}
 		rows, err := tx.QueryContext(ctx, `SELECT key,value FROM metadata WHERE key LIKE 'instance\_health:branch\_ci:%' ESCAPE '\'`)
@@ -1326,7 +1328,7 @@ func (m *Monitor) branchCI(ctx context.Context) (finding, error) {
 	if actionsReadErrors > 0 {
 		slog.WarnContext(ctx, "Watched branch Actions inventory could not be read", "branches", actionsReadErrors)
 	}
-	f.branches = &branchFindings{watches, states, stored, redHeads, redFailures, redTransitions, redFailureSets, readers}
+	f.branches = &branchFindings{watches: watches, states: states, stored: stored, redHeads: redHeads, redFailures: redFailures, redTransitions: redTransitions, redFailureSets: redFailureSets, readers: readers, unreadable: unreadable}
 	f.ok = true
 	return f, nil
 }
@@ -1361,6 +1363,7 @@ type branchFindings struct {
 	redTransitions   map[string]string
 	redFailureSets   map[string]string
 	readers          map[string]BranchCIReader
+	unreadable       map[string]bool
 }
 
 // discardStaleBranchObservations preserves previously known issues and metadata
@@ -1427,22 +1430,27 @@ func reconcileBranchStates(ctx context.Context, tx *sql.Tx, f *finding, isolated
 			upsert[subject] = string(raw)
 		}
 	}
-	currentWatches, err := core.AllWatchedBranches(ctx, tx)
+	currentWatches, unreadable, err := core.WatchedBranchRoster(ctx, tx)
 	if err != nil {
 		return err
 	}
+	maps.Copy(unreadable, observed.unreadable)
+	observed.unreadable = unreadable
+	if len(unreadable) != 0 {
+		*isolated = append(*isolated, core.UnreadableWatchedBranchesError())
+	}
 	// The current watch set is authoritative even when a contact failure
 	// rolled back the branch-state row or collection used an older watch.
-	if err := resolveUnwatchedBranchIssues(ctx, tx, currentWatches, now); err != nil {
+	if err := resolveUnwatchedBranchIssues(ctx, tx, currentWatches, unreadable, now); err != nil {
 		return err
 	}
 	// A changed watch selection invalidates only that project's observed
 	// state and alerts. Keep those issues while other projects reconcile.
-	stale := make(map[string]bool)
+	stale := maps.Clone(unreadable)
 	for project, reader := range observed.readers {
 		if binding, ok := reader.(branchBindingReader); ok {
 			matches, err := binding.BranchBindingCurrent(ctx, tx, project)
-			stale[project] = err != nil || !matches
+			stale[project] = stale[project] || err != nil || !matches
 			if err != nil {
 				if ctx.Err() != nil {
 					return ctx.Err()
@@ -1459,7 +1467,8 @@ func reconcileBranchStates(ctx context.Context, tx *sql.Tx, f *finding, isolated
 		}
 	}
 	for subject := range stored {
-		if !current[subject] {
+		project, _, _ := strings.Cut(subject, " ")
+		if !current[subject] && !unreadable[project] {
 			drop = append(drop, subject)
 		}
 	}

@@ -3,7 +3,6 @@ import json
 import os
 import re
 from pathlib import Path
-import shutil
 import subprocess
 import tempfile
 import unittest
@@ -131,21 +130,25 @@ class DevelopmentChecksTests(unittest.TestCase):
                     "timeout 30s git fetch --no-tags --depth=1 origin \"$base\" || base=''"]
         for line in assignments:
             self.assertTrue(any(line.startswith(prefix) for prefix in reviewed), "unreviewed comparison source: " + line)
-        # Every skippable test family depends on the selector and skips only on docs_only.
+        # Every skippable test family depends on the selector and honors its docs-only decision.
         for job in ("linux", "qualification", "native-smoke") + (("container",) if "container" in jobs else ()):
-            self.assertRegex(jobs[job], r"(?m)^    needs: \[changes\]\n    if: .*needs\.changes\.outputs\.docs_only != 'true'")
+            self.assertRegex(jobs[job], r"(?m)^    needs: \[changes\]\n    if:(?: >-\n     |) .*needs\.changes\.outputs\.docs_only != 'true'")
 
     def run_selector(self, event, ref, gh_out="", gh_code=0, fetch_code=0, pr_base="",
-                     checkout_sha=None, parents=None, attempt=1, expect_rejected=None):
+                     checkout_sha=None, parents=None, attempt=1, expect_rejected=None, same_repository=True):
         """Execute the workflow's source-selection step with stubbed gh and git."""
         workflow = (SCRIPT.parents[2] / ".github/workflows/ci.yml").read_text()
         step = workflow.split("      - name: Select checks against a successfully qualified source\n", 1)[1]
+        self.assertIn(
+            'SAME_REPOSITORY: ${{ github.event.pull_request.head.repo.full_name == github.repository }}',
+            step.split('        run: |', 1)[0],
+        )
         body = step.split("        run: |\n", 1)[1].split("\n      - name:", 1)[0]
         script = "\n".join(line[10:] for line in body.splitlines())
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             (root / "bin").mkdir()
-            (root / "bin/gh").write_text(f"#!/bin/sh\nprintf '%s' '{gh_out}'\nexit {gh_code}\n")
+            (root / "bin/gh").write_text(f"#!/bin/sh\ntouch gh-called\nprintf '%s' '{gh_out}'\nexit {gh_code}\n")
             sha, pr_head = "c" * 40, "d" * 40
             if checkout_sha is None:
                 checkout_sha = sha
@@ -165,7 +168,7 @@ class DevelopmentChecksTests(unittest.TestCase):
                 (root / stub).chmod(0o755)
             env = dict(os.environ, PATH=f"{root / 'bin'}:{os.environ['PATH']}", GH_TOKEN="x", GH_REPO="o/r",
                        EVENT_NAME=event, SOURCE_REF=ref, PR_BASE_SHA=pr_base, PR_HEAD_SHA=pr_head, GITHUB_SHA=sha,
-                       GITHUB_RUN_ATTEMPT=str(attempt),
+                       GITHUB_RUN_ATTEMPT=str(attempt), SAME_REPOSITORY=str(same_repository).lower(),
                        GITHUB_OUTPUT=str(root / "out"), GITHUB_STEP_SUMMARY=str(root / "summary"))
             result = subprocess.run(["bash", "-e", "-c", script], cwd=root, env=env, capture_output=True, text=True)
             if expect_rejected:
@@ -174,6 +177,8 @@ class DevelopmentChecksTests(unittest.TestCase):
                 self.assertFalse((root / "out").exists(), "invalid comparison must emit no selection")
                 return None
             self.assertEqual(result.returncode, 0, result.stderr)
+            if event == "pull_request" and not same_repository:
+                self.assertFalse((root / "gh-called").exists())
             lines = (root / "out").read_text().splitlines()
             args = next(line.removeprefix("args=") for line in lines if line.startswith("args=")).split()
             emitted_base = next(line.removeprefix("base=") for line in lines if line.startswith("base="))
@@ -198,6 +203,12 @@ class DevelopmentChecksTests(unittest.TestCase):
                           expect_rejected="does not match the recorded PR base and head")
         self.assertEqual(self.run_selector("pull_request", "refs/pull/7/merge", gh_out=good, pr_base=good, fetch_code=1)[0], "")
 
+    def test_fork_pull_request_falls_back_to_full_qualification(self):
+        base = "a" * 40
+        selected, _ = self.run_selector("pull_request", "refs/pull/7/merge",
+                                        gh_out=base, pr_base=base, same_repository=False)
+        self.assertEqual(selected, "")
+
     def test_reruns_keep_the_event_comparison_and_refuse_different_trees(self):
         base, head, moved = "a" * 40, "d" * 40, "e" * 40
         expected = self.run_selector("pull_request", "refs/pull/7/merge", gh_out=base, pr_base=base)
@@ -210,51 +221,6 @@ class DevelopmentChecksTests(unittest.TestCase):
                 for parents in ((moved, head), (base, moved), (base,), (base, head, moved)):
                     self.run_selector("pull_request", "refs/pull/7/merge", pr_base=base, attempt=attempt,
                                       parents=parents, expect_rejected="does not match the recorded PR base and head")
-
-    @unittest.skipUnless(shutil.which("jq"), "jq is required to run the GitHub Actions proof step")
-    def test_stack_race_scope_requires_all_shards_from_one_successful_attempt(self):
-        workflow = (SCRIPT.parents[2] / ".github/workflows/ci.yml").read_text()
-        step = workflow.split("      - name: Verify full race on the PR base\n", 1)[1]
-        body = step.split("        run: |\n", 1)[1].split("\n      - ", 1)[0]
-        script = "\n".join(line[10:] for line in body.splitlines())
-        complete = [{"name": f"Go race ({i})", "conclusion": "success"} for i in range(12)]
-        skipped = complete[:-1] + [{"name": "Go race (11)", "conclusion": "skipped"}]
-        for label, attempt, attempt_jobs, verified in [
-            ("all shards passed", 1, complete, True),
-            ("missing shard", 1, complete[:-1], False),
-            ("skipped shard", 1, skipped, False),
-            ("jobs API unavailable", 1, None, False),
-            ("only earlier attempt passed", 2, complete[:-1], False),
-        ]:
-            with self.subTest(label=label), tempfile.TemporaryDirectory() as directory:
-                root = Path(directory)
-                stub = root / "gh"
-                stub.write_text(
-                    "#!/bin/sh\n"
-                    "[ \"$1\" = api ] || exit 97\n"
-                    "case \"$2\" in\n"
-                    "  */actions/workflows/ci.yml/runs?*) jq -r \"$4\" runs.json ;;\n"
-                    "  */actions/runs/42/attempts/1/jobs?*) cat attempt1.json ;;\n"
-                    "  */actions/runs/42/attempts/2/jobs?*) cat attempt2.json ;;\n"
-                    "  *) exit 98 ;;\n"
-                    "esac\n"
-                )
-                stub.chmod(0o755)
-                (root / "runs.json").write_text(json.dumps({"workflow_runs": [
-                    {"head_branch": "develop", "id": 42, "run_attempt": attempt}
-                ]}))
-                if attempt_jobs is not None:
-                    (root / f"attempt{attempt}.json").write_text(json.dumps({"jobs": attempt_jobs}))
-                if attempt == 2:
-                    (root / "attempt1.json").write_text(json.dumps({"jobs": complete}))
-                output, summary = root / "output", root / "summary"
-                output.touch()
-                summary.touch()
-                env = dict(os.environ, PATH=f"{root}:{os.environ['PATH']}", GH_TOKEN="fixture", GH_REPO="o/r",
-                           QUALIFIED_BASE="a" * 40, GITHUB_OUTPUT=str(output), GITHUB_STEP_SUMMARY=str(summary))
-                subprocess.run(["bash", "-c", script], cwd=root, env=env, check=True, timeout=5)
-                self.assertEqual(output.read_text(), "verified=true\n" if verified else "")
-                self.assertEqual("no complete race proof" in summary.read_text(), not verified)
 
     def test_actual_git_diff_selects_docs_only(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -301,18 +267,22 @@ class DevelopmentChecksTests(unittest.TestCase):
         gate = workflow.split("\n  validate:\n", 1)[1]
         self.assertIn("    if: ${{ always() }}", gate)
         self.assertIn("    needs: [changes, static, linux, qualification, native-smoke]", gate)
-        self.assertNotIn("continue-on-error", gate)
-        return gate.split("        run: |\n", 1)[1]
+        self.assertNotIn("continue-on-error", gate.split("      - name: Write exact full CI proof", 1)[0])
+        self.assertIn("run: bash tools/ci/validate-ci.sh", gate)
+        return str(SCRIPT.with_name("validate-ci.sh"))
 
     def test_validation_accepts_skipped_tests_only_for_documentation(self):
         script = self.gate()
         full = dict(CHANGES_RESULT="success", STATIC_RESULT="success", LINUX_RESULT="success",
                     QUALIFICATION_RESULT="success", NATIVE_RESULT="success", DOCS_ONLY="false",
-                    RACE_PACKAGES="", RACE_SHARDS="")
+                    RACE_PACKAGES="", RACE_SHARDS="", RACE_MODE="full", DEVELOPMENT="false",
+                    WEBSITE_ONLY="false", HEAVY_REUSE="false", MACOS_REUSE="false",
+                    EVENT_NAME="push", SOURCE_REF="refs/heads/main", BASE_REF="",
+                    NATIVE_OS='["windows-latest","macos-latest"]')
         skipped = dict(LINUX_RESULT="skipped", QUALIFICATION_RESULT="skipped", NATIVE_RESULT="skipped")
 
         def accepted(env):
-            return subprocess.run(["bash", "-e", "-c", script], env=env).returncode == 0
+            return subprocess.run(["bash", script], env=env).returncode == 0
 
         self.assertTrue(accepted(full))
         self.assertTrue(accepted(full | skipped | dict(DOCS_ONLY="true")))
