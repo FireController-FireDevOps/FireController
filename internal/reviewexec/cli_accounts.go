@@ -140,10 +140,31 @@ func (e *Engine) operationWaitView(ctx context.Context, q EvidenceQuery, o Opera
 		return wait, nil
 	}
 	capability, ok := e.capabilities[capabilityID]
-	if !ok || !capability.cliPooled(o.Channel) {
+	if !ok {
 		return wait, nil
 	}
-	_, retryAt, err := e.availableCLIAccount(ctx, q, capability, true, e.sampleExecutionTime(), o.ProjectID)
+	pooled := capability.cliPooled(o.Channel)
+	now := e.sampleExecutionTime()
+	if !pooled {
+		retryAt, err := cliAccountRetryDeadline(ctx, q, capability, now)
+		if err != nil {
+			return nil, err
+		}
+		if retryAt.IsZero() && now.Before(mustWaitTime(wait.RetryNotBefore)) {
+			// A fresher positive read has superseded even the original
+			// short timer. Keep pause/source state, but not a false ETA.
+			if !wait.Paused && wait.SourceRetry == nil {
+				return nil, nil
+			}
+			return &OperationWait{Paused: wait.Paused, SourceRetry: wait.SourceRetry}, nil
+		}
+		view := *wait
+		if retryAt.After(mustWaitTime(view.RetryNotBefore)) {
+			view.RetryNotBefore = retryAt.Format(time.RFC3339Nano)
+		}
+		return &view, nil
+	}
+	_, retryAt, err := e.availableCLIAccount(ctx, q, capability, true, now, o.ProjectID)
 	if err != nil {
 		return nil, err
 	}

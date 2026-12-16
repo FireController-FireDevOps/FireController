@@ -80,6 +80,9 @@ func TestWaitRuntimeBindsLatestCooldown(t *testing.T) {
 					f.e.attemptNow = func() time.Time { return mustWaitTime(firstEnded) }
 				}
 				*now = firstDue
+				if channel == "cli" {
+					*now = cliEffectiveDue(t, f, baseline)
+				}
 				next := f.start(t, attemptProject, Receipt{ID: first.OperationID})
 				// Projection reads the operation in the same transaction before
 				// the newly held preparation is detached from it.
@@ -96,7 +99,7 @@ func TestWaitRuntimeBindsLatestCooldown(t *testing.T) {
 					if _, err := f.e.ScheduleCLICooldown(t.Context(), attemptProject, next.ID, next.Revision); err != nil {
 						t.Fatal("second cooldown with in-transaction projection", err)
 					}
-					due = firstDue.Add(2 * time.Minute)
+					due = now.Add(2 * time.Minute)
 				} else {
 					in := retainTimerCooldown(t, f, next, 6*time.Minute)
 					if _, err := f.e.ScheduleHostedCooldown(t.Context(), attemptProject, next.ID, next.Revision); err != nil {
@@ -150,7 +153,9 @@ func TestCLIAccountDeadlineCannotHideShortenedCooldown(t *testing.T) {
 	} {
 		t.Run(scenario.name, func(t *testing.T) {
 			f, a, now := deadlineRuntimeFixture(t, "cli")
-			due := cliWaitDue(t, cliWaitRead(t, f, a.OperationID))
+			original := cliWaitRead(t, f, a.OperationID)
+			due := cliEffectiveDue(t, f, original)
+			legacyDue := cliWaitDue(t, original)
 			capability := "test-capability"
 			if scenario.otherAccount {
 				capability = "other-account"
@@ -159,7 +164,7 @@ func TestCLIAccountDeadlineCannotHideShortenedCooldown(t *testing.T) {
 			other := f.enqueue(t, otherAttemptProject, "shortened-account-timer", "cli", 2, 1)
 			hosted := f.enqueue(t, otherAttemptProject, "independent-hosted-timer", "hosted", 4, 1)
 			timerControl(t, f, a.OperationID, "cancel", "cancel-shortened-donor")
-			forged := due.Add(-30 * time.Second)
+			forged := legacyDue.Add(-30 * time.Second)
 			if scenario.extended {
 				forged = due.Add(30 * time.Second)
 			}

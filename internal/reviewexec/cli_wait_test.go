@@ -57,6 +57,19 @@ func cliWaitDue(t *testing.T, o Operation) time.Time {
 	return due
 }
 
+func cliEffectiveDue(t *testing.T, f *attemptFixture, o Operation) time.Time {
+	t.Helper()
+	a, err := latestCooldownAttempt(t.Context(), f.store.DB(), o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ended, err := cliExhaustionRecordedAt(t.Context(), f.store.DB(), a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return ended.Add(cliExhaustionRecheckInterval)
+}
+
 func assertCLIWaitSnapshot(t *testing.T, f *attemptFixture) {
 	t.Helper()
 	tx, err := f.store.DB().BeginTx(t.Context(), nil)
@@ -112,7 +125,7 @@ func TestCLIWaitRetainsIntentThroughRestartAndOriginalEvidence(t *testing.T) {
 	if err := ValidateAllowanceSnapshot(t.Context(), f.store.DB()); err != nil {
 		t.Fatal("detached exhaustion invalidates backup validation", err)
 	}
-	*now = due
+	*now = cliEffectiveDue(t, f, o)
 	priorityPending(t, f, o.ID)
 	next := f.start(t, attemptProject, Receipt{ID: o.ID})
 	if next.ID == a.ID || next.OperationID != a.OperationID {
@@ -165,7 +178,7 @@ func TestCLIWaitBackoffIsBoundedAndFirstComparisonIsRetained(t *testing.T) {
 		if err != nil || baseline == nil || *baseline != firstAnchor {
 			t.Fatal("later exhaustion replaced the originally authorized comparison", i, baseline, err)
 		}
-		*now = due
+		*now = cliEffectiveDue(t, f, o)
 		a = f.start(t, attemptProject, Receipt{ID: o.ID})
 	}
 	assertCLIWaitNoCredit(t, f)
@@ -180,7 +193,7 @@ func TestCLIWaitPauseResumeCancelNeverDispatchesOrReopensHistory(t *testing.T) {
 				t.Fatal(err)
 			}
 			o := cliWaitRead(t, f, a.OperationID)
-			due := cliWaitDue(t, o)
+			due := cliEffectiveDue(t, f, o)
 			timerControl(t, f, o.ID, action, "cli-wait-"+action)
 			*now = due.Add(time.Minute)
 			priorityPending(t, f)
@@ -226,7 +239,7 @@ func TestCLIWaitSharedAccountBackoffSurvivesCancelWithoutBlockingOtherChannels(t
 			if _, err := f.e.ScheduleCLICooldown(t.Context(), attemptProject, a.ID, a.Revision); err != nil {
 				t.Fatal(err)
 			}
-			due := cliWaitDue(t, cliWaitRead(t, f, a.OperationID))
+			due := cliEffectiveDue(t, f, cliWaitRead(t, f, a.OperationID))
 			other := f.enqueue(t, otherAttemptProject, "other-explicit-cli", "cli", 2, 1)
 			hosted := f.enqueue(t, otherAttemptProject, "other-explicit-hosted", "hosted", 4, 1)
 			// Cancelling the exhausted request must not erase the shared account's
@@ -348,7 +361,7 @@ func TestCLIWaitConcurrentAccountClaimsStartOnlyOneAttempt(t *testing.T) {
 		t.Fatal(err)
 	}
 	otherRequest := f.enqueue(t, otherAttemptProject, "competing-account-cli", "cli", 2, 1)
-	*now = cliWaitDue(t, cliWaitRead(t, f, a.OperationID))
+	*now = cliEffectiveDue(t, f, cliWaitRead(t, f, a.OperationID))
 	otherEngine, err := New(f.store, attemptCapabilities)
 	if err != nil {
 		t.Fatal(err)
@@ -411,6 +424,9 @@ func TestCLIAccountRetryDeadlineFutureHistory(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f, a, _, now := cliWaitFixture(t)
+			// This verifies the returned hint whenever its bounded read
+			// completes; separate tests exercise optional hint omission.
+			f.e.queuedHintBudget = 3 * time.Second
 			capability := "test-capability"
 			if tc.otherAccount {
 				capability = "other-account"
@@ -419,7 +435,7 @@ func TestCLIAccountRetryDeadlineFutureHistory(t *testing.T) {
 			if _, err := f.e.ScheduleCLICooldown(t.Context(), attemptProject, a.ID, a.Revision); err != nil {
 				t.Fatal(err)
 			}
-			due := cliWaitDue(t, cliWaitRead(t, f, a.OperationID))
+			due := cliEffectiveDue(t, f, cliWaitRead(t, f, a.OperationID))
 			other := f.enqueue(t, otherAttemptProject, "future-history-cli", "cli", 2, 1)
 			timerControl(t, f, a.OperationID, "cancel", "cancel-future-history")
 			if tc.corrupt {
@@ -511,7 +527,7 @@ func TestCLIAccountRetryDeadlineLatestWithinSameMillisecond(t *testing.T) {
 	if _, err := f.e.ScheduleCLICooldown(t.Context(), attemptProject, a.ID, a.Revision); err != nil {
 		t.Fatal(err)
 	}
-	firstDue := cliWaitDue(t, cliWaitRead(t, f, a.OperationID))
+	firstDue := cliEffectiveDue(t, f, cliWaitRead(t, f, a.OperationID))
 	timerControl(t, f, a.OperationID, "cancel", "cancel-first-deadline")
 	*now = firstDue
 	b := f.start(t, otherAttemptProject, f.enqueue(t, otherAttemptProject, "second-deadline", "cli", 2, 1))
@@ -527,7 +543,7 @@ func TestCLIAccountRetryDeadlineLatestWithinSameMillisecond(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	secondDue := cliWaitDue(t, second)
+	secondDue := cliEffectiveDue(t, f, second)
 	if !secondDue.Equal(firstDue.Add(time.Nanosecond)) {
 		t.Fatal("fixture did not retain adjacent deadlines", firstDue, secondDue)
 	}
@@ -598,7 +614,7 @@ func TestCLIWaitHistoryIsolatesAccountAndChannel(t *testing.T) {
 			if _, err := f.e.ScheduleCLICooldown(t.Context(), attemptProject, a.ID, a.Revision); err != nil {
 				t.Fatal(err)
 			}
-			due := cliWaitDue(t, cliWaitRead(t, f, a.OperationID))
+			due := cliEffectiveDue(t, f, cliWaitRead(t, f, a.OperationID))
 			if cancelled {
 				timerControl(t, f, a.OperationID, "cancel", "isolation-cancel")
 			}
@@ -707,7 +723,7 @@ func TestPausedExpiredCLIWaitDoesNotReportQuotaHeader(t *testing.T) {
 		t.Fatal(err)
 	}
 	timerControl(t, f, a.OperationID, "pause", "pause-quota-diagnostic")
-	due := cliWaitDue(t, cliWaitRead(t, f, a.OperationID))
+	due := cliEffectiveDue(t, f, cliWaitRead(t, f, a.OperationID))
 	mux := http.NewServeMux()
 	f.e.Register(mux)
 	for _, live := range []bool{true, false} {
@@ -762,8 +778,8 @@ func (q *cliRetryPlanQuery) QueryRowContext(ctx context.Context, query string, a
 				q.t.Fatal("live deadline lacks indexed range", plan)
 			}
 		} else {
-			if !strings.Contains(plan, "SEARCH t USING INDEX review_transitions_exhaustion_time") || !strings.Contains(plan, "review_transitions_exhaustion_attempt") {
-				q.t.Fatal("tier history lacks indexed ranges", plan)
+			if !strings.Contains(plan, "SEARCH t USING INDEX review_transitions_exhaustion_time") || strings.Contains(plan, "review_transitions_exhaustion_attempt") {
+				q.t.Fatal("fixed window should seek the indexed live transition without counting history tiers", plan)
 			}
 		}
 		q.t.Log(plan)
@@ -786,7 +802,7 @@ func TestCLIAccountRetryLookupUsesLiveRangesWithRetainedHistory(t *testing.T) {
 	}
 	q := &cliRetryPlanQuery{EvidenceQuery: tx, t: t}
 	due, err := cliAccountRetryDeadline(t.Context(), q, f.e.capabilities["test-capability"], *now)
-	if err != nil || !due.IsZero() || q.queries != 5 {
+	if err != nil || !due.IsZero() || q.queries != 2 {
 		t.Fatal("expired history changed live account result", due, err, q.queries)
 	}
 }

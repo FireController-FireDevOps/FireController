@@ -381,6 +381,14 @@ func (e *Engine) scheduleHostedCooldown(ctx context.Context, tx *sql.Tx, project
 	if !valid || !due.After(recorded) {
 		return Attempt{}, core.Fail("review_cooldown_elapsed", "The proven cooldown deadline has already elapsed; retain an explicit hold instead of retrying immediately.", 409)
 	}
+	return e.retainAllowanceWait(ctx, tx, o, a, "hosted_allowance_cooldown", at, func(Attempt) (time.Time, error) {
+		return due, nil
+	})
+}
+
+// Both lanes retain the same undispatched intent after a proven unused
+// allowance denial. Each caller still owns its evidence, scope and deadline.
+func (e *Engine) retainAllowanceWait(ctx context.Context, tx *sql.Tx, o Operation, a Attempt, reason, at string, recheck func(Attempt) (time.Time, error)) (Attempt, error) {
 	baseline := a.ID
 	if o.Wait != nil && o.Wait.BaselineAttemptID != "" {
 		baseline = o.Wait.BaselineAttemptID
@@ -391,15 +399,19 @@ func (e *Engine) scheduleHostedCooldown(ctx context.Context, tx *sql.Tx, project
 	}
 	// Project the real terminal preparation attempt while it is still the
 	// operation's current attempt, then detach it for the durable wait.
-	if _, err := tx.ExecContext(ctx, `UPDATE review_operations SET state='held',reason='hosted_allowance_cooldown',revision=revision+1,updated_at=? WHERE id=?`, at, o.ID); err != nil {
+	if _, err := tx.ExecContext(ctx, `UPDATE review_operations SET state='held',reason=?,revision=revision+1,updated_at=? WHERE id=?`, reason, at, o.ID); err != nil {
 		return Attempt{}, err
 	}
-	if err := e.transitionRow(ctx, tx, a, "hosted_allowance_cooldown", at); err != nil {
+	if err := e.transitionRow(ctx, tx, a, reason, at); err != nil {
+		return Attempt{}, err
+	}
+	due, err := recheck(a)
+	if err != nil {
 		return Attempt{}, err
 	}
 	// Projection reads the previous detached cooldown while this attempt is
 	// still current. Install its replacement timer before atomically detaching.
-	if _, err := tx.ExecContext(ctx, `INSERT INTO review_operation_waits(operation_id,baseline_attempt_id,retry_not_before,paused) VALUES(?,?,?,0) ON CONFLICT(operation_id) DO UPDATE SET baseline_attempt_id=excluded.baseline_attempt_id,retry_not_before=excluded.retry_not_before`, o.ID, baseline, due.Format(time.RFC3339Nano)); err != nil {
+	if _, err := tx.ExecContext(ctx, `INSERT INTO review_operation_waits(operation_id,baseline_attempt_id,retry_not_before,paused) VALUES(?,?,?,0) ON CONFLICT(operation_id) DO UPDATE SET baseline_attempt_id=excluded.baseline_attempt_id,retry_not_before=excluded.retry_not_before`, o.ID, baseline, due.UTC().Format(time.RFC3339Nano)); err != nil {
 		return Attempt{}, err
 	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM review_execution_reservations WHERE attempt_id=?`, a.ID); err != nil {

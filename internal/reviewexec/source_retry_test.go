@@ -560,7 +560,7 @@ func TestSourceRetryPreservesIndependentQuotaBaseline(t *testing.T) {
 		t.Fatal(err)
 	}
 	quota := cliWaitRead(t, f, a.OperationID)
-	*now = mustWaitTime(quota.Wait.RetryNotBefore)
+	*now = cliEffectiveDue(t, f, quota)
 	f.e.attemptNow = func() time.Time { return *now }
 	f.e.sourceReadGroups = map[string]string{"test-capability": strings.Repeat("a", 64)}
 	source := f.start(t, attemptProject, Receipt{ID: a.OperationID})
@@ -571,7 +571,14 @@ func TestSourceRetryPreservesIndependentQuotaBaseline(t *testing.T) {
 	if retained.Wait == nil || retained.Wait.SourceRetry == nil || retained.Wait.BaselineAttemptID != a.ID || retained.Wait.RetryNotBefore != quota.Wait.RetryNotBefore || retained.Wait.CLIAllowance == nil {
 		t.Fatal("source wait overwrote quota evidence", retained)
 	}
-	assertCombinedRetainedWaitHTTP(t, f, retained)
+	// The HTTP fixture uses its own real clock, while the dispatcher
+	// fixture reached the future recheck time. The wire view advertises
+	// the effective account wait without rewriting the retained receipt.
+	retainedView := retained
+	viewWait := *retained.Wait
+	viewWait.RetryNotBefore = now.Format(time.RFC3339Nano)
+	retainedView.Wait = &viewWait
+	assertCombinedRetainedWaitHTTP(t, f, retainedView)
 	baseline, err := f.e.RetryBaseline(t.Context(), attemptProject, a.OperationID)
 	if err != nil || baseline == nil {
 		t.Fatal("source wait lost original quota comparison", baseline, err)

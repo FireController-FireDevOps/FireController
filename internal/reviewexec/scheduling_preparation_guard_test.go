@@ -160,7 +160,11 @@ func TestSchedulingPausePreservesRetainedCooldown(t *testing.T) {
 				t.Fatal("quota/cooldown hid PR pause", got)
 			}
 			pause(1, false)
-			*now = cliWaitDue(t, before).Add(time.Second)
+			due := cliWaitDue(t, before)
+			if channel == "cli" {
+				due = cliEffectiveDue(t, f, before)
+			}
+			*now = due.Add(time.Second)
 			driver := &controlledDriver{prepare: func(ctx context.Context, o Operation, _ Configuration, _ Attempt) (Preparation, error) {
 				pause(2, true)
 				_, err := f.e.ExecutionContext(ctx, o.ProjectID, o.ID)

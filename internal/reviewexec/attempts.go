@@ -165,7 +165,7 @@ func (e *Engine) startAttempt(ctx context.Context, project, id string, draftRead
 			return e.holdOperation(ctx, tx, o, "capability_changed", at)
 		}
 		pooled := capability.cliPooled(o.Channel)
-		if !pooled && o.Wait != nil && now.Before(mustWaitTime(o.Wait.RetryNotBefore)) {
+		if o.Channel == "hosted" && o.Wait != nil && now.Before(mustWaitTime(o.Wait.RetryNotBefore)) {
 			return nil
 		}
 		if ready, err := e.sourceCandidateDue(ctx, tx, o, c); err != nil {

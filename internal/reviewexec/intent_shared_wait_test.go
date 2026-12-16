@@ -32,7 +32,7 @@ func TestAutomaticIntentSharedWaitAvoidsDiscoveryAndExpires(t *testing.T) {
 				if _, err := f.e.ScheduleCLICooldown(t.Context(), attemptProject, a.ID, a.Revision); err != nil {
 					t.Fatal(err)
 				}
-				due = cliWaitDue(t, cliWaitRead(t, f, r.ID))
+				due = cliEffectiveDue(t, f, cliWaitRead(t, f, r.ID))
 			}
 			schedulingCLIEnable(t, f, 0, true)
 			reader := &refreshTestReader{}

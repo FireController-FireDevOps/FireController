@@ -71,7 +71,7 @@ func TestQueuedIntentRebindPreservesQuotaFloorAndBudget(t *testing.T) {
 	if ready, err := intentWaitElapsed(t.Context(), f.store.DB(), next, *now); err != nil || ready {
 		t.Fatal("lost original floor", ready, err)
 	}
-	*now = cliWaitDue(t, old).Add(time.Second)
+	*now = cliEffectiveDue(t, f, old).Add(time.Second)
 	if ready, err := intentWaitElapsed(t.Context(), f.store.DB(), next, *now); err != nil || !ready {
 		t.Fatal(ready, err)
 	}

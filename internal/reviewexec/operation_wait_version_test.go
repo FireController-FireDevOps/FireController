@@ -92,6 +92,7 @@ func TestCLIWaitResponseVersionsPreserveQueuedIdentityAndPause(t *testing.T) {
 				switch version {
 				case "2", "3", "4", "5", "6":
 					expected := *original.Wait
+					expected.RetryNotBefore = cliEffectiveDue(t, f, original).Format(time.RFC3339Nano)
 					if version == "2" || version == "4" {
 						expected.CLIAllowance = nil
 					}
@@ -163,6 +164,7 @@ func TestCLIWaitSelectionResponseNegotiatesSameChild(t *testing.T) {
 			t.Fatal("selection child changed", response.Body.String())
 		}
 		expected := *original.Wait
+		expected.RetryNotBefore = cliEffectiveDue(t, f, original).Format(time.RFC3339Nano)
 		if version == "2" || version == "4" {
 			expected.CLIAllowance = nil
 		}

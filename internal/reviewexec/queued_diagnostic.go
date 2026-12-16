@@ -144,11 +144,8 @@ func (e *Engine) queuedDiagnosticDetails(ctx context.Context, scope core.Scope, 
 				return nil
 			}
 		}
-		if op.Wait != nil && !pooled {
-			deadline := op.Wait.RetryNotBefore
-			if op.Channel == "hosted" {
-				deadline = op.Wait.hostedRetryNotBefore()
-			}
+		if op.Wait != nil && op.Channel == "hosted" {
+			deadline := op.Wait.hostedRetryNotBefore()
 			if deadline != "" && e.sampleExecutionTime().Before(mustWaitTime(deadline)) {
 				cause = "cooldown"
 				return nil

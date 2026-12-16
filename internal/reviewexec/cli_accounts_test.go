@@ -41,7 +41,7 @@ func TestCLIAccountPoolUsesIndependentAllowanceAndKeepsOneOperation(t *testing.T
 	}
 	run()
 	first := cliWaitRead(t, f, queued.ID)
-	firstDue := cliWaitDue(t, first)
+	firstDue := cliEffectiveDue(t, f, first)
 	scope := f.scope(t, attemptProject, f.writer, false)
 	view, err := f.e.ReadOperation(t.Context(), scope, queued.ID)
 	if err != nil || view.Wait != nil {
@@ -51,7 +51,7 @@ func TestCLIAccountPoolUsesIndependentAllowanceAndKeepsOneOperation(t *testing.T
 	second := cliWaitRead(t, f, queued.ID)
 	secondDue := cliWaitDue(t, second)
 	if !slices.Equal(driver.prepared, []string{primary, alternate}) || len(driver.dispatched) != 0 ||
-		second.Wait.BaselineAttemptID != first.Wait.BaselineAttemptID || !secondDue.After(firstDue) {
+		second.Wait.BaselineAttemptID != first.Wait.BaselineAttemptID || !secondDue.After(cliWaitDue(t, first)) {
 		t.Fatal("did not preserve two separate zero-allowance observations on the original request", driver.prepared, driver.dispatched)
 	}
 	view, err = f.e.ReadOperation(t.Context(), scope, queued.ID)

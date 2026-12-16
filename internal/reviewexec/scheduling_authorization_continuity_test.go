@@ -178,7 +178,7 @@ func TestRetainedAutomaticAuthorizationKeepsQuotaWaitIdentity(t *testing.T) {
 		t.Fatal(err)
 	}
 	original := cliWaitRead(t, f, r.OperationID)
-	due := cliWaitDue(t, original)
+	due := cliEffectiveDue(t, f, original)
 	admissionSQL(t, f, `INSERT INTO workers VALUES(?,'replacement-worker','Replacement manager')`, attemptProject)
 	continuityConfigure(t, f, 1, true, true)
 	wait := snapshotTable(t, f, "review_operation_waits")
