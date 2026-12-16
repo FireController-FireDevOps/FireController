@@ -56,6 +56,14 @@ class OperationTests(unittest.TestCase):
             self.execute("from pathlib import Path; Path('manifest.json').write_text('{}')")
         self.assertFalse((self.root / "terminal.json").exists())
 
+    def test_equivalent_manifest_bytes_are_not_interchangeable(self):
+        before = self.manifest.read_bytes()
+        with self.assertRaisesRegex(Refuse, "enrollment changed during operation"):
+            self.execute("from pathlib import Path; p=Path('manifest.json'); p.write_bytes(p.read_bytes()+b' ')")
+        self.assertNotEqual(self.manifest.read_bytes(), before)
+        self.assertEqual(json.loads(self.manifest.read_bytes()), json.loads(before))
+        self.assertFalse((self.root / "terminal.json").exists())
+
     def test_non_file_manifest_refused_before_launch(self):
         from unittest.mock import patch
         with patch.object(operation.subprocess, "Popen") as launch, self.assertRaises(Refuse):

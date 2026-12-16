@@ -56,7 +56,8 @@ def run_observed(work, lease, lease_identity, command, *, timeout=210):
     limit=16384
     with tempfile.TemporaryFile(dir=work) as launcher_output:
         child=subprocess.Popen(command,stdout=subprocess.DEVNULL,stderr=launcher_output,
-            env=dict(os.environ, LC_ALL='C', SYSTEMD_LOG_COLOR='0', SYSTEMD_LOG_TARGET='console'))
+            env=dict(os.environ, LC_ALL='C', SYSTEMD_LOG_COLOR='0', SYSTEMD_LOG_TARGET='console',
+                     SYSTEMD_LOG_LEVEL='info'))
         deadline=time.monotonic()+timeout
         try:
             while True:

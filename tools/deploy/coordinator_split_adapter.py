@@ -50,7 +50,7 @@ def run(namespace, mode):
     hashes=json.loads((root/'execution-hashes.json').read_text())
     identity={'source':source,'inputs_sha256':hashlib.sha256((root/'execution-hashes.json').read_bytes()).hexdigest()}
     sys.path.insert(0,str(root/'release/tools/deploy'))
-    from artifact_retention import open_lease, validate_lease
+    from artifact_retention import lease_environment, open_lease, validate_lease
     artifact_held=[None]
 
     def reviewed_inputs(fd):
@@ -99,11 +99,15 @@ def run(namespace, mode):
         with open_lease(root/'image-artifact.lock') as artifact:
             fcntl.flock(artifact,fcntl.LOCK_EX|fcntl.LOCK_NB)
             artifact_held[0]=artifact
-            os.environ['FC_ARTIFACT_LEASE_FD']=str(artifact.fileno())
+            inherited=lease_environment(artifact,exclusive=True)
+            previous={key:os.environ.get(key) for key in inherited}
+            os.environ.update(inherited)
             try:
                 result=call(['python3','-I',str(root/'image.py')],timeout=180,check=False,fds=(fd,artifact.fileno()))
             finally:
-                os.environ.pop('FC_ARTIFACT_LEASE_FD',None)
+                for key,value in previous.items():
+                    if value is None:os.environ.pop(key,None)
+                    else:os.environ[key]=value
             (root/'image.stdout').write_text(result.stdout)
             (root/'image.stderr').write_text(result.stderr)
             if result.returncode!=0:raise ValueError('producer failed; never replay')
