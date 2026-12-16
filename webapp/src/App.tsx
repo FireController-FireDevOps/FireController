@@ -1,3 +1,7 @@
+import { ReviewArchiveMore, useReviewArchive } from './review-archive-view';
+import { ReviewRoutedFindings } from './review-routed-findings';
+import { ReviewDeferredFindings } from './review-deferred-findings';
+import { ReviewObligations } from './review-obligations';
 import { hostedAttemptLabel, HostedAttemptObservation, ReviewAttemptState } from './hosted-attempt-diagnostic';
 import { useCallback, useEffect, useMemo, useRef, useState, useLayoutEffect } from 'react';
 import type { FormEvent } from 'react';
@@ -865,26 +869,24 @@ function ReviewQueuePage({ entry, finished }: {entry: string; finished: boolean}
     {!finished && head !== undefined && <button type="button" disabled={seekHead || query.isFetching} onClick={jumpToHead}>Jump to active head</button>}</div></div><ReviewNotice /><ReadState error={query.error} loading={query.isPending} empty={false}>{page && (page.configured ? <><ReviewProvenance value={page} /><section className="panel"><ul className="review-queue" ref={queueList}>{page.items.map(pull => {
     const group = groupsByPull.get(pull.number);
     return <li id={`review-queue-pr-${pull.number}`} tabIndex={-1} key={pull.number} className={pull.state === 'merged' || pull.state === 'closed' ? 'review-merged-row' : undefined}><div className="review-pull-heading"><span className="review-number">#{pull.number}</span><h3><Link to={reviewLink(home, 'pulls', pull.number, page.snapshot_id)}>{pull.title}</Link></h3>{group && <span className="review-group-label">{group}</span>}</div><PullFacts pull={pull} /><p className="review-head">Observed head: <code>{pull.head_sha || 'Unknown'}</code></p><ReviewRunsView number={pull.number} snapshot={page.snapshot_id} head={pull.head_sha} attempts={pull.latest_attempts} expected={pull.run_count} /><Link className="detail-link" to={reviewLink(home, 'pulls', pull.number, page.snapshot_id)}>Read PR #{pull.number} history →</Link></li>;
-  })}</ul>{page.items.length === 0 && <p className="empty">No pull requests in this stored queue.</p>}<Pager paging={navigation} page={page} label="review queue" busy={query.isFetching} /></section></> : <section className="panel empty"><h3>Review workspace unconfigured</h3><p>No review observation has been recorded for this project.</p></section>)}</ReadState></>;
+  })}</ul>{page.items.length === 0 && <p className="empty">No pull requests in this stored queue.</p>}<Pager paging={navigation} page={page} label="review queue" busy={query.isFetching} /></section>{!finished && <ReviewRoutedFindings />}</> : <section className="panel empty"><h3>Review workspace unconfigured</h3><p>No review observation has been recorded for this project.</p></section>)}</ReadState></>;
 }
+const attemptArchiveIdentity: Parameters<typeof useReviewArchive<import('./types').ReviewAttempts['items'][number]>>[1] = value => `${value.source}:${value.source_attempt_id}`;
+const roundArchiveIdentity = (value: ReviewRunSummary) => value.id;
 function ReviewAttempts({ number, snapshot, head, total }: { number:number; snapshot:string; head:string; total:number }) {
   const { session, key } = useWorkspace();
   const [expanded, setExpanded] = useState(false);
   const [selectedAttempt, setSelectedAttempt] = useState('');
-  const paging = usePaging();
-  const navigation = {
-    ...paging,
-    previous: () => { setSelectedAttempt(''); paging.previous(); },
-    next: (cursor: string) => { setSelectedAttempt(''); paging.next(cursor); },
-  };
-  const query = useQuery({ queryKey: [...key, 'reviews', snapshot, 'pull', number, 'attempts', paging.cursor], queryFn: ({ signal }) => session.api.reviewAttempts(number, { snapshot, limit: pageSize, ...(paging.cursor ? {cursor:paging.cursor} : {}) }, signalFor(session, signal)), enabled:expanded, staleTime:Infinity });
+  const read = useCallback((cursor: string, signal: AbortSignal) => session.api.reviewAttempts(number, { snapshot, limit: pageSize, ...(cursor ? { cursor } : {}) }, signalFor(session, signal)), [session, number, snapshot]);
+  const query = useQuery({ queryKey: [...key, 'reviews', snapshot, 'pull', number, 'attempts'], queryFn: ({ signal }) => read('', signal), enabled: expanded, staleTime: Infinity });
+  const archive = useReviewArchive(read, attemptArchiveIdentity, expanded ? query.data : undefined);
   return <section className="panel review-attempts"><details onToggle={event => {
     const open = event.currentTarget.open;
     setExpanded(open);
     if (!open) setSelectedAttempt('');
   }}><summary>Attempts ({total})</summary>{expanded && <>
-    <ReadState error={query.error} loading={query.isPending} empty={!query.data?.items.length}>
-      <ul>{query.data?.items.map(attempt => <li key={`${attempt.source}:${attempt.source_attempt_id}`}>
+    <ReadState error={query.error} loading={query.isPending} empty={!archive.items.length}>
+      <ul>{archive.items.map(attempt => <li key={`${attempt.source}:${attempt.source_attempt_id}`}>
         <div><span className="review-channel">{attempt.channel}</span><ReviewAttemptState attempt={attempt} head={head} /></div>
         <div><small>Started</small>{attempt.started_at ? time(attempt.started_at) : 'Unknown'}</div>
         <div><small>Duration</small>{attempt.duration_seconds === null ? 'Unknown' : `${attempt.duration_seconds}s`}</div>
@@ -896,7 +898,7 @@ function ReviewAttempts({ number, snapshot, head, total }: { number:number; snap
           onSelect={() => setSelectedAttempt(selectedAttempt === attempt.source_attempt_id ? '' : attempt.source_attempt_id)} />
       </li>)}</ul>
     </ReadState>
-    <Pager paging={navigation} page={query.data} label="review attempts" busy={query.isFetching} />
+    <ReviewArchiveMore {...archive} label="attempts" />
   </>}</details></section>;
 }
 
@@ -963,7 +965,7 @@ function ReviewPullView() {
   const { session, key, home } = useWorkspace();
   const query = useQuery({ queryKey: [...key, 'reviews', snapshot ?? 'current', 'pull', number], queryFn: ({ signal }) => session.api.reviewPull(number, snapshot, signalFor(session, signal)), staleTime: Infinity });
   const value = query.data;
-  return <><Link className="back-link" to={`${home}/reviews`}>← Review queue</Link><ReviewNotice /><ReadState error={query.error} loading={query.isPending} empty={false}>{value && <><div className="page-heading"><p className="eyebrow">Pull request #{value.pull.number}</p><h2>{value.pull.title}</h2>{githubLink(session.project, `pull/${value.pull.number}`) && <a href={githubLink(session.project, `pull/${value.pull.number}`)} target="_blank" rel="noopener noreferrer">Open PR #{value.pull.number} on GitHub ↗</a>}</div><ReviewProvenance value={value} /><section className="panel review-pull-summary"><PullFacts pull={value.pull} /><dl className="review-ref-grid"><div><dt>Observed head</dt><dd><code>{value.pull.head_sha || 'Unknown'}</code></dd></div><div><dt>Base</dt><dd>{value.pull.base_ref || 'Unknown'}<code>{value.pull.base_sha}</code></dd></div></dl></section><ReviewRunsView key={`runs:${value.snapshot_id}:${number}`} number={number} snapshot={value.snapshot_id} head={value.pull.head_sha} attempts={value.pull.latest_attempts} expected={value.pull.run_count} detail /><HostedAttemptDetails number={number} attempts={value.pull.latest_attempts} /><ReviewAttempts key={`attempts:${value.snapshot_id}:${number}`} number={number} snapshot={value.snapshot_id} head={value.pull.head_sha} total={value.pull.attempt_count} /></>}</ReadState></>;
+  return <><Link className="back-link" to={`${home}/reviews`}>← Review queue</Link><ReviewNotice /><ReadState error={query.error} loading={query.isPending} empty={false}>{value && <><div className="page-heading"><p className="eyebrow">Pull request #{value.pull.number}</p><h2>{value.pull.title}</h2>{githubLink(session.project, `pull/${value.pull.number}`) && <a href={githubLink(session.project, `pull/${value.pull.number}`)} target="_blank" rel="noopener noreferrer">Open PR #{value.pull.number} on GitHub ↗</a>}</div><ReviewProvenance value={value} />{snapshot !== undefined && <Link to={`${home}/reviews/pulls/${number}`}>See current finding follow-through</Link>}<section className="panel review-pull-summary"><PullFacts pull={value.pull} /><dl className="review-ref-grid"><div><dt>Observed head</dt><dd><code>{value.pull.head_sha || 'Unknown'}</code></dd></div><div><dt>Base</dt><dd>{value.pull.base_ref || 'Unknown'}<code>{value.pull.base_sha}</code></dd></div></dl></section>{snapshot === undefined && <><ReviewRoutedFindings number={number} /><ReviewDeferredFindings key={`deferred:${number}`} number={number} /><ReviewObligations key={`obligations:${number}`} number={number} excludeRoutes /></>}<ReviewRunsView key={`runs:${value.snapshot_id}:${number}`} number={number} snapshot={value.snapshot_id} head={value.pull.head_sha} attempts={value.pull.latest_attempts} expected={value.pull.run_count} detail /><HostedAttemptDetails number={number} attempts={value.pull.latest_attempts} /><ReviewAttempts key={`attempts:${value.snapshot_id}:${number}`} number={number} snapshot={value.snapshot_id} head={value.pull.head_sha} total={value.pull.attempt_count} /></>}</ReadState></>;
 }
 function roundAge(value: string): string {
   if (!value) return 'Date unknown';
@@ -993,13 +995,14 @@ function ReviewLane({ channel, title, runs, attempts, snapshot, head, loading, f
 }
 function ReviewRunsView({ number, snapshot, head, attempts, expected, detail = false }: { number: number; snapshot: string; head: string; attempts: ReviewAttemptSummary[]; expected: number; detail?: boolean }) {
   const { session, key } = useWorkspace();
-  const paging = usePaging();
-  const query = useQuery({ queryKey: [...key, 'reviews', snapshot, 'pull', number, 'runs', detail ? paging.cursor : '', 100, 'source-newest-first'], queryFn: ({ signal }) => session.api.reviewRuns(number, { snapshot, limit: 100, ...(detail && paging.cursor ? {cursor:paging.cursor} : {}) }, signalFor(session, signal)), enabled: expected > 0, staleTime: Infinity });
-  // Reverse retained producer order, rather than sorting unknown or equal dates.
-  const runs = [...(query.data?.items ?? [])].reverse();
-  const lane = (channel: string, title: string) => <ReviewLane key={channel} channel={channel} title={title} runs={runs} attempts={attempts} snapshot={snapshot} head={head} loading={expected > 0 && query.isPending} failed={!!query.error} partial={Boolean(query.data && (query.data.has_more || runs.length !== expected || detail && paging.number > 1))} />;
+  const read = useCallback((cursor: string, signal: AbortSignal) => session.api.reviewRuns(number, { snapshot, limit: 100, ...(cursor ? { cursor } : {}) }, signalFor(session, signal)), [session, number, snapshot]);
+  const query = useQuery({ queryKey: [...key, 'reviews', snapshot, 'pull', number, 'runs', 100, 'source-newest-first'], queryFn: ({ signal }) => read('', signal), enabled: expected > 0, staleTime: Infinity });
+  const archive = useReviewArchive(read, roundArchiveIdentity, detail ? query.data : undefined);
+  // Retain producer order with the newest pill on the right, even after appending older evidence.
+  const runs = [...(detail ? archive.items : query.data?.items ?? [])].reverse();
+  const lane = (channel: string, title: string) => <ReviewLane key={channel} channel={channel} title={title} runs={runs} attempts={attempts} snapshot={snapshot} head={head} loading={expected > 0 && query.isPending} failed={!!query.error} partial={Boolean(query.data && (runs.length !== expected || (detail ? archive.hasMore : query.data.has_more)))} />;
   const otherChannels = [['manual', 'Manual reviews'], ['subagent', 'Subagent reviews']].filter(([channel]) => runs.some(run => run.channel === channel) || attempts.some(attempt => attempt.channel === channel));
-  return <section className={detail ? 'panel review-history' : 'review-history'} data-review-rounds-pending={!detail && expected > 0 && query.isPending ? 'true' : undefined} aria-label={`PR #${number} review rounds`}>{detail && <div className="section-heading"><h3>Review rounds</h3><span className="small-label">Retained rounds · oldest to newest per channel on this page</span></div>}{query.error && <ReadState error={query.error} loading={false} empty={false}>{null}</ReadState>}<div className="review-lanes">{lane('hosted', 'Hosted CodeRabbit')}{lane('cli', 'CLI CodeRabbit')}</div>{otherChannels.length > 0 && <section className="review-other-history"><h4>Other retained reviews</h4><div className="review-lanes">{otherChannels.map(([channel, title]) => lane(channel, title))}</div></section>}{detail && <Pager paging={paging} page={query.data} label="review rounds" busy={query.isFetching} />}{!detail && query.data && (query.data.has_more || runs.length !== expected) && <p className="notice">This retained round list is incomplete. The visible rounds do not represent the full history.</p>}</section>;
+  return <section className={detail ? 'panel review-history' : 'review-history'} data-review-rounds-pending={!detail && expected > 0 && query.isPending ? 'true' : undefined} aria-label={`PR #${number} review rounds`}>{detail && <div className="section-heading"><h3>Review rounds</h3><span className="small-label">Retained rounds · oldest to newest per channel on this page</span></div>}{query.error && <ReadState error={query.error} loading={false} empty={false}>{null}</ReadState>}<div className="review-lanes">{lane('hosted', 'Hosted CodeRabbit')}{lane('cli', 'CLI CodeRabbit')}</div>{otherChannels.length > 0 && <section className="review-other-history"><h4>Other retained reviews</h4><div className="review-lanes">{otherChannels.map(([channel, title]) => lane(channel, title))}</div></section>}{detail && <ReviewArchiveMore {...archive} label="rounds" />}{!detail && query.data && (query.data.has_more || runs.length !== expected) && <p className="notice">This retained round list is incomplete. The visible rounds do not represent the full history.</p>}</section>;
 }
 function FindingView({ finding }: { finding: ReviewFinding }) {
   const { session } = useWorkspace();

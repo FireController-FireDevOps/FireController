@@ -27,6 +27,7 @@ const maxToolWaitSeconds = 50
 type arguments struct {
 	actionsDiagnostic          client.ActionsDiagnosticOptions
 	actionsRunDiagnostic       client.ActionsRunDiagnosticOptions
+	reviewDeferred             client.ReviewDeferredOptions
 	actionsJobLog              client.ActionsJobLogOptions
 	operationControl           client.ReviewOperationControl
 	ciWatchTargets             []client.CIWatchTarget
@@ -105,7 +106,7 @@ func connectorToolServer(stdioBinding profile.Binding, remote *remoteMCP, multiP
 	definitions = append(definitions, healthDefinitions()...)
 	definitions = append(definitions, projectMapDefinitions()...)
 	definitions = append(definitions, messageWaitDefinition())
-	definitions = append(definitions, ciWatchDefinition(), actionsDiagnosticDefinition(), actionsRunDiagnosticDefinition(), actionsJobLogDefinition())
+	definitions = append(definitions, ciWatchDefinition(), actionsDiagnosticDefinition(), actionsRunDiagnosticDefinition(), actionsJobLogDefinition(), reviewDeferredDefinition())
 	if remote != nil {
 		definitions = append(definitions, connectorProjectsDefinition())
 	}
@@ -345,6 +346,8 @@ func connectorToolServer(stdioBinding profile.Binding, remote *remoteMCP, multiP
 				value, err = service.ActionsLiveness(ctx, args.actionsDiagnostic)
 			case "actions_run_read":
 				value, err = service.ActionsRun(ctx, args.actionsRunDiagnostic)
+			case "review_deferred_list":
+				value, err = service.ReviewDeferred(ctx, args.reviewDeferred)
 			case "actions_job_log_read":
 				value, err = service.ActionsJobLog(ctx, args.actionsJobLog)
 			case "wait_for_ci":

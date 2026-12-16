@@ -13,6 +13,7 @@ import (
 // project-scoped read routes.
 func Register(mux apiroutes.Registrar, store *core.Store, health ...ObservationHealthReader) {
 	registerSubagentReports(mux, store)
+	apiroutes.Client(mux).HandleFunc("GET /api/v1/projects/{project_id}/reviews/deferred", deferredFindings(store))
 	apiroutes.Client(mux).HandleFunc("GET /api/v1/projects/{project_id}/reviews/activity", activity(store))
 	apiroutes.Private(mux).HandleFunc("POST /api/v1/projects/{project_id}/reviews/transfer/preview", previewTransfer(store))
 	apiroutes.Private(mux).HandleFunc("POST /api/v1/projects/{project_id}/reviews/transfer/apply", applyTransfer(store))

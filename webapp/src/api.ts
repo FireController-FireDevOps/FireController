@@ -1,3 +1,6 @@
+import type { ReviewRoutedFindingsOptions, ReviewRoutedFindingsPage, ReviewRoutedFindingDetail } from './review-routed-findings';
+import type { ReviewDeferredOptions, ReviewDeferredPage } from './review-deferred-findings';
+import type { AdoptionObligationPage, AdoptionObligationDetail } from './review-obligations';
 import { validWorkerDeliverySnapshot, type WorkerDeliverySnapshot } from './worker-delivery-wire';
 import type { WorkerPrimary, WorkerPrimaryHistoryEntry, WorkerPause, WorkerPauseHistoryEntry, NoteOptions, NoteSummary, Note, NoteHistorySummary, NoteRevision } from './types';
 import type {
@@ -549,14 +552,14 @@ function validReviewPull(value: unknown, projected = false): value is ReviewPull
   return new Set(value.recent_runs.map(item => item.id)).size === value.recent_runs.length && new Set(value.latest_attempts.map(item => item.channel)).size === value.latest_attempts.length;
 }
 function validFindingRoute(value: unknown): boolean {
-  if (!record(value) || !keys(value, ['id','target_pull_number','revision','state','disposition','reason','actor','decided_at','fix_sha','proof_note','fixed_at']) || typeof value.id !== 'string' || !/^review_route_[a-f0-9]{32}$/u.test(value.id) || !pullNumber(value.target_pull_number) || !positive(value.revision) || typeof value.state !== 'string' || !['active','superseded'].includes(value.state) || typeof value.disposition !== 'string' || !['unadjudicated','accepted','rejected'].includes(value.disposition) || !checkpointText(value.reason,2048,false) || !checkpointText(value.actor,128,false) || !maybeTimestamp(value.decided_at) || !sha(value.fix_sha) || !checkpointText(value.proof_note,2048,false) || !maybeTimestamp(value.fixed_at)) return false;
+  if (!record(value) || !keys(value, ['id','target_pull_number','revision','state','disposition','reason','actor','decided_at','fix_sha','proof_note','fixed_at']) || typeof value.id !== 'string' || !/^review_route_[a-f0-9]{32}$/u.test(value.id) || !pullNumber(value.target_pull_number) || !positive(value.revision) || typeof value.state !== 'string' || !['active','superseded'].includes(value.state) || typeof value.disposition !== 'string' || !['unadjudicated','accepted','rejected','deferred'].includes(value.disposition) || !checkpointText(value.reason,2048,false) || !checkpointText(value.actor,128,false) || !maybeTimestamp(value.decided_at) || !sha(value.fix_sha) || !checkpointText(value.proof_note,2048,false) || !maybeTimestamp(value.fixed_at)) return false;
   if (value.disposition === 'unadjudicated') return value.reason === '' && value.actor === '' && value.decided_at === '' && value.fix_sha === '' && value.proof_note === '' && value.fixed_at === '';
   if (!checkpointText(value.reason,2048,true) || !id(value.actor) || !timestamp(value.decided_at)) return false;
   if (value.fix_sha === '') return value.proof_note === '' && value.fixed_at === '';
   return value.disposition === 'accepted' && checkpointText(value.proof_note,2048,true) && timestamp(value.fixed_at);
 }
 function validReviewFinding(value: unknown, channel: ReviewRunSummary['channel']): value is ReviewFinding {
-  if (!(record(value) && keys(value, ['source_finding_id', 'title', 'detail', 'severity', 'disposition', 'decision_reason', 'actor', 'decided_at', 'fix_sha', 'proof_note', 'resolved_at'], ['route', 'operational_proof']) && (value.route === undefined || value.disposition === 'routed' && validFindingRoute(value.route)) && checkpointText(value.source_finding_id, 256, true) && checkpointText(value.title, channel === 'cli' ? 4096 : 500, true) && checkpointText(value.detail, 16 << 10, false) && typeof value.severity === 'string' && ['info', 'low', 'medium', 'high', 'critical', 'unknown'].includes(value.severity) && typeof value.disposition === 'string' && ['unadjudicated', 'accepted', 'routed', 'rejected'].includes(value.disposition) && checkpointText(value.decision_reason, 2048, false) && checkpointText(value.actor, 128, false) && maybeTimestamp(value.decided_at) && sha(value.fix_sha) && checkpointText(value.proof_note, 2048, false) && maybeTimestamp(value.resolved_at) && (value.disposition === 'accepted' || value.fix_sha === '' && value.proof_note === '' && value.resolved_at === '') && (value.resolved_at === '' || value.fix_sha !== ''))) return false;
+  if (!(record(value) && keys(value, ['source_finding_id', 'title', 'detail', 'severity', 'disposition', 'decision_reason', 'actor', 'decided_at', 'fix_sha', 'proof_note', 'resolved_at'], ['route', 'operational_proof']) && (value.route === undefined || value.disposition === 'routed' && validFindingRoute(value.route)) && checkpointText(value.source_finding_id, 256, true) && checkpointText(value.title, channel === 'cli' ? 4096 : 500, true) && checkpointText(value.detail, 16 << 10, false) && typeof value.severity === 'string' && ['info', 'low', 'medium', 'high', 'critical', 'unknown'].includes(value.severity) && typeof value.disposition === 'string' && ['unadjudicated', 'accepted', 'routed', 'rejected', 'deferred'].includes(value.disposition) && checkpointText(value.decision_reason, 2048, false) && checkpointText(value.actor, 128, false) && maybeTimestamp(value.decided_at) && sha(value.fix_sha) && checkpointText(value.proof_note, 2048, false) && maybeTimestamp(value.resolved_at) && (value.disposition === 'accepted' || value.fix_sha === '' && value.proof_note === '' && value.resolved_at === '') && (value.resolved_at === '' || value.fix_sha !== ''))) return false;
   if (value.operational_proof === undefined) return true;
   const proof = value.operational_proof;
   return value.disposition === 'accepted' && value.fix_sha === '' && value.proof_note === '' && value.resolved_at === '' &&
@@ -1101,6 +1104,79 @@ export class Api {
     }
     return value as Page<JobWorkstreamHistoryEntry>;
   }
+  async reviewDeferredFindings(options: ReviewDeferredOptions = {}, signal?: AbortSignal): Promise<ReviewDeferredPage> {
+    if (options.pullNumber !== undefined && !pullNumber(options.pullNumber))
+      throw new ApiError('invalid_request', 'Select a PR.');
+    const query = pageOptions(options);
+    if (options.pullNumber !== undefined) query.set('pull_number', String(options.pullNumber));
+    const value = await this.finiteGet(withQuery(this.projectRoute('reviews/deferred'), query), signal);
+    if (
+      !validFindingsPage(value, options.limit ?? 50) ||
+      value.project_id !== this.projectId ||
+      !nonnegative(value.total) || value.items.length > Number(value.total) || (value.pull_number ?? 0) !== (options.pullNumber ?? 0) ||
+      !value.items.every(
+        (item) =>
+          record(item) &&
+          typeof item.title === 'string' &&
+          typeof item.reason === 'string' &&
+          reviewRunID(item.run_id) && pullNumber(item.pull_number) && (options.pullNumber === undefined || item.pull_number === options.pullNumber || item.target_pull_number === options.pullNumber),
+      )
+    )
+      throw new ApiError('invalid_response', 'The service returned invalid deferred findings.');
+    return value as unknown as ReviewDeferredPage;
+  }
+  async reviewRoutedFindings(
+    options: ReviewRoutedFindingsOptions = {},
+    signal?: AbortSignal,
+  ): Promise<ReviewRoutedFindingsPage> {
+    if (options.pullNumber !== undefined && !pullNumber(options.pullNumber))
+      throw new ApiError('invalid_request', 'Select a receiving or source PR.');
+    const query = pageOptions(options);
+    if (options.pullNumber === undefined) query.set('view', 'attention');
+    else query.set('pull_number', String(options.pullNumber));
+    const value = await this.finiteGet(withQuery(this.projectRoute('reviews/routed-findings'), query), signal);
+    if (!validRoutedFindingsPage(value, this.projectId, options))
+      throw new ApiError('invalid_response', 'The service returned invalid routed findings.');
+    return value as ReviewRoutedFindingsPage;
+  }
+  async reviewRoute(selected: string, signal?: AbortSignal): Promise<ReviewRoutedFindingDetail> {
+    if (!/^review_route_[a-f0-9]{32}$/u.test(selected))
+      throw new ApiError('invalid_request', 'Select a routed finding.');
+    const value = await this.finiteGet(this.projectRoute(`reviews/routes/${encodeURIComponent(selected)}`), signal);
+    if (!validRoutedFindingDetail(value, this.projectId, selected))
+      throw new ApiError('invalid_response', 'The service returned invalid routed finding details.');
+    return value as ReviewRoutedFindingDetail;
+  }
+  async reviewObligations(
+    number: number,
+    options: { cursor?: string; limit?: number; status: 'open' },
+    signal?: AbortSignal,
+  ): Promise<AdoptionObligationPage> {
+    if (!pullNumber(number) || options.status !== 'open')
+      throw new ApiError('invalid_request', 'Select one PR and open carried obligations.');
+    const query = pageOptions(options);
+    query.set('pull_number', String(number));
+    query.set('status', options.status);
+    const value = await this.finiteGet(withQuery(this.projectRoute('reviews/adoption-obligations'), query), signal);
+    if (
+      !record(value) || !keys(value, ['items'], ['next_cursor']) ||
+      !Array.isArray(value.items) || value.items.length > (options.limit ?? 20) ||
+      (value.next_cursor !== undefined && (!cursor(value.next_cursor) || value.items.length === 0)) ||
+      !value.items.every((item) => validObligationItem(item, number))
+    )
+      throw new ApiError('invalid_response', 'The service returned invalid carried obligations.');
+    return value as unknown as AdoptionObligationPage;
+  }
+  async reviewObligation(selected: string, signal?: AbortSignal): Promise<AdoptionObligationDetail> {
+    if (!obligationID(selected)) throw new ApiError('invalid_request', 'Select a carried obligation.');
+    const value = await this.finiteGet(
+      this.projectRoute(`reviews/adoption-obligations/${encodeURIComponent(selected)}`),
+      signal,
+    );
+    if (!validObligationDetail(value, this.projectId, selected))
+      throw new ApiError('invalid_response', 'The service returned an invalid carried obligation.');
+    return value as unknown as AdoptionObligationDetail;
+  }
   async reviewQueue(options: PageOptions & { view?: 'active' | 'finished' } = {}, signal?: AbortSignal): Promise<ReviewQueue> {
     const query = pageOptions(options);
     if (options.view) query.set('view', options.view);
@@ -1342,4 +1418,93 @@ export class Api {
   private ensureOpen(): void {
     if (this.closed) throw new ApiError('cancelled', 'This service session is closed.');
   }
+}
+
+function validFindingsPage(value: unknown, limit: number): value is Record<string, unknown> & { items: unknown[] } {
+  if (!record(value)) return false;
+  const { items, has_more, cursor: continuation } = value;
+  return validPage({ items, has_more, ...(continuation === undefined ? {} : { cursor: continuation }) }, limit) &&
+    (has_more === true || continuation === undefined);
+}
+
+function obligationID(value: unknown): value is string {
+  return typeof value === 'string' && /^adoption_obligation_[a-f0-9]{32}$/u.test(value);
+}
+function numbers(value: unknown): value is number[] {
+  return Array.isArray(value) && value.every((item) => pullNumber(item));
+}
+// These views have no generated shape yet: check the fields they render and
+// their binding to the selected project, PR, route or obligation.
+function validRoutedFindingsPage(
+  value: unknown,
+  project: string,
+  options: ReviewRoutedFindingsOptions,
+): value is ReviewRoutedFindingsPage {
+  return (
+    record(value) &&
+    validFindingsPage(value, options.limit ?? 20) &&
+    value.project_id === project &&
+    value.view === (options.pullNumber === undefined ? 'attention' : 'pull') &&
+    value.pull_number === (options.pullNumber ?? 0) &&
+    record(value.counts) && keys(value.counts, ['open', 'fixed', 'rejected', 'deferred', 'resolved']) && Object.values(value.counts).every(nonnegative) &&
+    value.items.every(
+      (item) =>
+        record(item) &&
+        keys(item, ['id', 'kind', 'state', 'source_pull_numbers', 'target_state', 'title', 'revision', 'created_at'], ['target_pull_number','source_evidence_id']) &&
+        (item.kind === 'native' ? typeof item.id === 'string' && /^review_route_[a-f0-9]{32}$/u.test(item.id) : obligationID(item.id)) &&
+        checkpointText(item.title, 512, true) && timestamp(item.created_at) && nonnegative(item.revision) && (item.target_pull_number === undefined || pullNumber(item.target_pull_number)) &&
+        ['native', 'carried'].includes(String(item.kind)) &&
+        ['open', 'fixed', 'rejected', 'deferred', 'resolved'].includes(String(item.state)) &&
+        ['open', 'closed', 'merged', 'unknown', 'unassigned'].includes(String(item.target_state)) &&
+        numbers(item.source_pull_numbers) &&
+        (item.kind === 'native' ? item.source_pull_numbers.length === 1 && typeof item.source_evidence_id === 'string' && /^review_evidence_[a-f0-9]{32}$/u.test(item.source_evidence_id) : item.source_pull_numbers.length === 0 && item.source_evidence_id === undefined),
+    )
+  );
+}
+function validRoutedFindingDetail(
+  value: unknown,
+  project: string,
+  selected: string,
+): value is ReviewRoutedFindingDetail {
+  return (
+    record(value) &&
+    record(value.route) &&
+    record(value.source_anchor) &&
+    record(value.source_finding) &&
+    value.route.id === selected &&
+    value.route.project_id === project &&
+    ['active', 'superseded'].includes(String(value.route.state)) &&
+    (['unadjudicated', 'accepted', 'rejected', 'deferred']).includes(String(value.route.disposition)) &&
+    ['info', 'low', 'medium', 'high', 'critical', 'unknown'].includes(String(value.source_finding.severity)) &&
+    typeof value.source_finding.title === 'string'
+  );
+}
+function validObligationItem(value: unknown, number: number): boolean {
+  return (
+    record(value) &&
+    keys(value, ['id', 'namespace', 'source_key', 'kind', 'status', 'revision', 'affected_pull_numbers']) &&
+    obligationID(value.id) && positive(value.revision) && value.status === 'open' &&
+    ['finding', 'route', 'result'].includes(String(value.kind)) &&
+    numbers(value.affected_pull_numbers) &&
+    value.affected_pull_numbers.includes(number)
+  );
+}
+function validObligationDetail(value: unknown, project: string, selected: string): boolean {
+  if (!record(value) || !keys(value,
+    ['id', 'project_id', 'source', 'source_revision', 'original', 'affected_pull_numbers', 'status', 'revision', 'actor_id', 'worker_id', 'created_at', 'resolution'], ['retarget']) ||
+    value.id !== selected || value.project_id !== project || !positive(value.revision) || !positive(value.source_revision) ||
+    !timestamp(value.created_at) || !numbers(value.affected_pull_numbers) || !record(value.source) ||
+    !checkpointText(value.source.namespace, 128, true) || !positive(value.source.repository_id) ||
+    typeof value.source.snapshot_sha256 !== 'string' || !/^[a-f0-9]{64}$/u.test(value.source.snapshot_sha256) ||
+    !record(value.original) || !['finding', 'route', 'result'].includes(String(value.original.kind)) ||
+    !['pending', 'open'].includes(String(value.original.original_status)) ||
+    !numbers(value.original.affected_pull_numbers) || !checkpointText(value.original.summary, 16 << 10, true) ||
+    !Array.isArray(value.original.evidence) || !value.original.evidence.every(item => checkpointText(item, 4096, false))) return false;
+  if (value.retarget !== undefined && (!record(value.retarget) || value.original.kind !== 'route' ||
+    !(value.retarget.target_pull_number === 0 || pullNumber(value.retarget.target_pull_number)) ||
+    !checkpointText(value.retarget.reason, 2048, true) || !timestamp(value.retarget.changed_at))) return false;
+  if (value.status === 'open') return value.resolution === null;
+  return value.status === 'resolved' && record(value.resolution) && timestamp(value.resolution.resolved_at) &&
+    checkpointText(value.resolution.reason, 2048, true) && Array.isArray(value.resolution.evidence) &&
+    value.resolution.evidence.every(item => checkpointText(item, 4096, false));
 }

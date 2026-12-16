@@ -73,6 +73,8 @@ func parseArguments(name string, data json.RawMessage) (arguments, error) {
 		return actionsDiagnosticArguments(data)
 	case "actions_run_read":
 		return actionsRunDiagnosticArguments(data)
+	case "review_deferred_list":
+		return reviewDeferredArguments(data)
 	case "actions_job_log_read":
 		return actionsJobLogArguments(data)
 	}
