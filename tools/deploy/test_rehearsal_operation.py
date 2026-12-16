@@ -17,7 +17,7 @@ import rehearsal_operation as operation
 from artifact_retention import Refuse
 
 
-class RehearsalOperationTests(unittest.TestCase):
+class RehearsalFixture:
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
@@ -66,6 +66,8 @@ with os.fdopen(fd,'w') as f:json.dump(report,f)
     def run_operation(self, **changes):
         return operation.execute(**dict(self.args, **changes))
 
+
+class RehearsalOperationTests(RehearsalFixture, unittest.TestCase):
     def test_disposable_success_preserves_source_runner_and_proof(self):
         runner_bytes = self.runner.read_bytes()
         result = self.run_operation(discard_passed_output=True)
@@ -326,21 +328,55 @@ with os.fdopen(fd,'w') as f:json.dump(report,f)
                 operation.supervised_command(Path(bad),self.lease,self.lease.stat())
         self.assertEqual(list(self.root.iterdir()),[])
 
+    def test_rejected_supervised_lease_does_not_create_a_workspace(self):
+        lease = self.base / 'consumer lease'
+        lease.touch(mode=0o600)
+        for observed in (False, True):
+            with self.subTest(observed=observed), self.assertRaisesRegex(Refuse,'literal systemd-safe'):
+                self.run_operation(lease=lease, supervised=True, observe_supervised_failure=observed)
+            self.assertEqual(list(self.root.iterdir()),[])
+
+    def test_foreground_success_without_current_lease_keeps_database_and_no_terminal(self):
+        original_report = operation.checked_report
+        def report_after_lease_replaced(*args):
+            result = original_report(*args)
+            replacement = self.lease.with_suffix('.replacement')
+            replacement.touch(mode=0o600)
+            replacement.replace(self.lease)
+            return result
+        with patch.object(operation, 'checked_report', side_effect=report_after_lease_replaced):
+            with self.assertRaisesRegex(Refuse, 'foreground lease identity changed'):
+                self.run_operation(discard_passed_output=True)
+        work = self.root/'first'
+        self.assertTrue((work/'data/firecontroller.sqlite').is_file())
+        self.assertFalse((work/'terminal.json').exists())
+        self.assertFalse((work/'disposal.json').exists())
+
     def test_wrapper_crash_keeps_child_lease_and_no_terminal(self):
         self.set_runner(self.code + "\nfrom pathlib import Path;import time;"
                         "ready=Path(a.data_dir).parent.joinpath('runner.pid');tmp=ready.with_suffix('.tmp');"
                         "tmp.write_text(str(os.getpid()));tmp.replace(ready);time.sleep(20)\n")
-        command = [sys.executable, str(Path(operation.__file__))]
-        for key in ('root','lease','source','source_sha256','runner','runner_sha256','revision','operation'):
-            command.extend(['--'+key.replace('_','-'),str(self.args[key])])
-        wrapper = subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        # Exercise the real wrapper process with the fixture budget, not the
+        # operator CLI's intentionally larger default headroom requirement.
+        params = {key: str(value) if isinstance(value, Path) else value
+                  for key, value in self.args.items()}
+        command = [sys.executable, '-c',
+                   'import json, sys; import rehearsal_operation; rehearsal_operation.execute(**json.loads(sys.argv[1]))',
+                   json.dumps(params)]
+        stderr = tempfile.TemporaryFile()
+        self.addCleanup(stderr.close)
+        wrapper = subprocess.Popen(command, cwd=Path(operation.__file__).parent,
+                                   stdout=subprocess.DEVNULL, stderr=stderr)
         child = None
         try:
             ready = self.root/'first/runner.pid'
             deadline = time.monotonic()+5
             while not ready.exists() and wrapper.poll() is None and time.monotonic()<deadline:
                 time.sleep(.01)
-            self.assertTrue(ready.exists())
+            if not ready.exists():
+                stderr.seek(0)
+                self.fail(f'wrapper did not start the fixture runner (exit={wrapper.poll()}): '
+                          f'{stderr.read(8192).decode(errors="replace")}')
             child = int(ready.read_text())
             wrapper.kill();wrapper.wait(timeout=3)
             with self.lease.open() as held:

@@ -144,6 +144,15 @@ def supervised_command(work, lease, lock_stat):
             "--lease-inode", str(lock_stat.st_ino)]
 
 
+def require_current_lease(lease, lock_stat, mode):
+    try:
+        current = Path(lease).lstat()
+    except OSError:
+        raise Refuse(mode + " lease identity changed") from None
+    if (current.st_dev, current.st_ino) != (lock_stat.st_dev, lock_stat.st_ino):
+        raise Refuse(mode + " lease identity changed")
+
+
 def execute(root, lease, source, source_sha256, runner, runner_sha256, revision,
             operation, *, timeout=180, max_database_bytes=1024**3, reserve_bytes=1024**3, supervised=False, discard_passed_output=False, source_owner_uid=None, observe_supervised_failure=False):
     if type(observe_supervised_failure) is not bool or (observe_supervised_failure and not supervised):
@@ -190,9 +199,15 @@ def execute(root, lease, source, source_sha256, runner, runner_sha256, revision,
         if fs.f_bavail * fs.f_frsize < reserve_bytes + max_database_bytes + MAX_REPORT + runner_stat.st_size:
             raise Refuse("insufficient rehearsal headroom")
         work = root / operation
+        lock_stat = os.fstat(lock.fileno())
+        if supervised:
+            if observe_supervised_failure:
+                import supervised_failure as supervisor
+                command = supervisor.observed_command(work, Path(lease), lock_stat)
+            else:
+                command = supervised_command(work, Path(lease), lock_stat)
         work.mkdir(mode=0o700)  # Existing, failed and crashed operations are never adopted.
         sync_directory(root)
-        lock_stat = os.fstat(lock.fileno())
         identity = {"version": 1, "kind": "replayable-rehearsal-not-enrolled",
                     "source_path": str(source), "source_sha256": source_sha256,
                     "runner_path": str(runner), "runner_sha256": runner_sha256,
@@ -221,11 +236,7 @@ def execute(root, lease, source, source_sha256, runner, runner_sha256, revision,
             staged_runner.chmod(0o500)
             checked_file(staged_runner, runner_sha256, 128 * 1024**2)
             (work / "tmp").mkdir(mode=0o700)
-            command = supervised_command(work, Path(lease), lock_stat)
             observed_supervisor = None
-            if observe_supervised_failure:
-                import supervised_failure as supervisor
-                command = supervisor.observed_command(work, Path(lease), lock_stat)
             fcntl.flock(lock, fcntl.LOCK_UN)
             try:
                 if observe_supervised_failure:
@@ -243,9 +254,7 @@ def execute(root, lease, source, source_sha256, runner, runner_sha256, revision,
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError:
                 raise Refuse("supervisor outcome unresolved") from None
-            current_lease = Path(lease).lstat()
-            if (current_lease.st_dev, current_lease.st_ino) != (lock_stat.st_dev, lock_stat.st_ino):
-                raise Refuse("supervised lease identity changed")
+            require_current_lease(lease, lock_stat, "supervised")
             checked_file(staged_runner, runner_sha256, 128 * 1024**2)
         else:
             process = subprocess.Popen([str(runner), "--data-dir", str(data), "--report", str(report)],
@@ -284,9 +293,7 @@ def execute(root, lease, source, source_sha256, runner, runner_sha256, revision,
             # Only a reaped foreground child with no remaining process group
             # qualifies. Timeouts and uncertain descendants remain unclassified.
             if not supervised:
-                current_lease = Path(lease).lstat()
-                if (current_lease.st_dev, current_lease.st_ino) != (lock_stat.st_dev, lock_stat.st_ino):
-                    raise Refuse("foreground lease identity changed")
+                require_current_lease(lease, lock_stat, "foreground")
                 checked_file(source, source_sha256, max_database_bytes, source_owner_uid)
                 checked_file(runner, runner_sha256, 128 * 1024**2)
                 output_sha, output_stat = checked_digest(copied, max_database_bytes)
@@ -328,6 +335,8 @@ def execute(root, lease, source, source_sha256, runner, runner_sha256, revision,
         terminal = dict(identity, state="passed", finished_at=time.time(),
                         output_sha256=output_sha, report_sha256=report_sha,
                         logical_tables_sha256=semantic_sha, byte_equivalent_recovery=False)
+        mode = "supervised" if supervised else "foreground"
+        require_current_lease(lease, lock_stat, mode)
         new_json(work / "terminal.json", terminal)
         if discard_passed_output:
             # Only the freshly created output is eligible. Historical, failed or
@@ -338,6 +347,7 @@ def execute(root, lease, source, source_sha256, runner, runner_sha256, revision,
                 raise Refuse("temporary output identity changed")
             if current_stat.st_nlink != 1:
                 raise Refuse("temporary output acquired another link")
+            require_current_lease(lease, lock_stat, mode)
             current.unlink()
             fd = os.open(data, os.O_RDONLY | os.O_DIRECTORY)
             try:

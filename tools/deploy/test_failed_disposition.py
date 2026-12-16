@@ -1,13 +1,14 @@
 """Failure evidence only: no historical enrollment or deletion authority."""
 import json
 import subprocess
+import unittest
 from unittest.mock import patch
-from test_rehearsal_operation import RehearsalOperationTests
+from test_rehearsal_operation import RehearsalFixture
 import rehearsal_operation as operation
 from artifact_retention import Refuse
 
 
-class FailureEvidenceTests(RehearsalOperationTests):
+class FailureEvidenceTests(RehearsalFixture, unittest.TestCase):
     def test_known_nonzero_retains_output_source_and_bound_failure(self):
         self.set_runner("raise SystemExit(23)")
         with self.assertRaises(operation.KnownForegroundFailure) as caught:

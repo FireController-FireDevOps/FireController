@@ -1,8 +1,10 @@
 import fcntl
 import os
+import stat
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
 import prepared_release as p
 
@@ -58,6 +60,59 @@ class PreparedReleaseTest(unittest.TestCase):
         with self.assertRaises(FileNotFoundError):
             self.admit()
         self.assertEqual(self.events,['build'])
+
+    def test_receipt_size_is_reserved_before_fencing_or_building(self):
+        self.current['payload'] = 'x' * p.RECEIPT_LIMIT
+        with self.assertRaisesRegex(ValueError, 'receipt too large'):
+            self.prepare()
+        self.assertEqual(self.events, [])
+        self.assertFalse((self.root/'preparation-started.json').exists())
+        del self.current['payload']
+        self.prepare()
+        self.admit()
+        self.assertEqual(self.events, ['build', 'rollout'])
+
+    def test_failed_completion_directory_sync_keeps_start_fence(self):
+        real_sync = os.fsync
+        failed = False
+        def fail_completion(fd):
+            nonlocal failed
+            if stat.S_ISDIR(os.fstat(fd).st_mode) and (self.root/'prepared-image.json').exists():
+                failed = True
+                raise OSError('completion directory sync failed')
+            return real_sync(fd)
+        with patch.object(p.os, 'fsync', side_effect=fail_completion):
+            with self.assertRaisesRegex(OSError, 'completion directory sync failed'):
+                self.prepare()
+        self.assertTrue(failed)
+        self.assertTrue((self.root/'preparation-started.json').exists())
+        self.assertFalse((self.root/'prepared-image.json').exists())
+        with self.assertRaises(FileNotFoundError):
+            self.admit()
+        with self.assertRaises(FileExistsError):
+            self.prepare()
+        self.assertEqual(self.events, ['build'])
+
+    def test_final_oci_verification_can_outlast_window(self):
+        self.prepare()
+        calls = 0
+        checks = 0
+        def verify(fd):
+            nonlocal checks
+            checks += 1
+            return self.verify(fd)
+        def window():
+            nonlocal calls
+            calls += 1
+            if checks == 2:
+                raise ValueError('window closed during final verification')
+        with self.assertRaisesRegex(ValueError, 'window closed during final verification'):
+            p.admit(self.root, self.lease, self.identity, verify, window,
+                    lambda fd: self.events.append('rollout'))
+        self.assertEqual(calls, 2)
+        self.assertFalse((self.root/'admission-started.json').exists())
+        self.admit()
+        self.assertEqual(self.events, ['build', 'rollout'])
 
     def test_changed_preimage_output_or_identity_refuses(self):
         for change in ['preimage','output','identity','during_window']:

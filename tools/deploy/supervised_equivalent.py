@@ -1,5 +1,6 @@
 """Explicit fresh supervised duplicate disposal; never adopts old operations."""
 import fcntl
+import hashlib
 import os
 from pathlib import Path
 import stat
@@ -116,10 +117,14 @@ def verify_disposed(work):
     if (not isinstance(receipt,dict) or set(receipt)!=fields or type(receipt['version']) is not int or receipt['version']!=1
             or receipt['state']!='verified_supervised_equivalents_removed' or type(intent.get('version')) is not int
             or intent!=dict(receipt,state='prepared')):raise Refuse('invalid supervised disposition')
-    if any(type(receipt[k]) is not int or receipt[k]<=0 for k in ('database_bytes','runner_bytes')):raise Refuse('invalid supervised byte counts')
+    database_bytes, runner_bytes = receipt['database_bytes'], receipt['runner_bytes']
+    if type(database_bytes) is not int or database_bytes < 0 or type(runner_bytes) is not int or runner_bytes <= 0:
+        raise Refuse('invalid supervised byte counts')
     rid=receipt['runner_identity']
     if not isinstance(rid,list) or len(rid)!=2 or any(type(x) is not int or x<0 for x in rid):raise Refuse('invalid runner identity')
     proof=common.read_record(work/'supervised-failure.json')
     validate_record(work,proof)
-    if receipt['evidence']!=proof or proof['output_sha256']!=proof['source_sha256']:raise Refuse('invalid supervised equivalence')
+    if (receipt['evidence'] != proof or proof['output_sha256'] != proof['source_sha256']
+            or (database_bytes == 0 and proof['output_sha256'] != hashlib.sha256(b'').hexdigest())):
+        raise Refuse('invalid supervised equivalence')
     inventory(work,removed=True)
