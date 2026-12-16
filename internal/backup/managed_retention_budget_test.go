@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/benhook1013/FireController/internal/core"
@@ -45,6 +46,11 @@ func TestManagedRetentionSkipsVerificationWithoutPruningCandidate(t *testing.T) 
 }
 
 func TestManagedRetentionGetsFreshBudgetAfterCompletedCreationExpires(t *testing.T) {
+	// Advance only the scheduler clock, not the runner's SQLite/restore execution time.
+	synctest.Test(t, testManagedRetentionGetsFreshBudgetAfterCompletedCreationExpires)
+}
+
+func testManagedRetentionGetsFreshBudgetAfterCompletedCreationExpires(t *testing.T) {
 	f, initial := newManagedFixture(t, 1)
 	if reports := runManaged(t, initial, 1); len(reports) != 0 {
 		t.Fatal(reports)
