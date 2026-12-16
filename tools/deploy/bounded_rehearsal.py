@@ -14,7 +14,10 @@ import supervised_equivalent
 from artifact_retention import Refuse, open_lease
 
 
-def admit(root):
+MAX_RECEIPTS = 1024
+
+
+def admit(root, *, reserve_new=False):
     """Small receipts may remain; one unresolved workspace blocks another copy."""
     root = Path(root)
     if not root.is_absolute() or root.resolve() != root:
@@ -24,7 +27,7 @@ def admit(root):
         raise Refuse('private bounded rehearsal root required')
     with os.scandir(root) as children:
         for index, child in enumerate(children):
-            if index >= 1024:
+            if index >= MAX_RECEIPTS - int(reserve_new):
                 raise Refuse('rehearsal receipt budget reached')
             if not child.is_dir(follow_symlinks=False):
                 raise Refuse('unknown bounded rehearsal entry')
@@ -112,7 +115,7 @@ def execute(*, budget_lease, source_lease, source_lease_uid=None, discard_failed
         fcntl.flock(custody, fcntl.LOCK_EX | fcntl.LOCK_NB)
         source_custody = locks.enter_context(open_source_lease(source_lock, os.geteuid() if source_lease_uid is None else source_lease_uid))
         fcntl.flock(source_custody, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        admit(root)
+        admit(root, reserve_new=True)
         try:
             result = operation.execute(**args)
         except operation.KnownForegroundFailure as failure:

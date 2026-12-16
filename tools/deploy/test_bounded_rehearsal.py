@@ -73,6 +73,22 @@ class BoundedTests(BoundedFixture, unittest.TestCase):
                 self.assertTrue((root / 'first/data/firecontroller.sqlite').exists())
                 self.assertFalse((root / 'first/equivalent-output-disposal.json').exists())
 
+    def test_reserves_last_receipt_slot_before_invocation(self):
+        for index in range(bounded.MAX_RECEIPTS - 1):
+            work = self.root / f'settled-{index}'
+            work.mkdir()
+            (work / bounded.supervised_equivalent.RECEIPT).touch()
+        with patch.object(bounded.supervised_equivalent, 'verify_disposed'):
+            bounded.admit(self.root, reserve_new=True)
+            work = self.root / 'settled-last'
+            work.mkdir()
+            (work / bounded.supervised_equivalent.RECEIPT).touch()
+            bounded.admit(self.root)  # Reading a full inventory remains valid.
+            with patch.object(bounded.operation, 'execute') as launch, self.assertRaisesRegex(Refuse, 'receipt budget'):
+                self.bounded()
+            launch.assert_not_called()
+            self.assertFalse((self.root / 'first').exists())
+
     def test_unique_output_bounds_next_run(self):
         result = self.bounded()
         self.assertEqual(result['retention'], 'explicit_disposition_required')

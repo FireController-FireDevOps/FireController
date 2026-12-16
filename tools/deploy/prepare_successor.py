@@ -4,8 +4,17 @@ import argparse
 import hashlib
 import json
 import os
+import re
 from pathlib import Path
 from prepare_rehearsal import render
+
+
+def references_root(text, root):
+    # Templates can embed paths in Python literals or command arguments.
+    # A slash after the root denotes one of its children; letters, dashes,
+    # and other filename characters denote a different directory name.
+    boundary = r"""(?=$|[/\s"'`),;:\]}])"""
+    return re.search(r'(?<![\w./-])' + re.escape(root) + boundary, text) is not None
 
 
 def prepare(base, operation_dir, replacements, rehearsal):
@@ -34,7 +43,7 @@ def prepare(base, operation_dir, replacements, rehearsal):
             if not isinstance(old, str) or not old or not isinstance(new, str) or old not in text:
                 raise ValueError('replacement does not match template')
             text = text.replace(old,new)
-        if manifest['original_operation'] in text or str(r) not in text:
+        if references_root(text, manifest['original_operation']) or not references_root(text, str(r)):
             raise ValueError('operation path replacement incomplete')
         outputs[target] = text.encode()
     for name, body in outputs.items():

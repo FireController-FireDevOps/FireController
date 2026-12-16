@@ -200,30 +200,21 @@ class RehearsalOperationTests(RehearsalFixture, unittest.TestCase):
                 result=supervisor.qualify_failure(work,self.lease,lock,observed,code)
         self.assertEqual(result['state'],'known_failed_unit')
 
-    def test_legacy_supervisor_retains_exact_active_observation(self):
+    def test_legacy_supervisor_refuses_before_staging(self):
         import supervised_failure as supervisor
-        work=self.root/'legacy'
-        work.mkdir(mode=0o700)
-        unit=supervisor.unit_for(work)
-        lease_id=supervisor.ident(self.lease)
-        command=supervisor.observed_command(work,self.lease,self.lease.stat())
-        def launch(command, *, stdout, stderr, env):
-            stderr.write(f'Running as unit: {unit}\n'.encode())
-            stderr.flush()
-            child=Mock()
-            child.wait.side_effect=[subprocess.TimeoutExpired(command,.05),7]
-            return child
-        active={'LoadState':'loaded','ActiveState':'active','InvocationID':'c'*32,
-                'ControlGroup':'/system.slice/'+unit}
-        with patch.object(supervisor,'properties',side_effect=[{'LoadState':'not-found'},active]), \
-                patch.object(supervisor.subprocess,'Popen',side_effect=launch):
-            code,observed=supervisor.run_observed(work,self.lease,lease_id,command)
-        self.assertEqual(code,7)
-        self.assertEqual(observed['invocation'],'c'*32)
+        legacy = subprocess.CompletedProcess([], 0, stdout=b'systemd 252 (252.99)\n')
+        with patch.object(supervisor.subprocess, 'run', return_value=legacy) as run, \
+                patch.object(supervisor, 'run_observed') as launch:
+            with self.assertRaisesRegex(Refuse, 'requires systemd 255'):
+                self.run_operation(supervised=True, observe_supervised_failure=True)
+        self.assertEqual(run.call_args.args[0], ['/usr/bin/systemd-run', '--version'])
+        launch.assert_not_called()
+        self.assertEqual(list(self.root.iterdir()), [])
 
     def test_supervisor_without_exact_launcher_receipt_stays_unresolved(self):
         import supervised_failure as supervisor
-        for i,receipt in enumerate([b'',b'Running as unit: other.service; invocation ID: '+b'f'*32]):
+        for i,receipt in enumerate([b'',b'Running as unit: other.service; invocation ID: '+b'f'*32,
+                                    b'Running as unit: '+supervisor.unit_for(self.root/'unknown2').encode()]):
             work=self.root/('unknown'+str(i))
             work.mkdir(mode=0o700)
             lease_id=supervisor.ident(self.lease)
@@ -335,6 +326,38 @@ class RehearsalOperationTests(RehearsalFixture, unittest.TestCase):
             with self.subTest(observed=observed), self.assertRaisesRegex(Refuse,'literal systemd-safe'):
                 self.run_operation(lease=lease, supervised=True, observe_supervised_failure=observed)
             self.assertEqual(list(self.root.iterdir()),[])
+
+    def test_verified_files_and_directories_are_synced_before_terminal(self):
+        work = self.root/'first'
+        report = work/'rehearsal.json'
+        output = work/'data/firecontroller.sqlite'
+        real_fsync = os.fsync
+        receipt = operation.new_json
+        synced = []
+        def sync(fd):
+            synced.append(Path(os.readlink(f'/proc/self/fd/{fd}')))
+            real_fsync(fd)
+        def publish(path, body):
+            if path.name == 'terminal.json':
+                self.assertEqual(synced[-4:], [output, report, output.parent, work])
+            return receipt(path, body)
+        with patch.object(operation.os, 'fsync', side_effect=sync), \
+                patch.object(operation, 'new_json', side_effect=publish):
+            self.run_operation()
+        self.assertTrue((work/'terminal.json').exists())
+
+    def test_output_fsync_failure_leaves_no_terminal(self):
+        work = self.root/'first'
+        real_fsync = os.fsync
+        def sync(fd):
+            if Path(os.readlink(f'/proc/self/fd/{fd}')) == work/'rehearsal.json':
+                raise OSError('cannot durably save report')
+            return real_fsync(fd)
+        with patch.object(operation.os, 'fsync', side_effect=sync), \
+                self.assertRaisesRegex(OSError, 'durably save report'):
+            self.run_operation()
+        self.assertFalse((work/'terminal.json').exists())
+        self.assertTrue((work/'data/firecontroller.sqlite').exists())
 
     def test_foreground_success_without_current_lease_keeps_database_and_no_terminal(self):
         original_report = operation.checked_report

@@ -15,7 +15,7 @@ from types import SimpleNamespace
 if __name__ == "__main__":
     sys.dont_write_bytecode = True
 
-from artifact_retention import Refuse, bounded_regular_file, collect_locked, open_lease
+from artifact_retention import Refuse, bounded_json, bounded_regular_file, collect_locked, open_lease
 
 
 def unique_fields(items):
@@ -29,7 +29,7 @@ def unique_fields(items):
 
 def configuration(path, now):
     data, _ = bounded_regular_file(path, 16384, private_mask=0o077)
-    c = json.loads(data, object_pairs_hook=unique_fields)
+    c = bounded_json(data, object_pairs_hook=unique_fields)
     required = {"root", "manifest", "current_revision", "verified_rollback_revision", "valid_until"}
     optional = {"apply", "max_verify_bytes", "min_free_bytes"}
     if not isinstance(c, dict) or not required <= c.keys() or c.keys() - required - optional:
